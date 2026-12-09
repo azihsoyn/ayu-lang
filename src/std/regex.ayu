@@ -1,0 +1,1054 @@
+// std/regex: regular expressions, matched in time linear in the text
+// (SPEC §13.6).
+//
+//   import "std/regex"
+//
+//   let date = regex.compile("(?<year>\\d{4})-(?<month>\\d{2})")?
+//   date.is_whole("2026-12")                  // true: all of it matches
+//   date.is_match("due 2026-12, or later")    // true: some of it does
+//   date.captures("2026-12").map(fn(c: regex.Captures) -> Option[String] { c.get("year") })
+//
+// **It never takes longer than the text is long.** Every way the pattern
+// could match goes forward at once, a character at a time (a Pike VM, as
+// RE2, Go and Rust do), so the time is at most the text's length times the
+// pattern's size, whatever the text. A pattern matched by trying one way and
+// going back to try another (JavaScript, Python, Java) can take years on a
+// few dozen characters someone chose (`(a+)+$` against `aaaa...a!`): a
+// server that matches what it is sent is stopped by one request (ReDoS).
+// So what needs going back is not read: a back-reference (`\1`) and a look
+// ahead or behind (`(?=`, `(?!`, `(?<=`, `(?<!`) are errors (SPEC §16).
+//
+// **What is read, and what is not.** The syntax is what Go and Rust share:
+// `.`, `[a-z]`, `[^...]`, `*`, `+`, `?`, `{n}`, `{n,}`, `{n,m}` (at most
+// 1000), each with a `?` after it to take as little as it can, `|`, `( )`,
+// `(?: )`, `(?<name> )`, `^`, `$`, `\b`, `\B`, `\A`, `\z`, the flags `(?i)`,
+// `(?m)` and `(?s)` (and `(?i: )`), and the escapes `\d`, `\w`, `\s` (ASCII
+// only, and their capitals), `\n`, `\t`, `\r`, `\f`, `\v`, `\a`, `\x41`,
+// `\x{1F41F}` and a backslash before any ASCII punctuation. What another
+// engine reads another way is an error, not a guess: a `{` that does not
+// start a repetition (write `\{`), a `[` inside a class (write `\[`), a
+// repetition of a repetition (`a**`), an escape of a letter that means
+// nothing.
+//
+// **`$` is the end of the text**, not the end of a last line: `^\d+$` does
+// not match "123\n", as it does in Python and Perl. With `(?m)`, `^` and `$`
+// match at the lines' ends too.
+//
+// **`\d` is 0 to 9.** `\d`, `\w` and `\s` are ASCII, as in Go: a check of
+// digits does not let `１２３` (full-width) through, as it would where `\d`
+// is any digit Unicode has. `(?i)` makes ASCII letters match either case;
+// other letters match as they are written (*later*: Unicode's case folding,
+// and its classes, `\p{L}`).
+//
+// **A match is where it starts first, and then what the pattern says
+// first** (leftmost-first, as Perl, Go and Rust): `a|ab` finds `a` in "ab".
+// Where it is, is in bytes of the text's UTF-8, as `substring` takes them;
+// a match never starts or ends inside a character.
+//
+// **A `Regex` is a value.** It keeps nothing between calls (JavaScript's
+// `lastIndex` makes the same call give two answers), so it can be shared
+// between tasks as it is.
+//
+// **What replaces a match is the text given**: `replace_all(s, replacement)`
+// puts `replacement` in as it is, `$` and all, so text that came from
+// someone else cannot name a group (`$1`, `$&`); `replace_all_by` takes a function of the
+// match, for a replacement made of its groups.
+
+// Why a pattern is not compiled. Its text says where in the pattern, never
+// what the pattern or a text matched against it is.
+pub enum Error derives Eq {
+  // The pattern is not written as std/regex reads it: the byte of the
+  // pattern where it is not, and why.
+  Syntax(Int, String)
+  // The pattern stands for a program of more steps than `most_steps()`:
+  // repetitions of repetitions (`(a{1000}){1000}`), say.
+  TooLarge
+}
+
+impl Show for Error {
+  fn to_string(self) -> String = match self {
+    Syntax(at, why) => "the pattern is not one std/regex reads, at its byte ${at}: ${why}"
+    TooLarge => "the pattern stands for more than ${most_steps()} steps"
+  }
+}
+
+// A compiled pattern: `regex.compile(pattern)`.
+pub opaque struct Regex {
+  // The program, an instruction each: what it does (`op_*`), and its
+  // arguments.
+  ops: Array[Int]
+  xs: Array[Int]
+  ys: Array[Int]
+  // The sets of characters the program matches, as ranges from and to:
+  // `[lo, hi, lo, hi, ...]`, in order, apart.
+  sets: Array[Array[Int]]
+  // Where a match and each group start and end: 2 for each, the whole
+  // match first.
+  slots: Int
+  // Each group's name, "" for one without; the whole match's first.
+  names: Array[String]
+}
+
+// Where a match is in the text, in bytes, and what it is.
+pub struct Match derives Eq, Show {
+  start: Int
+  end: Int
+  text: String
+}
+
+// What a match's groups matched: `c.at(1)`, `c.get("year")`.
+pub opaque struct Captures {
+  text: String
+  slots: Array[Int]
+  names: Array[String]
+}
+
+// The most steps a pattern's program may have.
+pub fn most_steps() -> Int = 100000
+
+// The most times a repetition may say (`{1000}`), as RE2 and Go.
+fn most_times() -> Int = 1000
+
+// How deep groups may go in each other.
+fn most_depth() -> Int = 1000
+
+// `pattern` compiled, or why it is not.
+pub fn compile(pattern: String) -> Result[Regex, Error] {
+  let (node, groups, names) = parse(pattern)?
+  if size(node) > most_steps() {
+    return Err(TooLarge)
+  }
+  var p = Prog { ops: [], xs: [], ys: [], sets: [] }
+  p = put(p, op_save(), 0, 0)
+  p = emit(node, p)
+  p = put(p, op_save(), 1, 0)
+  p = put(p, op_match(), 0, 0)
+  Ok(Regex { ops: p.ops, xs: p.xs, ys: p.ys, sets: p.sets, slots: 2 * (groups + 1), names: names })
+}
+
+impl Regex {
+  // Whether some of `s` matches.
+  pub fn is_match(self, s: String) -> Bool = run(self, s.to_bytes(), 0, false, true).is_some()
+
+  // Whether all of `s` matches, from its start to its end: what a check of
+  // what someone typed asks (`\d+` is in "abc123", and is not all of it).
+  pub fn is_whole(self, s: String) -> Bool = run(self, s.to_bytes(), 0, true, true).is_some()
+
+  // The first match in `s`.
+  pub fn find(self, s: String) -> Option[Match] = match run(self, s.to_bytes(), 0, false, false) {
+    Some(slots) => Some(Match { start: slots.at(0), end: slots.at(1), text: s.substring(slots.at(0), slots.at(1)) })
+    None => None
+  }
+
+  // Each match in `s`, one after another, none inside another. A match of
+  // nothing right where the one before it ended is passed over, as Go and
+  // Rust do: `a*` finds "" and "aaa" in "baaa".
+  pub fn find_all(self, s: String) -> Array[Match] =
+    all_slots(self, s).map(fn(slots: Array[Int]) -> Match { Match { start: slots.at(0), end: slots.at(1), text: s.substring(slots.at(0), slots.at(1)) } })
+
+  // The groups of the first match in `s`.
+  pub fn captures(self, s: String) -> Option[Captures] = match run(self, s.to_bytes(), 0, false, false) {
+    Some(slots) => Some(Captures { text: s, slots: slots, names: self.names })
+    None => None
+  }
+
+  // The groups of each match in `s`, as `find_all` finds them.
+  pub fn captures_all(self, s: String) -> Array[Captures] =
+    all_slots(self, s).map(fn(slots: Array[Int]) -> Captures { Captures { text: s, slots: slots, names: self.names } })
+
+  // `s` with each match (`find_all`) replaced by `replacement`, as it is: a `$` in
+  // it is a `$`.
+  pub fn replace_all(self, s: String, replacement: String) -> String =
+    replaced(s, all_slots(self, s), fn(_: Array[Int]) -> String { replacement })
+
+  // `s` with each match replaced by what `f` makes of its groups.
+  pub fn replace_all_by[e](self, s: String, f: fn(Captures) -> String with e) -> String with e {
+    var out = ""
+    var last = 0
+    for slots in all_slots(self, s) {
+      out = out + s.substring(last, slots.at(0)) + f(Captures { text: s, slots: slots, names: self.names })
+      last = slots.at(1)
+    }
+    out + s.substring(last, s.len())
+  }
+
+  // The pieces of `s` between the matches: as many as the matches and one,
+  // an empty one kept wherever it is (`,` splits "a,b," into "a", "b" and
+  // "").
+  pub fn split(self, s: String) -> Array[String] {
+    var out: Array[String] = []
+    var last = 0
+    for slots in all_slots(self, s) {
+      out = out.push(s.substring(last, slots.at(0)))
+      last = slots.at(1)
+    }
+    out.push(s.substring(last, s.len()))
+  }
+
+  // How many groups the pattern has, the whole match not counted.
+  pub fn groups(self) -> Int = self.names.len() - 1
+}
+
+impl Captures {
+  // What group `i` matched (0 is the whole match), or `None` if it took no
+  // part in the match (`(a)|b` matching "b").
+  pub fn at(self, i: Int) -> Option[String]
+    requires 0 <= i && 2 * i < self.slots.len()
+  {
+    let from = self.slots.at(2 * i)
+    if from < 0 { None } else { Some(self.text.substring(from, self.slots.at(2 * i + 1))) }
+  }
+
+  // What the group named `name` matched, or `None` if it took no part. A
+  // name the pattern does not have is a mistake, not a `None`.
+  pub fn get(self, name: String) -> Option[String]
+    requires name != "" && self.names.contains(name)
+  {
+    var i = 1
+    while i < self.names.len() && self.names.at(i) != name {
+      i = i + 1
+    }
+    self.at(i)
+  }
+
+  // Where the whole match is, and what it is.
+  pub fn matched(self) -> Match =
+    Match { start: self.slots.at(0), end: self.slots.at(1), text: self.text.substring(self.slots.at(0), self.slots.at(1)) }
+}
+
+// The slots of each match in `s`, as `find_all` finds them.
+fn all_slots(re: Regex, s: String) -> Array[Array[Int]] {
+  let text = s.to_bytes()
+  var out: Array[Array[Int]] = []
+  var pos = 0
+  var last_end = -1
+  while pos <= text.len() {
+    match run(re, text, pos, false, false) {
+      Some(slots) => {
+        let (start, end) = (slots.at(0), slots.at(1))
+        if start == end && end == last_end {
+          pos = end + width(text, end)
+        } else {
+          out = out.push(slots)
+          last_end = end
+          pos = if start == end { end + width(text, end) } else { end }
+        }
+      }
+      None => return out
+    }
+  }
+  out
+}
+
+// `s` with each match replaced by what `f` makes of its slots.
+fn replaced(s: String, matches: Array[Array[Int]], f: fn(Array[Int]) -> String) -> String {
+  var out = ""
+  var last = 0
+  for slots in matches {
+    out = out + s.substring(last, slots.at(0)) + f(slots)
+    last = slots.at(1)
+  }
+  out + s.substring(last, s.len())
+}
+
+// ------------------------------------------------------------- the program
+
+fn op_set() -> Int = 0
+fn op_split() -> Int = 1
+fn op_jump() -> Int = 2
+fn op_save() -> Int = 3
+fn op_assert() -> Int = 4
+fn op_match() -> Int = 5
+
+// What an assertion asks of where it is.
+fn at_text_start() -> Int = 0
+fn at_text_end() -> Int = 1
+fn at_line_start() -> Int = 2
+fn at_line_end() -> Int = 3
+fn at_word_edge() -> Int = 4
+fn at_not_word_edge() -> Int = 5
+
+// A pattern, read.
+enum Node {
+  Empty
+  // One character of a set (ranges, as `Regex.sets` has them).
+  Set(Array[Int])
+  Seq(Array[Node])
+  // The first that matches, in order.
+  Either(Array[Node])
+  // The node, from `min` to `max` times (`max` -1: no end), as many as it
+  // can (`greedy`) or as few.
+  Times(Node, Int, Int, Bool)
+  // A group, by its number.
+  Group(Node, Int)
+  // An assertion (`at_*`).
+  Assert(Int)
+}
+
+// How many instructions a node is, up to a little more than `most_steps()`.
+fn size(n: Node) -> Int {
+  let s = match n {
+    Empty => 0
+    Set(_) => 1
+    Assert(_) => 1
+    Seq(items) => items.fold(0, fn(a: Int, x: Node) -> Int { capped(a + size(x)) })
+    Either(items) => items.fold(2 * (items.len() - 1), fn(a: Int, x: Node) -> Int { capped(a + size(x)) })
+    Group(body, _) => size(body) + 2
+    Times(body, min, max, _) => {
+      let b = size(body)
+      capped(b * min) + (if max < 0 { b + 2 } else { capped((max - min) * (b + 1)) })
+    }
+  }
+  capped(s)
+}
+
+// Whether a node can match nothing.
+fn nullable(n: Node) -> Bool = match n {
+  Empty => true
+  Set(_) => false
+  Assert(_) => true
+  Seq(items) => items.find(fn(x: Node) -> Bool { !nullable(x) }).is_none()
+  Either(items) => items.find(fn(x: Node) -> Bool { nullable(x) }).is_some()
+  Group(body, _) => nullable(body)
+  Times(body, min, _, _) => min == 0 || nullable(body)
+}
+
+fn capped(n: Int) -> Int = if n > most_steps() { most_steps() + 1 } else { n }
+
+// A program being written.
+struct Prog {
+  ops: Array[Int]
+  xs: Array[Int]
+  ys: Array[Int]
+  sets: Array[Array[Int]]
+}
+
+fn put(p: Prog, op: Int, x: Int, y: Int) -> Prog = Prog { ops: p.ops.push(op), xs: p.xs.push(x), ys: p.ys.push(y), sets: p.sets }
+
+fn patch(p: Prog, at: Int, x: Int, y: Int) -> Prog = Prog { ops: p.ops, xs: p.xs.set(at, x), ys: p.ys.set(at, y), sets: p.sets }
+
+fn here(p: Prog) -> Int = p.ops.len()
+
+// `p` with the instructions of `n` after it.
+fn emit(n: Node, p: Prog) -> Prog = match n {
+  Empty => p
+  Set(ranges) => put(Prog { ops: p.ops, xs: p.xs, ys: p.ys, sets: p.sets.push(ranges) }, op_set(), p.sets.len(), 0)
+  Assert(kind) => put(p, op_assert(), kind, 0)
+  Seq(items) => items.fold(p, fn(q: Prog, x: Node) -> Prog { emit(x, q) })
+  Group(body, i) => put(emit(body, put(p, op_save(), 2 * i, 0)), op_save(), 2 * i + 1, 0)
+  Either(items) => {
+    // split L1, L2; L1: first; jump end; L2: split ...; last; end:
+    var q = p
+    var jumps: Array[Int] = []
+    var i = 0
+    while i < items.len() - 1 {
+      let split = here(q)
+      q = emit(items.at(i), put(q, op_split(), 0, 0))
+      jumps = jumps.push(here(q))
+      q = put(q, op_jump(), 0, 0)
+      q = patch(q, split, split + 1, here(q))
+      i = i + 1
+    }
+    q = emit(items.at(items.len() - 1), q)
+    let end = here(q)
+    for j in jumps {
+      q = patch(q, j, end, 0)
+    }
+    q
+  }
+  Times(body, min, max, greedy) => {
+    var q = p
+    if max < 0 && min == 0 && !nullable(body) {
+      // loop: split x, out; x; jump loop; out:
+      let start = here(q)
+      q = put(emit(body, put(q, op_split(), 0, 0)), op_jump(), start, 0)
+      if greedy { patch(q, start, start + 1, here(q)) } else { patch(q, start, here(q), start + 1) }
+    } else if max < 0 {
+      // `x{n,}` is n - 1 of x and then `x+`, and `x*` of an x that can
+      // match nothing is `(?:x+)?`, as Go and Rust compile them, so that
+      // which turn of a loop a group keeps is theirs.
+      // `x+` is: loop: x; split loop, out; out:
+      for _ in 1..min {
+        q = emit(body, q)
+      }
+      let skip = here(q)
+      if min == 0 {
+        q = put(q, op_split(), 0, 0)
+      }
+      let start = here(q)
+      q = emit(body, q)
+      let back = here(q)
+      q = put(q, op_split(), 0, 0)
+      let out = here(q)
+      q = if greedy { patch(q, back, start, out) } else { patch(q, back, out, start) }
+      if min == 0 {
+        q = if greedy { patch(q, skip, start, out) } else { patch(q, skip, out, start) }
+      }
+      q
+    } else {
+      for _ in 0..min {
+        q = emit(body, q)
+      }
+      // (body (body ...)?)?: each split goes on, or to the end.
+      var splits: Array[Int] = []
+      for _ in min..max {
+        splits = splits.push(here(q))
+        q = emit(body, put(q, op_split(), 0, 0))
+      }
+      let end = here(q)
+      for s in splits {
+        q = if greedy { patch(q, s, s + 1, end) } else { patch(q, s, end, s + 1) }
+      }
+      q
+    }
+  }
+}
+
+// ------------------------------------------------------------- matching
+
+// The threads of a step, in the order of what the pattern says first: where
+// each is in the program, and its slots.
+struct Threads {
+  pcs: Array[Int]
+  slots: Array[Array[Int]]
+}
+
+// `list` with the thread at `pc`, and those it goes on to without reading a
+// character, each once a step (`seen` holds the step each instruction was
+// last added in).
+fn add(re: Regex, list: Threads, seen: Array[Int], step: Int, pc: Int, slots: Array[Int], text: Bytes, pos: Int) -> (Threads, Array[Int]) {
+  var out = list
+  var marks = seen
+  var pcs = [pc]
+  var held = [slots]
+  while !pcs.is_empty() {
+    let top = pcs.len() - 1
+    let at = pcs.at(top)
+    let s = held.at(top)
+    pcs = pcs.pop()
+    held = held.pop()
+    if marks.at(at) == step {
+      continue
+    }
+    marks = marks.set(at, step)
+    let op = re.ops.at(at)
+    if op == op_jump() {
+      pcs = pcs.push(re.xs.at(at))
+      held = held.push(s)
+    } else if op == op_split() {
+      // The second is taken last: the first goes before it.
+      pcs = pcs.push(re.ys.at(at)).push(re.xs.at(at))
+      held = held.push(s).push(s)
+    } else if op == op_save() {
+      pcs = pcs.push(at + 1)
+      held = held.push(s.set(re.xs.at(at), pos))
+    } else if op == op_assert() {
+      if holds(re.xs.at(at), text, pos) {
+        pcs = pcs.push(at + 1)
+        held = held.push(s)
+      }
+    } else {
+      out = Threads { pcs: out.pcs.push(at), slots: out.slots.push(s) }
+    }
+  }
+  (out, marks)
+}
+
+// The slots of the first match from `from` on (leftmost-first); with
+// `whole`, of one from `from` to the text's end. With `any`, the first
+// match found, whichever it is: for a yes or a no.
+fn run(re: Regex, text: Bytes, from: Int, whole: Bool, any: Bool) -> Option[Array[Int]] {
+  let n = text.len()
+  let fresh = Array.filled(re.slots, -1)
+  var step = 0
+  let first = add(re, Threads { pcs: [], slots: [] }, Array.filled(re.ops.len(), -1), step, 0, fresh, text, from)
+  var now = first.0
+  var seen = first.1
+  var found: Option[Array[Int]] = None
+  var pos = from
+  while true {
+    let (c, w) = if pos < n { decode(text, pos) } else { (-1, 0) }
+    step = step + 1
+    var next = Threads { pcs: [], slots: [] }
+    var i = 0
+    while i < now.pcs.len() {
+      let pc = now.pcs.at(i)
+      if re.ops.at(pc) == op_match() {
+        if !whole || pos == n {
+          found = Some(now.slots.at(i))
+          if any {
+            return found
+          }
+          // The threads after this one say less: they end here.
+          break
+        }
+      } else if c >= 0 && has(re.sets.at(re.xs.at(pc)), c) {
+        let added = add(re, next, seen, step, pc + 1, now.slots.at(i), text, pos + w)
+        next = added.0
+        seen = added.1
+      }
+      i = i + 1
+    }
+    if pos >= n {
+      break
+    }
+    pos = pos + w
+    if found.is_none() && !whole {
+      // A match that starts here says less than those started before.
+      let added = add(re, next, seen, step, 0, fresh, text, pos)
+      next = added.0
+      seen = added.1
+    }
+    if next.pcs.is_empty() && (found.is_some() || whole) {
+      break
+    }
+    now = next
+  }
+  found
+}
+
+// Whether the assertion `kind` holds at `pos`.
+fn holds(kind: Int, text: Bytes, pos: Int) -> Bool {
+  let n = text.len()
+  if kind == at_text_start() {
+    pos == 0
+  } else if kind == at_text_end() {
+    pos == n
+  } else if kind == at_line_start() {
+    pos == 0 || text.at(pos - 1) == 10
+  } else if kind == at_line_end() {
+    pos == n || text.at(pos) == 10
+  } else {
+    let edge = (pos > 0 && is_word(text.at(pos - 1))) != (pos < n && is_word(text.at(pos)))
+    if kind == at_word_edge() { edge } else { !edge }
+  }
+}
+
+// Whether a byte is of `\w`: an ASCII letter, a digit or `_`.
+fn is_word(b: Int) -> Bool = b >= 48 && b <= 57 || b >= 65 && b <= 90 || b >= 97 && b <= 122 || b == 95
+
+// The character at `i` of UTF-8 text, and how many bytes it takes.
+fn decode(b: Bytes, i: Int) -> (Int, Int) {
+  let c = b.at(i)
+  if c < 128 {
+    (c, 1)
+  } else if c < 224 {
+    ((c - 192) * 64 + b.at(i + 1) - 128, 2)
+  } else if c < 240 {
+    (((c - 224) * 64 + b.at(i + 1) - 128) * 64 + b.at(i + 2) - 128, 3)
+  } else {
+    ((((c - 240) * 64 + b.at(i + 1) - 128) * 64 + b.at(i + 2) - 128) * 64 + b.at(i + 3) - 128, 4)
+  }
+}
+
+// How many bytes the character at `i` takes: 1 at the end.
+fn width(b: Bytes, i: Int) -> Int = if i < b.len() { decode(b, i).1 } else { 1 }
+
+// ------------------------------------------------------------- sets
+
+// Whether `c` is in the ranges.
+fn has(ranges: Array[Int], c: Int) -> Bool {
+  var lo = 0
+  var hi = ranges.len() / 2
+  while lo < hi {
+    let mid = (lo + hi) / 2
+    if c < ranges.at(2 * mid) {
+      hi = mid
+    } else if c > ranges.at(2 * mid + 1) {
+      lo = mid + 1
+    } else {
+      return true
+    }
+  }
+  false
+}
+
+// The ranges in order, those that touch made one.
+fn normal(ranges: Array[Int]) -> Array[Int] {
+  // In order of where they start: few ranges, so by insertion.
+  var pairs: Array[(Int, Int)] = []
+  var i = 0
+  while i < ranges.len() {
+    pairs = pairs.push((ranges.at(i), ranges.at(i + 1)))
+    i = i + 2
+  }
+  var j = 1
+  while j < pairs.len() {
+    var k = j
+    while k > 0 && pairs.at(k - 1).0 > pairs.at(k).0 {
+      let a = pairs.at(k - 1)
+      pairs = pairs.set(k - 1, pairs.at(k)).set(k, a)
+      k = k - 1
+    }
+    j = j + 1
+  }
+  var out: Array[Int] = []
+  for p in pairs {
+    let last = out.len() - 1
+    if !out.is_empty() && p.0 <= out.at(last) + 1 {
+      if p.1 > out.at(last) {
+        out = out.set(last, p.1)
+      }
+    } else {
+      out = out.push(p.0).push(p.1)
+    }
+  }
+  out
+}
+
+// The characters not in the ranges.
+fn negated(ranges: Array[Int]) -> Array[Int] {
+  var out: Array[Int] = []
+  var next = 0
+  var i = 0
+  while i < ranges.len() {
+    if ranges.at(i) > next {
+      out = out.push(next).push(ranges.at(i) - 1)
+    }
+    next = ranges.at(i + 1) + 1
+    i = i + 2
+  }
+  if next <= 1114111 {
+    out = out.push(next).push(1114111)
+  }
+  out
+}
+
+// The ranges with the other case of their ASCII letters.
+fn folded(ranges: Array[Int]) -> Array[Int] {
+  var out = ranges
+  var i = 0
+  while i < ranges.len() {
+    let (lo, hi) = (ranges.at(i), ranges.at(i + 1))
+    // A to Z, and a to z.
+    let (ulo, uhi) = (max(lo, 65), min(hi, 90))
+    if ulo <= uhi {
+      out = out.push(ulo + 32).push(uhi + 32)
+    }
+    let (llo, lhi) = (max(lo, 97), min(hi, 122))
+    if llo <= lhi {
+      out = out.push(llo - 32).push(lhi - 32)
+    }
+    i = i + 2
+  }
+  normal(out)
+}
+
+fn max(a: Int, b: Int) -> Int = if a > b { a } else { b }
+fn min(a: Int, b: Int) -> Int = if a < b { a } else { b }
+
+fn digits() -> Array[Int] = [48, 57]
+fn words() -> Array[Int] = [48, 57, 65, 90, 95, 95, 97, 122]
+fn spaces() -> Array[Int] = [9, 10, 12, 13, 32, 32]
+
+// ------------------------------------------------------------- reading
+
+// The flags: `(?i)`, `(?m)`, `(?s)`.
+fn flag_case() -> Int = 1
+fn flag_lines() -> Int = 2
+fn flag_dot() -> Int = 4
+
+fn on(flags: Int, flag: Int) -> Bool = flags / flag % 2 == 1
+
+// The pattern as it is read: its characters, where each starts (and where
+// it ends, last), how far it is read, and its groups so far.
+struct Reading {
+  chars: Array[Int]
+  offsets: Array[Int]
+  i: Int
+  names: Array[String]
+}
+
+fn peek(r: Reading) -> Int = if r.i < r.chars.len() { r.chars.at(r.i) } else { -1 }
+
+fn peek_at(r: Reading, k: Int) -> Int = if r.i + k < r.chars.len() { r.chars.at(r.i + k) } else { -1 }
+
+fn moved(r: Reading, by: Int) -> Reading = Reading { chars: r.chars, offsets: r.offsets, i: r.i + by, names: r.names }
+
+fn offset(r: Reading) -> Int = r.offsets.at(r.i)
+
+fn wrong[T](r: Reading, why: String) -> Result[T, Error] = Err(Syntax(offset(r), why))
+
+// The pattern read: the node, how many groups, and their names.
+fn parse(pattern: String) -> Result[(Node, Int, Array[String]), Error] {
+  let b = pattern.to_bytes()
+  var chars: Array[Int] = []
+  var offsets: Array[Int] = []
+  var i = 0
+  while i < b.len() {
+    let (c, w) = decode(b, i)
+    chars = chars.push(c)
+    offsets = offsets.push(i)
+    i = i + w
+  }
+  let start = Reading { chars: chars, offsets: offsets.push(b.len()), i: 0, names: [""] }
+  let (node, r, _) = alternatives(start, 0, 0)?
+  if peek(r) == 41 {
+    return wrong(r, "a ) without a ( before it")
+  }
+  Ok((node, r.names.len() - 1, r.names))
+}
+
+// `a|b|...`, up to a `)` or the end: the node, the reading after it, and the
+// flags as the last alternative left them.
+fn alternatives(r0: Reading, flags0: Int, depth: Int) -> Result[(Node, Reading, Int), Error] {
+  if depth > most_depth() {
+    return wrong(r0, "groups more than ${most_depth()} deep")
+  }
+  let (first, r1, f1) = sequence(r0, flags0, depth)?
+  var items = [first]
+  var r = r1
+  var flags = f1
+  while peek(r) == 124 {
+    let (next, r2, f2) = sequence(moved(r, 1), flags, depth)?
+    items = items.push(next)
+    r = r2
+    flags = f2
+  }
+  Ok((if items.len() == 1 { items.at(0) } else { Either(items) }, r, flags))
+}
+
+// Items one after another, up to a `|`, a `)` or the end.
+fn sequence(r0: Reading, flags0: Int, depth: Int) -> Result[(Node, Reading, Int), Error] {
+  var items: Array[Node] = []
+  var r = r0
+  var flags = flags0
+  while peek(r) >= 0 && peek(r) != 124 && peek(r) != 41 {
+    let (got, r1, f1) = item(r, flags, depth)?
+    flags = f1
+    match got {
+      Some(node) => {
+        let (repeated, r2) = repetition(node, r1)?
+        items = items.push(repeated)
+        r = r2
+      }
+      None => {
+        // Flags alone, `(?i)`: nothing to repeat.
+        if is_quantifier(peek(r1)) {
+          return wrong(r1, "a repetition of nothing")
+        }
+        r = r1
+      }
+    }
+  }
+  Ok((if items.len() == 1 { items.at(0) } else if items.is_empty() { Empty } else { Seq(items) }, r, flags))
+}
+
+fn is_quantifier(c: Int) -> Bool = c == 42 || c == 43 || c == 63 || c == 123
+
+// `node` with the repetition after it, if there is one.
+fn repetition(node: Node, r0: Reading) -> Result[(Node, Reading), Error] {
+  let c = peek(r0)
+  if !is_quantifier(c) {
+    return Ok((node, r0))
+  }
+  let (min, max, r1) = if c == 42 {
+    (0, -1, moved(r0, 1))
+  } else if c == 43 {
+    (1, -1, moved(r0, 1))
+  } else if c == 63 {
+    (0, 1, moved(r0, 1))
+  } else {
+    counts(r0)?
+  }
+  let lazy = peek(r1) == 63
+  let r = if lazy { moved(r1, 1) } else { r1 }
+  if is_quantifier(peek(r)) {
+    return wrong(r, "a repetition of a repetition: put the first in (?:...)")
+  }
+  Ok((Times(node, min, max, !lazy), r))
+}
+
+// `{n}`, `{n,}` or `{n,m}`, from its `{`.
+fn counts(r0: Reading) -> Result[(Int, Int, Reading), Error] {
+  let (min, r1) = number(moved(r0, 1))
+  if min < 0 {
+    return wrong(r0, "a { that does not start a repetition: write \\{ for the character")
+  }
+  if peek(r1) == 125 {
+    return checked_counts(r0, min, min, moved(r1, 1))
+  }
+  if peek(r1) != 44 {
+    return wrong(r0, "a { that does not start a repetition: write \\{ for the character")
+  }
+  if peek(moved(r1, 1)) == 125 {
+    return checked_counts(r0, min, -1, moved(r1, 2))
+  }
+  let (max, r2) = number(moved(r1, 1))
+  if max < 0 || peek(r2) != 125 {
+    return wrong(r0, "a { that does not start a repetition: write \\{ for the character")
+  }
+  checked_counts(r0, min, max, moved(r2, 1))
+}
+
+fn checked_counts(at: Reading, min: Int, max: Int, after: Reading) -> Result[(Int, Int, Reading), Error] {
+  if min > most_times() || max > most_times() {
+    return wrong(at, "a repetition of more than ${most_times()}")
+  }
+  if max >= 0 && max < min {
+    return wrong(at, "a repetition whose most is less than its least")
+  }
+  Ok((min, max, after))
+}
+
+// The decimal number at the reading, or -1 if there is none.
+fn number(r0: Reading) -> (Int, Reading) {
+  var r = r0
+  var n = -1
+  while peek(r) >= 48 && peek(r) <= 57 {
+    n = if n < 0 { 0 } else { n } * 10 + peek(r) - 48
+    if n > 100000 {
+      n = 100000
+    }
+    r = moved(r, 1)
+  }
+  (n, r)
+}
+
+// One item: a character, a set, a group or an assertion; `None` for flags
+// alone (`(?i)`), with the flags they set.
+fn item(r: Reading, flags: Int, depth: Int) -> Result[(Option[Node], Reading, Int), Error] {
+  let c = peek(r)
+  if c == 40 {
+    return group(r, flags, depth)
+  }
+  if c == 91 {
+    let (set, after) = class(r, flags)?
+    return Ok((Some(Set(set)), after, flags))
+  }
+  if c == 46 {
+    let set = if on(flags, flag_dot()) { [0, 1114111] } else { [0, 9, 11, 1114111] }
+    return Ok((Some(Set(set)), moved(r, 1), flags))
+  }
+  if c == 94 {
+    return Ok((Some(Assert(if on(flags, flag_lines()) { at_line_start() } else { at_text_start() })), moved(r, 1), flags))
+  }
+  if c == 36 {
+    return Ok((Some(Assert(if on(flags, flag_lines()) { at_line_end() } else { at_text_end() })), moved(r, 1), flags))
+  }
+  if c == 92 {
+    let (e, after) = escape(r, false)?
+    let node = match e {
+      One(ch) => Set(cased([ch, ch], flags))
+      Many(set) => Set(set)
+      Anchor(kind) => Assert(kind)
+    }
+    return Ok((Some(node), after, flags))
+  }
+  if c == 123 {
+    return wrong(r, "a { with nothing before it to repeat: write \\{ for the character")
+  }
+  if is_quantifier(c) {
+    return wrong(r, "a repetition of nothing")
+  }
+  Ok((Some(Set(cased([c, c], flags))), moved(r, 1), flags))
+}
+
+fn cased(set: Array[Int], flags: Int) -> Array[Int] = if on(flags, flag_case()) { folded(set) } else { set }
+
+// A group, from its `(`.
+fn group(r0: Reading, flags: Int, depth: Int) -> Result[(Option[Node], Reading, Int), Error] {
+  let open = r0
+  if peek_at(r0, 1) != 63 {
+    // A group that captures, numbered in the order of the `(`s.
+    let index = r0.names.len()
+    let inner = Reading { chars: r0.chars, offsets: r0.offsets, i: r0.i + 1, names: r0.names.push("") }
+    let (body, r1) = closed(open, inner, flags, depth)?
+    return Ok((Some(Group(body, index)), r1, flags))
+  }
+  let c = peek_at(r0, 2)
+  if c == 58 {
+    let (body, r1) = closed(open, moved(r0, 3), flags, depth)?
+    return Ok((Some(body), r1, flags))
+  }
+  if c == 61 || c == 33 || c == 60 && (peek_at(r0, 3) == 61 || peek_at(r0, 3) == 33) {
+    return wrong(r0, "a look ahead or behind, which cannot be matched in time linear in the text (SPEC §16)")
+  }
+  if c == 60 || c == 80 && peek_at(r0, 3) == 60 {
+    // `(?<name>` and `(?P<name>`.
+    let (name, r1) = group_name(moved(r0, if c == 60 { 3 } else { 4 }))?
+    if r0.names.contains(name) {
+      return wrong(r0, "a second group named ${name}")
+    }
+    let index = r1.names.len()
+    let inner = Reading { chars: r1.chars, offsets: r1.offsets, i: r1.i, names: r1.names.push(name) }
+    let (body, r2) = closed(open, inner, flags, depth)?
+    return Ok((Some(Group(body, index)), r2, flags))
+  }
+  // Flags: `(?i)`, `(?i-s)`, `(?i:...)`.
+  var r = moved(r0, 2)
+  var set = flags
+  var negative = false
+  var any = false
+  while true {
+    let f = peek(r)
+    let flag = if f == 105 { flag_case() } else if f == 109 { flag_lines() } else if f == 115 { flag_dot() } else { 0 }
+    if flag > 0 {
+      set = if negative { if on(set, flag) { set - flag } else { set } } else { if on(set, flag) { set } else { set + flag } }
+      any = true
+      r = moved(r, 1)
+    } else if f == 45 && !negative {
+      negative = true
+      r = moved(r, 1)
+    } else {
+      break
+    }
+  }
+  let end = peek(r)
+  if !any || end != 41 && end != 58 {
+    return wrong(open, "a group that is not one std/regex reads: (?:, (?<name>, or flags of i, m and s")
+  }
+  if end == 41 {
+    return Ok((None, moved(r, 1), set))
+  }
+  let (body, r1) = closed(open, moved(r, 1), set, depth)?
+  Ok((Some(body), r1, flags))
+}
+
+// What is in a group, up to its `)`.
+fn closed(open: Reading, inner: Reading, flags: Int, depth: Int) -> Result[(Node, Reading), Error] {
+  let (body, r, _) = alternatives(inner, flags, depth + 1)?
+  if peek(r) != 41 {
+    return wrong(open, "a ( without its )")
+  }
+  Ok((body, moved(r, 1)))
+}
+
+// A group's name, up to its `>`: letters, digits and `_`, not starting with
+// a digit.
+fn group_name(r0: Reading) -> Result[(String, Reading), Error] {
+  var r = r0
+  var bytes = Bytes.new()
+  while peek(r) >= 0 && peek(r) < 128 && is_word(peek(r)) {
+    bytes = bytes.push(peek(r))
+    r = moved(r, 1)
+  }
+  let name = bytes.decode_utf8().unwrap_or("")
+  if peek(r) != 62 || name == "" || bytes.at(0) <= 57 {
+    return wrong(r0, "a group's name is letters, digits and _, not starting with a digit, and then >")
+  }
+  Ok((name, moved(r, 1)))
+}
+
+// What an escape stands for.
+enum Escaped {
+  One(Int)
+  Many(Array[Int])
+  Anchor(Int)
+}
+
+// The escape at the reading, from its `\`.
+fn escape(r: Reading, in_class: Bool) -> Result[(Escaped, Reading), Error] {
+  let c = peek_at(r, 1)
+  let after = moved(r, 2)
+  if c < 0 {
+    return wrong(r, "a \\ at the end")
+  }
+  if c == 100 { return Ok((Many(digits()), after)) }
+  if c == 68 { return Ok((Many(negated(digits())), after)) }
+  if c == 119 { return Ok((Many(words()), after)) }
+  if c == 87 { return Ok((Many(negated(words())), after)) }
+  if c == 115 { return Ok((Many(spaces()), after)) }
+  if c == 83 { return Ok((Many(negated(spaces())), after)) }
+  if c == 110 { return Ok((One(10), after)) }
+  if c == 116 { return Ok((One(9), after)) }
+  if c == 114 { return Ok((One(13), after)) }
+  if c == 102 { return Ok((One(12), after)) }
+  if c == 118 { return Ok((One(11), after)) }
+  if c == 97 { return Ok((One(7), after)) }
+  if c == 98 || c == 66 || c == 65 || c == 122 {
+    if in_class {
+      return wrong(r, "an assertion in a class")
+    }
+    let kind = if c == 98 { at_word_edge() } else if c == 66 { at_not_word_edge() } else if c == 65 { at_text_start() } else { at_text_end() }
+    return Ok((Anchor(kind), after))
+  }
+  if c == 120 {
+    return hex_escape(r)
+  }
+  if c == 112 || c == 80 {
+    return wrong(r, "a Unicode class (\\p{...}), which std/regex does not read yet")
+  }
+  if c >= 49 && c <= 57 {
+    return wrong(r, "a back-reference, which cannot be matched in time linear in the text (SPEC §16)")
+  }
+  if c < 128 && !is_word(c) && c > 32 {
+    return Ok((One(c), after))
+  }
+  wrong(r, "an escape that means nothing: only ASCII punctuation is escaped as itself")
+}
+
+// `\x41` or `\x{1F41F}`.
+fn hex_escape(r: Reading) -> Result[(Escaped, Reading), Error] {
+  if peek_at(r, 2) == 123 {
+    var k = 3
+    var n = 0
+    while hex_digit(peek_at(r, k)) >= 0 && k < 10 {
+      n = n * 16 + hex_digit(peek_at(r, k))
+      k = k + 1
+    }
+    if k == 3 || peek_at(r, k) != 125 || n > 1114111 || n >= 55296 && n <= 57343 {
+      return wrong(r, "a \\x{...} that is not a character's number in hex")
+    }
+    return Ok((One(n), moved(r, k + 1)))
+  }
+  let (a, b) = (hex_digit(peek_at(r, 2)), hex_digit(peek_at(r, 3)))
+  if a < 0 || b < 0 {
+    return wrong(r, "a \\x that is not followed by two hex digits")
+  }
+  Ok((One(a * 16 + b), moved(r, 4)))
+}
+
+fn hex_digit(c: Int) -> Int =
+  if c >= 48 && c <= 57 { c - 48 } else if c >= 97 && c <= 102 { c - 87 } else if c >= 65 && c <= 70 { c - 55 } else { -1 }
+
+// A class, `[...]` or `[^...]`, from its `[`: its ranges.
+fn class(r0: Reading, flags: Int) -> Result[(Array[Int], Reading), Error] {
+  let negative = peek_at(r0, 1) == 94
+  var r = moved(r0, if negative { 2 } else { 1 })
+  var set: Array[Int] = []
+  var first = true
+  while first || peek(r) != 93 {
+    if peek(r) < 0 {
+      return wrong(r0, "a [ without its ]")
+    }
+    if peek(r) == 91 {
+      return wrong(r, "a [ in a class: write \\[ for the character")
+    }
+    first = false
+    let (lo, r1) = class_char(r)?
+    match lo {
+      Many(more) => {
+        for x in more {
+          set = set.push(x)
+        }
+        r = r1
+      }
+      One(a) => {
+        if peek(r1) == 45 && peek_at(r1, 1) != 93 && peek_at(r1, 1) >= 0 {
+          let (hi, r2) = class_char(moved(r1, 1))?
+          match hi {
+            One(b) => {
+              if b < a {
+                return wrong(r, "a range whose end is before its start")
+              }
+              set = set.push(a).push(b)
+              r = r2
+            }
+            _ => return wrong(r1, "a range to a class")
+          }
+        } else {
+          set = set.push(a).push(a)
+          r = r1
+        }
+      }
+      Anchor(_) => return wrong(r, "an assertion in a class")
+    }
+  }
+  let ranges = cased(normal(set), flags)
+  Ok((if negative { negated(ranges) } else { ranges }, moved(r, 1)))
+}
+
+// A character of a class, or an escape in it.
+fn class_char(r: Reading) -> Result[(Escaped, Reading), Error] =
+  if peek(r) == 92 { escape(r, true) } else { Ok((One(peek(r)), moved(r, 1))) }

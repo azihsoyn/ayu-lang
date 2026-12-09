@@ -2007,14 +2007,14 @@ their names (`'read' is a builtin function`), though a method may. The names, wh
 ```text
 accept arg_count assert assert_eq cancelled chan close conn_mark conn_peer conn_unmark
 db_begin db_close db_commit db_exec db_open db_query db_rollback db_take dom_attr
-dom_close dom_commit dom_on dom_open dom_text dom_value env_arg env_list env_lookup
-env_take eprint error failed file_exists fs_append fs_chunk fs_commit fs_create fs_list
-fs_range fs_read fs_stat fs_take fs_take_bytes fs_write hash_seed http_begin http_chunk
-http_close http_finish http_open http_range http_send http_take http_write is_open listen
-listen_on log_write monotonic_ns now_ns port print process_run process_take random_bits
-read read_bytes secure_bits set_deadline signal_cancel_on_stop signal_close signal_listen
-signal_next sleep stdin_read stdin_take stdio_is_terminal trace_enable trace_flags
-trace_ratio trace_sample unique_now_ns write write_bytes
+dom_close dom_commit dom_emit dom_on dom_open dom_text dom_value env_arg env_list
+env_lookup env_take eprint error failed file_exists fs_append fs_chunk fs_commit fs_create
+fs_list fs_range fs_read fs_stat fs_take fs_take_bytes fs_write hash_seed http_begin
+http_chunk http_close http_finish http_open http_range http_send http_take http_write
+is_open listen listen_on log_write monotonic_ns now_ns port print process_run process_take
+random_bits read read_bytes secure_bits set_deadline signal_cancel_on_stop signal_close
+signal_listen signal_next sleep stdin_read stdin_take stdio_is_terminal trace_enable
+trace_flags trace_ratio trace_sample unique_now_ns write write_bytes
 ```
 
 ## 7. Contracts and proofs
@@ -3456,9 +3456,55 @@ pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
 - **Updates in place.** The `App` is owned and passed along, never shared, so the state
   reaches `update` uniquely owned. A state that `update` rebuilds with the same shape
   reuses its memory (§9).
-- `ayu.js` exports `start(source, element, { print, onFailure })`. Without an element
-  (`null`), it keeps only the description, so `app.dispatch(handler, value)` and
+- `ayu.js` exports `start(source, element, { print, onFailure, onEmit })`. Without an
+  element (`null`), it keeps only the description, so `app.dispatch(handler, value)` and
   `app.html()` can drive and inspect an app under Node.
+- **An app and the page's JavaScript.** Some of a page is not the app's: an editor, a
+  worker, a library. `html.app_with_js(state, update, view, from_js)` makes an app that
+  works with it, in both directions, each in one place:
+  - `update` returns `(S, Array[html.Cmd])`: the next state, and what the JavaScript is
+    to do. `html.Emit(name, value)` hands it a string under a name, through the builtin
+    `dom_emit`; `onEmit(name, value)` gets it once the event that emitted it is handled,
+    so it may answer at once.
+  - What the JavaScript has to say, `app.send(name, value)`, becomes a message through
+    `from_js: fn(String, String) -> Option[M]`, or is dropped where it returns `None`.
+    Nothing else reaches the app from outside, so `from_js` lists all that can, whatever
+    the page shows at the time. It is read as an input's value is (handler `-1`, the name
+    and the value apart by a NUL), so it is at most 4096 bytes with its name: `send`
+    throws on more. *(later)* Any length.
+
+  `update` keeps no capabilities: it says what is to happen, and `std/html` does it after
+  drawing the page. `html.app(state, update, view)` is the same with no commands and
+  nothing heard. A name is a string, checked by neither side *(later: typed names)*, and
+  `ayu screens` takes only an `html.app` *(later: both)*.
+
+  ```ayu
+  import "std/html"
+
+  enum Msg { Run, Finished(String) }
+
+  fn update(running: Bool, msg: Msg) -> (Bool, Array[html.Cmd]) = match msg {
+    Run => (true, [html.Emit("run", "")])
+    Finished(_) => (false, [])
+  }
+
+  fn view(running: Bool) -> html.Html[Msg] =
+    html.button([html.on_click(Run)], [html.text(if running { "running" } else { "Run" })])
+
+  fn from_js(name: String, value: String) -> Option[Msg] = match name {
+    "finished" => Some(Finished(value))
+    _ => None
+  }
+
+  pub fn main() -> html.App[Bool, Msg] with Dom =
+    html.app_with_js(false, update, view, from_js)
+  ```
+
+  ```js
+  const app = await start("app.wasm", element, {
+    onEmit: (name) => name === "run" && work().then((r) => app.send("finished", r)),
+  });
+  ```
 - **The pages an app reaches** (a prototype). `html.screens(init, update, view, texts,
   depth)` uses every handler on each page, from the start, up to `depth` steps (an
   `oninput` once for each of `texts`), without a browser, and returns each page it

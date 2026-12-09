@@ -31,6 +31,11 @@
 //
 // Its page is drawn into the element, and each event is handed back to the
 // program, which draws the next page; only what changed is updated.
+//
+// An app made with `html.app_with_js` works with the page's JavaScript:
+// what it emits (`html.Emit(name, value)`) reaches the `onEmit(name, value)`
+// option once the event that emitted it is handled, and `app.send(name,
+// value)` hands it a message through its `from_js`.
 
 /** A failure of the Ayu program, as opposed to a bug in the loader. */
 export class AyuFailure extends Error {
@@ -89,16 +94,18 @@ export async function run(source, options = {}) {
  * Starts the web app at `source`: calls its `main`, which draws the first
  * page into `mount` (an element; or `null`, to keep only the description of
  * the page, as `app.tree`). Returns the running app: `app.dispatch(handler,
- * value)` handles an event as the page does, and `app.html()` describes the
- * page as HTML text.
+ * value)` handles an event as the page does, `app.send(name, value)` hands
+ * the app what the JavaScript has to say, and `app.html()` describes the
+ * page as HTML text. `onEmit(name, value)` gets what the app emits.
  */
 export async function start(source, mount, options = {}) {
   const {
     print = console.log,
     eprint = console.error,
     onFailure = (e) => console.error(e),
+    onEmit = () => {},
   } = options;
-  const view = { mount, tree: [], value: "" };
+  const view = { mount, tree: [], value: "", emitted: [] };
   const { module, instance } = await load(source, print, view, eprint);
   const { main, ayu_dispatch } = instance.exports;
   if (typeof ayu_dispatch !== "function") {
@@ -111,6 +118,13 @@ export async function start(source, mount, options = {}) {
       const failure = explain(module, instance);
       throw failure ? new AyuFailure(failure) : e;
     }
+  };
+  // What the app emitted while it ran, handed on once it is done, so that
+  // `onEmit` may send the app a message.
+  const flush = () => {
+    const emitted = view.emitted;
+    view.emitted = [];
+    for (const [name, value] of emitted) onEmit(name, value);
   };
   let handle = guard(() => main());
   const app = {
@@ -126,8 +140,22 @@ export async function start(source, mount, options = {}) {
       const current = handle;
       // The program owns the app it is given; if it fails, nothing is left.
       handle = null;
-      handle = guard(() => ayu_dispatch(current, BigInt(handler)));
-      view.value = "";
+      try {
+        handle = guard(() => ayu_dispatch(current, BigInt(handler)));
+      } finally {
+        view.value = "";
+      }
+      flush();
+    },
+    send(name, value = "") {
+      // Handler -1 is what the JavaScript sends: its name, a NUL, its value.
+      const sent = `${name}\0${value}`;
+      if (String(name).includes("\0")) throw new Error("a name to send has no NUL");
+      // The app reads it as it reads an input's value (SPEC §10.4).
+      if (new TextEncoder().encode(sent).length > 4096) {
+        throw new Error(`what is sent is at most 4096 bytes with its name: ${name}`);
+      }
+      app.dispatch(-1, sent);
     },
   };
   view.dispatch = (handler, value) => {
@@ -256,6 +284,9 @@ export function hostImports(print = console.log, view = null, eprint = console.e
           }
           view.tree = tree;
         }
+      },
+      emit: (name, value) => {
+        if (view) view.emitted?.push([str(name), str(value)]);
       },
       value: (buf, cap) => {
         const bytes = new TextEncoder().encode(view ? view.value : "");

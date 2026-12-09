@@ -2281,18 +2281,56 @@ impl[K: Hash + Eq + Ord, V] Map[K, V] {
     out
   }
 
-  // The map with `key` set to `f` of the value it had, if any. The value is
-  // taken out of the map first, so `f` is given one that nothing else
-  // holds, and what it does to it (an `insert` into a map in this map, a
-  // `push`) happens in place.
+  // The map with `key` set to `f` of the value it had, if any: one hash
+  // and one search, as an `insert`. The value is taken out of the map
+  // first, so `f` is given one that nothing else holds, and what it does to
+  // it (an `insert` into a map in this map, a `push`) happens in place. Its
+  // place holds another of the map's values meanwhile (an array has no
+  // empty slot), or the map is one entry shorter when it has no other.
   fn update[e](self, key: K, f: fn(Option[V]) -> V with e) -> Map[K, V] with e {
-    let at = map_find(self, key, key.hash(hash_seed()))
-    if at < 0 {
-      return self.insert(key, f(None))
+    let h = key.hash(hash_seed())
+    var index = self.index
+    var hashes = self.hashes
+    var keys = self.keys
+    var vals = self.vals
+    var mask = self.mask
+    let ordered = self.ordered
+    var i = h.bit_and(mask)
+    while true {
+      let p = index.raw_get(i)
+      if p == 0 {
+        let value = f(None)
+        let n = keys.len()
+        let still = ordered && (n == 0 || keys.raw_get(n - 1).compare(key) < 0)
+        hashes = hashes.raw_push(h)
+        keys = keys.raw_push(key)
+        vals = vals.raw_push(value)
+        // Three quarters full at most.
+        if (n + 1) * 4 > (mask + 1) * 3 {
+          mask = mask * 2 + 1
+          index = map_index(hashes, mask)
+        } else {
+          index = index.raw_set(i, n + 1)
+        }
+        return Map { index: index, hashes: hashes, keys: keys, vals: vals, mask: mask, ordered: still }
+      }
+      if hashes.raw_get(p - 1) == h && keys.raw_get(p - 1) == key {
+        let at = p - 1
+        let n = vals.len()
+        let old = vals.raw_get(at)
+        if n == 1 {
+          vals = vals.raw_pop()
+          vals = vals.raw_push(f(Some(old)))
+        } else {
+          let other = vals.raw_get(if at == 0 { n - 1 } else { 0 })
+          vals = vals.raw_set(at, other)
+          vals = vals.raw_set(at, f(Some(old)))
+        }
+        return Map { index: index, hashes: hashes, keys: keys, vals: vals, mask: mask, ordered: ordered }
+      }
+      i = (i + 1).bit_and(mask)
     }
-    let old = self.vals.raw_get(at)
-    let rest = self.remove(key)
-    rest.insert(key, f(Some(old)))
+    Map { index: index, hashes: hashes, keys: keys, vals: vals, mask: mask, ordered: ordered }
   }
 
   // The map of the pairs; a later pair's value wins over an earlier one's.

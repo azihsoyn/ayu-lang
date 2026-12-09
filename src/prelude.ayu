@@ -1174,6 +1174,26 @@ fn peer_address(conn: Conn) -> Option[(String, Int)] with Net {
   }
 }
 
+// A line of standard input, without its line break (`\n` or `\r\n`);
+// None at the end of the input. Bytes that are not UTF-8 are read as
+// U+FFFD. Under `ayu test` there is no input: None.
+fn read_line() -> Option[String] with Stdio {
+  let n = stdin_read(0)
+  if n < 0 { None } else { Some(stdin_take(n)) }
+}
+
+// The rest of standard input, as text; "" at its end.
+fn read_input() -> String with Stdio {
+  let n = stdin_read(1)
+  if n < 0 { "" } else { stdin_take(n) }
+}
+
+// Whether standard input, output or error is a terminal, rather than a
+// file or a pipe: whether to color, or to ask. Under `ayu test`, false.
+fn stdin_is_terminal() -> Bool with Stdio = stdio_is_terminal(0)
+fn stdout_is_terminal() -> Bool with Stdio = stdio_is_terminal(1)
+fn stderr_is_terminal() -> Bool with Stdio = stdio_is_terminal(2)
+
 // A random Int from `lo` up to, but not including, `hi`.
 fn random_int(lo: Int, hi: Int) -> Int with Random
   requires lo < hi

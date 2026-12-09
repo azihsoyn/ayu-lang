@@ -173,6 +173,15 @@ pub enum Builtin {
     /// Whether a deadline has passed. Called by `ayu.cancelled`, not by
     /// programs.
     ClockPassed,
+    /// `stdin_read(whole)`: a line of standard input (`whole` 0) or the
+    /// rest of it (1), left for `stdin_take`; `-1` at its end. The
+    /// prelude's: `read_line()`, `read_input()`.
+    StdinRead,
+    /// `stdin_take(n)`: the text `stdin_read` left.
+    StdinTake,
+    /// `stdio_is_terminal(fd)`: whether standard input (0), output (1) or error
+    /// (2) is a terminal. The prelude's: `stdout_is_terminal()`, ...
+    IsTerminal,
     /// `unique_now_ns()`: the time, after every reading it gave before in
     /// the process (SPEC §6.1). The prelude's: `Time.now_unique()`.
     ClockUnique,
@@ -305,10 +314,13 @@ pub const ERROR_CAP: u32 = 512;
 pub const READ_CAP: u32 = 4096;
 
 impl Builtin {
-    pub const ALL: [Builtin; 74] = [
+    pub const ALL: [Builtin; 77] = [
         Builtin::Print,
         Builtin::PrintStr,
         Builtin::Eprint,
+        Builtin::StdinRead,
+        Builtin::StdinTake,
+        Builtin::IsTerminal,
         Builtin::Listen,
         Builtin::ListenOn,
         Builtin::ReadBytes,
@@ -388,6 +400,9 @@ impl Builtin {
             Builtin::Print => "print",
             Builtin::PrintStr => "print_str",
             Builtin::Eprint => "eprint",
+            Builtin::StdinRead => "stdin_read",
+            Builtin::StdinTake => "take",
+            Builtin::IsTerminal => "is_terminal",
             Builtin::Listen => "listen",
             Builtin::Accept => "accept",
             Builtin::Port => "port",
@@ -492,7 +507,10 @@ impl Builtin {
 
     /// Whether the builtin makes a string the host left: `env_take(n)`.
     pub fn takes(self) -> bool {
-        matches!(self, Builtin::EnvTake | Builtin::FsTake | Builtin::DbTake)
+        matches!(
+            self,
+            Builtin::EnvTake | Builtin::FsTake | Builtin::DbTake | Builtin::StdinTake
+        )
     }
 
     /// Whether the host only reads the builtin's arguments: the caller keeps
@@ -567,6 +585,7 @@ impl Builtin {
             Builtin::EnvTake
             | Builtin::FsTake
             | Builtin::DbTake
+            | Builtin::StdinTake
             | Builtin::HttpTake
             | Builtin::FsTakeBytes => (vec![Types::BOOL, Types::BOOL], Types::UNIT),
             _ => (self.params(), self.ret()),
@@ -620,6 +639,8 @@ impl Builtin {
             Builtin::DbTake => "db_take",
             Builtin::LogWrite => "log_write",
             Builtin::HttpTake => "http_take",
+            Builtin::StdinTake => "stdin_take",
+            Builtin::IsTerminal => "stdio_is_terminal",
             b => b.name(),
         }
     }
@@ -628,6 +649,7 @@ impl Builtin {
         match self {
             Builtin::Print => vec![Types::INT],
             Builtin::PrintStr | Builtin::Eprint => vec![Types::STRING],
+            Builtin::StdinRead | Builtin::StdinTake | Builtin::IsTerminal => vec![Types::INT],
             Builtin::Listen => vec![Types::INT],
             Builtin::ListenOn => vec![Types::STRING, Types::INT],
             Builtin::ReadBytes => vec![Types::CONN],
@@ -733,7 +755,11 @@ impl Builtin {
             | Builtin::FsWrite
             | Builtin::FsList => Types::INT,
             Builtin::FsExists => Types::BOOL,
-            Builtin::EnvTake | Builtin::FsTake | Builtin::DbTake => Types::STRING,
+            Builtin::EnvTake | Builtin::FsTake | Builtin::DbTake | Builtin::StdinTake => {
+                Types::STRING
+            }
+            Builtin::StdinRead => Types::INT,
+            Builtin::IsTerminal => Types::BOOL,
             Builtin::DbOpen
             | Builtin::DbQuery
             | Builtin::DbExec
@@ -765,7 +791,12 @@ impl Builtin {
     /// The capability a call to this builtin needs. It also decides the Wasm import module.
     pub fn effect(self) -> Effect {
         match self {
-            Builtin::Print | Builtin::PrintStr | Builtin::Eprint => Effect::Stdio,
+            Builtin::Print
+            | Builtin::PrintStr
+            | Builtin::Eprint
+            | Builtin::StdinRead
+            | Builtin::StdinTake
+            | Builtin::IsTerminal => Effect::Stdio,
             Builtin::DomOpen
             | Builtin::DomAttr
             | Builtin::DomOn
@@ -7448,6 +7479,19 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                         );
                     }
                     // The clock is read through `Time.now()` and `Instant.now()`.
+                    if matches!(
+                        b,
+                        Builtin::StdinRead | Builtin::StdinTake | Builtin::IsTerminal
+                    ) && !self.decl.prelude
+                    {
+                        return self.err(
+                            span,
+                            format!(
+                                "'{}' is the prelude's; call read_line(), read_input(), stdin_is_terminal(), stdout_is_terminal() or stderr_is_terminal()",
+                                b.source_name()
+                            ),
+                        );
+                    }
                     if b == Builtin::ConnPeer && !self.decl.prelude {
                         return self.err(
                             span,

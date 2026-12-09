@@ -576,12 +576,13 @@ fn run_payload(kind: Kind, payload: &[u8], debug: bool) -> anyhow::Result<()> {
                 )
             };
             let sites = p.sites.to_vec();
+            let entry = crate::entry::entry("main", crate::entry::Ends::of_module(&sites));
             let called = match p.greent {
                 Some(code) if options.greent_fits() => {
                     // Safety: as below.
                     let loaded =
                         unsafe { crate::runtime::GreentCode::new(code) }?.map_err(misfit)?;
-                    loaded.call(sites.clone(), "main", &[], options)
+                    loaded.call(sites.clone(), entry, &[], options)
                 }
                 _ => {
                     // Safety: the code is the payload `ayu build --exe` wrote,
@@ -591,7 +592,7 @@ fn run_payload(kind: Kind, payload: &[u8], debug: bool) -> anyhow::Result<()> {
                         crate::runtime::Runner::precompiled(p.code, p.threaded, sites.clone())
                     }
                     .map_err(misfit)?;
-                    runner.call("main", &[], options)
+                    runner.call(entry, &[], options)
                 }
             };
             (called, sites)
@@ -599,7 +600,12 @@ fn run_payload(kind: Kind, payload: &[u8], debug: bool) -> anyhow::Result<()> {
         // A module with threads runs on greent, compiled here.
         #[cfg(feature = "runner")]
         Kind::Wasm => (
-            crate::runtime::run_with(payload, "main", &[], options),
+            crate::runtime::run_with(
+                payload,
+                crate::entry::entry("main", crate::entry::Ends::of_module(payload)),
+                &[],
+                options,
+            ),
             payload.to_vec(),
         ),
         #[cfg(not(feature = "runner"))]
@@ -609,11 +615,20 @@ fn run_payload(kind: Kind, payload: &[u8], debug: bool) -> anyhow::Result<()> {
              build the executable again with an ayu that has this runner's target"
         ),
     };
-    let (host, failure) = match called {
-        Ok((_, host)) => (host, None),
+    // `main`'s exit status (SPEC §6.1).
+    let ends = crate::entry::Ends::of_module(&sites);
+    let (host, failure, status) = match called {
+        Ok((result, host)) => {
+            let entry = crate::entry::entry("main", ends);
+            match crate::entry::status(entry, ends, result) {
+                Some(Err(e)) => (host, Some(e), 0),
+                Some(Ok(status)) => (host, None, status),
+                None => (host, None, 0),
+            }
+        }
         Err(e) => {
             let f = e.downcast::<crate::runtime::Failure>()?;
-            (f.host, Some(f.message))
+            (f.host, Some(f.message), 0)
         }
     };
     if let (Some(rec), Some(url)) = (&host.trace, &otlp) {
@@ -637,6 +652,12 @@ fn run_payload(kind: Kind, payload: &[u8], debug: bool) -> anyhow::Result<()> {
     }
     if let Some(msg) = failure {
         bail!("{msg}");
+    }
+    if status != 0 {
+        use std::io::Write;
+        let _ = std::io::stdout().flush();
+        let _ = std::io::stderr().flush();
+        std::process::exit(status);
     }
     Ok(())
 }

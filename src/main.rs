@@ -1173,7 +1173,10 @@ fn real_main() -> Result<()> {
                     }
                 }
             };
-            let name = name.as_str();
+            // A `main` that returns a `Result` runs through the function
+            // that makes its exit status (SPEC §6.1).
+            let ends = ayu::entry::Ends::of_module(&wasm);
+            let name = ayu::entry::entry(name.as_str(), ends);
             let options = ayu::runtime::RunOptions {
                 echo: true,
                 trace: tracing,
@@ -1212,9 +1215,19 @@ fn real_main() -> Result<()> {
                 eprintln!(
                     "{input} is a web app: its page is drawn only in a browser. Build it with `ayu build {input} --target web`; `ayu test` runs its logic here"
                 );
-            } else if let Some(v) = result {
-                println!("=> {v}");
             }
+            // `main`'s exit status; another function's result is shown.
+            let status = match ayu::entry::status(name, ends, result) {
+                Some(Ok(status)) => status,
+                Some(Err(e)) if failure.is_none() => bail!("{e}"),
+                Some(Err(_)) => 0,
+                None => {
+                    if let Some(v) = result {
+                        println!("=> {v}");
+                    }
+                    0
+                }
+            };
             let mut failure = failure;
             if let Some(r) = &replay {
                 if let Some(file) = &record_file {
@@ -1282,6 +1295,7 @@ fn real_main() -> Result<()> {
             if let Some(msg) = failure {
                 bail!("{msg}");
             }
+            exit_with(status);
             Ok(())
         }
         _ => bail!("{USAGE}"),
@@ -2010,4 +2024,15 @@ fn perf_hints(input: &Path, spans: &[ayu::trace::Span]) -> String {
         out.push_str(&format!("  ... and {small} more under 1% of the run\n"));
     }
     out
+}
+
+/// Ends the process with `status` when it is not 0 (`main`'s, SPEC §6.1),
+/// after what was printed is written out.
+fn exit_with(status: i32) {
+    if status != 0 {
+        use std::io::Write;
+        let _ = std::io::stdout().flush();
+        let _ = std::io::stderr().flush();
+        std::process::exit(status);
+    }
 }

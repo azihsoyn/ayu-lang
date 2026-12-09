@@ -247,6 +247,7 @@ impl Loader<'_> {
         }
         if path.is_empty() {
             add_app_dispatch(&mut items);
+            add_main_status(&mut items);
         } else {
             // Tests run only for the package being tested.
             items.retain(|item| !matches!(item, Item::Fn(f) if f.test.is_some()));
@@ -454,6 +455,42 @@ fn add_app_dispatch(items: &mut Vec<Item>) {
     f.body = rename_call(f.body, "dispatch", "std/html.dispatch");
     f.params[0].ty = ret.clone();
     f.ret = Some(ret);
+    items.push(Item::Fn(f));
+}
+
+/// For a `main` that returns `Result[(), String]`, the function a run
+/// calls in its place (SPEC §6.1, "Exit status"): the error on standard
+/// error, and the status 1.
+fn add_main_status(items: &mut Vec<Item>) {
+    use crate::ast::TypeExpr;
+    let Some(effects) = items.iter().find_map(|i| match i {
+        Item::Fn(f) if f.name == "main" && f.params.is_empty() && f.test.is_none() => {
+            match &f.ret {
+                Some(TypeExpr::Named(n, args, _))
+                    if n == "Result"
+                        && matches!(args.as_slice(), [TypeExpr::Unit(_), TypeExpr::Named(s, a, _)] if s == "String" && a.is_empty()) =>
+                {
+                    Some(f.effects.iter().map(|(e, _)| e.clone()).collect::<Vec<_>>())
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    }) else {
+        return;
+    };
+    let mut with = vec!["Stdio".to_string()];
+    with.extend(effects.into_iter().filter(|e| e != "Stdio"));
+    let src = format!(
+        "pub fn {}() -> Int with {} = match main() {{\n  Ok(_) => 0\n  Err(e) => {{\n    eprint(e)\n    1\n  }}\n}}\n",
+        crate::entry::STATUS_EXPORT,
+        with.join(", ")
+    );
+    let tokens = lexer::lex(&src).expect("the status function lexes");
+    let mut program = parser::parse(tokens, &src).expect("the status function parses");
+    let Some(Item::Fn(f)) = program.items.pop() else {
+        unreachable!("one function")
+    };
     items.push(Item::Fn(f));
 }
 

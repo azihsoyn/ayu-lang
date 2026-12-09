@@ -418,8 +418,16 @@ fn add_prelude(program: &mut ast::Program) {
         }
         for item in unit {
             let mut item = (*item).clone();
-            if let ast::Item::Fn(f) = &mut item {
-                f.prelude = true;
+            let prelude_attr = || ast::Attribute {
+                name: parser::PRELUDE_ATTR.to_string(),
+                args: Vec::new(),
+                span: error::Span::default(),
+            };
+            match &mut item {
+                ast::Item::Fn(f) => f.prelude = true,
+                ast::Item::Struct(s) => s.attrs.push(prelude_attr()),
+                ast::Item::Enum(e) => e.attrs.push(prelude_attr()),
+                _ => {}
             }
             if !renamed.is_empty() {
                 rename_types(&mut item, &renamed);

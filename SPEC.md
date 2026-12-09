@@ -554,6 +554,46 @@ fn describe(id: UserId) -> String = match id {
 - *(later)* Type parameters (`newtype Ids[T] = Array[T]`), and deriving `Json` (as the
   value it wraps).
 
+**Time (implemented).** Three opaque newtypes of the prelude, each a count of
+nanoseconds in an `Int`:
+
+| Type | What it is | Made by |
+|---|---|---|
+| `Duration` | a length of time, up to about 292 years either way | `Duration.ns(n)`, `.us`, `.ms`, `.s`, `.min`, `.h`, `Duration.zero()`, `Duration.parse("1h30m")` |
+| `Instant` | a reading of the monotonic clock, for measuring | `Instant.now()` (needs `Clock`) |
+| `Time` | a moment in UTC, from 1677-09-21 to 2262-04-11 | `Time.now()` (needs `Clock`), `Time.unix(s)`, `.unix_ms`, `.unix_ns`, `Time.parse_rfc3339(text)` |
+
+```ayu
+fn timed(start: Instant) -> String with Clock {
+  let took = start.elapsed()
+  if took > Duration.ms(200) { "slow: ${took}" } else { "ok" }
+}
+```
+
+- A unit is always said: `Duration.ms(200)`, never a bare `200`. The constructors are
+  hidden (`Duration(5)` is an error outside the prelude), so this is the one way to make
+  one, and an `Int` of milliseconds is never taken for one of seconds.
+- `Duration`: `+`, `-` and unary `-` (`Add`, `Sub`, `Neg`), `Eq`, `Ord` and `Hash`;
+  `d.times(n)`, `d.div(n)`, `d.abs()`, `d.truncate(m)` and `d.round(m)`; `d.as_ns()`,
+  `.as_us()`, `.as_ms()`, `.as_s()` (whole units, toward zero) and `.as_s_float()`. It
+  shows as Go shows one (`1h2m3.5s`, `1.5s`, `200ms`, `3µs`, `0s`), and
+  `Duration.parse` reads what Go's `time.ParseDuration` reads (a sign, then numbers with
+  units `ns`, `us` or `µs`, `ms`, `s`, `m`, `h`, as in `-1.5h` or `2h45m`), exact to the
+  nanosecond, with an `Err` that says what is wrong.
+- `Instant`: `i.since(earlier)` and `i.elapsed()` give a `Duration`; `i.add(d)`,
+  `i.sub(d)`; `Eq`, `Ord`, `Hash`. It does not show: its number means nothing outside the
+  run.
+- `Time`: `t.since(earlier)`, `t.add(d)`, `t.sub(d)`; `t.as_unix()` (seconds, rounded
+  down), `.as_unix_ms()`, `.as_unix_ns()`; `Eq`, `Ord`, `Hash`. It shows in RFC 3339,
+  with as many digits of the second as it needs (`2026-01-01T00:00:00.5Z`), and
+  `Time.parse_rfc3339` reads what Go's `time.Parse(time.RFC3339, ...)` reads, with any
+  offset (`+09:00`). A moment outside its range is an `Err` when read, and a contract
+  failure for `Time.unix` and `Time.unix_ms`.
+- Measuring and telling the time are kept apart: an `Instant` is not a `Time`, so a
+  duration measured across a change of the wall clock is still right.
+- *(later)* Calendar fields and arithmetic (year, month, weekday, adding months), time
+  zones, other formats, and `Json` for the three.
+
 *(later)* Type aliases:
 
 ```ayu later

@@ -30,6 +30,11 @@ status = "implemented"
 spec = "4"
 
 [[feature]]
+id = "time-types"
+status = "implemented"
+spec = "4"
+
+[[feature]]
 id = "traits"
 status = "implemented"
 spec = "4"

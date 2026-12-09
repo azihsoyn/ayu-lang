@@ -3481,8 +3481,12 @@ pub fn main() with Stdio {
 - **`ayu fmt`** lays out the code around markup and keeps an element as written, its
   lines moved with the line it starts on (not where spaces are content, in `<pre>` and
   `<textarea>`).
-- Not yet: laying out markup itself; `$for`'s `key` is read but not used; markup with no
-  events must be given its type (`Html[()]`), as nothing decides `M`. Static parts are not kept apart from holes (each `view` builds the whole tree).
+- **Markup without events.** Markup whose message type nothing decides (it has no event,
+  and is not where an `Html[M]` is expected) is an `Html[()]`, so `let p = <p>hi</p>` needs
+  no annotation. *(later)* An `Html` that can have no messages, so that an event on a
+  static page is a type error: `Never` cannot be written yet.
+- Not yet: laying out markup itself; `$for`'s `key` is read but not used. Static parts are
+  not kept apart from holes (each `view` builds the whole tree).
 
 ### 10.5 Component model *(later)*
 

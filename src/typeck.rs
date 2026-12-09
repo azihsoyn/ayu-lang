@@ -4290,11 +4290,32 @@ impl<'g, 'a> FnChecker<'g, 'a> {
 
     /// Replaces solved inference variables in every type, and reports any that remain.
     fn finish(&mut self, body: &mut TExpr) -> Result<(), CompileError> {
+        self.default_markup_messages();
         let mut frame = std::mem::take(&mut self.cur);
         let result = self.finish_locals(&mut frame);
         self.cur = frame;
         result?;
         self.zonk_expr(body)
+    }
+
+    /// Markup whose message type nothing decides (no event, and not where
+    /// an `Html[M]` is expected) is an `Html[()]` (SPEC §10.4): the `M` of a
+    /// call of `std/html.element` still open at the end is `()`.
+    fn default_markup_messages(&mut self) {
+        let open: Vec<Ty> = self
+            .var_origins
+            .iter()
+            .filter(|(_, fi, i, _)| {
+                let decl = &self.g.sigs[*fi].decl;
+                decl.name == "std/html.element" && decl.generics[*i] == "M"
+            })
+            .map(|(t, ..)| *t)
+            .collect();
+        for t in open {
+            if matches!(self.types.kind(self.shallow(t)), TyKind::Var(_)) {
+                self.unify(t, Types::UNIT);
+            }
+        }
     }
 
     /// Applies the solution to a frame's locals; all must be known by now.

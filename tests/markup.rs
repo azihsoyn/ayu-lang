@@ -6,7 +6,10 @@ use std::path::PathBuf;
 
 /// Runs `src` as a program with `ayu run`: (success, stdout, stderr).
 fn run(name: &str, src: &str) -> (bool, String, String) {
-    let dir = std::env::temp_dir().join(format!("ayu-markup-{}", std::process::id()));
+    // A project per program: tests run at once, and each writes its ayu.toml.
+    let dir = std::env::temp_dir()
+        .join(format!("ayu-markup-{}", std::process::id()))
+        .join(name);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
         dir.join("ayu.toml"),
@@ -172,11 +175,35 @@ pub fn main() with Stdio {
   let x = 1
   print("${x < 2}")
   print("${small(1, 2)}")
-  let h: html.Html[()] = if x<2 { <i>yes</i> } else { <i>no</i> }
+  let h = if x<2 { <i>yes</i> } else { <i>no</i> }
   print(html.render(h))
 }
 "#;
     assert_eq!(printed("lt", src), "true\ntrue\n<i>yes</i>\n");
+}
+
+#[test]
+fn markup_without_events_needs_no_type() {
+    // Nothing decides the message type of these: it is (). Where an
+    // Html[M] is expected, or an event says, it is that.
+    let src = r#"import "std/html"
+
+enum Msg { Go }
+
+fn title(s: String) -> html.Html[Msg] = <h1>${s}</h1>
+
+pub fn main() with Stdio {
+  let p = <p>hello</p>
+  print(html.render(p))
+  let parts = [<b>a</b>, <i>b</i>]
+  print(html.render(<div>${parts}</div>))
+  print(html.render(<div>${title("x")}<button onclick=${Go}>go</button></div>))
+}
+"#;
+    assert_eq!(
+        printed("static", src),
+        "<p>hello</p>\n<div><b>a</b><i>b</i></div>\n<div><h1>x</h1><button>go</button></div>\n"
+    );
 }
 
 #[test]

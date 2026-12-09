@@ -7522,9 +7522,10 @@ fn when(text: String) -> Result[Option[Time], uuid.Error] {
   `random_bytes` (§6.1): the system's secure random bytes, which a recording keeps and
   `ayu test` draws from its seed, so a test gets the same UUIDs each time. A v4 is 122
   random bits. A v7 is the milliseconds since 1970, then the rest of the millisecond in
-  12 bits (RFC 9562's method 3), then 62 random bits: ones made in one millisecond are
-  in order to a quarter of a microsecond, and two made closer are in either order, since
-  nothing is kept between calls. A UUID is not a secret; a token is `secure_bytes`.
+  20 bits (RFC 9562's method 3), then 54 random bits. Its time is `Time.now_unique()`
+  (§4), which no two readings in a process share: **every v7 a process makes is after
+  the ones it made before**, from any task, as PostgreSQL 18's `uuidv7()` keeps them in
+  order in one connection. A UUID is not a secret; a token is `secure_bytes`.
 - Not made: the other versions (v1, v3, v5, v6, v8),
   which v4 and v7 do the work of; ULID, which is no standard (a package, under `x/`).
 - `examples/uuid.ayu` tests each of the above; its readings, versions, bytes, order and

@@ -10,7 +10,7 @@ cd "$(dirname "$0")"
 cargo build --quiet --locked --release -p ayu-playground --target wasm32-unknown-unknown
 # The bar under each editor is an Ayu app (site/controls).
 cargo run --quiet --locked -p ayu-lang --bin ayu -- build controls --target web \
-  -o "${CARGO_TARGET_DIR:-../target}/site-controls"
+  -o "${CARGO_TARGET_DIR:-../target}/site-controls" >/dev/null
 cargo run --quiet --locked -p ayu-site-gen
 command=${1:-build}
 [ $# -gt 0 ] && shift

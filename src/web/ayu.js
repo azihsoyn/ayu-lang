@@ -419,15 +419,16 @@ function patch(parent, node, old, now, view) {
   for (const name of Object.keys(old.attrs)) {
     if (!(name in now.attrs)) {
       node.removeAttribute(name);
-      if (name === "value") node.value = "";
+      if (name === "value" && /^(input|textarea|select)$/i.test(node.tagName ?? "")) node.value = "";
       if (name === "checked") node.checked = false;
     }
   }
   for (const [name, value] of Object.entries(now.attrs)) {
-    setAttr(node, name, value, old.attrs[name]);
+    if (name !== "value") setAttr(node, name, value, old.attrs[name]);
   }
   listen(node, now.events, view);
   patchChildren(node, old.children, now.children, view);
+  if ("value" in now.attrs) setAttr(node, "value", now.attrs.value, old.attrs.value);
   return node;
 }
 
@@ -437,18 +438,24 @@ function create(n, view) {
   }
   const node = document.createElement(n.tag);
   for (const [name, value] of Object.entries(n.attrs)) {
-    setAttr(node, name, value, undefined);
+    if (name !== "value") setAttr(node, name, value, undefined);
   }
   listen(node, n.events, view);
   for (const c of n.children) {
     node.appendChild(create(c, view));
   }
+  if ("value" in n.attrs) setAttr(node, "value", n.attrs.value, undefined);
   return node;
 }
 
-/** `value` and `checked` are what the user sees: set the property. */
+/**
+ * What the user edits, the `value` of an input, a textarea or a select, and
+ * `checked`, are set as properties. `value` is set after the children, so
+ * that a select has the option it names; elsewhere (an option, a button) it
+ * is an attribute.
+ */
 function setAttr(node, name, value, old) {
-  if (name === "value") {
+  if (name === "value" && /^(input|textarea|select)$/i.test(node.tagName ?? "")) {
     if (node.value !== value) node.value = value;
   } else if (name === "checked") {
     node.checked = value !== "false";

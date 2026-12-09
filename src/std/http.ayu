@@ -32,6 +32,7 @@ import "std/base64"
 import "std/gzip"
 import "std/ip"
 import "std/json"
+import "std/url" as urls
 
 // A request. `path` is as it was sent, without the query: `/todos/3`.
 // `query` is what followed the `?`, and `headers` are in the order sent.
@@ -511,6 +512,125 @@ impl[A: Sent, B: Sent] Sent for (A, B) {
 
 impl[A: Sent, B: Sent, C: Sent] Sent for (A, B, C) {
   fn read(req: Request, at: Route) -> Result[(A, B, C), Error] = Ok((A.read(req, at)?, B.read(req, at)?, C.read(req, at)?))
+}
+
+// A request to an endpoint, as a page sends it (`html.call`, SPEC §10.6):
+// the method, the path with its `:name` parts and its query filled in, and
+// the body as JSON, if there is one. It shows as its method and path, and
+// never its query or body, which may hold what is not for a log.
+pub struct Call derives Eq {
+  method: String
+  url: String
+  body: Option[String]
+}
+
+impl Show for Call {
+  fn to_string(self) -> String = self.method + " " + match self.url.find("?") {
+    Some(i) => self.url.substring(0, i)
+    None => self.url
+  }
+}
+
+impl[Req: Asked, Res] Endpoint[Req, Res] {
+  // The request that sends `req` to this endpoint: what `Sent` reads on
+  // the server, written the other way round.
+  pub fn call(self, req: Req) -> Call = req.ask(Call { method: self.method, url: self.path, body: None })
+}
+
+// What can be sent to an endpoint from a page: the counterpart of `Sent`,
+// which puts into a request what `Sent` reads out of it.
+pub trait Asked {
+  fn ask(self, call: Call) -> Call
+}
+
+impl Asked for () {
+  fn ask(self, call: Call) -> Call = call
+}
+
+impl[T: json.ToJson] Asked for Path[T] {
+  // Each `:name` part of the path is the field of that name.
+  fn ask(self, call: Call) -> Call {
+    let Path(x) = self
+    let parts = texts_of(json.value(x))
+    let (path, query) = match call.url.find("?") {
+      Some(i) => (call.url.substring(0, i), call.url.substring(i, call.url.len()))
+      None => (call.url, "")
+    }
+    let filled = path.split("/").map(fn(segment: String) -> String {
+      if segment.starts_with(":") {
+        match parts.find(fn(p: (String, String)) -> Bool { p.0 == segment.substring(1, segment.len()) }) {
+          Some((_, text)) => urls.encode(text)
+          None => segment
+        }
+      } else {
+        segment
+      }
+    }).join("/")
+    Call { method: call.method, url: filled + query, body: call.body }
+  }
+}
+
+impl[T: json.ToJson] Asked for Query[T] {
+  // Each field is a name of the query, and a field that is `None` is left
+  // out.
+  fn ask(self, call: Call) -> Call {
+    let Query(x) = self
+    var url_ = call.url
+    for (name, text) in texts_of(json.value(x)) {
+      url_ = url_ + (if url_.contains("?") { "&" } else { "?" }) + urls.encode(name) + "=" + urls.encode(text)
+    }
+    Call { method: call.method, url: url_, body: call.body }
+  }
+}
+
+impl[T: json.ToJson] Asked for Body[T] {
+  fn ask(self, call: Call) -> Call {
+    let Body(x) = self
+    Call { method: call.method, url: call.url, body: Some(json.write(x)) }
+  }
+}
+
+impl[A: Asked, B: Asked] Asked for (A, B) {
+  fn ask(self, call: Call) -> Call {
+    let (a, b) = self
+    b.ask(a.ask(call))
+  }
+}
+
+impl[A: Asked, B: Asked, C: Asked] Asked for (A, B, C) {
+  fn ask(self, call: Call) -> Call {
+    let (a, b, c) = self
+    c.ask(b.ask(a.ask(call)))
+  }
+}
+
+// The fields of an object as texts, as a path or a query writes them: a
+// string as it is, anything else as JSON, an array as a name for each of
+// its items. A field that is null is left out.
+fn texts_of(v: json.Value) -> Array[(String, String)] = match v {
+  json.Object(fields) => {
+    var out: Array[(String, String)] = []
+    for (name, field) in fields {
+      match field {
+        json.Null => {}
+        json.Array(items) => {
+          for item in items {
+            out = out.push((name, text_of(item)))
+          }
+        }
+        other => {
+          out = out.push((name, text_of(other)))
+        }
+      }
+    }
+    out
+  }
+  _ => []
+}
+
+fn text_of(v: json.Value) -> String = match v {
+  json.String(s) => s
+  other => json.write(other)
 }
 
 // Whether a `Content-Type` is JSON: `application/json`, or a type that

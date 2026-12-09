@@ -1,5 +1,6 @@
 // Commands of std/html (SPEC §10.4): what `update` returns besides the next
-// state, carried out once the page is drawn. Here, timers.
+// state, carried out once the page is drawn: timers, and calls to the
+// page's own server (SPEC §10.6).
 mod common;
 use common::*;
 
@@ -130,6 +131,182 @@ console.log(lines.join("\n"));
             r#"<div><button onclick="0">Save</button><span> 3</span></div>"#,
             r#"<div><button onclick="0">Save</button><span>saved 3</span></div>"#,
             r#"<div><button onclick="0">Save</button><span> 3</span></div>"#,
+        ],
+        "{}",
+        String::from_utf8_lossy(&node.stderr)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+const CALLS: &str = r#"
+import "std/html"
+import "std/http"
+import "std/json"
+
+struct Todo derives Eq, Show, Json {
+  id: Int
+  text: String
+}
+
+struct NewTodo derives Json {
+  text: String
+}
+
+struct At derives Json {
+  id: Int
+}
+
+fn add_todo() -> http.Endpoint[http.Body[NewTodo], Todo] = http.post("/todos").status(201)
+
+fn remove_todo() -> http.Endpoint[http.Path[At], ()] = http.delete("/todos/:id").no_content()
+
+// Not a path of this server: ayu.js refuses it.
+fn elsewhere() -> http.Endpoint[(), ()] = http.get("//elsewhere.example/x")
+
+struct Model derives Eq, Show {
+  items: Array[Todo]
+  said: String
+}
+
+enum Msg derives Eq, Show {
+  Add
+  Added(Result[Todo, http.Error])
+  Remove
+  Removed(Result[(), http.Error])
+  Away
+}
+
+fn update(m: Model, msg: Msg) -> (Model, Array[html.Cmd[Msg]]) = match msg {
+  Add => (m, [html.call(add_todo(), http.Body(NewTodo { text: "milk\nand eggs" }), Added)])
+  Added(Ok(t)) => (Model { items: m.items.push(t), said: "added ${t.id}" }, [])
+  Added(Err(e)) => (Model { items: m.items, said: "${e.status}: ${e.message}" }, [])
+  Remove => (m, [html.call(remove_todo(), http.Path(At { id: 1 }), Removed)])
+  Removed(Ok(_)) => (Model { items: [], said: "removed" }, [])
+  Removed(Err(e)) => (Model { items: m.items, said: "${e.status}: ${e.message}" }, [])
+  Away => (m, [html.call(elsewhere(), (), Removed)])
+}
+
+fn view(m: Model) -> html.Html[Msg] =
+  html.div([], [
+    html.button([html.on_click(Add)], [html.text("add")]),
+    html.button([html.on_click(Remove)], [html.text("remove")]),
+    html.button([html.on_click(Away)], [html.text("away")]),
+    html.span([], [html.text("${m.items.len()} ${m.said}")]),
+  ])
+
+pub fn main() -> html.App[Model, Msg] with Dom = html.program((Model { items: [], said: "" }, []), update, view)
+
+test "a call is a value: what it asks is compared, and shown without its body" {
+  let (_, cmds) = update(Model { items: [], said: "" }, Add)
+  assert_eq(cmds, [html.call(add_todo(), http.Body(NewTodo { text: "milk\nand eggs" }), fn(_: Result[Todo, http.Error]) -> Msg { Away })])
+  assert(cmds != [html.call(add_todo(), http.Body(NewTodo { text: "milk" }), Added)])
+  assert_eq("${cmds}", "[Call(POST /todos)]")
+  let (_, gone) = update(Model { items: [], said: "" }, Remove)
+  assert_eq("${gone}", "[Call(DELETE /todos/1)]")
+}
+
+test "an answer is a message like any other" {
+  let (m, _) = update(Model { items: [], said: "" }, Added(Ok(Todo { id: 1, text: "milk" })))
+  assert_eq(m.said, "added 1")
+  let (failed, _) = update(m, Removed(Err(http.error(404, "there is no todo 1"))))
+  assert_eq(failed.said, "404: there is no todo 1")
+}
+"#;
+
+#[test]
+fn calls_reach_the_server_and_answers_come_back() {
+    let dir = std::env::temp_dir().join(format!("ayu-calls-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let app = dir.join("calls.ayu");
+    std::fs::write(&app, CALLS).unwrap();
+    // A call compares by what it asks, and shows without its body.
+    let (ok, out, err) = ayu_cli(&["test", app.to_str().unwrap()]);
+    assert!(ok && out.contains("2 passed"), "{out}{err}");
+    if std::process::Command::new("node")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        eprintln!("node is not installed: not running the web app");
+        return;
+    }
+    let out = dir.join("web");
+    let (ok, _, err) = ayu_cli(&[
+        "build",
+        app.to_str().unwrap(),
+        "--target",
+        "web",
+        "-o",
+        out.to_str().unwrap(),
+    ]);
+    assert!(ok, "{err}");
+    // `fetch` is a stand-in that answers as a server would: a body of
+    // several lines, no content, a problem, the network failing; and a path
+    // that is not this server's is refused before it is fetched.
+    std::fs::write(
+        out.join("drive.mjs"),
+        r#"
+import { start } from "./ayu.js";
+import { readFileSync } from "node:fs";
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const asked = [];
+let next = null;
+const fetch = async (url, init) => {
+  asked.push(`${init.method} ${url} ${init.headers["Content-Type"] ?? "-"} ${init.body ?? "-"}`);
+  return next();
+};
+const answer = (status, text) => () => ({ status, text: async () => text });
+const app = await start(readFileSync(new URL("./calls.wasm", import.meta.url)), null, { fetch });
+const span = () => app.html().match(/<span>(.*)<\/span>/s)[1];
+const lines = [];
+// A body of several lines, and one with newlines inside its strings.
+next = answer(201, '{\n  "id": 1,\n  "text": "milk\\nand eggs"\n}');
+app.dispatch(0);
+await wait(20);
+lines.push(span());
+// No content: `()`.
+next = answer(204, "");
+app.dispatch(1);
+await wait(20);
+lines.push(span());
+// A problem, as the server writes it.
+next = answer(422, '{"title":"Unprocessable Content","status":422,"detail":"text: expected a String"}');
+app.dispatch(0);
+await wait(20);
+lines.push(span());
+// The network fails.
+next = () => { throw new TypeError("network down"); };
+app.dispatch(0);
+await wait(20);
+lines.push(span());
+// Not this server's path: refused, and never fetched.
+const before = asked.length;
+app.dispatch(2);
+await wait(20);
+lines.push(span() + ` fetched=${asked.length - before}`);
+console.log(asked.join("\n"));
+console.log(lines.join("\n"));
+"#,
+    )
+    .unwrap();
+    let node = std::process::Command::new("node")
+        .arg(out.join("drive.mjs"))
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&node.stdout);
+    assert_eq!(
+        stdout.lines().collect::<Vec<_>>(),
+        [
+            r#"POST /todos application/json {"text":"milk\nand eggs"}"#,
+            "DELETE /todos/1 - -",
+            r#"POST /todos application/json {"text":"milk\nand eggs"}"#,
+            r#"POST /todos application/json {"text":"milk\nand eggs"}"#,
+            "1 added 1",
+            "0 removed",
+            "0 422: text: expected a String",
+            "0 0: network down",
+            "0 0: not a path of this page's server: //elsewhere.example/x fetched=0",
         ],
         "{}",
         String::from_utf8_lossy(&node.stderr)

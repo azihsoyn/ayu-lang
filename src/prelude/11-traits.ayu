@@ -108,6 +108,9 @@ impl Eq for Float { fn eq(self, other: Float) -> Bool = self == other }
 impl Eq for Char { fn eq(self, other: Char) -> Bool = self == other }
 impl Eq for Bool { fn eq(self, other: Bool) -> Bool = self == other }
 impl Eq for String { fn eq(self, other: String) -> Bool = self == other }
+// `()` has one value, equal to itself: so a `Result[(), E]`, what an
+// endpoint with no content answers, can be compared.
+impl Eq for () { fn eq(self, _other: ()) -> Bool = true }
 
 impl Ord for Int {
   fn compare(self, other: Int) -> Int = if self < other { -1 } else if self > other { 1 } else { 0 }
@@ -128,6 +131,7 @@ impl Show for Int { fn to_string(self) -> String = "${self}" }
 impl Show for Float { fn to_string(self) -> String = "${self}" }
 impl Show for Char { fn to_string(self) -> String = "${self}" }
 impl Show for Bool { fn to_string(self) -> String = "${self}" }
+impl Show for () { fn to_string(self) -> String = "()" }
 impl Show for String { fn to_string(self) -> String = self }
 
 impl[T: Eq] Eq for Option[T] {

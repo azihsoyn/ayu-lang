@@ -44,9 +44,10 @@ fn spaces(b: Bytes) -> Int
   seen
 }
 
-// Not of those shapes: a sum needs its invariant written.
+// Not of those shapes: a sum needs its invariant written. (One `n`, so
+// that the counterexample does not depend on the solver's version.)
 fn sum(n: Int) -> Int
-  requires n >= 0 && n < 1000
+  requires n == 3
   ensures result == n * (n + 1) / 2
 {
   var s = 0

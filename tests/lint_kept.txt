@@ -19,11 +19,14 @@ src/std/db.ayu: L0003 unused-function: function 'std/db:is_struct' is never call
 src/std/html.ayu: L0003 unused-function: function 'std/html:escape' is never called
 src/std/html.ayu: L0003 unused-function: function 'std/html:is_void' is never called
 src/std/http.ayu: L0003 unused-function: function 'std/http:chunk_size' is never called
+src/std/http.ayu: L0003 unused-function: function 'std/http:feed' is never called
+src/std/http.ayu: L0003 unused-function: function 'std/http:finished' is never called
 src/std/http.ayu: L0003 unused-function: function 'std/http:flushed' is never called
 src/std/http.ayu: L0003 unused-function: function 'std/http:is_json' is never called
 src/std/http.ayu: L0003 unused-function: function 'std/http:line_end_in' is never called
 src/std/http.ayu: L0003 unused-function: function 'std/http:more' is never called
 src/std/http.ayu: L0003 unused-function: function 'std/http:names_of' is never called
+src/std/http.ayu: L0003 unused-function: function 'std/http:reading' is never called
 src/std/http.ayu: L0003 unused-function: function 'std/http:send_piece' is never called
 src/std/http.ayu: L0003 unused-function: function 'std/http:stream_head' is never called
 src/std/json.ayu: L0001 unused-variable: variable 'k' is never used

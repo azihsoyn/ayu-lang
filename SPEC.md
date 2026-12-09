@@ -8032,7 +8032,58 @@ pub fn main() with Net, Spawn, Stdio {
       the connection is closed, after the response and a second of reading what
       still comes, as for a refused body.
     - It is `with Net`, since it reads a connection; `http.incoming_of(bytes)` is a
-      body made of bytes, for a handler's test.
+      body made of bytes, for a handler's test, and `http.incoming_in(pieces)` one
+      that comes in those pieces.
+  - **A form with files** (`multipart/form-data`, RFC 7578, as a browser sends one) is
+    read whole as a type, or in pieces as it comes:
+
+    ```ayu
+    import "std/http"
+    import "std/json"
+
+    struct Profile derives FromJson {
+      name: String
+      avatar: http.File          // .file_name, .content_type, .bytes
+      photos: Array[http.File]
+    }
+
+    fn whole(req: http.Request) -> Result[Profile, json.Error] = req.multipart()
+
+    fn count(n: Int, p: http.Part) -> Step[Int] = match p {
+      http.FileBytes(b) => Continue(n + b.len())
+      _ => Continue(n)
+    }
+
+    fn in_pieces(req: http.Request, body: http.Incoming) -> Result[Int, http.BodyError] with Net =
+      body.fold_multipart(req, 0, count, limit: 100000000, within: Duration.s(60), parts: 10)
+    ```
+
+    - `req.multipart()` reads a body within its 1 MiB as `query_as` reads a query: a
+      name sent twice is a list, a file is an `http.File` (or a list of one), and a
+      file field left empty (a browser sends one with no name and no bytes) is missing
+      (`None`, or a list of none).
+    - `body.fold_multipart(req, init, f, limit:, within:, parts:)` gives the parts as
+      they come: `Field(name, text)` whole, and a file as `FileStart`, its bytes in
+      `FileBytes` pieces (wherever the connection's pieces end), and `FileEnd`. It
+      is `fold`, with the most parts the form may have: **none of the limits has a
+      "none"**, since a form without them is how Go's reader was run out of memory
+      (CVE-2023-24536). A field's text is at most 64 KiB, and a part's headers 8 KiB.
+    - **A file's name is one to show.** Its directories are dropped (`../../etc/passwd`
+      is `passwd`, `C:\\a\\b.jpg` is `b.jpg`), and so are control characters; `.`
+      and `..` are `""`. A file is stored under a name the program makes (a UUID),
+      not this one. `content_type` is what the sender says, and not checked.
+    - **A form is read one way.** A quoted value is as a browser writes it (`"` as
+      `%22`, and `\` a character, where Go's reader takes it as an escape); a
+      parameter given twice, `filename*` (which a form does not have, and some readers
+      prefer to `filename`), a CR or an LF alone in a part's headers, a field that is
+      not UTF-8 text, and a body that ends before its last boundary are errors (400),
+      which say why and not what was written. The boundary and the headers are read a
+      byte at a time, in time linear in them (Python's reader took minutes over a
+      crafted header, CVE-2024-24762, and over many line ends, CVE-2024-53981).
+    - `examples/upload.ayu` tests each of the above. On 3,000 forms, cut and changed at
+      random, in pieces of 1 to 7 bytes, it reads what Go's `mime/multipart` reads,
+      the names of files as the rule above makes them, and refuses what is above
+      where Go reads it.
   - **A response too large to hold is sent in pieces, by the same routes.** A handler
     of `run_streaming` takes the response to send from the body it was given:
     `body.reply()` (the body is not read, as `refuse`), or

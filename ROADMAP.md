@@ -59,6 +59,7 @@ language. Every missing piece is a reason to go back to Go.
 | Labelled arguments (`a.div(b, scale: 2, round: RoundHalfEven)`) | in progress (#243) |
 | Time types: instants, durations, dates and time zones, replacing milliseconds as `Int` | todo |
 | HTTP client: HTTP/1.1, with timeouts, limits, redirects, secrets kept out of recordings, and `traceparent` (§13.6) | done (#287) |
+| Forms with files (`multipart/form-data`): `req.multipart()` whole as a type, `body.fold_multipart(...)` in pieces, every limit said (§13.6) | done |
 | TLS, client first (outgoing HTTP and Postgres); servers behind a proxy until then | done for clients (#308): `https://` and Postgres's `sslmode` (§13.6 "TLS", §6.1); TLS for servers todo |
 | Cryptography: SHA-256, HMAC-SHA-256 and a comparison that looks at every byte (`std/hash`, §13.6) | done (#282) |
 | Cryptography: authenticated encryption, password hashing, signatures, secure random bytes | todo (see below) |

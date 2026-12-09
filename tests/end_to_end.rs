@@ -7364,6 +7364,169 @@ pub fn main() with Stdio {
     assert_eq!(pages(20), pages(20_000));
 }
 
+/// A loop that only pushes to an array keeps the array's length in a local
+/// (SPEC §9): what the loop and the code after it see is what they would
+/// with the length in the array, for an array something else holds, a loop
+/// left by `break`, a loop in a loop, and more arrays than have a local.
+#[test]
+fn a_loop_that_pushes_keeps_the_length_where_nobody_sees() {
+    let src = r#"
+fn label(n: Int) -> String = "item ${n}"
+
+fn first_over(limit: Int) -> Int {
+  // A loop with a `return` in it.
+  var seen: Array[Int] = []
+  var i = 0
+  while i < 100 {
+    seen = seen.push(i * 3)
+    if seen.len() > limit {
+      return seen.at(seen.len() - 1) + seen.len()
+    }
+    i = i + 1
+  }
+  seen.len()
+}
+
+pub fn rounds(n: Int) -> Int {
+  var total = 0
+  var round = 0
+  while round < n {
+    var names: Array[String] = []
+    var i = 0
+    while i < 20 {
+      names = names.push(label(i))
+      i = i + 1
+    }
+    total = total + names.len() + names.at(19).len()
+    round = round + 1
+  }
+  total
+}
+
+pub fn main() with Stdio {
+  // From empty, with the length and an element read in the loop.
+  var xs: Array[Int] = []
+  var i = 0
+  var read = 0
+  while i < 1000 {
+    xs = xs.push(i * 2)
+    read = read + xs.len() + xs.at(i / 2)
+    i = i + 1
+  }
+  print(xs.len())
+  print(read)
+  print(xs.at(999))
+  // An array something else holds: the other keeps what it had.
+  let before = xs
+  var j = 0
+  while j < 5 {
+    xs = xs.push(j)
+    j = j + 1
+  }
+  print(before.len())
+  print(xs.len())
+  print(xs.at(1004))
+  // A loop that does not run, and one left by `break`, with `continue`.
+  var none: Array[Int] = [7]
+  while none.len() > 5 {
+    none = none.push(1)
+  }
+  print(none.len())
+  var some: Array[Int] = []
+  var k = 0
+  while true {
+    k = k + 1
+    if k % 2 == 0 {
+      continue
+    }
+    some = some.push(k)
+    if some.len() == 10 {
+      break
+    }
+  }
+  print(some.len())
+  print(some.at(9))
+  // A `break` in the middle of a `push`.
+  var cut: Array[Int] = [1, 2]
+  var c = 0
+  while true {
+    cut = cut.push(if c == 3 { break } else { c })
+    c = c + 1
+  }
+  print(cut.len())
+  // A loop in a loop: the outer array is pushed to in both, and an inner
+  // one is made anew each time round.
+  var all: Array[Int] = []
+  var sizes: Array[Int] = []
+  var a = 0
+  while a < 30 {
+    var row: Array[Int] = []
+    var b = 0
+    while b < a {
+      row = row.push(b)
+      all = all.push(a * b)
+      b = b + 1
+    }
+    sizes = sizes.push(row.len())
+    all = all.push(-1)
+    a = a + 1
+  }
+  print(all.len())
+  print(sizes.fold(0, fn(acc: Int, x: Int) -> Int { acc + x }))
+  print(all.fold(0, fn(acc: Int, x: Int) -> Int { acc + x }))
+  // More arrays in one loop than have a local each.
+  var p: Array[Int] = []
+  var q: Array[Int] = []
+  var r: Array[Int] = []
+  var s: Array[Int] = []
+  var t: Array[Int] = []
+  var u: Array[Int] = []
+  var m = 0
+  while m < 50 {
+    p = p.push(m)
+    q = q.push(m)
+    r = r.push(m)
+    s = s.push(m)
+    t = t.push(m)
+    u = u.push(m)
+    if m % 2 == 0 {
+      u = u.push(m)
+    }
+    m = m + 1
+  }
+  print(p.len() + q.len() + r.len() + s.len() + t.len() + u.len())
+  // What is pushed to after the loop, changed and shortened.
+  p = p.push(99)
+  p = p.set(0, 5)
+  p = p.pop()
+  print(p.len())
+  print(p.at(0) + p.at(49))
+  // Bytes.
+  var bytes = Bytes.new()
+  var n = 0
+  while n < 300 {
+    bytes = bytes.push(n % 256)
+    n = n + 1
+  }
+  print(bytes.len())
+  print(bytes.at(299))
+  print(first_over(10))
+  print(first_over(1000))
+  print(rounds(3))
+}
+"#;
+    let expected = [
+        1000, 999_500, 1998, 1000, 1005, 4, 1, 10, 19, 5, 465, 435, 90_305, 325, 50, 54, 300, 43,
+        41, 100, 81,
+    ];
+    let expected: Vec<String> = expected.iter().map(|n: &i64| n.to_string()).collect();
+    assert_eq!(lines(src), expected);
+    // The elements pushed are dropped with the array.
+    let wasm = wasm_no_trace(src);
+    let pages = |n: i64| run(&wasm, "rounds", &[n], false).unwrap().1.memory_pages;
+    assert_eq!(pages(20), pages(20_000));
+}
+
 #[test]
 fn constructors_take_freed_objects_off_their_lists() {
     // Objects of several sizes, built and freed in turn: each constructor

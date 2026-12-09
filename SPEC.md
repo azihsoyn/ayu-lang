@@ -3175,6 +3175,15 @@ Ordinary builds do not include the shim and pay nothing for it.
     count reaches zero there, the copy holds every element, so each loses one reference
     without reaching zero, and the old array is freed. `len()` and `get` borrow a
     variable, as field reads do.
+    **A loop that only pushes to an array keeps its length in a local.** `push` reads
+    the length and writes the new one, and the next `push` waits for that write: in
+    `while ... { a = a.push(x) }` that wait is most of each turn. Where `a = a.push(x)`,
+    `a.len()` and `a.at(i)` are all a `while` says of `a` (and it has no `return`, and
+    no `break` or `continue` in the middle of a `push`), the length is read once before
+    the loop and written back once after it, about halving what a `push` costs. Nobody
+    can see it: once a `push` has changed the array in place, nothing else holds it,
+    since the loop gives nobody a reference, and a `push` that copies or grows writes
+    the length first.
   - Not yet: marking objects shared only when they cross threads (every count is atomic
     in a module with threads), objects of failed tasks (which leak), and dropping a
     variable right after its last use when that use is not a move.

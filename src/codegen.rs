@@ -826,6 +826,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         .any(|f| crate::owners::unit(f).is_some_and(|u| !u.is_empty()))
         .then(|| program.funcs.iter().map(crate::owners::unit).collect());
     let no_slots = HashMap::new();
+    let no_lens = HashMap::new();
     let all_owners: Vec<Vec<bool>> = program.funcs.iter().map(owners).collect();
     // With trace points or `ayu why`, each function is compiled once: its
     // sites are its own.
@@ -900,6 +901,9 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         chan_ub,
         ub_at: std::ptr::null(),
         inline_ret: None,
+        len_loops: &no_lens,
+        lens: [(0, 0); LENS_MAX],
+        lens_n: 0,
         arms: None,
         ret_unboxed: false,
         ub: 0,
@@ -1026,6 +1030,19 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             }
             _ => None,
         };
+        // The lengths of arrays that loops only push to.
+        let mut len_loops = HashMap::new();
+        if why.is_none() {
+            let first = wasm_params as u32 + locals.iter().map(|(n, _)| n).sum::<u32>();
+            let mut count = 0;
+            len_loops_in(&f.body, &mut Vec::new(), &mut len_loops, &mut || {
+                count += 1;
+                first + count - 1
+            });
+            if count > 0 {
+                locals.push((count, ValType::I32));
+            }
+        }
         let owners = &all_owners[i];
         let fn_site = if trace.is_some() {
             sites.push(Site {
@@ -1057,6 +1074,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             scratch,
             ret: f.ret,
             inline_slots: &inline_slots,
+            len_loops: &len_loops,
             why,
             ub,
             ret_unboxed: unboxed[i],
@@ -3328,6 +3346,14 @@ struct Ctx<'a> {
     /// Inside the body of such a function expanded in place: the depth of
     /// the block that takes what it returns.
     inline_ret: Option<u32>,
+    /// For each loop that keeps the lengths of arrays it only pushes to in
+    /// locals (see [`pushed_in`]): the arrays, as the type checker numbers
+    /// them, and the local of each one's length.
+    len_loops: &'a HashMap<*const TExpr, Vec<(u32, u32)>>,
+    /// The arrays whose lengths are in locals here, inside such loops: the
+    /// Wasm local of each, and of its length.
+    lens: [(u32, u32); LENS_MAX],
+    lens_n: usize,
     /// There, where a `match` takes what the body returns apart: for each
     /// tag, the depth of the block that ends where that tag's arm starts
     /// (see [`Ctx::match_unboxed`]).
@@ -4500,6 +4526,10 @@ impl Ctx<'_> {
                     s.local_get(t);
                 }
             }
+            ArrayOp::Len if self.kept_len(&args[0]).is_some() => {
+                s.local_get(self.kept_len(&args[0]).unwrap())
+                    .i64_extend_i32_u();
+            }
             ArrayOp::Len => {
                 let release = self.borrow(s, &args[0]);
                 s.i32_load(mem(ARR_LEN, 2)).i64_extend_i32_u();
@@ -4521,7 +4551,7 @@ impl Ctx<'_> {
                 s.local_set(ta);
                 self.expr(s, &args[1]);
                 s.local_set(ti);
-                self.array_bounds(s, ta, ti, site);
+                self.array_bounds(s, ta, ti, site, self.kept_len(&args[0]));
                 self.array_slot(s, ta, ti, bytes);
                 self.elem_load(s, ty, bytes);
                 self.dup(s, ty);
@@ -4545,7 +4575,7 @@ impl Ctx<'_> {
                 if self.vt(t).is_some() {
                     s.local_set(tx);
                 }
-                self.array_bounds(s, ta, ti, site);
+                self.array_bounds(s, ta, ti, site, None);
                 if bytes {
                     self.byte_check(s, tx, site);
                 }
@@ -4576,8 +4606,17 @@ impl Ctx<'_> {
                 }
                 // The length is read once: owning the array, by a copy or
                 // not, leaves it as it is.
-                let n = self.rc_scratch + 1;
-                s.local_get(ta).i32_load(mem(ARR_LEN, 2)).local_set(n);
+                // In a loop that keeps this array's length in a local, it
+                // is read there and the new one written there.
+                let kept = self.kept_len(&args[0]);
+                let n = match kept {
+                    Some(len) => len,
+                    None => {
+                        let n = self.rc_scratch + 1;
+                        s.local_get(ta).i32_load(mem(ARR_LEN, 2)).local_set(n);
+                        n
+                    }
+                };
                 s.local_get(ta).i32_const(HEADER as i32).i32_sub();
                 if self.threaded {
                     s.i32_atomic_load(mem(HDR_RC, 2));
@@ -4591,8 +4630,12 @@ impl Ctx<'_> {
                     .i32_load(mem(ARR_CAP, 2))
                     .i32_ge_u()
                     .i32_or()
-                    .if_(BlockType::Empty)
-                    .local_get(ta)
+                    .if_(BlockType::Empty);
+                if kept.is_some() {
+                    // The copy is of as many elements as the array says.
+                    s.local_get(ta).local_get(n).i32_store(mem(ARR_LEN, 2));
+                }
+                s.local_get(ta)
                     .local_get(n)
                     .i32_const(1)
                     .i32_add()
@@ -4610,11 +4653,18 @@ impl Ctx<'_> {
                         .local_get(tx);
                     self.elem_store(s, t, bytes);
                 }
-                s.local_get(ta)
-                    .local_get(n)
-                    .i32_const(1)
-                    .i32_add()
-                    .i32_store(mem(ARR_LEN, 2));
+                match kept {
+                    Some(len) => {
+                        s.local_get(len).i32_const(1).i32_add().local_set(len);
+                    }
+                    None => {
+                        s.local_get(ta)
+                            .local_get(n)
+                            .i32_const(1)
+                            .i32_add()
+                            .i32_store(mem(ARR_LEN, 2));
+                    }
+                }
                 s.local_get(ta);
             }
             ArrayOp::Pop => {
@@ -4769,13 +4819,20 @@ impl Ctx<'_> {
 
     /// Fails `site` (or traps, for site 0) unless the index in local `ti`
     /// (an i64) is within the array in local `ta`.
-    fn array_bounds(&self, s: &mut InstructionSink<'_>, ta: u32, ti: u32, site: u32) {
-        s.local_get(ti)
-            .local_get(ta)
-            .i32_load(mem(ARR_LEN, 2))
-            .i64_extend_i32_u()
-            .i64_ge_u()
-            .if_(BlockType::Empty);
+    fn array_bounds(
+        &self,
+        s: &mut InstructionSink<'_>,
+        ta: u32,
+        ti: u32,
+        site: u32,
+        kept: Option<u32>,
+    ) {
+        s.local_get(ti);
+        match kept {
+            Some(len) => s.local_get(len),
+            None => s.local_get(ta).i32_load(mem(ARR_LEN, 2)),
+        };
+        s.i64_extend_i32_u().i64_ge_u().if_(BlockType::Empty);
         if site == 0 {
             s.unreachable();
         } else {
@@ -5652,15 +5709,37 @@ impl Ctx<'_> {
                 self.why_mark(s, branch);
             }
             TExprKind::While(cond, body) => {
+                // The arrays this loop only pushes to: the length of each
+                // is in a local from here to the loop's end, where it is
+                // written back (see [`pushed_in`]).
+                let kept: &[(u32, u32)] = match self.len_loops.get(&(e as *const TExpr)) {
+                    Some(kept) => kept,
+                    None => &[],
+                };
+                let mut inner = *self;
+                for (a, len) in kept {
+                    let a = self.local(*a);
+                    s.local_get(a).if_(BlockType::Empty);
+                    s.local_get(a).i32_load(mem(ARR_LEN, 2)).local_set(*len);
+                    s.end();
+                    inner.lens[inner.lens_n] = (a, *len);
+                    inner.lens_n += 1;
+                }
                 s.block(BlockType::Empty).loop_(BlockType::Empty);
                 self.enter_loop();
-                self.expr(s, cond);
+                inner.expr(s, cond);
                 let branch = self.why_branch(e, "while", crate::why::reads(cond), Types::BOOL);
                 self.why_value(s, branch, Types::BOOL);
                 s.i32_eqz().br_if(1);
-                self.stmt(s, body);
+                inner.stmt(s, body);
                 s.br(0).end().end();
                 self.leave_loop();
+                for (a, len) in kept {
+                    let a = self.local(*a);
+                    s.local_get(a).if_(BlockType::Empty);
+                    s.local_get(a).local_get(*len).i32_store(mem(ARR_LEN, 2));
+                    s.end();
+                }
                 self.why_mark(s, branch);
             }
             TExprKind::Match { .. } => self.match_expr(s, e, None, false),
@@ -6613,6 +6692,19 @@ impl Ctx<'_> {
         s.local_get(self.local(l));
         self.why_value(s, site, ty);
         s.drop();
+    }
+
+    /// The local that holds the length of the array `e` is, when `e` is a
+    /// variable whose length a loop around this keeps in one.
+    fn kept_len(&self, e: &TExpr) -> Option<u32> {
+        let (TExprKind::Local(a) | TExprKind::Move(a)) = e.kind else {
+            return None;
+        };
+        let a = self.local(a);
+        self.lens[..self.lens_n]
+            .iter()
+            .find(|(array, _)| *array == a)
+            .map(|(_, len)| *len)
     }
 
     /// After the `block` and `loop` of a loop: `break` and `continue` in its
@@ -9201,6 +9293,116 @@ fn closure_of(e: &TExpr, closures: &HashMap<u32, usize>) -> Option<usize> {
         TExprKind::Local(v) | TExprKind::Move(v) => closures.get(v).copied(),
         _ => None,
     }
+}
+
+/// The most arrays whose lengths are kept in locals at once.
+const LENS_MAX: usize = 4;
+
+/// The arrays that `lp`, a `while`, only pushes to, reads the length of and
+/// reads elements of: `a = a.push(x)`, `a.len()` and `a.at(i)` are all it
+/// says of `a`.
+///
+/// `push` reads the array's length and writes the new one, and the next
+/// `push` waits for that write to read it again: in a loop that does little
+/// else, that wait is most of each turn. Such a loop keeps the length in a
+/// local instead and writes it to the array once, where the loop ends.
+/// Nobody can see the difference: once a `push` has changed the array in
+/// place nothing else holds it (it had one reference, and the loop gives
+/// nobody another, since it never reads `a` as a value), and until then the
+/// length in the array is the true one. A `push` that must copy or grow
+/// writes the length first, for the copy to read.
+///
+/// The loop must end where the length is written: no `return` in it, and no
+/// `break` or `continue` in the middle of a `push`, whose array is then
+/// nowhere to write to. (A failure ends the task with its memory as it is,
+/// and nothing reads it after.)
+fn pushed_in(lp: &TExpr) -> Vec<u32> {
+    struct Found {
+        pushed: Vec<u32>,
+        other: Vec<u32>,
+        returns: bool,
+    }
+    fn leaves(e: &TExpr) -> bool {
+        let mut found = matches!(
+            e.kind,
+            TExprKind::Return(_) | TExprKind::Break | TExprKind::Continue
+        );
+        for_each_child_ref(e, &mut |c| found |= leaves(c));
+        found
+    }
+    fn walk(e: &TExpr, found: &mut Found) {
+        match &e.kind {
+            TExprKind::SetLocal(a, v)
+                if matches!(&v.kind, TExprKind::ArrayOp(ArrayOp::Push(_), args, _)
+                    if matches!(args[0].kind, TExprKind::Move(m) if m == *a)) =>
+            {
+                let TExprKind::ArrayOp(_, args, _) = &v.kind else {
+                    unreachable!("matched above")
+                };
+                if leaves(&args[1]) {
+                    found.other.push(*a);
+                }
+                found.pushed.push(*a);
+                walk(&args[1], found);
+            }
+            TExprKind::ArrayOp(ArrayOp::Len, args, _)
+                if matches!(args[0].kind, TExprKind::Local(_)) => {}
+            TExprKind::ArrayOp(ArrayOp::Get(_), args, _)
+                if matches!(args[0].kind, TExprKind::Local(_)) =>
+            {
+                walk(&args[1], found);
+            }
+            TExprKind::Local(a) | TExprKind::Move(a) => found.other.push(*a),
+            TExprKind::SetLocal(a, v) => {
+                found.other.push(*a);
+                walk(v, found);
+            }
+            TExprKind::Return(_) => {
+                found.returns = true;
+                for_each_child_ref(e, &mut |c| walk(c, found));
+            }
+            _ => for_each_child_ref(e, &mut |c| walk(c, found)),
+        }
+    }
+    let mut found = Found {
+        pushed: Vec::new(),
+        other: Vec::new(),
+        returns: false,
+    };
+    walk(lp, &mut found);
+    if found.returns {
+        return Vec::new();
+    }
+    found.pushed.sort_unstable();
+    found.pushed.dedup();
+    found.pushed.retain(|a| !found.other.contains(a));
+    found.pushed
+}
+
+/// For each loop in `e` that keeps lengths in locals ([`pushed_in`]): the
+/// arrays, and a local from `local` for each one's length. An array whose
+/// length a loop around already keeps is that loop's.
+fn len_loops_in(
+    e: &TExpr,
+    kept: &mut Vec<u32>,
+    loops: &mut HashMap<*const TExpr, Vec<(u32, u32)>>,
+    local: &mut dyn FnMut() -> u32,
+) {
+    let before = kept.len();
+    if let TExprKind::While(..) = e.kind {
+        let mut here = Vec::new();
+        for a in pushed_in(e) {
+            if !kept.contains(&a) && kept.len() < LENS_MAX {
+                kept.push(a);
+                here.push((a, local()));
+            }
+        }
+        if !here.is_empty() {
+            loops.insert(e as *const TExpr, here);
+        }
+    }
+    for_each_child_ref(e, &mut |c| len_loops_in(c, kept, loops, local));
+    kept.truncate(before);
 }
 
 fn reuse_locals(e: &TExpr) -> Vec<u32> {

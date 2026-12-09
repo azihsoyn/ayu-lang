@@ -6,7 +6,10 @@ use std::path::PathBuf;
 
 /// Runs `src` as a program with `ayu run`: (success, stdout, stderr).
 fn run(name: &str, src: &str) -> (bool, String, String) {
-    let dir = std::env::temp_dir().join(format!("ayu-markup-{}", std::process::id()));
+    // A project per program: tests run at once, and each writes its ayu.toml.
+    let dir = std::env::temp_dir()
+        .join(format!("ayu-markup-{}", std::process::id()))
+        .join(name);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
         dir.join("ayu.toml"),

@@ -137,7 +137,7 @@ test "a status without a body is sent without one" {
 }
 
 // What has gone wrong in other servers, and does not here. (What needs a
-// connection, request smuggling, is in tests/end_to_end.rs.)
+// connection, request smuggling, is in tests/e2e_net.rs.)
 test "what a value cannot do to a response, and a head to a request" {
   // A value with a line break in it (a name a user typed, put in a header)
   // is a second header, or a second response: it is left out.

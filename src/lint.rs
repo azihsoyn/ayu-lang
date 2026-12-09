@@ -258,6 +258,9 @@ pub fn lint(path: &Path) -> Result<Vec<Finding>, String> {
         cx.locals(f, &mut out);
         cx.capabilities(f, &mut out);
     }
+    // (Without the runtime, as in the site's playground, patterns are not
+    // compiled, and not reported.)
+    #[cfg(feature = "runner")]
     cx.regex_patterns(&mut out);
     // Instances of a generic function find the same things.
     let mut seen = HashSet::new();
@@ -939,6 +942,7 @@ impl Cx<'_> {
     /// itself, in a program made of them all, so what is reported is what
     /// `compile` would answer when the program runs, and the two never
     /// differ. A pattern made at run time (`"${x}+"`) is not looked at.
+    #[cfg(feature = "runner")]
     fn regex_patterns(&self, out: &mut Vec<Finding>) {
         let mut found: Vec<(&TFunc, Span, &str)> = Vec::new();
         for f in &self.prog.funcs {

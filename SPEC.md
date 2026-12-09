@@ -1705,6 +1705,7 @@ Built-in effects:
 | `Dom` | Drawing a web page and reading the event being handled (§10.4) | `ayu:dom` functions |
 | `Db` | A database, through a driver: the host's (Postgres), or a package's (§13.6) | `ayu:db` functions |
 | `Log` | Structured logs, and turning the program's tracing on and off (§12.7) | `ayu:log` functions |
+| `Process` *(planned)* | Running other programs, the ones `[process]` lists (§12.5) | `ayu:process` functions |
 | `Panic` | `panic`, and any trapping operation the verifier cannot rule out | (none) |
 | `Diverge` | Loops or recursion the verifier cannot prove terminate | (none) |
 
@@ -5000,6 +5001,47 @@ n_plus_one = "allow"
     admin server of §12.9, the export of a trace to `OTEL_EXPORTER_OTLP_ENDPOINT`).
     The HTTP client has no proxy setting, so there is no other way out to check. Plugins
     (§10.7) keep their own grants. *(later)* The rest of §16, "Where the network goes".
+- `[process]` *(planned)* says which other programs the program may run. It is to
+  `Process` (§6.1) what `[fs]` is to `Fs`, with one difference: **without it, nothing
+  runs**. A program that may start any command can do anything its user can, so the
+  list is never implied:
+
+  ```toml
+  [process]
+  run = ["git", "gh", "/usr/bin/ssh"]
+  ```
+
+  - **A name is looked up in `PATH`** when the program runs it, and a path is taken as
+    it is. The list holds names or paths, never a pattern: `run = ["*"]` is an error.
+  - **A program runs as itself, never through a shell**: `process.run(Command.new("git",
+    ["log", "--oneline"]))` passes its arguments as they are, so no argument is split or
+    expanded and none can inject a command. To run a shell line, list `sh` and run it,
+    where a review sees it.
+  - **A run that the list does not allow fails**, as `[net]`'s does: `[process] in
+    ayu.toml does not list "curl": add it to run`. A dependency runs only what its entry
+    in `[dependencies]` grants (`process = ["git"]`, §13.2), and only what the program's
+    list holds too.
+  - **The environment is not passed down.** The child gets `PATH`, `HOME`, `USER`,
+    `LANG`, `LC_*`, `TERM` and `TMPDIR`, and what the command sets
+    (`.env("GIT_DIR", dir)`): an API key in the program's environment does not reach a
+    program it runs unless the code hands it over, where a review sees it. Its working
+    directory is the program's, or `.dir(path)`, which `[fs]` must allow.
+  - **The API** (`std/process`): `Command.new(program, args)`, with `.env(k, v)`,
+    `.dir(path)` and `.stdin(bytes)`; `process.run(cmd) -> Result[Output, String]`, which
+    waits and gives the exit status, standard output and standard error (as `Bytes`,
+    with `.text()`); and `process.status(cmd)`, which lets the child use the program's
+    own standard input, output and error (an editor, a pager) and gives its exit status.
+    A cancelled task (§8.2) or a deadline (`school(deadline:)`) ends the child: SIGTERM,
+    and after the grace period SIGKILL. *(later)* A child whose output is read as it
+    comes, and pipes between children.
+  - **A recording keeps each run**: the command, the environment it was given (values
+    of the variables named in `AYU_RECORD_REDACT` redacted, §12.8), the status and the
+    output. A replay answers from it and runs nothing.
+  - **Under `ayu test`** a program is run only when the test is given `Process`, and the
+    test is never cached (§13.5). *(later)* A fake for a command in a test.
+  - `ayu caps` lists `[process]` and the functions that use `Process`; a hot swap
+    (§12.9) whose list grows asks as one whose `[net]` grows does. In a browser there is
+    no `Process`.
 - `[fs]` says where the files are: the directories the program may read and write
   (`src/dirs.rs`). It is to `Fs` what `[net]` is to `Net`: `Fs` (§6.1) says that a
   function may touch files, and `[fs]` says which, which a type cannot, since a path
@@ -6485,6 +6527,10 @@ Implemented (`src/module.rs`), as `go get` does it but without a proxy:
     under [net], or take it out of the dependency's entry`. At run time the host holds
     each call to the lists of the module whose code makes it (§12.5, "Each module held
     to its own lists").
+  - **Programs** *(planned)*. A module granted `Process` is given the programs it runs,
+    with `[process]`'s key: `{ version = "v2.0.0", caps = ["Process"], process =
+    ["git"] }`. Each must be in the program's `[process]` too, or the build fails naming
+    both; a module granted `Process` without the key runs nothing.
   - **Directories.** A module granted `Fs` may also be given the directories it reads
     and writes, with the keys of `[fs]` (§12.5): `{ version = "v1.0.0", caps = ["Fs"],
     read = ["data/in"], write = ["out/csv"] }`; either key without `Fs` is an error.

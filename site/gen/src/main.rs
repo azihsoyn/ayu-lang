@@ -642,8 +642,10 @@ fn runs_in_a_page(source: &str) -> bool {
         let code = line.split("//").next().unwrap_or_default();
         let code = code.trim_start();
         if starts_with_word(code, "import") {
-            // A page has the standard packages, and no directory for others.
-            return code["import".len()..].trim_start().starts_with("\"std/");
+            // A page has the standard packages, and no directory for others;
+            // and no RSA, so a program of `std/rsa` would only print `false`.
+            let path = code["import".len()..].trim_start();
+            return path.starts_with("\"std/") && !path.starts_with("\"std/rsa\"");
         }
         let mut rest = code;
         while let Some(at) = rest.find("with ") {
@@ -972,6 +974,10 @@ mod tests {
         ));
         assert!(!runs_in_a_page(
             "import \"util\"\npub fn main() with Stdio {}"
+        ));
+        // A page has no RSA.
+        assert!(!runs_in_a_page(
+            "import \"std/rsa\"\npub fn main() with Stdio {}"
         ));
     }
 

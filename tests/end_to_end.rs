@@ -8524,8 +8524,8 @@ pub fn main() with Stdio, Clock {
         ("pub fn f(d: Duration) -> Int = d + 1\n", "type mismatch"),
         ("pub fn f() -> Time = Time.now()\n", "Clock"),
         (
-            "pub fn f() -> Int with Clock = now_ms()\n",
-            "'now_ms' is the prelude's; call Time.now()",
+            "pub fn f() -> Int with Clock = now_ns()\n",
+            "'now_ns' is the prelude's; call Time.now()",
         ),
         (
             "pub fn f() -> Int with Clock = monotonic_ns()\n",
@@ -8547,6 +8547,40 @@ pub fn main() with Stdio, Clock {
         let e = compile_err(src);
         assert!(e.contains(error), "{src}: {e}");
     }
+}
+
+/// The calendar of a `Time` (SPEC §4): its parts in UTC, its weekday, and
+/// months added as PostgreSQL and java.time add them, to the month's last
+/// day where the day is missing. A day that does not exist is a contract
+/// failure, not another day.
+#[test]
+fn times_have_a_calendar() {
+    let src = r#"
+pub fn main() with Stdio {
+  let t = Time.date(2026, 1, 31).add(Duration.h(9) + Duration.min(30))
+  print("${t} ${t.year()} ${t.month()} ${t.day()} ${t.hour()} ${t.minute()} ${t.second()} ${t.nanosecond()} ${t.year_day()} ${t.weekday()} ${t.weekday().iso_number()}")
+  print("${t.add_months(1)} ${t.add_months(-2)} ${t.add_months(13)} ${Time.date(2024, 2, 29).add_years(1)} ${Time.date(2024, 2, 29).add_years(4)}")
+  print("${t.truncate(Duration.h(24))} ${t.round(Duration.h(24))} ${Time.unix(-1).truncate(Duration.h(24))} ${Time.unix(-1).weekday()}")
+  print("${Time.date(1970, 1, 1).weekday()} ${Time.date(2000, 12, 31).year_day()} ${Time.unix(-9223372036).year()} ${Monday == Monday}")
+}
+"#;
+    assert_eq!(
+        lines(src),
+        [
+            "2026-01-31T09:30:00Z 2026 1 31 9 30 0 0 31 Saturday 6",
+            "2026-02-28T09:30:00Z 2025-11-30T09:30:00Z 2027-02-28T09:30:00Z 2025-02-28T00:00:00Z 2028-02-29T00:00:00Z",
+            "2026-01-31T00:00:00Z 2026-01-31T00:00:00Z 1969-12-31T00:00:00Z Wednesday",
+            "Thursday 366 1677 true",
+        ]
+    );
+    let e = run_err(
+        "pub fn f() -> Int = Time.date(2026, 2, 30).day()\n",
+        "f",
+        &[],
+    );
+    assert!(e.contains("requires"), "{e}");
+    let e = compile_err("pub fn f() -> Bool = Monday < Friday\n");
+    assert!(e.contains("Ord"), "{e}");
 }
 
 /// `newtype` makes a type of its own from another, with its constructor,

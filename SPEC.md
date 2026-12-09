@@ -561,7 +561,7 @@ nanoseconds in an `Int`:
 |---|---|---|
 | `Duration` | a length of time, up to about 292 years either way | `Duration.ns(n)`, `.us`, `.ms`, `.s`, `.min`, `.h`, `Duration.zero()`, `Duration.parse("1h30m")` |
 | `Instant` | a reading of the monotonic clock, for measuring | `Instant.now()` (needs `Clock`) |
-| `Time` | a moment in UTC, from 1677-09-21 to 2262-04-11 | `Time.now()` (needs `Clock`), `Time.unix(s)`, `.unix_ms`, `.unix_ns`, `Time.parse_rfc3339(text)` |
+| `Time` | a moment in UTC, from 1677-09-21 to 2262-04-11 | `Time.now()` (needs `Clock`; to the nanosecond), `Time.date(y, m, d)`, `Time.unix(s)`, `.unix_ms`, `.unix_ns`, `Time.parse_rfc3339(text)` |
 
 ```ayu
 fn timed(start: Instant) -> String with Clock {
@@ -591,8 +591,32 @@ fn timed(start: Instant) -> String with Clock {
   failure for `Time.unix` and `Time.unix_ms`.
 - Measuring and telling the time are kept apart: an `Instant` is not a `Time`, so a
   duration measured across a change of the wall clock is still right.
-- *(later)* Calendar fields and arithmetic (year, month, weekday, adding months), time
-  zones, other formats, and `Json` for the three.
+- **The calendar**, the proleptic Gregorian one, in UTC:
+  - `Time.date(2026, 1, 31)` is midnight at the start of that day; the time of day is
+    added as a `Duration`. A day that does not exist (`Time.date(2026, 2, 30)`) fails
+    the contract rather than becoming another, as Go's `time.Date` makes it March 2 and
+    `java.time` refuses it.
+  - `t.year()`, `t.month()` (1 to 12), `t.day()`, `t.hour()`, `t.minute()`,
+    `t.second()`, `t.nanosecond()`, `t.year_day()` (1 to 366) and `t.weekday()`, a
+    `Weekday`: `Monday` to `Sunday`, in ISO 8601's order, with `w.iso_number()` (Monday
+    1 to Sunday 7, as `java.time` and PostgreSQL's `isodow`). A `Weekday` has `Eq`,
+    `Hash` and `Show` but no `Ord`: the week goes round, so sort by `iso_number()`.
+  - `t.add_months(n)` and `t.add_years(n)` keep the time of day, and a day the month
+    does not have becomes its last: 2026-01-31 plus a month is 2026-02-28, and
+    2024-02-29 plus a year is 2025-02-28, as PostgreSQL's `date + interval`, Temporal
+    and `java.time` have it (Go's `AddDate` carries over, to March 3). So adding a month
+    and taking one away need not come back to the day it started from. Days are added
+    as a `Duration`: in UTC a day is always 24 hours.
+  - `t.truncate(d)` and `t.round(d)` go to a multiple of `d` since
+    1970-01-01T00:00:00Z: `t.truncate(Duration.h(24))` is the start of its day.
+  - A `Duration` holds no months: how long a month is depends on where it starts, so it
+    is added to a `Time`, never compared or converted on its own.
+- All three are values that never change, and every function on them computes from its
+  arguments alone, with nothing shared (no cache, no formatter object), so they can be
+  used from any number of threads at once. Only `Time.now()` and `Instant.now()` read
+  the host's clock.
+- *(later)* Time zones (with tzdata kept as data that never changes), a date without a
+  time (for a birthday or a `date` column), other formats, and `Json` for the three.
 
 *(later)* Type aliases:
 
@@ -1786,7 +1810,7 @@ Rules:
     variable, sorted by name (one that is not UTF-8 text is left out).
   - `Clock`: `Time.now()` and `Instant.now()` (§4, time), and `sleep(d)` for a
     `Duration`, a `Result[(), String]` that is `Err("cancelled")` in a cancelled task
-    (§8.2). The builtins beneath the first two, `now_ms` and `monotonic_ns`, are the
+    (§8.2). The builtins beneath the first two, `now_ns` and `monotonic_ns`, are the
     prelude's.
   - `Random`: `random_int(lo, hi)` (from `lo` up to, not including, `hi`) and
     `random_float()`.
@@ -1916,7 +1940,7 @@ dom_text dom_value env_arg env_list env_lookup env_take eprint error failed file
 fs_append fs_chunk fs_commit fs_create fs_list fs_range fs_read fs_stat fs_take
 fs_take_bytes fs_write hash_seed http_begin http_chunk http_close http_finish http_open
 http_range http_send http_take http_write is_open listen listen_on log_write
-monotonic_ns now_ms port print random_bits read read_bytes set_deadline sleep
+monotonic_ns now_ns port print random_bits read read_bytes set_deadline sleep
 trace_enable trace_flags trace_ratio trace_sample write write_bytes
 ```
 

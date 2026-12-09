@@ -35,14 +35,15 @@ pub(super) fn link<T: Data>(linker: &mut Linker<T>) -> Result<()> {
             move |mut caller: Caller<'_, T>| -> wasmtime::Result<i64> {
                 let virtual_ns = virtual_ns(&mut caller);
                 let o = host_call(&mut caller, "clock.now", nothing, || {
+                    // Nanoseconds since 1970, which is what a `Time` holds.
                     if let Some(ns) = virtual_ns {
-                        let ms = i64::try_from(ns / 1_000_000).unwrap_or(i64::MAX);
-                        return value(super::VIRTUAL_EPOCH_MS.saturating_add(ms));
+                        let ns = i64::try_from(ns).unwrap_or(i64::MAX);
+                        return value(super::VIRTUAL_EPOCH_NS.saturating_add(ns));
                     }
                     let now = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
                         .unwrap_or_default();
-                    value(now.as_millis() as i64)
+                    value(i64::try_from(now.as_nanos()).unwrap_or(i64::MAX))
                 })?;
                 Ok(o.ret)
             },

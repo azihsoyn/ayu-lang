@@ -3385,7 +3385,10 @@ Ordinary builds do not include the shim and pay nothing for it.
     copy made there if something else holds the array; the `set`s in the loop go
     without. An array one variable alone holds stays so until the variable is read as
     a value, which such a loop does not do. A loop that then sets nothing has copied a
-    shared array for nothing, which nobody can see.
+    shared array for nothing, which nobody can see. If the loop does not push to the
+    array either, its length cannot change in it, so the length is read once there
+    too, and the bounds checks of the loop's `at` and `set` compare with a local
+    instead of loading the length each time.
   - Not yet: marking objects shared only when they cross threads (every count is atomic
     in a module with threads), objects of failed tasks (which leak), and dropping a
     variable right after its last use when that use is not a move.

@@ -3357,10 +3357,13 @@ struct Ctx<'a> {
     /// Inside the body of such a function expanded in place: the depth of
     /// the block that takes what it returns.
     inline_ret: Option<u32>,
-    /// For each loop that keeps the lengths of arrays it only pushes to in
-    /// locals (see [`pushed_in`]): the arrays, as the type checker numbers
-    /// them, and the local of each one's length.
-    len_loops: &'a HashMap<*const TExpr, Vec<(u32, u32)>>,
+    /// For each loop that keeps the lengths of arrays in locals, those it
+    /// only pushes to (see [`pushed_in`]) and those it sets elements of and
+    /// does not push to (see [`set_in`]): the arrays, as the type checker
+    /// numbers them, the local of each one's length, and whether the loop
+    /// changes the length, which is then written to the array where the
+    /// loop ends.
+    len_loops: &'a HashMap<*const TExpr, Vec<(u32, u32, bool)>>,
     /// The arrays whose lengths are in locals here, inside such loops: the
     /// Wasm local of each, and of its length.
     lens: [(u32, u32); LENS_MAX],
@@ -4569,7 +4572,7 @@ impl Ctx<'_> {
                 if self.vt(t).is_some() {
                     s.local_set(tx);
                 }
-                self.array_bounds(s, ta, ti, site, None);
+                self.array_bounds(s, ta, ti, site, self.kept_len(&args[0]));
                 if bytes {
                     self.byte_check(s, tx, site);
                 }
@@ -5834,12 +5837,12 @@ impl Ctx<'_> {
                 // The arrays this loop only pushes to: the length of each
                 // is in a local from here to the loop's end, where it is
                 // written back (see [`pushed_in`]).
-                let kept: &[(u32, u32)] = match self.len_loops.get(&(e as *const TExpr)) {
+                let kept: &[(u32, u32, bool)] = match self.len_loops.get(&(e as *const TExpr)) {
                     Some(kept) => kept,
                     None => &[],
                 };
                 let mut inner = *self;
-                for (a, len) in kept {
+                for (a, len, _) in kept {
                     let a = self.local(*a);
                     s.local_get(a).if_(BlockType::Empty);
                     s.local_get(a).i32_load(mem(ARR_LEN, 2)).local_set(*len);
@@ -5850,7 +5853,7 @@ impl Ctx<'_> {
                 // The arrays this loop only reads and sets are made its own
                 // here, once, and each `set` in it goes without the check
                 // (see [`set_in`]).
-                for (a, ty) in set_in(e) {
+                for (a, ty, _) in set_in(e) {
                     let a = self.local(a);
                     if inner.owned[..inner.owned_n].contains(&a) || inner.owned_n == OWNED_MAX {
                         continue;
@@ -5875,7 +5878,7 @@ impl Ctx<'_> {
                 inner.stmt(s, body);
                 s.br(0).end().end();
                 self.leave_loop();
-                for (a, len) in kept {
+                for (a, len, _) in kept.iter().filter(|k| k.2) {
                     let a = self.local(*a);
                     s.local_get(a).if_(BlockType::Empty);
                     s.local_get(a).local_get(*len).i32_store(mem(ARR_LEN, 2));
@@ -9530,7 +9533,7 @@ const OWNED_MAX: usize = 4;
 
 /// The arrays that `lp`, a `while`, sets elements of, and of which it says
 /// nothing but `a = a.set(i, x)`, `a = a.push(x)`, `a.len()` and `a.at(i)`:
-/// each with its type.
+/// each with its type, and whether the loop pushes to it.
 ///
 /// A `set` changes the array in place if nothing else holds it, and copies
 /// it first otherwise; so each `set` reads the array's count of references,
@@ -9544,7 +9547,14 @@ const OWNED_MAX: usize = 4;
 /// Where the array is shared when the loop begins, the copy that the first
 /// `set` would make is made there; a loop that then sets nothing has made
 /// it for nothing, and nobody can see that it did.
-fn set_in(lp: &TExpr) -> Vec<(u32, Ty)> {
+///
+/// Such a loop that does not push keeps the array's length too: a `set`
+/// leaves it as it is, and nothing else in the loop can change it. So it is
+/// read once into a local, where the loop begins, and the bounds checks of
+/// the loop's `at` and `set` compare with that local; read from the array,
+/// it would be loaded again at each one, as the stores of the `set`s
+/// between could have changed it for all the engine knows.
+fn set_in(lp: &TExpr) -> Vec<(u32, Ty, bool)> {
     /// `v` in `a = v`, as an update of `a` in place: what runs first (the
     /// operands that read `a`, which are worked out before `a` is taken),
     /// and the `set` or `push` of `a`.
@@ -9560,20 +9570,22 @@ fn set_in(lp: &TExpr) -> Vec<(u32, Ty)> {
             _ => None,
         }
     }
-    fn walk(e: &TExpr, set: &mut Vec<(u32, Ty)>, other: &mut Vec<u32>) {
+    fn walk(e: &TExpr, set: &mut Vec<(u32, Ty)>, other: &mut Vec<u32>, pushed: &mut Vec<u32>) {
         match &e.kind {
             TExprKind::SetLocal(a, v) => match update(*a, v) {
                 Some((first, op, args)) => {
                     if matches!(op, ArrayOp::Set(_)) {
                         set.push((*a, args[0].ty));
+                    } else {
+                        pushed.push(*a);
                     }
                     for x in first.iter().chain(&args[1..]) {
-                        walk(x, set, other);
+                        walk(x, set, other, pushed);
                     }
                 }
                 None => {
                     other.push(*a);
-                    walk(v, set, other);
+                    walk(v, set, other, pushed);
                 }
             },
             TExprKind::ArrayOp(ArrayOp::Len, args, _)
@@ -9581,36 +9593,43 @@ fn set_in(lp: &TExpr) -> Vec<(u32, Ty)> {
             TExprKind::ArrayOp(ArrayOp::Get(_), args, _)
                 if matches!(args[0].kind, TExprKind::Local(_)) =>
             {
-                walk(&args[1], set, other);
+                walk(&args[1], set, other, pushed);
             }
             TExprKind::Local(a) | TExprKind::Move(a) => other.push(*a),
-            _ => for_each_child_ref(e, &mut |c| walk(c, set, other)),
+            _ => for_each_child_ref(e, &mut |c| walk(c, set, other, pushed)),
         }
     }
-    let (mut set, mut other) = (Vec::new(), Vec::new());
-    walk(lp, &mut set, &mut other);
+    let (mut set, mut other, mut pushed) = (Vec::new(), Vec::new(), Vec::new());
+    walk(lp, &mut set, &mut other, &mut pushed);
     set.sort_unstable_by_key(|(a, _)| *a);
     set.dedup_by_key(|(a, _)| *a);
     set.retain(|(a, _)| !other.contains(a));
-    set
+    set.into_iter()
+        .map(|(a, ty)| (a, ty, pushed.contains(&a)))
+        .collect()
 }
 
-/// For each loop in `e` that keeps lengths in locals ([`pushed_in`]): the
-/// arrays, and a local from `local` for each one's length. An array whose
+/// For each loop in `e` that keeps lengths in locals ([`pushed_in`], and
+/// [`set_in`] without a `push`): the arrays, a local from `local` for each
+/// one's length, and whether the length is written back. An array whose
 /// length a loop around already keeps is that loop's.
 fn len_loops_in(
     e: &TExpr,
     kept: &mut Vec<u32>,
-    loops: &mut HashMap<*const TExpr, Vec<(u32, u32)>>,
+    loops: &mut HashMap<*const TExpr, Vec<(u32, u32, bool)>>,
     local: &mut dyn FnMut() -> u32,
 ) {
     let before = kept.len();
     if let TExprKind::While(..) = e.kind {
         let mut here = Vec::new();
-        for a in pushed_in(e) {
+        let pushed = pushed_in(e).into_iter().map(|a| (a, true));
+        // An array the loop sets elements of and does not push to keeps
+        // its length, so there is nothing to write back.
+        let set = set_in(e).into_iter().filter(|s| !s.2).map(|s| (s.0, false));
+        for (a, back) in pushed.chain(set) {
             if !kept.contains(&a) && kept.len() < LENS_MAX {
                 kept.push(a);
-                here.push((a, local()));
+                here.push((a, local(), back));
             }
         }
         if !here.is_empty() {

@@ -2575,7 +2575,7 @@ Unix)*. SIGTERM, SIGINT (^C), SIGHUP and SIGQUIT are handled alike:
   the first ^C, at once, even in the middle of a loop that waits on nothing. Only code
   that asks handles a signal, so `ayu caps` shows which functions do:
 
-  ```ayu
+  ```ayu later
   import "std/signal"
 
   fn reload(hups: signal.Signals) -> Result[(), String] with Fs, Signal {

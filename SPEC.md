@@ -3351,7 +3351,10 @@ Ordinary builds do not include the shim and pay nothing for it.
     `match`, only read: a side that is a variable, a field of one, an element of such
     an array (`keys.at(i) == key`) or a literal takes no reference, unless the other
     side gives its variable away or assigns it. A string made for the comparison is
-    dropped after it.
+    dropped after it. A comparison with a literal (a string pattern, `s == "GET"`)
+    is made in place, without a call: the length first, where most arms of a `match`
+    on names end, then the bytes, which for a literal of up to eight are one or two
+    loads compared with constants. The arms are still tried in the order written.
   - **Arguments that read the same variable.** Arguments run left to right, so in
     `a.set(i, a.at(i) + 1)` the first `a` is not its last use, and `set` would get a
     shared array and copy it. When a variable passed to a call is read by another of its

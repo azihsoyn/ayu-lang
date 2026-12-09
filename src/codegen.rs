@@ -5499,22 +5499,40 @@ impl Ctx<'_> {
                 // one, an element of such an array or a literal is read
                 // where it is, with no reference taken; any other is a
                 // string this owns, dropped after the comparison.
-                let own_l = self.read_string(s, l, Some(r));
-                let own_r = self.read_string(s, r, None);
                 // The two scratch i32s: nothing between here and the drops
                 // uses them.
                 let (a, b) = (self.rc_scratch, self.rc_scratch + 1);
-                if own_l || own_r {
-                    s.local_set(b).local_tee(a).local_get(b);
-                }
-                s.call(self.str_base + STR_EQ);
-                if own_l {
-                    s.local_get(a);
-                    self.drop_value(s, l.ty);
-                }
-                if own_r {
-                    s.local_get(b);
-                    self.drop_value(s, r.ty);
+                // With a literal: compared in place (see [`Ctx::str_is`]).
+                let literal = match (&l.kind, &r.kind) {
+                    (_, TExprKind::Str(text)) => Some((l, text)),
+                    (TExprKind::Str(text), _) => Some((r, text)),
+                    _ => None,
+                };
+                if let Some((other, text)) = literal {
+                    let own = self.read_string(s, other, None);
+                    s.local_set(a);
+                    self.str_is(s, text, &|s| {
+                        s.local_get(a);
+                    });
+                    if own {
+                        s.local_get(a);
+                        self.drop_value(s, other.ty);
+                    }
+                } else {
+                    let own_l = self.read_string(s, l, Some(r));
+                    let own_r = self.read_string(s, r, None);
+                    if own_l || own_r {
+                        s.local_set(b).local_tee(a).local_get(b);
+                    }
+                    s.call(self.str_base + STR_EQ);
+                    if own_l {
+                        s.local_get(a);
+                        self.drop_value(s, l.ty);
+                    }
+                    if own_r {
+                        s.local_get(b);
+                        self.drop_value(s, r.ty);
+                    }
                 }
                 if *op == BinOp::Ne {
                     s.i32_eqz();
@@ -7724,6 +7742,73 @@ impl Ctx<'_> {
         }
     }
 
+    /// Pushes an i32 that is 1 if the string that `push` pushes (each time
+    /// it is called, with nothing in between that could change it) is `text`.
+    ///
+    /// The length is compared first, without a call: most arms of a match
+    /// on names fail there. Then the bytes: up to eight are one or two loads
+    /// compared with constants, and more are the helper's to compare.
+    fn str_is(
+        &self,
+        s: &mut InstructionSink<'_>,
+        text: &str,
+        push: &dyn Fn(&mut InstructionSink<'_>),
+    ) {
+        let bytes = text.as_bytes();
+        push(s);
+        s.i32_load(mem(STR_LEN, 2))
+            .i32_const(bytes.len() as i32)
+            .i32_eq();
+        if bytes.is_empty() {
+            return;
+        }
+        s.if_(BlockType::Result(ValType::I32));
+        push(s);
+        // `n` bytes at `at`, as the number a little-endian load of them
+        // gives.
+        let word = |at: usize, n: usize| {
+            bytes[at..at + n]
+                .iter()
+                .rev()
+                .fold(0u64, |acc, b| acc << 8 | *b as u64)
+        };
+        let at = |off: usize| mem(STR_BYTES + off as u32, 0);
+        match bytes.len() {
+            1 => {
+                s.i32_load8_u(at(0)).i32_const(word(0, 1) as i32).i32_eq();
+            }
+            2 => {
+                s.i32_load16_u(at(0)).i32_const(word(0, 2) as i32).i32_eq();
+            }
+            3 => {
+                s.i32_load16_u(at(0)).i32_const(word(0, 2) as i32).i32_xor();
+                push(s);
+                s.i32_load8_u(at(2)).i32_const(word(2, 1) as i32).i32_xor();
+                s.i32_or().i32_eqz();
+            }
+            4 => {
+                s.i32_load(at(0)).i32_const(word(0, 4) as i32).i32_eq();
+            }
+            n @ 5..=7 => {
+                // Two loads of four bytes that overlap in the middle.
+                s.i32_load(at(0)).i32_const(word(0, 4) as i32).i32_xor();
+                push(s);
+                s.i32_load(at(n - 4))
+                    .i32_const(word(n - 4, 4) as i32)
+                    .i32_xor();
+                s.i32_or().i32_eqz();
+            }
+            8 => {
+                s.i64_load(at(0)).i64_const(word(0, 8) as i64).i64_eq();
+            }
+            _ => {
+                s.i32_const(self.strings.addr(text) as i32)
+                    .call(self.str_base + STR_EQ);
+            }
+        }
+        s.else_().i32_const(0).end();
+    }
+
     /// Pushes an i32 that is 1 if the value at `path` matches `pat`.
     fn test(
         &self,
@@ -7746,9 +7831,7 @@ impl Ctx<'_> {
                 s.i32_const(*c as i32).i32_eq();
             }
             TPat::Str(text) => {
-                self.value(s, local, path, ty);
-                s.i32_const(self.strings.addr(text) as i32)
-                    .call(self.str_base + STR_EQ);
+                self.str_is(s, text, &|s| self.value(s, local, path, ty));
             }
             TPat::Bool(b) => {
                 self.value(s, local, path, ty);

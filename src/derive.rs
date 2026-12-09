@@ -14,8 +14,8 @@ use crate::error::{CompileError, Span};
 use std::collections::HashMap;
 
 /// The traits that can be derived.
-pub const DERIVABLE: [&str; 8] = [
-    "Eq", "Ord", "Hash", "Show", "Json", "FromJson", "ToJson", "Args",
+pub const DERIVABLE: [&str; 9] = [
+    "Eq", "Ord", "Hash", "Show", "Json", "FromJson", "ToJson", "Args", "With",
 ];
 
 /// What `std/json` derives: `Json` is both of the others, which are its
@@ -342,6 +342,26 @@ fn one_of(names: &[String]) -> String {
 
 /// The impls a struct's `derives` clause asks for.
 pub fn for_struct(s: &StructDecl, packages: &Packages) -> Result<Vec<Item>, CompileError> {
+    let mut items = struct_impls(s, packages)?;
+    // `With`'s methods take the fields' types as the struct names them,
+    // which a re-parsed text could not (it does not see the file's imports).
+    for item in &mut items {
+        if let Item::Fn(f) = item
+            && let Some(o) = &f.owner
+            && o.trait_name.is_none()
+            && let Some(field) = o.method.strip_prefix("with_")
+            && let Some(decl) = s.fields.iter().find(|d| d.name == field)
+            && let Some(p) = f.params.get_mut(1)
+        {
+            p.ty = decl.ty.clone();
+        }
+    }
+    Ok(items)
+}
+
+/// The impls a struct's `derives` clause asks for, `With`'s parameters
+/// without their types.
+fn struct_impls(s: &StructDecl, packages: &Packages) -> Result<Vec<Item>, CompileError> {
     let fields: Vec<&str> = s.fields.iter().map(|f| f.name.as_str()).collect();
     let command = args_command(s)?;
     // The fields' names in the JSON, as the text of string literals.
@@ -431,6 +451,32 @@ pub fn for_struct(s: &StructDecl, packages: &Packages) -> Result<Vec<Item>, Comp
                 )
             }
             "Args" => command.clone().unwrap_or_default(),
+            // For each field, a copy with that field replaced.
+            "With" => s
+                .fields
+                .iter()
+                .map(|f| {
+                    let built: Vec<String> = fields
+                        .iter()
+                        .map(|g| {
+                            if *g == f.name {
+                                format!("{g}: {g}")
+                            } else {
+                                format!("{g}: self.{g}")
+                            }
+                        })
+                        .collect();
+                    // The parameter's type is the field's, put in below.
+                    format!(
+                        "fn with_{}(self, {}: ()) -> {ty} = {} {{ {} }}",
+                        f.name,
+                        f.name,
+                        s.name,
+                        built.join(", ")
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n  "),
             "Eq" => {
                 let same: Vec<String> = fields
                     .iter()
@@ -478,6 +524,12 @@ pub fn for_struct(s: &StructDecl, packages: &Packages) -> Result<Vec<Item>, Comp
 
 /// The impls an enum's `derives` clause asks for.
 pub fn for_enum(e: &EnumDecl, packages: &Packages) -> Result<Vec<Item>, CompileError> {
+    if let Some((_, at)) = e.derives.iter().find(|(n, _)| n == "With") {
+        return Err(CompileError::new(
+            *at,
+            "`With` is derived for a struct, whose fields it replaces one at a time".to_string(),
+        ));
+    }
     let command = args_enum(e)?;
     // Each variant with its fields' count.
     let variants: Vec<(&str, usize)> = e
@@ -732,7 +784,7 @@ pub fn check_clause(derives: &[(String, Span)], packages: &Packages) -> Result<(
             return Err(CompileError::new(
                 *span,
                 format!(
-                    "cannot derive '{name}'; the traits that can be derived are Eq, Ord, Hash, Show, Json, FromJson, ToJson and Args"
+                    "cannot derive '{name}'; what can be derived is Eq, Ord, Hash, Show, Json, FromJson, ToJson, Args and With"
                 ),
             ));
         }
@@ -800,14 +852,22 @@ fn expand(
             vec![(name.clone(), method(name, &ty))]
         };
         for (name, body) in impls {
+            // `With` is no trait: its methods are the type's own.
+            let with = name == "With";
             let params = if generics.is_empty() {
                 String::new()
+            } else if with {
+                format!("[{}]", generics.join(", "))
             } else {
                 let bounded: Vec<String> =
                     generics.iter().map(|g| format!("{g}: {name}")).collect();
                 format!("[{}]", bounded.join(", "))
             };
-            let src = format!("impl{params} {name} for {ty} {{\n  {body}\n}}\n");
+            let src = if with {
+                format!("impl{params} {ty} {{\n  {body}\n}}\n")
+            } else {
+                format!("impl{params} {name} for {ty} {{\n  {body}\n}}\n")
+            };
             let mut tokens = crate::lexer::lex(&src).map_err(|e| internal(*span, &src, e))?;
             for t in &mut tokens {
                 t.span = *span;

@@ -10310,9 +10310,36 @@ pub fn main() with Stdio {
             .contains("1:18: cannot turn a function (fn() -> Int) into text")
     );
     assert!(compile_err("struct Q derives Clone { x: Int }").contains(
-        "cannot derive 'Clone'; the traits that can be derived are Eq, Ord, Hash, Show, Json, FromJson, ToJson and Args"
+        "cannot derive 'Clone'; what can be derived is Eq, Ord, Hash, Show, Json, FromJson, ToJson, Args and With"
     ));
     assert!(compile_err("struct Q derives Eq, Eq { x: Int }").contains("'Eq' is derived twice"));
+    // `With`: a copy with one field replaced, for any field's type, in a
+    // generic struct too; the types are the struct's own, imports and all.
+    assert_eq!(
+        printed(
+            "import \"std/html\" as h\nstruct B[T] derives With { a: T, p: (Int, String), c: h.Cmd, f: fn(T) -> T }\npub fn main() with Stdio {\n  let b = B { a: 1, p: (1, \"x\"), c: h.Emit(\"a\", \"\"), f: fn(x: Int) -> Int { x } }\n  let c = b.with_a(2).with_p((3, \"y\")).with_c(h.Emit(\"b\", \"v\")).with_f(fn(x: Int) -> Int { x * 10 })\n  let g = c.f\n  print(\"${c.a} ${c.p} ${c.c} ${g(c.a)}\")\n}"
+        )
+        .iter()
+        .map(|v| v.to_string())
+        .collect::<Vec<_>>(),
+        ["2 (3, y) Emit(b, v) 20"]
+    );
+    assert!(
+        compile_err("enum E derives With { A }").contains(
+            "1:16: `With` is derived for a struct, whose fields it replaces one at a time"
+        )
+    );
+    assert!(
+        compile_err(
+            "struct S derives With { a: Int }\nimpl S { fn with_a(self, a: Int) -> S = self }"
+        )
+        .contains("method 'with_a' is defined twice for type S")
+    );
+    // The value given has the field's type.
+    assert!(
+        compile_err("struct S derives With { a: Int }\nfn f(s: S) -> S = s.with_a(\"x\")")
+            .contains("type mismatch: expected Int, found String")
+    );
     assert!(
         compile_err(
             "struct Q derives Eq { x: Int }\nimpl Eq for Q { fn eq(self, o: Q) -> Bool = true }"

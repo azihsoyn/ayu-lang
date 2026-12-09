@@ -12,6 +12,41 @@ import "lexer"
 // The impls a struct's `derives` clause asks for. (`selfhost/typeck`
 // calls it for a derived struct, once its fields are known.)
 pub fn derive_struct(d: StructDecl, packages: Map[String, String]) -> Result[List[Item], ParseError] {
+  // `With`'s methods take the fields' types as the struct names them, which
+  // a re-parsed text could not (it does not see the file's imports).
+  let items = struct_impls(d, packages)?
+  Ok(items.map(fn(item: Item) -> Item { with_field_type(item, d.fields) }))
+}
+
+// A method `with_<field>` of the struct's own, with the field's type for its
+// parameter's.
+fn with_field_type(item: Item, fields: List[Field]) -> Item = match item {
+  FnItem(f) => match f.owner {
+    Some(o) if o.trait_name.is_none() && o.method.starts_with("with_") => {
+      let name = o.method.substring(5, o.method.len())
+      match fields.find(fn(x: Field) -> Bool { x.name == name }) {
+        Some(field) => {
+          let params = f.params.enumerate().map(fn(ip: (Int, Param)) -> Param {
+            let (i, p) = ip
+            if i == 1 { Param { name: p.name, ty: field.ty, span: p.span, labelled: p.labelled } } else { p }
+          })
+          FnItem(FnDecl {
+            name: f.name, generics: f.generics, bounds: f.bounds, owner: f.owner, effect_params: f.effect_params,
+            public: f.public, package: f.package, params: params, ret: f.ret, effects: f.effects,
+            contracts: f.contracts, test: f.test, attrs: f.attrs, body: f.body, span: f.span,
+          })
+        }
+        None => item
+      }
+    }
+    _ => item
+  }
+  _ => item
+}
+
+// The impls a struct's `derives` clause asks for, `With`'s parameters
+// without their types.
+fn struct_impls(d: StructDecl, packages: Map[String, String]) -> Result[List[Item], ParseError] {
   let fields = d.fields.map(fn(f: Field) -> String { f.name })
   let command = args_command(d)?
   // The fields' names in the JSON, as the text of string literals.
@@ -31,6 +66,13 @@ pub fn derive_struct(d: StructDecl, packages: Map[String, String]) -> Result[Lis
       struct_json(d, keys, strict, omitted, t)
     } else if trait_name == "Args" {
       command
+    } else if trait_name == "With" {
+      // For each field, a copy with that field replaced. The parameter's
+      // type is the field's, put in by `derive_struct`.
+      fields.map(fn(f: String) -> String {
+        let built = fields.map(fn(g: String) -> String { if g == f { "${g}: ${g}" } else { "${g}: self.${g}" } })
+        "fn with_${f}(self, ${f}: ()) -> ${t} = ${d.name} { ${built.join(", ")} }"
+      }).join("\n  ")
     } else if trait_name == "Eq" {
       let same = fields.map(fn(f: String) -> String { "self.${f} == other.${f}" })
       let body = if same.len() == 0 {
@@ -80,6 +122,10 @@ fn variant_pattern(name: String, n: Int, prefix: String) -> String =
 
 // The impls an enum's `derives` clause asks for.
 fn derive_enum(d: EnumDecl, packages: Map[String, String]) -> Result[List[Item], ParseError] {
+  match d.derives.find(fn(n: Name) -> Bool { n.text == "With" }) {
+    Some(n) => return fail(n.span, "`With` is derived for a struct, whose fields it replaces one at a time")
+    None => {}
+  }
   let command = args_enum(d)?
   // Each variant with its fields' count.
   let variants = d.variants.map(fn(v: Variant) -> (String, Int) { (v.name, v.fields.len()) })
@@ -658,7 +704,7 @@ fn literal(s: String) -> String {
 }
 
 // The derivable traits.
-fn derivable(name: String) -> Bool = name == "Eq" || name == "Ord" || name == "Hash" || name == "Show" || of_json(name) || name == "Args"
+fn derivable(name: String) -> Bool = name == "Eq" || name == "Ord" || name == "Hash" || name == "Show" || of_json(name) || name == "Args" || name == "With"
 
 // What `std/json` derives: `Json` is both of the others, which are its traits.
 fn of_json(name: String) -> Bool = name == "Json" || name == "ToJson" || name == "FromJson"
@@ -677,7 +723,7 @@ fn check_clause(derived: List[Name], packages: Map[String, String]) -> Result[()
   for d in derived {
     let name = d.text
     if !derivable(name) {
-      return fail(d.span, "cannot derive '${name}'; the traits that can be derived are Eq, Ord, Hash, Show, Json, FromJson, ToJson and Args")
+      return fail(d.span, "cannot derive '${name}'; what can be derived is Eq, Ord, Hash, Show, Json, FromJson, ToJson, Args and With")
     }
     let json = of_json(name)
     // (`Json` is `ToJson` and `FromJson`: with either, one is derived twice.)
@@ -720,12 +766,16 @@ fn derive_expand(
       [(name, write(name, t))].to_list()
     }
     for (trait_name, body) in impls {
+      // `With` is no trait: its methods are the type's own.
+      let own = trait_name == "With"
       let params = if generics == Nil {
         ""
+      } else if own {
+        "[${generics.join(", ")}]"
       } else {
         "[${generics.map(fn(g: String) -> String { "${g}: ${trait_name}" }).join(", ")}]"
       }
-      let src = "impl${params} ${trait_name} for ${t} {\n  ${body}\n}\n"
+      let src = if own { "impl${params} ${t} {\n  ${body}\n}\n" } else { "impl${params} ${trait_name} for ${t} {\n  ${body}\n}\n" }
       let ts = match lexer.lex(src) {
         Ok(ts) => ts,
         Err(e) => return fail(d.span, internal(e.message, src)),

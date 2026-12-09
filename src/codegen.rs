@@ -1271,7 +1271,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         let slice = str_base + str_op_index(StrOp::Slice);
         let bodies = [
             str_concat_function(alloc_index, drop_str, threaded),
-            str_eq_function(drop_str),
+            str_eq_function(),
             int_to_str_function(alloc_index),
             str_find_function(drop_str),
             str_slice_function(alloc_index, drop_str),
@@ -4538,28 +4538,7 @@ impl Ctx<'_> {
                     self.drop_value(s, args[0].ty);
                 }
             }
-            ArrayOp::Get(site) => {
-                let (_, bytes) = info(args[0].ty);
-                let (ta, ti) = (self.local(tmps[0]), self.local(tmps[1]));
-                // A variable, or a field of one, is read without a reference.
-                let owned = !self.lent_over(&args[0], &args[1]);
-                if owned {
-                    self.expr(s, &args[0]);
-                } else {
-                    self.lend(s, &args[0]);
-                }
-                s.local_set(ta);
-                self.expr(s, &args[1]);
-                s.local_set(ti);
-                self.array_bounds(s, ta, ti, site, self.kept_len(&args[0]));
-                self.array_slot(s, ta, ti, bytes);
-                self.elem_load(s, ty, bytes);
-                self.dup(s, ty);
-                if owned {
-                    s.local_get(ta);
-                    self.drop_value(s, args[0].ty);
-                }
-            }
+            ArrayOp::Get(site) => self.array_get(s, site, args, tmps, ty, true),
             ArrayOp::Set(site) => {
                 let (t, bytes) = info(args[0].ty);
                 let (ta, ti, tx) = (
@@ -4819,6 +4798,41 @@ impl Ctx<'_> {
 
     /// Fails `site` (or traps, for site 0) unless the index in local `ti`
     /// (an i64) is within the array in local `ta`.
+    /// `a[i]`: the element, with a reference of its own if `dup`. Without,
+    /// the caller reads it while the array is alive and takes nothing.
+    fn array_get(
+        &self,
+        s: &mut InstructionSink<'_>,
+        site: u32,
+        args: &[TExpr],
+        tmps: &[u32],
+        ty: Ty,
+        dup: bool,
+    ) {
+        let bytes = matches!(self.types.kind(args[0].ty), TyKind::Adt(a, _) if *a == BYTES);
+        let (ta, ti) = (self.local(tmps[0]), self.local(tmps[1]));
+        // A variable, or a field of one, is read without a reference.
+        let owned = !self.lent_over(&args[0], &args[1]);
+        if owned {
+            self.expr(s, &args[0]);
+        } else {
+            self.lend(s, &args[0]);
+        }
+        s.local_set(ta);
+        self.expr(s, &args[1]);
+        s.local_set(ti);
+        self.array_bounds(s, ta, ti, site, self.kept_len(&args[0]));
+        self.array_slot(s, ta, ti, bytes);
+        self.elem_load(s, ty, bytes);
+        if dup {
+            self.dup(s, ty);
+        }
+        if owned {
+            s.local_get(ta);
+            self.drop_value(s, args[0].ty);
+        }
+    }
+
     fn array_bounds(
         &self,
         s: &mut InstructionSink<'_>,
@@ -4900,6 +4914,49 @@ impl Ctx<'_> {
             TExprKind::Local(_) => true,
             _ => self.lent(e) && root(e).is_some_and(|v| !lets_go(then, v)),
         }
+    }
+
+    /// Emits the string `e` for something that only reads it, after which
+    /// `then` runs before the read. True if a reference was taken, which the
+    /// caller drops after the read; false if `e` is read where it is: a
+    /// literal, or a variable, a field of one or an element of such an array
+    /// that `then` leaves alone.
+    fn read_string(&self, s: &mut InstructionSink<'_>, e: &TExpr, then: Option<&TExpr>) -> bool {
+        let kept = |x: &TExpr| self.lent(x) && then.is_none_or(|t| self.kept_over(x, t));
+        match &e.kind {
+            TExprKind::Str(_) => self.expr(s, e),
+            _ if kept(e) => self.lend(s, e),
+            TExprKind::ArrayOp(ArrayOp::Get(site), args, tmps)
+                if kept(&args[0]) && self.kept_over(&args[0], &args[1]) =>
+            {
+                self.array_get(s, *site, args, tmps, e.ty, false);
+            }
+            _ => {
+                self.expr(s, e);
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Whether `then` leaves alone the variable that `e`, which
+    /// [`Ctx::lent`] accepts, is or is a field of: it neither gives it away
+    /// nor assigns it.
+    fn kept_over(&self, e: &TExpr, then: &TExpr) -> bool {
+        fn root(e: &TExpr) -> Option<u32> {
+            match &e.kind {
+                TExprKind::Local(i) => Some(*i),
+                TExprKind::Load { obj, .. } => root(obj),
+                _ => None,
+            }
+        }
+        fn lets_go(e: &TExpr, v: u32) -> bool {
+            let mut found = matches!(&e.kind,
+                TExprKind::Move(i) | TExprKind::SetLocal(i, _) if *i == v);
+            for_each_child_ref(e, &mut |c| found |= lets_go(c, v));
+            found
+        }
+        root(e).is_some_and(|v| !lets_go(then, v))
     }
 
     /// Emits `e`, which [`Ctx::lent`] accepts, with no reference taken.
@@ -5385,15 +5442,31 @@ impl Ctx<'_> {
                 self.expr(s, l);
                 self.append(s, r);
             }
-            TExprKind::Binary(op, l, r) if l.ty == Types::STRING => {
-                self.expr(s, l);
-                self.expr(s, r);
-                match op {
-                    BinOp::Add => s.call(self.str_base + STR_CONCAT),
-                    BinOp::Eq => s.call(self.str_base + STR_EQ),
-                    BinOp::Ne => s.call(self.str_base + STR_EQ).i32_eqz(),
-                    _ => unreachable!("typeck allows only +, == and != on strings"),
-                };
+            TExprKind::Binary(op @ (BinOp::Eq | BinOp::Ne), l, r) if l.ty == Types::STRING => {
+                // `str_eq` only reads. A side that is a variable, a field of
+                // one, an element of such an array or a literal is read
+                // where it is, with no reference taken; any other is a
+                // string this owns, dropped after the comparison.
+                let own_l = self.read_string(s, l, Some(r));
+                let own_r = self.read_string(s, r, None);
+                // The two scratch i32s: nothing between here and the drops
+                // uses them.
+                let (a, b) = (self.rc_scratch, self.rc_scratch + 1);
+                if own_l || own_r {
+                    s.local_set(b).local_tee(a).local_get(b);
+                }
+                s.call(self.str_base + STR_EQ);
+                if own_l {
+                    s.local_get(a);
+                    self.drop_value(s, l.ty);
+                }
+                if own_r {
+                    s.local_get(b);
+                    self.drop_value(s, r.ty);
+                }
+                if *op == BinOp::Ne {
+                    s.i32_eqz();
+                }
             }
             TExprKind::Str(text) => {
                 s.i32_const(self.strings.addr(text) as i32);
@@ -7593,9 +7666,7 @@ impl Ctx<'_> {
                 s.i32_const(*c as i32).i32_eq();
             }
             TPat::Str(text) => {
-                // `str_eq` drops its arguments, so it gets a reference of its own.
                 self.value(s, local, path, ty);
-                self.dup(s, ty);
                 s.i32_const(self.strings.addr(text) as i32)
                     .call(self.str_base + STR_EQ);
             }
@@ -8117,8 +8188,9 @@ fn str_concat_function(alloc: u32, drop_str: Option<u32>, atomic: bool) -> Funct
     f
 }
 
-/// `ayu.str_eq(a, b) -> Bool`: same bytes. Drops both arguments.
-fn str_eq_function(drop_str: Option<u32>) -> Function {
+/// `ayu.str_eq(a, b) -> Bool`: same bytes. It only reads its arguments: the
+/// caller drops one it owns.
+fn str_eq_function() -> Function {
     let ([a, b], mut l) = Locals::params();
     let len = l.i32();
     let index = l.i32();
@@ -8151,9 +8223,6 @@ fn str_eq_function(drop_str: Option<u32>) -> Function {
     s.local_get(index).i32_const(1).i32_add().local_set(index);
     s.br(0).end();
     s.end();
-    if let Some(d) = drop_str {
-        s.local_get(a).call(d).local_get(b).call(d);
-    }
     s.local_get(result).end();
     f
 }

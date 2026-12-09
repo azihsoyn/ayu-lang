@@ -73,7 +73,9 @@ pub(super) fn link<T: Data>(linker: &mut Linker<T>) -> Result<()> {
         .func_wrap(
             "ayu:clock",
             "sleep",
-            |mut caller: Caller<'_, T>, ms: i64| -> wasmtime::Result<()> {
+            // `sleep(d)`: `d` in nanoseconds.
+            |mut caller: Caller<'_, T>, ns: i64| -> wasmtime::Result<()> {
+                let ns = ns.max(0) as u64;
                 // A replay does not wait: what the program saw next is recorded.
                 if replaying(&mut caller) {
                     return Ok(());
@@ -83,7 +85,7 @@ pub(super) fn link<T: Data>(linker: &mut Linker<T>) -> Result<()> {
                 // The deterministic scheduler's time is virtual: the thread
                 // waits for the clock to reach its time, while others run.
                 if let Some((sched, me)) = sched_of(&mut caller) {
-                    let until = sched.now() + (ms.max(0) as u64).saturating_mul(1_000_000);
+                    let until = sched.now().saturating_add(ns);
                     while !cancel.is_set() && sched.now() < until {
                         if sched.sleep(me, until).is_err() {
                             break;
@@ -93,13 +95,15 @@ pub(super) fn link<T: Data>(linker: &mut Linker<T>) -> Result<()> {
                 }
                 // A test run without threads: the clock moves at once.
                 if let Some(clock) = &caller.data_mut().host().virtual_clock {
-                    let ns = (ms.max(0) as u64).saturating_mul(1_000_000);
                     clock.fetch_add(ns, Ordering::SeqCst);
                     return Ok(());
                 }
                 // In slices, so that the task's cancellation ends the wait.
                 // On greent only the green thread waits, on greent's timer.
-                let until = Instant::now() + Duration::from_millis(ms.max(0) as u64);
+                let now = Instant::now();
+                let until = now
+                    .checked_add(Duration::from_nanos(ns))
+                    .unwrap_or(now + Duration::from_secs(365 * 24 * 3600));
                 while !stop() && !cancel.is_set() {
                     let left = until.saturating_duration_since(Instant::now());
                     if left.is_zero() {
@@ -117,10 +121,11 @@ pub(super) fn link<T: Data>(linker: &mut Linker<T>) -> Result<()> {
         .func_wrap(
             "ayu:clock",
             "deadline",
-            |mut caller: Caller<'_, T>, ms: i64| -> i64 {
+            // `school(deadline: d)`: `d` in nanoseconds.
+            |mut caller: Caller<'_, T>, ns: i64| -> i64 {
                 let sched = sched_of(&mut caller).map(|(s, _)| s);
                 let at = deadline_clock(sched.as_deref())
-                    .saturating_add(ms.max(0).saturating_mul(1_000_000))
+                    .saturating_add(ns.max(0))
                     .max(1); // 0 is no deadline
                 if let Some(s) = sched {
                     s.add_deadline(at as u64);

@@ -420,7 +420,7 @@ pub fn main() with Net, Stdio {
   match listen(8080) {
     Ok(l) => match l.accept() {
       Ok(c) => {
-        c.set_deadline(1000)
+        c.set_deadline(Duration.ms(1000))
         match c.read() {
           Ok(text) => {
             print("got ${text}")
@@ -496,7 +496,7 @@ fn network_reads_time_out_or_are_cancelled() {
 
 /// Cancellations that timing decides: a `cancel` from another thread seen
 /// by a `recv` and by a loop that counts until `cancelled()`, a school's
-/// deadline ending a `sleep_ms`, such a loop and a `recv`, and (in `waits`)
+/// deadline ending a `sleep`, such a loop and a `recv`, and (in `waits`)
 /// a `join` and an unbuffered `send`'s wait for its value to be taken.
 const CANCELS: &str = r#"
 fn worker(ch: Chan[Int]) -> Int with Spawn {
@@ -530,7 +530,7 @@ fn parent(ch: Chan[Int]) -> Result[Int, String] with Spawn {
 }
 
 fn sleeper() -> Result[Int, String] with Spawn, Clock {
-  sleep_ms(60000)?
+  sleep(Duration.ms(60000))?
   Ok(1)
 }
 
@@ -543,12 +543,12 @@ pub fn main() with Spawn, Stdio, Clock {
     let _ = ch.send(i)
     i = i + 1
   }
-  let _ = sleep_ms(3)
+  let _ = sleep(Duration.ms(3))
   w.cancel()
   s.cancel()
   print("worker ${w.join()} spinner ${s.join()}")
   let other: Chan[Int] = chan(0)
-  let (a, b, c) = school(deadline_ms: 20) {
+  let (a, b, c) = school(deadline: Duration.ms(20)) {
     let a = spawn sleeper()
     let b = spawn spinner()
     let c = spawn parent(other)
@@ -578,7 +578,7 @@ fn hands_off(ch: Chan[Int]) -> Result[Int, String] with Spawn {
 
 pub fn waits() with Spawn, Stdio, Clock {
   let ch: Chan[Int] = chan(0)
-  let (a, b) = school(deadline_ms: 10) {
+  let (a, b) = school(deadline: Duration.ms(10)) {
     let a = spawn waits_for_busy()
     let b = spawn hands_off(ch)
     (a.join(), b.join())

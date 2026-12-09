@@ -200,22 +200,22 @@ fn a_school_deadline_is_a_labelled_argument() {
     };
     assert_eq!(
         school("5"),
-        "1:39: `deadline_ms:` is required: `school` takes it by its label, as in `school(deadline_ms: ...)`"
+        "1:39: `deadline:` is required: `school` takes it by its label, as in `school(deadline: ...)`"
     );
     assert_eq!(
         school(""),
-        "1:38: `deadline_ms:` is required: `school` takes it by its label, as in `school(deadline_ms: ...)`"
+        "1:38: `deadline:` is required: `school` takes it by its label, as in `school(deadline: ...)`"
     );
     assert_eq!(
-        school("deadline: 5"),
-        "1:39: 'school' has no parameter `deadline`; did you mean `deadline_ms:`?"
+        school("deadline_ms: 5"),
+        "1:39: 'school' has no parameter `deadline_ms`; did you mean `deadline:`?"
     );
     assert_eq!(
         school("budget: 5"),
-        "1:39: 'school' has no parameter `budget`; its labels are `deadline_ms:`"
+        "1:39: 'school' has no parameter `budget`; its labels are `deadline:`"
     );
     assert_eq!(
-        school("deadline_ms: 5, 6"),
+        school("deadline: 5, 6"),
         "1:38: 'school' takes 1 argument(s), but 2 were given"
     );
 }

@@ -2464,12 +2464,12 @@ fn select_arms(c: Cx, i: Int) -> Result[(ExprKind, Int), ParseError] {
   Ok((ESelect(arms.to_list(), default, cancelled), j + 1))
 }
 
-// The arguments of `school(deadline_ms: ms) { ... }`, at the `(`: the
-// deadline's expression, and where the block starts. `deadline_ms` is a
+// The arguments of `school(deadline: d) { ... }`, at the `(`: the
+// deadline's expression, and where the block starts. `deadline` is a
 // labelled parameter like any other, checked as a call's arguments are.
 fn school_deadline(c: Cx, i: Int) -> Result[(Expr, Int), ParseError] {
   let (args, j) = call_args(c, i)?
-  check_labels("school", [("deadline_ms", true)].to_list(), args, span(c, i))?
+  check_labels("school", [("deadline", true)].to_list(), args, span(c, i))?
   match unlabelled(args) {
     Cons(ms, Nil) => Ok((ms, j)),
     _ => fail(span(c, i), "a school takes one argument"),

@@ -200,17 +200,20 @@ impl Sockets {
         }
     }
 
-    /// `conn.set_deadline(ms)`: reads and writes stop waiting `ms`
-    /// milliseconds from now; 0 (or less) clears the deadline.
-    fn set_deadline(h: i32, ms: i64) -> Result<(), String> {
+    /// `conn.set_deadline(d)`: reads and writes stop waiting `d`
+    /// (nanoseconds) from now; 0 (or less) clears the deadline.
+    fn set_deadline(h: i32, ns: i64) -> Result<(), String> {
         let mut table = SOCKETS.lock().unwrap();
         if !table.conns.contains_key(&h) {
             return Err("set_deadline: use of a closed connection".to_string());
         }
-        if ms <= 0 {
+        if ns <= 0 {
             table.deadlines.remove(&h);
         } else {
-            let at = std::time::Instant::now() + std::time::Duration::from_millis(ms as u64);
+            let now = std::time::Instant::now();
+            let at = now
+                .checked_add(std::time::Duration::from_nanos(ns as u64))
+                .unwrap_or(now + std::time::Duration::from_secs(365 * 24 * 3600));
             table.deadlines.insert(h, at);
         }
         Ok(())
@@ -649,12 +652,12 @@ pub(super) fn link<T: Data>(linker: &mut Linker<T>) -> Result<()> {
         .func_wrap(
             m,
             "set_deadline",
-            |mut caller: Caller<'_, T>, c: i32, ms: i64| -> wasmtime::Result<()> {
+            |mut caller: Caller<'_, T>, c: i32, ns: i64| -> wasmtime::Result<()> {
                 let o = net_call(
                     &mut caller,
                     "set_deadline",
-                    || Asked::new(&[Arg::Int(c.into()), Arg::Int(ms)]),
-                    || outcome(Sockets::set_deadline(c, ms).map(|()| 0)),
+                    || Asked::new(&[Arg::Int(c.into()), Arg::Int(ns)]),
+                    || outcome(Sockets::set_deadline(c, ns).map(|()| 0)),
                 )?;
                 match o.error {
                     Some(msg) => Err(err!("{msg}")),

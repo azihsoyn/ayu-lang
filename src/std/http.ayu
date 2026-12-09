@@ -1111,7 +1111,7 @@ fn answer[e](
         // connection: one sent as given, with a body its status has not.)
         let stays = kept && listener.is_open() && !(res.as_is && has_no_body(res.status))
         // (A deadline that passed fails every write after it: this one replaces it.)
-        conn.set_deadline(limits.write_ms)
+        conn.set_deadline(Duration.ms(limits.write_ms))
         // A HEAD is answered with the head alone (RFC 9110): one who asks so
         // takes what follows for the next response.
         open = match conn.write_bytes(rendered(res, !stays, req.method == "HEAD")) {
@@ -1136,7 +1136,7 @@ fn answer[e](
         if res.sent {
           open = false
         } else {
-          conn.set_deadline(limits.write_ms)
+          conn.set_deadline(Duration.ms(limits.write_ms))
           open = conn.write_bytes(rendered(res, !stays, req.method == "HEAD")).is_ok() && stays
         }
         if !stays {
@@ -1146,7 +1146,7 @@ fn answer[e](
         first = false
       }
       Refused(res) => {
-        conn.set_deadline(limits.write_ms)
+        conn.set_deadline(Duration.ms(limits.write_ms))
         let _ = conn.write_bytes(render(res))
         lingered(conn)
         open = false
@@ -1164,7 +1164,7 @@ fn answer[e](
 // before it is closed: closing on bytes that were not read resets the
 // connection, and the answer that says why is lost with it (RFC 9112, 9.6).
 fn lingered(conn: Conn) with Net {
-  conn.set_deadline(1000)
+  conn.set_deadline(Duration.ms(1000))
   var read = 0
   var more = true
   while more && read < 262144 {
@@ -1195,7 +1195,7 @@ enum Next {
 // It is written by the task that accepts, which must not wait long: the
 // connection has a fifth of a second for all of it.
 fn turn_away(conn: Conn) with Net {
-  conn.set_deadline(200)
+  conn.set_deadline(Duration.ms(200))
   let _ = conn.write_bytes(render(text(503, "the server has too many connections\n").with_header("Retry-After", "1")))
   // What was sent is read before the close: closing on unread bytes resets
   // the connection, and the answer is lost with it.
@@ -1272,7 +1272,7 @@ fn receive(conn: Conn, listener: Listener, limits: Limits, carried: Bytes, first
   }
   var head_end = blank_line(all, 0)
   // The head, up to its blank line, all of it within its time.
-  conn.set_deadline(limits.head_ms)
+  conn.set_deadline(Duration.ms(limits.head_ms))
   while head_end < 0 {
     if all.len() > max_head() {
       return Refused(text(431, "the request's head is too large\n"))
@@ -1346,7 +1346,7 @@ fn receive(conn: Conn, listener: Listener, limits: Limits, carried: Bytes, first
   // The body: what came after the head, and what is still to come. (`body`
   // is this function's alone, so `concat` adds to it where it is.) What came
   // after the body is the next request's.
-  conn.set_deadline(limits.body_ms)
+  conn.set_deadline(Duration.ms(limits.body_ms))
   let after = head_end + 4
   var body = Bytes.with_capacity(length).concat(all.subbytes(after, after + length))
   var rest = if all.len() > after + length { all.subbytes(after + length, all.len()) } else { Bytes.new() }
@@ -1388,7 +1388,7 @@ fn awaited(conn: Conn, listener: Listener, idle_ms: Int) -> Option[Bytes] with N
   var waited = 0
   while listener.is_open() && waited < idle_ms {
     let step = if idle_ms - waited > 1000 { 1000 } else { idle_ms - waited }
-    conn.set_deadline(step)
+    conn.set_deadline(Duration.ms(step))
     match conn.read_bytes() {
       Ok(began) => return if began.len() == 0 { None } else { Some(began) }
       Err(why) => if !too_late(why) { return None }
@@ -1547,7 +1547,7 @@ impl Outgoing {
       None => return gathered(head, init, next)
     }
     let sent = Response { status: head.status, headers: [], body: Bytes.new(), as_is: false, sent: true }
-    conn.set_deadline(within_ms)
+    conn.set_deadline(Duration.ms(within_ms))
     let bodiless = has_no_body(head.status) || self.head_only
     match conn.write_bytes(stream_head(head, !has_no_body(head.status), self.modern)) {
       Ok(_) => {}
@@ -1654,7 +1654,7 @@ fn read_body[S, e](conn: Option[Conn], early: Bytes, length: Int, expects: Bool,
   }
   match conn {
     Some(c) => {
-      c.set_deadline(within_ms)
+      c.set_deadline(Duration.ms(within_ms))
       if expects && early.len() == 0 {
         match c.write_bytes("HTTP/1.1 100 Continue\r\n\r\n".to_bytes()) {
           Ok(_) => {}

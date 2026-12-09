@@ -67,7 +67,7 @@ fn check_imports(wasm: &[u8], scheduled: bool) -> Result<(), String> {
             }
             if (import.module, import.name) == ("ayu:clock", "sleep") {
                 return Err(
-                    "this program cannot run in a browser: it calls sleep_ms, which would stop the page".to_string(),
+                    "this program cannot run in a browser: it calls sleep, which would stop the page".to_string(),
                 );
             }
             let why = match crate::effects::Effect::ALL

@@ -437,16 +437,16 @@ fn a_call_stops_when_its_task_is_cancelled() {
          fn call(url: String) -> String with Net = match http.fetch(url) {{\n  \
            Ok(res) => \"status ${{res.status}}\"\n  Err(e) => \"${{e}}\"\n}}\n\
          pub fn main() with Net, Spawn, Clock, Stdio {{\n  \
-           let started = monotonic_ns()\n  \
-           let by_deadline = school(deadline_ms: 200) {{\n    \
+           let started = Instant.now()\n  \
+           let by_deadline = school(deadline: Duration.ms(200)) {{\n    \
              let t = spawn call(\"{url}\")\n    \
              t.join().unwrap_or(\"failed\")\n  }}\n  \
            print(by_deadline)\n  \
            let t = spawn call(\"{url}\")\n  \
-           let _ = sleep_ms(100)\n  \
+           let _ = sleep(Duration.ms(100))\n  \
            t.cancel()\n  \
            print(t.join().unwrap_or(\"failed\"))\n  \
-           print(if monotonic_ns() - started < 5000000000 {{ \"soon\" }} else {{ \"late\" }})\n}}\n"
+           print(if started.elapsed() < Duration.s(5) {{ \"soon\" }} else {{ \"late\" }})\n}}\n"
     );
     for greent in [true, false] {
         assert_eq!(
@@ -469,10 +469,10 @@ fn tasks_call_at_the_same_time_on_both_runtimes() {
          fn call(n: Int) -> String with Net = match http.fetch(\"{base}/${{n}}\") {{\n  \
            Ok(res) => res.text().unwrap_or(\"\")\n  Err(e) => \"${{e}}\"\n}}\n\
          pub fn main() with Net, Spawn, Clock, Stdio {{\n  \
-           let started = monotonic_ns()\n  \
+           let started = Instant.now()\n  \
            let tasks = [1, 2, 3, 4].map(fn(n: Int) -> Task[String] with Spawn, Net {{ spawn call(n) }})\n  \
            for t in tasks {{\n    print(t.join().unwrap_or(\"failed\"))\n  }}\n  \
-           print(if monotonic_ns() - started < 1100000000 {{ \"together\" }} else {{ \"one by one\" }})\n}}\n",
+           print(if started.elapsed() < Duration.ms(1100) {{ \"together\" }} else {{ \"one by one\" }})\n}}\n",
         base = server.url("")
     );
     for greent in [true, false] {

@@ -307,20 +307,20 @@ fn a_cancelled_task_stops_between_chunks_and_leaves_nothing_behind() {
         r#"
 fn slow_fold() -> Result[Int, String] with Fs, Clock {
   fold_chunks("data.txt", 0, fn(n: Int, chunk: Bytes) -> Step[Int] with Clock {
-    let _ = sleep_ms(5)
+    let _ = sleep(Duration.ms(5))
     Continue(n + 1)
   })
 }
 
 fn slow_write() -> Result[(), String] with Fs, Clock {
   write_chunks("out.txt", 0, fn(i: Int) -> Option[(Bytes, Int)] with Clock {
-    let _ = sleep_ms(5)
+    let _ = sleep(Duration.ms(5))
     if i < 400 { Some(("row ${i}\n".to_bytes(), i + 1)) } else { None }
   })
 }
 
 pub fn main() with Stdio, Fs, Clock, Spawn {
-  let (a, b) = school(deadline_ms: 100) {
+  let (a, b) = school(deadline: Duration.ms(100)) {
     let a = spawn slow_fold()
     let b = spawn slow_write()
     (a.join(), b.join())

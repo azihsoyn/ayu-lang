@@ -17,7 +17,7 @@ fn failing(ready: Chan[Int]) -> Int with Spawn {
 // Lives for a while: long enough to be alive at every step, and it ends by
 // itself, so a school that was not stopped can still end.
 fn nap() -> Int with Clock {
-  let _ = sleep_ms(1500)
+  let _ = sleep(Duration.ms(1500))
   0
 }
 
@@ -33,7 +33,7 @@ fn wait(gate: Chan[Int]) -> Int with Spawn {
 // Waits until the task that said it runs has failed.
 fn has_failed(ready: Chan[Int]) with Spawn, Clock {
   let _ = ready.recv()
-  let _ = sleep_ms(300)
+  let _ = sleep(Duration.ms(300))
 }
 
 fn steps_of(steps: Chan[Int], gate: Chan[Int], t: Task[Int]) -> Int with Spawn {

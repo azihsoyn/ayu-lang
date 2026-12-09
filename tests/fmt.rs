@@ -159,10 +159,10 @@ fn the_repository_is_formatted() {
 
 #[test]
 fn a_school_deadline_is_written_like_a_call() {
-    let src = "fn f() with Clock {\n  school ( deadline_ms : 5 ) { () }\n}\n";
+    let src = "fn f() with Clock {\n  school ( deadline : Duration.ms ( 5 ) ) { () }\n}\n";
     assert_eq!(
         format(src).unwrap(),
-        "fn f() with Clock {\n  school(deadline_ms: 5) { () }\n}\n"
+        "fn f() with Clock {\n  school(deadline: Duration.ms(5)) { () }\n}\n"
     );
 }
 

@@ -289,7 +289,11 @@ infinity past the largest; the reader `std/json` uses), `split(sep) -> Array[Str
 are), `replace(from, to)` (every occurrence, left to right and not overlapping; an empty
 `from` occurs nowhere, as with `split`) and
 `lines() -> Array[String]` (without `\n` or `\r\n`; a last line break starts no empty
-line). Byte offsets can split a UTF-8 character; `Char`
+line). The search under `find`, `contains`, `split`, `split_once`, `replace` and
+`lines` looks for the pattern's first byte in 16 bytes at a time (Wasm's 128-bit
+vectors, as `decode_utf8` on a `Bytes` below) and compares the rest only where it is:
+two megabytes are cut into lines of 200 bytes in 0.33 ms, where a search byte by
+byte took 1.26 ms (`tests/str_find.rs`). Byte offsets can split a UTF-8 character; `Char`
 iteration will give a safe way to walk text. A string is a pointer to `[0] len | [4..] UTF-8 bytes`, after the object
 header of §9. Literals sit in a data segment below the heap with a negative count, so they
 are never freed.

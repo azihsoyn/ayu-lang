@@ -9344,11 +9344,18 @@ fn str_find_function(drop_str: Option<u32>) -> Function {
     let i = l.i32();
     let j = l.i32();
     let result = l.i32();
+    let first = l.i32();
+    let bits = l.i32();
     let mut f = l.function();
     let mut s = f.instructions();
     s.i32_const(-1).local_set(result);
     s.local_get(text).i32_load(mem(STR_LEN, 2)).local_set(len_s);
     s.local_get(pat).i32_load(mem(STR_LEN, 2)).local_set(len_p);
+    s.local_get(len_p).if_(BlockType::Empty);
+    s.i32_const(0);
+    str_byte(&mut s, pat);
+    s.local_set(first);
+    s.end();
     // i = from, clamped to 0..=len s
     s.local_get(from).i64_const(0).i64_gt_s();
     s.if_(BlockType::Empty);
@@ -9371,6 +9378,44 @@ fn str_find_function(drop_str: Option<u32>) -> Function {
         .i32_sub()
         .i32_gt_u()
         .br_if(1);
+    // Where 16 bytes of `s` are left, the pattern's first byte is looked
+    // for in all of them at once (Wasm's 128-bit vectors): none there, and
+    // the search goes on 16 bytes later; one there, and it goes on at it.
+    s.local_get(len_p)
+        .i32_const(0)
+        .i32_ne()
+        .local_get(i)
+        .i32_const(16)
+        .i32_add()
+        .local_get(len_s)
+        .i32_le_u()
+        .i32_and();
+    s.if_(BlockType::Empty);
+    s.local_get(text)
+        .local_get(i)
+        .i32_add()
+        .v128_load(mem(STR_BYTES, 0))
+        .local_get(first)
+        .i8x16_splat()
+        .i8x16_eq()
+        .i8x16_bitmask()
+        .local_tee(bits)
+        .i32_eqz();
+    s.if_(BlockType::Empty);
+    s.local_get(i).i32_const(16).i32_add().local_set(i);
+    s.br(2);
+    s.end();
+    s.local_get(i)
+        .local_get(bits)
+        .i32_ctz()
+        .i32_add()
+        .local_tee(i)
+        .local_get(len_s)
+        .local_get(len_p)
+        .i32_sub()
+        .i32_gt_u()
+        .br_if(2);
+    s.end();
     s.i32_const(0).local_set(j);
     s.block(BlockType::Empty); // $mismatch
     s.loop_(BlockType::Empty); // $inner: each j

@@ -53,20 +53,15 @@ fn collatz() -> Int64 {
 
 ///|
 fn lists() -> Int64 {
+  // On linked lists, as the Ayu program is: the core library's `List`.
   let mut total = 0L
   for round = 0L; round < 20; round = round + 1 {
-    let xs : Array[Int64] = Array::makei(100000, i => i.to_int64())
-    let ys : Array[Int64] = Array::new(capacity=xs.length())
-    for x in xs {
-      let y = x * 3 + round
-      if y % 2 == 0 {
-        ys.push(y)
-      }
+    let mut xs : @list.List[Int64] = @list.List::new()
+    for i = 99999L; i >= 0; i = i - 1 {
+      xs = xs.prepend(i)
     }
-    let mut folded = 0L
-    for i = ys.length() - 1; i >= 0; i = i - 1 {
-      folded += ys[i] % 1000
-    }
+    let ys = xs.map(x => x * 3 + round).filter(x => x % 2 == 0)
+    let folded = ys.rev().fold(init=0L, (acc, x) => acc + x % 1000)
     total += folded + ys.length().to_int64()
   }
   total

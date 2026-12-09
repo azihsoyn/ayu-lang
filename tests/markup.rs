@@ -510,3 +510,43 @@ pub fn main() with Stdio {
         "{out}"
     );
 }
+
+#[test]
+fn what_a_person_cannot_do_is_an_error() {
+    // A pressing event on what a keyboard cannot reach, and an image that does
+    // not say what it shows, are errors where they are written. (The markup
+    // starts at column 37: `fn f(alt: String) -> html.Html[M] = `.)
+    let cases = [
+        (
+            "li",
+            "<ul><li onclick=${A}>a</li></ul>",
+            "4:45: onclick on <li> needs a mouse: a keyboard does not reach a <li>, and a screen reader does not say it can be pressed; put the event on a <button> (or an <a href>, an <input>) inside it",
+        ),
+        (
+            "div",
+            "<div onkeydown=${A}>a</div>",
+            "4:42: onkeydown on <div> needs a mouse",
+        ),
+        (
+            "img",
+            "<p><img src=\"cat.png\" /></p>",
+            "4:40: <img> needs alt: what the image shows, in words, or alt=\"\" if it only decorates",
+        ),
+    ];
+    let program = |markup: &str| {
+        format!(
+            "import \"std/html\"\n\nenum M {{ A }}\nfn f(alt: String) -> html.Html[M] = {markup}\n\npub fn main() {{}}\n"
+        )
+    };
+    for (name, markup, want) in cases {
+        let err = error(&format!("a11y_{name}"), &program(markup));
+        assert!(err.contains(want), "{name}: {err}");
+    }
+    // What a person can do compiles.
+    let ok = "<div><button onclick=${A}>a</button><a href=\"/x\" onclick=${A}>b</a><img src=\"x.png\" alt=\"\" /><img src=\"y.png\" alt=${alt} /><form onsubmit=${A}></form></div>";
+    let src = program(ok).replace(
+        "pub fn main() {}",
+        "pub fn main() with Stdio {\n  print(html.render(f(\"a cat\")))\n}",
+    );
+    assert!(printed("a11y_ok", &src).contains(r#"<img src="y.png" alt="a cat">"#));
+}

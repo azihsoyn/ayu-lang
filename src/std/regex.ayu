@@ -846,7 +846,7 @@ fn find_bytes(text: Bytes, lit: Array[Int], from: Int) -> Int {
     }
     i = i + 1
   }
-  - 1
+  -1
 }
 
 // The bytes every match of `n` starts with (up to 64), and whether they are

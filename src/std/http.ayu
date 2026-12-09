@@ -1428,7 +1428,7 @@ fn blank_line(b: Bytes, from: Int) -> Int {
     }
     i = i + 1
   }
-  - 1
+  -1
 }
 
 // ------------------------------------------------- a body read in pieces
@@ -1859,7 +1859,7 @@ fn line_end_in(b: Bytes) -> Int {
     }
     i = i + 1
   }
-  - 1
+  -1
 }
 
 // A chunk's size: one to eight hex digits, or -1.

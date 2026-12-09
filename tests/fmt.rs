@@ -131,6 +131,16 @@ fn reports_what_does_not_lex() {
     );
 }
 
+/// A `-` that starts a line begins a statement, so it is unary even after a
+/// block's `}`: it stays `-1`, not `- 1`.
+#[test]
+fn a_minus_that_starts_a_line_is_unary() {
+    let src = "fn g(x: Int) -> Int {\n  while x > 0 {\n    return 2\n  }\n  -1\n}\n";
+    assert_eq!(format(src).unwrap(), src);
+    let src = "fn h(x: Int) -> Int {\n  let y = x -\n    1\n  y - 1\n}\n";
+    assert_eq!(format(src).unwrap(), src);
+}
+
 /// Every .ayu file of the repository is formatted, and formatting it again
 /// changes nothing; so `ayu fmt --check` passes on them.
 #[test]

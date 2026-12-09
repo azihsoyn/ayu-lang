@@ -1,0 +1,173 @@
+// Dense matrices and linear systems. The package is `matrix/`, for a
+// program to import; this file shows it, fitting a parabola to points by
+// least squares, and holds its tests.
+//
+//   ayu run x/matrix/main.ayu
+//   ayu test x/matrix/main.ayu
+import "matrix"
+
+pub fn main() with Stdio {
+  // y = 1 + 2t - 0.5t², read with a little noise.
+  let ts = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0]
+  let ys = [1.02, 2.49, 2.98, 2.53, 0.99, -1.51]
+  match fit(ts, ys) {
+    Ok(c) => print("y = ${c.at(0)} + ${c.at(1)} t + ${c.at(2)} t²")
+    Err(e) => print("${e}")
+  }
+}
+
+// The `c` of `y = c0 + c1 t + c2 t²` nearest the points.
+fn fit(ts: Array[Float], ys: Array[Float]) -> Result[Array[Float], matrix.Error] {
+  let x = matrix.from_rows(ts.map(fn(t: Float) -> Array[Float] { [1.0, t, t * t] }))?
+  matrix.least_squares(x, ys)
+}
+
+// Whether `a` and `b` are as long as each other and each pair is within
+// `tolerance` of each other, relative to the larger of the two and 1.
+fn near(a: Array[Float], b: Array[Float], tolerance: Float) -> Bool {
+  if a.len() != b.len() {
+    return false
+  }
+  for (x, y) in a.zip(b) {
+    let size = x.abs().max(y.abs()).max(1.0)
+    if !((x - y).abs() <= tolerance * size) {
+      return false
+    }
+  }
+  true
+}
+
+fn rows(m: Result[matrix.Matrix, matrix.Error]) -> Array[Array[Float]] = match m {
+  Ok(m) => m.to_rows()
+  Err(_) => []
+}
+
+fn build(r: Array[Array[Float]]) -> matrix.Matrix = match matrix.from_rows(r) {
+  Ok(m) => m
+  Err(_) => matrix.zeros(0, 0)
+}
+
+test "made, read and combined" {
+  let a = build([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
+  assert_eq(a.rows(), 2)
+  assert_eq(a.cols(), 3)
+  assert_eq(a.at(1, 2), 6.0)
+  assert_eq(a.row(1), [4.0, 5.0, 6.0])
+  assert_eq(a.col(0), [1.0, 4.0])
+  assert_eq("${a.transpose()}", "[[1.0, 4.0], [2.0, 5.0], [3.0, 6.0]]")
+  // `set` gives a new matrix and leaves `a` as it was.
+  let b = a.set(0, 0, 9.0)
+  assert_eq(b.at(0, 0), 9.0)
+  assert_eq(a.at(0, 0), 1.0)
+  assert_eq(rows(a.add(a)), [[2.0, 4.0, 6.0], [8.0, 10.0, 12.0]])
+  assert_eq(rows(a.sub(a.scale(2.0))), [[-1.0, -2.0, -3.0], [-4.0, -5.0, -6.0]])
+  assert_eq(rows(a.mul(a.transpose())), [[14.0, 32.0], [32.0, 77.0]])
+  assert_eq(a.mul_vec([1.0, 0.0, -1.0]), Ok([-2.0, -2.0]))
+  assert_eq(rows(matrix.identity(2).mul(build([[3.0, 4.0], [5.0, 6.0]]))), [[3.0, 4.0], [5.0, 6.0]])
+  assert_eq(rows(Ok(matrix.zeros(2, 2).add_outer([1.0, 2.0], [3.0, 4.0]))), [[3.0, 4.0], [6.0, 8.0]])
+}
+
+test "shapes that do not agree are errors, not a guess" {
+  let a = build([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
+  assert_eq(matrix.from_rows([[1.0, 2.0], [3.0]]).map(fn(m: matrix.Matrix) -> Int { m.rows() }), Err(matrix.Shape("row 1 has 1 elements, and row 0 has 2")))
+  assert_eq(a.add(a.transpose()).is_err(), true)
+  assert_eq("${a.mul(a).map(fn(m: matrix.Matrix) -> Int { m.rows() })}", "Err(the shapes do not agree: 2x3 times 2x3)")
+  assert_eq(a.mul_vec([1.0]).is_err(), true)
+  assert_eq(matrix.cholesky(a).is_err(), true)
+  assert_eq(matrix.lu(a).is_err(), true)
+  assert_eq(matrix.least_squares(a, [1.0, 2.0]).is_err(), true)
+  assert_eq(matrix.least_squares(a.transpose(), [1.0, 2.0]).is_err(), true)
+  // An empty matrix is one.
+  assert_eq(matrix.from_rows([]).map(fn(m: matrix.Matrix) -> Int { m.rows() * 10 + m.cols() }), Ok(0))
+}
+
+test "cholesky solves a symmetric positive definite system" {
+  let a = build([[4.0, 12.0, -16.0], [12.0, 37.0, -43.0], [-16.0, -43.0, 98.0]])
+  let c = match matrix.cholesky(a) {
+    Ok(c) => c
+    Err(_) => return assert(false)
+  }
+  // The factor of Wikipedia's example: exact in binary.
+  assert_eq(c.factor().to_rows(), [[2.0, 0.0, 0.0], [6.0, 1.0, 0.0], [-8.0, 5.0, 3.0]])
+  assert_eq(c.det(), 36.0)
+  let x = c.solve([1.0, 2.0, 3.0])
+  assert(near(a.mul_vec(x).unwrap_or([]), [1.0, 2.0, 3.0], 1.0e-12))
+  // Not positive definite, and one with a NaN.
+  assert_eq(failure(matrix.cholesky(build([[1.0, 2.0], [2.0, 1.0]]))), Some(matrix.NotPositiveDefinite))
+  assert_eq(failure(matrix.cholesky(build([[0.0 / 0.0, 0.0], [0.0, 1.0]]))), Some(matrix.NotPositiveDefinite))
+}
+
+test "lu solves a square system, swapping rows where a pivot is 0" {
+  // The first pivot is 0: without swapping rows this divides by 0.
+  let a = build([[0.0, 2.0, 1.0], [1.0, 1.0, 1.0], [2.0, 1.0, 0.0]])
+  let f = match matrix.lu(a) {
+    Ok(f) => f
+    Err(_) => return assert(false)
+  }
+  assert_eq(f.det(), 3.0)
+  let x = f.solve([3.0, 3.0, 3.0])
+  assert(near(x, [1.0, 1.0, 1.0], 1.0e-15))
+  assert_eq(matrix.identity(3).scale(2.0).mul(matrix.identity(3)).map(fn(m: matrix.Matrix) -> Float {
+    match matrix.lu(m) {
+      Ok(f) => f.det()
+      Err(_) => 0.0
+    }
+  }), Ok(8.0))
+  // Singular: the third row is the sum of the others.
+  assert_eq(failure(matrix.lu(build([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0], [5.0, 7.0, 9.0]]))), Some(matrix.Singular))
+}
+
+test "least squares fits what was measured, and is exact on what fits" {
+  // Exact data: the coefficients come back.
+  let ts = [0.0, 1.0, 2.0, 3.0, 4.0]
+  let exact = ts.map(fn(t: Float) -> Float { 1.0 + 2.0 * t - 0.5 * t * t })
+  assert(near(fit(ts, exact).unwrap_or([]), [1.0, 2.0, -0.5], 1.0e-14))
+  // The normal equations, built a row at a time and solved by Cholesky,
+  // give the same fit as QR for a problem this well conditioned.
+  let noisy = [1.02, 2.49, 2.98, 2.53, 0.99]
+  var g = matrix.zeros(3, 3)
+  var h = [0.0, 0.0, 0.0]
+  for (t, y) in ts.zip(noisy) {
+    let row = [1.0, t, t * t]
+    g = g.add_outer(row, row)
+    for j in 0..3 {
+      h = h.set(j, h.at(j) + row.at(j) * y)
+    }
+  }
+  let normal = match matrix.cholesky(g) {
+    Ok(c) => c.solve(h)
+    Err(_) => []
+  }
+  assert(near(fit(ts, noisy).unwrap_or([]), normal, 1.0e-12))
+  // Two columns the same: no one solution.
+  let twice = build([[1.0, 1.0], [2.0, 2.0], [3.0, 3.0]])
+  assert_eq(matrix.least_squares(twice, [1.0, 2.0, 3.0]), Err(matrix.Singular))
+}
+
+test "Hilbert's matrix: QR keeps the digits that the normal equations lose" {
+  // H(i, j) = 1 / (i + j + 1), notoriously ill-conditioned (about 1e10 at
+  // n = 8). With x = 1, QR finds it to about 1e-6; the normal equations
+  // square the condition number, past what a `Float` holds, and rounding
+  // leaves HᵀH not even positive definite.
+  let n = 8
+  var r: Array[Array[Float]] = []
+  for i in 0..n {
+    var row: Array[Float] = []
+    for j in 0..n {
+      row = row.push(1.0 / (i + j + 1).to_float())
+    }
+    r = r.push(row)
+  }
+  let h = build(r)
+  let ones = Array.filled(n, 1.0)
+  let b = h.mul_vec(ones).unwrap_or([])
+  assert(near(matrix.least_squares(h, b).unwrap_or([]), ones, 1.0e-5))
+  let normal = h.transpose().mul(h).unwrap_or(h)
+  assert_eq(failure(matrix.cholesky(normal)), Some(matrix.NotPositiveDefinite))
+  assert(near(matrix.lu(h).map(fn(f: matrix.Lu) -> Array[Float] { f.solve(b) }).unwrap_or([]), ones, 1.0e-5))
+}
+
+fn failure[T](r: Result[T, matrix.Error]) -> Option[matrix.Error] = match r {
+  Ok(_) => None
+  Err(e) => Some(e)
+}

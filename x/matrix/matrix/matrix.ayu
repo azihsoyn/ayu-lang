@@ -1,0 +1,509 @@
+// Dense matrices of `Float`, and the systems of linear equations they hold:
+// by Cholesky for a symmetric positive definite matrix (the normal
+// equations of a fit), by LU for a square one, and least squares by QR.
+//
+//   import "github.com/azihsoyn/ayu-lang/x/matrix/matrix"
+//
+//   let a = matrix.from_rows([[4.0, 1.0], [1.0, 3.0]])?
+//   let x = matrix.cholesky(a)?.solve([1.0, 2.0])     // a x = b
+//   let beta = matrix.least_squares(design, observed)?
+//
+// A vector is an `Array[Float]`. A matrix is a value: `set` and the other
+// changes give a new one, and leave the one they were given as it was. When
+// that one has no other reference (`g = g.add_outer(x, x)` in a loop), it
+// is changed in place instead of copied (SPEC §9), so a loop of updates
+// costs what it would with a mutable matrix.
+//
+// Where the shapes of two matrices must agree, a call that is given two
+// that do not is `Err(Shape(...))`; where one index or one vector's length
+// must fit, it is the function's `requires`, as `Array.at`'s is.
+
+// A matrix of `rows` by `cols`, its elements row after row.
+pub opaque struct Matrix derives Eq {
+  rows: Int
+  cols: Int
+  data: Array[Float]
+}
+
+// Why a matrix could not be made, combined or solved.
+pub enum Error derives Eq {
+  // The shapes do not agree: what was needed, and what was given.
+  Shape(String)
+  // A square matrix with no inverse, or a least-squares problem whose
+  // columns are not independent: no one solution.
+  Singular
+  // `cholesky` of a matrix that is not symmetric positive definite.
+  NotPositiveDefinite
+}
+
+impl Show for Error {
+  fn to_string(self) -> String = match self {
+    Shape(why) => "the shapes do not agree: ${why}"
+    Singular => "the matrix is singular: there is no one solution"
+    NotPositiveDefinite => "the matrix is not symmetric positive definite"
+  }
+}
+
+// A matrix of zeros.
+pub fn zeros(rows: Int, cols: Int) -> Matrix
+  requires rows >= 0 && cols >= 0
+  = Matrix { rows: rows, cols: cols, data: Array.filled(rows * cols, 0.0) }
+
+// The identity matrix of `n` by `n`.
+pub fn identity(n: Int) -> Matrix
+  requires n >= 0
+{
+  var data = Array.filled(n * n, 0.0)
+  for i in 0..n {
+    data = data.set(i * n + i, 1.0)
+  }
+  Matrix { rows: n, cols: n, data: data }
+}
+
+// A matrix of the rows given, each as long as the first.
+pub fn from_rows(rows: Array[Array[Float]]) -> Result[Matrix, Error] {
+  let cols = match rows.get(0) {
+    Some(r) => r.len()
+    None => 0
+  }
+  var data = Array.with_capacity(rows.len() * cols)
+  var i = 0
+  for r in rows {
+    if r.len() != cols {
+      return Err(Shape("row ${i} has ${r.len()} elements, and row 0 has ${cols}"))
+    }
+    for x in r {
+      data = data.push(x)
+    }
+    i = i + 1
+  }
+  Ok(Matrix { rows: rows.len(), cols: cols, data: data })
+}
+
+// A column vector as a matrix of one column.
+pub fn column(v: Array[Float]) -> Matrix = Matrix { rows: v.len(), cols: 1, data: v }
+
+impl Matrix {
+  pub fn rows(self) -> Int = self.rows
+
+  pub fn cols(self) -> Int = self.cols
+
+  // The element in row `i` and column `j`, from 0.
+  pub fn at(self, i: Int, j: Int) -> Float
+    requires 0 <= i && i < self.rows && 0 <= j && j < self.cols
+    = self.data.at(i * self.cols + j)
+
+  // The same matrix, with `x` in row `i` and column `j`.
+  pub fn set(self, i: Int, j: Int, x: Float) -> Matrix
+    requires 0 <= i && i < self.rows && 0 <= j && j < self.cols
+    = Matrix { rows: self.rows, cols: self.cols, data: self.data.set(i * self.cols + j, x) }
+
+  // Row `i`.
+  pub fn row(self, i: Int) -> Array[Float]
+    requires 0 <= i && i < self.rows
+  {
+    var out = Array.with_capacity(self.cols)
+    for j in 0..self.cols {
+      out = out.push(self.data.at(i * self.cols + j))
+    }
+    out
+  }
+
+  // Column `j`.
+  pub fn col(self, j: Int) -> Array[Float]
+    requires 0 <= j && j < self.cols
+  {
+    var out = Array.with_capacity(self.rows)
+    for i in 0..self.rows {
+      out = out.push(self.data.at(i * self.cols + j))
+    }
+    out
+  }
+
+  // The rows, as `from_rows` takes them.
+  pub fn to_rows(self) -> Array[Array[Float]] {
+    var out = Array.with_capacity(self.rows)
+    for i in 0..self.rows {
+      out = out.push(self.row(i))
+    }
+    out
+  }
+
+  // The matrix turned over its diagonal: row `i` becomes column `i`.
+  pub fn transpose(self) -> Matrix {
+    var data = Array.with_capacity(self.rows * self.cols)
+    for j in 0..self.cols {
+      for i in 0..self.rows {
+        data = data.push(self.data.at(i * self.cols + j))
+      }
+    }
+    Matrix { rows: self.cols, cols: self.rows, data: data }
+  }
+
+  // Each element times `k`.
+  pub fn scale(self, k: Float) -> Matrix =
+    Matrix { rows: self.rows, cols: self.cols, data: self.data.map(fn(x: Float) -> Float { x * k }) }
+
+  // The sum, element by element, of two matrices of one shape.
+  pub fn add(self, other: Matrix) -> Result[Matrix, Error] = self.each(other, fn(a: Float, b: Float) -> Float { a + b })
+
+  // The difference, element by element, of two matrices of one shape.
+  pub fn sub(self, other: Matrix) -> Result[Matrix, Error] = self.each(other, fn(a: Float, b: Float) -> Float { a - b })
+
+  fn each(self, other: Matrix, f: fn(Float, Float) -> Float) -> Result[Matrix, Error] {
+    if self.rows != other.rows || self.cols != other.cols {
+      return Err(Shape("${self.rows}x${self.cols} and ${other.rows}x${other.cols}"))
+    }
+    var data = self.data
+    for k in 0..data.len() {
+      data = data.set(k, f(data.at(k), other.data.at(k)))
+    }
+    Ok(Matrix { rows: self.rows, cols: self.cols, data: data })
+  }
+
+  // The product: `self` has as many columns as `other` has rows.
+  pub fn mul(self, other: Matrix) -> Result[Matrix, Error] {
+    if self.cols != other.rows {
+      return Err(Shape("${self.rows}x${self.cols} times ${other.rows}x${other.cols}"))
+    }
+    let n = self.rows
+    let m = other.cols
+    var data = Array.filled(n * m, 0.0)
+    // Row by row of `other`, so both are read in the order they are kept.
+    for i in 0..n {
+      for k in 0..self.cols {
+        let a = self.data.at(i * self.cols + k)
+        if a != 0.0 {
+          for j in 0..m {
+            data = data.set(i * m + j, data.at(i * m + j) + a * other.data.at(k * m + j))
+          }
+        }
+      }
+    }
+    Ok(Matrix { rows: n, cols: m, data: data })
+  }
+
+  // The product with a vector as long as a row.
+  pub fn mul_vec(self, v: Array[Float]) -> Result[Array[Float], Error] {
+    if self.cols != v.len() {
+      return Err(Shape("${self.rows}x${self.cols} times a vector of ${v.len()}"))
+    }
+    var out = Array.with_capacity(self.rows)
+    for i in 0..self.rows {
+      var sum = 0.0
+      for j in 0..self.cols {
+        sum = sum + self.data.at(i * self.cols + j) * v.at(j)
+      }
+      out = out.push(sum)
+    }
+    Ok(out)
+  }
+
+  // `self + x yᵀ`: `x` as long as a column, `y` as a row. Adding the outer
+  // product of each row of a design matrix with itself, and the row times
+  // its observation to a vector, builds the normal equations `XᵀX β = Xᵀy`
+  // a row at a time, without `X` whole in memory.
+  pub fn add_outer(self, x: Array[Float], y: Array[Float]) -> Matrix
+    requires x.len() == self.rows && y.len() == self.cols
+  {
+    let m = self.cols
+    var data = self.data
+    for i in 0..self.rows {
+      let a = x.at(i)
+      if a != 0.0 {
+        for j in 0..m {
+          data = data.set(i * m + j, data.at(i * m + j) + a * y.at(j))
+        }
+      }
+    }
+    Matrix { rows: self.rows, cols: m, data: data }
+  }
+}
+
+impl Show for Matrix {
+  fn to_string(self) -> String {
+    let rows = self.to_rows().map(fn(r: Array[Float]) -> String { "${r}" })
+    "[${rows.join(", ")}]"
+  }
+}
+
+// The Cholesky factor `L` of a symmetric positive definite matrix `a = L Lᵀ`,
+// to solve `a x = b` with.
+pub opaque struct Cholesky derives Eq {
+  l: Matrix
+}
+
+// `a`'s Cholesky factor. Only its lower triangle is read, as LAPACK's
+// `potrf` reads it: the upper is taken to mirror it. `Err(NotPositiveDefinite)`
+// when a pivot is not above 0 (a matrix that is not positive definite, or
+// one with a NaN), and `Err(Shape)` when `a` is not square.
+pub fn cholesky(a: Matrix) -> Result[Cholesky, Error] {
+  let n = a.rows
+  if a.cols != n {
+    return Err(Shape("cholesky of ${n}x${a.cols}: a square matrix is needed"))
+  }
+  var l = Array.filled(n * n, 0.0)
+  for j in 0..n {
+    var d = a.data.at(j * n + j)
+    for k in 0..j {
+      let x = l.at(j * n + k)
+      d = d - x * x
+    }
+    // `!(d > 0)` and not `d <= 0`, so a NaN is refused too.
+    if !(d > 0.0) {
+      return Err(NotPositiveDefinite)
+    }
+    let root = d.sqrt()
+    l = l.set(j * n + j, root)
+    for i in j + 1..n {
+      var s = a.data.at(i * n + j)
+      for k in 0..j {
+        s = s - l.at(i * n + k) * l.at(j * n + k)
+      }
+      l = l.set(i * n + j, s / root)
+    }
+  }
+  Ok(Cholesky { l: Matrix { rows: n, cols: n, data: l } })
+}
+
+impl Cholesky {
+  // The lower triangular `L`, with zeros above its diagonal.
+  pub fn factor(self) -> Matrix = self.l
+
+  // The `x` of `a x = b`.
+  pub fn solve(self, b: Array[Float]) -> Array[Float]
+    requires b.len() == self.l.rows
+  {
+    let n = self.l.rows
+    let l = self.l.data
+    // L y = b, then Lᵀ x = y.
+    var y = b
+    for i in 0..n {
+      var s = y.at(i)
+      for k in 0..i {
+        s = s - l.at(i * n + k) * y.at(k)
+      }
+      y = y.set(i, s / l.at(i * n + i))
+    }
+    var x = y
+    var i = n - 1
+    while i >= 0 {
+      var s = x.at(i)
+      for k in i + 1..n {
+        s = s - l.at(k * n + i) * x.at(k)
+      }
+      x = x.set(i, s / l.at(i * n + i))
+      i = i - 1
+    }
+    x
+  }
+
+  // The determinant of `a`: the square of the product of `L`'s diagonal.
+  pub fn det(self) -> Float {
+    let n = self.l.rows
+    var p = 1.0
+    for i in 0..n {
+      p = p * self.l.data.at(i * n + i)
+    }
+    p * p
+  }
+}
+
+// The LU factors of a square matrix with partial pivoting, `P a = L U`, to
+// solve `a x = b` with.
+pub opaque struct Lu derives Eq {
+  // `L` below the diagonal (its own diagonal is ones) and `U` on and above.
+  lu: Matrix
+  // Row `i` of `P a` is row `pivots.at(i)` of `a`.
+  pivots: Array[Int]
+  // 1.0 or -1.0: the sign the row swaps give the determinant.
+  sign: Float
+}
+
+// `a`'s LU factors. `Err(Singular)` when a pivot is no larger than
+// rounding: `n` times the precision of a `Float` times `a`'s largest
+// element (or a NaN). LAPACK's `getrf` and NumPy refuse only a pivot that
+// is exactly 0, so a singular matrix that rounding leaves a pivot of 1e-16
+// in is "solved", with answers of 1e16; here it is an error. A matrix that
+// is ill-conditioned but not singular to the precision of a `Float` is
+// factored, and its solutions are as inexact as it is ill-conditioned.
+pub fn lu(a: Matrix) -> Result[Lu, Error] {
+  let n = a.rows
+  if a.cols != n {
+    return Err(Shape("lu of ${n}x${a.cols}: a square matrix is needed"))
+  }
+  var m = a.data
+  var pivots = Array.with_capacity(n)
+  for i in 0..n {
+    pivots = pivots.push(i)
+  }
+  var sign = 1.0
+  var biggest = 0.0
+  for v in m {
+    biggest = biggest.max(v.abs())
+  }
+  let tiny = biggest * 2.220446049250313e-16 * n.to_float()
+  for k in 0..n {
+    // The row, from `k` on, with the largest element in column `k`.
+    var p = k
+    var largest = m.at(k * n + k).abs()
+    for i in k + 1..n {
+      let v = m.at(i * n + k).abs()
+      if v > largest {
+        largest = v
+        p = i
+      }
+    }
+    if !(largest > tiny) {
+      return Err(Singular)
+    }
+    if p != k {
+      for j in 0..n {
+        let t = m.at(k * n + j)
+        m = m.set(k * n + j, m.at(p * n + j))
+        m = m.set(p * n + j, t)
+      }
+      let t = pivots.at(k)
+      pivots = pivots.set(k, pivots.at(p))
+      pivots = pivots.set(p, t)
+      sign = -sign
+    }
+    let pivot = m.at(k * n + k)
+    for i in k + 1..n {
+      let f = m.at(i * n + k) / pivot
+      m = m.set(i * n + k, f)
+      if f != 0.0 {
+        for j in k + 1..n {
+          m = m.set(i * n + j, m.at(i * n + j) - f * m.at(k * n + j))
+        }
+      }
+    }
+  }
+  Ok(Lu { lu: Matrix { rows: n, cols: n, data: m }, pivots: pivots, sign: sign })
+}
+
+impl Lu {
+  // The `x` of `a x = b`.
+  pub fn solve(self, b: Array[Float]) -> Array[Float]
+    requires b.len() == self.lu.rows
+  {
+    let n = self.lu.rows
+    let m = self.lu.data
+    // L y = P b, then U x = y.
+    var y = Array.with_capacity(n)
+    for i in 0..n {
+      var s = b.at(self.pivots.at(i))
+      for k in 0..i {
+        s = s - m.at(i * n + k) * y.at(k)
+      }
+      y = y.push(s)
+    }
+    var x = y
+    var i = n - 1
+    while i >= 0 {
+      var s = x.at(i)
+      for k in i + 1..n {
+        s = s - m.at(i * n + k) * x.at(k)
+      }
+      x = x.set(i, s / m.at(i * n + i))
+      i = i - 1
+    }
+    x
+  }
+
+  // The determinant of `a`.
+  pub fn det(self) -> Float {
+    let n = self.lu.rows
+    var p = self.sign
+    for i in 0..n {
+      p = p * self.lu.data.at(i * n + i)
+    }
+    p
+  }
+}
+
+// The `β` that makes `x β` nearest `y` (least squares), by Householder QR
+// of `x`: as accurate as the problem allows, where solving the normal
+// equations `XᵀX β = Xᵀy` squares the condition number. `x` has at least as
+// many rows as columns, and `y` one element for each row. `Err(Singular)`
+// when the columns are not independent: a diagonal element of `R` is 0, or
+// smaller than `x`'s largest by the precision of a `Float`.
+pub fn least_squares(x: Matrix, y: Array[Float]) -> Result[Array[Float], Error] {
+  let m = x.rows
+  let n = x.cols
+  if y.len() != m {
+    return Err(Shape("${m} rows and ${y.len()} observations"))
+  }
+  if m < n {
+    return Err(Shape("${m} rows for ${n} unknowns: at least as many rows are needed"))
+  }
+  var a = x.data
+  var b = y
+  var diag = Array.filled(n, 0.0)
+  var largest = 0.0
+  for v in a {
+    largest = largest.max(v.abs())
+  }
+  for k in 0..n {
+    // The Householder reflection that puts column `k`, from row `k` on,
+    // onto its first element. Scaled by the largest, so the squares
+    // neither overflow nor underflow.
+    var scale = 0.0
+    for i in k..m {
+      scale = scale.max(a.at(i * n + k).abs())
+    }
+    if scale == 0.0 {
+      return Err(Singular)
+    }
+    var norm = 0.0
+    for i in k..m {
+      let v = a.at(i * n + k) / scale
+      norm = norm + v * v
+    }
+    norm = norm.sqrt() * scale
+    let top = a.at(k * n + k)
+    let alpha = if top > 0.0 { -norm } else { norm }
+    diag = diag.set(k, alpha)
+    // v = column - alpha e₁, kept in place of the column.
+    a = a.set(k * n + k, top - alpha)
+    // vᵀv = (top - alpha)² + (norm² - top²), with alpha of the sign
+    // opposite to top's so nothing cancels: 2 norm (norm + |top|), not 0.
+    let vv = 2.0 * norm * (norm + top.abs())
+    for j in k + 1..n {
+      var s = 0.0
+      for i in k..m {
+        s = s + a.at(i * n + k) * a.at(i * n + j)
+      }
+      let f = 2.0 * s / vv
+      for i in k..m {
+        a = a.set(i * n + j, a.at(i * n + j) - f * a.at(i * n + k))
+      }
+    }
+    var s = 0.0
+    for i in k..m {
+      s = s + a.at(i * n + k) * b.at(i)
+    }
+    let f = 2.0 * s / vv
+    for i in k..m {
+      b = b.set(i, b.at(i) - f * a.at(i * n + k))
+    }
+  }
+  // R β = (Qᵀ y) in its first n elements.
+  let tiny = largest * 2.220446049250313e-16 * m.max(n).to_float()
+  for k in 0..n {
+    if !(diag.at(k).abs() > tiny) {
+      return Err(Singular)
+    }
+  }
+  var beta = Array.filled(n, 0.0)
+  var i = n - 1
+  while i >= 0 {
+    var s = b.at(i)
+    for k in i + 1..n {
+      s = s - a.at(i * n + k) * beta.at(k)
+    }
+    beta = beta.set(i, s / diag.at(i))
+    i = i - 1
+  }
+  Ok(beta)
+}

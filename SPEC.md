@@ -5525,9 +5525,54 @@ the file to put in a container image, with nothing else to install.
   MB more; `examples/db.ayu` has no tasks).
 - **On macOS**, the appended bytes make `codesign --verify` fail, though the executable
   runs; Linux has no such check.
-- *(later)* `--target` to fetch a released runner for another platform; a runner without
-  the Postgres client, or without TLS, for programs that use neither `Db` nor `Net` (one
-  that uses `Net` may call `https://`, which only its running decides).
+- *(later)* A runner without the Postgres client, or without TLS, for programs that use
+  neither `Db` nor `Net` (one that uses `Net` may call `https://`, which only its
+  running decides).
+
+#### Executables for every platform *(planned)*
+
+A command-line tool is handed to people on Linux, macOS and Windows, who should not have
+to install anything for it: one file per platform, made from one machine, as `GOOS=...
+go build` makes them. What is above makes one file; this makes it for every platform,
+static, and signable.
+
+- **Released runners.** Each release of Ayu publishes `ayu-runner` for
+  `x86_64` and `aarch64` of `unknown-linux-musl`, `apple-darwin` and `pc-windows-msvc`.
+  Their SHA-256 sums are built into `ayu` itself, so a runner fetched for a target is the
+  one released with this `ayu`, or it is refused.
+- **`ayu build --exe --target <triple>`** fetches the runner for the target (once; it is
+  kept in the user's cache), checks its sum, and compiles the program for it with
+  Cranelift, which `ayu` has for both architectures. `--target` may be given more than
+  once, and `-o` then names a directory: `ayu build app.ayu --exe --target
+  x86_64-unknown-linux-musl --target aarch64-apple-darwin -o dist/` writes one file for
+  each. `ayu runners fetch <triple>...` fetches ahead, for a build without the network;
+  `--runner <file>` still takes one built by hand.
+- **Linux is static.** The runner for Linux is linked against musl, statically: it reads
+  no shared library, so the same file runs on any distribution, in a `scratch`
+  container and on Alpine. It needs nothing of the system already: TLS is rustls, with
+  Mozilla's roots built in (§13.6, "TLS"), and names are resolved by the runner.
+- **Windows.** A runner for Windows, with what differs there: paths, Ctrl-C and
+  Ctrl-Break where Unix has signals (§12.9, "Probes and the shutdown"), and the console's
+  UTF-8.
+- **Signed as any program is.** The program goes into a section of the runner's own
+  format (a Mach-O segment, a PE section, an ELF section), not after its end, as Node's
+  single executable applications put theirs. So `codesign`, notarization and
+  Authenticode sign the executable as they would any other, and `codesign --verify`
+  passes. On macOS, which runs nothing unsigned on arm64, `ayu build` signs the
+  executable ad hoc itself (in Rust, so a build on Linux does it too); a developer's
+  identity is the publisher's own step, after the build. The trailer format of today
+  stays readable.
+- **The same bytes from the same inputs.** An executable is a function of the source, the
+  `ayu` and the runner: no time stamp, no path of the building machine. So a published
+  binary can be built again and compared, and a checksum file can be published beside
+  it.
+- **For a tool to be useful**, the standard packages need (planned, §13.6): `std/cli`,
+  subcommands and typed flags with help and shell completion made from their
+  declaration; and later the OS's store of secrets (Keychain, Credential Manager,
+  Secret Service), and a login through the browser (OAuth's device and loopback flows).
+- Open: whether a runner also trusts the system's roots, or a file given by
+  `SSL_CERT_FILE`, for a network behind a proxy that inspects TLS; and whether a release
+  carries runners for 32-bit or other systems.
 
 **Probes and the shutdown, for Kubernetes** *(implemented under `ayu run` and in
 executables, on Unix)*. With `AYU_ADMIN_PORT` set, the run serves two paths on that port,

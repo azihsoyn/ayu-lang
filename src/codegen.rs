@@ -862,6 +862,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         known: &known,
         closures: None,
         called: None,
+        called_fn: None,
         closure_types: &closure_types,
         rc: rc.as_ref(),
         owners: &[],
@@ -1017,6 +1018,13 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         for (_, e) in f.requires.iter().chain(&f.ensures) {
             expanded.find(e);
         }
+        // Compiled for a closure whose body is small: its calls here are
+        // the body, in place.
+        if let Some((k, c)) = called
+            && closure_inlinable(&program.funcs[c])
+        {
+            expanded.closure_calls(&f.body, k, c);
+        }
         let next = expanded.next;
         // The scratch locals of the `ayu why` hooks: an i32, an i64, an f64.
         let why = match (&why_gen, why_imports) {
@@ -1082,6 +1090,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             ret_unboxed: unboxed[i],
             closures: known.closures.get(i),
             called: called.map(|(k, c)| (k, import_count + c as u32)),
+            called_fn: called.map(|(_, c)| c),
             ..base
         };
         let mut func = Function::new(locals.clone());
@@ -3279,6 +3288,8 @@ struct Ctx<'a> {
     /// In a function compiled for a closure: the parameter that holds it,
     /// and the Wasm index of its body.
     called: Option<(u32, u32)>,
+    /// With `called`: the closure's function among the program's.
+    called_fn: Option<usize>,
     /// The `call_indirect` type of each closure type that is called.
     closure_types: &'a HashMap<Ty, u32>,
     strings: &'a Strings,
@@ -5358,6 +5369,7 @@ impl Ctx<'_> {
                     why: None,
                     closures: None,
                     called: None,
+                    called_fn: None,
                     ..*self
                 };
                 body.expr(s, &callee.body);
@@ -5569,18 +5581,58 @@ impl Ctx<'_> {
                     }
                 };
                 s.local_tee(self.local(*tmp));
-                for a in args {
-                    self.expr(s, a);
-                }
-                match (self.called, &callee.kind) {
-                    // The closure this function was compiled for: its body
-                    // is called by name.
-                    (Some((k, body)), TExprKind::Local(v) | TExprKind::Move(v)) if *v == k => {
-                        s.call(body);
+                // The closure this function was compiled for, with a small
+                // body (see [`closure_inlinable`]): the body, in place,
+                // with the closure and the arguments in its parameters.
+                let in_place = match (self.called, self.called_fn, &callee.kind) {
+                    (Some((k, _)), Some(c), TExprKind::Local(v) | TExprKind::Move(v))
+                        if *v == k =>
+                    {
+                        self.inline_slots
+                            .get(&(e as *const TExpr))
+                            .map(|base| (*base, c))
                     }
-                    _ => {
-                        s.local_get(self.local(*tmp)).i32_load(mem(0, 2));
-                        s.call_indirect(0, self.closure_types[&callee.ty]);
+                    _ => None,
+                };
+                if let Some((base, c)) = in_place {
+                    s.local_set(base);
+                    for a in args {
+                        self.expr(s, a);
+                    }
+                    for k in (1..=args.len() as u32).rev() {
+                        s.local_set(base + k);
+                    }
+                    let f = &self.funcs[c];
+                    let body = Ctx {
+                        params: &f.params,
+                        locals: &f.locals,
+                        owners: &self.all_owners[c],
+                        reuse_locals: &[],
+                        borrowed: &f.borrowed,
+                        reuse: None,
+                        school: None,
+                        inline_base: Some(base),
+                        why: None,
+                        closures: None,
+                        called: None,
+                        called_fn: None,
+                        ..*self
+                    };
+                    body.expr(s, &f.body);
+                } else {
+                    for a in args {
+                        self.expr(s, a);
+                    }
+                    match (self.called, &callee.kind) {
+                        // The closure this function was compiled for: its body
+                        // is called by name.
+                        (Some((k, body)), TExprKind::Local(v) | TExprKind::Move(v)) if *v == k => {
+                            s.call(body);
+                        }
+                        _ => {
+                            s.local_get(self.local(*tmp)).i32_load(mem(0, 2));
+                            s.call_indirect(0, self.closure_types[&callee.ty]);
+                        }
                     }
                 }
                 if !held && self.managed(callee.ty) {
@@ -6982,6 +7034,7 @@ impl Ctx<'_> {
                 arms,
                 closures: None,
                 called: None,
+                called_fn: None,
                 ..*self
             };
             body.tail(s, &f.body);
@@ -9811,6 +9864,91 @@ impl Expanded<'_> {
             self.within.pop();
         }
     }
+}
+
+impl Expanded<'_> {
+    /// Gives locals to the calls in `e` of the closure in variable `k`,
+    /// whose body is function `c` (see [`closure_inlinable`]): the body's
+    /// parameters, the closure first, then its variables.
+    fn closure_calls(&mut self, e: &TExpr, k: u32, c: usize) {
+        if let TExprKind::CallClosure { callee, .. } = &e.kind
+            && matches!(callee.kind, TExprKind::Local(v) | TExprKind::Move(v) if v == k)
+        {
+            let program = self.program;
+            let body = &program.funcs[c];
+            let wanted = (body.params.len() + body.locals.len()) as u32;
+            if self.next - self.first + wanted <= INLINE_LOCALS {
+                self.slots.insert(e as *const TExpr, self.next);
+                for t in body.params.iter().chain(&body.locals) {
+                    self.locals
+                        .push((1, val_type(self.tys, *t).unwrap_or(ValType::I32)));
+                    self.next += 1;
+                }
+            }
+        }
+        for_each_child_ref(e, &mut |x| self.closure_calls(x, k, c));
+    }
+}
+
+/// The most nodes a closure's body may have to be expanded in place.
+const CLOSURE_BODY: u32 = 40;
+
+/// Whether the body of the closure `f` is put in place of its call in a
+/// function compiled for that closure (see [`Known`]): `fn(x) { x * 3 + r }`
+/// in `xs.map(...)`. There the call is already one by name; what is left
+/// of it is the call itself, once an element, which Wasmtime does not
+/// expand.
+///
+/// The body is arithmetic, comparisons and choices of numbers, over its
+/// parameters and the numbers it captured: nothing that allocates, counts a
+/// reference or calls. What can fail in it (an overflow, a division by
+/// zero) fails at its own site, which names the closure as before.
+fn closure_inlinable(f: &TFunc) -> bool {
+    let scalar = |t: Ty| [Types::INT, Types::FLOAT, Types::BOOL, Types::CHAR].contains(&t);
+    fn simple(e: &TExpr, scalar: &dyn Fn(Ty) -> bool, size: &mut u32) -> bool {
+        *size += 1;
+        let ok = match &e.kind {
+            TExprKind::Int(_) | TExprKind::Float(_) | TExprKind::Char(_) | TExprKind::Bool(_) => {
+                true
+            }
+            // Not the closure itself, which only the first statements read.
+            TExprKind::Local(i) | TExprKind::Move(i) => *i > 0,
+            // Of numbers: every part of the body is one (below).
+            TExprKind::Binary(..) | TExprKind::Unary(..) | TExprKind::Num(..) => true,
+            TExprKind::If(_, _, Some(_)) => true,
+            TExprKind::Block(stmts, Some(_)) => stmts.is_empty(),
+            _ => false,
+        };
+        let mut all = ok && scalar(e.ty);
+        if all {
+            for_each_child_ref(e, &mut |c| all &= simple(c, scalar, size));
+        }
+        all
+    }
+    // What a closure's function starts with: each captured value read out
+    // of the closure into a variable.
+    let captured = |e: &TExpr| match &e.kind {
+        TExprKind::SetLocal(_, v) => matches!(
+            &v.kind,
+            TExprKind::Load { obj, take: false, .. } if matches!(obj.kind, TExprKind::Local(0))
+        ),
+        _ => false,
+    };
+    let mut size = 0;
+    f.closure
+        && f.requires.is_empty()
+        && f.ensures.is_empty()
+        && f.result_local.is_none()
+        && scalar(f.ret)
+        && f.params.iter().skip(1).all(|t| scalar(*t))
+        && f.locals.iter().all(|t| scalar(*t))
+        && match &f.body.kind {
+            TExprKind::Block(stmts, Some(tail)) if !stmts.is_empty() => {
+                stmts.iter().all(captured) && simple(tail, &scalar, &mut size)
+            }
+            _ => simple(&f.body, &scalar, &mut size),
+        }
+        && size <= CLOSURE_BODY
 }
 
 /// Calls `found` with each call of a function in `e`, and the function.

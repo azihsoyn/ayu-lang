@@ -149,29 +149,36 @@ fn a_long_list_formats() {
 }
 
 /// The shortest of a few compiles of `src` to a module.
-fn compile_time(src: &str) -> Duration {
-    (0..5)
-        .map(|_| {
-            let start = Instant::now();
-            ayu::compile(src).unwrap();
-            start.elapsed()
-        })
-        .min()
-        .unwrap()
+fn compile_time_once(src: &str) -> Duration {
+    let start = Instant::now();
+    ayu::compile(src).unwrap();
+    start.elapsed()
 }
 
 /// Compiling a list 8 times as long takes about 8 times as long; quadratic
-/// would be 64. The bound leaves room for a busy machine, and the shorter
-/// list is long enough (tens of milliseconds) that the other tests running
-/// beside it in CI do not swing the ratio: at 4,000 elements it was once 35.
+/// would be 64. The bound leaves room for a busy machine. The three
+/// programs are compiled in turn, round after round, and each keeps its
+/// fastest time: a busy stretch of a CI runner then slows all three, not
+/// only the one compiled during it. (Measured one after another, the
+/// prelude-only program once took longest, leaving 4 ms for 16,000
+/// elements and a ratio of 96.)
 #[test]
 fn compile_time_is_linear_in_the_length() {
     let src = |n| program(&list(n, |i| i.to_string()), "Int", "x");
-    let (short, long) = (src(16_000), src(128_000));
+    let programs = [src(1), src(16_000), src(128_000)];
+    let mut best = [Duration::MAX; 3];
+    for _ in 0..7 {
+        for (p, best) in programs.iter().zip(&mut best) {
+            *best = (*best).min(compile_time_once(p));
+        }
+    }
     // The prelude's part is the same at either length: take it out.
-    let base = compile_time(&src(1));
-    let a = compile_time(&short).saturating_sub(base);
-    let b = compile_time(&long).saturating_sub(base);
+    let [base, short, long] = best;
+    let a = short.saturating_sub(base);
+    let b = long.saturating_sub(base);
     let ratio = b.as_secs_f64() / a.as_secs_f64().max(1e-4);
-    assert!(ratio < 24.0, "4000: {a:?}, 32000: {b:?}, ratio {ratio:.1}");
+    assert!(
+        ratio < 24.0,
+        "base {base:?}, 16000: {a:?}, 128000: {b:?}, ratio {ratio:.1}"
+    );
 }

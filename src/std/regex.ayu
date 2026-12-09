@@ -13,7 +13,8 @@
 // RE2, Go and Rust do), so the time is at most the text's length times the
 // pattern's size, whatever the text. Where a match is, two DFAs made when
 // the pattern is compiled find, a look in a table for each character
-// (`Dfas`). A pattern matched by trying one way and
+// (`Dfas`), and only where the bytes every match starts with are
+// (`prefix`). A pattern matched by trying one way and
 // going back to try another (JavaScript, Python, Java) can take years on a
 // few dozen characters someone chose (`(a+)+$` against `aaaa...a!`): a
 // server that matches what it is sent is stopped by one request (ReDoS).
@@ -94,6 +95,9 @@ pub opaque struct Regex {
   // Where a match is, found by two DFAs (`Dfas`), or none: then the
   // program is run for it.
   dfas: Option[Dfas]
+  // The bytes every match starts with, perhaps none: a match is looked for
+  // only where they are, found as bytes are.
+  prefix: Array[Int]
 }
 
 // Where a match is in the text, in bytes, and what it is.
@@ -133,14 +137,18 @@ pub fn compile(pattern: String) -> Result[Regex, Error] {
   // The program of the pattern read from its end, for the DFA that finds
   // where a match starts.
   let back = put(emit(reversed(node), Prog { ops: [], xs: [], ys: [], sets: [] }), op_match(), 0, 0)
-  Ok(Regex { ops: p.ops, xs: p.xs, ys: p.ys, sets: p.sets, slots: 2 * (groups + 1), names: names, dfas: dfas(p, back) })
+  Ok(Regex { ops: p.ops, xs: p.xs, ys: p.ys, sets: p.sets, slots: 2 * (groups + 1), names: names, dfas: dfas(p, back), prefix: prefix(node).0 })
 }
 
 impl Regex {
   // Whether some of `s` matches.
   pub fn is_match(self, s: String) -> Bool = match self.dfas {
-    Some(d) => forward_end(d, s.to_bytes(), 0, true) >= 0
-    None => run(self, s.to_bytes(), 0, false, true, false).is_some()
+    Some(d) => forward_end(d, self.prefix, s.to_bytes(), 0, true) >= 0
+    None => {
+      let text = s.to_bytes()
+      let at = find_bytes(text, self.prefix, 0)
+      at >= 0 && run(self, text, at, false, true, false).is_some()
+    }
   }
 
   // Whether all of `s` matches, from its start to its end: what a check of
@@ -476,7 +484,7 @@ fn add(re: Regex, list: Threads, seen: Array[Int], step: Int, pc: Int, slots: Ar
 // starts.
 fn first_slots(re: Regex, text: Bytes, from: Int, groups: Bool) -> Option[Array[Int]] = match re.dfas {
   Some(d) => {
-    let end = forward_end(d, text, from, false)
+    let end = forward_end(d, re.prefix, text, from, false)
     if end < 0 {
       None
     } else {
@@ -484,7 +492,10 @@ fn first_slots(re: Regex, text: Bytes, from: Int, groups: Bool) -> Option[Array[
       if groups && re.slots > 2 { run(re, text, start, false, false, true) } else { Some([start, end]) }
     }
   }
-  None => run(re, text, from, false, false, false)
+  None => {
+    let at = find_bytes(text, re.prefix, from)
+    if at < 0 { None } else { run(re, text, at, false, false, false) }
+  }
 }
 
 // The slots of the first match from `from` on (leftmost-first); with
@@ -758,7 +769,9 @@ fn class_of(d: Dfas, c: Int) -> Int = if c < 128 { d.ascii.at(c) } else { class_
 
 // Where the first match from `from` on ends (leftmost-first), or -1; with
 // `any`, where some match ends, as soon as one does.
-fn forward_end(d: Dfas, text: Bytes, from: Int, any: Bool) -> Int {
+// Where a match is looked for only where `prefix` is: in the DFA's start
+// state, when no match is under way, it goes on to the next place.
+fn forward_end(d: Dfas, prefix: Array[Int], text: Bytes, from: Int, any: Bool) -> Int {
   let classes = d.bounds.len()
   let n = text.len()
   var s = 0
@@ -768,6 +781,12 @@ fn forward_end(d: Dfas, text: Bytes, from: Int, any: Bool) -> Int {
   }
   var pos = from
   while pos < n && !d.forward_dead.at(s) {
+    if s == 0 && !prefix.is_empty() {
+      pos = find_bytes(text, prefix, pos)
+      if pos < 0 {
+        return last
+      }
+    }
     let b = text.at(pos)
     let (c, w) = if b < 128 { (b, 1) } else { decode(text, pos) }
     s = d.forward.at(s * classes + class_of(d, c))
@@ -805,6 +824,84 @@ fn backward_start(d: Dfas, text: Bytes, from: Int, end: Int) -> Int {
   }
   first
 }
+
+// Where `lit` is in `text`, from `from` on, or -1. (None is at `from`.)
+fn find_bytes(text: Bytes, lit: Array[Int], from: Int) -> Int {
+  let m = lit.len()
+  if m == 0 {
+    return from
+  }
+  let last = text.len() - m
+  let first = lit.at(0)
+  var i = from
+  while i <= last {
+    if text.at(i) == first {
+      var k = 1
+      while k < m && text.at(i + k) == lit.at(k) {
+        k = k + 1
+      }
+      if k == m {
+        return i
+      }
+    }
+    i = i + 1
+  }
+  - 1
+}
+
+// The bytes every match of `n` starts with (up to 64), and whether they are
+// all of it: then what comes after it adds to them.
+fn prefix(n: Node) -> (Array[Int], Bool) = match n {
+  Empty => ([], true)
+  Assert(_) => ([], true)
+  Set(r) => if r.len() == 2 && r.at(0) == r.at(1) { (utf8(r.at(0)), true) } else { ([], false) }
+  Group(body, _) => prefix(body)
+  Seq(items) => {
+    var out: Array[Int] = []
+    for item in items {
+      let (p, whole) = prefix(item)
+      for b in p {
+        out = out.push(b)
+      }
+      if !whole || out.len() >= 64 {
+        return (out, false)
+      }
+    }
+    (out, true)
+  }
+  Times(body, min, max, _) => {
+    let (p, whole) = prefix(body)
+    if min == 0 || p.is_empty() {
+      ([], false)
+    } else if !whole {
+      // `(ab*){2}`: only the first time is known.
+      (p, false)
+    } else {
+      var out: Array[Int] = []
+      var i = 0
+      while i < min && out.len() < 64 {
+        for b in p {
+          out = out.push(b)
+        }
+        i = i + 1
+      }
+      (out, min == max && out.len() < 64)
+    }
+  }
+  Either(_) => ([], false)
+}
+
+// The bytes of the character `c` in UTF-8.
+fn utf8(c: Int) -> Array[Int] =
+  if c < 128 {
+    [c]
+  } else if c < 2048 {
+    [192 + c / 64, 128 + c % 64]
+  } else if c < 65536 {
+    [224 + c / 4096, 128 + c / 64 % 64, 128 + c % 64]
+  } else {
+    [240 + c / 262144, 128 + c / 4096 % 64, 128 + c / 64 % 64, 128 + c % 64]
+  }
 
 // The pattern read from its end: what matches it backward is what matches
 // the pattern. (Its groups are not needed.)

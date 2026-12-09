@@ -6749,9 +6749,11 @@ the pattern is not one std/regex reads, at its byte 6: a back-reference, which c
   only for the groups, from where the match starts. A pattern with an assertion (`^`,
   `$`, `\b`), or whose DFAs would have more than 1000 states, is matched by the program
   alone; it is linear either way, and the matches are the same.
-- *(later)*: a literal looked for first (`fish` found as bytes are), DFAs that take
-  assertions, a look ahead or behind matched in linear time, and a pattern refused by
-  the compiler itself.
+- **A match is looked for only where its first bytes are**: the bytes every match
+  starts with (`fish` of `fish\d+`, `鮎の` of `鮎の(\w+)`) are found as bytes are,
+  and matching starts there.
+- *(later)*: DFAs that take assertions, a look ahead or behind matched in linear time,
+  and a pattern refused by the compiler itself.
 
 **`std/url`** makes a URL from parts and reads one into them (RFC 3986). It is pure.
 

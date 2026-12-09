@@ -152,3 +152,12 @@ test "a replacement is the text given" {
   assert_eq(re("(\\w+)@").replace_all("me@example.com", "$1 $& $$"), "$1 $& $$example.com")
   assert_eq(re("(\\w+)@(\\w+)").replace_all_by("me@example", fn(c: regex.Captures) -> String { "${c.at(2).unwrap_or("")} at ${c.at(1).unwrap_or("")}" }), "example at me")
 }
+
+// A match is looked for only where the bytes every match starts with are:
+// here `fish`, `鮎の`, and `ab` (of `(ab*){2}`, only the first time's).
+test "a match is where its first bytes are" {
+  assert_eq(texts(re("fish\\d+").find_all("fish fish1 fishfish22")), ["fish1", "fish22"])
+  assert_eq(texts(re("鮎の(\\w+)").find_all("川の鮎の塩焼き、鮎のfry")), ["鮎のfry"])
+  assert_eq(texts(re("(ab*){2}").find_all("aab abbab")), ["aab", "abbab"])
+  assert(!re("zebra\\d").is_match("zebra zebrA1"))
+}

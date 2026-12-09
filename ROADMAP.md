@@ -70,7 +70,8 @@ language. Every missing piece is a reason to go back to Go.
 | gzip: the client asks for gzip and reads it, within `max_body` as read (§13.6) | done |
 | Regular expressions (`std/regex`, §13.6): linear time, in Ayu, with Go's matches | done |
 | Regular expressions: two DFAs find where a match is (§13.6) | done |
-| Regular expressions: a literal looked for first, DFAs with assertions, and a literal pattern checked by the compiler | todo |
+| Regular expressions: the bytes every match starts with looked for first (§13.6) | done |
+| Regular expressions: DFAs with assertions | todo |
 | Regular expressions that take time in proportion to the text, whatever the pattern (as Go's and Rust's do): one that a user's input can make take minutes is not offered | todo |
 | Bitwise operations on `Int`, as methods (`a.bit_and(b)`, `x.shift_left(n)`) rather than operators | done |
 | Database migrations | todo, as a tool under [x/](x) and not a standard package: there are many ways to migrate (files of SQL run in order, a schema compared with the database, at start or as a step of its own), and the standard library does not choose one |

@@ -2238,6 +2238,30 @@ impl<'p> Cx<'p> {
             (NumOp::LeadingZeros, _) => format!("(bits.clz {})", b(0)),
             _ => format!("(bits.ctz {})", b(0)),
         };
+        // Ranges the solver would otherwise have to find through the bits,
+        // where it often times out: true of every value, so facts.
+        let r = &term;
+        let range = |lo: &str, hi: &str| format!("(and (<= {lo} {r}) (<= {r} {hi}))");
+        match op {
+            NumOp::BitAnd => {
+                for t in &terms[..2] {
+                    self.facts
+                        .push(format!("(=> (>= {t} 0) {})", range("0", t)));
+                }
+            }
+            NumOp::BitOr | NumOp::BitXor => {
+                let (a, b) = (&terms[0], &terms[1]);
+                self.facts.push(format!(
+                    "(=> (and (>= {a} 0) (>= {b} 0)) {})",
+                    range("0", &format!("(+ {a} {b})"))
+                ));
+            }
+            NumOp::ShiftRight | NumOp::ShiftRightUnsigned => {
+                self.facts
+                    .push(format!("(=> (>= {x} 0) {})", range("0", x)));
+            }
+            _ => {}
+        }
         self.fresh += fresh.len();
         for (b, t) in fresh {
             // An `Int` beyond 64 bits (in a contract, where `+` is

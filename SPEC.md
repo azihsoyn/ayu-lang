@@ -190,7 +190,8 @@ methods, not operators (below).
   generators. `a.checked_add(b)`, `checked_sub(b)` and `checked_mul(b)` give an
   `Option[Int]`, `None` where the operator would fail. The `wrapping_` methods are the
   compiler's (one Wasm instruction each); the `checked_` ones are the prelude's, with
-  contracts the verifier knows.
+  contracts the verifier knows. `n.abs()` is the distance from zero, and fails for the
+  smallest Int, as `-n` does.
 - Why fail rather than wrap: correctness comes first. A sum that wraps around is a wrong
   answer that looks like a right one, and for money or counts that is worse than
   stopping. Swift traps on overflow, and so does Rust in debug builds; Ayu does it in
@@ -1612,10 +1613,13 @@ fn tour(n: Int, shape: Shape, xs: List[Int]) -> Float with Stdio {
     }
     ```
   - Their methods are prelude functions (`option_<name>`, `result_<name>`): on an
-    `Option`, `is_some()`, `is_none()`, `unwrap_or(default)`, `map(f)` and `ok_or(e)`; on
-    a `Result`, `is_ok()`, `is_err()`, `ok()` and `err()` (each side as an `Option`),
-    `unwrap_or(default)`, `map(f)`, `map_err(f)`, and `note(t"...")` (below), which the
-    compiler implements.
+    `Option`, `is_some()`, `is_none()`, `unwrap_or(default)`, `unwrap_or_else(f)`,
+    `map(f)`, `and_then(f)` (`f` gives an `Option`), `or(other)` and `ok_or(e)`; on a
+    `Result`, `is_ok()`, `is_err()`, `ok()` and `err()` (each side as an `Option`),
+    `unwrap_or(default)`, `unwrap_or_else(f)` (`f` is given the error), `map(f)`,
+    `and_then(f)` (`f` gives a `Result`; an error passes with its provenance),
+    `map_err(f)`, and `note(t"...")` (below), which the compiler implements. An
+    `_or_else` runs `f` only when it is needed.
 - **Error provenance (implemented).** An `Err` carries where it came from, as Zig's error
   return traces do, without a change to its type: `Result[T, E]` keeps its `E` (`String`,
   `db.Error`, ...), `?` needs the same `E` as before, and no program has to change. It is

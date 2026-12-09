@@ -233,7 +233,10 @@ export function hostImports(print = console.log, view = null, eprint = console.e
         stack.push(el);
       },
       attr: (name, value) => {
-        top().attrs[str(name)] = str(value);
+        const n = str(name);
+        // `ayu:key` is no attribute's name: it is the element's key.
+        if (n === "ayu:key") top().key = str(value);
+        else top().attrs[n] = str(value);
       },
       on: (event, handler) => {
         top().events[str(event)] = Number(handler);
@@ -340,21 +343,42 @@ export function draw(mount, old, tree, dispatch) {
   patchChildren(mount, old, tree, { dispatch });
 }
 
-/** Updates the children of `parent` from the page `olds` to `news`. */
+/**
+ * Updates the children of `parent` from the page `olds` to `news`. A child
+ * with a key (`$for ... key k`) is matched with the old child of the same key,
+ * wherever it was, and moved; one without, with the old child at its place
+ * if that has no key either.
+ */
 function patchChildren(parent, olds, news, view) {
   const nodes = Array.from(parent.childNodes);
-  for (let i = 0; i < news.length; i++) {
-    if (i >= olds.length) {
-      parent.appendChild(create(news[i], view));
-    } else {
-      patch(parent, nodes[i], olds[i], news[i], view);
+  const byKey = new Map();
+  olds.forEach((o, i) => {
+    if (o.key !== undefined && !byKey.has(o.key)) byKey.set(o.key, i);
+  });
+  const used = new Set();
+  const placed = news.map((now, i) => {
+    let j;
+    if (now.key !== undefined) {
+      j = byKey.get(now.key);
+    } else if (i < olds.length && olds[i].key === undefined) {
+      j = i;
     }
-  }
-  for (let i = nodes.length - 1; i >= news.length; i--) {
-    parent.removeChild(nodes[i]);
-  }
+    if (j === undefined || used.has(j) || nodes[j] === undefined) {
+      return create(now, view);
+    }
+    used.add(j);
+    return patch(parent, nodes[j], olds[j], now, view);
+  });
+  nodes.forEach((node, j) => {
+    if (!used.has(j) && node.parentNode === parent) parent.removeChild(node);
+  });
+  placed.forEach((node, i) => {
+    const here = parent.childNodes[i];
+    if (here !== node) parent.insertBefore(node, here ?? null);
+  });
 }
 
+/** Updates `node` from `old` to `now`; returns the node that shows `now`. */
 function patch(parent, node, old, now, view) {
   const isText = (n) => n.text !== undefined;
   if (isText(old) || isText(now) || old.tag !== now.tag) {
@@ -362,10 +386,11 @@ function patch(parent, node, old, now, view) {
       if (old.text !== now.text) {
         node.data = now.text;
       }
-      return;
+      return node;
     }
-    parent.replaceChild(create(now, view), node);
-    return;
+    const fresh = create(now, view);
+    parent.replaceChild(fresh, node);
+    return fresh;
   }
   for (const name of Object.keys(old.attrs)) {
     if (!(name in now.attrs)) {
@@ -379,6 +404,7 @@ function patch(parent, node, old, now, view) {
   }
   listen(node, now.events, view);
   patchChildren(node, old.children, now.children, view);
+  return node;
 }
 
 function create(n, view) {

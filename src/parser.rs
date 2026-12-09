@@ -2951,7 +2951,8 @@ impl Parser<'_> {
     }
 
     /// After `$for`: `pattern in list [key expr] { content }`, as
-    /// `html.each(list, fn(pattern) { ... })`. The key is read, not used yet.
+    /// `html.each(list, fn(pattern) { ... })`, the body in
+    /// `html.keyed(expr, ...)` when there is a key.
     fn markup_for(&mut self, html: &str) -> PResult<Expr> {
         let span = self.span();
         let mut patterns = Vec::new();
@@ -2972,13 +2973,19 @@ impl Parser<'_> {
         };
         self.no_struct = saved;
         let list = list?;
-        if let Some(key) = key {
-            key?;
-        }
+        let key = key.transpose()?;
         let body = self.markup_body(html)?;
         let body = Expr {
             span: body.span,
             kind: ExprKind::Block(Self::block_of(body)),
+        };
+        // At the key: a type error is about it.
+        let body = match key {
+            Some(key) => Expr {
+                span: key.span,
+                kind: ExprKind::Call(format!("{html}.keyed"), vec![key, body]),
+            },
+            None => body,
         };
         let lambda = Expr {
             span,

@@ -27,6 +27,9 @@ pub enum Attr[M] {
   On(String, M)
   // An `input` event, whose message is made from the input's value.
   OnInput(fn(String) -> M)
+  // What tells this element apart from the others in its list, so that the
+  // page keeps it when the list changes order: `$for t in xs key t.id`.
+  Key(String)
 }
 
 pub struct App[S, M] {
@@ -103,6 +106,8 @@ fn draw_attrs[M](attrs: Array[Attr[M]], next: Int) -> Int with Dom {
         dom_on("input", after)
         after = after + 1
       }
+      // `ayu:key` is no attribute's name: ayu.js keeps it as the key.
+      Key(k) => dom_attr("ayu:key", k)
     }
   }
   after
@@ -130,6 +135,7 @@ fn find_attr[M](attrs: Array[Attr[M]], k: Int) -> Result[Attr[M], Int] {
   for a in attrs {
     match a {
       Prop(_, _) => {}
+      Key(_) => {}
       _ => {
         if left == 0 {
           return Ok(a)
@@ -274,6 +280,40 @@ pub fn each[T, M](xs: Array[T], body: fn(T) -> Array[Html[M]]) -> Array[Html[M]]
   for x in xs {
     for n in body(x) {
       out = out.push(n)
+    }
+  }
+  out
+}
+
+// What a `$for`'s `key` may be: text or an `Int`.
+pub trait KeyValue {
+  fn key_text(self) -> String
+}
+
+impl KeyValue for String {
+  fn key_text(self) -> String = self
+}
+
+impl KeyValue for Int {
+  fn key_text(self) -> String = "${self}"
+}
+
+// `$for x in xs key k { ... }`: the body for one element, its elements keyed
+// by `k` (and, after the first, by their place in the body as well).
+pub fn keyed[M, K: KeyValue](k: K, nodes: Array[Html[M]]) -> Array[Html[M]] {
+  let key = k.key_text()
+  var out: Array[Html[M]] = []
+  var i = 0
+  for n in nodes {
+    match n {
+      Element(tag, attrs, children) => {
+        let this = if i == 0 { key } else { "${key}#${i}" }
+        out = out.push(Element(tag, attrs.push(Key(this)), children))
+        i = i + 1
+      }
+      Text(_) => {
+        out = out.push(n)
+      }
     }
   }
   out

@@ -3398,7 +3398,11 @@ pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
 - `ayu.js` exports `start(source, element, { print, onFailure })`. Without an element
   (`null`), it keeps only the description, so `app.dispatch(handler, value)` and
   `app.html()` can drive and inspect an app under Node.
-- Not yet: keyed children (a list's elements are matched by position), more events and
+- **Keyed children.** A child with a key (`html.Key(k)` among its attributes, which
+  `$for ... key k` adds) is matched with the old child of the same key wherever it was, and
+  its node is moved rather than redrawn, so an input in a reordered list keeps what was
+  typed in it. A child without a key is matched by its place, as before.
+- Not yet: more events and
   their data (keys, checkboxes), commands (timers, HTTP) and subscriptions, a
   constructor used as a function (`on_input(Typed)`), and threads, which need
   `SharedArrayBuffer` and cross-origin isolation. Tracing to the browser's performance
@@ -3485,8 +3489,12 @@ pub fn main() with Stdio {
   and is not where an `Html[M]` is expected) is an `Html[()]`, so `let p = <p>hi</p>` needs
   no annotation. *(later)* An `Html` that can have no messages, so that an event on a
   static page is a type error: `Never` cannot be written yet.
-- Not yet: laying out markup itself; `$for`'s `key` is read but not used. Static parts are
-  not kept apart from holes (each `view` builds the whole tree).
+- **Keys.** `$for t in xs key t.id { ... }` keys each element of the body by `t.id`, a
+  `String` or an `Int` (`html.keyed`): the first as `7`, the next ones as `7#1`, `7#2`.
+  `ayu.js` matches a list's children by key when the page changes (above). A key of
+  another type is an error at the key.
+- Not yet: laying out markup itself. Static parts are not kept apart from holes (each
+  `view` builds the whole tree).
 
 ### 10.5 Component model *(later)*
 

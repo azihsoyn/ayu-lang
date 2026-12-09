@@ -8728,6 +8728,55 @@ console.log(lines.join("\n"));
         "{}",
         lines[2]
     );
+    // Keyed children (`$for ... key t.id`) keep their nodes when the list
+    // changes order: drawn by ayu.js on a small stand-in for the DOM.
+    std::fs::write(
+        out.join("keys.mjs"),
+        r#"
+import { draw } from "./ayu.js";
+class Node_ {
+  constructor(tag, text) { this.tag = tag; this.data = text; this.childNodes = []; this.parentNode = null; }
+  appendChild(c) { return this.insertBefore(c, null); }
+  insertBefore(c, ref) {
+    if (c.parentNode) c.parentNode.removeChild(c);
+    const i = ref ? this.childNodes.indexOf(ref) : this.childNodes.length;
+    this.childNodes.splice(i, 0, c);
+    c.parentNode = this;
+    return c;
+  }
+  removeChild(c) { this.childNodes.splice(this.childNodes.indexOf(c), 1); c.parentNode = null; return c; }
+  replaceChild(c, old) { this.insertBefore(c, old); return this.removeChild(old); }
+  setAttribute() {}
+  removeAttribute() {}
+  addEventListener() {}
+}
+globalThis.document = {
+  createElement: (tag) => new Node_(tag),
+  createTextNode: (text) => new Node_(undefined, text),
+};
+const li = (key, text) => ({ tag: "li", key, attrs: {}, events: {}, children: [{ text }] });
+const mount = new Node_("ul");
+const first = [li("1", "a"), li("2", "b"), li("3", "c")];
+draw(mount, [], first, () => {});
+const [a, b, c] = mount.childNodes;
+const second = [li("3", "c"), li("1", "a!")];
+draw(mount, first, second, () => {});
+const kept = mount.childNodes[0] === c && mount.childNodes[1] === a;
+const texts = mount.childNodes.map((n) => n.childNodes[0].data).join(",");
+console.log(`${kept} ${mount.childNodes.length} ${texts} ${b.parentNode === null}`);
+"#,
+    )
+    .unwrap();
+    let node = std::process::Command::new("node")
+        .arg(out.join("keys.mjs"))
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&node.stdout).trim(),
+        "true 2 c,a! true",
+        "{}",
+        String::from_utf8_lossy(&node.stderr)
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 

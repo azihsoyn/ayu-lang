@@ -524,8 +524,8 @@ pub fn open(url: Secret[String]) -> Result[Pool, Error] with Db = pool(url).open
 // Whether the database at `url` answers, for a readiness check
 // (`@health(ready)`), which has no pool of the program's to ask: it connects,
 // runs `select 1` and closes. Connecting and the statement have 500 ms each,
-// as `db.pool(url).connect_timeout_ms(500).statement_timeout_ms(500).ping()`.
-pub fn ping(url: Secret[String]) -> Result[(), Error] with Db = pool(url).connect_timeout_ms(500).statement_timeout_ms(500).ping()
+// as `db.pool(url).connect_timeout(Duration.ms(500)).statement_timeout(Duration.ms(500)).ping()`.
+pub fn ping(url: Secret[String]) -> Result[(), Error] with Db = pool(url).connect_timeout(Duration.ms(500)).statement_timeout(Duration.ms(500)).ping()
 
 impl Options {
   // How many connections the pool may hold at once: 10.
@@ -533,16 +533,16 @@ impl Options {
     requires n > 0
     = Options { driver: self.driver, url: self.url, connections: n, connect_ms: self.connect_ms, statement_ms: self.statement_ms, rows: self.rows, trust: self.trust }
 
-  // How long connecting may take: 5 seconds.
-  pub fn connect_timeout_ms(self, ms: Int) -> Options
-    requires ms > 0
-    = Options { driver: self.driver, url: self.url, connections: self.connections, connect_ms: ms, statement_ms: self.statement_ms, rows: self.rows, trust: self.trust }
+  // How long connecting may take: 5 seconds. At least a millisecond.
+  pub fn connect_timeout(self, d: Duration) -> Options
+    requires d.as_ms() > 0
+    = Options { driver: self.driver, url: self.url, connections: self.connections, connect_ms: d.as_ms(), statement_ms: self.statement_ms, rows: self.rows, trust: self.trust }
 
   // How long a statement may take: 30 seconds. There is no statement
-  // without a limit.
-  pub fn statement_timeout_ms(self, ms: Int) -> Options
-    requires ms > 0
-    = Options { driver: self.driver, url: self.url, connections: self.connections, connect_ms: self.connect_ms, statement_ms: ms, rows: self.rows, trust: self.trust }
+  // without a limit. At least a millisecond.
+  pub fn statement_timeout(self, d: Duration) -> Options
+    requires d.as_ms() > 0
+    = Options { driver: self.driver, url: self.url, connections: self.connections, connect_ms: self.connect_ms, statement_ms: d.as_ms(), rows: self.rows, trust: self.trust }
 
   // How many rows a statement may give: 10000. More is an error, not a
   // program out of memory.
@@ -571,7 +571,7 @@ impl Options {
 
   // Opens the pool. It connects once, so a wrong URL or password fails here.
   pub fn open(self) -> Result[Pool, Error] with Db {
-    let to = (self.driver.open)(self.url, Settings { max_connections: self.connections, connect_timeout_ms: self.connect_ms, statement_timeout_ms: self.statement_ms, max_rows: self.rows, trust: self.trust })?
+    let to = (self.driver.open)(self.url, Settings { max_connections: self.connections, connect_timeout: Duration.ms(self.connect_ms), statement_timeout: Duration.ms(self.statement_ms), max_rows: self.rows, trust: self.trust })?
     Ok(Pool { to: to })
   }
 }
@@ -596,8 +596,8 @@ impl Options {
 // What `db.pool(url)`'s options say, for the driver to keep to.
 pub struct Settings {
   max_connections: Int
-  connect_timeout_ms: Int
-  statement_timeout_ms: Int
+  connect_timeout: Duration
+  statement_timeout: Duration
   max_rows: Int
   // PEM: the authorities TLS trusts instead of the public ones (`.trust`);
   // "" for the public ones.
@@ -635,7 +635,7 @@ pub struct Transaction {
 fn host() -> Driver = Driver { open: host_open }
 
 fn host_open(url: Secret[String], s: Settings) -> Result[Connections, Error] with Db {
-  let options = "{\"pool_size\":${s.max_connections},\"connect_timeout_ms\":${s.connect_timeout_ms},\"statement_timeout_ms\":${s.statement_timeout_ms},\"max_rows\":${s.max_rows}${trusted(s.trust)}}"
+  let options = "{\"pool_size\":${s.max_connections},\"connect_timeout_ms\":${s.connect_timeout.as_ms()},\"statement_timeout_ms\":${s.statement_timeout.as_ms()},\"max_rows\":${s.max_rows}${trusted(s.trust)}}"
   let handle = db_open(url.expose(), options)
   if handle < 0 {
     return Err(failed(db_take(-1 - handle)))

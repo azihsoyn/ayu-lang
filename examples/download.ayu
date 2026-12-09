@@ -24,7 +24,7 @@ pub fn main() with Net, Env, Stdio {
     }
   }
   // A large body takes long: the timeout covers the whole fold.
-  let client = http.client().timeout_ms(600000)
+  let client = http.client().timeout(Duration.s(600))
   let counted = client.get_fold(url, Count { bytes: 0, lines: 0 }, fn(c: Count, piece: Bytes) -> Step[Count] {
     Continue(Count { bytes: c.bytes + piece.len(), lines: c.lines + newlines(piece) })
   }, limit: 1073741824)

@@ -42,10 +42,10 @@ fn read_todo(res: http.Response) -> Result[Option[Todo], String] {
   }
 }
 
-// The call itself. `timeout_ms` bounds all of it: connecting, sending,
+// The call itself. `timeout` bounds all of it: connecting, sending,
 // and reading the answer.
 fn find(base: String, token: Secret[String], id: Int) -> Result[Option[Todo], String] with Net {
-  let api = http.client().timeout_ms(2000).bearer(token)
+  let api = http.client().timeout(Duration.s(2)).bearer(token)
   match api.get("${base}/todos/${id}") {
     Ok(res) => read_todo(res)
     Err(e) => Err("the todo service could not be called: ${e}")

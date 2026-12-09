@@ -965,27 +965,27 @@ impl Server {
 
   // How long a request's head may take to come, from the connection's start:
   // one that takes longer is answered 408 and closed.
-  pub fn head_timeout_ms(self, ms: Int) -> Server
-    requires ms > 0
-    = self.limited(Limits { connections: self.limits.connections, head_ms: ms, body_ms: self.limits.body_ms, write_ms: self.limits.write_ms, idle_ms: self.limits.idle_ms, keep_alive: self.limits.keep_alive })
+  pub fn head_timeout(self, d: Duration) -> Server
+    requires d.as_ms() > 0
+    = self.limited(Limits { connections: self.limits.connections, head_ms: d.as_ms(), body_ms: self.limits.body_ms, write_ms: self.limits.write_ms, idle_ms: self.limits.idle_ms, keep_alive: self.limits.keep_alive })
 
   // How long a request's body may take to come, from its head's end: one
   // that takes longer is answered 408 and closed.
-  pub fn body_timeout_ms(self, ms: Int) -> Server
-    requires ms > 0
-    = self.limited(Limits { connections: self.limits.connections, head_ms: self.limits.head_ms, body_ms: ms, write_ms: self.limits.write_ms, idle_ms: self.limits.idle_ms, keep_alive: self.limits.keep_alive })
+  pub fn body_timeout(self, d: Duration) -> Server
+    requires d.as_ms() > 0
+    = self.limited(Limits { connections: self.limits.connections, head_ms: self.limits.head_ms, body_ms: d.as_ms(), write_ms: self.limits.write_ms, idle_ms: self.limits.idle_ms, keep_alive: self.limits.keep_alive })
 
   // How long the response may take to be taken: the connection of one who
   // does not read is closed then.
-  pub fn write_timeout_ms(self, ms: Int) -> Server
-    requires ms > 0
-    = self.limited(Limits { connections: self.limits.connections, head_ms: self.limits.head_ms, body_ms: self.limits.body_ms, write_ms: ms, idle_ms: self.limits.idle_ms, keep_alive: self.limits.keep_alive })
+  pub fn write_timeout(self, d: Duration) -> Server
+    requires d.as_ms() > 0
+    = self.limited(Limits { connections: self.limits.connections, head_ms: self.limits.head_ms, body_ms: self.limits.body_ms, write_ms: d.as_ms(), idle_ms: self.limits.idle_ms, keep_alive: self.limits.keep_alive })
 
   // How long a connection may wait for its next request, after a response:
   // it is closed then.
-  pub fn idle_timeout_ms(self, ms: Int) -> Server
-    requires ms > 0
-    = self.limited(Limits { connections: self.limits.connections, head_ms: self.limits.head_ms, body_ms: self.limits.body_ms, write_ms: self.limits.write_ms, idle_ms: ms, keep_alive: self.limits.keep_alive })
+  pub fn idle_timeout(self, d: Duration) -> Server
+    requires d.as_ms() > 0
+    = self.limited(Limits { connections: self.limits.connections, head_ms: self.limits.head_ms, body_ms: self.limits.body_ms, write_ms: self.limits.write_ms, idle_ms: d.as_ms(), keep_alive: self.limits.keep_alive })
 
   // Whether a connection carries more than one request, one after another
   // (it does, unless this says `false`: then each is closed after its
@@ -1489,24 +1489,24 @@ pub fn incoming_of(bytes: Bytes) -> Incoming = Incoming { conn: None, early: byt
 impl Incoming {
   // Reads the body: folds `f` over its pieces as they come, as `fold_chunks`
   // folds over a file's, and gives the last state. A piece may end anywhere.
-  // `limit` is the most bytes it may be, and `within_ms` the time all of it
+  // `limit` is the most bytes it may be, and `within` the time all of it
   // may take: both are said for each body, and neither has a "none". A
   // larger one is `BodyTooLarge`, before any of it is read when its length is
   // said; one that takes longer is `BodyTooSlow`.
   //
   // One who asked first (`Expect: 100-continue`) is told to send only now.
   // After a `Stop`, or an error, the rest is not read.
-  pub fn fold[S, e](self, init: S, f: fn(S, Bytes) -> Step[S] with e, *, limit: Int, within_ms: Int) -> Result[S, BodyError] with Net, e
-    requires limit > 0 && within_ms > 0
-    = read_body(self.conn, self.early, self.length, self.expects, init, f, limit, within_ms)
+  pub fn fold[S, e](self, init: S, f: fn(S, Bytes) -> Step[S] with e, *, limit: Int, within: Duration) -> Result[S, BodyError] with Net, e
+    requires limit > 0 && within.as_ms() > 0
+    = read_body(self.conn, self.early, self.length, self.expects, init, f, limit, within.as_ms())
 
   // As `fold`, giving also the response to send: for a handler that reads
   // the body and answers in pieces (`Outgoing.stream`).
-  pub fn fold_to_reply[S, e](self, init: S, f: fn(S, Bytes) -> Step[S] with e, *, limit: Int, within_ms: Int) -> (Result[S, BodyError], Outgoing) with Net, e
-    requires limit > 0 && within_ms > 0
+  pub fn fold_to_reply[S, e](self, init: S, f: fn(S, Bytes) -> Step[S] with e, *, limit: Int, within: Duration) -> (Result[S, BodyError], Outgoing) with Net, e
+    requires limit > 0 && within.as_ms() > 0
   {
     let out = Outgoing { conn: self.conn, modern: self.modern, head_only: self.head_only }
-    (read_body(self.conn, self.early, self.length, self.expects, init, f, limit, within_ms), out)
+    (read_body(self.conn, self.early, self.length, self.expects, init, f, limit, within.as_ms()), out)
   }
 
   // The response to send, without reading the body (as `refuse`): for a
@@ -1531,15 +1531,15 @@ impl Outgoing {
   // `next` says `More(bytes, state)`, `End`, or `Fail(why)`. After the head
   // is sent the status cannot change, so a response that cannot be
   // finished is cut: the connection is closed without the chunk that ends
-  // a response, and the one who reads knows it is not whole. `within_ms`
-  // is the time all of it may take, more than 0: there is no response
+  // a response, and the one who reads knows it is not whole. `within`
+  // is the time all of it may take, a millisecond or more: there is no response
   // without one. One who stops reading ends it the same way.
   //
   // HTTP/1.0 has no chunks: to such a request the pieces are sent as they
   // are, and the response ends where the connection does (RFC 9112, 6.3),
   // so there one that is cut cannot be told from a whole one.
-  pub fn stream[S, e](self, head: Response, init: S, next: fn(S) -> Piece[S] with e, *, within_ms: Int) -> Response with Net, e
-    requires within_ms > 0
+  pub fn stream[S, e](self, head: Response, init: S, next: fn(S) -> Piece[S] with e, *, within: Duration) -> Response with Net, e
+    requires within.as_ms() > 0
   {
     let conn = match self.conn {
       Some(c) => c
@@ -1547,7 +1547,7 @@ impl Outgoing {
       None => return gathered(head, init, next)
     }
     let sent = Response { status: head.status, headers: [], body: Bytes.new(), as_is: false, sent: true }
-    conn.set_deadline(Duration.ms(within_ms))
+    conn.set_deadline(within)
     let bodiless = has_no_body(head.status) || self.head_only
     match conn.write_bytes(stream_head(head, !has_no_body(head.status), self.modern)) {
       Ok(_) => {}
@@ -1806,7 +1806,7 @@ fn chunk_size(line: Bytes) -> Int {
 // A client calls another server, over HTTP/1.1, inside TLS for an
 // `https://` URL (SPEC §13.6, "The client"):
 //
-//   let api = http.client().timeout_ms(5000).bearer(token)
+//   let api = http.client().timeout(Duration.s(5)).bearer(token)
 //   let res = api.send(http.request("POST", "http://todos:8080/todos").with_json(new))?
 //
 // A `Response` is what the server answered, whatever its status: a 404 is
@@ -1845,10 +1845,10 @@ pub fn fetch(url: String) -> Result[Response, ClientError] with Net = client().g
 impl Client {
   // How long a whole call may take: resolving the name, connecting,
   // sending, the response's head and body, and every redirect. 30 seconds
-  // if not said. There is no call without a limit.
-  pub fn timeout_ms(self, ms: Int) -> Client
-    requires ms > 0
-    = Client { timeout_ms: ms, max_body: self.max_body, redirects: self.redirects, public_only: self.public_only, secrets: self.secrets, tls: self.tls }
+  // if not said. There is no call without a limit. At least a millisecond.
+  pub fn timeout(self, d: Duration) -> Client
+    requires d.as_ms() > 0
+    = Client { timeout_ms: d.as_ms(), max_body: self.max_body, redirects: self.redirects, public_only: self.public_only, secrets: self.secrets, tls: self.tls }
 
   // The largest body of a response that is read: a larger one is
   // `TooLarge`. 10 MiB if not said; at most 1 GiB.

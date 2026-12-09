@@ -11684,7 +11684,7 @@ fn a_server_gives_up_on_a_slow_request() {
         &server,
         "import \"std/http\"\n\
          fn app(req: http.Request) -> http.Response = http.text(200, \"got ${req.body.len()}\\n\")\n\
-         pub fn main() with Net, Spawn, Stdio {\n  match http.server().on(\"127.0.0.1\", port: 0).head_timeout_ms(1000).body_timeout_ms(1000).stop_after(3).run(app) {\n    Ok(_) => print(\"stopped\")\n    Err(e) => print(\"error: \" + e)\n  }\n}\n",
+         pub fn main() with Net, Spawn, Stdio {\n  match http.server().on(\"127.0.0.1\", port: 0).head_timeout(Duration.s(1)).body_timeout(Duration.s(1)).stop_after(3).run(app) {\n    Ok(_) => print(\"stopped\")\n    Err(e) => print(\"error: \" + e)\n  }\n}\n",
     )
     .unwrap();
     let mut child = Spawned::new(&mut ayu_run(&server));
@@ -11799,7 +11799,7 @@ fn a_connection_carries_more_than_one_request() {
         &server,
         "import \"std/http\"\n\
          fn app(req: http.Request) -> http.Response = http.text(200, \"${req.method} ${req.path} ${req.body.len()}\\n\")\n\
-         pub fn main() with Net, Spawn, Stdio {\n  match http.server().on(\"127.0.0.1\", port: 0).idle_timeout_ms(3000).stop_after(5).run(app) {\n    Ok(_) => print(\"stopped\")\n    Err(e) => print(\"error: \" + e)\n  }\n}\n",
+         pub fn main() with Net, Spawn, Stdio {\n  match http.server().on(\"127.0.0.1\", port: 0).idle_timeout(Duration.s(3)).stop_after(5).run(app) {\n    Ok(_) => print(\"stopped\")\n    Err(e) => print(\"error: \" + e)\n  }\n}\n",
     )
     .unwrap();
     let mut child = Spawned::new(&mut ayu_run(&server));
@@ -13259,7 +13259,7 @@ fn why[T](r: Result[T, db.Error]) -> String = match r {{
 }}
 
 fn go() -> Result[(), db.Error] with Db, Stdio {{
-  let pool = db.pool(Secret.new("{url}")).max_connections(2).max_rows(3).statement_timeout_ms(300).open()?
+  let pool = db.pool(Secret.new("{url}")).max_connections(2).max_rows(3).statement_timeout(Duration.ms(300)).open()?
   let _ = pool.run(t"drop table if exists ayu_std_db")?
   let _ = pool.run(t"create table ayu_std_db (id bigserial primary key, email text unique not null, plan text not null, tags text[] not null, note text, data bytea)")?
   let email = PII.new("a@x.example")
@@ -13363,7 +13363,7 @@ fn why(r: Result[(), db.Error]) -> String = match r {{
 
 pub fn main() with Db, Stdio {{
   print(why(db.ping(Secret.new("{url}"))))
-  print(why(db.pool(Secret.new("{url}")).connect_timeout_ms(300).ping()))
+  print(why(db.pool(Secret.new("{url}")).connect_timeout(Duration.ms(300)).ping()))
   print(why(db.ping(Secret.new("postgres://nobody:hunter2@127.0.0.1:1/none"))))
   print(match db.ping(Secret.new("postgres://nobody:hunter2@127.0.0.1:1/none")) {{
     Err(e) => "${{e}}"
@@ -13407,7 +13407,7 @@ fn why[T](r: Result[T, db.Error]) -> String = match r {{
 }}
 
 fn go() -> Result[(), db.Error] with Db, Stdio {{
-  let pool = db.pool(Secret.new("{url}")).max_connections(2).statement_timeout_ms(5000).open()?
+  let pool = db.pool(Secret.new("{url}")).max_connections(2).statement_timeout(Duration.s(5)).open()?
   let _ = pool.run(t"drop table if exists ayu_db_wrong")?
   let _ = pool.run(t"create table ayu_db_wrong (id bigint primary key, tags text[], small int, name varchar(5), day date)")?
   // A value is never a part of the statement, whatever it holds: quotes,
@@ -13638,7 +13638,7 @@ fn why[T](r: Result[T, db.Error]) -> String = match r {{
 }}
 
 fn go() -> Result[(), db.Error] with Db, Stdio {{
-  let pool = db.pool(Secret.new("{named}")).max_connections(2).connect_timeout_ms(3000).open()?
+  let pool = db.pool(Secret.new("{named}")).max_connections(2).connect_timeout(Duration.s(3)).open()?
   // A task that holds every connection and asks for one more would wait
   // for itself (Go's database/sql with SetMaxOpenConns): the wait ends.
   let held: Result[Int, db.Error] = pool.transaction(fn(_a: db.Tx) -> Result[Int, db.Error] {{
@@ -15688,21 +15688,21 @@ pub fn main() with Stdio, Env {
   let server = http.server()
   let pool = db.pool(Secret.new("postgres://127.0.0.1/none"))
   if which == "head" {
-    let _ = server.head_timeout_ms(n)
+    let _ = server.head_timeout(Duration.ms(n))
   } else if which == "body" {
-    let _ = server.body_timeout_ms(n)
+    let _ = server.body_timeout(Duration.ms(n))
   } else if which == "write" {
-    let _ = server.write_timeout_ms(n)
+    let _ = server.write_timeout(Duration.ms(n))
   } else if which == "idle" {
-    let _ = server.idle_timeout_ms(n)
+    let _ = server.idle_timeout(Duration.ms(n))
   } else if which == "connections" {
     let _ = server.max_connections(n)
   } else if which == "pool" {
     let _ = pool.max_connections(n)
   } else if which == "connect" {
-    let _ = pool.connect_timeout_ms(n)
+    let _ = pool.connect_timeout(Duration.ms(n))
   } else if which == "statement" {
-    let _ = pool.statement_timeout_ms(n)
+    let _ = pool.statement_timeout(Duration.ms(n))
   } else if which == "rows" {
     let _ = pool.max_rows(n)
   }
@@ -15769,7 +15769,7 @@ fn import(req: http.Request, body: http.Incoming) -> http.Response with Net {
       Ok(fed) => Continue(Count { reader: fed.0, rows: c.rows + fed.1.len(), bytes: c.bytes + piece.len(), bad: false })
       Err(_) => Stop(Count { reader: c.reader, rows: c.rows, bytes: c.bytes, bad: true })
     }
-  }, limit: 4000000, within_ms: 1500)
+  }, limit: 4000000, within: Duration.ms(1500))
   match read {
     Ok(c) => if c.bad { http.text(422, "not CSV\n") } else { http.text(200, "rows ${c.rows} bytes ${c.bytes} for ${req.route(["POST /imports/:name"]).param("name")}\n") }
     Err(why) => why.response()
@@ -16034,7 +16034,7 @@ fn rows(out: http.Outgoing, pieces: Int, fail_at: Int, wait_ms: Int, within_ms: 
     } else {
       http.More(piece(i), i + 1)
     }
-  }, within_ms: within_ms)
+  }, within: Duration.ms(within_ms))
 
 fn number(text: String) -> Int = match json.parse(text) {
   Ok(json.Int(n)) => n
@@ -16044,7 +16044,7 @@ fn number(text: String) -> Int = match json.parse(text) {
 fn export(req: http.Request, body: http.Incoming) -> http.Response with Net, Stdio, Clock {
   let at = req.route(["GET /export/:pieces", "HEAD /export/:pieces", "GET /slow", "POST /report"])
   if at.pattern == "POST /report" {
-    let (read, out) = body.fold_to_reply(Bytes.new(), fn(all: Bytes, part: Bytes) -> Step[Bytes] { Continue(all.concat(part)) }, limit: 1000, within_ms: 1000)
+    let (read, out) = body.fold_to_reply(Bytes.new(), fn(all: Bytes, part: Bytes) -> Step[Bytes] { Continue(all.concat(part)) }, limit: 1000, within: Duration.s(1))
     let all = match read {
       Ok(all) => all
       Err(why) => return out.send(why.response())

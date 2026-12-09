@@ -216,6 +216,44 @@ Three pillars. Each says what is new.
   be closed, a state with nothing to press, an error with no way back, something only a
   mouse can reach, two controls with the same name.
 
+### 3.5 Hotfixes, checked before they ship
+
+React Native's CodePush (Microsoft App Center, retired in March 2025; Expo's EAS Update
+carries the idea on) sent a new JavaScript bundle to installed apps without a store
+review. Its known accidents: a bundle calling native code the app does not have, a bad
+update reaching every user at once, stored state in a shape the new code does not expect,
+and a hijacked channel delivering any code.
+
+Ayu can decide whether a patch is safe to swap in while the program runs, by comparing it
+with the version running. A hotfix is allowed only when all of these hold; otherwise the
+compiler says it needs a normal deploy:
+
+| Checked | With | Prevents |
+| --- | --- | --- |
+| The same imports, exports and endpoint types | the Wasm module's imports and exports; `ayu endpoints` | a page or app calling what the other side lacks |
+| **No new capabilities** | `ayu caps`, old against new | a patch that suddenly reaches the network or files; even a hijacked one can do no more than before |
+| The same state type, or a declared migration | `Model` is one value, kept as live preview keeps it (7.1) | state in the wrong shape |
+| The contracts still proved | `ayu check --verify` | a fix that breaks another invariant |
+| **Recorded production sessions replayed on both** | record and replay (§12.8, 3.3) | a bad update reaching everyone |
+| The screens that change | the reachable screens' diff (3.1) | a change no one meant |
+
+The replay is the strongest: "of 10,000 recorded sessions, 3 behave differently, and
+here they are", as evidence before anything ships. The bug that was meant to change is
+among them, and nothing else is.
+
+- **Where it swaps.** In a page, `ayu.js` fetches the new module and swaps it with the
+  state kept, which also ends old tabs running old code. On a server with an instance
+  per request, new requests go to the new version, rolled out gradually and rolled back
+  when errors rise. In a native app that carries Ayu's Wasm, it is CodePush with these
+  checks (the stores' rules on downloaded code still apply).
+- Modules are signed and the receiver checks the signature.
+- Prior art: Erlang/OTP's hot code loading, which swaps code in a running system and
+  migrates state with `code_change`, in use for decades; Elm's and Flutter's hot reload
+  (development only); EAS Update; gradual deploys on Cloudflare Workers.
+
+*Hotfix-native*, if a word is wanted: what was fixed is shown to be the only thing that
+changed, with evidence, before the running program takes it.
+
 ## 4. Contracts on the app
 
 The app's logic is pure functions, so the contracts of §7.1 apply to it as they are. An
@@ -786,6 +824,7 @@ last row, then delete it").
   which reads as writing `role=` and `aria-*` everywhere, against ARIA's first rule (use
   native HTML where it does the job); and over "Playwright-native", which ties the name
   to a tool (3.3). To be decided after building Ayu's site, from what helped most.
+  Other candidates raised: *designer-native* (5.7), *hotfix-native* (3.5).
 - Held for later, each worth it only after the basics are measured:
   - **Incremental computation** (Adapton): propagating one change through filters and
     sums to the page, past stage 2.

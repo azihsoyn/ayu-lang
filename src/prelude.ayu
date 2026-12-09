@@ -330,24 +330,16 @@ fn array_contains[T: Eq](a: Array[T], x: T) -> Bool {
 // The strings of `a`, with `sep` between them, in time in proportion to
 // the result (see `list_join`).
 fn array_join(a: Array[String], sep: String) -> String {
-  let sep_bytes = sep.to_bytes()
-  var total = 0
+  var out = ""
   var i = 0
   while i < a.len() {
-    total = total + a.raw_get(i).len()
-    i = i + 1
-  }
-  var out = Bytes.with_capacity(total + if a.len() > 1 { (a.len() - 1) * sep.len() } else { 0 })
-  i = 0
-  while i < a.len() {
     if i > 0 {
-      out = out.concat(sep_bytes)
+      out = out + sep
     }
-    out = out.concat(a.raw_get(i).to_bytes())
+    out = out + a.raw_get(i)
     i = i + 1
   }
-  // The bytes of strings, so they are UTF-8.
-  out.raw_string()
+  out
 }
 
 fn array_to_list[T](a: Array[T]) -> List[T]
@@ -594,25 +586,20 @@ fn result_map_err[T, E, F, e](r: Result[T, E], f: fn(E) -> F with e) -> Result[T
   }
 }
 
-// The strings of `xs`, with `sep` between them. The bytes go into one
-// `Bytes` of the length of the result, so joining takes time in proportion
-// to it; `out + sep + x` would copy what came before for each element.
+// The strings of `xs`, with `sep` between them. Each is added to the
+// result where it is (SPEC §9: a string nothing else holds grows in place,
+// with room to spare), so joining takes time in proportion to the result.
 fn list_join(xs: List[String], sep: String) -> String {
-  let sep_bytes = sep.to_bytes()
-  let (total, count) = xs.fold((0, 0), fn(acc: (Int, Int), x: String) -> (Int, Int) {
-    let (n, k) = acc
-    (n + x.len(), k + 1)
-  })
-  var out = Bytes.with_capacity(total + if count > 1 { (count - 1) * sep.len() } else { 0 })
+  var out = ""
   // A loop, not `for`, as elsewhere in the prelude: see `list_len`.
   var rest = xs
   var going = true
   while going {
     match rest {
       Cons(x, tail) => {
-        out = out.concat(x.to_bytes())
+        out = out + x
         match tail {
-          Cons(_, _) => out = out.concat(sep_bytes),
+          Cons(_, _) => out = out + sep,
           Nil => {}
         }
         rest = tail
@@ -620,8 +607,7 @@ fn list_join(xs: List[String], sep: String) -> String {
       Nil => going = false
     }
   }
-  // The bytes of strings, so they are UTF-8.
-  out.raw_string()
+  out
 }
 
 // The parts of `s` between occurrences of `sep`: "a,b,,c" gives "a", "b",

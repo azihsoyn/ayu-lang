@@ -84,13 +84,15 @@ fn view(m: Model) -> html.Html[Msg] =
 - **No fragments.** Several siblings are an `Array` of markup, and a hole takes an
   `Array` (5.6, point 3): `${l.paragraphs.map(fn(p) { <p>${inline(p)}</p> })}`.
 
-**To confirm:** `${...}` and `$if` (this draft, "A") against `{...}` and `{if ...}` (JSX,
-as web-framework.md 5.1 wrote it, "B"), and a third, `{...}` with `@if` ("C"). A trial
-with six agents ([syntax-trial/](syntax-trial/README.md)) found no difference in
-correctness: every first attempt was right. B writes `}}` four to six times as often; A
-and C differ in their awkward case (A: code with braces is easy; C: a currency sign
-before a value needs `{"$"}{price}`). A and C are about even, A perhaps ahead. Still to
-weigh: how each reads to a person, and a trial without a guide, editing existing code.
+**Chosen for now: A**, `${...}` and `$if` (this draft), over `{...}` with `{if ...}` (JSX,
+"B") and `{...}` with `@if` ("C"). A trial with six agents
+([syntax-trial/](syntax-trial/README.md)) found no difference in correctness, and side by
+side the three read about the same; what is left of reading is the editor's job (section
+7). A then wins on the rest: it is how Ayu's strings already write a value (§2, one way),
+code with braces goes in text as it is, and the lexer's tracking of `${` in strings
+carries over. Its weak spot, a JSX habit `{name}` shown as text, did not occur in the
+trial, and highlighting and a lint warning can catch it. Pre-alpha, the choice can be
+revisited if building it shows otherwise.
 
 ## 3. Grammar
 
@@ -206,7 +208,15 @@ there is no `}}`.
 
 ## 7. Still open
 
-- The choice marked **To confirm** (section 2).
+- **What the editor must do for markup** (`ayu lsp` is *(later)*, §12.6): a label after a
+  closing `}` naming what it closes (as Dart's closing labels), text and code in different
+  colors (semantic tokens), opening and closing tags renamed together (linked editing),
+  folding, and the type of a hole on hover. Reviews on GitHub have none of this, so the
+  plain text must stay readable too.
+- A lint warning for text that looks like a forgotten hole (`{name}`), with the fix
+  `${name}`.
+- From the trial's agents: an index in `$for`; `key` for items without an id (strings);
+  `$if` without `else` and `None => {}` shown in the documentation.
 - Whether a `$for` without `key` is an error in an app and allowed on a static page,
   where nothing is kept between renders.
 - Comments inside markup: `<!-- -->` dropped from the output, or none.

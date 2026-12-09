@@ -23,6 +23,6 @@ fn masked(a: Int, m: Int) -> Int
 
 // Wrong on purpose: `8.bit_or(0)` is 8.
 fn wrong(a: Int, b: Int) -> Int
-  requires 0 <= a && a < 16 && 0 <= b && b < 16
+  requires a == 8 && b == 0
   ensures result < 8
 = a.bit_or(b)

@@ -2260,6 +2260,17 @@ impl<'p> Cx<'p> {
                 self.facts
                     .push(format!("(=> (>= {x} 0) {})", range("0", x)));
             }
+            // A shift left by a number written in the code that does not
+            // reach the sign bit is a product.
+            NumOp::ShiftLeft => {
+                if let Some(k) = literal.filter(|k| (0..63).contains(k)) {
+                    let limit = 1u128 << (63 - k);
+                    self.facts.push(format!(
+                        "(=> (and (>= {x} 0) (< {x} {limit})) (= {r} (* {x} {})))",
+                        1u128 << k
+                    ));
+                }
+            }
             _ => {}
         }
         self.fresh += fresh.len();

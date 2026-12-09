@@ -507,7 +507,9 @@ fn quotes(b: Bytes, i: Int, quote: Int) -> Int {
   n
 }
 
-fn repeated(out: Bytes, c: Int, times: Int) -> Bytes {
+fn repeated(out: Bytes, c: Int, times: Int) -> Bytes
+  requires 0 <= c && c <= 255
+{
   var all = out
   var n = 0
   while n < times {
@@ -668,16 +670,18 @@ fn digit(c: Int) -> Int =
   }
 
 // `out` and the character `cp` as UTF-8.
-fn utf8(out: Bytes, cp: Int) -> Bytes =
-  if cp < 128 {
-    out.push(cp)
-  } else if cp < 2048 {
-    out.push(192 + cp / 64).push(128 + cp % 64)
-  } else if cp < 65536 {
-    out.push(224 + cp / 4096).push(128 + cp / 64 % 64).push(128 + cp % 64)
-  } else {
-    out.push(240 + cp / 262144).push(128 + cp / 4096 % 64).push(128 + cp / 64 % 64).push(128 + cp % 64)
-  }
+fn utf8(out: Bytes, cp: Int) -> Bytes
+  requires 0 <= cp && cp <= 1114111
+  =
+    if cp < 128 {
+      out.push(cp)
+    } else if cp < 2048 {
+      out.push(192 + cp / 64).push(128 + cp % 64)
+    } else if cp < 65536 {
+      out.push(224 + cp / 4096).push(128 + cp / 64 % 64).push(128 + cp % 64)
+    } else {
+      out.push(240 + cp / 262144).push(128 + cp / 4096 % 64).push(128 + cp / 64 % 64).push(128 + cp % 64)
+    }
 
 // ---------------------------------------------------------------- values
 

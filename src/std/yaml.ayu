@@ -823,7 +823,9 @@ struct Key {
 
 // Where the ':' of a key written without quotes at `p` is, or -1 if the
 // line has none: a ':' with a space or the line's end after it.
-fn key_end(b: Bytes, p: Int) -> Int {
+fn key_end(b: Bytes, p: Int) -> Int
+  ensures result == -1 || (0 <= result && result < b.len())
+{
   var i = p
   while !is_break(byte(b, i)) {
     let c = byte(b, i)
@@ -1137,7 +1139,12 @@ fn added(out: Bytes, t: Bytes, from: Int, to: Int) -> Bytes {
   var all = out
   var i = from
   while i < to {
-    all = all.push(byte(t, i))
+    match t.get(i) {
+      Some(c) => {
+        all = all.push(c)
+      }
+      None => {}
+    }
     i = i + 1
   }
   all
@@ -1148,7 +1155,9 @@ fn added(out: Bytes, t: Bytes, from: Int, to: Int) -> Bytes {
 // A string in quotes at `p`: `"..."` with escapes, `'...'` with `''` for a
 // quote. Over several lines, a line's end is a space and an empty line a
 // line's end.
-fn quoted(b: Bytes, p: Int) -> Result[Text, json.Error] {
+fn quoted(b: Bytes, p: Int) -> Result[Text, json.Error]
+  requires 0 <= p && p < b.len()
+{
   let quote = byte(b, p)
   var i = p + 1
   var out = Bytes.new()
@@ -1276,16 +1285,18 @@ fn hex(b: Bytes, i: Int, n: Int) -> Int {
 }
 
 // `out` and the character `cp` as UTF-8.
-fn utf8(out: Bytes, cp: Int) -> Bytes =
-  if cp < 128 {
-    out.push(cp)
-  } else if cp < 2048 {
-    out.push(192 + cp / 64).push(128 + cp % 64)
-  } else if cp < 65536 {
-    out.push(224 + cp / 4096).push(128 + cp / 64 % 64).push(128 + cp % 64)
-  } else {
-    out.push(240 + cp / 262144).push(128 + cp / 4096 % 64).push(128 + cp / 64 % 64).push(128 + cp % 64)
-  }
+fn utf8(out: Bytes, cp: Int) -> Bytes
+  requires 0 <= cp && cp <= 1114111
+  =
+    if cp < 128 {
+      out.push(cp)
+    } else if cp < 2048 {
+      out.push(192 + cp / 64).push(128 + cp % 64)
+    } else if cp < 65536 {
+      out.push(224 + cp / 4096).push(128 + cp / 64 % 64).push(128 + cp % 64)
+    } else {
+      out.push(240 + cp / 262144).push(128 + cp / 4096 % 64).push(128 + cp / 64 % 64).push(128 + cp % 64)
+    }
 
 // A string in a block, at its `|` (the lines as they are) or `>` (a line's
 // end as a space), in what is indented by `n`. After the mark, `-` leaves

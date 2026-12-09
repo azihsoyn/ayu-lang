@@ -2,7 +2,8 @@
 //! program imports, which its author cannot change: so none of them may be
 //! refuted. A package whose goals are all decided has a `.goals` file in
 //! `tests/verify/` instead (std/json, std/base64); this is for the packages
-//! that import another, whose report would repeat that one's.
+//! that import another, whose report would repeat that one's (csv, db,
+//! toml, yaml, config).
 //!
 //! These tests need the `z3` command; without it they pass without
 //! checking anything.
@@ -44,4 +45,31 @@ fn db_refutes_nothing() {
         return;
     }
     assert_eq!(refuted("db"), Vec::<String>::new());
+}
+
+#[test]
+fn toml_refutes_nothing() {
+    if !has_z3() {
+        eprintln!("z3 is not installed; skipping");
+        return;
+    }
+    assert_eq!(refuted("toml"), Vec::<String>::new());
+}
+
+#[test]
+fn yaml_refutes_nothing() {
+    if !has_z3() {
+        eprintln!("z3 is not installed; skipping");
+        return;
+    }
+    assert_eq!(refuted("yaml"), Vec::<String>::new());
+}
+
+#[test]
+fn config_refutes_nothing() {
+    if !has_z3() {
+        eprintln!("z3 is not installed; skipping");
+        return;
+    }
+    assert_eq!(refuted("config"), Vec::<String>::new());
 }

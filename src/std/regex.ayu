@@ -15,8 +15,10 @@
 // going back to try another (JavaScript, Python, Java) can take years on a
 // few dozen characters someone chose (`(a+)+$` against `aaaa...a!`): a
 // server that matches what it is sent is stopped by one request (ReDoS).
-// So what needs going back is not read: a back-reference (`\1`) and a look
-// ahead or behind (`(?=`, `(?!`, `(?<=`, `(?<!`) are errors (SPEC §16).
+// So a back-reference (`\1`), which no engine matches in linear time (it
+// makes matching NP-hard), is an error (SPEC §16). A look ahead or behind
+// (`(?=`, `(?!`, `(?<=`, `(?<!`) can be matched in linear time, but
+// not by a Pike VM alone: it is an error too, for now (*later*).
 //
 // **What is read, and what is not.** The syntax is what Go and Rust share:
 // `.`, `[a-z]`, `[^...]`, `*`, `+`, `?`, `{n}`, `{n,}`, `{n,m}` (at most
@@ -862,7 +864,7 @@ fn group(r0: Reading, flags: Int, depth: Int) -> Result[(Option[Node], Reading, 
     return Ok((Some(body), r1, flags))
   }
   if c == 61 || c == 33 || c == 60 && (peek_at(r0, 3) == 61 || peek_at(r0, 3) == 33) {
-    return wrong(r0, "a look ahead or behind, which cannot be matched in time linear in the text (SPEC §16)")
+    return wrong(r0, "a look ahead or behind, which std/regex does not read yet")
   }
   if c == 60 || c == 80 && peek_at(r0, 3) == 60 {
     // `(?<name>` and `(?P<name>`.

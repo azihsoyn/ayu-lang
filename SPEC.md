@@ -6604,9 +6604,11 @@ the pattern is not one std/regex reads, at its byte 6: a back-reference, which c
   do): the time is at most the text's length times the pattern's size. An engine that
   tries one way and goes back to try another (JavaScript, Python, Java, .NET by default)
   can take years on `(a+)+$` and forty `a`s and a `!`, so a server that matches what
-  it is sent is stopped by one request (ReDoS). A back-reference (`\1`) and a look
-  ahead or behind (`(?=`, `(?!`, `(?<=`, `(?<!`) need going back, and are errors
-  (§16, "Decided against").
+  it is sent is stopped by one request (ReDoS). A back-reference (`\1`) makes
+  matching NP-hard, so no engine matches it in linear time: it is an error (§16,
+  "Decided against"). A look ahead or behind (`(?=`, `(?!`, `(?<=`, `(?<!`) can be
+  matched in linear time (Barrière and Pit-Claudel, PLDI 2024), but needs more than a
+  Pike VM; Go and Rust do not read it, and it is an error here too, for now (*later*).
 - **The syntax is what Go and Rust share**: `.`, classes (`[a-z]`, `[^...]`), `*`, `+`,
   `?`, `{n}`, `{n,}`, `{n,m}` (up to 1000), each lazy with a `?` after it, `|`, `( )`,
   `(?: )`, `(?<name> )` (and `(?P<name> )`), `^`, `$`, `\b`, `\B`, `\A`, `\z`, the flags `(?i)`,
@@ -6635,8 +6637,9 @@ the pattern is not one std/regex reads, at its byte 6: a back-reference, which c
 - **Limits**: a pattern of more than 100,000 steps (`(?:a{1000}){1000}`) is `TooLarge`,
   and groups more than 1000 deep are an error. `Error`'s text says where in the pattern,
   never the pattern or a text.
-- *(later)*: faster matching (a DFA, and a literal looked for first), and a pattern
-  written as a literal checked before the program runs.
+- *(later)*: faster matching (a DFA, and a literal looked for first), a look ahead or
+  behind matched in linear time, and a pattern written as a literal checked before the
+  program runs.
 
 **`std/url`** makes a URL from parts and reads one into them (RFC 3986). It is pure.
 
@@ -8889,8 +8892,8 @@ either.
   would only repeat them. Grants at run time are for what is not built from source with
   the program: the modules a program loads while it runs (§10.7), held to the grant of
   their slot.
-- Back-references and look-around in `std/regex` (`\1`, `(?=`, `(?<!`): they need an
-  engine that goes back and tries again, which can take years on a short text someone
+- Back-references in `std/regex` (`\1`): they make matching NP-hard, so an engine that
+  reads them goes back and tries again, which can take years on a short text someone
   chose (ReDoS). Without them every match takes time linear in the text (§13.6).
 - Closing a `Conn` when its count reaches zero: when it closes would be hard to see;
   `close()` is explicit.

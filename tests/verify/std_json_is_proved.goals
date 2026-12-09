@@ -75,89 +75,57 @@
 533:33: proved: 'push' requires 0 <= byte <= 255 (std/json:push_utf8)
 533:59: proved: 'push' requires 0 <= byte <= 255 (std/json:push_utf8)
 533:83: proved: 'push' requires 0 <= byte <= 255 (std/json:push_utf8)
-647:88: not checked: 'std/json:same_whole' requires 0 <= from && from <= to && to <= b.len() (std/json:number): the verifier does not handle Float functions yet
-678:5: proved: invariant 0 <= j && 0 <= before && before <= j: on entry (std/json:same_whole)
-678:5: proved: invariant 0 <= j && 0 <= before && before <= j: kept by each pass (std/json:same_whole)
-683:22: proved: 'push' requires 0 <= byte <= 255 (std/json:same_whole)
-695:7: proved: invariant 0 <= e && e < 1000000: on entry (std/json:same_whole)
-695:7: proved: invariant 0 <= e && e < 1000000: kept by each pass (std/json:same_whole)
-855:3: proved: ensures 0 <= result && result <= 9 (std/json:digit)
-856:33: proved: 'at' requires 0 <= index < len() (std/json:digit)
-879:3: not checked: ensures -1074 <= result.q && result.q < 1056 (std/json:parts): the verifier does not handle values other than Int and Bool yet
-880:3: not checked: ensures -9007199254740992 < result.m && result.m < 9007199254740992 (std/json:parts): the verifier does not handle values other than Int and Bool yet
-888:5: not checked: invariant 0 <= q && q < 1056 (std/json:parts): the verifier does not handle values other than Int and Bool yet
-894:5: not checked: invariant 0 <= q && q < 1056 (std/json:parts): the verifier does not handle values other than Int and Bool yet
-900:5: not checked: invariant -1074 <= q && q < 1056 (std/json:parts): the verifier does not handle values other than Int and Bool yet
-906:5: not checked: invariant -1074 <= q && q < 1056 (std/json:parts): the verifier does not handle values other than Int and Bool yet
-951:5: proved: 'std/json:in_full' requires -1100 <= q && q < 1100 (std/json:half_up)
-957:49: proved: 'std/json:in_full' requires -1100 <= q && q < 1100 (std/json:half_down)
-957:94: proved: 'std/json:in_full' requires -1100 <= q && q < 1100 (std/json:half_down)
-963:3: proved: ensures result.point <= result.digits.len() (std/json:in_full)
-964:3: proved: ensures result.point >= -1100 (std/json:in_full)
-974:13: proved: 'std/json:times' requires 0 < by && by < 1000000000 (std/json:in_full)
-978:13: proved: 'std/json:times' requires 0 < by && by < 1000000000 (std/json:in_full)
-984:5: proved: invariant i < limbs.len(): on entry (std/json:in_full)
-984:5: proved: invariant i < limbs.len(): kept by each pass (std/json:in_full)
-986:21: proved: 'at' requires 0 <= index < len() (std/json:in_full)
-989:15: proved: 'std/json:place_digit' requires place > 0 (std/json:in_full)
-991:24: proved: 'push' requires 0 <= byte <= 255 (std/json:in_full)
-1004:3: proved: ensures 0 <= result && result <= 9 (std/json:place_digit)
-1014:5: proved: invariant 0 <= i: on entry (std/json:times)
-1014:5: proved: invariant 0 <= i: kept by each pass (std/json:times)
-1015:5: proved: invariant -2000000000 < carry && carry < 2000000000: on entry (std/json:times)
-1015:5: proved: invariant -2000000000 < carry && carry < 2000000000: kept by each pass (std/json:times)
-1018:16: proved: 'at' requires 0 <= index < len() (std/json:times)
-1019:14: proved: 'set' requires 0 <= index < len() (std/json:times)
-1042:25: not checked: 'std/json:half_up' requires -1074 <= p.q && p.q < 1056 (std/json:nearest): the verifier does not handle values other than Int and Bool yet
-1042:25: not checked: 'std/json:half_up' requires -9007199254740992 < p.m && p.m < 9007199254740992 (std/json:nearest): the verifier does not handle values other than Int and Bool yet
-1052:29: not checked: 'std/json:half_down' requires -1074 <= p.q && p.q < 1056 (std/json:nearest): the verifier does not handle values other than Int and Bool yet
-1052:29: not checked: 'std/json:half_down' requires -9007199254740992 < p.m && p.m < 9007199254740992 (std/json:nearest): the verifier does not handle values other than Int and Bool yet
-1074:22: proved: 'push' requires 0 <= byte <= 255 (std/json:decimal_of)
-1090:3: proved: ensures result.point <= v.point + 1 (std/json:rounded)
-1111:5: proved: invariant i < out.len(): on entry (std/json:rounded)
-1111:5: proved: invariant i < out.len(): kept by each pass (std/json:rounded)
-1115:34: proved: 'set' requires 0 <= index < len() && 0 <= byte <= 255 (std/json:rounded)
-1117:14: proved: 'set' requires 0 <= index < len() && 0 <= byte <= 255 (std/json:rounded)
-1120:31: proved: 'push' requires 0 <= byte <= 255 (std/json:rounded)
-1223:15: proved: 'std/json:in_full' requires -1100 <= q && q < 1100 (std/json:shortest_in_full)
-1224:13: proved: 'std/json:half_down' requires -1074 <= p.q && p.q < 1056 (std/json:shortest_in_full)
-1224:13: proved: 'std/json:half_down' requires -9007199254740992 < p.m && p.m < 9007199254740992 (std/json:shortest_in_full)
-1225:14: proved: 'std/json:half_up' requires -1074 <= p.q && p.q < 1056 (std/json:shortest_in_full)
-1225:14: proved: 'std/json:half_up' requires -9007199254740992 < p.m && p.m < 9007199254740992 (std/json:shortest_in_full)
-1228:5: proved: invariant 1 <= n: on entry (std/json:shortest_in_full)
-1228:5: proved: invariant 1 <= n: kept by each pass (std/json:shortest_in_full)
-1230:13: proved: 'std/json:rounded' requires 1 <= n && v.point < 9000000000 (std/json:shortest_in_full)
-1238:16: proved: 'std/json:rounded' requires 1 <= n && v.point < 9000000000 (std/json:shortest_in_full)
-1251:38: proved: 'push' requires 0 <= byte <= 255 (std/json:decimal_text)
-1253:14: proved: 'push' requires 0 <= byte <= 255 (std/json:decimal_text)
-1255:42: proved: 'push' requires 0 <= byte <= 255 (std/json:decimal_text)
-1258:10: proved: 'push' requires 0 <= byte <= 255 (std/json:decimal_text)
-1258:19: proved: 'push' requires 0 <= byte <= 255 (std/json:decimal_text)
-1260:12: proved: 'push' requires 0 <= byte <= 255 (std/json:decimal_text)
-1271:10: proved: 'push' requires 0 <= byte <= 255 (std/json:put_digits)
-1733:28: proved: 'Time.unix' requires s >= -9223372036 && s <= 9223372035 (std/json:UnixSeconds.from_json)
-1755:27: proved: 'Time.unix_ms' requires ms >= -9223372036854 && ms <= 9223372036854 (std/json:UnixMillis.from_json)
-1799:32: proved: 'at' requires 0 <= index < len() (std/json:is_iso_duration)
-1799:49: proved: 'at' requires 0 <= index < len() (std/json:is_iso_duration)
-1800:21: proved: 'at' requires 0 <= index < len() (std/json:is_iso_duration)
-1800:39: proved: 'at' requires 0 <= index < len() (std/json:is_iso_duration)
-1813:7: not checked: 'at' requires 0 <= index < len() (std/json:read_iso_duration): the verifier does not handle `break` and `continue` yet
-1813:24: not checked: 'at' requires 0 <= index < len() (std/json:read_iso_duration): the verifier does not handle `break` and `continue` yet
-1814:12: not checked: 'at' requires 0 <= index < len() (std/json:read_iso_duration): the verifier does not handle `break` and `continue` yet
-1827:20: not checked: 'at' requires 0 <= index < len() (std/json:read_iso_duration): the verifier does not handle `break` and `continue` yet
-1839:21: not checked: 'at' requires 0 <= index < len() (std/json:read_iso_duration): the verifier does not handle `break` and `continue` yet
-1839:38: not checked: 'at' requires 0 <= index < len() (std/json:read_iso_duration): the verifier does not handle `break` and `continue` yet
-1843:29: not checked: 'at' requires 0 <= index < len() (std/json:read_iso_duration): the verifier does not handle `break` and `continue` yet
-1851:9: not checked: 'at' requires 0 <= index < len() (std/json:read_iso_duration): the verifier does not handle `break` and `continue` yet
-1851:26: not checked: 'at' requires 0 <= index < len() (std/json:read_iso_duration): the verifier does not handle `break` and `continue` yet
-1854:23: not checked: 'at' requires 0 <= index < len() (std/json:read_iso_duration): the verifier does not handle `break` and `continue` yet
-1854:40: not checked: 'at' requires 0 <= index < len() (std/json:read_iso_duration): the verifier does not handle `break` and `continue` yet
-1856:31: not checked: 'at' requires 0 <= index < len() (std/json:read_iso_duration): the verifier does not handle `break` and `continue` yet
-1861:41: not checked: 'at' requires 0 <= index < len() (std/json:read_iso_duration): the verifier does not handle `break` and `continue` yet
-1865:25: not checked: 'at' requires 0 <= index < len() (std/json:read_iso_duration): the verifier does not handle `break` and `continue` yet
-1867:27: not checked: 'at' requires 0 <= index < len() (std/json:read_iso_duration): the verifier does not handle `break` and `continue` yet
-1874:21: not checked: 'at' requires 0 <= index < len() (std/json:read_iso_duration): the verifier does not handle `break` and `continue` yet
-2195:21: proved: 'at' requires 0 <= index < len() (std/json:forms)
-2196:15: proved: 'at' requires 0 <= index < len() (std/json:forms)
-2197:16: proved: 'at' requires 0 <= index < len() (std/json:forms)
-proved: 122 operation(s) do not overflow
+631:88: not checked: 'std/json:same_whole' requires 0 <= from && from <= to && to <= b.len() (std/json:number): the verifier does not handle values other than Int and Bool yet
+662:5: proved: invariant 0 <= j && 0 <= before && before <= j: on entry (std/json:same_whole)
+662:5: proved: invariant 0 <= j && 0 <= before && before <= j: kept by each pass (std/json:same_whole)
+667:22: proved: 'push' requires 0 <= byte <= 255 (std/json:same_whole)
+679:7: proved: invariant 0 <= e && e < 1000000: on entry (std/json:same_whole)
+679:7: proved: invariant 0 <= e && e < 1000000: kept by each pass (std/json:same_whole)
+719:3: proved: ensures result.point <= v.point + 1 (std/json:rounded)
+740:5: proved: invariant i < out.len(): on entry (std/json:rounded)
+740:5: proved: invariant i < out.len(): kept by each pass (std/json:rounded)
+744:41: proved: 'set' requires 0 <= index < len() && 0 <= byte <= 255 (std/json:rounded)
+746:14: proved: 'set' requires 0 <= index < len() && 0 <= byte <= 255 (std/json:rounded)
+749:38: proved: 'push' requires 0 <= byte <= 255 (std/json:rounded)
+852:15: proved: 'decimal_in_full' requires -1100 <= q && q < 1100 (std/json:shortest_in_full)
+853:13: proved: 'decimal_half_down' requires -1074 <= p.q && p.q < 1056 (std/json:shortest_in_full)
+853:13: proved: 'decimal_half_down' requires -9007199254740992 < p.m && p.m < 9007199254740992 (std/json:shortest_in_full)
+854:14: proved: 'decimal_half_up' requires -1074 <= p.q && p.q < 1056 (std/json:shortest_in_full)
+854:14: proved: 'decimal_half_up' requires -9007199254740992 < p.m && p.m < 9007199254740992 (std/json:shortest_in_full)
+857:5: proved: invariant 1 <= n: on entry (std/json:shortest_in_full)
+857:5: proved: invariant 1 <= n: kept by each pass (std/json:shortest_in_full)
+859:13: proved: 'std/json:rounded' requires 1 <= n && v.point < 9000000000 (std/json:shortest_in_full)
+867:16: proved: 'std/json:rounded' requires 1 <= n && v.point < 9000000000 (std/json:shortest_in_full)
+880:38: proved: 'push' requires 0 <= byte <= 255 (std/json:decimal_text)
+882:14: proved: 'push' requires 0 <= byte <= 255 (std/json:decimal_text)
+884:42: proved: 'push' requires 0 <= byte <= 255 (std/json:decimal_text)
+887:10: proved: 'push' requires 0 <= byte <= 255 (std/json:decimal_text)
+887:19: proved: 'push' requires 0 <= byte <= 255 (std/json:decimal_text)
+889:12: proved: 'push' requires 0 <= byte <= 255 (std/json:decimal_text)
+900:10: proved: 'push' requires 0 <= byte <= 255 (std/json:put_digits)
+1362:28: proved: 'Time.unix' requires s >= -9223372036 && s <= 9223372035 (std/json:UnixSeconds.from_json)
+1384:27: proved: 'Time.unix_ms' requires ms >= -9223372036854 && ms <= 9223372036854 (std/json:UnixMillis.from_json)
+1428:32: proved: 'at' requires 0 <= index < len() (std/json:is_iso_duration)
+1428:49: proved: 'at' requires 0 <= index < len() (std/json:is_iso_duration)
+1429:21: proved: 'at' requires 0 <= index < len() (std/json:is_iso_duration)
+1429:39: proved: 'at' requires 0 <= index < len() (std/json:is_iso_duration)
+1442:7: not checked: 'at' requires 0 <= index < len() (std/json:read_iso_duration): the verifier does not handle `break` and `continue` yet
+1442:24: not checked: 'at' requires 0 <= index < len() (std/json:read_iso_duration): the verifier does not handle `break` and `continue` yet
+1443:12: not checked: 'at' requires 0 <= index < len() (std/json:read_iso_duration): the verifier does not handle `break` and `continue` yet
+1456:20: not checked: 'at' requires 0 <= index < len() (std/json:read_iso_duration): the verifier does not handle `break` and `continue` yet
+1468:21: not checked: 'at' requires 0 <= index < len() (std/json:read_iso_duration): the verifier does not handle `break` and `continue` yet
+1468:38: not checked: 'at' requires 0 <= index < len() (std/json:read_iso_duration): the verifier does not handle `break` and `continue` yet
+1472:29: not checked: 'at' requires 0 <= index < len() (std/json:read_iso_duration): the verifier does not handle `break` and `continue` yet
+1480:9: not checked: 'at' requires 0 <= index < len() (std/json:read_iso_duration): the verifier does not handle `break` and `continue` yet
+1480:26: not checked: 'at' requires 0 <= index < len() (std/json:read_iso_duration): the verifier does not handle `break` and `continue` yet
+1483:23: not checked: 'at' requires 0 <= index < len() (std/json:read_iso_duration): the verifier does not handle `break` and `continue` yet
+1483:40: not checked: 'at' requires 0 <= index < len() (std/json:read_iso_duration): the verifier does not handle `break` and `continue` yet
+1485:31: not checked: 'at' requires 0 <= index < len() (std/json:read_iso_duration): the verifier does not handle `break` and `continue` yet
+1490:41: not checked: 'at' requires 0 <= index < len() (std/json:read_iso_duration): the verifier does not handle `break` and `continue` yet
+1494:25: not checked: 'at' requires 0 <= index < len() (std/json:read_iso_duration): the verifier does not handle `break` and `continue` yet
+1496:27: not checked: 'at' requires 0 <= index < len() (std/json:read_iso_duration): the verifier does not handle `break` and `continue` yet
+1503:21: not checked: 'at' requires 0 <= index < len() (std/json:read_iso_duration): the verifier does not handle `break` and `continue` yet
+1824:21: proved: 'at' requires 0 <= index < len() (std/json:forms)
+1825:15: proved: 'at' requires 0 <= index < len() (std/json:forms)
+1826:16: proved: 'at' requires 0 <= index < len() (std/json:forms)
+proved: 88 operation(s) do not overflow

@@ -280,7 +280,10 @@ value; `print(String)`; and `assert_eq` on strings, which shows both sides
 as quoted text. Methods for parsing text: `find(p) -> Option[Int]`, `contains(p)`,
 `starts_with(p)`, `ends_with(p)`, `substring(from, to)` (byte offsets, clamped to the string,
 so it never fails; a new string, as `subbytes(from, to)` on a `Bytes` is new bytes: the word `slice` is kept for a part that is not copied), `trim()` (ASCII whitespace) and `to_int() -> Option[Int]` (an optional
-sign and decimal digits, within `Int`), `split(sep) -> Array[String]`,
+sign and decimal digits, within `Int`), `to_float() -> Option[Float]` (what Rust's
+`f64::from_str` reads: a sign, digits with a point before, among or after them, an exponent,
+or `inf`, `infinity` or `nan` in any case; the nearest Float, halfway to the even one, and
+infinity past the largest; the reader `std/json` uses), `split(sep) -> Array[String]`,
 `split_once(sep) -> Option[(String, String)]` (before and after the first `sep`) and
 `lines() -> Array[String]` (without `\n` or `\r\n`; a last line break starts no empty
 line). Byte offsets can split a UTF-8 character; `Char`

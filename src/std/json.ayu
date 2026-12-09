@@ -621,23 +621,7 @@ fn number(b: Bytes, start: Int) -> Result[Parsed, Error] {
   if whole {
     return Ok(Parsed { value: Int(if negative { exact } else { -exact }), next: i })
   }
-  // The number is mantissa * 10^e, but for digits past the 18.
-  let e = exponent + dropped - fraction
-  let x = if mantissa == 0 {
-    0.0
-  } else if kept <= 15 && dropped == 0 && !more && e >= -22 && e <= 22 {
-    // Both are Floats exactly, so the one operation rounds once, to the nearest.
-    if e < 0 { mantissa.to_float() / power_of_ten(-e) } else { mantissa.to_float() * power_of_ten(e) }
-  } else {
-    // With digits past the 18, the number is between this mantissa and the
-    // next: it is the Float that both are read as, if they agree.
-    let quick = settled(mantissa, e)
-    if quick == quick && (!(dropped > 0 || more) || settled(mantissa + 1, e) == quick) {
-      quick
-    } else {
-      nearest(decimal_of(b, digits_from, exponent), scale(mantissa.to_float(), e))
-    }
-  }
+  let x = decimal_value(b, digits_from, mantissa, kept, dropped, more, fraction, exponent)
   if x - x != 0.0 {
     return syntax(b, start, "the number is too large for a Float")
   }
@@ -720,34 +704,6 @@ fn same_whole(b: Bytes, from: Int, to: Int, x: Float) -> Bool
   true
 }
 
-// About m * 10^e: the last digits may be off, and `nearest` puts them right.
-fn scale(m: Float, e: Int) -> Float {
-  if m == 0.0 {
-    return 0.0
-  }
-  var x = m
-  var left = e
-  while left > 0 && x - x == 0.0 {
-    let step = if left > 22 { 22 } else { left }
-    x = x * power_of_ten(step)
-    left = left - step
-  }
-  while left < 0 && x != 0.0 {
-    let step = if left < -22 { 22 } else { -left }
-    x = x / power_of_ten(step)
-    left = left + step
-  }
-  x
-}
-
-fn power_of_ten(n: Int) -> Float {
-  var p = 1.0
-  for k in 0..n {
-    p = p * 10.0
-  }
-  p
-}
-
 // ----------------------------------------------------------------- floats
 //
 // A Float is written with the fewest digits that read back as the same Float,
@@ -757,367 +713,40 @@ fn power_of_ten(n: Int) -> Float {
 // almost halfway between two Floats, and for those exactly, on the numbers
 // written out in full as decimal digits.
 
-// A number as the sum of two Floats, the nearest Float to it and what is
-// left: about 32 digits, where a Float has 16. The arithmetic on it uses
-// only that a Float operation gives the nearest Float (Dekker 1971).
-struct Wide {
-  hi: Float
-  lo: Float
-}
-
-// a + b, exactly.
-fn wide_sum(a: Float, b: Float) -> Wide {
-  let s = a + b
-  let bb = s - a
-  Wide { hi: s, lo: (a - (s - bb)) + (b - bb) }
-}
-
-// a + b, exactly, for an `a` that is the larger.
-fn wide_sum_of_larger(a: Float, b: Float) -> Wide {
-  let s = a + b
-  Wide { hi: s, lo: b - (s - a) }
-}
-
-// a * b, exactly: each is split in two halves of 26 bits, whose products are
-// Floats exactly.
-fn wide_product(a: Float, b: Float) -> Wide {
-  let p = a * b
-  let ca = 134217729.0 * a
-  let ah = ca - (ca - a)
-  let al = a - ah
-  let cb = 134217729.0 * b
-  let bh = cb - (cb - b)
-  let bl = b - bh
-  Wide { hi: p, lo: ((ah * bh - p) + ah * bl + al * bh) + al * bl }
-}
-
-fn wide_times(a: Wide, b: Wide) -> Wide {
-  let p = wide_product(a.hi, b.hi)
-  wide_sum_of_larger(p.hi, p.lo + (a.hi * b.lo + a.lo * b.hi))
-}
-
-fn wide_over(a: Wide, b: Wide) -> Wide {
-  let q = a.hi / b.hi
-  let p = wide_product(q, b.hi)
-  wide_sum_of_larger(q, (((a.hi - p.hi) - p.lo) + a.lo - q * b.lo) / b.hi)
-}
-
-// `w` times 10^e, for an e from -290 to 290. 10^22 is the largest power of
-// ten that is a Float exactly.
-fn wide_scaled(w: Wide, e: Int) -> Wide {
-  let n = if e < 0 { -e } else { e }
-  var ten = Wide { hi: power_of_ten(n % 22), lo: 0.0 }
-  var left = n / 22
-  while left > 0 {
-    ten = wide_times(ten, Wide { hi: 1.0e22, lo: 0.0 })
-    left = left - 1
-  }
-  if e < 0 { wide_over(w, ten) } else { wide_times(w, ten) }
-}
-
-// The Float nearest to the number `w` stands for, or NaN where `w` cannot
-// tell. `w` is off by less than one part in 2^95 after the few operations
-// that made it; the number is taken to be anywhere within one part in 2^85,
-// and it is told only if all of that is nearest to the one Float.
-fn wide_nearest(w: Wide) -> Float {
-  let off = w.hi * 2.5849394142282115e-26
-  if w.hi + (w.lo + off) == w.hi && w.hi + (w.lo - off) == w.hi { w.hi } else { 0.0 / 0.0 }
-}
-
-// The Float nearest to m * 10^e, for an m above zero and below 2^62, or NaN
-// where twice a Float's digits do not settle it: that is for `nearest`.
-fn settled(m: Int, e: Int) -> Float {
-  // Near the ends of a Float's range the halves above lose digits.
-  if e < -270 || e > 270 {
-    return 0.0 / 0.0
-  }
-  let high = (m / 2147483648).to_float() * 2147483648.0
-  wide_nearest(wide_scaled(wide_sum(high, (m % 2147483648).to_float()), e))
-}
-
-// A number above zero as decimal digits: 0.d1d2d3... * 10^point, where d1 is
-// not 0. Each of `digits` is 0 to 9.
-struct Digits {
-  digits: Bytes
-  point: Int
-}
-
-// A Float above zero as m * 2^q: m is below 2^53, and at least 2^52 unless q
-// is -1074, the least there is.
-struct Parts {
-  m: Int
-  q: Int
-}
-
-// The digit at `i`: past the end, the digits go on as zeros.
-// A digit of `d`, which holds digits (0 to 9), or 0 past its end.
-fn digit(d: Bytes, i: Int) -> Int
-  ensures 0 <= result && result <= 9
-  = if 0 <= i && i < d.len() { d.at(i) % 10 } else { 0 }
-
-// -1, 0 or 1 as `a` is below, equal to or above `b`.
-fn compare(a: Digits, b: Digits) -> Int {
-  if a.point != b.point {
-    return if a.point < b.point { -1 } else { 1 }
-  }
-  let n = if a.digits.len() > b.digits.len() { a.digits.len() } else { b.digits.len() }
-  var i = 0
-  while i < n {
-    let x = digit(a.digits, i)
-    let y = digit(b.digits, i)
-    if x != y {
-      return if x < y { -1 } else { 1 }
-    }
-    i = i + 1
-  }
-  0
-}
-
-// Multiplying and dividing by a power of two is exact, so these take a
-// Float apart and put it together without rounding.
-fn parts(a: Float) -> Parts
-  ensures -1074 <= result.q && result.q < 1056
-  ensures -9007199254740992 < result.m && result.m < 9007199254740992
-{
-  let two32 = 4294967296.0
-  var x = a
-  var q = 0
-  // A finite Float's exponent is below 1024; the bound also ends the loops
-  // for an infinity.
-  while x >= 9007199254740992.0 * two32 && q < 1024
-    invariant 0 <= q && q < 1056
-  {
-    x = x / two32
-    q = q + 32
-  }
-  while x >= 9007199254740992.0 && q < 1024
-    invariant 0 <= q && q < 1056
-  {
-    x = x / 2.0
-    q = q + 1
-  }
-  while x < 1048576.0 && q - 32 >= -1074
-    invariant -1074 <= q && q < 1056
-  {
-    x = x * two32
-    q = q - 32
-  }
-  while x < 4503599627370496.0 && q > -1074
-    invariant -1074 <= q && q < 1056
-  {
-    x = x * 2.0
-    q = q - 1
-  }
-  // Below 2^53 by now; the `%` says so to the verifier.
-  Parts { m: x.to_int() % 9007199254740992, q: q }
-}
-
-fn float_of(p: Parts) -> Float {
-  let two32 = 4294967296.0
-  var x = p.m.to_float()
-  var q = p.q
-  while q >= 32 {
-    x = x * two32
-    q = q - 32
-  }
-  while q > 0 {
-    x = x * 2.0
-    q = q - 1
-  }
-  while q <= -32 {
-    x = x / two32
-    q = q + 32
-  }
-  while q < 0 {
-    x = x / 2.0
-    q = q + 1
-  }
-  x
-}
-
-// The Float after `p`. Past the greatest, its q is above 971.
-fn after(p: Parts) -> Parts =
-  if p.m + 1 == 9007199254740992 { Parts { m: 4503599627370496, q: p.q + 1 } } else { Parts { m: p.m + 1, q: p.q } }
-
-// The Float before `p`, which is above the least.
-fn before(p: Parts) -> Parts =
-  if p.m == 4503599627370496 && p.q > -1074 { Parts { m: 9007199254740991, q: p.q - 1 } } else { Parts { m: p.m - 1, q: p.q } }
-
-// Halfway from `p` to the Float after it, and to the one before it: numbers
-// between the two are nearer to `p` than to any other Float.
-fn half_up(p: Parts) -> Digits
-  requires -1074 <= p.q && p.q < 1056
-  requires -9007199254740992 < p.m && p.m < 9007199254740992
-  = in_full(2 * p.m + 1, p.q - 1)
-
-fn half_down(p: Parts) -> Digits
-  requires -1074 <= p.q && p.q < 1056
-  requires -9007199254740992 < p.m && p.m < 9007199254740992
-  =
-    if p.m == 4503599627370496 && p.q > -1074 { in_full(18014398509481983, p.q - 2) } else { in_full(2 * p.m - 1, p.q - 1) }
-
-// m * 2^q, every digit of it. For a q below zero that is m * 5^-q with the
-// point moved: 2^q = 5^-q / 10^-q. The number is kept nine digits to an Int.
-fn in_full(m: Int, q: Int) -> Digits
-  requires -1100 <= q && q < 1100
-  ensures result.point <= result.digits.len()
-  ensures result.point >= -1100
-{
-  let base = 1000000000
-  var limbs: Array[Int] = Array.new().push(m % base).push(m / base % base).push(m / base / base)
-  var left = if q < 0 { -q } else { q }
-  // 5^12 and 2^29: the largest powers below `base`.
-  let many = if q < 0 { 12 } else { 29 }
-  let by_many = if q < 0 { 244140625 } else { 536870912 }
-  let by_one = if q < 0 { 5 } else { 2 }
-  while left >= many {
-    limbs = times(limbs, by_many)
-    left = left - many
-  }
-  while left > 0 {
-    limbs = times(limbs, by_one)
-    left = left - 1
-  }
-  var digits = Bytes.new()
-  var i = limbs.len() - 1
-  while i >= 0
-    invariant i < limbs.len()
-  {
-    let limb = limbs.at(i)
-    var place = base / 10
-    while place > 0 {
-      let d = place_digit(limb, place)
-      if digits.len() > 0 || d > 0 {
-        digits = digits.push(d)
-      }
-      place = place / 10
-    }
-    i = i - 1
-  }
-  Digits { digits: digits, point: digits.len() + (if q < 0 { q } else { 0 }) }
-}
-
-// The decimal digit of `limb` at `place`. A limb is never below 0; the
-// `+ 10` says to the verifier that the digit is not either.
-fn place_digit(limb: Int, place: Int) -> Int
-  requires place > 0
-  ensures 0 <= result && result <= 9
-  = (limb / place % 10 + 10) % 10
-
-fn times(limbs: Array[Int], by: Int) -> Array[Int]
-  requires 0 < by && by < 1000000000
-{
-  var out = limbs
-  var carry = 0
-  var i = 0
-  while i < out.len()
-    invariant 0 <= i
-    invariant -2000000000 < carry && carry < 2000000000
-  {
-    // A limb is below 10^9; the `%` says so to the verifier.
-    let t = out.at(i) % 1000000000 * by + carry
-    out = out.set(i, t % 1000000000)
-    carry = t / 1000000000
-    i = i + 1
-  }
-  if carry > 0 {
-    out = out.push(carry)
-  }
-  out
-}
-
-// The Float nearest to `d`, or infinity if `d` is beyond them. `guess` is a
-// Float near it, to start from. A number halfway between two Floats is read
-// as the one whose m is even, as IEEE 754 says.
-fn nearest(d: Digits, guess: Float) -> Float {
-  var p = if guess == 0.0 {
-    Parts { m: 0, q: -1074 }
-  } else if guess - guess != 0.0 {
-    Parts { m: 9007199254740991, q: 971 }
-  } else {
-    parts(guess)
-  }
-  while true {
-    let odd = p.m % 2 == 1
-    let up = compare(d, half_up(p))
-    if up > 0 || (up == 0 && odd) {
-      p = after(p)
-      if p.q > 971 {
-        return 1.0 / 0.0
-      }
-    } else {
-      if p.m == 0 {
-        return 0.0
-      }
-      let down = compare(d, half_down(p))
-      if down > 0 || (down == 0 && !odd) {
-        return float_of(p)
-      }
-      p = before(p)
-    }
-  }
-  float_of(p)
-}
-
-// The digits of the number at `from` in the text, with `exponent` as written
-// after them. The number is not zero.
-fn decimal_of(b: Bytes, from: Int, exponent: Int) -> Digits {
-  var digits = Bytes.new()
-  var point = exponent
-  var whole = true
-  var i = from
-  while is_digit(byte(b, i)) || (whole && byte(b, i) == 46) {
-    let c = byte(b, i)
-    if c == 46 {
-      whole = false
-    } else if digits.len() > 0 || c != 48 {
-      digits = digits.push(c - 48)
-      if whole {
-        point = point + 1
-      }
-    } else if !whole {
-      // A zero after the point and before the first digit.
-      point = point - 1
-    }
-    i = i + 1
-  }
-  Digits { digits: digits, point: point }
-}
-
 // `v` to `n` digits, the nearest; halfway goes to the even digit.
-fn rounded(v: Digits, n: Int) -> Digits
+fn rounded(v: DecimalDigits, n: Int) -> DecimalDigits
   requires 1 <= n && v.point < 9000000000
   ensures result.point <= v.point + 1
 {
   if v.digits.len() <= n {
     return v
   }
-  var up = digit(v.digits, n) > 5
-  if digit(v.digits, n) == 5 {
+  var up = decimal_digit(v.digits, n) > 5
+  if decimal_digit(v.digits, n) == 5 {
     var more = false
     var k = n + 1
     while k < v.digits.len() && !more {
-      more = digit(v.digits, k) > 0
+      more = decimal_digit(v.digits, k) > 0
       k = k + 1
     }
-    up = more || digit(v.digits, n - 1) % 2 == 1
+    up = more || decimal_digit(v.digits, n - 1) % 2 == 1
   }
   var out = v.digits.subbytes(0, n)
   if !up {
-    return Digits { digits: out, point: v.point }
+    return DecimalDigits { digits: out, point: v.point }
   }
   var i = n - 1
   while i >= 0
     invariant i < out.len()
   {
-    let d = digit(out, i)
+    let d = decimal_digit(out, i)
     if d < 9 {
-      return Digits { digits: out.set(i, d + 1), point: v.point }
+      return DecimalDigits { digits: out.set(i, d + 1), point: v.point }
     }
     out = out.set(i, 0)
     i = i - 1
   }
-  Digits { digits: Bytes.new().push(1), point: v.point + 1 }
+  DecimalDigits { digits: Bytes.new().push(1), point: v.point + 1 }
 }
 
 // The text with the fewest digits that is read back as `a`, a Float above
@@ -1136,13 +765,13 @@ fn shortest_settled(a: Float) -> String {
   }
   // `a` as 17 digits and what follows them: a * 10^(16 - d), where d is the
   // place of a's first digit, found from a guess.
-  let wide = Wide { hi: a, lo: 0.0 }
-  var d = (parts(a).q + 52) * 30103 / 100000
-  var s = wide_scaled(wide, 16 - d)
+  let wide = DecimalWide { hi: a, lo: 0.0 }
+  var d = (decimal_parts(a).q + 52) * 30103 / 100000
+  var s = decimal_wide_scaled(wide, 16 - d)
   var tries = 0
   while (s.hi < 1.0e16 || s.hi >= 1.0e17) && tries < 3 {
     d = if s.hi < 1.0e16 { d - 1 } else { d + 1 }
-    s = wide_scaled(wide, 16 - d)
+    s = decimal_wide_scaled(wide, 16 - d)
     tries = tries + 1
   }
   if s.hi < 1.0e16 || s.hi >= 1.0e17 || (s.hi == 1.0e16 && s.lo < 0.0) {
@@ -1158,13 +787,13 @@ fn shortest_settled(a: Float) -> String {
   // Where n digits are read back as `a`, more are too, so the fewest are
   // found by halving. (Not for a power of two, whose neighbours are not
   // equally far: there each n is tried.)
-  let even_sides = parts(a).m != 4503599627370496
+  let even_sides = decimal_parts(a).m != 4503599627370496
   var low = 1
   var high = 17
   while low < high {
     let n = if even_sides { (low + high) / 2 } else { low }
     let r = to_digits(whole, fraction, n)
-    let back = if r < 0 { 0.0 / 0.0 } else { settled(r, d - n + 1) }
+    let back = if r < 0 { 0.0 / 0.0 } else { decimal_settled(r, d - n + 1) }
     if back != back {
       return ""
     }
@@ -1189,7 +818,7 @@ fn shortest_settled(a: Float) -> String {
     digits = digits.push(r / place % 10)
     place = place / 10
   }
-  decimal_text(Digits { digits: digits, point: count + d - low + 1 })
+  decimal_text(DecimalDigits { digits: digits, point: count + d - low + 1 })
 }
 
 // A number of 17 digits, `whole`, and a fraction after them, as the nearest
@@ -1218,18 +847,18 @@ fn to_digits(whole: Int, fraction: Float, n: Int) -> Int {
 
 // As `shortest`, exactly.
 fn shortest_in_full(a: Float) -> String {
-  let p = parts(a)
+  let p = decimal_parts(a)
   let even = p.m % 2 == 0
-  let value = in_full(p.m, p.q)
-  let low = half_down(p)
-  let high = half_up(p)
+  let value = decimal_in_full(p.m, p.q)
+  let low = decimal_half_down(p)
+  let high = decimal_half_up(p)
   var n = 1
   while n < 17
     invariant 1 <= n
   {
     let r = rounded(value, n)
-    let l = compare(r, low)
-    let h = compare(r, high)
+    let l = decimal_compare(r, low)
+    let h = decimal_compare(r, high)
     if (l > 0 || (l == 0 && even)) && (h < 0 || (h == 0 && even)) {
       return decimal_text(r)
     }
@@ -1240,9 +869,9 @@ fn shortest_in_full(a: Float) -> String {
 
 // The digits as a Float is shown: `12.5`, `0.001`, `1.0e21`, always with a
 // point, so that it is read back as a Float.
-fn decimal_text(r: Digits) -> String {
+fn decimal_text(r: DecimalDigits) -> String {
   var n = r.digits.len()
-  while n > 1 && digit(r.digits, n - 1) == 0 {
+  while n > 1 && decimal_digit(r.digits, n - 1) == 0 {
     n = n - 1
   }
   let e = r.point - 1
@@ -1268,7 +897,7 @@ fn put_digits(out: Bytes, d: Bytes, from: Int, to: Int) -> Bytes {
   var o = out
   var i = from
   while i < to {
-    o = o.push(48 + digit(d, i))
+    o = o.push(48 + decimal_digit(d, i))
     i = i + 1
   }
   o

@@ -34,7 +34,6 @@ src/std/http.ayu: L0003 unused-function: function 'std/http:stream_head' is neve
 src/std/json.ayu: L0001 unused-variable: variable 'k' is never used
 src/std/json.ayu: L0001 unused-variable: variable 'k' is never used
 src/std/json.ayu: L0001 unused-variable: variable 'k' is never used
-src/std/json.ayu: L0001 unused-variable: variable 'k' is never used
 src/std/json.ayu: L0003 unused-function: function 'std/json:form_of' is never called
 src/std/json.ayu: L0003 unused-function: function 'std/json:is_inside' is never called
 src/std/json.ayu: L0003 unused-function: function 'std/json:path_of' is never called

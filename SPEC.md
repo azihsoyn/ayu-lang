@@ -3655,9 +3655,6 @@ What it gives beyond types that agree:
     parameter.
   - Streaming and server-sent events; authentication; anything but JSON on the wire.
 - Stage 2:
-  - How markup is written in Ayu. Today a view is function calls (§10.4), which is plain
-    and not what JSX, Svelte or Vue feel like; whether that wants a notation of its own
-    is open, and stage 1 does not wait for it.
   - How `ayu caps` learns an endpoint's path: `http.post` takes only a literal (a
     function the compiler knows), or the list is made as the page runs.
   - The name of `Fetch`.
@@ -4176,6 +4173,273 @@ canary = { share = 5, promote_after_ms = 3600000 }   # optional: start each one 
   own.
 - Whether `fresh` becomes the default for slots whose calls carry an actor of another
   tenant (§16, "Authentication and authorization").
+
+### 10.8 Web apps known before they run *(later)*
+
+This section is a direction, not a design: none of it is built except what says it was
+tried, and each part gets its own section (or a place in §10.4 and §10.6) when it is.
+It applies §1's first aim to the user interface: **know what an app will do before it
+runs**, meaning every screen it can reach, the data each screen needs, where each line
+runs, and which orders of events break it, from the compiler rather than from running the app.
+
+**Why Ayu can.** Most of what web frameworks do at run time stands in for facts their
+language does not give them. JavaScript cannot say that a function is pure, so a
+framework watches what a piece of the page reads (signals) or re-runs it and compares
+the trees (a virtual DOM). It cannot say where code may run, so the split between server
+and page is written by hand. Ayu has these facts as types, though none of them was decided for the web:
+
+| Decided for another reason | What it gives a framework |
+| --- | --- |
+| capabilities in types (§6) | `view` and `update` are known to be pure; where code may run follows from its type |
+| SQL made only by `t"..."` (§13.6) | the tables a handler reads and writes are known from static text |
+| `Endpoint`, an opaque typed value (§10.6) | what a page calls is known |
+| no implicit conversions, no struct spread (§2, §16) | which fields `update` writes can be read from the source |
+| contracts proved by SMT (§7.1) | an app's edge cases are proved, not tested |
+| the whole program compiled at once (§9) | no file boundary for analysis to stop at |
+| a deterministic scheduler, record and replay (§8.5, §12.8) | orders of answers are explored, sessions replayed |
+
+A feature that loses one of these facts (`db.unsafe_sql`, reflection) can exist, but
+where it is used the framework falls back to the safe choice (fetch again, assume
+anything) and the tools say that it did. The claim is not that everything is known, but
+that what is known is visible and the rest is handled safely.
+
+**The division of work.** Models write most of the code and people check it, so the
+framework is built to make checking fast rather than writing:
+
+| Layer | Who | What |
+| --- | --- | --- |
+| intent | people decide | the data's types, endpoints, contracts, permissions, budgets |
+| code | models write | `update`, `view`, handlers |
+| checks | the machine runs | types, proofs, exploring screens, accessibility, budgets |
+| evidence | people look at | the screens and their diff, the contracts and whether they are proved, the capabilities and their diff, replays |
+
+So the framework is not one library. It is what the compiler knows about an app, plus
+the standard packages and tools grown until the four layers are there.
+
+#### Contracts on the app
+
+`update` is pure, so §7.1's contracts apply to it as they are. An invariant that `init`
+establishes and every message keeps holds after any sequence of messages. The proof is
+about `update` itself, so a disabled button is not enough: a message can come from an
+old page or a test, and `update` must guard it.
+
+*Tried with today's verifier.* Written the obvious way, the two functions below were refuted by
+`ayu check --verify` one counterexample at a time, each a bug real apps have: a row out
+of range selected (`Select(-2)`), the selection left past the end after deleting the
+selected last row, and a form sent twice by Submit while saving. With these guards both
+are proved, with nothing added to the language:
+
+```ayu
+struct Model { items: Array[String], selected: Int }
+
+enum Msg { Select(Int), DeleteLast, Add(String) }
+
+fn update(m: Model, msg: Msg) -> Model
+  requires m.selected >= -1 && m.selected < m.items.len()
+  ensures result.selected >= -1 && result.selected < result.items.len()
+{
+  match msg {
+    Select(i) if i >= -1 && i < m.items.len() => Model { items: m.items, selected: i },
+    Select(_) => m,
+    DeleteLast => {
+      let items = m.items.pop()
+      Model { items: items, selected: if m.selected < items.len() { m.selected } else { items.len() - 1 } }
+    },
+    Add(s) => Model { items: m.items.push(s), selected: m.selected },
+  }
+}
+
+struct Form { draft: String, saving: Bool }
+
+enum FormMsg { Typed(String), Submit, Saved }
+
+enum Cmd { Nothing, Save(String) }
+
+fn update_form(m: Form, msg: FormMsg) -> (Form, Cmd)
+  // never sends an empty draft, and never sends while a save is in flight
+  ensures match result {
+    (_, Save(text)) => text != "" && !m.saving,
+    (_, Nothing) => true,
+  }
+{
+  match msg {
+    Typed(s) => (Form { draft: s, saving: m.saving }, Nothing),
+    Submit if m.draft != "" && !m.saving => (Form { draft: m.draft, saving: true }, Save(m.draft)),
+    Submit => (m, Nothing),
+    Saved => (Form { draft: "", saving: false }, Nothing),
+  }
+}
+
+pub fn main() {}
+```
+
+| Layer | Example | Checked by | Today |
+| --- | --- | --- | --- |
+| state | the selection is in range | Z3 | works (above) |
+| commands | no save while one is in flight | Z3 | works (above) |
+| the boundary | the page never sends a request the server would refuse | Z3, where the request is built | needs `where` on types *(later, §7.1)* |
+| the screen | while saving, the button Save is disabled | exploring states and drawing them | needs a contract to name part of a view *(later)* |
+| orders of events | answers in any order leave the state valid | §8.5's scheduler | needs commands (§10.6, stage 2) |
+
+What the language needs for it *(later)*: `where` on a type, so that `init` and `update`
+are checked against one invariant without `requires` and `ensures` on each; a way for a
+contract to name part of a view, by role and accessible name ("the button Save") rather
+than a tag or an id; and verifying functions that use closures, which `update` often does.
+
+**Counterexamples as steps from the start** *(later)*. Z3 refutes one step: a state and
+a message. That state may be one the app never reaches. So the tools then search for
+messages that lead from `init` to it, within a bound, and report them as a test that
+replays ("add an item, select it, delete the last"), or say that none was found within N
+messages, so the invariant is true but not inductive, or the bug is far.
+
+#### What it should do *(later)*
+
+- **Every reachable screen, listed.** `update` is pure and messages are an enum, so the
+  states an app reaches from `init` can be explored, as §8.5 explores interleavings: a
+  catalog of the screens the app really reaches, including those nobody drew (an empty
+  list with a delete button, a form being saved twice). `ayu diff` for the UI then says
+  what a change does to them ("this changes the screen when the cart is empty; the other
+  37 states draw the same").
+- **One program, split by capabilities.** A function `with Fs` or `with Db` runs on the
+  server, one `with Dom` on the page, and the calls between are generated (as Links,
+  Ur/Web and Eliom did), with the split shown before it runs, as `ayu caps` shows
+  capabilities. A `Secret` value on a path to the page is a compile error.
+- **The data a screen needs comes from what it reads.** The compiler knows which fields
+  `view` reads, so the server sends those, and with `std/db` the query follows (a join
+  where a list reads `t.author.name`; no N+1 queries).
+- **What to fetch again is derived.** The compiler knows the tables each handler writes
+  and each endpoint reads, so after `add_todo` the page fetches `list_todos` again
+  without being told (in TanStack Query that is `invalidateQueries`, written by hand and
+  checked by nobody). Loading, failure and success are a type a `match` must cover.
+  Writes the compiler cannot see (another service, a batch job) need a notice from the
+  server.
+- **A session is a list of messages.** State is one value and answers are recorded
+  (§12.8), so a bug report is a recording that replays exactly and becomes a test. A
+  recording has two levels: the screen level names an element by its role and accessible
+  name ("the button Add", as Playwright's `getByRole`), and the message level is the
+  messages and answers, which replay in `ayu test` without a browser. It is saved as Ayu
+  code, so a change to `Msg` fails to compile a stale one. One recording gives every order
+  of its answers under §8.5's scheduler. A recording can be written out as a Playwright
+  script for what needs a real browser (layout, CSS animation); roles and names follow
+  WAI-ARIA, not a tool.
+- **Hotfixes checked before they ship.** §12.9 swaps a running server's program. A page
+  or an app that carries Ayu's Wasm can take a fix the same way (as CodePush and EAS
+  Update did, without their accidents) when the compiler shows it is safe: the same
+  imports, exports and endpoint types; no new capabilities; the same `Model` type or a
+  declared migration; the contracts still proved; recorded sessions replayed on both
+  versions ("of 10,000 sessions, 3 behave differently, and here they are"); and the
+  reachable screens' diff. Otherwise it is a normal deploy.
+- **For agents.** For a state, the messages that can be sent and their `requires`, as
+  JSON, so an agent using the app reads what it can do as types and goes through `update`
+  like a person.
+- **Why.** "Why is Save disabled?" answered by the chain the value came from, as `ayu why`
+  (§12.8) answers for values.
+
+#### HTML, styles and design *(later)*
+
+Markup (§10.4) is strict going in and standard HTML coming out. What plain HTML lacks:
+
+- **Accessibility as types.** Attributes typed per element, so the clear cases are type
+  errors that nothing silences: an event only on what can be pressed (not `<div
+  onclick>`), `alt` on `img` (`alt=""` said outright for decoration), a name for every
+  input. Judgments (the order of headings) are lint findings (§12.3); what needs a drawn
+  page (contrast) is checked on every reachable screen. Content rules too: a `div` in a
+  `p`, an `li` outside a list.
+- **Operations by role.** A button is activated, a textbox filled, a dialog dismissed, as
+  in the ARIA Authoring Practices, derived from the markup. Tests, recordings, contracts
+  and agents use this one vocabulary, and "fill the button Save" is a type error.
+- **A closed vocabulary of styles.** Utility classes checked against a list made from
+  design tokens in the W3C Design Tokens format; a color outside them is a compile error
+  that names the nearest token. A design system's components are Ayu functions, their
+  variants an enum. An app may be kept to the design system's components, as
+  capabilities keep a package from what it may not touch.
+- **Motion.** Transitions declared on elements and done by the browser (CSS transitions
+  with `@starting-style`, the View Transitions API with names from `key`). Motion is not
+  state: `Model` moves at once and the framework keeps a leaving element until it has
+  animated out, so contracts, screens and replay are untouched. `prefers-reduced-motion`
+  is respected without being written.
+
+  ```ayu later
+  $for t in m.items key t.id {
+    <li transition=${Fade} animate=${Move}>${t.text}</li>
+  }
+  ```
+
+- **Previews.** Samples of a component written as Ayu values, type-checked so they
+  cannot go stale, written out as a catalog of plain HTML (`ayu preview`, a placeholder
+  name). Live, an edit redraws the page with its state kept (the new program takes the
+  old `Model`, or replays the recorded messages when its type changed), beside every
+  reachable screen and the contracts' results.
+
+  ```ayu later
+  preview "Button" {
+    button(Primary, "Save", false, ())
+    button(Primary, "A label long enough to wrap onto two lines", false, ())
+  }
+  ```
+
+- **Editing the output, back to the source.** Each node of the output can point to the
+  place in a template it came from, so a person (a designer) fixing a label, a margin or
+  the order of two buttons on the page changes the source; a CSS value becomes the
+  nearest token's class, and what cannot go back mechanically goes to a model, checked
+  against the edited page and every other screen. This is tooling, not the lenses §16
+  turns down.
+
+#### Drawing the page *(later)*
+
+No virtual DOM and no run-time signals, in two stages. First, a template's static parts
+are kept as data and only its holes are compared with their last values (as lit-html
+does), with no analysis needed. Second, the compiler matches the fields each branch of
+`update` writes with those each hole reads, and skips the holes that cannot have
+changed; where analysis cannot follow, the first stage still applies. Signals would find
+out at run time what Ayu knows from types, and bring back shared mutable state (Svelte 5
+moved to them because Svelte 4's analysis stopped at a file's edge; Ayu compiles the
+whole program).
+
+Wasm does not make the DOM faster; the cost is in the browser. Edits are written to
+memory as a list and applied in one call, and static parts are sent ahead. A page whose holes `update` never writes sends no Wasm: plain HTML, an island found by the
+compiler rather than marked by hand. Drawing to a canvas is not the way: it loses
+accessibility, IME, selecting text and find in page.
+
+#### Considered and set aside
+
+- **Markup as Ayu blocks** (`ul(class: "todos") { li { ... } }`, as Maud): hard to read
+  as a page, and HTML cannot be pasted. **Template literals** (`t"<li>${x}</li>"`):
+  branches and lists become strings in strings.
+- **Separate template files and natural templates** (Svelte, Jinja, Thymeleaf): a second
+  set of control flow beside Ayu's (§2), expressions inside attribute strings, directives
+  with an implied order. **`<script type="text/ayu">`** in HTML: module boundaries and
+  server and page code mixed in one file.
+- **Run-time signals**, and **components with mutable state**: state is one value changed
+  by `update`, and a derived value is a function.
+- **A separate language of screens and interactions**: its vocabulary is kept (operations
+  by role), derived from the markup instead of written a second way.
+- **User interaction as an effect** (`input("Name")`): a form edited in any order is not
+  a sequence of inputs.
+
+#### Not decided
+
+- **The one problem it solves first.** Candidates: edge cases in a page's logic
+  (contracts), keeping a page in step with the server's data (derived fetching), a
+  design system and accessibility, checking what a model wrote. The second is where most
+  time goes in business apps.
+- **Where it stands beside JavaScript's tools.** Remaking the view layer to arrive where
+  Svelte is would not be worth it; what those tools cannot reach (proofs over every
+  state, capabilities, replay) is the reason to build. Options: the whole framework; an
+  app's logic only, compiled to Wasm and called from an existing page; server rendering
+  only. The first user is Ayu's own site.
+- How large apps divide one state value; how a contract names part of a view.
+- The order to build in. A possible one: drawing stage 1 and server output; `where` on
+  types; previews; contracts checked by the framework; the reachable screens; drawing
+  stage 2; the split by capabilities and data derived from reads.
+- How to present it. A candidate: *accessibility-native*, meaning that what a person can
+  see and do (roles and names, as WAI-ARIA defines them) is part of the types, and tests,
+  recordings, contracts and agents use the same words. Others raised: *designer-native*
+  (every state seen and fixed where it is seen), *hotfix-native*. To decide after
+  building Ayu's site.
+- Held until the basics are measured: incremental computation past drawing stage 2
+  (Adapton); versions of types across a deploy (as Cambria does for schemas); running a
+  program with holes (Hazel); journeys written as programs.
 
 ## 11. Prompts *(draft, see note)*
 

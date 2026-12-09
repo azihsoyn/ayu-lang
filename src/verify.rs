@@ -1651,7 +1651,17 @@ impl<'p> Cx<'p> {
                     }
                     None => (None, Vec::new()),
                 };
-                returns.push((pc.to_string(), term));
+                // A name for the path that returns here: the path after it
+                // says `(not p)`, which would otherwise copy the whole path
+                // condition, and doubles with each return (`?` included).
+                let cond = if pc == "true" || !pc.contains(' ') {
+                    pc.to_string()
+                } else {
+                    let p = self.declare("Bool");
+                    self.facts.push(format!("(= {p} {pc})"));
+                    p
+                };
+                returns.push((cond, term));
                 Ok(Val {
                     term: None,
                     returns,

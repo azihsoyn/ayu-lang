@@ -276,3 +276,39 @@ pub fn main() -> Int = id(half(4)) + weak_abs(abs(1)) + if is_pos(1) { 1 } else 
             .contains(r#""outcome":"open","arguments":[{"name":"x","#)
     );
 }
+
+/// Each early return (`return`, `?`) names the path it leaves by, so the
+/// path after it grows by a name, not by a copy of the condition so far:
+/// copies doubled with each return, and std/yaml's 15 took gigabytes. The
+/// command runs under a memory cap, so a regression stops rather than take
+/// the machine's memory.
+#[test]
+fn early_returns_do_not_double_the_path_condition() {
+    if !has_z3() {
+        return;
+    }
+    let mut src = String::from(
+        "pub fn step(x: Int) -> Result[Int, String] {\n  if x < 0 { return Err(\"negative\") }\n  Ok(x)\n}\n\npub fn many(x: Int) -> Result[Int, String]\n  ensures match result { Ok(v) => v == x, Err(_) => true }\n{\n",
+    );
+    for k in 0..40 {
+        src += &format!("  if x == {k} {{ return Err(\"{k}\") }}\n  step(x)?\n");
+    }
+    src += "  Ok(x)\n}\n\npub fn main() {}\n";
+    let dir = std::env::temp_dir().join(format!("ayu-early-returns-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let program = dir.join("many.ayu");
+    std::fs::write(&program, &src).unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_ayu"))
+        .args(["check", "--verify", program.to_str().unwrap()])
+        .env("AYU_MAX_MEMORY_MB", "500")
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{text}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(text.contains("proved: ensures"), "{text}");
+}

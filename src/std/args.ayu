@@ -1,0 +1,411 @@
+// std/args: a program's command-line arguments, read as a type (SPEC §13.6).
+//
+//   import "std/args"
+//
+//   struct Upload derives Args {
+//     @arg(positional, help: "the files to send")
+//     files: Array[String]
+//     @arg(help: "the bucket they go to")
+//     bucket: String            // --bucket NAME, which must be given
+//     dry_run: Bool             // --dry-run, a flag
+//     @arg(short: "j")
+//     jobs: Option[Int]         // --jobs 4, or -j 4, or not at all
+//     tag: Array[String]        // --tag a --tag b
+//   }
+//
+//   pub fn main() -> Int with Env, Stdio = args.run(upload)
+//
+// A field is the option of its name, with `-` for `_`. Its type says how it
+// is given: a `Bool` is a flag, with no value; an `Option` may be left out;
+// an `Array` may be given again and again; any other must be given once.
+// `--name value` and `--name=value` are the same, and after `--` every
+// argument is positional.
+//
+// `--help` (and `-h`) is the help, made from the declaration: `run` writes it
+// and the program ends with 0. An argument that is wrong is written to
+// standard error and the program ends with 2, as getopt's and clap's do; a
+// function that returns `Err(why)` ends it with 1.
+//
+// **An error never has a value in it**, only the option's name: an argument
+// may be a token (`--token ...`) that does not belong in a log.
+//
+// Making the type from the arguments is pure: a test gives `args.parse` the
+// arguments it wants.
+
+// What `derives Args` implements: what the command line may hold, and the
+// type from what was found there.
+pub trait Args {
+  fn command(of: Option[Self]) -> Command
+  fn from_found(found: Found) -> Result[Self, String]
+}
+
+// A program's options and positional arguments, in the order of its fields.
+pub struct Command {
+  name: String
+  about: String
+  options: Array[Opt]
+}
+
+// An option, or a positional argument: its field, its name on the command
+// line (without `--`), a letter (`-j`) or "", its help, and how it is given.
+pub struct Opt {
+  field: String
+  name: String
+  short: String
+  help: String
+  kind: Kind
+  positional: Bool
+}
+
+pub enum Kind derives Eq {
+  // A `Bool`: there or not, with no value.
+  Flag
+  // Given once.
+  One
+  // An `Option`: once or not at all.
+  Maybe
+  // An `Array`: as many times as wanted, or none.
+  Many
+}
+
+// A type an argument is read as: a field's, or an `Option`'s or an
+// `Array`'s items. Its error is what the argument should have been ("an
+// integer"), never the argument.
+pub trait Value {
+  fn from_arg(text: String) -> Result[Self, String]
+}
+
+impl Value for String {
+  fn from_arg(text: String) -> Result[String, String] = Ok(text)
+}
+
+impl Value for Int {
+  fn from_arg(text: String) -> Result[Int, String] = match text.to_int() {
+    Some(n) => Ok(n)
+    None => Err("an integer")
+  }
+}
+
+// What was found for each field: the arguments given for it, in order.
+pub opaque struct Found {
+  given: Map[String, Array[String]]
+  shown: Map[String, String]
+}
+
+impl Found {
+  // Whether the flag `field` was given.
+  pub fn flag(self, field: String) -> Bool = self.given.contains(field)
+
+  // The value of `field`, which was given once.
+  pub fn one[T: Value](self, field: String) -> Result[T, String] {
+    let all: Array[T] = self.many(field)?
+    match all.get(0) {
+      Some(v) => Ok(v)
+      None => Err("${self.name_of(field)} is required")
+    }
+  }
+
+  // The value of `field`, if it was given.
+  pub fn maybe[T: Value](self, field: String) -> Result[Option[T], String] {
+    let all: Array[T] = self.many(field)?
+    Ok(all.get(0))
+  }
+
+  // Every value of `field`, in the order they were given.
+  pub fn many[T: Value](self, field: String) -> Result[Array[T], String] {
+    let texts = match self.given.get(field) {
+      Some(t) => t
+      None => []
+    }
+    var out: Array[T] = []
+    for t in texts {
+      match T.from_arg(t) {
+        Ok(v) => out = out.push(v)
+        Err(want) => return Err("${self.name_of(field)} takes ${want}")
+      }
+    }
+    Ok(out)
+  }
+
+  fn name_of(self, field: String) -> String = match self.shown.get(field) {
+    Some(s) => s
+    None => field
+  }
+}
+
+// What the arguments are: the type, the help that was asked for, or why
+// they are wrong.
+pub enum Parsed[T] {
+  Run(T)
+  Help(String)
+  Wrong(String)
+}
+
+// The arguments `list` (`args()`, without the program's name) as a `T`.
+pub fn parse[T: Args](list: Array[String]) -> Parsed[T] {
+  let none: Option[T] = None
+  let c = T.command(none)
+  match scan(c, list) {
+    Err(None) => Help(help(c))
+    Err(Some(why)) => Wrong(why)
+    Ok(found) => match T.from_found(found) {
+      Ok(v) => Run(v)
+      Err(why) => Wrong(why)
+    }
+  }
+}
+
+// Runs `f` on the program's arguments as a `T`, and gives the program's exit
+// status: 0 when it is `Ok` or the help was asked for, 1 when it is
+// `Err(why)` (written to standard error), and 2 when the arguments are
+// wrong (written to standard error, with how to see the help).
+pub fn run[T: Args, e](f: fn(T) -> Result[(), String] with e) -> Int with Env, Stdio, e {
+  let p: Parsed[T] = parse(args())
+  match p {
+    Run(v) => match f(v) {
+      Ok(_) => 0
+      Err(why) => {
+        eprint(why)
+        1
+      }
+    }
+    Help(text) => {
+      print(text)
+      0
+    }
+    Wrong(why) => {
+      eprint("${why}\nThe options are in --help.")
+      2
+    }
+  }
+}
+
+// How an option is shown in a message: `--bucket`, or `<FILES>` for a
+// positional argument.
+fn shown(o: Opt) -> String = if o.positional { "<${upper(o.name)}>" } else { "--${o.name}" }
+
+// What was given for each field; `Err(None)` when the help is asked for.
+fn scan(c: Command, list: Array[String]) -> Result[Found, Option[String]] {
+  var by_name: Map[String, Opt] = Map.new()
+  var by_short: Map[String, Opt] = Map.new()
+  var places: Array[Opt] = []
+  var shown_as: Map[String, String] = Map.new()
+  for o in c.options {
+    shown_as = shown_as.insert(o.field, shown(o))
+    if o.positional {
+      places = places.push(o)
+    } else {
+      by_name = by_name.insert(o.name, o)
+      if o.short.len() > 0 {
+        by_short = by_short.insert(o.short, o)
+      }
+    }
+  }
+  var given: Map[String, Array[String]] = Map.new()
+  var loose: Array[String] = []
+  var only_loose = false
+  var i = 0
+  while i < list.len() {
+    let a = list.at(i)
+    i = i + 1
+    if only_loose || a == "-" || !a.starts_with("-") || is_number(a) {
+      loose = loose.push(a)
+    } else if a == "--" {
+      only_loose = true
+    } else if a == "--help" || a == "-h" {
+      return Err(None)
+    } else {
+      // `--name`, `--name=value`, or `-j`.
+      let long = a.starts_with("--")
+      let body = if long { a.substring(2, a.len()) } else { a.substring(1, a.len()) }
+      let eq = body.find("=")
+      let key = match eq {
+        Some(at) => body.substring(0, at)
+        None => body
+      }
+      let found = if long { by_name.get(key) } else { by_short.get(key) }
+      let o = match found {
+        Some(o) => o
+        None => {
+          let what = if long { "--${key}" } else { "-${key}" }
+          return Err(Some("${what} is not an option${nearest(key, by_name)}"))
+        }
+      }
+      let before = match given.get(o.field) {
+        Some(b) => b
+        None => []
+      }
+      if o.kind == Flag {
+        if eq.is_some() {
+          return Err(Some("${shown(o)} is a flag, and takes no value"))
+        }
+        if !before.is_empty() {
+          return Err(Some("${shown(o)} is given twice"))
+        }
+        given = given.insert(o.field, [""])
+      } else {
+        if (o.kind == One || o.kind == Maybe) && !before.is_empty() {
+          return Err(Some("${shown(o)} is given twice"))
+        }
+        let value = match eq {
+          Some(at) => body.substring(at + 1, body.len())
+          None => {
+            if i >= list.len() || list.at(i).starts_with("--") {
+              return Err(Some("${shown(o)} needs a value"))
+            }
+            i = i + 1
+            list.at(i - 1)
+          }
+        }
+        given = given.insert(o.field, before.push(value))
+      }
+    }
+  }
+  // The positional arguments, to the fields in order: the last may take all
+  // that are left.
+  var at = 0
+  for o in places {
+    if o.kind == Many {
+      var rest: Array[String] = []
+      while at < loose.len() {
+        rest = rest.push(loose.at(at))
+        at = at + 1
+      }
+      given = given.insert(o.field, rest)
+    } else if at < loose.len() {
+      given = given.insert(o.field, [loose.at(at)])
+      at = at + 1
+    }
+  }
+  if at < loose.len() {
+    return Err(Some(if places.len() == 0 { "it takes no arguments, only options" } else if places.len() == 1 { "it takes 1 argument at most" } else { "it takes ${places.len()} arguments at most" }))
+  }
+  for o in c.options {
+    if o.kind == One && !given.contains(o.field) {
+      return Err(Some("${shown(o)} is required"))
+    }
+  }
+  Ok(Found { given: given, shown: shown_as })
+}
+
+// Whether `a` is a number (`-5`, `-0.5`): a positional argument, not an option.
+fn is_number(a: String) -> Bool {
+  let b = a.to_bytes()
+  b.len() >= 2 && b.at(0) == 45 && (b.at(1) >= 48 && b.at(1) <= 57 || b.at(1) == 46)
+}
+
+// ", did you mean --x?" for the option nearest `key`, if one is near.
+fn nearest(key: String, by_name: Map[String, Opt]) -> String {
+  var best = ""
+  var least = 3
+  for (name, _) in by_name {
+    let d = distance(key, name)
+    if d < least || d == least && name < best {
+      least = d
+      best = name
+    }
+  }
+  if best.len() > 0 { "; did you mean --${best}?" } else { "" }
+}
+
+// How many letters are put in, taken out or changed to make `a` into `b`.
+fn distance(a: String, b: String) -> Int {
+  let x = a.to_bytes()
+  let y = b.to_bytes()
+  var row = Array.filled(y.len() + 1, 0)
+  var j = 0
+  while j <= y.len() {
+    row = row.set(j, j)
+    j = j + 1
+  }
+  var i = 1
+  while i <= x.len() {
+    var prev = row.at(0)
+    row = row.set(0, i)
+    j = 1
+    while j <= y.len() {
+      let cost = if x.at(i - 1) == y.at(j - 1) { 0 } else { 1 }
+      let here = least_of(least_of(row.at(j) + 1, row.at(j - 1) + 1), prev + cost)
+      prev = row.at(j)
+      row = row.set(j, here)
+      j = j + 1
+    }
+    i = i + 1
+  }
+  row.at(y.len())
+}
+
+fn least_of(a: Int, b: Int) -> Int = if a < b { a } else { b }
+
+fn upper(s: String) -> String {
+  let b = s.to_bytes()
+  var out = Bytes.new()
+  var i = 0
+  while i < b.len() {
+    let c = b.at(i)
+    out = out.push(if c >= 97 && c <= 122 { c - 32 } else if c == 45 { 95 } else { c })
+    i = i + 1
+  }
+  out.decode_utf8().unwrap_or(s)
+}
+
+// The help: how the program is called, then its arguments and options.
+fn help(c: Command) -> String {
+  var usage = "Usage: ${c.name} [OPTIONS]"
+  var rows: Array[(String, String)] = []
+  var places: Array[(String, String)] = []
+  for o in c.options {
+    if o.positional {
+      let p = "<${upper(o.name)}>"
+      let written = match o.kind {
+        Many => "[${p}...]"
+        Maybe => "[${p}]"
+        _ => p
+      }
+      usage = usage + " " + written
+      places = places.push((written, o.help))
+    } else {
+      let start = if o.short.len() > 0 { "-${o.short}, --${o.name}" } else { "    --${o.name}" }
+      let value = if o.kind == Flag { "" } else { " <${upper(o.name)}>" }
+      let note = match o.kind {
+        One => "required"
+        Many => "may be given again"
+        _ => ""
+      }
+      let text = if note.len() == 0 { o.help } else if o.help.len() == 0 { "(${note})" } else { "${o.help} (${note})" }
+      rows = rows.push(("${start}${value}", text))
+    }
+  }
+  rows = rows.push(("-h, --help", "this help"))
+  let head = if c.about.len() > 0 { "${c.about}\n\n" } else { "" }
+  var out = head + usage
+  if !places.is_empty() {
+    out = out + "\n\nArguments:\n" + table(places)
+  }
+  out + "\n\nOptions:\n" + table(rows)
+}
+
+// Rows of two columns, the second lined up.
+fn table(rows: Array[(String, String)]) -> String {
+  var width = 0
+  for r in rows {
+    if r.0.len() > width {
+      width = r.0.len()
+    }
+  }
+  var lines: Array[String] = []
+  for r in rows {
+    if r.1.len() == 0 {
+      lines = lines.push("  ${r.0}")
+    } else {
+      var pad = ""
+      var k = r.0.len()
+      while k < width + 2 {
+        pad = pad + " "
+        k = k + 1
+      }
+      lines = lines.push("  ${r.0}${pad}${r.1}")
+    }
+  }
+  lines.join("\n")
+}

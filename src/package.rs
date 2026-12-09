@@ -426,6 +426,7 @@ impl Loader<'_> {
 /// `import "std/html"` loads one, so a project's own directory `std` cannot
 /// be imported.
 const STD: &[(&str, &[(&str, &str)])] = &[
+    ("std/args", &[("args.ayu", include_str!("std/args.ayu"))]),
     (
         "std/base64",
         &[("base64.ayu", include_str!("std/base64.ayu"))],

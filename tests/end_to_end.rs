@@ -10128,7 +10128,7 @@ pub fn main() with Stdio {
             .contains("1:18: cannot turn a function (fn() -> Int) into text")
     );
     assert!(compile_err("struct Q derives Clone { x: Int }").contains(
-        "cannot derive 'Clone'; the traits that can be derived are Eq, Ord, Hash, Show, Json, FromJson and ToJson"
+        "cannot derive 'Clone'; the traits that can be derived are Eq, Ord, Hash, Show, Json, FromJson, ToJson and Args"
     ));
     assert!(compile_err("struct Q derives Eq, Eq { x: Int }").contains("'Eq' is derived twice"));
     assert!(

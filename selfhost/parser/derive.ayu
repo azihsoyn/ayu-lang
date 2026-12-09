@@ -13,6 +13,7 @@ import "lexer"
 // calls it for a derived struct, once its fields are known.)
 pub fn derive_struct(d: StructDecl, packages: Map[String, String]) -> Result[List[Item], ParseError] {
   let fields = d.fields.map(fn(f: Field) -> String { f.name })
+  let command = args_command(d)?
   // The fields' names in the JSON, as the text of string literals.
   let keys = json_names(d.fields.map(fn(f: Field) -> (String, List[Attribute]) { (f.name, f.attrs) }), "a field", "fields", json_rule(d.attrs)?)?.map(literal)
   let (strict, omit_all) = json_of_type(d.attrs, true)?
@@ -28,6 +29,8 @@ pub fn derive_struct(d: StructDecl, packages: Map[String, String]) -> Result[Lis
   derive_expand(d.name, d.generics, d.derives, packages, fn(trait_name: String, t: String) -> String {
     if trait_name == "Json" {
       struct_json(d, keys, strict, omitted, t)
+    } else if trait_name == "Args" {
+      command
     } else if trait_name == "Eq" {
       let same = fields.map(fn(f: String) -> String { "self.${f} == other.${f}" })
       let body = if same.len() == 0 {
@@ -77,6 +80,14 @@ fn variant_pattern(name: String, n: Int, prefix: String) -> String =
 
 // The impls an enum's `derives` clause asks for.
 fn derive_enum(d: EnumDecl, packages: Map[String, String]) -> Result[List[Item], ParseError] {
+  match d.derives.find(fn(n: Name) -> Bool { n.text == "Args" }) {
+    Some(n) => return fail(n.span, "`Args` is derived for a struct: an enum of subcommands is later")
+    None => {}
+  }
+  no_arg(d.attrs)?
+  for v in d.variants {
+    no_arg(v.attrs)?
+  }
   // Each variant with its fields' count.
   let variants = d.variants.map(fn(v: Variant) -> (String, Int) { (v.name, v.fields.len()) })
   let several = variants.len() > 1
@@ -652,7 +663,7 @@ fn literal(s: String) -> String {
 }
 
 // The derivable traits.
-fn derivable(name: String) -> Bool = name == "Eq" || name == "Ord" || name == "Hash" || name == "Show" || of_json(name)
+fn derivable(name: String) -> Bool = name == "Eq" || name == "Ord" || name == "Hash" || name == "Show" || of_json(name) || name == "Args"
 
 // What `std/json` derives: `Json` is both of the others, which are its traits.
 fn of_json(name: String) -> Bool = name == "Json" || name == "ToJson" || name == "FromJson"
@@ -671,7 +682,7 @@ fn check_clause(derived: List[Name], packages: Map[String, String]) -> Result[()
   for d in derived {
     let name = d.text
     if !derivable(name) {
-      return fail(d.span, "cannot derive '${name}'; the traits that can be derived are Eq, Ord, Hash, Show, Json, FromJson and ToJson")
+      return fail(d.span, "cannot derive '${name}'; the traits that can be derived are Eq, Ord, Hash, Show, Json, FromJson, ToJson and Args")
     }
     let json = of_json(name)
     // (`Json` is `ToJson` and `FromJson`: with either, one is derived twice.)
@@ -679,6 +690,9 @@ fn check_clause(derived: List[Name], packages: Map[String, String]) -> Result[()
       return fail(d.span, "'${name}' is derived twice")
     }
     seen = seen.push(name)
+    if name == "Args" && packages.values().filter(fn(path: String) -> Bool { path == "std/args" }).len() == 0 {
+      return fail(d.span, "`Args` is the trait of the standard package: to derive it, add `import \"std/args\"`")
+    }
     if json && packages.values().filter(fn(path: String) -> Bool { path == "std/json" }).len() == 0 {
       return fail(d.span, "`${name}` is the trait of the standard package: to derive it, add `import \"std/json\"`")
     }
@@ -705,6 +719,8 @@ fn derive_expand(
       let both = write("Json", t)
       let wanted = if name == "Json" { ["ToJson", "FromJson"].to_list() } else { [name].to_list() }
       wanted.map(fn(w: String) -> (String, String) { ("json.${w}", json_half(both, w)) })
+    } else if name == "Args" {
+      [("args.Args", write(name, t))].to_list()
     } else {
       [(name, write(name, t))].to_list()
     }
@@ -724,6 +740,8 @@ fn derive_expand(
       })
       let parsed = if json {
         parse_written(moved, src, "json", "std/json")
+      } else if name == "Args" {
+        parse_written(moved, src, "args", "std/args")
       } else {
         parse_tokens(moved, src)
       }
@@ -752,4 +770,156 @@ pub fn parse_at(src: String, at: Span) -> Result[List[Item], ParseError] {
     Ok(p) => Ok(p.items),
     Err(e) => fail(at, internal(e.message, src)),
   }
+}
+
+// An error if `attrs` has an `@arg`: it is for a struct that derives `Args`
+// and its fields.
+fn no_arg(attrs: List[Attribute]) -> Result[(), ParseError] = match attrs.find(fn(a: Attribute) -> Bool { a.name == "arg" }) {
+  Some(a) => fail(a.span, "`@arg` is for a struct that derives Args, and its fields")
+  None => Ok(())
+}
+
+// The arguments of a declaration's `@arg` lines; one given twice is an error.
+fn arg_args(attrs: List[Attribute]) -> Result[List[AttrArg], ParseError] {
+  var args: Array[AttrArg] = Array.new()
+  var given: Array[String] = Array.new()
+  for a in attrs {
+    if a.name == "arg" {
+      for arg in a.args {
+        if has(given, arg.name) {
+          return fail(arg.span, "'${arg.name}' is given twice")
+        }
+        given = given.push(arg.name)
+        args = args.push(arg)
+      }
+    }
+  }
+  Ok(args.to_list())
+}
+
+// The text of an `@arg` argument that is a string without control
+// characters, or an error that shows how it is written.
+fn arg_text(arg: AttrArg) -> Result[String, ParseError] = match arg.value {
+  Some(AStr(text)) => if has_control(text) { fail(arg.span, "`${arg.name}` is a line of text: `@arg(${arg.name}: \"...\")`") } else { Ok(text) }
+  _ => fail(arg.span, "`${arg.name}` is a line of text: `@arg(${arg.name}: \"...\")`")
+}
+
+// How a field of a type is given on the command line: `Bool` is a flag,
+// `Option` may be left out, `Array` may be given again; any other once.
+fn arg_kind(t: TypeExpr) -> String = match t {
+  TNamed(n, args, _) => if n == "Bool" && args.len() == 0 { "Flag" } else if n == "Option" { "Maybe" } else if n == "Array" { "Many" } else { "One" }
+  _ => "One"
+}
+
+// Whether `s` is one letter or digit, of ASCII.
+fn one_letter(s: String) -> Bool {
+  let b = s.to_bytes()
+  b.len() == 1 && (b.at(0) >= 48 && b.at(0) <= 57 || b.at(0) >= 65 && b.at(0) <= 90 || b.at(0) >= 97 && b.at(0) <= 122)
+}
+
+// The methods of `Args` for a struct that derives it; "" for one that does
+// not, which may have no `@arg`.
+fn args_command(d: StructDecl) -> Result[String, ParseError] {
+  let derived = d.derives.find(fn(n: Name) -> Bool { n.text == "Args" })
+  let at = match derived {
+    None => {
+      no_arg(d.attrs)?
+      for f in d.fields {
+        no_arg(f.attrs)?
+      }
+      return Ok("")
+    }
+    Some(n) => n.span
+  }
+  if d.generics != Nil {
+    return fail(at, "`Args` is derived for a struct without type parameters")
+  }
+  // The program's name and what it does, from the struct's `@arg`.
+  var name = kebab(d.name)
+  var about = ""
+  for arg in arg_args(d.attrs)? {
+    if arg.name == "name" {
+      name = arg_text(arg)?
+    } else if arg.name == "about" {
+      about = arg_text(arg)?
+    } else {
+      return fail(arg.span, "`@arg` on a struct takes `name` and `about`, not `${arg.name}`")
+    }
+  }
+  var options: Array[String] = Array.new()
+  var reads: Array[String] = Array.new()
+  var shorts: Array[String] = Array.new()
+  // The kinds of the positional arguments so far: once, then maybe, then
+  // all the rest, in that order.
+  var last_place = ""
+  for f in d.fields {
+    let kind = arg_kind(f.ty)
+    var positional = false
+    var short = ""
+    var help = ""
+    for arg in arg_args(f.attrs)? {
+      if arg.name == "positional" {
+        if !arg.value.is_none() {
+          return fail(arg.span, "`positional` takes no value: `@arg(positional)`")
+        }
+        if kind == "Flag" {
+          return fail(arg.span, "a `Bool` is a flag, and cannot be positional")
+        }
+        if last_place == "Many" {
+          return fail(arg.span, "a positional argument after one that takes all the rest")
+        }
+        if kind == "One" && last_place == "Maybe" {
+          return fail(arg.span, "a positional argument that is required after one that may be left out")
+        }
+        last_place = kind
+        positional = true
+      } else if arg.name == "short" {
+        let letter = arg_text(arg)?
+        if !one_letter(letter) || letter == "h" {
+          return fail(arg.span, "`short` is one letter or digit, and not `h`, which is the help: `@arg(short: \"j\")`")
+        }
+        if has(shorts, letter) {
+          return fail(arg.span, "`-${letter}` is another field's")
+        }
+        shorts = shorts.push(letter)
+        short = letter
+      } else if arg.name == "help" {
+        help = arg_text(arg)?
+      } else {
+        return fail(arg.span, "`@arg` on a field takes `positional`, `short` and `help`, not `${arg.name}`")
+      }
+    }
+    if positional && short != "" {
+      return fail(f.span, "a positional argument has no `short`: it is not an option")
+    }
+    let flag_name = f.name.split("_").join("-")
+    if flag_name == "help" {
+      return fail(f.span, "`--help` is the help: the field needs another name")
+    }
+    options = options.push("args.Opt { field: \"${f.name}\", name: \"${flag_name}\", short: \"${short}\", help: \"${literal(help)}\", kind: args.${kind}, positional: ${positional} }")
+    let how = if kind == "Flag" { "found.flag(\"${f.name}\")" } else if kind == "One" { "found.one(\"${f.name}\")?" } else if kind == "Maybe" { "found.maybe(\"${f.name}\")?" } else { "found.many(\"${f.name}\")?" }
+    reads = reads.push("${f.name}: ${how}")
+  }
+  let made = if reads.len() == 0 { "${d.name} {}" } else { "${d.name} { ${reads.join(", ")} }" }
+  Ok("fn command(of: Option[${d.name}]) -> args.Command = args.Command { name: \"${literal(name)}\", about: \"${literal(about)}\", options: [${options.join(", ")}] }\n  fn from_found(found: args.Found) -> Result[${d.name}, String] = Ok(${made})")
+}
+
+// `UploadFiles` as `upload-files`: a struct's name as a program's.
+fn kebab(name: String) -> String {
+  let b = name.to_bytes()
+  var out = Bytes.new()
+  var i = 0
+  while i < b.len() {
+    let c = b.at(i)
+    if c >= 65 && c <= 90 {
+      if i > 0 {
+        out = out.push(45)
+      }
+      out = out.push(c + 32)
+    } else {
+      out = out.push(c)
+    }
+    i = i + 1
+  }
+  out.decode_utf8().unwrap_or(name)
 }

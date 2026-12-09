@@ -5,6 +5,8 @@
 # `AYU_BLESS=1 cargo test --test lint` writes this file; its diff is reviewed.
 selfhost/parser/derive.ayu: L0007 quadratic-loop: `len()` on a List walks all of it, on every iteration; compute it once before the loop, or use an Array
 selfhost/parser/derive.ayu: L0007 quadratic-loop: `len()` on a List walks all of it, on every iteration; compute it once before the loop, or use an Array
+src/std/args.ayu: L0003 unused-function: function 'std/args:help' is never called
+src/std/args.ayu: L0003 unused-function: function 'std/args:scan' is never called
 src/std/config.ayu: L0003 unused-function: function 'std/config:empty_secret' is never called
 src/std/config.ayu: L0003 unused-function: function 'std/config:is_list' is never called
 src/std/config.ayu: L0003 unused-function: function 'std/config:of_variable' is never called

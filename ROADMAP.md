@@ -74,6 +74,8 @@ language. Every missing piece is a reason to go back to Go.
 | gzip: a response compressed where the request takes it (`res.gzipped(req)`, §13.6) | done |
 | gzip: a response in pieces, each flushed as it is given (`out.gzipped(req)`, `w.flush()`, §13.6) | done |
 | gzip: the client asks for gzip and reads it, within `max_body` as read (§13.6) | done |
+| Command-line arguments as a type (`std/args`, `derives Args`, §13.6), with the help made from it | done |
+| Command-line arguments: subcommands, shell completion | later |
 | zip (`std/zip`, §13.6): files read within a limit and by names that stay in their folder, and written the same every time | done |
 | zip: names in Shift_JIS, as Japanese Windows writes them | later |
 | zip: written a piece at a time, for an export that is not whole in memory | later |

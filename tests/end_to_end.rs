@@ -16832,3 +16832,69 @@ fn a_project_turns_on_the_experimental_features_of_its_dependencies() {
     );
     let _ = std::fs::remove_dir_all(&base);
 }
+
+/// `Time.now_unique()` never repeats nor goes back, from any task: the
+/// readings of tasks that read it at once are all different, and each
+/// task's go up (SPEC §6.1). Under `ayu test` it follows the virtual clock,
+/// so a test's readings are the same every run.
+#[test]
+fn unique_times_never_repeat() {
+    let src = r#"
+fn readings(n: Int) -> Array[Int] with Clock {
+  var out: Array[Int] = []
+  var i = 0
+  while i < n {
+    out = out.push(Time.now_unique().as_unix_ns())
+    i = i + 1
+  }
+  out
+}
+
+pub fn main() with Stdio, Clock, Spawn {
+  let a = spawn readings(2000)
+  let b = spawn readings(2000)
+  let mine = readings(2000)
+  let all = match (a.join(), b.join()) {
+    (Ok(x), Ok(y)) => [mine, x, y]
+    _ => []
+  }
+  let total = all.fold(0, fn(n, xs) { n + xs.len() })
+  let seen: Map[Int, Bool] = all.fold(Map.new(), fn(m, xs) { xs.fold(m, fn(m2, x) { m2.insert(x, true) }) })
+  var up = true
+  var i = 1
+  while i < mine.len() {
+    if mine.get(i).unwrap_or(0) <= mine.get(i - 1).unwrap_or(0) { up = false }
+    i = i + 1
+  }
+  print("${total} ${seen.len()} ${up}")
+}
+"#;
+    let dir = std::env::temp_dir().join(format!("ayu-unique-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let main = dir.join("main.ayu");
+    std::fs::write(&main, src).unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_ayu"))
+        .args(["run", main.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "6000 6000 true\n",
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let test = dir.join("u_test.ayu");
+    std::fs::write(
+        &test,
+        "test \"unique\" with Clock {\n  let a = Time.now_unique().as_unix_ns()\n  let b = Time.now_unique().as_unix_ns()\n  assert_eq((a, b - a), (0, 0))\n}\n",
+    )
+    .unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_ayu"))
+        .args(["test", test.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let text =
+        String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
+    assert!(text.contains("left = (1767225600000000000, 1)"), "{text}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

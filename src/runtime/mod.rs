@@ -213,6 +213,9 @@ pub struct Host {
     /// `Random`'s stream in a run without threads whose time is virtual:
     /// a test's, fixed by its seed (SPEC §8.5).
     test_random: Option<Arc<std::sync::atomic::AtomicU64>>,
+    /// The last `unique_now_ns` reading of a run without threads whose
+    /// time is virtual (a real run keeps one for the process).
+    last_unique: i64,
     /// This thread's task, for what the host keeps for it (a transaction).
     task: TaskKey,
     /// Shared with the other threads of a run on greent.
@@ -523,6 +526,12 @@ pub fn mix64(mut z: u64) -> u64 {
 
 /// Where `Random`'s stream starts in an `ayu test` run with schedule seed
 /// `seed` (SPEC §8.5): fixed by it, on a stream of its own.
+/// `reading`, or one past `last` if that is greater: a reading that never
+/// repeats nor goes back (`unique_now_ns`, SPEC §6.1).
+pub fn after_last(last: i64, reading: i64) -> i64 {
+    reading.max(last.saturating_add(1))
+}
+
 pub fn test_random_seed(seed: u64) -> u64 {
     mix64(seed ^ 0xbb67_ae85_84ca_a73b)
 }

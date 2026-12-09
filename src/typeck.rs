@@ -169,6 +169,9 @@ pub enum Builtin {
     /// Whether a deadline has passed. Called by `ayu.cancelled`, not by
     /// programs.
     ClockPassed,
+    /// `unique_now_ns()`: the time, after every reading it gave before in
+    /// the process (SPEC §6.1). The prelude's: `Time.now_unique()`.
+    ClockUnique,
     /// `random_bits()`: 64 random bits.
     RandomBits,
     /// `secure_bits()`: 64 random bits for key material, left out of a
@@ -298,7 +301,7 @@ pub const ERROR_CAP: u32 = 512;
 pub const READ_CAP: u32 = 4096;
 
 impl Builtin {
-    pub const ALL: [Builtin; 72] = [
+    pub const ALL: [Builtin; 73] = [
         Builtin::Print,
         Builtin::PrintStr,
         Builtin::Eprint,
@@ -330,6 +333,7 @@ impl Builtin {
         Builtin::ClockSleep,
         Builtin::ClockDeadline,
         Builtin::ClockPassed,
+        Builtin::ClockUnique,
         Builtin::RandomBits,
         Builtin::RandomSecure,
         Builtin::EnvArgCount,
@@ -407,6 +411,7 @@ impl Builtin {
             Builtin::ClockSleep => "sleep",
             Builtin::ClockDeadline => "deadline",
             Builtin::ClockPassed => "passed",
+            Builtin::ClockUnique => "unique",
             Builtin::RandomBits => "bits",
             Builtin::RandomSecure => "secure_bits",
             Builtin::EnvArgCount => "arg_count",
@@ -580,6 +585,7 @@ impl Builtin {
             // Not names a program can call or take.
             Builtin::ClockDeadline => "school(deadline:)",
             Builtin::ClockPassed => "school(deadline:) passed",
+            Builtin::ClockUnique => "unique_now_ns",
             Builtin::RandomBits => "random_bits",
             Builtin::RandomSecure => "secure_bits",
             Builtin::EnvArg => "env_arg",
@@ -635,6 +641,7 @@ impl Builtin {
             Builtin::DomClose | Builtin::DomCommit | Builtin::DomValue => Vec::new(),
             Builtin::ClockNow
             | Builtin::ClockMonotonic
+            | Builtin::ClockUnique
             | Builtin::RandomBits
             | Builtin::RandomSecure
             | Builtin::EnvArgCount
@@ -705,6 +712,7 @@ impl Builtin {
             Builtin::ClockNow
             | Builtin::ClockMonotonic
             | Builtin::ClockDeadline
+            | Builtin::ClockUnique
             | Builtin::RandomBits
             | Builtin::RandomSecure
             | Builtin::EnvArgCount
@@ -759,7 +767,8 @@ impl Builtin {
             | Builtin::ClockMonotonic
             | Builtin::ClockSleep
             | Builtin::ClockDeadline
-            | Builtin::ClockPassed => Effect::Clock,
+            | Builtin::ClockPassed
+            | Builtin::ClockUnique => Effect::Clock,
             Builtin::RandomBits | Builtin::RandomSecure => Effect::Random,
             Builtin::EnvArgCount
             | Builtin::EnvArg
@@ -7433,6 +7442,12 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                         return self.err(
                             span,
                             "'secure_bits' is the prelude's; call secure_bytes(n), which gives a Secret[Bytes]",
+                        );
+                    }
+                    if b == Builtin::ClockUnique && !self.decl.prelude {
+                        return self.err(
+                            span,
+                            "'unique_now_ns' is the prelude's; call Time.now_unique()",
                         );
                     }
                     if matches!(b, Builtin::ClockNow | Builtin::ClockMonotonic)

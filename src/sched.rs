@@ -63,6 +63,8 @@ struct Inner {
     /// What `Random` draws in a test (SPEC §8.5): a stream of its own, so
     /// that drawing a number changes no schedule.
     random: u64,
+    /// The last `unique_now_ns` reading given (SPEC §6.1).
+    last_unique: i64,
     /// For a systematic run: the path to follow, and the choices made.
     path: Option<Arc<Path>>,
     deadlock: Option<String>,
@@ -86,6 +88,7 @@ impl Sched {
                 threads: BTreeMap::from([(0, State::Runnable)]),
                 rng: seed,
                 random: crate::runtime::test_random_seed(seed),
+                last_unique: i64::MIN,
                 path: None,
                 deadlock: None,
                 aborted: false,
@@ -163,6 +166,14 @@ impl Sched {
         );
         self.pick(&mut g);
         self.wait_for(g, me)
+    }
+
+    /// `reading`, or one past the last reading this gave, if that is
+    /// greater: what `unique_now_ns` answers (SPEC §6.1).
+    pub fn unique(&self, reading: i64) -> i64 {
+        let mut g = self.lock();
+        g.last_unique = super::runtime::after_last(g.last_unique, reading);
+        g.last_unique
     }
 
     /// The virtual clock, in nanoseconds.

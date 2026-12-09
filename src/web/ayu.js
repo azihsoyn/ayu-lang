@@ -174,6 +174,9 @@ export function setHashSeed(instance, seed) {
   }
 }
 
+/** The last answer of `ayu:clock` `unique`. */
+let lastUnique = 0n;
+
 /** 64 random bits, as a BigInt: a run's hash seed. */
 export function randomHashSeed() {
   const words = new BigInt64Array(1);
@@ -266,6 +269,12 @@ export function hostImports(print = console.log, view = null, eprint = console.e
       // Nanoseconds since 1970, which is what a Time holds.
       now: () => BigInt(Date.now()) * 1000000n,
       monotonic: () => BigInt(Math.round(performance.now() * 1e6)),
+      // The time, after every reading it gave before (`Time.now_unique()`).
+      unique: () => {
+        const now = BigInt(Date.now()) * 1000000n;
+        lastUnique = now > lastUnique ? now : lastUnique + 1n;
+        return lastUnique;
+      },
     },
     "ayu:random": {
       bits: () => {

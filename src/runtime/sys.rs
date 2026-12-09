@@ -52,6 +52,17 @@ pub(super) fn link<T: Data>(linker: &mut Linker<T>) -> Result<()> {
     linker
         .func_wrap(
             "ayu:clock",
+            "unique",
+            move |mut caller: Caller<'_, T>| -> wasmtime::Result<i64> {
+                let reading = unique_now(&mut caller);
+                let o = host_call(&mut caller, "clock.unique", nothing, || value(reading))?;
+                Ok(o.ret)
+            },
+        )
+        .map_err(e)?;
+    linker
+        .func_wrap(
+            "ayu:clock",
             "monotonic",
             move |mut caller: Caller<'_, T>| -> wasmtime::Result<i64> {
                 // The clock's zero: the first read of it, by any thread of any run.
@@ -234,6 +245,40 @@ pub(super) fn link<T: Data>(linker: &mut Linker<T>) -> Result<()> {
         )
         .map_err(e)?;
     link_take(linker, "ayu:env")
+}
+
+/// What `unique_now_ns` answers (SPEC §6.1): the time, or one past the
+/// last answer if that is greater. A real run keeps the last for the
+/// process; a run whose time is virtual keeps its own, in the
+/// deterministic scheduler or its host, so a test does not see another's.
+fn unique_now<T: Data>(caller: &mut Caller<'_, T>) -> i64 {
+    let virtual_ns = virtual_ns(caller);
+    let reading = match virtual_ns {
+        Some(ns) => super::VIRTUAL_EPOCH_NS.saturating_add(i64::try_from(ns).unwrap_or(i64::MAX)),
+        None => {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default();
+            i64::try_from(now.as_nanos()).unwrap_or(i64::MAX)
+        }
+    };
+    if let Some((sched, _)) = sched_of(caller) {
+        return sched.unique(reading);
+    }
+    if virtual_ns.is_some() {
+        let host = caller.data_mut().host();
+        host.last_unique = super::after_last(host.last_unique, reading);
+        return host.last_unique;
+    }
+    static LAST: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(i64::MIN);
+    let mut last = LAST.load(Ordering::SeqCst);
+    loop {
+        let next = super::after_last(last, reading);
+        match LAST.compare_exchange_weak(last, next, Ordering::SeqCst, Ordering::SeqCst) {
+            Ok(_) => return next,
+            Err(now) => last = now,
+        }
+    }
 }
 
 /// 64 random bits (SPEC §6.1): from the operating system's secure random

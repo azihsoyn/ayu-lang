@@ -754,25 +754,17 @@ pub(super) fn link<T: Data>(linker: &mut Linker<T>) -> Result<()> {
             m,
             "error",
             |mut caller: Caller<'_, T>, buf: i32, cap: i32| -> wasmtime::Result<i32> {
-                let msg = caller
-                    .data_mut()
-                    .host()
-                    .net_error
-                    .take()
-                    .unwrap_or_default();
-                // At most `cap` bytes, cut at a character boundary.
-                let mut n = msg.len().min(cap.max(0) as usize);
-                while !msg.is_char_boundary(n) {
-                    n -= 1;
+                // Its length; written, and forgotten, only if it fits in
+                // `cap`, or the program asks again with room for all of it.
+                let host = caller.data_mut().host();
+                let msg = host.net_error.clone().unwrap_or_default();
+                if msg.len() > cap.max(0) as usize {
+                    return Ok(msg.len() as i32);
                 }
+                host.net_error = None;
                 let memory = caller.get_export("memory");
-                write_bytes(
-                    &mut caller,
-                    memory,
-                    buf as u32 as usize,
-                    &msg.as_bytes()[..n],
-                )?;
-                Ok(n as i32)
+                write_bytes(&mut caller, memory, buf as u32 as usize, msg.as_bytes())?;
+                Ok(msg.len() as i32)
             },
         )
         .map_err(e)?;

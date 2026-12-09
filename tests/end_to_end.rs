@@ -5270,6 +5270,30 @@ fn pipe_operator() {
     );
 }
 
+// An error message from the host reaches the program whole, however long:
+// a host name of 700 bytes is in it, where it was once cut at 512 bytes.
+#[test]
+fn a_long_net_error_is_whole() {
+    let out = printed(
+        r#"
+pub fn main() with Stdio, Net {
+  var host = "h"
+  var i = 0
+  while i < 700 {
+    host = host + "é"
+    i = i + 1
+  }
+  match listen_on(host, 0) {
+    Ok(_) => print("listening")
+    Err(e) => print("${e.len() > 1400} ${e.contains(host)}")
+  }
+}
+"#,
+    );
+    let out: Vec<String> = out.iter().map(|v| v.to_string()).collect();
+    assert_eq!(out, ["true true"]);
+}
+
 // ------------------------------------------------- capability variables
 
 #[test]

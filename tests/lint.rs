@@ -187,6 +187,26 @@ pub fn main() with Stdio = print(later(1))
     assert_eq!(found(&dir), []);
 }
 
+/// A function called only from a generic one that nothing instantiates (a
+/// package linted alone) is called all the same.
+#[test]
+fn a_call_from_a_generic_body_counts() {
+    let dir = project(
+        "generic-caller",
+        "\
+fn emit(n: Int) -> Int = n * 2
+
+fn unused(n: Int) -> Int = n
+
+pub fn twice[T](x: T, f: fn(T) -> Int) -> Int = emit(f(x))
+
+pub fn main() with Stdio = print(\"hi\")
+",
+        None,
+    );
+    assert_eq!(found(&dir), [(3, 1, "unused_function")]);
+}
+
 #[test]
 fn capabilities_through_packages_count_as_used() {
     // `html.app` needs `Dom`, so `main` uses it.

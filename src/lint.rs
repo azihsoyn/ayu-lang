@@ -248,7 +248,7 @@ pub fn lint(path: &Path) -> Result<Vec<Finding>, String> {
         }
     }
     let mut out = Vec::new();
-    cx.unused_functions(&mut out);
+    cx.unused_functions(path, &mut out)?;
     cx.unread_fields(path, &mut out)?;
     for f in &prog.funcs {
         if f.prelude || !sources.contains_key(&(f.span.file as usize)) {
@@ -1186,7 +1186,31 @@ impl Cx<'_> {
         Ok(())
     }
 
-    fn unused_functions(&self, out: &mut Vec<Finding>) {
+    fn unused_functions(&self, path: &Path, out: &mut Vec<Finding>) -> Result<(), String> {
+        // A generic function is in the typed program only once something
+        // instantiates it, which a package linted alone may not do: what
+        // its body calls is read from the parser's tree, by name, in the
+        // same file.
+        let ast = load_ast(path, &mut Vec::new())?;
+        let mut named: HashSet<(u32, String)> = HashSet::new();
+        for item in &ast.items {
+            let crate::ast::Item::Fn(decl) = item else {
+                continue;
+            };
+            if decl.generics.is_empty() {
+                continue;
+            }
+            let file = decl.span.file;
+            let mut body = decl.body.clone();
+            body.walk_mut(&mut |e| match &e.kind {
+                crate::ast::ExprKind::Call(name, _)
+                | crate::ast::ExprKind::Spawn(name, _)
+                | crate::ast::ExprKind::Var(name) => {
+                    named.insert((file, name.clone()));
+                }
+                _ => {}
+            });
+        }
         let mut called = BTreeSet::new();
         for (fi, f) in self.prog.funcs.iter().enumerate() {
             each(&f.body, &mut |e| match &e.kind {
@@ -1214,11 +1238,13 @@ impl Cx<'_> {
                 && f.name != "main"
                 && !f.name.contains(['[', '.'])
                 && self.sources.contains_key(&(f.span.file as usize));
-            if candidate && !called.contains(&fi) {
+            if candidate && !called.contains(&fi) && !named.contains(&(f.span.file, f.name.clone()))
+            {
                 let message = format!("function '{}' is never called", f.name);
                 out.extend(self.finding(f, UNUSED_FUNCTION, f.span, message, None));
             }
         }
+        Ok(())
     }
 }
 

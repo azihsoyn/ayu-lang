@@ -13,6 +13,7 @@ Tools that are built on Ayu and are not part of it, in the way of Go's `golang.o
 | --- | --- |
 | [openapi](openapi) | An OpenAPI 3.1 document from the list of `ayu endpoints` |
 | [map](map) | A map of services, as a Mermaid flowchart, from the `[net]` of each one's `ayu.toml` |
+| [matrix](matrix) | Dense matrices of `Float`, and linear systems solved by Cholesky, LU and least squares by QR |
 | [ulid](ulid) | ULIDs: a package to make, read and order them, and a tool that does it from the command line |
 
 ## openapi
@@ -104,4 +105,27 @@ standard package: `std/uuid`'s `uuid.v7()` is the RFC's way to an ID that sorts 
 
 Every text of 302 values (random ones, all zeros, all ones) is what a reference
 encoder in JavaScript writes, and reads back to the same bits.
+
+## matrix
+
+```sh
+ayu run x/matrix/main.ayu      # a parabola fitted to points by least squares
+```
+
+The package is [matrix/matrix.ayu](matrix/matrix.ayu), imported as
+`"github.com/azihsoyn/ayu-lang/x/matrix/matrix"`. A vector is an `Array[Float]`; a
+matrix is a value, changed in place where nothing else refers to it.
+
+| | |
+| --- | --- |
+| `matrix.from_rows(rows)`, `zeros`, `identity` | rows of one length, or `Err(Shape(...))` |
+| `a.at(i, j)`, `set`, `row`, `col`, `transpose`, `scale` | an index out of range fails the `requires`, as `Array.at` does |
+| `a.add(b)`, `sub`, `mul`, `mul_vec` | `Err(Shape(...))` when the shapes do not agree |
+| `g.add_outer(x, y)` | `g + x yᵀ`: the normal equations of a fit, a row at a time |
+| `matrix.cholesky(g)`, `c.solve(b)`, `c.det()` | a symmetric positive definite matrix, or `Err(NotPositiveDefinite)` |
+| `matrix.lu(a)`, `f.solve(b)`, `f.det()` | partial pivoting; `Err(Singular)` for a pivot no larger than rounding, where LAPACK and NumPy refuse only an exact 0 |
+| `matrix.least_squares(x, y)` | Householder QR, which keeps the digits the normal equations lose (Hilbert's matrix of 8 is one the tests solve) |
+
+200 random problems (Cholesky, LU and least squares, up to 8 unknowns) give what
+gonum gives to within 1e-13, and the same determinants.
 

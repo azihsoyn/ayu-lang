@@ -85,19 +85,19 @@ fn encoded(data: Bytes, c62: Int, c63: Int, padded: Bool) -> String
     invariant 0 <= i && i <= n
   {
     let x = data.at(i).shift_left(16).bit_or(data.at(i + 1).shift_left(8)).bit_or(data.at(i + 2))
-    out = out.push(digit(x.shift_right(18).bit_and(63), c62, c63)).push(digit(x.shift_right(12).bit_and(63), c62, c63))
+    out = out.push(digit(x.shift_right(18), c62, c63)).push(digit(x.shift_right(12).bit_and(63), c62, c63))
     out = out.push(digit(x.shift_right(6).bit_and(63), c62, c63)).push(digit(x.bit_and(63), c62, c63))
     i = i + 3
   }
   if n - i == 1 {
     let x = data.at(i).shift_left(4)
-    out = out.push(digit(x.shift_right(6).bit_and(63), c62, c63)).push(digit(x.bit_and(63), c62, c63))
+    out = out.push(digit(x.shift_right(6), c62, c63)).push(digit(x.bit_and(63), c62, c63))
     if padded {
       out = out.push(61).push(61)
     }
   } else if n - i == 2 {
     let x = data.at(i).shift_left(10).bit_or(data.at(i + 1).shift_left(2))
-    out = out.push(digit(x.shift_right(12).bit_and(63), c62, c63)).push(digit(x.shift_right(6).bit_and(63), c62, c63))
+    out = out.push(digit(x.shift_right(12), c62, c63)).push(digit(x.shift_right(6).bit_and(63), c62, c63))
     out = out.push(digit(x.bit_and(63), c62, c63))
     if padded {
       out = out.push(61)

@@ -3380,7 +3380,15 @@ Ordinary builds do not include the shim and pay nothing for it.
     jump table, and where they do not the arm is found by halving (6 million
     lookups among 1,000 numbers take 53 ms and 65, where trying each took 2,000 and
     4,700). The arm taken is the one trying them in the order written would take;
-    the arms after the literals are tried in turn.
+    the arms after the literals are tried in turn. A `match` on an `Int` or a
+    `Char` whose arms are all constants (`'a' => 10`, with `_` or a name last, and
+    four literals or more that lie close together) has no branch among its arms at
+    all: the constants are a table in the module's data, and the value is read
+    from it at the scrutinee less the smallest literal. A number between two
+    literals that no arm names reads the last arm's constant, so the last arm must
+    be a constant too where there is such a number. 12 million lookups of numbers
+    drawn at random take 29 ms whether the arms are 4 or 32, where trying them in
+    turn takes 85 ms and 120.
   - **Arguments that read the same variable.** Arguments run left to right, so in
     `a.set(i, a.at(i) + 1)` the first `a` is not its last use, and `set` would get a
     shared array and copy it. When a variable passed to a call is read by another of its

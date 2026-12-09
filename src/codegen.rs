@@ -7639,8 +7639,50 @@ impl Ctx<'_> {
         self.labels.open(1);
         // The arms a string is looked up among, which the lookup jumps to
         // (see [`Ctx::str_choose`]); the arms after them are tried in turn.
-        let chosen = self.chosen_arms(scrut.ty, arms);
-        if chosen > 0 {
+        let mut chosen = self.chosen_arms(scrut.ty, arms);
+        // Arms that are all constants: the value is read from a table of
+        // them (see [`ValueTable`]), and only a scrutinee outside it goes
+        // on to the last arm.
+        if let Some(table) = ValueTable::of(e)
+            && let Some(addr) = self.strings.tables.get(&(e as *const TExpr as usize))
+            && self.why.is_none()
+        {
+            let v = self.local(*local);
+            let wide = scrut.ty == Types::INT;
+            let index = |s: &mut InstructionSink<'_>| {
+                s.local_get(v);
+                if wide {
+                    s.i64_const(table.min).i64_sub();
+                } else {
+                    s.i32_const(table.min as i32).i32_sub();
+                }
+            };
+            s.block(BlockType::Empty); // $outside
+            index(s);
+            if wide {
+                s.i64_const(table.values.len() as i64).i64_ge_u();
+            } else {
+                s.i32_const(table.values.len() as i32).i32_ge_u();
+            }
+            s.br_if(0);
+            index(s);
+            if wide {
+                s.i32_wrap_i64();
+            }
+            if table.eight {
+                s.i32_const(3).i32_shl();
+                if e.ty == Types::FLOAT {
+                    s.f64_load(mem(*addr, 3));
+                } else {
+                    s.i64_load(mem(*addr, 3));
+                }
+            } else {
+                s.i32_const(2).i32_shl().i32_load(mem(*addr, 2));
+            }
+            s.br(1);
+            s.end();
+            chosen = arms.len() - 1;
+        } else if chosen > 0 {
             let run = &arms[..chosen];
             // $after, then a block for each arm that ends where the arm
             // starts, the first innermost.
@@ -8268,6 +8310,92 @@ fn collect_closure_calls(e: &TExpr, f: &mut dyn FnMut(Ty)) {
     for_each_child_ref(e, &mut |c| collect_closure_calls(c, f));
 }
 
+/// A `match` on an `Int` or a `Char` that is a table of values: every arm
+/// but the last is a literal with no guard whose value is a constant, the
+/// last takes whatever is left, and the literals lie close together. The
+/// value is then read from the table at the scrutinee less the smallest
+/// literal, with no branch among the arms.
+struct ValueTable {
+    min: i64,
+    /// The values from `min` up, as the bits stored: where no arm names a
+    /// number between two that are named, the last arm's constant.
+    values: Vec<u64>,
+    /// Whether a value is 8 bytes (`Int`, `Float`) or 4 (`Char`, `Bool`).
+    eight: bool,
+}
+
+impl ValueTable {
+    /// The fewest literal arms a table is made for.
+    const ARMS: usize = 4;
+
+    fn of(e: &TExpr) -> Option<ValueTable> {
+        let TExprKind::Match { scrut, arms, .. } = &e.kind else {
+            return None;
+        };
+        let constant = |b: &TExpr| -> Option<u64> {
+            if b.ty != e.ty {
+                return None;
+            }
+            match &b.kind {
+                TExprKind::Int(n) if e.ty == Types::INT => Some(*n as u64),
+                TExprKind::Float(f) if e.ty == Types::FLOAT => Some(f.to_bits()),
+                TExprKind::Char(c) if e.ty == Types::CHAR => Some(*c as u64),
+                TExprKind::Bool(b) if e.ty == Types::BOOL => Some(*b as u64),
+                // `-1` is the negation of a literal.
+                TExprKind::Unary(UnOp::Neg, x) => match x.kind {
+                    TExprKind::Int(n) if e.ty == Types::INT => Some(n.wrapping_neg() as u64),
+                    TExprKind::Float(f) if e.ty == Types::FLOAT => Some((-f).to_bits()),
+                    _ => None,
+                },
+                _ => None,
+            }
+        };
+        let (last, literals) = arms.split_last()?;
+        if literals.len() < Self::ARMS || !last.pat.is_irrefutable() || last.guard.is_some() {
+            return None;
+        }
+        let mut named: Vec<(i64, u64)> = Vec::new();
+        for arm in literals {
+            let key = match arm.pat {
+                TPat::Int(n) if scrut.ty == Types::INT => n,
+                TPat::Char(c) if scrut.ty == Types::CHAR => c as i64,
+                _ => return None,
+            };
+            if arm.guard.is_some() || arm.restore.is_some() {
+                return None;
+            }
+            let value = constant(&arm.body)?;
+            // The first of two arms for one number is the one taken.
+            if !named.iter().any(|(k, _)| *k == key) {
+                named.push((key, value));
+            }
+        }
+        let min = named.iter().map(|(k, _)| *k).min()?;
+        let max = named.iter().map(|(k, _)| *k).max()?;
+        let span = max.wrapping_sub(min) as u64;
+        if span >= 2 * named.len() as u64 + 8 {
+            return None;
+        }
+        let span = span as usize + 1;
+        // Numbers between that no arm names take the last arm, which must
+        // then be a constant too.
+        let fill = match constant(&last.body) {
+            Some(v) => v,
+            None if span == named.len() => 0,
+            None => return None,
+        };
+        let mut values = vec![fill; span];
+        for (k, v) in named {
+            values[k.wrapping_sub(min) as usize] = v;
+        }
+        Some(ValueTable {
+            min,
+            values,
+            eight: e.ty == Types::INT || e.ty == Types::FLOAT,
+        })
+    }
+}
+
 /// The string literals of a program, laid out in a data segment.
 struct Strings {
     /// Whether the program uses strings at all; then the helpers are emitted.
@@ -8277,6 +8405,9 @@ struct Strings {
     /// struct without fields: one static object each, whatever the type, as
     /// such a value is only its tag. So building one allocates nothing.
     nullary: HashMap<Option<i32>, u32>,
+    /// The tables of the matches that are one (see [`ValueTable`]), by the
+    /// address of the `match`.
+    tables: HashMap<usize, u32>,
     /// The segment, placed at [`STATIC_START`].
     data: Vec<u8>,
     heap_start: i32,
@@ -8292,6 +8423,13 @@ impl Strings {
         let mut texts: Vec<String> = Vec::new();
         let mut used = false;
         let mut tags: std::collections::BTreeSet<Option<i32>> = Default::default();
+        let mut matches: Vec<(usize, ValueTable)> = Vec::new();
+        fn tables(e: &TExpr, out: &mut Vec<(usize, ValueTable)>) {
+            if let Some(t) = ValueTable::of(e) {
+                out.push((e as *const TExpr as usize, t));
+            }
+            crate::typeck::for_each_child_ref(e, &mut |c| tables(c, out));
+        }
         fn walk(
             e: &TExpr,
             texts: &mut Vec<String>,
@@ -8343,6 +8481,7 @@ impl Strings {
                 }
             }
             walk(&f.body, &mut texts, &mut used, &mut tags);
+            tables(&f.body, &mut matches);
             for (_, c) in f.requires.iter().chain(&f.ensures) {
                 walk(c, &mut texts, &mut used, &mut tags);
             }
@@ -8410,8 +8549,23 @@ impl Strings {
             }
             table
         });
+        let mut tables = HashMap::new();
+        for (at, table) in matches {
+            tables.insert(at, STATIC_START + data.len() as u32);
+            for v in table.values {
+                if table.eight {
+                    data.extend_from_slice(&v.to_le_bytes());
+                } else {
+                    data.extend_from_slice(&(v as u32).to_le_bytes());
+                }
+            }
+            while data.len() % 8 != 0 {
+                data.push(0);
+            }
+        }
         let heap_start = (STATIC_START as usize + data.len()) as i32;
         Strings {
+            tables,
             used,
             addrs,
             nullary,

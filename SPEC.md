@@ -3388,7 +3388,11 @@ Ordinary builds do not include the shim and pay nothing for it.
     literals that no arm names reads the last arm's constant, so the last arm must
     be a constant too where there is such a number. 12 million lookups of numbers
     drawn at random take 29 ms whether the arms are 4 or 32, where trying them in
-    turn takes 85 ms and 120.
+    turn takes 85 ms and 120. A `match` on an enum with 32 arms or more that
+    name a variant reads the tag once and jumps to the first arm written for that
+    variant (or the first that names none), and goes on in turn from there, so the
+    arms of the other variants are not tried: 6 million values of an enum of 200
+    variants take 60 ms to match, where trying each arm took 540.
   - **Arguments that read the same variable.** Arguments run left to right, so in
     `a.set(i, a.at(i) + 1)` the first `a` is not its last use, and `set` would get a
     shared array and copy it. When a variable passed to a call is read by another of its

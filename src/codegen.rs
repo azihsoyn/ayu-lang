@@ -7710,9 +7710,35 @@ impl Ctx<'_> {
             s.end(); // $after
             self.labels.close(1);
         }
-        for arm in &arms[chosen..] {
-            s.block(BlockType::Empty); // $next
-            self.labels.open(1);
+        // The arms tried in turn. Where they name the variants of an enum,
+        // the tag chooses the one to start at (see [`Ctx::first_arms`]): a
+        // block for each arm, the first innermost, ends where the arm
+        // starts, so an arm that does not match goes on to the next as it
+        // does without the table.
+        let rest = &arms[chosen..];
+        let entered = self.first_arms(rest);
+        if let Some((first, other)) = &entered {
+            for _ in 0..=rest.len() {
+                s.block(BlockType::Empty);
+            }
+            s.local_get(self.local(*local)).i32_load(mem(0, 2));
+            s.br_table(first.iter().copied(), *other);
+            self.labels.open(rest.len() as u32 + 1);
+        }
+        for (i, arm) in rest.iter().enumerate() {
+            if entered.is_some() {
+                s.end();
+                self.labels.close(1);
+            } else {
+                s.block(BlockType::Empty); // $next
+                self.labels.open(1);
+            }
+            // To `$done`: past `$next`, or the blocks of the arms after
+            // this one and the one after them all.
+            let done = match entered {
+                Some(_) => (rest.len() - i) as u32,
+                None => 1,
+            };
             if !arm.pat.is_irrefutable() {
                 self.test(s, &arm.pat, *local, &mut Vec::new(), scrut.ty);
                 s.i32_eqz().br_if(0);
@@ -7781,7 +7807,13 @@ impl Ctx<'_> {
                 }
                 _ => body(self, s, &arm.body),
             }
-            s.br(1);
+            s.br(done);
+            if entered.is_none() {
+                s.end();
+                self.labels.close(1);
+            }
+        }
+        if entered.is_some() {
             s.end();
             self.labels.close(1);
         }
@@ -7802,6 +7834,32 @@ impl Ctx<'_> {
             }
             self.load(s, ty, *last);
         }
+    }
+
+    /// For a `match` on an enum with [`LOOKUP_ARMS`] arms that name a variant
+    /// (with fewer, trying them in turn is as fast: 12 million values drawn
+    /// at random among 16 variants take 177 ms in turn and 181 by the table,
+    /// among 32 197 and 190, among 64 233 and 185): for
+    /// each tag, the first of `arms` that a value with it can take (one
+    /// that names its variant, or one that names none), which is where
+    /// trying them in turn starts for it; `arms.len()` where there is none.
+    /// The tags go up to the largest an arm names: with it comes the arm
+    /// for the tags past that, the first that names no variant.
+    fn first_arms(&self, arms: &[TArm]) -> Option<(Vec<u32>, u32)> {
+        let tag_of = |a: &TArm| match &a.pat {
+            TPat::Ctor { tag: Some(t), .. } => Some(*t as usize),
+            _ => None,
+        };
+        if self.why.is_some() || arms.iter().filter(|a| tag_of(a).is_some()).count() < LOOKUP_ARMS {
+            return None;
+        }
+        let first = |tag: usize| {
+            arms.iter()
+                .position(|a| tag_of(a).is_none_or(|t| t == tag))
+                .unwrap_or(arms.len()) as u32
+        };
+        let named = arms.iter().filter_map(tag_of).max()?;
+        Some(((0..=named).map(first).collect(), first(usize::MAX)))
     }
 
     /// How many of the first arms of a `match` are looked up rather than

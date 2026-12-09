@@ -1216,7 +1216,7 @@ fn punct(b: Bytes, i: Int) -> String {
 }
 
 fn one(c: Int) -> String {
-  let singles = "()[]{},:;.?@+-*/%!=<>"
+  let singles = "()[]{},:;.?@+-*/%!=<>|"
   let s = singles.to_bytes()
   var k = 0
   while k < s.len() {

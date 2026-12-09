@@ -96,6 +96,8 @@ pub enum Tok {
     Ge,
     AndAnd,
     OrOr,
+    /// `|` between the alternatives of a pattern: `"a" | "b" => ...`.
+    Bar,
     /// `|>`: `x |> f(a)` is `f(x, a)`.
     Pipe,
     // Markup (SPEC §10.4, a prototype): `<p class="x">${v}</p>`.
@@ -1072,6 +1074,7 @@ pub fn lex_file(src: &str, file: u32) -> Result<Vec<Token>, CompileError> {
                 b'=' => Tok::Assign,
                 b'<' => Tok::Lt,
                 b'>' => Tok::Gt,
+                b'|' => Tok::Bar,
                 _ => {
                     let ch = src[i..].chars().next().unwrap();
                     return Err(CompileError::new(

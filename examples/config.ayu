@@ -252,3 +252,21 @@ test "a secret that is empty in a file is an error, unless a variable sets it" {
   assert_eq(hooks(config.from_file("settings.toml", text: "key = \"\"", vars: [("KEY", "k1")])), "a key of 2, an old one: false, mail: false")
   assert_eq(hooks(config.from_file("settings.toml", text: "key = \"k1\"", vars: [("KEY", "")])), "KEY: is empty: a secret is not set to nothing")
 }
+
+// A length of time is written as Go, Kubernetes and Prometheus write one
+// (`30s`, `1h30m`), or as ISO 8601 does (`PT30S`).
+struct Timeouts derives Eq, Show, Json {
+  request: Duration
+  idle: Option[Duration]
+}
+
+test "a length of time says its unit" {
+  let read: Result[Timeouts, json.Error] = config.from([("REQUEST", "30s"), ("IDLE", "PT5M")])
+  assert_eq(read, Ok(Timeouts { request: Duration.s(30), idle: Some(Duration.min(5)) }))
+  // `30` could be seconds or milliseconds: it is refused, and what was set
+  // is in no error.
+  let bare: Result[Timeouts, json.Error] = config.from([("REQUEST", "30")])
+  assert_eq(why(bare), "REQUEST: expected a Duration as a string (such as \"30s\" or \"PT30S\"): a number does not say its unit")
+  let typo: Result[Timeouts, json.Error] = config.from([("REQUEST", "30 s3cret")])
+  assert_eq(why(typo), "REQUEST: expected a Duration (such as \"30s\" or \"PT30S\")")
+}

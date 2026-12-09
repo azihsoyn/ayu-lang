@@ -275,3 +275,26 @@ test "Vary is said once, and an ETag of other bytes is weak" {
   // (Asked twice, it is gzip once.)
   assert_eq(sent(tagged.gzipped(req)), sent(tagged))
 }
+
+// A response in pieces, in gzip where the request takes it: each piece is
+// flushed as it is given, so an event is not held back for the next.
+fn events(out: http.Outgoing, content_type: String) -> http.Response with Net =
+  out.stream(http.empty(200).with_header("Content-Type", content_type), 0, fn(i: Int) -> http.Piece[Int] {
+    if i >= 3 { http.End } else { http.More("data: event ${i}\n\n".to_bytes(), i + 1) }
+  }, within: Duration.s(5))
+
+test "a response in pieces, in gzip" with Net {
+  let plain = "data: event 0\n\ndata: event 1\n\ndata: event 2\n\n".to_bytes()
+  let packed = events(http.incoming_of(Bytes.new()).reply().gzipped(asking("gzip")), "text/event-stream")
+  assert(in_gzip(packed))
+  assert_eq(packed.header("Vary"), Some("Accept-Encoding"))
+  assert_eq(gzip.decompress(packed.body, limit: 4096), Ok(plain))
+  // However small: its size is not known when its head is sent.
+  let not_asked = events(http.incoming_of(Bytes.new()).reply().gzipped(http.request("GET", "/events")), "text/event-stream")
+  assert_eq((not_asked.body, not_asked.header("Vary"), in_gzip(not_asked)), (plain, Some("Accept-Encoding"), false))
+  // What is not worth it, and what was not asked.
+  let image = events(http.incoming_of(Bytes.new()).reply().gzipped(asking("gzip")), "image/png")
+  assert_eq((image.body, image.header("Vary")), (plain, None))
+  let as_it_is = events(http.incoming_of(Bytes.new()).reply(), "text/event-stream")
+  assert_eq((as_it_is.body, as_it_is.header("Vary")), (plain, None))
+}

@@ -67,6 +67,7 @@ language. Every missing piece is a reason to go back to Go.
 | gzip read a piece at a time (`gzip.reader`, `gzip.fold_file`, §13.6) | done |
 | gzip written a piece at a time (`gzip.writer`, `gzip.write_file`, §13.6) | done |
 | gzip: a response compressed where the request takes it (`res.gzipped(req)`, §13.6) | done |
+| gzip: a response in pieces, each flushed as it is given (`out.gzipped(req)`, `w.flush()`, §13.6) | done |
 | gzip: the client asks for gzip and reads it, within `max_body` as read (§13.6) | done |
 | Regular expressions (`std/regex`, §13.6): linear time, in Ayu, with Go's matches | done |
 | Regular expressions: two DFAs find where a match is (§13.6) | done |

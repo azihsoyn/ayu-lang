@@ -6627,7 +6627,12 @@ Err(the gzip ends before its end)
   writer over `write_chunks` (§6.1): 100 MB of CSV rows, made a thousand at a time, were
   written in 1.6 s in 53 MB of memory for the whole process, where `compress` held 336
   MB. A piece may be of any size: of one byte, 200 KB were written in 0.25 s.
-- *(later)*: a compressed body in `std/http`.
+- **`w.flush() -> (gzip.Writer, Bytes)`** gives the gzip of all the data so far,
+  so that a reader has every byte of it now (zlib's sync flush, Go's `Flush`): for data
+  that is to arrive as it is made, an event of a stream. It ends a block and writes an
+  empty one that ends on a byte (5 bytes), so what is written is no longer what
+  `compress` writes; a copy may still reach back past it.
+- A compressed body in `std/http`: `res.gzipped(req)` and `out.gzipped(req)` (§13.6).
 
 **`std/hash`** is SHA-256 (FIPS 180-4), and HMAC-SHA-256 (RFC 2104) to sign a
 message with a key. It is pure.
@@ -7902,8 +7907,33 @@ pub fn main() with Net, Spawn, Stdio {
     size (BREACH). A response with a secret in it and something someone else chose is
     not `gzipped`. A random padding (Django's) would make the same response other
     bytes each time, which a replay (§12.8) could not compare; it is not done.
-  - *(later)*: a response in pieces (`Outgoing.stream`) in gzip, with `gzip.writer`;
-    compression said for a group of routes, with what else a router says of a group (a
+  - **A response in pieces** is in gzip by `out.gzipped(req)` before `out.stream(head,
+    ...)`: as `res.gzipped(req)`, by what the request takes and the head's status and
+    type, but whatever its size, which is not known when the head is sent. **Each
+    piece `next` gives is sent when it is given**, flushed (`w.flush()`): an event of a
+    stream (`text/event-stream`) or a page of an export is not held back for the pieces
+    after it, as a gzip writer that waits for a block would, and as a stream through
+    Go's `gzhttp` without a `Flush` is. A piece costs a few bytes more so, and a
+    program that wants fewer gives larger pieces. `out.send(res)` sends `res` as it
+    is.
+
+    ```ayu
+    import "std/http"
+
+    fn app(req: http.Request) -> http.Response = http.text(200, "hello\n")
+
+    fn tick(i: Int) -> http.Piece[Int] =
+      if i >= 3 { http.End } else { http.More("data: event ${i}\n\n".to_bytes(), i + 1) }
+
+    fn events(req: http.Request, body: http.Incoming) -> http.Response with Net =
+      body.reply().gzipped(req).stream(http.empty(200).with_header("Content-Type", "text/event-stream"), 0, tick, within: Duration.s(60))
+
+    pub fn main() with Net, Spawn {
+      let _ = http.server().run_streaming(app, ["GET /events"], events)
+    }
+    ```
+
+  - *(later)*: compression said for a group of routes, with what else a router says of a group (a
     middleware, how it is authenticated).
 - **An `Endpoint[Req, Res]`** is a method and a path, with the type of what is sent and
   of what comes back (§10.6). It is a value in a package that the server and what calls

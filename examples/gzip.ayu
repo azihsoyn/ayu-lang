@@ -380,3 +380,37 @@ test "what is not gzip" {
   assert_eq(gzip.decompress(hello().set(3, 32), limit: 16), Err(gzip.Damaged("a reserved flag is set")))
   assert_eq(gzip.decompress(hello().set(2, 9), limit: 16), Err(gzip.Damaged("the compression method is not DEFLATE")))
 }
+
+// A flush gives the gzip of all the data so far, so that a reader has every
+// byte of it now (an event of a stream, a piece of an export): what is read
+// of the flushed part, fed to a reader, is the data, and the whole is gzip
+// that is read back.
+test "a flush gives all the data so far" {
+  let pieces = ["data: one\n\n", "data: one more, one more\n\n", "x", rows(3000)]
+  var w = gzip.writer()
+  var sent = Bytes.new()
+  var so_far = Bytes.new()
+  var read = Bytes.new()
+  var r = gzip.reader(limit: 1000000)
+  for piece in pieces {
+    let (a, out) = w.write(piece.to_bytes())
+    let (b, rest) = a.flush()
+    w = b
+    so_far = so_far.concat(piece.to_bytes())
+    let flushed = out.concat(rest)
+    sent = sent.concat(flushed)
+    match r.feed(flushed) {
+      Ok((next, got)) => {
+        r = next
+        read = read.concat(got)
+      }
+      Err(why) => assert_eq("${why}", "")
+    }
+    assert_eq(read, so_far)
+  }
+  // A flush of nothing new is 5 bytes; the end is read back.
+  let (c, empty) = w.flush()
+  assert_eq(empty.len(), 5)
+  let whole = sent.concat(empty).concat(c.finish())
+  assert_eq(gzip.decompress(whole, limit: 1000000), Ok(so_far))
+}

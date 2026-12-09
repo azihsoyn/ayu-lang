@@ -1711,6 +1711,7 @@ Built-in effects:
 | `Dom` | Drawing a web page and reading the event being handled (§10.4) | `ayu:dom` functions |
 | `Db` | A database, through a driver: the host's (Postgres), or a package's (§13.6) | `ayu:db` functions |
 | `Log` | Structured logs, and turning the program's tracing on and off (§12.7) | `ayu:log` functions |
+| `Signal` *(planned)* | Receiving signals: SIGHUP to reload, or ^C to clean up (§8.2, "Signals and graceful shutdown") | `ayu:signal` functions |
 | `Process` | Running other programs, the ones `[process]` lists (§12.5) | `ayu:process` functions |
 | `Panic` | `panic`, and any trapping operation the verifier cannot rule out | (none) |
 | `Diverge` | Loops or recursion the verifier cannot prove terminate | (none) |
@@ -2569,9 +2570,55 @@ Unix)*. SIGTERM, SIGINT (^C), SIGHUP and SIGQUIT are handled alike:
   give `Err("cancelled")` and they end through their own clean-up (below). The run
   prints `SIGTERM: the grace period is over: ...`, and ends as before once they have.
   `std/http` answers such a request 503 (§13.6).
-- *(next)* A program that handles the signals itself (a tool that cleans up on ^C, a
-  server that reloads on SIGHUP). Readiness, the program's readiness check and the drain
-  delay are in §12.9.
+- *(planned)* **A program that handles signals itself** (`std/signal`, with the
+  capability `Signal`). The default above stays: a program that says nothing stops at
+  the first ^C, at once, even in the middle of a loop that waits on nothing. Only code
+  that asks handles a signal, so `ayu caps` shows which functions do:
+
+  ```ayu
+  import "std/signal"
+
+  fn reload(hups: signal.Signals) -> Result[(), String] with Fs, Signal {
+    loop {
+      let _ = hups.next()?            // waits for SIGHUP; Err("cancelled") on shutdown
+      config.store(load_config()?)
+    }
+  }
+
+  pub fn main() -> Result[(), String] with Fs, Net, Spawn, Signal {
+    let hups = signal.listen([signal.Hup])?
+    spawn reload(hups)
+    serve(...)
+  }
+  ```
+
+  - `signal.listen(list) -> Result[Signals, String]` takes the signals in `list`
+    (`Hup`, `Int`, `Term`, `Quit`, `Usr1`, `Usr2`, and `Winch`, the terminal's new
+    size, for a full-screen tool) from the moment it returns: they no longer stop the
+    program (`Winch` never does), but wait in the `Signals` (as connections wait for a
+    listener's `accept`) until `.next()` takes them, the oldest first, one each time.
+    `.next()` waits as any wait does, so a cancelled task gets `Err("cancelled")`.
+    `.close()`, or the end of the code that holds it, gives them back to the default.
+  - **^C always gets through.** A signal that comes again while the one before it has
+    not been taken stops the program at once, as a second signal does now. So a program
+    that takes `Int` and then gets stuck still stops on the second ^C.
+  - `signal.cancel_on_stop()` is the one line for a tool that cleans up on ^C: from
+    then on, the first SIGINT, SIGTERM, SIGHUP or SIGQUIT that is not taken cancels every
+    task, as the end of a grace period does, instead of stopping at once. The waits give
+    `Err("cancelled")`, the tasks end through their own clean-up, and the program ends
+    with 128 + the signal's number. With a listener open, the graceful shutdown above
+    applies, as before. A loop that waits on nothing does not see the cancellation
+    until it waits, so the line is for programs that wait; the second signal stops it
+    at once.
+  - A recording keeps each signal `.next()` took, and a replay gives the same ones at
+    the same `.next()`, without a real signal. Under `ayu test` no signal comes, unless
+    a test sends one (`signal.send_in_test(sig)`, *(later)*).
+  - Not the others: ^Z (SIGTSTP, SIGCONT) stays the shell's; the runtime handles
+    SIGCHLD (`Process`) and SIGPIPE (a write to a closed pipe is that write's error);
+    `sleep` and deadlines stand for SIGALRM; SIGKILL and SIGSTOP cannot be taken. On
+    Windows, Ctrl-C and Ctrl-Break come as `Int`. In a browser there are no signals.
+
+  Readiness, the program's readiness check and the drain delay are in §12.9.
 
 **Cancellation** *(implemented)*. Cancelling a task asks
 it to stop; it stops itself, through its own `?` and its own clean-up, so no code is cut off
@@ -9897,9 +9944,10 @@ each module held to its own `[net]` and `[fs]` lists at run time (§12.5).
 - **The production runtime is a greent-style host** (§8.4): M:N scheduling, Ayu's
   imports, OTel and shutdown in one, shipped with `--exe` (§12.9). Imports may later move
   to `wasi:sockets` and `wasi:http`, so that Spin or wasmCloud can run a module.
-- **Signals in the program**: a program can receive the signals itself, on a channel (a
-  tool that cleans up on ^C, a server that reloads on SIGHUP). The probes and the
-  shutdown are built (§12.9).
+- **Signals in the program**: a program can receive the signals itself (`std/signal`,
+  §8.2: a server that reloads on SIGHUP, a tool that cleans up on ^C with
+  `signal.cancel_on_stop()`), while one that says nothing still stops at the first ^C.
+  The probes and the shutdown are built (§12.9).
 - **Structured logs, the rest** (§12.7): exporting them over OTLP beside the spans, and a
   hole of any `ToJson` type.
 - **TLS and database drivers** in the host (rustls and existing crates), offered as
@@ -9932,9 +9980,8 @@ each module held to its own `[net]` and `[fs]` lists at run time (§12.5).
   automatic canary rollback, grants and limits (before anything untrusted is loaded),
   then contracts and versions.
 - **CLI programs**: `derives Args` for command-line arguments is in (`std/args`,
-  §13.6), as are standard input, terminal checks and exit status (§6.1); next, running
-  other programs (a `Process` capability, designed first) and signals as a task's
-  cancellation (§8).
+  §13.6), as are standard input, terminal checks and exit status (§6.1), and running other
+  programs (`Process`, `std/process`); next, signals in the program (`std/signal`, §8.2).
 
 **Tooling**
 

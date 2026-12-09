@@ -17547,3 +17547,212 @@ pub fn main() with Stdio {
     want.push("true".to_string());
     assert_eq!(lines(src), want);
 }
+
+/// The calls of the function named `callee` inside the loops of the
+/// exported function `name`.
+fn calls_in_loops(wasm: &[u8], name: &str, callee: &str) -> usize {
+    use wasmparser::{ExternalKind, Operator, Payload, TypeRef};
+    let (mut imports, mut index, mut bodies) = (0, None, Vec::new());
+    let mut target = None;
+    for payload in wasmparser::Parser::new(0).parse_all(wasm) {
+        match payload.unwrap() {
+            Payload::ImportSection(r) => {
+                for group in r {
+                    for import in group.unwrap() {
+                        let (_, import) = import.unwrap();
+                        imports += matches!(import.ty, TypeRef::Func(_)) as u32;
+                    }
+                }
+            }
+            Payload::ExportSection(r) => {
+                for export in r {
+                    let export = export.unwrap();
+                    if export.kind == ExternalKind::Func && export.name == name {
+                        index = Some(export.index);
+                    }
+                }
+            }
+            Payload::CodeSectionEntry(body) => bodies.push(body),
+            Payload::CustomSection(c) => {
+                if let wasmparser::KnownCustom::Name(reader) = c.as_known() {
+                    for sub in reader {
+                        if let Ok(wasmparser::Name::Function(map)) = sub {
+                            for naming in map {
+                                let naming = naming.unwrap();
+                                if naming.name == callee {
+                                    target = Some(naming.index);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let target = target.expect("the callee is in the module");
+    let body = &bodies[(index.expect("the function is exported") - imports) as usize];
+    // For each open block, whether it is a loop.
+    let (mut open, mut calls) = (Vec::new(), 0);
+    for op in body.get_operators_reader().unwrap() {
+        match op.unwrap() {
+            Operator::Loop { .. } => open.push(true),
+            Operator::Block { .. } | Operator::If { .. } => open.push(false),
+            Operator::End => {
+                open.pop();
+            }
+            Operator::Call { function_index } if open.contains(&true) => {
+                calls += (function_index == target) as usize;
+            }
+            _ => {}
+        }
+    }
+    calls
+}
+
+/// A loop that only sets elements of an array, and reads them and the
+/// length, makes the array its own once, where it begins (SPEC §9), and its
+/// `set`s do not check again. What the program sees is what it saw: an array
+/// something else holds is copied and the other keeps what it had, in a loop
+/// that runs, one that does not, one in a loop and one left by `break`; and
+/// a loop that reads the array as a value checks each time as before.
+#[test]
+fn a_loop_that_sets_owns_the_array_once() {
+    let src = r#"
+pub fn squares(n: Int) -> Int {
+  var xs = Array.filled(n, 0)
+  var i = 0
+  while i < n {
+    xs = xs.set(i, i * i)
+    i = i + 1
+  }
+  var sum = 0
+  for j in 0..n {
+    xs = xs.set(j, xs.at(j) + xs.len())
+    sum = sum + xs.at(j)
+  }
+  sum
+}
+
+pub fn table(n: Int) -> Int {
+  var g = Array.filled(n * n, 0)
+  for i in 0..n {
+    for j in 0..n {
+      g = g.set(i * n + j, g.at(i * n + j) + i * j)
+    }
+  }
+  g.at(n * n - 1)
+}
+
+fn total(xs: Array[Int]) -> Int = xs.fold(0, fn(acc: Int, x: Int) -> Int { acc + x })
+
+pub fn main() with Stdio {
+  print("${squares(10)} ${table(7)}")
+  // An array something else holds: the other keeps what it had.
+  var xs = [1, 2, 3, 4]
+  let before = xs
+  for i in 0..xs.len() {
+    xs = xs.set(i, xs.at(i) * 10)
+  }
+  print("${before} ${xs}")
+  // A loop that does not run, and one whose `set` is never reached.
+  var ys = [5, 6]
+  let kept = ys
+  for i in 0..0 {
+    ys = ys.set(i, 0)
+  }
+  var k = 0
+  while k < 3 {
+    if k > 5 {
+      ys = ys.set(0, 0)
+    }
+    k = k + 1
+  }
+  print("${kept} ${ys}")
+  // Shared again each time round an outer loop, which reads it as a value.
+  var zs = [0, 0, 0]
+  var seen: Array[Array[Int]] = []
+  for round in 0..3 {
+    seen = seen.push(zs)
+    for i in 0..3 {
+      zs = zs.set(i, zs.at(i) + round + i)
+    }
+  }
+  print("${seen} ${zs}")
+  // Left by `break`, with `continue`; then set again after the loop.
+  var ws = Array.filled(6, 1)
+  let old = ws
+  var i = 0
+  while true {
+    i = i + 1
+    if i % 2 == 0 {
+      continue
+    }
+    if i > 5 {
+      break
+    }
+    ws = ws.set(i, ws.at(i - 1) + i)
+  }
+  ws = ws.set(0, 9)
+  print("${old} ${ws}")
+  // Strings, which the array counts, and bytes.
+  var names = ["a", "b", "c"]
+  let first = names
+  var bytes = "abc".to_bytes()
+  let raw = bytes
+  for i in 0..3 {
+    names = names.set(i, names.at(i) + "${i}")
+    bytes = bytes.set(i, bytes.at(i) - 32)
+  }
+  print("${first} ${names} ${raw} ${bytes}")
+  // A loop that hands the array out between sets, and one that pushes too.
+  var hs = [1, 2, 3]
+  var sums: Array[Int] = []
+  var held: Array[Array[Int]] = []
+  for i in 0..3 {
+    hs = hs.set(i, hs.at(i) + 100)
+    sums = sums.push(total(hs))
+    held = held.push(hs)
+  }
+  var ps = [1]
+  let one = ps
+  for i in 0..4 {
+    ps = ps.push(i)
+    ps = ps.set(i, ps.at(i) + ps.len())
+  }
+  print("${sums} ${held} ${one} ${ps}")
+}
+
+// An index out of range fails as it did.
+pub fn past(n: Int) -> Int {
+  var short = [1, 2]
+  for i in 0..n {
+    short = short.set(i, 0)
+  }
+  short.len()
+}
+"#;
+    assert_eq!(
+        lines(src),
+        [
+            "385 36",
+            "[1, 2, 3, 4] [10, 20, 30, 40]",
+            "[5, 6] [5, 6]",
+            "[[0, 0, 0], [0, 1, 2], [1, 3, 5]] [3, 6, 9]",
+            "[1, 1, 1, 1, 1, 1] [9, 2, 1, 4, 1, 6]",
+            "[a, b, c] [a0, b1, c2] [97, 98, 99] [65, 66, 67]",
+            "[106, 206, 306] [[101, 2, 3], [101, 102, 3], [101, 102, 103]] [1] [3, 3, 5, 7, 3]",
+        ]
+    );
+    assert_eq!(call(src, "past", &[2]), Some(2));
+    let err = run_err(src, "past", &[3]);
+    assert!(err.contains("0 <= index < len()"), "{err}");
+    // The check, which calls where the array is shared, is before the
+    // loops; in `past`, whose loop is the same, and in `main`'s, some of
+    // which read the array as a value, the module has it.
+    let wasm = wasm_no_trace(src);
+    assert_eq!(calls_in_loops(&wasm, "squares", "ayu.array_own"), 0);
+    assert_eq!(calls_in_loops(&wasm, "table", "ayu.array_own"), 0);
+    assert_eq!(calls_in_loops(&wasm, "past", "ayu.array_own"), 0);
+    assert!(calls_in_loops(&wasm, "main", "ayu.array_own") > 0);
+}

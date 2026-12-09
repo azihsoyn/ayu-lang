@@ -94,3 +94,69 @@ fn the_raw_signer_is_the_preludes() {
         "{err}"
     );
 }
+
+/// A page has no RSA: it builds, a signature does not verify, and signing
+/// fails with a reason (SPEC §6.1, "Signatures").
+#[test]
+fn a_page_runs_without_rsa() {
+    let dir = std::env::temp_dir().join(format!("ayu-rsa-web-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let program = dir.join("app.ayu");
+    std::fs::write(
+        &program,
+        r#"
+pub fn main() with Stdio {
+  let b = "x".to_bytes()
+  print("${rsa_verify_sha256(b, b, b)}")
+  match rsa_sign_sha256(Secret.new(b), b) {
+    Ok(_) => print("signed")
+    Err(e) => print(e)
+  }
+}
+"#,
+    )
+    .unwrap();
+    let out = dir.join("site");
+    let built = std::process::Command::new(env!("CARGO_BIN_EXE_ayu"))
+        .args(["build", program.to_str().unwrap(), "--target", "web", "-o"])
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    if std::process::Command::new("node")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        eprintln!("node is not installed: not running the page");
+        return;
+    }
+    std::fs::write(
+        out.join("run.mjs"),
+        r#"
+import { run } from "./ayu.js";
+import { readFileSync } from "node:fs";
+const lines = [];
+await run(readFileSync(new URL("./app.wasm", import.meta.url)), { print: (t) => lines.push(t) });
+console.log(lines.join("\n"));
+"#,
+    )
+    .unwrap();
+    let node = std::process::Command::new("node")
+        .arg(out.join("run.mjs"))
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&node.stdout);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        node.status.success(),
+        "{stdout}{}",
+        String::from_utf8_lossy(&node.stderr)
+    );
+    assert_eq!(stdout.trim(), "false\nRSA is not available in the browser");
+}

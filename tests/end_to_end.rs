@@ -8624,6 +8624,32 @@ fn web_apps_draw_pages_and_handle_events() {
         out.contains("proved: ensures match msg {") && out.contains("(update)"),
         "{out}"
     );
+    // The pages it reaches, written out (SPEC §10.4, `ayu screens`).
+    let shots = std::env::temp_dir().join(format!("ayu-screens-{}", std::process::id()));
+    let (ok, out, err) = ayu_cli(&[
+        "screens",
+        "examples/todo",
+        "--text",
+        "milk",
+        "--depth",
+        "4",
+        "-o",
+        shots.to_str().unwrap(),
+    ]);
+    assert!(
+        ok && out.starts_with("7 screens within 4 steps: "),
+        "{out}{err}"
+    );
+    let text = std::fs::read_to_string(shots.join("screens.txt")).unwrap();
+    assert!(
+        text.contains("screen 3: type \"milk\" into input \"What needs doing?\", click button \"add\"\n<div class=\"todo\">"),
+        "{text}"
+    );
+    let page = std::fs::read_to_string(shots.join("index.html")).unwrap();
+    assert!(page.contains("<h1>todo: 7 screens</h1>"), "{page}");
+    let (ok, _, err) = ayu_cli(&["screens", "examples/fib.ayu", "-o", shots.to_str().unwrap()]);
+    assert!(!ok && err.contains("ayu screens needs a web app"), "{err}");
+    let _ = std::fs::remove_dir_all(&shots);
     // `update` and `view` are pure; only std/html draws.
     let (_, caps, _) = ayu_cli(&["caps", "examples/counter.ayu"]);
     for line in ["update", "view"] {

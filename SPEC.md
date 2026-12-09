@@ -3453,6 +3453,12 @@ pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
   reaches once, as HTML, with the shortest way to it: `type "milk" into input "What needs
   doing?", click button "add"`. An element is named as a person would name it: its
   `aria-label`, its text, or its `placeholder`. Pages are told apart by their HTML.
+  `ayu screens examples/todo --text milk --depth 4` does it for an app whose `main` is
+  `html.app(state, update, view)` and writes them out: `examples/todo-screens/index.html`
+  draws every page with the steps to it, and `screens.txt` has a page in two lines (`screen
+  3: type "milk" into input "What needs doing?", click button "add"`, then its HTML), so
+  that `git diff` of it after a change shows which pages changed. Without `--text`, inputs
+  get `""` and `"text"`; without `--depth`, 3 steps.
 - **Keyed children.** A child with a key (`html.Key(k)` among its attributes, which
   `$for ... key k` adds) is matched with the old child of the same key wherever it was, and
   its node is moved rather than redrawn, so an input in a reordered list keeps what was
@@ -4422,11 +4428,11 @@ messages, so the invariant is true but not inductive, or the bug is far.
   states an app reaches from `init` can be explored, as §8.5 explores interleavings: a
   catalog of the screens the app really reaches, including those nobody drew (an empty
   list with a delete button, a form being saved twice). `html.screens` (§10.4) is a first
-  version, in a test: on `examples/todo` it finds 7 pages within 4 steps. It found that a
-  row was toggled by `click li "[ ] milk"`, an element a keyboard cannot press, which
-  is now an error (§10.4, "Accessibility"); the row has a button. *(later)* A
-  command that writes the catalog, messages that no page sends, and `ayu diff` for the
-  UI, which says what a change does to the screens ("this changes the screen when the
+  version, in a test or as `ayu screens`: on `examples/todo` it finds 7 pages within 4
+  steps. It found that a row was toggled by `click li "[ ] milk"`, an element a keyboard
+  cannot press, which is now an error (§10.4, "Accessibility"); the row has a button.
+  *(later)* Messages that no page sends, and `ayu diff` for the UI, comparing the
+  catalogs itself, which says what a change does to the screens ("this changes the screen when the
   cart is empty; the other 37 states draw the same").
 - **One program, split by capabilities.** A function `with Fs` or `with Db` runs on the
   server, one `with Dom` on the page, and the calls between are generated (as Links,
@@ -4592,6 +4598,7 @@ command and flag there has a row, and a row that `ayu` does not have yet says *(
 | `ayu check [--verify] [--coverage] [--json] [--db [<url>]]` | Type check and report typed holes (§7.3). `--verify` runs the contract verifier (§7.1); `--coverage` finds contracts that leave a result open; `--db` checks the statements of `std/db` against the database at the URL, or at `DATABASE_URL`, without running them (§13.6) |
 | `ayu caps [--json]` | Capabilities of every function, which way the connections of each function with `Net` go, the module's host imports (§6.1), the peers `[net]` allows and the directories `[fs]` allows (§12.5) |
 | `ayu endpoints` | A program's typed endpoints and the shape of their types, as JSON (§13.6, `std/http`) |
+| `ayu screens <program> [--depth N] [--text S]... [-o <dir>]` | The pages a web app reaches from its start, with the steps to each (§10.4): `<dir>/index.html`, a catalog, and `<dir>/screens.txt`, to compare between versions |
 | `ayu diff <old-rev> [<new-rev>] [--json] [--all]` | How each function's behavior changed, proved with Z3 (§7.1) |
 | `ayu compat [<old-rev> [<new-rev>]] [--as vX.Y.Z] [--strict] [--json]` | Whether the public API still serves callers of the old version, and the semver bump it needs (§7.1) |
 | `ayu fmt [--check]` | Canonical formatter (§12.1) |

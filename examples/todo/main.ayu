@@ -84,3 +84,11 @@ test "adding and finishing items" {
   assert_eq(update(m2, ClearDone).items.len(), 1)
   assert_eq(update(m2, Add).items.len(), 2)
 }
+
+test "the pages it reaches" {
+  // Every handler on each page, from the start, up to 4 steps (SPEC §10.8).
+  let found = html.screens(init(), update, view, ["", "milk"], 4)
+  assert_eq(found.len(), 7)
+  // A row is toggled by clicking the `li`, which a keyboard cannot press.
+  assert(found.find(fn(s: html.Screen) -> Bool { s.steps.contains("click li \"[ ] milk\"") }).is_some())
+}

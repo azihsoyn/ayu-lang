@@ -3400,6 +3400,12 @@ pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
 - `ayu.js` exports `start(source, element, { print, onFailure })`. Without an element
   (`null`), it keeps only the description, so `app.dispatch(handler, value)` and
   `app.html()` can drive and inspect an app under Node.
+- **The pages an app reaches** (a prototype). `html.screens(init, update, view, texts,
+  depth)` uses every handler on each page, from the start, up to `depth` steps (an
+  `oninput` once for each of `texts`), without a browser, and returns each page it
+  reaches once, as HTML, with the shortest way to it: `type "milk" into input "What needs
+  doing?", click button "add"`. An element is named as a person would name it: its
+  `aria-label`, its text, or its `placeholder`. Pages are told apart by their HTML.
 - **Keyed children.** A child with a key (`html.Key(k)` among its attributes, which
   `$for ... key k` adds) is matched with the old child of the same key wherever it was, and
   its node is moved rather than redrawn, so an input in a reordered list keeps what was
@@ -4360,9 +4366,12 @@ messages, so the invariant is true but not inductive, or the bug is far.
 - **Every reachable screen, listed.** `update` is pure and messages are an enum, so the
   states an app reaches from `init` can be explored, as §8.5 explores interleavings: a
   catalog of the screens the app really reaches, including those nobody drew (an empty
-  list with a delete button, a form being saved twice). `ayu diff` for the UI then says
-  what a change does to them ("this changes the screen when the cart is empty; the other
-  37 states draw the same").
+  list with a delete button, a form being saved twice). `html.screens` (§10.4) is a first
+  version, in a test: on `examples/todo` it finds 7 pages within 4 steps, and that a row
+  is toggled by `click li "[ ] milk"`, an element a keyboard cannot press. *(later)* A
+  command that writes the catalog, messages that no page sends, and `ayu diff` for the
+  UI, which says what a change does to the screens ("this changes the screen when the
+  cart is empty; the other 37 states draw the same").
 - **One program, split by capabilities.** A function `with Fs` or `with Db` runs on the
   server, one `with Dom` on the page, and the calls between are generated (as Links,
   Ur/Web and Eliom did), with the split shown before it runs, as `ayu caps` shows

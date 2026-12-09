@@ -667,10 +667,34 @@ pub fn contracts(
     Ok((pre, post))
 }
 
+/// How long one run of Z3 may take, all its queries together, in seconds,
+/// and how much memory it may use, in megabytes. Each query has its own
+/// timeout (`:timeout` in the script); these bound the process, so that a
+/// query that runs away, or many verifications at once, cannot take the
+/// machine's memory. Past either, Z3 stops and the goal is unknown.
+const Z3_SECONDS: u32 = 60;
+const Z3_MEGABYTES: u32 = 2048;
+
+/// The solver reading SMT-LIB on stdin. Z3 is given its limits; another
+/// solver (`AYU_SMT`) is run as it is, since its flags differ.
+fn solver_command(solver: &str) -> Command {
+    let mut command = Command::new(solver);
+    command.args(["-in", "-smt2"]);
+    let is_z3 = std::path::Path::new(solver)
+        .file_stem()
+        .is_some_and(|n| n == "z3");
+    if is_z3 {
+        command.args([
+            format!("-T:{Z3_SECONDS}"),
+            format!("-memory:{Z3_MEGABYTES}"),
+        ]);
+    }
+    command
+}
+
 /// Runs the solver on `script`: what it printed.
 fn run_smt(solver: &str, script: &str) -> Result<String, String> {
-    let mut child = Command::new(solver)
-        .args(["-in", "-smt2"])
+    let mut child = solver_command(solver)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -2545,8 +2569,7 @@ impl<'p> Cx<'p> {
         if std::env::var_os("AYU_SMT_DUMP").is_some() {
             eprintln!("; {}\n{script}", g.what);
         }
-        let mut child = Command::new(solver)
-            .args(["-in", "-smt2"])
+        let mut child = solver_command(solver)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

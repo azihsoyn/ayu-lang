@@ -7897,8 +7897,8 @@ n Some(3233), e Some(17)
   errors. `der.to_pem(label, bytes)` writes one.
 - An error says at which byte the input is wrong, and not what is written there, and a
   `Value` and a `Block` have no `Show`: the bytes may be a private key.
-- `std/rsa` checks a signature with the key, and makes one. A certificate is read, not checked: whether to trust it is
-  another question.
+- `std/rsa` checks a signature with the key, and makes one. A certificate is read,
+  not checked: whether to trust it is another question.
 - `examples/der.ayu` reads a certificate made by OpenSSL and writes it back to the
   same bytes, and tests each of BER's other ways of writing a value, the bounds, and
   PEM.

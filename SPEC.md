@@ -261,10 +261,33 @@ value; `print(String)`; and `assert_eq` on strings, which shows both sides
 as quoted text. Methods for parsing text: `find(p) -> Option[Int]`, `contains(p)`,
 `starts_with(p)`, `ends_with(p)`, `substring(from, to)` (byte offsets, clamped to the string,
 so it never fails; a new string, as `subbytes(from, to)` on a `Bytes` is new bytes: the word `slice` is kept for a part that is not copied), `trim()` (ASCII whitespace) and `to_int() -> Option[Int]` (an optional
-sign and decimal digits, within `Int`), and `split(sep) -> Array[String]`. Byte offsets can split a UTF-8 character; `Char`
+sign and decimal digits, within `Int`), `split(sep) -> Array[String]`,
+`split_once(sep) -> Option[(String, String)]` (before and after the first `sep`) and
+`lines() -> Array[String]` (without `\n` or `\r\n`; a last line break starts no empty
+line). Byte offsets can split a UTF-8 character; `Char`
 iteration will give a safe way to walk text. A string is a pointer to `[0] len | [4..] UTF-8 bytes`, after the object
 header of §9. Literals sit in a data segment below the heap with a negative count, so they
 are never freed.
+
+```ayu run
+pub fn main() with Stdio {
+  match "name = ayu = fish".split_once(" = ") {
+    Some((key, value)) => print("${key}: ${value}")
+    None => print("no =")
+  }
+  for line in "first\r\nsecond\n\nfourth\n".lines() {
+    print("[${line}]")
+  }
+}
+```
+
+```output
+name: ayu = fish
+[first]
+[second]
+[]
+[fourth]
+```
 
 **`Array[T]` implemented:** a growable array whose elements sit side by side, for
 indexing and appending in constant time where a `List` takes linear time. It is a value

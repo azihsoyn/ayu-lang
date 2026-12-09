@@ -636,6 +636,38 @@ fn string_split(s: String, sep: String) -> Array[String]
   parts
 }
 
+// `s` at the first `sep`: what is before it and what is after, or `None`
+// where `sep` is not in `s`. "k=v=w" at "=" gives "k" and "v=w".
+fn string_split_once(s: String, sep: String) -> Option[(String, String)] {
+  let at = s.find_from(sep, 0)
+  if at < 0 {
+    None
+  } else {
+    Some((s.substring(0, at), s.substring(at + sep.len(), s.len())))
+  }
+}
+
+// The lines of `s`, without their line breaks (`\n` or `\r\n`). A line
+// break ends a line rather than starting one: "a\nb\n" gives "a" and "b",
+// "a\n\nb" gives "a", "" and "b", and "" gives none.
+fn string_lines(s: String) -> Array[String] {
+  var lines: Array[String] = []
+  var from = 0
+  while from < s.len() {
+    var at = s.find_from("\n", from)
+    if at < 0 {
+      at = s.len()
+    }
+    var end = at
+    if end > from && s.substring(end - 1, end) == "\r" {
+      end = end - 1
+    }
+    lines = lines.raw_push(s.substring(from, end))
+    from = at + 1
+  }
+  lines
+}
+
 // ------------------------------------------------------------------ Float
 
 impl Float {

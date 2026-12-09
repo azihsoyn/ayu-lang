@@ -8657,7 +8657,7 @@ fn web_apps_draw_pages_and_handle_events() {
     let (ok, _, err) = ayu_cli(&["check", dir.join("std.ayu").to_str().unwrap()]);
     assert!(
         !ok && err.contains(
-            "there is no standard package \"std/nope\"; the standard packages are std/base64, std/config, std/csv"
+            "there is no standard package \"std/nope\"; the standard packages are std/args, std/base64, std/config, std/csv"
         ),
         "{err}"
     );

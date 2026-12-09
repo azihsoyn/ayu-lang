@@ -34,6 +34,12 @@ pub enum Attr[M] {
   On(String, M)
   // An `input` event, whose message is made from the input's value.
   OnInput(fn(String) -> M)
+  // A checkbox's (or a radio button's) `change`, whose message is made
+  // from whether it is now checked.
+  OnCheck(fn(Bool) -> M)
+  // A key pressed in the element: the key as the browser names it
+  // (`"Enter"`, `"Escape"`, `"a"`), and the message it sends.
+  OnKey(String, M)
   // What tells this element apart from the others in its list, so that the
   // page keeps it when the list changes order: `$for t in xs key t.id`.
   Key(String)
@@ -245,6 +251,8 @@ pub fn dispatch[S, M](app: App[S, M], handler: Int) -> App[S, M] with Dom {
   match find(app.page, handler) {
     Ok(On(_, msg)) => step(app, msg)
     Ok(OnInput(make)) => step(app, make(dom_value()))
+    Ok(OnCheck(make)) => step(app, make(dom_value() == "true"))
+    Ok(OnKey(_, msg)) => step(app, msg)
     _ => app
   }
 }
@@ -295,6 +303,16 @@ fn draw_attrs[M](attrs: Array[Attr[M]], next: Int) -> Int with Dom {
       }
       OnInput(_) => {
         dom_on("input", after)
+        after = after + 1
+      }
+      OnCheck(_) => {
+        dom_on("change", after)
+        after = after + 1
+      }
+      // One handler for each key: ayu.js listens to `keydown` and hands
+      // the key's to the one of its name.
+      OnKey(key, _) => {
+        dom_on("keydown:${key}", after)
         after = after + 1
       }
       // `ayu:key` is no attribute's name: ayu.js keeps it as the key.
@@ -417,6 +435,13 @@ fn actions[M](h: Html[M], texts: Array[String]) -> Array[(M, String)] = match h 
             out = out.push((make(t), "type \"${t}\" into ${tag} \"${name}\""))
           }
         }
+        OnCheck(make) => {
+          out = out.push((make(true), "check ${tag} \"${name}\""))
+          out = out.push((make(false), "uncheck ${tag} \"${name}\""))
+        }
+        OnKey(key, msg) => {
+          out = out.push((msg, "press ${key} in ${tag} \"${name}\""))
+        }
         _ => {}
       }
     }
@@ -487,6 +512,15 @@ pub fn placeholder[M](v: String) -> Attr[M] = Prop("placeholder", v)
 pub fn on[M](event: String, msg: M) -> Attr[M] = On(event, msg)
 pub fn on_click[M](msg: M) -> Attr[M] = On("click", msg)
 pub fn on_input[M](make: fn(String) -> M) -> Attr[M] = OnInput(make)
+
+// A checkbox's change: `html.on_check(Toggled)` sends `Toggled(true)` when
+// it is checked and `Toggled(false)` when it is not.
+pub fn on_check[M](make: fn(Bool) -> M) -> Attr[M] = OnCheck(make)
+
+// A key pressed in the element: `html.on_key("Enter", Add)`. `key` is the
+// key's name as the browser gives it (`KeyboardEvent.key`). An element may
+// have one for each key.
+pub fn on_key[M](key: String, msg: M) -> Attr[M] = OnKey(key, msg)
 
 // ------------------------------------------------------------ markup
 //

@@ -3736,9 +3736,20 @@ pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
   `html.dispatch(app, handler)` sends a handler's message as a click would.
 - `Html[M]` is `Element(tag, attrs, children)` or `Text(s)`, with the attributes and the
   children each an `Array`. An `Attr[M]` is a property
-  (`class`, `value`, ...), `On(event, msg)`, or `OnInput(fn(String) -> M)`, whose message
-  is made from the input's value. There are helpers for common elements and attributes:
-  `div`, `button`, `input`, `class`, `on_click`, `on_input` and so on.
+  (`class`, `value`, ...), `On(event, msg)`, or an event whose message is made from what
+  it says:
+  - `OnInput(fn(String) -> M)`, from the input's value;
+  - `OnCheck(fn(Bool) -> M)`, from whether a checkbox (or a radio button) is checked
+    after its `change`;
+  - `OnKey(key, msg)`, a key pressed in the element, named as the browser names it
+    (`KeyboardEvent.key`: `"Enter"`, `"Escape"`, `"a"`). An element may have one for each
+    key: `ayu.js` listens to `keydown` once, and a key without one sends nothing.
+
+  There are helpers for common elements and attributes: `div`, `button`, `input`,
+  `class`, `on_click`, `on_input`, `on_check(Toggled)`, `on_key("Enter", Add)` and so on.
+  `ayu screens` checks and unchecks a checkbox and presses each key (`press Enter in
+  input "What needs doing?"`). *(later)* Markup's own words for these (`oncheck=`), as
+  `oninput=` is; until then `onchange=${msg}` sends a message that carries nothing.
 - **Drawing.** `std/html` walks the page and calls `ayu:dom.open/attr/on/text/close`, then
   `commit`. `ayu.js` builds a description from those calls and updates the document to
   match it, changing only what differs. An element whose tag is the same is kept, so an
@@ -3867,8 +3878,8 @@ pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
   `$for ... key k` adds) is matched with the old child of the same key wherever it was, and
   its node is moved rather than redrawn, so an input in a reordered list keeps what was
   typed in it. A child without a key is matched by its place, as before.
-- Not yet: more events and
-  their data (keys, checkboxes), subscriptions, and threads, which need
+- Not yet: other events' data (the pointer, a file chosen), subscriptions, and threads,
+  which need
   `SharedArrayBuffer` and cross-origin isolation. Tracing to the browser's performance
   timeline is also not done yet.
 

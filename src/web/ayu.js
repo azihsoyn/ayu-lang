@@ -533,14 +533,28 @@ function setAttr(node, name, value, old) {
 function listen(node, events, view) {
   const state = (node.__ayu ??= { events: {}, listening: new Set() });
   state.events = events;
-  for (const kind of Object.keys(events)) {
+  for (const name of Object.keys(events)) {
+    // A key's handler is `keydown:<key>`: one listener for `keydown`.
+    const kind = name.split(":")[0];
     if (state.listening.has(kind)) continue;
     state.listening.add(kind);
     node.addEventListener(kind, (e) => {
-      const handler = node.__ayu.events[kind];
+      const now = node.__ayu.events;
+      const handler = kind === "keydown" ? now[`keydown:${e.key}`] : now[kind];
       if (handler === undefined) return;
       if (kind === "submit") e.preventDefault();
-      view.dispatch(handler, typeof e.target?.value === "string" ? e.target.value : "");
+      // What the event says: whether a checkbox is checked, the key, or
+      // the value of what was edited.
+      const target = e.target;
+      const checkable = kind === "change" && /^(checkbox|radio)$/i.test(target?.type ?? "");
+      const value = checkable
+        ? String(Boolean(target.checked))
+        : kind === "keydown"
+          ? e.key
+          : typeof target?.value === "string"
+            ? target.value
+            : "";
+      view.dispatch(handler, value);
     });
   }
 }

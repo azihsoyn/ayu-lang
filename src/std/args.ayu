@@ -192,12 +192,16 @@ pub fn choose(list: Array[String], program: String, about: String, subs: Array[S
   }
   var rest: Array[String] = []
   var i = 1
-  while i < list.len() {
+  while i < list.len()
+    invariant 1 <= i
+  {
     rest = rest.push(list.at(i))
     i = i + 1
   }
   var k = 0
-  while k < names.len() {
+  while k < names.len()
+    invariant 0 <= k
+  {
     if names.at(k) == first {
       return Chose(k, rest)
     }
@@ -231,7 +235,9 @@ fn listed(names: Array[String]) -> String {
   }
   var out = names.at(0)
   var i = 1
-  while i < n - 1 {
+  while i < n - 1
+    invariant 1 <= i
+  {
     out = out + ", " + names.at(i)
     i = i + 1
   }
@@ -295,7 +301,9 @@ fn scan(c: Command, list: Array[String]) -> Result[Found, Option[String]] {
   var loose: Array[String] = []
   var only_loose = false
   var i = 0
-  while i < list.len() {
+  while i < list.len()
+    invariant 0 <= i
+  {
     let a = list.at(i)
     i = i + 1
     if only_loose || a == "-" || !a.starts_with("-") || is_number(a) {
@@ -354,10 +362,17 @@ fn scan(c: Command, list: Array[String]) -> Result[Found, Option[String]] {
   // The positional arguments, to the fields in order: the last may take all
   // that are left.
   var at = 0
-  for o in places {
+  var p = 0
+  while p < places.len()
+    invariant 0 <= p && 0 <= at
+  {
+    let o = places.at(p)
+    p = p + 1
     if o.kind == Many {
       var rest: Array[String] = []
-      while at < loose.len() {
+      while at < loose.len()
+        invariant 0 <= at
+      {
         rest = rest.push(loose.at(at))
         at = at + 1
       }
@@ -413,19 +428,25 @@ fn distance(a: String, b: String) -> Int {
   let y = b.to_bytes()
   var row = Array.filled(y.len() + 1, 0)
   var j = 0
-  while j <= y.len() {
+  while j <= y.len()
+    invariant 0 <= j && row.len() == y.len() + 1
+  {
     row = row.set(j, j)
     j = j + 1
   }
   var i = 1
-  while i <= x.len() {
-    var prev = row.at(0)
+  while i <= x.len()
+    invariant 1 <= i && row.len() == y.len() + 1
+  {
+    var prev = cell(row, 0)
     row = row.set(0, i)
     j = 1
-    while j <= y.len() {
+    while j <= y.len()
+      invariant 1 <= j && row.len() == y.len() + 1 && prev <= 4294967296
+    {
       let cost = if x.at(i - 1) == y.at(j - 1) { 0 } else { 1 }
-      let here = least_of(least_of(row.at(j) + 1, row.at(j - 1) + 1), prev + cost)
-      prev = row.at(j)
+      let here = least_of(least_of(cell(row, j) + 1, cell(row, j - 1) + 1), prev + cost)
+      prev = cell(row, j)
       row = row.set(j, here)
       j = j + 1
     }
@@ -434,13 +455,25 @@ fn distance(a: String, b: String) -> Int {
   row.at(y.len())
 }
 
-fn least_of(a: Int, b: Int) -> Int = if a < b { a } else { b }
+fn least_of(a: Int, b: Int) -> Int
+  ensures result <= a && result <= b
+  = if a < b { a } else { b }
+
+// An entry of `distance`'s row: a distance between two names, so never
+// above 2^32. The bound is there for the verifier, which does not follow
+// what the row holds; it changes no value.
+fn cell(row: Array[Int], j: Int) -> Int
+  requires 0 <= j && j < row.len()
+  ensures result <= 4294967296
+  = least_of(row.at(j), 4294967296)
 
 fn upper(s: String) -> String {
   let b = s.to_bytes()
   var out = Bytes.new()
   var i = 0
-  while i < b.len() {
+  while i < b.len()
+    invariant 0 <= i
+  {
     let c = b.at(i)
     out = out.push(if c >= 97 && c <= 122 { c - 32 } else if c == 45 { 95 } else { c })
     i = i + 1

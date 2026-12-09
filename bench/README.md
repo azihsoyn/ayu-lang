@@ -217,6 +217,31 @@ linear memory and counts references. The `wasmtime` command, `--runs 15`:
   is level with Rust's here, and it and `results` are ahead of Go's, where natively Go
   is 1.4x to 1.6x ahead: that distance is the engine's.
 
+## Batch jobs
+
+`csvcheck` and `topk` are the yardstick for an experiment, not yet built: automatic
+parallelization of a `map` over a pure function, decided from the cost the compiler
+infers (SPEC §9.1). Each Ayu program is written plainly, with one `map` doing the work,
+and Go runs each a second way, split by hand over the cores (`<name>_par`), which is
+what the experiment has to reach without the program changing.
+
+- **`csvcheck`**: 100,000 CSV rows, each split, its numbers read and checked, and the
+  errors counted by kind. A row is little work, so splitting pays only a little: the
+  experiment must also see when not to.
+- **`topk`**: for each of 8 queries, the 10 of 50,000 vectors of 64 numbers most like
+  it, by cosine similarity. Every score is the same work, and most of the run. Only `*`,
+  `+`, `/` and `sqrt` are used, which are exact, and Go's multiply-adds are kept apart
+  (`float64(a*b)`), so every language computes the same bits.
+
+Building the input (the rows, the vectors) is part of each run and is not split.
+
+One run of `python3 bench/other/compare.py csvcheck topk`, on the same laptop:
+
+| benchmark | ayu | rust | go | go split by hand |
+| --- | ---: | ---: | ---: | ---: |
+| `csvcheck` | 20.7 ms | 16.1 ms | 28.6 ms | 21.8 ms |
+| `topk` | 32.3 ms | 14.9 ms | 22.9 ms | 13.1 ms |
+
 ## Tasks and channels
 
 [concurrent/tasks.ayu](concurrent/tasks.ayu) has four workloads on `spawn` and channels,

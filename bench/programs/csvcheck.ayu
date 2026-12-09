@@ -1,0 +1,62 @@
+// A batch job: 100,000 CSV rows, each checked and converted on its own
+// (`id,name,age,email`), the errors counted by kind. Each row is a little
+// work, and independent of the others: written as a plain `map`, the shape
+// an automatic parallelization (SPEC §9.1) would take apart.
+fn check(row: String) -> Int {
+  let fields = row.split(",")
+  if fields.len() != 4 {
+    return -1
+  }
+  let id = match fields.get(0) {
+    Some(f) => f.to_int()
+    None => None
+  }
+  let age = match fields.get(2) {
+    Some(f) => f.to_int()
+    None => None
+  }
+  let email = fields.get(3).unwrap_or("")
+  match (id, age) {
+    (Some(i), Some(a)) => if a < 0 || a > 150 {
+      -2
+    } else if !email.contains("@") {
+      -3
+    } else {
+      i % 1000 + a
+    }
+    _ => -4
+  }
+}
+
+pub fn main() -> Int {
+  var rows: Array[String] = Array.new()
+  var x = 12345
+  var i = 0
+  while i < 100000 {
+    x = (x * 1103515245 + 12345) % 2147483648
+    let email = if x % 7 == 0 { "user${i}.example.com" } else { "user${i}@example.com" }
+    let row = if x % 13 == 0 {
+      "${i},n${x % 1000},${x % 200}"
+    } else if x % 17 == 0 {
+      "${i},n${x % 1000},x${x % 200},${email}"
+    } else {
+      "${i},n${x % 1000},${x % 200},${email}"
+    }
+    rows = rows.push(row)
+    i = i + 1
+  }
+  let checked = rows.map(check)
+  var total = 0
+  var errors = 0
+  var position = 0
+  for c in checked {
+    if c < 0 {
+      errors = errors + 1
+      total = total + position * -c
+    } else {
+      total = total + c
+    }
+    position = position + 1
+  }
+  total * 10 + errors
+}

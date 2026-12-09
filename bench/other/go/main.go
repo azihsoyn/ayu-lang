@@ -296,6 +296,10 @@ var benches = []struct {
 	{"strings", stringsBench},
 	{"words", words},
 	{"results", results},
+	{"csvcheck", csvcheck},
+	{"topk", topk},
+	{"csvcheck_par", csvcheckPar},
+	{"topk_par", topkPar},
 }
 
 func main() {
@@ -311,7 +315,8 @@ func main() {
 		}
 	}
 	for _, b := range benches {
-		if len(only) > 0 && !slices.Contains(only, b.name) {
+		// `topk` asks for `topk_par` too.
+		if len(only) > 0 && !slices.Contains(only, strings.TrimSuffix(b.name, "_par")) {
 			continue
 		}
 		times := make([]time.Duration, max(runs, 1))

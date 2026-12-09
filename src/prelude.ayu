@@ -540,6 +540,24 @@ fn option_map[T, U, e](o: Option[T], f: fn(T) -> U with e) -> Option[U] with e =
   None => None,
 }
 
+// What `f` gives for the value, which may be `None` itself; `None` stays.
+fn option_and_then[T, U, e](o: Option[T], f: fn(T) -> Option[U] with e) -> Option[U] with e = match o {
+  Some(x) => f(x),
+  None => None,
+}
+
+// This Option if it is `Some`, else `other`.
+fn option_or[T](o: Option[T], other: Option[T]) -> Option[T] = match o {
+  Some(x) => Some(x),
+  None => other,
+}
+
+// The value, or what `f` gives for `None`: `f` runs only then.
+fn option_unwrap_or_else[T, e](o: Option[T], f: fn() -> T with e) -> T with e = match o {
+  Some(x) => x,
+  None => f(),
+}
+
 // `Ok` with the value, or `Err(e)` for `None`.
 fn option_ok_or[T, E](o: Option[T], e: E) -> Result[T, E] = match o {
   Some(x) => Ok(x),
@@ -574,6 +592,19 @@ fn result_unwrap_or[T, E](r: Result[T, E], default: T) -> T = match r {
 fn result_map[T, U, E, e](r: Result[T, E], f: fn(T) -> U with e) -> Result[U, E] with e = match r {
   Ok(x) => Ok(f(x)),
   Err(e) => Err(e),
+}
+
+// What `f` gives for the value, which may be an error itself; an error
+// stays, with its provenance (SPEC §5).
+fn result_and_then[T, U, E, e](r: Result[T, E], f: fn(T) -> Result[U, E] with e) -> Result[U, E] with e = match r {
+  Ok(x) => f(x),
+  Err(e) => Err(e),
+}
+
+// The value, or what `f` gives for the error: `f` runs only then.
+fn result_unwrap_or_else[T, E, e](r: Result[T, E], f: fn(E) -> T with e) -> T with e = match r {
+  Ok(x) => x,
+  Err(e) => f(e),
 }
 
 // The error changes, its provenance (SPEC §5) stays: where it was made,
@@ -2387,6 +2418,10 @@ fn float_to_string(x: Float) -> String {
 }
 
 // -------------------------------------------------------------------- Int
+
+// The distance from zero. Fails for the smallest Int, as `-n` does: its
+// distance does not fit.
+fn int_abs(n: Int) -> Int = if n < 0 { -n } else { n }
 
 // `+`, `-` and `*` fail when the result does not fit in an Int. These give
 // `None` instead (and `wrapping_add` and the like wrap around on purpose).

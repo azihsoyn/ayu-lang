@@ -3353,6 +3353,78 @@ pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
   `SharedArrayBuffer` and cross-origin isolation. Tracing to the browser's performance
   timeline is also not done yet.
 
+**Markup (a prototype).** A view can be written in the shape of HTML, as an expression.
+Ayu goes inside with `$`, as `${...}` does in a string: a value is `${...}`, and Ayu's own
+`if`, `for` and `match` are `$if`, `$for` and `$match`, whose bodies are markup.
+
+```ayu run
+import "std/html"
+
+struct Item {
+  id: Int
+  text: String
+  done: Bool
+}
+
+enum Msg { Toggle(Int) }
+
+fn view(items: Array[Item]) -> html.Html[Msg] =
+  <ul class="todo">
+    $for t in items key t.id {
+      <li class=${if t.done { Some("done") } else { None }}>
+        <button type="button" onclick=${Toggle(t.id)}>${t.text}</button>
+      </li>
+    }
+    $if items.is_empty() {
+      <li>Nothing to do. Write fn() { } to start, $0 a month.</li>
+    }
+  </ul>
+
+pub fn main() with Stdio {
+  print(html.render(view([Item { id: 1, text: "milk", done: true }])))
+  print(html.render(view([])))
+}
+```
+
+```output
+<ul class="todo"><li class="done"><button type="button">milk</button></li></ul>
+<ul class="todo"><li>Nothing to do. Write fn() { } to start, $0 a month.</li></ul>
+```
+
+- **Where it starts.** A `<` followed by a letter where an expression starts (after `=`,
+  `(`, `[`, `,`, `=>`, `{`, `return`, an operator, or at the start of a line) is a tag;
+  after a value (`a < b`, `a <b`) it is less-than. The lexer decides it alone.
+- **Strict going in.** Every element is closed, and an element without content is
+  written `<input ... />`. A closing tag names the element it closes, and a wrong one is
+  an error (`expected </li>, found </ul>`). Tag and attribute names are HTML's, in
+  lowercase: `<Card>` and `className` are errors that say what to write.
+- **Text** is text: `{`, `}` and a `$` before anything but `{`, `if`, `for` or `match`
+  are written as they are. `&amp;`, `&lt;`, `&gt;`, `&quot;`, `&nbsp;` and `&#digits;`
+  are the references; `<` in text is written `&lt;`. Whitespace with a line break at
+  either end of a run of text is dropped, so indenting markup changes nothing; in `<pre>`
+  and `<textarea>` text is kept as written.
+- **Values.** In content, `${...}` takes a `String` (escaped), an `Int`, an `Html[M]` or
+  an `Array[Html[M]]`, through `std/html`'s trait `Nodes`. An attribute is `"text"` (an
+  Ayu string, with `${...}`) or `${...}`: a `String` or an `Int`; a `Bool`, present when
+  `true`; an `Option[String]`, absent when `None`. `onclick=${msg}` and other `on...`
+  attributes take a message, and `oninput=${f}` a function from the input's text.
+- **Bodies.** An empty body `{}` draws nothing, so an `$if` without `else` and
+  `None => {}` need no empty value. A `$match` arm is an element or a body.
+- **What it is.** The parser reads markup into calls of `std/html`: `<p class="x">${v}</p>`
+  is `html.element("p", [Some(html.Prop("class", "x"))], [html.nodes(v)])`, so the file
+  must `import "std/html"`, and the type checker and the code generator see ordinary
+  calls. An error is still about the markup: a value a `${...}` cannot hold is reported
+  at the value (`markup cannot show a value of type S: ...`), not as a call of
+  `html.nodes`. `html.render(h)` writes a page as HTML text, with `<!DOCTYPE html>`
+  before an `<html>`. `examples/todo.ayu` draws its page in markup.
+- **`ayu fmt`** lays out the code around markup and keeps an element as written, its
+  lines moved with the line it starts on (not where spaces are content, in `<pre>` and
+  `<textarea>`).
+- Not yet: laying out markup itself; `$for`'s `key` is read but not used; markup with no
+  events must be given its type (`Html[()]`), as nothing decides `M`; a message of the
+  wrong type in `onclick=${...}` is reported at the element, as `Html[...]` of another
+  type. Static parts are not kept apart from holes (each `view` builds the whole tree).
+
 ### 10.5 Component model *(later)*
 
 Generating WIT bindings is a natural fit for AI-friendly interop, but components do not

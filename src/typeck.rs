@@ -2822,6 +2822,21 @@ pub fn declarations(program: &Program) -> Result<String, CompileError> {
     Ok(out.join("\n") + "\n")
 }
 
+/// The error for a value of type `n` that markup (SPEC §10.4) cannot hold,
+/// where `callee` is what the parser read the markup's `${...}` into: it
+/// speaks of the markup, which is what the program says.
+fn markup_value_error(callee: &str, n: &str) -> Option<String> {
+    match callee {
+        "std/html.nodes" => Some(format!(
+            "markup cannot show a value of type {n}: `${{...}}` in content is a String, an Int, an Html or an Array of Html"
+        )),
+        "std/html.attr_of" => Some(format!(
+            "an attribute cannot be a value of type {n}: its `${{...}}` is a String, an Int, a Bool (present when true) or an Option[String] (absent when None)"
+        )),
+        _ => None,
+    }
+}
+
 pub fn check(program: &Program, files: &[String]) -> Result<TProgram, CompileError> {
     check_versioned(program, files, Versions::default())
 }
@@ -4048,6 +4063,9 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                                     "{n} does not implement trait '{tr}', which {who} needs: {h}"
                                 ),
                             );
+                        }
+                        if let Some(m) = markup_value_error(&callee.name, &n) {
+                            return self.err(span, m);
                         }
                         let hint = if matches!(self.types.kind(args[i]), TyKind::Param(_)) {
                             format!(
@@ -5646,6 +5664,10 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                         listed.join(", ")
                     ),
                 )
+            }
+            _ if markup_value_error(&callee.name, &n).is_some() => {
+                let m = markup_value_error(&callee.name, &n).unwrap_or_default();
+                self.err(span, m)
             }
             _ => {
                 let hint = if matches!(self.types.kind(args[i]), TyKind::Param(_)) {

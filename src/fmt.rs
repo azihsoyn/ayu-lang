@@ -94,7 +94,11 @@ pub fn format(src: &str) -> Result<String, CompileError> {
         f.prev_unary = matches!(u.tok, Tok::Bang)
             || u.tok == Tok::Minus
                 && (starts_line || f.prev.as_ref().is_none_or(|p| !ends_operand(p)));
-        f.line.push_str(&src[u.start..u.end]);
+        if let Tok::MarkupOpen(_) = u.tok {
+            f.line.push_str(&markup(src, u, f.line_indent));
+        } else {
+            f.line.push_str(&src[u.start..u.end]);
+        }
         match u.tok {
             Tok::LParen | Tok::LBracket | Tok::LBrace => {
                 // Brackets opened on one line share a level.
@@ -164,6 +168,30 @@ fn units(tokens: &[Token]) -> Vec<Unit> {
             continue;
         }
         let start = mark.take().unwrap_or(t.start);
+        // Markup is not laid out yet (a prototype): an element, with all it
+        // holds, is one unit, kept as written.
+        if let Tok::MarkupOpen(_) = t.tok {
+            let mut depth = 0;
+            let mut j = i;
+            loop {
+                match tokens[j].tok {
+                    Tok::MarkupOpen(_) => depth += 1,
+                    Tok::MarkupClose(_) | Tok::SelfClose => depth -= 1,
+                    _ => {}
+                }
+                if depth == 0 {
+                    break;
+                }
+                j += 1;
+            }
+            out.push(Unit {
+                tok: Tok::MarkupOpen(String::new()),
+                start,
+                end: tokens[j].end,
+            });
+            i = j + 1;
+            continue;
+        }
         if let Tok::StrStart(_) = t.tok {
             let mut depth = 0;
             let mut j = i;
@@ -192,6 +220,35 @@ fn units(tokens: &[Token]) -> Vec<Unit> {
             end: t.end,
         });
         i += 1;
+    }
+    out
+}
+
+/// An element's text as written, its lines after the first moved as far as
+/// the line it starts on moves to `indent`. Not in an element whose text keeps
+/// its spaces (`<pre>`, `<textarea>`): there they are content.
+fn markup(src: &str, u: &Unit, indent: usize) -> String {
+    let text = &src[u.start..u.end];
+    if !text.contains('\n') || text.contains("<pre") || text.contains("<textarea") {
+        return text.to_string();
+    }
+    let line_start = src[..u.start].rfind('\n').map_or(0, |n| n + 1);
+    let was = src[line_start..u.start].len() - src[line_start..u.start].trim_start().len();
+    let now = 2 * indent;
+    let mut out = String::new();
+    for (k, line) in text.split('\n').enumerate() {
+        if k > 0 {
+            out.push('\n');
+            let spaces = line.len() - line.trim_start_matches(' ').len();
+            if line.trim().is_empty() {
+                continue;
+            }
+            let moved = (spaces + now).saturating_sub(was);
+            out.push_str(&" ".repeat(moved));
+            out.push_str(&line[spaces..]);
+        } else {
+            out.push_str(line);
+        }
     }
     out
 }
@@ -471,6 +528,7 @@ fn ends_operand(t: &Tok) -> bool {
             | Hole(_)
             | Str(_)
             | StrEnd(_)
+            | MarkupOpen(_)
             | RParen
             | RBracket
             | RBrace

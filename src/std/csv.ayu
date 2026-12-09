@@ -116,6 +116,11 @@ fn unlined(rows: Array[(Int, Array[String])]) -> Array[Array[String]] = rows.map
 // `r` after `chunk`, with the rows that ended, each with the line it
 // began on; `last` says nothing follows.
 fn advance(r: Reader, chunk: Bytes, last: Bool) -> Result[(Reader, Array[(Int, Array[String])]), Error] {
+  // A chunk adds at most one line and one field a byte; a reader that has
+  // counted 2^62 of either cannot go on without overflow. No text reaches it.
+  if r.now >= 4611686018427387904 || r.count >= 4611686018427387904 {
+    return Err(Error { line: r.line, field: 0, message: "the text is too long to count its lines and fields" })
+  }
   var data = chunk
   var started = r.started
   var held = r.held
@@ -147,7 +152,10 @@ fn advance(r: Reader, chunk: Bytes, last: Bool) -> Result[(Reader, Array[(Int, A
   var i = 0
   // One more turn after the last byte, if nothing follows: the end of the
   // text ends a row as a line end does.
-  while i < n || (last && i == n) {
+  while i < n || (last && i == n)
+    invariant 0 <= i && i <= n + 1
+    invariant now < 4611686018427387904 + i && count < 4611686018427387904 + i
+  {
     let end = i == n
     let c = if end { 10 } else { data.at(i) }
     i = i + 1

@@ -1,0 +1,7 @@
+6:3: proved: ensures -1 <= result && result <= 255 (byte)
+15:3: proved: ensures result.is_err() (fail[Int])
+19:3: proved: ensures result == 0 (always_err)
+29:3: proved: ensures result.is_some() == (n > 0) (some_if_positive)
+30:3: proved: ensures !result.is_none() || n <= 0 (some_if_positive)
+35:3: might fail: ensures result.is_ok() (wrong), e.g. when m = ""
+proved: 2 operation(s) do not overflow

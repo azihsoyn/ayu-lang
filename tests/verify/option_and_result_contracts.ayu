@@ -1,0 +1,36 @@
+// A prelude function's `ensures` over an Option is known after a `match` on
+// what it returns, and `is_some()`, `is_none()`, `is_ok()` and `is_err()`
+// are which variant a value is.
+
+fn byte(b: Bytes, i: Int) -> Int
+  ensures -1 <= result && result <= 255
+= match b.get(i) {
+  Some(c) => c
+  None => -1
+}
+
+struct E { m: String }
+
+fn fail[T](m: String) -> Result[T, E]
+  ensures result.is_err()
+= Err(E { m: m })
+
+fn always_err(n: Int) -> Int
+  ensures result == 0
+{
+  let r: Result[Int, E] = fail(".")
+  match r {
+    Ok(_) => 1
+    Err(_) => 0
+  }
+}
+
+fn some_if_positive(n: Int) -> Option[Int]
+  ensures result.is_some() == (n > 0)
+  ensures !result.is_none() || n <= 0
+= if n > 0 { Some(n) } else { None }
+
+// Wrong on purpose: an `Err` is not `is_ok()`.
+fn wrong(m: String) -> Result[Int, E]
+  ensures result.is_ok()
+= Err(E { m: m })

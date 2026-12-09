@@ -2400,6 +2400,28 @@ impl<'p> Cx<'p> {
                 returns,
             });
         }
+        // `is_some()`, `is_none()`, `is_ok()` and `is_err()` are which
+        // variant the value is: the solver sees through them, so that an
+        // `ensures result.is_err()` says as much as a `match` would.
+        if callee.prelude
+            && let Some((variant, holds)) = match name.split('[').next().unwrap_or("") {
+                "option_is_some" => Some(("Some", true)),
+                "option_is_none" => Some(("Some", false)),
+                "result_is_ok" => Some(("Ok", true)),
+                "result_is_err" => Some(("Ok", false)),
+                _ => None,
+            }
+            && let [Some(x)] = &terms[..]
+            && let Some(sort) = self.sort(callee.params[0]).filter(|s| s.starts_with('D'))
+            && let Some(shape) = self.variants(callee.params[0])
+            && let Some(tag) = shape.variants.iter().position(|(n, _)| n == variant)
+        {
+            let test = format!("((_ is {sort}_{tag}) {x})");
+            return Ok(Val {
+                term: Some(if holds { test } else { format!("(not {test})") }),
+                returns,
+            });
+        }
         // The callee's contract, over the arguments.
         let saved = std::mem::take(&mut self.env);
         let saved_contract = std::mem::replace(&mut self.in_contract, true);

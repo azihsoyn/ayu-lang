@@ -37,7 +37,7 @@
 //! array has at most [`ARR_MAX`] elements, as the allocator allows.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::Write;
 use std::process::{Command, Stdio};
 
@@ -212,8 +212,43 @@ pub fn verify(prog: &TProgram) -> Result<Vec<Goal>, String> {
         }
         match cx.function() {
             Ok(()) => {
+                let mut found = Vec::new();
                 for g in std::mem::take(&mut cx.goals) {
                     let outcome = cx.solve(&solver, &g)?;
+                    found.push((g, outcome));
+                }
+                // Loops whose invariants were not written may have some the
+                // verifier can find: a second pass looks for them, only
+                // where the first left something unproved.
+                let loops = {
+                    let mut any = false;
+                    each(&f.body, &mut |e| {
+                        any |= matches!(e.kind, TExprKind::While(..))
+                    });
+                    any
+                };
+                if loops && found.iter().any(|(_, o)| *o != Outcome::Proved) {
+                    let mut again = Cx::new(prog, fi, &types);
+                    again.infer = true;
+                    if again.function().is_ok() {
+                        let second = std::mem::take(&mut again.goals);
+                        // The same goals, in the same order: each keeps the
+                        // first pass's proof, else takes the second's answer.
+                        if second.len() == found.len()
+                            && second
+                                .iter()
+                                .zip(&found)
+                                .all(|(a, (b, _))| a.site == b.site && a.what == b.what)
+                        {
+                            for (g, (_, outcome)) in second.iter().zip(found.iter_mut()) {
+                                if *outcome != Outcome::Proved {
+                                    *outcome = again.solve(&solver, g)?;
+                                }
+                            }
+                        }
+                    }
+                }
+                for (g, outcome) in found {
                     goals.push(Goal {
                         func: f.name.clone(),
                         overflow: g.what.ends_with("does not overflow"),
@@ -794,6 +829,16 @@ struct Cx<'p> {
     /// The callees whose bodies are being read in place of their calls
     /// ([`Cx::inline`]), innermost last.
     inlining: Vec<usize>,
+    /// The solver, for the questions asked while translating (which loop
+    /// invariants hold, [`Cx::inferred`]), and how long it may take.
+    solver: String,
+    timeout_ms: u32,
+    /// Send the solver only the facts that share constants with the goal
+    /// ([`relevant`]).
+    sliced: bool,
+    /// Look for loop invariants ([`Cx::candidates`]): only in a second
+    /// pass over a function that has goals the first did not prove.
+    infer: bool,
 }
 
 /// The most expressions a callee's body may have for its calls to be read
@@ -801,6 +846,20 @@ struct Cx<'p> {
 const INLINE_SIZE: usize = 120;
 /// How deep calls are read through.
 const INLINE_DEPTH: usize = 4;
+/// The most candidate invariants a loop gets, and how long the solver may
+/// take on each question about them.
+const MAX_CANDIDATES: usize = 24;
+const INFER_TIMEOUT_MS: u32 = 400;
+
+/// A candidate loop invariant ([`Cx::candidates`]).
+enum Candidate<'e> {
+    /// The local compared with a value from before the loop.
+    Start(u32, &'static str, String),
+    /// `l <= r + n`, of a comparison in the condition.
+    Compare(&'e TExpr, &'e TExpr, i64),
+    /// The difference of two locals compared with theirs before the loop.
+    Difference(u32, u32, &'static str, String),
+}
 
 const INT: &str = "Int";
 const STRING: &str = "String";
@@ -968,6 +1027,10 @@ impl<'p> Cx<'p> {
             approx: false,
             bits: HashMap::new(),
             inlining: Vec::new(),
+            solver: std::env::var("AYU_SMT").unwrap_or_else(|_| "z3".to_string()),
+            timeout_ms: 5000,
+            sliced: false,
+            infer: false,
         }
     }
 
@@ -1983,7 +2046,9 @@ impl<'p> Cx<'p> {
                 }
             });
         }
-        for i in set {
+        // Invariants the verifier finds: candidates that hold on entry.
+        let candidates = self.candidates(&set, cond, pc);
+        for &i in &set {
             match self.local_sort(i) {
                 Some(sort) => {
                     let c = self.new_const(&sort);
@@ -1997,6 +2062,16 @@ impl<'p> Cx<'p> {
         for (_, inv) in &invariants {
             let t = self.clause(inv, pc)?;
             self.assumptions.push(format!("(=> {pc} {t})"));
+        }
+        // Each candidate is assumed at the head behind a name of its own,
+        // which is asserted once the candidate is shown to be kept.
+        let mut guarded = Vec::new();
+        for c in candidates {
+            if let Some(h) = self.candidate_term(&c, pc) {
+                let g = self.declare("Bool");
+                self.assumptions.push(format!("(=> {pc} (=> {g} {h}))"));
+                guarded.push((c, g));
+            }
         }
         let cv = self.expr(cond, pc)?;
         if !cv.returns.is_empty() {
@@ -2021,6 +2096,7 @@ impl<'p> Cx<'p> {
         }
         let bv = self.expr(body, &inside)?;
         let end = after(&inside, &bv.returns);
+        self.inferred(guarded, &end);
         for (site, inv) in &invariants {
             let t = self.clause(inv, &end)?;
             let (text, span) = self.site_text(*site);
@@ -2050,6 +2126,202 @@ impl<'p> Cx<'p> {
             term: None,
             returns: bv.returns,
         })
+    }
+
+    /// Candidate invariants of a loop that sets the locals `set`, those
+    /// that hold on entry: for each `Int` local, that it stays at least or
+    /// at most where it started, at least 0, and within the bounds the
+    /// condition compares it with (or one past them); for two such locals,
+    /// that their difference stays on one side of where it started.
+    fn candidates<'e>(
+        &mut self,
+        set: &BTreeSet<u32>,
+        cond: &'e TExpr,
+        pc: &str,
+    ) -> Vec<Candidate<'e>> {
+        use TExprKind as K;
+        if !self.infer || !self.prefix.is_empty() || self.in_contract {
+            return Vec::new();
+        }
+        let ints: Vec<(u32, String)> = set
+            .iter()
+            .filter(|i| self.local_sort(**i).as_deref() == Some(INT))
+            .filter_map(|i| Some((*i, self.env.get(i)?.clone())))
+            .collect();
+        if ints.is_empty() {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for (x, e) in &ints {
+            out.push(Candidate::Start(*x, ">=", e.clone()));
+            out.push(Candidate::Start(*x, "<=", e.clone()));
+            out.push(Candidate::Start(*x, ">=", "0".into()));
+        }
+        // The comparisons the condition makes, outside `||`.
+        let mut stack = vec![cond];
+        while let Some(e) = stack.pop() {
+            if let K::Binary(op, l, r) = &e.kind {
+                match op {
+                    BinOp::And => {
+                        stack.push(l);
+                        stack.push(r);
+                    }
+                    BinOp::Lt | BinOp::Le if l.ty == Types::INT => {
+                        out.push(Candidate::Compare(l, r, 0));
+                        out.push(Candidate::Compare(l, r, 1));
+                    }
+                    BinOp::Gt | BinOp::Ge if l.ty == Types::INT => {
+                        out.push(Candidate::Compare(r, l, 0));
+                        out.push(Candidate::Compare(r, l, 1));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        for (k, (x, ex)) in ints.iter().enumerate().take(4) {
+            for (y, ey) in ints.iter().skip(k + 1).take(3) {
+                let d = format!("(- {ex} {ey})");
+                out.push(Candidate::Difference(*x, *y, "<=", d.clone()));
+                out.push(Candidate::Difference(*x, *y, ">=", d));
+            }
+        }
+        out.truncate(MAX_CANDIDATES);
+        // Those about where a local starts hold on entry as they are; the
+        // others are asked about.
+        let mut kept = Vec::new();
+        let mut asked = Vec::new();
+        for c in out {
+            match &c {
+                Candidate::Start(_, _, start) if start != "0" => kept.push(c),
+                Candidate::Difference(..) => kept.push(c),
+                _ => {
+                    if let Some(t) = self.candidate_term(&c, pc) {
+                        asked.push((c, t));
+                    }
+                }
+            }
+        }
+        loop {
+            let terms: Vec<String> = asked.iter().map(|(_, t)| t.clone()).collect();
+            match self.broken(pc, &terms, &[]) {
+                Some(b) if b.iter().any(|x| *x) => {
+                    let mut b = b.into_iter();
+                    asked.retain(|_| !b.next().unwrap_or(true));
+                }
+                Some(_) => break,
+                None => {
+                    asked.clear();
+                    break;
+                }
+            }
+        }
+        kept.extend(asked.into_iter().map(|(c, _)| c));
+        kept
+    }
+
+    /// What the candidate says with the locals' current values.
+    fn candidate_term(&mut self, c: &Candidate, pc: &str) -> Option<String> {
+        Some(match c {
+            Candidate::Start(x, rel, start) => format!("({rel} {} {start})", self.env.get(x)?),
+            Candidate::Difference(x, y, rel, start) => format!(
+                "({rel} (- {} {}) {start})",
+                self.env.get(x)?,
+                self.env.get(y)?
+            ),
+            Candidate::Compare(l, r, plus) => {
+                let l = self.quiet(l, pc)?;
+                let r = self.quiet(r, pc)?;
+                format!("(<= {l} (+ {r} {plus}))")
+            }
+        })
+    }
+
+    /// The value of `e`, with no goals of its own (it is evaluated again to
+    /// state a candidate, not run).
+    fn quiet(&mut self, e: &TExpr, pc: &str) -> Option<String> {
+        let goals = self.goals.len();
+        let saved_contract = std::mem::replace(&mut self.in_contract, true);
+        let saved_overflow = std::mem::replace(&mut self.overflow, false);
+        let v = self.expr(e, pc);
+        self.in_contract = saved_contract;
+        self.overflow = saved_overflow;
+        self.goals.truncate(goals);
+        let v = v.ok()?;
+        if !v.returns.is_empty() {
+            return None;
+        }
+        v.term
+    }
+
+    /// Keeps the candidates that each pass keeps, given the others
+    /// (Houdini): drops those a pass can break, until none can be, and
+    /// asserts the rest.
+    fn inferred(&mut self, mut guarded: Vec<(Candidate, String)>, end: &str) {
+        let ends: Vec<Option<String>> = guarded
+            .iter()
+            .map(|(c, _)| self.candidate_term(c, end))
+            .collect();
+        let mut live: Vec<(String, String)> = guarded
+            .drain(..)
+            .zip(ends)
+            .filter_map(|((_, g), e)| Some((g, e?)))
+            .collect();
+        while !live.is_empty() {
+            let names: Vec<String> = live.iter().map(|(g, _)| g.clone()).collect();
+            let terms: Vec<String> = live.iter().map(|(_, e)| e.clone()).collect();
+            match self.broken(end, &terms, &names) {
+                Some(b) if b.iter().any(|x| *x) => {
+                    let mut b = b.into_iter();
+                    live.retain(|_| !b.next().unwrap_or(true));
+                }
+                Some(_) => break,
+                None => live.clear(),
+            }
+        }
+        for (g, _) in live {
+            self.facts.push(g);
+        }
+    }
+
+    /// Which of `terms` can be false where `path` holds, given the facts
+    /// and assumptions so far and `given`: one question to the solver, whose
+    /// counterexample says which. All `false` if none can be; `None` if the
+    /// solver cannot answer in time.
+    fn broken(&mut self, path: &str, terms: &[String], given: &[String]) -> Option<Vec<bool>> {
+        if terms.is_empty() {
+            return Some(Vec::new());
+        }
+        let (facts, decls, fresh) = (self.facts.len(), self.decls.len(), self.fresh);
+        self.facts.extend(given.iter().cloned());
+        let names: Vec<String> = terms
+            .iter()
+            .map(|t| self.define("Bool", t.clone()))
+            .collect();
+        let g = Pending {
+            what: "a loop invariant the verifier looks for".into(),
+            site: None,
+            span: self.f.span,
+            path: path.to_string(),
+            goal: format!("(and {})", names.join(" ")),
+            assumed: self.assumptions.len(),
+        };
+        let saved = std::mem::replace(&mut self.timeout_ms, INFER_TIMEOUT_MS);
+        self.sliced = true;
+        let solver = self.solver.clone();
+        let out = self.run_solver(&solver, &g, &names);
+        self.sliced = false;
+        self.timeout_ms = saved;
+        self.facts.truncate(facts);
+        self.decls.truncate(decls);
+        self.fresh = fresh;
+        match out {
+            Ok(Outcome::Proved) => Some(vec![false; terms.len()]),
+            Ok(Outcome::Refuted(values)) => {
+                let skip = values.len().saturating_sub(terms.len());
+                Some(values[skip..].iter().map(|(_, v)| v != "true").collect())
+            }
+            _ => None,
+        }
     }
 
     fn goal(&mut self, site: Option<u32>, what: String, span: Span, path: &str, goal: String) {
@@ -2697,7 +2969,10 @@ impl<'p> Cx<'p> {
     /// Solves `g`; a counterexample gives the parameters' values, then those
     /// of the constants named in `extra`.
     fn run_solver(&self, solver: &str, g: &Pending, extra: &[String]) -> Result<Outcome, String> {
-        let mut script = String::from("(set-logic ALL)\n(set-option :timeout 5000)\n");
+        let mut script = format!(
+            "(set-logic ALL)\n(set-option :timeout {})\n",
+            self.timeout_ms
+        );
         let (datatypes, shapes) = self.datatypes();
         script += &smt_preamble();
         for sort in self.opaque.borrow().iter() {
@@ -2708,8 +2983,20 @@ impl<'p> Cx<'p> {
             script += d;
             script.push('\n');
         }
-        for fact in self.facts.iter().chain(&self.assumptions[..g.assumed]) {
-            script += &format!("(assert {fact})\n");
+        let all: Vec<&String> = self
+            .facts
+            .iter()
+            .chain(&self.assumptions[..g.assumed])
+            .collect();
+        let keep = if self.sliced {
+            relevant(&self.decls, &all, &[&g.path, &g.goal])
+        } else {
+            vec![true; all.len()]
+        };
+        for (fact, keep) in all.iter().zip(keep) {
+            if keep {
+                script += &format!("(assert {fact})\n");
+            }
         }
         script += &format!("(assert (not (=> {} {})))\n(check-sat)\n", g.path, g.goal);
         let params: Vec<(String, String)> = self
@@ -3111,6 +3398,41 @@ fn show_array(args: &[Sexp], shapes: &HashMap<String, (Shape, usize)>) -> Option
         }
     }
     Some(format!("[{}]", items.join(", ")))
+}
+
+/// Which of `facts` bear on `roots`: those that share a declared constant
+/// with them, or with a fact that does, and those that name none (what
+/// holds of functions and sorts). Leaving the others out only takes
+/// assumptions away, so what is proved without them holds with them.
+fn relevant(decls: &[String], facts: &[&String], roots: &[&str]) -> Vec<bool> {
+    let consts: HashSet<&str> = decls
+        .iter()
+        .filter_map(|d| d.strip_prefix("(declare-const ")?.split(' ').next())
+        .collect();
+    let names = |t: &str| -> Vec<String> {
+        t.split(|c: char| c == '(' || c == ')' || c.is_whitespace())
+            .filter(|w| consts.contains(w))
+            .map(str::to_string)
+            .collect()
+    };
+    let of: Vec<Vec<String>> = facts.iter().map(|f| names(f)).collect();
+    let mut known: HashSet<String> = roots.iter().flat_map(|r| names(r)).collect();
+    let mut keep: Vec<bool> = of.iter().map(|n| n.is_empty()).collect();
+    loop {
+        let mut grew = false;
+        for (k, n) in of.iter().enumerate() {
+            if !keep[k] && n.iter().any(|x| known.contains(x)) {
+                keep[k] = true;
+                for x in n {
+                    grew |= known.insert(x.clone());
+                }
+            }
+        }
+        if !grew {
+            break;
+        }
+    }
+    keep
 }
 
 /// The path condition after an expression that may have returned.

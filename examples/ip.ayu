@@ -1,0 +1,113 @@
+// std/ip: IP addresses and ranges, read one way, for a list of who may
+// come in.
+//
+//   ayu run examples/ip.ayu
+//   ayu test examples/ip.ayu
+
+import "std/ip"
+import "std/json"
+
+// Settings with a list of ranges, as an "IP allowlist" is written.
+struct Access derives FromJson {
+  allowed: ip.Set
+}
+
+// An address as it is written back, or why it is not one.
+fn shown(text: String) -> String = match ip.parse(text) {
+  Ok(a) => "${a}"
+  Err(e) => "${e}"
+}
+
+// Whether the range has the address in it.
+fn inside(range: String, text: String) -> Bool = match ip.prefix(range) {
+  Ok(p) => match ip.parse(text) {
+    Ok(a) => p.contains(a)
+    Err(_) => false
+  }
+  Err(_) => false
+}
+
+fn range_why(text: String) -> String = match ip.prefix(text) {
+  Ok(p) => "${p}"
+  Err(e) => "${e}"
+}
+
+pub fn main() with Stdio {
+  let read: Result[Access, json.Error] = json.read("{\"allowed\": [\"203.0.113.0/24\", \"2001:db8::/32\"]}")
+  match read {
+    Ok(access) => for text in ["203.0.113.7", "198.51.100.1", "2001:db8::1"] {
+      match ip.parse(text) {
+        Ok(a) => print("${a}: ${if access.allowed.contains(a) { "allowed" } else { "refused" }}")
+        Err(e) => print("${e}")
+      }
+    }
+    Err(e) => print("${e}")
+  }
+}
+
+test "an address is read and written one way" {
+  assert_eq(shown("192.168.1.10"), "192.168.1.10")
+  assert_eq(shown("2001:DB8:0:0:0:0:0:1"), "2001:db8::1")
+  assert_eq(shown("2001:db8:0:0:1:0:0:1"), "2001:db8::1:0:0:1")
+  assert_eq(shown("::"), "::")
+  assert_eq(shown("::1"), "::1")
+  assert_eq(shown("1::"), "1::")
+  assert_eq(shown("2001:db8:1:2:3:4:5:6"), "2001:db8:1:2:3:4:5:6")
+  assert_eq(shown("::ffff:1.2.3.4"), "1.2.3.4")
+  assert_eq(shown("64:ff9b::1.2.3.4"), "64:ff9b::102:304")
+}
+
+test "a range has the addresses it says" {
+  assert(inside("10.0.0.0/8", "10.255.0.1"))
+  assert(!inside("10.0.0.0/8", "11.0.0.1"))
+  assert(inside("0.0.0.0/0", "8.8.8.8"))
+  assert(!inside("0.0.0.0/0", "::1"))
+  assert(inside("2001:db8::/32", "2001:db8:ffff::1"))
+  assert(!inside("2001:db8::/32", "2001:db9::1"))
+  assert(inside("203.0.113.7/32", "203.0.113.7"))
+  assert_eq(range_why("10.0.0.1/8"), "not an IP range: the address has bits set after the first 8; the range is 10.0.0.0/8")
+  assert_eq(range_why("10.0.0.0/33"), "not an IP range: the length after '/' is from 0 to 32")
+  assert_eq(range_why("10.0.0.0/08"), "not an IP range: the length after '/' is from 0 to 32")
+}
+
+// Whether a list of ranges and addresses lets the address in.
+fn allows(items: Array[String], text: String) -> Result[Bool, String] = match ip.set(items) {
+  Ok(s) => match ip.parse(text) {
+    Ok(a) => Ok(s.contains(a))
+    Err(e) => Err("${e}")
+  }
+  Err(e) => Err("${e}")
+}
+
+test "a list lets in what it says" {
+  let list = ["10.0.0.0/8", "203.0.113.7", "2001:db8::/32"]
+  assert_eq(allows(list, "203.0.113.7"), Ok(true))
+  assert_eq(allows(list, "203.0.113.8"), Ok(false))
+  assert_eq(allows(list, "2001:db8::5"), Ok(true))
+  assert_eq(allows(["10.0.0.0/8", "nope"], "10.0.0.1"), Err("item 1: not an IP address: expected a number from 0 to 255 at character 1"))
+  let read: Result[Access, json.Error] = json.read("{\"allowed\": [\"10.0.0.0/8\"]}")
+  assert(read.is_ok())
+}
+
+// What went wrong elsewhere: a part with a 0 before it, read as octal by
+// some and decimal by others (Go's net.ParseIP before 1.17, and the SSRF
+// checks it let through); an IPv4 address written as IPv6, which a list of
+// IPv4 ranges did not refuse; forms that some readers take (`127.1`,
+// `0x7f.0.0.1`, a number alone); a zone.
+test "what other readers took" {
+  assert_eq(shown("010.0.0.1"), "not an IP address: a part of an IPv4 address starts with 0, which some read as octal")
+  assert_eq(shown("127.1"), "not an IP address: an IPv4 address has four parts")
+  assert_eq(shown("0x7f.0.0.1"), "not an IP address: unexpected character at character 2")
+  assert_eq(shown("2130706433"), "not an IP address: a part of an IPv4 address is more than 255")
+  assert_eq(shown("256.0.0.1"), "not an IP address: a part of an IPv4 address is more than 255")
+  assert_eq(shown("1.2.3.4."), "not an IP address: unexpected character at character 8")
+  assert_eq(shown("fe80::1%eth0"), "not an IP address: a zone (`%`) is not taken")
+  assert_eq(shown("1::2::3"), "not an IP address: `::` is written once at most")
+  assert_eq(shown("1:2:3:4:5:6:7"), "not an IP address: IPv6 has eight groups")
+  assert_eq(shown("12345::"), "not an IP address: a group of IPv6 is 1 to 4 hex digits, at character 1")
+  assert_eq(shown(""), "not an IP address: it is empty")
+  // The IPv4 address written as IPv6 is the IPv4 address.
+  assert(inside("::ffff:0:0/96", "1.2.3.4"))
+  assert_eq(allows(["127.0.0.0/8"], "::ffff:127.0.0.1"), Ok(true))
+  assert_eq(allows(["::ffff:10.0.0.0/104"], "10.1.2.3"), Ok(true))
+}

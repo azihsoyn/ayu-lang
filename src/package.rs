@@ -411,6 +411,7 @@ const STD: &[(&str, &[(&str, &str)])] = &[
     ("std/hash", &[("hash.ayu", include_str!("std/hash.ayu"))]),
     ("std/html", &[("html.ayu", include_str!("std/html.ayu"))]),
     ("std/http", &[("http.ayu", include_str!("std/http.ayu"))]),
+    ("std/ip", &[("ip.ayu", include_str!("std/ip.ayu"))]),
     ("std/json", &[("json.ayu", include_str!("std/json.ayu"))]),
     ("std/regex", &[("regex.ayu", include_str!("std/regex.ayu"))]),
     ("std/sjis", &[("sjis.ayu", include_str!("std/sjis.ayu"))]),

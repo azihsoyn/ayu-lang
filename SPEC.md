@@ -6360,7 +6360,7 @@ Implemented (`src/package.rs`):
     every field is hidden already.
 - A plain name means the package's own item if it has one, and otherwise the prelude's.
 - **Standard packages** are built into the compiler and imported by `std/...` paths:
-  `std/base64`, `std/config`, `std/csv`, `std/db`, `std/gzip`, `std/hash`, `std/html` (§10.4), `std/http`, `std/json`, `std/regex`, `std/sjis`, `std/toml`, `std/url`, `std/uuid` and
+  `std/base64`, `std/config`, `std/csv`, `std/db`, `std/gzip`, `std/hash`, `std/html` (§10.4), `std/http`, `std/ip`, `std/json`, `std/regex`, `std/sjis`, `std/toml`, `std/url`, `std/uuid` and
   `std/yaml` (§13.6). So a project's own directory `std` cannot be imported. An unknown `std/` path is an error that lists the
   standard packages.
 - `ayu run|test|check|build|caps` take a file or a directory:
@@ -7518,6 +7518,37 @@ fn when(text: String) -> Result[Option[Time], uuid.Error] {
   which v4 and v7 do the work of; ULID, which is no standard (a package, under `x/`).
 - `examples/uuid.ayu` tests each of the above; its readings, versions, bytes, order and
   times are those of Go's `google/uuid` on 3,500 UUIDs.
+
+**`std/ip`** is IP addresses and ranges of them, as values. It is pure.
+
+```ayu
+import "std/ip"
+
+fn allowed(list: Array[String], peer: String) -> Result[Bool, ip.Error] {
+  let set = ip.set(list)?    // ["203.0.113.0/24", "2001:db8::/32", "198.51.100.9"]
+  Ok(set.contains(ip.parse(peer)?))
+}
+```
+
+- **An address is read one way.** IPv4 is four numbers from 0 to 255 and none with a 0
+  before it: `010.0.0.1` is an error, since some readers take it as octal and others as
+  decimal (Go's `net.ParseIP` did before 1.17, and SSRF checks were passed so). `127.1`,
+  `0x7f.0.0.1` and a number alone are errors. IPv6 is as RFC 4291 writes it; a zone
+  (`%eth0`) is an error. It is written as RFC 5952 says (`2001:db8::1`).
+- **An IPv4 address is one value however it is written**: `::ffff:1.2.3.4`, as a
+  listener for both gives an IPv4 peer, is `1.2.3.4`, and an IPv4 range contains it.
+  Go's `netip` keeps them apart, so a list of IPv4 ranges does not refuse the other form.
+- `ip.prefix("10.0.0.0/8")` is a range; one with bits set after its length
+  (`10.0.0.1/8`) is an error that says the range meant. `ip.set(items)` is a list of
+  ranges and addresses, and reads from JSON as one (`allowed: ip.Set` in settings).
+  `a.is_private()`, `is_loopback()`, `is_link_local()`, `is_unspecified()`.
+- An `Addr` and a `Prefix` are ordered, keys of a `Map`, and JSON as their text.
+- *(later)* The address of a request's peer (`req.peer`), and the client's address
+  through trusted proxies (`req.client_ip(proxies: set)`, reading `X-Forwarded-For` from
+  the right, and only as far as the proxies it names).
+- `examples/ip.ayu` tests each of the above. On 4,000 addresses it reads and writes
+  what Go's `netip` does (after `Unmap`), and on 5,400 ranges and addresses it says
+  what `Prefix.Contains` says.
 
 **`std/csv`** reads and writes rows of text with commas between (RFC 4180). It is
 pure, but for its folds over a file.

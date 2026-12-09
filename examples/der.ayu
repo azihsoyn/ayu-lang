@@ -1,0 +1,186 @@
+// std/der: ASN.1 values in DER, and the PEM text they travel in.
+//
+//   ayu run examples/der.ayu
+//   ayu test examples/der.ayu
+
+import "std/der"
+import "std/hash"
+
+// A certificate made for this example (`openssl req -x509 -newkey rsa:2048`).
+fn certificate() -> String =
+  "-----BEGIN CERTIFICATE-----\n" +
+    "MIICyDCCAbACCQDiJ1yEBOOGSTANBgkqhkiG9w0BAQsFADAlMREwDwYDVQQDDAhh\n" +
+    "eXUgdGVzdDEQMA4GA1UECgwHRXhhbXBsZTAgFw0yNjEyMDkxNzM2NTdaGA8yMTI2\n" +
+    "MTExNTE3MzY1N1owJTERMA8GA1UEAwwIYXl1IHRlc3QxEDAOBgNVBAoMB0V4YW1w\n" +
+    "bGUwggEiMA0GCSqGSIb3DQEBAQUAA4IBDwAwggEKAoIBAQC/utinIDx1hqQvpuia\n" +
+    "qc06aNOwcCDbA6DIeOv8IEViPEXGYsVonBM2XNo+WHpnp2I2C3VVOHU4yqn4tr91\n" +
+    "81hbmhOYKHQrOjyJkmkMr2lmGVvBqG5YVHqKTMrl4BMmJI7dREpC47ELudMocl7B\n" +
+    "XDnMpQ2waAqqzgwR2MiHRf65D6OjjvrYzOUom/v4AbnE4U0UQad+iHe3xh5C/emE\n" +
+    "PTdkWtRX90FQ/5UHc22CeYkYtINpr0oOhI/kO7CzdhopOmB+pxZOwl5IU/+xV3Uf\n" +
+    "3tvINU+4rarFX7D8A0aDWt9/abN1k7TxvYgydRONZYTBWOTBKQV8nr0IYLupvfeu\n" +
+    "04xlAgMBAAEwDQYJKoZIhvcNAQELBQADggEBAI4yS7bm06LBvpHCjUXEr6j6oTi1\n" +
+    "0HJADNDhiE4rDNal1E0qRFNkPn0rt2vVC6sjwUHJvnKOx73FfA0BaRJxHy3YBrRO\n" +
+    "tLuRMvrthIQxcELfUGwkxEEKQkqmTMCDj/K836hFNTH5R9TJGLZuMgkDfUqf+FD/\n" +
+    "3hMFptWrTqTLNS35J0Du4wgtgzf4IFf11YTAAwxscF0j/acUhhMpkcNPQYbHAUnQ\n" +
+    "5EGuc7XF6MaPyGBfwlJuIdIdRQ6+981r8l6a2F6ZJEcekm5wEADU6TJvMYYmZDNu\n" +
+    "DwyPknSHwGXHgcpfdk1fXbCVbt39gsT7GM57dQBtedgvKqrIKCZChkHmyYQ=\n" +
+    "-----END CERTIFICATE-----\n"
+
+// The RSA public key of a certificate: its modulus and exponent, from
+// tbsCertificate.subjectPublicKeyInfo (RFC 5280).
+fn rsa_key(cert: der.Value) -> Option[(der.Value, der.Value)] {
+  let tbs = match cert {
+    der.Sequence(parts) => parts.at(0)
+    _ => return None
+  }
+  let fields = match tbs {
+    der.Sequence(f) => f
+    _ => return None
+  }
+  // version [0], serial, signature, issuer, validity, subject, then the key.
+  let first = match fields.at(0) {
+    der.Tagged(_, _) => 1
+    _ => 0
+  }
+  let (algorithm, key) = match fields.at(first + 5) {
+    der.Sequence(spki) => (spki.at(0), spki.at(1))
+    _ => return None
+  }
+  match algorithm {
+    der.Sequence(a) => if a.at(0) != der.Oid("1.2.840.113549.1.1.1") { return None }
+    _ => return None
+  }
+  let bits = match key {
+    der.BitString(bytes, 0) => bytes
+    _ => return None
+  }
+  match der.read(bits) {
+    Ok(der.Sequence(ne)) => if ne.len() == 2 { Some((ne.at(0), ne.at(1))) } else { None }
+    _ => None
+  }
+}
+
+pub fn main() with Stdio {
+  match der.pem(certificate()) {
+    Ok(blocks) => {
+      let block = blocks.at(0)
+      match der.read(block.bytes) {
+        Ok(cert) => match rsa_key(cert) {
+          Some((der.Integer(n), e)) => print("${block.label}: an RSA key of ${(n.len() - 1) * 8} bits, exponent ${der.small(e)}")
+          _ => print("not an RSA certificate")
+        }
+        Err(e) => print("${e}")
+      }
+    }
+    Err(e) => print("${e}")
+  }
+}
+
+// What `read` says of bytes written in hex.
+fn read_hex(text: String) -> String = match der.read(hash.from_hex(text).unwrap_or(Bytes.new())) {
+  Ok(_) => "ok"
+  Err(e) => "${e}"
+}
+
+test "a certificate reads, and writes back to the same bytes" {
+  let blocks = der.pem(certificate()).unwrap_or([])
+  assert_eq(blocks.len(), 1)
+  assert_eq(blocks.at(0).label, "CERTIFICATE")
+  let cert = der.read(blocks.at(0).bytes)
+  assert(cert.is_ok())
+  match cert {
+    Ok(c) => {
+      assert_eq(der.write(c), blocks.at(0).bytes)
+      match rsa_key(c) {
+        Some((der.Integer(n), e)) => {
+          assert_eq(n.len(), 257)
+          assert_eq(hash.hex(n.subbytes(0, 8)), "00bfbad8a7203c75")
+          assert_eq(der.small(e), Some(65537))
+        }
+        _ => assert(false)
+      }
+    }
+    Err(_) => assert(false)
+  }
+}
+
+test "values write as DER, and read back" {
+  let v = der.Sequence([der.integer(0), der.integer(127), der.integer(128), der.integer(-129), der.Boolean(true), der.Null, der.Oid("1.2.840.113549.1.1.11"), der.Text(12, "鮎"), der.OctetString(Bytes.new().push(1)), der.BitString(Bytes.new().push(128), 7)])
+  assert_eq(hash.hex(der.write(v)), "302a" + "020100" + "02017f" + "02020080" + "0202ff7f" + "0101ff" + "0500" + "06092a864886f70d01010b" + "0c03e9ae8e" + "040101" + "03020780")
+  assert(der.read(der.write(v)) == Ok(v))
+  assert_eq(hash.hex(der.write(der.integer_unsigned(Bytes.new().push(0).push(0).push(200)))), "020200c8")
+  assert_eq(der.small(der.integer(-129)), Some(-129))
+  // A SET is written in DER's order, whatever order it is given in.
+  assert_eq(hash.hex(der.write(der.Set([der.integer(2), der.integer(1)]))), "3106020101020102")
+}
+
+// BER's other ways of writing a value, refused (CVE-2006-4339 and BERserk
+// hid forged signatures in them).
+test "lengths are written one way" {
+  assert_eq(read_hex("0480"), "byte 1: an indefinite length (BER), which DER does not have")
+  assert_eq(read_hex("048101aa"), "byte 1: a length below 128 is written in one byte in DER")
+  assert_eq(read_hex("04820080" + hash.hex(Bytes.filled(128, 0))), "byte 2: a length has a zero byte in front, which DER does not write")
+  assert_eq(read_hex("0485000000000101"), "byte 1: a length written in more than 4 bytes")
+  assert_eq(read_hex("04ff"), "byte 1: a length of the reserved form 0xFF")
+}
+
+test "values are written one way" {
+  assert_eq(read_hex("020200ff"), "ok")
+  assert_eq(read_hex("0202007f"), "byte 2: an INTEGER with a byte in front it does not need, which DER does not write")
+  assert_eq(read_hex("0202ff80"), "byte 2: an INTEGER with a byte in front it does not need, which DER does not write")
+  assert_eq(read_hex("0200"), "byte 0: an INTEGER of no bytes")
+  assert_eq(read_hex("010101"), "byte 2: a BOOLEAN that is neither 0x00 nor 0xFF")
+  assert_eq(read_hex("2403040101"), "byte 0: a value of this type written as constructed (BER cuts strings so), which DER does not do")
+  assert_eq(read_hex("030208ff"), "byte 2: a BIT STRING with 8 unused bits")
+  assert_eq(read_hex("030201ff"), "byte 3: a BIT STRING whose unused bits are not 0")
+  assert_eq(read_hex("3106020102020101"), "byte 0: a SET whose elements are not in the order DER writes them")
+  assert_eq(read_hex("0603808001"), "byte 2: an OBJECT IDENTIFIER arc with a zero in front, which DER does not write")
+  assert_eq(read_hex("06022a86"), "byte 3: an OBJECT IDENTIFIER whose last arc was cut off")
+  assert_eq(read_hex("1f1e00"), "byte 0: a tag's number below 31 is written in its first byte in DER")
+  assert_eq(read_hex("170d3236313231303132303030305a"), "ok")
+  assert_eq(read_hex("170b323631323130313230305a"), "byte 2: a UTCTime that is not YYMMDDHHMMSSZ")
+}
+
+test "what is read is bounded" {
+  // A length of 2 GiB with nothing after it: an error, and nothing made.
+  assert_eq(read_hex("04847fffffff"), "byte 0: a length runs past the end: 2147483647 bytes, where 0 are left")
+  assert_eq(read_hex(""), "byte 0: a value was cut off: there is no tag")
+  assert_eq(read_hex("020101ff"), "byte 3: there are bytes after the value")
+  // 33 SEQUENCEs, one in another, and 32.
+  var deep = "3000"
+  var size = 0
+  for _ in 0..32 {
+    size = size + 2
+    deep = "30" + hash.hex(Bytes.new().push(size)) + deep
+  }
+  assert_eq(read_hex(deep), "byte 64: values nest more than 32 deep")
+  assert_eq(read_hex(deep.substring(4, deep.len())), "ok")
+}
+
+test "PEM blocks, with text between them" {
+  let text = "a note\r\n-----BEGIN THING-----\r\n AQID \r\n-----END THING-----\r\nmore\n-----BEGIN OTHER-----\nBA==\n-----END OTHER-----\n"
+  match der.pem(text) {
+    Ok(blocks) => {
+      assert_eq(blocks.len(), 2)
+      assert(blocks.at(0) == der.Block { label: "THING", bytes: Bytes.new().push(1).push(2).push(3) })
+      assert_eq(blocks.at(1).label, "OTHER")
+    }
+    Err(_) => assert(false)
+  }
+  let bytes = Bytes.filled(100, 7)
+  assert(der.pem(der.to_pem("DATA", bytes)) == Ok([der.Block { label: "DATA", bytes: bytes }]))
+  assert(der.pem("no blocks") == Ok([]))
+}
+
+test "a PEM block that is not one is an error, which does not show its content" {
+  let wrong = fn(text: String) -> String {
+    match der.pem(text) {
+      Ok(_) => "ok"
+      Err(e) => "${e}"
+    }
+  }
+  assert_eq(wrong("-----BEGIN A-----\nAQID\n-----END B-----\n"), "byte 23: an END line whose label is not its BEGIN line's")
+  assert_eq(wrong("-----BEGIN A-----\nAQID\n"), "byte 0: a PEM block with no END line")
+  assert_eq(wrong("-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nAQID\n-----END RSA PRIVATE KEY-----\n"), "byte 32: a PEM block with headers (an encrypted key of RFC 1421's form), which is not read")
+  assert_eq(wrong("-----BEGIN A-----\nsecret!\n-----END A-----\n"), "byte 0: a PEM block whose content is not base64")
+}

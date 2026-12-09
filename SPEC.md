@@ -6843,7 +6843,7 @@ Implemented (`src/package.rs`):
     every field is hidden already.
 - A plain name means the package's own item if it has one, and otherwise the prelude's.
 - **Standard packages** are built into the compiler and imported by `std/...` paths:
-  `std/args`, `std/base64`, `std/config`, `std/csv`, `std/db`, `std/gzip`, `std/hash`, `std/html` (§10.4), `std/http`, `std/ip`, `std/json`, `std/process`, `std/regex`, `std/signal`, `std/sjis`, `std/toml`, `std/url`, `std/uuid`, `std/yaml` and
+  `std/args`, `std/base64`, `std/config`, `std/csv`, `std/db`, `std/der`, `std/gzip`, `std/hash`, `std/html` (§10.4), `std/http`, `std/ip`, `std/json`, `std/process`, `std/regex`, `std/signal`, `std/sjis`, `std/toml`, `std/url`, `std/uuid`, `std/yaml` and
   `std/zip` (§13.6). So a project's own directory `std` cannot be imported. An unknown `std/` path is an error that lists the
   standard packages.
 - `ayu run|test|check|build|caps` take a file or a directory:
@@ -7776,6 +7776,67 @@ fn from_the_service(key: Secret[Bytes], body: Bytes, signature: String) -> Bool 
   broken.
 - `examples/hash.ayu` tests the examples of FIPS 180-4, every case of RFC 4231, and
   the lengths around a block, where the padding changes.
+
+**`std/der`** reads and writes ASN.1 values in DER (X.690), the encoding of keys and
+certificates, and the PEM text they travel in (RFC 7468). It is pure. It is what a
+public key is read out of, a certificate's or a JWK's, before a signature is checked
+with it.
+
+```ayu run
+import "std/der"
+
+pub fn main() with Stdio {
+  // An RSA public key as PKCS#1 writes it: a SEQUENCE of the modulus and the exponent.
+  let key = der.write(der.Sequence([der.integer(3233), der.integer(17)]))
+  let text = der.to_pem("RSA PUBLIC KEY", key)
+  print(text)
+  match der.pem(text) {
+    Ok(blocks) => match der.read(blocks.at(0).bytes) {
+      Ok(der.Sequence(parts)) => print("n ${der.small(parts.at(0))}, e ${der.small(parts.at(1))}")
+      Ok(_) => print("not a SEQUENCE")
+      Err(e) => print("${e}")
+    }
+    Err(e) => print("${e}")
+  }
+}
+```
+
+```output
+-----BEGIN RSA PUBLIC KEY-----
+MAcCAgyhAgER
+-----END RSA PUBLIC KEY-----
+
+n Some(3233), e Some(17)
+```
+
+- `der.read(bytes)` is the one value in the bytes, with nothing after it, as a
+  `der.Value`: `Boolean`, `Integer` (its two's complement bytes), `BitString`,
+  `OctetString`, `Null`, `Oid` (dotted, `1.2.840.113549.1.1.1`), `Text` (the string
+  types that hold text), `Time` (UTCTime and GeneralizedTime as written), `Sequence`,
+  `Set`, `Tagged` (`[0]` and the other classes, with their content's bytes, which
+  `der.read_all` reads for an EXPLICIT tag) and `Other`. `der.write(value)` writes one,
+  a SET's elements in DER's order. `der.integer(n)`, `der.integer_unsigned(bytes)` (a
+  modulus, a JWK's `n`) and `der.small(value)` go between integers and `Integer`.
+- **DER, read one way.** BER writes one value many ways: a length in more bytes than
+  it needs or left open, an integer with a zero in front, a string cut into pieces, a
+  boolean as any byte but 0, a SET in any order. `read` refuses each of them, so the
+  bytes a signature covers are the bytes read: the forged signatures of CVE-2006-4339
+  and BERserk hid their garbage in that slack.
+- **What it reads is bounded.** A length past the end of the bytes is an error before
+  anything is made of it, a length takes at most 4 bytes, and values nest at most 32
+  deep, so no input runs it out of memory or of stack.
+- `der.pem(text)` is the blocks of a PEM text, each a label and its bytes; text between
+  blocks is passed over. A block with headers (`Proc-Type: 4,ENCRYPTED`, the old form
+  of an encrypted key), an END line with another label, and one with no END line are
+  errors. `der.to_pem(label, bytes)` writes one.
+- An error says at which byte the input is wrong, and not what is written there, and a
+  `Value` and a `Block` have no `Show`: the bytes may be a private key.
+- Checking a signature with the key, and making one, are for the runtime *(later)*,
+  as `std/hash` says. A certificate is read, not checked: whether to trust it is
+  another question.
+- `examples/der.ayu` reads a certificate made by OpenSSL and writes it back to the
+  same bytes, and tests each of BER's other ways of writing a value, the bounds, and
+  PEM.
 
 **`std/regex`** is regular expressions, matched in time linear in the text. It is pure,
 and written in Ayu.

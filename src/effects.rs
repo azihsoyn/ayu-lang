@@ -25,10 +25,12 @@ pub enum Effect {
     Db,
     /// Structured logs: `log_info(t"...")` and the other levels.
     Log,
+    /// Running other programs, the ones `[process]` lists (`std/process`).
+    Process,
 }
 
 impl Effect {
-    pub const ALL: [Effect; 11] = [
+    pub const ALL: [Effect; 12] = [
         Effect::Stdio,
         Effect::Fs,
         Effect::Net,
@@ -40,6 +42,7 @@ impl Effect {
         Effect::Dom,
         Effect::Db,
         Effect::Log,
+        Effect::Process,
     ];
 
     pub fn name(self) -> &'static str {
@@ -55,6 +58,7 @@ impl Effect {
             Effect::Dom => "Dom",
             Effect::Db => "Db",
             Effect::Log => "Log",
+            Effect::Process => "Process",
         }
     }
 
@@ -72,6 +76,7 @@ impl Effect {
             Effect::Dom => "ayu:dom",
             Effect::Db => "ayu:db",
             Effect::Log => "ayu:log",
+            Effect::Process => "ayu:process",
         }
     }
 

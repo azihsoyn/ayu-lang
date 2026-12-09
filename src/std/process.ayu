@@ -1,0 +1,129 @@
+// std/process: running other programs (SPEC §6.1, §12.5).
+//
+//   import "std/process"
+//
+//   let out = process.run(process.Command.new("git", ["log", "--oneline"]))?
+//   out.status            // 0
+//   out.stdout_text()     // Some("1a2b3c4 ...\n")
+//   process.status(process.Command.new("vim", ["notes.txt"]))?   // the editor uses the terminal
+//
+// A program runs only if `[process]` in ayu.toml lists it (`run = ["git"]`);
+// without the table, none runs. It runs as itself, never through a shell, so
+// an argument is passed as it is and cannot add a command. It gets `PATH`,
+// `HOME`, `USER`, `LANG`, `LC_*`, `TERM` and `TMPDIR` from the program's
+// environment, and what `env` sets: nothing else, so a key in the
+// environment reaches it only when the code hands it over.
+//
+// `run` waits, and gives the status and what it wrote; `status` lets it use
+// the program's own standard input, output and error, and gives the status.
+// A status is the exit code, or 128 and the signal that ended it. A task
+// that is cancelled ends the child (SIGTERM, then SIGKILL) and gets
+// `Err("cancelled")`. A recording keeps each run, and a replay runs nothing.
+
+// A program to run, with its arguments: `Command.new("git", ["status"])`.
+pub struct Command {
+  program: String
+  args: Array[String]
+  env: Array[(String, String)]
+  dir: Option[String]
+  input: Bytes
+}
+
+impl Command {
+  // `program` is a name, looked up in `PATH`, or an absolute path: as
+  // `[process]` lists it.
+  pub fn new(program: String, args: Array[String]) -> Command =
+    Command { program: program, args: args, env: [], dir: None, input: Bytes.new() }
+
+  // The variable `key` set to `value` in the child's environment.
+  pub fn env(self, key: String, value: String) -> Command =
+    Command { program: self.program, args: self.args, env: self.env.push((key, value)), dir: self.dir, input: self.input }
+
+  // Runs it in `dir` (which `[fs]`, if the program has it, must allow).
+  pub fn dir(self, dir: String) -> Command =
+    Command { program: self.program, args: self.args, env: self.env, dir: Some(dir), input: self.input }
+
+  // What `run` writes to its standard input.
+  pub fn stdin(self, input: Bytes) -> Command =
+    Command { program: self.program, args: self.args, env: self.env, dir: self.dir, input: input }
+}
+
+// What a program that `run` ran ended with.
+pub struct Output {
+  // The exit code, or 128 and the signal that ended it.
+  status: Int
+  stdout: Bytes
+  stderr: Bytes
+}
+
+impl Output {
+  pub fn success(self) -> Bool = self.status == 0
+  // What it wrote, as text; `None` if that is not UTF-8.
+  pub fn stdout_text(self) -> Option[String] = self.stdout.decode_utf8()
+  pub fn stderr_text(self) -> Option[String] = self.stderr.decode_utf8()
+}
+
+// Runs `cmd` and waits for it, with its output captured.
+pub fn run(cmd: Command) -> Result[Output, String] with Process {
+  let answer = ask("run", cmd)?
+  // `status \0 length-of-stdout \0 stdout stderr`
+  let first = zero_after(answer, 0)
+  let second = zero_after(answer, first + 1)
+  let status = number(answer.subbytes(0, first))
+  let n = number(answer.subbytes(first + 1, second))
+  let out_end = second + 1 + n
+  Ok(Output {
+    status: status,
+    stdout: answer.subbytes(second + 1, out_end),
+    stderr: answer.subbytes(out_end, answer.len())
+  })
+}
+
+// Runs `cmd` with the program's own standard input, output and error (an
+// editor, a pager), and gives its status.
+pub fn status(cmd: Command) -> Result[Int, String] with Process {
+  let answer = ask("status", cmd)?
+  Ok(number(answer.subbytes(0, zero_after(answer, 0))))
+}
+
+// The host's answer, or its error.
+fn ask(mode: String, cmd: Command) -> Result[Bytes, String] with Process {
+  var parts: Array[String] = [mode, cmd.program, cmd.dir.unwrap_or(""), "${cmd.args.len()}"]
+  for a in cmd.args { parts = parts.push(a) }
+  parts = parts.push("${cmd.env.len()}")
+  for kv in cmd.env {
+    let (k, v) = kv
+    if k.contains("=") || k == "" {
+      return Err("process: '${k}' is not a name of a variable")
+    }
+    parts = parts.push(k).push(v)
+  }
+  var request = Bytes.new()
+  for p in parts {
+    if p.contains("\0") {
+      return Err("process: an argument, a variable or a directory holds a NUL byte, which a program cannot be given")
+    }
+    request = request.concat(p.to_bytes()).push(0)
+  }
+  let n = process_run(request.concat(cmd.input))
+  if n < 0 {
+    match process_take(-1 - n).decode_utf8() {
+      Some(why) => Err(why)
+      None => Err("process: the host's error is not text")
+    }
+  } else {
+    Ok(process_take(n))
+  }
+}
+
+// The index of the first 0 byte at or after `from`, or the length.
+fn zero_after(b: Bytes, from: Int) -> Int {
+  var i = from
+  while i < b.len() && b.at(i) != 0 { i = i + 1 }
+  i
+}
+
+fn number(b: Bytes) -> Int = match b.decode_utf8() {
+  Some(text) => text.to_int().unwrap_or(-1)
+  None => -1
+}

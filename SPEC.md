@@ -1710,7 +1710,7 @@ Built-in effects:
 | `Dom` | Drawing a web page and reading the event being handled (§10.4) | `ayu:dom` functions |
 | `Db` | A database, through a driver: the host's (Postgres), or a package's (§13.6) | `ayu:db` functions |
 | `Log` | Structured logs, and turning the program's tracing on and off (§12.7) | `ayu:log` functions |
-| `Process` *(planned)* | Running other programs, the ones `[process]` lists (§12.5) | `ayu:process` functions |
+| `Process` | Running other programs, the ones `[process]` lists (§12.5) | `ayu:process` functions |
 | `Panic` | `panic`, and any trapping operation the verifier cannot rule out | (none) |
 | `Diverge` | Loops or recursion the verifier cannot prove terminate | (none) |
 
@@ -1955,7 +1955,7 @@ Rules:
     host and return its length, so that the guest allocates exactly as much
     (`fs_take(n)`). Every result is recorded by `ayu run --record` (§12.8).
 - **Current status.** The capability effects (`Stdio`, `Fs`, `Net`, `Clock`, `Random`,
-  `Env`, `Spawn`, `Ffi`, `Dom`, `Db`, `Log`) are checked. `Panic` and `Diverge` are reserved. They will be
+  `Env`, `Spawn`, `Ffi`, `Dom`, `Db`, `Log`, `Process`) are checked. `Panic` and `Diverge` are reserved. They will be
   tracked once the verifier can rule out traps and non-termination (roadmap step 10). Until
   then, "pure" means "uses no capabilities".
 - **Proofs.** Only pure functions, meaning functions with no `with` clause, may be used in
@@ -2000,7 +2000,8 @@ dom_text dom_value env_arg env_list env_lookup env_take eprint error failed file
 fs_append fs_chunk fs_commit fs_create fs_list fs_range fs_read fs_stat fs_take
 fs_take_bytes fs_write hash_seed http_begin http_chunk http_close http_finish http_open
 http_range http_send http_take http_write is_open listen listen_on log_write
-monotonic_ns now_ns port print random_bits read read_bytes secure_bits set_deadline sleep
+monotonic_ns now_ns port print process_run process_take random_bits read read_bytes secure_bits
+set_deadline sleep
 stdin_read stdin_take stdio_is_terminal
 trace_enable trace_flags trace_ratio trace_sample unique_now_ns write write_bytes
 ```
@@ -5026,7 +5027,8 @@ n_plus_one = "allow"
     admin server of §12.9, the export of a trace to `OTEL_EXPORTER_OTLP_ENDPOINT`).
     The HTTP client has no proxy setting, so there is no other way out to check. Plugins
     (§10.7) keep their own grants. *(later)* The rest of §16, "Where the network goes".
-- `[process]` *(planned)* says which other programs the program may run. It is to
+- `[process]` says which other programs the program may run (`src/procs.rs`, the host's
+  side in `src/runtime/process.rs`). It is to
   `Process` (§6.1) what `[fs]` is to `Fs`, with one difference: **without it, nothing
   runs**. A program that may start any command can do anything its user can, so the
   list is never implied:
@@ -5054,19 +5056,24 @@ n_plus_one = "allow"
   - **The API** (`std/process`): `Command.new(program, args)`, with `.env(k, v)`,
     `.dir(path)` and `.stdin(bytes)`; `process.run(cmd) -> Result[Output, String]`, which
     waits and gives the exit status, standard output and standard error (as `Bytes`,
-    with `.text()`); and `process.status(cmd)`, which lets the child use the program's
-    own standard input, output and error (an editor, a pager) and gives its exit status.
+    with `.stdout_text()` and `.stderr_text()`); and `process.status(cmd)`, which lets
+    the child use the program's own standard input, output and error (an editor, a
+    pager) and gives its exit status. A status is the exit code, or 128 and the signal
+    that ended the child, as a shell says. Only `std/process` calls the builtins beneath
+    it, `process_run` and `process_take`. The call waits in the task that made it, as a
+    read of a file does: on greent the other tasks go on (§8.4).
     A cancelled task (§8.2) or a deadline (`school(deadline:)`) ends the child: SIGTERM,
     and after the grace period SIGKILL. *(later)* A child whose output is read as it
     comes, and pipes between children.
-  - **A recording keeps each run**: the command, the environment it was given (values
-    of the variables named in `AYU_RECORD_REDACT` redacted, §12.8), the status and the
-    output. A replay answers from it and runs nothing.
+  - **A recording keeps each run** (`process.run`): the command, the environment it was
+    given (values of the variables named in `AYU_RECORD_REDACT` redacted, §12.8), what
+    it was given on standard input, the status and the output. A replay answers from it
+    and runs nothing.
   - **Under `ayu test`** a program is run only when the test is given `Process`, and the
     test is never cached (§13.5). *(later)* A fake for a command in a test.
-  - `ayu caps` lists `[process]` and the functions that use `Process`; a hot swap
-    (§12.9) whose list grows asks as one whose `[net]` grows does. In a browser there is
-    no `Process`.
+  - `ayu caps` lists the functions that use `Process`. *(later)* It lists `[process]`
+    too, and a hot swap (§12.9) whose list grows asks as one whose `[net]` grows does.
+    In a browser there is no `Process`.
 - `[fs]` says where the files are: the directories the program may read and write
   (`src/dirs.rs`). It is to `Fs` what `[net]` is to `Net`: `Fs` (§6.1) says that a
   function may touch files, and `[fs]` says which, which a type cannot, since a path
@@ -6455,7 +6462,7 @@ Implemented (`src/package.rs`):
     every field is hidden already.
 - A plain name means the package's own item if it has one, and otherwise the prelude's.
 - **Standard packages** are built into the compiler and imported by `std/...` paths:
-  `std/args`, `std/base64`, `std/config`, `std/csv`, `std/db`, `std/gzip`, `std/hash`, `std/html` (§10.4), `std/http`, `std/ip`, `std/json`, `std/regex`, `std/sjis`, `std/toml`, `std/url`, `std/uuid`, `std/yaml` and
+  `std/args`, `std/base64`, `std/config`, `std/csv`, `std/db`, `std/gzip`, `std/hash`, `std/html` (§10.4), `std/http`, `std/ip`, `std/json`, `std/process`, `std/regex`, `std/sjis`, `std/toml`, `std/url`, `std/uuid`, `std/yaml` and
   `std/zip` (§13.6). So a project's own directory `std` cannot be imported. An unknown `std/` path is an error that lists the
   standard packages.
 - `ayu run|test|check|build|caps` take a file or a directory:
@@ -6552,7 +6559,8 @@ Implemented (`src/module.rs`), as `go get` does it but without a proxy:
     under [net], or take it out of the dependency's entry`. At run time the host holds
     each call to the lists of the module whose code makes it (§12.5, "Each module held
     to its own lists").
-  - **Programs** *(planned)*. A module granted `Process` is given the programs it runs,
+  - **Programs** *(later)*. Until then a module granted `Process` runs what the
+    program's `[process]` lists. A module granted `Process` is given the programs it runs,
     with `[process]`'s key: `{ version = "v2.0.0", caps = ["Process"], process =
     ["git"] }`. Each must be in the program's `[process]` too, or the build fails naming
     both; a module granted `Process` without the key runs nothing.

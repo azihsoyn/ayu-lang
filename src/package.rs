@@ -443,6 +443,10 @@ const STD: &[(&str, &[(&str, &str)])] = &[
     ("std/http", &[("http.ayu", include_str!("std/http.ayu"))]),
     ("std/ip", &[("ip.ayu", include_str!("std/ip.ayu"))]),
     ("std/json", &[("json.ayu", include_str!("std/json.ayu"))]),
+    (
+        "std/process",
+        &[("process.ayu", include_str!("std/process.ayu"))],
+    ),
     ("std/regex", &[("regex.ayu", include_str!("std/regex.ayu"))]),
     ("std/sjis", &[("sjis.ayu", include_str!("std/sjis.ayu"))]),
     ("std/toml", &[("toml.ayu", include_str!("std/toml.ayu"))]),

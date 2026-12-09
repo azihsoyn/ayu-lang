@@ -7833,6 +7833,12 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 }
             }
             ExprKind::Ctor(name, args) => {
+                if args.is_empty()
+                    && let Some(n) = self.ctor_arity(name)
+                    && n > 0
+                {
+                    return self.ctor_value(name, n, None, span);
+                }
                 let Some(&(adt, vi)) = find(&self.g.ctors, &self.decl.package, name) else {
                     if find(&self.g.type_names, &self.decl.package, name).is_some() {
                         return self.err(span, format!("'{name}' is a struct; create it with `{name} {{ field: value, ... }}`"));
@@ -8361,8 +8367,50 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 body,
             } => self.lambda(params, ret.as_ref(), effects, body, expected, e.span),
             ExprKind::Var(name) => self.var_expr(name, expected, e.span),
+            ExprKind::Ctor(name, args) if args.is_empty() => match self.ctor_arity(name) {
+                Some(n) if n > 0 => self.ctor_value(name, n, expected, e.span),
+                _ => self.expr(e),
+            },
             _ => self.expr(e),
         }
+    }
+
+    /// How many fields the constructor `name` has, if it is one.
+    fn ctor_arity(&self, name: &str) -> Option<usize> {
+        let &(adt, vi) = find(&self.g.ctors, &self.decl.package, name)?;
+        match &self.g.adts[adt].kind {
+            AdtKind::Enum { variants } => Some(variants[vi].fields.len()),
+            _ => None,
+        }
+    }
+
+    /// A constructor with fields used as a value: the function that makes
+    /// one, `fn(a, b) { Name(a, b) }`, its parameters in the fields' order.
+    /// Its types are the fields', or for a generic enum those `expected`
+    /// gives, else what the uses of the value infer.
+    fn ctor_value(
+        &mut self,
+        name: &str,
+        n: usize,
+        expected: Option<Ty>,
+        span: Span,
+    ) -> Result<TExpr, CompileError> {
+        let params: Vec<(String, Option<TypeExpr>, Span)> =
+            (0..n).map(|i| (format!("${i}"), None, span)).collect();
+        let body = Expr {
+            kind: ExprKind::Ctor(
+                name.to_string(),
+                params
+                    .iter()
+                    .map(|(p, _, _)| Expr {
+                        kind: ExprKind::Var(p.clone()),
+                        span,
+                    })
+                    .collect(),
+            ),
+            span,
+        };
+        self.lambda(&params, None, &[], &body, expected, span)
     }
 
     /// A variable, or a function used as a value: `fn(a, b) { name(a, b) }`.

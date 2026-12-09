@@ -1581,6 +1581,31 @@ fn tour(n: Int, shape: Shape, xs: List[Int]) -> Float with Stdio {
     made from a function declared with labelled parameters (§6). One generic over
     capabilities is instantiated where it is used, from the function type expected there,
     as the lambda `fn(x) { name(x) }` would be: `under(add_one, double)` above.
+  - So can a constructor with fields: `Typed` is `fn(String) -> Msg`, as `fn(s) {
+    Typed(s) }` would be, its parameters the fields in order (by position, even where
+    the fields are named). A generic one takes its types from the function type expected
+    there, or from its uses; with neither, the compiler asks for an annotation. A
+    constructor without fields is still a value.
+
+    ```ayu run
+    enum Msg derives Show {
+      Typed(String)
+      Moved(x: Int, y: Int)
+    }
+
+    pub fn main() with Stdio {
+      print("${["a", "b"].map(Typed)}")
+      let move: fn(Int, Int) -> Msg = Moved
+      print("${move(1, 2)}")
+      print("${Some(3).map(Some)}")
+    }
+    ```
+
+    ```output
+    [Typed(a), Typed(b)]
+    Moved(1, 2)
+    Some(Some(3))
+    ```
   - **Implemented so far:** all of the above, including closures returned from functions,
     nested closures, and closures passed to spawned tasks. Parameter types come from
     annotations or from the function type a closure is passed as (`xs.map(fn(x) { ... })`),
@@ -3829,8 +3854,7 @@ pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
   typed in it. A child without a key is matched by its place, as before.
 - Not yet: more events and
   their data (keys, checkboxes), the command that calls the page's server (§10.6) and
-  subscriptions, a
-  constructor used as a function (`on_input(Typed)`), and threads, which need
+  subscriptions, and threads, which need
   `SharedArrayBuffer` and cross-origin isolation. Tracing to the browser's performance
   timeline is also not done yet.
 
@@ -4105,8 +4129,7 @@ What it is built from, after stage 1:
 1. **Commands in `std/html`** *(done, §10.4)*: `html.program`, whose `update` returns
    `(S, Array[Cmd[M]])`, with timers and `to_js`. The call to the server is to be
    performed through `ayu:fetch`, which `ayu.js` implements with `fetch`.
-2. **A constructor used as a function** (also in §10.4's list), for `Added` above. Until
-   then: `fn(r) { Added(r) }`.
+2. **A constructor used as a function** *(done, §5)*: `Added` for `fn(r) { Added(r) }`.
 3. **A public type with private insides** (done: `opaque` and `private`, §13.1), so
    that only `std/http` makes an `Endpoint` and only `std/html` and `std/http` a `Cmd`; `std/json` can use the same
    (§13.6, the plan for speed).

@@ -1,0 +1,50 @@
+// Commands
+//
+// `update` is pure, so it cannot wait or call anything itself. It can say
+// what is to happen: with the next state it returns *commands*, values that
+// `std/html` carries out once the page is drawn. `html.after(ms, msg)` sends
+// `msg` after so many milliseconds. `[]` is nothing to do, and `[a, b]` is
+// both.
+//
+// `main` uses `html.program(init, update, view)`: `init` is the first state,
+// with what to do once it is shown.
+//
+// Press **Run**, then **Start**. A command is a value, so the test checks
+// what `update` asked for without waiting a second.
+
+import "std/html"
+
+enum Msg derives Eq, Show {
+  Start
+  Tick
+}
+
+// The seconds left; 0 when the countdown is not running.
+fn update(left: Int, msg: Msg) -> (Int, Array[html.Cmd[Msg]]) =
+  match msg {
+    // One countdown at a time.
+    Start if left > 0 => (left, [])
+    Start => (5, [html.after(1000, Tick)])
+    Tick if left > 1 => (left - 1, [html.after(1000, Tick)])
+    Tick => (0, [])
+  }
+
+fn view(left: Int) -> html.Html[Msg] =
+  html.div([], [
+    html.p([], [html.text(if left > 0 { "${left} seconds left" } else { "Ready" })]),
+    html.button([html.on_click(Start)], [html.text("Start")]),
+  ])
+
+pub fn main() -> html.App[Int, Msg] with Dom = html.program((0, []), update, view)
+
+test "a start counts down, a second at a time" {
+  let (left, cmds) = update(0, Start)
+  assert_eq(left, 5)
+  assert_eq(cmds, [html.after(1000, Tick)])
+  assert_eq(update(left, Tick), (4, [html.after(1000, Tick)]))
+  assert_eq(update(1, Tick), (0, []))
+}
+
+test "a second start does nothing" {
+  assert_eq(update(3, Start), (3, []))
+}

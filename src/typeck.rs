@@ -137,7 +137,7 @@ pub enum Builtin {
     ConnUnmark,
     /// Whether this thread's last `Net` call failed (for building `Err`).
     NetFailed,
-    /// That call's error message, at most `ERROR_CAP` bytes.
+    /// That call's error message, of any length.
     NetError,
     // The `Dom` builtins, which `std/html` draws a page with (SPEC §10.4).
     // The host builds a description of the page from these calls and, at
@@ -328,7 +328,8 @@ pub enum Builtin {
     HttpFinish,
 }
 
-/// The most bytes of an error message from the host.
+/// The room first made for an error message from the host; a longer one
+/// is asked for again.
 pub const ERROR_CAP: u32 = 512;
 
 /// The most bytes one `conn.read()` returns.

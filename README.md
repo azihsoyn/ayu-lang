@@ -399,15 +399,15 @@ in idiomatic Rust, and checks that they agree. On an arm64 laptop:
 
 ```text
 benchmark      ayu run       rust    ratio
-fib           125.1 ms    56.0 ms     2.2x    calls and arithmetic
-trees          85.9 ms   238.2 ms     0.4x    allocation and reference counting
-maps           33.6 ms     7.8 ms     4.3x    the persistent Map against BTreeMap
-words          18.8 ms     5.2 ms     3.6x    text counted in a Map with String keys
+fib            82.5 ms    53.7 ms     1.5x    calls and arithmetic
+trees          79.8 ms   234.6 ms     0.3x    allocation and reference counting
+maps            5.2 ms     3.0 ms     1.8x    a hash table written in Ayu against HashMap
+words           4.8 ms     2.8 ms     1.7x    text counted in a Map with String keys
 ```
 
-Plain loops and calls are within about 2x of Rust, allocating trees is faster, and
-collections and text are about 4x behind; linked lists against a `Vec` are far behind,
-which is what `Array[T]` is for. [bench/README.md](bench/README.md) has all the programs, what
+Plain loops, calls, maps and text are within about 2x of Rust, arrays and linked lists a
+little over 2x behind, and allocating trees is faster.
+[bench/README.md](bench/README.md) has all the programs, what
 each column measures, and how to compare two versions of the compiler.
 
 ## Development

@@ -61,24 +61,46 @@ func collatz() int64 {
 	return at*1000 + best
 }
 
+// A linked list as Ayu's `List` is one: a cell for each element.
+type cell struct {
+	value int64
+	next  *cell
+}
+
+// On linked lists, as the Ayu program is: one made of 100,000 numbers, mapped
+// and filtered in its own cells (what Ayu does with a list nobody else
+// holds), and a reversed copy of the result folded.
 func lists() int64 {
 	var total int64
 	for round := int64(0); round < listRounds; round++ {
-		xs := make([]int64, 100_000)
-		for i := range xs {
-			xs[i] = int64(i)
+		var xs *cell
+		for value := int64(99_999); value >= 0; value-- {
+			xs = &cell{value, xs}
 		}
-		ys := make([]int64, 0, len(xs))
-		for _, x := range xs {
-			if y := x*3 + round; y%2 == 0 {
-				ys = append(ys, y)
+		for at := xs; at != nil; at = at.next {
+			at.value = at.value*3 + round
+		}
+		ys := xs
+		for at := &ys; *at != nil; {
+			if (*at).value%2 == 0 {
+				at = &(*at).next
+			} else {
+				*at = (*at).next
 			}
 		}
-		var folded int64
-		for _, y := range slices.Backward(ys) {
-			folded += y % 1000
+		var reversed *cell
+		for at := ys; at != nil; at = at.next {
+			reversed = &cell{at.value, reversed}
 		}
-		total += folded + int64(len(ys))
+		var folded int64
+		for at := reversed; at != nil; at = at.next {
+			folded += at.value % 1000
+		}
+		var length int64
+		for at := ys; at != nil; at = at.next {
+			length++
+		}
+		total += folded + length
 	}
 	return total
 }

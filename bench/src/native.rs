@@ -34,17 +34,81 @@ pub fn collatz() -> i64 {
     at * 1000 + best
 }
 
+/// A linked list as Ayu's `List` is one: a cell for each element, owned by
+/// the one before it.
+struct Cell {
+    value: i64,
+    next: Link,
+}
+
+type Link = Option<Box<Cell>>;
+
+struct LinkedList(Link);
+
+impl Drop for LinkedList {
+    /// Cell by cell: dropping the first would drop the rest by recursion,
+    /// 100,000 deep.
+    fn drop(&mut self) {
+        let mut next = self.0.take();
+        while let Some(mut cell) = next {
+            next = cell.next.take();
+        }
+    }
+}
+
+/// On linked lists, as the Ayu program is: one made of 100,000 numbers,
+/// mapped and filtered (in its own cells, which is what Ayu does with a list
+/// nobody else holds), and a reversed copy of the result folded.
 pub fn lists() -> i64 {
     let mut total = 0;
     for round in 0..black_box(20) {
-        let xs: Vec<i64> = (0..100_000).collect();
-        let ys: Vec<i64> = xs
-            .iter()
-            .map(|x| x * 3 + round)
-            .filter(|x| x % 2 == 0)
-            .collect();
-        let folded = ys.iter().rev().fold(0, |acc, x| acc + x % 1000);
-        total += folded + ys.len() as i64;
+        let mut xs = LinkedList(None);
+        for value in (0..100_000).rev() {
+            xs.0 = Some(Box::new(Cell {
+                value,
+                next: xs.0.take(),
+            }));
+        }
+        // map
+        let mut at = &mut xs.0;
+        while let Some(cell) = at {
+            cell.value = cell.value * 3 + round;
+            at = &mut cell.next;
+        }
+        // filter
+        let mut ys = xs;
+        let mut at = &mut ys.0;
+        while at.is_some() {
+            if at.as_ref().is_some_and(|cell| cell.value % 2 == 0) {
+                at = &mut at.as_mut().unwrap().next;
+            } else {
+                let rest = at.as_mut().and_then(|cell| cell.next.take());
+                *at = rest;
+            }
+        }
+        // reverse: a copy, as `ys` is counted afterwards
+        let mut reversed = LinkedList(None);
+        let mut at = &ys.0;
+        while let Some(cell) = at {
+            reversed.0 = Some(Box::new(Cell {
+                value: cell.value,
+                next: reversed.0.take(),
+            }));
+            at = &cell.next;
+        }
+        let mut folded = 0;
+        let mut at = &reversed.0;
+        while let Some(cell) = at {
+            folded += cell.value % 1000;
+            at = &cell.next;
+        }
+        let mut len = 0;
+        let mut at = &ys.0;
+        while let Some(cell) = at {
+            len += 1;
+            at = &cell.next;
+        }
+        total += folded + len;
     }
     total
 }

@@ -2221,6 +2221,14 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
   Each query has a 5-second timeout, and each run of Z3 is given at most 60 seconds and
   2 GB of memory (`-T:`, `-memory:`), so verifications run side by side cannot exhaust
   the machine; past a limit the goal is not checked.
+  - **What is checked.** Every function of the program's own packages, and of the
+    packages it imports (the standard ones, dependencies) those that its own can reach:
+    through calls, spawns, closures and contracts. A goal in a function the program never
+    reaches cannot fail in it, and std/http has far more functions than one server uses.
+    The report ends with how many functions of each package were left out ("not reached:
+    85 function(s) of std/http"; in `--json`, `"unreached": {"std/http": 85}`). A
+    package's own tests (`cargo test --test std_verifies`, `tests/verify/`) check all of
+    it.
   - Goals:
     - every `ensures` clause
     - every `assert` / `assert_eq` outside tests

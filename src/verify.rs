@@ -183,13 +183,84 @@ impl Goal {
 /// Checks the goals of every function of the program that has any (the
 /// prelude's aside).
 pub fn verify(prog: &TProgram) -> Result<Vec<Goal>, String> {
+    verify_where(prog, &|_| true)
+}
+
+/// How many functions of each package [`verify_program`] left out.
+pub type Unreached = Vec<(String, usize)>;
+
+/// What `ayu check --verify` checks of a program: every function of its
+/// own packages, and those of the packages it imports that its own can
+/// reach (through calls, spawns, closures and contracts). A goal in a
+/// function the program never reaches cannot fail in it, and a package
+/// such as std/http has far more of them than one program uses. Beside
+/// the goals, how many functions of each package were left out.
+pub fn verify_program(prog: &TProgram) -> Result<(Vec<Goal>, Unreached), String> {
+    let reached = reached(prog);
+    let goals = verify_where(prog, &|fi| reached[fi])?;
+    let mut left: Vec<(String, usize)> = Vec::new();
+    for (fi, f) in prog.funcs.iter().enumerate() {
+        if reached[fi] || f.closure || f.prelude || f.test.is_some() {
+            continue;
+        }
+        match left.iter_mut().find(|(p, _)| *p == f.package) {
+            Some((_, n)) => *n += 1,
+            None => left.push((f.package.clone(), 1)),
+        }
+    }
+    Ok((goals, left))
+}
+
+/// Whether code of `package` is the program's own: its main package or
+/// one of its module's, not a standard one or a dependency's (whose path
+/// starts with a host, `github.com/...`).
+fn own(package: &str) -> bool {
+    !package.starts_with("std/") && !package.split('/').next().is_some_and(|h| h.contains('.'))
+}
+
+/// The functions the program's own packages reach, theirs included.
+fn reached(prog: &TProgram) -> Vec<bool> {
+    let mut live = vec![false; prog.funcs.len()];
+    let mut work: Vec<usize> = (0..prog.funcs.len())
+        .filter(|&i| own(&prog.funcs[i].package) && !prog.funcs[i].prelude)
+        .collect();
+    for &i in &work {
+        live[i] = true;
+    }
+    let mut found = Vec::new();
+    while let Some(i) = work.pop() {
+        let f = &prog.funcs[i];
+        for e in std::iter::once(&f.body).chain(f.requires.iter().chain(&f.ensures).map(|(_, c)| c))
+        {
+            each(e, &mut |e| match &e.kind {
+                TExprKind::Call(Callee::Func(j), _)
+                | TExprKind::Spawn {
+                    callee: Callee::Func(j),
+                    ..
+                } => found.push(*j),
+                TExprKind::MakeClosure { func, .. } => found.push(*func),
+                _ => {}
+            });
+        }
+        for j in found.drain(..) {
+            if !live[j] {
+                live[j] = true;
+                work.push(j);
+            }
+        }
+    }
+    live
+}
+
+/// The goals of the functions `keep` takes.
+fn verify_where(prog: &TProgram, keep: &dyn Fn(usize) -> bool) -> Result<Vec<Goal>, String> {
     let solver = std::env::var("AYU_SMT").unwrap_or_else(|_| "z3".to_string());
     let mut goals = Vec::new();
     // Field types of generic structs and enums are substituted, which may
     // need types the program did not.
     let types = RefCell::new(prog.types.clone());
     for (fi, f) in prog.funcs.iter().enumerate() {
-        if f.closure || f.prelude || f.test.is_some() {
+        if f.closure || f.prelude || f.test.is_some() || !keep(fi) {
             continue;
         }
         let mut cx = Cx::new(prog, fi, &types);

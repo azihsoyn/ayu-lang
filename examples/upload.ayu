@@ -1,0 +1,177 @@
+// std/http: a form with files (multipart/form-data), read whole as a type
+// or in pieces as it comes.
+//
+//   ayu run examples/upload.ayu
+//   ayu test examples/upload.ayu
+
+import "std/http"
+import "std/json"
+
+// A form read whole: its fields by name, a file as an `http.File`.
+struct Profile derives Eq, Show, FromJson {
+  name: String
+  age: Int
+  tags: Array[String]
+  avatar: http.File
+  // A file field left empty is missing.
+  cv: Option[http.File]
+  photos: Array[http.File]
+}
+
+// A form, as a browser sends it, with the boundary `XyZ`.
+fn form(parts: Array[String]) -> String = parts.map(fn(p: String) -> String { "--XyZ\r\n" + p + "\r\n" }).join("") + "--XyZ--\r\n"
+
+fn posted(body: String) -> http.Request =
+  http.request("POST", "/profile").with_body(body).with_header("Content-Type", "multipart/form-data; boundary=XyZ")
+
+fn field(name: String, value: String) -> String = "Content-Disposition: form-data; name=\"${name}\"\r\n\r\n${value}"
+
+fn file(name: String, file_name: String, kind: String, data: String) -> String =
+  "Content-Disposition: form-data; name=\"${name}\"; filename=\"${file_name}\"\r\nContent-Type: ${kind}\r\n\r\n${data}"
+
+fn profile() -> String =
+  form([
+    field("name", "Ayu"),
+    field("age", "3"),
+    field("tags", "fish"),
+    field("tags", "river"),
+    file("avatar", "me.png", "image/png", "PNG..."),
+    file("cv", "", "application/octet-stream", ""),
+    file("photos", "a.jpg", "image/jpeg", "JPEG"),
+  ])
+
+// The parts a body gives, each as text.
+fn parts_of(req: http.Request, body: http.Incoming) -> Result[Array[String], http.BodyError] with Net =
+  body.fold_multipart(req, [], fn(seen: Array[String], p: http.Part) -> Step[Array[String]] { Continue(seen.push("${p}")) }, limit: 1048576, within: Duration.s(5), parts: 20)
+
+// Why a form is not read whole.
+fn why(body: String) -> String {
+  let read: Result[Profile, json.Error] = posted(body).multipart()
+  match read {
+    Ok(_) => "read"
+    Err(e) => "${e}"
+  }
+}
+
+pub fn main() with Stdio {
+  let read: Result[Profile, json.Error] = posted(profile()).multipart()
+  match read {
+    Ok(p) => print("${p.name}, ${p.age}: ${p.avatar.file_name} (${p.avatar.bytes.len()} bytes), ${p.photos.len()} photo")
+    Err(e) => print("not read: ${e}")
+  }
+}
+
+test "a form is read whole as a type" {
+  let read: Result[Profile, json.Error] = posted(profile()).multipart()
+  match read {
+    Ok(p) => {
+      assert_eq(p.name, "Ayu")
+      assert_eq(p.age, 3)
+      assert_eq(p.tags, ["fish", "river"])
+      assert_eq(p.avatar.file_name, "me.png")
+      assert_eq(p.avatar.content_type, "image/png")
+      assert_eq(p.avatar.bytes, "PNG...".to_bytes())
+      assert_eq(p.cv, None)
+      // One file is a list of one where the field is a list.
+      assert_eq(p.photos.map(fn(f: http.File) -> String { f.file_name }), ["a.jpg"])
+    }
+    Err(e) => assert_eq("${e}", "")
+  }
+  // A field that is missing, or not what its type takes, is named.
+  assert_eq(why(form([field("name", "Ayu"), field("age", "three")])), "age: expected an Int, found a String")
+}
+
+// (The body is read from memory, piece after piece, and not over a network.)
+@allow(n_plus_one)
+test "a form is read in pieces as it comes, wherever a piece ends" with Net {
+  let body = form([field("note", "a\r\n--Xy is not the end"), file("data", "d.bin", "application/octet-stream", "0123456789\r\n--Xy")]).to_bytes()
+  let whole = parts_of(posted(""), http.incoming_of(body))
+  assert_eq(whole, Ok(["Field(note, a\r\n--Xy is not the end)", "FileStart(FileStart { field: data, file_name: d.bin, content_type: application/octet-stream })", "FileBytes([48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 13, 10, 45, 45, 88, 121])", "FileEnd"]))
+  // In pieces of every size, the same fields, and the same bytes of a
+  // file (in other pieces).
+  for size in 1..body.len() {
+    var pieces: Array[Bytes] = []
+    var i = 0
+    while i < body.len() {
+      let end = if i + size < body.len() { i + size } else { body.len() }
+      pieces = pieces.push(body.subbytes(i, end))
+      i = end
+    }
+    let got = match parts_of(posted(""), http.incoming_in(pieces)) {
+      Ok(p) => p
+      Err(e) => ["${e}"]
+    }
+    assert_eq(got.get(0), Some("Field(note, a\r\n--Xy is not the end)"))
+    assert_eq(got.last(), Some("FileEnd"))
+  }
+  // A handler stops when it has what it needs, and the rest is not read.
+  let first = posted("").with_header("Content-Type", "multipart/form-data; boundary=XyZ")
+  let stopped = http.incoming_of(body).fold_multipart(first, 0, fn(n: Int, p: http.Part) -> Step[Int] { Stop(n + 1) }, limit: 1048576, within: Duration.s(5), parts: 20)
+  assert_eq(stopped, Ok(1))
+}
+
+// What went wrong elsewhere: a name that wrote a file elsewhere (Node's
+// multer, and many handlers), forms without limits (Go, CVE-2023-24536),
+// readers that took a long time over a crafted header or many line ends
+// (Python's python-multipart, CVE-2024-24762 and CVE-2024-53981), and two
+// readers that each read another name.
+test "what other readers did" with Net {
+  let names = posted(form([
+    file("avatar", "../../etc/passwd", "text/plain", "x"),
+    file("photos", "C:\\Users\\me\\a.jpg", "image/jpeg", "x"),
+    file("photos", "..", "image/jpeg", "x"),
+    file("photos", "a\u{7}b.png", "image/png", "x"),
+    field("name", "a"),
+    field("age", "1"),
+    field("tags", "x"),
+  ]))
+  let read: Result[Profile, json.Error] = names.multipart()
+  match read {
+    Ok(p) => {
+      assert_eq(p.avatar.file_name, "passwd")
+      assert_eq(p.photos.map(fn(f: http.File) -> String { f.file_name }), ["a.jpg", "", "ab.png"])
+    }
+    Err(e) => assert_eq("${e}", "")
+  }
+  // A quoted name is as a browser writes it: `"` is `%22`, and `\` is a
+  // character.
+  let quoted = "Content-Disposition: form-data; name=\"avatar\"; filename=\"say %22hi%22.png\"\r\n\r\nx"
+  assert_eq(parts_of(posted(form([quoted])), http.incoming_of(form([quoted]).to_bytes())).map(fn(p: Array[String]) -> Option[String] { p.get(0) }), Ok(Some("FileStart(FileStart { field: avatar, file_name: say \"hi\".png, content_type: application/octet-stream })")))
+  // Each limit is said, and more is an error that says which.
+  var many: Array[String] = []
+  for i in 0..30 {
+    many = many.push(field("f${i}", "x"))
+  }
+  assert_eq(parts_of(posted(""), http.incoming_of(form(many).to_bytes())), Err(http.BodyBroken("the form has more than 20 parts")))
+  assert_eq(why(form([field("name", times("x", 70000))])), "the field `name` is larger than 65536 bytes")
+  assert_eq(why(form(["Content-Disposition: form-data; name=\"a\"\r\nX: ${times("y", 9000)}\r\n\r\nz"])), "a part's headers are larger than 8192 bytes")
+  // A body cut short, or without its boundary.
+  assert_eq(why("--XyZ\r\n" + field("name", "Ayu")), "the body ends before its last boundary")
+  assert_eq(why("name=Ayu"), "the body ends before its last boundary")
+  let plain: Result[Profile, json.Error] = http.request("POST", "/").with_body("x").with_header("Content-Type", "multipart/form-data").multipart()
+  assert_eq(plain.map_err(fn(e: json.Error) -> String { "${e}" }), Err("the Content-Type has no boundary"))
+  // Two readers, two names: a parameter given twice, and `filename*`,
+  // which some readers take over `filename`, are errors.
+  assert_eq(why(form(["Content-Disposition: form-data; name=\"a\"; name=\"b\"\r\n\r\nx"])), "the parameter `name` is given twice")
+  assert_eq(why(form(["Content-Disposition: form-data; name=\"a\"; filename=\"a.txt\"; filename*=UTF-8''b.exe\r\n\r\nx"])), "a part has `filename*`, which a form does not (RFC 7578): its name is `filename`")
+  // A line end that is a CR or an LF alone ends a header for some readers
+  // (Go's) and not for others.
+  assert_eq(why(form(["Content-Disposition: form-data; name=\"a\"\nContent-Type: text/html\r\n\r\nx"])), "a part's header has a line end that is not CR LF")
+  // A field that is not text, and a crafted header, in time linear in it.
+  let not_text = "--XyZ\r\n${field("name", "")}".to_bytes().push(255).concat("\r\n--XyZ--\r\n".to_bytes())
+  let bad: Result[Profile, json.Error] = posted("").with_bytes(not_text).multipart()
+  assert_eq(bad.map_err(fn(e: json.Error) -> String { "${e}" }), Err("the field `name` is not UTF-8 text"))
+  let crafted = http.request("POST", "/").with_body("x").with_header("Content-Type", "multipart/form-data;" + times(" ", 100000) + "a")
+  let slow: Result[Profile, json.Error] = crafted.multipart()
+  assert_eq(slow.map_err(fn(e: json.Error) -> String { "${e}" }), Err("a parameter without a value"))
+  let line_ends: Result[Profile, json.Error] = posted(times("\r\n", 100000) + form([field("name", "a"), field("age", "1"), field("tags", "x"), file("avatar", "a", "b", "c"), file("photos", "", "application/octet-stream", "")])).multipart()
+  assert_eq(line_ends.map(fn(p: Profile) -> String { p.name }).map_err(fn(e: json.Error) -> String { "${e}" }), Ok("a"))
+}
+
+fn times(s: String, n: Int) -> String {
+  var parts: Array[String] = []
+  for _ in 0..n {
+    parts = parts.push(s)
+  }
+  parts.join("")
+}

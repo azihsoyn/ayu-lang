@@ -230,6 +230,26 @@ impl Request {
   // The body read as JSON: `let new: NewTodo = req.json()?`.
   pub fn json[T: json.FromJson](self) -> Result[T, json.Error] = json.read_bytes(self.body)
 
+  // The body read as a form in `multipart/form-data`, whole (it is within
+  // 1 MiB, as every body read so): `let p: Profile = req.multipart()?`. Its
+  // fields are read as `query_as` reads a query's names, and a file as a
+  // `File` field. A body too large to hold is read in pieces, by
+  // `Incoming.fold_multipart`.
+  pub fn multipart[T: json.FromJson](self) -> Result[T, json.Error] {
+    let start = match reading(self, max_names()) {
+      Ok(r) => r
+      Err(why) => return json.error(why)
+    }
+    let (r, got) = match feed(start, self.body) {
+      Ok(x) => x
+      Err(why) => return json.error(why)
+    }
+    match finished(r) {
+      Ok(_) => form_of(got)
+      Err(why) => json.error(why)
+    }
+  }
+
   // The query read as a type, each name as a field: for `?done=true&limit=10`,
   // `let search: Search = req.query_as()?` is `Search { done: Some(true),
   // limit: 10 }`. A value is read as what its field takes: a number or
@@ -1507,6 +1527,16 @@ impl BodyError {
 // piece.
 pub fn incoming_of(bytes: Bytes) -> Incoming = Incoming { conn: None, early: bytes, length: bytes.len(), expects: false, modern: true, head_only: false }
 
+// A body that comes in `pieces`, for a handler's test: `fold` gives them
+// one at a time, as they would come from a connection (where a piece may
+// end anywhere).
+pub fn incoming_in(pieces: Array[Bytes]) -> Incoming {
+  let chunked = pieces.fold(Bytes.new(), fn(b: Bytes, p: Bytes) -> Bytes {
+    if p.len() == 0 { b } else { b.concat("${hex_of(p.len())}\r\n".to_bytes()).concat(p).concat("\r\n".to_bytes()) }
+  })
+  Incoming { conn: None, early: chunked.concat("0\r\n\r\n".to_bytes()), length: -1, expects: false, modern: true, head_only: false }
+}
+
 impl Incoming {
   // Reads the body: folds `f` over its pieces as they come, as `fold_chunks`
   // folds over a file's, and gives the last state. A piece may end anywhere.
@@ -1878,6 +1908,510 @@ fn chunk_size(line: Bytes) -> Int {
   n
 }
 
+// ------------------------------------------------- multipart/form-data
+
+// A part of a body in `multipart/form-data` (RFC 7578), as
+// `Incoming.fold_multipart` gives them, in the order they came: a field of
+// text whole, a file in pieces between its start and its end.
+pub enum Part derives Eq, Show {
+  // A field's name and its text.
+  Field(String, String)
+  FileStart(FileStart)
+  FileBytes(Bytes)
+  FileEnd
+}
+
+// The start of a file: the field it is for, the name it had where it was
+// sent, and the type that the sender said it is.
+pub struct FileStart derives Eq, Show {
+  field: String
+  // Without its directories (`../../etc/passwd` is `passwd`), without
+  // control characters, and "" for `.` and `..`. It is the name that the
+  // sender chose: a name to show, and not one to store a file by.
+  file_name: String
+  // What the sender says it is (`image/png`), and not checked: its bytes
+  // say what it is. `application/octet-stream` if it says nothing.
+  content_type: String
+}
+
+// A file sent with a form, whole: a field of a type that `Request.multipart`
+// reads (`avatar: http.File`).
+pub struct File derives Eq {
+  // As `FileStart.file_name`: a name to show.
+  file_name: String
+  // As `FileStart.content_type`: what the sender says.
+  content_type: String
+  bytes: Bytes
+}
+
+impl Show for File {
+  fn to_string(self) -> String = "File { file_name: ${self.file_name}, content_type: ${self.content_type}, ${self.bytes.len()} bytes }"
+}
+
+// A `File` is read from what `Request.multipart` makes of one: an object
+// with its bytes in base64. It is not written.
+impl json.FromJson for File {
+  fn from_json(v: json.Value) -> Result[File, json.Error] {
+    let name: String = v.field("file_name")?
+    let kind: String = v.field("content_type")?
+    let data: String = v.field("bytes")?
+    match base64.decode(data) {
+      Ok(b) => Ok(File { file_name: name, content_type: kind, bytes: b })
+      Err(_) => json.error("expected a file sent with the form")
+    }
+  }
+}
+
+// How much of a part is held: its headers, and a field's text. More is an
+// error, as for a request's head.
+fn max_part_head() -> Int = 8192
+
+fn max_field() -> Int = 65536
+
+// Where a body in multipart/form-data is read to.
+struct Reading {
+  // `\r\n--` and the boundary: what ends a part. The body is read as if it
+  // started with `\r\n`, so the first boundary is found as the others are.
+  delimiter: Bytes
+  // 0: before the first boundary; 1: after a boundary, before its line's
+  // end; 2: a part's headers; 3: a field's text; 4: a file's bytes; 5: after
+  // the last boundary.
+  phase: Int
+  // What came and is not read yet.
+  held: Bytes
+  // The field being read, and its text so far.
+  name: String
+  text: Bytes
+  parts: Int
+  most: Int
+}
+
+// The Reading of `req`'s body, which may have `most` parts; or why it is
+// not multipart/form-data.
+fn reading(req: Request, most: Int) -> Result[Reading, String] {
+  let given = req.header("Content-Type").unwrap_or("")
+  let (kind, params) = media(given)?
+  if kind != "multipart/form-data" {
+    return Err("the body is read as multipart/form-data: send it with Content-Type: multipart/form-data; boundary=...")
+  }
+  let boundary = match params.find(fn(p: (String, String)) -> Bool { p.0 == "boundary" }) {
+    Some(p) => p.1
+    None => return Err("the Content-Type has no boundary")
+  }
+  if boundary.len() < 1 || boundary.len() > 70 || boundary.to_bytes().to_list().find(fn(c: Int) -> Bool { c < 32 || c > 126 }).is_some() {
+    return Err("the boundary is not 1 to 70 characters that can be seen (RFC 2046)")
+  }
+  Ok(Reading { delimiter: "\r\n--${boundary}".to_bytes(), phase: 0, held: "\r\n".to_bytes(), name: "", text: Bytes.new(), parts: 0, most: most })
+}
+
+// A media type and its parameters (`multipart/form-data; boundary=x`), as
+// RFC 9110 writes them, with names in lower case. A value is a token or in
+// quotes; in quotes, `\` is not an escape, as browsers write a form (they
+// write `"` as `%22`), and `%22`, `%0A` and `%0D` are read back. A name
+// given twice is an error: two readers that each take another of them read
+// two different forms.
+fn media(text: String) -> Result[(String, Array[(String, String)]), String] {
+  let b = text.to_bytes()
+  var i = 0
+  while i < b.len() && byte(b, i) != 59 {
+    i = i + 1
+  }
+  let kind = lower(text.substring(0, i).trim())
+  var params: Array[(String, String)] = []
+  var given: Map[String, Bool] = Map.new()
+  while i < b.len() {
+    // At a `;`.
+    i = i + 1
+    while byte(b, i) == 32 || byte(b, i) == 9 {
+      i = i + 1
+    }
+    if i >= b.len() {
+      return Ok((kind, params))
+    }
+    let from = i
+    while i < b.len() && byte(b, i) != 61 && byte(b, i) != 59 {
+      i = i + 1
+    }
+    if byte(b, i) != 61 {
+      return Err("a parameter without a value")
+    }
+    let name = lower(text.substring(from, i).trim())
+    i = i + 1
+    var value = ""
+    if byte(b, i) == 34 {
+      let start = i + 1
+      i = start
+      while i < b.len() && byte(b, i) != 34 {
+        i = i + 1
+      }
+      if i >= b.len() {
+        return Err("a quoted value without its end")
+      }
+      value = unquoted(text.substring(start, i))
+      i = i + 1
+      while byte(b, i) == 32 || byte(b, i) == 9 {
+        i = i + 1
+      }
+      if i < b.len() && byte(b, i) != 59 {
+        return Err("something after a quoted value")
+      }
+    } else {
+      let start = i
+      while i < b.len() && byte(b, i) != 59 {
+        i = i + 1
+      }
+      value = text.substring(start, i).trim()
+    }
+    if given.contains(name) {
+      return Err("the parameter `${name}` is given twice")
+    }
+    given = given.insert(name, true)
+    params = params.push((name, value))
+  }
+  Ok((kind, params))
+}
+
+fn unquoted(s: String) -> String = s.split("%22").join("\"").split("%0A").join("\n").split("%0D").join("\r")
+
+// Where `pattern` is in `b` from `from`, or -1.
+fn bytes_at(b: Bytes, pattern: Bytes, from: Int) -> Int {
+  let n = pattern.len()
+  let first = byte(pattern, 0)
+  var i = from
+  while i + n <= b.len() {
+    if byte(b, i) == first {
+      var j = 1
+      while j < n && byte(b, i + j) == byte(pattern, j) {
+        j = j + 1
+      }
+      if j == n {
+        return i
+      }
+    }
+    i = i + 1
+  }
+  -1
+}
+
+// Reads `piece`: the reading after it, and the parts it ends or begins.
+fn feed(r: Reading, piece: Bytes) -> Result[(Reading, Array[Part]), String] {
+  var phase = r.phase
+  let held = r.held.concat(piece)
+  var name = r.name
+  var text = r.text
+  var parts = r.parts
+  var out: Array[Part] = []
+  var i = 0
+  let n = r.delimiter.len()
+  while true {
+    let left = held.len() - i
+    if phase == 0 {
+      let k = bytes_at(held, r.delimiter, i)
+      if k < 0 {
+        // What is before the first boundary is passed over.
+        i = if left > n { held.len() - n } else { i }
+        break
+      }
+      i = k + n
+      phase = 1
+    } else if phase == 1 {
+      // `--` ends the body; spaces and tabs, then a line's end, start a part.
+      var j = i
+      while byte(held, j) == 32 || byte(held, j) == 9 {
+        j = j + 1
+      }
+      if j - i > 64 {
+        return Err("a boundary is followed by too many spaces")
+      }
+      if j + 2 > held.len() {
+        break
+      }
+      if j == i && byte(held, j) == 45 && byte(held, j + 1) == 45 {
+        phase = 5
+        i = held.len()
+        break
+      }
+      if byte(held, j) != 13 || byte(held, j + 1) != 10 {
+        return Err("a boundary is not followed by a line's end")
+      }
+      i = j + 2
+      phase = 2
+    } else if phase == 2 {
+      let end = if byte(held, i) == 13 && byte(held, i + 1) == 10 { i } else { bytes_at(held, "\r\n\r\n".to_bytes(), i) }
+      if end < 0 || (end == i && left < 2) {
+        if left > max_part_head() {
+          return Err("a part's headers are larger than ${max_part_head()} bytes")
+        }
+        break
+      }
+      if end - i > max_part_head() {
+        return Err("a part's headers are larger than ${max_part_head()} bytes")
+      }
+      if parts >= r.most {
+        return Err("the form has more than ${r.most} parts")
+      }
+      parts = parts + 1
+      let started = part_head(held.subbytes(i, end))?
+      i = if end == i { end + 2 } else { end + 4 }
+      match started {
+        Ok(s) => {
+          out = out.push(FileStart(s))
+          phase = 4
+        }
+        Err(field) => {
+          name = field
+          text = Bytes.new()
+          phase = 3
+        }
+      }
+    } else if phase == 3 || phase == 4 {
+      let k = bytes_at(held, r.delimiter, i)
+      // What is surely the part's: all up to the boundary, or all but what
+      // could be the start of one.
+      let upto = if k >= 0 { k } else if left >= n { held.len() - n + 1 } else { i }
+      if upto > i {
+        let content = held.subbytes(i, upto)
+        if phase == 4 {
+          out = out.push(FileBytes(content))
+        } else {
+          if text.len() + content.len() > max_field() {
+            return Err("the field `${name}` is larger than ${max_field()} bytes")
+          }
+          text = text.concat(content)
+        }
+      }
+      i = upto
+      if k < 0 {
+        break
+      }
+      if phase == 4 {
+        out = out.push(FileEnd)
+      } else {
+        match text.decode_utf8() {
+          Some(t) => out = out.push(Field(name, t))
+          None => return Err("the field `${name}` is not UTF-8 text")
+        }
+      }
+      i = k + n
+      phase = 1
+    } else {
+      // After the last boundary: passed over.
+      i = held.len()
+      break
+    }
+  }
+  Ok((Reading { delimiter: r.delimiter, phase: phase, held: held.subbytes(i, held.len()), name: name, text: text, parts: parts, most: r.most }, out))
+}
+
+// Whether the body has ended where it may.
+fn finished(r: Reading) -> Result[(), String] = if r.phase == 5 { Ok(()) } else { Err("the body ends before its last boundary") }
+
+// A part's headers: a file's start, or `Err` with a field's name (an `Ok`
+// of an `Err` is not an error). Only `Content-Disposition` and
+// `Content-Type` are read: others are passed over, as RFC 7578 says.
+fn part_head(head: Bytes) -> Result[Result[FileStart, String], String] {
+  let text = match head.decode_utf8() {
+    Some(t) => t
+    None => return Err("a part's headers are not UTF-8 text")
+  }
+  var disposition: Option[String] = None
+  var kind: Option[String] = None
+  for line in text.split("\r\n") {
+    if line == "" {
+      continue
+    }
+    // A CR or an LF alone ends a line for some readers and not for others.
+    if line.contains("\r") || line.contains("\n") {
+      return Err("a part's header has a line end that is not CR LF")
+    }
+    let colon = match line.find(":") {
+      Some(c) => c
+      None => return Err("a part's header has no ':'")
+    }
+    let name = lower(line.substring(0, colon).trim())
+    let value = line.substring(colon + 1, line.len()).trim()
+    if name == "content-disposition" {
+      if disposition.is_some() {
+        return Err("a part has two Content-Disposition headers")
+      }
+      disposition = Some(value)
+    } else if name == "content-type" {
+      if kind.is_some() {
+        return Err("a part has two Content-Type headers")
+      }
+      kind = Some(value)
+    }
+  }
+  let (form, params) = media(disposition.unwrap_or(""))?
+  if form != "form-data" {
+    return Err("a part's Content-Disposition is not form-data")
+  }
+  let name = match params.find(fn(p: (String, String)) -> Bool { p.0 == "name" }) {
+    Some(p) => p.1
+    None => return Err("a part has no name")
+  }
+  if params.find(fn(p: (String, String)) -> Bool { p.0 == "filename*" }).is_some() {
+    return Err("a part has `filename*`, which a form does not (RFC 7578): its name is `filename`")
+  }
+  match params.find(fn(p: (String, String)) -> Bool { p.0 == "filename" }) {
+    None => Ok(Err(name))
+    Some(p) => Ok(Ok(FileStart { field: name, file_name: shown_name(p.1), content_type: kind.unwrap_or("application/octet-stream") }))
+  }
+}
+
+// A file's name without its directories and control characters; "" for
+// `.` and `..`.
+fn shown_name(name: String) -> String {
+  let b = name.to_bytes()
+  var from = 0
+  for i in 0..b.len() {
+    if byte(b, i) == 47 || byte(b, i) == 92 {
+      from = i + 1
+    }
+  }
+  let kept = name.substring(from, name.len()).chars().filter(fn(c: Char) -> Bool { c.to_int() >= 32 && c.to_int() != 127 }).fold("", fn(s: String, c: Char) -> String { s + c.to_string() })
+  if kept == "." || kept == ".." { "" } else { kept }
+}
+
+// What `fold_multipart` folds with: the reading, the handler's state, and
+// why the body is not a form, if it is not.
+struct Folding[S] {
+  reading: Reading
+  state: S
+  why: Option[String]
+  stopped: Bool
+}
+
+impl Incoming {
+  // Reads a body in `multipart/form-data` (RFC 7578), as a browser sends a
+  // form with files: folds `f` over its parts as they come, as `fold` does
+  // over its pieces. A field is given whole, and a file in pieces:
+  // `FileStart`, then `FileBytes` as they come, then `FileEnd`. `limit` and
+  // `within` are `fold`'s, and `parts` the most parts it may have: none of
+  // them has a "none", since a form without them is how a server is run
+  // out of memory. A field's text is at most 64 KiB, and a part's headers
+  // 8 KiB.
+  //
+  // A body that is not a form, or that ends before its last boundary, is
+  // `BodyBroken` (400), which says why and not what was written.
+  pub fn fold_multipart[S, e](self, req: Request, init: S, f: fn(S, Part) -> Step[S] with e, *, limit: Int, within: Duration, parts: Int) -> Result[S, BodyError] with Net, e
+    requires limit > 0 && within.as_ms() > 0 && parts > 0
+  {
+    let start = match reading(req, parts) {
+      Ok(r) => r
+      Err(why) => {
+        let _ = self.refuse(text(400, why))
+        return Err(BodyBroken(why))
+      }
+    }
+    let read = self.fold(Folding { reading: start, state: init, why: None, stopped: false }, fn(s: Folding[S], piece: Bytes) -> Step[Folding[S]] with e {
+      match feed(s.reading, piece) {
+        Err(why) => Stop(Folding { reading: s.reading, state: s.state, why: Some(why), stopped: false })
+        Ok((r, got)) => {
+          var state = s.state
+          for p in got {
+            match f(state, p) {
+              Continue(x) => state = x
+              Stop(x) => return Stop(Folding { reading: r, state: x, why: None, stopped: true })
+            }
+          }
+          Continue(Folding { reading: r, state: state, why: None, stopped: false })
+        }
+      }
+    }, limit: limit, within: within)
+    match read {
+      Err(e) => Err(e)
+      Ok(s) => match s.why {
+        Some(why) => Err(BodyBroken(why))
+        None => if s.stopped {
+          Ok(s.state)
+        } else {
+          match finished(s.reading) {
+            Ok(_) => Ok(s.state)
+            Err(why) => Err(BodyBroken(why))
+          }
+        }
+      }
+    }
+  }
+}
+
+// The parts of a whole form read as a `T`: its fields as `query_as` reads
+// a query's names (a name sent twice is a list), and each file as a
+// `File`. A file field left empty (a browser sends one with no name and no
+// bytes) is a field that is missing, or a list of none where the field is
+// a list.
+fn form_of[T: json.FromJson](got: Array[Part]) -> Result[T, json.Error] {
+  var texts: Array[(String, Array[String])] = []
+  var places: Map[String, Int] = Map.new()
+  var files: Array[(String, Array[json.Value])] = []
+  var filed: Map[String, Int] = Map.new()
+  // The file fields that were left empty.
+  var empty: Array[String] = []
+  var file: Option[FileStart] = None
+  var data = Bytes.new()
+  for p in got {
+    match p {
+      Field(name, value) => match places.get(name) {
+        None => {
+          places = places.insert(name, texts.len())
+          texts = texts.push((name, [value]))
+        }
+        Some(i) => match texts.get(i) {
+          Some(t) => texts = texts.set(i, (name, t.1.push(value)))
+          None => {}
+        }
+      }
+      FileStart(s) => {
+        file = Some(s)
+        data = Bytes.new()
+      }
+      FileBytes(b) => data = data.concat(b)
+      FileEnd => match file {
+        Some(s) => if s.file_name == "" && data.len() == 0 {
+          if !empty.contains(s.field) {
+            empty = empty.push(s.field)
+          }
+        } else {
+          let v = json.Object([("file_name", json.String(s.file_name)), ("content_type", json.String(s.content_type)), ("bytes", json.String(base64.encode(data)))])
+          match filed.get(s.field) {
+            Some(i) => match files.get(i) {
+              Some(f) => files = files.set(i, (f.0, f.1.push(v)))
+              None => {}
+            }
+            None => {
+              filed = filed.insert(s.field, files.len())
+              files = files.push((s.field, [v]))
+            }
+          }
+        }
+        None => {}
+      }
+    }
+  }
+  // One file is a `File`, or a list of one where the field is a list.
+  var listed: Array[String] = []
+  var none: Array[(String, json.Value)] = []
+  while true {
+    let as_lists = listed
+    let base = json.Object(files.map(fn(f: (String, Array[json.Value])) -> (String, json.Value) {
+      if f.1.len() == 1 && !as_lists.contains(f.0) { (f.0, f.1.get(0).unwrap_or(json.Null)) } else { (f.0, json.Array(f.1)) }
+    }).fold(none, fn(all: Array[(String, json.Value)], x: (String, json.Value)) -> Array[(String, json.Value)] { all.push(x) }))
+    let read: Result[T, json.Error] = json.from_texts_over(base, texts.map(fn(t: (String, Array[String])) -> (Array[String], Array[String]) { ([t.0], t.1) }), [], "")
+    match read {
+      Ok(x) => return Ok(x)
+      Err(e) => match files.find(fn(f: (String, Array[json.Value])) -> Bool { f.1.len() == 1 && !as_lists.contains(f.0) && e.path == f.0 }) {
+        Some(f) => listed = listed.push(f.0)
+        None => if empty.contains(e.path) && files.find(fn(f: (String, Array[json.Value])) -> Bool { f.0 == e.path }).is_none() && none.find(fn(n: (String, json.Value)) -> Bool { n.0 == e.path }).is_none() {
+          none = none.push((e.path, json.Array([])))
+        } else {
+          return Err(e)
+        }
+      }
+    }
+  }
+  json.error("unreachable")
+}
 // ----------------------------------------------------------- the client
 //
 // A client calls another server, over HTTP/1.1, inside TLS for an

@@ -1390,8 +1390,8 @@ fn tour(n: Int, shape: Shape, xs: List[Int]) -> Float with Stdio {
     // A middleware: the handler it returns may use what `next` uses, and the clock.
     fn timed[e](next: fn(Int) -> Int with e) -> fn(Int) -> Int with Clock, e =
       fn(x: Int) -> Int with Clock, e {
-        let start = monotonic_ns()
-        next(x) + (monotonic_ns() - start) * 0
+        let start = Instant.now()
+        next(x) + start.elapsed().as_ns() * 0
       }
 
     fn under[e](
@@ -1493,7 +1493,7 @@ fn tour(n: Int, shape: Shape, xs: List[Int]) -> Float with Stdio {
   ```
 
   - **The trace.** Where the `Err` was made comes first: `Err(x)` built from a value that
-    has no provenance, or a builtin that failed (a network call, `sleep_ms` or `recv`
+    has no provenance, or a builtin that failed (a network call, `sleep` or `recv`
     when cancelled, a failed task under `try_join`). Then each `?` that passed it on adds
     its place, and so does a `join` that took it out of a task, as `... (join)`. A place
     is `file:line function`, such as `config.ayu:12 load`; a program given as text (the
@@ -1608,7 +1608,7 @@ pub fn main() -> Decimal = Decimal.from(1).div(Decimal.from(3), 4, RoundHalfEven
   the type: `fn(Int, Int, Int) -> Int` has none, so `let f = clamp` and then `f(n, 0,
   100)`, and a function passed to `map` is called as any function value is. A label in a
   call of a function value, a closure, a builtin or a constructor is an error.
-- **`school(deadline_ms: ms) { ... }`** (§8.2) is the same: `deadline_ms` is a labelled
+- **`school(deadline: d) { ... }`** (§8.2) is the same: `deadline` is a labelled
   parameter of `school`, and its errors are those of any call.
 - **Errors** say what to write, with the call as the declaration shapes it:
   - `` `scale:` is required: `div` takes it by its label, as in `div(other, scale: ...,
@@ -1784,8 +1784,10 @@ Rules:
   - `Env`: `args() -> Array[String]` (what follows `--` in `ayu run prog.ayu -- a b`),
     `env_var(name) -> Option[String]`, and `env_vars() -> Array[(String, String)]`: every
     variable, sorted by name (one that is not UTF-8 text is left out).
-  - `Clock`: `now_ms()` (Unix time), `monotonic_ns()` and `sleep_ms(ms)`, a
-    `Result[(), String]` that is `Err("cancelled")` in a cancelled task (§8.2).
+  - `Clock`: `Time.now()` and `Instant.now()` (§4, time), and `sleep(d)` for a
+    `Duration`, a `Result[(), String]` that is `Err("cancelled")` in a cancelled task
+    (§8.2). The builtins beneath the first two, `now_ms` and `monotonic_ns`, are the
+    prelude's.
   - `Random`: `random_int(lo, hi)` (from `lo` up to, not including, `hi`) and
     `random_float()`.
   - `Net`: TCP (`listen` on localhost, `listen_on` on any address, `accept`, `is_open`,
@@ -1914,7 +1916,7 @@ dom_text dom_value env_arg env_list env_lookup env_take eprint error failed file
 fs_append fs_chunk fs_commit fs_create fs_list fs_range fs_read fs_stat fs_take
 fs_take_bytes fs_write hash_seed http_begin http_chunk http_close http_finish http_open
 http_range http_send http_take http_write is_open listen listen_on log_write
-monotonic_ns now_ms port print random_bits read read_bytes set_deadline sleep_ms
+monotonic_ns now_ms port print random_bits read read_bytes set_deadline sleep
 trace_enable trace_flags trace_ratio trace_sample write write_bytes
 ```
 
@@ -2433,7 +2435,7 @@ This is the built-in TCP layer (`examples/echo.ayu`, and `examples/http.ayu`, wh
 parses requests and routes them by hand; `std/http`, §13.6, is the package that does it,
 with `http.serve` running the loop): `listen(port)` (on localhost) or `listen_on(host, port)`
 (`"0.0.0.0"` for every interface), `server.accept()`, `server.is_open()`, `conn.read()`, `conn.write(text)`,
-`conn.read_bytes()`, `conn.write_bytes(bytes)`, `conn.set_deadline(ms)` and `close()`, imported from `ayu:net`.
+`conn.read_bytes()`, `conn.write_bytes(bytes)`, `conn.set_deadline(d)` and `close()`, imported from `ayu:net`.
 `read` gives UTF-8 text and never ends inside a character: a character cut off at the
 end of what arrived waits for the next `read`, and bytes that are not UTF-8 are an error
 (they are left for `read_bytes`). `read_bytes` gives the bytes as they came, as `Bytes`.
@@ -2447,9 +2449,9 @@ it)`), for whoever started a server whose listener the program does not hold
 host keeps the error of each thread's last call; the guest asks for it (`failed()`,
 `error(buffer, capacity)`) to build the `Err`. *(later)* A typed `NetError` in place of
 the `String`.
-`conn.set_deadline(ms)` gives a connection a deadline `ms` milliseconds from now: a read
+`conn.set_deadline(d)` gives a connection a deadline a `Duration` `d` from now: a read
 or write still waiting then, and every one after it, fails with `read: the connection's
-deadline passed` (or `write: ...`); `set_deadline(0)` clears it. A server uses it for its
+deadline passed` (or `write: ...`); `set_deadline(Duration.zero())` (or less) clears it. A server uses it for its
 time limits (a client slow to send its headers or body, an idle keep-alive connection).
 It returns `()`; on a closed connection it fails like any use of one.
 
@@ -2499,7 +2501,7 @@ fn fetch(port: Int) -> Result[String, String] with Net {
 fn crawl(ports: List[Int]) -> Result[Int, String] with Net, Spawn, Clock {
   for port in ports {
     let _page = fetch(port)?          // Err("cancelled") once the task is cancelled
-    sleep_ms(100)?                    // so is every wait
+    sleep(Duration.ms(100))?          // so is every wait
   }
   Ok(ports.len())
 }
@@ -2517,7 +2519,7 @@ fn start(ports: List[Int]) with Net, Spawn, Clock {
   `Err("cancelled")` instead of waiting: at once if the task is cancelled already, or
   when the cancellation comes while it waits: `ch.recv()` and `ch.send(v)`
   (`Result[T, String]` and `Result[(), String]`), `task.join()` (`Result[T, String]`:
-  cancelling the joining task, not the joined one), `sleep_ms(ms)`
+  cancelling the joining task, not the joined one), `sleep(d)`
   (`Result[(), String]`), and the network calls, which return a `Result` already:
   `accept`, `read`, `write`, `read_bytes` and `write_bytes` (so the `std/http` server
   too), and the `Db` calls, whose error is of kind `cancelled` and which stop a
@@ -2528,7 +2530,7 @@ fn start(ports: List[Int]) with Net, Spawn, Clock {
   has ended gives its result, an `accept` with a connection waiting or a `read` with
   bytes arrived gets them. So a send that gives back a resource (a server's slot for
   a connection) still happens in a cancelled task, and a loop that never waits still
-  needs `cancelled()`. `sleep_ms` always waits, so it gives `Err` at once. A `send` on
+  needs `cancelled()`. `sleep` always waits, so it gives `Err` at once. A `send` on
   an unbuffered channel that is cancelled while it waits for a receiver takes its value
   back: `Err` means the value was not sent.
 - `for v in ch` in a cancelled task ends, as if the channel were closed, when it would
@@ -2562,10 +2564,10 @@ fn start(ports: List[Int]) with Net, Spawn, Clock {
 - What cancels: `cancel()`; a school's deadline; and the shutdown's grace period, which
   cancels the requests still in flight `AYU_GRACE_MS` after the first signal (above).
   Each lets the tasks end themselves, and what waits for them waits as before.
-- **A school's deadline**, `school(deadline_ms: ms) { ... }`, is `ms` milliseconds
-  from the block's start (an `Int` expression, evaluated there; 0 or less has passed
-  already). `deadline_ms` is a labelled parameter (§6): `school(5000)` is an error
-  that says `deadline_ms:` is required. When it passes, the tasks spawned in the block, and those they spawn, are
+- **A school's deadline**, `school(deadline: d) { ... }`, is the `Duration` `d`
+  from the block's start (evaluated there; zero or less has passed already).
+  `deadline` is a labelled parameter (§6): `school(Duration.s(5))` is an error that
+  says `deadline:` is required. When it passes, the tasks spawned in the block, and those they spawn, are
   cancelled, as if `cancel()` were called on each: their waits give `Err("cancelled")`
   and `cancelled()` is true. It needs `Clock`, since what runs then depends on the time.
 
@@ -2576,7 +2578,7 @@ fn start(ports: List[Int]) with Net, Spawn, Clock {
   }
 
   fn fastest(primary: Int, mirror: Int) -> Result[String, String] with Net, Spawn, Clock {
-    let (a, b) = school(deadline_ms: 2000) {
+    let (a, b) = school(deadline: Duration.s(2)) {
       let a = spawn fetch(primary)
       let b = spawn fetch(mirror)
       (a.join(), b.join())
@@ -2606,7 +2608,7 @@ fn start(ports: List[Int]) with Net, Spawn, Clock {
   others go first there, so this is no preemption). Time is virtual under it (§8.5), so
   deadlines are deterministic too: a school's deadline passes when every thread waits
   (or only one checking `cancelled()` can run) and the deadline is the next thing on
-  the clock, and `sleep_ms(60000)` in a test takes no minute. *(later)* It explores a
+  the clock, and `sleep(Duration.min(1))` in a test takes no minute. *(later)* It explores a
   cancellation arriving at each wait, so a test can show that a task cleans up wherever
   it is cancelled.
 - How it works: a task records the task that spawned it (and holds a reference to it),
@@ -2649,7 +2651,7 @@ fn start(ports: List[Int]) with Net, Spawn, Clock {
   word of the shared memory that `cancelled()` and the host's waits read, and then
   waking every task that waits, on a host where their waits have no timeout.
 - Stages: (1) `cancel`, `cancelled`, and the `Result` of `recv`, `send`, `join` and
-  `sleep_ms` *(implemented)*; (2) the network calls and the `Db` calls, and the rollback
+  `sleep` *(implemented)*; (2) the network calls and the `Db` calls, and the rollback
   of a transaction whose task ends without ending it *(implemented)*; (3) the
   `cancelled()` arm of `select`, school deadlines and the shutdown's grace period
   *(implemented)*.
@@ -2788,7 +2790,7 @@ fn start(ports: List[Int]) with Net, Spawn, Clock {
   calls to its scheduler, so a `join`, a channel or a lock that waits parks the green thread
   and the worker runs another. The host's calls that wait park only their green thread too:
   `accept`, `read` and `write` on a socket and every `Db` call run on greent's pool of OS
-  threads while the green thread is parked (greent's `blocking`), and `sleep_ms` waits on
+  threads while the green thread is parked (greent's `blocking`), and `sleep` waits on
   greent's timer. A wait of the module (`join`, a channel, a `select`) has no timeout
   there: greent wakes every task that waits when a `cancel` or the end of a shutdown's
   grace period asks it to (`greent.wake_all`, §8.2, §12.9), and when the run is stopped.
@@ -2866,17 +2868,17 @@ Ordinary builds do not include the shim and pay nothing for it.
   The host runs one thread at a time. At each of those points it picks the next runnable
   thread with SplitMix64 seeded by the schedule seed, so a seed determines the whole
   interleaving and the program's output.
-- Time is virtual: it stands still while a thread can run. `sleep_ms` waits for the
+- Time is virtual: it stands still while a thread can run. `sleep` waits for the
   virtual clock to reach its end, and when no thread can run the clock jumps to the
   next timer, the end of a sleep or a school's deadline (§8.2); a deadline wakes every
   waiting thread, which checks again whether it is cancelled. The program's own
   `cancelled()` calls `ayu:sched.idle`, a yield at which the clock also moves on if no
   other thread can run, so a loop that only checks it reaches its deadline. A run is
   deadlocked only when no thread can run and no timer is left.
-- `now_ms` and `monotonic_ns` read the virtual clock too: under `ayu test`, `now_ms`
-  starts at 2026-01-01T00:00:00Z (1767225600000) and `monotonic_ns` at 0, and only sleeps
+- `Time.now()` and `Instant.now()` read the virtual clock too: under `ayu test`,
+  `Time.now()` starts at 2026-01-01T00:00:00Z and `Instant.now()` at 0, and only sleeps
   and deadlines move them, so a seed determines the output of a test that reads the time.
-  A test without threads has a virtual clock of its own, which `sleep_ms` moves at once.
+  A test without threads has a virtual clock of its own, which `sleep` moves at once.
   `ayu run` reads the real clocks. (`Random` is not seeded yet: a test that draws random
   numbers differs from run to run.)
 - `ayu test --seed S` (default 1) and `--explore N`, which tries the `N` seeds from `S` on
@@ -5003,7 +5005,7 @@ This is cheap because of what Ayu already guarantees:
   cancelled where one was recorded, and not otherwise, whatever the clock says. A wait
   that takes no lock between its checks (`join`, `try_join`, an unbuffered `send` waiting
   for its value to be taken) checks as often as its timeouts come, so it is decided once,
-  as it starts. The host's own waits (`sleep_ms`, the network, the database) need nothing
+  as it starts. The host's own waits (`sleep`, the network, the database) need nothing
   more: a replay does not wait in them, and their `cancelled` errors are recorded answers.
 - Output lines are recorded with the thread that printed them, and whether they went to
   standard error (`eprint`).

@@ -341,7 +341,7 @@ pub enum ExprKind {
   // than the holes), and the holes.
   ETemplateLit(List[String], List[Expr])
   EMethod(Expr, String, List[Expr])
-  // `school { ... }`, and the deadline of `school(deadline_ms: ms) { ... }`.
+  // `school { ... }`, and the deadline of `school(deadline: d) { ... }`.
   ESchool(Expr, Option[Expr])
   // `measure { ... }`, in a `bench` block: the part `ayu bench` times.
   EMeasure(Expr)

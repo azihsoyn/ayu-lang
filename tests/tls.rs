@@ -590,11 +590,11 @@ fn postgres_with_tls_against_a_real_server() {
            match db.pool(Secret.new(\"{full}\")).trust({ca}).open() {{\n    \
              Ok(pool) => {{\n      \
                let t = spawn sleeper(pool)\n      \
-               let _ = sleep_ms(300)\n      \
-               let start = monotonic_ns()\n      \
+               let _ = sleep(Duration.ms(300))\n      \
+               let start = Instant.now()\n      \
                t.cancel()\n      \
                print(t.join().unwrap_or(\"?\"))\n      \
-               let ms = (monotonic_ns() - start) / 1000000\n      \
+               let ms = start.elapsed().as_ms()\n      \
                print(if ms < 3000 {{ \"promptly\" }} else {{ \"after ${{ms}} ms\" }})\n      \
                let _ = pool.close()\n    }}\n    \
              Err(e) => print(\"${{e}}\")\n  }}\n}}\n",

@@ -438,7 +438,7 @@ pub fn main() with Net, Spawn, Clock, Stdio, Env {
   let t = spawn fold("${base}/fold")
   print("${t.try_join().is_err()}")
   // The task is gone, and its connection with it, while the run goes on.
-  let _ = sleep_ms(500)
+  let _ = sleep(Duration.ms(500))
   print("done")
 }
 "#,
@@ -618,12 +618,12 @@ fn fold(url: String) -> String with Net, Stdio {
 
 pub fn main() with Net, Spawn, Clock, Stdio, Env {
   let base = args().get(0).unwrap_or("")
-  let started = monotonic_ns()
+  let started = Instant.now()
   let t = spawn fold("${base}/slow")
-  let _ = sleep_ms(600)
+  let _ = sleep(Duration.ms(600))
   t.cancel()
   print(t.join().unwrap_or("failed"))
-  print(if monotonic_ns() - started < 5000000000 { "soon" } else { "late" })
+  print(if started.elapsed() < Duration.s(5) { "soon" } else { "late" })
 }
 "#,
     );

@@ -4481,6 +4481,8 @@ n_plus_one = "allow"
   an `ayu.toml` it creates, and a manifest without it is compiled as the oldest version
   the compiler supports, with a warning.
 - `[lint]` sets each rule's level (§12.3).
+- `[standards]` *(planned)* names the versions of outside standards that what the
+  program writes follows (§13.8): `otel = "1.26"`.
 - `[dependencies]` and the capability budgets of dependencies are §13.2's; `ayu get`
   writes them.
 - `[net]` says where the network goes: the peers the program may listen on and connect
@@ -4868,6 +4870,44 @@ sampling costs nothing until it is used, so Ayu also works with external profile
 
 **Hosts.** The bundled runner and greent implement `ayu:trace`. Any other host can supply
 functions that do nothing, or the module can be built with `--no-trace`.
+
+#### Following OpenTelemetry's versions *(planned)*
+
+OpenTelemetry changes under a program that exports to it. Its wire protocol, OTLP v1,
+only grows (a reader ignores a field it does not know). The names of its semantic
+conventions are renamed: `http.method` became `http.request.method`, and the `code.*`
+attributes Ayu writes today (`code.filepath`, `code.function`, `code.lineno`) have newer
+names. A rename breaks every dashboard, alert and query that used the old name, and
+nothing fails when it happens: the data just stops matching. So Ayu follows new versions
+of OpenTelemetry, but never changes what an exporting program sends without being asked.
+
+- **One version, written down.** Every export names the version of the semantic
+  conventions it follows in OTLP's `schemaUrl`, on its resource and its scope. A collector that knows the schema can then translate between versions
+  (OpenTelemetry publishes each version's renames as a schema file for this).
+- **One table of names.** Every attribute and span name Ayu writes comes from one table
+  in the compiler and the runner, with the version each name is from. A test fails on a
+  name written anywhere else, so a name cannot change by accident.
+- **Exports are snapshots.** The OTLP that fixed programs export (a request, a client
+  call, a failed task) is compared with a file kept in the repository, so any change of
+  a name or a shape shows in a pull request's diff, where a reviewer sees it.
+- **The program says which version it writes**, in `ayu.toml`, apart from the language's
+  version (§13.8): `[standards] otel = "1.26"`. What it sends is decided when it is
+  built, so it is known before it runs; no environment variable changes it. A new
+  version of the conventions comes to Ayu in a patch release, as one more version the
+  compiler writes; a program that names its version keeps writing it until it names
+  another.
+- **Moving takes a release of the program, not a flag day.** While dashboards are moved,
+  `otel = { version = "1.30", also = "1.26" }` writes each renamed attribute under both
+  names (as OpenTelemetry's SDKs do with `OTEL_SEMCONV_STABILITY_OPT_IN=.../dup`), and
+  the `schemaUrl` is the newer version's. Then `otel = "1.30"` drops the old names.
+- **Ayu's own names** (what the conventions do not name, such as a task's parking) are
+  under `ayu.` and follow the same rules.
+- **Watching for new versions.** The repository's weekly audit compares the latest
+  release of the semantic conventions with the table, and reports a rename, a
+  deprecation or a newly stable name that Ayu writes or could write.
+- Not done: renaming at run time by reading a schema file, and
+  `OTEL_SEMCONV_STABILITY_OPT_IN`: an environment variable would let what a program sends
+  change without a build, which is what this section keeps from happening.
 
 #### Turning tracing on and off *(implemented)*
 
@@ -8623,6 +8663,32 @@ ayu = "0.1"
   stages (`selfhost/`) find the project root by its `ayu.toml` but do not read the
   manifest, so they do not read the version either.
 
+
+### 13.8 Versions of outside standards *(planned)*
+
+What a program writes for other software to read follows standards that have versions
+of their own: OpenTelemetry's semantic conventions (§12.7). Their versions move apart
+from the language's, so a package names them apart from it, in `ayu.toml`:
+
+```toml
+[standards]
+otel = "1.26"
+```
+
+- **A new version of a standard comes in a patch release** of Ayu, as one more version
+  the compiler writes. It changes nothing for a program until the program names it, so
+  updating the compiler never changes what a built program sends.
+- **The compiler writes several versions of each standard**, as it compiles several
+  versions of the language, and `ayu version` lists them. One it stops writing is
+  announced in this section a release before, and naming it then is an error that says
+  which versions it writes.
+- **Where the version is missing**, as for the language's (§13.7): `ayu get` writes the
+  newest into an `ayu.toml` it creates, and a manifest without it is built with the
+  oldest the compiler writes, with a warning that says what to add.
+- **The project's version is the program's**: a standard says what the built program
+  sends, so a dependency's `[standards]` is not read.
+- Not here: OpenAPI, which a tool outside the compiler makes (§10.6), with its own
+  versions.
 ## 14. Roadmap
 
 The order puts each distinguishing feature in early, in a small form, so that real Ayu code
@@ -8666,7 +8732,9 @@ shows what makes the language different. The features are then deepened afterwar
      off and sampling it (`set_tracing`, `OTEL_TRACES_SAMPLER`)
    - remaining: `trace "name" { ... }` blocks, `ayu test --trace`, metrics, OTLP over
      https / protobuf, exporting a long run's spans while it runs, and skipping trace
-     points in tiny leaf functions
+     points in tiny leaf functions, and following OpenTelemetry's versions (§12.7: the
+     `schemaUrl`, one table of names, snapshots of exports, `[standards] otel` in
+     `ayu.toml`, §13.8)
 6. **Threads.**
    - done: shared memory and the wasi-threads module layout, `spawn f(x)`, `Task` and
      `join`, failures in tasks, and running threads under Wasmtime

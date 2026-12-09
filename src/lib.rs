@@ -54,6 +54,7 @@ pub mod replay;
 pub mod runtime;
 #[cfg(feature = "run")]
 pub mod sched;
+pub mod semconv;
 #[cfg(feature = "run")]
 pub mod tls;
 #[cfg(feature = "run")]

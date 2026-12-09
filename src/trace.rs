@@ -10,6 +10,7 @@
 
 use crate::json::quote;
 use crate::runtime::SiteRecord;
+use crate::semconv::{Name, Otel, Version};
 use anyhow::{Context, Result, bail};
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
@@ -203,7 +204,7 @@ pub enum Attr {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClientNote {
     pub name: String,
-    pub attrs: Vec<(&'static str, Attr)>,
+    pub attrs: Vec<(crate::semconv::Name, Attr)>,
     /// What went wrong, if anything: the span's status is an error then.
     pub error: Option<String>,
 }
@@ -577,18 +578,23 @@ pub fn chrome_json(spans: &[Span], file: &str) -> String {
         }
         write!(
             out,
-            "{{\"name\":{},\"ph\":\"X\",\"pid\":1,\"tid\":{},\"ts\":{:.3},\"dur\":{:.3},\"args\":{{\"code.filepath\":{},\"code.lineno\":{},\"code.column\":{}{}}}}}",
+            "{{\"name\":{},\"ph\":\"X\",\"pid\":1,\"tid\":{},\"ts\":{:.3},\"dur\":{:.3},\"args\":{{{}:{},{}:{},\"code.column\":{}{}}}}}",
             quote(&s.name),
             s.tid,
             s.start as f64 / 1000.0,
             (s.end - s.start) as f64 / 1000.0,
+            // The Chrome trace is not OpenTelemetry's; its arguments keep
+            // the names they had.
+            quote(Name::CodeFile.key(Version::V1_26).unwrap_or_default()),
             quote(file),
+            quote(Name::CodeLine.key(Version::V1_26).unwrap_or_default()),
             s.line,
             s.col,
             s.error.as_ref().map_or(String::new(), |e| format!(",\"error\":{}", quote(e)))
                 + &s.client.as_ref().map_or(String::new(), |c| {
                     c.attrs
                         .iter()
+                        .filter_map(|(k, v)| Some((k.key(Version::V1_26)?, v)))
                         .map(|(k, v)| match v {
                             Attr::Str(t) => format!(",{}:{}", quote(k), quote(t)),
                             Attr::Int(n) => format!(",{}:{n}", quote(k)),
@@ -798,7 +804,18 @@ pub fn otlp_json(
     file: &str,
     start_unix_nanos: u64,
     seed: u64,
+    otel: Otel,
 ) -> String {
+    // Each attribute under each key the program's version writes it as.
+    let attr = |name: Name, v: &Attr| -> String {
+        otel.keys(name)
+            .into_iter()
+            .map(|k| match v {
+                Attr::Str(t) => format!(",{}", attr_str(k, t)),
+                Attr::Int(n) => format!(",{}", attr_int(k, *n)),
+            })
+            .collect()
+    };
     let mut seqs = Vec::with_capacity(spans.len());
     let mut counts: HashMap<u32, usize> = HashMap::new();
     let mut traces: Vec<String> = Vec::with_capacity(spans.len());
@@ -833,37 +850,35 @@ pub fn otlp_json(
         // method, with its attributes after the code's.
         let (name, kind, extra) = match &s.client {
             Some(c) => {
-                let attrs: String = c
-                    .attrs
-                    .iter()
-                    .map(|(k, v)| match v {
-                        Attr::Str(t) => format!(",{}", attr_str(k, t)),
-                        Attr::Int(n) => format!(",{}", attr_int(k, *n)),
-                    })
-                    .collect();
+                let attrs: String = c.attrs.iter().map(|(k, v)| attr(*k, v)).collect();
                 (c.name.as_str(), 3, attrs)
             }
             None => (s.name.as_str(), 1, String::new()),
         };
         write!(
             out,
-            "{{\"traceId\":\"{}\",\"spanId\":\"{}\"{parent},\"name\":{},\"kind\":{kind},\"startTimeUnixNano\":\"{}\",\"endTimeUnixNano\":\"{}\",\"attributes\":[{},{},{},{}{extra}]{status}}}",
+            "{{\"traceId\":\"{}\",\"spanId\":\"{}\"{parent},\"name\":{},\"kind\":{kind},\"startTimeUnixNano\":\"{}\",\"endTimeUnixNano\":\"{}\",\"attributes\":[{}{extra}]{status}}}",
             traces[i],
             span_id(i),
             quote(name),
             start_unix_nanos + s.start,
             start_unix_nanos + s.end,
-            attr_str("code.function", &s.name),
-            attr_str("code.filepath", file),
-            attr_int("code.lineno", s.line as i64),
-            attr_int("thread.id", s.tid as i64),
+            [
+                attr(Name::CodeFunction, &Attr::Str(s.name.clone())),
+                attr(Name::CodeFile, &Attr::Str(file.to_string())),
+                attr(Name::CodeLine, &Attr::Int(s.line as i64)),
+                attr(Name::ThreadId, &Attr::Int(s.tid as i64)),
+            ]
+            .concat()
+            .trim_start_matches(','),
         )
         .unwrap();
     }
     format!(
-        "{{\"resourceSpans\":[{{\"resource\":{{\"attributes\":[{}]}},\"scopeSpans\":[{{\"scope\":{{\"name\":\"ayu\",\"version\":\"{}\"}},\"spans\":[{out}]}}]}}]}}",
-        attr_str("service.name", service),
-        env!("CARGO_PKG_VERSION")
+        "{{\"resourceSpans\":[{{\"resource\":{{\"attributes\":[{}]}},\"scopeSpans\":[{{\"scope\":{{\"name\":\"ayu\",\"version\":\"{}\"}},\"spans\":[{out}],\"schemaUrl\":{schema}}}],\"schemaUrl\":{schema}}}]}}",
+        attr(Name::ServiceName, &Attr::Str(service.to_string())).trim_start_matches(','),
+        env!("CARGO_PKG_VERSION"),
+        schema = quote(&otel.version.schema_url()),
     )
 }
 

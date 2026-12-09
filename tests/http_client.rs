@@ -759,7 +759,7 @@ fn a_traced_call_sends_traceparent_and_makes_a_client_span() {
     let attr = |k: &str| {
         note.attrs
             .iter()
-            .find(|(n, _)| *n == k)
+            .find(|(n, _)| n.key(ayu::semconv::Version::newest()) == Some(k))
             .map(|(_, v)| v.clone())
     };
     use ayu::trace::Attr;
@@ -768,7 +768,7 @@ fn a_traced_call_sends_traceparent_and_makes_a_client_span() {
     assert_eq!(attr("http.response.status_code"), Some(Attr::Int(503)));
     assert_eq!(attr("error.type"), Some(Attr::Str("503".into())));
     // The span's id is the one the request named.
-    let otlp = ayu::trace::otlp_json(&spans, "svc", "main.ayu", 0, rec.seed);
+    let otlp = ayu::trace::otlp_json(&spans, "svc", "main.ayu", 0, rec.seed, Default::default());
     assert!(
         otlp.contains(&format!("\"spanId\":\"{}\"", parts[2])),
         "{otlp}"

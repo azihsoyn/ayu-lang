@@ -622,9 +622,17 @@ fn run_payload(kind: Kind, payload: &[u8], debug: bool) -> anyhow::Result<()> {
             .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned()))
             .unwrap_or_else(|| "ayu".into());
         let service = std::env::var("OTEL_SERVICE_NAME").unwrap_or_else(|_| name.clone());
+        let otel = crate::semconv::Otel::of_module(&sites).map_err(|e| anyhow::anyhow!(e))?;
         let sites = crate::runtime::sites(&sites);
         let spans = crate::trace::all_spans(rec, &sites, rec.now(), failure.as_deref());
-        let body = crate::trace::otlp_json(&spans, &service, &name, rec.start_unix_nanos, rec.seed);
+        let body = crate::trace::otlp_json(
+            &spans,
+            &service,
+            &name,
+            rec.start_unix_nanos,
+            rec.seed,
+            otel,
+        );
         crate::trace::export_otlp(url, &body)?;
     }
     if let Some(msg) = failure {

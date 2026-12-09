@@ -10,3 +10,6 @@ ayu = "0.1"
 [net]
 listen = ["127.0.0.1:8080"]
 connect = []
+
+[standards]
+otel = "1.45"

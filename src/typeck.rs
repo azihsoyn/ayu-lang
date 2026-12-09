@@ -1296,6 +1296,12 @@ pub enum ArrayOp {
     /// JSON string would look for a quote, a backslash or a control
     /// character the same way): the module looks at 16 bytes at a time.
     Scan,
+    /// `(b: Bytes, other: Bytes, from, to) -> Bytes`: `b` with the bytes of
+    /// `other` from `from` up to `to` after its own, copied at once. It
+    /// traps unless `0 <= from <= to <= other.len()`: the prelude's
+    /// `subbytes` and `concat`, which give it a range they have checked,
+    /// are built on it.
+    Append,
 }
 
 /// The string helpers behind `String` methods. `find` and `to_int`, which
@@ -6685,6 +6691,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             "pop" | "?pop" => ArrayOp::Pop,
             "string" if bytes => ArrayOp::RawString,
             "scan" if bytes => ArrayOp::Scan,
+            "append" if bytes => ArrayOp::Append,
             _ => unreachable!("not an array primitive: {primitive}"),
         };
         let (params, ret): (Vec<Ty>, Ty) = match op {
@@ -6695,6 +6702,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             ArrayOp::Pop => (vec![], ty),
             ArrayOp::RawString => (vec![], Types::STRING),
             ArrayOp::Scan => (vec![Types::INT; 5], Types::INT),
+            ArrayOp::Append => (vec![ty, Types::INT, Types::INT], ty),
             ArrayOp::New | ArrayOp::FromString => unreachable!("not a method"),
         };
         let mut all = vec![obj];
@@ -6705,6 +6713,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             ArrayOp::Set(_) => vec![ty, Types::INT, elem],
             ArrayOp::Push(_) => vec![ty, elem],
             ArrayOp::RawString => vec![ty, Types::STRING],
+            ArrayOp::Append => vec![ty, ty, Types::INT, Types::INT],
             ArrayOp::Pop | ArrayOp::New | ArrayOp::FromString | ArrayOp::Scan => vec![ty],
         };
         let tmps = tmp_types

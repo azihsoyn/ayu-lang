@@ -37,26 +37,15 @@ fn bytes_subbytes(b: Bytes, from: Int, to: Int) -> Bytes
 {
   let start = if from < 0 { 0 } else if from > b.len() { b.len() } else { from }
   let end = if to < start { start } else if to > b.len() { b.len() } else { to }
-  var out = Bytes.with_capacity(end - start)
-  var i = start
-  while i < end {
-    out = out.raw_push(b.raw_get(i))
-    i = i + 1
-  }
-  out
+  Bytes.with_capacity(end - start).raw_append(b, start, end)
 }
 
 // These bytes, then `other`'s.
 fn bytes_concat(b: Bytes, other: Bytes) -> Bytes
   ensures result.len() == b.len() + other.len()
 {
-  var out = b
-  var i = 0
-  while i < other.len() {
-    out = out.raw_push(other.raw_get(i))
-    i = i + 1
-  }
-  out
+  let n = other.len()
+  b.raw_append(other, 0, n)
 }
 
 fn bytes_fold[A, e](b: Bytes, init: A, f: fn(A, Int) -> A with e) -> A with e {

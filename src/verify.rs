@@ -1252,6 +1252,13 @@ impl<'p> Cx<'p> {
                 let any = self.declare(&format!("(Array Int {elem_sort})"));
                 mk(byte_len(&a), any)
             }
+            // As many bytes more as the range holds; which bytes is not
+            // modelled.
+            ArrayOp::Append => {
+                self.approx = true;
+                let any = self.declare(&format!("(Array Int {elem_sort})"));
+                mk(format!("(+ {len} (- {} {}))", value(3), value(2)), any)
+            }
             // Where the scan stops: not before where it starts, nor past
             // the end.
             ArrayOp::Scan => {

@@ -2840,6 +2840,7 @@ pub fn check_versioned(
     g.files = files.to_vec();
     g.versions = versions;
     check_health(&g, &mut types)?;
+    check_newtypes(program, &g, &mut types)?;
 
     // Check generic functions once with abstract type parameters, so errors are
     // reported even for functions that are never instantiated.
@@ -2994,6 +2995,79 @@ pub fn check_versioned(
     })
 }
 
+/// A newtype may not contain itself (`newtype N = Option[N]`): once each
+/// newtype is the type it wraps, that type would have no end. An enum can
+/// (`enum N { N(Option[N]) }`), since it stays on the heap.
+fn check_newtypes(program: &Program, g: &Globals, types: &mut Types) -> Result<(), CompileError> {
+    let base = |adt: usize| match &g.adts[adt].kind {
+        AdtKind::Enum { variants } => variants[0].fields[0],
+        _ => unreachable!("a newtype is an enum of one constructor"),
+    };
+    fn contains(
+        types: &mut Types,
+        base: &dyn Fn(usize) -> Ty,
+        newtypes: &HashSet<usize>,
+        ty: Ty,
+        target: usize,
+        path: &mut Vec<usize>,
+    ) -> bool {
+        match types.kind(ty).clone() {
+            TyKind::Adt(a, xs) => {
+                if a == target {
+                    return true;
+                }
+                // Another newtype is what it wraps, with its arguments in
+                // their places (`newtype P[T] = Int` drops them); one met
+                // again on the way is reported for itself.
+                if newtypes.contains(&a) {
+                    if path.contains(&a) {
+                        return false;
+                    }
+                    path.push(a);
+                    let inner = types.subst(base(a), &xs);
+                    let found = contains(types, base, newtypes, inner, target, path);
+                    path.pop();
+                    return found;
+                }
+                xs.iter()
+                    .any(|x| contains(types, base, newtypes, *x, target, path))
+            }
+            TyKind::Fn(ps, r, _) => ps
+                .iter()
+                .chain([&r])
+                .any(|x| contains(types, base, newtypes, *x, target, path)),
+            _ => false,
+        }
+    }
+    for item in &program.items {
+        let Item::Enum(e) = item else { continue };
+        if !e
+            .attrs
+            .iter()
+            .any(|a| a.name == crate::parser::NEWTYPE_ATTR)
+        {
+            continue;
+        }
+        let adt = g.type_names[&e.name];
+        if contains(types, &base, &g.newtypes, base(adt), adt, &mut vec![adt]) {
+            let wraps = show(types, &g.adts, &e.generics, base(adt));
+            let params = if e.generics.is_empty() {
+                String::new()
+            } else {
+                format!("[{}]", e.generics.join(", "))
+            };
+            return Err(CompileError::new(
+                e.span,
+                format!(
+                    "newtype '{0}' contains itself: as the {wraps} it wraps, it would have no end; make it an enum, `enum {0}{params} {{ {0}({wraps}) }}`",
+                    e.name
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Turns every newtype into the type it wraps once the program is checked,
 /// so that `UserId(5)` is `5` at run time (SPEC §4): its constructor is the
 /// value it is given, `id.0` and a pattern `UserId(p)` read the value
@@ -3062,7 +3136,10 @@ impl Eraser<'_> {
             return e;
         }
         let e = match self.types.kind(t).clone() {
-            TyKind::Adt(a, _) if self.base.contains_key(&a) => self.ty(self.base[&a]),
+            TyKind::Adt(a, xs) if self.base.contains_key(&a) => {
+                let base = self.types.subst(self.base[&a], &xs);
+                self.ty(base)
+            }
             TyKind::Adt(a, xs) => {
                 let xs = xs.iter().map(|x| self.ty(*x)).collect();
                 self.types.intern(TyKind::Adt(a, xs))

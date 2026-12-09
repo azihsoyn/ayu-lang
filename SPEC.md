@@ -551,8 +551,11 @@ fn describe(id: UserId) -> String = match id {
   `Array[Int]`), so it is never on the heap and never counted.
 - `opaque newtype` hides the value outside its package: only the package builds one,
   reads `.0` or takes it apart, and others use its functions and methods (§13.1).
-- *(later)* Type parameters (`newtype Ids[T] = Array[T]`), and deriving `Json` (as the
-  value it wraps).
+- Type parameters as an enum takes them: `newtype Ids[T] = Array[T]`, with
+  `impl[T] Ids[T] { ... }`. A newtype may not contain itself (`newtype N = Option[N]`):
+  as the value it wraps, that type would have no end, so the error says to make it an
+  enum, which stays on the heap.
+- *(later)* Deriving `Json` (as the value it wraps).
 
 **Time (implemented).** Three opaque newtypes of the prelude, each a count of
 nanoseconds in an `Int`:

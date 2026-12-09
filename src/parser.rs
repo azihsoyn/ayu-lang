@@ -1377,12 +1377,7 @@ impl Parser<'_> {
     fn newtype_decl(&mut self, mut attrs: Vec<Attribute>) -> PResult<EnumDecl> {
         let span = self.bump().span;
         let (name, name_span) = self.upper("the newtype's name")?;
-        if self.peek() == &Tok::LBracket {
-            return Err(CompileError::new(
-                self.span(),
-                "a newtype has no type parameters yet",
-            ));
-        }
+        let generics = self.generics()?;
         self.expect(Tok::Assign, "'=' and the type it wraps")?;
         let base = self.ty()?;
         let derives = self.derives()?;
@@ -1408,7 +1403,7 @@ impl Parser<'_> {
             name: name.clone(),
             public: false,
             package: String::new(),
-            generics: Vec::new(),
+            generics,
             derives,
             variants: vec![Variant {
                 name,

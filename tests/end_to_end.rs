@@ -8821,8 +8821,21 @@ pub fn main() with Stdio {
             "'U' is a newtype; `.0` reads the value it wraps, and it has no field '1'",
         ),
         (
-            "newtype P[T] = Int\n",
-            "a newtype has no type parameters yet",
+            "newtype N = Option[N]\n",
+            "newtype 'N' contains itself: as the Option[N] it wraps, it would have no end; make it an enum, `enum N { N(Option[N]) }`",
+        ),
+        (
+            "newtype W[T] = Option[T]\nnewtype N = W[N]\n",
+            "newtype 'N' contains itself",
+        ),
+        ("newtype H = fn(H) -> Int\n", "newtype 'H' contains itself"),
+        (
+            "newtype W[T] = W[Option[T]]\n",
+            "make it an enum, `enum W[T] { W(W[Option[T]]) }`",
+        ),
+        (
+            "newtype Ids[T] = Array[T]\npub fn f(a: Ids[Int]) -> Ids[String] = a\n",
+            "expected Ids[String], found Ids[Int]",
         ),
         (
             "newtype J = Int derives Json\n",
@@ -8832,6 +8845,44 @@ pub fn main() with Stdio {
         let e = compile_err(src);
         assert!(e.contains(error), "{src}: {e}");
     }
+}
+
+/// A newtype takes type parameters as an enum does, and is still the value it
+/// wraps once checked: `Ids[UserId]` is an `Array[Int]`. One that contains
+/// itself is refused, since that type would have no end; `newtype Q = P[Q]`
+/// is fine where `P` drops its argument.
+#[test]
+fn newtypes_take_type_parameters() {
+    let src = r#"
+newtype Ids[T] = Array[T] derives Eq, Show
+newtype Pair[A, B] = (A, B)
+newtype UserId = Int derives Eq, Show
+newtype Tag[T] = Int
+newtype Self = Tag[Self]
+
+impl[T] Ids[T] {
+  fn count(self) -> Int = self.0.len()
+}
+
+fn first[T](ids: Ids[T]) -> Option[T] = ids.0.get(0)
+
+pub fn main() with Stdio {
+  let ids = Ids([UserId(3), UserId(4)])
+  print("${ids} ${ids.count()} ${first(ids)}")
+  let Pair((n, s)) = Pair((1, "a"))
+  print("${n} ${s}")
+  let words: Ids[String] = Ids(["x"])
+  print("${words == Ids(["x"])} ${first(words)} ${Self(Tag(7)).0.0}")
+}
+"#;
+    assert_eq!(
+        lines(src),
+        [
+            "Ids([UserId(3), UserId(4)]) 2 Some(UserId(3))",
+            "1 a",
+            "true Some(x) 7"
+        ]
+    );
 }
 
 #[test]

@@ -155,7 +155,7 @@ pub enum Builtin {
     /// `dom_commit()`: the page is complete; show it.
     DomCommit,
     /// `dom_value()`: the value of the input of the event being handled
-    /// (at most `READ_CAP` bytes), or `""`.
+    /// (of any length), or `""`.
     DomValue,
     /// `dom_emit(name, value)`: hands the page's host `value` under `name`,
     /// a command of the app (`html.emit`).

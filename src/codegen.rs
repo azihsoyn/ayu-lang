@@ -5272,13 +5272,44 @@ impl Ctx<'_> {
                     .call(self.func_index(Callee::Builtin(*b)));
                 s.local_get(text);
             }
-            TExprKind::Call(Callee::Builtin(b @ (Builtin::NetError | Builtin::DomValue)), _) => {
+            TExprKind::Call(Callee::Builtin(Builtin::DomValue), _) => {
+                // The host fills a string the guest allocated, and says how
+                // long the value is: if it did not fit, it wrote nothing,
+                // and the guest asks again with room for all of it.
+                let text = self.rc_scratch;
+                let n = self.rc_scratch + 1;
+                let value = self.func_index(Callee::Builtin(Builtin::DomValue));
+                s.i32_const((STR_BYTES + READ_CAP) as i32)
+                    .call(self.alloc_index)
+                    .local_tee(text)
+                    .i32_const(STR_BYTES as i32)
+                    .i32_add()
+                    .i32_const(READ_CAP as i32)
+                    .call(value)
+                    .local_tee(n)
+                    .i32_const(READ_CAP as i32)
+                    .i32_gt_u();
+                s.if_(BlockType::Empty);
+                if let Some(rc) = self.rc {
+                    s.local_get(text).call(rc.free_index());
+                }
+                s.local_get(n)
+                    .i32_const(STR_BYTES as i32)
+                    .i32_add()
+                    .call(self.alloc_index)
+                    .local_tee(text)
+                    .i32_const(STR_BYTES as i32)
+                    .i32_add()
+                    .local_get(n)
+                    .call(value)
+                    .local_set(n);
+                s.end();
+                s.local_get(text).local_get(n).i32_store(mem(STR_LEN, 2));
+                s.local_get(text);
+            }
+            TExprKind::Call(Callee::Builtin(b @ Builtin::NetError), _) => {
                 // Like `read`: the host fills a string the guest allocated.
-                let cap = if *b == Builtin::DomValue {
-                    READ_CAP
-                } else {
-                    ERROR_CAP
-                };
+                let cap = ERROR_CAP;
                 let text = self.rc_scratch;
                 s.i32_const((STR_BYTES + cap) as i32)
                     .call(self.alloc_index)

@@ -3470,8 +3470,7 @@ pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
     `from_js: fn(String, String) -> Option[M]`, or is dropped where it returns `None`.
     Nothing else reaches the app from outside, so `from_js` lists all that can, whatever
     the page shows at the time. It is read as an input's value is (handler `-1`, the name
-    and the value apart by a NUL), so it is at most 4096 bytes with its name: `send`
-    throws on more. *(later)* Any length.
+    and the value apart by a NUL), whatever its length.
 
   `update` keeps no capabilities: it says what is to happen, and `std/html` does it after
   drawing the page. `html.app(state, update, view)` is the same with no commands and

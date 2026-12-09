@@ -3308,6 +3308,15 @@ Ordinary builds do not include the shim and pay nothing for it.
     can see it: once a `push` has changed the array in place, nothing else holds it,
     since the loop gives nobody a reference, and a `push` that copies or grows writes
     the length first.
+    **A loop that only sets elements of an array makes the array its own once.** A
+    `set` changes the array in place if nothing else holds it and copies it first
+    otherwise, so each `set` reads the array's count. Where `a = a.set(i, x)`,
+    `a = a.push(x)`, `a.len()` and `a.at(i)` are all a `while` or a `for` says of `a`,
+    the count is read once, where the loop begins (the outermost such loop), and the
+    copy made there if something else holds the array; the `set`s in the loop go
+    without. An array one variable alone holds stays so until the variable is read as
+    a value, which such a loop does not do. A loop that then sets nothing has copied a
+    shared array for nothing, which nobody can see.
   - Not yet: marking objects shared only when they cross threads (every count is atomic
     in a module with threads), objects of failed tasks (which leak), and dropping a
     variable right after its last use when that use is not a move.

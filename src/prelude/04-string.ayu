@@ -35,6 +35,33 @@ fn string_split_once(s: String, sep: String) -> Option[(String, String)] {
   }
 }
 
+// ASCII case mapping, as `Char`'s `to_upper()` and `to_lower()`: other
+// characters stay as they are. Only bytes below 128 change, so the text
+// stays UTF-8.
+fn string_to_upper(s: String) -> String
+  ensures result.len() == s.len()
+{
+  let b = s.to_bytes()
+  var out = Bytes.new()
+  for k in 0..b.len() {
+    let c = b.at(k)
+    out = out.push(if c >= 97 && c <= 122 { c - 32 } else { c })
+  }
+  out.raw_string()
+}
+
+fn string_to_lower(s: String) -> String
+  ensures result.len() == s.len()
+{
+  let b = s.to_bytes()
+  var out = Bytes.new()
+  for k in 0..b.len() {
+    let c = b.at(k)
+    out = out.push(if c >= 65 && c <= 90 { c + 32 } else { c })
+  }
+  out.raw_string()
+}
+
 // The lines of `s`, without their line breaks (`\n` or `\r\n`). A line
 // break ends a line rather than starting one: "a\nb\n" gives "a" and "b",
 // "a\n\nb" gives "a", "" and "b", and "" gives none.

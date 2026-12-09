@@ -62,6 +62,35 @@ CI runs these three, with warnings as errors.
   with `Locals` (`let ([text, from], mut l) = Locals::params(); let len = l.i32();`), never
   by number, so adding a parameter or a local cannot shift the others.
 
+## Before a pull request is merged
+
+Several agents work on this repository at once, and `main` moves while a branch is open.
+A merge once took out a package another pull request had just added: the branch was made
+into one commit with `git reset --soft origin/main` after `origin/main` had moved, so the
+commit held the old files, and everything `main` had gained since became a deletion in
+it. CI passed, since the package went with its tests.
+
+- **Bring a branch up to date with `git rebase origin/main`** (after `git fetch`). Never
+  `git reset --soft origin/main`, and never copy a tree over a newer `main`: both keep old
+  files and so undo what `main` gained. To make a branch one commit, reset to where it
+  left `main`, then rebase:
+
+  ```sh
+  git reset --soft "$(git merge-base origin/main HEAD)" && git commit
+  git fetch origin && git rebase origin/main
+  ```
+
+- **Read the list of files before merging**, yours or anyone's:
+
+  ```sh
+  gh pr diff <number> --name-only
+  gh pr view <number> --json additions,deletions,changedFiles
+  ```
+
+  Every file in it belongs to the change. A file the change has nothing to do with, or a
+  deletion nobody meant (a whole file of `src/std`, an example, a section of SPEC.md), is
+  the sign of the mistake above: stop and rebase. A green CI does not show it.
+
 ## Status claims
 
 Everything with a test stays true; prose about what is built drifts. So **a status claim

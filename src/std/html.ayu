@@ -19,6 +19,7 @@
 // Each time the state changes, the new `Html` is drawn and the browser's
 // document is updated to match it, changing only what differs.
 
+import "std/http"
 import "std/json"
 
 pub enum Html[M] {
@@ -45,23 +46,48 @@ pub struct App[S, M] {
   view: fn(S) -> Html[M]
   // A message from what the JavaScript sent, as JSON text, or why not.
   from_js: fn(String) -> Result[M, String]
-  // The timers set and not yet run out: each one's number and message.
-  timers: Array[(Int, M)]
-  // The number of the next timer.
-  next_timer: Int
+  // What the app waits for, a timer or an answer, each with its number and
+  // what makes the message from what comes back. A number is never used
+  // again, and an entry goes once it is answered.
+  waiting: Array[(Int, fn(String) -> M)]
+  // The number of the next thing waited for.
+  next_id: Int
 }
 
 // What `update` asks for besides the next state: a command (SPEC §10.4,
 // "Commands"). `update` stays pure: it returns commands as values, and this
 // package carries them out once the page is drawn. Only this package makes
-// one, through `after` and `to_js`, so what an app can ask for is what they
-// offer. Commands compare and show, so a test of `update` checks them as
-// values: `assert_eq(cmds, [html.after(3000, Hide)])`.
-pub opaque enum Cmd[M] derives Eq, Show {
+// one, through `after`, `to_js` and `call`, so what an app can ask for is
+// what they offer. Commands compare and show, so a test of `update` checks
+// them as values: `assert_eq(cmds, [html.after(3000, Hide)])`.
+pub opaque enum Cmd[M] {
   // Send a message after so many milliseconds.
   After(Int, M)
   // Hand the page's JavaScript a value, as JSON text.
   ToJs(String)
+  // Call an endpoint of the page's own server; the answer, as its status
+  // and body, makes the message.
+  Call(http.Call, fn(Int, String) -> M)
+}
+
+// Two calls are the same command when they ask the same thing: what makes
+// the message of the answer is a function, and is not compared.
+impl[M: Eq] Eq for Cmd[M] {
+  fn eq(self, other: Cmd[M]) -> Bool = match (self, other) {
+    (After(a, x), After(b, y)) => a == b && x == y
+    (ToJs(a), ToJs(b)) => a == b
+    (Call(a, _), Call(b, _)) => a == b
+    _ => false
+  }
+}
+
+// A call shows as its method and path only (`http.Call`'s `Show`).
+impl[M: Show] Show for Cmd[M] {
+  fn to_string(self) -> String = match self {
+    After(ms, msg) => "After(${ms}, ${msg})"
+    ToJs(text) => "ToJs(${text})"
+    Call(c, _) => "Call(${c})"
+  }
 }
 
 // A command that sends `msg` to `update` once `ms` milliseconds have passed.
@@ -72,6 +98,38 @@ pub fn after[M](ms: Int, msg: M) -> Cmd[M]
 // A command that hands `value` to the page's JavaScript, as JSON: its
 // `onEmit` gets it (SPEC §10.4, "An app and the page's JavaScript").
 pub fn to_js[M, Out: json.ToJson](value: Out) -> Cmd[M] = ToJs(json.write(value))
+
+// A command that calls `endpoint` of the page's own server with `req`
+// (SPEC §10.6), and sends what `reply` makes of the answer: `Ok` with what
+// came back, or `Err` with why not. The network failing is status 0.
+//
+//   Add => (m, [html.call(api.add_todo(), http.Body(NewTodo { text: m.draft }), Added)])
+pub fn call[M, Req: http.Asked, Res: json.FromJson](endpoint: http.Endpoint[Req, Res], req: Req, reply: fn(Result[Res, http.Error]) -> M) -> Cmd[M] =
+  Call(endpoint.call(req), fn(status: Int, body: String) -> M { reply(answer(status, body)) })
+
+// What an answer is: a success's body read as a `Res` (no body is `null`),
+// or an error with the `detail` of the problem the server sent (RFC 9457).
+fn answer[Res: json.FromJson](status: Int, body: String) -> Result[Res, http.Error] {
+  if status == 0 {
+    return Err(http.error(0, body))
+  }
+  if status >= 200 && status < 300 {
+    let read: Result[Res, json.Error] = json.read(if body == "" { "null" } else { body })
+    return match read {
+      Ok(x) => Ok(x)
+      Err(e) => Err(http.error(status, "the answer did not read: ${e}"))
+    }
+  }
+  let problem: Result[Problem, json.Error] = json.read(body)
+  Err(http.error(status, match problem {
+    Ok(p) => p.detail
+    Err(_) => body
+  }))
+}
+
+struct Problem derives Json {
+  detail: String
+}
 
 // ------------------------------------------------------------ the program
 
@@ -109,32 +167,48 @@ pub fn app_with_js[S, M, In: json.FromJson](init: (S, Array[Cmd[M]]), update: fn
 fn begin[S, M](state: S, first: Array[Cmd[M]], update: fn(S, M) -> (S, Array[Cmd[M]]), view: fn(S) -> Html[M], from_js: fn(String) -> Result[M, String]) -> App[S, M] with Dom {
   let page = view(state)
   show(page)
-  perform(App { state: state, page: page, update: update, view: view, from_js: from_js, timers: [], next_timer: 0 }, first)
+  perform(App { state: state, page: page, update: update, view: view, from_js: from_js, waiting: [], next_id: 0 }, first)
+}
+
+// The message of a call's answer: `text` is its status, `\n`, and its body.
+fn answered[M](text: String, reply: fn(Int, String) -> M) -> M = match text.split_once("\n") {
+  Some((status, body)) => reply(status.to_int().unwrap_or(0), body)
+  None => reply(text.to_int().unwrap_or(0), "")
 }
 
 // Carries out `cmds`, after the page is drawn.
 fn perform[S, M](app: App[S, M], cmds: Array[Cmd[M]]) -> App[S, M] with Dom {
-  var timers = app.timers
-  var next = app.next_timer
+  var waiting = app.waiting
+  var next = app.next_id
   for c in cmds {
     match c {
+      // The page's host runs the timer, or makes the call, and hands the
+      // number back as handler -2 when it is done.
       After(ms, msg) => {
-        // The page's host runs the timer, and hands its number back as
-        // handler -2.
         dom_emit("after", "${next} ${ms}")
-        timers = timers.push((next, msg))
+        waiting = waiting.push((next, fn(_: String) -> M { msg }))
+        next = next + 1
+      }
+      Call(c, reply) => {
+        let body = match c.body {
+          Some(b) => "\n" + b
+          None => ""
+        }
+        dom_emit("call", "${next} ${c.method} ${c.url}${body}")
+        waiting = waiting.push((next, fn(text: String) -> M { answered(text, reply) }))
         next = next + 1
       }
       ToJs(text) => dom_emit("out", text)
     }
   }
-  App { state: app.state, page: app.page, update: app.update, view: app.view, from_js: app.from_js, timers: timers, next_timer: next }
+  App { state: app.state, page: app.page, update: app.update, view: app.view, from_js: app.from_js, waiting: waiting, next_id: next }
 }
 
 // Handles the event of handler `handler` (counted in the order `show` drew
 // them): updates the state with its message and shows the new page. Handler
-// -1 is what the JavaScript sent, and -2 a timer that ran out, each with its
-// text as the value.
+// -1 is what the JavaScript sent, and -2 what the app waited for: the
+// number of a timer that ran out, or of a call with `\n`, its status, `\n`
+// and the body.
 pub fn dispatch[S, M](app: App[S, M], handler: Int) -> App[S, M] with Dom {
   if handler == -1 {
     let from_js = app.from_js
@@ -147,17 +221,22 @@ pub fn dispatch[S, M](app: App[S, M], handler: Int) -> App[S, M] with Dom {
     }
   }
   if handler == -2 {
-    return match dom_value().to_int() {
-      Some(n) => match app.timers.find(fn(t: (Int, M)) -> Bool { t.0 == n }) {
-        Some((_, msg)) => step(App {
+    let value = dom_value()
+    let (number, rest) = match value.split_once("\n") {
+      Some((n, r)) => (n, r)
+      None => (value, "")
+    }
+    return match number.to_int() {
+      Some(n) => match app.waiting.find(fn(w: (Int, fn(String) -> M)) -> Bool { w.0 == n }) {
+        Some((_, make)) => step(App {
           state: app.state,
           page: app.page,
           update: app.update,
           view: app.view,
           from_js: app.from_js,
-          timers: app.timers.filter(fn(t: (Int, M)) -> Bool { t.0 != n }),
-          next_timer: app.next_timer,
-        }, msg)
+          waiting: app.waiting.filter(fn(w: (Int, fn(String) -> M)) -> Bool { w.0 != n }),
+          next_id: app.next_id,
+        }, make(rest))
         None => app
       }
       None => app
@@ -182,7 +261,7 @@ fn step[S, M](app: App[S, M], msg: M) -> App[S, M] with Dom {
   let (state, cmds) = update(app.state, msg)
   let page = view(state)
   show(page)
-  perform(App { state: state, page: page, update: update, view: view, from_js: app.from_js, timers: app.timers, next_timer: app.next_timer }, cmds)
+  perform(App { state: state, page: page, update: update, view: view, from_js: app.from_js, waiting: app.waiting, next_id: app.next_id }, cmds)
 }
 
 fn show[M](page: Html[M]) with Dom {

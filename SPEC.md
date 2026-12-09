@@ -899,7 +899,8 @@ fn total[T: Score](xs: List[T]) -> Int = xs.fold(0, fn(n: Int, x: T) -> Int { n 
     (above).
   - `Int`, `Float`, `Char`, `Bool` and `String` implement all three (`Bool` not `Ord`),
     `Option` and `Result` implement `Eq` and `Show`, and `List` implements `Eq`, `Ord`
-    and `Show` (`[1, 2, 3]`), each when its elements do.
+    and `Show` (`[1, 2, 3]`), each when its elements do. `()` implements `Eq` and `Show`
+    (`()`), so that a `Result[(), E]` compares and shows.
 - A program that defines its own `Eq`, `Ord`, `Show`, `Detailed`, `Add`, `Sub`, `Mul` or `Neg` trait leaves out the prelude's,
   and the prelude items that use it (§4, the prelude). Likewise `Template` and `Hole`:
   template literals then use the program's own, which must have the prelude's shape.
@@ -3759,8 +3760,8 @@ pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
   - `html.after(ms, msg)` sends `msg` once `ms` milliseconds have passed (`setTimeout` in
     `ayu.js`, which hands the timer's number back as handler `-2`).
   - `html.to_js(value)` hands a value to the page's JavaScript, as JSON (below).
-  - *(planned)* `http.call(endpoint, request, Msg)`, a call to the page's own server
-    (§10.6).
+  - `html.call(endpoint, request, reply)` calls an endpoint of the page's own server, and
+    sends `reply`'s message made of the answer (§10.6).
 
   `Cmd` is opaque (§13.1): only these functions make one, so what an app can ask for is
   what they offer, whatever code computed it. Commands derive `Eq` and `Show`, so a test
@@ -3864,8 +3865,7 @@ pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
   its node is moved rather than redrawn, so an input in a reordered list keeps what was
   typed in it. A child without a key is matched by its place, as before.
 - Not yet: more events and
-  their data (keys, checkboxes), the command that calls the page's server (§10.6) and
-  subscriptions, and threads, which need
+  their data (keys, checkboxes), subscriptions, and threads, which need
   `SharedArrayBuffer` and cross-origin isolation. Tracing to the browser's performance
   timeline is also not done yet.
 
@@ -3979,8 +3979,9 @@ components are the later step for plugins in other languages.
 
 An app's server is written in Ayu, and what calls it shares the types of what goes between
 them. Stage 1 below is implemented (`std/json`, `std/http`, `Endpoint` and
-`ayu endpoints`, §13.6; `examples/api`); stage 2 is planned, and this section fixes its
-direction.
+`ayu endpoints`, §13.6; `examples/api`). Of stage 2, the page calls the server
+(`html.call`); building and running both from one project is planned, and this section
+fixes its direction.
 
 **The goal** is what makes this pleasant elsewhere (Hono's RPC client, tRPC): change the
 shape of an API, and both sides stop compiling until they agree.
@@ -4100,51 +4101,89 @@ would sit on `main` alone, say only that something is called, and constrain no
 dependency. What bounds a page is what a command can be (below), and what `ayu caps`
 lists is better than a capability's name: the endpoints themselves.
 
-- `std/html` performs the command (import module `ayu:fetch`, which `ayu.js` implements
-  with `fetch`). The answer comes back as a message through handler numbers, as a
-  timer's does. Answers are recorded for replay, as `Net` results are (§12.8).
-- A failed call (the network, or a body that does not read as `Res`) reaches the app as
-  the `Err` of a `Result[Res, http.Error]`, in a message like any other.
+- `std/html` performs the command with the builtin `dom_emit`, as it does a timer, so no
+  host import is added and only a page (`with Dom`) can reach it. `ayu.js` calls `fetch`
+  (the `fetch` option of `start`, for a test) and hands the answer back as handler `-2`:
+  the call's number, its status and its body. A number is never used again, and is
+  forgotten once answered. The answer enters the program as the event's value does
+  (`dom_value`), so that is the one place a recording of a page has to keep.
+- What `Req` holds is written into the request by the trait `http.Asked`, the
+  counterpart of `Sent`: `http.Path[T]` fills the path's `:name` parts, `http.Query[T]`
+  the query (a `None` left out), `http.Body[T]` the body as JSON, each part
+  percent-encoded. `endpoint.call(req)` is the request, an `http.Call`.
+- A 2xx answer is read as `Res` (no body as `null`, so `()` for a 204). A failed call
+  reaches the app as the `Err` of a `Result[Res, http.Error]`, in a message like any
+  other: the status and the `detail` of the problem the server wrote (§13.6), a body
+  that does not read as `Res`, or status 0 when the network failed.
+- Two calls are the same command when they ask the same thing (method, path, query and
+  body); what makes the message is a function and is not compared. A call shows as its
+  method and path, never its body, which may hold what is not for a log.
 - A server that calls another service uses `Net`; commands are for pages.
 
 **A page can only call its own server's endpoints.** `update` is pure, yet it returns
 commands, so pure code (a dependency, or code a model wrote into a hole) decides what is
 called. What it can decide is kept small:
 
-- A command is made only by `http.call`, from an `Endpoint`. For that, code outside
-  `std/html` and `std/http` must not be able to build a `Cmd` or an `Endpoint` by hand.
-  A public type's constructors and fields are public with it unless the type is `opaque`
-  (§13.1): `Endpoint` and `Cmd` are opaque. Besides, `ayu.js` is to refuse a
-  call that is not in the list of endpoints made when the page was built.
+- A command is made only by `html.call`, from an `Endpoint`. For that, code outside
+  `std/html` and `std/http` cannot build a `Cmd` or an `Endpoint` by hand. A public
+  type's constructors and fields are public with it unless the type is `opaque` (§13.1):
+  `Endpoint` and `Cmd` are opaque. *(later)* `ayu.js` refusing a call that is not in the
+  list of endpoints made when the page was built.
 - An endpoint's path is on the page's own server: it starts with `/`, does not start
-  with `//` (which names another host) and has no `\`. This is checked where the endpoint
-  is made.
-- Which endpoints a page calls can then be listed, by `ayu caps`: `GET /todos`, `POST
+  with `//` (which names another host) and has no `\`. `ayu.js` refuses any other, and
+  answers it with status 0 without calling anything. *(later)* Checking it where the
+  endpoint is made.
+- *(later)* Which endpoints a page calls listed by `ayu caps`: `GET /todos`, `POST
   /todos`, rather than a capability that says only that something is called.
 - Calling any other address is a different feature, for later, that asks for a
   capability where the command is made, or lists the hosts in `ayu.toml`.
 
-```ayu later
-// web/main.ayu
-enum Msg { Add, Added(Result[Todo, http.Error]), ... }
+```ayu
+import "std/html"
+import "std/http"
+import "std/json"
+
+// In a package both sides import (`api`), with the server's handlers.
+pub struct Todo derives Eq, Show, Json {
+  id: Int
+  text: String
+}
+
+pub struct NewTodo derives Json {
+  text: String
+}
+
+pub fn add_todo() -> http.Endpoint[http.Body[NewTodo], Todo] = http.post("/todos").status(201)
+
+// The page.
+struct Model {
+  items: Array[Todo]
+  draft: String
+  error: String
+}
+
+enum Msg {
+  Add
+  Added(Result[Todo, http.Error])
+}
 
 fn update(m: Model, msg: Msg) -> (Model, Array[html.Cmd[Msg]]) = match msg {
-  Add => (m, [http.call(api.add_todo(), NewTodo { text: m.draft }, Added)])
-  Added(Ok(todo)) => (Model { items: m.items.append(todo), draft: "" }, [])
-  ...
+  Add => (m, [html.call(add_todo(), http.Body(NewTodo { text: m.draft }), Added)])
+  Added(Ok(todo)) => (Model { items: m.items.push(todo), draft: "", error: "" }, [])
+  Added(Err(e)) => (Model { items: m.items, draft: m.draft, error: e.message }, [])
 }
 ```
 
 What it is built from, after stage 1:
 
 1. **Commands in `std/html`** *(done, §10.4)*: `html.program`, whose `update` returns
-   `(S, Array[Cmd[M]])`, with timers and `to_js`. The call to the server is to be
-   performed through `ayu:fetch`, which `ayu.js` implements with `fetch`.
+   `(S, Array[Cmd[M]])`, with timers and `to_js`.
 2. **A constructor used as a function** *(done, §5)*: `Added` for `fn(r) { Added(r) }`.
 3. **A public type with private insides** (done: `opaque` and `private`, §13.1), so
    that only `std/http` makes an `Endpoint` and only `std/html` and `std/http` a `Cmd`; `std/json` can use the same
    (§13.6, the plan for speed).
-4. **`http.call`**: a thin layer over 1 to 3.
+4. **`html.call`** *(done)*: a thin layer over 1 to 3, with `http.Asked` to write a
+   request.
 5. **Building both.** One command builds the server for the command line and the page
    for the browser from one project.
 
@@ -10359,8 +10398,8 @@ shows what makes the language different. The features are then deepened afterwar
      - full-stack apps, with the types of an API shared between the server and what
        calls it (§10.6). Stage 1, the server (done): `std/json` and `derives Json`,
        `std/http`, `Endpoint[Req, Res]`, and the list of endpoints for other languages'
-       tools (`ayu endpoints`). Stage 2, the page in Ayu too (planned): the command
-       that calls an endpoint, and `ayu dev`.
+       tools (`ayu endpoints`). Stage 2, the page in Ayu too: the command that calls an
+       endpoint (done, `html.call`); `ayu dev` and building both (planned).
 14. **Proofs.** Theorems and tactics *(later)*.
 15. **Self-hosting.** The compiler, rewritten in Ayu one stage at a time, under `selfhost/`.
     Each stage is held to the Rust one it stands for: `tests/selfhost.rs` runs both over

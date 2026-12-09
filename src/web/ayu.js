@@ -35,8 +35,10 @@
 //
 // An app's commands are carried out once the event is handled (or once it
 // has started, for what `init` returns): `html.after` sets a timer, which
-// hands the app its message when it runs out, and `html.to_js` hands a value,
-// as JSON, to the `onEmit(message, app)` option. An app made with
+// hands the app its message when it runs out; `html.call` calls the page's
+// own server with `fetch` (the `fetch` option, for a test), and hands the
+// app the answer; and `html.to_js` hands a value, as JSON, to the
+// `onEmit(message, app)` option. An app made with
 // `html.app_with_js` also hears from the page's JavaScript: `app.send(message)`
 // hands it a value that must read as its type, or `send` throws.
 
@@ -107,6 +109,7 @@ export async function start(source, mount, options = {}) {
     eprint = console.error,
     onFailure = (e) => console.error(e),
     onEmit = () => {},
+    fetch: fetchFn = (...a) => globalThis.fetch(...a),
   } = options;
   const view = { mount, tree: [], value: "", emitted: [] };
   const { module, instance } = await load(source, print, view, eprint);
@@ -135,9 +138,37 @@ export async function start(source, mount, options = {}) {
         // number back when it runs out.
         const [id, ms] = text.split(" ");
         setTimeout(() => view.dispatch(-2, id), Number(ms));
-      } else refused = text;
+      } else if (kind === "call") call(text);
+      else refused = text;
     }
     if (refused !== null) throw new Error(`the app refused what was sent: ${refused}`);
+  };
+  // A call to the page's own server (`html.call`): "<number> <METHOD>
+  // <url>", then a line with the body as JSON if there is one. The answer is
+  // handed back as handler -2: the number, its status (0 if the network
+  // failed) and its body, a line each, the body last and whole.
+  const call = (text) => {
+    const line = text.indexOf("\n");
+    const head = line < 0 ? text : text.slice(0, line);
+    const body = line < 0 ? undefined : text.slice(line + 1);
+    const [id, method, url] = head.split(" ");
+    const answer = (status, said) => view.dispatch(-2, `${id}\n${status}\n${said}`);
+    // Only the page's own server: a path, not another host.
+    if (!url.startsWith("/") || url.startsWith("//") || url.includes("\\")) {
+      setTimeout(() => answer(0, `not a path of this page's server: ${url}`));
+      return;
+    }
+    const init = { method, headers: { Accept: "application/json" } };
+    if (body !== undefined) {
+      init.body = body;
+      init.headers["Content-Type"] = "application/json";
+    }
+    Promise.resolve()
+      .then(() => fetchFn(url, init))
+      .then(
+        (res) => res.text().then((said) => answer(res.status, said)),
+        (e) => answer(0, String(e?.message ?? e)),
+      );
   };
   let handle = guard(() => main());
   const app = {
@@ -295,7 +326,8 @@ export function hostImports(print = console.log, view = null, eprint = console.e
         }
       },
       // `kind` is "out", JSON for `onEmit`; "after", a timer's number and
-      // milliseconds; or "refused", why what was sent is not a message.
+      // milliseconds; "call", a call to the page's server; or "refused", why
+      // what was sent is not a message.
       emit: (kind, text) => {
         if (view) view.emitted?.push([str(kind), str(text)]);
       },

@@ -57,7 +57,8 @@ language. Every missing piece is a reason to go back to Go.
 | TOML 1.1: inline tables on several lines, `\e` and `\xHH`, times without seconds (`std/toml`, §13.6) | done |
 | `BigInt` and `Decimal` for exact amounts; `Int` overflow fails instead of wrapping | done |
 | Labelled arguments (`a.div(b, scale: 2, round: RoundHalfEven)`) | in progress (#243) |
-| Time types: instants, durations, dates and time zones, replacing milliseconds as `Int` | todo |
+| Time types: `Instant`, `Duration` and `Time` with a calendar, replacing milliseconds as `Int` (§4) | done |
+| Time zones, and a date without a time (a birthday, a `date` column) | later |
 | HTTP client: HTTP/1.1, with timeouts, limits, redirects, secrets kept out of recordings, and `traceparent` (§13.6) | done (#287) |
 | Forms with files (`multipart/form-data`): `req.multipart()` whole as a type, `body.fold_multipart(...)` in pieces, every limit said (§13.6) | done |
 | TLS, client first (outgoing HTTP and Postgres); servers behind a proxy until then | done for clients (#308): `https://` and Postgres's `sslmode` (§13.6 "TLS", §6.1); TLS for servers todo |

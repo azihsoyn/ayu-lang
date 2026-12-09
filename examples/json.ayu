@@ -601,3 +601,49 @@ test "what a length of time did to other readers" {
     assert_eq(retry("{\"after\": \"${odd}\"}").starts_with("error after: expected a Duration (such as \"30s\" or \"PT30S\")"), true)
   }
 }
+
+// A moment, as RFC 3339 writes one in UTC; and, where a field's type says
+// so, as a number of seconds or milliseconds since 1970.
+struct Stamp derives Eq, Show, Json {
+  at: Time
+  created: json.UnixSeconds
+  sent: json.UnixMillis
+}
+
+fn stamp(text: String) -> String {
+  let r: Result[Stamp, json.Error] = json.read(text)
+  match r {
+    Ok(x) => json.write(x)
+    Err(e) => "error ${e}"
+  }
+}
+
+test "a Time is RFC 3339, or a number where its type says the unit" {
+  let t = Time.unix_ms(1767225600500)
+  let s = Stamp { at: t, created: json.UnixSeconds(t), sent: json.UnixMillis(t) }
+  assert_eq(json.write(s), "{\"at\":\"2026-01-01T00:00:00.5Z\",\"created\":1767225600,\"sent\":1767225600500}")
+  assert_eq(json.read(json.write(s)), Ok(Stamp { at: t, created: json.UnixSeconds(Time.unix(1767225600)), sent: json.UnixMillis(t) }))
+  assert_eq(stamp("{\"at\": \"2026-01-01T09:00:00+09:00\", \"created\": -1, \"sent\": 0}"), "{\"at\":\"2026-01-01T00:00:00Z\",\"created\":-1,\"sent\":0}")
+}
+
+test "what a moment did to other readers" {
+  // A number does not say whether it counts seconds or milliseconds.
+  assert_eq(stamp("{\"at\": 1767225600, \"created\": 0, \"sent\": 0}"), "error at: expected a Time as an RFC 3339 string (such as \"2026-01-01T00:00:00Z\"): a number does not say its unit; use json.UnixSeconds or json.UnixMillis")
+  // A time without an offset says nowhere whose 15:00 it is.
+  assert_eq(stamp("{\"at\": \"2026-01-01T15:00:00\", \"created\": 0, \"sent\": 0}"), "error at: not an RFC 3339 time: \"2026-01-01T15:00:00\"")
+  assert_eq(stamp("{\"at\": \"2026-01-01T00:00:00Z\", \"created\": 9999999999999, \"sent\": 0}"), "error created: 9999999999999 seconds is out of range of a Time (1677 to 2262)")
+  assert_eq(stamp("{\"at\": \"2026-01-01T00:00:00Z\", \"created\": 0, \"sent\": \"0\"}"), "error sent: expected a Time as whole milliseconds since 1970, found a String")
+}
+
+// A newtype that derives Json is the JSON of the value it wraps.
+newtype OrderId = Int derives Eq, Show, Json
+newtype Batch[T] = Array[T] derives Eq, Show, Json
+
+test "a newtype is the value it wraps" {
+  assert_eq(json.write(OrderId(7)), "7")
+  let read: Result[OrderId, json.Error] = json.read("7")
+  assert_eq(read, Ok(OrderId(7)))
+  let batch: Result[Batch[OrderId], json.Error] = json.read("[1, 2]")
+  assert_eq(batch, Ok(Batch([OrderId(1), OrderId(2)])))
+  assert_eq(json.write(Batch(["a"])), "[\"a\"]")
+}

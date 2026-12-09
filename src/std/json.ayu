@@ -1600,6 +1600,72 @@ impl FromJson for Duration {
 
 fn duration_names() -> String = "a Duration (such as \"30s\" or \"PT30S\")"
 
+// A Time is written as RFC 3339 in UTC, with as many digits of the second
+// as it needs (`"2026-01-01T06:00:00Z"`, `"2026-01-01T06:00:00.5Z"`), as Go
+// writes one. It is read from RFC 3339 with `Z` or an offset
+// (`"2026-01-01T15:00:00+09:00"`); one without says nowhere whose 15:00 it
+// is, and a number does not say whether it counts seconds or milliseconds,
+// so both are refused. For a number, use `UnixSeconds` or `UnixMillis`.
+impl ToJson for Time {
+  fn to_json(self) -> Value = String(self.to_rfc3339())
+}
+
+impl FromJson for Time {
+  fn from_json(v: Value) -> Result[Time, Error] = match v {
+    String(s) => match Time.parse_rfc3339(s) {
+      Ok(t) => Ok(t)
+      Err(e) => error(e)
+    }
+    Int(_) => error("expected a Time as an RFC 3339 string (such as \"2026-01-01T00:00:00Z\"): a number does not say its unit; use json.UnixSeconds or json.UnixMillis")
+    Float(_) => error("expected a Time as an RFC 3339 string (such as \"2026-01-01T00:00:00Z\"): a number does not say its unit; use json.UnixSeconds or json.UnixMillis")
+    other => expected("a Time as an RFC 3339 string (such as \"2026-01-01T00:00:00Z\")", other)
+  }
+}
+
+// A Time whose JSON is whole seconds since 1970-01-01T00:00:00Z
+// (`1767225600`), as Unix and JWT's `exp` count them: a field of this type
+// says so where `Time` would be RFC 3339. `t.0` is the Time; what is
+// written is rounded down to the second.
+pub newtype UnixSeconds = Time derives Eq, Ord, Hash, Show
+
+impl ToJson for UnixSeconds {
+  fn to_json(self) -> Value = Int(self.0.as_unix())
+}
+
+impl FromJson for UnixSeconds {
+  fn from_json(v: Value) -> Result[UnixSeconds, Error] = match v {
+    Int(s) =>
+      if s < -9223372036 || s > 9223372035 {
+        error("${s} seconds is out of range of a Time (1677 to 2262)")
+      } else {
+        Ok(UnixSeconds(Time.unix(s)))
+      }
+    other => expected("a Time as whole seconds since 1970", other)
+  }
+}
+
+// A Time whose JSON is whole milliseconds since 1970-01-01T00:00:00Z
+// (`1767225600000`), as JavaScript's `Date.now()` and Java's
+// `currentTimeMillis` count them. `t.0` is the Time; what is written is
+// rounded down to the millisecond.
+pub newtype UnixMillis = Time derives Eq, Ord, Hash, Show
+
+impl ToJson for UnixMillis {
+  fn to_json(self) -> Value = Int(self.0.as_unix_ms())
+}
+
+impl FromJson for UnixMillis {
+  fn from_json(v: Value) -> Result[UnixMillis, Error] = match v {
+    Int(ms) =>
+      if ms < -9223372036854 || ms > 9223372036854 {
+        error("${ms} milliseconds is out of range of a Time (1677 to 2262)")
+      } else {
+        Ok(UnixMillis(Time.unix_ms(ms)))
+      }
+    other => expected("a Time as whole milliseconds since 1970", other)
+  }
+}
+
 // `ns` nanoseconds as ISO 8601 writes them.
 fn iso_duration(ns: Int) -> String {
   // Each part by itself, so that the smallest Int, which has no positive

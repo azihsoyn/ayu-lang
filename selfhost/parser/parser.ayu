@@ -1372,11 +1372,6 @@ fn newtype_decl(c: Cx, i: Int, public: Bool, attrs: List[Attribute]) -> Result[(
   let k1 = expect(c, k0, "=", "'=' and the type it wraps")?
   let (base, k2) = ty(c, k1)?
   let (derived, k3) = derives(c, k2)?
-  for d in derived {
-    if d.text == "Json" || d.text == "ToJson" || d.text == "FromJson" {
-      return fail(d.span, "a newtype cannot derive Json yet; implement ToJson and FromJson for it")
-    }
-  }
   check_places(attrs, PType(name, false))?
   let all = concat(attrs, Cons(Attribute { name: newtype_attr(), args: Nil, span: s }, Nil))
   let variant = Variant { name: name, fields: Cons((None, base), Nil), attrs: Nil, span: ns }

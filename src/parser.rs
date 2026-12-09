@@ -1384,15 +1384,6 @@ impl Parser<'_> {
         let json = derives
             .iter()
             .any(|(d, _)| crate::derive::JSON_DERIVES.contains(&d.as_str()));
-        if let Some((_, span)) = derives
-            .iter()
-            .find(|(d, _)| crate::derive::JSON_DERIVES.contains(&d.as_str()))
-        {
-            return Err(CompileError::new(
-                *span,
-                "a newtype cannot derive Json yet; implement ToJson and FromJson for it",
-            ));
-        }
         check_places(&attrs, Place::Type(&name, json))?;
         attrs.push(Attribute {
             name: NEWTYPE_ATTR.to_string(),

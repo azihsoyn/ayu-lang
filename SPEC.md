@@ -555,7 +555,8 @@ fn describe(id: UserId) -> String = match id {
   `impl[T] Ids[T] { ... }`. A newtype may not contain itself (`newtype N = Option[N]`):
   as the value it wraps, that type would have no end, so the error says to make it an
   enum, which stays on the heap.
-- *(later)* Deriving `Json` (as the value it wraps).
+- `derives Json` (or `ToJson`, `FromJson`) writes and reads the value it wraps:
+  `UserId(7)` is `7`, and `Ids(["a"])` is `["a"]`.
 
 **Time (implemented).** Three opaque newtypes of the prelude, each a count of
 nanoseconds in an `Int`:
@@ -600,6 +601,14 @@ fn timed(start: Instant) -> String with Clock {
   `Time.parse_rfc3339` reads what Go's `time.Parse(time.RFC3339, ...)` reads, with any
   offset (`+09:00`). A moment outside its range is an `Err` when read, and a contract
   failure for `Time.unix` and `Time.unix_ms`.
+- In JSON a `Time` is its RFC 3339 string, in UTC (`"2026-01-01T00:00:00.5Z"`), as Go
+  writes one. It is read with `Z` or an offset; **one without an offset is refused**
+  (it says nowhere whose 15:00 it is), and **so is a number** (it does not say whether
+  it counts seconds or milliseconds). A field whose JSON is a number says so by its
+  type: `json.UnixSeconds` (`1767225600`, as Unix and a JWT's `exp` count) and
+  `json.UnixMillis` (`1767225600000`, as JavaScript's `Date.now()`), newtypes of a
+  `Time` (`f.0` is the Time) that write it rounded down to their unit. Any other form
+  is a newtype of one's own with `ToJson` and `FromJson`.
 - Measuring and telling the time are kept apart: an `Instant` is not a `Time`, so a
   duration measured across a change of the wall clock is still right.
 - **The calendar**, the proleptic Gregorian one, in UTC:
@@ -627,7 +636,7 @@ fn timed(start: Instant) -> String with Clock {
   used from any number of threads at once. Only `Time.now()` and `Instant.now()` read
   the host's clock.
 - *(later)* Time zones (with tzdata kept as data that never changes), a date without a
-  time (for a birthday or a `date` column), other formats, and `Json` for the three.
+  time (for a birthday or a `date` column), and other formats.
 
 *(later)* Type aliases:
 

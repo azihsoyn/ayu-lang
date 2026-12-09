@@ -312,3 +312,38 @@ fn early_returns_do_not_double_the_path_condition() {
     );
     assert!(text.contains("proved: ensures"), "{text}");
 }
+
+/// An arm of a `match` is taken when its pattern holds and no earlier
+/// arm's did. Each earlier arm counts by its own pattern: one that counted
+/// with the arms before it would double the condition with every arm, and
+/// std/http's `reason`, of 27 arms, took gigabytes.
+#[test]
+fn long_matches_do_not_double_their_conditions() {
+    if !has_z3() {
+        return;
+    }
+    let mut src = String::from(
+        "pub fn reason(status: Int) -> Int\n  ensures result >= 0\n= match status {\n",
+    );
+    for k in 0..40 {
+        src += &format!("  {} if status != 7 => {k}\n", 200 + k);
+    }
+    src += "  _ => if status < 300 { 1 } else { 2 }\n}\n\npub fn main() {}\n";
+    let dir = std::env::temp_dir().join(format!("ayu-long-match-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let program = dir.join("reason.ayu");
+    std::fs::write(&program, &src).unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_ayu"))
+        .args(["check", "--verify", program.to_str().unwrap()])
+        .env("AYU_MAX_MEMORY_MB", "500")
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{text}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(text.contains("proved: ensures"), "{text}");
+}

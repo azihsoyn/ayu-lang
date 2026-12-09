@@ -7,7 +7,8 @@ use wasmtime::Linker;
 
 /// The `ayu:dom` imports. A page is drawn only in a browser (`ayu.js`); here
 /// drawing does nothing, so that a web program's logic runs under `ayu test`
-/// and `ayu run`. No event is being handled, so `dom_value()` is `""`.
+/// and `ayu run`. No event is being handled, so `dom_value()` is `""`, and no host takes
+/// what `dom_emit` hands it.
 pub(super) fn link<T: Data>(linker: &mut Linker<T>) -> Result<()> {
     let m = "ayu:dom";
     let e = |e: wasmtime::Error| anyhow!("{e}");
@@ -21,6 +22,9 @@ pub(super) fn link<T: Data>(linker: &mut Linker<T>) -> Result<()> {
     linker.func_wrap(m, "commit", || {}).map_err(e)?;
     linker
         .func_wrap(m, "value", |_: i32, _: i32| -> i32 { 0 })
+        .map_err(e)?;
+    linker
+        .func_wrap(m, "emit", |_: i32, _: i32| {})
         .map_err(e)?;
     Ok(())
 }

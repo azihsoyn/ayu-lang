@@ -35,8 +35,16 @@ pub enum Attr[M] {
 pub struct App[S, M] {
   state: S
   page: Html[M]
-  update: fn(S, M) -> S
+  update: fn(S, M) -> (S, Array[Cmd])
   view: fn(S) -> Html[M]
+  from_js: fn(String, String) -> Option[M]
+}
+
+// What an app asks the page's JavaScript to do, as `update` returns it.
+pub enum Cmd {
+  // Hands the JavaScript `value` under `name`: `start`'s `onEmit(name, value)`
+  // gets it once the event is handled.
+  Emit(String, String)
 }
 
 // ------------------------------------------------------------ the program
@@ -45,12 +53,41 @@ pub struct App[S, M] {
 pub fn app[S, M](state: S, update: fn(S, M) -> S, view: fn(S) -> Html[M]) -> App[S, M] with Dom {
   let page = view(state)
   show(page)
-  App { state: state, page: page, update: update, view: view }
+  App {
+    state: state,
+    page: page,
+    update: fn(s: S, msg: M) -> (S, Array[Cmd]) { (update(s, msg), []) },
+    view: view,
+    from_js: fn(_: String, _: String) -> Option[M] { None },
+  }
+}
+
+// An app that works with the page's JavaScript (SPEC §10.4, "An app and the
+// page's JavaScript"): `update` also returns what the JavaScript is to do
+// (`Emit(name, value)`), and what the JavaScript sends (`app.send(name,
+// value)`) becomes a message through `from_js`, or is dropped where it
+// returns `None`.
+pub fn app_with_js[S, M](state: S, update: fn(S, M) -> (S, Array[Cmd]), view: fn(S) -> Html[M], from_js: fn(String, String) -> Option[M]) -> App[S, M] with Dom {
+  let page = view(state)
+  show(page)
+  App { state: state, page: page, update: update, view: view, from_js: from_js }
 }
 
 // Handles the event of handler `handler` (counted in the order `show` drew
 // them): updates the state with its message and shows the new page.
 pub fn dispatch[S, M](app: App[S, M], handler: Int) -> App[S, M] with Dom {
+  if handler < 0 {
+    // What the JavaScript sent: its name, a NUL, and its value.
+    let sent = dom_value()
+    let from_js = app.from_js
+    return match sent.find("\u{0}") {
+      Some(at) => match from_js(sent.substring(0, at), sent.substring(at + 1, sent.len())) {
+        Some(msg) => step(app, msg)
+        None => app
+      }
+      None => app
+    }
+  }
   match find(app.page, handler) {
     Ok(On(_, msg)) => step(app, msg)
     Ok(OnInput(make)) => step(app, make(dom_value()))
@@ -67,10 +104,15 @@ pub fn page[S, M](app: App[S, M]) -> Html[M] = app.page
 fn step[S, M](app: App[S, M], msg: M) -> App[S, M] with Dom {
   let update = app.update
   let view = app.view
-  let state = update(app.state, msg)
+  let (state, cmds) = update(app.state, msg)
   let page = view(state)
   show(page)
-  App { state: state, page: page, update: update, view: view }
+  for cmd in cmds {
+    match cmd {
+      Emit(name, value) => dom_emit(name, value)
+    }
+  }
+  App { state: state, page: page, update: update, view: view, from_js: app.from_js }
 }
 
 fn show[M](page: Html[M]) with Dom {

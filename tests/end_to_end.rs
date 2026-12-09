@@ -8812,6 +8812,86 @@ console.log(`${kept} ${mount.childNodes.length} ${texts} ${b.parentNode === null
         "{}",
         String::from_utf8_lossy(&node.stderr)
     );
+    // An app made with `html.app_with_js` asks the page's JavaScript to do
+    // things, and hears back through `from_js`.
+    let js_app = dir.join("withjs.ayu");
+    std::fs::write(
+        &js_app,
+        r#"
+import "std/html"
+
+enum Msg derives Eq, Show { Run, Finished(String) }
+
+struct Bar { running: Bool, status: String }
+
+fn update(b: Bar, msg: Msg) -> (Bar, Array[html.Cmd]) = match msg {
+  Run => (Bar { running: true, status: "running" }, [html.Emit("run", "fast"), html.Emit("log", "")])
+  Finished(s) => (Bar { running: false, status: s }, [])
+}
+
+fn view(b: Bar) -> html.Html[Msg] =
+  html.div([], [html.button([html.on_click(Run)], [html.text("Run")]), html.span([], [html.text(b.status)])])
+
+fn from_js(name: String, value: String) -> Option[Msg] = match name {
+  "finished" => Some(Finished(value))
+  _ => None
+}
+
+pub fn main() -> html.App[Bar, Msg] with Dom =
+  html.app_with_js(Bar { running: false, status: "" }, update, view, from_js)
+
+test "it runs, then hears back" with Dom {
+  let app = html.dispatch(main(), 0)
+  assert(html.state(app).running)
+  assert_eq(from_js("finished", "ok"), Some(Finished("ok")))
+}
+"#,
+    )
+    .unwrap();
+    let (ok, out_, err) = ayu_cli(&["test", js_app.to_str().unwrap()]);
+    assert!(ok, "{out_}{err}");
+    let js_out = dir.join("withjs-web");
+    let (ok, _, err) = ayu_cli(&[
+        "build",
+        js_app.to_str().unwrap(),
+        "--target",
+        "web",
+        "-o",
+        js_out.to_str().unwrap(),
+    ]);
+    assert!(ok, "{err}");
+    std::fs::write(
+        js_out.join("drive.mjs"),
+        r#"
+import { start } from "./ayu.js";
+import { readFileSync } from "node:fs";
+const seen = [];
+let app;
+app = await start(readFileSync(new URL("./withjs.wasm", import.meta.url)), null, {
+  onEmit: (name, value) => {
+    seen.push(`${name}=${value}`);
+    // Answering at once is allowed: the event that emitted it is done.
+    if (name === "run") app.send("finished", `ran ${value} ✓`);
+  },
+});
+app.dispatch(0);
+app.send("nobody", "dropped");
+let refused = "";
+try { app.send("finished", "x".repeat(5000)); } catch (e) { refused = e.message; }
+console.log(`${seen.join(" ")} | ${app.html()} | ${refused}`);
+"#,
+    )
+    .unwrap();
+    let node = std::process::Command::new("node")
+        .arg(js_out.join("drive.mjs"))
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&node.stdout).trim(),
+        "run=fast log= | <div><button onclick=\"0\">Run</button><span>ran fast ✓</span></div> | what is sent is at most 4096 bytes with its name: finished",
+        "{}",
+        String::from_utf8_lossy(&node.stderr)
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 

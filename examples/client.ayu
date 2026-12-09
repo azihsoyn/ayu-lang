@@ -10,7 +10,7 @@
 import "std/http"
 
 fn client() -> http.Client with Env {
-  let c = http.client().timeout_ms(5000).max_redirects(3)
+  let c = http.client().timeout(Duration.s(5)).max_redirects(3)
   match env_var("TOKEN") {
     Some(token) => c.bearer(Secret.new(token))
     None => c

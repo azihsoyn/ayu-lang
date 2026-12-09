@@ -3572,7 +3572,7 @@ fn find(search: plugin.Slot[api.SearchEngine], q: String) -> List[api.Doc] with 
 
 pub fn main() with Fs, Net, Db, Plugin, Log {
   let search = plugin.slot[api.SearchEngine]("search", [plugin.Db],
-    plugin.limits().memory_mb(64).timeout_ms(200))
+    plugin.limits().memory_mb(64).timeout(Duration.ms(200)))
   // serve requests, calling find(search, q) ...
 }
 ```
@@ -7228,9 +7228,9 @@ let changed = pool.run(t"update customers set plan = ${plan} where id = ${id}")?
     `invalid input syntax for type integer (22P02)`, and `value "9999999999" is out
     of range for type integer` is `value is out of range for type integer (22003)`.
 - **Limits are on from the start**: `db.open(url)` is
-  `db.pool(url).open()`, with `.max_connections(10)`, `.connect_timeout_ms(5000)`,
-  `.statement_timeout_ms(30000)` and `.max_rows(10000)` to change them, each to more
-  than 0 (a contract: there is no pool without limits). More rows
+  `db.pool(url).open()`, with `.max_connections(10)`, `.connect_timeout(Duration.s(5))`,
+  `.statement_timeout(Duration.s(30))` and `.max_rows(10000)` to change them, each to more
+  than 0, and a time to a millisecond or more (a contract: there is no pool without limits). More rows
   than that is `TooManyRows`, not a program out of memory. The URL is a
   `Secret[String]`, as `std/config` reads one. A database on another machine is
   connected to inside TLS, verified, unless the URL says `sslmode=disable`;
@@ -7260,7 +7260,7 @@ let changed = pool.run(t"update customers set plan = ${plan} where id = ${id}")?
   }
   ```
 
-  `db.pool(url).connect_timeout_ms(200).ping()` is the same with the pool's own limits.
+  `db.pool(url).connect_timeout(Duration.ms(200)).ping()` is the same with the pool's own limits.
   It opens a connection each time, so it says that the database is reachable and takes
   the password, not that the program's pool has a connection free; the pool is asked
   when a readiness check can be given it (§12.9, *later*). An error is as any other of
@@ -7273,8 +7273,8 @@ let changed = pool.run(t"update customers set plan = ${plan} where id = ${id}")?
   opened with it by `db.pool_with(driver, url)`: the same `Pool` and `Tx`, the same
   statements, the same errors. `db.pool(url)` is `db.pool_with` with the host's.
   - **What a driver is**: `Driver { open }`, a function from the URL (a `Secret`) and
-    the pool's `db.Settings` (`max_connections`, `connect_timeout_ms`,
-    `statement_timeout_ms`, `max_rows`, `trust`) to its `db.Connections`: the functions
+    the pool's `db.Settings` (`max_connections`, `connect_timeout` and
+    `statement_timeout` as `Duration`s, `max_rows`, `trust`) to its `db.Connections`: the functions
     `query` (the rows, as JSON text: an array of objects by column name), `exec` (how
     many rows changed), `begin` (a `db.Transaction`: `query`, `exec`, `commit`,
     `rollback`) and `close`. The functions hold what the driver knows (its
@@ -7507,11 +7507,11 @@ pub fn main() with Net, Spawn, Stdio {
   | `http.server()` | a server on port 8080 of this machine alone: what is not said is the careful choice |
   | `.on(host, port: port)` | the address and the port. `"0.0.0.0"` is every address the machine has: what a server in a container needs to be reached from outside |
   | `.stop_after(n)` | to stop once `n` connections were taken: for a test |
-  | `.head_timeout_ms(ms)` | how long a request's head may take to come, from the connection's start. 10 seconds if not said |
-  | `.body_timeout_ms(ms)` | how long its body may take, from the head's end. 30 seconds if not said |
-  | `.write_timeout_ms(ms)` | how long the response may take to be taken. 30 seconds if not said |
+  | `.head_timeout(d)` | how long a request's head may take to come, from the connection's start. 10 seconds if not said |
+  | `.body_timeout(d)` | how long its body may take, from the head's end. 30 seconds if not said |
+  | `.write_timeout(d)` | how long the response may take to be taken. 30 seconds if not said |
   | `.max_connections(n)` | how many connections it has at one time. 1000 if not said |
-  | `.idle_timeout_ms(ms)` | how long a connection may wait for its next request. 75 seconds if not said |
+  | `.idle_timeout(d)` | how long a connection may wait for its next request. 75 seconds if not said |
   | `.keep_alive(false)` | that each connection is closed after its response |
   | `.run(handle)` | serve, as `http.serve` does. `http.serve(port, handle)` is `http.server().on("127.0.0.1", port: port).run(handle)` |
   | `.run_with(handle, on_failure)` | serve, and say what a handler's failure is answered with (below) |
@@ -7554,7 +7554,7 @@ pub fn main() with Net, Spawn, Stdio {
       if req.header("Authorization").is_none() {
         return body.refuse(http.text(401, "no\n"))
       }
-      match body.fold(0, count, limit: 500000000, within_ms: 120000) {
+      match body.fold(0, count, limit: 500000000, within: Duration.s(120)) {
         Ok(bytes) => http.text(200, "took ${bytes} bytes for ${req.route(["PUT /files/:name"]).param("name")}\n")
         Err(why) => why.response()
       }
@@ -7571,7 +7571,7 @@ pub fn main() with Net, Spawn, Stdio {
       *(later)* The routes on the server itself (`.post_streaming(path, f)`), when a
       struct can hold a handler, and `ayu endpoints` showing which routes stream.
     - **`Incoming` is linear** (§4): a handler ends it exactly once, by
-      `body.fold(init, f, limit: n, within_ms: ms)` or by `body.refuse(response)`. A
+      `body.fold(init, f, limit: n, within: d)` or by `body.refuse(response)`. A
       handler that does neither (a body left on the connection), or reads it twice
       (the second finds nothing), does not compile:
 
@@ -7586,7 +7586,7 @@ pub fn main() with Net, Spawn, Stdio {
       channel cannot carry a linear value.
     - **`fold`** gives `f` the state and each piece as it comes, as `fold_chunks` does
       for a file (§6.1); a piece may end anywhere. `limit` is the most bytes the body
-      may be and `within_ms` the time all of it may take, a deadline for the whole
+      may be and `within` the time all of it may take, a deadline for the whole
       body and not for each read; both are said at each fold and are more than 0,
       and there is no "none". It gives `Err(BodyTooLarge)` (before anything is read,
       when the length is said), `Err(BodyTooSlow)`, or `Err(BodyBroken(why))` for a
@@ -7618,9 +7618,9 @@ pub fn main() with Net, Spawn, Stdio {
   - **A response too large to hold is sent in pieces, by the same routes.** A handler
     of `run_streaming` takes the response to send from the body it was given:
     `body.reply()` (the body is not read, as `refuse`), or
-    `body.fold_to_reply(init, f, limit: n, within_ms: ms)`, which reads the body as
+    `body.fold_to_reply(init, f, limit: n, within: d)`, which reads the body as
     `fold` does and gives `(Result[S, BodyError], Outgoing)`. An `http.Outgoing` is
-    linear too: it is ended once, by `out.stream(head, init, next, within_ms: ms)` or
+    linear too: it is ended once, by `out.stream(head, init, next, within: d)` or
     by `out.send(response)` for a response sent whole (an error known before the
     first piece).
 
@@ -7639,7 +7639,7 @@ pub fn main() with Net, Spawn, Stdio {
       if req.header("Authorization").is_none() {
         return out.send(http.text(401, "no\n"))
       }
-      out.stream(http.empty(200).with_header("Content-Type", "text/csv"), 0, page, within_ms: 300000)
+      out.stream(http.empty(200).with_header("Content-Type", "text/csv"), 0, page, within: Duration.s(300))
     }
 
     pub fn main() with Net, Spawn {
@@ -7663,7 +7663,7 @@ pub fn main() with Net, Spawn, Stdio {
       "more" and "end", a query that fails on page 40 would end the response, and a
       file of 39 pages would be taken for the export: Go's handler that returns in
       the middle does that, and axum's stream of results is the shape taken here.
-    - **`within_ms`** is the time all of the response may take, more than 0, said at
+    - **`within`** is the time all of the response may take, a millisecond or more, said at
       each `stream`; one that takes longer is cut the same way, and so is one whose
       reader went away, without the server waiting.
     - **To an HTTP/1.0 request the pieces are sent without chunks**, and the response
@@ -7998,7 +7998,7 @@ pub struct Todo derives Json { id: Int, text: String }
 pub struct NewTodo derives Json { text: String }
 
 fn add(base: String, token: Secret[String], text: String) -> Result[Todo, String] with Net {
-  let api = http.client().timeout_ms(5000).bearer(token)
+  let api = http.client().timeout(Duration.s(5)).bearer(token)
   let res = match api.send(http.request("POST", "${base}/todos").with_json(NewTodo { text: text })) {
     Ok(res) => res
     Err(e) => return Err("the todo service could not be called: ${e}")
@@ -8031,7 +8031,7 @@ fn add(base: String, token: Secret[String], text: String) -> Result[Todo, String
   | Method | Says |
   | --- | --- |
   | `http.client()` | a client with the settings below: what is not said is the careful choice |
-  | `.timeout_ms(ms)` | how long a whole call may take: resolving the name, connecting, sending, the response's head and body, and every redirect. 30 seconds if not said; `ms > 0` is a contract, so no call waits without a limit |
+  | `.timeout(d)` | how long a whole call may take: resolving the name, connecting, sending, the response's head and body, and every redirect. 30 seconds if not said; at least a millisecond is a contract, so no call waits without a limit |
   | `.max_body(bytes)` | the largest body read; a larger one is `TooLarge`. 10 MiB if not said; at most 1 GiB |
   | `.max_redirects(n)` | how many redirects a call follows. 0 if not said, so that a redirect is the response; at most 20 |
   | `.public_only()` | to connect only to public addresses (below) |
@@ -8302,7 +8302,7 @@ fn add(base: String, token: Secret[String], text: String) -> Result[Todo, String
 
   // The rows of an export of any size, counted without holding it.
   fn rows(url: String) -> Result[Int, String] with Net {
-    let api = http.client().timeout_ms(600000)
+    let api = http.client().timeout(Duration.s(600))
     match api.get_fold(url, 0, fn(n: Int, piece: Bytes) -> Step[Int] { Continue(n + newlines(piece)) }, limit: 10737418240) {
       Ok((res, n)) => if res.status == 200 { Ok(n) } else { Err("the export answered ${res.status}") }
       Err(e) => Err("the export could not be read: ${e}")

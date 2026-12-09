@@ -32,7 +32,7 @@ fn upload(req: http.Request, body: http.Incoming) -> http.Response with Net {
     return body.refuse(http.text(401, "no\n"))
   }
   let f = if req.header("Stop").is_some() { first } else { add }
-  match body.fold((0, 0), f, limit: 1000000, within_ms: 20000) {
+  match body.fold((0, 0), f, limit: 1000000, within: Duration.s(20)) {
     Ok((n, sum)) => http.text(200, "took ${n} sum ${sum}\n")
     Err(why) => why.response()
   }

@@ -171,13 +171,16 @@ impl Matrix {
     var data = Array.filled(n * m, 0.0)
     let b = other.data
     // Row by row of `other`, so both are read in the order they are kept.
+    // Each row's start is computed once a row, not at each element.
     for i in 0..n {
+      let row = i * m
       for k in 0..self.cols {
         let a = self.data.at(i * self.cols + k)
         if a != 0.0 {
+          let from = k * m
           for j in 0..m {
-            let at = i * m + j
-            data = data.set(at, data.at(at) + a * b.at(k * m + j))
+            let at = row + j
+            data = data.set(at, data.at(at) + a * b.at(from + j))
           }
         }
       }
@@ -193,8 +196,9 @@ impl Matrix {
     var out = Array.with_capacity(self.rows)
     for i in 0..self.rows {
       var sum = 0.0
+      let row = i * self.cols
       for j in 0..self.cols {
-        sum = sum + self.data.at(i * self.cols + j) * v.at(j)
+        sum = sum + self.data.at(row + j) * v.at(j)
       }
       out = out.push(sum)
     }
@@ -213,8 +217,9 @@ impl Matrix {
     for i in 0..self.rows {
       let a = x.at(i)
       if a != 0.0 {
+        let row = i * m
         for j in 0..m {
-          let at = i * m + j
+          let at = row + j
           data = data.set(at, data.at(at) + a * y.at(j))
         }
       }
@@ -260,8 +265,10 @@ pub fn cholesky(a: Matrix) -> Result[Cholesky, Error] {
     l = l.set(j * n + j, root)
     for i in j + 1..n {
       var s = a.data.at(i * n + j)
+      let row_i = i * n
+      let row_j = j * n
       for k in 0..j {
-        s = s - l.at(i * n + k) * l.at(j * n + k)
+        s = s - l.at(row_i + k) * l.at(row_j + k)
       }
       l = l.set(i * n + j, s / root)
     }
@@ -283,8 +290,9 @@ impl Cholesky {
     var y = b
     for i in 0..n {
       var s = y.at(i)
+      let row = i * n
       for k in 0..i {
-        s = s - l.at(i * n + k) * y.at(k)
+        s = s - l.at(row + k) * y.at(k)
       }
       y = y.set(i, s / l.at(i * n + i))
     }
@@ -376,9 +384,11 @@ pub fn lu(a: Matrix) -> Result[Lu, Error] {
       let f = m.at(i * n + k) / pivot
       m = m.set(i * n + k, f)
       if f != 0.0 {
+        let row_i = i * n
+        let row_k = k * n
         for j in k + 1..n {
-          let at = i * n + j
-          m = m.set(at, m.at(at) - f * m.at(k * n + j))
+          let at = row_i + j
+          m = m.set(at, m.at(at) - f * m.at(row_k + j))
         }
       }
     }
@@ -397,8 +407,9 @@ impl Lu {
     var y = Array.with_capacity(n)
     for i in 0..n {
       var s = b.at(self.pivots.at(i))
+      let row = i * n
       for k in 0..i {
-        s = s - m.at(i * n + k) * y.at(k)
+        s = s - m.at(row + k) * y.at(k)
       }
       y = y.push(s)
     }
@@ -406,8 +417,9 @@ impl Lu {
     var i = n - 1
     while i >= 0 {
       var s = x.at(i)
+      let row = i * n
       for k in i + 1..n {
-        s = s - m.at(i * n + k) * x.at(k)
+        s = s - m.at(row + k) * x.at(k)
       }
       x = x.set(i, s / m.at(i * n + i))
       i = i - 1

@@ -7298,6 +7298,70 @@ pub fn main() with Stdio {
     assert_eq!(pages(20), pages(5_000));
 }
 
+/// An array or a string that is a field of a variable is read where it is,
+/// with no reference taken (`shelf.names.at(i)`, `shelf.title.len()`): the
+/// same values, also where the index gives the variable away, and nothing
+/// held on to or freed twice.
+#[test]
+fn a_field_of_a_variable_is_read_without_a_reference() {
+    let src = r#"
+struct Shelf { title: String, names: Array[String], counts: Array[Int] }
+struct Room { shelf: Shelf, floor: Int }
+
+fn label(n: Int) -> String = "name ${n}"
+
+fn shelf(n: Int) -> Shelf {
+  var names: Array[String] = []
+  var counts: Array[Int] = []
+  var i = 0
+  while i < n {
+    names = names.push(label(i))
+    counts = counts.push(i * i)
+    i = i + 1
+  }
+  Shelf { title: label(n), names: names, counts: counts }
+}
+
+// Takes the shelf: after this the caller's variable holds nothing.
+fn last_index(s: Shelf) -> Int = s.names.len() - 1
+
+pub fn reads(rounds: Int) -> Int {
+  var total = 0
+  var round = 0
+  while round < rounds {
+    let s = shelf(10)
+    var i = 0
+    while i < s.names.len() {
+      total = total + s.names.at(i).len() + s.counts.at(i) + s.title.len()
+      i = i + 1
+    }
+    // A field of a field.
+    let room = Room { shelf: shelf(4), floor: 2 }
+    total = total + room.shelf.counts.at(3) + room.shelf.names.at(room.floor).len()
+    // The index gives the variable away: the array is still there to read.
+    let given = shelf(6)
+    total = total + given.counts.at(last_index(given))
+    // And the element outlives the variable it came from.
+    let kept = shelf(3).names.at(1)
+    total = total + kept.len()
+    round = round + 1
+  }
+  total
+}
+
+pub fn main() with Stdio {
+  print(reads(1))
+}
+"#;
+    // 10 names of 6 bytes, the squares below 10, the title (7 bytes) ten
+    // times; 9 and 6; 25; 6.
+    let expected = 60 + 285 + 70 + 9 + 6 + 25 + 6;
+    assert_eq!(lines(src), [expected.to_string()]);
+    let wasm = wasm_no_trace(src);
+    let pages = |n: i64| run(&wasm, "reads", &[n], false).unwrap().1.memory_pages;
+    assert_eq!(pages(20), pages(20_000));
+}
+
 #[test]
 fn constructors_take_freed_objects_off_their_lists() {
     // Objects of several sizes, built and freed in turn: each constructor

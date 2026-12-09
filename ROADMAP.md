@@ -68,8 +68,6 @@ language. Every missing piece is a reason to go back to Go.
 | gzip written a piece at a time (`gzip.writer`, `gzip.write_file`, §13.6) | done |
 | gzip: a response compressed where the request takes it (`res.gzipped(req)`, §13.6) | done |
 | gzip: the client asks for gzip and reads it, within `max_body` as read (§13.6) | done |
-| Regular expressions (`std/regex`, §13.6): linear time, in Ayu, with Go's matches | done |
-| Regular expressions: faster (a DFA, a literal looked for first), and a literal pattern checked by the compiler | todo |
 | Regular expressions that take time in proportion to the text, whatever the pattern (as Go's and Rust's do): one that a user's input can make take minutes is not offered | todo |
 | Bitwise operations on `Int`, as methods (`a.bit_and(b)`, `x.shift_left(n)`) rather than operators | done |
 | Database migrations | todo, as a tool under [x/](x) and not a standard package: there are many ways to migrate (files of SQL run in order, a schema compared with the database, at start or as a step of its own), and the standard library does not choose one |

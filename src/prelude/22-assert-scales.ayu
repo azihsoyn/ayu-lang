@@ -52,4 +52,3 @@ pub fn assert_scales[T, U, e](growth: Growth, *, from: Int, make: fn(Int) -> T w
     }
   }
 }
-

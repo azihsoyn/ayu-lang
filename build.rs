@@ -25,8 +25,8 @@ fn main() {
     println!("cargo:rustc-env=AYU_WASMTIME={version}{commit}");
 }
 
-/// `src/prelude/*.ayu` in the order of their names, one after another, as
-/// `$OUT_DIR/prelude.ayu`: the prelude is one text to the compiler (its
+/// `src/prelude/*.ayu` in the order of their names, a blank line between
+/// two, as `$OUT_DIR/prelude.ayu`: the prelude is one text to the compiler (its
 /// spans count the lines of the whole), split only to be edited.
 fn prelude() {
     println!("cargo:rerun-if-changed=src/prelude");
@@ -38,6 +38,9 @@ fn prelude() {
     files.sort();
     let mut text = String::new();
     for f in files {
+        if !text.is_empty() {
+            text.push('\n');
+        }
         text += &std::fs::read_to_string(&f).expect("a prelude file");
     }
     let out = std::path::PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));

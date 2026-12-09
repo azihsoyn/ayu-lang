@@ -237,4 +237,3 @@ fn log_quote(s: String) -> String {
 }
 
 fn log_hex(n: Int) -> Int = if n < 10 { 48 + n } else { 87 + n }
-

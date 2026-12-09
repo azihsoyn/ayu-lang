@@ -47,4 +47,3 @@ fn int_checked_mul(a: Int, b: Int) -> Option[Int]
     if r / a == b { Some(r) } else { None }
   }
 }
-

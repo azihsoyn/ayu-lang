@@ -55,4 +55,3 @@ fn string_lines(s: String) -> Array[String] {
   }
   lines
 }
-

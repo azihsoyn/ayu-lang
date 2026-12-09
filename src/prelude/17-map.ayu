@@ -360,4 +360,3 @@ impl[K: Hash + Eq + Ord + Show, V: Show] Show for Map[K, V] {
   fn to_string(self) -> String =
     "{" + self.entries().map(fn(e: (K, V)) -> String { "${e.0}: ${e.1}" }).join(", ") + "}"
 }
-

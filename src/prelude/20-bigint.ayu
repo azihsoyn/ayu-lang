@@ -525,4 +525,3 @@ fn big_shift10(a: BigInt, k: Int) -> BigInt = BigInt { negative: a.negative, lim
 
 // 10^k.
 fn big_ten_to(k: Int) -> BigInt = big_shift10(BigInt.from(1), k)
-

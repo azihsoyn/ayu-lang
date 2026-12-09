@@ -508,4 +508,3 @@ fn time_days_in_month(year: Int, month: Int) -> Int =
   } else {
     31
   }
-

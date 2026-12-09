@@ -155,4 +155,3 @@ impl[T: Eq] Eq for Slice[T] {
 impl[T: Show] Show for Slice[T] {
   fn to_string(self) -> String = self.to_array().to_string()
 }
-

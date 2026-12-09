@@ -191,4 +191,3 @@ fn list_to_array[T](xs: List[T]) -> Array[T]
   }
   out
 }
-

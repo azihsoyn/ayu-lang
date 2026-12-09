@@ -145,4 +145,3 @@ fn float_to_string(x: Float) -> String {
   }
   sign + body
 }
-

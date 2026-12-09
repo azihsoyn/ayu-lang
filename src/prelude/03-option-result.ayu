@@ -118,4 +118,3 @@ fn list_join(xs: List[String], sep: String) -> String {
   }
   out
 }
-

@@ -57,4 +57,3 @@ fn string_chars(s: String) -> Array[Char]
   }
   out
 }
-

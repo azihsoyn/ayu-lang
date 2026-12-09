@@ -249,4 +249,3 @@ fn sorted_show[K: Show, V: Show](t: SortedTree[K, V], rest: List[String]) -> Lis
   SortedLeaf => rest
   SortedNode(l, k, v, r, _) => sorted_show(l, Cons("${k}: ${v}", sorted_show(r, rest)))
 }
-

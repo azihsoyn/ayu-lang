@@ -46,4 +46,3 @@ fn error_provenance_of[T, E](r: Result[T, E]) -> List[ErrorStep] = match r {
   Ok(_) => Nil,
   Err(e) => error_provenance(e),
 }
-

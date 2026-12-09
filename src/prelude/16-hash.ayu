@@ -182,4 +182,3 @@ impl[T: Hash] Hash for Array[T] {
     hash_mix(h, self.len())
   }
 }
-

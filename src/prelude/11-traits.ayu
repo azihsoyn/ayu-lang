@@ -224,4 +224,3 @@ impl[T: Ord] Ord for List[T] {
 impl[T: Show] Show for List[T] {
   fn to_string(self) -> String = "[" + self.map(fn(x: T) -> String { x.to_string() }).join(", ") + "]"
 }
-

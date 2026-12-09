@@ -1547,4 +1547,3 @@ fn float_rem(x: Float, y: Float) -> Float {
   }
   uxi.bit_or(sx.shift_left(63)).raw_float()
 }
-

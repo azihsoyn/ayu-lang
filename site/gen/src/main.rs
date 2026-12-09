@@ -413,7 +413,7 @@ impl Site {
     }
 
     fn prelude(&mut self) -> io::Result<()> {
-        // Its pieces, one after another, as the compiler reads them.
+        // Its pieces, a blank line between two, as the compiler reads them.
         let mut names: Vec<String> = fs::read_dir(self.root.join("src/prelude"))?
             .filter_map(|e| e.ok()?.file_name().into_string().ok())
             .filter(|n| n.ends_with(".ayu"))
@@ -421,6 +421,9 @@ impl Site {
         names.sort();
         let mut source = String::new();
         for name in names {
+            if !source.is_empty() {
+                source.push('\n');
+            }
             source += &self.read(&format!("src/prelude/{name}"))?;
         }
         self.write(

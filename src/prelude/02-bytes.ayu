@@ -164,4 +164,3 @@ fn list_contains[T: Eq](xs: List[T], x: T) -> Bool {
   }
   false
 }
-

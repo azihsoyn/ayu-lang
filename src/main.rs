@@ -79,6 +79,12 @@ usage:
                                                  and the directories [fs] in ayu.toml
                                                  allow)
   ayu endpoints <program>                       (its typed endpoints and their types, as JSON)
+  ayu screens <program> [--depth N] [--text S]... [-o <dir>]
+                                                (the pages a web app reaches from its start,
+                                                 using every handler on each page up to N
+                                                 steps (3), typing each S (\"\" and \"text\")
+                                                 into inputs: <dir>/index.html, a catalog,
+                                                 and <dir>/screens.txt, to compare)
   ayu lint [--fix] [--json] [program]          (built-in lint rules; --fix applies their
                                                  fixes; the program defaults to `.`; a
                                                  standard package by its import path, as
@@ -1030,6 +1036,77 @@ fn real_main() -> Result<()> {
                     ayu::caps::report_with(&program, peers.as_ref(), dirs.as_ref())
                 );
             }
+            Ok(())
+        }
+        Some("screens") => {
+            // ayu screens <program> [--depth N] [--text S]... [-o dir]
+            let mut input = None;
+            let mut depth = 3i64;
+            let mut texts: Vec<String> = Vec::new();
+            let mut out = None;
+            let mut rest = args[1..].iter();
+            while let Some(a) = rest.next() {
+                match a.as_str() {
+                    "--depth" => {
+                        depth = rest
+                            .next()
+                            .and_then(|d| d.parse().ok())
+                            .filter(|d| *d >= 0)
+                            .ok_or_else(|| anyhow::anyhow!("--depth takes a number of steps"))?;
+                    }
+                    "--text" => texts.push(
+                        rest.next()
+                            .ok_or_else(|| anyhow::anyhow!("--text takes a text to type"))?
+                            .clone(),
+                    ),
+                    "-o" => {
+                        out = Some(PathBuf::from(
+                            rest.next().ok_or_else(|| anyhow::anyhow!("{USAGE}"))?,
+                        ))
+                    }
+                    _ if input.is_none() && !a.starts_with('-') => input = Some(a.clone()),
+                    _ => bail!("{USAGE}"),
+                }
+            }
+            let Some(input) = input else { bail!("{USAGE}") };
+            if texts.is_empty() {
+                texts = vec![String::new(), "text".to_string()];
+            }
+            let mut files = Vec::new();
+            let typed =
+                ayu::check_path_edited(Path::new(&input), ayu::Mode::Build, &mut files, |p| {
+                    ayu::screens::add_entry(p, &texts, depth)
+                })
+                .map_err(|e| anyhow::anyhow!("{}", ayu::package::describe(&files, &e)))?;
+            let wasm = ayu::generate(&typed);
+            let (_, host) = ayu::runtime::run(&wasm, ayu::screens::ENTRY, &[], false)?;
+            let printed: Vec<String> = host
+                .output
+                .iter()
+                .filter_map(|v| match v {
+                    ayu::runtime::Value::Str(s) => Some(s.clone()),
+                    ayu::runtime::Value::Int(n) => Some(n.to_string()),
+                    ayu::runtime::Value::Stderr(_) => None,
+                })
+                .collect();
+            let screens = ayu::screens::read(&printed);
+            let stem = Path::new(&input).with_extension("");
+            let dir = out.unwrap_or_else(|| PathBuf::from(format!("{}-screens", stem.display())));
+            std::fs::create_dir_all(&dir)?;
+            let title = stem
+                .file_name()
+                .map_or_else(|| input.clone(), |n| n.to_string_lossy().into_owned());
+            std::fs::write(
+                dir.join("index.html"),
+                ayu::screens::catalog(&title, &screens),
+            )?;
+            std::fs::write(dir.join("screens.txt"), ayu::screens::text(&screens))?;
+            println!(
+                "{} screens within {depth} steps: {} and {}",
+                screens.len(),
+                dir.join("index.html").display(),
+                dir.join("screens.txt").display()
+            );
             Ok(())
         }
         Some("endpoints") => {

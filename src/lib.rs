@@ -58,6 +58,7 @@ pub mod replay;
 pub mod runtime;
 #[cfg(feature = "run")]
 pub mod sched;
+pub mod screens;
 pub mod semconv;
 #[cfg(feature = "run")]
 pub mod tls;
@@ -191,6 +192,22 @@ pub fn check_path(
 ) -> Result<typeck::TProgram, CompileError> {
     on_compiler_stack(|| {
         let (program, versions) = phase("load and parse", || package::load_versioned(path, files))?;
+        check_program(program, mode, files, versions)
+    })
+}
+
+/// [`check_path`], letting `edit` change the program as it was read, before
+/// it is checked: `ayu screens` adds a function to it.
+pub fn check_path_edited(
+    path: &std::path::Path,
+    mode: Mode,
+    files: &mut Vec<std::path::PathBuf>,
+    edit: impl FnOnce(&mut ast::Program) -> Result<(), CompileError> + Send,
+) -> Result<typeck::TProgram, CompileError> {
+    on_compiler_stack(|| {
+        let (mut program, versions) =
+            phase("load and parse", || package::load_versioned(path, files))?;
+        edit(&mut program)?;
         check_program(program, mode, files, versions)
     })
 }

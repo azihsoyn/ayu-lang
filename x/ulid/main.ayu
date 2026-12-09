@@ -1,0 +1,106 @@
+// ULIDs: makes new ones, or says what given ones are. The package is
+// `ulid/`, for a program to import.
+//
+//   ayu run x/ulid/main.ayu                  # a new ULID
+//   ayu run x/ulid/main.ayu -- -n 3          # three, each after the one before
+//   ayu run x/ulid/main.ayu -- 01ARZ3NDEKTSV4RRFFQ69G5FAV
+//                                            # its time, and its UUID
+import "std/args"
+import "std/json"
+import "std/uuid"
+import "ulid"
+
+@arg(name: "ulid", about: "Makes ULIDs, or says what the ones given are.")
+struct Ulids derives Args {
+  @arg(positional, help: "ULIDs to read; each is written with its time and the UUID of its bits")
+  given: Array[String]
+  @arg(short: "n", help: "how many to make")
+  count: Option[Int]
+}
+
+pub fn main() -> Int with Env, Stdio, Random, Clock = args.run(ulids)
+
+fn ulids(a: Ulids) -> Result[(), String] with Stdio, Random, Clock {
+  if a.given.is_empty() {
+    let n = a.count.unwrap_or(1)
+    if n < 1 {
+      return Err("--count is 1 or more")
+    }
+    for _ in 0..n {
+      print("${ulid.new()}")
+    }
+    return Ok(())
+  }
+  for text in a.given {
+    match ulid.parse(text) {
+      Ok(id) => print("${id} ${when(id)} ${id.to_uuid()}")
+      Err(e) => return Err("${e}")
+    }
+  }
+  Ok(())
+}
+
+fn when(id: ulid.Ulid) -> String = match id.time() {
+  Some(t) => "${t}"
+  None => "(after 2262)"
+}
+
+fn shown(text: String) -> String = match ulid.parse(text) {
+  Ok(id) => "${id}"
+  Err(e) => e.message
+}
+
+test "the spec's example" {
+  let id = match ulid.parse("01ARZ3NDEKTSV4RRFFQ69G5FAV") {
+    Ok(id) => id
+    Err(_) => ulid.from_uuid(uuid.nil())
+  }
+  assert_eq("${id}", "01ARZ3NDEKTSV4RRFFQ69G5FAV")
+  assert_eq(id.time(), Some(Time.unix_ms(1469922850259)))
+  assert_eq("${id.to_uuid()}", "01563e3a-b5d3-d676-4c61-efb99302bd5b")
+  assert_eq(ulid.from_uuid(id.to_uuid()), id)
+}
+
+test "read one way" {
+  // Either case, written in capitals.
+  assert_eq(shown("01arz3ndektsv4rrffq69g5fav"), "01ARZ3NDEKTSV4RRFFQ69G5FAV")
+  assert_eq(shown("7ZZZZZZZZZZZZZZZZZZZZZZZZZ"), "7ZZZZZZZZZZZZZZZZZZZZZZZZZ")
+  assert_eq(shown("00000000000000000000000000"), "00000000000000000000000000")
+  // Past 128 bits.
+  assert_eq(shown("80000000000000000000000000"), "the first character is 0 to 7: a ULID is 128 bits")
+  // The letters Crockford reads as digits are not read.
+  assert_eq(shown("01ARZ3NDEKTSV4RRFFQ69G5FAI"), "character 26 is not of Crockford's base32")
+  assert_eq(shown("O1ARZ3NDEKTSV4RRFFQ69G5FAV"), "character 1 is not of Crockford's base32")
+  assert_eq(shown("01ARZ3NDEKTSV4RRFFQ69G5FA"), "a ULID is 26 characters, not 25")
+  assert_eq(shown("01ARZ3NDEK-SV4RRFFQ69G5FAV"), "character 11 is not of Crockford's base32")
+}
+
+test "every ULID a process makes is after the ones before" with Random, Clock {
+  var last = ulid.new()
+  for _ in 0..1000 {
+    let next = ulid.new()
+    assert(next > last)
+    assert("${next}" > "${last}")
+    // The order of the UUID of its bits, as Postgres orders a `uuid`.
+    assert(next.to_uuid() > last.to_uuid())
+    last = next
+  }
+}
+
+test "in JSON as text" with Random, Clock {
+  let id = ulid.new()
+  assert_eq(json.write(id), "\"${id}\"")
+  let back: Result[ulid.Ulid, json.Error] = json.read("\"${id}\"")
+  assert_eq(back, Ok(id))
+  let wrong: Result[ulid.Ulid, json.Error] = json.read("\"not a ulid\"")
+  assert_eq(wrong.is_err(), true)
+}
+
+test "the tool's arguments" {
+  let p: args.Parsed[Ulids] = args.parse(["-n", "3"])
+  let n = match p {
+    args.Run(a) => a.count
+    _ => None
+  }
+  assert_eq(n, Some(3))
+}

@@ -1,0 +1,196 @@
+// ULIDs (github.com/ulid/spec): 128 bits, the milliseconds since 1970 in
+// the first 48 and 80 more that are not the same twice, written as 26
+// characters of Crockford's base32. Their text sorts as their times do.
+//
+//   import "github.com/azihsoyn/ayu-lang/x/ulid/ulid"
+//
+//   let id = ulid.new()              // with Random, Clock
+//   let read = ulid.parse(text)?     // 01ARZ3NDEKTSV4RRFFQ69G5FAV
+//   "${id}"                          // in capitals
+//   id.time()                        // when it was made
+//   id.to_uuid()                     // the same 128 bits, for a `uuid` column
+//
+// **Read one way.** 26 characters of the alphabet, in either case; the
+// first is `0` to `7`, since 26 characters hold 130 bits and a ULID is 128.
+// The letters Crockford reads as digits (`I` and `L` as 1, `O` as 0) are
+// errors, not read: one ULID has one text.
+//
+// **In order within a process.** The spec's way to keep two ULIDs of one
+// millisecond in order is to add 1 to the last one's random bits, which
+// needs the last one kept. Here the rest of the millisecond is in the first
+// 20 of the 80 bits instead (as `uuid.v7()` does, RFC 9562's method 3), from
+// `Time.now_unique()`, which no two readings in a process share: every ULID
+// a process makes is after the ones it made before, from any task, and 60
+// bits are random.
+
+import "std/json"
+import "std/uuid"
+
+// A ULID: its 128 bits, the first 64 and the last.
+pub opaque struct Ulid derives Eq, Hash {
+  hi: Int
+  lo: Int
+}
+
+// Why a text is not a ULID. It never has the text in it.
+pub struct Error derives Eq {
+  message: String
+}
+
+impl Show for Error {
+  fn to_string(self) -> String = self.message
+}
+
+// Crockford's base32: the digits, and the letters but I, L, O and U.
+fn alphabet() -> String = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+
+// A new ULID, of now.
+pub fn new() -> Ulid with Random, Clock = at(Time.now_unique().as_unix_ns(), random_bytes(8))
+
+// The ULID of `ns` nanoseconds since 1970 and 8 random bytes: the
+// milliseconds in 48 bits, the rest of the millisecond scaled to 20 (2^20
+// is more than a million, so two nanoseconds are two fractions), and 60 of
+// the random bits.
+fn at(ns: Int, b: Bytes) -> Ulid {
+  let ms = ns / 1000000
+  let frac = (ns % 1000000) * 1048576 / 1000000
+  var r = 0
+  for i in 0..8 {
+    r = r.shift_left(8).bit_or(b.get(i).unwrap_or(0))
+  }
+  Ulid { hi: ms.shift_left(16).bit_or(frac.shift_right(4)), lo: frac.bit_and(15).shift_left(60).bit_or(r.bit_and(1152921504606846975)) }
+}
+
+// `text` as a ULID.
+pub fn parse(text: String) -> Result[Ulid, Error] {
+  let b = text.to_bytes()
+  if b.len() != 26 {
+    return Err(Error { message: "a ULID is 26 characters, not ${b.len()}" })
+  }
+  var hi = 0
+  var lo = 0
+  var i = 0
+  while i < 26 {
+    let v = match digit(b.at(i)) {
+      Some(v) => v
+      None => return Err(Error { message: "character ${i + 1} is not of Crockford's base32" })
+    }
+    if i == 0 && v > 7 {
+      return Err(Error { message: "the first character is 0 to 7: a ULID is 128 bits" })
+    }
+    // The 128 bits, shifted 5 to the left and the digit put in.
+    hi = hi.shift_left(5).bit_or(lo.shift_right_unsigned(59))
+    lo = lo.shift_left(5).bit_or(v)
+    i = i + 1
+  }
+  Ok(Ulid { hi: hi, lo: lo })
+}
+
+// The value of a character of the alphabet, in either case.
+fn digit(c: Int) -> Option[Int] {
+  let upper = if c >= 97 && c <= 122 { c - 32 } else { c }
+  let a = alphabet().to_bytes()
+  var k = 0
+  while k < 32 {
+    if a.at(k) == upper {
+      return Some(k)
+    }
+    k = k + 1
+  }
+  None
+}
+
+// The ULID of 16 bytes, in order. `None` for another length.
+pub fn from_bytes(b: Bytes) -> Option[Ulid] {
+  if b.len() != 16 {
+    return None
+  }
+  var hi = 0
+  var lo = 0
+  for i in 0..8 {
+    hi = hi.shift_left(8).bit_or(b.get(i).unwrap_or(0))
+    lo = lo.shift_left(8).bit_or(b.get(i + 8).unwrap_or(0))
+  }
+  Some(Ulid { hi: hi, lo: lo })
+}
+
+// The ULID of the same 128 bits as `id`.
+pub fn from_uuid(id: uuid.Uuid) -> Ulid = from_bytes(id.to_bytes()).unwrap_or(Ulid { hi: 0, lo: 0 })
+
+impl Ulid {
+  // When it was made: its first 48 bits, in milliseconds since 1970.
+  // `None` for a time a `Time` does not hold (after 2262).
+  pub fn time(self) -> Option[Time] {
+    let ms = self.hi.shift_right_unsigned(16)
+    if ms > 9223372036854 { None } else { Some(Time.unix_ms(ms)) }
+  }
+
+  // Its 16 bytes, in order.
+  pub fn to_bytes(self) -> Bytes {
+    var out = Bytes.new()
+    for i in 0..8 {
+      out = out.push(self.hi.shift_right_unsigned(56 - 8 * i).bit_and(255))
+    }
+    for i in 0..8 {
+      out = out.push(self.lo.shift_right_unsigned(56 - 8 * i).bit_and(255))
+    }
+    out
+  }
+
+  // The UUID of the same 128 bits: for a `uuid` column of Postgres, whose
+  // order is the same. (It is not a version the RFC numbers.)
+  pub fn to_uuid(self) -> uuid.Uuid = uuid.from_bytes(self.to_bytes()).unwrap_or(uuid.nil())
+}
+
+// `01ARZ3NDEKTSV4RRFFQ69G5FAV`: in capitals.
+impl Show for Ulid {
+  fn to_string(self) -> String {
+    let a = alphabet()
+    var s = ""
+    var i = 0
+    while i < 26 {
+      // The 5 bits that end `5 * (25 - i)` bits from the right; the
+      // first character has the 3 that are left.
+      let shift = 5 * (25 - i)
+      let v = if shift >= 64 {
+        self.hi.shift_right_unsigned(shift - 64).bit_and(31)
+      } else if shift > 59 {
+        self.lo.shift_right_unsigned(shift).bit_or(self.hi.shift_left(64 - shift)).bit_and(31)
+      } else {
+        self.lo.shift_right_unsigned(shift).bit_and(31)
+      }
+      s = s + a.substring(v, v + 1)
+      i = i + 1
+    }
+    s
+  }
+}
+
+// By the bits, as unsigned numbers: the order of the text, and of the
+// times.
+impl Ord for Ulid {
+  fn compare(self, other: Ulid) -> Int {
+    let c = unsigned(self.hi, other.hi)
+    if c != 0 { c } else { unsigned(self.lo, other.lo) }
+  }
+}
+
+fn unsigned(a: Int, b: Int) -> Int {
+  let x = a.bit_xor(1.shift_left(63))
+  let y = b.bit_xor(1.shift_left(63))
+  if x < y { -1 } else if x > y { 1 } else { 0 }
+}
+
+impl json.ToJson for Ulid {
+  fn to_json(self) -> json.Value = json.String(self.to_string())
+}
+
+impl json.FromJson for Ulid {
+  fn from_json(v: json.Value) -> Result[Ulid, json.Error] = match v {
+    json.String(s) => match parse(s) {
+      Ok(id) => Ok(id)
+      Err(e) => json.error(e.message)
+    }
+    _ => json.error("expected a ULID, as text")
+  }
+}

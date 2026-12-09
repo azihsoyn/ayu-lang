@@ -1,0 +1,8 @@
+# The project root: imports are directories relative to this file.
+[package]
+name = "ulid"
+version = "0.1.0"
+ayu = "0.1"
+
+[standards]
+otel = "1.45"

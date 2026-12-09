@@ -9,8 +9,15 @@
 //   uuid.nil()        // 00000000-0000-0000-0000-000000000000
 //   uuid.max()        // ffffffff-ffff-ffff-ffff-ffffffffffff
 //
-// It is pure. *(later)* `uuid.v4()` and `uuid.v7()` make one, from the
-// system's secure random bytes.
+//   uuid.v4()         // random: says nothing of when or where it was made
+//   uuid.v7()         // the time, then random: in the order they were made
+//
+// Reading and writing are pure; `v4` and `v7` are `with Random` (and `v7`
+// `with Clock`), and draw from the system's secure random bytes
+// (`random_bytes`). Under `ayu test` the bytes are the seed's, so a test
+// gets the same UUIDs each time; a recording keeps them. A UUID is not a
+// secret: one that must not be guessed and must not be in a recording, a
+// token, is `secure_bytes`.
 //
 // **A UUID is read one way**: 36 characters, hex digits in groups of 8, 4,
 // 4, 4 and 12 with a `-` between them, in either case. Without the dashes,
@@ -81,6 +88,34 @@ pub fn nil() -> Uuid = Uuid { hi: 0, lo: 0 }
 
 // The max UUID: every bit 1, after every other in order.
 pub fn max() -> Uuid = Uuid { hi: -1, lo: -1 }
+
+// A version 4 UUID: 122 random bits.
+pub fn v4() -> Uuid with Random {
+  let b = random_bytes(16)
+  let id = from_bytes(b).unwrap_or(nil())
+  Uuid { hi: id.hi.bit_and(-61441).bit_or(16384), lo: id.lo.bit_and(4611686018427387903).bit_or(1.shift_left(63)) }
+}
+
+// A version 7 UUID: the milliseconds since 1970 in its first 48 bits, then
+// the rest of the millisecond in 12 (RFC 9562's method 3, so ones made in
+// one millisecond are in order too, to a quarter of a microsecond), then
+// 62 random bits. Two made closer than that are in either order: a UUID
+// keeps no count between calls.
+pub fn v7() -> Uuid with Random, Clock {
+  let ns = Time.now().as_unix_ns()
+  v7_at(ns, random_bytes(8))
+}
+
+// The v7 of `ns` nanoseconds since 1970 and 8 random bytes.
+fn v7_at(ns: Int, b: Bytes) -> Uuid {
+  let ms = ns / 1000000
+  let sub = (ns % 1000000) * 4096 / 1000000
+  var lo = 0
+  for i in 0..8 {
+    lo = lo.shift_left(8).bit_or(b.get(i).unwrap_or(0))
+  }
+  Uuid { hi: ms.shift_left(16).bit_or(28672).bit_or(sub), lo: lo.bit_and(4611686018427387903).bit_or(1.shift_left(63)) }
+}
 
 // The UUID of 16 bytes, in order. `None` for another length.
 pub fn from_bytes(b: Bytes) -> Option[Uuid] {

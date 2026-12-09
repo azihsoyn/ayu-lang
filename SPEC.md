@@ -6339,13 +6339,17 @@ fn load(text: String) -> Result[(Settings, json.Value), json.Error] {
   its keys in the order they were written, and an array is an array, so a type's
   `FromJson` (`derives FromJson`) reads it from TOML too. An error says where the
   value did not fit, as for JSON: `db.pool: expected an Int`.
-- It is TOML 1.0: tables and arrays of tables (`[a.b]`, `[[a]]`), dotted and quoted
-  keys, inline tables, the four kinds of string, numbers in four bases with `_`,
-  `inf` and `nan`. What TOML refuses is refused: a key set twice, a table written
-  twice, adding to what was written inline.
+- It is TOML 1.1 (2025): tables and arrays of tables (`[a.b]`, `[[a]]`), dotted and
+  quoted keys, inline tables, the four kinds of string, numbers in four bases with
+  `_`, `inf` and `nan`. What TOML refuses is refused: a key set twice, a table written
+  twice, adding to what was written inline. What 1.1 added: **an inline table on
+  several lines**, with comments and a comma after its last key (a key and its value
+  are still on one line); the escapes `\e` and `\xHH` (a character up to U+00FF, not a
+  byte); and a time without its seconds (`07:32`), which are `:00`.
 - **A date or a time is the text it is written as** (`1979-05-27T07:32:00Z`), after
-  it is checked to be one: a `String` field takes it. There is no type for a moment
-  yet. A day that there is not (`2026-02-30`, `2025-02-29`) is an error.
+  it is checked to be one, with `:00` where its seconds were left out: a `String`
+  field takes it, and a `Time` field (§4) an offset date and time written with a `T`.
+  A day that there is not (`2026-02-30`, `2025-02-29`) is an error.
 - **What a file can cost is bounded.** Tables, arrays and inline tables nest at most
   200 deep, a key of several names (`a.b.c`) and a header (`[a.b.c]`) counting one
   for each name: deeper is an error, not a stack that runs out. A file is read in time

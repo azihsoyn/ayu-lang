@@ -11,8 +11,12 @@
 // type from TOML too, and an error says where the value did not fit
 // (`db.pool: expected an Int`).
 //
-// It is TOML 1.0. A date or a time is read as the text it is written as
-// (`1979-05-27T07:32:00Z`): a `String` field takes it.
+// It is TOML 1.1: an inline table may be written on several lines, with
+// comments and a comma after its last key; `\e` and `\xHH` are escapes; and
+// a time may leave out its seconds. A date or a time is read as the text it
+// is written as (`1979-05-27T07:32:00Z`), with `:00` where the seconds
+// were left out: a `String` field takes it, and a `Time` one an offset
+// date and time written with a `T`.
 //
 // Text that is not TOML is reported with its line and column, and not with
 // what is written there: settings may hold a secret.
@@ -376,7 +380,8 @@ fn comment(b: Bytes, from: Int) -> Result[Int, json.Error] {
   }
   while byte(b, i) != 10 && byte(b, i) != -1 {
     let c = byte(b, i)
-    if (c < 32 && c != 9 && c != 13) || c == 127 {
+    // (A CR is one, but before the LF that ends the line.)
+    if ((c < 32 && c != 9) || c == 127) && !(c == 13 && byte(b, i + 1) == 10) {
       return syntax(b, i, "a control character in a comment")
     }
     i = i + 1
@@ -547,11 +552,12 @@ fn basic(b: Bytes, start: Int, multi: Bool) -> Result[Text, json.Error] {
           j = j + 1
         }
         i = j
-      } else if e == 117 || e == 85 {
-        let n = if e == 117 { 4 } else { 8 }
+      } else if e == 117 || e == 85 || e == 120 {
+        // `\xHH` is a character to U+00FF, not a byte (TOML 1.1).
+        let n = if e == 120 { 2 } else if e == 117 { 4 } else { 8 }
         let cp = hex(b, i + 2, n)
         if cp < 0 || cp > 1114111 || (cp >= 55296 && cp <= 57343) {
-          return syntax(b, i, "not a character's number after '\\u'")
+          return syntax(b, i, "not a character's number after '\\${if e == 120 { "x" } else if e == 117 { "u" } else { "U" }}'")
         }
         out = utf8(out, cp)
         i = i + 2 + n
@@ -566,6 +572,9 @@ fn basic(b: Bytes, start: Int, multi: Bool) -> Result[Text, json.Error] {
           12
         } else if e == 114 {
           13
+        } else if e == 101 {
+          // `\e`, escape (TOML 1.1).
+          27
         } else if e == 34 || e == 92 {
           e
         } else {
@@ -713,11 +722,12 @@ fn array(b: Bytes, start: Int, depth: Int) -> Result[Parsed, json.Error] {
   syntax(b, i, "expected ']'")
 }
 
-// The keys of an inline table, after its `{`: on one line, with no comma
-// after the last.
+// The keys of an inline table, after its `{`: on one line or several, with
+// comments between them, and a comma after the last or not (TOML 1.1). A
+// key and its value are on one line.
 fn inline(b: Bytes, start: Int, depth: Int) -> Result[Parsed, json.Error] {
   var doc = no_table()
-  var i = spaces(b, start)
+  var i = blank(b, start)?
   if byte(b, i) == 125 {
     return Ok(Parsed { value: json.Object([]), next: i + 1 })
   }
@@ -731,14 +741,17 @@ fn inline(b: Bytes, start: Int, depth: Int) -> Result[Parsed, json.Error] {
       Ok(d) => d
       Err(what) => return syntax(b, i, what)
     }
-    i = spaces(b, v.next)
+    i = blank(b, v.next)?
     if byte(b, i) == 125 {
       return Ok(Parsed { value: finished_table(doc), next: i + 1 })
     }
     if byte(b, i) != 44 {
       return syntax(b, i, "expected ',' or '}'")
     }
-    i = spaces(b, i + 1)
+    i = blank(b, i + 1)?
+    if byte(b, i) == 125 {
+      return Ok(Parsed { value: finished_table(doc), next: i + 1 })
+    }
   }
   syntax(b, i, "expected '}'")
 }
@@ -780,7 +793,7 @@ fn scalar(b: Bytes, i: Int) -> Result[Parsed, json.Error] {
     return Ok(Parsed { value: json.Float(0.0 / 0.0), next: j })
   }
   if text.contains(":") || (t.len() >= 10 && is_digit(byte(t, 0)) && byte(t, 4) == 45) {
-    return if moment(t) { Ok(Parsed { value: json.String(text), next: j }) } else { syntax(b, i, "not a date or a time") }
+    return if moment(t) { Ok(Parsed { value: json.String(with_seconds(t)), next: j }) } else { syntax(b, i, "not a date or a time") }
   }
   let n = number(b, i, t)?
   Ok(Parsed { value: n, next: j })
@@ -818,12 +831,20 @@ fn days_in(year: Int, month: Int) -> Int =
     31
   }
 
-// Where the time at `i` ends (`07:32:00`, `07:32:00.5`), or -1.
+// Where the time at `i` ends (`07:32:00`, `07:32:00.5`, or `07:32` without
+// its seconds, TOML 1.1), or -1. A fraction is of seconds: `07:32.5` is not
+// a time.
 fn time_at(t: Bytes, i: Int) -> Int {
   let hour = decimal(t, i, 2)
   let minute = decimal(t, i + 3, 2)
+  if hour < 0 || hour > 23 || byte(t, i + 2) != 58 || minute < 0 || minute > 59 {
+    return -1
+  }
+  if byte(t, i + 5) != 58 {
+    return i + 5
+  }
   let second = decimal(t, i + 6, 2)
-  if hour < 0 || hour > 23 || byte(t, i + 2) != 58 || minute < 0 || minute > 59 || byte(t, i + 5) != 58 || second < 0 || second > 60 {
+  if second < 0 || second > 60 {
     return -1
   }
   var end = i + 8
@@ -837,6 +858,18 @@ fn time_at(t: Bytes, i: Int) -> Int {
     }
   }
   end
+}
+
+// The date or time `t` as text, with `:00` where it leaves out its seconds:
+// what TOML 1.1 says they are.
+fn with_seconds(t: Bytes) -> String {
+  let text = t.decode_utf8().unwrap_or("")
+  let at = if date_at(t, 0) { 11 } else { 0 }
+  if t.len() < at + 5 || byte(t, at + 5) == 58 {
+    text
+  } else {
+    text.substring(0, at + 5) + ":00" + text.substring(at + 5, text.len())
+  }
 }
 
 // Whether `t` is a date, a time, or a date and a time, with an offset or not.

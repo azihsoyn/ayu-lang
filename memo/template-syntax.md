@@ -9,19 +9,32 @@
 ## 1. In one example
 
 The links to the previous and next lessons, which took 15 lines with today's `std/html`
-([site-experiment/site.ayu](site-experiment/site.ayu), `pager`):
+([site-experiment/site.ayu](site-experiment/site.ayu), `pager`). The lesson before and
+the one after are `Option`s: the first lesson has none before it, the last none after.
 
 ```ayu later
-<nav class="pager" aria-label="Lesson">
-  $match prev {
-    Some(p) => <a href="${p.slug}.html" rel="prev">← ${p.title}</a>
-    None => {}
-  }
-  $match next {
-    Some(n) => <a href="${n.slug}.html" rel="next">${n.title} →</a>
-    None => {}
-  }
-</nav>
+fn pager(prev: Option[Lesson], next: Option[Lesson]) -> Html[Never] =
+  <nav class="pager" aria-label="Lesson">
+    $match prev {
+      Some(p) => <a href="${p.slug}.html" rel="prev">← ${p.title}</a>
+      None => {}
+    }
+    $match next {
+      Some(n) => <a href="${n.slug}.html" rel="next">${n.title} →</a>
+      None => {}
+    }
+  </nav>
+
+fn lesson_page(l: Lesson, lessons: Array[Lesson], at: Int) -> Html[Never] {
+  let prev = if at > 0 { lessons.get(at - 1) } else { None }
+  let next = lessons.get(at + 1)
+  layout(l.title, lessons, l.slug, [
+    <h1>${l.title}</h1>,
+    <div class="lesson">${l.paragraphs.map(fn(p) { <p>${inline(p)}</p> })}</div>,
+    <pre class="program"><code class="language-ayu">${l.program}</code></pre>,
+    pager(prev, next),
+  ])
+}
 ```
 
 And the to-do list of `examples/todo.ayu`, with a key and a condition:

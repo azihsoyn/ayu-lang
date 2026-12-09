@@ -266,6 +266,18 @@ const METHODS: &[Method] = &[
         "trunc()",
         Op::Num(NumOp::Trunc, &[], Types::FLOAT),
     ),
+    private(
+        R::Float,
+        "raw_bits",
+        Access::Prelude,
+        Op::Num(NumOp::FloatToBits, &[], Types::INT),
+    ),
+    private(
+        R::Int,
+        "raw_float",
+        Access::Prelude,
+        Op::Num(NumOp::FloatFromBits, &[], Types::FLOAT),
+    ),
     m(
         R::Float,
         "sqrt",

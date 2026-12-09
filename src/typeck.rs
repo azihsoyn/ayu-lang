@@ -957,6 +957,11 @@ pub enum NumOp {
     CountOnes,
     LeadingZeros,
     TrailingZeros,
+    /// `x.raw_bits()`: the 64 bits of an IEEE 754 double, as an `Int`
+    /// (prelude only, for the math functions).
+    FloatToBits,
+    /// `n.raw_float()`: the double whose bits `n` is (prelude only).
+    FloatFromBits,
 }
 
 impl NumOp {

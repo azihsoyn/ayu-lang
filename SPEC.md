@@ -365,7 +365,13 @@ both sides, so `5.to_string()` stays an `Int` call); `+ - * /`, comparisons, `==
 `x.to_int()` convert (`to_int` rounds toward zero; NaN gives 0 and out-of-range values the
 nearest `Int`, Wasm's saturating conversion). `%` is `Int` only. Methods `floor()`,
 `ceil()`, `trunc()`, `round()` (half away from zero), `sqrt()`, `abs()`, `min(y)`,
-`max(y)`. `==` is IEEE equality (NaN is not equal to itself).
+`max(y)`; `Float.pi()` and `Float.e()`, `to_radians()` and `to_degrees()`; `sin()`, `cos()`,
+`tan()`, `asin()`, `acos()`, `atan()`, `y.atan2(x)` (the order of C's `atan2(y, x)` and Go's
+`math.Atan2`), `exp()`, `ln()`, `log10()`, `log2()`, `pow(y)` and `rem(y)` (C's `fmod`: the
+sign of `x`, and NaN for `rem(0.0)`), with C99's edge cases (`(-0.0).pow(-1.0)` is `-inf`,
+NaN to the power `0.0` is `1.0`, `(-8.0).pow(1.0 / 3.0)` is NaN). These are written in Ayu in the
+prelude, ported from musl's (fdlibm's, and Arm's for `exp`, `ln`, `log2` and `pow`), so
+every host gives the same bits. `==` is IEEE equality (NaN is not equal to itself).
 Text (`to_string`, interpolation, `print`): 15 significant digits, correctly rounded, with
 trailing zeros dropped, as Lua's `%.14g` does, so `0.1 + 0.2` shows as `0.3`. It always
 has a point or an exponent (`2.0`, `1.0e-6`, `1.5e20`); scientific form is used below

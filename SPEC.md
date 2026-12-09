@@ -1407,8 +1407,12 @@ fn tour(n: Int, shape: Shape, xs: List[Int]) -> Float with Stdio {
     `for Point { x, y } in points`.
   - `a..b` is a `Range` (`Range { start: a, end: b }`, from the prelude): the Ints from `a`
     up to, but not including, `b`; `a..=b` includes `b`. A range binds more loosely than
-    arithmetic (`0..n + 1`). `for i in 0..n` compiles to a counting loop as fast as
-    `while`. Ranges also have `len()`, `is_empty()`, `contains(n)` and `to_list()`.
+    arithmetic (`0..n + 1`). `for i in a..b` works out `a`, then `b`, once, makes no
+    `Range`, and counts up to the end it keeps: a counting loop as fast as `while`, in
+    which `i` is known to be below `b` (so `i * n + j` under `for i in 0..n` and
+    `for j in 0..n`, `n` a number, has no overflow check, §4). The end of any other
+    `for` is read once too (an array's length; nothing can change what is walked).
+    Ranges also have `len()`, `is_empty()`, `contains(n)` and `to_list()`.
   - A list or a map is walked in a loop, not by recursion, so long lists are fine.
     `return` works in the body.
   - *(later)* `for` over other types: a lazy `Iterator` trait needs associated types

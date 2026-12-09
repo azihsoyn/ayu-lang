@@ -1,0 +1,522 @@
+// std/zip: the files of a zip archive, read and written (PKWARE's
+// APPNOTE; SPEC §13.6).
+//
+//   import "std/zip"
+//
+//   zip.read(data, limit: 104857600)                  // Result[Array[zip.File], zip.Error]
+//   zip.write([("users.csv", a), ("orders.csv", b)])  // Result[Bytes, zip.Error]
+//
+// It is pure, and written in Ayu; its DEFLATE is std/gzip's.
+//
+// **`limit` is not optional.** A few kilobytes of zip can stand for
+// gigabytes (a "zip bomb"), so a program that reads a zip from someone else
+// says the most all its files may be together: more is `TooLarge`, found
+// before the file that would pass it is unpacked. Files that share their
+// bytes (the bomb that is a zip of overlapping files) are `Damaged`.
+//
+// **A file's name stays in the folder it is unpacked in.** A name from the
+// root (`/etc/passwd`), with a part that is `..` or `.`, with a backslash,
+// a colon (a drive or a stream on Windows) or a control character, and a
+// file whose name is that of another file or of a folder, are refused: a
+// program that writes each file under a folder by its name writes it there
+// and nowhere else. A folder is not given as a file, and a symbolic link is
+// refused, not read as a file.
+//
+// **A zip is read one way.** What its directory (at the end) says of a file
+// and what the file's own header says must agree, as must its size and
+// checksum: an archive two readers would read differently is an error. An
+// encrypted file, a method other than DEFLATE or none, an archive in parts,
+// and a name that is not UTF-8 (a zip of Japanese Windows may hold names in
+// Shift_JIS) are refused. Zip64, for an archive past 4 GiB or of 65,535
+// files, is read.
+//
+// **The same files are always the same zip.** Names are written as UTF-8,
+// every file has the same time (the format's first day, 1980-01-01), and
+// each is DEFLATE where that is smaller and as it is where not. Zip64 is not
+// written: past 4 GiB, or of 65,535 files, is an error.
+//
+// An error says which file by its number (from 1), never its name or what
+// it holds: a name in an upload is someone's text.
+
+import "std/gzip"
+
+// A file of an archive: its name, a path with `/` between its parts, and
+// what it holds.
+pub struct File derives Eq {
+  name: String
+  bytes: Bytes
+}
+
+impl Show for File {
+  fn to_string(self) -> String = "zip.File(${self.name}, ${self.bytes.len()} bytes)"
+}
+
+// Why bytes are not read as a zip, or files are not written as one.
+pub enum Error derives Eq {
+  // It is not a zip: there is no end of a zip's directory at its end.
+  NotZip
+  // It is a zip that is not written as the format says; the text says where.
+  Damaged(String)
+  // What its files stand for is more than the limit, which this is.
+  TooLarge(Int)
+  // It is a zip, or files, that are not read or written here; the text
+  // says why.
+  Refused(String)
+}
+
+impl Show for Error {
+  fn to_string(self) -> String = match self {
+    NotZip => "not a zip: it has no end of a zip's directory"
+    Damaged(what) => "damaged zip: ${what}"
+    TooLarge(limit) => "the zip stands for more than ${limit} bytes"
+    Refused(why) => "refused: ${why}"
+  }
+}
+
+// ----------------------------------------------------------------- reading
+
+// The files of the zip `data`, in the order of its directory: at most
+// `limit` bytes together, or the error is `TooLarge`.
+pub fn read(data: Bytes, *, limit: Int) -> Result[Array[File], Error]
+  requires limit >= 0
+{
+  let end = directory_end(data)?
+  let entries = directory(data, end)?
+  names_apart(entries)?
+  var out: Array[File] = []
+  var places: SortedMap[Int, Int] = SortedMap.new()
+  var total = 0
+  var k = 1
+  for e in entries {
+    if places.contains(e.at) {
+      return Err(Damaged("the header of entry ${k} is another entry's"))
+    }
+    let start = data_start(data, e, k)?
+    places = places.insert(e.at, start + e.packed)
+    if !e.folder {
+      if e.size > limit - total {
+        return Err(TooLarge(limit))
+      }
+      let bytes = contents(data, e, k, start)?
+      total = total + bytes.len()
+      out = out.push(File { name: e.name, bytes: bytes })
+    }
+    k = k + 1
+  }
+  // No entry's bytes are another's, nor the directory's.
+  var reached = 0
+  for (at, stop) in places {
+    if at < reached {
+      return Err(Damaged("two entries share their bytes"))
+    }
+    reached = stop
+  }
+  if reached > end.from {
+    return Err(Damaged("an entry's bytes run into the directory"))
+  }
+  Ok(out)
+}
+
+// Where the directory is, and how many entries it says it has.
+struct End {
+  count: Int
+  from: Int
+  to: Int
+}
+
+// The record at the end: 22 bytes and a comment of up to 65535, the last
+// thing in the archive; and, when one of its numbers is full, zip64's.
+fn directory_end(d: Bytes) -> Result[End, Error] {
+  let n = d.len()
+  let least = if n - 22 - 65535 > 0 { n - 22 - 65535 } else { 0 }
+  var at = n - 22
+  var e = -1
+  while at >= least && e < 0 {
+    if u32(d, at) == 101010256 && at + 22 + u16(d, at + 20) == n {
+      e = at
+    }
+    at = at - 1
+  }
+  if e < 0 {
+    return Err(NotZip)
+  }
+  if u16(d, e + 4) != 0 || u16(d, e + 6) != 0 || u16(d, e + 8) != u16(d, e + 10) {
+    return Err(Refused("an archive in more than one part"))
+  }
+  let count = u16(d, e + 10)
+  let size = u32(d, e + 12)
+  let from = u32(d, e + 16)
+  // Zip64: a locator just before the end, saying where zip64's end is,
+  // whose numbers are those the end has where they are not full. (A zip
+  // written as it was made, of a size not known then, has one with numbers
+  // that are not full.)
+  let l = e - 20
+  if l < 0 || u32(d, l) != 117853008 {
+    return placed(count, from, size, e)
+  }
+  if u32(d, l + 4) != 0 || u32(d, l + 16) != 1 {
+    return Err(Refused("an archive in more than one part"))
+  }
+  let z = u64(d, l + 8)
+  if z < 0 || z + 56 > l || u32(d, z) != 101075792 {
+    return Err(Damaged("zip64's end is not where its locator says"))
+  }
+  if u32(d, z + 16) != 0 || u32(d, z + 20) != 0 {
+    return Err(Refused("an archive in more than one part"))
+  }
+  let count64 = u64(d, z + 32)
+  let size64 = u64(d, z + 40)
+  let from64 = u64(d, z + 48)
+  if count != 65535 && count != count64 || size != 4294967295 && size != size64 || from != 4294967295 && from != from64 {
+    return Err(Damaged("the end and zip64's end do not say the same"))
+  }
+  placed(count64, from64, size64, z)
+}
+
+fn placed(count: Int, from: Int, size: Int, to: Int) -> Result[End, Error] {
+  if count < 0 || from < 0 || size < 0 || from + size != to {
+    return Err(Damaged("the directory is not just before its end"))
+  }
+  Ok(End { count: count, from: from, to: to })
+}
+
+// What the directory says of an entry.
+struct Entry {
+  name: String
+  folder: Bool
+  flags: Int
+  method: Int
+  crc: Int
+  packed: Int
+  size: Int
+  at: Int
+}
+
+fn directory(d: Bytes, end: End) -> Result[Array[Entry], Error] {
+  var out: Array[Entry] = []
+  var p = end.from
+  var k = 1
+  while p < end.to {
+    if p + 46 > end.to || u32(d, p) != 33639248 {
+      return Err(Damaged("entry ${k} is not where the directory says"))
+    }
+    let next = p + 46 + u16(d, p + 28) + u16(d, p + 30) + u16(d, p + 32)
+    if next > end.to {
+      return Err(Damaged("entry ${k} runs past the directory"))
+    }
+    out = out.push(entry(d, p, k)?)
+    p = next
+    k = k + 1
+  }
+  if out.len() != end.count {
+    return Err(Damaged("the directory has ${out.len()} entries, and its end says ${end.count}"))
+  }
+  Ok(out)
+}
+
+fn entry(d: Bytes, p: Int, k: Int) -> Result[Entry, Error] {
+  let made = u16(d, p + 4)
+  let flags = u16(d, p + 8)
+  let method = u16(d, p + 10)
+  let name_len = u16(d, p + 28)
+  let extra_len = u16(d, p + 30)
+  let disk = u16(d, p + 34)
+  let attrs = u32(d, p + 38)
+  if flags.bit_and(1) != 0 || flags.bit_and(64) != 0 {
+    return Err(Refused("entry ${k} is encrypted"))
+  }
+  if method != 0 && method != 8 {
+    return Err(Refused("entry ${k} is compressed by a method other than DEFLATE (${method})"))
+  }
+  if disk != 0 && disk != 65535 {
+    return Err(Refused("an archive in more than one part"))
+  }
+  let name = match d.subbytes(p + 46, p + 46 + name_len).decode_utf8() {
+    Some(s) => s
+    None => return Err(Refused("the name of entry ${k} is not UTF-8"))
+  }
+  // Zip64: what is full is in an extra field (1), in this order.
+  var size = u32(d, p + 24)
+  var packed = u32(d, p + 20)
+  var at = u32(d, p + 42)
+  let full = 4294967295
+  if size == full || packed == full || at == full {
+    let (from, to) = match extra(d, p + 46 + name_len, p + 46 + name_len + extra_len, 1) {
+      Some(range) => range
+      None => return Err(Damaged("entry ${k} has a size that is full and no zip64 field"))
+    }
+    var q = from
+    if size == full {
+      size = if q + 8 <= to { u64(d, q) } else { -1 }
+      q = q + 8
+    }
+    if packed == full {
+      packed = if q + 8 <= to { u64(d, q) } else { -1 }
+      q = q + 8
+    }
+    if at == full {
+      at = if q + 8 <= to { u64(d, q) } else { -1 }
+    }
+  }
+  if size < 0 || packed < 0 || at < 0 {
+    return Err(Damaged("entry ${k} has a zip64 field that is short or too large"))
+  }
+  // The kind of file, where the system that made it is Unix.
+  let kind = if made.shift_right(8) == 3 { attrs.shift_right(16).bit_and(61440) } else { 0 }
+  if kind == 40960 {
+    return Err(Refused("entry ${k} is a symbolic link"))
+  }
+  let folder = name.ends_with("/")
+  if kind == 16384 && !folder {
+    return Err(Damaged("entry ${k} is a folder whose name does not end with /"))
+  }
+  if folder && size != 0 {
+    return Err(Damaged("entry ${k} is a folder that holds bytes"))
+  }
+  Ok(Entry { name: name, folder: folder, flags: flags, method: method, crc: u32(d, p + 16), packed: packed, size: size, at: at })
+}
+
+// Where the extra field `id` is, between `from` and `to`.
+fn extra(d: Bytes, from: Int, to: Int, id: Int) -> Option[(Int, Int)] {
+  var q = from
+  while q + 4 <= to {
+    let len = u16(d, q + 2)
+    if u16(d, q) == id && q + 4 + len <= to {
+      return Some((q + 4, q + 4 + len))
+    }
+    q = q + 4 + len
+  }
+  None
+}
+
+// Where the bytes of the entry `e` start: after its own header, which must
+// say of it what the directory says.
+fn data_start(d: Bytes, e: Entry, k: Int) -> Result[Int, Error] {
+  let p = e.at
+  if p + 30 > d.len() || u32(d, p) != 67324752 {
+    return Err(Damaged("the header of entry ${k} is not where the directory says"))
+  }
+  let flags = u16(d, p + 6)
+  let name_len = u16(d, p + 26)
+  let start = p + 30 + name_len + u16(d, p + 28)
+  let same_name = p + 30 + name_len <= d.len() && d.subbytes(p + 30, p + 30 + name_len) == e.name.to_bytes()
+  // (A file whose sizes come after it, flag 8, has none in its header.)
+  let crc = u32(d, p + 14)
+  let packed = u32(d, p + 18)
+  let size = u32(d, p + 22)
+  let sizes = flags.bit_and(8) != 0 || crc == e.crc && (packed == 4294967295 || packed == e.packed) && (size == 4294967295 || size == e.size)
+  if !same_name || u16(d, p + 8) != e.method || flags.bit_and(9) != e.flags.bit_and(9) || !sizes {
+    return Err(Damaged("the header of entry ${k} does not say what the directory says"))
+  }
+  if start + e.packed > d.len() {
+    return Err(Damaged("entry ${k} runs past the end"))
+  }
+  Ok(start)
+}
+
+// What the entry `e` holds, from `start`: as many bytes as the directory
+// says, with its checksum.
+fn contents(d: Bytes, e: Entry, k: Int, start: Int) -> Result[Bytes, Error] {
+  let packed = d.subbytes(start, start + e.packed)
+  let bytes = if e.method == 0 {
+    packed
+  } else {
+    match gzip.inflate(packed, limit: e.size) {
+      Ok(b) => b
+      Err(gzip.TooLarge(_)) => return Err(Damaged("entry ${k} holds more than its size"))
+      Err(_) => return Err(Damaged("the DEFLATE of entry ${k} is damaged"))
+    }
+  }
+  if bytes.len() != e.size {
+    return Err(Damaged("entry ${k} is not of its size"))
+  }
+  if gzip.crc32(bytes) != e.crc {
+    return Err(Damaged("the checksum of entry ${k} is not that of what it holds"))
+  }
+  Ok(bytes)
+}
+
+// An error if a name of the archive is not one a file may be unpacked by,
+// or is that of another file or folder.
+fn names_apart(entries: Array[Entry]) -> Result[(), Error] {
+  var named: Array[(String, Bool)] = []
+  var k = 1
+  for e in entries {
+    match unsafe_name(e.name, e.folder) {
+      Some(why) => return Err(Refused("the name of entry ${k} ${why}"))
+      None => {}
+    }
+    named = named.push((e.name, e.folder))
+    k = k + 1
+  }
+  match clash(named) {
+    Some(why) => Err(Refused(why))
+    None => Ok(())
+  }
+}
+
+// Why `name` does not stay in the folder it is unpacked in, if it does not.
+// The name of a folder ends with `/`.
+fn unsafe_name(name: String, folder: Bool) -> Option[String] {
+  if name.len() == 0 {
+    return Some("is empty")
+  }
+  let b = name.to_bytes()
+  var i = 0
+  while i < b.len() {
+    let c = b.at(i)
+    if c < 32 || c == 127 {
+      return Some("has a control character")
+    }
+    if c == 92 {
+      return Some("has a backslash")
+    }
+    if c == 58 {
+      return Some("has a colon, a drive or a stream on Windows")
+    }
+    i = i + 1
+  }
+  if name.starts_with("/") {
+    return Some("is from the root")
+  }
+  let parts = name.split("/")
+  let count = if folder { parts.len() - 1 } else { parts.len() }
+  var j = 0
+  while j < count {
+    let part = parts.at(j)
+    if part.len() == 0 {
+      return Some("has an empty part")
+    }
+    if part == "." || part == ".." {
+      return Some("has a part that is . or ..")
+    }
+    j = j + 1
+  }
+  None
+}
+
+// Why two names are not apart, if they are not: the same name twice, a
+// file and a folder of one name, or a file in what is a file.
+fn clash(named: Array[(String, Bool)]) -> Option[String] {
+  var files: Map[String, Int] = Map.new()
+  var folders: Map[String, Int] = Map.new()
+  var k = 1
+  for item in named {
+    let key = if item.1 { folder_name(item.0) } else { item.0 }
+    if files.contains(key) || folders.contains(key) {
+      return Some("entry ${k} has the name of an entry before it")
+    }
+    if item.1 {
+      folders = folders.insert(key, k)
+    } else {
+      files = files.insert(key, k)
+    }
+    k = k + 1
+  }
+  k = 1
+  for item in named {
+    let parts = item.0.split("/")
+    var path = ""
+    var j = 0
+    while j < parts.len() - 1 {
+      path = if j == 0 { parts.at(0) } else { path + "/" + parts.at(j) }
+      if files.contains(path) {
+        return Some("entry ${k} is in a folder that is a file")
+      }
+      j = j + 1
+    }
+    k = k + 1
+  }
+  None
+}
+
+// A folder's name without its last `/`.
+fn folder_name(name: String) -> String {
+  let parts = name.split("/")
+  var out = parts.at(0)
+  var j = 1
+  while j < parts.len() - 1 {
+    out = out + "/" + parts.at(j)
+    j = j + 1
+  }
+  out
+}
+
+// The 2, 4 and 8 bytes at `at`, the lowest first; 8 that are 2^52 or more
+// are -1 (no archive is so large).
+fn u16(d: Bytes, at: Int) -> Int = d.at(at) + d.at(at + 1) * 256
+
+fn u32(d: Bytes, at: Int) -> Int = u16(d, at) + u16(d, at + 2) * 65536
+
+fn u64(d: Bytes, at: Int) -> Int {
+  let high = u32(d, at + 4)
+  if high >= 1048576 { -1 } else { u32(d, at) + high * 4294967296 }
+}
+
+// ----------------------------------------------------------------- writing
+
+// A zip of `files`, each a name and what it holds, in that order. A name is
+// refused as `read` refuses it, and so is one that ends with `/`: a folder
+// is there by the files in it.
+pub fn write(files: Array[(String, Bytes)]) -> Result[Bytes, Error] {
+  var named: Array[(String, Bool)] = []
+  var k = 1
+  for f in files {
+    match unsafe_name(f.0, false) {
+      Some(why) => return Err(Refused("the name of file ${k} ${why}"))
+      None => {}
+    }
+    if f.0.to_bytes().len() > 65535 {
+      return Err(Refused("the name of file ${k} is longer than 65535 bytes"))
+    }
+    named = named.push((f.0, false))
+    k = k + 1
+  }
+  match clash(named) {
+    Some(why) => return Err(Refused(why))
+    None => {}
+  }
+  if files.len() >= 65535 {
+    return Err(Refused("more than 65534 files, which is zip64: it is not written"))
+  }
+  var out = Bytes.new()
+  var central = Bytes.new()
+  for f in files {
+    let name = f.0.to_bytes()
+    let data = f.1
+    let at = out.len()
+    if data.len() >= 4294967295 || at >= 4294967295 {
+      return Err(Refused("more than 4 GiB, which is zip64: it is not written"))
+    }
+    let crc = gzip.crc32(data)
+    let deflated = gzip.deflate(data)
+    let (method, packed) = if deflated.len() < data.len() { (8, deflated) } else { (0, data) }
+    // Version 2.0, UTF-8 names (flag 2048), and 1980-01-01 at midnight.
+    let common = le(le(le(le(le(le(le(le(Bytes.new(), 20, 2), 2048, 2), method, 2), 0, 2), 33, 2), crc, 4), packed.len(), 4), data.len(), 4)
+    let local = le(le(le(Bytes.new(), 67324752, 4).concat(common), name.len(), 2), 0, 2)
+    out = out.concat(local).concat(name).concat(packed)
+    // Made by Unix (3), with the mode of a file that is read and written by
+    // its owner and read by others (0100644).
+    central = le(le(le(le(le(le(le(le(central, 33639248, 4), 788, 2).concat(common), name.len(), 2), 0, 2), 0, 2), 0, 2), 0, 2), 2175008768, 4)
+    central = le(central, at, 4).concat(name)
+  }
+  let from = out.len()
+  if from + central.len() >= 4294967295 {
+    return Err(Refused("more than 4 GiB, which is zip64: it is not written"))
+  }
+  let end = le(le(le(le(le(le(le(le(Bytes.new(), 101010256, 4), 0, 2), 0, 2), files.len(), 2), files.len(), 2), central.len(), 4), from, 4), 0, 2)
+  Ok(out.concat(central).concat(end))
+}
+
+// `b` and `n` bytes of `v`, the lowest first.
+fn le(b: Bytes, v: Int, n: Int) -> Bytes {
+  var out = b
+  var x = v
+  var i = 0
+  while i < n {
+    out = out.push(x.bit_and(255))
+    x = x.shift_right(8)
+    i = i + 1
+  }
+  out
+}

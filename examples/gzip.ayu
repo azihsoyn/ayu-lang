@@ -289,6 +289,23 @@ test "what zlib wrote is read" {
   assert_eq(gzip.decompress(zeros(), limit: 100000), Ok(Bytes.filled(100000, 0)))
 }
 
+// DEFLATE as it is, for a format with its own frame (zip): gzip's member
+// without its header and checksum.
+test "DEFLATE as it is, and CRC-32" {
+  let data = rows(300).to_bytes()
+  let whole = gzip.compress(data)
+  assert_eq(gzip.deflate(data), whole.subbytes(10, whole.len() - 8))
+  assert_eq(gzip.inflate(gzip.deflate(data), limit: data.len()), Ok(data))
+  assert_eq(gzip.inflate(gzip.deflate(data), limit: data.len() - 1), Err(gzip.TooLarge(data.len() - 1)))
+  // What zlib wrote, and a byte after its end.
+  assert_eq(text(gzip.inflate(bytes("y0jNycnXUUivyizgAgA="), limit: 100)), "hello, gzip\n")
+  assert_eq(gzip.inflate(bytes("y0jNycnXUUivyizgAgA=").push(0), limit: 100), Err(gzip.Damaged("bytes after the end of the DEFLATE data")))
+  assert_eq(gzip.inflate(bytes("y0jNycnXUUivyizgAgA=").subbytes(0, 5), limit: 100), Err(gzip.Truncated))
+  // The check value of CRC-32 (the CRC of "123456789").
+  assert_eq(gzip.crc32("123456789".to_bytes()), 3421780262)
+  assert_eq(gzip.crc32(Bytes.new()), 0)
+}
+
 // Text in many blocks, each with codes of its own.
 fn many_blocks() -> Bytes = bytes("H4sIAAAAAAACE0RPSwrDIBDde4qH6yxMyCq3GYjWIamCiYHSy5eZQbp7vu8YkGs9kPjKmIB1MXi3HpHovCKOyqKcXCIaP7HJS0gCfboiSanXF3pHv8EpPYPKbkHtE244eqEXa4GDM3lI/xKR7zxm1wVk1349735TSZPBRmQtoCYzjZoZBIcAGjY5I9g3JaFmAcL/2KaSHAZCGHbvK3jAHADxIaQp4lT+f6uwnUxQe5mNxHbsjJBRR4kgKKloQifqqWxFwZYCvVGgbmukTj4cHurwksENplZ3OQGPGicWKN1fQzKvZFCZQC//FCSrF1o4z++Xbgi7ZVuseHChMEY635BA/lZdLk4zuc0Zsy+Y2KparQ9xzj8HSr0oYGKsYXuYd4cRaZ7g6G5aw8FUwHoONrkTvhxnetmMNgTPJ2QP26N2IHs0fMAU+l/WwD7rB3p8tEW8Utj8x+/P/WWripEYBmHYnlfwgAzQy4ey9Lp1YuD3PVmysXMdAjnAjpElJaQKTnP7D+U8zSEpqqiPsBeeanRSPN54dogTGJT0bOR8oCbCgCdYOptWdi4KXGawJo5gekq9UNkCrX1e7vf9uJ4z1eN3qUzRdxLKe03vuEjmKNrcCzs5dtXNMAPe1tU1Lteqjiz4NYPmbPdI0JuxVYu9rSx3ts2eZEWAPpXu6c8WnenJ9XLnEjT2fbBLHQvGXq/YG7qe8EBwuS/KtyfL3pEfOYC2E/5tH+DBKnELCSPYyMQPZ6cDBJQ3nhAjr3L9yixjJYZhEIbufI3TP2Lp2v/feiCE5MtdOrRxHcDSUz6WPLhBOeN3Qva8x6tIqs8xQ9Z3r6dKWG/bTAwSWOhjLOkL38+uRNXL5nmqzGQcReu9mjZUR7X5GIiAVJ2OCOp7Ydk35VlXL0ysgCf0U1knvMTV9VkmbyvB1MQVElJviTcRNW0wSTFe4Ampbf6cBIyIobMrFv6+o4OljcZ25fJr9psOgSPAWXThnUo5rFtB5qpVdSfDdM5LvaCEy2WHrKHRDRCPp+0fkaHDFcQJAAA=")
 

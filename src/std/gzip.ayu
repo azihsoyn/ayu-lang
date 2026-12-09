@@ -78,6 +78,33 @@ pub fn decompress(data: Bytes, *, limit: Int) -> Result[Bytes, Error]
   Ok(if rest.is_empty() { out } else { out.concat(rest) })
 }
 
+// DEFLATE as it is (RFC 1951): what `data` stands for, read as
+// `decompress` reads a member's, without gzip's header before it and
+// checksum after it. It is for a format that holds DEFLATE in its own
+// frame, zip's: that format says how long `data` is and checks what it
+// stands for. Bytes after the last block are an error.
+pub fn inflate(data: Bytes, *, limit: Int) -> Result[Bytes, Error]
+  requires limit >= 0
+{
+  let start = reader(limit: limit)
+  let r = Reader { limit: start.limit, raw: true, held: start.held, bit: 0, phase: at_block(), last: false, lit: start.lit, dist: start.dist, left: 0, window: start.window, member: 0, total: 0, crc: start.crc, crcs: start.crcs, fixed: start.fixed }
+  let (after, out) = r.feed(data)?
+  let rest = after.finish()?
+  Ok(if rest.is_empty() { out } else { out.concat(rest) })
+}
+
+// `data` as DEFLATE as it is: what `compress` writes, without the header
+// and the checksum, for `inflate` and every reader of RFC 1951.
+pub fn deflate(data: Bytes) -> Bytes {
+  let start = writer()
+  let w = Writer { w: start.w, raw: true, crcs: start.crcs, started: false, data: start.data, base: 0, i: 0, from: 0, head: start.head, prev: start.prev, symbols: start.symbols, lit_counts: start.lit_counts, dist_counts: start.dist_counts, buf: 0, have: 0, crc: start.crc }
+  let (after, out) = w.write(data)
+  out.concat(after.finish())
+}
+
+// The CRC-32 of `data`, as gzip, zip and PNG check what they hold with.
+pub fn crc32(data: Bytes) -> Int = crc_of(crc_table(), data, 0, data.len())
+
 // ---------------------------------------------------------------- the file
 
 // Where the DEFLATE data of the member at `pos` starts: after its header.
@@ -123,7 +150,7 @@ fn header(data: Bytes, pos: Int, crcs: Array[Int]) -> Result[Int, Error] {
     if i + 2 > n {
       return Err(Truncated)
     }
-    if data.at(i) + data.at(i + 1) * 256 != crc32(crcs, data, pos, i).bit_and(65535) {
+    if data.at(i) + data.at(i + 1) * 256 != crc_of(crcs, data, pos, i).bit_and(65535) {
       return Err(Checksum)
     }
     i = i + 2
@@ -160,7 +187,7 @@ fn crc_table() -> Array[Int] {
 }
 
 // The CRC-32 of the bytes of `data` from `from` up to `to`.
-fn crc32(table: Array[Int], data: Bytes, from: Int, to: Int) -> Int = crc_update(table, 4294967295, data, from, to).bit_xor(4294967295)
+fn crc_of(table: Array[Int], data: Bytes, from: Int, to: Int) -> Int = crc_update(table, 4294967295, data, from, to).bit_xor(4294967295)
 
 // `c`, a CRC-32 as it is before its last step, after the bytes of `data`
 // from `from` up to `to`.
@@ -424,6 +451,8 @@ fn block_codes(data: Bytes, at: Int, bits: Int, held: Int) -> Result[Own, Error]
 // whatever the size of the whole.
 pub opaque struct Reader {
   limit: Int
+  // DEFLATE as it is, without gzip's header and checksum (`inflate`).
+  raw: Bool
   // What came and is not read yet, and how many bits of its first byte
   // are.
   held: Bytes
@@ -465,7 +494,7 @@ fn at_end() -> Int = 5
 // together: more is `TooLarge`.
 pub fn reader(*, limit: Int) -> Reader
   requires limit >= 0
-  = Reader { limit: limit, held: Bytes.new(), bit: 0, phase: before_any(), last: false, lit: no_codes(), dist: no_codes(), left: 0, window: Bytes.new(), member: 0, total: 0, crc: 4294967295, crcs: crc_table(), fixed: fixed() }
+  = Reader { limit: limit, raw: false, held: Bytes.new(), bit: 0, phase: before_any(), last: false, lit: no_codes(), dist: no_codes(), left: 0, window: Bytes.new(), member: 0, total: 0, crc: 4294967295, crcs: crc_table(), fixed: fixed() }
 
 impl Reader {
   // The reader after `chunk`, and the bytes it stands for that could be
@@ -580,7 +609,16 @@ fn read(r: Reader, chunk: Bytes) -> Result[(Reader, Bytes), Error] {
   var mark = r.bit
   var going = true
   while going {
-    if phase == before_any() || phase == between() {
+    if r.raw && phase == between() {
+      if pos < n {
+        return Err(Damaged("bytes after the end of the DEFLATE data"))
+      }
+      mark = pos * 8
+      going = false
+    } else if r.raw && phase == at_end() {
+      // (No checksum: what holds the data says what it is.)
+      phase = between()
+    } else if phase == before_any() || phase == between() {
       // (At a whole byte: `buf` and `have` are 0.)
       if pos >= n {
         mark = pos * 8
@@ -782,6 +820,7 @@ fn read(r: Reader, chunk: Bytes) -> Result[(Reader, Bytes), Error] {
   let window = if size > 32768 { out.subbytes(size - 32768, size) } else { out }
   let next = Reader {
     limit: r.limit,
+    raw: r.raw,
     held: data.subbytes(mark / 8, n),
     bit: mark % 8,
     phase: phase,
@@ -899,6 +938,8 @@ fn block_symbols() -> Int = 16384
 // what is written does not depend on where the pieces end.
 pub opaque struct Writer {
   w: Writing
+  // DEFLATE as it is, without gzip's header and checksum (`deflate`).
+  raw: Bool
   crcs: Array[Int]
   started: Bool
   data: Bytes
@@ -923,6 +964,7 @@ pub opaque struct Writer {
 // for all of them together.
 pub fn writer() -> Writer = Writer {
   w: writing(),
+  raw: false,
   crcs: crc_table(),
   started: false,
   data: Bytes.new(),
@@ -943,17 +985,17 @@ impl Writer {
   // The writer after `data`, and the bytes of gzip that can be written so
   // far: a few hundred bytes of the data at least are held until more
   // comes, and a block is written when it is whole.
-  pub fn write(self, data: Bytes) -> (Writer, Bytes) = deflate(self, data, false, false).0
+  pub fn write(self, data: Bytes) -> (Writer, Bytes) = deflate_step(self, data, false, false).0
 
   // The writer, and the gzip of all the data so far that it held: what a
   // reader needs to read every byte written until now, as zlib's sync flush
   // and Go's `Flush` give, for data that is to arrive as it is made (a
   // response in pieces). Each costs some bytes (5, and a block's codes),
   // and a copy goes on reaching back past it.
-  pub fn flush(self) -> (Writer, Bytes) = deflate(self, Bytes.new(), false, true).0
+  pub fn flush(self) -> (Writer, Bytes) = deflate_step(self, Bytes.new(), false, true).0
 
   // The rest of the gzip: the last block, its checksum and its length.
-  pub fn finish(self) -> Bytes = deflate(self, Bytes.new(), true, false).1
+  pub fn finish(self) -> Bytes = deflate_step(self, Bytes.new(), true, false).1
 }
 
 // The longest a block may be, in bytes of the data, and still be written as
@@ -966,7 +1008,7 @@ fn stored_most() -> Int = 131072
 
 // The writer after `chunk`, and what it writes; with `ended`, the last of it;
 // with `flushed`, all it holds, and an empty block that ends on a byte.
-fn deflate(s: Writer, chunk: Bytes, ended: Bool, flushed: Bool) -> ((Writer, Bytes), Bytes) {
+fn deflate_step(s: Writer, chunk: Bytes, ended: Bool, flushed: Bool) -> ((Writer, Bytes), Bytes) {
   let w = s.w
   let data = if s.data.is_empty() { chunk } else if chunk.is_empty() { s.data } else { s.data.concat(chunk) }
   let base = s.base
@@ -974,7 +1016,7 @@ fn deflate(s: Writer, chunk: Bytes, ended: Bool, flushed: Bool) -> ((Writer, Byt
   let crc = crc_update(s.crcs, s.crc, chunk, 0, chunk.len())
   // The header first: gzip's two bytes, DEFLATE, no flags, no time, and a
   // system that is not said.
-  let start = if s.started { Bytes.new() } else { Bytes.filled(10, 0).set(0, 31).set(1, 139).set(2, 8).set(9, 255) }
+  let start = if s.started || s.raw { Bytes.new() } else { Bytes.filled(10, 0).set(0, 31).set(1, 139).set(2, 8).set(9, 255) }
   var bits = Bits { out: start, buf: s.buf, have: s.have }
   var head = s.head
   var prev = s.prev
@@ -1057,6 +1099,9 @@ fn deflate(s: Writer, chunk: Bytes, ended: Bool, flushed: Bool) -> ((Writer, Byt
   if ended {
     bits = block(data, from - base, known - base, symbols, lit_counts, dist_counts, true, bits, w)
     let out = if bits.have > 0 { bits.out.push(bits.buf) } else { bits.out }
+    if s.raw {
+      return ((s, Bytes.new()), out)
+    }
     let sum = crc.bit_xor(4294967295)
     let tail = out.push(sum.bit_and(255)).push(sum.shift_right(8).bit_and(255)).push(sum.shift_right(16).bit_and(255)).push(sum.shift_right(24).bit_and(255))
     return ((s, Bytes.new()), tail.push(known.bit_and(255)).push(known.shift_right(8).bit_and(255)).push(known.shift_right(16).bit_and(255)).push(known.shift_right(24).bit_and(255)))
@@ -1088,6 +1133,7 @@ fn deflate(s: Writer, chunk: Bytes, ended: Bool, flushed: Bool) -> ((Writer, Byt
   let (kept, kept_from) = if keep - base > 65536 { (data.subbytes(keep - base, data.len()), keep) } else { (data, base) }
   let next = Writer {
     w: w,
+    raw: s.raw,
     crcs: s.crcs,
     started: true,
     data: kept,

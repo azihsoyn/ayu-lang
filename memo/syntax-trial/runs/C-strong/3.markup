@@ -1,0 +1,56 @@
+struct Form {
+  name: String
+  email: String
+  name_error: Option[String]
+  email_error: Option[String]
+  status: Status
+}
+enum Status {
+  Editing
+  Saving
+  Saved(String)
+  Failed(String)
+}
+enum Msg {
+  Name(String)
+  Email(String)
+  Submit
+}
+
+fn is_saving(s: Status) -> Bool = match s {
+  Editing => false
+  Saving => true
+  Saved(_) => false
+  Failed(_) => false
+}
+
+fn invalid(e: Option[String]) -> Option[String] = match e {
+  Some(_) => Some("true")
+  None => None
+}
+
+fn error_line(e: Option[String]) -> Html[Msg] = @match e {
+  Some(text) => <p class="error">{text}</p>
+  None => {}
+}
+
+fn view(f: Form) -> Html[Msg] {
+  let saving = is_saving(f.status)
+  <form onsubmit={Submit}>
+    <label for="name">Name</label>
+    <input id="name" type="text" value={f.name} oninput={Name} aria-invalid={invalid(f.name_error)} />
+    {error_line(f.name_error)}
+    <label for="email">Email</label>
+    <input id="email" type="email" value={f.email} oninput={Email} aria-invalid={invalid(f.email_error)} />
+    {error_line(f.email_error)}
+    <button type="submit" disabled={saving}>
+      @if saving { Saving... } else { Sign up }
+    </button>
+    @match f.status {
+      Editing => {}
+      Saving => {}
+      Saved(name) => <p role="status">Welcome, {name}!</p>
+      Failed(reason) => <p role="alert">{reason}</p>
+    }
+  </form>
+}

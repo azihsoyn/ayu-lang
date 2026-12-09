@@ -1,0 +1,64 @@
+struct User { id: Int, name: String, email: String, tags: Array[String], active: Bool }
+enum Column {
+  ByName
+  ByEmail
+}
+struct Model { users: Array[User], sort: Column, ascending: Bool, page: Int, pages: Int }
+enum Msg {
+  SortBy(Column)
+  Page(Int)
+  Select(Int)
+}
+
+fn is_by_name(c: Column) -> Bool = match c {
+  ByName => true
+  ByEmail => false
+}
+
+fn mark(active: Bool, ascending: Bool) -> String =
+  if !active { "" } else if ascending { " ▲" } else { " ▼" }
+
+fn tag_list(tags: Array[String]) -> Array[Html[Msg]] = tags.map(fn(t) { <span class="tag">{t}</span> })
+
+fn view(m: Model) -> Html[Msg] {
+  let name_active = is_by_name(m.sort)
+  let name_mark = mark(name_active, m.ascending)
+  let email_mark = mark(!name_active, m.ascending)
+  <section>
+    @if m.users.is_empty() {
+      <p>No users yet.</p>
+    } else {
+      <table>
+        <thead>
+          <tr>
+            <th><button type="button" onclick={SortBy(ByName)}>Name{name_mark}</button></th>
+            <th><button type="button" onclick={SortBy(ByEmail)}>Email{email_mark}</button></th>
+            <th>Tags</th>
+          </tr>
+        </thead>
+        <tbody>
+          @for u in m.users key u.id {
+            <tr class={if u.active { None } else { Some("inactive") }}>
+              <td><button type="button" onclick={Select(u.id)}>{u.name}</button></td>
+              <td>{u.email}</td>
+              <td>
+                @if u.tags.is_empty() {
+                  —
+                } else {
+                  {tag_list(u.tags)}
+                }
+              </td>
+            </tr>
+          }
+        </tbody>
+      </table>
+    }
+    <p>Page {m.page} of {m.pages}</p>
+    @if m.page > 1 {
+      <button type="button" onclick={Page(m.page - 1)}>Previous</button>
+    }
+    @if m.page < m.pages {
+      <button type="button" onclick={Page(m.page + 1)}>Next</button>
+    }
+  </section>
+}

@@ -1,0 +1,7 @@
+fn about(version: String, price: Int) -> Html[Never] =
+  <section>
+    <h2>Ayu ${version}</h2>
+    <p>A function looks like <code>fn double(x: Int) -> Int { x * 2 }</code> and a closure like <code>fn(x) { x + 1 }</code>.</p>
+    <p>Support costs $${price} a month. Write to help@ayu.dev or @ayu_lang.</p>
+    <p>Templates use the syntax <code>&lt;p>{name}&lt;/p></code> in some frameworks.</p>
+  </section>

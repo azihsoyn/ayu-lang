@@ -1,0 +1,51 @@
+struct Lesson { slug: String, title: String, paragraphs: Array[String], program: String }
+
+fn current_slug(lessons: Array[Lesson], at: Int) -> String = match lessons.get(at) {
+  Some(c) => c.slug
+  None => ""
+}
+
+fn previous(lessons: Array[Lesson], at: Int) -> Option[Lesson] =
+  if at > 0 { lessons.get(at - 1) } else { None }
+
+fn next(lessons: Array[Lesson], at: Int) -> Option[Lesson] = lessons.get(at + 1)
+
+fn lesson_page(l: Lesson, lessons: Array[Lesson], at: Int) -> Html[Never] =
+  <html lang="en">
+    <head>
+      <meta charset="utf-8" />
+      <title>${l.title} - Ayu</title>
+      <link rel="stylesheet" href="site.css" />
+    </head>
+    <body>
+      <header>
+        <a href="index.html">Ayu</a>
+      </header>
+      <nav aria-label="Lessons">
+        <ol>
+          $for item in lessons key item.slug {
+            <li>
+              <a href="${item.slug}.html" aria-current=${if item.slug == current_slug(lessons, at) { Some("page") } else { None }}>${item.title}</a>
+            </li>
+          }
+        </ol>
+      </nav>
+      <main>
+        <h1>${l.title}</h1>
+        $for p in l.paragraphs key p {
+          <p>${p}</p>
+        }
+        <pre><code class="language-ayu">${l.program}</code></pre>
+      </main>
+      <nav aria-label="Lesson">
+        $match previous(lessons, at) {
+          Some(p) => <a href="${p.slug}.html">← ${p.title}</a>
+          None => {}
+        }
+        $match next(lessons, at) {
+          Some(n) => <a href="${n.slug}.html">${n.title} →</a>
+          None => {}
+        }
+      </nav>
+    </body>
+  </html>

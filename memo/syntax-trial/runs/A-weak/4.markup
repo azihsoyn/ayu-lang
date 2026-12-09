@@ -1,0 +1,65 @@
+struct User { id: Int, name: String, email: String, tags: Array[String], active: Bool }
+enum Column {
+  ByName
+  ByEmail
+}
+struct Model { users: Array[User], sort: Column, ascending: Bool, page: Int, pages: Int }
+enum Msg {
+  SortBy(Column)
+  Page(Int)
+  Select(Int)
+}
+
+fn arrow(ascending: Bool) -> String = if ascending { "▲" } else { "▼" }
+
+fn marker(current: Column, col: Column, ascending: Bool) -> String = match current {
+  ByName => match col {
+    ByName => arrow(ascending)
+    ByEmail => ""
+  }
+  ByEmail => match col {
+    ByName => ""
+    ByEmail => arrow(ascending)
+  }
+}
+
+fn view(m: Model) -> Html[Msg] =
+  <div>
+    $if m.users.is_empty() {
+      <p>No users yet.</p>
+    } else {
+      <table>
+        <thead>
+          <tr>
+            <th><button type="button" onclick=${SortBy(ByName)}>Name ${marker(m.sort, ByName, m.ascending)}</button></th>
+            <th><button type="button" onclick=${SortBy(ByEmail)}>Email ${marker(m.sort, ByEmail, m.ascending)}</button></th>
+            <th>Tags</th>
+          </tr>
+        </thead>
+        <tbody>
+          $for u in m.users key u.id {
+            <tr class="${if u.active { "" } else { "inactive" }}">
+              <td><button type="button" onclick=${Select(u.id)}>${u.name}</button></td>
+              <td>${u.email}</td>
+              <td>
+                $if u.tags.is_empty() {
+                  —
+                } else {
+                  $for t in u.tags key t {
+                    <span class="tag">${t}</span>
+                  }
+                }
+              </td>
+            </tr>
+          }
+        </tbody>
+      </table>
+    }
+    <p>Page ${m.page} of ${m.pages}</p>
+    $if m.page > 1 {
+      <button type="button" onclick=${Page(m.page - 1)}>Previous</button>
+    } else {}
+    $if m.page < m.pages {
+      <button type="button" onclick=${Page(m.page + 1)}>Next</button>
+    } else {}
+  </div>

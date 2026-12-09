@@ -1,0 +1,44 @@
+struct Lesson { slug: String, title: String, paragraphs: Array[String], program: String }
+
+fn lesson_page(l: Lesson, lessons: Array[Lesson], at: Int) -> Html[Never] {
+  let current = match lessons.get(at) {
+    Some(c) => c.slug
+    None => ""
+  }
+  let prev = if at > 0 { lessons.get(at - 1) } else { None }
+  let next = lessons.get(at + 1)
+  <html lang="en">
+    <head>
+      <meta charset="utf-8" />
+      <title>{l.title} - Ayu</title>
+      <link rel="stylesheet" href="site.css" />
+    </head>
+    <body>
+      <header>
+        <a href="index.html">Ayu</a>
+      </header>
+      <nav aria-label="Lessons">
+        <ol>
+          {for x in lessons key x.slug {
+            <li><a href="${x.slug}.html" aria-current={if x.slug == current { Some("page") } else { None }}>{x.title}</a></li>
+          }}
+        </ol>
+      </nav>
+      <main>
+        <h1>{l.title}</h1>
+        {l.paragraphs.map(fn(p) { <p>{p}</p> })}
+        <pre><code class="language-ayu">{l.program}</code></pre>
+      </main>
+      <nav aria-label="Lesson">
+        {match prev {
+          Some(p) => <a href="${p.slug}.html">← {p.title}</a>
+          None => {}
+        }}
+        {match next {
+          Some(n) => <a href="${n.slug}.html">{n.title} →</a>
+          None => {}
+        }}
+      </nav>
+    </body>
+  </html>
+}

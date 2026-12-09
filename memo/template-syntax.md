@@ -84,11 +84,13 @@ fn view(m: Model) -> html.Html[Msg] =
 - **No fragments.** Several siblings are an `Array` of markup, and a hole takes an
   `Array` (5.6, point 3): `${l.paragraphs.map(fn(p) { <p>${inline(p)}</p> })}`.
 
-**To confirm:** `${...}` and `$if` (this draft) against `{...}` and `{if ...}` (JSX, as
-web-framework.md 5.1 wrote it). JSX is the shape more people have read; this draft gives
-plain braces in text and single closers, and matches Ayu's strings. The deciding test is
-how a person reads it in review; both should be shown to people on the same screen, and
-measured with models (web-framework.md 5.4) once a prototype parses.
+**To confirm:** `${...}` and `$if` (this draft, "A") against `{...}` and `{if ...}` (JSX,
+as web-framework.md 5.1 wrote it, "B"), and a third, `{...}` with `@if` ("C"). A trial
+with six agents ([syntax-trial/](syntax-trial/README.md)) found no difference in
+correctness: every first attempt was right. B writes `}}` four to six times as often; A
+and C differ in their awkward case (A: code with braces is easy; C: a currency sign
+before a value needs `{"$"}{price}`). A and C are about even, A perhaps ahead. Still to
+weigh: how each reads to a person, and a trial without a guide, editing existing code.
 
 ## 3. Grammar
 

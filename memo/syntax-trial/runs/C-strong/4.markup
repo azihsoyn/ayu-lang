@@ -1,0 +1,73 @@
+struct User { id: Int, name: String, email: String, tags: Array[String], active: Bool }
+enum Column {
+  ByName
+  ByEmail
+}
+struct Model { users: Array[User], sort: Column, ascending: Bool, page: Int, pages: Int }
+enum Msg {
+  SortBy(Column)
+  Page(Int)
+  Select(Int)
+}
+
+fn same_column(a: Column, b: Column) -> Bool = match a {
+  ByName => match b {
+    ByName => true
+    ByEmail => false
+  }
+  ByEmail => match b {
+    ByName => false
+    ByEmail => true
+  }
+}
+
+fn arrow(m: Model, c: Column) -> String =
+  if same_column(m.sort, c) {
+    if m.ascending { " ▲" } else { " ▼" }
+  } else {
+    ""
+  }
+
+fn tags(t: Array[String]) -> Html[Msg] =
+  @if t.is_empty() {
+    —
+  } else {
+    @for tag in t {
+      <span class="tag">{tag}</span>
+    }
+  }
+
+fn view(m: Model) -> Html[Msg] =
+  <div>
+    @if m.users.is_empty() {
+      <p>No users yet.</p>
+    } else {
+      <table>
+        <thead>
+          <tr>
+            <th><button type="button" onclick={SortBy(ByName)}>Name{arrow(m, ByName)}</button></th>
+            <th><button type="button" onclick={SortBy(ByEmail)}>Email{arrow(m, ByEmail)}</button></th>
+            <th>Tags</th>
+          </tr>
+        </thead>
+        <tbody>
+          @for u in m.users key u.id {
+            <tr class={if u.active { None } else { Some("inactive") }}>
+              <td><button type="button" onclick={Select(u.id)}>{u.name}</button></td>
+              <td>{u.email}</td>
+              <td>{tags(u.tags)}</td>
+            </tr>
+          }
+        </tbody>
+      </table>
+    }
+    <nav class="pager">
+      @if m.page > 1 {
+        <button type="button" onclick={Page(m.page - 1)}>Previous</button>
+      }
+      <span>Page {m.page} of {m.pages}</span>
+      @if m.page < m.pages {
+        <button type="button" onclick={Page(m.page + 1)}>Next</button>
+      }
+    </nav>
+  </div>

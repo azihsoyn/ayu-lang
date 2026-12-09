@@ -1,0 +1,36 @@
+struct Item { id: Int, text: String, done: Bool }
+struct Model { items: Array[Item], draft: String }
+enum Msg {
+  Typed(String)
+  Add
+  Toggle(Int)
+  Remove(Int)
+  ClearDone
+}
+
+fn view(m: Model) -> Html[Msg] {
+  let left = m.items.filter(fn(t) { !t.done }).len()
+  let done_count = m.items.filter(fn(t) { t.done }).len()
+  <main>
+    <h1>To do</h1>
+    <input type="text" value={m.draft} oninput={Typed} />
+    <button type="button" onclick={Add} disabled={m.draft.trim() == ""}>Add</button>
+    @if m.items.is_empty() {
+      <p>Nothing to do.</p>
+    } else {
+      <ul>
+        @for t in m.items key t.id {
+          <li class={if t.done { Some("done") } else { None }}>
+            <input type="checkbox" checked={t.done} onclick={Toggle(t.id)} />
+            {t.text}
+            <button type="button" onclick={Remove(t.id)}>Remove</button>
+          </li>
+        }
+      </ul>
+    }
+    <p>{left} left</p>
+    @if done_count > 0 {
+      <button type="button" onclick={ClearDone}>Clear done</button>
+    }
+  </main>
+}

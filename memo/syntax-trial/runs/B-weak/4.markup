@@ -1,0 +1,59 @@
+struct User { id: Int, name: String, email: String, tags: Array[String], active: Bool }
+
+enum Column {
+  ByName
+  ByEmail
+}
+
+struct Model { users: Array[User], sort: Column, ascending: Bool, page: Int, pages: Int }
+
+enum Msg {
+  SortBy(Column)
+  Page(Int)
+  Select(Int)
+}
+
+fn marker(m: Model, c: Column) -> String =
+  if m.sort == c {
+    if m.ascending { " ▲" } else { " ▼" }
+  } else {
+    ""
+  }
+
+fn tag_spans(tags: Array[String]) -> Array[Html[Msg]] = tags.map(fn(t) { <span class="tag">{t}</span> })
+
+fn view(m: Model) -> Html[Msg] =
+  <div>
+    {if m.users.is_empty() {
+      <p>No users yet.</p>
+    } else {
+      <table>
+        <thead>
+          <tr>
+            <th><button type="button" onclick={SortBy(ByName)}>Name{marker(m, ByName)}</button></th>
+            <th><button type="button" onclick={SortBy(ByEmail)}>Email{marker(m, ByEmail)}</button></th>
+            <th>Tags</th>
+          </tr>
+        </thead>
+        <tbody>
+          {for u in m.users key u.id {
+            <tr class="${if u.active { "" } else { "inactive" }}">
+              <td><button type="button" onclick={Select(u.id)}>{u.name}</button></td>
+              <td>{u.email}</td>
+              <td>
+                {if u.tags.is_empty() { "—" } else { "" }}
+                {tag_spans(u.tags)}
+              </td>
+            </tr>
+          }}
+        </tbody>
+      </table>
+    }}
+    <p>Page {m.page} of {m.pages}</p>
+    {if m.page > 1 {
+      <button type="button" onclick={Page(m.page - 1)}>Previous</button>
+    } else {}}
+    {if m.page < m.pages {
+      <button type="button" onclick={Page(m.page + 1)}>Next</button>
+    } else {}}
+  </div>

@@ -2422,13 +2422,13 @@ impl Parser<'_> {
         Ok(*els.expect("an `if` has a link"))
     }
 
-    /// The arguments of `school(deadline_ms: ms) { ... }`, at the `(`: the
-    /// deadline's expression. `deadline_ms` is a labelled parameter like any
+    /// The arguments of `school(deadline: d) { ... }`, at the `(`: the
+    /// deadline's expression. `deadline` is a labelled parameter like any
     /// other, checked as a call's arguments are.
     fn school_deadline(&mut self) -> PResult<Expr> {
         let span = self.span();
         let args = self.args()?;
-        check_labels("school", &[("deadline_ms", true)], &args, span)?;
+        check_labels("school", &[("deadline", true)], &args, span)?;
         let [ms] = <[Expr; 1]>::try_from(unlabelled(&args)).expect("one argument, checked");
         Ok(ms)
     }

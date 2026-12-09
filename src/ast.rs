@@ -493,7 +493,7 @@ pub enum ExprKind {
     /// `value.name(args)`: for now only the builtin methods of `Task` and `Chan`.
     Method(Box<Expr>, String, Vec<Expr>),
     /// `school { ... }`: waits, at its end, for every task spawned directly inside.
-    /// With `school(deadline_ms: ms) { ... }`, the deadline: its tasks are
+    /// With `school(deadline: d) { ... }`, the deadline: its tasks are
     /// cancelled when it passes.
     School(Box<Expr>, Option<Box<Expr>>),
     /// `measure { ... }`, in a `bench` block: the part `ayu bench` times,

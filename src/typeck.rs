@@ -161,9 +161,9 @@ pub enum Builtin {
     ClockNow,
     /// `monotonic_ns()`: a clock that never goes back, in nanoseconds.
     ClockMonotonic,
-    /// `sleep_ms(ms)`
+    /// `sleep(d)`
     ClockSleep,
-    /// The deadline of `school(deadline_ms: ms)`: `ms` from now, on the
+    /// The deadline of `school(deadline: d)`: `d` (nanoseconds) from now, on the
     /// clock `ClockPassed` reads (virtual under the deterministic scheduler).
     ClockDeadline,
     /// Whether a deadline has passed. Called by `ayu.cancelled`, not by
@@ -571,10 +571,10 @@ impl Builtin {
             Builtin::DomValue => "dom_value",
             Builtin::ClockNow => "now_ms",
             Builtin::ClockMonotonic => "monotonic_ns",
-            Builtin::ClockSleep => "sleep_ms",
+            Builtin::ClockSleep => "sleep",
             // Not names a program can call or take.
-            Builtin::ClockDeadline => "school(deadline_ms:)",
-            Builtin::ClockPassed => "school(deadline_ms:) passed",
+            Builtin::ClockDeadline => "school(deadline:)",
+            Builtin::ClockPassed => "school(deadline:) passed",
             Builtin::RandomBits => "random_bits",
             Builtin::EnvArg => "env_arg",
             Builtin::EnvLookup => "env_lookup",
@@ -1340,7 +1340,7 @@ pub enum TExprKind {
     /// cancelled. `true` for the program's own `cancelled()`, where the
     /// deterministic scheduler lets time pass if no other thread can run
     /// (a loop that only checks it waits for a deadline); `false` for the
-    /// check after `sleep_ms`.
+    /// check after `sleep`.
     Cancelled(bool),
     /// Whether the host runs the module in debug mode (SPEC §12.12): the
     /// exported global `ayu_debug`. Only the compiler writes it, to choose
@@ -1375,7 +1375,7 @@ pub struct Cancellable {
     pub result: u32,
 }
 
-/// The deadline of `school(deadline_ms: ms) { ... }` (SPEC §8.2).
+/// The deadline of `school(deadline: d) { ... }` (SPEC §8.2).
 #[derive(Debug)]
 pub struct SchoolDeadline {
     /// The deadline: a call of [`Builtin::ClockDeadline`], an `Int`.
@@ -2194,7 +2194,7 @@ pub fn builtin_names() -> Vec<&'static str> {
         .iter()
         .map(|b| b.source_name())
         .chain(["assert", "assert_eq", "chan", "cancelled", "hash_seed"])
-        // Not names a program could write (`school(deadline_ms:)`).
+        // Not names a program could write (`school(deadline:)`).
         .filter(|n| n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
         .collect();
     names.sort();
@@ -4437,6 +4437,34 @@ impl<'g, 'a> FnChecker<'g, 'a> {
 
     /// What the function being checked may not see of type `adt`: its
     /// hidden insides, if it belongs to another package.
+    /// The prelude's `Duration` (an `Int` of nanoseconds once checked), or
+    /// `Int` in a program without the prelude's.
+    fn duration_ty(&mut self) -> Ty {
+        let prelude = format!("{}Duration", crate::PRELUDE_PREFIX);
+        match self
+            .g
+            .type_names
+            .get(&prelude)
+            .or_else(|| self.g.type_names.get("Duration"))
+        {
+            Some(&adt) if self.g.newtypes.contains(&adt) => {
+                self.types.intern(TyKind::Adt(adt, Vec::new()))
+            }
+            _ => Types::INT,
+        }
+    }
+
+    /// What builtin `b` takes: a `Duration` where the host takes
+    /// nanoseconds.
+    pub(crate) fn builtin_params(&mut self, b: Builtin) -> Vec<Ty> {
+        let mut params = b.params();
+        if matches!(b, Builtin::ClockSleep | Builtin::SetDeadline) {
+            let last = params.len() - 1;
+            params[last] = self.duration_ty();
+        }
+        params
+    }
+
     fn foreign_insides(&self, adt: usize) -> Option<&Insides> {
         self.g.insides.get(&adt).filter(|ins| {
             if ins.prelude {
@@ -5125,7 +5153,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
 
     /// For a fallible builtin, `{ let v = call; if failed() { Err(error()) } else { Ok(v) } }`;
     /// other calls are returned as they are.
-    /// `sleep_ms(ms)`: `{ sleep(ms); if cancelled() { Err("cancelled") } else
+    /// `sleep(d)`: `{ sleep(d); if cancelled() { Err("cancelled") } else
     /// { Ok(()) } }`. The host's sleep ends early when the task is cancelled.
     fn sleep_result(&mut self, call: TExpr, span: Span) -> TExpr {
         let e = |kind, ty| TExpr { kind, ty, span };
@@ -7293,7 +7321,22 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                             ),
                         );
                     }
-                    let args = self.args(name, &b.params(), args, span)?;
+                    // The clock is read through `Time.now()` and `Instant.now()`.
+                    if matches!(b, Builtin::ClockNow | Builtin::ClockMonotonic)
+                        && !self.decl.prelude
+                    {
+                        let instead = if b == Builtin::ClockNow {
+                            "Time.now()"
+                        } else {
+                            "Instant.now()"
+                        };
+                        return self.err(
+                            span,
+                            format!("'{}' is the prelude's; call {instead}", b.source_name()),
+                        );
+                    }
+                    let params = self.builtin_params(b);
+                    let args = self.args(name, &params, args, span)?;
                     self.require(Effects::one(b.effect()), name, span)?;
                     let call = TExpr {
                         kind: TExprKind::Call(Callee::Builtin(b), args),
@@ -7313,6 +7356,12 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     self.args(name, &[], args, span)?;
                     (TExprKind::HashSeed, Types::INT)
                 } else {
+                    if name == "sleep_ms" {
+                        return self.err(
+                            span,
+                            "unknown function 'sleep_ms'; it is `sleep(Duration.ms(n))` now",
+                        );
+                    }
                     let why = hidden(name, |n| self.g.fn_names.contains_key(n));
                     return self.err(span, format!("unknown function '{name}'{why}"));
                 }
@@ -7577,9 +7626,10 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 let deadline = match deadline {
                     Some(ms) => {
                         let at = self.expr(ms)?;
-                        self.expect(Types::INT, &at, ms.span)?;
+                        let duration = self.duration_ty();
+                        self.expect(duration, &at, ms.span)?;
                         // A deadline makes what runs depend on the time.
-                        self.require(Effects::one(Effect::Clock), "school(deadline_ms:)", ms.span)?;
+                        self.require(Effects::one(Effect::Clock), "school(deadline:)", ms.span)?;
                         Some(SchoolDeadline {
                             at: Box::new(TExpr {
                                 kind: TExprKind::Call(

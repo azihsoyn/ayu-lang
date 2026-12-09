@@ -623,7 +623,7 @@ const THREADED_OUT: &str = "a trap\ndivision by zero at 2:37 in 'ratio'\n3\n";
 const THREADED: &str = r#"fn deep(n: Int) -> Int = if n == 0 { 0 } else { 1 + deep(n - 1) }
 fn ratio(a: Int, b: Int) -> Int = a / b
 fn nap(i: Int) -> Int with Clock {
-  let _ = sleep_ms(300)
+  let _ = sleep(Duration.ms(300))
   i
 }
 pub fn main() with Stdio, Env, Spawn, Clock {
@@ -1305,11 +1305,11 @@ pub fn main() -> Result[(), String] with Db, Spawn, Clock, Stdio {{
   print(a.join().unwrap_or("?"))
   print(b.join().unwrap_or("?"))
   let t = spawn sleeper(pool)
-  let _ = sleep_ms(300)
-  let start = monotonic_ns()
+  let _ = sleep(Duration.ms(300))
+  let start = Instant.now()
   t.cancel()
   print(t.join().unwrap_or("?"))
-  print(if (monotonic_ns() - start) / 1000000 < 3000 {{ "promptly" }} else {{ "late" }})
+  print(if start.elapsed().as_ms() < 3000 {{ "promptly" }} else {{ "late" }})
   let _ = handle(db_close(pool))?
   Ok(())
 }}

@@ -2021,18 +2021,18 @@ fn waiter(ch: Chan[Int]) -> Result[Int, String] with Spawn {
 pub fn woken() with Spawn, Stdio, Clock {
   let ch: Chan[Int] = chan(0)
   let t = spawn waiter(ch)
-  let _ = sleep_ms(20) // long enough for it to be waiting
+  let _ = sleep(Duration.ms(20)) // long enough for it to be waiting
   t.cancel()
   print(said(t.join()))
 }
 
 fn sleeper() -> Result[Int, String] with Spawn, Clock {
-  sleep_ms(60000)?
+  sleep(Duration.ms(60000))?
   Ok(1)
 }
 pub fn woken_from_sleep() with Spawn, Stdio, Clock {
   let t = spawn sleeper()
-  let _ = sleep_ms(20)
+  let _ = sleep(Duration.ms(20))
   t.cancel()
   print(said(t.join()))
 }
@@ -2054,7 +2054,7 @@ pub fn cancelled_joiner() with Spawn, Stdio, Clock {
   let gate: Chan[Int] = chan(1)
   let out: Chan[String] = chan(1)
   let t = spawn joiner(gate, out)
-  let _ = sleep_ms(20)
+  let _ = sleep(Duration.ms(20))
   t.cancel()
   print(out.recv().unwrap_or("?"))
   let _ = gate.send(1) // lets the joined task end
@@ -2079,7 +2079,7 @@ pub fn grandchildren() with Spawn, Stdio, Clock {
   let out: Chan[String] = chan(1)
   let gate: Chan[Int] = chan(1)
   let t = spawn child(ch, out, gate)
-  let _ = sleep_ms(20)
+  let _ = sleep(Duration.ms(20))
   t.cancel()
   let _ = gate.send(1)
   let _ = t.join()
@@ -2094,7 +2094,7 @@ fn spin() -> Int with Spawn {
 }
 pub fn checks() with Spawn, Stdio, Clock {
   let t = spawn spin()
-  let _ = sleep_ms(5)
+  let _ = sleep(Duration.ms(5))
   t.cancel()
   print(t.join().unwrap_or(0))
 }
@@ -2131,7 +2131,7 @@ pub fn loops_and_tries() with Spawn, Stdio, Clock {
   let out: Chan[String] = chan(1)
   let d = spawn drain(ch)
   let t = spawn tries(gate, out)
-  let _ = sleep_ms(20)
+  let _ = sleep(Duration.ms(20))
   d.cancel()
   t.cancel()
   print(d.join().unwrap_or(0))
@@ -2150,7 +2150,7 @@ fn cancel_wakes_a_task_waiting_on_a_channel() {
 }
 
 #[test]
-fn cancel_interrupts_sleep_ms() {
+fn cancel_interrupts_sleep() {
     let start = std::time::Instant::now();
     assert_eq!(
         run(&wasm(CANCEL), "woken_from_sleep", &[], false)
@@ -2290,7 +2290,7 @@ fn plain(ch: Chan[Int]) -> String with Spawn = select {
 pub fn select_arms() with Spawn, Stdio, Clock {
   let ch: Chan[Int] = chan(1)
   let t = spawn picker(ch)
-  let _ = sleep_ms(20) // long enough for it to be waiting
+  let _ = sleep(Duration.ms(20)) // long enough for it to be waiting
   t.cancel()
   print(t.join().unwrap_or("?"))
 
@@ -2307,17 +2307,17 @@ pub fn select_arms() with Spawn, Stdio, Clock {
 
   let w = spawn plain(ch)
   w.cancel()
-  let _ = sleep_ms(50)
+  let _ = sleep(Duration.ms(50))
   let _ = ch.send(6) // what it waits for
   print(w.join().unwrap_or("?"))
 }
 
 fn slow() -> Result[Int, String] with Spawn, Clock {
-  sleep_ms(60000)?
+  sleep(Duration.ms(60000))?
   Ok(1)
 }
 fn fast(n: Int) -> Result[Int, String] with Spawn, Clock {
-  sleep_ms(10)?
+  sleep(Duration.ms(10))?
   Ok(n)
 }
 fn stuck(ch: Chan[Int]) -> Result[Int, String] with Spawn {
@@ -2339,9 +2339,9 @@ fn parent(ch: Chan[Int]) -> Result[Int, String] with Spawn {
 }
 
 pub fn deadlines() with Spawn, Stdio, Clock {
-  let start = monotonic_ns()
+  let start = Instant.now()
   let ch: Chan[Int] = chan(0)
-  let (a, b, c, d, e) = school(deadline_ms: 300) {
+  let (a, b, c, d, e) = school(deadline: Duration.ms(300)) {
     let a = spawn slow()
     let b = spawn fast(2)
     let c = spawn spin()
@@ -2349,7 +2349,7 @@ pub fn deadlines() with Spawn, Stdio, Clock {
     let e = spawn parent(ch)
     (a.join(), b.join(), c.join(), d.join(), e.join())
   }
-  let ms = (monotonic_ns() - start) / 1000000
+  let ms = start.elapsed().as_ms()
   print("${a}")
   print("${b}")
   print("${c}")
@@ -2399,11 +2399,11 @@ fn picker(ch: Chan[Int]) -> String with Spawn = select {
   cancelled() => "cancelled"
 }
 fn slow() -> Result[Int, String] with Spawn, Clock {
-  sleep_ms(60000)?
+  sleep(Duration.ms(60000))?
   Ok(1)
 }
 fn fast(n: Int) -> Result[Int, String] with Spawn, Clock {
-  sleep_ms(10)?
+  sleep(Duration.ms(10))?
   Ok(n)
 }
 fn stuck(ch: Chan[Int]) -> Result[Int, String] with Spawn {
@@ -2418,7 +2418,7 @@ test "the cancelled arm" with Spawn {
 }
 test "a deadline cancels the slow tasks" with Spawn, Clock {
   let ch: Chan[Int] = chan(0)
-  let (a, b, c) = school(deadline_ms: 100) {
+  let (a, b, c) = school(deadline: Duration.ms(100)) {
     let a = spawn slow()
     let b = spawn fast(2)
     let c = spawn stuck(ch)
@@ -2430,7 +2430,7 @@ test "a deadline cancels the slow tasks" with Spawn, Clock {
 }
 test "a deadline cancels a select" with Spawn, Clock {
   let ch: Chan[Int] = chan(0)
-  let r = school(deadline_ms: 50) {
+  let r = school(deadline: Duration.ms(50)) {
     let t = spawn picker(ch)
     t.join()
   }
@@ -2460,23 +2460,24 @@ test "a deadline cancels a select" with Spawn, Clock {
 #[test]
 fn clocks_are_virtual_under_ayu_test() {
     let src = r#"
-fn napper(ms: Int) -> Int with Spawn, Clock {
-  let _ = sleep_ms(ms)
-  monotonic_ns()
+fn napper(origin: Instant, ms: Int) -> Duration with Spawn, Clock {
+  let _ = sleep(Duration.ms(ms))
+  origin.elapsed()
 }
 test "with threads" with Spawn, Clock, Stdio {
-  let start = now_ms()
-  let m = monotonic_ns()
-  let _ = sleep_ms(250)
-  print("${start} ${m} ${now_ms() - start} ${monotonic_ns() - m}")
-  let a = spawn napper(40)
-  let b = spawn napper(10)
+  let start = Time.now()
+  let m = Instant.now()
+  let _ = sleep(Duration.ms(250))
+  print("${start} ${Time.now().since(start)} ${m.elapsed()}")
+  let a = spawn napper(m, 40)
+  let b = spawn napper(m, 10)
   print("${a.join()} ${b.join()}")
 }
 test "without threads" with Clock, Stdio {
-  let start = now_ms()
-  let _ = sleep_ms(60000)
-  print("${start} ${now_ms() - start} ${monotonic_ns()}")
+  let start = Time.now()
+  let m = Instant.now()
+  let _ = sleep(Duration.min(1))
+  print("${start} ${Time.now().since(start)} ${m.elapsed()}")
 }
 "#;
     let wasm = ayu::compile_tests(src).unwrap();
@@ -2503,10 +2504,10 @@ test "without threads" with Clock, Stdio {
         first,
         [
             vec![
-                "1767225600000 0 250 250000000".to_string(),
-                "Ok(290000000) Ok(260000000)".to_string(),
+                "2026-01-01T00:00:00Z 250ms 250ms".to_string(),
+                "Ok(290ms) Ok(260ms)".to_string(),
             ],
-            vec!["1767225600000 60000 60000000000".to_string()],
+            vec!["2026-01-01T00:00:00Z 1m0s 1m0s".to_string()],
         ]
     );
     for seed in 2..12 {
@@ -2519,10 +2520,11 @@ test "without threads" with Clock, Stdio {
 fn school_and_select_syntax_errors() {
     assert!(
         compile_err("pub fn f() with Spawn, Clock { school(budget: 5) { () } }")
-            .contains("deadline_ms")
+            .contains("deadline:")
     );
     assert!(
-        compile_err("pub fn f() with Spawn { school(deadline_ms: 5) { () } }").contains("Clock")
+        compile_err("pub fn f() with Spawn { school(deadline: Duration.ms(5)) { () } }")
+            .contains("Clock")
     );
     assert!(
         compile_err("fn f(ch: Chan[Int]) -> Int with Spawn = select {\n  v = ch.recv() => v\n  cancelled() => 1\n  cancelled() => 2\n}")
@@ -2567,16 +2569,16 @@ fn writer(c: Conn) -> Result[Int, String] with Net {
   Ok(n)
 }
 
-fn waited(start: Int) -> String with Clock {
-  let ms = (monotonic_ns() - start) / 1000000
+fn waited(start: Instant) -> String with Clock {
+  let ms = start.elapsed().as_ms()
   if ms < 2000 { "promptly" } else { "after ${ms} ms" }
 }
 
 pub fn accepting() -> Result[(), String] with Net, Spawn, Clock, Stdio {
   let l = listen(0)?
   let t = spawn acceptor(l)
-  let _ = sleep_ms(50) // long enough for it to be waiting
-  let start = monotonic_ns()
+  let _ = sleep(Duration.ms(50)) // long enough for it to be waiting
+  let start = Instant.now()
   t.cancel()
   print(said(t.join()))
   print(waited(start))
@@ -2594,8 +2596,8 @@ pub fn reading(port: Int) -> Result[(), String] with Net, Spawn, Clock, Stdio {
   let ta = spawn reader(a)
   let tb = spawn bytes_reader(b)
   let tc = spawn writer(c)
-  let _ = sleep_ms(100)
-  let start = monotonic_ns()
+  let _ = sleep(Duration.ms(100))
+  let start = Instant.now()
   ta.cancel()
   tb.cancel()
   tc.cancel()
@@ -3871,7 +3873,7 @@ fn echo_server_handles_clients_concurrently() {
     assert_eq!(result, Some(3));
 }
 
-/// `conn.set_deadline(ms)`: a read that waits past the deadline fails, a
+/// `conn.set_deadline(Duration.ms(ms))`: a read that waits past the deadline fails, a
 /// later one at once, and clearing it waits again.
 #[test]
 fn a_read_past_its_deadline_fails() {
@@ -3880,12 +3882,12 @@ fn a_read_past_its_deadline_fails() {
 pub fn serve(port: Int) -> Result[Int, String] with Net, Clock {
   let l = listen(port)?
   let conn = l.accept()?
-  conn.set_deadline(100)
-  let start = monotonic_ns()
+  conn.set_deadline(Duration.ms(100))
+  let start = Instant.now()
   let first = match conn.read() { Ok(_) => 0, Err(why) => if why == "read: the connection's deadline passed" { 1 } else { 0 } }
-  let waited = (monotonic_ns() - start) / 1000000
+  let waited = start.elapsed().as_ms()
   let second = match conn.read() { Ok(_) => 0, Err(_) => 10 }
-  conn.set_deadline(0)
+  conn.set_deadline(Duration.ms(0))
   let third = match conn.read() { Ok(text) => if text == "late" { 100 } else { 0 }, Err(_) => 0 }
   conn.close()
   l.close()
@@ -3918,7 +3920,7 @@ fn net_errors() {
     );
     let err = compile_err("fn f(c: Conn) with Net { c.send(1) }");
     assert!(
-        err.contains("type Conn has no method 'send'; it has read(), write(text), read_bytes(), write_bytes(bytes), set_deadline(ms) and close()"),
+        err.contains("type Conn has no method 'send'; it has read(), write(text), read_bytes(), write_bytes(bytes), set_deadline(d) and close()"),
         "{err}"
     );
     let err = compile_err("fn f(c: Conn) with Net { accept(c) }");
@@ -5203,7 +5205,7 @@ fn lambda_with_capabilities() {
     let src = "fn wrap[e](next: fn(Int) -> Int with e) -> fn(Int) -> Int with e =
   fn(x: Int) -> Int with e { next(x) + 1 }
 fn timed[e](next: fn(Int) -> Int with e) -> fn(Int) -> Int with Clock, e =
-  fn(x: Int) -> Int with Clock, e { next(x) + now_ms() * 0 }
+  fn(x: Int) -> Int with Clock, e { next(x) + Time.now().as_unix_ms() * 0 }
 pub fn main() with Stdio, Clock {
   let tick = fn(n: Int) with Stdio { print(n) }
   tick(timed(wrap(fn(x) { x * 2 }))(20))
@@ -7298,6 +7300,70 @@ pub fn main() with Stdio {
     assert_eq!(pages(20), pages(5_000));
 }
 
+/// An array or a string that is a field of a variable is read where it is,
+/// with no reference taken (`shelf.names.at(i)`, `shelf.title.len()`): the
+/// same values, also where the index gives the variable away, and nothing
+/// held on to or freed twice.
+#[test]
+fn a_field_of_a_variable_is_read_without_a_reference() {
+    let src = r#"
+struct Shelf { title: String, names: Array[String], counts: Array[Int] }
+struct Room { shelf: Shelf, floor: Int }
+
+fn label(n: Int) -> String = "name ${n}"
+
+fn shelf(n: Int) -> Shelf {
+  var names: Array[String] = []
+  var counts: Array[Int] = []
+  var i = 0
+  while i < n {
+    names = names.push(label(i))
+    counts = counts.push(i * i)
+    i = i + 1
+  }
+  Shelf { title: label(n), names: names, counts: counts }
+}
+
+// Takes the shelf: after this the caller's variable holds nothing.
+fn last_index(s: Shelf) -> Int = s.names.len() - 1
+
+pub fn reads(rounds: Int) -> Int {
+  var total = 0
+  var round = 0
+  while round < rounds {
+    let s = shelf(10)
+    var i = 0
+    while i < s.names.len() {
+      total = total + s.names.at(i).len() + s.counts.at(i) + s.title.len()
+      i = i + 1
+    }
+    // A field of a field.
+    let room = Room { shelf: shelf(4), floor: 2 }
+    total = total + room.shelf.counts.at(3) + room.shelf.names.at(room.floor).len()
+    // The index gives the variable away: the array is still there to read.
+    let given = shelf(6)
+    total = total + given.counts.at(last_index(given))
+    // And the element outlives the variable it came from.
+    let kept = shelf(3).names.at(1)
+    total = total + kept.len()
+    round = round + 1
+  }
+  total
+}
+
+pub fn main() with Stdio {
+  print(reads(1))
+}
+"#;
+    // 10 names of 6 bytes, the squares below 10, the title (7 bytes) ten
+    // times; 9 and 6; 25; 6.
+    let expected = 60 + 285 + 70 + 9 + 6 + 25 + 6;
+    assert_eq!(lines(src), [expected.to_string()]);
+    let wasm = wasm_no_trace(src);
+    let pages = |n: i64| run(&wasm, "reads", &[n], false).unwrap().1.memory_pages;
+    assert_eq!(pages(20), pages(20_000));
+}
+
 #[test]
 fn constructors_take_freed_objects_off_their_lists() {
     // Objects of several sizes, built and freed in turn: each constructor
@@ -8313,9 +8379,9 @@ pub fn main() with Stdio, Fs, Env, Clock, Random {
     Ok(_) => print("??")
     Err(e) => print("no dir ${e.contains("missing")}")
   }
-  let t = monotonic_ns()
-  let _ = sleep_ms(5)
-  print("slept ${monotonic_ns() - t >= 5000000} ${now_ms() > 1700000000000}")
+  let t = Instant.now()
+  let _ = sleep(Duration.ms(5))
+  print("slept ${t.elapsed() >= Duration.ms(5)} ${Time.now().as_unix_ms() > 1700000000000}")
   print("rolled ${random_int(1, 7)}")
 }
 "#,
@@ -8386,7 +8452,7 @@ pub fn main() with Stdio, Fs, Env, Clock, Random {
         "-o",
         dir.join("web").to_str().unwrap(),
     ]);
-    assert!(!ok && err.contains("it calls sleep_ms"), "{err}");
+    assert!(!ok && err.contains("it calls sleep,"), "{err}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -8457,6 +8523,26 @@ pub fn main() with Stdio, Clock {
         ),
         ("pub fn f(d: Duration) -> Int = d + 1\n", "type mismatch"),
         ("pub fn f() -> Time = Time.now()\n", "Clock"),
+        (
+            "pub fn f() -> Int with Clock = now_ms()\n",
+            "'now_ms' is the prelude's; call Time.now()",
+        ),
+        (
+            "pub fn f() -> Int with Clock = monotonic_ns()\n",
+            "'monotonic_ns' is the prelude's; call Instant.now()",
+        ),
+        (
+            "pub fn f() -> Result[(), String] with Clock = sleep(5)\n",
+            "expected Duration, found Int",
+        ),
+        (
+            "pub fn f() with Spawn, Clock { school(deadline: 5) { () } }\n",
+            "expected Duration, found Int",
+        ),
+        (
+            "pub fn f() -> Result[(), String] with Clock = sleep_ms(5)\n",
+            "it is `sleep(Duration.ms(n))` now",
+        ),
     ] {
         let e = compile_err(src);
         assert!(e.contains(error), "{src}: {e}");
@@ -11659,7 +11745,7 @@ fn a_server_turns_away_connections_beyond_its_limit() {
     std::fs::write(
         &server,
         "import \"std/http\"\n\
-         fn slow(req: http.Request) -> http.Response with Clock {\n  let _ = sleep_ms(600)\n  http.text(200, \"done\\n\")\n}\n\
+         fn slow(req: http.Request) -> http.Response with Clock {\n  let _ = sleep(Duration.ms(600))\n  http.text(200, \"done\\n\")\n}\n\
          pub fn main() with Net, Spawn, Clock, Stdio {\n  match http.server().on(\"127.0.0.1\", port: 0).max_connections(1).stop_after(3).run(slow) {\n    Ok(_) => print(\"stopped\")\n    Err(e) => print(\"error: \" + e)\n  }\n}\n",
     )
     .unwrap();
@@ -11812,7 +11898,7 @@ fn a_signal_shuts_a_server_down_gracefully() {
     std::fs::write(
         &server,
         "import \"std/http\"\n\
-         fn slow(req: http.Request) -> http.Response with Clock, Stdio {\n  print(\"handling\")\n  let _ = sleep_ms(1000)\n  http.text(200, \"done\\n\")\n}\n\
+         fn slow(req: http.Request) -> http.Response with Clock, Stdio {\n  print(\"handling\")\n  let _ = sleep(Duration.ms(1000))\n  http.text(200, \"done\\n\")\n}\n\
          pub fn main() with Net, Spawn, Clock, Stdio {\n  match http.serve(0, slow) {\n    Ok(_) => print(\"stopped cleanly\")\n    Err(e) => print(\"error: \" + e)\n  }\n}\n",
     )
     .unwrap();
@@ -11860,7 +11946,7 @@ fn a_signal_shuts_a_server_down_gracefully() {
     std::fs::write(
         &stuck,
         "import \"std/http\"\n\
-         fn stuck(req: http.Request) -> http.Response with Clock, Stdio {\n  print(\"handling\")\n  match sleep_ms(60000) {\n    Ok(_) => http.text(200, \"done\\n\")\n    Err(why) => http.text(503, \"${why}\\n\")\n  }\n}\n\
+         fn stuck(req: http.Request) -> http.Response with Clock, Stdio {\n  print(\"handling\")\n  match sleep(Duration.ms(60000)) {\n    Ok(_) => http.text(200, \"done\\n\")\n    Err(why) => http.text(503, \"${why}\\n\")\n  }\n}\n\
          pub fn main() with Net, Spawn, Clock, Stdio {\n  match http.serve(0, stuck) {\n    Ok(_) => print(\"stopped cleanly\")\n    Err(e) => print(\"error: \" + e)\n  }\n}\n",
     )
     .unwrap();
@@ -11896,7 +11982,7 @@ fn a_signal_shuts_a_server_down_gracefully() {
     let cli = dir.join("cli.ayu");
     std::fs::write(
         &cli,
-        "pub fn main() with Clock, Stdio {\n  print(\"started\")\n  let _ = sleep_ms(30000)\n}\n",
+        "pub fn main() with Clock, Stdio {\n  print(\"started\")\n  let _ = sleep(Duration.ms(30000))\n}\n",
     )
     .unwrap();
     let mut child = Spawned::new(ayu_run(&cli).stderr(Stdio::inherit()));
@@ -12210,7 +12296,7 @@ fn readiness_check_decides_readyz(runtime: &str) {
             "import \"std/http\"\n\
              fn hello(req: http.Request) -> http.Response {{\n  http.text(200, \"hello\\n\")\n}}\n\
              @health(ready)\n\
-             fn ready() -> Result[(), String] with Fs, Clock {{\n  let s = read_file({state:?})?.trim()\n  if s == \"hang\" {{\n    let _ = sleep_ms(60000)\n  }}\n  assert(s != \"fail\")\n  if s == \"ok\" {{ Ok(()) }} else {{ Err(\"the state is ${{s}}\") }}\n}}\n\
+             fn ready() -> Result[(), String] with Fs, Clock {{\n  let s = read_file({state:?})?.trim()\n  if s == \"hang\" {{\n    let _ = sleep(Duration.ms(60000))\n  }}\n  assert(s != \"fail\")\n  if s == \"ok\" {{ Ok(()) }} else {{ Err(\"the state is ${{s}}\") }}\n}}\n\
              pub fn main() with Net, Spawn, Clock, Stdio {{\n  match http.serve(0, hello) {{\n    Ok(_) => print(\"stopped cleanly\")\n    Err(e) => print(\"error: \" + e)\n  }}\n}}\n"
         ),
     )
@@ -13032,8 +13118,8 @@ fn db_statements_stop_and_transactions_roll_back_when_cancelled() {
         r#"
 fn take(n: Int) -> String with Db = if n >= 0 {{ db_take(n) }} else {{ db_take(-1 - n) }}
 fn handle(n: Int) -> Result[Int, String] with Db = if n >= 0 {{ Ok(n) }} else {{ Err(db_take(-1 - n)) }}
-fn waited(start: Int) -> String with Clock {{
-  let ms = (monotonic_ns() - start) / 1000000
+fn waited(start: Instant) -> String with Clock {{
+  let ms = start.elapsed().as_ms()
   if ms < 3000 {{ "promptly" }} else {{ "after ${{ms}} ms" }}
 }}
 
@@ -13053,14 +13139,14 @@ pub fn main() -> Result[(), String] with Db, Spawn, Clock, Stdio {{
   let _ = handle(db_exec(pool, "drop table if exists ayu_cancel_raw", ""))?
   let _ = handle(db_exec(pool, "create table ayu_cancel_raw (n int)", ""))?
   let t = spawn sleeper(pool)
-  let _ = sleep_ms(300)
-  let start = monotonic_ns()
+  let _ = sleep(Duration.ms(300))
+  let start = Instant.now()
   t.cancel()
   print(t.join().unwrap_or("?"))
   print(waited(start))
   let gate: Chan[Int] = chan(0)
   let u = spawn inserter(pool, gate)
-  let _ = sleep_ms(300)
+  let _ = sleep(Duration.ms(300))
   u.cancel()
   print(match u.join() {{ Ok(Ok(_)) => "committed", Ok(Err(why)) => why, Err(why) => why }})
   print(take(db_query(pool, "select count(*) as n from ayu_cancel_raw", "")))
@@ -13118,7 +13204,7 @@ fn go() -> Result[(), db.Error] with Db, Spawn, Clock, Stdio {{
   let _ = pool.run(t"drop table if exists ayu_cancel_std")?
   let _ = pool.run(t"create table ayu_cancel_std (n int)")?
   let t = spawn slow(pool)
-  let _ = sleep_ms(300)
+  let _ = sleep(Duration.ms(300))
   t.cancel()
   print(t.join().unwrap_or("?"))
   let u = spawn failing(pool, 0)
@@ -15368,7 +15454,7 @@ fn only_a_function_with_log_can_turn_tracing_off() {
 
 /// `ayu run` runs a module with threads on greent (SPEC §8.4): its output is
 /// the same as on OS threads (`AYU_RUNTIME=threads`), and a task waiting in
-/// `sleep_ms` parks only its green thread, so five of them on one worker
+/// `sleep` parks only its green thread, so five of them on one worker
 /// (`AYU_WORKERS=1`) take the time of one.
 #[test]
 fn greent_runs_threaded_programs() {
@@ -15409,7 +15495,7 @@ fn greent_runs_threaded_programs() {
     let sleepy = dir.join("sleepy.ayu");
     std::fs::write(
         &sleepy,
-        "fn nap(i: Int) -> Int with Clock {\n  let _ = sleep_ms(300)\n  i\n}\n\
+        "fn nap(i: Int) -> Int with Clock {\n  let _ = sleep(Duration.ms(300))\n  i\n}\n\
          pub fn main() -> Int with Clock, Spawn {\n  let a = spawn nap(1)\n  let b = spawn nap(2)\n  let c = spawn nap(3)\n  let d = spawn nap(4)\n  let e = spawn nap(5)\n  \
          match (a.join(), b.join(), c.join(), d.join(), e.join()) {\n    (Ok(a), Ok(b), Ok(c), Ok(d), Ok(e)) => a + b + c + d + e\n    _ => 0\n  }\n}\n",
     )
@@ -15481,7 +15567,7 @@ fn greent_reports_failures_as_threads_does() {
     };
     let deep = "fn deep(n: Int) -> Int = if n == 0 { 0 } else { 1 + deep(n - 1) }\n\
                 fn ratio(a: Int, b: Int) -> Int = a / b\n\
-                fn nap(ms: Int) -> Int with Clock {\n  let _ = sleep_ms(ms)\n  ms\n}\n";
+                fn nap(ms: Int) -> Int with Clock {\n  let _ = sleep(Duration.ms(ms))\n  ms\n}\n";
     let programs = [
         (
             "assert",
@@ -15505,7 +15591,7 @@ fn greent_reports_failures_as_threads_does() {
         // a busy machine (300 ms was too short once on CI).
         (
             "school",
-            "pub fn main() with Stdio, Spawn, Clock {\n  spawn deep(100000000)\n  let _ = sleep_ms(2000)\n  spawn nap(1)\n  print(\"not reached\")\n}\n",
+            "pub fn main() with Stdio, Spawn, Clock {\n  spawn deep(100000000)\n  let _ = sleep(Duration.ms(2000))\n  spawn nap(1)\n  print(\"not reached\")\n}\n",
             "a spawned task failed: runtime error: wasm trap: call stack exhausted",
         ),
     ];
@@ -15939,7 +16025,7 @@ fn piece(i: Int) -> Bytes {
 
 fn rows(out: http.Outgoing, pieces: Int, fail_at: Int, wait_ms: Int, within_ms: Int) -> http.Response with Net, Stdio, Clock =
   out.stream(http.empty(200).with_header("Content-Type", "text/csv").with_header("Content-Length", "5"), 0, fn(i: Int) -> http.Piece[Int] with Stdio, Clock {
-    let _ = sleep_ms(wait_ms)
+    let _ = sleep(Duration.ms(wait_ms))
     if i == fail_at {
       print("failed at ${i}")
       http.Fail("the database went away")

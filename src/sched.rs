@@ -15,7 +15,7 @@
 //! takes the processor from a thread that could go on.
 //!
 //! Time is virtual: it stands still while a thread can run, and when none
-//! can, it jumps to the next timer, a `sleep_ms` ending or a school's
+//! can, it jumps to the next timer, a `sleep` ending or a school's
 //! deadline (SPEC §8.2). A deadline wakes every waiting thread, so the tasks
 //! under it see that they are cancelled. The program's own `cancelled()`
 //! ([`Sched::idle`]) also lets time pass if no other thread can run, so a

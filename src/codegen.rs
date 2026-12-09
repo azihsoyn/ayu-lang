@@ -4511,13 +4511,12 @@ impl Ctx<'_> {
             ArrayOp::Get(site) => {
                 let (_, bytes) = info(args[0].ty);
                 let (ta, ti) = (self.local(tmps[0]), self.local(tmps[1]));
-                // A variable is read without a reference, as a field is.
-                let owned = !matches!(args[0].kind, TExprKind::Local(_));
-                match args[0].kind {
-                    TExprKind::Local(l) => {
-                        s.local_get(self.local(l));
-                    }
-                    _ => self.expr(s, &args[0]),
+                // A variable, or a field of one, is read without a reference.
+                let owned = !self.lent_over(&args[0], &args[1]);
+                if owned {
+                    self.expr(s, &args[0]);
+                } else {
+                    self.lend(s, &args[0]);
                 }
                 s.local_set(ta);
                 self.expr(s, &args[1]);
@@ -4800,13 +4799,64 @@ impl Ctx<'_> {
             self.expr(s, e);
             return false;
         }
-        if let TExprKind::Local(i) = e.kind {
-            s.local_get(self.local(i));
+        if self.lent(e) {
+            self.lend(s, e);
             return false;
         }
         self.expr(s, e);
         s.local_tee(self.rc_scratch);
         true
+    }
+
+    /// Whether `e` is a variable, or a field of one (`m.keys`, `a.b.c`):
+    /// what the variable holds keeps it alive, so something that only reads
+    /// it (its length, an element, a byte) takes no reference.
+    fn lent(&self, e: &TExpr) -> bool {
+        match &e.kind {
+            TExprKind::Local(_) => true,
+            TExprKind::Load {
+                obj, take: false, ..
+            } => self.managed(e.ty) && self.lent(obj),
+            _ => false,
+        }
+    }
+
+    /// [`Ctx::lent`], for a read that runs `then` between taking `e` and
+    /// reading it (an element's index): a field is lent only if `then`
+    /// leaves the variable alone, since giving it away or assigning it
+    /// could free what the field is in.
+    fn lent_over(&self, e: &TExpr, then: &TExpr) -> bool {
+        fn root(e: &TExpr) -> Option<u32> {
+            match &e.kind {
+                TExprKind::Local(i) => Some(*i),
+                TExprKind::Load { obj, .. } => root(obj),
+                _ => None,
+            }
+        }
+        fn lets_go(e: &TExpr, v: u32) -> bool {
+            let mut found = matches!(&e.kind,
+                TExprKind::Move(i) | TExprKind::SetLocal(i, _) if *i == v);
+            for_each_child_ref(e, &mut |c| found |= lets_go(c, v));
+            found
+        }
+        match &e.kind {
+            TExprKind::Local(_) => true,
+            _ => self.lent(e) && root(e).is_some_and(|v| !lets_go(then, v)),
+        }
+    }
+
+    /// Emits `e`, which [`Ctx::lent`] accepts, with no reference taken.
+    fn lend(&self, s: &mut InstructionSink<'_>, e: &TExpr) {
+        match &e.kind {
+            TExprKind::Local(i) => {
+                s.local_get(self.local(*i));
+            }
+            TExprKind::Load { obj, offset, .. } => {
+                self.lend(s, obj);
+                self.load(s, e.ty, *offset);
+            }
+            _ => unreachable!("a variable or a field of one"),
+        }
     }
 
     /// Emits `e`, with the `ayu why` hooks that follow it: the binding of
@@ -5365,12 +5415,11 @@ impl Ctx<'_> {
             // element is: a call would count one and drop it again.
             TExprKind::StrOp(StrOp::Byte, args) => {
                 let (text, index) = (self.rc_scratch + 1, self.rc_scratch + 2);
-                let owned = !matches!(args[0].kind, TExprKind::Local(_));
-                match args[0].kind {
-                    TExprKind::Local(l) => {
-                        s.local_get(self.local(l));
-                    }
-                    _ => self.expr(s, &args[0]),
+                let owned = !self.lent_over(&args[0], &args[1]);
+                if owned {
+                    self.expr(s, &args[0]);
+                } else {
+                    self.lend(s, &args[0]);
                 }
                 self.expr(s, &args[1]);
                 s.local_set(index).local_set(text);

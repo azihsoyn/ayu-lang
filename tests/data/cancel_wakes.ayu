@@ -41,7 +41,7 @@ pub fn cancelled_families(n: Int) -> Int with Spawn, Clock {
     let c: Chan[Int] = chan(0)
     let t = spawn family(a, b, c)
     if i % 2 == 1 {
-      let _ = sleep_ms(2)
+      let _ = sleep(Duration.ms(2))
     }
     t.cancel()
     ended = ended + t.join().unwrap_or(0)

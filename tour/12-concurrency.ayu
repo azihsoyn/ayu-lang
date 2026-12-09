@@ -8,7 +8,7 @@
 // `task.cancel()` asks a task to stop, and its waits then give
 // `Err("cancelled")`. A task in a long loop with no wait asks
 // `cancelled()` itself, and a `select` says what to do then in a
-// `cancelled() => ...` arm. `school(deadline_ms: 5000) { ... }` cancels the
+// `cancelled() => ...` arm. `school(deadline: Duration.s(5)) { ... }` cancels the
 // tasks still running in it when the time is up.
 //
 // A task never outlives the code that started it. A function waits for the

@@ -110,8 +110,8 @@ fn parallel(tasks: Int, n: Int) -> Result[Int, String] with Spawn {
   Ok(total)
 }
 
-fn report(name: String, start: Int, value: Result[Int, String]) with Stdio, Clock {
-  let us = (monotonic_ns() - start) / 1000
+fn report(name: String, start: Instant, value: Result[Int, String]) with Stdio, Clock {
+  let us = start.elapsed().as_us()
   match value {
     Ok(v) => print("${name} ${v} ${us}")
     Err(e) => print("${name} failed: ${e}")
@@ -121,13 +121,13 @@ fn report(name: String, start: Int, value: Result[Int, String]) with Stdio, Cloc
 pub fn main() with Stdio, Spawn, Clock {
   var round = 0
   while round < 5 {
-    let a = monotonic_ns()
+    let a = Instant.now()
     report("pingpong", a, pingpong(100, 1000))
-    let b = monotonic_ns()
+    let b = Instant.now()
     report("spawn", b, spawn_join(10000))
-    let c = monotonic_ns()
+    let c = Instant.now()
     report("pipeline", c, pipeline(4, 200000))
-    let d = monotonic_ns()
+    let d = Instant.now()
     report("parallel", d, parallel(8, 35))
     round = round + 1
   }

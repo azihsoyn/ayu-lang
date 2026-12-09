@@ -341,7 +341,7 @@ const METHODS: &[Method] = &[
     m(R::Conn, "write", "write(text)", Op::Net),
     m(R::Conn, "read_bytes", "read_bytes()", Op::Net),
     m(R::Conn, "write_bytes", "write_bytes(bytes)", Op::Net),
-    m(R::Conn, "set_deadline", "set_deadline(ms)", Op::Net),
+    m(R::Conn, "set_deadline", "set_deadline(d)", Op::Net),
     m(R::Conn, "close", "close()", Op::Net),
     m(R::Task, "join", "join()", Op::Join),
     m(R::Task, "try_join", "try_join()", Op::TryJoin),
@@ -629,7 +629,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 if self.in_contract {
                     return self.err(span, "network calls are not allowed in contracts");
                 }
-                let params = b.params();
+                let params = self.builtin_params(b);
                 let mut all = vec![obj];
                 all.extend(self.args(method, &params[1..], args, span)?);
                 self.require(Effects::one(b.effect()), method, span)?;

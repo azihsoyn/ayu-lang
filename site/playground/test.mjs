@@ -63,9 +63,9 @@ const contract = await play(
 assert.equal(contract.status, "failure");
 assert.match(contract.message, /precondition failed/);
 
-const sleeps = await play("pub fn main() with Clock {\n  let _ = sleep_ms(10)\n}\n");
+const sleeps = await play("pub fn main() with Clock {\n  let _ = sleep(Duration.ms(10))\n}\n");
 assert.equal(sleeps.status, "error");
-assert.match(sleeps.message, /sleep_ms/);
+assert.match(sleeps.message, /calls sleep,/);
 
 const files = await play('pub fn main() with Fs {\n  let _ = read_file("a.txt")\n}\n');
 assert.equal(files.status, "error");

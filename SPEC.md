@@ -82,7 +82,8 @@ down even when it is convenient.
   (§5) is not a conversion: it travels beside the error, never in its type, so `E` is the
   same type with or without it and `?` still needs the same `E`.
 - **Signatures are documentation.** Top-level items need full type annotations. Inference
-  is local only, inside function bodies.
+  is local only, inside function bodies. A signature says what a function may do (its
+  capabilities) and *(planned)* what it may cost (§9.1), and the compiler checks both.
 - **Small, regular grammar.** It can be parsed by recursive descent with a single token of
   lookahead in nearly every case. Generics use `[T]`, not `<T>`, so `a < b` is never ambiguous.
 - **One canonical formatter.** `ayu fmt` has no options.
@@ -979,7 +980,7 @@ enum Status derives Json {
   | `@export("name")` | *(planned)* | a function | export it from the Wasm module under that name (§10.1) |
   | `@export_c("name")` | *(stage 2)* | a function | make it callable from C or Rust (§10.2) |
   | `@plugin(Trait)` | *(planned)* | the one function of a plugin package | it makes the plugin's value (§10.7) |
-  | `@budget(alloc: 0)` | *(later)* | a function | it must not allocate (§16) |
+  | `@budget(alloc: 0)` | *(replaced)* | a function | by the `alloc` clause of a signature (§9.1) |
 
 - Anything else is an error, never ignored, so that a misspelling cannot silently do
   nothing: an attribute that is not implemented, one in a place it may not stand, an
@@ -3320,6 +3321,88 @@ Ordinary builds do not include the shim and pay nothing for it.
 - **Allocation** is the language's own allocator, described above: free lists by size
   class, a bump pointer, and per-task caches with threads. *(stage 2)* Sharing one
   allocator with C and Rust code linked in (§10.2).
+
+### 9.1 Cost in the signature *(planned)*
+
+A signature says what a function may do (`with`, §6.1). It also says what the function may
+cost, and the compiler checks that as it checks the rest. A program written another way
+that is slower does not compile, rather than being found in production:
+
+```ayu later
+fn find_user(users: List[User], id: Int) -> Option[User]
+  cost O(users), alloc 0
+= users.find(fn(u: User) -> Bool { u.id == id })
+
+fn index(users: List[User]) -> Map[Int, User]
+  cost O(users), alloc O(users)
+= users.fold(Map.new(), fn(m: Map[Int, User], u: User) -> Map[Int, User] { m.insert(u.id, u) })
+```
+
+```text
+error: 'dedupe' is declared cost O(items) but costs O(items^2):
+  the loop at 12:3 turns once for each of items (O(items)),
+  and each turn calls 'contains' on 'seen' (13:8), O(seen), where seen grows to items
+  help: keep 'seen' in a Set (O(1) a lookup), or declare cost O(items^2)
+```
+
+- **Why Ayu can, where others cannot.** Inferring and checking cost has been studied for
+  two decades (automatic amortized resource analysis, Hofmann and Jost 2003; RAML,
+  Hoffmann). Mainstream languages do not have it, because global state, hidden side
+  effects and aliased mutation make a function's cost depend on things its signature
+  does not show. Ayu has none of those: values are immutable and updated in place only
+  when not shared (§9), every effect is in the signature (§6.1), and there is no global
+  state. So a function's cost is a function of its arguments' sizes and of the costs of
+  the functions it is given. The contracts the verifier already checks give the rest:
+  a loop's `decreases` (§7) bounds its turns, and an `ensures result.len() <= xs.len()`
+  bounds a result's size for the code that uses it.
+- **The clause.** `cost` and `alloc` come after `with` and before `requires`:
+  - `cost` bounds the work: the turns of loops, the calls and the steps of the prelude's
+    operations. It does not bound the time spent waiting: a capability call (§6.1)
+    costs what it moves (`write(conn, bytes)` is `O(bytes)`), not how long the network
+    takes.
+  - `alloc` bounds the objects allocated. `alloc 0` means no path allocates, except one
+    that fails; an update in place (§9) allocates nothing. It replaces the planned
+    `@budget(alloc: 0)`.
+  - **Bounds** are written `O(1)`, `O(p)`, `O(p * q)`, `O(p^2)`, `O(log p)` and
+    `O(p log p)`, where `p` and `q` are parameters, or fields of them (`O(req.body)`). A
+    parameter stands for its size: the length of a `String`, `Bytes`, `List`, `Array`,
+    `Map` or `Set`; the value of an `Int` (`for i in 0..n` turns `n` times); for a struct,
+    a field must be named. A parameter that is a function (`f: fn(A) -> B`) stands for the
+    cost of one call of it: `map` is `cost O(xs * f)`.
+  - **Expected and amortized** costs are what is written. `Map.get` is `O(1)` expected,
+    since its hashes are seeded per run (§13.6), and `Array.push` is `O(1)` amortized.
+    The prelude and the standard packages declare the cost of every function they
+    export, so a call costs what its signature says, at its arguments' sizes.
+- **Inferred everywhere, checked where written.** The compiler infers the cost of every
+  function it can, and `ayu cost` lists each function's cost (as `ayu caps` lists
+  capabilities, §12), `--json` for tools. A `cost` clause is checked against what is
+  inferred, and a bound that is exceeded is an error. The error names the loop or call
+  where the bound is passed, how many times it runs, and a fix.
+- **What cannot be shown is said, never guessed.** Where the analysis cannot bound a
+  function, `ayu cost` says `unknown` and why: a `while` loop without `decreases`, or
+  recursion it cannot bound. A `cost` clause that cannot be shown is an error, unless it
+  is written `cost O(xs) by test`. Then an `assert_scales` test of that function (§12.2,
+  "How work grows") must exist, and `ayu test` runs it, counting instructions, which
+  never flakes. Without one, `ayu test` fails, naming the function. A guess is never
+  reported as a bound.
+- **Changes are reported.** `ayu diff` (§7.1) reports when a function's inferred cost or
+  allocation grows between two revisions: `handle: cost O(1) -> O(req.body)`. A swap of
+  a running server (§12.9) shows the same in its report. A clause makes such a change a
+  compile error. Without one it is still seen in review.
+- **In stages.**
+  1. `alloc` (an extension of the analysis Perceus already does, §9), and `cost` for
+     loops over collections and ranges, calls to functions with declared costs, and the
+     prelude's costs.
+  2. `while` loops through `decreases`, and the sizes of results through `ensures`.
+  3. Recursion (a function's own `decreases`, *(later)* in §7), and functions given as
+     arguments.
+  4. Amortized bounds across calls (an `Array` built by `push` in a loop).
+- *(next)* **Cost on recorded traffic.** `ayu replay --cost` runs recordings made in
+  production (§12.8) against another build, counting instructions and allocations for
+  each request. The counts are the same on any machine, so a CI job can say: "this
+  change makes 95% of the recorded requests do 1.3 times the work; the most in
+  `parse_query`." That needs no benchmark to write and has no noise, and it measures the
+  real inputs, which a bound in a signature cannot see.
 
 ## 10. Interop
 

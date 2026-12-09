@@ -17089,3 +17089,68 @@ fn main_gives_the_exit_status_and_reads_standard_input() {
     );
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// `Map.update` searches once and hands `f` the old value unshared, with
+/// another of the map's values in its place meanwhile (SPEC §4): the result
+/// is the same for the only entry, the first and any other; `f` sees the
+/// map as it was when it holds it; and nothing leaks, values being strings.
+#[test]
+fn update_searches_once_and_changes_nothing_else() {
+    let src = r#"
+fn mark(old: Option[String]) -> String = old.unwrap_or("new") + "!"
+
+pub fn churn(rounds: Int) -> Int {
+  var total = 0
+  var round = 0
+  while round < rounds {
+    // The only entry, then the first, the last and one in between.
+    var m: Map[String, String] = Map.new()
+    m = m.update("a", mark)
+    m = m.update("a", mark)
+    m = m.insert("b", "bee").insert("c", "sea").insert("d", "dee")
+    m = m.update("a", mark).update("d", mark).update("c", mark).update("e", mark)
+    total = total + m.len() + m.get_or("a", "").len() + m.get_or("c", "").len()
+    round = round + 1
+  }
+  total
+}
+
+pub fn main() with Stdio {
+  var m: Map[String, String] = Map.new()
+  m = m.update("a", mark)
+  print("${m}")
+  m = m.update("a", mark)
+  print("${m}")
+  m = m.insert("b", "bee").insert("c", "sea").insert("d", "dee")
+  m = m.update("a", mark).update("d", mark).update("c", mark).update("e", mark)
+  print("${m}")
+  // `f` holds the map: it sees the map before the update, whole.
+  let seen = m
+  let after = m.update("b", fn(old: Option[String]) -> String {
+    "${old.unwrap_or("")} of ${seen.len()}: ${seen.get_or("b", "?")} ${seen.get_or("a", "?")}"
+  })
+  print(after.get_or("b", ""))
+  print("${seen}")
+  // A map held twice is not changed under the other holder.
+  let kept = after
+  let changed = after.update("a", mark)
+  print("${kept.get_or("a", "")} ${changed.get_or("a", "")}")
+  print(churn(3))
+}
+"#;
+    assert_eq!(
+        lines(src),
+        [
+            "{a: new!}",
+            "{a: new!!}",
+            "{a: new!!!, b: bee, c: sea!, d: dee!, e: new!}",
+            "bee of 5: bee new!!!",
+            "{a: new!!!, b: bee, c: sea!, d: dee!, e: new!}",
+            "new!!! new!!!!",
+            "45",
+        ]
+    );
+    let wasm = wasm_no_trace(src);
+    let pages = |n: i64| run(&wasm, "churn", &[n], false).unwrap().1.memory_pages;
+    assert_eq!(pages(20), pages(20_000));
+}

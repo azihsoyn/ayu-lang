@@ -1015,7 +1015,8 @@ pub fn main() with Stdio {
   walk (n log n steps), unless the keys were inserted in ascending order and none was
   removed, when they are in order as they are. `==` is the same keys with equal values.
   `Map.from_list(pairs)` builds a map; a later pair's value wins.
-- **`m.update(k, f)`** sets `k` to `f` of the value it had (`Some(v)`, or `None`). The
+- **`m.update(k, f)`** sets `k` to `f` of the value it had (`Some(v)`, or `None`), with
+  one search for the key, where `m.insert(k, f(m.get(k)))` makes two. The
   value is taken out of the map first, so `f` is given one that nothing else holds: a
   map inside a map, or an array, is then changed in place. This is how a value inside a
   map is changed:

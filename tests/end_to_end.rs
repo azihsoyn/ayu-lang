@@ -8354,6 +8354,60 @@ fn lines(src: &str) -> Vec<String> {
     printed(src).iter().map(|v| v.to_string()).collect()
 }
 
+/// `Duration`, `Instant` and `Time` (SPEC §4): made by saying the unit, shown
+/// and read as Go shows and reads them, and opaque, so `Duration(5)` is no
+/// second way to make one.
+#[test]
+fn durations_instants_and_times() {
+    let src = r#"
+pub fn main() with Stdio, Clock {
+  let d = Duration.ms(1500)
+  print("${d} ${Duration.h(1) + Duration.min(2) + Duration.ms(3500)} ${Duration.us(3)} ${Duration.ns(0)} ${-Duration.ms(200)}")
+  print("${d.as_ms()} ${d.as_s()} ${d.as_s_float()} ${d < Duration.s(2)} ${d.times(4)} ${d.div(3)}")
+  print("${Duration.ms(1750).round(Duration.s(1))} ${Duration.ms(1750).truncate(Duration.s(1))} ${Duration.ms(-1500).round(Duration.s(1))}")
+  print("${Duration.parse("1h30m")} ${Duration.parse("-1.5h")} ${Duration.parse(".5us")} ${Duration.parse("1.000000001s")}")
+  print("${Duration.parse("2x")} ${Duration.parse("")} ${Duration.parse("5")} ${Duration.parse("9223372036854775808ns")}")
+  let t = Time.unix(1767225600)
+  print("${t} ${t.add(Duration.ms(500))} ${Time.unix(-1)} ${Time.unix_ms(951782400123)}")
+  print("${Time.parse_rfc3339("2026-01-01T09:00:00+09:00") == Ok(t)} ${Time.parse_rfc3339("2026-01-01T00:00:00.25Z")}")
+  print("${Time.parse_rfc3339("2001-02-29T00:00:00Z")} ${Time.parse_rfc3339("9999-12-31T00:00:00Z")}")
+  print("${t.since(Time.unix(1767225000))} ${t.as_unix()} ${Time.unix_ms(-1).as_unix()}")
+  let a = Instant.now()
+  print("${a.elapsed() >= Duration.zero()} ${a.add(Duration.s(1)).since(a)}")
+}
+"#;
+    assert_eq!(
+        lines(src),
+        [
+            "1.5s 1h2m3.5s 3µs 0s -200ms",
+            "1500 1 1.5 true 6s 500ms",
+            "2s 1s -2s",
+            "Ok(1h30m0s) Ok(-1h30m0s) Ok(500ns) Ok(1.000000001s)",
+            "Err(unknown unit \"x\" in duration \"2x\") Err(invalid duration \"\") Err(missing unit in duration \"5\") Err(invalid duration \"9223372036854775808ns\")",
+            "2026-01-01T00:00:00Z 2026-01-01T00:00:00.5Z 1969-12-31T23:59:59Z 2000-02-29T00:00:00.123Z",
+            "true Ok(2026-01-01T00:00:00.25Z)",
+            "Err(out of range in RFC 3339 time: \"2001-02-29T00:00:00Z\") Err(out of range of a Time (1677 to 2262): \"9999-12-31T00:00:00Z\")",
+            "10m0s 1767225600 -1",
+            "true 1s",
+        ]
+    );
+    for (src, error) in [
+        (
+            "pub fn f() -> Duration = Duration(5)\n",
+            "'Duration' is a constructor of 'Duration', which is opaque",
+        ),
+        (
+            "pub fn f(d: Duration) -> Int = d.0\n",
+            "'Duration' is opaque, so the value it wraps is hidden outside its package \"prelude\"",
+        ),
+        ("pub fn f(d: Duration) -> Int = d + 1\n", "type mismatch"),
+        ("pub fn f() -> Time = Time.now()\n", "Clock"),
+    ] {
+        let e = compile_err(src);
+        assert!(e.contains(error), "{src}: {e}");
+    }
+}
+
 /// `newtype` makes a type of its own from another, with its constructor,
 /// `.0`, patterns, methods and derives; at run time it is the value it wraps.
 #[test]

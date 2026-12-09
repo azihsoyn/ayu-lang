@@ -29,6 +29,10 @@ pub const PRIVATE_ATTR: &str = " private";
 /// `crate::typeck::erase_newtypes` turns back into its base type once the
 /// program is checked, so it costs nothing at run time (SPEC §4).
 pub const NEWTYPE_ATTR: &str = " newtype";
+/// A type of the prelude, marked by `crate::add_prelude`: an `opaque` one
+/// is hidden from every package but the prelude, though the prelude's items
+/// sit in the main package.
+pub const PRELUDE_ATTR: &str = " prelude";
 
 /// How deeply the source may nest (SPEC §3): brackets, blocks, types,
 /// patterns and prefix operators, each level one. The parser and every stage

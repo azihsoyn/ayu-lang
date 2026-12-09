@@ -95,16 +95,47 @@ pub fn add_prelude(program: parser.Program, prelude: parser.Program) -> parser.P
   for unit in units {
     if !out.at(u) {
       for it in unit {
+        let marked = mark_prelude(it)
         items = items.push(if renamed.is_empty() {
-          it
+          marked
         } else {
-          rename_item(it, renamed)
+          rename_item(marked, renamed)
         })
       }
     }
     u = u + 1
   }
   parser.Program { imports: program.imports, items: items.to_list() }
+}
+
+// A type of the prelude keeps this attribute, which no program can write:
+// an `opaque` one is hidden from all but the prelude.
+fn mark_prelude(item: parser.Item) -> parser.Item {
+  let attr = Cons(parser.Attribute { name: " prelude", args: Nil, span: parser.Span { line: 0, col: 0 } }, Nil)
+  match item {
+    parser.StructItem(d) => parser.StructItem(parser.StructDecl {
+      name: d.name,
+      public: d.public,
+      package: d.package,
+      generics: d.generics,
+      derives: d.derives,
+      fields: d.fields,
+      attrs: cat(d.attrs, attr),
+      derivation: d.derivation,
+      span: d.span,
+    }),
+    parser.EnumItem(d) => parser.EnumItem(parser.EnumDecl {
+      name: d.name,
+      public: d.public,
+      package: d.package,
+      generics: d.generics,
+      derives: d.derives,
+      variants: d.variants,
+      attrs: cat(d.attrs, attr),
+      span: d.span,
+    }),
+    other => other,
+  }
 }
 
 // `Owner` of a method's name `Owner.method`.

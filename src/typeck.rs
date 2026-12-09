@@ -1540,7 +1540,10 @@ struct Globals<'a> {
 /// its fields, or name its constructors if it is `opaque`; build it or read
 /// a field if it has `private` fields.
 struct Insides {
+    /// `"prelude"` for a type of the prelude.
     package: String,
+    /// A type of the prelude: hidden from all but the prelude's own items.
+    prelude: bool,
     opaque: bool,
     private: Vec<String>,
 }
@@ -2571,6 +2574,7 @@ fn declare<'a>(program: &'a Program, types: &mut Types) -> Result<Globals<'a>, C
             _ => unreachable!("a type"),
         };
         let opaque = attrs.iter().any(|a| a.name == crate::parser::OPAQUE_ATTR);
+        let prelude = attrs.iter().any(|a| a.name == crate::parser::PRELUDE_ATTR);
         if opaque && !private.is_empty() {
             return Err(CompileError::new(
                 span,
@@ -2582,7 +2586,12 @@ fn declare<'a>(program: &'a Program, types: &mut Types) -> Result<Globals<'a>, C
         }
         if opaque || !private.is_empty() {
             let insides = Insides {
-                package: package.clone(),
+                package: if prelude {
+                    "prelude".to_string()
+                } else {
+                    package.clone()
+                },
+                prelude,
                 opaque,
                 private,
             };
@@ -4429,10 +4438,13 @@ impl<'g, 'a> FnChecker<'g, 'a> {
     /// What the function being checked may not see of type `adt`: its
     /// hidden insides, if it belongs to another package.
     fn foreign_insides(&self, adt: usize) -> Option<&Insides> {
-        self.g
-            .insides
-            .get(&adt)
-            .filter(|ins| ins.package != self.decl.package)
+        self.g.insides.get(&adt).filter(|ins| {
+            if ins.prelude {
+                !self.decl.prelude
+            } else {
+                ins.package != self.decl.package
+            }
+        })
     }
 
     /// An error if constructor `name` of `adt` is hidden here: the enum is

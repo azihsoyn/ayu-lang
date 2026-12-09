@@ -12016,11 +12016,11 @@ pub fn fill(n: Int) -> Int {
 #[test]
 fn method_errors_list_every_method() {
     // The lists come from the compiler's table and the prelude, so a prelude
-    // method (`round`, `to_char`, `decode_utf8`) is listed with the rest.
+    // method (`round`, `sin`, `to_char`, `decode_utf8`) is listed with the rest.
     for (body, want) in [
         (
             "1.5.foo()",
-            "it has to_int(), floor(), ceil(), trunc(), sqrt(), abs(), min(y), max(y), round() and to_string()",
+            "it has to_int(), floor(), ceil(), trunc(), sqrt(), abs(), min(y), max(y), to_radians(), to_degrees(), round(), sin(), cos(), tan(), asin(), acos(), atan(), atan2(x), exp(), ln(), log10(), log2(), pow(y), rem(y) and to_string()",
         ),
         (
             "1.foo()",
@@ -17276,4 +17276,187 @@ pub fn main() with Stdio {
     }
     let sum_to = typed.funcs.iter().find(|f| f.name == "sum_to").unwrap();
     assert!(!allocates(&sum_to.body));
+}
+
+// Float's math (sin to pow and rem) is Ayu code in the prelude, ported from
+// musl's fdlibm and Arm routines, so every host gives the same bits: these
+// are musl's, edge cases as C99 and IEEE 754 give them. The program prints
+// each result's bits, found with exact arithmetic.
+#[test]
+fn float_math_gives_musl_bits() {
+    use std::f64::consts::{
+        E, FRAC_PI_2, FRAC_PI_3, FRAC_PI_4, FRAC_PI_6, LN_2, LOG2_10, LOG10_2, PI, SQRT_2,
+    };
+
+    let src = r#"
+fn pow2(k: Int) -> Float {
+  var p = 1.0
+  for _ in 0..k {
+    p = p * 2.0
+  }
+  p
+}
+
+// The IEEE 754 bits of x, by exact arithmetic (NaN as 0x7ff8000000000000).
+fn bits(x: Float) -> Int {
+  if x != x {
+    return 9221120237041090560
+  }
+  let sign = if x < 0.0 || x == 0.0 && 1.0 / x < 0.0 { -9223372036854775807 - 1 } else { 0 }
+  var m = x.abs()
+  if m == 0.0 {
+    return sign
+  }
+  if m == 1.0 / 0.0 {
+    return sign.bit_or(2047.shift_left(52))
+  }
+  var e = 0
+  while m >= 2.0 {
+    m = m * 0.5
+    e = e + 1
+  }
+  while m < 1.0 {
+    m = m * 2.0
+    e = e - 1
+  }
+  if e < -1022 {
+    return sign.bit_or((m * pow2(e + 1074)).to_int())
+  }
+  sign.bit_or((e + 1023).shift_left(52)).bit_or(((m - 1.0) * pow2(52)).to_int())
+}
+
+pub fn main() with Stdio {
+  let inf = 1.0 / 0.0
+  let nan = 0.0 / 0.0
+  let pi = Float.pi()
+  for x in [
+    // Huge arguments are reduced exactly (Payne-Hanek).
+    1e22.sin(), 1e22.cos(), 1e22.tan(), 1.0e300.sin(), (-1.7976931348623157e308).cos(),
+    // Ordinary values, and near multiples of pi/2.
+    1.0.sin(), 1.0.cos(), 1.0.tan(), pi.sin(), (pi / 2.0).cos(), (pi / 4.0).tan(), 100.0.sin(),
+    0.5.asin(), 0.5.acos(), (-1.0).asin(), (-1.0).acos(), 1.0.atan(), (-2.5).atan(),
+    1.0.exp(), (-1.0).exp(), 709.0.exp(), (-745.0).exp(), 2.0.ln(), 0.75.ln(), 1000.0.log10(),
+    2.0.log10(), 8.0.log2(), 10.0.log2(), 2.0.pow(0.5), 2.0.pow(10.0), 10.0.pow(-2.0), 1.5.pow(2.5),
+    (-2.0).pow(3.0), 5.5.rem(2.0), 7.0.rem(-2.0), (-7.0).rem(2.0), 1e300.rem(3.0),
+    // Edge cases, as C99 and IEEE 754 give them.
+    (-0.0).pow(-1.0), 0.0.pow(-1.0), nan.pow(0.0), 1.0.pow(nan), (-8.0).pow(1.0 / 3.0), (-1.0).pow(inf),
+    0.0.atan2(1.0), (-0.0).atan2(1.0), 0.0.atan2(-1.0), (-0.0).atan2(-1.0), 0.0.atan2(0.0), (-0.0).atan2(0.0),
+    0.0.atan2(-0.0), (-0.0).atan2(-0.0), 1.0.atan2(0.0), (-1.0).atan2(-0.0), inf.atan2(inf), inf.atan2(-inf),
+    (-inf).atan2(inf), (-inf).atan2(-inf), 1.0.atan2(inf), (-1.0).atan2(inf), 1.0.atan2(-inf), (-1.0).atan2(-inf),
+    inf.atan2(1.0), (-inf).atan2(-1.0), nan.atan2(1.0), 1.0.atan2(nan),
+    (-0.0).rem(1.0), 7.0.rem(0.0), inf.rem(2.0), 3.0.rem(inf), nan.rem(1.0),
+    0.0.ln(), (-1.0).ln(), inf.ln(), 0.0.log10(), (-0.0).log2(), (-inf).exp(), 1000.0.exp(), nan.sin(),
+    inf.cos(), (-0.0).sin(), (-0.0).tan(), (-0.0).atan(), 2.0.asin(),
+  ] {
+    print(bits(x))
+  }
+  // Compared in Ayu, too.
+  let ok = 1e22.sin() == -0.8522008497671888 && (-0.0).pow(-1.0) == -inf && nan.pow(0.0) == 1.0
+  print("${ok}")
+}
+"#;
+    let want: [f64; 83] = [
+        // huge arguments
+        -0.8522008497671888,
+        0.523214785395139,
+        -1.628778225606899,
+        -0.8178819121159085,
+        -0.9999876894265599,
+        // ordinary values
+        0.8414709848078965,
+        0.5403023058681398,
+        1.5574077246549023,
+        1.2246467991473532e-16,
+        6.123233995736766e-17,
+        0.9999999999999999,
+        -0.5063656411097588,
+        FRAC_PI_6,
+        FRAC_PI_3,
+        -FRAC_PI_2,
+        PI,
+        FRAC_PI_4,
+        -1.1902899496825317,
+        E,
+        0.36787944117144233,
+        8.218407461554972e+307,
+        5e-324,
+        LN_2,
+        -0.2876820724517809,
+        3.0,
+        LOG10_2,
+        3.0,
+        LOG2_10,
+        SQRT_2,
+        1024.0,
+        0.01,
+        2.7556759606310752,
+        -8.0,
+        1.5,
+        1.0,
+        -1.0,
+        0.0,
+        // pow edge cases
+        f64::NEG_INFINITY,
+        f64::INFINITY,
+        1.0,
+        1.0,
+        f64::NAN,
+        1.0,
+        // atan2: signed zeros, infinities and NaN
+        0.0,
+        -0.0,
+        PI,
+        -PI,
+        0.0,
+        -0.0,
+        PI,
+        -PI,
+        FRAC_PI_2,
+        -FRAC_PI_2,
+        FRAC_PI_4,
+        2.356194490192345,
+        -FRAC_PI_4,
+        -2.356194490192345,
+        0.0,
+        -0.0,
+        PI,
+        -PI,
+        FRAC_PI_2,
+        -FRAC_PI_2,
+        f64::NAN,
+        f64::NAN,
+        // rem edge cases
+        -0.0,
+        f64::NAN,
+        f64::NAN,
+        3.0,
+        f64::NAN,
+        // logs, exp and trig at the edges
+        f64::NEG_INFINITY,
+        f64::NAN,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+        0.0,
+        f64::INFINITY,
+        f64::NAN,
+        f64::NAN,
+        -0.0,
+        -0.0,
+        -0.0,
+        f64::NAN,
+    ];
+    let mut want: Vec<String> = want
+        .iter()
+        .map(|x| {
+            let bits = if x.is_nan() {
+                0x7ff8_0000_0000_0000
+            } else {
+                x.to_bits()
+            };
+            (bits as i64).to_string()
+        })
+        .collect();
+    want.push("true".to_string());
+    assert_eq!(lines(src), want);
 }

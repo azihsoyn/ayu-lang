@@ -5402,6 +5402,8 @@ impl Ctx<'_> {
                     NumOp::CountOnes => s.i64_popcnt(),
                     NumOp::LeadingZeros => s.i64_clz(),
                     NumOp::TrailingZeros => s.i64_ctz(),
+                    NumOp::FloatToBits => s.i64_reinterpret_f64(),
+                    NumOp::FloatFromBits => s.f64_reinterpret_i64(),
                 };
             }
             TExprKind::Binary(op, l, r) if l.ty == Types::FLOAT => {

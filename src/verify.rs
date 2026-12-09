@@ -1909,7 +1909,11 @@ impl<'p> Cx<'p> {
         let mut branches = Vec::new();
         for arm in arms {
             self.env = before.clone();
-            let mut cond = self.pattern(&arm.pat, &s, scrut.ty)?;
+            // Its own condition, then that no earlier arm's held: each
+            // earlier arm by its own condition alone, since one that takes
+            // in the arms before it would double with every arm.
+            let mut own = self.pattern(&arm.pat, &s, scrut.ty)?;
+            let mut cond = own.clone();
             for t in &taken {
                 cond = and(&cond, &format!("(not {t})"));
             }
@@ -1920,10 +1924,11 @@ impl<'p> Cx<'p> {
                 }
                 let gt = self.need(gv.term, g)?;
                 cond = and(&cond, &gt);
+                own = and(&own, &gt);
             }
             let v = self.expr(&arm.body, &and(&pc, &cond))?;
             returns.extend(v.returns);
-            taken.push(cond.clone());
+            taken.push(own);
             branches.push(Branch {
                 cond,
                 env: std::mem::take(&mut self.env),

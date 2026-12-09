@@ -6020,10 +6020,10 @@ static, and signable.
   `ayu` and the runner: no time stamp, no path of the building machine. So a published
   binary can be built again and compared, and a checksum file can be published beside
   it.
-- **For a tool to be useful**, the standard packages need (planned, §13.6): `std/cli`
-  with `derives Args`, subcommands and typed flags with help and shell completion made
-  from their declaration (§14), on the standard input, terminal checks and exit status
-  of §6.1 *(implemented)*; and later the OS's store of secrets (Keychain, Credential Manager,
+- **For a tool to be useful**, the standard packages need: `std/args`, a program's
+  arguments read as a type that `derives Args`, with its help made from the
+  declaration (§13.6) *(implemented)*; subcommands and shell completion *(later)*; on
+  the standard input, terminal checks and exit status of §6.1 *(implemented)*; and later the OS's store of secrets (Keychain, Credential Manager,
   Secret Service), and a login through the browser (OAuth's device and loopback flows).
 - Open: whether a runner also trusts the system's roots, or a file given by
   `SSL_CERT_FILE`, for a network behind a proxy that inspects TLS; and whether a release
@@ -6447,7 +6447,7 @@ Implemented (`src/package.rs`):
     every field is hidden already.
 - A plain name means the package's own item if it has one, and otherwise the prelude's.
 - **Standard packages** are built into the compiler and imported by `std/...` paths:
-  `std/base64`, `std/config`, `std/csv`, `std/db`, `std/gzip`, `std/hash`, `std/html` (§10.4), `std/http`, `std/ip`, `std/json`, `std/regex`, `std/sjis`, `std/toml`, `std/url`, `std/uuid`, `std/yaml` and
+  `std/args`, `std/base64`, `std/config`, `std/csv`, `std/db`, `std/gzip`, `std/hash`, `std/html` (§10.4), `std/http`, `std/ip`, `std/json`, `std/regex`, `std/sjis`, `std/toml`, `std/url`, `std/uuid`, `std/yaml` and
   `std/zip` (§13.6). So a project's own directory `std` cannot be imported. An unknown `std/` path is an error that lists the
   standard packages.
 - `ayu run|test|check|build|caps` take a file or a directory:
@@ -7963,6 +7963,98 @@ pub fn main() with Env, Stdio {
     does for a variable.
   - Other languages: the environment over a file is the order of Spring Boot, .NET's
     configuration, Rust's figment and config, and pydantic-settings.
+
+**`std/args`** reads a program's command-line arguments as a type, as `std/config`
+reads its environment (`examples/args.ayu`).
+
+```ayu run
+import "std/args"
+
+@arg(name: "upload", about: "Sends files to a bucket.")
+struct Upload derives Args {
+  @arg(positional, help: "the files to send")
+  files: Array[String]
+  @arg(help: "the bucket they go to")
+  bucket: String
+  dry_run: Bool
+  @arg(short: "j")
+  jobs: Option[Int]
+  tag: Array[String]
+}
+
+fn shown(list: Array[String]) -> String {
+  let p: args.Parsed[Upload] = args.parse(list)
+  match p {
+    args.Run(u) => "${u.files} to ${u.bucket}, dry run ${u.dry_run}, jobs ${u.jobs}, tags ${u.tag}"
+    args.Help(text) => text
+    args.Wrong(why) => "wrong: ${why}"
+  }
+}
+
+pub fn main() with Stdio {
+  print(shown(["a.csv", "b.csv", "--bucket", "exports", "-j", "4", "--tag=x", "--tag", "y"]))
+  print(shown(["a.csv", "--jobs", "four", "--bucket", "exports"]))
+  print(shown(["a.csv", "--bucket", "exports", "--dry-rn"]))
+  print(shown(["a.csv"]))
+  print(shown(["--help"]))
+}
+```
+
+```output
+[a.csv, b.csv] to exports, dry run false, jobs Some(4), tags [x, y]
+wrong: --jobs takes an integer
+wrong: --dry-rn is not an option; did you mean --dry-run?
+wrong: --bucket is required
+Sends files to a bucket.
+
+Usage: upload [OPTIONS] [<FILES>...]
+
+Arguments:
+  [<FILES>...]  the files to send
+
+Options:
+      --bucket <BUCKET>  the bucket they go to (required)
+      --dry-run
+  -j, --jobs <JOBS>
+      --tag <TAG>        (may be given again)
+  -h, --help             this help
+```
+
+- **A field is an option** of its name with `-` for `_` (`dry_run` is `--dry-run`), and
+  its type says how it is given: a `Bool` is a flag, with no value; an `Option` may
+  be left out; an `Array` may be given again, or not at all; any other is required,
+  once. A value is `--name value` or `--name=value`; one that begins with `--` is not
+  taken as a value, and after `--` every argument is positional. A field's type, or its
+  items', implements `args.Value`: `String` and `Int` do, and a program's own type may.
+- **`@arg(...)`** says what the type cannot (§4): before a field, `positional` (in
+  order: those given once, then one that may be left out, then one `Array` that takes
+  the rest), `short: "j"` and `help: "..."`; before the struct, `name` (the program's
+  name in the help; the struct's in kebab case without it) and `about`. An `@arg` that
+  says anything else, a short letter twice or `h`, and a field named `help` are errors
+  at compile time:
+
+  ```ayu error a `Bool` is a flag, and cannot be positional
+  import "std/args"
+
+  struct Copy derives Args {
+    @arg(positional)
+    force: Bool
+  }
+  ```
+
+- **`args.run(f)` is `main`'s exit status** (§6.1): `pub fn main() -> Int with Env, Stdio
+  = args.run(upload)`. The help (`--help`, `-h`) is written to standard output and is
+  0; a wrong argument is written to standard error with where the help is, and is 2, as
+  getopt's and clap's are; `f` returning `Err(why)` writes `why` to standard error and
+  is 1. `args.parse(list)` is pure: it gives `Run(t)`, `Help(text)` or `Wrong(why)`,
+  for a test or a program that answers otherwise.
+- **An error names the option, never what was given**: an argument may be a token
+  (`--token ...`), and errors go to logs. An unknown option names the nearest one.
+- Not yet *(later)*: subcommands (an enum that derives `Args`), shell completion, short
+  options written together (`-abc`), and a `Float` value. Settings that may also come
+  from the environment are `std/config`'s.
+- Other languages: Rust's clap derives the same from a struct, with `#[arg(...)]`;
+  Go's `flag` and Python's `argparse` are told each option by code.
 
 **`std/db`** is a SQL database: statements written as templates, rows read as types.
 It needs `Db` (§6.1).
@@ -9778,8 +9870,8 @@ each module held to its own `[net]` and `[fs]` lists at run time (§12.5).
   plugin reloaded in a slot, with a canary split by hand, then signatures, revocation,
   automatic canary rollback, grants and limits (before anything untrusted is loaded),
   then contracts and versions.
-- **CLI programs**: `derives Args` for command-line arguments, and `std/cli` (colored
-  output). Standard input, terminal checks and exit status are in (§6.1); next, running
+- **CLI programs**: `derives Args` for command-line arguments is in (`std/args`,
+  §13.6), as are standard input, terminal checks and exit status (§6.1); next, running
   other programs (a `Process` capability, designed first) and signals as a task's
   cancellation (§8).
 

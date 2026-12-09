@@ -14,7 +14,9 @@ use crate::error::{CompileError, Span};
 use std::collections::HashMap;
 
 /// The traits that can be derived.
-pub const DERIVABLE: [&str; 7] = ["Eq", "Ord", "Hash", "Show", "Json", "FromJson", "ToJson"];
+pub const DERIVABLE: [&str; 8] = [
+    "Eq", "Ord", "Hash", "Show", "Json", "FromJson", "ToJson", "Args",
+];
 
 /// What `std/json` derives: `Json` is both of the others, which are its
 /// traits (one to write a value, one to read it).
@@ -22,6 +24,9 @@ pub const JSON_DERIVES: [&str; 3] = ["Json", "ToJson", "FromJson"];
 
 /// The package of the `Json` trait, and the name the derived impl has for it.
 const JSON: (&str, &str) = ("json", "std/json");
+
+/// The package of the `Args` trait, and the name the derived impl has for it.
+const ARGS: (&str, &str) = ("args", "std/args");
 
 /// A file's imported packages: the name the file uses -> the import path.
 type Packages = HashMap<String, String>;
@@ -338,6 +343,7 @@ fn one_of(names: &[String]) -> String {
 /// The impls a struct's `derives` clause asks for.
 pub fn for_struct(s: &StructDecl, packages: &Packages) -> Result<Vec<Item>, CompileError> {
     let fields: Vec<&str> = s.fields.iter().map(|f| f.name.as_str()).collect();
+    let command = args_command(s)?;
     // The fields' names in the JSON, as the text of string literals.
     let keys: Vec<String> = json_names(
         s.fields
@@ -424,6 +430,7 @@ pub fn for_struct(s: &StructDecl, packages: &Packages) -> Result<Vec<Item>, Comp
                     s.name
                 )
             }
+            "Args" => command.clone().unwrap_or_default(),
             "Eq" => {
                 let same: Vec<String> = fields
                     .iter()
@@ -471,6 +478,16 @@ pub fn for_struct(s: &StructDecl, packages: &Packages) -> Result<Vec<Item>, Comp
 
 /// The impls an enum's `derives` clause asks for.
 pub fn for_enum(e: &EnumDecl, packages: &Packages) -> Result<Vec<Item>, CompileError> {
+    if let Some((_, span)) = e.derives.iter().find(|(n, _)| n == "Args") {
+        return Err(CompileError::new(
+            *span,
+            "`Args` is derived for a struct: an enum of subcommands is later".to_string(),
+        ));
+    }
+    no_arg(&e.attrs)?;
+    for v in &e.variants {
+        no_arg(&v.attrs)?;
+    }
     // Each variant with its fields' count.
     let variants: Vec<(&str, usize)> = e
         .variants
@@ -723,7 +740,7 @@ pub fn check_clause(derives: &[(String, Span)], packages: &Packages) -> Result<(
             return Err(CompileError::new(
                 *span,
                 format!(
-                    "cannot derive '{name}'; the traits that can be derived are Eq, Ord, Hash, Show, Json, FromJson and ToJson"
+                    "cannot derive '{name}'; the traits that can be derived are Eq, Ord, Hash, Show, Json, FromJson, ToJson and Args"
                 ),
             ));
         }
@@ -736,6 +753,12 @@ pub fn check_clause(derives: &[(String, Span)], packages: &Packages) -> Result<(
             return Err(CompileError::new(
                 *span,
                 format!("'{name}' is derived twice"),
+            ));
+        }
+        if name == "Args" && !packages.values().any(|path| path == ARGS.1) {
+            return Err(CompileError::new(
+                *span,
+                "`Args` is the trait of the standard package: to derive it, add `import \"std/args\"`".to_string(),
             ));
         }
         if json && !packages.values().any(|path| path == JSON.1) {
@@ -779,6 +802,8 @@ fn expand(
                 .iter()
                 .map(|t| (format!("json.{t}"), json_half(&both, t)))
                 .collect()
+        } else if name == "Args" {
+            vec![(format!("{}.Args", ARGS.0), method(name, &ty))]
         } else {
             vec![(name.clone(), method(name, &ty))]
         };
@@ -797,6 +822,8 @@ fn expand(
             }
             let program = if json {
                 crate::parser::parse_written(tokens, &src, JSON.0, JSON.1)
+            } else if name.starts_with(ARGS.0) {
+                crate::parser::parse_written(tokens, &src, ARGS.0, ARGS.1)
             } else {
                 crate::parser::parse(tokens, &src)
             }
@@ -837,4 +864,215 @@ pub fn json_keys(s: &StructDecl) -> Result<Vec<String>, CompileError> {
         "fields",
         json_rule(&s.attrs)?,
     )
+}
+
+/// An error if `attrs` has an `@arg`: it is for a struct that derives `Args`
+/// and its fields.
+fn no_arg(attrs: &[Attribute]) -> Result<(), CompileError> {
+    match attrs.iter().find(|a| a.name == "arg") {
+        Some(a) => Err(CompileError::new(
+            a.span,
+            "`@arg` is for a struct that derives Args, and its fields".to_string(),
+        )),
+        None => Ok(()),
+    }
+}
+
+/// The arguments of a declaration's `@arg` lines; one given twice is an error.
+fn arg_args(attrs: &[Attribute]) -> Result<Vec<&AttrArg>, CompileError> {
+    let mut args: Vec<&AttrArg> = Vec::new();
+    for arg in attrs
+        .iter()
+        .filter(|a| a.name == "arg")
+        .flat_map(|a| &a.args)
+    {
+        if args.iter().any(|other| other.name == arg.name) {
+            return Err(CompileError::new(
+                arg.span,
+                format!("'{}' is given twice", arg.name),
+            ));
+        }
+        args.push(arg);
+    }
+    Ok(args)
+}
+
+/// The text of an `@arg` argument that is a string without control
+/// characters, or an error that shows how it is written.
+fn arg_text(arg: &AttrArg) -> Result<String, CompileError> {
+    match &arg.value {
+        Some(AttrValue::Str(text)) if !text.bytes().any(|b| b < 32) => Ok(text.clone()),
+        _ => Err(CompileError::new(
+            arg.span,
+            format!("`{0}` is a line of text: `@arg({0}: \"...\")`", arg.name),
+        )),
+    }
+}
+
+/// How a field of a type is given on the command line: `Bool` is a flag,
+/// `Option` may be left out, `Array` may be given again; any other once.
+fn arg_kind(ty: &TypeExpr) -> &'static str {
+    match ty {
+        TypeExpr::Named(n, args, _) if n == "Bool" && args.is_empty() => "Flag",
+        TypeExpr::Named(n, _, _) if n == "Option" => "Maybe",
+        TypeExpr::Named(n, _, _) if n == "Array" => "Many",
+        _ => "One",
+    }
+}
+
+/// The methods of `Args` for a struct that derives it; `None` for one that does not, which may have no `@arg`.
+fn args_command(s: &StructDecl) -> Result<Option<String>, CompileError> {
+    if !s.derives.iter().any(|(n, _)| n == "Args") {
+        no_arg(&s.attrs)?;
+        for f in &s.fields {
+            no_arg(&f.attrs)?;
+        }
+        return Ok(None);
+    }
+    if let Some((_, span)) = s.derives.iter().find(|(n, _)| n == "Args")
+        && !s.generics.is_empty()
+    {
+        return Err(CompileError::new(
+            *span,
+            "`Args` is derived for a struct without type parameters".to_string(),
+        ));
+    }
+    // The program's name and what it does, from the struct's `@arg`.
+    let mut name = kebab(&s.name);
+    let mut about = String::new();
+    for arg in arg_args(&s.attrs)? {
+        match arg.name.as_str() {
+            "name" => name = arg_text(arg)?,
+            "about" => about = arg_text(arg)?,
+            other => {
+                return Err(CompileError::new(
+                    arg.span,
+                    format!("`@arg` on a struct takes `name` and `about`, not `{other}`"),
+                ));
+            }
+        }
+    }
+    let mut options: Vec<String> = Vec::new();
+    let mut reads: Vec<String> = Vec::new();
+    let mut shorts: Vec<String> = Vec::new();
+    // The kinds of the positional arguments so far: once, then maybe, then
+    // all the rest, in that order.
+    let mut places: Vec<&str> = Vec::new();
+    for f in &s.fields {
+        let kind = arg_kind(&f.ty);
+        let mut positional = false;
+        let mut short = String::new();
+        let mut help = String::new();
+        for arg in arg_args(&f.attrs)? {
+            match arg.name.as_str() {
+                "positional" => {
+                    if arg.value.is_some() {
+                        return Err(CompileError::new(
+                            arg.span,
+                            "`positional` takes no value: `@arg(positional)`".to_string(),
+                        ));
+                    }
+                    let wrong = match (kind, places.last()) {
+                        ("Flag", _) => Some("a `Bool` is a flag, and cannot be positional"),
+                        (_, Some(&"Many")) => {
+                            Some("a positional argument after one that takes all the rest")
+                        }
+                        ("One", Some(&"Maybe")) => Some(
+                            "a positional argument that is required after one that may be left out",
+                        ),
+                        _ => None,
+                    };
+                    if let Some(why) = wrong {
+                        return Err(CompileError::new(arg.span, why.to_string()));
+                    }
+                    places.push(kind);
+                    positional = true;
+                }
+                "short" => {
+                    let letter = arg_text(arg)?;
+                    if letter.len() != 1
+                        || !letter.bytes().all(|b| b.is_ascii_alphanumeric())
+                        || letter == "h"
+                    {
+                        return Err(CompileError::new(
+                            arg.span,
+                            "`short` is one letter or digit, and not `h`, which is the help: `@arg(short: \"j\")`".to_string(),
+                        ));
+                    }
+                    if shorts.contains(&letter) {
+                        return Err(CompileError::new(
+                            arg.span,
+                            format!("`-{letter}` is another field's"),
+                        ));
+                    }
+                    shorts.push(letter.clone());
+                    short = letter;
+                }
+                "help" => help = arg_text(arg)?,
+                other => {
+                    return Err(CompileError::new(
+                        arg.span,
+                        format!(
+                            "`@arg` on a field takes `positional`, `short` and `help`, not `{other}`"
+                        ),
+                    ));
+                }
+            }
+        }
+        if positional && !short.is_empty() {
+            return Err(CompileError::new(
+                f.span,
+                "a positional argument has no `short`: it is not an option".to_string(),
+            ));
+        }
+        let flag = f.name.replace('_', "-");
+        if flag == "help" {
+            return Err(CompileError::new(
+                f.span,
+                "`--help` is the help: the field needs another name".to_string(),
+            ));
+        }
+        options.push(format!(
+            "args.Opt {{ field: \"{}\", name: \"{}\", short: \"{}\", help: \"{}\", kind: args.{kind}, positional: {positional} }}",
+            f.name,
+            flag,
+            short,
+            literal(&help)
+        ));
+        let how = match kind {
+            "Flag" => format!("found.flag(\"{}\")", f.name),
+            "One" => format!("found.one(\"{}\")?", f.name),
+            "Maybe" => format!("found.maybe(\"{}\")?", f.name),
+            _ => format!("found.many(\"{}\")?", f.name),
+        };
+        reads.push(format!("{}: {how}", f.name));
+    }
+    let ty = &s.name;
+    let made = if reads.is_empty() {
+        format!("{} {{}}", s.name)
+    } else {
+        format!("{} {{ {} }}", s.name, reads.join(", "))
+    };
+    Ok(Some(format!(
+        "fn command(of: Option[{ty}]) -> args.Command = args.Command {{ name: \"{}\", about: \"{}\", options: [{}] }}\n  fn from_found(found: args.Found) -> Result[{ty}, String] = Ok({made})",
+        literal(&name),
+        literal(&about),
+        options.join(", ")
+    )))
+}
+
+/// `UploadFiles` as `upload-files`: a struct's name as a program's.
+fn kebab(name: &str) -> String {
+    let mut out = String::new();
+    for (i, c) in name.chars().enumerate() {
+        if c.is_ascii_uppercase() {
+            if i > 0 {
+                out.push('-');
+            }
+            out.push(c.to_ascii_lowercase());
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }

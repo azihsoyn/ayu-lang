@@ -1,0 +1,82 @@
+// std/args: a program's command-line arguments, read as a type.
+//
+//   ayu run examples/args.ayu -- Ada Grace --loud -n 2
+//   ayu run examples/args.ayu -- --help
+import "std/args"
+
+@arg(name: "greet", about: "Greets each name it is given, or the world.")
+struct Greet derives Args {
+  @arg(positional, help: "who to greet")
+  names: Array[String]
+  @arg(help: "with an exclamation mark")
+  loud: Bool
+  @arg(short: "n", help: "how many times")
+  times: Option[Int]
+}
+
+pub fn main() -> Int with Env, Stdio = args.run(greet)
+
+fn greet(g: Greet) -> Result[(), String] with Stdio {
+  let times = g.times.unwrap_or(1)
+  if times < 1 {
+    return Err("--times is 1 or more")
+  }
+  let names = if g.names.is_empty() { ["world"] } else { g.names }
+  let end = if g.loud { "!" } else { "." }
+  var i = 0
+  while i < times {
+    for name in names {
+      print("Hello, ${name}${end}")
+    }
+    i = i + 1
+  }
+  Ok(())
+}
+
+fn given(list: Array[String]) -> String {
+  let p: args.Parsed[Greet] = args.parse(list)
+  match p {
+    args.Run(g) => "names ${g.names}, loud ${g.loud}, times ${g.times}"
+    args.Help(_) => "help"
+    args.Wrong(why) => why
+  }
+}
+
+test "options and positional arguments, in any order" {
+  assert_eq(given([]), "names [], loud false, times None")
+  assert_eq(given(["Ada", "--loud", "Grace", "-n", "2"]), "names [Ada, Grace], loud true, times Some(2)")
+  assert_eq(given(["--times=3", "Ada"]), "names [Ada], loud false, times Some(3)")
+  // After `--`, what looks like an option is a name.
+  assert_eq(given(["--", "--loud"]), "names [--loud], loud false, times None")
+}
+
+test "what is wrong says which option, never what was given" {
+  assert_eq(given(["--times", "many"]), "--times takes an integer")
+  assert_eq(given(["--lod"]), "--lod is not an option; did you mean --loud?")
+  assert_eq(given(["-x"]), "-x is not an option")
+  assert_eq(given(["--loud", "--loud"]), "--loud is given twice")
+  assert_eq(given(["--loud=yes"]), "--loud is a flag, and takes no value")
+  assert_eq(given(["-n"]), "--times needs a value")
+  assert_eq(given(["-n", "1", "--times", "2"]), "--times is given twice")
+}
+
+test "the help is made from the declaration" {
+  let p: args.Parsed[Greet] = args.parse(["Ada", "-h"])
+  let text = match p {
+    args.Help(text) => text
+    _ => ""
+  }
+  assert_eq(text, [
+    "Greets each name it is given, or the world.",
+    "",
+    "Usage: greet [OPTIONS] [<NAMES>...]",
+    "",
+    "Arguments:",
+    "  [<NAMES>...]  who to greet",
+    "",
+    "Options:",
+    "      --loud           with an exclamation mark",
+    "  -n, --times <TIMES>  how many times",
+    "  -h, --help           this help",
+  ].join("\n"))
+}

@@ -113,24 +113,14 @@ impl Response {
   // together, gives the token away to who sees its size (BREACH). So
   // nothing compresses every response of a server.
   pub fn gzipped(self, req: Request) -> Response {
-    if self.sent || self.as_is || self.status < 200 || self.status == 204 || self.status == 206 || self.status == 304 || self.body.len() < 1024 || !self.header("Content-Encoding").is_none() || !self.header("Content-Range").is_none() {
+    if self.sent || self.body.len() < 1024 {
       return self
     }
-    match self.header("Content-Type") {
-      Some(t) => if !gzip_worth(t) {
-        return self
-      }
-      None => return self
+    match gzip_headers(self, takes_gzip(req)) {
+      None => self
+      Some((headers, false)) => Response { status: self.status, headers: headers, body: self.body, as_is: false, sent: false }
+      Some((headers, true)) => Response { status: self.status, headers: headers, body: gzip.compress(self.body), as_is: false, sent: false }
     }
-    let varies = self.headers.find(fn(h: (String, String)) -> Bool { lower(h.0) == "vary" && (h.1.trim() == "*" || lower(h.1).find("accept-encoding").is_some()) }).is_some()
-    let said = if varies { self.headers } else { self.headers.push(("Vary", "Accept-Encoding")) }
-    if !takes_gzip(req) {
-      return Response { status: self.status, headers: said, body: self.body, as_is: false, sent: false }
-    }
-    let headers = said.map(fn(h: (String, String)) -> (String, String) {
-      if lower(h.0) == "etag" && h.1.starts_with("\"") { (h.0, "W/" + h.1) } else { h }
-    })
-    Response { status: self.status, headers: headers.push(("Content-Encoding", "gzip")), body: gzip.compress(self.body), as_is: false, sent: false }
   }
 
   // The body as text, if it is UTF-8: what a test compares.
@@ -149,6 +139,34 @@ impl Response {
   // The body read as JSON: what a test of an endpoint compares, and what a
   // client reads of a response.
   pub fn json[T: json.FromJson](self) -> Result[T, json.Error] = json.read_bytes(self.body)
+}
+
+// The headers of `res` if it may be sent in gzip, and whether it is
+// (`takes`): `None` if it may not. It may be if its status is one whose
+// body is the resource (not a 206, a 204 or a 304), it is not encoded
+// already, and its type is worth it (`gzip_worth`). Then the answer depends
+// on the request, which `Vary: Accept-Encoding` says; and one that is sent
+// in gzip says so, and a strong `ETag` becomes weak, as the bytes are not
+// those it named.
+fn gzip_headers(res: Response, takes: Bool) -> Option[(Array[(String, String)], Bool)] {
+  if res.as_is || res.status < 200 || res.status == 204 || res.status == 206 || res.status == 304 || !res.header("Content-Encoding").is_none() || !res.header("Content-Range").is_none() {
+    return None
+  }
+  match res.header("Content-Type") {
+    Some(t) => if !gzip_worth(t) {
+      return None
+    }
+    None => return None
+  }
+  let varies = res.headers.find(fn(h: (String, String)) -> Bool { lower(h.0) == "vary" && (h.1.trim() == "*" || lower(h.1).find("accept-encoding").is_some()) }).is_some()
+  let said = if varies { res.headers } else { res.headers.push(("Vary", "Accept-Encoding")) }
+  if !takes {
+    return Some((said, false))
+  }
+  let headers = said.map(fn(h: (String, String)) -> (String, String) {
+    if lower(h.0) == "etag" && h.1.starts_with("\"") { (h.0, "W/" + h.1) } else { h }
+  })
+  Some((headers.push(("Content-Encoding", "gzip")), true))
 }
 
 // ------------------------------------------------------------- requests
@@ -1441,6 +1459,9 @@ pub opaque linear struct Outgoing {
   conn: Option[Conn]
   modern: Bool
   head_only: Bool
+  // Whether `gzipped` was asked, and whether the request takes gzip.
+  gzip_asked: Bool
+  gzip_taken: Bool
 }
 
 // What the function of a response in pieces says next.
@@ -1505,13 +1526,13 @@ impl Incoming {
   pub fn fold_to_reply[S, e](self, init: S, f: fn(S, Bytes) -> Step[S] with e, *, limit: Int, within: Duration) -> (Result[S, BodyError], Outgoing) with Net, e
     requires limit > 0 && within.as_ms() > 0
   {
-    let out = Outgoing { conn: self.conn, modern: self.modern, head_only: self.head_only }
+    let out = Outgoing { conn: self.conn, modern: self.modern, head_only: self.head_only, gzip_asked: false, gzip_taken: false }
     (read_body(self.conn, self.early, self.length, self.expects, init, f, limit, within.as_ms()), out)
   }
 
   // The response to send, without reading the body (as `refuse`): for a
   // handler that answers in pieces.
-  pub fn reply(self) -> Outgoing = Outgoing { conn: self.conn, modern: self.modern, head_only: self.head_only }
+  pub fn reply(self) -> Outgoing = Outgoing { conn: self.conn, modern: self.modern, head_only: self.head_only, gzip_asked: false, gzip_taken: false }
 
   // Answers without reading the body: `res`, as it is. One who asked first
   // (`Expect: 100-continue`) then sends none of it.
@@ -1519,6 +1540,15 @@ impl Incoming {
 }
 
 impl Outgoing {
+  // The response, to be sent in gzip when `req` takes it and `stream`'s
+  // head is worth it, as `Response.gzipped` says (a body's size is not
+  // known before it is sent, so it is not asked). Each piece `next` gives
+  // is sent when it is given, in gzip (a sync flush): a piece of an export
+  // or an event of a stream is not held back for the ones after it.
+  // `send` sends its response as it is: `res.gzipped(req)` asks for it.
+  pub fn gzipped(self, req: Request) -> Outgoing =
+    Outgoing { conn: self.conn, modern: self.modern, head_only: self.head_only, gzip_asked: true, gzip_taken: takes_gzip(req) }
+
   // Sends `res`, whole: what a handler answers when it has nothing to send
   // in pieces (an error it knows before the first piece).
   pub fn send(self, res: Response) -> Response = res
@@ -1538,13 +1568,21 @@ impl Outgoing {
   // HTTP/1.0 has no chunks: to such a request the pieces are sent as they
   // are, and the response ends where the connection does (RFC 9112, 6.3),
   // so there one that is cut cannot be told from a whole one.
-  pub fn stream[S, e](self, head: Response, init: S, next: fn(S) -> Piece[S] with e, *, within: Duration) -> Response with Net, e
+  pub fn stream[S, e](self, given: Response, init: S, next: fn(S) -> Piece[S] with e, *, within: Duration) -> Response with Net, e
     requires within.as_ms() > 0
   {
+    let (head, zipped) = if self.gzip_asked {
+      match gzip_headers(given, self.gzip_taken) {
+        Some((headers, taken)) => (Response { status: given.status, headers: headers, body: given.body, as_is: false, sent: false }, taken)
+        None => (given, false)
+      }
+    } else {
+      (given, false)
+    }
     let conn = match self.conn {
       Some(c) => c
       // (One made of bytes, in a test: the pieces are the response's body.)
-      None => return gathered(head, init, next)
+      None => return gathered(head, init, next, zipped)
     }
     let sent = Response { status: head.status, headers: [], body: Bytes.new(), as_is: false, sent: true }
     conn.set_deadline(within)
@@ -1557,20 +1595,26 @@ impl Outgoing {
       return sent
     }
     var state = init
+    // (A writer holds 256 KiB of tables: only a response in gzip makes one.)
+    var zw: Option[gzip.Writer] = if zipped { Some(gzip.writer()) } else { None }
     while true {
       match next(state) {
-        More(bytes, s) => {
+        More(given, s) => {
           state = s
-          // (A chunk of no bytes would end the response.)
-          if bytes.len() > 0 {
-            let piece = if self.modern { ("${hex_of(bytes.len())}\r\n").to_bytes().concat(bytes).concat("\r\n".to_bytes()) } else { bytes }
-            match conn.write_bytes(piece) {
-              Ok(_) => {}
-              Err(_) => return sent
-            }
+          let (w, bytes) = flushed(zw, given)
+          zw = w
+          if !send_piece(conn, bytes, self.modern) {
+            return sent
           }
         }
         End => {
+          let last = match zw {
+            Some(w) => w.finish()
+            None => Bytes.new()
+          }
+          if !send_piece(conn, last, self.modern) {
+            return sent
+          }
           if self.modern {
             let _ = conn.write_bytes("0\r\n\r\n".to_bytes())
           }
@@ -1583,17 +1627,50 @@ impl Outgoing {
   }
 }
 
-// The pieces of a response as one body, where there is no connection.
-fn gathered[S, e](head: Response, init: S, next: fn(S) -> Piece[S] with e) -> Response with e {
+// The writer after `bytes`, and the gzip of all it holds; without a writer,
+// the bytes. (No bytes are no piece: no flush.)
+fn flushed(zw: Option[gzip.Writer], bytes: Bytes) -> (Option[gzip.Writer], Bytes) = match zw {
+  Some(w) => if bytes.len() == 0 {
+    (zw, bytes)
+  } else {
+    let (a, out) = w.write(bytes)
+    let (b, rest) = a.flush()
+    (Some(b), out.concat(rest))
+  }
+  None => (None, bytes)
+}
+
+// Sends a piece, a chunk if `chunked`: whether it was sent. (One of no
+// bytes is not: as a chunk it would end the response.)
+fn send_piece(conn: Conn, bytes: Bytes, chunked: Bool) -> Bool with Net {
+  if bytes.len() == 0 {
+    return true
+  }
+  let piece = if chunked { ("${hex_of(bytes.len())}\r\n").to_bytes().concat(bytes).concat("\r\n".to_bytes()) } else { bytes }
+  conn.write_bytes(piece).is_ok()
+}
+
+// The pieces of a response as one body, where there is no connection: in
+// gzip, flushed piece by piece, if `zipped`.
+fn gathered[S, e](head: Response, init: S, next: fn(S) -> Piece[S] with e, zipped: Bool) -> Response with e {
   var state = init
   var body = Bytes.new()
+  var zw: Option[gzip.Writer] = if zipped { Some(gzip.writer()) } else { None }
   while true {
     match next(state) {
       More(bytes, s) => {
         state = s
-        body = body.concat(bytes)
+        let (w, out) = flushed(zw, bytes)
+        zw = w
+        body = body.concat(out)
       }
-      End => return Response { status: head.status, headers: head.headers, body: body, as_is: false, sent: false }
+      End => {
+        let last = match zw {
+          Some(w) => w.finish()
+          None => Bytes.new()
+        }
+        return Response { status: head.status, headers: head.headers, body: body.concat(last), as_is: false, sent: false }
+      }
       Fail(why) => return text(500, "the response was cut: ${why}\n")
     }
   }

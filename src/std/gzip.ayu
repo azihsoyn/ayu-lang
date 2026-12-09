@@ -943,10 +943,17 @@ impl Writer {
   // The writer after `data`, and the bytes of gzip that can be written so
   // far: a few hundred bytes of the data at least are held until more
   // comes, and a block is written when it is whole.
-  pub fn write(self, data: Bytes) -> (Writer, Bytes) = deflate(self, data, false).0
+  pub fn write(self, data: Bytes) -> (Writer, Bytes) = deflate(self, data, false, false).0
+
+  // The writer, and the gzip of all the data so far that it held: what a
+  // reader needs to read every byte written until now, as zlib's sync flush
+  // and Go's `Flush` give, for data that is to arrive as it is made (a
+  // response in pieces). Each costs some bytes (5, and a block's codes),
+  // and a copy goes on reaching back past it.
+  pub fn flush(self) -> (Writer, Bytes) = deflate(self, Bytes.new(), false, true).0
 
   // The rest of the gzip: the last block, its checksum and its length.
-  pub fn finish(self) -> Bytes = deflate(self, Bytes.new(), true).1
+  pub fn finish(self) -> Bytes = deflate(self, Bytes.new(), true, false).1
 }
 
 // The longest a block may be, in bytes of the data, and still be written as
@@ -957,8 +964,9 @@ impl Writer {
 // that is longer is not written so, and its bytes are not kept for it.
 fn stored_most() -> Int = 131072
 
-// The writer after `chunk`, and what it writes; with `ended`, the last of it.
-fn deflate(s: Writer, chunk: Bytes, ended: Bool) -> ((Writer, Bytes), Bytes) {
+// The writer after `chunk`, and what it writes; with `ended`, the last of it;
+// with `flushed`, all it holds, and an empty block that ends on a byte.
+fn deflate(s: Writer, chunk: Bytes, ended: Bool, flushed: Bool) -> ((Writer, Bytes), Bytes) {
   let w = s.w
   let data = if s.data.is_empty() { chunk } else if chunk.is_empty() { s.data } else { s.data.concat(chunk) }
   let base = s.base
@@ -975,7 +983,7 @@ fn deflate(s: Writer, chunk: Bytes, ended: Bool) -> ((Writer, Bytes), Bytes) {
   var dist_counts = s.dist_counts
   var from = s.from
   var i = s.i
-  while i < known && (ended || i + 262 <= known) {
+  while i < known && (ended || flushed || i + 262 <= known) {
     var length = 0
     var back = 0
     let k = i - base
@@ -1052,6 +1060,26 @@ fn deflate(s: Writer, chunk: Bytes, ended: Bool) -> ((Writer, Bytes), Bytes) {
     let sum = crc.bit_xor(4294967295)
     let tail = out.push(sum.bit_and(255)).push(sum.shift_right(8).bit_and(255)).push(sum.shift_right(16).bit_and(255)).push(sum.shift_right(24).bit_and(255))
     return ((s, Bytes.new()), tail.push(known.bit_and(255)).push(known.shift_right(8).bit_and(255)).push(known.shift_right(16).bit_and(255)).push(known.shift_right(24).bit_and(255)))
+  }
+  if flushed {
+    if !symbols.is_empty() {
+      bits = block(data, from - base, i - base, symbols, lit_counts, dist_counts, false, bits, w)
+      symbols = []
+      lit_counts = Array.filled(286, 0)
+      dist_counts = Array.filled(30, 0)
+      from = i
+    }
+    // An empty block of the bytes as they are: three bits, those up to the
+    // byte's end, and its length, 0, and the length's complement.
+    var out = bits.out
+    var have = bits.have + 3
+    var buf = bits.buf
+    while have > 0 {
+      out = out.push(buf.bit_and(255))
+      buf = buf.shift_right(8)
+      have = have - 8
+    }
+    bits = Bits { out: out.push(0).push(0).push(255).push(255), buf: 0, have: 0 }
   }
   // What is kept of the data: the last 32 KiB that a copy may come from, and
   // the block's bytes while it may be written as they are.

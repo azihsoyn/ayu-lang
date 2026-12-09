@@ -478,16 +478,7 @@ pub fn for_struct(s: &StructDecl, packages: &Packages) -> Result<Vec<Item>, Comp
 
 /// The impls an enum's `derives` clause asks for.
 pub fn for_enum(e: &EnumDecl, packages: &Packages) -> Result<Vec<Item>, CompileError> {
-    if let Some((_, span)) = e.derives.iter().find(|(n, _)| n == "Args") {
-        return Err(CompileError::new(
-            *span,
-            "`Args` is derived for a struct: an enum of subcommands is later".to_string(),
-        ));
-    }
-    no_arg(&e.attrs)?;
-    for v in &e.variants {
-        no_arg(&v.attrs)?;
-    }
+    let command = args_enum(e)?;
     // Each variant with its fields' count.
     let variants: Vec<(&str, usize)> = e
         .variants
@@ -523,6 +514,7 @@ pub fn for_enum(e: &EnumDecl, packages: &Packages) -> Result<Vec<Item>, CompileE
         &e.derives,
         packages,
         |name, ty| match name {
+            "Args" => command.clone().unwrap_or_default(),
             "Json" if newtype => newtype_json(&e.variants[0].name, ty),
             "Json" => enum_json(e, &names, ty),
             "Eq" => {
@@ -872,7 +864,7 @@ fn no_arg(attrs: &[Attribute]) -> Result<(), CompileError> {
     match attrs.iter().find(|a| a.name == "arg") {
         Some(a) => Err(CompileError::new(
             a.span,
-            "`@arg` is for a struct that derives Args, and its fields".to_string(),
+            "`@arg` is for a type that derives Args, its fields and its constructors".to_string(),
         )),
         None => Ok(()),
     }
@@ -938,20 +930,7 @@ fn args_command(s: &StructDecl) -> Result<Option<String>, CompileError> {
         ));
     }
     // The program's name and what it does, from the struct's `@arg`.
-    let mut name = kebab(&s.name);
-    let mut about = String::new();
-    for arg in arg_args(&s.attrs)? {
-        match arg.name.as_str() {
-            "name" => name = arg_text(arg)?,
-            "about" => about = arg_text(arg)?,
-            other => {
-                return Err(CompileError::new(
-                    arg.span,
-                    format!("`@arg` on a struct takes `name` and `about`, not `{other}`"),
-                ));
-            }
-        }
-    }
+    let (name, about) = program_of(&s.attrs, &s.name, "a struct")?;
     let mut options: Vec<String> = Vec::new();
     let mut reads: Vec<String> = Vec::new();
     let mut shorts: Vec<String> = Vec::new();
@@ -1054,10 +1033,124 @@ fn args_command(s: &StructDecl) -> Result<Option<String>, CompileError> {
         format!("{} {{ {} }}", s.name, reads.join(", "))
     };
     Ok(Some(format!(
-        "fn command(of: Option[{ty}]) -> args.Command = args.Command {{ name: \"{}\", about: \"{}\", options: [{}] }}\n  fn from_found(found: args.Found) -> Result[{ty}, String] = Ok({made})",
+        "fn parse_args(list: Array[String], program: String) -> args.Parsed[{ty}] = args.parse_struct(list, program, args.Command {{ name: \"{}\", about: \"{}\", options: [{}] }}, fn(found: args.Found) -> Result[{ty}, String] {{ Ok({made}) }})",
         literal(&name),
         literal(&about),
         options.join(", ")
+    )))
+}
+
+/// The program's name and what it does, from the `@arg` of a type that
+/// derives `Args` (`what` it is): its name in kebab case without one.
+fn program_of(
+    attrs: &[Attribute],
+    own: &str,
+    what: &str,
+) -> Result<(String, String), CompileError> {
+    let mut name = kebab(own);
+    let mut about = String::new();
+    for arg in arg_args(attrs)? {
+        match arg.name.as_str() {
+            "name" => name = arg_text(arg)?,
+            "about" => about = arg_text(arg)?,
+            other => {
+                return Err(CompileError::new(
+                    arg.span,
+                    format!("`@arg` on {what} takes `name` and `about`, not `{other}`"),
+                ));
+            }
+        }
+    }
+    Ok((name, about))
+}
+
+/// A type as it is written, for a command's value: a name and its
+/// arguments.
+fn written_type(t: &TypeExpr, at: Span) -> Result<String, CompileError> {
+    match t {
+        TypeExpr::Named(n, args, _) if args.is_empty() => Ok(n.clone()),
+        TypeExpr::Named(n, args, _) => {
+            let inner: Result<Vec<String>, CompileError> =
+                args.iter().map(|a| written_type(a, at)).collect();
+            Ok(format!("{n}[{}]", inner?.join(", ")))
+        }
+        _ => Err(CompileError::new(
+            at,
+            "a command holds one value, whose type derives Args, or none".to_string(),
+        )),
+    }
+}
+
+/// The method of `Args` for an enum that derives it, whose constructors are
+/// its commands; `None` for one that does not, which may have no `@arg`.
+fn args_enum(e: &EnumDecl) -> Result<Option<String>, CompileError> {
+    let Some((_, span)) = e.derives.iter().find(|(n, _)| n == "Args") else {
+        no_arg(&e.attrs)?;
+        for v in &e.variants {
+            no_arg(&v.attrs)?;
+        }
+        return Ok(None);
+    };
+    if !e.generics.is_empty() {
+        return Err(CompileError::new(
+            *span,
+            "`Args` is derived for an enum without type parameters".to_string(),
+        ));
+    }
+    let (name, about) = program_of(&e.attrs, &e.name, "an enum")?;
+    let ty = &e.name;
+    let mut subs: Vec<String> = Vec::new();
+    let mut arms: Vec<String> = Vec::new();
+    for (i, v) in e.variants.iter().enumerate() {
+        let mut help = String::new();
+        for arg in arg_args(&v.attrs)? {
+            match arg.name.as_str() {
+                "help" => help = arg_text(arg)?,
+                other => {
+                    return Err(CompileError::new(
+                        arg.span,
+                        format!("`@arg` on a constructor takes `help`, not `{other}`"),
+                    ));
+                }
+            }
+        }
+        let command = kebab(&v.name);
+        if command == "help" {
+            return Err(CompileError::new(
+                v.span,
+                "`help` is the help: the command needs another name".to_string(),
+            ));
+        }
+        subs.push(format!(
+            "args.Sub {{ name: \"{command}\", help: \"{}\" }}",
+            literal(&help)
+        ));
+        let arm = match v.fields.as_slice() {
+            [] => format!(
+                "args.Chose({i}, rest) => {{\n      let stop: Option[args.Parsed[{ty}]] = args.alone(rest, \"${{name}} {command}\", \"{}\")\n      match stop {{\n        None => args.Run({})\n        Some(p) => p\n      }}\n    }}",
+                literal(&help),
+                v.name
+            ),
+            [(_, t)] => format!(
+                "args.Chose({i}, rest) => {{\n      let p: args.Parsed[{}] = args.parse_as(rest, program: \"${{name}} {command}\")\n      match p {{\n        args.Run(x) => args.Run({}(x))\n        args.Help(text) => args.Help(text)\n        args.Wrong(why) => args.Wrong(why)\n      }}\n    }}",
+                written_type(t, v.span)?,
+                v.name
+            ),
+            _ => {
+                return Err(CompileError::new(
+                    v.span,
+                    "a command holds one value, whose type derives Args, or none".to_string(),
+                ));
+            }
+        };
+        arms.push(arm);
+    }
+    Ok(Some(format!(
+        "fn parse_args(list: Array[String], program: String) -> args.Parsed[{ty}] {{\n    let name = if program == \"\" {{ \"{}\" }} else {{ program }}\n    match args.choose(list, name, \"{}\", [{}]) {{\n    {}\n    args.Chose(_, _) => args.Wrong(\"\")\n    args.Stop(text, true) => args.Help(text)\n    args.Stop(text, false) => args.Wrong(text)\n  }}\n}}",
+        literal(&name),
+        literal(&about),
+        subs.join(", "),
+        arms.join("\n    ")
     )))
 }
 

@@ -6046,7 +6046,7 @@ static, and signable.
   it.
 - **For a tool to be useful**, the standard packages need: `std/args`, a program's
   arguments read as a type that `derives Args`, with its help made from the
-  declaration (§13.6) *(implemented)*; subcommands and shell completion *(later)*; on
+  declaration, and commands (§13.6) *(implemented)*; shell completion *(later)*; on
   the standard input, terminal checks and exit status of §6.1 *(implemented)*; and later the OS's store of secrets (Keychain, Credential Manager,
   Secret Service), and a login through the browser (OAuth's device and loopback flows).
 - Open: whether a runner also trusts the system's roots, or a file given by
@@ -8075,8 +8075,44 @@ Options:
   for a test or a program that answers otherwise.
 - **An error names the option, never what was given**: an argument may be a token
   (`--token ...`), and errors go to logs. An unknown option names the nearest one.
-- Not yet *(later)*: subcommands (an enum that derives `Args`), shell completion, short
-  options written together (`-abc`), and a `Float` value. Settings that may also come
+- **Commands**, as `git commit` and `git push` are: an enum that derives `Args` is a
+  program of commands, each constructor one by its name in kebab case, holding a value
+  of a type that derives `Args` (its own options) or none (`tool version`). The first
+  argument chooses the command, and the rest are the command's: `tool --help` lists the
+  commands with each constructor's `@arg(help: "...")`, and `tool upload --help` is the
+  command's own help, under the name `tool upload`. A command that holds another enum
+  that derives `Args` has commands of its own.
+
+  ```ayu
+  import "std/args"
+
+  struct Upload derives Args {
+    @arg(positional)
+    files: Array[String]
+    bucket: String
+  }
+
+  @arg(name: "tool", about: "Moves files.")
+  enum Tool derives Args {
+    @arg(help: "sends files to a bucket")
+    Upload(Upload)
+    Version
+  }
+
+  pub fn main() -> Int with Env, Stdio = args.run(run)
+
+  fn run(t: Tool) -> Result[(), String] with Stdio {
+    match t {
+      Upload(u) => print("${u.files.len()} files to ${u.bucket}")
+      Version => print("tool 1.0")
+    }
+    Ok(())
+  }
+  ```
+
+  Options before the command (`tool --verbose upload`) are not read *(later)*: an
+  option is the command's.
+- Not yet *(later)*: shell completion, short options written together (`-abc`), and a `Float` value. Settings that may also come
   from the environment are `std/config`'s.
 - Other languages: Rust's clap derives the same from a struct, with `#[arg(...)]`;
   Go's `flag` and Python's `argparse` are told each option by code.

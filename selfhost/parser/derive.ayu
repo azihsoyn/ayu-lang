@@ -80,14 +80,7 @@ fn variant_pattern(name: String, n: Int, prefix: String) -> String =
 
 // The impls an enum's `derives` clause asks for.
 fn derive_enum(d: EnumDecl, packages: Map[String, String]) -> Result[List[Item], ParseError] {
-  match d.derives.find(fn(n: Name) -> Bool { n.text == "Args" }) {
-    Some(n) => return fail(n.span, "`Args` is derived for a struct: an enum of subcommands is later")
-    None => {}
-  }
-  no_arg(d.attrs)?
-  for v in d.variants {
-    no_arg(v.attrs)?
-  }
+  let command = args_enum(d)?
   // Each variant with its fields' count.
   let variants = d.variants.map(fn(v: Variant) -> (String, Int) { (v.name, v.fields.len()) })
   let several = variants.len() > 1
@@ -96,7 +89,9 @@ fn derive_enum(d: EnumDecl, packages: Map[String, String]) -> Result[List[Item],
   let _ = json_of_type(d.attrs, false)?
   let newtype = d.attrs.find(fn(a: Attribute) -> Bool { a.name == " newtype" }).is_some()
   derive_expand(d.name, d.generics, d.derives, packages, fn(trait_name: String, t: String) -> String {
-    if trait_name == "Json" && newtype {
+    if trait_name == "Args" {
+      command
+    } else if trait_name == "Json" && newtype {
       newtype_json(d.variants.get(0).map(fn(v: Variant) -> String { v.name }).unwrap_or(d.name), t)
     } else if trait_name == "Json" {
       enum_json(d, names, t)
@@ -775,7 +770,7 @@ pub fn parse_at(src: String, at: Span) -> Result[List[Item], ParseError] {
 // An error if `attrs` has an `@arg`: it is for a struct that derives `Args`
 // and its fields.
 fn no_arg(attrs: List[Attribute]) -> Result[(), ParseError] = match attrs.find(fn(a: Attribute) -> Bool { a.name == "arg" }) {
-  Some(a) => fail(a.span, "`@arg` is for a struct that derives Args, and its fields")
+  Some(a) => fail(a.span, "`@arg` is for a type that derives Args, its fields and its constructors")
   None => Ok(())
 }
 
@@ -835,17 +830,7 @@ fn args_command(d: StructDecl) -> Result[String, ParseError] {
     return fail(at, "`Args` is derived for a struct without type parameters")
   }
   // The program's name and what it does, from the struct's `@arg`.
-  var name = kebab(d.name)
-  var about = ""
-  for arg in arg_args(d.attrs)? {
-    if arg.name == "name" {
-      name = arg_text(arg)?
-    } else if arg.name == "about" {
-      about = arg_text(arg)?
-    } else {
-      return fail(arg.span, "`@arg` on a struct takes `name` and `about`, not `${arg.name}`")
-    }
-  }
+  let (name, about) = program_of(d.attrs, d.name, "a struct")?
   var options: Array[String] = Array.new()
   var reads: Array[String] = Array.new()
   var shorts: Array[String] = Array.new()
@@ -901,7 +886,7 @@ fn args_command(d: StructDecl) -> Result[String, ParseError] {
     reads = reads.push("${f.name}: ${how}")
   }
   let made = if reads.len() == 0 { "${d.name} {}" } else { "${d.name} { ${reads.join(", ")} }" }
-  Ok("fn command(of: Option[${d.name}]) -> args.Command = args.Command { name: \"${literal(name)}\", about: \"${literal(about)}\", options: [${options.join(", ")}] }\n  fn from_found(found: args.Found) -> Result[${d.name}, String] = Ok(${made})")
+  Ok("fn parse_args(list: Array[String], program: String) -> args.Parsed[${d.name}] = args.parse_struct(list, program, args.Command { name: \"${literal(name)}\", about: \"${literal(about)}\", options: [${options.join(", ")}] }, fn(found: args.Found) -> Result[${d.name}, String] { Ok(${made}) })")
 }
 
 // `UploadFiles` as `upload-files`: a struct's name as a program's.
@@ -922,4 +907,81 @@ fn kebab(name: String) -> String {
     i = i + 1
   }
   out.decode_utf8().unwrap_or(name)
+}
+
+// The program's name and what it does, from the `@arg` of a type that
+// derives `Args` (`what` it is): its name in kebab case without one.
+fn program_of(attrs: List[Attribute], own: String, what: String) -> Result[(String, String), ParseError] {
+  var name = kebab(own)
+  var about = ""
+  for arg in arg_args(attrs)? {
+    if arg.name == "name" {
+      name = arg_text(arg)?
+    } else if arg.name == "about" {
+      about = arg_text(arg)?
+    } else {
+      return fail(arg.span, "`@arg` on ${what} takes `name` and `about`, not `${arg.name}`")
+    }
+  }
+  Ok((name, about))
+}
+
+// A type as it is written, for a command's value: a name and its arguments.
+fn written_type(t: TypeExpr, at: Span) -> Result[String, ParseError] = match t {
+  TNamed(n, args, _) => if args.len() == 0 {
+    Ok(n)
+  } else {
+    var inner: Array[String] = Array.new()
+    for a in args {
+      inner = inner.push(written_type(a, at)?)
+    }
+    Ok("${n}[${inner.join(", ")}]")
+  }
+  _ => fail(at, "a command holds one value, whose type derives Args, or none")
+}
+
+// The method of `Args` for an enum that derives it, whose constructors are
+// its commands; "" for one that does not, which may have no `@arg`.
+fn args_enum(d: EnumDecl) -> Result[String, ParseError] {
+  let at = match d.derives.find(fn(n: Name) -> Bool { n.text == "Args" }) {
+    None => {
+      no_arg(d.attrs)?
+      for v in d.variants {
+        no_arg(v.attrs)?
+      }
+      return Ok("")
+    }
+    Some(n) => n.span
+  }
+  if d.generics != Nil {
+    return fail(at, "`Args` is derived for an enum without type parameters")
+  }
+  let (name, about) = program_of(d.attrs, d.name, "an enum")?
+  let t = d.name
+  var subs: Array[String] = Array.new()
+  var arms: Array[String] = Array.new()
+  var i = 0
+  for v in d.variants {
+    var help = ""
+    for arg in arg_args(v.attrs)? {
+      if arg.name == "help" {
+        help = arg_text(arg)?
+      } else {
+        return fail(arg.span, "`@arg` on a constructor takes `help`, not `${arg.name}`")
+      }
+    }
+    let command = kebab(v.name)
+    if command == "help" {
+      return fail(v.span, "`help` is the help: the command needs another name")
+    }
+    subs = subs.push("args.Sub { name: \"${command}\", help: \"${literal(help)}\" }")
+    let arm = match v.fields {
+      Nil => "args.Chose(${i}, rest) => {\n      let stop: Option[args.Parsed[${t}]] = args.alone(rest, \"\${name} ${command}\", \"${literal(help)}\")\n      match stop {\n        None => args.Run(${v.name})\n        Some(p) => p\n      }\n    }"
+      Cons(field, Nil) => "args.Chose(${i}, rest) => {\n      let p: args.Parsed[${written_type(field.1, v.span)?}] = args.parse_as(rest, program: \"\${name} ${command}\")\n      match p {\n        args.Run(x) => args.Run(${v.name}(x))\n        args.Help(text) => args.Help(text)\n        args.Wrong(why) => args.Wrong(why)\n      }\n    }"
+      _ => return fail(v.span, "a command holds one value, whose type derives Args, or none")
+    }
+    arms = arms.push(arm)
+    i = i + 1
+  }
+  Ok("fn parse_args(list: Array[String], program: String) -> args.Parsed[${t}] {\n    let name = if program == \"\" { \"${literal(name)}\" } else { program }\n    match args.choose(list, name, \"${literal(about)}\", [${subs.join(", ")}]) {\n    ${arms.join("\n    ")}\n    args.Chose(_, _) => args.Wrong(\"\")\n    args.Stop(text, true) => args.Help(text)\n    args.Stop(text, false) => args.Wrong(text)\n  }\n}")
 }

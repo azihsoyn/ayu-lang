@@ -32,11 +32,11 @@
 // Making the type from the arguments is pure: a test gives `args.parse` the
 // arguments it wants.
 
-// What `derives Args` implements: what the command line may hold, and the
-// type from what was found there.
+// What `derives Args` implements: the arguments `list` as the type.
+// `program` is the program's name in the help, "" for the type's own: a
+// command's is the program's and its own (`tool upload`).
 pub trait Args {
-  fn command(of: Option[Self]) -> Command
-  fn from_found(found: Found) -> Result[Self, String]
+  fn parse_args(list: Array[String], program: String) -> Parsed[Self]
 }
 
 // A program's options and positional arguments, in the order of its fields.
@@ -142,17 +142,107 @@ pub enum Parsed[T] {
 }
 
 // The arguments `list` (`args()`, without the program's name) as a `T`.
-pub fn parse[T: Args](list: Array[String]) -> Parsed[T] {
-  let none: Option[T] = None
-  let c = T.command(none)
-  match scan(c, list) {
-    Err(None) => Help(help(c))
+pub fn parse[T: Args](list: Array[String]) -> Parsed[T] = T.parse_args(list, "")
+
+// As `parse`, with the program named `program` in the help: what the
+// `Args` of an enum calls for the type of the command chosen.
+pub fn parse_as[T: Args](list: Array[String], *, program: String) -> Parsed[T] = T.parse_args(list, program)
+
+// What `derives Args` writes for a struct: the arguments `list` by the
+// options and positional arguments of `c`, and the struct `made` of what
+// was found.
+pub fn parse_struct[T](list: Array[String], program: String, c: Command, made: fn(Found) -> Result[T, String]) -> Parsed[T] {
+  let named = if program.len() > 0 { Command { name: program, about: c.about, options: c.options } } else { c }
+  match scan(named, list) {
+    Err(None) => Help(help(named))
     Err(Some(why)) => Wrong(why)
-    Ok(found) => match T.from_found(found) {
+    Ok(found) => match made(found) {
       Ok(v) => Run(v)
       Err(why) => Wrong(why)
     }
   }
+}
+
+// A command of an enum that derives `Args`: its name and its help.
+pub struct Sub {
+  name: String
+  help: String
+}
+
+// Which command the first argument is, and the arguments after it; or the
+// help (`true`) or why the arguments are wrong (`false`).
+pub enum Choice {
+  Chose(Int, Array[String])
+  Stop(String, Bool)
+}
+
+// What `derives Args` writes for an enum: which of `subs` the first of
+// `list` names. `program` and `about` are for the help.
+pub fn choose(list: Array[String], program: String, about: String, subs: Array[Sub]) -> Choice {
+  let names = subs.map(fn(s: Sub) -> String { s.name })
+  let first = match list.get(0) {
+    Some(a) => a
+    None => return Stop("a command is needed: ${listed(names)}", false)
+  }
+  if first == "--help" || first == "-h" {
+    return Stop(commands_help(program, about, subs), true)
+  }
+  if first.starts_with("-") {
+    return Stop("a command comes first: ${listed(names)}", false)
+  }
+  var rest: Array[String] = []
+  var i = 1
+  while i < list.len() {
+    rest = rest.push(list.at(i))
+    i = i + 1
+  }
+  var k = 0
+  while k < names.len() {
+    if names.at(k) == first {
+      return Chose(k, rest)
+    }
+    k = k + 1
+  }
+  var by_name: Map[String, Bool] = Map.new()
+  for n in names {
+    by_name = by_name.insert(n, true)
+  }
+  Stop("the first argument is not a command: ${listed(names)}${nearest_of(first, by_name, "")}", false)
+}
+
+// What `derives Args` writes for a command with nothing in it
+// (`tool version`): `None` when nothing follows it, and otherwise its
+// help or why that is wrong.
+pub fn alone[T](rest: Array[String], program: String, about: String) -> Option[Parsed[T]] = match rest.get(0) {
+  None => None
+  Some(a) => if a == "--help" || a == "-h" {
+    let head = if about.len() > 0 { "${about}\n\n" } else { "" }
+    Some(Help("${head}Usage: ${program}\n\nOptions:\n  -h, --help  this help"))
+  } else {
+    Some(Wrong("${program} takes no arguments"))
+  }
+}
+
+// `a`, `a or b`, `a, b or c`.
+fn listed(names: Array[String]) -> String {
+  let n = names.len()
+  if n <= 1 {
+    return names.join("")
+  }
+  var out = names.at(0)
+  var i = 1
+  while i < n - 1 {
+    out = out + ", " + names.at(i)
+    i = i + 1
+  }
+  out + " or " + names.at(n - 1)
+}
+
+// The help of a program of commands.
+fn commands_help(program: String, about: String, subs: Array[Sub]) -> String {
+  let head = if about.len() > 0 { "${about}\n\n" } else { "" }
+  let rows = subs.map(fn(s: Sub) -> (String, String) { (s.name, s.help) })
+  "${head}Usage: ${program} <COMMAND>\n\nCommands:\n${table(rows)}\n\nOptions:\n  -h, --help  this help\n\nThe options of a command are in ${program} <COMMAND> --help."
 }
 
 // Runs `f` on the program's arguments as a `T`, and gives the program's exit
@@ -294,8 +384,17 @@ fn is_number(a: String) -> Bool {
   b.len() >= 2 && b.at(0) == 45 && (b.at(1) >= 48 && b.at(1) <= 57 || b.at(1) == 46)
 }
 
-// ", did you mean --x?" for the option nearest `key`, if one is near.
+// "; did you mean --x?" for the option nearest `key`, if one is near.
 fn nearest(key: String, by_name: Map[String, Opt]) -> String {
+  var names: Map[String, Bool] = Map.new()
+  for (name, _) in by_name {
+    names = names.insert(name, true)
+  }
+  nearest_of(key, names, "--")
+}
+
+// "; did you mean x?" for the name nearest `key`, with `prefix` before it.
+fn nearest_of(key: String, by_name: Map[String, Bool], prefix: String) -> String {
   var best = ""
   var least = 3
   for (name, _) in by_name {
@@ -305,7 +404,7 @@ fn nearest(key: String, by_name: Map[String, Opt]) -> String {
       best = name
     }
   }
-  if best.len() > 0 { "; did you mean --${best}?" } else { "" }
+  if best.len() > 0 { "; did you mean ${prefix}${best}?" } else { "" }
 }
 
 // How many letters are put in, taken out or changed to make `a` into `b`.

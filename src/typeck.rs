@@ -128,6 +128,10 @@ pub enum Builtin {
     /// `conn_mark(conn)`: counts the bytes read on the connection from now
     /// (as `std/http` counts a body's).
     ConnMark,
+    /// `conn_peer(conn)`: the address of the other end, left for
+    /// `http_take` as `<ip> <port>`; `-1` for a closed connection. The
+    /// prelude's: `peer_address(conn)`.
+    ConnPeer,
     /// `conn_unmark(conn)`: the bytes read since the mark, or -1 without
     /// one; the count ends.
     ConnUnmark,
@@ -301,7 +305,7 @@ pub const ERROR_CAP: u32 = 512;
 pub const READ_CAP: u32 = 4096;
 
 impl Builtin {
-    pub const ALL: [Builtin; 73] = [
+    pub const ALL: [Builtin; 74] = [
         Builtin::Print,
         Builtin::PrintStr,
         Builtin::Eprint,
@@ -319,6 +323,7 @@ impl Builtin {
         Builtin::SetDeadline,
         Builtin::ConnMark,
         Builtin::ConnUnmark,
+        Builtin::ConnPeer,
         Builtin::NetFailed,
         Builtin::NetError,
         Builtin::DomOpen,
@@ -397,6 +402,7 @@ impl Builtin {
             Builtin::SetDeadline => "set_deadline",
             Builtin::ConnMark => "conn_mark",
             Builtin::ConnUnmark => "conn_unmark",
+            Builtin::ConnPeer => "conn_peer",
             Builtin::NetFailed => "failed",
             Builtin::NetError => "error",
             Builtin::DomOpen => "open",
@@ -629,7 +635,11 @@ impl Builtin {
             Builtin::Accept | Builtin::Port | Builtin::IsOpen | Builtin::CloseListener => {
                 vec![Types::LISTENER]
             }
-            Builtin::Read | Builtin::Close | Builtin::ConnMark | Builtin::ConnUnmark => {
+            Builtin::Read
+            | Builtin::Close
+            | Builtin::ConnMark
+            | Builtin::ConnUnmark
+            | Builtin::ConnPeer => {
                 vec![Types::CONN]
             }
             Builtin::Write => vec![Types::CONN, Types::STRING],
@@ -698,7 +708,7 @@ impl Builtin {
             Builtin::Listen | Builtin::ListenOn => Types::LISTENER,
             Builtin::ReadBytes => Types::BYTES,
             Builtin::Accept => Types::CONN,
-            Builtin::Port | Builtin::ConnUnmark => Types::INT,
+            Builtin::Port | Builtin::ConnUnmark | Builtin::ConnPeer => Types::INT,
             Builtin::Read | Builtin::NetError | Builtin::DomValue => Types::STRING,
             Builtin::NetFailed | Builtin::IsOpen => Types::BOOL,
             Builtin::DomOpen
@@ -7438,6 +7448,12 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                         );
                     }
                     // The clock is read through `Time.now()` and `Instant.now()`.
+                    if b == Builtin::ConnPeer && !self.decl.prelude {
+                        return self.err(
+                            span,
+                            "'conn_peer' is the prelude's; call peer_address(conn)",
+                        );
+                    }
                     if b == Builtin::RandomSecure && !self.decl.prelude {
                         return self.err(
                             span,

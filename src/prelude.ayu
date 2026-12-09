@@ -1155,6 +1155,25 @@ fn env_vars() -> Array[(String, String)] with Env {
   out
 }
 
+// The address of the other end of `conn`: its IP as text (`203.0.113.7`,
+// `2001:db8::1`; an IPv4 address a dual-stack listener maps comes as IPv4)
+// and its port. Read from the socket, so the client cannot make it up; it
+// is not the client a proxy forwarded (std/http reads X-Forwarded-For for
+// that). None once the connection is closed.
+fn peer_address(conn: Conn) -> Option[(String, Int)] with Net {
+  let n = conn_peer(conn)
+  if n < 0 { return None }
+  let text = http_take(n).raw_string()
+  // An IP has no space in it.
+  match text.find(" ") {
+    Some(i) => match text.substring(i + 1, text.len()).to_int() {
+      Some(port) => Some((text.substring(0, i), port))
+      None => None
+    }
+    None => None
+  }
+}
+
 // A random Int from `lo` up to, but not including, `hi`.
 fn random_int(lo: Int, hi: Int) -> Int with Random
   requires lo < hi

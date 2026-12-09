@@ -3978,6 +3978,34 @@ fn echo_server_handles_clients_concurrently() {
     assert_eq!(result, Some(3));
 }
 
+/// `peer_address(conn)` is the other end of the connection as the socket
+/// has it: the client's IP and port, the port the client was given; and
+/// `None` once the connection is closed.
+#[test]
+fn a_connection_knows_its_peer() {
+    use std::net::TcpStream;
+    let src = r#"
+pub fn serve(port: Int) -> Result[Int, String] with Net {
+  let l = listen(port)?
+  let conn = l.accept()?
+  let got = match peer_address(conn) {
+    Some((ip, p)) => if ip == "127.0.0.1" { p } else { -1 }
+    None => -2
+  }
+  conn.close()
+  l.close()
+  Ok(if peer_address(conn).is_none() { got } else { -3 })
+}
+
+pub fn main_serve(port: Int) -> Int with Net = serve(port).unwrap_or(-4)
+"#;
+    let (port, server) = serving(wasm(src), "main_serve", vec![0]);
+    let client = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    let mine = client.local_addr().unwrap().port();
+    let (result, _) = server.join().unwrap().unwrap();
+    assert_eq!(result, Some(i64::from(mine)));
+}
+
 /// `conn.set_deadline(Duration.ms(ms))`: a read that waits past the deadline fails, a
 /// later one at once, and clearing it waits again.
 #[test]

@@ -476,6 +476,14 @@ fn blocking_net_call<T: Data, I: Send + 'static>(
 /// task (on greent, its green thread alone). `listen`, `accept`, `read` and `write` record their
 /// error in the thread's host state instead of trapping; the guest asks
 /// `failed()` and then `error(buffer, capacity)` to build an `Err`.
+/// `ip`, or the IPv4 address it maps (`::ffff:1.2.3.4` is `1.2.3.4`).
+fn unmapped(ip: std::net::IpAddr) -> std::net::IpAddr {
+    match ip {
+        std::net::IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(ip, std::net::IpAddr::V4),
+        v4 => v4,
+    }
+}
+
 pub(super) fn link<T: Data>(linker: &mut Linker<T>) -> Result<()> {
     let m = "ayu:net";
     let e = |e: wasmtime::Error| anyhow!("{e}");
@@ -691,6 +699,48 @@ pub(super) fn link<T: Data>(linker: &mut Linker<T>) -> Result<()> {
                     .get_mut(&(run, c))
                     .and_then(|m| m.since.take())
                     .unwrap_or(-1)
+            },
+        )
+        .map_err(e)?;
+    // The address of the other end, from the accepted socket (getpeername),
+    // so the client cannot make it up; an IPv4 address a dual-stack
+    // listener gives mapped (`::ffff:1.2.3.4`) comes as IPv4. Left for
+    // `take` as `<ip> <port>`, and recorded with the connection.
+    linker
+        .func_wrap(
+            m,
+            "conn_peer",
+            |mut caller: Caller<'_, T>, c: i32| -> wasmtime::Result<i64> {
+                let o = host_call(
+                    &mut caller,
+                    "conn.peer",
+                    || Asked::new(&[Arg::Int(c.into())]),
+                    || {
+                        let addr = SOCKETS
+                            .lock()
+                            .unwrap()
+                            .conns
+                            .get(&c)
+                            .and_then(|s| s.peer_addr().ok());
+                        match addr {
+                            Some(a) => {
+                                let text = format!("{} {}", unmapped(a.ip()), a.port());
+                                Outcome {
+                                    ret: text.len() as i64,
+                                    bytes: text.into_bytes(),
+                                    error: None,
+                                }
+                            }
+                            None => Outcome {
+                                ret: -1,
+                                bytes: Vec::new(),
+                                error: None,
+                            },
+                        }
+                    },
+                )?;
+                caller.data_mut().host().pending = o.bytes;
+                Ok(o.ret)
             },
         )
         .map_err(e)?;

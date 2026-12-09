@@ -104,6 +104,7 @@ checks the documents:
   | --- | --- | --- |
   | ` ```ayu ` | a whole program (imports, items) | it type-checks |
   | ` ```ayu run ` followed by ` ```output ` | a program with `pub fn main` | it runs and prints exactly that |
+  | ` ```ayu run experimental=markup ` followed by ` ```output ` | the same, using experimental features (§13.9) | it runs with them turned on in an `ayu.toml` |
   | ` ```ayu error <text> ` | a program the compiler must refuse | it fails, with `<text>` in the error |
   | ` ```ayu fragment ` | an excerpt: a signature, lines out of context, `...` | it lexes |
   | ` ```ayu later ` | a planned feature | nothing |

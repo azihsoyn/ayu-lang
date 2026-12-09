@@ -3399,11 +3399,20 @@ pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
   `SharedArrayBuffer` and cross-origin isolation. Tracing to the browser's performance
   timeline is also not done yet.
 
-**Markup (a prototype).** A view can be written in the shape of HTML, as an expression.
-Ayu goes inside with `$`, as `${...}` does in a string: a value is `${...}`, and Ayu's own
-`if`, `for` and `match` are `$if`, `$for` and `$match`, whose bodies are markup.
+**Markup (a prototype, experimental).** A view can be written in the shape of HTML, as
+an expression. Ayu goes inside with `$`, as `${...}` does in a string: a value is `${...}`,
+and Ayu's own `if`, `for` and `match` are `$if`, `$for` and `$match`, whose bodies are
+markup. It is the experimental feature `markup` (§13.9): a package that writes it turns it
+on in its `ayu.toml`, and without that the first element is an error, `'markup' is
+experimental; add it to [experimental] features in ayu.toml`. A program given as text (the
+playground) has no `ayu.toml`, so it cannot use markup yet.
 
-```ayu run
+```toml
+[experimental]
+features = ["markup"]
+```
+
+```ayu run experimental=markup
 import "std/html"
 
 struct Item {
@@ -3462,7 +3471,7 @@ pub fn main() with Stdio {
   calls. An error is still about the markup: a value a `${...}` cannot hold is reported
   at the value (`markup cannot show a value of type S: ...`), not as a call of
   `html.nodes`. `html.render(h)` writes a page as HTML text, with `<!DOCTYPE html>`
-  before an `<html>`. `examples/todo.ayu` draws its page in markup.
+  before an `<html>`. `examples/todo` draws its page in markup.
 - **`ayu fmt`** lays out the code around markup and keeps an element as written, its
   lines moved with the line it starts on (not where spaces are content, in `<pre>` and
   `<textarea>`).
@@ -9484,13 +9493,14 @@ features = ["plugin-slots"]
 - **The features.**
   - `otel-development`: an export writes the OpenTelemetry names still in development
     under a version that leaves them out (§12.7): `thread.id` under `otel = "1.45"`.
+  - `markup`: elements written in Ayu code, `<p>${x}</p>`, read into calls of `std/html`
+    (§10.4). Its error is at the first element of a file that writes one.
 - **How one ends.** It becomes stable in a release, and from then on naming it in
   `[experimental]` does nothing but warn that it is no longer needed. Or it is removed,
   and naming it is the error for a name the compiler does not know, saying it was
   removed and why.
 - *(later)* `ayu caps` and `ayu check` list the experimental features a program uses,
-  with the packages that use them. *(later)* The error at the first place a feature is
-  used: no feature yet is used at a place in the code.
+  with the packages that use them.
 ## 14. Roadmap
 
 The order puts each distinguishing feature in early, in a small form, so that real Ayu code

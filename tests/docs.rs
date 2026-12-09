@@ -39,7 +39,9 @@ fn report(what: &str, problems: Vec<String>) {
 /// What an Ayu block's info string asks for.
 enum Check<'a> {
     Compiles,
-    Runs,
+    /// It runs, with these experimental features turned on in an `ayu.toml`
+    /// beside it (`ayu run experimental=markup`).
+    Runs(Vec<&'a str>),
     Fails(&'a str),
     Lexes,
     Nothing,
@@ -53,7 +55,11 @@ fn check_of(info: &str) -> Option<Check<'_>> {
     let rest = rest.trim();
     Some(match rest.split_once(' ').unwrap_or((rest, "")) {
         ("", _) => Check::Compiles,
-        ("run", "") => Check::Runs,
+        ("run", "") => Check::Runs(Vec::new()),
+        ("run", more) => match more.trim().strip_prefix("experimental=") {
+            Some(names) => Check::Runs(names.split(',').collect()),
+            None => panic!("unknown tag in ```{info}"),
+        },
         ("error", text) => Check::Fails(text.trim()),
         ("fragment", "") => Check::Lexes,
         ("later", "") => Check::Nothing,
@@ -61,9 +67,23 @@ fn check_of(info: &str) -> Option<Check<'_>> {
     })
 }
 
-/// A scratch file for a block's program.
-fn scratch(name: &str, source: &str) -> PathBuf {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("docs");
+/// A scratch file for a block's program. One that turns on experimental
+/// features is a project of its own, with an `ayu.toml` that names them.
+fn scratch(name: &str, source: &str, features: &[&str]) -> PathBuf {
+    let mut dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("docs");
+    if !features.is_empty() {
+        dir = dir.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        let names: Vec<String> = features.iter().map(|f| format!("{f:?}")).collect();
+        std::fs::write(
+            dir.join("ayu.toml"),
+            format!(
+                "[package]\nname = \"docs\"\nversion = \"0.1.0\"\nayu = \"0.1\"\n\n[experimental]\nfeatures = [{}]\n",
+                names.join(", ")
+            ),
+        )
+        .unwrap();
+    }
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join(format!("{name}.ayu"));
     std::fs::write(&path, source).unwrap();
@@ -117,7 +137,7 @@ fn check_block(doc: &str, block: &Block, next: Option<&Block>, problems: &mut Ve
             }
         }
         Check::Nothing => {}
-        Check::Runs => {
+        Check::Runs(features) => {
             let Some(output) = next.filter(|b| b.info == "output") else {
                 problems.push(format!(
                     "{at}: ```ayu run without an ```output block after it"
@@ -127,7 +147,7 @@ fn check_block(doc: &str, block: &Block, next: Option<&Block>, problems: &mut Ve
             let name = format!("{}-{}", doc.replace('.', "_"), block.line);
             let out = Command::new(env!("CARGO_BIN_EXE_ayu"))
                 .arg("run")
-                .arg(scratch(&name, &block.body))
+                .arg(scratch(&name, &block.body, &features))
                 .env("AYU_NO_CACHE", "1")
                 .output()
                 .unwrap();

@@ -53,6 +53,7 @@ pub fn load_versioned(
         },
         module_versions: HashMap::new(),
         module_features: Vec::new(),
+        features: features.clone(),
         text: false,
         done: HashSet::new(),
         stack: Vec::new(),
@@ -126,6 +127,8 @@ pub fn load_text_into(src: &str, files: &mut Vec<PathBuf>) -> Result<Program, Co
         versions: Versions::default(),
         module_versions: HashMap::new(),
         module_features: Vec::new(),
+        // A program given as text has no ayu.toml to turn features on.
+        features: experimental::Enabled::default(),
         text: true,
         done: HashSet::new(),
         stack: Vec::new(),
@@ -210,6 +213,8 @@ struct Loader<'a> {
     /// The experimental features each module turns on, by its path, which
     /// the project must turn on too (SPEC §13.9).
     module_features: Vec<(String, experimental::Enabled)>,
+    /// The experimental features the project turns on.
+    features: experimental::Enabled,
     /// The program was given as text: only standard packages can be imported.
     text: bool,
     /// Packages already loaded, by import path.
@@ -235,11 +240,34 @@ impl Loader<'_> {
         }
         self.stack.push(path.to_string());
         let mut items = Vec::new();
+        // What this package's own manifest turns on: the project's for its
+        // packages, a module's for its; the standard packages use none.
+        let features = if path.starts_with("std/") {
+            experimental::Enabled::default()
+        } else if module.is_empty() {
+            self.features.clone()
+        } else {
+            self.module_features
+                .iter()
+                .find(|(m, _)| m == module)
+                .map(|(_, f)| f.clone())
+                .unwrap_or_default()
+        };
         for (source, text) in sources {
             let file = self.files.len() as u32;
             self.files.push(source.clone());
-            let program =
-                parser::parse_versioned(lexer::lex_file(text, file)?, text, module, lang)?;
+            let tokens = lexer::lex_file(text, file)?;
+            if !features.has(experimental::MARKUP)
+                && let Some(t) = tokens
+                    .iter()
+                    .find(|t| matches!(t.tok, lexer::Tok::MarkupOpen(_)))
+            {
+                return Err(CompileError::new(
+                    t.span,
+                    experimental::not_turned_on(experimental::MARKUP),
+                ));
+            }
+            let program = parser::parse_versioned(tokens, text, module, lang)?;
             for import in &program.imports {
                 self.import(&import.path, module, import.span)?;
             }

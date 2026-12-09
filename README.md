@@ -87,7 +87,7 @@ cargo run -- check --json --verify examples/contracts.ayu   # ...and each contra
 cargo run -- run examples/contracts.ayu --verify   # leave out the run-time checks that are proved
 cargo run -- build examples/fib.ayu -o fib.wasm
 cargo run -- build examples/fib.ayu --target web   # a page: examples/fib-web/index.html, ayu.js, fib.wasm
-cargo run -- build examples/todo.ayu --target web  # a web app in the style of Elm (std/html); `ayu test` runs its logic
+cargo run -- build examples/todo --target web  # a web app in the style of Elm (std/html); `ayu test` runs its logic
 cargo run -- run examples/json.ayu          # std/json: values to JSON text, and text to typed values, with errors that say where
 cargo run -- run examples/base64.ayu        # std/base64: bytes as text and back, read one way only
 cargo run -- run examples/gzip.ayu          # std/gzip: gzip written the same every time, and read up to a limit, and checked

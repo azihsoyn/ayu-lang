@@ -7214,7 +7214,7 @@ not a URL: the URL has a user before its host (`user@host`): what proves who cal
   against a base (RFC 3986 §5).
 - `examples/url.ayu` tests each of the above.
 
-**`std/uuid`** is UUIDs as RFC 9562 writes them. It is pure.
+**`std/uuid`** is UUIDs as RFC 9562 writes them. Reading and writing them is pure.
 
 ```ayu
 import "std/json"
@@ -7243,8 +7243,14 @@ fn when(text: String) -> Result[Option[Time], uuid.Error] {
   struct that `derives Json` (as its text), and a parameter of `std/db`, a `uuid` column
   being read back as a `Uuid` field. `id.to_bytes()` and `uuid.from_bytes(b)` are its 16
   bytes.
-- *(later)* `uuid.v4()` and `uuid.v7()` make one, from the system's secure random bytes,
-  which the runtime does not give yet. Not made: the other versions (v1, v3, v5, v6, v8),
+- **`uuid.v4()` and `uuid.v7()` make one** (`with Random`, and `v7` `with Clock`), from
+  `random_bytes` (§6.1): the system's secure random bytes, which a recording keeps and
+  `ayu test` draws from its seed, so a test gets the same UUIDs each time. A v4 is 122
+  random bits. A v7 is the milliseconds since 1970, then the rest of the millisecond in
+  12 bits (RFC 9562's method 3), then 62 random bits: ones made in one millisecond are
+  in order to a quarter of a microsecond, and two made closer are in either order, since
+  nothing is kept between calls. A UUID is not a secret; a token is `secure_bytes`.
+- Not made: the other versions (v1, v3, v5, v6, v8),
   which v4 and v7 do the work of; ULID, which is no standard (a package, under `x/`).
 - `examples/uuid.ayu` tests each of the above; its readings, versions, bytes, order and
   times are those of Go's `google/uuid` on 3,500 UUIDs.

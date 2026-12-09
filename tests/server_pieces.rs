@@ -177,7 +177,14 @@ fn past_max_blob_a_servers_body_is_kept_by_its_hashes() {
     assert!(!hashed.is_empty(), "{text}");
     let (ok, _, err) = dir.ayu(&["replay", "run.ayurec"]);
     assert!(!ok);
-    let sha = &hashed[0][1..hashed[0].find(':').unwrap()];
+    // The replay stops at the first hashed piece it reaches, which need
+    // not be the first in the file: the bodies are read by tasks of their
+    // own, and how a body falls into reads differs from run to run.
+    let sha = hashed
+        .iter()
+        .map(|p| &p[1..p.find(':').unwrap()])
+        .find(|sha| err.contains(&format!("sha256 {sha},")))
+        .unwrap_or_else(|| panic!("no hashed piece of {hashed:?} named in: {err}"));
     assert!(
         err.contains("the replay stopped: read_bytes(")
             && err.contains(&format!(

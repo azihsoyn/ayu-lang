@@ -9,6 +9,7 @@
 //! either it only compiles programs, and builds for wasm32: the site's playground
 //! is the compiler in a page.
 
+pub mod a11y;
 #[cfg(feature = "run")]
 pub mod admin;
 pub mod ast;

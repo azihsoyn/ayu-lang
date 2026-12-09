@@ -66,6 +66,7 @@ pub fn load_versioned(
     }
     crate::derived::resolve(&mut loader.items)?;
     crate::budget::check(&loader.items, &loader.deps)?;
+    crate::a11y::check(&loader.items)?;
     let program = Program {
         imports: Vec::new(),
         items: loader.items,
@@ -137,6 +138,7 @@ pub fn load_text_into(src: &str, files: &mut Vec<PathBuf>) -> Result<Program, Co
     let source = [(PathBuf::from("<text>"), src.to_string())];
     loader.package("", "", lang_version::CURRENT, &source)?;
     crate::derived::resolve(&mut loader.items)?;
+    crate::a11y::check(&loader.items)?;
     Ok(Program {
         imports: Vec::new(),
         items: loader.items,

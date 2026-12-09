@@ -3543,6 +3543,14 @@ pub fn main() with Stdio {
   lines); a line that starts with a closer (`</p>`, `}`, `/>`) is one level less. Where
   spaces are content it keeps them: inside `<pre>` and `<textarea>`, and the lines of a
   text after its first. It does not break or join lines.
+- **Accessibility.** What a person cannot do with markup is a compile error where it is
+  written, with nothing to silence it. A pressing event (`onclick`, `ondblclick`,
+  `onkeydown`, `onkeyup`, `onkeypress`) is only on an element a keyboard reaches and a
+  screen reader names (`a`, `button`, `input`, `select`, `textarea`, `summary`,
+  `option`): `<li onclick=${...}>` is `onclick on <li> needs a mouse: ...; put the event
+  on a <button> (or an <a href>, an <input>) inside it`. An `<img>` has `alt`, which says
+  what it shows, or `alt=""` for one that only decorates. *(later)* A name for every
+  input, content rules (a `div` in a `p`), and the rest of §10.8's list.
 - **Markup without events.** Markup whose message type nothing decides (it has no event,
   and is not where an `Html[M]` is expected) is an `Html[()]`, so `let p = <p>hi</p>` needs
   no annotation. *(later)* An `Html` that can have no messages, so that an event on a
@@ -4414,8 +4422,9 @@ messages, so the invariant is true but not inductive, or the bug is far.
   states an app reaches from `init` can be explored, as §8.5 explores interleavings: a
   catalog of the screens the app really reaches, including those nobody drew (an empty
   list with a delete button, a form being saved twice). `html.screens` (§10.4) is a first
-  version, in a test: on `examples/todo` it finds 7 pages within 4 steps, and that a row
-  is toggled by `click li "[ ] milk"`, an element a keyboard cannot press. *(later)* A
+  version, in a test: on `examples/todo` it finds 7 pages within 4 steps. It found that a
+  row was toggled by `click li "[ ] milk"`, an element a keyboard cannot press, which
+  is now an error (§10.4, "Accessibility"); the row has a button. *(later)* A
   command that writes the catalog, messages that no page sends, and `ayu diff` for the
   UI, which says what a change does to the screens ("this changes the screen when the
   cart is empty; the other 37 states draw the same").
@@ -4461,7 +4470,7 @@ Markup (§10.4) is strict going in and standard HTML coming out. What plain HTML
 - **Accessibility as types.** Attributes typed per element, so the clear cases are type
   errors that nothing silences: an event only on what can be pressed (not `<div
   onclick>`), `alt` on `img` (`alt=""` said outright for decoration), a name for every
-  input. Judgments (the order of headings) are lint findings (§12.3); what needs a drawn
+  input. The first two are built, for markup (§10.4). Judgments (the order of headings) are lint findings (§12.3); what needs a drawn
   page (contrast) is checked on every reachable screen. Content rules too: a `div` in a
   `p`, an `li` outside a list.
 - **Operations by role.** A button is activated, a textbox filled, a dialog dismissed, as

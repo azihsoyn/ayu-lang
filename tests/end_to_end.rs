@@ -8724,14 +8724,16 @@ console.log(lines.join("\n"));
     assert!(lines[0].contains("<ul></ul><p>0 left "), "{}", lines[0]);
     assert!(
         lines[1].contains(
-            r#"<li class="done" onclick="2">[x] milk</li><li class="" onclick="3">[ ] eggs 🥚</li>"#
+            r#"<li class="done"><button type="button" onclick="2">[x] milk</button></li><li class=""><button type="button" onclick="3">[ ] eggs 🥚</button></li>"#
         ),
         "{}",
         lines[1]
     );
     assert!(lines[1].contains("1 left"), "{}", lines[1]);
     assert!(
-        lines[2].contains(r#"<ul><li class="" onclick="2">[ ] eggs 🥚</li></ul>"#),
+        lines[2].contains(
+            r#"<ul><li class=""><button type="button" onclick="2">[ ] eggs 🥚</button></li></ul>"#
+        ),
         "{}",
         lines[2]
     );

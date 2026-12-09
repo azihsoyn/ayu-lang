@@ -163,7 +163,9 @@ fn put_quoted(out: Bytes, s: String) -> Bytes {
   let b = s.to_bytes()
   var o = out.push(34)
   var i = 0
-  while i < b.len() {
+  while i < b.len()
+    invariant 0 <= i
+  {
     let c = byte(b, i)
     if c == 34 || c == 92 {
       o = o.push(92).push(c)
@@ -184,7 +186,10 @@ fn put_quoted(out: Bytes, s: String) -> Bytes {
 }
 
 // The byte of the hexadecimal digit for `n`.
-fn hex_digit(n: Int) -> Int = if n < 10 { 48 + n } else { 87 + n }
+fn hex_digit(n: Int) -> Int
+  requires 0 <= n && n < 16
+  ensures 48 <= result && result <= 102
+  = if n < 10 { 48 + n } else { 87 + n }
 
 // ---------------------------------------------------------------- parsing
 
@@ -217,11 +222,18 @@ pub fn parse_bytes(b: Bytes) -> Result[Value, Error] {
 }
 
 // An error in the text at byte `at`, with its line and column.
-fn syntax[T](b: Bytes, at: Int, what: String) -> Result[T, Error] {
+fn syntax[T](b: Bytes, at: Int, what: String) -> Result[T, Error]
+  ensures match result {
+    Ok(_) => false,
+    Err(_) => true,
+  }
+{
   var line = 1
   var col = 1
   var i = 0
-  while i < at && i < b.len() {
+  while i < at && i < b.len()
+    invariant 0 <= i && i <= b.len() && 1 <= line && line <= i + 1 && 1 <= col && col <= i + 1
+  {
     let c = byte(b, i)
     if c == 10 {
       line = line + 1
@@ -236,10 +248,10 @@ fn syntax[T](b: Bytes, at: Int, what: String) -> Result[T, Error] {
 }
 
 // The byte at `i`, or -1 after the end.
-fn byte(b: Bytes, i: Int) -> Int = match b.get(i) {
-  Some(c) => c
-  None => -1
-}
+fn byte(b: Bytes, i: Int) -> Int
+  ensures -1 <= result && result <= 255
+  ensures (0 <= i && i < b.len()) == (result >= 0)
+  = if 0 <= i && i < b.len() { b.at(i) } else { -1 }
 
 fn skip(b: Bytes, from: Int) -> Int {
   var i = from
@@ -251,7 +263,9 @@ fn skip(b: Bytes, from: Int) -> Int {
 
 fn is_space(c: Int) -> Bool = c == 32 || c == 10 || c == 13 || c == 9
 
-fn is_digit(c: Int) -> Bool = c >= 48 && c <= 57
+fn is_digit(c: Int) -> Bool
+  ensures result == (c >= 48 && c <= 57)
+  = c >= 48 && c <= 57
 
 fn element(b: Bytes, i: Int, depth: Int) -> Result[Parsed, Error] {
   let c = byte(b, i)
@@ -352,10 +366,14 @@ fn object(b: Bytes, start: Int, depth: Int) -> Result[Parsed, Error] {
 }
 
 // A string, after its opening quote.
-fn quoted(b: Bytes, start: Int) -> Result[Text, Error] {
+fn quoted(b: Bytes, start: Int) -> Result[Text, Error]
+  requires 1 <= start && start <= b.len()
+{
   var i = start
   // Without escapes, the text is the bytes as they are.
-  while true {
+  while true
+    invariant start <= i && i <= b.len()
+  {
     let c = byte(b, i)
     if c == 34 {
       return utf8(b, start, b.subbytes(start, i), i + 1)
@@ -380,10 +398,14 @@ fn utf8(b: Bytes, start: Int, bytes: Bytes, next: Int) -> Result[Text, Error] = 
 }
 
 // A string with escapes: `from` is its first escape.
-fn escaped(b: Bytes, start: Int, from: Int) -> Result[Text, Error] {
+fn escaped(b: Bytes, start: Int, from: Int) -> Result[Text, Error]
+  requires 1 <= start && start <= from && from <= b.len()
+{
   var out = b.subbytes(start, from)
   var i = from
-  while true {
+  while true
+    invariant from <= i && i <= b.len()
+  {
     let c = byte(b, i)
     if c == 34 {
       return utf8(b, start, out, i + 1)
@@ -417,22 +439,25 @@ fn escaped(b: Bytes, start: Int, from: Int) -> Result[Text, Error] {
 }
 
 // The byte an escape letter stands for, or -1.
-fn simple_escape(e: Int) -> Int =
-  if e == 34 || e == 92 || e == 47 {
-    e
-  } else if e == 98 {
-    8
-  } else if e == 102 {
-    12
-  } else if e == 110 {
-    10
-  } else if e == 114 {
-    13
-  } else if e == 116 {
-    9
-  } else {
-    -1
-  }
+fn simple_escape(e: Int) -> Int
+  ensures -1 <= result && result <= 127
+  ensures result < 0 || e >= 0
+  =
+    if e == 34 || e == 92 || e == 47 {
+      e
+    } else if e == 98 {
+      8
+    } else if e == 102 {
+      12
+    } else if e == 110 {
+      10
+    } else if e == 114 {
+      13
+    } else if e == 116 {
+      9
+    } else {
+      -1
+    }
 
 struct Code {
   value: Int
@@ -441,7 +466,13 @@ struct Code {
 
 // The character of the `\uXXXX` at `i`, or of the pair of them that stands
 // for a character above U+FFFF.
-fn unicode(b: Bytes, i: Int) -> Result[Code, Error] {
+fn unicode(b: Bytes, i: Int) -> Result[Code, Error]
+  requires 0 <= i && i < b.len() - 1
+  ensures match result {
+    Ok(c) => 0 <= c.value && c.value <= 1114111 && i < c.next && c.next <= b.len(),
+    Err(_) => true,
+  }
+{
   let high = hex4(b, i + 2)
   if high < 0 {
     return syntax(b, i, "\\u needs four hexadecimal digits")
@@ -460,39 +491,47 @@ fn unicode(b: Bytes, i: Int) -> Result[Code, Error] {
 }
 
 // The number written by the four hexadecimal digits at `i`, or -1.
-fn hex4(b: Bytes, i: Int) -> Int {
-  var n = 0
-  for k in 0..4 {
-    let d = hex_value(byte(b, i + k))
-    if d < 0 {
-      return -1
-    }
-    n = n * 16 + d
+fn hex4(b: Bytes, i: Int) -> Int
+  requires 0 <= i && i <= b.len()
+  ensures -1 <= result && result <= 65535
+  ensures result < 0 || i + 4 <= b.len()
+{
+  let d0 = hex_value(byte(b, i))
+  let d1 = hex_value(byte(b, i + 1))
+  let d2 = hex_value(byte(b, i + 2))
+  let d3 = hex_value(byte(b, i + 3))
+  if d0 < 0 || d1 < 0 || d2 < 0 || d3 < 0 {
+    return -1
   }
-  n
+  ((d0 * 16 + d1) * 16 + d2) * 16 + d3
 }
 
-fn hex_value(c: Int) -> Int =
-  if is_digit(c) {
-    c - 48
-  } else if c >= 97 && c <= 102 {
-    c - 87
-  } else if c >= 65 && c <= 70 {
-    c - 55
-  } else {
-    -1
-  }
+fn hex_value(c: Int) -> Int
+  ensures -1 <= result && result <= 15
+  ensures result < 0 || c >= 0
+  =
+    if is_digit(c) {
+      c - 48
+    } else if c >= 97 && c <= 102 {
+      c - 87
+    } else if c >= 65 && c <= 70 {
+      c - 55
+    } else {
+      -1
+    }
 
-fn push_utf8(out: Bytes, c: Int) -> Bytes =
-  if c < 128 {
-    out.push(c)
-  } else if c < 2048 {
-    out.push(192 + c / 64).push(128 + c % 64)
-  } else if c < 65536 {
-    out.push(224 + c / 4096).push(128 + c / 64 % 64).push(128 + c % 64)
-  } else {
-    out.push(240 + c / 262144).push(128 + c / 4096 % 64).push(128 + c / 64 % 64).push(128 + c % 64)
-  }
+fn push_utf8(out: Bytes, c: Int) -> Bytes
+  requires 0 <= c && c <= 1114111
+  =
+    if c < 128 {
+      out.push(c)
+    } else if c < 2048 {
+      out.push(192 + c / 64).push(128 + c % 64)
+    } else if c < 65536 {
+      out.push(224 + c / 4096).push(128 + c / 64 % 64).push(128 + c % 64)
+    } else {
+      out.push(240 + c / 262144).push(128 + c / 4096 % 64).push(128 + c / 64 % 64).push(128 + c % 64)
+    }
 
 // A number: `-`? digits (`.` digits)? ((`e` | `E`) (`+` | `-`)? digits)?
 fn number(b: Bytes, start: Int) -> Result[Parsed, Error] {
@@ -625,7 +664,9 @@ fn spelled_as_float(b: Bytes, from: Int, to: Int) -> Bool {
 
 // Whether the digits from `from` to `to` are the whole number that `x` is
 // written as: `x`'s shortest digits and zeros after them.
-fn same_whole(b: Bytes, from: Int, to: Int, x: Float) -> Bool {
+fn same_whole(b: Bytes, from: Int, to: Int, x: Float) -> Bool
+  requires 0 <= from && from <= to && to <= b.len()
+{
   let t = shortest(x).to_bytes()
   // The digits of `t` without its point, and how many are before the
   // point once the exponent is counted.
@@ -633,7 +674,9 @@ fn same_whole(b: Bytes, from: Int, to: Int, x: Float) -> Bool {
   var before = 0
   var seen_point = false
   var j = 0
-  while j < t.len() && byte(t, j) != 101 {
+  while j < t.len() && byte(t, j) != 101
+    invariant 0 <= j && 0 <= before && before <= j
+  {
     if byte(t, j) == 46 {
       seen_point = true
     } else {
@@ -647,7 +690,10 @@ fn same_whole(b: Bytes, from: Int, to: Int, x: Float) -> Bool {
   if j < t.len() {
     var e = 0
     j = j + 1
-    while j < t.len() {
+    // A Float's exponent has three digits at most.
+    while j < t.len() && e < 100000 && is_digit(byte(t, j))
+      invariant 0 <= e && e < 1000000
+    {
       e = e * 10 + (byte(t, j) - 48)
       j = j + 1
     }
@@ -804,10 +850,10 @@ struct Parts {
 }
 
 // The digit at `i`: past the end, the digits go on as zeros.
-fn digit(d: Bytes, i: Int) -> Int = match d.get(i) {
-  Some(c) => c
-  None => 0
-}
+// A digit of `d`, which holds digits (0 to 9), or 0 past its end.
+fn digit(d: Bytes, i: Int) -> Int
+  ensures 0 <= result && result <= 9
+  = if 0 <= i && i < d.len() { d.at(i) % 10 } else { 0 }
 
 // -1, 0 or 1 as `a` is below, equal to or above `b`.
 fn compare(a: Digits, b: Digits) -> Int {
@@ -829,27 +875,41 @@ fn compare(a: Digits, b: Digits) -> Int {
 
 // Multiplying and dividing by a power of two is exact, so these take a
 // Float apart and put it together without rounding.
-fn parts(a: Float) -> Parts {
+fn parts(a: Float) -> Parts
+  ensures -1074 <= result.q && result.q < 1056
+  ensures -9007199254740992 < result.m && result.m < 9007199254740992
+{
   let two32 = 4294967296.0
   var x = a
   var q = 0
-  while x >= 9007199254740992.0 * two32 {
+  // A finite Float's exponent is below 1024; the bound also ends the loops
+  // for an infinity.
+  while x >= 9007199254740992.0 * two32 && q < 1024
+    invariant 0 <= q && q < 1056
+  {
     x = x / two32
     q = q + 32
   }
-  while x >= 9007199254740992.0 {
+  while x >= 9007199254740992.0 && q < 1024
+    invariant 0 <= q && q < 1056
+  {
     x = x / 2.0
     q = q + 1
   }
-  while x < 1048576.0 && q - 32 >= -1074 {
+  while x < 1048576.0 && q - 32 >= -1074
+    invariant -1074 <= q && q < 1056
+  {
     x = x * two32
     q = q - 32
   }
-  while x < 4503599627370496.0 && q > -1074 {
+  while x < 4503599627370496.0 && q > -1074
+    invariant -1074 <= q && q < 1056
+  {
     x = x * 2.0
     q = q - 1
   }
-  Parts { m: x.to_int(), q: q }
+  // Below 2^53 by now; the `%` says so to the verifier.
+  Parts { m: x.to_int() % 9007199254740992, q: q }
 }
 
 fn float_of(p: Parts) -> Float {
@@ -885,14 +945,24 @@ fn before(p: Parts) -> Parts =
 
 // Halfway from `p` to the Float after it, and to the one before it: numbers
 // between the two are nearer to `p` than to any other Float.
-fn half_up(p: Parts) -> Digits = in_full(2 * p.m + 1, p.q - 1)
+fn half_up(p: Parts) -> Digits
+  requires -1074 <= p.q && p.q < 1056
+  requires -9007199254740992 < p.m && p.m < 9007199254740992
+  = in_full(2 * p.m + 1, p.q - 1)
 
-fn half_down(p: Parts) -> Digits =
-  if p.m == 4503599627370496 && p.q > -1074 { in_full(18014398509481983, p.q - 2) } else { in_full(2 * p.m - 1, p.q - 1) }
+fn half_down(p: Parts) -> Digits
+  requires -1074 <= p.q && p.q < 1056
+  requires -9007199254740992 < p.m && p.m < 9007199254740992
+  =
+    if p.m == 4503599627370496 && p.q > -1074 { in_full(18014398509481983, p.q - 2) } else { in_full(2 * p.m - 1, p.q - 1) }
 
 // m * 2^q, every digit of it. For a q below zero that is m * 5^-q with the
 // point moved: 2^q = 5^-q / 10^-q. The number is kept nine digits to an Int.
-fn in_full(m: Int, q: Int) -> Digits {
+fn in_full(m: Int, q: Int) -> Digits
+  requires -1100 <= q && q < 1100
+  ensures result.point <= result.digits.len()
+  ensures result.point >= -1100
+{
   let base = 1000000000
   var limbs: Array[Int] = Array.new().push(m % base).push(m / base % base).push(m / base / base)
   var left = if q < 0 { -q } else { q }
@@ -910,11 +980,13 @@ fn in_full(m: Int, q: Int) -> Digits {
   }
   var digits = Bytes.new()
   var i = limbs.len() - 1
-  while i >= 0 {
+  while i >= 0
+    invariant i < limbs.len()
+  {
     let limb = limbs.at(i)
     var place = base / 10
     while place > 0 {
-      let d = limb / place % 10
+      let d = place_digit(limb, place)
       if digits.len() > 0 || d > 0 {
         digits = digits.push(d)
       }
@@ -925,12 +997,25 @@ fn in_full(m: Int, q: Int) -> Digits {
   Digits { digits: digits, point: digits.len() + (if q < 0 { q } else { 0 }) }
 }
 
-fn times(limbs: Array[Int], by: Int) -> Array[Int] {
+// The decimal digit of `limb` at `place`. A limb is never below 0; the
+// `+ 10` says to the verifier that the digit is not either.
+fn place_digit(limb: Int, place: Int) -> Int
+  requires place > 0
+  ensures 0 <= result && result <= 9
+  = (limb / place % 10 + 10) % 10
+
+fn times(limbs: Array[Int], by: Int) -> Array[Int]
+  requires 0 < by && by < 1000000000
+{
   var out = limbs
   var carry = 0
   var i = 0
-  while i < out.len() {
-    let t = out.at(i) * by + carry
+  while i < out.len()
+    invariant 0 <= i
+    invariant -2000000000 < carry && carry < 2000000000
+  {
+    // A limb is below 10^9; the `%` says so to the verifier.
+    let t = out.at(i) % 1000000000 * by + carry
     out = out.set(i, t % 1000000000)
     carry = t / 1000000000
     i = i + 1
@@ -1000,7 +1085,10 @@ fn decimal_of(b: Bytes, from: Int, exponent: Int) -> Digits {
 }
 
 // `v` to `n` digits, the nearest; halfway goes to the even digit.
-fn rounded(v: Digits, n: Int) -> Digits {
+fn rounded(v: Digits, n: Int) -> Digits
+  requires 1 <= n && v.point < 9000000000
+  ensures result.point <= v.point + 1
+{
   if v.digits.len() <= n {
     return v
   }
@@ -1019,7 +1107,9 @@ fn rounded(v: Digits, n: Int) -> Digits {
     return Digits { digits: out, point: v.point }
   }
   var i = n - 1
-  while i >= 0 {
+  while i >= 0
+    invariant i < out.len()
+  {
     let d = digit(out, i)
     if d < 9 {
       return Digits { digits: out.set(i, d + 1), point: v.point }
@@ -1134,7 +1224,9 @@ fn shortest_in_full(a: Float) -> String {
   let low = half_down(p)
   let high = half_up(p)
   var n = 1
-  while n < 17 {
+  while n < 17
+    invariant 1 <= n
+  {
     let r = rounded(value, n)
     let l = compare(r, low)
     let h = compare(r, high)

@@ -1,0 +1,9 @@
+// A program that imports std/json checks std/json's contracts too: none may
+// fail, or every program that reads JSON would fail `ayu check --verify` for
+// a reason its author cannot fix. What stays unchecked is the Float code,
+// which the verifier does not model yet.
+import "std/json"
+
+pub fn main() with Stdio {
+  print(json.write(1))
+}

@@ -49,14 +49,33 @@ pub struct Feature {
 /// under a version that leaves them out (`thread.id` under 1.45, §12.7).
 pub const OTEL_DEVELOPMENT: &str = "otel-development";
 
+/// `markup`: elements written in Ayu code, `<p>${x}</p>`, read into calls of
+/// `std/html` (SPEC §10.4).
+pub const MARKUP: &str = "markup";
+
 /// Every experimental feature, the ended ones included, oldest first.
-pub const FEATURES: &[Feature] = &[Feature {
-    name: OTEL_DEVELOPMENT,
-    covers: "names that OpenTelemetry has in development, in what a program exports: \
-             `thread.id` under [standards] otel = \"1.45\" (SPEC §12.7)",
-    since: "0.1.0",
-    state: State::Experimental,
-}];
+pub const FEATURES: &[Feature] = &[
+    Feature {
+        name: OTEL_DEVELOPMENT,
+        covers: "names that OpenTelemetry has in development, in what a program exports: \
+                 `thread.id` under [standards] otel = \"1.45\" (SPEC §12.7)",
+        since: "0.1.0",
+        state: State::Experimental,
+    },
+    Feature {
+        name: MARKUP,
+        covers: "syntax: markup in Ayu code, `<p>${x}</p>` with `$if`, `$for` and `$match`, \
+                 read into calls of std/html (SPEC §10.4)",
+        since: "0.1.0",
+        state: State::Experimental,
+    },
+];
+
+/// The error for using `feature` where it is not turned on, at the first
+/// place it is used.
+pub fn not_turned_on(feature: &str) -> String {
+    format!("'{feature}' is experimental; add it to [experimental] features in ayu.toml")
+}
 
 /// The feature named `name`, if the compiler knows it.
 pub fn find(name: &str) -> Option<&'static Feature> {
@@ -258,7 +277,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(
             e,
-            "ayu.toml: 'plugin-slots' is not an experimental feature; the compiler knows otel-development"
+            "ayu.toml: 'plugin-slots' is not an experimental feature; the compiler knows otel-development, markup"
         );
         let e = turned_on("[experimental]\nfeatures = \"x\"\n", "ayu.toml").unwrap_err();
         assert!(e.contains("is a list of names"), "{e}");

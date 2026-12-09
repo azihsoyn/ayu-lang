@@ -1,0 +1,12 @@
+# The project root: imports are directories relative to this file.
+[package]
+name = "todo"
+version = "0.1.0"
+ayu = "0.1"
+
+[standards]
+otel = "1.45"
+
+# The view is written in markup (SPEC §10.4), which is experimental (§13.9).
+[experimental]
+features = ["markup"]

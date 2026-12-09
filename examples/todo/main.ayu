@@ -1,4 +1,4 @@
-// A to-do list for the web: `ayu build examples/todo.ayu --target web`, then
+// A to-do list for the web: `ayu build examples/todo --target web`, then
 // serve examples/todo-web/ and open it.
 
 import "std/html"

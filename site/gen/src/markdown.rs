@@ -9,6 +9,7 @@
 //! | --- | --- | --- |
 //! | `ayu` | a whole program | it type-checks |
 //! | `ayu run` | a program, followed by an `output` block | it runs and prints that output |
+//! | `ayu run experimental=a,b` | the same, using experimental features (SPEC §13.9) | it runs with them turned on; the playground cannot |
 //! | `ayu error <text>` | a program the compiler refuses | it fails to compile, with `<text>` in the message |
 //! | `ayu fragment` | an excerpt: a signature, a few lines out of context | it lexes |
 //! | `ayu later` | a planned feature | not checked |

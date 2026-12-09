@@ -4900,6 +4900,13 @@ of OpenTelemetry, but never changes what an exporting program sends without bein
   `otel = { version = "1.30", also = "1.26" }` writes each renamed attribute under both
   names (as OpenTelemetry's SDKs do with `OTEL_SEMCONV_STABILITY_OPT_IN=.../dup`), and
   the `schemaUrl` is the newer version's. Then `otel = "1.30"` drops the old names.
+- **Stable names only, by default.** The conventions guarantee that a name marked
+  stable is not renamed before their 2.0; a name still in development may change in
+  any of their releases (about one every six weeks). So Ayu writes stable names (HTTP's
+  since 1.23, `code.*` since 1.33), and a name in development only behind
+  `[experimental]` (§16), marked as such in the table. The first move is from the
+  `code.*` names Ayu writes today, which 1.33 replaced with `code.file.path`,
+  `code.function.name` and `code.line.number`.
 - **Ayu's own names** (what the conventions do not name, such as a task's parking) are
   under `ayu.` and follow the same rules.
 - **Watching for new versions.** The repository's weekly audit compares the latest

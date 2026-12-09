@@ -1,0 +1,46 @@
+// A call to a small helper of the same package, with no effects, loops or
+// recursion, is read through: its body says what an `ensures` restating it
+// would have.
+
+fn byte(b: Bytes, i: Int) -> Int = match b.get(i) {
+  Some(c) => c
+  None => -1
+}
+
+fn is_digit(c: Int) -> Bool = c >= 48 && c <= 57
+
+fn digit(c: Int) -> Int = if is_digit(c) { c - 48 } else { -1 }
+
+// No `ensures` on `byte` or `digit`: their bodies give the ranges.
+fn first(b: Bytes) -> Int
+  ensures -1 <= result && result <= 255
+= byte(b, 0)
+
+fn value(b: Bytes, i: Int) -> Int
+  ensures -1 <= result && result <= 9
+= digit(byte(b, i))
+
+fn copied(b: Bytes) -> Bytes {
+  var out = Bytes.new()
+  if b.len() > 0 {
+    out = out.push(byte(b, 0))
+  }
+  out
+}
+
+// What the body does not say is not proved.
+fn wrong(b: Bytes) -> Int
+  ensures result >= 0
+= byte(b, 3)
+
+// Recursive: seen through its contract only, which says nothing here.
+fn count(n: Int) -> Int
+  requires n >= 0
+= if n == 0 { 0 } else { 1 + count(n - 1) }
+
+fn counted(n: Int) -> Int
+  requires n >= 0 && n < 100
+  ensures result >= 0
+= count(n)
+
+pub fn main() {}

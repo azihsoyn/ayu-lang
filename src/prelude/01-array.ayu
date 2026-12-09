@@ -82,6 +82,54 @@ fn array_reverse[T](a: Array[T]) -> Array[T]
   out
 }
 
+// The elements in order, by `compare` (the `Ord` trait). Stable: equal
+// elements keep their order.
+fn array_sort[T: Ord](a: Array[T]) -> Array[T]
+  ensures result.len() == a.len()
+  = a.sort_by(fn(x: T, y: T) -> Int { x.compare(y) })
+
+// The elements in the order `cmp` gives: negative when its first argument
+// goes first, 0 when either may, positive when the second goes first, as
+// `compare` does. Stable, by merging runs of 1, 2, 4, ... elements: `cmp`
+// is called O(n log n) times.
+fn array_sort_by[T, e](a: Array[T], cmp: fn(T, T) -> Int with e) -> Array[T] with e
+  ensures result.len() == a.len()
+{
+  let n = a.len()
+  if n < 2 {
+    return a
+  }
+  var from = a
+  var into = a
+  var width = 1
+  while width < n {
+    var lo = 0
+    while lo < n {
+      let mid = if lo + width < n { lo + width } else { n }
+      let hi = if lo + 2 * width < n { lo + 2 * width } else { n }
+      var l = lo
+      var r = mid
+      var o = lo
+      while o < hi {
+        if l < mid && (r >= hi || cmp(from.raw_get(l), from.raw_get(r)) <= 0) {
+          into = into.raw_set(o, from.raw_get(l))
+          l = l + 1
+        } else {
+          into = into.raw_set(o, from.raw_get(r))
+          r = r + 1
+        }
+        o = o + 1
+      }
+      lo = lo + 2 * width
+    }
+    let t = from
+    from = into
+    into = t
+    width = width * 2
+  }
+  from
+}
+
 // Pairs of the elements at the same place, as many as the shorter has.
 fn array_zip[T, U](a: Array[T], b: Array[U]) -> Array[(T, U)]
   ensures result.len() == if a.len() < b.len() { a.len() } else { b.len() }

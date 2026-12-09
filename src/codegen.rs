@@ -7647,17 +7647,7 @@ impl Ctx<'_> {
             for _ in 0..=chosen {
                 s.block(BlockType::Empty);
             }
-            let names: Vec<&str> = run
-                .iter()
-                .map(|a| match &a.pat {
-                    TPat::Str(text) => text.as_str(),
-                    _ => unreachable!("a string pattern"),
-                })
-                .collect();
-            self.str_choose(s, &names, &|s| {
-                s.local_get(self.local(*local));
-            });
-            let targets: Vec<u32> = (0..chosen as u32).collect();
+            let targets = self.choose(s, scrut.ty, run, self.local(*local));
             s.br_table(targets, chosen as u32);
             self.labels.open(chosen as u32 + 1);
             for (i, arm) in run.iter().enumerate() {
@@ -7776,14 +7766,115 @@ impl Ctx<'_> {
     /// rather than tried in turn: those that are literals with no guard,
     /// when there are enough of them for the lookup to be the shorter way.
     fn chosen_arms(&self, scrut: Ty, arms: &[TArm]) -> usize {
-        if scrut != Types::STRING || self.why.is_some() {
+        if self.why.is_some() {
             return 0;
         }
+        let literal = |p: &TPat| match p {
+            TPat::Str(_) => scrut == Types::STRING,
+            TPat::Int(_) => scrut == Types::INT,
+            TPat::Char(_) => scrut == Types::CHAR,
+            _ => false,
+        };
         let run = arms
             .iter()
-            .take_while(|a| matches!(a.pat, TPat::Str(_)) && a.guard.is_none())
+            .take_while(|a| literal(&a.pat) && a.guard.is_none())
             .count();
         if run >= 4 { run } else { 0 }
+    }
+
+    /// Pushes what a `br_table` takes to choose among `run`, the literal
+    /// arms that [`Ctx::chosen_arms`] found, for the scrutinee in `local`,
+    /// and gives the table: for each number pushed, the arm (`run.len()`
+    /// for none of them, which is also what a number past the table means).
+    ///
+    /// Strings are looked up by [`Ctx::str_choose`]. Numbers and characters
+    /// that lie close together are the table's own index, less the smallest;
+    /// others are found by halving. The first of two equal literals is the
+    /// one chosen, as the first arm that matches is the one taken.
+    fn choose(&self, s: &mut InstructionSink<'_>, scrut: Ty, run: &[TArm], local: u32) -> Vec<u32> {
+        let none = run.len() as u32;
+        let each: Vec<u32> = (0..none).collect();
+        if scrut == Types::STRING {
+            let names: Vec<&str> = run
+                .iter()
+                .map(|a| match &a.pat {
+                    TPat::Str(text) => text.as_str(),
+                    _ => unreachable!("a string pattern"),
+                })
+                .collect();
+            self.str_choose(s, &names, &|s| {
+                s.local_get(local);
+            });
+            return each;
+        }
+        // An `Int` is an i64 and a `Char` an i32.
+        let wide = scrut == Types::INT;
+        let mut values: Vec<(i64, u32)> = Vec::new();
+        for (i, arm) in run.iter().enumerate() {
+            let v = match &arm.pat {
+                TPat::Int(n) => *n,
+                TPat::Char(c) => *c as i64,
+                _ => unreachable!("a number or a character"),
+            };
+            if !values.iter().any(|(seen, _)| *seen == v) {
+                values.push((v, i as u32));
+            }
+        }
+        values.sort_unstable();
+        let (min, max) = (values[0].0, values[values.len() - 1].0);
+        // The values from the smallest to the largest, as many as a table
+        // of twice the arms holds: the table is indexed by the value.
+        let span = max.wrapping_sub(min) as u64;
+        if span < 2 * values.len() as u64 + 8 {
+            let span = span as u32 + 1;
+            let offset = |s: &mut InstructionSink<'_>| {
+                s.local_get(local);
+                if wide {
+                    s.i64_const(min).i64_sub();
+                } else {
+                    s.i32_const(min as i32).i32_sub();
+                }
+            };
+            offset(s);
+            if wide {
+                // Past the table whatever its upper half says.
+                s.i64_const(span as i64)
+                    .i64_lt_u()
+                    .if_(BlockType::Result(ValType::I32));
+                offset(s);
+                s.i32_wrap_i64().else_().i32_const(span as i32).end();
+            }
+            let mut table = vec![none; span as usize];
+            for (v, i) in &values {
+                table[v.wrapping_sub(min) as usize] = *i;
+            }
+            return table;
+        }
+        search(
+            s,
+            &values,
+            none as i32,
+            &|s, (v, _)| {
+                s.local_get(local);
+                if wide {
+                    s.i64_const(*v).i64_eq();
+                } else {
+                    s.i32_const(*v as i32).i32_eq();
+                }
+            },
+            &|s, (v, _)| {
+                s.local_get(local);
+                if wide {
+                    s.i64_const(*v).i64_lt_s();
+                } else {
+                    s.i32_const(*v as i32).i32_lt_s();
+                }
+            },
+            &|s, (_, i)| {
+                s.i32_const(*i as i32);
+            },
+        );
+        each
     }
 
     /// Pushes the index in `names` of the string that `push` pushes (each
@@ -7886,36 +7977,6 @@ impl Ctx<'_> {
                 s.end();
             }
         };
-        fn search<T>(
-            s: &mut InstructionSink<'_>,
-            among: &[T],
-            none: i32,
-            equal: &dyn Fn(&mut InstructionSink<'_>, &T),
-            less: &dyn Fn(&mut InstructionSink<'_>, &T),
-            found: &dyn Fn(&mut InstructionSink<'_>, &T),
-        ) {
-            let result = BlockType::Result(ValType::I32);
-            if among.len() <= 3 {
-                for x in among {
-                    equal(s, x);
-                    s.if_(result);
-                    found(s, x);
-                    s.else_();
-                }
-                s.i32_const(none);
-                for _ in among {
-                    s.end();
-                }
-                return;
-            }
-            let mid = among.len() / 2;
-            less(s, &among[mid]);
-            s.if_(result);
-            search(s, &among[..mid], none, equal, less, found);
-            s.else_();
-            search(s, &among[mid..], none, equal, less, found);
-            s.end();
-        }
         let length = |s: &mut InstructionSink<'_>| {
             push(s);
             s.i32_load(mem(STR_LEN, 2));
@@ -9731,6 +9792,41 @@ fn closure_of(e: &TExpr, closures: &HashMap<u32, usize>) -> Option<usize> {
         TExprKind::Local(v) | TExprKind::Move(v) => closures.get(v).copied(),
         _ => None,
     }
+}
+
+/// Pushes what `found` pushes for the one of `among` that `equal` says the
+/// value is, or `none`: `among` is in the order of `less`, which says
+/// whether the value comes before one of them, and what is left is halved
+/// until three or fewer are compared one by one.
+fn search<T>(
+    s: &mut InstructionSink<'_>,
+    among: &[T],
+    none: i32,
+    equal: &dyn Fn(&mut InstructionSink<'_>, &T),
+    less: &dyn Fn(&mut InstructionSink<'_>, &T),
+    found: &dyn Fn(&mut InstructionSink<'_>, &T),
+) {
+    let result = BlockType::Result(ValType::I32);
+    if among.len() <= 3 {
+        for x in among {
+            equal(s, x);
+            s.if_(result);
+            found(s, x);
+            s.else_();
+        }
+        s.i32_const(none);
+        for _ in among {
+            s.end();
+        }
+        return;
+    }
+    let mid = among.len() / 2;
+    less(s, &among[mid]);
+    s.if_(result);
+    search(s, &among[..mid], none, equal, less, found);
+    s.else_();
+    search(s, &among[mid..], none, equal, less, found);
+    s.end();
 }
 
 /// The key of a name in [`Ctx::str_choose`]: its first eight bytes as a

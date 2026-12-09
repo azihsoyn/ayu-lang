@@ -523,11 +523,41 @@ enum Shape {
 // enum Option[T] { None, Some(T) } is built in, like Task and Chan
 ```
 
-*(later)* Type aliases and distinct types:
+**Newtypes (implemented).** `newtype` makes a type of its own from another one, so that
+an id is not taken for a count, nor a duration in milliseconds for one in seconds:
+
+```ayu
+newtype UserId = Int derives Eq, Ord, Hash, Show
+
+impl UserId {
+  fn next(self) -> UserId = UserId(self.0 + 1)
+}
+
+fn describe(id: UserId) -> String = match id {
+  UserId(0) => "root"
+  UserId(n) => "user ${n}"
+}
+```
+
+- `UserId(41)` builds one, `id.0` reads the value it wraps, and a pattern `UserId(n)`
+  takes it apart, in `match`, `let` and wherever patterns go. It is an enum with one
+  constructor named as the type, and is written like one everywhere else.
+- It is a type of its own: a `UserId` is not an `Int`, nor the other way round, and it
+  has none of `Int`'s methods, operators or traits. What it needs it gets from `derives`
+  (`Eq`, `Ord`, `Hash`, `Show`, which shows `UserId(42)`) or from impls of its own
+  (`impl Add for UserId`).
+- It costs nothing at run time: once the program is checked, every newtype becomes the
+  type it wraps (`UserId(41)` is `41`, `id.0` is `id`, and an `Array[UserId]` is an
+  `Array[Int]`), so it is never on the heap and never counted.
+- `opaque newtype` hides the value outside its package: only the package builds one,
+  reads `.0` or takes it apart, and others use its functions and methods (§13.1).
+- *(later)* Type parameters (`newtype Ids[T] = Array[T]`), and deriving `Json` (as the
+  value it wraps).
+
+*(later)* Type aliases:
 
 ```ayu later
 type Celsius = Float              // alias, no new type
-newtype UserId = Int              // distinct type, zero cost
 ```
 
 Generics are written `[T]`. A bound is written `[T: Show + Eq]`. Traits:

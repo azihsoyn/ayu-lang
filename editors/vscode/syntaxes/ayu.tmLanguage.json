@@ -180,7 +180,7 @@
         },
         {
           "name": "keyword.other.ayu",
-          "match": "\\b(fn|let|var|struct|enum|trait|impl|derives|type)\\b"
+          "match": "\\b(fn|let|var|struct|enum|newtype|trait|impl|derives|type)\\b"
         }
       ]
     },

@@ -14,7 +14,7 @@ use crate::effects::{Effect, Effects};
 use crate::error::{CompileError, Span};
 use crate::lang_version::Versions;
 use crate::types::{Ty, TyKind, Types};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 mod methods;
 mod provenance;
@@ -1526,6 +1526,8 @@ struct Globals<'a> {
     impls_of: HashMap<(usize, Head), Vec<usize>>,
     /// What other packages may not see of a type, by its index.
     insides: HashMap<usize, Insides>,
+    /// The ADTs declared with `newtype` (see [`erase_newtypes`]).
+    newtypes: HashSet<usize>,
     /// The source files' names, by [`Span::file`], for the places an
     /// error's provenance names (empty for a program given as text).
     files: Vec<String>,
@@ -2374,6 +2376,7 @@ fn declare<'a>(program: &'a Program, types: &mut Types) -> Result<Globals<'a>, C
         type_names: HashMap::new(),
         ctors: HashMap::new(),
         insides: HashMap::new(),
+        newtypes: HashSet::new(),
         fn_names: HashMap::new(),
         sigs: Vec::new(),
         traits: Vec::new(),
@@ -2584,6 +2587,9 @@ fn declare<'a>(program: &'a Program, types: &mut Types) -> Result<Globals<'a>, C
                 private,
             };
             g.insides.insert(g.adts.len(), insides);
+        }
+        if attrs.iter().any(|a| a.name == crate::parser::NEWTYPE_ATTR) {
+            g.newtypes.insert(g.adts.len());
         }
         g.adts.push(AdtDef {
             name: name.clone(),
@@ -2966,6 +2972,7 @@ pub fn check_versioned(
             effects: sig.effects,
         })
         .collect();
+    erase_newtypes(&g.newtypes, &mut types, &mut g.adts, &mut funcs);
     Ok(TProgram {
         types,
         adts: g.adts,
@@ -2976,6 +2983,144 @@ pub fn check_versioned(
         provenance,
         versions: g.versions,
     })
+}
+
+/// Turns every newtype into the type it wraps once the program is checked,
+/// so that `UserId(5)` is `5` at run time (SPEC §4): its constructor is the
+/// value it is given, `id.0` and a pattern `UserId(p)` read the value
+/// itself, and a `List[UserId]` is a `List[Int]`. The checker has already
+/// told the types apart and picked each call's function, so nothing after
+/// it needs them; hole reports and signatures keep the names.
+fn erase_newtypes(
+    newtypes: &HashSet<usize>,
+    types: &mut Types,
+    adts: &mut [AdtDef],
+    funcs: &mut [TFunc],
+) {
+    if newtypes.is_empty() {
+        return;
+    }
+    let base = newtypes
+        .iter()
+        .map(|&a| match &adts[a].kind {
+            AdtKind::Enum { variants } => (a, variants[0].fields[0]),
+            _ => unreachable!("a newtype is an enum of one constructor"),
+        })
+        .collect();
+    let mut er = Eraser {
+        base,
+        types,
+        memo: HashMap::new(),
+    };
+    for adt in adts.iter_mut() {
+        match &mut adt.kind {
+            AdtKind::Struct { fields } => fields.iter_mut().for_each(|(_, t)| *t = er.ty(*t)),
+            AdtKind::Enum { variants } => {
+                for v in variants {
+                    v.fields.iter_mut().for_each(|t| *t = er.ty(*t));
+                }
+            }
+            AdtKind::Task | AdtKind::Chan | AdtKind::Handle | AdtKind::Array => {}
+        }
+    }
+    for f in funcs {
+        f.params.iter_mut().for_each(|t| *t = er.ty(*t));
+        f.locals.iter_mut().for_each(|t| *t = er.ty(*t));
+        f.ret = er.ty(f.ret);
+        er.expr(&mut f.body);
+        for (_, c) in f.requires.iter_mut().chain(f.ensures.iter_mut()) {
+            er.expr(c);
+        }
+        f.trusted.iter_mut().for_each(|c| er.expr(c));
+        for t in &mut f.templates {
+            t.holes.iter_mut().for_each(|h| *h = er.ty(*h));
+            t.ty = er.ty(t.ty);
+            t.part = er.ty(t.part);
+        }
+    }
+}
+
+struct Eraser<'a> {
+    /// Each newtype's ADT, and the type it wraps.
+    base: HashMap<usize, Ty>,
+    types: &'a mut Types,
+    memo: HashMap<Ty, Ty>,
+}
+
+impl Eraser<'_> {
+    fn ty(&mut self, t: Ty) -> Ty {
+        if let Some(&e) = self.memo.get(&t) {
+            return e;
+        }
+        let e = match self.types.kind(t).clone() {
+            TyKind::Adt(a, _) if self.base.contains_key(&a) => self.ty(self.base[&a]),
+            TyKind::Adt(a, xs) => {
+                let xs = xs.iter().map(|x| self.ty(*x)).collect();
+                self.types.intern(TyKind::Adt(a, xs))
+            }
+            TyKind::Fn(ps, r, fx) => {
+                let ps = ps.iter().map(|x| self.ty(*x)).collect();
+                let r = self.ty(r);
+                self.types.intern(TyKind::Fn(ps, r, fx))
+            }
+            _ => t,
+        };
+        self.memo.insert(t, e);
+        e
+    }
+
+    fn is_newtype(&self, t: Ty) -> bool {
+        matches!(self.types.kind(t), TyKind::Adt(a, _) if self.base.contains_key(a))
+    }
+
+    fn expr(&mut self, e: &mut TExpr) {
+        // The constructor, and a read of what it holds, are the value itself.
+        loop {
+            let inner = match &mut e.kind {
+                TExprKind::Alloc { fields, .. } if self.is_newtype(e.ty) => fields.pop(),
+                TExprKind::Load { obj, .. } if self.is_newtype(obj.ty) => {
+                    Some(std::mem::replace(&mut **obj, unit_expr(e.span)))
+                }
+                _ => None,
+            };
+            match inner {
+                Some(x) => *e = x,
+                None => break,
+            }
+        }
+        if let TExprKind::Match { scrut, arms, .. } = &mut e.kind {
+            let ty = scrut.ty;
+            for arm in arms.iter_mut() {
+                self.pat(&mut arm.pat, ty);
+            }
+        }
+        for_each_child(e, &mut |c| self.expr(c));
+        e.ty = self.ty(e.ty);
+    }
+
+    /// `p` matches a value of type `ty`, as the checker saw it.
+    fn pat(&mut self, p: &mut TPat, ty: Ty) {
+        let TPat::Ctor { fields, .. } = p else {
+            return;
+        };
+        if self.is_newtype(ty) {
+            let (sub, inner) = fields.pop().expect("a newtype's constructor has one field");
+            *p = sub;
+            return self.pat(p, inner);
+        }
+        for (sub, t) in fields.iter_mut() {
+            self.pat(sub, *t);
+            *t = self.ty(*t);
+        }
+    }
+}
+
+fn unit_expr(span: Span) -> TExpr {
+    TExpr {
+        kind: TExprKind::Unit,
+        ty: Types::UNIT,
+        span,
+    }
 }
 
 /// The rules of `@health(ready)` (SPEC §12.9): one function of the main
@@ -4855,6 +5000,64 @@ impl<'g, 'a> FnChecker<'g, 'a> {
     }
 
     /// `t.1` on a tuple: `match t { (_, x, ..) => x }`.
+    /// `id.0`, the value a newtype wraps: `match id { UserId(?element) =>
+    /// ?element }`, which [`erase_newtypes`] makes `id` itself.
+    fn newtype_field(
+        &mut self,
+        obj: TExpr,
+        oty: Ty,
+        adt: usize,
+        field: &str,
+        span: Span,
+    ) -> Result<TExpr, CompileError> {
+        let n = self.name(oty);
+        if field != "0" {
+            return self.err(
+                span,
+                format!("'{n}' is a newtype; `.0` reads the value it wraps, and it has no field '{field}'"),
+            );
+        }
+        if let Some(ins) = self.foreign_insides(adt)
+            && ins.opaque
+        {
+            let package = ins.package.clone();
+            return self.err(
+                span,
+                format!("'{n}' is opaque, so the value it wraps is hidden outside its package {package:?}; use its methods"),
+            );
+        }
+        self.cur.scopes.push(HashMap::new());
+        let tmp = self.declare("?newtype", obj.ty, false, span);
+        let set = TExpr {
+            kind: TExprKind::SetLocal(tmp, Box::new(obj)),
+            ty: Types::UNIT,
+            span,
+        };
+        let ex = |kind| Expr { kind, span };
+        let pat = |kind| Pattern { kind, span };
+        let arm = Arm {
+            pat: pat(PatternKind::Ctor(
+                self.g.adts[adt].name.clone(),
+                vec![pat(PatternKind::Bind("?element".into()))],
+            )),
+            guard: None,
+            body: ex(ExprKind::Var("?element".into())),
+            span,
+        };
+        let m = self.expr(&ex(ExprKind::Match(
+            Box::new(ex(ExprKind::Var("?newtype".into()))),
+            vec![arm],
+        )));
+        self.cur.scopes.pop();
+        let m = m?;
+        let ty = m.ty;
+        Ok(TExpr {
+            kind: TExprKind::Block(vec![set], Some(Box::new(m))),
+            ty,
+            span,
+        })
+    }
+
     fn tuple_field(&mut self, obj: TExpr, field: &str, span: Span) -> Result<TExpr, CompileError> {
         let TyKind::Adt(adt, args) = self.types.kind(self.shallow(obj.ty)) else {
             unreachable!("a tuple is an enum")
@@ -7203,6 +7406,9 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 };
                 if is_tuple(&self.g.adts[adt].name) {
                     return self.tuple_field(obj, fname, span);
+                }
+                if self.g.newtypes.contains(&adt) {
+                    return self.newtype_field(obj, oty, adt, fname, span);
                 }
                 let fields = match &self.g.adts[adt].kind {
                     AdtKind::Struct { fields } => fields,

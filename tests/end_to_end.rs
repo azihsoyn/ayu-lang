@@ -8354,6 +8354,94 @@ fn lines(src: &str) -> Vec<String> {
     printed(src).iter().map(|v| v.to_string()).collect()
 }
 
+/// `newtype` makes a type of its own from another, with its constructor,
+/// `.0`, patterns, methods and derives; at run time it is the value it wraps.
+#[test]
+fn newtypes_are_distinct_types_with_the_values_they_wrap() {
+    let src = r#"
+newtype UserId = Int derives Eq, Ord, Hash, Show
+newtype Name = String derives Eq, Show
+newtype Meters = Float
+newtype Ids = Array[UserId]
+
+struct User { id: UserId, name: Name }
+
+impl UserId {
+  fn next(self) -> UserId = UserId(self.0 + 1)
+}
+
+fn total(xs: Array[Meters]) -> Float {
+  var t = 0.0
+  for m in xs { t = t + m.0 }
+  t
+}
+
+fn describe(id: UserId) -> String = match id {
+  UserId(0) => "root"
+  UserId(n) => "user ${n}"
+}
+
+pub fn main() with Stdio {
+  let u = User { id: UserId(41).next(), name: Name("ayu") }
+  print("${u.id} ${u.name}")
+  print(describe(UserId(0)))
+  print(describe(u.id))
+  print("${u.id == UserId(42)} ${u.id < UserId(50)}")
+  var m: Map[UserId, String] = Map.new()
+  m = m.insert(u.id, "x")
+  print("${m.get(UserId(42))}")
+  print("${total([Meters(1.5), Meters(2.0)])}")
+  let UserId(raw) = u.id
+  print("${raw}")
+  let o: Option[UserId] = Some(UserId(7))
+  match o { Some(UserId(k)) => print("${k}"), None => print("none") }
+  let ids = Ids([UserId(1), UserId(2)])
+  let inner = ids.0
+  let second = inner.at(1)
+  print("${inner.len()} ${second}")
+}
+"#;
+    assert_eq!(
+        lines(src),
+        [
+            "UserId(42) Name(ayu)",
+            "root",
+            "user 42",
+            "true true",
+            "Some(x)",
+            "3.5",
+            "42",
+            "7",
+            "2 UserId(2)"
+        ]
+    );
+    for (src, error) in [
+        (
+            "newtype U = Int\npub fn f(x: Int) -> U = x\n",
+            "expected U, found Int",
+        ),
+        (
+            "newtype U = Int\npub fn f(u: U) -> Int = u + 1\n",
+            "`+` needs type U to implement trait 'Add'",
+        ),
+        (
+            "newtype U = Int\npub fn f(u: U) -> Int = u.1\n",
+            "'U' is a newtype; `.0` reads the value it wraps, and it has no field '1'",
+        ),
+        (
+            "newtype P[T] = Int\n",
+            "a newtype has no type parameters yet",
+        ),
+        (
+            "newtype J = Int derives Json\n",
+            "a newtype cannot derive Json yet",
+        ),
+    ] {
+        let e = compile_err(src);
+        assert!(e.contains(error), "{src}: {e}");
+    }
+}
+
 #[test]
 fn traits_impls_and_bounds() {
     let src = r#"
@@ -12692,16 +12780,18 @@ fn opaque_types_and_private_fields_are_hidden_outside_their_package() {
          pub fn login(token: String) -> Option[Admin] = if token == \"ok\" { Some(Admin { id: 7 }) } else { None }\n\
          pub fn user(name: String) -> User = User { name: name, hash: 42 }\n\
          pub fn owner() -> Role = Owner\n\
-         impl Admin {\n  pub fn id(self) -> Int = self.id\n}\n",
+         impl Admin {\n  pub fn id(self) -> Int = self.id\n}\n\
+         pub opaque newtype Token = Int\npub fn token() -> Token = Token(3)\n\
+         impl Token {\n  pub fn raw(self) -> Int = self.0\n}\n",
     );
     write(
         "main.ayu",
-        "import \"auth\"\npub fn main() -> Int = match auth.login(\"ok\") { Some(a) => a.id() + auth.user(\"x\").name.len(), None => 0 }\n",
+        "import \"auth\"\npub fn main() -> Int = match auth.login(\"ok\") { Some(a) => a.id() + auth.user(\"x\").name.len() + auth.token().raw(), None => 0 }\n",
     );
     let program = load(&root.join("main.ayu"), ayu::Mode::Build).unwrap();
     assert_eq!(
         run(&ayu::generate(&program), "main", &[], false).unwrap().0,
-        Some(8)
+        Some(11)
     );
     for (body, error) in [
         (
@@ -12727,6 +12817,18 @@ fn opaque_types_and_private_fields_are_hidden_outside_their_package() {
         (
             "fn f() -> auth.Role = auth.Member",
             "'auth.Member' is a constructor of 'auth.Role', which is opaque",
+        ),
+        (
+            "fn f() -> auth.Token = auth.Token(1)",
+            "'auth.Token' is a constructor of 'auth.Token', which is opaque",
+        ),
+        (
+            "pub fn main() -> Int = auth.token().0",
+            "'auth.Token' is opaque, so the value it wraps is hidden outside its package \"auth\"; use its methods",
+        ),
+        (
+            "pub fn main() -> Int = match auth.token() { auth.Token(n) => n }",
+            "'auth.Token' is a constructor of 'auth.Token', which is opaque",
         ),
     ] {
         write("main.ayu", &format!("import \"auth\"\n{body}\n"));

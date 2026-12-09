@@ -655,9 +655,9 @@ fn derives_json(derived: List[Name]) -> Bool {
 
 fn item(c: Cx, at_attrs: Int) -> Result[(Item, Int), ParseError] {
   let (attrs, i) = attributes(c, at_attrs)?
-  let typed = kw(c, i, "struct") || kw(c, i, "enum") || kw(c, i, "pub") && (kw(c, i + 1, "struct") || kw(c, i + 1, "enum")) || type_at(c, i) >= 0
+  let typed = kw(c, i, "struct") || kw(c, i, "enum") || word(c, i, "newtype") || kw(c, i, "pub") && (kw(c, i + 1, "struct") || kw(c, i + 1, "enum") || word(c, i + 1, "newtype")) || type_at(c, i) >= 0
   let function = if kw(c, i, "pub") {
-    !word(c, i + 1, "trait") && !word(c, i + 1, "capability")
+    !word(c, i + 1, "trait") && !word(c, i + 1, "capability") && !word(c, i + 1, "newtype")
   } else {
     kw(c, i, "fn") || (word(c, i, "test") || word(c, i, "bench") || word(c, i, "extern")) && is_text(c, i + 1)
   }
@@ -682,7 +682,7 @@ fn type_at(c: Cx, i: Int) -> Int {
   if word(c, j, "linear") {
     j = j + 1
   }
-  if j > first && (kw(c, j, "struct") || kw(c, j, "enum")) {
+  if j > first && (kw(c, j, "struct") || kw(c, j, "enum") || word(c, j, "newtype")) {
     j
   } else {
     -1
@@ -708,6 +708,10 @@ fn linear_attr() -> String = " linear"
 // `opaque struct` and `opaque enum`, kept the same way.
 fn opaque_attr() -> String = " opaque"
 
+// `newtype UserId = Int`, read as `enum UserId { UserId(Int) }` with this
+// attribute, kept the same way.
+fn newtype_attr() -> String = " newtype"
+
 // `private name: T`, a field hidden outside its package, kept the same way.
 fn private_attr() -> String = " private"
 
@@ -722,6 +726,9 @@ fn declaration(c: Cx, i: Int, attrs: List[Attribute]) -> Result[(Item, Int), Par
     return if kw(c, typed, "struct") {
       let (d, j) = struct_decl(c, typed, at_pub, with_mods)?
       Ok((StructItem(d), j))
+    } else if word(c, typed, "newtype") {
+      let (d, j) = newtype_decl(c, typed, at_pub, with_mods)?
+      Ok((EnumItem(d), j))
     } else {
       let (d, j) = enum_decl(c, typed, at_pub, with_mods)?
       Ok((EnumItem(d), j))
@@ -733,6 +740,9 @@ fn declaration(c: Cx, i: Int, attrs: List[Attribute]) -> Result[(Item, Int), Par
     Ok((StructItem(d), j))
   } else if kw(c, k, "enum") {
     let (d, j) = enum_decl(c, k, at_pub, attrs)?
+    Ok((EnumItem(d), j))
+  } else if word(c, k, "newtype") && is_upper(c, k + 1) {
+    let (d, j) = newtype_decl(c, k, at_pub, attrs)?
     Ok((EnumItem(d), j))
   } else if word(c, k, "capability") && is_upper(c, k + 1) {
     let (name, j) = upper(c, k + 1, "the capability's name")?
@@ -759,7 +769,7 @@ fn declaration(c: Cx, i: Int, attrs: List[Attribute]) -> Result[(Item, Int), Par
     let (f, j) = test_decl(c, i, if word(c, i, "test") { "test" } else { "bench" })?
     Ok((FnItem(f), j))
   } else {
-    unexpected(c, i, "'fn', 'struct', 'enum', 'trait', 'impl', 'test' or 'bench'")
+    unexpected(c, i, "'fn', 'struct', 'enum', 'newtype', 'trait', 'impl', 'test' or 'bench'")
   }
 }
 
@@ -1352,6 +1362,39 @@ fn derived_part(c: Cx, i: Int) -> Result[(DerivedPart, Int), ParseError] {
 }
 
 // `enum Name[T] derives Eq { A, B(Type, name: Type), ... }`, at `enum`.
+// `newtype UserId = Int derives Eq, Show`: an enum with one constructor,
+// named as the type, holding the type it wraps.
+fn newtype_decl(c: Cx, i: Int, public: Bool, attrs: List[Attribute]) -> Result[(EnumDecl, Int), ParseError] {
+  let s = span(c, i)
+  let ns = span(c, i + 1)
+  let (name, k0) = upper(c, i + 1, "the newtype's name")?
+  if punct(c, k0, "[") {
+    return fail(span(c, k0), "a newtype has no type parameters yet")
+  }
+  let k1 = expect(c, k0, "=", "'=' and the type it wraps")?
+  let (base, k2) = ty(c, k1)?
+  let (derived, k3) = derives(c, k2)?
+  for d in derived {
+    if d.text == "Json" || d.text == "ToJson" || d.text == "FromJson" {
+      return fail(d.span, "a newtype cannot derive Json yet; implement ToJson and FromJson for it")
+    }
+  }
+  check_places(attrs, PType(name, false))?
+  let all = concat(attrs, Cons(Attribute { name: newtype_attr(), args: Nil, span: s }, Nil))
+  let variant = Variant { name: name, fields: Cons((None, base), Nil), attrs: Nil, span: ns }
+  let d = EnumDecl {
+    name: name,
+    public: public,
+    package: "",
+    generics: Nil,
+    derives: derived,
+    variants: Cons(variant, Nil),
+    attrs: all,
+    span: s,
+  }
+  Ok((d, k3))
+}
+
 fn enum_decl(c: Cx, i: Int, public: Bool, attrs: List[Attribute]) -> Result[(EnumDecl, Int), ParseError] {
   let s = span(c, i)
   let (name, k0) = upper(c, i + 1, "an enum name")?

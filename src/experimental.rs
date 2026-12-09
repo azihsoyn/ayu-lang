@@ -1,0 +1,291 @@
+//! Experimental features (SPEC §13.9). A program turns one on by name in
+//! its `ayu.toml`:
+//!
+//! ```toml
+//! [experimental]
+//! features = ["otel-development"]
+//! ```
+//!
+//! An experimental feature may change or go away in any release, which is
+//! what turning it on accepts. Each package is checked against its own
+//! module's list, and a program builds only when the project's list names
+//! every feature its dependencies use: whether a program holds something
+//! that may break is known before it is built, by whoever builds it.
+//!
+//! Every feature is listed in [`FEATURES`], as version-gated changes are in
+//! [`crate::lang_version::CHANGES`].
+
+use std::collections::BTreeSet;
+
+/// Where a feature is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum State {
+    /// It may change or go away in any release.
+    Experimental,
+    /// It became stable in the release `since`: naming it only warns.
+    Stable { since: &'static str },
+    /// It was taken out in the release `since`, for `why`: naming it is an
+    /// error.
+    Removed {
+        since: &'static str,
+        why: &'static str,
+    },
+}
+
+/// An experimental feature.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Feature {
+    /// The name `[experimental] features` takes, stable once released.
+    pub name: &'static str,
+    /// What it covers: syntax, a standard package's API, a command, or
+    /// names in what a program exports.
+    pub covers: &'static str,
+    /// The release it came in.
+    pub since: &'static str,
+    pub state: State,
+}
+
+/// `otel-development`: writes the OpenTelemetry names still in development
+/// under a version that leaves them out (`thread.id` under 1.45, §12.7).
+pub const OTEL_DEVELOPMENT: &str = "otel-development";
+
+/// Every experimental feature, the ended ones included, oldest first.
+pub const FEATURES: &[Feature] = &[Feature {
+    name: OTEL_DEVELOPMENT,
+    covers: "names that OpenTelemetry has in development, in what a program exports: \
+             `thread.id` under [standards] otel = \"1.45\" (SPEC §12.7)",
+    since: "0.1.0",
+    state: State::Experimental,
+}];
+
+/// The feature named `name`, if the compiler knows it.
+pub fn find(name: &str) -> Option<&'static Feature> {
+    FEATURES.iter().find(|f| f.name == name)
+}
+
+/// The names in an `ayu.toml`'s `[experimental] features`, as written:
+/// empty when there is no such table.
+pub fn declared(toml: &str) -> Result<Vec<String>, String> {
+    let mut in_table = false;
+    let mut lines = toml.lines();
+    while let Some(line) = lines.next() {
+        let line = line.split('#').next().unwrap_or("").trim();
+        if line.starts_with('[') && !line.starts_with("[\"") {
+            in_table = line == "[experimental]";
+            continue;
+        }
+        if !in_table {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        if key.trim() != "features" {
+            return Err(format!(
+                "[experimental]: '{}' is not a key; it takes features",
+                key.trim()
+            ));
+        }
+        // An array, which may go on over lines.
+        let mut text = value.trim().to_string();
+        while !text.contains(']') {
+            match lines.next() {
+                Some(more) => text += more.split('#').next().unwrap_or(""),
+                None => break,
+            }
+        }
+        return names(&text);
+    }
+    Ok(Vec::new())
+}
+
+/// `["a", "b"]`.
+fn names(text: &str) -> Result<Vec<String>, String> {
+    let bad = || {
+        format!(
+            "[experimental]: features is a list of names, as `features = [\"{OTEL_DEVELOPMENT}\"]`, not `{text}`"
+        )
+    };
+    let inner = text
+        .trim()
+        .strip_prefix('[')
+        .and_then(|t| t.strip_suffix(']'))
+        .ok_or_else(bad)?;
+    inner
+        .split(',')
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .map(|n| {
+            n.strip_prefix('"')
+                .and_then(|n| n.strip_suffix('"'))
+                .filter(|n| !n.contains('"'))
+                .map(str::to_string)
+                .ok_or_else(bad)
+        })
+        .collect()
+}
+
+/// The features a package's manifest turns on, checked: a name the
+/// compiler does not know, or that was removed, is an error; one that
+/// became stable gives a warning. `whose` names the manifest in messages.
+pub fn turned_on(toml: &str, whose: &str) -> Result<(Enabled, Vec<String>), String> {
+    let mut on = BTreeSet::new();
+    let mut warnings = Vec::new();
+    for name in declared(toml).map_err(|e| format!("{whose}: {e}"))? {
+        match find(&name).map(|f| f.state) {
+            Some(State::Experimental) => {
+                on.insert(name);
+            }
+            Some(State::Stable { since }) => warnings.push(format!(
+                "{whose}: '{name}' is stable since {since}; take it out of [experimental] features"
+            )),
+            Some(State::Removed { since, why }) => {
+                return Err(format!(
+                    "{whose}: the experimental feature '{name}' was removed in {since}: {why}"
+                ));
+            }
+            None => {
+                return Err(format!(
+                    "{whose}: '{name}' is not an experimental feature; the compiler knows {}",
+                    known()
+                ));
+            }
+        }
+    }
+    Ok((Enabled(on), warnings))
+}
+
+/// The names of the features still experimental, for a message.
+fn known() -> String {
+    let names: Vec<&str> = FEATURES
+        .iter()
+        .filter(|f| f.state == State::Experimental)
+        .map(|f| f.name)
+        .collect();
+    if names.is_empty() {
+        "none".to_string()
+    } else {
+        names.join(", ")
+    }
+}
+
+/// The experimental features a package has turned on.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Enabled(pub BTreeSet<String>);
+
+impl Enabled {
+    pub fn has(&self, name: &str) -> bool {
+        self.0.contains(name)
+    }
+}
+
+/// The error for a dependency that uses features the project does not turn
+/// on, naming each with the dependencies that use it; `None` when the
+/// project turns on every one.
+pub fn missing(project: &Enabled, deps: &[(String, Enabled)]) -> Option<String> {
+    let mut lines = Vec::new();
+    for f in FEATURES {
+        if project.has(f.name) {
+            continue;
+        }
+        let users: Vec<&str> = deps
+            .iter()
+            .filter(|(_, e)| e.has(f.name))
+            .map(|(d, _)| d.as_str())
+            .collect();
+        if !users.is_empty() {
+            lines.push(format!("'{}' (used by {})", f.name, users.join(", ")));
+        }
+    }
+    (!lines.is_empty()).then(|| {
+        format!(
+            "dependencies use experimental features that this project does not turn on: {}; add them to [experimental] features in ayu.toml",
+            lines.join(", ")
+        )
+    })
+}
+
+/// The list `ayu version --experimental` prints.
+pub fn describe(features: &[Feature]) -> String {
+    if features.is_empty() {
+        return "no experimental features\n".to_string();
+    }
+    let mut out = String::new();
+    for f in features {
+        let state = match f.state {
+            State::Experimental => "experimental".to_string(),
+            State::Stable { since } => format!("stable since {since}"),
+            State::Removed { since, .. } => format!("removed in {since}"),
+        };
+        out += &format!(
+            "{}  ({state}, since {})\n    {}\n",
+            f.name, f.since, f.covers
+        );
+        if let State::Removed { why, .. } = f.state {
+            out += &format!("    removed: {why}\n");
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_manifest_turns_features_on() {
+        let (on, w) = turned_on(
+            "[package]\nayu = \"0.1\"\n[experimental]\nfeatures = [\"otel-development\"]\n",
+            "ayu.toml",
+        )
+        .unwrap();
+        assert!(on.has(OTEL_DEVELOPMENT) && w.is_empty());
+        let (on, _) = turned_on(
+            "[experimental]\nfeatures = [\n  \"otel-development\", # traces\n]\n",
+            "ayu.toml",
+        )
+        .unwrap();
+        assert!(on.has(OTEL_DEVELOPMENT));
+        assert_eq!(turned_on("", "ayu.toml").unwrap().0, Enabled::default());
+    }
+
+    #[test]
+    fn names_the_compiler_does_not_know_are_errors() {
+        let e = turned_on(
+            "[experimental]\nfeatures = [\"plugin-slots\"]\n",
+            "ayu.toml",
+        )
+        .unwrap_err();
+        assert_eq!(
+            e,
+            "ayu.toml: 'plugin-slots' is not an experimental feature; the compiler knows otel-development"
+        );
+        let e = turned_on("[experimental]\nfeatures = \"x\"\n", "ayu.toml").unwrap_err();
+        assert!(e.contains("is a list of names"), "{e}");
+        let e = turned_on("[experimental]\nfeature = []\n", "ayu.toml").unwrap_err();
+        assert!(e.contains("'feature' is not a key"), "{e}");
+    }
+
+    #[test]
+    fn a_project_turns_on_what_its_dependencies_use() {
+        let on = |names: &[&str]| Enabled(names.iter().map(|n| n.to_string()).collect());
+        let deps = vec![
+            ("example.com/a".to_string(), on(&[OTEL_DEVELOPMENT])),
+            ("example.com/b".to_string(), on(&[])),
+        ];
+        assert_eq!(
+            missing(&on(&[]), &deps).unwrap(),
+            "dependencies use experimental features that this project does not turn on: 'otel-development' (used by example.com/a); add them to [experimental] features in ayu.toml"
+        );
+        assert_eq!(missing(&on(&[OTEL_DEVELOPMENT]), &deps), None);
+    }
+
+    #[test]
+    fn every_feature_has_a_unique_name() {
+        let mut names: Vec<&str> = FEATURES.iter().map(|f| f.name).collect();
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), FEATURES.len());
+        assert!(describe(FEATURES).contains("otel-development  (experimental, since 0.1.0)"));
+    }
+}

@@ -4210,7 +4210,7 @@ command and flag there has a row, and a row that `ayu` does not have yet says *(
 | `ayu fill [--tries N]` | Fill in typed holes with a model (`$AYU_FILL_CMD`) until the code compiles and its contracts are proved (§7.3) |
 | `ayu mcp` | The toolchain as a Model Context Protocol server for AI agents (§12.10) |
 | `ayu get [host/owner/repo[@vX.Y.Z]]...` | Add or update dependencies in `ayu.toml`, fetch them and write `ayu.lock` (§13.2) |
-| `ayu version [--changes]` | The compiler's version and the language versions it compiles; `--changes` lists the changes gated by language version (§13.7) |
+| `ayu version [--changes \| --experimental]` | The compiler's version and the language versions it compiles; `--changes` lists the changes gated by language version (§13.7), `--experimental` the experimental features (§13.9) |
 | `ayu lsp` *(later)* | Language server over stdio (§12.6) |
 | `ayu deps [--path]` *(later)* | Dependency graph (§13.4) |
 | `ayu impact` *(later)* | Impact of a change (§13.4) |
@@ -4573,7 +4573,7 @@ n_plus_one = "allow"
 - `[lint]` sets each rule's level (§12.3).
 - `[standards]` names the versions of outside standards that what the program writes
   follows (§13.8): `otel = "1.45"`.
-- `[experimental]` *(planned)* turns on features that are not settled (§13.9).
+- `[experimental]` turns on features that are not settled (§13.9).
 - `[dependencies]` and the capability budgets of dependencies are §13.2's; `ayu get`
   writes them.
 - `[net]` says where the network goes: the peers the program may listen on and connect
@@ -5006,8 +5006,8 @@ of OpenTelemetry, but never changes what an exporting program sends without bein
 - **Implemented so far** (`src/semconv.rs`): the versions Ayu writes are **1.26**, what
   it wrote before it named one (`code.function`, `code.filepath`, `code.lineno`, and
   `thread.id`, still in development), and **1.45** (`code.function.name`,
-  `code.file.path`, `code.line.number`; no `thread.id` until `[experimental]`, §13.9,
-  can turn it on). The build puts the program's version in the module as the section
+  `code.file.path`, `code.line.number`; `thread.id` only with `[experimental] features =
+  ["otel-development"]`, §13.9). The build puts the program's version in the module as the section
   `ayu:standards`, which `ayu run`, an executable and a replay read; a module without it
   writes 1.26. The snapshots are `tests/data/otlp/*.json`. The Chrome trace of
   `--trace` is not OpenTelemetry's and keeps its argument names.
@@ -8933,7 +8933,7 @@ otel = "1.45"
 - Not here: OpenAPI, which a tool outside the compiler makes (§10.6), with its own
   versions.
 
-### 13.9 Experimental features *(planned)*
+### 13.9 Experimental features
 
 A new feature can be used before it is settled: a program turns it on by name, and the
 build says so.
@@ -8956,17 +8956,22 @@ features = ["plugin-slots"]
   project's names every feature its dependencies use, saying which dependency uses which.
   So whether a program holds something that may break is known before it is built, and
   by the person who builds it.
-- **The registry.** Every experimental feature is listed in the compiler, as gated
-  changes are (§13.7): its name, what it covers (syntax, a standard package's API, a
-  command, names in what is exported such as OpenTelemetry's in development, §12.7), the
-  release it came in and its state. `ayu version --experimental` prints the list. In a
-  standard package, `@experimental("name")` before a declaration makes it one.
+- **The registry.** Every experimental feature is listed in the compiler
+  (`src/experimental.rs`), as gated changes are (§13.7): its name, what it covers
+  (syntax, a standard package's API, a command, names in what is exported such as
+  OpenTelemetry's in development, §12.7), the release it came in and its state. `ayu
+  version --experimental` prints the list. *(later)* In a standard package,
+  `@experimental("name")` before a declaration makes it one.
+- **The features.**
+  - `otel-development`: an export writes the OpenTelemetry names still in development
+    under a version that leaves them out (§12.7): `thread.id` under `otel = "1.45"`.
 - **How one ends.** It becomes stable in a release, and from then on naming it in
   `[experimental]` does nothing but warn that it is no longer needed. Or it is removed,
   and naming it is the error for a name the compiler does not know, saying it was
   removed and why.
-- `ayu caps` and `ayu check` list the experimental features a program uses, with the
-  packages that use them.
+- *(later)* `ayu caps` and `ayu check` list the experimental features a program uses,
+  with the packages that use them. *(later)* The error at the first place a feature is
+  used: no feature yet is used at a place in the code.
 ## 14. Roadmap
 
 The order puts each distinguishing feature in early, in a small form, so that real Ayu code

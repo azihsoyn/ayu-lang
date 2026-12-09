@@ -119,6 +119,15 @@ impl Name {
         })
     }
 
+    /// The key of a name still in development, which a version leaves out
+    /// unless `otel-development` is on.
+    pub fn development_key(self) -> Option<&'static str> {
+        match self {
+            Name::ThreadId => Some("thread.id"),
+            _ => None,
+        }
+    }
+
     /// How settled the name is in the newest version Ayu writes.
     pub fn stability(self) -> Stability {
         match self {
@@ -135,6 +144,10 @@ impl Name {
 pub struct Otel {
     pub version: Version,
     pub also: Option<Version>,
+    /// `[experimental] features = ["otel-development"]` (SPEC §13.9): the
+    /// names still in development are written under `version` too, by the
+    /// key they had last.
+    pub development: bool,
 }
 
 impl Default for Otel {
@@ -144,6 +157,7 @@ impl Default for Otel {
         Otel {
             version: Version::oldest(),
             also: None,
+            development: false,
         }
     }
 }
@@ -152,7 +166,11 @@ impl Otel {
     /// The keys `name` is written under: the version's, then the older
     /// one's where it differs.
     pub fn keys(self, name: Name) -> Vec<&'static str> {
-        let mut keys: Vec<&'static str> = name.key(self.version).into_iter().collect();
+        let mut keys: Vec<&'static str> = name
+            .key(self.version)
+            .or_else(|| self.development.then(|| name.development_key()).flatten())
+            .into_iter()
+            .collect();
         if let Some(old) = self.also.and_then(|v| name.key(v))
             && !keys.contains(&old)
         {
@@ -167,12 +185,19 @@ impl Otel {
         if let Some(also) = self.also {
             text += &format!("otel-also {}\n", also.as_str());
         }
+        if self.development {
+            text += "otel-development\n";
+        }
         text
     }
 
     pub fn decode(text: &str) -> Result<Otel, String> {
         let mut otel = Otel::default();
         for line in text.lines().filter(|l| !l.is_empty()) {
+            if line == "otel-development" {
+                otel.development = true;
+                continue;
+            }
             let (key, value) = line
                 .split_once(' ')
                 .ok_or_else(|| format!("a line of {SECTION} without a value: {line:?}"))?;
@@ -209,11 +234,20 @@ impl Otel {
 /// and a manifest without `otel` the oldest.
 pub fn of_program(program: &Path) -> Result<(Otel, Option<String>), String> {
     match crate::peers::manifest_of(program) {
-        Some(toml) => read(&toml).map_err(|e| format!("ayu.toml: [standards]: {e}")),
+        Some(toml) => {
+            let (mut otel, warning) =
+                read(&toml).map_err(|e| format!("ayu.toml: [standards]: {e}"))?;
+            otel.development = crate::experimental::declared(&toml)
+                .map_err(|e| format!("ayu.toml: {e}"))?
+                .iter()
+                .any(|n| n == crate::experimental::OTEL_DEVELOPMENT);
+            Ok((otel, warning))
+        }
         None => Ok((
             Otel {
                 version: Version::newest(),
                 also: None,
+                development: false,
             },
             None,
         )),
@@ -274,6 +308,7 @@ fn parse_otel(value: &str) -> Result<Otel, String> {
         return Ok(Otel {
             version: version(value)?,
             also: None,
+            development: false,
         });
     };
     let mut otel: Option<Version> = None;
@@ -299,7 +334,11 @@ fn parse_otel(value: &str) -> Result<Otel, String> {
                 .into(),
         );
     }
-    Ok(Otel { version, also })
+    Ok(Otel {
+        version,
+        also,
+        development: false,
+    })
 }
 
 #[cfg(test)]
@@ -342,8 +381,25 @@ mod tests {
         let o = Otel {
             version: Version::V1_45,
             also: Some(Version::V1_26),
+            development: false,
         };
         assert_eq!(Otel::decode(&o.encode()), Ok(o));
+        let dev = Otel {
+            development: true,
+            ..o
+        };
+        assert_eq!(Otel::decode(&dev.encode()), Ok(dev));
+        assert_eq!(dev.keys(Name::ThreadId), ["thread.id"]);
+        let dev = Otel { also: None, ..dev };
+        assert_eq!(dev.keys(Name::ThreadId), ["thread.id"]);
+        assert_eq!(
+            Otel {
+                development: false,
+                ..dev
+            }
+            .keys(Name::ThreadId),
+            Vec::<&str>::new()
+        );
     }
 
     /// Every name Ayu writes is in development only where the table says,

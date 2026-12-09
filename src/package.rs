@@ -11,6 +11,7 @@
 
 use crate::ast::{Item, Program};
 use crate::error::{CompileError, Span};
+use crate::experimental;
 use crate::lang_version::{self, LangVersion, Versions};
 use crate::module::{self, Dependency, Fetcher, Locked};
 use crate::{lexer, parser};
@@ -39,6 +40,7 @@ pub fn load_versioned(
     let root = project_root(&dir);
     let (modules, deps) = locked_modules(&root)?;
     let main = project_version(&root)?;
+    let features = project_features(&root)?;
     let mut loader = Loader {
         root,
         modules,
@@ -50,6 +52,7 @@ pub fn load_versioned(
             packages: HashMap::new(),
         },
         module_versions: HashMap::new(),
+        module_features: Vec::new(),
         text: false,
         done: HashSet::new(),
         stack: Vec::new(),
@@ -57,6 +60,9 @@ pub fn load_versioned(
     };
     let sources = read_all(&sources, Span::default())?;
     loader.package("", "", main, &sources)?;
+    if let Some(e) = experimental::missing(&features, &loader.module_features) {
+        return Err(CompileError::new(Span::default(), e));
+    }
     crate::derived::resolve(&mut loader.items)?;
     crate::budget::check(&loader.items, &loader.deps)?;
     let program = Program {
@@ -84,6 +90,24 @@ fn project_version(root: &Path) -> Result<LangVersion, CompileError> {
     Ok(version)
 }
 
+/// The experimental features the project at `root` turns on (SPEC §13.9).
+/// One that became stable is warned about, once per process.
+fn project_features(root: &Path) -> Result<experimental::Enabled, CompileError> {
+    let manifest = root.join("ayu.toml");
+    let toml = std::fs::read_to_string(&manifest).unwrap_or_default();
+    let (on, warnings) = experimental::turned_on(&toml, &manifest.display().to_string())
+        .map_err(|e| CompileError::new(Span::default(), e))?;
+    static WARNED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    let mut warned = WARNED.lock().unwrap_or_else(|e| e.into_inner());
+    for w in warnings {
+        if !warned.contains(&w) {
+            eprintln!("warning: {w}");
+            warned.push(w);
+        }
+    }
+    Ok(on)
+}
+
 /// Loads a program given as text, which has no directory: it can import the
 /// standard packages, which are built into the compiler, and no others.
 pub fn load_text(src: &str) -> Result<Program, CompileError> {
@@ -101,6 +125,7 @@ pub fn load_text_into(src: &str, files: &mut Vec<PathBuf>) -> Result<Program, Co
         files,
         versions: Versions::default(),
         module_versions: HashMap::new(),
+        module_features: Vec::new(),
         text: true,
         done: HashSet::new(),
         stack: Vec::new(),
@@ -182,6 +207,9 @@ struct Loader<'a> {
     versions: Versions,
     /// The language version of each module, from its own `ayu.toml`.
     module_versions: HashMap<String, LangVersion>,
+    /// The experimental features each module turns on, by its path, which
+    /// the project must turn on too (SPEC §13.9).
+    module_features: Vec<(String, experimental::Enabled)>,
     /// The program was given as text: only standard packages can be imported.
     text: bool,
     /// Packages already loaded, by import path.
@@ -356,6 +384,11 @@ impl Loader<'_> {
             }
         };
         self.module_versions.insert(m.path.clone(), lang);
+        // A stable feature it still names is its own to tidy, not this
+        // project's: no warning.
+        let (features, _) = experimental::turned_on(&toml, &format!("{what}: ayu.toml"))
+            .map_err(|e| CompileError::new(at, e))?;
+        self.module_features.push((m.path.clone(), features));
         Ok(lang)
     }
 }

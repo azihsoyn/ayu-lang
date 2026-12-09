@@ -1,0 +1,86 @@
+// std/uuid: UUIDs read, written and compared.
+//
+//   ayu run examples/uuid.ayu
+//   ayu test examples/uuid.ayu
+
+import "std/json"
+import "std/uuid"
+
+struct Order derives Eq, Show, Json {
+  id: uuid.Uuid
+  customer: uuid.Uuid
+}
+
+pub fn main() with Stdio {
+  match uuid.parse("0190163d-8694-739b-aea5-966c26f8ad91") {
+    Ok(id) => print("${id}: version ${id.version().unwrap_or(0)}, made at ${id.time().map(fn(t: Time) -> String { t.to_rfc3339() }).unwrap_or("?")}")
+    Err(why) => print("${why}")
+  }
+}
+
+fn id(text: String) -> uuid.Uuid = uuid.parse(text).unwrap_or(uuid.nil())
+
+fn why(text: String) -> String = match uuid.parse(text) {
+  Ok(_) => "read"
+  Err(e) => "${e}"
+}
+
+test "a UUID is read and written as the RFC writes it" {
+  let a = id("0190163D-8694-739B-AEA5-966C26F8AD91")
+  assert_eq("${a}", "0190163d-8694-739b-aea5-966c26f8ad91")
+  assert_eq(a.version(), Some(7))
+  assert_eq(a.time().map(fn(t: Time) -> String { t.to_rfc3339() }), Some("2024-06-14T10:14:09.3Z"))
+  assert_eq(id("f81d4fae-7dec-11d0-a765-00a0c91e6bf6").version(), Some(1))
+  assert_eq(id("f81d4fae-7dec-11d0-a765-00a0c91e6bf6").time(), None)
+  assert_eq(id("919108f7-52d1-4320-9bac-f847db4148a8").version(), Some(4))
+  assert_eq("${uuid.nil()}", "00000000-0000-0000-0000-000000000000")
+  assert_eq("${uuid.max()}", "ffffffff-ffff-ffff-ffff-ffffffffffff")
+  assert_eq(uuid.nil().version(), None)
+  assert_eq(uuid.max().version(), None)
+  // Not the RFC's variant (`c` is Microsoft's), or a version it does not number.
+  assert_eq(id("0190163d-8694-739b-caa5-966c26f8ad91").version(), None)
+  assert_eq(id("0190163d-8694-939b-aea5-966c26f8ad91").version(), None)
+  assert_eq(id("00000000-0000-0000-0000-000000000000"), uuid.nil())
+  // Its 16 bytes, and back.
+  assert_eq(uuid.from_bytes(a.to_bytes()), Some(a))
+  assert_eq(a.to_bytes().get(0), Some(1))
+  assert_eq(a.to_bytes().get(15), Some(145))
+  assert_eq(uuid.from_bytes(Bytes.new()), None)
+}
+
+test "the order is the bytes', as Postgres orders a uuid column" {
+  let low = id("7fffffff-ffff-ffff-ffff-ffffffffffff")
+  let high = id("80000000-0000-0000-0000-000000000000")
+  assert(low < high)
+  assert(uuid.nil() < low && high < uuid.max())
+  assert(id("00000000-0000-0000-7fff-ffffffffffff") < id("00000000-0000-0000-8000-000000000000"))
+  // v7s are in the order they were made.
+  assert(id("0190163d-8694-739b-aea5-966c26f8ad91") < id("0190163d-8695-7000-8000-000000000000"))
+  let m: Map[uuid.Uuid, Int] = Map.new().insert(low, 1).insert(high, 2)
+  assert_eq(m.get(id("80000000-0000-0000-0000-000000000000")), Some(2))
+}
+
+test "JSON holds a UUID as its text" {
+  let o = Order { id: id("0190163d-8694-739b-aea5-966c26f8ad91"), customer: uuid.nil() }
+  assert_eq(json.write(o), "{\"id\":\"0190163d-8694-739b-aea5-966c26f8ad91\",\"customer\":\"00000000-0000-0000-0000-000000000000\"}")
+  let back: Result[Order, json.Error] = json.read(json.write(o))
+  assert_eq(back, Ok(o))
+  let bad: Result[Order, json.Error] = json.read("{\"id\":\"x\",\"customer\":1}")
+  assert_eq(bad.map_err(fn(e: json.Error) -> String { "${e}" }), Err("id: not a UUID: it is 36 characters, 8-4-4-4-12 hex digits with a '-' between"))
+}
+
+// Text that is one UUID in several spellings was seen as two: by a check
+// that compared it as text, and a lookup that read it. One spelling is
+// read, and none of what was written is in an error (it may be a token).
+test "what other readers took" {
+  assert_eq(why("0190163d8694739baea5966c26f8ad91"), "not a UUID: it is 36 characters, 8-4-4-4-12 hex digits with a '-' between")
+  assert_eq(why("{0190163d-8694-739b-aea5-966c26f8ad91}"), "not a UUID: it is 36 characters, 8-4-4-4-12 hex digits with a '-' between")
+  assert_eq(why("urn:uuid:0190163d-8694-739b-aea5-966c26f8ad91"), "not a UUID: it is 36 characters, 8-4-4-4-12 hex digits with a '-' between")
+  assert_eq(why(" 0190163d-8694-739b-aea5-966c26f8ad9"), "not a UUID: not a hex digit at character 1")
+  assert_eq(why("0190163d_8694-739b-aea5-966c26f8ad91"), "not a UUID: expected '-' at character 9")
+  assert_eq(why("0190163g-8694-739b-aea5-966c26f8ad91"), "not a UUID: not a hex digit at character 8")
+  // A dash moved within the length.
+  assert_eq(why("0190163d8-694-739b-aea5-966c26f8ad91"), "not a UUID: expected '-' at character 9")
+  // A digit that is not ASCII (a full-width 0).
+  assert_eq(why("０190163d-8694-739b-aea5-966c26f8ad"), "not a UUID: not a hex digit at character 1")
+}

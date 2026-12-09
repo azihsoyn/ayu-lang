@@ -25,6 +25,7 @@
 
 import "std/base64"
 import "std/json"
+import "std/uuid"
 
 // ------------------------------------------------------------------- SQL
 
@@ -100,6 +101,12 @@ impl Hole[Part] for Decimal {
 }
 
 impl Hole[Part] for BigInt {
+  fn hole(self) -> Part = param(Text(self.to_string()))
+}
+
+// A UUID is sent as its text, for a `uuid` column, which is read back as a
+// `uuid.Uuid` field.
+impl Hole[Part] for uuid.Uuid {
   fn hole(self) -> Part = param(Text(self.to_string()))
 }
 

@@ -2769,10 +2769,11 @@ fn markup_attr(c: Cx, i: Int, name: String, s: Span) -> Result[(Expr, Int), Pars
   if mark(c, i + 1, "hole_open") {
     let (value, k) = expr(c, i + 2, false)?
     let j = expect_mark(c, k, "hole_close", "'}'")?
+    // An event at its message: a type error is about it.
     let attr = if event && ev == "input" {
-      some(ex(ECtor("std/html.OnInput", [value].to_list()), s))
+      some(ex(ECtor("std/html.OnInput", [value].to_list()), value.span))
     } else if event {
-      some(ex(ECtor("std/html.On", [ex(EStr(ev), s), value].to_list()), s))
+      some(ex(ECtor("std/html.On", [ex(EStr(ev), s), value].to_list()), value.span))
     } else {
       // At the value: a type error is about it.
       ex(ECall("std/html.attr_of", [ex(EStr(name), s), value].to_list()), value.span)

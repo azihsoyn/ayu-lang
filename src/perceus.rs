@@ -522,6 +522,22 @@ fn demote(e: &TExpr, mine: &mut [bool], cx: &Demote) {
             if var(obj).is_some() => {}
         // Comparing two strings reads them without a reference.
         TExprKind::StrOp(StrOp::Compare, xs) if xs.iter().all(|x| var(x).is_some()) => {}
+        // So does reading a byte of one, and `==` and `!=` on two (a side
+        // that is not a variable is looked into as anything else is).
+        TExprKind::StrOp(StrOp::Byte, xs) if var(&xs[0]).is_some() => {
+            for x in &xs[1..] {
+                demote(x, mine, cx);
+            }
+        }
+        TExprKind::Binary(crate::ast::BinOp::Eq | crate::ast::BinOp::Ne, l, r)
+            if l.ty == Types::STRING && (var(l).is_some() || var(r).is_some()) =>
+        {
+            for x in [l, r] {
+                if var(x).is_none() {
+                    demote(x, mine, cx);
+                }
+            }
+        }
         // An array's length and elements are read without a reference.
         TExprKind::ArrayOp(ArrayOp::Len | ArrayOp::Get(_), xs, _) if var(&xs[0]).is_some() => {
             for x in &xs[1..] {

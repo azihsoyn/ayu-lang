@@ -1238,7 +1238,13 @@ impl Cx<'_> {
                 && f.name != "main"
                 && !f.name.contains(['[', '.'])
                 && self.sources.contains_key(&(f.span.file as usize));
-            if candidate && !called.contains(&fi) && !named.contains(&(f.span.file, f.name.clone()))
+            // The parser's tree names a package's function as its source
+            // does (`texts_of`), the typed program with the package's path
+            // (`std/http:texts_of`).
+            let bare = f.name.rsplit_once(':').map_or(f.name.as_str(), |(_, n)| n);
+            if candidate
+                && !called.contains(&fi)
+                && !named.contains(&(f.span.file, bare.to_string()))
             {
                 let message = format!("function '{}' is never called", f.name);
                 out.extend(self.finding(f, UNUSED_FUNCTION, f.span, message, None));

@@ -54,6 +54,8 @@ const BENCHES: &[Bench] = &[
     bench!(words),
     bench!(results),
     bench!(sha256),
+    bench!(csvcheck),
+    bench!(topk),
 ];
 
 struct Measured {

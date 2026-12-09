@@ -1,0 +1,71 @@
+// A batch job: for each of 8 queries, the 10 of 50,000 vectors (64 numbers
+// each) most like it, by cosine similarity. Each score is the same work and
+// independent of the others: written as a plain `map`, the shape an automatic
+// parallelization (SPEC §9.1) would take apart. Only `*`, `+`, `/` and
+// `sqrt`, all exact, so every language gets the same bits.
+fn cosine(q: Array[Float], qn: Float, vs: Array[Float], i: Int) -> Float {
+  var dot = 0.0
+  var norm = 0.0
+  let base = i * 64
+  for j in 0..64 {
+    let v = vs.at(base + j)
+    dot = dot + q.at(j) * v
+    norm = norm + v * v
+  }
+  dot / (qn * norm.sqrt())
+}
+
+// The best 10 of `scores`, best first, folded to a number.
+fn best(scores: Array[Float]) -> Int {
+  var top: Array[Int] = Array.new()
+  for i in 0..scores.len() {
+    let s = scores.at(i)
+    if top.len() < 10 || s > scores.at(top.at(top.len() - 1)) {
+      if top.len() == 10 {
+        top = top.pop()
+      }
+      top = top.push(i)
+      var j = top.len() - 1
+      while j > 0 && scores.at(top.at(j - 1)) < s {
+        top = top.set(j, top.at(j - 1))
+        j = j - 1
+      }
+      top = top.set(j, i)
+    }
+  }
+  var total = 0
+  for t in top {
+    total = total * 7 + t + (scores.at(t) * 1000000.0).to_int()
+  }
+  total
+}
+
+pub fn main() -> Int {
+  var x = 12345
+  var vs: Array[Float] = Array.new()
+  for _ in 0..3200000 {
+    x = (x * 1103515245 + 12345) % 2147483648
+    vs = vs.push((x % 2001 - 1000).to_float() / 1000.0)
+  }
+  let vectors = vs
+  var ids: Array[Int] = Array.new()
+  for i in 0..50000 {
+    ids = ids.push(i)
+  }
+  var total = 0
+  for round in 0..8 {
+    var q: Array[Float] = Array.new()
+    var qq = 0.0
+    for _ in 0..64 {
+      x = (x * 1103515245 + 12345) % 2147483648
+      let c = (x % 2001 - 1000).to_float() / 1000.0
+      q = q.push(c)
+      qq = qq + c * c
+    }
+    let query = q
+    let qn = qq.sqrt()
+    let scores = ids.map(fn(i: Int) -> Float { cosine(query, qn, vectors, i) })
+    total = total + best(scores) * (round + 1)
+  }
+  total
+}

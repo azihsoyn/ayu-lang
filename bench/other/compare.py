@@ -56,6 +56,29 @@ def table(ayu, columns):
     return agree
 
 
+def by_hand(ayu, go):
+    """The batch benchmarks that Go also runs split by hand over the cores
+    (`<name>_par`), beside the plain Ayu program: what an automatic
+    parallelization (SPEC §9.1) has to reach. False if a result differs."""
+    rows = [(b, go[b["name"] + "_par"]) for b in ayu if b["name"] + "_par" in go]
+    if not rows:
+        return True
+    print()
+    print("Split by hand over the cores (Go), against the plain programs:")
+    print()
+    print("| benchmark | ayu | go | go by hand |")
+    print("| --- | ---: | ---: | ---: |")
+    agree = True
+    for b, (result, ms) in rows:
+        name = b["name"]
+        if result != b["result"]:
+            print(f"{name}_par: go gives {result}, Ayu {b['result']}", file=sys.stderr)
+            agree = False
+        plain = f"{go[name][1]:.1f} ms" if name in go else ""
+        print(f"| `{name}` | {b['run_ms']:.1f} ms | {plain} | {ms:.1f} ms |")
+    return agree
+
+
 def build(cmd, cwd, env=None):
     """Runs a build command quietly. False if it fails (a missing target)."""
     env = None if env is None else {**os.environ, **env}
@@ -102,13 +125,16 @@ def main():
         ayu_column,
         ("rust", {b["name"]: (b["result"], b["native_ms"]) for b in ayu}),
     ]
+    go = {}
     if shutil.which("go"):
-        columns.append(("go", lines(["go", "run", ".", *args], HERE / "go")))
+        go = lines(["go", "run", ".", *args], HERE / "go")
+        columns.append(("go", go))
     if shutil.which("moon"):
         for target in ["wasm-gc", "native"]:
             cmd = ["moon", "run", "--release", "--target", target, ".", "--", *args]
             columns.append((f"moonbit {target}", lines(cmd, HERE / "moonbit")))
     agree = table(ayu, columns)
+    agree = by_hand(ayu, go) and agree
 
     if shutil.which("wasmtime"):
         with tempfile.TemporaryDirectory() as scratch:

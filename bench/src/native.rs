@@ -315,3 +315,103 @@ pub fn sha256() -> i64 {
     }
     total
 }
+
+pub fn csvcheck() -> i64 {
+    fn check(row: &str) -> i64 {
+        let fields: Vec<&str> = row.split(',').collect();
+        if fields.len() != 4 {
+            return -1;
+        }
+        let id = fields[0].parse::<i64>().ok();
+        let age = fields[2].parse::<i64>().ok();
+        let email = fields[3];
+        match (id, age) {
+            (Some(i), Some(a)) => {
+                if !(0..=150).contains(&a) {
+                    -2
+                } else if !email.contains('@') {
+                    -3
+                } else {
+                    i % 1000 + a
+                }
+            }
+            _ => -4,
+        }
+    }
+    let mut rows: Vec<String> = Vec::new();
+    let mut x: i64 = black_box(12345);
+    for i in 0..100_000 {
+        x = (x * 1_103_515_245 + 12345) % 2_147_483_648;
+        let email = if x % 7 == 0 {
+            format!("user{i}.example.com")
+        } else {
+            format!("user{i}@example.com")
+        };
+        let row = if x % 13 == 0 {
+            format!("{i},n{},{}", x % 1000, x % 200)
+        } else if x % 17 == 0 {
+            format!("{i},n{},x{},{email}", x % 1000, x % 200)
+        } else {
+            format!("{i},n{},{},{email}", x % 1000, x % 200)
+        };
+        rows.push(row);
+    }
+    let checked: Vec<i64> = rows.iter().map(|r| check(r)).collect();
+    let (mut total, mut errors) = (0i64, 0i64);
+    for (position, c) in checked.into_iter().enumerate() {
+        if c < 0 {
+            errors += 1;
+            total += position as i64 * -c;
+        } else {
+            total += c;
+        }
+    }
+    total * 10 + errors
+}
+
+pub fn topk() -> i64 {
+    fn best(scores: &[f64]) -> i64 {
+        let mut top: Vec<usize> = Vec::with_capacity(11);
+        for (i, &s) in scores.iter().enumerate() {
+            if top.len() < 10 || s > scores[top[top.len() - 1]] {
+                if top.len() == 10 {
+                    top.pop();
+                }
+                top.push(i);
+                let mut j = top.len() - 1;
+                while j > 0 && scores[top[j - 1]] < s {
+                    top[j] = top[j - 1];
+                    j -= 1;
+                }
+                top[j] = i;
+            }
+        }
+        top.iter().fold(0i64, |t, &i| {
+            t * 7 + i as i64 + (scores[i] * 1_000_000.0) as i64
+        })
+    }
+    let mut x: i64 = black_box(12345);
+    let mut next = || {
+        x = (x * 1_103_515_245 + 12345) % 2_147_483_648;
+        (x % 2001 - 1000) as f64 / 1000.0
+    };
+    let vs: Vec<f64> = (0..3_200_000).map(|_| next()).collect();
+    let mut total = 0i64;
+    for round in 0..8 {
+        let q: Vec<f64> = (0..64).map(|_| next()).collect();
+        let qn = q.iter().fold(0.0, |acc, c| acc + c * c).sqrt();
+        let scores: Vec<f64> = (0..50_000)
+            .map(|i| {
+                let (mut dot, mut norm) = (0.0f64, 0.0f64);
+                for j in 0..64 {
+                    let v = vs[i * 64 + j];
+                    dot += q[j] * v;
+                    norm += v * v;
+                }
+                dot / (qn * norm.sqrt())
+            })
+            .collect();
+        total += best(&scores) * (round + 1);
+    }
+    total
+}

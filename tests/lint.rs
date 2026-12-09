@@ -474,6 +474,44 @@ fn a_secret_compared_with_eq() {
     );
 }
 
+/// A pattern written in the program that `regex.compile` refuses, with
+/// its answer: compiled by `std/regex` itself. One made at run time is not
+/// looked at, nor one that compiles.
+#[test]
+fn a_regex_pattern_that_does_not_compile() {
+    let dir = project(
+        "regex-pattern",
+        "import \"std/regex\"\n\n\
+         fn digits() -> Bool = regex.compile(\"\\\\d+\").is_ok()\n\n\
+         fn twice() -> Bool = regex.compile(\"(\\\\w+) \\\\1\").is_ok()\n\n\
+         fn made(x: String) -> Bool = regex.compile(\"${x}(\").is_ok()\n\n\
+         @allow(regex_pattern)\n\
+         fn meant() -> Bool = regex.compile(\"a{\").is_ok()\n\n\
+         pub fn main() with Stdio {\n  print(\"${digits()} ${twice()} ${made(\"a\")} ${meant()} ${regex.compile(\"[é\\\"$\").is_ok()}\")\n}\n",
+        None,
+    );
+    let findings = lint::lint(&dir).unwrap();
+    let got: Vec<(usize, &str, &str)> = findings
+        .iter()
+        .map(|f| (f.span.line, f.rule.name, f.message.as_str()))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (
+                5,
+                "regex_pattern",
+                "`regex.compile` refuses this pattern when the program runs: the pattern is not one std/regex reads, at its byte 6: a back-reference, which cannot be matched in time linear in the text (SPEC §16)"
+            ),
+            (
+                13,
+                "regex_pattern",
+                "`regex.compile` refuses this pattern when the program runs: the pattern is not one std/regex reads, at its byte 0: a [ without its ]"
+            ),
+        ]
+    );
+}
+
 /// A `Secret` made of text that the program has in it.
 #[test]
 fn a_secret_written_in_the_program() {

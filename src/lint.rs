@@ -15,6 +15,7 @@
 //! | L0011 | timing-compare    | a signature or a secret compared with `==`    |                     |
 //! | L0012 | empty-key         | a message signed with a key that is empty     |                     |
 //! | L0013 | secret-in-source  | a `Secret` made of text written in the program |                     |
+//! | L0014 | regex-pattern     | a pattern written in the program that `regex.compile` refuses |      |
 //!
 //! The last two read performance from the code: capabilities show which
 //! calls reach the network, and types show which operations walk a whole
@@ -108,7 +109,11 @@ pub const SECRET_IN_SOURCE: Rule = Rule {
     code: "L0013",
     name: "secret_in_source",
 };
-pub const RULES: [Rule; 13] = [
+pub const REGEX_PATTERN: Rule = Rule {
+    code: "L0014",
+    name: "regex_pattern",
+};
+pub const RULES: [Rule; 14] = [
     UNUSED_VARIABLE,
     UNUSED_PARAMETER,
     UNUSED_FUNCTION,
@@ -122,6 +127,7 @@ pub const RULES: [Rule; 13] = [
     TIMING_COMPARE,
     EMPTY_KEY,
     SECRET_IN_SOURCE,
+    REGEX_PATTERN,
 ];
 
 /// A text edit: replace bytes `start..end` of `file` with `text`.
@@ -252,6 +258,7 @@ pub fn lint(path: &Path) -> Result<Vec<Finding>, String> {
         cx.locals(f, &mut out);
         cx.capabilities(f, &mut out);
     }
+    cx.regex_patterns(&mut out);
     // Instances of a generic function find the same things.
     let mut seen = HashSet::new();
     out.retain(|f: &Finding| {
@@ -925,6 +932,73 @@ impl Cx<'_> {
             };
             out.extend(self.finding(f, HTTP_NO_BODY, e.span, message, None));
         });
+    }
+
+    /// `regex-pattern`: a pattern written in the program as a string, given
+    /// to `regex.compile`, that it refuses. Each is compiled by `std/regex`
+    /// itself, in a program made of them all, so what is reported is what
+    /// `compile` would answer when the program runs, and the two never
+    /// differ. A pattern made at run time (`"${x}+"`) is not looked at.
+    fn regex_patterns(&self, out: &mut Vec<Finding>) {
+        let mut found: Vec<(&TFunc, Span, &str)> = Vec::new();
+        for f in &self.prog.funcs {
+            if f.prelude || !self.sources.contains_key(&(f.span.file as usize)) {
+                continue;
+            }
+            each(&f.body, &mut |e| {
+                if let TExprKind::Call(Callee::Func(gi), args) = &e.kind
+                    && base(&self.prog.funcs[*gi].name) == "std/regex.compile"
+                    && let Some(TExprKind::Str(pattern)) = args.first().map(|a| &a.kind)
+                {
+                    found.push((f, e.span, pattern));
+                }
+            });
+        }
+        if found.is_empty() {
+            return;
+        }
+        // Each pattern as its bytes, so that no character of it needs
+        // escaping in the program's text.
+        let mut src = String::from(
+            "import \"std/regex\"\n\
+             fn text(codes: Array[Int]) -> String {\n  var b = Bytes.new()\n  for c in codes {\n    b = b.push(c)\n  }\n  b.decode_utf8().unwrap_or(\"\")\n}\n\
+             fn check(p: String) with Stdio = match regex.compile(p) {\n  Ok(_) => print(\"\")\n  Err(e) => print(\"${e}\")\n}\n\
+             pub fn main() with Stdio {\n",
+        );
+        for (_, _, pattern) in &found {
+            let codes: Vec<String> = pattern.bytes().map(|b| b.to_string()).collect();
+            src.push_str(&format!("  check(text([{}]))\n", codes.join(", ")));
+        }
+        src.push_str("}\n");
+        // A program the compiler cannot build or run reports nothing: the
+        // rule is a help, and the error is not the program's.
+        let Ok(wasm) = crate::compile(&src) else {
+            return;
+        };
+        let Ok((_, host)) =
+            crate::runtime::run_with(&wasm, "main", &[], crate::runtime::RunOptions::default())
+        else {
+            return;
+        };
+        let answers: Vec<&str> = host
+            .output
+            .iter()
+            .filter_map(|v| match v {
+                crate::runtime::Value::Str(s) => Some(s.as_str()),
+                _ => None,
+            })
+            .collect();
+        if answers.len() != found.len() {
+            return;
+        }
+        for ((f, span, _), why) in found.iter().zip(answers) {
+            let why = why.trim_end();
+            if !why.is_empty() {
+                let message =
+                    format!("`regex.compile` refuses this pattern when the program runs: {why}");
+                out.extend(self.finding(f, REGEX_PATTERN, *span, message, None));
+            }
+        }
     }
 
     /// Private functions that no other function calls.

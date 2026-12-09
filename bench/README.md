@@ -13,18 +13,18 @@ sections below say how they were measured.
 
 | | benchmark | ayu | rust | go | next to rust | next to go |
 | --- | --- | ---: | ---: | ---: | --- | --- |
-| **Faster** | `trees`: allocate and free | 82.3 ms | 235.2 ms | 130.2 ms | 2.9x faster | 1.6x faster |
+| **Faster** | `trees`: allocate and free | 82.3 ms | 235.2 ms | 127.9 ms | 2.9x faster | 1.6x faster |
 | **The same** | `pingpong`: unbuffered channels | 2.6 ms | | 2.6 ms | | the same |
 | | `pipeline`: a channel shared by 4 workers | 9.5 ms | | 9.4 ms | | the same |
-| **Within about 2x** | `collatz`: a loop | 160.6 ms | 92.6 ms | 143.5 ms | 1.7x slower | 1.1x slower |
-| | `fib`: calls | 83.6 ms | 54.7 ms | 83.7 ms | 1.5x slower | the same |
+| **Within about 2x** | `collatz`: a loop | 160.6 ms | 92.6 ms | 139.0 ms | 1.7x slower | 1.2x slower |
+| | `fib`: calls | 83.6 ms | 54.7 ms | 82.1 ms | 1.5x slower | the same |
 | | `parallel`: `fib` in 8 tasks | 25.0 ms | | 19.9 ms | | 1.3x slower |
 | | `sha256`: bit operations | 22.0 ms | 9.8 ms | | 2.3x slower | |
 | | `maps`: a map of numbers | 5.2 ms | 3.0 ms | 3.0 ms | 1.7x slower | 1.7x slower |
-| | `strings`: building and splitting text | 5.6 ms | 3.3 ms | 3.5 ms | 1.7x slower | 1.6x slower |
+| | `strings`: building and splitting text | 5.6 ms | 3.3 ms | 3.4 ms | 1.7x slower | 1.6x slower |
 | | `words`: text and a map | 5.6 ms | 2.9 ms | 2.9 ms | 1.9x slower | 1.9x slower |
-| **Within about 3x** | `sieve`: an array changed in place | 8.7 ms | 4.4 ms | 3.6 ms | 2.0x slower | 2.4x slower |
-| | `arrays`: `push`, `map`, a loop | 6.9 ms | 3.0 ms | | 2.3x slower | |
+| **Within about 3x** | `sieve`: an array changed in place | 8.7 ms | 4.4 ms | 3.5 ms | 2.0x slower | 2.5x slower |
+| | `arrays`: `push`, `map`, a loop | 6.9 ms | 3.0 ms | 11.4 ms | 2.3x slower | 1.7x faster |
 | | `spawn`: start and join 10,000 tasks | 8.1 ms | | 2.7 ms | | 3.0x slower |
 | | `results`: `?` through small functions | 4.8 ms | 1.2 ms | 3.5 ms | 3.9x slower | 1.4x slower |
 | **Far behind** | `lists`: a linked list, against an array | 75.8 ms | 1.5 ms | 3.7 ms | 50x slower | 20x slower |
@@ -149,20 +149,21 @@ python3 bench/other/compare.py --runs 15 maps words
 ```
 
 Neither is part of `ayu-bench` or of CI, so building Ayu needs neither toolchain. On the
-same laptop (one run with `--runs 15`; Go 1.26, moon 0.1.20260629; `arrays` and `sha256`
-are in Ayu and Rust only):
+same laptop (one run with `--runs 15`; Go 1.26, moon 0.1.20260629; `sha256` is in Ayu
+and Rust only):
 
 | benchmark | ayu | rust | go | moonbit wasm-gc | moonbit native |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `fib` | 83.2 ms | 56.7 ms | 83.7 ms | 97.6 ms | 58.9 ms |
-| `collatz` | 166.8 ms | 93.6 ms | 143.5 ms | 145.0 ms | 93.5 ms |
-| `lists` | 74.6 ms | 1.4 ms | 3.7 ms | 7.3 ms | 2.3 ms |
-| `sieve` | 8.8 ms | 4.3 ms | 3.6 ms | 7.9 ms | 3.8 ms |
-| `trees` | 82.0 ms | 239.6 ms | 130.2 ms | 74.7 ms | 91.3 ms |
-| `maps` | 5.3 ms | 3.1 ms | 3.0 ms | 3.3 ms | 3.7 ms |
-| `strings` | 5.6 ms | 3.3 ms | 3.5 ms | 5.0 ms | 5.4 ms |
-| `words` | 5.6 ms | 2.8 ms | 2.9 ms | 5.6 ms | 5.0 ms |
-| `results` | 4.9 ms | 1.2 ms | 3.5 ms | 9.5 ms | 1.1 ms |
+| `fib` | 84.4 ms | 55.2 ms | 82.1 ms | 95.5 ms | 55.1 ms |
+| `collatz` | 161.0 ms | 92.3 ms | 139.0 ms | 139.8 ms | 92.8 ms |
+| `lists` | 73.2 ms | 1.5 ms | 3.7 ms | 7.1 ms | 2.2 ms |
+| `arrays` | 6.8 ms | 3.1 ms | 11.4 ms | 14.8 ms | 4.9 ms |
+| `sieve` | 8.7 ms | 4.2 ms | 3.5 ms | 7.7 ms | 3.6 ms |
+| `trees` | 81.0 ms | 233.2 ms | 127.9 ms | 76.4 ms | 85.7 ms |
+| `maps` | 5.3 ms | 3.1 ms | 3.0 ms | 3.2 ms | 3.6 ms |
+| `strings` | 5.6 ms | 3.2 ms | 3.4 ms | 5.1 ms | 5.2 ms |
+| `words` | 5.5 ms | 2.9 ms | 2.9 ms | 5.5 ms | 4.7 ms |
+| `results` | 4.7 ms | 1.2 ms | 3.5 ms | 9.6 ms | 1.1 ms |
 
 - The point is to compare, so each version, the Rust one too, is written to be fast in
   its language with what its standard library has: buffers given their size, numbers
@@ -173,9 +174,14 @@ are in Ayu and Rust only):
 - `moonbit wasm-gc` is the nearest to Ayu: a Wasm module too, but one that uses Wasm's
   garbage collector, run by `moon run` (V8) where Ayu's is run by Wasmtime. `moonbit
   native` is MoonBit's C backend.
-- `lists` is an array in the other languages, as in Rust. `maps` and `words` use each
-  language's built-in map, a hash table in all of them; `words` lists the words in
-  order, which Ayu's `Map` does when it is walked and the others do by sorting.
+- `lists` is an array in the other languages, as in Rust, given its size where the
+  language has a way to. `arrays` is the like for like: in every language an array
+  grown by `push` from nothing, one mapped from it, and one of what is kept of that,
+  grown the same way. Ayu's is behind Rust's and MoonBit's native one, and ahead of
+  Go's and of MoonBit's on wasm-gc.
+- `maps` and `words` use each language's built-in map, a hash table in all of them;
+  `words` lists the words in order, which Ayu's `Map` does when it is walked and the
+  others do by sorting.
 - `results` is `(value, error)` in Go and a function that `raise`s in MoonBit (a
   `Result` returned by hand is slower there).
 
@@ -190,15 +196,16 @@ linear memory and counts references. The `wasmtime` command, `--runs 15`:
 
 | benchmark | ayu | rust | go | moonbit |
 | --- | ---: | ---: | ---: | ---: |
-| `fib` | 83.2 ms | 95.1 ms | 345.9 ms | 128.5 ms |
-| `collatz` | 166.8 ms | 160.7 ms | 171.6 ms | 169.6 ms |
-| `lists` | 74.6 ms | 1.8 ms | 5.7 ms | 3.6 ms |
-| `sieve` | 8.8 ms | 5.1 ms | 6.4 ms | 10.5 ms |
-| `trees` | 82.0 ms | 317.1 ms | 716.6 ms | 231.9 ms |
-| `maps` | 5.3 ms | 3.1 ms | 6.6 ms | 6.7 ms |
-| `strings` | 5.6 ms | 5.7 ms | 6.9 ms | 21.1 ms |
-| `words` | 5.6 ms | 3.6 ms | 10.2 ms | 14.3 ms |
-| `results` | 4.9 ms | 1.8 ms | 10.7 ms | 7.7 ms |
+| `fib` | 84.4 ms | 94.5 ms | 338.4 ms | 124.9 ms |
+| `collatz` | 161.0 ms | 161.1 ms | 165.6 ms | 160.1 ms |
+| `lists` | 73.2 ms | 1.7 ms | 5.4 ms | 3.7 ms |
+| `arrays` | 6.8 ms | 4.0 ms | 11.3 ms | 9.0 ms |
+| `sieve` | 8.7 ms | 4.5 ms | 5.0 ms | 10.4 ms |
+| `trees` | 81.0 ms | 315.1 ms | 719.3 ms | 228.8 ms |
+| `maps` | 5.3 ms | 3.0 ms | 6.2 ms | 6.6 ms |
+| `strings` | 5.6 ms | 5.5 ms | 7.0 ms | 20.3 ms |
+| `words` | 5.5 ms | 3.5 ms | 10.0 ms | 14.3 ms |
+| `results` | 4.7 ms | 1.8 ms | 9.8 ms | 7.0 ms |
 
 - `collatz` is the same in all four, and `fib` in Ayu is what Rust's is: for loops and
   calls the engine decides.

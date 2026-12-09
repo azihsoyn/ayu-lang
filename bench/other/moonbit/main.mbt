@@ -73,6 +73,32 @@ fn lists() -> Int64 {
 }
 
 ///|
+/// `lists` with the arrays kept: one built by `push`, one mapped from it, one
+/// of what is kept of that, read from the end.
+fn arrays() -> Int64 {
+  let mut total = 0L
+  for round = 0L; round < 20; round = round + 1 {
+    let xs : Array[Int64] = []
+    for i = 0L; i < 100000; i = i + 1 {
+      xs.push(i)
+    }
+    let mapped = xs.map(x => x * 3 + round)
+    let ys : Array[Int64] = []
+    for x in mapped {
+      if x % 2 == 0 {
+        ys.push(x)
+      }
+    }
+    let mut folded = 0L
+    for j = ys.length() - 1; j >= 0; j = j - 1 {
+      folded += ys[j] % 1000
+    }
+    total += folded + ys.length().to_int64()
+  }
+  total
+}
+
+///|
 fn sieve() -> Int64 {
   let n = 2000000
   let composite = FixedArray::make(n + 1, false)
@@ -254,6 +280,7 @@ fn main {
     ("fib", fib),
     ("collatz", collatz),
     ("lists", lists),
+    ("arrays", arrays),
     ("sieve", sieve),
     ("trees", trees),
     ("maps", maps),

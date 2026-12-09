@@ -580,6 +580,10 @@ impl Out {
     /// Whether the answer of `call`, asked `asked`, holds the value of a
     /// variable named in `AYU_RECORD_REDACT`.
     fn redacts(&self, call: &str, asked: &Asked, o: &Outcome) -> bool {
+        // `secure_bytes`, always: key material.
+        if call == "random.secure" {
+            return true;
+        }
         if self.redact.is_empty() {
             return false;
         }
@@ -1346,8 +1350,13 @@ impl Replay {
         self.events.fetch_add(1, Ordering::SeqCst);
         p.turn.notify_all();
         if outcome.error.as_deref() == Some(REDACTED) {
+            let why = if recorded.name == "random.secure" {
+                "secure_bytes"
+            } else {
+                "AYU_RECORD_REDACT"
+            };
             return Err(format!(
-                "{now} in task {thread} read a value that was redacted in the recording (AYU_RECORD_REDACT): give it with `ayu replay <recording> --override {}#{}=<value>`",
+                "{now} in task {thread} read a value that was redacted in the recording ({why}): give it with `ayu replay <recording> --override {}#{}=<value>`",
                 recorded.name, recorded.nth
             ));
         }

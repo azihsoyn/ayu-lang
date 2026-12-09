@@ -171,6 +171,9 @@ pub enum Builtin {
     ClockPassed,
     /// `random_bits()`: 64 random bits.
     RandomBits,
+    /// `secure_bits()`: 64 random bits for key material, left out of a
+    /// recording (SPEC §6.1). The prelude's: `secure_bytes(n)`.
+    RandomSecure,
     /// `arg_count()`: how many arguments the program was given.
     EnvArgCount,
     /// `env_arg(i)`: argument `i`; its length.
@@ -295,7 +298,7 @@ pub const ERROR_CAP: u32 = 512;
 pub const READ_CAP: u32 = 4096;
 
 impl Builtin {
-    pub const ALL: [Builtin; 71] = [
+    pub const ALL: [Builtin; 72] = [
         Builtin::Print,
         Builtin::PrintStr,
         Builtin::Eprint,
@@ -328,6 +331,7 @@ impl Builtin {
         Builtin::ClockDeadline,
         Builtin::ClockPassed,
         Builtin::RandomBits,
+        Builtin::RandomSecure,
         Builtin::EnvArgCount,
         Builtin::EnvArg,
         Builtin::EnvLookup,
@@ -404,6 +408,7 @@ impl Builtin {
             Builtin::ClockDeadline => "deadline",
             Builtin::ClockPassed => "passed",
             Builtin::RandomBits => "bits",
+            Builtin::RandomSecure => "secure_bits",
             Builtin::EnvArgCount => "arg_count",
             Builtin::EnvArg => "arg",
             Builtin::EnvLookup => "lookup",
@@ -576,6 +581,7 @@ impl Builtin {
             Builtin::ClockDeadline => "school(deadline:)",
             Builtin::ClockPassed => "school(deadline:) passed",
             Builtin::RandomBits => "random_bits",
+            Builtin::RandomSecure => "secure_bits",
             Builtin::EnvArg => "env_arg",
             Builtin::EnvLookup => "env_lookup",
             Builtin::EnvList => "env_list",
@@ -630,6 +636,7 @@ impl Builtin {
             Builtin::ClockNow
             | Builtin::ClockMonotonic
             | Builtin::RandomBits
+            | Builtin::RandomSecure
             | Builtin::EnvArgCount
             | Builtin::EnvList => Vec::new(),
             Builtin::ClockSleep
@@ -699,6 +706,7 @@ impl Builtin {
             | Builtin::ClockMonotonic
             | Builtin::ClockDeadline
             | Builtin::RandomBits
+            | Builtin::RandomSecure
             | Builtin::EnvArgCount
             | Builtin::EnvArg
             | Builtin::EnvLookup
@@ -752,7 +760,7 @@ impl Builtin {
             | Builtin::ClockSleep
             | Builtin::ClockDeadline
             | Builtin::ClockPassed => Effect::Clock,
-            Builtin::RandomBits => Effect::Random,
+            Builtin::RandomBits | Builtin::RandomSecure => Effect::Random,
             Builtin::EnvArgCount
             | Builtin::EnvArg
             | Builtin::EnvLookup
@@ -7421,6 +7429,12 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                         );
                     }
                     // The clock is read through `Time.now()` and `Instant.now()`.
+                    if b == Builtin::RandomSecure && !self.decl.prelude {
+                        return self.err(
+                            span,
+                            "'secure_bits' is the prelude's; call secure_bytes(n), which gives a Secret[Bytes]",
+                        );
+                    }
                     if matches!(b, Builtin::ClockNow | Builtin::ClockMonotonic)
                         && !self.decl.prelude
                     {

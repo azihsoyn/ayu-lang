@@ -273,6 +273,11 @@ export function hostImports(print = console.log, view = null, eprint = console.e
         crypto.getRandomValues(words);
         return words[0];
       },
+      secure_bits: () => {
+        const words = new BigInt64Array(1);
+        crypto.getRandomValues(words);
+        return words[0];
+      },
     },
     // A log line, as the command line writes it (SPEC §12.7), printed.
     "ayu:log": {

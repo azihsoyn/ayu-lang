@@ -389,6 +389,7 @@ fn filled_bytes(n: Int, x: Int) -> Bytes
 // a string is.
 fn bytes_subbytes(b: Bytes, from: Int, to: Int) -> Bytes
   ensures result.len() <= b.len()
+  ensures !(0 <= from && from <= to && to <= b.len()) || result.len() == to - from
 {
   let start = if from < 0 { 0 } else if from > b.len() { b.len() } else { from }
   let end = if to < start { start } else if to > b.len() { b.len() } else { to }

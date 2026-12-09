@@ -9017,6 +9017,14 @@ each module held to its own `[net]` and `[fs]` lists at run time (§12.5).
   DAP debugger, and stepping back through a recording (§12.8).
 - **Performance**: benchmark history recorded in CI (the compiler's own, and `ayu bench`'s,
   §12.11), Wasm tail calls, and inlining small functions.
+- **Functions checked not to allocate** *(later, experimental first, §13.9)*: a function
+  marked so, and everything it calls, is checked by the compiler to allocate nothing on
+  the heap, and the build lists every place that would, as OxCaml's `[@zero_alloc]` and
+  Clang's `nonallocating` do. A hot loop or a handler with a latency budget then keeps
+  that property, instead of a profile finding it lost. Ayu could go further than they do:
+  with reference counting, also no count touched (no `inc` or `dec` that Perceus left
+  in). Open: how it is written (an attribute, or an effect in the `with` clause that a
+  function without it lacks), and what of a host call.
 - **Self-hosting is done** when the compiler built by itself builds itself again to the
   same bytes (§14, step 15).
 - **Around the language**: an ASCII-art logo in `ayu version` (in color on a terminal,

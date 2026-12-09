@@ -1711,7 +1711,7 @@ Built-in effects:
 | `Dom` | Drawing a web page and reading the event being handled (§10.4) | `ayu:dom` functions |
 | `Db` | A database, through a driver: the host's (Postgres), or a package's (§13.6) | `ayu:db` functions |
 | `Log` | Structured logs, and turning the program's tracing on and off (§12.7) | `ayu:log` functions |
-| `Signal` *(planned)* | Receiving signals: SIGHUP to reload, or ^C to clean up (§8.2, "Signals and graceful shutdown") | `ayu:signal` functions |
+| `Signal` | Receiving signals: SIGHUP to reload, or ^C to clean up (§8.2, "Signals and graceful shutdown") | `ayu:signal` functions |
 | `Process` | Running other programs, the ones `[process]` lists (§12.5) | `ayu:process` functions |
 | `Panic` | `panic`, and any trapping operation the verifier cannot rule out | (none) |
 | `Diverge` | Loops or recursion the verifier cannot prove terminate | (none) |
@@ -1957,7 +1957,7 @@ Rules:
     host and return its length, so that the guest allocates exactly as much
     (`fs_take(n)`). Every result is recorded by `ayu run --record` (§12.8).
 - **Current status.** The capability effects (`Stdio`, `Fs`, `Net`, `Clock`, `Random`,
-  `Env`, `Spawn`, `Ffi`, `Dom`, `Db`, `Log`, `Process`) are checked. `Panic` and `Diverge` are reserved. They will be
+  `Env`, `Spawn`, `Ffi`, `Dom`, `Db`, `Log`, `Process`, `Signal`) are checked. `Panic` and `Diverge` are reserved. They will be
   tracked once the verifier can rule out traps and non-termination (roadmap step 10). Until
   then, "pure" means "uses no capabilities".
 - **Proofs.** Only pure functions, meaning functions with no `with` clause, may be used in
@@ -1995,17 +1995,16 @@ their names (`'read' is a builtin function`), though a method may. The names, wh
 `cargo test --test docs` checks against the compiler:
 
 ```text
-accept arg_count assert assert_eq cancelled chan close conn_mark conn_peer conn_unmark db_begin
-db_close db_commit db_exec
-db_open db_query db_rollback db_take dom_attr dom_close dom_commit dom_on dom_open
-dom_text dom_value env_arg env_list env_lookup env_take eprint error failed file_exists
-fs_append fs_chunk fs_commit fs_create fs_list fs_range fs_read fs_stat fs_take
-fs_take_bytes fs_write hash_seed http_begin http_chunk http_close http_finish http_open
-http_range http_send http_take http_write is_open listen listen_on log_write
-monotonic_ns now_ns port print process_run process_take random_bits read read_bytes secure_bits
-set_deadline sleep
-stdin_read stdin_take stdio_is_terminal
-trace_enable trace_flags trace_ratio trace_sample unique_now_ns write write_bytes
+accept arg_count assert assert_eq cancelled chan close conn_mark conn_peer conn_unmark
+db_begin db_close db_commit db_exec db_open db_query db_rollback db_take dom_attr
+dom_close dom_commit dom_on dom_open dom_text dom_value env_arg env_list env_lookup
+env_take eprint error failed file_exists fs_append fs_chunk fs_commit fs_create fs_list
+fs_range fs_read fs_stat fs_take fs_take_bytes fs_write hash_seed http_begin http_chunk
+http_close http_finish http_open http_range http_send http_take http_write is_open listen
+listen_on log_write monotonic_ns now_ns port print process_run process_take random_bits
+read read_bytes secure_bits set_deadline signal_cancel_on_stop signal_close signal_listen
+signal_next sleep stdin_read stdin_take stdio_is_terminal trace_enable trace_flags
+trace_ratio trace_sample unique_now_ns write write_bytes
 ```
 
 ## 7. Contracts and proofs
@@ -2570,12 +2569,12 @@ Unix)*. SIGTERM, SIGINT (^C), SIGHUP and SIGQUIT are handled alike:
   give `Err("cancelled")` and they end through their own clean-up (below). The run
   prints `SIGTERM: the grace period is over: ...`, and ends as before once they have.
   `std/http` answers such a request 503 (§13.6).
-- *(planned)* **A program that handles signals itself** (`std/signal`, with the
-  capability `Signal`). The default above stays: a program that says nothing stops at
+- **A program that handles signals itself** (`std/signal`, with the capability `Signal`;
+  `src/runtime/signal.rs`). The default above stays: a program that says nothing stops at
   the first ^C, at once, even in the middle of a loop that waits on nothing. Only code
   that asks handles a signal, so `ayu caps` shows which functions do:
 
-  ```ayu later
+  ```ayu fragment
   import "std/signal"
 
   fn reload(hups: signal.Signals) -> Result[(), String] with Fs, Signal {
@@ -2598,7 +2597,8 @@ Unix)*. SIGTERM, SIGINT (^C), SIGHUP and SIGQUIT are handled alike:
     program (`Winch` never does), but wait in the `Signals` (as connections wait for a
     listener's `accept`) until `.next()` takes them, the oldest first, one each time.
     `.next()` waits as any wait does, so a cancelled task gets `Err("cancelled")`.
-    `.close()`, or the end of the code that holds it, gives them back to the default.
+    `.close()` gives them back to the default; *(later)* so does the end of the code
+    that holds it.
   - **^C always gets through.** A signal that comes again while the one before it has
     not been taken stops the program at once, as a second signal does now. So a program
     that takes `Int` and then gets stuck still stops on the second ^C.
@@ -2607,9 +2607,11 @@ Unix)*. SIGTERM, SIGINT (^C), SIGHUP and SIGQUIT are handled alike:
     task, as the end of a grace period does, instead of stopping at once. The waits give
     `Err("cancelled")`, the tasks end through their own clean-up, and the program ends
     with 128 + the signal's number. With a listener open, the graceful shutdown above
-    applies, as before. A loop that waits on nothing does not see the cancellation
-    until it waits, so the line is for programs that wait; the second signal stops it
-    at once.
+    applies, as before. It cancels tasks, as the end of a grace period does, so the
+    work runs in one (`let t = spawn work()`, then `t.join()`); `main`'s own waits go
+    on *(later: `main` as a task too)*. A loop that waits on nothing does not see the
+    cancellation until it waits, so the line is for programs that wait; the second
+    signal stops it at once.
   - A recording keeps each signal `.next()` took, and a replay gives the same ones at
     the same `.next()`, without a real signal. Under `ayu test` no signal comes, unless
     a test sends one (`signal.send_in_test(sig)`, *(later)*).
@@ -6527,7 +6529,7 @@ Implemented (`src/package.rs`):
     every field is hidden already.
 - A plain name means the package's own item if it has one, and otherwise the prelude's.
 - **Standard packages** are built into the compiler and imported by `std/...` paths:
-  `std/args`, `std/base64`, `std/config`, `std/csv`, `std/db`, `std/gzip`, `std/hash`, `std/html` (§10.4), `std/http`, `std/ip`, `std/json`, `std/process`, `std/regex`, `std/sjis`, `std/toml`, `std/url`, `std/uuid`, `std/yaml` and
+  `std/args`, `std/base64`, `std/config`, `std/csv`, `std/db`, `std/gzip`, `std/hash`, `std/html` (§10.4), `std/http`, `std/ip`, `std/json`, `std/process`, `std/regex`, `std/signal`, `std/sjis`, `std/toml`, `std/url`, `std/uuid`, `std/yaml` and
   `std/zip` (§13.6). So a project's own directory `std` cannot be imported. An unknown `std/` path is an error that lists the
   standard packages.
 - `ayu run|test|check|build|caps` take a file or a directory:
@@ -9953,10 +9955,8 @@ each module held to its own `[net]` and `[fs]` lists at run time (§12.5).
 - **The production runtime is a greent-style host** (§8.4): M:N scheduling, Ayu's
   imports, OTel and shutdown in one, shipped with `--exe` (§12.9). Imports may later move
   to `wasi:sockets` and `wasi:http`, so that Spin or wasmCloud can run a module.
-- **Signals in the program**: a program can receive the signals itself (`std/signal`,
-  §8.2: a server that reloads on SIGHUP, a tool that cleans up on ^C with
-  `signal.cancel_on_stop()`), while one that says nothing still stops at the first ^C.
-  The probes and the shutdown are built (§12.9).
+- **Signals in the program**: built (`std/signal`, §8.2). Left: `main` cancelled as a
+  task is, and `signal.send_in_test` for `ayu test`.
 - **Structured logs, the rest** (§12.7): exporting them over OTLP beside the spans, and a
   hole of any `ToJson` type.
 - **TLS and database drivers** in the host (rustls and existing crates), offered as
@@ -9990,7 +9990,7 @@ each module held to its own `[net]` and `[fs]` lists at run time (§12.5).
   then contracts and versions.
 - **CLI programs**: `derives Args` for command-line arguments is in (`std/args`,
   §13.6), as are standard input, terminal checks and exit status (§6.1), and running other
-  programs (`Process`, `std/process`); next, signals in the program (`std/signal`, §8.2).
+  programs (`Process`, `std/process`); and signals in the program (`std/signal`, §8.2).
 
 **Tooling**
 

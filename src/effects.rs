@@ -27,10 +27,12 @@ pub enum Effect {
     Log,
     /// Running other programs, the ones `[process]` lists (`std/process`).
     Process,
+    /// Taking signals: SIGHUP to reload, ^C to clean up (`std/signal`).
+    Signal,
 }
 
 impl Effect {
-    pub const ALL: [Effect; 12] = [
+    pub const ALL: [Effect; 13] = [
         Effect::Stdio,
         Effect::Fs,
         Effect::Net,
@@ -43,6 +45,7 @@ impl Effect {
         Effect::Db,
         Effect::Log,
         Effect::Process,
+        Effect::Signal,
     ];
 
     pub fn name(self) -> &'static str {
@@ -59,6 +62,7 @@ impl Effect {
             Effect::Db => "Db",
             Effect::Log => "Log",
             Effect::Process => "Process",
+            Effect::Signal => "Signal",
         }
     }
 
@@ -77,6 +81,7 @@ impl Effect {
             Effect::Db => "ayu:db",
             Effect::Log => "ayu:log",
             Effect::Process => "ayu:process",
+            Effect::Signal => "ayu:signal",
         }
     }
 

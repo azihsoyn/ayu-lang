@@ -1,0 +1,106 @@
+// std/signal: signals a program takes itself (SPEC §8.2).
+//
+//   import "std/signal"
+//
+//   let hups = signal.listen([signal.Hup])?
+//   loop {
+//     let _ = hups.next()?          // waits for SIGHUP; Err("cancelled") on shutdown
+//     reload()
+//   }
+//
+//   signal.cancel_on_stop()          // ^C cancels every task, which then clean up
+//   let t = spawn work()
+//   t.join()?
+//
+// A program that says nothing stops at the first ^C. One that takes a
+// signal gets it from `next()` instead; if it comes again before `next()`
+// took the last one, the program stops at once, so ^C always gets through.
+// A recording keeps each signal `next()` took, and a replay gives it back.
+
+pub enum Signal derives Eq {
+  Hup
+  Int
+  Term
+  Quit
+  Usr1
+  Usr2
+  // The terminal's new size: for a full-screen tool.
+  Winch
+}
+
+impl Show for Signal {
+  fn to_string(self) -> String = match self {
+    Hup => "SIGHUP"
+    Int => "SIGINT"
+    Term => "SIGTERM"
+    Quit => "SIGQUIT"
+    Usr1 => "SIGUSR1"
+    Usr2 => "SIGUSR2"
+    Winch => "SIGWINCH"
+  }
+}
+
+// The signals `listen` took, waiting until `next()` takes them.
+pub opaque struct Signals {
+  id: Int
+}
+
+// Takes the signals in `list` from now on: they no longer do what they do
+// by default, but wait for `next()`.
+pub fn listen(list: Array[Signal]) -> Result[Signals, String] with Signal {
+  if list.len() == 0 {
+    return Err("signal.listen: no signal to take; name one, as signal.listen([signal.Hup])")
+  }
+  var mask = 0
+  for s in list { mask = mask.bit_or(1.shift_left(index(s))) }
+  Ok(Signals { id: signal_listen(mask) })
+}
+
+// From the first SIGINT, SIGTERM, SIGHUP or SIGQUIT that is not taken, every
+// task is cancelled instead of the program stopping at once: its waits give
+// `Err("cancelled")`, and it ends with 128 + the signal's number. It
+// cancels tasks, as the end of a grace period does: run the work in one
+// (`let t = spawn work()`, then `t.join()`); `main`'s own waits go on.
+pub fn cancel_on_stop() with Signal {
+  let _ = signal_cancel_on_stop(0)
+}
+
+impl Signals {
+  // The next signal, the oldest first; `Err("cancelled")` when the task is
+  // cancelled.
+  pub fn next(self) -> Result[Signal, String] with Signal {
+    let n = signal_next(self.id)
+    if n == -1 {
+      Err("cancelled")
+    } else if n < 0 {
+      Err("signal: these Signals were closed")
+    } else {
+      Ok(of_index(n))
+    }
+  }
+
+  // Gives its signals back to what they do by default.
+  pub fn close(self) with Signal {
+    let _ = signal_close(self.id)
+  }
+}
+
+fn index(s: Signal) -> Int = match s {
+  Hup => 0
+  Int => 1
+  Term => 2
+  Quit => 3
+  Usr1 => 4
+  Usr2 => 5
+  Winch => 6
+}
+
+fn of_index(n: Int) -> Signal = match n {
+  0 => Hup
+  1 => Int
+  2 => Term
+  3 => Quit
+  4 => Usr1
+  5 => Usr2
+  _ => Winch
+}

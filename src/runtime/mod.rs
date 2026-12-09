@@ -80,6 +80,7 @@ mod record;
 mod scale;
 mod sched;
 mod shutdown;
+mod signal;
 mod stdio;
 mod sys;
 #[cfg(feature = "runner")]
@@ -102,7 +103,7 @@ pub use greent::{Loaded as GreentCode, greent_selected, runs_on_greent};
 pub use http::{UrlParts, read_url};
 pub use net::{host_responsive, listener_open};
 pub use ready::{call_ready_check, enable_ready_checks, has_ready_check};
-pub use shutdown::{begin_shutdown, handle_signals, shutting_down};
+pub use shutdown::{begin_shutdown, handle_signals, shutting_down, stopped_status};
 #[cfg(feature = "runner")]
 pub use testing::{
     SYSTEMATIC_LIMIT, TestOptions, TestResult, run_tests, run_tests_with, test_names,
@@ -936,6 +937,7 @@ impl Runner {
         // The imports every module may use.
         stdio::link(&mut linker)?;
         process::link(&mut linker)?;
+        signal::link(&mut linker)?;
         net::link(&mut linker)?;
         dom::link(&mut linker)?;
         sys::link(&mut linker)?;

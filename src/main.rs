@@ -1295,7 +1295,7 @@ fn real_main() -> Result<()> {
             if let Some(msg) = failure {
                 bail!("{msg}");
             }
-            exit_with(status);
+            exit_with(ayu::runtime::stopped_status().unwrap_or(status));
             Ok(())
         }
         _ => bail!("{USAGE}"),

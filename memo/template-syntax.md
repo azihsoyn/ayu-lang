@@ -2,9 +2,9 @@
 
 > **This is a memo, not a specification.** It drafts the grammar that
 > [web-framework.md](web-framework.md) section 5 asks for, answering the questions that
-> writing the tour's pages raised (its 5.6). Nothing here is decided or built; the one
-> choice that most needs a decision is marked **To confirm**. If it is accepted, it moves
-> to SPEC.md as a *(later)* section, and this file goes.
+> writing the tour's pages raised (its 5.6). Nothing here is built. How holes are written
+> is chosen for now (section 2); the rest is a draft. If it is accepted, it moves to
+> SPEC.md as a *(later)* section, and this file goes.
 
 ## 1. In one example
 

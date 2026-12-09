@@ -96,6 +96,7 @@ language. Every missing piece is a reason to go back to Go.
 | Item | Status |
 | --- | --- |
 | Small executables with code compiled ahead of time (§12.9) | done |
+| An import that is not used costs nothing: only the functions that can be reached are compiled (§6.1), but a package that is imported and not called still adds to a program (a 4 KB program is 82 KB with `import "std/sjis"`, 74 KB of it data, and 34 KB with `std/uuid`, whose impls bring `std/json`). Leave out what nothing reaches, for a smaller program and less code in it to attack | todo |
 | Readiness, liveness and graceful shutdown | done |
 | M:N scheduling on greent for threaded modules (§8.4) | done: `ayu run` (#265) and executables |
 | Fewer overflow checks where a range analysis proves them unneeded | in progress |

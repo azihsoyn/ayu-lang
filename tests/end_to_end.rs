@@ -8799,9 +8799,23 @@ class Node_ {
   }
   removeChild(c) { this.childNodes.splice(this.childNodes.indexOf(c), 1); c.parentNode = null; return c; }
   replaceChild(c, old) { this.insertBefore(c, old); return this.removeChild(old); }
-  setAttribute() {}
-  removeAttribute() {}
+  get tagName() { return this.tag?.toUpperCase(); }
+  setAttribute(name, value) { (this.attrs ??= {})[name] = value; }
+  removeAttribute(name) { delete this.attrs?.[name]; }
   addEventListener() {}
+  // As a browser's: an option's value is its attribute, else its text; a
+  // select's is the value of the option chosen, and setting it chooses one
+  // of the options it has.
+  get value() {
+    if (this.tag === "option") return this.attrs?.value ?? this.childNodes.map((c) => c.data).join("");
+    if (this.tag === "select") return this.chosen?.value ?? "";
+    return this.typed ?? "";
+  }
+  set value(v) {
+    if (this.tag === "option") this.setAttribute("value", v);
+    else if (this.tag === "select") this.chosen = this.childNodes.find((o) => o.value === v);
+    else this.typed = v;
+  }
 }
 globalThis.document = {
   createElement: (tag) => new Node_(tag),
@@ -8817,6 +8831,18 @@ draw(mount, first, second, () => {});
 const kept = mount.childNodes[0] === c && mount.childNodes[1] === a;
 const texts = mount.childNodes.map((n) => n.childNodes[0].data).join(",");
 console.log(`${kept} ${mount.childNodes.length} ${texts} ${b.parentNode === null}`);
+// A select's value names one of its options, so it is set after them; an
+// option's value is its attribute, even "".
+const option = (value, text) => ({ tag: "option", attrs: { value }, events: {}, children: [{ text }] });
+const select = (value, options) => [{ tag: "select", attrs: { value }, events: {}, children: options }];
+const form = new Node_("form");
+const one = select("2", [option("", "Pick…"), option("1", "one"), option("2", "two")]);
+draw(form, [], one, () => {});
+const s1 = form.childNodes[0];
+const before = s1.value;
+const three = select("3", [option("", "Pick…"), option("3", "three")]);
+draw(form, one, three, () => {});
+console.log(`${before} ${JSON.stringify(s1.childNodes[0].value)} ${form.childNodes[0].value}`);
 "#,
     )
     .unwrap();
@@ -8826,7 +8852,7 @@ console.log(`${kept} ${mount.childNodes.length} ${texts} ${b.parentNode === null
         .unwrap();
     assert_eq!(
         String::from_utf8_lossy(&node.stdout).trim(),
-        "true 2 c,a! true",
+        "true 2 c,a! true\n2 \"\" 3",
         "{}",
         String::from_utf8_lossy(&node.stderr)
     );

@@ -669,7 +669,11 @@ fn attributes_are_checked_where_they_stand() {
     for (src, want) in [
         (
             "@deny(x)\nfn f() {}",
-            "1:1: unknown attribute '@deny'; the attributes are @allow, @health and @json",
+            "1:1: unknown attribute '@deny'; the attributes are @allow, @arg, @health and @json",
+        ),
+        (
+            "@arg(positional)\nfn f() {}",
+            "1:1: `@arg` goes before a field of a type that derives Args",
         ),
         (
             "@json(strict)\nfn f() {}",

@@ -965,6 +965,7 @@ enum Status derives Json {
   | `@allow(rule, ...)` | implemented | a function | these lint rules do not report here (§12.3) |
   | `@health(ready)` | implemented | a function `fn() -> Result[(), String]` of the main package | it is the program's readiness check, which the admin server's `/readyz` calls (§12.9) |
   | `@json(...)` | implemented | a type that derives `Json`, its fields and constructors | how it is read and written (§13.6) |
+  | `@arg(...)` | implemented | a field of a type that derives `Args` | how it is read from the command line (§13.6) |
   | `@export("name")` | *(planned)* | a function | export it from the Wasm module under that name (§10.1) |
   | `@export_c("name")` | *(stage 2)* | a function | make it callable from C or Rust (§10.2) |
   | `@plugin(Trait)` | *(planned)* | the one function of a plugin package | it makes the plugin's value (§10.7) |

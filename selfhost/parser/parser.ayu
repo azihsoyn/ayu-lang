@@ -552,8 +552,8 @@ fn attributes(c: Cx, i: Int) -> Result[(List[Attribute], Int), ParseError] {
   while punct(c, j, "@") {
     let s = span(c, j)
     let (name, k0) = lower(c, j + 1, "an attribute name, such as `@allow`")?
-    if name != "allow" && name != "health" && name != "json" {
-      return fail(s, "unknown attribute '@${name}'; the attributes are @allow, @health and @json")
+    if name != "allow" && name != "arg" && name != "health" && name != "json" {
+      return fail(s, "unknown attribute '@${name}'; the attributes are @allow, @arg, @health and @json")
     }
     j = expect(c, k0, "(", "'('")?
     var args: Array[AttrArg] = Array.new()
@@ -628,7 +628,7 @@ fn check_places(attrs: List[Attribute], place: Place) -> Result[(), ParseError] 
   for a in attrs {
     let ok = match place {
       PFunction => a.name == "allow" || a.name == "health",
-      PType(_, json) => a.name == linear_attr() || a.name == opaque_attr() || a.name == "json" && json,
+      PType(_, json) => a.name == linear_attr() || a.name == opaque_attr() || a.name == "arg" || a.name == "json" && json,
       PElsewhere => false,
     }
     if !ok {
@@ -636,6 +636,8 @@ fn check_places(attrs: List[Attribute], place: Place) -> Result[(), ParseError] 
         fail(a.span, "`@allow` goes before a function")
       } else if a.name == "health" {
         fail(a.span, "`@health` goes before a function")
+      } else if a.name == "arg" {
+        fail(a.span, "`@arg` goes before a field of a type that derives Args")
       } else {
         match place {
           PType(name, _) => fail(a.span, "`@json` is read by `derives Json`, which '${name}' does not have"),

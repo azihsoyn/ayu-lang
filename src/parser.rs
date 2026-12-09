@@ -257,7 +257,7 @@ pub fn parse_versioned(
 }
 
 /// The attributes there are (SPEC §4, attributes).
-const ATTRIBUTES: [&str; 3] = ["allow", "health", "json"];
+const ATTRIBUTES: [&str; 4] = ["allow", "arg", "health", "json"];
 
 /// Where attributes stand, for checking that they may.
 enum Place<'a> {
@@ -272,6 +272,9 @@ fn check_places(attrs: &[Attribute], place: Place) -> PResult<()> {
     for a in attrs {
         match (a.name.as_str(), &place) {
             ("allow" | "health", Place::Function) | ("json", Place::Type(_, true)) => {}
+            // What it says, and whether the type derives `Args`, `derives
+            // Args` checks (`src/derive.rs`).
+            ("arg", Place::Type(..)) => {}
             (n, Place::Type(..)) if n == LINEAR_ATTR || n == OPAQUE_ATTR || n == NEWTYPE_ATTR => {}
             ("allow", _) => {
                 return Err(CompileError::new(a.span, "`@allow` goes before a function"));
@@ -280,6 +283,12 @@ fn check_places(attrs: &[Attribute], place: Place) -> PResult<()> {
                 return Err(CompileError::new(
                     a.span,
                     "`@health` goes before a function",
+                ));
+            }
+            ("arg", _) => {
+                return Err(CompileError::new(
+                    a.span,
+                    "`@arg` goes before a field of a type that derives Args",
                 ));
             }
             ("json", Place::Type(name, false)) => {
@@ -904,7 +913,7 @@ impl Parser<'_> {
                 return Err(CompileError::new(
                     span,
                     format!(
-                        "unknown attribute '@{name}'; the attributes are @allow, @health and @json"
+                        "unknown attribute '@{name}'; the attributes are @allow, @arg, @health and @json"
                     ),
                 ));
             }

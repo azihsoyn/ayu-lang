@@ -4338,6 +4338,12 @@ pub fn main() {}
 | the screen | while saving, the button Save is disabled | exploring states and drawing them | needs a contract to name part of a view *(later)* |
 | orders of events | answers in any order leave the state valid | §8.5's scheduler | needs commands (§10.6, stage 2) |
 
+`examples/todo` does the same for a whole app: its `update` states what each message does
+to the rows (typing and toggling keep them, clearing never adds one, adding adds one that
+is not empty or nothing), and CI proves it. The first try was refuted at `Toggle`, with
+`i = -9223372036854766863`: the verifier knows a callee by its contract, and `toggle` had
+none. Stating that it keeps the length proved it.
+
 What the language needs for it *(later)*: `where` on a type, so that `init` and `update`
 are checked against one invariant without `requires` and `ensures` on each; a way for a
 contract to name part of a view, by role and accessible name ("the button Save") rather

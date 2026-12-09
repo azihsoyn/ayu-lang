@@ -450,6 +450,10 @@ const STD: &[(&str, &[(&str, &str)])] = &[
         &[("process.ayu", include_str!("std/process.ayu"))],
     ),
     ("std/regex", &[("regex.ayu", include_str!("std/regex.ayu"))]),
+    (
+        "std/signal",
+        &[("signal.ayu", include_str!("std/signal.ayu"))],
+    ),
     ("std/sjis", &[("sjis.ayu", include_str!("std/sjis.ayu"))]),
     ("std/toml", &[("toml.ayu", include_str!("std/toml.ayu"))]),
     ("std/url", &[("url.ayu", include_str!("std/url.ayu"))]),

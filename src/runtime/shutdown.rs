@@ -91,6 +91,20 @@ fn cancel_every_task() {
     }
 }
 
+/// The signal whose first arrival cancelled every task
+/// (`signal.cancel_on_stop()`), or 0.
+static STOPPED_BY: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+/// The status a run ends with when a signal cancelled it
+/// (`signal.cancel_on_stop()`): 128 + the signal's number, as a shell
+/// says, whatever `main` returned.
+pub fn stopped_status() -> Option<i32> {
+    match STOPPED_BY.load(Ordering::SeqCst) {
+        0 => None,
+        s => Some(128 + s),
+    }
+}
+
 /// Begins a graceful shutdown, because of `signal`: from now on `/readyz`
 /// says "not ready" (SPEC §12.9). Returns whether a listener is open, which
 /// a graceful shutdown needs; [`close_listeners`] ends the drain.
@@ -127,27 +141,56 @@ fn drain_delay(grace: std::time::Duration) -> std::time::Duration {
 /// second one, the process exits at once, with the status a shell gives a
 /// signal (128 + its number), after `before_exit`. See the module's
 /// documentation for the steps.
+///
+/// A signal the program takes (`std/signal`, [`super::signal`]) goes to it
+/// instead, unless it comes again before the program took the last one,
+/// which stops it at once. With `signal.cancel_on_stop()` and no listener
+/// open, the first one cancels every task instead of stopping.
 #[cfg(unix)]
 pub fn handle_signals(before_exit: impl Fn() + Send + 'static) {
-    use signal_hook::consts::{SIGHUP, SIGINT, SIGQUIT, SIGTERM};
-    let Ok(mut signals) = signal_hook::iterator::Signals::new([SIGTERM, SIGINT, SIGHUP, SIGQUIT])
-    else {
+    use super::signal::{Delivery, deliver};
+    use signal_hook::consts::{SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGUSR1, SIGUSR2, SIGWINCH};
+    let Ok(mut signals) = signal_hook::iterator::Signals::new([
+        SIGTERM, SIGINT, SIGHUP, SIGQUIT, SIGUSR1, SIGUSR2, SIGWINCH,
+    ]) else {
         return;
     };
     MEMORIES.lock().unwrap().get_or_insert_with(Vec::new);
     std::thread::spawn(move || {
         let mut stopping = false;
         for signal in signals.forever() {
+            let again = match deliver(signal) {
+                Delivery::Taken => continue,
+                Delivery::Again => true,
+                Delivery::NotTaken => false,
+            };
+            // Not taken, a new size of the terminal changes nothing.
+            if signal == SIGWINCH {
+                continue;
+            }
             let name = match signal {
                 SIGTERM => "SIGTERM",
                 SIGINT => "SIGINT",
                 SIGHUP => "SIGHUP",
-                _ => "SIGQUIT",
+                SIGQUIT => "SIGQUIT",
+                SIGUSR1 => "SIGUSR1",
+                _ => "SIGUSR2",
             };
+            let stops_gracefully = !again && signal != SIGUSR1 && signal != SIGUSR2;
             // Step 1.
-            if !stopping && begin_shutdown(name) {
+            if stops_gracefully && !stopping && begin_shutdown(name) {
                 stopping = true;
                 stop_gracefully(name);
+                continue;
+            }
+            // A program that asked cleans up instead of stopping.
+            if stops_gracefully && !stopping && super::signal::cancels_on_stop() {
+                stopping = true;
+                STOPPED_BY.store(signal, Ordering::SeqCst);
+                eprintln!(
+                    "\n{name}: cancelling every task (signal.cancel_on_stop); another signal stops at once"
+                );
+                cancel_every_task();
                 continue;
             }
             // Step 5.

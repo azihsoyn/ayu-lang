@@ -653,6 +653,7 @@ fn run_payload(kind: Kind, payload: &[u8], debug: bool) -> anyhow::Result<()> {
     if let Some(msg) = failure {
         bail!("{msg}");
     }
+    let status = crate::runtime::stopped_status().unwrap_or(status);
     if status != 0 {
         use std::io::Write;
         let _ = std::io::stdout().flush();

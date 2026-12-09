@@ -108,7 +108,7 @@ fn result_index() -> Int = 5
 
 // A set of capabilities is a sorted list: capability `i` of these, and
 // after them the function's capability variables (`with e`).
-fn capabilities() -> List[String] = ["Stdio", "Fs", "Net", "Clock", "Random", "Env", "Spawn", "Ffi", "Dom", "Db", "Log", "Process"].to_list()
+fn capabilities() -> List[String] = ["Stdio", "Fs", "Net", "Clock", "Random", "Env", "Spawn", "Ffi", "Dom", "Db", "Log", "Process", "Signal"].to_list()
 
 // What follows the last `.` or `:` of `name`: the item of `path.item`.
 fn last_part(name: String) -> String {
@@ -124,7 +124,7 @@ fn last_part(name: String) -> String {
 }
 
 // The program's own capabilities follow, at most `max_declared()` of them.
-fn declared_from() -> Int = 12
+fn declared_from() -> Int = 13
 
 fn max_declared() -> Int = 32
 
@@ -449,7 +449,7 @@ fn builtin_adts() -> Array[AdtDef] {
 
 // The names a program cannot give its own function.
 fn builtin_fns() -> List[String] = [
-  "print", "eprint", "process_run", "process_take", "stdin_read", "stdin_take", "stdio_is_terminal", "listen", "listen_on", "read_bytes", "write_bytes", "accept", "port", "is_open", "set_deadline", "close", "read", "write", "conn_mark", "conn_peer", "conn_unmark", "failed", "error",
+  "print", "eprint", "process_run", "process_take", "signal_cancel_on_stop", "signal_close", "signal_listen", "signal_next", "stdin_read", "stdin_take", "stdio_is_terminal", "listen", "listen_on", "read_bytes", "write_bytes", "accept", "port", "is_open", "set_deadline", "close", "read", "write", "conn_mark", "conn_peer", "conn_unmark", "failed", "error",
   "dom_open", "dom_attr", "dom_on",
   "dom_text", "dom_close", "dom_commit", "dom_value", "now_ns", "unique_now_ns", "monotonic_ns", "sleep", "random_bits", "secure_bits", "arg_count",
   "env_arg", "env_lookup", "env_list", "env_take", "fs_read", "fs_write", "file_exists", "fs_list", "fs_take", "fs_stat", "fs_chunk", "fs_range",

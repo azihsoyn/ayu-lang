@@ -195,6 +195,7 @@ impl Embedder for Ayu {
         let linked = (|| -> Result<()> {
             super::stdio::link::<G>(linker)?;
             super::process::link::<G>(linker)?;
+            super::signal::link::<G>(linker)?;
             super::net::link::<G>(linker)?;
             super::dom::link::<G>(linker)?;
             super::sys::link::<G>(linker)?;

@@ -178,6 +178,17 @@ pub enum Builtin {
     /// `process_take`; `-1 - n` for an error of `n` bytes. Only
     /// `std/process` calls it.
     ProcessRun,
+    /// `signal_listen(mask)`: takes the signals of `mask` (bit `i` for the
+    /// `i`th of `std/signal.Signal`) and gives their `Signals`' number.
+    /// Only `std/signal` calls these four.
+    SignalListen,
+    /// `signal_next(id)`: waits for the next signal `id` took: its index,
+    /// `-1` when the task is cancelled, `-2` when `id` is closed.
+    SignalNext,
+    /// `signal_close(id)`: gives `id`'s signals back to the default.
+    SignalClose,
+    /// `signal_cancel_on_stop(0)`: the first stop signal cancels every task.
+    SignalCancelOnStop,
     /// `process_take(n)`: the `Bytes` `process_run` left.
     ProcessTake,
     /// `stdin_read(whole)`: a line of standard input (`whole` 0) or the
@@ -321,7 +332,7 @@ pub const ERROR_CAP: u32 = 512;
 pub const READ_CAP: u32 = 4096;
 
 impl Builtin {
-    pub const ALL: [Builtin; 79] = [
+    pub const ALL: [Builtin; 83] = [
         Builtin::Print,
         Builtin::PrintStr,
         Builtin::Eprint,
@@ -329,6 +340,10 @@ impl Builtin {
         Builtin::StdinTake,
         Builtin::ProcessRun,
         Builtin::ProcessTake,
+        Builtin::SignalListen,
+        Builtin::SignalNext,
+        Builtin::SignalClose,
+        Builtin::SignalCancelOnStop,
         Builtin::IsTerminal,
         Builtin::Listen,
         Builtin::ListenOn,
@@ -411,6 +426,10 @@ impl Builtin {
             Builtin::Eprint => "eprint",
             Builtin::StdinRead => "stdin_read",
             Builtin::ProcessRun => "run",
+            Builtin::SignalListen => "listen",
+            Builtin::SignalNext => "next",
+            Builtin::SignalClose => "close",
+            Builtin::SignalCancelOnStop => "cancel_on_stop",
             Builtin::ProcessTake => "take",
             Builtin::StdinTake => "take",
             Builtin::IsTerminal => "is_terminal",
@@ -537,7 +556,13 @@ impl Builtin {
     pub fn borrows(self) -> bool {
         matches!(
             self.effect(),
-            Effect::Dom | Effect::Env | Effect::Fs | Effect::Db | Effect::Log | Effect::Process
+            Effect::Dom
+                | Effect::Env
+                | Effect::Fs
+                | Effect::Db
+                | Effect::Log
+                | Effect::Process
+                | Effect::Signal
         ) || matches!(
             self,
             Builtin::WriteBytes
@@ -661,6 +686,10 @@ impl Builtin {
             Builtin::HttpTake => "http_take",
             Builtin::StdinTake => "stdin_take",
             Builtin::ProcessRun => "process_run",
+            Builtin::SignalListen => "signal_listen",
+            Builtin::SignalNext => "signal_next",
+            Builtin::SignalClose => "signal_close",
+            Builtin::SignalCancelOnStop => "signal_cancel_on_stop",
             Builtin::ProcessTake => "process_take",
             Builtin::IsTerminal => "stdio_is_terminal",
             b => b.name(),
@@ -674,6 +703,10 @@ impl Builtin {
             Builtin::StdinRead | Builtin::StdinTake | Builtin::IsTerminal => vec![Types::INT],
             Builtin::ProcessRun => vec![Types::BYTES],
             Builtin::ProcessTake => vec![Types::INT],
+            Builtin::SignalListen
+            | Builtin::SignalNext
+            | Builtin::SignalClose
+            | Builtin::SignalCancelOnStop => vec![Types::INT],
             Builtin::Listen => vec![Types::INT],
             Builtin::ListenOn => vec![Types::STRING, Types::INT],
             Builtin::ReadBytes => vec![Types::CONN],
@@ -782,7 +815,12 @@ impl Builtin {
             Builtin::EnvTake | Builtin::FsTake | Builtin::DbTake | Builtin::StdinTake => {
                 Types::STRING
             }
-            Builtin::StdinRead | Builtin::ProcessRun => Types::INT,
+            Builtin::StdinRead
+            | Builtin::ProcessRun
+            | Builtin::SignalListen
+            | Builtin::SignalNext
+            | Builtin::SignalClose
+            | Builtin::SignalCancelOnStop => Types::INT,
             Builtin::ProcessTake => Types::BYTES,
             Builtin::IsTerminal => Types::BOOL,
             Builtin::DbOpen
@@ -823,6 +861,10 @@ impl Builtin {
             | Builtin::StdinTake
             | Builtin::IsTerminal => Effect::Stdio,
             Builtin::ProcessRun | Builtin::ProcessTake => Effect::Process,
+            Builtin::SignalListen
+            | Builtin::SignalNext
+            | Builtin::SignalClose
+            | Builtin::SignalCancelOnStop => Effect::Signal,
             Builtin::DomOpen
             | Builtin::DomAttr
             | Builtin::DomOn
@@ -7599,6 +7641,22 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                             span,
                             format!(
                                 "'{}' is std/process's; import \"std/process\" and call process.run(cmd) or process.status(cmd)",
+                                b.source_name()
+                            ),
+                        );
+                    }
+                    if matches!(
+                        b,
+                        Builtin::SignalListen
+                            | Builtin::SignalNext
+                            | Builtin::SignalClose
+                            | Builtin::SignalCancelOnStop
+                    ) && self.decl.package != "std/signal"
+                    {
+                        return self.err(
+                            span,
+                            format!(
+                                "'{}' is std/signal's; import \"std/signal\" and call signal.listen(list) or signal.cancel_on_stop()",
                                 b.source_name()
                             ),
                         );

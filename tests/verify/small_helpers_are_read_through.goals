@@ -1,0 +1,9 @@
+16:3: proved: ensures -1 <= result && result <= 255 (first)
+20:3: proved: ensures -1 <= result && result <= 9 (value)
+26:14: proved: 'push' requires 0 <= byte <= 255 (copied)
+33:3: might fail: ensures result >= 0 (wrong), e.g. when b = []
+39:28: might trap: `+` overflows (count), e.g. when n = 1
+39:30: proved: 'count' requires n >= 0 (count)
+43:3: might fail: ensures result >= 0 (counted), e.g. when n = 0
+44:3: proved: 'count' requires n >= 0 (counted)
+proved: 3 operation(s) do not overflow

@@ -2181,6 +2181,13 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
     arguments give equal results; a callee with capabilities gives a fresh value.
     Recursive calls assume the contract, so for recursion this proves partial
     correctness: a `decreases` clause on functions comes *(later)*.
+  - A call to a small helper of the caller's own package (at most 120 expressions,
+    without capabilities, loops, closures or recursion) is read through as well: the
+    result is what its body computes from the arguments, so `fn byte(b: Bytes, i: Int)
+    -> Int = match b.get(i) { Some(c) => c, None => -1 }` needs no `ensures` restating
+    it for a caller to know `-1 <= byte(b, i) <= 255`. Calls into another package are
+    seen through its contracts only: they are what it promises, and its bodies may
+    change. `ayu diff` and contract compatibility keep to the contracts too.
   - `Int` is a mathematical integer: an operation whose result does not fit in 64 bits
     fails, so wherever the program goes on, the two agree. (Bit-vectors would model 64-bit
     arithmetic directly, but Z3 gives up on their multiplication: `s == i * (i + 1) / 2`

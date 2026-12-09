@@ -1,4 +1,4 @@
 5:3: proved: ensures lo <= result && result <= hi (clamp)
 8:3: proved: ensures result <= 10 (small)
 9:3: proved: 'clamp' requires lo <= hi (small)
-10:27: might fail: 'clamp' requires lo <= hi (wrong), e.g. when x = 0
+10:27: might fail: 'clamp' requires lo <= hi (wrong), e.g. when x = -9637280

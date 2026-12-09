@@ -791,7 +791,16 @@ struct Cx<'p> {
     /// The bit-vector declared for each `Int` term a bit operation took,
     /// so that the same value is the same bits.
     bits: HashMap<String, String>,
+    /// The callees whose bodies are being read in place of their calls
+    /// ([`Cx::inline`]), innermost last.
+    inlining: Vec<usize>,
 }
+
+/// The most expressions a callee's body may have for its calls to be read
+/// through ([`Cx::inline`]).
+const INLINE_SIZE: usize = 120;
+/// How deep calls are read through.
+const INLINE_DEPTH: usize = 4;
 
 const INT: &str = "Int";
 const STRING: &str = "String";
@@ -958,6 +967,7 @@ impl<'p> Cx<'p> {
             ufs_per_version: false,
             approx: false,
             bits: HashMap::new(),
+            inlining: Vec::new(),
         }
     }
 
@@ -2483,9 +2493,12 @@ impl<'p> Cx<'p> {
             let goal = self.expr(c, "true").ok().and_then(|v| v.term);
             requires.push((*site, text, goal));
         }
-        // The result: an application of the pure callee, or a fresh value.
+        // The result: the callee's body over the arguments, an application
+        // of the pure callee, or a fresh value.
         let sort = self.sort(callee.ret);
-        if let Some(sort) = sort {
+        if let Some(t) = self.inline(g, &terms) {
+            result = Ok(t);
+        } else if let Some(sort) = sort {
             let all: Option<Vec<String>> = terms.iter().cloned().collect();
             let term = match all {
                 Some(all) if callee.effects.is_empty() => {
@@ -2547,6 +2560,92 @@ impl<'p> Cx<'p> {
             term: result.ok(),
             returns,
         })
+    }
+
+    /// The value of a call to `g`, read from `g`'s body with the arguments
+    /// for its parameters: for small helpers of the caller's own package
+    /// that do no effects, loops or recursion, so that `byte(b, i)` says
+    /// what its body says without an `ensures` that repeats it. Another
+    /// package's functions are seen only through their contracts, which are
+    /// what it promises. `None` when the call is not read through: then the
+    /// callee is an unknown function and its contract.
+    fn inline(&mut self, g: usize, terms: &[Option<String>]) -> Option<String> {
+        use TExprKind as K;
+        let callee = &self.prog.funcs[g];
+        let package = |name: &str| name.rsplit_once(':').map_or("", |(p, _)| p).to_string();
+        if !self.prefix.is_empty()
+            || self.inlining.len() >= INLINE_DEPTH
+            || self.inlining.contains(&g)
+            || g == self
+                .prog
+                .funcs
+                .iter()
+                .position(|f| std::ptr::eq(f, self.f))?
+            || !callee.effects.is_empty()
+            || callee.closure
+            || callee.import.is_some()
+            || callee.prelude
+            || package(&callee.name) != package(&self.f.name)
+            || self.sort(callee.ret).is_none()
+            || terms.iter().any(|t| t.is_none())
+            || terms.len() != callee.params.len()
+        {
+            return None;
+        }
+        let mut size = 0;
+        let mut plain = true;
+        each(&callee.body, &mut |e| {
+            size += 1;
+            plain &= !matches!(
+                e.kind,
+                K::While(..)
+                    | K::Break
+                    | K::Continue
+                    | K::MakeClosure { .. }
+                    | K::CallClosure { .. }
+            );
+            if let K::Call(Callee::Func(h), _) = &e.kind {
+                plain &= *h != g;
+            }
+        });
+        if !plain || size > INLINE_SIZE {
+            return None;
+        }
+        let caller = self.f;
+        let saved_env = std::mem::take(&mut self.env);
+        let saved_contract = std::mem::replace(&mut self.in_contract, true);
+        let saved_overflow = std::mem::replace(&mut self.overflow, false);
+        let goals = self.goals.len();
+        let assumed = self.assumptions.len();
+        self.f = callee;
+        self.inlining.push(g);
+        for (i, t) in terms.iter().enumerate() {
+            self.env.insert(i as u32, t.clone().expect("checked above"));
+        }
+        let body = self.expr(&callee.body, "true");
+        self.inlining.pop();
+        self.f = caller;
+        self.env = saved_env;
+        self.in_contract = saved_contract;
+        self.overflow = saved_overflow;
+        // The callee's own goals are its own; what it assumes past them
+        // holds only inside it.
+        self.goals.truncate(goals);
+        self.assumptions.truncate(assumed);
+        let body = body.ok()?;
+        // The first `return` taken, else the body's value.
+        let mut result = body.term;
+        for (cond, value) in body.returns.into_iter().rev() {
+            result = match (value, result) {
+                (Some(v), Some(r)) => Some(format!("(ite {cond} {v} {r})")),
+                (Some(v), None) => Some(v),
+                (None, r) => r,
+            };
+        }
+        // A name for it, so that the body is written once however often
+        // the value is used.
+        let sort = self.sort(callee.ret)?;
+        Some(self.define(&sort, result?))
     }
 
     /// The uninterpreted function for the pure function `g`, if its

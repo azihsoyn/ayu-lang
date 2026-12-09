@@ -246,6 +246,7 @@ fn lexer_agrees_on_edge_cases() {
         "1e308 1e309 0.0001e312 1e-400 00012.5e305 0.0",
         // a line that starts with `&&`, `||`, `|>` or `.name` goes on; `|` or `&` alone does not
         "a\n  && b\n  || c\n  |> d\n  .e\n|x\n&y\n  &&\n||",
+        "match x { a | b => 1 }",
         // template literals: `t` right before `"`, else a name
         "t\"a ${b} c\" t\"\" t \"x\" t+1 at\"y\" t\"\\${x}\"",
         // characters
@@ -805,6 +806,9 @@ fn parser_agrees_on_edge_cases() {
         "fn f() = match P { x } { _ => 1 }",
         "fn f() = match x {\n  Some(y) if y > 1 => y,\n  -3 => 0\n  (a, (b, c)) => a\n  \"s\" => 1, 'c' => 2, true => 3, _ => 4\n}",
         "fn f() = match x { 1 => 2 3 }",
+        "fn f() = match x {\n  \"a\" | \"b\" => 1\n  Some(1) |\n  None if c => 2\n  _ => 3\n}",
+        "fn f() = match x { Some(y) | None => 1 }",
+        "fn f() = match x { A | => 1 }",
         "fn f() = match x { - a => 1 }",
         "fn f() = match x { 1 + 2 => 1 }",
         // struct patterns

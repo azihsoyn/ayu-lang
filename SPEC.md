@@ -1382,7 +1382,11 @@ fn tour(n: Int, shape: Shape, xs: List[Int]) -> Float with Stdio {
   struct fields `Point { x, y: 0.0 }`, alternatives `A | B`, ranges `1..=9`, and guards
   `if cond`.
   - *Implemented:* literals, `_`, bindings, constructors, tuples and struct patterns,
-    nested to any depth, and guards. The check is exact for nested patterns (Maranget's
+    nested to any depth, guards, and alternatives at the top of an arm
+    (`"a" | "e" => ...`; a line may end in `|`). An arm with alternatives is one arm for
+    each, with the same guard and body, so an alternative binds no name: the body would
+    see a different one in each. *(later)* Alternatives inside a pattern
+    (`Some(1 | 2)`) and ranges. The check is exact for nested patterns (Maranget's
     usefulness algorithm): an arm with a guard does not count, and the error names values
     no arm matches, such as `not covered: Some(false)`, `(true, false)` or
     `Patch { plan: None, email: _ }`.

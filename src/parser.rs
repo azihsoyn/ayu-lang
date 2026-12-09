@@ -2520,6 +2520,30 @@ impl Parser<'_> {
         })
     }
 
+    /// An arm's patterns: one, or alternatives (`"a" | "b"`). An arm with
+    /// alternatives is read as one arm for each, with the same guard and body
+    /// (SPEC §7, `match`), so an alternative may not bind a name: the body
+    /// would see a different one in each.
+    fn alternatives(&mut self) -> PResult<Vec<Pattern>> {
+        let mut pats = vec![self.pattern()?];
+        while self.eat(&Tok::Bar) {
+            pats.push(self.pattern()?);
+        }
+        if pats.len() > 1 {
+            for p in &pats {
+                if let Some((name, span)) = first_binding(p) {
+                    return Err(CompileError::new(
+                        span,
+                        format!(
+                            "an alternative cannot bind a name ('{name}'): with `|`, each alternative's names would have to be the same; write an arm for each, or match on `_`"
+                        ),
+                    ));
+                }
+            }
+        }
+        Ok(pats)
+    }
+
     fn arms(&mut self) -> PResult<Vec<Arm>> {
         self.expect(Tok::LBrace, "'{'")?;
         let saved = std::mem::replace(&mut self.no_struct, false);
@@ -2527,7 +2551,7 @@ impl Parser<'_> {
         self.skip_separators();
         while self.peek() != &Tok::RBrace {
             let span = self.span();
-            let pat = self.pattern()?;
+            let pats = self.alternatives()?;
             let guard = if self.eat(&Tok::If) {
                 Some(self.expr()?)
             } else {
@@ -2535,12 +2559,14 @@ impl Parser<'_> {
             };
             self.expect(Tok::FatArrow, "'=>'")?;
             let body = self.expr()?;
-            arms.push(Arm {
-                pat,
-                guard,
-                body,
-                span,
-            });
+            for pat in pats {
+                arms.push(Arm {
+                    pat,
+                    guard: guard.clone(),
+                    body: body.clone(),
+                    span,
+                });
+            }
             if !matches!(self.peek(), Tok::Semi | Tok::Comma | Tok::RBrace) {
                 return Err(self.unexpected("',' or a new line"));
             }
@@ -3015,7 +3041,7 @@ impl Parser<'_> {
         self.skip_separators();
         while self.peek() != &Tok::RBrace {
             let aspan = self.span();
-            let pat = self.pattern()?;
+            let pats = self.alternatives()?;
             let guard = if self.eat(&Tok::If) {
                 Some(self.expr()?)
             } else {
@@ -3033,12 +3059,14 @@ impl Parser<'_> {
                 Tok::BodyOpen => self.markup_body(html)?,
                 _ => return Err(self.unexpected("an element or a '{' body")),
             };
-            arms.push(Arm {
-                pat,
-                guard,
-                body,
-                span: aspan,
-            });
+            for pat in pats {
+                arms.push(Arm {
+                    pat,
+                    guard: guard.clone(),
+                    body: body.clone(),
+                    span: aspan,
+                });
+            }
             if !matches!(self.peek(), Tok::Semi | Tok::Comma | Tok::RBrace) {
                 return Err(self.unexpected("',' or a new line"));
             }
@@ -3122,5 +3150,25 @@ fn push_text(parts: &mut Vec<Expr>, text: String, span: Span) {
             kind: ExprKind::Str(text),
             span,
         });
+    }
+}
+
+/// The first name `p` binds, and where.
+fn first_binding(p: &Pattern) -> Option<(String, Span)> {
+    match &p.kind {
+        PatternKind::Bind(n) => Some((n.clone(), p.span)),
+        PatternKind::Ctor(_, ps) => ps.iter().find_map(first_binding),
+        PatternKind::Struct(_, fields) => fields.iter().find_map(|(_, p, _)| first_binding(p)),
+        PatternKind::Seq(seq) => {
+            if let Some(Some(rest)) = &seq.rest {
+                return Some((rest.clone(), p.span));
+            }
+            seq.front.iter().chain(&seq.back).find_map(first_binding)
+        }
+        PatternKind::Wild
+        | PatternKind::Int(_)
+        | PatternKind::Char(_)
+        | PatternKind::Bool(_)
+        | PatternKind::Str(_) => None,
     }
 }

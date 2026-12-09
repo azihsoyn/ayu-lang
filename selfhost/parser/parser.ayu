@@ -2673,7 +2673,7 @@ fn match_arms(c: Cx, i: Int) -> Result[(List[Arm], Int), ParseError] {
   var arms: Array[Arm] = Array.new()
   while !punct(c, j, "}") {
     let s = span(c, j)
-    let (pat, k) = pattern(c, j)?
+    let (pats, k) = alternatives(c, j)?
     j = k
     var guard: Option[Expr] = None
     if kw(c, j, "if") {
@@ -2683,7 +2683,9 @@ fn match_arms(c: Cx, i: Int) -> Result[(List[Arm], Int), ParseError] {
     }
     j = expect(c, j, "=>", "'=>'")?
     let (body, k3) = expr(c, j, false)?
-    arms = arms.push(Arm { pat: pat, guard: guard, body: body, span: s })
+    for pat in pats {
+      arms = arms.push(Arm { pat: pat, guard: guard, body: body, span: s })
+    }
     j = k3
     if !ends_element(c, j) {
       return unexpected(c, j, "',' or a new line")
@@ -2890,7 +2892,7 @@ fn markup_match(c: Cx, i: Int) -> Result[(Expr, Int), ParseError] {
   var arms: Array[Arm] = Array.new()
   while !punct(c, j, "}") {
     let a = span(c, j)
-    let (pat, k) = pattern(c, j)?
+    let (pats, k) = alternatives(c, j)?
     j = k
     var guard: Option[Expr] = None
     if kw(c, j, "if") {
@@ -2907,7 +2909,9 @@ fn markup_match(c: Cx, i: Int) -> Result[(Expr, Int), ParseError] {
       lexer.Mark(m) if m == "body_open" => markup_body(c, j)?,
       _ => return unexpected(c, j, "an element or a '{' body"),
     }
-    arms = arms.push(Arm { pat: pat, guard: guard, body: body, span: a })
+    for pat in pats {
+      arms = arms.push(Arm { pat: pat, guard: guard, body: body, span: a })
+    }
     j = k3
     if !ends_element(c, j) {
       return unexpected(c, j, "',' or a new line")
@@ -2918,6 +2922,53 @@ fn markup_match(c: Cx, i: Int) -> Result[(Expr, Int), ParseError] {
 }
 
 // -------------------------------------------------------------- patterns
+
+// An arm's patterns: one, or alternatives (`"a" | "b"`), read as one arm
+// for each with the same guard and body. An alternative binds no name.
+fn alternatives(c: Cx, i: Int) -> Result[(Array[Pattern], Int), ParseError] {
+  let (first, k) = pattern(c, i)?
+  var pats = [first]
+  var j = k
+  while punct(c, j, "|") {
+    let (p, k2) = pattern(c, j + 1)?
+    pats = pats.push(p)
+    j = k2
+  }
+  if pats.len() > 1 {
+    for p in pats {
+      match first_binding(p) {
+        Some((name, s)) => return fail(s, "an alternative cannot bind a name ('${name}'): with `|`, each alternative's names would have to be the same; write an arm for each, or match on `_`"),
+        None => {},
+      }
+    }
+  }
+  Ok((pats, j))
+}
+
+// The first name `p` binds, and where.
+fn first_binding(p: Pattern) -> Option[(String, Span)] = match p.kind {
+  PBind(n) => Some((n, p.span)),
+  PCtor(_, ps) => first_in(ps),
+  PStruct(_, fields) => first_in(fields.map(fn(f: FieldPat) -> Pattern { f.pat })),
+  PSeq(front, rest, back) => match rest {
+    Some(Some(r)) => Some((r, p.span)),
+    _ => match first_in(front) {
+      Some(b) => Some(b),
+      None => first_in(back),
+    },
+  },
+  _ => None,
+}
+
+fn first_in(ps: List[Pattern]) -> Option[(String, Span)] {
+  for p in ps {
+    match first_binding(p) {
+      Some(b) => return Some(b),
+      None => {},
+    }
+  }
+  None
+}
 
 fn pattern(c0: Cx, i: Int) -> Result[(Pattern, Int), ParseError] {
   let c = deeper(c0, i)?

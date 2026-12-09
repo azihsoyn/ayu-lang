@@ -697,6 +697,45 @@ fn redacted_variables_are_left_out_of_a_recording() {
     );
 }
 
+/// What `secure_bytes` drew is never in a recording, and a replay asks for
+/// it; what `random_bytes` drew is, so a replay of it is exact.
+#[test]
+fn secure_bytes_are_left_out_of_a_recording() {
+    let dir = Dir::new("secure");
+    let program = dir.write(
+        "keys.ayu",
+        r#"
+pub fn main() with Stdio, Random {
+  let id = random_bytes(16)
+  let key = secure_bytes(8).expose()
+  print("id ${id}")
+  print("key ${key.len()} ${key.at(0)}")
+}
+"#,
+    );
+    let (ok, out, err) = dir.ayu(&["run", &program, "--record=k.ayurec"], &[]);
+    assert!(ok, "{err}");
+    let id = out.lines().next().unwrap().to_string();
+    let text = std::fs::read_to_string(dir.0.join("k.ayurec")).unwrap();
+    assert_eq!(text.matches("random.bits").count(), 2, "{text}");
+    assert!(
+        text.lines()
+            .filter(|l| l.contains("random.secure"))
+            .all(|l| l.contains(&hex(b"ayu:redacted"))),
+        "{text}"
+    );
+    let err = dir.fails(&["replay", "k.ayurec"]);
+    assert!(
+        err.contains("read a value that was redacted in the recording (secure_bytes): give it with `ayu replay <recording> --override random.secure#1=<value>`"),
+        "{err}"
+    );
+    let report = dir.ok(&["replay", "k.ayurec", "--override", "random.secure#1=258"]);
+    assert!(
+        report.contains(&format!("counterfactual:\n  | {id}\n  | key 8 2\n")),
+        "{report}"
+    );
+}
+
 /// `eprint` writes to standard error, and a replay writes it there again.
 #[test]
 fn standard_error_is_recorded_and_replayed() {

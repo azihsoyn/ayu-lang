@@ -52,7 +52,8 @@ enum Shape {
 /// its answer is the program's own output.
 fn shape(kind: &str) -> Option<Shape> {
     Some(match kind {
-        "clock.now" | "clock.monotonic" | "random.bits" | "env.arg_count" | "port" => Shape::Number,
+        "clock.now" | "clock.monotonic" | "random.bits" | "random.secure" | "env.arg_count"
+        | "port" => Shape::Number,
         "fs.exists" | "is_open" => Shape::Flag,
         "env.arg" | "env.list" | "env.lookup" | "fs.read" | "fs.list" | "db.query" => Shape::Text,
         "db.open" | "db.begin" | "db.exec" | "db.commit" | "db.rollback" | "db.close" => {

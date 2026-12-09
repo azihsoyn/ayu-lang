@@ -150,7 +150,21 @@ pub(super) fn link<T: Data>(linker: &mut Linker<T>) -> Result<()> {
             "ayu:random",
             "bits",
             move |mut caller: Caller<'_, T>| -> wasmtime::Result<i64> {
-                let o = host_call(&mut caller, "random.bits", nothing, || value(random_bits()))?;
+                let bits = random_bits(&mut caller)?;
+                let o = host_call(&mut caller, "random.bits", nothing, || value(bits))?;
+                Ok(o.ret)
+            },
+        )
+        .map_err(e)?;
+    // The same bits, for key material: a recording leaves them out, and a
+    // replay asks for them (SPEC §12.8, "Secrets").
+    linker
+        .func_wrap(
+            "ayu:random",
+            "secure_bits",
+            move |mut caller: Caller<'_, T>| -> wasmtime::Result<i64> {
+                let bits = random_bits(&mut caller)?;
+                let o = host_call(&mut caller, "random.secure", nothing, || value(bits))?;
                 Ok(o.ret)
             },
         )
@@ -222,15 +236,18 @@ pub(super) fn link<T: Data>(linker: &mut Linker<T>) -> Result<()> {
     link_take(linker, "ayu:env")
 }
 
-/// 64 random bits: SipHash with the process's random keys over a counter.
-fn random_bits() -> i64 {
-    use std::hash::{BuildHasher, Hasher};
-    // Process-wide: the keys are drawn once, and every call, from any
-    // thread, takes the next count.
-    static KEYS: std::sync::LazyLock<std::collections::hash_map::RandomState> =
-        std::sync::LazyLock::new(std::collections::hash_map::RandomState::new);
-    static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let mut h = KEYS.build_hasher();
-    h.write_u64(COUNT.fetch_add(1, Ordering::Relaxed));
-    h.finish() as i64
+/// 64 random bits (SPEC §6.1): from the operating system's secure random
+/// source, or in a test from its stream, which its seed fixes (§8.5). (A
+/// replay does not use them: it answers what was recorded.)
+fn random_bits<T: Data>(caller: &mut Caller<'_, T>) -> wasmtime::Result<i64> {
+    if let Some((sched, _)) = sched_of(caller) {
+        return Ok(sched.random_u64() as i64);
+    }
+    if let Some(stream) = &caller.data_mut().host().test_random {
+        let at = stream.fetch_add(super::GOLDEN_GAMMA, Ordering::SeqCst);
+        return Ok(super::mix64(at.wrapping_add(super::GOLDEN_GAMMA)) as i64);
+    }
+    let bits =
+        getrandom::u64().map_err(|e| err!("the operating system gave no random bits: {e}"))?;
+    Ok(bits as i64)
 }

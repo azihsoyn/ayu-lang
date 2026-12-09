@@ -1168,6 +1168,43 @@ fn random_int(lo: Int, hi: Int) -> Int with Random
 fn random_float() -> Float with Random =
   random_int(0, 9007199254740992).to_float() / 9007199254740992.0
 
+// `n` random bytes from the operating system's secure source, for what must
+// not be guessed but is not secret: a UUID, an identifier in a URL. A
+// recording keeps them, and in a test the seed fixes them.
+fn random_bytes(n: Int) -> Bytes with Random
+  requires n >= 0
+  ensures result.len() == n
+{
+  var out = Bytes.with_capacity(n)
+  var bits = 0
+  var i = 0
+  while i < n {
+    if i % 8 == 0 { bits = random_bits() }
+    out = out.raw_push(bits.bit_and(255))
+    bits = bits.shift_right_unsigned(8)
+    i = i + 1
+  }
+  out
+}
+
+// `n` random bytes for key material: a key, a session token, a password
+// reset link. The same source, but a recording leaves them out, and a
+// replay stops where they were drawn and asks for them.
+fn secure_bytes(n: Int) -> Secret[Bytes] with Random
+  requires n >= 0
+{
+  var out = Bytes.with_capacity(n)
+  var bits = 0
+  var i = 0
+  while i < n {
+    if i % 8 == 0 { bits = secure_bits() }
+    out = out.raw_push(bits.bit_and(255))
+    bits = bits.shift_right_unsigned(8)
+    i = i + 1
+  }
+  Secret.new(out)
+}
+
 // ---------------------------------------------------------------- traits
 //
 // `a == b` on a type other than a number, Char, Bool or String calls `a.eq(b)`;

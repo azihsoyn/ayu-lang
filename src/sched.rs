@@ -60,6 +60,9 @@ struct Inner {
     current: u32,
     threads: BTreeMap<u32, State>,
     rng: u64,
+    /// What `Random` draws in a test (SPEC §8.5): a stream of its own, so
+    /// that drawing a number changes no schedule.
+    random: u64,
     /// For a systematic run: the path to follow, and the choices made.
     path: Option<Arc<Path>>,
     deadlock: Option<String>,
@@ -82,6 +85,7 @@ impl Sched {
                 current: 0,
                 threads: BTreeMap::from([(0, State::Runnable)]),
                 rng: seed,
+                random: crate::runtime::test_random_seed(seed),
                 path: None,
                 deadlock: None,
                 aborted: false,
@@ -102,6 +106,13 @@ impl Sched {
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The next 64 bits of the test's random stream.
+    pub fn random_u64(&self) -> u64 {
+        let mut g = self.lock();
+        g.random = g.random.wrapping_add(crate::runtime::GOLDEN_GAMMA);
+        crate::runtime::mix64(g.random)
     }
 
     /// Registers a spawned thread. It runs once the scheduler picks it.

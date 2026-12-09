@@ -23,12 +23,15 @@ runner = ["run", "greent-wasmtime/compiler", "greent-wasmtime/perf-map", "dep:cr
 # Running code compiled ahead of time: the host (`runtime`, `db`, `admin`,
 # ...) and Wasmtime. `ayu-runner` is built with this alone (SPEC §12.9):
 #   cargo build --profile runner --no-default-features --features ayu-runner --bin ayu-runner
-run = ["dep:greent-wasmtime", "dep:signal-hook", "dep:postgres", "dep:libc", "dep:rustls", "dep:webpki-roots", "dep:tokio-rustls", "dep:tokio"]
+run = ["dep:greent-wasmtime", "dep:getrandom", "dep:signal-hook", "dep:postgres", "dep:libc", "dep:rustls", "dep:webpki-roots", "dep:tokio-rustls", "dep:tokio"]
 # The `ayu-runner` binary.
 ayu-runner = ["run"]
 
 [dependencies]
 anyhow = "1.0.105"
+# The operating system's secure random source, for `Random` (SPEC §6.1):
+# getrandom(2) on Linux, getentropy on macOS.
+getrandom = { version = "0.3.4", optional = true }
 # TLS for the HTTP client's `https://` and for Postgres (SPEC §13.6, "TLS"):
 # rustls on aws-lc-rs, with Mozilla's roots built in (webpki-roots). aws-lc-rs
 # rather than ring: rustls's default, with post-quantum key exchange

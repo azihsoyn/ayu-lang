@@ -1836,8 +1836,15 @@ Rules:
     `Duration`, a `Result[(), String]` that is `Err("cancelled")` in a cancelled task
     (§8.2). The builtins beneath the first two, `now_ns` and `monotonic_ns`, are the
     prelude's.
-  - `Random`: `random_int(lo, hi)` (from `lo` up to, not including, `hi`) and
-    `random_float()`.
+  - `Random`: `random_int(lo, hi)` (from `lo` up to, not including, `hi`),
+    `random_float()`, `random_bytes(n) -> Bytes` and `secure_bytes(n) -> Secret[Bytes]`.
+    All of them draw from the operating system's secure random source (`getrandom(2)` on
+    Linux, `getentropy` on macOS, `crypto.getRandomValues` in a browser), so any of them
+    may make what must not be guessed. They differ in what a recording keeps (§12.8):
+    `random_bytes` is for what is not secret, such as a UUID or an identifier in a URL,
+    and a recording keeps it, so a replay is exact; `secure_bytes` is for key material,
+    such as a key, a session token or a password-reset link, and a recording leaves it
+    out. Under `ayu test` all of them draw from a stream that the seed fixes (§8.5).
   - `Net`: TCP (`listen` on localhost, `listen_on` on any address, `accept`, `is_open`,
     `read`, `write`, `read_bytes`, `write_bytes`), and calling other servers over HTTP
     (`std/http`'s client, §13.6, on the builtins `http_send` and `http_take`, and
@@ -1964,7 +1971,7 @@ dom_text dom_value env_arg env_list env_lookup env_take eprint error failed file
 fs_append fs_chunk fs_commit fs_create fs_list fs_range fs_read fs_stat fs_take
 fs_take_bytes fs_write hash_seed http_begin http_chunk http_close http_finish http_open
 http_range http_send http_take http_write is_open listen listen_on log_write
-monotonic_ns now_ns port print random_bits read read_bytes set_deadline sleep
+monotonic_ns now_ns port print random_bits read read_bytes secure_bits set_deadline sleep
 trace_enable trace_flags trace_ratio trace_sample write write_bytes
 ```
 
@@ -2927,8 +2934,10 @@ Ordinary builds do not include the shim and pay nothing for it.
   `Time.now()` starts at 2026-01-01T00:00:00Z and `Instant.now()` at 0, and only sleeps
   and deadlines move them, so a seed determines the output of a test that reads the time.
   A test without threads has a virtual clock of its own, which `sleep` moves at once.
-  `ayu run` reads the real clocks. (`Random` is not seeded yet: a test that draws random
-  numbers differs from run to run.)
+  `ayu run` reads the real clocks. `Random` is seeded the same way: under `ayu test`
+  `random_int`, `random_bytes` and `secure_bytes` draw from a stream that the seed fixes,
+  one of its own, so drawing a number moves no schedule, and the same in a test with
+  threads and without.
 - `ayu test --seed S` (default 1) and `--explore N`, which tries the `N` seeds from `S` on
   and stops at the first failure. A failure prints its seed, and rerunning that
   seed replays it; the seed is the replay key, so no trace file is needed yet. `--json`
@@ -5389,7 +5398,12 @@ the output differs from line 1
   task 0 read a value that was redacted in the recording (AYU_RECORD_REDACT): give it
   with ayu replay <recording> --override env.lookup#1=<value>`, and a counterfactual
   replay with that `--override` runs on. `--list` and the report do not show what
-  `env.lookup` and `env.list` answered, as an environment holds secrets. A change only
+  `env.lookup` and `env.list` answered, as an environment holds secrets. What
+  `secure_bytes` drew (§6.1) is always left out, as `random.secure`: a replay stops
+  there with `random.secure() in task 0 read a value that was redacted in the recording
+  (secure_bytes): give it with ayu replay <recording> --override random.secure#1=<value>`,
+  one override for each 8 bytes. `random_bytes` is kept, so a UUID the program wrote
+  replays as it was. A change only
   puts a value in; it reveals nothing recorded. *(later)* Leaving out, or encrypting,
   every answer that the program reads into a `Secret` or a `PII` (§16).
 - **Time**: a change moves no clock. A timeout injected into a `read` is what the
@@ -6279,8 +6293,7 @@ construction (compare `go test` caching, which relies on heuristics):
 - A test with no effects, or one whose `Clock` / `Random` effects are recorded by the
   deterministic shim (§8.5), is cached by its inputs. For `Clock` this precondition is
   met: under `ayu test` the clocks are virtual, so a seed determines what a test reads
-  (§8.5). `Random` is not seeded yet, so a test that uses it cannot be cached until it
-  is.
+  (§8.5). So is it for `Random`: under `ayu test` its stream is fixed by the seed.
 - A test that uses `Fs`, `Net` or `Env` is never cached, unless it is replayed from a
   recording.
 - Tests that use `Spawn` and run with `--explore N` are cached together with the seeds

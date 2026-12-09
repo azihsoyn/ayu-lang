@@ -16669,3 +16669,72 @@ pub fn main() with Stdio {
 "#;
     assert_eq!(printed(src), vec![3]);
 }
+
+/// `random_bytes` and `secure_bytes` give as many bytes as asked; under
+/// `ayu test` the seed fixes them, the same with threads and without
+/// (SPEC §8.5); and only the prelude calls `secure_bits`.
+#[test]
+fn random_bytes_come_from_the_seed_in_tests() {
+    let dir = std::env::temp_dir().join(format!("ayu-random-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("r_test.ayu");
+    std::fs::write(
+        &file,
+        r#"
+fn draw() -> Bytes with Random = random_bytes(4)
+test "alone" with Random {
+  assert_eq(random_bytes(4), Bytes.new())
+}
+test "in a thread" with Random, Spawn {
+  let h = spawn draw()
+  assert_eq(h.join(), Ok(Bytes.new()))
+}
+"#,
+    )
+    .unwrap();
+    let drawn = |seed: &str| {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_ayu"))
+            .args(["test", "--seed", seed, file.to_str().unwrap()])
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).to_string()
+            + &String::from_utf8_lossy(&out.stderr);
+        text.lines()
+            .filter_map(|l| {
+                l.split_once("left = ")
+                    .map(|(_, r)| r.split(", right").next().unwrap().to_string())
+            })
+            .collect::<Vec<_>>()
+    };
+    let one = drawn("1");
+    assert_eq!(one.len(), 2, "{one:?}");
+    assert_eq!(format!("Ok({})", one[0]), one[1]);
+    assert_eq!(drawn("1"), one);
+    assert_ne!(drawn("2"), one);
+
+    let main = dir.join("main.ayu");
+    std::fs::write(
+        &main,
+        "pub fn main() with Stdio, Random {\n  print(\"${random_bytes(20).len()} ${secure_bytes(9).expose().len()} ${random_bytes(0).len()}\")\n}\n",
+    )
+    .unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_ayu"))
+        .args(["run", main.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "20 9 0\n");
+
+    let bad = dir.join("bad.ayu");
+    std::fs::write(&bad, "pub fn main() -> Int with Random = secure_bits()\n").unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_ayu"))
+        .args(["check", bad.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&out.stderr)
+            .contains("'secure_bits' is the prelude's; call secure_bytes(n)"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}

@@ -210,6 +210,9 @@ pub struct Host {
     /// The virtual clock of a run without threads whose time is virtual
     /// (see [`RunOptions::virtual_time`]), in nanoseconds.
     virtual_clock: Option<Arc<std::sync::atomic::AtomicU64>>,
+    /// `Random`'s stream in a run without threads whose time is virtual:
+    /// a test's, fixed by its seed (SPEC §8.5).
+    test_random: Option<Arc<std::sync::atomic::AtomicU64>>,
     /// This thread's task, for what the host keeps for it (a transaction).
     task: TaskKey,
     /// Shared with the other threads of a run on greent.
@@ -508,6 +511,22 @@ pub fn parse_hash_seed(v: &str) -> Result<u64, String> {
 /// The hash seed of an `ayu test` run with schedule seed `seed` (SPEC
 /// §8.5): fixed by it, so a test's run, its work counts included, is the
 /// same every time, and `--seed` reproduces a failure with the seed it had.
+/// SplitMix64's increment.
+pub const GOLDEN_GAMMA: u64 = 0x9e37_79b9_7f4a_7c15;
+
+/// SplitMix64's finalizer.
+pub fn mix64(mut z: u64) -> u64 {
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
+}
+
+/// Where `Random`'s stream starts in an `ayu test` run with schedule seed
+/// `seed` (SPEC §8.5): fixed by it, on a stream of its own.
+pub fn test_random_seed(seed: u64) -> u64 {
+    mix64(seed ^ 0xbb67_ae85_84ca_a73b)
+}
+
 pub fn test_hash_seed(seed: u64) -> u64 {
     // SplitMix64's finalizer over another stream than the scheduler's, so
     // the two numbers are not the same.
@@ -980,6 +999,11 @@ impl Runner {
                     ..Measured::default()
                 },
                 virtual_clock: options.virtual_time.then(Default::default),
+                test_random: options.virtual_time.then(|| {
+                    Arc::new(std::sync::atomic::AtomicU64::new(test_random_seed(
+                        options.seed.unwrap_or(1),
+                    )))
+                }),
                 peers: core.peers.clone(),
                 fs: fs.clone(),
                 ..Host::default()

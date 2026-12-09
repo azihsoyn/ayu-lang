@@ -4013,7 +4013,7 @@ canary = { share = 5, promote_after_ms = 3600000 }   # optional: start each one 
       compiler extensions beyond §12.4; an admin endpoint for loading (decision 4); more
       than one canary per slot at a time.
 
-**Phases.** Each lands behind an experimental flag (§16, "Experimental features").
+**Phases.** Each lands behind an experimental flag (§13.9).
 
 | Phase | What | For |
 | --- | --- | --- |
@@ -4483,6 +4483,7 @@ n_plus_one = "allow"
 - `[lint]` sets each rule's level (§12.3).
 - `[standards]` *(planned)* names the versions of outside standards that what the
   program writes follows (§13.8): `otel = "1.26"`.
+- `[experimental]` *(planned)* turns on features that are not settled (§13.9).
 - `[dependencies]` and the capability budgets of dependencies are §13.2's; `ayu get`
   writes them.
 - `[net]` says where the network goes: the peers the program may listen on and connect
@@ -8745,6 +8746,41 @@ otel = "1.26"
   sends, so a dependency's `[standards]` is not read.
 - Not here: OpenAPI, which a tool outside the compiler makes (§10.6), with its own
   versions.
+
+### 13.9 Experimental features *(planned)*
+
+A new feature can be used before it is settled: a program turns it on by name, and the
+build says so.
+
+```toml
+# ayu.toml
+[experimental]
+features = ["plugin-slots"]
+```
+
+- **Using one without turning it on is a compile error**, at the first place it is used,
+  that names it and says what to add: `'plugin-slots' is experimental; add it to
+  [experimental] features in ayu.toml`. A name the compiler does not know is an error
+  too, and says which names it knows.
+- **An experimental feature may change or go away in any release**, a patch release
+  included, without a language version (§13.7): that is what turning it on accepts.
+  What it changes is said in the release's notes. Nothing else in a release may break.
+- **A dependency that uses one needs the project to turn it on too.** Each package is
+  checked against its own module's `[experimental]`, and the build also fails unless the
+  project's names every feature its dependencies use, saying which dependency uses which.
+  So whether a program holds something that may break is known before it is built, and
+  by the person who builds it.
+- **The registry.** Every experimental feature is listed in the compiler, as gated
+  changes are (§13.7): its name, what it covers (syntax, a standard package's API, a
+  command, names in what is exported such as OpenTelemetry's in development, §12.7), the
+  release it came in and its state. `ayu version --experimental` prints the list. In a
+  standard package, `@experimental("name")` before a declaration makes it one.
+- **How one ends.** It becomes stable in a release, and from then on naming it in
+  `[experimental]` does nothing but warn that it is no longer needed. Or it is removed,
+  and naming it is the error for a name the compiler does not know, saying it was
+  removed and why.
+- `ayu caps` and `ayu check` list the experimental features a program uses, with the
+  packages that use them.
 ## 14. Roadmap
 
 The order puts each distinguishing feature in early, in a small form, so that real Ayu code
@@ -9022,14 +9058,22 @@ each module held to its own `[net]` and `[fs]` lists at run time (§12.5).
 - **`llms.txt`**: a summary of the language for models, generated from the compiler's own
   tables (keywords, `methods.rs`, the prelude, the tour) and checked in CI, with only a
   "pitfalls" part written by hand.
-- **Experimental features** behind `[experimental]` in `ayu.toml`: a new feature lands
-  there first.
+- **Experimental features** behind `[experimental]` in `ayu.toml` (§13.9): a new feature
+  lands there first.
 - **The AST for other tools**: `ayu ast` as JSON, structural queries (`ayu query 'fn with
   Net'`), and rewrites on the tree (§12.6, §12.10).
 - **Debugging**: the call stack and locals at a failure, `dbg(x)` without a capability, a
   DAP debugger, and stepping back through a recording (§12.8).
 - **Performance**: benchmark history recorded in CI (the compiler's own, and `ayu bench`'s,
   §12.11), Wasm tail calls, and inlining small functions.
+- **Functions checked not to allocate** *(later, experimental first, §13.9)*: a function
+  marked so, and everything it calls, is checked by the compiler to allocate nothing on
+  the heap, and the build lists every place that would, as OxCaml's `[@zero_alloc]` and
+  Clang's `nonallocating` do. A hot loop or a handler with a latency budget then keeps
+  that property, instead of a profile finding it lost. Ayu could go further than they do:
+  with reference counting, also no count touched (no `inc` or `dec` that Perceus left
+  in). Open: how it is written (an attribute, or an effect in the `with` clause that a
+  function without it lacks), and what of a host call.
 - **Self-hosting is done** when the compiler built by itself builds itself again to the
   same bytes (§14, step 15).
 - **Around the language**: an ASCII-art logo in `ayu version` (in color on a terminal,
@@ -9158,8 +9202,7 @@ deterministically (§8.5), and contracts are checked by Z3 (§7). Decided as dir
 Two that started here are built and described in their sections: the compatibility of
 versions, proved (`ayu compat`, §7.1), and counterfactual replay (`ayu replay --override`
 and `--inject`, §12.8). None of the rest is built yet. *(later)* Each is to land behind
-an experimental flag first (see "Experimental features"); that flag does not exist yet
-either.
+an experimental flag first (§13.9), which is designed but not built either.
 
 - **Differential testing on production traffic.** Regression replay (above), for many
   recordings at once: `ayu replay --against <new version> <recordings...>` runs each

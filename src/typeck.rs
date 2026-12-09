@@ -4677,8 +4677,18 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     && Head::of(self.types, want)
                         .is_some_and(|h| self.g.impls_of.contains_key(&(tt.template, h)))
             });
+            // A function that makes what is expected, not called: a
+            // constructor with fields written without them (`Typed`).
+            let makes = match self.types.kind(have).clone() {
+                TyKind::Fn(ps, r, _) if self.name(r) == e => Some(ps.len()),
+                _ => None,
+            };
             let hint = if template {
                 format!("; a {e} is made by a t\"...\" literal, never from a String")
+            } else if let Some(n) = makes {
+                format!(
+                    "; this is a function that makes a {e}: give it its {n} argument(s), as `Name(...)`"
+                )
             } else {
                 String::new()
             };

@@ -111,3 +111,32 @@ test "the input sends what was typed" {
     assert_eq!(results.len(), 1);
     assert_eq!(results[0].failure, None);
 }
+
+#[test]
+fn a_constructor_of_another_package_is_a_value_too() {
+    let src = r#"
+import "std/json"
+
+pub fn f() -> Int = json.write(json.Array(["a", "b"].map(json.String))).len()
+"#;
+    // `["a","b"]`
+    assert_eq!(call(src, "f", &[]), Some(9));
+}
+
+#[test]
+fn a_constructor_without_its_fields_is_explained() {
+    // Where a value is expected, the error says to give the fields.
+    let err = compile_err(
+        "enum Msg {\n  Typed(String)\n}\npub fn f() -> Int {\n  let m: Msg = Typed\n  0\n}\n",
+    );
+    assert!(
+        err.contains("found fn(String) -> Msg; this is a function that makes a Msg: give it its 1 argument(s)"),
+        "{err}"
+    );
+    // Where another function type is expected, the error is about the field.
+    let err = compile_err(
+        "enum Msg {\n  Typed(String)\n}\npub fn f() -> Int {\n  let g: fn(Int) -> Msg = Typed\n  0\n}\n",
+    );
+    assert!(err.contains("expected String, found Int"), "{err}");
+    assert!(!err.contains('$'), "{err}");
+}

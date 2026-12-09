@@ -150,6 +150,12 @@ body       = "{" content "}"
 - **The whole document** (5.6, point 5) is an element like any other, `<html>` at the
   root; `html.render` writes `<!DOCTYPE html>` before it.
 
+- **Transitions** (web-framework.md 5.7) are attributes whose values come from the design
+  system: `transition=${Fade}` on an element that `$if`, `$match` or `$for` adds and
+  removes, `animate=${Move}` on an element of a keyed `$for`. They are not HTML
+  attributes: they are lowered to classes, `@starting-style` and `view-transition-name`,
+  and are allowed only where an element can enter, leave or move.
+
 ## 5. The tour's layout, as it would read
 
 ```ayu later

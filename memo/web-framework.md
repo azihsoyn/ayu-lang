@@ -462,6 +462,54 @@ missing from plain HTML.
 Whether to look past the web (a terminal, native apps) is open; it would make abstract
 components, not HTML, the base. The web alone is the current lean.
 
+### 5.7 Designers, and motion
+
+**Designers.** Design tools may change (Figma included), so, as with tests (3.3), the
+framework follows the standards and treats a tool as one way in:
+
+- **Design tokens** in the W3C Design Tokens Community Group's JSON format, which Figma's
+  variables and other tools export, become the closed vocabulary of 5.5: a color or a
+  spacing outside them is a compile error that names the nearest token.
+- **A design system's components and their variants** (a button's Primary and Secondary)
+  are Ayu functions with an enum parameter, one to one.
+- **HTML and CSS** that a design tool or a model writes can be pasted (5.1); classes
+  outside the tokens are found.
+- A model reading a design (through a tool's MCP server, for one) writes markup with the
+  design system's components and tokens only, and the types stop what strays.
+
+What may help designers most runs the other way: a design shows the ideal screen, rarely
+the empty list, the long name, the error or the save in flight. The reachable screens
+(3.1) show every state as it really renders, and a fix made on one goes back to the
+source (7.2). *Designer-native*, if it is a word worth using, means that: every state is
+seen by the designer, and can be fixed where it is seen.
+
+**Motion.** Transitions are declared on elements, as Svelte's `transition:fade` is:
+
+```ayu later
+$for t in m.items key t.id {
+  <li transition=${Fade} animate=${Move}>${t.text}</li>
+}
+$if m.open {
+  <dialog transition=${SlideUp}>...</dialog>
+}
+```
+
+- The hard parts are an element leaving (gone from the state, kept on the page until it
+  has animated out) and a list reordered (which element went where). Both need to know
+  what entered, left or moved, and the compiler knows: `key` gives identity, and `$if`
+  and `$match` say what comes and goes.
+- The browser does the animating: CSS transitions with `@starting-style` for entering and
+  leaving, and the View Transitions API for moves and page changes, with
+  `view-transition-name` derived from the key. No animation library in JavaScript.
+- `Fade`, `SlideUp` and `Move` are the design system's vocabulary, with durations and
+  easings from motion tokens (the token format has duration and cubic-Bézier types), so
+  motion follows the design too.
+- **Motion is not state.** `Model` moves to the next state at once, and the framework
+  keeps a leaving element until it is done; nothing like React's `isAnimating` is kept.
+  So contracts, the reachable screens and replay are untouched, and tests skip motion.
+- `prefers-reduced-motion` is respected without being written, as part of being
+  accessibility-native (section 10).
+
 ### 5.6 Tried: the tour's pages with today's `std/html`
 
 [site-experiment/site.ayu](site-experiment/site.ayu) (about 200 lines) reads `tour/` and

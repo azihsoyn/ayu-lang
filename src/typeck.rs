@@ -4936,8 +4936,10 @@ impl<'g, 'a> FnChecker<'g, 'a> {
     /// }
     /// ```
     ///
-    /// and for a range, `var ?i = ?for.start; while ?i < ?for.end { let p =
-    /// ?i; ?i = ?i + 1; body; () }`.
+    /// and for a range, `var ?i = ?for.start; let ?end = ?for.end; while ?i <
+    /// ?end { let p = ?i; ?i = ?i + 1; body; () }`: the end is read once, as an
+    /// array's length is. A range written there (`a..b`) is not made: its
+    /// ends go into `?from` and `?to`, and there is no `?for`.
     fn for_expr(
         &mut self,
         pat: &Pattern,
@@ -5052,6 +5054,10 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             tail: Some(Box::new(tail)),
             span,
         };
+        // `for i in a..b`: the two ends go into variables, and no `Range` is
+        // made.
+        let literal = kind == "range"
+            && matches!(&value.kind, TExprKind::Alloc { fields, .. } if fields.len() == 2);
         let looped = if kind != "list" {
             // A map's entries are an array, in key order.
             let over = if kind == "map" { "?entries" } else { "?for" };
@@ -5061,7 +5067,9 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             };
             // A range counts from `start` to `end`; an array from 0 to its
             // length, and each element is `?get(?i)`.
-            let (start, end, at) = if kind == "range" {
+            let (start, end, at) = if literal {
+                (var("?from"), var("?to"), var("?i"))
+            } else if kind == "range" {
                 (field("start"), field("end"), var("?i"))
             } else if kind == "slice" {
                 // A slice's own `len()` and `at(i)`: the index is in range.
@@ -5099,10 +5107,11 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     .collect(),
                 ..each
             };
+            // The end is read once: what is walked does not change.
             let cond = ex(ExprKind::Binary(
                 BinOp::Lt,
                 Box::new(var("?i")),
-                Box::new(end),
+                Box::new(var("?end")),
             ));
             let entries = (kind == "map").then(|| {
                 let_(
@@ -5118,7 +5127,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             block(
                 entries
                     .into_iter()
-                    .chain([let_("?i", true, start)])
+                    .chain([let_("?i", true, start), let_("?end", false, end)])
                     .collect(),
                 ex(ExprKind::While(Box::new(cond), Vec::new(), each)),
             )
@@ -5173,17 +5182,29 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             )
         };
         self.cur.scopes.push(HashMap::new());
-        let tmp = self.declare("?for", ty, false, span);
-        let set = TExpr {
-            kind: TExprKind::SetLocal(tmp, Box::new(value)),
+        let set = |local, value: TExpr| TExpr {
+            kind: TExprKind::SetLocal(local, Box::new(value)),
             ty: Types::UNIT,
             span,
+        };
+        let sets = match value.kind {
+            TExprKind::Alloc { mut fields, .. } if literal => {
+                let to = fields.pop().expect("a range's end");
+                let from = fields.pop().expect("a range's start");
+                let a = self.declare("?from", Types::INT, false, span);
+                let b = self.declare("?to", Types::INT, false, span);
+                vec![set(a, from), set(b, to)]
+            }
+            _ => {
+                let tmp = self.declare("?for", ty, false, span);
+                vec![set(tmp, value)]
+            }
         };
         let looped = self.block(&looped);
         self.cur.scopes.pop();
         let looped = looped?;
         Ok(TExpr {
-            kind: TExprKind::Block(vec![set], Some(Box::new(looped))),
+            kind: TExprKind::Block(sets, Some(Box::new(looped))),
             ty: Types::UNIT,
             span,
         })

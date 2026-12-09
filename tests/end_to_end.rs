@@ -17189,3 +17189,91 @@ pub fn main() with Stdio {
     let pages = |n: i64| run(&wasm, "churn", &[n], false).unwrap().1.memory_pages;
     assert_eq!(pages(20), pages(20_000));
 }
+
+/// A `for` reads where it ends once, before the first round, and a literal
+/// range (`a..b`) is two numbers, not an object: what the loop does is what
+/// it did with the `Range` read each round, since nothing can change one.
+#[test]
+fn a_for_reads_its_end_once() {
+    let src = r#"
+fn noted(log: Array[String], what: String, n: Int) -> (Array[String], Int) = (log.push(what), n)
+
+pub fn sum_to(n: Int) -> Int {
+  var total = 0
+  for i in 0..n {
+    total = total + i
+  }
+  total
+}
+
+pub fn main() with Stdio {
+  // The ends are worked out once, the start first.
+  var log: Array[String] = []
+  var total = 0
+  for i in { let (l, n) = noted(log, "from", 2); log = l; n }..{ let (l, n) = noted(log, "to", 5); log = l; n } {
+    total = total + i
+  }
+  print("${log} ${total}")
+  // What the end was made from may change in the body.
+  var n = 3
+  var rounds = 0
+  for i in 0..n {
+    n = n + 10
+    rounds = rounds + 1 + i - i
+  }
+  print("${rounds} ${n}")
+  // So may the array that is walked: the loop walks the one it started on.
+  var xs = [1, 2, 3]
+  var seen = 0
+  for x in xs {
+    xs = xs.push(x * 10)
+    seen = seen + x
+  }
+  print("${seen} ${xs}")
+  // Up to and with the end, nothing at all, below zero, `break` and `continue`.
+  var out: Array[Int] = []
+  for i in 1..=3 { out = out.push(i) }
+  for i in 5..5 { out = out.push(i) }
+  for i in 5..2 { out = out.push(i) }
+  for i in -2..1 { out = out.push(i) }
+  for i in 0..100 {
+    if i % 2 == 0 { continue }
+    if i > 6 { break }
+    out = out.push(i * 100)
+  }
+  print("${out}")
+  // A range that is a value, and one a function gives.
+  let r = 2..4
+  var t = 0
+  for i in r { t = t + i }
+  for i in r { t = t + i }
+  print("${t} ${sum_to(5)} ${sum_to(0)} ${sum_to(-3)}")
+  // A map and a list, as before.
+  let m = Map.new().insert("b", 2).insert("a", 1)
+  var keys = ""
+  for (k, v) in m { keys = keys + "${k}${v}" }
+  for x in [7, 8].to_list() { keys = keys + "${x}" }
+  print(keys)
+}
+"#;
+    assert_eq!(
+        lines(src),
+        [
+            "[from, to] 9",
+            "3 33",
+            "6 [1, 2, 3, 10, 20, 30]",
+            "[1, 2, 3, -2, -1, 0, 100, 300, 500]",
+            "10 10 0 0",
+            "a1b278",
+        ]
+    );
+    // A loop over a literal range makes no object.
+    let typed = ayu::check(src).unwrap();
+    fn allocates(e: &ayu::typeck::TExpr) -> bool {
+        let mut found = matches!(e.kind, ayu::typeck::TExprKind::Alloc { .. });
+        ayu::typeck::for_each_child_ref(e, &mut |c| found |= allocates(c));
+        found
+    }
+    let sum_to = typed.funcs.iter().find(|f| f.name == "sum_to").unwrap();
+    assert!(!allocates(&sum_to.body));
+}

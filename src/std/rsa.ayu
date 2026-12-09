@@ -1,0 +1,265 @@
+// std/rsa: RSA signatures with SHA-256 (PKCS#1 v1.5, RFC 8017: JWT's
+// RS256), and the keys they are made and checked with (SPEC §13.6).
+//
+//   import "std/rsa"
+//
+//   let key = rsa.public_key(pem)?          // a certificate, or a public key
+//   rsa.verify_sha256(key, message, signature)   // Bool
+//
+//   let private = rsa.private_key(settings.signing_key)?   // a Secret[String]
+//   let signature = rsa.sign_sha256(private, message)?
+//
+// Keys are read here, in Ayu (std/der); the arithmetic is the runtime's
+// (aws-lc, `ayu:crypto`), which takes the same time whatever the key.
+//
+// **A key is checked when it is read**, not when it is used: one of fewer
+// than 2048 bits (or more than 8192), an exponent that is even or below 3,
+// a key of another algorithm (an EC key, RSA-PSS's) in a PEM block, and an
+// encrypted private key are errors there. A signature that does not check
+// is `false`, whatever is wrong with it.
+//
+// An error says what is wrong with a key, never what is written in it.
+
+import "std/base64"
+import "std/der"
+
+// Why a key was not read, or a signature not made.
+pub struct Error derives Eq {
+  message: String
+}
+
+impl Show for Error {
+  fn to_string(self) -> String = self.message
+}
+
+// An RSA public key: PKCS#1's RSAPublicKey, in DER.
+pub opaque struct PublicKey derives Eq {
+  der: Bytes
+  bits: Int
+}
+
+impl PublicKey {
+  // The size of the modulus.
+  pub fn bits(self) -> Int = self.bits
+}
+
+// An RSA private key: PKCS#8's PrivateKeyInfo, in DER, a secret.
+pub opaque struct PrivateKey {
+  der: Secret[Bytes]
+  bits: Int
+}
+
+impl PrivateKey {
+  pub fn bits(self) -> Int = self.bits
+}
+
+fn wrong[T](message: String) -> Result[T, Error] = Err(Error { message: message })
+
+fn rsa_encryption() -> String = "1.2.840.113549.1.1.1"
+
+// The public key of the first PEM block of `text`: a `CERTIFICATE` (its
+// subject's key; the certificate is not checked), a `PUBLIC KEY`
+// (SubjectPublicKeyInfo) or an `RSA PUBLIC KEY` (PKCS#1).
+pub fn public_key(text: String) -> Result[PublicKey, Error] {
+  let blocks = der.pem(text).map_err(fn(e: der.Error) -> Error { Error { message: "not PEM: ${e}" } })?
+  if blocks.is_empty() {
+    return wrong("there is no PEM block")
+  }
+  let block = blocks.at(0)
+  if block.label == "CERTIFICATE" {
+    certificate_key(block.bytes)
+  } else if block.label == "PUBLIC KEY" {
+    spki_key(block.bytes)
+  } else if block.label == "RSA PUBLIC KEY" {
+    pkcs1_key(block.bytes)
+  } else {
+    wrong("a PEM block of ${block.label}, where a CERTIFICATE, a PUBLIC KEY or an RSA PUBLIC KEY is read")
+  }
+}
+
+// A public key in DER: a SubjectPublicKeyInfo, as `PUBLIC KEY` holds.
+pub fn public_key_der(bytes: Bytes) -> Result[PublicKey, Error] = spki_key(bytes)
+
+// A public key from a JWK's `n` and `e` (RFC 7518 §6.3.1): base64url, no
+// padding, with no zero byte in front.
+pub fn public_key_jwk(n: String, e: String) -> Result[PublicKey, Error] {
+  let modulus = base64.decode_url(n).map_err(fn(_e: base64.Error) -> Error { Error { message: "the JWK's n is not base64url" } })?
+  let exponent = base64.decode_url(e).map_err(fn(_e: base64.Error) -> Error { Error { message: "the JWK's e is not base64url" } })?
+  if modulus.len() == 0 || modulus.get(0) == Some(0) || exponent.len() == 0 || exponent.get(0) == Some(0) {
+    return wrong("a JWK's n and e have no zero byte in front, and are not empty")
+  }
+  pkcs1_key(der.write(der.Sequence([der.integer_unsigned(modulus), der.integer_unsigned(exponent)])))
+}
+
+fn certificate_key(bytes: Bytes) -> Result[PublicKey, Error] {
+  let fields = match read_der(bytes, "certificate")? {
+    der.Sequence(parts) => if parts.len() == 3 {
+      match parts.at(0) {
+        der.Sequence(f) => f
+        _ => return wrong("a certificate whose tbsCertificate is not a SEQUENCE")
+      }
+    } else {
+      return wrong("a certificate that is not a SEQUENCE of three")
+    }
+    _ => return wrong("a certificate that is not a SEQUENCE")
+  }
+  // [0] version, serialNumber, signature, issuer, validity, subject,
+  // subjectPublicKeyInfo.
+  let first = match fields.get(0) {
+    Some(der.Tagged(_, _)) => 1
+    _ => 0
+  }
+  match fields.get(first + 5) {
+    Some(spki) => spki_of(spki)
+    None => wrong("a certificate with no subjectPublicKeyInfo")
+  }
+}
+
+fn spki_key(bytes: Bytes) -> Result[PublicKey, Error] = spki_of(read_der(bytes, "public key")?)
+
+// SubjectPublicKeyInfo: SEQUENCE { AlgorithmIdentifier, BIT STRING }.
+fn spki_of(value: der.Value) -> Result[PublicKey, Error] {
+  let (algorithm, key) = match value {
+    der.Sequence(parts) => if parts.len() == 2 { (parts.at(0), parts.at(1)) } else { return wrong("a SubjectPublicKeyInfo that is not a SEQUENCE of two") }
+    _ => return wrong("a SubjectPublicKeyInfo that is not a SEQUENCE")
+  }
+  check_algorithm(algorithm)?
+  match key {
+    der.BitString(bytes, 0) => pkcs1_key(bytes)
+    _ => wrong("a SubjectPublicKeyInfo whose key is not a BIT STRING of whole bytes")
+  }
+}
+
+// AlgorithmIdentifier: rsaEncryption, with NULL parameters (RFC 8017 A.1).
+fn check_algorithm(value: der.Value) -> Result[(), Error] = match value {
+  der.Sequence(parts) => match parts.get(0) {
+    Some(der.Oid(oid)) => if oid != rsa_encryption() {
+      wrong("a key of the algorithm ${oid}, not RSA (${rsa_encryption()})")
+    } else if parts.len() == 2 && parts.at(1) == der.Null {
+      Ok(())
+    } else {
+      wrong("an RSA AlgorithmIdentifier whose parameters are not NULL")
+    }
+    _ => wrong("an AlgorithmIdentifier with no OID")
+  }
+  _ => wrong("an AlgorithmIdentifier that is not a SEQUENCE")
+}
+
+// RSAPublicKey: SEQUENCE { modulus INTEGER, publicExponent INTEGER }.
+fn pkcs1_key(bytes: Bytes) -> Result[PublicKey, Error] {
+  let (n, e) = match read_der(bytes, "RSA public key")? {
+    der.Sequence(parts) => if parts.len() == 2 {
+      match (parts.at(0), parts.at(1)) {
+        (der.Integer(n), der.Integer(e)) => (n, e)
+        _ => return wrong("an RSA public key whose modulus or exponent is not an INTEGER")
+      }
+    } else {
+      return wrong("an RSA public key that is not a SEQUENCE of two")
+    }
+    _ => return wrong("an RSA public key that is not a SEQUENCE")
+  }
+  let bits = check_numbers(n, e)?
+  Ok(PublicKey { der: bytes, bits: bits })
+}
+
+// The size of a modulus, and its exponent checked: both positive, 2048 to
+// 8192 bits, and an odd exponent of 3 or more (an even one has no inverse,
+// and 1 signs nothing).
+fn check_numbers(n: Bytes, e: Bytes) -> Result[Int, Error] {
+  if n.get(0).unwrap_or(0) >= 128 || e.get(0).unwrap_or(0) >= 128 {
+    return wrong("an RSA key with a negative modulus or exponent")
+  }
+  let bits = bit_length(n)
+  if bits < 2048 || bits > 8192 {
+    return wrong("an RSA key of ${bits} bits: keys of 2048 to 8192 bits are read")
+  }
+  let last = e.get(e.len() - 1).unwrap_or(0)
+  if last.bit_and(1) == 0 || (bit_length(e) < 2 && last < 3) {
+    return wrong("an RSA key whose exponent is even or below 3")
+  }
+  Ok(bits)
+}
+
+fn bit_length(magnitude: Bytes) -> Int {
+  var i = 0
+  while i < magnitude.len() && magnitude.get(i) == Some(0) {
+    i = i + 1
+  }
+  if i == magnitude.len() {
+    return 0
+  }
+  var top = magnitude.get(i).unwrap_or(0)
+  var bits = 0
+  while top > 0 {
+    bits = bits + 1
+    top = top.shift_right(1)
+  }
+  (magnitude.len() - i - 1) * 8 + bits
+}
+
+fn read_der(bytes: Bytes, what: String) -> Result[der.Value, Error] =
+  der.read(bytes).map_err(fn(e: der.Error) -> Error { Error { message: "a ${what} that is not DER: ${e}" } })
+
+// The private key of the first PEM block of `text`: a `PRIVATE KEY`
+// (PKCS#8, unencrypted) or an `RSA PRIVATE KEY` (PKCS#1). An `ENCRYPTED
+// PRIVATE KEY`, and an RSA PRIVATE KEY with `Proc-Type: 4,ENCRYPTED`, are
+// errors: decrypt it first.
+pub fn private_key(text: Secret[String]) -> Result[PrivateKey, Error] {
+  let blocks = der.pem(text.expose()).map_err(fn(e: der.Error) -> Error { Error { message: "not PEM: ${e}" } })?
+  if blocks.is_empty() {
+    return wrong("there is no PEM block")
+  }
+  let block = blocks.at(0)
+  if block.label == "PRIVATE KEY" {
+    pkcs8_key(block.bytes)
+  } else if block.label == "RSA PRIVATE KEY" {
+    let bits = pkcs1_private_bits(block.bytes)?
+    // As PKCS#8 wraps it: version 0, rsaEncryption, the key in an OCTET STRING.
+    let wrapped = der.write(der.Sequence([der.integer(0), der.Sequence([der.Oid(rsa_encryption()), der.Null]), der.OctetString(block.bytes)]))
+    Ok(PrivateKey { der: Secret.new(wrapped), bits: bits })
+  } else if block.label == "ENCRYPTED PRIVATE KEY" {
+    wrong("an encrypted private key: decrypt it first")
+  } else {
+    wrong("a PEM block of ${block.label}, where a PRIVATE KEY or an RSA PRIVATE KEY is read")
+  }
+}
+
+// PrivateKeyInfo: SEQUENCE { version, AlgorithmIdentifier, OCTET STRING }.
+fn pkcs8_key(bytes: Bytes) -> Result[PrivateKey, Error] {
+  let inner = match read_der(bytes, "private key")? {
+    der.Sequence(parts) => if parts.len() >= 3 {
+      check_algorithm(parts.at(1))?
+      match parts.at(2) {
+        der.OctetString(key) => key
+        _ => return wrong("a PKCS#8 key whose privateKey is not an OCTET STRING")
+      }
+    } else {
+      return wrong("a PKCS#8 key that is not a SEQUENCE of three or more")
+    }
+    _ => return wrong("a PKCS#8 key that is not a SEQUENCE")
+  }
+  let bits = pkcs1_private_bits(inner)?
+  Ok(PrivateKey { der: Secret.new(bytes), bits: bits })
+}
+
+// RSAPrivateKey: SEQUENCE { version, n, e, d, p, q, dp, dq, qinv }; the
+// size of its modulus, its numbers checked as a public key's are.
+fn pkcs1_private_bits(bytes: Bytes) -> Result[Int, Error] = match read_der(bytes, "RSA private key")? {
+  der.Sequence(parts) => if parts.len() >= 9 {
+    match (parts.at(1), parts.at(2)) {
+      (der.Integer(n), der.Integer(e)) => check_numbers(n, e)
+      _ => wrong("an RSA private key whose modulus or exponent is not an INTEGER")
+    }
+  } else {
+    wrong("an RSA private key that is not a SEQUENCE of nine or more")
+  }
+  _ => wrong("an RSA private key that is not a SEQUENCE")
+}
+
+// Whether `signature` is `key`'s RS256 signature of `message`.
+pub fn verify_sha256(key: PublicKey, message: Bytes, signature: Bytes) -> Bool =
+  rsa_verify_sha256(key.der, message, signature)
+
+// `key`'s RS256 signature of `message`: as many bytes as the modulus.
+pub fn sign_sha256(key: PrivateKey, message: Bytes) -> Result[Bytes, Error] =
+  rsa_sign_sha256(key.der, message).map_err(fn(why: String) -> Error { Error { message: why } })

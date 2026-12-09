@@ -1,0 +1,284 @@
+// std/rsa: RS256 signatures, checked and made, and the keys they take.
+//
+//   ayu run examples/rsa.ayu
+//   ayu test examples/rsa.ayu
+
+import "std/base64"
+import "std/der"
+import "std/rsa"
+
+fn message() -> Bytes = "hello, ayu".to_bytes()
+
+fn bytes(text: String) -> Bytes = base64.decode(text).unwrap_or(Bytes.new())
+
+fn testing(pem: String) -> Secret[String] = Secret.new(pem.replace("TESTING KEY", "PRIVATE KEY"))
+
+pub fn main() with Stdio {
+  match rsa.public_key(certificate()) {
+    Ok(key) => {
+      print("a key of ${key.bits()} bits")
+      print("the signature checks: ${rsa.verify_sha256(key, message(), bytes(signature()))}")
+      print("of another message: ${rsa.verify_sha256(key, "hello, ayu!".to_bytes(), bytes(signature()))}")
+    }
+    Err(e) => print("${e}")
+  }
+}
+
+// What a public key's reading says.
+fn public(result: Result[rsa.PublicKey, rsa.Error]) -> String = match result {
+  Ok(key) => "${key.bits()} bits"
+  Err(e) => "${e}"
+}
+
+fn private(result: Result[rsa.PrivateKey, rsa.Error]) -> String = match result {
+  Ok(key) => "${key.bits()} bits"
+  Err(e) => "${e}"
+}
+
+test "a key is read from a certificate, SPKI, PKCS#1 and a JWK, and checks the signature OpenSSL made" {
+  let keys = [rsa.public_key(certificate()), rsa.public_key(public_key_pem()), rsa.public_key(rsa_public_key_pem()), rsa.public_key_jwk(jwk_n(), jwk_e())]
+  for k in keys {
+    match k {
+      Ok(key) => {
+        assert_eq(key.bits(), 2048)
+        assert(rsa.verify_sha256(key, message(), bytes(signature())))
+        assert(!rsa.verify_sha256(key, "hello, ayu!".to_bytes(), bytes(signature())))
+        assert(!rsa.verify_sha256(key, message(), Bytes.new()))
+        // One bit of the signature changed.
+        let s = bytes(signature())
+        assert(!rsa.verify_sha256(key, message(), s.set(100, s.at(100).bit_xor(1))))
+      }
+      Err(_) => assert(false)
+    }
+  }
+  assert(keys.at(0) == keys.at(1) && keys.at(1) == keys.at(2) && keys.at(2) == keys.at(3))
+}
+
+test "a signature made is OpenSSL's, byte for byte, from PKCS#8 and PKCS#1" {
+  for text in [private_key_pem(), rsa_private_key_pem()] {
+    match rsa.private_key(testing(text)) {
+      Ok(key) => {
+        assert_eq(key.bits(), 2048)
+        match rsa.sign_sha256(key, message()) {
+          Ok(s) => assert_eq(base64.encode(s), signature())
+          Err(_) => assert(false)
+        }
+      }
+      Err(_) => assert(false)
+    }
+  }
+}
+
+test "a key of fewer than 2048 bits is not read, and the runtime refuses one too" {
+  // As SubjectPublicKeyInfo: rsaEncryption, and the PKCS#1 key in a BIT STRING.
+  let spki = der.write(der.Sequence([der.Sequence([der.Oid("1.2.840.113549.1.1.1"), der.Null]), der.BitString(bytes(key_1024()), 0)]))
+  assert_eq(public(rsa.public_key_der(spki)), "an RSA key of 1024 bits: keys of 2048 to 8192 bits are read")
+  assert_eq(public(rsa.public_key_der(Bytes.new())), "a public key that is not DER: byte 0: a value was cut off: there is no tag")
+  match base64.decode(key_1024()) {
+    Ok(key) => assert(!rsa_verify_sha256(key, message(), bytes(signature_1024())))
+    Err(_) => assert(false)
+  }
+}
+
+// The forgery of CVE-2006-4339: with an exponent of 3, a signature whose
+// cube starts as a real one does, with garbage after the hash.
+test "Bleichenbacher's forgery for an exponent of 3 does not check" {
+  match base64.decode(key_e3()) {
+    Ok(key) => {
+      assert(rsa_verify_sha256(key, message(), bytes(signature_e3())))
+      assert(!rsa_verify_sha256(key, message(), bytes(forged_e3())))
+      let spki = der.write(der.Sequence([der.Sequence([der.Oid("1.2.840.113549.1.1.1"), der.Null]), der.BitString(key, 0)]))
+      match rsa.public_key_der(spki) {
+        Ok(k) => assert(!rsa.verify_sha256(k, message(), bytes(forged_e3())))
+        Err(_) => assert(false)
+      }
+    }
+    Err(_) => assert(false)
+  }
+}
+
+test "keys that are not RSA keys of 2048 to 8192 bits are errors, which do not show the key" {
+  assert_eq(public(rsa.public_key(ec_public_key_pem())), "a key of the algorithm 1.2.840.10045.2.1, not RSA (1.2.840.113549.1.1.1)")
+  assert_eq(public(rsa.public_key(private_key_pem().replace("TESTING KEY", "PRIVATE KEY"))), "a PEM block of PRIVATE KEY, where a CERTIFICATE, a PUBLIC KEY or an RSA PUBLIC KEY is read")
+  assert_eq(public(rsa.public_key("")), "there is no PEM block")
+  assert_eq(public(rsa.public_key_jwk("AQAB", "AQAB")), "an RSA key of 17 bits: keys of 2048 to 8192 bits are read")
+  assert_eq(public(rsa.public_key_jwk(jwk_n(), "Ag")), "an RSA key whose exponent is even or below 3")
+  assert_eq(public(rsa.public_key_jwk(jwk_n(), "AQ")), "an RSA key whose exponent is even or below 3")
+  assert_eq(public(rsa.public_key_jwk("AA" + jwk_n(), jwk_e())), "a JWK's n and e have no zero byte in front, and are not empty")
+  assert_eq(public(rsa.public_key_jwk(jwk_n() + "=", jwk_e())), "the JWK's n is not base64url")
+  assert_eq(private(rsa.private_key(Secret.new("-----BEGIN ENCRYPTED PRIVATE KEY-----\nAQID\n-----END ENCRYPTED PRIVATE KEY-----\n"))), "an encrypted private key: decrypt it first")
+  assert_eq(private(rsa.private_key(Secret.new("-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: DES-EDE3-CBC,25B652A248670126\n\nAQID\n-----END RSA PRIVATE KEY-----\n"))), "not PEM: byte 32: a PEM block with headers (an encrypted key of RFC 1421's form), which is not read")
+  assert_eq(private(rsa.private_key(testing(public_key_pem()))), "a PEM block of PUBLIC KEY, where a PRIVATE KEY or an RSA PRIVATE KEY is read")
+}
+
+// A certificate, made with `openssl req -x509 -newkey rsa:2048`.
+fn certificate() -> String =
+  "-----BEGIN CERTIFICATE-----\n" +
+    "MIICyDCCAbACCQDiJ1yEBOOGSTANBgkqhkiG9w0BAQsFADAlMREwDwYDVQQDDAhh\n" +
+    "eXUgdGVzdDEQMA4GA1UECgwHRXhhbXBsZTAgFw0yNjEyMDkxNzM2NTdaGA8yMTI2\n" +
+    "MTExNTE3MzY1N1owJTERMA8GA1UEAwwIYXl1IHRlc3QxEDAOBgNVBAoMB0V4YW1w\n" +
+    "bGUwggEiMA0GCSqGSIb3DQEBAQUAA4IBDwAwggEKAoIBAQC/utinIDx1hqQvpuia\n" +
+    "qc06aNOwcCDbA6DIeOv8IEViPEXGYsVonBM2XNo+WHpnp2I2C3VVOHU4yqn4tr91\n" +
+    "81hbmhOYKHQrOjyJkmkMr2lmGVvBqG5YVHqKTMrl4BMmJI7dREpC47ELudMocl7B\n" +
+    "XDnMpQ2waAqqzgwR2MiHRf65D6OjjvrYzOUom/v4AbnE4U0UQad+iHe3xh5C/emE\n" +
+    "PTdkWtRX90FQ/5UHc22CeYkYtINpr0oOhI/kO7CzdhopOmB+pxZOwl5IU/+xV3Uf\n" +
+    "3tvINU+4rarFX7D8A0aDWt9/abN1k7TxvYgydRONZYTBWOTBKQV8nr0IYLupvfeu\n" +
+    "04xlAgMBAAEwDQYJKoZIhvcNAQELBQADggEBAI4yS7bm06LBvpHCjUXEr6j6oTi1\n" +
+    "0HJADNDhiE4rDNal1E0qRFNkPn0rt2vVC6sjwUHJvnKOx73FfA0BaRJxHy3YBrRO\n" +
+    "tLuRMvrthIQxcELfUGwkxEEKQkqmTMCDj/K836hFNTH5R9TJGLZuMgkDfUqf+FD/\n" +
+    "3hMFptWrTqTLNS35J0Du4wgtgzf4IFf11YTAAwxscF0j/acUhhMpkcNPQYbHAUnQ\n" +
+    "5EGuc7XF6MaPyGBfwlJuIdIdRQ6+981r8l6a2F6ZJEcekm5wEADU6TJvMYYmZDNu\n" +
+    "DwyPknSHwGXHgcpfdk1fXbCVbt39gsT7GM57dQBtedgvKqrIKCZChkHmyYQ=\n" +
+    "-----END CERTIFICATE-----\n"
+
+// Its public key, as SubjectPublicKeyInfo (`openssl pkey -pubout`).
+fn public_key_pem() -> String =
+  "-----BEGIN PUBLIC KEY-----\n" +
+    "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAv7rYpyA8dYakL6bomqnN\n" +
+    "OmjTsHAg2wOgyHjr/CBFYjxFxmLFaJwTNlzaPlh6Z6diNgt1VTh1OMqp+La/dfNY\n" +
+    "W5oTmCh0Kzo8iZJpDK9pZhlbwahuWFR6ikzK5eATJiSO3URKQuOxC7nTKHJewVw5\n" +
+    "zKUNsGgKqs4MEdjIh0X+uQ+jo4762MzlKJv7+AG5xOFNFEGnfoh3t8YeQv3phD03\n" +
+    "ZFrUV/dBUP+VB3NtgnmJGLSDaa9KDoSP5Duws3YaKTpgfqcWTsJeSFP/sVd1H97b\n" +
+    "yDVPuK2qxV+w/ANGg1rff2mzdZO08b2IMnUTjWWEwVjkwSkFfJ69CGC7qb33rtOM\n" +
+    "ZQIDAQAB\n" +
+    "-----END PUBLIC KEY-----\n"
+
+// The same, as PKCS#1 (`openssl rsa -RSAPublicKey_out`).
+fn rsa_public_key_pem() -> String =
+  "-----BEGIN RSA PUBLIC KEY-----\n" +
+    "MIIBCgKCAQEAv7rYpyA8dYakL6bomqnNOmjTsHAg2wOgyHjr/CBFYjxFxmLFaJwT\n" +
+    "NlzaPlh6Z6diNgt1VTh1OMqp+La/dfNYW5oTmCh0Kzo8iZJpDK9pZhlbwahuWFR6\n" +
+    "ikzK5eATJiSO3URKQuOxC7nTKHJewVw5zKUNsGgKqs4MEdjIh0X+uQ+jo4762Mzl\n" +
+    "KJv7+AG5xOFNFEGnfoh3t8YeQv3phD03ZFrUV/dBUP+VB3NtgnmJGLSDaa9KDoSP\n" +
+    "5Duws3YaKTpgfqcWTsJeSFP/sVd1H97byDVPuK2qxV+w/ANGg1rff2mzdZO08b2I\n" +
+    "MnUTjWWEwVjkwSkFfJ69CGC7qb33rtOMZQIDAQAB\n" +
+    "-----END RSA PUBLIC KEY-----\n"
+
+// Its private key, a key for these tests only, as PKCS#8. It is written as
+// a TESTING KEY so that scanners of secrets pass over it, as Go's tests do.
+fn private_key_pem() -> String =
+  "-----BEGIN TESTING KEY-----\n" +
+    "MIIEvAIBADANBgkqhkiG9w0BAQEFAASCBKYwggSiAgEAAoIBAQC/utinIDx1hqQv\n" +
+    "puiaqc06aNOwcCDbA6DIeOv8IEViPEXGYsVonBM2XNo+WHpnp2I2C3VVOHU4yqn4\n" +
+    "tr9181hbmhOYKHQrOjyJkmkMr2lmGVvBqG5YVHqKTMrl4BMmJI7dREpC47ELudMo\n" +
+    "cl7BXDnMpQ2waAqqzgwR2MiHRf65D6OjjvrYzOUom/v4AbnE4U0UQad+iHe3xh5C\n" +
+    "/emEPTdkWtRX90FQ/5UHc22CeYkYtINpr0oOhI/kO7CzdhopOmB+pxZOwl5IU/+x\n" +
+    "V3Uf3tvINU+4rarFX7D8A0aDWt9/abN1k7TxvYgydRONZYTBWOTBKQV8nr0IYLup\n" +
+    "vfeu04xlAgMBAAECggEAEFSLy4BVZfU32s8ulK3NyyHOlgKW6dCfSzPxdaISBtH3\n" +
+    "Z3RWOBjDEihKdnD2zAlXth63ubB7W4D3hTWbjSJS7kprTNR1QJFPQrBzvh7arVWP\n" +
+    "mSkNbPyVC16LEZVKTD9k47fDU3stQ0BqmdFT/MgsLCAK0HGsJuwx3vtF6S+vCHgE\n" +
+    "lBOUA1LmjaUpSDQ8O34FryCDK/BzWpKHcqqlUG0hSNHUb3eNWiHNjEd5FphadZ9F\n" +
+    "IjPqt0z5k5pRhIjJZfh7E+BQiCZZAcjanKwz9AtOHvvMeTBV4oujbXbLuG34rTo8\n" +
+    "Nd486CmL+y87D36q7YO7LnzlJ3OIx7kJIjO2IhV9AQKBgQD21ggfc9l1Uznl8d1O\n" +
+    "iVQfX/XsbQb17qDg81C7lqQy4rnVt0HyjpYA4zeTc/QDchJuplu4B3rrzObQ27sP\n" +
+    "/Di9XUDhFAysA7ngIqLEinlSA0UrDoyRtdGc+j1AbXXEMTFS6bTP+VQnNgN7ALVI\n" +
+    "1IuuCPxnhNsnT3XMITBQeyWjhQKBgQDG2ROl+E77gNPH0COqQlPMJkyK5JQoxGGX\n" +
+    "shdlXyGD6ZeUz6vSlJbnmyb3xaCIOGTd78OdQO3meO4XwT6S/gywDA45+keTQmg1\n" +
+    "IlfWRUOvRVrALqHrhorHABy9YmgJdMtAh7j6I94i2xeyG2wn68MvGKnteeNPfwx3\n" +
+    "mBuIqthrYQKBgCbKLc6bixHn+VJMdwXPiPvBPclgvNZLINcZBZflLXqdrKyMNv3i\n" +
+    "MGqFSoeOkks0Uvc2h3VdH5EMyz0JOtVhQp1nmTmFyBQEJeK2LrQKOtSLlQQWLjr7\n" +
+    "wqwTmyqTyQ0C2gh4l6STPwlGcLeUvehrFmRMHzY5Z6M+1nk0wf3zzE9tAoGAeV2E\n" +
+    "4IftrRO0LwCaxBA3lSLLFPrucvNpnWzVWsn1as3n9qvJ8309nZ7U6eV1Va8V4V+1\n" +
+    "xQUcLs8ggt8vkgf9NnYlOL3JcdfWQpfzhJRB+3gZK7NKoLY9fbhT0kN9vEfMxlYQ\n" +
+    "UJwTuLKAg/S4zqTXPKeRD6CVXK/urA/qvj+IWAECgYA40fSpo+90rnnJtBz1vq8I\n" +
+    "b4hx5Ikz85TmwWo5GGpi8JF0LLucO2OhOEciht7yYpq09j0+hQ5tNeAtxy1w29lE\n" +
+    "UImrmXjY9EclhnoFK2W9C+i4i5EnmCR7VudBkTC1X/8dyCxJvsPV0KR0hSF1A+jQ\n" +
+    "YMDZrF1r8vtEmH18+I09Hw==\n" +
+    "-----END TESTING KEY-----\n"
+
+// The same key, as PKCS#1.
+fn rsa_private_key_pem() -> String =
+  "-----BEGIN RSA TESTING KEY-----\n" +
+    "MIIEogIBAAKCAQEAv7rYpyA8dYakL6bomqnNOmjTsHAg2wOgyHjr/CBFYjxFxmLF\n" +
+    "aJwTNlzaPlh6Z6diNgt1VTh1OMqp+La/dfNYW5oTmCh0Kzo8iZJpDK9pZhlbwahu\n" +
+    "WFR6ikzK5eATJiSO3URKQuOxC7nTKHJewVw5zKUNsGgKqs4MEdjIh0X+uQ+jo476\n" +
+    "2MzlKJv7+AG5xOFNFEGnfoh3t8YeQv3phD03ZFrUV/dBUP+VB3NtgnmJGLSDaa9K\n" +
+    "DoSP5Duws3YaKTpgfqcWTsJeSFP/sVd1H97byDVPuK2qxV+w/ANGg1rff2mzdZO0\n" +
+    "8b2IMnUTjWWEwVjkwSkFfJ69CGC7qb33rtOMZQIDAQABAoIBABBUi8uAVWX1N9rP\n" +
+    "LpStzcshzpYClunQn0sz8XWiEgbR92d0VjgYwxIoSnZw9swJV7Yet7mwe1uA94U1\n" +
+    "m40iUu5Ka0zUdUCRT0Kwc74e2q1Vj5kpDWz8lQteixGVSkw/ZOO3w1N7LUNAapnR\n" +
+    "U/zILCwgCtBxrCbsMd77Rekvrwh4BJQTlANS5o2lKUg0PDt+Ba8ggyvwc1qSh3Kq\n" +
+    "pVBtIUjR1G93jVohzYxHeRaYWnWfRSIz6rdM+ZOaUYSIyWX4exPgUIgmWQHI2pys\n" +
+    "M/QLTh77zHkwVeKLo212y7ht+K06PDXePOgpi/svOw9+qu2Duy585SdziMe5CSIz\n" +
+    "tiIVfQECgYEA9tYIH3PZdVM55fHdTolUH1/17G0G9e6g4PNQu5akMuK51bdB8o6W\n" +
+    "AOM3k3P0A3ISbqZbuAd668zm0Nu7D/w4vV1A4RQMrAO54CKixIp5UgNFKw6MkbXR\n" +
+    "nPo9QG11xDExUum0z/lUJzYDewC1SNSLrgj8Z4TbJ091zCEwUHslo4UCgYEAxtkT\n" +
+    "pfhO+4DTx9AjqkJTzCZMiuSUKMRhl7IXZV8hg+mXlM+r0pSW55sm98WgiDhk3e/D\n" +
+    "nUDt5njuF8E+kv4MsAwOOfpHk0JoNSJX1kVDr0VawC6h64aKxwAcvWJoCXTLQIe4\n" +
+    "+iPeItsXshtsJ+vDLxip7XnjT38Md5gbiKrYa2ECgYAmyi3Om4sR5/lSTHcFz4j7\n" +
+    "wT3JYLzWSyDXGQWX5S16naysjDb94jBqhUqHjpJLNFL3Nod1XR+RDMs9CTrVYUKd\n" +
+    "Z5k5hcgUBCXiti60CjrUi5UEFi46+8KsE5sqk8kNAtoIeJekkz8JRnC3lL3oaxZk\n" +
+    "TB82OWejPtZ5NMH988xPbQKBgHldhOCH7a0TtC8AmsQQN5UiyxT67nLzaZ1s1VrJ\n" +
+    "9WrN5/aryfN9PZ2e1OnldVWvFeFftcUFHC7PIILfL5IH/TZ2JTi9yXHX1kKX84SU\n" +
+    "Qft4GSuzSqC2PX24U9JDfbxHzMZWEFCcE7iygIP0uM6k1zynkQ+glVyv7qwP6r4/\n" +
+    "iFgBAoGAONH0qaPvdK55ybQc9b6vCG+IceSJM/OU5sFqORhqYvCRdCy7nDtjoThH\n" +
+    "Iobe8mKatPY9PoUObTXgLcctcNvZRFCJq5l42PRHJYZ6BStlvQvouIuRJ5gke1bn\n" +
+    "QZEwtV//HcgsSb7D1dCkdIUhdQPo0GDA2axda/L7RJh9fPiNPR8=\n" +
+    "-----END RSA TESTING KEY-----\n"
+
+// The same public key, as a JWK's `n` and `e`.
+fn jwk_n() -> String =
+  "v7rYpyA8dYakL6bomqnNOmjTsHAg2wOgyHjr_CBFYjxFxmLFaJwTNlzaPlh6Z6di" +
+    "Ngt1VTh1OMqp-La_dfNYW5oTmCh0Kzo8iZJpDK9pZhlbwahuWFR6ikzK5eATJiSO" +
+    "3URKQuOxC7nTKHJewVw5zKUNsGgKqs4MEdjIh0X-uQ-jo4762MzlKJv7-AG5xOFN" +
+    "FEGnfoh3t8YeQv3phD03ZFrUV_dBUP-VB3NtgnmJGLSDaa9KDoSP5Duws3YaKTpg" +
+    "fqcWTsJeSFP_sVd1H97byDVPuK2qxV-w_ANGg1rff2mzdZO08b2IMnUTjWWEwVjk" +
+    "wSkFfJ69CGC7qb33rtOMZQ"
+
+fn jwk_e() -> String = "AQAB"
+
+// `openssl dgst -sha256 -sign` of the message, base64.
+fn signature() -> String =
+  "JKa1M5oN/jgZCLDaJ2+h9wxP0pAWHBAc0zRkXHltb0mBFxIl/qIWpIK6wxDKNLHt" +
+    "C+wZQNtJ0ZFsjg9ynKNdNbOx2G29H1/O1Fm9n2koENbK5656dtou3jhElkccyr/J" +
+    "Z56isXS/nhq9rdtkOAcpOwjPiEi4o2ZV9Boq77+h2Eo65M0Oct7BZ91gFxMeX63k" +
+    "PjmSY3VyG4X3U4ByyNRmt0hFujfPUq2rQld8mAiMC70015dmkMi4DMu5QRW5wy6/" +
+    "oJQCJ6a5vdr2A0vXjEeYjl8g/b8Dv1yXUTIipDaA6QYfPMv7XtGVUNjY3rfMfxWn" +
+    "yvdwVooq+G0bk1lRjKWGYg=="
+
+// A key of 1024 bits, as PKCS#1 DER in base64, and its signature of the message.
+fn key_1024() -> String =
+  "MIGJAoGBALTUxgOi+scrxptQCjcyrdSXDOX1jaeKiU4NIgGuQwk0+vmfQNHhkp/z" +
+    "UCoaGEiWXBaaYaxOGOlDbae6LkWyIAnOajKjcmzerMVlUMgWC6NM0a6K/dJfEIMb" +
+    "efD0Bu3yo7ahXgixRW+I8HtgZkI5rytaNcY88I+FrZdDuCCs1gMRAgMBAAE="
+
+fn signature_1024() -> String =
+  "WyH0mrZWDLJXvOgp7IZhAuVYxzi98Lg5WM7YiQS3yqjNPaL2ifRyj/OL5XSSmsvF" +
+    "QZVeVnE6bLZAhh7+yZZY7aHkksqY7akZVUMMIdPfFLc4yu1zzPGzBJuR3YkFqDcK" +
+    "WCJAsecAvRnE8NHii3QibfAkt6EMZfwHWj8urRjKlUg="
+
+// A key of 2048 bits whose exponent is 3, as PKCS#1 DER in base64.
+fn key_e3() -> String =
+  "MIIBCAKCAQEAm+20Tt+uHeM6upySeu9Ze+2yUvdTMis9RdOVhML52e1VxuNpyPSG" +
+    "ea/UV5JqTd6/sYgek9Blq0KCYEuksUaC7bSRbh9+t8ErG0X5FbAt25LzW5fR3V+r" +
+    "M+yU5cMgsqpuLMklHizE2Ai1a3mz9XLj68c0Z5Sce4W5/L8hahvXQ9fWXkqel7s0" +
+    "xjykKk4B0m0Hp0klsfzenZ7ki6O3SEdf93f+8Vt2eX+4I/wm/qwZbVKNyx/zvjKD" +
+    "rXuZMUFaf7kIwULo8Gbhi3Hu0LRhPkdC/sZfxLbDAhG18lZZjR4HU8H+bE3MVP2e" +
+    "xWMepOx0fwhH0cCFFeDhD70el+EnFuQovQIBAw=="
+
+// Its signature of the message.
+fn signature_e3() -> String =
+  "BMBjD/LULGnJcCNRfQBh5Q2495E+kl8PgutkplbkmVjKYPvBxhbXVDjWu7+G6FZO" +
+    "yBcxu+xLFxbibOTj/r5YzdY6xr7IokthfzlkRTWQorcVKAZ5N9bjbyNdsabpmLMA" +
+    "WmQp4+KryXnFWLNRADIOkG6VymEAlyc+8m5m7hodJOfGgvpOtqYBDyyyKMLpakxp" +
+    "J17jQ4yTfsw439EhsK76zfo408JqckCqjmDuzbeihQuR3bm/sYhRex4U5gyxMmIr" +
+    "v8tzN+P/Qyzbmyor1Yq1Rpm5hbDBgmXeigzv9GMePwgwzhW2ULKlfQejAwBpVQ4J" +
+    "0BNVAhx1ShkzY//9JySeTA=="
+
+// Bleichenbacher's forgery (2006) of a signature for that key: the cube root
+// of 00 01 FF 00, the DigestInfo of the message's hash, and garbage after it.
+// A reader that stops at the hash and does not check what follows takes it.
+fn forged_e3() -> String =
+  "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" +
+    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" +
+    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" +
+    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAMsOGJIRZEYF78SXDzxU0PO4TifjP" +
+    "Aie2rm1xLgWmhvKYHNwH7hCmC+s/g5304WOLme9zsZqm7yndTaoxuoezpqq/Hkny" +
+    "1DkP3FjXwR2lEng83aRnUg=="
+
+// A P-256 key (`openssl ecparam -name prime256v1`).
+fn ec_public_key_pem() -> String =
+  "-----BEGIN PUBLIC KEY-----\n" +
+    "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE/kEX7hclyP08QOdO3XBqZVFYfXse\n" +
+    "t3tIPJe5im1KB7LfqVF8XYwIWGq5PK2lUsmyJazjmcuVg+ro9Sp8Iz+WHA==\n" +
+    "-----END PUBLIC KEY-----\n"

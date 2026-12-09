@@ -6909,7 +6909,7 @@ Implemented (`src/package.rs`):
     every field is hidden already.
 - A plain name means the package's own item if it has one, and otherwise the prelude's.
 - **Standard packages** are built into the compiler and imported by `std/...` paths:
-  `std/args`, `std/base64`, `std/config`, `std/csv`, `std/db`, `std/der`, `std/gzip`, `std/hash`, `std/html` (§10.4), `std/http`, `std/ip`, `std/json`, `std/process`, `std/regex`, `std/signal`, `std/sjis`, `std/toml`, `std/url`, `std/uuid`, `std/yaml` and
+  `std/args`, `std/base64`, `std/config`, `std/csv`, `std/db`, `std/der`, `std/gzip`, `std/hash`, `std/html` (§10.4), `std/http`, `std/ip`, `std/json`, `std/process`, `std/regex`, `std/rsa`, `std/signal`, `std/sjis`, `std/toml`, `std/url`, `std/uuid`, `std/yaml` and
   `std/zip` (§13.6). So a project's own directory `std` cannot be imported. An unknown `std/` path is an error that lists the
   standard packages.
 - `ayu run|test|check|build|caps` take a file or a directory:
@@ -7836,9 +7836,9 @@ fn from_the_service(key: Secret[Bytes], body: Bytes, signature: String) -> Bool 
   written so is reported by `ayu lint` (`empty-key`), and `std/config` does not
   read a `Secret` that is set to nothing.
 - **Not for a password.** SHA-256 is fast, which a password's hash must not be: one
-  that is stolen is guessed a billion times a second. Hashing passwords, signatures
-  with a public key, encryption and keys made at random are not written in Ayu:
-  they are for the runtime *(later)*. MD5 and SHA-1 are not here, as they are
+  that is stolen is guessed a billion times a second. Hashing passwords,
+  encryption and keys made at random are not written in Ayu: they are for the
+  runtime *(later)*. Signatures with a public key are `std/rsa`'s. MD5 and SHA-1 are not here, as they are
   broken.
 - `examples/hash.ayu` tests the examples of FIPS 180-4, every case of RFC 4231, and
   the lengths around a block, where the padding changes.
@@ -7897,8 +7897,7 @@ n Some(3233), e Some(17)
   errors. `der.to_pem(label, bytes)` writes one.
 - An error says at which byte the input is wrong, and not what is written there, and a
   `Value` and a `Block` have no `Show`: the bytes may be a private key.
-- Checking a signature with the key, and making one, are for the runtime *(later)*,
-  as `std/hash` says. A certificate is read, not checked: whether to trust it is
+- `std/rsa` checks a signature with the key, and makes one. A certificate is read, not checked: whether to trust it is
   another question.
 - `examples/der.ayu` reads a certificate made by OpenSSL and writes it back to the
   same bytes, and tests each of BER's other ways of writing a value, the bounds, and
@@ -7996,6 +7995,59 @@ the pattern is not one std/regex reads, at its byte 6: a back-reference, which c
   and matching starts there.
 - *(later)*: a look ahead or behind matched in linear time, and a pattern refused by
   the compiler itself.
+
+**`std/rsa`** checks and makes RSA signatures with SHA-256 (RSASSA-PKCS1-v1_5, RFC
+8017: a JWT's RS256), and reads the keys they take. Keys are read in Ayu, with
+`std/der`. The arithmetic is the runtime's `rsa_verify_sha256` and `rsa_sign_sha256`
+(§6.1), which take the same time whatever the key is. No function in it has a
+capability.
+
+```ayu
+import "std/rsa"
+
+// Whether `signature` is the signature of `message` by the certificate's key.
+fn signed(certificate: String, message: Bytes, signature: Bytes) -> Result[Bool, rsa.Error] {
+  let key = rsa.public_key(certificate)?
+  Ok(rsa.verify_sha256(key, message, signature))
+}
+
+fn sign(pem: Secret[String], message: Bytes) -> Result[Bytes, rsa.Error] {
+  let key = rsa.private_key(pem)?
+  rsa.sign_sha256(key, message)
+}
+```
+
+- `rsa.public_key(pem)` reads the first PEM block of a text. It can be a `CERTIFICATE`
+  (its subject's key; the certificate itself is not checked), a `PUBLIC KEY`
+  (SubjectPublicKeyInfo) or an `RSA PUBLIC KEY` (PKCS#1).
+- `rsa.public_key_der(bytes)` reads a SubjectPublicKeyInfo in DER.
+- `rsa.public_key_jwk(n, e)` reads a JWK's two numbers (RFC 7518, section 6.3.1).
+- `rsa.private_key(pem)` takes a `Secret[String]` holding a `PRIVATE KEY` (PKCS#8) or
+  an `RSA PRIVATE KEY` (PKCS#1).
+- `rsa.verify_sha256(key, message, signature)` is a `Bool`.
+- `rsa.sign_sha256(key, message)` is the signature, as many bytes as the modulus.
+  PKCS#1 v1.5 is deterministic, so it is the same signature OpenSSL makes.
+- **A key is checked when it is read**, not when it is used. These are errors when a
+  key is read:
+  - a key of fewer than 2048 bits or more than 8192;
+  - an exponent that is even, or below 3;
+  - a key of another algorithm (an EC key, an RSA-PSS key) in a `PUBLIC KEY` block;
+  - an encrypted private key, either PKCS#8's `ENCRYPTED PRIVATE KEY` or the old
+    `Proc-Type: 4,ENCRYPTED` form. Decrypt it first.
+
+  A signature that does not check is `false`, whatever is wrong with it.
+- **Bleichenbacher's forgery** (CVE-2006-4339) does not check. A reader that stops at
+  the hash, and does not look at what follows it, takes a forged signature for a key
+  whose exponent is 3. The runtime compares the whole padded block.
+- An error says what is wrong with a key, and never what is written in it. A
+  `PrivateKey` holds its bytes as a `Secret`, and neither key has `Show`.
+- `examples/rsa.ayu` tests the following:
+  - a key read from a certificate, from SPKI, from PKCS#1 and from a JWK checks a
+    signature OpenSSL made;
+  - signing gives OpenSSL's signature byte for byte;
+  - a 1024-bit key is refused;
+  - the e=3 forgery is refused;
+  - each of the errors above.
 
 **`std/sjis`** is text in Shift_JIS, as Excel in Japan writes and reads a CSV file and
 as many older systems there still send it: `sjis.encode(s) -> Result[Bytes, sjis.Error]`

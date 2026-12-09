@@ -1302,6 +1302,11 @@ pub enum ArrayOp {
     /// `subbytes` and `concat`, which give it a range they have checked,
     /// are built on it.
     Append,
+    /// `(a, n, x) -> array`: `a`, which must be held by nothing else and
+    /// have room for `n`, with `n` copies of `x` as its elements (none for
+    /// an `n` below 0). The prelude's `filled` gives it a new array; it
+    /// traps where the array is shared or too small.
+    Fill,
 }
 
 /// The string helpers behind `String` methods. `find` and `to_int`, which
@@ -6692,6 +6697,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             "string" if bytes => ArrayOp::RawString,
             "scan" if bytes => ArrayOp::Scan,
             "append" if bytes => ArrayOp::Append,
+            "fill" => ArrayOp::Fill,
             _ => unreachable!("not an array primitive: {primitive}"),
         };
         let (params, ret): (Vec<Ty>, Ty) = match op {
@@ -6703,6 +6709,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             ArrayOp::RawString => (vec![], Types::STRING),
             ArrayOp::Scan => (vec![Types::INT; 5], Types::INT),
             ArrayOp::Append => (vec![ty, Types::INT, Types::INT], ty),
+            ArrayOp::Fill => (vec![Types::INT, elem], ty),
             ArrayOp::New | ArrayOp::FromString => unreachable!("not a method"),
         };
         let mut all = vec![obj];
@@ -6714,6 +6721,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             ArrayOp::Push(_) => vec![ty, elem],
             ArrayOp::RawString => vec![ty, Types::STRING],
             ArrayOp::Append => vec![ty, ty, Types::INT, Types::INT],
+            ArrayOp::Fill => vec![ty, Types::INT, elem],
             ArrayOp::Pop | ArrayOp::New | ArrayOp::FromString | ArrayOp::Scan => vec![ty],
         };
         let tmps = tmp_types

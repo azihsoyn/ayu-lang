@@ -20,13 +20,7 @@ fn filled_bytes(n: Int, x: Int) -> Bytes
   requires 0 <= x && x <= 255
   ensures result.len() == if n > 0 { n } else { 0 }
 {
-  var out = Bytes.with_capacity(n)
-  var i = 0
-  while i < n {
-    out = out.raw_push(x)
-    i = i + 1
-  }
-  out
+  Bytes.with_capacity(n).raw_fill(n, x)
 }
 
 // The bytes from `from` up to `to`, clamped to the bytes, as `substring` on

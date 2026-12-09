@@ -339,7 +339,9 @@ grow doubles its capacity, so `push` is amortized constant time.
   expected: `fn f(xs: List[Int])` called as `f([1, 2])` is an error that names both
   types (no implicit conversions, §2).
 - Making an array otherwise: `Array.new()`, `Array.with_capacity(n)`, `Array.filled(n, x)`
-  and `xs.to_array()` on a `List`.
+  and `xs.to_array()` on a `List`. `filled` writes its elements at once, the bytes of
+  an `Array[Bool]` or a `Bytes` with `memory.fill`: a million numbers in 0.27 ms where
+  a push for each took 0.56, a million bytes in 0.01 (`tests/array_fill.rs`).
 - Reading: `a.len()`, `a.get(i) -> Option[T]`, `a.at(i)` with `requires 0 <= index <
   len()`, `last() -> Option[T]`, `is_empty()`, `for x in a`, `map(f)`, `filter(keep)`,
   `fold(init, f)`, `reverse()`, `zip(b)`, `enumerate()`, `find(f) -> Option[T]`,

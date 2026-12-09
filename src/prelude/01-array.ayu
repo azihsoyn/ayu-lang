@@ -22,13 +22,8 @@ fn array_is_empty[T](a: Array[T]) -> Bool = a.len() == 0
 fn filled_array[T](n: Int, x: T) -> Array[T]
   ensures result.len() == if n > 0 { n } else { 0 }
 {
-  var out: Array[T] = Array.with_capacity(n)
-  var i = 0
-  while i < n {
-    out = out.raw_push(x)
-    i = i + 1
-  }
-  out
+  let out: Array[T] = Array.with_capacity(n)
+  out.raw_fill(n, x)
 }
 
 fn array_map[T, U, e](a: Array[T], f: fn(T) -> U with e) -> Array[U] with e

@@ -4966,6 +4966,80 @@ impl Ctx<'_> {
                 self.drop_value(s, args[1].ty);
                 s.local_get(ta);
             }
+            // `n` copies of a value in an array that nothing else holds and
+            // that has the room: bytes at once, slots in a loop, with a
+            // reference more for each where the value is counted.
+            ArrayOp::Fill => {
+                let (t, bytes) = info(args[0].ty);
+                let (ta, tn, tx) = (
+                    self.local(tmps[0]),
+                    self.local(tmps[1]),
+                    self.local(tmps[2]),
+                );
+                let i = self.rc_scratch + 1;
+                self.expr(s, &args[0]);
+                s.local_set(ta);
+                self.expr(s, &args[1]);
+                s.local_set(tn);
+                self.expr(s, &args[2]);
+                if self.vt(t).is_some() {
+                    s.local_set(tx);
+                }
+                s.local_get(tn).i64_const(0).i64_lt_s();
+                s.if_(BlockType::Empty).i64_const(0).local_set(tn).end();
+                s.local_get(tn)
+                    .local_get(ta)
+                    .i32_load(mem(ARR_CAP, 2))
+                    .i64_extend_i32_u()
+                    .i64_gt_u();
+                s.local_get(ta).i32_const(HEADER as i32).i32_sub();
+                if self.threaded {
+                    s.i32_atomic_load(mem(HDR_RC, 2));
+                } else {
+                    s.i32_load(mem(HDR_RC, 2));
+                }
+                s.i32_const(1).i32_ne().i32_or();
+                s.if_(BlockType::Empty).unreachable().end();
+                // A value of no size has nothing to write.
+                if self.vt(t).is_none() {
+                    // Only the length says how many there are.
+                } else if bytes {
+                    s.local_get(ta).i32_const(ARR_SLOTS as i32).i32_add();
+                    s.local_get(tx);
+                    if t != Types::BOOL {
+                        s.i32_wrap_i64();
+                    }
+                    s.local_get(tn).i32_wrap_i64().memory_fill(0);
+                } else {
+                    s.i32_const(0).local_set(i);
+                    s.block(BlockType::Empty).loop_(BlockType::Empty);
+                    s.local_get(i)
+                        .local_get(tn)
+                        .i32_wrap_i64()
+                        .i32_ge_u()
+                        .br_if(1);
+                    s.local_get(ta)
+                        .local_get(i)
+                        .i32_const(shift(false))
+                        .i32_shl()
+                        .i32_add()
+                        .local_get(tx);
+                    self.dup(s, t);
+                    self.elem_store(s, t, false);
+                    s.local_get(i).i32_const(1).i32_add().local_set(i);
+                    s.br(0).end().end();
+                    // The value itself was this operation's to drop.
+                    if self.managed(t) {
+                        s.local_get(tx);
+                        self.drop_value(s, t);
+                    }
+                }
+                s.local_get(ta)
+                    .local_get(tn)
+                    .i32_wrap_i64()
+                    .i32_store(mem(ARR_LEN, 2));
+                s.local_get(ta);
+            }
             ArrayOp::Scan => {
                 let tb = self.local(tmps[0]);
                 self.expr(s, &args[0]);

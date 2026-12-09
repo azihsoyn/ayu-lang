@@ -848,3 +848,17 @@ fn repository_lint_findings_are_kept() {
     let err = lint::lint(Path::new("std/nothing")).unwrap_err();
     assert!(err.contains("there is no standard package"), "{err}");
 }
+
+/// In a package, too: its functions are named with the package's path in
+/// the typed program (`std/http:feed`) and as written in the parser's tree
+/// (`feed`), and a helper of a generic function there counts as called.
+#[test]
+fn a_call_from_a_generic_body_counts_in_a_package() {
+    let found: Vec<String> = lint::lint(Path::new("std/http"))
+        .unwrap()
+        .iter()
+        .filter(|f| f.rule.name == "unused_function")
+        .map(|f| f.message.clone())
+        .collect();
+    assert_eq!(found, Vec::<String>::new());
+}

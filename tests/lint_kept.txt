@@ -5,45 +5,14 @@
 # `AYU_BLESS=1 cargo test --test lint` writes this file; its diff is reviewed.
 selfhost/parser/derive.ayu: L0007 quadratic-loop: `len()` on a List walks all of it, on every iteration; compute it once before the loop, or use an Array
 selfhost/parser/derive.ayu: L0007 quadratic-loop: `len()` on a List walks all of it, on every iteration; compute it once before the loop, or use an Array
-src/std/args.ayu: L0003 unused-function: function 'std/args:help' is never called
-src/std/args.ayu: L0003 unused-function: function 'std/args:scan' is never called
-src/std/config.ayu: L0003 unused-function: function 'std/config:empty_secret' is never called
-src/std/config.ayu: L0003 unused-function: function 'std/config:is_list' is never called
-src/std/config.ayu: L0003 unused-function: function 'std/config:of_variable' is never called
-src/std/config.ayu: L0003 unused-function: function 'std/config:parsed' is never called
-src/std/config.ayu: L0003 unused-function: function 'std/config:places' is never called
-src/std/config.ayu: L0003 unused-function: function 'std/config:shape_at' is never called
-src/std/config.ayu: L0003 unused-function: function 'std/config:structs' is never called
-src/std/csv.ayu: L0003 unused-function: function 'std/csv:optional' is never called
-src/std/csv.ayu: L0003 unused-function: function 'std/csv:place' is never called
-src/std/csv.ayu: L0003 unused-function: function 'std/csv:scalar' is never called
-src/std/db.ayu: L0003 unused-function: function 'std/db:is_struct' is never called
-src/std/html.ayu: L0003 unused-function: function 'std/html:escape' is never called
-src/std/html.ayu: L0003 unused-function: function 'std/html:is_void' is never called
-src/std/http.ayu: L0003 unused-function: function 'std/http:chunk_size' is never called
-src/std/http.ayu: L0003 unused-function: function 'std/http:feed' is never called
-src/std/http.ayu: L0003 unused-function: function 'std/http:finished' is never called
-src/std/http.ayu: L0003 unused-function: function 'std/http:flushed' is never called
-src/std/http.ayu: L0003 unused-function: function 'std/http:is_json' is never called
-src/std/http.ayu: L0003 unused-function: function 'std/http:line_end_in' is never called
-src/std/http.ayu: L0003 unused-function: function 'std/http:more' is never called
-src/std/http.ayu: L0003 unused-function: function 'std/http:names_of' is never called
-src/std/http.ayu: L0003 unused-function: function 'std/http:reading' is never called
-src/std/http.ayu: L0003 unused-function: function 'std/http:send_piece' is never called
-src/std/http.ayu: L0003 unused-function: function 'std/http:stream_head' is never called
 src/std/json.ayu: L0001 unused-variable: variable 'k' is never used
 src/std/json.ayu: L0001 unused-variable: variable 'k' is never used
 src/std/json.ayu: L0001 unused-variable: variable 'k' is never used
-src/std/json.ayu: L0003 unused-function: function 'std/json:form_of' is never called
 src/std/json.ayu: L0003 unused-function: function 'std/json:is_inside' is never called
-src/std/json.ayu: L0003 unused-function: function 'std/json:path_of' is never called
-src/std/json.ayu: L0003 unused-function: function 'std/json:unquoted' is never called
-src/std/toml.ayu: L0003 unused-function: function 'std/toml:table_text' is never called
 src/std/toml.ayu: L0007 quadratic-loop: `len()` on a List walks all of it, on every iteration; compute it once before the loop, or use an Array
 src/std/toml.ayu: L0007 quadratic-loop: `len()` on a List walks all of it, on every iteration; compute it once before the loop, or use an Array
 src/std/toml.ayu: L0007 quadratic-loop: `len()` on a List walks all of it, on every iteration; compute it once before the loop, or use an Array
 src/std/toml.ayu: L0007 quadratic-loop: `len()` on a List walks all of it, on every iteration; compute it once before the loop, or use an Array
-src/std/yaml.ayu: L0003 unused-function: function 'std/yaml:written' is never called
 src/std/yaml.ayu: L0007 quadratic-loop: `append` copies the whole List, so appending in a loop takes quadratic time; add to the front with `Cons` and `reverse()` once at the end, or `push` to an Array
 src/std/yaml.ayu: L0007 quadratic-loop: `len()` on a List walks all of it, on every iteration; compute it once before the loop, or use an Array
 src/std/yaml.ayu: L0007 quadratic-loop: `len()` on a List walks all of it, on every iteration; compute it once before the loop, or use an Array

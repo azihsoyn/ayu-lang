@@ -11788,7 +11788,7 @@ fn sum(xs: List[Int]) -> Int {
   total
 }
 
-pub fn main() -> Int = sum((0..2000).to_list())
+pub fn main() with Stdio { print(sum((0..2000).to_list())) }
 ",
     )
     .unwrap();
@@ -15966,14 +15966,14 @@ fn greent_runs_threaded_programs() {
     std::fs::write(
         &sleepy,
         "fn nap(i: Int) -> Int with Clock {\n  let _ = sleep(Duration.ms(300))\n  i\n}\n\
-         pub fn main() -> Int with Clock, Spawn {\n  let a = spawn nap(1)\n  let b = spawn nap(2)\n  let c = spawn nap(3)\n  let d = spawn nap(4)\n  let e = spawn nap(5)\n  \
-         match (a.join(), b.join(), c.join(), d.join(), e.join()) {\n    (Ok(a), Ok(b), Ok(c), Ok(d), Ok(e)) => a + b + c + d + e\n    _ => 0\n  }\n}\n",
+         pub fn main() with Stdio, Clock, Spawn {\n  let a = spawn nap(1)\n  let b = spawn nap(2)\n  let c = spawn nap(3)\n  let d = spawn nap(4)\n  let e = spawn nap(5)\n  \
+         print(match (a.join(), b.join(), c.join(), d.join(), e.join()) {\n    (Ok(a), Ok(b), Ok(c), Ok(d), Ok(e)) => a + b + c + d + e\n    _ => 0\n  })\n}\n",
     )
     .unwrap();
     let started = std::time::Instant::now();
     let (ok, out, err) = run(&sleepy, &[("AYU_WORKERS", "1")]);
     let took = started.elapsed();
-    assert!(ok && out.contains("=> 15"), "{out}{err}");
+    assert!(ok && out == "15\n", "{out}{err}");
     assert!(took < std::time::Duration::from_millis(1300), "{took:?}");
     let (ok, _, err) = run(&sleepy, &[("AYU_WORKERS", "none")]);
     assert!(!ok && err.contains("AYU_WORKERS"), "{err}");
@@ -15993,7 +15993,9 @@ fn a_cancellation_wakes_the_tasks_below_the_cancelled_one() {
     let source = std::fs::read_to_string("tests/data/cancel_wakes.ayu").unwrap();
     std::fs::write(
         &file,
-        format!("{source}\npub fn main() -> Int with Spawn, Clock = cancelled_families(60)\n"),
+        format!(
+            "{source}\npub fn main() with Stdio, Spawn, Clock {{ print(cancelled_families(60)) }}\n"
+        ),
     )
     .unwrap();
     for (runtime, workers) in [("greent", "1"), ("greent", "4"), ("threads", "4")] {
@@ -16008,7 +16010,7 @@ fn a_cancellation_wakes_the_tasks_below_the_cancelled_one() {
             String::from_utf8_lossy(&out.stderr),
         );
         assert!(
-            out.status.success() && stdout.contains("=> 60"),
+            out.status.success() && stdout == "60\n",
             "{runtime}, {workers} worker(s): {stdout}{stderr}"
         );
     }
@@ -16940,5 +16942,97 @@ pub fn main() with Stdio, Clock, Spawn {
     let text =
         String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
     assert!(text.contains("left = (1767225600000000000, 1)"), "{text}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// What `main` returns is the exit status (SPEC §6.1): an `Int` as it is,
+/// a `Result[(), String]`'s `Err` on standard error and 1, one out of
+/// range an error; another function named on the command line prints its
+/// result. Standard input is read a line at a time or whole, and a test has
+/// none.
+#[test]
+fn main_gives_the_exit_status_and_reads_standard_input() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let dir = std::env::temp_dir().join(format!("ayu-exit-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let run = |name: &str, src: &str, args: &[&str], input: &str| {
+        let file = dir.join(name);
+        std::fs::write(&file, src).unwrap();
+        let mut child = Command::new(env!("CARGO_BIN_EXE_ayu"))
+            .arg("run")
+            .arg(&file)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    let (code, out, _) = run(
+        "int.ayu",
+        "pub fn main() -> Int with Stdio {\n  print(\"hi\")\n  3\n}\n",
+        &[],
+        "",
+    );
+    assert_eq!((code, out.as_str()), (Some(3), "hi\n"));
+    let (code, _, err) = run("big.ayu", "pub fn main() -> Int = 300\n", &[], "");
+    assert_eq!(code, Some(1));
+    assert!(
+        err.contains("main returned 300, which is not an exit status"),
+        "{err}"
+    );
+    let result = "pub fn main() -> Result[(), String] with Stdio {\n  match read_line() {\n    Some(name) => {\n      print(\"hello ${name}\")\n      Ok(())\n    }\n    None => Err(\"no name given\")\n  }\n}\n";
+    let (code, out, _) = run("result.ayu", result, &[], "ayu\r\n");
+    assert_eq!((code, out.as_str()), (Some(0), "hello ayu\n"));
+    let (code, out, err) = run("result.ayu", result, &[], "");
+    assert_eq!((code, out.as_str()), (Some(1), ""));
+    assert_eq!(err, "no name given\n");
+    let (code, out, _) = run(
+        "whole.ayu",
+        "pub fn main() with Stdio {\n  let first = read_line().unwrap_or(\"?\")\n  print(\"${first}|${read_input()}|${read_line().is_none()}|${stdin_is_terminal()}\")\n}\n",
+        &[],
+        "one\ntwo\nthree",
+    );
+    assert_eq!(
+        (code, out.as_str()),
+        (Some(0), "one|two\nthree|true|false\n")
+    );
+    let (code, out, _) = run(
+        "other.ayu",
+        "pub fn seven() -> Int = 7\npub fn main() {}\n",
+        &["seven"],
+        "",
+    );
+    assert_eq!((code, out.as_str()), (Some(0), "=> 7\n"));
+
+    let test = dir.join("t_test.ayu");
+    std::fs::write(
+        &test,
+        "test \"no input\" with Stdio {\n  assert_eq((read_line(), read_input(), stdout_is_terminal()), (None, \"\", false))\n}\n",
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_ayu"))
+        .args(["test", test.to_str().unwrap()])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
     std::fs::remove_dir_all(&dir).unwrap();
 }

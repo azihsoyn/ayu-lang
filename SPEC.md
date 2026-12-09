@@ -1730,7 +1730,22 @@ Rules:
   capabilities of every compiled function and the resulting imports.
 - **What each capability offers so far:**
   - `Stdio`: `print`, and `eprint`, which writes its line to standard error instead.
-    Both take an `Int`, a `Float`, a `Char` or a `String`.
+    Both take an `Int`, a `Float`, a `Char` or a `String`. Standard input: `read_line()
+    -> Option[String]`, a line without its line break (`\n` or `\r\n`), `None` at the
+    end; and `read_input() -> String`, the rest. Bytes that are not UTF-8 are read as
+    U+FFFD. `stdin_is_terminal()`, `stdout_is_terminal()` and `stderr_is_terminal()`
+    say whether each is a terminal rather than a file or a pipe (whether to color, or to
+    ask). A recording keeps what was read and what they answered. Under `ayu test` there
+    is no input and no terminal, so a test never waits on a person. The builtins beneath
+    them, `stdin_read`, `stdin_take` and `stdio_is_terminal`, are the prelude's.
+- **Exit status.** What `main` returns is the program's exit status, under `ayu run` and
+  in an executable: nothing is 0; an `Int` is the status, from 0 to 255 (another is an
+  error); and a `Result[(), String]` is 0 for `Ok`, and for `Err(why)` writes `why` to
+  standard error and is 1. (The build adds `ayu_main_status`, which calls such a `main`
+  and makes its status, and says in the section `ayu:main` how `main` ends.) Any other
+  type is 0. A failure (a trap, a broken contract) is 1. `ayu run file.ayu f` runs
+  another function and prints its result as `=> n`. *(later)* `exit(code)`, to end from
+  anywhere, if returning the status from `main` proves too far.
   - `Log`: `log_debug`, `log_info`, `log_warn` and `log_error`, each taking a `t"..."`
     literal (§12.7, structured logs). Logs are a capability of their own, not `Stdio`, so
     `ayu caps` shows which functions log, a pure function cannot, and a dependency that
@@ -1980,6 +1995,7 @@ fs_append fs_chunk fs_commit fs_create fs_list fs_range fs_read fs_stat fs_take
 fs_take_bytes fs_write hash_seed http_begin http_chunk http_close http_finish http_open
 http_range http_send http_take http_write is_open listen listen_on log_write
 monotonic_ns now_ns port print random_bits read read_bytes secure_bits set_deadline sleep
+stdin_read stdin_take stdio_is_terminal
 trace_enable trace_flags trace_ratio trace_sample unique_now_ns write write_bytes
 ```
 
@@ -5945,9 +5961,10 @@ static, and signable.
   `ayu` and the runner: no time stamp, no path of the building machine. So a published
   binary can be built again and compared, and a checksum file can be published beside
   it.
-- **For a tool to be useful**, the standard packages need (planned, §13.6): `std/cli`,
-  subcommands and typed flags with help and shell completion made from their
-  declaration; and later the OS's store of secrets (Keychain, Credential Manager,
+- **For a tool to be useful**, the standard packages need (planned, §13.6): `std/cli`
+  with `derives Args`, subcommands and typed flags with help and shell completion made
+  from their declaration (§14), on the standard input, terminal checks and exit status
+  of §6.1 *(implemented)*; and later the OS's store of secrets (Keychain, Credential Manager,
   Secret Service), and a login through the browser (OAuth's device and loopback flows).
 - Open: whether a runner also trusts the system's roots, or a file given by
   `SSL_CERT_FILE`, for a network behind a proxy that inspects TLS; and whether a release
@@ -6266,7 +6283,7 @@ $ ayu build parse.ayu --exe && ./parse
   The other places the runtime writes for a person write no value of the program's:
   a broken contract, a hole, a trap or a deadlock says where (the values of `assert_eq`
   are the only ones a failure carries, and `task.try_join()` gets the failure without
-  them); `ayu run`'s `=> n` is an `Int`; a readiness check's `Err(why)` is a `String`
+  them); `ayu run f`'s `=> n` and `main`'s exit status are `Int`s; a readiness check's `Err(why)` is a `String`
   the program made. What `std/http` answers a client, what `print` prints and the text
   of `"${e}"` are the program's own output, and are the same in both modes.
 - **The program cannot tell which mode it runs in.** There is no `is_debug()` and no
@@ -9605,8 +9622,10 @@ each module held to its own `[net]` and `[fs]` lists at run time (§12.5).
   plugin reloaded in a slot, with a canary split by hand, then signatures, revocation,
   automatic canary rollback, grants and limits (before anything untrusted is loaded),
   then contracts and versions.
-- **CLI programs**: `derives Args` for command-line arguments, and `std/cli` (standard
-  input, exit codes, colored output).
+- **CLI programs**: `derives Args` for command-line arguments, and `std/cli` (colored
+  output). Standard input, terminal checks and exit status are in (§6.1); next, running
+  other programs (a `Process` capability, designed first) and signals as a task's
+  cancellation (§8).
 
 **Tooling**
 

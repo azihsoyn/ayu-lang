@@ -155,6 +155,10 @@ pub fn embed_limits(path: &Path, program: &TProgram, wasm: Vec<u8>) -> Result<Ve
         WARNED.call_once(|| eprintln!("warning: ayu.toml {warning}"));
     }
     wasm = crate::peers::embed_text(wasm, crate::semconv::SECTION, &otel.encode());
+    // How `main` ends, for the exit status (SPEC §6.1).
+    if let Some(ends) = crate::entry::Ends::of_program(program) {
+        wasm = crate::peers::embed_text(wasm, crate::entry::SECTION, ends.encode());
+    }
     Ok(wasm)
 }
 

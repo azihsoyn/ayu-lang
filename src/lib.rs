@@ -28,6 +28,7 @@ pub mod diff;
 pub mod dirs;
 pub mod effects;
 pub mod endpoints;
+pub mod entry;
 pub mod error;
 pub mod exe;
 pub mod experimental;

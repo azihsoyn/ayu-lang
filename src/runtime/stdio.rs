@@ -1,9 +1,10 @@
 //! `print` and `eprint`: what the program prints, kept in order (and echoed
 //! with `echo`, to standard output and standard error).
 
-use super::memory::read_string;
-use super::record::stopper;
+use super::memory::{link_take, read_string};
+use super::record::{blocking_leaving_call, host_call, left, stopper, value};
 use super::{Data, Host, Value};
+use crate::replay::{Arg, Asked};
 use anyhow::{Result, anyhow};
 use greent_wasmtime::wasmtime;
 use wasmtime::{Caller, Linker};
@@ -41,7 +42,92 @@ pub(super) fn link<T: Data>(linker: &mut Linker<T>) -> Result<()> {
             },
         )
         .map_err(|e| anyhow!("{e}"))?;
-    Ok(())
+    // Standard input (SPEC §6.1): a line without its line break, or the
+    // rest; `-1` at the end. Text that is not UTF-8 is read with U+FFFD in
+    // its place. A run whose time is virtual (`ayu test`) has none: its
+    // tests do not wait on a person.
+    linker
+        .func_wrap(
+            "ayu:stdio",
+            "stdin_read",
+            |mut caller: Caller<'_, T>, whole: i64| -> wasmtime::Result<i64> {
+                let none = virtual_run(&mut caller);
+                blocking_leaving_call(
+                    &mut caller,
+                    "stdin.read",
+                    (whole, none),
+                    |(whole, _)| Asked::new(&[Arg::Int(*whole)]),
+                    |(whole, none)| {
+                        if *none {
+                            return value(-1);
+                        }
+                        match read_stdin(*whole != 0) {
+                            Some(text) => left(Ok(text.into_bytes())),
+                            None => value(-1),
+                        }
+                    },
+                )
+            },
+        )
+        .map_err(|e| anyhow!("{e}"))?;
+    linker
+        .func_wrap(
+            "ayu:stdio",
+            "is_terminal",
+            |mut caller: Caller<'_, T>, fd: i64| -> wasmtime::Result<i32> {
+                let none = virtual_run(&mut caller);
+                let o = host_call(
+                    &mut caller,
+                    "stdio.is_terminal",
+                    || Asked::new(&[Arg::Int(fd)]),
+                    || {
+                        use std::io::IsTerminal;
+                        let yes = !none
+                            && match fd {
+                                0 => std::io::stdin().is_terminal(),
+                                1 => std::io::stdout().is_terminal(),
+                                _ => std::io::stderr().is_terminal(),
+                            };
+                        value(i64::from(yes))
+                    },
+                )?;
+                Ok(o.ret as i32)
+            },
+        )
+        .map_err(|e| anyhow!("{e}"))?;
+    link_take(linker, "ayu:stdio")
+}
+
+/// Whether the run's time is virtual, as `ayu test`'s is: it has no
+/// standard input and no terminal.
+fn virtual_run<T: Data>(caller: &mut Caller<'_, T>) -> bool {
+    super::sched::sched_of(caller).is_some() || caller.data_mut().host().virtual_clock.is_some()
+}
+
+/// A line of standard input without its line break, or all that is left;
+/// `None` at its end.
+fn read_stdin(whole: bool) -> Option<String> {
+    use std::io::{BufRead, Read};
+    let mut bytes = Vec::new();
+    let stdin = std::io::stdin();
+    let mut lock = stdin.lock();
+    let n = if whole {
+        lock.read_to_end(&mut bytes).ok()?
+    } else {
+        lock.read_until(b'\n', &mut bytes).ok()?
+    };
+    if n == 0 {
+        return None;
+    }
+    if !whole {
+        if bytes.ends_with(b"\n") {
+            bytes.pop();
+        }
+        if bytes.ends_with(b"\r") {
+            bytes.pop();
+        }
+    }
+    Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 /// Prints a line; in a recorded or replayed run, as one step with its event.

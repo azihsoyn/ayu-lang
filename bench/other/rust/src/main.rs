@@ -13,6 +13,7 @@ const BENCHES: &[(&str, fn() -> i64)] = &[
     ("fib", native::fib),
     ("collatz", native::collatz),
     ("lists", native::lists),
+    ("arrays", native::arrays),
     ("sieve", native::sieve),
     ("trees", native::trees),
     ("maps", native::maps),

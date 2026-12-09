@@ -83,6 +83,34 @@ func lists() int64 {
 	return total
 }
 
+// `lists` with the slices kept: one built by `append`, one mapped from it, one
+// of what is kept of that, read from the end.
+func arrays() int64 {
+	var total int64
+	for round := int64(0); round < listRounds; round++ {
+		var xs []int64
+		for i := int64(0); i < 100_000; i++ {
+			xs = append(xs, i)
+		}
+		mapped := make([]int64, len(xs))
+		for i, x := range xs {
+			mapped[i] = x*3 + round
+		}
+		var ys []int64
+		for _, x := range mapped {
+			if x%2 == 0 {
+				ys = append(ys, x)
+			}
+		}
+		var folded int64
+		for j := len(ys) - 1; j >= 0; j-- {
+			folded += ys[j] % 1000
+		}
+		total += folded + int64(len(ys))
+	}
+	return total
+}
+
 func sieve() int64 {
 	n := sieveN
 	composite := make([]bool, n+1)
@@ -261,6 +289,7 @@ var benches = []struct {
 	{"fib", fib},
 	{"collatz", collatz},
 	{"lists", lists},
+	{"arrays", arrays},
 	{"sieve", sieve},
 	{"trees", trees},
 	{"maps", maps},

@@ -7243,6 +7243,61 @@ pub fn main() with Stdio {{
     assert_eq!(lines(&src), expected);
 }
 
+/// The prelude reads a string's bytes where they are (`byte_at`, in
+/// `chars` and in a string's hash): the same characters and the same
+/// lookups, for keys of every length, and nothing is held on to.
+#[test]
+fn a_strings_bytes_are_read_in_place() {
+    let src = r#"
+fn key(n: Int) -> String {
+  var k = ""
+  var i = 0
+  while i < n {
+    k = k + "k${i % 10}"
+    i = i + 1
+  }
+  k
+}
+
+pub fn lookups(rounds: Int) -> Int {
+  var total = 0
+  var round = 0
+  while round < rounds {
+    var m: Map[String, Int] = Map.new()
+    var n = 0
+    while n <= 20 {
+      m = m.insert(key(n), n)
+      n = n + 1
+    }
+    n = 0
+    while n <= 20 {
+      total = total + m.get_or(key(n), 1000) + m.get_or(key(n) + "x", 0)
+      n = n + 1
+    }
+    // A string made for the call, and one in a variable.
+    let text = key(3)
+    total = total + text.chars().len() + key(2).chars().len()
+    round = round + 1
+  }
+  total
+}
+
+pub fn main() with Stdio {
+  for c in "a\u{e9}z\u{1F41F}".chars() {
+    print(c.to_int())
+  }
+  print("".chars().len())
+  print(lookups(1))
+}
+"#;
+    let expected = [97, 233, 122, 0x1F41F, 0, 210 + 6 + 4];
+    let expected: Vec<String> = expected.iter().map(|n: &i64| n.to_string()).collect();
+    assert_eq!(lines(src), expected);
+    let wasm = wasm_no_trace(src);
+    let pages = |n: i64| run(&wasm, "lookups", &[n], false).unwrap().1.memory_pages;
+    assert_eq!(pages(20), pages(5_000));
+}
+
 #[test]
 fn constructors_take_freed_objects_off_their_lists() {
     // Objects of several sizes, built and freed in turn: each constructor

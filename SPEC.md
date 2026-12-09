@@ -4321,6 +4321,8 @@ test "reads config" with Fs {          // tests declare their capabilities too
   | L0010 | `unread-field` | a field of a struct that nothing reads: the value put in it goes nowhere | |
   | L0011 | `timing-compare` | a signature compared with `==` or `!=` (`std/hash`, §13.6): the `bytes()` or `hex()` of an `Hmac`, written in the comparison or kept in a `let` first, where `mac.same(signature)` looks at every byte. And what a `Secret` held (`token.expose()`), compared so as it is, in a `Some`, or in a text made with it (`"Bearer " + token.expose()`), where `hash.same(a, b)` does; not in a test | |
   | L0012 | `empty-key` | a message signed with a key that is written as no bytes (`std/hash`, §13.6): `hash.hmac_sha256(Secret.new(Bytes.new()), ...)`, which anyone can sign as | |
+  | L0013 | `secret-in-source` | a `Secret` made of text written in the program (`Secret.new("s3cret")`, outside a test): whoever reads the source, a build or its history has it. Read it from the settings (`std/config`) | |
+  | L0014 | `regex-pattern` | a pattern written in the program as a string that `regex.compile` refuses (`std/regex`, §13.6), with what it would answer when the program runs: each is compiled by `std/regex` itself, so the two never differ. A pattern made at run time is not looked at | |
 
   All warn by default. A name starting with `_` is never unused. Stubs whose body has a
   hole, methods (whose signature a trait may fix), tests, exported functions and code the
@@ -6715,9 +6717,10 @@ the pattern is not one std/regex reads, at its byte 6: a back-reference, which c
 - **Limits**: a pattern of more than 100,000 steps (`(?:a{1000}){1000}`) is `TooLarge`,
   and groups more than 1000 deep are an error. `Error`'s text says where in the pattern,
   never the pattern or a text.
+- **A pattern written in the program is checked before it runs**: `ayu lint` reports one
+  that `regex.compile` refuses (`regex-pattern`, §12.3).
 - *(later)*: faster matching (a DFA, and a literal looked for first), a look ahead or
-  behind matched in linear time, and a pattern written as a literal checked before the
-  program runs.
+  behind matched in linear time, and a pattern refused by the compiler itself.
 
 **`std/url`** makes a URL from parts and reads one into them (RFC 3986). It is pure.
 

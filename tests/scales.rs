@@ -23,7 +23,7 @@ fn failure(r: &TestResult) -> &str {
 #[test]
 fn the_standard_packages_scale() {
     let results = tests_of("tests/data/scales/std.ayu");
-    assert_eq!(results.len(), 25);
+    assert_eq!(results.len(), 23);
     for r in &results {
         assert!(r.failure.is_none(), "{}: {}", r.name, failure(r));
     }

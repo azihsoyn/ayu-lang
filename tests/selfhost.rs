@@ -911,6 +911,8 @@ fn parser_agrees_on_edge_cases() {
         "import \"std/json\"\nenum C derives Json { Red, Green }\nenum One derives Json { Only }",
         "import \"std/json\"\nenum S[T] derives Json { Dot, Circle(Float), Maybe(Option[T]), Rect(Float, T), Label(text: String, size: Option[Int]), Half(Int, name: String) }",
         "struct P derives Eq, Show, Eq { x: Int }",
+        "import \"std/html\" as h\nstruct B[T] derives With, Eq { a: T, c: h.Cmd, p: (Int, String), f: fn(T) -> Int }\nstruct E derives With {}",
+        "enum N derives Eq, With { A }",
         "pub enum T[A] derives Eq, Ord, Show {\n  Leaf, Node(left: T[A], A, right: T[A])\n  Pair((A, A))\n}\nenum One derives Eq, Ord { Only(Int) }\nenum Unit derives Ord, Show { U }\nenum Empty derives Eq {}",
         "enum E { A(x: Int,), B() }",
         "enum E { A B }",

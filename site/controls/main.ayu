@@ -25,7 +25,7 @@ pub enum Mode derives Eq, Show {
   Testing
 }
 
-pub struct Bar {
+pub struct Bar derives With {
   has_tests: Bool
   // What is running, if anything.
   running: Option[Mode]
@@ -47,24 +47,21 @@ pub enum Msg derives Eq, Show {
 pub fn start() -> Bar = Bar { has_tests: false, running: None, status: "", examples: [] }
 
 pub fn update(b: Bar, msg: Msg) -> (Bar, Array[html.Cmd]) = match msg {
-  Edited(source) => (Bar { has_tests: has_tests(source), running: b.running, status: b.status, examples: b.examples }, [])
+  Edited(source) => (b.with_has_tests(has_tests(source)), [])
   Start(_) if b.running.is_some() => (b, [])
   Start(mode) => {
     let what = if mode == Testing { "test" } else { "run" }
-    (Bar { has_tests: b.has_tests, running: Some(mode), status: "running…", examples: b.examples }, [html.Emit("run", what)])
+    (b.with_running(Some(mode)).with_status("running…"), [html.Emit("run", what)])
   }
-  Reset => (Bar { has_tests: b.has_tests, running: None, status: "", examples: b.examples }, [html.Emit("reset", "")])
-  Examples(names) => {
-    let named = names.split("\n").filter(fn(n: String) -> Bool { n != "" })
-    (Bar { has_tests: b.has_tests, running: b.running, status: b.status, examples: named }, [])
-  }
+  Reset => (b.with_running(None).with_status(""), [html.Emit("reset", "")])
+  Examples(names) => (b.with_examples(names.split("\n").filter(fn(n: String) -> Bool { n != "" })), [])
   // The first option, "Examples…", is no example.
   Pick(i) => (b, match i.to_int() {
     Some(n) if n >= 0 && n < b.examples.len() => [html.Emit("example", "${n}")]
     _ => []
   })
-  Done(how) => (Bar { has_tests: b.has_tests, running: None, status: status(b.running, how), examples: b.examples }, [])
-  Stopped => (Bar { has_tests: b.has_tests, running: b.running, status: "stopped", examples: b.examples }, [])
+  Done(how) => (b.with_status(status(b.running, how)).with_running(None), [])
+  Stopped => (b.with_status("stopped"), [])
 }
 
 // What a run's end says, from the worker's `<status> <ms> <app>`.

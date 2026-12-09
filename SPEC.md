@@ -893,6 +893,33 @@ fn total[T: Score](xs: List[T]) -> Int = xs.fold(0, fn(n: Int, x: T) -> Int { n 
   - A generic type's impl bounds every parameter: `struct Pair[A, B] derives Eq` gives
     `impl[A: Eq, B: Eq] Eq for Pair[A, B]`.
   - A field whose type lacks the trait is an error at the trait's name in `derives`.
+  - `With`, for a struct, is no trait. It writes the struct's own method `with_<field>(v)`
+    for each field: a copy with that field replaced. It is how a value that changes one
+    field is written, since a struct literal names every field and there is no spread
+    (§16). The field that changes is named in the call, as it would be in the literal:
+
+    ```ayu run
+    struct Bar derives With {
+      running: Bool
+      status: String
+      runs: Int
+    }
+
+    fn finish(b: Bar, ms: Int) -> Bar =
+      b.with_running(false).with_status("ran in ${ms} ms").with_runs(b.runs + 1)
+
+    pub fn main() with Stdio {
+      let b = finish(Bar { running: true, status: "running", runs: 0 }, 12)
+      print("${b.running} ${b.status} ${b.runs}")
+    }
+    ```
+
+    ```output
+    false ran in 12 ms 1
+    ```
+
+    A method of the same name written for the struct is an error, as two methods of one
+    name are, and `With` on an enum is refused: its values are made by constructors.
 - *(later)* Trait objects; supertraits; associated types.
 
 **Derived structs** *(implemented)*. A struct can be declared as some of the fields of
@@ -976,7 +1003,7 @@ fn row(order: Order, user: User) -> OrderRow = OrderRow.from(order, user) // one
 - A struct pattern (§5) names every field, so `let UserPatch { email, plan, note } = p`
   stops compiling when `User` gains a field, and says which.
 - Spreading a value into a struct literal (`User { id: 1, ..new_user }`) is not planned
-  (§16, "Decided against"). A part on a line that starts with `+` is a new line, as
+  (§16, "Decided against"); `derives With` (above) writes `u.with_id(1)`. A part on a line that starts with `+` is a new line, as
   everywhere (§3, line continuation): end the line before with `+`.
 
 **Attributes** *(implemented)*. An attribute says something about the declaration that
@@ -10477,7 +10504,7 @@ an experimental flag first (§13.9), which is designed but not built either.
   (above) checks what such types would be for.
 - Lenses and other bidirectional transformations: derived structs (§4) give the narrowing
   direction, and the other one is a struct literal, written out (the `{ ..x }` spread is
-  not planned either).
+  not planned either: `derives With` writes `x.with_field(v)`, which names what changes).
 - Steering a model's tokens with the type checker: models run elsewhere, so Ayu checks
   their answers instead (holes, `ayu fill`, `ayu mcp`), and synthesis (above) fills small
   holes without one.

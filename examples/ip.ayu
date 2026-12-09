@@ -4,6 +4,7 @@
 //   ayu run examples/ip.ayu
 //   ayu test examples/ip.ayu
 
+import "std/http"
 import "std/ip"
 import "std/json"
 
@@ -110,4 +111,51 @@ test "what other readers took" {
   assert(inside("::ffff:0:0/96", "1.2.3.4"))
   assert_eq(allows(["127.0.0.0/8"], "::ffff:127.0.0.1"), Ok(true))
   assert_eq(allows(["::ffff:10.0.0.0/104"], "10.1.2.3"), Ok(true))
+}
+
+// A request from `peer` that went through proxies that wrote `forwarded`.
+fn via(peer: String, forwarded: Array[String]) -> http.Request {
+  let base = http.request("GET", "/")
+  let req = match ip.parse(peer) {
+    Ok(a) => base.with_peer(a)
+    Err(_) => base
+  }
+  forwarded.fold(req, fn(r: http.Request, f: String) -> http.Request { r.with_header("X-Forwarded-For", f) })
+}
+
+fn client(req: http.Request, proxies: Array[String]) -> String = match ip.set(proxies) {
+  Ok(s) => match req.client_ip(proxies: s) {
+    Some(a) => "${a}"
+    None => "none"
+  }
+  Err(e) => "${e}"
+}
+
+// The client's address is the peer's, unless the peer is a proxy the
+// program names: then X-Forwarded-For is read from its right, past the
+// proxies, and no further. What a client writes at its left is not read:
+// reading the first address is how lists of who may come in were passed
+// (a client sends `X-Forwarded-For: 10.0.0.1` to look like one inside).
+test "the client's address, through the proxies a program trusts" {
+  let lb = ["10.0.0.0/8"]
+  // No proxy in between: the header is the client's, and not read.
+  assert_eq(client(via("203.0.113.7", ["10.0.0.1"]), lb), "203.0.113.7")
+  // Through the load balancer.
+  assert_eq(client(via("10.0.0.5", ["198.51.100.9"]), lb), "198.51.100.9")
+  // The client wrote one of its own at the left: it is not read.
+  assert_eq(client(via("10.0.0.5", ["10.0.0.1, 198.51.100.9"]), lb), "198.51.100.9")
+  assert_eq(client(via("10.0.0.5", ["10.0.0.1", "198.51.100.9"]), lb), "198.51.100.9")
+  // Two proxies of the program's, and ports as some write them.
+  assert_eq(client(via("10.0.0.5", ["198.51.100.9:4711, 10.1.2.3"]), lb), "198.51.100.9")
+  assert_eq(client(via("10.0.0.5", ["[2001:db8::1]:443"]), lb), "2001:db8::1")
+  // Without proxies, the header is never read.
+  assert_eq(client(via("10.0.0.5", ["198.51.100.9"]), []), "10.0.0.5")
+  // An address that is not one, where it was to be read: none.
+  assert_eq(client(via("10.0.0.5", ["unknown"]), lb), "none")
+  assert_eq(client(via("10.0.0.5", ["010.0.0.1"]), lb), "none")
+  // A proxy with no header, or only proxies: the furthest.
+  assert_eq(client(via("10.0.0.5", []), lb), "10.0.0.5")
+  assert_eq(client(via("10.0.0.5", ["10.9.9.9"]), lb), "10.9.9.9")
+  // A request a test makes has no peer.
+  assert_eq(client(http.request("GET", "/"), lb), "none")
 }

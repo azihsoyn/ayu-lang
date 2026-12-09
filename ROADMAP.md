@@ -67,7 +67,7 @@ language. Every missing piece is a reason to go back to Go.
 | UUID (`std/uuid`, §13.6): read, written, ordered, in JSON and `std/db` | done |
 | UUID v4 and v7 made (`uuid.v4()`, `uuid.v7()`) | done |
 | IP addresses and ranges (`std/ip`, §13.6) | done |
-| A request's peer and client address (`req.peer`, `req.client_ip`) | todo: the runtime's peer address (#438) |
+| A request's peer and client address (`req.peer`, `req.client_ip(proxies: set)`, §13.6) | done |
 | gzip (`std/gzip`, §13.6): `gzip.compress(data)` and `gzip.decompress(data, limit: n)`, in Ayu | done |
 | gzip read a piece at a time (`gzip.reader`, `gzip.fold_file`, §13.6) | done |
 | gzip written a piece at a time (`gzip.writer`, `gzip.write_file`, §13.6) | done |

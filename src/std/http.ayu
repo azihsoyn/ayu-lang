@@ -30,6 +30,7 @@
 
 import "std/base64"
 import "std/gzip"
+import "std/ip"
 import "std/json"
 
 // A request. `path` is as it was sent, without the query: `/todos/3`.
@@ -41,6 +42,11 @@ pub struct Request {
   headers: Array[(String, String)]
   // As it came: `req.text()` and `req.json()` read it.
   body: Bytes
+  // The address of the other end of the connection, as the socket says
+  // (so the client cannot make it up): a proxy's, if one is in between.
+  // `client_ip` reads past the proxies a program trusts. `None` in a
+  // request a test makes, unless it says one (`with_peer`).
+  peer: Option[ip.Addr]
 }
 
 // A response. `serve` adds `Content-Length`, and `Connection: close` to the
@@ -174,7 +180,7 @@ fn gzip_headers(res: Response, takes: Bool) -> Option[(Array[(String, String)], 
 // A request as a test makes it: `http.request("GET", "/todos?done=true")`.
 pub fn request(method: String, target: String) -> Request {
   let (path, query) = split_target(target)
-  Request { method: method, path: path, query: query, headers: [], body: Bytes.new() }
+  Request { method: method, path: path, query: query, headers: [], body: Bytes.new(), peer: None }
 }
 
 impl Request {
@@ -183,7 +189,7 @@ impl Request {
 
   // The request with a body of bytes.
   pub fn with_bytes(self, body: Bytes) -> Request =
-    Request { method: self.method, path: self.path, query: self.query, headers: self.headers, body: body }
+    Request { method: self.method, path: self.path, query: self.query, headers: self.headers, body: body, peer: self.peer }
 
   // The body as text, if it is UTF-8.
   pub fn text(self) -> Option[String] = self.body.decode_utf8()
@@ -198,7 +204,52 @@ impl Request {
 
   // The request with one more header, for a test.
   pub fn with_header(self, name: String, value: String) -> Request =
-    Request { method: self.method, path: self.path, query: self.query, headers: self.headers.push((name, value)), body: self.body }
+    Request { method: self.method, path: self.path, query: self.query, headers: self.headers.push((name, value)), body: self.body, peer: self.peer }
+
+  // The request from `peer`, for a test.
+  pub fn with_peer(self, peer: ip.Addr) -> Request = at_peer(self, Some(peer))
+
+  // The client's address: the peer's, or, where the peer is one of
+  // `proxies` (a load balancer's addresses), the address it says it
+  // forwarded the request for. `X-Forwarded-For` is read from its right,
+  // past each address in `proxies`, to the first that is not one: what is
+  // to its left was written by the client, who may write anything. Without
+  // `proxies` nothing is read from it. `None` if the peer is not known, or
+  // an address it was to read is not one (`unknown`, a name): a list of
+  // who may come in then lets none in. An address with a port
+  // (`203.0.113.7:4711`, `[2001:db8::1]:443`, as some proxies write it) is
+  // the address.
+  pub fn client_ip(self, *, proxies: ip.Set) -> Option[ip.Addr] {
+    var at = match self.peer {
+      Some(a) => a
+      None => return None
+    }
+    if !proxies.contains(at) {
+      return Some(at)
+    }
+    // Every X-Forwarded-For, in the order sent, is one list.
+    var hops: Array[String] = []
+    for h in self.headers {
+      if lower(h.0) == "x-forwarded-for" {
+        for item in h.1.split(",") {
+          hops = hops.push(item.trim())
+        }
+      }
+    }
+    var i = hops.len() - 1
+    while i >= 0 {
+      at = match forwarded_for(hops.get(i).unwrap_or("")) {
+        Some(a) => a
+        None => return None
+      }
+      if !proxies.contains(at) {
+        return Some(at)
+      }
+      i = i - 1
+    }
+    // Every one is a proxy: the furthest is the client.
+    Some(at)
+  }
 
   // The first header of that name, whatever its letters' case.
   pub fn header(self, name: String) -> Option[String] {
@@ -311,6 +362,28 @@ impl Route {
     } else {
       text(405, "method not allowed\n").with_header("Allow", self.allowed.join(", "))
     }
+}
+
+fn at_peer(req: Request, peer: Option[ip.Addr]) -> Request =
+  Request { method: req.method, path: req.path, query: req.query, headers: req.headers, body: req.body, peer: peer }
+
+// An address in X-Forwarded-For: an IP, with a port after it or not.
+fn forwarded_for(item: String) -> Option[ip.Addr] {
+  if item.starts_with("[") {
+    return match item.find("]") {
+      Some(k) => ip.parse(item.substring(1, k)).ok()
+      None => None
+    }
+  }
+  // IPv4 with a port has one ':'; IPv6 has more.
+  let colons = item.split(":").len() - 1
+  if colons == 1 {
+    return match item.find(":") {
+      Some(k) => ip.parse(item.substring(0, k)).ok()
+      None => None
+    }
+  }
+  ip.parse(item).ok()
 }
 
 // ------------------------------------------------------------ endpoints
@@ -802,7 +875,7 @@ pub fn parse(source: String) -> Result[Request, Response] {
     }
   }
   let (path, query) = split_target(target)
-  Ok(Request { method: method, path: path, query: query, headers: headers, body: body.to_bytes() })
+  Ok(Request { method: method, path: path, query: query, headers: headers, body: body.to_bytes(), peer: None })
 }
 
 // A method's and a header name's characters: letters, digits and a few
@@ -1137,13 +1210,19 @@ fn answer[e](
   streams: Array[String],
   stream: fn(Request, Incoming) -> Response with Net, e,
 ) with Net, Spawn, e {
+  // Who is at the other end, for every request of the connection.
+  let peer = match peer_address(conn) {
+    Some(p) => ip.parse(p.0).ok()
+    None => None
+  }
   // What was read past the end of the last request: the start of the next.
   var carried = Bytes.new()
   var first = true
   var open = true
   while open {
     match receive(conn, listener, limits, carried, first, streams) {
-      Asked(req, rest, kept) => {
+      Asked(read, rest, kept) => {
+        let req = at_peer(read, peer)
         let res = guarded(req, handle, on_failure)
         // (A response whose length the head does not say ends with the
         // connection: one sent as given, with a body its status has not.)
@@ -1164,7 +1243,8 @@ fn answer[e](
       // its length, what came with the head and what was read since; in
       // chunks, the fold ends the count at its last chunk (`fold_chunked`).
       // A response sent in pieces has said that the connection ends.
-      Unread(req, early, length, kept, modern) => {
+      Unread(read, early, length, kept, modern) => {
+        let req = at_peer(read, peer)
         let body = Incoming { conn: Some(conn), early: early, length: length, expects: expects_continue(req), modern: modern, head_only: req.method == "HEAD" }
         conn_mark(conn)
         let res = guarded_stream(req, body, stream, on_failure)

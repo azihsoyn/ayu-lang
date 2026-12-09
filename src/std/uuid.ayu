@@ -96,25 +96,29 @@ pub fn v4() -> Uuid with Random {
   Uuid { hi: id.hi.bit_and(-61441).bit_or(16384), lo: id.lo.bit_and(4611686018427387903).bit_or(1.shift_left(63)) }
 }
 
-// A version 7 UUID: the milliseconds since 1970 in its first 48 bits, then
-// the rest of the millisecond in 12 (RFC 9562's method 3, so ones made in
-// one millisecond are in order too, to a quarter of a microsecond), then
-// 62 random bits. Two made closer than that are in either order: a UUID
-// keeps no count between calls.
+// A version 7 UUID: the milliseconds since 1970 in its first 48 bits,
+// then the rest of the millisecond in 20 (in 12, and the first 8 after the
+// variant: RFC 9562's method 3), then 54 random bits. The time is
+// `Time.now_unique()`, which no two readings in a process share, so every
+// v7 that a process makes is after the ones it made before, from any task.
 pub fn v7() -> Uuid with Random, Clock {
-  let ns = Time.now().as_unix_ns()
+  let ns = Time.now_unique().as_unix_ns()
   v7_at(ns, random_bytes(8))
 }
 
-// The v7 of `ns` nanoseconds since 1970 and 8 random bytes.
+// The v7 of `ns` nanoseconds since 1970 and 8 random bytes. The fraction
+// of the millisecond is scaled to 20 bits (2^20 is more than a million, so
+// two nanoseconds are two fractions).
 fn v7_at(ns: Int, b: Bytes) -> Uuid {
   let ms = ns / 1000000
-  let sub = (ns % 1000000) * 4096 / 1000000
-  var lo = 0
+  let frac = (ns % 1000000) * 1048576 / 1000000
+  var r = 0
   for i in 0..8 {
-    lo = lo.shift_left(8).bit_or(b.get(i).unwrap_or(0))
+    r = r.shift_left(8).bit_or(b.get(i).unwrap_or(0))
   }
-  Uuid { hi: ms.shift_left(16).bit_or(28672).bit_or(sub), lo: lo.bit_and(4611686018427387903).bit_or(1.shift_left(63)) }
+  let hi = ms.shift_left(16).bit_or(28672).bit_or(frac.shift_right_unsigned(8))
+  let lo = 1.shift_left(63).bit_or(frac.bit_and(255).shift_left(54)).bit_or(r.bit_and(18014398509481983))
+  Uuid { hi: hi, lo: lo }
 }
 
 // The UUID of 16 bytes, in order. `None` for another length.

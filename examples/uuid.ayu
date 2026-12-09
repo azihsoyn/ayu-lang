@@ -58,9 +58,8 @@ test "v4 and v7 are made as the RFC says" with Random, Clock {
     seen = seen.insert(a, true)
     let b = uuid.v7()
     assert_eq(b.version(), Some(7))
-    // In the order they were made, to a quarter of a microsecond: the
-    // time is the first 64 bits.
-    assert("${last}".substring(0, 18) <= "${b}".substring(0, 18))
+    // In the order they were made, every one.
+    assert(last < b)
     last = b
     seen = seen.insert(b, true)
   }

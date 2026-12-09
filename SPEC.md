@@ -1850,7 +1850,11 @@ Rules:
     such as a key, a session token or a password-reset link, and a recording leaves it
     out. Under `ayu test` all of them draw from a stream that the seed fixes (§8.5).
   - `Net`: TCP (`listen` on localhost, `listen_on` on any address, `accept`, `is_open`,
-    `read`, `write`, `read_bytes`, `write_bytes`), and calling other servers over HTTP
+    `read`, `write`, `read_bytes`, `write_bytes`, and `peer_address(conn) -> Option[(String, Int)]`,
+    the IP and port of the other end as the socket has them, so the client cannot make
+    them up: an IPv4 address that a dual-stack listener gives mapped (`::ffff:1.2.3.4`)
+    comes as IPv4, and a closed connection has none; a recording keeps it as
+    `conn.peer`), and calling other servers over HTTP
     (`std/http`'s client, §13.6, on the builtins `http_send` and `http_take`, and
     for bodies in pieces `http_range` and the prelude's `http_open`, `http_chunk`,
     `http_close`, `http_begin`, `http_write` and `http_finish`); and `conn_mark` and
@@ -1968,7 +1972,7 @@ their names (`'read' is a builtin function`), though a method may. The names, wh
 `cargo test --test docs` checks against the compiler:
 
 ```text
-accept arg_count assert assert_eq cancelled chan close conn_mark conn_unmark db_begin
+accept arg_count assert assert_eq cancelled chan close conn_mark conn_peer conn_unmark db_begin
 db_close db_commit db_exec
 db_open db_query db_rollback db_take dom_attr dom_close dom_commit dom_on dom_open
 dom_text dom_value env_arg env_list env_lookup env_take eprint error failed file_exists

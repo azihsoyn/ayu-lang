@@ -5360,6 +5360,39 @@ impl Ctx<'_> {
                 }
                 s.call(self.str_base + str_op_index(StrOp::Compare) + 1);
             }
+            // `s.byte_at(i)`: the byte, or 0 outside the string, read where
+            // it is. A variable is read without a reference, as an array's
+            // element is: a call would count one and drop it again.
+            TExprKind::StrOp(StrOp::Byte, args) => {
+                let (text, index) = (self.rc_scratch + 1, self.rc_scratch + 2);
+                let owned = !matches!(args[0].kind, TExprKind::Local(_));
+                match args[0].kind {
+                    TExprKind::Local(l) => {
+                        s.local_get(self.local(l));
+                    }
+                    _ => self.expr(s, &args[0]),
+                }
+                self.expr(s, &args[1]);
+                s.local_set(index).local_set(text);
+                // Also false for a negative index.
+                s.local_get(index)
+                    .local_get(text)
+                    .i32_load(mem(STR_LEN, 2))
+                    .i64_extend_i32_u()
+                    .i64_lt_u();
+                s.if_(BlockType::Result(ValType::I64));
+                s.local_get(text)
+                    .local_get(index)
+                    .i32_wrap_i64()
+                    .i32_add()
+                    .i32_load8_u(mem(STR_BYTES, 0))
+                    .i64_extend_i32_u();
+                s.else_().i64_const(0).end();
+                if owned {
+                    s.local_get(text);
+                    self.drop_value(s, args[0].ty);
+                }
+            }
             TExprKind::StrOp(op, args) => {
                 for a in args {
                     self.expr(s, a);

@@ -359,9 +359,9 @@ pub struct RunOptions {
     pub listening: Option<Listening>,
     /// The log the `ayu:why` hooks of a module built for `ayu why` write.
     pub why: Option<Arc<crate::why::Log>>,
-    /// Time is virtual, as `ayu test` has it (SPEC §8.5): `now_ms` and
+    /// Time is virtual, as `ayu test` has it (SPEC §8.5): `now_ns` and
     /// `monotonic_ns` read a clock that only sleeps move, from
-    /// [`VIRTUAL_EPOCH_MS`]. With threads it is the deterministic
+    /// [`VIRTUAL_EPOCH_NS`]. With threads it is the deterministic
     /// scheduler's; without, the run's own.
     pub virtual_time: bool,
     /// `assert_scales` passes without measuring: a later schedule of a
@@ -535,9 +535,9 @@ fn os_random_u64() -> u64 {
     h.finish()
 }
 
-/// What `now_ms` gives when a run's time is virtual and nothing has slept:
+/// What `now_ns` gives when a run's time is virtual and nothing has slept:
 /// 2026-01-01T00:00:00Z.
-pub const VIRTUAL_EPOCH_MS: i64 = 1_767_225_600_000;
+pub const VIRTUAL_EPOCH_NS: i64 = 1_767_225_600_000_000_000;
 
 /// Instantiates `wasm` and calls the exported function `name` with `args`.
 /// Returns the function's result (if any) and the host state.

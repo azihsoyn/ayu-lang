@@ -3879,7 +3879,7 @@ impl Instant {
 pub opaque newtype Time = Int derives Eq, Ord, Hash
 
 impl Time {
-  fn now() -> Time with Clock = Time(now_ms() * 1000000)
+  fn now() -> Time with Clock = Time(now_ns())
   // A Time is from 1677-09-21 to 2262-04-11.
   fn unix(s: Int) -> Time
     requires s >= -9223372036 && s <= 9223372035
@@ -3917,9 +3917,114 @@ impl Time {
 
   // An RFC 3339 time: `2026-01-01T09:00:00+09:00`, `2026-01-01T00:00:00.25Z`.
   fn parse_rfc3339(text: String) -> Result[Time, String] = time_rfc3339(text)
+
+  // Midnight UTC at the start of a day of the Gregorian calendar. A day that
+  // does not exist (`Time.date(2026, 2, 30)`) fails the contract rather than
+  // becoming another, as Go's `time.Date` would make it March 2.
+  fn date(year: Int, month: Int, day: Int) -> Time
+    requires month >= 1 && month <= 12 && day >= 1 && day <= time_days_in_month(year, month)
+    requires year >= 1678 && year <= 2261
+    = Time(time_days_from_civil(year, month, day) * 86400000000000)
+
+  // The parts of the time in UTC: `t.year()`, `t.month()` (1 to 12),
+  // `t.day()` (1 to 31), `t.hour()`, `t.minute()`, `t.second()`,
+  // `t.nanosecond()`, `t.year_day()` (1 to 366) and `t.weekday()`.
+  fn year(self) -> Int {
+    let (y, _, _) = time_civil_from_days(time_days(self))
+    y
+  }
+  fn month(self) -> Int {
+    let (_, m, _) = time_civil_from_days(time_days(self))
+    m
+  }
+  fn day(self) -> Int {
+    let (_, _, d) = time_civil_from_days(time_days(self))
+    d
+  }
+  fn hour(self) -> Int = time_of_day(self) / 3600000000000
+  fn minute(self) -> Int = time_of_day(self) / 60000000000 % 60
+  fn second(self) -> Int = time_of_day(self) / 1000000000 % 60
+  fn nanosecond(self) -> Int = time_of_day(self) % 1000000000
+  fn year_day(self) -> Int {
+    let (y, _, _) = time_civil_from_days(time_days(self))
+    time_days(self) - time_days_from_civil(y, 1, 1) + 1
+  }
+  // 1970-01-01 was a Thursday.
+  fn weekday(self) -> Weekday = match time_floor_mod(time_days(self) + 3, 7) {
+    0 => Monday
+    1 => Tuesday
+    2 => Wednesday
+    3 => Thursday
+    4 => Friday
+    5 => Saturday
+    _ => Sunday
+  }
+
+  // The same time of day, `n` months on (or back). A day the month does not
+  // have becomes its last: 2026-01-31 plus a month is 2026-02-28, as
+  // PostgreSQL, Temporal and java.time have it.
+  fn add_months(self, n: Int) -> Time {
+    let (y, m, d) = time_civil_from_days(time_days(self))
+    let total = y * 12 + (m - 1) + n
+    let year = time_floor_div(total, 12)
+    let month = total - year * 12 + 1
+    let last = time_days_in_month(year, month)
+    let day = if d > last { last } else { d }
+    Time(time_days_from_civil(year, month, day) * 86400000000000 + time_of_day(self))
+  }
+  fn add_years(self, n: Int) -> Time = self.add_months(n * 12)
+
+  // Rounded down, or to the nearest (halves up), to a multiple of `d` since
+  // 1970-01-01T00:00:00Z: `t.truncate(Duration.h(24))` is the start of its
+  // day. As it is when `d` is not positive.
+  fn truncate(self, d: Duration) -> Time =
+    if d.0 <= 0 { self } else { Time(self.0 - time_floor_mod(self.0, d.0)) }
+  fn round(self, d: Duration) -> Time {
+    if d.0 <= 0 {
+      return self
+    }
+    let r = time_floor_mod(self.0, d.0)
+    if r < d.0 - r { Time(self.0 - r) } else { Time(self.0 - r + d.0) }
+  }
+}
+
+// Days since 1970-01-01, and nanoseconds since the day's start.
+fn time_days(t: Time) -> Int = time_floor_div(t.0, 86400000000000)
+fn time_of_day(t: Time) -> Int = time_floor_mod(t.0, 86400000000000)
+
+// A day of the week, from Monday as ISO 8601 has it. It has no order:
+// the week goes round, so a Friday is neither before nor after a Monday;
+// sort by `iso_number()`.
+pub enum Weekday derives Eq, Hash, Show {
+  Monday
+  Tuesday
+  Wednesday
+  Thursday
+  Friday
+  Saturday
+  Sunday
+}
+
+impl Weekday {
+  // Monday is 1 and Sunday 7, as ISO 8601, java.time and PostgreSQL's
+  // `isodow` number them.
+  fn iso_number(self) -> Int = match self {
+    Monday => 1
+    Tuesday => 2
+    Wednesday => 3
+    Thursday => 4
+    Friday => 5
+    Saturday => 6
+    Sunday => 7
+  }
 }
 
 impl Show for Time { fn to_string(self) -> String = self.to_rfc3339() }
+
+fn time_floor_mod(a: Int, b: Int) -> Int {
+  let r = a % b
+  if r != 0 && (r < 0) != (b < 0) { r + b } else { r }
+}
 
 fn time_floor_div(a: Int, b: Int) -> Int {
   let q = a / b

@@ -263,7 +263,8 @@ export function hostImports(print = console.log, view = null, eprint = console.e
       },
     },
     "ayu:clock": {
-      now: () => BigInt(Date.now()),
+      // Nanoseconds since 1970, which is what a Time holds.
+      now: () => BigInt(Date.now()) * 1000000n,
       monotonic: () => BigInt(Math.round(performance.now() * 1e6)),
     },
     "ayu:random": {

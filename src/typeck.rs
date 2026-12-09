@@ -157,7 +157,7 @@ pub enum Builtin {
     // string of any length leaves it with the host and returns its length;
     // `<cap>_take(n)` then makes the string. The prelude wraps them (as
     // `read_file`, `args`, ...), which is what programs call.
-    /// `now_ms()`: wall-clock time, in milliseconds since 1970.
+    /// `now_ns()`: wall-clock time, in nanoseconds since 1970.
     ClockNow,
     /// `monotonic_ns()`: a clock that never goes back, in nanoseconds.
     ClockMonotonic,
@@ -569,7 +569,7 @@ impl Builtin {
             Builtin::DomClose => "dom_close",
             Builtin::DomCommit => "dom_commit",
             Builtin::DomValue => "dom_value",
-            Builtin::ClockNow => "now_ms",
+            Builtin::ClockNow => "now_ns",
             Builtin::ClockMonotonic => "monotonic_ns",
             Builtin::ClockSleep => "sleep",
             // Not names a program can call or take.
@@ -7356,10 +7356,16 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     self.args(name, &[], args, span)?;
                     (TExprKind::HashSeed, Types::INT)
                 } else {
-                    if name == "sleep_ms" {
+                    // The names before the time types (SPEC §4).
+                    let renamed = match name.as_str() {
+                        "sleep_ms" => Some("sleep(Duration.ms(n))"),
+                        "now_ms" => Some("Time.now()"),
+                        _ => None,
+                    };
+                    if let Some(now) = renamed {
                         return self.err(
                             span,
-                            "unknown function 'sleep_ms'; it is `sleep(Duration.ms(n))` now",
+                            format!("unknown function '{name}'; it is `{now}` now"),
                         );
                     }
                     let why = hidden(name, |n| self.g.fn_names.contains_key(n));

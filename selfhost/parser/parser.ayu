@@ -2863,14 +2863,20 @@ fn markup_for(c: Cx, i: Int) -> Result[(Expr, Int), ParseError] {
   }
   let j1 = expect_kw(c, j, "in", "`in`")?
   let (list, j2) = expr(c, j1, true)?
-  let j3 = if word(c, j2, "key") {
-    let (_, k) = expr(c, j2 + 1, true)?
-    k
-  } else {
-    j2
+  var key: Option[Expr] = None
+  var j3 = j2
+  if word(c, j2, "key") {
+    let (k, after_key) = expr(c, j2 + 1, true)?
+    key = Some(k)
+    j3 = after_key
   }
   let (body, after) = markup_body(c, j3)?
-  let block = ex(EBlock(block_of(body)), body.span)
+  let plain = ex(EBlock(block_of(body)), body.span)
+  // At the key: a type error is about it.
+  let block = match key {
+    Some(k) => ex(ECall("std/html.keyed", [k, plain].to_list()), k.span),
+    None => plain,
+  }
   let param = LambdaParam { name: name, ty: None, span: s }
   let lambda = ex(ELambda([param].to_list(), None, Nil, match_params(block, patterns.to_list())?), s)
   Ok((ex(ECall("std/html.each", [list, lambda].to_list()), s), after))

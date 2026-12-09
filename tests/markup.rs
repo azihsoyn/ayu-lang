@@ -357,3 +357,63 @@ fn markup_is_turned_on_in_ayu_toml() {
     let e = e.to_string();
     assert!(e.contains("'markup' is experimental"), "{e}");
 }
+
+#[test]
+fn a_for_key_marks_its_elements() {
+    // Each element of a keyed `$for` body carries the key (`ayu.js` matches
+    // children by it); render leaves it out.
+    let src = r#"import "std/html"
+
+struct T { id: Int, text: String }
+
+fn keys(h: html.Html[()]) -> Array[String] = match h {
+  html.Text(_) => []
+  html.Element(_, attrs, children) => {
+    var out: Array[String] = []
+    for a in attrs {
+      match a {
+        html.Key(k) => {
+          out = out.push(k)
+        }
+        _ => {}
+      }
+    }
+    for c in children {
+      for k in keys(c) {
+        out = out.push(k)
+      }
+    }
+    out
+  }
+}
+
+pub fn main() with Stdio {
+  let ts = [T { id: 7, text: "a" }, T { id: 9, text: "b" }]
+  let h = <ul>
+    $for t in ts key t.id {
+      <li>${t.text}</li>
+      <li>more</li>
+    }
+    $for s in ["x"] key s {
+      <li>${s}</li>
+    }
+  </ul>
+  print(keys(h).join(" "))
+  print(html.render(h))
+}
+"#;
+    assert_eq!(
+        printed("keys", src),
+        "7 7#1 9 9#1 x\n<ul><li>a</li><li>more</li><li>b</li><li>more</li><li>x</li></ul>\n"
+    );
+    let err = error(
+        "badkey",
+        "import \"std/html\"\n\nfn f(xs: Array[Float]) -> html.Html[()] =\n  <ul>$for x in xs key x { <li>a</li> }</ul>\n\npub fn main() {}\n",
+    );
+    assert!(
+        err.contains(
+            "4:24: a key cannot be a value of type Float: `$for ... key k` takes a String or an Int"
+        ),
+        "{err}"
+    );
+}

@@ -2891,6 +2891,9 @@ fn markup_value_error(callee: &str, n: &str) -> Option<String> {
         "std/html.attr_of" => Some(format!(
             "an attribute cannot be a value of type {n}: its `${{...}}` is a String, an Int, a Bool (present when true) or an Option[String] (absent when None)"
         )),
+        "std/html.keyed" => Some(format!(
+            "a key cannot be a value of type {n}: `$for ... key k` takes a String or an Int"
+        )),
         _ => None,
     }
 }

@@ -7364,6 +7364,76 @@ pub fn main() with Stdio {
     assert_eq!(pages(20), pages(20_000));
 }
 
+/// `==` on strings only reads them (SPEC §9): a variable, a field, an element
+/// of an array and a literal are compared where they are, and a string made
+/// for the comparison is dropped after it. What a side does to the other's
+/// variable before the comparison is seen, and nothing leaks.
+#[test]
+fn strings_are_compared_where_they_are() {
+    let src = r#"
+struct Entry { name: String, alias: String }
+
+fn label(n: Int) -> String = "name ${n}"
+
+fn kind(s: String) -> Int = match s {
+  "name 1" => 1
+  "name 2" => 2
+  _ => 0
+}
+
+pub fn compares(rounds: Int) -> Int {
+  var total = 0
+  var round = 0
+  while round < rounds {
+    var names: Array[String] = []
+    var i = 0
+    while i < 8 {
+      names = names.push(label(i % 4))
+      i = i + 1
+    }
+    let e = Entry { name: label(2), alias: label(3) }
+    let key = label(2)
+    i = 0
+    while i < names.len() {
+      // An element and a variable, both ways round.
+      if names.at(i) == key { total = total + 1 }
+      if key != names.at(i) { total = total + 10 }
+      // A field, a literal, and strings made for the comparison.
+      if names.at(i) == e.name { total = total + 100 }
+      if e.alias == "name 3" { total = total + 1000 }
+      if label(i) == names.at(i) { total = total + 10000 }
+      if label(i) + "!" == names.at(i) + "!" { total = total + 100000 }
+      total = total + kind(names.at(i))
+      i = i + 1
+    }
+    // The right side assigns the variable the left side reads.
+    var a = label(5)
+    if a == { a = label(6); label(5) } { total = total + 1000000 }
+    if a == label(6) { total = total + 1000000 }
+    // And the array the left side's element is in.
+    var words = [label(7), label(8)]
+    if words.at(0) == { words = [label(9)]; label(7) } { total = total + 1000000 }
+    if words.at(0) == label(9) { total = total + 1000000 }
+    round = round + 1
+  }
+  total
+}
+
+pub fn main() with Stdio {
+  print(compares(1))
+}
+"#;
+    // Of the 8 names, 2 are "name 2" (== key, == e.name) and 6 are not; the
+    // alias is "name 3" each time; `label(i)` is the name for i < 4, with
+    // and without the "!"; `kind` gives 1 and 2 twice each; the four at the
+    // end all hold.
+    let expected = 2 + 60 + 200 + 8000 + 40_000 + 400_000 + 6 + 4_000_000;
+    assert_eq!(lines(src), [expected.to_string()]);
+    let wasm = wasm_no_trace(src);
+    let pages = |n: i64| run(&wasm, "compares", &[n], false).unwrap().1.memory_pages;
+    assert_eq!(pages(20), pages(20_000));
+}
+
 /// A loop that only pushes to an array keeps the array's length in a local
 /// (SPEC §9): what the loop and the code after it see is what they would
 /// with the length in the array, for an array something else holds, a loop

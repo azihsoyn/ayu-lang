@@ -3175,6 +3175,11 @@ Ordinary builds do not include the shim and pay nothing for it.
     `a.b.c.at(i)`): what the variable holds keeps the field alive. If an element's
     index gives the variable away or assigns it, the read takes a reference as before.
     A lookup in a `Map` reads three such arrays for each slot it tries.
+  - **Strings that are compared.** `==` and `!=` on strings, and a string pattern in a
+    `match`, only read: a side that is a variable, a field of one, an element of such
+    an array (`keys.at(i) == key`) or a literal takes no reference, unless the other
+    side gives its variable away or assigns it. A string made for the comparison is
+    dropped after it.
   - **Arguments that read the same variable.** Arguments run left to right, so in
     `a.set(i, a.at(i) + 1)` the first `a` is not its last use, and `set` would get a
     shared array and copy it. When a variable passed to a call is read by another of its

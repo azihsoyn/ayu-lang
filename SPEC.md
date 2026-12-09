@@ -455,8 +455,12 @@ let n = BigInt.from(2).pow(100)                       // 12676506002282294014967
   contracts are known (`BigInt.from(n)` and `Decimal.from(n)` say when they are zero), not
   what they compute, so a goal about the arithmetic itself is reported as might fail
   rather than proved wrongly, and checked at run time.
-- *(later)* Literals (`12.30d`), `std/money` (a currency with each amount, and allocation
-  without losing a cent), conversions to and from `Float`, Karatsuba multiplication.
+- *(later)* Literals (`12.30d`), conversions to and from `Float`, Karatsuba
+  multiplication.
+- An amount with its currency is not a standard type (§16, "Decided against"):
+  `Decimal` and `Rounding` are what money needs of the language, and a currency, its
+  digits and how a sum is split are a program's (`examples/invoice.ayu` splits one
+  without losing a cent).
 
 **Arithmetic operator traits (implemented).** `+`, `-` and `*` on a struct or an enum call
 `add`, `sub` and `mul` of the prelude's traits `Add`, `Sub` and `Mul`, and unary `-` calls
@@ -9248,6 +9252,12 @@ either.
   would only repeat them. Grants at run time are for what is not built from source with
   the program: the modules a program loads while it runs (§10.7), held to the grant of
   their slot.
+- `std/money`, an amount with its currency: what the language must give money is exact
+  numbers and the ways to round, which `Decimal` and `Rounding` are (§4). The rest is
+  not one thing for every program: the currencies and their digits (ISO 4217) change
+  and would wait for a release of Ayu, and how to round, split a sum or convert one
+  currency to another is a business's own rule. No other language has one in its
+  standard library either (Java's JSR 354 was left out of the JDK); a package does it.
 - Back-references in `std/regex` (`\1`): they make matching NP-hard, so an engine that
   reads them goes back and tries again, which can take years on a short text someone
   chose (ReDoS). Without them every match takes time linear in the text (§13.6).

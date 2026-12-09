@@ -6719,8 +6719,15 @@ the pattern is not one std/regex reads, at its byte 6: a back-reference, which c
   never the pattern or a text.
 - **A pattern written in the program is checked before it runs**: `ayu lint` reports one
   that `regex.compile` refuses (`regex-pattern`, §12.3).
-- *(later)*: faster matching (a DFA, and a literal looked for first), a look ahead or
-  behind matched in linear time, and a pattern refused by the compiler itself.
+- **Where a match is, two DFAs find**, made when the pattern is compiled, as RE2 and
+  Rust find it: one reads forward to where the first match ends, the other back from
+  there to where it starts, a look in a table for each character. The program runs
+  only for the groups, from where the match starts. A pattern with an assertion (`^`,
+  `$`, `\b`), or whose DFAs would have more than 1000 states, is matched by the program
+  alone; it is linear either way, and the matches are the same.
+- *(later)*: a literal looked for first (`fish` found as bytes are), DFAs that take
+  assertions, a look ahead or behind matched in linear time, and a pattern refused by
+  the compiler itself.
 
 **`std/url`** makes a URL from parts and reads one into them (RFC 3986). It is pure.
 

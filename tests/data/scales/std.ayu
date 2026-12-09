@@ -308,3 +308,9 @@ test "regex: the words of n lines" {
   let word = pattern("\\b(\\w+)@(\\w+)\\b")
   assert_scales(GrowsLinear, from: 200, make: fn(n: Int) -> String { lines(n, fn(i: Int) -> String { "fish${i}@river and more" }) }, run: fn(s: String) -> Bool { word.find_all(s).len() > 0 })
 }
+
+// The same through the DFAs (no `\b`, which they do not take).
+test "regex: the addresses of n lines, through the DFAs" {
+  let address = pattern("(\\w+)@(\\w+)")
+  assert_scales(GrowsLinear, from: 200, make: fn(n: Int) -> String { lines(n, fn(i: Int) -> String { "fish${i}@river and more" }) }, run: fn(s: String) -> Bool { address.find_all(s).len() > 0 && address.captures_all(s).len() > 0 })
+}

@@ -16468,3 +16468,33 @@ pub fn main() with Net, Spawn, Stdio, Clock {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_type_that_can_hold_a_function_without_any_closure() {
+    // Dropping such a value has code that calls through the function table,
+    // which the module must have even when the program makes no closure.
+    let src = r#"
+enum A {
+  F(fn(Int) -> Int)
+  N(Int)
+}
+
+fn total(xs: Array[A]) -> Int {
+  var n = 0
+  for x in xs {
+    match x {
+      N(k) => {
+        n = n + k
+      }
+      _ => {}
+    }
+  }
+  n
+}
+
+pub fn main() with Stdio {
+  print(total([N(1), N(2)]))
+}
+"#;
+    assert_eq!(printed(src), vec![3]);
+}

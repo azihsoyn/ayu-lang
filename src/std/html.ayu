@@ -180,3 +180,155 @@ pub fn placeholder[M](v: String) -> Attr[M] = Prop("placeholder", v)
 pub fn on[M](event: String, msg: M) -> Attr[M] = On(event, msg)
 pub fn on_click[M](msg: M) -> Attr[M] = On("click", msg)
 pub fn on_input[M](make: fn(String) -> M) -> Attr[M] = OnInput(make)
+
+// ------------------------------------------------------------ markup
+//
+// Markup in the shape of HTML (SPEC §10.4, a prototype) is compiled to calls
+// of these: `<p class="x">${v}</p>` is
+// `element("p", [Some(Prop("class", "x"))], [nodes(v)])`. Each part of an
+// element's content is an array of nodes, so that a hole, an `$if` or a
+// `$for` can give none, one or many.
+
+// What a `${...}` in content may hold: text, a number, an element, or an
+// array of elements.
+pub trait Nodes[M] {
+  fn to_nodes(self) -> Array[Html[M]]
+}
+
+impl[M] Nodes[M] for Html[M] {
+  fn to_nodes(self) -> Array[Html[M]] = [self]
+}
+
+impl[M] Nodes[M] for Array[Html[M]] {
+  fn to_nodes(self) -> Array[Html[M]] = self
+}
+
+impl[M] Nodes[M] for String {
+  fn to_nodes(self) -> Array[Html[M]] = [Text(self)]
+}
+
+impl[M] Nodes[M] for Int {
+  fn to_nodes(self) -> Array[Html[M]] = [Text("${self}")]
+}
+
+// What an attribute's `${...}` may hold: text; a `Bool`, present when true;
+// or an `Option[String]`, absent when `None`.
+pub trait AttrValue {
+  fn attr_text(self) -> Option[String]
+}
+
+impl AttrValue for String {
+  fn attr_text(self) -> Option[String] = Some(self)
+}
+
+impl AttrValue for Bool {
+  fn attr_text(self) -> Option[String] = if self { Some("") } else { None }
+}
+
+impl AttrValue for Option[String] {
+  fn attr_text(self) -> Option[String] = self
+}
+
+impl AttrValue for Int {
+  fn attr_text(self) -> Option[String] = Some("${self}")
+}
+
+// A hole in content.
+pub fn nodes[M, H: Nodes[M]](x: H) -> Array[Html[M]] = x.to_nodes()
+
+// An attribute whose value is a hole: absent for `false` and `None`.
+pub fn attr_of[M, V: AttrValue](name: String, v: V) -> Option[Attr[M]] = match v.attr_text() {
+  Some(t) => Some(Prop(name, t))
+  None => None
+}
+
+// An element, from its attributes (`None` for one that is absent) and the
+// parts of its content.
+pub fn element[M](tag: String, attrs: Array[Option[Attr[M]]], parts: Array[Array[Html[M]]]) -> Html[M] {
+  var present: Array[Attr[M]] = []
+  for a in attrs {
+    match a {
+      Some(x) => {
+        present = present.push(x)
+      }
+      None => {}
+    }
+  }
+  Element(tag, present, children(parts))
+}
+
+// The parts of a body, one after another.
+pub fn children[M](parts: Array[Array[Html[M]]]) -> Array[Html[M]] {
+  var out: Array[Html[M]] = []
+  for part in parts {
+    for n in part {
+      out = out.push(n)
+    }
+  }
+  out
+}
+
+// `$for x in xs { ... }`: the body for each element, one after another.
+pub fn each[T, M](xs: Array[T], body: fn(T) -> Array[Html[M]]) -> Array[Html[M]] {
+  var out: Array[Html[M]] = []
+  for x in xs {
+    for n in body(x) {
+      out = out.push(n)
+    }
+  }
+  out
+}
+
+// ------------------------------------------------------------ HTML text
+
+// `h` as HTML text: text and attribute values escaped, events left out, and
+// elements that have no content written without a closing tag. A page whose
+// root is `<html>` starts with `<!DOCTYPE html>`.
+pub fn render[M](h: Html[M]) -> String = match h {
+  Element("html", _, _) => "<!DOCTYPE html>\n" + render_node(h)
+  _ => render_node(h)
+}
+
+fn render_node[M](h: Html[M]) -> String = match h {
+  Text(s) => escape(s)
+  Element(tag, attrs, children) => {
+    var out = "<" + tag
+    for a in attrs {
+      match a {
+        Prop(name, "") => {
+          out = out + " " + name
+        }
+        Prop(name, value) => {
+          out = out + " " + name + "=\"" + escape(value) + "\""
+        }
+        _ => {}
+      }
+    }
+    out = out + ">"
+    if is_void(tag) {
+      out
+    } else {
+      for c in children {
+        out = out + render_node(c)
+      }
+      out + "</" + tag + ">"
+    }
+  }
+}
+
+fn is_void(tag: String) -> Bool =
+  ["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"].contains(tag)
+
+fn escape(s: String) -> String {
+  var out = ""
+  for c in s.chars() {
+    out = out + match c {
+      '&' => "&amp;"
+      '<' => "&lt;"
+      '>' => "&gt;"
+      '"' => "&quot;"
+      _ => c.to_string()
+    }
+  }
+  out
+}

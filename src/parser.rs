@@ -2114,6 +2114,7 @@ impl Parser<'_> {
                     body: Box::new(match_params(body, patterns)?),
                 }
             }
+            Tok::MarkupOpen(_) => return self.markup_element(),
             Tok::StrStart(text) => {
                 self.bump();
                 let mut parts = Vec::new();
@@ -2715,6 +2716,314 @@ impl Parser<'_> {
         }
         self.bump();
         Ok(PatternKind::Struct(name, fields))
+    }
+}
+
+/// Markup (SPEC §10.4, a prototype), read into calls of `std/html`: an
+/// element is `html.element(tag, attributes, parts)`, where each part is an
+/// `Array[Html[M]]`; `$if` and `$match` give a part, `$for` is `html.each`.
+impl Parser<'_> {
+    /// The path `std/html` was imported under, which markup needs.
+    fn html_path(&self, span: Span) -> PResult<String> {
+        if self.packages.values().any(|p| p == "std/html") {
+            Ok("std/html".to_string())
+        } else {
+            Err(CompileError::new(
+                span,
+                "markup is made of `std/html`'s values: add `import \"std/html\"`",
+            ))
+        }
+    }
+
+    fn markup_element(&mut self) -> PResult<Expr> {
+        self.nested(Self::markup_element_here)
+    }
+
+    fn markup_element_here(&mut self) -> PResult<Expr> {
+        let span = self.span();
+        let Tok::MarkupOpen(tag) = self.bump().tok else {
+            unreachable!("markup_element at a tag");
+        };
+        let html = self.html_path(span)?;
+        let mut attrs = Vec::new();
+        let parts = loop {
+            match self.peek().clone() {
+                Tok::AttrName(name) => {
+                    let aspan = self.span();
+                    self.bump();
+                    attrs.push(self.markup_attr(&html, name, aspan)?);
+                }
+                Tok::SelfClose => {
+                    self.bump();
+                    break Vec::new();
+                }
+                Tok::TagEnd => {
+                    self.bump();
+                    let parts = self.markup_parts(&html)?;
+                    match self.bump().tok {
+                        Tok::MarkupClose(_) => break parts,
+                        _ => return Err(CompileError::new(span, format!("<{tag}> is not closed"))),
+                    }
+                }
+                _ => return Err(self.unexpected("an attribute, '>' or '/>'")),
+            }
+        };
+        let mk = |kind| Expr { kind, span };
+        Ok(mk(ExprKind::Call(
+            format!("{html}.element"),
+            vec![
+                mk(ExprKind::Str(tag)),
+                mk(ExprKind::List(attrs)),
+                mk(ExprKind::List(parts)),
+            ],
+        )))
+    }
+
+    /// An attribute, after its name: an `Option[Attr[M]]`.
+    fn markup_attr(&mut self, html: &str, name: String, span: Span) -> PResult<Expr> {
+        let mk = |kind| Expr { kind, span };
+        let some = |e: Expr| mk(ExprKind::Ctor("Some".to_string(), vec![e]));
+        let event = name.strip_prefix("on").map(str::to_string);
+        if !self.eat(&Tok::Assign) {
+            if event.is_some() {
+                return Err(CompileError::new(
+                    span,
+                    format!("{name} takes a message: {name}=${{...}}"),
+                ));
+            }
+            let prop = mk(ExprKind::Ctor(
+                format!("{html}.Prop"),
+                vec![mk(ExprKind::Str(name)), mk(ExprKind::Str(String::new()))],
+            ));
+            return Ok(some(prop));
+        }
+        if self.eat(&Tok::HoleOpen) {
+            let saved = std::mem::replace(&mut self.no_struct, false);
+            let value = self.expr();
+            self.no_struct = saved;
+            let value = value?;
+            self.expect(Tok::HoleClose, "'}'")?;
+            return Ok(match event {
+                Some(ev) if ev == "input" => {
+                    some(mk(ExprKind::Ctor(format!("{html}.OnInput"), vec![value])))
+                }
+                Some(ev) => some(mk(ExprKind::Ctor(
+                    format!("{html}.On"),
+                    vec![mk(ExprKind::Str(ev)), value],
+                ))),
+                None => mk(ExprKind::Call(
+                    format!("{html}.attr_of"),
+                    vec![mk(ExprKind::Str(name)), value],
+                )),
+            });
+        }
+        if event.is_some() {
+            return Err(CompileError::new(
+                span,
+                format!("{name} takes a message: {name}=${{...}}"),
+            ));
+        }
+        let text = self.primary()?;
+        Ok(some(mk(ExprKind::Ctor(
+            format!("{html}.Prop"),
+            vec![mk(ExprKind::Str(name)), text],
+        ))))
+    }
+
+    /// Content up to a closing tag or a body's `}`, which it leaves: the parts.
+    fn markup_parts(&mut self, html: &str) -> PResult<Vec<Expr>> {
+        let mut parts = Vec::new();
+        loop {
+            let span = self.span();
+            let mk = |kind| Expr { kind, span };
+            let part = match self.peek().clone() {
+                Tok::MarkupClose(_) | Tok::BodyClose => return Ok(parts),
+                Tok::Text(text) => {
+                    self.bump();
+                    let node = mk(ExprKind::Ctor(
+                        format!("{html}.Text"),
+                        vec![mk(ExprKind::Str(text))],
+                    ));
+                    mk(ExprKind::List(vec![node]))
+                }
+                Tok::MarkupOpen(_) => mk(ExprKind::List(vec![self.markup_element()?])),
+                Tok::HoleOpen => {
+                    self.bump();
+                    let saved = std::mem::replace(&mut self.no_struct, false);
+                    let value = self.expr();
+                    self.no_struct = saved;
+                    let value = value?;
+                    self.expect(Tok::HoleClose, "'}'")?;
+                    mk(ExprKind::Call(format!("{html}.nodes"), vec![value]))
+                }
+                Tok::MarkupIf => {
+                    self.bump();
+                    self.nested(|p| p.markup_if(html))?
+                }
+                Tok::MarkupFor => {
+                    self.bump();
+                    self.nested(|p| p.markup_for(html))?
+                }
+                Tok::MarkupMatch => {
+                    self.bump();
+                    self.nested(|p| p.markup_match(html))?
+                }
+                _ => return Err(self.unexpected("markup")),
+            };
+            parts.push(part);
+        }
+    }
+
+    /// `{ content }`: one part, `html.children([...])`.
+    fn markup_body(&mut self, html: &str) -> PResult<Expr> {
+        let span = self.expect(Tok::BodyOpen, "'{'")?;
+        let parts = self.markup_parts(html)?;
+        self.expect(Tok::BodyClose, "'}'")?;
+        let mk = |kind| Expr { kind, span };
+        Ok(mk(ExprKind::Call(
+            format!("{html}.children"),
+            vec![mk(ExprKind::List(parts))],
+        )))
+    }
+
+    fn block_of(e: Expr) -> Block {
+        Block {
+            stmts: Vec::new(),
+            span: e.span,
+            tail: Some(Box::new(e)),
+        }
+    }
+
+    /// After `$if` or `else if`: the condition, the body and any `else`.
+    fn markup_if(&mut self, html: &str) -> PResult<Expr> {
+        let span = self.span();
+        let saved = std::mem::replace(&mut self.no_struct, true);
+        let cond = self.expr();
+        self.no_struct = saved;
+        let cond = cond?;
+        let then = self.markup_body(html)?;
+        let otherwise = if self.eat(&Tok::Else) {
+            if self.eat(&Tok::If) {
+                self.markup_if(html)?
+            } else {
+                let body = self.markup_body(html)?;
+                Expr {
+                    span: body.span,
+                    kind: ExprKind::Block(Self::block_of(body)),
+                }
+            }
+        } else {
+            Expr {
+                span,
+                kind: ExprKind::Block(Self::block_of(Expr {
+                    span,
+                    kind: ExprKind::List(Vec::new()),
+                })),
+            }
+        };
+        Ok(Expr {
+            span,
+            kind: ExprKind::If(
+                Box::new(cond),
+                Self::block_of(then),
+                Some(Box::new(otherwise)),
+            ),
+        })
+    }
+
+    /// After `$for`: `pattern in list [key expr] { content }`, as
+    /// `html.each(list, fn(pattern) { ... })`. The key is read, not used yet.
+    fn markup_for(&mut self, html: &str) -> PResult<Expr> {
+        let span = self.span();
+        let mut patterns = Vec::new();
+        let (name, pspan) = if self.at_param_pattern() {
+            self.param_pattern(0, &mut patterns)?
+        } else {
+            self.binding("a name for each element")?
+        };
+        self.expect(Tok::In, "`in`")?;
+        let saved = std::mem::replace(&mut self.no_struct, true);
+        let list = self.expr();
+        let key = match list {
+            Ok(_) if matches!(self.peek(), Tok::Lower(w) if w == "key") => {
+                self.bump();
+                Some(self.expr())
+            }
+            _ => None,
+        };
+        self.no_struct = saved;
+        let list = list?;
+        if let Some(key) = key {
+            key?;
+        }
+        let body = self.markup_body(html)?;
+        let body = Expr {
+            span: body.span,
+            kind: ExprKind::Block(Self::block_of(body)),
+        };
+        let lambda = Expr {
+            span,
+            kind: ExprKind::Lambda {
+                params: vec![(name, None, pspan)],
+                ret: None,
+                effects: Vec::new(),
+                body: Box::new(match_params(body, patterns)?),
+            },
+        };
+        Ok(Expr {
+            span,
+            kind: ExprKind::Call(format!("{html}.each"), vec![list, lambda]),
+        })
+    }
+
+    /// After `$match`: the value and its arms, each an element or a body.
+    fn markup_match(&mut self, html: &str) -> PResult<Expr> {
+        let span = self.span();
+        let saved = std::mem::replace(&mut self.no_struct, true);
+        let value = self.expr();
+        self.no_struct = saved;
+        let value = value?;
+        self.expect(Tok::LBrace, "'{'")?;
+        let saved = std::mem::replace(&mut self.no_struct, false);
+        let mut arms = Vec::new();
+        self.skip_separators();
+        while self.peek() != &Tok::RBrace {
+            let aspan = self.span();
+            let pat = self.pattern()?;
+            let guard = if self.eat(&Tok::If) {
+                Some(self.expr()?)
+            } else {
+                None
+            };
+            self.expect(Tok::FatArrow, "'=>'")?;
+            let body = match self.peek() {
+                Tok::MarkupOpen(_) => {
+                    let e = self.markup_element()?;
+                    Expr {
+                        span: e.span,
+                        kind: ExprKind::List(vec![e]),
+                    }
+                }
+                Tok::BodyOpen => self.markup_body(html)?,
+                _ => return Err(self.unexpected("an element or a '{' body")),
+            };
+            arms.push(Arm {
+                pat,
+                guard,
+                body,
+                span: aspan,
+            });
+            if !matches!(self.peek(), Tok::Semi | Tok::Comma | Tok::RBrace) {
+                return Err(self.unexpected("',' or a new line"));
+            }
+            self.skip_separators();
+        }
+        self.bump();
+        self.no_struct = saved;
+        Ok(Expr {
+            span,
+            kind: ExprKind::Match(Box::new(value), arms),
+        })
     }
 }
 

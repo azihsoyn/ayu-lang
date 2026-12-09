@@ -98,6 +98,29 @@ pub enum Tok {
     OrOr,
     /// `|>`: `x |> f(a)` is `f(x, a)`.
     Pipe,
+    // Markup (SPEC §10.4, a prototype): `<p class="x">${v}</p>`.
+    /// `<name`: an element starts.
+    MarkupOpen(String),
+    /// An attribute's name inside an opening tag.
+    AttrName(String),
+    /// The `>` that ends an opening tag; the element's content follows.
+    TagEnd,
+    /// `/>`: an element without content.
+    SelfClose,
+    /// `</name>`.
+    MarkupClose(String),
+    /// Text in an element or a body, with its character references decoded.
+    Text(String),
+    /// `${` in markup: a value, up to the matching [`Tok::HoleClose`].
+    HoleOpen,
+    HoleClose,
+    /// `$if`, `$for` and `$match` in markup.
+    MarkupIf,
+    MarkupFor,
+    MarkupMatch,
+    /// The braces around a control's body, which holds markup.
+    BodyOpen,
+    BodyClose,
     Eof,
 }
 
@@ -131,7 +154,435 @@ fn ends_statement(tok: &Tok) -> bool {
             | Tok::RParen
             | Tok::RBracket
             | Tok::RBrace
+            | Tok::MarkupClose(_)
+            | Tok::SelfClose
+            | Tok::BodyClose
     )
+}
+
+/// Elements that have no content and no closing tag.
+const VOID_ELEMENTS: &[&str] = &[
+    "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track",
+    "wbr",
+];
+
+/// The markers of `lex_file`'s stack of open brackets for markup. Inside a
+/// tag or content the lexer reads markup; in the others, Ayu code.
+mod mark {
+    /// In an opening tag, among its attributes.
+    pub const TAG: u8 = b'<';
+    /// In an element's content.
+    pub const CONTENT: u8 = b'c';
+    /// In a `${ ... }` of markup.
+    pub const HOLE: u8 = b'h';
+    /// In the head of `$if` or `else if`, up to its body's `{`.
+    pub const IF_HEAD: u8 = b'i';
+    /// In the head of `$for`.
+    pub const FOR_HEAD: u8 = b'f';
+    /// In the head of `$match`, up to the `{` of its arms.
+    pub const MATCH_HEAD: u8 = b'm';
+    /// Among the arms of a `$match`.
+    pub const ARMS: u8 = b'a';
+    /// In the body of an `$if` or an `else`, which an `else` may follow.
+    pub const IF_BODY: u8 = b'b';
+    /// In the body of a `$for` or of a `$match` arm.
+    pub const BODY: u8 = b'B';
+}
+
+/// Where the lexer is, for the markup functions below.
+struct At<'a> {
+    src: &'a str,
+    i: usize,
+    line: usize,
+    col: usize,
+    file: u32,
+}
+
+impl At<'_> {
+    fn span(&self) -> Span {
+        Span {
+            line: self.line,
+            col: self.col,
+            file: self.file,
+        }
+    }
+
+    fn rest(&self) -> &[u8] {
+        &self.src.as_bytes()[self.i..]
+    }
+
+    /// Moves `n` bytes on, counting lines and columns.
+    fn advance(&mut self, n: usize) {
+        for ch in self.src[self.i..self.i + n].chars() {
+            if ch == '\n' {
+                self.line += 1;
+                self.col = 1;
+            } else {
+                self.col += 1;
+            }
+        }
+        self.i += n;
+    }
+
+    fn push(&self, out: &mut Vec<Token>, tok: Tok, span: Span, start: usize) {
+        out.push(Token {
+            tok,
+            span,
+            start,
+            end: self.i,
+        });
+    }
+
+    fn error(&self, msg: impl Into<String>) -> CompileError {
+        CompileError::new(self.span(), msg.into())
+    }
+
+    /// A markup name (a tag or an attribute) here, if one starts here.
+    fn name(&self) -> Option<&str> {
+        let rest = self.rest();
+        if !rest.first().is_some_and(|b| b.is_ascii_alphabetic()) {
+            return None;
+        }
+        let n = rest
+            .iter()
+            .position(|b| !(b.is_ascii_alphanumeric() || *b == b'-'))
+            .unwrap_or(rest.len());
+        Some(&self.src[self.i..self.i + n])
+    }
+
+    /// Whether the keyword `word` is here, not followed by a name's character.
+    fn keyword(&self, word: &str) -> bool {
+        let rest = self.rest();
+        rest.starts_with(word.as_bytes())
+            && !rest
+                .get(word.len())
+                .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_')
+    }
+
+    fn skip_space(&mut self) {
+        let n = self
+            .rest()
+            .iter()
+            .position(|b| !b.is_ascii_whitespace())
+            .unwrap_or(self.rest().len());
+        self.advance(n);
+    }
+}
+
+/// `<name` at `at`: pushes the element's start and enters its tag.
+fn open_element(
+    at: &mut At,
+    out: &mut Vec<Token>,
+    brackets: &mut Vec<u8>,
+    tags: &mut Vec<String>,
+) -> Result<(), CompileError> {
+    let (span, start) = (at.span(), at.i);
+    at.advance(1);
+    let name = at.name().unwrap_or_default().to_string();
+    if name.bytes().any(|b| b.is_ascii_uppercase()) {
+        return Err(at.error(format!(
+            "<{name}>: a tag is an HTML element's name, in lowercase; a component is a function, called in a hole: ${{{}(...)}}",
+            name.to_lowercase()
+        )));
+    }
+    at.advance(name.len());
+    at.push(out, Tok::MarkupOpen(name.clone()), span, start);
+    brackets.push(mark::TAG);
+    tags.push(name);
+    Ok(())
+}
+
+/// One step inside an opening tag: an attribute, its `=` and its value's
+/// start, or the tag's end.
+fn markup_tag(
+    at: &mut At,
+    out: &mut Vec<Token>,
+    brackets: &mut Vec<u8>,
+    tags: &mut Vec<String>,
+) -> Result<(), CompileError> {
+    at.skip_space();
+    let (span, start) = (at.span(), at.i);
+    let tag = tags.last().cloned().unwrap_or_default();
+    let rest = at.rest();
+    if rest.starts_with(b"/>") {
+        at.advance(2);
+        at.push(out, Tok::SelfClose, span, start);
+        brackets.pop();
+        tags.pop();
+        return Ok(());
+    }
+    if rest.first() == Some(&b'>') {
+        if VOID_ELEMENTS.contains(&tag.as_str()) {
+            return Err(at.error(format!("<{tag}> has no content: write it <{tag} ... />")));
+        }
+        at.advance(1);
+        at.push(out, Tok::TagEnd, span, start);
+        *brackets.last_mut().unwrap() = mark::CONTENT;
+        if tag == "script" || tag == "style" {
+            raw_text(at, out, &tag)?;
+        }
+        return Ok(());
+    }
+    let Some(name) = at.name().map(str::to_string) else {
+        return Err(match rest.first() {
+            None => at.error(format!("<{tag}> is not closed")),
+            Some(_) => at.error(format!("expected an attribute, '>' or '/>' in <{tag}>")),
+        });
+    };
+    if name.bytes().any(|b| b.is_ascii_uppercase()) {
+        let fix = match name.as_str() {
+            "className" => "class".to_string(),
+            "htmlFor" => "for".to_string(),
+            other => other.to_lowercase(),
+        };
+        return Err(at.error(format!(
+            "{name}: an attribute's name is HTML's, in lowercase: {fix}"
+        )));
+    }
+    at.advance(name.len());
+    at.push(out, Tok::AttrName(name.clone()), span, start);
+    let save = (at.i, at.line, at.col);
+    at.skip_space();
+    if at.rest().first() != Some(&b'=') {
+        (at.i, at.line, at.col) = save;
+        return Ok(());
+    }
+    let (span, start) = (at.span(), at.i);
+    at.advance(1);
+    at.push(out, Tok::Assign, span, start);
+    at.skip_space();
+    let (span, start) = (at.span(), at.i);
+    let rest = at.rest();
+    if rest.first() == Some(&b'"') {
+        let (text, next, interp) = scan_string(at.src, at.i + 1, span)?;
+        let n = next - at.i;
+        at.advance(n);
+        let tok = if interp {
+            brackets.push(b'$');
+            Tok::StrStart(text)
+        } else {
+            Tok::Str(text)
+        };
+        at.push(out, tok, span, start);
+        return Ok(());
+    }
+    if rest.starts_with(b"${") {
+        at.advance(2);
+        at.push(out, Tok::HoleOpen, span, start);
+        brackets.push(mark::HOLE);
+        return Ok(());
+    }
+    Err(at.error(format!("{name}= takes \"text\" or ${{expression}}")))
+}
+
+/// The text of a `<script>` or `<style>`, up to its closing tag, as it is.
+fn raw_text(at: &mut At, out: &mut Vec<Token>, tag: &str) -> Result<(), CompileError> {
+    let close = format!("</{tag}>");
+    let Some(n) = at.src[at.i..].find(&close) else {
+        return Err(at.error(format!("<{tag}> is not closed")));
+    };
+    if n > 0 {
+        let (span, start) = (at.span(), at.i);
+        let text = at.src[at.i..at.i + n].to_string();
+        at.advance(n);
+        at.push(out, Tok::Text(text), span, start);
+    }
+    Ok(())
+}
+
+/// `&name;` or `&#digits;` at `at`: the character it stands for.
+fn reference(at: &mut At) -> Result<char, CompileError> {
+    let rest = &at.src[at.i..];
+    let Some(end) = rest.find(';').filter(|&n| n <= 10) else {
+        return Err(at.error("'&' in text: write &amp;"));
+    };
+    let name = &rest[1..end];
+    let ch = match name {
+        "amp" => Some('&'),
+        "lt" => Some('<'),
+        "gt" => Some('>'),
+        "quot" => Some('"'),
+        "nbsp" => Some('\u{a0}'),
+        _ if name.starts_with('#') => name[1..].parse::<u32>().ok().and_then(char::from_u32),
+        _ => None,
+    };
+    let Some(ch) = ch else {
+        return Err(at.error(format!(
+            "&{name}; is not a reference markup knows: use &amp; &lt; &gt; &quot; &nbsp; or &#digits;"
+        )));
+    };
+    at.advance(end + 1);
+    Ok(ch)
+}
+
+/// Whether text is kept exactly as written here: inside `<pre>` or `<textarea>`.
+fn preformatted(tags: &[String]) -> bool {
+    tags.iter().any(|t| t == "pre" || t == "textarea")
+}
+
+/// Text as markup shows it: whitespace that holds a line break at either
+/// end is dropped, so indenting markup changes nothing.
+fn trim_text(text: &str, exact: bool) -> &str {
+    if exact {
+        return text;
+    }
+    let mut t = text;
+    let lead = t.len() - t.trim_start().len();
+    if t[..lead].contains('\n') {
+        t = &t[lead..];
+    }
+    let trail = t.len() - t.trim_end().len();
+    if t[t.len() - trail..].contains('\n') {
+        t = &t[..t.len() - trail];
+    }
+    t
+}
+
+/// One step in content: a run of text, a tag, a hole, a control, or the
+/// end of the element or body.
+fn markup_content(
+    at: &mut At,
+    out: &mut Vec<Token>,
+    brackets: &mut Vec<u8>,
+    tags: &mut Vec<String>,
+) -> Result<(), CompileError> {
+    let here = *brackets.last().unwrap();
+    let (span, start) = (at.span(), at.i);
+    let mut text = String::new();
+    loop {
+        let rest = at.rest();
+        let stop = match rest.first() {
+            None => true,
+            Some(b'<') => true,
+            Some(b'$') => {
+                rest.get(1) == Some(&b'{')
+                    || ["if", "for", "match"].iter().any(|w| {
+                        rest[1..].starts_with(w.as_bytes())
+                            && !rest
+                                .get(1 + w.len())
+                                .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_')
+                    })
+            }
+            Some(b'}') => here != mark::CONTENT,
+            _ => false,
+        };
+        if stop {
+            break;
+        }
+        if rest[0] == b'&' {
+            text.push(reference(at)?);
+            continue;
+        }
+        let ch = at.src[at.i..].chars().next().unwrap();
+        text.push(ch);
+        at.advance(ch.len_utf8());
+    }
+    let shown = trim_text(&text, preformatted(tags));
+    if !shown.is_empty() {
+        let shown = shown.to_string();
+        at.push(out, Tok::Text(shown), span, start);
+        return Ok(());
+    }
+    let (span, start) = (at.span(), at.i);
+    let rest = at.rest();
+    match rest.first() {
+        None => {
+            let tag = tags.last().cloned().unwrap_or_default();
+            Err(if here == mark::CONTENT {
+                at.error(format!("<{tag}> is not closed"))
+            } else {
+                at.error("a markup body's '{' is not closed")
+            })
+        }
+        Some(b'<') if rest.starts_with(b"<!--") => {
+            let Some(n) = at.src[at.i..].find("-->") else {
+                return Err(at.error("a comment <!-- is not closed"));
+            };
+            at.advance(n + 3);
+            Ok(())
+        }
+        Some(b'<') if rest.get(1) == Some(&b'/') => {
+            let after = &at.src[at.i + 2..];
+            let n = after
+                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+                .unwrap_or(after.len());
+            let name = after[..n].to_string();
+            let tail = &after[n..];
+            let gt = tail.len() - tail.trim_start().len();
+            if !tail[gt..].starts_with('>') {
+                return Err(at.error(format!("expected '>' after </{name}")));
+            }
+            if here != mark::CONTENT {
+                return Err(at.error(format!("</{name}> inside a body: its '}}' comes first")));
+            }
+            let open = tags.last().cloned().unwrap_or_default();
+            if name != open {
+                return Err(at.error(format!("expected </{open}>, found </{name}>")));
+            }
+            at.advance(2 + n + gt + 1);
+            at.push(out, Tok::MarkupClose(name), span, start);
+            brackets.pop();
+            tags.pop();
+            Ok(())
+        }
+        Some(b'<') if rest.get(1).is_some_and(|b| b.is_ascii_alphabetic()) => {
+            open_element(at, out, brackets, tags)
+        }
+        Some(b'<') => Err(at.error("'<' in text: write &lt;")),
+        Some(b'$') if rest.get(1) == Some(&b'{') => {
+            at.advance(2);
+            at.push(out, Tok::HoleOpen, span, start);
+            brackets.push(mark::HOLE);
+            Ok(())
+        }
+        Some(b'$') => {
+            at.advance(1);
+            let (tok, mark, len) = if at.keyword("if") {
+                (Tok::MarkupIf, mark::IF_HEAD, 2)
+            } else if at.keyword("for") {
+                (Tok::MarkupFor, mark::FOR_HEAD, 3)
+            } else {
+                (Tok::MarkupMatch, mark::MATCH_HEAD, 5)
+            };
+            at.advance(len);
+            at.push(out, tok, span, start);
+            brackets.push(mark);
+            Ok(())
+        }
+        _ => {
+            // `}`, the end of a body.
+            at.advance(1);
+            at.push(out, Tok::BodyClose, span, start);
+            brackets.pop();
+            if here != mark::IF_BODY {
+                return Ok(());
+            }
+            let save = (at.i, at.line, at.col);
+            at.skip_space();
+            if !at.keyword("else") {
+                (at.i, at.line, at.col) = save;
+                return Ok(());
+            }
+            let (span, start) = (at.span(), at.i);
+            at.advance(4);
+            at.push(out, Tok::Else, span, start);
+            at.skip_space();
+            let (span, start) = (at.span(), at.i);
+            if at.keyword("if") {
+                at.advance(2);
+                at.push(out, Tok::If, span, start);
+                brackets.push(mark::IF_HEAD);
+                return Ok(());
+            }
+            if at.rest().first() != Some(&b'{') {
+                return Err(at.error("expected '{' or `if` after `else`"));
+            }
+            at.advance(1);
+            at.push(out, Tok::BodyOpen, span, start);
+            brackets.push(mark::IF_BODY);
+            Ok(())
+        }
+    }
 }
 
 /// Scans string text from byte `i` (just after `"` or the `}` of an
@@ -259,16 +710,42 @@ pub fn lex(src: &str) -> Result<Vec<Token>, CompileError> {
 pub fn lex_file(src: &str, file: u32) -> Result<Vec<Token>, CompileError> {
     let bytes = src.as_bytes();
     let mut out: Vec<Token> = Vec::new();
-    // Stack of open brackets: b'(' , b'[' or b'{', and b'$' for `${`.
+    // Stack of open brackets: b'(' , b'[' or b'{', and b'$' for `${`; in
+    // markup, the markers of `mark`, with the open elements' names in `tags`.
     let mut brackets: Vec<u8> = Vec::new();
+    let mut tags: Vec<String> = Vec::new();
     let mut i = 0;
     let mut line = 1;
     let mut col = 1;
 
-    let newline_significant =
-        |brackets: &Vec<u8>| !matches!(brackets.last(), Some(b'(' | b'[' | b'$'));
+    let newline_significant = |brackets: &Vec<u8>| {
+        !matches!(
+            brackets.last().copied(),
+            Some(
+                b'(' | b'[' | b'$' | mark::HOLE | mark::IF_HEAD | mark::FOR_HEAD | mark::MATCH_HEAD
+            )
+        )
+    };
 
     while i < bytes.len() {
+        if let Some(&m) = brackets.last()
+            && matches!(m, mark::TAG | mark::CONTENT | mark::IF_BODY | mark::BODY)
+        {
+            let mut at = At {
+                src,
+                i,
+                line,
+                col,
+                file,
+            };
+            if m == mark::TAG {
+                markup_tag(&mut at, &mut out, &mut brackets, &mut tags)?;
+            } else {
+                markup_content(&mut at, &mut out, &mut brackets, &mut tags)?;
+            }
+            (i, line, col) = (at.i, at.line, at.col);
+            continue;
+        }
         let c = bytes[i];
         let span = Span { line, col, file };
 
@@ -490,6 +967,52 @@ pub fn lex_file(src: &str, file: u32) -> Result<Vec<Token>, CompileError> {
                 start,
                 end: i,
             });
+            continue;
+        }
+
+        // `<` and a letter where an expression starts: an element.
+        if c == b'<'
+            && bytes.get(i + 1).is_some_and(u8::is_ascii_alphabetic)
+            && out
+                .last()
+                .is_none_or(|t| !ends_statement(&t.tok) || t.tok == Tok::Return)
+        {
+            let mut at = At {
+                src,
+                i,
+                line,
+                col,
+                file,
+            };
+            open_element(&mut at, &mut out, &mut brackets, &mut tags)?;
+            (i, line, col) = (at.i, at.line, at.col);
+            continue;
+        }
+        let markup_tok = match (c, brackets.last().copied()) {
+            (b'}', Some(mark::HOLE)) => Some((Tok::HoleClose, None)),
+            (b'}', Some(mark::ARMS)) => Some((Tok::RBrace, None)),
+            (b'{', Some(mark::IF_HEAD)) => Some((Tok::BodyOpen, Some(mark::IF_BODY))),
+            (b'{', Some(mark::FOR_HEAD)) => Some((Tok::BodyOpen, Some(mark::BODY))),
+            (b'{', Some(mark::MATCH_HEAD)) => Some((Tok::LBrace, Some(mark::ARMS))),
+            (b'{', Some(mark::ARMS)) if out.last().is_some_and(|t| t.tok == Tok::FatArrow) => {
+                brackets.push(mark::ARMS);
+                Some((Tok::BodyOpen, Some(mark::BODY)))
+            }
+            _ => None,
+        };
+        if let Some((tok, next)) = markup_tok {
+            brackets.pop();
+            if let Some(m) = next {
+                brackets.push(m);
+            }
+            out.push(Token {
+                tok,
+                span,
+                start: i,
+                end: i + 1,
+            });
+            i += 1;
+            col += 1;
             continue;
         }
 

@@ -30,6 +30,11 @@ use crate::lexer::{self, Tok, Token};
 /// or a bug of the formatter (it would change the tokens).
 pub fn format(src: &str) -> Result<String, CompileError> {
     let tokens = lexer::lex(src)?;
+    // Markup (a prototype) is not laid out yet: a file with any is left as
+    // it is.
+    if tokens.iter().any(|t| matches!(t.tok, Tok::MarkupOpen(_))) {
+        return Ok(src.to_string());
+    }
     let units = units(&tokens);
     // The blocks whose `{` and `}` are on different lines: they get lines of
     // their own.

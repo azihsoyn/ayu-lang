@@ -1586,7 +1586,16 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
     let closures = (program.funcs.len() - first_closure) as u64;
     // Slots: the closure bodies, then (with reference counting) their environment drops.
     let slots = if rc.is_some() { 2 * closures } else { closures };
-    if closures > 0 {
+    // Dropping a function value calls through the table. A program that makes
+    // no closure has no such value to drop, but may still have the drop (for
+    // a type that can hold one, as `Attr` of std/html), so it gets an empty
+    // table for the module to validate.
+    let drops_fns = rc.as_ref().is_some_and(|rc| {
+        rc.order
+            .iter()
+            .any(|t| matches!(rc.types.kind(*t), TyKind::Fn(..)))
+    });
+    if closures > 0 || drops_fns {
         let mut tables = TableSection::new();
         tables.table(TableType {
             element_type: RefType::FUNCREF,

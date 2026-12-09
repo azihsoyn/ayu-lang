@@ -1291,11 +1291,10 @@ pub enum ArrayOp {
     RawString,
     /// `(b: Bytes, from, x, y, lo, hi) -> Int`: the index of the first byte
     /// at or after `from` that is `x` or `y`, or below `lo`, or `hi` or
-    /// above; the length where there is none. For the prelude and the
-    /// standard packages, whose scanners look for the end of a run of plain
-    /// bytes (ASCII in `decode_utf8`; up to a quote, a backslash or a
-    /// control character in a JSON string): the module looks at 16 bytes
-    /// at a time.
+    /// above; the length where there is none. For the prelude, whose
+    /// `decode_utf8` looks for the end of a run of ASCII (a scanner for a
+    /// JSON string would look for a quote, a backslash or a control
+    /// character the same way): the module looks at 16 bytes at a time.
     Scan,
 }
 

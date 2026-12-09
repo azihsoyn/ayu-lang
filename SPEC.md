@@ -3362,8 +3362,12 @@ Ordinary builds do not include the shim and pay nothing for it.
     by the string's length, then among the literals of that length by their first
     bytes, halving each time, and jumps to it, so it costs by the logarithm of the
     number of arms (6 million lookups among 10 names take 32 ms and among 1,000 take
-    54). The arm taken is the one trying them in the order written would take; the
-    arms after the literals are tried in turn.
+    54). A `match` on an `Int` or a `Char` does the same: where the literals lie
+    close together (the days of a week, the letters) the value is the index of a
+    jump table, and where they do not the arm is found by halving (6 million
+    lookups among 1,000 numbers take 53 ms and 65, where trying each took 2,000 and
+    4,700). The arm taken is the one trying them in the order written would take;
+    the arms after the literals are tried in turn.
   - **Arguments that read the same variable.** Arguments run left to right, so in
     `a.set(i, a.at(i) + 1)` the first `a` is not its last use, and `set` would get a
     shared array and copy it. When a variable passed to a call is read by another of its

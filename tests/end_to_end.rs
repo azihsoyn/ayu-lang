@@ -18209,3 +18209,184 @@ pub fn main() with Stdio {{
         ["1 2 0 0", "alpha!. betabeta. g d. empty. alphb?."]
     );
 }
+
+/// A `match` on an `Int` or a `Char` whose first arms are literals jumps to
+/// the arm: by a table indexed by the value where the literals lie close
+/// together, by halving where they do not (SPEC §9). It takes the arm that
+/// trying them in turn would: for values below, between and above the
+/// literals, the largest `Int` and the smallest that can be written, a
+/// literal written twice, and
+/// arms with a guard or a binding after the literals.
+#[test]
+fn a_match_on_numbers_finds_the_arm_trying_them_in_turn_would() {
+    // Close together with gaps, negative, around zero; far apart, with the
+    // ends of the range; and each kind in an order that is not sorted.
+    let close: Vec<i64> = (-40..90).filter(|v| v % 5 != 3).collect();
+    let mut apart: Vec<i64> = (0..70)
+        .map(|i| i * i * i * 1_000_003 - 9_000_000_000)
+        .collect();
+    // (The smallest `Int` of all has no literal.)
+    apart.extend([i64::MAX, i64::MIN + 1, i64::MAX - 1, 0, -1, 1]);
+    let few_wide: Vec<i64> = vec![i64::MIN + 1, -1, 0, i64::MAX];
+    let chars_close: Vec<char> = ('!'..='~')
+        .filter(|c| *c != 'q' && *c != '\\' && *c != '\'')
+        .collect();
+    let chars_apart: Vec<char> = [
+        'a',
+        'é',
+        'あ',
+        '日',
+        '本',
+        '語',
+        '\u{10ffff}',
+        'A',
+        '😀',
+        'z',
+        '0',
+    ]
+    .into_iter()
+    .collect();
+    let shuffled = |n: usize| {
+        let step = [7, 11, 13]
+            .into_iter()
+            .find(|s| !n.is_multiple_of(*s))
+            .unwrap();
+        (0..n).map(move |i| i * step % n)
+    };
+    let int_arms = |vs: &[i64]| -> String {
+        shuffled(vs.len())
+            .map(|i| format!("  {} => {i}\n", vs[i]))
+            .collect()
+    };
+    let char_arms = |vs: &[char]| -> String {
+        shuffled(vs.len())
+            .map(|i| format!("  '{}' => {i}\n", vs[i]))
+            .collect()
+    };
+    let ints = |vs: &[i64]| {
+        vs.iter()
+            .map(|v| v.to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let chars = |vs: &[char]| {
+        vs.iter()
+            .map(|c| format!("'{c}'"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    // What is asked: each literal and its neighbours.
+    let asked = |vs: &[i64]| {
+        let mut out: Vec<i64> = Vec::new();
+        for v in vs {
+            out.extend([*v, v.wrapping_sub(1), v.wrapping_add(1), v.wrapping_mul(2)]);
+        }
+        out.extend([i64::MAX, 4_294_967_296, -4_294_967_296, 4_294_967_296 + 5]);
+        out.retain(|v| *v != i64::MIN);
+        ints(&out)
+    };
+    let src = format!(
+        r#"
+fn near(k: Int) -> Int = match k {{
+{close}  {again} => -5
+  n if n == 1000 => -2
+  _ => -1
+}}
+
+fn apart(k: Int) -> Int = match k {{
+{apart}  {again_apart} => -5
+  n if n == 1000 => -2
+  _ => -1
+}}
+
+fn wide(k: Int) -> Int = match k {{
+{few_wide}  _ => -1
+}}
+
+fn letter(c: Char) -> Int = match c {{
+{chars_close}  'q' if c.to_int() > 0 => -2
+  _ => -1
+}}
+
+fn glyph(c: Char) -> Int = match c {{
+{chars_apart}  other if other.to_int() == 955 => -2
+  _ => -1
+}}
+
+fn slow(k: Int, keys: Array[Int]) -> Int {{
+  for (i, key) in keys.enumerate() {{
+    if k == key {{
+      return i
+    }}
+  }}
+  if k == 1000 {{ -2 }} else {{ -1 }}
+}}
+
+fn slow_char(c: Char, keys: Array[Char], other: Char) -> Int {{
+  for (i, key) in keys.enumerate() {{
+    if c == key {{
+      return i
+    }}
+  }}
+  if c == other {{ -2 }} else {{ -1 }}
+}}
+
+pub fn main() with Stdio {{
+  var tried = 0
+  var wrong = 0
+  let close_keys = [{close_keys}]
+  for k in [{close_asked}, 1000] {{
+    tried = tried + 1
+    if near(k) != slow(k, close_keys) {{
+      wrong = wrong + 1
+      print("close ${{k}}: ${{near(k)}}")
+    }}
+  }}
+  let apart_keys = [{apart_keys}]
+  for k in [{apart_asked}, 1000] {{
+    tried = tried + 1
+    if apart(k) != slow(k, apart_keys) {{
+      wrong = wrong + 1
+      print("apart ${{k}}: ${{apart(k)}}")
+    }}
+  }}
+  let wide_keys = [{wide_keys}]
+  for k in [{wide_asked}] {{
+    tried = tried + 1
+    if wide(k) != slow(k, wide_keys) && !(k == 1000 && wide(k) == -1) {{
+      wrong = wrong + 1
+      print("wide ${{k}}: ${{wide(k)}}")
+    }}
+  }}
+  let letters = [{letters}]
+  let glyphs = [{glyphs}]
+  for c in [{letters}, {glyphs}, 'q', 'λ', ' ', '\n', '\u{{7f}}', '\u{{80}}', '\u{{10fffe}}', 'b', 'か'] {{
+    tried = tried + 2
+    if letter(c) != slow_char(c, letters, 'q') || glyph(c) != slow_char(c, glyphs, 'λ') {{
+      wrong = wrong + 1
+      print("char ${{c}}: ${{letter(c)}} ${{glyph(c)}}")
+    }}
+  }}
+  print("${{tried}} ${{wrong}}")
+}}
+"#,
+        close = int_arms(&close),
+        again = close[4],
+        apart = int_arms(&apart),
+        again_apart = apart[4],
+        few_wide = int_arms(&few_wide),
+        chars_close = char_arms(&chars_close),
+        chars_apart = char_arms(&chars_apart),
+        close_keys = ints(&close),
+        close_asked = asked(&close),
+        apart_keys = ints(&apart),
+        apart_asked = asked(&apart),
+        wide_keys = ints(&few_wide),
+        wide_asked = asked(&few_wide),
+        letters = chars(&chars_close),
+        glyphs = chars(&chars_apart),
+    );
+    let out = lines(&src);
+    let counts: Vec<usize> = out[0].split(' ').map(|n| n.parse().unwrap()).collect();
+    assert!(counts[0] >= 900 && counts[1] == 0, "{out:?}");
+}

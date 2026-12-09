@@ -158,6 +158,105 @@ fn find_child[M](children: Array[Html[M]], k: Int) -> Result[Attr[M], Int] {
   Err(left)
 }
 
+// ------------------------------------------------------------ screens
+
+// A page an app reaches (`screens`): its HTML, and what a person does from
+// the start to reach it, as `click button "add"` or `type "milk" into input
+// "What needs doing?"`.
+pub struct Screen {
+  html: String
+  steps: Array[String]
+}
+
+// The pages an app reaches from `state`, each once, with the shortest way to
+// it: from each page, every handler on it is used (an `oninput` once for each
+// of `texts`), up to `depth` steps, without a browser. `update` and `view`
+// are pure, so this is what the app does, not what a test happened to try
+// (SPEC §10.8, a prototype).
+pub fn screens[S, M](state: S, update: fn(S, M) -> S, view: fn(S) -> Html[M], texts: Array[String], depth: Int) -> Array[Screen] {
+  let first = view(state)
+  var seen: Array[String] = [render(first)]
+  var found: Array[Screen] = [Screen { html: render(first), steps: [] }]
+  var level: Array[(S, Array[String])] = [(state, [])]
+  var d = 0
+  while d < depth {
+    var next: Array[(S, Array[String])] = []
+    for (s, steps) in level {
+      for (msg, what) in actions(view(s), texts) {
+        let after = update(s, msg)
+        let html = render(view(after))
+        if !seen.contains(html) {
+          let path = steps.push(what)
+          seen = seen.push(html)
+          found = found.push(Screen { html: html, steps: path })
+          next = next.push((after, path))
+        }
+      }
+    }
+    level = next
+    d = d + 1
+  }
+  found
+}
+
+// Every message the page `h` can send, with what a person does to send it.
+fn actions[M](h: Html[M], texts: Array[String]) -> Array[(M, String)] = match h {
+  Text(_) => []
+  Element(tag, attrs, children) => {
+    var out: Array[(M, String)] = []
+    let name = accessible_name(h)
+    for a in attrs {
+      match a {
+        On(event, msg) => {
+          out = out.push((msg, "${event} ${tag} \"${name}\""))
+        }
+        OnInput(make) => {
+          for t in texts {
+            out = out.push((make(t), "type \"${t}\" into ${tag} \"${name}\""))
+          }
+        }
+        _ => {}
+      }
+    }
+    for c in children {
+      for x in actions(c, texts) {
+        out = out.push(x)
+      }
+    }
+    out
+  }
+}
+
+// What names an element for a person: its `aria-label`, its text, or its
+// `placeholder` (a rough part of the Accessible Name Computation).
+fn accessible_name[M](h: Html[M]) -> String = match h {
+  Text(s) => s
+  Element(_, attrs, children) => {
+    var label = ""
+    var placeholder = ""
+    for a in attrs {
+      match a {
+        Prop("aria-label", v) => {
+          label = v
+        }
+        Prop("placeholder", v) => {
+          placeholder = v
+        }
+        _ => {}
+      }
+    }
+    if label != "" {
+      label
+    } else {
+      var text = ""
+      for c in children {
+        text = text + accessible_name(c)
+      }
+      if text.trim() != "" { text.trim() } else { placeholder }
+    }
+  }
+}
+
 // ------------------------------------------------------------ elements
 
 pub fn el[M](tag: String, attrs: Array[Attr[M]], children: Array[Html[M]]) -> Html[M] =

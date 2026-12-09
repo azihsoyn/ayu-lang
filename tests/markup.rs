@@ -462,3 +462,51 @@ pub fn main() with Stdio {
         "{err}"
     );
 }
+
+#[test]
+fn screens_lists_the_pages_an_app_reaches() {
+    // From the start, every handler on each page is used (an input with each
+    // sample text), and each page found once, with the shortest way to it.
+    let src = r#"import "std/html"
+
+enum Msg { Inc, Reset, Named(String) }
+
+struct Model { n: Int, name: String }
+
+fn update(m: Model, msg: Msg) -> Model = match msg {
+  Inc => Model { n: if m.n < 2 { m.n + 1 } else { m.n }, name: m.name }
+  Reset => Model { n: 0, name: m.name }
+  Named(s) => Model { n: m.n, name: s }
+}
+
+fn view(m: Model) -> html.Html[Msg] =
+  <div>
+    <input aria-label="Name" oninput=${fn(s: String) -> Msg { Named(s) }} />
+    <p>${m.name} ${m.n}</p>
+    <button onclick=${Inc}>more</button>
+    $if m.n > 0 {
+      <button onclick=${Reset}>reset</button>
+    }
+  </div>
+
+pub fn main() with Stdio {
+  for s in html.screens(Model { n: 0, name: "" }, update, view, ["Ann"], 5) {
+    print("${s.steps.join(", ")} | ${s.html}")
+  }
+}
+"#;
+    let out = printed("screens", src);
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(
+        lines,
+        [
+            r#" | <div><input aria-label="Name"><p> 0</p><button>more</button></div>"#,
+            r#"type "Ann" into input "Name" | <div><input aria-label="Name"><p>Ann 0</p><button>more</button></div>"#,
+            r#"click button "more" | <div><input aria-label="Name"><p> 1</p><button>more</button><button>reset</button></div>"#,
+            r#"type "Ann" into input "Name", click button "more" | <div><input aria-label="Name"><p>Ann 1</p><button>more</button><button>reset</button></div>"#,
+            r#"click button "more", click button "more" | <div><input aria-label="Name"><p> 2</p><button>more</button><button>reset</button></div>"#,
+            r#"type "Ann" into input "Name", click button "more", click button "more" | <div><input aria-label="Name"><p>Ann 2</p><button>more</button><button>reset</button></div>"#,
+        ],
+        "{out}"
+    );
+}

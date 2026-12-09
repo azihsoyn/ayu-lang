@@ -50,45 +50,54 @@ pub fn decode_url(text: String) -> Result[Bytes, Error] = decoded(text, 45, 95, 
 
 // The digit for six bits, `c62` and `c63` being the last two of the
 // alphabet.
-fn digit(n: Int, c62: Int, c63: Int) -> Int =
-  if n < 26 { n + 65 } else if n < 52 { n + 71 } else if n < 62 { n - 4 } else if n == 62 { c62 } else { c63 }
+fn digit(n: Int, c62: Int, c63: Int) -> Int
+  requires 0 <= n && n < 64 && 0 <= c62 && c62 <= 127 && 0 <= c63 && c63 <= 127
+  ensures 0 <= result && result <= 127
+  =
+    if n < 26 { n + 65 } else if n < 52 { n + 71 } else if n < 62 { n - 4 } else if n == 62 { c62 } else { c63 }
 
 // The six bits of the digit `c`, or -1 if it is not one.
-fn value(c: Int, c62: Int, c63: Int) -> Int =
-  if c >= 65 && c <= 90 {
-    c - 65
-  } else if c >= 97 && c <= 122 {
-    c - 71
-  } else if c >= 48 && c <= 57 {
-    c + 4
-  } else if c == c62 {
-    62
-  } else if c == c63 {
-    63
-  } else {
-    -1
-  }
+fn value(c: Int, c62: Int, c63: Int) -> Int
+  ensures -1 <= result && result <= 63
+  =
+    if c >= 65 && c <= 90 {
+      c - 65
+    } else if c >= 97 && c <= 122 {
+      c - 71
+    } else if c >= 48 && c <= 57 {
+      c + 4
+    } else if c == c62 {
+      62
+    } else if c == c63 {
+      63
+    } else {
+      -1
+    }
 
-fn encoded(data: Bytes, c62: Int, c63: Int, padded: Bool) -> String {
+fn encoded(data: Bytes, c62: Int, c63: Int, padded: Bool) -> String
+  requires 0 <= c62 && c62 <= 127 && 0 <= c63 && c63 <= 127
+{
   let n = data.len()
   var out = Bytes.new()
   var i = 0
   // Three bytes are 24 bits: four digits of six.
-  while i + 2 < n {
+  while i + 2 < n
+    invariant 0 <= i && i <= n
+  {
     let x = data.at(i).shift_left(16).bit_or(data.at(i + 1).shift_left(8)).bit_or(data.at(i + 2))
-    out = out.push(digit(x.shift_right(18), c62, c63)).push(digit(x.shift_right(12).bit_and(63), c62, c63))
+    out = out.push(digit(x.shift_right(18).bit_and(63), c62, c63)).push(digit(x.shift_right(12).bit_and(63), c62, c63))
     out = out.push(digit(x.shift_right(6).bit_and(63), c62, c63)).push(digit(x.bit_and(63), c62, c63))
     i = i + 3
   }
   if n - i == 1 {
     let x = data.at(i).shift_left(4)
-    out = out.push(digit(x.shift_right(6), c62, c63)).push(digit(x.bit_and(63), c62, c63))
+    out = out.push(digit(x.shift_right(6).bit_and(63), c62, c63)).push(digit(x.bit_and(63), c62, c63))
     if padded {
       out = out.push(61).push(61)
     }
   } else if n - i == 2 {
     let x = data.at(i).shift_left(10).bit_or(data.at(i + 1).shift_left(2))
-    out = out.push(digit(x.shift_right(12), c62, c63)).push(digit(x.shift_right(6).bit_and(63), c62, c63))
+    out = out.push(digit(x.shift_right(12).bit_and(63), c62, c63)).push(digit(x.shift_right(6).bit_and(63), c62, c63))
     out = out.push(digit(x.bit_and(63), c62, c63))
     if padded {
       out = out.push(61)
@@ -107,7 +116,9 @@ fn decoded(text: String, c62: Int, c63: Int, padded: Bool) -> Result[Bytes, Erro
       // A byte that is not a digit is the better error, if there is one
       // before the padding.
       var digits = n
-      while digits > 0 && b.at(digits - 1) == 61 {
+      while digits > 0 && b.at(digits - 1) == 61
+        invariant digits <= n
+      {
         digits = digits - 1
       }
       check(b, digits, c62, c63, padded)?
@@ -122,7 +133,9 @@ fn decoded(text: String, c62: Int, c63: Int, padded: Bool) -> Result[Bytes, Erro
   }
   var out = Bytes.new()
   var i = 0
-  while i + 4 <= end {
+  while i + 4 <= end
+    invariant 0 <= i && i <= end && end <= n
+  {
     let v0 = value(b.at(i), c62, c63)
     let v1 = value(b.at(i + 1), c62, c63)
     let v2 = value(b.at(i + 2), c62, c63)
@@ -131,7 +144,7 @@ fn decoded(text: String, c62: Int, c63: Int, padded: Bool) -> Result[Bytes, Erro
       check(b, i + 4, c62, c63, padded)?
     }
     let x = v0.shift_left(18).bit_or(v1.shift_left(12)).bit_or(v2.shift_left(6)).bit_or(v3)
-    out = out.push(x.shift_right(16)).push(x.shift_right(8).bit_and(255)).push(x.bit_and(255))
+    out = out.push(x.shift_right(16).bit_and(255)).push(x.shift_right(8).bit_and(255)).push(x.bit_and(255))
     i = i + 4
   }
   check(b, end, c62, c63, padded)?
@@ -142,13 +155,13 @@ fn decoded(text: String, c62: Int, c63: Int, padded: Bool) -> Result[Bytes, Erro
     if x.bit_and(15) != 0 {
       return Err(unused(i + 1))
     }
-    out = out.push(x.shift_right(4))
+    out = out.push(x.shift_right(4).bit_and(255))
   } else if end - i == 3 {
     let x = value(b.at(i), c62, c63).shift_left(12).bit_or(value(b.at(i + 1), c62, c63).shift_left(6)).bit_or(value(b.at(i + 2), c62, c63))
     if x.bit_and(3) != 0 {
       return Err(unused(i + 2))
     }
-    out = out.push(x.shift_right(10)).push(x.shift_right(2).bit_and(255))
+    out = out.push(x.shift_right(10).bit_and(255)).push(x.shift_right(2).bit_and(255))
   }
   Ok(out)
 }
@@ -158,9 +171,13 @@ fn unused(at: Int) -> Error =
 
 // The first byte before `end` that is not a digit is an error that says
 // what kind of byte it is.
-fn check(b: Bytes, end: Int, c62: Int, c63: Int, padded: Bool) -> Result[(), Error] {
+fn check(b: Bytes, end: Int, c62: Int, c63: Int, padded: Bool) -> Result[(), Error]
+  requires end <= b.len()
+{
   var i = 0
-  while i < end {
+  while i < end
+    invariant 0 <= i
+  {
     let c = b.at(i)
     if value(c, c62, c63) < 0 {
       return Err(Error { at: i, message: not_a_digit(c, padded) })

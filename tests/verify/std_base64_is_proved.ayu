@@ -1,0 +1,8 @@
+// A program that imports std/base64 checks std/base64's contracts too: none
+// may fail, or every program that uses base64 would fail `ayu check
+// --verify` for a reason its author cannot fix.
+import "std/base64"
+
+pub fn main() with Stdio {
+  print(base64.encode("hi".to_bytes()))
+}

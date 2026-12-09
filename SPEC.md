@@ -1585,7 +1585,13 @@ fn tour(n: Int, shape: Shape, xs: List[Int]) -> Float with Stdio {
     a closure literal or a variable set once to one; a program's own function is
     compiled once (its name is in the module once, which is how the host tells whose
     code a frame is, §12.5). With trace points (`ayu build`) every function is compiled
-    once too, so its spans are its own.
+    once too, so its spans are its own. In that copy, a closure whose body is small
+    and only computes with numbers (arithmetic, comparisons and `if` over its
+    parameters and the numbers it captured, as `fn(x) { x * 3 + r }`) is not called at
+    all: its body stands where the call was, as if the loop had been written out
+    (a `map`, a `filter` and a `fold` over a million numbers take 11 ms, 6 and 8,
+    where they took 14, 10 and 9). What fails in it, an overflow or a division by
+    zero, is reported at the closure as before.
   - Capability variables (implemented): `fn map[T, U, e](xs: List[T], f: fn(T) -> U with e)
     -> List[U] with e` needs whatever `f` needs. Lower-case names among a function's type
     parameters are capability variables (at most 7). At a call, each variable is bound to

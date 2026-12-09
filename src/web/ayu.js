@@ -6,7 +6,8 @@
 //
 // It supplies the host imports the module may have: `ayu:stdio` (printing;
 // `eprint`'s lines go to the `eprint` option, `console.error` unless given),
-// `ayu:dom` (drawing a page, for `std/html`), `ayu:random`, the reading
+// `ayu:dom` (drawing a page, for `std/html`), `ayu:random`, `ayu:crypto`
+// (whose RSA is not here: a signature does not verify), the reading
 // half of `ayu:clock`, `ayu:log` (a log line is printed, as JSON, from
 // `info` up), `ayu:trace` (tracing, left off) and `ayu:scale`, whose
 // `assert_scales` fails here: only `ayu test` counts instructions. A failure of the program (a broken contract, an assertion, a hole) is
@@ -306,6 +307,24 @@ export function hostImports(print = console.log, view = null, eprint = console.e
         return bytes.length;
       },
     },
+    // RSA (SPEC §6.1, "Signatures") is not here: the browser has no
+    // synchronous RSA. A signature does not verify, and signing fails.
+    "ayu:crypto": (() => {
+      let left = new Uint8Array(0);
+      return {
+        rsa_verify_sha256: () => 0,
+        rsa_sign: () => {
+          left = new TextEncoder().encode("RSA is not available in the browser");
+          return BigInt(-1 - left.length);
+        },
+        crypto_take: (buf, n) => {
+          new Uint8Array(host.memory.buffer, buf, Math.min(n, left.length)).set(
+            left.subarray(0, Math.min(n, left.length)),
+          );
+          left = new Uint8Array(0);
+        },
+      };
+    })(),
     "ayu:clock": {
       // Nanoseconds since 1970, which is what a Time holds.
       now: () => BigInt(Date.now()) * 1000000n,

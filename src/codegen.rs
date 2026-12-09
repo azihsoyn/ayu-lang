@@ -533,11 +533,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
     for b in &used_builtins {
         let (params, ret) = b.import_sig();
         let ty = add_type(&mut types, &params, ret);
-        imports.import(
-            b.effect().import_module(),
-            b.name(),
-            EntityType::Function(ty),
-        );
+        imports.import(b.import_module(), b.name(), EntityType::Function(ty));
     }
 
     // Threads: one `wasi_thread_start` case per spawned function.
@@ -1388,7 +1384,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         index += 1;
     };
     for b in &used_builtins {
-        name(&format!("{}.{}", b.effect().import_module(), b.name()));
+        name(&format!("{}.{}", b.import_module(), b.name()));
     }
     if spawns {
         name("wasi.thread-spawn");
@@ -5033,7 +5029,10 @@ impl Ctx<'_> {
             ) => {}
             TExprKind::Call(callee @ (Callee::Builtin(_) | Callee::Func(_)), args) => {
                 let (name, effects) = match callee {
-                    Callee::Builtin(b) => (b.name().to_string(), b.effect().name().to_string()),
+                    Callee::Builtin(b) => (
+                        b.name().to_string(),
+                        b.effect().map_or("", |e| e.name()).to_string(),
+                    ),
                     // What makes an `Err` with its provenance is not a call
                     // of the program's (SPEC §5).
                     Callee::Func(g)

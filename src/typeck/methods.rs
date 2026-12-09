@@ -644,7 +644,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 let params = self.builtin_params(b);
                 let mut all = vec![obj];
                 all.extend(self.args(method, &params[1..], args, span)?);
-                self.require(Effects::one(b.effect()), method, span)?;
+                self.require(b.effect().map_or(Effects::NONE, Effects::one), method, span)?;
                 let call = TExpr {
                     kind: TExprKind::Call(Callee::Builtin(b), all),
                     ty: b.ret(),

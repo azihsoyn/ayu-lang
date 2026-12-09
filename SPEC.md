@@ -1989,6 +1989,18 @@ Rules:
   - `Spawn`: `spawn` and channels (§8).
   - `Dom`: drawing pages (§10.4).
   - `Ffi`: calling `extern` functions (§10.1).
+  - Signatures, which need no capability: `rsa_verify_sha256(public_key, message,
+    signature) -> Bool` and `rsa_sign_sha256(private_key: Secret[Bytes], message) ->
+    Result[Bytes, String]`, RSASSA-PKCS1-v1_5 with SHA-256 (RS256, for JWTs). The public
+    key is a PKCS#1 RSAPublicKey in DER (`std/der` takes it out of a certificate or a
+    SubjectPublicKeyInfo) of 2048 to 8192 bits; a shorter or malformed key, or any
+    signature that is not exactly right, is `false`. The private key is PKCS#8 or PKCS#1
+    DER, and the error never holds it. They are pure functions the host computes, in
+    constant time with aws-lc (`ayu:crypto`; written in Ayu, signing would take time that
+    depends on the key): their results depend on their arguments alone, so a recording
+    leaves them out and a replay computes them again, and `ayu caps` lists their imports
+    as "pure". In a browser there is no RSA: a signature does not verify, and signing
+    fails. `rsa_sign` and `crypto_take` beneath them are the prelude's.
   - `Db`: a database through a driver in the host, Postgres first, under `std/db`
     (§13.6). The builtins beneath it, which `std/db` wraps:
     - `db_open(url, options)` gives a pool's handle and connects once, so a wrong URL or
@@ -2099,15 +2111,16 @@ their names (`'read' is a builtin function`), though a method may. The names, wh
 
 ```text
 accept arg_count assert assert_eq cancelled chan close conn_mark conn_peer conn_unmark
-db_begin db_close db_commit db_exec db_open db_query db_rollback db_take dom_attr
-dom_close dom_commit dom_emit dom_on dom_open dom_text dom_value env_arg env_list
+crypto_take db_begin db_close db_commit db_exec db_open db_query db_rollback db_take
+dom_attr dom_close dom_commit dom_emit dom_on dom_open dom_text dom_value env_arg env_list
 env_lookup env_take eprint error failed file_exists fs_append fs_chunk fs_commit fs_create
 fs_list fs_range fs_read fs_stat fs_take fs_take_bytes fs_write hash_seed http_begin
 http_chunk http_close http_finish http_open http_range http_send http_take http_write
 is_open listen listen_on log_write monotonic_ns now_ns port print process_run process_take
-random_bits read read_bytes secure_bits set_deadline signal_cancel_on_stop signal_close
-signal_listen signal_next sleep stdin_read stdin_take stdio_is_terminal trace_enable
-trace_flags trace_ratio trace_sample unique_now_ns write write_bytes
+random_bits read read_bytes rsa_sign rsa_verify_sha256 secure_bits set_deadline
+signal_cancel_on_stop signal_close signal_listen signal_next sleep stdin_read stdin_take
+stdio_is_terminal trace_enable trace_flags trace_ratio trace_sample unique_now_ns write
+write_bytes
 ```
 
 ## 7. Contracts and proofs

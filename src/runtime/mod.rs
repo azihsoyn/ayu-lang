@@ -64,6 +64,7 @@ mod benching;
 #[cfg(feature = "runner")]
 mod cache;
 mod cancel;
+mod crypto;
 mod db;
 mod dom;
 mod failure;
@@ -943,6 +944,7 @@ impl Runner {
         net::link(&mut linker)?;
         dom::link(&mut linker)?;
         sys::link(&mut linker)?;
+        crypto::link(&mut linker)?;
         bench::link(&mut linker)?;
         scale::link(&mut linker)?;
         fs::link(&mut linker)?;

@@ -20,6 +20,9 @@ const SUPPORTED: &[&str] = &[
     "ayu:trace",
     "ayu:random",
     "ayu:log",
+    // Pure functions the host computes: a page has no RSA, so a signature
+    // does not verify and signing fails (SPEC §6.1, "Signatures").
+    crate::typeck::CRYPTO_MODULE,
     crate::codegen::SCALE_MODULE,
 ];
 

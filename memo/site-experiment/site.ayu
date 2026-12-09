@@ -1,0 +1,217 @@
+// An experiment, not part of the site: the tour's pages written with today's std/html,
+// to see what a template syntax must fix (memo/web-framework.md, section 10). The site
+// itself is still made by site/gen.
+//
+//   mkdir -p /tmp/tour-pages
+//   ayu run memo/site-experiment/site.ayu -- tour /tmp/tour-pages
+
+import "std/html"
+
+struct Lesson {
+  slug: String
+  title: String
+  paragraphs: Array[String]
+  program: String
+}
+
+// ------------------------------------------------------------ reading the tour
+
+fn lesson(file: String, source: String) -> Lesson {
+  let lines = source.split("\n")
+  let first_code = first_code_line(lines)
+  let text = lines.slice(0, first_code).map(fn(l) { strip_comment(l) })
+  let title = match text.get(0) {
+    Some(t) => t
+    None => file
+  }
+  let body = text.slice(1, text.len()).to_array()
+  Lesson {
+    slug: file.substring(0, file.len() - 4),
+    title: title,
+    paragraphs: paragraphs(body),
+    program: lines.slice(first_code, lines.len()).to_array().join("\n").trim(),
+  }
+}
+
+fn first_code_line(lines: Array[String]) -> Int {
+  var i = 0
+  while i < lines.len() && (lines.at(i).starts_with("//") || lines.at(i).trim() == "") {
+    i = i + 1
+  }
+  i
+}
+
+fn strip_comment(l: String) -> String = if l.starts_with("// ") {
+  l.substring(3, l.len())
+} else if l.starts_with("//") {
+  l.substring(2, l.len())
+} else {
+  l
+}
+
+// Blank lines separate paragraphs; the lines of one are joined with spaces.
+fn paragraphs(lines: Array[String]) -> Array[String] {
+  var out: Array[String] = []
+  var current: Array[String] = []
+  for l in lines {
+    if l.trim() == "" {
+      if current.len() > 0 {
+        out = out.push(current.join(" "))
+        current = []
+      }
+    } else {
+      current = current.push(l.trim())
+    }
+  }
+  if current.len() > 0 {
+    out = out.push(current.join(" "))
+  }
+  out
+}
+
+// ------------------------------------------------------------ the pages
+
+fn layout(title: String, lessons: Array[Lesson], current: String, content: Array[html.Html[()]]) -> html.Html[()] =
+  html.el("html", [html.attr("lang", "en")], [
+    html.el("head", [], [
+      html.el("meta", [html.attr("charset", "utf-8")], []),
+      html.el("title", [], [html.text(title + " - Ayu")]),
+      html.el("link", [html.attr("rel", "stylesheet"), html.attr("href", "site.css")], []),
+    ]),
+    html.el("body", [], [
+      html.el("header", [html.class("top")], [
+        html.el("a", [html.attr("href", "index.html"), html.class("logo")], [html.text("Ayu")]),
+      ]),
+      html.el("nav", [html.class("sidebar"), html.attr("aria-label", "Lessons")], [
+        html.el("ol", [], lessons.map(fn(l) { nav_item(l, current) })),
+      ]),
+      html.el("main", [], content),
+    ]),
+  ])
+
+fn nav_item(l: Lesson, current: String) -> html.Html[()] {
+  let here = l.slug == current
+  let attrs = if here {
+    [html.attr("href", l.slug + ".html"), html.attr("aria-current", "page"), html.class("current")]
+  } else {
+    [html.attr("href", l.slug + ".html")]
+  }
+  html.li([], [html.el("a", attrs, [html.text(l.title)])])
+}
+
+fn lesson_page(l: Lesson, lessons: Array[Lesson], at: Int) -> html.Html[()] {
+  let prev = if at > 0 { lessons.get(at - 1) } else { None }
+  let next = lessons.get(at + 1)
+  layout(l.title, lessons, l.slug, [
+    html.h1([], [html.text(l.title)]),
+    html.div([html.class("lesson")], l.paragraphs.map(fn(p) { html.p([], inline(p)) })),
+    html.el("pre", [html.class("program")], [html.el("code", [html.class("language-ayu")], [html.text(l.program)])]),
+    html.el("nav", [html.class("pager"), html.attr("aria-label", "Lesson")], pager(prev, next)),
+  ])
+}
+
+fn pager(prev: Option[Lesson], next: Option[Lesson]) -> Array[html.Html[()]] {
+  var out: Array[html.Html[()]] = []
+  match prev {
+    Some(p) => {
+      out = out.push(html.el("a", [html.attr("href", p.slug + ".html"), html.attr("rel", "prev")], [html.text("← " + p.title)]))
+    }
+    None => {}
+  }
+  match next {
+    Some(n) => {
+      out = out.push(html.el("a", [html.attr("href", n.slug + ".html"), html.attr("rel", "next")], [html.text(n.title + " →")]))
+    }
+    None => {}
+  }
+  out
+}
+
+fn index_page(lessons: Array[Lesson]) -> html.Html[()] = layout("Tour", lessons, "", [
+  html.h1([], [html.text("A tour of Ayu")]),
+  html.el("ol", [html.class("lessons")], lessons.map(fn(l) {
+    html.li([], [html.el("a", [html.attr("href", l.slug + ".html")], [html.text(l.title)])])
+  })),
+])
+
+// `code` spans: text between backquotes.
+fn inline(p: String) -> Array[html.Html[()]] {
+  let parts = p.split("`")
+  parts.enumerate().map(fn(at) {
+    if at.0 % 2 == 1 { html.el("code", [], [html.text(at.1)]) } else { html.text(at.1) }
+  })
+}
+
+// ------------------------------------------------------------ HTML out
+
+fn render(h: html.Html[()]) -> String = match h {
+  html.Text(s) => escape(s)
+  html.Element(tag, attrs, children) => {
+    let a = attrs.map(fn(x) { render_attr(x) }).join("")
+    if void_element(tag) {
+      "<" + tag + a + ">"
+    } else {
+      "<" + tag + a + ">" + children.map(fn(c) { render(c) }).join("") + "</" + tag + ">"
+    }
+  }
+}
+
+fn render_attr(a: html.Attr[()]) -> String = match a {
+  html.Prop(name, value) => " " + name + "=\"" + escape(value) + "\""
+  html.On(_, _) => ""
+  html.OnInput(_) => ""
+}
+
+fn void_element(tag: String) -> Bool = tag == "meta" || tag == "link" || tag == "input" || tag == "img" || tag == "br"
+
+fn escape(s: String) -> String = s.chars().map(fn(c) {
+  match c {
+    '&' => "&amp;"
+    '<' => "&lt;"
+    '>' => "&gt;"
+    '"' => "&quot;"
+    _ => c.to_string()
+  }
+}).join("")
+
+fn page(h: html.Html[()]) -> String = "<!DOCTYPE html>\n" + render(h) + "\n"
+
+// ------------------------------------------------------------ main
+
+pub fn main() with Env, Fs, Stdio {
+  let (tour, out) = match args() {
+    [t, o] => (t, o)
+    _ => {
+      print("usage: site.ayu -- <tour directory> <output directory>")
+      return
+    }
+  }
+  let files = match read_dir(tour) {
+    Ok(names) => names.filter(fn(n) { n.ends_with(".ayu") })
+    Err(e) => {
+      print("cannot read tour: " + e)
+      return
+    }
+  }
+  var lessons: Array[Lesson] = []
+  for f in files {
+    match read_file(tour + "/" + f) {
+      Ok(src) => {
+        lessons = lessons.push(lesson(f, src))
+      }
+      Err(e) => print("skipped " + f + ": " + e)
+    }
+  }
+  save(out + "/index.html", page(index_page(lessons)))
+  for at in lessons.enumerate() {
+    save(out + "/" + at.1.slug + ".html", page(lesson_page(at.1, lessons, at.0)))
+  }
+  print("wrote ${lessons.len() + 1} pages")
+}
+
+fn save(path: String, text: String) with Fs, Stdio {
+  match write_file(path, text) {
+    Ok(_) => {}
+    Err(e) => print("cannot write " + path + ": " + e)
+  }
+}

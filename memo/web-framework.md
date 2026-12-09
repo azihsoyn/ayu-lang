@@ -459,6 +459,37 @@ missing from plain HTML.
 Whether to look past the web (a terminal, native apps) is open; it would make abstract
 components, not HTML, the base. The web alone is the current lean.
 
+### 5.6 Tried: the tour's pages with today's `std/html`
+
+[site-experiment/site.ayu](site-experiment/site.ayu) (about 200 lines) reads `tour/` and
+writes the 26 lessons and an index as static HTML with a shared layout, a list of lessons
+marking the current one, and links to the previous and next. It ran in about 30 ms,
+compiling included, and sent no Wasm (6.1). What writing it showed:
+
+- **Reading it is the problem.** The page's shape is lost in `html.el("nav", [...], [...])`,
+  and parts end in runs of `]), ]), ])`: the unnamed closers of 5.4, worse than `}}`.
+  Markup in the shape of HTML (5.1) is confirmed on real code. (Closures need no types:
+  `fn(l) { nav_item(l, current) }` checks.)
+- **Five things the template syntax must answer:**
+  1. *An attribute present or not*: the current page's `aria-current="page"` made the
+     whole attribute array be written twice, in both branches of an `if`.
+  2. *A child present or not*: the links to the previous and next lessons took a `var`,
+     two `match`es and `push`, 15 lines. `Html` has no empty value.
+  3. *Text and elements mixed*: a paragraph with `code` spans is an array of nodes, so a
+     hole must take an `Array` of them.
+  4. *A page with no messages*: a static page is `Html[()]` throughout, and an `on_click`
+     written on it is dropped silently when it is written out. Its type should have no
+     messages, so that an event is a type error. (`Never` exists in the checker but cannot
+     be written, and an enum cannot be empty.)
+  5. *The whole document*: `<html>`, `<head>`, `<title>`, `<meta>`; `std/html` describes
+     an app's content only.
+- **What `std/html` lacks:** writing `Html` out as text (the experiment escapes by hand,
+  which no app should: a mistake there is an injection); elements beyond a few (`a`,
+  `nav`, `main`, `header`, `pre`, `code`, `ol` were written as `el("a", ...)`, a tag name
+  nobody checks); typed attributes (`href`, `aria-current` are strings).
+- **The largest piece is not the template:** the lessons are Markdown, and the experiment
+  reads only paragraphs and `code` spans. A Markdown reader in Ayu comes before the site.
+
 ## 6. Rendering: without a virtual DOM, without run-time signals
 
 Two stages, the second built on the first.
@@ -686,7 +717,8 @@ last row, then delete it").
 - **The first user: Ayu's own site.** It is mostly static markup (today `site/gen` in Rust
   and mdBook), so it needs the template syntax and static output first, and a Markdown
   reader in Ayu; the playground's controls could be a `std/html` app. Writing it first
-  with today's function calls would show what the template syntax must fix, on real code.
+  with today's function calls would show what the template syntax must fix, on real code:
+  done for the tour's pages (5.6).
 
 - How large apps divide one state value (the problem signals also solve: state shared
   across distant parts of a page).

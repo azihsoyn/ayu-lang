@@ -1,0 +1,6 @@
+9:3: proved: ensures result == n (count)
+28:14: proved: 'push' requires 0 <= byte <= 255 (copy_from)
+36:3: proved: ensures 0 <= result && result <= b.len() (spaces)
+50:3: might fail: ensures result == n * (n + 1) / 2 (sum), e.g. when n = 999
+56:11: might trap: `+` overflows (sum), e.g. when n = 2
+proved: 7 operation(s) do not overflow

@@ -2217,7 +2217,17 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
     `ensures result > x` is proved of `x + 1`, and the goal left is that `+` might trap.
   - A loop is checked once for any pass: the locals it sets may hold any values that
     satisfy its invariants and its condition. Past the loop, the invariants hold and the
-    condition does not; without an invariant, nothing else is known of those locals.
+    condition does not.
+  - Where a function has a loop and a goal left unproved, a second pass looks for
+    invariants of a few shapes over the `Int` locals the loop sets: that each stays at
+    least or at most where it started, and at least 0; for each comparison `a < b` (and
+    `<=`, `>`, `>=`) in the condition outside `||`, that `a <= b` or `a <= b + 1`; for two
+    of them, that their difference stays on one side of where it started. The candidates
+    that hold on entry and that every pass keeps, given the others, are kept (Houdini):
+    `var i = 0; while i < n { i = i + 1 }` is known to end with `i == n`, and an index
+    that starts at 0 and goes up stays in range. Each answer is checked as an invariant
+    would be, so what is found is true; a goal proved by the first pass stays proved.
+    Other invariants (a sum, a property of an array's contents) are still written.
   - Structs, enums and tuples are SMT datatypes, one per instance of a generic type
     (`List[Int]`), so `match`, constructors and fields are exact. Counterexamples are
     written as Ayu values: `xs = Cons(0, Cons(7, Nil))`, `s = Span { lo: 0, hi: 5 }`.

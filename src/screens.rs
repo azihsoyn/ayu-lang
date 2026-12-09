@@ -24,12 +24,13 @@ pub struct Screen {
 }
 
 /// Adds `ayu_screens` to `program`, whose `main` must be `html.app(state,
-/// update, view)` or `html.app_with_js(init, update, view, from_js)`.
+/// update, view)`, `html.program(init, update, view)` or
+/// `html.app_with_js(init, update, view, from_js)`.
 pub fn add_entry(program: &mut Program, texts: &[String], depth: i64) -> Result<(), CompileError> {
     let not_an_app = |at: Span| {
         CompileError::new(
             at,
-            "ayu screens needs a web app: `pub fn main() -> html.App[S, M] with Dom = html.app(state, update, view)`, or `html.app_with_js(...)` (SPEC §10.4)".to_string(),
+            "ayu screens needs a web app: `pub fn main() -> html.App[S, M] with Dom = html.app(state, update, view)`, or `html.program(...)` or `html.app_with_js(...)` (SPEC §10.4)".to_string(),
         )
     };
     let main = program
@@ -50,11 +51,13 @@ pub fn add_entry(program: &mut Program, texts: &[String], depth: i64) -> Result<
     let ExprKind::Call(name, args) = &body.kind else {
         return Err(not_an_app(main.span));
     };
-    // `html.app(state, update, view)`, or `html.app_with_js(init, update,
-    // view, from_js)`, whose `init` holds the state.
+    // `html.app(state, update, view)`, or `html.program(init, update, view)`
+    // or `html.app_with_js(init, update, view, from_js)`, whose `init` holds
+    // the state.
     let (explore, state, update, view) = match (name.as_str(), &args[..]) {
         ("std/html.app", [state, update, view]) => ("screens", state, update, view),
-        ("std/html.app_with_js", [init, update, view, _]) => ("screens_js", init, update, view),
+        ("std/html.program", [init, update, view]) => ("screens_cmds", init, update, view),
+        ("std/html.app_with_js", [init, update, view, _]) => ("screens_cmds", init, update, view),
         _ => return Err(not_an_app(main.span)),
     };
     let src = format!(

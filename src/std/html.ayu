@@ -10,6 +10,10 @@
 // draws, and it calls them. Elements report events as messages: `on_click(Inc)`
 // sends `Inc` to `update`, and `on_input(Typed)` sends `Typed(text)`.
 //
+// `update` may also return commands, what is to happen besides drawing:
+// `html.after(ms, msg)`, a timer; `html.to_js(value)`, a value for the page's
+// JavaScript. `html.program(init, update, view)` makes such an app.
+//
 // The page keeps the `App` that `main` returns and gives it back with each
 // event, through `ayu_dispatch`, which the compiler adds for `main`'s types.
 // Each time the state changes, the new `Html` is drawn and the browser's
@@ -37,66 +41,102 @@ pub enum Attr[M] {
 pub struct App[S, M] {
   state: S
   page: Html[M]
-  // The next state, and what the page's JavaScript is to get, as JSON text.
-  update: fn(S, M) -> (S, Array[String])
+  update: fn(S, M) -> (S, Array[Cmd[M]])
   view: fn(S) -> Html[M]
   // A message from what the JavaScript sent, as JSON text, or why not.
   from_js: fn(String) -> Result[M, String]
+  // The timers set and not yet run out: each one's number and message.
+  timers: Array[(Int, M)]
+  // The number of the next timer.
+  next_timer: Int
 }
+
+// What `update` asks for besides the next state: a command (SPEC §10.4,
+// "Commands"). `update` stays pure: it returns commands as values, and this
+// package carries them out once the page is drawn. Only this package makes
+// one, through `after` and `to_js`, so what an app can ask for is what they
+// offer. Commands compare and show, so a test of `update` checks them as
+// values: `assert_eq(cmds, [html.after(3000, Hide)])`.
+pub opaque enum Cmd[M] derives Eq, Show {
+  // Send a message after so many milliseconds.
+  After(Int, M)
+  // Hand the page's JavaScript a value, as JSON text.
+  ToJs(String)
+}
+
+// A command that sends `msg` to `update` once `ms` milliseconds have passed.
+pub fn after[M](ms: Int, msg: M) -> Cmd[M]
+  requires ms >= 0
+  = After(ms, msg)
+
+// A command that hands `value` to the page's JavaScript, as JSON: its
+// `onEmit` gets it (SPEC §10.4, "An app and the page's JavaScript").
+pub fn to_js[M, Out: json.ToJson](value: Out) -> Cmd[M] = ToJs(json.write(value))
 
 // ------------------------------------------------------------ the program
 
 // Starts a page with `state`, and shows it.
-pub fn app[S, M](state: S, update: fn(S, M) -> S, view: fn(S) -> Html[M]) -> App[S, M] with Dom {
-  let page = view(state)
-  show(page)
-  App {
-    state: state,
-    page: page,
-    update: fn(s: S, msg: M) -> (S, Array[String]) { (update(s, msg), []) },
-    view: view,
-    from_js: fn(_: String) -> Result[M, String] { Err("this app hears nothing from JavaScript: it is an html.app; html.app_with_js makes one that does") },
-  }
-}
+pub fn app[S, M](state: S, update: fn(S, M) -> S, view: fn(S) -> Html[M]) -> App[S, M] with Dom =
+  begin(state, [], fn(s: S, msg: M) -> (S, Array[Cmd[M]]) { (update(s, msg), []) }, view, fn(_: String) -> Result[M, String] {
+    Err("this app hears nothing from JavaScript: it is an html.app; html.app_with_js makes one that does")
+  })
 
-// An app that works with the page's JavaScript (SPEC §10.4, "An app and the
-// page's JavaScript"), in types of its own: `Out`, what the JavaScript is to
-// do, which `init` and `update` return and `start`'s `onEmit` gets as JSON;
-// and `In`, what the JavaScript sends (`app.send(...)`), which `from_js`
-// makes a message. What does not read as an `In` is refused: `send` throws.
-pub fn app_with_js[S, M, In: json.FromJson, Out: json.ToJson](init: (S, Array[Out]), update: fn(S, M) -> (S, Array[Out]), view: fn(S) -> Html[M], from_js: fn(In) -> M) -> App[S, M] with Dom {
+// Starts a page whose `update` also returns commands, as does `init`, the
+// first state with what to do once it is shown.
+pub fn program[S, M](init: (S, Array[Cmd[M]]), update: fn(S, M) -> (S, Array[Cmd[M]]), view: fn(S) -> Html[M]) -> App[S, M] with Dom {
   let (state, first) = init
-  let page = view(state)
-  show(page)
-  // What the JavaScript is to get, after the page is drawn.
-  for text in texts(first) {
-    dom_emit("out", text)
-  }
-  App {
-    state: state,
-    page: page,
-    update: fn(s: S, msg: M) -> (S, Array[String]) {
-      let (next, out) = update(s, msg)
-      (next, texts(out))
-    },
-    view: view,
-    from_js: fn(text: String) -> Result[M, String] {
-      let read: Result[In, json.Error] = json.read(text)
-      match read {
-        Ok(sent) => Ok(from_js(sent))
-        Err(e) => Err(e.to_string())
-      }
-    },
-  }
+  begin(state, first, update, view, fn(_: String) -> Result[M, String] {
+    Err("this app hears nothing from JavaScript: it is an html.program; html.app_with_js makes one that does")
+  })
 }
 
-fn texts[Out: json.ToJson](out: Array[Out]) -> Array[String] = out.map(fn(o: Out) -> String { json.write(o) })
+// A program that also hears from the page's JavaScript (SPEC §10.4, "An app
+// and the page's JavaScript"), in a type of its own: `In`, what the
+// JavaScript sends (`app.send(...)`), which `from_js` makes a message. What
+// does not read as an `In` is refused: `send` throws. What the app has to
+// say to the JavaScript is a command, `to_js`.
+pub fn app_with_js[S, M, In: json.FromJson](init: (S, Array[Cmd[M]]), update: fn(S, M) -> (S, Array[Cmd[M]]), view: fn(S) -> Html[M], from_js: fn(In) -> M) -> App[S, M] with Dom {
+  let (state, first) = init
+  begin(state, first, update, view, fn(text: String) -> Result[M, String] {
+    let read: Result[In, json.Error] = json.read(text)
+    match read {
+      Ok(sent) => Ok(from_js(sent))
+      Err(e) => Err(e.to_string())
+    }
+  })
+}
+
+fn begin[S, M](state: S, first: Array[Cmd[M]], update: fn(S, M) -> (S, Array[Cmd[M]]), view: fn(S) -> Html[M], from_js: fn(String) -> Result[M, String]) -> App[S, M] with Dom {
+  let page = view(state)
+  show(page)
+  perform(App { state: state, page: page, update: update, view: view, from_js: from_js, timers: [], next_timer: 0 }, first)
+}
+
+// Carries out `cmds`, after the page is drawn.
+fn perform[S, M](app: App[S, M], cmds: Array[Cmd[M]]) -> App[S, M] with Dom {
+  var timers = app.timers
+  var next = app.next_timer
+  for c in cmds {
+    match c {
+      After(ms, msg) => {
+        // The page's host runs the timer, and hands its number back as
+        // handler -2.
+        dom_emit("after", "${next} ${ms}")
+        timers = timers.push((next, msg))
+        next = next + 1
+      }
+      ToJs(text) => dom_emit("out", text)
+    }
+  }
+  App { state: app.state, page: app.page, update: app.update, view: app.view, from_js: app.from_js, timers: timers, next_timer: next }
+}
 
 // Handles the event of handler `handler` (counted in the order `show` drew
-// them): updates the state with its message and shows the new page.
+// them): updates the state with its message and shows the new page. Handler
+// -1 is what the JavaScript sent, and -2 a timer that ran out, each with its
+// text as the value.
 pub fn dispatch[S, M](app: App[S, M], handler: Int) -> App[S, M] with Dom {
-  if handler < 0 {
-    // What the JavaScript sent, as JSON text.
+  if handler == -1 {
     let from_js = app.from_js
     return match from_js(dom_value()) {
       Ok(msg) => step(app, msg)
@@ -104,6 +144,23 @@ pub fn dispatch[S, M](app: App[S, M], handler: Int) -> App[S, M] with Dom {
         dom_emit("refused", why)
         app
       }
+    }
+  }
+  if handler == -2 {
+    return match dom_value().to_int() {
+      Some(n) => match app.timers.find(fn(t: (Int, M)) -> Bool { t.0 == n }) {
+        Some((_, msg)) => step(App {
+          state: app.state,
+          page: app.page,
+          update: app.update,
+          view: app.view,
+          from_js: app.from_js,
+          timers: app.timers.filter(fn(t: (Int, M)) -> Bool { t.0 != n }),
+          next_timer: app.next_timer,
+        }, msg)
+        None => app
+      }
+      None => app
     }
   }
   match find(app.page, handler) {
@@ -122,13 +179,10 @@ pub fn page[S, M](app: App[S, M]) -> Html[M] = app.page
 fn step[S, M](app: App[S, M], msg: M) -> App[S, M] with Dom {
   let update = app.update
   let view = app.view
-  let (state, out) = update(app.state, msg)
+  let (state, cmds) = update(app.state, msg)
   let page = view(state)
   show(page)
-  for text in out {
-    dom_emit("out", text)
-  }
-  App { state: state, page: page, update: update, view: view, from_js: app.from_js }
+  perform(App { state: state, page: page, update: update, view: view, from_js: app.from_js, timers: app.timers, next_timer: app.next_timer }, cmds)
 }
 
 fn show[M](page: Html[M]) with Dom {
@@ -231,17 +285,6 @@ pub struct Screen {
 // of `texts`), up to `depth` steps, without a browser. `update` and `view`
 // are pure, so this is what the app does, not what a test happened to try
 // (SPEC §10.8, a prototype).
-// `screens` for an app made with `html.app_with_js`: from what `init` starts
-// with, through its pages' handlers. What the JavaScript is asked to do is
-// left aside, and what it might send is not tried.
-pub fn screens_js[S, M, Out](init: (S, Array[Out]), update: fn(S, M) -> (S, Array[Out]), view: fn(S) -> Html[M], texts: Array[String], depth: Int) -> Array[Screen] {
-  let (state, _) = init
-  screens(state, fn(s: S, msg: M) -> S {
-    let (next, _) = update(s, msg)
-    next
-  }, view, texts, depth)
-}
-
 pub fn screens[S, M](state: S, update: fn(S, M) -> S, view: fn(S) -> Html[M], texts: Array[String], depth: Int) -> Array[Screen] {
   let first = view(state)
   var seen: Array[String] = [render(first)]
@@ -266,6 +309,17 @@ pub fn screens[S, M](state: S, update: fn(S, M) -> S, view: fn(S) -> Html[M], te
     d = d + 1
   }
   found
+}
+
+// `screens` for an app made with `html.program` or `html.app_with_js`: from
+// what `init` starts with, through its pages' handlers. Its commands are
+// left aside, and what the JavaScript might send is not tried.
+pub fn screens_cmds[S, M](init: (S, Array[Cmd[M]]), update: fn(S, M) -> (S, Array[Cmd[M]]), view: fn(S) -> Html[M], texts: Array[String], depth: Int) -> Array[Screen] {
+  let (state, _) = init
+  screens(state, fn(s: S, msg: M) -> S {
+    let (next, _) = update(s, msg)
+    next
+  }, view, texts, depth)
 }
 
 // Every message the page `h` can send, with what a person does to send it.

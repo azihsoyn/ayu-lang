@@ -3903,6 +3903,11 @@ pub opaque newtype Time = Int derives Eq, Ord, Hash
 
 impl Time {
   fn now() -> Time with Clock = Time(now_ns())
+  // The time, but after every Time this gave before in the process, from
+  // any task: a nanosecond later than the last when the clock has not
+  // moved on or went back. For what must come out in the order it was
+  // made, such as a UUID v7; not for timing.
+  fn now_unique() -> Time with Clock = Time(unique_now_ns())
   // A Time is from 1677-09-21 to 2262-04-11.
   fn unix(s: Int) -> Time
     requires s >= -9223372036 && s <= 9223372035

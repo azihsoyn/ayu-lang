@@ -569,7 +569,7 @@ nanoseconds in an `Int`:
 |---|---|---|
 | `Duration` | a length of time, up to about 292 years either way | `Duration.ns(n)`, `.us`, `.ms`, `.s`, `.min`, `.h`, `Duration.zero()`, `Duration.parse("1h30m")` |
 | `Instant` | a reading of the monotonic clock, for measuring | `Instant.now()` (needs `Clock`) |
-| `Time` | a moment in UTC, from 1677-09-21 to 2262-04-11 | `Time.now()` (needs `Clock`; to the nanosecond), `Time.date(y, m, d)`, `Time.unix(s)`, `.unix_ms`, `.unix_ns`, `Time.parse_rfc3339(text)` |
+| `Time` | a moment in UTC, from 1677-09-21 to 2262-04-11 | `Time.now()` (needs `Clock`; to the nanosecond), `Time.now_unique()`, `Time.date(y, m, d)`, `Time.unix(s)`, `.unix_ms`, `.unix_ns`, `Time.parse_rfc3339(text)` |
 
 ```ayu
 fn timed(start: Instant) -> String with Clock {
@@ -637,8 +637,12 @@ fn timed(start: Instant) -> String with Clock {
     is added to a `Time`, never compared or converted on its own.
 - All three are values that never change, and every function on them computes from its
   arguments alone, with nothing shared (no cache, no formatter object), so they can be
-  used from any number of threads at once. Only `Time.now()` and `Instant.now()` read
-  the host's clock.
+  used from any number of threads at once. Only `Time.now()`, `Time.now_unique()` and
+  `Instant.now()` read the host's clock.
+- `Time.now_unique()` is `Time.now()`, but after every `Time` it gave before in the
+  process, from any task: a nanosecond after the last when the clock has not moved on,
+  or went back. It is for what must come out in the order it was made, such as a UUID v7
+  (RFC 9562 §6.2, method 3), as PostgreSQL keeps the last one it made; not for timing.
 - *(later)* Time zones (with tzdata kept as data that never changes), a date without a
   time (for a birthday or a `date` column), and other formats.
 
@@ -1832,10 +1836,10 @@ Rules:
   - `Env`: `args() -> Array[String]` (what follows `--` in `ayu run prog.ayu -- a b`),
     `env_var(name) -> Option[String]`, and `env_vars() -> Array[(String, String)]`: every
     variable, sorted by name (one that is not UTF-8 text is left out).
-  - `Clock`: `Time.now()` and `Instant.now()` (§4, time), and `sleep(d)` for a
-    `Duration`, a `Result[(), String]` that is `Err("cancelled")` in a cancelled task
-    (§8.2). The builtins beneath the first two, `now_ns` and `monotonic_ns`, are the
-    prelude's.
+  - `Clock`: `Time.now()`, `Time.now_unique()` and `Instant.now()` (§4, time), and
+    `sleep(d)` for a `Duration`, a `Result[(), String]` that is `Err("cancelled")` in a
+    cancelled task (§8.2). The builtins beneath the first three, `now_ns`,
+    `unique_now_ns` and `monotonic_ns`, are the prelude's.
   - `Random`: `random_int(lo, hi)` (from `lo` up to, not including, `hi`),
     `random_float()`, `random_bytes(n) -> Bytes` and `secure_bytes(n) -> Secret[Bytes]`.
     All of them draw from the operating system's secure random source (`getrandom(2)` on
@@ -1972,7 +1976,7 @@ fs_append fs_chunk fs_commit fs_create fs_list fs_range fs_read fs_stat fs_take
 fs_take_bytes fs_write hash_seed http_begin http_chunk http_close http_finish http_open
 http_range http_send http_take http_write is_open listen listen_on log_write
 monotonic_ns now_ns port print random_bits read read_bytes secure_bits set_deadline sleep
-trace_enable trace_flags trace_ratio trace_sample write write_bytes
+trace_enable trace_flags trace_ratio trace_sample unique_now_ns write write_bytes
 ```
 
 ## 7. Contracts and proofs
@@ -2934,6 +2938,8 @@ Ordinary builds do not include the shim and pay nothing for it.
   `Time.now()` starts at 2026-01-01T00:00:00Z and `Instant.now()` at 0, and only sleeps
   and deadlines move them, so a seed determines the output of a test that reads the time.
   A test without threads has a virtual clock of its own, which `sleep` moves at once.
+  `Time.now_unique()` reads the same clock, and keeps its last reading for the test, so
+  two readings without a sleep between them are a nanosecond apart.
   `ayu run` reads the real clocks. `Random` is seeded the same way: under `ayu test`
   `random_int`, `random_bytes` and `secure_bytes` draw from a stream that the seed fixes,
   one of its own, so drawing a number moves no schedule, and the same in a test with

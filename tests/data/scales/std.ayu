@@ -6,6 +6,7 @@
 import "std/base64"
 import "std/db"
 import "std/csv"
+import "std/der"
 import "std/gzip"
 import "std/regex"
 import "std/sjis"
@@ -339,4 +340,11 @@ fn small_files(n: Int) -> Array[(String, Bytes)] {
 test "zip: n files written, and read back" {
   assert_scales(GrowsLinear, from: 100, make: small_files, run: fn(files: Array[(String, Bytes)]) -> Bool { zip.write(files).is_ok() })
   assert_scales(GrowsLinear, from: 100, make: fn(n: Int) -> Bytes { zip.write(small_files(n)).unwrap_or(Bytes.new()) }, run: fn(b: Bytes) -> Bool { zip.read(b, limit: 100000000).is_ok() })
+}
+
+test "der: a SEQUENCE of n integers, read and written, and PEM of n lines" {
+  let sequence = fn(n: Int) -> der.Value { der.Sequence((0..n).to_list().to_array().map(fn(i: Int) -> der.Value { der.integer(i) })) }
+  assert_scales(GrowsLinear, from: 1000, make: fn(n: Int) -> Bytes { der.write(sequence(n)) }, run: der.read)
+  assert_scales(GrowsLinear, from: 1000, make: sequence, run: der.write)
+  assert_scales(GrowsLinear, from: 1000, make: fn(n: Int) -> String { der.to_pem("DATA", filled(n * 48)) }, run: der.pem)
 }

@@ -1,0 +1,568 @@
+// std/der: ASN.1 values in DER, the encoding of keys and certificates
+// (X.690), and the PEM text they travel in (RFC 7468; SPEC §13.6).
+//
+//   import "std/der"
+//
+//   let blocks = der.pem(text)?            // the `-----BEGIN ...-----` blocks
+//   let value = der.read(blocks.at(0).bytes)?
+//   match value {
+//     der.Sequence(items) => ...
+//     _ => ...
+//   }
+//   der.write(der.Sequence([der.integer_unsigned(n), der.integer_unsigned(e)]))
+//
+// It is pure.
+//
+// **DER only, read one way.** BER writes one value many ways: a length in
+// more bytes than it needs, a length left open and closed by two zero
+// bytes, an integer with zeros in front, a string cut into pieces, a
+// boolean as any byte but 0. DER keeps one of each, and `read` refuses the
+// others, so the bytes a signature covers are the bytes read: a reader that
+// takes both lets two encodings of one key, or of one certificate, pass as
+// one (the forged signatures of CVE-2006-4339 and BERserk hid their garbage
+// in such slack).
+//
+// **What it reads is bounded.** A length past the end of the bytes is an
+// error before anything is made of it, a length takes at most 4 bytes, and
+// values nest at most 32 deep, so no input makes it run out of memory or of
+// stack.
+//
+// An error says at which byte the value is wrong, and not what is written
+// there: the bytes may be a private key. For the same reason a `Value` and a
+// `Block` have no `Show`: a key read from PEM is not printed by mistake.
+
+import "std/base64"
+
+// Why bytes are not DER, or text not PEM.
+pub struct Error derives Eq {
+  // The byte of the input the error is at, from 0.
+  at: Int
+  message: String
+}
+
+impl Show for Error {
+  fn to_string(self) -> String = "byte ${self.at}: ${self.message}"
+}
+
+// The class and number of a tag that `Value` has no case of its own for.
+pub struct Tag derives Eq, Show {
+  // 0 universal, 1 application, 2 context-specific (`[0]`), 3 private.
+  class: Int
+  number: Int
+  // Whether its content is other values (constructed) or bytes.
+  constructed: Bool
+}
+
+// An ASN.1 value.
+pub enum Value derives Eq {
+  Boolean(Bool)
+  // Two's complement, big-endian, in as few bytes as it takes.
+  Integer(Bytes)
+  // Its bytes, and how many bits of the last one are not part of it (0 to 7).
+  BitString(Bytes, Int)
+  OctetString(Bytes)
+  Null
+  // Its arcs, dotted: `1.2.840.113549.1.1.1`.
+  Oid(String)
+  // A string of one of the types that hold text: its tag's number
+  // (UTF8String 12, PrintableString 19, IA5String 22, VisibleString 26)
+  // and its text.
+  Text(Int, String)
+  // UTCTime (23) or GeneralizedTime (24), as written: `YYMMDDHHMMSSZ` or
+  // `YYYYMMDDHHMMSSZ`.
+  Time(Int, String)
+  Sequence(Array[Value])
+  Set(Array[Value])
+  // A value of another class (`[0]`, `[APPLICATION 1]`), with its content's
+  // bytes: for an EXPLICIT tag (constructed), `read_all` reads the values
+  // in it; for an IMPLICIT one, they are the content of the type it stands
+  // for. A constructed one's content has been read once, so it is DER.
+  Tagged(Tag, Bytes)
+  // A universal value of a type not above, with its content's bytes.
+  Other(Tag, Bytes)
+}
+
+// The deepest values nest.
+fn most_depth() -> Int = 32
+
+// The one value `data` holds, with nothing after it.
+pub fn read(data: Bytes) -> Result[Value, Error] {
+  let (value, next) = value_at(data, 0, data.len(), 0)?
+  if next != data.len() {
+    return Err(Error { at: next, message: "there are bytes after the value" })
+  }
+  Ok(value)
+}
+
+// The values `data` holds, one after another (the content of a
+// constructed `Tagged` value, or none).
+pub fn read_all(data: Bytes) -> Result[Array[Value], Error] = values_in(data, 0, data.len(), 0)
+
+fn values_in(data: Bytes, from: Int, to: Int, depth: Int) -> Result[Array[Value], Error] {
+  var out: Array[Value] = []
+  var at = from
+  while at < to {
+    let (value, next) = value_at(data, at, to, depth)?
+    out = out.push(value)
+    at = next
+  }
+  Ok(out)
+}
+
+fn byte(data: Bytes, i: Int) -> Int = data.get(i).unwrap_or(0)
+
+fn fail[T](at: Int, message: String) -> Result[T, Error] = Err(Error { at: at, message: message })
+
+// The value at `at`, which ends by `to`, and where the next one starts.
+fn value_at(data: Bytes, at: Int, to: Int, depth: Int) -> Result[(Value, Int), Error] {
+  if depth >= most_depth() {
+    return fail(at, "values nest more than ${most_depth()} deep")
+  }
+  if at >= to {
+    return fail(at, "a value was cut off: there is no tag")
+  }
+  let first = byte(data, at)
+  let class = first.shift_right(6)
+  let constructed = first.bit_and(32) != 0
+  var number = first.bit_and(31)
+  var i = at + 1
+  if number == 31 {
+    // The number in base 128, high bits first, in as few bytes as it takes.
+    number = 0
+    var more = true
+    while more {
+      if i >= to {
+        return fail(at, "a tag was cut off")
+      }
+      let b = byte(data, i)
+      if number == 0 && b == 128 {
+        return fail(i, "a tag's number has a zero in front, which DER does not write")
+      }
+      if number > 16777215 {
+        return fail(i, "a tag's number is too large")
+      }
+      number = number * 128 + b.bit_and(127)
+      more = b >= 128
+      i = i + 1
+    }
+    if number < 31 {
+      return fail(at, "a tag's number below 31 is written in its first byte in DER")
+    }
+  }
+  if i >= to {
+    return fail(i, "a value was cut off: there is no length")
+  }
+  let lead = byte(data, i)
+  i = i + 1
+  var len = lead
+  if lead == 128 {
+    return fail(i - 1, "an indefinite length (BER), which DER does not have")
+  }
+  if lead == 255 {
+    return fail(i - 1, "a length of the reserved form 0xFF")
+  }
+  if lead > 128 {
+    let count = lead - 128
+    if count > 4 {
+      return fail(i - 1, "a length written in more than 4 bytes")
+    }
+    if i + count > to {
+      return fail(i - 1, "a length was cut off")
+    }
+    if byte(data, i) == 0 {
+      return fail(i, "a length has a zero byte in front, which DER does not write")
+    }
+    len = 0
+    for k in 0..count {
+      len = len * 256 + byte(data, i + k)
+    }
+    if len < 128 {
+      return fail(i - 1, "a length below 128 is written in one byte in DER")
+    }
+    i = i + count
+  }
+  if len > to - i {
+    return fail(at, "a length runs past the end: ${len} bytes, where ${to - i} are left")
+  }
+  let end = i + len
+  let tag = Tag { class: class, number: number, constructed: constructed }
+  if class != 0 {
+    if constructed {
+      let _ = values_in(data, i, end, depth + 1)?
+    }
+    return Ok((Tagged(tag, data.subbytes(i, end)), end))
+  }
+  let value = universal(data, at, i, end, tag, depth)?
+  Ok((value, end))
+}
+
+// A value of the universal class, whose content is `data` from `from` to `to`.
+fn universal(data: Bytes, at: Int, from: Int, to: Int, tag: Tag, depth: Int) -> Result[Value, Error] {
+  let n = tag.number
+  let wants_constructed = n == 16 || n == 17
+  let known = n == 1 || n == 2 || n == 3 || n == 4 || n == 5 || n == 6 || n == 12 || n == 19 || n == 22 || n == 23 || n == 24 || n == 26 || wants_constructed
+  if known && tag.constructed != wants_constructed {
+    return if wants_constructed {
+      fail(at, "a SEQUENCE or SET written as primitive")
+    } else {
+      fail(at, "a value of this type written as constructed (BER cuts strings so), which DER does not do")
+    }
+  }
+  let len = to - from
+  if n == 1 {
+    if len != 1 {
+      return fail(at, "a BOOLEAN of ${len} bytes, where it has 1")
+    }
+    let b = byte(data, from)
+    if b != 0 && b != 255 {
+      return fail(from, "a BOOLEAN that is neither 0x00 nor 0xFF")
+    }
+    return Ok(Boolean(b == 255))
+  }
+  if n == 2 {
+    if len == 0 {
+      return fail(at, "an INTEGER of no bytes")
+    }
+    if len > 1 {
+      let b0 = byte(data, from)
+      let b1 = byte(data, from + 1)
+      if (b0 == 0 && b1 < 128) || (b0 == 255 && b1 >= 128) {
+        return fail(from, "an INTEGER with a byte in front it does not need, which DER does not write")
+      }
+    }
+    return Ok(Integer(data.subbytes(from, to)))
+  }
+  if n == 3 {
+    if len == 0 {
+      return fail(at, "a BIT STRING of no bytes: it has at least the count of unused bits")
+    }
+    let unused = byte(data, from)
+    if unused > 7 || (len == 1 && unused != 0) {
+      return fail(from, "a BIT STRING with ${unused} unused bits")
+    }
+    if unused > 0 && byte(data, to - 1).bit_and(1.shift_left(unused) - 1) != 0 {
+      return fail(to - 1, "a BIT STRING whose unused bits are not 0")
+    }
+    return Ok(BitString(data.subbytes(from + 1, to), unused))
+  }
+  if n == 4 {
+    return Ok(OctetString(data.subbytes(from, to)))
+  }
+  if n == 5 {
+    if len != 0 {
+      return fail(at, "a NULL with content")
+    }
+    return Ok(Null)
+  }
+  if n == 6 {
+    return oid(data, from, to).map(fn(text: String) -> Value { Oid(text) })
+  }
+  if n == 12 || n == 19 || n == 22 || n == 26 {
+    let text = data.subbytes(from, to).decode_utf8().ok_or(Error { at: from, message: "a string that is not UTF-8" })?
+    if n != 12 {
+      for c in text.chars() {
+        if c.to_int() > 126 || (c.to_int() < 32) {
+          return fail(from, "a PrintableString, IA5String or VisibleString with a character outside ASCII")
+        }
+      }
+    }
+    return Ok(Text(n, text))
+  }
+  if n == 23 || n == 24 {
+    let text = data.subbytes(from, to).decode_utf8().unwrap_or("")
+    let digits = if n == 23 { 12 } else { 14 }
+    var ok = text.len() == digits + 1 && text.ends_with("Z")
+    if ok {
+      for c in text.substring(0, digits).chars() {
+        if !c.is_digit() {
+          ok = false
+        }
+      }
+    }
+    if !ok {
+      return fail(from, if n == 23 { "a UTCTime that is not YYMMDDHHMMSSZ" } else { "a GeneralizedTime that is not YYYYMMDDHHMMSSZ" })
+    }
+    return Ok(Time(n, text))
+  }
+  if n == 16 {
+    return values_in(data, from, to, depth + 1).map(fn(items: Array[Value]) -> Value { Sequence(items) })
+  }
+  if n == 17 {
+    let items = values_in(data, from, to, depth + 1)?
+    // DER writes the elements of a SET in the order of their encodings.
+    var previous = Bytes.new()
+    for item in items {
+      let encoded = write(item)
+      if previous.len() > 0 && compare(previous, encoded) > 0 {
+        return fail(at, "a SET whose elements are not in the order DER writes them")
+      }
+      previous = encoded
+    }
+    return Ok(Set(items))
+  }
+  if tag.constructed {
+    let _ = values_in(data, from, to, depth + 1)?
+  }
+  Ok(Other(tag, data.subbytes(from, to)))
+}
+
+// The dotted arcs of an OBJECT IDENTIFIER's content.
+fn oid(data: Bytes, from: Int, to: Int) -> Result[String, Error] {
+  if from == to {
+    return fail(from, "an OBJECT IDENTIFIER of no bytes")
+  }
+  var arcs: Array[String] = []
+  var arc = 0
+  var start = true
+  for i in from..to {
+    let b = byte(data, i)
+    if start && b == 128 {
+      return fail(i, "an OBJECT IDENTIFIER arc with a zero in front, which DER does not write")
+    }
+    if arc > 72057594037927935 {
+      return fail(i, "an OBJECT IDENTIFIER arc too large to read")
+    }
+    arc = arc * 128 + b.bit_and(127)
+    start = b < 128
+    if start {
+      if arcs.is_empty() {
+        let first = if arc < 40 { 0 } else if arc < 80 { 1 } else { 2 }
+        arcs = arcs.push("${first}").push("${arc - 40 * first}")
+      } else {
+        arcs = arcs.push("${arc}")
+      }
+      arc = 0
+    }
+  }
+  if !start {
+    return fail(to - 1, "an OBJECT IDENTIFIER whose last arc was cut off")
+  }
+  Ok(arcs.join("."))
+}
+
+// Which of two encodings comes first in a SET: as bytes, a shorter one
+// as if it went on with zeros.
+fn compare(a: Bytes, b: Bytes) -> Int {
+  let n = if a.len() > b.len() { a.len() } else { b.len() }
+  for i in 0..n {
+    let x = a.get(i).unwrap_or(0)
+    let y = b.get(i).unwrap_or(0)
+    if x != y {
+      return x - y
+    }
+  }
+  0
+}
+
+// ----------------------------------------------------------------- writing
+
+// `value` in DER. A SET's elements are written in DER's order. An
+// `Integer` is written as it is given: `integer_unsigned` and `integer`
+// make one in the fewest bytes.
+pub fn write(value: Value) -> Bytes = match value {
+  Boolean(b) => tlv(1, false, Bytes.new().push(if b { 255 } else { 0 }))
+  Integer(bytes) => tlv(2, false, bytes)
+  BitString(bytes, unused) => tlv(3, false, Bytes.new().push(unused).concat(bytes))
+  OctetString(bytes) => tlv(4, false, bytes)
+  Null => tlv(5, false, Bytes.new())
+  Oid(text) => tlv(6, false, oid_bytes(text))
+  Text(n, text) => tlv(n, false, text.to_bytes())
+  Time(n, text) => tlv(n, false, text.to_bytes())
+  Sequence(items) => tlv(16, true, joined(items.map(fn(v: Value) -> Bytes { write(v) })))
+  Set(items) => tlv(17, true, joined(sorted(items.map(fn(v: Value) -> Bytes { write(v) }))))
+  Tagged(tag, content) => tagged(tag, content)
+  Other(tag, content) => tagged(tag, content)
+}
+
+// An INTEGER of the unsigned big-endian number `magnitude` (an RSA
+// modulus, a JWK's `n`): its zeros in front left out, and a zero put in
+// front where the first bit is set, so that it is not negative.
+pub fn integer_unsigned(magnitude: Bytes) -> Value {
+  var from = 0
+  while from < magnitude.len() - 1 && byte(magnitude, from) == 0 {
+    from = from + 1
+  }
+  let digits = if magnitude.len() == 0 { Bytes.new().push(0) } else { magnitude.subbytes(from, magnitude.len()) }
+  Integer(if byte(digits, 0) >= 128 { Bytes.new().push(0).concat(digits) } else { digits })
+}
+
+// An INTEGER of `n`.
+pub fn integer(n: Int) -> Value {
+  var bytes = Bytes.new()
+  var rest = n
+  var more = true
+  while more {
+    bytes = Bytes.new().push(rest.bit_and(255)).concat(bytes)
+    rest = rest.shift_right(8)
+    let top = byte(bytes, 0)
+    more = !((rest == 0 && top < 128) || (rest == -1 && top >= 128))
+  }
+  Integer(bytes)
+}
+
+// An `Integer`'s value as an `Int`, when it fits in one.
+pub fn small(value: Value) -> Option[Int] = match value {
+  Integer(bytes) => if bytes.len() > 8 || bytes.len() == 0 {
+    None
+  } else {
+    var n = if byte(bytes, 0) >= 128 { -1 } else { 0 }
+    for i in 0..bytes.len() {
+      n = n.shift_left(8).bit_or(byte(bytes, i))
+    }
+    Some(n)
+  }
+  _ => None
+}
+
+fn tagged(tag: Tag, content: Bytes) -> Bytes {
+  let bits = tag.class.shift_left(6).bit_or(if tag.constructed { 32 } else { 0 })
+  if tag.number < 31 {
+    return Bytes.new().push(bits.bit_or(tag.number)).concat(length(content.len())).concat(content)
+  }
+  var digits = Bytes.new().push(tag.number.bit_and(127))
+  var rest = tag.number.shift_right(7)
+  while rest > 0 {
+    digits = Bytes.new().push(rest.bit_and(127).bit_or(128)).concat(digits)
+    rest = rest.shift_right(7)
+  }
+  Bytes.new().push(bits.bit_or(31)).concat(digits).concat(length(content.len())).concat(content)
+}
+
+fn tlv(number: Int, constructed: Bool, content: Bytes) -> Bytes =
+  tagged(Tag { class: 0, number: number, constructed: constructed }, content)
+
+fn length(n: Int) -> Bytes {
+  if n < 128 {
+    return Bytes.new().push(n)
+  }
+  var digits = Bytes.new()
+  var rest = n
+  while rest > 0 {
+    digits = Bytes.new().push(rest.bit_and(255)).concat(digits)
+    rest = rest.shift_right(8)
+  }
+  Bytes.new().push(128 + digits.len()).concat(digits)
+}
+
+fn joined(parts: Array[Bytes]) -> Bytes {
+  var out = Bytes.new()
+  for p in parts {
+    out = out.concat(p)
+  }
+  out
+}
+
+fn sorted(parts: Array[Bytes]) -> Array[Bytes] = parts.sort_by(fn(a: Bytes, b: Bytes) -> Int { compare(a, b) })
+
+// The content of an OBJECT IDENTIFIER of dotted arcs. Arcs that do not
+// read write nothing of themselves.
+fn oid_bytes(text: String) -> Bytes {
+  let arcs = text.split(".").map(fn(a: String) -> Int { a.to_int().unwrap_or(0) })
+  if arcs.len() < 2 {
+    return Bytes.new()
+  }
+  var out = base128(arcs.at(0) * 40 + arcs.at(1))
+  for i in 2..arcs.len() {
+    out = out.concat(base128(arcs.at(i)))
+  }
+  out
+}
+
+fn base128(n: Int) -> Bytes {
+  var out = Bytes.new().push(n.bit_and(127))
+  var rest = n.shift_right(7)
+  while rest > 0 {
+    out = Bytes.new().push(rest.bit_and(127).bit_or(128)).concat(out)
+    rest = rest.shift_right(7)
+  }
+  out
+}
+
+// --------------------------------------------------------------------- PEM
+
+// A PEM block: its label (`CERTIFICATE`, `PUBLIC KEY`, `PRIVATE KEY`) and
+// the bytes of its base64.
+pub struct Block derives Eq {
+  label: String
+  bytes: Bytes
+}
+
+// The blocks of a PEM text, in order. Text between blocks is passed over
+// (RFC 7468 allows it); inside one, lines are base64, with spaces and tabs
+// around them, and padded at the end. A block with headers (`Proc-Type:
+// 4,ENCRYPTED`, the old RFC 1421 form an encrypted key has), an END line
+// whose label is not its BEGIN line's, and a block with no END line are
+// errors.
+pub fn pem(text: String) -> Result[Array[Block], Error] {
+  var out: Array[Block] = []
+  var label: Option[String] = None
+  var body = ""
+  var start = 0
+  var at = 0
+  for raw in text.split("\n") {
+    let line = (if raw.ends_with("\r") { raw.substring(0, raw.len() - 1) } else { raw }).trim()
+    match label {
+      None => match boundary(line, "BEGIN") {
+        Some(l) => {
+          label = Some(l)
+          body = ""
+          start = at
+        }
+        None => {}
+      }
+      Some(l) => match boundary(line, "END") {
+        Some(end) => {
+          if end != l {
+            return fail(at, "an END line whose label is not its BEGIN line's")
+          }
+          let begun = start
+          let bytes = base64.decode(body).map_err(fn(_e: base64.Error) -> Error { Error { at: begun, message: "a PEM block whose content is not base64" } })?
+          out = out.push(Block { label: l, bytes: bytes })
+          label = None
+        }
+        None => {
+          if line.contains(":") {
+            return fail(at, "a PEM block with headers (an encrypted key of RFC 1421's form), which is not read")
+          }
+          if line.starts_with("-----") {
+            return fail(at, "a BEGIN line inside a PEM block")
+          }
+          body = body + line.split(" ").join("").split("\t").join("")
+        }
+      }
+    }
+    at = at + raw.len() + 1
+  }
+  match label {
+    Some(_) => fail(start, "a PEM block with no END line")
+    None => Ok(out)
+  }
+}
+
+// The label of `-----BEGIN LABEL-----` (with `word` BEGIN or END).
+fn boundary(line: String, word: String) -> Option[String] {
+  let head = "-----${word} "
+  if !line.starts_with(head) || !line.ends_with("-----") || line.len() < head.len() + 5 {
+    return None
+  }
+  let label = line.substring(head.len(), line.len() - 5)
+  for c in label.chars() {
+    if c == '-' || c.to_int() < 32 || c.to_int() > 126 {
+      return None
+    }
+  }
+  Some(label)
+}
+
+// `bytes` as a PEM block: base64 in lines of 64.
+pub fn to_pem(label: String, bytes: Bytes) -> String {
+  let body = base64.encode(bytes)
+  var out = "-----BEGIN ${label}-----\n"
+  var i = 0
+  while i < body.len() {
+    let end = if i + 64 < body.len() { i + 64 } else { body.len() }
+    out = out + body.substring(i, end) + "\n"
+    i = end
+  }
+  out + "-----END ${label}-----\n"
+}

@@ -687,12 +687,15 @@ fn scan_char(src: &str, i: usize, span: Span) -> Result<(char, usize), CompileEr
     Ok((ch, next + 1))
 }
 
-/// Whether the next line continues the expression: it starts with `|>` or
-/// with `.name` (a method call), as in
+/// Whether the next line continues the expression: it starts with `|>`,
+/// with `.name` (a method call), or with `&&` or `||`, which cannot start
+/// an expression, as in
 /// ```text
 /// let names = lines
 ///   |> parse
 ///   .map(name_of)
+/// let ok = name != ""
+///   && name.len() < 64
 /// ```
 fn continues(rest: &[u8]) -> bool {
     let start = rest
@@ -701,6 +704,8 @@ fn continues(rest: &[u8]) -> bool {
         .unwrap_or(rest.len());
     let rest = &rest[start..];
     rest.starts_with(b"|>")
+        || rest.starts_with(b"&&")
+        || rest.starts_with(b"||")
         || (rest.first() == Some(&b'.')
             && rest
                 .get(1)

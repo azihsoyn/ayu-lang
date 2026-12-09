@@ -5257,6 +5257,17 @@ fn pipe_operator() {
         ),
         Some(12)
     );
+    // So does one that starts with `&&` or `||`, which cannot start an
+    // expression; one that starts with `-` is a statement of its own (`-x`),
+    // unlike in Go or JavaScript, where a line break may or may not end one.
+    assert_eq!(
+        call(
+            "pub fn f() -> Int {\n  let a = 3\n  let ok = a > 1\n    && a < 5\n    || a == 9\n  let n = if ok { 1 } else { 0 }\n  let b = n\n  -b\n}",
+            "f",
+            &[]
+        ),
+        Some(-1)
+    );
 }
 
 // ------------------------------------------------- capability variables

@@ -244,6 +244,8 @@ fn lexer_agrees_on_edge_cases() {
         // numbers
         "1_000 0 9223372036854775807 9223372036854775808 5.to_string() 1.5 1_0.2_5 6.02e23 1e9 2E-3 1e+5 3e 4e+",
         "1e308 1e309 0.0001e312 1e-400 00012.5e305 0.0",
+        // a line that starts with `&&`, `||`, `|>` or `.name` goes on; `|` or `&` alone does not
+        "a\n  && b\n  || c\n  |> d\n  .e\n|x\n&y\n  &&\n||",
         // template literals: `t` right before `"`, else a name
         "t\"a ${b} c\" t\"\" t \"x\" t+1 at\"y\" t\"\\${x}\"",
         // characters

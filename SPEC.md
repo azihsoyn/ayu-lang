@@ -105,14 +105,32 @@ down even when it is convenient.
   - it ends with a token that cannot end an expression: an operator (`+`, `&&`, `==`,
     `|>`, ...), `=`, `->`, `=>`, `,`, `.` or an opening bracket;
   - it is inside `( )`, `[ ]` or a `${ }`, where newlines are ignored;
-  - the next line starts with `|>` or with `.name` (a method call or a field);
+  - the next line starts with `|>`, with `.name` (a method call or a field), or with `&&`
+    or `||`, which cannot start an expression;
   - in a function's header, the next line starts with `with`, `requires`, `ensures`, `=`
     or, after a clause, the body's `{`; in a `while` loop's, with `invariant`,
     `decreases` or, after one, the `{`.
 
-  Anything else that starts a line starts a statement: a line that starts with `+`, `&&`
-  or `||` is a new expression, so a long condition ends its line with the operator. (A
-  leading `||` or `&&` is an open question, §15.)
+  Anything else that starts a line starts a statement: a line that starts with `+` or `-`
+  is a new expression (`-x` is one), so a long sum ends its line with the operator. A long
+  condition can break either way:
+
+  ```ayu run
+  fn fits(name: String) -> Bool =
+    name != ""
+      && name.len() <= 8
+      && !name.contains(" ")
+
+  pub fn main() with Stdio {
+    let ok = fits("ayu") &&
+      !fits("a fish")
+    print("${ok}")
+  }
+  ```
+
+  ```output
+  true
+  ```
 - **Nesting.** Brackets, blocks, types, patterns and prefix operators nest at most 128
   levels deep, and one expression is at most 256 levels deep, counting each binary
   operator, call or field after a value, `|>` and `else if` of a chain as a level. An
@@ -10030,10 +10048,10 @@ shows what makes the language different. The features are then deepened afterwar
 ## 15. Open questions
 
 - Trait coherence and orphan rules.
-- Line continuation with `||` or `&&` at the start of a line (§3), and byte literals
-  (`b'a'`).
+- Byte literals (`b'a'`).
 
-Settled since: generics are monomorphized (§9); counterexamples are reported in
+Settled since: a line that starts with `&&` or `||` continues the one before (§3, line
+continuation); generics are monomorphized (§9); counterexamples are reported in
 `ayu check --json --verify` (§7.1); and `Int` stays 64 bits, with arithmetic that does not
 fit failing rather than wrapping (§4), while `BigInt` is the integer of any size.
 

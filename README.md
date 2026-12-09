@@ -93,6 +93,7 @@ cargo run -- run examples/base64.ayu        # std/base64: bytes as text and back
 cargo run -- run examples/gzip.ayu          # std/gzip: gzip written the same every time, and read up to a limit, and checked
 cargo run -- run examples/regex.ayu         # std/regex: matched in time linear in the text, and what goes wrong elsewhere
 cargo run -- run examples/sjis.ayu          # std/sjis: a CSV for Excel in Japan, and no `?` in place of a character
+cargo run -- run examples/invoice.ayu       # Decimal: an invoice with two rates of tax, each rounded once, and what floats did
 cargo run -- run examples/hash.ayu          # std/hash: SHA-256, and a message signed with a key, compared without `==`
 cargo run -- run examples/toml.ayu          # std/toml: TOML read as a type, the same way
 cargo run -- run examples/csv.ayu           # std/csv: rows read as a type, a piece at a time; text is not written as a formula

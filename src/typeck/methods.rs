@@ -67,6 +67,10 @@ enum Access {
     Public,
     /// The prelude, which checks what the method assumes.
     Prelude,
+    /// The prelude and the standard packages (`std/json`), for a method
+    /// that is safe with any arguments and is kept out of programs only so
+    /// that it is no part of the language.
+    Std,
     /// Code the type checker writes (`?get` in a `for` loop).
     Compiler,
 }
@@ -343,7 +347,7 @@ const METHODS: &[Method] = &[
     private(R::Bytes, "raw_push", Access::Prelude, Op::Array("?push")),
     private(R::Bytes, "raw_pop", Access::Prelude, Op::Array("?pop")),
     private(R::Bytes, "raw_string", Access::Prelude, Op::Array("string")),
-    private(R::Bytes, "raw_scan", Access::Prelude, Op::Array("scan")),
+    private(R::Bytes, "raw_scan", Access::Std, Op::Array("scan")),
     private(R::Bytes, "?get", Access::Compiler, Op::Array("?get")),
     private(R::Bytes, "?set", Access::Compiler, Op::Array("?set")),
     m(R::Listener, "accept", "accept()", Op::Net),
@@ -440,6 +444,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         let allowed = |a: Access| match a {
             Access::Public => true,
             Access::Prelude => self.decl.prelude,
+            Access::Std => self.decl.prelude || self.decl.package.starts_with("std/"),
             Access::Compiler => method.starts_with('?'),
         };
         if let Some(found) = METHODS

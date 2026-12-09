@@ -369,27 +369,21 @@ fn object(b: Bytes, start: Int, depth: Int) -> Result[Parsed, Error] {
 fn quoted(b: Bytes, start: Int) -> Result[Text, Error]
   requires 1 <= start && start <= b.len()
 {
-  var i = start
-  // Without escapes, the text is the bytes as they are.
-  while true
-    invariant start <= i && i <= b.len()
-  {
-    let c = byte(b, i)
-    if c == 34 {
-      return utf8(b, start, b.subbytes(start, i), i + 1)
-    }
-    if c == 92 {
-      return escaped(b, start, i)
-    }
-    if c == -1 {
-      return syntax(b, start - 1, "the text ends inside a string")
-    }
-    if c < 32 {
-      return syntax(b, i, "a control character in a string; write it as an escape (\\n, \\t, \\u0000)")
-    }
-    i = i + 1
+  // Without escapes, the text is the bytes as they are: `i` is at the
+  // first quote, backslash or control character, or at the end, found 16
+  // bytes at a time.
+  let i = b.raw_scan(start, 34, 92, 32, 256)
+  let c = byte(b, i)
+  if c == 34 {
+    return utf8(b, start, b.subbytes(start, i), i + 1)
   }
-  syntax(b, i, "the text ends inside a string")
+  if c == 92 {
+    return escaped(b, start, i)
+  }
+  if c == -1 {
+    return syntax(b, start - 1, "the text ends inside a string")
+  }
+  syntax(b, i, "a control character in a string; write it as an escape (\\n, \\t, \\u0000)")
 }
 
 fn utf8(b: Bytes, start: Int, bytes: Bytes, next: Int) -> Result[Text, Error] = match bytes.decode_utf8() {

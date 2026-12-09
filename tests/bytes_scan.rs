@@ -279,3 +279,78 @@ fn decode_utf8_accepts_what_rust_accepts() {
     }
     assert!(ok > 30 && ok < all - 30, "{ok} of {all} texts are UTF-8");
 }
+
+/// `raw_scan` is the prelude's and the standard packages' (`std/json` reads
+/// a string with it): a program has no such method.
+#[test]
+fn a_program_cannot_call_it() {
+    let src = r#"
+pub fn main() -> Int = "abc".to_bytes().raw_scan(0, 98, 98, 0, 256)
+"#;
+    let Err(err) = ayu::check(src) else {
+        panic!("the program compiles")
+    };
+    let err = err.to_string();
+    assert!(err.contains("type Bytes has no method 'raw_scan'"), "{err}");
+    assert!(!err.contains("raw_scan("), "the error lists it: {err}");
+}
+
+/// A JSON string of every length around 16 and its multiples, plain, with an
+/// escape at every place, and with a control character at every place: the
+/// reader gives the text back, or refuses it where the character is.
+#[test]
+fn json_strings_are_read_whole_at_every_length() {
+    let src = r#"
+import "std/json"
+
+fn text(len: Int, at: Int, kind: Int) -> String {
+  var b = Bytes.new().push(34)
+  var k = 0
+  while k < len {
+    if k == at && kind == 1 {
+      b = b.push(92).push(110)
+    } else if k == at && kind == 2 {
+      b = b.push(9)
+    } else {
+      b = b.push(97 + k % 26)
+    }
+    k = k + 1
+  }
+  b.push(34).decode_utf8().unwrap_or("")
+}
+
+// 0 if every string reads as it should, or how many do not.
+pub fn check() -> Int {
+  var wrong = 0
+  var len = 0
+  while len <= 50 {
+    var at = -1
+    while at < len {
+      let plain: Result[String, json.Error] = json.read(text(len, at, 0))
+      match plain {
+        Ok(s) => if s.len() != len { wrong = wrong + 1 }
+        Err(e) => wrong = wrong + 1
+      }
+      if at >= 0 {
+        let escaped: Result[String, json.Error] = json.read(text(len, at, 1))
+        match escaped {
+          Ok(s) => if s.len() != len || s.to_bytes().at(at) != 10 { wrong = wrong + 1 }
+          Err(e) => wrong = wrong + 1
+        }
+        let control: Result[String, json.Error] = json.read(text(len, at, 2))
+        match control {
+          Ok(s) => wrong = wrong + 1
+          Err(e) => if !e.to_string().contains("control character") { wrong = wrong + 1 }
+        }
+      }
+      at = at + 1
+    }
+    len = len + 1
+  }
+  wrong
+}
+"#;
+    let typed = ayu::check(src).unwrap_or_else(|e| panic!("compile error: {e}"));
+    let wasm = ayu::generate_with(&typed, ayu::codegen::Options::default());
+    assert_eq!(call(&wasm, "check", &[]), 0);
+}

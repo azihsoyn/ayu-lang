@@ -400,7 +400,10 @@ place in the same way, and the elements are `Int`s from 0 to 255.
   byte that cannot start a character, no character cut short or encoded longer than it
   needs, no surrogate, nothing beyond U+10FFFF), so a `String` stays valid UTF-8.
   A run of ASCII is passed 16 bytes at a time: `raw_scan(from, x, y, lo, hi)`, which
-  only the prelude can call, gives the index of the first
+  only the prelude and the standard packages can call (it is safe with any arguments,
+  and kept out of programs so that it is no part of the language; `std/json` finds the
+  end of a string with it, a quote, a backslash or a control character), gives the
+  index of the first
   byte at or after `from` that is `x` or `y`, or below `lo`, or `hi` or above (the
   length where there is none), and the module compares 16 bytes with each in one
   instruction of Wasm's 128-bit vectors, which Wasmtime and the browsers have; the

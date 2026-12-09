@@ -62,7 +62,7 @@ fn view(m: Model) -> html.Html[Msg] {
   let left = m.items.filter(fn(it: Item) -> Bool { !it.done }).len()
   <div class="todo">
     <h1>To do</h1>
-    <input value=${m.draft} placeholder="What needs doing?" oninput=${fn(s: String) -> Msg { Typed(s) }} />
+    <input value=${m.draft} placeholder="What needs doing?" oninput=${Typed} />
     <button onclick=${Add}>add</button>
     <ul>
       $for (i, it) in m.items.enumerate() {

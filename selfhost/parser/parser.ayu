@@ -1367,10 +1367,8 @@ fn derived_part(c: Cx, i: Int) -> Result[(DerivedPart, Int), ParseError] {
 fn newtype_decl(c: Cx, i: Int, public: Bool, attrs: List[Attribute]) -> Result[(EnumDecl, Int), ParseError] {
   let s = span(c, i)
   let ns = span(c, i + 1)
-  let (name, k0) = upper(c, i + 1, "the newtype's name")?
-  if punct(c, k0, "[") {
-    return fail(span(c, k0), "a newtype has no type parameters yet")
-  }
+  let (name, k) = upper(c, i + 1, "the newtype's name")?
+  let (generics, k0) = type_params(c, k)?
   let k1 = expect(c, k0, "=", "'=' and the type it wraps")?
   let (base, k2) = ty(c, k1)?
   let (derived, k3) = derives(c, k2)?
@@ -1386,7 +1384,7 @@ fn newtype_decl(c: Cx, i: Int, public: Bool, attrs: List[Attribute]) -> Result[(
     name: name,
     public: public,
     package: "",
-    generics: Nil,
+    generics: generics,
     derives: derived,
     variants: Cons(variant, Nil),
     attrs: all,

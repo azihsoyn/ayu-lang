@@ -311,6 +311,9 @@ fn real_main() -> Result<()> {
         print!("{}", ayu::exe::RUNNER_INFO);
         return Ok(());
     }
+    // The command's own memory is capped (`AYU_MAX_MEMORY_MB`, see
+    // `runtime/footprint.rs`); an executable's, above, is not.
+    ayu::runtime::watch_memory();
     // Compiled machine code is kept between runs (see `runtime/cache.rs`).
     if std::env::var_os("AYU_NO_CACHE").is_none() {
         let home = ayu::module::Fetcher::from_env().home;

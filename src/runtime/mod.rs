@@ -67,6 +67,7 @@ mod cancel;
 mod db;
 mod dom;
 mod failure;
+mod footprint;
 mod fs;
 mod greent;
 mod hooks;
@@ -96,6 +97,7 @@ pub use benching::{
 #[cfg(feature = "runner")]
 pub use cache::{enable_compile_cache, finish_compile_cache};
 pub use failure::{Failure, SiteRecord, sites};
+pub use footprint::watch as watch_memory;
 #[cfg(feature = "runner")]
 pub use greent::precompile as precompile_greent;
 pub use greent::{Loaded as GreentCode, greent_selected, runs_on_greent};

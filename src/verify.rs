@@ -1259,6 +1259,14 @@ impl<'p> Cx<'p> {
                 let any = self.declare(&format!("(Array Int {elem_sort})"));
                 mk(format!("(+ {len} (- {} {}))", value(3), value(2)), any)
             }
+            // As many elements as asked for; that each is the value is not
+            // modelled.
+            ArrayOp::Fill => {
+                self.approx = true;
+                let any = self.declare(&format!("(Array Int {elem_sort})"));
+                let n = value(1);
+                mk(format!("(ite (> {n} 0) {n} 0)"), any)
+            }
             // Where the scan stops: not before where it starts, nor past
             // the end.
             ArrayOp::Scan => {

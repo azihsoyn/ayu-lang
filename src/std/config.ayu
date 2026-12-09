@@ -328,7 +328,11 @@ fn of_variable(prefix: String, why: json.Error) -> json.Error {
   var end = 0
   var name = Bytes.new()
   while end < b.len() && b.get(end) != Some(91) {
-    name = name.push(if b.get(end) == Some(46) { 95 } else { b.get(end).unwrap_or(95) })
+    name = name.push(match b.get(end) {
+      Some(46) => 95
+      Some(c) => c
+      None => 95
+    })
     end = end + 1
   }
   if end == 0 {

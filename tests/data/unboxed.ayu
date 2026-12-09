@@ -2,7 +2,7 @@
 // takes what they return: `?`, a `match` on the call or on a variable that
 // holds it, a `match` with a guard or a pattern inside a pattern, a value
 // that is kept, one that is ignored, and a call through a closure. Each
-// round adds what `tests/end_to_end.rs` works out the same way.
+// round adds what `tests/e2e_memory.rs` works out the same way.
 
 fn parse(i: Int) -> Result[Int, String] =
   if i % 7 == 0 { Err("bad ${i}") } else { Ok(i % 10) }

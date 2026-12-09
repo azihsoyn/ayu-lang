@@ -151,7 +151,7 @@ fn customers_file(name: String, n: Int, wrong: Int) -> Result[String, String] wi
 
 // What folds over files of customers say: a file is read a chunk at a time,
 // so it may be of any size. (A test block has no capabilities, so these are
-// run by `main`, and `tests/end_to_end.rs` holds what they print.)
+// run by `main`, and `tests/e2e_packages.rs` holds what they print.)
 fn files() -> Result[(), String] with Fs, Env, Stdio {
   // 20,000 rows are some 400 KiB: several chunks, each ending in a row.
   let path = customers_file("fold", 20000, -1)?

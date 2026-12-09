@@ -8202,7 +8202,7 @@ name,seats,note | "'=HYPERLINK(""http://evil.example"")",-5, |
   first field, where it is found as a first column that is not there. Neither guards
   against formulas; OWASP's advice is the `'` written here.
 - `examples/csv.ayu` tests each of the above, and that the pieces may end anywhere; it
-  folds over files it writes, and `tests/end_to_end.rs` holds what that prints.
+  folds over files it writes, and `tests/e2e_packages.rs` holds what that prints.
 
 **`std/config`** reads a program's settings from the environment, as a type
 (`examples/config.ayu`).
@@ -9195,7 +9195,7 @@ pub fn main() with Net, Spawn, Stdio {
   for different requests (two lengths, a length and an encoding, a header that only one
   of them sees), what one takes for a body the other answers as the next request, with
   another user's. Each is refused and the connection closed, since what follows cannot
-  be trusted to be a request. `tests/end_to_end.rs` sends each over a connection.
+  be trusted to be a request. `tests/e2e_net.rs` sends each over a connection.
 
 - **What is sent.** `Content-Length` and `Connection` are the server's (`Connection:
   close` on the last response of a connection). A header whose name is not a word or whose value has a

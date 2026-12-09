@@ -72,7 +72,7 @@ struct Count {
 // A file of gzip, read a piece at a time: neither the file nor what it
 // stands for is ever whole in memory. Each piece goes on to a reader of CSV,
 // which takes pieces too. (A test block has no capabilities, so these are
-// run by `main`, and `tests/end_to_end.rs` holds what they print.)
+// run by `main`, and `tests/e2e_packages.rs` holds what they print.)
 fn files() -> Result[(), String] with Fs, Env, Stdio {
   // 30,000 rows of an export, some 800 KB.
   let path = file("export.csv.gz", gzip.compress(rows(30000).to_bytes()))?

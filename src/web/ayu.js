@@ -149,13 +149,9 @@ export async function start(source, mount, options = {}) {
     },
     send(name, value = "") {
       // Handler -1 is what the JavaScript sends: its name, a NUL, its value.
-      const sent = `${name}\0${value}`;
       if (String(name).includes("\0")) throw new Error("a name to send has no NUL");
       // The app reads it as it reads an input's value (SPEC §10.4).
-      if (new TextEncoder().encode(sent).length > 4096) {
-        throw new Error(`what is sent is at most 4096 bytes with its name: ${name}`);
-      }
-      app.dispatch(-1, sent);
+      app.dispatch(-1, `${name}\0${value}`);
     },
   };
   view.dispatch = (handler, value) => {
@@ -288,15 +284,12 @@ export function hostImports(print = console.log, view = null, eprint = console.e
       emit: (name, value) => {
         if (view) view.emitted?.push([str(name), str(value)]);
       },
+      // The value's length in bytes; written only if it fits in `cap`, or
+      // the program asks again with room for all of it.
       value: (buf, cap) => {
         const bytes = new TextEncoder().encode(view ? view.value : "");
-        let n = Math.min(bytes.length, cap);
-        // Cut at a character boundary.
-        while (n > 0 && n < bytes.length && (bytes[n] & 0xc0) === 0x80) {
-          n--;
-        }
-        new Uint8Array(host.memory.buffer, buf, n).set(bytes.subarray(0, n));
-        return n;
+        if (bytes.length <= cap) new Uint8Array(host.memory.buffer, buf, bytes.length).set(bytes);
+        return bytes.length;
       },
     },
     "ayu:clock": {

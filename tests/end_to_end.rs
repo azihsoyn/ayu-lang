@@ -8731,6 +8731,11 @@ app.dispatch(2);
 lines.push(app.html());
 app.dispatch(4);
 lines.push(app.html());
+// An input's value of any length reaches the program whole.
+const long = "a".repeat(5000) + "🥚";
+app.dispatch(0, long);
+app.dispatch(1);
+lines.push(String(app.html().includes(`[ ] ${long}<`)));
 console.log(lines.join("\n"));
 "#,
     )
@@ -8746,7 +8751,8 @@ console.log(lines.join("\n"));
         String::from_utf8_lossy(&node.stderr)
     );
     let lines: Vec<&str> = stdout.lines().collect();
-    assert_eq!(lines.len(), 3, "{stdout}");
+    assert_eq!(lines.len(), 4, "{stdout}");
+    assert_eq!(lines[3], "true", "a long value is cut");
     assert!(lines[0].contains("<ul></ul><p>0 left "), "{}", lines[0]);
     assert!(
         lines[1].contains(
@@ -8876,9 +8882,9 @@ app = await start(readFileSync(new URL("./withjs.wasm", import.meta.url)), null,
 });
 app.dispatch(0);
 app.send("nobody", "dropped");
-let refused = "";
-try { app.send("finished", "x".repeat(5000)); } catch (e) { refused = e.message; }
-console.log(`${seen.join(" ")} | ${app.html()} | ${refused}`);
+const first = app.html();
+app.send("finished", "x".repeat(5000));
+console.log(`${seen.join(" ")} | ${first} | ${app.html().length}`);
 "#,
     )
     .unwrap();
@@ -8888,7 +8894,7 @@ console.log(`${seen.join(" ")} | ${app.html()} | ${refused}`);
         .unwrap();
     assert_eq!(
         String::from_utf8_lossy(&node.stdout).trim(),
-        "run=fast log= | <div><button onclick=\"0\">Run</button><span>ran fast ✓</span></div> | what is sent is at most 4096 bytes with its name: finished",
+        "run=fast log= | <div><button onclick=\"0\">Run</button><span>ran fast ✓</span></div> | 5056",
         "{}",
         String::from_utf8_lossy(&node.stderr)
     );

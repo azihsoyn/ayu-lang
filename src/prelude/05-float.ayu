@@ -1,0 +1,19 @@
+// ------------------------------------------------------------------ Float
+
+impl Float {
+  fn pi() -> Float = 3.141592653589793
+  fn e() -> Float = 2.718281828459045
+}
+
+fn float_to_radians(x: Float) -> Float = x * (3.141592653589793 / 180.0)
+fn float_to_degrees(x: Float) -> Float = x * (180.0 / 3.141592653589793)
+
+// Rounds half away from zero: 2.5 -> 3.0, -2.5 -> -3.0.
+fn float_round(x: Float) -> Float {
+  let t = x.trunc()
+  if (x - t).abs() >= 0.5 {
+    if x < 0.0 { t - 1.0 } else { t + 1.0 }
+  } else {
+    t
+  }
+}

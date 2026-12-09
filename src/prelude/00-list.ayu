@@ -1,0 +1,193 @@
+// The prelude: part of every program, unless the program defines one of its
+// names itself (then the program's definitions are used, and the prelude is
+// left out). A function here is compiled only if the program uses it.
+//
+// `xs.len()` on a List calls `list_len(xs)`, and `s.split(sep)` on a String
+// calls `string_split(s, sep)`: methods of built-in types are the prelude
+// functions named `<type>_<method>` (see `src/typeck/methods.rs`), so a
+// helper that is not a method must not start with `list_`, `string_`,
+// `int_`, `float_`, `char_`, `array_`, `bytes_`, `option_` or `result_`.
+
+enum List[T] {
+  Nil
+  Cons(T, List[T])
+}
+
+// The functions walk lists with loops rather than recursion, so that long
+// lists do not overflow the stack.
+
+fn list_len[T](xs: List[T]) -> Int {
+  var n = 0
+  var rest = xs
+  var going = true
+  while going {
+    match rest {
+      Cons(_, tail) => {
+        n = n + 1
+        rest = tail
+      }
+      Nil => going = false
+    }
+  }
+  n
+}
+
+fn list_reverse[T](xs: List[T]) -> List[T]
+  ensures result.len() == xs.len()
+{
+  var out: List[T] = Nil
+  var rest = xs
+  var going = true
+  while going {
+    match rest {
+      Cons(x, tail) => {
+        out = Cons(x, out)
+        rest = tail
+      }
+      Nil => going = false
+    }
+  }
+  out
+}
+
+// The element at index `i` (from 0), if there is one.
+fn list_get[T](xs: List[T], i: Int) -> Option[T]
+  ensures match result {
+    Some(_) => 0 <= i && i < xs.len(),
+    None => i < 0 || i >= xs.len(),
+  }
+{
+  var k = i
+  var rest = xs
+  var found: Option[T] = None
+  var going = i >= 0
+  while going {
+    match rest {
+      Cons(x, tail) => {
+        if k == 0 {
+          found = Some(x)
+          going = false
+        } else {
+          k = k - 1
+          rest = tail
+        }
+      }
+      Nil => going = false
+    }
+  }
+  found
+}
+
+// `with e`: `map` needs what `f` needs, so `f` may print, spawn, ...
+fn list_map[T, U, e](xs: List[T], f: fn(T) -> U with e) -> List[U] with e
+  ensures result.len() == xs.len()
+{
+  var out: List[U] = Nil
+  var rest = xs
+  var going = true
+  while going {
+    match rest {
+      Cons(x, tail) => {
+        out = Cons(f(x), out)
+        rest = tail
+      }
+      Nil => going = false
+    }
+  }
+  list_reverse(out)
+}
+
+// `xs` with `x` added at the end.
+fn list_append[T](xs: List[T], x: T) -> List[T]
+  ensures result.len() == xs.len() + 1
+  = list_reverse(Cons(x, list_reverse(xs)))
+
+fn list_filter[T, e](xs: List[T], keep: fn(T) -> Bool with e) -> List[T] with e
+  ensures result.len() <= xs.len()
+{
+  var out: List[T] = Nil
+  var rest = xs
+  var going = true
+  while going {
+    match rest {
+      Cons(x, tail) => {
+        if keep(x) {
+          out = Cons(x, out)
+        }
+        rest = tail
+      }
+      Nil => going = false
+    }
+  }
+  list_reverse(out)
+}
+
+// Pairs of the elements of `xs` and `ys` at the same index, as many as the
+// shorter list has.
+fn list_zip[T, U](xs: List[T], ys: List[U]) -> List[(T, U)]
+  ensures result.len() == if xs.len() < ys.len() { xs.len() } else { ys.len() }
+{
+  var out: List[(T, U)] = Nil
+  var a = xs
+  var b = ys
+  var going = true
+  while going {
+    match (a, b) {
+      (Cons(x, xt), Cons(y, yt)) => {
+        out = Cons((x, y), out)
+        a = xt
+        b = yt
+      }
+      _ => going = false
+    }
+  }
+  list_reverse(out)
+}
+
+// Each element with its index: `["a", "b"]` gives `[(0, a), (1, b)]`.
+fn list_enumerate[T](xs: List[T]) -> List[(Int, T)]
+  ensures result.len() == xs.len()
+{
+  var out: List[(Int, T)] = Nil
+  var rest = xs
+  var i = 0
+  var going = true
+  while going {
+    match rest {
+      Cons(x, tail) => {
+        out = Cons((i, x), out)
+        i = i + 1
+        rest = tail
+      }
+      Nil => going = false
+    }
+  }
+  list_reverse(out)
+}
+
+fn list_fold[T, A, e](xs: List[T], init: A, f: fn(A, T) -> A with e) -> A with e {
+  var acc = init
+  var rest = xs
+  var going = true
+  while going {
+    match rest {
+      Cons(x, tail) => {
+        acc = f(acc, x)
+        rest = tail
+      }
+      Nil => going = false
+    }
+  }
+  acc
+}
+
+// `xs` as an `Array`, which reads any element in constant time.
+fn list_to_array[T](xs: List[T]) -> Array[T]
+  ensures result.len() == xs.len()
+{
+  var out: Array[T] = Array.with_capacity(xs.len())
+  for x in xs {
+    out = out.raw_push(x)
+  }
+  out
+}

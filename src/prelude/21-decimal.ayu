@@ -1,0 +1,311 @@
+// --------------------------------------------------------------- Decimal
+//
+// `Decimal`: an exact decimal number, a BigInt coefficient times 10^-scale,
+// so `12.30` is 1230 with scale 2. The scale is never below 0. Nothing rounds
+// unless asked to: `+`, `-` and `*` are exact (the scale of a sum is the
+// larger, of a product the sum), and `div`, `round` and `rescale` take the
+// scale wanted and, where digits would go, a `Rounding`.
+//
+// `==` and `<` compare values, so `1.0 == 1.00`; `same_representation` also
+// compares the scales, which `Show` keeps (`1.0` and `1.00`).
+
+pub struct Decimal { coefficient: BigInt, scale: Int }
+
+// How a digit that is dropped rounds what is kept: Java's `RoundingMode`.
+// Each name starts with `Round` so that it does not take a name a program
+// wants for itself (`Up`, `Floor`).
+pub enum Rounding {
+  // Toward zero (truncation): 2.7 -> 2, -2.7 -> -2.
+  RoundDown
+  // Away from zero: 2.1 -> 3, -2.1 -> -3.
+  RoundUp
+  // Toward positive infinity: 2.1 -> 3, -2.7 -> -2.
+  RoundCeiling
+  // Toward negative infinity: 2.7 -> 2, -2.1 -> -3.
+  RoundFloor
+  // To the nearest, a tie away from zero: 2.5 -> 3, -2.5 -> -3.
+  RoundHalfUp
+  // To the nearest, a tie toward zero: 2.5 -> 2, -2.5 -> -2.
+  RoundHalfDown
+  // To the nearest, a tie to the even neighbor (banker's rounding):
+  // 2.5 -> 2, 3.5 -> 4, -2.5 -> -2.
+  RoundHalfEven
+}
+
+impl Decimal {
+  // `n`, with scale 0.
+  fn from(n: Int) -> Decimal
+    ensures result.is_zero() == (n == 0)
+    = Decimal { coefficient: BigInt.from(n), scale: 0 }
+
+  // `coefficient * 10^-scale`: `Decimal.new(BigInt.from(1230), scale: 2)` is 12.30.
+  fn new(coefficient: BigInt, *, scale: Int) -> Decimal
+    requires scale >= 0
+    = Decimal { coefficient: coefficient, scale: scale }
+
+  // Decimal text: an optional sign, digits, and a point with digits after it
+  // (`-12.30`), then an exponent if any (`1.5e3`, from -100000 to 100000).
+  // The scale is the number of digits after the point less the exponent,
+  // and at least 0: `12.30` has scale 2, `1.5e3` is 1500. `None` for
+  // anything else (`.5`, `5.`, ` 5`, `NaN`).
+  fn parse(s: String) -> Option[Decimal] = dec_parse(s)
+
+  // The number of digits after the point.
+  fn scale(self) -> Int = self.scale
+
+  // The value without its point: 1230 for 12.30.
+  fn coefficient(self) -> BigInt = self.coefficient
+
+  fn is_zero(self) -> Bool = self.coefficient.is_zero()
+
+  // -1, 0 or 1.
+  fn sign(self) -> Int = self.coefficient.sign()
+
+  fn abs(self) -> Decimal = Decimal { coefficient: self.coefficient.abs(), scale: self.scale }
+
+  // The same value with `scale` digits after the point, rounded by
+  // `round` where digits are dropped: `d.round(scale: 2, round: RoundHalfEven)`
+  // is 2.34 for 2.345.
+  fn round(self, *, scale: Int, round: Rounding) -> Decimal
+    requires scale >= 0
+    = dec_round(self, scale, round)
+
+  // The same value with `scale` digits after the point, or `None` if that
+  // would drop a digit that is not 0: 1.50 to scale 1 is 1.5, to scale 0 is
+  // `None`. To drop digits, say how: `round`.
+  fn rescale(self, *, scale: Int) -> Option[Decimal]
+    requires scale >= 0
+    = dec_rescale(self, scale)
+
+  // The same value with no zero at the end of its fraction: 1.500 -> 1.5,
+  // 2.00 -> 2.
+  fn normalized(self) -> Decimal = dec_normalized(self)
+
+  // `self / other` with `scale` digits after the point, rounded by `round`:
+  // `Decimal.from(1).div(Decimal.from(3), scale: 4, round: RoundHalfEven)` is
+  // 0.3333.
+  // There is no `/`: a quotient of decimals is not one in general (1 / 3),
+  // so the scale and the rounding are always said. Dividing by zero fails.
+  fn div(self, other: Decimal, *, scale: Int, round: Rounding) -> Decimal
+    requires !other.is_zero() && scale >= 0
+    = dec_div(self, other, scale, round)
+
+  // The same coefficient and scale, so that the two also show the same:
+  // `1.0 == 1.00`, but they are not the same representation.
+  fn same_representation(self, other: Decimal) -> Bool =
+    self.scale == other.scale && big_compare(self.coefficient, other.coefficient) == 0
+}
+
+impl Add for Decimal {
+  fn add(self, other: Decimal) -> Decimal {
+    let (a, b, s) = dec_align(self, other)
+    Decimal { coefficient: big_add(a, b), scale: s }
+  }
+}
+impl Sub for Decimal {
+  fn sub(self, other: Decimal) -> Decimal {
+    let (a, b, s) = dec_align(self, other)
+    Decimal { coefficient: big_add(a, big_neg(b)), scale: s }
+  }
+}
+impl Mul for Decimal {
+  fn mul(self, other: Decimal) -> Decimal =
+    Decimal { coefficient: big_mul(self.coefficient, other.coefficient), scale: self.scale + other.scale }
+}
+impl Neg for Decimal {
+  fn neg(self) -> Decimal = Decimal { coefficient: big_neg(self.coefficient), scale: self.scale }
+}
+// By value: 1.0 == 1.00.
+impl Eq for Decimal { fn eq(self, other: Decimal) -> Bool = dec_compare(self, other) == 0 }
+// Of the shortest way to write the value, as `1.0 == 1.00`.
+impl Hash for Decimal {
+  fn hash(self, state: Int) -> Int {
+    let d = dec_normalized(self)
+    d.scale.hash(d.coefficient.hash(state))
+  }
+}
+impl Ord for Decimal { fn compare(self, other: Decimal) -> Int = dec_compare(self, other) }
+// With every digit of the scale: 12.30 shows as `12.30`, never in exponent form.
+impl Show for Decimal { fn to_string(self) -> String = dec_to_string(self) }
+impl Hole[LogValue] for Decimal {
+  fn hole(self) -> LogValue {
+    let s = dec_to_string(self)
+    LogValue { text: s, json: log_quote(s) }
+  }
+}
+
+// The two coefficients at the larger scale, and that scale.
+fn dec_align(a: Decimal, b: Decimal) -> (BigInt, BigInt, Int) {
+  if a.scale >= b.scale {
+    (a.coefficient, big_shift10(b.coefficient, a.scale - b.scale), a.scale)
+  } else {
+    (big_shift10(a.coefficient, b.scale - a.scale), b.coefficient, b.scale)
+  }
+}
+
+fn dec_compare(a: Decimal, b: Decimal) -> Int {
+  let sa = a.coefficient.sign()
+  let sb = b.coefficient.sign()
+  if sa != sb {
+    return if sa < sb { -1 } else { 1 }
+  }
+  let (x, y, _) = dec_align(a, b)
+  big_compare(x, y)
+}
+
+// `num / den` as a whole number, rounded by `mode`. `den` is not zero.
+fn big_div_round(num: BigInt, den: BigInt, mode: Rounding) -> BigInt {
+  let (q, r) = big_div_rem(num, den)
+  if r.is_zero() {
+    return q
+  }
+  let negative = num.negative != den.negative
+  // How the remainder compares with half the divisor.
+  let half = mag_compare(mag_mul_small(r.limbs, 2), den.limbs)
+  let odd = q.limbs.len() > 0 && q.limbs.raw_get(0) % 2 == 1
+  let away = match mode {
+    RoundDown => false
+    RoundUp => true
+    RoundCeiling => !negative
+    RoundFloor => negative
+    RoundHalfUp => half >= 0
+    RoundHalfDown => half > 0
+    RoundHalfEven => half > 0 || half == 0 && odd
+  }
+  if !away {
+    q
+  } else if negative {
+    big_add(q, BigInt.from(-1))
+  } else {
+    big_add(q, BigInt.from(1))
+  }
+}
+
+fn dec_round(d: Decimal, scale: Int, mode: Rounding) -> Decimal {
+  if scale >= d.scale {
+    return Decimal { coefficient: big_shift10(d.coefficient, scale - d.scale), scale: scale }
+  }
+  Decimal { coefficient: big_div_round(d.coefficient, big_ten_to(d.scale - scale), mode), scale: scale }
+}
+
+fn dec_rescale(d: Decimal, scale: Int) -> Option[Decimal] {
+  if scale >= d.scale {
+    return Some(Decimal { coefficient: big_shift10(d.coefficient, scale - d.scale), scale: scale })
+  }
+  let (q, r) = big_div_rem(d.coefficient, big_ten_to(d.scale - scale))
+  if r.is_zero() { Some(Decimal { coefficient: q, scale: scale }) } else { None }
+}
+
+fn dec_normalized(d: Decimal) -> Decimal {
+  if d.coefficient.is_zero() {
+    return Decimal { coefficient: d.coefficient, scale: 0 }
+  }
+  var c = d.coefficient
+  var s = d.scale
+  var going = s > 0
+  while going {
+    let (q, r) = mag_div_small(c.limbs, 10)
+    if r == 0 {
+      c = BigInt { negative: c.negative, limbs: q }
+      s = s - 1
+      going = s > 0
+    } else {
+      going = false
+    }
+  }
+  Decimal { coefficient: c, scale: s }
+}
+
+// a / b = (ca * 10^-sa) / (cb * 10^-sb); at scale s its coefficient is
+// ca * 10^(sb + s) / (cb * 10^sa), rounded once, exactly.
+fn dec_div(a: Decimal, b: Decimal, scale: Int, mode: Rounding) -> Decimal {
+  let num = big_shift10(a.coefficient, b.scale + scale)
+  let den = big_shift10(b.coefficient, a.scale)
+  Decimal { coefficient: big_div_round(num, den, mode), scale: scale }
+}
+
+fn dec_to_string(d: Decimal) -> String {
+  let digits = big_to_string(d.coefficient.abs()).to_bytes()
+  let n = digits.len()
+  var out = Bytes.with_capacity(n + d.scale + 3)
+  if d.coefficient.negative {
+    out = out.raw_push(45)
+  }
+  if d.scale == 0 {
+    return out.concat(digits).raw_string()
+  }
+  if n <= d.scale {
+    out = out.raw_push(48).raw_push(46)
+    var z = n
+    while z < d.scale {
+      out = out.raw_push(48)
+      z = z + 1
+    }
+    return out.concat(digits).raw_string()
+  }
+  out = out.concat(digits.subbytes(0, n - d.scale)).raw_push(46)
+  out.concat(digits.subbytes(n - d.scale, n)).raw_string()
+}
+
+fn dec_parse(s: String) -> Option[Decimal] {
+  let b = s.to_bytes()
+  let len = b.len()
+  var i = 0
+  var negative = false
+  if len > 0 && (b.raw_get(0) == 45 || b.raw_get(0) == 43) {
+    negative = b.raw_get(0) == 45
+    i = 1
+  }
+  var digits = Bytes.with_capacity(len)
+  let whole = i
+  while i < len && b.raw_get(i) >= 48 && b.raw_get(i) <= 57 {
+    digits = digits.raw_push(b.raw_get(i))
+    i = i + 1
+  }
+  if i == whole {
+    return None
+  }
+  var scale = 0
+  if i < len && b.raw_get(i) == 46 {
+    i = i + 1
+    let fraction = i
+    while i < len && b.raw_get(i) >= 48 && b.raw_get(i) <= 57 {
+      digits = digits.raw_push(b.raw_get(i))
+      i = i + 1
+    }
+    if i == fraction {
+      return None
+    }
+    scale = i - fraction
+  }
+  if i < len && (b.raw_get(i) == 101 || b.raw_get(i) == 69) {
+    i = i + 1
+    var minus = false
+    if i < len && (b.raw_get(i) == 45 || b.raw_get(i) == 43) {
+      minus = b.raw_get(i) == 45
+      i = i + 1
+    }
+    let first = i
+    var e = 0
+    while i < len && b.raw_get(i) >= 48 && b.raw_get(i) <= 57 {
+      e = e * 10 + b.raw_get(i) - 48
+      if e > 100000 {
+        return None
+      }
+      i = i + 1
+    }
+    if i == first {
+      return None
+    }
+    scale = if minus { scale + e } else { scale - e }
+  }
+  if i != len {
+    return None
+  }
+  var c = big_make(negative, mag_of_digits(digits))
+  if scale < 0 {
+    c = big_shift10(c, 0 - scale)
+    scale = 0
+  }
+  Some(Decimal { coefficient: c, scale: scale })
+}

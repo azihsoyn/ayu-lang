@@ -1,0 +1,184 @@
+// ------------------------------------------------------------------- Hash
+//
+// `Hash`: a value mixed into a number, for a `Map`'s keys. Values that are
+// equal (`Eq`) give the same number from the same `state`. An impl folds
+// its parts in with `hash` on each, and treats `state` as opaque: a `Map`
+// starts from a seed that differs from run to run, so that keys cannot be
+// chosen to collide, and nothing a program computes may depend on it.
+//
+// The words and the bytes are hashed with SipHash-1-3 (Aumasson and
+// Bernstein), keyed by `state` and `state ^ 0x9e3779b97f4a7c15`: a hash
+// made for this, whose output says nothing of the key.
+
+trait Hash {
+  fn hash(self, state: Int) -> Int
+}
+
+// SipHash-1-3 of one 64-bit word `x` under the key `state`: one round for
+// the word, one for the length, three to finish, written out.
+fn hash_mix(state: Int, x: Int) -> Int {
+  let v0 = state.bit_xor(8317987319222330741)
+  let v1 = state.bit_xor(-7046029254386353131).bit_xor(7237128888997146477)
+  let v2 = state.bit_xor(7816392313619706465)
+  let v3 = state.bit_xor(-7046029254386353131).bit_xor(8387220255154660723).bit_xor(x)
+  let a0x = v0.wrapping_add(v1)
+  let b0x = v1.shift_left(13).bit_or(v1.shift_right_unsigned(51)).bit_xor(a0x)
+  let a0y = a0x.shift_left(32).bit_or(a0x.shift_right_unsigned(32))
+  let c0x = v2.wrapping_add(v3)
+  let d0x = v3.shift_left(16).bit_or(v3.shift_right_unsigned(48)).bit_xor(c0x)
+  let a0 = a0y.wrapping_add(d0x)
+  let d0 = d0x.shift_left(21).bit_or(d0x.shift_right_unsigned(43)).bit_xor(a0)
+  let c0y = c0x.wrapping_add(b0x)
+  let b0 = b0x.shift_left(17).bit_or(b0x.shift_right_unsigned(47)).bit_xor(c0y)
+  let c0 = c0y.shift_left(32).bit_or(c0y.shift_right_unsigned(32))
+  let len = 576460752303423488
+  let m0 = a0.bit_xor(x)
+  let m3 = d0.bit_xor(len)
+  let a1x = m0.wrapping_add(b0)
+  let b1x = b0.shift_left(13).bit_or(b0.shift_right_unsigned(51)).bit_xor(a1x)
+  let a1y = a1x.shift_left(32).bit_or(a1x.shift_right_unsigned(32))
+  let c1x = c0.wrapping_add(m3)
+  let d1x = m3.shift_left(16).bit_or(m3.shift_right_unsigned(48)).bit_xor(c1x)
+  let a1 = a1y.wrapping_add(d1x)
+  let d1 = d1x.shift_left(21).bit_or(d1x.shift_right_unsigned(43)).bit_xor(a1)
+  let c1y = c1x.wrapping_add(b1x)
+  let b1 = b1x.shift_left(17).bit_or(b1x.shift_right_unsigned(47)).bit_xor(c1y)
+  let c1 = c1y.shift_left(32).bit_or(c1y.shift_right_unsigned(32))
+  let f0 = a1.bit_xor(len)
+  let f2 = c1.bit_xor(255)
+  let a2x = f0.wrapping_add(b1)
+  let b2x = b1.shift_left(13).bit_or(b1.shift_right_unsigned(51)).bit_xor(a2x)
+  let a2y = a2x.shift_left(32).bit_or(a2x.shift_right_unsigned(32))
+  let c2x = f2.wrapping_add(d1)
+  let d2x = d1.shift_left(16).bit_or(d1.shift_right_unsigned(48)).bit_xor(c2x)
+  let a2 = a2y.wrapping_add(d2x)
+  let d2 = d2x.shift_left(21).bit_or(d2x.shift_right_unsigned(43)).bit_xor(a2)
+  let c2y = c2x.wrapping_add(b2x)
+  let b2 = b2x.shift_left(17).bit_or(b2x.shift_right_unsigned(47)).bit_xor(c2y)
+  let c2 = c2y.shift_left(32).bit_or(c2y.shift_right_unsigned(32))
+  let a3x = a2.wrapping_add(b2)
+  let b3x = b2.shift_left(13).bit_or(b2.shift_right_unsigned(51)).bit_xor(a3x)
+  let a3y = a3x.shift_left(32).bit_or(a3x.shift_right_unsigned(32))
+  let c3x = c2.wrapping_add(d2)
+  let d3x = d2.shift_left(16).bit_or(d2.shift_right_unsigned(48)).bit_xor(c3x)
+  let a3 = a3y.wrapping_add(d3x)
+  let d3 = d3x.shift_left(21).bit_or(d3x.shift_right_unsigned(43)).bit_xor(a3)
+  let c3y = c3x.wrapping_add(b3x)
+  let b3 = b3x.shift_left(17).bit_or(b3x.shift_right_unsigned(47)).bit_xor(c3y)
+  let c3 = c3y.shift_left(32).bit_or(c3y.shift_right_unsigned(32))
+  let a4x = a3.wrapping_add(b3)
+  let b4x = b3.shift_left(13).bit_or(b3.shift_right_unsigned(51)).bit_xor(a4x)
+  let a4y = a4x.shift_left(32).bit_or(a4x.shift_right_unsigned(32))
+  let c4x = c3.wrapping_add(d3)
+  let d4x = d3.shift_left(16).bit_or(d3.shift_right_unsigned(48)).bit_xor(c4x)
+  let a4 = a4y.wrapping_add(d4x)
+  let d4 = d4x.shift_left(21).bit_or(d4x.shift_right_unsigned(43)).bit_xor(a4)
+  let c4y = c4x.wrapping_add(b4x)
+  let b4 = b4x.shift_left(17).bit_or(b4x.shift_right_unsigned(47)).bit_xor(c4y)
+  let c4 = c4y.shift_left(32).bit_or(c4y.shift_right_unsigned(32))
+  a4.bit_xor(b4).bit_xor(c4).bit_xor(d4)
+}
+
+impl Hash for Int { fn hash(self, state: Int) -> Int = hash_mix(state, self) }
+impl Hash for Char { fn hash(self, state: Int) -> Int = hash_mix(state, self.to_int()) }
+impl Hash for Bool { fn hash(self, state: Int) -> Int = hash_mix(state, if self { 1 } else { 0 }) }
+
+// SipHash-1-3 of the bytes under the key `state`: a round for each eight
+// bytes, one for the rest with the length in its top byte, three to finish.
+impl Hash for String {
+  fn hash(self, state: Int) -> Int {
+    let n = self.len()
+    var v0 = state.bit_xor(8317987319222330741)
+    var v1 = state.bit_xor(-7046029254386353131).bit_xor(7237128888997146477)
+    var v2 = state.bit_xor(7816392313619706465)
+    var v3 = state.bit_xor(-7046029254386353131).bit_xor(8387220255154660723)
+    var i = 0
+    while i + 8 <= n {
+      let w = self.byte_at(i)
+        .bit_or(self.byte_at(i + 1).shift_left(8))
+        .bit_or(self.byte_at(i + 2).shift_left(16))
+        .bit_or(self.byte_at(i + 3).shift_left(24))
+        .bit_or(self.byte_at(i + 4).shift_left(32))
+        .bit_or(self.byte_at(i + 5).shift_left(40))
+        .bit_or(self.byte_at(i + 6).shift_left(48))
+        .bit_or(self.byte_at(i + 7).shift_left(56))
+      v3 = v3.bit_xor(w)
+      v0 = v0.wrapping_add(v1)
+      v1 = v1.shift_left(13).bit_or(v1.shift_right_unsigned(51)).bit_xor(v0)
+      v0 = v0.shift_left(32).bit_or(v0.shift_right_unsigned(32))
+      v2 = v2.wrapping_add(v3)
+      v3 = v3.shift_left(16).bit_or(v3.shift_right_unsigned(48)).bit_xor(v2)
+      v0 = v0.wrapping_add(v3)
+      v3 = v3.shift_left(21).bit_or(v3.shift_right_unsigned(43)).bit_xor(v0)
+      v2 = v2.wrapping_add(v1)
+      v1 = v1.shift_left(17).bit_or(v1.shift_right_unsigned(47)).bit_xor(v2)
+      v2 = v2.shift_left(32).bit_or(v2.shift_right_unsigned(32))
+      v0 = v0.bit_xor(w)
+      i = i + 8
+    }
+    var last = n.bit_and(255).shift_left(56)
+    var shift = 0
+    while i < n {
+      last = last.bit_or(self.byte_at(i).shift_left(shift))
+      shift = shift + 8
+      i = i + 1
+    }
+    v3 = v3.bit_xor(last)
+    v0 = v0.wrapping_add(v1)
+    v1 = v1.shift_left(13).bit_or(v1.shift_right_unsigned(51)).bit_xor(v0)
+    v0 = v0.shift_left(32).bit_or(v0.shift_right_unsigned(32))
+    v2 = v2.wrapping_add(v3)
+    v3 = v3.shift_left(16).bit_or(v3.shift_right_unsigned(48)).bit_xor(v2)
+    v0 = v0.wrapping_add(v3)
+    v3 = v3.shift_left(21).bit_or(v3.shift_right_unsigned(43)).bit_xor(v0)
+    v2 = v2.wrapping_add(v1)
+    v1 = v1.shift_left(17).bit_or(v1.shift_right_unsigned(47)).bit_xor(v2)
+    v2 = v2.shift_left(32).bit_or(v2.shift_right_unsigned(32))
+    v0 = v0.bit_xor(last)
+    v2 = v2.bit_xor(255)
+    var round = 0
+    while round < 3 {
+      v0 = v0.wrapping_add(v1)
+      v1 = v1.shift_left(13).bit_or(v1.shift_right_unsigned(51)).bit_xor(v0)
+      v0 = v0.shift_left(32).bit_or(v0.shift_right_unsigned(32))
+      v2 = v2.wrapping_add(v3)
+      v3 = v3.shift_left(16).bit_or(v3.shift_right_unsigned(48)).bit_xor(v2)
+      v0 = v0.wrapping_add(v3)
+      v3 = v3.shift_left(21).bit_or(v3.shift_right_unsigned(43)).bit_xor(v0)
+      v2 = v2.wrapping_add(v1)
+      v1 = v1.shift_left(17).bit_or(v1.shift_right_unsigned(47)).bit_xor(v2)
+      v2 = v2.shift_left(32).bit_or(v2.shift_right_unsigned(32))
+      round = round + 1
+    }
+    v0.bit_xor(v1).bit_xor(v2).bit_xor(v3)
+  }
+}
+
+impl[T: Hash] Hash for Option[T] {
+  fn hash(self, state: Int) -> Int = match self {
+    Some(x) => x.hash(hash_mix(state, 1))
+    None => hash_mix(state, 0)
+  }
+}
+
+impl[T: Hash] Hash for List[T] {
+  fn hash(self, state: Int) -> Int {
+    var h = state
+    var n = 0
+    for x in self {
+      h = x.hash(h)
+      n = n + 1
+    }
+    hash_mix(h, n)
+  }
+}
+
+impl[T: Hash] Hash for Array[T] {
+  fn hash(self, state: Int) -> Int {
+    var h = state
+    for x in self {
+      h = x.hash(h)
+    }
+    hash_mix(h, self.len())
+  }
+}

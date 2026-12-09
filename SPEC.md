@@ -540,7 +540,7 @@ fn sum[T: Add](xs: List[T], zero: T) -> T = xs.fold(zero, fn(a: T, x: T) -> T { 
   use of the trait (§4, the prelude).
 
 **The prelude (implemented).** Part of the standard library is written in Ayu, in
-`src/prelude.ayu`, and added to every program: `enum List[T] { Nil, Cons(T, List[T]) }` and
+`src/prelude/` (one file per topic, read as one text), and added to every program: `enum List[T] { Nil, Cons(T, List[T]) }` and
 the functions behind methods of built-in types. A method of a built-in type that the
 compiler does not implement itself is the prelude function `<type>_<method>`: `xs.m(args)`
 on a `List` calls `list_m(xs, args)`, and `s.m(args)` on a `String` calls `string_m(s,

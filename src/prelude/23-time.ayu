@@ -1,0 +1,510 @@
+// ------------------------------------------------------------------- time
+//
+// `Duration`, a length of time; `Instant`, a reading of the monotonic clock,
+// for measuring; `Time`, a moment in UTC, for showing and storing. Each is a
+// count of nanoseconds (a Duration of up to about 292 years either way; a
+// Time from 1677 to 2262), opaque outside the prelude, so the one way to
+// make one is to say its unit: `Duration.ms(200)`, `Time.unix(1767225600)`.
+
+pub opaque newtype Duration = Int derives Eq, Ord, Hash
+
+impl Duration {
+  fn ns(n: Int) -> Duration = Duration(n)
+  fn us(n: Int) -> Duration = Duration(n * 1000)
+  fn ms(n: Int) -> Duration = Duration(n * 1000000)
+  fn s(n: Int) -> Duration = Duration(n * 1000000000)
+  fn min(n: Int) -> Duration = Duration(n * 60000000000)
+  fn h(n: Int) -> Duration = Duration(n * 3600000000000)
+  fn zero() -> Duration = Duration(0)
+
+  // How many whole units, rounded toward zero.
+  fn as_ns(self) -> Int = self.0
+  fn as_us(self) -> Int = self.0 / 1000
+  fn as_ms(self) -> Int = self.0 / 1000000
+  fn as_s(self) -> Int = self.0 / 1000000000
+  fn as_s_float(self) -> Float = self.0.to_float() / 1000000000.0
+
+  fn times(self, n: Int) -> Duration = Duration(self.0 * n)
+  fn div(self, n: Int) -> Duration
+    requires n != 0
+    = Duration(self.0 / n)
+  fn abs(self) -> Duration = if self.0 < 0 { Duration(-self.0) } else { self }
+  // Rounded toward zero, or to the nearest (halves away from zero), to a
+  // multiple of `m`; as it is when `m` is not positive.
+  fn truncate(self, m: Duration) -> Duration =
+    if m.0 <= 0 { self } else { Duration(self.0 - self.0 % m.0) }
+  fn round(self, m: Duration) -> Duration {
+    if m.0 <= 0 {
+      return self
+    }
+    let r = self.0 % m.0
+    let down = self.0 - r
+    let size = if r < 0 { -r } else { r }
+    if size * 2 < m.0 { Duration(down) } else if self.0 < 0 { Duration(down - m.0) } else { Duration(down + m.0) }
+  }
+
+  // As Go's `time.ParseDuration` reads one: `300ms`, `-1.5h`, `2h45m`, a
+  // sign, then numbers each with a unit (`ns`, `us` or `µs`, `ms`, `s`, `m`,
+  // `h`), or `0`. Fractions are exact to the nanosecond.
+  fn parse(text: String) -> Result[Duration, String] = time_parse_duration(text)
+}
+
+impl Add for Duration { fn add(self, other: Duration) -> Duration = Duration(self.0 + other.0) }
+impl Sub for Duration { fn sub(self, other: Duration) -> Duration = Duration(self.0 - other.0) }
+impl Neg for Duration { fn neg(self) -> Duration = Duration(-self.0) }
+
+// As Go shows one: `1h2m3.5s`, `1.5s`, `200ms`, `3µs`, `0s`.
+impl Show for Duration {
+  fn to_string(self) -> String {
+    let n = self.0
+    if n == 0 {
+      return "0s"
+    }
+    // The smallest Int has no positive twin.
+    if n == -9223372036854775807 - 1 {
+      return "-2562047h47m16.854775808s"
+    }
+    let sign = if n < 0 { "-" } else { "" }
+    let u = if n < 0 { -n } else { n }
+    if u < 1000000000 {
+      return if u < 1000 {
+        "${sign}${u}ns"
+      } else if u < 1000000 {
+        sign + time_fraction(u, 1000) + "µs"
+      } else {
+        sign + time_fraction(u, 1000000) + "ms"
+      }
+    }
+    let h = u / 3600000000000
+    let m = u / 60000000000 % 60
+    let rest = u % 60000000000
+    var out = sign
+    if h > 0 {
+      out = out + "${h}h"
+    }
+    if h > 0 || m > 0 {
+      out = out + "${m}m"
+    }
+    out + time_fraction(rest, 1000000000) + "s"
+  }
+}
+
+// `v / unit` with the fraction's digits, trailing zeros left out: `1.5`.
+fn time_fraction(v: Int, unit: Int) -> String {
+  let whole = v / unit
+  var frac = v % unit
+  if frac == 0 {
+    return "${whole}"
+  }
+  var width = 0
+  var u = unit
+  while u > 1 {
+    u = u / 10
+    width = width + 1
+  }
+  while frac % 10 == 0 {
+    frac = frac / 10
+    width = width - 1
+  }
+  var digits = "${frac}"
+  while digits.len() < width {
+    digits = "0" + digits
+  }
+  "${whole}.${digits}"
+}
+
+fn time_parse_duration(text: String) -> Result[Duration, String] {
+  let bad = Err("invalid duration \"${text}\"")
+  var i = 0
+  let n = text.len()
+  var neg = false
+  if n > 0 && (text.byte_at(0) == 45 || text.byte_at(0) == 43) {
+    neg = text.byte_at(0) == 45
+    i = 1
+  }
+  if text.substring(i, n) == "0" {
+    return Ok(Duration(0))
+  }
+  if i == n {
+    return bad
+  }
+  var total = 0
+  while i < n {
+    // Digits, then perhaps a point and more digits.
+    let start = i
+    var whole = 0
+    while i < n && time_is_digit(text.byte_at(i)) {
+      let digit = text.byte_at(i) - 48
+      if whole > (9223372036854775807 - digit) / 10 {
+        return bad
+      }
+      whole = whole * 10 + digit
+      i = i + 1
+    }
+    var frac = 0
+    var scale = 1
+    var fraction = false
+    if i < n && text.byte_at(i) == 46 {
+      i = i + 1
+      fraction = true
+      while i < n && time_is_digit(text.byte_at(i)) {
+        // Past twelve digits a digit is worth less than a nanosecond of an hour.
+        if scale < 1000000000000 {
+          frac = frac * 10 + (text.byte_at(i) - 48)
+          scale = scale * 10
+        }
+        i = i + 1
+      }
+    }
+    if i == start || (fraction && i == start + 1) {
+      return bad
+    }
+    let at = i
+    while i < n && !time_is_digit(text.byte_at(i)) && text.byte_at(i) != 46 {
+      i = i + 1
+    }
+    if at == i {
+      return Err("missing unit in duration \"${text}\"")
+    }
+    let u = text.substring(at, i)
+    let unit = match u {
+      "ns" => 1
+      "us" => 1000
+      "µs" => 1000
+      "μs" => 1000
+      "ms" => 1000000
+      "s" => 1000000000
+      "m" => 60000000000
+      "h" => 3600000000000
+      _ => 0
+    }
+    if unit == 0 {
+      return Err("unknown unit \"${u}\" in duration \"${text}\"")
+    }
+    if whole > 9223372036854775807 / unit {
+      return bad
+    }
+    let g = time_gcd(unit, scale)
+    let part = whole * unit + frac * (unit / g) / (scale / g)
+    // Summed below zero, where an Int reaches one further: Go reads
+    // `-2562047h47m16.854775808s`, the smallest Duration.
+    if part < 0 || total < -9223372036854775807 - 1 + part {
+      return bad
+    }
+    total = total - part
+  }
+  if neg {
+    Ok(Duration(total))
+  } else if total == -9223372036854775807 - 1 {
+    bad
+  } else {
+    Ok(Duration(-total))
+  }
+}
+
+fn time_is_digit(b: Int) -> Bool = b >= 48 && b <= 57
+
+fn time_gcd(a: Int, b: Int) -> Int = if b == 0 { a } else { time_gcd(b, a % b) }
+
+pub opaque newtype Instant = Int derives Eq, Ord, Hash
+
+impl Instant {
+  fn now() -> Instant with Clock = Instant(monotonic_ns())
+  fn since(self, earlier: Instant) -> Duration = Duration(self.0 - earlier.0)
+  fn elapsed(self) -> Duration with Clock = Instant.now().since(self)
+  fn add(self, d: Duration) -> Instant = Instant(self.0 + d.0)
+  fn sub(self, d: Duration) -> Instant = Instant(self.0 - d.0)
+}
+
+pub opaque newtype Time = Int derives Eq, Ord, Hash
+
+impl Time {
+  fn now() -> Time with Clock = Time(now_ns())
+  // The time, but after every Time this gave before in the process, from
+  // any task: a nanosecond later than the last when the clock has not
+  // moved on or went back. For what must come out in the order it was
+  // made, such as a UUID v7; not for timing.
+  fn now_unique() -> Time with Clock = Time(unique_now_ns())
+  // A Time is from 1677-09-21 to 2262-04-11.
+  fn unix(s: Int) -> Time
+    requires s >= -9223372036 && s <= 9223372035
+    = Time(s * 1000000000)
+  fn unix_ms(ms: Int) -> Time
+    requires ms >= -9223372036854 && ms <= 9223372036854
+    = Time(ms * 1000000)
+  fn unix_ns(ns: Int) -> Time = Time(ns)
+  // Seconds since 1970-01-01T00:00:00Z, rounded down.
+  fn as_unix(self) -> Int = time_floor_div(self.0, 1000000000)
+  fn as_unix_ms(self) -> Int = time_floor_div(self.0, 1000000)
+  fn as_unix_ns(self) -> Int = self.0
+  fn since(self, earlier: Time) -> Duration = Duration(self.0 - earlier.0)
+  fn add(self, d: Duration) -> Time = Time(self.0 + d.0)
+  fn sub(self, d: Duration) -> Time = Time(self.0 - d.0)
+
+  // RFC 3339 in UTC, with as many digits of the second as it needs:
+  // `2026-01-01T00:00:00Z`, `2026-01-01T00:00:00.5Z`.
+  fn to_rfc3339(self) -> String {
+    let secs = time_floor_div(self.0, 1000000000)
+    let nanos = self.0 - secs * 1000000000
+    let days = time_floor_div(secs, 86400)
+    let sod = secs - days * 86400
+    let (y, mo, d) = time_civil_from_days(days)
+    let frac = if nanos == 0 {
+      ""
+    } else {
+      let f = time_fraction(nanos, 1000000000)
+      f.substring(1, f.len())
+    }
+    time_pad(y, 4) + "-" + time_pad(mo, 2) + "-" + time_pad(d, 2) + "T" +
+      time_pad(sod / 3600, 2) + ":" + time_pad(sod / 60 % 60, 2) + ":" + time_pad(sod % 60, 2) +
+      frac + "Z"
+  }
+
+  // An RFC 3339 time: `2026-01-01T09:00:00+09:00`, `2026-01-01T00:00:00.25Z`.
+  fn parse_rfc3339(text: String) -> Result[Time, String] = time_rfc3339(text)
+
+  // Midnight UTC at the start of a day of the Gregorian calendar. A day that
+  // does not exist (`Time.date(2026, 2, 30)`) fails the contract rather than
+  // becoming another, as Go's `time.Date` would make it March 2.
+  fn date(year: Int, month: Int, day: Int) -> Time
+    requires month >= 1 && month <= 12 && day >= 1 && day <= time_days_in_month(year, month)
+    requires year >= 1678 && year <= 2261
+    = Time(time_days_from_civil(year, month, day) * 86400000000000)
+
+  // The parts of the time in UTC: `t.year()`, `t.month()` (1 to 12),
+  // `t.day()` (1 to 31), `t.hour()`, `t.minute()`, `t.second()`,
+  // `t.nanosecond()`, `t.year_day()` (1 to 366) and `t.weekday()`.
+  fn year(self) -> Int {
+    let (y, _, _) = time_civil_from_days(time_days(self))
+    y
+  }
+  fn month(self) -> Int {
+    let (_, m, _) = time_civil_from_days(time_days(self))
+    m
+  }
+  fn day(self) -> Int {
+    let (_, _, d) = time_civil_from_days(time_days(self))
+    d
+  }
+  fn hour(self) -> Int = time_of_day(self) / 3600000000000
+  fn minute(self) -> Int = time_of_day(self) / 60000000000 % 60
+  fn second(self) -> Int = time_of_day(self) / 1000000000 % 60
+  fn nanosecond(self) -> Int = time_of_day(self) % 1000000000
+  fn year_day(self) -> Int {
+    let (y, _, _) = time_civil_from_days(time_days(self))
+    time_days(self) - time_days_from_civil(y, 1, 1) + 1
+  }
+  // 1970-01-01 was a Thursday.
+  fn weekday(self) -> Weekday = match time_floor_mod(time_days(self) + 3, 7) {
+    0 => Monday
+    1 => Tuesday
+    2 => Wednesday
+    3 => Thursday
+    4 => Friday
+    5 => Saturday
+    _ => Sunday
+  }
+
+  // The same time of day, `n` months on (or back). A day the month does not
+  // have becomes its last: 2026-01-31 plus a month is 2026-02-28, as
+  // PostgreSQL, Temporal and java.time have it.
+  fn add_months(self, n: Int) -> Time {
+    let (y, m, d) = time_civil_from_days(time_days(self))
+    let total = y * 12 + (m - 1) + n
+    let year = time_floor_div(total, 12)
+    let month = total - year * 12 + 1
+    let last = time_days_in_month(year, month)
+    let day = if d > last { last } else { d }
+    Time(time_days_from_civil(year, month, day) * 86400000000000 + time_of_day(self))
+  }
+  fn add_years(self, n: Int) -> Time = self.add_months(n * 12)
+
+  // Rounded down, or to the nearest (halves up), to a multiple of `d` since
+  // 1970-01-01T00:00:00Z: `t.truncate(Duration.h(24))` is the start of its
+  // day. As it is when `d` is not positive.
+  fn truncate(self, d: Duration) -> Time =
+    if d.0 <= 0 { self } else { Time(self.0 - time_floor_mod(self.0, d.0)) }
+  fn round(self, d: Duration) -> Time {
+    if d.0 <= 0 {
+      return self
+    }
+    let r = time_floor_mod(self.0, d.0)
+    if r < d.0 - r { Time(self.0 - r) } else { Time(self.0 - r + d.0) }
+  }
+}
+
+// Days since 1970-01-01, and nanoseconds since the day's start.
+fn time_days(t: Time) -> Int = time_floor_div(t.0, 86400000000000)
+fn time_of_day(t: Time) -> Int = time_floor_mod(t.0, 86400000000000)
+
+// A day of the week, from Monday as ISO 8601 has it. It has no order:
+// the week goes round, so a Friday is neither before nor after a Monday;
+// sort by `iso_number()`.
+pub enum Weekday derives Eq, Hash, Show {
+  Monday
+  Tuesday
+  Wednesday
+  Thursday
+  Friday
+  Saturday
+  Sunday
+}
+
+impl Weekday {
+  // Monday is 1 and Sunday 7, as ISO 8601, java.time and PostgreSQL's
+  // `isodow` number them.
+  fn iso_number(self) -> Int = match self {
+    Monday => 1
+    Tuesday => 2
+    Wednesday => 3
+    Thursday => 4
+    Friday => 5
+    Saturday => 6
+    Sunday => 7
+  }
+}
+
+impl Show for Time { fn to_string(self) -> String = self.to_rfc3339() }
+
+fn time_floor_mod(a: Int, b: Int) -> Int {
+  let r = a % b
+  if r != 0 && (r < 0) != (b < 0) { r + b } else { r }
+}
+
+fn time_floor_div(a: Int, b: Int) -> Int {
+  let q = a / b
+  if a % b != 0 && (a < 0) != (b < 0) { q - 1 } else { q }
+}
+
+fn time_pad(n: Int, width: Int) -> String {
+  var s = "${n}"
+  while s.len() < width {
+    s = "0" + s
+  }
+  s
+}
+
+// Days since 1970-01-01 to (year, month, day), and back: Howard Hinnant's
+// algorithms for the proleptic Gregorian calendar.
+fn time_civil_from_days(z0: Int) -> (Int, Int, Int) {
+  let z = z0 + 719468
+  let era = time_floor_div(z, 146097)
+  let doe = z - era * 146097
+  let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+  let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+  let mp = (5 * doy + 2) / 153
+  let d = doy - (153 * mp + 2) / 5 + 1
+  let m = if mp < 10 { mp + 3 } else { mp - 9 }
+  let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 }
+  (y, m, d)
+}
+
+fn time_days_from_civil(y0: Int, m: Int, d: Int) -> Int {
+  let y = if m <= 2 { y0 - 1 } else { y0 }
+  let era = time_floor_div(y, 400)
+  let yoe = y - era * 400
+  let mp = if m > 2 { m - 3 } else { m + 9 }
+  let doy = (153 * mp + 2) / 5 + d - 1
+  let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+  era * 146097 + doe - 719468
+}
+
+// `2026-01-01T09:00:00+09:00`, `2026-01-01T00:00:00.25Z`: RFC 3339 as Go's
+// `time.Parse(time.RFC3339, ...)` reads it: `T` and `Z` in capitals, any
+// digits of the second (those past the nanosecond dropped), no leap second.
+fn time_rfc3339(text: String) -> Result[Time, String] {
+  let bad = Err("not an RFC 3339 time: \"${text}\"")
+  let n = text.len()
+  if n < 20 {
+    return bad
+  }
+  let year = time_digits_at(text, 0, 4)
+  let month = time_digits_at(text, 5, 2)
+  let day = time_digits_at(text, 8, 2)
+  let hour = time_digits_at(text, 11, 2)
+  let minute = time_digits_at(text, 14, 2)
+  let second = time_digits_at(text, 17, 2)
+  let t = text.byte_at(10)
+  if year < 0 || month < 0 || day < 0 || hour < 0 || minute < 0 || second < 0 ||
+    text.byte_at(4) != 45 || text.byte_at(7) != 45 || t != 84 ||
+    text.byte_at(13) != 58 || text.byte_at(16) != 58 {
+      return bad
+    }
+  if month < 1 || month > 12 || day < 1 || day > time_days_in_month(year, month) || hour > 23 ||
+    minute > 59 || second > 59 {
+      return Err("out of range in RFC 3339 time: \"${text}\"")
+    }
+  var i = 19
+  var nanos = 0
+  if text.byte_at(i) == 46 {
+    i = i + 1
+    var scale = 100000000
+    let start = i
+    while i < n && time_is_digit(text.byte_at(i)) {
+      nanos = nanos + (text.byte_at(i) - 48) * scale
+      scale = scale / 10
+      i = i + 1
+    }
+    if i == start {
+      return bad
+    }
+  }
+  var offset = 0
+  if i < n && text.byte_at(i) == 90 {
+    i = i + 1
+  } else if i + 6 == n && (text.byte_at(i) == 43 || text.byte_at(i) == 45) {
+    let oh = time_digits_at(text, i + 1, 2)
+    let om = time_digits_at(text, i + 4, 2)
+    if oh < 0 || om < 0 || text.byte_at(i + 3) != 58 {
+      return bad
+    }
+    if oh > 23 || om > 59 {
+      return Err("out of range in RFC 3339 time: \"${text}\"")
+    }
+    offset = (oh * 60 + om) * 60
+    if text.byte_at(i) == 45 {
+      offset = -offset
+    }
+    i = n
+  } else {
+    return bad
+  }
+  if i != n {
+    return bad
+  }
+  let secs = time_days_from_civil(year, month, day) * 86400 + hour * 3600 + minute * 60 + second - offset
+  // Within what a Time holds: 1677-09-21T00:12:43.145224192Z to 2262-04-11T23:47:16.854775807Z.
+  if secs < -9223372037 || secs > 9223372036 || secs == -9223372037 && nanos < 145224192 ||
+    secs == 9223372036 && nanos > 854775807 {
+      return Err("out of range of a Time (1677 to 2262): \"${text}\"")
+    }
+  // `secs * 1000000000` alone would overflow at the lower end.
+  Ok(Time(if secs < 0 { (secs + 1) * 1000000000 + nanos - 1000000000 } else { secs * 1000000000 + nanos }))
+}
+
+// The number written in `width` digits at `at`, or -1.
+fn time_digits_at(text: String, at: Int, width: Int) -> Int {
+  if at + width > text.len() {
+    return -1
+  }
+  var v = 0
+  var i = at
+  while i < at + width {
+    let b = text.byte_at(i)
+    if !time_is_digit(b) {
+      return -1
+    }
+    v = v * 10 + (b - 48)
+    i = i + 1
+  }
+  v
+}
+
+fn time_days_in_month(year: Int, month: Int) -> Int =
+  if month == 2 {
+    if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) { 29 } else { 28 }
+  } else if month == 4 || month == 6 || month == 9 || month == 11 {
+    30
+  } else {
+    31
+  }

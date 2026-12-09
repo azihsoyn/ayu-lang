@@ -1,0 +1,54 @@
+// ---------------------------------------------------------- assert_scales
+
+// How the work of a call may grow with the size of its input, for
+// `assert_scales`. Each name starts with `Grows` so that it does not take a
+// name a program wants for itself (`Linear`, `Constant`).
+pub enum Growth {
+  GrowsConstant
+  GrowsLog
+  GrowsLinear
+  GrowsNLogN
+  GrowsQuadratic
+}
+
+// The host's side of `assert_scales` (SPEC §12.2), which counts the
+// instructions this thread runs and decides. They need no capability: they
+// only observe, as trace points do.
+extern "ayu:scale" fn scale_counting() -> Bool
+
+extern "ayu:scale" fn scale_start(growth: Int, step: Int, n: Int)
+
+extern "ayu:scale" fn scale_stop()
+
+fn scale_keep[T](x: T) {}
+
+// Fails unless the work of `run` grows with `n` no faster than `growth`
+// says: `make(n)` makes an input of size `n`, which is not counted, and
+// `run` is given it, which is. It runs at `from`, `4 * from` and
+// `16 * from`, and compares the work added from the second size to the
+// third with what was added from the first to the second.
+pub fn assert_scales[T, U, e](growth: Growth, *, from: Int, make: fn(Int) -> T with e, run: fn(T) -> U with e) with e {
+  if scale_counting() {
+    let g = match growth {
+      GrowsConstant => 0
+      GrowsLog => 1
+      GrowsLinear => 2
+      GrowsNLogN => 3
+      GrowsQuadratic => 4
+    }
+    var n = from
+    var step = 0
+    while step < 3 {
+      let input = make(n)
+      scale_start(g, step, n)
+      let out = run(input)
+      scale_stop()
+      // (The input and the output are dropped here, outside what is
+      // counted: freeing them takes time in their size.)
+      scale_keep(input)
+      scale_keep(out)
+      n = n * 4
+      step = step + 1
+    }
+  }
+}

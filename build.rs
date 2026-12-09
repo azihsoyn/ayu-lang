@@ -1,7 +1,9 @@
 //! What a runner says about itself (`src/exe.rs`): the target it is built for,
 //! and the Wasmtime version, whose compiled code only that version loads.
+//! And the prelude, written in pieces (`src/prelude/*.ayu`), as one text.
 
 fn main() {
+    prelude();
     println!("cargo:rerun-if-changed=Cargo.lock");
     println!("cargo:rerun-if-changed=build.rs");
     let target = std::env::var("TARGET").unwrap_or_default();
@@ -21,4 +23,26 @@ fn main() {
         .map(|(_, c)| format!("+{}", &c[..c.len().min(8)]))
         .unwrap_or_default();
     println!("cargo:rustc-env=AYU_WASMTIME={version}{commit}");
+}
+
+/// `src/prelude/*.ayu` in the order of their names, a blank line between
+/// two, as `$OUT_DIR/prelude.ayu`: the prelude is one text to the compiler (its
+/// spans count the lines of the whole), split only to be edited.
+fn prelude() {
+    println!("cargo:rerun-if-changed=src/prelude");
+    let mut files: Vec<_> = std::fs::read_dir("src/prelude")
+        .expect("src/prelude")
+        .map(|e| e.expect("src/prelude").path())
+        .filter(|p| p.extension().is_some_and(|x| x == "ayu"))
+        .collect();
+    files.sort();
+    let mut text = String::new();
+    for f in files {
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        text += &std::fs::read_to_string(&f).expect("a prelude file");
+    }
+    let out = std::path::PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
+    std::fs::write(out.join("prelude.ayu"), text).expect("writing the prelude");
 }

@@ -17896,3 +17896,120 @@ pub fn main() with Stdio {
         assert!(err.contains("0 <= index < len()"), "{name}: {err}");
     }
 }
+
+/// A string compared with a literal, in a `match` or with `==`, is compared
+/// in place: the length, then the bytes by one or two loads for a literal of
+/// up to eight (SPEC §9). It says what the general comparison says, for
+/// every length around eight, a difference at any byte, a string one byte
+/// longer or shorter, text that is not ASCII, and the empty string.
+#[test]
+fn a_string_is_compared_with_a_literal_as_with_any_string() {
+    let src = r#"
+fn which(s: String) -> Int = match s {
+  "" => 0
+  "a" => 1
+  "ab" => 2
+  "abc" => 3
+  "abcd" => 4
+  "abcde" => 5
+  "abcdef" => 6
+  "abcdefg" => 7
+  "abcdefgh" => 8
+  "abcdefghi" => 9
+  "abcdefghijklmnopq" => 10
+  "é" => 11
+  "日本" => 12
+  "日本語" => 13
+  "abd" => 14
+  "abc" => 99
+  _ => -1
+}
+
+// The same with `==`, the literal on either side, and `!=`.
+fn equal(s: String) -> Int {
+  var found = -1
+  if s == "" { found = 0 }
+  if "a" == s { found = 1 }
+  if s == "ab" { found = 2 }
+  if "abc" == s { found = 3 }
+  if s == "abcd" { found = 4 }
+  if !(s != "abcde") { found = 5 }
+  if s == "abcdef" { found = 6 }
+  if !("abcdefg" != s) { found = 7 }
+  if s == "abcdefgh" { found = 8 }
+  if s == "abcdefghi" { found = 9 }
+  if s == "abcdefghijklmnopq" { found = 10 }
+  if s == "é" { found = 11 }
+  if s == "日本" { found = 12 }
+  if s == "日本語" { found = 13 }
+  if s == "abd" { found = 14 }
+  found
+}
+
+fn xs(n: Int) -> String {
+  var out = ""
+  for _ in 0..n {
+    out = out + "x"
+  }
+  out
+}
+
+// With no literal in sight: the general comparison.
+fn slow(s: String, names: Array[String]) -> Int {
+  for (i, name) in names.enumerate() {
+    if s == name {
+      return i
+    }
+  }
+  -1
+}
+
+fn inside(s: Option[String], pair: (String, Int)) -> Int = match (s, pair) {
+  (Some("ab"), ("abcde", n)) => n
+  (Some("abcdefgh"), (_, 2)) => 20
+  (None, ("", _)) => 30
+  _ => -1
+}
+
+pub fn main() with Stdio {
+  let names = ["", "a", "ab", "abc", "abcd", "abcde", "abcdef", "abcdefg", "abcdefgh", "abcdefghi", "abcdefghijklmnopq", "é", "日本", "日本語", "abd"]
+  var tried = 0
+  var wrong = 0
+  var matched = 0
+  for name in names {
+    var all = [name, name + "a", name + "é", "a" + name, name + name]
+    // Not ASCII: left whole.
+    if name.len() < 18 && !name.starts_with("é") && !name.starts_with("日") {
+      for i in 0..name.len() {
+        // One byte changed, one left out, one put in.
+        all = all.push(name.substring(0, i) + "x" + name.substring(i + 1, name.len()))
+        all = all.push(name.substring(0, i) + name.substring(i + 1, name.len()))
+        all = all.push(name.substring(0, i) + "x" + name.substring(i, name.len()))
+      }
+    }
+    for s in all {
+      let want = slow(s, names)
+      tried = tried + 1
+      if which(s) != want || equal(s) != want || equal("" + s + "") != want {
+        wrong = wrong + 1
+        print("${s}: ${which(s)} ${equal(s)} ${want}")
+      }
+      if want >= 0 {
+        matched = matched + 1
+      }
+    }
+  }
+  print("${tried} ${wrong} ${matched}")
+  // The first arm that matches, and a string made here against a literal.
+  print("${which("ab" + "c")} ${xs(8) == "xxxxxxxx"} ${xs(7) == "xxxxxxxx"} ${xs(9) != "xxxxxxxx"}")
+  print("${inside(Some("ab"), ("abcde", 7))} ${inside(Some("abcdefgh"), ("q", 2))} ${inside(None, ("", 0))} ${inside(Some("ab"), ("abcdf", 7))} ${inside(Some("abcdefgi"), ("q", 2))}")
+}
+"#;
+    let out = lines(src);
+    let counts: Vec<i64> = out[0].split(' ').map(|n| n.parse().unwrap()).collect();
+    assert!(
+        counts[0] > 250 && counts[1] == 0 && counts[2] > 20,
+        "{out:?}"
+    );
+    assert_eq!(out[1..], ["3 true false true", "7 20 30 -1 -1"]);
+}

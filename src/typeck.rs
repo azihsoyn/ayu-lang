@@ -4519,11 +4519,61 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             } else {
                 String::new()
             };
+            // Markup of another message type: at the message that made it so.
+            if let Some(err) = self.markup_message_error(expected, expr) {
+                return Err(err);
+            }
             self.err(
                 span,
                 format!("type mismatch: expected {e}, found {f}{hint}"),
             )
         }
+    }
+
+    /// Where `expected` is an `Html[M]` and `expr` is markup of another
+    /// message type, the error at the innermost part of `expr` (an event's
+    /// message, or a part placed in it) whose message type is not `M`.
+    fn markup_message_error(&mut self, expected: Ty, expr: &TExpr) -> Option<CompileError> {
+        let want = self.html_message(expected, "Html")?;
+        let want_name = self.name(want);
+        let (span, found) = self.markup_culprit(expr, &want_name)?;
+        Some(CompileError::new(
+            span,
+            format!(
+                "a message of type {found} in markup whose messages are {want_name}: this markup is an Html[{want_name}]"
+            ),
+        ))
+    }
+
+    /// The `M` of `std/html.{what}[M]`, if `ty` is one.
+    fn html_message(&mut self, ty: Ty, what: &str) -> Option<Ty> {
+        let ty = self.zonk(ty);
+        let name = self.name(ty);
+        if !name.starts_with(&format!("std/html.{what}[")) {
+            return None;
+        }
+        match self.types.kind(ty).clone() {
+            TyKind::Adt(_, args) => args.first().copied(),
+            _ => None,
+        }
+    }
+
+    /// The innermost `Attr[M]` or `Html[M]` in `e` whose `M` is not named
+    /// `want`, first in the source: its span and its `M`.
+    fn markup_culprit(&mut self, e: &TExpr, want: &str) -> Option<(Span, String)> {
+        let mut children = Vec::new();
+        for_each_child_ref(e, &mut |c| children.push(c));
+        children.sort_by_key(|c| (c.span.line, c.span.col));
+        for c in children {
+            if let Some(found) = self.markup_culprit(c, want) {
+                return Some(found);
+            }
+        }
+        let m = self
+            .html_message(e.ty, "Attr")
+            .or_else(|| self.html_message(e.ty, "Html"))?;
+        let found = self.name(m);
+        (found != want && e.span.line > 0).then_some((e.span, found))
     }
 
     /// The common type of two branches, where `Never` defers to the other side.

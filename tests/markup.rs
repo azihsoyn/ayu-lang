@@ -279,6 +279,16 @@ fn type_errors_point_at_the_markup() {
             "<div>$for x in 5 { <i>a</i> }</div>",
             "4:46: type mismatch: expected Array[_], found Int",
         ),
+        (
+            "event",
+            "<div><button onclick=${s.a}>x</button></div>",
+            "4:55: a message of type Int in markup whose messages are (): this markup is an Html[()]",
+        ),
+        (
+            "input",
+            "<input oninput=${fn(t: String) -> Int { 1 }} />",
+            "4:48: a message of type Int in markup whose messages are ()",
+        ),
     ];
     for (name, markup, want) in cases {
         let src = format!(

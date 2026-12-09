@@ -2803,11 +2803,14 @@ impl Parser<'_> {
             self.no_struct = saved;
             let value = value?;
             self.expect(Tok::HoleClose, "'}'")?;
+            // An event at its message: a type error is about it.
+            let vspan = value.span;
+            let at = |kind| Expr { kind, span: vspan };
             return Ok(match event {
                 Some(ev) if ev == "input" => {
-                    some(mk(ExprKind::Ctor(format!("{html}.OnInput"), vec![value])))
+                    some(at(ExprKind::Ctor(format!("{html}.OnInput"), vec![value])))
                 }
-                Some(ev) => some(mk(ExprKind::Ctor(
+                Some(ev) => some(at(ExprKind::Ctor(
                     format!("{html}.On"),
                     vec![mk(ExprKind::Str(ev)), value],
                 ))),

@@ -3470,15 +3470,14 @@ pub fn main() with Stdio {
   must `import "std/html"`, and the type checker and the code generator see ordinary
   calls. An error is still about the markup: a value a `${...}` cannot hold is reported
   at the value (`markup cannot show a value of type S: ...`), not as a call of
-  `html.nodes`. `html.render(h)` writes a page as HTML text, with `<!DOCTYPE html>`
+  `html.nodes`, and so is a message of another type in `onclick=${...}` (`a message of
+  type Other in markup whose messages are Msg`), not at the element. `html.render(h)` writes a page as HTML text, with `<!DOCTYPE html>`
   before an `<html>`. `examples/todo` draws its page in markup.
 - **`ayu fmt`** lays out the code around markup and keeps an element as written, its
   lines moved with the line it starts on (not where spaces are content, in `<pre>` and
   `<textarea>`).
 - Not yet: laying out markup itself; `$for`'s `key` is read but not used; markup with no
-  events must be given its type (`Html[()]`), as nothing decides `M`; a message of the
-  wrong type in `onclick=${...}` is reported at the element, as `Html[...]` of another
-  type. Static parts are not kept apart from holes (each `view` builds the whole tree).
+  events must be given its type (`Html[()]`), as nothing decides `M`. Static parts are not kept apart from holes (each `view` builds the whole tree).
 
 ### 10.5 Component model *(later)*
 

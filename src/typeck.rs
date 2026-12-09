@@ -4131,6 +4131,11 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         for (_, c) in requires.iter_mut().chain(ensures.iter_mut()) {
             self.zonk_expr(c)?;
         }
+        // The prelude's `ensures` too: the verifier assumes them, and reads
+        // the types of what their patterns bind.
+        for c in trusted_ensures.iter_mut() {
+            self.zonk_expr(c)?;
+        }
         let mut closures = Vec::new();
         for mut c in std::mem::take(&mut self.closures) {
             self.finish_locals(&mut c.frame)?;

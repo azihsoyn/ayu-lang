@@ -189,7 +189,11 @@ methods, not operators (below).
   (never negative), `x % c`, the bit methods (`x.bit_and(255)` is in [0, 255],
   `count_ones()` in [0, 64]), and the conditions of `if`, `while`, `match` arms and guards,
   `assert` and `requires`, on each side of the branch (an early `return` included); a
-  loop's variables are followed until their intervals stop growing. So `n - 1` in the
+  loop's variables are followed until their intervals stop growing. What a function
+  returns is known where it is called: an `Int`, and the `Int` in an object it returns
+  (`Ok(n)`, `Some(n)`, a struct with one), which a `match` or a `?` takes out, so
+  `digit(a)? * 10 + digit(b)?` has no check when `digit` gives `Ok` of 0 to 9 only (on
+  `bench/`'s `results`, about a quarter of the time). So `n - 1` in the
   `else` of `if n < 2` and `i + 1` in `for i in 0..n` have no check; a division has no
   zero check where its divisor cannot be 0, no `MIN / -1` check where the dividend
   cannot be `MIN` or the divisor -1, and a shift none where its amount is 0 to 63

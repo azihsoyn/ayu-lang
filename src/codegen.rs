@@ -711,7 +711,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
     // so their sites are idle too.
     let ranges = if ranges {
         crate::phase("ranges", || {
-            Ranges::analyze(live_funcs(), &|e: &TExpr| {
+            Ranges::analyze(&program.types, &program.funcs, &live, &|e: &TExpr| {
                 arith.contains_key(&(SiteKind::Overflow, e.span.file, e.span.line, e.span.col))
             })
         })

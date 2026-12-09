@@ -403,7 +403,7 @@ fn responses_are_bounded() {
 fn a_call_ends_at_its_timeout() {
     let server = Server::new(|_| None);
     let src = program(&[format!(
-        "http.client().timeout_ms(300).get(\"{}\")",
+        "http.client().timeout(Duration.ms(300)).get(\"{}\")",
         server.url("/silent")
     )]);
     let started = Instant::now();
@@ -416,14 +416,14 @@ fn a_call_ends_at_its_timeout() {
     assert!(took < Duration::from_secs(10), "{took:?}");
     // No call without a limit: the contract says so.
     let wasm = ayu::compile(&program(&[
-        "http.client().timeout_ms(0).get(\"http://127.0.0.1:1/\")".to_string(),
+        "http.client().timeout(Duration.ms(0)).get(\"http://127.0.0.1:1/\")".to_string(),
     ]))
     .unwrap();
     let failed = run_with(&wasm, "main", &[], RunOptions::default())
         .err()
         .map(|e| format!("{e:#}"))
         .unwrap_or_default();
-    assert!(failed.contains("requires ms > 0"), "{failed}");
+    assert!(failed.contains("requires d.as_ms() > 0"), "{failed}");
 }
 
 /// A call in a task ends when the task is cancelled or its school's
@@ -904,7 +904,7 @@ fn a_close_without_a_response_is_io() {
     let out = run(&program(&[
         format!("http.fetch(\"{}\")", server.url("/")),
         format!(
-            "http.client().timeout_ms(9223372036854775807).get(\"{}\")",
+            "http.client().timeout(Duration.ns(9223372036854775807)).get(\"{}\")",
             server.url("/")
         ),
     ]));

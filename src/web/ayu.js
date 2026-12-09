@@ -32,10 +32,12 @@
 // Its page is drawn into the element, and each event is handed back to the
 // program, which draws the next page; only what changed is updated.
 //
-// An app made with `html.app_with_js` works with the page's JavaScript:
-// what it emits (`html.Emit(name, value)`) reaches the `onEmit(name, value)`
-// option once the event that emitted it is handled, and `app.send(name,
-// value)` hands it a message through its `from_js`.
+// An app made with `html.app_with_js` works with the page's JavaScript, in
+// two types of its own, as JSON: what it returns for the JavaScript to do
+// reaches the `onEmit(message, app)` option once the event is handled (or
+// once it has started, for what `init` returns), and `app.send(message)`
+// hands it what the JavaScript has to say, which must read as its type:
+// `send` throws if it does not.
 
 /** A failure of the Ayu program, as opposed to a bug in the loader. */
 export class AyuFailure extends Error {
@@ -94,9 +96,9 @@ export async function run(source, options = {}) {
  * Starts the web app at `source`: calls its `main`, which draws the first
  * page into `mount` (an element; or `null`, to keep only the description of
  * the page, as `app.tree`). Returns the running app: `app.dispatch(handler,
- * value)` handles an event as the page does, `app.send(name, value)` hands
- * the app what the JavaScript has to say, and `app.html()` describes the
- * page as HTML text. `onEmit(name, value)` gets what the app emits.
+ * value)` handles an event as the page does, `app.send(message)` hands the
+ * app what the JavaScript has to say, and `app.html()` describes the page
+ * as HTML text. `onEmit(message, app)` gets what the app asks for.
  */
 export async function start(source, mount, options = {}) {
   const {
@@ -119,12 +121,17 @@ export async function start(source, mount, options = {}) {
       throw failure ? new AyuFailure(failure) : e;
     }
   };
-  // What the app emitted while it ran, handed on once it is done, so that
-  // `onEmit` may send the app a message.
+  // What the app asked for while it ran, handed on once it is done, so
+  // that `onEmit` may send the app a message; then what it refused.
   const flush = () => {
     const emitted = view.emitted;
     view.emitted = [];
-    for (const [name, value] of emitted) onEmit(name, value);
+    let refused = null;
+    for (const [kind, text] of emitted) {
+      if (kind === "out") onEmit(JSON.parse(text), app);
+      else refused = text;
+    }
+    if (refused !== null) throw new Error(`the app refused what was sent: ${refused}`);
   };
   let handle = guard(() => main());
   const app = {
@@ -147,13 +154,13 @@ export async function start(source, mount, options = {}) {
       }
       flush();
     },
-    send(name, value = "") {
-      // Handler -1 is what the JavaScript sends: its name, a NUL, its value.
-      if (String(name).includes("\0")) throw new Error("a name to send has no NUL");
-      // The app reads it as it reads an input's value (SPEC §10.4).
-      app.dispatch(-1, `${name}\0${value}`);
+    send(message) {
+      // Handler -1 is what the JavaScript sends, as JSON, read as an
+      // input's value is (SPEC §10.4).
+      app.dispatch(-1, JSON.stringify(message));
     },
   };
+  flush();
   view.dispatch = (handler, value) => {
     try {
       app.dispatch(handler, value);
@@ -281,8 +288,10 @@ export function hostImports(print = console.log, view = null, eprint = console.e
           view.tree = tree;
         }
       },
-      emit: (name, value) => {
-        if (view) view.emitted?.push([str(name), str(value)]);
+      // `kind` is "out", JSON for `onEmit`, or "refused", why what was sent
+      // is not a message.
+      emit: (kind, text) => {
+        if (view) view.emitted?.push([str(kind), str(text)]);
       },
       // The value's length in bytes; written only if it fits in `cap`, or
       // the program asks again with room for all of it.

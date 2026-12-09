@@ -1,0 +1,155 @@
+// An invoice with Japan's consumption tax, in exact numbers (`Decimal`).
+//
+//   ayu run examples/invoice.ayu
+//
+// Two rates, 10% and 8% (food), and the tax of each worked out once for the
+// whole invoice, as Japan's invoice rules (インボイス制度) say: the amounts of
+// a rate are added, and the tax of their sum is rounded once. A tax rounded
+// on each line and then added is another number, which the rules do not
+// allow.
+
+// A rate of consumption tax.
+enum Rate derives Eq, Show {
+  // 10%.
+  Standard
+  // 8%: food and drink, and a newspaper.
+  Reduced
+}
+
+fn percent(rate: Rate) -> Decimal = match rate {
+  Standard => Decimal.from(10)
+  Reduced => Decimal.from(8)
+}
+
+struct Line {
+  name: String
+  // Without tax, in yen.
+  unit_price: Decimal
+  quantity: Int
+  rate: Rate
+}
+
+fn amount(line: Line) -> Decimal = line.unit_price * Decimal.from(line.quantity)
+
+// The amounts of a rate, and their tax: rounded down to the yen, once.
+struct ByRate derives Show {
+  rate: Rate
+  amount: Decimal
+  tax: Decimal
+}
+
+fn tax_of(amount: Decimal, rate: Rate) -> Decimal =
+  (amount * percent(rate)).div(Decimal.from(100), scale: 0, round: RoundDown)
+
+fn by_rate(lines: Array[Line]) -> Array[ByRate] {
+  var out: Array[ByRate] = []
+  for rate in [Standard, Reduced] {
+    var sum = Decimal.from(0)
+    for line in lines.filter(fn(l: Line) -> Bool { l.rate == rate }) {
+      sum = sum + amount(line)
+    }
+    if !sum.is_zero() {
+      out = out.push(ByRate { rate: rate, amount: sum, tax: tax_of(sum, rate) })
+    }
+  }
+  out
+}
+
+fn total(parts: Array[ByRate]) -> Decimal {
+  var sum = Decimal.from(0)
+  for p in parts {
+    sum = sum + p.amount + p.tax
+  }
+  sum
+}
+
+fn dec(text: String) -> Decimal = Decimal.parse(text).unwrap_or(Decimal.from(0))
+
+fn order() -> Array[Line] = [
+  Line { name: "鮎の甘露煮", unit_price: dec("980"), quantity: 3, rate: Reduced },
+  Line { name: "日本酒 一升", unit_price: dec("2480"), quantity: 1, rate: Standard },
+  Line { name: "保冷バッグ", unit_price: dec("198"), quantity: 2, rate: Standard },
+]
+
+pub fn main() with Stdio {
+  let lines = order()
+  for line in lines {
+    print("${line.name} ${line.unit_price} x ${line.quantity} = ${amount(line)} (${percent(line.rate)}%)")
+  }
+  let parts = by_rate(lines)
+  for p in parts {
+    print("${percent(p.rate)}%: ${p.amount}, tax ${p.tax}")
+  }
+  print("total ${total(parts)}")
+}
+
+test "the tax of each rate, once for the invoice" {
+  let parts = by_rate(order())
+  assert_eq(parts.map(fn(p: ByRate) -> String { "${p.rate} ${p.amount} ${p.tax}" }), ["Standard 2876 287", "Reduced 2940 235"])
+  assert_eq(total(parts), dec("6338"))
+}
+
+// Rounded on each line, three of a 98 yen food are 7 yen of tax each, 21 in
+// all; the tax of the 294 yen they are together is 23. A program that
+// rounds each line, as one written line by line does, gives the 21, which
+// the invoice rules do not allow.
+test "a tax rounded on each line is another number" {
+  let lines = [
+    Line { name: "団子", unit_price: dec("98"), quantity: 1, rate: Reduced },
+    Line { name: "団子", unit_price: dec("98"), quantity: 1, rate: Reduced },
+    Line { name: "団子", unit_price: dec("98"), quantity: 1, rate: Reduced },
+  ]
+  var each = Decimal.from(0)
+  for line in lines {
+    each = each + tax_of(amount(line), line.rate)
+  }
+  assert_eq(each, dec("21"))
+  assert_eq(by_rate(lines).map(fn(p: ByRate) -> Decimal { p.tax }), [dec("23")])
+}
+
+// A Float holds 0.1 as the binary fraction nearest to it, and the error
+// shows when amounts are added: an invoice of ten 0.1 dollar items is not 1
+// dollar. A Decimal is the digits written.
+test "what floats did to amounts" {
+  var float_sum = 0.0
+  var decimal_sum = Decimal.from(0)
+  for _ in 0..10 {
+    float_sum = float_sum + 0.1
+    decimal_sum = decimal_sum + dec("0.1")
+  }
+  assert(float_sum != 1.0)
+  assert_eq(decimal_sum, Decimal.from(1))
+  // 1.005 rounded to the cent: a Float holds 1.00499999..., so JavaScript's
+  // `Math.round(1.005 * 100) / 100` gives 1, where the digits say 1.01.
+  assert_eq(dec("1.005").round(scale: 2, round: RoundHalfUp), dec("1.01"))
+}
+
+// A sum split into shares rounds each down, and gives the cents left over
+// one each to the first shares: the shares add up to the sum, and no cent
+// is made or lost.
+fn split(sum: Decimal, ways: Int) -> Array[Decimal] {
+  let share = sum.div(Decimal.from(ways), scale: 2, round: RoundDown)
+  let cent = dec("0.01")
+  var left = sum - share * Decimal.from(ways)
+  var out: Array[Decimal] = []
+  for _ in 0..ways {
+    if left.sign() > 0 {
+      out = out.push(share + cent)
+      left = left - cent
+    } else {
+      out = out.push(share)
+    }
+  }
+  out
+}
+
+test "a sum split three ways loses no cent" {
+  let shares = split(dec("100.00"), 3)
+  assert_eq(shares, [dec("33.34"), dec("33.33"), dec("33.33")])
+  var sum = Decimal.from(0)
+  for s in shares {
+    sum = sum + s
+  }
+  assert_eq(sum, dec("100.00"))
+  assert_eq(split(dec("0.02"), 3), [dec("0.01"), dec("0.01"), dec("0.00")])
+}

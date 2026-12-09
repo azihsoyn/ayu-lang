@@ -401,6 +401,9 @@ reach an `href` from a `String`), and a condition is a `Bool` (no `{n && <x/>}` 
 
 ### 5.4 To decide
 
+A draft grammar that answers most of these, and 5.6's points, is in
+[template-syntax.md](template-syntax.md).
+
 - Holes: `{...}` everywhere, as above, or `${...}` as in strings.
 - Fewer closing braces: `{if ...}` and `{for ...}` end in `}}`, the run of unnamed
   closers models miscount (section 2). A form with one level of braces, or a closer that

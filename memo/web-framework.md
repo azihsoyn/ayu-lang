@@ -697,6 +697,12 @@ last row, then delete it").
   reachable-screen catalog; stage 2; the split by capabilities and data derived from
   reads.
 - How this relates to §10.6's stage 2 (commands, `Fetch`), which it extends.
+- **How to present it.** A candidate: *accessibility-native* — what a person can see and
+  do (roles and names, as W3C's ARIA defines them) is part of the types, and tests,
+  recordings, contracts and agents use the same words. Preferred over "ARIA-native",
+  which reads as writing `role=` and `aria-*` everywhere, against ARIA's first rule (use
+  native HTML where it does the job); and over "Playwright-native", which ties the name
+  to a tool (3.3). To be decided after building Ayu's site, from what helped most.
 - Held for later, each worth it only after the basics are measured:
   - **Incremental computation** (Adapton): propagating one change through filters and
     sums to the page, past stage 2.

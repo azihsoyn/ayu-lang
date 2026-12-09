@@ -8617,6 +8617,13 @@ fn web_apps_draw_pages_and_handle_events() {
         let (ok, out, err) = ayu_cli(&["test", example]);
         assert!(ok, "{example}: {out}{err}");
     }
+    // What todo's `update` does to its rows is proved (SPEC §10.8).
+    let (ok, out, err) = ayu_cli(&["check", "--verify", "examples/todo"]);
+    assert!(ok, "{out}{err}");
+    assert!(
+        out.contains("proved: ensures match msg {") && out.contains("(update)"),
+        "{out}"
+    );
     // `update` and `view` are pure; only std/html draws.
     let (_, caps, _) = ayu_cli(&["caps", "examples/counter.ayu"]);
     for line in ["update", "view"] {

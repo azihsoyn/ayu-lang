@@ -22,21 +22,39 @@ enum Msg {
 
 fn init() -> Model = Model { items: [], draft: "" }
 
-fn update(m: Model, msg: Msg) -> Model = match msg {
-  Typed(text) => Model { items: m.items, draft: text }
-  Add => if m.draft.trim() == "" {
-    m
-  } else {
-    Model { items: m.items.push(Item { text: m.draft.trim(), done: false }), draft: "" }
+// What `update` does to the rows, proved for every state and message by
+// `ayu check --verify examples/todo` (SPEC §7.1, §10.8): no message is
+// guarded only by the page (a disabled button), since one can come from
+// anywhere.
+fn update(m: Model, msg: Msg) -> Model
+  ensures match msg {
+    // Typing and toggling keep the rows; clearing never adds one.
+    Typed(_) => result.items.len() == m.items.len(),
+    Toggle(_) => result.items.len() == m.items.len(),
+    ClearDone => result.items.len() <= m.items.len(),
+    // Adding adds one row, never an empty one, or nothing.
+    Add => result.items.len() == m.items.len() ||
+      result.items.len() == m.items.len() + 1 && result.items.at(m.items.len()).text != "",
   }
-  Toggle(i) => Model { items: toggle(m.items, i), draft: m.draft }
-  ClearDone => Model { items: m.items.filter(fn(it: Item) -> Bool { !it.done }), draft: m.draft }
-}
+  = match msg {
+    Typed(text) => Model { items: m.items, draft: text }
+    Add => if m.draft.trim() == "" {
+      m
+    } else {
+      Model { items: m.items.push(Item { text: m.draft.trim(), done: false }), draft: "" }
+    }
+    Toggle(i) => Model { items: toggle(m.items, i), draft: m.draft }
+    ClearDone => Model { items: m.items.filter(fn(it: Item) -> Bool { !it.done }), draft: m.draft }
+  }
 
-fn toggle(items: Array[Item], i: Int) -> Array[Item] = match items.get(i) {
-  Some(it) => items.set(i, Item { text: it.text, done: !it.done })
-  None => items
-}
+// Without this `ensures`, `update`'s goal for `Toggle` is refuted: the
+// verifier knows a callee by its contract, not its body.
+fn toggle(items: Array[Item], i: Int) -> Array[Item]
+  ensures result.len() == items.len()
+  = match items.get(i) {
+    Some(it) => items.set(i, Item { text: it.text, done: !it.done })
+    None => items
+  }
 
 // The page, in markup (SPEC §10.4): HTML's shape, with `${...}` for values
 // and `$for` for the rows.

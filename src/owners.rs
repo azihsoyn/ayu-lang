@@ -147,6 +147,14 @@ pub fn embed_limits(path: &Path, program: &TProgram, wasm: Vec<u8>) -> Result<Ve
     if let Some(owners) = owners {
         wasm = crate::peers::embed_text(wasm, SECTION, &owners);
     }
+    // The versions of outside standards it writes (SPEC §13.8), warned
+    // about once per process when the manifest does not say.
+    let (otel, warning) = crate::semconv::of_program(path)?;
+    if let Some(warning) = warning {
+        static WARNED: std::sync::Once = std::sync::Once::new();
+        WARNED.call_once(|| eprintln!("warning: ayu.toml {warning}"));
+    }
+    wasm = crate::peers::embed_text(wasm, crate::semconv::SECTION, &otel.encode());
     Ok(wasm)
 }
 

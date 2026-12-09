@@ -164,18 +164,19 @@ fn client_note(raw: &[u8], o: &Outcome) -> crate::trace::ClientNote {
         Ok(c) => (c.method.clone(), Some(&c.url)),
         Err(_) => ("_OTHER".to_string(), None),
     };
-    let mut attrs = vec![("http.request.method", Attr::Str(method.clone()))];
+    use crate::semconv::Name;
+    let mut attrs = vec![(Name::HttpRequestMethod, Attr::Str(method.clone()))];
     if let Some(url) = url {
-        attrs.push(("server.address", Attr::Str(url.host.clone())));
-        attrs.push(("server.port", Attr::Int(i64::from(url.port))));
-        attrs.push(("url.scheme", Attr::Str(url.scheme().to_string())));
+        attrs.push((Name::ServerAddress, Attr::Str(url.host.clone())));
+        attrs.push((Name::ServerPort, Attr::Int(i64::from(url.port))));
+        attrs.push((Name::UrlScheme, Attr::Str(url.scheme().to_string())));
     }
     let mut error = None;
     if o.ret >= 0 {
         if let Some((status, _)) = netstring(&o.bytes, 0)
             && let Ok(code) = std::str::from_utf8(status).unwrap_or("").parse::<i64>()
         {
-            attrs.push(("http.response.status_code", Attr::Int(code)));
+            attrs.push((Name::HttpResponseStatusCode, Attr::Int(code)));
             if code >= 400 {
                 error = Some(code.to_string());
             }
@@ -185,7 +186,7 @@ fn client_note(raw: &[u8], o: &Outcome) -> crate::trace::ClientNote {
         error = Some(String::from_utf8_lossy(kind).into_owned());
     }
     if let Some(e) = &error {
-        attrs.push(("error.type", Attr::Str(e.clone())));
+        attrs.push((Name::ErrorType, Attr::Str(e.clone())));
     }
     crate::trace::ClientNote {
         name: method,

@@ -1660,6 +1660,100 @@ fn span(name: &str, start: u64, end: u64, parent: Option<usize>) -> Span {
     }
 }
 
+/// What an export sends, for each version of OpenTelemetry's conventions
+/// Ayu writes (SPEC §12.7): kept in tests/data/otlp, so that a changed name
+/// or shape shows in a pull request's diff. `AYU_UPDATE_SNAPSHOTS=1` writes
+/// them again.
+#[test]
+fn otlp_exports_are_snapshots() {
+    use ayu::semconv::Name;
+    use ayu::semconv::{Otel, Version};
+    use ayu::trace::{Attr, ClientNote};
+    let mut spans = vec![
+        span("main", 0, 3_000, None),
+        span("fetch", 500, 2_500, Some(0)),
+        span("GET", 1_000, 2_000, Some(1)),
+    ];
+    spans[1].error = Some("boom".into());
+    spans[2].tid = 1;
+    spans[2].client = Some(ClientNote {
+        name: "GET".into(),
+        attrs: vec![
+            (Name::HttpRequestMethod, Attr::Str("GET".into())),
+            (Name::ServerAddress, Attr::Str("api.example.com".into())),
+            (Name::ServerPort, Attr::Int(443)),
+            (Name::UrlScheme, Attr::Str("https".into())),
+            (Name::HttpResponseStatusCode, Attr::Int(503)),
+            (Name::ErrorType, Attr::Str("503".into())),
+        ],
+        error: Some("503".into()),
+    });
+    let cases = [
+        (
+            "1.26",
+            Otel {
+                version: Version::V1_26,
+                also: None,
+            },
+        ),
+        (
+            "1.45",
+            Otel {
+                version: Version::V1_45,
+                also: None,
+            },
+        ),
+        (
+            "1.45+1.26",
+            Otel {
+                version: Version::V1_45,
+                also: Some(Version::V1_26),
+            },
+        ),
+    ];
+    for (name, otel) in cases {
+        let got = ayu::trace::otlp_json(&spans, "svc", "main.ayu", 1_000_000_000, 7, otel)
+            .replace(env!("CARGO_PKG_VERSION"), "<ayu version>")
+            + "\n";
+        let path = format!("tests/data/otlp/{name}.json");
+        if std::env::var_os("AYU_UPDATE_SNAPSHOTS").is_some() {
+            std::fs::create_dir_all("tests/data/otlp").unwrap();
+            std::fs::write(&path, &got).unwrap();
+        }
+        let want = std::fs::read_to_string(&path)
+            .unwrap_or_else(|_| panic!("{path} is missing; run with AYU_UPDATE_SNAPSHOTS=1"));
+        assert_eq!(
+            got, want,
+            "{path} differs; if the change is meant, run with AYU_UPDATE_SNAPSHOTS=1 and review it"
+        );
+    }
+}
+
+/// Every attribute name an export writes comes from the table in
+/// src/semconv.rs (SPEC §12.7): none is written anywhere else.
+#[test]
+fn otel_names_come_from_one_table() {
+    let names: Vec<&str> = ayu::semconv::NAMES
+        .iter()
+        .flat_map(|n| ayu::semconv::VERSIONS.iter().filter_map(|v| n.key(*v)))
+        .collect();
+    for file in [
+        "src/trace.rs",
+        "src/runtime/http.rs",
+        "src/log.rs",
+        "src/exe.rs",
+        "src/main.rs",
+    ] {
+        let src = std::fs::read_to_string(file).unwrap();
+        for name in &names {
+            assert!(
+                !src.contains(&format!("\"{name}\"")),
+                "{file} writes \"{name}\" itself; take it from ayu::semconv"
+            );
+        }
+    }
+}
+
 #[test]
 fn profile_counts_self_and_total_time() {
     // main [0, 100) calls f [10, 60), which calls f [20, 40) recursively, then g [70, 90).
@@ -1699,7 +1793,7 @@ fn trace_outputs() {
         "{chrome}"
     );
 
-    let otlp = ayu::trace::otlp_json(&spans, "svc", "a.ayu", 1_000_000_000, 7);
+    let otlp = ayu::trace::otlp_json(&spans, "svc", "a.ayu", 1_000_000_000, 7, Default::default());
     assert!(
         otlp.contains(r#"{"key":"service.name","value":{"stringValue":"svc"}}"#),
         "{otlp}"
@@ -7840,7 +7934,7 @@ fn modules_are_fetched_with_ayu_get() {
     let app = base.join("app");
     write(
         &app.join("ayu.toml"),
-        "[package]\nname = \"app\"\nayu = \"0.1\"\n",
+        "[package]\nname = \"app\"\nayu = \"0.1\"\n\n[standards]\notel = \"1.45\"\n",
     );
     write(
         &app.join("main.ayu"),
@@ -7980,7 +8074,7 @@ fn capability_budgets_hold_modules_to_their_grant() {
     let app = base.join("app");
     write(
         &app.join("ayu.toml"),
-        "[package]\nname = \"app\"\nayu = \"0.1\"\n",
+        "[package]\nname = \"app\"\nayu = \"0.1\"\n\n[standards]\notel = \"1.45\"\n",
     );
     write(
         &app.join("main.ayu"),
@@ -9771,7 +9865,14 @@ fn logs_carry_the_ids_of_the_exported_spans() {
     let (_, host) = run_with(&wasm, "go", &[], options).unwrap();
     let rec = host.trace.unwrap();
     let spans = ayu::trace::all_spans(&rec, &ayu::runtime::sites(&wasm), rec.now(), None);
-    let otlp = ayu::trace::otlp_json(&spans, "svc", "main.ayu", rec.start_unix_nanos, rec.seed);
+    let otlp = ayu::trace::otlp_json(
+        &spans,
+        "svc",
+        "main.ayu",
+        rec.start_unix_nanos,
+        rec.seed,
+        Default::default(),
+    );
     let line = host.output[0].to_string();
     let id = |name: &str| -> String {
         let at = line.find(&format!("\"{name}\":\"")).unwrap() + name.len() + 4;
@@ -15585,7 +15686,7 @@ pub fn main() -> Int with Log {
     assert_eq!(spans[4].parent, None);
     assert!(spans[4].start >= off);
     // Its own trace id, and the one before keeps the run's.
-    let otlp = ayu::trace::otlp_json(&spans, "svc", "main.ayu", 0, 7);
+    let otlp = ayu::trace::otlp_json(&spans, "svc", "main.ayu", 0, 7, Default::default());
     let ids: Vec<&str> = otlp
         .split("\"traceId\":\"")
         .skip(1)

@@ -1260,12 +1260,15 @@ fn real_main() -> Result<()> {
                             .file_stem()
                             .map_or("ayu".into(), |s| s.to_string_lossy().into_owned())
                     });
+                    let otel =
+                        ayu::semconv::Otel::of_module(&wasm).map_err(|e| anyhow::anyhow!(e))?;
                     let body = ayu::trace::otlp_json(
                         &spans,
                         &service,
                         input,
                         rec.start_unix_nanos,
                         rec.seed,
+                        otel,
                     );
                     ayu::trace::export_otlp(url, &body)?;
                     eprintln!("trace: {} spans exported to {url}", spans.len());

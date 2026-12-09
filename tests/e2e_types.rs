@@ -982,12 +982,12 @@ pub fn main() with Stdio {
     // generic struct too; the types are the struct's own, imports and all.
     assert_eq!(
         printed(
-            "import \"std/html\" as h\nstruct B[T] derives With { a: T, p: (Int, String), c: h.Cmd, f: fn(T) -> T }\npub fn main() with Stdio {\n  let b = B { a: 1, p: (1, \"x\"), c: h.Emit(\"a\", \"\"), f: fn(x: Int) -> Int { x } }\n  let c = b.with_a(2).with_p((3, \"y\")).with_c(h.Emit(\"b\", \"v\")).with_f(fn(x: Int) -> Int { x * 10 })\n  let g = c.f\n  print(\"${c.a} ${c.p} ${c.c} ${g(c.a)}\")\n}"
+            "import \"std/json\" as j\nstruct B[T] derives With { a: T, p: (Int, String), c: j.Value, f: fn(T) -> T }\npub fn main() with Stdio {\n  let b = B { a: 1, p: (1, \"x\"), c: j.Int(1), f: fn(x: Int) -> Int { x } }\n  let c = b.with_a(2).with_p((3, \"y\")).with_c(j.String(\"v\")).with_f(fn(x: Int) -> Int { x * 10 })\n  let g = c.f\n  print(\"${c.a} ${c.p} ${j.write(c.c)} ${g(c.a)}\")\n}"
         )
         .iter()
         .map(|v| v.to_string())
         .collect::<Vec<_>>(),
-        ["2 (3, y) Emit(b, v) 20"]
+        ["2 (3, y) \"v\" 20"]
     );
     assert!(
         compile_err("enum E derives With { A }").contains(

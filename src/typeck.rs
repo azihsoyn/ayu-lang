@@ -157,8 +157,8 @@ pub enum Builtin {
     /// `dom_value()`: the value of the input of the event being handled
     /// (of any length), or `""`.
     DomValue,
-    /// `dom_emit(name, value)`: hands the page's host `value` under `name`,
-    /// a command of the app (`html.emit`).
+    /// `dom_emit(kind, text)`: hands the page's host what the app asks of it
+    /// (`"out"`, as JSON), or why what it sent was refused (`"refused"`).
     DomEmit,
     // `Clock`, `Random`, `Env` and `Fs` (SPEC §6.1). A builtin that makes a
     // string of any length leaves it with the host and returns its length;

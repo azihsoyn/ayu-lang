@@ -3660,48 +3660,58 @@ pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
   element (`null`), it keeps only the description, so `app.dispatch(handler, value)` and
   `app.html()` can drive and inspect an app under Node.
 - **An app and the page's JavaScript.** Some of a page is not the app's: an editor, a
-  worker, a library. `html.app_with_js(state, update, view, from_js)` makes an app that
-  works with it, in both directions, each in one place:
-  - `update` returns `(S, Array[html.Cmd])`: the next state, and what the JavaScript is
-    to do. `html.Emit(name, value)` hands it a string under a name, through the builtin
-    `dom_emit`; `onEmit(name, value)` gets it once the event that emitted it is handled,
-    so it may answer at once.
-  - What the JavaScript has to say, `app.send(name, value)`, becomes a message through
-    `from_js: fn(String, String) -> Option[M]`, or is dropped where it returns `None`.
-    Nothing else reaches the app from outside, so `from_js` lists all that can, whatever
-    the page shows at the time. It is read as an input's value is (handler `-1`, the name
-    and the value apart by a NUL), whatever its length.
+  worker, a library. `html.app_with_js(init, update, view, from_js)` makes an app that
+  works with it, in both directions, each in a type of the program's own, which
+  `derives Json` (§13.6):
+  - What the JavaScript is to do, an `Out`: `init` is `(state, Array[Out])` and
+    `update` returns `(S, Array[Out])`. `std/html` hands each to the page as JSON
+    after the page is drawn (the builtin `dom_emit`), and `start`'s `onEmit(message,
+    app)` gets it parsed, once the event is handled or the app has started, so it may
+    answer at once.
+  - What the JavaScript has to say, an `In`: `app.send(message)` sends it as JSON (read
+    as an input's value is, handler `-1`, whatever its length), and `from_js: fn(In) ->
+    M` makes the message. Nothing else reaches the app from outside, so `In` lists all
+    that can, whatever the page shows. What does not read as an `In` (a constructor
+    misspelled, a field of the wrong type) is refused: the app goes on as it was, and
+    `send` throws with what `std/json` found wrong.
 
   `update` keeps no capabilities: it says what is to happen, and `std/html` does it after
-  drawing the page. `html.app(state, update, view)` is the same with no commands and
-  nothing heard. A name is a string, checked by neither side *(later: typed names)*, and
-  `ayu screens` takes only an `html.app` *(later: both)*.
+  drawing the page. `html.app(state, update, view)` is the same with nothing to ask and
+  nothing heard (`send` throws). `ayu screens` takes either; for this one it starts from
+  `init`'s state and leaves aside what is asked and what might be sent. *(later)* `ayu
+  build` writing the two types for the JavaScript (a `.d.ts`).
 
   ```ayu
   import "std/html"
+  import "std/json"
 
   enum Msg { Run, Finished(String) }
 
-  fn update(running: Bool, msg: Msg) -> (Bool, Array[html.Cmd]) = match msg {
-    Run => (true, [html.Emit("run", "")])
+  // What the page's JavaScript is asked to do, and what it says back.
+  enum ToPage derives Json { Work(how: String) }
+  enum FromPage derives Json { Done(result: String) }
+
+  fn update(running: Bool, msg: Msg) -> (Bool, Array[ToPage]) = match msg {
+    Run => (true, [Work("fast")])
     Finished(_) => (false, [])
   }
 
   fn view(running: Bool) -> html.Html[Msg] =
     html.button([html.on_click(Run)], [html.text(if running { "running" } else { "Run" })])
 
-  fn from_js(name: String, value: String) -> Option[Msg] = match name {
-    "finished" => Some(Finished(value))
-    _ => None
+  fn from_js(sent: FromPage) -> Msg = match sent {
+    Done(result) => Finished(result)
   }
 
   pub fn main() -> html.App[Bool, Msg] with Dom =
-    html.app_with_js(false, update, view, from_js)
+    html.app_with_js((false, []), update, view, from_js)
   ```
 
   ```js
   const app = await start("app.wasm", element, {
-    onEmit: (name) => name === "run" && work().then((r) => app.send("finished", r)),
+    onEmit: (message, app) =>
+      message.type === "Work" &&
+      work(message.value.how).then((result) => app.send({ type: "Done", value: { result } })),
   });
   ```
 - **The pages an app reaches** (a prototype). `html.screens(init, update, view, texts,
@@ -3711,7 +3721,8 @@ pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
   doing?", click button "add"`. An element is named as a person would name it: its
   `aria-label`, its text, or its `placeholder`. Pages are told apart by their HTML.
   `ayu screens examples/todo --text milk --depth 4` does it for an app whose `main` is
-  `html.app(state, update, view)` and writes them out: `examples/todo-screens/index.html`
+  `html.app(state, update, view)` (or `html.app_with_js`, above: `html.screens_js`) and
+  writes them out: `examples/todo-screens/index.html`
   draws every page with the steps to it, and `screens.txt` has a page in two lines (`screen
   3: type "milk" into input "What needs doing?", click button "add"`, then its HTML), so
   that `git diff` of it after a change shows which pages changed. Without `--text`, inputs

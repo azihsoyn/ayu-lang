@@ -190,17 +190,21 @@
     var controlsApp = null; // The bar, once it has started.
     var pending = []; // What to tell the bar once it has.
 
-    /** Tells the bar `name` (`edited`, `done`, ...), as site/controls lists. */
-    function tell(name, value) {
-      if (controlsApp) controlsApp.send(name, value || "");
-      else pending.push([name, value || ""]);
+    /**
+     * Tells the bar what happened: a `FromPage` of site/controls, as JSON
+     * (`{ type: "Done", value: { ... } }`).
+     */
+    function tell(type, value) {
+      var message = value === undefined ? { type: type } : { type: type, value: value };
+      if (controlsApp) controlsApp.send(message);
+      else pending.push(message);
     }
 
-    /** What the bar asks for. */
-    function onEmit(name, value) {
-      if (name === "run") execute(value);
-      else if (name === "reset") reset();
-      else if (name === "example" && self.onExample) self.onExample(Number(value));
+    /** What the bar asks for: a `ToPage` of site/controls. */
+    function onEmit(message) {
+      if (message.type === "Run") execute(message.value.mode === "Testing" ? "test" : "run");
+      else if (message.type === "Reset") reset();
+      else if (message.type === "Example" && self.onExample) self.onExample(message.value.index);
     }
     var tree = []; // The page the preview shows.
     var events = Promise.resolve(); // The app handles one event at a time.
@@ -225,7 +229,7 @@
         return ask({ event: { handler: handler, value: value } }, print, draw).then(
           function (done) {
             if (done.status === "ok" || done.status === "stopped") return;
-            tell("stopped");
+            tell("Stopped");
             show(done.message + "\n", true);
             if (appOwner === self) dropApp();
           },
@@ -256,7 +260,7 @@
       if (html === null) code.textContent = shown;
       else code.innerHTML = html;
       // The bar offers Test when there is a test to run.
-      tell("edited", text);
+      tell("Edited", { source: text });
     }
 
     // The textarea lies over the code, so its text must be set the same way.
@@ -286,7 +290,7 @@
         else if (done.status === "ok" && output.hidden) show("(the program printed nothing)\n", false);
         else if (done.status !== "ok" && done.status !== "stopped") show(done.message + "\n", true);
         // The bar says how it ended.
-        tell("done", done.status + " " + ms + " " + Boolean(done.app));
+        tell("Done", { status: done.status, ms: ms, app: Boolean(done.app) });
       });
     }
 
@@ -319,7 +323,7 @@
     input.addEventListener("keydown", function (event) {
       if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
         event.preventDefault();
-        tell("run");
+        tell("RunKey");
       } else if (event.key === "Tab" && !event.shiftKey && !event.altKey) {
         // Two spaces, as `ayu fmt` indents. Escape leaves the editor first,
         // so the keyboard can still move past it.
@@ -332,8 +336,8 @@
     /** Tells the bar what it missed while it started. */
     function started(app) {
       controlsApp = app;
-      pending.forEach(function (told) {
-        app.send(told[0], told[1]);
+      pending.forEach(function (message) {
+        app.send(message);
       });
       pending = [];
     }
@@ -348,7 +352,7 @@
     };
     /** The examples the bar offers. */
     self.offer = function (names) {
-      tell("examples", names.join("\n"));
+      tell("Examples", { names: names });
     };
     return self;
   }

@@ -747,43 +747,66 @@ console.log(`${before} ${JSON.stringify(s1.childNodes[0].value)} ${form.childNod
         String::from_utf8_lossy(&node.stderr)
     );
     // An app made with `html.app_with_js` asks the page's JavaScript to do
-    // things, and hears back through `from_js`.
+    // things, and hears back, each in a type of its own, as JSON.
     let js_app = dir.join("withjs.ayu");
     std::fs::write(
         &js_app,
         r#"
 import "std/html"
+import "std/json"
 
-enum Msg derives Eq, Show { Run, Finished(String) }
+enum Msg derives Eq, Show { Run, Finished(String, Int) }
+
+// What the JavaScript is to do, and what it says.
+enum ToPage derives Json { Hello, Work(how: String) }
+enum FromPage derives Json { Done(text: String, ms: Int) }
 
 struct Bar { running: Bool, status: String }
 
-fn update(b: Bar, msg: Msg) -> (Bar, Array[html.Cmd]) = match msg {
-  Run => (Bar { running: true, status: "running" }, [html.Emit("run", "fast"), html.Emit("log", "")])
-  Finished(s) => (Bar { running: false, status: s }, [])
+fn update(b: Bar, msg: Msg) -> (Bar, Array[ToPage]) = match msg {
+  Run => (Bar { running: true, status: "running" }, [Work("fast")])
+  Finished(s, ms) => (Bar { running: false, status: "${s} in ${ms} ms" }, [])
 }
 
 fn view(b: Bar) -> html.Html[Msg] =
   html.div([], [html.button([html.on_click(Run)], [html.text("Run")]), html.span([], [html.text(b.status)])])
 
-fn from_js(name: String, value: String) -> Option[Msg] = match name {
-  "finished" => Some(Finished(value))
-  _ => None
+fn from_js(sent: FromPage) -> Msg = match sent {
+  Done(text, ms) => Finished(text, ms)
 }
 
 pub fn main() -> html.App[Bar, Msg] with Dom =
-  html.app_with_js(Bar { running: false, status: "" }, update, view, from_js)
+  html.app_with_js((Bar { running: false, status: "" }, [Hello]), update, view, from_js)
 
 test "it runs, then hears back" with Dom {
   let app = html.dispatch(main(), 0)
   assert(html.state(app).running)
-  assert_eq(from_js("finished", "ok"), Some(Finished("ok")))
+  assert_eq(from_js(Done("ok", 3)), Finished("ok", 3))
 }
 "#,
     )
     .unwrap();
     let (ok, out_, err) = ayu_cli(&["test", js_app.to_str().unwrap()]);
     assert!(ok, "{out_}{err}");
+    // Its pages, from what `init` starts with.
+    let shots = dir.join("withjs-screens");
+    let (ok, out_, err) = ayu_cli(&[
+        "screens",
+        js_app.to_str().unwrap(),
+        "-o",
+        shots.to_str().unwrap(),
+    ]);
+    assert!(
+        ok && out_.starts_with("2 screens within 3 steps"),
+        "{out_}{err}"
+    );
+    let text = std::fs::read_to_string(shots.join("screens.txt")).unwrap();
+    assert!(
+        text.contains(
+            "screen 2: click button \"Run\"\n<div><button>Run</button><span>running</span></div>"
+        ),
+        "{text}"
+    );
     let js_out = dir.join("withjs-web");
     let (ok, _, err) = ayu_cli(&[
         "build",
@@ -800,19 +823,23 @@ test "it runs, then hears back" with Dom {
 import { start } from "./ayu.js";
 import { readFileSync } from "node:fs";
 const seen = [];
-let app;
-app = await start(readFileSync(new URL("./withjs.wasm", import.meta.url)), null, {
-  onEmit: (name, value) => {
-    seen.push(`${name}=${value}`);
-    // Answering at once is allowed: the event that emitted it is done.
-    if (name === "run") app.send("finished", `ran ${value} ✓`);
+const app = await start(readFileSync(new URL("./withjs.wasm", import.meta.url)), null, {
+  onEmit: (message, app) => {
+    seen.push(JSON.stringify(message));
+    // Answering at once is allowed: the event that asked is done.
+    if (message.type === "Work") app.send({ type: "Done", value: { text: `ran ${message.value.how} ✓`, ms: 12 } });
   },
 });
 app.dispatch(0);
-app.send("nobody", "dropped");
 const first = app.html();
-app.send("finished", "x".repeat(5000));
+// What does not read as the app's type is refused, and the app goes on.
+const refused = [];
+for (const wrong of [{ type: "Dne", value: {} }, { type: "Done", value: { text: 1, ms: 2 } }, "Done"]) {
+  try { app.send(wrong); } catch (e) { refused.push(e.message); }
+}
+app.send({ type: "Done", value: { text: "x".repeat(5000), ms: 1 } });
 console.log(`${seen.join(" ")} | ${first} | ${app.html().length}`);
+console.log(refused.join("\n"));
 "#,
     )
     .unwrap();
@@ -820,12 +847,21 @@ console.log(`${seen.join(" ")} | ${first} | ${app.html().length}`);
         .arg(js_out.join("drive.mjs"))
         .output()
         .unwrap();
+    let stdout = String::from_utf8_lossy(&node.stdout);
+    let lines: Vec<&str> = stdout.lines().collect();
     assert_eq!(
-        String::from_utf8_lossy(&node.stdout).trim(),
-        "run=fast log= | <div><button onclick=\"0\">Run</button><span>ran fast ✓</span></div> | 5056",
-        "{}",
+        lines.first().copied().unwrap_or(""),
+        "{\"type\":\"Hello\"} {\"type\":\"Work\",\"value\":{\"how\":\"fast\"}} | <div><button onclick=\"0\">Run</button><span>ran fast ✓ in 12 ms</span></div> | 5064",
+        "{stdout}{}",
         String::from_utf8_lossy(&node.stderr)
     );
+    assert_eq!(lines.len(), 4, "{stdout}");
+    for line in &lines[1..] {
+        assert!(
+            line.starts_with("the app refused what was sent: "),
+            "{line}"
+        );
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 

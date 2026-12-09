@@ -295,27 +295,37 @@ assert.notEqual(ayu.randomHashSeed(), ayu.randomHashSeed());
 console.log("ok  the hash seed is set where a module has it");
 
 // The bar under each editor is an Ayu app (site/controls): pressing its
-// buttons asks this page to act, and what the page says back is shown.
-const emitted = [];
+// buttons asks this page to act, and what the page says back is shown, each
+// a type of the app's own, as JSON.
+const asked = [];
 const bar = await ayu.start(readFileSync(join(built, "controls.wasm")), null, {
-  onEmit: (name, value) => emitted.push(`${name} ${value}`),
+  onEmit: (message) => asked.push(JSON.stringify(message)),
 });
 assert.doesNotMatch(bar.html(), /ayu-test/, "Test is offered without a test");
-bar.send("edited", 'pub fn main() {}\n\ntest "adds" {\n}\n');
+bar.send({ type: "Edited", value: { source: 'pub fn main() {}\n\ntest "adds" {\n}\n' } });
 assert.match(bar.html(), /class="ayu-test"/, "Test is offered with a test");
 bar.dispatch(0); // Run
-assert.deepEqual(emitted, ["run run"]);
+assert.deepEqual(asked, ['{"type":"Run","value":{"mode":"Running"}}']);
 assert.match(bar.html(), /running…/);
-bar.send("run"); // Ctrl+Enter, while it runs: nothing.
-assert.deepEqual(emitted, ["run run"]);
-bar.send("done", "ok 12 false");
+bar.send({ type: "RunKey" }); // Ctrl+Enter, while it runs: nothing.
+assert.equal(asked.length, 1);
+bar.send({ type: "Done", value: { status: "ok", ms: 12, app: false } });
 assert.match(bar.html(), /<span class="ayu-status" role="status">ran in 12 ms<\/span>/);
 bar.dispatch(1); // Test
-bar.send("done", "failure 3 false");
+bar.send({ type: "Done", value: { status: "failure", ms: 3, app: false } });
 assert.match(bar.html(), /tests failed/);
-bar.send("examples", "counter\nfib\n");
+bar.send({ type: "Examples", value: { names: ["counter", "fib"] } });
 assert.match(bar.html(), /<option value="1">fib<\/option>/);
 bar.dispatch(3, "1"); // The examples' select: Run, Test, Reset, then it.
 bar.dispatch(2); // Reset
-assert.deepEqual(emitted, ["run run", "run test", "example 1", "reset "]);
+assert.deepEqual(asked.slice(1), [
+  '{"type":"Run","value":{"mode":"Testing"}}',
+  '{"type":"Example","value":{"index":1}}',
+  '{"type":"Reset"}',
+]);
+// A message the bar has no type for is refused, and the bar is as it was.
+const before = bar.html();
+assert.throws(() => bar.send({ type: "Dne" }), /the app refused what was sent/);
+assert.throws(() => bar.send({ type: "Done", value: { status: 1 } }), /refused/);
+assert.equal(bar.html(), before);
 console.log("ok  the editors' bar, an Ayu app");

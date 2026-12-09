@@ -246,3 +246,39 @@ test "an error says where" {
   assert_eq(as_json("a = 1 b = 2"), "1:7: expected the end of the line")
   assert_eq(as_json("a = \"one\ntwo\""), "1:9: a string ends on its line: three quotes start one of several lines")
 }
+
+// What TOML 1.1 added: an inline table on several lines, with comments and
+// a comma after its last key; `\e` and `\xHH`; a time without its seconds,
+// which are `:00`.
+test "TOML 1.1" {
+  let long = [
+    "point = {",
+    "  x = 1,   # across",
+    "  y = 2,   # up",
+    "}",
+  ].join("\n")
+  assert_eq(as_json(long), "{\"point\":{\"x\":1,\"y\":2}}")
+  assert_eq(as_json("a = { b = 1, }"), "{\"a\":{\"b\":1}}")
+  assert_eq(as_json("a = {\n}"), "{\"a\":{}}")
+  // A key and its value are still on one line, and a comma is not first
+  // or twice.
+  assert_eq(as_json("a = { b =\n1 }"), "1:10: expected a value")
+  assert_eq(as_json("a = { , b = 1 }"), "1:7: expected a key")
+  assert_eq(as_json("a = { b = 1,, }"), "1:13: expected a key")
+  // `\xHH` is a character up to U+00FF, not a byte.
+  assert_eq(as_json("a = \"\\e[1m Jos\\xE9\""), "{\"a\":\"\\u001b[1m José\"}")
+  assert_eq(as_json("a = \"\\x4\""), "1:6: not a character's number after '\\x'")
+  // Seconds left out are 0, and a fraction is of seconds.
+  assert_eq(as_json("a = 07:32\nb = 1979-05-27 07:32Z\nc = 1979-05-27T07:32-07:00"), "{\"a\":\"07:32:00\",\"b\":\"1979-05-27 07:32:00Z\",\"c\":\"1979-05-27T07:32:00-07:00\"}")
+  assert_eq(as_json("a = 07:32.5"), "1:5: not a date or a time")
+}
+
+// A date and time with its offset, written with a `T`, is a `Time`.
+struct Release derives Eq, Show, FromJson {
+  at: Time
+}
+
+test "a Time from TOML" {
+  let read: Result[Release, json.Error] = toml.read("at = 1979-05-27T07:32Z")
+  assert_eq(read.map(fn(r: Release) -> String { "${r.at}" }), Ok("1979-05-27T07:32:00Z"))
+}

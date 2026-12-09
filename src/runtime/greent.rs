@@ -126,6 +126,8 @@ pub(super) struct Run {
     /// The program's `[fs]`, made canonical as the run started (see
     /// [`super::fs_limits`]).
     pub(super) fs: Option<Arc<super::FsResolved>>,
+    /// The program's `[process]`.
+    pub(super) procs: Option<Arc<crate::procs::Procs>>,
 }
 
 impl Run {
@@ -192,6 +194,7 @@ impl Embedder for Ayu {
         type G = greent_wasmtime::Host;
         let linked = (|| -> Result<()> {
             super::stdio::link::<G>(linker)?;
+            super::process::link::<G>(linker)?;
             super::net::link::<G>(linker)?;
             super::dom::link::<G>(linker)?;
             super::sys::link::<G>(linker)?;
@@ -424,11 +427,15 @@ fn run_program(
         .map(Arc::new);
     let dirs = crate::dirs::limits_in_module(&wasm).map_err(|e| anyhow!("{e}"))?;
     let fs = super::fs_limits(dirs.as_ref(), options.replay.as_ref())?;
+    let procs = crate::procs::Procs::of_module(&wasm)
+        .map_err(|e| anyhow!("{e}"))?
+        .map(Arc::new);
     let run = Arc::new(Run {
         echo: options.echo,
         wasm,
         peers,
         fs,
+        procs,
         ..Run::default()
     });
     let ready = super::ready::take_permission()

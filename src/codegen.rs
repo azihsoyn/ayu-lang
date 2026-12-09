@@ -5234,10 +5234,7 @@ impl Ctx<'_> {
                     .i32_store(mem(ARR_LEN, 2));
                 s.local_get(bytes);
             }
-            TExprKind::Call(
-                Callee::Builtin(b @ (Builtin::HttpTake | Builtin::FsTakeBytes)),
-                args,
-            ) => {
+            TExprKind::Call(Callee::Builtin(b), args) if b.takes_bytes() => {
                 // As a take, into a `Bytes` of exactly `n` bytes.
                 let (bytes, n) = (self.rc_scratch, self.rc_scratch + 1);
                 self.expr(s, &args[0]);

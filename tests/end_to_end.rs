@@ -13386,7 +13386,7 @@ fn declared_capabilities_propagate_like_built_in_ones() {
         ),
         (
             "fn f() with Tenants = ()\n",
-            "unknown capability 'Tenants'; expected one of: Stdio, Fs, Net, Clock, Random, Env, Spawn, Ffi, Dom, Db, Log, or one declared with `capability Tenants`",
+            "unknown capability 'Tenants'; expected one of: Stdio, Fs, Net, Clock, Random, Env, Spawn, Ffi, Dom, Db, Log, Process, or one declared with `capability Tenants`",
         ),
     ] {
         let e = compile_err(src);

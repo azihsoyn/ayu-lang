@@ -173,6 +173,13 @@ pub enum Builtin {
     /// Whether a deadline has passed. Called by `ayu.cancelled`, not by
     /// programs.
     ClockPassed,
+    /// `process_run(request)`: runs another program as `request` asks
+    /// (`std/process` encodes it), and leaves what came of it for
+    /// `process_take`; `-1 - n` for an error of `n` bytes. Only
+    /// `std/process` calls it.
+    ProcessRun,
+    /// `process_take(n)`: the `Bytes` `process_run` left.
+    ProcessTake,
     /// `stdin_read(whole)`: a line of standard input (`whole` 0) or the
     /// rest of it (1), left for `stdin_take`; `-1` at its end. The
     /// prelude's: `read_line()`, `read_input()`.
@@ -314,12 +321,14 @@ pub const ERROR_CAP: u32 = 512;
 pub const READ_CAP: u32 = 4096;
 
 impl Builtin {
-    pub const ALL: [Builtin; 77] = [
+    pub const ALL: [Builtin; 79] = [
         Builtin::Print,
         Builtin::PrintStr,
         Builtin::Eprint,
         Builtin::StdinRead,
         Builtin::StdinTake,
+        Builtin::ProcessRun,
+        Builtin::ProcessTake,
         Builtin::IsTerminal,
         Builtin::Listen,
         Builtin::ListenOn,
@@ -401,6 +410,8 @@ impl Builtin {
             Builtin::PrintStr => "print_str",
             Builtin::Eprint => "eprint",
             Builtin::StdinRead => "stdin_read",
+            Builtin::ProcessRun => "run",
+            Builtin::ProcessTake => "take",
             Builtin::StdinTake => "take",
             Builtin::IsTerminal => "is_terminal",
             Builtin::Listen => "listen",
@@ -513,12 +524,20 @@ impl Builtin {
         )
     }
 
+    /// Whether the builtin makes a `Bytes` the host left: `http_take(n)`.
+    pub fn takes_bytes(self) -> bool {
+        matches!(
+            self,
+            Builtin::HttpTake | Builtin::FsTakeBytes | Builtin::ProcessTake
+        )
+    }
+
     /// Whether the host only reads the builtin's arguments: the caller keeps
     /// its references and drops them after the call.
     pub fn borrows(self) -> bool {
         matches!(
             self.effect(),
-            Effect::Dom | Effect::Env | Effect::Fs | Effect::Db | Effect::Log
+            Effect::Dom | Effect::Env | Effect::Fs | Effect::Db | Effect::Log | Effect::Process
         ) || matches!(
             self,
             Builtin::WriteBytes
@@ -586,6 +605,7 @@ impl Builtin {
             | Builtin::FsTake
             | Builtin::DbTake
             | Builtin::StdinTake
+            | Builtin::ProcessTake
             | Builtin::HttpTake
             | Builtin::FsTakeBytes => (vec![Types::BOOL, Types::BOOL], Types::UNIT),
             _ => (self.params(), self.ret()),
@@ -640,6 +660,8 @@ impl Builtin {
             Builtin::LogWrite => "log_write",
             Builtin::HttpTake => "http_take",
             Builtin::StdinTake => "stdin_take",
+            Builtin::ProcessRun => "process_run",
+            Builtin::ProcessTake => "process_take",
             Builtin::IsTerminal => "stdio_is_terminal",
             b => b.name(),
         }
@@ -650,6 +672,8 @@ impl Builtin {
             Builtin::Print => vec![Types::INT],
             Builtin::PrintStr | Builtin::Eprint => vec![Types::STRING],
             Builtin::StdinRead | Builtin::StdinTake | Builtin::IsTerminal => vec![Types::INT],
+            Builtin::ProcessRun => vec![Types::BYTES],
+            Builtin::ProcessTake => vec![Types::INT],
             Builtin::Listen => vec![Types::INT],
             Builtin::ListenOn => vec![Types::STRING, Types::INT],
             Builtin::ReadBytes => vec![Types::CONN],
@@ -758,7 +782,8 @@ impl Builtin {
             Builtin::EnvTake | Builtin::FsTake | Builtin::DbTake | Builtin::StdinTake => {
                 Types::STRING
             }
-            Builtin::StdinRead => Types::INT,
+            Builtin::StdinRead | Builtin::ProcessRun => Types::INT,
+            Builtin::ProcessTake => Types::BYTES,
             Builtin::IsTerminal => Types::BOOL,
             Builtin::DbOpen
             | Builtin::DbQuery
@@ -797,6 +822,7 @@ impl Builtin {
             | Builtin::StdinRead
             | Builtin::StdinTake
             | Builtin::IsTerminal => Effect::Stdio,
+            Builtin::ProcessRun | Builtin::ProcessTake => Effect::Process,
             Builtin::DomOpen
             | Builtin::DomAttr
             | Builtin::DomOn
@@ -7559,6 +7585,17 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                             span,
                             format!(
                                 "'{}' is the prelude's; call read_line(), read_input(), stdin_is_terminal(), stdout_is_terminal() or stderr_is_terminal()",
+                                b.source_name()
+                            ),
+                        );
+                    }
+                    if matches!(b, Builtin::ProcessRun | Builtin::ProcessTake)
+                        && self.decl.package != "std/process"
+                    {
+                        return self.err(
+                            span,
+                            format!(
+                                "'{}' is std/process's; import \"std/process\" and call process.run(cmd) or process.status(cmd)",
                                 b.source_name()
                             ),
                         );

@@ -74,6 +74,7 @@ mod http;
 mod log;
 mod memory;
 mod net;
+mod process;
 mod ready;
 mod record;
 mod scale;
@@ -227,9 +228,24 @@ pub struct Host {
     /// The program's `[fs]` (SPEC §12.5), made canonical as the run
     /// started, found as [`Host::peers`] finds `[net]`.
     fs: Option<Arc<FsResolved>>,
+    /// The programs `[process]` lets it run (SPEC §12.5), found as
+    /// [`Host::peers`] finds `[net]`.
+    procs: Option<Arc<crate::procs::Procs>>,
 }
 
 impl Host {
+    /// The programs it may run: `None` without `[process]`, when it runs
+    /// none.
+    fn procs(&self) -> Option<Arc<crate::procs::Procs>> {
+        if let Some(p) = &self.procs {
+            return Some(p.clone());
+        }
+        if let Some(t) = &self.threads {
+            return t.core.procs.clone();
+        }
+        self.greent.as_ref().and_then(|g| g.procs.clone())
+    }
+
     /// The peers the program may listen on and connect to, and each
     /// module's own: `None` when it has no `[net]`, and may go anywhere.
     /// A call is held to those of the code that made it ([`peers_for`]).
@@ -620,6 +636,8 @@ struct Core {
     /// The program's `[fs]`, which its module carries (see [`crate::dirs`]),
     /// as written: each run makes it canonical as it starts ([`fs_limits`]).
     fs: Option<Arc<crate::dirs::FsLimits>>,
+    /// The program's `[process]`, which its module carries.
+    procs: Option<Arc<crate::procs::Procs>>,
 }
 
 /// The directories of `[fs]` as a run holds them: the program's and each
@@ -917,6 +935,7 @@ impl Runner {
         let mut linker = Linker::<Host>::new(&engine);
         // The imports every module may use.
         stdio::link(&mut linker)?;
+        process::link(&mut linker)?;
         net::link(&mut linker)?;
         dom::link(&mut linker)?;
         sys::link(&mut linker)?;
@@ -956,6 +975,9 @@ impl Runner {
         let fs = crate::dirs::limits_in_module(&wasm)
             .map_err(|e| anyhow!("{e}"))?
             .map(Arc::new);
+        let procs = crate::procs::Procs::of_module(&wasm)
+            .map_err(|e| anyhow!("{e}"))?
+            .map(Arc::new);
         Ok(Runner {
             core: Arc::new(Core {
                 engine,
@@ -966,6 +988,7 @@ impl Runner {
                 sched,
                 peers,
                 fs,
+                procs,
             }),
         })
     }
@@ -1015,6 +1038,7 @@ impl Runner {
                 }),
                 peers: core.peers.clone(),
                 fs: fs.clone(),
+                procs: core.procs.clone(),
                 ..Host::default()
             },
         );

@@ -595,47 +595,87 @@ fn width(b: Bytes, i: Int) -> Int = if i < b.len() { decode(b, i).1 } else { 1 }
 // match: one reads forward to where the first match ends, the other back
 // from there to where it starts. A step of a DFA is a look in a table,
 // where the program takes a step for each way the pattern could go on.
-// They are not made for a pattern with an assertion (`^`, `$`, `\b`), which
-// asks of where it is more than a character tells, nor for one whose DFAs
-// would have more than `most_states()` states: the program is run for
-// those.
+// They are not made for a pattern whose DFAs would have more than
+// `most_states()` states: the program is run for those.
+//
+// An assertion (`^`, `$`, `\b`) asks what is on both sides of where it is.
+// A state of a pattern that has one knows the side it came from (`side_*`:
+// the character it read last, or the edge of the text), and is the
+// instructions it starts from, not yet followed: they are followed when the
+// next character, or the edge, tells the other side. So whether a match
+// ends at a place is known with the step that leaves it, and is in the
+// table with that step.
 struct Dfas {
   // The characters in classes that every set takes whole: class `k` is
   // from `bounds[k]` to the next bound, and `ascii` is the class of each
   // ASCII character.
   bounds: Array[Int]
   ascii: Array[Int]
-  // The forward DFA: the state after state `s` reads a character of class
-  // `k` is `forward[s * classes + k]`; whether a match ends in a state, and
-  // whether no match can come of it. State 0 is the start.
+  // Whether the pattern has an assertion: then a state knows its side,
+  // and state `k` is where to start with side `k`. Without, state 0 is the
+  // start.
+  sided: Bool
+  // The forward DFA: `forward[s * classes + k]` is twice the state after
+  // state `s` reads a character of class `k`, and one more if a match ends
+  // before that character; `forward_last[s * 4 + k]`, whether one ends in
+  // `s` when what comes next is side `k` (the text's end); and whether no
+  // match can come of a state.
   forward: Array[Int]
-  forward_matches: Array[Bool]
+  forward_last: Array[Bool]
   forward_dead: Array[Bool]
   // The same, of the pattern read from its end.
   backward: Array[Int]
-  backward_matches: Array[Bool]
+  backward_last: Array[Bool]
   backward_dead: Array[Bool]
 }
+
+// What is on one side of a place: the edge of the text, a line feed, a
+// character of `\w`, or another.
+fn side_edge() -> Int = 0
+fn side_feed() -> Int = 1
+fn side_word() -> Int = 2
+fn side_other() -> Int = 3
+
+fn side_of(c: Int) -> Int = if c == 10 { side_feed() } else if c < 128 && is_word(c) { side_word() } else { side_other() }
+
+// Whether the assertion `kind` holds between `before` and `after` (`side_*`):
+// what `holds` says of a place in a text.
+fn holds_between(kind: Int, before: Int, after: Int) -> Bool =
+  if kind == at_text_start() {
+    before == side_edge()
+  } else if kind == at_text_end() {
+    after == side_edge()
+  } else if kind == at_line_start() {
+    before == side_edge() || before == side_feed()
+  } else if kind == at_line_end() {
+    after == side_edge() || after == side_feed()
+  } else {
+    let edge = (before == side_word()) != (after == side_word())
+    if kind == at_word_edge() { edge } else { !edge }
+  }
 
 fn most_states() -> Int = 1000
 
 // A DFA being made: each state's instructions (those that read a character
-// or match, in the order of what the pattern says first), whether a match
-// was found before it, its number by both, and the table so far.
+// or match, or with sides those it starts from, in the order of what the
+// pattern says first), whether a match was found before it, its side, its
+// number by the three, and the tables so far.
 struct Making {
   lists: Array[Array[Int]]
   dones: Array[Bool]
+  sides: Array[Int]
   numbers: Map[String, Int]
   table: Array[Int]
+  last: Array[Bool]
 }
 
 // The DFAs of the program `p`, and of `back`, the pattern read from its end.
 fn dfas(p: Prog, back: Prog) -> Option[Dfas] {
-  if p.ops.contains(op_assert()) {
-    return None
-  }
-  // Where a set starts or ends, a class does.
-  var cuts = [0]
+  let sided = p.ops.contains(op_assert())
+  // Where a set starts or ends, a class does; and with assertions, where
+  // the line feed and the characters of `\w` do, so that a class has one
+  // side.
+  var cuts = if sided { [0, 10, 11, 48, 58, 65, 91, 95, 96, 97, 123] } else { [0] }
   for set in p.sets {
     var i = 0
     while i < set.len() {
@@ -651,40 +691,58 @@ fn dfas(p: Prog, back: Prog) -> Option[Dfas] {
   for c in 0..128 {
     ascii = ascii.push(class_in(bounds, c))
   }
-  match (made(p, bounds, true), made(back, bounds, false)) {
+  match (made(p, bounds, true, sided), made(back, bounds, false, sided)) {
     (Some(f), Some(b)) => Some(Dfas {
       bounds: bounds,
       ascii: ascii,
+      sided: sided,
       forward: f.table,
-      forward_matches: f.lists.map(fn(l: Array[Int]) -> Bool { ends_in_match(p, l) }),
+      forward_last: f.last,
       forward_dead: f.lists.map(fn(l: Array[Int]) -> Bool { l.is_empty() }),
       backward: b.table,
-      backward_matches: b.lists.map(fn(l: Array[Int]) -> Bool { l.find(fn(pc: Int) -> Bool { back.ops.at(pc) == op_match() }).is_some() }),
+      backward_last: b.last,
       backward_dead: b.lists.map(fn(l: Array[Int]) -> Bool { l.is_empty() }),
     })
     _ => None
   }
 }
 
-fn ends_in_match(p: Prog, list: Array[Int]) -> Bool = !list.is_empty() && p.ops.at(list.at(list.len() - 1)) == op_match()
+// Whether a match is among the instructions `list`: with `cut`, it is the
+// last of them.
+fn has_match(p: Prog, list: Array[Int], cut: Bool) -> Bool =
+  if cut {
+    !list.is_empty() && p.ops.at(list.at(list.len() - 1)) == op_match()
+  } else {
+    list.find(fn(pc: Int) -> Bool { p.ops.at(pc) == op_match() }).is_some()
+  }
 
 // A DFA of `p`: `forward`, the one that finds where the first match ends
 // (what the pattern says first goes first, a match ends what comes after
 // it, and a match may start at each character until one is found);
 // otherwise the one that reads from a match's end and finds each place it
-// could start. `None` if it has too many states.
-fn made(p: Prog, bounds: Array[Int], forward: Bool) -> Option[Making] {
+// could start. With `sided`, its states know their side. `None` if it has
+// too many states.
+fn made(p: Prog, bounds: Array[Int], forward: Bool, sided: Bool) -> Option[Making] {
   let classes = bounds.len()
-  let start = closure(p, [0], forward)
-  var m = Making { lists: [start], dones: [false], numbers: Map.new().insert(key(start, false, forward), 0), table: [] }
+  let start = if sided { [0] } else { closure(p, [0], forward, 0, 0) }
+  var m = Making { lists: [], dones: [], sides: [], numbers: Map.new(), table: [], last: [] }
+  for side in 0..(if sided { 4 } else { 1 }) {
+    m = Making { lists: m.lists.push(start), dones: m.dones.push(false), sides: m.sides.push(side), numbers: m.numbers.insert(key(start, false, side, forward), side), table: m.table, last: m.last }
+  }
   var s = 0
   while s < m.lists.len() {
     let list = m.lists.at(s)
-    let done = forward && (m.dones.at(s) || ends_in_match(p, list))
+    let side = m.sides.at(s)
     for k in 0..classes {
       let c = bounds.at(k)
+      let other = if sided { side_of(c) } else { 0 }
+      // Both sides are known now: the instructions are followed, the
+      // assertions asked, to those that read a character or match.
+      let now = if !sided { list } else if forward { closure(p, list, true, side, other) } else { closure(p, list, false, other, side) }
+      let matched = has_match(p, now, forward)
+      let done = forward && (m.dones.at(s) || matched)
       var starts: Array[Int] = []
-      for pc in list {
+      for pc in now {
         if p.ops.at(pc) == op_set() && has(p.sets.at(p.xs.at(pc)), c) {
           starts = starts.push(pc + 1)
         }
@@ -694,8 +752,8 @@ fn made(p: Prog, bounds: Array[Int], forward: Bool) -> Option[Making] {
         // started before it.
         starts = starts.push(0)
       }
-      let next = closure(p, starts, forward)
-      let name = key(next, done, forward)
+      let next = if sided { each_once(starts, p.ops.len()) } else { closure(p, starts, forward, 0, 0) }
+      let name = key(next, done, other, forward)
       let number = match m.numbers.get(name) {
         Some(n) => n
         None => {
@@ -703,11 +761,16 @@ fn made(p: Prog, bounds: Array[Int], forward: Bool) -> Option[Making] {
           if n >= most_states() || n * classes > 100 * most_states() {
             return None
           }
-          m = Making { lists: m.lists.push(next), dones: m.dones.push(done), numbers: m.numbers.insert(name, n), table: m.table }
+          m = Making { lists: m.lists.push(next), dones: m.dones.push(done), sides: m.sides.push(other), numbers: m.numbers.insert(name, n), table: m.table, last: m.last }
           n
         }
       }
-      m = Making { lists: m.lists, dones: m.dones, numbers: m.numbers, table: m.table.push(number) }
+      m = Making { lists: m.lists, dones: m.dones, sides: m.sides, numbers: m.numbers, table: m.table.push(2 * number + (if matched { 1 } else { 0 })), last: m.last }
+    }
+    // And where the text ends, or the search does, with each side there.
+    for other in 0..4 {
+      let now = if !sided { list } else if forward { closure(p, list, true, side, other) } else { closure(p, list, false, other, side) }
+      m = Making { lists: m.lists, dones: m.dones, sides: m.sides, numbers: m.numbers, table: m.table, last: m.last.push(has_match(p, now, forward)) }
     }
     s = s + 1
   }
@@ -715,16 +778,17 @@ fn made(p: Prog, bounds: Array[Int], forward: Bool) -> Option[Making] {
 }
 
 // What names a state: its instructions, in order when the order says what
-// comes first, and whether a match was found before it.
-fn key(list: Array[Int], done: Bool, ordered: Bool) -> String {
+// comes first, whether a match was found before it, and its side.
+fn key(list: Array[Int], done: Bool, side: Int, ordered: Bool) -> String {
   let l = if ordered { list } else { sorted_apart(list) }
-  "${done}:${l.map(fn(pc: Int) -> String { "${pc}" }).join(",")}"
+  "${done}:${side}:${l.map(fn(pc: Int) -> String { "${pc}" }).join(",")}"
 }
 
 // The instructions that read a character or match, reached from `starts`
 // without reading one, in the order of what the pattern says first. With
-// `cut`, none after a match: they say less than it.
-fn closure(p: Prog, starts: Array[Int], cut: Bool) -> Array[Int] {
+// `cut`, none after a match: they say less than it. An assertion is asked
+// of the sides `before` and `after`.
+fn closure(p: Prog, starts: Array[Int], cut: Bool, before: Int, after: Int) -> Array[Int] {
   var seen = Array.filled(p.ops.len(), false)
   var out: Array[Int] = []
   for first in starts {
@@ -743,12 +807,29 @@ fn closure(p: Prog, starts: Array[Int], cut: Bool) -> Array[Int] {
         stack = stack.push(p.ys.at(at)).push(p.xs.at(at))
       } else if op == op_save() {
         stack = stack.push(at + 1)
+      } else if op == op_assert() {
+        if holds_between(p.xs.at(at), before, after) {
+          stack = stack.push(at + 1)
+        }
       } else {
         out = out.push(at)
         if op == op_match() && cut {
           return out
         }
       }
+    }
+  }
+  out
+}
+
+// The numbers as they come, each once; all are below `size`.
+fn each_once(xs: Array[Int], size: Int) -> Array[Int] {
+  var seen = Array.filled(size, false)
+  var out: Array[Int] = []
+  for x in xs {
+    if !seen.at(x) {
+      seen = seen.set(x, true)
+      out = out.push(x)
     }
   }
   out
@@ -767,48 +848,58 @@ fn class_in(bounds: Array[Int], c: Int) -> Int {
 
 fn class_of(d: Dfas, c: Int) -> Int = if c < 128 { d.ascii.at(c) } else { class_in(d.bounds, c) }
 
+// The side before `pos`, and the side at it.
+fn side_before(text: Bytes, pos: Int) -> Int = if pos == 0 { side_edge() } else { side_of(text.at(pos - 1)) }
+
+fn side_at(text: Bytes, pos: Int) -> Int = if pos == text.len() { side_edge() } else { side_of(text.at(pos)) }
+
 // Where the first match from `from` on ends (leftmost-first), or -1; with
 // `any`, where some match ends, as soon as one does.
-// Where a match is looked for only where `prefix` is: in the DFA's start
-// state, when no match is under way, it goes on to the next place.
+// Where a match is looked for only where `prefix` is: in a start state,
+// when no match is under way, it goes on to the next place.
 fn forward_end(d: Dfas, prefix: Array[Int], text: Bytes, from: Int, any: Bool) -> Int {
   let classes = d.bounds.len()
   let n = text.len()
-  var s = 0
-  var last = if d.forward_matches.at(0) { from } else { -1 }
-  if any && last >= 0 {
-    return last
-  }
+  let starts = if d.sided { 4 } else { 1 }
+  var s = if d.sided { side_before(text, from) } else { 0 }
+  var last = -1
   var pos = from
-  while pos < n && !d.forward_dead.at(s) {
-    if s == 0 && !prefix.is_empty() {
+  while pos < n {
+    if s < starts && !prefix.is_empty() {
       pos = find_bytes(text, prefix, pos)
       if pos < 0 {
         return last
       }
+      if d.sided {
+        s = side_before(text, pos)
+      }
     }
     let b = text.at(pos)
     let (c, w) = if b < 128 { (b, 1) } else { decode(text, pos) }
-    s = d.forward.at(s * classes + class_of(d, c))
-    pos = pos + w
-    if d.forward_matches.at(s) {
+    let step = d.forward.at(s * classes + class_of(d, c))
+    if step.bit_and(1) == 1 {
       last = pos
       if any {
         return pos
       }
     }
+    s = step.shift_right(1)
+    if d.forward_dead.at(s) {
+      return last
+    }
+    pos = pos + w
   }
-  last
+  if d.forward_last.at(s * 4) { n } else { last }
 }
 
 // Where the match that ends at `end` and starts first, at `from` or after,
 // starts, or -1.
 fn backward_start(d: Dfas, text: Bytes, from: Int, end: Int) -> Int {
   let classes = d.bounds.len()
-  var s = 0
-  var first = if d.backward_matches.at(0) { end } else { -1 }
+  var s = if d.sided { side_at(text, end) } else { 0 }
+  var first = -1
   var pos = end
-  while pos > from && !d.backward_dead.at(s) {
+  while pos > from {
     // Back to where the character before starts.
     var p = pos - 1
     while p > from && text.at(p) >= 128 && text.at(p) < 192 {
@@ -816,13 +907,17 @@ fn backward_start(d: Dfas, text: Bytes, from: Int, end: Int) -> Int {
     }
     let b = text.at(p)
     let c = if b < 128 { b } else { decode(text, p).0 }
-    s = d.backward.at(s * classes + class_of(d, c))
-    pos = p
-    if d.backward_matches.at(s) {
+    let step = d.backward.at(s * classes + class_of(d, c))
+    if step.bit_and(1) == 1 {
       first = pos
     }
+    s = step.shift_right(1)
+    if d.backward_dead.at(s) {
+      return first
+    }
+    pos = p
   }
-  first
+  if d.backward_last.at(s * 4 + (if d.sided { side_before(text, from) } else { 0 })) { from } else { first }
 }
 
 // Where `lit` is in `text`, from `from` on, or -1. (None is at `from`.)

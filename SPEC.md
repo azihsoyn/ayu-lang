@@ -7007,14 +7007,16 @@ the pattern is not one std/regex reads, at its byte 6: a back-reference, which c
 - **Where a match is, two DFAs find**, made when the pattern is compiled, as RE2 and
   Rust find it: one reads forward to where the first match ends, the other back from
   there to where it starts, a look in a table for each character. The program runs
-  only for the groups, from where the match starts. A pattern with an assertion (`^`,
-  `$`, `\b`), or whose DFAs would have more than 1000 states, is matched by the program
-  alone; it is linear either way, and the matches are the same.
+  only for the groups, from where the match starts. An assertion (`^`, `$`, `\b`) asks
+  what is on both sides of where it is: a state knows the side it came from (the edge
+  of the text, a line feed, a character of `\w`, another), and the next character
+  tells the other. A pattern whose DFAs would have more than 1000 states is matched by
+  the program alone; it is linear either way, and the matches are the same.
 - **A match is looked for only where its first bytes are**: the bytes every match
   starts with (`fish` of `fish\d+`, `鮎の` of `鮎の(\w+)`) are found as bytes are,
   and matching starts there.
-- *(later)*: DFAs that take assertions, a look ahead or behind matched in linear time,
-  and a pattern refused by the compiler itself.
+- *(later)*: a look ahead or behind matched in linear time, and a pattern refused by
+  the compiler itself.
 
 **`std/sjis`** is text in Shift_JIS, as Excel in Japan writes and reads a CSV file and
 as many older systems there still send it: `sjis.encode(s) -> Result[Bytes, sjis.Error]`

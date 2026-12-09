@@ -153,6 +153,35 @@ test "a replacement is the text given" {
   assert_eq(re("(\\w+)@(\\w+)").replace_all_by("me@example", fn(c: regex.Captures) -> String { "${c.at(2).unwrap_or("")} at ${c.at(1).unwrap_or("")}" }), "example at me")
 }
 
+// `^`, `$` and `\b` ask what is on both sides of a place. Where a match is
+// (`find`) and its groups (`captures`) are found in two ways, and agree.
+test "assertions, wherever the match is" {
+  let cases = [
+    ("(^|a)+", "aaa"),
+    ("\\bfish\\b", "catfish fish, fishing"),
+    ("\\Bish", "fish ish"),
+    ("(?m)^\\w+$", "ayu\ntrout\n\nchar"),
+    ("\\d+$", "12 34\n56"),
+    ("(?m)$", "a\nb"),
+    ("^$", ""),
+    ("\\b", "鮎 ayu"),
+    ("(?:\\b|-)\\w*\\z", "sweet-fish"),
+  ]
+  for (pattern, text) in cases {
+    let r = re(pattern)
+    let found = r.find_all(text).map(fn(m: regex.Match) -> (Int, Int) { (m.start, m.end) })
+    let grouped = r.captures_all(text).map(fn(c: regex.Captures) -> (Int, Int) { (c.matched().start, c.matched().end) })
+    assert_eq(found, grouped)
+    assert_eq(r.is_match(text), !found.is_empty())
+  }
+  assert_eq(re("(^|a)+").find("aaa"), Some(regex.Match { start: 0, end: 0, text: "" }))
+  assert_eq(texts(re("\\bfish\\b").find_all("catfish fish, fishing")), ["fish"])
+  assert_eq(texts(re("(?m)^\\w+$").find_all("ayu\ntrout\n\nchar")), ["ayu", "trout", "char"])
+  assert_eq(texts(re("\\d+$").find_all("12 34\n56")), ["56"])
+  assert(re("^fish$").is_whole("fish"))
+  assert(!re("fish\\b").is_whole("fishing"))
+}
+
 // A match is looked for only where the bytes every match starts with are:
 // here `fish`, `鮎の`, and `ab` (of `(ab*){2}`, only the first time's).
 test "a match is where its first bytes are" {

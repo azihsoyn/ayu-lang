@@ -5,7 +5,7 @@
 //
 //   let people: Array[Person] = csv.read(text)?     // by the names of the first row
 //   let rows = csv.parse(text)?                    // or every row, as texts
-//   csv.write(people)?                             // a header and a row for each
+//   csv.write(people, bom: true)?                  // a header and a row for each
 //   csv.fold_file(path, 0, fn(n: Int, p: Person) -> Step[Int] { Continue(n + 1) })?
 //
 // It is pure, but for the folds over a file, which are `with Fs`.
@@ -450,7 +450,13 @@ pub fn record_as_is(fields: Array[String]) -> String = fields.map(fn(f: String) 
 // ToJson`): text is written as `record` writes it, a number and a Bool as
 // they are, and `None` as nothing. No rows are no text: the names are not
 // known. A field that is a list or a struct is an error.
-pub fn write[T: json.ToJson](rows: Array[T]) -> Result[String, Error] {
+//
+// `bom` is said each time: with it, the text begins with the byte order
+// mark, by which a spreadsheet (Excel) reads it as UTF-8 and not in the
+// encoding of its country; a program that reads CSV may take the mark as
+// part of the first name. `true` for a file people open, `false` for one a
+// program reads.
+pub fn write[T: json.ToJson](rows: Array[T], *, bom: Bool) -> Result[String, Error] {
   var out: Array[String] = []
   var line = 2
   for row in rows {
@@ -459,7 +465,7 @@ pub fn write[T: json.ToJson](rows: Array[T]) -> Result[String, Error] {
       _ => return Err(Error { line: line, field: 0, message: "a row is written from a struct, by its fields" })
     }
     if line == 2 {
-      out = out.push(record(fields.map(fn(f: (String, json.Value)) -> String { f.0 })))
+      out = out.push(mark(bom) + record(fields.map(fn(f: (String, json.Value)) -> String { f.0 })))
     }
     var cells: Array[String] = []
     for f in fields {
@@ -479,9 +485,17 @@ pub fn write[T: json.ToJson](rows: Array[T]) -> Result[String, Error] {
   Ok(out.join(""))
 }
 
-// The byte order mark a spreadsheet looks for to read a file as UTF-8:
-// written first, before the header, in a file made for one.
-pub fn byte_order_mark() -> String = "\u{FEFF}"
+// The first row of a file written a row at a time: `names` as `record`
+// writes them, and before them the byte order mark if `bom` (as `write`
+// says). The rows after it are `record`s. A name there twice is an error,
+// since one of the two fields would not be read.
+pub fn first_row(names: Array[String], *, bom: Bool) -> Result[String, Error] {
+  header(names)?
+  Ok(mark(bom) + record(names))
+}
+
+// The byte order mark a spreadsheet looks for to read a file as UTF-8.
+fn mark(bom: Bool) -> String = if bom { "\u{FEFF}" } else { "" }
 
 fn cell(text: String, guard: Bool) -> String {
   let b = text.to_bytes()

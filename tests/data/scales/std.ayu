@@ -279,7 +279,7 @@ test "csv: n rows read, read as a type, and written" {
   assert_scales(GrowsLinear, from: 500, make: fn(n: Int) -> Array[CsvRow] {
     let read: Result[Array[CsvRow], csv.Error] = csv.read(csv_rows(n))
     read.unwrap_or([])
-  }, run: fn(rows: Array[CsvRow]) -> Result[String, csv.Error] { csv.write(rows) })
+  }, run: fn(rows: Array[CsvRow]) -> Result[String, csv.Error] { csv.write(rows, bom: false) })
   // One field of n bytes, and one row of n fields.
   assert_scales(GrowsLinear, from: 2000, make: fn(n: Int) -> String { "\"" + letters(n, 97) + "\"\n" }, run: csv.parse)
   assert_scales(GrowsLinear, from: 2000, make: fn(n: Int) -> String { letters(n, 44) + "\n" }, run: csv.parse)

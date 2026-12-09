@@ -7615,7 +7615,7 @@ pub fn main() with Stdio {
     Err(e) => print("${e}")
   }
   let typed = Customer { name: "=HYPERLINK(\"http://evil.example\")", seats: -5, note: None }
-  print(csv.write([typed]).unwrap_or("").split("\r\n").join(" | "))
+  print(csv.write([typed], bom: false).unwrap_or("").split("\r\n").join(" | "))
 }
 ```
 
@@ -7688,15 +7688,21 @@ name,seats,note | "'=HYPERLINK(""http://evil.example"")",-5, |
   expected an Int, found a String`. A row may be a person's.
 - **Text is not written as a formula.** A spreadsheet runs a cell that begins with
   `=`, `+`, `-` or `@` (or a tab or a CR) as a formula, so what a user typed as a name
-  runs for whoever opens the export. `csv.write(rows)`, for structs that `derive
+  runs for whoever opens the export. `csv.write(rows, bom: b)`, for structs that `derive
   ToJson`, writes a header and a row for each: text with a `'` before it if it begins
   so, a number and a Bool as they are (the type says `-5` is a number), and `None` as
   nothing; a field that is a list or a struct is an error. `csv.record(fields)` writes
   one row of texts the same way, and `csv.record_as_is(fields)` writes them as they
   are, for text that is meant to be a formula. A field is in quotes if it has a comma,
   a quote, a line end, or a space at either end, and lines end with CR LF.
-  `csv.byte_order_mark()` is written first in a file made for a spreadsheet, which
-  reads it as UTF-8 by that.
+- **Whether a file begins with the byte order mark is said where it is written.**
+  Excel reads a CSV without the mark in the encoding of its country (Shift_JIS in
+  Japan), so an export for people has it; a program's reader (Go's, Python's `csv`,
+  PostgreSQL's `COPY`) takes it as part of the first name, so a file for a program
+  does not. Either default fails quietly for the other, so there is none: `bom:` is
+  not optional in `csv.write(rows, bom: true)`, nor in `csv.first_row(names, bom:
+  true)`, the first row of a file written a row at a time (the rows after it are
+  `csv.record`s, which never have it). The reader skips the mark if it is there.
 - Other languages: Go's `encoding/csv` and Rust's `csv` read UTF-8 and leave other
   encodings to a converter before them, as here. Go leaves the byte order mark in the
   first field, where it is found as a first column that is not there. Neither guards

@@ -50,7 +50,7 @@ pub fn main() with Stdio, Fs, Env {
       }
       // What a user typed as a name is text in the export, not a formula.
       let typed = Customer { name: "=HYPERLINK(\"http://evil.example\")", seats: -5, note: None }
-      print(csv.write([typed]).unwrap_or(""))
+      print(csv.write([typed], bom: false).unwrap_or(""))
     }
     Err(e) => print("${e}")
   }
@@ -138,7 +138,8 @@ fn customers_file(name: String, n: Int, wrong: Int) -> Result[String, String] wi
     if i >= n {
       None
     } else if i < 0 {
-      Some((csv.record(["name", "seats", "note"]).to_bytes(), 0))
+      // A file for people to open: the mark is written once, first.
+      Some((csv.first_row(["name", "seats", "note"], bom: true).unwrap_or("").to_bytes(), 0))
     } else {
       // (Some names are of two lines, so a row's line is not its number.)
       let name = if i % 1000 == 0 { "two\nlines" } else { "customer ${i}" }
@@ -195,11 +196,28 @@ test "text is not written as a formula" {
   assert_eq(csv.record_as_is(["=1+1", "-1"]), "=1+1,-1\r\n")
   // A number is a number: the type says so.
   let rows = [Customer { name: "=cmd|' /C calc'!A0", seats: -5, note: Some("-5") }]
-  assert_eq(csv.write(rows), Ok("name,seats,note\r\n'=cmd|' /C calc'!A0,-5,'-5\r\n"))
+  assert_eq(csv.write(rows, bom: false), Ok("name,seats,note\r\n'=cmd|' /C calc'!A0,-5,'-5\r\n"))
   // Quotes where a field needs them, and what is written is read back.
   assert_eq(csv.record(["a,b", "say \"hi\"", "two\nlines", " space ", ""]), "\"a,b\",\"say \"\"hi\"\"\",\"two\nlines\",\" space \",\r\n")
-  let back: Result[Array[Customer], csv.Error] = csv.read(csv.write([Customer { name: "a,\"b\"\r\nc", seats: 0, note: None }]).unwrap_or(""))
+  let back: Result[Array[Customer], csv.Error] = csv.read(csv.write([Customer { name: "a,\"b\"\r\nc", seats: 0, note: None }], bom: false).unwrap_or(""))
   assert_eq(back, Ok([Customer { name: "a,\"b\"\r\nc", seats: 0, note: None }]))
   let none: Array[Customer] = []
-  assert_eq(csv.write(none), Ok(""))
+  assert_eq(csv.write(none, bom: false), Ok(""))
+}
+
+test "the byte order mark is written once, first, where it is asked for" {
+  let rows = [Customer { name: "鮎", seats: 1, note: None }, Customer { name: "b", seats: 2, note: None }]
+  assert_eq(csv.write(rows, bom: true), Ok("\u{FEFF}name,seats,note\r\n鮎,1,\r\nb,2,\r\n"))
+  assert_eq(csv.write(rows, bom: false), Ok("name,seats,note\r\n鮎,1,\r\nb,2,\r\n"))
+  // No rows are no text, a mark or not.
+  let none: Array[Customer] = []
+  assert_eq(csv.write(none, bom: true), Ok(""))
+  // A file written a row at a time says it in its first row only.
+  assert_eq(csv.first_row(["name", "seats"], bom: true), Ok("\u{FEFF}name,seats\r\n"))
+  assert_eq(csv.first_row(["name", "seats"], bom: false), Ok("name,seats\r\n"))
+  assert_eq(csv.first_row(["=name"], bom: false), Ok("'=name\r\n"))
+  assert_eq(csv.first_row(["name", "seats", "name"], bom: true), Err(csv.Error { line: 1, field: 3, message: "a name of the first row is there twice" }))
+  // What is written with the mark is read back without it.
+  let back: Result[Array[Customer], csv.Error] = csv.read(csv.write(rows, bom: true).unwrap_or(""))
+  assert_eq(back, Ok(rows))
 }

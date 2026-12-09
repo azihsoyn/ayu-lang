@@ -169,13 +169,15 @@ impl Matrix {
     let n = self.rows
     let m = other.cols
     var data = Array.filled(n * m, 0.0)
+    let b = other.data
     // Row by row of `other`, so both are read in the order they are kept.
     for i in 0..n {
       for k in 0..self.cols {
         let a = self.data.at(i * self.cols + k)
         if a != 0.0 {
           for j in 0..m {
-            data = data.set(i * m + j, data.at(i * m + j) + a * other.data.at(k * m + j))
+            let at = i * m + j
+            data = data.set(at, data.at(at) + a * b.at(k * m + j))
           }
         }
       }
@@ -212,7 +214,8 @@ impl Matrix {
       let a = x.at(i)
       if a != 0.0 {
         for j in 0..m {
-          data = data.set(i * m + j, data.at(i * m + j) + a * y.at(j))
+          let at = i * m + j
+          data = data.set(at, data.at(at) + a * y.at(j))
         }
       }
     }
@@ -374,7 +377,8 @@ pub fn lu(a: Matrix) -> Result[Lu, Error] {
       m = m.set(i * n + k, f)
       if f != 0.0 {
         for j in k + 1..n {
-          m = m.set(i * n + j, m.at(i * n + j) - f * m.at(k * n + j))
+          let at = i * n + j
+          m = m.set(at, m.at(at) - f * m.at(k * n + j))
         }
       }
     }
@@ -476,7 +480,8 @@ pub fn least_squares(x: Matrix, y: Array[Float]) -> Result[Array[Float], Error] 
       }
       let f = 2.0 * s / vv
       for i in k..m {
-        a = a.set(i * n + j, a.at(i * n + j) - f * a.at(i * n + k))
+        let at = i * n + j
+        a = a.set(at, a.at(at) - f * a.at(i * n + k))
       }
     }
     var s = 0.0

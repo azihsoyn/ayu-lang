@@ -11,7 +11,9 @@ pub opaque newtype Duration = Int derives Eq, Ord, Hash
 impl Duration {
   fn ns(n: Int) -> Duration = Duration(n)
   fn us(n: Int) -> Duration = Duration(n * 1000)
-  fn ms(n: Int) -> Duration = Duration(n * 1000000)
+  fn ms(n: Int) -> Duration
+    ensures result.as_ms() == n
+    = Duration(n * 1000000)
   fn s(n: Int) -> Duration = Duration(n * 1000000000)
   fn min(n: Int) -> Duration = Duration(n * 60000000000)
   fn h(n: Int) -> Duration = Duration(n * 3600000000000)

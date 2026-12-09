@@ -780,6 +780,7 @@ pub fn main() -> Int {
   n = n + fits(min.checked_sub(1)) + fits(max.checked_sub(-1)) + fits(5.checked_sub(3))
   n = n + fits(max.checked_mul(2)) + fits((-1).checked_mul(min)) + fits(0.checked_mul(min))
   n = n + fits((-1).checked_mul(5)) + fits(3.checked_mul(-4))
+  n = n + Duration.ms(500).as_ms() + Duration.ms(-3).as_ms() + Duration.ms(0).as_ms()
   n
 }
 "#;
@@ -787,8 +788,8 @@ pub fn main() -> Int {
     // split 4 + 1 + 1, chars 3; arrays: to_array and get 2 + 6 - 1 - 1, set,
     // push and pop 2 + 3 + 1 + 0, filled 3 + 0, map and to_list 2 + 2 + 0;
     // bytes: get 98 - 1, filled 2 + 0, subbytes 1 + 0, concat 4, to_list 2;
-    // checked arithmetic: 1 + 1 + 3 that fit
-    assert_eq!(call(src, "main", &[]), Some(29 + 19 + 106 + 5));
+    // checked arithmetic: 1 + 1 + 3 that fit; durations: 500 - 3 + 0
+    assert_eq!(call(src, "main", &[]), Some(29 + 19 + 106 + 5 + 497));
 }
 
 /// `extern "module" fn` is a Wasm import the host provides: its `requires`

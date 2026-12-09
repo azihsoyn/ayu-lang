@@ -393,7 +393,10 @@ place in the same way, and the elements are `Int`s from 0 to 255.
   `s.to_bytes()`, a string's UTF-8 bytes.
 - Reading: `b.len()`, `get(i) -> Option[Int]`, `at(i)`, `is_empty()`, `for x in b`,
   `fold(init, f)`, `to_list()`, `subbytes(from, to)` (clamped, as `substring` on a string),
-  `concat(other)`, `==` and `"${b}"` (`[104, 105]`).
+  `concat(other)`, `==` and `"${b}"` (`[104, 105]`). `subbytes` and `concat` copy
+  their bytes at once (`memory.copy`, through a primitive of the prelude's that checks
+  its range itself): a megabyte is cut out in 12 microseconds, where a loop that
+  pushed each byte took 730 (`tests/bytes_append.rs`).
 - Changing: `set(i, b)` and `push(b)`, whose `requires` also checks that `b` is a byte
   (`'push' requires 0 <= byte <= 255`), and `pop()`.
 - Text: `b.decode_utf8() -> Option[String]` is `None` unless the bytes are UTF-8 (no

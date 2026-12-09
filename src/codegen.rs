@@ -4901,6 +4901,72 @@ impl Ctx<'_> {
                 self.drop_value(s, args[0].ty);
                 s.local_get(tb);
             }
+            // The range of `other`, checked, copied after the bytes of an
+            // array this owns alone and that has the room.
+            ArrayOp::Append => {
+                let (ta, tb, from, to) = (
+                    self.local(tmps[0]),
+                    self.local(tmps[1]),
+                    self.local(tmps[2]),
+                    self.local(tmps[3]),
+                );
+                self.expr(s, &args[0]);
+                s.local_set(ta);
+                self.expr(s, &args[1]);
+                s.local_set(tb);
+                self.expr(s, &args[2]);
+                s.local_set(from);
+                self.expr(s, &args[3]);
+                s.local_set(to);
+                // 0 <= from <= to <= other.len(), as unsigned numbers: a
+                // negative one is larger than any length.
+                s.local_get(to)
+                    .local_get(tb)
+                    .i32_load(mem(ARR_LEN, 2))
+                    .i64_extend_i32_u()
+                    .i64_gt_u();
+                s.local_get(from).local_get(to).i64_gt_u().i32_or();
+                s.if_(BlockType::Empty).unreachable().end();
+                s.local_get(ta)
+                    .local_get(ta)
+                    .i32_load(mem(ARR_LEN, 2))
+                    .local_get(to)
+                    .local_get(from)
+                    .i64_sub()
+                    .i32_wrap_i64()
+                    .i32_add()
+                    .i32_const(0)
+                    .i32_const(shift(true))
+                    .call(rc.array_own_index())
+                    .local_set(ta);
+                // memory.copy(a + 8 + a.len, other + 8 + from, to - from)
+                s.local_get(ta)
+                    .local_get(ta)
+                    .i32_load(mem(ARR_LEN, 2))
+                    .i32_add()
+                    .i32_const(ARR_SLOTS as i32)
+                    .i32_add();
+                s.local_get(tb)
+                    .local_get(from)
+                    .i32_wrap_i64()
+                    .i32_add()
+                    .i32_const(ARR_SLOTS as i32)
+                    .i32_add();
+                s.local_get(to).local_get(from).i64_sub().i32_wrap_i64();
+                s.memory_copy(0, 0);
+                s.local_get(ta)
+                    .local_get(ta)
+                    .i32_load(mem(ARR_LEN, 2))
+                    .local_get(to)
+                    .local_get(from)
+                    .i64_sub()
+                    .i32_wrap_i64()
+                    .i32_add()
+                    .i32_store(mem(ARR_LEN, 2));
+                s.local_get(tb);
+                self.drop_value(s, args[1].ty);
+                s.local_get(ta);
+            }
             ArrayOp::Scan => {
                 let tb = self.local(tmps[0]);
                 self.expr(s, &args[0]);

@@ -575,8 +575,13 @@ fn demote(e: &TExpr, mine: &mut [bool], cx: &Demote) {
                 demote(a, mine, cx);
             }
         }
-        // So can an array that `set`, `push` or `pop` is given.
-        TExprKind::ArrayOp(ArrayOp::Set(_) | ArrayOp::Push(_) | ArrayOp::Pop, xs, _) => {
+        // So can an array that `set`, `push` or `pop` is given, or bytes
+        // to add to.
+        TExprKind::ArrayOp(
+            ArrayOp::Set(_) | ArrayOp::Push(_) | ArrayOp::Pop | ArrayOp::Append,
+            xs,
+            _,
+        ) => {
             owns_field(&xs[0], mine);
             updates_var(&xs[0], mine);
             xs.iter().for_each(|x| demote(x, mine, cx));

@@ -405,7 +405,8 @@ place in the same way, and the elements are `Int`s from 0 to 255.
   A run of ASCII is passed 16 bytes at a time: `raw_scan(from, x, y, lo, hi)`, which
   only the prelude and the standard packages can call (it is safe with any arguments,
   and kept out of programs so that it is no part of the language; `std/json` finds the
-  end of a string with it, a quote, a backslash or a control character), gives the
+  end of a string with it, a quote, a backslash or a control character, and `std/csv`
+  the end of a run of a field's plain bytes, `tests/csv_runs.rs`), gives the
   index of the first
   byte at or after `from` that is `x` or `y`, or below `lo`, or `hi` or above (the
   length where there is none), and the module compares 16 bytes with each in one

@@ -10003,6 +10003,7 @@ pub fn main() with Net, Spawn, Stdio {
   | `.max_connections(n)` | how many connections it has at one time. 1000 if not said |
   | `.idle_timeout(d)` | how long a connection may wait for its next request. 75 seconds if not said |
   | `.keep_alive(false)` | that each connection is closed after its response |
+  | `.tls(chain, key)` | to serve `https://`: each connection is accepted inside TLS with `chain` (PEM certificates, the server's own first) and `key` (a `Secret[String]`, its PEM private key), as `listener.accept_tls` takes them (§6.1). The handshake is done in the connection's own task, so a slow or hostile client holds up no other, and one that fails ends that connection alone. A chain or key that does not read, or a key that does not fit, is `run`'s error before any request is served, and no error quotes the key. *(later)* Several certificates chosen by SNI, and certificates reloaded while it runs |
   | `.run(handle)` | serve, as `http.serve` does. `http.serve(port, handle)` is `http.server().on("127.0.0.1", port: port).run(handle)` |
   | `.run_with(handle, on_failure)` | serve, and say what a handler's failure is answered with (below) |
 
@@ -11625,8 +11626,8 @@ each module held to its own `[net]` and `[fs]` lists at run time (§12.5).
   crates directly. The HTTP client is built, over HTTP/1.1, and TLS for outgoing
   connections: the client's `https://` (§13.6, "TLS") and Postgres (§6.1, `sslmode`),
   verifying certificates always, and a server's side at the socket:
-  `listener.accept_tls(chain, key)` (§6.1). Left: `std/http`'s server serving TLS
-  itself, and client certificates for Postgres.
+  `listener.accept_tls(chain, key)` (§6.1), which `std/http`'s server uses with
+  `.tls(chain, key)` (§13.6). Left: client certificates for Postgres.
 - **Services, for microservices**: a call to another service as a language feature.
   `pub service Billing { fn charge(req: Charge) -> Result[Receipt, String] requires ... }`
   declares one; the server and the client are generated from it. A function that calls

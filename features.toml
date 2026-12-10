@@ -239,9 +239,8 @@ spec = "13.6"
 
 [[feature]]
 id = "tls-server"
-status = "partial"
-spec = "16"
-readme = "does not serve tls yet"
+status = "implemented"
+spec = "13.6"
 
 [[feature]]
 id = "net-peers"

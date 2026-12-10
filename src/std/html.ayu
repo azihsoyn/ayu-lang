@@ -1020,6 +1020,9 @@ fn escape(s: String) -> String {
 // each loop the part is in, `((state, a), b)`.
 pub struct Part[E, M] {
   reads: Int
+  // Its number in the template, the last segment of its address ("" for a
+  // loop, which has no element of its own).
+  site: String
   // Draws the part, as `show` does. `at`: its address so far; `key`, the
   // key of the loop's element it is the body of, or "".
   create: fn(E, String, String) with Dom
@@ -1226,7 +1229,7 @@ pub fn d_element[E, M](site: Int, tag: String, addressed: Bool, statics: Array[(
     }
     None
   }
-  Part { reads: all, create: create, patch: patch, message: message }
+  Part { reads: all, site: site_text, create: create, patch: patch, message: message }
 }
 
 // `$for x in list key k { body }`, the only content of its element:
@@ -1264,31 +1267,119 @@ pub fn d_each[E, T, M](site: Int, list_reads: Int, items: Int, item: Int, equal:
       let make = body.create
       let fix = body.patch
       if changed.bit_and(list_reads) != 0 {
-        var old_at: Map[String, Int] = Map.new()
+        var old_keys: Array[String] = []
         var i = 0
         for x in olds {
-          old_at = old_at.insert(key_at(e0, x, i), i)
+          old_keys = old_keys.push(key_at(e0, x, i))
           i = i + 1
         }
         var keys: Array[String] = []
         for x in news {
           keys = keys.push(key_at(e1, x, keys.len()))
         }
-        // The old elements, in their order, then perhaps new ones: those are
-        // appended. Otherwise the list is given again by its keys.
-        var prefix = olds.len() <= news.len()
+        let n0 = old_keys.len()
+        let n1 = keys.len()
+        // The keys alike at the start and at the end stay where they are.
+        var pre = 0
+        while pre < n0 && pre < n1 && old_keys.get(pre) == keys.get(pre) {
+          pre = pre + 1
+        }
+        var suf = 0
+        while suf < n0 - pre && suf < n1 - pre && old_keys.get(n0 - 1 - suf) == keys.get(n1 - 1 - suf) {
+          suf = suf + 1
+        }
+        // `from`: the old place of each new element, -1 for a new one;
+        // `moving`: the places of those to move, the new ones among them.
+        var from: Array[Int] = []
         var j = 0
-        for k in keys {
-          if prefix && j < olds.len() && old_at.get(k) != Some(j) {
-            prefix = false
-          }
+        while j < n1 {
+          from = from.push(if j < pre { j } else if j >= n1 - suf { j - n1 + n0 } else { -1 })
           j = j + 1
         }
-        let same = prefix && olds.len() == news.len()
-        if prefix && !same {
+        var moving: Array[Bool] = []
+        for _ in keys {
+          moving = moving.push(false)
+        }
+        var removed: Array[String] = []
+        // Of the same length, most elements in place: those not are the
+        // ones to look at (a swap: two).
+        var differ: Array[Int] = []
+        if n0 == n1 {
+          var d = pre
+          while d < n1 - suf && differ.len() <= 32 {
+            if old_keys.get(d) != keys.get(d) {
+              differ = differ.push(d)
+            } else {
+              from = from.set(d, d)
+            }
+            d = d + 1
+          }
+        }
+        let few = n0 == n1 && differ.len() <= 32
+        let look: Array[Int] = if few {
+          differ
+        } else {
+          var all: Array[Int] = []
+          var d = pre
+          while d < n1 - suf {
+            all = all.push(d)
+            d = d + 1
+          }
+          all
+        }
+        let old_look: Array[Int] = if few {
+          differ
+        } else {
+          var all: Array[Int] = []
+          var d = pre
+          while d < n0 - suf {
+            all = all.push(d)
+            d = d + 1
+          }
+          all
+        }
+        var old_at: Map[String, Int] = Map.new()
+        for o in old_look {
+          old_at = old_at.insert(old_keys.get(o).unwrap_or(""), o)
+        }
+        var new_at: Map[String, Int] = Map.new()
+        for d in look {
+          let k = keys.get(d).unwrap_or("")
+          new_at = new_at.insert(k, d)
+          from = from.set(d, old_at.get(k).unwrap_or(-1))
+        }
+        for o in old_look {
+          let k = old_keys.get(o).unwrap_or("")
+          if !new_at.contains(k) {
+            removed = removed.push(k)
+          }
+        }
+        if few {
+          // Each element looked at moves.
+          for d in look {
+            moving = moving.set(d, true)
+          }
+        } else {
+          // Those not in the longest run already in order move.
+          var mid: Array[Int] = []
+          for d in look {
+            mid = mid.push(from.get(d).unwrap_or(-1))
+          }
+          let stays = in_order(mid)
+          var m = 0
+          for d in look {
+            if !stays.get(m).unwrap_or(false) {
+              moving = moving.set(d, true)
+            }
+            m = m + 1
+          }
+        }
+        let same = removed.len() == 0 && n0 == n1 && look.len() == 0
+        if pre == n0 && n1 > n0 {
+          // The old elements, in their order, then new ones: appended.
           op_open("append", parent)
-          var n = olds.len()
-          while n < news.len() {
+          var n = n0
+          while n < n1 {
             match news.get(n) {
               Some(x) => {
                 let k = keys.get(n).unwrap_or("")
@@ -1300,15 +1391,31 @@ pub fn d_each[E, T, M](site: Int, list_reads: Int, items: Int, item: Int, equal:
           }
           dom_close()
         } else if !same {
-          op_open("list", parent)
-          dom_attr("keys", keys.join("\t"))
-          var n = 0
+          // The elements gone, and each move, by address, from the last: what
+          // an element goes before is in place by then.
+          op_open("moves", parent)
+          var gone: Array[String] = []
+          for k in removed {
+            gone = gone.push(join_at(join_at(here, k), body.site))
+          }
+          dom_attr("removed", gone.join("\n"))
+          var moves: Array[String] = []
+          var p = n1 - 1
+          while p >= 0 {
+            if moving.get(p).unwrap_or(false) {
+              moves = moves.push(join_at(join_at(here, keys.get(p).unwrap_or("")), body.site))
+              moves = moves.push(if p + 1 < n1 { join_at(join_at(here, keys.get(p + 1).unwrap_or("")), body.site) } else { "" })
+            }
+            p = p - 1
+          }
+          dom_attr("moves", moves.join("\n"))
+          var q = 0
           for x in news {
-            let k = keys.get(n).unwrap_or("")
-            if !old_at.contains(k) {
+            if from.get(q).unwrap_or(-1) < 0 {
+              let k = keys.get(q).unwrap_or("")
               make((e1, x), join_at(here, k), k)
             }
-            n = n + 1
+            q = q + 1
           }
           dom_close()
         }
@@ -1320,21 +1427,20 @@ pub fn d_each[E, T, M](site: Int, list_reads: Int, items: Int, item: Int, equal:
         if inner.bit_and(body_reads) != 0 {
           var n = 0
           for x in news {
-            let k = keys.get(n).unwrap_or("")
-            match old_at.get(k) {
-              Some(o) => match olds.get(o) {
+            let o = from.get(n).unwrap_or(-1)
+            if o >= 0 {
+              match olds.get(o) {
                 Some(old) => {
                   let mask = match equal {
                     Some(eq) => if inner != changed && eq(old, x) { changed } else { inner }
                     None => inner
                   }
                   if mask.bit_and(body_reads) != 0 {
-                    fix((e0, old), (e1, x), mask, join_at(here, k), parent)
+                    fix((e0, old), (e1, x), mask, join_at(here, keys.get(n).unwrap_or("")), parent)
                   }
                 }
                 None => {}
               }
-              None => {}
             }
             n = n + 1
           }
@@ -1376,7 +1482,49 @@ pub fn d_each[E, T, M](site: Int, list_reads: Int, items: Int, item: Int, equal:
     }
     None
   }
-  Part { reads: reads, create: create, patch: patch, message: message }
+  Part { reads: reads, site: "", create: create, patch: patch, message: message }
+}
+
+// Which places of `from` (old places, -1 for none) are in its longest run
+// that only goes up: those elements stay where they are.
+fn in_order(from: Array[Int]) -> Array[Bool] {
+  var tails: Array[Int] = []
+  var before: Array[Int] = []
+  var i = 0
+  for j in from {
+    before = before.push(-1)
+    if j >= 0 {
+      var lo = 0
+      var hi = tails.len()
+      while lo < hi {
+        let mid = (lo + hi) / 2
+        if from.get(tails.get(mid).unwrap_or(0)).unwrap_or(0) < j {
+          lo = mid + 1
+        } else {
+          hi = mid
+        }
+      }
+      if lo > 0 {
+        before = before.set(i, tails.get(lo - 1).unwrap_or(-1))
+      }
+      if lo == tails.len() {
+        tails = tails.push(i)
+      } else {
+        tails = tails.set(lo, i)
+      }
+    }
+    i = i + 1
+  }
+  var out: Array[Bool] = []
+  for _ in from {
+    out = out.push(false)
+  }
+  var at = tails.last().unwrap_or(-1)
+  while at >= 0 {
+    out = out.set(at, true)
+    at = before.get(at).unwrap_or(-1)
+  }
+  out
 }
 
 // What the compiler made of `view` and `update`: the page as parts, and the

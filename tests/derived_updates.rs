@@ -73,6 +73,9 @@ fn view(m: Model) -> html.Html[Msg] =
           <button onclick=${Toggle(it.id)}>${if it.done { "done" } else { "to do" }}</button>
           <button onclick=${Rename(it.id)}>rename ${it.id}</button>
           <button onclick=${Remove(it.id)}>remove ${it.id}</button>
+          $if it.done {
+            <s>finished</s>
+          }
         </li>
       }
     </ul>

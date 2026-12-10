@@ -666,39 +666,36 @@ function applyOps(mount, ops, view) {
       case "text":
         node.childNodes[Number(op.attrs.index)].data = op.attrs.value;
         break;
-      case "replace":
-        node.replaceWith(op.children[0].real ?? create(op.children[0], view));
+      case "replace": {
+        const real = op.children[0].real ?? create(op.children[0], view);
+        node.replaceWith(real);
         break;
+      }
       case "append":
-        for (const c of op.children) node.appendChild(c.real ?? create(c, view));
-        break;
-      case "list": {
-        // The children of `node`, by key, in the order `keys` gives; those
-        // not there before are among the operation's children.
-        const keys = op.attrs.keys === "" ? [] : op.attrs.keys.split("\t");
-        const fresh = new Map(op.children.map((c) => [c.real ? c.real.__ayuKey : c.key, c]));
-        const old = new Map();
-        Array.from(node.childNodes).forEach((c, i) => old.set(c.__ayuKey, [c, i]));
-        const wanted = new Set(keys);
-        for (const [k, [c]] of old) if (!wanted.has(k)) node.removeChild(c);
-        const from = [];
-        const placed = keys.map((k) => {
-          const was = old.get(k);
-          if (was) {
-            from.push(was[1]);
-            return was[0];
-          }
-          from.push(-1);
-          const c = fresh.get(k);
-          return c.real ?? create(c, view);
-        });
-        const stays = inOrder(from);
-        let after = null;
-        for (let i = placed.length - 1; i >= 0; i--) {
-          const c = placed[i];
-          if (!stays.has(i) || c.parentNode !== node) node.insertBefore(c, after);
-          after = c;
+        for (const c of op.children) {
+          const real = c.real ?? create(c, view);
+          node.appendChild(real);
         }
+        break;
+      case "moves": {
+        // Elements by address: those gone, then each move (an element, and
+        // what it goes before, "" for the end), from the last.
+        if (op.attrs.removed !== "") {
+          for (const a of op.attrs.removed.split("\n")) {
+            const gone = at.get(a);
+            if (gone?.parentNode) gone.parentNode.removeChild(gone);
+            at.delete(a);
+          }
+        }
+        const fresh = op.children.map((c) => c.real ?? create(c, view));
+        if (op.attrs.moves !== "") {
+          const m = op.attrs.moves.split("\n");
+          for (let i = 0; i < m.length; i += 2) {
+            node.insertBefore(at.get(m[i]), m[i + 1] === "" ? null : at.get(m[i + 1]));
+          }
+        }
+        // (New elements are among the moves; any left go at the end.)
+        for (const c of fresh) if (c.parentNode !== node) node.appendChild(c);
         break;
       }
       default:

@@ -154,6 +154,9 @@ struct Gen {
     /// The program's functions that return a page, whose events a hole
     /// could not reach.
     html_fns: Vec<String>,
+    /// Whether the next element is a loop's body, which a loop's operations
+    /// name by its address.
+    body_next: bool,
 }
 
 /// A loop the code is in: its element's pattern, the names it binds, and its
@@ -321,7 +324,7 @@ impl Gen {
         let m = self.msg_type.clone();
         let attr_ret = format!("Option[html.Attr[{m}]]");
         let event_ret = format!("Option[{m}]");
-        let mut addressed = false;
+        let mut addressed = std::mem::take(&mut self.body_next);
         let mut attr_parts = Vec::new();
         let mut statics = Vec::new();
         let mut events = Vec::new();
@@ -569,6 +572,7 @@ impl Gen {
             None => "None".to_string(),
         };
         let first_hole = self.holes.len();
+        self.body_next = true;
         let body = self.element(el, &inner)?;
         // A field the body reads only as `x == state.field` (x reading the
         // element alone): when only it changes, only the elements whose `x`
@@ -814,6 +818,7 @@ fn derive(items: &[Item]) -> Result<(Vec<Item>, usize), String> {
             .collect(),
         lets: Vec::new(),
         html_fns,
+        body_next: false,
     };
     // `view`: `let`s, then the markup.
     let markup = match &view.body.kind {
@@ -853,6 +858,7 @@ fn derive(items: &[Item]) -> Result<(Vec<Item>, usize), String> {
         eq_types: Vec::new(),
         lets: Vec::new(),
         html_fns: Vec::new(),
+        body_next: false,
     };
     let masks: Vec<u64> = arms
         .iter()

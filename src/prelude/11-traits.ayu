@@ -117,6 +117,9 @@ impl Ord for Int {
 }
 impl Ord for Float {
   fn compare(self, other: Float) -> Int = if self < other { -1 } else if self > other { 1 } else { 0 }
+  // IEEE 754's: a NaN on either side gives NaN, and -0.0 is less than 0.0.
+  fn min(self, other: Float) -> Float = self.raw_min(other)
+  fn max(self, other: Float) -> Float = self.raw_max(other)
 }
 impl Ord for Char {
   fn compare(self, other: Char) -> Int = if self < other { -1 } else if self > other { 1 } else { 0 }

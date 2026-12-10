@@ -294,16 +294,20 @@ const METHODS: &[Method] = &[
         "abs()",
         Op::Num(NumOp::Abs, &[], Types::FLOAT),
     ),
-    m(
+    // `Float`'s `Ord` calls it, so `min` is Wasm's (and IEEE 754's) for a
+    // generic caller too: a NaN gives NaN, and -0.0 is less than 0.0.
+    private(
         R::Float,
-        "min",
-        "min(y)",
+        "raw_min",
+        Access::Prelude,
         Op::Num(NumOp::Min, FLOAT, Types::FLOAT),
     ),
-    m(
+    // `Float`'s `Ord` calls it, so `max` is Wasm's (and IEEE 754's) for a
+    // generic caller too: a NaN gives NaN, and -0.0 is less than 0.0.
+    private(
         R::Float,
-        "max",
-        "max(y)",
+        "raw_max",
+        Access::Prelude,
         Op::Num(NumOp::Max, FLOAT, Types::FLOAT),
     ),
     m(

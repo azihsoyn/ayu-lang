@@ -45,6 +45,30 @@ fn string_split_once(s: String, sep: String) -> Option[(String, String)] {
   }
 }
 
+// `s` written `n` times, one after another: "ab" 3 times is "ababab".
+// None of it for `n` of 0 or less. The text is built by doubling, in
+// as many steps as `n` has bits.
+fn string_repeat(s: String, n: Int) -> String
+  ensures n <= 0 || s == "" || result.len() == s.len() * n
+{
+  if n <= 0 || s == "" {
+    return ""
+  }
+  var out = ""
+  var part = s
+  var k = n
+  while k > 0 {
+    if k % 2 == 1 {
+      out = out + part
+    }
+    k = k / 2
+    if k > 0 {
+      part = part + part
+    }
+  }
+  out
+}
+
 // ASCII case mapping, as `Char`'s `to_upper()` and `to_lower()`: other
 // characters stay as they are. Only bytes below 128 change, so the text
 // stays UTF-8.

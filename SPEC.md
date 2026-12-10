@@ -296,7 +296,8 @@ infinity past the largest; the reader `std/json` uses), `to_float32() -> Option[
 `to_upper()` and `to_lower()` (ASCII only, as `Char`'s: other characters stay as they
 are; sixteen bytes an instruction, so a megabyte takes 0.1 ms and a header's name 13 ns),
 `replace(from, to)` (every occurrence, left to right and not overlapping; an empty
-`from` occurs nowhere, as with `split`) and
+`from` occurs nowhere, as with `split`), `repeat(n)` (`s` written `n` times; empty for
+`n <= 0`; built by doubling, in as many steps as `n` has bits) and
 `lines() -> Array[String]` (without `\n` or `\r\n`; a last line break starts no empty
 line). The search under `find`, `contains`, `split`, `split_once`, `replace` and
 `lines` looks for the pattern's first byte in 16 bytes at a time (Wasm's 128-bit

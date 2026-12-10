@@ -235,6 +235,12 @@ methods, not operators (below).
   round, `<` or `<=`), is one unsigned comparison of `x - lo` with `hi - lo`, where
   the two would be a comparison, a branch and another comparison: `d >= 0 && d <= 9`
   in `bench/`'s `results` takes it 13% less time (`tests/range_and.rs`).
+  A condition `x * x <= n` (or `<`, either way round) bounds `x` by the square root
+  of the most `n` can be, either side of 0: the product was checked, or the
+  comparison would not have been reached. `while i * i <= n` in a sieve with `n` at
+  most 2,000,000 keeps `i` within 1414, and the inner loop's `j = i * i` and
+  `j = j + i` need no check: `bench/`'s `sieve` takes 7% less time
+  (`tests/square_bound.rs`).
   Their sites stay, as empty lines of `ayu:sites`
   (§7.1). It changes no result: it is not `--verify`, and `AYU_NO_RANGE=1` turns it off.
 - On the benchmarks of `bench/` the checks left cost little or nothing measurable, but

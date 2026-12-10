@@ -124,6 +124,28 @@ slower.
 Trace points cost even when they are off (`fib` takes 180 ms with them), so `ayu run`
 leaves them out unless it traces; `ayu build` keeps them, and `--trace` measures that.
 
+### Routing
+
+`routes` is `std/http`'s `http.routes()` (SPEC §13.6) on the 203 routes of the GitHub API
+that Go's routers are compared on
+([go-http-routing-benchmark](https://github.com/julienschmidt/go-http-routing-benchmark)):
+the routes are built once, and each is asked for 200 times, 40,600 requests. One run
+(`cargo run --release -p ayu-bench -- --runs 9 routes`) on the same laptop:
+
+```text
+benchmark     compile   wasmtime    ayu run       rust  ayu next to rust
+routes        58.0 ms    22.2 ms    13.5 ms     5.2 ms  2.6x slower
+```
+
+- That is about 330 ns a request in Ayu and 130 ns in Rust. Both split the path, walk
+  the tree, name the path's parts, build a request, call the handler and take its
+  response.
+- The Rust version is the same tree over the same routes, with the parts as slices of the
+  path. Ayu's parts are strings of their own: splitting a path of five parts takes about
+  100 ns of the 330, and the walk about 110, 20 a level, which is a `Map` read.
+- `req.route(patterns)`, which tries each pattern in turn, takes about 18,000 ns a
+  request on these routes.
+
 ### Tracing turned off by the program
 
 A program can turn its tracing off and on while it runs (`set_tracing`, SPEC §12.7). Off,

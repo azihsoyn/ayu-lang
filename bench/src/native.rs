@@ -479,3 +479,339 @@ pub fn topk() -> i64 {
     }
     total
 }
+
+/// The routes of `routes`: those of the GitHub API that Go's routers are
+/// compared on (julienschmidt/go-http-routing-benchmark).
+const GITHUB_API: &[(&str, &str)] = &[
+    ("GET", "/authorizations"),
+    ("GET", "/authorizations/:id"),
+    ("POST", "/authorizations"),
+    ("DELETE", "/authorizations/:id"),
+    ("GET", "/applications/:client_id/tokens/:access_token"),
+    ("DELETE", "/applications/:client_id/tokens"),
+    ("DELETE", "/applications/:client_id/tokens/:access_token"),
+    ("GET", "/events"),
+    ("GET", "/repos/:owner/:repo/events"),
+    ("GET", "/networks/:owner/:repo/events"),
+    ("GET", "/orgs/:org/events"),
+    ("GET", "/users/:user/received_events"),
+    ("GET", "/users/:user/received_events/public"),
+    ("GET", "/users/:user/events"),
+    ("GET", "/users/:user/events/public"),
+    ("GET", "/users/:user/events/orgs/:org"),
+    ("GET", "/feeds"),
+    ("GET", "/notifications"),
+    ("GET", "/repos/:owner/:repo/notifications"),
+    ("PUT", "/notifications"),
+    ("PUT", "/repos/:owner/:repo/notifications"),
+    ("GET", "/notifications/threads/:id"),
+    ("GET", "/notifications/threads/:id/subscription"),
+    ("PUT", "/notifications/threads/:id/subscription"),
+    ("DELETE", "/notifications/threads/:id/subscription"),
+    ("GET", "/repos/:owner/:repo/stargazers"),
+    ("GET", "/users/:user/starred"),
+    ("GET", "/user/starred"),
+    ("GET", "/user/starred/:owner/:repo"),
+    ("PUT", "/user/starred/:owner/:repo"),
+    ("DELETE", "/user/starred/:owner/:repo"),
+    ("GET", "/repos/:owner/:repo/subscribers"),
+    ("GET", "/users/:user/subscriptions"),
+    ("GET", "/user/subscriptions"),
+    ("GET", "/repos/:owner/:repo/subscription"),
+    ("PUT", "/repos/:owner/:repo/subscription"),
+    ("DELETE", "/repos/:owner/:repo/subscription"),
+    ("GET", "/user/subscriptions/:owner/:repo"),
+    ("PUT", "/user/subscriptions/:owner/:repo"),
+    ("DELETE", "/user/subscriptions/:owner/:repo"),
+    ("GET", "/users/:user/gists"),
+    ("GET", "/gists"),
+    ("GET", "/gists/:id"),
+    ("POST", "/gists"),
+    ("PUT", "/gists/:id/star"),
+    ("DELETE", "/gists/:id/star"),
+    ("GET", "/gists/:id/star"),
+    ("POST", "/gists/:id/forks"),
+    ("DELETE", "/gists/:id"),
+    ("GET", "/repos/:owner/:repo/git/blobs/:sha"),
+    ("POST", "/repos/:owner/:repo/git/blobs"),
+    ("GET", "/repos/:owner/:repo/git/commits/:sha"),
+    ("POST", "/repos/:owner/:repo/git/commits"),
+    ("GET", "/repos/:owner/:repo/git/refs"),
+    ("POST", "/repos/:owner/:repo/git/refs"),
+    ("GET", "/repos/:owner/:repo/git/tags/:sha"),
+    ("POST", "/repos/:owner/:repo/git/tags"),
+    ("GET", "/repos/:owner/:repo/git/trees/:sha"),
+    ("POST", "/repos/:owner/:repo/git/trees"),
+    ("GET", "/issues"),
+    ("GET", "/user/issues"),
+    ("GET", "/orgs/:org/issues"),
+    ("GET", "/repos/:owner/:repo/issues"),
+    ("GET", "/repos/:owner/:repo/issues/:number"),
+    ("POST", "/repos/:owner/:repo/issues"),
+    ("GET", "/repos/:owner/:repo/assignees"),
+    ("GET", "/repos/:owner/:repo/assignees/:assignee"),
+    ("GET", "/repos/:owner/:repo/issues/:number/comments"),
+    ("POST", "/repos/:owner/:repo/issues/:number/comments"),
+    ("GET", "/repos/:owner/:repo/issues/:number/events"),
+    ("GET", "/repos/:owner/:repo/labels"),
+    ("GET", "/repos/:owner/:repo/labels/:name"),
+    ("POST", "/repos/:owner/:repo/labels"),
+    ("DELETE", "/repos/:owner/:repo/labels/:name"),
+    ("GET", "/repos/:owner/:repo/issues/:number/labels"),
+    ("POST", "/repos/:owner/:repo/issues/:number/labels"),
+    ("DELETE", "/repos/:owner/:repo/issues/:number/labels/:name"),
+    ("PUT", "/repos/:owner/:repo/issues/:number/labels"),
+    ("DELETE", "/repos/:owner/:repo/issues/:number/labels"),
+    ("GET", "/repos/:owner/:repo/milestones/:number/labels"),
+    ("GET", "/repos/:owner/:repo/milestones"),
+    ("GET", "/repos/:owner/:repo/milestones/:number"),
+    ("POST", "/repos/:owner/:repo/milestones"),
+    ("DELETE", "/repos/:owner/:repo/milestones/:number"),
+    ("GET", "/emojis"),
+    ("GET", "/gitignore/templates"),
+    ("GET", "/gitignore/templates/:name"),
+    ("POST", "/markdown"),
+    ("POST", "/markdown/raw"),
+    ("GET", "/meta"),
+    ("GET", "/rate_limit"),
+    ("GET", "/users/:user/orgs"),
+    ("GET", "/user/orgs"),
+    ("GET", "/orgs/:org"),
+    ("GET", "/orgs/:org/members"),
+    ("GET", "/orgs/:org/members/:user"),
+    ("DELETE", "/orgs/:org/members/:user"),
+    ("GET", "/orgs/:org/public_members"),
+    ("GET", "/orgs/:org/public_members/:user"),
+    ("PUT", "/orgs/:org/public_members/:user"),
+    ("DELETE", "/orgs/:org/public_members/:user"),
+    ("GET", "/orgs/:org/teams"),
+    ("GET", "/teams/:id"),
+    ("POST", "/orgs/:org/teams"),
+    ("DELETE", "/teams/:id"),
+    ("GET", "/teams/:id/members"),
+    ("GET", "/teams/:id/members/:user"),
+    ("PUT", "/teams/:id/members/:user"),
+    ("DELETE", "/teams/:id/members/:user"),
+    ("GET", "/teams/:id/repos"),
+    ("GET", "/teams/:id/repos/:owner/:repo"),
+    ("PUT", "/teams/:id/repos/:owner/:repo"),
+    ("DELETE", "/teams/:id/repos/:owner/:repo"),
+    ("GET", "/user/teams"),
+    ("GET", "/repos/:owner/:repo/pulls"),
+    ("GET", "/repos/:owner/:repo/pulls/:number"),
+    ("POST", "/repos/:owner/:repo/pulls"),
+    ("GET", "/repos/:owner/:repo/pulls/:number/commits"),
+    ("GET", "/repos/:owner/:repo/pulls/:number/files"),
+    ("GET", "/repos/:owner/:repo/pulls/:number/merge"),
+    ("PUT", "/repos/:owner/:repo/pulls/:number/merge"),
+    ("GET", "/repos/:owner/:repo/pulls/:number/comments"),
+    ("PUT", "/repos/:owner/:repo/pulls/:number/comments"),
+    ("GET", "/user/repos"),
+    ("GET", "/users/:user/repos"),
+    ("GET", "/orgs/:org/repos"),
+    ("GET", "/repositories"),
+    ("POST", "/user/repos"),
+    ("POST", "/orgs/:org/repos"),
+    ("GET", "/repos/:owner/:repo"),
+    ("GET", "/repos/:owner/:repo/contributors"),
+    ("GET", "/repos/:owner/:repo/languages"),
+    ("GET", "/repos/:owner/:repo/teams"),
+    ("GET", "/repos/:owner/:repo/tags"),
+    ("GET", "/repos/:owner/:repo/branches"),
+    ("GET", "/repos/:owner/:repo/branches/:branch"),
+    ("DELETE", "/repos/:owner/:repo"),
+    ("GET", "/repos/:owner/:repo/collaborators"),
+    ("GET", "/repos/:owner/:repo/collaborators/:user"),
+    ("PUT", "/repos/:owner/:repo/collaborators/:user"),
+    ("DELETE", "/repos/:owner/:repo/collaborators/:user"),
+    ("GET", "/repos/:owner/:repo/comments"),
+    ("GET", "/repos/:owner/:repo/commits/:sha/comments"),
+    ("POST", "/repos/:owner/:repo/commits/:sha/comments"),
+    ("GET", "/repos/:owner/:repo/comments/:id"),
+    ("DELETE", "/repos/:owner/:repo/comments/:id"),
+    ("GET", "/repos/:owner/:repo/commits"),
+    ("GET", "/repos/:owner/:repo/commits/:sha"),
+    ("GET", "/repos/:owner/:repo/readme"),
+    ("GET", "/repos/:owner/:repo/keys"),
+    ("GET", "/repos/:owner/:repo/keys/:id"),
+    ("POST", "/repos/:owner/:repo/keys"),
+    ("DELETE", "/repos/:owner/:repo/keys/:id"),
+    ("GET", "/repos/:owner/:repo/downloads"),
+    ("GET", "/repos/:owner/:repo/downloads/:id"),
+    ("DELETE", "/repos/:owner/:repo/downloads/:id"),
+    ("GET", "/repos/:owner/:repo/forks"),
+    ("POST", "/repos/:owner/:repo/forks"),
+    ("GET", "/repos/:owner/:repo/hooks"),
+    ("GET", "/repos/:owner/:repo/hooks/:id"),
+    ("POST", "/repos/:owner/:repo/hooks"),
+    ("POST", "/repos/:owner/:repo/hooks/:id/tests"),
+    ("DELETE", "/repos/:owner/:repo/hooks/:id"),
+    ("POST", "/repos/:owner/:repo/merges"),
+    ("GET", "/repos/:owner/:repo/releases"),
+    ("GET", "/repos/:owner/:repo/releases/:id"),
+    ("POST", "/repos/:owner/:repo/releases"),
+    ("DELETE", "/repos/:owner/:repo/releases/:id"),
+    ("GET", "/repos/:owner/:repo/releases/:id/assets"),
+    ("GET", "/repos/:owner/:repo/stats/contributors"),
+    ("GET", "/repos/:owner/:repo/stats/commit_activity"),
+    ("GET", "/repos/:owner/:repo/stats/code_frequency"),
+    ("GET", "/repos/:owner/:repo/stats/participation"),
+    ("GET", "/repos/:owner/:repo/stats/punch_card"),
+    ("GET", "/repos/:owner/:repo/statuses/:ref"),
+    ("POST", "/repos/:owner/:repo/statuses/:ref"),
+    ("GET", "/search/repositories"),
+    ("GET", "/search/code"),
+    ("GET", "/search/issues"),
+    ("GET", "/search/users"),
+    (
+        "GET",
+        "/legacy/issues/search/:owner/:repository/:state/:keyword",
+    ),
+    ("GET", "/legacy/repos/search/:keyword"),
+    ("GET", "/legacy/user/search/:keyword"),
+    ("GET", "/legacy/user/email/:email"),
+    ("GET", "/users/:user"),
+    ("GET", "/user"),
+    ("GET", "/users"),
+    ("GET", "/user/emails"),
+    ("POST", "/user/emails"),
+    ("DELETE", "/user/emails"),
+    ("GET", "/users/:user/followers"),
+    ("GET", "/user/followers"),
+    ("GET", "/users/:user/following"),
+    ("GET", "/user/following"),
+    ("GET", "/user/following/:user"),
+    ("GET", "/users/:user/following/:target_user"),
+    ("PUT", "/user/following/:user"),
+    ("DELETE", "/user/following/:user"),
+    ("GET", "/users/:user/keys"),
+    ("GET", "/user/keys"),
+    ("GET", "/user/keys/:id"),
+    ("POST", "/user/keys"),
+    ("DELETE", "/user/keys/:id"),
+];
+
+pub fn routes() -> i64 {
+    use std::collections::HashMap;
+    #[derive(Default)]
+    struct Node {
+        fixed: HashMap<&'static str, usize>,
+        param: Option<usize>,
+        ends: Vec<(&'static str, usize)>,
+    }
+    // The place the parts from `i` end at, if routes end there: a part that
+    // is written out before a name.
+    fn walk(tree: &[Node], at: usize, parts: &[&str], i: usize) -> Option<usize> {
+        let node = &tree[at];
+        if i >= parts.len() {
+            return (!node.ends.is_empty()).then_some(at);
+        }
+        if let Some(&next) = node.fixed.get(parts[i])
+            && let Some(found) = walk(tree, next, parts, i + 1)
+        {
+            return Some(found);
+        }
+        match node.param {
+            Some(next) if !parts[i].is_empty() => walk(tree, next, parts, i + 1),
+            _ => None,
+        }
+    }
+    // What the handler is given and what it gives, as `std/http`'s are: a
+    // request with the route that answers it, and a response.
+    struct Request<'a> {
+        #[allow(dead_code)]
+        method: &'a str,
+        #[allow(dead_code)]
+        path: &'a str,
+        #[allow(dead_code)]
+        pattern: &'a str,
+        params: Vec<(&'a str, &'a str)>,
+    }
+    struct Response {
+        status: i64,
+        #[allow(dead_code)]
+        headers: Vec<(String, String)>,
+        #[allow(dead_code)]
+        body: Vec<u8>,
+    }
+    fn seen(req: &Request) -> Response {
+        Response {
+            status: 200 + req.params.len() as i64,
+            headers: Vec::new(),
+            body: Vec::new(),
+        }
+    }
+    let handle: fn(&Request) -> Response = black_box(seen);
+    let table = black_box(GITHUB_API);
+    let mut tree = vec![Node::default()];
+    let mut shapes: Vec<Vec<&str>> = Vec::new();
+    let mut requests: Vec<(&str, String)> = Vec::new();
+    for (entry, &(method, path)) in table.iter().enumerate() {
+        let parts: Vec<&str> = path.split('/').collect();
+        let mut at = 0;
+        for &part in &parts[1..] {
+            at = if part.starts_with(':') {
+                match tree[at].param {
+                    Some(next) => next,
+                    None => {
+                        tree.push(Node::default());
+                        let next = tree.len() - 1;
+                        tree[at].param = Some(next);
+                        next
+                    }
+                }
+            } else {
+                match tree[at].fixed.get(part) {
+                    Some(&next) => next,
+                    None => {
+                        tree.push(Node::default());
+                        let next = tree.len() - 1;
+                        tree[at].fixed.insert(part, next);
+                        next
+                    }
+                }
+            };
+        }
+        tree[at].ends.push((method, entry));
+        let asked: Vec<String> = parts
+            .iter()
+            .map(|p| match p.strip_prefix(':') {
+                Some(name) => format!("x{name}"),
+                None => p.to_string(),
+            })
+            .collect();
+        requests.push((method, asked.join("/")));
+        shapes.push(
+            parts
+                .iter()
+                .map(|p| p.strip_prefix(':').unwrap_or(""))
+                .collect(),
+        );
+    }
+    let mut sum = 0i64;
+    for _ in 0..200 {
+        for (method, path) in &requests {
+            let parts: Vec<&str> = path.split('/').collect();
+            let Some(at) = walk(&tree, 0, &parts, 1) else {
+                continue;
+            };
+            let Some(&(_, entry)) = tree[at].ends.iter().find(|(m, _)| m == method) else {
+                continue;
+            };
+            let params: Vec<(&str, &str)> = shapes[entry]
+                .iter()
+                .zip(&parts)
+                .filter(|(name, _)| !name.is_empty())
+                .map(|(name, part)| (*name, *part))
+                .collect();
+            let req = Request {
+                method,
+                path,
+                pattern: table[entry].1,
+                params,
+            };
+            sum += black_box(handle(black_box(&req))).status;
+        }
+    }
+    sum
+}

@@ -2901,6 +2901,102 @@ fn chunk_size(line: Bytes) -> Int {
   n
 }
 
+// ------------------------------------------------ server-sent events
+
+// An endpoint that sends events, one after another, for as long as the
+// connection lasts: server-sent events (`text/event-stream`), as a page
+// listens to them with `html.events` (SPEC §10.6, "Events from the
+// server"). Like an `Endpoint`, a value the server and the page share:
+//
+//   pub fn changes() -> http.Events[(), Change] = http.events("/todos/changes")
+//
+// It is a `GET`. `Req` is what the page sends with it, read as an
+// endpoint's is: `http.Path[T]`, `http.Query[T]`, or `()`; a body cannot
+// be sent. Each event is an `Ev`, sent as JSON.
+pub opaque struct Events[Req, Ev] {
+  // As a pattern of `route`: `/todos/:id/changes`.
+  path: String
+}
+
+pub fn events[Req: Sent, Ev: json.ToJson](path: String) -> Events[Req, Ev] = Events { path: path }
+
+// What the function of an event stream says next.
+pub enum Pushed[Ev, S] {
+  // Send this event, and go on with the state.
+  Push(Ev, S)
+  // Send nothing the page sees (a comment line), and go on: what keeps a
+  // quiet connection from being closed by what is between the two.
+  Ping(S)
+  // The stream is over. A browser then connects again after a few
+  // seconds; a page that wants no more stops listening.
+  Close
+}
+
+impl[Req, Ev] Events[Req, Ev] {
+  // The pattern of its requests, for `run_streaming`'s list:
+  // `"GET /todos/changes"`.
+  pub fn pattern(self) -> String = "GET " + self.path
+}
+
+impl[Req: Asked, Ev] Events[Req, Ev] {
+  // The address a page listens to for `req`: the path with its `:name`
+  // parts and its query filled in.
+  pub fn url(self, req: Req) -> String = req.ask(Call { method: "GET", url: self.path, body: None }).url
+}
+
+impl[Req: Sent, Ev: json.ToJson] Events[Req, Ev] {
+  // Answers `req`, a request of this endpoint, with events: `open` reads
+  // what was sent and gives the first state (or the error to answer
+  // instead), and `next` is asked for each event in turn, as `Outgoing.stream`
+  // asks for pieces; it may wait (on a channel, say) until there is one.
+  // Each is sent as it is given. `within` is the time the stream may last,
+  // after which the connection is closed and the browser connects again.
+  //
+  //   fn changes(req: http.Request, body: http.Incoming) -> http.Response with Net, Spawn =
+  //     api.changes().serve(req, body, fn(nothing: ()) -> Result[Int, http.Error] { Ok(0) }, next, within: Duration.s(300))
+  //
+  // A request of another method or path is answered 405 or 404, and one
+  // whose `Req` does not read 422, as `Router.handle` answers them.
+  pub fn serve[S, e](
+    self,
+    req: Request,
+    body: Incoming,
+    open: fn(Req) -> Result[S, Error] with e,
+    next: fn(S) -> Pushed[Ev, S] with e,
+    *,
+    within: Duration,
+  ) -> Response with Net, e
+    requires within.as_ms() > 0
+  {
+    let at = req.route([self.pattern()])
+    if at.pattern == "" {
+      return body.refuse(if at.allowed.is_empty() {
+        failure_of(error(404, "not found"))
+      } else {
+        failure_of(error(405, "method not allowed")).with_header("Allow", at.allowed.join(", "))
+      })
+    }
+    let sent: Result[Req, Error] = Req.read(req, at)
+    let first = match sent {
+      Err(why) => return body.refuse(failure_of(why))
+      Ok(x) => match open(x) {
+        Err(why) => return body.refuse(failure_of(why))
+        Ok(s) => s
+      }
+    }
+    let head = empty(200).with_header("Content-Type", "text/event-stream").with_header("Cache-Control", "no-store")
+    body.reply().stream(head, first, fn(s: S) -> Piece[S] with e { event_piece(next(s)) }, within: within)
+  }
+}
+
+// The bytes of what an event stream's function said: an event is a `data:`
+// line of JSON (which has no line break in it) and an empty line.
+fn event_piece[Ev: json.ToJson, S](said: Pushed[Ev, S]) -> Piece[S] = match said {
+  Push(ev, s) => More("data: ${json.write(ev)}\n\n".to_bytes(), s)
+  Ping(s) => More(":\n\n".to_bytes(), s)
+  Close => End
+}
+
 // ------------------------------------------------- multipart/form-data
 
 // A part of a body in `multipart/form-data` (RFC 7578), as

@@ -1242,7 +1242,10 @@ impl Cx<'_> {
             // does (`texts_of`), the typed program with the package's path
             // (`std/http:texts_of`).
             let bare = f.name.rsplit_once(':').map_or(f.name.as_str(), |(_, n)| n);
+            // A struct's invariants: called where one is built.
+            let invariant = bare.starts_with(&crate::ast::invariant_fn(""));
             if candidate
+                && !invariant
                 && !called.contains(&fi)
                 && !named.contains(&(f.span.file, bare.to_string()))
             {

@@ -245,6 +245,7 @@ fn qualify(it: parser.Item, path: String) -> parser.Item {
       generics: s.generics,
       derives: s.derives,
       fields: s.fields,
+      invariants: s.invariants,
       attrs: s.attrs,
       derivation: s.derivation,
       span: s.span,

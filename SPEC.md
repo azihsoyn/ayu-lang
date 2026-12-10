@@ -614,6 +614,38 @@ enum Shape {
 // enum Option[T] { None, Some(T) } is built in, like Task and Chan
 ```
 
+**Invariants (implemented).** A struct may be followed by `where` and a condition over
+its fields that holds of every value of it, as a parameter's `where` holds of its value
+(§7.1):
+
+```ayu
+pub opaque struct Reader {
+  bit: Int
+  total: Int
+  limit: Int
+} where 0 <= bit && bit < 8
+  && 0 <= total && total <= limit
+```
+
+- The condition is a `Bool` expression over the fields, by their names, and pure, as a
+  `requires` is (§7). Each part joined by `&&` at its top is a clause of its own,
+  checked and reported on its own; a condition with `||` (or `|>`, `..`) at its top is
+  one clause.
+- Where a value is built (`Reader { ... }`, and so in the functions `derives` adds), the
+  values given are passed to a function the compiler adds, `invariant Reader`, that
+  `requires` the clauses. So they are checked as any `requires` is: the verifier proves
+  them where it can (§7.1), and the rest are checked at run time: `invariant failed at
+  4:21: a 'Reader' was built that breaks bit < 8`.
+- Where a field of a value is read, the verifier knows the clauses of it, as no value
+  of the type is made but through that check: `r.limit - r.total` cannot be negative,
+  and `1.shift_left(r.bit)` is in range. Not yet for a generic struct, whose values are
+  checked as they are built all the same.
+- Only the struct's own package may build one: a public struct with a `where` must be
+  `pub opaque` (§13.1), or another package could build one where it is not checked.
+- Since a value cannot change, nothing else breaks it: a new value with a field changed
+  is built, and checked, like any other. So it is a fact about the type, not about a
+  point in the program as a loop's `invariant` is.
+
 **Newtypes (implemented).** `newtype` makes a type of its own from another one, so that
 an id is not taken for a count, nor a duration in milliseconds for one in seconds:
 
@@ -2221,8 +2253,8 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
   ones. A clause on the return type uses `result`.
 - The rule of thumb: a fact about one value goes on that value. A relation between several
   goes in `requires` / `ensures`. If the same relation keeps appearing, the values probably
-  form a type of their own *(later)*: `struct Range { lo: Int, hi: Int } where lo <= hi`,
-  checked whenever a `Range` is built. Named refinements, such as
+  form a type of their own: `struct Range { lo: Int, hi: Int } where lo <= hi`, checked
+  whenever a `Range` is built (§4, invariants). Named refinements, such as
   `type Nat = Int where self >= 0`, are also planned *(later)*. They are checked at
   function boundaries, and inside a body they are plain `Int`.
 

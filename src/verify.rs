@@ -894,6 +894,10 @@ struct Cx<'p> {
     /// `lo_S` and `hi_S`, the least and the greatest of a value's elements
     /// (0 for an empty one), [`Cx::range`].
     ranged: RefCell<BTreeSet<String>>,
+    /// Reading a field of a struct with invariants: they hold of it, as it
+    /// was checked when it was built ([`Cx::invariant`]). Set while they
+    /// are read, so that one does not lead to another without end.
+    in_invariant: bool,
     /// Starts the names of fresh constants, so that two versions of a
     /// function can share one script ([`relate`]).
     prefix: &'static str,
@@ -1141,6 +1145,7 @@ impl<'p> Cx<'p> {
             overflow: false,
             opaque: RefCell::new(BTreeSet::new()),
             ranged: RefCell::new(BTreeSet::new()),
+            in_invariant: false,
             prefix: "",
             ufs_per_version: false,
             approx: false,
@@ -1294,7 +1299,7 @@ impl<'p> Cx<'p> {
             }
             if site != 0 && !cx.in_contract {
                 let s = &cx.prog.sites[site as usize - 1];
-                let what = format!("'{}' requires {}", s.func, s.text);
+                let what = requires_goal(&s.func, &s.text);
                 cx.goal(Some(site), what, span, &pc, cond.clone());
             }
             cx.assumptions.push(format!("(=> {pc} {cond})"));
@@ -1560,6 +1565,60 @@ impl<'p> Cx<'p> {
         }
     }
 
+    /// Where `t`, a value of the struct type `ty` (of sort `sort`), has a
+    /// field read: its invariants, where it has some, hold of it, as no value
+    /// of it is made but through the function that checks them. Not of a
+    /// generic struct's.
+    fn invariant(&mut self, ty: Ty, sort: &str, t: &str, pc: &str) {
+        if self.in_invariant {
+            return;
+        }
+        let adt = match self.prog.types.kind(ty) {
+            TyKind::Adt(a, args) if args.is_empty() => *a,
+            _ => return,
+        };
+        let AdtKind::Struct { fields } = &self.prog.adts[adt].kind else {
+            return;
+        };
+        let name = &self.prog.adts[adt].name;
+        let bare = name.rsplit([':', '.']).next().unwrap_or(name);
+        let check = crate::ast::invariant_fn(bare);
+        let package = name
+            .strip_suffix(bare)
+            .map(|p| p.trim_end_matches(['.', ':']));
+        let full = match package {
+            Some(p) if !p.is_empty() => format!("{p}:{check}"),
+            _ => check,
+        };
+        let Some(g) = self.prog.funcs.iter().position(|f| f.name == full) else {
+            return;
+        };
+        let n = fields.len();
+        let saved = std::mem::take(&mut self.env);
+        let saved_contract = std::mem::replace(&mut self.in_contract, true);
+        let saved_overflow = std::mem::replace(&mut self.overflow, false);
+        self.in_invariant = true;
+        for i in 0..n {
+            self.env.insert(i as u32, format!("({sort}_0_{i} {t})"));
+        }
+        let callee = &self.prog.funcs[g];
+        let mut holds = Vec::new();
+        for (_, c) in &callee.requires {
+            if let Ok(v) = self.expr(c, "true")
+                && let Some(term) = v.term
+            {
+                holds.push(term);
+            }
+        }
+        self.in_invariant = false;
+        self.env = saved;
+        self.in_contract = saved_contract;
+        self.overflow = saved_overflow;
+        for h in holds {
+            self.facts.push(format!("(=> {pc} {h})"));
+        }
+    }
+
     fn name_of(&self, fi: usize) -> String {
         let n = &self.prog.funcs[fi].name;
         n.split('[').next().unwrap_or(n).to_string()
@@ -1586,11 +1645,7 @@ impl<'p> Cx<'p> {
             TExprKind::Call(Callee::Func(g), _) => {
                 for (site, _) in &self.prog.funcs[*g].requires {
                     let (text, _) = self.site_text(*site);
-                    calls.push((
-                        format!("'{}' requires {text}", self.name_of(*g)),
-                        e.span,
-                        *site,
-                    ));
+                    calls.push((requires_goal(&self.name_of(*g), &text), e.span, *site));
                 }
             }
             TExprKind::ArrayOp(
@@ -1598,7 +1653,7 @@ impl<'p> Cx<'p> {
                 ..,
             ) if *site != 0 => {
                 let s = &self.prog.sites[*site as usize - 1];
-                calls.push((format!("'{}' requires {}", s.func, s.text), e.span, *site));
+                calls.push((requires_goal(&s.func, &s.text), e.span, *site));
             }
             TExprKind::Assert { site, .. } => {
                 let s = &self.prog.sites[*site as usize - 1];
@@ -2012,6 +2067,7 @@ impl<'p> Cx<'p> {
                 };
                 let v = self.expr(obj, pc)?;
                 let t = self.need(v.term, obj)?;
+                self.invariant(obj.ty, &sort, &t, pc);
                 Ok(Val {
                     term: Some(format!("({sort}_0_{} {t})", offset / SLOT)),
                     returns: v.returns,
@@ -3178,7 +3234,7 @@ impl<'p> Cx<'p> {
         }
         if !self.in_contract {
             for (site, text, goal) in requires {
-                let what = format!("'{name}' requires {text}");
+                let what = requires_goal(&name, &text);
                 match goal {
                     Some(goal) => self.goals.push(Pending {
                         site: Some(site),
@@ -4068,4 +4124,14 @@ fn erase_asserts(
         }
     }
     crate::typeck::for_each_child(e, &mut |c| erase_asserts(c, erased, all, gone));
+}
+
+/// What a goal that `func` requires `text` is called: for the function that
+/// checks a struct's invariants, the struct's invariant.
+fn requires_goal(func: &str, text: &str) -> String {
+    let bare = func.rsplit(':').next().unwrap_or(func);
+    match bare.strip_prefix(&crate::ast::invariant_fn("")) {
+        Some(ty) => format!("'{ty}' invariant {text}"),
+        None => format!("'{func}' requires {text}"),
+    }
 }

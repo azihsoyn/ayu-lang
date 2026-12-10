@@ -451,7 +451,7 @@ fn parse_tokens(ts: Array[lexer.Token], src: String) -> Result[Program, ParseErr
     let derived = match it {
       // A derived struct's fields are not known yet (`selfhost/typeck/derived.ayu`).
       StructItem(d) => match d.derivation {
-        None => derive_struct(d, c.packages)?,
+        None => concat(derive_struct(d, c.packages)?, invariant_fn(d)),
         Some(_) => Nil,
       },
       EnumItem(d) => derive_enum(d, c.packages)?,
@@ -1236,6 +1236,11 @@ fn struct_decl(c: Cx, i: Int, public: Bool, attrs: List[Attribute]) -> Result[(S
     fields = fields.push(Field { name: fname, ty: t, attrs: field_attrs, span: fs })
     j = element_end(c, k4)?
   }
+  let (invariants, end) = if kw(c, j + 1, "where") {
+    struct_where(c, j + 2, span(c, j + 1))?
+  } else {
+    (Nil, j + 1)
+  }
   let d = StructDecl {
     name: name,
     public: public,
@@ -1243,11 +1248,78 @@ fn struct_decl(c: Cx, i: Int, public: Bool, attrs: List[Attribute]) -> Result[(S
     generics: generics,
     derives: derived,
     fields: fields.to_list(),
+    invariants: invariants,
     attrs: attrs,
     derivation: None,
     span: s,
   }
-  Ok((d, j + 1))
+  Ok((d, end))
+}
+
+// `where cond` after a struct's fields, at the condition (as
+// `src/parser.rs`'s `struct_where`): a condition joined by `&&` at its top is
+// its parts, each a clause of its own; one with `||`, `|>` or `..` at its top
+// is one.
+fn struct_where(c: Cx, i: Int, s: Span) -> Result[(List[Contract], Int), ParseError] {
+  var depth = 0
+  var whole = false
+  var k = i
+  while !at_eof(c, k) && !(depth == 0 && semi(c, k)) {
+    if punct(c, k, "(") || punct(c, k, "[") || punct(c, k, "{") {
+      depth = depth + 1
+    } else if punct(c, k, ")") || punct(c, k, "]") || punct(c, k, "}") {
+      depth = if depth > 0 { depth - 1 } else { 0 }
+    } else if depth == 0 && (punct(c, k, "||") || punct(c, k, "|>") || punct(c, k, "..") || punct(c, k, "..=")) {
+      whole = true
+    }
+    k = k + 1
+  }
+  if whole {
+    let (clause, j) = contract(c, i, "invariant", s, None)?
+    return Ok(([clause].to_list(), j))
+  }
+  var parts: Array[Contract] = Array.new()
+  var j = i
+  var more = true
+  while more {
+    let (e, after) = binary(deeper(c, j)?, j, 2, true)?
+    let text = c.src.substring(c.ts.at(j).start, c.ts.at(after - 1).end)
+    parts = parts.push(Contract { kind: "invariant", expr: e, text: text, span: span(c, j), visible: None })
+    more = punct(c, after, "&&")
+    j = if more { after + 1 } else { after }
+  }
+  Ok((parts.to_list(), j))
+}
+
+// For a struct with a `where` clause: the function each value built is
+// passed to, its fields one parameter each, which `requires` them (as
+// `src/parser.rs`'s `invariant_fn`).
+fn invariant_fn(d: StructDecl) -> List[Item] {
+  if d.invariants.len() == 0 {
+    return Nil
+  }
+  let params = d.fields.map(fn(f: Field) -> Param { Param { name: f.name, ty: f.ty, span: f.span, labelled: false } })
+  let contracts = d.invariants.map(fn(k: Contract) -> Contract {
+    Contract { kind: "requires", expr: k.expr, text: k.text, span: k.span, visible: k.visible }
+  })
+  let f = FnDecl {
+    name: "invariant ${d.name}",
+    generics: d.generics,
+    bounds: d.generics.map(fn(g: String) -> List[TraitRef] { Nil }),
+    owner: None,
+    effect_params: Nil,
+    public: false,
+    package: "",
+    params: params,
+    ret: None,
+    effects: Nil,
+    contracts: contracts,
+    test: None,
+    attrs: Nil,
+    body: Expr { kind: EUnit, span: d.span },
+    span: d.span,
+  }
+  [FnItem(f)].to_list()
 }
 
 // `struct NewUser = User omit(id) derives Json`, after the `=`: a struct
@@ -1301,6 +1373,7 @@ fn derived_struct(c: Cx, i: Int, name: String, public: Bool, generics: List[Stri
     generics: generics,
     derives: derived,
     fields: Nil,
+    invariants: Nil,
     attrs: attrs,
     derivation: Some(Derivation { parts: parts.to_list(), partial: partial }),
     span: s,

@@ -161,6 +161,10 @@ pub struct StructDecl {
     /// `derives Eq, Show`: traits to implement from the fields.
     pub derives: Vec<(String, Span)>,
     pub fields: Vec<Field>,
+    /// `where cond` after the fields: what holds of every value of the type,
+    /// over its fields, one clause for each part joined by `&&`. The parser adds a function that checks
+    /// them (see [`invariant_fn`]); each value built is passed to it.
+    pub invariants: Vec<Contract>,
     pub attrs: Vec<Attribute>,
     /// For `struct NewUser = User omit(id)`: where its fields come from. The
     /// parser leaves `fields` empty; `crate::derived` fills them in once
@@ -821,4 +825,10 @@ pub fn check_labels(
         Some((_, false)) => Err(count()),
         None => Ok(()),
     }
+}
+
+/// The name of the function that checks a struct's invariants, for the
+/// struct's own name: no program can write it.
+pub fn invariant_fn(name: &str) -> String {
+    format!("invariant {name}")
 }

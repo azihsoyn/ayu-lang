@@ -120,6 +120,7 @@ fn mark_prelude(item: parser.Item) -> parser.Item {
       generics: d.generics,
       derives: d.derives,
       fields: d.fields,
+      invariants: d.invariants,
       attrs: cat(d.attrs, attr),
       derivation: d.derivation,
       span: d.span,
@@ -371,6 +372,7 @@ fn rename_item(item: parser.Item, to: Map[String, String]) -> parser.Item = matc
     fields: d.fields.map(fn(f: parser.Field) -> parser.Field {
       parser.Field { name: f.name, ty: rename_ty(f.ty, to), attrs: f.attrs, span: f.span }
     }),
+    invariants: d.invariants,
     attrs: d.attrs,
     derivation: d.derivation,
     span: d.span,

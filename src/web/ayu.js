@@ -624,6 +624,11 @@ export function explain(module, instance) {
   const [kind, func, l, col, text] = line.split("\t");
   const at = `${l}:${col}`;
   const who = func.startsWith("test ") ? func : `'${func}'`;
+  // A struct's invariant, which the function named for it requires.
+  const bare = func.split(":").pop();
+  if (kind === "requires" && bare.startsWith("invariant ")) {
+    return `invariant failed at ${at}: a '${bare.slice(10)}' was built that breaks ${text}`;
+  }
   switch (kind) {
     case "requires":
       return `precondition failed at ${at}: '${func}' requires ${text}; the caller passed arguments that break it`;

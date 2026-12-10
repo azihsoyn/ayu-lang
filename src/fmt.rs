@@ -533,6 +533,10 @@ impl Formatter {
             | Tok::Decreases
             | Tok::Where
             | Tok::With => true,
+            // A function's `same as f`, as its `requires`.
+            Tok::Lower(w) if w == "same" => {
+                next.is_some_and(|n| matches!(&n.tok, Tok::Lower(w) if w == "as"))
+            }
             Tok::Dot => next.is_some_and(|n| matches!(n.tok, Tok::Lower(_))),
             // The `*` before labelled parameters, not a product.
             Tok::Star if next.is_some_and(|n| matches!(n.tok, Tok::Comma | Tok::RParen)) => false,

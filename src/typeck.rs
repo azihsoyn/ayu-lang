@@ -1116,6 +1116,8 @@ pub enum SiteKind {
     /// amount outside 0 to 63, which fails rather than being masked as Wasm
     /// does. The text is the method.
     Shift,
+    /// A function's `same as f`: the text is `f`.
+    Same,
 }
 
 /// A place in the source that can stop the program at run time on purpose:
@@ -1220,6 +1222,11 @@ pub struct TFunc {
     /// them of calls; they are not compiled, so they cost nothing at run time
     /// and keep no value alive. (The test suite runs them as checks.)
     pub trusted: Vec<TExpr>,
+    /// `same as f`, as `result == f(params...)`: a goal of the verifier, and
+    /// checked at run time by `ayu test` only, where it joins `ensures`
+    /// (`crate::check_program_with`). A build does not compute `f` beside
+    /// the function, which is what the function is for.
+    pub same: Vec<(u32, TExpr)>,
     /// The local that holds the return value while `ensures` clauses run.
     pub result_local: Option<u32>,
     /// The name of a `test` block, or of a `bench` block.
@@ -3178,6 +3185,7 @@ pub fn check_versioned(
             .requires
             .iter_mut()
             .chain(func.ensures.iter_mut())
+            .chain(func.same.iter_mut())
             .map(|(_, c)| c)
             .chain(func.trusted.iter_mut())
         {
@@ -3209,6 +3217,7 @@ pub fn check_versioned(
             .requires
             .iter_mut()
             .chain(f.ensures.iter_mut())
+            .chain(f.same.iter_mut())
             .map(|(_, c)| c)
             .chain(f.trusted.iter_mut())
         {
@@ -3368,7 +3377,12 @@ fn erase_newtypes(
         f.locals.iter_mut().for_each(|t| *t = er.ty(*t));
         f.ret = er.ty(f.ret);
         er.expr(&mut f.body);
-        for (_, c) in f.requires.iter_mut().chain(f.ensures.iter_mut()) {
+        for (_, c) in f
+            .requires
+            .iter_mut()
+            .chain(f.ensures.iter_mut())
+            .chain(f.same.iter_mut())
+        {
             er.expr(c);
         }
         f.trusted.iter_mut().for_each(|c| er.expr(c));
@@ -3543,6 +3557,7 @@ fn signature_text(types: &Types, adts: &[AdtDef], traits: &[TraitDef], sig: &FnS
             ContractKind::Ensures => "ensures",
             ContractKind::Invariant => "invariant",
             ContractKind::Decreases => "decreases",
+            ContractKind::Same => "same as",
         };
         text += &format!(" {kw} {}", c.text);
     }
@@ -4109,6 +4124,61 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         show(self.types, &self.g.adts, &self.decl.generics, ty)
     }
 
+    /// For `same as f`: that `f` is a function like this one, and the
+    /// condition `result == f(params...)`.
+    fn same_as(&mut self, c: &crate::ast::Contract) -> Result<Expr, CompileError> {
+        let ExprKind::Var(name) = &c.expr.kind else {
+            unreachable!("`same as` names a function")
+        };
+        let at = c.expr.span;
+        let err = |m: String| Err(CompileError::new(at, m));
+        let Some(&g) = find(&self.g.fn_names, &self.decl.package, name) else {
+            return err(format!("unknown function '{name}'"));
+        };
+        let other = &self.g.sigs[g];
+        let (other_params, other_ret, other_effects) =
+            (other.params.clone(), other.ret, other.effects);
+        let other_generic = !other.decl.generics.is_empty();
+        if other.decl.name == self.decl.name {
+            return err(format!(
+                "'{name}' is this function; `same as` names another, which gives the same results"
+            ));
+        }
+        if !self.decl.generics.is_empty() || other_generic {
+            return err("`same as` is not yet for generic functions".to_string());
+        }
+        if self.effects != Effects::NONE || other_effects != Effects::NONE {
+            return err(format!(
+                "`same as` compares functions without capabilities, whose results are all they do; this one or '{name}' has some"
+            ));
+        }
+        let mine = self.params.clone();
+        let ret = self.cur.ret;
+        if mine != other_params || ret != other_ret {
+            let mut show = |ps: &[Ty], r: Ty| {
+                let ps: Vec<String> = ps.iter().map(|t| self.name(*t)).collect();
+                format!("({}) -> {}", ps.join(", "), self.name(r))
+            };
+            let theirs = show(&other_params, other_ret);
+            let ours = show(&mine, ret);
+            return err(format!(
+                "'{name}' takes and gives {theirs}, and this function {ours}; `same as` needs the same parameters and result"
+            ));
+        }
+        let ex = |kind| Expr { kind, span: at };
+        let args = self
+            .decl
+            .params
+            .iter()
+            .map(|p| ex(ExprKind::Var(p.name.clone())))
+            .collect();
+        Ok(ex(ExprKind::Binary(
+            BinOp::Eq,
+            Box::new(ex(ExprKind::Var("result".into()))),
+            Box::new(ex(ExprKind::Call(name.clone(), args))),
+        )))
+    }
+
     fn check(mut self) -> Result<(TFunc, Vec<TFunc>, Vec<Instance>), CompileError> {
         for (p, ty) in self.decl.params.iter().zip(self.params.clone()) {
             if self.cur.scopes[0].contains_key(&p.name) {
@@ -4121,11 +4191,13 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         let mut requires = Vec::new();
         let mut ensures = Vec::new();
         let mut trusted_ensures = Vec::new();
+        let mut same = Vec::new();
         let mut result_local = None;
         for c in &self.decl.contracts {
             let kind = match c.kind {
                 ContractKind::Requires => SiteKind::Requires,
                 ContractKind::Ensures => SiteKind::Ensures,
+                ContractKind::Same => SiteKind::Same,
                 ContractKind::Invariant | ContractKind::Decreases => {
                     unreachable!("loop contracts are on loops")
                 }
@@ -4162,6 +4234,29 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 })
             } else if c.kind == ContractKind::Requires {
                 self.expr(&c.expr)
+            } else if c.kind == ContractKind::Same {
+                // `result == f(params...)`, as an `ensures` would read it.
+                let body = self.same_as(c)?;
+                self.cur.scopes.push(HashMap::new());
+                let idx = match result_local {
+                    Some(i) => i,
+                    None => {
+                        let i = self.new_local(self.cur.ret, Some("result"), c.span);
+                        result_local = Some(i);
+                        i
+                    }
+                };
+                self.cur.scopes.last_mut().unwrap().insert(
+                    "result".into(),
+                    LocalVar {
+                        index: idx,
+                        ty: self.cur.ret,
+                        mutable: false,
+                    },
+                );
+                let cond = self.expr(&body);
+                self.cur.scopes.pop();
+                cond
             } else {
                 if self.decl.params.iter().any(|p| p.name == "result") {
                     return self.err(
@@ -4196,6 +4291,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 ContractKind::Requires => requires.push((id, cond)),
                 ContractKind::Ensures if trusted => trusted_ensures.push(cond),
                 ContractKind::Ensures => ensures.push((id, cond)),
+                ContractKind::Same => same.push((id, cond)),
                 ContractKind::Invariant | ContractKind::Decreases => {}
             }
         }
@@ -4245,7 +4341,11 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             }
         }
         self.finish(&mut body)?;
-        for (_, c) in requires.iter_mut().chain(ensures.iter_mut()) {
+        for (_, c) in requires
+            .iter_mut()
+            .chain(ensures.iter_mut())
+            .chain(same.iter_mut())
+        {
             self.zonk_expr(c)?;
         }
         // The prelude's `ensures` too: the verifier assumes them, and reads
@@ -4277,6 +4377,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 requires: Vec::new(),
                 ensures: Vec::new(),
                 trusted: Vec::new(),
+                same: Vec::new(),
                 result_local: None,
                 test: None,
                 bench: false,
@@ -4408,6 +4509,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             requires,
             ensures,
             trusted: trusted_ensures,
+            same,
             result_local,
             test: self.decl.test.clone(),
             bench: self.decl.is_bench(),

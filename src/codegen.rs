@@ -1766,6 +1766,10 @@ pub fn failure_text(kind: &str, func: &str, line: usize, col: usize, text: &str)
             "postcondition failed at {at}: {} ensures {text}, but its result breaks it",
             quoted(func)
         ),
+        "same" => format!(
+            "not the same at {at}: {} gave another result than '{text}' does for its arguments",
+            quoted(func)
+        ),
         "assert" => format!("assertion failed at {at} in {}", quoted(func)),
         "assert_eq" => format!(
             "assertion failed at {at} in {}: the two sides differ",
@@ -1816,6 +1820,7 @@ fn site_kind_name(kind: SiteKind) -> &'static str {
         SiteKind::Divide => "divide",
         SiteKind::Overflow => "overflow",
         SiteKind::Shift => "shift",
+        SiteKind::Same => "same",
     }
 }
 

@@ -1064,7 +1064,7 @@ fn fn_decl(c: Cx, i: Int, self_ty: Option[TypeExpr], in_trait: Bool, module: Opt
   while true {
     if semi(c, j) {
       let n = skip_semis(c, j)
-      let header = kw(c, n, "with") || kw(c, n, "requires") || kw(c, n, "ensures")
+      let header = kw(c, n, "with") || kw(c, n, "requires") || kw(c, n, "ensures") || same_as(c, n)
       let continues = header || punct(c, n, "=") || (punct(c, n, "{") && contracts.len() > 0)
       if !continues {
         break
@@ -1083,6 +1083,12 @@ fn fn_decl(c: Cx, i: Int, self_ty: Option[TypeExpr], in_trait: Bool, module: Opt
       }
       let (clause, k) = contract(c, j + 1, kind, span(c, j), None)?
       contracts = contracts.push(clause)
+      j = k
+    } else if same_as(c, j) {
+      // `same as f`: the function gives what `f` gives.
+      let (name, k) = lower(c, j + 2, "the name of a function")?
+      let e = Expr { kind: EVar(name), span: span(c, j + 2) }
+      contracts = contracts.push(Contract { kind: "same", expr: e, text: name, span: span(c, j), visible: None })
       j = k
     } else {
       break
@@ -1127,6 +1133,9 @@ fn fn_decl(c: Cx, i: Int, self_ty: Option[TypeExpr], in_trait: Bool, module: Opt
 }
 
 // The condition of a contract clause, which starts at `i`, after its keyword.
+// At `same as`, which starts a function's `same as f` clause.
+fn same_as(c: Cx, i: Int) -> Bool = word(c, i, "same") && word(c, i + 1, "as")
+
 fn contract(c: Cx, i: Int, kind: String, s: Span, visible: Option[Int]) -> Result[(Contract, Int), ParseError] {
   // Not `expr`: in `requires x = x`, the `=` starts the body.
   let (e, j) = pipe(deeper(c, i)?, i, true)?

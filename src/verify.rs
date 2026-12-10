@@ -230,8 +230,13 @@ fn reached(prog: &TProgram) -> Vec<bool> {
     let mut found = Vec::new();
     while let Some(i) = work.pop() {
         let f = &prog.funcs[i];
-        for e in std::iter::once(&f.body).chain(f.requires.iter().chain(&f.ensures).map(|(_, c)| c))
-        {
+        for e in std::iter::once(&f.body).chain(
+            f.requires
+                .iter()
+                .chain(&f.ensures)
+                .chain(&f.same)
+                .map(|(_, c)| c),
+        ) {
             each(e, &mut |e| match &e.kind {
                 TExprKind::Call(Callee::Func(j), _)
                 | TExprKind::Spawn {
@@ -1640,9 +1645,10 @@ impl<'p> Cx<'p> {
             .f
             .ensures
             .iter()
+            .chain(&self.f.same)
             .map(|(site, _)| {
-                let (text, span) = self.site_text(*site);
-                (format!("ensures {text}"), span, *site)
+                let (_, span) = self.site_text(*site);
+                (self.ensures_what(*site), span, *site)
             })
             .collect();
         let mut calls = Vec::new();
@@ -1769,10 +1775,20 @@ impl<'p> Cx<'p> {
         Ok(result)
     }
 
-    /// The goals that each `ensures` holds of `result`.
+    /// What a goal of an `ensures` (or a `same as`) clause is called.
+    fn ensures_what(&self, site: u32) -> String {
+        let s = &self.prog.sites[site as usize - 1];
+        if s.kind == SiteKind::Same {
+            format!("same as '{}'", s.text)
+        } else {
+            format!("ensures {}", s.text)
+        }
+    }
+
+    /// The goals that each `ensures` (and `same as`) holds of `result`.
     fn ensures_goals(&mut self, result: Option<String>) -> Result<(), Unsupported> {
         let f = self.f;
-        if f.ensures.is_empty() {
+        if f.ensures.is_empty() && f.same.is_empty() {
             return Ok(());
         }
         let r = f.result_local.expect("ensures has a result local");
@@ -1782,15 +1798,15 @@ impl<'p> Cx<'p> {
             self.env.insert(r, c);
         }
         self.in_contract = true;
-        for (site, c) in &f.ensures {
-            let (text, span) = self.site_text(*site);
+        for (site, c) in f.ensures.iter().chain(&f.same) {
+            let (_, span) = self.site_text(*site);
             let v = self.expr(c, "true")?;
             let goal = v
                 .term
                 .ok_or("an `ensures` clause the verifier cannot read")?;
             self.goals.push(Pending {
                 site: Some(*site),
-                what: format!("ensures {text}"),
+                what: self.ensures_what(*site),
                 span,
                 path: "true".into(),
                 goal,
@@ -3233,7 +3249,19 @@ impl<'p> Cx<'p> {
             self.env.insert(r, t.clone());
         }
         let mut ensures = Vec::new();
-        for c in callee.ensures.iter().map(|(_, c)| c).chain(&callee.trusted) {
+        // Not `same as`: a build does not check it, so a call may not
+        // assume it unless it is proved.
+        let sites = &self.prog.sites;
+        let not_same = |(site, _): &&(u32, TExpr)| {
+            *site == 0 || sites[*site as usize - 1].kind != SiteKind::Same
+        };
+        for c in callee
+            .ensures
+            .iter()
+            .filter(not_same)
+            .map(|(_, c)| c)
+            .chain(&callee.trusted)
+        {
             if let Ok(v) = self.expr(c, "true")
                 && let Some(t) = v.term
             {

@@ -761,7 +761,7 @@ pub(super) fn prune_companions(funcs: &mut [TFunc]) {
         let mut read = HashSet::new();
         let mut deps = HashMap::new();
         reads(&f.body, &hidden, &mut read, &mut deps);
-        for (_, c) in f.requires.iter().chain(&f.ensures) {
+        for (_, c) in f.requires.iter().chain(&f.ensures).chain(&f.same) {
             reads(c, &hidden, &mut read, &mut deps);
         }
         for c in &f.trusted {

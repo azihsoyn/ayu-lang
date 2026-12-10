@@ -2321,6 +2321,41 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
   checked whenever the condition is about to be tested: on entry, and after each pass or
   `continue`. The `decreases` measure, an `Int`, is checked when a pass starts: it must be
   at least 0, and smaller than at the start of the pass before.
+- **`same as`.** A function may say it gives what another one gives, for every argument
+  its `requires` allows: a plain version that says what it means, beside a fast one that
+  is hard to read.
+
+  ```ayu
+  // What `sum` means.
+  fn sum_reference(xs: Array[Int]) -> Int = xs.fold(0, fn(a: Int, x: Int) -> Int { a + x })
+
+  pub fn sum(xs: Array[Int]) -> Int
+    same as sum_reference
+  {
+    var total = 0
+    var i = 0
+    while i < xs.len() {
+      total = total + xs.at(i)
+      i = i + 1
+    }
+    total
+  }
+  ```
+
+  - The other function takes the same parameters and gives the same result, and neither
+    has capabilities (§6.1): their results are all they do. Not yet for generic ones.
+  - It is the goal `result == sum_reference(xs)`, which the verifier proves where it
+    can, as `ayu diff` proves two versions of a function the same; where it cannot, it
+    says so, with values that break it when it finds some.
+  - `ayu test` runs both at each call, so every test that calls `sum` compares them:
+    `not the same at 4:3: 'sum' gave another result than 'sum_reference' does for its
+    arguments`.
+  - A build does not: computing the plain version beside the fast one is what the fast
+    one is for avoiding. So it is not a run-time check, and the verifier does not assume
+    it where the function is called. The plain version is not compiled into the build, and lint does
+    not call it unused.
+  - It is kept as what the function means, which the fast one cannot drift from; a
+    rewrite checked once needs only `ayu diff`.
 - `ayu check --verify` runs the verifier. With `ayu build --verify` (or `ayu run --verify`),
   a clause it proves is no longer checked at run time. Clauses it cannot prove keep their
   checks. *(later)* A build that asks to erase those too.

@@ -332,6 +332,9 @@ pub enum ContractKind {
     /// On a `while` loop: an `Int`, at least 0 when the body runs, smaller
     /// after each pass.
     Decreases,
+    /// `same as f`: the function gives what `f` gives, for every argument
+    /// its `requires` allows. `expr` is `f`'s name.
+    Same,
 }
 
 #[derive(Debug, Clone)]

@@ -1,0 +1,4 @@
+10:3: proved: same as 'abs_diff_reference' (abs_diff)
+23:3: proved: same as 'mid_reference' (mid)
+30:3: might fail: same as 'clamp_reference' (clamp), e.g. when x = 101
+proved: 5 operation(s) do not overflow

@@ -351,3 +351,30 @@ assert.deepEqual(opened, [
   JSON.stringify({ type: "Open", value: { page: listed[2].page } }),
 ]);
 console.log("ok  the tour's navigation, an Ayu app");
+
+// And the playground page (site/play): it says which program the editor
+// starts with, keeps the address a link to the program, and loads examples.
+const said = [];
+const playPage = await ayu.start(readFileSync(join(built, "play.wasm")), null, {
+  onEmit: (message) => said.push(message),
+});
+const program = 'pub fn main() with Stdio {\n  print("héllo")\n}\n';
+const hash = "#code=" + Buffer.from(program).toString("base64url");
+playPage.send({ type: "Opened", value: { hash } });
+assert.deepEqual(said.shift(), { type: "Load", value: { source: program } });
+playPage.send({ type: "Edited", value: { source: program } });
+assert.deepEqual(said.shift(), { type: "Address", value: { hash } });
+playPage.send({ type: "Opened", value: { hash: "#code=%%%" } });
+assert.match(said.shift().value.source, /^\/\/ Edit this program/);
+assert.deepEqual(said.shift(), { type: "Address", value: { hash: "" } });
+const loadable = JSON.parse(readFileSync(join(built, "examples.json"), "utf8"));
+playPage.send({ type: "Examples", value: { examples: loadable } });
+assert.deepEqual(said.shift(), { type: "Offer", value: { names: loadable.map((e) => e.name) } });
+playPage.send({ type: "Picked", value: { index: 0 } });
+assert.deepEqual(said.shift(), { type: "Load", value: { source: loadable[0].source } });
+assert.equal(said.shift().value.hash, "#code=" + Buffer.from(loadable[0].source).toString("base64url"));
+playPage.dispatch(0); // Copy a link.
+assert.deepEqual(said.shift(), { type: "CopyLink" });
+playPage.send({ type: "Copied", value: { ok: true } });
+assert.match(playPage.html(), /link copied/);
+console.log("ok  the playground page, an Ayu app");

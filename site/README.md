@@ -75,6 +75,10 @@ Programs on the site run in the reader's browser, with the real compiler:
 - A web app (`std/html`) stays running in the worker. The worker sends the page it
   describes, `theme/playground.js` draws it under the editor (with `draw` of `ayu.js`,
   after taking out what could run code of its own), and sends the page's events back.
+- The playground page's editor starts with the program its address links to (`#code=`,
+  the program's UTF-8 in URL base64), or a first program, and the address follows the
+  program as it changes. That, the copy button and loading the examples is an Ayu app,
+  [`play/`](play).
 - `theme/playground.js` turns a code block marked `ayu,run`, and the playground page, into
   an editor with a Run button, and a Test button when the program has `test` blocks. The generator marks the examples whose capabilities a page
   has (`Stdio`, `Random`, `Clock`, `Spawn`).

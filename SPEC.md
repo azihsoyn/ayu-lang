@@ -683,6 +683,18 @@ enum Shape {
 // enum Option[T] { None, Some(T) } is built in, like Task and Chan
 ```
 
+**Named fields of a variant (implemented).** A variant's fields may be named, as
+`Circle(radius: Float)` above. A value of it, and a pattern for it, then name them as a
+call names its labelled parameters (§4): `Rect(w: 2.0, h: 3.0)`, `Rect(w: a, h: b) => a * b`.
+
+- The labels are optional, but they are all given or none is: `Rect(2.0, 3.0)` and
+  `Rect(w, h) =>` stay as they are, and `Rect(w: 2.0, 3.0)` is an error.
+- A label names the field in its place, in the order declared, and no field is left out
+  (a pattern names one it does not use as `h: _`). A label that is another field's name,
+  or one where the declaration names none (`Some(value: 1)`), is an error.
+- The names change nothing else: a variant is still built and matched by position, and
+  `derives Json` reads them as it did (§13.6).
+
 **Invariants (implemented).** A struct may be followed by `where` and a condition over
 its fields that holds of every value of it, as a parameter's `where` holds of its value
 (§7.1):
@@ -3835,6 +3847,15 @@ Ordinary builds do not include the shim and pay nothing for it.
     array either, its length cannot change in it, so the length is read once there
     too, and the bounds checks of the loop's `at` and `set` compare with a local
     instead of loading the length each time.
+  - **A counted loop checks its reads once.** In `for j in from..to`, a read `a.at(j)`
+    or `a.at(k + j)` is in bounds in every round when `from >= 0`, `k >= 0` and
+    `k + to <= a.len()`, provided the loop assigns neither `a` nor `k`. That is asked
+    once, before the first round: the loop is in the module twice, without these
+    checks for when it holds, and as it is written for when it does not, which then
+    fails at the round and the read where it would have. Only a loop with no loop in
+    it, so no body is written four times, and not in a build with trace points or
+    for `ayu why`, which keep one copy. A dot product of 64 floats out of a larger
+    array takes 22% less time (`tests/loop_bounds.rs`).
   - Not yet: marking objects shared only when they cross threads (every count is atomic
     in a module with threads), objects of failed tasks (which leak), and dropping a
     variable right after its last use when that use is not a move.

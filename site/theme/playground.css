@@ -19,6 +19,13 @@
   font: inherit; padding: 0.2em 0.9em; border-radius: 4px; cursor: pointer;
   border: 1px solid var(--table-border-color); background: var(--bg); color: var(--fg);
 }
+/* Under the playground page's editor (site/play): a link to its program. */
+.ayu-play-page { display: flex; align-items: center; gap: 0.6em; margin-top: -0.4em; font-size: 0.85em; }
+.ayu-play-page button {
+  font: inherit; padding: 0.2em 0.9em; border-radius: 4px; cursor: pointer;
+  border: 1px solid var(--table-border-color); background: var(--bg); color: var(--fg);
+}
+.ayu-play-page [role=status] { opacity: 0.7; }
 .ayu-bar button.ayu-run { background: #1b5586; border-color: #1b5586; color: #fff; }
 .ayu-bar button:disabled { opacity: 0.6; cursor: default; }
 .ayu-status { margin-left: auto; opacity: 0.7; }

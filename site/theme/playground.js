@@ -12,8 +12,8 @@
 // The bar under an editor (Run, Test, Reset, the examples, what the last run
 // did) is itself an Ayu app, site/controls, made with `html.program(...).js(...)`:
 // it decides what the bar offers and says, and emits what this script is to
-// do; this script tells it what happened. The tour's navigation is another,
-// site/lessons.
+// do; this script tells it what happened. The tour's navigation
+// (site/lessons) and the playground page (site/play) are two more.
 (function () {
   "use strict";
 
@@ -315,6 +315,11 @@
       input.value = text;
       render();
     };
+    /** Makes `text` the program the editor starts with, and Reset puts back. */
+    self.begin = function (text) {
+      source = text;
+      self.set(text);
+    };
     self.get = function () {
       return input.value;
     };
@@ -418,61 +423,70 @@
   }
 
   // The playground page: an editor, the examples, and a link to the code.
+  // Which program the editor starts with, the address that links to it and
+  // the examples are decided by the app site/play; this script does what it
+  // asks and tells it what happened.
   var place = document.getElementById("ayu-playground");
   if (place) {
-    var HELLO =
-      "// Edit this program, then press Run (or Ctrl+Enter).\n" +
-      "fn greet(name: String) -> String = \"hello, ${name}!\"\n\n" +
-      "pub fn main() with Stdio {\n" +
-      "  print(greet(\"ayu\"))\n" +
-      "}\n";
-
-    var encode = function (text) {
-      var bytes = new TextEncoder().encode(text);
-      var binary = "";
-      bytes.forEach(function (b) {
-        binary += String.fromCharCode(b);
-      });
-      return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-    };
-    var decode = function (text) {
-      var binary = atob(text.replace(/-/g, "+").replace(/_/g, "/"));
-      var bytes = Uint8Array.from(binary, function (c) {
-        return c.charCodeAt(0);
-      });
-      return new TextDecoder().decode(bytes);
-    };
-    var fromLink = null;
-    try {
-      var match = /^#code=(.+)$/.exec(location.hash);
-      if (match) fromLink = decode(match[1]);
-    } catch (e) {
-      fromLink = null;
-    }
-
-    var play = editor(fromLink === null ? HELLO : fromLink);
+    var play = editor("");
     play.attach(place);
-    // The address holds the code, so a link to the page is a link to the program.
-    play.onChange = function (text) {
-      history.replaceState(null, "", text === HELLO ? location.pathname : "#code=" + encode(text));
+    var mount = element("div");
+    play.box.after(mount);
+    var page = null; // The app, once it has started.
+    var opened = false; // Whether it has said what the editor starts with.
+    var told = []; // What to tell it once it has.
+    var tellPage = function (type, value) {
+      var message = value === undefined ? { type: type } : { type: type, value: value };
+      if (page) page.send(message);
+      else told.push(message);
     };
-
+    startApp("play", mount, function (message) {
+      var v = message.value;
+      if (message.type === "Load") {
+        // The first program is the one Reset puts back.
+        if (opened) play.set(v.source);
+        else play.begin(v.source);
+        opened = true;
+      } else if (message.type === "Address") {
+        history.replaceState(null, "", v.hash === "" ? location.pathname : v.hash);
+      } else if (message.type === "Offer") {
+        play.offer(v.names);
+      } else if (message.type === "CopyLink") {
+        var copied = navigator.clipboard ? navigator.clipboard.writeText(location.href) : Promise.reject();
+        copied.then(
+          function () {
+            tellPage("Copied", { ok: true });
+          },
+          function () {
+            tellPage("Copied", { ok: false });
+          },
+        );
+      }
+    }).then(
+      function (app) {
+        page = app;
+        told.forEach(function (message) {
+          app.send(message);
+        });
+        told = [];
+      },
+      function (e) {
+        mount.textContent = "the playground could not start: " + e.message;
+      },
+    );
+    tellPage("Opened", { hash: location.hash });
+    play.onChange = function (text) {
+      tellPage("Edited", { source: text });
+    };
+    play.onExample = function (i) {
+      tellPage("Picked", { index: i });
+    };
     fetch(new URL("playground/examples.json", root))
       .then(function (response) {
         return response.ok ? response.json() : [];
       })
       .then(function (examples) {
-        if (examples.length === 0) return;
-        play.onExample = function (i) {
-          var source = examples[i].source;
-          play.set(source);
-          play.onChange(source);
-        };
-        play.offer(
-          examples.map(function (example) {
-            return example.name;
-          }),
-        );
+        if (examples.length > 0) tellPage("Examples", { examples: examples });
       })
       .catch(function () {});
   }

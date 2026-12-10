@@ -1,0 +1,56 @@
+// A server inside TLS: std/http's server, given a certificate chain and its
+// key in PEM files.
+//
+//   openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
+//     -pkeyopt ec_param_enc:named_curve -nodes -keyout key.pem -out cert.pem \
+//     -days 30 -subj /CN=localhost -addext subjectAltName=DNS:localhost
+//   ayu run examples/https.ayu -- --cert cert.pem --key key.pem
+//   curl --cacert cert.pem https://localhost:8443/hello
+//
+// (A key whose curve is written out by its parameters, not named, is
+// refused: `named_curve` names it.)
+//
+// The key is read into a `Secret` at once: nothing prints it, and an error
+// about it never quotes it.
+import "std/args"
+import "std/http"
+
+@arg(name: "https", about: "Serves /hello inside TLS.")
+struct Options derives Args {
+  @arg(help: "the certificate chain, PEM, the server's own first")
+  cert: String
+  @arg(help: "its private key, PEM")
+  key: String
+  @arg(short: "p", help: "the port (8443 if not said)")
+  port: Option[Int]
+  @arg(help: "every address of the machine, not this one alone")
+  public: Bool
+}
+
+pub fn main() -> Int with Env, Fs, Net, Spawn, Stdio = args.run(serve)
+
+fn serve(o: Options) -> Result[(), String] with Fs, Net, Spawn {
+  let chain = match read_file(o.cert) {
+    Ok(text) => text
+    Err(e) => return Err("the certificate could not be read: ${e}")
+  }
+  let key = match read_file(o.key) {
+    Ok(text) => Secret.new(text)
+    Err(e) => return Err("the key could not be read: ${e}")
+  }
+  let host = if o.public { "0.0.0.0" } else { "127.0.0.1" }
+  http.server().on(host, port: o.port.unwrap_or(8443)).tls(chain, key).run(app)
+}
+
+fn app(req: http.Request) -> http.Response {
+  let at = req.route(["GET /hello"])
+  match at.pattern {
+    "GET /hello" => http.text(200, "hello over TLS\n")
+    _ => at.unmatched()
+  }
+}
+
+test "hello is answered, and anything else is not found" {
+  assert_eq(app(http.request("GET", "/hello")).status, 200)
+  assert_eq(app(http.request("GET", "/nothing")).status, 404)
+}

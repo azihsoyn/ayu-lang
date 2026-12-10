@@ -108,6 +108,7 @@ cargo run -- run examples/args.ayu -- Ada -n 2   # std/args: a program's argumen
 cargo run -- run examples/config.ayu        # std/config: settings from the environment as a type; try PORT=9000 and PORT=http
 cargo run -- run examples/server.ayu        # std/http: a server as one function from a request to a response; curl localhost:8080/square/12
 cargo run -- run examples/client.ayu -- http://localhost:8080/square/12   # std/http's client: the status, a header and the body
+cargo run -- run examples/https.ayu -- --cert cert.pem --key key.pem   # std/http inside TLS: curl --cacert cert.pem https://localhost:8443/hello
 cargo run -- run examples/upload.ayu        # std/http: a form with files, read whole as a type or in pieces as it comes, and file names that do not climb
 cargo run -- run examples/download.ayu -- http://localhost:8080/square/12   # a body counted as it comes (`get_fold`), a range, and an upload sent in chunks (`send_unfold`)
 cargo run -- run examples/api/main.ayu      # typed endpoints: the package api/ holds them and their types, the server gives each a handler; curl localhost:8080/todos

@@ -103,7 +103,11 @@ class Node_ {
   setAttribute(name, value) { this.attrs[name] = value; }
   removeAttribute(name) { delete this.attrs[name]; }
   addEventListener(kind, f) { (this.listeners[kind] ??= []).push(f); }
-  fire(kind) { for (const f of this.listeners[kind] ?? []) f({ type: kind, target: this, preventDefault() {} }); }
+  // An event goes up from its target, as a browser's does.
+  fire(kind) {
+    const e = { type: kind, target: this, preventDefault() {} };
+    for (let n = this; n; n = n.parentNode) for (const f of n.listeners[kind] ?? []) f(e);
+  }
 }
 globalThis.document = {
   createElement: (tag) => new Node_(tag),
@@ -113,7 +117,8 @@ const html = (n) => n.tag === undefined
   ? n.data
   : `<${n.tag}${Object.keys(n.attrs).sort().map((k) => ` ${k}="${n.attrs[k]}"`).join("")}>${n.childNodes.map(html).join("")}</${n.tag}>`;
 const clickable = (n, out = []) => {
-  if (n.listeners.click) out.push(n);
+  // (The page itself listens for a derived page's events.)
+  if ((n.listeners.click && n.tag !== "main") || n.__ayuOn?.click) out.push(n);
   for (const c of n.childNodes) if (c.tag !== undefined) clickable(c, out);
   return out;
 };
@@ -121,8 +126,8 @@ const plain = new Node_("main");
 const derived = new Node_("main");
 await start(readFileSync(new URL("./plain/app.wasm", import.meta.url)), plain);
 await start(readFileSync(new URL("./derived/app.wasm", import.meta.url)), derived);
-// The derived page's events carry addresses, not numbers: it is derived.
-const isDerived = clickable(derived).every((n) => typeof n.__ayu?.events.click === "string");
+// The derived page's events are heard on the page, by address: it is derived.
+const isDerived = clickable(derived).every((n) => n.__ayuOn?.click !== undefined);
 let seed = 11;
 const rand = (n) => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n; };
 let steps = 0;

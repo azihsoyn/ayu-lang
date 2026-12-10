@@ -438,7 +438,7 @@ export function hostImports(print = console.log, view = null, eprint = console.e
       close: () => {
         const el = stack.pop();
         if (el.real) {
-          if (Object.keys(el.events).length) listen(el.real, el.events, view);
+          if (Object.keys(el.events).length) delegate(el.real, el.events, view);
           if (el.value !== undefined) setAttr(el.real, "value", el.value, undefined);
         }
       },
@@ -766,7 +766,8 @@ function create(n, view) {
   for (const [name, value] of Object.entries(n.attrs)) {
     if (name !== "value") setAttr(node, name, value, undefined);
   }
-  listen(node, n.events, view);
+  if (Object.values(n.events).some((h) => typeof h === "string")) delegate(node, n.events, view);
+  else listen(node, n.events, view);
   for (const c of n.children) {
     node.appendChild(create(c, view));
   }
@@ -787,6 +788,30 @@ function setAttr(node, name, value, old) {
     node.checked = value !== "false";
   } else if (value !== old) {
     node.setAttribute(name, value);
+  }
+}
+
+/**
+ * (An experiment.) A derived page's events: the element notes their kinds,
+ * and one listener on the page for each kind sends the event of the nearest
+ * element that has it, with that element's address.
+ */
+function delegate(node, events, view) {
+  node.__ayuOn = events;
+  const mount = view.mount;
+  const kinds = (mount.__ayuDelegated ??= new Set());
+  for (const kind of Object.keys(events)) {
+    if (kinds.has(kind)) continue;
+    kinds.add(kind);
+    mount.addEventListener(kind, (e) => {
+      for (let n = e.target; n && n !== mount; n = n.parentNode) {
+        if (n.__ayuOn?.[kind] !== undefined) {
+          if (kind === "submit") e.preventDefault();
+          view.dispatch(-6, `${kind}\n${n.__ayuAt}`);
+          return;
+        }
+      }
+    });
   }
 }
 

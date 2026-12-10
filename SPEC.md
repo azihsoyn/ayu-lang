@@ -10171,6 +10171,7 @@ fn add(base: String, token: Secret[String], text: String) -> Result[Todo, String
   | `.max_body(bytes)` | the largest body read; a larger one is `TooLarge`. 10 MiB if not said; at most 1 GiB |
   | `.max_redirects(n)` | how many redirects a call follows. 0 if not said, so that a redirect is the response; at most 20 |
   | `.public_only()` | to connect only to public addresses (below) |
+  | `.keep_alive(false)` | that each connection is closed after its response. If not said, it is kept for the next call (below) |
   | `.secret_header(name, value)` | a header every request has, its value a `Secret[String]` (below) |
   | `.bearer(token)` | `.secret_header("Authorization", ...)` with `Bearer <token>` |
   | `.basic_auth(user, password)` | the same with `Basic` and `user:password` in base64 (RFC 7617; `std/base64`); the password is a `Secret[String]`, and a user's name holds no colon |
@@ -10250,7 +10251,8 @@ fn add(base: String, token: Secret[String], text: String) -> Result[Todo, String
   `User-Agent: ayu` unless the request has one, the request's headers in order, the
   client's secret headers, `traceparent` in a traced run (below), `Accept-Encoding: gzip`
   when the client asks for gzip (below), `Content-Length` when there is a body (and for
-  a `POST`, `PUT` or `PATCH` without one), and `Connection: close`.
+  a `POST`, `PUT` or `PATCH` without one), and `Connection: close` when the connection
+  is not kept (below).
 - **A body in gzip is read for the program**, as Go's client reads it, so that a
   program need not know RFC 9110's codings to call a server that compresses.
   - `send` (and `get`, `fetch`, `send_unfold`) asks for gzip when the request does
@@ -10286,9 +10288,37 @@ fn add(base: String, token: Secret[String], text: String) -> Result[Todo, String
 
 - **Limits.** Every call has a timeout, the client's or 30 seconds, and is bounded in
   what it reads: 64 KiB of head, `max_body` of body (10 MiB), or a fold's `limit` in
-  its place. Each call opens a
-  connection and closes it after the response (`Connection: close`); a pool of
-  connections kept alive for each host is *(later)*.
+  its place.
+- **Connections are kept.** A connection whose response was read to its end is kept,
+  idle, for the next call to the same place, which then has no connecting and no TLS
+  handshake to do. `.keep_alive(false)` closes each after its response
+  (`Connection: close`).
+  - **The place** is the scheme, host and port, together with what the client trusts,
+    the certificate it shows and `public_only`. A connection made with one identity is
+    never used by a client with another. Clients with the same settings share
+    connections, since a client is its settings.
+  - **How long.** 90 seconds at most (Go's and reqwest's), or a second less than the
+    server says it keeps it (`Keep-Alive: timeout=5`). Up to 100 are kept to one place,
+    and 1024 in all. Go keeps 2 a host by default, so tasks that call one service keep
+    opening connections.
+  - **What is not kept**:
+    - a connection either side closes (`Connection: close`, HTTP/1.0);
+    - one whose body ran to the connection's end;
+    - one whose response was not read to its end, such as a body past `max_body` or a
+      redirect that was followed;
+    - one used by `send_fold` or `send_unfold`.
+  - **A connection the server closed meanwhile** (Node's `ECONNRESET`, Go's "server
+    closed idle connection") is looked at before it is used, and is not used if it is
+    closed or has bytes on it. Bytes after a response are never read as the next
+    response.
+  - **A request sent again.** If the server closes a kept connection as the request
+    arrives, with no byte of a response, a `GET`, `HEAD`, `PUT`, `DELETE` or `OPTIONS`
+    is sent again once, on a new connection. These are the methods that may be sent
+    twice (RFC 9110, section 9.2.2). A `POST` or `PATCH` may have been acted on, so it is not
+    sent again, and the call is `Io`.
+  - `get_range` keeps its connection too, so a file read in ranges goes on one.
+  - *(later)* Keeping the connection of a redirect that was followed (its body is not
+    read today), and of bodies read in pieces.
 - **Deadlines and cancellation** (§8.2). A call in a task stops when its task is
   cancelled, when the task's deadline (a school's) passes, or at the shutdown's grace
   period, within 10 ms, with `Cancelled`; the client's own timeout gives `Timeout`. The

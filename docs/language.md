@@ -102,10 +102,6 @@ Current limitations:
   no type aliases (`type`, `newtype`), no hexadecimal or binary literals.
 - No `restrict`, no `ayu deps` / `ayu impact`, and no extensions for
   `lint` and `test`.
-- `std/http`'s server does not serve TLS yet: put it behind a proxy that adds TLS, or
-  accept with `listener.accept_tls(chain, key)` and speak HTTP over the `Conn` yourself.
-  The HTTP client calls `https://`, and `std/db` connects to Postgres inside TLS
-  (SPEC §13.6, §6.1).
 - A generic `pub` function is not exported from the module (it has no single Wasm
   signature); other packages can still call it.
 - Every *(later)* in [SPEC.md](SPEC.md) is something not built yet.

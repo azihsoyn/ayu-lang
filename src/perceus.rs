@@ -251,18 +251,33 @@ pub fn borrow(prog: &mut TProgram) {
                 .collect()
         })
         .collect();
-    // The variables assigned more than once in each function (`var text
-    // = so_far.text`, then `text = text.concat(...)`).
+    // The variables each function updates: those assigned more than once
+    // (`var text = so_far.text`, then `text = text.concat(...)`), and those
+    // given to a `set`, `push` or `pop` or added to, which changes them in
+    // place when they are the only reference (`var items = acc.items`, then
+    // `Acc { items: items.push(x), ... }`). Either way, a field read into
+    // one should come out of an object the function owns, unshared: from a
+    // borrowed one, every update would copy it.
     let updated: Vec<Vec<bool>> = prog
         .funcs
         .iter()
         .map(|f| {
             let mut count = vec![0u8; f.params.len() + f.locals.len()];
             for e in contracts_and_body(f) {
-                each(e, &mut |e| {
-                    if let TExprKind::SetLocal(i, _) = e.kind {
-                        count[i as usize] = count[i as usize].saturating_add(1);
+                each(e, &mut |e| match &e.kind {
+                    TExprKind::SetLocal(i, _) => {
+                        count[*i as usize] = count[*i as usize].saturating_add(1);
                     }
+                    TExprKind::ArrayOp(
+                        ArrayOp::Set(_) | ArrayOp::Push(_) | ArrayOp::Pop | ArrayOp::Append,
+                        xs,
+                        _,
+                    ) => {
+                        if let Some(i) = var(&xs[0]) {
+                            count[i as usize] = 2;
+                        }
+                    }
+                    _ => {}
                 });
             }
             count.iter().map(|c| *c > 1).collect()

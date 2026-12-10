@@ -3679,8 +3679,10 @@ Ordinary builds do not include the shim and pay nothing for it.
     function that reads `var text = so_far.text` out of the struct it is given, adds to
     the text and gives back a struct with it, called once for each of n parts, takes
     time in proportion to n instead of n², as does `acc = Acc { text: acc.text.concat(part), n: acc.n + 1 }` in a loop
-    (a `String`, `Bytes` and an `Array` all grow in place). For the object to be owned, a parameter whose field goes into a variable
-    that is assigned again, or to `set`, `push` or `pop`, is not borrowed (see below).
+    (a `String`, `Bytes` and an `Array` all grow in place). For the object to be owned, a parameter whose field goes to `set`, `push`
+    or `pop`, or into a variable that is assigned again or given to one of them
+    (`var items = a.items`, then `Acc { items: items.push(x), ... }`), is not borrowed
+    (see below; `tests/updated_field.rs`).
     The same holds for a part a pattern takes out: in `match held { Some(a) => a.push(x),
     ... }`, and in `let Bag { items, n } = bag` followed by `items.push(x)`, the
     parameter matched on is owned, so the `match` takes it apart and the part is the only
@@ -3763,7 +3765,8 @@ Ordinary builds do not include the shim and pay nothing for it.
     nothing. Inspecting means a `match` (unless an arm reuses the memory, or changes in
     place a part its pattern binds: both need ownership), a field read (unless the field goes straight to a function that owns
     it, as `self.tree` above, or to `set`, `push` or `pop`, or into a variable that is
-    assigned again: then the object is owned, so that the field can move out of it),
+    assigned again or given to one of those: then the object is owned, so that the
+    field can move out of it),
     `len()`, a comparison of strings (`compare`, `<`, `==`, `!=`), a read of a byte of
     one (as the prelude's hash of a string does: so hashing a key of a `Map` and looking for it count nothing), or
     passing it on to another borrowed parameter;

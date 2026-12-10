@@ -44,7 +44,7 @@ std/args:scan	Overflow	0	-
 std/args:upper	Invariant	0	0 <= i
 std/args:upper	Overflow	0	+
 std/args:upper	Overflow	0	-
-package std/auth d91a4cc868227dbf
+package std/auth 13fdd6846a350994
 std/auth:Keys.find	Overflow	0	+
 package std/base64 1bd931a11d276854
 std/base64:check	Invariant	0	0 <= i
@@ -249,8 +249,8 @@ std/hash:words	Overflow	0	+
 std/hash:words	Overflow	1	+
 std/hash:words	Overflow	2	+
 std/hash:words	Overflow	3	+
-package std/html 5da45a0a81cf424a
-package std/http 53cf8d8ad377a17a
+package std/html 318fa72415147513
+package std/http 063454625f32b713
 std/http.wrap	Overflow	0	-
 std/http.wrap	Overflow	1	-
 std/http:hex_of	Overflow	0	+

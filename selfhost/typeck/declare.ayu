@@ -20,6 +20,9 @@ pub enum Ty derives Eq {
   TyParam(Int)
   TyAdt(Int, List[Ty])
   TyFn(List[Ty], Ty, List[Int])
+  // What a struct's capability variable stands for, as its last type
+  // argument: `Routes[Net]` is `TyAdt(routes, [TyEff([Net])])`.
+  TyEff(List[Int])
 }
 
 pub struct AdtDef {
@@ -243,9 +246,11 @@ fn show(adts: Array[AdtDef], caps: Array[String], params: List[String], t: Ty) -
     TyStr => "String",
     TyUnit => "()",
     TyParam(i) => params.get(i).unwrap_or("T${i}"),
+    TyEff(e) => show_effects(caps, e),
     TyAdt(a, args) => {
       let name = adts.at(a).name
-      if args == Nil {
+      // A struct whose capability variable stands for none: `Routes`.
+      if args == Nil || args == [TyEff(Nil)].to_list() {
         name
       } else if is_tuple(name) {
         "(${all(args)})"
@@ -398,7 +403,26 @@ fn resolve_type(
           None => err(s, "unknown type '${name}'${hidden(name, fn(n: String) -> Bool { type_names.contains(n) })}"),
           Some(idx) => {
             let n = adts.at(idx).params.len()
-            if n != args.len() {
+            // A struct's capability variable: the capabilities after its
+            // type arguments, none, or a variable.
+            let k = n - 1
+            if has_effect_param(adts.at(idx)) && args.len() >= k {
+              var types: Array[Ty] = Array.new()
+              var e: List[Int] = Nil
+              var i = 0
+              for a in args {
+                if i < k {
+                  types = types.push(resolve_type(adts, type_names, pkg, params, effect_params, a)?)
+                } else {
+                  match a {
+                    parser.TNamed(c, Nil, cs) => e = union(e, resolve_effect(type_names, pkg, c, effect_params, cs)?),
+                    other => return err(type_span(other), "'${name}' takes ${k} type argument(s), then capabilities"),
+                  }
+                }
+                i = i + 1
+              }
+              Ok(TyAdt(idx, types.push(TyEff(e)).to_list()))
+            } else if n != args.len() {
               arity(n)
             } else {
               Ok(TyAdt(idx, all(args)?))
@@ -420,6 +444,27 @@ fn resolve_type(
       Ok(TyFn(pts, r, e))
     },
   }
+}
+
+// Whether a type has a capability variable: a struct's last parameter,
+// lower-case.
+fn has_effect_param(a: AdtDef) -> Bool = match last_name(a.params) {
+  Some(p) => {
+    let first = p.to_bytes().get(0).unwrap_or(0)
+    first >= 97 && first <= 122
+  },
+  None => false,
+}
+
+fn last_name(xs: List[String]) -> Option[String] = match xs {
+  Nil => None,
+  Cons(x, Nil) => Some(x),
+  Cons(_, rest) => last_name(rest),
+}
+
+fn concat_names(xs: List[String], ys: List[String]) -> List[String] = match xs {
+  Nil => ys,
+  Cons(x, rest) => Cons(x, concat_names(rest, ys)),
 }
 
 fn type_span(t: parser.TypeExpr) -> parser.Span = match t {
@@ -510,7 +555,8 @@ pub fn declare(p: parser.Program) -> Result[Globals, TypeError] {
   // other.
   for it in p.items {
     let named = match it {
-      parser.StructItem(d) => Some((d.name, d.generics, d.span, KStruct(Nil))),
+      // A struct's capability variable is its last parameter.
+      parser.StructItem(d) => Some((d.name, concat_names(d.generics, d.effect_params), d.span, KStruct(Nil))),
       parser.EnumItem(d) => Some((d.name, d.generics, d.span, KEnum(Nil))),
       parser.TraitItem(t) => {
         if find(trait_names, t.package, t.name) != None {
@@ -559,10 +605,10 @@ pub fn declare(p: parser.Program) -> Result[Globals, TypeError] {
               return err(f.span, "duplicate field '${f.name}'")
             }
           }
-          fields = fields.push((f.name, resolve_type(adts, type_names, d.package, d.generics, Nil, f.ty)?))
+          fields = fields.push((f.name, resolve_type(adts, type_names, d.package, d.generics, d.effect_params, f.ty)?))
         }
         let idx = type_names.get_or(d.name, 0)
-        adts = adts.set(idx, AdtDef { name: d.name, params: d.generics, kind: KStruct(fields.to_list()) })
+        adts = adts.set(idx, AdtDef { name: d.name, params: concat_names(d.generics, d.effect_params), kind: KStruct(fields.to_list()) })
       },
       parser.EnumItem(d) => {
         let idx = type_names.get_or(d.name, 0)
@@ -799,7 +845,7 @@ fn link_impls(g: Globals, p: parser.Program) -> Result[Globals, TypeError] {
       parser.CapabilityItem(_) => {},
       parser.ImplItem(imp) => {
         current = Some((place, imp.span))
-        let self_ty = resolve_type(g.adts, g.type_names, imp.package, imp.generics, Nil, imp.self_ty)?
+        let self_ty = resolve_type(g.adts, g.type_names, imp.package, imp.generics, imp.effect_params, imp.self_ty)?
         let head = match head_of(g.adts, self_ty) {
           Some(h) => h,
           None => return err(type_span(imp.self_ty), named_types_only()),

@@ -228,6 +228,8 @@ impl Site {
             return Ok(());
         }
         let mut summary = vec!["\n# Tour\n".to_string()];
+        // The lessons, for the tour's navigation (site/lessons).
+        let mut listed = Vec::new();
         let lessons = sorted_entries(&dir)?
             .into_iter()
             .filter(|path| has_extension(path, "ayu"));
@@ -240,10 +242,17 @@ impl Site {
             } else {
                 "ayu"
             };
+            listed.push(format!(
+                "{{\"title\":{},\"page\":{}}}",
+                json_string(&title),
+                json_string(&stem)
+            ));
             let title = format!("{}. {title}", i + 1);
-            // The blank lines let Markdown go on inside the element.
+            // The blank lines let Markdown go on inside the element. The
+            // navigation's app draws into the `div`.
             let page = format!(
-                "# {title}\n\n<div class=\"tour-text\">\n\n{text}\n\n\
+                "# {title}\n\n<div class=\"tour-text\">\n\n\
+                 <div class=\"ayu-tour-place\" data-page=\"{stem}\"></div>\n\n{text}\n\n\
                  <p class=\"tour-source\"><a href=\"{REPO}/blob/main/tour/{name}\">tour/{name}</a></p>\n\n\
                  </div>\n\n```{fence}\n{}\n```",
                 program.trim_end()
@@ -254,6 +263,12 @@ impl Site {
         if summary.len() > 1 {
             self.summary.extend(summary);
         }
+        let dir = self.out.join("playground");
+        fs::create_dir_all(&dir)?;
+        fs::write(
+            dir.join("lessons.json"),
+            format!("[{}]\n", listed.join(",")),
+        )?;
         Ok(())
     }
 
@@ -498,6 +513,19 @@ impl Site {
                 "site/src: no controls for the editors at {} (site/build.sh builds them); \
                  the editors will have no Run button",
                 controls.display()
+            );
+        }
+
+        // The tour's navigation, an Ayu app built by `site/build.sh`:
+        // `ayu build site/lessons --target web`.
+        let lessons = target.join("site-lessons").join("lessons.wasm");
+        if lessons.is_file() {
+            fs::copy(&lessons, dir.join("lessons.wasm"))?;
+        } else {
+            println!(
+                "site/src: no navigation for the tour at {} (site/build.sh builds it); \
+                 the lessons will have none",
+                lessons.display()
             );
         }
 

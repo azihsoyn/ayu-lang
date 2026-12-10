@@ -213,18 +213,33 @@ pub fn fetch_keys(url: String) -> Result[Keys, Error] with Net, Clock {
   Ok(Keys { keys: keys.keys, expires: Some(now.add(Duration.s(age))) })
 }
 
-// The `max-age` of a `Cache-Control` header, in seconds.
+// The longest keys are kept, in seconds: a day. A longer `max-age` would
+// keep a key the issuer has replaced (or one that leaked), and one large
+// enough would overflow the time it gives.
+fn max_kept() -> Int = 86400
+
+// The `max-age` of a `Cache-Control` header, in seconds, at most
+// `max_kept()`.
 fn max_age(header: String) -> Option[Int] {
   for part in header.split(",") {
     let p = part.trim().to_lower()
     if p.starts_with("max-age=") {
       return match p.substring(8, p.len()).to_int() {
-        Some(n) => if n >= 0 { Some(n) } else { None }
+        Some(n) => if n >= 0 { Some(n.min(max_kept())) } else { None }
         None => None
       }
     }
   }
   None
+}
+
+test "max-age is read, and kept to a day" {
+  assert_eq(max_age("public, max-age=3600, must-revalidate"), Some(3600))
+  assert_eq(max_age("Max-Age=0"), Some(0))
+  assert_eq(max_age("max-age=172800"), Some(86400))
+  assert_eq(max_age("max-age=99999999999999"), Some(86400))
+  assert_eq(max_age("max-age=-1"), None)
+  assert_eq(max_age("no-store"), None)
 }
 
 // ------------------------------------------------------------ holding keys

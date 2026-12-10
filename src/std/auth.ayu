@@ -1,0 +1,331 @@
+// std/auth: JSON Web Tokens signed with RS256 (RFC 7519, RFC 7515), checked
+// and made, and the keys that check them (JWKS, RFC 7517; SPEC §13.6).
+//
+//   import "std/auth"
+//
+//   let keys = auth.fetch_keys("https://example.com/.well-known/jwks.json")?
+//   let rules = auth.rules(issuer: "https://example.com", audience: "my-app")
+//   let claims: Claims = auth.verify(token, keys, rules)?
+//
+// A token is three parts in base64url: a header, the claims, and the RS256
+// signature of the first two. `verify` checks, in this order, and stops at
+// the first that fails:
+//
+// - **the header**: `alg` is `RS256`, and nothing else is. `none`, and
+//   `HS256` with the public key as its secret (the confusion of algorithms
+//   that let tokens be forged where a library took the header's word), are
+//   errors. A header with `crit` is one too, as RFC 7515 §4.1.11 asks of a
+//   reader that knows no extension;
+// - **the key**: the one whose `kid` the header names; with no `kid`, the
+//   only key there is;
+// - **the signature**, with that key (std/rsa);
+// - **the times**: `exp` is required and in the future; `nbf` and `iat`, if
+//   there, are not; each with `leeway` for clocks that differ;
+// - **who it is from and for**: `iss` is the rules' issuer, and `aud` (one
+//   name or a list) holds its audience;
+// - **the claims**, read as the program's type `C` (std/json).
+//
+// The JSON of the header and the claims is read strictly: a name twice is an
+// error, so two readers cannot take two values of one claim.
+//
+// An error says what is wrong, never what the token holds: the token is a
+// credential, and its claims may be personal data.
+
+import "std/base64"
+import "std/http"
+import "std/json"
+import "std/rsa"
+
+// Why a token was not taken, or keys not read.
+pub struct Error derives Eq {
+  kind: Kind
+  message: String
+}
+
+// What was wrong, for a program that answers each differently (an expired
+// token asks the client to sign in again; a bad signature does not).
+pub enum Kind derives Eq, Show {
+  // Not three parts of base64url, or a part that is not JSON.
+  Malformed
+  // An `alg` other than RS256, or a `crit` header.
+  Algorithm
+  // No key has the header's `kid`.
+  UnknownKey
+  // The signature does not check.
+  Signature
+  // `exp` has passed.
+  Expired
+  // `nbf` or `iat` is in the future.
+  NotYetValid
+  // `iss` is not the issuer.
+  Issuer
+  // `aud` does not hold the audience.
+  Audience
+  // The claims are not the program's type, or `exp` is missing.
+  Claims
+  // Keys could not be fetched or read.
+  Keys
+}
+
+impl Show for Error {
+  fn to_string(self) -> String = self.message
+}
+
+fn fail[T](kind: Kind, message: String) -> Result[T, Error] = Err(Error { kind: kind, message: message })
+
+// What a token must say: who issued it, and whom it is for.
+pub struct Rules derives Eq, Show {
+  issuer: String
+  audience: String
+  // How far the clocks of the issuer and of this program may differ.
+  leeway: Duration
+}
+
+// Rules with a leeway of a minute.
+pub fn rules(*, issuer: String, audience: String) -> Rules =
+  Rules { issuer: issuer, audience: audience, leeway: Duration.s(60) }
+
+// ---------------------------------------------------------------- keys
+
+// Public keys by their ids (`kid`), and until when they may be kept.
+pub opaque struct Keys derives Eq {
+  keys: Array[(String, rsa.PublicKey)]
+  // From the answer's `Cache-Control: max-age`, when it was fetched.
+  expires: Option[Time]
+}
+
+impl Keys {
+  // How many keys there are.
+  pub fn len(self) -> Int = self.keys.len()
+
+  // Whether they may still be used at `now`: until the time their answer's
+  // `max-age` gave, or always, for keys that were not fetched.
+  pub fn fresh(self, now: Time) -> Bool = match self.expires {
+    Some(t) => now.as_unix_ns() < t.as_unix_ns()
+    None => true
+  }
+
+  // The key with `kid`; with no `kid`, the only key.
+  fn find(self, kid: Option[String]) -> Option[rsa.PublicKey] = match kid {
+    Some(id) => {
+      for (k, key) in self.keys {
+        if k == id {
+          return Some(key)
+        }
+      }
+      None
+    }
+    None => if self.keys.len() == 1 { Some(self.keys.at(0).1) } else { None }
+  }
+}
+
+// One key, with its id (or "" for a token with no `kid`).
+pub fn key(kid: String, key: rsa.PublicKey) -> Keys = Keys { keys: [(kid, key)], expires: None }
+
+struct Jwk derives Json {
+  kty: String
+  kid: Option[String]
+  // `sig` for a key that signs; a key for encryption (`enc`) is left out.
+  @json(name: "use")
+  usage: Option[String]
+  alg: Option[String]
+  n: Option[String]
+  e: Option[String]
+}
+
+struct Jwks derives Json {
+  keys: Array[Jwk]
+}
+
+// The RSA keys of a JWK Set (RFC 7517 §5), as an issuer publishes them at
+// its `jwks_uri`. Keys of another type (`EC`, `OKP`), for encryption, or for
+// another algorithm are passed over; an RSA key that does not read is an
+// error, as is a set with no key to use.
+pub fn jwks(text: String) -> Result[Keys, Error] {
+  let set: Jwks = json.read(text).map_err(fn(e: json.Error) -> Error { Error { kind: Keys, message: "a JWK Set that is not one: ${e}" } })?
+  var out: Array[(String, rsa.PublicKey)] = []
+  for k in set.keys {
+    let usable = k.kty == "RSA" && k.usage.unwrap_or("sig") == "sig" && k.alg.unwrap_or("RS256") == "RS256"
+    if usable {
+      let (n, e) = match (k.n, k.e) {
+        (Some(n), Some(e)) => (n, e)
+        _ => return fail(Keys, "an RSA key of a JWK Set without n and e")
+      }
+      let key = rsa.public_key_jwk(n, e).map_err(fn(why: rsa.Error) -> Error { Error { kind: Keys, message: "a key of a JWK Set: ${why}" } })?
+      out = out.push((k.kid.unwrap_or(""), key))
+    }
+  }
+  if out.is_empty() {
+    return fail(Keys, "a JWK Set with no RSA key for RS256")
+  }
+  Ok(Keys { keys: out, expires: None })
+}
+
+// The keys of an object of ids and certificates in PEM, as Google publishes
+// them for Firebase's ID tokens and session cookies. The certificates are
+// read for their keys; they are not checked.
+pub fn certificates(text: String) -> Result[Keys, Error] {
+  let fields = match json.parse(text) {
+    Ok(json.Object(fields)) => fields
+    _ => return fail(Keys, "certificates that are not an object of ids and PEM")
+  }
+  var out: Array[(String, rsa.PublicKey)] = []
+  for (kid, value) in fields {
+    let pem = match value {
+      json.String(s) => s
+      _ => return fail(Keys, "certificates that are not an object of ids and PEM")
+    }
+    let key = rsa.public_key(pem).map_err(fn(why: rsa.Error) -> Error { Error { kind: Keys, message: "a certificate: ${why}" } })?
+    out = out.push((kid, key))
+  }
+  if out.is_empty() {
+    return fail(Keys, "no certificates")
+  }
+  Ok(Keys { keys: out, expires: None })
+}
+
+// The keys at `url`, a JWK Set or an object of certificates, fetched now.
+// They are fresh for the `max-age` of the answer's `Cache-Control`, and
+// for no time if it has none: fetch them again when `keys.fresh(now)` is
+// false.
+pub fn fetch_keys(url: String) -> Result[Keys, Error] with Net, Clock {
+  let res = http.client().timeout(Duration.s(10)).send(http.request("GET", url)).map_err(fn(e: http.ClientError) -> Error { Error { kind: Keys, message: "the keys could not be fetched: ${e}" } })?
+  if res.status != 200 {
+    return fail(Keys, "the keys could not be fetched: the answer's status is ${res.status}")
+  }
+  let text = res.body.decode_utf8().ok_or(Error { kind: Keys, message: "the keys' answer is not UTF-8" })?
+  let keys = match json.parse(text) {
+    Ok(json.Object(fields)) => if field(fields, "keys") != None { jwks(text)? } else { certificates(text)? }
+    _ => return fail(Keys, "the keys' answer is not a JSON object")
+  }
+  let now = Time.now()
+  let age = max_age(res.header("cache-control").unwrap_or("")).unwrap_or(0)
+  Ok(Keys { keys: keys.keys, expires: Some(now.add(Duration.s(age))) })
+}
+
+// The `max-age` of a `Cache-Control` header, in seconds.
+fn max_age(header: String) -> Option[Int] {
+  for part in header.split(",") {
+    let p = part.trim().to_lower()
+    if p.starts_with("max-age=") {
+      return match p.substring(8, p.len()).to_int() {
+        Some(n) => if n >= 0 { Some(n) } else { None }
+        None => None
+      }
+    }
+  }
+  None
+}
+
+// -------------------------------------------------------------- checking
+
+// The claims of `token`, checked against `keys` and `rules` at the time it
+// is now (see the top of this file for what is checked).
+pub fn verify[C: json.FromJson](token: String, keys: Keys, rules: Rules) -> Result[C, Error] with Clock =
+  verify_at(token, keys, rules, Time.now())
+
+// As `verify`, at the time `now`.
+pub fn verify_at[C: json.FromJson](token: String, keys: Keys, rules: Rules, now: Time) -> Result[C, Error] {
+  let parts = token.split(".")
+  if parts.len() != 3 {
+    return fail(Malformed, "a token that is not three parts with dots between")
+  }
+  let header = object(parts.at(0), "header")?
+  match field(header, "alg") {
+    Some(json.String(alg)) => if alg != "RS256" {
+      return fail(Algorithm, "a token signed with an algorithm other than RS256")
+    }
+    _ => return fail(Algorithm, "a token whose header has no alg")
+  }
+  if field(header, "crit") != None {
+    return fail(Algorithm, "a token whose header has crit, of extensions that are not read")
+  }
+  let kid = match field(header, "kid") {
+    Some(json.String(k)) => Some(k)
+    None => None
+    _ => return fail(Malformed, "a token whose kid is not a string")
+  }
+  let key = keys.find(kid).ok_or(Error { kind: UnknownKey, message: "a token signed with a key that is not one of the keys" })?
+  let signature = base64.decode_url(parts.at(2)).map_err(fn(_e: base64.Error) -> Error { Error { kind: Malformed, message: "a token whose signature is not base64url" } })?
+  let signed = (parts.at(0) + "." + parts.at(1)).to_bytes()
+  if !rsa.verify_sha256(key, signed, signature) {
+    return fail(Signature, "a token whose signature does not check")
+  }
+  let claims = object(parts.at(1), "claims")?
+  let leeway = rules.leeway.as_ns()
+  let at = now.as_unix_ns()
+  match time(claims, "exp")? {
+    Some(exp) => if at >= exp + leeway {
+      return fail(Expired, "a token that has expired")
+    }
+    None => return fail(Claims, "a token with no exp")
+  }
+  match time(claims, "nbf")? {
+    Some(nbf) => if at < nbf - leeway {
+      return fail(NotYetValid, "a token that is not valid yet (nbf)")
+    }
+    None => {}
+  }
+  match time(claims, "iat")? {
+    Some(iat) => if at < iat - leeway {
+      return fail(NotYetValid, "a token issued in the future (iat)")
+    }
+    None => {}
+  }
+  if field(claims, "iss") != Some(json.String(rules.issuer)) {
+    return fail(Issuer, "a token from another issuer")
+  }
+  let audience = json.String(rules.audience)
+  let for_us = match field(claims, "aud") {
+    Some(json.String(a)) => json.String(a) == audience
+    Some(json.Array(names)) => names.contains(audience)
+    _ => false
+  }
+  if !for_us {
+    return fail(Audience, "a token for another audience")
+  }
+  json.from(json.Object(claims)).map_err(fn(e: json.Error) -> Error { Error { kind: Claims, message: "claims that are not the type asked for: ${e}" } })
+}
+
+// The fields of the JSON object a part of a token is the base64url of.
+fn object(part: String, what: String) -> Result[Array[(String, json.Value)], Error] {
+  let bytes = base64.decode_url(part).map_err(fn(_e: base64.Error) -> Error { Error { kind: Malformed, message: "a token whose ${what} part is not base64url" } })?
+  match json.parse_bytes(bytes) {
+    Ok(json.Object(fields)) => Ok(fields)
+    Ok(_) => fail(Malformed, "a token whose ${what} part is not a JSON object")
+    Err(e) => fail(Malformed, "a token whose ${what} part is not JSON: ${e}")
+  }
+}
+
+fn field(fields: Array[(String, json.Value)], name: String) -> Option[json.Value] {
+  for (k, v) in fields {
+    if k == name {
+      return Some(v)
+    }
+  }
+  None
+}
+
+// A NumericDate claim (seconds since 1970, perhaps with a fraction), in
+// nanoseconds.
+fn time(fields: Array[(String, json.Value)], name: String) -> Result[Option[Int], Error] = match field(fields, name) {
+  None => Ok(None)
+  Some(json.Int(s)) => if s > -9000000000 && s < 9000000000 { Ok(Some(s * 1000000000)) } else { fail(Claims, "a token whose ${name} is out of range") }
+  Some(json.Float(s)) => if s > -9.0e9 && s < 9.0e9 { Ok(Some((s * 1.0e9).floor().to_int())) } else { fail(Claims, "a token whose ${name} is out of range") }
+  _ => fail(Claims, "a token whose ${name} is not a number")
+}
+
+// ---------------------------------------------------------------- signing
+
+// A token of `claims`, signed with `key` (RS256), its header naming `kid`
+// if there is one. The claims are the caller's: `exp`, `iat`, `iss` and
+// `aud` are written as they are given.
+pub fn sign[C: json.ToJson](claims: C, key: rsa.PrivateKey, kid: Option[String]) -> Result[String, Error] {
+  let header = match kid {
+    Some(k) => json.Object([("alg", json.String("RS256")), ("typ", json.String("JWT")), ("kid", json.String(k))])
+    None => json.Object([("alg", json.String("RS256")), ("typ", json.String("JWT"))])
+  }
+  let signed = base64.encode_url(json.write_bytes(header)) + "." + base64.encode_url(json.write_bytes(claims))
+  let signature = rsa.sign_sha256(key, signed.to_bytes()).map_err(fn(e: rsa.Error) -> Error { Error { kind: Keys, message: "the token could not be signed: ${e}" } })?
+  Ok(signed + "." + base64.encode_url(signature))
+}

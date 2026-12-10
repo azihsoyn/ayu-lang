@@ -7021,7 +7021,7 @@ Implemented (`src/package.rs`):
     every field is hidden already.
 - A plain name means the package's own item if it has one, and otherwise the prelude's.
 - **Standard packages** are built into the compiler and imported by `std/...` paths:
-  `std/args`, `std/base64`, `std/config`, `std/csv`, `std/db`, `std/der`, `std/gzip`, `std/hash`, `std/html` (§10.4), `std/http`, `std/ip`, `std/json`, `std/process`, `std/regex`, `std/rsa`, `std/signal`, `std/sjis`, `std/toml`, `std/url`, `std/uuid`, `std/yaml` and
+  `std/args`, `std/auth`, `std/base64`, `std/config`, `std/csv`, `std/db`, `std/der`, `std/gzip`, `std/hash`, `std/html` (§10.4), `std/http`, `std/ip`, `std/json`, `std/process`, `std/regex`, `std/rsa`, `std/signal`, `std/sjis`, `std/toml`, `std/url`, `std/uuid`, `std/yaml` and
   `std/zip` (§13.6). So a project's own directory `std` cannot be imported. An unknown `std/` path is an error that lists the
   standard packages.
 - `ayu run|test|check|build|caps` take a file or a directory:
@@ -8160,6 +8160,69 @@ fn sign(pem: Secret[String], message: Bytes) -> Result[Bytes, rsa.Error] {
   - a 1024-bit key is refused;
   - the e=3 forgery is refused;
   - each of the errors above.
+
+**`std/auth`** checks and makes JSON Web Tokens signed with RS256 (RFC 7519, RFC 7515),
+and reads the keys that check them: a JWK Set (RFC 7517), or an object of certificates
+by id, which Google publishes for Firebase. Checking is pure; fetching keys needs
+`Net` and `Clock`. It is the token half of authentication (§16, "Authentication and
+authorization"). Who acts, and what they may do, are not built yet.
+
+```ayu
+import "std/auth"
+import "std/json"
+
+struct Claims derives Json {
+  sub: String
+}
+
+fn user(token: String, keys: auth.Keys) -> Result[String, auth.Error] with Clock {
+  let rules = auth.rules(issuer: "https://issuer.example", audience: "my-app")
+  let claims: Claims = auth.verify(token, keys, rules)?
+  Ok(claims.sub)
+}
+
+fn keys() -> Result[auth.Keys, auth.Error] with Net, Clock =
+  auth.fetch_keys("https://issuer.example/.well-known/jwks.json")
+```
+
+- `auth.verify(token, keys, rules)` gives the claims as the program's type, or an
+  `auth.Error`. The error's `kind` says which check failed (`Expired`, `Signature`,
+  `Audience`, ...), and its text says what is wrong, never what the token holds.
+- `auth.verify_at(token, keys, rules, now)` is the same check at a given time, and is
+  pure.
+- `auth.rules(issuer:, audience:)` gives a leeway of a minute for clocks that differ.
+- The checks run in this order, and the first that fails is the error:
+  - **the header**: `alg` is `RS256`, and nothing else is accepted. `none` is refused,
+    and so is `HS256` with the public key as its secret, the algorithm confusion that
+    let tokens be forged where a library took the header's word. A `crit` header is
+    refused too, as RFC 7515 asks of a reader that knows no extension.
+  - **the key**: the one whose `kid` the header names. With no `kid`, it is the only key
+    there is.
+  - **the signature**, checked with `std/rsa`.
+  - **the times**: `exp` is required and in the future. `nbf` and `iat`, if present, are
+    in the past.
+  - **the issuer and audience**: `iss` is the issuer, and `aud` (one name or a list)
+    holds the audience.
+  - **the claims**, read with `std/json`.
+- The JSON of the header and of the claims is read strictly. A name written twice is an
+  error, so two readers cannot take two values of one claim.
+- `auth.jwks(text)` reads a JWK Set's RSA keys for signing. EC keys and keys for
+  encryption are passed over. `auth.certificates(text)` reads the keys of certificates
+  by id, which are not checked.
+- `auth.fetch_keys(url)` reads either form. The keys are fresh for the answer's
+  `Cache-Control: max-age`, and `keys.fresh(now)` says when to fetch them again.
+  *(later)* Keeping them across a server's requests, and fetching them again in the
+  background.
+- `auth.sign(claims, private_key, kid)` makes a token. A service account uses one to ask
+  for an access token (RFC 7523).
+- `examples/auth.ayu` tests the following:
+  - a token made by Node checks, and so does one signed here;
+  - `none`, HS256 with the public key as its secret, and `crit` are refused;
+  - a changed token, and an unknown `kid`, are refused;
+  - expiry is checked at the edges of the leeway;
+  - issuer and audience are checked;
+  - a claim written twice is refused;
+  - a JWK Set and Google's certificates are read.
 
 **`std/sjis`** is text in Shift_JIS, as Excel in Japan writes and reads a CSV file and
 as many older systems there still send it: `sjis.encode(s) -> Result[Bytes, sjis.Error]`

@@ -1,0 +1,281 @@
+// std/auth: JSON Web Tokens signed with RS256, checked and made.
+//
+//   ayu run examples/auth.ayu
+//   ayu test examples/auth.ayu
+
+import "std/auth"
+import "std/json"
+import "std/rsa"
+
+// What this program reads of a token.
+struct Claims derives Json {
+  sub: String
+  name: String
+}
+
+// Claims a token is made of here.
+struct Made derives Json {
+  iss: String
+  aud: Array[String]
+  sub: String
+  name: String
+  iat: Int
+  exp: Int
+}
+
+fn issued() -> Int = 1765000000
+
+fn now() -> Time = Time.unix(issued() + 1000)
+
+fn rules() -> auth.Rules = auth.rules(issuer: "https://issuer.example", audience: "ayu-test")
+
+fn keys() -> auth.Keys = match rsa.public_key(certificate()) {
+  Ok(k) => auth.key("k1", k)
+  Err(_) => auth.key("none", rsa_none())
+}
+
+// Not reached: the certificate reads (the first test says so).
+fn rsa_none() -> rsa.PublicKey = match rsa.public_key(public_key_pem()) {
+  Ok(k) => k
+  Err(_) => rsa_none()
+}
+
+fn private_key() -> Option[rsa.PrivateKey] = rsa.private_key(Secret.new(private_key_pem().replace("TESTING KEY", "PRIVATE KEY"))).ok()
+
+fn made(*, iss: String, aud: Array[String], iat: Int, exp: Int) -> String = match private_key() {
+  Some(key) => auth.sign(Made { iss: iss, aud: aud, sub: "user-1", name: "Ayu", iat: iat, exp: exp }, key, Some("k1")).unwrap_or("")
+  None => ""
+}
+
+fn token() -> String = made(iss: "https://issuer.example", aud: ["ayu-test"], iat: issued(), exp: issued() + 3600)
+
+// What `verify_at` says of a token at `now()`: the subject, or the kind of error.
+fn check(token: String) -> String = check_at(token, keys(), now())
+
+fn check_at(token: String, keys: auth.Keys, at: Time) -> String {
+  let r: Result[Claims, auth.Error] = auth.verify_at(token, keys, rules(), at)
+  match r {
+    Ok(c) => c.sub
+    Err(e) => "${e.kind}: ${e}"
+  }
+}
+
+pub fn main() with Stdio {
+  print(check(node_token()))
+  print(check(token()))
+  print(check(none_token()))
+}
+
+test "a token Node signed, and one signed here, check" {
+  assert_eq(check(node_token()), "user-1")
+  assert_eq(check(token()), "user-1")
+  let r: Result[Claims, auth.Error] = auth.verify_at(token(), keys(), rules(), now())
+  match r {
+    Ok(c) => assert_eq(c.name, "Ayu")
+    Err(_) => assert(false)
+  }
+}
+
+test "alg none, HS256 with the public key as its secret, and crit are refused" {
+  assert_eq(check(none_token()), "Algorithm: a token signed with an algorithm other than RS256")
+  assert_eq(check(hs256_token()), "Algorithm: a token signed with an algorithm other than RS256")
+  assert_eq(check(crit_token()), "Algorithm: a token whose header has crit, of extensions that are not read")
+}
+
+test "a changed token does not check" {
+  let parts = token().split(".")
+  // The claims of Node's token (the same but for aud), under this one's signature.
+  let swapped = parts.at(0) + "." + node_token().split(".").at(1) + "." + parts.at(2)
+  assert_eq(check(swapped), "Signature: a token whose signature does not check")
+  assert_eq(check(parts.at(0) + "." + parts.at(1) + "."), "Signature: a token whose signature does not check")
+  assert_eq(check(parts.at(0) + "." + parts.at(1)), "Malformed: a token that is not three parts with dots between")
+  assert_eq(check(token() + "="), "Malformed: a token whose signature is not base64url")
+  assert_eq(check("e30." + parts.at(1) + "." + parts.at(2)), "Algorithm: a token whose header has no alg")
+}
+
+test "the key is the one the header names" {
+  let other = match rsa.public_key(public_key_pem()) {
+    Ok(k) => k
+    Err(_) => rsa_none()
+  }
+  assert_eq(check_at(token(), auth.key("k2", other), now()), "UnknownKey: a token signed with a key that is not one of the keys")
+  match auth.jwks("{\"keys\": [{\"kty\": \"RSA\", \"kid\": \"k1\", \"n\": \"${jwk_n()}\", \"e\": \"AQAB\"}]}") {
+    Ok(k) => assert_eq(check_at(token(), k, now()), "user-1")
+    Err(_) => assert(false)
+  }
+}
+
+test "times, with a minute of leeway" {
+  let at = fn(s: Int) -> String { check_at(token(), keys(), Time.unix(s)) }
+  assert_eq(at(issued() + 3600 + 59), "user-1")
+  assert_eq(at(issued() + 3600 + 60), "Expired: a token that has expired")
+  assert_eq(at(issued() - 60), "user-1")
+  assert_eq(at(issued() - 61), "NotYetValid: a token issued in the future (iat)")
+  assert_eq(check(made(iss: "https://issuer.example", aud: ["ayu-test"], iat: issued(), exp: 0)), "Expired: a token that has expired")
+}
+
+test "a token from another issuer, or for another audience, is refused" {
+  assert_eq(check(made(iss: "https://issuer.example/", aud: ["ayu-test"], iat: issued(), exp: issued() + 3600)), "Issuer: a token from another issuer")
+  assert_eq(check(made(iss: "https://issuer.example", aud: ["other"], iat: issued(), exp: issued() + 3600)), "Audience: a token for another audience")
+  assert_eq(check(made(iss: "https://issuer.example", aud: [], iat: issued(), exp: issued() + 3600)), "Audience: a token for another audience")
+  assert_eq(check(made(iss: "https://issuer.example", aud: ["other", "ayu-test"], iat: issued(), exp: issued() + 3600)), "user-1")
+}
+
+test "a claim written twice is refused, so no two readers take two values" {
+  assert_eq(check(duplicate_token()), "Malformed: a token whose claims part is not JSON: 1:67: the field \"exp\" is in this object twice")
+}
+
+test "a JWK Set: keys of other types and uses are passed over" {
+  let set = "{\"keys\": [" +
+    "{\"kty\": \"EC\", \"kid\": \"e\", \"crv\": \"P-256\", \"x\": \"AA\", \"y\": \"AA\"}," +
+    "{\"kty\": \"RSA\", \"kid\": \"enc\", \"use\": \"enc\", \"n\": \"AQAB\", \"e\": \"AQAB\"}," +
+    "{\"kty\": \"RSA\", \"kid\": \"k1\", \"use\": \"sig\", \"alg\": \"RS256\", \"n\": \"${jwk_n()}\", \"e\": \"AQAB\"}]}"
+  match auth.jwks(set) {
+    Ok(k) => assert_eq(k.len(), 1)
+    Err(_) => assert(false)
+  }
+  let fail = fn(text: String) -> String {
+    match auth.jwks(text) {
+      Ok(_) => "ok"
+      Err(e) => "${e}"
+    }
+  }
+  assert_eq(fail("{\"keys\": [{\"kty\": \"RSA\", \"n\": \"AQAB\", \"e\": \"AQAB\"}]}"), "a key of a JWK Set: an RSA key of 17 bits: keys of 2048 to 8192 bits are read")
+  assert_eq(fail("{\"keys\": []}"), "a JWK Set with no RSA key for RS256")
+}
+
+test "certificates by id, as Google publishes them" {
+  let text = "{\"k1\": \"" + certificate().replace("\n", "\\n") + "\"}"
+  match auth.certificates(text) {
+    Ok(k) => {
+      assert_eq(k.len(), 1)
+      assert_eq(check_at(token(), k, now()), "user-1")
+    }
+    Err(_) => assert(false)
+  }
+}
+
+// ------------------------------------------------------------ test data
+
+// A certificate, made with `openssl req -x509 -newkey rsa:2048`.
+fn certificate() -> String =
+  "-----BEGIN CERTIFICATE-----\n" +
+    "MIICyDCCAbACCQDiJ1yEBOOGSTANBgkqhkiG9w0BAQsFADAlMREwDwYDVQQDDAhh\n" +
+    "eXUgdGVzdDEQMA4GA1UECgwHRXhhbXBsZTAgFw0yNjEyMDkxNzM2NTdaGA8yMTI2\n" +
+    "MTExNTE3MzY1N1owJTERMA8GA1UEAwwIYXl1IHRlc3QxEDAOBgNVBAoMB0V4YW1w\n" +
+    "bGUwggEiMA0GCSqGSIb3DQEBAQUAA4IBDwAwggEKAoIBAQC/utinIDx1hqQvpuia\n" +
+    "qc06aNOwcCDbA6DIeOv8IEViPEXGYsVonBM2XNo+WHpnp2I2C3VVOHU4yqn4tr91\n" +
+    "81hbmhOYKHQrOjyJkmkMr2lmGVvBqG5YVHqKTMrl4BMmJI7dREpC47ELudMocl7B\n" +
+    "XDnMpQ2waAqqzgwR2MiHRf65D6OjjvrYzOUom/v4AbnE4U0UQad+iHe3xh5C/emE\n" +
+    "PTdkWtRX90FQ/5UHc22CeYkYtINpr0oOhI/kO7CzdhopOmB+pxZOwl5IU/+xV3Uf\n" +
+    "3tvINU+4rarFX7D8A0aDWt9/abN1k7TxvYgydRONZYTBWOTBKQV8nr0IYLupvfeu\n" +
+    "04xlAgMBAAEwDQYJKoZIhvcNAQELBQADggEBAI4yS7bm06LBvpHCjUXEr6j6oTi1\n" +
+    "0HJADNDhiE4rDNal1E0qRFNkPn0rt2vVC6sjwUHJvnKOx73FfA0BaRJxHy3YBrRO\n" +
+    "tLuRMvrthIQxcELfUGwkxEEKQkqmTMCDj/K836hFNTH5R9TJGLZuMgkDfUqf+FD/\n" +
+    "3hMFptWrTqTLNS35J0Du4wgtgzf4IFf11YTAAwxscF0j/acUhhMpkcNPQYbHAUnQ\n" +
+    "5EGuc7XF6MaPyGBfwlJuIdIdRQ6+981r8l6a2F6ZJEcekm5wEADU6TJvMYYmZDNu\n" +
+    "DwyPknSHwGXHgcpfdk1fXbCVbt39gsT7GM57dQBtedgvKqrIKCZChkHmyYQ=\n" +
+    "-----END CERTIFICATE-----\n"
+
+// Its public key, as SubjectPublicKeyInfo (`openssl pkey -pubout`).
+fn public_key_pem() -> String =
+  "-----BEGIN PUBLIC KEY-----\n" +
+    "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAv7rYpyA8dYakL6bomqnN\n" +
+    "OmjTsHAg2wOgyHjr/CBFYjxFxmLFaJwTNlzaPlh6Z6diNgt1VTh1OMqp+La/dfNY\n" +
+    "W5oTmCh0Kzo8iZJpDK9pZhlbwahuWFR6ikzK5eATJiSO3URKQuOxC7nTKHJewVw5\n" +
+    "zKUNsGgKqs4MEdjIh0X+uQ+jo4762MzlKJv7+AG5xOFNFEGnfoh3t8YeQv3phD03\n" +
+    "ZFrUV/dBUP+VB3NtgnmJGLSDaa9KDoSP5Duws3YaKTpgfqcWTsJeSFP/sVd1H97b\n" +
+    "yDVPuK2qxV+w/ANGg1rff2mzdZO08b2IMnUTjWWEwVjkwSkFfJ69CGC7qb33rtOM\n" +
+    "ZQIDAQAB\n" +
+    "-----END PUBLIC KEY-----\n"
+
+// Its private key, a key for these tests only, as PKCS#8. It is written as
+// a TESTING KEY so that scanners of secrets pass over it, as Go's tests do.
+fn private_key_pem() -> String =
+  "-----BEGIN TESTING KEY-----\n" +
+    "MIIEvAIBADANBgkqhkiG9w0BAQEFAASCBKYwggSiAgEAAoIBAQC/utinIDx1hqQv\n" +
+    "puiaqc06aNOwcCDbA6DIeOv8IEViPEXGYsVonBM2XNo+WHpnp2I2C3VVOHU4yqn4\n" +
+    "tr9181hbmhOYKHQrOjyJkmkMr2lmGVvBqG5YVHqKTMrl4BMmJI7dREpC47ELudMo\n" +
+    "cl7BXDnMpQ2waAqqzgwR2MiHRf65D6OjjvrYzOUom/v4AbnE4U0UQad+iHe3xh5C\n" +
+    "/emEPTdkWtRX90FQ/5UHc22CeYkYtINpr0oOhI/kO7CzdhopOmB+pxZOwl5IU/+x\n" +
+    "V3Uf3tvINU+4rarFX7D8A0aDWt9/abN1k7TxvYgydRONZYTBWOTBKQV8nr0IYLup\n" +
+    "vfeu04xlAgMBAAECggEAEFSLy4BVZfU32s8ulK3NyyHOlgKW6dCfSzPxdaISBtH3\n" +
+    "Z3RWOBjDEihKdnD2zAlXth63ubB7W4D3hTWbjSJS7kprTNR1QJFPQrBzvh7arVWP\n" +
+    "mSkNbPyVC16LEZVKTD9k47fDU3stQ0BqmdFT/MgsLCAK0HGsJuwx3vtF6S+vCHgE\n" +
+    "lBOUA1LmjaUpSDQ8O34FryCDK/BzWpKHcqqlUG0hSNHUb3eNWiHNjEd5FphadZ9F\n" +
+    "IjPqt0z5k5pRhIjJZfh7E+BQiCZZAcjanKwz9AtOHvvMeTBV4oujbXbLuG34rTo8\n" +
+    "Nd486CmL+y87D36q7YO7LnzlJ3OIx7kJIjO2IhV9AQKBgQD21ggfc9l1Uznl8d1O\n" +
+    "iVQfX/XsbQb17qDg81C7lqQy4rnVt0HyjpYA4zeTc/QDchJuplu4B3rrzObQ27sP\n" +
+    "/Di9XUDhFAysA7ngIqLEinlSA0UrDoyRtdGc+j1AbXXEMTFS6bTP+VQnNgN7ALVI\n" +
+    "1IuuCPxnhNsnT3XMITBQeyWjhQKBgQDG2ROl+E77gNPH0COqQlPMJkyK5JQoxGGX\n" +
+    "shdlXyGD6ZeUz6vSlJbnmyb3xaCIOGTd78OdQO3meO4XwT6S/gywDA45+keTQmg1\n" +
+    "IlfWRUOvRVrALqHrhorHABy9YmgJdMtAh7j6I94i2xeyG2wn68MvGKnteeNPfwx3\n" +
+    "mBuIqthrYQKBgCbKLc6bixHn+VJMdwXPiPvBPclgvNZLINcZBZflLXqdrKyMNv3i\n" +
+    "MGqFSoeOkks0Uvc2h3VdH5EMyz0JOtVhQp1nmTmFyBQEJeK2LrQKOtSLlQQWLjr7\n" +
+    "wqwTmyqTyQ0C2gh4l6STPwlGcLeUvehrFmRMHzY5Z6M+1nk0wf3zzE9tAoGAeV2E\n" +
+    "4IftrRO0LwCaxBA3lSLLFPrucvNpnWzVWsn1as3n9qvJ8309nZ7U6eV1Va8V4V+1\n" +
+    "xQUcLs8ggt8vkgf9NnYlOL3JcdfWQpfzhJRB+3gZK7NKoLY9fbhT0kN9vEfMxlYQ\n" +
+    "UJwTuLKAg/S4zqTXPKeRD6CVXK/urA/qvj+IWAECgYA40fSpo+90rnnJtBz1vq8I\n" +
+    "b4hx5Ikz85TmwWo5GGpi8JF0LLucO2OhOEciht7yYpq09j0+hQ5tNeAtxy1w29lE\n" +
+    "UImrmXjY9EclhnoFK2W9C+i4i5EnmCR7VudBkTC1X/8dyCxJvsPV0KR0hSF1A+jQ\n" +
+    "YMDZrF1r8vtEmH18+I09Hw==\n" +
+    "-----END TESTING KEY-----\n"
+
+// The same public key, as a JWK's `n` and `e`.
+fn jwk_n() -> String =
+  "v7rYpyA8dYakL6bomqnNOmjTsHAg2wOgyHjr_CBFYjxFxmLFaJwTNlzaPlh6Z6di" +
+    "Ngt1VTh1OMqp-La_dfNYW5oTmCh0Kzo8iZJpDK9pZhlbwahuWFR6ikzK5eATJiSO" +
+    "3URKQuOxC7nTKHJewVw5zKUNsGgKqs4MEdjIh0X-uQ-jo4762MzlKJv7-AG5xOFN" +
+    "FEGnfoh3t8YeQv3phD03ZFrUV_dBUP-VB3NtgnmJGLSDaa9KDoSP5Duws3YaKTpg" +
+    "fqcWTsJeSFP_sVd1H97byDVPuK2qxV-w_ANGg1rff2mzdZO08b2IMnUTjWWEwVjk" +
+    "wSkFfJ69CGC7qb33rtOMZQ"
+
+// A token Node made with the key above (`crypto.sign`), for `kid` k1:
+// issued at 1765000000, expiring an hour later.
+fn node_token() -> String =
+  "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6ImsxIn0.eyJpc3MiOiJo" +
+    "dHRwczovL2lzc3Vlci5leGFtcGxlIiwiYXVkIjoiYXl1LXRlc3QiLCJzdWIiOiJ1" +
+    "c2VyLTEiLCJuYW1lIjoiQXl1IiwiaWF0IjoxNzY1MDAwMDAwLCJleHAiOjE3NjUw" +
+    "MDM2MDB9.l6hdLI0KeCIkIgkxwqDz_ti-0WIs_mHBsUi9s_nBx7a20f3Wlio4N27" +
+    "BYlju5NFe1Hd1vHPoewgprh56Guj6CWBIKFq-5GY98ISXlVCmJtxk7EWR6pXiVHz" +
+    "0DS7bg_5Xblk6EpEkHfU-rX95GNvHjOHeI6RWhuMOYdxSM-aZYU69tUZUVo0TMoG" +
+    "vDrDD6PSCnZq1m8tHsd0XZPD0jBoeXIZzOE-8pYQH8f758EUcyXw8iGMfopmek-s" +
+    "Cw-aeAtCJLbnJb3QYP5eu60HqYjin5-WX5r4OJYJLtkjYs-svyHZqZNF-OQczsoH" +
+    "sF40bM8uJMHqr9b3dbCQWwgiBe08jMg"
+
+// The same claims with `alg: none` and no signature.
+fn none_token() -> String =
+  "eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJpc3MiOiJodHRwczovL2lzc3Vl" +
+    "ci5leGFtcGxlIiwiYXVkIjoiYXl1LXRlc3QiLCJzdWIiOiJ1c2VyLTEiLCJuYW1l" +
+    "IjoiQXl1IiwiaWF0IjoxNzY1MDAwMDAwLCJleHAiOjE3NjUwMDM2MDB9."
+
+// The same claims with `alg: HS256`, signed with HMAC whose key is the
+// public key's PEM: the forgery of algorithm confusion.
+fn hs256_token() -> String =
+  "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6ImsxIn0.eyJpc3MiOiJo" +
+    "dHRwczovL2lzc3Vlci5leGFtcGxlIiwiYXVkIjoiYXl1LXRlc3QiLCJzdWIiOiJ1" +
+    "c2VyLTEiLCJuYW1lIjoiQXl1IiwiaWF0IjoxNzY1MDAwMDAwLCJleHAiOjE3NjUw" +
+    "MDM2MDB9.BP17FyaWv5HybIrB7o4Xe30jYC283vNHJnoyLo6wam8"
+
+// A token signed right whose header has `crit`.
+fn crit_token() -> String =
+  "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIiwiY3JpdCI6WyJleHAiXSwiZXhwIjox" +
+    "fQ.eyJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwiYXVkIjoiYXl1LXRlc" +
+    "3QiLCJzdWIiOiJ1c2VyLTEiLCJuYW1lIjoiQXl1IiwiaWF0IjoxNzY1MDAwMDAwL" +
+    "CJleHAiOjE3NjUwMDM2MDB9.nePBUoB3fpsfSrKveAD7HzY2poEDR9fpF8SKyHpa" +
+    "FBvQgY1OCRHLpD94a-tjLhFmkmKlnFhC5Qb5ZYtuCqtx3lp2fIsqHKDmqgt_wN8h" +
+    "63ILHv1PCwYiisfGk_QKlX51c257LSDUvt0ZT5gJHs8MpEERAWeI0BMQ_llZ9LTD" +
+    "1w4YXC4ZjYrVp3H-cxNCquB64XVhR1OzlUTI34rgcxFYZMNKj71URH4xMx6VRtNJ" +
+    "TkCAk76NnpSXgw7YPI3gbFWfc4FC3D-xO9vSHGNxJjBB1pWsuf_kYQWFJVdeFB7-" +
+    "Z5UlTKCll6fa-mYMzxSgKhiKb_XQvWrEo9YQ3PMD14xqnQ"
+
+// A token signed right whose claims have `exp` twice, the second far later.
+fn duplicate_token() -> String =
+  "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIn0.eyJpc3MiOiJodHRwczovL2lzc3Vl" +
+    "ci5leGFtcGxlIiwiYXVkIjoiYXl1LXRlc3QiLCJleHAiOjE3NjUwMDM2MDAsImV4" +
+    "cCI6OTk5OTk5OTk5OX0.kJw8UwFZvBYqTCcRv4KHHnuMM-MKL7B-0aYRJyTow-4_" +
+    "rTj7WluFOAq8HMRGGseta9JcFZAlH0AiUHFq7iMA2rbHqFuKWT1HcrPyIN06nv-Z" +
+    "6p7SpIqWhy-dRGW4M4aD-9QKU-A6S2oX7fjW_DYPfpFV9vFPIdDkumZ0fVeCr6W0" +
+    "XvjeQuf4dXgajWQxLi9YgbF7K_qFXSLLrnln67KjRv8Zc7e0-JGIWXdLX1WOvvT2" +
+    "2G4cIcNo8I3X8U0N3K0h_Rj8UdGuqemw4QWez6EDzpbWemwbqINFYpObnbTB1Wj_" +
+    "ZhzrodipCQmJyDfXNHVTVOkF8n5RlhSMlZa2nmKotg"

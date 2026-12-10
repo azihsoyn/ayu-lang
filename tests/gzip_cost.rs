@@ -1,0 +1,36 @@
+// What reading many small DEFLATE entries costs (std/zip reads each entry
+// so), counted in instructions. The tables a reader builds run again for
+// every entry, and their loop invariants read whole arrays at each pass:
+// checked at run time, a thousand entries took about 3.2 billion
+// instructions. Proved once and left out (src/std/proved.txt), they take
+// about 0.27 billion. A large input does not show it. If this fails after
+// a change to std/gzip, `AYU_BLESS=1 cargo test --test std_proofs` may be
+// all it needs: a package whose list is stale keeps all its checks.
+mod common;
+use common::*;
+
+const SMALL: &str = r#"
+import "std/gzip"
+
+test "a thousand small entries inflate" {
+  let packed = gzip.deflate("line 12345\n".to_bytes())
+  var k = 0
+  while k < 1000 {
+    assert_eq(gzip.inflate(packed, limit: 100).map(fn(b: Bytes) -> Int { b.len() }), Ok(11))
+    k = k + 1
+  }
+}
+"#;
+
+#[test]
+fn small_inflates_stay_within_their_work() {
+    let dir = std::env::temp_dir().join(format!("ayu-gzip-cost-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("small.ayu");
+    std::fs::write(&file, SMALL).unwrap();
+    // About 270 million today: a fifth more fails.
+    let (ok, out, err) = ayu_cli(&["test", file.to_str().unwrap(), "--max-work", "330000000"]);
+    assert!(ok && out.contains("1 passed"), "{out}{err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

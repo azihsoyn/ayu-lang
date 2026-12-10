@@ -4,6 +4,9 @@ use crate::error::Span;
 
 #[derive(Debug, Clone)]
 pub struct Program {
+    /// `@experimental(markup)` at the top of the file: the experimental
+    /// features it turns on for itself (SPEC §13.9), as written.
+    pub experimental: Vec<(String, Span)>,
     pub imports: Vec<Import>,
     pub items: Vec<Item>,
 }
@@ -245,7 +248,8 @@ pub struct EnumDecl {
 #[derive(Debug, Clone)]
 pub struct Variant {
     pub name: String,
-    /// Payload fields. Names are optional and currently documentation only.
+    /// Payload fields. A named one may be labelled where a value is built
+    /// or taken apart (`Work(how: "fast")`, `Work(how: h)`).
     pub fields: Vec<(Option<String>, TypeExpr)>,
     pub attrs: Vec<Attribute>,
     pub span: Span,
@@ -566,6 +570,9 @@ pub enum PatternKind {
     /// it the pattern is of exactly `front.len()` elements.
     /// In a box, so that a pattern, and what holds one, is no larger for it.
     Seq(Box<SeqPattern>),
+    /// `how: p`, a field of a variant named as its declaration names it
+    /// (`Work(how: h)`): only inside a `Ctor`'s fields.
+    Labelled(String, Box<Pattern>),
 }
 
 #[derive(Debug, Clone)]

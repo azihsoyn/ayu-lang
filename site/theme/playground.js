@@ -10,9 +10,10 @@
 // under the editor, and the page's events are sent back to it.
 //
 // The bar under an editor (Run, Test, Reset, the examples, what the last run
-// did) is itself an Ayu app, site/controls, made with `html.app_with_js`:
+// did) is itself an Ayu app, site/controls, made with `html.program(...).js(...)`:
 // it decides what the bar offers and says, and emits what this script is to
-// do; this script tells it what happened.
+// do; this script tells it what happened. The tour's navigation
+// (site/lessons) and the playground page (site/play) are two more.
 (function () {
   "use strict";
 
@@ -123,20 +124,25 @@
 
   // ------------------------------------------------------------ the bar
 
-  var controls = null; // The bar's module, fetched once for every editor.
+  var modules = {}; // The site's own apps, each fetched once: name -> bytes.
+
+  /** Starts the site's app `name` (playground/<name>.wasm) in `mount`; resolves with it. */
+  function startApp(name, mount, onEmit) {
+    runtime = runtime || import(new URL("playground/ayu.js", root));
+    modules[name] =
+      modules[name] ||
+      fetch(new URL("playground/" + name + ".wasm", root)).then(function (response) {
+        if (!response.ok) throw new Error("no " + name + ".wasm");
+        return response.arrayBuffer();
+      });
+    return Promise.all([runtime, modules[name]]).then(function (loaded) {
+      return loaded[0].start(loaded[1], mount, { onEmit: onEmit });
+    });
+  }
 
   /** Starts the bar's app in `mount`; resolves with it. */
   function startBar(mount, onEmit) {
-    runtime = runtime || import(new URL("playground/ayu.js", root));
-    controls =
-      controls ||
-      fetch(new URL("playground/controls.wasm", root)).then(function (response) {
-        if (!response.ok) throw new Error("no controls.wasm");
-        return response.arrayBuffer();
-      });
-    return Promise.all([runtime, controls]).then(function (loaded) {
-      return loaded[0].start(loaded[1], mount, { onEmit: onEmit });
-    });
+    return startApp("controls", mount, onEmit);
   }
 
   // ------------------------------------------------------------ an editor
@@ -186,7 +192,7 @@
     box.appendChild(preview);
     box.appendChild(output);
 
-    var self = { box: box, onChange: null, onExample: null };
+    var self = { box: box, onChange: null, onExample: null, onRan: null };
     var controlsApp = null; // The bar, once it has started.
     var pending = []; // What to tell the bar once it has.
 
@@ -291,6 +297,7 @@
         else if (done.status !== "ok" && done.status !== "stopped") show(done.message + "\n", true);
         // The bar says how it ended.
         tell("Done", { status: done.status, ms: ms, app: Boolean(done.app) });
+        if ((done.status === "ok" || done.app) && self.onRan) self.onRan();
       });
     }
 
@@ -307,6 +314,11 @@
     self.set = function (text) {
       input.value = text;
       render();
+    };
+    /** Makes `text` the program the editor starts with, and Reset puts back. */
+    self.begin = function (text) {
+      source = text;
+      self.set(text);
     };
     self.get = function () {
       return input.value;
@@ -360,66 +372,121 @@
   // ------------------------------------------------------------- the page
 
   // Runnable blocks: mdBook gives ```ayu,run the classes `language-ayu run`.
+  var editors = [];
   document.querySelectorAll("pre > code.language-ayu.run").forEach(function (code) {
-    editor(code.textContent.replace(/\n$/, "")).attach(code.parentElement);
+    var e = editor(code.textContent.replace(/\n$/, ""));
+    e.attach(code.parentElement);
+    editors.push(e);
   });
 
+  // A tour lesson: its navigation is the app site/lessons, told the lessons
+  // (playground/lessons.json), this one, and those done before (kept in the
+  // browser's storage).
+  var nav = document.querySelector(".ayu-tour-place[data-page]");
+  if (nav) {
+    var DONE = "ayu-tour-done";
+    var done = [];
+    try {
+      done = JSON.parse(localStorage.getItem(DONE) || "[]");
+      if (!Array.isArray(done)) done = [];
+    } catch (e) {
+      done = [];
+    }
+    var lessons = fetch(new URL("playground/lessons.json", root)).then(function (response) {
+      return response.ok ? response.json() : [];
+    });
+    var tour = startApp("lessons", nav, function (message) {
+      if (message.type === "Open") {
+        location.href = new URL(message.value.page + ".html", location.href).href;
+      } else if (message.type === "Remember") {
+        try {
+          localStorage.setItem(DONE, JSON.stringify(message.value.pages));
+        } catch (e) {
+          // Storage may be turned off; the marks then last for the visit.
+        }
+      }
+    });
+    Promise.all([tour, lessons])
+      .then(function (loaded) {
+        var app = loaded[0];
+        app.send({
+          type: "Opened",
+          value: { lessons: loaded[1], page: nav.dataset.page, runs: editors.length > 0, done: done },
+        });
+        editors.forEach(function (e) {
+          e.onRan = function () {
+            app.send({ type: "Ran" });
+          };
+        });
+      })
+      .catch(function () {});
+  }
+
   // The playground page: an editor, the examples, and a link to the code.
+  // Which program the editor starts with, the address that links to it and
+  // the examples are decided by the app site/play; this script does what it
+  // asks and tells it what happened.
   var place = document.getElementById("ayu-playground");
   if (place) {
-    var HELLO =
-      "// Edit this program, then press Run (or Ctrl+Enter).\n" +
-      "fn greet(name: String) -> String = \"hello, ${name}!\"\n\n" +
-      "pub fn main() with Stdio {\n" +
-      "  print(greet(\"ayu\"))\n" +
-      "}\n";
-
-    var encode = function (text) {
-      var bytes = new TextEncoder().encode(text);
-      var binary = "";
-      bytes.forEach(function (b) {
-        binary += String.fromCharCode(b);
-      });
-      return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-    };
-    var decode = function (text) {
-      var binary = atob(text.replace(/-/g, "+").replace(/_/g, "/"));
-      var bytes = Uint8Array.from(binary, function (c) {
-        return c.charCodeAt(0);
-      });
-      return new TextDecoder().decode(bytes);
-    };
-    var fromLink = null;
-    try {
-      var match = /^#code=(.+)$/.exec(location.hash);
-      if (match) fromLink = decode(match[1]);
-    } catch (e) {
-      fromLink = null;
-    }
-
-    var play = editor(fromLink === null ? HELLO : fromLink);
+    var play = editor("");
     play.attach(place);
-    // The address holds the code, so a link to the page is a link to the program.
-    play.onChange = function (text) {
-      history.replaceState(null, "", text === HELLO ? location.pathname : "#code=" + encode(text));
+    var mount = element("div");
+    play.box.after(mount);
+    var page = null; // The app, once it has started.
+    var opened = false; // Whether it has said what the editor starts with.
+    var told = []; // What to tell it once it has.
+    var tellPage = function (type, value) {
+      var message = value === undefined ? { type: type } : { type: type, value: value };
+      if (page) page.send(message);
+      else told.push(message);
     };
-
+    startApp("play", mount, function (message) {
+      var v = message.value;
+      if (message.type === "Load") {
+        // The first program is the one Reset puts back.
+        if (opened) play.set(v.source);
+        else play.begin(v.source);
+        opened = true;
+      } else if (message.type === "Address") {
+        history.replaceState(null, "", v.hash === "" ? location.pathname : v.hash);
+      } else if (message.type === "Offer") {
+        play.offer(v.names);
+      } else if (message.type === "CopyLink") {
+        var copied = navigator.clipboard ? navigator.clipboard.writeText(location.href) : Promise.reject();
+        copied.then(
+          function () {
+            tellPage("Copied", { ok: true });
+          },
+          function () {
+            tellPage("Copied", { ok: false });
+          },
+        );
+      }
+    }).then(
+      function (app) {
+        page = app;
+        told.forEach(function (message) {
+          app.send(message);
+        });
+        told = [];
+      },
+      function (e) {
+        mount.textContent = "the playground could not start: " + e.message;
+      },
+    );
+    tellPage("Opened", { hash: location.hash });
+    play.onChange = function (text) {
+      tellPage("Edited", { source: text });
+    };
+    play.onExample = function (i) {
+      tellPage("Picked", { index: i });
+    };
     fetch(new URL("playground/examples.json", root))
       .then(function (response) {
         return response.ok ? response.json() : [];
       })
       .then(function (examples) {
-        if (examples.length === 0) return;
-        play.onExample = function (i) {
-          var source = examples[i].source;
-          play.set(source);
-          play.onChange(source);
-        };
-        play.offer(
-          examples.map(function (example) {
-            return example.name;
-          }),
-        );
+        if (examples.length > 0) tellPage("Examples", { examples: examples });
       })
       .catch(function () {});
   }

@@ -48,7 +48,8 @@ fn plain(s: String) -> String = s
 fn dump_trait_ref(t: TraitRef) -> String = "${t.name}${at(t.span)}${list(t.args, dump_ty)}"
 
 pub fn dump_program(p: Program) -> String {
-  let imports = p.imports.map(fn(i: Import) -> String { "(import${at(i.span)} ${text(i.path)} ${i.alias})" })
+  let turned_on = p.experimental.map(fn(f: (String, Span)) -> String { "(experimental${at(f.1)} ${f.0})" })
+  let imports = concat(turned_on, p.imports.map(fn(i: Import) -> String { "(import${at(i.span)} ${text(i.path)} ${i.alias})" }))
   let items = p.items.map(fn(it: Item) -> String {
     match it {
       FnItem(f) => dump_fn(f),
@@ -141,6 +142,7 @@ fn dump_pattern(p: Pattern) -> String {
     PBool(b) => "(bool${a} ${b})",
     PStr(s) => "(str${a} ${text(s)})",
     PCtor(n, subs) => "(ctor${a} ${n} ${list(subs, dump_pattern)})",
+    PLabelled(l, x) => "(label${a} ${l} ${dump_pattern(x)})",
     PStruct(n, fields) => {
       let shown = list(fields, fn(f: FieldPat) -> String { "(${f.name}${at(f.span)} ${dump_pattern(f.pat)})" })
       "(struct${a} ${n} ${shown})"

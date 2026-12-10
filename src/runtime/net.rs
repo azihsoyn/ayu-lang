@@ -399,7 +399,7 @@ fn tell_listening<T: Data>(caller: &mut Caller<'_, T>, o: &Outcome) {
     if o.error.is_some() || replaying(caller) {
         return;
     }
-    let Some(listening) = caller.data_mut().host().listening.clone() else {
+    let Some(listening) = caller.data_mut().host().listening() else {
         return;
     };
     let port = SOCKETS

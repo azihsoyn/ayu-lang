@@ -4,7 +4,8 @@
 //! The standard packages are built into the compiler, so what `--verify`
 //! proves of them is the same for every program. `src/std/proved.txt` lists
 //! those checks, each package under a hash of what its proofs rest on: its
-//! own files, those of the standard packages it imports, and the prelude.
+//! own files, those of the standard packages it imports, and the parts of
+//! the prelude its functions reach.
 //! A build of any program leaves them out, as `ayu build --verify` would; a
 //! package whose sources no longer match its hash (edited, and the list not
 //! written again) keeps all of its checks: the hash is of the sources built
@@ -47,12 +48,130 @@ fn imports(src: &str) -> Vec<&str> {
         .collect()
 }
 
+/// The prelude in parts: each declaration at the start of a line with what
+/// follows it up to the next, without comment lines (a comment changes no
+/// proof). A part is keyed by what it declares: `fn` and its name, `impl`
+/// and its first line, or `decl` for a type, a trait or a capability.
+fn prelude_parts() -> &'static [(String, String)] {
+    static PARTS: LazyLock<Vec<(String, String)>> = LazyLock::new(|| {
+        let mut parts: Vec<(String, String)> = Vec::new();
+        for line in crate::PRELUDE.lines() {
+            if line.trim_start().starts_with("//") {
+                continue;
+            }
+            let starts = line.starts_with(|c: char| c.is_ascii_alphabetic() || c == '@');
+            if starts || parts.is_empty() {
+                let head = line.strip_prefix("pub ").unwrap_or(line);
+                let key = if let Some(rest) = head.strip_prefix("fn ") {
+                    let name: String = rest
+                        .chars()
+                        .take_while(|c| c.is_alphanumeric() || *c == '_')
+                        .collect();
+                    format!("fn {name}")
+                } else if head.starts_with("impl") {
+                    head.to_string()
+                } else {
+                    "decl".to_string()
+                };
+                parts.push((key, String::new()));
+            }
+            let text = &mut parts.last_mut().expect("a part").1;
+            text.push_str(line);
+            text.push('\n');
+        }
+        parts
+    });
+    &PARTS
+}
+
+/// The parts of the prelude that the functions named `reached` (prelude
+/// functions, as `TFunc::name` gives them) stand on, hashed into `h`, with
+/// the declarations of types, traits and capabilities, which any may use.
+/// A name no part is found for hashes the whole prelude: what cannot be
+/// placed is taken to rest on everything.
+fn prelude_hash(reached: &[String], h: u64) -> u64 {
+    let parts = prelude_parts();
+    let mut take = vec![false; parts.len()];
+    for (i, (key, _)) in parts.iter().enumerate() {
+        take[i] = key == "decl";
+    }
+    for name in reached {
+        let name = name.split('[').next().unwrap_or(name);
+        let mut found = false;
+        let closure_of = name.split_once('.').map(|(f, _)| f);
+        if let Some(f) = closure_of
+            && parts
+                .iter()
+                .any(|(key, _)| key.strip_prefix("fn ") == Some(f))
+        {
+            // A closure (`array_sort.fn1`): in its function's part.
+            for (i, (key, _)) in parts.iter().enumerate() {
+                if key.strip_prefix("fn ") == Some(f) {
+                    take[i] = true;
+                    found = true;
+                }
+            }
+        } else if let Some((ty, _)) = name.split_once('.') {
+            // A method: every impl for its type.
+            for (i, (key, _)) in parts.iter().enumerate() {
+                if key.starts_with("impl")
+                    && key
+                        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                        .any(|w| w == ty)
+                {
+                    take[i] = true;
+                    found = true;
+                }
+            }
+        } else {
+            for (i, (key, _)) in parts.iter().enumerate() {
+                if key.strip_prefix("fn ") == Some(name) {
+                    take[i] = true;
+                    found = true;
+                }
+            }
+        }
+        if !found {
+            return fnv(crate::PRELUDE.as_bytes(), h);
+        }
+    }
+    let mut h = h;
+    for (i, (_, text)) in parts.iter().enumerate() {
+        if take[i] {
+            h = fnv(text.as_bytes(), h);
+        }
+    }
+    h
+}
+
+/// The prelude functions a list names that no part of the prelude is
+/// found for: each makes its package's hash cover the whole prelude, so a
+/// change anywhere in it makes the list stale for that package.
+#[doc(hidden)]
+pub fn unplaced(list: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in list.lines() {
+        if let Some((_, _, reached)) = line.strip_prefix("package ").and_then(header) {
+            for name in reached {
+                let h = prelude_hash(std::slice::from_ref(&name), 1);
+                if h == fnv(crate::PRELUDE.as_bytes(), 1) {
+                    out.push(name);
+                }
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
 /// What a package's proofs rest on, hashed: its files, those of the
-/// standard packages it imports (and theirs), and the prelude.
-pub fn source_hash(package: &str) -> Option<u64> {
+/// standard packages it imports (and theirs), and the parts of the prelude
+/// in `reached` (see [`prelude_hash`]).
+pub fn source_hash(package: &str, reached: &[String]) -> Option<u64> {
     let mut seen = vec![package.to_string()];
     let mut i = 0;
-    let mut h = fnv(crate::PRELUDE.as_bytes(), 0xcbf2_9ce4_8422_2325);
+    let mut h = prelude_hash(reached, 0xcbf2_9ce4_8422_2325);
     while i < seen.len() {
         let files = crate::package::std_files(&seen[i])?;
         h = fnv(seen[i].as_bytes(), h);
@@ -83,18 +202,81 @@ fn read(list: &str) -> HashSet<Key> {
     let mut current = false;
     for line in list.lines() {
         if let Some(rest) = line.strip_prefix("package ") {
-            let mut parts = rest.split(' ');
-            let (Some(path), Some(hash)) = (parts.next(), parts.next()) else {
+            let Some((path, hash, reached)) = header(rest) else {
                 current = false;
                 continue;
             };
-            current = source_hash(path).map(|h| format!("{h:016x}")).as_deref() == Some(hash);
+            current = source_hash(path, &reached)
+                .map(|h| format!("{h:016x}"))
+                .as_deref()
+                == Some(hash);
         } else if current
             && let [func, kind, n, text] = line.splitn(4, '\t').collect::<Vec<_>>()[..]
             && let Ok(n) = n.parse()
         {
             out.insert((func.to_string(), kind.to_string(), text.to_string(), n));
         }
+    }
+    out
+}
+
+/// A package's line, after `package `: its path, its hash, and the prelude
+/// functions it reaches (`prelude=a,b`).
+fn header(rest: &str) -> Option<(&str, &str, Vec<String>)> {
+    let mut parts = rest.split(' ');
+    let (path, hash) = (parts.next()?, parts.next()?);
+    let reached = match parts.next() {
+        Some(r) => r
+            .strip_prefix("prelude=")?
+            .split(',')
+            .filter(|n| !n.is_empty())
+            .map(str::to_string)
+            .collect(),
+        None => Vec::new(),
+    };
+    Some((path, hash, reached))
+}
+
+/// The prelude functions each standard package's functions reach, through
+/// the calls of the typed program (those the compiler adds included), by
+/// name, sorted.
+fn reached_prelude(prog: &TProgram) -> HashMap<String, Vec<String>> {
+    let mut out = HashMap::new();
+    for path in crate::package::std_paths() {
+        let mut seen = vec![false; prog.funcs.len()];
+        let mut stack: Vec<usize> = (0..prog.funcs.len())
+            .filter(|&i| prog.funcs[i].package == path && !prog.funcs[i].prelude)
+            .collect();
+        let mut names = std::collections::BTreeSet::new();
+        while let Some(i) = stack.pop() {
+            if std::mem::replace(&mut seen[i], true) {
+                continue;
+            }
+            let f = &prog.funcs[i];
+            // By the name declared, without the instance's type arguments
+            // (`Map.get[String, Int]` is `Map.get`), which may hold spaces.
+            if f.prelude {
+                names.insert(f.name.split('[').next().unwrap_or(&f.name).to_string());
+            }
+            let contracts = f
+                .requires
+                .iter()
+                .chain(&f.ensures)
+                .chain(&f.same)
+                .map(|(_, e)| e);
+            for body in std::iter::once(&f.body).chain(contracts).chain(&f.trusted) {
+                crate::verify::each_expr(body, &mut |e| match &e.kind {
+                    TExprKind::Call(Callee::Func(g), _)
+                    | TExprKind::Spawn {
+                        callee: Callee::Func(g),
+                        ..
+                    }
+                    | TExprKind::MakeClosure { func: g, .. } => stack.push(*g),
+                    _ => {}
+                });
+            }
+        }
+        out.insert(path.to_string(), names.into_iter().collect());
     }
     out
 }
@@ -194,7 +376,9 @@ pub fn generate() -> Result<String, String> {
         .chain(["pub fn main() {}\n".to_string()])
         .collect();
     let mut found: Result<Vec<(String, Key)>, String> = Ok(Vec::new());
+    let mut reached = HashMap::new();
     crate::check_with_before(&src, crate::Mode::Build, |prog| {
+        reached = reached_prelude(prog);
         found = crate::verify::verify_std(prog).map(|goals| {
             let proved = crate::verify::proved_sites(prog, &goals);
             let keys = keys(prog);
@@ -210,8 +394,9 @@ pub fn generate() -> Result<String, String> {
         "# The checks of the standard packages that `--verify` proves (see src/std_proofs.rs).\n# Generated: AYU_BLESS=1 cargo test --test std_proofs -- --ignored\n",
     );
     for path in crate::package::std_paths() {
-        let hash = source_hash(path).expect("a standard package");
-        text += &format!("package {path} {hash:016x}\n");
+        let names = reached.get(path).cloned().unwrap_or_default();
+        let hash = source_hash(path, &names).expect("a standard package");
+        text += &format!("package {path} {hash:016x} prelude={}\n", names.join(","));
         for (_, (func, kind, check, n)) in found.iter().filter(|(p, _)| p == path) {
             text += &format!("{func}\t{kind}\t{n}\t{check}\n");
         }
@@ -226,10 +411,15 @@ pub fn stale(list: &str) -> Vec<String> {
     let mut named = Vec::new();
     for line in list.lines() {
         if let Some(rest) = line.strip_prefix("package ") {
-            let mut parts = rest.split(' ');
-            let (path, hash) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+            let Some((path, hash, reached)) = header(rest) else {
+                continue;
+            };
             named.push(path.to_string());
-            if source_hash(path).map(|h| format!("{h:016x}")).as_deref() != Some(hash) {
+            if source_hash(path, &reached)
+                .map(|h| format!("{h:016x}"))
+                .as_deref()
+                != Some(hash)
+            {
                 out.push(path.to_string());
             }
         }

@@ -185,7 +185,7 @@ pub(super) fn link<T: Data>(linker: &mut Linker<T>) -> Result<()> {
             "ayu:env",
             "arg_count",
             move |mut caller: Caller<'_, T>| -> wasmtime::Result<i64> {
-                let n = caller.data_mut().host().args.len() as i64;
+                let n = caller.data_mut().host().args().len() as i64;
                 Ok(host_call(&mut caller, "env.arg_count", nothing, || value(n))?.ret)
             },
         )
@@ -197,7 +197,7 @@ pub(super) fn link<T: Data>(linker: &mut Linker<T>) -> Result<()> {
             |mut caller: Caller<'_, T>, i: i64| -> wasmtime::Result<i64> {
                 let arg = usize::try_from(i)
                     .ok()
-                    .and_then(|i| caller.data_mut().host().args.get(i).cloned())
+                    .and_then(|i| caller.data_mut().host().args().get(i).cloned())
                     .unwrap_or_default();
                 leaving_call(
                     &mut caller,

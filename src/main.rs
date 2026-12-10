@@ -24,6 +24,11 @@ usage:
           [-- program args...]                  (what `args()` returns)
   ayu replay <file.ayurec> [--trace[=file]] [--profile[=file]]
                                                 (replay a recorded run, without the network)
+  ayu dev [<server>] [--page <page>] [--port N] [--to <host:port>]
+                                                (run the server again on each save that checks;
+                                                 with a page, serve it on 127.0.0.1:N (3000),
+                                                 pass the rest on to the server (127.0.0.1:8080),
+                                                 and reload the page after each rebuild)
   ayu replay <file.ayurec> --list [--json]     (the recorded calls a counterfactual replay
                                                  can change, and their selectors)
   ayu replay <file.ayurec> [--override <selector>=<value>]... [--inject <selector>=<fault>]...
@@ -1085,6 +1090,7 @@ fn real_main() -> Result<()> {
             Ok(())
         }
         Some("why") => why(&args[1..]),
+        Some("dev") => dev(&args[1..]),
         Some("caps") => {
             let json = args[1..].iter().any(|a| a == "--json");
             let rest: Vec<&String> = args[1..].iter().filter(|a| *a != "--json").collect();
@@ -1525,6 +1531,37 @@ fn counterfactual(args: &[String]) -> Result<()> {
 
 /// `ayu why`: replays a recording on the program built with the `ayu:why`
 /// hooks, and explains a value from the log they write (see `ayu::why`).
+/// `ayu dev [<server>] [--page <page>] [--port N] [--to <host:port>]`.
+fn dev(args: &[String]) -> Result<()> {
+    let mut opts = ayu::dev::Options {
+        server: None,
+        page: None,
+        port: 3000,
+        to: "127.0.0.1:8080".to_string(),
+    };
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--page" => opts.page = Some(PathBuf::from(it.next().context(USAGE)?)),
+            "--port" => {
+                opts.port = it
+                    .next()
+                    .context(USAGE)?
+                    .parse()
+                    .context("--port takes a number")?
+            }
+            "--to" => opts.to = it.next().context(USAGE)?.clone(),
+            f if f.starts_with("--") => bail!("unknown flag {f}\n{USAGE}"),
+            _ if opts.server.is_none() => opts.server = Some(PathBuf::from(a)),
+            _ => bail!("{USAGE}"),
+        }
+    }
+    if opts.server.is_none() && opts.page.is_none() {
+        bail!("ayu dev runs a server, a page (--page), or both\n{USAGE}");
+    }
+    ayu::dev::run(opts).map_err(|e| anyhow::anyhow!(e))
+}
+
 fn why(args: &[String]) -> Result<()> {
     use ayu::why::{Target, find, tree};
     let mut json = false;

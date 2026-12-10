@@ -26,6 +26,8 @@ pub mod db;
 pub mod dbcheck;
 pub mod derive;
 pub mod derived;
+#[cfg(feature = "run")]
+pub mod dev;
 pub mod diff;
 pub mod dirs;
 pub mod effects;

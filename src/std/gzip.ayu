@@ -108,7 +108,9 @@ pub fn crc32(data: Bytes) -> Int = crc_of(crc_table(), data, 0, data.len())
 // ---------------------------------------------------------------- the file
 
 // Where the DEFLATE data of the member at `pos` starts: after its header.
-fn header(data: Bytes, pos: Int, crcs: Array[Int]) -> Result[Int, Error] {
+fn header(data: Bytes, pos: Int, crcs: Array[Int]) -> Result[Int, Error]
+  requires 0 <= pos && pos <= data.len()
+{
   let n = data.len()
   if pos + 2 <= n && (data.at(pos) != 31 || data.at(pos + 1) != 139) || pos + 1 == n && data.at(pos) != 31 {
     return Err(Damaged("what follows a member is not gzip"))
@@ -132,11 +134,20 @@ fn header(data: Bytes, pos: Int, crcs: Array[Int]) -> Result[Int, Error] {
       return Err(Truncated)
     }
     i = i + 2 + data.at(i) + data.at(i + 1) * 256
+    // (What a header that ends past the data is, as below.)
+    if i > n {
+      return Err(Truncated)
+    }
   }
   // A file name, then a comment: each up to a zero byte.
   var texts = flags.bit_and(8) / 8 + flags.bit_and(16) / 16
-  while texts > 0 {
-    while i < n && data.at(i) != 0 {
+  // (Each text ends at most one past the data.)
+  while texts > 0
+    invariant 0 <= texts && texts <= 2 && 0 <= i && i <= n + 2 - texts
+  {
+    while i < n && data.at(i) != 0
+      invariant 0 <= i && i <= n + 2 - texts
+    {
       i = i + 1
       if i - pos > max_header() {
         return Err(Damaged("a header longer than 1 MiB"))
@@ -166,14 +177,20 @@ fn header(data: Bytes, pos: Int, crcs: Array[Int]) -> Result[Int, Error] {
 fn max_header() -> Int = 1048576
 
 // The four bytes at `at`, the lowest first.
-fn le32(data: Bytes, at: Int) -> Int = data.at(at) + data.at(at + 1) * 256 + data.at(at + 2) * 65536 + data.at(at + 3) * 16777216
+fn le32(data: Bytes, at: Int) -> Int
+  requires 0 <= at && at <= data.len() - 4
+  = data.at(at) + data.at(at + 1) * 256 + data.at(at + 2) * 65536 + data.at(at + 3) * 16777216
 
 // CRC-32 (the polynomial 0xEDB88320, as gzip, zip and PNG use it): for each
 // byte, what eight steps of it do.
-fn crc_table() -> Array[Int] {
+fn crc_table() -> Array[Int]
+  ensures result.len() == 256
+{
   var table = Array.filled(256, 0)
   var b = 0
-  while b < 256 {
+  while b < 256
+    invariant 0 <= b && table.len() == 256
+  {
     var c = b
     var k = 0
     while k < 8 {
@@ -193,9 +210,15 @@ fn crc_of(table: Array[Int], data: Bytes, from: Int, to: Int) -> Int = crc_updat
 // from `from` up to `to`.
 fn crc_update(table: Array[Int], c: Int, data: Bytes, from: Int, to: Int) -> Int {
   var sum = c
-  var i = from
-  while i < to {
-    sum = table.at(sum.bit_xor(data.at(i)).bit_and(255)).bit_xor(sum.shift_right(8))
+  // (Only the bytes `data` has; the table has 256 entries.)
+  var i = if from < 0 { 0 } else { from }
+  let end = if to > data.len() { data.len() } else { to }
+  while i < end {
+    let entry = match table.get(sum.bit_xor(data.at(i)).bit_and(255)) {
+      Some(e) => e
+      None => 0
+    }
+    sum = entry.bit_xor(sum.shift_right(8))
     i = i + 1
   }
   sum
@@ -227,16 +250,22 @@ struct Fixed {
 fn fixed() -> Fixed {
   var lengths = Array.filled(320, 8)
   var i = 144
-  while i < 256 {
+  while i < 256
+    invariant 144 <= i && i <= 256 && lengths.len() == 320
+  {
     lengths = lengths.set(i, 9)
     i = i + 1
   }
-  while i < 280 {
+  while i < 280
+    invariant 256 <= i && i <= 280 && lengths.len() == 320
+  {
     lengths = lengths.set(i, 7)
     i = i + 1
   }
   i = 288
-  while i < 320 {
+  while i < 320
+    invariant 288 <= i && i <= 320 && lengths.len() == 320
+  {
     lengths = lengths.set(i, 5)
     i = i + 1
   }
@@ -343,7 +372,9 @@ struct Own {
 // then the code lengths of a code (of 19 symbols, in an order of its own),
 // in which the code lengths of the two codes are written, one after the
 // other, with symbols for a length said again and for runs of zeros.
-fn block_codes(data: Bytes, at: Int, bits: Int, held: Int) -> Result[Own, Error] {
+fn block_codes(data: Bytes, at: Int, bits: Int, held: Int) -> Result[Own, Error]
+  requires 0 <= at && 0 <= held && held <= 64
+{
   let n = data.len()
   var pos = at
   var buf = bits
@@ -367,8 +398,12 @@ fn block_codes(data: Bytes, at: Int, bits: Int, held: Int) -> Result[Own, Error]
   let order = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
   var of_lengths = Array.filled(19, 0)
   var i = 0
-  while i < firsts {
-    while have <= 48 && pos < n {
+  while i < firsts
+    invariant 0 <= i && 0 <= pos && 0 <= have && have <= 64 && of_lengths.len() == 19
+  {
+    while have <= 48 && pos < n
+      invariant 0 <= pos && 0 <= have && have <= 56
+    {
       buf = buf.bit_or(data.at(pos).shift_left(have))
       pos = pos + 1
       have = have + 8
@@ -1402,7 +1437,7 @@ fn code_lengths(counts: Array[Int], count: Int, limit: Int) -> Array[Int] {
     }
     s = s + 1
   }
-  keys = sorted(keys)
+  keys = keys.sort()
   let n = keys.len()
   // The depth of each in Huffman's tree, worked out in place (Moffat and
   // Katajainen): the weights of the nodes, then their parents, then depths.
@@ -1498,24 +1533,6 @@ fn code_lengths(counts: Array[Int], count: Int, limit: Int) -> Array[Int] {
     l = l + 1
   }
   lengths
-}
-
-// `keys`, the least first. (A few hundred at most: each is put in its place
-// among those before it.)
-fn sorted(keys: Array[Int]) -> Array[Int] {
-  var a = keys
-  var i = 1
-  while i < a.len() {
-    let k = a.at(i)
-    var j = i
-    while j > 0 && a.at(j - 1) > k {
-      a = a.set(j, a.at(j - 1))
-      j = j - 1
-    }
-    a = a.set(j, k)
-    i = i + 1
-  }
-  a
 }
 
 // The codes of the lengths `lengths`, numbered as `codes` numbers them, each

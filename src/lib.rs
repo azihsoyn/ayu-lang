@@ -44,6 +44,7 @@ pub mod linear;
 pub mod lint;
 pub mod log;
 #[cfg(feature = "runner")]
+pub mod lsp;
 pub mod mcp;
 pub mod module;
 pub mod owners;

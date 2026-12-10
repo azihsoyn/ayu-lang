@@ -5457,7 +5457,7 @@ command and flag there has a row, and a row that `ayu` does not have yet says *(
 | `ayu mcp` | The toolchain as a Model Context Protocol server for AI agents (§12.10) |
 | `ayu get [host/owner/repo[@vX.Y.Z]]...` | Add or update dependencies in `ayu.toml`, fetch them and write `ayu.lock` (§13.2) |
 | `ayu version [--changes \| --experimental]` | The compiler's version and the language versions it compiles; `--changes` lists the changes gated by language version (§13.7), `--experimental` the experimental features (§13.9) |
-| `ayu lsp` *(later)* | Language server over stdio (§12.6) |
+| `ayu lsp` | Language server over stdio: diagnostics, definitions, references, hover and symbols (§12.6) |
 | `ayu deps [--path]` *(later)* | Dependency graph (§13.4) |
 | `ayu impact` *(later)* | Impact of a change (§13.4) |
 | `ayu mod verify` / `vendor` *(later)* | Dependency integrity and vendoring (§13.2) |
@@ -6146,22 +6146,65 @@ n_plus_one = "allow"
   http_mock  = { path = "tools/http_mock.wasm", grant = ["Net"] }
   ```
 
-### 12.6 Language server *(later)*
+### 12.6 Language server
 
-`ayu lsp` speaks the Language Server Protocol over stdio. It reuses the compiler's front end,
-so it reports exactly the same diagnostics as `check` and `lint`.
+`ayu lsp` speaks the Language Server Protocol over stdio. It answers from the compiler's
+front end, so it reports the same errors as `check` and the same findings as `lint`.
 
-- Diagnostics as you type, with quick fixes taken from the `fixes` of `lint --json` (§12)
-- Hover showing types, effects and contracts
-- Go to definition, find references and rename
-- Completion that respects capabilities: only functions callable under the current `with`
-  clause are offered
-- Formatting via `fmt`
-- Typed holes (§7.3): hovering `?name` shows the expected type, the allowed effects and the
-  bindings in scope. A code action can ask `fill` to fill it in.
+- **Diagnostics** when a file is opened, changed or saved: the compiler's error, or, when
+  there is none, the linter's findings as warnings (a rule set to `deny` is an error),
+  each with its rule's code. A file in a module (an `ayu.toml` is in its directory or
+  above) is checked with the other files of its directory, which are one package, and an
+  error in another file is reported on that file. A file elsewhere is checked alone.
+- **Go to definition** and **find references**, for functions, methods, variables,
+  parameters, types and variants. A call is followed to the function the type checker
+  chose, so `a.len()` goes to the `len` of `a`'s type; a type or a variant is found by
+  its name.
+- **Hover**: a function's signature as the compiler reads it, with its capabilities
+  (`with Net`) and its `requires` and `ensures`; a type's declaration; the line that
+  declares a variable; and the comment written above the declaration. A function of a
+  standard package shows its signature (its source is inside the compiler, so there is
+  no file to go to).
+- **Symbols** of a file and of the program: functions, methods, tests, structs, enums
+  and their variants, traits and capabilities.
 
-For AI agents, the same queries are also available without an editor through
-`check --json` and `ayu query` *(later)*.
+A file is read as it is on disk: what an editor has not saved yet is not seen.
+
+Not yet:
+
+- quick fixes taken from the `fixes` of `lint --json` (§12), rename, and formatting via
+  `fmt` *(later)*
+- completion that respects capabilities: only functions callable under the current
+  `with` clause are offered *(later)*
+- the type of any expression on hover, and definitions of struct fields *(later)*
+- typed holes (§7.3): hovering `?name` shows the expected type, the allowed effects and
+  the bindings in scope, and a code action asks `fill` to fill it in *(later)*
+- text an editor has not saved *(later)*
+
+**In Claude Code.** The repository is a plugin marketplace with one plugin, `ayu`, which
+starts `ayu lsp` for `.ayu` files. With `ayu` on the `PATH`:
+
+```text
+/plugin marketplace add azihsoyn/ayu-lang
+/plugin install ayu@ayu-lang
+```
+
+Claude then gets the compiler's errors after each edit of an Ayu file, and can ask where
+a name is defined and where it is used instead of searching the text. The plugin is the
+files under `editors/claude-code`; another editor starts the same command:
+
+```json
+{
+  "ayu": {
+    "command": "ayu",
+    "args": ["lsp"],
+    "extensionToLanguage": { ".ayu": "ayu" }
+  }
+}
+```
+
+For AI agents without an editor, the same knowledge is in `ayu mcp` (§12.10) and
+`check --json`; `ayu query` *(later)*.
 
 ### 12.7 Tracing and profiling
 
@@ -11139,7 +11182,9 @@ shows what makes the language different. The features are then deepened afterwar
    closures, `<` on strings, contracts for `Map`. `Panic` and `Diverge` become tracked
    effects.
 11. **Interop stage 2.** Relocatable objects, linking with `wasm-ld`, and `bindgen`.
-12. **Language server.** `ayu lsp`.
+12. **Language server.** `ayu lsp` (§12.6).
+    - done: diagnostics, definitions, references, hover, symbols; a Claude Code plugin
+    - remaining: quick fixes, rename, formatting, completion, unsaved text
 13. **The browser**:
      - done: a JS host for the imports, `ayu build --target web` (§10.4); `ayu build --exe`,
        one executable for servers and containers (§12.9);

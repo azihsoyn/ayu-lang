@@ -96,6 +96,9 @@ usage:
   ayu fmt [--check] [path...]                   (format .ayu files in place; directories
                                                  recursively, `.` by default; --check only
                                                  lists the files that would change)
+  ayu lsp                                       (a language server on stdio: diagnostics,
+                                                 definitions, references, hover and symbols
+                                                 for an editor or an agent)
   ayu mcp                                       (a Model Context Protocol server on stdio:
                                                  check, verify, coverage, diff, compat, test,
                                                  lint, caps, why, endpoints, symbols,
@@ -969,6 +972,14 @@ fn real_main() -> Result<()> {
             } else {
                 println!("{input}: filled {} hole(s)", filled.len());
             }
+            Ok(())
+        }
+        Some("lsp") => {
+            if args.len() > 1 {
+                bail!("{USAGE}");
+            }
+            let stdin = std::io::stdin();
+            ayu::lsp::serve(stdin.lock(), std::io::stdout())?;
             Ok(())
         }
         Some("mcp") => {

@@ -7429,9 +7429,11 @@ sum a list    15.36 µs    2.6%          1          8        14611
     in a function value, and not in a function the bench calls. `measure` is an
     expression of type `()`, and a name like any other where a block cannot follow it
     (`if measure { ... }`).
-- **Rounds.** `ayu bench` first runs the body once, and from each run's time works out how
-  many rounds the next should take, until a run takes long enough (as Go's `testing`
-  does). It then takes `--samples N` runs of that many rounds (5), which together take
+- **Rounds.** `ayu bench` first runs the body once to warm up, unmeasured, then once
+  more, and from each run's time works out how many rounds the next should take, until a
+  run takes long enough (as Go's `testing` does). A single round that takes long enough
+  is run once more before it decides, so that one pause of the machine does not leave a
+  fast body at one round. It then takes `--samples N` runs of that many rounds (5), which together take
   about `--time MS` (1000), and reports the median. `±` is half the range of the middle
   half of the samples, as a share of the median: a difference smaller than that says
   nothing. Each run is a fresh instance of the module, so the preparation runs again

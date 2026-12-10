@@ -54,12 +54,9 @@ fn routes(req: http.Request) -> http.Response {
   }
 }
 
-// `guarded`, for a handler that prints.
-fn api_guard(req: http.Request, next: fn(http.Request) -> http.Response with Stdio) -> http.Response with Stdio = guarded(req, next)
-
 // The first is the outermost.
 fn around() -> Array[fn(http.Request, fn(http.Request) -> http.Response with Stdio) -> http.Response with Stdio] =
-  [logged, no_sniff, http.under("/api", api_guard)]
+  [logged, no_sniff, http.under("/api", guarded)]
 
 fn app() -> fn(http.Request) -> http.Response with Stdio = http.wrap(routes, around())
 

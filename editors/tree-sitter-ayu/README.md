@@ -12,11 +12,13 @@ in its place, such as `import` or `impl`) is told by its neighbours, in
 
 ## Using it
 
-From Rust:
+From Rust, copy `Cargo.toml`, `bindings/`, `src/` and `queries/` into the project and depend
+on the copy. Cargo cannot take the crate as a git dependency: this repository's objects are
+SHA-256, which cargo does not fetch.
 
 ```toml
 [dependencies]
-tree-sitter-ayu = { git = "https://github.com/azihsoyn/ayu-lang" }
+tree-sitter-ayu = { path = "vendor/tree-sitter-ayu" }
 ```
 
 ```rust

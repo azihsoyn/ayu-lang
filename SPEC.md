@@ -6172,9 +6172,11 @@ front end, so it reports the same errors as `check` and the same findings as `li
   its name.
 - **Hover**: a function's signature as the compiler reads it, with its capabilities
   (`with Net`) and its `requires` and `ensures`; a type's declaration; the line that
-  declares a variable; and the comment written above the declaration. A function of a
+  declares a variable, and the type the checker gave it (`xs: Array[Int]`), which the
+  source seldom writes; and the comment written above the declaration. A function of a
   standard package shows its signature (its source is inside the compiler, so there is
-  no file to go to).
+  no file to go to). A variable of a generic function has a type for each use of the
+  function, so none is shown; one declared inside a closure is not found yet.
 - **Symbols** of a file and of the program: functions, methods, tests, structs, enums
   and their variants, traits and capabilities.
 

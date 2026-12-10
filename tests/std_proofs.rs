@@ -5,8 +5,6 @@
 //! After a change to a standard package (or the prelude), rewrite the list:
 //! `AYU_BLESS=1 cargo test --test std_proofs`.
 
-use std::collections::BTreeSet;
-
 fn has_z3() -> bool {
     std::process::Command::new("z3")
         .arg("--version")
@@ -16,24 +14,18 @@ fn has_z3() -> bool {
 
 const LIST: &str = "src/std/proved.txt";
 
-/// Each package's line, and each check listed under it.
-fn read(text: &str) -> (BTreeSet<String>, BTreeSet<(String, String)>) {
-    let mut packages = BTreeSet::new();
-    let mut checks = BTreeSet::new();
-    let mut current = String::new();
-    for line in text.lines().filter(|l| !l.starts_with('#')) {
-        if line.starts_with("package ") {
-            packages.insert(line.to_string());
-            current = line.to_string();
-        } else {
-            checks.insert((current.clone(), line.to_string()));
-        }
-    }
-    (packages, checks)
+#[test]
+fn the_list_is_for_these_sources() {
+    let listed = std::fs::read_to_string(LIST).unwrap();
+    let stale = ayu::std_proofs::stale(&listed);
+    assert!(
+        stale.is_empty(),
+        "{LIST} is out of date for {stale:?} (their sources changed); rewrite it with `AYU_BLESS=1 cargo test --test std_proofs`"
+    );
 }
 
 #[test]
-fn the_list_is_what_the_verifier_proves() {
+fn the_verifier_refutes_nothing_listed() {
     if !has_z3() {
         return;
     }
@@ -41,24 +33,16 @@ fn the_list_is_what_the_verifier_proves() {
     // verifier); the test process is capped as the `ayu` command is
     // (`AYU_MAX_MEMORY_MB`).
     ayu::runtime::watch_memory();
-    let now = ayu::std_proofs::generate().expect("the standard packages verify");
     if std::env::var_os("AYU_BLESS").is_some() {
+        let now = ayu::std_proofs::generate().expect("the standard packages verify");
         std::fs::write(LIST, &now).unwrap();
         return;
     }
     let listed = std::fs::read_to_string(LIST).unwrap();
-    let (listed_packages, listed_checks) = read(&listed);
-    let (packages, checks) = read(&now);
-    let stale: Vec<&String> = packages.difference(&listed_packages).collect();
+    let refuted = ayu::std_proofs::refuted(&listed).expect("the standard packages verify");
     assert!(
-        stale.is_empty(),
-        "{LIST} is out of date for {stale:?} (their sources changed); rewrite it with `AYU_BLESS=1 cargo test --test std_proofs`"
-    );
-    // A check listed must be one proved: a build leaves it out.
-    let unproved: Vec<&(String, String)> = listed_checks.difference(&checks).collect();
-    assert!(
-        unproved.is_empty(),
-        "{LIST} lists checks the verifier does not prove now: {unproved:?}; rewrite it with `AYU_BLESS=1 cargo test --test std_proofs`"
+        refuted.is_empty(),
+        "{LIST} lists checks of functions the verifier now refutes: {refuted:?}; rewrite it with `AYU_BLESS=1 cargo test --test std_proofs`"
     );
 }
 

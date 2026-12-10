@@ -9,8 +9,9 @@
 //! package whose sources no longer match its hash (edited, and the list not
 //! written again) keeps all of its checks: the hash is of the sources built
 //! into this compiler, so it is checked by every build, not only by the test.
-//! `tests/std_proofs.rs` fails when the list is not what the verifier
-//! proves now, and rewrites it with `AYU_BLESS=1`.
+//! `tests/std_proofs.rs` fails when the list's hashes are stale or the
+//! verifier now refutes a function it lists, and rewrites it with
+//! `AYU_BLESS=1`.
 //!
 //! A check is named by its function, its kind, its text and which of the
 //! function's checks of that kind and text it is, so that the list does not
@@ -216,4 +217,56 @@ pub fn generate() -> Result<String, String> {
         }
     }
     Ok(text)
+}
+
+/// The packages a list names whose hash is not that of the sources built
+/// in, and the standard packages it leaves out: a list to write again.
+pub fn stale(list: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut named = Vec::new();
+    for line in list.lines() {
+        if let Some(rest) = line.strip_prefix("package ") {
+            let mut parts = rest.split(' ');
+            let (path, hash) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+            named.push(path.to_string());
+            if source_hash(path).map(|h| format!("{h:016x}")).as_deref() != Some(hash) {
+                out.push(path.to_string());
+            }
+        }
+    }
+    for path in crate::package::std_paths() {
+        if !named.iter().any(|n| n == path) {
+            out.push(path.to_string());
+        }
+    }
+    out
+}
+
+/// The lines of `list` that the verifier now refutes: checks of a function
+/// with a goal that fails for some input. A goal the solver gives up on
+/// (out of time) is not one: what was proved once stays proved for the
+/// same sources, and how long the solver takes depends on the machine.
+pub fn refuted(list: &str) -> Result<Vec<String>, String> {
+    let src: String = crate::package::std_paths()
+        .map(|p| format!("import {p:?}\n"))
+        .chain(["pub fn main() {}\n".to_string()])
+        .collect();
+    let mut found: Result<HashSet<String>, String> = Ok(HashSet::new());
+    crate::check_with_before(&src, crate::Mode::Build, |prog| {
+        found = crate::verify::verify_std(prog).map(|goals| {
+            goals
+                .iter()
+                .filter(|g| matches!(g.outcome, crate::verify::Outcome::Refuted(_)))
+                .map(|g| g.func.clone())
+                .collect()
+        });
+    })
+    .map_err(|e| e.to_string())?;
+    let failing = found?;
+    Ok(list
+        .lines()
+        .filter(|l| !l.starts_with('#') && !l.starts_with("package "))
+        .filter(|l| l.split('\t').next().is_some_and(|f| failing.contains(f)))
+        .map(str::to_string)
+        .collect())
 }

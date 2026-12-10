@@ -2631,8 +2631,10 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
     of its checks. A `requires` goes only where every caller is a standard package's
     function outside a closure or a test: the program's own calls are not verified.
     `ayu check --verify` still sees every check, since its proofs build on them.
-    `tests/std_proofs.rs` fails when the list is stale or names a check the verifier
-    does not prove now; `AYU_BLESS=1 cargo test --test std_proofs` rewrites it.
+    `tests/std_proofs.rs` fails when the list is stale, or when the verifier now refutes
+    a function it lists (one it only runs out of time on is not refuted: what was proved
+    stays proved for the same sources); `AYU_BLESS=1 cargo test --test std_proofs`
+    rewrites it.
   - `ayu check --json --verify` adds the goals to the JSON report (§7.3), and exits 1
     if any might fail:
 

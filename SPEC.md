@@ -6290,7 +6290,8 @@ front end, so it reports the same errors as `check` and the same findings as `li
   source seldom writes; and the comment written above the declaration. A function of a
   standard package shows its signature (its source is inside the compiler, so there is
   no file to go to). A variable of a generic function has a type for each use of the
-  function, so none is shown; one declared inside a closure is not found yet.
+  function, so none is shown. Inside a closure, its parameters and its own variables are
+  found like any others, and a variable it captures leads to the declaration outside.
 - **Symbols** of a file and of the program: functions, methods, tests, structs, enums
   and their variants, traits and capabilities.
 

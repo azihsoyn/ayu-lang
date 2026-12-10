@@ -6367,12 +6367,14 @@ OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318 ayu run app.ayu   # send to a 
   removes them.
   A module without trace points also has the body of a small function of numbers in
   place of each call of it: a function whose parameters and result are `Int`, `Float`,
-  `Bool` or `Char`, and whose body only compares them, chooses, and uses the operations
-  that are one instruction (those on bits, the `wrapping_` ones, conversions, `sqrt`):
-  `Int.compare`, which a `Map[Int, V]` calls at every node of a lookup, or a rotation
+  `Bool` or `Char`, and whose body only compares them, chooses, adds, subtracts,
+  multiplies, and uses the operations that are one instruction (those on bits, the
+  `wrapping_` ones, conversions, `sqrt`): `Int.compare`, which a `Map[Int, V]` calls at
+  every node of a lookup, a hash table's `slot.bit_and(4294967295) - 1`, or a rotation
   written with two shifts. Wasmtime does not inline calls within a module. Such a body
-  allocates nothing and counts no reference, and where it can fail (`-x` of the least
-  `Int`, a shift by more than 63) it fails at the same place with the same message, so
+  allocates nothing and counts no reference, and where it can fail (an overflow, `-x`
+  of the least `Int`, a shift by more than 63) it fails at the same place with the same
+  message (`tests/inline_arith.rs`), so
   the expansion cannot be observed; with trace points every call is a span, and stays
   a call. A check that returns a `Result` or an `Option` is expanded the same way when
   each way through it ends in a constructor or a call (`if d >= 0 && d <= 9 { Ok(d) }

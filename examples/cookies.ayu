@@ -1,0 +1,140 @@
+// Cookies with std/http: a session set at sign-in, read on the next
+// request, and taken back at sign-out.
+//
+//   ayu run examples/cookies.ayu     then, in another terminal:
+//   curl -i -X POST localhost:8080/sign-in
+//   ayu test examples/cookies.ayu
+
+import "std/hash"
+import "std/http"
+
+// The session's cookie. Its `__Host-` name has browsers refuse one of that
+// name set by another host of the domain, or over `http://`.
+fn session(token: Secret[String]) -> Result[http.Cookie, String] =
+  Ok(http.secret_cookie("__Host-session", token)?.max_age(Duration.h(24 * 14)))
+
+// The one session there is, where a program would keep its sessions.
+@allow(secret_in_source)
+fn token() -> Secret[String] = Secret.new("token-of-ayu")
+
+fn app(req: http.Request) -> http.Response {
+  let at = req.route(["POST /sign-in", "POST /sign-out", "GET /me"])
+  match at.pattern {
+    "POST /sign-in" => match session(token()) {
+      Ok(c) => http.empty(204).with_cookie(c)
+      Err(why) => http.text(500, why)
+    }
+    "POST /sign-out" => match session(Secret.new("")) {
+      Ok(c) => http.empty(204).with_cookie(c.expired())
+      Err(why) => http.text(500, why)
+    }
+    "GET /me" => match req.secret_cookie("__Host-session") {
+      // Compared a byte at a time whatever they are, so that how long it
+      // takes says nothing of a guess.
+      Some(given) => if hash.same(given.to_bytes().expose(), token().to_bytes().expose()) { http.text(200, "ayu") } else { http.text(401, "sign in") }
+      None => http.text(401, "sign in")
+    }
+    _ => at.unmatched()
+  }
+}
+
+pub fn main() with Net, Spawn, Stdio {
+  match http.serve(8080, app) {
+    Ok(_) => {}
+    Err(why) => print(why)
+  }
+}
+
+// The `Set-Cookie` headers of a response.
+fn set(res: http.Response) -> Array[String] =
+  res.headers.filter(fn(h: (String, String)) -> Bool { h.0 == "Set-Cookie" }).map(fn(h: (String, String)) -> String { h.1 })
+
+fn set_by(c: Result[http.Cookie, String]) -> String = match c {
+  Ok(c) => set(http.empty(204).with_cookie(c)).join(" | ")
+  Err(why) => "error: ${why}"
+}
+
+fn with_cookies(header: String) -> http.Request = http.request("GET", "/me").with_header("Cookie", header)
+
+test "a cookie is HttpOnly, Secure, SameSite=Lax and for this host unless it says otherwise" {
+  assert_eq(set_by(http.cookie("theme", "dark")), "theme=dark; Path=/; Secure; HttpOnly; SameSite=Lax")
+  assert_eq(set(app(http.request("POST", "/sign-in"))), ["__Host-session=token-of-ayu; Path=/; Max-Age=1209600; Secure; HttpOnly; SameSite=Lax"])
+}
+
+test "what a cookie says otherwise" {
+  let c = http.cookie("theme", "dark")
+  assert_eq(set_by(c.map(fn(c: http.Cookie) -> http.Cookie { c.readable_by_scripts().over_http().same_site(http.Strict) })), "theme=dark; Path=/; SameSite=Strict")
+  assert_eq(set_by(c.map(fn(c: http.Cookie) -> http.Cookie { c.domain("example.com").path("/app").max_age(Duration.s(90)) })), "theme=dark; Path=/app; Domain=example.com; Max-Age=90; Secure; HttpOnly; SameSite=Lax")
+  assert_eq(set_by(c.map(fn(c: http.Cookie) -> http.Cookie { c.same_site(http.CrossSite) })), "theme=dark; Path=/; Secure; HttpOnly; SameSite=None")
+}
+
+// Express's `clearCookie` with other options than the cookie was set with
+// clears nothing: here the cookie that takes one back is made from it.
+test "a cookie is taken back with its own path and domain" {
+  let c = http.cookie("theme", "dark").map(fn(c: http.Cookie) -> http.Cookie { c.domain("example.com").path("/app").max_age(Duration.h(1)) })
+  assert_eq(set_by(c.map(fn(c: http.Cookie) -> http.Cookie { c.expired() })), "theme=; Path=/app; Domain=example.com; Max-Age=0; Secure; HttpOnly; SameSite=Lax")
+  assert_eq(set(app(http.request("POST", "/sign-out"))), ["__Host-session=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax"])
+}
+
+// Go's `SetCookie` drops a cookie it cannot write without a word, and a
+// value written as it is would add attributes, or headers.
+test "a name or a value a cookie cannot hold is an error, which does not show the value" {
+  assert_eq(set_by(http.cookie("a b", "x")), "error: a cookie's name is a word (a token of RFC 9110): no space, no `=`, no `;`")
+  assert_eq(set_by(http.cookie("", "x")), "error: a cookie's name is a word (a token of RFC 9110): no space, no `=`, no `;`")
+  let refused = "error: the value of the cookie id has a character a cookie cannot hold (a space, a quote, a comma, a semicolon, a backslash, a control character, or one outside ASCII): encode it (base64.encode_url)"
+  assert_eq(set_by(http.cookie("id", "x; Domain=evil.example")), refused)
+  assert_eq(set_by(http.cookie("id", "x\r\nSet-Cookie: admin=1")), refused)
+  assert_eq(set_by(http.cookie("id", "a b")), refused)
+  assert_eq(set_by(http.cookie("id", "鮎")), refused)
+  // A JWT's and a UUID's characters are a cookie's.
+  assert(http.cookie("id", "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiIxIn0.c2ln_-").is_ok())
+  assert(http.cookie("id", "0190b6e2-7c1a-7d55-9c3e-3b1f0a2d4e6f").is_ok())
+}
+
+test "a request's cookies" {
+  let req = with_cookies("theme=dark; __Host-session=token-of-ayu;lang=ja ; quoted=\"a b\"; empty=; =nameless; bare")
+  assert_eq(req.cookie("theme"), Some("dark"))
+  assert_eq(req.cookie("lang"), Some("ja"))
+  assert_eq(req.cookie("quoted"), Some("a b"))
+  assert_eq(req.cookie("empty"), Some(""))
+  assert_eq(req.cookie("bare"), None)
+  assert_eq(req.cookie("Theme"), None)
+  assert_eq(app(req).status, 200)
+  assert_eq(app(http.request("GET", "/me")).status, 401)
+}
+
+// "Cookie tossing": a page of a sibling host sets a cookie of the session's
+// name for the whole domain, and the browser sends both. Servers differ on
+// which they read (Go and Express the first).
+test "a name that comes twice is no cookie" {
+  let req = with_cookies("session=theirs; session=mine")
+  assert_eq(req.cookie("session"), None)
+  assert_eq(req.cookies("session"), ["theirs", "mine"])
+  // In two headers too.
+  let two = http.request("GET", "/me").with_header("Cookie", "session=theirs").with_header("cookie", "session=mine")
+  assert_eq(two.cookie("session"), None)
+  assert_eq(app(with_cookies("__Host-session=token-of-ayu; __Host-session=other")).status, 401)
+}
+
+fn host_cookie_for_a_domain() -> String = set_by(http.cookie("__Host-session", "x").map(fn(c: http.Cookie) -> http.Cookie { c.domain("example.com") }))
+
+fn host_cookie_for_a_path() -> String = set_by(http.cookie("__Host-session", "x").map(fn(c: http.Cookie) -> http.Cookie { c.path("/app") }))
+
+fn secure_cookie_over_http() -> String = set_by(http.cookie("__Secure-id", "x").map(fn(c: http.Cookie) -> http.Cookie { c.over_http() }))
+
+fn cross_site_over_http() -> String = set_by(http.cookie("id", "x").map(fn(c: http.Cookie) -> http.Cookie { c.over_http().same_site(http.CrossSite) }))
+
+fn kept_two_years() -> String = set_by(http.cookie("id", "x").map(fn(c: http.Cookie) -> http.Cookie { c.max_age(Duration.h(24 * 730)) }))
+
+// A browser drops each of these cookies without a word, and the sign-in
+// that set it seems to work until the next request. Here the code that
+// makes one fails where it does (a broken `requires`).
+test "a cookie a browser would refuse is not made" with Spawn {
+  let made = [spawn host_cookie_for_a_domain(), spawn host_cookie_for_a_path(), spawn secure_cookie_over_http(), spawn cross_site_over_http(), spawn kept_two_years()]
+  for t in made {
+    match t.try_join() {
+      Ok(header) => assert_eq(header, "a broken requires")
+      Err(why) => assert(why.contains("requires"))
+    }
+  }
+}

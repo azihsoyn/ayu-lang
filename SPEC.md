@@ -3832,6 +3832,15 @@ Ordinary builds do not include the shim and pay nothing for it.
     array either, its length cannot change in it, so the length is read once there
     too, and the bounds checks of the loop's `at` and `set` compare with a local
     instead of loading the length each time.
+  - **A counted loop checks its reads once.** In `for j in from..to`, a read `a.at(j)`
+    or `a.at(k + j)` is in bounds in every round when `from >= 0`, `k >= 0` and
+    `k + to <= a.len()`, provided the loop assigns neither `a` nor `k`. That is asked
+    once, before the first round: the loop is in the module twice, without these
+    checks for when it holds, and as it is written for when it does not, which then
+    fails at the round and the read where it would have. Only a loop with no loop in
+    it, so no body is written four times, and not in a build with trace points or
+    for `ayu why`, which keep one copy. A dot product of 64 floats out of a larger
+    array takes 22% less time (`tests/loop_bounds.rs`).
   - Not yet: marking objects shared only when they cross threads (every count is atomic
     in a module with threads), objects of failed tasks (which leak), and dropping a
     variable right after its last use when that use is not a move.

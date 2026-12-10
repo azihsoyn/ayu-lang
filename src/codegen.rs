@@ -959,6 +959,8 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         lens_n: 0,
         owned: [0; OWNED_MAX],
         owned_n: 0,
+        inside: [std::ptr::null(); INSIDE_MAX],
+        inside_n: 0,
         arms: None,
         ret_unboxed: false,
         ub: 0,
@@ -3825,6 +3827,11 @@ struct Ctx<'a> {
     /// sure of it where it began (see [`set_in`]): the Wasm local of each.
     owned: [u32; OWNED_MAX],
     owned_n: usize,
+    /// The reads of arrays that are in bounds here, in the copy of a
+    /// counted loop that runs when every one of them is (see
+    /// [`in_bounds_of`]): each read's address.
+    inside: [*const TExpr; INSIDE_MAX],
+    inside_n: usize,
     /// There, where a `match` takes what the body returns apart: for each
     /// tag, the depth of the block that ends where that tag's arm starts
     /// (see [`Ctx::match_unboxed`]).
@@ -5228,7 +5235,7 @@ impl Ctx<'_> {
                     self.drop_value(s, args[0].ty);
                 }
             }
-            ArrayOp::Get(site) => self.array_get(s, site, args, tmps, ty, true),
+            ArrayOp::Get(site) => self.array_get(s, Some(site), args, tmps, ty, true),
             ArrayOp::Set(site) => {
                 let (t, bytes) = info(args[0].ty);
                 let (ta, ti, tx) = (
@@ -5676,7 +5683,7 @@ impl Ctx<'_> {
     fn array_get(
         &self,
         s: &mut InstructionSink<'_>,
-        site: u32,
+        site: Option<u32>,
         args: &[TExpr],
         tmps: &[u32],
         ty: Ty,
@@ -5694,7 +5701,10 @@ impl Ctx<'_> {
         s.local_set(ta);
         self.expr(s, &args[1]);
         s.local_set(ti);
-        self.array_bounds(s, ta, ti, site, self.kept_len(&args[0]));
+        // No site: the loop around made sure the read is in bounds.
+        if let Some(site) = site {
+            self.array_bounds(s, ta, ti, site, self.kept_len(&args[0]));
+        }
         self.array_slot(s, ta, ti, bytes);
         self.elem_load(s, ty, bytes);
         if dup {
@@ -5704,6 +5714,12 @@ impl Ctx<'_> {
             s.local_get(ta);
             self.drop_value(s, args[0].ty);
         }
+    }
+
+    /// Whether `e`, a read of an array, is one the loop around made sure is
+    /// in bounds.
+    fn is_inside(&self, e: &TExpr) -> bool {
+        self.inside[..self.inside_n].contains(&(e as *const TExpr))
     }
 
     fn array_bounds(
@@ -5802,7 +5818,8 @@ impl Ctx<'_> {
             TExprKind::ArrayOp(ArrayOp::Get(site), args, tmps)
                 if kept(&args[0]) && self.kept_over(&args[0], &args[1]) =>
             {
-                self.array_get(s, *site, args, tmps, e.ty, false);
+                let site = (!self.is_inside(e)).then_some(*site);
+                self.array_get(s, site, args, tmps, e.ty, false);
             }
             _ => {
                 self.expr(s, e);
@@ -6580,6 +6597,10 @@ impl Ctx<'_> {
                 }
                 s.call(self.str_base + str_op_index(*op));
             }
+            TExprKind::ArrayOp(ArrayOp::Get(site), args, tmps) => {
+                let site = (!self.is_inside(e)).then_some(*site);
+                self.array_get(s, site, args, tmps, e.ty, true);
+            }
             TExprKind::ArrayOp(op, args, tmps) => self.array_op(s, *op, args, tmps, e.ty),
             TExprKind::TaskSettle(x) => {
                 let release = self.borrow(s, x);
@@ -6811,15 +6832,62 @@ impl Ctx<'_> {
                     inner.owned[inner.owned_n] = a;
                     inner.owned_n += 1;
                 }
-                s.block(BlockType::Empty).loop_(BlockType::Empty);
-                self.enter_loop();
-                inner.expr(s, cond);
                 let branch = self.why_branch(e, "while", crate::why::reads(cond), Types::BOOL);
-                self.why_value(s, branch, Types::BOOL);
-                s.i32_eqz().br_if(1);
-                inner.stmt(s, body);
-                s.br(0).end().end();
-                self.leave_loop();
+                let rounds = |s: &mut InstructionSink<'_>, inner: &Ctx<'_>| {
+                    s.block(BlockType::Empty).loop_(BlockType::Empty);
+                    self.enter_loop();
+                    inner.expr(s, cond);
+                    self.why_value(s, branch, Types::BOOL);
+                    s.i32_eqz().br_if(1);
+                    inner.stmt(s, body);
+                    s.br(0).end().end();
+                    self.leave_loop();
+                };
+                // A counted loop whose reads are all in bounds runs without
+                // their checks (see [`in_bounds_of`]); the other copy is
+                // the loop as it is written.
+                let counted = (self.trace.is_none() && self.why.is_none())
+                    .then(|| in_bounds_of(e))
+                    .flatten()
+                    .filter(|c| inner.inside_n + c.reads.len() <= INSIDE_MAX);
+                if let Some(c) = counted {
+                    let (at, end) = (self.local(c.at), self.local(c.end));
+                    s.local_get(at).i64_const(0).i64_ge_s();
+                    let mut seen: Vec<(u32, Option<u32>)> = Vec::new();
+                    for &(_, a, k) in &c.reads {
+                        if seen.contains(&(a, k)) {
+                            continue;
+                        }
+                        seen.push((a, k));
+                        // `end <= len - k`, and `k >= 0`: a length is
+                        // below 2^32, so the difference is what it says.
+                        s.local_get(end);
+                        s.local_get(self.local(a))
+                            .i32_load(mem(ARR_LEN, 2))
+                            .i64_extend_i32_u();
+                        if let Some(k) = k {
+                            s.local_get(self.local(k)).i64_sub();
+                        }
+                        s.i64_le_s().i32_and();
+                        if let Some(k) = k {
+                            s.local_get(self.local(k)).i64_const(0).i64_ge_s().i32_and();
+                        }
+                    }
+                    let mut fast = inner;
+                    for (read, _, _) in &c.reads {
+                        fast.inside[fast.inside_n] = *read as *const TExpr;
+                        fast.inside_n += 1;
+                    }
+                    s.if_(BlockType::Empty);
+                    self.labels.open(1);
+                    rounds(s, &fast);
+                    s.else_();
+                    rounds(s, &inner);
+                    self.labels.close(1);
+                    s.end();
+                } else {
+                    rounds(s, &inner);
+                }
                 for (a, len, _) in kept.iter().filter(|k| k.2) {
                     let a = self.local(*a);
                     s.local_get(a).if_(BlockType::Empty);
@@ -11630,6 +11698,140 @@ fn pushed_in(lp: &TExpr) -> Vec<u32> {
 
 /// The most arrays that loops have made their own at once.
 const OWNED_MAX: usize = 4;
+
+/// The most reads of arrays one loop takes the checks out of.
+const INSIDE_MAX: usize = 8;
+
+/// A counted loop (`for j in a..b`, as the type checker writes it) and the
+/// reads in it of an array at `j`, or at `k + j` with a `k` the loop leaves
+/// alone.
+struct Counted<'a> {
+    /// The locals of the count and of its end.
+    at: u32,
+    end: u32,
+    /// Each read, its array, and `k`.
+    reads: Vec<(&'a TExpr, u32, Option<u32>)>,
+}
+
+/// The reads of `e`, a `while`, whose index is in bounds every round when
+/// it is in the first and the last, which is known before the loop runs:
+/// `a.at(j)` and `a.at(k + j)` in `for j in from..to`, where the loop
+/// assigns neither `a` nor `k` (nor gives `a` away), so `a` is as long and
+/// `k` what it was in every round. The loop is then written twice: once
+/// with these reads unchecked, for when `from >= 0`, `k >= 0` and
+/// `k + to <= a.len()`, and once as it is, which fails at the round and the
+/// read where it would have. Most loops over an array's indices are the
+/// first kind, and a bounds check is two or three instructions of the five
+/// or six a round of such a loop has.
+///
+/// Only a loop with no loop in it, so that no body is written four times.
+fn in_bounds_of(e: &TExpr) -> Option<Counted<'_>> {
+    let TExprKind::While(cond, body) = &e.kind else {
+        return None;
+    };
+    let TExprKind::Binary(BinOp::Lt, l, r) = &cond.kind else {
+        return None;
+    };
+    let (TExprKind::Local(at), TExprKind::Local(end)) = (&l.kind, &r.kind) else {
+        return None;
+    };
+    // `now = at; at = at + 1; match now { j => ... }`.
+    let TExprKind::Block(head, Some(rest)) = &body.kind else {
+        return None;
+    };
+    let [first, second] = head.as_slice() else {
+        return None;
+    };
+    let TExprKind::SetLocal(now, from) = &first.kind else {
+        return None;
+    };
+    if !matches!(from.kind, TExprKind::Local(x) if x == *at) {
+        return None;
+    }
+    let stepped = match &second.kind {
+        TExprKind::SetLocal(x, step) if x == at => match &step.kind {
+            TExprKind::Binary(BinOp::Add, a, b) => {
+                matches!(a.kind, TExprKind::Local(x) if x == *at)
+                    && matches!(b.kind, TExprKind::Int(1))
+            }
+            _ => false,
+        },
+        _ => false,
+    };
+    if !stepped {
+        return None;
+    }
+    let TExprKind::Match { scrut, arms, .. } = &rest.kind else {
+        return None;
+    };
+    let [arm] = arms.as_slice() else {
+        return None;
+    };
+    let (TExprKind::Local(read), TPat::Bind(j), None, None) =
+        (&scrut.kind, &arm.pat, &arm.guard, &arm.restore)
+    else {
+        return None;
+    };
+    if read != now {
+        return None;
+    }
+    // What the rounds write, and whether there is a loop in them.
+    fn written(e: &TExpr, out: &mut Vec<u32>, loops: &mut bool) {
+        match &e.kind {
+            TExprKind::SetLocal(x, _) | TExprKind::Move(x) => out.push(*x),
+            TExprKind::While(..) | TExprKind::ForChan { .. } => *loops = true,
+            _ => {}
+        }
+        for_each_child_ref(e, &mut |c| written(c, out, loops));
+    }
+    let (mut writes, mut loops) = (Vec::new(), false);
+    written(&arm.body, &mut writes, &mut loops);
+    if loops || [at, end, now, j].iter().any(|x| writes.contains(x)) {
+        return None;
+    }
+    fn reads<'a>(
+        e: &'a TExpr,
+        j: u32,
+        writes: &[u32],
+        out: &mut Vec<(&'a TExpr, u32, Option<u32>)>,
+    ) {
+        if let TExprKind::ArrayOp(ArrayOp::Get(_), args, _) = &e.kind
+            && let TExprKind::Local(a) = args[0].kind
+            && !writes.contains(&a)
+        {
+            let local = |x: &TExpr| match x.kind {
+                TExprKind::Local(l) => Some(l),
+                _ => None,
+            };
+            let k = match &args[1].kind {
+                TExprKind::Local(x) if *x == j => Some(None),
+                TExprKind::Binary(BinOp::Add, l, r) => match (local(l), local(r)) {
+                    (Some(k), Some(x)) | (Some(x), Some(k))
+                        if x == j && k != j && !writes.contains(&k) =>
+                    {
+                        Some(Some(k))
+                    }
+                    _ => None,
+                },
+                _ => None,
+            };
+            if let Some(k) = k {
+                out.push((e, a, k));
+            }
+        }
+        for_each_child_ref(e, &mut |c| reads(c, j, writes, out));
+    }
+    let mut found = Vec::new();
+    reads(&arm.body, *j, &writes, &mut found);
+    if found.is_empty() || found.len() > INSIDE_MAX {
+        return None;
+    }
+    Some(Counted {
+        at: *at,
+        end: *end,
+        reads: found,
+    })
+}
 
 /// The arrays that `lp`, a `while`, sets elements of, and of which it says
 /// nothing but `a = a.set(i, x)`, `a = a.push(x)`, `a.len()` and `a.at(i)`:

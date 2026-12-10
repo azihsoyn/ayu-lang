@@ -1241,6 +1241,31 @@ impl FromJson for Float {
   }
 }
 
+// A Float32 is written with the digits it shows, the fewest that read back
+// as the same Float32 (`0.1`, not the `0.10000000149011612` of the Float
+// that carries it), and read as the Float32 nearest to the number.
+impl ToJson for Float32 {
+  fn to_json(self) -> Value = match self.to_string().to_float() {
+    Some(x) => Float(x)
+    None => Float(self.to_float())
+  }
+}
+
+impl FromJson for Float32 {
+  fn from_json(v: Value) -> Result[Float32, Error] = match v {
+    Float(x) => {
+      let narrow = x.to_float32()
+      if narrow - narrow != 0.0 && x - x == 0.0 {
+        error("the number is too large for a Float32")
+      } else {
+        Ok(narrow)
+      }
+    }
+    Int(n) => Ok(n.to_float32())
+    other => expected("a number", other)
+  }
+}
+
 impl ToJson for String {
   fn to_json(self) -> Value = String(self)
 }

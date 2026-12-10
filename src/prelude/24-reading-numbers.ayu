@@ -490,3 +490,92 @@ fn decimal_of(b: Bytes, from: Int, exponent: Int) -> DecimalDigits {
   }
   DecimalDigits { digits: digits, point: point }
 }
+
+// The number the text is, as `s.to_float()` reads it, as the Float32 nearest
+// to it: what Rust's `f32::from_str` gives. Past the largest Float32 it is
+// infinity.
+//
+// The Float nearest to the number, rounded to a Float32, is that Float32
+// but for one case: where the Float is exactly halfway between two
+// Float32s and the number is not, the number's own side decides, and it is
+// compared with the Float on its digits written out in full.
+fn string_to_float32(s: String) -> Option[Float32] {
+  let x = match s.to_float() {
+    Some(x) => x
+    None => return None
+  }
+  if x != x || x - x != 0.0 || x == 0.0 {
+    return Some(x.to_float32())
+  }
+  let a = x.abs()
+  let around = float32_halves(a)
+  if around.below == around.above {
+    return Some(x.to_float32())
+  }
+  let b = s.to_bytes()
+  let from = if decimal_byte(b, 0) == 45 || decimal_byte(b, 0) == 43 { 1 } else { 0 }
+  let d = decimal_of(b, from, decimal_exponent_after(b, from))
+  let p = decimal_parts(a)
+  let side = decimal_compare(d, decimal_in_full(p.m, p.q))
+  let nearest = if side < 0 {
+    around.below.to_float32()
+  } else if side > 0 {
+    around.above.to_float32()
+  } else {
+    a.to_float32()
+  }
+  Some(if x < 0.0 { -nearest } else { nearest })
+}
+
+// The Float32s on both sides of `a`, a Float above zero that is exactly
+// halfway between them; the same number twice for any other Float.
+struct Float32Sides {
+  below: Float
+  above: Float
+}
+
+fn float32_halves(a: Float) -> Float32Sides {
+  // Below 2^-126 the Float32s are 2^-149 apart; from there on, 2^29 of the
+  // Floats lie between two of them.
+  if a < 1.1754943508222875e-38 {
+    let t = a * 37778931862957161709568.0 * 18889465931478580854784.0
+    let whole = t.floor()
+    if t - whole != 0.5 {
+      return Float32Sides { below: a, above: a }
+    }
+    return Float32Sides {
+      below: whole / 37778931862957161709568.0 / 18889465931478580854784.0,
+      above: (whole + 1.0) / 37778931862957161709568.0 / 18889465931478580854784.0,
+    }
+  }
+  let bits = a.raw_bits()
+  if bits.bit_and(536870911) != 268435456 {
+    return Float32Sides { below: a, above: a }
+  }
+  Float32Sides { below: (bits - 268435456).raw_float(), above: (bits + 268435456).raw_float() }
+}
+
+// The exponent written after the digits that start at `from`, in a text
+// `s.to_float()` reads; 0 with none.
+fn decimal_exponent_after(b: Bytes, from: Int) -> Int {
+  var i = from
+  while decimal_is_digit(decimal_byte(b, i)) || decimal_byte(b, i) == 46 {
+    i = i + 1
+  }
+  if decimal_byte(b, i) != 101 && decimal_byte(b, i) != 69 {
+    return 0
+  }
+  i = i + 1
+  let down = decimal_byte(b, i) == 45
+  if down || decimal_byte(b, i) == 43 {
+    i = i + 1
+  }
+  var exponent = 0
+  while decimal_is_digit(decimal_byte(b, i)) {
+    if exponent < 1000000000 {
+      exponent = exponent * 10 + (decimal_byte(b, i) - 48)
+    }
+    i = i + 1
+  }
+  if down { -exponent } else { exponent }
+}

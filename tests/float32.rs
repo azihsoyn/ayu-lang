@@ -560,3 +560,161 @@ fn a_million_float32_take_half_the_memory_of_a_million_floats() {
         "{single} pages for Float32, {double} for Float"
     );
 }
+
+/// `m` written out in full: every digit of the Float, with no exponent.
+fn in_full(m: f64) -> String {
+    let text = format!("{m:.1100}");
+    text.trim_end_matches('0').to_string()
+}
+
+/// `s.to_float32()` gives the Float32 Rust's `f32::from_str` gives: the
+/// nearest to the number written, also where the nearest Float to it lies
+/// exactly halfway between two Float32s and the number does not.
+#[test]
+fn text_is_read_as_the_nearest_float32() {
+    let mut draw = Draw(11);
+    let mut texts: Vec<String> = [
+        "0.1",
+        "16777217",
+        "16777217.0000000001",
+        "16777216.9999999999",
+        "1e-45",
+        "7e-46",
+        "7.006492321624085e-46",
+        "7.0064923216240853547e-46",
+        "7.0064923216240853546e-46",
+        "3.4028235677973366e38",
+        "3.4028235677973367e38",
+        "3.4028236e38",
+        "1e39",
+        "-1e39",
+        "0",
+        "-0",
+        "0.0e10",
+        "5.",
+        ".5",
+        "+2.5",
+        "1E3",
+        "inf",
+        "-Infinity",
+        "nan",
+        "",
+        "abc",
+        "1e",
+        "1.5x",
+        " 1",
+        "1_0",
+        "0x10",
+        "1.17549435e-38",
+        "1.1754942e-38",
+        "1.1754943508222875e-38",
+        "1.4e-45",
+        "2.1e-45",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    for _ in 0..150 {
+        // Halfway between a Float32 and the next: written in full (a tie),
+        // a hair above, as the shortest text of that Float (on either
+        // side), and a hair below.
+        let x = loop {
+            let x = draw.single().abs();
+            if x.is_finite() {
+                break x;
+            }
+        };
+        let next = f32::from_bits(x.to_bits() + 1);
+        let half = (f64::from(x) + f64::from(next)) / 2.0;
+        if !half.is_finite() || half == 0.0 {
+            continue;
+        }
+        let full = in_full(half);
+        texts.push(full.clone());
+        texts.push(format!("{full}1"));
+        texts.push(format!("-{full}0001"));
+        texts.push(format!("{half:e}"));
+        texts.push(format!("{}49999", &full[..full.len() - 1]));
+        // And numbers of no special kind.
+        let any = draw.single();
+        texts.push(format!("{any:e}"));
+        texts.push(format!("{}", f64::from(any) * 1.000_000_3));
+        texts.push(format!(
+            "{}e{}",
+            draw.next() % 100_000_000_000,
+            draw.next() % 80
+        ));
+        texts.push(format!(
+            "0.{:011}e-{}",
+            draw.next() % 100_000_000_000,
+            draw.next() % 50
+        ));
+    }
+    let list: Vec<String> = texts.iter().map(|t| format!("\"{t}\"")).collect();
+    let src = format!(
+        "fn bits(x: Float) -> Int = x.raw_bits()\n\
+         pub fn main() with Stdio {{\n  for t in [{}] {{\n    match t.to_float32() {{\n      \
+         Some(x) => print(if x != x {{ 1 }} else {{ bits(x.to_float()) }})\n      None => print(2)\n    }}\n  }}\n}}\n",
+        list.join(", ")
+    );
+    let out = ayu::runtime::run(&compile(&src, true), "main", &[], false)
+        .unwrap_or_else(|e| panic!("{e:#}"))
+        .1
+        .output;
+    assert_eq!(out.len(), texts.len());
+    for (text, got) in texts.iter().zip(&out) {
+        let want = match text.parse::<f32>() {
+            Ok(x) if x.is_nan() => 1,
+            Ok(x) => f64::from(x).to_bits() as i64,
+            Err(_) => 2,
+        };
+        assert_eq!(got.to_string(), want.to_string(), "{text:?}");
+    }
+}
+
+#[test]
+fn json_writes_the_digits_it_shows_and_reads_the_nearest() {
+    let out = common::printed(
+        r#"
+import "std/json"
+
+struct Embedding derives Json, Eq { id: Int, vector: Array[Float32], norm: Float32 }
+
+fn embedding(text: String) -> Result[Embedding, json.Error] = json.read(text)
+fn numbers(text: String) -> Result[Array[Float32], json.Error] = json.read(text)
+
+pub fn main() with Stdio {
+  let a = Embedding { id: 1, vector: [0.1, -2.5, 16777216.0, 1.0e-45, 3.4028235e38, -0.0], norm: 0.3 }
+  let text = json.write(a)
+  print(text)
+  match embedding(text) {
+    Ok(b) => print("${a == b}")
+    Err(e) => print(e.to_string())
+  }
+  match embedding("{\"id\":2,\"vector\":[],\"norm\":1e39}") {
+    Ok(_) => print("read")
+    Err(e) => print(e.to_string())
+  }
+  match numbers("[1, 0.1, 16777217, 0.30000001192092896]") {
+    Ok(b) => print(b.map(fn(x) { x.to_string() }).join(" "))
+    Err(e) => print(e.to_string())
+  }
+  match numbers("[\"0.1\"]") {
+    Ok(_) => print("read")
+    Err(e) => print(e.to_string())
+  }
+}
+"#,
+    );
+    let lines: Vec<String> = out.iter().map(|v| v.to_string()).collect();
+    assert_eq!(
+        lines,
+        [
+            r#"{"id":1,"vector":[0.1,-2.5,16777216.0,1.0e-45,3.4028235e38,-0.0],"norm":0.3}"#,
+            "true",
+            "norm: the number is too large for a Float32",
+            "1.0 0.1 16777216.0 0.3",
+            "[0]: expected a number, found a String",
+        ]
+    );
+}

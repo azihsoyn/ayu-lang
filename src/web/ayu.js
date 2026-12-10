@@ -382,6 +382,10 @@ export function hostImports(print = console.log, view = null, eprint = console.e
         // (An experiment.) `ayu:memo` names a memo's part; on `ayu:same`, it
         // says the part is the one already on the page.
         else if (n === "ayu:memo") top().memo = str(value);
+        // (An experiment.) A derived page's address of an element, and its
+        // events, sent back with the address.
+        else if (n === "ayu:at") top().at = str(value);
+        else if (n.startsWith("ayu:on:")) top().events[n.slice(7)] = `@${str(value)}`;
         else top().attrs[n] = str(value);
       },
       on: (event, handler) => {
@@ -397,6 +401,11 @@ export function hostImports(print = console.log, view = null, eprint = console.e
         const tree = stack[0].children;
         stack = [{ children: [] }];
         if (view) {
+          // (An experiment.) A derived page sends what changed, as operations.
+          if (tree[0]?.tag === "ayu:op") {
+            if (view.mount) applyOps(view.mount, tree, view);
+            return;
+          }
           if (view.mount) {
             patchChildren(view.mount, view.tree, tree, view);
           }
@@ -599,6 +608,71 @@ function inOrder(from) {
   return out;
 }
 
+/**
+ * (An experiment.) Applies the operations of a derived page: each names the
+ * element it changes by its address (`ayu:at`).
+ */
+function applyOps(mount, ops, view) {
+  const at = (view.at ??= new Map());
+  for (const op of ops) {
+    const { do: what, at: where } = op.attrs;
+    const node = at.get(where);
+    switch (what) {
+      case "begin":
+        break;
+      case "reset": {
+        at.clear();
+        mount.textContent = "";
+        for (const c of op.children) mount.appendChild(create(c, view));
+        view.tree = op.children;
+        break;
+      }
+      case "attr":
+        setAttr(node, op.attrs.name, op.attrs.value, undefined);
+        break;
+      case "unattr":
+        node.removeAttribute(op.attrs.name);
+        break;
+      case "text":
+        node.childNodes[Number(op.attrs.index)].data = op.attrs.value;
+        break;
+      case "replace":
+        node.replaceWith(create(op.children[0], view));
+        break;
+      case "list": {
+        // The children of `node`, by key, in the order `keys` gives; those
+        // not there before are among the operation's children.
+        const keys = op.attrs.keys === "" ? [] : op.attrs.keys.split("\t");
+        const fresh = new Map(op.children.map((c) => [c.key, c]));
+        const old = new Map();
+        Array.from(node.childNodes).forEach((c, i) => old.set(c.__ayuKey, [c, i]));
+        const wanted = new Set(keys);
+        for (const [k, [c]] of old) if (!wanted.has(k)) node.removeChild(c);
+        const from = [];
+        const placed = keys.map((k) => {
+          const was = old.get(k);
+          if (was) {
+            from.push(was[1]);
+            return was[0];
+          }
+          from.push(-1);
+          return create(fresh.get(k), view);
+        });
+        const stays = inOrder(from);
+        let after = null;
+        for (let i = placed.length - 1; i >= 0; i--) {
+          const c = placed[i];
+          if (!stays.has(i) || c.parentNode !== node) node.insertBefore(c, after);
+          after = c;
+        }
+        break;
+      }
+      default:
+        throw new Error(`ayu: no operation ${what}`);
+    }
+  }
+}
+
 /** Updates `node` from `old` to `now`; returns the node that shows `now`. */
 function patch(parent, node, old, now, view) {
   const isText = (n) => n.text !== undefined;
@@ -634,6 +708,8 @@ function create(n, view) {
     return document.createTextNode(n.text);
   }
   const node = document.createElement(n.tag);
+  if (n.at !== undefined) (view.at ??= new Map()).set(n.at, node);
+  if (n.key !== undefined) node.__ayuKey = n.key;
   for (const [name, value] of Object.entries(n.attrs)) {
     if (name !== "value") setAttr(node, name, value, undefined);
   }
@@ -686,7 +762,9 @@ function listen(node, events, view) {
           : typeof target?.value === "string"
             ? target.value
             : "";
-      view.dispatch(handler, value);
+      // A derived page's event: its name and address.
+      if (typeof handler === "string") view.dispatch(-6, `${kind}\n${handler.slice(1)}`);
+      else view.dispatch(handler, value);
     });
   }
 }

@@ -99,6 +99,8 @@ pub struct App[S, M] {
   // How the state is written out and read back across a reload, for an app
   // that keeps it (`keep_on_reload`).
   keeper: Option[Keeper[S]]
+  // (An experiment.) The page as parts the compiler derived, when it did.
+  derived: Option[Derived[S, M]]
 }
 
 // A state written as JSON, and read back if it still reads.
@@ -311,14 +313,14 @@ fn begin[S, M](state: S, first: Array[Cmd[M]], update: fn(S, M) -> (S, Array[Cmd
   let deaf = fn(_: String) -> Result[M, String] {
     Err("this app hears nothing from JavaScript: give it `.js(from_js)` to hear it")
   }
-  perform(App { state: state, page: page, update: update, view: view, from_js: deaf, waiting: [], next_id: 0, listens_to: fn(_: S) -> Array[Sub[M]] { [] }, listening: [], keeper: None }, first)
+  perform(App { state: state, page: page, update: update, view: view, from_js: deaf, waiting: [], next_id: 0, listens_to: fn(_: S) -> Array[Sub[M]] { [] }, listening: [], keeper: None, derived: None }, first)
 }
 
 impl[S, M] App[S, M] {
   // The app, listening in each state to what `listens` says (SPEC §10.4,
   // "Subscriptions"): `html.every(1000, Tick)`, `html.page_key("Escape", Stop)`.
   pub fn subs(self, listens: fn(S) -> Array[Sub[M]]) -> App[S, M] with Dom =
-    listen(App { state: self.state, page: self.page, update: self.update, view: self.view, from_js: self.from_js, waiting: self.waiting, next_id: self.next_id, listens_to: listens, listening: self.listening, keeper: self.keeper })
+    listen(App { state: self.state, page: self.page, update: self.update, view: self.view, from_js: self.from_js, waiting: self.waiting, next_id: self.next_id, listens_to: listens, listening: self.listening, keeper: self.keeper, derived: self.derived })
 
   // The app, also hearing from the page's JavaScript (SPEC §10.4, "An app
   // and the page's JavaScript") in a type of its own: `In`, what the
@@ -333,7 +335,7 @@ impl[S, M] App[S, M] {
         Err(e) => Err(e.to_string())
       }
     }
-    App { state: self.state, page: self.page, update: self.update, view: self.view, from_js: hears, waiting: self.waiting, next_id: self.next_id, listens_to: self.listens_to, listening: self.listening, keeper: self.keeper }
+    App { state: self.state, page: self.page, update: self.update, view: self.view, from_js: hears, waiting: self.waiting, next_id: self.next_id, listens_to: self.listens_to, listening: self.listening, keeper: self.keeper, derived: self.derived }
   }
 }
 
@@ -355,7 +357,7 @@ impl[S: json.ToJson + json.FromJson, M] App[S, M] {
         }
       },
     }
-    App { state: self.state, page: self.page, update: self.update, view: self.view, from_js: self.from_js, waiting: self.waiting, next_id: self.next_id, listens_to: self.listens_to, listening: self.listening, keeper: Some(keeper) }
+    App { state: self.state, page: self.page, update: self.update, view: self.view, from_js: self.from_js, waiting: self.waiting, next_id: self.next_id, listens_to: self.listens_to, listening: self.listening, keeper: Some(keeper), derived: self.derived }
   }
 }
 
@@ -379,7 +381,7 @@ fn listen[S, M](app: App[S, M]) -> App[S, M] with Dom {
       dom_emit("listen", heard(s))
     }
   }
-  App { state: app.state, page: app.page, update: app.update, view: app.view, from_js: app.from_js, waiting: app.waiting, next_id: app.next_id, listens_to: subs, listening: now, keeper: app.keeper }
+  App { state: app.state, page: app.page, update: app.update, view: app.view, from_js: app.from_js, waiting: app.waiting, next_id: app.next_id, listens_to: subs, listening: now, keeper: app.keeper, derived: app.derived }
 }
 
 // The message of a call's answer: `text` is its status, `\n`, and its body.
@@ -413,7 +415,7 @@ fn perform[S, M](app: App[S, M], cmds: Array[Cmd[M]]) -> App[S, M] with Dom {
       ToJs(text) => dom_emit("out", text)
     }
   }
-  App { state: app.state, page: app.page, update: app.update, view: app.view, from_js: app.from_js, waiting: waiting, next_id: next, listens_to: app.listens_to, listening: app.listening, keeper: app.keeper }
+  App { state: app.state, page: app.page, update: app.update, view: app.view, from_js: app.from_js, waiting: waiting, next_id: next, listens_to: app.listens_to, listening: app.listening, keeper: app.keeper, derived: app.derived }
 }
 
 // Handles the event of handler `handler` (counted in the order `show` drew
@@ -451,7 +453,7 @@ pub fn dispatch[S, M](app: App[S, M], handler: Int) -> App[S, M] with Dom {
           next_id: app.next_id,
           listens_to: app.listens_to,
           listening: app.listening,
-          keeper: app.keeper,
+          keeper: app.keeper, derived: app.derived
         }, make(rest))
         None => app
       }
@@ -468,8 +470,11 @@ pub fn dispatch[S, M](app: App[S, M], handler: Int) -> App[S, M] with Dom {
           Some(state) => {
             let view = app.view
             let page = view(state)
-            show(page)
-            listen(App { state: state, page: page, update: app.update, view: view, from_js: app.from_js, waiting: app.waiting, next_id: app.next_id, listens_to: app.listens_to, listening: app.listening, keeper: app.keeper })
+            match app.derived {
+              Some(d) => reset_with(d, state)
+              None => show(page)
+            }
+            listen(App { state: state, page: page, update: app.update, view: view, from_js: app.from_js, waiting: app.waiting, next_id: app.next_id, listens_to: app.listens_to, listening: app.listening, keeper: app.keeper, derived: app.derived })
           }
           None => app
         }
@@ -487,6 +492,22 @@ pub fn dispatch[S, M](app: App[S, M], handler: Int) -> App[S, M] with Dom {
       None => {}
     }
     return app
+  }
+  // -6 (an experiment): an event of a derived page, `event\naddress`.
+  if handler == -6 {
+    return match app.derived {
+      Some(d) => match dom_value().split_once("\n") {
+        Some((event, at)) => {
+          let ask = d.root.message
+          match ask(app.state, at.split("\t"), event) {
+            Some(msg) => step(app, msg)
+            None => app
+          }
+        }
+        None => app
+      }
+      None => app
+    }
   }
   if handler == -3 {
     let said = dom_value()
@@ -517,9 +538,24 @@ fn step[S, M](app: App[S, M], msg: M) -> App[S, M] with Dom {
   let update = app.update
   let view = app.view
   let (state, cmds) = update(app.state, msg)
-  let page = view(state)
-  show_after(page, memo_keys(app.page, Map.new()))
-  listen(perform(App { state: state, page: page, update: update, view: view, from_js: app.from_js, waiting: app.waiting, next_id: app.next_id, listens_to: app.listens_to, listening: app.listening, keeper: app.keeper }, cmds))
+  let page = match app.derived {
+    // (An experiment.) Only what the message changed, as operations.
+    Some(d) => {
+      let changes = d.changes
+      let fix = d.root.patch
+      op_open("begin", "")
+      dom_close()
+      fix(app.state, state, changes(msg), "", "")
+      dom_commit()
+      app.page
+    }
+    None => {
+      let page = view(state)
+      show_after(page, memo_keys(app.page, Map.new()))
+      page
+    }
+  }
+  listen(perform(App { state: state, page: page, update: update, view: view, from_js: app.from_js, waiting: app.waiting, next_id: app.next_id, listens_to: app.listens_to, listening: app.listening, keeper: app.keeper, derived: app.derived }, cmds))
 }
 
 fn show[M](page: Html[M]) with Dom = show_after(page, Map.new())
@@ -1054,4 +1090,323 @@ fn escape(s: String) -> String {
     }
   }
   out
+}
+
+// ------------------------------------------------------------ derived updates (an experiment)
+//
+// What the compiler makes of an app's `view` when the experimental feature
+// `updates` is on: the page as parts, each knowing which fields of the state
+// it reads (`reads`: a bit for each field, and one for each loop's element).
+// A message's arm of `update` says which fields it changes (`changes`), so
+// only the parts that read those are worked out again, and what changed is
+// written to the page as operations (`ayu:op`): no page is built or compared.
+// Not a spec; a measurement of the idea.
+
+// A part of the page, in an environment `E`: the state, and the element of
+// each loop the part is in, `((state, a), b)`.
+pub struct Part[E, M] {
+  reads: Int
+  // Draws the part, as `show` does. `at`: its address so far.
+  create: fn(E, String) with Dom
+  // Writes what changed between two environments, as operations. `changed`:
+  // the bits that may differ; `parent`: the address of the element it is in.
+  patch: fn(E, E, Int, String, String) with Dom
+  // The message of `event` at the address `segs` (the rest of it, from here).
+  message: fn(E, Array[String], String) -> Option[M]
+}
+
+// An attribute, worked out from the environment.
+pub struct DAttr[E, M] {
+  reads: Int
+  value: fn(E) -> Option[Attr[M]]
+}
+
+// What an element holds: a hole (text, or any nodes), or a part.
+pub enum DChild[E, M] {
+  DHole(Int, fn(E) -> Array[Html[M]])
+  DPart(Part[E, M])
+}
+
+fn join_at(at: String, more: String) -> String = if at == "" { more } else { "${at}\t${more}" }
+
+fn op_open(what: String, at: String) with Dom {
+  dom_open("ayu:op")
+  dom_attr("do", what)
+  dom_attr("at", at)
+}
+
+fn only_text[M](nodes: Array[Html[M]]) -> Option[String] =
+  if nodes.len() == 1 {
+    match nodes.get(0) {
+      Some(Text(s)) => Some(s)
+      _ => None
+    }
+  } else {
+    None
+  }
+
+fn rest_of(segs: Array[String], from: Int) -> Array[String] {
+  var out: Array[String] = []
+  var i = from
+  while i < segs.len() {
+    out = out.push(segs.get(i).unwrap_or(""))
+    i = i + 1
+  }
+  out
+}
+
+// The text of a `$for`'s key.
+pub fn key_of[K: KeyValue](k: K) -> String = k.key_text()
+
+// An element, numbered `site` in the template. `addressed`: whether
+// operations reach it (it has an event, or something that changes).
+pub fn d_element[E, M](site: Int, tag: String, addressed: Bool, attrs: Array[DAttr[E, M]], children: Array[DChild[E, M]]) -> Part[E, M] {
+  var reads = 0
+  for a in attrs {
+    reads = reads.bit_or(a.reads)
+  }
+  for c in children {
+    match c {
+      DHole(r, _) => {
+        reads = reads.bit_or(r)
+      }
+      DPart(p) => {
+        reads = reads.bit_or(p.reads)
+      }
+    }
+  }
+  let all = reads
+  let create = fn(e: E, at: String) with Dom {
+    let addr = join_at(at, "${site}")
+    dom_open(tag)
+    if addressed {
+      dom_attr("ayu:at", addr)
+    }
+    for a in attrs {
+      let value = a.value
+      match value(e) {
+        Some(Prop(name, v)) => dom_attr(name, v)
+        Some(On(event, _)) => dom_attr("ayu:on:${event}", addr)
+        Some(Key(k)) => dom_attr("ayu:key", k)
+        _ => {}
+      }
+    }
+    for c in children {
+      match c {
+        DHole(_, f) => {
+          let _ = draw_children(f(e), 0, Map.new())
+        }
+        DPart(p) => {
+          let make = p.create
+          make(e, at)
+        }
+      }
+    }
+    dom_close()
+  }
+  let patch = fn(e0: E, e1: E, changed: Int, at: String, parent: String) with Dom {
+    if changed.bit_and(all) != 0 {
+      let addr = join_at(at, "${site}")
+      for a in attrs {
+        if changed.bit_and(a.reads) != 0 {
+          let value = a.value
+          match (value(e0), value(e1)) {
+            (Some(Prop(n, v0)), Some(Prop(_, v1))) => if v0 != v1 {
+              op_open("attr", addr)
+              dom_attr("name", n)
+              dom_attr("value", v1)
+              dom_close()
+            }
+            (Some(Prop(n, _)), None) => {
+              op_open("unattr", addr)
+              dom_attr("name", n)
+              dom_close()
+            }
+            (None, Some(Prop(n, v1))) => {
+              op_open("attr", addr)
+              dom_attr("name", n)
+              dom_attr("value", v1)
+              dom_close()
+            }
+            _ => {}
+          }
+        }
+      }
+      var i = 0
+      var replaced = false
+      for c in children {
+        match c {
+          DHole(r, f) => if !replaced && changed.bit_and(r) != 0 {
+            match (only_text(f(e0)), only_text(f(e1))) {
+              (Some(t0), Some(t1)) => if t0 != t1 {
+                op_open("text", addr)
+                dom_attr("index", "${i}")
+                dom_attr("value", t1)
+                dom_close()
+              }
+              _ => {
+                replaced = true
+              }
+            }
+          }
+          DPart(p) => if !replaced {
+            let fix = p.patch
+            fix(e0, e1, changed, at, addr)
+          }
+        }
+        i = i + 1
+      }
+      if replaced {
+        op_open("replace", addr)
+        create(e1, at)
+        dom_close()
+      }
+    }
+  }
+  let message = fn(e: E, segs: Array[String], event: String) -> Option[M] {
+    if segs.len() == 1 && segs.get(0) == Some("${site}") {
+      for a in attrs {
+        let value = a.value
+        match value(e) {
+          Some(On(ev, m)) => if ev == event {
+            return Some(m)
+          }
+          _ => {}
+        }
+      }
+    }
+    for c in children {
+      match c {
+        DPart(p) => {
+          let ask = p.message
+          match ask(e, segs, event) {
+            Some(m) => return Some(m)
+            None => {}
+          }
+        }
+        _ => {}
+      }
+    }
+    None
+  }
+  Part { reads: all, create: create, patch: patch, message: message }
+}
+
+// `$for x in list key k { body }`, the only content of its element:
+// `list_reads`, what the list reads; `item`, the bit of its element.
+pub fn d_each[E, T, M](site: Int, list_reads: Int, item: Int, list: fn(E) -> Array[T], key: fn((E, T)) -> String, body: Part[(E, T), M]) -> Part[E, M] {
+  let body_reads = body.reads
+  let reads = list_reads.bit_or(body_reads.bit_and(item.bit_not()))
+  let create = fn(e: E, at: String) with Dom {
+    let here = join_at(at, "${site}")
+    let make = body.create
+    for x in list(e) {
+      make((e, x), join_at(here, key((e, x))))
+    }
+  }
+  let patch = fn(e0: E, e1: E, changed: Int, at: String, parent: String) with Dom {
+    if changed.bit_and(reads) != 0 {
+      let here = join_at(at, "${site}")
+      let olds = list(e0)
+      let news = list(e1)
+      let make = body.create
+      let fix = body.patch
+      if changed.bit_and(list_reads) != 0 {
+        var old_at: Map[String, Int] = Map.new()
+        var i = 0
+        for x in olds {
+          old_at = old_at.insert(key((e0, x)), i)
+          i = i + 1
+        }
+        var keys: Array[String] = []
+        for x in news {
+          keys = keys.push(key((e1, x)))
+        }
+        var same = olds.len() == news.len()
+        var j = 0
+        for k in keys {
+          if same && old_at.get(k) != Some(j) {
+            same = false
+          }
+          j = j + 1
+        }
+        if !same {
+          op_open("list", parent)
+          dom_attr("keys", keys.join("\t"))
+          var n = 0
+          for x in news {
+            let k = keys.get(n).unwrap_or("")
+            if !old_at.contains(k) {
+              make((e1, x), join_at(here, k))
+            }
+            n = n + 1
+          }
+          dom_close()
+        }
+        let inner = changed.bit_or(item)
+        if inner.bit_and(body_reads) != 0 {
+          var n = 0
+          for x in news {
+            let k = keys.get(n).unwrap_or("")
+            match old_at.get(k) {
+              Some(o) => match olds.get(o) {
+                Some(old) => fix((e0, old), (e1, x), inner, join_at(here, k), parent)
+                None => {}
+              }
+              None => {}
+            }
+            n = n + 1
+          }
+        }
+      } else if changed.bit_and(body_reads) != 0 {
+        var n = 0
+        for x in news {
+          match olds.get(n) {
+            Some(old) => fix((e0, old), (e1, x), changed, join_at(here, key((e1, x))), parent)
+            None => {}
+          }
+          n = n + 1
+        }
+      }
+    }
+  }
+  let message = fn(e: E, segs: Array[String], event: String) -> Option[M] {
+    if segs.len() >= 2 && segs.get(0) == Some("${site}") {
+      let k = segs.get(1).unwrap_or("")
+      let ask = body.message
+      for x in list(e) {
+        if key((e, x)) == k {
+          return ask((e, x), rest_of(segs, 2), event)
+        }
+      }
+    }
+    None
+  }
+  Part { reads: reads, create: create, patch: patch, message: message }
+}
+
+// What the compiler made of `view` and `update`: the page as parts, and the
+// bits each message may change.
+pub struct Derived[S, M] {
+  root: Part[S, M]
+  changes: fn(M) -> Int
+}
+
+// Draws the whole page from `state` in place of what is shown.
+fn reset_with[S, M](d: Derived[S, M], state: S) with Dom {
+  op_open("reset", "")
+  let make = d.root.create
+  make(state, "")
+  dom_close()
+  dom_commit()
+}
+
+impl[S, M] App[S, M] {
+  // (An experiment.) The app, updating the page from what each message
+  // changes (`ayu.toml`'s experimental `updates` adds it).
+  pub fn derived(self, root: Part[S, M], changes: fn(M) -> Int) -> App[S, M] with Dom {
+    let d = Derived { root: root, changes: changes }
+    reset_with(d, self.state)
+    App { state: self.state, page: self.page, update: self.update, view: self.view, from_js: self.from_js, waiting: self.waiting, next_id: self.next_id, listens_to: self.listens_to, listening: self.listening, keeper: self.keeper, derived: Some(d) }
+  }
 }

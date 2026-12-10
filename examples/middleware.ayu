@@ -1,0 +1,180 @@
+// Middleware with std/http: functions around a handler, for what every
+// request needs (a log line, a header, a check of who asks).
+//
+//   ayu run examples/middleware.ayu     then, in another terminal:
+//   curl -i localhost:8080/api/me -H 'Authorization: Bearer ayu'
+//   ayu test examples/middleware.ayu
+
+import "std/http"
+
+struct User {
+  name: String
+}
+
+// Says each request and its answer.
+fn logged(req: http.Request, next: fn(http.Request) -> http.Response with Stdio) -> http.Response with Stdio {
+  print("> ${req.method} ${req.path}")
+  let res = next(req)
+  print("< ${res.status}")
+  res
+}
+
+// A header on every response. It needs nothing itself, so it goes around a
+// handler with any capabilities.
+fn no_sniff[e](req: http.Request, next: fn(http.Request) -> http.Response with e) -> http.Response with e =
+  next(req).with_header("X-Content-Type-Options", "nosniff")
+
+// Answers 401 itself unless the request says who asks.
+fn guarded[e](req: http.Request, next: fn(http.Request) -> http.Response with e) -> http.Response with e =
+  match req.header("Authorization") {
+    Some(_) => next(req)
+    None => http.text(401, "sign in\n")
+  }
+
+// Who asks, given to what answers: a handler that is not called by this
+// has no `User`.
+fn signed_in[e](req: http.Request, next: fn(http.Request, User) -> http.Response with e) -> http.Response with e =
+  match req.header("Authorization") {
+    Some("Bearer ayu") => next(req, User { name: "ayu" })
+    _ => http.text(401, "sign in\n")
+  }
+
+fn me(_req: http.Request, user: User) -> http.Response = http.text(200, "${user.name}\n")
+
+fn routes(req: http.Request) -> http.Response {
+  let at = req.route(["GET /health", "GET /api/me", "GET /api/fails"])
+  match at.pattern {
+    "GET /health" => http.text(200, "ok\n")
+    "GET /api/me" => signed_in(req, me)
+    "GET /api/fails" => {
+      let none: Array[Int] = []
+      http.text(200, "${none.at(1)}\n")
+    }
+    _ => at.unmatched()
+  }
+}
+
+// `guarded`, for a handler that prints.
+fn api_guard(req: http.Request, next: fn(http.Request) -> http.Response with Stdio) -> http.Response with Stdio = guarded(req, next)
+
+// The first is the outermost.
+fn around() -> Array[fn(http.Request, fn(http.Request) -> http.Response with Stdio) -> http.Response with Stdio] =
+  [logged, no_sniff, http.under("/api", api_guard)]
+
+fn app() -> fn(http.Request) -> http.Response with Stdio = http.wrap(routes, around())
+
+fn broke(_req: http.Request, _why: String) -> http.Response = http.text(500, "internal server error\n")
+
+pub fn main() with Net, Spawn, Stdio {
+  match http.server().on("127.0.0.1", port: 8080).run_with(app(), http.wrap_failure(broke, around())) {
+    Ok(_) => {}
+    Err(why) => print(why)
+  }
+}
+
+fn get(path: String) -> http.Request = http.request("GET", path)
+
+fn asked(path: String) -> http.Request = get(path).with_header("Authorization", "Bearer ayu")
+
+// What `next` gives, with the names of the middlewares it went through.
+fn named[e](name: String) -> fn(http.Request, fn(http.Request) -> http.Response with e) -> http.Response with e =
+  fn(req: http.Request, next: fn(http.Request) -> http.Response with e) -> http.Response with e {
+    let res = next(req.with_header("X-In", name))
+    res.with_header("X-Out", name)
+  }
+
+fn values(headers: Array[(String, String)], name: String) -> Array[String] =
+  headers.filter(fn(h: (String, String)) -> Bool { h.0 == name }).map(fn(h: (String, String)) -> String { h.1 })
+
+// axum's layers run in the reverse of the order they are written.
+test "the first middleware is the outermost" {
+  let seen = fn(req: http.Request) -> http.Response { http.text(200, values(req.headers, "X-In").join(",")) }
+  let res = http.wrap(seen, [named("a"), named("b"), named("c")])(get("/"))
+  // The request goes in through a, b, c: the response comes out through c, b, a.
+  assert_eq(res.text(), Some("a,b,c"))
+  assert_eq(values(res.headers, "X-Out"), ["c", "b", "a"])
+}
+
+test "no middleware is the handler" {
+  let res = http.wrap(fn(req: http.Request) -> http.Response { http.text(200, req.path) }, [])(get("/x"))
+  assert_eq(res.text(), Some("/x"))
+}
+
+test "a middleware answers itself, and the handler is not called" with Stdio {
+  let res = app()(get("/api/me"))
+  assert_eq(res.status, 401)
+  // What is outside it still sees the answer.
+  assert_eq(res.header("X-Content-Type-Options"), Some("nosniff"))
+  assert_eq(app()(asked("/api/me")).text(), Some("ayu\n"))
+}
+
+test "what a middleware finds out is an argument" {
+  assert_eq(signed_in(asked("/api/me"), me).text(), Some("ayu\n"))
+  assert_eq(signed_in(get("/api/me"), me).status, 401)
+  assert_eq(signed_in(get("/api/me").with_header("Authorization", "Bearer other"), me).status, 401)
+}
+
+test "a response the routes refuse goes through the middlewares too" with Stdio {
+  let missing = app()(asked("/api/nothing"))
+  assert_eq(missing.status, 404)
+  assert_eq(missing.header("X-Content-Type-Options"), Some("nosniff"))
+}
+
+// A guard that compares the start of the path's text takes `/apiv2` for
+// `/api`; one that decodes or folds the path where the router does not is
+// passed by a path written another way. `under` and the routes read the
+// same parts.
+test "under reads the path as the routes do" {
+  let hit = fn(req: http.Request, next: fn(http.Request) -> http.Response) -> http.Response { http.text(418, "under") }
+  let open = fn(req: http.Request) -> http.Response {
+    let at = req.route(["GET /api", "GET /api/:id"])
+    if at.pattern == "" { http.text(404, "no route") } else { http.text(200, "reached") }
+  }
+  let h = http.wrap(open, [http.under("/api", hit)])
+  for path in ["/api", "/api/", "/api/1", "/api/1/2"] {
+    assert_eq(h(get(path)).status, 418)
+  }
+  // Not under it: and no route of /api answers these, so nothing is passed.
+  for path in ["/apiv2", "/API", "/%61pi", "/api%2F1", "//api", "/x/api", "/./api", "/x/../api/1", "/"] {
+    assert_eq("${path} ${h(get(path)).status}", "${path} 404")
+  }
+  // `/` is every request.
+  let all = http.wrap(open, [http.under("/", hit)])
+  assert_eq(all(get("/")).status, 418)
+  assert_eq(all(get("/x/y")).status, 418)
+  // The query is no part of the path.
+  assert_eq(h(get("/other?next=/api")).status, 404)
+  assert_eq(h(get("/api?x=1")).status, 418)
+}
+
+fn under_a_prefix_that_ends_in_a_slash() -> Int {
+  let h = http.wrap(fn(req: http.Request) -> http.Response { http.text(200, "") }, [http.under("/api/", no_sniff)])
+  h(get("/api/1")).status
+}
+
+fn under_a_prefix_that_is_no_path() -> Int {
+  let h = http.wrap(fn(req: http.Request) -> http.Response { http.text(200, "") }, [http.under("api", no_sniff)])
+  h(get("/api/1")).status
+}
+
+// Express takes `/api/` and `api` and matches something: here a prefix
+// that is not a path is a broken `requires`.
+test "a prefix that is not a path is refused" with Spawn {
+  for t in [spawn under_a_prefix_that_ends_in_a_slash(), spawn under_a_prefix_that_is_no_path()] {
+    match t.try_join() {
+      Ok(status) => assert_eq(status, -1)
+      Err(why) => assert(why.contains("requires"))
+    }
+  }
+}
+
+// A handler that fails is answered outside its middlewares: the answer is
+// wrapped as the handler is, or it lacks what they add.
+test "the answer to a failure goes through the middlewares" with Stdio {
+  let on_failure = http.wrap_failure(broke, around())
+  let res = on_failure(asked("/api/fails"), "index 1 out of range")
+  assert_eq(res.status, 500)
+  assert_eq(res.header("X-Content-Type-Options"), Some("nosniff"))
+  // And a guard still guards.
+  assert_eq(on_failure(get("/api/fails"), "index 1 out of range").status, 401)
+}

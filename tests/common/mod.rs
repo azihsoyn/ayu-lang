@@ -577,10 +577,13 @@ pub fn reading(port: Int) -> Result[(), String] with Net, Spawn, Clock, Stdio {
   ta.cancel()
   tb.cancel()
   tc.cancel()
+  // Each join is timed, so that a slow one says which wait it was.
   print(said(ta.join()))
+  print("read ${waited(start)}")
   print(said(tb.join()))
+  print("read_bytes ${waited(start)}")
   print(said(tc.join()))
-  print(waited(start))
+  print("write ${waited(start)}")
   l.close()
   Ok(())
 }

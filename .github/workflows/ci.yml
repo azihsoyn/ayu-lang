@@ -52,7 +52,13 @@ jobs:
       - name: Clippy
         run: cargo clippy --all-targets --locked
       - name: Install Z3 (for `ayu check --verify`)
-        run: sudo apt-get update && sudo apt-get install -y z3
+        # The package mirrors fail now and then (exit code 100): three tries.
+        run: |
+          for try in 1 2 3; do
+            sudo apt-get update && sudo apt-get install -y z3 && break
+            sleep 15
+          done
+          z3 --version
       - name: Test
         # Among them, `repository_lint_findings_are_kept` in tests/lint.rs runs
         # `ayu lint` over the standard packages (`ayu lint std/<name>`),

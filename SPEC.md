@@ -2686,7 +2686,10 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
     what it lists is checked when the list is rewritten, not in every run: what the solver
     proves depends on its version (through the invariants inferred with it), and a proof
     once found stays valid for the same sources.
-    `AYU_BLESS=1 cargo test --test std_proofs -- --ignored` rewrites it.
+    `AYU_BLESS=1 cargo test --test std_proofs -- --ignored` rewrites it, keeping the lines
+    of each package whose hash is unchanged (a goal near the solver's time limit would
+    otherwise come and go with every rewrite); `AYU_BLESS=fresh` proves every package again,
+    after a change to the verifier.
   - `ayu check --json --verify` adds the goals to the JSON report (§7.3), and exits 1
     if any might fail:
 
@@ -6298,9 +6301,11 @@ front end, so it reports the same errors as `check` and the same findings as `li
   above) is checked with the other files of its directory, which are one package, and an
   error in another file is reported on that file. A file elsewhere is checked alone.
 - **Go to definition** and **find references**, for functions, methods, variables,
-  parameters, types and variants. A call is followed to the function the type checker
-  chose, so `a.len()` goes to the `len` of `a`'s type; a type or a variant is found by
-  its name.
+  parameters, types, variants and struct fields. A call is followed to the function the
+  type checker chose, so `a.len()` goes to the `len` of `a`'s type, and a field read, a
+  struct literal or a struct pattern to the field of its struct (`p.x` and `q.x` are
+  two fields when `p` and `q` are of two types); a type or a variant is found by its
+  name.
 - **Hover**: a function's signature as the compiler reads it, with its capabilities
   (`with Net`) and its `requires` and `ensures`; a type's declaration; the line that
   declares a variable, and the type the checker gave it (`xs: Array[Int]`), which the
@@ -6320,7 +6325,7 @@ Not yet:
   `fmt` *(later)*
 - completion that respects capabilities: only functions callable under the current
   `with` clause are offered *(later)*
-- the type of any expression on hover, and definitions of struct fields *(later)*
+- the type of any expression on hover *(later)*
 - typed holes (§7.3): hovering `?name` shows the expected type, the allowed effects and
   the bindings in scope, and a code action asks `fill` to fill it in *(later)*
 - text an editor has not saved *(later)*
@@ -7424,9 +7429,11 @@ sum a list    15.36 µs    2.6%          1          8        14611
     in a function value, and not in a function the bench calls. `measure` is an
     expression of type `()`, and a name like any other where a block cannot follow it
     (`if measure { ... }`).
-- **Rounds.** `ayu bench` first runs the body once, and from each run's time works out how
-  many rounds the next should take, until a run takes long enough (as Go's `testing`
-  does). It then takes `--samples N` runs of that many rounds (5), which together take
+- **Rounds.** `ayu bench` first runs the body once to warm up, unmeasured, then once
+  more, and from each run's time works out how many rounds the next should take, until a
+  run takes long enough (as Go's `testing` does). A single round that takes long enough
+  is run once more before it decides, so that one pause of the machine does not leave a
+  fast body at one round. It then takes `--samples N` runs of that many rounds (5), which together take
   about `--time MS` (1000), and reports the median. `±` is half the range of the middle
   half of the samples, as a share of the median: a difference smaller than that says
   nothing. Each run is a fresh instance of the module, so the preparation runs again
@@ -9491,9 +9498,12 @@ Options:
 - **A field is an option** of its name with `-` for `_` (`dry_run` is `--dry-run`), and
   its type says how it is given: a `Bool` is a flag, with no value; an `Option` may
   be left out; an `Array` may be given again, or not at all; any other is required,
-  once. A value is `--name value` or `--name=value`; one that begins with `--` is not
-  taken as a value, and after `--` every argument is positional. A field's type, or its
-  items', implements `args.Value`: `String` and `Int` do, and a program's own type may.
+  once. A value is `--name value` or `--name=value`, or with a short letter `-j 4`,
+  `-j=4` or `-j4`; one that begins with `--` is not taken as a value, and after `--`
+  every argument is positional. Short letters may be written together, as getopt reads
+  them: `-xvf a.tar` is `-x -v -f a.tar`, and where a letter takes a value the rest of
+  the word is it (`-xfa.tar`). A field's type, or its items', implements `args.Value`:
+  `String`, `Int` and `Float` do, and a program's own type may.
 - **`@arg(...)`** says what the type cannot (§4): before a field, `positional` (in
   order: those given once, then one that may be left out, then one `Array` that takes
   the rest), `short: "j"` and `help: "..."`; before the struct, `name` (the program's
@@ -9555,8 +9565,8 @@ Options:
 
   Options before the command (`tool --verbose upload`) are not read *(later)*: an
   option is the command's.
-- Not yet *(later)*: shell completion, short options written together (`-abc`), and a `Float` value. Settings that may also come
-  from the environment are `std/config`'s.
+- Not yet *(later)*: shell completion. Settings that may also come from the environment
+  are `std/config`'s.
 - Other languages: Rust's clap derives the same from a struct, with `#[arg(...)]`;
   Go's `flag` and Python's `argparse` are told each option by code.
 
@@ -10006,6 +10016,7 @@ pub fn main() with Net, Spawn, Stdio {
   | `.max_connections(n)` | how many connections it has at one time. 1000 if not said |
   | `.idle_timeout(d)` | how long a connection may wait for its next request. 75 seconds if not said |
   | `.keep_alive(false)` | that each connection is closed after its response |
+  | `.tls(chain, key)` | to serve `https://`: each connection is accepted inside TLS with `chain` (PEM certificates, the server's own first) and `key` (a `Secret[String]`, its PEM private key), as `listener.accept_tls` takes them (§6.1). The handshake is done in the connection's own task, so a slow or hostile client holds up no other, and one that fails ends that connection alone. A chain or key that does not read, or a key that does not fit, is `run`'s error before any request is served, and no error quotes the key. *(later)* Several certificates chosen by SNI, and certificates reloaded while it runs |
   | `.run(handle)` | serve, as `http.serve` does. `http.serve(port, handle)` is `http.server().on("127.0.0.1", port: port).run(handle)` |
   | `.run_with(handle, on_failure)` | serve, and say what a handler's failure is answered with (below) |
 
@@ -11230,7 +11241,7 @@ fn add(base: String, token: Secret[String], text: String) -> Result[Todo, String
     beside the recording by its content, up to `[record] max_blob` (§12.5) of each
     body; each chunk sent is kept by its hash, and a replay that sends other bytes
     diverges.
-- *(later)*: TLS for a server (until then, behind a proxy or the mesh's sidecar); the
+- *(later)*: the
   machine's own trust store, as a setting that names it; a pool of connections kept
   alive for each host, which would also save TLS handshakes; a proxy (`HTTP_PROXY` is
   not read);
@@ -11628,8 +11639,8 @@ each module held to its own `[net]` and `[fs]` lists at run time (§12.5).
   crates directly. The HTTP client is built, over HTTP/1.1, and TLS for outgoing
   connections: the client's `https://` (§13.6, "TLS") and Postgres (§6.1, `sslmode`),
   verifying certificates always, and a server's side at the socket:
-  `listener.accept_tls(chain, key)` (§6.1). Left: `std/http`'s server serving TLS
-  itself, and client certificates for Postgres.
+  `listener.accept_tls(chain, key)` (§6.1), which `std/http`'s server uses with
+  `.tls(chain, key)` (§13.6). Left: client certificates for Postgres.
 - **Services, for microservices**: a call to another service as a language feature.
   `pub service Billing { fn charge(req: Charge) -> Result[Receipt, String] requires ... }`
   declares one; the server and the client are generated from it. A function that calls

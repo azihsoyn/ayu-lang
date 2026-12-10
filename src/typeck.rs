@@ -1100,6 +1100,20 @@ pub struct TProgram {
     /// The language version of each package (SPEC §13.7), for code
     /// generation gated by version: `versions.of(&func.package)`.
     pub versions: Versions,
+    /// Where the program names a struct's field: in a read (`p.x`), a
+    /// literal (`P { x: 1 }`) or a pattern (`P { x }`), for `ayu lsp`.
+    /// Sorted, without repeats (a generic function's instances name the
+    /// same ones).
+    pub fields: Vec<FieldUse>,
+}
+
+/// A place that names field `field` of the struct `adts[adt]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FieldUse {
+    /// Where the field's name starts.
+    pub at: Span,
+    pub adt: usize,
+    pub field: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -1172,6 +1186,8 @@ const CHECK_PRELUDE: bool = option_env!("AYU_CHECK_PRELUDE").is_some();
 struct Sites {
     list: Vec<Site>,
     by_pos: HashMap<(SiteKind, u32, usize, usize), u32>,
+    /// The fields the bodies name ([`TProgram::fields`]).
+    fields: Vec<FieldUse>,
 }
 
 impl Sites {
@@ -3353,6 +3369,9 @@ pub fn check_versioned(
         })
         .collect();
     erase_newtypes(&g.newtypes, &mut types, &mut g.adts, &mut funcs);
+    let mut fields = std::mem::take(&mut sites.fields);
+    fields.sort_by_key(|f| (f.at.file, f.at.line, f.at.col, f.adt, f.field));
+    fields.dedup();
     Ok(TProgram {
         types,
         adts: g.adts,
@@ -3362,6 +3381,7 @@ pub fn check_versioned(
         signatures,
         provenance,
         versions: g.versions,
+        fields,
     })
 }
 
@@ -8649,6 +8669,11 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     let Some(i) = fields.iter().position(|(n, _)| n == fname) else {
                         return self.err(*fspan, format!("struct '{name}' has no field '{fname}'"));
                     };
+                    self.sites.fields.push(FieldUse {
+                        at: *fspan,
+                        adt,
+                        field: i,
+                    });
                     if values[i].is_some() {
                         return self.err(*fspan, format!("field '{fname}' is given twice"));
                     }
@@ -8719,6 +8744,12 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     let n = self.name(oty);
                     return self.err(span, format!("struct '{n}' has no field '{fname}'"));
                 };
+                // The name follows the dot.
+                let at = Span {
+                    col: span.col + 1,
+                    ..span
+                };
+                self.sites.fields.push(FieldUse { at, adt, field: i });
                 if let Some(ins) = self.foreign_insides(adt)
                     && (ins.opaque || ins.private.contains(fname))
                 {
@@ -10188,6 +10219,11 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 );
             }
             named[i] = true;
+            self.sites.fields.push(FieldUse {
+                at: *fspan,
+                adt,
+                field: i,
+            });
         }
         let missing: Vec<&str> = fields
             .iter()

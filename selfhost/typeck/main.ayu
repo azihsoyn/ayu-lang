@@ -138,7 +138,7 @@ fn the_prelude() -> parser.Program with Fs {
 test "the program's own name wins" with Fs {
   let p = program("enum Range { R }\nfn args() -> Int = 1", the_prelude())
   assert(p.contains("(enum@1:1 Range "))
-  assert(p.contains(" prelude:Range true [] [Eq@"))
+  assert(p.contains(" prelude:Range true [] [] [Eq@"))
   assert(p.contains(" prelude:Range.len "))
   // Only the program's `args`.
   assert_eq(p.split("\n").filter(fn(l: String) -> Bool { l.starts_with("(fn@") && l.contains(" args ") }).len(), 1)

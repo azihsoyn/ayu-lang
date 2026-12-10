@@ -1863,6 +1863,13 @@ fn show(types: &Types, adts: &[AdtDef], params: &[String], ty: Ty) -> String {
             .get(*i as usize)
             .cloned()
             .unwrap_or_else(|| format!("T{i}")),
+        TyKind::Eff(e) => e.to_string(),
+        // A struct whose capability variable stands for none: `Routes`.
+        TyKind::Adt(a, args)
+            if args.len() == 1 && types.kind(args[0]) == &TyKind::Eff(Effects::NONE) =>
+        {
+            adts[*a].name.clone()
+        }
         TyKind::Adt(a, args) if args.is_empty() => adts[*a].name.clone(),
         TyKind::Adt(a, args) if is_tuple(&adts[*a].name) => {
             let args: Vec<String> = args.iter().map(|x| show(types, adts, params, *x)).collect();
@@ -2008,6 +2015,45 @@ fn resolve_type(
                             format!("unknown type '{name}'{why}"),
                         ));
                     };
+                    // A struct's capability variable: the capabilities
+                    // after its type arguments, none, or a variable.
+                    let caps = has_effect_param(&adts[idx]);
+                    let types_len = adts[idx].params.len() - caps as usize;
+                    if caps && args.len() >= types_len {
+                        let mut e = Effects::NONE;
+                        for a in &args[types_len..] {
+                            match a {
+                                TypeExpr::Named(n, xs, s) if xs.is_empty() => {
+                                    e = e.union(resolve_effect(n, pkg, effect_params, *s)?);
+                                }
+                                other => {
+                                    return Err(CompileError::new(
+                                        other.span(),
+                                        format!(
+                                            "'{name}' takes {types_len} type argument(s), then capabilities"
+                                        ),
+                                    ));
+                                }
+                            }
+                        }
+                        let mut out = args[..types_len]
+                            .iter()
+                            .map(|a| {
+                                resolve_type(
+                                    types,
+                                    adts,
+                                    type_names,
+                                    pkg,
+                                    params,
+                                    effect_params,
+                                    param_tys,
+                                    a,
+                                )
+                            })
+                            .collect::<Result<Vec<_>, _>>()?;
+                        out.push(types.intern(TyKind::Eff(e)));
+                        return Ok(types.intern(TyKind::Adt(idx, out)));
+                    }
                     if adts[idx].params.len() != args.len() {
                         return Err(arity_err(adts[idx].params.len()));
                     }
@@ -2071,6 +2117,14 @@ fn resolve_type(
             Ok(types.intern(TyKind::Fn(ps, r, e)))
         }
     }
+}
+
+/// Whether an ADT has a capability variable: a struct's last parameter,
+/// lower-case.
+fn has_effect_param(adt: &AdtDef) -> bool {
+    adt.params
+        .last()
+        .is_some_and(|p| p.starts_with(|c: char| c.is_ascii_lowercase()))
 }
 
 /// A capability name, one the program declares (seen from package `pkg`),
@@ -2158,7 +2212,7 @@ fn link_impls(g: &mut Globals, types: &mut Types, program: &Program) -> Result<(
             &g.type_names,
             &imp.package,
             &imp.generics,
-            &[],
+            &imp.effect_params,
             &ptys,
             &imp.self_ty,
         )?;
@@ -2722,10 +2776,12 @@ fn declare<'a>(program: &'a Program, types: &mut Types) -> Result<Globals<'a>, C
 
     // Pass 1: declare type names so that types can refer to each other.
     for item in &program.items {
+        // A struct's capability variable is its last parameter, lower-case:
+        // its type's last argument is what it stands for (`TyKind::Eff`).
         let (name, generics, span, kind) = match item {
             Item::Struct(s) => (
                 &s.name,
-                &s.generics,
+                &[s.generics.as_slice(), s.effect_params.as_slice()].concat(),
                 s.span,
                 AdtKind::Struct { fields: Vec::new() },
             ),
@@ -2855,7 +2911,7 @@ fn declare<'a>(program: &'a Program, types: &mut Types) -> Result<Globals<'a>, C
                         &g.type_names,
                         &s.package,
                         &s.generics,
-                        &[],
+                        &s.effect_params,
                         &ptys,
                         &f.ty,
                     )?;
@@ -4021,6 +4077,12 @@ struct FnChecker<'g, 'a> {
     /// The variables that stand for the type of a float literal: `Float`,
     /// unless what the literal meets is a `Float32`.
     float_literals: HashSet<u32>,
+    /// The variables that stand for what a struct's capability variable is
+    /// (`Routes[_]`), with the least it must be (the capabilities of the
+    /// functions put in it) and where those were last added. One that
+    /// nothing fixes becomes that least set when a call needs it, or at the
+    /// end of the body.
+    eff_vars: HashMap<u32, (Effects, Span)>,
     /// For a variable that stands for a type argument of a call: the
     /// function, the index of its type parameter, and where it is called.
     var_origins: Vec<(Ty, usize, usize, Span)>,
@@ -4082,6 +4144,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             closures: Vec::new(),
             vars: Vec::new(),
             float_literals: HashSet::new(),
+            eff_vars: HashMap::new(),
             var_origins: Vec::new(),
             pending: Vec::new(),
             bounds: sig.bounds.clone(),
@@ -4644,6 +4707,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 self.vars[v as usize] = Some(Types::FLOAT);
             }
         }
+        self.settle_eff_vars()?;
         let mut frame = std::mem::take(&mut self.cur);
         let result = self.finish_locals(&mut frame);
         self.cur = frame;
@@ -4809,6 +4873,79 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         }
     }
 
+    /// A variable for what a struct's capability variable is, at least none.
+    fn eff_var(&mut self) -> Ty {
+        let t = self.fresh();
+        let TyKind::Var(v) = self.types.kind(t) else {
+            unreachable!()
+        };
+        self.eff_vars.insert(*v, (Effects::NONE, Span::default()));
+        t
+    }
+
+    /// The capability variable `ty` of a struct that nothing has fixed yet.
+    fn open_eff_var(&self, ty: Ty) -> Option<u32> {
+        match self.types.kind(self.shallow(ty)) {
+            TyKind::Var(v) if self.eff_vars.contains_key(v) => Some(*v),
+            _ => None,
+        }
+    }
+
+    /// Adds `e` to what the open variable `v` must be at least.
+    fn add_lower(&mut self, v: u32, e: Effects, span: Span) {
+        let entry = self.eff_vars.get_mut(&v).expect("an effect variable");
+        if !e.minus(entry.0).is_empty() {
+            *entry = (entry.0.union(e), span);
+        }
+    }
+
+    /// Fixes the variable to the least it may be, if nothing has.
+    fn freeze(&mut self, ty: Ty) {
+        if let Some(v) = self.open_eff_var(ty) {
+            let least = self.eff_vars[&v].0;
+            self.vars[v as usize] = Some(self.types.intern(TyKind::Eff(least)));
+        }
+    }
+
+    /// The type arguments of a struct whose fields are read: what its
+    /// capability variable is becomes fixed.
+    fn read_args(&mut self, targs: &[Ty]) -> Vec<Ty> {
+        if let Some(last) = targs.last() {
+            self.freeze(*last);
+        }
+        targs.iter().map(|t| self.shallow(*t)).collect()
+    }
+
+    /// At the end of a body: fixes every open capability variable, and
+    /// checks that those fixed by a type written down hold what was put in
+    /// them.
+    fn settle_eff_vars(&mut self) -> Result<(), CompileError> {
+        let mut vs: Vec<u32> = self.eff_vars.keys().copied().collect();
+        vs.sort();
+        for v in vs {
+            let t = self.types.intern(TyKind::Var(v));
+            self.freeze(t);
+            let (least, span) = self.eff_vars[&v];
+            if let TyKind::Eff(have) = self.types.kind(self.shallow(t)).clone()
+                && !least.minus(have).is_empty()
+            {
+                return self.err(
+                    span,
+                    format!(
+                        "this needs the capability {}, which the type it is given allows {}",
+                        least.minus(have),
+                        if have.is_empty() {
+                            "no capability".to_string()
+                        } else {
+                            format!("only {have}")
+                        }
+                    ),
+                );
+            }
+        }
+        Ok(())
+    }
+
     /// Follows solved variables at the top level only.
     fn shallow(&self, mut ty: Ty) -> Ty {
         while let TyKind::Var(v) = self.types.kind(ty) {
@@ -4822,6 +4959,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
 
     /// Fully applies the current solution.
     fn zonk(&mut self, ty: Ty) -> Ty {
+        self.freeze(ty);
         let ty = self.shallow(ty);
         match self.types.kind(ty).clone() {
             TyKind::Adt(a, xs) => {
@@ -4850,6 +4988,12 @@ impl<'g, 'a> FnChecker<'g, 'a> {
     fn unify(&mut self, a: Ty, b: Ty) -> bool {
         let (a, b) = (self.shallow(a), self.shallow(b));
         if a == b {
+            return true;
+        }
+        // What a callee's capability variable is, met before the call binds
+        // it (`Routes[e]`): `bind_effects` checks it.
+        let pending = |t: &TyKind| matches!(t, TyKind::Eff(e) if e.has_vars() || e.is_open());
+        if pending(self.types.kind(a)) || pending(self.types.kind(b)) {
             return true;
         }
         match (self.types.kind(a).clone(), self.types.kind(b).clone()) {
@@ -5149,8 +5293,16 @@ impl<'g, 'a> FnChecker<'g, 'a> {
 
     /// Fresh type arguments for ADT `adt`, plus its type applied to them.
     fn instantiate_adt(&mut self, adt: usize) -> (Vec<Ty>, Ty) {
-        let args: Vec<Ty> = (0..self.g.adts[adt].params.len())
-            .map(|_| self.fresh())
+        let caps = has_effect_param(&self.g.adts[adt]);
+        let n = self.g.adts[adt].params.len();
+        let args: Vec<Ty> = (0..n)
+            .map(|i| {
+                if caps && i == n - 1 {
+                    self.eff_var()
+                } else {
+                    self.fresh()
+                }
+            })
             .collect();
         let ty = self.types.intern(TyKind::Adt(adt, args.clone()));
         (args, ty)
@@ -5925,12 +6077,48 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         for (p, a) in params.iter().zip(args) {
             self.collect_bounds(*p, a.ty, &mut bound);
         }
+        // A variable that is what a struct given here stands for, whose own
+        // is open (`Routes[_]`), is that open variable: the functions given
+        // for it are added to it. One that only the result has
+        // (`fn routes[e]() -> Routes[e]`) is a new open variable.
+        let mut links = [None; crate::effects::MAX_VARS];
+        for (p, a) in params.iter().zip(args) {
+            self.eff_links(*p, a.ty, &mut links);
+        }
+        let span = args.first().map(|a| a.span).unwrap_or_default();
+        for v in 0..crate::effects::MAX_VARS {
+            if links[v].is_none()
+                && bound[v].is_empty()
+                && self.has_eff_param(ret, v)
+                && !params
+                    .iter()
+                    .any(|p| self.mentions_effects(*p, &|e| e.vars().any(|x| x == v)))
+            {
+                let t = self.eff_var();
+                links[v] = self.open_eff_var(t);
+            }
+        }
+        for v in 0..crate::effects::MAX_VARS {
+            let Some(ev) = links[v] else { continue };
+            self.add_lower(ev, bound[v], span);
+            // A call that needs the variable fixes it.
+            if declared.vars().any(|x| x == v) {
+                let t = self.types.intern(TyKind::Var(ev));
+                self.freeze(t);
+                links[v] = None;
+            }
+            let t = self.types.intern(TyKind::Var(ev));
+            match self.types.kind(self.shallow(t)).clone() {
+                TyKind::Eff(e) => bound[v] = bound[v].union(e),
+                _ => bound[v] = self.eff_vars[&ev].0,
+            }
+        }
         let subst = |e: Effects| e.vars().fold(e.concrete(), |acc, v| acc.union(bound[v]));
         for (p, a) in params.iter().zip(args) {
             if !self.mentions_effects(*p, &|e| e.has_vars()) {
                 continue;
             }
-            let want = self.types.map_effects(*p, &subst);
+            let want = self.link_effects(*p, &links, &subst);
             if !self.sub(a.ty, want) {
                 let (w, h) = (self.name(want), self.name(a.ty));
                 return self.err(
@@ -5940,7 +6128,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             }
         }
         let needed = subst(declared);
-        let ret = self.types.map_effects(ret, &subst);
+        let ret = self.link_effects(ret, &links, &subst);
         Ok((needed, ret))
     }
 
@@ -5969,7 +6157,92 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     self.collect_bounds(*w, *h, bound);
                 }
             }
+            // What a struct's capability variable is (`Routes[e]` given a
+            // `Routes[Net]`).
+            (TyKind::Eff(we), TyKind::Eff(he)) => {
+                let extra = he.minus(we.concrete()).closed();
+                for v in we.vars() {
+                    bound[v] = bound[v].union(extra);
+                }
+            }
             _ => {}
+        }
+    }
+
+    /// The capability variables of a callee that stand for a struct's
+    /// capability variable no one has fixed yet (`Routes[e]` given a
+    /// `Routes[_]`): the open variable each is linked to.
+    fn eff_links(&self, want: Ty, have: Ty, links: &mut [Option<u32>; crate::effects::MAX_VARS]) {
+        let (want, have) = (self.shallow(want), self.shallow(have));
+        match (self.types.kind(want), self.types.kind(have)) {
+            (TyKind::Eff(we), TyKind::Var(h)) if self.eff_vars.contains_key(h) => {
+                if *we == Effects::var(we.vars().next().unwrap_or(0)) && we.has_vars() {
+                    let v = we.vars().next().unwrap_or(0);
+                    links[v].get_or_insert(*h);
+                }
+            }
+            (TyKind::Adt(a, ws), TyKind::Adt(b, hs)) if a == b => {
+                for (w, h) in ws.clone().iter().zip(hs.clone().iter()) {
+                    self.eff_links(*w, *h, links);
+                }
+            }
+            (TyKind::Fn(wp, wr, _), TyKind::Fn(hp, hr, _)) if wp.len() == hp.len() => {
+                let (wp, hp, wr, hr) = (wp.clone(), hp.clone(), *wr, *hr);
+                for (w, h) in wp.iter().zip(&hp) {
+                    self.eff_links(*w, *h, links);
+                }
+                self.eff_links(wr, hr, links);
+            }
+            _ => {}
+        }
+    }
+
+    /// `ty` with a capability variable that is exactly a struct's (`Eff(e)`)
+    /// replaced by the open variable it is linked to, and the others by
+    /// what `subst` makes of them.
+    fn link_effects(
+        &mut self,
+        ty: Ty,
+        links: &[Option<u32>; crate::effects::MAX_VARS],
+        subst: &dyn Fn(Effects) -> Effects,
+    ) -> Ty {
+        match self.types.kind(ty).clone() {
+            TyKind::Eff(e) => {
+                if e.has_vars()
+                    && e == Effects::var(e.vars().next().unwrap_or(0))
+                    && let Some(v) = links[e.vars().next().unwrap_or(0)]
+                {
+                    return self.types.intern(TyKind::Var(v));
+                }
+                self.types.intern(TyKind::Eff(subst(e)))
+            }
+            TyKind::Adt(a, xs) => {
+                let xs = xs
+                    .iter()
+                    .map(|x| self.link_effects(*x, links, subst))
+                    .collect();
+                self.types.intern(TyKind::Adt(a, xs))
+            }
+            TyKind::Fn(ps, r, e) => {
+                let ps = ps
+                    .iter()
+                    .map(|x| self.link_effects(*x, links, subst))
+                    .collect();
+                let r = self.link_effects(r, links, subst);
+                self.types.intern(TyKind::Fn(ps, r, subst(e)))
+            }
+            _ => ty,
+        }
+    }
+
+    /// Whether `ty` has exactly the capability variable `v` as what a
+    /// struct's stands for (`Routes[e]`).
+    fn has_eff_param(&self, ty: Ty, v: usize) -> bool {
+        match self.types.kind(ty) {
+            TyKind::Eff(e) => *e == Effects::var(v),
+            TyKind::Adt(_, xs) => xs.iter().any(|x| self.has_eff_param(*x, v)),
+            TyKind::Fn(ps, r, _) => ps.iter().chain([r]).any(|x| self.has_eff_param(*x, v)),
+            _ => false,
         }
     }
 
@@ -5979,6 +6252,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             TyKind::Fn(ps, r, e) => {
                 f(*e) || ps.iter().chain([r]).any(|t| self.mentions_effects(*t, f))
             }
+            TyKind::Eff(e) => f(*e),
             TyKind::Adt(_, xs) => xs.iter().any(|t| self.mentions_effects(*t, f)),
             _ => false,
         }
@@ -8278,7 +8552,27 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                         return self.err(*fspan, format!("field '{fname}' is given twice"));
                     }
                     let v = self.expr(value)?;
-                    self.expect(fields[i].1, &v, value.span)?;
+                    // A field with the struct's capability variable in it:
+                    // what the value's functions need is added to it.
+                    let want = match targs.last().and_then(|t| self.open_eff_var(*t)) {
+                        Some(ev) if self.mentions_effects(fields[i].1, &|e| e.has_vars()) => {
+                            let mut bound = [Effects::NONE; crate::effects::MAX_VARS];
+                            self.collect_bounds(fields[i].1, v.ty, &mut bound);
+                            self.add_lower(ev, bound[0], value.span);
+                            let least = self.eff_vars[&ev].0;
+                            self.types.map_effects(fields[i].1, &|e| {
+                                if e.vars().any(|x| x == 0) {
+                                    e.minus(Effects::var(0)).union(least)
+                                } else {
+                                    e
+                                }
+                            })
+                        }
+                        _ => fields[i].1,
+                    };
+                    if !self.sub(v.ty, want) {
+                        self.expect(want, &v, value.span)?;
+                    }
                     values[i] = Some(v);
                 }
                 if let Some(i) = values.iter().position(Option::is_none) {
@@ -8340,6 +8634,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     );
                 }
                 let fty = fields[i].1;
+                let targs = self.read_args(&targs);
                 let ty = self.types.subst(fty, &targs);
                 (
                     TExprKind::Load {
@@ -9612,6 +9907,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     );
                 }
                 let mut fields = Vec::new();
+                let targs = self.read_args(&targs);
                 for (sub, fty) in subs.iter().zip(ftys) {
                     let fty = self.types.subst(fty, &targs);
                     fields.push((self.pattern(sub, fty)?, fty));
@@ -9679,6 +9975,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 format!("a pattern for the struct '{name}', but the value has type {t}"),
             );
         }
+        let targs = self.read_args(&targs);
         let AdtKind::Struct { fields } = &self.g.adts[adt].kind else {
             unreachable!()
         };

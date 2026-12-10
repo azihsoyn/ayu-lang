@@ -58,7 +58,7 @@ pub fn dump_program(p: Program) -> String {
       CapabilityItem(d) => "(capability${at(d.span)} ${d.name} ${d.public})",
       ImplItem(d) => {
         let bounds = list(d.bounds, fn(b: List[TraitRef]) -> String { list(b, dump_trait_ref) })
-        "(impl${at(d.span)} ${list(d.generics, plain)} ${bounds} ${opt(d.trait_ref, dump_trait_ref)} ${dump_ty(d.self_ty)})"
+        "(impl${at(d.span)} ${list(d.generics, plain)} ${list(d.effect_params, plain)} ${bounds} ${opt(d.trait_ref, dump_trait_ref)} ${dump_ty(d.self_ty)})"
       },
     }
   })
@@ -67,7 +67,7 @@ pub fn dump_program(p: Program) -> String {
 
 fn dump_struct(d: StructDecl) -> String {
   let fields = list(d.fields, fn(f: Field) -> String { "(${f.name}${at(f.span)} ${dump_ty(f.ty)} ${list(f.attrs, dump_attr)})" })
-  "(struct${at(d.span)} ${d.name} ${d.public} ${list(d.generics, plain)} ${list(d.derives, name)} ${fields} ${list(d.invariants, dump_contract)} ${list(d.attrs, dump_attr)} ${opt(d.derivation, dump_derivation)})"
+  "(struct${at(d.span)} ${d.name} ${d.public} ${list(d.generics, plain)} ${list(d.effect_params, plain)} ${list(d.derives, name)} ${fields} ${list(d.invariants, dump_contract)} ${list(d.attrs, dump_attr)} ${opt(d.derivation, dump_derivation)})"
 }
 
 fn dump_derivation(d: Derivation) -> String {

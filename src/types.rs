@@ -32,6 +32,11 @@ pub enum TyKind {
     Param(u32),
     /// An inference variable, local to one function body.
     Var(u32),
+    /// The capabilities a struct's capability variable stands for, as its
+    /// last type argument: `Routes[Net]` is `Adt(routes, [Eff(Net)])`. The
+    /// `with e` of its fields' function types is `Effects::var(0)`, which
+    /// [`Types::subst`] replaces with these.
+    Eff(crate::effects::Effects),
 }
 
 #[derive(Clone)]
@@ -108,23 +113,41 @@ impl Types {
                 let xs = xs.iter().map(|x| self.map_effects(*x, f)).collect();
                 self.intern(TyKind::Adt(a, xs))
             }
+            TyKind::Eff(e) => self.intern(TyKind::Eff(f(e))),
             _ => ty,
         }
     }
 
-    /// Replaces `Param(i)` with `args[i]` everywhere in `ty`.
+    /// Replaces `Param(i)` with `args[i]` everywhere in `ty`. When `args`
+    /// are a struct's, whose last is what its capability variable stands
+    /// for ([`TyKind::Eff`]), the variable is replaced with that too.
     pub fn subst(&mut self, ty: Ty, args: &[Ty]) -> Ty {
+        let eff = match args.last().map(|a| self.kind(*a)) {
+            Some(TyKind::Eff(e)) => Some(*e),
+            _ => None,
+        };
+        self.subst_with(ty, args, eff)
+    }
+
+    fn subst_with(&mut self, ty: Ty, args: &[Ty], eff: Option<crate::effects::Effects>) -> Ty {
+        let effects = |e: crate::effects::Effects| match eff {
+            Some(x) if e.vars().any(|v| v == 0) => {
+                e.minus(crate::effects::Effects::var(0)).union(x)
+            }
+            _ => e,
+        };
         match self.kind(ty).clone() {
             TyKind::Param(i) => args[i as usize],
             TyKind::Adt(a, xs) => {
-                let xs = xs.iter().map(|x| self.subst(*x, args)).collect();
+                let xs = xs.iter().map(|x| self.subst_with(*x, args, eff)).collect();
                 self.intern(TyKind::Adt(a, xs))
             }
             TyKind::Fn(ps, r, e) => {
-                let ps = ps.iter().map(|x| self.subst(*x, args)).collect();
-                let r = self.subst(r, args);
-                self.intern(TyKind::Fn(ps, r, e))
+                let ps = ps.iter().map(|x| self.subst_with(*x, args, eff)).collect();
+                let r = self.subst_with(r, args, eff);
+                self.intern(TyKind::Fn(ps, r, effects(e)))
             }
+            TyKind::Eff(e) => self.intern(TyKind::Eff(effects(e))),
             _ => ty,
         }
     }

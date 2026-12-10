@@ -1275,8 +1275,18 @@ fn element_end(c: Cx, i: Int) -> Result[Int, ParseError] =
 fn struct_decl(c: Cx, i: Int, public: Bool, attrs: List[Attribute]) -> Result[(StructDecl, Int), ParseError] {
   let s = span(c, i)
   let (name, k0) = upper(c, i + 1, "a struct name")?
-  let (generics, k1) = type_params(c, k0)?
+  let at = span(c, k0)
+  let (generics, bounds, effect_params, k1) = fn_generics(c, k0)?
+  if bounds.any(fn(b: List[TraitRef]) -> Bool { b.len() > 0 }) {
+    return fail(at, "a struct's type parameters take no traits; its functions say what they need")
+  }
+  if effect_params.len() > 1 {
+    return fail(at, "a struct takes one capability variable, for now")
+  }
   if punct(c, k1, "=") {
+    if effect_params.len() > 0 {
+      return fail(at, "a derived struct takes no capability variable")
+    }
     return derived_struct(c, k1 + 1, name, public, generics, attrs, s)
   }
   let (derived, k2) = derives(c, k1)?
@@ -1310,6 +1320,7 @@ fn struct_decl(c: Cx, i: Int, public: Bool, attrs: List[Attribute]) -> Result[(S
     public: public,
     package: "",
     generics: generics,
+    effect_params: effect_params,
     derives: derived,
     fields: fields.to_list(),
     invariants: invariants,
@@ -1435,6 +1446,7 @@ fn derived_struct(c: Cx, i: Int, name: String, public: Bool, generics: List[Stri
     public: public,
     package: "",
     generics: generics,
+    effect_params: Nil,
     derives: derived,
     fields: Nil,
     invariants: Nil,
@@ -1595,13 +1607,13 @@ fn enum_decl(c: Cx, i: Int, public: Bool, attrs: List[Attribute]) -> Result[(Enu
 }
 
 // `f` as a method: named `name`, with `generics` and `bounds` before its own.
-fn method(f: FnDecl, owner: Owner, name: String, generics: List[String], bounds: List[List[TraitRef]]) -> FnDecl =
+fn method(f: FnDecl, owner: Owner, name: String, generics: List[String], bounds: List[List[TraitRef]], effects: List[String]) -> FnDecl =
   FnDecl {
     name: name,
     generics: concat(generics, f.generics),
     bounds: concat(bounds, f.bounds),
     owner: Some(owner),
-    effect_params: f.effect_params,
+    effect_params: concat(effects, f.effect_params),
     // A method is wherever its type is.
     public: false,
     package: f.package,
@@ -1654,7 +1666,7 @@ fn trait_decl(c: Cx, i: Int, public: Bool) -> Result[(TraitDecl, Int), ParseErro
       impl_span: s,
     }
     let unbounded = generics.map(fn(_g: String) -> List[TraitRef] { Nil })
-    methods = methods.push(method(f, owner, "${name}.${f.name}", Cons("Self", generics), Cons([bound].to_list(), unbounded)))
+    methods = methods.push(method(f, owner, "${name}.${f.name}", Cons("Self", generics), Cons([bound].to_list(), unbounded), Nil))
     j = skip_separators(c, k)
   }
   Ok((TraitDecl { name: name, generics: generics, public: public, package: "", methods: methods.to_list(), span: s }, j + 1))
@@ -1664,10 +1676,9 @@ fn trait_decl(c: Cx, i: Int, public: Bool) -> Result[(TraitDecl, Int), ParseErro
 // `impl`: the header, then each method as a function of its own.
 fn impl_decl(c: Cx, i: Int) -> Result[(List[Item], Int), ParseError] {
   let s = span(c, i)
+  // Capability variables are those of a struct's (`impl[e] Routes[e]`),
+  // and each method's first ones.
   let (generics, bounds, effects, k0) = fn_generics(c, i + 1)?
-  if effects.len() > 0 {
-    return fail(s, "an impl takes type parameters only; capability variables go on its methods")
-  }
   let (first, k1) = ty(c, k0)?
   var j = k1
   var trait_ref: Option[TraitRef] = None
@@ -1687,7 +1698,7 @@ fn impl_decl(c: Cx, i: Int) -> Result[(List[Item], Int), ParseError] {
     other => return fail(type_span(other), "methods can be defined for named types and () only"),
   }
   j = skip_separators(c, expect(c, j, "{", "'{'")?)
-  let header = ImplDecl { generics: generics, bounds: bounds, trait_ref: trait_ref, self_ty: self_ty, package: "", span: s }
+  let header = ImplDecl { generics: generics, effect_params: effects, bounds: bounds, trait_ref: trait_ref, self_ty: self_ty, package: "", span: s }
   var items: Array[Item] = [ImplItem(header)]
   while !punct(c, j, "}") {
     let (attrs, at_fn) = attributes(c, j)?
@@ -1702,7 +1713,7 @@ fn impl_decl(c: Cx, i: Int) -> Result[(List[Item], Int), ParseError] {
       required: false,
       impl_span: s,
     }
-    items = items.push(FnItem(method(f, owner, "${type_name}.${f.name}", generics, bounds)))
+    items = items.push(FnItem(method(f, owner, "${type_name}.${f.name}", generics, bounds, effects)))
     j = skip_separators(c, k)
   }
   Ok((items.to_list(), j + 1))
@@ -1794,7 +1805,12 @@ fn ty(c0: Cx, i: Int) -> Result[(TypeExpr, Int), ParseError] {
   if punct(c, j, "[") {
     j = j + 1
     while true {
-      let (t, k) = ty(c, j)?
+      // A capability variable, as what a struct's is (`Routes[e]`).
+      // `pkg.Type` is a type.
+      let (t, k) = match tok(c, j) {
+        lexer.Lower(v) if !punct(c, j + 1, ".") => (TNamed(v, Nil, span(c, j)), j + 1),
+        _ => ty(c, j)?,
+      }
       args = args.push(t)
       j = k
       if punct(c, j, ",") {

@@ -136,9 +136,12 @@ fn a_label_on_a_positional_parameter_order_and_unknown_labels() {
 }
 
 #[test]
-fn builtins_constructors_and_function_values_take_no_labels() {
+fn builtins_and_function_values_take_no_labels() {
+    // A variant's fields take labels where it names them
+    // (tests/named_variant_fields.rs); `Some`'s field has none.
+    let e = compile_err(&format!("{CLAMP}pub fn main() = Some(x: 1)"));
+    assert!(e.contains("field 1 of 'Some' has no name"), "{e}");
     for call in [
-        "Some(x: 1)",
         "(fn(a: Int) { a })(a: 1)",
         "{ let f = clamp\n f(1, low: 0, high: 3) }",
     ] {

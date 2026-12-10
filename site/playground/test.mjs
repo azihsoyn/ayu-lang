@@ -329,3 +329,52 @@ assert.throws(() => bar.send({ type: "Dne" }), /the app refused what was sent/);
 assert.throws(() => bar.send({ type: "Done", value: { status: 1 } }), /refused/);
 assert.equal(bar.html(), before);
 console.log("ok  the editors' bar, an Ayu app");
+
+// The tour's navigation is another (site/lessons): told the lessons, the
+// page shown and those done, it links the lessons around it, marks what was
+// done, and asks this page to open a lesson and to remember what was done.
+const opened = [];
+const nav = await ayu.start(readFileSync(join(built, "lessons.wasm")), null, {
+  onEmit: (message) => opened.push(JSON.stringify(message)),
+});
+const listed = JSON.parse(readFileSync(join(built, "lessons.json"), "utf8"));
+assert.ok(listed.length > 2, "lessons.json lists the tour");
+nav.send({ type: "Opened", value: { lessons: listed, page: listed[1].page, runs: true, done: [listed[0].page] } });
+assert.match(nav.html(), new RegExp(`<a class="ayu-tour-prev" rel="prev" href="${listed[0].page}.html">`));
+assert.match(nav.html(), new RegExp(`<a class="ayu-tour-next" rel="next" href="${listed[2].page}.html">`));
+assert.match(nav.html(), new RegExp(`1\\. ${listed[0].title.replace(/[?()]/g, "\\$&")} ✓</option>`));
+assert.match(nav.html(), new RegExp(`1 of ${listed.length} done`));
+nav.send({ type: "Ran" });
+nav.dispatch(0, listed[2].page); // The select.
+assert.deepEqual(opened, [
+  JSON.stringify({ type: "Remember", value: { pages: [listed[0].page, listed[1].page] } }),
+  JSON.stringify({ type: "Open", value: { page: listed[2].page } }),
+]);
+console.log("ok  the tour's navigation, an Ayu app");
+
+// And the playground page (site/play): it says which program the editor
+// starts with, keeps the address a link to the program, and loads examples.
+const said = [];
+const playPage = await ayu.start(readFileSync(join(built, "play.wasm")), null, {
+  onEmit: (message) => said.push(message),
+});
+const program = 'pub fn main() with Stdio {\n  print("héllo")\n}\n';
+const hash = "#code=" + Buffer.from(program).toString("base64url");
+playPage.send({ type: "Opened", value: { hash } });
+assert.deepEqual(said.shift(), { type: "Load", value: { source: program } });
+playPage.send({ type: "Edited", value: { source: program } });
+assert.deepEqual(said.shift(), { type: "Address", value: { hash } });
+playPage.send({ type: "Opened", value: { hash: "#code=%%%" } });
+assert.match(said.shift().value.source, /^\/\/ Edit this program/);
+assert.deepEqual(said.shift(), { type: "Address", value: { hash: "" } });
+const loadable = JSON.parse(readFileSync(join(built, "examples.json"), "utf8"));
+playPage.send({ type: "Examples", value: { examples: loadable } });
+assert.deepEqual(said.shift(), { type: "Offer", value: { names: loadable.map((e) => e.name) } });
+playPage.send({ type: "Picked", value: { index: 0 } });
+assert.deepEqual(said.shift(), { type: "Load", value: { source: loadable[0].source } });
+assert.equal(said.shift().value.hash, "#code=" + Buffer.from(loadable[0].source).toString("base64url"));
+playPage.dispatch(0); // Copy a link.
+assert.deepEqual(said.shift(), { type: "CopyLink" });
+playPage.send({ type: "Copied", value: { ok: true } });
+assert.match(playPage.html(), /link copied/);
+console.log("ok  the playground page, an Ayu app");

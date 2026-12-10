@@ -208,7 +208,14 @@ impl Site {
             ),
             ("How it works", "internals.md", "How the compiler works"),
         ] {
-            if let Some(text) = section(name) {
+            // A page of its own under docs/, which starts with its title;
+            // or, where the README still holds it, the README's section.
+            let own = format!("docs/{file}");
+            if self.root.join(&own).is_file() {
+                let (title, page) = own_page(&self.read(&own)?, title, prose);
+                self.write(file, &page)?;
+                summary.push(format!("[{title}]({file})"));
+            } else if let Some(text) = section(name) {
                 self.write(file, &format!("# {title}\n\n{}", map_prose(text, prose)))?;
                 summary.push(format!("[{title}]({file})"));
             }
@@ -228,6 +235,8 @@ impl Site {
             return Ok(());
         }
         let mut summary = vec!["\n# Tour\n".to_string()];
+        // The lessons, for the tour's navigation (site/lessons).
+        let mut listed = Vec::new();
         let lessons = sorted_entries(&dir)?
             .into_iter()
             .filter(|path| has_extension(path, "ayu"));
@@ -240,10 +249,17 @@ impl Site {
             } else {
                 "ayu"
             };
+            listed.push(format!(
+                "{{\"title\":{},\"page\":{}}}",
+                json_string(&title),
+                json_string(&stem)
+            ));
             let title = format!("{}. {title}", i + 1);
-            // The blank lines let Markdown go on inside the element.
+            // The blank lines let Markdown go on inside the element. The
+            // navigation's app draws into the `div`.
             let page = format!(
-                "# {title}\n\n<div class=\"tour-text\">\n\n{text}\n\n\
+                "# {title}\n\n<div class=\"tour-text\">\n\n\
+                 <div class=\"ayu-tour-place\" data-page=\"{stem}\"></div>\n\n{text}\n\n\
                  <p class=\"tour-source\"><a href=\"{REPO}/blob/main/tour/{name}\">tour/{name}</a></p>\n\n\
                  </div>\n\n```{fence}\n{}\n```",
                 program.trim_end()
@@ -254,6 +270,12 @@ impl Site {
         if summary.len() > 1 {
             self.summary.extend(summary);
         }
+        let dir = self.out.join("playground");
+        fs::create_dir_all(&dir)?;
+        fs::write(
+            dir.join("lessons.json"),
+            format!("[{}]\n", listed.join(",")),
+        )?;
         Ok(())
     }
 
@@ -501,6 +523,32 @@ impl Site {
             );
         }
 
+        // The tour's navigation, an Ayu app built by `site/build.sh`:
+        // `ayu build site/lessons --target web`.
+        let lessons = target.join("site-lessons").join("lessons.wasm");
+        if lessons.is_file() {
+            fs::copy(&lessons, dir.join("lessons.wasm"))?;
+        } else {
+            println!(
+                "site/src: no navigation for the tour at {} (site/build.sh builds it); \
+                 the lessons will have none",
+                lessons.display()
+            );
+        }
+
+        // The playground page's app, built by `site/build.sh`:
+        // `ayu build site/play --target web`.
+        let play = target.join("site-play").join("play.wasm");
+        if play.is_file() {
+            fs::copy(&play, dir.join("play.wasm"))?;
+        } else {
+            println!(
+                "site/src: no app for the playground page at {} (site/build.sh builds it); \
+                 its editor will stay empty",
+                play.display()
+            );
+        }
+
         let mut examples = Vec::new();
         for path in sorted_entries(&self.root.join("examples"))? {
             if !has_extension(&path, "ayu") {
@@ -581,6 +629,21 @@ fn map_prose(text: &str, prose: impl Fn(&str) -> String) -> String {
 }
 
 /// Turns `§7.3` into a link to that section's page.
+/// A page kept in a file of its own under `docs/`: its title, from its
+/// first heading (`default` when it has none), and its text for the site.
+/// The file is one directory below the README, so its links to the
+/// repository's files (`../SPEC.md`) are read as the README's are.
+fn own_page(text: &str, default: &str, prose: impl Fn(&str) -> String) -> (String, String) {
+    let title = text
+        .lines()
+        .find_map(|l| l.strip_prefix("# "))
+        .unwrap_or(default)
+        .trim()
+        .to_string();
+    let page = map_prose(text, |line| prose(&line.replace("](../", "](")));
+    (title, page)
+}
+
 fn section_links(text: &str, sections: &BTreeMap<String, String>, prefix: &str) -> String {
     let mut out = String::new();
     let mut rest = text;
@@ -890,6 +953,26 @@ mod tests {
             "([§7.9](spec/07-contracts.md), [§7](spec/07-contracts.md).)"
         );
         assert_eq!(section_links("§99 and §", &s, ""), "§99 and §");
+    }
+
+    #[test]
+    fn a_page_of_its_own_keeps_its_title_and_its_links_are_the_readme_s() {
+        let sections = BTreeMap::from([("7".to_string(), "07-contracts.md".to_string())]);
+        // As `readme` reads the README's prose.
+        let prose = |line: &str| {
+            let line = line.replace("](SPEC.md)", "](spec/index.md)");
+            section_links(&line, &sections, "spec/")
+        };
+        let text =
+            "# The language\n\nSee [the SPEC](../SPEC.md), §7.\n\n```sh\ncat ../SPEC.md §7\n```\n";
+        let (title, page) = own_page(text, "A default", prose);
+        assert_eq!(title, "The language");
+        assert_eq!(
+            page,
+            "# The language\n\nSee [the SPEC](spec/index.md), [§7](spec/07-contracts.md).\n\n```sh\ncat ../SPEC.md §7\n```\n"
+        );
+        // A page without a heading is named as the README's section was.
+        assert_eq!(own_page("text", "A default", prose).0, "A default");
     }
 
     #[test]

@@ -86,6 +86,8 @@ pub const MAX_CHAN_CAPACITY: i64 = 1 << 24;
 pub struct VariantDef {
     pub name: String,
     pub fields: Vec<Ty>,
+    /// The fields' names, for those the declaration names (`Work(how: String)`).
+    pub names: Vec<Option<String>>,
 }
 
 /// Heap layout. Every field occupies an 8-byte slot. Enum objects start
@@ -1850,6 +1852,16 @@ impl Head {
     }
 }
 
+impl TProgram {
+    /// A type of the checked program as the source writes it (`Array[Int]`,
+    /// `fn(Request) -> Response with Net`), for a tool that says the type
+    /// of an expression: `ayu lsp`'s hover. The program's functions are
+    /// instances, so a type parameter left in one shows as `T0`.
+    pub fn show_ty(&self, ty: Ty) -> String {
+        show(&self.types, &self.adts, &[], ty)
+    }
+}
+
 /// Formats a type for error messages. `params` names the type parameters in scope.
 fn show(types: &Types, adts: &[AdtDef], params: &[String], ty: Ty) -> String {
     match types.kind(ty) {
@@ -2698,10 +2710,12 @@ fn declare<'a>(program: &'a Program, types: &mut Types) -> Result<Globals<'a>, C
                 VariantDef {
                     name: "None".to_string(),
                     fields: Vec::new(),
+                    names: Vec::new(),
                 },
                 VariantDef {
                     name: "Some".to_string(),
                     fields: vec![t],
+                    names: vec![None],
                 },
             ],
         },
@@ -2726,10 +2740,12 @@ fn declare<'a>(program: &'a Program, types: &mut Types) -> Result<Globals<'a>, C
                 VariantDef {
                     name: "Ok".to_string(),
                     fields: vec![t],
+                    names: vec![None],
                 },
                 VariantDef {
                     name: "Err".to_string(),
                     fields: vec![e],
+                    names: vec![None],
                 },
             ],
         },
@@ -2979,6 +2995,7 @@ fn declare<'a>(program: &'a Program, types: &mut Types) -> Result<Globals<'a>, C
                     variants.push(VariantDef {
                         name: v.name.clone(),
                         fields,
+                        names: v.fields.iter().map(|(n, _)| n.clone()).collect(),
                     });
                 }
                 if variants.is_empty() {
@@ -7854,7 +7871,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             ExprKind::Labelled(label, _) => {
                 return self.err(
                     span,
-                    format!("`{label}:` labels an argument, but this call takes its arguments by position: only a function declared with labelled parameters (after `*`) takes labels, and a function value, a builtin or a constructor takes none"),
+                    format!("`{label}:` labels an argument, but this call takes its arguments by position: only a function declared with labelled parameters (after `*`) takes labels, a variant whose declaration names its fields takes them, and a function value or a builtin takes none"),
                 );
             }
             ExprKind::Int(n) => (TExprKind::Int(*n), Types::INT),
@@ -8533,11 +8550,21 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     unreachable!()
                 };
                 let fields = variants[vi].fields.clone();
+                let names = variants[vi].names.clone();
                 let params: Vec<Ty> = fields
                     .iter()
                     .map(|f| self.types.subst(*f, &targs))
                     .collect();
-                let mut fields = self.args(name, &params, args, span)?;
+                // `Work(how: "fast")`: each label names the field in its place.
+                let labels: Vec<Option<&str>> = args.iter().map(crate::ast::label_of).collect();
+                self.all_or_none(name, &labels, span)?;
+                for (i, a) in args.iter().enumerate() {
+                    if let Some(label) = labels[i] {
+                        self.field_label(name, &names, i, label, a.span)?;
+                    }
+                }
+                let args = crate::ast::unlabelled(args);
+                let mut fields = self.args(name, &params, &args, span)?;
                 if adt == RESULT && vi == 1 {
                     let value = fields.pop().expect("Err has a field");
                     let made = self.make_err(ty, value, Some(&args[0]), span);
@@ -9859,6 +9886,56 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         })
     }
 
+    /// A variant's fields are all labelled or none is: one way to write
+    /// each value and each pattern.
+    fn all_or_none(
+        &self,
+        ctor: &str,
+        labels: &[Option<&str>],
+        span: Span,
+    ) -> Result<(), CompileError> {
+        if labels.iter().any(|l| l.is_some()) && labels.iter().any(|l| l.is_none()) {
+            return self.err(
+                span,
+                format!("the fields of '{ctor}' are given all by name or all by position, not some of each"),
+            );
+        }
+        Ok(())
+    }
+
+    /// Checks that `label` names field `i` of the variant `ctor`, whose
+    /// fields are named `names`: labels name the fields in the order
+    /// declared, as a call's name its labelled parameters.
+    fn field_label(
+        &self,
+        ctor: &str,
+        names: &[Option<String>],
+        i: usize,
+        label: &str,
+        span: Span,
+    ) -> Result<(), CompileError> {
+        match names.get(i) {
+            Some(Some(n)) if n == label => Ok(()),
+            Some(Some(n)) => {
+                let all: Vec<&str> = names.iter().map(|n| n.as_deref().unwrap_or("_")).collect();
+                let why = if names.iter().any(|n| n.as_deref() == Some(label)) {
+                    "; the fields are given in the order declared"
+                } else {
+                    ""
+                };
+                self.err(
+                    span,
+                    format!("`{label}:` is not the name of field {} of '{ctor}', which is `{n}`{why}: '{ctor}({})'", i + 1, all.join(", ")),
+                )
+            }
+            Some(None) => self.err(
+                span,
+                format!("field {} of '{ctor}' has no name, so it is given by position: name it in the declaration to label it", i + 1),
+            ),
+            None => self.err(span, format!("'{ctor}' has {} field(s)", names.len())),
+        }
+    }
+
     fn pattern(&mut self, p: &Pattern, ty: Ty) -> Result<TPat, CompileError> {
         let span = p.span;
         Ok(match &p.kind {
@@ -9939,6 +10016,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     unreachable!()
                 };
                 let ftys = variants[vi].fields.clone();
+                let names = variants[vi].names.clone();
                 if ftys.len() != subs.len() {
                     return self.err(
                         span,
@@ -9949,9 +10027,24 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                         ),
                     );
                 }
+                let labels: Vec<Option<&str>> = subs
+                    .iter()
+                    .map(|p| match &p.kind {
+                        PatternKind::Labelled(l, _) => Some(l.as_str()),
+                        _ => None,
+                    })
+                    .collect();
+                self.all_or_none(name, &labels, span)?;
                 let mut fields = Vec::new();
                 let targs = self.read_args(&targs);
-                for (sub, fty) in subs.iter().zip(ftys) {
+                for (i, (sub, fty)) in subs.iter().zip(ftys).enumerate() {
+                    let sub = match &sub.kind {
+                        PatternKind::Labelled(label, inner) => {
+                            self.field_label(name, &names, i, label, sub.span)?;
+                            inner
+                        }
+                        _ => sub,
+                    };
                     let fty = self.types.subst(fty, &targs);
                     fields.push((self.pattern(sub, fty)?, fty));
                 }
@@ -9964,6 +10057,12 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 }
             }
             PatternKind::Struct(name, pats) => self.struct_pattern(name, pats, ty, span)?,
+            PatternKind::Labelled(label, _) => {
+                return self.err(
+                    span,
+                    format!("`{label}:` names a field of a variant, inside its pattern: `Work({label}: x)`"),
+                );
+            }
             PatternKind::Seq(_) => {
                 return self.err(
                     span,

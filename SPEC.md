@@ -2326,8 +2326,9 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
     run time like any clause. So `counts.set(l, ...)` on an array of 16 is proved for
     each length `l`. In a loop, the second pass also looks for an upper and a lower
     bound of the range of each array the loop sets: 0, the numbers the loop has (and one
-    less), and the `Int` locals it sets (a counter); and for that its length stays where
-    it started. Each is kept only where every pass keeps it, as above. No quantifier
+    less), the `Int` locals it sets (a counter), and a counter plus how far the
+    greatest element was above it on entry (an element raised by one a pass, with the
+    counter); and that its length stays where it started. Each is kept only where every pass keeps it, as above. No quantifier
     reaches the solver: the ranges are functions of the array (`lo_D`, `hi_D`) that it
     knows only through those facts.
   - Structs, enums and tuples are SMT datatypes, one per instance of a generic type

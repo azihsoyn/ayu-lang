@@ -976,7 +976,12 @@ impl Candidate<'_> {
 /// A bound of a [`Candidate::Range`].
 enum Bound {
     Number(i64),
+    /// An `Int` local's value.
     Local(u32),
+    /// An `Int` local's value plus what the array's greatest element less
+    /// that local's value was on entry: the same, where each pass raises
+    /// the elements by no more than it raises the local.
+    Since(u32, String),
 }
 
 const INT: &str = "Int";
@@ -2487,7 +2492,19 @@ impl<'p> Cx<'p> {
                     ranges.push(Candidate::Range(a, true, Bound::Number(n)));
                     ranges.push(Candidate::Range(a, false, Bound::Number(n)));
                 }
-                for (x, _) in ints.iter().take(3) {
+                let entry = self.env.get(&a).cloned();
+                let hi = match (entry, self.local_ty(a)) {
+                    (Some(t), Some(ty)) => self.range(ty, &t).map(|(_, hi)| hi),
+                    _ => None,
+                };
+                for (x, ex) in ints.iter().take(3) {
+                    if let Some(hi) = &hi {
+                        ranges.push(Candidate::Range(
+                            a,
+                            true,
+                            Bound::Since(*x, format!("(- {hi} {ex})")),
+                        ));
+                    }
                     ranges.push(Candidate::Range(a, true, Bound::Local(*x)));
                 }
             }
@@ -2567,6 +2584,7 @@ impl<'p> Cx<'p> {
                 let b = match bound {
                     Bound::Number(n) => int(*n),
                     Bound::Local(x) => self.env.get(x)?.clone(),
+                    Bound::Since(x, start) => format!("(+ {} {start})", self.env.get(x)?),
                 };
                 let holds = if *upper {
                     format!("(<= {hi} {b})")
@@ -3225,6 +3243,13 @@ impl<'p> Cx<'p> {
             K::Block(stmts, Some(tail)) => (stmts, tail),
             _ => (&[], &closure.body),
         };
+        // A block with nothing before its value is the value.
+        let mut tail = tail;
+        while let K::Block(stmts, Some(t)) = &tail.kind
+            && stmts.is_empty()
+        {
+            tail = t;
+        }
         // What the closure's locals that hold them are, here.
         if prologue.len() != captures.len() {
             return None;

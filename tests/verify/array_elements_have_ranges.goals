@@ -4,11 +4,20 @@
 20:3: proved: ensures result.all(fn(x: Int) -> Bool { 0 <= x && x <= 15 }) (small)
 33:11: proved: 'counted' requires lengths.all(fn(l: Int) -> Bool { 0 <= l && l <= 15 }) (uses)
 34:11: proved: 'counted' requires lengths.all(fn(l: Int) -> Bool { 0 <= l && l <= 15 }) (uses)
-41:3: might fail: ensures result.all(fn(x: Int) -> Bool { 0 <= x && x <= 15 }) (too_big)
-54:3: might fail: ensures result.all(fn(x: Int) -> Bool { x <= 3 }) (set_big), e.g. when ...
-55:4: proved: 'set' requires 0 <= index < len() (set_big)
-59:3: might fail: ensures result <= 8 (read_at), e.g. when ...
-60:4: proved: 'at' requires 0 <= index < len() (read_at)
-64:3: proved: ensures result (empty_ok)
-69:3: might fail: ensures result.all(fn(x: Int) -> Bool { x < n }) (bound), e.g. when ...
-proved: 5 operation(s) do not overflow
+42:3: proved: ensures result.all(fn(f: Int) -> Bool { f <= 100 + lengths.len() }) (grown)
+47:20: proved: 'at' requires 0 <= index < len() (grown)
+48:18: proved: 'set' requires 0 <= index < len() (grown)
+48:31: proved: 'at' requires 0 <= index < len() (grown)
+57:3: might fail: ensures result.all(fn(x: Int) -> Bool { 0 <= x && x <= 15 }) (too_big)
+70:3: might fail: ensures result.all(fn(x: Int) -> Bool { x <= 3 }) (set_big), e.g. when ...
+71:4: proved: 'set' requires 0 <= index < len() (set_big)
+75:3: might fail: ensures result <= 8 (read_at), e.g. when ...
+76:4: proved: 'at' requires 0 <= index < len() (read_at)
+80:3: proved: ensures result (empty_ok)
+85:3: might fail: ensures result.all(fn(x: Int) -> Bool { x < n }) (bound), e.g. when ...
+93:3: might fail: ensures result.all(fn(f: Int) -> Bool { f <= 100 + lengths.len() }) (grown_twice), e.g. when ...
+98:20: proved: 'at' requires 0 <= index < len() (grown_twice)
+99:18: proved: 'set' requires 0 <= index < len() (grown_twice)
+99:31: proved: 'at' requires 0 <= index < len() (grown_twice)
+99:38: might trap: `+` overflows (grown_twice), e.g. when ...
+proved: 8 operation(s) do not overflow

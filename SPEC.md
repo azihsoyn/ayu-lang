@@ -2242,6 +2242,9 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
   the machine; past a limit the goal is not checked. So is every goal of a function whose
   formulas grow past 4 MB, which no code should need (a growth faster than the code's is
   a bug in the verifier), before they take the machine's memory.
+  The goals of one function have 30 seconds together (`AYU_VERIFY_BUDGET_MS` sets
+  another time); those still to be solved when it is up are not checked, so a long
+  function of hard goals takes half a minute, not one query's timeout for each.
   - **What is checked.** Every function of the program's own packages, and of the
     packages it imports (the standard ones, dependencies) those that its own can reach:
     through calls, spawns, closures and contracts. A goal in a function the program never

@@ -102,8 +102,8 @@ usage:
   ayu mcp                                       (a Model Context Protocol server on stdio:
                                                  check, verify, coverage, diff, compat, test,
                                                  lint, caps, why, endpoints, symbols,
-                                                 methods, docs and fmt as tools for AI
-                                                 agents)
+                                                 package, methods, docs and fmt as tools
+                                                 for AI agents)
   ayu get [host/owner/repo[@vX.Y.Z]]...         (add or update dependencies in ayu.toml,
                                                  fetch them, and write ayu.lock)
   ayu version [--changes | --experimental]      (the compiler's version and the language

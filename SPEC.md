@@ -3871,6 +3871,15 @@ Ordinary builds do not include the shim and pay nothing for it.
     can see it: once a `push` has changed the array in place, nothing else holds it,
     since the loop gives nobody a reference, and a `push` that copies or grows writes
     the length first.
+    **A loop that has room for its pushes makes sure of it once.** Where such a loop is
+    `while i < end` (or `<=`; `end` a variable it leaves alone, a constant or an array's
+    length), takes the step `i = i + 1` every round and no other, pushes to the array
+    at most once a round, and has no loop or `continue` in it, it runs at most
+    `end - i` rounds. It is written twice: where it begins, if `i >= 0` and the array
+    has one reference and that much room left, the copy whose `push`es have nothing to
+    check runs, and otherwise the loop as written. `array_map`, and every loop that
+    fills an `Array.with_capacity(n)`, is one: `bench/`'s `arrays` takes about 10%
+    less time, and `sieve` about 7% (`tests/reserved_push.rs`).
     **A loop that only sets elements of an array makes the array its own once.** A
     `set` changes the array in place if nothing else holds it and copies it first
     otherwise, so each `set` reads the array's count. Where `a = a.set(i, x)`,
@@ -4196,7 +4205,8 @@ pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
   app listens to, as `view` says what it shows. After each update `std/html` compares what the
   new state says with what it listens to: what is new starts, and what is no longer said
   stops, so a timer never outlives the state that asked for it and is never started twice.
-  An app without `.subs` listens to nothing.
+  An app without `.subs` listens to nothing. (`.keep_on_reload()` is the third method:
+  §10.6, "`ayu dev`".)
   - `html.every(ms, msg)` sends `msg` every `ms` milliseconds (`setInterval` in `ayu.js`).
   - `html.page_key(key, msg)` sends `msg` when `key` is pressed anywhere on the page
     (one `keydown` listener on the document; `key` as the browser names it, `"Escape"`).
@@ -4678,9 +4688,13 @@ What it gives beyond types that agree:
   reload (server-sent events). What runs is given on the command line, never read from
   `ayu.toml`, so `ayu build` and `ayu dev` do what they say: a project lays out its
   server, its page and the package both import (`api/`) in directories of its choosing.
-  *(later)* A reload that keeps the state: an app's state is one value and `update` is
-  pure, so when its type derives `Json` and did not change, the page could change under a
-  form that stays filled in.
+  **A reload keeps the state** of an app given `.keep_on_reload()` (its state's type
+  derives `Json`): an app's state is one value and `update` is pure, so before the reload
+  the entry writes the state out (`app.keep()` in `ayu.js`, handler `-5`), and after it
+  the app goes on from it (`start`'s `kept`, handler `-4`), if it still reads as the
+  state's type; code whose state changed shape starts as `init` says. The page changes
+  under a form that stays filled in. `init`'s commands run again; the subscriptions are
+  those of the kept state. Outside `ayu dev` the method does nothing.
 
 #### Events from the server
 

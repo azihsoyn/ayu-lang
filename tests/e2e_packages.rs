@@ -728,6 +728,37 @@ draw(mount, first, second, () => {});
 const kept = mount.childNodes[0] === c && mount.childNodes[1] === a;
 const texts = mount.childNodes.map((n) => n.childNodes[0].data).join(",");
 console.log(`${kept} ${mount.childNodes.length} ${texts} ${b.parentNode === null}`);
+// Lists reordered at random, with children added and taken away, come out
+// in order with each kept child's node; and swapping two rows of a thousand
+// moves two nodes, not those between (the children already in order stay).
+let seed = 7;
+const rand = (n) => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n; };
+let ok = true;
+let olds = [];
+const list = new Node_("ul");
+let fresh = 0;
+for (let round = 0; round < 200; round++) {
+  const keys = olds.map((o) => o.key).filter(() => rand(5) > 0);
+  for (let i = keys.length - 1; i > 0; i--) { if (rand(3) === 0) { const j = rand(i + 1); [keys[i], keys[j]] = [keys[j], keys[i]]; } }
+  for (let n = rand(4); n > 0; n--) keys.splice(rand(keys.length + 1), 0, `n${fresh++}`);
+  const news = keys.map((k) => li(k, k));
+  const nodeOf = new Map(olds.map((o, i) => [o.key, list.childNodes[i]]));
+  draw(list, olds, news, () => {});
+  ok &&= list.childNodes.length === keys.length
+    && list.childNodes.every((n, i) => n.childNodes[0].data === keys[i] && (!nodeOf.has(keys[i]) || nodeOf.get(keys[i]) === n));
+  olds = news;
+}
+const rows = Array.from({ length: 1000 }, (_, i) => li(`${i}`, `${i}`));
+const table = new Node_("tbody");
+draw(table, [], rows, () => {});
+const swapped = [...rows];
+[swapped[1], swapped[998]] = [swapped[998], swapped[1]];
+let moves = 0;
+const insert = table.insertBefore.bind(table);
+table.insertBefore = (c, ref) => { moves++; return insert(c, ref); };
+draw(table, rows, swapped, () => {});
+const order = table.childNodes.map((n) => n.childNodes[0].data);
+console.log(`${ok} ${order[1]} ${order[998]} ${moves}`);
 // A select's value names one of its options, so it is set after them; an
 // option's value is its attribute, even "".
 const option = (value, text) => ({ tag: "option", attrs: { value }, events: {}, children: [{ text }] });
@@ -749,7 +780,7 @@ console.log(`${before} ${JSON.stringify(s1.childNodes[0].value)} ${form.childNod
         .unwrap();
     assert_eq!(
         String::from_utf8_lossy(&node.stdout).trim(),
-        "true 2 c,a! true\n2 \"\" 3",
+        "true 2 c,a! true\ntrue 998 1 2\n2 \"\" 3",
         "{}",
         String::from_utf8_lossy(&node.stderr)
     );

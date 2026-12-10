@@ -15,7 +15,7 @@ use wasmtime::{Caller, Linker};
 
 /// The most choices one run makes; past them every choice is 0, which ends
 /// whatever is being made.
-pub const MAX_CHOICES: usize = 8192;
+pub const MAX_CHOICES: usize = 1 << 16;
 
 /// The choices a run of a `for` test is given (see [`super::RunOptions`]).
 #[derive(Debug, Clone, Default)]
@@ -37,6 +37,8 @@ pub struct Generated {
     pub made: Vec<u64>,
     /// Each input's text, `xs = [1, 2]`, when they were asked for.
     pub inputs: Vec<String>,
+    /// The test runs once (`gen_once`): it measures `cost`.
+    pub once: bool,
     text: Vec<char>,
 }
 
@@ -90,6 +92,16 @@ pub(super) fn link(linker: &mut Linker<Host>) -> Result<()> {
                 Ok(g.draw(below as u64) as i64)
             },
         )
+        .map_err(e)?;
+    linker
+        .func_wrap(m, "gen_once", move |mut caller: Caller<'_, Host>| {
+            let g = &mut caller.data_mut().inputs;
+            if g.given.is_none() {
+                return Err(outside());
+            }
+            g.once = true;
+            Ok(())
+        })
         .map_err(e)?;
     linker
         .func_wrap(

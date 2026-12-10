@@ -3573,6 +3573,7 @@ fn signature_text(types: &Types, adts: &[AdtDef], traits: &[TraitDef], sig: &FnS
             ContractKind::Invariant => "invariant",
             ContractKind::Decreases => "decreases",
             ContractKind::Same => "same as",
+            ContractKind::Cost => "cost",
         };
         text += &format!(" {kw} {}", c.text);
     }
@@ -4222,11 +4223,18 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         let mut same = Vec::new();
         let mut result_local = None;
         for c in &self.decl.contracts {
+            // Measured by `ayu test` (`crate::cost`), not a condition.
+            if c.kind == ContractKind::Cost {
+                if let Err((span, m)) = crate::cost::read(self.decl, c) {
+                    return self.err(span, m);
+                }
+                continue;
+            }
             let kind = match c.kind {
                 ContractKind::Requires => SiteKind::Requires,
                 ContractKind::Ensures => SiteKind::Ensures,
                 ContractKind::Same => SiteKind::Same,
-                ContractKind::Invariant | ContractKind::Decreases => {
+                ContractKind::Invariant | ContractKind::Decreases | ContractKind::Cost => {
                     unreachable!("loop contracts are on loops")
                 }
             };
@@ -4320,7 +4328,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 ContractKind::Ensures if trusted => trusted_ensures.push(cond),
                 ContractKind::Ensures => ensures.push((id, cond)),
                 ContractKind::Same => same.push((id, cond)),
-                ContractKind::Invariant | ContractKind::Decreases => {}
+                ContractKind::Invariant | ContractKind::Decreases | ContractKind::Cost => {}
             }
         }
 

@@ -401,14 +401,72 @@ impl Parser<'_> {
             && matches!(self.peek_at(1), Tok::Lower(w) if w == "as")
     }
 
-    /// `same as` after any statement terminators at the current position.
+    /// `same as` or `cost` after any statement terminators at the current
+    /// position: a clause on a line of its own.
     fn same_as_past_semis(&self) -> bool {
         let mut i = self.pos;
         while self.tokens[i].tok == Tok::Semi {
             i += 1;
         }
         let word = |i: usize, w: &str| matches!(&self.tokens[i.min(self.tokens.len() - 1)].tok, Tok::Lower(x) if x == w);
-        word(i, "same") && word(i + 1, "as")
+        word(i, "same") && word(i + 1, "as") || self.at_cost(i)
+    }
+
+    /// At `cost` followed by a growth (`n`, `1`, `log(n)`): a `cost` clause,
+    /// not a variable of the name.
+    fn at_cost(&self, i: usize) -> bool {
+        let tok = |i: usize| &self.tokens[i.min(self.tokens.len() - 1)].tok;
+        matches!(tok(i), Tok::Lower(w) if w == "cost")
+            && matches!(tok(i + 1), Tok::Lower(_) | Tok::Int(_))
+    }
+
+    /// `cost growth [where n = size, ...]`: how the work of a call grows
+    /// with the sizes of its input. The expression is a block of the sizes
+    /// as `let`s, then the growth: `{ let n = xs.len(); n * log(n) }`.
+    fn cost(&mut self) -> PResult<Contract> {
+        let span = self.bump().span;
+        let start = self.tokens[self.pos].start;
+        let saved = std::mem::replace(&mut self.no_struct, true);
+        let growth = self.nested(Self::pipe);
+        self.no_struct = saved;
+        let growth = growth?;
+        let mut stmts = Vec::new();
+        if self.peek() == &Tok::Where {
+            self.bump();
+            loop {
+                let (name, at) = self.binding("the name of a size")?;
+                self.expect(Tok::Assign, "'='")?;
+                let saved = std::mem::replace(&mut self.no_struct, true);
+                let value = self.nested(Self::pipe);
+                self.no_struct = saved;
+                stmts.push(Stmt::Let {
+                    name,
+                    mutable: false,
+                    ty: None,
+                    value: value?,
+                    span: at,
+                });
+                if !self.eat(&Tok::Comma) {
+                    break;
+                }
+            }
+        }
+        let end = self.tokens[self.pos - 1].end;
+        let at = growth.span;
+        Ok(Contract {
+            kind: ContractKind::Cost,
+            expr: Expr {
+                kind: ExprKind::Block(Block {
+                    stmts,
+                    tail: Some(Box::new(growth)),
+                    span: at,
+                }),
+                span: at,
+            },
+            text: self.src[start..end].to_string(),
+            span,
+            visible_params: None,
+        })
     }
 
     /// The first token after any statement terminators at the current position.
@@ -1772,6 +1830,7 @@ impl Parser<'_> {
                     let span = self.bump().span;
                     contracts.push(self.contract(kind, span, None)?);
                 }
+                _ if self.at_cost(self.pos) => contracts.push(self.cost()?),
                 _ if self.at_same_as() => {
                     let span = self.bump().span;
                     self.bump();

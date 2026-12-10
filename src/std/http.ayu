@@ -387,6 +387,219 @@ fn forwarded_for(item: String) -> Option[ip.Addr] {
   ip.parse(item).ok()
 }
 
+// ------------------------------------------------------------------ cookies
+//
+// A cookie a response sets (`Set-Cookie`, RFC 6265), and those a request
+// carries. What other libraries left to the program is the default here:
+//
+// - A cookie is `HttpOnly`, `Secure`, `SameSite=Lax` and for this host
+//   alone unless it says otherwise. (Go's and Express's are none of these
+//   unless each is asked for.)
+// - A name or a value that a cookie cannot hold is an error where the
+//   cookie is made. (Go drops such a cookie without a word; a value with
+//   `;` or a line break written as it is would add attributes, or headers.)
+// - How long it lives is a `Duration`. (Express's `maxAge` is milliseconds
+//   and the header's `Max-Age` seconds.)
+// - A cookie is taken back by itself, `c.expired()`: the same name, path and
+//   domain, without which a browser keeps it. (Express's `clearCookie` with
+//   other options clears nothing.)
+// - A name that comes twice in a request is no cookie: `req.cookie(name)`
+//   is `None`. A page of a sibling host can set a cookie for the whole
+//   domain beside the real one ("cookie tossing"), and servers differ on
+//   which of the two they read. A `__Host-` name cannot be set so.
+
+// Where a cookie is sent from (`SameSite`).
+pub enum SameSite derives Eq, Show {
+  // With requests this site makes, and when a link on another site is
+  // followed here; not with what another site's page sends by itself (a
+  // form it posts, an image). The default, as browsers have it.
+  Lax
+  // Only with requests this site makes: not even when a link is followed.
+  Strict
+  // With every request, another site's too (`SameSite=None`): for a cookie
+  // an API of another site's pages reads. It needs `Secure`.
+  CrossSite
+}
+
+// A cookie to set. It has no `Show`: its value is often what signs a user in.
+pub opaque struct Cookie {
+  name: String
+  value: Secret[String]
+  path: String
+  domain: Option[String]
+  // Seconds: `None` for a cookie that lasts until the browser is closed.
+  max_age: Option[Int]
+  http_only: Bool
+  secure: Bool
+  same_site: SameSite
+}
+
+// A cookie `name` of `value`: `HttpOnly`, `Secure`, `SameSite=Lax`, for
+// this host and every path, until the browser is closed. An error if the
+// name is not a word (a token of RFC 9110) or the value has a character a
+// cookie's cannot: a space, `"`, `,`, `;`, `\`, a control character, or one
+// outside ASCII. What may hold any text goes in as `base64.encode_url`.
+pub fn cookie(name: String, value: String) -> Result[Cookie, String] = secret_cookie(name, Secret.new(value))
+
+// As `cookie`, of a value that is a secret (a session's token).
+pub fn secret_cookie(name: String, value: Secret[String]) -> Result[Cookie, String] {
+  if !is_token(name) {
+    return Err("a cookie's name is a word (a token of RFC 9110): no space, no `=`, no `;`")
+  }
+  if !is_cookie_value(value.expose()) {
+    return Err("the value of the cookie ${name} has a character a cookie cannot hold (a space, a quote, a comma, a semicolon, a backslash, a control character, or one outside ASCII): encode it (base64.encode_url)")
+  }
+  Ok(Cookie { name: name, value: value, path: "/", domain: None, max_age: None, http_only: true, secure: true, same_site: Lax })
+}
+
+// Whether `s` is of a cookie value's characters (RFC 6265's cookie-octet).
+fn is_cookie_value(s: String) -> Bool {
+  let b = s.to_bytes()
+  var i = 0
+  while i < b.len() {
+    let c = byte(b, i)
+    if !(c == 33 || (c >= 35 && c <= 43) || (c >= 45 && c <= 58) || (c >= 60 && c <= 91) || (c >= 93 && c <= 126)) {
+      return false
+    }
+    i = i + 1
+  }
+  true
+}
+
+// Whether `s` is a host's name: letters, digits, `-` and dots between.
+fn is_cookie_domain(s: String) -> Bool {
+  let b = s.to_bytes()
+  var i = 0
+  while i < b.len() {
+    let c = byte(b, i)
+    if !(c == 45 || c == 46 || (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122)) {
+      return false
+    }
+    i = i + 1
+  }
+  b.len() > 0 && byte(b, 0) != 46 && byte(b, b.len() - 1) != 46
+}
+
+// Whether `s` is a path an attribute can hold: from `/`, with no `;` and no
+// control character.
+fn is_cookie_path(s: String) -> Bool = s.starts_with("/") && !s.contains(";") && !has_control(s)
+
+impl Cookie {
+  pub fn name(self) -> String = self.name
+
+  // How long the browser keeps it (`Max-Age`): at least a second, and at
+  // most 400 days, which is as long as browsers keep one.
+  pub fn max_age(self, d: Duration) -> Cookie
+    requires d.as_ms() >= 1000 && d.as_ms() <= 34560000000
+    = Cookie { name: self.name, value: self.value, path: self.path, domain: self.domain, max_age: Some(d.as_ms() / 1000), http_only: self.http_only, secure: self.secure, same_site: self.same_site }
+
+  // From where it is sent: see `SameSite`. `CrossSite` is for a cookie that
+  // is `Secure`, as browsers take no other.
+  pub fn same_site(self, s: SameSite) -> Cookie
+    requires s != CrossSite || self.secure
+    = Cookie { name: self.name, value: self.value, path: self.path, domain: self.domain, max_age: self.max_age, http_only: self.http_only, secure: self.secure, same_site: s }
+
+  // Sent only with requests under `path`. A cookie is not kept from the
+  // rest of the site by its path (a page of the site reads it through a
+  // frame): it is which requests carry it. Not for a `__Host-` cookie,
+  // whose path is `/`.
+  pub fn path(self, path: String) -> Cookie
+    requires is_cookie_path(path) && (path == "/" || !self.name.starts_with("__Host-"))
+    = Cookie { name: self.name, value: self.value, path: path, domain: self.domain, max_age: self.max_age, http_only: self.http_only, secure: self.secure, same_site: self.same_site }
+
+  // Sent to `domain` and every host under it, where without it the cookie
+  // is for the host that set it alone. Every host under the domain can
+  // then read it, and set one of its name. Not for a `__Host-` cookie.
+  pub fn domain(self, domain: String) -> Cookie
+    requires is_cookie_domain(domain) && !self.name.starts_with("__Host-")
+    = Cookie { name: self.name, value: self.value, path: self.path, domain: Some(domain), max_age: self.max_age, http_only: self.http_only, secure: self.secure, same_site: self.same_site }
+
+  // Read by the page's scripts too (without `HttpOnly`): for what a page
+  // shows, never for what signs a user in, which a script injected into
+  // the page would then read.
+  pub fn readable_by_scripts(self) -> Cookie = Cookie { name: self.name, value: self.value, path: self.path, domain: self.domain, max_age: self.max_age, http_only: false, secure: self.secure, same_site: self.same_site }
+
+  // Sent over `http://` too (without `Secure`): for a server run on a
+  // developer's machine without TLS, in a browser that does not take
+  // `localhost` for secure. Not for a `__Host-` or `__Secure-` cookie, nor a
+  // `CrossSite` one, which browsers take only with `Secure`.
+  pub fn over_http(self) -> Cookie
+    requires !self.name.starts_with("__Host-") && !self.name.starts_with("__Secure-") && self.same_site != CrossSite
+    = Cookie { name: self.name, value: self.value, path: self.path, domain: self.domain, max_age: self.max_age, http_only: self.http_only, secure: false, same_site: self.same_site }
+
+  // The cookie that takes this one back: of the same name, path and domain
+  // (a browser keeps a cookie that another path's or domain's would
+  // replace), with no value, and gone at once.
+  pub fn expired(self) -> Cookie = Cookie { name: self.name, value: Secret.new(""), path: self.path, domain: self.domain, max_age: Some(0), http_only: self.http_only, secure: self.secure, same_site: self.same_site }
+
+  // The value of its `Set-Cookie` header.
+  fn header(self) -> String {
+    var out = "${self.name}=${self.value.expose()}; Path=${self.path}"
+    match self.domain {
+      Some(d) => out = out + "; Domain=${d}"
+      None => {}
+    }
+    match self.max_age {
+      Some(n) => out = out + "; Max-Age=${n}"
+      None => {}
+    }
+    if self.secure {
+      out = out + "; Secure"
+    }
+    if self.http_only {
+      out = out + "; HttpOnly"
+    }
+    out + match self.same_site {
+      Lax => "; SameSite=Lax"
+      Strict => "; SameSite=Strict"
+      CrossSite => "; SameSite=None"
+    }
+  }
+}
+
+impl Response {
+  // The response, setting `cookie` (one `Set-Cookie` header a cookie).
+  pub fn with_cookie(self, cookie: Cookie) -> Response = self.with_header("Set-Cookie", cookie.header())
+}
+
+impl Request {
+  // The value of the cookie `name`, if the request carries it once: `None`
+  // if it does not, and if it carries two of that name, of which neither
+  // can be told to be the one this server set (see "cookies" above).
+  pub fn cookie(self, name: String) -> Option[String] {
+    let all = self.cookies(name)
+    if all.len() == 1 { Some(all.at(0)) } else { None }
+  }
+
+  // As `cookie`, of a value that is a secret (a session's token).
+  pub fn secret_cookie(self, name: String) -> Option[Secret[String]] = match self.cookie(name) {
+    Some(value) => Some(Secret.new(value))
+    None => None
+  }
+
+  // Every value the request carries for the cookie `name`, in order.
+  pub fn cookies(self, name: String) -> Array[String] {
+    var out: Array[String] = []
+    for (header, value) in self.headers {
+      if lower(header) == "cookie" {
+        for pair in value.split(";") {
+          let p = pair.trim()
+          match p.find("=") {
+            Some(i) => if p.substring(0, i).trim() == name {
+              out = out.push(cookie_unquoted(p.substring(i + 1, p.len()).trim()))
+            }
+            None => {}
+          }
+        }
+      }
+    }
+    out
+  }
+}
+
+// A cookie's value without the quotes it may be written in.
+fn cookie_unquoted(s: String) -> String = if s.len() >= 2 && s.starts_with("\"") && s.ends_with("\"") { s.substring(1, s.len() - 1) } else { s }
+
 // ------------------------------------------------------------ endpoints
 
 // An endpoint: a method and a path, with the type of what is sent to it and

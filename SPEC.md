@@ -2366,6 +2366,37 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
     one that differs (`for xs = [1]`). A function with a parameter of another type, a
     method, or one in an imported package gets none.
   - Two `Float` (or `Float32`) results are the same when they are equal or both NaN.
+- **`cost`.** A function may say how its work grows with the size of its input, which
+  `ayu test` measures. It is for the standard packages above all: a caller knows what a
+  call costs from its signature, and a change that makes it slower than it says fails.
+
+  ```ayu
+  fn sorted[T: Ord](xs: Array[T]) -> Array[T]
+    cost n * log(n) where n = xs.len()
+  = xs.sort()
+
+  fn count_to(n: Int) -> Int
+    cost n
+  {
+    var i = 0
+    while i < n { i = i + 1 }
+    i
+  }
+  ```
+
+  - The growth is one of `1`, `log(n)`, `n`, `n * log(n)` and `n * n`, of one size `n`.
+    The size is a parameter of type `Int`, or the `len()` of one that is an array, a
+    list or a string, named with `where n = ...` unless it is the parameter itself.
+  - `ayu test` runs a test of each, named `cost n * log(n) where n = xs.len(): sorted`:
+    `assert_scales` (§12.2) calls the function with inputs of sizes 64, 256 and 1024,
+    made from their types (§12.2, generated inputs; a type parameter is `Int`), and fails
+    if its work grows faster than the clause says: `grows faster than linear: 64 ->
+    174,547 instructions, ...`. The other parameters are made once.
+  - It measures the inputs it makes, not the worst ones, and it tells growths apart only
+    as far as `assert_scales` does: `n * n` from `n`, not `n * log(n)` from `n`.
+  - A build does not measure it, and nothing is compiled for it. Not yet for a function
+    with capabilities, a method, or one whose other parameters' types have no
+    `Arbitrary` (those are not measured).
   - A build does not: computing the plain version beside the fast one is what the fast
     one is for avoiding. So it is not a run-time check, and the verifier does not assume
     it where the function is called. The plain version is not compiled into the build, and lint does
@@ -9929,6 +9960,64 @@ pub fn main() with Net, Spawn, Stdio {
   - `http.empty(status)` has no body; `res.with_header(name, value)` adds a header
     and `res.header(name)` reads one, as on a request; `res.text()` is the body as a
     `String` if it is UTF-8, which a test compares.
+- **Cookies** (RFC 6265). A response sets one with `res.with_cookie(c)`, and a request's
+  are read with `req.cookie(name)`.
+
+  ```ayu
+  import "std/http"
+
+  fn signed_in(token: Secret[String]) -> http.Response =
+    match http.secret_cookie("__Host-session", token) {
+      Ok(c) => http.empty(204).with_cookie(c.max_age(Duration.h(24 * 14)))
+      Err(why) => http.text(500, why)
+    }
+
+  fn session(req: http.Request) -> Option[Secret[String]] = req.secret_cookie("__Host-session")
+  ```
+
+  - **A cookie is careful unless it says otherwise**: `HttpOnly`, `Secure`,
+    `SameSite=Lax`, for the host that set it and every path, until the browser is
+    closed. Go's and Express's cookies are none of these unless each is asked for.
+
+    | A `Cookie` says | |
+    | --- | --- |
+    | `.max_age(d)` | how long the browser keeps it, a `Duration` of a second to 400 days (as long as browsers keep one). Express's `maxAge` is milliseconds where the header's `Max-Age` is seconds |
+    | `.same_site(http.Strict)` | from where it is sent: `Lax`, `Strict`, or `CrossSite` (`SameSite=None`), which needs `Secure` |
+    | `.path(p)`, `.domain(d)` | which requests carry it. With a domain, every host under it reads the cookie and can set one of its name |
+    | `.readable_by_scripts()` | that the page's scripts read it (no `HttpOnly`): never for what signs a user in |
+    | `.over_http()` | that it is sent over `http://` too (no `Secure`), for a developer's machine without TLS |
+    | `.expired()` | the cookie that takes this one back: the same name, path and domain, gone at once |
+
+  - **A name or a value a cookie cannot hold is an error** where the cookie is made:
+    `http.cookie(name, value)` and `http.secret_cookie(name, secret)` give a `Result`.
+    - A name is a token.
+    - A value has no space, quote, comma, semicolon, backslash or control character,
+      and nothing outside ASCII. A JWT, a UUID and hex are fine as they are, and other
+      text goes in as `base64.encode_url`.
+    - Go's `SetCookie` drops such a cookie without a word. A value written as it is
+      would add attributes (`; Domain=`) or headers.
+  - **A cookie a browser would refuse is not made.** Each of these is a broken `requires`
+    where the cookie is built, not a cookie that silently never comes back:
+    - a `__Host-` cookie with a domain or a path other than `/`;
+    - a `__Host-` or `__Secure-` cookie over `http://`;
+    - a `CrossSite` cookie without `Secure`;
+    - a `max_age` outside a second to 400 days.
+  - **A cookie is taken back by itself**: `res.with_cookie(c.expired())`. A browser keeps
+    a cookie when the one that clears it has another path or domain, which is how
+    Express's `clearCookie` clears nothing.
+  - **Reading.**
+    - `req.cookie(name)` is the value, an `Option[String]`.
+    - `req.secret_cookie(name)` is the value as a `Secret[String]`, for a session.
+    - `req.cookies(name)` is every value of that name.
+    - Names are compared as they are written. A value in quotes is read without them.
+  - **A name that comes twice is no cookie**: `req.cookie(name)` is `None`. A page of a
+    sibling host can set a cookie of the session's name for the whole domain ("cookie
+    tossing"), and the browser sends both. Servers differ on which they read (Go and
+    Express the first), so here neither is read. A `__Host-` name cannot be set that
+    way at all.
+  - A `Cookie` has no `Show`, and its value is held as a `Secret`.
+  - *(later)* Signed and encrypted cookies; a cookie jar for the client; `Partitioned`.
+  - `examples/cookies.ayu` tests each of the above.
 - **What is refused**, before `handle` is called:
 
   | The request | The answer |

@@ -530,6 +530,7 @@ fn dump_contract(c: &Contract) -> String {
         ContractKind::Invariant => "invariant",
         ContractKind::Decreases => "decreases",
         ContractKind::Same => "same",
+        ContractKind::Cost => "cost",
     };
     format!(
         "({kind}{} {} {} {})",
@@ -764,6 +765,9 @@ fn parser_agrees_on_edge_cases() {
         "pub opaque struct Admin { id: Int }\nopaque enum Role { Owner }\npub opaque linear struct Tx { id: Int }",
         "pub struct User { name: String, private hash: Int, @json(rename = \"p\") private private: Int }",
         "struct P { private: Int }\nopaque fn f() = 1",
+        "fn f(xs: Array[Int]) -> Int\n  requires xs.len() > 0\n  cost n * log(n) where n = xs.len()\n  ensures result > 0\n= 1\nfn g(n: Int) -> Int cost n = n\nfn h() -> Int {\n  var cost = 1\n  cost = cost + 1\n  cost\n}",
+        "fn f(xs: Array[Int]) -> Int\n  cost 1 where n = xs.len(), m = xs.len()\n= 1",
+        "fn f(xs: Array[Int]) -> Int cost n where = 1",
         "test \"t\" for x: Int, xs: Array[(Int, String)] with Stdio { print(x) }\ntest \"u\" for s: String {}",
         "bench \"b\" for x: Int {}",
         "test \"t\" for x {}",

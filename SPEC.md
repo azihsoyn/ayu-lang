@@ -8417,8 +8417,11 @@ fn keys() -> Result[auth.Keys, auth.Error] with Net, Clock =
 - `auth.jwks(text)` reads a JWK Set's RSA keys for signing. EC keys and keys for
   encryption are passed over. `auth.certificates(text)` reads the keys of certificates
   by id, which are not checked.
-- `auth.fetch_keys(url)` reads either form. The keys are fresh for the answer's
-  `Cache-Control: max-age`, and `keys.fresh(now)` says when to fetch them again.
+- `auth.fetch_keys(url)` reads either form, from an `https://` URL only: whoever could
+  change the keys on their way could sign any token, so any other URL is a `Keys` error.
+  Keys from elsewhere come through `auth.with_keys_from` (below). The keys are fresh for
+  the answer's `Cache-Control: max-age`, and `keys.fresh(now)` says when to fetch them
+  again.
 - **A server holds its keys** with `auth.with_keys(url, body)`. It runs `body` with an
   `auth.KeyCache`, which a task behind it fills. The handlers check tokens with
   `cache.verify(token, rules)`:

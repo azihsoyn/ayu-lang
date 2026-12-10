@@ -209,6 +209,13 @@ fn subject(r: Result[Claims, auth.Error]) -> String = match r {
   Err(e) => "${e.kind}"
 }
 
+test "keys are fetched only over https" with Net, Clock {
+  match auth.fetch_keys("http://issuer.example/jwks.json") {
+    Ok(_) => assert(false)
+    Err(e) => assert_eq("${e.kind}: ${e}", "Keys: the keys are fetched only over https, as whoever could change them on their way could sign any token: http://issuer.example/jwks.json")
+  }
+}
+
 test "keys are held: fetched once while they are fresh" with Clock, Spawn {
   let ch = fetches([Ok(keys()), Ok(keys())])
   let token = current()

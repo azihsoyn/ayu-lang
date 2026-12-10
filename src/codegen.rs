@@ -117,8 +117,43 @@ const CACHE_COUNT: u32 = 4;
 const CACHE_SPARE: u32 = 8;
 const BATCH: i32 = 32;
 const SMALL_MAX: i32 = 1024;
+/// In modules without threads, objects of at most [`PAGED_MAX`] bytes live
+/// in pages of [`PAGE`] bytes, each of one size, so that objects allocated one after another lie
+/// together however the program has freed and reused memory before: with
+/// one list a size, freed objects of all the heap come back in the order
+/// they were freed, and a list built from them is walked all over memory
+/// (`lists` in `bench/`, the same work 20 times, took 1.3 ms the first time
+/// and 7 ms the last).
+///
+/// For the size `8 * k`: the list at `FREE_LISTS + 4 * k` holds the freed
+/// objects of the *current* page only, the page is at `PAGES + 4 * k`, and
+/// at `PAGES_FREE + 4 * k` is a stack of the other pages that have freed
+/// objects. An object freed to another page goes on that page's own list;
+/// allocation uses up the current page (its freed objects, then the part
+/// never used) before it takes the next page off the stack, or a new one.
+///
+/// A page starts at a multiple of [`PAGE`], so an object's page is its
+/// address with the low bits cleared, and begins with 16 bytes: its list of
+/// freed objects (empty while it is the current page), the next page of
+/// the stack, where its never-used part begins, and the list an object
+/// freed in it goes on. That is the size's while the page is the current
+/// one and the page's own while it is on the stack, so freeing reads where
+/// to push and does not ask which page this is; it is 0 in a page that is
+/// neither (used up, with nothing freed since), which the next object
+/// freed in it puts on the stack.
+const PAGES: u32 = FREE_LISTS + 4 * 142;
+const PAGES_FREE: u32 = PAGES + 4 * 129;
+const PAGE_BITS: u32 = 12;
+const PAGE: i32 = 1 << PAGE_BITS;
+const PAGE_LIST: u32 = 0;
+const PAGE_NEXT: u32 = 4;
+const PAGE_UNUSED: u32 = 8;
+const PAGE_TARGET: u32 = 12;
+const PAGE_HEADER: i32 = 16;
+/// The largest object that lives in a page.
+const PAGED_MAX: i32 = 128;
 /// String literals start here; the heap starts after them.
-const STATIC_START: u32 = FREE_LISTS + 4 * 142;
+const STATIC_START: u32 = PAGES_FREE + 4 * 129;
 /// 1 while the program has turned tracing off (`set_tracing(false)`, SPEC
 /// §12.7): a trace point calls the host only if [`TRACE_ON`] is set and
 /// this is 0. It is in memory, not a global, so that one write turns it off
@@ -2896,12 +2931,15 @@ fn unlock(s: &mut InstructionSink<'_>) {
     s.end();
 }
 
-/// Bump allocator: rounds `size` up to 8 bytes, reuses a freed object of that
-/// size if there is one, and grows memory as needed.
+/// `ayu.alloc(size)`: rounds `size` up to 8 bytes and gives an object of
+/// that size with count 1: a freed one if there is one, or new memory. A
+/// small object comes from a page of its size (see [`PAGES`]); a larger one
+/// from the list of large objects, or from the end of the heap.
 fn alloc_function(bench: Option<BenchGen>) -> Function {
     let ([size], mut l) = Locals::params();
     let object = l.i32();
     let cell = l.i32(); // a link cell, then the new heap end
+    let page = l.i32();
     let mut f = l.function();
     let mut s = f.instructions();
     // size = max(8, (size + 7) & ~7)
@@ -2921,14 +2959,116 @@ fn alloc_function(bench: Option<BenchGen>) -> Function {
         b.count(&mut s, size);
     }
     pop_free_list(&mut s, size, object, cell);
-    // Bump: object = heap + 8, end = object + size.
-    s.global_get(HEAP_PTR)
-        .i32_const(HEADER as i32)
-        .i32_add()
-        .local_tee(object)
-        .local_get(size)
-        .i32_add()
-        .local_set(cell);
+    let current = mem(PAGES - FREE_LISTS, 2);
+    let stack = mem(PAGES_FREE - FREE_LISTS, 2);
+    // Pushes the size's cell, which its page and its stack of pages are at
+    // fixed distances from.
+    let slot = |s: &mut InstructionSink<'_>| {
+        s.local_get(size)
+            .i32_const(1)
+            .i32_shr_u()
+            .i32_const(FREE_LISTS as i32)
+            .i32_add();
+    };
+    // Writes the header of the object in `object`.
+    let header = |s: &mut InstructionSink<'_>| {
+        s.local_get(object)
+            .i32_const(HEADER as i32)
+            .i32_sub()
+            .local_get(size)
+            .i32_store(mem(HDR_SIZE, 2));
+        s.local_get(object)
+            .i32_const(HEADER as i32)
+            .i32_sub()
+            .i32_const(1)
+            .i32_store(mem(HDR_RC, 2));
+    };
+    s.local_get(size).i32_const(PAGED_MAX).i32_le_u();
+    s.if_(BlockType::Empty);
+    {
+        slot(&mut s);
+        s.local_tee(cell).i32_load(current).local_tee(page);
+        s.if_(BlockType::Empty);
+        {
+            // The never-used part of the current page, if the object fits.
+            s.local_get(page)
+                .i32_load(mem(PAGE_UNUSED, 2))
+                .i32_const(HEADER as i32)
+                .i32_add()
+                .local_tee(object)
+                .local_get(size)
+                .i32_add()
+                .local_get(page)
+                .i32_const(PAGE)
+                .i32_add()
+                .i32_le_u();
+            s.if_(BlockType::Empty);
+            s.local_get(page)
+                .local_get(object)
+                .local_get(size)
+                .i32_add()
+                .i32_store(mem(PAGE_UNUSED, 2));
+            header(&mut s);
+            s.local_get(object).return_();
+            s.end();
+            // It is used up, and no longer the current one.
+            s.local_get(page)
+                .i32_const(0)
+                .i32_store(mem(PAGE_TARGET, 2));
+        }
+        s.end();
+        s.local_get(cell).i32_load(stack).local_tee(page);
+        s.if_(BlockType::Empty);
+        {
+            // A page with freed objects: it is the current one now, and
+            // its list the size's.
+            s.local_get(cell)
+                .local_get(page)
+                .i32_load(mem(PAGE_NEXT, 2))
+                .i32_store(stack);
+            s.local_get(cell).local_get(page).i32_store(current);
+            s.local_get(page)
+                .local_get(cell)
+                .i32_store(mem(PAGE_TARGET, 2));
+            s.local_get(page)
+                .i32_load(mem(PAGE_LIST, 2))
+                .local_set(object);
+            s.local_get(page).i32_const(0).i32_store(mem(PAGE_LIST, 2));
+            s.local_get(cell)
+                .local_get(object)
+                .i32_load(mem(0, 2))
+                .i32_store(mem(0, 2));
+            set_count(&mut s, object, &|s| {
+                s.i32_const(1);
+            });
+            s.local_get(object).return_();
+        }
+        s.end();
+        // A new page, at the next multiple of its size past the heap: the
+        // object is its first, and the heap ends where the page does.
+        s.global_get(HEAP_PTR)
+            .i32_const(PAGE - 1)
+            .i32_add()
+            .i32_const(-PAGE)
+            .i32_and()
+            .local_tee(cell)
+            .i32_const(PAGE_HEADER + HEADER as i32)
+            .i32_add()
+            .local_set(object);
+        s.local_get(cell).i32_const(PAGE).i32_add().local_set(cell);
+    }
+    s.else_();
+    {
+        // At the end of the heap: object = heap + 8, end = object + size.
+        s.global_get(HEAP_PTR)
+            .i32_const(HEADER as i32)
+            .i32_add()
+            .local_tee(object)
+            .local_get(size)
+            .i32_add()
+            .local_set(cell);
+    }
+    s.end();
     // if end > memory.size * 64KiB: grow by enough pages
     s.local_get(cell)
         .memory_size(0)
@@ -2949,16 +3089,31 @@ fn alloc_function(bench: Option<BenchGen>) -> Function {
     s.if_(BlockType::Empty).unreachable().end();
     s.end();
     s.local_get(cell).global_set(HEAP_PTR);
-    s.local_get(object)
-        .i32_const(HEADER as i32)
-        .i32_sub()
-        .local_get(size)
-        .i32_store(mem(HDR_SIZE, 2));
-    s.local_get(object)
-        .i32_const(HEADER as i32)
-        .i32_sub()
-        .i32_const(1)
-        .i32_store(mem(HDR_RC, 2));
+    // The new page's header, written here and not before the memory grew
+    // so that no more is kept across that than without pages: the page is
+    // found again from its first object.
+    s.local_get(size).i32_const(PAGED_MAX).i32_le_u();
+    s.if_(BlockType::Empty);
+    {
+        s.local_get(object)
+            .i32_const(PAGE_HEADER + HEADER as i32)
+            .i32_sub()
+            .local_set(page);
+        slot(&mut s);
+        s.local_tee(cell).local_get(page).i32_store(current);
+        s.local_get(page).i32_const(0).i32_store(mem(PAGE_LIST, 2));
+        s.local_get(page).i32_const(0).i32_store(mem(PAGE_NEXT, 2));
+        s.local_get(page)
+            .local_get(cell)
+            .i32_store(mem(PAGE_TARGET, 2));
+        s.local_get(page)
+            .local_get(object)
+            .local_get(size)
+            .i32_add()
+            .i32_store(mem(PAGE_UNUSED, 2));
+    }
+    s.end();
+    header(&mut s);
     s.local_get(object);
     s.end();
     f
@@ -3313,31 +3468,91 @@ fn array_own_function(rc: &RcPlan, atomic: bool) -> Function {
 
 fn free_function() -> Function {
     let ([object], mut l) = Locals::params();
-    let size = l.i32(); // the size, then the list head cell
+    let list = l.i32();
+    let page = l.i32();
     let mut f = l.function();
     let mut s = f.instructions();
-    s.local_get(object)
-        .i32_const(HEADER as i32)
-        .i32_sub()
-        .i32_load(mem(HDR_SIZE, 2))
-        .local_tee(size)
-        .i32_const(1)
-        .i32_shr_u()
-        .i32_const(FREE_LISTS as i32)
-        .i32_add()
-        .i32_const(FREE_LISTS as i32)
-        .local_get(size)
-        .i32_const(SMALL_MAX)
-        .i32_le_u()
-        .select()
-        .local_set(size);
-    s.local_get(object)
-        .local_get(size)
-        .i32_load(mem(0, 2))
-        .i32_store(mem(0, 2));
-    s.local_get(size).local_get(object).i32_store(mem(0, 2));
+    free_object(&mut s, false, object, list, page);
     s.end();
     f
+}
+
+/// Frees the object in local `object`, in a module without threads; `list`
+/// and `page` are scratch. It is written out where a type's objects are
+/// dropped as well as in `ayu.free`: a call there, even one that is seldom
+/// made, gives the function that drops a string a frame to set up.
+///
+/// An object of at most [`PAGED_MAX`] bytes goes on the list its page
+/// names (see [`PAGES`]), and another on the list of its size, or of large
+/// objects; that one is in no page, and what is read as its page's is not
+/// used. A page that names no list is neither the current one of its size
+/// nor on the stack of pages with freed objects: it goes on the stack, and
+/// the object on the page's own list.
+///
+/// With `paged`, the object is known to be in a page, and its size is not
+/// read to find that out.
+fn free_object(s: &mut InstructionSink<'_>, paged: bool, object: u32, list: u32, page: u32) {
+    if paged {
+        s.local_get(object)
+            .i32_const(-PAGE)
+            .i32_and()
+            .i32_load(mem(PAGE_TARGET, 2));
+    } else {
+        // The list of the object's size, or of large objects.
+        s.local_get(object)
+            .i32_const(HEADER as i32)
+            .i32_sub()
+            .i32_load(mem(HDR_SIZE, 2))
+            .local_tee(page)
+            .i32_const(1)
+            .i32_shr_u()
+            .i32_const(FREE_LISTS as i32)
+            .i32_add()
+            .i32_const(FREE_LISTS as i32)
+            .local_get(page)
+            .i32_const(SMALL_MAX)
+            .i32_le_u()
+            .select();
+        // The one its page names, for an object that is in a page.
+        s.local_get(object)
+            .i32_const(-PAGE)
+            .i32_and()
+            .i32_load(mem(PAGE_TARGET, 2));
+        s.local_get(page).i32_const(PAGED_MAX).i32_gt_u().select();
+    }
+    s.local_tee(list).i32_eqz();
+    s.if_(BlockType::Empty);
+    {
+        s.local_get(object)
+            .i32_const(-PAGE)
+            .i32_and()
+            .local_set(page);
+        // list = the stack of pages of the object's size
+        s.local_get(object)
+            .i32_const(HEADER as i32)
+            .i32_sub()
+            .i32_load(mem(HDR_SIZE, 2))
+            .i32_const(1)
+            .i32_shr_u()
+            .i32_const(PAGES_FREE as i32)
+            .i32_add()
+            .local_set(list);
+        s.local_get(page)
+            .local_get(list)
+            .i32_load(mem(0, 2))
+            .i32_store(mem(PAGE_NEXT, 2));
+        s.local_get(list).local_get(page).i32_store(mem(0, 2));
+        s.local_get(page)
+            .local_get(page)
+            .i32_store(mem(PAGE_TARGET, 2));
+        s.local_get(page).local_set(list);
+    }
+    s.end();
+    s.local_get(object)
+        .local_get(list)
+        .i32_load(mem(0, 2))
+        .i32_store(mem(0, 2));
+    s.local_get(list).local_get(object).i32_store(mem(0, 2));
 }
 
 /// `ayu.free(object)` in a module with threads. A task pushes the object on
@@ -11071,12 +11286,16 @@ impl RcPlan {
         let count = l.i32();
         let next = l.i32(); // the next object
         let kind = l.i32(); // the variant tag, or an array index
+        let page = l.i32(); // the page of an object that is freed
         let counter = l.i64(); // a channel counter
         let mut f = l.function();
         let mut s = f.instructions();
         s.loop_(BlockType::Empty);
         self.release(&mut s, object, count);
         s.i32_const(0).local_set(next);
+        // Whether every object of the type is in a page: a struct or an
+        // enum whose largest case is small enough.
+        let mut paged = false;
         match types.kind(ty).clone() {
             TyKind::Fn(..) => {
                 s.local_get(object)
@@ -11144,6 +11363,15 @@ impl RcPlan {
                     s.local_get(object).i32_load(mem(0, 2)).local_set(kind);
                 }
                 let header = if enumish { ENUM_HEADER } else { 0 };
+                paged = matches!(
+                    types.kind(ty),
+                    TyKind::Adt(a, _) if matches!(
+                        program.adts[*a].kind,
+                        AdtKind::Struct { .. } | AdtKind::Enum { .. }
+                    )
+                ) && fields_of(types, program, ty)
+                    .iter()
+                    .all(|(_, fields)| header + SLOT * fields.len() as u32 <= PAGED_MAX as u32);
                 for (tag, fields) in fields_of(types, program, ty) {
                     let held: Vec<(usize, Ty)> = fields
                         .iter()
@@ -11180,29 +11408,9 @@ impl RcPlan {
             // The allocator's lists are behind a lock.
             s.local_get(object).call(self.free_index());
         } else {
-            // `ayu.free`, without the call (see `free_function`): `count`
-            // is free to hold the list's head cell.
-            let cell = count;
-            s.local_get(object)
-                .i32_const(HEADER as i32)
-                .i32_sub()
-                .i32_load(mem(HDR_SIZE, 2))
-                .local_tee(cell)
-                .i32_const(1)
-                .i32_shr_u()
-                .i32_const(FREE_LISTS as i32)
-                .i32_add()
-                .i32_const(FREE_LISTS as i32)
-                .local_get(cell)
-                .i32_const(SMALL_MAX)
-                .i32_le_u()
-                .select()
-                .local_set(cell);
-            s.local_get(object)
-                .local_get(cell)
-                .i32_load(mem(0, 2))
-                .i32_store(mem(0, 2));
-            s.local_get(cell).local_get(object).i32_store(mem(0, 2));
+            // `ayu.free`, without the call: `count` is free to hold the
+            // list.
+            free_object(&mut s, paged, object, count, page);
         }
         s.local_get(next).local_set(object);
         s.br(0);

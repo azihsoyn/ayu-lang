@@ -4083,6 +4083,9 @@ struct FnChecker<'g, 'a> {
     /// nothing fixes becomes that least set when a call needs it, or at the
     /// end of the body.
     eff_vars: HashMap<u32, (Effects, Span)>,
+    /// The type a call is expected to have, from `expr_with`, for the call
+    /// to take at once: it binds capability variables no argument fixes.
+    call_expected: Option<Ty>,
     /// For a variable that stands for a type argument of a call: the
     /// function, the index of its type parameter, and where it is called.
     var_origins: Vec<(Ty, usize, usize, Span)>,
@@ -4145,6 +4148,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             vars: Vec::new(),
             float_literals: HashSet::new(),
             eff_vars: HashMap::new(),
+            call_expected: None,
             var_origins: Vec::new(),
             pending: Vec::new(),
             bounds: sig.bounds.clone(),
@@ -6067,13 +6071,27 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         args: &[TExpr],
         ret: Ty,
     ) -> Result<(Effects, Ty), CompileError> {
+        let none = [Effects::NONE; crate::effects::MAX_VARS];
+        self.bind_effects_with(fi, params, args, ret, none)
+    }
+
+    /// [`Self::bind_effects`], the variables starting from `pre`: what the
+    /// call's expected type gives them.
+    fn bind_effects_with(
+        &mut self,
+        fi: usize,
+        params: &[Ty],
+        args: &[TExpr],
+        ret: Ty,
+        pre: [Effects; crate::effects::MAX_VARS],
+    ) -> Result<(Effects, Ty), CompileError> {
         let sig = &self.g.sigs[fi];
         let declared = if observes_only(sig.decl) {
             Effects::NONE
         } else {
             sig.effects
         };
-        let mut bound = [Effects::NONE; crate::effects::MAX_VARS];
+        let mut bound = pre;
         for (p, a) in params.iter().zip(args) {
             self.collect_bounds(*p, a.ty, &mut bound);
         }
@@ -8249,6 +8267,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 self.assert(name, args, span)?
             }
             ExprKind::Call(name, args) => {
+                let expected = self.call_expected.take();
                 // Reading a provenance, which only logs do (SPEC §5); a
                 // program's own function of the name comes first.
                 if matches!(name.as_str(), "error_trace" | "error_notes")
@@ -8280,10 +8299,27 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                         .map(|p| self.types.subst(*p, &targs))
                         .collect();
                     let ret = self.types.subst(sret, &targs);
-                    let open = self.open_params(&params);
+                    // What the expected type gives the variables in the
+                    // result (`let f: fn(..) with Stdio = same(twice)`)
+                    // binds them before the arguments are checked.
+                    let mut pre = [Effects::NONE; crate::effects::MAX_VARS];
+                    if let Some(want) = expected {
+                        self.collect_bounds(ret, want, &mut pre);
+                    }
+                    let params_pre: Vec<Ty> = params
+                        .iter()
+                        .map(|p| {
+                            self.types.map_effects(*p, &|e| {
+                                e.vars()
+                                    .filter(|v| !pre[*v].is_empty())
+                                    .fold(e, |acc, v| acc.minus(Effects::var(v)).union(pre[v]))
+                            })
+                        })
+                        .collect();
+                    let open = self.open_params(&params_pre);
                     let args = self.labelled_args(fi, 0, name, args, span)?;
                     let args = self.args(name, &open, &args, span)?;
-                    let (needed, ret) = self.bind_effects(fi, &params, &args, ret)?;
+                    let (needed, ret) = self.bind_effects_with(fi, &params, &args, ret, pre)?;
                     self.require(needed, name, span)?;
                     let slot = self.push_call(fi, targs, span);
                     (TExprKind::Call(Callee::Pending(slot), args), ret)
@@ -9022,6 +9058,10 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 body,
             } => self.lambda(params, ret.as_ref(), effects, body, expected, e.span),
             ExprKind::Var(name) => self.var_expr(name, expected, e.span),
+            ExprKind::Call(..) => {
+                self.call_expected = expected;
+                self.expr(e)
+            }
             ExprKind::Ctor(name, args) if args.is_empty() => match self.ctor_arity(name) {
                 Some(n) if n > 0 => self.ctor_value(name, n, expected, e.span),
                 _ => self.expr(e),

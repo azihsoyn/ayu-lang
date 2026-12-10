@@ -155,6 +155,111 @@ test "certificates by id, as Google publishes them" {
   }
 }
 
+// A token signed now, valid for an hour.
+fn current() -> String with Clock {
+  let t = Time.now().as_unix()
+  made(iss: "https://issuer.example", aud: ["ayu-test"], iat: t, exp: t + 3600)
+}
+
+fn other_key() -> auth.Keys = match rsa.public_key(public_key_pem()) {
+  Ok(k) => auth.key("k2", k)
+  Err(_) => keys()
+}
+
+// A fetch that gives what `results` holds, one at a time, and an error once
+// it is empty: a test sees how many fetches there were by what is left.
+fn fetches(results: Array[Result[auth.Keys, String]]) -> Chan[Result[auth.Keys, String]] with Spawn {
+  let ch = chan(results.len())
+  for r in results {
+    let _ = ch.send(r)
+  }
+  ch
+}
+
+fn fetch_from(ch: Chan[Result[auth.Keys, String]]) -> fn() -> Result[auth.Keys, auth.Error] with Spawn =
+  fn() -> Result[auth.Keys, auth.Error] with Spawn {
+    let r = select {
+      r = ch.recv() => r
+      else => Err("no more fetches")
+    }
+    match r {
+      Ok(k) => Ok(k)
+      Err(why) => auth.jwks(why)
+    }
+  }
+
+// How many fetches are left in `ch`.
+fn left(ch: Chan[Result[auth.Keys, String]]) -> Int with Spawn {
+  var n = 0
+  var more = true
+  while more {
+    more = select {
+      _r = ch.recv() => true
+      else => false
+    }
+    if more {
+      n = n + 1
+    }
+  }
+  n
+}
+
+fn subject(r: Result[Claims, auth.Error]) -> String = match r {
+  Ok(c) => c.sub
+  Err(e) => "${e.kind}"
+}
+
+test "keys are held: fetched once while they are fresh" with Clock, Spawn {
+  let ch = fetches([Ok(keys()), Ok(keys())])
+  let token = current()
+  let subs = auth.with_keys_from(fetch_from(ch), fn(cache: auth.KeyCache) -> Array[String] with Clock, Spawn {
+    let a: Result[Claims, auth.Error] = cache.verify(token, rules())
+    let b: Result[Claims, auth.Error] = cache.verify(token, rules())
+    [subject(a), subject(b)]
+  })
+  assert_eq(subs, ["user-1", "user-1"])
+  assert_eq(left(ch), 1)
+}
+
+test "stale keys are fetched again" with Clock, Spawn {
+  let ch = fetches([Ok(keys().until(Time.unix(0))), Ok(keys()), Ok(keys())])
+  let token = current()
+  let subs = auth.with_keys_from(fetch_from(ch), fn(cache: auth.KeyCache) -> Array[String] with Clock, Spawn {
+    let a: Result[Claims, auth.Error] = cache.verify(token, rules())
+    let b: Result[Claims, auth.Error] = cache.verify(token, rules())
+    [subject(a), subject(b)]
+  })
+  assert_eq(subs, ["user-1", "user-1"])
+  assert_eq(left(ch), 1)
+}
+
+test "a fetch that failed is the answer for ten seconds, and stale keys are not used" with Clock, Spawn {
+  let ch = fetches([Ok(keys().until(Time.unix(0))), Err("not JSON"), Ok(keys())])
+  let token = current()
+  let subs = auth.with_keys_from(fetch_from(ch), fn(cache: auth.KeyCache) -> Array[String] with Clock, Spawn {
+    let a: Result[Claims, auth.Error] = cache.verify(token, rules())
+    let b: Result[Claims, auth.Error] = cache.verify(token, rules())
+    let c: Result[Claims, auth.Error] = cache.verify(token, rules())
+    [subject(a), subject(b), subject(c)]
+  })
+  assert_eq(subs, ["user-1", "Keys", "Keys"])
+  assert_eq(left(ch), 1)
+}
+
+test "a kid not among the keys fetches them again, once a minute at most" with Clock, Spawn {
+  let ch = fetches([Ok(other_key()), Ok(keys()), Ok(other_key())])
+  let token = current()
+  let subs = auth.with_keys_from(fetch_from(ch), fn(cache: auth.KeyCache) -> Array[String] with Clock, Spawn {
+    let a: Result[Claims, auth.Error] = cache.verify(token, rules())
+    // Held now: k1. A token of a made-up kid fetches nothing more.
+    let forged = "eyJhbGciOiJSUzI1NiIsImtpZCI6Im1hZGUtdXAifQ." + token.split(".").at(1) + "." + token.split(".").at(2)
+    let b: Result[Claims, auth.Error] = cache.verify(forged, rules())
+    [subject(a), subject(b)]
+  })
+  assert_eq(subs, ["user-1", "UnknownKey"])
+  assert_eq(left(ch), 1)
+}
+
 // ------------------------------------------------------------ test data
 
 // A certificate, made with `openssl req -x509 -newkey rsa:2048`.

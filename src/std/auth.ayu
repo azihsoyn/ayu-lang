@@ -122,6 +122,12 @@ impl Keys {
 // One key, with its id (or "" for a token with no `kid`).
 pub fn key(kid: String, key: rsa.PublicKey) -> Keys = Keys { keys: [(kid, key)], expires: None }
 
+impl Keys {
+  // These keys, to be fetched again after `t` (for keys a program fetches
+  // in its own way, for `with_keys_from`).
+  pub fn until(self, t: Time) -> Keys = Keys { keys: self.keys, expires: Some(t) }
+}
+
 struct Jwk derives Json {
   kty: String
   kid: Option[String]
@@ -215,6 +221,120 @@ fn max_age(header: String) -> Option[Int] {
     }
   }
   None
+}
+
+// ------------------------------------------------------------ holding keys
+
+// Keys held for a server's requests, and fetched again when they are stale:
+// see `with_keys`. A value to pass to the handlers; each asks the task that
+// holds the keys for them.
+pub opaque struct KeyCache {
+  asks: Chan[Ask]
+}
+
+enum Ask {
+  // The keys, fetched again if they are not fresh.
+  Get(Chan[Result[Keys, Error]])
+  // The keys fetched again now, for a token whose `kid` is not among them,
+  // at most once a minute.
+  Renew(Chan[Result[Keys, Error]])
+}
+
+impl KeyCache {
+  // The keys, fresh.
+  pub fn keys(self) -> Result[Keys, Error] with Spawn = self.ask(fn(reply: Chan[Result[Keys, Error]]) -> Ask { Get(reply) })
+
+  fn ask(self, make: fn(Chan[Result[Keys, Error]]) -> Ask) -> Result[Keys, Error] with Spawn {
+    let reply = chan(1)
+    let gone = Error { kind: Keys, message: "the keys are no longer held: `with_keys` has ended" }
+    if self.asks.send(make(reply)).is_err() {
+      return Err(gone)
+    }
+    match reply.recv() {
+      Ok(r) => r
+      Err(_) => Err(gone)
+    }
+  }
+
+  // As `auth.verify`, with these keys. A token whose `kid` is not among
+  // them has the keys fetched again (at most once a minute, so tokens with
+  // made-up ids do not make each request fetch), as an issuer that starts
+  // signing with a new key publishes it first.
+  pub fn verify[C: json.FromJson](self, token: String, rules: Rules) -> Result[C, Error] with Clock, Spawn {
+    let keys = self.keys()?
+    let first: Result[C, Error] = verify(token, keys, rules)
+    match first {
+      Err(e) => if e.kind == UnknownKey {
+        let renewed = self.ask(fn(reply: Chan[Result[Keys, Error]]) -> Ask { Renew(reply) })?
+        verify(token, renewed, rules)
+      } else {
+        Err(e)
+      }
+      Ok(c) => Ok(c)
+    }
+  }
+}
+
+// Runs `body` with the keys at `url` held: fetched when first asked for,
+// and again once their `max-age` has passed. A server's `main` starts with
+// it, and its handlers check tokens with `cache.verify(token, rules)`:
+//
+//   auth.with_keys(url, fn(cache: auth.KeyCache) -> Result[(), String] with Net, Spawn, Clock {
+//     http.serve(8080, fn(req: http.Request) -> http.Response with Spawn, Clock { ... })
+//   })
+//
+// A fetch that fails is the error of each request that asks for ten
+// seconds, then the next request fetches again: keys that are stale are
+// not used, and a failing issuer is not asked on every request.
+pub fn with_keys[T, e](url: String, body: fn(KeyCache) -> T with e) -> T with Net, Clock, Spawn, e =
+  with_keys_from(fn() -> Result[Keys, Error] with Net, Clock { fetch_keys(url) }, body)
+
+// As `with_keys`, with the keys from `fetch` (a file, a test's keys).
+pub fn with_keys_from[T, e, f](fetch: fn() -> Result[Keys, Error] with f, body: fn(KeyCache) -> T with e) -> T with Clock, Spawn, e, f {
+  let asks = chan(0)
+  let holder = spawn hold(asks, fetch)
+  let out = body(KeyCache { asks: asks })
+  asks.close()
+  let _ = holder.join()
+  out
+}
+
+// The task that holds the keys, until `asks` is closed.
+fn hold[f](asks: Chan[Ask], fetch: fn() -> Result[Keys, Error] with f) with Clock, Spawn, f {
+  var held: Option[Keys] = None
+  // The last fetch that failed, and when, answered for ten seconds.
+  var failed: Option[(Time, Error)] = None
+  // When the keys were last fetched again for an unknown `kid`.
+  var renewed = Time.unix(0)
+  for ask in asks {
+    let now = Time.now()
+    let (reply, renew) = match ask {
+      Get(r) => (r, false)
+      Renew(r) => (r, now.since(renewed).as_ns() >= Duration.s(60).as_ns())
+    }
+    let current = match held {
+      Some(k) => if k.fresh(now) && !renew { Some(k) } else { None }
+      None => None
+    }
+    let answer = match current {
+      Some(k) => Ok(k)
+      None => match failed {
+        Some((at, e)) => if now.since(at).as_ns() < Duration.s(10).as_ns() { Err(e) } else { fetch() }
+        None => fetch()
+      }
+    }
+    match answer {
+      Ok(k) => {
+        held = Some(k)
+        failed = None
+        if renew {
+          renewed = now
+        }
+      }
+      Err(e) => failed = Some((now, e))
+    }
+    let _ = reply.send(answer)
+  }
 }
 
 // -------------------------------------------------------------- checking

@@ -8254,8 +8254,43 @@ fn keys() -> Result[auth.Keys, auth.Error] with Net, Clock =
   by id, which are not checked.
 - `auth.fetch_keys(url)` reads either form. The keys are fresh for the answer's
   `Cache-Control: max-age`, and `keys.fresh(now)` says when to fetch them again.
-  *(later)* Keeping them across a server's requests, and fetching them again in the
-  background.
+- **A server holds its keys** with `auth.with_keys(url, body)`. It runs `body` with an
+  `auth.KeyCache`, which a task behind it fills. The handlers check tokens with
+  `cache.verify(token, rules)`:
+
+  ```ayu
+  import "std/auth"
+  import "std/http"
+  import "std/json"
+
+  struct Claims derives Json {
+    sub: String
+  }
+
+  pub fn main() with Net, Clock, Spawn, Stdio {
+    let rules = auth.rules(issuer: "https://issuer.example", audience: "my-app")
+    let served = auth.with_keys("https://issuer.example/jwks.json", fn(cache: auth.KeyCache) -> Result[(), String] with Net, Clock, Spawn {
+      http.serve(8080, fn(req: http.Request) -> http.Response with Clock, Spawn {
+        let claims: Result[Claims, auth.Error] = cache.verify(req.header("authorization").unwrap_or(""), rules)
+        match claims {
+          Ok(c) => http.text(200, "hello, ${c.sub}")
+          Err(e) => http.text(401, "${e}")
+        }
+      })
+    })
+    print("${served}")
+  }
+  ```
+
+  How the task behaves:
+  - It fetches the keys when they are first asked for, and again once their `max-age`
+    has passed. Stale keys are never used.
+  - A fetch that fails is the answer to every request for ten seconds. The next request
+    after that fetches again, so a failing issuer is not asked on every request.
+  - A token whose `kid` is not among the keys has them fetched again, at most once a
+    minute, so tokens with made-up ids cannot make each request fetch.
+  - `auth.with_keys_from(fetch, body)` does the same with keys from elsewhere, such as a
+    file or a test's keys. `keys.until(t)` sets when keys like that go stale.
 - `auth.sign(claims, private_key, kid)` makes a token. A service account uses one to ask
   for an access token (RFC 7523).
 - `examples/auth.ayu` tests the following:
@@ -8265,7 +8300,9 @@ fn keys() -> Result[auth.Keys, auth.Error] with Net, Clock =
   - expiry is checked at the edges of the leeway;
   - issuer and audience are checked;
   - a claim written twice is refused;
-  - a JWK Set and Google's certificates are read.
+  - a JWK Set and Google's certificates are read;
+  - held keys are fetched once while fresh, and again when stale, after a failure
+    (ten seconds later) and for an unknown `kid` (once a minute).
 
 **`std/sjis`** is text in Shift_JIS, as Excel in Japan writes and reads a CSV file and
 as many older systems there still send it: `sjis.encode(s) -> Result[Bytes, sjis.Error]`

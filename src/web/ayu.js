@@ -38,7 +38,8 @@
 // hands the app its message when it runs out; `html.call` calls the page's
 // own server with `fetch` (the `fetch` option, for a test), and hands the
 // app the answer; and `html.to_js` hands a value, as JSON, to the
-// `onEmit(message, app)` option. An app made with
+// `onEmit(message, app)` option. What an app's state listens to (`html.every`,
+// `html.page_key`) runs while the state says so. An app made with
 // `html.app_with_js` also hears from the page's JavaScript: `app.send(message)`
 // hands it a value that must read as its type, or `send` throws.
 
@@ -139,9 +140,42 @@ export async function start(source, mount, options = {}) {
         const [id, ms] = text.split(" ");
         setTimeout(() => view.dispatch(-2, id), Number(ms));
       } else if (kind === "call") call(text);
+      else if (kind === "listen") listen(text);
+      else if (kind === "unlisten") unlisten(text);
       else refused = text;
     }
     if (refused !== null) throw new Error(`the app refused what was sent: ${refused}`);
+  };
+  // What the app listens to (`html.every`, `html.page_key`), by what it is:
+  // "every <ms>" or "key <key>". Each starts when the app first says it and
+  // stops when it no longer does; it hands back what it is as handler -3.
+  const listening = new Map();
+  const keys = new Set();
+  let onKey = null;
+  const listen = (what) => {
+    if (listening.has(what)) return;
+    const space = what.indexOf(" ");
+    const kind = what.slice(0, space);
+    const arg = what.slice(space + 1);
+    if (kind === "every") {
+      const timer = setInterval(() => view.dispatch(-3, what), Number(arg));
+      listening.set(what, () => clearInterval(timer));
+    } else if (kind === "key") {
+      // One listener on the document for every key the app listens to.
+      const doc = mount?.ownerDocument ?? globalThis.document;
+      if (onKey === null && doc) {
+        onKey = (e) => {
+          if (keys.has(e.key)) view.dispatch(-3, `key ${e.key}`);
+        };
+        doc.addEventListener("keydown", onKey);
+      }
+      keys.add(arg);
+      listening.set(what, () => keys.delete(arg));
+    }
+  };
+  const unlisten = (what) => {
+    listening.get(what)?.();
+    listening.delete(what);
   };
   // A call to the page's own server (`html.call`): "<number> <METHOD>
   // <url>", then a line with the body as JSON if there is one. The answer is
@@ -326,8 +360,9 @@ export function hostImports(print = console.log, view = null, eprint = console.e
         }
       },
       // `kind` is "out", JSON for `onEmit`; "after", a timer's number and
-      // milliseconds; "call", a call to the page's server; or "refused", why
-      // what was sent is not a message.
+      // milliseconds; "call", a call to the page's server; "listen" and
+      // "unlisten", what the app listens to; or "refused", why what was sent
+      // is not a message.
       emit: (kind, text) => {
         if (view) view.emitted?.push([str(kind), str(text)]);
       },

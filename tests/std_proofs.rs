@@ -1,0 +1,110 @@
+//! `src/std/proved.txt`: the checks of the standard packages that the
+//! verifier proves, which every build leaves out (`ayu::std_proofs`).
+//! Without the `z3` command these tests pass without checking anything.
+//!
+//! After a change to a standard package (or the prelude), rewrite the list:
+//! `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`.
+
+fn has_z3() -> bool {
+    std::process::Command::new("z3")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+const LIST: &str = "src/std/proved.txt";
+
+#[test]
+fn the_list_is_for_these_sources() {
+    let listed = std::fs::read_to_string(LIST).unwrap();
+    let stale = ayu::std_proofs::stale(&listed);
+    assert!(
+        stale.is_empty(),
+        "{LIST} is out of date for {stale:?} (their sources changed); rewrite it with `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`"
+    );
+}
+
+/// Not run by default: what the solver proves or refutes depends on its
+/// version, through the invariants the verifier infers with it
+/// (`std/hash:words` is proved with Z3 5.4 and refuted with an older one,
+/// which does not infer that its index stays at 0 or above). A proof once
+/// found stays valid for the same sources, which the test above checks.
+/// Run it with the list's rewrite, or after a change to the verifier:
+/// `cargo test --test std_proofs -- --ignored`.
+#[test]
+#[ignore = "needs Z3 and a few minutes; run with `-- --ignored`"]
+fn the_verifier_refutes_nothing_listed() {
+    if !has_z3() {
+        return;
+    }
+    // A few minutes of Z3, one goal at a time (each solver capped by the
+    // verifier); the test process is capped as the `ayu` command is
+    // (`AYU_MAX_MEMORY_MB`).
+    ayu::runtime::watch_memory();
+    if std::env::var_os("AYU_BLESS").is_some() {
+        let now = ayu::std_proofs::generate().expect("the standard packages verify");
+        std::fs::write(LIST, &now).unwrap();
+        return;
+    }
+    let listed = std::fs::read_to_string(LIST).unwrap();
+    let refuted = ayu::std_proofs::refuted(&listed).expect("the standard packages verify");
+    assert!(
+        refuted.is_empty(),
+        "{LIST} lists checks of functions the verifier now refutes: {refuted:?}; rewrite it with `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`"
+    );
+}
+
+#[test]
+fn a_build_leaves_out_the_proved_checks() {
+    let src = r#"import "std/gzip"
+pub fn main() with Stdio {
+  match gzip.inflate(gzip.deflate("ayu ayu ayu".to_bytes()), limit: 100) {
+    Ok(b) => print(b.len()),
+    Err(_) => print(-1),
+  }
+}"#;
+    let mut left_out = 0;
+    ayu::check_with_before(src, ayu::Mode::Build, |p| {
+        left_out = ayu::std_proofs::apply(p)
+    })
+    .unwrap();
+    assert!(left_out > 0, "no check of std/gzip was left out");
+    let wasm = ayu::compile(src).unwrap();
+    let out = ayu::runtime::run(&wasm, "main", &[], false)
+        .unwrap()
+        .1
+        .output;
+    assert_eq!(out, vec![11]);
+}
+
+#[test]
+fn a_package_whose_sources_changed_keeps_its_checks() {
+    // The list as if written for other sources of std/gzip: its hash is
+    // not the one of the sources built in, as after an edit.
+    let list = std::fs::read_to_string(LIST).unwrap();
+    let stale: String = list
+        .lines()
+        .map(|l| match l.strip_prefix("package std/gzip ") {
+            Some(_) => "package std/gzip 0000000000000000".to_string(),
+            None => l.to_string(),
+        })
+        .map(|l| l + "\n")
+        .collect();
+    let src =
+        "import \"std/gzip\"\npub fn main() with Stdio { print(gzip.crc32(\"ayu\".to_bytes())) }";
+    let mut with_list = 0;
+    ayu::check_with_before(src, ayu::Mode::Build, |p| {
+        with_list = ayu::std_proofs::apply_list(p, &list)
+    })
+    .unwrap();
+    let mut with_stale = usize::MAX;
+    ayu::check_with_before(src, ayu::Mode::Build, |p| {
+        with_stale = ayu::std_proofs::apply_list(p, &stale)
+    })
+    .unwrap();
+    assert!(
+        with_list > 0,
+        "the list leaves out none of std/gzip's checks"
+    );
+    assert_eq!(with_stale, 0, "a list for other sources left checks out");
+}

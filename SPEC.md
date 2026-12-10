@@ -3855,6 +3855,15 @@ Ordinary builds do not include the shim and pay nothing for it.
     can see it: once a `push` has changed the array in place, nothing else holds it,
     since the loop gives nobody a reference, and a `push` that copies or grows writes
     the length first.
+    **A loop that has room for its pushes makes sure of it once.** Where such a loop is
+    `while i < end` (or `<=`; `end` a variable it leaves alone, a constant or an array's
+    length), takes the step `i = i + 1` every round and no other, pushes to the array
+    at most once a round, and has no loop or `continue` in it, it runs at most
+    `end - i` rounds. It is written twice: where it begins, if `i >= 0` and the array
+    has one reference and that much room left, the copy whose `push`es have nothing to
+    check runs, and otherwise the loop as written. `array_map`, and every loop that
+    fills an `Array.with_capacity(n)`, is one: `bench/`'s `arrays` takes about 10%
+    less time, and `sieve` about 7% (`tests/reserved_push.rs`).
     **A loop that only sets elements of an array makes the array its own once.** A
     `set` changes the array in place if nothing else holds it and copies it first
     otherwise, so each `set` reads the array's count. Where `a = a.set(i, x)`,

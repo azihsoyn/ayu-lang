@@ -126,7 +126,12 @@
 
   var modules = {}; // The site's own apps, each fetched once: name -> bytes.
 
-  /** Starts the site's app `name` (playground/<name>.wasm) in `mount`; resolves with it. */
+  /**
+   * Starts the site's app `name` (playground/<name>.wasm) in `mount`. Returns
+   * `send(type, value)`, which tells it a message (`{ type, value }`, as JSON)
+   * and keeps those sent while it starts until it has, and `ready`, which
+   * resolves with the app once it has started.
+   */
   function startApp(name, mount, onEmit) {
     runtime = runtime || import(new URL("playground/ayu.js", root));
     modules[name] =
@@ -135,14 +140,26 @@
         if (!response.ok) throw new Error("no " + name + ".wasm");
         return response.arrayBuffer();
       });
-    return Promise.all([runtime, modules[name]]).then(function (loaded) {
-      return loaded[0].start(loaded[1], mount, { onEmit: onEmit });
+    var app = null;
+    var waiting = [];
+    var ready = Promise.all([runtime, modules[name]]).then(function (loaded) {
+      return loaded[0].start(loaded[1], mount, { onEmit: onEmit }).then(function (started) {
+        app = started;
+        waiting.forEach(function (message) {
+          started.send(message);
+        });
+        waiting = [];
+        return started;
+      });
     });
-  }
-
-  /** Starts the bar's app in `mount`; resolves with it. */
-  function startBar(mount, onEmit) {
-    return startApp("controls", mount, onEmit);
+    return {
+      ready: ready,
+      send: function (type, value) {
+        var message = value === undefined ? { type: type } : { type: type, value: value };
+        if (app) app.send(message);
+        else waiting.push(message);
+      },
+    };
   }
 
   // ------------------------------------------------------------ an editor
@@ -193,17 +210,14 @@
     box.appendChild(output);
 
     var self = { box: box, onChange: null, onExample: null, onRan: null };
-    var controlsApp = null; // The bar, once it has started.
-    var pending = []; // What to tell the bar once it has.
+    var controls = null; // The bar's app, from `attach` on.
 
     /**
      * Tells the bar what happened: a `FromPage` of site/controls, as JSON
      * (`{ type: "Done", value: { ... } }`).
      */
     function tell(type, value) {
-      var message = value === undefined ? { type: type } : { type: type, value: value };
-      if (controlsApp) controlsApp.send(message);
-      else pending.push(message);
+      controls.send(type, value);
     }
 
     /** What the bar asks for: a `ToPage` of site/controls. */
@@ -345,22 +359,14 @@
         input.blur();
       }
     });
-    /** Tells the bar what it missed while it started. */
-    function started(app) {
-      controlsApp = app;
-      pending.forEach(function (message) {
-        app.send(message);
-      });
-      pending = [];
-    }
-
     self.attach = function (place) {
       place.replaceWith(box);
       matchFont();
-      self.set(source);
-      startBar(bar, onEmit).then(started, function (e) {
+      controls = startApp("controls", bar, onEmit);
+      controls.ready.catch(function (e) {
         show("the editor's controls could not start: " + e.message + "\n", true);
       });
+      self.set(source);
     };
     /** The examples the bar offers. */
     self.offer = function (names) {
@@ -406,20 +412,17 @@
         }
       }
     });
-    Promise.all([tour, lessons])
-      .then(function (loaded) {
-        var app = loaded[0];
-        app.send({
-          type: "Opened",
-          value: { lessons: loaded[1], page: nav.dataset.page, runs: editors.length > 0, done: done },
-        });
-        editors.forEach(function (e) {
-          e.onRan = function () {
-            app.send({ type: "Ran" });
-          };
-        });
+    lessons
+      .then(function (listed) {
+        tour.send("Opened", { lessons: listed, page: nav.dataset.page, runs: editors.length > 0, done: done });
       })
       .catch(function () {});
+    editors.forEach(function (e) {
+      e.onRan = function () {
+        tour.send("Ran");
+      };
+    });
+    tour.ready.catch(function () {});
   }
 
   // The playground page: an editor, the examples, and a link to the code.
@@ -432,15 +435,8 @@
     play.attach(place);
     var mount = element("div");
     play.box.after(mount);
-    var page = null; // The app, once it has started.
     var opened = false; // Whether it has said what the editor starts with.
-    var told = []; // What to tell it once it has.
-    var tellPage = function (type, value) {
-      var message = value === undefined ? { type: type } : { type: type, value: value };
-      if (page) page.send(message);
-      else told.push(message);
-    };
-    startApp("play", mount, function (message) {
+    var page = startApp("play", mount, function (message) {
       var v = message.value;
       if (message.type === "Load") {
         // The first program is the one Reset puts back.
@@ -455,38 +451,34 @@
         var copied = navigator.clipboard ? navigator.clipboard.writeText(location.href) : Promise.reject();
         copied.then(
           function () {
-            tellPage("Copied", { ok: true });
+            page.send("Copied", { ok: true });
           },
           function () {
-            tellPage("Copied", { ok: false });
+            page.send("Copied", { ok: false });
           },
         );
       }
-    }).then(
-      function (app) {
-        page = app;
-        told.forEach(function (message) {
-          app.send(message);
-        });
-        told = [];
-      },
-      function (e) {
-        mount.textContent = "the playground could not start: " + e.message;
-      },
-    );
-    tellPage("Opened", { hash: location.hash });
+    });
+    page.ready.catch(function (e) {
+      mount.textContent = "the playground could not start: " + e.message;
+    });
+    page.send("Opened", { hash: location.hash });
+    // `replaceState` does not fire this, so it is a link pasted or Back.
+    window.addEventListener("hashchange", function () {
+      page.send("Followed", { hash: location.hash });
+    });
     play.onChange = function (text) {
-      tellPage("Edited", { source: text });
+      page.send("Edited", { source: text });
     };
     play.onExample = function (i) {
-      tellPage("Picked", { index: i });
+      page.send("Picked", { index: i });
     };
     fetch(new URL("playground/examples.json", root))
       .then(function (response) {
         return response.ok ? response.json() : [];
       })
       .then(function (examples) {
-        if (examples.length > 0) tellPage("Examples", { examples: examples });
+        if (examples.length > 0) page.send("Examples", { examples: examples });
       })
       .catch(function () {});
   }

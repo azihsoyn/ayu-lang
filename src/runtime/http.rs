@@ -731,6 +731,9 @@ pub struct Call {
     client: bool,
     cert: String,
     key: String,
+    /// Whether the connection is kept for the next call to the same place
+    /// (see [`Pool`]).
+    keep_alive: bool,
     headers: Vec<Header>,
     body: Vec<u8>,
 }
@@ -763,6 +766,7 @@ impl Call {
         let client = next(&mut at)? == "1";
         let cert = next(&mut at)?;
         let key = next(&mut at)?;
+        let keep_alive = next(&mut at)? == "1";
         let count = number(next(&mut at)?)?;
         let mut headers = Vec::new();
         for _ in 0..count {
@@ -832,6 +836,7 @@ impl Call {
             client,
             cert,
             key,
+            keep_alive,
             headers,
             body,
         })
@@ -897,15 +902,18 @@ impl Call {
             traceparent,
             peers,
             &[],
+            self.keep_alive,
             |mut io, method, status, headers, host| {
-                read_body(
+                let body = read_body(
                     &mut io,
                     status,
                     headers,
                     method == "HEAD",
                     self.max_body,
                     host,
-                )
+                )?;
+                io.release(headers);
+                Ok(body)
             },
         )?;
         Ok(Answer {
@@ -933,6 +941,7 @@ impl Call {
         traceparent: Option<&str>,
         peers: Option<&Peers>,
         extra: &[Header],
+        keep: bool,
         mut read: impl FnMut(Io<'_>, &str, u16, &[(String, String)], &str) -> Result<R, Fail>,
     ) -> Result<(u16, Headers, R), Fail> {
         if let Some(peers) = peers {
@@ -956,8 +965,28 @@ impl Call {
                 deadline,
                 interrupt,
                 traceparent,
+                if keep { Keep::Reuse } else { Keep::No },
             )?;
-            let (status, got) = read_head(&mut io, &url.host)?;
+            let (status, got) = match read_head(&mut io, &url.host) {
+                // A kept connection the server closed while it was idle
+                // (its own time-out, a restart): nothing of a response
+                // came. A request that may be sent twice is sent again, on
+                // a new connection, once, as Go's client does.
+                Err(Fail::Io(_)) if io.reused && !io.got && idempotent(&method) => {
+                    io = self.start(
+                        &url,
+                        &method,
+                        &headers,
+                        Outgoing::Whole(&body),
+                        deadline,
+                        interrupt,
+                        traceparent,
+                        Keep::New,
+                    )?;
+                    read_head(&mut io, &url.host)?
+                }
+                r => r?,
+            };
             let redirect = matches!(status, 301 | 302 | 303 | 307 | 308);
             let locations: Vec<&String> = got
                 .iter()
@@ -1033,7 +1062,40 @@ impl Call {
         deadline: Instant,
         interrupt: &'a Interrupt,
         traceparent: Option<&str>,
+        keep: Keep,
     ) -> Result<Io<'a>, Fail> {
+        let head = self.head(url, method, headers, body, traceparent, keep);
+        let mut out = head.into_bytes();
+        if let Outgoing::Whole(body) = body {
+            out.extend_from_slice(body);
+        }
+        let key = (keep != Keep::No).then(|| self.pool_key(url));
+        if keep == Keep::Reuse
+            && let Some(key) = &key
+            && let Some(idle) = Pool::take(key)
+        {
+            let mut io = Io {
+                stream: idle.stream,
+                tls: idle.tls,
+                deadline,
+                interrupt,
+                buf: Vec::new(),
+                pos: 0,
+                eof: false,
+                unclean: false,
+                reused: true,
+                got: false,
+                http10: false,
+                key: Some(key.clone()),
+            };
+            match io.write_all(&out, &url.host) {
+                Ok(()) => return Ok(io),
+                // Closed while it was idle: a request that may be sent
+                // twice goes on a new connection.
+                Err(Fail::Io(_)) if idempotent(method) => {}
+                Err(e) => return Err(e),
+            }
+        }
         let stream = connect(url, self.public_only, deadline, interrupt)?;
         let tls = if url.tls {
             let settings = crate::tls::Settings {
@@ -1051,6 +1113,38 @@ impl Call {
         } else {
             None
         };
+        let mut io = Io {
+            stream,
+            tls,
+            deadline,
+            interrupt,
+            buf: Vec::new(),
+            pos: 0,
+            eof: false,
+            unclean: false,
+            reused: false,
+            got: false,
+            http10: false,
+            key,
+        };
+        if io.tls.is_some() {
+            io.handshake(&url.host)?;
+        }
+        io.write_all(&out, &url.host)?;
+        Ok(io)
+    }
+
+    /// The request's head: its line, `Host`, the headers, and how its body
+    /// and the connection end.
+    fn head(
+        &self,
+        url: &Url,
+        method: &str,
+        headers: &[Header],
+        body: Outgoing<'_>,
+        traceparent: Option<&str>,
+        keep: Keep,
+    ) -> String {
         let mut head = format!(
             "{method} {} HTTP/1.1\r\nHost: {}\r\n",
             url.target,
@@ -1076,27 +1170,193 @@ impl Call {
             }
             Outgoing::Chunked => head.push_str("Transfer-Encoding: chunked\r\n"),
         }
-        head.push_str("Connection: close\r\n\r\n");
-        let mut io = Io {
-            stream,
-            tls,
-            deadline,
-            interrupt,
-            buf: Vec::new(),
-            pos: 0,
-            eof: false,
-            unclean: false,
-        };
-        if io.tls.is_some() {
-            io.handshake(&url.host)?;
+        // HTTP/1.1 keeps a connection unless one side says `close`.
+        if keep == Keep::No {
+            head.push_str("Connection: close\r\n");
         }
-        let mut out = head.into_bytes();
-        if let Outgoing::Whole(body) = body {
-            out.extend_from_slice(body);
-        }
-        io.write_all(&out, &url.host)?;
-        Ok(io)
+        head.push_str("\r\n");
+        head
     }
+
+    /// Which kept connections this call may use: those to the same place,
+    /// made with the same settings.
+    fn pool_key(&self, url: &Url) -> PoolKey {
+        PoolKey {
+            tls: url.tls,
+            host: url.host.clone(),
+            port: url.port,
+            public_only: self.public_only,
+            trust: self.trust.clone(),
+            client: self.client,
+            cert: self.cert.clone(),
+            key: self.key.clone(),
+        }
+    }
+}
+
+/// Whether a request's connection is kept for the next one.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Keep {
+    /// Closed after the response (`Connection: close`).
+    No,
+    /// Kept, and a kept one is used if there is one.
+    Reuse,
+    /// Kept, on a new connection: the second try of a request whose kept
+    /// connection had been closed.
+    New,
+}
+
+/// Whether a request may be sent twice with no more effect than once (RFC
+/// 9110 §9.2.2), and so again when a kept connection turns out closed.
+fn idempotent(method: &str) -> bool {
+    matches!(
+        method,
+        "GET" | "HEAD" | "PUT" | "DELETE" | "OPTIONS" | "TRACE"
+    )
+}
+
+// ------------------------------------------------ connections kept alive
+//
+// A connection whose response was read to its end is kept, idle, for the
+// next call to the same place with the same settings (SPEC §13.6, "The
+// client"): the next call saves the connecting and the TLS handshake.
+//
+// What other clients ran into, and what is done here:
+// - Go keeps 2 idle connections a host by default, so a program that calls
+//   one service from many tasks opens and closes connections all the time.
+//   Here: [`PER_PLACE`].
+// - A server closes a connection it kept as the client sends on it (Node's
+//   ECONNRESET, Go's "server closed idle connection"). Here: a connection
+//   is looked at before it is used ([`Idle::open`]); it is dropped a second
+//   before the server said it would close it (`Keep-Alive: timeout`), and
+//   after [`IDLE`] at most; and a request that may be sent twice is sent
+//   again once, on a new connection, if no byte of a response came.
+// - A response left half read, or with bytes after its end, poisons the
+//   next request on the connection (request smuggling's other side). Here:
+//   only a connection read exactly to the response's end is kept.
+// - A connection made for one identity used for another. Here: the place
+//   is the scheme, host and port, with what the call trusts, the
+//   certificate it shows and `public_only`.
+
+/// How long a connection is kept idle, at most (Go's and reqwest's 90 s).
+const IDLE: Duration = Duration::from_secs(90);
+/// How many idle connections are kept to one place, and to all.
+const PER_PLACE: usize = 100;
+const IN_ALL: usize = 1024;
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct PoolKey {
+    tls: bool,
+    host: String,
+    port: u16,
+    public_only: bool,
+    trust: String,
+    client: bool,
+    cert: String,
+    key: String,
+}
+
+struct Idle {
+    stream: TcpStream,
+    tls: Option<Box<rustls::ClientConnection>>,
+    until: Instant,
+}
+
+impl Idle {
+    /// Whether the server has neither closed the connection nor sent
+    /// anything on it while it was idle, looked at without waiting.
+    fn open(&mut self) -> bool {
+        use std::io::ErrorKind;
+        if self.stream.set_nonblocking(true).is_err() {
+            return false;
+        }
+        let open = match self.tls.as_deref_mut() {
+            None => {
+                let mut byte = [0u8; 1];
+                matches!(self.stream.peek(&mut byte), Err(e) if e.kind() == ErrorKind::WouldBlock)
+            }
+            // TLS may have sent what is not the response's (a session
+            // ticket): it is read, and the connection is open if that was
+            // all.
+            Some(tls) => loop {
+                match tls.read_tls(&mut self.stream) {
+                    Ok(0) => break false,
+                    Ok(_) => match tls.process_new_packets() {
+                        Ok(state)
+                            if !state.peer_has_closed() && state.plaintext_bytes_to_read() == 0 => {
+                        }
+                        _ => break false,
+                    },
+                    Err(e) if e.kind() == ErrorKind::WouldBlock => break true,
+                    Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                    Err(_) => break false,
+                }
+            },
+        };
+        open && self.stream.set_nonblocking(false).is_ok()
+    }
+}
+
+/// The idle connections, by place; the last one kept is the first used.
+#[derive(Default)]
+struct Pool {
+    idle: HashMap<PoolKey, Vec<Idle>>,
+}
+
+static POOL: LazyLock<Mutex<Pool>> = LazyLock::new(Mutex::default);
+
+impl Pool {
+    /// Drops the connections kept too long.
+    fn prune(&mut self, now: Instant) {
+        self.idle.retain(|_, list| {
+            list.retain(|c| c.until > now);
+            !list.is_empty()
+        });
+    }
+
+    /// An idle connection to `key` that is still open.
+    fn take(key: &PoolKey) -> Option<Idle> {
+        loop {
+            let mut idle = {
+                let mut pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
+                pool.prune(Instant::now());
+                let list = pool.idle.get_mut(key)?;
+                let idle = list.pop()?;
+                if list.is_empty() {
+                    pool.idle.remove(key);
+                }
+                idle
+            };
+            if idle.open() {
+                return Some(idle);
+            }
+        }
+    }
+
+    fn put(key: PoolKey, idle: Idle) {
+        let mut pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
+        pool.prune(Instant::now());
+        let all: usize = pool.idle.values().map(Vec::len).sum();
+        let list = pool.idle.entry(key).or_default();
+        if all < IN_ALL && list.len() < PER_PLACE {
+            list.push(idle);
+        }
+    }
+}
+
+/// How long the server keeps an idle connection, from `Keep-Alive:
+/// timeout=5, max=100`.
+fn keep_alive_timeout(headers: &[(String, String)]) -> Option<Duration> {
+    values(headers, "keep-alive")
+        .iter()
+        .flat_map(|v| v.split(','))
+        .find_map(|part| {
+            let (name, value) = part.split_once('=')?;
+            name.trim()
+                .eq_ignore_ascii_case("timeout")
+                .then(|| value.trim().parse::<u64>().ok())?
+        })
+        .map(Duration::from_secs)
 }
 
 /// A response's headers, in the order they came.
@@ -1276,9 +1536,49 @@ struct Io<'a> {
     /// The TLS connection ended without the server's `close_notify`: a body
     /// read to the end may have been cut short by someone on the path.
     unclean: bool,
+    /// The connection was kept from an earlier call.
+    reused: bool,
+    /// A byte of a response has come on it for this request.
+    got: bool,
+    /// The response is HTTP/1.0's, which closes the connection.
+    http10: bool,
+    /// Where the connection goes back to when the response has been read to
+    /// its end: none for a call that closes it.
+    key: Option<PoolKey>,
 }
 
 impl Io<'_> {
+    /// Keeps the connection for the next call, if this one keeps
+    /// connections and the response (whose `headers` these are) was read
+    /// exactly to its end on a connection that goes on: not one whose body
+    /// ran to the connection's end, nor one either side closes.
+    fn release(self, headers: &[(String, String)]) {
+        let Some(key) = self.key else { return };
+        let closes = values(headers, "connection")
+            .iter()
+            .flat_map(|v| v.split(','))
+            .any(|t| t.trim().eq_ignore_ascii_case("close"));
+        if closes || self.http10 || self.eof || self.unclean || self.pos != self.buf.len() {
+            return;
+        }
+        // A second less than the server says, for the request on its way.
+        let idle = match keep_alive_timeout(headers) {
+            Some(t) => t.saturating_sub(Duration::from_secs(1)).min(IDLE),
+            None => IDLE,
+        };
+        if idle.is_zero() {
+            return;
+        }
+        Pool::put(
+            key,
+            Idle {
+                stream: self.stream,
+                tls: self.tls,
+                until: Instant::now() + idle,
+            },
+        );
+    }
+
     /// Runs `op` on the socket (and the TLS connection) until it gives
     /// something other than a time-out.
     fn wait<R>(
@@ -1411,6 +1711,7 @@ impl Io<'_> {
             self.eof = true;
             return Ok(false);
         }
+        self.got = true;
         self.buf.extend_from_slice(&chunk[..n]);
         Ok(true)
     }
@@ -1547,6 +1848,7 @@ fn read_head(io: &mut Io, host: &str) -> Result<(u16, Vec<(String, String)>), Fa
         let mut used = 0;
         let status_line = io.line(&mut used, host)?;
         let status = status_of(&status_line, host)?;
+        io.http10 = status_line.starts_with(b"HTTP/1.0");
         let headers = read_headers(io, &mut used, host)?;
         if status == 101 {
             return Err(protocol(format!(
@@ -1907,6 +2209,10 @@ impl Parked {
             pos: self.pos,
             eof: self.eof,
             unclean: self.unclean,
+            reused: false,
+            got: true,
+            http10: false,
+            key: None,
         }
     }
 }
@@ -2037,6 +2343,7 @@ impl Call {
             traceparent,
             peers,
             &[],
+            false,
             |mut io, method, status, headers, host| {
                 let head_only = method == "HEAD";
                 if !(200..300).contains(&status) {
@@ -2104,6 +2411,7 @@ impl Call {
             traceparent,
             peers,
             &[range],
+            self.keep_alive,
             |mut io, method, status, headers, host| match status {
                 206 => {
                     let (first, end) = content_range(headers, host)?;
@@ -2126,6 +2434,8 @@ impl Call {
                             end - first + 1
                         )));
                     }
+                    // Kept: a file is read in many ranges, one a call.
+                    io.release(headers);
                     Ok(body)
                 }
                 200 => {
@@ -2201,6 +2511,7 @@ impl Call {
             self.deadline(),
             interrupt,
             traceparent,
+            Keep::No,
         )?;
         let doing = Doing::Sending {
             max_body: self.max_body,
@@ -2858,6 +3169,7 @@ mod tests {
             put(if tls[1].is_empty() { "0" } else { "1" });
             put(tls[1]);
             put(tls[2]);
+            put("1");
             put(&headers.len().to_string());
             for (k, n, v) in headers {
                 put(k);

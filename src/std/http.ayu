@@ -1156,6 +1156,98 @@ fn lower(s: String) -> String {
   }
 }
 
+// ------------------------------------------------------------- middleware
+//
+// A middleware is a function of the request and of what answers it next:
+//
+//   fn(Request, fn(Request) -> Response with e) -> Response with e
+//
+// It answers by itself (a 401), or calls `next` and gives its response, as
+// it is or changed (a header more). `wrap` puts a list of them around a
+// handler. What other frameworks left to care is the shape here:
+//
+// - A middleware gives a response or does not compile. (Express's waits
+//   for a `next()` that a branch forgot, and the request hangs.)
+// - The first of the list is the outermost: it sees the request first and
+//   the response last, in the order they are read. (axum's layers run in
+//   the reverse of the order they are written.)
+// - What a middleware finds out for the handler (who is signed in) is an
+//   argument of the function it calls, not a value put in the request
+//   under a key (Go's `ctx.Value`, Hono's `c.get`), which is there or not
+//   only when the program runs:
+//
+//     fn signed_in[e](req: Request, next: fn(Request, User) -> Response with e) -> Response with e
+//
+//   A handler that is not under it has no `User` to read.
+// - `under` reads the path as the routes do, part by part as it was sent:
+//   `/api` is over `/api` and `/api/users`, and not `/apiv2`, `/API` or
+//   `/%61pi`, which no route of `/api` answers either. (A guard that
+//   compares the start of the text, or a decoded path where the router
+//   reads another, is passed by a path written another way.)
+
+// `handle` with each of `around` around it, the first outermost.
+pub fn wrap[e](
+  handle: fn(Request) -> Response with e,
+  around: Array[fn(Request, fn(Request) -> Response with e) -> Response with e],
+) -> fn(Request) -> Response with e {
+  var wrapped = handle
+  var i = around.len() - 1
+  while i >= 0 {
+    let next = wrapped
+    let middleware = around.at(i)
+    wrapped = fn(req: Request) -> Response with e { middleware(req, next) }
+    i = i - 1
+  }
+  wrapped
+}
+
+// `middleware` for the requests under `prefix` alone, the others going
+// straight to what is next. A prefix is a path from `/` that does not end
+// in one, or `/` itself, which is every request.
+pub fn under[e](
+  prefix: String,
+  middleware: fn(Request, fn(Request) -> Response with e) -> Response with e,
+) -> fn(Request, fn(Request) -> Response with e) -> Response with e
+  requires prefix == "/" || (prefix.starts_with("/") && !prefix.ends_with("/"))
+{
+  let parts = if prefix == "/" { [""] } else { prefix.split("/") }
+  fn(req: Request, next: fn(Request) -> Response with e) -> Response with e {
+    if is_under(parts, req.path.split("/")) { middleware(req, next) } else { next(req) }
+  }
+}
+
+// Whether a path's parts start with the prefix's.
+fn is_under(prefix: Array[String], path: Array[String]) -> Bool {
+  if path.len() < prefix.len() {
+    return false
+  }
+  var i = 0
+  while i < prefix.len() {
+    if prefix.at(i) != path.at(i) {
+      return false
+    }
+    i = i + 1
+  }
+  true
+}
+
+// What answers a request whose handler failed (`run_with`'s `on_failure`),
+// with `around` around it too. A handler that fails is answered outside
+// the middlewares around it, so a header they add to every response (CORS's,
+// without which a browser shows the page a failure of its own in place of
+// the 500) is missing from that one unless the failure's answer is wrapped
+// as the handler is:
+//
+//   http.server().run_with(http.wrap(app, around), http.wrap_failure(on_failure, around))
+pub fn wrap_failure[e](
+  on_failure: fn(Request, String) -> Response with e,
+  around: Array[fn(Request, fn(Request) -> Response with e) -> Response with e],
+) -> fn(Request, String) -> Response with e =
+  fn(req: Request, why: String) -> Response with e {
+    let answer = wrap(fn(failed: Request) -> Response with e { on_failure(failed, why) }, around)
+    answer(req)
+  }
+
 // ------------------------------------------------------------- the wire
 
 // How much of a request is read: more is refused, not kept.

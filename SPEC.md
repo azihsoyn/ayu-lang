@@ -9901,6 +9901,57 @@ pub fn main() with Net, Spawn, Stdio {
     if the path is a pattern's under another method.
   - A path is matched as it was sent: `%2F` in it is not a `/`, and is one in the
     `param` it is part of.
+- **Middleware.** A middleware is a function of the request and of what answers it
+  next. It answers by itself, or calls `next` and gives its response, as it is or
+  changed. `http.wrap(handle, around)` is `handle` with each of `around` around it.
+
+  ```ayu
+  import "std/http"
+
+  fn logged(req: http.Request, next: fn(http.Request) -> http.Response with Stdio) -> http.Response with Stdio {
+    print("> ${req.method} ${req.path}")
+    let res = next(req)
+    print("< ${res.status}")
+    res
+  }
+
+  // It needs nothing itself: it goes around a handler with any capabilities.
+  fn no_sniff[e](req: http.Request, next: fn(http.Request) -> http.Response with e) -> http.Response with e =
+    next(req).with_header("X-Content-Type-Options", "nosniff")
+
+  fn routes(req: http.Request) -> http.Response = http.text(200, "ok\n")
+
+  pub fn main() with Net, Spawn, Stdio {
+    let _ = http.serve(8080, http.wrap(routes, [logged, no_sniff]))
+  }
+  ```
+
+  - **A middleware gives a response or does not compile.** Express's waits for a
+    `next()` that a branch forgot, and the request hangs.
+  - **The first of the list is the outermost**: it sees the request first and the
+    response last. axum's layers run in the reverse of the order they are written.
+  - **What a middleware finds out is an argument** of the function it calls, as in
+    `fn signed_in[e](req: Request, next: fn(Request, User) -> Response with e) -> Response with e`.
+    A handler that is not called by it has no `User` to read. Go's `ctx.Value(key)`
+    and Hono's `c.get(key)` are there or not only when the program runs.
+  - **`http.under(prefix, middleware)`** is the middleware for the requests under
+    `prefix` alone.
+    - It reads the path as the routes do, part by part as it was sent. `/api` is over
+      `/api` and `/api/users`. It is not over `/apiv2`, `/API`, `/%61pi` or `//api`,
+      which no route of `/api` answers either.
+    - A guard that compares the start of the text, or that decodes the path where the
+      router does not, is passed by a path written another way.
+    - A prefix is a path from `/` that does not end in one, or `/` itself (every
+      request). Another is a broken `requires`.
+  - **A handler that fails is answered outside its middlewares**, so that answer lacks
+    what they add (a CORS header, without which a browser hides the 500 behind a
+    failure of its own). `http.wrap_failure(on_failure, around)` wraps it the same way:
+    `server.run_with(http.wrap(app, around), http.wrap_failure(on_failure, around))`.
+  - A middleware that calls `next` twice runs the handler twice. Nothing checks this.
+  - *(later)* A middleware around a body read in pieces (`run_streaming`'s `stream`).
+    A router built once, with routes and middleware by path (`http.routes()`), waits
+    for capability variables inside other types (§5).
+  - `examples/middleware.ayu` tests each of the above.
 - **A `Response`** has `status`, `headers` and `body`, which is `Bytes` too.
   - `http.text(status, body)`, `http.html(status, body)` and `http.json(status, x)` (any
     `x` whose type has `Json`) set the `Content-Type`.

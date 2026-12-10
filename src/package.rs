@@ -474,6 +474,7 @@ const STD: &[(&str, &[(&str, &str)])] = &[
         &[("signal.ayu", include_str!("std/signal.ayu"))],
     ),
     ("std/sjis", &[("sjis.ayu", include_str!("std/sjis.ayu"))]),
+    ("std/tar", &[("tar.ayu", include_str!("std/tar.ayu"))]),
     ("std/toml", &[("toml.ayu", include_str!("std/toml.ayu"))]),
     ("std/url", &[("url.ayu", include_str!("std/url.ayu"))]),
     ("std/uuid", &[("uuid.ayu", include_str!("std/uuid.ayu"))]),

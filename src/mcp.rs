@@ -255,11 +255,18 @@ const TOOLS: &[Tool] = &[
     (
         "package",
         "The public API of a standard package (`std/http`): its types as declared, the traits implemented for them, and each public function and method with its signature, capabilities, contracts and the comment above it, as JSON. Its source is built into `ayu`, so there is no file to read. Without a path, the standard packages.",
-        &[(
-            "path",
-            "A standard package's import path, such as `std/http`",
-            false,
-        )],
+        &[
+            (
+                "path",
+                "A standard package's import path, such as `std/http`",
+                false,
+            ),
+            (
+                "name",
+                "Only the types, impls and functions whose name has these letters, in any case: `cookie` finds `Cookie`, `Cookie.max_age` and `secret_cookie`",
+                false,
+            ),
+        ],
     ),
     (
         "methods",
@@ -390,7 +397,7 @@ fn call(name: &str, args: &Value) -> Result<String, String> {
         }
         "endpoints" => command(&["endpoints", path()?]),
         "symbols" => symbols(path()?),
-        "package" => package(arg("path")),
+        "package" => package(arg("path"), arg("name")),
         "methods" => methods(arg("type").ok_or("'methods' needs a `type`")?),
         "docs" => Ok(docs(arg("query").unwrap_or(""))),
         "fmt" => {
@@ -537,7 +544,7 @@ fn symbols(path: &str) -> Result<String, String> {
 ///
 /// Their source is built into the compiler, so an agent has no file to read
 /// them from; this is that file's public part.
-fn package(path: Option<&str>) -> Result<String, String> {
+fn package(path: Option<&str>, only: Option<&str>) -> Result<String, String> {
     let Some(path) = path else {
         return Ok(crate::package::std_paths().collect::<Vec<_>>().join("\n"));
     };
@@ -711,9 +718,23 @@ fn package(path: Option<&str>) -> Result<String, String> {
             ("doc", doc(span)),
         ]));
     }
-    let header = sources
+    let mut header = sources
         .first()
         .map_or(String::new(), |(_, text)| file_comment(text));
+    // With `only`, what names those letters; the package's comment goes,
+    // since it is about the whole.
+    if let Some(only) = only.map(str::to_lowercase) {
+        let named = |v: &Value| {
+            v.get("name")
+                .or(Some(v))
+                .and_then(Value::as_str)
+                .is_some_and(|n| n.to_lowercase().contains(&only))
+        };
+        types.retain(named);
+        impls.retain(named);
+        functions.retain(named);
+        header.clear();
+    }
     Ok(obj(vec![
         ("package", Value::Str(path.to_string())),
         ("doc", Value::Str(header)),
@@ -970,6 +991,22 @@ mod tests {
             rendered.contains(r#""requires":["d.as_ms() >= 1000"#),
             "{rendered}"
         );
+        // `name` keeps what names those letters, in any case.
+        let cookies = crate::json::parse(&text(&call(
+            "package",
+            r#"{"path":"std/http","name":"cookie"}"#,
+        )))
+        .unwrap();
+        let Some(Value::Arr(found)) = cookies.get("functions") else {
+            panic!("{cookies:?}")
+        };
+        let names: Vec<&str> = found
+            .iter()
+            .filter_map(|f| f.get("name").and_then(Value::as_str))
+            .collect();
+        assert!(names.contains(&"Cookie.max_age"), "{names:?}");
+        assert!(names.contains(&"secret_cookie"), "{names:?}");
+        assert!(!names.contains(&"text"), "{names:?}");
         // Without a path, the packages; a wrong one is an error that lists them.
         let all = text(&call("package", "{}"));
         assert!(all.lines().any(|l| l == "std/http"), "{all}");

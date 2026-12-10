@@ -1428,6 +1428,40 @@ impl Point {
     }
 
     #[test]
+    fn names_inside_a_closure_lead_to_their_definitions() {
+        let dir = Scratch::new("closure");
+        let src = "\
+pub fn main() with Stdio {
+  let base = 10
+  let f = fn(x: Int) -> Int {
+    let y = x + 1
+    y + base
+  }
+  print(f(1) + base)
+}
+";
+        let file = dir.write("main.ayu", src);
+        let mut server = Server::default();
+        notify(&mut server, "textDocument/didOpen", &file);
+        // A parameter of the closure, and a `let` inside it.
+        let x = ask(&mut server, "textDocument/definition", &file, 4, 13);
+        assert_eq!(places(&x), ["main.ayu:3:14-15"]);
+        let y = ask(&mut server, "textDocument/definition", &file, 5, 5);
+        assert_eq!(places(&y), ["main.ayu:4:9-10"]);
+        let uses = places(&ask(&mut server, "textDocument/references", &file, 4, 9));
+        assert_eq!(uses, ["main.ayu:4:9-10", "main.ayu:5:5-6"]);
+        // A variable of the function around it, used inside and outside.
+        let base = ask(&mut server, "textDocument/definition", &file, 5, 9);
+        assert_eq!(places(&base), ["main.ayu:2:7-11"]);
+        let uses = places(&ask(&mut server, "textDocument/references", &file, 2, 7));
+        assert!(uses.contains(&"main.ayu:5:9-13".to_string()), "{uses:?}");
+        assert!(uses.contains(&"main.ayu:7:16-20".to_string()), "{uses:?}");
+        // Its type, from inside the closure.
+        let said = hover_text(&ask(&mut server, "textDocument/hover", &file, 4, 13));
+        assert!(said.contains("`x: Int`"), "{said}");
+    }
+
+    #[test]
     fn hover_says_the_signature_the_contract_and_the_comment() {
         let (_dir, main, _other) = package("hover");
         let mut server = Server::default();

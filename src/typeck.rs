@@ -4489,7 +4489,13 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 name: c.name,
                 export: false,
                 locals: c.frame.local_types[params.len()..].to_vec(),
-                local_names: Vec::new(),
+                local_names: c
+                    .frame
+                    .local_info
+                    .iter()
+                    .zip(&c.frame.local_mutable)
+                    .map(|((n, s), m)| (n.clone(), *s, *m))
+                    .collect(),
                 used_effects: None,
                 method: false,
                 allow: Vec::new(),
@@ -7779,10 +7785,16 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 format!("a closure cannot use the `var` '{name}': closures capture values, so changes would not be shared; copy it with `let` first, or pass it as an argument"),
             );
         }
+        // Each copy is declared where the variable is, so that a use inside
+        // the closure leads to the declaration (`ayu lsp`).
+        let declared = self.outer[k]
+            .local_info
+            .get(v.index as usize)
+            .map_or(span, |(_, s)| *s);
         for j in k + 1..self.outer.len() {
-            v = self.outer[j].capture(name, &v, span);
+            v = self.outer[j].capture(name, &v, declared);
         }
-        Ok(Some(self.cur.capture(name, &v, span)))
+        Ok(Some(self.cur.capture(name, &v, declared)))
     }
 
     // ------------------------------------------------------ expressions

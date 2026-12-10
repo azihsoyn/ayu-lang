@@ -404,3 +404,159 @@ fn nothing_converts_between_the_two_floats_unasked() {
         assert!(e.contains(want), "{src}\n  gave: {e}\n  not: {want}");
     }
 }
+
+/// An `Array[Float32]` has four bytes an element (SPEC §4): every way of
+/// making, growing, sharing and changing one gives the elements the same
+/// steps give an `Array[Float]`.
+#[test]
+fn an_array_of_float32_does_what_an_array_of_float_does() {
+    const SRC: &str = r#"
+fn same(a: Array[Float32], b: Array[Float]) -> Int {
+  if a.len() != b.len() { return 1 }
+  var i = 0
+  while i < a.len() {
+    if a.at(i).to_float() != b.at(i) { return 1 }
+    i = i + 1
+  }
+  0
+}
+
+pub fn steps(n: Int) -> Int {
+  var a: Array[Float32] = []
+  var b: Array[Float] = []
+  var bad = 0
+  var i = 0
+  while i < n {
+    let x = (i * 37 % 101).to_float32() / 4.0 - 3.0
+    a = a.push(x)
+    b = b.push(x.to_float())
+    i = i + 1
+  }
+  bad = bad + same(a, b)
+  // Shared, then changed: the first keeps its elements.
+  let a0 = a
+  let b0 = b
+  i = 0
+  while i < n {
+    if i % 3 == 0 {
+      a = a.set(i, a.at(i) * 0.5 + 1.25)
+      b = b.set(i, b.at(i) * 0.5 + 1.25)
+    }
+    i = i + 1
+  }
+  bad = bad + same(a, b) + same(a0, b0)
+  bad = bad + same(a.reverse(), b.reverse())
+  bad = bad + same(a.zip(a0).map(fn(p) { p.0 - p.1 }), b.zip(b0).map(fn(p) { p.0 - p.1 }))
+  bad = bad + same(a.to_list().to_array(), b.to_list().to_array())
+  bad = bad + same(a.map(fn(x) { x * 1.5 - 0.25 }), b.map(fn(x) { x * 1.5 - 0.25 }))
+  bad = bad + same(a.filter(fn(x) { x > 0.0 }), b.filter(fn(x) { x > 0.0 }))
+  bad = bad + same(a.sort(), b.sort())
+  bad = bad + same(Array.filled(n, 2.5), Array.filled(n, 2.5))
+  bad = bad + same([0.1, -0.0, 3.5, 1.0e30], [0.1.to_float32().to_float(), -0.0, 3.5, 1.0e30.to_float32().to_float()])
+  var sum: Float32 = 0.0
+  var wide = 0.0
+  for x in a { sum = sum + x }
+  for x in b { wide = wide + x }
+  if sum.to_float() != wide { bad = bad + 1 }
+  while a.len() > 0 {
+    let last = match a.last() { Some(x) => x.to_float(), None => 0.0 }
+    let other = match b.last() { Some(x) => x, None => 1.0 }
+    if last != other { bad = bad + 1 }
+    a = a.pop()
+    b = b.pop()
+  }
+  bad
+}
+"#;
+    for trace in [true, false] {
+        let wasm = compile(SRC, trace);
+        for n in [0, 1, 2, 3, 5, 8, 16, 17, 100, 1000] {
+            assert_eq!(call(&wasm, "steps", &[n]), 0, "{n} elements, trace {trace}");
+        }
+    }
+}
+
+/// A `Float32` wherever a value goes: a field, a variant, a tuple, an
+/// `Option`, a closure's captured variable, a generic function, a `match`,
+/// a task's argument and result, and a channel.
+#[test]
+fn a_float32_goes_wherever_a_value_goes() {
+    let out = common::printed(
+        r#"
+struct Pair { a: Float32, n: Int, b: Float32 }
+enum Shape { Dot, Circle(Float32), Box(Float32, Float32) }
+
+fn area(s: Shape) -> Float32 = match s {
+  Dot => 0.0,
+  Circle(r) => r * r * 3.0,
+  Box(w, h) => w * h,
+}
+
+fn first[T](xs: Array[T], or: T) -> T = match xs.get(0) { Some(x) => x, None => or }
+fn halve(x: Float32) -> Float32 = x / 2.0
+fn both(x: Float32) -> (Float32, Float) = (x, x.to_float())
+
+pub fn main() with Stdio, Spawn {
+  let p = Pair { a: 0.1, n: 7, b: -2.5 }
+  print("${p.a} ${p.n} ${p.b}")
+  let q = Pair { a: p.a + 0.2, n: p.n, b: p.b }
+  print("${q.a} ${q.b}")
+  print(area(Circle(0.5)) + area(Box(1.5, 2.0)) + area(Dot))
+  print(first([], 0.25) + first([0.5], 9.0))
+  let (x, y) = both(0.1)
+  print("${x} ${y}")
+  let k: Float32 = 3.0
+  let scale = fn(v: Float32) -> Float32 { v * k }
+  print(scale(1.5))
+  let t = spawn halve(5.0)
+  print(t.join().unwrap_or(0.0))
+  let ch: Chan[Float32] = chan(2)
+  let sent = ch.send(0.3).is_ok() && ch.send(-0.0).is_ok()
+  print("${sent} ${ch.recv().unwrap_or(9.0)} ${ch.recv().unwrap_or(9.0)}")
+  let xs: List[Float32] = [0.5, 1.5].to_list()
+  print(xs.fold(0.0, fn(a, b) { a + b }))
+  var m: Map[String, Float32] = Map.new()
+  m = m.insert("a", 0.7)
+  print(m.get("a").unwrap_or(0.0))
+  print(if p.a < 0.2 { "below" } else { "not below" })
+}
+"#,
+    );
+    let lines: Vec<String> = out.iter().map(|v| v.to_string()).collect();
+    assert_eq!(
+        lines,
+        [
+            "0.1 7 -2.5",
+            "0.3 -2.5",
+            "3.75",
+            "0.75",
+            "0.1 0.100000001490116",
+            "4.5",
+            "2.5",
+            "true 0.3 -0.0",
+            "2.0",
+            "0.7",
+            "below",
+        ]
+    );
+}
+
+#[test]
+fn a_million_float32_take_half_the_memory_of_a_million_floats() {
+    let pages = |ty: &str| {
+        let src = format!(
+            "pub fn fill(n: Int) -> Int {{\n  var a: Array[{ty}] = []\n  var i = 0\n  \
+             while i < n {{\n    a = a.push(0.5)\n    i = i + 1\n  }}\n  a.len()\n}}\n"
+        );
+        let (len, pages) = common::run_and_measure(&compile(&src, false), "fill", 1_000_000);
+        assert_eq!(len, 1_000_000);
+        pages
+    };
+    let (single, double) = (pages("Float32"), pages("Float"));
+    // 64 KiB a page: four and eight megabytes of elements, and what a
+    // growing array leaves behind.
+    assert!(
+        single * 10 < double * 6 && single >= 61,
+        "{single} pages for Float32, {double} for Float"
+    );
+}

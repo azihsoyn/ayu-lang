@@ -496,9 +496,12 @@ pub fn main() with Stdio {
 true
 ```
 
-A `Float32` is not yet smaller in memory than a `Float` *(later: four bytes an element in
-an `Array[Float32]`, and four elements to a vector instruction in `map`)*, it is not yet
-read from text or JSON *(later)*, and the verifier knows nothing about it, as with `Float`.
+A `Float32` is four bytes in an `Array[Float32]` (a million of them, four megabytes: half
+an `Array[Float]`'s) and a Wasm `f32` in a variable, so a loop over one is as fast as the
+loop over Floats: 200 dot products of a million elements take 0.14 s either way. In a
+struct or a variant it has a field of eight bytes, as every value has. `map` over one does
+not yet take four elements an instruction *(later)*, it is not yet read from text or JSON
+*(later)*, and the verifier knows nothing about it, as with `Float`.
 
 **`BigInt` and `Decimal` (implemented).** Exact numbers, for money and for integers that
 do not fit 64 bits. Both are structs of the prelude, written in Ayu, so they work wherever

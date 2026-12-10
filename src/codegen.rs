@@ -9781,6 +9781,11 @@ fn str_concat_function(alloc: u32, drop_str: Option<u32>, atomic: bool) -> Funct
 
 /// `ayu.str_eq(a, b) -> Bool`: same bytes. It only reads its arguments: the
 /// caller drops one it owns.
+///
+/// Strings of one length are compared sixteen bytes an instruction, and
+/// the bytes after the last sixteen by the sixteen that end the string
+/// (which reads some bytes twice, and none past the end). Shorter ones the
+/// same way with eight bytes, or four; up to three bytes, one by one.
 fn str_eq_function() -> Function {
     let ([a, b], mut l) = Locals::params();
     let len = l.i32();
@@ -9788,12 +9793,79 @@ fn str_eq_function() -> Function {
     let result = l.i32();
     let mut f = l.function();
     let mut s = f.instructions();
+    // The address of byte `index + back` from the start of string `x`,
+    // less `STR_BYTES`; `end` counts from the string's end instead.
+    let at = |s: &mut InstructionSink<'_>, x: u32, end: Option<i32>| {
+        s.local_get(x);
+        match end {
+            Some(back) => s.local_get(len).i32_add().i32_const(back).i32_sub(),
+            None => s.local_get(index).i32_add(),
+        };
+    };
     s.block(BlockType::Empty); // $done
     s.i32_const(1).local_set(result);
     s.local_get(a).local_get(b).i32_eq().br_if(0);
     s.i32_const(0).local_set(result);
     s.local_get(a).i32_load(mem(STR_LEN, 2)).local_tee(len);
     s.local_get(b).i32_load(mem(STR_LEN, 2)).i32_ne().br_if(0);
+    s.local_get(len).i32_const(16).i32_ge_u();
+    s.if_(BlockType::Empty);
+    {
+        s.block(BlockType::Empty).loop_(BlockType::Empty);
+        s.local_get(index)
+            .i32_const(16)
+            .i32_add()
+            .local_get(len)
+            .i32_gt_u()
+            .br_if(1);
+        at(&mut s, a, None);
+        s.v128_load(mem(STR_BYTES, 0));
+        at(&mut s, b, None);
+        s.v128_load(mem(STR_BYTES, 0));
+        // (To `$done`, past the loop, its block and the `if`.)
+        s.i8x16_ne().v128_any_true().br_if(3);
+        s.local_get(index).i32_const(16).i32_add().local_set(index);
+        s.br(0).end().end();
+        at(&mut s, a, Some(16));
+        s.v128_load(mem(STR_BYTES, 0));
+        at(&mut s, b, Some(16));
+        s.v128_load(mem(STR_BYTES, 0));
+        s.i8x16_ne().v128_any_true().i32_eqz().local_set(result);
+        s.br(1);
+    }
+    s.end();
+    s.local_get(len).i32_const(8).i32_ge_u();
+    s.if_(BlockType::Empty);
+    {
+        at(&mut s, a, None);
+        s.i64_load(mem(STR_BYTES, 0));
+        at(&mut s, b, None);
+        s.i64_load(mem(STR_BYTES, 0));
+        s.i64_eq();
+        at(&mut s, a, Some(8));
+        s.i64_load(mem(STR_BYTES, 0));
+        at(&mut s, b, Some(8));
+        s.i64_load(mem(STR_BYTES, 0));
+        s.i64_eq().i32_and().local_set(result);
+        s.br(1);
+    }
+    s.end();
+    s.local_get(len).i32_const(4).i32_ge_u();
+    s.if_(BlockType::Empty);
+    {
+        at(&mut s, a, None);
+        s.i32_load(mem(STR_BYTES, 0));
+        at(&mut s, b, None);
+        s.i32_load(mem(STR_BYTES, 0));
+        s.i32_eq();
+        at(&mut s, a, Some(4));
+        s.i32_load(mem(STR_BYTES, 0));
+        at(&mut s, b, Some(4));
+        s.i32_load(mem(STR_BYTES, 0));
+        s.i32_eq().i32_and().local_set(result);
+        s.br(1);
+    }
+    s.end();
     s.loop_(BlockType::Empty);
     s.local_get(index).local_get(len).i32_ge_u();
     s.if_(BlockType::Empty)
@@ -9801,16 +9873,11 @@ fn str_eq_function() -> Function {
         .local_set(result)
         .br(2)
         .end();
-    s.local_get(a)
-        .local_get(index)
-        .i32_add()
-        .i32_load8_u(mem(STR_BYTES, 0))
-        .local_get(b)
-        .local_get(index)
-        .i32_add()
-        .i32_load8_u(mem(STR_BYTES, 0))
-        .i32_ne()
-        .br_if(1);
+    at(&mut s, a, None);
+    s.i32_load8_u(mem(STR_BYTES, 0));
+    at(&mut s, b, None);
+    s.i32_load8_u(mem(STR_BYTES, 0));
+    s.i32_ne().br_if(1);
     s.local_get(index).i32_const(1).i32_add().local_set(index);
     s.br(0).end();
     s.end();
@@ -9851,6 +9918,25 @@ fn str_compare_function(drop_str: Option<u32>) -> Function {
         .i64_extend_i32_u()
         .i64_sub()
         .local_set(result);
+    // Past the sixteens that are the same in both, an instruction each.
+    s.block(BlockType::Empty).loop_(BlockType::Empty);
+    s.local_get(index)
+        .i32_const(16)
+        .i32_add()
+        .local_get(shorter)
+        .i32_gt_u()
+        .br_if(1);
+    s.local_get(a)
+        .local_get(index)
+        .i32_add()
+        .v128_load(mem(STR_BYTES, 0));
+    s.local_get(b)
+        .local_get(index)
+        .i32_add()
+        .v128_load(mem(STR_BYTES, 0));
+    s.i8x16_ne().v128_any_true().br_if(1);
+    s.local_get(index).i32_const(16).i32_add().local_set(index);
+    s.br(0).end().end();
     s.block(BlockType::Empty).loop_(BlockType::Empty);
     s.local_get(index).local_get(shorter).i32_ge_u().br_if(1);
     s.local_get(index);

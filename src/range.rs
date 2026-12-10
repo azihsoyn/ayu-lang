@@ -50,6 +50,8 @@ pub struct Ranges {
 struct Proof {
     overflow: bool,
     zero: bool,
+    /// Of a `/` or `%`: neither operand can be negative, nor the divisor 0.
+    unsigned: bool,
 }
 
 fn addr(e: &TExpr) -> usize {
@@ -110,6 +112,7 @@ impl Ranges {
             let q = proved.entry(at).or_insert(p);
             q.overflow |= p.overflow;
             q.zero |= p.zero;
+            q.unsigned |= p.unsigned;
         }
         Ranges { proved }
     }
@@ -128,6 +131,14 @@ impl Ranges {
     /// Whether the divisor of `e`, an `Int` `/` or `%`, cannot be 0.
     pub fn nonzero_divisor(&self, e: &TExpr) -> bool {
         self.proved.get(&addr(e)).is_some_and(|p| p.zero)
+    }
+
+    /// Whether `e`, an `Int` `/` or `%`, has a dividend that cannot be
+    /// negative and a divisor that is at least 1: the unsigned instruction
+    /// gives what the signed one does, and is the cheaper one by a
+    /// constant (no correction for a negative dividend).
+    pub fn unsigned_division(&self, e: &TExpr) -> bool {
+        self.proved.get(&addr(e)).is_some_and(|p| p.unsigned)
     }
 }
 
@@ -470,6 +481,10 @@ fn carrier(types: &Types, ty: crate::types::Ty) -> bool {
 /// How many rounds a loop gets to settle before what it writes is forgotten.
 const ROUNDS: usize = 64;
 
+/// How many rounds of a loop are joined as they are before the bounds that
+/// still move are taken all the way ([`State::widen`]).
+const PLAIN_ROUNDS: usize = 2;
+
 /// How many expressions the analysis follows in one function (each round of
 /// a loop again) before it gives up on the function.
 const STEPS: usize = 1 << 21;
@@ -554,15 +569,21 @@ impl<'p> Analysis<'p> {
     }
 
     fn found(&mut self, e: &TExpr, overflow: bool, zero: bool) {
+        self.found_unsigned(e, overflow, zero, false);
+    }
+
+    fn found_unsigned(&mut self, e: &TExpr, overflow: bool, zero: bool, unsigned: bool) {
         if !self.record {
             return;
         }
         let p = self.proved.entry(addr(e)).or_insert(Proof {
             overflow: true,
             zero: true,
+            unsigned: true,
         });
         p.overflow &= overflow;
         p.zero &= zero;
+        p.unsigned &= unsigned;
     }
 
     fn tracked(&self, l: u32) -> bool {
@@ -928,7 +949,8 @@ impl<'p> Analysis<'p> {
         let Some(o) = operation(op, a, b) else {
             return TOP;
         };
-        self.found(e, o.no_overflow, o.nonzero);
+        let unsigned = matches!(op, BinOp::Div | BinOp::Rem) && a.lo >= 0 && b.lo >= 1;
+        self.found_unsigned(e, o.no_overflow, o.nonzero, unsigned);
         // `MIN / -1` with no check traps in Wasm, and `MIN % -1` is 0.
         let value = match op {
             BinOp::Div | BinOp::Rem => o.value,
@@ -955,9 +977,18 @@ impl<'p> Analysis<'p> {
         self.record = false;
         let mut head = entry.clone();
         let mut settled = false;
-        for _ in 0..ROUNDS {
+        for n in 0..ROUNDS {
             let (back, _) = self.round(cond, body, &head);
-            let next = head.widen(&head.join(&back));
+            // The first rounds only join: a value a round makes anew from
+            // itself (`x = (x * a + c) % m`) is within its bounds after one,
+            // and one that is given that value after two, where taking a
+            // bound that moved all the way would lose them.
+            let joined = head.join(&back);
+            let next = if n < PLAIN_ROUNDS {
+                joined
+            } else {
+                head.widen(&joined)
+            };
             if next == head {
                 settled = true;
                 break;

@@ -201,6 +201,7 @@ pub fn unpack(exe: &[u8]) -> Result<Option<(Kind, &[u8])>, String> {
 /// ```text
 /// [flags: u32 LE] [sites length: u32 LE] [sites]
 ///     [greent length: u64 LE] [greent]    (with flag 2 only)
+///     [greent sites length: u32 LE] [greent sites]    (with flag 32 only)
 ///     [code]
 /// ```
 ///
@@ -234,12 +235,24 @@ pub fn unpack(exe: &[u8]) -> Result<Option<(Kind, &[u8])>, String> {
 /// function is whose in `ayu:owners`. A runner from before flag 16, which
 /// would hold every call to the program's lists, refuses the payload; one
 /// with the flag and no owners it can read is damaged.
+///
+/// Flag 32 says that `greent` was compiled from another build of the
+/// program than `code`: the one without trace points, which a run on
+/// greent never uses (a run that traces goes to `code`) and which cost a
+/// call-heavy program a quarter of its time. That module numbers its sites
+/// and its functions differently, so `greent sites` holds its own custom
+/// sections, with the lists flags 4, 8 and 16 speak of, and a run on
+/// greent reads those. A runner from before flag 32, which would explain
+/// a failure with the other module's sites, refuses the payload.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Precompiled<'a> {
     pub threaded: bool,
     pub sites: &'a [u8],
     /// The code greent compiled, for a run on greent.
     pub greent: Option<&'a [u8]>,
+    /// The custom sections of the module `greent` was compiled from, when
+    /// it is not the one `code` was: what `sites` is for `code`.
+    pub greent_sites: Option<&'a [u8]>,
     pub code: &'a [u8],
     /// `sites` carries the program's `[net]`.
     pub net: bool,
@@ -254,6 +267,7 @@ const GREENT: u32 = 2;
 const NET: u32 = 4;
 const FS: u32 = 8;
 const MODULES: u32 = 16;
+const GREENT_SITES: u32 = 32;
 
 impl<'a> Precompiled<'a> {
     pub fn encode(&self) -> Vec<u8> {
@@ -270,7 +284,11 @@ impl<'a> Precompiled<'a> {
         if self.modules {
             flags |= MODULES;
         }
-        let greent = self.greent.map_or(0, |g| 8 + g.len());
+        if self.greent.is_some() && self.greent_sites.is_some() {
+            flags |= GREENT_SITES;
+        }
+        let greent =
+            self.greent.map_or(0, |g| 8 + g.len()) + self.greent_sites.map_or(0, |s| 4 + s.len());
         let mut out = Vec::with_capacity(8 + self.sites.len() + greent + self.code.len());
         out.extend_from_slice(&flags.to_le_bytes());
         out.extend_from_slice(&(self.sites.len() as u32).to_le_bytes());
@@ -278,6 +296,10 @@ impl<'a> Precompiled<'a> {
         if let Some(g) = self.greent {
             out.extend_from_slice(&(g.len() as u64).to_le_bytes());
             out.extend_from_slice(g);
+            if let Some(s) = self.greent_sites {
+                out.extend_from_slice(&(s.len() as u32).to_le_bytes());
+                out.extend_from_slice(s);
+            }
         }
         out.extend_from_slice(self.code);
         out
@@ -295,7 +317,7 @@ impl<'a> Precompiled<'a> {
             ))
         };
         let flags = word(0)?;
-        if flags & !(THREADED | GREENT | NET | FS | MODULES) != 0 {
+        if flags & !(THREADED | GREENT | NET | FS | MODULES | GREENT_SITES) != 0 {
             return Err(
                 "the precompiled program needs settings this runner does not know; \
                  a newer ayu made it"
@@ -305,17 +327,22 @@ impl<'a> Precompiled<'a> {
         let sites_len = word(4)? as usize;
         let sites = payload.get(8..8 + sites_len).ok_or_else(damaged)?;
         let net = flags & NET != 0;
-        if net && !matches!(crate::peers::in_module(sites), Ok(Some(_))) {
-            return Err(damaged());
-        }
         let fs = flags & FS != 0;
-        if fs && !matches!(crate::dirs::in_module(sites), Ok(Some(_))) {
-            return Err(damaged());
-        }
         let modules = flags & MODULES != 0;
-        if modules && !matches!(crate::owners::Owners::in_module(sites), Ok(Some(_))) {
-            return Err(damaged());
-        }
+        // The lists the flags speak of are in the sites of each module.
+        let listed = |sites: &[u8]| -> Result<(), String> {
+            if net && !matches!(crate::peers::in_module(sites), Ok(Some(_))) {
+                return Err(damaged());
+            }
+            if fs && !matches!(crate::dirs::in_module(sites), Ok(Some(_))) {
+                return Err(damaged());
+            }
+            if modules && !matches!(crate::owners::Owners::in_module(sites), Ok(Some(_))) {
+                return Err(damaged());
+            }
+            Ok(())
+        };
+        listed(sites)?;
         let mut at = 8 + sites_len;
         let greent = if flags & GREENT != 0 {
             let len = payload.get(at..at + 8).ok_or_else(damaged)?;
@@ -329,10 +356,26 @@ impl<'a> Precompiled<'a> {
         } else {
             None
         };
+        let greent_sites = if flags & GREENT_SITES != 0 {
+            // Sites of code that is not there.
+            if greent.is_none() {
+                return Err(damaged());
+            }
+            let len = word(at)? as usize;
+            let start = at + 4;
+            let end = start.checked_add(len).ok_or_else(damaged)?;
+            let sites = payload.get(start..end).ok_or_else(damaged)?;
+            listed(sites)?;
+            at = end;
+            Some(sites)
+        } else {
+            None
+        };
         Ok(Precompiled {
             threaded: flags & THREADED != 0,
             sites,
             greent,
+            greent_sites,
             code: &payload[at..],
             net,
             fs,
@@ -388,6 +431,10 @@ pub struct RunnerInfo {
     /// It holds each module's calls to the module's own lists (SPEC
     /// §13.2). A runner from before that would hold them to the program's.
     pub modules: bool,
+    /// It reads the sites of the module greent's code was compiled from,
+    /// where that is another build than the other code's
+    /// ([`Precompiled::greent_sites`]).
+    pub greent_sites: bool,
 }
 
 /// The first bytes of [`RUNNER_INFO`]. Built at run time, so that this
@@ -424,6 +471,7 @@ pub const RUNNER_INFO: &str = concat!(
     ";net=1",
     ";fs=1",
     ";modules=1",
+    ";greent_sites=1",
     ";\n"
 );
 
@@ -440,6 +488,7 @@ impl RunnerInfo {
             net: false,
             fs: false,
             modules: false,
+            greent_sites: false,
         };
         for field in text.split(';').filter(|f| !f.is_empty()) {
             let (k, v) = field.split_once('=')?;
@@ -451,6 +500,7 @@ impl RunnerInfo {
                 "net" => info.net = v == "1",
                 "fs" => info.fs = v == "1",
                 "modules" => info.modules = v == "1",
+                "greent_sites" => info.greent_sites = v == "1",
                 // Fields of later versions.
                 _ => {}
             }
@@ -576,16 +626,21 @@ fn run_payload(kind: Kind, payload: &[u8], debug: bool) -> anyhow::Result<()> {
                     this.wasmtime
                 )
             };
-            let sites = p.sites.to_vec();
-            let entry = crate::entry::entry("main", crate::entry::Ends::of_module(&sites));
-            let called = match p.greent {
+            let entry_of =
+                |sites: &[u8]| crate::entry::entry("main", crate::entry::Ends::of_module(sites));
+            match p.greent {
                 Some(code) if options.greent_fits() => {
+                    // The sites of the module this code is of.
+                    let sites = p.greent_sites.unwrap_or(p.sites).to_vec();
                     // Safety: as below.
                     let loaded =
                         unsafe { crate::runtime::GreentCode::new(code) }?.map_err(misfit)?;
-                    loaded.call(sites.clone(), entry, &[], options)
+                    let called = loaded.call(sites.clone(), entry_of(&sites), &[], options);
+                    (called, sites)
                 }
                 _ => {
+                    let sites = p.sites.to_vec();
+                    let entry = entry_of(&sites);
                     // Safety: the code is the payload `ayu build --exe` wrote,
                     // whole (its SHA-256 matches), and Wasmtime checks that it
                     // was compiled for this Wasmtime, platform and settings.
@@ -593,10 +648,9 @@ fn run_payload(kind: Kind, payload: &[u8], debug: bool) -> anyhow::Result<()> {
                         crate::runtime::Runner::precompiled(p.code, p.threaded, sites.clone())
                     }
                     .map_err(misfit)?;
-                    runner.call(entry, &[], options)
+                    (runner.call(entry, &[], options), sites)
                 }
-            };
-            (called, sites)
+            }
         }
         // A module with threads runs on greent, compiled here.
         #[cfg(feature = "runner")]
@@ -712,6 +766,7 @@ mod tests {
             threaded: true,
             sites: b"sites",
             greent: None,
+            greent_sites: None,
             code: b"code",
             net: false,
             fs: false,
@@ -726,6 +781,27 @@ mod tests {
         // Its length past the end is damaged.
         let mut bad = g.encode();
         bad.truncate(8 + 5 + 8 + 3);
+        assert!(Precompiled::decode(&bad).unwrap_err().contains("damaged"));
+        // The sites of greent's code, when it is of another module.
+        let s = Precompiled {
+            greent_sites: Some(b"green sites"),
+            ..g.clone()
+        };
+        let encoded = s.encode();
+        assert_eq!(Precompiled::decode(&encoded), Ok(s.clone()));
+        assert_eq!(encoded.len(), g.encode().len() + 4 + 11);
+        // Cut short, they are damaged; and without greent's code there are
+        // none to write.
+        let mut bad = encoded.clone();
+        bad.truncate(8 + 5 + 8 + 10 + 4 + 3);
+        assert!(Precompiled::decode(&bad).unwrap_err().contains("damaged"));
+        let none = Precompiled {
+            greent_sites: Some(b"green sites"),
+            ..p.clone()
+        };
+        assert_eq!(Precompiled::decode(&none.encode()), Ok(p.clone()));
+        let mut bad = p.encode();
+        bad[0] |= 32;
         assert!(Precompiled::decode(&bad).unwrap_err().contains("damaged"));
         // Peers: the sites carry them, and a payload that says it has them
         // and does not is damaged.

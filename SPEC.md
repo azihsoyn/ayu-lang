@@ -209,7 +209,9 @@ methods, not operators (below).
   (never negative), `x % c`, the bit methods (`x.bit_and(255)` is in [0, 255],
   `count_ones()` in [0, 64]), and the conditions of `if`, `while`, `match` arms and guards,
   `assert` and `requires`, on each side of the branch (an early `return` included); a
-  loop's variables are followed until their intervals stop growing. What a function
+  loop's variables are followed until their intervals stop growing: two rounds as they
+  are, so that `x = (x * a + c) % m` from a seed in 0 to `m - 1` is known to stay
+  there, then with each bound that still moves taken all the way. What a function
   returns is known where it is called: an `Int`, and the `Int` in an object it returns
   (`Ok(n)`, `Some(n)`, a struct with one), which a `match` or a `?` takes out, so
   `digit(a)? * 10 + digit(b)?` has no check when `digit` gives `Ok` of 0 to 9 only (on
@@ -224,6 +226,11 @@ methods, not operators (below).
   (`x.shift_left(n.bit_and(63))`). A product by a constant is a multiple of it, so
   `i * 64 + j` with `j` in 0 to 63 checks the product only: the largest multiple of 64
   an `Int` holds is 63 below the largest `Int` (the place of element `j` of row `i`).
+  A `/` or `%` whose dividend cannot be negative and whose divisor is at least 1 is
+  the unsigned instruction, which gives the same number and by a constant is the
+  cheaper one (nothing to correct for a negative dividend): a loop of
+  `x = (x * 1103515245 + 12345) % 2147483648` and `x % 2001` takes 40% less time, and
+  `bench/`'s `topk` 12% (`tests/unsigned_division.rs`).
   Their sites stay, as empty lines of `ayu:sites`
   (§7.1). It changes no result: it is not `--verify`, and `AYU_NO_RANGE=1` turns it off.
 - On the benchmarks of `bench/` the checks left cost little or nothing measurable, but
@@ -6906,7 +6913,13 @@ the file to put in a container image, with nothing else to install.
 - **A module with threads is compiled twice**: by greent, whose code runs its tasks as
   green threads, and for Wasmtime's own threads, one OS thread per task. The runner runs
   greent's, unless `AYU_RUNTIME=threads` or a traced run (an OTLP endpoint) asks for the
-  other, as under `ayu run` (§8.4). `ayu-runner` has no compiler to make one from the
+  other, as under `ayu run` (§8.4). greent's code is of the program without trace
+  points, since a run that traces never goes to it: off, they still cost a call-heavy
+  program a quarter of its time (six tasks of `fib(35)`: 37 ms, 51 ms with them), which
+  `ayu run` leaves out the same way. That build numbers its sites differently, so the
+  payload keeps its custom sections too, and a failure on greent is explained with
+  them (`tests/exe_greent_untraced.rs`); `--no-trace` makes one build serve both.
+  `ayu-runner` has no compiler to make one from the
   other when it starts, so the executable carries both: the second copy (0.8 MB for
   `examples/api`) lets `AYU_RUNTIME=threads` and tracing be chosen where the executable
   runs, without building it again. greent compiles for the runner's target too

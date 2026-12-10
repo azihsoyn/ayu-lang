@@ -134,16 +134,18 @@ the routes are built once, and each is asked for 200 times, 40,600 requests. One
 
 ```text
 benchmark     compile   wasmtime    ayu run       rust  ayu next to rust
-routes        58.0 ms    22.2 ms    13.5 ms     5.2 ms  2.6x slower
+routes        53.3 ms    15.5 ms     9.9 ms     4.4 ms  2.2x slower
 ```
 
-- That is about 330 ns a request in Ayu and 130 ns in Rust. Both split the path, walk
+- That is about 240 ns a request in Ayu and 110 ns in Rust. Both split the path, walk
   the tree, name the path's parts, build a request, call the handler and take its
   response.
 - The Rust version is the same tree over the same routes, with the parts as slices of the
-  path. Ayu's parts are strings of their own: splitting a path of five parts takes about
-  100 ns of the 330, and the walk about 110, 20 a level, which is a `Map` read.
-- `req.route(patterns)`, which tries each pattern in turn, takes about 18,000 ns a
+  path. Ayu's parts are strings of their own: splitting a path takes about 50 ns of the
+  240, and walking the tree, naming the parts and building the request the handler is
+  given about 190. (Measured by builds of the program that only split the path, or call
+  the handler without routing, each as an executable, `ayu build --exe --release`.)
+- `req.route(patterns)`, which tries each pattern in turn, takes about 13,000 ns a
   request on these routes.
 
 ### Tracing turned off by the program

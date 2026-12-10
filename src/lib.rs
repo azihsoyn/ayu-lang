@@ -286,6 +286,9 @@ fn check_program_with(
         },
         _ => true,
     });
+    if mode == Mode::Test {
+        add_same_as_tests(&mut program);
+    }
     lower_for_tests(&mut program);
     // The file names an error's provenance shows (SPEC §5): `config.ayu:12`.
     let names: Vec<String> = files
@@ -317,6 +320,124 @@ fn check_program_with(
     before(&mut typed);
     phase("perceus", || perceus::optimize(&mut typed));
     Ok(typed)
+}
+
+/// A `for` test for each `same as f` of the main package (SPEC §7.1) whose
+/// function's parameters all have `Arbitrary`: `ayu test` calls the
+/// function with inputs its `requires` allows, which compares it with `f`
+/// (see `check_program_with`), without a test written for it.
+fn add_same_as_tests(program: &mut ast::Program) {
+    use ast::{Expr, ExprKind, Stmt};
+    // The types `impl Arbitrary for T` gives, by name.
+    let own: std::collections::HashSet<String> = program
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            ast::Item::Impl(i) if i.trait_ref.as_ref().is_some_and(|t| t.name == "Arbitrary") => {
+                match &i.self_ty {
+                    ast::TypeExpr::Named(n, args, _) if args.is_empty() => Some(n.clone()),
+                    _ => None,
+                }
+            }
+            _ => None,
+        })
+        .collect();
+    fn generated(t: &ast::TypeExpr, own: &std::collections::HashSet<String>) -> bool {
+        let ast::TypeExpr::Named(n, args, _) = t else {
+            return false;
+        };
+        let all = || args.iter().all(|a| generated(a, own));
+        match (n.as_str(), args.len()) {
+            ("Int" | "Float" | "Float32" | "Bool" | "Char" | "String", 0) => true,
+            ("Array" | "List" | "Option", 1) | ("Result" | "Tuple2", 2) | ("Tuple3", 3) => all(),
+            (_, 0) => own.contains(n),
+            _ => false,
+        }
+    }
+    let mut tests = Vec::new();
+    for item in &program.items {
+        let ast::Item::Fn(f) = item else { continue };
+        let Some(same) = f
+            .contracts
+            .iter()
+            .find(|c| c.kind == ast::ContractKind::Same)
+        else {
+            continue;
+        };
+        let simple = f.package.is_empty()
+            && !f.prelude
+            && f.owner.is_none()
+            && f.generics.is_empty()
+            && f.effects.is_empty()
+            && f.params.iter().all(|p| {
+                p.name.starts_with(|c: char| c.is_ascii_lowercase()) && generated(&p.ty, &own)
+            });
+        if !simple {
+            continue;
+        }
+        let span = same.span;
+        let at = |kind| Expr { kind, span };
+        let call = at(ExprKind::Call(
+            f.name.clone(),
+            f.params
+                .iter()
+                .map(|p| at(ExprKind::Var(p.name.clone())))
+                .collect(),
+        ));
+        let call = Stmt::Let {
+            name: "_".into(),
+            mutable: false,
+            ty: None,
+            value: call,
+            span,
+        };
+        let allowed = f
+            .contracts
+            .iter()
+            .filter(|c| c.kind == ast::ContractKind::Requires)
+            .map(|c| c.expr.clone())
+            .reduce(|a, b| at(ExprKind::Binary(ast::BinOp::And, Box::new(a), Box::new(b))));
+        let stmts = match allowed {
+            None => vec![call],
+            Some(cond) => vec![Stmt::Expr(at(ExprKind::If(
+                Box::new(cond),
+                ast::Block {
+                    stmts: vec![call],
+                    tail: None,
+                    span,
+                },
+                None,
+            )))],
+        };
+        let name = format!("same as {}: {}", same.text, f.name);
+        tests.push(ast::Item::Fn(ast::FnDecl {
+            prelude: false,
+            attrs: Vec::new(),
+            package: String::new(),
+            name: format!("test {name:?}"),
+            generics: Vec::new(),
+            bounds: Vec::new(),
+            owner: None,
+            effect_params: Vec::new(),
+            public: false,
+            params: f
+                .params
+                .iter()
+                .map(|p| ast::Param { span, ..p.clone() })
+                .collect(),
+            ret: None,
+            effects: Vec::new(),
+            contracts: Vec::new(),
+            test: Some(name),
+            body: at(ExprKind::Block(ast::Block {
+                stmts,
+                tail: None,
+                span,
+            })),
+            span,
+        }));
+    }
+    program.items.extend(tests);
 }
 
 /// Makes each `for` test's inputs (SPEC §12.2) the first lines of its body:

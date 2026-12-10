@@ -25,11 +25,11 @@ test "at the top" {
 #[test]
 fn a_test_runs_both_at_each_call() {
     assert_eq!(
-        failures(CLAMP),
-        [(
+        failures(CLAMP)[0],
+        (
             "at the top".to_string(),
             "not the same at 6:3: 'clamp' gave another result than 'clamp_reference' does for its arguments".to_string()
-        )]
+        )
     );
 }
 
@@ -97,5 +97,64 @@ fn it_names_a_function_like_this_one() {
     assert!(
         err("fn f[T](x: T) -> T\n  same as r\n= x")
             .contains("`same as` is not yet for generic functions")
+    );
+}
+
+/// `ayu test` compares the two on inputs of its own, with no test written:
+/// a `for` test (SPEC §12.2) of the inputs the `requires` allows.
+#[test]
+fn ayu_test_compares_them_on_inputs_of_its_own() {
+    let src = r#"
+fn abs_diff_reference(a: Int, b: Int) -> Int
+  requires a >= 0 && b >= 0
+= if a > b { a - b } else { b - a }
+
+fn abs_diff(a: Int, b: Int) -> Int
+  requires a >= 0 && b >= 0
+  same as abs_diff_reference
+{
+  let d = a - b
+  if d < 0 { 0 - d } else { d }
+}
+
+fn clamp_reference(x: Int) -> Int = if x < 0 { 0 } else if x > 100 { 100 } else { x }
+
+fn clamp(x: Int) -> Int
+  same as clamp_reference
+= if x < 0 { 0 } else if x >= 100 { 99 } else { x }
+
+fn half_reference(x: Float32) -> Float32 = x / 2.0
+
+// NaN for NaN: the same result, though not equal.
+fn half(x: Float32) -> Float32
+  same as half_reference
+= x * 0.5
+
+struct Opaque { n: Int }
+
+fn get_reference(o: Opaque) -> Int = o.n
+
+// No `Arbitrary` for `Opaque`: no inputs, so no test.
+fn get(o: Opaque) -> Int
+  same as get_reference
+= o.n
+"#;
+    let wasm = ayu::compile_tests(src).unwrap();
+    let results: Vec<(String, Option<String>, Option<Vec<String>>)> =
+        ayu::runtime::run_tests(&wasm, "")
+            .into_iter()
+            .map(|r| (r.name, r.failure, r.generated.map(|g| g.inputs)))
+            .collect();
+    assert_eq!(
+        results,
+        [
+            ("same as abs_diff_reference: abs_diff".to_string(), None, Some(vec![])),
+            (
+                "same as clamp_reference: clamp".to_string(),
+                Some("not the same at 17:3: 'clamp' gave another result than 'clamp_reference' does for its arguments".to_string()),
+                Some(vec!["x = 100".to_string()])
+            ),
+            ("same as half_reference: half".to_string(), None, Some(vec![])),
+        ]
     );
 }

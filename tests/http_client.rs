@@ -129,14 +129,22 @@ fn path_of(request: &str) -> &str {
     request.split(' ').nth(1).unwrap_or("")
 }
 
-/// A response with `Content-Length`.
+/// A response with `Content-Length`. It says that the connection closes, as
+/// this server's does after one response: a client that kept it would send
+/// its next request into the close.
 fn reply(status: &str, headers: &[&str], body: &str) -> Answer {
     let mut head = format!("HTTP/1.1 {status}\r\n");
     for h in headers {
         head.push_str(h);
         head.push_str("\r\n");
     }
-    Some(format!("{head}Content-Length: {}\r\n\r\n{body}", body.len()).into_bytes())
+    Some(
+        format!(
+            "{head}Connection: close\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .into_bytes(),
+    )
 }
 
 /// Runs `main` of `src`, on greent if `greent` and its module has threads:

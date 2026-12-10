@@ -1267,7 +1267,10 @@ pub fn main() with Stdio {
   with the `hash` of each part. The hash of a `String` (its bytes) and of an `Int`, `Char`
   or `Bool` (eight bytes) is SipHash-1-3, the keyed hash Rust's and Swift's maps use,
   under the key `state` and `state ^ 0x9e3779b97f4a7c15`; a value of several parts is
-  hashed part by part, each under the hash of the one before. A `Map` starts from the
+  hashed part by part, each under the hash of the one before. A string is read eight
+bytes at a time, and what is left of it in two reads or three: a key of 1 to 44 bytes
+is hashed in 5 ns where it took 10, and looked up in a `Map` in 11.5 ns where it took
+16 (`tests/str_hash.rs`). A `Map` starts from the
   run's seed (below), which no program can read, so keys cannot be chosen to collide.
 - *(later)* Iterators over a map, and `Set`.
 

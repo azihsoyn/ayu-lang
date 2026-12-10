@@ -100,6 +100,8 @@ enum Op {
     StrCase,
     /// `s.raw_split(byte)`.
     StrSplit,
+    /// `s.raw_word(i, n)`.
+    StrWord,
     /// `s.to_bytes()`.
     ToBytes,
     /// One of the string methods of `string_method`.
@@ -410,6 +412,7 @@ const METHODS: &[Method] = &[
     private(R::String, "raw_compare", Access::Prelude, Op::StrCompare),
     private(R::String, "raw_case", Access::Prelude, Op::StrCase),
     private(R::String, "raw_split", Access::Prelude, Op::StrSplit),
+    private(R::String, "raw_word", Access::Prelude, Op::StrWord),
     // Arrays: the primitives. The prelude's `raw_` forms trap instead of
     // failing a contract; `?get` and `?set` are what `for` loops use.
     m(R::Array, "len", "len()", Op::Array("len")),
@@ -698,6 +701,11 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 let mut all = vec![obj];
                 all.extend(self.args(method, INT, args, span)?);
                 e(TExprKind::StrOp(StrOp::Byte, all), Types::INT)
+            }
+            Op::StrWord => {
+                let mut all = vec![obj];
+                all.extend(self.args(method, &[Types::INT, Types::INT], args, span)?);
+                e(TExprKind::StrOp(StrOp::Word, all), Types::INT)
             }
             Op::StrCompare => {
                 let mut all = vec![obj];

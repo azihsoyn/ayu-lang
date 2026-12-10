@@ -250,6 +250,7 @@ fn str_op_index(op: StrOp) -> u32 {
         // (After the second `compare` and `append_int`.)
         StrOp::Case => 12,
         StrOp::Split => 13,
+        StrOp::Word => unreachable!("read where it is"),
     }
 }
 /// In modules with threads, address 0 holds the number of heap bytes handed out.
@@ -6565,6 +6566,30 @@ impl Ctx<'_> {
                     .i32_load8_u(mem(STR_BYTES, 0))
                     .i64_extend_i32_u();
                 s.else_().i64_const(0).end();
+                if owned {
+                    s.local_get(text);
+                    self.drop_value(s, args[0].ty);
+                }
+            }
+            // `s.raw_word(i, n)`: four or eight bytes of the string as one
+            // number, read where they are as a byte is. The prelude gives it
+            // bytes that are in the string.
+            TExprKind::StrOp(StrOp::Word, args) => {
+                let (text, index) = (self.rc_scratch + 1, self.rc_scratch + 2);
+                let owned = !self.lent_over(&args[0], &args[1]);
+                if owned {
+                    self.expr(s, &args[0]);
+                } else {
+                    self.lend(s, &args[0]);
+                }
+                self.expr(s, &args[1]);
+                s.local_set(index).local_set(text);
+                s.local_get(text).local_get(index).i32_wrap_i64().i32_add();
+                match const_int(&args[2]) {
+                    Some(8) => s.i64_load(mem(STR_BYTES, 0)),
+                    Some(4) => s.i64_load32_u(mem(STR_BYTES, 0)),
+                    _ => unreachable!("raw_word reads 4 or 8 bytes"),
+                };
                 if owned {
                     s.local_get(text);
                     self.drop_value(s, args[0].ty);

@@ -1354,6 +1354,10 @@ pub enum StrOp {
     /// `(s, byte) -> Array[String]`: the parts of `s` between the bytes
     /// that are `byte`, one more than there are of them (prelude only).
     Split,
+    /// `(s, i, n) -> Int`: the `n` bytes of `s` from `i` as one number, the
+    /// first the lowest; `n` is written 4 or 8, and nothing checks that the
+    /// bytes are in `s` (prelude only, which hashes a string with it).
+    Word,
 }
 
 /// What a `bench` block's `measure { ... }` is made of, around a loop

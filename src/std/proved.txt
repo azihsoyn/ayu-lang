@@ -1,6 +1,6 @@
 # The checks of the standard packages that `--verify` proves (see src/std_proofs.rs).
 # Generated: AYU_BLESS=1 cargo test --test std_proofs -- --ignored
-package std/args 4dfc1622b8a397a5
+package std/args c66abe73ef1ad0e5
 std/args.choose	Invariant	0	0 <= k
 std/args.choose	Invariant	0	1 <= i
 std/args.choose	Overflow	0	+
@@ -44,9 +44,9 @@ std/args:scan	Overflow	0	-
 std/args:upper	Invariant	0	0 <= i
 std/args:upper	Overflow	0	+
 std/args:upper	Overflow	0	-
-package std/auth f308a0cbcb907fbc
+package std/auth 6d5c434ec0ec65fc
 std/auth:Keys.find	Overflow	0	+
-package std/base64 f8e0363ae6bf79bc
+package std/base64 77245fb32b9bf97c
 std/base64:check	Invariant	0	0 <= i
 std/base64:check	Overflow	0	+
 std/base64:check	Requires	0	end <= b.len()
@@ -89,8 +89,8 @@ std/base64:value	Ensures	0	-1 <= result && result <= 63
 std/base64:value	Overflow	0	+
 std/base64:value	Overflow	0	-
 std/base64:value	Overflow	1	-
-package std/config 12754fa49b0c683a
-package std/csv 14a7de9e1f2e8df0
+package std/config 9183a49e852ca3fa
+package std/csv 4025772d4b2c22b0
 std/csv:advance	Invariant	0	0 <= i && i <= n + 1
 std/csv:advance	Invariant	0	now < 4611686018427387904 + i && count < 4611686018427387904 + i
 std/csv:advance	Overflow	0	+
@@ -110,13 +110,13 @@ std/csv:advance	Overflow	13	+
 std/csv:advance	Overflow	0	-
 std/csv:cell	Overflow	0	+
 std/csv:cell	Overflow	0	-
-package std/db 9c8eeac234accad7
+package std/db 3744e053c4192997
 std/db:Options.connect_timeout	Requires	0	d.as_ms() > 0
 std/db:Options.max_connections	Requires	0	n > 0
 std/db:Options.statement_timeout	Requires	0	d.as_ms() > 0
 std/db:byte_at	Ensures	0	0 <= result && result <= 255
-package std/der d18eb1e116cf895a
-package std/gzip a863cd82937c6e13
+package std/der 3503c60c0ce1cb1a
+package std/gzip fa00fe54f67e3653
 std/gzip.reader	Requires	0	limit >= 0
 std/gzip:backwards	Ensures	0	0 <= result && result < 1.shift_left(n)
 std/gzip:backwards	Invariant	0	0 <= k && k <= n && 0 <= out && out < 1.shift_left(k)
@@ -239,18 +239,10 @@ std/gzip:written_codes	Overflow	4	+
 std/gzip:written_codes	Overflow	5	+
 std/gzip:written_codes	Overflow	6	+
 std/gzip:written_codes	Shift	0	shift_left
-package std/hash 9c193baf76b12165
+package std/hash f8cccd3b73c59a25
 std/hash.hmac_sha256	Overflow	0	+
-std/hash:words	Overflow	0	*
-std/hash:words	Overflow	1	*
-std/hash:words	Overflow	2	*
-std/hash:words	Overflow	3	*
-std/hash:words	Overflow	0	+
-std/hash:words	Overflow	1	+
-std/hash:words	Overflow	2	+
-std/hash:words	Overflow	3	+
-package std/html 8244a4bc2c97590b
-package std/http d6b4f963008b2e0b
+package std/html e9147a2b616fed4b
+package std/http e67365eed73a094b
 std/http.wrap	Overflow	0	-
 std/http.wrap	Overflow	1	-
 std/http:hex_of	Overflow	0	+
@@ -260,8 +252,8 @@ std/http:hex_of	Overflow	1	-
 std/http:is_under	Overflow	0	+
 std/http:names_of	Overflow	0	+
 std/http:names_of	Overflow	1	+
-package std/ip 89dd5610095d1dbb
-package std/json 99b97cea15790d67
+package std/ip 8fb98b6c17c8b1fb
+package std/json 8fdcd84c633ec6a7
 std/json:byte	Ensures	0	(0 <= i && i < b.len()) == (result >= 0)
 std/json:byte	Ensures	0	-1 <= result && result <= 255
 std/json:element	Overflow	0	+
@@ -354,8 +346,8 @@ std/json:unicode	Overflow	0	-
 std/json:unicode	Overflow	1	-
 std/json:unicode	Overflow	2	-
 std/json:unicode	Requires	0	0 <= i && i < b.len() - 1
-package std/process e1e61ac05913ea34
-package std/regex 048e687035a4c74c
+package std/process e2a7069949d186f4
+package std/regex d2a54492fc4d110c
 std/regex:class_in	Overflow	0	+
 std/regex:class_in	Overflow	0	-
 std/regex:has	Overflow	0	*
@@ -367,10 +359,10 @@ std/regex:prefix	Overflow	0	+
 std/regex:prefix	Overflow	1	+
 std/regex:prefix	Overflow	2	+
 std/regex:prefix	Overflow	3	+
-package std/rsa 91d676d12dd84b51
+package std/rsa 5c1bb6c699331f11
 std/rsa:certificate_key	Overflow	0	+
-package std/signal 2e107f4515171497
-package std/sjis a20196dbdef1cf7e
+package std/signal 895306b5328ff8d7
+package std/sjis 7df0f282642f80be
 std/sjis.decode	Overflow	0	*
 std/sjis.decode	Overflow	1	*
 std/sjis.decode	Overflow	0	+
@@ -386,7 +378,7 @@ std/sjis.decode	Overflow	0	-
 std/sjis.decode	Overflow	1	-
 std/sjis.decode	Overflow	2	-
 std/sjis.decode	Overflow	3	-
-package std/toml 9024cb335a9d9105
+package std/toml 584537fda02e2dc5
 std/toml:basic	Overflow	0	+
 std/toml:basic	Overflow	1	+
 std/toml:basic	Overflow	2	+
@@ -411,7 +403,7 @@ std/toml:literal	Overflow	5	+
 std/toml:literal	Overflow	0	-
 std/toml:repeated	Requires	0	0 <= c && c <= 255
 std/toml:utf8	Requires	0	0 <= cp && cp <= 1114111
-package std/url f8076b63db103199
+package std/url 21b33aab9b3fb8d9
 std/url.encode	Overflow	0	+
 std/url:is_scheme	Overflow	0	+
 std/url:written	Overflow	0	+
@@ -419,8 +411,8 @@ std/url:written	Overflow	1	+
 std/url:written	Overflow	2	+
 std/url:written	Overflow	3	+
 std/url:written	Overflow	4	+
-package std/uuid 076c2674c3f056a2
-package std/yaml 12f4df93348304ae
+package std/uuid bcf3de467e235f62
+package std/yaml 3698119e6a8ed06e
 std/yaml:flow_item	Overflow	0	+
 std/yaml:flow_item	Overflow	1	+
 std/yaml:key_at	Overflow	0	+
@@ -459,7 +451,7 @@ std/yaml:quoted	Overflow	17	+
 std/yaml:starts_key	Overflow	0	+
 std/yaml:starts_key	Overflow	1	+
 std/yaml:utf8	Requires	0	0 <= cp && cp <= 1114111
-package std/zip d504051e95cda617
+package std/zip c3d6345ace08f857
 std/zip:clash	Overflow	0	+
 std/zip:clash	Overflow	1	+
 std/zip:clash	Overflow	2	+

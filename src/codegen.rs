@@ -6405,6 +6405,15 @@ impl Ctx<'_> {
                 self.expr(s, x);
                 s.i32_eqz();
             }
+            TExprKind::Binary(BinOp::And, l, r) if let Some((x, lo, hi)) = int_range(l, r) => {
+                // `lo <= x && x <= hi` is one unsigned comparison: `x - lo`
+                // wraps below `lo` to past `hi - lo`.
+                s.local_get(self.local(x));
+                if lo != 0 {
+                    s.i64_const(lo).i64_sub();
+                }
+                s.i64_const(hi.wrapping_sub(lo)).i64_le_u();
+            }
             TExprKind::Binary(BinOp::And, l, r) => {
                 self.expr(s, l);
                 s.if_(BlockType::Result(ValType::I32));
@@ -11091,6 +11100,48 @@ fn arith_site(
 }
 
 /// An `Int` known when compiling: a literal, or the negation of one.
+/// `l && r` as `lo <= x && x <= hi`, for an `Int` variable `x` and
+/// constants with `lo <= hi`: each side a comparison of `x` with a constant
+/// (`>=`, `>`, `<=` or `<`, either way round), one a lower bound and the
+/// other an upper.
+fn int_range(l: &TExpr, r: &TExpr) -> Option<(u32, i64, i64)> {
+    // The variable, and the bound: `Ok` a lower one, `Err` an upper.
+    fn bound(e: &TExpr) -> Option<(u32, Result<i64, i64>)> {
+        let TExprKind::Binary(op, a, b) = &e.kind else {
+            return None;
+        };
+        let (var, c, op) = match (&a.kind, const_int(b), &b.kind, const_int(a)) {
+            (TExprKind::Local(v), Some(c), _, _) if a.ty == Types::INT => (*v, c, *op),
+            // `c op x` is `x op' c`.
+            (_, _, TExprKind::Local(v), Some(c)) if b.ty == Types::INT => {
+                let flipped = match op {
+                    BinOp::Lt => BinOp::Gt,
+                    BinOp::Le => BinOp::Ge,
+                    BinOp::Gt => BinOp::Lt,
+                    BinOp::Ge => BinOp::Le,
+                    _ => return None,
+                };
+                (*v, c, flipped)
+            }
+            _ => return None,
+        };
+        let b = match op {
+            BinOp::Ge => Ok(c),
+            BinOp::Gt => Ok(c.checked_add(1)?),
+            BinOp::Le => Err(c),
+            BinOp::Lt => Err(c.checked_sub(1)?),
+            _ => return None,
+        };
+        Some((var, b))
+    }
+    let ((v, a), (w, b)) = (bound(l)?, bound(r)?);
+    let (lo, hi) = match (a, b) {
+        (Ok(lo), Err(hi)) | (Err(hi), Ok(lo)) => (lo, hi),
+        _ => return None,
+    };
+    (v == w && lo <= hi).then_some((v, lo, hi))
+}
+
 fn const_int(e: &TExpr) -> Option<i64> {
     match &e.kind {
         TExprKind::Int(n) => Some(*n),

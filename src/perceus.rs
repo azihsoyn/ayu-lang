@@ -524,7 +524,7 @@ fn demote(e: &TExpr, mine: &mut [bool], cx: &Demote) {
         TExprKind::StrOp(StrOp::Compare, xs) if xs.iter().all(|x| var(x).is_some()) => {}
         // So does reading a byte of one, and `==` and `!=` on two (a side
         // that is not a variable is looked into as anything else is).
-        TExprKind::StrOp(StrOp::Byte, xs) if var(&xs[0]).is_some() => {
+        TExprKind::StrOp(StrOp::Byte | StrOp::Word, xs) if var(&xs[0]).is_some() => {
             for x in &xs[1..] {
                 demote(x, mine, cx);
             }

@@ -15,8 +15,10 @@ fn dir() -> std::path::PathBuf {
     dir
 }
 
-/// Runs `src` and gives the process and the port it listens on. The
-/// process's standard error is read up to that line and then dropped.
+/// Runs `src` and gives the process and the port it listens on. A thread
+/// reads the process's standard error to its end, so a server that writes
+/// more (a handshake that failed, say) never finds the pipe closed; one that
+/// ends without listening fails the test with what it wrote.
 fn serve(src: &str, name: &str) -> (std::process::Child, u16) {
     let file = dir().join(format!("{name}.ayu"));
     std::fs::write(&file, src).unwrap();
@@ -27,14 +29,33 @@ fn serve(src: &str, name: &str) -> (std::process::Child, u16) {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let mut lines = BufReader::new(child.stderr.take().unwrap()).lines();
-    let port = loop {
-        let line = lines.next().expect("the program printed nothing").unwrap();
-        if let Some(rest) = line.strip_prefix("listening on 127.0.0.1:") {
-            break rest.split(' ').next().unwrap().parse().unwrap();
+    let stderr = child.stderr.take().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut seen = Vec::new();
+        let mut tx = Some(tx);
+        for line in BufReader::new(stderr).lines() {
+            let Ok(line) = line else { break };
+            if let Some(rest) = line.strip_prefix("listening on 127.0.0.1:")
+                && let Some(tx) = tx.take()
+            {
+                let _ = tx.send(Ok(rest.split(' ').next().unwrap().parse::<u16>().unwrap()));
+            } else if tx.is_some() {
+                seen.push(line);
+            }
         }
-    };
-    (child, port)
+        if let Some(tx) = tx {
+            let _ = tx.send(Err(seen.join("\n")));
+        }
+    });
+    match rx.recv_timeout(std::time::Duration::from_secs(120)) {
+        Ok(Ok(port)) => (child, port),
+        Ok(Err(text)) => panic!("{name} ended without listening; it wrote:\n{text}"),
+        Err(_) => {
+            let _ = child.kill();
+            panic!("{name} did not listen within 120 s")
+        }
+    }
 }
 
 fn client(ca: &Ca) -> Arc<rustls::ClientConfig> {

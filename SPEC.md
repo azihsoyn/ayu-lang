@@ -499,9 +499,10 @@ true
 A `Float32` is four bytes in an `Array[Float32]` (a million of them, four megabytes: half
 an `Array[Float]`'s) and a Wasm `f32` in a variable, so a loop over one is as fast as the
 loop over Floats: 200 dot products of a million elements take 0.14 s either way. In a
-struct or a variant it has a field of eight bytes, as every value has. `map` over one does
-not yet take four elements an instruction *(later)*, it is not yet read from text or JSON
-*(later)*, and the verifier knows nothing about it, as with `Float`.
+struct or a variant it has a field of eight bytes, as every value has. `map` over one with
+a closure of arithmetic takes four elements an instruction (§5): a million through
+`fn(x) { x * k + 1.0 }` take 0.1 ms, half a `Float`'s time. It is not yet read from text
+or JSON *(later)*, and the verifier knows nothing about it, as with `Float`.
 
 **`BigInt` and `Decimal` (implemented).** Exact numbers, for money and for integers that
 do not fit 64 bits. Both are structs of the prelude, written in Ayu, so they work wherever
@@ -1735,8 +1736,9 @@ fn tour(n: Int, shape: Shape, xs: List[Int]) -> Float with Stdio {
     vectors: each result depends on its element alone and has the bits the loop
     over single elements gives, a NaN's included (`tests/float_map.rs`), and a
     million elements through `fn(x) { x * k + 1.0 }` take 0.18 ms where they took
-    0.93. A `fold` stays one element after another: adding Floats in another order
-    rounds differently.
+    0.93. The same holds from an `Array[Float32]` to an `Array[Float32]`, four
+    elements an instruction (0.1 ms where they took 1.2). A `fold` stays one element
+    after another: adding Floats in another order rounds differently.
   - Capability variables (implemented): `fn map[T, U, e](xs: List[T], f: fn(T) -> U with e)
     -> List[U] with e` needs whatever `f` needs. Lower-case names among a function's type
     parameters are capability variables (at most 7). At a call, each variable is bound to

@@ -1224,7 +1224,7 @@ impl Cx<'_> {
         }
         let mut called = BTreeSet::new();
         for (fi, f) in self.prog.funcs.iter().enumerate() {
-            each(&f.body, &mut |e| match &e.kind {
+            let mut note = |e: &TExpr| match &e.kind {
                 TExprKind::Call(Callee::Func(g), _)
                 | TExprKind::Spawn {
                     callee: Callee::Func(g),
@@ -1236,7 +1236,12 @@ impl Cx<'_> {
                     called.insert(*g);
                 }
                 _ => {}
-            });
+            };
+            // A contract calls too: `requires is_path(p)` runs `is_path`.
+            let contracts = f.requires.iter().chain(&f.ensures).map(|(_, c)| c);
+            for e in std::iter::once(&f.body).chain(contracts) {
+                each(e, &mut note);
+            }
         }
         for (fi, f) in self.prog.funcs.iter().enumerate() {
             let candidate = !f.export

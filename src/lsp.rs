@@ -613,6 +613,18 @@ impl Analysis {
         })
     }
 
+    /// The name of the struct whose field is declared at `span`.
+    fn field_owner(&self, span: Span) -> Option<String> {
+        self.tree
+            .as_ref()?
+            .items
+            .iter()
+            .find_map(|item| match item {
+                Item::Struct(s) if s.fields.iter().any(|f| f.span == span) => Some(s.name.clone()),
+                _ => None,
+            })
+    }
+
     /// The declarations of the fields the program names at `at`, or that
     /// are declared there.
     fn fields_at(&self, at: Span) -> Vec<Span> {
@@ -757,6 +769,23 @@ impl Analysis {
                 None => first.trim().trim_end_matches('{').trim_end().to_string(),
             };
             out = format!("```ayu\n{shown}\n```");
+        }
+        if let Some(owner) = self.field_owner(span)
+            && let Some(first) = lines.get(at)
+        {
+            // A field: its struct, its declaration, and the comment above it.
+            let mut text = format!("```ayu\n{owner}.{}\n```", first.trim());
+            let mut above = at;
+            let mut comment: Vec<&str> = Vec::new();
+            while above > 0 && lines[above - 1].trim_start().starts_with("//") {
+                above -= 1;
+                comment.push(lines[above].trim().trim_start_matches('/').trim());
+            }
+            if !comment.is_empty() {
+                comment.reverse();
+                text.push_str(&format!("\n\n{}", comment.join("\n")));
+            }
+            return text;
         }
         if let Some(typed) = self.local_type(span) {
             out.push_str(&format!("\n\n`{typed}`"));
@@ -1494,6 +1523,7 @@ struct P {
 }
 
 struct Q {
+  // Across.
   x: Int
 }
 
@@ -1510,20 +1540,25 @@ pub fn main() with Stdio {
         notify(&mut server, "textDocument/didOpen", &file);
         // A read, a literal and a pattern name the field of their struct:
         // `Q`'s `x` is another.
-        let read = ask(&mut server, "textDocument/definition", &file, 14, 11);
+        let read = ask(&mut server, "textDocument/definition", &file, 15, 11);
         assert_eq!(places(&read), ["main.ayu:2:3-4"]);
-        let other = ask(&mut server, "textDocument/definition", &file, 14, 17);
-        assert_eq!(places(&other), ["main.ayu:6:3-4"]);
+        let other = ask(&mut server, "textDocument/definition", &file, 15, 17);
+        assert_eq!(places(&other), ["main.ayu:7:3-4"]);
         let uses = places(&ask(&mut server, "textDocument/references", &file, 2, 3));
         assert_eq!(
             uses,
             [
                 "main.ayu:2:3-4",
-                "main.ayu:9:14-15",
-                "main.ayu:12:15-16",
-                "main.ayu:14:11-12"
+                "main.ayu:10:14-15",
+                "main.ayu:13:15-16",
+                "main.ayu:15:11-12"
             ]
         );
+        // Hover names the field's struct, and says the comment above it.
+        let shown = hover_text(&ask(&mut server, "textDocument/hover", &file, 15, 17));
+        assert_eq!(shown, "```ayu\nQ.x: Int\n```\n\nAcross.");
+        let shown = hover_text(&ask(&mut server, "textDocument/hover", &file, 15, 11));
+        assert_eq!(shown, "```ayu\nP.x: Int\n```");
     }
 
     #[test]

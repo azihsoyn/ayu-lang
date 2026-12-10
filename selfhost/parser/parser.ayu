@@ -2952,6 +2952,11 @@ fn markup_attr(c: Cx, i: Int, name: String, s: Span) -> Result[(Expr, Int), Pars
     // An event at its message: a type error is about it.
     let attr = if event && ev == "input" {
       some(ex(ECtor("std/html.OnInput", [value].to_list()), value.span))
+    } else if event && ev == "check" {
+      some(ex(ECtor("std/html.OnCheck", [value].to_list()), value.span))
+    } else if event && ev == "keydown" {
+      // `onkeydown=${html.key("Enter", Add)}`: which key, and its message.
+      some(ex(ECall("std/html.on_keydown", [value].to_list()), value.span))
     } else if event {
       some(ex(ECtor("std/html.On", [ex(EStr(ev), s), value].to_list()), value.span))
     } else {

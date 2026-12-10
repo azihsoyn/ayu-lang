@@ -108,6 +108,28 @@ impl[T] Slice[T] {
     acc
   }
 
+  fn all[e](self, f: fn(T) -> Bool with e) -> Bool with e {
+    var i = 0
+    while i < self.count {
+      if !f(self.of.raw_get(self.from + i)) {
+        return false
+      }
+      i = i + 1
+    }
+    true
+  }
+
+  fn any[e](self, f: fn(T) -> Bool with e) -> Bool with e {
+    var i = 0
+    while i < self.count {
+      if f(self.of.raw_get(self.from + i)) {
+        return true
+      }
+      i = i + 1
+    }
+    false
+  }
+
   fn find[e](self, f: fn(T) -> Bool with e) -> Option[T] with e {
     var i = 0
     while i < self.count {

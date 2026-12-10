@@ -345,7 +345,7 @@ grow doubles its capacity, so `push` is amortized constant time.
 - Reading: `a.len()`, `a.get(i) -> Option[T]`, `a.at(i)` with `requires 0 <= index <
   len()`, `last() -> Option[T]`, `is_empty()`, `for x in a`, `map(f)`, `filter(keep)`,
   `fold(init, f)`, `reverse()`, `zip(b)`, `enumerate()`, `find(f) -> Option[T]`,
-  `contains(x)` (when `T` is `Eq`), `join(sep)` (on `Array[String]`) and `to_list()`:
+  `all(f)`, `any(f)`, `contains(x)` (when `T` is `Eq`), `join(sep)` (on `Array[String]`) and `to_list()`:
   what a `List` has under the same names, with the same results. `==` and `"${a}"` (`[1, 2, 3]`) for elements with `Eq` and `Show`.
 - Changing: `set(i, x)` (same `requires` as `at`), `push(x)`, `pop()` (an empty array
   stays empty).
@@ -376,7 +376,8 @@ a `Bytes` is `substring(from, to)` or `subbytes(from, to)`.
   `substring`'s are, so a part that is not there is found by `--verify` or fails where it
   is asked for. `s.slice(from, to)` is a part of a slice, counted from the slice's start.
 - Reading: `len()`, `is_empty()`, `at(i)` (with `requires 0 <= index && index < len()`),
-  `get(i) -> Option[T]`, `last()`, `for x in s`, `fold(init, f)`, `find(f)`, `contains(x)`.
+  `get(i) -> Option[T]`, `last()`, `for x in s`, `fold(init, f)`, `find(f)`, `all(f)`,
+  `any(f)`, `contains(x)`.
   `map(f)`, `filter(keep)`, `reverse()` and `to_array()` give an `Array`. There is no
   `push` or `set`: to change the elements, make an array of them.
 - `==` (when `T` is `Eq`) is the same elements in the same order, wherever they are;
@@ -577,7 +578,7 @@ on a `List` calls `list_m(xs, args)`, and `s.m(args)` on a `String` calls `strin
 args)` (likewise `int_`, `float_`, `char_`, `array_` and `bytes_`). The prelude's helpers
 that are not methods have other names, and an error for a method that does not exist lists
 the type's methods from both sources. So far: `xs.len()`, `reverse()`, `get(i) ->
-Option[T]`, `find(f) -> Option[T]`, `contains(x)` (when `T` is `Eq`), `append(x)`, `map(f)`, `filter(f)`, `fold(init, f)`, `join(sep)` (on `List[String]`), `zip(ys)` and
+Option[T]`, `find(f) -> Option[T]`, `all(f)` and `any(f)` (`all` is true of an empty list, `any` false), `contains(x)` (when `T` is `Eq`), `append(x)`, `map(f)`, `filter(f)`, `fold(init, f)`, `join(sep)` (on `List[String]`), `zip(ys)` and
 `enumerate()`; and `s.split(sep)`, an `Array[String]`. The functions use loops, not recursion, so long lists do not overflow the
 stack. Other functions of the prelude include `Map`, `BigInt`, `Decimal` and
 `assert_scales` (§12.2).

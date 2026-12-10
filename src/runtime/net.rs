@@ -15,7 +15,7 @@ use greent_wasmtime::wasmtime;
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use wasmtime::{Caller, Linker};
 
 /// Sockets of every run in this process, by handle (`Listener` and `Conn`
@@ -30,7 +30,15 @@ struct Sockets {
     pending: HashMap<i32, Vec<u8>>,
     /// When reads and writes on a connection stop waiting (`set_deadline`).
     deadlines: HashMap<i32, std::time::Instant>,
+    /// The TLS state of each connection accepted inside TLS
+    /// (`tls_accept`). Its reads and writes take the lock one slice at a
+    /// time ([`TLS_SLICE`]), so a write waits at most a slice for a read in
+    /// another task.
+    tls: HashMap<i32, Arc<Mutex<rustls::ServerConnection>>>,
 }
+
+/// The longest a read or a write on a TLS connection holds its state.
+const TLS_SLICE: std::time::Duration = std::time::Duration::from_millis(50);
 
 /// The socket table. Every `Net` call takes the lock briefly; a blocking
 /// one works on a handle of its own ([`Sockets::conn`], [`Sockets::listener`])
@@ -122,6 +130,18 @@ impl Sockets {
         what: &str,
         conn: &TcpStream,
         interrupt: &Interrupt,
+        op: impl FnMut() -> std::io::Result<T>,
+    ) -> Result<T, String> {
+        Sockets::wait_at_most(h, what, conn, interrupt, None, op)
+    }
+
+    /// [`Sockets::wait`], each attempt waiting at most `most`.
+    fn wait_at_most<T>(
+        h: i32,
+        what: &str,
+        conn: &TcpStream,
+        interrupt: &Interrupt,
+        most: Option<std::time::Duration>,
         mut op: impl FnMut() -> std::io::Result<T>,
     ) -> Result<T, String> {
         use std::io::ErrorKind;
@@ -134,10 +154,7 @@ impl Sockets {
                     _ => return Err(deadline_passed(what)),
                 },
             };
-            let slice = match (left, interrupt.slice()) {
-                (Some(left), Some(slice)) => Some(left.min(slice)),
-                (left, slice) => left.or(slice),
-            };
+            let slice = [left, interrupt.slice(), most].into_iter().flatten().min();
             let _ = conn.set_read_timeout(slice);
             let _ = conn.set_write_timeout(slice);
             match op() {
@@ -153,9 +170,102 @@ impl Sockets {
         }
     }
 
+    /// The TLS state of connection `h`, if it was accepted inside TLS.
+    fn tls(h: i32) -> Option<Arc<Mutex<rustls::ServerConnection>>> {
+        SOCKETS.lock().unwrap().tls.get(&h).cloned()
+    }
+
+    /// Reads plaintext from a TLS connection: the handshake first, on its
+    /// first read. What TLS has to send (the handshake's replies, a
+    /// session ticket) is sent before it waits for more. A peer that closes
+    /// without TLS's `close_notify` ends the input as one that sends it
+    /// does.
+    fn tls_read(
+        h: i32,
+        conn: &TcpStream,
+        tls: &Mutex<rustls::ServerConnection>,
+        buf: &mut [u8],
+        interrupt: &Interrupt,
+    ) -> Result<usize, String> {
+        use std::io::ErrorKind;
+        Sockets::wait_at_most(h, "read", conn, interrupt, Some(TLS_SLICE), || {
+            let mut state = tls.lock().unwrap();
+            let mut sock = conn;
+            loop {
+                match state.reader().read(buf) {
+                    Ok(n) => return Ok(n),
+                    Err(e) if e.kind() == ErrorKind::WouldBlock => {}
+                    Err(e) if e.kind() == ErrorKind::UnexpectedEof => return Ok(0),
+                    Err(e) => return Err(e),
+                }
+                while state.wants_write() {
+                    state.write_tls(&mut sock)?;
+                }
+                if state.read_tls(&mut sock)? == 0 {
+                    return Ok(0);
+                }
+                state.process_new_packets().map_err(|e| {
+                    // What TLS has to tell the peer about it (an alert).
+                    while state.wants_write() && state.write_tls(&mut sock).is_ok() {}
+                    std::io::Error::other(format!("TLS: {e}"))
+                })?;
+            }
+        })
+    }
+
+    /// Writes all of `bytes` to a TLS connection, as much at a time as TLS
+    /// holds (it buffers a bounded amount), sending what it holds before it
+    /// takes more. Until the handshake is done, the handshake goes on here.
+    fn tls_write(
+        h: i32,
+        conn: &TcpStream,
+        tls: &Mutex<rustls::ServerConnection>,
+        bytes: &[u8],
+        interrupt: &Interrupt,
+    ) -> Result<(), String> {
+        let mut done = 0;
+        loop {
+            // Takes what fits, then sends: `done` moves only once TLS holds
+            // the bytes, so a slice that times out sends them again never.
+            let n = tls
+                .lock()
+                .unwrap()
+                .writer()
+                .write(&bytes[done..])
+                .map_err(|e| format!("write: {e}"))?;
+            done += n;
+            Sockets::wait_at_most(h, "write", conn, interrupt, Some(TLS_SLICE), || {
+                let mut state = tls.lock().unwrap();
+                let mut sock = conn;
+                loop {
+                    while state.wants_write() {
+                        state.write_tls(&mut sock)?;
+                    }
+                    if !state.is_handshaking() {
+                        return Ok(());
+                    }
+                    if state.read_tls(&mut sock)? == 0 {
+                        return Err(std::io::Error::other(
+                            "the connection closed during the TLS handshake",
+                        ));
+                    }
+                    state
+                        .process_new_packets()
+                        .map_err(|e| std::io::Error::other(format!("TLS: {e}")))?;
+                }
+            })?;
+            if done == bytes.len() {
+                return Ok(());
+            }
+        }
+    }
+
     /// `conn.write(text)` and `conn.write_bytes(bytes)`: all of `bytes`.
     fn write(h: i32, bytes: &[u8], interrupt: &Interrupt) -> Result<(), String> {
         let conn = Sockets::conn(h).map_err(|e| e.to_string())?;
+        if let Some(tls) = Sockets::tls(h) {
+            return Sockets::tls_write(h, &conn, &tls, bytes, interrupt);
+        }
         let mut done = 0;
         while done < bytes.len() {
             let n = Sockets::wait(h, "write", &conn, interrupt, || {
@@ -200,6 +310,24 @@ impl Sockets {
         }
     }
 
+    /// `tls_accept(listener, chain, key)`: [`Sockets::accept`], the
+    /// connection inside TLS. The configuration is made (or found) first,
+    /// so a chain or key that does not read is an error before any wait.
+    /// The handshake is left to the connection's first read or write, in
+    /// the task that serves it: a slow client holds up only that task.
+    fn accept_tls(l: i32, chain: &str, key: &str, interrupt: &Interrupt) -> Result<i64, String> {
+        let config = crate::tls::server_config(chain, key)?;
+        let h = Sockets::accept(l, interrupt)?;
+        let state =
+            rustls::ServerConnection::new(config).map_err(|e| format!("accept_tls: {e}"))?;
+        SOCKETS
+            .lock()
+            .unwrap()
+            .tls
+            .insert(h as i32, Arc::new(Mutex::new(state)));
+        Ok(h)
+    }
+
     /// `conn.set_deadline(d)`: reads and writes stop waiting `d`
     /// (nanoseconds) from now; 0 (or less) clears the deadline.
     fn set_deadline(h: i32, ns: i64) -> Result<(), String> {
@@ -235,9 +363,12 @@ impl Sockets {
         }
         let conn = Sockets::conn(h).map_err(|e| e.to_string())?;
         bytes.resize(cap, 0);
-        let n = Sockets::wait(h, "read", &conn, interrupt, || {
-            (&conn).read(&mut bytes[start..])
-        })?;
+        let n = match Sockets::tls(h) {
+            Some(tls) => Sockets::tls_read(h, &conn, &tls, &mut bytes[start..], interrupt)?,
+            None => Sockets::wait(h, "read", &conn, interrupt, || {
+                (&conn).read(&mut bytes[start..])
+            })?,
+        };
         bytes.truncate(start + n);
         Ok((bytes, n))
     }
@@ -543,6 +674,37 @@ pub(super) fn link<T: Data>(linker: &mut Linker<T>) -> Result<()> {
     linker
         .func_wrap(
             m,
+            "tls_accept",
+            |mut caller: Caller<'_, T>, l: i32, chain: i32, key: i32| -> wasmtime::Result<i32> {
+                let memory = caller.get_export("memory");
+                let chain =
+                    read_string(&mut caller, memory, chain as u32 as i64).unwrap_or_default();
+                let memory = caller.get_export("memory");
+                let key = read_string(&mut caller, memory, key as u32 as i64).unwrap_or_default();
+                let interrupt = Interrupt::of(&mut caller);
+                let o = blocking_net_call(
+                    &mut caller,
+                    "tls_accept",
+                    (chain, key, interrupt),
+                    // A recording names the chain by a hash and never
+                    // holds the key.
+                    |(chain, _, _)| {
+                        Asked::new(&[
+                            Arg::Int(l.into()),
+                            Arg::Text(&crate::tls::short_hash(chain)),
+                        ])
+                    },
+                    move |(chain, key, interrupt)| {
+                        outcome(Sockets::accept_tls(l, chain, key, interrupt))
+                    },
+                )?;
+                Ok(o.ret as i32)
+            },
+        )
+        .map_err(e)?;
+    linker
+        .func_wrap(
+            m,
             "port",
             |mut caller: Caller<'_, T>, l: i32| -> wasmtime::Result<i64> {
                 let o = net_call(
@@ -778,7 +940,17 @@ pub(super) fn link<T: Data>(linker: &mut Linker<T>) -> Result<()> {
             let mut table = SOCKETS.lock().unwrap();
             table.pending.remove(&c);
             table.deadlines.remove(&c);
+            let tls = table.tls.remove(&c);
             if let Some(c) = table.conns.remove(&c) {
+                // TLS says it is the end (`close_notify`), as far as the
+                // socket takes it without waiting.
+                if let Some(tls) = tls {
+                    let mut state = tls.lock().unwrap();
+                    state.send_close_notify();
+                    let _ = c.set_write_timeout(Some(TLS_SLICE));
+                    let mut sock = &c;
+                    while state.wants_write() && state.write_tls(&mut sock).is_ok() {}
+                }
                 let _ = c.shutdown(std::net::Shutdown::Both);
             }
         })

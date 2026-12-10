@@ -134,6 +134,11 @@ pub enum Builtin {
     /// `http_take` as `<ip> <port>`; `-1` for a closed connection. The
     /// prelude's: `peer_address(conn)`.
     ConnPeer,
+    /// `tls_accept(listener, chain, key)`: the next connection, inside TLS
+    /// with the certificate chain and private key given as PEM text. The
+    /// handshake is done on the connection's first read or write, in the
+    /// task that uses it. The prelude's: `listener.accept_tls(chain, key)`.
+    TlsAccept,
     /// `conn_unmark(conn)`: the bytes read since the mark, or -1 without
     /// one; the count ends.
     ConnUnmark,
@@ -349,7 +354,7 @@ pub const ERROR_CAP: u32 = 512;
 pub const READ_CAP: u32 = 4096;
 
 impl Builtin {
-    pub const ALL: [Builtin; 87] = [
+    pub const ALL: [Builtin; 88] = [
         Builtin::Print,
         Builtin::PrintStr,
         Builtin::Eprint,
@@ -367,6 +372,7 @@ impl Builtin {
         Builtin::ReadBytes,
         Builtin::WriteBytes,
         Builtin::Accept,
+        Builtin::TlsAccept,
         Builtin::Port,
         Builtin::IsOpen,
         Builtin::CloseListener,
@@ -456,6 +462,7 @@ impl Builtin {
             Builtin::IsTerminal => "is_terminal",
             Builtin::Listen => "listen",
             Builtin::Accept => "accept",
+            Builtin::TlsAccept => "tls_accept",
             Builtin::Port => "port",
             Builtin::IsOpen => "is_open",
             Builtin::CloseListener => "close_listener",
@@ -612,6 +619,7 @@ impl Builtin {
             Builtin::Listen
                 | Builtin::ListenOn
                 | Builtin::Accept
+                | Builtin::TlsAccept
                 | Builtin::Read
                 | Builtin::Write
                 | Builtin::ReadBytes
@@ -745,6 +753,7 @@ impl Builtin {
             Builtin::Accept | Builtin::Port | Builtin::IsOpen | Builtin::CloseListener => {
                 vec![Types::LISTENER]
             }
+            Builtin::TlsAccept => vec![Types::LISTENER, Types::STRING, Types::STRING],
             Builtin::Read
             | Builtin::Close
             | Builtin::ConnMark
@@ -820,7 +829,7 @@ impl Builtin {
             | Builtin::Close => Types::UNIT,
             Builtin::Listen | Builtin::ListenOn => Types::LISTENER,
             Builtin::ReadBytes => Types::BYTES,
-            Builtin::Accept => Types::CONN,
+            Builtin::Accept | Builtin::TlsAccept => Types::CONN,
             Builtin::Port | Builtin::ConnUnmark | Builtin::ConnPeer => Types::INT,
             Builtin::Read | Builtin::NetError | Builtin::DomValue => Types::STRING,
             Builtin::NetFailed | Builtin::IsOpen => Types::BOOL,
@@ -8474,6 +8483,12 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                                 "'{}' is std/signal's; import \"std/signal\" and call signal.listen(list) or signal.cancel_on_stop()",
                                 b.source_name()
                             ),
+                        );
+                    }
+                    if b == Builtin::TlsAccept && !self.decl.prelude {
+                        return self.err(
+                            span,
+                            "'tls_accept' is the prelude's; call listener.accept_tls(chain, key)",
                         );
                     }
                     if b == Builtin::ConnPeer && !self.decl.prelude {

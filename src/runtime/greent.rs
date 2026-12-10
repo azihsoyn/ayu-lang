@@ -199,6 +199,7 @@ impl Embedder for Ayu {
             super::net::link::<G>(linker)?;
             super::dom::link::<G>(linker)?;
             super::sys::link::<G>(linker)?;
+            super::crypto::link::<G>(linker)?;
             super::bench::link::<G>(linker)?;
             super::fs::link::<G>(linker)?;
             super::db::link::<G>(linker)?;

@@ -181,14 +181,25 @@ pub const SHUTDOWN_CELL: u32 = FREE_LISTS + 4 * 130;
 /// In modules with threads: the number of sends so far (wrapping), which a
 /// `select` with no ready channel sleeps on. In the free-list slot after the last.
 const SEND_COUNT: u32 = FREE_LISTS + 4 * 129;
-/// Array layout: `[0] len | [4] capacity | [8..] one 8-byte slot per element`.
+/// Array layout: `[0] len | [4] capacity | [8..] one slot per element`.
 const ARR_LEN: u32 = 0;
 const ARR_CAP: u32 = 4;
 const ARR_SLOTS: u32 = 8;
-/// How far to shift an index for its slot's offset: slots are 8 bytes,
-/// or one in `Bytes`.
-fn shift(bytes: bool) -> i32 {
-    if bytes { 0 } else { 3 }
+/// The size of an array's slots: 8 bytes, but one in `Bytes` and an
+/// `Array[Bool]`, and four in an `Array[Float32]`.
+#[derive(Clone, Copy, PartialEq)]
+enum Slot {
+    One,
+    Four,
+    Eight,
+}
+/// How far to shift an index for its slot's offset.
+fn shift(slot: Slot) -> i32 {
+    match slot {
+        Slot::One => 0,
+        Slot::Four => 2,
+        Slot::Eight => 3,
+    }
 }
 /// The largest array capacity: its slots must fit in 32-bit memory.
 const ARR_MAX: i64 = 1 << 28;
@@ -493,10 +504,8 @@ struct ReplayImports {
 fn val_type(types: &Types, ty: Ty) -> Option<ValType> {
     match types.kind(ty) {
         TyKind::Int => Some(ValType::I64),
-        // A `Float32` is carried as the f64 that is the same number: what
-        // moves and keeps values needs no third kind, and its arithmetic
-        // rounds to single precision after each step (see [`Ctx::single`]).
-        TyKind::Float | TyKind::Float32 => Some(ValType::F64),
+        TyKind::Float => Some(ValType::F64),
+        TyKind::Float32 => Some(ValType::F32),
         TyKind::Char => Some(ValType::I32),
         TyKind::Bool | TyKind::Str | TyKind::Adt(..) | TyKind::Fn(..) => Some(ValType::I32),
         TyKind::Unit | TyKind::Never => None,
@@ -4582,6 +4591,10 @@ impl Ctx<'_> {
         let keep = self.scratch + 1;
         let wide = self.scratch + SCRATCH_I32;
         let float = self.vt(ty) == Some(ValType::F64);
+        let single = self.vt(ty) == Some(ValType::F32);
+        if single {
+            s.i32_reinterpret_f32();
+        }
         let saved = match self.vt(ty) {
             Some(ValType::I64 | ValType::F64) => Some(wide),
             Some(_) => Some(keep),
@@ -4605,6 +4618,9 @@ impl Ctx<'_> {
         }
         if float {
             s.f64_reinterpret_i64();
+        }
+        if single {
+            s.f32_reinterpret_i32();
         }
     }
 
@@ -4640,22 +4656,12 @@ impl Ctx<'_> {
         val_type(self.types, ty)
     }
 
-    /// Rounds the f64 on the stack to the nearest `Float32`, as an f64.
-    ///
-    /// A `Float32`'s `+ - * /` and square root are done on the f64s that
-    /// carry it and rounded here. That is the single-precision result, to
-    /// the bit: an f64 has more than twice the digits of an f32 and two to
-    /// spare (53 >= 2 * 24 + 2), which is what makes rounding twice the same
-    /// as rounding once for these five operations.
-    fn single(&self, s: &mut InstructionSink<'_>) {
-        s.f32_demote_f64().f64_promote_f32();
-    }
-
     /// Loads a field from the address on the stack. Fields of type () have no value.
     fn load(&self, s: &mut InstructionSink<'_>, ty: Ty, offset: u32) {
         match self.vt(ty) {
             Some(ValType::I64) => s.i64_load(mem(offset, 3)),
             Some(ValType::F64) => s.f64_load(mem(offset, 3)),
+            Some(ValType::F32) => s.f32_load(mem(offset, 2)),
             Some(_) => s.i32_load(mem(offset, 2)),
             None => s.drop(),
         };
@@ -4665,6 +4671,7 @@ impl Ctx<'_> {
         match self.vt(ty) {
             Some(ValType::I64) => s.i64_store(mem(offset, 3)),
             Some(ValType::F64) => s.f64_store(mem(offset, 3)),
+            Some(ValType::F32) => s.f32_store(mem(offset, 2)),
             Some(_) => s.i32_store(mem(offset, 2)),
             None => s.drop(), // only the address is on the stack
         };
@@ -5019,7 +5026,7 @@ impl Ctx<'_> {
         s.local_get(a).i32_load(mem(ARR_LEN, 2)).local_set(len);
         s.local_get(len)
             .i64_extend_i32_u()
-            .i32_const(shift(false))
+            .i32_const(shift(Slot::Eight))
             .call(rc.array_alloc_index())
             .local_set(out);
         // Two at a time, while two are left; `i` counts bytes.
@@ -5112,10 +5119,14 @@ impl Ctx<'_> {
                         if self.vt(x.ty).is_some() {
                             s.local_get(t);
                             self.expr(s, x);
-                            if info(ty).1 {
-                                s.i32_store8(mem(ARR_SLOTS + i as u32, 0));
-                            } else {
-                                self.store(s, x.ty, ARR_SLOTS + SLOT * i as u32);
+                            match info(ty).1 {
+                                Slot::One => {
+                                    s.i32_store8(mem(ARR_SLOTS + i as u32, 0));
+                                }
+                                Slot::Four => {
+                                    s.f32_store(mem(ARR_SLOTS + 4 * i as u32, 2));
+                                }
+                                Slot::Eight => self.store(s, x.ty, ARR_SLOTS + SLOT * i as u32),
                             }
                         } else {
                             self.expr(s, x);
@@ -5156,7 +5167,7 @@ impl Ctx<'_> {
                     s.local_set(tx);
                 }
                 self.array_bounds(s, ta, ti, site, self.kept_len(&args[0]));
-                if bytes && t == Types::INT {
+                if bytes == Slot::One && t == Types::INT {
                     self.byte_check(s, tx, site);
                 }
                 // A loop around this that only reads and sets the array
@@ -5185,7 +5196,7 @@ impl Ctx<'_> {
                 if self.vt(t).is_some() {
                     s.local_set(tx);
                 }
-                if bytes && t == Types::INT {
+                if bytes == Slot::One && t == Types::INT {
                     self.byte_check(s, tx, site);
                 }
                 // The length is read once: owning the array, by a copy or
@@ -5286,7 +5297,7 @@ impl Ctx<'_> {
                 s.local_tee(ts)
                     .i32_load(mem(STR_LEN, 2))
                     .i64_extend_i32_u()
-                    .i32_const(shift(true))
+                    .i32_const(shift(Slot::One))
                     .call(rc.array_alloc_index())
                     .local_tee(tb)
                     .local_get(ts)
@@ -5340,7 +5351,7 @@ impl Ctx<'_> {
                     .i32_wrap_i64()
                     .i32_add()
                     .i32_const(0)
-                    .i32_const(shift(true))
+                    .i32_const(shift(Slot::One))
                     .call(rc.array_own_index())
                     .local_set(ta);
                 // memory.copy(a + 8 + a.len, other + 8 + from, to - from)
@@ -5408,7 +5419,7 @@ impl Ctx<'_> {
                 // A value of no size has nothing to write.
                 if self.vt(t).is_none() {
                     // Only the length says how many there are.
-                } else if bytes {
+                } else if bytes == Slot::One {
                     s.local_get(ta).i32_const(ARR_SLOTS as i32).i32_add();
                     s.local_get(tx);
                     if t != Types::BOOL {
@@ -5425,12 +5436,12 @@ impl Ctx<'_> {
                         .br_if(1);
                     s.local_get(ta)
                         .local_get(i)
-                        .i32_const(shift(false))
+                        .i32_const(shift(bytes))
                         .i32_shl()
                         .i32_add()
                         .local_get(tx);
                     self.dup(s, t);
-                    self.elem_store(s, t, false);
+                    self.elem_store(s, t, bytes);
                     s.local_get(i).i32_const(1).i32_add().local_set(i);
                     s.br(0).end().end();
                     // The value itself was this operation's to drop.
@@ -5489,34 +5500,46 @@ impl Ctx<'_> {
     /// The element type of the array type `arr`, and whether an element
     /// takes one byte: those of `Bytes`, which are `Int`s from 0 to 255, and
     /// those of an `Array[Bool]`. Every other element takes a slot of 8.
-    fn array_info(&self, arr: Ty) -> (Ty, bool) {
+    fn array_info(&self, arr: Ty) -> (Ty, Slot) {
         match self.types.kind(arr) {
-            TyKind::Adt(a, _) if *a == BYTES => (Types::INT, true),
-            TyKind::Adt(_, xs) => (xs[0], xs[0] == Types::BOOL),
+            TyKind::Adt(a, _) if *a == BYTES => (Types::INT, Slot::One),
+            TyKind::Adt(_, xs) if xs[0] == Types::BOOL => (xs[0], Slot::One),
+            TyKind::Adt(_, xs) if xs[0] == Types::FLOAT32 => (xs[0], Slot::Four),
+            TyKind::Adt(_, xs) => (xs[0], Slot::Eight),
             _ => unreachable!("an array"),
         }
     }
 
     /// Reads an element at the address on the stack (plus [`ARR_SLOTS`]).
-    fn elem_load(&self, s: &mut InstructionSink<'_>, ty: Ty, bytes: bool) {
-        if bytes && ty == Types::BOOL {
-            s.i32_load8_u(mem(ARR_SLOTS, 0));
-        } else if bytes {
-            s.i64_load8_u(mem(ARR_SLOTS, 0));
-        } else {
-            self.load(s, ty, ARR_SLOTS);
+    fn elem_load(&self, s: &mut InstructionSink<'_>, ty: Ty, slot: Slot) {
+        match slot {
+            Slot::One if ty == Types::BOOL => {
+                s.i32_load8_u(mem(ARR_SLOTS, 0));
+            }
+            Slot::One => {
+                s.i64_load8_u(mem(ARR_SLOTS, 0));
+            }
+            Slot::Four => {
+                s.f32_load(mem(ARR_SLOTS, 2));
+            }
+            Slot::Eight => self.load(s, ty, ARR_SLOTS),
         }
     }
 
     /// Writes an element: the address (less [`ARR_SLOTS`]) and the value
     /// are on the stack.
-    fn elem_store(&self, s: &mut InstructionSink<'_>, ty: Ty, bytes: bool) {
-        if bytes && ty == Types::BOOL {
-            s.i32_store8(mem(ARR_SLOTS, 0));
-        } else if bytes {
-            s.i64_store8(mem(ARR_SLOTS, 0));
-        } else {
-            self.store(s, ty, ARR_SLOTS);
+    fn elem_store(&self, s: &mut InstructionSink<'_>, ty: Ty, slot: Slot) {
+        match slot {
+            Slot::One if ty == Types::BOOL => {
+                s.i32_store8(mem(ARR_SLOTS, 0));
+            }
+            Slot::One => {
+                s.i64_store8(mem(ARR_SLOTS, 0));
+            }
+            Slot::Four => {
+                s.f32_store(mem(ARR_SLOTS, 2));
+            }
+            Slot::Eight => self.store(s, ty, ARR_SLOTS),
         }
     }
 
@@ -5539,7 +5562,7 @@ impl Ctx<'_> {
     /// element if `grow` (see `array_own_function`). The usual case, an
     /// array with a count of 1 and the room, is checked here and needs no
     /// call.
-    fn array_own(&self, s: &mut InstructionSink<'_>, ta: u32, elem: Ty, grow: bool, bytes: bool) {
+    fn array_own(&self, s: &mut InstructionSink<'_>, ta: u32, elem: Ty, grow: bool, bytes: Slot) {
         let rc = self.rc.expect("arrays are reference counted");
         s.local_get(ta).i32_const(HEADER as i32).i32_sub();
         if self.threaded {
@@ -5628,7 +5651,7 @@ impl Ctx<'_> {
     }
 
     /// The address of slot `ti` of the array in `ta`, less [`ARR_SLOTS`].
-    fn array_slot(&self, s: &mut InstructionSink<'_>, ta: u32, ti: u32, bytes: bool) {
+    fn array_slot(&self, s: &mut InstructionSink<'_>, ta: u32, ti: u32, bytes: Slot) {
         s.local_get(ta)
             .local_get(ti)
             .i32_wrap_i64()
@@ -5842,6 +5865,9 @@ impl Ctx<'_> {
                     }
                     ValType::F64 => {
                         s.i64_reinterpret_f64();
+                    }
+                    ValType::F32 => {
+                        s.f64_promote_f32().i64_reinterpret_f64();
                     }
                     _ => {}
                 }
@@ -6122,9 +6148,13 @@ impl Ctx<'_> {
                     self.box_unboxed(s, e.ty);
                 }
             }
-            TExprKind::Unary(UnOp::Neg, x) if x.ty == Types::FLOAT || x.ty == Types::FLOAT32 => {
+            TExprKind::Unary(UnOp::Neg, x) if x.ty == Types::FLOAT => {
                 self.expr(s, x);
                 s.f64_neg();
+            }
+            TExprKind::Unary(UnOp::Neg, x) if x.ty == Types::FLOAT32 => {
+                self.expr(s, x);
+                s.f32_neg();
             }
             TExprKind::Unary(UnOp::Neg, x) => {
                 s.i64_const(0);
@@ -6141,7 +6171,7 @@ impl Ctx<'_> {
             }
             // The nearest `Float32` to what is written, where it is one.
             TExprKind::Float(x) if e.ty == Types::FLOAT32 => {
-                s.f64_const(f64::from(*x as f32).into());
+                s.f32_const((*x as f32).into());
             }
             TExprKind::Float(x) => {
                 s.f64_const((*x).into());
@@ -6167,7 +6197,16 @@ impl Ctx<'_> {
                     s.end();
                     s.local_get(n);
                 }
+                let single = args.first().is_some_and(|a| a.ty == Types::FLOAT32);
                 match op {
+                    NumOp::FloatToInt if single => s.i64_trunc_sat_f32_s(),
+                    NumOp::Floor if single => s.f32_floor(),
+                    NumOp::Ceil if single => s.f32_ceil(),
+                    NumOp::Trunc if single => s.f32_trunc(),
+                    NumOp::Sqrt if single => s.f32_sqrt(),
+                    NumOp::Abs if single => s.f32_abs(),
+                    NumOp::Min if single => s.f32_min(),
+                    NumOp::Max if single => s.f32_max(),
                     NumOp::IntToFloat => s.f64_convert_i64_s(),
                     NumOp::FloatToInt => s.i64_trunc_sat_f64_s(),
                     NumOp::Floor => s.f64_floor(),
@@ -6197,20 +6236,33 @@ impl Ctx<'_> {
                     NumOp::FloatFromBits => s.f64_reinterpret_i64(),
                     // Rounded once, from the Int: by way of a `Float` it
                     // would be rounded twice.
-                    NumOp::IntToFloat32 => s.f32_convert_i64_s().f64_promote_f32(),
-                    NumOp::FloatToFloat32 => s.f32_demote_f64().f64_promote_f32(),
-                    NumOp::Float32ToFloat => s,
+                    NumOp::IntToFloat32 => s.f32_convert_i64_s(),
+                    NumOp::FloatToFloat32 => s.f32_demote_f64(),
+                    NumOp::Float32ToFloat => s.f64_promote_f32(),
                 };
-                // Of a `Float32`, only the square root needs rounding: the
-                // others give a number it has.
-                if e.ty == Types::FLOAT32 && *op == NumOp::Sqrt {
-                    self.single(s);
-                }
             }
-            TExprKind::Binary(op, l, r) if l.ty == Types::FLOAT || l.ty == Types::FLOAT32 => {
+            TExprKind::Binary(op, l, r) if l.ty == Types::FLOAT32 => {
                 self.expr(s, l);
                 self.expr(s, r);
-                let arithmetic = matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div);
+                match op {
+                    BinOp::Add => s.f32_add(),
+                    BinOp::Sub => s.f32_sub(),
+                    BinOp::Mul => s.f32_mul(),
+                    BinOp::Div => s.f32_div(),
+                    BinOp::Lt => s.f32_lt(),
+                    BinOp::Le => s.f32_le(),
+                    BinOp::Gt => s.f32_gt(),
+                    BinOp::Ge => s.f32_ge(),
+                    BinOp::Eq => s.f32_eq(),
+                    BinOp::Ne => s.f32_ne(),
+                    BinOp::Rem | BinOp::And | BinOp::Or => {
+                        unreachable!("rejected by the type checker")
+                    }
+                };
+            }
+            TExprKind::Binary(op, l, r) if l.ty == Types::FLOAT => {
+                self.expr(s, l);
+                self.expr(s, r);
                 match op {
                     BinOp::Add => s.f64_add(),
                     BinOp::Sub => s.f64_sub(),
@@ -6226,9 +6278,6 @@ impl Ctx<'_> {
                         unreachable!("rejected by the type checker")
                     }
                 };
-                if arithmetic && l.ty == Types::FLOAT32 {
-                    self.single(s);
-                }
             }
             TExprKind::Unary(UnOp::Not, x) => {
                 self.expr(s, x);
@@ -7363,6 +7412,9 @@ impl Ctx<'_> {
                         Some(ValType::F64) => {
                             s.i64_reinterpret_f64();
                         }
+                        Some(ValType::F32) => {
+                            s.f64_promote_f32().i64_reinterpret_f64();
+                        }
                         _ => {}
                     }
                     s.global_set(global);
@@ -7477,6 +7529,15 @@ impl Ctx<'_> {
             }
             Some(ValType::F64) => {
                 s.local_tee(xf)
+                    .i32_const(site as i32)
+                    .local_get(xf)
+                    .i64_reinterpret_f64();
+            }
+            // A `Float32` is reported as the `Float` that is the same number.
+            Some(ValType::F32) => {
+                s.f64_promote_f32()
+                    .local_tee(xf)
+                    .f32_demote_f64()
                     .i32_const(site as i32)
                     .local_get(xf)
                     .i64_reinterpret_f64();
@@ -7986,6 +8047,9 @@ impl Ctx<'_> {
             Some(ValType::F64) => {
                 s.i64_reinterpret_f64();
             }
+            Some(ValType::F32) => {
+                s.i32_reinterpret_f32().i64_extend_i32_u();
+            }
             Some(_) => {
                 s.i64_extend_i32_u();
             }
@@ -8001,6 +8065,9 @@ impl Ctx<'_> {
             Some(ValType::I64) => {}
             Some(ValType::F64) => {
                 s.f64_reinterpret_i64();
+            }
+            Some(ValType::F32) => {
+                s.i32_wrap_i64().f32_reinterpret_i32();
             }
             Some(_) => {
                 s.i32_wrap_i64();

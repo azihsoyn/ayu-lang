@@ -1643,7 +1643,7 @@ fn method_errors_list_every_method() {
         ),
         (
             "[1].to_list().foo()",
-            "to_array(), find(f), contains(x) and join(sep)",
+            "to_array(), all(f), any(f), find(f), contains(x) and join(sep)",
         ),
         // The names these two had: `slice` is kept for a part of an array
         // that is not copied.

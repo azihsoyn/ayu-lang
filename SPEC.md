@@ -4181,13 +4181,17 @@ pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
     each change (`resize` on the window). `resized` is often a constructor,
     `html.window_size(Resized)`. Having a function, it compares and shows by the message it
     makes of a size.
+  - `html.events(endpoint, req, got)` sends `got(ev)` for each event the page's own server
+    sends (server-sent events, an `EventSource` in `ayu.js`; §10.6, "Events from the
+    server"). It compares and shows by its address.
 
   Two that hear the same thing (`every(1000, A)` and `every(1000, B)`) are one, the first
   said; what it sends is that of the latest state. `ayu.js` hands what fired back as
   handler `-3`. `Sub` is opaque and derives `Eq` and `Show`, as `Cmd` does, so a test checks
   `subs` as a value, and `ayu screens` follows them as it follows handlers: "wait 1000 ms",
   "press Escape on the page", and for the window's size a wide window and a phone's, "make
-  the window 1280×800" and "make the window 390×844".
+  the window 1280×800" and "make the window 390×844". *(later)* Events from the server,
+  which it does not know before the server sends them.
 
   ```ayu
   import "std/html"
@@ -4291,8 +4295,7 @@ pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
   `$for ... key k` adds) is matched with the old child of the same key wherever it was, and
   its node is moved rather than redrawn, so an input in a reordered list keeps what was
   typed in it. A child without a key is matched by its place, as before.
-- Not yet: other events' data (the pointer, a file chosen), the server pushing to a
-  page as a subscription, and threads, which need
+- Not yet: other events' data (the pointer, a file chosen), and threads, which need
   `SharedArrayBuffer` and cross-origin isolation. Tracing to the browser's performance
   timeline is also not done yet.
 
@@ -4644,13 +4647,76 @@ What it gives beyond types that agree:
   state (when its type derives `Json` and did not change): the page changes under a form
   that stays filled in.
 
+#### Events from the server
+
+A page that shows what changes on the server (a chat, a job's progress, a list another
+user edits) hears it as a subscription: server-sent events (`text/event-stream`), which the
+browser keeps connected and connects again when the connection drops. They go one way,
+from the server to the page, as a subscription does; the page tells the server something
+with `html.call`. A WebSocket, both ways at once, is not needed for that, and would need a
+protocol of its own beside HTTP.
+
+- **An endpoint both sides import**, as for a call: `http.events[Req, Ev](path)` is an
+  `http.Events[Req, Ev]`, a `GET` whose `Req` is read as an endpoint's is (`http.Path[T]`,
+  `http.Query[T]`, or `()`) and whose events are each an `Ev`, as JSON. It is opaque, as
+  `Endpoint` is.
+- **The server** answers its requests with `events.serve(req, body, open, next, within:)`,
+  under `run_streaming` (with `events.pattern()` in its list): `open` reads `Req` and gives
+  the first state, or the error to answer instead; `next` says, from the state, what comes
+  next, and may wait (on a channel) until there is something: `http.Push(ev, state)` sends
+  an event, a `data:` line of JSON; `http.Ping(state)` a comment line, which keeps a quiet
+  connection from being closed by a proxy; `http.Close` ends the stream. Each is sent as
+  it is given (`Outgoing.stream`, §13.6). A request of another path or method is 404 or
+  405, and a `Req` that does not read 422, as `Router.handle` answers them. `within` is how
+  long one connection may last; the browser then connects again.
+- **The page** listens with `html.events(endpoint, req, got)` (§10.4, "Subscriptions"):
+  while its state says so, `ayu.js` keeps an `EventSource` open on the address
+  (`events.url(req)`, the path's parts and query filled in) and hands each event's data
+  back as handler `-3`; `got` makes the message of it. An event that does not read as `Ev`
+  is dropped. The address must be a path of the page's own server, as a call's is.
+
+```ayu
+import "std/html"
+import "std/http"
+import "std/json"
+
+// In the package both sides import.
+pub struct Progress derives Eq, Show, Json {
+  done: Int
+}
+
+pub fn progress() -> http.Events[(), Progress] = http.events("/job/progress")
+
+// The server: ten steps, then the end.
+fn next(done: Int) -> http.Pushed[Progress, Int] =
+  if done >= 10 { http.Close } else { http.Push(Progress { done: done + 1 }, done + 1) }
+
+fn job(req: http.Request, body: http.Incoming) -> http.Response with Net =
+  progress().serve(req, body, fn(nothing: ()) -> Result[Int, http.Error] { Ok(0) }, next, within: Duration.s(60))
+
+// The page: listens until the job is done.
+enum Msg derives Eq, Show {
+  Moved(Progress)
+}
+
+fn update(done: Int, msg: Msg) -> (Int, Array[html.Cmd[Msg]]) = match msg {
+  Moved(p) => (p.done, [])
+}
+
+fn view(done: Int) -> html.Html[Msg] = html.p([], [html.text("${done} of 10")])
+
+fn subs(done: Int) -> Array[html.Sub[Msg]] = if done < 10 { [html.events(progress(), (), Moved)] } else { [] }
+
+pub fn main() -> html.App[Int, Msg] with Dom = html.program((0, []), update, view).subs(subs)
+```
+
 #### Not decided
 
 - Stage 1:
   - The command's name, and the exact shape of the list.
   - Whether a path's parameters (`/todos/:id`) are part of `Req` or a third type
     parameter.
-  - Streaming and server-sent events; authentication; anything but JSON on the wire.
+  - Authentication; anything but JSON on the wire.
 - Stage 2:
   - The layout of a project with a server and a page, and how `ayu.toml` names the two.
   - Later: running both sides in the site's playground, the server as a function call in

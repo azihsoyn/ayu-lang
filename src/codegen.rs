@@ -11281,9 +11281,14 @@ fn inlinable(f: &TFunc, results: bool) -> bool {
                 true
             }
             TExprKind::Local(i) | TExprKind::Move(i) => *i < params,
+            // `+`, `-` and `*` fail only where they overflow, at their own
+            // site, as `-x` does.
             TExprKind::Binary(op, ..) => matches!(
                 op,
-                BinOp::Eq
+                BinOp::Add
+                    | BinOp::Sub
+                    | BinOp::Mul
+                    | BinOp::Eq
                     | BinOp::Ne
                     | BinOp::Lt
                     | BinOp::Le

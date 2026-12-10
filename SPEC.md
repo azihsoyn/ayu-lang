@@ -11451,8 +11451,9 @@ each module held to its own `[net]` and `[fs]` lists at run time (§12.5).
   builtins behind capabilities, until static linking with Rust (§10.2) can use the
   crates directly. The HTTP client is built, over HTTP/1.1, and TLS for outgoing
   connections: the client's `https://` (§13.6, "TLS") and Postgres (§6.1, `sslmode`),
-  verifying certificates always. Left: TLS for a server, and client certificates for
-  Postgres.
+  verifying certificates always, and a server's side at the socket:
+  `listener.accept_tls(chain, key)` (§6.1). Left: `std/http`'s server serving TLS
+  itself, and client certificates for Postgres.
 - **Services, for microservices**: a call to another service as a language feature.
   `pub service Billing { fn charge(req: Charge) -> Result[Receipt, String] requires ... }`
   declares one; the server and the client are generated from it. A function that calls

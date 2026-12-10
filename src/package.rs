@@ -68,6 +68,7 @@ pub fn load_versioned(
     crate::budget::check(&loader.items, &loader.deps)?;
     crate::a11y::check(&loader.items)?;
     let program = Program {
+        experimental: Vec::new(),
         imports: Vec::new(),
         items: loader.items,
     };
@@ -140,6 +141,7 @@ pub fn load_text_into(src: &str, files: &mut Vec<PathBuf>) -> Result<Program, Co
     crate::derived::resolve(&mut loader.items)?;
     crate::a11y::check(&loader.items)?;
     Ok(Program {
+        experimental: Vec::new(),
         imports: Vec::new(),
         items: loader.items,
     })
@@ -259,17 +261,29 @@ impl Loader<'_> {
             let file = self.files.len() as u32;
             self.files.push(source.clone());
             let tokens = lexer::lex_file(text, file)?;
-            if !features.has(experimental::MARKUP)
-                && let Some(t) = tokens
-                    .iter()
-                    .find(|t| matches!(t.tok, lexer::Tok::MarkupOpen(_)))
+            let markup = tokens
+                .iter()
+                .find(|t| matches!(t.tok, lexer::Tok::MarkupOpen(_)))
+                .map(|t| t.span);
+            let program = parser::parse_versioned(tokens, text, module, lang)?;
+            if !module.is_empty()
+                && let Some((_, at)) = program.experimental.first()
             {
                 return Err(CompileError::new(
-                    t.span,
+                    *at,
+                    "a module turns on experimental features in its ayu.toml, which the project that builds it names too; `@experimental(...)` is for a project's own files".to_string(),
+                ));
+            }
+            let in_file = experimental::in_a_file(&program.experimental)?;
+            if let Some(at) = markup
+                && !features.has(experimental::MARKUP)
+                && !in_file.has(experimental::MARKUP)
+            {
+                return Err(CompileError::new(
+                    at,
                     experimental::not_turned_on(experimental::MARKUP),
                 ));
             }
-            let program = parser::parse_versioned(tokens, text, module, lang)?;
             for import in &program.imports {
                 self.import(&import.path, module, import.span)?;
             }

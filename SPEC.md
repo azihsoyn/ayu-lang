@@ -4227,9 +4227,11 @@ pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
 an expression. Ayu goes inside with `$`, as `${...}` does in a string: a value is `${...}`,
 and Ayu's own `if`, `for` and `match` are `$if`, `$for` and `$match`, whose bodies are
 markup. It is the experimental feature `markup` (§13.9): a package that writes it turns it
-on in its `ayu.toml`, and without that the first element is an error, `'markup' is
-experimental; add it to [experimental] features in ayu.toml`. A program given as text (the
-playground) has no `ayu.toml`, so it cannot use markup yet.
+on in its `ayu.toml`, or a file turns it on for itself with `@experimental(markup)` at its
+top, before its imports; without either the first element is an error, `'markup' is
+experimental; add it to [experimental] features in ayu.toml, or write
+`@experimental(markup)` at the top of this file`. A program given as text (the
+playground) uses the line.
 
 ```toml
 [experimental]
@@ -10958,6 +10960,14 @@ features = ["plugin-slots"]
   that names it and says what to add: `'plugin-slots' is experimental; add it to
   [experimental] features in ayu.toml`. A name the compiler does not know is an error
   too, and says which names it knows.
+- **A file can turn on syntax for itself** (implemented), with a line at its top, before
+  its imports: `@experimental(markup)`. It covers that file alone, so a program of one
+  file, or one given as text (the playground, the tour), can use it without an
+  `ayu.toml`. Only a feature that is syntax may be turned on so; one that reaches the
+  whole program (names it exports) is turned on in `ayu.toml`. A dependency's files may
+  not: what a dependency uses is in its `ayu.toml`, where the project that builds it must
+  name it too (below). The line anywhere else, a name given twice, or one the compiler
+  does not know is an error.
 - **An experimental feature may change or go away in any release**, a patch release
   included, without a language version (§13.7): that is what turning it on accepts.
   What it changes is said in the release's notes. Nothing else in a release may break.
@@ -10970,13 +10980,15 @@ features = ["plugin-slots"]
   (`src/experimental.rs`), as gated changes are (§13.7): its name, what it covers
   (syntax, a standard package's API, a command, names in what is exported such as
   OpenTelemetry's in development, §12.7), the release it came in and its state. `ayu
-  version --experimental` prints the list. *(later)* In a standard package,
-  `@experimental("name")` before a declaration makes it one.
+  version --experimental` prints the list. *(later)* A declaration of a standard package
+  made part of one, in a form still to be decided (not `@experimental`, which turns one
+  on in a file).
 - **The features.**
   - `otel-development`: an export writes the OpenTelemetry names still in development
     under a version that leaves them out (§12.7): `thread.id` under `otel = "1.45"`.
   - `markup`: elements written in Ayu code, `<p>${x}</p>`, read into calls of `std/html`
-    (§10.4). Its error is at the first element of a file that writes one.
+    (§10.4). Its error is at the first element of a file that writes one. A file may turn
+    it on for itself.
 - **How one ends.** It becomes stable in a release, and from then on naming it in
   `[experimental]` does nothing but warn that it is no longer needed. Or it is removed,
   and naming it is the error for a name the compiler does not know, saying it was

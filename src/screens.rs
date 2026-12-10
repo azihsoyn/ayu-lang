@@ -54,7 +54,9 @@ pub fn add_entry(program: &mut Program, texts: &[String], depth: i64) -> Result<
     while let ExprKind::Method(app, method, args) = &body.kind {
         match (method.as_str(), &args[..]) {
             ("subs", [f]) => subs = subs.or(Some(f)),
-            ("js", [_]) => {}
+            // What the JavaScript sends, and keeping the state across a
+            // reload, change no screen.
+            ("js", [_]) | ("keep_on_reload", []) => {}
             _ => return Err(not_an_app(main.span)),
         }
         body = app;

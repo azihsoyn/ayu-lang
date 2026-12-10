@@ -234,9 +234,28 @@ fn reload(listeners: &Mutex<Vec<TcpStream>>) {
     });
 }
 
-/// The script the entry adds to the page: reload when told to.
-const RELOADER: &str =
-    "<script>new EventSource(\"/__ayu/reload\").onmessage = () => location.reload();</script>";
+/// The script the entry adds to the page: reload when told to, keeping the
+/// state of an app given `.keep_on_reload()` (in the tab's session storage,
+/// read back once). It runs before the page's module, which reads
+/// `ayuDev` (see `crate::web`).
+const RELOADER: &str = r#"<script>
+(() => {
+  const KEY = "ayu-dev-kept";
+  const kept = sessionStorage.getItem(KEY);
+  sessionStorage.removeItem(KEY);
+  let app = null;
+  globalThis.ayuDev = { kept: kept ?? undefined, started: (a) => { app = a; } };
+  new EventSource("/__ayu/reload").onmessage = () => {
+    try {
+      const state = app?.keep();
+      if (state != null) sessionStorage.setItem(KEY, state);
+    } catch (e) {
+      // A state that cannot be written is not kept; the page reloads all the same.
+    }
+    location.reload();
+  };
+})();
+</script>"#;
 
 /// One connection to the dev entry: one request (the entry answers with
 /// `Connection: close`).

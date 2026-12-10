@@ -222,3 +222,107 @@ fn a_page_is_served_with_its_api_and_reloads_after_a_save() {
     drop(_dev);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A form's state, kept across a reload: what `ayu dev`'s entry does with
+/// `app.keep()` and the `kept` option, here in Node with the module itself.
+#[test]
+fn an_app_that_keeps_its_state_goes_on_from_it_after_a_reload() {
+    if Command::new("node").arg("--version").output().is_err() {
+        eprintln!("node is not installed: not running the web app");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("ayu-dev-keep-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let app = |name: &str, keeps: bool, field: &str| {
+        let src = format!(
+            r#"import "std/html"
+import "std/json"
+
+struct Form derives Eq, Show, Json {{
+  {field}: String
+  count: Int
+}}
+
+enum Msg derives Eq, Show {{
+  Typed(String)
+  More
+}}
+
+fn update(f: Form, msg: Msg) -> (Form, Array[html.Cmd[Msg]]) = match msg {{
+  Typed(s) => (Form {{ {field}: s, count: f.count }}, [])
+  More => (Form {{ {field}: f.{field}, count: f.count + 1 }}, [])
+}}
+
+fn view(f: Form) -> html.Html[Msg] =
+  html.div([], [html.input([html.on_input(Typed)]), html.button([html.on_click(More)], [html.text("${{f.{field}}} ${{f.count}}")])])
+
+pub fn main() -> html.App[Form, Msg] with Dom = html.program((Form {{ {field}: "", count: 0 }}, []), update, view){}
+"#,
+            if keeps { ".keep_on_reload()" } else { "" }
+        );
+        let file = dir.join(format!("{name}.ayu"));
+        std::fs::write(&file, src).unwrap();
+        let out = dir.join(name);
+        let built = Command::new(env!("CARGO_BIN_EXE_ayu"))
+            .args(["build", file.to_str().unwrap(), "--target", "web", "-o"])
+            .arg(&out)
+            .output()
+            .unwrap();
+        assert!(
+            built.status.success(),
+            "{}",
+            String::from_utf8_lossy(&built.stderr)
+        );
+        out.join(format!("{name}.wasm"))
+    };
+    let keeps = app("keeps", true, "draft");
+    let changed = app("changed", true, "title");
+    let forgets = app("forgets", false, "draft");
+    let runtime = dir.join("keeps/ayu.js");
+    std::fs::write(
+        dir.join("drive.mjs"),
+        format!(
+            r#"
+import {{ start }} from {runtime:?};
+import {{ readFileSync }} from "node:fs";
+const load = (p, kept) => start(readFileSync(p), null, {{ kept }});
+const lines = [];
+const a = await load({keeps:?});
+a.dispatch(0, "milk");
+a.dispatch(1);
+const kept = a.keep();
+lines.push(kept);
+// The page reloads: the app starts again, and goes on from what was kept.
+lines.push((await load({keeps:?}, kept)).html());
+// Code whose state no longer reads as what was kept starts as `init` says.
+lines.push((await load({changed:?}, kept)).html());
+// An app that does not keep its state keeps nothing, and ignores `kept`.
+const f = await load({forgets:?});
+f.dispatch(0, "eggs");
+lines.push(String(f.keep()));
+lines.push((await load({forgets:?}, kept)).html());
+console.log(lines.join("\n"));
+"#
+        ),
+    )
+    .unwrap();
+    let node = Command::new("node")
+        .arg(dir.join("drive.mjs"))
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&node.stdout);
+    assert_eq!(
+        stdout.lines().collect::<Vec<_>>(),
+        [
+            r#"{"draft":"milk","count":1}"#,
+            "<div><input oninput=\"0\"></input><button onclick=\"1\">milk 1</button></div>",
+            "<div><input oninput=\"0\"></input><button onclick=\"1\"> 0</button></div>",
+            "null",
+            "<div><input oninput=\"0\"></input><button onclick=\"1\"> 0</button></div>",
+        ],
+        "{}",
+        String::from_utf8_lossy(&node.stderr)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -7613,7 +7613,7 @@ Implemented (`src/package.rs`):
     every field is hidden already.
 - A plain name means the package's own item if it has one, and otherwise the prelude's.
 - **Standard packages** are built into the compiler and imported by `std/...` paths:
-  `std/args`, `std/auth`, `std/base64`, `std/config`, `std/csv`, `std/db`, `std/der`, `std/gzip`, `std/hash`, `std/html` (§10.4), `std/http`, `std/ip`, `std/json`, `std/process`, `std/regex`, `std/rsa`, `std/signal`, `std/sjis`, `std/toml`, `std/url`, `std/uuid`, `std/yaml` and
+  `std/args`, `std/auth`, `std/base64`, `std/config`, `std/csv`, `std/db`, `std/der`, `std/gzip`, `std/hash`, `std/html` (§10.4), `std/http`, `std/ip`, `std/json`, `std/process`, `std/regex`, `std/rsa`, `std/signal`, `std/sjis`, `std/tar`, `std/toml`, `std/url`, `std/uuid`, `std/yaml` and
   `std/zip` (§13.6). So a project's own directory `std` cannot be imported. An unknown `std/` path is an error that lists the
   standard packages.
 - `ayu run|test|check|build|caps` take a file or a directory:
@@ -8490,6 +8490,71 @@ Err(refused: the name of file 1 has a part that is . or ..)
   DEFLATE, zip64, written as made, with folders) and by macOS's `ditto` read the same
   as `unzip -v` lists them, and what is written is unpacked by `unzip` and `ditto` to
   the files given.
+
+**`std/tar`** reads the files of a tar archive, and writes them (POSIX.1-2001's ustar
+and pax formats), for a backup or a release as one file and an upload of many at once.
+It is pure, and written in Ayu. A tar is not compressed, so its files are never more
+than its own bytes; a `.tar.gz` is `std/gzip`'s around it, and the limit is gzip's.
+
+```ayu run
+import "std/gzip"
+import "std/tar"
+
+pub fn main() with Stdio {
+  let files = [("config/app.toml", "port = 8080\n".to_bytes()), ("data/鮎.csv", "name\nAda\n".to_bytes())]
+  match tar.write(files) {
+    Ok(archive) => {
+      let upload = gzip.compress(archive)
+      match gzip.decompress(upload, limit: 1048576) {
+        Ok(unpacked) => print("${tar.read(unpacked)}")
+        Err(e) => print("${e}")
+      }
+    }
+    Err(e) => print("${e}")
+  }
+  print("${tar.write([("/etc/passwd", Bytes.new())])}")
+}
+```
+
+```output
+Ok([tar.File(config/app.toml, 12 bytes), tar.File(data/鮎.csv, 9 bytes)])
+Err(refused: the name of file 1 is from the root)
+```
+
+- `tar.read(data) -> Result[Array[tar.File], tar.Error]` is the files of the archive, in
+  their order; a `tar.File` is a `name` and its `bytes`, as `std/zip`'s. A folder is not
+  given.
+- **A name stays in the folder it is unpacked in**, by `std/zip`'s rules: a name from
+  the root, with a part that is `..`, `.` or empty, with a backslash, a colon or a
+  control character, the same file twice, a file and a folder of one name, and a file in
+  what is a file, are `Refused`. A leading `./` is dropped, since `tar -C dir .` writes
+  one before every name, and the `./` it writes for the folder itself is no entry. A
+  folder may be listed twice (a tar adds one again with the files put in it later). A
+  symbolic link, a hard link, a device, a FIFO and a sparse file are `Refused`, not read
+  as files.
+- **A tar is read one way.** Every header's checksum must be its own; a size or a pax
+  record not written as the format says, a long name both from pax and from GNU's `L`,
+  two pax headers for one entry, an extended header with no entry after it, and
+  anything but zeros after the end are `Damaged`. A name that is not UTF-8 is
+  `Refused`. Long names from pax and GNU, and GNU's sizes past 8 GiB (in base 256), are
+  read; a global header is let be when it says nothing of a file (`git archive` writes
+  one with the commit), and `Refused` when it names one.
+- `tar.write(files) -> Result[Bytes, tar.Error]` writes each `(name, bytes)` in that
+  order, a name refused as `read` refuses it (and one that ends with `/` or starts with
+  `./`). **The same files are always the same tar**: ustar headers of mode 0644, owner 0
+  with no owner's name, at time 0; a name too long for ustar's 100 bytes and prefix of
+  155 goes in a pax header; the end is two blocks of zeros, padded no further. A file of
+  8 GiB or more is `Refused`.
+- `tar.Error` is `NotTar`, `Damaged(what)` or `Refused(why)`. It names an entry by its
+  number from 1, never by its name.
+- Other languages: Go's `archive/tar` and Python's `tarfile` give names and links as
+  they are, and leave `../x`, an absolute name and a link out of the folder to the
+  program that writes the files (Go 1.20 added an error for such a name, under a
+  setting; Python 3.12 added filters, the safe one the default from 3.14).
+- `examples/tar.ayu` tests each of the above. Tars written by macOS's `bsdtar` (ustar,
+  pax, with `./` and with its `._` files of attributes, which are files) and by
+  `git archive` read the same as `tar -t` lists them, and what is written is listed and
+  unpacked by `bsdtar` to the files given.
 
 **`std/hash`** is SHA-256 (FIPS 180-4), and HMAC-SHA-256 (RFC 2104) to sign a
 message with a key. It is pure.

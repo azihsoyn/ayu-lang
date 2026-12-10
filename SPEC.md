@@ -2366,6 +2366,37 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
     one that differs (`for xs = [1]`). A function with a parameter of another type, a
     method, or one in an imported package gets none.
   - Two `Float` (or `Float32`) results are the same when they are equal or both NaN.
+- **`cost`.** A function may say how its work grows with the size of its input, which
+  `ayu test` measures. It is for the standard packages above all: a caller knows what a
+  call costs from its signature, and a change that makes it slower than it says fails.
+
+  ```ayu
+  fn sorted[T: Ord](xs: Array[T]) -> Array[T]
+    cost n * log(n) where n = xs.len()
+  = xs.sort()
+
+  fn count_to(n: Int) -> Int
+    cost n
+  {
+    var i = 0
+    while i < n { i = i + 1 }
+    i
+  }
+  ```
+
+  - The growth is one of `1`, `log(n)`, `n`, `n * log(n)` and `n * n`, of one size `n`.
+    The size is a parameter of type `Int`, or the `len()` of one that is an array, a
+    list or a string, named with `where n = ...` unless it is the parameter itself.
+  - `ayu test` runs a test of each, named `cost n * log(n) where n = xs.len(): sorted`:
+    `assert_scales` (§12.2) calls the function with inputs of sizes 64, 256 and 1024,
+    made from their types (§12.2, generated inputs; a type parameter is `Int`), and fails
+    if its work grows faster than the clause says: `grows faster than linear: 64 ->
+    174,547 instructions, ...`. The other parameters are made once.
+  - It measures the inputs it makes, not the worst ones, and it tells growths apart only
+    as far as `assert_scales` does: `n * n` from `n`, not `n * log(n)` from `n`.
+  - A build does not measure it, and nothing is compiled for it. Not yet for a function
+    with capabilities, a method, or one whose other parameters' types have no
+    `Arbitrary` (those are not measured).
   - A build does not: computing the plain version beside the fast one is what the fast
     one is for avoiding. So it is not a run-time check, and the verifier does not assume
     it where the function is called. The plain version is not compiled into the build, and lint does

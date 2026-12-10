@@ -17,6 +17,7 @@ pub mod budget;
 pub mod caps;
 pub mod codegen;
 pub mod compat;
+pub mod cost;
 #[cfg(feature = "runner")]
 pub mod counterfactual;
 #[cfg(feature = "run")]
@@ -288,6 +289,7 @@ fn check_program_with(
     });
     if mode == Mode::Test {
         add_same_as_tests(&mut program);
+        add_cost_tests(&mut program);
     }
     lower_for_tests(&mut program);
     // The file names an error's provenance shows (SPEC §5): `config.ayu:12`.
@@ -322,14 +324,9 @@ fn check_program_with(
     Ok(typed)
 }
 
-/// A `for` test for each `same as f` of the main package (SPEC §7.1) whose
-/// function's parameters all have `Arbitrary`: `ayu test` calls the
-/// function with inputs its `requires` allows, which compares it with `f`
-/// (see `check_program_with`), without a test written for it.
-fn add_same_as_tests(program: &mut ast::Program) {
-    use ast::{Expr, ExprKind, Stmt};
-    // The types `impl Arbitrary for T` gives, by name.
-    let own: std::collections::HashSet<String> = program
+/// The types a program gives `Arbitrary`, by name.
+fn arbitrary_types(program: &ast::Program) -> std::collections::HashSet<String> {
+    program
         .items
         .iter()
         .filter_map(|item| match item {
@@ -341,19 +338,31 @@ fn add_same_as_tests(program: &mut ast::Program) {
             }
             _ => None,
         })
-        .collect();
-    fn generated(t: &ast::TypeExpr, own: &std::collections::HashSet<String>) -> bool {
-        let ast::TypeExpr::Named(n, args, _) = t else {
-            return false;
-        };
-        let all = || args.iter().all(|a| generated(a, own));
-        match (n.as_str(), args.len()) {
-            ("Int" | "Float" | "Float32" | "Bool" | "Char" | "String", 0) => true,
-            ("Array" | "List" | "Option", 1) | ("Result" | "Tuple2", 2) | ("Tuple3", 3) => all(),
-            (_, 0) => own.contains(n),
-            _ => false,
-        }
+        .collect()
+}
+
+/// Whether a test can make a value of a type: the prelude gives it
+/// `Arbitrary`, or the program does (`own`).
+fn generated_type(t: &ast::TypeExpr, own: &std::collections::HashSet<String>) -> bool {
+    let ast::TypeExpr::Named(n, args, _) = t else {
+        return false;
+    };
+    let all = || args.iter().all(|a| generated_type(a, own));
+    match (n.as_str(), args.len()) {
+        ("Int" | "Float" | "Float32" | "Bool" | "Char" | "String", 0) => true,
+        ("Array" | "List" | "Option", 1) | ("Result" | "Tuple2", 2) | ("Tuple3", 3) => all(),
+        (_, 0) => own.contains(n),
+        _ => false,
     }
+}
+
+/// A `for` test for each `same as f` of the main package (SPEC §7.1) whose
+/// function's parameters all have `Arbitrary`: `ayu test` calls the
+/// function with inputs its `requires` allows, which compares it with `f`
+/// (see `check_program_with`), without a test written for it.
+fn add_same_as_tests(program: &mut ast::Program) {
+    use ast::{Expr, ExprKind, Stmt};
+    let own = arbitrary_types(program);
     let mut tests = Vec::new();
     for item in &program.items {
         let ast::Item::Fn(f) = item else { continue };
@@ -370,7 +379,7 @@ fn add_same_as_tests(program: &mut ast::Program) {
             && f.generics.is_empty()
             && f.effects.is_empty()
             && f.params.iter().all(|p| {
-                p.name.starts_with(|c: char| c.is_ascii_lowercase()) && generated(&p.ty, &own)
+                p.name.starts_with(|c: char| c.is_ascii_lowercase()) && generated_type(&p.ty, &own)
             });
         if !simple {
             continue;
@@ -425,6 +434,141 @@ fn add_same_as_tests(program: &mut ast::Program) {
                 .iter()
                 .map(|p| ast::Param { span, ..p.clone() })
                 .collect(),
+            ret: None,
+            effects: Vec::new(),
+            contracts: Vec::new(),
+            test: Some(name),
+            body: at(ExprKind::Block(ast::Block {
+                stmts,
+                tail: None,
+                span,
+            })),
+            span,
+        }));
+    }
+    program.items.extend(tests);
+}
+
+/// A test for each `cost` of the main package (SPEC §7.1, `cost`): it calls
+/// the function with inputs of three sizes and `assert_scales` decides
+/// whether its work grows as the clause says:
+///
+/// ```text
+/// test "cost n * log(n) where n = xs.len(): sort" {
+///   gen_once()
+///   let other: T = gen_input("other")
+///   assert_scales(GrowsNLogN, from: 64, make: fn(size: Int) -> Array[Int] { gen_sized_array(size) },
+///     run: fn(xs: Array[Int]) { sort(xs, other) })
+/// }
+/// ```
+///
+/// A type parameter is `Int` there. The other parameters are made once,
+/// from their types; a function with one whose type has no `Arbitrary` is
+/// not measured.
+fn add_cost_tests(program: &mut ast::Program) {
+    use ast::{Expr, ExprKind, Stmt, TypeExpr};
+    fn ints(t: &TypeExpr, generics: &[String]) -> TypeExpr {
+        match t {
+            TypeExpr::Named(n, args, span) if args.is_empty() && generics.contains(n) => {
+                TypeExpr::Named("Int".into(), Vec::new(), *span)
+            }
+            TypeExpr::Named(n, args, span) => TypeExpr::Named(
+                n.clone(),
+                args.iter().map(|a| ints(a, generics)).collect(),
+                *span,
+            ),
+            other => other.clone(),
+        }
+    }
+    let own = arbitrary_types(program);
+    let mut tests = Vec::new();
+    for item in &program.items {
+        let ast::Item::Fn(f) = item else { continue };
+        let Some(c) = f
+            .contracts
+            .iter()
+            .find(|c| c.kind == ast::ContractKind::Cost)
+        else {
+            continue;
+        };
+        let Ok(cost) = cost::read(f, c) else { continue };
+        let types: Vec<TypeExpr> = f.params.iter().map(|p| ints(&p.ty, &f.generics)).collect();
+        let simple = f.package.is_empty()
+            && !f.prelude
+            && f.owner.is_none()
+            && types.iter().all(|t| generated_type(t, &own));
+        if !simple {
+            continue;
+        }
+        let span = c.span;
+        let at = |kind| Expr { kind, span };
+        let call = |name: &str, args: Vec<Expr>| at(ExprKind::Call(name.into(), args));
+        let text = |t: &str| at(ExprKind::Str(t.into()));
+        let mut stmts = vec![Stmt::Expr(call("gen_once", Vec::new()))];
+        for (i, p) in f.params.iter().enumerate() {
+            if i != cost.param {
+                stmts.push(Stmt::Let {
+                    name: p.name.clone(),
+                    mutable: false,
+                    ty: Some(types[i].clone()),
+                    value: call("gen_input", vec![text(&p.name)]),
+                    span,
+                });
+            }
+        }
+        let sized = &types[cost.param];
+        let size = at(ExprKind::Var("size".into()));
+        let made = match sized {
+            TypeExpr::Named(n, _, _) if n == "Array" => call("gen_sized_array", vec![size]),
+            TypeExpr::Named(n, _, _) if n == "List" => call("gen_sized_list", vec![size]),
+            TypeExpr::Named(n, _, _) if n == "String" => call("gen_sized_string", vec![size]),
+            _ => size,
+        };
+        let lambda = |param: (&str, TypeExpr), ret: Option<TypeExpr>, body: Expr| {
+            at(ExprKind::Lambda {
+                params: vec![(param.0.into(), Some(param.1), span)],
+                ret,
+                effects: Vec::new(),
+                body: Box::new(body),
+            })
+        };
+        let make = lambda(
+            ("size", TypeExpr::Named("Int".into(), Vec::new(), span)),
+            Some(sized.clone()),
+            made,
+        );
+        let args = f
+            .params
+            .iter()
+            .map(|p| at(ExprKind::Var(p.name.clone())))
+            .collect();
+        let run = lambda(
+            (&f.params[cost.param].name, sized.clone()),
+            None,
+            call(&f.name, args),
+        );
+        let from = at(ExprKind::Int(64));
+        stmts.push(Stmt::Expr(at(ExprKind::Call(
+            "assert_scales".into(),
+            vec![
+                at(ExprKind::Ctor(cost.growth.into(), Vec::new())),
+                at(ExprKind::Labelled("from".into(), Box::new(from))),
+                at(ExprKind::Labelled("make".into(), Box::new(make))),
+                at(ExprKind::Labelled("run".into(), Box::new(run))),
+            ],
+        ))));
+        let name = format!("cost {}: {}", c.text, f.name);
+        tests.push(ast::Item::Fn(ast::FnDecl {
+            prelude: false,
+            attrs: Vec::new(),
+            package: String::new(),
+            name: format!("test {name:?}"),
+            generics: Vec::new(),
+            bounds: Vec::new(),
+            owner: None,
+            effect_params: Vec::new(),
+            public: false,
+            params: Vec::new(),
             ret: None,
             effects: Vec::new(),
             contracts: Vec::new(),

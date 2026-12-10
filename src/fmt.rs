@@ -533,9 +533,13 @@ impl Formatter {
             | Tok::Decreases
             | Tok::Where
             | Tok::With => true,
-            // A function's `same as f`, as its `requires`.
+            // A function's `same as f` and `cost`, as its `requires`.
             Tok::Lower(w) if w == "same" => {
                 next.is_some_and(|n| matches!(&n.tok, Tok::Lower(w) if w == "as"))
+            }
+            // Not `cost = ...` or `cost.f()`, which are statements.
+            Tok::Lower(w) if w == "cost" => {
+                next.is_some_and(|n| matches!(&n.tok, Tok::Lower(_) | Tok::Int(_)))
             }
             Tok::Dot => next.is_some_and(|n| matches!(n.tok, Tok::Lower(_))),
             // The `*` before labelled parameters, not a product.

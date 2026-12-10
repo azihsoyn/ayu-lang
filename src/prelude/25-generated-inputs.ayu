@@ -9,6 +9,10 @@
 // elsewhere the host stops the program.
 extern "ayu:gen" fn gen_draw(below: Int) -> Int
 
+// This test is run once, with the inputs it makes, and not shrunk: one
+// that measures `cost`, whose inputs only need a size.
+extern "ayu:gen" fn gen_once()
+
 // Whether the host wants the inputs' text: when it shows a failure.
 extern "ayu:gen" fn gen_showing() -> Bool
 
@@ -161,6 +165,29 @@ fn gen_array[T: Arbitrary]() -> Array[T] {
     a = a.push(T.arbitrary())
   }
   a
+}
+
+// Inputs of a size, for `cost`: `n` elements or characters.
+fn gen_sized_array[T: Arbitrary](n: Int) -> Array[T] {
+  var a: Array[T] = Array.with_capacity(n)
+  while a.len() < n {
+    a = a.push(T.arbitrary())
+  }
+  a
+}
+
+fn gen_sized_list[T: Arbitrary](n: Int) -> List[T] {
+  let a: Array[T] = gen_sized_array(n)
+  a.to_list()
+}
+
+fn gen_sized_string(n: Int) -> String {
+  let a: Array[Char] = gen_sized_array(n)
+  var s = ""
+  for c in a {
+    s = s + c.to_string()
+  }
+  s
 }
 
 impl[T: Arbitrary] Arbitrary for List[T] {

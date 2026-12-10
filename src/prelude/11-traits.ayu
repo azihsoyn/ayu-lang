@@ -73,6 +73,10 @@ impl Add for Float { fn add(self, other: Float) -> Float = self + other }
 impl Sub for Float { fn sub(self, other: Float) -> Float = self - other }
 impl Mul for Float { fn mul(self, other: Float) -> Float = self * other }
 impl Neg for Float { fn neg(self) -> Float = -self }
+impl Add for Float32 { fn add(self, other: Float32) -> Float32 = self + other }
+impl Sub for Float32 { fn sub(self, other: Float32) -> Float32 = self - other }
+impl Mul for Float32 { fn mul(self, other: Float32) -> Float32 = self * other }
+impl Neg for Float32 { fn neg(self) -> Float32 = -self }
 
 // A template literal, `t"a ${x} b"`, where a type `R` is expected, is
 // `R.from_template(["a ", " b"], [x.hole()])`: `R` implements `Template[P]`
@@ -105,6 +109,7 @@ trait Hole[P] {
 
 impl Eq for Int { fn eq(self, other: Int) -> Bool = self == other }
 impl Eq for Float { fn eq(self, other: Float) -> Bool = self == other }
+impl Eq for Float32 { fn eq(self, other: Float32) -> Bool = self == other }
 impl Eq for Char { fn eq(self, other: Char) -> Bool = self == other }
 impl Eq for Bool { fn eq(self, other: Bool) -> Bool = self == other }
 impl Eq for String { fn eq(self, other: String) -> Bool = self == other }
@@ -121,6 +126,12 @@ impl Ord for Float {
   fn min(self, other: Float) -> Float = self.raw_min(other)
   fn max(self, other: Float) -> Float = self.raw_max(other)
 }
+impl Ord for Float32 {
+  fn compare(self, other: Float32) -> Int = if self < other { -1 } else if self > other { 1 } else { 0 }
+  // IEEE 754's, as `Float`'s.
+  fn min(self, other: Float32) -> Float32 = self.raw_min(other)
+  fn max(self, other: Float32) -> Float32 = self.raw_max(other)
+}
 impl Ord for Char {
   fn compare(self, other: Char) -> Int = if self < other { -1 } else if self > other { 1 } else { 0 }
 }
@@ -132,6 +143,7 @@ impl Ord for String {
 
 impl Show for Int { fn to_string(self) -> String = "${self}" }
 impl Show for Float { fn to_string(self) -> String = "${self}" }
+impl Show for Float32 { fn to_string(self) -> String = "${self}" }
 impl Show for Char { fn to_string(self) -> String = "${self}" }
 impl Show for Bool { fn to_string(self) -> String = "${self}" }
 impl Show for () { fn to_string(self) -> String = "()" }

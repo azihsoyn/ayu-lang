@@ -206,7 +206,7 @@ impl<'a> Gen<'a> {
         let kind = self.types.borrow().kind(ty).clone();
         let simple = match &kind {
             TyKind::Int => Some(Shape::Int),
-            TyKind::Float => Some(Shape::Float),
+            TyKind::Float | TyKind::Float32 => Some(Shape::Float),
             TyKind::Bool => Some(Shape::Bool),
             TyKind::Char => Some(Shape::Char),
             TyKind::Str => Some(Shape::Str),

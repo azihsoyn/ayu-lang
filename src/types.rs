@@ -17,6 +17,9 @@ pub enum TyKind {
     Char,
     Bool,
     Unit,
+    /// IEEE 754 single precision: half the memory of a `Float` in an
+    /// array, and four to a vector instruction.
+    Float32,
     /// Immutable UTF-8 text.
     Str,
     /// The type of expressions that never produce a value (`return`, ...).
@@ -50,6 +53,7 @@ impl Types {
     pub const CHAR: Ty = Ty(8);
     /// The built-in `Bytes` (ADT 7 in the type checker).
     pub const BYTES: Ty = Ty(9);
+    pub const FLOAT32: Ty = Ty(10);
 
     pub fn new() -> Self {
         let mut t = Types {
@@ -67,6 +71,7 @@ impl Types {
             TyKind::Float,
             TyKind::Char,
             TyKind::Adt(7, Vec::new()),
+            TyKind::Float32,
         ] {
             t.intern(k);
         }

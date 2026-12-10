@@ -20,6 +20,7 @@ use super::*;
 pub(super) enum Receiver {
     Int,
     Float,
+    Float32,
     Char,
     Bool,
     String,
@@ -40,6 +41,7 @@ impl Receiver {
         Some(match self {
             Receiver::Int => "int",
             Receiver::Float => "float",
+            Receiver::Float32 => "float32",
             Receiver::Char => "char",
             Receiver::String => "string",
             Receiver::Array => "array",
@@ -55,7 +57,12 @@ impl Receiver {
     fn primitive(self) -> bool {
         matches!(
             self,
-            Receiver::Int | Receiver::Float | Receiver::Char | Receiver::Bool | Receiver::String
+            Receiver::Int
+                | Receiver::Float
+                | Receiver::Float32
+                | Receiver::Char
+                | Receiver::Bool
+                | Receiver::String
         )
     }
 }
@@ -140,6 +147,7 @@ const fn private(on: Receiver, name: &'static str, access: Access, op: Op) -> Me
 
 const INT: &[Ty] = &[Types::INT];
 const FLOAT: &[Ty] = &[Types::FLOAT];
+const FLOAT32: &[Ty] = &[Types::FLOAT32];
 
 use Receiver as R;
 
@@ -151,6 +159,12 @@ const METHODS: &[Method] = &[
         "to_float",
         "to_float()",
         Op::Num(NumOp::IntToFloat, &[], Types::FLOAT),
+    ),
+    m(
+        R::Int,
+        "to_float32",
+        "to_float32()",
+        Op::Num(NumOp::IntToFloat32, &[], Types::FLOAT32),
     ),
     // `+`, `-` and `*` fail on overflow; these wrap around on purpose
     // (hashes, checksums, random number generators).
@@ -310,6 +324,68 @@ const METHODS: &[Method] = &[
         Access::Prelude,
         Op::Num(NumOp::Max, FLOAT, Types::FLOAT),
     ),
+    // `Float32`: what is one instruction with one result. The rest of
+    // `Float`'s (`sin`, `pow`, ...) is reached by `to_float()`.
+    m(
+        R::Float,
+        "to_float32",
+        "to_float32()",
+        Op::Num(NumOp::FloatToFloat32, &[], Types::FLOAT32),
+    ),
+    m(
+        R::Float32,
+        "to_float",
+        "to_float()",
+        Op::Num(NumOp::Float32ToFloat, &[], Types::FLOAT),
+    ),
+    m(
+        R::Float32,
+        "to_int",
+        "to_int()",
+        Op::Num(NumOp::FloatToInt, &[], Types::INT),
+    ),
+    m(
+        R::Float32,
+        "floor",
+        "floor()",
+        Op::Num(NumOp::Floor, &[], Types::FLOAT32),
+    ),
+    m(
+        R::Float32,
+        "ceil",
+        "ceil()",
+        Op::Num(NumOp::Ceil, &[], Types::FLOAT32),
+    ),
+    m(
+        R::Float32,
+        "trunc",
+        "trunc()",
+        Op::Num(NumOp::Trunc, &[], Types::FLOAT32),
+    ),
+    m(
+        R::Float32,
+        "sqrt",
+        "sqrt()",
+        Op::Num(NumOp::Sqrt, &[], Types::FLOAT32),
+    ),
+    m(
+        R::Float32,
+        "abs",
+        "abs()",
+        Op::Num(NumOp::Abs, &[], Types::FLOAT32),
+    ),
+    private(
+        R::Float32,
+        "raw_min",
+        Access::Prelude,
+        Op::Num(NumOp::Min, FLOAT32, Types::FLOAT32),
+    ),
+    private(
+        R::Float32,
+        "raw_max",
+        Access::Prelude,
+        Op::Num(NumOp::Max, FLOAT32, Types::FLOAT32),
+    ),
     m(
         R::Char,
         "to_int",
@@ -404,6 +480,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         Some(match ty {
             Types::INT => R::Int,
             Types::FLOAT => R::Float,
+            Types::FLOAT32 => R::Float32,
             Types::CHAR => R::Char,
             Types::BOOL => R::Bool,
             Types::STRING => R::String,

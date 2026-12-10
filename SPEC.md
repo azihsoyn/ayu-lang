@@ -458,6 +458,48 @@ has a point or an exponent (`2.0`, `1.0e-6`, `1.5e20`); scientific form is used 
 of ten in double-double arithmetic, so no digit is off), not imported from the host, so
 imports stay exactly the program's capabilities. Not yet: parsing text to `Float`.
 
+**`Float32` implemented:** IEEE 754 single precision, for numbers kept by the million
+(an embedding, a matrix of weights, samples of sound), where half the memory matters more
+than the digits. There is no literal of its own: a float literal is a `Float32` where one
+is expected (`let x: Float32 = 0.1`, an argument, a field, the other side of a `Float32`'s
+`+`) and a `Float` everywhere else, and it is then the `Float32` nearest to what is
+written. Nothing converts unasked: `n.to_float32()` on an `Int` (rounded once, to the
+nearest) and on a `Float` (to the nearest; beyond the range, `inf`), `x.to_float()` (the
+same number, always), `x.to_int()` (as a `Float`'s). `+ - * /`, comparisons, `==`, unary
+`-`, and `floor()`, `ceil()`, `trunc()`, `round()`, `sqrt()`, `abs()`, `min(y)`, `max(y)`
+give the bits a single-precision machine gives; for the rest of `Float`'s (`sin`, `pow`,
+...), convert. Its text is the fewest digits that read back as the same `Float32`, in
+`Float`'s form (`0.1`, `2.0`, `1.0e-6`).
+
+```ayu run
+fn norm(v: Array[Float32]) -> Float32 {
+  var sum: Float32 = 0.0
+  for x in v { sum = sum + x * x }
+  sum.sqrt()
+}
+
+pub fn main() with Stdio {
+  let x: Float32 = 0.1
+  print(x)
+  print(x.to_float())
+  print(16777217.to_float32())
+  print(norm([0.6, 0.8]))
+  print("${x + 0.2 == 0.3}")
+}
+```
+
+```output
+0.1
+0.100000001490116
+16777216.0
+1.0
+true
+```
+
+A `Float32` is not yet smaller in memory than a `Float` *(later: four bytes an element in
+an `Array[Float32]`, and four elements to a vector instruction in `map`)*, it is not yet
+read from text or JSON *(later)*, and the verifier knows nothing about it, as with `Float`.
+
 **`BigInt` and `Decimal` (implemented).** Exact numbers, for money and for integers that
 do not fit 64 bits. Both are structs of the prelude, written in Ayu, so they work wherever
 the Wasm module runs (`ayu run`, the playground, an `--exe`) with no import from the host.

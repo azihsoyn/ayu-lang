@@ -146,7 +146,18 @@ fn write_new_file(output: &Path, bytes: &[u8]) -> Result<()> {
     written
 }
 
-fn build_exe(wasm: &[u8], runner: Option<PathBuf>, output: &Path, debug: bool) -> Result<()> {
+/// Writes `wasm` as an executable: `runner` with the program's code after
+/// it. `untraced` is the program built again without trace points, when `wasm`
+/// has them: what greent's code is compiled from, since a run that traces
+/// never goes to greent, and the trace points cost a call-heavy program a
+/// quarter of its time though off.
+fn build_exe(
+    wasm: &[u8],
+    untraced: Option<&[u8]>,
+    runner: Option<PathBuf>,
+    output: &Path,
+    debug: bool,
+) -> Result<()> {
     use ayu::exe::{self, Kind, Precompiled, RunnerInfo};
     let runner = match runner {
         Some(r) => r,
@@ -219,8 +230,12 @@ fn build_exe(wasm: &[u8], runner: Option<PathBuf>, output: &Path, debug: bool) -
                 // A module with threads also for greent, which runs its tasks
                 // as green threads; the other code serves AYU_RUNTIME=threads
                 // and a traced run (SPEC §12.9).
+                // A runner that reads the sites of greent's own module gets
+                // the one without trace points there.
+                let green = untraced.filter(|_| info.greent_sites);
                 let greent = if ayu::runtime::runs_on_greent(wasm) {
-                    ayu::runtime::precompile_greent(wasm, &info.target).map(Some)
+                    ayu::runtime::precompile_greent(green.unwrap_or(wasm), &info.target)
+                        .map(|code| Some((code, green.map(exe::custom_sections))))
                 } else {
                     Ok(None)
                 };
@@ -237,7 +252,8 @@ fn build_exe(wasm: &[u8], runner: Option<PathBuf>, output: &Path, debug: bool) -
                     let payload = Precompiled {
                         threaded,
                         sites: &sites,
-                        greent: greent.as_deref(),
+                        greent: greent.as_ref().map(|(code, _)| code.as_slice()),
+                        greent_sites: greent.as_ref().and_then(|(_, sites)| sites.as_deref()),
                         code: &code,
                         net,
                         fs,
@@ -401,15 +417,23 @@ fn real_main() -> Result<()> {
                 [flag, out] if flag == "-o" => PathBuf::from(out),
                 _ => bail!("{USAGE}"),
             };
-            let wasm = compile_file(
-                input,
-                codegen::Options {
-                    // Pages do not trace yet.
-                    trace: trace && !web,
-                    ..codegen::Options::default()
-                },
-                verify,
-            )?;
+            let options = codegen::Options {
+                // Pages do not trace yet.
+                trace: trace && !web,
+                ..codegen::Options::default()
+            };
+            // An executable's code for greent is of the program without
+            // trace points (see `build_exe`).
+            let mut builds = vec![options];
+            if exe && options.trace {
+                builds.push(codegen::Options {
+                    trace: false,
+                    ..options
+                });
+            }
+            let mut built = compile_file_each(input, &builds, verify)?.into_iter();
+            let wasm = built.next().expect("the first build");
+            let untraced = built.next();
             if web {
                 ayu::web::check(&wasm).map_err(|e| anyhow::anyhow!("{input}: {e}"))?;
                 let name = Path::new(input)
@@ -425,7 +449,13 @@ fn real_main() -> Result<()> {
                 return Ok(());
             }
             if exe {
-                return build_exe(&wasm, runner, &output, debug.unwrap_or(false));
+                return build_exe(
+                    &wasm,
+                    untraced.as_deref(),
+                    runner,
+                    &output,
+                    debug.unwrap_or(false),
+                );
             }
             std::fs::write(&output, wasm)
                 .with_context(|| format!("writing {}", output.display()))?;
@@ -1749,6 +1779,16 @@ fn run_model(cmd: &str, prompt: &str) -> Result<String, String> {
 /// Compiles the program at `path`. With `verify`, the contract checks that
 /// `ayu check --verify` proves are left out.
 fn compile_file(path: &str, options: codegen::Options, verify: bool) -> Result<Vec<u8>> {
+    Ok(compile_file_each(path, &[options], verify)?.remove(0))
+}
+
+/// [`compile_file`] for each of `options`: one program, checked (and
+/// verified) once, as that many modules.
+fn compile_file_each(
+    path: &str,
+    options: &[codegen::Options],
+    verify: bool,
+) -> Result<Vec<Vec<u8>>> {
     let program = if verify {
         let mut files = Vec::new();
         let mut outcome = Ok((0, 0, 0));
@@ -1774,7 +1814,10 @@ fn compile_file(path: &str, options: codegen::Options, verify: bool) -> Result<V
             h.span.line, h.span.col, h.name
         );
     }
-    with_limits(path, &program, ayu::generate_with(&program, options))
+    options
+        .iter()
+        .map(|o| with_limits(path, &program, ayu::generate_with(&program, *o)))
+        .collect()
 }
 
 /// The module with the `[net]` and the `[fs]` of the program's `ayu.toml`

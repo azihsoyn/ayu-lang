@@ -59,6 +59,9 @@ pub struct StructDecl {
   // `derives Eq, Show`: traits to implement from the fields.
   derives: List[Name]
   fields: List[Field]
+  // `where cond` after the fields: what holds of every value of the type,
+  // one clause for each part joined by `&&`. The parser adds a function that checks them (`invariant_fn`).
+  invariants: List[Contract]
   attrs: List[Attribute]
   // For `struct NewUser = User omit(id)`: where its fields come from. The
   // parser leaves `fields` empty; `selfhost/typeck/derived.ayu` fills them in

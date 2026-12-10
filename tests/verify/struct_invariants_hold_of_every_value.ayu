@@ -1,0 +1,41 @@
+// A struct's `where` clause (SPEC §4, "Invariants") is a goal where a value
+// is built, one for each part joined by `&&`, and known of each value whose
+// fields are read.
+
+struct Bits {
+  bit: Int
+  total: Int
+  limit: Int
+} where 0 <= bit && bit < 8
+  && 0 <= total && total <= limit
+
+fn start(limit: Int) -> Bits
+  requires limit >= 0
+= Bits { bit: 0, total: 0, limit: limit }
+
+// Each built value meets them, given that `b` does.
+fn step(b: Bits) -> Bits {
+  if b.bit == 7 {
+    Bits { bit: 0, total: b.total, limit: b.limit }
+  } else {
+    Bits { bit: b.bit + 1, total: b.total, limit: b.limit }
+  }
+}
+
+fn left(b: Bits) -> Int
+  ensures result >= 0
+= b.limit - b.total
+
+fn mask(b: Bits) -> Int
+  ensures result >= 1 && result <= 128
+= 1.shift_left(b.bit)
+
+fn uses() -> Int = left(step(start(10))) + mask(start(3))
+
+// Wrong: `n` may be 8, and `total` may pass `limit`.
+
+fn any_bit(n: Int) -> Bits
+  requires n >= 0
+= Bits { bit: n, total: 0, limit: 0 }
+
+fn more(b: Bits) -> Bits = Bits { bit: b.bit, total: b.total + 1, limit: b.limit }

@@ -357,12 +357,13 @@ fn dump_item(item: &Item) -> String {
                 format!("(from {parts} {})", x.partial)
             });
             format!(
-                "(struct{} {} {} {} {} {fields} {} {derivation})",
+                "(struct{} {} {} {} {} {fields} {} {} {derivation})",
                 at(d.span),
                 d.name,
                 d.public,
                 list(&d.generics, String::clone),
                 list(&d.derives, name),
+                list(&d.invariants, dump_contract),
                 list(&d.attrs, dump_attr)
             )
         }
@@ -762,6 +763,8 @@ fn parser_agrees_on_edge_cases() {
         "pub opaque struct Admin { id: Int }\nopaque enum Role { Owner }\npub opaque linear struct Tx { id: Int }",
         "pub struct User { name: String, private hash: Int, @json(rename = \"p\") private private: Int }",
         "struct P { private: Int }\nopaque fn f() = 1",
+        "pub opaque struct R[T] {\n  bit: Int\n  total: Int, limit: Int\n} where 0 <= bit && bit < 8\n  && f(total, [limit && 1]) && total >= 0\nstruct S { a: Int } where a > 0 || a < -1 && a != 3\nstruct T { a: Int } where (a > 0 || a < -1) && a |> g\nstruct U { a: Int } where a > 0 &&",
+        "struct Q { a: Int } where\nstruct W { a: Int } where a &&& b",
         // capabilities of the program's own
         "pub capability AllTenants\ncapability Audit\nfn f() with AllTenants, Audit, e = ()",
         "import \"lib\"\nfn f() with lib.AllTenants = ()",

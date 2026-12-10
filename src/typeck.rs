@@ -1723,6 +1723,9 @@ struct Globals<'a> {
     /// Constructor name -> (enum index, variant index).
     ctors: HashMap<String, (usize, usize)>,
     fn_names: HashMap<String, usize>,
+    /// A struct with `invariant` clauses -> the function that checks them
+    /// (see [`crate::ast::invariant_fn`]), which each value built is passed to.
+    invariants: HashMap<usize, String>,
     sigs: Vec<FnSig<'a>>,
     traits: Vec<TraitDef>,
     trait_names: HashMap<String, usize>,
@@ -2594,6 +2597,7 @@ fn declare<'a>(program: &'a Program, types: &mut Types) -> Result<Globals<'a>, C
         insides: HashMap::new(),
         newtypes: HashSet::new(),
         fn_names: HashMap::new(),
+        invariants: HashMap::new(),
         sigs: Vec::new(),
         traits: Vec::new(),
         trait_names: HashMap::new(),
@@ -2847,6 +2851,27 @@ fn declare<'a>(program: &'a Program, types: &mut Types) -> Result<Globals<'a>, C
                 }
                 let idx = g.type_names[&s.name];
                 g.adts[idx].kind = AdtKind::Struct { fields };
+                if let Some(c) = s.invariants.first() {
+                    // Built only where the invariant is checked: in its
+                    // package.
+                    if s.public && !g.insides.get(&idx).is_some_and(|i| i.opaque) {
+                        return Err(CompileError::new(
+                            c.span,
+                            format!(
+                                "'{}' is public, so other packages build it, where its `where` clause is not checked; make it `pub opaque struct`, or not public",
+                                s.name
+                            ),
+                        ));
+                    }
+                    let bare = s.name.rsplit([':', '.']).next().unwrap_or(&s.name);
+                    let f = crate::ast::invariant_fn(bare);
+                    let f = if s.package.is_empty() {
+                        f
+                    } else {
+                        format!("{}:{f}", s.package)
+                    };
+                    g.invariants.insert(idx, f);
+                }
             }
             Item::Enum(e) => {
                 let ptys = param_tys(types, e.generics.len());
@@ -7182,6 +7207,64 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         ))
     }
 
+    /// A struct value built of `fields`, passed to the function that checks
+    /// its invariants where it has some: `{ let a = ...; let b = ...;
+    /// invariant S(a, b); S { a, b } }`. The values are passed, not the
+    /// struct's fields, which the verifier reads as meeting the invariants.
+    fn checked(
+        &mut self,
+        adt: usize,
+        ty: Ty,
+        fields: Vec<TExpr>,
+        span: Span,
+    ) -> Result<TExpr, CompileError> {
+        let alloc = |this: &mut Self, fields| {
+            let tmp = this.new_local(ty, None, span);
+            TExpr {
+                kind: TExprKind::Alloc {
+                    tmp,
+                    tag: None,
+                    fields,
+                },
+                ty,
+                span,
+            }
+        };
+        let Some(check) = self.g.invariants.get(&adt).cloned() else {
+            return Ok(alloc(self, fields));
+        };
+        let ex = |kind| Expr { kind, span };
+        self.cur.scopes.push(HashMap::new());
+        let mut stmts = Vec::new();
+        let mut args = Vec::new();
+        let mut values = Vec::new();
+        for (i, v) in fields.into_iter().enumerate() {
+            let name = format!("?field {i}");
+            let (vty, vspan) = (v.ty, v.span);
+            let l = self.declare(&name, vty, false, vspan);
+            stmts.push(TExpr {
+                kind: TExprKind::SetLocal(l, Box::new(v)),
+                ty: Types::UNIT,
+                span: vspan,
+            });
+            args.push(ex(ExprKind::Var(name)));
+            values.push(TExpr {
+                kind: TExprKind::Local(l),
+                ty: vty,
+                span: vspan,
+            });
+        }
+        let call = self.expr(&ex(ExprKind::Call(check, args)));
+        self.cur.scopes.pop();
+        stmts.push(call?);
+        let value = alloc(self, values);
+        Ok(TExpr {
+            kind: TExprKind::Block(stmts, Some(Box::new(value))),
+            ty,
+            span,
+        })
+    }
+
     fn new_local(&mut self, ty: Ty, name: Option<&str>, span: Span) -> u32 {
         self.cur.local_types.push(ty);
         self.cur.local_info.push((name.map(str::to_string), span));
@@ -8057,16 +8140,8 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 if let Some(i) = values.iter().position(Option::is_none) {
                     return self.err(span, format!("missing field '{}' in '{name}'", fields[i].0));
                 }
-                let tmp = self.new_local(ty, None, span);
                 let fields = values.into_iter().map(Option::unwrap).collect();
-                (
-                    TExprKind::Alloc {
-                        tmp,
-                        tag: None,
-                        fields,
-                    },
-                    ty,
-                )
+                return self.checked(adt, ty, fields, span);
             }
             ExprKind::Field(obj, fname) => {
                 let obj = self.expr(obj)?;

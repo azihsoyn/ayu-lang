@@ -1741,6 +1741,13 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
 /// names it. An `assert_eq` is described without the values it compared.
 pub fn failure_text(kind: &str, func: &str, line: usize, col: usize, text: &str) -> String {
     let at = format!("{line}:{col}");
+    // A struct's invariant, which the function named for it requires.
+    let bare = func.rsplit(':').next().unwrap_or(func);
+    if kind == "requires"
+        && let Some(ty) = bare.strip_prefix(&crate::ast::invariant_fn(""))
+    {
+        return format!("invariant failed at {at}: a '{ty}' was built that breaks {text}");
+    }
     match kind {
         "requires" => format!(
             "precondition failed at {at}: '{func}' requires {text}; the caller passed arguments that break it"

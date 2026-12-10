@@ -244,7 +244,11 @@ pub fn parse_versioned(
             let derived = match &item {
                 // A derived struct's fields are not known yet (`crate::derived`).
                 Item::Struct(s) if s.derivation.is_some() => Vec::new(),
-                Item::Struct(s) => crate::derive::for_struct(s, &p.packages)?,
+                Item::Struct(s) => {
+                    let mut items = crate::derive::for_struct(s, &p.packages)?;
+                    items.extend(invariant_fn(s));
+                    items
+                }
                 Item::Enum(e) => crate::derive::for_enum(e, &p.packages)?,
                 _ => Vec::new(),
             };
@@ -254,6 +258,55 @@ pub fn parse_versioned(
         p.skip_semis();
     }
     Ok(Program { imports, items })
+}
+
+/// For a struct with a `where` clause: the function each value built is
+/// passed to, its fields one parameter each, which `requires` them. So they
+/// are checked as any `requires` is: proved by the verifier where it can,
+/// and at run time where it does not.
+fn invariant_fn(s: &StructDecl) -> Option<Item> {
+    if s.invariants.is_empty() {
+        return None;
+    }
+    let params = s
+        .fields
+        .iter()
+        .map(|f| Param {
+            name: f.name.clone(),
+            ty: f.ty.clone(),
+            span: f.span,
+            labelled: false,
+        })
+        .collect();
+    let contracts = s
+        .invariants
+        .iter()
+        .map(|c| Contract {
+            kind: ContractKind::Requires,
+            ..c.clone()
+        })
+        .collect();
+    Some(Item::Fn(FnDecl {
+        name: crate::ast::invariant_fn(&s.name),
+        generics: s.generics.clone(),
+        bounds: s.generics.iter().map(|_| Vec::new()).collect(),
+        owner: None,
+        effect_params: Vec::new(),
+        public: false,
+        params,
+        ret: None,
+        effects: Vec::new(),
+        contracts,
+        test: None,
+        prelude: false,
+        attrs: Vec::new(),
+        package: String::new(),
+        body: Expr {
+            kind: ExprKind::Unit,
+            span: s.span,
+        },
+        span: s.span,
+    }))
 }
 
 /// The attributes there are (SPEC §4, attributes).
@@ -1236,6 +1289,11 @@ impl Parser<'_> {
             self.skip_separators();
         }
         self.bump();
+        let invariants = if self.peek() == &Tok::Where {
+            self.struct_where()?
+        } else {
+            Vec::new()
+        };
         Ok(StructDecl {
             name,
             public: false,
@@ -1243,10 +1301,55 @@ impl Parser<'_> {
             generics,
             derives,
             fields,
+            invariants,
             attrs,
             derivation: None,
             span,
         })
+    }
+
+    /// `where cond` after a struct's fields: what holds of every value of it.
+    /// A condition joined by `&&` at its top is its parts, each a clause of
+    /// its own (checked, and reported, on its own); one with `||`, `|>` or
+    /// `..` at its top is one.
+    fn struct_where(&mut self) -> PResult<Vec<Contract>> {
+        let span = self.bump().span;
+        // Whether the clause, to the end of its line, has such an operator
+        // outside brackets.
+        let mut depth = 0usize;
+        let mut whole = false;
+        for t in &self.tokens[self.pos..] {
+            match t.tok {
+                Tok::LParen | Tok::LBracket | Tok::LBrace => depth += 1,
+                Tok::RParen | Tok::RBracket | Tok::RBrace => depth = depth.saturating_sub(1),
+                Tok::Semi | Tok::Eof if depth == 0 => break,
+                Tok::OrOr | Tok::Pipe | Tok::DotDot | Tok::DotDotEq if depth == 0 => whole = true,
+                _ => {}
+            }
+        }
+        if whole {
+            return Ok(vec![self.contract(ContractKind::Invariant, span, None)?]);
+        }
+        let saved = std::mem::replace(&mut self.no_struct, true);
+        let parts = self.nested(|p| {
+            let mut parts = Vec::new();
+            loop {
+                let (from, at) = (p.tokens[p.pos].start, p.span());
+                let expr = p.binary(2)?;
+                parts.push(Contract {
+                    kind: ContractKind::Invariant,
+                    expr,
+                    text: p.src[from..p.tokens[p.pos - 1].end].to_string(),
+                    span: at,
+                    visible_params: None,
+                });
+                if !p.eat(&Tok::AndAnd) {
+                    return Ok(parts);
+                }
+            }
+        });
+        self.no_struct = saved;
+        parts
     }
 
     /// `struct NewUser = User omit(id) derives Json`, after the name and its
@@ -1303,6 +1406,7 @@ impl Parser<'_> {
             generics,
             derives,
             fields: Vec::new(),
+            invariants: Vec::new(),
             attrs,
             derivation: Some(Derivation { parts, partial }),
             span,

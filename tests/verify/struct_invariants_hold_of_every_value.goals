@@ -1,0 +1,27 @@
+14:3: proved: 'Bits' invariant 0 <= bit (start)
+14:3: proved: 'Bits' invariant bit < 8 (start)
+14:3: proved: 'Bits' invariant 0 <= total (start)
+14:3: proved: 'Bits' invariant total <= limit (start)
+19:5: proved: 'Bits' invariant 0 <= bit (step)
+19:5: proved: 'Bits' invariant bit < 8 (step)
+19:5: proved: 'Bits' invariant 0 <= total (step)
+19:5: proved: 'Bits' invariant total <= limit (step)
+21:5: proved: 'Bits' invariant 0 <= bit (step)
+21:5: proved: 'Bits' invariant bit < 8 (step)
+21:5: proved: 'Bits' invariant 0 <= total (step)
+21:5: proved: 'Bits' invariant total <= limit (step)
+26:3: proved: ensures result >= 0 (left)
+30:3: proved: ensures result >= 1 && result <= 128 (mask)
+31:4: proved: `shift_left` shifts by 0 to 63 (mask)
+33:30: proved: 'start' requires limit >= 0 (uses)
+33:49: proved: 'start' requires limit >= 0 (uses)
+39:3: proved: 'Bits' invariant 0 <= bit (any_bit)
+39:3: might fail: 'Bits' invariant bit < 8 (any_bit), e.g. when ...
+39:3: proved: 'Bits' invariant 0 <= total (any_bit)
+39:3: proved: 'Bits' invariant total <= limit (any_bit)
+41:28: proved: 'Bits' invariant 0 <= bit (more)
+41:28: proved: 'Bits' invariant bit < 8 (more)
+41:28: proved: 'Bits' invariant 0 <= total (more)
+41:28: might fail: 'Bits' invariant total <= limit (more), e.g. when ...
+41:62: might trap: `+` overflows (more), e.g. when ...
+proved: 3 operation(s) do not overflow

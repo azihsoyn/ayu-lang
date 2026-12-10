@@ -67,7 +67,7 @@ pub fn dump_program(p: Program) -> String {
 
 fn dump_struct(d: StructDecl) -> String {
   let fields = list(d.fields, fn(f: Field) -> String { "(${f.name}${at(f.span)} ${dump_ty(f.ty)} ${list(f.attrs, dump_attr)})" })
-  "(struct${at(d.span)} ${d.name} ${d.public} ${list(d.generics, plain)} ${list(d.derives, name)} ${fields} ${list(d.attrs, dump_attr)} ${opt(d.derivation, dump_derivation)})"
+  "(struct${at(d.span)} ${d.name} ${d.public} ${list(d.generics, plain)} ${list(d.derives, name)} ${fields} ${list(d.invariants, dump_contract)} ${list(d.attrs, dump_attr)} ${opt(d.derivation, dump_derivation)})"
 }
 
 fn dump_derivation(d: Derivation) -> String {

@@ -536,6 +536,19 @@ impl Site {
             );
         }
 
+        // The playground page's app, built by `site/build.sh`:
+        // `ayu build site/play --target web`.
+        let play = target.join("site-play").join("play.wasm");
+        if play.is_file() {
+            fs::copy(&play, dir.join("play.wasm"))?;
+        } else {
+            println!(
+                "site/src: no app for the playground page at {} (site/build.sh builds it); \
+                 its editor will stay empty",
+                play.display()
+            );
+        }
+
         let mut examples = Vec::new();
         for path in sorted_entries(&self.root.join("examples"))? {
             if !has_extension(&path, "ayu") {

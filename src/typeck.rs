@@ -4178,16 +4178,29 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             ));
         }
         let ex = |kind| Expr { kind, span: at };
-        let args = self
+        let args: Vec<Expr> = self
             .decl
             .params
             .iter()
             .map(|p| ex(ExprKind::Var(p.name.clone())))
             .collect();
+        let result = || Box::new(ex(ExprKind::Var("result".into())));
+        let theirs = || Box::new(ex(ExprKind::Call(name.clone(), args.clone())));
+        let equal = ex(ExprKind::Binary(BinOp::Eq, result(), theirs()));
+        // NaN is not equal to itself: two NaNs are the same result.
+        if ret != Types::FLOAT && ret != Types::FLOAT32 {
+            return Ok(equal);
+        }
+        let nan = |x: Box<Expr>| ex(ExprKind::Binary(BinOp::Ne, x.clone(), x));
+        let both = ex(ExprKind::Binary(
+            BinOp::And,
+            Box::new(nan(result())),
+            Box::new(nan(theirs())),
+        ));
         Ok(ex(ExprKind::Binary(
-            BinOp::Eq,
-            Box::new(ex(ExprKind::Var("result".into()))),
-            Box::new(ex(ExprKind::Call(name.clone(), args))),
+            BinOp::Or,
+            Box::new(equal),
+            Box::new(both),
         )))
     }
 

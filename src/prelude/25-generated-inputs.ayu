@@ -85,6 +85,16 @@ impl Arbitrary for Float {
   fn written(self) -> String = "${self}"
 }
 
+impl Arbitrary for Float32 {
+  // As a `Float`, then the nearest `Float32`, and now and then the smallest
+  // one above 0.
+  fn arbitrary() -> Float32 {
+    let x = Float.arbitrary()
+    if gen_draw(16) == 15 { 1.0e-45 } else { x.to_float32() }
+  }
+  fn written(self) -> String = "${self}"
+}
+
 impl Arbitrary for Char {
   // Mostly a lowercase letter, sometimes other ASCII, now and then any.
   fn arbitrary() -> Char {

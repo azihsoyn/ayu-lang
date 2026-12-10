@@ -2356,6 +2356,12 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
   - `ayu test` runs both at each call, so every test that calls `sum` compares them:
     `not the same at 4:3: 'sum' gave another result than 'sum_reference' does for its
     arguments`.
+  - It also compares them without a test written for it: when each parameter's type
+    has `Arbitrary`, `ayu test` runs a `for` test (§12.2) named `same as sum_reference:
+    sum`, which calls `sum` with 100 inputs its `requires` allows and shows the smallest
+    one that differs (`for xs = [1]`). A function with a parameter of another type, a
+    method, or one in an imported package gets none.
+  - Two `Float` (or `Float32`) results are the same when they are equal or both NaN.
   - A build does not: computing the plain version beside the fast one is what the fast
     one is for avoiding. So it is not a run-time check, and the verifier does not assume
     it where the function is called. The plain version is not compiled into the build, and lint does
@@ -5425,7 +5431,7 @@ test "reads config" with Fs {          // tests declare their capabilities too
 
   - A type is given to a test by the prelude's `Arbitrary`: `fn arbitrary() -> Self`
     makes a value, and `fn written(self) -> String` writes it as a program would. `Int`,
-    `Float`, `Bool`, `Char`, `String`, `Array`, `List`, `Option`, `Result` and tuples of
+    `Float`, `Float32`, `Bool`, `Char`, `String`, `Array`, `List`, `Option`, `Result` and tuples of
     two or three have it; a program writes it for its own types, from those. Not having
     it is an error at the input: ``a `for` test's inputs are made from their types, and
     P does not implement 'Arbitrary', which says how``.

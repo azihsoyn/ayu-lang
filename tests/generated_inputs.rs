@@ -60,6 +60,10 @@ test "small" for x: Int, s: String {
   assert(x < 1000 || s.len() > 0)
 }
 
+test "small floats" for x: Float32 {
+  assert(x != x || x < 3.0)
+}
+
 test "pairs" for p: (Option[Bool], Char) {
   assert(p.0 != Some(true))
 }
@@ -70,6 +74,7 @@ test "pairs" for p: (Option[Bool], Char) {
         [
             Some(vec!["xs = [1, 0]".to_string()]),
             Some(vec!["x = 1000".to_string(), "s = \"\"".to_string()]),
+            Some(vec!["x = 3.0".to_string()]),
             Some(vec!["p = (Some(true), 'a')".to_string()]),
         ]
     );

@@ -4,6 +4,9 @@ use crate::error::Span;
 
 #[derive(Debug, Clone)]
 pub struct Program {
+    /// `@experimental(markup)` at the top of the file: the experimental
+    /// features it turns on for itself (SPEC §13.9), as written.
+    pub experimental: Vec<(String, Span)>,
     pub imports: Vec<Import>,
     pub items: Vec<Item>,
 }

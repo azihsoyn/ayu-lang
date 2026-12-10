@@ -305,7 +305,10 @@ two megabytes are cut into lines of 200 bytes in 0.33 ms, where a search byte by
 byte took 1.26 ms (`tests/str_find.rs`). `==` and the order of two strings (`<`,
 `compare`) also read 16 bytes at a time, and a string shorter than that in two reads of
 8 or of 4 bytes: two equal megabytes are compared in 0.1 ms where they took 0.7, and two
-header names in 1.6 ns where they took 2.8 (`tests/str_equal.rs`). Byte offsets can split a UTF-8 character; `Char`
+header names in 1.6 ns where they took 2.8 (`tests/str_equal.rs`). `split` by one byte
+(a path's `/`, a comma) counts the separators the same way, makes the array once with
+room for every part and cuts them in one go: a path of seven parts takes 62 ns where
+it took 107 (`tests/str_split.rs`). Byte offsets can split a UTF-8 character; `Char`
 iteration will give a safe way to walk text. A string is a pointer to `[0] len | [4..] UTF-8 bytes`, after the object
 header of §9. Literals sit in a data segment below the heap with a negative count, so they
 are never freed.

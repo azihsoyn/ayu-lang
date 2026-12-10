@@ -677,6 +677,10 @@ function applyOps(mount, ops, view) {
           node.appendChild(real);
         }
         break;
+      case "fill":
+        node.textContent = "";
+        for (const c of op.children) node.appendChild(c.real ?? create(c, view));
+        break;
       case "moves": {
         // Elements by address: those gone, then each move (an element, and
         // what it goes before, "" for the end), from the last.

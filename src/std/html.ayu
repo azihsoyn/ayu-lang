@@ -1375,7 +1375,23 @@ pub fn d_each[E, T, M](site: Int, list_reads: Int, items: Int, item: Int, equal:
           }
         }
         let same = removed.len() == 0 && n0 == n1 && look.len() == 0
-        if pre == n0 && n1 > n0 {
+        var kept = false
+        for o in from {
+          if o >= 0 {
+            kept = true
+          }
+        }
+        if !kept && n0 > 0 {
+          // Nothing stays: the element is emptied and filled again.
+          op_open("fill", parent)
+          var n = 0
+          for x in news {
+            let k = keys.get(n).unwrap_or("")
+            make((e1, x), join_at(here, k), k)
+            n = n + 1
+          }
+          dom_close()
+        } else if pre == n0 && n1 > n0 {
           // The old elements, in their order, then new ones: appended.
           op_open("append", parent)
           var n = n0

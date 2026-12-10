@@ -371,12 +371,33 @@ export function hostImports(print = console.log, view = null, eprint = console.e
     },
     "ayu:dom": {
       open: (tag) => {
-        const el = { tag: str(tag), attrs: {}, events: {}, children: [] };
-        top().children.push(el);
+        const t = str(tag);
+        const parent = top();
+        // (An experiment.) What an operation of a derived page draws is
+        // made as elements at once: nothing compares it with a description.
+        if (view?.mount && (parent.real || (parent.tag === "ayu:op" && t !== "ayu:op"))) {
+          const node = document.createElement(t);
+          const el = { tag: t, real: node, events: {}, value: undefined, children: [] };
+          if (parent.real) parent.real.appendChild(node);
+          else parent.children.push(el);
+          stack.push(el);
+          return;
+        }
+        const el = { tag: t, attrs: {}, events: {}, children: [] };
+        parent.children.push(el);
         stack.push(el);
       },
       attr: (name, value) => {
         const n = str(name);
+        const real = top().real;
+        if (real) {
+          if (n === "ayu:key") real.__ayuKey = str(value);
+          else if (n === "ayu:at") (view.at ??= new Map()).set(str(value), real);
+          else if (n.startsWith("ayu:on:")) top().events[n.slice(7)] = `@${str(value)}`;
+          else if (n === "value") top().value = str(value);
+          else setAttr(real, n, str(value), undefined);
+          return;
+        }
         // `ayu:key` is no attribute's name: it is the element's key.
         if (n === "ayu:key") top().key = str(value);
         // (An experiment.) `ayu:memo` names a memo's part; on `ayu:same`, it
@@ -392,10 +413,16 @@ export function hostImports(print = console.log, view = null, eprint = console.e
         top().events[str(event)] = Number(handler);
       },
       text: (ptr) => {
-        top().children.push({ text: str(ptr) });
+        const real = top().real;
+        if (real) real.appendChild(document.createTextNode(str(ptr)));
+        else top().children.push({ text: str(ptr) });
       },
       close: () => {
-        stack.pop();
+        const el = stack.pop();
+        if (el.real) {
+          if (Object.keys(el.events).length) listen(el.real, el.events, view);
+          if (el.value !== undefined) setAttr(el.real, "value", el.value, undefined);
+        }
       },
       commit: () => {
         const tree = stack[0].children;
@@ -621,9 +648,10 @@ function applyOps(mount, ops, view) {
       case "begin":
         break;
       case "reset": {
-        at.clear();
+        // The new elements' addresses were noted as they were made; an old
+        // one's is replaced by the new element's.
         mount.textContent = "";
-        for (const c of op.children) mount.appendChild(create(c, view));
+        for (const c of op.children) mount.appendChild(c.real ?? create(c, view));
         view.tree = op.children;
         break;
       }
@@ -637,13 +665,13 @@ function applyOps(mount, ops, view) {
         node.childNodes[Number(op.attrs.index)].data = op.attrs.value;
         break;
       case "replace":
-        node.replaceWith(create(op.children[0], view));
+        node.replaceWith(op.children[0].real ?? create(op.children[0], view));
         break;
       case "list": {
         // The children of `node`, by key, in the order `keys` gives; those
         // not there before are among the operation's children.
         const keys = op.attrs.keys === "" ? [] : op.attrs.keys.split("\t");
-        const fresh = new Map(op.children.map((c) => [c.key, c]));
+        const fresh = new Map(op.children.map((c) => [c.real ? c.real.__ayuKey : c.key, c]));
         const old = new Map();
         Array.from(node.childNodes).forEach((c, i) => old.set(c.__ayuKey, [c, i]));
         const wanted = new Set(keys);
@@ -656,7 +684,8 @@ function applyOps(mount, ops, view) {
             return was[0];
           }
           from.push(-1);
-          return create(fresh.get(k), view);
+          const c = fresh.get(k);
+          return c.real ?? create(c, view);
         });
         const stays = inOrder(from);
         let after = null;

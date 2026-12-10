@@ -2990,7 +2990,18 @@ impl Parser<'_> {
         let mut subs = Vec::new();
         if self.eat(&Tok::LParen) {
             while self.peek() != &Tok::RParen {
-                subs.push(self.pattern()?);
+                // `how: h`: the field named `how`.
+                if let (Tok::Lower(label), Tok::Colon) = (self.peek().clone(), self.peek_at(1)) {
+                    let span = self.bump().span;
+                    self.bump();
+                    let inner = self.pattern()?;
+                    subs.push(Pattern {
+                        kind: PatternKind::Labelled(label, Box::new(inner)),
+                        span,
+                    });
+                } else {
+                    subs.push(self.pattern()?);
+                }
                 if !self.eat(&Tok::Comma) {
                     break;
                 }
@@ -3443,6 +3454,7 @@ fn first_binding(p: &Pattern) -> Option<(String, Span)> {
     match &p.kind {
         PatternKind::Bind(n) => Some((n.clone(), p.span)),
         PatternKind::Ctor(_, ps) => ps.iter().find_map(first_binding),
+        PatternKind::Labelled(_, p) => first_binding(p),
         PatternKind::Struct(_, fields) => fields.iter().find_map(|(_, p, _)| first_binding(p)),
         PatternKind::Seq(seq) => {
             if let Some(Some(rest)) = &seq.rest {

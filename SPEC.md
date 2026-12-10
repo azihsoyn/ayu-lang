@@ -683,6 +683,18 @@ enum Shape {
 // enum Option[T] { None, Some(T) } is built in, like Task and Chan
 ```
 
+**Named fields of a variant (implemented).** A variant's fields may be named, as
+`Circle(radius: Float)` above. A value of it, and a pattern for it, then name them as a
+call names its labelled parameters (§4): `Rect(w: 2.0, h: 3.0)`, `Rect(w: a, h: b) => a * b`.
+
+- The labels are optional, but they are all given or none is: `Rect(2.0, 3.0)` and
+  `Rect(w, h) =>` stay as they are, and `Rect(w: 2.0, 3.0)` is an error.
+- A label names the field in its place, in the order declared, and no field is left out
+  (a pattern names one it does not use as `h: _`). A label that is another field's name,
+  or one where the declaration names none (`Some(value: 1)`), is an error.
+- The names change nothing else: a variant is still built and matched by position, and
+  `derives Json` reads them as it did (§13.6).
+
 **Invariants (implemented).** A struct may be followed by `where` and a condition over
 its fields that holds of every value of it, as a parameter's `where` holds of its value
 (§7.1):

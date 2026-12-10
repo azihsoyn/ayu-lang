@@ -1755,8 +1755,62 @@ fn tour(n: Int, shape: Shape, xs: List[Int]) -> Float with Stdio {
     the capabilities of the functions passed for it, and the caller needs the result: a
     pure closure keeps the call pure, a printing one makes it need `Stdio`. Variables only
     affect checking, so instances are not duplicated per capability set. The prelude's
-    `map`, `filter` and `fold` are generic this way. Not yet: variables inside other types
-    (`List[fn() with e]`).
+    `map`, `filter` and `fold` are generic this way.
+  - **A struct's capability variable** (implemented): `struct Routes[e]`, written after
+    its type parameters (one, for now), is what the functions in its fields need.
+    `Routes[T, Net, Db]` gives the type arguments, then the capabilities; `Routes[T]`
+    holds pure functions. An `impl[e] Routes[e]` names it for its methods, so
+    `fn serve(self, path: String) -> Response with e` needs what the handlers need. A
+    handler that needs less than `e` goes in, as it goes to any parameter. Where nothing
+    has fixed it, the variable is inferred from what is put in it:
+    `routes().get("/health", health).get("/users", users)` needs what `health` and
+    `users` need together, with no type written. A call that needs it (`serve`), or a
+    field read, fixes it then; after that, a handler that needs more is a type error, as
+    it is for a type written down (`let app: Routes[Net] = ...`). A struct's types are
+    otherwise exact: a `Routes[Net]` is not a `Routes[Net, Db]`.
+
+    ```ayu run
+    struct Routes[e] {
+      handlers: Array[(Int, fn(Int) -> Int with e)]
+    }
+
+    fn routes[e]() -> Routes[e] = Routes { handlers: [] }
+
+    impl[e] Routes[e] {
+      fn get(self, path: Int, h: fn(Int) -> Int with e) -> Routes[e] =
+        Routes { handlers: self.handlers.push((path, h)) }
+
+      fn serve(self, path: Int) -> Int with e {
+        for (p, h) in self.handlers {
+          if p == path {
+            return h(path)
+          }
+        }
+        404
+      }
+    }
+
+    fn health(p: Int) -> Int = p + 1
+
+    fn loud(p: Int) -> Int with Stdio {
+      print(p)
+      p + 2
+    }
+
+    pub fn main() with Stdio {
+      let app = routes().get(1, health).get(2, loud)   // a Routes[Stdio]
+      print(app.serve(2))
+    }
+    ```
+
+    ```output
+    2
+    4
+    ```
+
+    Not yet: variables inside enums and other types (`List[fn() with e]`), more than one
+    for a struct, and a struct's variable that grows with each call (`Routes[e]` to
+    `Routes[e, f]`).
 - `x |> f(a)` is `f(x, a)`; `x |> f` is `f(x)`; `x |> Some` is `Some(x)`; any other right
   side is a function value applied to `x`. It is resolved by the parser and has the lowest
   precedence (`a + b |> f` is `f(a + b)`). A line that starts with `|>` or `.name`
@@ -4355,7 +4409,7 @@ What it is built from, in order:
 
    | Not yet | Until then |
    | --- | --- |
-   | a capability variable inside a type (§5), so that each handler has its own | every handler has the same capabilities, which the package fixes |
+   | a router built on a struct's capability variable (§5, done in the language), so that each handler has its own | every handler has the same capabilities, which the package fixes |
 
 3. **`Endpoint[Req, Res]`** and `handle` *(done, §13.6)*, which reads the request
    as `Req`, calls the handler and writes its `Res`: a thin layer over 1 and 2
@@ -10886,8 +10940,8 @@ shows what makes the language different. The features are then deepened afterwar
    `Env`, `Clock` and `Random` offer, recorded for replay (done). Files read and written
    in pieces, their pieces kept beside a recording (done, §6.1); the HTTP client's bodies
    too (done, §13.6), the server's later (§16). Capability
-   polymorphism, capability variables `[e]` (done, §5). Later: `restrict` (§6.1), and
-   capability variables inside other types.
+   polymorphism, capability variables `[e]` (done, §5), and a struct's (done, §5). Later:
+   `restrict` (§6.1), and capability variables inside enums and other types.
 3. **Contracts and holes.**
    - done: `requires` / `ensures` and `where` clauses, checked at run time
    - done: typed holes (`?name`) and the `check --json` hole report

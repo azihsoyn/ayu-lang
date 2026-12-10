@@ -357,11 +357,12 @@ fn dump_item(item: &Item) -> String {
                 format!("(from {parts} {})", x.partial)
             });
             format!(
-                "(struct{} {} {} {} {} {fields} {} {} {derivation})",
+                "(struct{} {} {} {} {} {} {fields} {} {} {derivation})",
                 at(d.span),
                 d.name,
                 d.public,
                 list(&d.generics, String::clone),
+                list(&d.effect_params, String::clone),
                 list(&d.derives, name),
                 list(&d.invariants, dump_contract),
                 list(&d.attrs, dump_attr)
@@ -399,9 +400,10 @@ fn dump_item(item: &Item) -> String {
         ),
         Item::Capability(d) => format!("(capability{} {} {})", at(d.span), d.name, d.public),
         Item::Impl(d) => format!(
-            "(impl{} {} {} {} {})",
+            "(impl{} {} {} {} {} {})",
             at(d.span),
             list(&d.generics, String::clone),
+            list(&d.effect_params, String::clone),
             list(&d.bounds, |b| list(b, trait_ref)),
             opt(d.trait_ref.as_ref(), trait_ref),
             dump_ty(&d.self_ty)
@@ -769,6 +771,11 @@ fn parser_agrees_on_edge_cases() {
         "fn f(xs: Array[Int]) -> Int\n  cost 1 where n = xs.len(), m = xs.len()\n= 1",
         "fn f(xs: Array[Int]) -> Int cost n where = 1",
         "test \"t\" for x: Int, xs: Array[(Int, String)] with Stdio { print(x) }\ntest \"u\" for s: String {}",
+        // capability variables of structs
+        "struct Routes[T, e] { hs: Array[fn(T) -> T with e] }\nimpl[T, e] Routes[T, e] { fn get[f](self, h: fn(T) -> T with e) -> Routes[T, e] = self }\nfn r(x: Routes[Int, Net, Db], y: Routes[Int], z: Routes[Int, e]) = 1",
+        "struct A[e, f] { x: Int }",
+        "struct A[T: Show] { x: T }",
+        "struct A[e] = B omit(x)",
         "bench \"b\" for x: Int {}",
         "test \"t\" for x {}",
         "test \"t\" for x: Int, {}",

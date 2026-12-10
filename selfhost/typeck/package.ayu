@@ -243,6 +243,7 @@ fn qualify(it: parser.Item, path: String) -> parser.Item {
       public: s.public,
       package: path,
       generics: s.generics,
+      effect_params: s.effect_params,
       derives: s.derives,
       fields: s.fields,
       invariants: s.invariants,
@@ -264,6 +265,7 @@ fn qualify(it: parser.Item, path: String) -> parser.Item {
     }),
     parser.ImplItem(i) => parser.ImplItem(parser.ImplDecl {
       generics: i.generics,
+      effect_params: i.effect_params,
       bounds: i.bounds,
       trait_ref: i.trait_ref,
       self_ty: i.self_ty,

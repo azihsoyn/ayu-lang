@@ -81,7 +81,7 @@ fn is_derived(r: Resolver, k: Int) -> Bool = derivation_of(r.items.at(k)) != Non
 
 fn struct_at(r: Resolver, k: Int) -> parser.StructDecl = match r.items.at(k) {
   parser.StructItem(s) => s,
-  _ => parser.StructDecl { name: "", public: false, package: "", generics: Nil, derives: Nil, fields: Nil, invariants: Nil, attrs: Nil, derivation: None, span: no_span() },
+  _ => parser.StructDecl { name: "", public: false, package: "", generics: Nil, effect_params: Nil, derives: Nil, fields: Nil, invariants: Nil, attrs: Nil, derivation: None, span: no_span() },
 }
 
 // The name a package's item has in its own source: `Item` for `path.Item`.
@@ -207,6 +207,7 @@ fn resolve_one(r: Resolver, k: Int, chain: List[Int]) -> Result[Resolver, LoadEr
     public: s.public,
     package: s.package,
     generics: s.generics,
+    effect_params: s.effect_params,
     derives: s.derives,
     fields: fields.to_list(),
     invariants: Nil,
@@ -219,6 +220,7 @@ fn resolve_one(r: Resolver, k: Int, chain: List[Int]) -> Result[Resolver, LoadEr
     public: done.public,
     package: done.package,
     generics: done.generics,
+    effect_params: done.effect_params,
     derives: done.derives,
     fields: done.fields,
     invariants: Nil,

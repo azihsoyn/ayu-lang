@@ -59,6 +59,8 @@ pub struct TraitRef {
 #[derive(Debug, Clone)]
 pub struct ImplDecl {
     pub generics: Vec<String>,
+    /// Capability variables, those of a struct's: `impl[e] Routes[e]`.
+    pub effect_params: Vec<String>,
     pub bounds: Vec<Vec<TraitRef>>,
     /// The trait implemented, for `impl Trait for Type`.
     pub trait_ref: Option<TraitRef>,
@@ -158,6 +160,9 @@ pub struct StructDecl {
     pub package: String,
     /// Type parameter names, e.g. `[A, B]`.
     pub generics: Vec<String>,
+    /// A capability variable, `[e]` (at most one): what the functions in
+    /// its fields need, `fn(Request) -> Response with e`.
+    pub effect_params: Vec<String>,
     /// `derives Eq, Show`: traits to implement from the fields.
     pub derives: Vec<(String, Span)>,
     pub fields: Vec<Field>,

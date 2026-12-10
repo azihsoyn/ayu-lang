@@ -56,6 +56,9 @@ pub struct StructDecl {
   // package (see `selfhost/typeck/package.ayu`).
   package: String
   generics: List[String]
+  // A capability variable, `[e]` (at most one): what the functions in its
+  // fields need, `fn(Request) -> Response with e`.
+  effect_params: List[String]
   // `derives Eq, Show`: traits to implement from the fields.
   derives: List[Name]
   fields: List[Field]
@@ -186,6 +189,8 @@ pub struct TraitDecl {
 // `impl[T: Show] Show for Box[T]`: what the block's methods share.
 pub struct ImplDecl {
   generics: List[String]
+  // Capability variables, those of a struct's: `impl[e] Routes[e]`.
+  effect_params: List[String]
   bounds: List[List[TraitRef]]
   trait_ref: Option[TraitRef]
   self_ty: TypeExpr

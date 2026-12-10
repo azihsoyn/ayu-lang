@@ -516,6 +516,7 @@ fn val_type(types: &Types, ty: Ty) -> Option<ValType> {
         TyKind::Bool | TyKind::Str | TyKind::Adt(..) | TyKind::Fn(..) => Some(ValType::I32),
         TyKind::Unit | TyKind::Never => None,
         TyKind::Param(_) | TyKind::Var(_) => panic!("codegen reached an uninstantiated type"),
+        TyKind::Eff(_) => panic!("a capability set is not a value's type"),
     }
 }
 

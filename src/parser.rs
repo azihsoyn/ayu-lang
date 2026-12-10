@@ -768,7 +768,16 @@ impl Parser<'_> {
         let mut args = Vec::new();
         if self.eat(&Tok::LBracket) {
             loop {
-                args.push(self.ty()?);
+                // A capability variable, as what a struct's is (`Routes[e]`);
+                // `pkg.Type` is a type.
+                if let Tok::Lower(v) = self.peek().clone()
+                    && self.peek_at(1) != &Tok::Dot
+                {
+                    let span = self.bump().span;
+                    args.push(TypeExpr::Named(v, Vec::new(), span));
+                } else {
+                    args.push(self.ty()?);
+                }
                 if !self.eat(&Tok::Comma) {
                     break;
                 }
@@ -873,13 +882,9 @@ impl Parser<'_> {
     /// each method becomes a function of its own (see [`Owner`]).
     fn impl_decl(&mut self) -> PResult<Vec<Item>> {
         let impl_span = self.bump().span;
+        // Capability variables are those of a struct's (`impl[e] Routes[e]`),
+        // and each method's first ones.
         let (generics, bounds, effects) = self.fn_generics()?;
-        if !effects.is_empty() {
-            return Err(CompileError::new(
-                impl_span,
-                "an impl takes type parameters only; capability variables go on its methods",
-            ));
-        }
         let first = self.ty()?;
         let (trait_ref, self_ty) = if self.eat(&Tok::For) {
             match first {
@@ -909,6 +914,7 @@ impl Parser<'_> {
         self.expect(Tok::LBrace, "'{'")?;
         let mut methods = vec![Item::Impl(ImplDecl {
             generics: generics.clone(),
+            effect_params: effects.clone(),
             bounds: bounds.clone(),
             trait_ref: trait_ref.clone(),
             self_ty: self_ty.clone(),
@@ -933,6 +939,7 @@ impl Parser<'_> {
             f.name = format!("{type_name}.{}", f.name);
             f.generics.splice(0..0, generics.iter().cloned());
             f.bounds.splice(0..0, bounds.iter().cloned());
+            f.effect_params.splice(0..0, effects.iter().cloned());
             // Visibility comes from the type: a method is wherever its type is.
             f.public = false;
             methods.push(Item::Fn(f));
@@ -1348,8 +1355,27 @@ impl Parser<'_> {
     fn struct_decl(&mut self, attrs: Vec<Attribute>) -> PResult<StructDecl> {
         let span = self.expect(Tok::Struct, "'struct'")?;
         let (name, _) = self.upper("a struct name")?;
-        let generics = self.generics()?;
+        let at = self.span();
+        let (generics, bounds, effect_params) = self.fn_generics()?;
+        if bounds.iter().any(|b| !b.is_empty()) {
+            return Err(CompileError::new(
+                at,
+                "a struct's type parameters take no traits; its functions say what they need",
+            ));
+        }
+        if effect_params.len() > 1 {
+            return Err(CompileError::new(
+                at,
+                "a struct takes one capability variable, for now",
+            ));
+        }
         if self.peek() == &Tok::Assign {
+            if !effect_params.is_empty() {
+                return Err(CompileError::new(
+                    at,
+                    "a derived struct takes no capability variable",
+                ));
+            }
             return self.derived_struct(name, generics, attrs, span);
         }
         let derives = self.derives()?;
@@ -1398,6 +1424,7 @@ impl Parser<'_> {
             public: false,
             package: String::new(),
             generics,
+            effect_params,
             derives,
             fields,
             invariants,
@@ -1503,6 +1530,7 @@ impl Parser<'_> {
             public: false,
             package: String::new(),
             generics,
+            effect_params: Vec::new(),
             derives,
             fields: Vec::new(),
             invariants: Vec::new(),

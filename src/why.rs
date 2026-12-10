@@ -212,7 +212,7 @@ impl<'a> Gen<'a> {
             TyKind::Str => Some(Shape::Str),
             TyKind::Unit | TyKind::Never => Some(Shape::None),
             TyKind::Fn(..) => Some(Shape::Opaque("fn".into())),
-            TyKind::Param(_) | TyKind::Var(_) => Some(Shape::Opaque("_".into())),
+            TyKind::Param(_) | TyKind::Var(_) | TyKind::Eff(_) => Some(Shape::Opaque("_".into())),
             TyKind::Adt(a, _) => {
                 let def = &self.adts[*a];
                 let name = def.name.trim_start_matches("prelude:");

@@ -3866,6 +3866,13 @@ Ordinary builds do not include the shim and pay nothing for it.
     it, so no body is written four times, and not in a build with trace points or
     for `ayu why`, which keep one copy. A dot product of 64 floats out of a larger
     array takes 22% less time (`tests/loop_bounds.rs`).
+  - **Where a function returns**, what its variables own is dropped: a check of each
+    that may hold an object. A variable that `f(x)?` keeps a call's value in only for
+    the `match` that takes it apart holds none, since the value goes to the arms
+    without its cell, and neither does that `match`'s own; neither is checked, in the
+    function or in a copy of it expanded into a caller. That was four or five checks
+    on the way out for every `?`, `Ok` or not: `bench/`'s `results` takes 11% less
+    time (`tests/unheld_locals.rs`).
   - Not yet: marking objects shared only when they cross threads (every count is atomic
     in a module with threads), objects of failed tasks (which leak), and dropping a
     variable right after its last use when that use is not a move.

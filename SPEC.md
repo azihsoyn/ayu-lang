@@ -3599,7 +3599,8 @@ Ordinary builds do not include the shim and pay nothing for it.
     count`. A negative count marks a static object.
   - Allocation pops a free list per size class (multiples of 8 up to 1 KiB; larger objects
     share one first-fit list) and bumps the heap otherwise. Freed objects go back on their
-    list. Reused memory still holds the freed object: whoever allocates writes
+    list, except, in a module without threads, an object of more than 128 bytes that is
+    the last of the heap: the heap's end moves back to where it began. Reused memory still holds the freed object: whoever allocates writes
     every field it will read. Only tasks and channels, whose states and counters start
     at zero, are filled with zeros first.
   - In a module without threads, objects of at most 128 bytes (a list's cells, a tree's
@@ -3856,7 +3857,15 @@ Ordinary builds do not include the shim and pay nothing for it.
   - **Arrays** (`Array[T]` and `Bytes`, §4). `set`, `push` and `pop` first check, inline, that the
     array has a count of 1 and room enough: then it is changed in place with no call.
     Otherwise they call `ayu.array_own`, and the elements are copied (`memory.copy`)
-    into a new array, with the capacity doubled if it must grow. A unique array is then freed without dropping its
+    into a new array, with the capacity doubled if it must grow. In a module without
+    threads, a unique array that must grow is not copied when its object already has
+    the room (a large object is taken from its list whole, however much larger it is
+    than what was asked for), nor when it is larger than 1 KiB and the last object of
+    the heap: the heap's end moves past the doubled capacity. So `xs = xs.push(x)` in a
+    loop that builds a large array copies nothing while nothing is allocated after it,
+    and needs about as much memory as the array, where copying at each doubling needed
+    about twice that (`topk` in `bench/` −13%, `arrays` −13%). A smaller array is copied,
+    as its size's list would never get back an object that grew out of it. A unique array is then freed without dropping its
     elements, which moved; a shared one keeps them, so each gets a reference more. In a
     module with threads, other threads may drop their references meanwhile: when the
     count reaches zero there, the copy holds every element, so each loses one reference

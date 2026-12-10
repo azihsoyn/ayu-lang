@@ -3483,6 +3483,9 @@ fn array_own_function(rc: &RcPlan, atomic: bool) -> Function {
         .select()
         .local_set(new_cap);
     s.end();
+    if !atomic {
+        grow_at_heap_end(&mut s, array, unique, capacity, new_cap, shift, copy);
+    }
     s.local_get(new_cap)
         .i64_extend_i32_u()
         .local_get(shift)
@@ -3551,6 +3554,129 @@ fn array_own_function(rc: &RcPlan, atomic: bool) -> Function {
     f
 }
 
+/// In [`array_own_function`], for an array held alone that must grow (in
+/// a module without threads, whose heap end is the global [`HEAP_PTR`]):
+///
+/// - When its object has room for `capacity` elements already, that room is
+///   its capacity. A large object is taken from the free list whole, so an
+///   array may be given more than it asked for.
+/// - A large array (more than [`SMALL_MAX`] bytes, whose object goes on the
+///   list of large objects when freed) that is the last object of the heap
+///   grows where it is: the heap's end moves past the new capacity, with no
+///   copy and no new object. So `xs = xs.push(x)` in a loop that builds a
+///   large array copies nothing while nothing is allocated after it, where
+///   doubling would copy each element about once more. A smaller one does
+///   not: its size has a list of its own, which an object grown out of it
+///   would never come back to. The memory grows as `ayu.alloc` grows it,
+///   and a capacity beyond [`ARR_MAX`] is left to `ayu.array_alloc`, which
+///   traps.
+///
+/// Returns from the function when it grew; `size` is a scratch local.
+fn grow_at_heap_end(
+    s: &mut InstructionSink<'_>,
+    array: u32,
+    unique: u32,
+    capacity: u32,
+    new_cap: u32,
+    shift: u32,
+    size: u32,
+) {
+    s.local_get(unique);
+    s.if_(BlockType::Empty);
+    s.local_get(array)
+        .i32_const(HEADER as i32)
+        .i32_sub()
+        .i32_load(mem(HDR_SIZE, 2))
+        .local_tee(size)
+        .i32_const(ARR_SLOTS as i32)
+        .i32_sub()
+        .local_get(shift)
+        .i32_shr_u()
+        .local_get(capacity)
+        .i32_ge_u();
+    s.if_(BlockType::Empty);
+    s.local_get(array)
+        .local_get(size)
+        .i32_const(ARR_SLOTS as i32)
+        .i32_sub()
+        .local_get(shift)
+        .i32_shr_u()
+        .i32_store(mem(ARR_CAP, 2));
+    s.local_get(array).return_();
+    s.end();
+    s.local_get(size).i32_const(SMALL_MAX).i32_gt_u();
+    s.local_get(array)
+        .local_get(size)
+        .i32_add()
+        .global_get(HEAP_PTR)
+        .i32_eq()
+        .i32_and();
+    s.local_get(new_cap)
+        .i64_extend_i32_u()
+        .i64_const(ARR_MAX)
+        .i64_le_u()
+        .i32_and();
+    s.if_(BlockType::Empty);
+    // The new size, a multiple of 8 as `ayu.alloc` makes it: at most
+    // 2^31 + 15, so it fits.
+    s.local_get(new_cap)
+        .local_get(shift)
+        .i32_shl()
+        .i32_const(ARR_SLOTS as i32 + 7)
+        .i32_add()
+        .i32_const(-8)
+        .i32_and()
+        .local_set(size);
+    // The new end, in 64 bits: past 2^32 - 1 there is no such memory.
+    s.local_get(array)
+        .i64_extend_i32_u()
+        .local_get(size)
+        .i64_extend_i32_u()
+        .i64_add()
+        .i64_const(u32::MAX as i64)
+        .i64_gt_u()
+        .if_(BlockType::Empty)
+        .unreachable()
+        .end();
+    s.local_get(array)
+        .local_get(size)
+        .i32_add()
+        .memory_size(0)
+        .i32_const(16)
+        .i32_shl()
+        .i32_gt_u();
+    s.if_(BlockType::Empty);
+    s.local_get(array)
+        .local_get(size)
+        .i32_add()
+        .memory_size(0)
+        .i32_const(16)
+        .i32_shl()
+        .i32_sub()
+        .i32_const(16)
+        .i32_shr_u()
+        .i32_const(1)
+        .i32_add();
+    s.memory_grow(0).i32_const(-1).i32_eq();
+    s.if_(BlockType::Empty).unreachable().end();
+    s.end();
+    s.local_get(array)
+        .local_get(size)
+        .i32_add()
+        .global_set(HEAP_PTR);
+    s.local_get(array)
+        .i32_const(HEADER as i32)
+        .i32_sub()
+        .local_get(size)
+        .i32_store(mem(HDR_SIZE, 2));
+    s.local_get(array)
+        .local_get(new_cap)
+        .i32_store(mem(ARR_CAP, 2));
+    s.local_get(array).return_();
+    s.end();
+    s.end();
+}
+
 fn free_function() -> Function {
     let ([object], mut l) = Locals::params();
     let list = l.i32();
@@ -3576,7 +3702,43 @@ fn free_function() -> Function {
 ///
 /// With `paged`, the object is known to be in a page, and its size is not
 /// read to find that out.
+///
+/// An object that is not in a page and is the last of the heap gives its
+/// memory back to the heap: the heap's end moves back to where the object
+/// began, so the next object at the end goes there, and an array that grows
+/// there grows where it is again (see [`grow_at_heap_end`]). On a list, a
+/// large object would be handed whole to the first request it is large
+/// enough for, however small.
 fn free_object(s: &mut InstructionSink<'_>, paged: bool, object: u32, list: u32, page: u32) {
+    if !paged {
+        s.local_get(object)
+            .i32_const(HEADER as i32)
+            .i32_sub()
+            .i32_load(mem(HDR_SIZE, 2))
+            .local_tee(page)
+            .i32_const(PAGED_MAX)
+            .i32_gt_u();
+        s.local_get(object)
+            .local_get(page)
+            .i32_add()
+            .global_get(HEAP_PTR)
+            .i32_eq()
+            .i32_and();
+        s.if_(BlockType::Empty);
+        s.local_get(object)
+            .i32_const(HEADER as i32)
+            .i32_sub()
+            .global_set(HEAP_PTR);
+        s.else_();
+    }
+    free_listed(s, paged, object, list, page);
+    if !paged {
+        s.end();
+    }
+}
+
+/// [`free_object`] for an object that goes on a list.
+fn free_listed(s: &mut InstructionSink<'_>, paged: bool, object: u32, list: u32, page: u32) {
     if paged {
         s.local_get(object)
             .i32_const(-PAGE)

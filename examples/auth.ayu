@@ -4,6 +4,7 @@
 //   ayu test examples/auth.ayu
 
 import "std/auth"
+import "std/base64"
 import "std/json"
 import "std/rsa"
 
@@ -123,6 +124,56 @@ test "a token from another issuer, or for another audience, is refused" {
 
 test "a claim written twice is refused, so no two readers take two values" {
   assert_eq(check(duplicate_token()), "Malformed: a token whose claims part is not JSON: 1:67: the field \"exp\" is in this object twice")
+}
+
+// Claims with no `exp`, and with an `nbf`.
+struct Unending derives Json {
+  iss: String
+  aud: String
+  sub: String
+}
+
+struct Later derives Json {
+  iss: String
+  aud: String
+  sub: String
+  name: String
+  exp: Int
+  nbf: Int
+}
+
+fn signed[C: json.ToJson](claims: C, kid: Option[String]) -> String = match private_key() {
+  Some(key) => auth.sign(claims, key, kid).unwrap_or("")
+  None => ""
+}
+
+test "a token with no exp, or not valid yet, is refused" {
+  let unending = Unending { iss: "https://issuer.example", aud: "ayu-test", sub: "user-1" }
+  assert_eq(check(signed(unending, Some("k1"))), "Claims: a token with no exp")
+  let later = fn(nbf: Int) -> String {
+    check(signed(Later { iss: "https://issuer.example", aud: "ayu-test", sub: "user-1", name: "Ayu", exp: issued() + 3600, nbf: nbf }, Some("k1")))
+  }
+  assert_eq(later(issued() + 1000 + 61), "NotYetValid: a token that is not valid yet (nbf)")
+  assert_eq(later(issued() + 1000 + 60), "user-1")
+}
+
+test "a token with no kid needs the keys to be one" {
+  let plain = signed(Made { iss: "https://issuer.example", aud: ["ayu-test"], sub: "user-1", name: "Ayu", iat: issued(), exp: issued() + 3600 }, None)
+  let one = match rsa.public_key(certificate()) {
+    Ok(k) => k
+    Err(_) => rsa_none()
+  }
+  assert_eq(check_at(plain, auth.key("", one), now()), "user-1")
+  match auth.jwks("{\"keys\": [{\"kty\": \"RSA\", \"kid\": \"k1\", \"n\": \"${jwk_n()}\", \"e\": \"AQAB\"}, {\"kty\": \"RSA\", \"kid\": \"k2\", \"n\": \"${jwk_n()}\", \"e\": \"AQAB\"}]}") {
+    Ok(two) => assert_eq(check_at(plain, two, now()), "UnknownKey: a token signed with a key that is not one of the keys")
+    Err(_) => assert(false)
+  }
+}
+
+test "a header with a field written twice is refused" {
+  let parts = token().split(".")
+  let header = base64.encode_url("{\"alg\":\"RS256\",\"kid\":\"k1\",\"alg\":\"none\"}".to_bytes())
+  assert_eq(check(header + "." + parts.at(1) + "." + parts.at(2)), "Malformed: a token whose header part is not JSON: 1:27: the field \"alg\" is in this object twice")
 }
 
 test "a JWK Set: keys of other types and uses are passed over" {

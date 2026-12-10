@@ -4155,12 +4155,18 @@ pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
   - `html.every(ms, msg)` sends `msg` every `ms` milliseconds (`setInterval` in `ayu.js`).
   - `html.page_key(key, msg)` sends `msg` when `key` is pressed anywhere on the page
     (one `keydown` listener on the document; `key` as the browser names it, `"Escape"`).
+  - `html.window_size(resized)` sends `resized(width, height)`, the window's size in CSS
+    pixels: once when it starts, so a state can lay out for the window it is in, and after
+    each change (`resize` on the window). `resized` is often a constructor,
+    `html.window_size(Resized)`. Having a function, it compares and shows by the message it
+    makes of a size.
 
   Two that hear the same thing (`every(1000, A)` and `every(1000, B)`) are one, the first
   said; what it sends is that of the latest state. `ayu.js` hands what fired back as
   handler `-3`. `Sub` is opaque and derives `Eq` and `Show`, as `Cmd` does, so a test checks
   `subs` as a value, and `ayu screens` follows them as it follows handlers: "wait 1000 ms",
-  "press Escape on the page".
+  "press Escape on the page", and for the window's size a wide window and a phone's, "make
+  the window 1280×800" and "make the window 390×844".
 
   ```ayu
   import "std/html"
@@ -4264,8 +4270,8 @@ pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
   `$for ... key k` adds) is matched with the old child of the same key wherever it was, and
   its node is moved rather than redrawn, so an input in a reordered list keeps what was
   typed in it. A child without a key is matched by its place, as before.
-- Not yet: other events' data (the pointer, a file chosen), subscriptions to more than
-  timers and keys (the window's size, the server pushing), and threads, which need
+- Not yet: other events' data (the pointer, a file chosen), the server pushing to a
+  page as a subscription, and threads, which need
   `SharedArrayBuffer` and cross-origin isolation. Tracing to the browser's performance
   timeline is also not done yet.
 

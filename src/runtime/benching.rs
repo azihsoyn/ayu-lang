@@ -89,9 +89,19 @@ fn calibrate(
     goal: Duration,
     seed: Option<u64>,
 ) -> Result<i64, String> {
+    // A first call is a cold one (the instance's memory, the caches), and on
+    // a busy machine it alone can take the goal: measured, it would leave
+    // the bench at one round, whatever one round costs warm.
+    once(runner, name, 1, seed)?;
     let mut rounds = 1i64;
+    let mut again = true;
     loop {
         let m = once(runner, name, rounds, seed)?;
+        // One round that takes the goal is measured once more: a pause of
+        // the machine in that round would otherwise decide the count.
+        if m.time >= goal && rounds == 1 && std::mem::take(&mut again) {
+            continue;
+        }
         if m.time >= goal || rounds >= 1_000_000_000 {
             return Ok(rounds);
         }

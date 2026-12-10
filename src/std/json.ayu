@@ -135,7 +135,7 @@ fn line(out: Bytes, depth: Int) -> Bytes {
     return out
   }
   var o = out.push(10)
-  for k in 0..depth * 2 {
+  for _ in 0..depth * 2 {
     o = o.push(32)
   }
   o
@@ -827,7 +827,7 @@ fn to_digits(whole: Int, fraction: Float, n: Int) -> Int {
     return if fraction > 0.5 { whole + 1 } else { whole }
   }
   var unit = 1
-  for k in n..17 {
+  for _ in n..17 {
     unit = unit * 10
   }
   // The digits dropped are `rest` and the fraction.
@@ -879,7 +879,7 @@ fn decimal_text(r: DecimalDigits) -> String {
     o = put_digits(o, r.digits, e + 1, if n > e + 1 { n } else { e + 2 })
   } else {
     o = o.push(48).push(46)
-    for k in 0..-e - 1 {
+    for _ in 0..-e - 1 {
       o = o.push(48)
     }
     o = put_digits(o, r.digits, 0, n)
@@ -1863,10 +1863,4 @@ fn scalar(t: String) -> Value = match parse(t) {
   Ok(Float(x)) => Float(x)
   Ok(Bool(b)) => Bool(b)
   _ => String(t)
-}
-
-// Whether a path of an `Error` is in the field `name`.
-fn is_inside(path: String, name: String) -> Bool {
-  let part = key(name)
-  path == part || path.starts_with(part + ".") || path.starts_with(part + "[")
 }

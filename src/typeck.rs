@@ -975,6 +975,12 @@ pub const CRYPTO_MODULE: &str = "ayu:crypto";
 pub enum NumOp {
     /// `n.to_float()`
     IntToFloat,
+    /// `n.to_float32()`: the nearest `Float32`, rounded once.
+    IntToFloat32,
+    /// `x.to_float32()` on a `Float`: the nearest `Float32`.
+    FloatToFloat32,
+    /// `x.to_float()` on a `Float32`: the same number.
+    Float32ToFloat,
     /// `x.to_int()`: rounds toward zero; NaN gives 0 and out-of-range values the nearest Int.
     FloatToInt,
     Floor,
@@ -1796,6 +1802,7 @@ impl TraitDef {
 enum Head {
     Int,
     Float,
+    Float32,
     Char,
     Bool,
     Str,
@@ -1816,6 +1823,7 @@ impl Head {
         Some(match types.kind(ty) {
             TyKind::Int => Head::Int,
             TyKind::Float => Head::Float,
+            TyKind::Float32 => Head::Float32,
             TyKind::Char => Head::Char,
             TyKind::Bool => Head::Bool,
             TyKind::Str => Head::Str,
@@ -1831,6 +1839,7 @@ fn show(types: &Types, adts: &[AdtDef], params: &[String], ty: Ty) -> String {
     match types.kind(ty) {
         TyKind::Int => "Int".into(),
         TyKind::Float => "Float".into(),
+        TyKind::Float32 => "Float32".into(),
         TyKind::Char => "Char".into(),
         TyKind::Bool => "Bool".into(),
         TyKind::Str => "String".into(),
@@ -1974,6 +1983,7 @@ fn resolve_type(
                 "Int" | "Bool" if !args.is_empty() => Err(arity_err(0)),
                 "Int" => Ok(Types::INT),
                 "Float" => Ok(Types::FLOAT),
+                "Float32" => Ok(Types::FLOAT32),
                 "Char" => Ok(Types::CHAR),
                 "Bool" => Ok(Types::BOOL),
                 "String" => Ok(Types::STRING),
@@ -2918,6 +2928,7 @@ pub fn declarations(program: &Program) -> Result<String, CompileError> {
     let head = |h: &Head| match h {
         Head::Int => "Int".to_string(),
         Head::Float => "Float".to_string(),
+        Head::Float32 => "Float32".to_string(),
         Head::Char => "Char".to_string(),
         Head::Bool => "Bool".to_string(),
         Head::Str => "String".to_string(),
@@ -3951,6 +3962,9 @@ struct FnChecker<'g, 'a> {
     closures: Vec<PendingClosure>,
     /// Solutions of inference variables.
     vars: Vec<Option<Ty>>,
+    /// The variables that stand for the type of a float literal: `Float`,
+    /// unless what the literal meets is a `Float32`.
+    float_literals: HashSet<u32>,
     /// For a variable that stands for a type argument of a call: the
     /// function, the index of its type parameter, and where it is called.
     var_origins: Vec<(Ty, usize, usize, Span)>,
@@ -4011,6 +4025,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             outer: Vec::new(),
             closures: Vec::new(),
             vars: Vec::new(),
+            float_literals: HashSet::new(),
             var_origins: Vec::new(),
             pending: Vec::new(),
             bounds: sig.bounds.clone(),
@@ -4051,7 +4066,21 @@ impl<'g, 'a> FnChecker<'g, 'a> {
     }
 
     fn name(&mut self, ty: Ty) -> String {
+        // A float literal nothing has decided reads as the `Float` it
+        // would be.
+        let open: Vec<u32> = self
+            .float_literals
+            .iter()
+            .copied()
+            .filter(|v| self.vars[*v as usize].is_none())
+            .collect();
+        for v in &open {
+            self.vars[*v as usize] = Some(Types::FLOAT);
+        }
         let ty = self.zonk(ty);
+        for v in open {
+            self.vars[v as usize] = None;
+        }
         show(self.types, &self.g.adts, &self.decl.generics, ty)
     }
 
@@ -4444,6 +4473,12 @@ impl<'g, 'a> FnChecker<'g, 'a> {
     /// Replaces solved inference variables in every type, and reports any that remain.
     fn finish(&mut self, body: &mut TExpr) -> Result<(), CompileError> {
         self.default_markup_messages();
+        // A float literal that met no `Float32` is a `Float`.
+        for v in self.float_literals.clone() {
+            if self.vars[v as usize].is_none() {
+                self.vars[v as usize] = Some(Types::FLOAT);
+            }
+        }
         let mut frame = std::mem::take(&mut self.cur);
         let result = self.finish_locals(&mut frame);
         self.cur = frame;
@@ -4654,12 +4689,16 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         }
         match (self.types.kind(a).clone(), self.types.kind(b).clone()) {
             (TyKind::Var(v), _) if !self.occurs(v, b) => {
-                self.vars[v as usize] = Some(b);
-                true
+                self.literal_fits(v, b) && {
+                    self.vars[v as usize] = Some(b);
+                    true
+                }
             }
             (_, TyKind::Var(v)) if !self.occurs(v, a) => {
-                self.vars[v as usize] = Some(a);
-                true
+                self.literal_fits(v, a) && {
+                    self.vars[v as usize] = Some(a);
+                    true
+                }
             }
             (TyKind::Adt(x, xs), TyKind::Adt(y, ys)) if x == y => {
                 xs.iter().zip(&ys).all(|(p, q)| self.unify(*p, *q))
@@ -4669,6 +4708,42 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             }
             _ => false,
         }
+    }
+
+    /// Whether the variable `v` may become `ty`: any type, unless it is a
+    /// float literal's, which becomes a `Float`, a `Float32`, or the type
+    /// of another literal (decided with it).
+    fn literal_fits(&mut self, v: u32, ty: Ty) -> bool {
+        if !self.float_literals.contains(&v) {
+            return true;
+        }
+        match self.types.kind(ty) {
+            TyKind::Var(w) => {
+                self.float_literals.insert(*w);
+                true
+            }
+            TyKind::Float | TyKind::Float32 => true,
+            _ => false,
+        }
+    }
+
+    /// Whether `ty` is the type of a float literal that nothing has
+    /// decided yet.
+    fn float_literal(&self, ty: Ty) -> bool {
+        matches!(self.types.kind(self.shallow(ty)), TyKind::Var(v) if self.float_literals.contains(v))
+    }
+
+    /// `ty` as far as it is known, a float literal nothing has decided
+    /// being a `Float` from here on.
+    fn settled(&mut self, ty: Ty) -> Ty {
+        let t = self.shallow(ty);
+        if let TyKind::Var(v) = self.types.kind(t)
+            && self.float_literals.contains(v)
+        {
+            self.vars[*v as usize] = Some(Types::FLOAT);
+            return Types::FLOAT;
+        }
+        t
     }
 
     /// Checks that `expr` has type `expected`. `Never` is compatible with every type.
@@ -4779,9 +4854,14 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         if t == Types::STRING {
             return Ok(e);
         }
-        if t == Types::FLOAT {
+        if t == Types::FLOAT || t == Types::FLOAT32 {
             // Written in Ayu, in the prelude.
-            let fi = self.prelude_fn("float_to_string").expect("the prelude");
+            let name = if t == Types::FLOAT {
+                "float_to_string"
+            } else {
+                "float32_to_string"
+            };
+            let fi = self.prelude_fn(name).expect("the prelude");
             self.pending.push((fi, Vec::new(), span));
             return Ok(TExpr {
                 kind: TExprKind::Call(Callee::Pending(self.pending.len() - 1), vec![e]),
@@ -4878,7 +4958,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
     }
 
     fn known(&mut self, ty: Ty, span: Span) -> Result<Ty, CompileError> {
-        let ty = self.shallow(ty);
+        let ty = self.settled(ty);
         if matches!(self.types.kind(ty), TyKind::Var(_)) {
             let why = self.undecided(ty);
             return self.err(
@@ -6101,6 +6181,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 let head = match type_name {
                     "Int" => Head::Int,
                     "Float" => Head::Float,
+                    "Float32" => Head::Float32,
                     "Char" => Head::Char,
                     "Bool" => Head::Bool,
                     "String" => Head::Str,
@@ -6635,6 +6716,12 @@ impl<'g, 'a> FnChecker<'g, 'a> {
     /// Whether `+`, `-` and `*` (and unary `-`) on a value of this type go
     /// through the traits `Add`, `Sub`, `Mul` and `Neg`: a struct or enum
     /// (`BigInt`, `Decimal`), or a type parameter bounded by them.
+    /// Whether `ty` is a `Float`, a `Float32`, or a float literal's type.
+    fn floating(&self, ty: Ty) -> bool {
+        let t = self.shallow(ty);
+        t == Types::FLOAT || t == Types::FLOAT32 || self.float_literal(t)
+    }
+
     fn by_operator_trait(&mut self, ty: Ty) -> bool {
         let t = self.shallow(ty);
         matches!(self.types.kind(t), TyKind::Adt(..) | TyKind::Param(_))
@@ -6658,10 +6745,20 @@ impl<'g, 'a> FnChecker<'g, 'a> {
     /// either side is, else Int.
     fn numeric(&mut self, lhs: &TExpr, rhs: &TExpr) -> Ty {
         let (l, r) = (self.shallow(lhs.ty), self.shallow(rhs.ty));
-        for t in [Types::FLOAT, Types::CHAR] {
+        for t in [Types::FLOAT, Types::FLOAT32] {
             if l == t || r == t {
                 return t;
             }
+        }
+        // Float literals alone: what they are is decided together, later.
+        if self.float_literal(l) {
+            return l;
+        }
+        if self.float_literal(r) {
+            return r;
+        }
+        if l == Types::CHAR || r == Types::CHAR {
+            return Types::CHAR;
         }
         Types::INT
     }
@@ -7239,7 +7336,14 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 );
             }
             ExprKind::Int(n) => (TExprKind::Int(*n), Types::INT),
-            ExprKind::Float(x) => (TExprKind::Float(*x), Types::FLOAT),
+            // A `Float`, or a `Float32` where one is expected (SPEC §4).
+            ExprKind::Float(x) => {
+                let t = self.fresh();
+                if let TyKind::Var(v) = self.types.kind(t) {
+                    self.float_literals.insert(*v);
+                }
+                (TExprKind::Float(*x), t)
+            }
             ExprKind::Char(c) => (TExprKind::Char(*c), Types::CHAR),
             ExprKind::Bool(b) => (TExprKind::Bool(*b), Types::BOOL),
             ExprKind::Str(s) => (TExprKind::Str(s.clone()), Types::STRING),
@@ -7339,7 +7443,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     return self.call_checked(fi, vec![operand], span);
                 }
                 let ty = match op {
-                    UnOp::Neg if self.shallow(operand.ty) == Types::FLOAT => Types::FLOAT,
+                    UnOp::Neg if self.floating(operand.ty) => operand.ty,
                     UnOp::Neg => Types::INT,
                     UnOp::Not => Types::BOOL,
                 };
@@ -7398,7 +7502,12 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                             "a Char has no arithmetic; use `c.to_int()` and `n.to_char()`",
                         );
                     }
-                    BinOp::Rem if self.numeric(&lhs, &rhs) == Types::FLOAT => {
+                    BinOp::Rem
+                        if {
+                            let t = self.numeric(&lhs, &rhs);
+                            self.floating(t)
+                        } =>
+                    {
                         return self.err(
                             span,
                             "`%` works on Int only; for Float use `x - (x / y).trunc() * y`",
@@ -7459,6 +7568,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                         let t = self.known(lhs.ty, span)?;
                         if t != Types::INT
                             && t != Types::FLOAT
+                            && t != Types::FLOAT32
                             && t != Types::CHAR
                             && t != Types::BOOL
                             && t != Types::STRING
@@ -7584,6 +7694,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                         SelfType::Head(Head::Adt(a)) => self.instantiate_adt(a).1,
                         SelfType::Head(Head::Int) => Types::INT,
                         SelfType::Head(Head::Float) => Types::FLOAT,
+                        SelfType::Head(Head::Float32) => Types::FLOAT32,
                         SelfType::Head(Head::Char) => Types::CHAR,
                         SelfType::Head(Head::Bool) => Types::BOOL,
                         SelfType::Head(Head::Str) => Types::STRING,
@@ -7686,15 +7797,18 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                         && let [arg] = args.as_slice()
                     {
                         let mut arg = self.expr(arg)?;
-                        let t = self.shallow(arg.ty);
-                        let text = [Types::FLOAT, Types::CHAR]
+                        let t = self.settled(arg.ty);
+                        let text = [Types::FLOAT, Types::FLOAT32, Types::CHAR]
                             .into_iter()
                             .chain((b == Builtin::Eprint).then_some(Types::INT));
                         if text.into_iter().any(|x| x == t) {
                             arg = self.stringify(arg, span)?;
                         }
                         if b == Builtin::Print
-                            && (t == Types::STRING || t == Types::FLOAT || t == Types::CHAR)
+                            && (t == Types::STRING
+                                || t == Types::FLOAT
+                                || t == Types::FLOAT32
+                                || t == Types::CHAR)
                         {
                             b = Builtin::PrintStr;
                         }

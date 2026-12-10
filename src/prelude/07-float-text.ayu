@@ -90,7 +90,28 @@ fn fmt_zeros(n: Int) -> String {
 // Text for a Float: 15 significant digits with trailing zeros dropped, as
 // Lua's `%.14g` does, so `0.1 + 0.2` shows as `0.3`. Always has a point or an
 // exponent (`2.0`, `1.5e20`), so it reads back as a Float.
-fn float_to_string(x: Float) -> String {
+fn float_to_string(x: Float) -> String = float_text(x, 15)
+
+// Text for a Float32: the fewest digits that read back as the same Float32
+// (nine always do), so `0.1` shows as `0.1` and not as the Float it is
+// carried as, `0.10000000149011612`.
+fn float32_to_string(x: Float32) -> String {
+  let wide = x.to_float()
+  var digits = 1
+  while digits < 9 {
+    let text = float_text(wide, digits)
+    let same = match text.to_float() {
+      Some(y) => y.to_float32() == x
+      None => true
+    }
+    if same { return text }
+    digits = digits + 1
+  }
+  float_text(wide, 9)
+}
+
+// `x` to `digits` significant digits (1 to 15), trailing zeros dropped.
+fn float_text(x: Float, digits: Int) -> String {
   if x != x { return "NaN" }
   if x == 1.0 / 0.0 { return "inf" }
   if x == -1.0 / 0.0 { return "-inf" }
@@ -114,16 +135,22 @@ fn float_to_string(x: Float) -> String {
       e = e - 1
     }
   }
-  // 15 significant digits as a whole number. The estimate of `e` may be one
-  // off after rounding; correct it.
-  var m = fmt_digits(a, 14 - e)
-  while m < 100000000000000.0 {
-    e = e - 1
-    m = fmt_digits(a, 14 - e)
+  // The digits as a whole number, from `low` up to ten times it. The
+  // estimate of `e` may be one off after rounding; correct it.
+  var low = 1.0
+  var i = 1
+  while i < digits {
+    low = low * 10.0
+    i = i + 1
   }
-  while m >= 1000000000000000.0 {
+  var m = fmt_digits(a, digits - 1 - e)
+  while m < low {
+    e = e - 1
+    m = fmt_digits(a, digits - 1 - e)
+  }
+  while m >= low * 10.0 {
     e = e + 1
-    m = fmt_digits(a, 14 - e)
+    m = fmt_digits(a, digits - 1 - e)
   }
   let all = m.to_int().to_string()
   var n = all.len()

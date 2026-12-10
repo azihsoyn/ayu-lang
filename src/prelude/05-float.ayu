@@ -17,3 +17,6 @@ fn float_round(x: Float) -> Float {
     t
   }
 }
+
+// Half away from zero, as `Float`'s: what it gives for a Float32 is one.
+fn float32_round(x: Float32) -> Float32 = x.to_float().round().to_float32()

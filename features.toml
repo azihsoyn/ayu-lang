@@ -19,6 +19,11 @@ spec = "4"
 readme = "floats"
 
 [[feature]]
+id = "float32"
+status = "implemented"
+spec = "4"
+
+[[feature]]
 id = "generic-pub-functions"
 status = "implemented"
 spec = "13.1"

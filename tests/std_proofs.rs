@@ -43,7 +43,13 @@ fn the_verifier_refutes_nothing_listed() {
     ayu::runtime::watch_memory();
     if std::env::var_os("AYU_BLESS").is_some() {
         let now = ayu::std_proofs::generate().expect("the standard packages verify");
-        std::fs::write(LIST, &now).unwrap();
+        // A package whose sources did not change keeps its lines, unless
+        // `AYU_BLESS=fresh` (after a change to the verifier itself).
+        let old = match std::env::var("AYU_BLESS").as_deref() {
+            Ok("fresh") => String::new(),
+            _ => std::fs::read_to_string(LIST).unwrap_or_default(),
+        };
+        std::fs::write(LIST, ayu::std_proofs::keep_unchanged(&old, &now)).unwrap();
         return;
     }
     let listed = std::fs::read_to_string(LIST).unwrap();
@@ -116,4 +122,15 @@ fn a_package_whose_sources_changed_keeps_its_checks() {
 fn the_list_places_the_prelude_functions_it_names() {
     let list = std::fs::read_to_string(LIST).unwrap();
     assert_eq!(ayu::std_proofs::unplaced(&list), Vec::<String>::new());
+}
+
+#[test]
+fn a_rewrite_keeps_the_lines_of_a_package_whose_sources_did_not_change() {
+    let old = "# head\npackage std/a 01 prelude=f\nstd/a.f\tOverflow\t0\t+\nstd/a.f\tOverflow\t1\t+\npackage std/b 02 prelude=\nstd/b.g\tRequires\t0\tx > 0\n";
+    // std/a timed out this time; std/b's sources changed.
+    let now = "# head\npackage std/a 01 prelude=f\npackage std/b 03 prelude=\nstd/b.h\tRequires\t0\ty > 0\npackage std/c 04 prelude=\n";
+    assert_eq!(
+        ayu::std_proofs::keep_unchanged(old, now),
+        "# head\npackage std/a 01 prelude=f\nstd/a.f\tOverflow\t0\t+\nstd/a.f\tOverflow\t1\t+\npackage std/b 03 prelude=\nstd/b.h\tRequires\t0\ty > 0\npackage std/c 04 prelude=\n"
+    );
 }

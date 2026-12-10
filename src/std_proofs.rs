@@ -404,6 +404,39 @@ pub fn generate() -> Result<String, String> {
     Ok(text)
 }
 
+/// `now`, with the lines of each package whose header (path, hash and the
+/// prelude functions it reaches) is the same in `old` taken from `old`.
+/// What was proved once stays proved for the same sources; only how long
+/// the solver takes varies, so a goal at the edge of its time limit would
+/// otherwise come and go with each rewrite of the list.
+pub fn keep_unchanged(old: &str, now: &str) -> String {
+    fn sections(list: &str) -> Vec<(Option<&str>, Vec<&str>)> {
+        let mut out: Vec<(Option<&str>, Vec<&str>)> = vec![(None, Vec::new())];
+        for line in list.lines() {
+            if line.starts_with("package ") {
+                out.push((Some(line), Vec::new()));
+            } else {
+                out.last_mut().unwrap().1.push(line);
+            }
+        }
+        out
+    }
+    let before = sections(old);
+    let mut text = String::new();
+    for (header, lines) in sections(now) {
+        let kept = header.and_then(|h| before.iter().find(|(o, _)| *o == Some(h)));
+        if let Some(h) = header {
+            text += h;
+            text += "\n";
+        }
+        for line in kept.map_or(&lines, |(_, l)| l) {
+            text += line;
+            text += "\n";
+        }
+    }
+    text
+}
+
 /// The packages a list names whose hash is not that of the sources built
 /// in, and the standard packages it leaves out: a list to write again.
 pub fn stale(list: &str) -> Vec<String> {

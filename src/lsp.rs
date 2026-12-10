@@ -1459,6 +1459,8 @@ pub fn main() with Stdio {
         // Its type, from inside the closure.
         let said = hover_text(&ask(&mut server, "textDocument/hover", &file, 4, 13));
         assert!(said.contains("`x: Int`"), "{said}");
+        let said = hover_text(&ask(&mut server, "textDocument/hover", &file, 5, 5));
+        assert!(said.contains("`y: Int`"), "{said}");
     }
 
     #[test]

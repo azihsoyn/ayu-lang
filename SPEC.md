@@ -6304,7 +6304,8 @@ front end, so it reports the same errors as `check` and the same findings as `li
   source seldom writes; and the comment written above the declaration. A function of a
   standard package shows its signature (its source is inside the compiler, so there is
   no file to go to). A variable of a generic function has a type for each use of the
-  function, so none is shown; one declared inside a closure is not found yet.
+  function, so none is shown. Inside a closure, its parameters and its own variables are
+  found like any others, and a variable it captures leads to the declaration outside.
 - **Symbols** of a file and of the program: functions, methods, tests, structs, enums
   and their variants, traits and capabilities.
 
@@ -6381,12 +6382,14 @@ OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318 ayu run app.ayu   # send to a 
   removes them.
   A module without trace points also has the body of a small function of numbers in
   place of each call of it: a function whose parameters and result are `Int`, `Float`,
-  `Bool` or `Char`, and whose body only compares them, chooses, and uses the operations
-  that are one instruction (those on bits, the `wrapping_` ones, conversions, `sqrt`):
-  `Int.compare`, which a `Map[Int, V]` calls at every node of a lookup, or a rotation
+  `Bool` or `Char`, and whose body only compares them, chooses, adds, subtracts,
+  multiplies, and uses the operations that are one instruction (those on bits, the
+  `wrapping_` ones, conversions, `sqrt`): `Int.compare`, which a `Map[Int, V]` calls at
+  every node of a lookup, a hash table's `slot.bit_and(4294967295) - 1`, or a rotation
   written with two shifts. Wasmtime does not inline calls within a module. Such a body
-  allocates nothing and counts no reference, and where it can fail (`-x` of the least
-  `Int`, a shift by more than 63) it fails at the same place with the same message, so
+  allocates nothing and counts no reference, and where it can fail (an overflow, `-x`
+  of the least `Int`, a shift by more than 63) it fails at the same place with the same
+  message (`tests/inline_arith.rs`), so
   the expansion cannot be observed; with trace points every call is a span, and stays
   a call. A check that returns a `Result` or an `Option` is expanded the same way when
   each way through it ends in a constructor or a call (`if d >= 0 && d <= 9 { Ok(d) }
@@ -7362,7 +7365,7 @@ transport), with the protocol versions 2024-11-05, 2025-03-26 and 2025-06-18.
 | `why` | `recording`, `at`, `variable`, `nth`, `output`, `program`, `depth` | `ayu why --json`: why a variable or a printed line had its value in a recorded run (§12.8) |
 | `endpoints` | `path` | `ayu endpoints`: the typed endpoints and their request and response types (§10.6) |
 | `symbols` | `path` | each function: signature, capabilities, `requires` and `ensures`, where it is declared |
-| `package` | `path` | a standard package's public API (`std/http`): its types as declared (an opaque one by its name), the traits implemented, and each public function and method with its signature, capabilities, contracts and the comment above it; without a path, the standard packages. Their source is built into `ayu`, so there is no file to read |
+| `package` | `path`, `name` | a standard package's public API (`std/http`), or with `name` the part whose names have those letters (`cookie`): its types as declared (an opaque one by its name), the traits implemented, and each public function and method with its signature, capabilities, contracts and the comment above it; without a path, the standard packages. Their source is built into `ayu`, so there is no file to read |
 | `methods` | `type` | the methods of a built-in type (`String`, `Array[Int]`, `Conn`, ...) |
 | `docs` | `query` | the sections of this specification that mention the query's words, best first; without one, the list of sections |
 | `fmt` | `source` | the source, formatted |

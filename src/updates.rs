@@ -12,6 +12,10 @@
 use crate::ast::{Block, Expr, ExprKind, FnDecl, Item, Stmt, TypeExpr};
 use crate::{lexer, parser};
 
+/// Where the bits of a list field's elements start: field `i`'s is
+/// `1 << (ITEMS + i)`.
+const ITEMS: usize = 20;
+
 /// The bit of a loop's element, at depth `d` (1 for the outermost loop).
 fn item_bit(d: usize) -> u64 {
     1 << (40 + d)
@@ -99,6 +103,9 @@ struct Gen {
     fields: Vec<(String, TypeExpr)>,
     holes: Vec<Expr>,
     sites: usize,
+    /// The program's structs that derive `Eq`: a loop over one skips the
+    /// elements equal to what they were.
+    eq_types: Vec<String>,
 }
 
 /// A loop the code is in: its element's name and type.
@@ -109,8 +116,27 @@ struct Loop {
 }
 
 impl Gen {
+    /// Every field's bit, and every list field's elements' bit.
     fn all_fields(&self) -> u64 {
-        (1u64 << self.fields.len()) - 1
+        let n = self.fields.len();
+        ((1u64 << n) - 1) | (((1u64 << n) - 1) << ITEMS)
+    }
+
+    /// Whether the new value `v` of the list field `field` holds only
+    /// elements its old value had, unchanged (`filter`, `reverse`, `push`,
+    /// ...): then no element's part needs working out again.
+    fn keeps_items(&self, v: &Expr, field: &str) -> bool {
+        match &plain(v).kind {
+            ExprKind::Field(of, f) => {
+                f == field && matches!(&of.kind, ExprKind::Var(s) if *s == self.state)
+            }
+            ExprKind::List(xs) => xs.is_empty(),
+            ExprKind::Method(recv, m, _) => {
+                matches!(m.as_str(), "filter" | "reverse" | "push" | "sort" | "sort_by")
+                    && self.keeps_items(recv, field)
+            }
+            _ => false,
+        }
     }
 
     fn hole(&mut self, e: &Expr) -> String {
@@ -279,7 +305,8 @@ impl Gen {
         if !matches!(&of.kind, ExprKind::Var(v) if *v == self.state) {
             return None;
         }
-        let (_, fty) = self.fields.iter().find(|(n, _)| n == field)?;
+        let field_at = self.fields.iter().position(|(n, _)| n == field)?;
+        let (_, fty) = &self.fields[field_at];
         let TypeExpr::Named(arr, targs, _) = fty else {
             return None;
         };
@@ -332,8 +359,14 @@ impl Gen {
         let key_fn = self.closure(&inner, "String", &format!("html.key_of({key_hole})"));
         let body = self.element(el, &inner, Some(&kargs[0]))?;
         let bit = item_bit(inner.len());
+        let items = 1u64 << (ITEMS + field_at);
+        let same = if self.eq_types.contains(&item_ty) {
+            format!("Some(fn(a: {item_ty}, b: {item_ty}) -> Bool {{ a == b }})")
+        } else {
+            "None".to_string()
+        };
         Some(format!(
-            "html.d_each({site}, {list_reads}, {bit}, {list_fn}, {key_fn}, {body})"
+            "html.d_each({site}, {list_reads}, {items}, {bit}, {same}, {list_fn}, {key_fn}, {body})"
         ))
     }
 
@@ -360,13 +393,16 @@ impl Gen {
             ExprKind::StructLit(_, fs) => {
                 let mut out = 0;
                 for (i, (name, _)) in self.fields.iter().enumerate() {
-                    let same = fs.iter().any(|(n, v, _)| {
-                        n == name
-                            && matches!(&v.kind, ExprKind::Field(of, f)
+                    let value = fs.iter().find(|(n, _, _)| n == name).map(|(_, v, _)| v);
+                    let same = value.is_some_and(|v| {
+                        matches!(&v.kind, ExprKind::Field(of, f)
                                 if f == name && matches!(&of.kind, ExprKind::Var(s) if *s == self.state))
                     });
                     if !same {
                         out |= 1 << i;
+                        if !value.is_some_and(|v| self.keeps_items(v, name)) {
+                            out |= 1 << (ITEMS + i);
+                        }
                     }
                 }
                 out
@@ -417,7 +453,7 @@ fn derive(items: &[Item]) -> Option<(Vec<Item>, usize)> {
         ),
         _ => None,
     })?;
-    if fields.len() > 40 {
+    if fields.len() > ITEMS {
         return None;
     }
     let mut g = Gen {
@@ -427,6 +463,17 @@ fn derive(items: &[Item]) -> Option<(Vec<Item>, usize)> {
         fields,
         holes: Vec::new(),
         sites: 0,
+        eq_types: items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Struct(s)
+                    if s.generics.is_empty() && s.derives.iter().any(|(d, _)| d == "Eq") =>
+                {
+                    Some(s.name.clone())
+                }
+                _ => None,
+            })
+            .collect(),
     };
     let root = g.element(plain(&view.body), &[], None)?;
     // `update`: a `match` on the message, each arm's value the new state.
@@ -448,6 +495,7 @@ fn derive(items: &[Item]) -> Option<(Vec<Item>, usize)> {
             fields: g.fields.clone(),
             holes: Vec::new(),
             sites: 0,
+            eq_types: Vec::new(),
         }
     };
     let masks: Vec<u64> = arms.iter().map(|a| ug.changes(&a.body)).collect();

@@ -428,3 +428,17 @@ reference-counted shared memory, SMT-checked contracts, and C/Rust interop. The 
 much of it: SPEC §14, the roadmap, says what is done and what remains, and a section or a
 sentence marked *(later)* or *(planned)* is not built yet. [ROADMAP.md](ROADMAP.md) is the
 other roadmap: what stands between Ayu and other people using it.
+
+## License
+
+Ayu is licensed under either of the [Apache License, Version 2.0](LICENSE-APACHE) or the
+[MIT License](LICENSE-MIT), at your option.
+
+A program compiled by Ayu carries code of the compiler's own (the prelude, the standard
+packages, the runtime's generated code); that code, in the compiled program, is under
+whatever terms the program's author chooses, without those licenses' notices. See
+[COPYRIGHT](COPYRIGHT).
+
+Unless you say otherwise, any contribution you submit for inclusion in Ayu, as defined
+in the Apache License, Version 2.0, is licensed as above, without any additional terms or
+conditions.

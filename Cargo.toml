@@ -2,6 +2,7 @@
 name = "ayu-lang"
 version = "0.1.0"
 edition = "2024"
+license = "MIT OR Apache-2.0"
 # `cargo run` is `ayu`; `ayu-runner` is built on its own (see the features).
 default-run = "ayu"
 

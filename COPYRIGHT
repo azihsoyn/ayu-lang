@@ -1,0 +1,29 @@
+Copyright (c) 2026 Naoya Yoshizawa
+
+Ayu is licensed under either of
+
+  * the Apache License, Version 2.0 (LICENSE-APACHE or
+    https://www.apache.org/licenses/LICENSE-2.0), or
+  * the MIT License (LICENSE-MIT or https://opensource.org/licenses/MIT),
+
+at your option.
+
+Programs written in Ayu
+-----------------------
+
+The compiler puts code of its own into the programs it compiles: the
+prelude (src/prelude), the standard packages (src/std), and what it
+generates for the runtime. As a special exception, that code, as it
+appears in a program compiled by Ayu (a Wasm module, an executable, or
+anything else the compiler writes), may be used, copied, modified and
+distributed under whatever terms the program's own author chooses,
+without the notices that either license above asks for. The exception
+covers the compiler's output only, not the compiler's source or the
+compiler itself.
+
+Contributions
+-------------
+
+Unless you say otherwise, any contribution you submit for inclusion in
+Ayu, as defined in the Apache License, Version 2.0, is licensed as above,
+without any additional terms or conditions.

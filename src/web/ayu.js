@@ -116,6 +116,7 @@ export async function start(source, mount, options = {}) {
     onEmit = () => {},
     fetch: fetchFn = (...a) => globalThis.fetch(...a),
     EventSource: Source = globalThis.EventSource,
+    kept,
   } = options;
   const view = { mount, tree: [], value: "", emitted: [] };
   const { module, instance } = await load(source, print, view, eprint);
@@ -147,6 +148,7 @@ export async function start(source, mount, options = {}) {
       } else if (kind === "call") call(text);
       else if (kind === "listen") listen(text);
       else if (kind === "unlisten") unlisten(text);
+      else if (kind === "kept") view.kept = text;
       else refused = text;
     }
     if (refused !== null) throw new Error(`the app refused what was sent: ${refused}`);
@@ -237,6 +239,15 @@ export async function start(source, mount, options = {}) {
       return view.tree;
     },
     html: () => view.tree.map(toHtml).join(""),
+    /**
+     * The state as JSON, for an app given `.keep_on_reload()`, or `null`:
+     * what `ayu dev` keeps across a reload and hands back as `kept`.
+     */
+    keep() {
+      view.kept = null;
+      app.dispatch(-5);
+      return view.kept;
+    },
     dispatch(handler, value = "") {
       if (handle === null) {
         return;
@@ -266,6 +277,9 @@ export async function start(source, mount, options = {}) {
       onFailure(e);
     }
   };
+  // A state kept across a reload (`ayu dev`): handler -4 goes on from it, if
+  // the app keeps its state and the text still reads as its type.
+  if (typeof kept === "string") app.dispatch(-4, kept);
   return app;
 }
 

@@ -61,6 +61,15 @@ pub struct App[S, M] {
   // What the app listens to in a state, and what it listens to now.
   listens_to: fn(S) -> Array[Sub[M]]
   listening: Array[Sub[M]]
+  // How the state is written out and read back across a reload, for an app
+  // that keeps it (`keep_on_reload`).
+  keeper: Option[Keeper[S]]
+}
+
+// A state written as JSON, and read back if it still reads.
+pub struct Keeper[S] {
+  write: fn(S) -> String
+  read: fn(String) -> Option[S]
 }
 
 // What `update` asks for besides the next state: a command (SPEC §10.4,
@@ -267,14 +276,14 @@ fn begin[S, M](state: S, first: Array[Cmd[M]], update: fn(S, M) -> (S, Array[Cmd
   let deaf = fn(_: String) -> Result[M, String] {
     Err("this app hears nothing from JavaScript: give it `.js(from_js)` to hear it")
   }
-  perform(App { state: state, page: page, update: update, view: view, from_js: deaf, waiting: [], next_id: 0, listens_to: fn(_: S) -> Array[Sub[M]] { [] }, listening: [] }, first)
+  perform(App { state: state, page: page, update: update, view: view, from_js: deaf, waiting: [], next_id: 0, listens_to: fn(_: S) -> Array[Sub[M]] { [] }, listening: [], keeper: None }, first)
 }
 
 impl[S, M] App[S, M] {
   // The app, listening in each state to what `listens` says (SPEC §10.4,
   // "Subscriptions"): `html.every(1000, Tick)`, `html.page_key("Escape", Stop)`.
   pub fn subs(self, listens: fn(S) -> Array[Sub[M]]) -> App[S, M] with Dom =
-    listen(App { state: self.state, page: self.page, update: self.update, view: self.view, from_js: self.from_js, waiting: self.waiting, next_id: self.next_id, listens_to: listens, listening: self.listening })
+    listen(App { state: self.state, page: self.page, update: self.update, view: self.view, from_js: self.from_js, waiting: self.waiting, next_id: self.next_id, listens_to: listens, listening: self.listening, keeper: self.keeper })
 
   // The app, also hearing from the page's JavaScript (SPEC §10.4, "An app
   // and the page's JavaScript") in a type of its own: `In`, what the
@@ -289,7 +298,29 @@ impl[S, M] App[S, M] {
         Err(e) => Err(e.to_string())
       }
     }
-    App { state: self.state, page: self.page, update: self.update, view: self.view, from_js: hears, waiting: self.waiting, next_id: self.next_id, listens_to: self.listens_to, listening: self.listening }
+    App { state: self.state, page: self.page, update: self.update, view: self.view, from_js: hears, waiting: self.waiting, next_id: self.next_id, listens_to: self.listens_to, listening: self.listening, keeper: self.keeper }
+  }
+}
+
+impl[S: json.ToJson + json.FromJson, M] App[S, M] {
+  // The app, keeping its state when the page reloads under `ayu dev`
+  // (SPEC §10.6): before the reload the state is written as JSON, and after
+  // it the app starts in that state if it still reads as an `S` (the type
+  // may have changed with the code; then it starts as `init` says). A form
+  // stays filled in while the code under it changes. Outside `ayu dev` it
+  // does nothing.
+  pub fn keep_on_reload(self) -> App[S, M] {
+    let keeper = Keeper {
+      write: fn(s: S) -> String { json.write(s) },
+      read: fn(text: String) -> Option[S] {
+        let read: Result[S, json.Error] = json.read(text)
+        match read {
+          Ok(s) => Some(s)
+          Err(_) => None
+        }
+      },
+    }
+    App { state: self.state, page: self.page, update: self.update, view: self.view, from_js: self.from_js, waiting: self.waiting, next_id: self.next_id, listens_to: self.listens_to, listening: self.listening, keeper: Some(keeper) }
   }
 }
 
@@ -313,7 +344,7 @@ fn listen[S, M](app: App[S, M]) -> App[S, M] with Dom {
       dom_emit("listen", heard(s))
     }
   }
-  App { state: app.state, page: app.page, update: app.update, view: app.view, from_js: app.from_js, waiting: app.waiting, next_id: app.next_id, listens_to: subs, listening: now }
+  App { state: app.state, page: app.page, update: app.update, view: app.view, from_js: app.from_js, waiting: app.waiting, next_id: app.next_id, listens_to: subs, listening: now, keeper: app.keeper }
 }
 
 // The message of a call's answer: `text` is its status, `\n`, and its body.
@@ -347,14 +378,15 @@ fn perform[S, M](app: App[S, M], cmds: Array[Cmd[M]]) -> App[S, M] with Dom {
       ToJs(text) => dom_emit("out", text)
     }
   }
-  App { state: app.state, page: app.page, update: app.update, view: app.view, from_js: app.from_js, waiting: waiting, next_id: next, listens_to: app.listens_to, listening: app.listening }
+  App { state: app.state, page: app.page, update: app.update, view: app.view, from_js: app.from_js, waiting: waiting, next_id: next, listens_to: app.listens_to, listening: app.listening, keeper: app.keeper }
 }
 
 // Handles the event of handler `handler` (counted in the order `show` drew
 // them): updates the state with its message and shows the new page. Handler
 // -1 is what the JavaScript sent, -2 what the app waited for: the
 // number of a timer that ran out, or of a call with `\n`, its status, `\n`
-// and the body; and -3 what it listens to, as `listen` told the host.
+// and the body; -3 what it listens to, as `listen` told the host; -4 a state
+// kept across a reload, and -5 asks for the state to keep.
 pub fn dispatch[S, M](app: App[S, M], handler: Int) -> App[S, M] with Dom {
   if handler == -1 {
     let from_js = app.from_js
@@ -384,11 +416,42 @@ pub fn dispatch[S, M](app: App[S, M], handler: Int) -> App[S, M] with Dom {
           next_id: app.next_id,
           listens_to: app.listens_to,
           listening: app.listening,
+          keeper: app.keeper,
         }, make(rest))
         None => app
       }
       None => app
     }
+  }
+  // -4: the state kept from before a reload, as JSON: the app goes on from
+  // it if it keeps its state and the text still reads.
+  if handler == -4 {
+    return match app.keeper {
+      Some(k) => {
+        let read = k.read
+        match read(dom_value()) {
+          Some(state) => {
+            let view = app.view
+            let page = view(state)
+            show(page)
+            listen(App { state: state, page: page, update: app.update, view: view, from_js: app.from_js, waiting: app.waiting, next_id: app.next_id, listens_to: app.listens_to, listening: app.listening, keeper: app.keeper })
+          }
+          None => app
+        }
+      }
+      None => app
+    }
+  }
+  // -5: the state to keep, written out ("kept"), before a reload.
+  if handler == -5 {
+    match app.keeper {
+      Some(k) => {
+        let write = k.write
+        dom_emit("kept", write(app.state))
+      }
+      None => {}
+    }
+    return app
   }
   if handler == -3 {
     let said = dom_value()
@@ -421,7 +484,7 @@ fn step[S, M](app: App[S, M], msg: M) -> App[S, M] with Dom {
   let (state, cmds) = update(app.state, msg)
   let page = view(state)
   show(page)
-  listen(perform(App { state: state, page: page, update: update, view: view, from_js: app.from_js, waiting: app.waiting, next_id: app.next_id, listens_to: app.listens_to, listening: app.listening }, cmds))
+  listen(perform(App { state: state, page: page, update: update, view: view, from_js: app.from_js, waiting: app.waiting, next_id: app.next_id, listens_to: app.listens_to, listening: app.listening, keeper: app.keeper }, cmds))
 }
 
 fn show[M](page: Html[M]) with Dom {

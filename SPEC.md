@@ -4182,7 +4182,8 @@ pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
   app listens to, as `view` says what it shows. After each update `std/html` compares what the
   new state says with what it listens to: what is new starts, and what is no longer said
   stops, so a timer never outlives the state that asked for it and is never started twice.
-  An app without `.subs` listens to nothing.
+  An app without `.subs` listens to nothing. (`.keep_on_reload()` is the third method:
+  §10.6, "`ayu dev`".)
   - `html.every(ms, msg)` sends `msg` every `ms` milliseconds (`setInterval` in `ayu.js`).
   - `html.page_key(key, msg)` sends `msg` when `key` is pressed anywhere on the page
     (one `keydown` listener on the document; `key` as the browser names it, `"Escape"`).
@@ -4664,9 +4665,13 @@ What it gives beyond types that agree:
   reload (server-sent events). What runs is given on the command line, never read from
   `ayu.toml`, so `ayu build` and `ayu dev` do what they say: a project lays out its
   server, its page and the package both import (`api/`) in directories of its choosing.
-  *(later)* A reload that keeps the state: an app's state is one value and `update` is
-  pure, so when its type derives `Json` and did not change, the page could change under a
-  form that stays filled in.
+  **A reload keeps the state** of an app given `.keep_on_reload()` (its state's type
+  derives `Json`): an app's state is one value and `update` is pure, so before the reload
+  the entry writes the state out (`app.keep()` in `ayu.js`, handler `-5`), and after it
+  the app goes on from it (`start`'s `kept`, handler `-4`), if it still reads as the
+  state's type; code whose state changed shape starts as `init` says. The page changes
+  under a form that stays filled in. `init`'s commands run again; the subscriptions are
+  those of the kept state. Outside `ayu dev` the method does nothing.
 
 #### Events from the server
 

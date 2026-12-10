@@ -149,7 +149,11 @@ fn page(name: &str, app: bool) -> String {
   const fail = (e) => show(`error: ${{e.message}}`, "failure");
   try {{
     if ({app}) {{
-      await start(source, document.getElementById("app"), {{ print, onFailure: fail }});
+      // `ayuDev` is set by `ayu dev`'s entry alone: the state kept across
+      // a reload, and what to tell it once the app has started.
+      const dev = globalThis.ayuDev;
+      const app = await start(source, document.getElementById("app"), {{ print, onFailure: fail, kept: dev?.kept }});
+      dev?.started(app);
     }} else {{
       const result = await run(source, {{ print }});
       if (result !== undefined) show(`=> ${{result}}`);

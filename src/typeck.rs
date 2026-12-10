@@ -5114,6 +5114,10 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             };
             let hint = if template {
                 format!("; a {e} is made by a t\"...\" literal, never from a String")
+            } else if e.starts_with("std/html.Pressed[") {
+                // Markup's `onkeydown=${...}`, given a message alone.
+                "; onkeydown takes a key and its message: onkeydown=${html.key(\"Enter\", msg)}"
+                    .to_string()
             } else if let Some(n) = makes {
                 format!(
                     "; this is a function that makes a {e}: give it its {n} argument(s), as `Name(...)`"
@@ -9454,6 +9458,14 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         }
         let scrut = self.expr(scrut)?;
         let st = self.shallow(scrut.ty);
+        // `fn(_: ()) -> ...`: a parameter that is `_` takes nothing apart,
+        // so its body is the function's, whatever the parameter's type.
+        if param
+            && st == Types::UNIT
+            && matches!(arms, [a] if a.guard.is_none() && matches!(a.pat.kind, PatternKind::Wild))
+        {
+            return self.expr(&arms[0].body);
+        }
         if st == Types::UNIT || st == Types::NEVER {
             let n = self.name(st);
             return self.err(span, format!("cannot match on a value of type {n}"));

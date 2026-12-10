@@ -512,6 +512,51 @@ pub fn main() with Stdio {
 }
 
 #[test]
+fn a_checkbox_and_a_key_have_markups_own_words() {
+    // `oncheck=${f}` is `html.on_check(f)`, and `onkeydown=${html.key(k, m)}`
+    // is `html.on_key(k, m)`: `ayu screens` checks the box and presses the key.
+    let src = r#"import "std/html"
+
+enum Msg { Toggled(Bool), Add, Typed(String) }
+
+struct Model { done: Bool, draft: String, added: Int }
+
+fn update(m: Model, msg: Msg) -> Model = match msg {
+  Toggled(on) => Model { done: on, draft: m.draft, added: m.added }
+  Add => Model { done: m.done, draft: "", added: m.added + 1 }
+  Typed(s) => Model { done: m.done, draft: s, added: m.added }
+}
+
+fn view(m: Model) -> html.Html[Msg] =
+  <div>
+    <input type="checkbox" aria-label="Done" checked=${m.done} oncheck=${Toggled} />
+    <input aria-label="Draft" value=${m.draft} oninput=${Typed} onkeydown=${html.key("Enter", Add)} />
+    <p>${if m.done { "done" } else { "open" }} ${m.added}</p>
+  </div>
+
+pub fn main() with Stdio {
+  for s in html.screens(Model { done: false, draft: "", added: 0 }, update, view, [], 1) {
+    print("${s.steps.join(", ")} | ${s.html}")
+  }
+}
+"#;
+    let out = printed("check_key", src);
+    assert!(out.contains("check input \"Done\" | "), "{out}");
+    assert!(out.contains("<p>done 0</p>"), "{out}");
+    assert!(out.contains("press Enter in input \"Draft\" | "), "{out}");
+    assert!(out.contains("<p>open 1</p>"), "{out}");
+    // A message where `onkeydown` takes a key and a message is an error at it.
+    let err = error(
+        "keydown_message",
+        "import \"std/html\"\n\nenum M { A }\nfn f() -> html.Html[M] = <input onkeydown=${A} />\n\npub fn main() {}\n",
+    );
+    assert!(
+        err.contains("onkeydown takes a key and its message"),
+        "{err}"
+    );
+}
+
+#[test]
 fn what_a_person_cannot_do_is_an_error() {
     // A pressing event on what a keyboard cannot reach, and an image that does
     // not say what it shows, are errors where they are written. (The markup
@@ -524,7 +569,7 @@ fn what_a_person_cannot_do_is_an_error() {
         ),
         (
             "div",
-            "<div onkeydown=${A}>a</div>",
+            "<div onkeydown=${html.key(\"Enter\", A)}>a</div>",
             "4:42: onkeydown on <div> needs a mouse",
         ),
         (

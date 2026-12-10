@@ -131,15 +131,20 @@ pub opaque enum Sub[M] {
   // The message made of the window's width and height, in CSS pixels: once
   // when it starts, and after each change.
   WindowSize(fn(Int, Int) -> M)
+  // The message made of each event the page's server sends at this address
+  // (an `http.Events`), or `None` for one that does not read.
+  FromServer(String, fn(String) -> Option[M])
 }
 
 // Two `WindowSize` are compared, and shown, by the message each makes of a
-// size: a function itself has no equality.
+// size: a function itself has no equality. Two `FromServer` are by their
+// address, which is what decides that they are one (`heard`).
 impl[M: Eq] Eq for Sub[M] {
   fn eq(self, other: Sub[M]) -> Bool = match (self, other) {
     (Every(a, x), Every(b, y)) => a == b && x == y
     (PageKey(a, x), PageKey(b, y)) => a == b && x == y
     (WindowSize(f), WindowSize(g)) => f(640, 480) == g(640, 480) && f(1, 2) == g(1, 2)
+    (FromServer(a, _), FromServer(b, _)) => a == b
     _ => false
   }
 }
@@ -149,6 +154,7 @@ impl[M: Show] Show for Sub[M] {
     Every(ms, msg) => "Every(${ms}, ${msg})"
     PageKey(key, msg) => "PageKey(${key}, ${msg})"
     WindowSize(f) => "WindowSize(${f(640, 480)} at 640×480)"
+    FromServer(url, _) => "FromServer(${url})"
   }
 }
 
@@ -167,16 +173,35 @@ pub fn page_key[M](key: String, msg: M) -> Sub[M] = PageKey(key, msg)
 // `Resized(Int, Int)` message.
 pub fn window_size[M](resized: fn(Int, Int) -> M) -> Sub[M] = WindowSize(resized)
 
-// What the host is told to listen to: "every <ms>", "key <key>" or "size".
+// The message `got` makes of each event that `endpoint` of the page's own
+// server sends for `req` (server-sent events, SPEC §10.6): the browser
+// connects when the state starts listening, connects again if the
+// connection drops, and closes it when the state stops. An event that does
+// not read as an `Ev` is dropped.
+//
+//   fn subs(m: Model) -> Array[html.Sub[Msg]] = [html.events(api.changes(), (), Changed)]
+pub fn events[M, Req: http.Asked, Ev: json.FromJson](endpoint: http.Events[Req, Ev], req: Req, got: fn(Ev) -> M) -> Sub[M] =
+  FromServer(endpoint.url(req), fn(data: String) -> Option[M] {
+    let read: Result[Ev, json.Error] = json.read(data)
+    match read {
+      Ok(ev) => Some(got(ev))
+      Err(_) => None
+    }
+  })
+
+// What the host is told to listen to: "every <ms>", "key <key>", "size", or
+// "events <url>".
 fn heard[M](sub: Sub[M]) -> String = match sub {
   Every(ms, _) => "every ${ms}"
   PageKey(key, _) => "key ${key}"
   WindowSize(_) => "size"
+  FromServer(url, _) => "events ${url}"
 }
 
 // The message of `sub`, if what the host said (`said`) is what it hears:
-// "every <ms>" and "key <key>" as `heard` says them, and "size <width>
-// <height>" for the window's size.
+// "every <ms>" and "key <key>" as `heard` says them, "size <width>
+// <height>" for the window's size, and "events <url>", `\n` and the event's
+// data for one from the server.
 fn hears[M](sub: Sub[M], said: String) -> Option[M] = match sub {
   Every(_, msg) => if said == heard(sub) { Some(msg) } else { None }
   PageKey(_, msg) => if said == heard(sub) { Some(msg) } else { None }
@@ -189,6 +214,10 @@ fn hears[M](sub: Sub[M], said: String) -> Option[M] = match sub {
       None => None
     }
     _ => None
+  }
+  FromServer(_, got) => match said.split_once("\n") {
+    Some((head, data)) => if head == heard(sub) { got(data) } else { None }
+    None => None
   }
 }
 
@@ -560,6 +589,8 @@ pub fn screens_cmds[S, M](init: (S, Array[Cmd[M]]), update: fn(S, M) -> (S, Arra
         PageKey(key, msg) => steps = steps.push((msg, "press ${key} on the page"))
         // A wide window and a phone's.
         WindowSize(resized) => steps = steps.push((resized(1280, 800), "make the window 1280×800")).push((resized(390, 844), "make the window 390×844"))
+        // What the server will send is not known here. (later)
+        FromServer(_, _) => {}
       }
     }
     steps
@@ -668,6 +699,20 @@ pub fn on_check[M](make: fn(Bool) -> M) -> Attr[M] = OnCheck(make)
 // key's name as the browser gives it (`KeyboardEvent.key`). An element may
 // have one for each key.
 pub fn on_key[M](key: String, msg: M) -> Attr[M] = OnKey(key, msg)
+
+// A key and the message it sends, for markup's `onkeydown`:
+// `<input onkeydown=${html.key("Enter", Add)} />`. An element may have an
+// `onkeydown` for each key.
+pub struct Pressed[M] {
+  key: String
+  msg: M
+}
+
+// `key` (as the browser names it) pressed in the element sends `msg`.
+pub fn key[M](key: String, msg: M) -> Pressed[M] = Pressed { key: key, msg: msg }
+
+// What markup's `onkeydown=${p}` is read into: `on_key` of what `p` says.
+pub fn on_keydown[M](p: Pressed[M]) -> Attr[M] = OnKey(p.key, p.msg)
 
 // ------------------------------------------------------------ markup
 //

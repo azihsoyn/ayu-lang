@@ -39,9 +39,13 @@
 // own server with `fetch` (the `fetch` option, for a test), and hands the
 // app the answer; and `html.to_js` hands a value, as JSON, to the
 // `onEmit(message, app)` option. What an app's state listens to (`html.every`,
-// `html.page_key`, `html.window_size`) runs while the state says so. An app given
+// `html.page_key`, `html.window_size`, and `html.events` with an
+// `EventSource`, or the `EventSource` option for a test) runs while the state says so. An app given
 // `.js(from_js)` also hears from the page's JavaScript: `app.send(message)`
 // hands it a value that must read as its type, or `send` throws.
+
+/** Whether `url` is a path of the page's own server, not another host. */
+const ownPath = (url) => url.startsWith("/") && !url.startsWith("//") && !url.includes("\\");
 
 /** A failure of the Ayu program, as opposed to a bug in the loader. */
 export class AyuFailure extends Error {
@@ -111,6 +115,7 @@ export async function start(source, mount, options = {}) {
     onFailure = (e) => console.error(e),
     onEmit = () => {},
     fetch: fetchFn = (...a) => globalThis.fetch(...a),
+    EventSource: Source = globalThis.EventSource,
   } = options;
   const view = { mount, tree: [], value: "", emitted: [] };
   const { module, instance } = await load(source, print, view, eprint);
@@ -147,10 +152,12 @@ export async function start(source, mount, options = {}) {
     if (refused !== null) throw new Error(`the app refused what was sent: ${refused}`);
   };
   // What the app listens to (`html.every`, `html.page_key`,
-  // `html.window_size`), by what it is: "every <ms>", "key <key>" or "size".
-  // Each starts when the app first says it and stops when it no longer does;
-  // it hands back what it is as handler -3 ("size <width> <height>" for the
-  // window's size, said once at the start and after each change).
+  // `html.window_size`, `html.events`), by what it is: "every <ms>", "key
+  // <key>", "size" or "events <url>". Each starts when the app first says it
+  // and stops when it no longer does; it hands back what it is as handler -3
+  // ("size <width> <height>" for the window's size, said once at the start
+  // and after each change; "events <url>", a line break and the data, for
+  // each event from the server).
   const listening = new Map();
   const keys = new Set();
   let onKey = null;
@@ -184,6 +191,13 @@ export async function start(source, mount, options = {}) {
         clearTimeout(first);
         win.removeEventListener("resize", said);
       });
+    } else if (kind === "events") {
+      // Only the page's own server, as for a call. The browser connects
+      // again by itself when the connection drops.
+      if (!ownPath(arg) || typeof Source !== "function") return;
+      const source = new Source(arg);
+      source.onmessage = (e) => view.dispatch(-3, `${what}\n${e.data}`);
+      listening.set(what, () => source.close());
     }
   };
   const unlisten = (what) => {
@@ -201,7 +215,7 @@ export async function start(source, mount, options = {}) {
     const [id, method, url] = head.split(" ");
     const answer = (status, said) => view.dispatch(-2, `${id}\n${status}\n${said}`);
     // Only the page's own server: a path, not another host.
-    if (!url.startsWith("/") || url.startsWith("//") || url.includes("\\")) {
+    if (!ownPath(url)) {
       setTimeout(() => answer(0, `not a path of this page's server: ${url}`));
       return;
     }

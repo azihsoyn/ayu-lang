@@ -6906,7 +6906,13 @@ the file to put in a container image, with nothing else to install.
 - **A module with threads is compiled twice**: by greent, whose code runs its tasks as
   green threads, and for Wasmtime's own threads, one OS thread per task. The runner runs
   greent's, unless `AYU_RUNTIME=threads` or a traced run (an OTLP endpoint) asks for the
-  other, as under `ayu run` (§8.4). `ayu-runner` has no compiler to make one from the
+  other, as under `ayu run` (§8.4). greent's code is of the program without trace
+  points, since a run that traces never goes to it: off, they still cost a call-heavy
+  program a quarter of its time (six tasks of `fib(35)`: 37 ms, 51 ms with them), which
+  `ayu run` leaves out the same way. That build numbers its sites differently, so the
+  payload keeps its custom sections too, and a failure on greent is explained with
+  them (`tests/exe_greent_untraced.rs`); `--no-trace` makes one build serve both.
+  `ayu-runner` has no compiler to make one from the
   other when it starts, so the executable carries both: the second copy (0.8 MB for
   `examples/api`) lets `AYU_RUNTIME=threads` and tracing be chosen where the executable
   runs, without building it again. greent compiles for the runner's target too

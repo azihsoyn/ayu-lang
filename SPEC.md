@@ -6281,9 +6281,11 @@ front end, so it reports the same errors as `check` and the same findings as `li
   above) is checked with the other files of its directory, which are one package, and an
   error in another file is reported on that file. A file elsewhere is checked alone.
 - **Go to definition** and **find references**, for functions, methods, variables,
-  parameters, types and variants. A call is followed to the function the type checker
-  chose, so `a.len()` goes to the `len` of `a`'s type; a type or a variant is found by
-  its name.
+  parameters, types, variants and struct fields. A call is followed to the function the
+  type checker chose, so `a.len()` goes to the `len` of `a`'s type, and a field read, a
+  struct literal or a struct pattern to the field of its struct (`p.x` and `q.x` are
+  two fields when `p` and `q` are of two types); a type or a variant is found by its
+  name.
 - **Hover**: a function's signature as the compiler reads it, with its capabilities
   (`with Net`) and its `requires` and `ensures`; a type's declaration; the line that
   declares a variable, and the type the checker gave it (`xs: Array[Int]`), which the
@@ -6302,7 +6304,7 @@ Not yet:
   `fmt` *(later)*
 - completion that respects capabilities: only functions callable under the current
   `with` clause are offered *(later)*
-- the type of any expression on hover, and definitions of struct fields *(later)*
+- the type of any expression on hover *(later)*
 - typed holes (§7.3): hovering `?name` shows the expected type, the allowed effects and
   the bindings in scope, and a code action asks `fill` to fill it in *(later)*
 - text an editor has not saved *(later)*

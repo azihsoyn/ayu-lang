@@ -574,10 +574,63 @@ impl Analysis {
                 });
             }
         }
+        if found.is_empty()
+            && let Some(file) = self.file_index(path)
+        {
+            let at = Span {
+                line,
+                col: start,
+                file,
+            };
+            for d in self.fields_at(at) {
+                note(&mut found, d);
+            }
+        }
         if found.is_empty() {
             for s in self.symbols() {
                 if s.name == word {
                     note(&mut found, s.span);
+                }
+            }
+        }
+        found
+    }
+
+    /// Where field `field` of the struct `adt` is declared, if it is one
+    /// of the program's own, written out in its declaration.
+    fn field_decl(&self, adt: usize, field: usize) -> Option<Span> {
+        let program = self.program.as_ref().ok()?;
+        let crate::typeck::AdtKind::Struct { fields } = &program.adts.get(adt)?.kind else {
+            return None;
+        };
+        let name = &fields.get(field)?.0;
+        let tree = self.tree.as_ref()?;
+        tree.items.iter().find_map(|item| match item {
+            Item::Struct(s) if s.package.is_empty() && s.name == program.adts[adt].name => {
+                s.fields.iter().find(|f| &f.name == name).map(|f| f.span)
+            }
+            _ => None,
+        })
+    }
+
+    /// The declarations of the fields the program names at `at`, or that
+    /// are declared there.
+    fn fields_at(&self, at: Span) -> Vec<Span> {
+        let Ok(program) = &self.program else {
+            return Vec::new();
+        };
+        let mut found: Vec<Span> = program
+            .fields
+            .iter()
+            .filter(|f| f.at == at)
+            .filter_map(|f| self.field_decl(f.adt, f.field))
+            .collect();
+        if found.is_empty()
+            && let Some(tree) = &self.tree
+        {
+            for item in &tree.items {
+                if let Item::Struct(s) = item {
+                    found.extend(s.fields.iter().filter(|f| f.span == at).map(|f| f.span));
                 }
             }
         }
@@ -597,7 +650,12 @@ impl Analysis {
         let Ok(program) = &self.program else {
             return Vec::new();
         };
-        let mut found = Vec::new();
+        let mut found: Vec<Span> = program
+            .fields
+            .iter()
+            .filter(|f| self.field_decl(f.adt, f.field) == Some(definition))
+            .map(|f| f.at)
+            .collect();
         for f in &program.funcs {
             // A pattern's names share its span: the name tells them apart.
             let local = f.local_names.iter().position(|(n, span, _)| {
@@ -1423,6 +1481,47 @@ impl Point {
                 "other.ayu:4:12-13",
                 "other.ayu:5:3-4",
                 "other.ayu:5:9-10"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_field_leads_to_its_declaration_and_its_uses() {
+        let dir = Scratch::new("fields");
+        let src = "\
+struct P {
+  x: Int
+}
+
+struct Q {
+  x: Int
+}
+
+fn first(P { x }: P) -> Int = x
+
+pub fn main() with Stdio {
+  let p = P { x: 1 }
+  let q = Q { x: 2 }
+  print(p.x + q.x + first(p))
+}
+";
+        let file = dir.write("main.ayu", src);
+        let mut server = Server::default();
+        notify(&mut server, "textDocument/didOpen", &file);
+        // A read, a literal and a pattern name the field of their struct:
+        // `Q`'s `x` is another.
+        let read = ask(&mut server, "textDocument/definition", &file, 14, 11);
+        assert_eq!(places(&read), ["main.ayu:2:3-4"]);
+        let other = ask(&mut server, "textDocument/definition", &file, 14, 17);
+        assert_eq!(places(&other), ["main.ayu:6:3-4"]);
+        let uses = places(&ask(&mut server, "textDocument/references", &file, 2, 3));
+        assert_eq!(
+            uses,
+            [
+                "main.ayu:2:3-4",
+                "main.ayu:9:14-15",
+                "main.ayu:12:15-16",
+                "main.ayu:14:11-12"
             ]
         );
     }

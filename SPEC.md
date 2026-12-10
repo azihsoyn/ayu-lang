@@ -499,9 +499,10 @@ true
 A `Float32` is four bytes in an `Array[Float32]` (a million of them, four megabytes: half
 an `Array[Float]`'s) and a Wasm `f32` in a variable, so a loop over one is as fast as the
 loop over Floats: 200 dot products of a million elements take 0.14 s either way. In a
-struct or a variant it has a field of eight bytes, as every value has. `map` over one does
-not yet take four elements an instruction *(later)*, it is not yet read from text or JSON
-*(later)*, and the verifier knows nothing about it, as with `Float`.
+struct or a variant it has a field of eight bytes, as every value has. `map` over one with
+a closure of arithmetic takes four elements an instruction (§5): a million through
+`fn(x) { x * k + 1.0 }` take 0.1 ms, half a `Float`'s time. It is not yet read from text
+or JSON *(later)*, and the verifier knows nothing about it, as with `Float`.
 
 **`BigInt` and `Decimal` (implemented).** Exact numbers, for money and for integers that
 do not fit 64 bits. Both are structs of the prelude, written in Ayu, so they work wherever
@@ -1735,8 +1736,9 @@ fn tour(n: Int, shape: Shape, xs: List[Int]) -> Float with Stdio {
     vectors: each result depends on its element alone and has the bits the loop
     over single elements gives, a NaN's included (`tests/float_map.rs`), and a
     million elements through `fn(x) { x * k + 1.0 }` take 0.18 ms where they took
-    0.93. A `fold` stays one element after another: adding Floats in another order
-    rounds differently.
+    0.93. The same holds from an `Array[Float32]` to an `Array[Float32]`, four
+    elements an instruction (0.1 ms where they took 1.2). A `fold` stays one element
+    after another: adding Floats in another order rounds differently.
   - Capability variables (implemented): `fn map[T, U, e](xs: List[T], f: fn(T) -> U with e)
     -> List[U] with e` needs whatever `f` needs. Lower-case names among a function's type
     parameters are capability variables (at most 7). At a call, each variable is bound to
@@ -2319,6 +2321,41 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
   checked whenever the condition is about to be tested: on entry, and after each pass or
   `continue`. The `decreases` measure, an `Int`, is checked when a pass starts: it must be
   at least 0, and smaller than at the start of the pass before.
+- **`same as`.** A function may say it gives what another one gives, for every argument
+  its `requires` allows: a plain version that says what it means, beside a fast one that
+  is hard to read.
+
+  ```ayu
+  // What `sum` means.
+  fn sum_reference(xs: Array[Int]) -> Int = xs.fold(0, fn(a: Int, x: Int) -> Int { a + x })
+
+  pub fn sum(xs: Array[Int]) -> Int
+    same as sum_reference
+  {
+    var total = 0
+    var i = 0
+    while i < xs.len() {
+      total = total + xs.at(i)
+      i = i + 1
+    }
+    total
+  }
+  ```
+
+  - The other function takes the same parameters and gives the same result, and neither
+    has capabilities (§6.1): their results are all they do. Not yet for generic ones.
+  - It is the goal `result == sum_reference(xs)`, which the verifier proves where it
+    can, as `ayu diff` proves two versions of a function the same; where it cannot, it
+    says so, with values that break it when it finds some.
+  - `ayu test` runs both at each call, so every test that calls `sum` compares them:
+    `not the same at 4:3: 'sum' gave another result than 'sum_reference' does for its
+    arguments`.
+  - A build does not: computing the plain version beside the fast one is what the fast
+    one is for avoiding. So it is not a run-time check, and the verifier does not assume
+    it where the function is called. The plain version is not compiled into the build, and lint does
+    not call it unused.
+  - It is kept as what the function means, which the fast one cannot drift from; a
+    rewrite checked once needs only `ayu diff`.
 - `ayu check --verify` runs the verifier. With `ayu build --verify` (or `ayu run --verify`),
   a clause it proves is no longer checked at run time. Clauses it cannot prove keep their
   checks. *(later)* A build that asks to erase those too.

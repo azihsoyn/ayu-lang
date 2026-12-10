@@ -158,3 +158,137 @@ fn the_arrays_and_the_closure_are_given_back() {
     assert!(small > 0 && large > small);
     assert_eq!(pages_small, pages_large, "memory grew with the rounds");
 }
+
+/// The same over an `Array[Float32]`, four elements an instruction. A
+/// Float32's bits are read as those of the Float that is the same number,
+/// so a NaN is any NaN here.
+const SINGLE: &str = r#"
+fn bits(x: Float) -> Int = x.raw_bits()
+fn float(n: Int) -> Float = n.raw_float()
+fn same(a: Float32, b: Float32) -> Bool = if a != a { b != b } else { bits(a.to_float()) == bits(b.to_float()) }
+
+fn draw(state: Int) -> Int = (state * 1103515245 + 12345) % 2147483648
+
+// `n` Float32s: one in four a special one (NaN, the zeros, the infinities,
+// the smallest and the largest), one in four among the smallest numbers,
+// the others small with a fraction.
+fn singles(seed: Int, n: Int) -> Array[Float32] {
+  let special: Array[Float32] = [
+    (0.0 / 0.0).to_float32(), 0.0, -0.0, (1.0 / 0.0).to_float32(), (-1.0 / 0.0).to_float32(),
+    1.0e-45, -1.0e-45, 3.4028235e38, -3.4028235e38, 1.1754944e-38, 0.5, -0.5, 2.5, -1.5, 4.0, 16777216.0,
+  ]
+  var state = seed
+  var out: Array[Float32] = []
+  var k = 0
+  while k < n {
+    state = draw(state)
+    let kind = (state / 65536) % 4
+    state = draw(state)
+    let a = state
+    if kind == 0 {
+      out = out.push(special.at((a / 65536) % 16))
+    } else if kind == 1 {
+      out = out.push((a % 4001 - 2000).to_float32() * 1.0e-42)
+    } else {
+      out = out.push((a % 200001 - 100000).to_float32() / 64.0)
+    }
+    k = k + 1
+  }
+  out
+}
+
+fn differ(a: Array[Float32], b: Array[Float32]) -> Int {
+  if a.len() != b.len() {
+    return 1000000
+  }
+  var n = 0
+  var i = 0
+  while i < a.len() {
+    if !same(a.at(i), b.at(i)) {
+      n = n + 1
+    }
+    i = i + 1
+  }
+  n
+}
+
+pub fn against_a_loop(seed: Int, n: Int) -> Int {
+  let xs = singles(seed, n)
+  let k = singles(seed + 7, 3)
+  let (p, q, r) = (k.at(0), k.at(1), k.at(2))
+  var wrong = 0
+
+  var want: Array[Float32] = []
+  for x in xs { want = want.push(x * p + q) }
+  wrong = wrong + differ(xs.map(fn(x: Float32) -> Float32 { x * p + q }), want)
+
+  want = []
+  for x in xs { want = want.push((x - 1.5) / (x + r)) }
+  wrong = wrong + differ(xs.map(fn(x: Float32) -> Float32 { (x - 1.5) / (x + r) }), want)
+
+  want = []
+  for x in xs { want = want.push((-x).abs().sqrt() * q) }
+  wrong = wrong + differ(xs.map(fn(x: Float32) -> Float32 { (-x).abs().sqrt() * q }), want)
+
+  want = []
+  for x in xs { want = want.push(x.floor() + x.ceil() - x.trunc() * 0.25) }
+  wrong = wrong + differ(xs.map(fn(x: Float32) -> Float32 { x.floor() + x.ceil() - x.trunc() * 0.25 }), want)
+
+  want = []
+  for x in xs { want = want.push(x * x * x - p / x + 0.1) }
+  wrong = wrong + differ(xs.map(fn(x: Float32) -> Float32 { x * x * x - p / x + 0.1 }), want)
+
+  want = []
+  for x in xs { want = want.push(3.25) }
+  wrong = wrong + differ(xs.map(fn(x: Float32) -> Float32 { 3.25 }), want)
+
+  // Without the types written: the literal is a Float32 by the element.
+  want = []
+  for x in xs { want = want.push(x * 0.1) }
+  wrong = wrong + differ(xs.map(fn(x) { x * 0.1 }), want)
+
+  // The array is as it was, and can be mapped again.
+  wrong + differ(xs, singles(seed, n)) + differ(xs.map(fn(x: Float32) -> Float32 { -x }).map(fn(x: Float32) -> Float32 { -x }), xs)
+}
+
+pub fn again(n: Int) -> Int {
+  var total = 0
+  var k = 0
+  while k < n {
+    let xs = singles(k, 300)
+    let scale = k.to_float32()
+    let ys = xs.map(fn(x: Float32) -> Float32 { x * scale + 1.0 })
+    total = total + ys.len() + xs.len()
+    k = k + 1
+  }
+  total
+}
+"#;
+
+#[test]
+fn each_float32_result_has_the_bits_of_a_loop() {
+    let wasm = compile(SINGLE);
+    // (`f32x4.mul` is the bytes fd e6 01.)
+    assert!(
+        wasm.windows(3).any(|w| w == [0xfd, 0xe6, 0x01]),
+        "no vector loop in the module"
+    );
+    for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 15, 16, 17, 18, 19, 100, 1001] {
+        for seed in [1, 50, 999] {
+            assert_eq!(
+                call(&wasm, "against_a_loop", &[seed, n]),
+                0,
+                "{n} elements, seed {seed}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_float32_arrays_and_the_closure_are_given_back() {
+    let wasm = compile(SINGLE);
+    let (small, pages_small) = common::run_and_measure(&wasm, "again", 20);
+    let (large, pages_large) = common::run_and_measure(&wasm, "again", 4000);
+    assert!(small > 0 && large > small);
+    assert_eq!(pages_small, pages_large, "memory grew with the rounds");
+}

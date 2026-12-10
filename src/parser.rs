@@ -395,6 +395,22 @@ impl Parser<'_> {
         &self.tokens[(self.pos + n).min(self.tokens.len() - 1)].tok
     }
 
+    /// At `same as`, which starts a function's `same as f` clause.
+    fn at_same_as(&self) -> bool {
+        matches!(self.peek(), Tok::Lower(w) if w == "same")
+            && matches!(self.peek_at(1), Tok::Lower(w) if w == "as")
+    }
+
+    /// `same as` after any statement terminators at the current position.
+    fn same_as_past_semis(&self) -> bool {
+        let mut i = self.pos;
+        while self.tokens[i].tok == Tok::Semi {
+            i += 1;
+        }
+        let word = |i: usize, w: &str| matches!(&self.tokens[i.min(self.tokens.len() - 1)].tok, Tok::Lower(x) if x == w);
+        word(i, "same") && word(i + 1, "as")
+    }
+
     /// The first token after any statement terminators at the current position.
     fn peek_past_semis(&self) -> &Tok {
         let mut i = self.pos;
@@ -1704,6 +1720,7 @@ impl Parser<'_> {
                 let next = self.peek_past_semis();
                 let continues =
                     matches!(next, Tok::With | Tok::Requires | Tok::Ensures | Tok::Assign)
+                        || self.same_as_past_semis()
                         || (next == &Tok::LBrace && !contracts.is_empty());
                 if !continues {
                     break;
@@ -1729,6 +1746,21 @@ impl Parser<'_> {
                     };
                     let span = self.bump().span;
                     contracts.push(self.contract(kind, span, None)?);
+                }
+                _ if self.at_same_as() => {
+                    let span = self.bump().span;
+                    self.bump();
+                    let (name, at) = self.lower("the name of a function")?;
+                    contracts.push(Contract {
+                        kind: ContractKind::Same,
+                        expr: Expr {
+                            kind: ExprKind::Var(name.clone()),
+                            span: at,
+                        },
+                        text: name,
+                        span,
+                        visible_params: None,
+                    });
                 }
                 _ => break,
             }

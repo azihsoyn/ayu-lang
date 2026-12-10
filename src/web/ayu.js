@@ -669,6 +669,8 @@ export function explain(module, instance) {
       return `precondition failed at ${at}: '${func}' requires ${text}; the caller passed arguments that break it`;
     case "ensures":
       return `postcondition failed at ${at}: ${who} ensures ${text}, but its result breaks it`;
+    case "same":
+      return `not the same at ${at}: ${who} gave another result than '${text}' does for its arguments`;
     case "assert":
       return `assertion failed at ${at} in ${who}`;
     case "divide":

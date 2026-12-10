@@ -447,6 +447,10 @@ impl Cx<'_> {
         }
         // A stub's parameters are unused until it is written.
         let stub = self.prog.holes.iter().any(|h| f.name.starts_with(&h.func));
+        // The function that checks a struct's `where` takes every field,
+        // which its condition need not all read.
+        let bare = f.name.rsplit_once(':').map_or(f.name.as_str(), |(_, n)| n);
+        let invariant = bare.starts_with(&crate::ast::invariant_fn(""));
         for (i, (name, span, mutable)) in f.local_names.iter().enumerate() {
             let Some(name) = name else { continue };
             if name.starts_with(['_', '?']) || name == "result" {
@@ -463,7 +467,7 @@ impl Cx<'_> {
             }
             let param = i < f.params.len();
             if reads[i] == 0 {
-                if param && (stub || f.method) {
+                if param && (stub || f.method || invariant) {
                     continue;
                 }
                 let (rule, what) = if param {
@@ -1197,6 +1201,13 @@ impl Cx<'_> {
             let crate::ast::Item::Fn(decl) = item else {
                 continue;
             };
+            // What a `same as` names is what the function means: it is
+            // used by the verifier and by `ayu test`, not by a build.
+            for c in &decl.contracts {
+                if c.kind == crate::ast::ContractKind::Same {
+                    named.insert((decl.span.file, c.text.clone()));
+                }
+            }
             if decl.generics.is_empty() {
                 continue;
             }

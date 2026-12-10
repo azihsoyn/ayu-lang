@@ -21,6 +21,7 @@
 //! | [`hooks`] | trace points and `ayu why`'s log |
 //! | [`tracing`] | the program turning its trace on and off, and its sampling |
 //! | [`scale`] | `assert_scales`: the instructions a call runs |
+//! | [`inputs`] | the choices the inputs of a `for` test are made of |
 //!
 //! And what the imports share, or what is not an import:
 //!
@@ -73,6 +74,7 @@ mod fs;
 mod greent;
 mod hooks;
 mod http;
+mod inputs;
 mod log;
 mod memory;
 mod net;
@@ -109,7 +111,7 @@ pub use ready::{call_ready_check, enable_ready_checks, has_ready_check};
 pub use shutdown::{begin_shutdown, handle_signals, shutting_down, stopped_status};
 #[cfg(feature = "runner")]
 pub use testing::{
-    SYSTEMATIC_LIMIT, TestOptions, TestResult, run_tests, run_tests_with, test_names,
+    Generated, SYSTEMATIC_LIMIT, TestOptions, TestResult, run_tests, run_tests_with, test_names,
 };
 
 use failure::explain;
@@ -209,6 +211,8 @@ pub struct Host {
     pub bench: Measured,
     /// What `assert_scales` has measured (see [`scale`]).
     scale: scale::Scaling,
+    /// The choices of a `for` test's inputs (see [`inputs`]).
+    pub inputs: inputs::Generated,
     /// The instructions the thread that made the call ran, when the
     /// runner counts them ([`Runner::for_tests`]).
     pub work: Option<u64>,
@@ -393,6 +397,9 @@ pub struct RunOptions {
     /// `assert_scales` passes without measuring: a later schedule of a
     /// test that the first one measured.
     pub skip_scales: bool,
+    /// The choices a `for` test's inputs are made of (see [`inputs`]); `None`
+    /// outside `ayu test`, where making one stops the program.
+    pub choices: Option<Arc<inputs::Choices>>,
     /// The most instructions a thread may run (`ayu test --max-work`), in a
     /// runner that counts them ([`Runner::for_tests`]); `None` for no limit.
     pub max_work: Option<u64>,
@@ -947,6 +954,7 @@ impl Runner {
         crypto::link(&mut linker)?;
         bench::link(&mut linker)?;
         scale::link(&mut linker)?;
+        inputs::link(&mut linker)?;
         fs::link(&mut linker)?;
         db::link(&mut linker)?;
         log::link(&mut linker)?;
@@ -1050,6 +1058,7 @@ impl Runner {
         );
         scale::fill(&mut store, options.max_work);
         store.data_mut().scale.skip = options.skip_scales;
+        store.data_mut().inputs = inputs::Generated::new(options.choices.clone());
         let threads = match &core.shared_memory {
             None => None,
             Some(ty) => {

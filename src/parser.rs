@@ -1206,14 +1206,39 @@ impl Parser<'_> {
         }
     }
 
-    /// `test "name" [with Caps] { ... }`: a function with no parameters that
-    /// returns `()`. `bench "name" [with Caps] { ... }` is the same, under
-    /// the name `bench "name"`.
+    /// `test "name" [for x: T, ...] [with Caps] { ... }`: a function that
+    /// returns `()`, whose parameters are the inputs `ayu test` generates
+    /// (see [`crate::lower_for_tests`]). `bench "name" [with Caps] { ... }`
+    /// is the same with none, under the name `bench "name"`.
     fn test_decl(&mut self, kind: &str) -> PResult<FnDecl> {
         let span = self.bump().span;
         let Tok::Str(name) = self.bump().tok else {
             unreachable!("checked by the caller")
         };
+        let mut params = Vec::new();
+        if self.peek() == &Tok::For {
+            let at = self.bump().span;
+            if kind != "test" {
+                return Err(CompileError::new(
+                    at,
+                    "a bench takes no inputs; only a test does",
+                ));
+            }
+            loop {
+                let (pname, pspan) = self.binding("the name of an input")?;
+                self.expect(Tok::Colon, "':'")?;
+                let ty = self.ty()?;
+                params.push(Param {
+                    name: pname,
+                    ty,
+                    span: pspan,
+                    labelled: false,
+                });
+                if !self.eat(&Tok::Comma) {
+                    break;
+                }
+            }
+        }
         let mut effects = Vec::new();
         if self.eat(&Tok::With) {
             loop {
@@ -1234,7 +1259,7 @@ impl Parser<'_> {
             owner: None,
             effect_params: Vec::new(),
             public: false,
-            params: Vec::new(),
+            params,
             ret: None,
             effects,
             contracts: Vec::new(),

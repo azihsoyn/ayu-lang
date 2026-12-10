@@ -447,6 +447,9 @@ pub const BENCH_MODULE: &str = "ayu:bench";
 /// The import module of `assert_scales` (SPEC §12.2): the prelude's
 /// `extern` functions that count the instructions a call runs.
 pub const SCALE_MODULE: &str = "ayu:scale";
+/// The import module of the inputs of a `for` test (SPEC §12.2): the
+/// prelude's `extern` functions that give the choices they are made of.
+pub const GEN_MODULE: &str = "ayu:gen";
 /// Bench blocks are exported as `bench:<name>` when compiling for `ayu bench`.
 pub const BENCH_PREFIX: &str = "bench:";
 

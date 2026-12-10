@@ -9420,9 +9420,12 @@ Options:
 - **A field is an option** of its name with `-` for `_` (`dry_run` is `--dry-run`), and
   its type says how it is given: a `Bool` is a flag, with no value; an `Option` may
   be left out; an `Array` may be given again, or not at all; any other is required,
-  once. A value is `--name value` or `--name=value`; one that begins with `--` is not
-  taken as a value, and after `--` every argument is positional. A field's type, or its
-  items', implements `args.Value`: `String` and `Int` do, and a program's own type may.
+  once. A value is `--name value` or `--name=value`, or with a short letter `-j 4`,
+  `-j=4` or `-j4`; one that begins with `--` is not taken as a value, and after `--`
+  every argument is positional. Short letters may be written together, as getopt reads
+  them: `-xvf a.tar` is `-x -v -f a.tar`, and where a letter takes a value the rest of
+  the word is it (`-xfa.tar`). A field's type, or its items', implements `args.Value`:
+  `String`, `Int` and `Float` do, and a program's own type may.
 - **`@arg(...)`** says what the type cannot (§4): before a field, `positional` (in
   order: those given once, then one that may be left out, then one `Array` that takes
   the rest), `short: "j"` and `help: "..."`; before the struct, `name` (the program's
@@ -9484,8 +9487,8 @@ Options:
 
   Options before the command (`tool --verbose upload`) are not read *(later)*: an
   option is the command's.
-- Not yet *(later)*: shell completion, short options written together (`-abc`), and a `Float` value. Settings that may also come
-  from the environment are `std/config`'s.
+- Not yet *(later)*: shell completion. Settings that may also come from the environment
+  are `std/config`'s.
 - Other languages: Rust's clap derives the same from a struct, with `#[arg(...)]`;
   Go's `flag` and Python's `argparse` are told each option by code.
 

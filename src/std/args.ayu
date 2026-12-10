@@ -19,7 +19,8 @@
 // is given: a `Bool` is a flag, with no value; an `Option` may be left out;
 // an `Array` may be given again and again; any other must be given once.
 // `--name value` and `--name=value` are the same, and after `--` every
-// argument is positional.
+// argument is positional. Short letters may be written together, as getopt
+// reads them: `-xvf a.tar`, and `-j4` where `j` takes a value.
 //
 // `--help` (and `-h`) is the help, made from the declaration: `run` writes it
 // and the program ends with 0. An argument that is wrong is written to
@@ -83,6 +84,13 @@ impl Value for Int {
   fn from_arg(text: String) -> Result[Int, String] = match text.to_int() {
     Some(n) => Ok(n)
     None => Err("an integer")
+  }
+}
+
+impl Value for Float {
+  fn from_arg(text: String) -> Result[Float, String] = match text.to_float() {
+    Some(x) => Ok(x)
+    None => Err("a number")
   }
 }
 
@@ -313,49 +321,85 @@ fn scan(c: Command, list: Array[String]) -> Result[Found, Option[String]] {
     } else if a == "--help" || a == "-h" {
       return Err(None)
     } else {
-      // `--name`, `--name=value`, or `-j`.
+      // `--name`, `--name=value`, `-j`, `-j=4`, and letters written
+      // together, as getopt reads them: `-abc` is `-a -b -c`, and where a
+      // letter takes a value the rest of the word is it (`-j4`, `-vj4`).
       let long = a.starts_with("--")
       let body = if long { a.substring(2, a.len()) } else { a.substring(1, a.len()) }
-      let eq = body.find("=")
-      let key = match eq {
-        Some(at) => body.substring(0, at)
-        None => body
-      }
-      let found = if long { by_name.get(key) } else { by_short.get(key) }
-      let o = match found {
-        Some(o) => o
+      let letters = body.chars()
+      var uses: Array[(String, Option[String])] = []
+      match body.find("=") {
+        Some(at) => uses = uses.push((body.substring(0, at), Some(body.substring(at + 1, body.len()))))
         None => {
-          let what = if long { "--${key}" } else { "-${key}" }
-          return Err(Some("${what} is not an option${nearest(key, by_name)}"))
-        }
-      }
-      let before = match given.get(o.field) {
-        Some(b) => b
-        None => []
-      }
-      if o.kind == Flag {
-        if eq.is_some() {
-          return Err(Some("${shown(o)} is a flag, and takes no value"))
-        }
-        if !before.is_empty() {
-          return Err(Some("${shown(o)} is given twice"))
-        }
-        given = given.insert(o.field, [""])
-      } else {
-        if (o.kind == One || o.kind == Maybe) && !before.is_empty() {
-          return Err(Some("${shown(o)} is given twice"))
-        }
-        let value = match eq {
-          Some(at) => body.substring(at + 1, body.len())
-          None => {
-            if i >= list.len() || list.at(i).starts_with("--") {
-              return Err(Some("${shown(o)} needs a value"))
+          if long || letters.len() == 1 {
+            uses = uses.push((body, None))
+          } else {
+            var j = 0
+            var taken = false
+            while j < letters.len() && !taken
+              invariant 0 <= j
+            {
+              let key = letters.at(j).to_string()
+              let takes = match by_short.get(key) {
+                Some(o) => o.kind != Flag
+                None => false
+              }
+              if takes && j + 1 < letters.len() {
+                var rest = ""
+                var k = j + 1
+                while k < letters.len()
+                  invariant 0 <= k
+                {
+                  rest = rest + letters.at(k).to_string()
+                  k = k + 1
+                }
+                uses = uses.push((key, Some(rest)))
+                taken = true
+              } else {
+                uses = uses.push((key, None))
+              }
+              j = j + 1
             }
-            i = i + 1
-            list.at(i - 1)
           }
         }
-        given = given.insert(o.field, before.push(value))
+      }
+      for (key, attached) in uses {
+        let found = if long { by_name.get(key) } else { by_short.get(key) }
+        let o = match found {
+          Some(o) => o
+          None => {
+            let what = if long { "--${key}" } else { "-${key}" }
+            return Err(Some("${what} is not an option${nearest(key, by_name)}"))
+          }
+        }
+        let before = match given.get(o.field) {
+          Some(b) => b
+          None => []
+        }
+        if o.kind == Flag {
+          if attached.is_some() {
+            return Err(Some("${shown(o)} is a flag, and takes no value"))
+          }
+          if !before.is_empty() {
+            return Err(Some("${shown(o)} is given twice"))
+          }
+          given = given.insert(o.field, [""])
+        } else {
+          if (o.kind == One || o.kind == Maybe) && !before.is_empty() {
+            return Err(Some("${shown(o)} is given twice"))
+          }
+          let value = match attached {
+            Some(v) => v
+            None => {
+              if i >= list.len() || list.at(i).starts_with("--") {
+                return Err(Some("${shown(o)} needs a value"))
+              }
+              i = i + 1
+              list.at(i - 1)
+            }
+          }
+          given = given.insert(o.field, before.push(value))
+        }
       }
     }
   }

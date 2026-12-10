@@ -195,7 +195,8 @@ await start(readFileSync(new URL("./derived/app.wasm", import.meta.url)), derive
 // The derived page's events are heard on the page, by address: it is derived.
 const isDerived = events(derived).length > 0 && events(derived).every(([n]) => n.__ayuOn !== undefined);
 let seed = 11;
-const rand = (n) => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n; };
+// (The high bits: the low ones of this generator repeat in short cycles.)
+const rand = (n) => { seed = (seed * 1103515245 + 12345) % 2147483648; return Math.floor(seed / 65536) % n; };
 let steps = 0;
 let same = html(plain) === html(derived);
 while (same && steps < 400) {
@@ -236,6 +237,17 @@ fn a_derived_form_is_the_page_view_draws_after_every_event() {
 #[test]
 fn the_todo_example_derived_is_the_page_view_draws() {
     commutes("todo", include_str!("../examples/todo/main.ayu"));
+}
+
+#[test]
+fn the_counter_example_derived_is_the_page_view_draws() {
+    // A state that is not a struct, and a page of std/html's functions.
+    commutes("counter", include_str!("../examples/counter.ayu"));
+}
+
+#[test]
+fn the_web_app_lesson_derived_is_the_page_view_draws() {
+    commutes("lesson", include_str!("../tour/13-web-app.ayu"));
 }
 
 /// Builds `app` with and without derived updates and drives both with the

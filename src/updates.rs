@@ -776,7 +776,8 @@ fn derive(items: &[Item]) -> Result<(Vec<Item>, usize), String> {
             ),
             _ => None,
         })
-        .ok_or("the state is not a struct of the program")?;
+        // Any other state is one field, read and changed as a whole.
+        .unwrap_or_else(|| vec![(String::new(), state.ty.clone())]);
     if fields.len() > ITEMS {
         return Err("a state of too many fields".into());
     }
@@ -829,7 +830,9 @@ fn derive(items: &[Item]) -> Result<(Vec<Item>, usize), String> {
         }
         _ => &view.body,
     };
-    let root = g.element(markup, &[])?;
+    let markup =
+        as_markup(markup).ok_or("a page that is neither markup nor std/html's functions")?;
+    let root = g.element(&markup, &[])?;
     // `update`: a `match` on the message, each arm's value the new state.
     let [ustate, umsg] = update.params.as_slice() else {
         return Err("update takes other than the state and a message".into());
@@ -839,10 +842,6 @@ fn derive(items: &[Item]) -> Result<(Vec<Item>, usize), String> {
     };
     if !matches!(&on.kind, ExprKind::Var(v) if *v == umsg.name) {
         return Err("update is not a match on the message".into());
-    }
-    // A guard reads the state too: what an arm changes is not the message's.
-    if arms.iter().any(|a| a.guard.is_some()) {
-        return Err("an arm of update with a guard".into());
     }
     let ug = Gen {
         state: ustate.name.clone(),
@@ -865,6 +864,14 @@ fn derive(items: &[Item]) -> Result<(Vec<Item>, usize), String> {
             }
         })
         .collect();
+    // A guard may read the state, which `ayu_changes` has not: an arm with
+    // one is taken without it, and changes what it or any arm after it does.
+    let mut masks = masks;
+    for i in (0..arms.len()).rev() {
+        if arms[i].guard.is_some() {
+            masks[i] = masks[i..].iter().fold(0, |a, m| a | m);
+        }
+    }
     let src = format!(
         "import \"std/html\"\n\
          fn ayu_derived_view() -> html.Part[{state_type}, {msg_type}] = {root}\n\
@@ -911,6 +918,96 @@ fn derive(items: &[Item]) -> Result<(Vec<Item>, usize), String> {
         }
     }
     Ok((out, main_at))
+}
+
+/// The elements std/html has a function for, `html.div(attrs, children)`.
+const ELEMENT_FNS: &[&str] = &[
+    "div", "span", "p", "h1", "h2", "ul", "li", "button", "label", "input",
+];
+
+/// A page written with std/html's functions (`html.div([html.class("a")],
+/// [html.text("b")])`), in the shape markup is read into; the markup as it is.
+fn as_markup(e: &Expr) -> Option<Expr> {
+    let at = |kind| Expr { kind, span: e.span };
+    let ExprKind::Call(n, args) = &e.kind else {
+        return None;
+    };
+    if n == "std/html.element" {
+        return Some(e.clone());
+    }
+    let (tag, attrs, children) = match (n.strip_prefix("std/html."), args.as_slice()) {
+        (Some("el"), [t, a, c]) => match &t.kind {
+            ExprKind::Str(t) => (t.clone(), a, Some(c)),
+            _ => return None,
+        },
+        (Some("input"), [a]) => ("input".to_string(), a, None),
+        (Some(f), [a, c]) if ELEMENT_FNS.contains(&f) && f != "input" => {
+            (f.to_string(), a, Some(c))
+        }
+        _ => return None,
+    };
+    let ExprKind::List(attrs) = &attrs.kind else {
+        return None;
+    };
+    let some = |x: Expr| at(ExprKind::Ctor("Some".to_string(), vec![x]));
+    let prop = |name: &str, v: &Expr| {
+        some(at(ExprKind::Ctor(
+            "std/html.Prop".to_string(),
+            vec![at(ExprKind::Str(name.to_string())), v.clone()],
+        )))
+    };
+    let mut out_attrs = Vec::new();
+    for a in attrs {
+        let ExprKind::Call(f, xs) = &a.kind else {
+            return None;
+        };
+        let ctor = |c: &str, xs: Vec<Expr>| some(at(ExprKind::Ctor(format!("std/html.{c}"), xs)));
+        out_attrs.push(match (f.strip_prefix("std/html.")?, xs.as_slice()) {
+            ("attr", [name, v]) => match &name.kind {
+                ExprKind::Str(name) => prop(name, v),
+                _ => return None,
+            },
+            (f @ ("class" | "id" | "value" | "placeholder"), [v]) => prop(f, v),
+            ("on", [ev, m]) => ctor("On", vec![ev.clone(), m.clone()]),
+            ("on_click", [m]) => ctor(
+                "On",
+                vec![at(ExprKind::Str("click".to_string())), m.clone()],
+            ),
+            ("on_input", [f]) => ctor("OnInput", vec![f.clone()]),
+            ("on_check", [f]) => ctor("OnCheck", vec![f.clone()]),
+            ("on_key", [k, m]) => some(at(ExprKind::Call(
+                "std/html.on_keydown".to_string(),
+                vec![at(ExprKind::Call(
+                    "std/html.key".to_string(),
+                    vec![k.clone(), m.clone()],
+                ))],
+            ))),
+            _ => return None,
+        });
+    }
+    let mut parts = Vec::new();
+    if let Some(children) = children {
+        let ExprKind::List(cs) = &children.kind else {
+            return None;
+        };
+        for c in cs {
+            let node = match &c.kind {
+                ExprKind::Call(f, xs) if f == "std/html.text" && xs.len() == 1 => {
+                    at(ExprKind::Ctor("std/html.Text".to_string(), xs.clone()))
+                }
+                _ => as_markup(c)?,
+            };
+            parts.push(at(ExprKind::List(vec![node])));
+        }
+    }
+    Some(at(ExprKind::Call(
+        "std/html.element".to_string(),
+        vec![
+            at(ExprKind::Str(tag)),
+            at(ExprKind::List(out_attrs)),
+            at(ExprKind::List(parts)),
+        ],
+    )))
 }
 
 /// Puts the holes in place of `ayu_hole(n)`.

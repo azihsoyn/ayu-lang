@@ -7,11 +7,11 @@ Ayu is a programming language that compiles to WebAssembly. The compiler is writ
 | To learn | Read |
 | --- | --- |
 | The language, its design and what is implemented | [SPEC.md](SPEC.md): one file, to search as a whole (`ayu mcp`'s `docs` tool); read the sections you need |
-| What works today, with commands to try | [README.md](README.md) |
+| What works today, feature by feature | [docs/language.md](docs/language.md) |
 | Ayu code | [examples/](examples), [src/prelude/](src/prelude) (the standard library written in Ayu, one file per topic), and [selfhost/](selfhost) (the compiler's stages written in Ayu) |
 | Tools built on Ayu that are not part of it | [x/](x): Ayu programs that read what the compiler writes out, such as an OpenAPI document from `ayu endpoints` |
 | How fast it is | [bench/](bench): `cargo run --release -p ayu-bench` compares each program with the same algorithm in Rust |
-| The compiler's stages | README.md, "How it works": lexer, parser, typeck, codegen |
+| The compiler's stages | [docs/internals.md](docs/internals.md): lexer, parser, typeck, codegen |
 | The commands | `cargo run --` prints the usage |
 
 ## Working on it
@@ -27,7 +27,7 @@ CI runs these three, with warnings as errors.
 - Before adding or changing a feature, check it against SPEC §1's two aims (know what a
   program will do before it runs; speed in the class of Go and Rust), §2's principles and
   §16's "Decided against". Say in the pull request which aim it serves.
-- A change to the language updates `SPEC.md` (and the README's table, if it shows there) in
+- A change to the language updates `SPEC.md` (and docs/language.md's table, if it shows there) in
   the same change. They are the documentation: the site under [site/](site) is generated
   from them, and nothing in it is written by hand.
 - The site's tour is the programs in [tour/](tour). CI runs them, so a change to the
@@ -116,10 +116,10 @@ checks the documents:
   the table of SPEC §12, and a row that `ayu` does not have says *(later)*. The tools of
   `ayu mcp` are those of SPEC §12.10, with the same arguments, and the usage text names
   them all.
-- **Cross-references.** Every `§N` and `§N.M` in SPEC.md, README.md and this file names a
+- **Cross-references.** Every `§N` and `§N.M` in SPEC.md, README.md, docs/ and this file names a
   section that exists.
 - **The registry**, [features.toml](features.toml): a feature's status, its SPEC section,
-  and the words README.md's "Current limitations" use for it. An implemented feature may
+  and the words docs/language.md's "Current limitations" use for it. An implemented feature may
   not be in the limitations or under a *(later)* heading; a decided-against one must be
   in SPEC §16's "Decided against". It lists the features whose status was once written
   wrong, not all of them: when a feature ships, update its entry, the section's

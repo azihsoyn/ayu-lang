@@ -117,6 +117,40 @@ fn bytes_decode_utf8(b: Bytes) -> Option[String] {
 }
 
 // The first element for which `f` is true, or `None`.
+// Whether `f` is true of every element (true of an empty list).
+fn list_all[T, e](xs: List[T], f: fn(T) -> Bool with e) -> Bool with e {
+  var rest = xs
+  while true {
+    match rest {
+      Cons(x, tail) => {
+        if !f(x) {
+          return false
+        }
+        rest = tail
+      }
+      Nil => return true,
+    }
+  }
+  true
+}
+
+// Whether `f` is true of some element (false of an empty list).
+fn list_any[T, e](xs: List[T], f: fn(T) -> Bool with e) -> Bool with e {
+  var rest = xs
+  while true {
+    match rest {
+      Cons(x, tail) => {
+        if f(x) {
+          return true
+        }
+        rest = tail
+      }
+      Nil => return false,
+    }
+  }
+  false
+}
+
 fn list_find[T, e](xs: List[T], f: fn(T) -> Bool with e) -> Option[T] with e {
   var rest = xs
   while true {

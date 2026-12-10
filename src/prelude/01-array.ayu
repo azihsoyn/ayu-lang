@@ -165,6 +165,32 @@ fn array_find[T, e](a: Array[T], f: fn(T) -> Bool with e) -> Option[T] with e {
   None
 }
 
+// Whether `f` is true of every element (true of an empty array). In a
+// contract, `a.all(fn(x) { lo <= x && x <= hi })` gives the verifier a
+// range for every element.
+fn array_all[T, e](a: Array[T], f: fn(T) -> Bool with e) -> Bool with e {
+  var i = 0
+  while i < a.len() {
+    if !f(a.raw_get(i)) {
+      return false
+    }
+    i = i + 1
+  }
+  true
+}
+
+// Whether `f` is true of some element (false of an empty array).
+fn array_any[T, e](a: Array[T], f: fn(T) -> Bool with e) -> Bool with e {
+  var i = 0
+  while i < a.len() {
+    if f(a.raw_get(i)) {
+      return true
+    }
+    i = i + 1
+  }
+  false
+}
+
 fn array_contains[T: Eq](a: Array[T], x: T) -> Bool {
   var i = 0
   while i < a.len() {

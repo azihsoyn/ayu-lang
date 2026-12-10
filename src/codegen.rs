@@ -206,7 +206,7 @@ const ARR_MAX: i64 = 1 << 28;
 /// String layout: `[0] len (bytes) | [4..] UTF-8 bytes`.
 const STR_LEN: u32 = 0;
 const STR_BYTES: u32 = 4;
-const STR_HELPERS: [&str; 16] = [
+const STR_HELPERS: [&str; 17] = [
     "ayu.str_concat",
     "ayu.str_eq",
     "ayu.int_to_str",
@@ -223,6 +223,7 @@ const STR_HELPERS: [&str; 16] = [
     "ayu.str_compare_borrowed",
     "ayu.str_append_int",
     "ayu.str_case",
+    "ayu.str_split",
 ];
 const STR_CONCAT: u32 = 0;
 /// The length from which a string that is appended to gets room to grow
@@ -248,6 +249,7 @@ fn str_op_index(op: StrOp) -> u32 {
         StrOp::Compare => 9,
         // (After the second `compare` and `append_int`.)
         StrOp::Case => 12,
+        StrOp::Split => 13,
     }
 }
 /// In modules with threads, address 0 holds the number of heap bytes handed out.
@@ -1347,7 +1349,8 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             add_type(&mut types, &[Types::CHAR], Types::STRING),
             add_type(&mut types, &[Types::STRING, Types::STRING], Types::INT),
             add_type(&mut types, &[Types::STRING, Types::STRING], Types::INT),
-            // append_int, case
+            // append_int, case, split (an array is a pointer, as a string)
+            add_type(&mut types, &[Types::STRING, Types::INT], Types::STRING),
             add_type(&mut types, &[Types::STRING, Types::INT], Types::STRING),
             add_type(&mut types, &[Types::STRING, Types::INT], Types::STRING),
         ];
@@ -1375,6 +1378,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
                 threaded,
             ),
             str_case_function(alloc_index, drop_str),
+            str_split_function(alloc_index, drop_str),
         ];
         for (ty, body) in tys.into_iter().zip(bodies.iter()) {
             functions.function(ty);
@@ -10314,6 +10318,155 @@ fn str_case_function(alloc: u32, drop_str: Option<u32>) -> Function {
     s.br(0).end().end();
     drop_str_params(&mut s, 1, drop_str);
     s.local_get(result).end();
+    f
+}
+
+/// `ayu.str_split(s, byte) -> Array[String]`: the parts of `s` between the
+/// bytes that are `byte`, each a new string. The bytes are counted first,
+/// sixteen an instruction, so the array is allocated once with room for
+/// every part; then they are found again, and each part copied out.
+fn str_split_function(alloc: u32, drop_str: Option<u32>) -> Function {
+    let ([text, byte], mut l) = Locals::params();
+    let len = l.i32();
+    let array = l.i32();
+    let count = l.i32();
+    let i = l.i32();
+    let from = l.i32();
+    let slot = l.i32(); // the address the next part's pointer goes to
+    let bits = l.i32();
+    let to = l.i32();
+    let part = l.i32();
+    let seps = l.add(ValType::V128);
+    let mut f = l.function();
+    let mut s = f.instructions();
+    s.local_get(text).i32_load(mem(STR_LEN, 2)).local_set(len);
+    s.local_get(byte)
+        .i32_wrap_i64()
+        .i8x16_splat()
+        .local_set(seps);
+    // The bits of the sixteen bytes at `i` that are the separator.
+    let found = |s: &mut InstructionSink<'_>| {
+        s.local_get(text)
+            .local_get(i)
+            .i32_add()
+            .v128_load(mem(STR_BYTES, 0))
+            .local_get(seps)
+            .i8x16_eq()
+            .i8x16_bitmask();
+    };
+    // Whether the byte at `i` is the separator.
+    let is_sep = |s: &mut InstructionSink<'_>| {
+        s.local_get(text)
+            .local_get(i)
+            .i32_add()
+            .i32_load8_u(mem(STR_BYTES, 0))
+            .local_get(byte)
+            .i32_wrap_i64()
+            .i32_eq();
+    };
+    let blocks = |s: &mut InstructionSink<'_>, body: &dyn Fn(&mut InstructionSink<'_>)| {
+        s.block(BlockType::Empty).loop_(BlockType::Empty);
+        s.local_get(i)
+            .i32_const(16)
+            .i32_add()
+            .local_get(len)
+            .i32_gt_u()
+            .br_if(1);
+        body(s);
+        s.local_get(i).i32_const(16).i32_add().local_set(i);
+        s.br(0).end().end();
+    };
+    let bytes = |s: &mut InstructionSink<'_>, body: &dyn Fn(&mut InstructionSink<'_>)| {
+        s.block(BlockType::Empty).loop_(BlockType::Empty);
+        s.local_get(i).local_get(len).i32_ge_u().br_if(1);
+        body(s);
+        s.local_get(i).i32_const(1).i32_add().local_set(i);
+        s.br(0).end().end();
+    };
+    // How many parts: one more than there are separators.
+    s.i32_const(1).local_set(count);
+    blocks(&mut s, &|s| {
+        found(s);
+        s.i32_popcnt().local_get(count).i32_add().local_set(count);
+    });
+    bytes(&mut s, &|s| {
+        is_sep(s);
+        s.local_get(count).i32_add().local_set(count);
+    });
+    // (A slot is eight bytes, as for every element but a byte.)
+    s.local_get(count)
+        .i32_const(3)
+        .i32_shl()
+        .i32_const(ARR_SLOTS as i32)
+        .i32_add()
+        .call(alloc)
+        .local_tee(array)
+        .local_get(count)
+        .i32_store(mem(ARR_LEN, 2));
+    s.local_get(array)
+        .local_get(count)
+        .i32_store(mem(ARR_CAP, 2));
+    s.local_get(array)
+        .i32_const(ARR_SLOTS as i32)
+        .i32_add()
+        .local_set(slot);
+    // The part from `from` up to `to`, into the next slot; the next part
+    // starts after the separator.
+    let cut = |s: &mut InstructionSink<'_>| {
+        s.local_get(to)
+            .local_get(from)
+            .i32_sub()
+            .i32_const(STR_BYTES as i32)
+            .i32_add()
+            .call(alloc)
+            .local_tee(part)
+            .local_get(to)
+            .local_get(from)
+            .i32_sub()
+            .i32_store(mem(STR_LEN, 2));
+        s.local_get(part).i32_const(STR_BYTES as i32).i32_add();
+        s.local_get(text)
+            .local_get(from)
+            .i32_add()
+            .i32_const(STR_BYTES as i32)
+            .i32_add();
+        s.local_get(to).local_get(from).i32_sub().memory_copy(0, 0);
+        s.local_get(slot).local_get(part).i32_store(mem(0, 2));
+        s.local_get(slot).i32_const(8).i32_add().local_set(slot);
+        s.local_get(to).i32_const(1).i32_add().local_set(from);
+    };
+    s.i32_const(0).local_set(i);
+    blocks(&mut s, &|s| {
+        found(s);
+        s.local_set(bits);
+        s.block(BlockType::Empty).loop_(BlockType::Empty);
+        s.local_get(bits).i32_eqz().br_if(1);
+        s.local_get(i)
+            .local_get(bits)
+            .i32_ctz()
+            .i32_add()
+            .local_set(to);
+        cut(s);
+        // Without its lowest bit.
+        s.local_get(bits)
+            .local_get(bits)
+            .i32_const(1)
+            .i32_sub()
+            .i32_and()
+            .local_set(bits);
+        s.br(0).end().end();
+    });
+    bytes(&mut s, &|s| {
+        is_sep(s);
+        s.if_(BlockType::Empty);
+        s.local_get(i).local_set(to);
+        cut(s);
+        s.end();
+    });
+    s.local_get(len).local_set(to);
+    cut(&mut s);
+    drop_str_params(&mut s, 1, drop_str);
+    s.local_get(array).end();
     f
 }
 

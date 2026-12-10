@@ -129,9 +129,11 @@ fn path_of(request: &str) -> &str {
     request.split(' ').nth(1).unwrap_or("")
 }
 
-/// A response with `Content-Length`.
+/// A response with `Content-Length`, and `Connection: close`: [`serve`]
+/// answers one request a connection and closes it, and a client told
+/// otherwise would send its next request on a closed connection.
 fn reply(status: &str, headers: &[&str], body: &str) -> Answer {
-    let mut head = format!("HTTP/1.1 {status}\r\n");
+    let mut head = format!("HTTP/1.1 {status}\r\nConnection: close\r\n");
     for h in headers {
         head.push_str(h);
         head.push_str("\r\n");

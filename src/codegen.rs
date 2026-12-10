@@ -4331,12 +4331,16 @@ impl Ctx<'_> {
     /// one whose range excludes 0 (or a dividend that cannot be `MIN`).
     fn divide(&self, s: &mut InstructionSink<'_>, op: BinOp, l: &TExpr, r: &TExpr, e: &TExpr) {
         let (lhs, rhs) = (self.rc_scratch + 2, self.rc_scratch + 3);
+        // Operands that cannot be negative divide as unsigned numbers,
+        // which by a constant needs no correction for a negative dividend.
+        let unsigned = self.ranges.unsigned_division(e);
         let wasm_op = |s: &mut InstructionSink<'_>| {
-            if op == BinOp::Div {
-                s.i64_div_s();
-            } else {
-                s.i64_rem_s();
-            }
+            match (op == BinOp::Div, unsigned) {
+                (true, false) => s.i64_div_s(),
+                (true, true) => s.i64_div_u(),
+                (false, false) => s.i64_rem_s(),
+                (false, true) => s.i64_rem_u(),
+            };
         };
         let overflow = self.arith_site(SiteKind::Overflow, e);
         match const_int(r) {

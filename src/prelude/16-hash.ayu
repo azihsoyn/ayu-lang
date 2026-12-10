@@ -94,14 +94,7 @@ impl Hash for String {
     var v3 = state.bit_xor(-7046029254386353131).bit_xor(8387220255154660723)
     var i = 0
     while i + 8 <= n {
-      let w = self.byte_at(i)
-        .bit_or(self.byte_at(i + 1).shift_left(8))
-        .bit_or(self.byte_at(i + 2).shift_left(16))
-        .bit_or(self.byte_at(i + 3).shift_left(24))
-        .bit_or(self.byte_at(i + 4).shift_left(32))
-        .bit_or(self.byte_at(i + 5).shift_left(40))
-        .bit_or(self.byte_at(i + 6).shift_left(48))
-        .bit_or(self.byte_at(i + 7).shift_left(56))
+      let w = self.raw_word(i, 8)
       v3 = v3.bit_xor(w)
       v0 = v0.wrapping_add(v1)
       v1 = v1.shift_left(13).bit_or(v1.shift_right_unsigned(51)).bit_xor(v0)
@@ -116,12 +109,21 @@ impl Hash for String {
       v0 = v0.bit_xor(w)
       i = i + 8
     }
+    // The bytes left, one to seven, the first the lowest: read as the end
+    // of the last eight bytes of the string; or, in a string shorter than
+    // that, as its first four and its last four, which may be some of the
+    // same bytes; or as its first, its middle and its last.
     var last = n.bit_and(255).shift_left(56)
-    var shift = 0
-    while i < n {
-      last = last.bit_or(self.byte_at(i).shift_left(shift))
-      shift = shift + 8
-      i = i + 1
+    let rest = n.bit_and(7)
+    if rest > 0 {
+      if n >= 8 {
+        last = last.bit_or(self.raw_word(n - 8, 8).shift_right_unsigned((8 - rest) * 8))
+      } else if rest >= 4 {
+        last = last.bit_or(self.raw_word(0, 4)).bit_or(self.raw_word(rest - 4, 4).shift_left((rest - 4) * 8))
+      } else {
+        let middle = rest / 2
+        last = last.bit_or(self.byte_at(0)).bit_or(self.byte_at(middle).shift_left(middle * 8)).bit_or(self.byte_at(rest - 1).shift_left((rest - 1) * 8))
+      }
     }
     v3 = v3.bit_xor(last)
     v0 = v0.wrapping_add(v1)

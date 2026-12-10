@@ -224,6 +224,7 @@ impl Gen {
         let mut addressed = false;
         let mut attr_parts = Vec::new();
         let mut statics = Vec::new();
+        let mut events = Vec::new();
         // The loop gives its element's key.
         let _ = key;
         for a in attrs {
@@ -258,9 +259,24 @@ impl Gen {
                     match &inner[0].kind {
                         ExprKind::Ctor(c, _) if c == "std/html.Prop" => self.reads(a, loops),
                         // An event's message is worked out when it happens.
-                        ExprKind::Ctor(c, _) if c == "std/html.On" => {
+                        ExprKind::Ctor(c, args) if c == "std/html.On" => {
+                            let [
+                                Expr {
+                                    kind: ExprKind::Str(ev),
+                                    ..
+                                },
+                                msg,
+                            ] = args.as_slice()
+                            else {
+                                return None;
+                            };
+                            if !literal(ev) {
+                                return None;
+                            }
                             addressed = true;
-                            0
+                            let hole = self.hole(msg);
+                            events.push(format!("({ev:?}, {})", self.closure(loops, &m, &hole)));
+                            continue;
                         }
                         _ => return None,
                     }
@@ -333,8 +349,9 @@ impl Gen {
             }
         }
         Some(format!(
-            "html.d_element({site}, {tag:?}, {addressed}, [{}], [{}], [{}])",
+            "html.d_element({site}, {tag:?}, {addressed}, [{}], [{}], [{}], [{}])",
             statics.join(", "),
+            events.join(", "),
             attr_parts.join(", "),
             child_parts.join(", ")
         ))

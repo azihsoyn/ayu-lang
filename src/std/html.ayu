@@ -1168,7 +1168,8 @@ pub fn key_of[K: KeyValue](k: K) -> String = k.key_text()
 
 // An element, numbered `site` in the template. `addressed`: whether
 // operations reach it (it has an event, or something that changes).
-pub fn d_element[E, M](site: Int, tag: String, addressed: Bool, statics: Array[(String, String)], attrs: Array[DAttr[E, M]], children: Array[DChild[E, M]]) -> Part[E, M] {
+// `events`: each event's name, and its message, worked out when it happens.
+pub fn d_element[E, M](site: Int, tag: String, addressed: Bool, statics: Array[(String, String)], events: Array[(String, fn(E) -> M)], attrs: Array[DAttr[E, M]], children: Array[DChild[E, M]]) -> Part[E, M] {
   let site_text = "${site}"
   var reads = 0
   for a in attrs {
@@ -1197,6 +1198,10 @@ pub fn d_element[E, M](site: Int, tag: String, addressed: Bool, statics: Array[(
     }
     for (name, v) in statics {
       dom_attr(name, v)
+    }
+    // ayu.js sends an event with the element's address.
+    for (event, _) in events {
+      dom_attr("ayu:on:${event}", "")
     }
     for a in attrs {
       let value = a.value
@@ -1283,13 +1288,9 @@ pub fn d_element[E, M](site: Int, tag: String, addressed: Bool, statics: Array[(
   }
   let message = fn(e: E, segs: Array[String], event: String) -> Option[M] {
     if segs.len() == 1 && segs.get(0) == Some(site_text) {
-      for a in attrs {
-        let value = a.value
-        match value(e) {
-          Some(On(ev, m)) => if ev == event {
-            return Some(m)
-          }
-          _ => {}
+      for (ev, make) in events {
+        if ev == event {
+          return Some(make(e))
         }
       }
     }

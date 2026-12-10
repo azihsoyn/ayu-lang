@@ -408,8 +408,10 @@ export function hostImports(print = console.log, view = null, eprint = console.e
         const real = top().real;
         if (real) {
           if (n === "ayu:key") real.__ayuKey = str(value);
-          else if (n === "ayu:at") (view.at ??= new Map()).set(str(value), real);
-          else if (n.startsWith("ayu:on:")) top().events[n.slice(7)] = `@${str(value)}`;
+          else if (n === "ayu:at") {
+            real.__ayuAt = str(value);
+            (view.at ??= new Map()).set(real.__ayuAt, real);
+          } else if (n.startsWith("ayu:on:")) top().events[n.slice(7)] = "@";
           else if (n === "value") top().value = str(value);
           else setAttr(real, n, str(value), undefined);
           return;
@@ -422,7 +424,7 @@ export function hostImports(print = console.log, view = null, eprint = console.e
         // (An experiment.) A derived page's address of an element, and its
         // events, sent back with the address.
         else if (n === "ayu:at") top().at = str(value);
-        else if (n.startsWith("ayu:on:")) top().events[n.slice(7)] = `@${str(value)}`;
+        else if (n.startsWith("ayu:on:")) top().events[n.slice(7)] = "@";
         else top().attrs[n] = str(value);
       },
       on: (event, handler) => {
@@ -756,7 +758,10 @@ function create(n, view) {
     return document.createTextNode(n.text);
   }
   const node = document.createElement(n.tag);
-  if (n.at !== undefined) (view.at ??= new Map()).set(n.at, node);
+  if (n.at !== undefined) {
+    node.__ayuAt = n.at;
+    (view.at ??= new Map()).set(n.at, node);
+  }
   if (n.key !== undefined) node.__ayuKey = n.key;
   for (const [name, value] of Object.entries(n.attrs)) {
     if (name !== "value") setAttr(node, name, value, undefined);
@@ -811,7 +816,7 @@ function listen(node, events, view) {
             ? target.value
             : "";
       // A derived page's event: its name and address.
-      if (typeof handler === "string") view.dispatch(-6, `${kind}\n${handler.slice(1)}`);
+      if (typeof handler === "string") view.dispatch(-6, `${kind}\n${node.__ayuAt}`);
       else view.dispatch(handler, value);
     });
   }

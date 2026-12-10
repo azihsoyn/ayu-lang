@@ -1348,6 +1348,9 @@ pub enum StrOp {
     /// `(a, b) -> Int`: the difference of the first bytes that differ, or of
     /// the lengths when one is the start of the other (prelude only).
     Compare,
+    /// `(s, low) -> String`: a new string in which each of the 26 bytes
+    /// from `low` is the letter's other case (prelude only).
+    Case,
 }
 
 /// What a `bench` block's `measure { ... }` is made of, around a loop

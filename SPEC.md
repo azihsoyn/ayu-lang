@@ -1636,7 +1636,9 @@ fn tour(n: Int, shape: Shape, xs: List[Int]) -> Float with Stdio {
   `pairs.find(fn((name, _): (String, Int)) -> Bool { name == wanted })`). `let` takes the
   same: `let (q, r) = divmod(17, 5)`, `let Meters(m) = d`, `let Point { x, y } = p`.
   - The body matches the parameter (`fn f(p: T) = match p { pattern => body }`), so a
-    pattern that misses a value is an error at the parameter, naming the value.
+    pattern that misses a value is an error at the parameter, naming the value. A
+    parameter that is `_` matches nothing, so it may have any type, `()` too
+    (`fn(_: ()) -> Int { 0 }`), though a `match` on a `()` is an error.
   - Contracts see the parameter's names, not the names its pattern binds: a function
     whose `requires` speaks of a part takes the whole and names it.
 - **`for` (implemented).** `for p in xs { body }` runs the body for each element of a

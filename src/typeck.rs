@@ -4489,7 +4489,13 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 name: c.name,
                 export: false,
                 locals: c.frame.local_types[params.len()..].to_vec(),
-                local_names: Vec::new(),
+                local_names: c
+                    .frame
+                    .local_info
+                    .iter()
+                    .zip(&c.frame.local_mutable)
+                    .map(|((n, s), m)| (n.clone(), *s, *m))
+                    .collect(),
                 used_effects: None,
                 method: false,
                 allow: Vec::new(),
@@ -5108,6 +5114,10 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             };
             let hint = if template {
                 format!("; a {e} is made by a t\"...\" literal, never from a String")
+            } else if e.starts_with("std/html.Pressed[") {
+                // Markup's `onkeydown=${...}`, given a message alone.
+                "; onkeydown takes a key and its message: onkeydown=${html.key(\"Enter\", msg)}"
+                    .to_string()
             } else if let Some(n) = makes {
                 format!(
                     "; this is a function that makes a {e}: give it its {n} argument(s), as `Name(...)`"
@@ -7775,10 +7785,16 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 format!("a closure cannot use the `var` '{name}': closures capture values, so changes would not be shared; copy it with `let` first, or pass it as an argument"),
             );
         }
+        // Each copy is declared where the variable is, so that a use inside
+        // the closure leads to the declaration (`ayu lsp`).
+        let declared = self.outer[k]
+            .local_info
+            .get(v.index as usize)
+            .map_or(span, |(_, s)| *s);
         for j in k + 1..self.outer.len() {
-            v = self.outer[j].capture(name, &v, span);
+            v = self.outer[j].capture(name, &v, declared);
         }
-        Ok(Some(self.cur.capture(name, &v, span)))
+        Ok(Some(self.cur.capture(name, &v, declared)))
     }
 
     // ------------------------------------------------------ expressions
@@ -9442,6 +9458,14 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         }
         let scrut = self.expr(scrut)?;
         let st = self.shallow(scrut.ty);
+        // `fn(_: ()) -> ...`: a parameter that is `_` takes nothing apart,
+        // so its body is the function's, whatever the parameter's type.
+        if param
+            && st == Types::UNIT
+            && matches!(arms, [a] if a.guard.is_none() && matches!(a.pat.kind, PatternKind::Wild))
+        {
+            return self.expr(&arms[0].body);
+        }
         if st == Types::UNIT || st == Types::NEVER {
             let n = self.name(st);
             return self.err(span, format!("cannot match on a value of type {n}"));

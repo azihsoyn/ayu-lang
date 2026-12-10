@@ -1057,6 +1057,33 @@ impl<'p> Analysis<'p> {
                 {
                     narrow_by(&mut out, y, swap(op), a);
                 }
+                // `x * x <= b`: `x` is within the square root of `b` either
+                // side of 0 (`while i * i <= n`). The product did not
+                // overflow, or the comparison would not have been reached.
+                for (sq, op, bound) in [(l, op, b), (r, swap(op), a)] {
+                    if let Some(x) = square_of(sq)
+                        && self.tracked(x)
+                        && out.live
+                    {
+                        let most = match op {
+                            BinOp::Le => Some(bound.hi),
+                            BinOp::Lt => bound.hi.checked_sub(1),
+                            _ => None,
+                        };
+                        if let Some(m) = most
+                            && m >= 0
+                        {
+                            let root = isqrt(m);
+                            out.narrow(
+                                x,
+                                Iv {
+                                    lo: -root,
+                                    hi: root,
+                                },
+                            );
+                        }
+                    }
+                }
                 out
             }
             _ => st.clone(),
@@ -1278,6 +1305,29 @@ fn wrapping(op: NumOp, xs: &[Iv]) -> Iv {
 }
 
 /// Narrows `x` in `st` to the values `v` with `v op y` for some `y` in `b`.
+/// The variable `e` is the square of: `x * x`.
+fn square_of(e: &TExpr) -> Option<u32> {
+    match &e.kind {
+        TExprKind::Binary(BinOp::Mul, a, b) => match (&a.kind, &b.kind) {
+            (TExprKind::Local(x), TExprKind::Local(y)) if x == y => Some(*x),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The largest `r` with `r * r <= n`, for `n >= 0`.
+fn isqrt(n: i64) -> i64 {
+    let mut r = (n as f64).sqrt() as i64;
+    while (r as i128) * (r as i128) > n as i128 {
+        r -= 1;
+    }
+    while ((r + 1) as i128) * ((r + 1) as i128) <= n as i128 {
+        r += 1;
+    }
+    r
+}
+
 fn narrow_by(st: &mut State, x: u32, op: BinOp, b: Iv) {
     let at_most = |hi: i64| Iv { lo: i64::MIN, hi };
     let at_least = |lo: i64| Iv { lo, hi: i64::MAX };

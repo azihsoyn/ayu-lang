@@ -962,6 +962,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         owned_n: 0,
         inside: [std::ptr::null(); INSIDE_MAX],
         inside_n: 0,
+        reserved: u32::MAX,
         arms: None,
         ret_unboxed: false,
         ub: 0,
@@ -3855,6 +3856,10 @@ struct Ctx<'a> {
     /// [`in_bounds_of`]): each read's address.
     inside: [*const TExpr; INSIDE_MAX],
     inside_n: usize,
+    /// The Wasm local of the array whose `push`es have room here, in the
+    /// copy of a loop that runs when it has (see [`reserved_in`]), or
+    /// `u32::MAX`.
+    reserved: u32,
     /// There, where a `match` takes what the body returns apart: for each
     /// tag, the depth of the block that ends where that tag's arm starts
     /// (see [`Ctx::match_unboxed`]).
@@ -5324,33 +5329,41 @@ impl Ctx<'_> {
                         n
                     }
                 };
-                s.local_get(ta).i32_const(HEADER as i32).i32_sub();
-                if self.threaded {
-                    s.i32_atomic_load(mem(HDR_RC, 2));
-                } else {
-                    s.i32_load(mem(HDR_RC, 2));
+                // In the copy of a loop that made sure, before it ran, that
+                // the array is its own and has room for every `push` of its
+                // rounds, there is nothing to check (see [`reserved_in`]).
+                let room = kept.is_some()
+                    && matches!(args[0].kind, TExprKind::Move(a) | TExprKind::Local(a)
+                        if self.local(a) == self.reserved);
+                if !room {
+                    s.local_get(ta).i32_const(HEADER as i32).i32_sub();
+                    if self.threaded {
+                        s.i32_atomic_load(mem(HDR_RC, 2));
+                    } else {
+                        s.i32_load(mem(HDR_RC, 2));
+                    }
+                    s.i32_const(1)
+                        .i32_ne()
+                        .local_get(n)
+                        .local_get(ta)
+                        .i32_load(mem(ARR_CAP, 2))
+                        .i32_ge_u()
+                        .i32_or()
+                        .if_(BlockType::Empty);
+                    if kept.is_some() {
+                        // The copy is of as many elements as the array says.
+                        s.local_get(ta).local_get(n).i32_store(mem(ARR_LEN, 2));
+                    }
+                    s.local_get(ta)
+                        .local_get(n)
+                        .i32_const(1)
+                        .i32_add()
+                        .i32_const(self.managed(t) as i32)
+                        .i32_const(shift(bytes))
+                        .call(rc.array_own_index())
+                        .local_set(ta)
+                        .end();
                 }
-                s.i32_const(1)
-                    .i32_ne()
-                    .local_get(n)
-                    .local_get(ta)
-                    .i32_load(mem(ARR_CAP, 2))
-                    .i32_ge_u()
-                    .i32_or()
-                    .if_(BlockType::Empty);
-                if kept.is_some() {
-                    // The copy is of as many elements as the array says.
-                    s.local_get(ta).local_get(n).i32_store(mem(ARR_LEN, 2));
-                }
-                s.local_get(ta)
-                    .local_get(n)
-                    .i32_const(1)
-                    .i32_add()
-                    .i32_const(self.managed(t) as i32)
-                    .i32_const(shift(bytes))
-                    .call(rc.array_own_index())
-                    .local_set(ta)
-                    .end();
                 if self.vt(t).is_some() {
                     s.local_get(ta)
                         .local_get(n)
@@ -6906,11 +6919,66 @@ impl Ctx<'_> {
                 // A counted loop whose reads are all in bounds runs without
                 // their checks (see [`in_bounds_of`]); the other copy is
                 // the loop as it is written.
-                let counted = (self.trace.is_none() && self.why.is_none())
+                let plain = self.trace.is_none() && self.why.is_none();
+                let counted = plain
                     .then(|| in_bounds_of(e))
                     .flatten()
                     .filter(|c| inner.inside_n + c.reads.len() <= INSIDE_MAX);
-                if let Some(c) = counted {
+                // A loop that pushes to an array at most once a round, and
+                // runs at most `end - at` rounds, has room for them all when
+                // the array is its own and has that much capacity left; the
+                // copy for then pushes without checking (see [`reserved_in`]).
+                let reserve = plain
+                    .then(|| reserved_in(e, kept))
+                    .flatten()
+                    .filter(|_| inner.reserved == u32::MAX && counted.is_none());
+                if let Some(r) = reserve {
+                    let (a, len, at) = (self.local(r.array), r.len, self.local(r.at));
+                    // `at >= 0`, so that `end - at` is what it says; the array
+                    // is there; and then the checks a `push` makes, once.
+                    s.local_get(at).i64_const(0).i64_ge_s();
+                    s.local_get(a).i32_const(0).i32_ne().i32_and();
+                    s.if_(BlockType::Result(ValType::I32));
+                    s.local_get(a).i32_const(HEADER as i32).i32_sub();
+                    if self.threaded {
+                        s.i32_atomic_load(mem(HDR_RC, 2));
+                    } else {
+                        s.i32_load(mem(HDR_RC, 2));
+                    }
+                    s.i32_const(1).i32_eq();
+                    // `cap - len >= end - at` (`>` for `<=`): `cap - len` is
+                    // below 2^32, and `end - at` cannot overflow with `at >= 0`.
+                    s.local_get(a)
+                        .i32_load(mem(ARR_CAP, 2))
+                        .local_get(len)
+                        .i32_sub()
+                        .i64_extend_i32_u();
+                    match r.end {
+                        End::Local(x) => s.local_get(self.local(x)),
+                        End::Len(x) => s
+                            .local_get(self.local(x))
+                            .i32_load(mem(ARR_LEN, 2))
+                            .i64_extend_i32_u(),
+                        End::Int(n) => s.i64_const(n),
+                    };
+                    s.local_get(at).i64_sub();
+                    if r.through {
+                        s.i64_gt_s();
+                    } else {
+                        s.i64_ge_s();
+                    }
+                    s.i32_and();
+                    s.else_().i32_const(0).end();
+                    let mut fast = inner;
+                    fast.reserved = a;
+                    s.if_(BlockType::Empty);
+                    self.labels.open(1);
+                    rounds(s, &fast);
+                    s.else_();
+                    rounds(s, &inner);
+                    self.labels.close(1);
+                    s.end();
+                } else if let Some(c) = counted {
                     let (at, end) = (self.local(c.at), self.local(c.end));
                     s.local_get(at).i64_const(0).i64_ge_s();
                     let mut seen: Vec<(u32, Option<u32>)> = Vec::new();
@@ -11890,6 +11958,121 @@ fn pushed_in(lp: &TExpr) -> Vec<u32> {
     found.pushed.dedup();
     found.pushed.retain(|a| !found.other.contains(a));
     found.pushed
+}
+
+/// Where a loop's count ends: a local, or the length of an array.
+#[derive(Clone, Copy)]
+enum End {
+    Local(u32),
+    Len(u32),
+    Int(i64),
+}
+
+/// A loop that pushes to `array` at most once a round, and runs at most
+/// `end - at` rounds (`end - at + 1` if `through`).
+#[derive(Clone, Copy)]
+struct Reserve {
+    array: u32,
+    /// The Wasm local the array's length is kept in (see [`pushed_in`]).
+    len: u32,
+    at: u32,
+    end: End,
+    through: bool,
+}
+
+/// `while at < end { ...; out = out.push(x); ...; at = at + 1 }` (or
+/// `at <= end`, `end` a local, a constant or an array's length), where
+/// `out`'s length is in a local through the loop (so nothing in it reads
+/// `out` but the `push`, and nobody else comes to hold it: see
+/// [`pushed_in`]), the rounds write `at` only by that step, which every
+/// round takes, and leave `end` alone, and there is one `push` to `out` and
+/// no loop in them, nor a `continue`. `array_map` is such a loop, and so is
+/// every loop that builds an array from an `Array.with_capacity(n)`.
+///
+/// If, where it begins, `at >= 0`, `out` has one reference and at least
+/// `end - at` free places (more than that for `<=`), every `push` of the loop has room and owns the
+/// array, and the check a `push` makes (and the call it would make, which
+/// keeps the loop's values out of registers) can go. The loop is written
+/// twice, the other copy as it is.
+fn reserved_in(e: &TExpr, kept: &[(u32, u32, bool)]) -> Option<Reserve> {
+    let TExprKind::While(cond, body) = &e.kind else {
+        return None;
+    };
+    let TExprKind::Binary(op @ (BinOp::Lt | BinOp::Le), l, r) = &cond.kind else {
+        return None;
+    };
+    let through = *op == BinOp::Le;
+    let TExprKind::Local(at) = l.kind else {
+        return None;
+    };
+    let end = match &r.kind {
+        TExprKind::Local(x) => End::Local(*x),
+        TExprKind::Int(n) => End::Int(*n),
+        TExprKind::ArrayOp(ArrayOp::Len, args, _) => match args[0].kind {
+            TExprKind::Local(x) => End::Len(x),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let TExprKind::Block(head, rest) = &body.kind else {
+        return None;
+    };
+    let step = |x: &TExpr| match &x.kind {
+        TExprKind::SetLocal(y, v) if *y == at => matches!(&v.kind,
+            TExprKind::Binary(BinOp::Add, a, b)
+                if matches!(a.kind, TExprKind::Local(z) if z == at)
+                    && matches!(b.kind, TExprKind::Int(1))),
+        _ => false,
+    };
+    let top: Vec<&TExpr> = head.iter().chain(rest.as_deref()).collect();
+    if top.iter().filter(|x| step(x)).count() != 1 {
+        return None;
+    }
+    // What the rounds write, how many times each array is pushed to, and
+    // whether there is a loop or a `continue` in them.
+    #[derive(Default)]
+    struct Seen {
+        writes: Vec<u32>,
+        pushes: Vec<u32>,
+        loops: bool,
+    }
+    fn walk(e: &TExpr, seen: &mut Seen) {
+        match &e.kind {
+            TExprKind::SetLocal(x, v) => {
+                if let TExprKind::ArrayOp(ArrayOp::Push(_), args, _) = &v.kind
+                    && matches!(args[0].kind, TExprKind::Move(m) if m == *x)
+                {
+                    seen.pushes.push(*x);
+                }
+                seen.writes.push(*x);
+            }
+            TExprKind::Move(x) => seen.writes.push(*x),
+            TExprKind::While(..) | TExprKind::ForChan { .. } | TExprKind::Continue => {
+                seen.loops = true
+            }
+            _ => {}
+        }
+        for_each_child_ref(e, &mut |c| walk(c, seen));
+    }
+    let mut seen = Seen::default();
+    walk(body, &mut seen);
+    let steps = seen.writes.iter().filter(|x| **x == at).count();
+    let moves = match end {
+        End::Local(x) | End::Len(x) => seen.writes.contains(&x),
+        End::Int(_) => false,
+    };
+    if seen.loops || steps != 1 || moves {
+        return None;
+    }
+    kept.iter().find_map(|&(a, len, _)| {
+        (a != at && seen.pushes.iter().filter(|x| **x == a).count() == 1).then_some(Reserve {
+            array: a,
+            len,
+            at,
+            end,
+            through,
+        })
+    })
 }
 
 /// The most arrays that loops have made their own at once.

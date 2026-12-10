@@ -1,0 +1,328 @@
+//! `ayu dev` (SPEC §10.6): the server run again on each save that checks,
+//! the one that ran kept when a save does not check, and with a page, a dev
+//! entry that serves it, passes the rest on to the server, and tells the page
+//! to reload. On ports of this machine alone.
+
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::Path;
+use std::process::{Child, Command};
+use std::time::{Duration, Instant};
+
+/// A port nothing listens on now.
+fn free_port() -> u16 {
+    TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+/// A GET's whole answer, or `None` if nothing answers.
+fn get(port: u16, path: &str) -> Option<String> {
+    let mut s = TcpStream::connect(("127.0.0.1", port)).ok()?;
+    s.set_read_timeout(Some(Duration::from_secs(10))).ok()?;
+    write!(
+        s,
+        "GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+    )
+    .ok()?;
+    let mut out = Vec::new();
+    s.read_to_end(&mut out).ok()?;
+    Some(String::from_utf8_lossy(&out).into_owned())
+}
+
+/// Waits (up to a minute) until `f` gives something.
+fn until<T>(what: &str, mut f: impl FnMut() -> Option<T>) -> T {
+    let start = Instant::now();
+    loop {
+        if let Some(x) = f() {
+            return x;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(60),
+            "waited too long for {what}"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// `ayu dev` with `args`, in `dir`.
+struct Dev(Child);
+
+impl Dev {
+    fn start(dir: &Path, args: &[&str]) -> Dev {
+        Dev(Command::new(env!("CARGO_BIN_EXE_ayu"))
+            .arg("dev")
+            .args(args)
+            .current_dir(dir)
+            .env("AYU_NO_CACHE", "1")
+            .spawn()
+            .unwrap())
+    }
+}
+
+impl Drop for Dev {
+    /// Interrupts it, as ^C does: it stops the server it runs.
+    fn drop(&mut self) {
+        let _ = Command::new("kill")
+            .args(["-INT", &self.0.id().to_string()])
+            .status();
+        let _ = self.0.wait();
+    }
+}
+
+fn project(name: &str, port: u16) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("ayu-dev-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for d in ["api", "server", "page"] {
+        std::fs::create_dir_all(dir.join(d)).unwrap();
+    }
+    std::fs::write(
+        dir.join("ayu.toml"),
+        "[package]\nname = \"todo\"\nversion = \"0.1.0\"\nayu = \"0.1\"\n\n[standards]\notel = \"1.45\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("api/api.ayu"),
+        "import \"std/http\"\n\npub fn hello() -> http.Endpoint[(), String] = http.get(\"/api/hello\")\n",
+    )
+    .unwrap();
+    write_server(&dir, port, "v1");
+    std::fs::write(
+        dir.join("page/main.ayu"),
+        r#"import "std/html"
+import "std/http"
+import "api"
+
+enum Msg derives Eq, Show {
+  Got(Result[String, http.Error])
+}
+
+fn update(s: String, msg: Msg) -> (String, Array[html.Cmd[Msg]]) = match msg {
+  Got(Ok(t)) => (t, [])
+  Got(Err(e)) => (e.message, [])
+}
+
+fn view(s: String) -> html.Html[Msg] = html.p([], [html.text("said: ${s}")])
+
+pub fn main() -> html.App[String, Msg] with Dom = html.program(("", [html.call(api.hello(), (), Got)]), update, view)
+"#,
+    )
+    .unwrap();
+    dir
+}
+
+fn write_server(dir: &Path, port: u16, says: &str) {
+    std::fs::write(
+        dir.join("server/main.ayu"),
+        format!(
+            r#"import "std/http"
+import "api"
+
+fn hi(nothing: ()) -> Result[String, http.Error] = Ok("hello {says}")
+
+fn app(req: http.Request) -> http.Response = http.router(req).handle(api.hello(), hi).response()
+
+pub fn main() with Net, Spawn {{
+  let _ = http.server().on("127.0.0.1", port: {port}).run(app)
+}}
+"#
+        ),
+    )
+    .unwrap();
+}
+
+#[test]
+fn an_api_alone_runs_again_on_each_save_that_checks() {
+    let port = free_port();
+    let dir = project("api", port);
+    let said = |port| get(port, "/api/hello").filter(|a| a.starts_with("HTTP/1.1 200"));
+    {
+        let _dev = Dev::start(&dir, &["server/main.ayu"]);
+        let first = until("the server", || said(port));
+        assert!(first.ends_with("\"hello v1\""), "{first}");
+        write_server(&dir, port, "v2");
+        until("the server run again", || {
+            said(port).filter(|a| a.ends_with("\"hello v2\""))
+        });
+        // A save that does not check: the server that ran keeps answering.
+        std::fs::write(dir.join("server/main.ayu"), "fn broken( {\n").unwrap();
+        std::thread::sleep(Duration::from_secs(3));
+        let kept = said(port).expect("the server that ran");
+        assert!(kept.ends_with("\"hello v2\""), "{kept}");
+    }
+    // Interrupted, it stopped the server.
+    until("the server to stop", || {
+        get(port, "/api/hello").is_none().then_some(())
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_page_is_served_with_its_api_and_reloads_after_a_save() {
+    let (entry, port) = (free_port(), free_port());
+    let dir = project("page", port);
+    let to = format!("127.0.0.1:{port}");
+    let entry_port = entry.to_string();
+    let _dev = Dev::start(
+        &dir,
+        &[
+            "server/main.ayu",
+            "--page",
+            "page/main.ayu",
+            "--port",
+            &entry_port,
+            "--to",
+            &to,
+        ],
+    );
+    // The page, with what reloads it, and its module and runtime.
+    let index = until("the page", || {
+        get(entry, "/").filter(|a| a.contains("200 OK"))
+    });
+    assert!(
+        index.contains("new EventSource(\"/__ayu/reload\")"),
+        "{index}"
+    );
+    assert!(get(entry, "/ayu.js").unwrap().contains("200 OK"));
+    assert!(
+        get(entry, "/main.wasm")
+            .unwrap()
+            .contains("application/wasm")
+    );
+    // Anything else is the server's.
+    let api = until("the API through the entry", || {
+        get(entry, "/api/hello").filter(|a| a.starts_with("HTTP/1.1 200"))
+    });
+    assert!(api.ends_with("\"hello v1\""), "{api}");
+    // A page listening to the entry is told to reload after a save.
+    let mut events = TcpStream::connect(("127.0.0.1", entry)).unwrap();
+    events
+        .set_read_timeout(Some(Duration::from_secs(60)))
+        .unwrap();
+    write!(
+        events,
+        "GET /__ayu/reload HTTP/1.1\r\nHost: localhost\r\n\r\n"
+    )
+    .unwrap();
+    let mut buf = [0u8; 4096];
+    let n = events.read(&mut buf).unwrap();
+    assert!(String::from_utf8_lossy(&buf[..n]).contains("text/event-stream"));
+    write_server(&dir, port, "v2");
+    let mut got = String::new();
+    while !got.contains("data: reload") {
+        let n = events.read(&mut buf).unwrap();
+        assert!(n > 0, "the entry closed the events: {got}");
+        got.push_str(&String::from_utf8_lossy(&buf[..n]));
+    }
+    // Told once the server listens again: the page's call is answered.
+    let api = get(entry, "/api/hello").expect("the server, listening again");
+    assert!(api.ends_with("\"hello v2\""), "{api}");
+    drop(_dev);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A form's state, kept across a reload: what `ayu dev`'s entry does with
+/// `app.keep()` and the `kept` option, here in Node with the module itself.
+#[test]
+fn an_app_that_keeps_its_state_goes_on_from_it_after_a_reload() {
+    if Command::new("node").arg("--version").output().is_err() {
+        eprintln!("node is not installed: not running the web app");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("ayu-dev-keep-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let app = |name: &str, keeps: bool, field: &str| {
+        let src = format!(
+            r#"import "std/html"
+import "std/json"
+
+struct Form derives Eq, Show, Json {{
+  {field}: String
+  count: Int
+}}
+
+enum Msg derives Eq, Show {{
+  Typed(String)
+  More
+}}
+
+fn update(f: Form, msg: Msg) -> (Form, Array[html.Cmd[Msg]]) = match msg {{
+  Typed(s) => (Form {{ {field}: s, count: f.count }}, [])
+  More => (Form {{ {field}: f.{field}, count: f.count + 1 }}, [])
+}}
+
+fn view(f: Form) -> html.Html[Msg] =
+  html.div([], [html.input([html.on_input(Typed)]), html.button([html.on_click(More)], [html.text("${{f.{field}}} ${{f.count}}")])])
+
+pub fn main() -> html.App[Form, Msg] with Dom = html.program((Form {{ {field}: "", count: 0 }}, []), update, view){}
+"#,
+            if keeps { ".keep_on_reload()" } else { "" }
+        );
+        let file = dir.join(format!("{name}.ayu"));
+        std::fs::write(&file, src).unwrap();
+        let out = dir.join(name);
+        let built = Command::new(env!("CARGO_BIN_EXE_ayu"))
+            .args(["build", file.to_str().unwrap(), "--target", "web", "-o"])
+            .arg(&out)
+            .output()
+            .unwrap();
+        assert!(
+            built.status.success(),
+            "{}",
+            String::from_utf8_lossy(&built.stderr)
+        );
+        out.join(format!("{name}.wasm"))
+    };
+    let keeps = app("keeps", true, "draft");
+    let changed = app("changed", true, "title");
+    let forgets = app("forgets", false, "draft");
+    let runtime = dir.join("keeps/ayu.js");
+    std::fs::write(
+        dir.join("drive.mjs"),
+        format!(
+            r#"
+import {{ start }} from {runtime:?};
+import {{ readFileSync }} from "node:fs";
+const load = (p, kept) => start(readFileSync(p), null, {{ kept }});
+const lines = [];
+const a = await load({keeps:?});
+a.dispatch(0, "milk");
+a.dispatch(1);
+const kept = a.keep();
+lines.push(kept);
+// The page reloads: the app starts again, and goes on from what was kept.
+lines.push((await load({keeps:?}, kept)).html());
+// Code whose state no longer reads as what was kept starts as `init` says.
+lines.push((await load({changed:?}, kept)).html());
+// An app that does not keep its state keeps nothing, and ignores `kept`.
+const f = await load({forgets:?});
+f.dispatch(0, "eggs");
+lines.push(String(f.keep()));
+lines.push((await load({forgets:?}, kept)).html());
+console.log(lines.join("\n"));
+"#
+        ),
+    )
+    .unwrap();
+    let node = Command::new("node")
+        .arg(dir.join("drive.mjs"))
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&node.stdout);
+    assert_eq!(
+        stdout.lines().collect::<Vec<_>>(),
+        [
+            r#"{"draft":"milk","count":1}"#,
+            "<div><input oninput=\"0\"></input><button onclick=\"1\">milk 1</button></div>",
+            "<div><input oninput=\"0\"></input><button onclick=\"1\"> 0</button></div>",
+            "null",
+            "<div><input oninput=\"0\"></input><button onclick=\"1\"> 0</button></div>",
+        ],
+        "{}",
+        String::from_utf8_lossy(&node.stderr)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

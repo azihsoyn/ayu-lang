@@ -235,6 +235,12 @@ methods, not operators (below).
   round, `<` or `<=`), is one unsigned comparison of `x - lo` with `hi - lo`, where
   the two would be a comparison, a branch and another comparison: `d >= 0 && d <= 9`
   in `bench/`'s `results` takes it 13% less time (`tests/range_and.rs`).
+  A condition `x * x <= n` (or `<`, either way round) bounds `x` by the square root
+  of the most `n` can be, either side of 0: the product was checked, or the
+  comparison would not have been reached. `while i * i <= n` in a sieve with `n` at
+  most 2,000,000 keeps `i` within 1414, and the inner loop's `j = i * i` and
+  `j = j + i` need no check: `bench/`'s `sieve` takes 7% less time
+  (`tests/square_bound.rs`).
   Their sites stay, as empty lines of `ayu:sites`
   (§7.1). It changes no result: it is not `--verify`, and `AYU_NO_RANGE=1` turns it off.
 - On the benchmarks of `bench/` the checks left cost little or nothing measurable, but
@@ -1640,7 +1646,9 @@ fn tour(n: Int, shape: Shape, xs: List[Int]) -> Float with Stdio {
   `pairs.find(fn((name, _): (String, Int)) -> Bool { name == wanted })`). `let` takes the
   same: `let (q, r) = divmod(17, 5)`, `let Meters(m) = d`, `let Point { x, y } = p`.
   - The body matches the parameter (`fn f(p: T) = match p { pattern => body }`), so a
-    pattern that misses a value is an error at the parameter, naming the value.
+    pattern that misses a value is an error at the parameter, naming the value. A
+    parameter that is `_` matches nothing, so it may have any type, `()` too
+    (`fn(_: ()) -> Int { 0 }`), though a `match` on a `()` is an error.
   - Contracts see the parameter's names, not the names its pattern binds: a function
     whose `requires` speaks of a part takes the whole and names it.
 - **`for` (implemented).** `for p in xs { body }` runs the body for each element of a
@@ -3852,6 +3860,15 @@ Ordinary builds do not include the shim and pay nothing for it.
     can see it: once a `push` has changed the array in place, nothing else holds it,
     since the loop gives nobody a reference, and a `push` that copies or grows writes
     the length first.
+    **A loop that has room for its pushes makes sure of it once.** Where such a loop is
+    `while i < end` (or `<=`; `end` a variable it leaves alone, a constant or an array's
+    length), takes the step `i = i + 1` every round and no other, pushes to the array
+    at most once a round, and has no loop or `continue` in it, it runs at most
+    `end - i` rounds. It is written twice: where it begins, if `i >= 0` and the array
+    has one reference and that much room left, the copy whose `push`es have nothing to
+    check runs, and otherwise the loop as written. `array_map`, and every loop that
+    fills an `Array.with_capacity(n)`, is one: `bench/`'s `arrays` takes about 10%
+    less time, and `sieve` about 7% (`tests/reserved_push.rs`).
     **A loop that only sets elements of an array makes the array its own once.** A
     `set` changes the array in place if nothing else holds it and copies it first
     otherwise, so each `set` reads the array's count. Where `a = a.set(i, x)`,
@@ -4107,8 +4124,10 @@ pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
   There are helpers for common elements and attributes: `div`, `button`, `input`,
   `class`, `on_click`, `on_input`, `on_check(Toggled)`, `on_key("Enter", Add)` and so on.
   `ayu screens` checks and unchecks a checkbox and presses each key (`press Enter in
-  input "What needs doing?"`). *(later)* Markup's own words for these (`oncheck=`), as
-  `oninput=` is; until then `onchange=${msg}` sends a message that carries nothing.
+  input "What needs doing?"`). Markup has words for them, as it has `oninput=`:
+  `oncheck=${Toggled}` is `on_check(Toggled)`, and `onkeydown=${html.key("Enter", Add)}`
+  is `on_key("Enter", Add)`, the event's name as HTML has it and the key in the value.
+  (`onchange` is not the checkbox's word: on a `<select>` it means the value chosen.)
 - **Drawing.** `std/html` walks the page and calls `ayu:dom.open/attr/on/text/close`, then
   `commit`. `ayu.js` builds a description from those calls and updates the document to
   match it, changing only what differs. An element whose tag is the same is kept, so an
@@ -4175,7 +4194,8 @@ pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
   app listens to, as `view` says what it shows. After each update `std/html` compares what the
   new state says with what it listens to: what is new starts, and what is no longer said
   stops, so a timer never outlives the state that asked for it and is never started twice.
-  An app without `.subs` listens to nothing.
+  An app without `.subs` listens to nothing. (`.keep_on_reload()` is the third method:
+  §10.6, "`ayu dev`".)
   - `html.every(ms, msg)` sends `msg` every `ms` milliseconds (`setInterval` in `ayu.js`).
   - `html.page_key(key, msg)` sends `msg` when `key` is pressed anywhere on the page
     (one `keydown` listener on the document; `key` as the browser names it, `"Escape"`).
@@ -4367,7 +4387,9 @@ pub fn main() with Stdio {
   an `Array[Html[M]]`, through `std/html`'s trait `Nodes`. An attribute is `"text"` (an
   Ayu string, with `${...}`) or `${...}`: a `String` or an `Int`; a `Bool`, present when
   `true`; an `Option[String]`, absent when `None`. `onclick=${msg}` and other `on...`
-  attributes take a message, and `oninput=${f}` a function from the input's text.
+  attributes take a message, `oninput=${f}` a function from the input's text, `oncheck=${f}`
+  one from whether a checkbox is checked, and `onkeydown=${html.key(key, msg)}` a key and
+  its message (an element may have one for each key).
 - **Bodies.** An empty body `{}` draws nothing, so an `$if` without `else` and
   `None => {}` need no empty value. A `$match` arm is an element or a body.
 - **What it is.** The parser reads markup into calls of `std/html`: `<p class="x">${v}</p>`
@@ -4645,10 +4667,23 @@ What it gives beyond types that agree:
 - **Errors in both sides' terms.** One `ayu check` of the project reports a changed
   endpoint at its handler and at its calls. At run time, a page built against an older
   API gets an answer that names the endpoint and the field that did not match.
-- **`ayu dev`.** One command runs the server, builds the page, and rebuilds and reloads
-  on save. An app's state is one value and `update` is pure, so a reload can keep the
-  state (when its type derives `Json` and did not change): the page changes under a form
-  that stays filled in.
+- **`ayu dev`.** One command runs a project while it is written: `ayu dev server` runs
+  the server (`ayu run`) and runs it again on each save that still checks; a save that
+  does not check is shown, and the server that ran keeps running. That is all an API
+  needs. `ayu dev server --page page` also builds the page (`--target web`) and serves it
+  on a dev entry (`--port`, 3000), which passes every other request on to the server
+  (`--to`, `127.0.0.1:8080`), so the page calls its API on its own host as it will in
+  production; after each rebuild, once the server listens again, it tells the page to
+  reload (server-sent events). What runs is given on the command line, never read from
+  `ayu.toml`, so `ayu build` and `ayu dev` do what they say: a project lays out its
+  server, its page and the package both import (`api/`) in directories of its choosing.
+  **A reload keeps the state** of an app given `.keep_on_reload()` (its state's type
+  derives `Json`): an app's state is one value and `update` is pure, so before the reload
+  the entry writes the state out (`app.keep()` in `ayu.js`, handler `-5`), and after it
+  the app goes on from it (`start`'s `kept`, handler `-4`), if it still reads as the
+  state's type; code whose state changed shape starts as `init` says. The page changes
+  under a form that stays filled in. `init`'s commands run again; the subscriptions are
+  those of the kept state. Outside `ayu dev` the method does nothing.
 
 #### Events from the server
 
@@ -4721,7 +4756,6 @@ pub fn main() -> html.App[Int, Msg] with Dom = html.program((0, []), update, vie
     parameter.
   - Authentication; anything but JSON on the wire.
 - Stage 2:
-  - The layout of a project with a server and a page, and how `ayu.toml` names the two.
   - Later: running both sides in the site's playground, the server as a function call in
     the page.
 
@@ -5532,6 +5566,7 @@ command and flag there has a row, and a row that `ayu` does not have yet says *(
 | `ayu build [-o <out>] [--no-trace] [--verify]` | Compile to `.wasm`; `--verify` leaves out the checks `ayu check --verify` proves (§7.1); `--target web` writes a page (§10.4); `--exe` makes one executable, with `--runner` choosing the `ayu` it carries (§12.9), which runs in release mode unless `--debug` (`--release` says so; §12.12); `--obj` emits a relocatable object *(stage 2)* |
 | `ayu run [--trace[=file]] [--profile[=file]] [--perf-map] [--verify] [--debug \| --release]` | Build and run with the bundled runner, optionally traced (§12.7); a debug run unless `--release` (§12.12) |
 | `ayu run --record[=file.ayurec]` | Record the run, to replay it exactly (§12.8) |
+| `ayu dev [<server>] [--page <page>] [--port N] [--to <host:port>]` | Run the server again on each save that checks; with a page, serve it and pass the rest on to the server, reloading the page after each rebuild (§10.6) |
 | `ayu replay <file.ayurec> [--trace] [--profile]` | Replay a recorded run, without the network (§12.8); `--list [--json]` lists the calls a counterfactual replay can change, and `--override` / `--inject` change them, with `--record` to keep the new run |
 | `ayu why <file.ayurec> <file.ayu>:<line> <variable> [--nth N] [--depth D] [--json] [--program P]` | Why a variable had its value in a recorded run, or with `--output N` a printed line (§12.8) |
 | `ayu check [--verify] [--coverage] [--json] [--db [<url>]]` | Type check and report typed holes (§7.3). `--verify` runs the contract verifier (§7.1); `--coverage` finds contracts that leave a result open; `--db` checks the statements of `std/db` against the database at the URL, or at `DATABASE_URL`, without running them (§13.6) |
@@ -11371,7 +11406,7 @@ shows what makes the language different. The features are then deepened afterwar
        calls it (§10.6). Stage 1, the server (done): `std/json` and `derives Json`,
        `std/http`, `Endpoint[Req, Res]`, and the list of endpoints for other languages'
        tools (`ayu endpoints`). Stage 2, the page in Ayu too: the command that calls an
-       endpoint (done, `html.call`); `ayu dev` and building both (planned).
+       endpoint (done, `html.call`); `ayu dev` (done); building both in one command (planned).
 14. **Proofs.** Theorems and tactics *(later)*.
 15. **Self-hosting.** The compiler, rewritten in Ayu one stage at a time, under `selfhost/`.
     Each stage is held to the Rust one it stands for: `tests/selfhost.rs` runs both over

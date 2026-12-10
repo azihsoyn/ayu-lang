@@ -54,16 +54,33 @@ pub fn check(items: &[Item]) -> Result<(), CompileError> {
     Ok(())
 }
 
+/// The error for a pressing event on what a keyboard does not reach.
+fn needs_mouse(event: &str, tag: &str, at: crate::error::Span) -> CompileError {
+    CompileError::new(
+        at,
+        format!(
+            "on{event} on <{tag}> needs a mouse: a keyboard does not reach a <{tag}>, and a screen reader does not say it can be pressed; put the event on a <button> (or an <a href>, an <input>) inside it"
+        ),
+    )
+}
+
 /// The error for the element `tag` with `attrs` (each `Some(...)` of an
 /// attribute, or a call that makes one), if it has one.
 fn element(tag: &str, attrs: &[crate::ast::Expr], at: crate::error::Span) -> Option<CompileError> {
     let mut has_alt = false;
     for a in attrs {
         // `Some(html.Prop(name, ...))` or `Some(html.On(event, ...))`, at the
-        // attribute's name; `html.attr_of(name, v)` for a value in `${...}`.
+        // attribute's name; `html.attr_of(name, v)` for a value in `${...}`;
+        // `Some(html.on_keydown(...))` for `onkeydown`.
         let (ctor, inner_args) = match &a.kind {
             ExprKind::Ctor(some, inner) if some == "Some" => match inner.first().map(|i| &i.kind) {
                 Some(ExprKind::Ctor(c, xs)) => (c.as_str(), xs),
+                Some(ExprKind::Call(c, _)) if c == "std/html.on_keydown" => {
+                    if PRESSABLE.contains(&tag) {
+                        continue;
+                    }
+                    return Some(needs_mouse("keydown", tag, a.span));
+                }
                 _ => continue,
             },
             ExprKind::Call(c, xs) => (c.as_str(), xs),
@@ -74,12 +91,7 @@ fn element(tag: &str, attrs: &[crate::ast::Expr], at: crate::error::Span) -> Opt
             ("std/html.On", Some(ExprKind::Str(event)))
                 if PRESSING.contains(&event.as_str()) && !PRESSABLE.contains(&tag) =>
             {
-                return Some(CompileError::new(
-                    a.span,
-                    format!(
-                        "on{event} on <{tag}> needs a mouse: a keyboard does not reach a <{tag}>, and a screen reader does not say it can be pressed; put the event on a <button> (or an <a href>, an <input>) inside it"
-                    ),
-                ));
+                return Some(needs_mouse(event, tag, a.span));
             }
             ("std/html.Prop" | "std/html.attr_of", Some(ExprKind::Str(name))) if name == "alt" => {
                 has_alt = true;

@@ -213,7 +213,11 @@ methods, not operators (below).
   returns is known where it is called: an `Int`, and the `Int` in an object it returns
   (`Ok(n)`, `Some(n)`, a struct with one), which a `match` or a `?` takes out, so
   `digit(a)? * 10 + digit(b)?` has no check when `digit` gives `Ok` of 0 to 9 only (on
-  `bench/`'s `results`, about a quarter of the time). So `n - 1` in the
+  `bench/`'s `results`, about a quarter of the time). What a private function is given
+  is known too, from the calls of it in the program: `make(depth - 1)` has no check when
+  every call gives `make` 0 to 20 and it stops at 0 (2% of `bench/`'s `trees`). A `pub`
+  function, a test, a closure and a spawned function are given anything, as is one
+  whose arguments have not settled after 64 rounds. So `n - 1` in the
   `else` of `if n < 2` and `i + 1` in `for i in 0..n` have no check; a division has no
   zero check where its divisor cannot be 0, no `MIN / -1` check where the dividend
   cannot be `MIN` or the divisor -1, and a shift none where its amount is 0 to 63

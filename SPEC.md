@@ -9958,6 +9958,79 @@ pub fn main() with Net, Spawn, Stdio {
     if the path is a pattern's under another method.
   - A path is matched as it was sent: `%2F` in it is not a `/`, and is one in the
     `param` it is part of.
+- **Routes.** `http.routes()` is a server's handlers by method and path, built once,
+  with middleware for all of them or for those under a path. `app.handler()` is what
+  answers a request, for `serve`, `run` or a test.
+
+  ```ayu
+  import "std/http"
+
+  fn health(_req: http.Request) -> http.Response = http.text(200, "ok\n")
+
+  fn user(req: http.Request) -> http.Response = http.text(200, "user ${req.param("id")}\n")
+
+  fn guarded[e](req: http.Request, next: fn(http.Request) -> http.Response with e) -> http.Response with e =
+    match req.header("Authorization") {
+      Some(_) => next(req)
+      None => http.text(401, "sign in\n")
+    }
+
+  pub fn main() with Net, Spawn, Stdio {
+    let app = http.routes()
+      .get("/health", health)
+      .under("/api", http.routes().use(guarded).get("/users/:id", user))
+    match app.handler() {
+      Ok(handle) => {
+        let _ = http.serve(8080, handle)
+      }
+      Err(why) => print(why)
+    }
+  }
+  ```
+
+  | A `Routes` | |
+  | --- | --- |
+  | `.get(path, handle)`, `.post`, `.put`, `.patch`, `.delete`, `.on(method, path, handle)` | a route. A handler is a `fn(Request) -> Response`, as everywhere |
+  | `.handle(endpoint, f)` | a route for an `Endpoint[Req, Res]` (below): what is sent is read as `Req`, and what `f` gives is written as JSON |
+  | `.use(middleware)` | a middleware around every route of these |
+  | `.under(prefix, routes)` | the routes of another `Routes` under a path, inside its middlewares |
+  | `.handler()` | what answers a request, a `Result`: an `Err` if two routes are one |
+
+  - **A part of a path written `:name`** stands for any one part that is not empty.
+    `req.param("name")` is what it stood for, decoded.
+  - **A request is matched by walking its own parts** through a tree of the routes'
+    paths, so the work does not grow with the number of routes (a test of
+    `tests/data/scales/std.ayu` holds this). On the 203 routes of the GitHub API that
+    Go's routers are compared on, a request takes about 0.3 µs, handler included, where
+    `req.route` on the same patterns takes 18 µs.
+  - **The order routes are written in changes nothing.** A part that is written out is
+    tried before a `:name`. Of `/users/new` and `/users/:id`, a request for `/users/new`
+    is the first's wherever it stands, and `/users/new/x` is still `/users/:id/x`'s.
+    Express and Hono take the first route written, so one can hide those after it.
+  - **Two routes that are one are an error** from `handler()`, which names both: the
+    same method and path twice, or paths that differ only in their names (`/users/:id`
+    and `/users/:name`). `/users/:id` and `/users/:name/posts` are two routes, the names
+    being each route's own. Gin panics on these when the server starts.
+  - **A middleware is around every route of its `Routes`**, those written before it
+    too, the first `use` outermost. Express's and Hono's are around the routes written
+    after them.
+  - **What has no route is answered inside the middlewares its path is under**: the 404
+    and the 405 go through them too. A guard around routes alone is passed by asking for
+    what is not there, which also tells which paths exist; and a header for every
+    response would be missing from the 404.
+  - **A path is matched as it was sent**, part by part: `/api//users`, `/API/users`,
+    `/api/users/` and `/%61pi/users` are not `/api/users`. A middleware and a route
+    cannot read one path two ways.
+  - **A path whose method has no route is 405** with `Allow`. A `HEAD` is answered by
+    the `GET`'s handler, the server leaving the body out.
+  - **The capabilities of a `Routes` are its handlers'**: `http.Routes[Net, Db]` needs
+    what all of them need together, inferred with nothing written (§5), and a handler
+    that needs less goes in.
+  - A path is from `/`, has no query, and names each `:`. A prefix does not end in `/`.
+    Another is a broken `requires`.
+  - *(later)* A part that stands for the rest of a path (`/files/*path`). A middleware
+    that gives its routes a value, as an argument (who is signed in).
+  - `examples/routes.ayu` tests each of the above.
 - **Middleware.** A middleware is a function of the request and of what answers it
   next. It answers by itself, or calls `next` and gives its response, as it is or
   changed. `http.wrap(handle, around)` is `handle` with each of `around` around it.
@@ -10006,8 +10079,6 @@ pub fn main() with Net, Spawn, Stdio {
     `server.run_with(http.wrap(app, around), http.wrap_failure(on_failure, around))`.
   - A middleware that calls `next` twice runs the handler twice. Nothing checks this.
   - *(later)* A middleware around a body read in pieces (`run_streaming`'s `stream`).
-    A router built once, with routes and middleware by path (`http.routes()`), waits
-    for capability variables inside other types (§5).
   - `examples/middleware.ayu` tests each of the above.
 - **CORS**: which other sites' pages may read this server's responses (the Fetch
   standard). `http.cors(origins)` is a policy, and `policy.apply(req, next)` is a
@@ -10391,7 +10462,8 @@ pub fn main() with Net, Spawn, Stdio {
   - The list does not say which endpoints a server gives a handler, nor the statuses a
     handler answers with when it gives an `Err`.
   - Also: a body sent in chunks (`Transfer-Encoding`), a `HEAD` answered by the
-    handler of its `GET`, and a limit on the requests of one connection.
+    handler of its `GET` outside `http.routes()`, and a limit on the requests of one
+    connection.
 
 **The client.** `std/http` also calls other servers, over HTTP/1.1, inside TLS for an
 `https://` URL ("TLS", below), with `Net` alone.

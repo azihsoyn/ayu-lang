@@ -1,0 +1,222 @@
+// Routes with std/http: a server's handlers by method and path, built
+// once, with middleware for all of them or for those under a path.
+//
+//   ayu run examples/routes.ayu     then, in another terminal:
+//   curl -i localhost:8080/api/users/7 -H 'Authorization: Bearer ayu'
+//   ayu test examples/routes.ayu
+
+import "std/http"
+import "std/json"
+
+struct User derives Json, Eq, Show {
+  id: Int
+  name: String
+}
+
+struct NewUser derives Json {
+  name: String
+}
+
+fn health(_req: http.Request) -> http.Response = http.text(200, "ok\n")
+
+fn user(req: http.Request) -> http.Response = http.text(200, "user ${req.param("id")}\n")
+
+fn new_user(_req: http.Request) -> http.Response = http.text(200, "a form\n")
+
+fn posts(req: http.Request) -> http.Response = http.text(200, "posts of ${req.param("name")}\n")
+
+fn post(req: http.Request) -> http.Response with Stdio {
+  print("post ${req.param("post")} of ${req.param("name")}")
+  http.text(200, "post ${req.param("post")} of ${req.param("name")}\n")
+}
+
+// An endpoint with its types: what is sent is read, and the answer written,
+// as JSON.
+fn create_user() -> http.Endpoint[http.Body[NewUser], User] = http.post("/users").status(201)
+
+fn on_create_user(sent: http.Body[NewUser]) -> Result[User, http.Error] {
+  let http.Body(new) = sent
+  if new.name == "" { Err(http.error(422, "a user has a name")) } else { Ok(User { id: 1, name: new.name }) }
+}
+
+fn guarded[e](req: http.Request, next: fn(http.Request) -> http.Response with e) -> http.Response with e =
+  match req.header("Authorization") {
+    Some(_) => next(req)
+    None => http.text(401, "sign in\n")
+  }
+
+fn no_sniff[e](req: http.Request, next: fn(http.Request) -> http.Response with e) -> http.Response with e =
+  next(req).with_header("X-Content-Type-Options", "nosniff")
+
+// What `/api` has. `post` prints, so these are a `Routes[Stdio]`, with
+// nothing written to say so.
+fn api() -> http.Routes[Stdio] =
+  http.routes()
+    .use(guarded)
+    .get("/users/new", new_user)
+    .get("/users/:id", user)
+    .get("/users/:name/posts", posts)
+    .get("/users/:name/posts/:post", post)
+    .handle(create_user(), on_create_user)
+
+fn app() -> http.Routes[Stdio] = http.routes().use(no_sniff).get("/health", health).under("/api", api())
+
+pub fn main() with Net, Spawn, Stdio {
+  match app().handler() {
+    Ok(handle) => match http.serve(8080, handle) {
+      Ok(_) => {}
+      Err(why) => print(why)
+    }
+    Err(why) => print(why)
+  }
+}
+
+// What the routes answer: the status and the body, or why they are not routes.
+fn asked[e](routes: http.Routes[e], req: http.Request) -> String with e = match routes.handler() {
+  Ok(handle) => {
+    let res = handle(req)
+    "${res.status} ${res.text().unwrap_or("").trim()}"
+  }
+  Err(why) => "not routes: ${why}"
+}
+
+fn get(path: String) -> http.Request = http.request("GET", path).with_header("Authorization", "Bearer ayu")
+
+fn says(text: String) -> fn(http.Request) -> http.Response = fn(_req: http.Request) -> http.Response { http.text(200, text) }
+
+test "a route answers its method and path, and reads the path's parts" with Stdio {
+  assert_eq(asked(app(), get("/health")), "200 ok")
+  assert_eq(asked(app(), get("/api/users/7")), "200 user 7")
+  assert_eq(asked(app(), get("/api/users/ayu/posts/12")), "200 post 12 of ayu")
+  // A part is decoded: a name is one part whatever it holds.
+  assert_eq(asked(app(), get("/api/users/a%20b%2Fc")), "200 user a b/c")
+  // A name the route does not have is "".
+  assert_eq(asked(http.routes().get("/x/:id", fn(req: http.Request) -> http.Response { http.text(200, "[${req.param("other")}]") }), get("/x/1")), "200 []")
+}
+
+// Express and Hono take the first route written, so `/users/:id` before
+// `/users/new` hides it.
+test "the order routes are written in changes nothing" {
+  let one = http.routes().get("/users/new", says("new")).get("/users/:id", says("id")).get("/users/:id/x", says("x"))
+  let other = http.routes().get("/users/:id/x", says("x")).get("/users/:id", says("id")).get("/users/new", says("new"))
+  for routes in [one, other] {
+    assert_eq(asked(routes, get("/users/new")), "200 new")
+    assert_eq(asked(routes, get("/users/7")), "200 id")
+    // What is written out is tried first, and the name when it leads nowhere.
+    assert_eq(asked(routes, get("/users/new/x")), "200 x")
+    assert_eq(asked(routes, get("/users/new/y")), "404 {\"title\":\"Not Found\",\"status\":404,\"detail\":\"not found\"}")
+  }
+}
+
+// Gin panics when the server starts, and Express never tells.
+test "two routes that are one are an error" {
+  let twice = http.routes().get("/users/:id", says("a")).post("/users/:id", says("b")).get("/users/:id", says("c"))
+  assert_eq(asked(twice, get("/users/1")), "not routes: the route GET /users/:id is written twice")
+  let named = http.routes().get("/users/:id", says("a")).get("/users/:name", says("b"))
+  assert_eq(asked(named, get("/users/1")), "not routes: the routes GET /users/:id and GET /users/:name are one: only one could answer")
+  let under = http.routes().get("/api/users", says("a")).under("/api", http.routes().get("/users", says("b")))
+  assert_eq(asked(under, get("/api/users")), "not routes: the route GET /api/users is written twice")
+  // Names are each route's own: these are two routes.
+  let fine = http.routes().get("/users/:id", fn(req: http.Request) -> http.Response { http.text(200, "id ${req.param("id")}") }).get("/users/:name/posts", fn(req: http.Request) -> http.Response { http.text(200, "name ${req.param("name")}") })
+  assert_eq(asked(fine, get("/users/7")), "200 id 7")
+  assert_eq(asked(fine, get("/users/ayu/posts")), "200 name ayu")
+}
+
+fn answer(routes: http.Routes, req: http.Request) -> http.Response = match routes.handler() {
+  Ok(handle) => handle(req)
+  Err(why) => http.text(500, why)
+}
+
+test "a path with no route is 404, and one with another method 405" {
+  let routes = http.routes().get("/notes/:id", says("a note")).delete("/notes/:id", says("gone")).post("/notes", says("made"))
+  assert_eq(answer(routes, get("/nothing")).status, 404)
+  let other = answer(routes, http.request("PUT", "/notes/1"))
+  assert_eq(other.status, 405)
+  assert_eq(other.header("Allow"), Some("GET, DELETE, HEAD"))
+  assert_eq(answer(routes, get("/notes")).header("Allow"), Some("POST"))
+  // A HEAD is the GET's, and the server leaves the body out.
+  assert_eq(answer(routes, http.request("HEAD", "/notes/1")).status, 200)
+  assert_eq(answer(routes, http.request("HEAD", "/notes")).status, 405)
+}
+
+// A router that folds the path where a guard does not is passed by a path
+// written another way. Here a path is its parts as they were sent.
+test "a path is matched as it was sent" {
+  let routes = http.routes().get("/api/users/:id", says("user")).get("/api/users", says("users"))
+  for path in ["/api/users/", "/api//users", "//api/users", "/API/users", "/api/Users", "/api/users/1/", "/api/./users", "/x/../api/users", "/%61pi/users", "/api%2Fusers", "/api/users/1/2", "/"] {
+    assert_eq("${path} ${answer(routes, get(path)).status}", "${path} 404")
+  }
+  // The query is no part of the path.
+  assert_eq(asked(routes, get("/api/users?page=2")), "200 users")
+}
+
+// What `next` gives, with the names of the middlewares around it.
+fn named(name: String) -> fn(http.Request, fn(http.Request) -> http.Response) -> http.Response =
+  fn(req: http.Request, next: fn(http.Request) -> http.Response) -> http.Response {
+    let res = next(req)
+    http.text(res.status, "${name}(${res.text().unwrap_or("")})")
+  }
+
+// Express's and Hono's `use` is around the routes written after it.
+test "a middleware is around every route of its routes, wherever it is written" {
+  let routes = http.routes().get("/a", says("a")).use(named("one")).get("/b", says("b")).use(named("two"))
+  assert_eq(asked(routes, get("/a")), "200 one(two(a))")
+  assert_eq(asked(routes, get("/b")), "200 one(two(b))")
+}
+
+test "routes under a path, inside their own middlewares" {
+  let admin = http.routes().use(named("admin")).get("/", says("home")).get("/users", says("users"))
+  let api = http.routes().use(named("api")).get("/ping", says("pong")).under("/admin", admin)
+  let routes = http.routes().use(named("all")).get("/ping", says("top")).under("/api", api)
+  assert_eq(asked(routes, get("/ping")), "200 all(top)")
+  assert_eq(asked(routes, get("/api/ping")), "200 all(api(pong))")
+  assert_eq(asked(routes, get("/api/admin")), "200 all(api(admin(home)))")
+  assert_eq(asked(routes, get("/api/admin/users")), "200 all(api(admin(users)))")
+}
+
+// A guard around routes alone is passed by asking for what is not there
+// (and tells which paths exist), and a header for every response is
+// missing from the 404.
+test "what has no route is answered inside the middlewares it is under" with Stdio {
+  let nowhere = http.request("GET", "/api/nothing")
+  assert_eq(asked(app(), nowhere), "401 sign in")
+  assert_eq(asked(app(), http.request("PUT", "/api/users/7")), "401 sign in")
+  assert_eq(asked(app(), http.request("GET", "/nothing")).substring(0, 3), "404")
+  match app().handler() {
+    Ok(handle) => {
+      assert_eq(handle(nowhere).header("X-Content-Type-Options"), Some("nosniff"))
+      assert_eq(handle(http.request("GET", "/nothing")).header("X-Content-Type-Options"), Some("nosniff"))
+      assert_eq(handle(get("/api/nothing")).status, 404)
+    }
+    Err(why) => assert_eq(why, "")
+  }
+  let admin = http.routes().use(named("admin")).get("/users", says("users"))
+  let routes = http.routes().use(named("all")).under("/api", http.routes().use(named("api")).under("/admin", admin))
+  assert_eq(asked(routes, get("/api/admin/nothing")).substring(0, 23), "404 all(api(admin({\"tit")
+  assert_eq(asked(routes, get("/api/nothing")).substring(0, 17), "404 all(api({\"tit")
+  assert_eq(asked(routes, get("/apiv2/admin")).substring(0, 13), "404 all({\"tit")
+}
+
+test "an endpoint with its types is a route" with Stdio {
+  let made = http.request("POST", "/api/users").with_header("Authorization", "Bearer ayu").with_json(NewUser { name: "ayu" })
+  assert_eq(asked(app(), made), "201 {\"id\":1,\"name\":\"ayu\"}")
+  let nameless = http.request("POST", "/api/users").with_header("Authorization", "Bearer ayu").with_json(NewUser { name: "" })
+  assert_eq(asked(app(), nameless).substring(0, 3), "422")
+}
+
+fn a_path_that_is_not_one() -> String = asked(http.routes().get("users", says("")), get("/users"))
+
+fn a_path_with_a_query() -> String = asked(http.routes().get("/users?all", says("")), get("/users"))
+
+fn a_name_that_is_none() -> String = asked(http.routes().get("/users/:", says("")), get("/users/1"))
+
+fn a_prefix_that_ends_in_a_slash() -> String = asked(http.routes().under("/api/", http.routes().get("/x", says(""))), get("/api/x"))
+
+test "a path that is not a route's is refused where it is written" with Spawn {
+  for t in [spawn a_path_that_is_not_one(), spawn a_path_with_a_query(), spawn a_name_that_is_none(), spawn a_prefix_that_ends_in_a_slash()] {
+    match t.try_join() {
+      Ok(answer) => assert_eq(answer, "a broken requires")
+      Err(why) => assert(why.contains("requires"))
+    }
+  }
+}

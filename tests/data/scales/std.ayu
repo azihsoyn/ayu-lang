@@ -11,6 +11,7 @@ import "std/gzip"
 import "std/regex"
 import "std/sjis"
 import "std/hash"
+import "std/http"
 import "std/url"
 import "std/json"
 import "std/toml"
@@ -347,4 +348,28 @@ test "der: a SEQUENCE of n integers, read and written, and PEM of n lines" {
   assert_scales(GrowsLinear, from: 1000, make: fn(n: Int) -> Bytes { der.write(sequence(n)) }, run: der.read)
   assert_scales(GrowsLinear, from: 1000, make: sequence, run: der.write)
   assert_scales(GrowsLinear, from: 1000, make: fn(n: Int) -> String { der.to_pem("DATA", filled(n * 48)) }, run: der.pem)
+}
+
+fn seen(req: http.Request) -> http.Response = http.empty(200 + req.param("id").len())
+
+// What answers the requests of n routes, each with a part of its own.
+fn routes_of(n: Int) -> fn(http.Request) -> http.Response {
+  var app: http.Routes = http.routes()
+  var i = 0
+  while i < n {
+    app = app.get("/orgs/o${i}/repos/:id", seen)
+    i = i + 1
+  }
+  match app.handler() {
+    Ok(handle) => handle
+    Err(_) => seen
+  }
+}
+
+// A request is matched by its own parts, however many routes there are:
+// by the last route written as by the first, and one with no route too.
+test "http: a request among n routes" {
+  assert_scales(GrowsConstant, from: 100, make: routes_of, run: fn(handle: fn(http.Request) -> http.Response) -> Int {
+    handle(http.request("GET", "/orgs/o99/repos/7")).status + handle(http.request("GET", "/orgs/none/repos/7")).status
+  })
 }

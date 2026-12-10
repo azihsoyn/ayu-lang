@@ -48,6 +48,9 @@ pub struct Request {
   // `client_ip` reads past the proxies a program trusts. `None` in a
   // request a test makes, unless it says one (`with_peer`).
   peer: Option[ip.Addr]
+  // The route that answers it, where `Routes` found one: `req.param` reads
+  // its `:name` parts.
+  route: Route
 }
 
 // A response. `serve` adds `Content-Length`, and `Connection: close` to the
@@ -178,10 +181,13 @@ fn gzip_headers(res: Response, takes: Bool) -> Option[(Array[(String, String)], 
 
 // ------------------------------------------------------------- requests
 
+// The route of a request that no `Routes` answered.
+fn no_route() -> Route = Route { pattern: "", params: [], allowed: [] }
+
 // A request as a test makes it: `http.request("GET", "/todos?done=true")`.
 pub fn request(method: String, target: String) -> Request {
   let (path, query) = split_target(target)
-  Request { method: method, path: path, query: query, headers: [], body: Bytes.new(), peer: None }
+  Request { method: method, path: path, query: query, headers: [], body: Bytes.new(), peer: None, route: no_route() }
 }
 
 impl Request {
@@ -190,7 +196,7 @@ impl Request {
 
   // The request with a body of bytes.
   pub fn with_bytes(self, body: Bytes) -> Request =
-    Request { method: self.method, path: self.path, query: self.query, headers: self.headers, body: body, peer: self.peer }
+    Request { method: self.method, path: self.path, query: self.query, headers: self.headers, body: body, peer: self.peer, route: self.route }
 
   // The body as text, if it is UTF-8.
   pub fn text(self) -> Option[String] = self.body.decode_utf8()
@@ -205,7 +211,7 @@ impl Request {
 
   // The request with one more header, for a test.
   pub fn with_header(self, name: String, value: String) -> Request =
-    Request { method: self.method, path: self.path, query: self.query, headers: self.headers.push((name, value)), body: self.body, peer: self.peer }
+    Request { method: self.method, path: self.path, query: self.query, headers: self.headers.push((name, value)), body: self.body, peer: self.peer, route: self.route }
 
   // The request from `peer`, for a test.
   pub fn with_peer(self, peer: ip.Addr) -> Request = at_peer(self, Some(peer))
@@ -251,6 +257,10 @@ impl Request {
     // Every one is a proxy: the furthest is the client.
     Some(at)
   }
+
+  // What the `:name` part of its route stood for, decoded, where `Routes`
+  // answers it: "" for a name its route does not have.
+  pub fn param(self, name: String) -> String = self.route.param(name)
 
   // The first header of that name, whatever its letters' case.
   pub fn header(self, name: String) -> Option[String] {
@@ -366,7 +376,7 @@ impl Route {
 }
 
 fn at_peer(req: Request, peer: Option[ip.Addr]) -> Request =
-  Request { method: req.method, path: req.path, query: req.query, headers: req.headers, body: req.body, peer: peer }
+  Request { method: req.method, path: req.path, query: req.query, headers: req.headers, body: req.body, peer: peer, route: req.route }
 
 // An address in X-Forwarded-For: an IP, with a port after it or not.
 fn forwarded_for(item: String) -> Option[ip.Addr] {
@@ -1457,6 +1467,275 @@ impl Cors {
   fn varied(self, res: Response) -> Response = if self.any { res } else { res.with_header("Vary", "Origin") }
 }
 
+// ----------------------------------------------------------------- routes
+//
+// The routes of a server, built once: which handler answers which method
+// and path, with the middlewares around them.
+//
+//   let app = http.routes()
+//     .use(logged)
+//     .get("/health", health)
+//     .under("/api", http.routes().use(guarded).get("/users/:id", user))
+//   http.server().run(app.handler()?)
+//
+// `handler()` makes a tree of the paths' parts, so a request is matched by
+// walking its own parts, however many routes there are. What differs from
+// one router to another elsewhere is one rule here:
+//
+// - The order the routes are written in changes nothing. A part that is
+//   written out is tried before a `:name`: of `/users/new` and
+//   `/users/:id`, a request for `/users/new` is the first's wherever it
+//   stands, and `/users/new/x` is still `/users/:id/x`'s. (Express and
+//   Hono take the first written, so a route can hide the ones after it.)
+// - Two routes of one method whose paths differ only in their names
+//   (`/users/:id`, `/users/:name`) are an error from `handler()`, as only
+//   one could ever answer. (Gin panics when the server starts; Express
+//   never tells.) `/users/:id` and `/users/:name/posts` are fine: the
+//   names are each route's own.
+// - A middleware of `use` is around every route of its `Routes`, those
+//   written before it too, and around the 404 and 405 for a path under
+//   it: a guard is not passed by asking for what is not there, and a
+//   header for every response is on those too. (Express's and Hono's are
+//   around the routes written after them.)
+// - A path whose method has no route is 405 with `Allow`, not 404, and a
+//   HEAD is answered by the GET's handler, the server leaving the body out.
+
+// Routes whose handlers need `e`. Each method gives the routes with one
+// thing more.
+pub opaque struct Routes[e] {
+  // Each route: its method, its path, and its handler inside the
+  // middlewares of the `Routes` it was written in under this one.
+  entries: Array[(String, String, fn(Request) -> Response with e)]
+  around: Array[fn(Request, fn(Request) -> Response with e) -> Response with e]
+  // Each `Routes` under this one: its path, and the middlewares around a
+  // request under that path, the outermost first.
+  scopes: Array[(String, Array[fn(Request, fn(Request) -> Response with e) -> Response with e])]
+}
+
+// No routes yet.
+pub fn routes[e]() -> Routes[e] = Routes { entries: [], around: [], scopes: [] }
+
+// Whether `path` is a route's: from `/`, with no query, and no `:` that
+// names nothing.
+fn is_route_path(path: String) -> Bool =
+  path.starts_with("/") && !path.contains("?") && !path.contains("#") && path.split("/").all(fn(part: String) -> Bool { part != ":" })
+
+impl[e] Routes[e] {
+  // `handle` answers `method` requests for `path`. A part of the path
+  // written `:name` stands for any one part that is not empty, which the
+  // handler reads with `req.param("name")`.
+  pub fn on(self, method: String, path: String, handle: fn(Request) -> Response with e) -> Routes[e]
+    requires is_token(method) && is_route_path(path)
+    = Routes { entries: self.entries.push((method, path, handle)), around: self.around, scopes: self.scopes }
+
+  pub fn get(self, path: String, handle: fn(Request) -> Response with e) -> Routes[e]
+    requires is_route_path(path)
+    = self.on("GET", path, handle)
+
+  pub fn post(self, path: String, handle: fn(Request) -> Response with e) -> Routes[e]
+    requires is_route_path(path)
+    = self.on("POST", path, handle)
+
+  pub fn put(self, path: String, handle: fn(Request) -> Response with e) -> Routes[e]
+    requires is_route_path(path)
+    = self.on("PUT", path, handle)
+
+  pub fn patch(self, path: String, handle: fn(Request) -> Response with e) -> Routes[e]
+    requires is_route_path(path)
+    = self.on("PATCH", path, handle)
+
+  pub fn delete(self, path: String, handle: fn(Request) -> Response with e) -> Routes[e]
+    requires is_route_path(path)
+    = self.on("DELETE", path, handle)
+
+  // `f` answers the endpoint `to` (see "endpoints"): what is sent is read
+  // as `Req`, and what `f` gives is written as JSON.
+  pub fn handle[Req: Sent, Res: json.ToJson](self, to: Endpoint[Req, Res], f: fn(Req) -> Result[Res, Error] with e) -> Routes[e]
+    requires is_token(to.method) && is_route_path(to.path)
+    = self.on(to.method, to.path, fn(req: Request) -> Response with e { called(req, req.route, to.status, f) })
+
+  // `middleware` around every route of these, and around the answer to a
+  // request that none of them takes. Of two, the first is the outermost.
+  pub fn use(self, middleware: fn(Request, fn(Request) -> Response with e) -> Response with e) -> Routes[e] =
+    Routes { entries: self.entries, around: self.around.push(middleware), scopes: self.scopes }
+
+  // The routes of `inner` under `prefix`, inside its middlewares: its
+  // `/users/:id` is `/api/users/:id` under `/api`, and its `/` is `/api`.
+  // A prefix is a path that does not end in `/`.
+  pub fn under(self, prefix: String, inner: Routes[e]) -> Routes[e]
+    requires is_route_path(prefix) && !prefix.ends_with("/")
+  {
+    var entries = self.entries
+    for (method, path, handle) in inner.entries {
+      entries = entries.push((method, if path == "/" { prefix } else { prefix + path }, wrap(handle, inner.around)))
+    }
+    var scopes = self.scopes.push((prefix, inner.around))
+    for (path, around) in inner.scopes {
+      var both = inner.around
+      for middleware in around {
+        both = both.push(middleware)
+      }
+      scopes = scopes.push((prefix + path, both))
+    }
+    Routes { entries: entries, around: self.around, scopes: scopes }
+  }
+
+  // What answers a request: the handler of its route with `req.param`
+  // filled in, inside the middlewares. An error if two routes are one
+  // (see "routes" above), which says both.
+  pub fn handler(self) -> Result[(fn(Request) -> Response with e), String] {
+    var nodes = [route_node()]
+    var handlers: Array[fn(Request) -> Response with e] = []
+    var patterns: Array[String] = []
+    var shapes: Array[Array[String]] = []
+    for (method, path, handle) in self.entries {
+      let parts = path.split("/")
+      var at = 0
+      var i = 1
+      while i < parts.len() {
+        let part = parts.at(i)
+        let node = nodes.at(at)
+        if part.starts_with(":") {
+          if node.param < 0 {
+            nodes = nodes.push(route_node())
+            nodes = nodes.set(at, RouteNode { fixed: node.fixed, param: nodes.len() - 1, ends: node.ends })
+            at = nodes.len() - 1
+          } else {
+            at = node.param
+          }
+        } else {
+          match node.fixed.get(part) {
+            Some(next) => at = next
+            None => {
+              nodes = nodes.push(route_node())
+              nodes = nodes.set(at, RouteNode { fixed: node.fixed.insert(part, nodes.len() - 1), param: node.param, ends: node.ends })
+              at = nodes.len() - 1
+            }
+          }
+        }
+        i = i + 1
+      }
+      let node = nodes.at(at)
+      for (taken, other) in node.ends {
+        if taken == method {
+          let first = patterns.at(other)
+          let pattern = "${method} ${path}"
+          return Err(if first == pattern { "the route ${pattern} is written twice" } else { "the routes ${first} and ${pattern} are one: only one could answer" })
+        }
+      }
+      nodes = nodes.set(at, RouteNode { fixed: node.fixed, param: node.param, ends: node.ends.push((method, handlers.len())) })
+      handlers = handlers.push(wrap(handle, self.around))
+      patterns = patterns.push("${method} ${path}")
+      // The name each part gives a value to, or "".
+      shapes = shapes.push(parts.map(fn(part: String) -> String { if part.starts_with(":") { part.substring(1, part.len()) } else { "" } }))
+    }
+    let tree = nodes
+    let found = handlers
+    let named = patterns
+    let shaped = shapes
+    let around = self.around
+    var scopes: Array[(Array[String], Array[fn(Request, fn(Request) -> Response with e) -> Response with e])] = []
+    for (prefix, scoped) in self.scopes {
+      scopes = scopes.push((prefix.split("/"), scoped))
+    }
+    let under = scopes
+    Ok(fn(req: Request) -> Response with e {
+      let parts = req.path.split("/")
+      let at = route_walk(tree, 0, parts, 1)
+      if at >= 0 {
+        let ends = tree.at(at).ends
+        let want = req.method
+        var chosen = -1
+        for (method, entry) in ends {
+          if method == want || (chosen < 0 && want == "HEAD" && method == "GET") {
+            chosen = entry
+          }
+        }
+        if chosen >= 0 {
+          let handle = found.at(chosen)
+          return handle(routed(req, named.at(chosen), shaped.at(chosen), parts))
+        }
+      }
+      // No route: answered inside the middlewares the path is under, the
+      // deepest `Routes` it is under deciding which.
+      var inner: Array[fn(Request, fn(Request) -> Response with e) -> Response with e] = []
+      var depth = 0
+      for (prefix, scoped) in under {
+        if prefix.len() > depth && is_under(prefix, parts) {
+          inner = scoped
+          depth = prefix.len()
+        }
+      }
+      let allowed = if at >= 0 { route_methods(tree.at(at).ends) } else { [] }
+      let unmatched = fn(_req: Request) -> Response {
+        if allowed.is_empty() {
+          failure_of(error(404, "not found"))
+        } else {
+          failure_of(error(405, "method not allowed")).with_header("Allow", allowed.join(", "))
+        }
+      }
+      let answer = wrap(wrap(unmatched, inner), around)
+      answer(req)
+    })
+  }
+}
+
+// A place in the tree of the routes' paths: what follows each part that
+// is written out, what follows a `:name` (or -1), and the routes that end
+// here, each with its method.
+struct RouteNode {
+  fixed: Map[String, Int]
+  param: Int
+  ends: Array[(String, Int)]
+}
+
+fn route_node() -> RouteNode = RouteNode { fixed: Map.new(), param: -1, ends: [] }
+
+// The place the parts from `i` end at, if routes end there, or -1: a part
+// that is written out before a `:name`, which is tried when the first
+// leads nowhere.
+fn route_walk(tree: Array[RouteNode], at: Int, parts: Array[String], i: Int) -> Int {
+  let node = tree.at(at)
+  if i >= parts.len() {
+    return if node.ends.is_empty() { -1 } else { at }
+  }
+  let part = parts.at(i)
+  match node.fixed.get(part) {
+    Some(next) => {
+      let found = route_walk(tree, next, parts, i + 1)
+      if found >= 0 {
+        return found
+      }
+    }
+    None => {}
+  }
+  if node.param >= 0 && part != "" { route_walk(tree, node.param, parts, i + 1) } else { -1 }
+}
+
+// The methods a path answers, a HEAD with its GET.
+fn route_methods(ends: Array[(String, Int)]) -> Array[String] {
+  var out: Array[String] = []
+  for (method, _) in ends {
+    out = out.push(method)
+  }
+  if out.contains("GET") && !out.contains("HEAD") { out.push("HEAD") } else { out }
+}
+
+// The request, with the route it is answered by.
+fn routed(req: Request, pattern: String, shape: Array[String], parts: Array[String]) -> Request {
+  var params: Array[(String, String)] = []
+  var i = 1
+  while i < shape.len() {
+    let name = shape.at(i)
+    if name != "" {
+      let part = parts.at(i)
+      params = params.push((name, if part.contains("%") { decoded(part, false) } else { part }))
+    }
+    i = i + 1
+  }
+  Request { method: req.method, path: req.path, query: req.query, headers: req.headers, body: req.body, peer: req.peer, route: Route { pattern: pattern, params: params, allowed: [] } }
+}
+
 // ------------------------------------------------------------- the wire
 
 // How much of a request is read: more is refused, not kept.
@@ -1509,7 +1788,7 @@ pub fn parse(source: String) -> Result[Request, Response] {
     }
   }
   let (path, query) = split_target(target)
-  Ok(Request { method: method, path: path, query: query, headers: headers, body: body.to_bytes(), peer: None })
+  Ok(Request { method: method, path: path, query: query, headers: headers, body: body.to_bytes(), peer: None, route: no_route() })
 }
 
 // A method's and a header name's characters: letters, digits and a few

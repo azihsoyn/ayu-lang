@@ -247,13 +247,13 @@ fn get_and_post_send_the_request_and_read_the_response() {
     assert_eq!(
         got[0],
         format!(
-            "GET /hello HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUser-Agent: ayu\r\nX-Name: ayu\r\nAccept-Encoding: gzip\r\nConnection: close\r\n\r\n"
+            "GET /hello HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUser-Agent: ayu\r\nX-Name: ayu\r\nAccept-Encoding: gzip\r\n\r\n"
         )
     );
     assert_eq!(
         got[1],
         format!(
-            "POST /echo?x=1 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUser-Agent: ayu\r\nAccept-Encoding: gzip\r\nContent-Length: 6\r\nConnection: close\r\n\r\na body"
+            "POST /echo?x=1 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUser-Agent: ayu\r\nAccept-Encoding: gzip\r\nContent-Length: 6\r\n\r\na body"
         )
     );
 }

@@ -1,0 +1,16 @@
+{
+  "name": "ayu-lang",
+  "owner": {
+    "name": "The Ayu authors"
+  },
+  "metadata": {
+    "description": "Tools for writing Ayu, a language that compiles to WebAssembly, in Claude Code."
+  },
+  "plugins": [
+    {
+      "name": "ayu",
+      "source": "./editors/claude-code",
+      "description": "The Ayu language server (`ayu lsp`) for .ayu files: the compiler's errors after each edit, definitions, references, hover and symbols."
+    }
+  ]
+}

@@ -37,7 +37,7 @@ language; it is about the way in.
 | Error messages that say how to fix the problem | done |
 | Prebuilt binaries for macOS and Linux (x86-64, arm64) from a release workflow, with `ayu-runner` (§12.9) | todo: `cargo install` only today |
 | One-line install (a script, and Homebrew) | todo |
-| Language server (`ayu lsp`, §12.6) and a VS Code extension that uses it: diagnostics, hover, go to definition, completion | todo: the extension highlights syntax only |
+| Language server (`ayu lsp`, §12.6) and a VS Code extension that uses it: diagnostics, hover, go to definition, completion | partly: `ayu lsp` gives diagnostics, hover, definitions, references and symbols, and Claude Code installs it as a plugin; no completion, and the VS Code extension highlights syntax only |
 | `ayu new api`: a project with routes, Postgres, a Dockerfile and tests, which `ayu test` and `ayu run` accept as is | todo |
 | An end-to-end demo: a failure recorded in "production", replayed and explored locally, fixed, and checked against the same recording | todo |
 

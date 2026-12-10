@@ -1,0 +1,1471 @@
+//! `ayu lsp`: a language server, the Language Server Protocol over stdio
+//! (SPEC §12.6). It answers from what `ayu check` and `ayu lint` know, so an
+//! editor and an agent see the same errors the compiler gives:
+//!
+//! - diagnostics for a file when it is opened, changed or saved: the
+//!   compiler's error, or the linter's findings when there is none;
+//! - where a name is defined, and where it is used;
+//! - what a function's signature is, with its capabilities and contracts;
+//! - the items of a file, and of the program it belongs to.
+//!
+//! A file is checked as it is on disk: what an editor has not saved yet is
+//! not seen (the loader reads files, and packages around them).
+
+use std::collections::HashSet;
+use std::io::{BufRead, Write};
+use std::path::{Path, PathBuf};
+
+use crate::ast::{Item, Program};
+use crate::error::{CompileError, Span};
+use crate::json::Value;
+use crate::typeck::{Callee, TExpr, TExprKind, TProgram, for_each_child_ref};
+
+/// Serves requests from `input` until it ends or the client says `exit`.
+pub fn serve(mut input: impl BufRead, mut output: impl Write) -> std::io::Result<()> {
+    let mut server = Server::default();
+    while let Some(message) = read_message(&mut input)? {
+        for reply in server.handle(&message) {
+            write!(output, "Content-Length: {}\r\n\r\n{reply}", reply.len())?;
+            output.flush()?;
+        }
+        if server.exited {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// One message: headers, a blank line, and `Content-Length` bytes of JSON.
+/// `None` at the end of the input.
+fn read_message(input: &mut impl BufRead) -> std::io::Result<Option<String>> {
+    let mut length = None;
+    loop {
+        let mut line = String::new();
+        if input.read_line(&mut line)? == 0 {
+            return Ok(None);
+        }
+        let line = line.trim_end();
+        if line.is_empty() {
+            break;
+        }
+        if let Some((name, value)) = line.split_once(':')
+            && name.eq_ignore_ascii_case("content-length")
+        {
+            length = value.trim().parse::<usize>().ok();
+        }
+    }
+    let Some(length) = length else {
+        return Ok(Some(String::new()));
+    };
+    let mut body = vec![0; length];
+    input.read_exact(&mut body)?;
+    Ok(Some(String::from_utf8_lossy(&body).into_owned()))
+}
+
+fn obj(members: Vec<(&str, Value)>) -> Value {
+    Value::Obj(
+        members
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect(),
+    )
+}
+
+fn text(s: &str) -> Value {
+    Value::Str(s.to_string())
+}
+
+fn num(n: usize) -> Value {
+    Value::Num(n as f64)
+}
+
+/// What the server knows of one program: its source files, the typed
+/// program or the error that stopped the check, and the tree as parsed.
+struct Analysis {
+    /// What was checked: a file, or the directory of its package.
+    target: PathBuf,
+    files: Vec<PathBuf>,
+    program: Result<TProgram, CompileError>,
+    tree: Option<Program>,
+    tree_files: Vec<PathBuf>,
+}
+
+#[derive(Default)]
+struct Server {
+    exited: bool,
+    /// Bumped by every change to a file: an analysis is of one generation.
+    generation: u64,
+    cached: Option<(u64, Analysis)>,
+    /// The files diagnostics were last sent for, to clear them later.
+    reported: HashSet<PathBuf>,
+}
+
+impl Server {
+    /// The replies and notifications a message gives rise to, as JSON.
+    fn handle(&mut self, message: &str) -> Vec<String> {
+        let Ok(request) = crate::json::parse(message) else {
+            return Vec::new();
+        };
+        let method = request
+            .get("method")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let id = request.get("id");
+        let params = request.get("params").cloned().unwrap_or(Value::Null);
+        let reply = |result: Value| -> Vec<String> {
+            match id {
+                Some(id) => vec![
+                    obj(vec![
+                        ("jsonrpc", text("2.0")),
+                        ("id", id.clone()),
+                        ("result", result),
+                    ])
+                    .render(),
+                ],
+                None => Vec::new(),
+            }
+        };
+        match method {
+            "initialize" => reply(capabilities()),
+            "shutdown" => reply(Value::Null),
+            "exit" => {
+                self.exited = true;
+                Vec::new()
+            }
+            "textDocument/didOpen" | "textDocument/didChange" | "textDocument/didSave" => {
+                self.generation += 1;
+                match document(&params) {
+                    Some(path) => self.diagnose(&path),
+                    None => Vec::new(),
+                }
+            }
+            "textDocument/didClose" => Vec::new(),
+            "textDocument/definition" => reply(self.definition(&params)),
+            "textDocument/references" => reply(self.references(&params)),
+            "textDocument/hover" => reply(self.hover(&params)),
+            "textDocument/documentSymbol" => reply(self.document_symbols(&params)),
+            "workspace/symbol" => reply(self.workspace_symbols(&params)),
+            _ => match id {
+                // A request this server does not answer; a notification is ignored.
+                Some(id) => vec![
+                    obj(vec![
+                        ("jsonrpc", text("2.0")),
+                        ("id", id.clone()),
+                        (
+                            "error",
+                            obj(vec![
+                                ("code", Value::Num(-32601.0)),
+                                ("message", text(&format!("{method} is not answered"))),
+                            ]),
+                        ),
+                    ])
+                    .render(),
+                ],
+                None => Vec::new(),
+            },
+        }
+    }
+
+    /// The analysis of the program `path` is in, made once a generation.
+    fn analysis(&mut self, path: &Path) -> &Analysis {
+        // A file nothing can be said of is "checked" as a program with no
+        // files: no findings, no symbols.
+        let target = program_of(path).unwrap_or_default();
+        let fresh =
+            matches!(&self.cached, Some((g, a)) if *g == self.generation && a.target == target);
+        if !fresh {
+            let mut files = Vec::new();
+            let mut tree_files = Vec::new();
+            let (program, tree) = if target.as_os_str().is_empty() {
+                (Err(CompileError::new(Span::default(), "")), None)
+            } else {
+                (
+                    crate::check_path(&target, crate::Mode::Test, &mut files),
+                    crate::package::load(&target, &mut tree_files).ok(),
+                )
+            };
+            self.cached = Some((
+                self.generation,
+                Analysis {
+                    target,
+                    files,
+                    program,
+                    tree,
+                    tree_files,
+                },
+            ));
+        }
+        &self.cached.as_ref().expect("just set").1
+    }
+
+    /// `publishDiagnostics` for `path`, and for the file an error is in if
+    /// it is another: the compiler's error, or the linter's findings.
+    fn diagnose(&mut self, path: &Path) -> Vec<String> {
+        let analysis = self.analysis(path);
+        let mut found: Vec<(PathBuf, Value)> = Vec::new();
+        match &analysis.program {
+            // A file that is not checked.
+            Err(e) if e.message.is_empty() => {}
+            Err(e) => {
+                let file = analysis
+                    .files
+                    .get(e.span.file as usize)
+                    .filter(|_| e.span.line > 0)
+                    .cloned()
+                    .unwrap_or_else(|| path.to_path_buf());
+                found.push((
+                    file.clone(),
+                    diagnostic(&file, e.span, 1, "ayu", None, &e.message),
+                ));
+            }
+            Ok(_) => {
+                for f in crate::lint::lint(&analysis.target).unwrap_or_default() {
+                    let severity = match f.level {
+                        crate::lint::Level::Deny => 1,
+                        _ => 2,
+                    };
+                    found.push((
+                        f.file.clone(),
+                        diagnostic(
+                            &f.file,
+                            f.span,
+                            severity,
+                            "ayu lint",
+                            Some(f.rule.code),
+                            &f.message,
+                        ),
+                    ));
+                }
+            }
+        }
+        // Every file that has findings, the file asked about, and those
+        // that had findings before and have none now.
+        let mut files: Vec<PathBuf> = vec![same(path)];
+        for (file, _) in &found {
+            let file = same(file);
+            if on_disk(&file) && !files.contains(&file) {
+                files.push(file);
+            }
+        }
+        for old in &self.reported {
+            if !files.contains(old) {
+                files.push(old.clone());
+            }
+        }
+        self.reported = files
+            .iter()
+            .filter(|f| found.iter().any(|(at, _)| same(at) == **f))
+            .cloned()
+            .collect();
+        files
+            .iter()
+            .map(|file| {
+                let list: Vec<Value> = found
+                    .iter()
+                    .filter(|(at, _)| same(at) == *file)
+                    .map(|(_, d)| d.clone())
+                    .collect();
+                obj(vec![
+                    ("jsonrpc", text("2.0")),
+                    ("method", text("textDocument/publishDiagnostics")),
+                    (
+                        "params",
+                        obj(vec![
+                            ("uri", text(&uri_of(file))),
+                            ("diagnostics", Value::Arr(list)),
+                        ]),
+                    ),
+                ])
+                .render()
+            })
+            .collect()
+    }
+
+    /// The definitions the name at the position stands for.
+    fn definition(&mut self, params: &Value) -> Value {
+        let Some((path, line, col)) = position(params) else {
+            return Value::Null;
+        };
+        let analysis = self.analysis(&path);
+        let word = word_at(&path, line, col).map(|w| w.1).unwrap_or_default();
+        let found = analysis.definitions(&path, line, col);
+        Value::Arr(
+            found
+                .iter()
+                .filter_map(|span| analysis.location(analysis.name_in(*span, &word)))
+                .collect(),
+        )
+    }
+
+    /// Every use of what the name at the position stands for.
+    fn references(&mut self, params: &Value) -> Value {
+        let Some((path, line, col)) = position(params) else {
+            return Value::Null;
+        };
+        let declared = params
+            .get("context")
+            .and_then(|c| c.get("includeDeclaration"))
+            .is_none_or(|v| matches!(v, Value::Bool(true)));
+        let analysis = self.analysis(&path);
+        let Some((_, word)) = word_at(&path, line, col) else {
+            return Value::Arr(Vec::new());
+        };
+        let definitions = analysis.definitions(&path, line, col);
+        let mut spans: Vec<Span> = Vec::new();
+        for d in &definitions {
+            let at = analysis.name_in(*d, &word);
+            if declared {
+                spans.push(at);
+            }
+            spans.extend(
+                analysis
+                    .uses(*d, &word)
+                    .into_iter()
+                    .filter(|s| *s != at && s != d),
+            );
+        }
+        // What the typed program does not point at (a type, a variant) is
+        // found by its name, as a whole word outside comments.
+        if definitions.iter().any(|d| analysis.is_item(*d, &word)) {
+            let at: Vec<Span> = definitions
+                .iter()
+                .map(|d| analysis.name_in(*d, &word))
+                .collect();
+            spans.extend(
+                analysis
+                    .words(&word)
+                    .into_iter()
+                    .filter(|s| declared || !at.contains(s)),
+            );
+        }
+        // The declarations first, then the uses in the order of the source.
+        let declarations: Vec<Span> = definitions
+            .iter()
+            .map(|d| analysis.name_in(*d, &word))
+            .collect();
+        spans.sort_by_key(|s| (!declarations.contains(s), s.file, s.line, s.col));
+        let mut seen = HashSet::new();
+        Value::Arr(
+            spans
+                .into_iter()
+                .filter(|s| seen.insert((s.file, s.line, s.col)))
+                .filter_map(|s| analysis.location(s))
+                .collect(),
+        )
+    }
+
+    /// What the name at the position is: a function's signature, with its
+    /// capabilities and contracts, or the line that declares it.
+    fn hover(&mut self, params: &Value) -> Value {
+        let Some((path, line, col)) = position(params) else {
+            return Value::Null;
+        };
+        let analysis = self.analysis(&path);
+        let mut shown: Vec<String> = Vec::new();
+        for span in analysis.definitions(&path, line, col) {
+            let said = analysis.describe(span);
+            if !said.is_empty() && !shown.contains(&said) {
+                shown.push(said);
+            }
+        }
+        if shown.is_empty() {
+            return Value::Null;
+        }
+        obj(vec![(
+            "contents",
+            obj(vec![
+                ("kind", text("markdown")),
+                ("value", text(&shown.join("\n\n---\n\n"))),
+            ]),
+        )])
+    }
+
+    fn document_symbols(&mut self, params: &Value) -> Value {
+        let Some(path) = document(params) else {
+            return Value::Null;
+        };
+        let analysis = self.analysis(&path);
+        let wanted = same(&path);
+        Value::Arr(
+            analysis
+                .symbols()
+                .into_iter()
+                .filter(|s| analysis.file(s.span).is_some_and(|f| same(f) == wanted))
+                .map(|s| {
+                    let range = range_of(&path, analysis.named(s.span));
+                    obj(vec![
+                        ("name", text(&s.name)),
+                        ("kind", num(s.kind)),
+                        ("range", range.clone()),
+                        ("selectionRange", range),
+                    ])
+                })
+                .collect(),
+        )
+    }
+
+    /// The items of the program last looked at whose names hold the query.
+    fn workspace_symbols(&mut self, params: &Value) -> Value {
+        let query = params
+            .get("query")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_lowercase();
+        let Some((_, analysis)) = &self.cached else {
+            return Value::Arr(Vec::new());
+        };
+        Value::Arr(
+            analysis
+                .symbols()
+                .into_iter()
+                .filter(|s| s.name.to_lowercase().contains(&query))
+                .filter_map(|s| {
+                    let file = analysis.file(s.span).filter(|f| on_disk(f))?;
+                    Some(obj(vec![
+                        ("name", text(&s.name)),
+                        ("kind", num(s.kind)),
+                        (
+                            "location",
+                            obj(vec![
+                                ("uri", text(&uri_of(file))),
+                                ("range", range_of(file, analysis.named(s.span))),
+                            ]),
+                        ),
+                    ]))
+                })
+                .collect(),
+        )
+    }
+}
+
+/// An item of a program, for a list of symbols. `kind` is the protocol's
+/// `SymbolKind`.
+struct Symbol {
+    name: String,
+    kind: usize,
+    span: Span,
+}
+
+impl Analysis {
+    fn file(&self, span: Span) -> Option<&PathBuf> {
+        self.files.get(span.file as usize)
+    }
+
+    /// Where `name` stands on the line of `span`, at it or after it: a
+    /// declaration's span is its first word (`pub`, `fn`), a method call's
+    /// its dot. `span` itself when the name is not there.
+    fn name_in(&self, span: Span, name: &str) -> Span {
+        let Some(source) = self
+            .file(span)
+            .and_then(|f| std::fs::read_to_string(f).ok())
+        else {
+            return span;
+        };
+        let chars: Vec<char> = source
+            .lines()
+            .nth(span.line.saturating_sub(1))
+            .unwrap_or_default()
+            .chars()
+            .collect();
+        let wanted: Vec<char> = name.chars().collect();
+        let mut i = span.col.saturating_sub(1);
+        while !wanted.is_empty() && i + wanted.len() <= chars.len() {
+            let before = i > 0 && is_word(chars[i - 1]);
+            let after = chars.get(i + wanted.len()).is_some_and(|c| is_word(*c));
+            if chars[i..i + wanted.len()] == wanted[..] && !before && !after {
+                return Span { col: i + 1, ..span };
+            }
+            i += 1;
+        }
+        span
+    }
+
+    /// The place of the name a declaration at `span` gives, for an item.
+    fn named(&self, span: Span) -> Span {
+        match self.symbols().iter().find(|s| s.span == span) {
+            Some(s) if !s.name.starts_with("test ") => self.name_in(span, &s.name),
+            _ => span,
+        }
+    }
+
+    /// The index of `path` among the files of the typed program.
+    fn file_index(&self, path: &Path) -> Option<u32> {
+        let wanted = same(path);
+        self.files
+            .iter()
+            .position(|f| same(f) == wanted)
+            .map(|i| i as u32)
+    }
+
+    /// A span as the protocol's `Location`, if its file is one on disk
+    /// (a standard package's is inside the compiler).
+    fn location(&self, span: Span) -> Option<Value> {
+        let file = self.file(span)?;
+        if span.line == 0 || !on_disk(file) {
+            return None;
+        }
+        Some(obj(vec![
+            ("uri", text(&uri_of(file))),
+            ("range", range_of(file, span)),
+        ]))
+    }
+
+    /// Where the name at a position is defined: what the typed program says
+    /// a call or a variable there stands for, and else the items of that name.
+    fn definitions(&self, path: &Path, line: usize, col: usize) -> Vec<Span> {
+        let Some((start, word)) = word_at(path, line, col) else {
+            return Vec::new();
+        };
+        let mut found: Vec<Span> = Vec::new();
+        fn note(found: &mut Vec<Span>, span: Span) {
+            if span.line > 0 && !found.contains(&span) {
+                found.push(span);
+            }
+        }
+        if let (Ok(program), Some(file)) = (&self.program, self.file_index(path)) {
+            let at = Span {
+                line,
+                col: start,
+                file,
+            };
+            let text: Vec<char> = std::fs::read_to_string(path)
+                .unwrap_or_default()
+                .lines()
+                .nth(line - 1)
+                .unwrap_or_default()
+                .chars()
+                .collect();
+            for f in &program.funcs {
+                if f.span.file != file {
+                    continue;
+                }
+                // The name where it is declared.
+                for (name, span, _) in &f.local_names {
+                    if *span == at && name.as_deref() == Some(word.as_str()) {
+                        note(&mut found, *span);
+                    }
+                }
+                each_of(f, &mut |e| match &e.kind {
+                    TExprKind::Call(Callee::Func(g), _)
+                    | TExprKind::Spawn {
+                        callee: Callee::Func(g),
+                        ..
+                    }
+                    | TExprKind::MakeClosure { func: g, .. } => {
+                        if let Some(g) = program.funcs.get(*g)
+                            && last_part(&g.name) == word
+                            && names(&text, e.span, at)
+                        {
+                            note(&mut found, g.span);
+                        }
+                    }
+                    TExprKind::Local(ix) | TExprKind::Move(ix) | TExprKind::SetLocal(ix, _) => {
+                        if e.span == at
+                            && let Some((name, span, _)) = f.local_names.get(*ix as usize)
+                            && name.as_deref() == Some(word.as_str())
+                        {
+                            note(&mut found, *span);
+                        }
+                    }
+                    _ => {}
+                });
+            }
+        }
+        if found.is_empty() {
+            for s in self.symbols() {
+                if s.name == word {
+                    note(&mut found, s.span);
+                }
+            }
+        }
+        found
+    }
+
+    /// Whether `span` is where an item named `word` is declared.
+    fn is_item(&self, span: Span, word: &str) -> bool {
+        self.symbols()
+            .iter()
+            .any(|s| s.span == span && s.kind != FUNCTION && s.kind != METHOD && s.name == word)
+    }
+
+    /// Where the typed program uses what is defined at `definition`: the
+    /// calls of a function, the reads and writes of a variable.
+    fn uses(&self, definition: Span, name: &str) -> Vec<Span> {
+        let Ok(program) = &self.program else {
+            return Vec::new();
+        };
+        let mut found = Vec::new();
+        for f in &program.funcs {
+            // A pattern's names share its span: the name tells them apart.
+            let local = f.local_names.iter().position(|(n, span, _)| {
+                *span == definition && span.file == f.span.file && n.as_deref() == Some(name)
+            });
+            each_of(f, &mut |e| match &e.kind {
+                TExprKind::Call(Callee::Func(g), _)
+                | TExprKind::Spawn {
+                    callee: Callee::Func(g),
+                    ..
+                }
+                | TExprKind::MakeClosure { func: g, .. } => {
+                    if let Some(g) = program.funcs.get(*g)
+                        && g.span == definition
+                    {
+                        found.push(self.name_in(e.span, last_part(&g.name)));
+                    }
+                }
+                TExprKind::Local(ix) | TExprKind::Move(ix) | TExprKind::SetLocal(ix, _)
+                    if local == Some(*ix as usize) =>
+                {
+                    found.push(e.span);
+                }
+                _ => {}
+            });
+        }
+        found
+    }
+
+    /// Where `word` stands as a whole word, outside line comments, in the
+    /// program's own files.
+    fn words(&self, word: &str) -> Vec<Span> {
+        let mut found = Vec::new();
+        for (index, file) in self.files.iter().enumerate() {
+            let Ok(source) = std::fs::read_to_string(file) else {
+                continue;
+            };
+            for (n, line) in source.lines().enumerate() {
+                let code = line.split("//").next().unwrap_or_default();
+                let chars: Vec<char> = code.chars().collect();
+                let wanted: Vec<char> = word.chars().collect();
+                let mut i = 0;
+                while i + wanted.len() <= chars.len() {
+                    let before = i > 0 && is_word(chars[i - 1]);
+                    let after = chars.get(i + wanted.len()).is_some_and(|c| is_word(*c));
+                    if chars[i..i + wanted.len()] == wanted[..] && !before && !after {
+                        found.push(Span {
+                            line: n + 1,
+                            col: i + 1,
+                            file: index as u32,
+                        });
+                        i += wanted.len();
+                    } else {
+                        i += 1;
+                    }
+                }
+            }
+        }
+        found
+    }
+
+    /// What is declared at `span`, in Markdown: a function's signature and
+    /// contracts, a type's declaration, or the line of the source; then the
+    /// comment written above it.
+    fn describe(&self, span: Span) -> String {
+        let source = self
+            .file(span)
+            .and_then(|f| std::fs::read_to_string(f).ok())
+            .unwrap_or_default();
+        let lines: Vec<&str> = source.lines().collect();
+        let at = span.line.saturating_sub(1);
+        let mut out = String::new();
+        if let Ok(program) = &self.program
+            && let Some(f) = program.funcs.iter().find(|f| f.span == span && !f.closure)
+            && let Some(sig) = program.signatures.iter().find(|s| s.name == base(&f.name))
+        {
+            out = format!("```ayu\n{}\n```", sig.signature);
+            for site in program.sites.iter().filter(|s| s.func == sig.name) {
+                let kind = match site.kind {
+                    crate::typeck::SiteKind::Requires => "requires",
+                    crate::typeck::SiteKind::Ensures => "ensures",
+                    _ => continue,
+                };
+                out.push_str(&format!("\n\n`{kind} {}`", site.text));
+            }
+        } else if let Some(first) = lines.get(at) {
+            // A type is shown whole, to its closing brace, if it is short.
+            let is_type = self
+                .symbols()
+                .iter()
+                .any(|s| s.span == span && matches!(s.kind, STRUCT | ENUM | INTERFACE));
+            let end = lines[at..]
+                .iter()
+                .take(40)
+                .position(|l| l.starts_with('}'))
+                .filter(|_| is_type && first.trim_end().ends_with('{'));
+            let shown = match end {
+                Some(n) => lines[at..=at + n].join("\n"),
+                None => first.trim().trim_end_matches('{').trim_end().to_string(),
+            };
+            out = format!("```ayu\n{shown}\n```");
+        }
+        if out.is_empty() || span.col != 1 {
+            return out;
+        }
+        // The comment above an item, and above its attributes.
+        let mut above = at;
+        while above > 0 && lines[above - 1].starts_with('@') {
+            above -= 1;
+        }
+        let mut comment: Vec<&str> = Vec::new();
+        while above > 0 && lines[above - 1].starts_with("//") {
+            above -= 1;
+            comment.push(lines[above].trim_start_matches('/').trim());
+        }
+        if !comment.is_empty() {
+            comment.reverse();
+            out.push_str(&format!("\n\n{}", comment.join("\n")));
+        }
+        out
+    }
+
+    /// The items of the program, as parsed: those written in its files.
+    fn symbols(&self) -> Vec<Symbol> {
+        let Some(tree) = &self.tree else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for item in &tree.items {
+            match item {
+                Item::Fn(f) if !f.prelude && f.span.line > 0 => {
+                    let (name, kind) = match (&f.test, &f.owner) {
+                        (Some(test), _) => (format!("test {test:?}"), FUNCTION),
+                        (None, Some(owner)) => (owner.method.clone(), METHOD),
+                        (None, None) => (f.name.clone(), FUNCTION),
+                    };
+                    out.push(Symbol {
+                        name,
+                        kind,
+                        span: f.span,
+                    });
+                }
+                Item::Struct(s) if s.span.line > 0 => out.push(Symbol {
+                    name: s.name.clone(),
+                    kind: STRUCT,
+                    span: s.span,
+                }),
+                Item::Enum(e) if e.span.line > 0 => {
+                    out.push(Symbol {
+                        name: e.name.clone(),
+                        kind: ENUM,
+                        span: e.span,
+                    });
+                    for v in &e.variants {
+                        out.push(Symbol {
+                            name: v.name.clone(),
+                            kind: ENUM_MEMBER,
+                            span: v.span,
+                        });
+                    }
+                }
+                Item::Trait(t) if t.span.line > 0 => out.push(Symbol {
+                    name: t.name.clone(),
+                    kind: INTERFACE,
+                    span: t.span,
+                }),
+                Item::Capability(c) if c.span.line > 0 => out.push(Symbol {
+                    name: c.name.clone(),
+                    kind: CONSTANT,
+                    span: c.span,
+                }),
+                _ => {}
+            }
+        }
+        // What a `derives` writes has the span of the type it is for: one
+        // symbol a place and a name.
+        let mut seen = HashSet::new();
+        out.retain_mut(|s| {
+            // The tree's files, as those of the typed program.
+            let Some(file) = self.tree_files.get(s.span.file as usize) else {
+                return false;
+            };
+            let Some(index) = self.files.iter().position(|f| f == file) else {
+                return false;
+            };
+            s.span.file = index as u32;
+            on_disk(file) && seen.insert((s.span.file, s.span.line, s.span.col, s.name.clone()))
+        });
+        out
+    }
+}
+
+// The protocol's `SymbolKind`s.
+const METHOD: usize = 6;
+const ENUM: usize = 10;
+const INTERFACE: usize = 11;
+const FUNCTION: usize = 12;
+const CONSTANT: usize = 14;
+const ENUM_MEMBER: usize = 22;
+const STRUCT: usize = 23;
+
+/// Every expression of a function: its body and its contracts.
+fn each_of<'a>(f: &'a crate::typeck::TFunc, visit: &mut dyn FnMut(&'a TExpr)) {
+    fn each<'a>(e: &'a TExpr, visit: &mut dyn FnMut(&'a TExpr)) {
+        visit(e);
+        for_each_child_ref(e, &mut |c| each(c, visit));
+    }
+    each(&f.body, visit);
+    for (_, e) in f.requires.iter().chain(&f.ensures) {
+        each(e, visit);
+    }
+}
+
+/// The name a function is called by: `route` of `std/http:Request.route`,
+/// `id` of the instance `id[Int]`.
+fn last_part(name: &str) -> &str {
+    base(name)
+        .rsplit(['.', ':', '/'])
+        .next()
+        .unwrap_or_default()
+}
+
+/// Whether the expression at `e` is named by the word at `at`, on the line
+/// `text`: it starts with the word, or with what the word is taken from
+/// (`http.wrap` starts at `http`, a method call at its dot).
+fn names(text: &[char], e: Span, at: Span) -> bool {
+    if e.file != at.file || e.line != at.line || e.col > at.col {
+        return false;
+    }
+    let between = &text[(e.col - 1).min(text.len())..(at.col - 1).min(text.len())];
+    match between.split_last() {
+        None => true,
+        Some((dot, package)) => *dot == '.' && package.iter().all(|c| is_word(*c)),
+    }
+}
+
+/// A function's name without the type arguments of an instance (`id[Int]`).
+fn base(name: &str) -> &str {
+    name.split('[').next().unwrap_or(name)
+}
+
+/// What the server says it answers.
+fn capabilities() -> Value {
+    obj(vec![
+        (
+            "capabilities",
+            obj(vec![
+                (
+                    "textDocumentSync",
+                    obj(vec![
+                        ("openClose", Value::Bool(true)),
+                        // The whole text on a change: it is the file on disk
+                        // that is checked.
+                        ("change", Value::Num(1.0)),
+                        ("save", Value::Bool(true)),
+                    ]),
+                ),
+                ("definitionProvider", Value::Bool(true)),
+                ("referencesProvider", Value::Bool(true)),
+                ("hoverProvider", Value::Bool(true)),
+                ("documentSymbolProvider", Value::Bool(true)),
+                ("workspaceSymbolProvider", Value::Bool(true)),
+            ]),
+        ),
+        (
+            "serverInfo",
+            obj(vec![
+                ("name", text("ayu")),
+                ("version", text(env!("CARGO_PKG_VERSION"))),
+            ]),
+        ),
+    ])
+}
+
+/// What is checked for a file: its directory when the file is in a module
+/// (an `ayu.toml` is in the directory or above it), where a directory's
+/// files are one package, and else the file alone. `None` for a file of the
+/// compiler's own source (`src/std`, `src/prelude`), which is compiled into
+/// every program and cannot be checked by itself.
+fn program_of(path: &Path) -> Option<PathBuf> {
+    let dir = path.parent()?;
+    if let (Some(name), Some(src)) = (dir.file_name(), dir.parent())
+        && (name == "std" || name == "prelude")
+        && src.file_name().is_some_and(|n| n == "src")
+        && src.with_file_name("Cargo.toml").is_file()
+    {
+        return None;
+    }
+    let in_module = dir.ancestors().any(|d| d.join("ayu.toml").is_file());
+    Some(if in_module {
+        dir.to_path_buf()
+    } else {
+        path.to_path_buf()
+    })
+}
+
+fn same(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+}
+
+fn on_disk(path: &Path) -> bool {
+    path.is_file()
+}
+
+fn is_word(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+/// The file a request's `textDocument` names.
+fn document(params: &Value) -> Option<PathBuf> {
+    let uri = params.get("textDocument")?.get("uri")?.as_str()?;
+    path_of(uri)
+}
+
+/// The file and the position (line and column from 1, in characters) a
+/// request names.
+fn position(params: &Value) -> Option<(PathBuf, usize, usize)> {
+    let path = document(params)?;
+    let at = params.get("position")?;
+    let number = |key: &str| match at.get(key) {
+        Some(Value::Num(n)) if *n >= 0.0 => Some(*n as usize),
+        _ => None,
+    };
+    let line = number("line")?;
+    let units = number("character")?;
+    // The protocol counts UTF-16 code units: the compiler, characters.
+    let source = std::fs::read_to_string(&path).ok()?;
+    let text = source.lines().nth(line).unwrap_or_default();
+    let mut col = 0;
+    let mut seen = 0;
+    for c in text.chars() {
+        if seen >= units {
+            break;
+        }
+        seen += c.len_utf16();
+        col += 1;
+    }
+    Some((path, line + 1, col + 1))
+}
+
+/// The word at a position of a file, and the column it starts at.
+fn word_at(path: &Path, line: usize, col: usize) -> Option<(usize, String)> {
+    let source = std::fs::read_to_string(path).ok()?;
+    let chars: Vec<char> = source.lines().nth(line.checked_sub(1)?)?.chars().collect();
+    let mut at = col.checked_sub(1)?.min(chars.len());
+    // Just after a word counts as on it.
+    if !chars.get(at).is_some_and(|c| is_word(*c)) {
+        at = at.checked_sub(1)?;
+    }
+    if !is_word(*chars.get(at)?) {
+        return None;
+    }
+    let mut start = at;
+    while start > 0 && is_word(chars[start - 1]) {
+        start -= 1;
+    }
+    let mut end = at;
+    while end < chars.len() && is_word(chars[end]) {
+        end += 1;
+    }
+    Some((start + 1, chars[start..end].iter().collect()))
+}
+
+/// The range of the word at `span` in `file`, as the protocol counts: lines
+/// from 0, UTF-16 code units. One character when there is no word there.
+fn range_of(file: &Path, span: Span) -> Value {
+    let line = span.line.saturating_sub(1);
+    let source = std::fs::read_to_string(file).unwrap_or_default();
+    let chars: Vec<char> = source
+        .lines()
+        .nth(line)
+        .unwrap_or_default()
+        .chars()
+        .collect();
+    let start = span.col.saturating_sub(1).min(chars.len());
+    let mut end = start;
+    while end < chars.len() && is_word(chars[end]) {
+        end += 1;
+    }
+    if end == start {
+        end = (start + 1).min(chars.len().max(start));
+    }
+    let units = |n: usize| chars[..n].iter().map(|c| c.len_utf16()).sum::<usize>();
+    let point = |n: usize| obj(vec![("line", num(line)), ("character", num(units(n)))]);
+    obj(vec![("start", point(start)), ("end", point(end))])
+}
+
+fn diagnostic(
+    file: &Path,
+    span: Span,
+    severity: usize,
+    source: &str,
+    code: Option<&str>,
+    message: &str,
+) -> Value {
+    let mut members = vec![
+        ("range", range_of(file, span)),
+        ("severity", num(severity)),
+        ("source", text(source)),
+        ("message", text(message)),
+    ];
+    if let Some(code) = code {
+        members.push(("code", text(code)));
+    }
+    obj(members)
+}
+
+/// `file:///a%20b/c.ayu` as a path.
+fn path_of(uri: &str) -> Option<PathBuf> {
+    let rest = uri.strip_prefix("file://")?;
+    let bytes = rest.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && let Some(hex) = rest.get(i + 1..i + 3)
+            && let Ok(byte) = u8::from_str_radix(hex, 16)
+        {
+            out.push(byte);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    Some(PathBuf::from(String::from_utf8(out).ok()?))
+}
+
+/// A path as a `file://` URI.
+fn uri_of(path: &Path) -> String {
+    let path = same(path);
+    let mut out = String::from("file://");
+    for b in path.to_string_lossy().bytes() {
+        if b.is_ascii_alphanumeric() || b"/-._~".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A directory of its own for a test, removed when the test ends.
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new(name: &str) -> Scratch {
+            let dir = std::env::temp_dir().join(format!("ayu-lsp-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Scratch(dir.canonicalize().unwrap())
+        }
+
+        fn write(&self, name: &str, text: &str) -> PathBuf {
+            let path = self.0.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, text).unwrap();
+            path
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn notify(server: &mut Server, method: &str, path: &Path) -> Vec<Value> {
+        let message = obj(vec![
+            ("jsonrpc", text("2.0")),
+            ("method", text(method)),
+            (
+                "params",
+                obj(vec![(
+                    "textDocument",
+                    obj(vec![("uri", text(&uri_of(path)))]),
+                )]),
+            ),
+        ]);
+        server
+            .handle(&message.render())
+            .iter()
+            .map(|m| crate::json::parse(m).unwrap())
+            .collect()
+    }
+
+    /// The result of a request at a place of a file, counted as an editor
+    /// shows it: lines and columns from 1.
+    fn ask(server: &mut Server, method: &str, path: &Path, line: usize, col: usize) -> Value {
+        let message = obj(vec![
+            ("jsonrpc", text("2.0")),
+            ("id", num(1)),
+            ("method", text(method)),
+            (
+                "params",
+                obj(vec![
+                    ("textDocument", obj(vec![("uri", text(&uri_of(path)))])),
+                    (
+                        "position",
+                        obj(vec![("line", num(line - 1)), ("character", num(col - 1))]),
+                    ),
+                ]),
+            ),
+        ]);
+        let replies = server.handle(&message.render());
+        assert_eq!(replies.len(), 1, "{replies:?}");
+        let reply = crate::json::parse(&replies[0]).unwrap();
+        reply
+            .get("result")
+            .cloned()
+            .unwrap_or_else(|| panic!("{}", replies[0]))
+    }
+
+    fn number(v: &Value, key: &str) -> usize {
+        match v.get(key) {
+            Some(Value::Num(n)) => *n as usize,
+            other => panic!("{key}: {other:?}"),
+        }
+    }
+
+    /// Locations as `file:line:from-to`, columns from 1 and `to` past the end.
+    fn places(result: &Value) -> Vec<String> {
+        let Value::Arr(list) = result else {
+            panic!("{result:?}");
+        };
+        list.iter()
+            .map(|l| {
+                let file = path_of(l.get("uri").unwrap().as_str().unwrap()).unwrap();
+                let range = l.get("range").unwrap();
+                let (start, end) = (range.get("start").unwrap(), range.get("end").unwrap());
+                format!(
+                    "{}:{}:{}-{}",
+                    file.file_name().unwrap().to_string_lossy(),
+                    number(start, "line") + 1,
+                    number(start, "character") + 1,
+                    number(end, "character") + 1
+                )
+            })
+            .collect()
+    }
+
+    /// The diagnostics published for `file`, as `line:col severity message`.
+    fn published(messages: &[Value], file: &Path) -> Option<Vec<String>> {
+        let params = messages
+            .iter()
+            .filter_map(|m| m.get("params"))
+            .find(|p| p.get("uri").and_then(Value::as_str) == Some(uri_of(file).as_str()))?;
+        let Some(Value::Arr(list)) = params.get("diagnostics") else {
+            panic!("{params:?}");
+        };
+        Some(
+            list.iter()
+                .map(|d| {
+                    let start = d.get("range").unwrap().get("start").unwrap();
+                    format!(
+                        "{}:{} {} {}",
+                        number(start, "line") + 1,
+                        number(start, "character") + 1,
+                        number(d, "severity"),
+                        d.get("message").unwrap().as_str().unwrap()
+                    )
+                })
+                .collect(),
+        )
+    }
+
+    fn hover_text(result: &Value) -> String {
+        result
+            .get("contents")
+            .and_then(|c| c.get("value"))
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| panic!("{result:?}"))
+            .to_string()
+    }
+
+    #[test]
+    fn messages_are_framed_by_their_length_in_bytes() {
+        // The length counts bytes, not characters: a client that reads a
+        // reply with text outside ASCII by a length in characters stops
+        // short, and every message after it is garbage.
+        let dir = Scratch::new("framing");
+        let file = dir.write(
+            "鮎 の.ayu",
+            "pub fn main() with Stdio {\n  print(1 + \"鮎\")\n}\n",
+        );
+        let frame = |v: Value| {
+            let s = v.render();
+            format!("Content-Length: {}\r\n\r\n{s}", s.len())
+        };
+        let open = obj(vec![
+            ("jsonrpc", text("2.0")),
+            ("method", text("textDocument/didOpen")),
+            (
+                "params",
+                obj(vec![(
+                    "textDocument",
+                    obj(vec![("uri", text(&uri_of(&file)))]),
+                )]),
+            ),
+        ]);
+        let request = |id: usize, method: &str| {
+            obj(vec![
+                ("jsonrpc", text("2.0")),
+                ("id", num(id)),
+                ("method", text(method)),
+            ])
+        };
+        let input = [
+            frame(request(1, "initialize")),
+            frame(open),
+            frame(request(2, "textDocument/rename")),
+            frame(request(3, "shutdown")),
+            frame(obj(vec![
+                ("jsonrpc", text("2.0")),
+                ("method", text("exit")),
+            ])),
+            // After `exit` nothing is read.
+            frame(request(4, "shutdown")),
+        ]
+        .concat();
+        let mut output = Vec::new();
+        serve(input.as_bytes(), &mut output).unwrap();
+        let mut rest = &output[..];
+        let mut replies = Vec::new();
+        while !rest.is_empty() {
+            let head = rest.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+            let length: usize = std::str::from_utf8(&rest[..head])
+                .unwrap()
+                .strip_prefix("Content-Length: ")
+                .unwrap()
+                .parse()
+                .unwrap();
+            let body = std::str::from_utf8(&rest[head + 4..head + 4 + length]).unwrap();
+            replies.push(crate::json::parse(body).unwrap());
+            rest = &rest[head + 4 + length..];
+        }
+        assert_eq!(replies.len(), 4, "{replies:?}");
+        let provided = replies[0]
+            .get("result")
+            .unwrap()
+            .get("capabilities")
+            .unwrap();
+        assert_eq!(provided.get("definitionProvider"), Some(&Value::Bool(true)));
+        // The file's name has a space and characters outside ASCII: the URI
+        // names the same file again.
+        let found = published(&replies[1..2], &file).unwrap();
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].starts_with("2:"), "{found:?}");
+        // A request the server does not answer is refused, not left waiting.
+        let refused = replies[2].get("error").unwrap();
+        assert_eq!(refused.get("code"), Some(&Value::Num(-32601.0)));
+        assert_eq!(replies[3].get("result"), Some(&Value::Null));
+    }
+
+    #[test]
+    fn an_error_is_a_diagnostic_and_goes_when_it_is_fixed() {
+        let dir = Scratch::new("error");
+        let file = dir.write(
+            "main.ayu",
+            "pub fn main() with Stdio {\n  print(1 + true)\n}\n",
+        );
+        let mut server = Server::default();
+        let found = published(&notify(&mut server, "textDocument/didOpen", &file), &file).unwrap();
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(
+            found[0].starts_with("2:") && found[0].contains(" 1 "),
+            "{found:?}"
+        );
+        dir.write(
+            "main.ayu",
+            "pub fn main() with Stdio {\n  print(1 + 2)\n}\n",
+        );
+        let found = published(&notify(&mut server, "textDocument/didSave", &file), &file).unwrap();
+        assert_eq!(found, Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_lint_finding_is_a_warning_with_its_code() {
+        let dir = Scratch::new("lint");
+        let file = dir.write(
+            "main.ayu",
+            "pub fn main() with Stdio {\n  let unused = 3\n  print(1)\n}\n",
+        );
+        let mut server = Server::default();
+        let messages = notify(&mut server, "textDocument/didOpen", &file);
+        let found = published(&messages, &file).unwrap();
+        assert_eq!(found, ["2:3 2 variable 'unused' is never used"]);
+        assert!(
+            messages[0].render().contains("\"code\":\"L0001\""),
+            "{messages:?}"
+        );
+    }
+
+    const MAIN: &str = "\
+struct Point {
+  x: Int
+  y: Int
+}
+
+pub fn main() with Stdio {
+  let p = Point { x: 1, y: 2 }
+  print(\"鮎🎣 ${sum(p)} ${p.double().x}\")
+}
+";
+
+    const OTHER: &str = "\
+// The two added.
+// Never negative for a point of the first quarter.
+fn sum(p: Point) -> Int
+  requires p.x >= 0
+= p.x + p.y
+
+impl Point {
+  fn double(self) -> Point = Point { x: self.x * 2, y: self.y * 2 }
+}
+";
+
+    fn package(name: &str) -> (Scratch, PathBuf, PathBuf) {
+        let dir = Scratch::new(name);
+        dir.write("ayu.toml", "[package]\nname = \"demo\"\nayu = \"0.1\"\n");
+        let main = dir.write("main.ayu", MAIN);
+        let other = dir.write("other.ayu", OTHER);
+        (dir, main, other)
+    }
+
+    #[test]
+    fn an_error_in_another_file_of_the_package_is_reported_there() {
+        let (dir, main, other) = package("package");
+        let mut server = Server::default();
+        let messages = notify(&mut server, "textDocument/didOpen", &main);
+        assert_eq!(published(&messages, &main).unwrap(), Vec::<String>::new());
+        dir.write("other.ayu", &OTHER.replace("p.x + p.y", "p.x + \"y\""));
+        let messages = notify(&mut server, "textDocument/didSave", &main);
+        assert_eq!(published(&messages, &main).unwrap(), Vec::<String>::new());
+        let found = published(&messages, &other).unwrap();
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].starts_with("5:"), "{found:?}");
+        // Fixed: the other file's diagnostics are cleared too, though it is
+        // the first that was saved.
+        dir.write("other.ayu", OTHER);
+        let messages = notify(&mut server, "textDocument/didSave", &main);
+        assert_eq!(published(&messages, &other).unwrap(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_name_leads_to_its_definition_and_its_uses() {
+        let (_dir, main, other) = package("names");
+        let mut server = Server::default();
+        notify(&mut server, "textDocument/didOpen", &main);
+        // Columns count UTF-16 code units: "鮎" is one, "🎣" is two. A
+        // server that counts bytes or characters points beside the name.
+        let line = MAIN.lines().nth(7).unwrap();
+        let col = |needle: &str| line[..line.find(needle).unwrap()].encode_utf16().count() + 1;
+        // A function of another file of the package.
+        let at = col("sum");
+        let sum = ask(&mut server, "textDocument/definition", &main, 8, at + 1);
+        assert_eq!(places(&sum), ["other.ayu:3:4-7"]);
+        let uses = ask(&mut server, "textDocument/references", &main, 8, at + 1);
+        assert_eq!(
+            places(&uses),
+            [
+                "other.ayu:3:4-7".to_string(),
+                format!("main.ayu:8:{at}-{}", at + 3)
+            ]
+        );
+        // A variable, from a use after the characters outside ASCII.
+        let at = col("p.double");
+        let p = ask(&mut server, "textDocument/definition", &main, 8, at);
+        assert_eq!(places(&p), ["main.ayu:7:7-8"]);
+        // A method: the one of the value's type.
+        let at = col("double");
+        let double = ask(&mut server, "textDocument/definition", &main, 8, at);
+        assert_eq!(places(&double), ["other.ayu:8:6-12"]);
+        // A type, from where it is written as a type.
+        let point = ask(&mut server, "textDocument/definition", &other, 3, 12);
+        assert_eq!(places(&point), ["main.ayu:1:8-13"]);
+        let uses = places(&ask(&mut server, "textDocument/references", &other, 3, 12));
+        assert!(uses.contains(&"main.ayu:7:11-16".to_string()), "{uses:?}");
+        assert!(uses.contains(&"other.ayu:7:6-11".to_string()), "{uses:?}");
+        // A parameter, in its function only: `p` of `main` is another.
+        let uses = places(&ask(&mut server, "textDocument/references", &other, 5, 3));
+        assert_eq!(
+            uses,
+            [
+                "other.ayu:3:8-9",
+                "other.ayu:4:12-13",
+                "other.ayu:5:3-4",
+                "other.ayu:5:9-10"
+            ]
+        );
+    }
+
+    #[test]
+    fn hover_says_the_signature_the_contract_and_the_comment() {
+        let (_dir, main, _other) = package("hover");
+        let mut server = Server::default();
+        notify(&mut server, "textDocument/didOpen", &main);
+        let line = MAIN.lines().nth(7).unwrap();
+        let at = line[..line.find("sum").unwrap()].encode_utf16().count() + 1;
+        let said = hover_text(&ask(&mut server, "textDocument/hover", &main, 8, at));
+        assert!(said.contains("fn sum(p: Point) -> Int"), "{said}");
+        assert!(said.contains("requires p.x >= 0"), "{said}");
+        assert!(said.contains("The two added.\nNever negative"), "{said}");
+        // A type is shown with its fields.
+        let said = hover_text(&ask(&mut server, "textDocument/hover", &main, 7, 12));
+        assert!(
+            said.contains("struct Point {\n  x: Int\n  y: Int\n}"),
+            "{said}"
+        );
+        // Capabilities are part of a signature.
+        let said = hover_text(&ask(&mut server, "textDocument/hover", &main, 6, 9));
+        assert!(said.contains("with Stdio"), "{said}");
+        // Nothing is said of what is no name.
+        assert_eq!(
+            ask(&mut server, "textDocument/hover", &main, 5, 1),
+            Value::Null
+        );
+    }
+
+    #[test]
+    fn symbols_are_the_items_of_the_file() {
+        let (_dir, main, other) = package("symbols");
+        let mut server = Server::default();
+        let names = |server: &mut Server, file: &Path| -> Vec<String> {
+            let message = obj(vec![
+                ("jsonrpc", text("2.0")),
+                ("id", num(1)),
+                ("method", text("textDocument/documentSymbol")),
+                (
+                    "params",
+                    obj(vec![(
+                        "textDocument",
+                        obj(vec![("uri", text(&uri_of(file)))]),
+                    )]),
+                ),
+            ]);
+            let reply = crate::json::parse(&server.handle(&message.render())[0]).unwrap();
+            let Some(Value::Arr(list)) = reply.get("result") else {
+                panic!("{reply:?}");
+            };
+            list.iter()
+                .map(|s| s.get("name").unwrap().as_str().unwrap().to_string())
+                .collect()
+        };
+        assert_eq!(names(&mut server, &main), ["Point", "main"]);
+        assert_eq!(names(&mut server, &other), ["sum", "double"]);
+    }
+
+    #[test]
+    fn a_file_of_the_compiler_is_not_checked_by_itself() {
+        // A standard package is compiled into every program, with the
+        // prelude around it: alone it would be all errors.
+        let dir = Scratch::new("compiler");
+        dir.write("Cargo.toml", "");
+        let std = dir.write(
+            "src/std/thing.ayu",
+            "pub fn f() -> Int = undefined_here()\n",
+        );
+        assert_eq!(program_of(&std), None);
+        let mut server = Server::default();
+        let messages = notify(&mut server, "textDocument/didOpen", &std);
+        assert_eq!(published(&messages, &std).unwrap(), Vec::<String>::new());
+        // A file by itself, and one in a module.
+        let alone = dir.write("examples/a.ayu", "pub fn main() {}\n");
+        assert_eq!(program_of(&alone), Some(alone.clone()));
+        dir.write("app/ayu.toml", "[package]\nname = \"app\"\n");
+        let inner = dir.write("app/api/api.ayu", "pub fn f() -> Int = 1\n");
+        assert_eq!(program_of(&inner), Some(dir.0.join("app/api")));
+    }
+}

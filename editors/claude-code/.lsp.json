@@ -1,0 +1,7 @@
+{
+  "ayu": {
+    "command": "ayu",
+    "args": ["lsp"],
+    "extensionToLanguage": { ".ayu": "ayu" }
+  }
+}

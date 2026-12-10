@@ -249,7 +249,7 @@ std/hash:words	Overflow	0	+
 std/hash:words	Overflow	1	+
 std/hash:words	Overflow	2	+
 std/hash:words	Overflow	3	+
-package std/html fce4ef9961fe225a
+package std/html b1a9367c46b0a436
 package std/http d6b4f963008b2e0b
 std/http.wrap	Overflow	0	-
 std/http.wrap	Overflow	1	-

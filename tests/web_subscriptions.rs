@@ -1,6 +1,6 @@
 // Subscriptions of std/html (SPEC §10.4): what an app listens to while its
-// state says so, a timer that repeats or a key pressed anywhere on the page,
-// started and stopped as the state changes.
+// state says so, a timer that repeats, a key pressed anywhere on the page or
+// the window's size, started and stopped as the state changes.
 mod common;
 use common::*;
 
@@ -151,6 +151,129 @@ console.log(lines.join("\n"));
             "<p>stopped</p>",
             "still: true",
             "<p>running</p>",
+        ],
+        "{}",
+        String::from_utf8_lossy(&node.stderr)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// An app that lays out for the window's width, and listens to its size only
+// while it is not paused.
+const WINDOW: &str = r#"
+import "std/html"
+
+struct Win derives Eq, Show {
+  width: Int
+  paused: Bool
+}
+
+enum Msg derives Eq, Show {
+  Resized(Int, Int)
+  Pause
+}
+
+fn update(w: Win, msg: Msg) -> (Win, Array[html.Cmd[Msg]]) = match msg {
+  Resized(width, _) => (Win { width: width, paused: w.paused }, [])
+  Pause => (Win { width: w.width, paused: true }, [])
+}
+
+fn view(w: Win) -> html.Html[Msg] =
+  html.p([html.on_click(Pause)], [html.text(if w.width < 600 { "narrow ${w.width}" } else { "wide ${w.width}" })])
+
+fn subs(w: Win) -> Array[html.Sub[Msg]] = if w.paused { [] } else { [html.window_size(Resized)] }
+
+pub fn main() -> html.App[Win, Msg] with Dom = html.program((Win { width: 0, paused: false }, []), update, view).subs(subs)
+
+test "a window's size is a value too" {
+  assert_eq(subs(Win { width: 0, paused: false }), [html.window_size(Resized)])
+  assert_eq(subs(Win { width: 0, paused: true }), [])
+  assert_eq("${subs(Win { width: 0, paused: false })}", "[WindowSize(Resized(640, 480) at 640×480)]")
+  // Compared by what each makes of a size.
+  assert(html.window_size(Resized) != html.window_size(fn(w: Int, h: Int) -> Msg { Resized(h, w) }))
+}
+"#;
+
+#[test]
+fn the_windows_size_is_heard_at_the_start_and_on_each_change() {
+    let dir = std::env::temp_dir().join(format!("ayu-subs-window-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let app = dir.join("win.ayu");
+    std::fs::write(&app, WINDOW).unwrap();
+    let (ok, out, err) = ayu_cli(&["test", app.to_str().unwrap()]);
+    assert!(ok && out.contains("1 passed"), "{out}{err}");
+    // `ayu screens` tries a wide window and a phone's.
+    let shots = dir.join("shots");
+    let (ok, out, err) = ayu_cli(&[
+        "screens",
+        app.to_str().unwrap(),
+        "-o",
+        shots.to_str().unwrap(),
+    ]);
+    assert!(ok, "{out}{err}");
+    let found = std::fs::read_to_string(shots.join("screens.txt")).unwrap();
+    assert!(
+        found.contains("make the window 1280×800") && found.contains("narrow 390"),
+        "{found}"
+    );
+    if std::process::Command::new("node")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        eprintln!("node is not installed: not running the web app");
+        let _ = std::fs::remove_dir_all(&dir);
+        return;
+    }
+    let out = dir.join("web");
+    let (ok, _, err) = ayu_cli(&[
+        "build",
+        app.to_str().unwrap(),
+        "--target",
+        "web",
+        "-o",
+        out.to_str().unwrap(),
+    ]);
+    assert!(ok, "{err}");
+    // A window that only takes listeners and has a size stands in for the
+    // browser's.
+    std::fs::write(
+        out.join("drive.mjs"),
+        r#"
+import { start } from "./ayu.js";
+import { readFileSync } from "node:fs";
+globalThis.window = Object.assign(new EventTarget(), { innerWidth: 1024, innerHeight: 700 });
+const resize = (w) => {
+  window.innerWidth = w;
+  window.dispatchEvent(new Event("resize"));
+};
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const app = await start(readFileSync(new URL("./win.wasm", import.meta.url)), null);
+const lines = [app.html()];
+await wait(10);
+lines.push(app.html());
+resize(390);
+lines.push(app.html());
+app.dispatch(0); // Pause: it stops listening.
+resize(1600);
+lines.push(app.html());
+console.log(lines.join("\n"));
+"#,
+    )
+    .unwrap();
+    let node = std::process::Command::new("node")
+        .arg(out.join("drive.mjs"))
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&node.stdout);
+    assert_eq!(
+        stdout.lines().collect::<Vec<_>>(),
+        [
+            "<p onclick=\"0\">narrow 0</p>",
+            "<p onclick=\"0\">wide 1024</p>",
+            "<p onclick=\"0\">narrow 390</p>",
+            "<p onclick=\"0\">narrow 390</p>",
         ],
         "{}",
         String::from_utf8_lossy(&node.stderr)

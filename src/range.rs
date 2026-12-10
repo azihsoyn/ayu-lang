@@ -104,6 +104,13 @@ impl Ranges {
         for f in found.into_iter().flatten() {
             proved.extend(f.proved);
         }
+        // What was proved knowing the arguments each function is given is
+        // true as well: an operation is safe when either pass shows it.
+        for (at, p) in given(types, funcs, live, checked, &returns) {
+            let q = proved.entry(at).or_insert(p);
+            q.overflow |= p.overflow;
+            q.zero |= p.zero;
+        }
         Ranges { proved }
     }
 
@@ -122,6 +129,114 @@ impl Ranges {
     pub fn nonzero_divisor(&self, e: &TExpr) -> bool {
         self.proved.get(&addr(e)).is_some_and(|p| p.zero)
     }
+}
+
+// ------------------------------------------------------------ arguments
+
+/// How many times the arguments a function is given may grow before they
+/// are taken to be anything.
+const GIVEN_ROUNDS: usize = 64;
+
+/// What is proved of each function knowing the `Int` arguments it is given:
+/// `make(depth - 1)` cannot overflow when every call of `make` gives it 0 to
+/// 20 and it stops at 0.
+///
+/// A function that anything but a call in the program can start is given
+/// anything: one that is exported (`pub`, a test, the readiness check), one
+/// that is spawned, and a closure. For the others, the interval of each
+/// parameter starts empty (the function is not called) and grows to hold the
+/// arguments of each call found in a function that is itself called, until
+/// nothing grows: then every call, in a function whose parameters are in
+/// their intervals, gives arguments that are in theirs, and the functions
+/// that start from outside are given anything, so no call that runs gives
+/// an argument outside. What functions return is `returns`, found with any
+/// arguments, so it holds whatever these are.
+///
+/// A call the analysis did not follow to the end (in code it finds is not
+/// reached, or in a function too big for it) gives anything.
+fn given(
+    types: &Types,
+    funcs: &[TFunc],
+    live: &[bool],
+    checked: &dyn Fn(&TExpr) -> bool,
+    returns: &[Iv],
+) -> HashMap<usize, Proof> {
+    fn walk(e: &TExpr, calls: &mut Vec<(usize, usize)>, wild: &mut Vec<usize>) {
+        match &e.kind {
+            TExprKind::Call(crate::typeck::Callee::Func(g), _) => calls.push((addr(e), *g)),
+            TExprKind::Spawn {
+                callee: crate::typeck::Callee::Func(g),
+                ..
+            } => wild.push(*g),
+            TExprKind::MakeClosure { func, .. } => wild.push(*func),
+            _ => {}
+        }
+        for_each_child_ref(e, &mut |c| walk(c, calls, wild));
+    }
+    let anything = |f: &TFunc| vec![TOP; f.params.len()];
+    // Each function's calls, and the functions started some other way.
+    let mut calls: Vec<Vec<(usize, usize)>> = Vec::new();
+    let mut args: Vec<Option<Vec<Iv>>> = vec![None; funcs.len()];
+    let mut work = Vec::new();
+    for (i, f) in funcs.iter().enumerate() {
+        let (mut found, mut wild) = (Vec::new(), Vec::new());
+        if live[i] {
+            walk(&f.body, &mut found, &mut wild);
+            for (_, c) in f.requires.iter().chain(&f.ensures) {
+                walk(c, &mut found, &mut wild);
+            }
+        }
+        calls.push(found);
+        if f.export || f.ready || f.test.is_some() || f.closure {
+            wild.push(i);
+        }
+        for g in wild {
+            if args[g].is_none() {
+                args[g] = Some(anything(&funcs[g]));
+                work.push(g);
+            }
+        }
+    }
+    let mut grown = vec![0usize; funcs.len()];
+    let mut found: Vec<Option<HashMap<usize, Proof>>> = vec![None; funcs.len()];
+    while let Some(i) = work.pop() {
+        let f = &funcs[i];
+        if !live[i] || f.import.is_some() {
+            continue;
+        }
+        let out = Analysis::run_given(types, f, checked, returns, args[i].as_deref());
+        found[i] = Some(out.proved);
+        for (at, g) in &calls[i] {
+            let callee = &funcs[*g];
+            let passed = out.passed.get(at);
+            let old = args[*g].clone();
+            let mut new = old
+                .clone()
+                .unwrap_or_else(|| vec![NONE; callee.params.len()]);
+            for (k, slot) in new.iter_mut().enumerate() {
+                let iv = match passed {
+                    Some(ivs) if callee.params[k] == Types::INT && ivs[k].lo <= ivs[k].hi => ivs[k],
+                    _ => TOP,
+                };
+                *slot = if slot.lo > slot.hi { iv } else { slot.hull(iv) };
+            }
+            if old.as_ref() != Some(&new) {
+                grown[*g] += 1;
+                if grown[*g] > GIVEN_ROUNDS {
+                    new = anything(callee);
+                }
+                if old.as_ref() != Some(&new) {
+                    args[*g] = Some(new);
+                    work.push(*g);
+                }
+            }
+        }
+    }
+    let mut proved = HashMap::new();
+    for f in found.into_iter().flatten() {
+        proved.extend(f);
+    }
+    proved
 }
 
 // ------------------------------------------------------------ intervals
@@ -306,6 +421,9 @@ struct Analysis<'p> {
     /// What this function returns, so far.
     returned: Iv,
     calls: HashSet<usize>,
+    /// The arguments each call of a function gives, by the call's address:
+    /// of the calls followed to the end where what is found counts.
+    passed: HashMap<usize, Vec<Iv>>,
     /// Locals the compiler writes without a `SetLocal`: never known.
     untracked: HashSet<u32>,
     /// Whether an operation has an overflow check (see [`Ranges::analyze`]).
@@ -332,6 +450,8 @@ struct Found {
     returned: Iv,
     /// The functions it calls whose interval it read.
     calls: HashSet<usize>,
+    /// See [`Analysis::passed`].
+    passed: HashMap<usize, Vec<Iv>>,
 }
 
 /// The interval of a value with no `Int` in it: the hull of it and another
@@ -362,11 +482,23 @@ impl<'p> Analysis<'p> {
         checked: &'p dyn Fn(&TExpr) -> bool,
         returns: &'p [Iv],
     ) -> Found {
+        Analysis::run_given(types, f, checked, returns, None)
+    }
+
+    /// Follows `f` given arguments in `given` (anything, with `None`).
+    fn run_given(
+        types: &'p Types,
+        f: &TFunc,
+        checked: &'p dyn Fn(&TExpr) -> bool,
+        returns: &'p [Iv],
+        given: Option<&[Iv]>,
+    ) -> Found {
         let mut a = Analysis {
             types,
             returns,
             returned: NONE,
             calls: HashSet::new(),
+            passed: HashMap::new(),
             untracked: untracked(f),
             checked,
             record: true,
@@ -377,6 +509,11 @@ impl<'p> Analysis<'p> {
         };
         // `requires` is checked before the body runs.
         let mut st = State::top();
+        for (l, iv) in given.into_iter().flatten().enumerate() {
+            if f.params[l] == Types::INT && a.tracked(l as u32) {
+                st.set(l as u32, *iv);
+            }
+        }
         for (_, c) in &f.requires {
             a.expr(c, &mut st);
             st = a.refine(c, true, &st);
@@ -394,6 +531,7 @@ impl<'p> Analysis<'p> {
                 proved: HashMap::new(),
                 returned: TOP,
                 calls: a.calls,
+                passed: HashMap::new(),
             };
         }
         // One that never returns has no value to speak of.
@@ -406,6 +544,7 @@ impl<'p> Analysis<'p> {
             proved: a.proved,
             returned,
             calls: a.calls,
+            passed: a.passed,
         }
     }
 
@@ -695,6 +834,14 @@ impl<'p> Analysis<'p> {
                     TExprKind::Call(crate::typeck::Callee::Func(g), _) => {
                         let iv = self.returns[*g];
                         self.calls.insert(*g);
+                        if self.record {
+                            // Each time the call is passed, in a loop's
+                            // last round or in both arms of what it is in.
+                            let all = self.passed.entry(addr(e)).or_insert_with(|| ivs.clone());
+                            for (a, b) in all.iter_mut().zip(&ivs) {
+                                *a = a.hull(*b);
+                            }
+                        }
                         if e.ty == Types::INT && iv.lo > iv.hi {
                             TOP
                         } else if e.ty == Types::INT || carrier(self.types, e.ty) {

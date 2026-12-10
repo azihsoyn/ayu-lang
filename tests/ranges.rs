@@ -259,10 +259,53 @@ impl Gen {
     }
 
     fn func(&mut self, name: &str) -> String {
+        self.func_as("pub fn", name)
+    }
+
+    fn func_as(&mut self, kind: &str, name: &str) -> String {
         self.readable = vec!["a".into(), "b".into(), "x".into(), "y".into()];
         let body = self.block(3, "  ");
         format!(
-            "pub fn {name}(a: Int, b: Int) -> Int {{\n  var x = a\n  var y = b\n{body}  x.wrapping_add(y.wrapping_mul(3))\n}}\n\n"
+            "{kind} {name}(a: Int, b: Int) -> Int {{\n  var x = a\n  var y = b\n{body}  x.wrapping_add(y.wrapping_mul(3))\n}}\n\n"
+        )
+    }
+
+    /// An argument for a private function: of a few values, of a range, or
+    /// anything.
+    fn argument(&mut self, v: &str) -> String {
+        let c = self.constant();
+        match self.rng.below(7) {
+            0 => c,
+            1 => format!("{v} % 7"),
+            2 => format!("{v}.bit_and(15)"),
+            3 => format!("({v} % 5).wrapping_add({c})"),
+            4 => format!("(if {v} > {c} {{ {c} }} else {{ {v} }})"),
+            5 => format!("(if {v} < {c} {{ {c} }} else {{ {v} }})"),
+            _ => v.to_string(),
+        }
+    }
+
+    /// A private function `g`, one that calls it with what it was given cut
+    /// down, and a public one that calls both from a few places: what `g` is
+    /// given is what these calls give it.
+    fn private(&mut self, i: usize) -> String {
+        let g = self.func_as("fn", &format!("g{i}"));
+        self.readable = vec!["a".into(), "b".into()];
+        let (p, q) = (self.argument("a"), self.argument("b"));
+        let mut calls = Vec::new();
+        for _ in 0..1 + self.rng.below(3) {
+            let (x, y) = (self.argument("a"), self.argument("b"));
+            let f = if self.rng.below(3) == 0 { "h" } else { "g" };
+            calls.push(format!("{f}{i}({x}, {y})"));
+        }
+        let cond = self.cond(0);
+        let (first, rest) = calls.split_first().unwrap();
+        let rest: String = rest
+            .iter()
+            .map(|c| format!("  if {cond} {{ total = total.wrapping_add({c}) }}\n"))
+            .collect();
+        format!(
+            "{g}fn h{i}(a: Int, b: Int) -> Int = g{i}({p}, {q})\n\npub fn f{i}(a: Int, b: Int) -> Int {{\n  var total = {first}\n{rest}  total\n}}\n\n"
         )
     }
 }
@@ -302,6 +345,171 @@ fn random_programs_fail_where_they_did() {
         }
     }
     assert!(dropped > 100, "only {dropped} checks left out");
+}
+
+/// The same for private functions, which are given only what the calls in
+/// the program give them (`g(a % 7, 3)`): what is proved from that holds on
+/// every call.
+#[test]
+fn random_private_functions_fail_where_they_did() {
+    let funcs = 12;
+    let (mut dropped, mut more) = (0, 0);
+    let seeds = std::env::var("AYU_RANGE_SEEDS")
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(8u64);
+    for seed in 1..=seeds {
+        let mut g = Gen {
+            rng: Rng(seed.wrapping_mul(0xD1B5_4A32_D192_ED03) | 1),
+            readable: Vec::new(),
+            fresh: 0,
+        };
+        let src: String = (0..funcs).map(|i| g.private(i)).collect();
+        let (on, off) = (build(&src, true), build(&src, false));
+        dropped += checked(&off).len() - checked(&on).len();
+        // The same functions, public: what is left out beyond those is left
+        // out for what the functions are given.
+        let public = build(
+            &src.replace("\nfn g", "\npub fn g")
+                .replacen("fn g0", "pub fn g0", 1),
+            true,
+        );
+        more += checked(&public).len() - checked(&on).len();
+        let (on, off) = (Runner::new(&on).unwrap(), Runner::new(&off).unwrap());
+        for i in 0..funcs {
+            let name = format!("f{i}");
+            for a in EDGES {
+                for b in EDGES {
+                    let (x, y) = (outcome(&on, &name, &[a, b]), outcome(&off, &name, &[a, b]));
+                    assert_eq!(
+                        x, y,
+                        "seed {seed}, {name}({a}, {b}): with the range analysis, without\n{src}"
+                    );
+                }
+            }
+        }
+    }
+    assert!(dropped > 100, "only {dropped} checks left out");
+    assert!(
+        more > 20,
+        "only {more} checks left out for the arguments given"
+    );
+}
+
+/// A private function is given what the program's calls give it, so what
+/// it does with that is proved: `make(depth - 1)` when every call gives 0
+/// to 20. One that something else can start (a closure, a spawned task, a
+/// `pub`) is given anything, and so is one whose arguments do not settle.
+#[test]
+fn what_a_private_function_is_given_is_known() {
+    let src = "
+enum Tree {
+  Leaf
+  Node(Tree, Tree)
+}
+fn make(depth: Int) -> Tree = if depth == 0 { Leaf } else { Node(make(depth - 1), make(depth - 1)) }
+fn count(t: Tree) -> Int = match t {
+  Leaf => 1,
+  Node(l, r) => count(l).wrapping_add(count(r)),
+}
+pub fn trees(n: Int) -> Int = count(make(n.bit_and(7)))
+
+fn wide(depth: Int) -> Int = if depth == 0 { 0 } else { wide(depth - 1) }
+pub fn any(n: Int) -> Int = wide(n)
+
+fn even(n: Int) -> Int = if n == 0 { 1 } else { odd(n - 1) }
+fn odd(n: Int) -> Int = if n == 0 { 0 } else { even(n - 1) }
+pub fn parity(n: Int) -> Int = even(n.bit_and(31))
+
+fn far(n: Int) -> Int = if n == 0 { 0 } else { far(n - 1) }
+pub fn long() -> Int = far(1000)
+
+fn next(n: Int) -> Int = n + 1
+fn before(n: Int) -> Int = n - 1
+pub fn near(n: Int) -> Int = next(n.bit_and(255)) + before(n.bit_and(255))
+pub fn edge(n: Int) -> Int = if n < 9223372036854775807 { next(n) } else { 0 }
+fn above(n: Int) -> Int = n + 1
+pub fn over(n: Int) -> Int = above(n.bit_and(255)) + above(n)
+
+fn through(n: Int) -> Int = n + 1
+pub fn mapped(n: Int) -> Int {
+  let f = fn(i: Int) -> Int { through(i) }
+  through(1) + f(n)
+}
+fn told(n: Int) -> Int = n + 1
+pub fn named(n: Int) -> Int = [n].map(told).at(0) + told(2)
+
+fn square(n: Int) -> Int
+  requires n >= 0
+= n * n
+pub fn squares(n: Int) -> Int = square(n.bit_and(1023)) + square(3)
+
+fn second(a: Int, b: Int) -> Int = a.wrapping_add(b + 1)
+pub fn written(n: Int) -> Int {
+  var k = 5
+  second({ k = n; 1 }, k)
+}
+pub fn plain() -> Int = second(1, 2)
+
+fn turn(n: Int) -> Int = n + 1
+pub fn turns(n: Int) -> Int {
+  var i = 0
+  var last = 0
+  while turn(i) < 10 || i < n {
+    last = turn(i)
+    i = i.wrapping_add(i).wrapping_add(1)
+  }
+  last
+}
+";
+    let (on, off) = (build(src, true), build(src, false));
+    // Kept: `wide`, which `any` gives anything; `far`, whose argument takes
+    // a thousand rounds to settle; `above`, which one call gives anything;
+    // `through`, which the closure calls with what it is given; `told`,
+    // which is passed as a value; and `second`, whose second argument is
+    // read after the first wrote it (a call that gives it 1 and 2 does
+    // not make that one safe); `turn`, which a loop gives more each round. `make`, `even`, `odd`, `next`, `before`
+    // and `square` keep none.
+    // The sums of two calls stay where what a function returns is not known
+    // to be small.
+    let mut kept = checked(&on);
+    kept.sort();
+    let expected = [
+        "above 27:29 +",
+        "far 20:54 -",
+        "mapped 33:14 +",
+        "named 36:51 +",
+        "near 25:51 +",
+        "over 28:52 +",
+        "second 43:53 +",
+        "squares 41:57 +",
+        "through 30:31 +",
+        "told 35:28 +",
+        "turn 50:28 +",
+        "wide 13:68 -",
+    ];
+    assert_eq!(kept, expected, "the checks kept");
+    let (on, off) = (Runner::new(&on).unwrap(), Runner::new(&off).unwrap());
+    for name in [
+        "trees", "any", "parity", "near", "edge", "over", "mapped", "named", "squares", "written",
+        "turns",
+    ] {
+        for n in EDGES.into_iter().chain([3, 7, 20, 31, 255, 1023, -1024]) {
+            if name == "any" && !(0..=1000).contains(&n) {
+                continue;
+            }
+            assert_eq!(
+                outcome(&on, name, &[n]),
+                outcome(&off, name, &[n]),
+                "{name}({n})"
+            );
+        }
+    }
+    assert_eq!(outcome(&on, "long", &[]), Ok(Some(0)));
+    assert!(outcome(&on, "over", &[i64::MAX]).is_err());
+    assert!(outcome(&on, "mapped", &[i64::MAX]).is_err());
+    assert!(outcome(&on, "named", &[i64::MAX]).is_err());
+    assert!(outcome(&on, "written", &[i64::MAX]).is_err());
 }
 
 /// Programs written to sit on the edge of what the analysis proves: each

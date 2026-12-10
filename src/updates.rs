@@ -81,6 +81,12 @@ fn wrap_program(e: &mut Expr) {
     }
 }
 
+/// Whether `s` is written the same in Ayu as Rust's `{:?}` writes it.
+fn literal(s: &str) -> bool {
+    !s.chars()
+        .any(|c| matches!(c, '$' | '\\' | '"') || c.is_control())
+}
+
 fn type_text(t: &TypeExpr) -> Option<String> {
     match t {
         TypeExpr::Named(n, args, _) if !n.contains('/') && !n.contains(':') => {
@@ -132,8 +138,10 @@ impl Gen {
             }
             ExprKind::List(xs) => xs.is_empty(),
             ExprKind::Method(recv, m, _) => {
-                matches!(m.as_str(), "filter" | "reverse" | "push" | "sort" | "sort_by")
-                    && self.keeps_items(recv, field)
+                matches!(
+                    m.as_str(),
+                    "filter" | "reverse" | "push" | "sort" | "sort_by"
+                ) && self.keeps_items(recv, field)
             }
             _ => false,
         }
@@ -215,16 +223,36 @@ impl Gen {
         let attr_ret = format!("Option[html.Attr[{m}]]");
         let mut addressed = false;
         let mut attr_parts = Vec::new();
-        if let Some(k) = key {
-            let hole = self.hole(k);
-            let body = format!("Some(html.Key(html.key_of({hole})))");
-            let bit = item_bit(loops.len());
-            attr_parts.push(format!(
-                "html.DAttr {{ reads: {bit}, value: {} }}",
-                self.closure(loops, &attr_ret, &body)
-            ));
-        }
+        let mut statics = Vec::new();
+        // The loop gives its element's key.
+        let _ = key;
         for a in attrs {
+            // `name="text"`: written once, not worked out.
+            if let ExprKind::Ctor(some, inner) = &a.kind
+                && some == "Some"
+                && let [
+                    Expr {
+                        kind: ExprKind::Ctor(c, pv),
+                        ..
+                    },
+                ] = inner.as_slice()
+                && c == "std/html.Prop"
+                && let [
+                    Expr {
+                        kind: ExprKind::Str(n),
+                        ..
+                    },
+                    Expr {
+                        kind: ExprKind::Str(v),
+                        ..
+                    },
+                ] = pv.as_slice()
+                && literal(n)
+                && literal(v)
+            {
+                statics.push(format!("({n:?}, {v:?})"));
+                continue;
+            }
             let reads = match &a.kind {
                 ExprKind::Ctor(some, inner) if some == "Some" && inner.len() == 1 => {
                     match &inner[0].kind {
@@ -254,6 +282,21 @@ impl Gen {
         for p in parts {
             match &p.kind {
                 ExprKind::List(xs) if xs.len() == 1 => match &xs[0].kind {
+                    ExprKind::Ctor(c, t)
+                        if c == "std/html.Text"
+                            && matches!(t.as_slice(), [Expr { kind: ExprKind::Str(x), .. }] if literal(x)) =>
+                    {
+                        let [
+                            Expr {
+                                kind: ExprKind::Str(text),
+                                ..
+                            },
+                        ] = t.as_slice()
+                        else {
+                            unreachable!()
+                        };
+                        child_parts.push(format!("html.DText({text:?})"));
+                    }
                     ExprKind::Ctor(c, _) if c == "std/html.Text" => {
                         let hole = self.hole(p);
                         child_parts.push(format!(
@@ -290,7 +333,8 @@ impl Gen {
             }
         }
         Some(format!(
-            "html.d_element({site}, {tag:?}, {addressed}, [{}], [{}])",
+            "html.d_element({site}, {tag:?}, {addressed}, [{}], [{}], [{}])",
+            statics.join(", "),
             attr_parts.join(", "),
             child_parts.join(", ")
         ))

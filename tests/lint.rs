@@ -849,6 +849,30 @@ fn repository_lint_findings_are_kept() {
     assert!(err.contains("there is no standard package"), "{err}");
 }
 
+/// A function a contract calls is called: a `requires` and an `ensures`
+/// run where the function does.
+#[test]
+fn a_call_from_a_contract_counts() {
+    let dir = project(
+        "contract_calls",
+        r#"fn small(n: Int) -> Bool = n < 10
+
+fn grown(before: Int, after: Int) -> Bool = after > before
+
+fn unused(n: Int) -> Bool = n > 0
+
+fn next(n: Int) -> Int
+  requires small(n)
+  ensures grown(n, result)
+  = n + 1
+
+pub fn main() -> Int = next(1)
+"#,
+        None,
+    );
+    assert_eq!(found(&dir), [(5, 1, "unused_function")]);
+}
+
 /// In a package, too: its functions are named with the package's path in
 /// the typed program (`std/http:feed`) and as written in the parser's tree
 /// (`feed`), and a helper of a generic function there counts as called.

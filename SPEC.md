@@ -5365,6 +5365,47 @@ test "reads config" with Fs {          // tests declare their capabilities too
 - Tests that use `Spawn` run under the deterministic scheduler and support `--explore`,
   `--systematic`, `--seed` and `--schedule` (§8.5). `Clock` and `Random` are recorded and
   can be replayed.
+- **Generated inputs (implemented).** `test "name" for x: T, ...` takes inputs, which
+  `ayu test` makes from their types and runs the test with, 100 of them:
+
+  ```ayu
+  fn sorted(xs: Array[Int]) -> Array[Int] = xs.sort()
+
+  test "sorting keeps the length" for xs: Array[Int] {
+    assert_eq(sorted(xs).len(), xs.len())
+  }
+
+  test "sorting twice changes nothing" for xs: Array[Int] {
+    assert_eq(sorted(sorted(xs)), sorted(xs))
+  }
+  ```
+
+  - A type is given to a test by the prelude's `Arbitrary`: `fn arbitrary() -> Self`
+    makes a value, and `fn written(self) -> String` writes it as a program would. `Int`,
+    `Float`, `Bool`, `Char`, `String`, `Array`, `List`, `Option`, `Result` and tuples of
+    two or three have it; a program writes it for its own types, from those. Not having
+    it is an error at the input: ``a `for` test's inputs are made from their types, and
+    P does not implement 'Arbitrary', which says how``.
+  - Values are made of choices the runner gives, numbers from 0 up, and 0 makes the
+    simplest value: `0`, `false`, `'a'`, `""`, `[]`, `None`. An `Int` is mostly below
+    16, sometimes up to 2^32, now and then up to 2^63, either sign; a collection has about
+    seven elements, at most 64.
+  - When an input fails, the runner makes it as small as it can, the way Hypothesis does:
+    it runs the test again with fewer choices and smaller ones, and keeps those that still
+    fail. Then it shows the smallest:
+
+    ```text
+    FAIL  every array is sorted (4.4ms, 3 input(s))
+          assertion failed at 15:3 in test "every array is sorted"
+          for xs = [1, 0]
+    ```
+
+  - The inputs follow from the seed (`--seed`, 1 unless given), so a run fails the same
+    way every time (§2, deterministic tests); another seed tries others. `--json` gives
+    a `for` test's `runs` and, on a failure, its `inputs`.
+  - Making a value needs no capability, and only `ayu test` gives the choices: a program
+    run any other way that makes one stops (``inputs are generated only for a `for` test``).
+  - A `bench` takes no inputs.
 - **How work grows (implemented).** `assert_scales` fails a test when the work of a call
   grows with its input faster than declared: a quadratic loop that a lint cannot see,
   because it is spread over functions or recursion, fails in CI the day it is written.
@@ -5461,7 +5502,7 @@ test "reads config" with Fs {          // tests declare their capabilities too
 
   ```ayu later
   // fib_test.ayu
-  test "reverse is an involution" for xs: List[Int] {   // property-based test
+  test "reverse is an involution" for xs: List[Int] {   // generated inputs (above)
     assert_eq(xs.reverse().reverse(), xs)
   }
   ```
@@ -5482,8 +5523,6 @@ test "reads config" with Fs {          // tests declare their capabilities too
     into the test file.
 - *(later)* External tests, like Go's `package foo_test`, that see only `pub` items, for
   checking a package's public API the way its users will.
-- *(later)* Inputs for `for` tests are generated from their types. Failing inputs are
-  shrunk to a minimal case, and the seed is printed.
 - *(later)* Code blocks in doc comments (`///`) are run as tests too.
 
 ### 12.3 `lint`

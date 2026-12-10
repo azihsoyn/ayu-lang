@@ -760,11 +760,18 @@ fn real_main() -> Result<()> {
                         _ if r.schedules > 1 => format!(", {} schedules", r.schedules),
                         _ => String::new(),
                     };
+                    let schedules = match &r.generated {
+                        Some(g) => format!("{schedules}, {} input(s)", g.runs),
+                        None => schedules,
+                    };
                     match &r.failure {
                         None => println!("ok    {} ({ms:.1}ms{schedules})", r.name),
                         Some(msg) => {
                             println!("FAIL  {} ({ms:.1}ms{schedules})", r.name);
                             println!("      {msg}");
+                            if let Some(g) = &r.generated {
+                                println!("      for {}", g.inputs.join(", "));
+                            }
                             if let Some(path) = &r.schedule {
                                 println!(
                                     "      schedule {path}: `ayu test {input} --schedule {path}` replays it"
@@ -1285,6 +1292,7 @@ fn real_main() -> Result<()> {
                 why: None,
                 virtual_time: false,
                 skip_scales: false,
+                choices: None,
                 max_work: None,
                 debug,
                 hash_seed,

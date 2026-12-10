@@ -1,0 +1,206 @@
+// ------------------------------------------------------- generated inputs
+
+// The inputs of a `for` test (SPEC §12.2), made from their types. Each is
+// made of choices the host gives, from 0 up; the host makes a failing input
+// smaller by making those choices fewer and smaller, so choice 0 makes the
+// simplest value of each type: 0, false, 'a', "", [] and None.
+
+// A choice from 0 to `below - 1`. Only a `for` test of `ayu test` has them:
+// elsewhere the host stops the program.
+extern "ayu:gen" fn gen_draw(below: Int) -> Int
+
+// Whether the host wants the inputs' text: when it shows a failure.
+extern "ayu:gen" fn gen_showing() -> Bool
+
+// One character of that text; -1 ends an input's.
+extern "ayu:gen" fn gen_text(c: Int)
+
+// A type whose values a `for` test can be given.
+pub trait Arbitrary {
+  // A value made of choices.
+  fn arbitrary() -> Self
+  // The value as a program writes it: `"a\"b"`, `['x']`.
+  fn written(self) -> String
+}
+
+// What the compiler binds each input of a `for` test to.
+fn gen_input[T: Arbitrary](name: String) -> T {
+  let x = T.arbitrary()
+  if gen_showing() {
+    for c in string_chars("${name} = ${x.written()}") {
+      gen_text(c.to_int())
+    }
+    gen_text(-1)
+  }
+  x
+}
+
+// Whether a collection being made gets one more element: mostly, about
+// seven on average, and never more than 64.
+fn gen_more(len: Int) -> Bool = len < 64 && gen_draw(8) != 0
+
+// Each value is made of the same choices whatever they are, so that a
+// smaller choice keeps the ones after it meaning what they meant: the
+// host can lower a size and keep the value under it.
+
+impl Arbitrary for Int {
+  // Mostly below 16, sometimes up to 2^32, now and then up to 2^63.
+  fn arbitrary() -> Int {
+    let size = gen_draw(16)
+    let m = gen_draw(if size < 8 {
+      16
+    } else if size < 12 {
+      256
+    } else if size < 14 {
+      65536
+    } else if size < 15 {
+      4294967296
+    } else {
+      9223372036854775807
+    })
+    if gen_draw(2) == 1 { -m } else { m }
+  }
+  fn written(self) -> String = "${self}"
+}
+
+impl Arbitrary for Bool {
+  fn arbitrary() -> Bool = gen_draw(2) == 1
+  fn written(self) -> String = "${self}"
+}
+
+impl Arbitrary for Float {
+  // A small fraction, and now and then NaN, an infinity or -0.0.
+  fn arbitrary() -> Float {
+    let kind = gen_draw(16)
+    let n = Int.arbitrary()
+    let d = gen_draw(10)
+    match kind {
+      12 => 0.0 / 0.0
+      13 => 1.0 / 0.0
+      14 => -1.0 / 0.0
+      15 => -0.0
+      _ => n.to_float() / (d + 1).to_float()
+    }
+  }
+  fn written(self) -> String = "${self}"
+}
+
+impl Arbitrary for Char {
+  // Mostly a lowercase letter, sometimes other ASCII, now and then any.
+  fn arbitrary() -> Char {
+    let kind = gen_draw(8)
+    let n = if kind < 6 {
+      97 + gen_draw(26)
+    } else if kind == 6 {
+      32 + gen_draw(95)
+    } else {
+      gen_draw(1114112)
+    }
+    match int_to_char(n) {
+      Some(c) => c
+      None => 'a'
+    }
+  }
+  fn written(self) -> String = if self == '\'' {
+    "'\\''"
+  } else {
+    "'${gen_escaped(self)}'"
+  }
+}
+
+// A character as it is written inside quotes.
+fn gen_escaped(c: Char) -> String = if c == '\\' {
+  "\\\\"
+} else if c == '\n' {
+  "\\n"
+} else if c == '\t' {
+  "\\t"
+} else if c == '\r' {
+  "\\r"
+} else {
+  c.to_string()
+}
+
+impl Arbitrary for String {
+  fn arbitrary() -> String {
+    var s = ""
+    var n = 0
+    while gen_more(n) {
+      s = s + Char.arbitrary().to_string()
+      n = n + 1
+    }
+    s
+  }
+  fn written(self) -> String {
+    var out = "\""
+    for c in string_chars(self) {
+      out = out + if c == '"' { "\\\"" } else if c == '$' { "\\$" } else { gen_escaped(c) }
+    }
+    out + "\""
+  }
+}
+
+impl[T: Arbitrary] Arbitrary for Array[T] {
+  fn arbitrary() -> Array[T] = gen_array()
+  fn written(self) -> String = gen_items(self)
+}
+
+fn gen_array[T: Arbitrary]() -> Array[T] {
+  var a: Array[T] = Array.new()
+  while gen_more(a.len()) {
+    a = a.push(T.arbitrary())
+  }
+  a
+}
+
+impl[T: Arbitrary] Arbitrary for List[T] {
+  fn arbitrary() -> List[T] {
+    let a: Array[T] = gen_array()
+    a.to_list()
+  }
+  fn written(self) -> String = gen_items(self.to_array())
+}
+
+// `[a, b]`, each written.
+fn gen_items[T: Arbitrary](a: Array[T]) -> String {
+  var out = ""
+  for x in a {
+    out = if out == "" { x.written() } else { out + ", " + x.written() }
+  }
+  "[${out}]"
+}
+
+impl[T: Arbitrary] Arbitrary for Option[T] {
+  fn arbitrary() -> Option[T] = if gen_draw(4) == 0 { None } else { Some(T.arbitrary()) }
+  fn written(self) -> String = match self {
+    Some(x) => "Some(${x.written()})"
+    None => "None"
+  }
+}
+
+impl[T: Arbitrary, E: Arbitrary] Arbitrary for Result[T, E] {
+  fn arbitrary() -> Result[T, E] = if gen_draw(2) == 0 { Ok(T.arbitrary()) } else { Err(E.arbitrary()) }
+  fn written(self) -> String = match self {
+    Ok(x) => "Ok(${x.written()})"
+    Err(e) => "Err(${e.written()})"
+  }
+}
+
+impl[A: Arbitrary, B: Arbitrary] Arbitrary for Tuple2[A, B] {
+  fn arbitrary() -> Tuple2[A, B] {
+    let a = A.arbitrary()
+    Tuple2(a, B.arbitrary())
+  }
+  fn written(self) -> String = match self { Tuple2(a, b) => "(${a.written()}, ${b.written()})" }
+}
+
+impl[A: Arbitrary, B: Arbitrary, C: Arbitrary] Arbitrary for Tuple3[A, B, C] {
+  fn arbitrary() -> Tuple3[A, B, C] {
+    let a = A.arbitrary()
+    let b = B.arbitrary()
+    Tuple3(a, b, C.arbitrary())
+  }
+  fn written(self) -> String = match self {
+    Tuple3(a, b, c) => "(${a.written()}, ${b.written()}, ${c.written()})"
+  }
+}

@@ -841,6 +841,25 @@ fn test_decl(c: Cx, i: Int, kind: String) -> Result[(FnDecl, Int), ParseError] {
     _ => "",
   }
   var j = i + 2
+  // `for x: T, ...`: the inputs `ayu test` generates.
+  var params: Array[Param] = Array.new()
+  if kw(c, j, "for") {
+    if kind != "test" {
+      return fail(span(c, j), "a bench takes no inputs; only a test does")
+    }
+    j = j + 1
+    while true {
+      let (pname, k) = binding(c, j, "the name of an input")?
+      let k2 = expect(c, k, ":", "':'")?
+      let (t, k3) = ty(c, k2)?
+      params = params.push(Param { name: pname, ty: t, span: span(c, j), labelled: false })
+      j = k3
+      if !punct(c, j, ",") {
+        break
+      }
+      j = j + 1
+    }
+  }
   var effects: Array[Name] = Array.new()
   if kw(c, j, "with") {
     let (caps, k) = with_list(c, j)?
@@ -856,7 +875,7 @@ fn test_decl(c: Cx, i: Int, kind: String) -> Result[(FnDecl, Int), ParseError] {
     effect_params: Nil,
     public: false,
     package: "",
-    params: Nil,
+    params: params.to_list(),
     ret: None,
     effects: effects.to_list(),
     contracts: Nil,

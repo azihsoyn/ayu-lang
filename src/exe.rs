@@ -554,6 +554,7 @@ fn run_payload(kind: Kind, payload: &[u8], debug: bool) -> anyhow::Result<()> {
         why: None,
         virtual_time: false,
         skip_scales: false,
+        choices: None,
         max_work: None,
         debug: crate::runtime::debug_from_env(debug),
         // Drawn once, the same in every task on either runtime.

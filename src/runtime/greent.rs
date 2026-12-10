@@ -88,6 +88,7 @@ pub fn runs_on_greent(wasm: &[u8]) -> bool {
                 crate::codegen::SCHED_MODULE,
                 crate::codegen::REPLAY_MODULE,
                 crate::codegen::SCALE_MODULE,
+                crate::codegen::GEN_MODULE,
                 crate::why::MODULE,
             ],
         )

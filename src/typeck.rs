@@ -2420,12 +2420,14 @@ pub fn builtin_names() -> Vec<&'static str> {
 
 /// Whether `f` is one of the prelude's `extern` functions of
 /// `assert_scales` (`ayu:scale`), which only observe the program, as trace
-/// points do: calling one needs no capability, though its signature has
-/// `Ffi`, as every `extern` function's has.
+/// points do, or of the inputs of a `for` test (`ayu:gen`), which only
+/// `ayu test` gives: calling one needs no capability, though its signature
+/// has `Ffi`, as every `extern` function's has.
 fn observes_only(f: &FnDecl) -> bool {
     f.prelude
         && matches!(&f.body.kind, ExprKind::Hole(h)
-            if h.strip_prefix(crate::parser::EXTERN_BODY) == Some(crate::codegen::SCALE_MODULE))
+            if matches!(h.strip_prefix(crate::parser::EXTERN_BODY),
+                Some(crate::codegen::SCALE_MODULE | crate::codegen::GEN_MODULE)))
 }
 
 /// Adds a function's signature to the globals; returns its index.
@@ -3059,6 +3061,16 @@ pub fn declarations(program: &Program) -> Result<String, CompileError> {
     impls.sort();
     out.extend(impls);
     Ok(out.join("\n") + "\n")
+}
+
+/// The error for an input of a `for` test whose type has no `Arbitrary`
+/// (see `crate::lower_for_tests`, which calls `gen_input` for each).
+fn for_input_error(callee: &str, ty: &str) -> Option<String> {
+    (callee == "gen_input").then(|| {
+        format!(
+            "a `for` test's inputs are made from their types, and {ty} does not implement 'Arbitrary', which says how; add `impl Arbitrary for {ty} {{ ... }}`"
+        )
+    })
 }
 
 /// The error for a value of type `n` that markup (SPEC §10.4) cannot hold,
@@ -4329,7 +4341,9 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                                 ),
                             );
                         }
-                        if let Some(m) = markup_value_error(&callee.name, &n) {
+                        if let Some(m) = markup_value_error(&callee.name, &n)
+                            .or_else(|| for_input_error(&callee.name, &n))
+                        {
                             return self.err(span, m);
                         }
                         let hint = if matches!(self.types.kind(args[i]), TyKind::Param(_)) {
@@ -6085,6 +6099,10 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             }
             _ if markup_value_error(&callee.name, &n).is_some() => {
                 let m = markup_value_error(&callee.name, &n).unwrap_or_default();
+                self.err(span, m)
+            }
+            _ if for_input_error(&callee.name, &n).is_some() => {
+                let m = for_input_error(&callee.name, &n).unwrap_or_default();
                 self.err(span, m)
             }
             _ => {

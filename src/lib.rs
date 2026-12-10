@@ -286,6 +286,7 @@ fn check_program_with(
         },
         _ => true,
     });
+    lower_for_tests(&mut program);
     // The file names an error's provenance shows (SPEC §5): `config.ayu:12`.
     let names: Vec<String> = files
         .iter()
@@ -309,6 +310,58 @@ fn check_program_with(
     before(&mut typed);
     phase("perceus", || perceus::optimize(&mut typed));
     Ok(typed)
+}
+
+/// Makes each `for` test's inputs (SPEC §12.2) the first lines of its body:
+/// `test "t" for xs: Array[Int] { ... }` is run as `test "t" { let xs:
+/// Array[Int] = gen_input("xs"); ... }`, which the prelude's `Arbitrary`
+/// makes of the choices `ayu test` gives (see `runtime::testing`).
+pub fn lower_for_tests(program: &mut ast::Program) {
+    use ast::{Expr, ExprKind, Stmt};
+    for item in &mut program.items {
+        let ast::Item::Fn(f) = item else { continue };
+        if f.test.is_none() || f.params.is_empty() {
+            continue;
+        }
+        let mut stmts: Vec<Stmt> = std::mem::take(&mut f.params)
+            .into_iter()
+            .map(|p| Stmt::Let {
+                value: Expr {
+                    kind: ExprKind::Call(
+                        "gen_input".into(),
+                        vec![Expr {
+                            kind: ExprKind::Str(p.name.clone()),
+                            span: p.span,
+                        }],
+                    ),
+                    span: p.span,
+                },
+                name: p.name,
+                mutable: false,
+                ty: Some(p.ty),
+                span: p.span,
+            })
+            .collect();
+        let span = f.body.span;
+        let body = std::mem::replace(
+            &mut f.body,
+            Expr {
+                kind: ExprKind::Unit,
+                span,
+            },
+        );
+        let tail = match body.kind {
+            ExprKind::Block(b) => {
+                stmts.extend(b.stmts);
+                b.tail
+            }
+            _ => Some(Box::new(body)),
+        };
+        f.body = Expr {
+            kind: ExprKind::Block(ast::Block { stmts, tail, span }),
+            span,
+        };
+    }
 }
 
 /// The program as the type checker sees it: with the prelude's items, and

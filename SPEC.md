@@ -2686,7 +2686,10 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
     what it lists is checked when the list is rewritten, not in every run: what the solver
     proves depends on its version (through the invariants inferred with it), and a proof
     once found stays valid for the same sources.
-    `AYU_BLESS=1 cargo test --test std_proofs -- --ignored` rewrites it.
+    `AYU_BLESS=1 cargo test --test std_proofs -- --ignored` rewrites it, keeping the lines
+    of each package whose hash is unchanged (a goal near the solver's time limit would
+    otherwise come and go with every rewrite); `AYU_BLESS=fresh` proves every package again,
+    after a change to the verifier.
   - `ayu check --json --verify` adds the goals to the JSON report (§7.3), and exits 1
     if any might fail:
 
@@ -3693,8 +3696,10 @@ Ordinary builds do not include the shim and pay nothing for it.
     function that reads `var text = so_far.text` out of the struct it is given, adds to
     the text and gives back a struct with it, called once for each of n parts, takes
     time in proportion to n instead of n², as does `acc = Acc { text: acc.text.concat(part), n: acc.n + 1 }` in a loop
-    (a `String`, `Bytes` and an `Array` all grow in place). For the object to be owned, a parameter whose field goes into a variable
-    that is assigned again, or to `set`, `push` or `pop`, is not borrowed (see below).
+    (a `String`, `Bytes` and an `Array` all grow in place). For the object to be owned, a parameter whose field goes to `set`, `push`
+    or `pop`, or into a variable that is assigned again or given to one of them
+    (`var items = a.items`, then `Acc { items: items.push(x), ... }`), is not borrowed
+    (see below; `tests/updated_field.rs`).
     The same holds for a part a pattern takes out: in `match held { Some(a) => a.push(x),
     ... }`, and in `let Bag { items, n } = bag` followed by `items.push(x)`, the
     parameter matched on is owned, so the `match` takes it apart and the part is the only
@@ -3777,7 +3782,8 @@ Ordinary builds do not include the shim and pay nothing for it.
     nothing. Inspecting means a `match` (unless an arm reuses the memory, or changes in
     place a part its pattern binds: both need ownership), a field read (unless the field goes straight to a function that owns
     it, as `self.tree` above, or to `set`, `push` or `pop`, or into a variable that is
-    assigned again: then the object is owned, so that the field can move out of it),
+    assigned again or given to one of those: then the object is owned, so that the
+    field can move out of it),
     `len()`, a comparison of strings (`compare`, `<`, `==`, `!=`), a read of a byte of
     one (as the prelude's hash of a string does: so hashing a key of a `Map` and looking for it count nothing), or
     passing it on to another borrowed parameter;
@@ -6295,9 +6301,11 @@ front end, so it reports the same errors as `check` and the same findings as `li
   above) is checked with the other files of its directory, which are one package, and an
   error in another file is reported on that file. A file elsewhere is checked alone.
 - **Go to definition** and **find references**, for functions, methods, variables,
-  parameters, types and variants. A call is followed to the function the type checker
-  chose, so `a.len()` goes to the `len` of `a`'s type; a type or a variant is found by
-  its name.
+  parameters, types, variants and struct fields. A call is followed to the function the
+  type checker chose, so `a.len()` goes to the `len` of `a`'s type, and a field read, a
+  struct literal or a struct pattern to the field of its struct (`p.x` and `q.x` are
+  two fields when `p` and `q` are of two types); a type or a variant is found by its
+  name.
 - **Hover**: a function's signature as the compiler reads it, with its capabilities
   (`with Net`) and its `requires` and `ensures`; a type's declaration; the line that
   declares a variable, and the type the checker gave it (`xs: Array[Int]`), which the
@@ -6317,7 +6325,7 @@ Not yet:
   `fmt` *(later)*
 - completion that respects capabilities: only functions callable under the current
   `with` clause are offered *(later)*
-- the type of any expression on hover, and definitions of struct fields *(later)*
+- the type of any expression on hover *(later)*
 - typed holes (§7.3): hovering `?name` shows the expected type, the allowed effects and
   the bindings in scope, and a code action asks `fill` to fill it in *(later)*
 - text an editor has not saved *(later)*
@@ -7421,9 +7429,11 @@ sum a list    15.36 µs    2.6%          1          8        14611
     in a function value, and not in a function the bench calls. `measure` is an
     expression of type `()`, and a name like any other where a block cannot follow it
     (`if measure { ... }`).
-- **Rounds.** `ayu bench` first runs the body once, and from each run's time works out how
-  many rounds the next should take, until a run takes long enough (as Go's `testing`
-  does). It then takes `--samples N` runs of that many rounds (5), which together take
+- **Rounds.** `ayu bench` first runs the body once to warm up, unmeasured, then once
+  more, and from each run's time works out how many rounds the next should take, until a
+  run takes long enough (as Go's `testing` does). A single round that takes long enough
+  is run once more before it decides, so that one pause of the machine does not leave a
+  fast body at one round. It then takes `--samples N` runs of that many rounds (5), which together take
   about `--time MS` (1000), and reports the median. `±` is half the range of the middle
   half of the samples, as a share of the median: a difference smaller than that says
   nothing. Each run is a fresh instance of the module, so the preparation runs again
@@ -9488,9 +9498,12 @@ Options:
 - **A field is an option** of its name with `-` for `_` (`dry_run` is `--dry-run`), and
   its type says how it is given: a `Bool` is a flag, with no value; an `Option` may
   be left out; an `Array` may be given again, or not at all; any other is required,
-  once. A value is `--name value` or `--name=value`; one that begins with `--` is not
-  taken as a value, and after `--` every argument is positional. A field's type, or its
-  items', implements `args.Value`: `String` and `Int` do, and a program's own type may.
+  once. A value is `--name value` or `--name=value`, or with a short letter `-j 4`,
+  `-j=4` or `-j4`; one that begins with `--` is not taken as a value, and after `--`
+  every argument is positional. Short letters may be written together, as getopt reads
+  them: `-xvf a.tar` is `-x -v -f a.tar`, and where a letter takes a value the rest of
+  the word is it (`-xfa.tar`). A field's type, or its items', implements `args.Value`:
+  `String`, `Int` and `Float` do, and a program's own type may.
 - **`@arg(...)`** says what the type cannot (§4): before a field, `positional` (in
   order: those given once, then one that may be left out, then one `Array` that takes
   the rest), `short: "j"` and `help: "..."`; before the struct, `name` (the program's
@@ -9552,8 +9565,8 @@ Options:
 
   Options before the command (`tool --verbose upload`) are not read *(later)*: an
   option is the command's.
-- Not yet *(later)*: shell completion, short options written together (`-abc`), and a `Float` value. Settings that may also come
-  from the environment are `std/config`'s.
+- Not yet *(later)*: shell completion. Settings that may also come from the environment
+  are `std/config`'s.
 - Other languages: Rust's clap derives the same from a struct, with `#[arg(...)]`;
   Go's `flag` and Python's `argparse` are told each option by code.
 

@@ -932,8 +932,27 @@ fn operation(op: BinOp, a: Iv, b: Iv) -> Option<Operation> {
         _ => return None,
     };
     if let Some((lo, hi)) = range {
+        let mut value = Iv::clamp(lo, hi);
+        // A product by a constant is a multiple of it: of the values an
+        // `Int` can hold, the last ones are not (`i * 64` is at most
+        // `MAX - 63`, so adding 63 to it cannot overflow).
+        if op == BinOp::Mul
+            && let Some(c) = [a, b].into_iter().find(|x| x.lo == x.hi).map(|x| x.lo)
+            && c != 0
+            && c != i64::MIN
+            && let Some(iv) = value
+        {
+            let c = (c as i128).abs();
+            let lo = (iv.lo as i128).div_euclid(c) * c;
+            let lo = if lo < iv.lo as i128 { lo + c } else { lo };
+            let hi = (iv.hi as i128).div_euclid(c) * c;
+            value = (lo <= hi).then_some(Iv {
+                lo: lo as i64,
+                hi: hi as i64,
+            });
+        }
         return Some(Operation {
-            value: Iv::clamp(lo, hi),
+            value,
             no_overflow: Iv::fits(lo, hi),
             nonzero: true,
         });

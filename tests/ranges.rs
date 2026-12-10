@@ -458,6 +458,118 @@ pub fn labelled(n: Int) -> Int {{
     assert!(outcome(&on, "grows", &[64]).is_err());
 }
 
+/// A product by a constant is a multiple of it, so the last values an `Int`
+/// holds are not among its results: `i * 64` is at most `MAX - 63`, and the
+/// sum with an index below 64 has no check (the index of element `j` of row
+/// `i`). One value further, the check stays.
+#[test]
+fn a_product_by_a_constant_is_a_multiple_of_it() {
+    let src = "
+pub fn slot(i: Int, j: Int) -> Int {
+  if j < 0 || j >= 64 { return 0 }
+  i * 64 + j
+}
+pub fn slot_past(i: Int, j: Int) -> Int {
+  if j < 0 || j > 64 { return 0 }
+  i * 64 + j
+}
+pub fn slot_before(i: Int, j: Int) -> Int {
+  if j < 0 || j >= 64 { return 0 }
+  i * 64 - j
+}
+pub fn turned(i: Int, j: Int) -> Int {
+  if j < 0 || j >= 8 { return 0 }
+  j + -8 * i
+}
+pub fn by_three(i: Int, j: Int) -> Int {
+  if j < 0 || j > 1 { return 0 }
+  i * 3 + j
+}
+pub fn by_three_past(i: Int, j: Int) -> Int {
+  if j < 0 || j > 2 { return 0 }
+  i * 3 + j
+}
+pub fn under_three(i: Int, j: Int) -> Int {
+  if j < 0 || j > 2 { return 0 }
+  i * 3 - j
+}
+pub fn under_three_past(i: Int, j: Int) -> Int {
+  if j < 0 || j > 3 { return 0 }
+  i * 3 - j
+}
+pub fn rows(n: Int) -> Int {
+  var total = 0
+  for j in 0..64 {
+    total = total.wrapping_add(n * 64 + j)
+  }
+  total
+}
+";
+    let (on, off) = (build(src, true), build(src, false));
+    // Each product keeps its check; of the sums and differences, those that
+    // can pass the end of an `Int` do. (`MAX` is one more than a multiple of
+    // 3 and `MIN` two less than one. `MIN` is a multiple of 64.)
+    let expected = [
+        "by_three 20:5 *",
+        "by_three_past 24:5 *",
+        "by_three_past 24:9 +",
+        "rows 37:34 *",
+        "slot 4:5 *",
+        "slot_before 12:10 -",
+        "slot_before 12:5 *",
+        "slot_past 8:10 +",
+        "slot_past 8:5 *",
+        "turned 16:10 *",
+        "under_three 28:5 *",
+        "under_three_past 32:5 *",
+        "under_three_past 32:9 -",
+    ];
+    let mut kept = checked(&on);
+    kept.sort();
+    assert_eq!(kept, expected, "the checks kept");
+    let (on, off) = (Runner::new(&on).unwrap(), Runner::new(&off).unwrap());
+    let mut rows: Vec<i64> = EDGES.to_vec();
+    for d in [64, 8, 3] {
+        for edge in [i64::MAX / d, i64::MIN / d] {
+            rows.extend([edge - 1, edge, edge + 1, -edge]);
+        }
+    }
+    for name in [
+        "slot",
+        "slot_past",
+        "slot_before",
+        "turned",
+        "by_three",
+        "by_three_past",
+        "under_three",
+        "under_three_past",
+    ] {
+        for &i in &rows {
+            for j in [-1, 0, 1, 2, 3, 7, 8, 63, 64, 65] {
+                assert_eq!(
+                    outcome(&on, name, &[i, j]),
+                    outcome(&off, name, &[i, j]),
+                    "{name}({i}, {j})"
+                );
+            }
+        }
+    }
+    for &i in &rows {
+        assert_eq!(
+            outcome(&on, "rows", &[i]),
+            outcome(&off, "rows", &[i]),
+            "rows({i})"
+        );
+    }
+    // The largest row has its last element, and the next row fails at the
+    // product.
+    assert_eq!(
+        outcome(&on, "slot", &[i64::MAX / 64, 63]),
+        Ok(Some(i64::MAX))
+    );
+    assert!(outcome(&on, "slot", &[i64::MAX / 64 + 1, 0]).is_err());
+}
+
 /// What the bit methods give is bounded (`n.bit_and(255)` is in [0, 255]),
 /// and a shift whose amount is known to be 0 to 63 has no check.
 #[test]

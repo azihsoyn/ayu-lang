@@ -81,6 +81,69 @@ fn view(m: Model) -> html.Html[Msg] =
 pub fn main() -> html.App[Model, Msg] with Dom = html.program((Model { items: [item(1), item(2), item(3)], selected: 0, next: 4, loud: false, clicks: 0 }, []), update, view)
 "#;
 
+// The shapes the first does not have: `let`s in `view`, typing, checkboxes,
+// keys, a loop without keys over `enumerate`, `$if`.
+const FORM: &str = r#"
+import "std/html"
+
+struct Row derives Eq {
+  text: String
+  done: Bool
+}
+
+struct Form {
+  rows: Array[Row]
+  draft: String
+  show_done: Bool
+  pressed: Int
+}
+
+enum Msg {
+  Typed(String)
+  Add
+  Check(Int, Bool)
+  ShowDone(Bool)
+  Drop(Int)
+  Escape
+}
+
+fn update(f: Form, msg: Msg) -> Form = match msg {
+  Typed(t) => Form { rows: f.rows, draft: t, show_done: f.show_done, pressed: f.pressed }
+  Add => if f.draft == "" { f } else { Form { rows: f.rows.push(Row { text: f.draft, done: false }), draft: "", show_done: f.show_done, pressed: f.pressed + 1 } }
+  Check(i, on) => Form { rows: match f.rows.get(i) { Some(r) => f.rows.set(i, Row { text: r.text, done: on }), None => f.rows }, draft: f.draft, show_done: f.show_done, pressed: f.pressed }
+  ShowDone(on) => Form { rows: f.rows, draft: f.draft, show_done: on, pressed: f.pressed }
+  Drop(i) => Form { rows: f.rows.enumerate().filter(fn(p: (Int, Row)) -> Bool { p.0 != i }).map(fn(p: (Int, Row)) -> Row { p.1 }), draft: f.draft, show_done: f.show_done, pressed: f.pressed }
+  Escape => Form { rows: f.rows, draft: "", show_done: f.show_done, pressed: f.pressed + 1 }
+}
+
+fn view(f: Form) -> html.Html[Msg] {
+  let open = f.rows.filter(fn(r: Row) -> Bool { !r.done }).len()
+  let title = "${open} open of ${f.rows.len()}"
+  <section>
+    <h2>${title}</h2>
+    <input value=${f.draft} oninput=${Typed} onkeydown=${html.key("Enter", Add)} onkeydown=${html.key("Escape", Escape)} />
+    <label><input type="checkbox" oncheck=${ShowDone} />show done</label>
+    <p>
+      $if f.show_done {
+        <span>showing done, ${f.pressed} keys</span>
+      } else {
+        <b>hiding done</b>
+      }
+    </p>
+    <ol>
+      $for (i, r) in f.rows.enumerate() {
+        <li class=${if r.done { "done" } else { "" }}>
+          <input type="checkbox" oncheck=${fn(on: Bool) -> Msg { Check(i, on) }} />
+          <button onclick=${Drop(i)}>${r.text} ${if f.show_done || !r.done { "shown" } else { "hidden" }}</button>
+        </li>
+      }
+    </ol>
+  </section>
+}
+
+pub fn main() -> html.App[Form, Msg] with Dom = html.app(Form { rows: [], draft: "", show_done: false, pressed: 0 }, update, view)
+"#;
+
 const DRIVE: &str = r#"
 import { start } from "./plain/ayu.js";
 import { readFileSync } from "node:fs";
@@ -104,8 +167,8 @@ class Node_ {
   removeAttribute(name) { delete this.attrs[name]; }
   addEventListener(kind, f) { (this.listeners[kind] ??= []).push(f); }
   // An event goes up from its target, as a browser's does.
-  fire(kind) {
-    const e = { type: kind, target: this, preventDefault() {} };
+  fire(kind, key) {
+    const e = { type: kind, target: this, key, preventDefault() {} };
     for (let n = this; n; n = n.parentNode) for (const f of n.listeners[kind] ?? []) f(e);
   }
 }
@@ -115,42 +178,69 @@ globalThis.document = {
 };
 const html = (n) => n.tag === undefined
   ? n.data
-  : `<${n.tag}${Object.keys(n.attrs).sort().map((k) => ` ${k}="${n.attrs[k]}"`).join("")}>${n.childNodes.map(html).join("")}</${n.tag}>`;
-const clickable = (n, out = []) => {
-  // (The page itself listens for a derived page's events.)
-  if ((n.listeners.click && n.tag !== "main") || n.__ayuOn?.click) out.push(n);
-  for (const c of n.childNodes) if (c.tag !== undefined) clickable(c, out);
+  : `<${n.tag}${Object.keys(n.attrs).sort().map((k) => ` ${k}="${n.attrs[k]}"`).join("")}${n.value === undefined ? "" : ` .value="${n.value}"`}>${n.childNodes.map(html).join("")}</${n.tag}>`;
+// Each element's events, and the element: the page itself listens for a
+// derived page's.
+const events = (n, out = []) => {
+  const kinds = n.__ayuOn ? Object.keys(n.__ayuOn) : n.tag === "main" ? [] : Object.keys(n.listeners);
+  for (const k of kinds.sort()) out.push([n, k]);
+  for (const c of n.childNodes) if (c.tag !== undefined) events(c, out);
   return out;
 };
+const clickable = (n) => events(n).filter(([_, k]) => k === "click").map(([n]) => n);
 const plain = new Node_("main");
 const derived = new Node_("main");
 await start(readFileSync(new URL("./plain/app.wasm", import.meta.url)), plain);
 await start(readFileSync(new URL("./derived/app.wasm", import.meta.url)), derived);
 // The derived page's events are heard on the page, by address: it is derived.
-const isDerived = clickable(derived).every((n) => n.__ayuOn?.click !== undefined);
+const isDerived = events(derived).length > 0 && events(derived).every(([n]) => n.__ayuOn !== undefined);
 let seed = 11;
 const rand = (n) => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n; };
 let steps = 0;
 let same = html(plain) === html(derived);
 while (same && steps < 400) {
-  const a = clickable(plain);
-  const b = clickable(derived);
-  if (a.length !== b.length) { same = false; break; }
+  const a = events(plain);
+  const b = events(derived);
+  if (a.length !== b.length || a.some(([_, k], i) => b[i][1] !== k)) { same = false; break; }
   const i = rand(a.length);
-  a[i].fire("click");
-  b[i].fire("click");
+  const kind = a[i][1];
+  // What the event says: a word typed, a box checked or not, a key.
+  const word = ["", "milk", "eggs", "tea"][rand(4)];
+  const checked = rand(2) === 1;
+  const key = ["Enter", "Escape", "a"][rand(3)];
+  for (const [n] of [a[i], b[i]]) {
+    if (kind === "input") n.value = word;
+    if (kind === "change") { n.type = "checkbox"; n.checked = checked; }
+    n.fire(kind, key);
+  }
   steps++;
   same = html(plain) === html(derived);
 }
 if (!same) {
   console.log(`after ${steps} clicks:\n${html(plain)}\n${html(derived)}`);
 } else {
-  console.log(`${isDerived} ${steps} ${plain.childNodes[0].childNodes[0].childNodes[0].data}`);
+  console.log(`${isDerived} ${steps} ${html(plain).length}`);
 }
 "#;
 
 #[test]
 fn a_derived_page_is_the_page_view_draws_after_every_event() {
+    commutes("rows", APP);
+}
+
+#[test]
+fn a_derived_form_is_the_page_view_draws_after_every_event() {
+    commutes("form", FORM);
+}
+
+#[test]
+fn the_todo_example_derived_is_the_page_view_draws() {
+    commutes("todo", include_str!("../examples/todo/main.ayu"));
+}
+
+/// Builds `app` with and without derived updates and drives both with the
+/// same 400 random events.
+fn commutes(label: &str, app_src: &str) {
     if std::process::Command::new("node")
         .arg("--version")
         .output()
@@ -159,7 +249,7 @@ fn a_derived_page_is_the_page_view_draws_after_every_event() {
         eprintln!("node is not installed: not running the web app");
         return;
     }
-    let dir = std::env::temp_dir().join(format!("ayu-derived-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("ayu-derived-{label}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     for (name, features) in [
         ("plain", r#"["markup"]"#),
@@ -175,7 +265,7 @@ fn a_derived_page_is_the_page_view_draws_after_every_event() {
         )
         .unwrap();
         let app = src.join("app.ayu");
-        std::fs::write(&app, APP).unwrap();
+        std::fs::write(&app, app_src).unwrap();
         let out = dir.join(name);
         let (ok, _, err) = ayu_cli(&[
             "build",

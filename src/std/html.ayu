@@ -497,9 +497,13 @@ pub fn dispatch[S, M](app: App[S, M], handler: Int) -> App[S, M] with Dom {
   if handler == -6 {
     return match app.derived {
       Some(d) => match dom_value().split_once("\n") {
-        Some((event, at)) => {
+        Some((event, rest)) => {
+          let (at, said) = match rest.split_once("\n") {
+            Some(p) => p
+            None => (rest, "")
+          }
           let ask = d.root.message
-          match ask(app.state, at.split("\t"), event) {
+          match ask(app.state, at.split("\t"), event, said) {
             Some(msg) => step(app, msg)
             None => app
           }
@@ -902,6 +906,9 @@ pub struct Pressed[M] {
 // `key` (as the browser names it) pressed in the element sends `msg`.
 pub fn key[M](key: String, msg: M) -> Pressed[M] = Pressed { key: key, msg: msg }
 
+// (An experiment.) `p`'s message, if `key` is its key.
+pub fn pressed[M](p: Pressed[M], key: String) -> Option[M] = if p.key == key { Some(p.msg) } else { None }
+
 // What markup's `onkeydown=${p}` is read into: `on_key` of what `p` says.
 pub fn on_keydown[M](p: Pressed[M]) -> Attr[M] = OnKey(p.key, p.msg)
 
@@ -1112,8 +1119,9 @@ pub struct Part[E, M] {
   // Writes what changed between two environments, as operations. `changed`:
   // the bits that may differ; `parent`: the address of the element it is in.
   patch: fn(E, E, Int, String, String) with Dom
-  // The message of `event` at the address `segs` (the rest of it, from here).
-  message: fn(E, Array[String], String) -> Option[M]
+  // The message of `event` at the address `segs` (the rest of it, from
+  // here), with what the event says (an input's value, a key's name).
+  message: fn(E, Array[String], String, String) -> Option[M]
 }
 
 // An attribute, worked out from the environment.
@@ -1169,7 +1177,7 @@ pub fn key_of[K: KeyValue](k: K) -> String = k.key_text()
 // An element, numbered `site` in the template. `addressed`: whether
 // operations reach it (it has an event, or something that changes).
 // `events`: each event's name, and its message, worked out when it happens.
-pub fn d_element[E, M](site: Int, tag: String, addressed: Bool, statics: Array[(String, String)], events: Array[(String, fn(E) -> M)], attrs: Array[DAttr[E, M]], children: Array[DChild[E, M]]) -> Part[E, M] {
+pub fn d_element[E, M](site: Int, tag: String, addressed: Bool, statics: Array[(String, String)], events: Array[(String, fn(E, String) -> Option[M])], attrs: Array[DAttr[E, M]], children: Array[DChild[E, M]]) -> Part[E, M] {
   let site_text = "${site}"
   var reads = 0
   for a in attrs {
@@ -1286,11 +1294,14 @@ pub fn d_element[E, M](site: Int, tag: String, addressed: Bool, statics: Array[(
       }
     }
   }
-  let message = fn(e: E, segs: Array[String], event: String) -> Option[M] {
+  let message = fn(e: E, segs: Array[String], event: String, said: String) -> Option[M] {
     if segs.len() == 1 && segs.get(0) == Some(site_text) {
       for (ev, make) in events {
         if ev == event {
-          return Some(make(e))
+          match make(e, said) {
+            Some(m) => return Some(m)
+            None => {}
+          }
         }
       }
     }
@@ -1298,7 +1309,7 @@ pub fn d_element[E, M](site: Int, tag: String, addressed: Bool, statics: Array[(
       match c {
         DPart(p) => {
           let ask = p.message
-          match ask(e, segs, event) {
+          match ask(e, segs, event, said) {
             Some(m) => return Some(m)
             None => {}
           }
@@ -1317,16 +1328,25 @@ pub fn d_element[E, M](site: Int, tag: String, addressed: Bool, statics: Array[(
 // element; `equal`, for a type with `Eq`, whether an element is as it was;
 // `touched`, for the fields `join_bits` the body reads as `x == state.field`,
 // whether an element's `x` is the field's old or new value.
-pub fn d_each[E, T, M](site: Int, list_reads: Int, items: Int, item: Int, equal: Option[fn(T, T) -> Bool], join_bits: Int, touched: Option[fn(E, E, T) -> Bool], list: fn(E) -> Array[T], key: fn((E, T)) -> String, body: Part[(E, T), M]) -> Part[E, M] {
+pub fn d_each[E, T, M](site: Int, list_reads: Int, items: Int, item: Int, equal: Option[fn(T, T) -> Bool], join_bits: Int, touched: Option[fn(E, E, T) -> Bool], list: fn(E) -> Array[T], key_of_item: Option[fn((E, T)) -> String], body: Part[(E, T), M]) -> Part[E, M] {
+  // Without a key, an element is known by where it is.
+  let keyed = key_of_item.is_some()
+  let key = match key_of_item {
+    Some(k) => k
+    None => fn(p: (E, T)) -> String { "" }
+  }
+  let key_at = fn(e: E, x: T, i: Int) -> String { if keyed { key((e, x)) } else { "${i}" } }
   let body_reads = body.reads
   let reads = list_reads.bit_or(body_reads.bit_and(item.bit_not()))
   let site_text = "${site}"
   let create = fn(e: E, at: String, unused: String) with Dom {
     let here = join_at(at, site_text)
     let make = body.create
+    var i = 0
     for x in list(e) {
-      let k = key((e, x))
+      let k = key_at(e, x, i)
       make((e, x), join_at(here, k), k)
+      i = i + 1
     }
   }
   let patch = fn(e0: E, e1: E, changed: Int, at: String, parent: String) with Dom {
@@ -1340,12 +1360,12 @@ pub fn d_each[E, T, M](site: Int, list_reads: Int, items: Int, item: Int, equal:
         var old_at: Map[String, Int] = Map.new()
         var i = 0
         for x in olds {
-          old_at = old_at.insert(key((e0, x)), i)
+          old_at = old_at.insert(key_at(e0, x, i), i)
           i = i + 1
         }
         var keys: Array[String] = []
         for x in news {
-          keys = keys.push(key((e1, x)))
+          keys = keys.push(key_at(e1, x, keys.len()))
         }
         // The old elements, in their order, then perhaps new ones: those are
         // appended. Otherwise the list is given again by its keys.
@@ -1387,7 +1407,9 @@ pub fn d_each[E, T, M](site: Int, list_reads: Int, items: Int, item: Int, equal:
         }
         // The elements' parts change if the elements may have, and only
         // those of elements not equal to what they were.
-        let inner = if changed.bit_and(items) != 0 { changed.bit_or(item) } else { changed }
+        // (Without keys, an element is its place's: any change of the list
+        // may change it.)
+        let inner = if !keyed || changed.bit_and(items) != 0 { changed.bit_or(item) } else { changed }
         if inner.bit_and(body_reads) != 0 {
           var n = 0
           for x in news {
@@ -1424,7 +1446,7 @@ pub fn d_each[E, T, M](site: Int, list_reads: Int, items: Int, item: Int, equal:
           }
           if go {
             match olds.get(n) {
-              Some(old) => fix((e0, old), (e1, x), changed, join_at(here, key((e1, x))), parent)
+              Some(old) => fix((e0, old), (e1, x), changed, join_at(here, key_at(e1, x, n)), parent)
               None => {}
             }
           }
@@ -1433,14 +1455,16 @@ pub fn d_each[E, T, M](site: Int, list_reads: Int, items: Int, item: Int, equal:
       }
     }
   }
-  let message = fn(e: E, segs: Array[String], event: String) -> Option[M] {
+  let message = fn(e: E, segs: Array[String], event: String, said: String) -> Option[M] {
     if segs.len() >= 2 && segs.get(0) == Some(site_text) {
       let k = segs.get(1).unwrap_or("")
       let ask = body.message
+      var i = 0
       for x in list(e) {
-        if key((e, x)) == k {
-          return ask((e, x), rest_of(segs, 2), event)
+        if key_at(e, x, i) == k {
+          return ask((e, x), rest_of(segs, 2), event, said)
         }
+        i = i + 1
       }
     }
     None

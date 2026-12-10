@@ -1,15 +1,15 @@
 //! Derived updates (an experiment, the experimental feature `updates`).
 //!
-//! For an app made by `html.program(init, update, view)` whose `view` is
-//! markup, the compiler works out from the source which fields of the state
-//! each part of the page reads, and which fields each arm of `update` can
-//! change. It writes the page as parts (`std/html`'s `d_element`, `d_each`)
-//! with those reads, and a function from a message to what it changes; the
-//! app then updates only the parts that read what a message changed, without
-//! building or comparing the page. Where the source is of a shape it does not
-//! know, it leaves the app as it is.
+//! For an app made by `html.program(init, update, view)` or `html.app(...)`
+//! whose `view` is markup, the compiler works out from the source which
+//! fields of the state each part of the page reads, and which fields each arm
+//! of `update` can change. It writes the page as parts (`std/html`'s
+//! `d_element`, `d_each`) with those reads, and a function from a message to
+//! what it changes; the app then updates only the parts that read what a
+//! message changed, without building or comparing the page. Where the source
+//! is of a shape it does not know, it leaves the app as it is.
 
-use crate::ast::{Block, Expr, ExprKind, FnDecl, Item, Stmt, TypeExpr};
+use crate::ast::{Block, Expr, ExprKind, FnDecl, Item, Pattern, PatternKind, Stmt, TypeExpr};
 use crate::{lexer, parser};
 
 /// Where the bits of a list field's elements start: field `i`'s is
@@ -21,17 +21,25 @@ fn item_bit(d: usize) -> u64 {
     1 << (40 + d)
 }
 
+fn show() -> bool {
+    std::env::var_os("AYU_SHOW_UPDATES").is_some()
+}
+
 /// Adds the derived page to the app `main` returns, if it can.
 pub fn add(items: &mut Vec<Item>) {
-    if let Some((generated, main_at)) = derive(items) {
-        let Item::Fn(main) = &mut items[main_at] else {
-            unreachable!("main is a function")
-        };
-        wrap_program(&mut main.body);
-        if std::env::var_os("AYU_SHOW_UPDATES").is_some() {
-            eprintln!("main: {:?}", main.body.kind);
+    match derive(items) {
+        Ok((generated, main_at)) => {
+            let Item::Fn(main) = &mut items[main_at] else {
+                unreachable!("main is a function")
+            };
+            wrap_program(&mut main.body);
+            items.extend(generated);
         }
-        items.extend(generated);
+        Err(why) => {
+            if show() {
+                eprintln!("updates: not derived: {why}");
+            }
+        }
     }
 }
 
@@ -55,16 +63,18 @@ fn plain(e: &Expr) -> &Expr {
 }
 
 fn is_program(e: &Expr) -> bool {
-    matches!(&e.kind, ExprKind::Call(n, args) if n == "std/html.program" && args.len() == 3)
+    matches!(&e.kind, ExprKind::Call(n, args)
+        if (n == "std/html.program" || n == "std/html.app") && args.len() == 3)
 }
 
-/// The `html.program(init, update, view)` in `e`.
-fn find_program(e: &Expr) -> Option<(String, String)> {
-    if let ExprKind::Call(_, args) = &e.kind
+/// The `html.program(init, update, view)` in `e`: `update`, `view`, and
+/// whether `update` returns commands too.
+fn find_program(e: &Expr) -> Option<(String, String, bool)> {
+    if let ExprKind::Call(n, args) = &e.kind
         && is_program(e)
         && let (ExprKind::Var(u), ExprKind::Var(v)) = (&args[1].kind, &args[2].kind)
     {
-        return Some((u.clone(), v.clone()));
+        return Some((u.clone(), v.clone(), n == "std/html.program"));
     }
     children(e).into_iter().find_map(find_program)
 }
@@ -101,6 +111,33 @@ fn type_text(t: &TypeExpr) -> Option<String> {
     }
 }
 
+/// A pattern of names, `_` and tuples, as written, with the names it binds.
+fn pattern_text(p: &Pattern, names: &mut Vec<String>) -> Option<String> {
+    match &p.kind {
+        PatternKind::Wild => Some("_".to_string()),
+        PatternKind::Bind(n) => {
+            names.push(n.clone());
+            Some(n.clone())
+        }
+        PatternKind::Ctor(t, ps) if t.starts_with("Tuple") => {
+            let parts: Option<Vec<String>> = ps.iter().map(|p| pattern_text(p, names)).collect();
+            Some(format!("({})", parts?.join(", ")))
+        }
+        _ => None,
+    }
+}
+
+/// The names of std/html whose values are events.
+const EVENTS: &[&str] = &[
+    "std/html.On",
+    "std/html.OnInput",
+    "std/html.OnCheck",
+    "std/html.on_keydown",
+];
+
+/// Generated source, or why the shape is not known.
+type Out = Result<String, String>;
+
 struct Gen {
     state: String,
     state_type: String,
@@ -112,13 +149,20 @@ struct Gen {
     /// The program's structs that derive `Eq`: a loop over one skips the
     /// elements equal to what they were.
     eq_types: Vec<String>,
+    /// `view`'s `let`s before its markup: name, hole, what it reads.
+    lets: Vec<(String, usize, u64)>,
+    /// The program's functions that return a page, whose events a hole
+    /// could not reach.
+    html_fns: Vec<String>,
 }
 
-/// A loop the code is in: its element's name and type.
+/// A loop the code is in: its element's pattern, the names it binds, and its
+/// type when it is known.
 #[derive(Clone)]
 struct Loop {
-    var: String,
-    ty: String,
+    pat: String,
+    names: Vec<String>,
+    ty: Option<String>,
 }
 
 impl Gen {
@@ -147,13 +191,39 @@ impl Gen {
         }
     }
 
+    /// `ayu_hole(n)` for `e`, after the `let`s of `view` it uses.
     fn hole(&mut self, e: &Expr) -> String {
+        let mut used = Vec::new();
+        self.lets_in(e, &mut used);
         self.holes.push(e.clone());
-        format!("ayu_hole({})", self.holes.len() - 1)
+        let n = self.holes.len() - 1;
+        let mut out = String::new();
+        for (i, (name, h, _)) in self.lets.iter().enumerate() {
+            if used.contains(&i) {
+                out.push_str(&format!("let {name} = ayu_hole({h})\n "));
+            }
+        }
+        out.push_str(&format!("ayu_hole({n})"));
+        out
     }
 
-    /// The bits `e` reads: a field of the state, the whole state, or a
-    /// loop's element.
+    /// The `let`s of `view` that `e` uses, and those they use.
+    fn lets_in(&self, e: &Expr, used: &mut Vec<usize>) {
+        if let ExprKind::Var(v) = &e.kind
+            && let Some(i) = self.lets.iter().rposition(|(n, _, _)| n == v)
+            && !used.contains(&i)
+        {
+            used.push(i);
+            let value = self.holes[self.lets[i].1].clone();
+            self.lets_in(&value, used);
+        }
+        for c in children(e) {
+            self.lets_in(c, used);
+        }
+    }
+
+    /// The bits `e` reads: a field of the state, the whole state, a `let`
+    /// of `view`, or a loop's element.
     fn reads(&self, e: &Expr, loops: &[Loop]) -> u64 {
         match &e.kind {
             ExprKind::Field(inner, f) => {
@@ -168,13 +238,17 @@ impl Gen {
                 self.reads(inner, loops)
             }
             ExprKind::Var(v) => {
+                if let Some(d) = loops.iter().rposition(|l| l.names.contains(v)) {
+                    return item_bit(d + 1);
+                }
                 if *v == self.state {
                     return self.all_fields();
                 }
-                loops
+                self.lets
                     .iter()
-                    .position(|l| l.var == *v)
-                    .map_or(0, |d| item_bit(d + 1))
+                    .rev()
+                    .find(|(n, _, _)| n == v)
+                    .map_or(0, |(_, _, r)| *r)
             }
             _ => children(e)
                 .into_iter()
@@ -182,51 +256,75 @@ impl Gen {
         }
     }
 
-    /// The environment's type and how a closure takes it apart, at `loops`.
-    fn env(&self, loops: &[Loop]) -> (String, String) {
-        let mut ty = self.state_type.clone();
+    /// The environment's type, if every loop's is known, and how a closure
+    /// takes it apart, at `loops`.
+    fn env(&self, loops: &[Loop]) -> (Option<String>, String) {
+        let mut ty = Some(self.state_type.clone());
         let mut pat = self.state.clone();
         for l in loops {
-            ty = format!("({ty}, {})", l.ty);
-            pat = format!("({pat}, {})", l.var);
+            ty = match (ty, &l.ty) {
+                (Some(t), Some(lt)) => Some(format!("({t}, {lt})")),
+                _ => None,
+            };
+            pat = format!("({pat}, {})", l.pat);
         }
         (ty, pat)
     }
 
-    /// A closure of the environment returning `ret`, with `body`.
-    fn closure(&self, loops: &[Loop], ret: &str, body: &str) -> String {
+    /// A closure of the environment (and `extra` parameters) returning
+    /// `ret` (if given), with `body`.
+    fn closure(&self, loops: &[Loop], extra: &str, ret: Option<&str>, body: &str) -> String {
         let (ty, pat) = self.env(loops);
+        let ret = ret.map(|r| format!(" -> {r}")).unwrap_or_default();
         if loops.is_empty() {
-            format!("fn({}: {ty}) -> {ret} {{ {body} }}", self.state)
+            format!(
+                "fn({}: {}{extra}){ret} {{\n {body}\n}}",
+                self.state, self.state_type
+            )
         } else {
-            format!("fn(ayu_env: {ty}) -> {ret} {{\n let {pat} = ayu_env\n {body}\n}}")
+            let param = match ty {
+                Some(t) => format!("ayu_env: {t}"),
+                None => "ayu_env".to_string(),
+            };
+            format!("fn({param}{extra}){ret} {{\n let {pat} = ayu_env\n {body}\n}}")
         }
     }
 
-    /// The part for the markup element `e`; `key`, for the element of a
-    /// loop's body, its key.
-    fn element(&mut self, e: &Expr, loops: &[Loop], key: Option<&Expr>) -> Option<String> {
+    /// Whether `e` may make events the derived page cannot reach: an event
+    /// written in it, or a call of a function that makes a page.
+    fn has_events(&self, e: &Expr) -> bool {
+        let here = match &e.kind {
+            ExprKind::Ctor(c, _) | ExprKind::Call(c, _) => {
+                EVENTS.contains(&c.as_str()) || self.html_fns.contains(c)
+            }
+            ExprKind::Apply(..) => true,
+            _ => false,
+        };
+        here || children(e).into_iter().any(|c| self.has_events(c))
+    }
+
+    /// The part for the markup element `e`.
+    fn element(&mut self, e: &Expr, loops: &[Loop]) -> Out {
         let ExprKind::Call(n, args) = &e.kind else {
-            return None;
+            return Err("an element that is not markup".into());
         };
         if n != "std/html.element" || args.len() != 3 {
-            return None;
+            return Err(format!("{n} in place of an element"));
         }
         let (ExprKind::Str(tag), ExprKind::List(attrs), ExprKind::List(parts)) =
             (&args[0].kind, &args[1].kind, &args[2].kind)
         else {
-            return None;
+            return Err("an element of an unknown shape".into());
         };
         let site = self.sites;
         self.sites += 1;
         let m = self.msg_type.clone();
         let attr_ret = format!("Option[html.Attr[{m}]]");
+        let event_ret = format!("Option[{m}]");
         let mut addressed = false;
         let mut attr_parts = Vec::new();
         let mut statics = Vec::new();
         let mut events = Vec::new();
-        // The loop gives its element's key.
-        let _ = key;
         for a in attrs {
             // `name="text"`: written once, not worked out.
             if let ExprKind::Ctor(some, inner) = &a.kind
@@ -254,43 +352,72 @@ impl Gen {
                 statics.push(format!("({n:?}, {v:?})"));
                 continue;
             }
-            let reads = match &a.kind {
+            // An event: its name, and its message, worked out when it happens
+            // from what the event says (`ayu_value`).
+            let event = match &a.kind {
                 ExprKind::Ctor(some, inner) if some == "Some" && inner.len() == 1 => {
                     match &inner[0].kind {
-                        ExprKind::Ctor(c, _) if c == "std/html.Prop" => self.reads(a, loops),
-                        // An event's message is worked out when it happens.
-                        ExprKind::Ctor(c, args) if c == "std/html.On" => {
-                            let [
+                        ExprKind::Ctor(c, args) if c == "std/html.On" => match args.as_slice() {
+                            [
                                 Expr {
                                     kind: ExprKind::Str(ev),
                                     ..
                                 },
                                 msg,
-                            ] = args.as_slice()
-                            else {
-                                return None;
-                            };
-                            if !literal(ev) {
-                                return None;
+                            ] if literal(ev) => {
+                                let h = self.hole(msg);
+                                Some((ev.clone(), format!("Some({h})")))
                             }
-                            addressed = true;
-                            let hole = self.hole(msg);
-                            events.push(format!("({ev:?}, {})", self.closure(loops, &m, &hole)));
-                            continue;
+                            _ => return Err("an event of a name worked out".into()),
+                        },
+                        ExprKind::Ctor(c, args) if c == "std/html.OnInput" && args.len() == 1 => {
+                            let h = self.hole(&args[0]);
+                            Some((
+                                "input".to_string(),
+                                format!("let ayu_make = {{\n {h}\n }}\n Some(ayu_make(ayu_value))"),
+                            ))
                         }
-                        _ => return None,
+                        ExprKind::Ctor(c, args) if c == "std/html.OnCheck" && args.len() == 1 => {
+                            let h = self.hole(&args[0]);
+                            Some((
+                                "change".to_string(),
+                                format!(
+                                    "let ayu_make = {{\n {h}\n }}\n Some(ayu_make(ayu_value == \"true\"))"
+                                ),
+                            ))
+                        }
+                        ExprKind::Call(c, args)
+                            if c == "std/html.on_keydown" && args.len() == 1 =>
+                        {
+                            let h = self.hole(&args[0]);
+                            Some((
+                                "keydown".to_string(),
+                                format!("html.pressed({{\n {h}\n }}, ayu_value)"),
+                            ))
+                        }
+                        ExprKind::Ctor(c, _) if c == "std/html.Prop" => None,
+                        _ => return Err("an attribute of an unknown shape".into()),
                     }
                 }
-                ExprKind::Call(c, _) if c == "std/html.attr_of" => self.reads(a, loops),
-                _ => return None,
+                ExprKind::Call(c, _) if c == "std/html.attr_of" => None,
+                _ => return Err("an attribute of an unknown shape".into()),
             };
+            if let Some((ev, body)) = event {
+                addressed = true;
+                events.push(format!(
+                    "({ev:?}, {})",
+                    self.closure(loops, ", ayu_value: String", Some(&event_ret), &body)
+                ));
+                continue;
+            }
+            let reads = self.reads(a, loops);
             if reads != 0 {
                 addressed = true;
             }
             let hole = self.hole(a);
             attr_parts.push(format!(
                 "html.DAttr {{ reads: {reads}, value: {} }}",
-                self.closure(loops, &attr_ret, &hole)
+                self.closure(loops, "", Some(&attr_ret), &hole)
             ));
         }
         let nodes_ret = format!("Array[html.Html[{m}]]");
@@ -298,34 +425,48 @@ impl Gen {
         for p in parts {
             match &p.kind {
                 ExprKind::List(xs) if xs.len() == 1 => match &xs[0].kind {
-                    ExprKind::Ctor(c, t)
-                        if c == "std/html.Text"
-                            && matches!(t.as_slice(), [Expr { kind: ExprKind::Str(x), .. }] if literal(x)) =>
-                    {
-                        let [
+                    ExprKind::Ctor(c, t) if c == "std/html.Text" => match t.as_slice() {
+                        [
                             Expr {
                                 kind: ExprKind::Str(text),
                                 ..
                             },
-                        ] = t.as_slice()
-                        else {
-                            unreachable!()
-                        };
-                        child_parts.push(format!("html.DText({text:?})"));
-                    }
-                    ExprKind::Ctor(c, _) if c == "std/html.Text" => {
-                        let hole = self.hole(p);
-                        child_parts.push(format!(
-                            "html.DHole(0, {})",
-                            self.closure(loops, &nodes_ret, &hole)
-                        ));
-                    }
+                        ] if literal(text) => {
+                            child_parts.push(format!("html.DText({text:?})"));
+                        }
+                        _ => {
+                            let reads = self.reads(p, loops);
+                            if reads != 0 {
+                                addressed = true;
+                            }
+                            let hole = self.hole(p);
+                            child_parts.push(format!(
+                                "html.DHole({reads}, {})",
+                                self.closure(loops, "", Some(&nodes_ret), &hole)
+                            ));
+                        }
+                    },
                     _ => {
-                        let el = self.element(&xs[0], loops, None)?;
+                        let el = self.element(&xs[0], loops)?;
                         child_parts.push(format!("html.DPart({el})"));
                     }
                 },
-                ExprKind::Call(c, xs) if c == "std/html.nodes" && xs.len() == 1 => {
+                ExprKind::Call(c, xs) if c == "std/html.each" && xs.len() == 2 => {
+                    // The loop must be all the element holds: its operations
+                    // name the element.
+                    if parts.len() != 1 {
+                        return Err("a $for beside other content".into());
+                    }
+                    addressed = true;
+                    child_parts.push(format!("html.DPart({})", self.each(&xs[0], &xs[1], loops)?));
+                }
+                // A value, `$if` or `$match`: worked out again, and the
+                // element drawn again if it is not one text, when what it
+                // reads changes. Its events could not be reached.
+                _ => {
+                    if self.has_events(p) {
+                        return Err("events inside a value, $if or $match".into());
+                    }
                     let reads = self.reads(p, loops);
                     if reads != 0 {
                         addressed = true;
@@ -333,22 +474,12 @@ impl Gen {
                     let hole = self.hole(p);
                     child_parts.push(format!(
                         "html.DHole({reads}, {})",
-                        self.closure(loops, &nodes_ret, &hole)
+                        self.closure(loops, "", Some(&nodes_ret), &hole)
                     ));
                 }
-                ExprKind::Call(c, xs) if c == "std/html.each" && xs.len() == 2 => {
-                    // The loop must be all the element holds: its operations
-                    // name the element.
-                    if parts.len() != 1 {
-                        return None;
-                    }
-                    addressed = true;
-                    child_parts.push(format!("html.DPart({})", self.each(&xs[0], &xs[1], loops)?));
-                }
-                _ => return None,
             }
         }
-        Some(format!(
+        Ok(format!(
             "html.d_element({site}, {tag:?}, {addressed}, [{}], [{}], [{}], [{}])",
             statics.join(", "),
             events.join(", "),
@@ -357,96 +488,149 @@ impl Gen {
         ))
     }
 
-    /// `$for x in list key k { <element> }`.
-    fn each(&mut self, list: &Expr, lambda: &Expr, loops: &[Loop]) -> Option<String> {
-        // The list is a field of the state, of a type written `Array[T]`.
-        let ExprKind::Field(of, field) = &list.kind else {
-            return None;
-        };
-        if !matches!(&of.kind, ExprKind::Var(v) if *v == self.state) {
-            return None;
-        }
-        let field_at = self.fields.iter().position(|(n, _)| n == field)?;
-        let (_, fty) = &self.fields[field_at];
-        let TypeExpr::Named(arr, targs, _) = fty else {
-            return None;
-        };
-        if arr != "Array" || targs.len() != 1 {
-            return None;
-        }
-        let item_ty = type_text(&targs[0])?;
+    /// `$for pattern in list [key k] { <element> }`.
+    fn each(&mut self, list: &Expr, lambda: &Expr, loops: &[Loop]) -> Out {
         let ExprKind::Lambda { params, body, .. } = &lambda.kind else {
-            return None;
+            return Err("a $for of an unknown shape".into());
         };
-        let [(var, None, _)] = params.as_slice() else {
-            return None;
+        let [(param, None, _)] = params.as_slice() else {
+            return Err("a $for of an unknown shape".into());
         };
-        // `html.keyed(k, { html.children([[<element>]]) })`.
-        let ExprKind::Call(keyed, kargs) = &plain(body).kind else {
-            return None;
+        // A pattern is matched in the body: `match param { pattern => ... }`.
+        let mut names = Vec::new();
+        let (pat, body) = match &plain(body).kind {
+            ExprKind::Match(on, arms)
+                if param.starts_with(parser::PARAM_PREFIX)
+                    && matches!(&on.kind, ExprKind::Var(v) if v == param)
+                    && arms.len() == 1 =>
+            {
+                let pat = pattern_text(&arms[0].pat, &mut names)
+                    .ok_or("a $for pattern of an unknown shape")?;
+                (pat, &arms[0].body)
+            }
+            _ => {
+                names.push(param.clone());
+                (param.clone(), &**body)
+            }
         };
-        if keyed != "std/html.keyed" || kargs.len() != 2 {
-            return None;
-        }
-        let ExprKind::Call(ch, cargs) = &plain(&kargs[1]).kind else {
-            return None;
+        // `html.keyed(k, { html.children([[<element>]]) })`, or the children.
+        let (key, content) = match &plain(body).kind {
+            ExprKind::Call(keyed, kargs) if keyed == "std/html.keyed" && kargs.len() == 2 => {
+                (Some(&kargs[0]), &kargs[1])
+            }
+            _ => (None, body),
+        };
+        let ExprKind::Call(ch, cargs) = &plain(content).kind else {
+            return Err("a $for body of an unknown shape".into());
         };
         if ch != "std/html.children" || cargs.len() != 1 {
-            return None;
+            return Err("a $for body of an unknown shape".into());
         }
-        let ExprKind::List(body_parts) = &cargs[0].kind else {
-            return None;
+        let el = match &cargs[0].kind {
+            ExprKind::List(parts) => match parts.as_slice() {
+                [
+                    Expr {
+                        kind: ExprKind::List(els),
+                        ..
+                    },
+                ] if els.len() == 1 => &els[0],
+                _ => return Err("a $for body that is not one element".into()),
+            },
+            _ => return Err("a $for body of an unknown shape".into()),
         };
-        let [only] = body_parts.as_slice() else {
-            return None;
+        // The element type, when the list is a field written `Array[T]`.
+        let field_at = match &list.kind {
+            ExprKind::Field(of, field) if matches!(&of.kind, ExprKind::Var(v) if *v == self.state) => {
+                self.fields.iter().position(|(n, _)| n == field)
+            }
+            _ => None,
         };
-        let ExprKind::List(els) = &only.kind else {
-            return None;
-        };
-        let [el] = els.as_slice() else {
-            return None;
-        };
+        let item_ty = self.item_type(list);
         let site = self.sites;
         self.sites += 1;
         let list_reads = self.reads(list, loops);
         let mut inner = loops.to_vec();
         inner.push(Loop {
-            var: var.clone(),
+            pat: pat.clone(),
+            names: names.clone(),
             ty: item_ty.clone(),
         });
         let list_hole = self.hole(list);
-        let list_fn = self.closure(loops, &format!("Array[{item_ty}]"), &list_hole);
-        let key_hole = self.hole(&kargs[0]);
-        let key_fn = self.closure(&inner, "String", &format!("html.key_of({key_hole})"));
+        let list_ret = item_ty.as_ref().map(|t| format!("Array[{t}]"));
+        let list_fn = self.closure(loops, "", list_ret.as_deref(), &list_hole);
+        let key_fn = match key {
+            Some(k) => {
+                let h = self.hole(k);
+                format!(
+                    "Some({})",
+                    self.closure(&inner, "", Some("String"), &format!("html.key_of({h})"))
+                )
+            }
+            None => "None".to_string(),
+        };
         let first_hole = self.holes.len();
-        let body = self.element(el, &inner, Some(&kargs[0]))?;
+        let body = self.element(el, &inner)?;
         // A field the body reads only as `x == state.field` (x reading the
         // element alone): when only it changes, only the elements whose `x`
         // is its old or new value are worked out again.
-        let (join_bits, touched) = match self.join(first_hole, &inner) {
-            Some((field, x)) if loops.is_empty() => {
+        let (join_bits, touched) = match (self.join(first_hole, &inner), &item_ty) {
+            (Some((field, x)), Some(t)) if loops.is_empty() => {
                 let hole = self.hole(&x);
                 let s = &self.state_type;
-                let at = self.fields.iter().position(|(n, _)| *n == field)?;
+                let at = self
+                    .fields
+                    .iter()
+                    .position(|(n, _)| *n == field)
+                    .ok_or("a join on no field")?;
                 (
                     1u64 << at,
                     format!(
-                        "Some(fn(ayu_old: {s}, ayu_new: {s}, {var}: {item_ty}) -> Bool {{\n let ayu_x = {hole}\n ayu_x == ayu_old.{field} || ayu_x == ayu_new.{field}\n}})"
+                        "Some(fn(ayu_old: {s}, ayu_new: {s}, {pat}: {t}) -> Bool {{\n let ayu_x = {{\n {hole}\n }}\n ayu_x == ayu_old.{field} || ayu_x == ayu_new.{field}\n}})"
                     ),
                 )
             }
             _ => (0, "None".to_string()),
         };
         let bit = item_bit(inner.len());
-        let items = 1u64 << (ITEMS + field_at);
-        let same = if self.eq_types.contains(&item_ty) {
-            format!("Some(fn(a: {item_ty}, b: {item_ty}) -> Bool {{ a == b }})")
-        } else {
-            "None".to_string()
+        // The elements may change when the field's do, or, for a list worked
+        // out from the state, when anything it reads does.
+        let items = match field_at {
+            Some(i) => 1u64 << (ITEMS + i),
+            None => list_reads | ((list_reads & ((1 << ITEMS) - 1)) << ITEMS),
         };
-        Some(format!(
+        let same = match &item_ty {
+            Some(t) if self.eq_types.contains(t) => {
+                format!("Some(fn(a: {t}, b: {t}) -> Bool {{ a == b }})")
+            }
+            _ => "None".to_string(),
+        };
+        Ok(format!(
             "html.d_each({site}, {list_reads}, {items}, {bit}, {same}, {join_bits}, {touched}, {list_fn}, {key_fn}, {body})"
         ))
+    }
+
+    /// The type of the elements of `list`, when it is a field of the state
+    /// written `Array[T]`, or such a field through `enumerate`, `filter`,
+    /// `reverse`, `sort_by` ...
+    fn item_type(&self, list: &Expr) -> Option<String> {
+        match &plain(list).kind {
+            ExprKind::Field(of, field) if matches!(&of.kind, ExprKind::Var(v) if *v == self.state) =>
+            {
+                let i = self.fields.iter().position(|(n, _)| n == field)?;
+                match &self.fields[i].1 {
+                    TypeExpr::Named(arr, targs, _) if arr == "Array" && targs.len() == 1 => {
+                        type_text(&targs[0])
+                    }
+                    _ => None,
+                }
+            }
+            ExprKind::Method(recv, m, _) => match m.as_str() {
+                "enumerate" => Some(format!("(Int, {})", self.item_type(recv)?)),
+                "filter" | "reverse" | "sort" | "sort_by" | "take" | "skip" => self.item_type(recv),
+                _ => None,
+            },
+            _ => None,
+        }
     }
 
     /// The one field of the state the holes from `first` read, each time as
@@ -489,7 +673,13 @@ impl Gen {
                 }
             }
         }
-        if field_of(e).is_some() || matches!(&e.kind, ExprKind::Var(v) if *v == self.state) {
+        // The state read otherwise, directly or through a `let`.
+        let through_let = matches!(&e.kind, ExprKind::Var(v)
+            if self.lets.iter().any(|(n, _, r)| n == v && *r != 0));
+        if field_of(e).is_some()
+            || through_let
+            || matches!(&e.kind, ExprKind::Var(v) if *v == self.state)
+        {
             *other = true;
             return;
         }
@@ -520,7 +710,7 @@ impl Gen {
             ExprKind::Var(v) if *v == self.state => 0,
             ExprKind::StructLit(_, fs) => {
                 let mut out = 0;
-                for (i, (name, _)) in self.fields.iter().enumerate() {
+                for (i, (name, ty)) in self.fields.iter().enumerate() {
                     let value = fs.iter().find(|(n, _, _)| n == name).map(|(_, v, _)| v);
                     let same = value.is_some_and(|v| {
                         matches!(&v.kind, ExprKind::Field(of, f)
@@ -528,7 +718,8 @@ impl Gen {
                     });
                     if !same {
                         out |= 1 << i;
-                        if !value.is_some_and(|v| self.keeps_items(v, name)) {
+                        let list = matches!(ty, TypeExpr::Named(a, _, _) if a == "Array");
+                        if list && !value.is_some_and(|v| self.keeps_items(v, name)) {
                             out |= 1 << (ITEMS + i);
                         }
                     }
@@ -549,41 +740,59 @@ impl Gen {
     }
 }
 
-/// The items to add, and where `main` is; `None` where the app is not of a
+/// The items to add, and where `main` is; why not, where the app is not of a
 /// shape this knows.
-fn derive(items: &[Item]) -> Option<(Vec<Item>, usize)> {
+fn derive(items: &[Item]) -> Result<(Vec<Item>, usize), String> {
     let main_at = items
         .iter()
-        .position(|i| matches!(i, Item::Fn(f) if f.name == "main" && f.owner.is_none()))?;
+        .position(|i| matches!(i, Item::Fn(f) if f.name == "main" && f.owner.is_none()))
+        .ok_or("no main")?;
     let Item::Fn(main) = &items[main_at] else {
-        return None;
+        unreachable!("main is a function")
     };
-    let (update_name, view_name) = find_program(&main.body)?;
-    let view = find_fn(items, &view_name)?;
-    let update = find_fn(items, &update_name)?;
+    let (update_name, view_name, commands) =
+        find_program(&main.body).ok_or("main makes no html.program(init, update, view)")?;
+    let view = find_fn(items, &view_name).ok_or("view is not a function")?;
+    let update = find_fn(items, &update_name).ok_or("update is not a function")?;
     let [state] = view.params.as_slice() else {
-        return None;
+        return Err("view takes more than the state".into());
     };
-    let state_type = type_text(&state.ty)?;
+    let state_type = type_text(&state.ty).ok_or("a state type of an unknown shape")?;
     let Some(TypeExpr::Named(html, margs, _)) = &view.ret else {
-        return None;
+        return Err("view returns no html.Html".into());
     };
     if html != "std/html.Html" || margs.len() != 1 {
-        return None;
+        return Err("view returns no html.Html".into());
     }
-    let msg_type = type_text(&margs[0])?;
-    let fields = items.iter().find_map(|i| match i {
-        Item::Struct(s) if s.name == state_type && s.generics.is_empty() => Some(
-            s.fields
-                .iter()
-                .map(|f| (f.name.clone(), f.ty.clone()))
-                .collect::<Vec<_>>(),
-        ),
-        _ => None,
-    })?;
+    let msg_type = type_text(&margs[0]).ok_or("a message type of an unknown shape")?;
+    let fields = items
+        .iter()
+        .find_map(|i| match i {
+            Item::Struct(s) if s.name == state_type && s.generics.is_empty() => Some(
+                s.fields
+                    .iter()
+                    .map(|f| (f.name.clone(), f.ty.clone()))
+                    .collect::<Vec<_>>(),
+            ),
+            _ => None,
+        })
+        .ok_or("the state is not a struct of the program")?;
     if fields.len() > ITEMS {
-        return None;
+        return Err("a state of too many fields".into());
     }
+    let html_fns = items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Fn(f)
+                if f.ret
+                    .as_ref()
+                    .is_some_and(|t| format!("{t:?}").contains("std/html.Html")) =>
+            {
+                Some(f.name.clone())
+            }
+            _ => None,
+        })
+        .collect();
     let mut g = Gen {
         state: state.name.clone(),
         state_type: state_type.clone(),
@@ -602,50 +811,72 @@ fn derive(items: &[Item]) -> Option<(Vec<Item>, usize)> {
                 _ => None,
             })
             .collect(),
+        lets: Vec::new(),
+        html_fns,
     };
-    let root = g.element(plain(&view.body), &[], None)?;
+    // `view`: `let`s, then the markup.
+    let markup = match &view.body.kind {
+        ExprKind::Block(b) => {
+            for st in &b.stmts {
+                let Stmt::Let { name, value, .. } = st else {
+                    return Err("a statement in view that is not a let".into());
+                };
+                let reads = g.reads(value, &[]);
+                g.holes.push(value.clone());
+                g.lets.push((name.clone(), g.holes.len() - 1, reads));
+            }
+            plain(b.tail.as_deref().ok_or("view ends without markup")?)
+        }
+        _ => &view.body,
+    };
+    let root = g.element(markup, &[])?;
     // `update`: a `match` on the message, each arm's value the new state.
     let [ustate, umsg] = update.params.as_slice() else {
-        return None;
+        return Err("update takes other than the state and a message".into());
     };
     let ExprKind::Match(on, arms) = &plain(&update.body).kind else {
-        return None;
+        return Err("update is not a match on the message".into());
     };
     if !matches!(&on.kind, ExprKind::Var(v) if *v == umsg.name) {
-        return None;
+        return Err("update is not a match on the message".into());
+    }
+    // A guard reads the state too: what an arm changes is not the message's.
+    if arms.iter().any(|a| a.guard.is_some()) {
+        return Err("an arm of update with a guard".into());
     }
     let ug = Gen {
         state: ustate.name.clone(),
-        ..Gen {
-            state: String::new(),
-            state_type: String::new(),
-            msg_type: String::new(),
-            fields: g.fields.clone(),
-            holes: Vec::new(),
-            sites: 0,
-            eq_types: Vec::new(),
-        }
+        state_type: String::new(),
+        msg_type: String::new(),
+        fields: g.fields.clone(),
+        holes: Vec::new(),
+        sites: 0,
+        eq_types: Vec::new(),
+        lets: Vec::new(),
+        html_fns: Vec::new(),
     };
-    let masks: Vec<u64> = arms.iter().map(|a| ug.changes(&a.body)).collect();
+    let masks: Vec<u64> = arms
+        .iter()
+        .map(|a| {
+            if commands {
+                ug.changes(&a.body)
+            } else {
+                ug.state_changes(&a.body)
+            }
+        })
+        .collect();
     let src = format!(
         "import \"std/html\"\n\
          fn ayu_derived_view() -> html.Part[{state_type}, {msg_type}] = {root}\n\
          fn ayu_changes(ayu_msg: {msg_type}) -> Int = 0\n\
          fn ayu_derive(ayu_app: html.App[{state_type}, {msg_type}]) -> html.App[{state_type}, {msg_type}] with Dom = ayu_app.derived(ayu_derived_view(), ayu_changes)\n"
     );
-    if std::env::var_os("AYU_SHOW_UPDATES").is_some() {
+    if show() {
         eprintln!("{src}\nchanges by arm: {masks:?}");
     }
-    let tokens = lexer::lex(&src).ok()?;
-    let program = match parser::parse(tokens, &src) {
-        Ok(p) => p,
-        Err(e) => {
-            if std::env::var_os("AYU_SHOW_UPDATES").is_some() {
-                eprintln!("the derived page does not parse: {e:?}");
-            }
-            return None;
-        }
-    };
+    let tokens = lexer::lex(&src).map_err(|e| format!("the derived page does not lex: {e:?}"))?;
+    let program = parser::parse(tokens, &src)
+        .map_err(|e| format!("the derived page does not parse: {e:?}"))?;
     let mut out = program.items;
     for item in &mut out {
         let Item::Fn(f) = item else { continue };
@@ -659,7 +890,7 @@ fn derive(items: &[Item]) -> Option<(Vec<Item>, usize)> {
                 .zip(&masks)
                 .map(|(a, m)| crate::ast::Arm {
                     pat: a.pat.clone(),
-                    guard: a.guard.clone(),
+                    guard: None,
                     body: Expr {
                         kind: ExprKind::Int(*m as i64),
                         span,
@@ -677,13 +908,9 @@ fn derive(items: &[Item]) -> Option<(Vec<Item>, usize)> {
                 ),
                 span,
             };
-            // A guard reads the state too: then every arm changes all.
-            if arms.iter().any(|a| a.guard.is_some()) {
-                return None;
-            }
         }
     }
-    Some((out, main_at))
+    Ok((out, main_at))
 }
 
 /// Puts the holes in place of `ayu_hole(n)`.

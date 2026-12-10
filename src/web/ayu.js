@@ -425,7 +425,12 @@ export function hostImports(print = console.log, view = null, eprint = console.e
         // events, sent back with the address.
         else if (n === "ayu:at") top().at = str(value);
         else if (n.startsWith("ayu:on:")) top().events[n.slice(7)] = "@";
-        else top().attrs[n] = str(value);
+        else {
+          top().attrs[n] = str(value);
+          // An operation's element, found now: what the operation draws may
+          // take its address.
+          if (n === "at" && top().tag === "ayu:op") top().target = view?.at?.get(top().attrs.at);
+        }
       },
       on: (event, handler) => {
         top().events[str(event)] = Number(handler);
@@ -661,7 +666,7 @@ function applyOps(mount, ops, view) {
   const at = (view.at ??= new Map());
   for (const op of ops) {
     const { do: what, at: where } = op.attrs;
-    const node = at.get(where);
+    const node = op.target ?? at.get(where);
     switch (what) {
       case "begin":
         break;
@@ -807,12 +812,28 @@ function delegate(node, events, view) {
       for (let n = e.target; n && n !== mount; n = n.parentNode) {
         if (n.__ayuOn?.[kind] !== undefined) {
           if (kind === "submit") e.preventDefault();
-          view.dispatch(-6, `${kind}\n${n.__ayuAt}`);
+          view.dispatch(-6, `${kind}\n${n.__ayuAt}\n${said(kind, e)}`);
           return;
         }
       }
     });
   }
+}
+
+/**
+ * What an event says: whether a checkbox is checked, the key, or the value
+ * of what was edited.
+ */
+function said(kind, e) {
+  const target = e.target;
+  const checkable = kind === "change" && /^(checkbox|radio)$/i.test(target?.type ?? "");
+  return checkable
+    ? String(Boolean(target.checked))
+    : kind === "keydown"
+      ? e.key
+      : typeof target?.value === "string"
+        ? target.value
+        : "";
 }
 
 /** Points the element's events at their handlers, listening once per kind. */
@@ -831,18 +852,7 @@ function listen(node, events, view) {
       if (kind === "submit") e.preventDefault();
       // What the event says: whether a checkbox is checked, the key, or
       // the value of what was edited.
-      const target = e.target;
-      const checkable = kind === "change" && /^(checkbox|radio)$/i.test(target?.type ?? "");
-      const value = checkable
-        ? String(Boolean(target.checked))
-        : kind === "keydown"
-          ? e.key
-          : typeof target?.value === "string"
-            ? target.value
-            : "";
-      // A derived page's event: its name and address.
-      if (typeof handler === "string") view.dispatch(-6, `${kind}\n${node.__ayuAt}`);
-      else view.dispatch(handler, value);
+      view.dispatch(handler, said(kind, e));
     });
   }
 }

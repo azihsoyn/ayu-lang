@@ -2,6 +2,7 @@
 name = "ayu-playground"
 version = "0.1.0"
 edition = "2024"
+license = "MIT OR Apache-2.0"
 publish = false
 description = "The Ayu compiler as a WebAssembly module, for the site's playground"
 

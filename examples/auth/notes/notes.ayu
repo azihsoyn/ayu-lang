@@ -1,0 +1,50 @@
+// The notes of every tenant, and the only ways to them. A function here takes
+// the proof of what it needs: there is no `all()` that a handler could call
+// by mistake.
+import "auth"
+import "std/http"
+import "std/json"
+
+pub struct Note derives Eq, Show, Json {
+  id: Int
+  text: String
+}
+
+pub struct NoteAt derives Json {
+  id: Int
+}
+
+pub struct Count derives Eq, Show, Json {
+  notes: Int
+}
+
+// (tenant, note)
+fn stored() -> List[(Int, Note)] = [
+  (10, Note { id: 1, text: "mend the net" }),
+  (10, Note { id: 2, text: "wade upstream" }),
+  (20, Note { id: 3, text: "check the weir" }),
+]
+
+fn of_tenant(tenant: Int) -> List[Note] =
+  stored().filter(fn(entry: (Int, Note)) -> Bool { entry.0 == tenant }).map(fn(entry: (Int, Note)) -> Note { entry.1 })
+
+// A member sees their tenant's notes: the tenant is the member's, not a
+// number that the request gives.
+pub fn mine(as: auth.Member) -> List[Note] = of_tenant(as.tenant())
+
+// Only an admin removes one, and only one of their tenant.
+pub fn remove(as: auth.Admin, id: Int) -> Result[(), http.Error] =
+  match of_tenant(as.tenant()).find(fn(n: Note) -> Bool { n.id == id }) {
+    Some(_) => Ok(())
+    None => Err(http.error(404, "there is no note ${id}"))
+  }
+
+// Across tenants: its type says so.
+pub fn count_all() -> Count with auth.AllTenants = Count { notes: stored().len() }
+
+// The API.
+pub fn list_notes() -> http.Endpoint[auth.Token, List[Note]] = http.get("/notes")
+
+pub fn remove_note() -> http.Endpoint[(auth.Token, http.Path[NoteAt]), ()] = http.delete("/notes/:id").no_content()
+
+pub fn count_notes() -> http.Endpoint[auth.Token, Count] = http.get("/admin/count")

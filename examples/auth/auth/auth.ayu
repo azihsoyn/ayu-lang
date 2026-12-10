@@ -1,0 +1,80 @@
+// Who asks, and what they may do. Nothing here is the language's or the
+// standard library's: it is how this program is written. What the language
+// gives is that the checks cannot be skipped:
+//
+// - `Member` and `Admin` are opaque, so only this package makes one. A function
+//   that takes an `Admin` can only be called after `auth.admin` said yes.
+// - The token is a `Secret` and an email is `PII`: neither reaches a log.
+// - `AllTenants` is a capability, so the functions that see every tenant's data
+//   say so in their types, and `ayu caps` lists them.
+import "std/http"
+
+// The token of a request, from its `Authorization` header. It is read where
+// the endpoint's other parts are (`http.Sent`), so an endpoint that takes a
+// `Token` answers 401 by itself when there is none.
+pub opaque struct Token {
+  text: Secret[String]
+}
+
+impl http.Sent for Token {
+  fn read(req: http.Request, at: http.Route) -> Result[Token, http.Error] = match req.header("Authorization") {
+    Some(value) => if value.starts_with("Bearer ") {
+      Ok(Token { text: Secret.new(value.slice(7, value.len())) })
+    } else {
+      Err(http.error(401, "the Authorization header is not a Bearer token"))
+    }
+    None => Err(http.error(401, "sign in first"))
+  }
+}
+
+pub struct User derives Show {
+  id: Int
+  tenant: Int
+  admin: Bool
+  email: PII[String]
+}
+
+// One who signed in, and one who is an admin of their tenant.
+pub opaque struct Member {
+  user: User
+}
+
+pub opaque struct Admin {
+  user: User
+}
+
+// (A real server verifies a signature, or asks a database: then these need
+// the capabilities for that, and nothing else here changes.)
+fn users() -> List[(String, User)] = [
+  ("token-of-ami", User { id: 1, tenant: 10, admin: true, email: PII.new("ami@river.example") }),
+  ("token-of-ben", User { id: 2, tenant: 10, admin: false, email: PII.new("ben@river.example") }),
+  ("token-of-cho", User { id: 3, tenant: 20, admin: true, email: PII.new("cho@lake.example") }),
+]
+
+fn user_of(token: Token) -> Result[User, http.Error] {
+  let text = token.text.expose()
+  match users().find(fn(entry: (String, User)) -> Bool { entry.0 == text }) {
+    Some(entry) => Ok(entry.1)
+    None => Err(http.error(401, "the token is not one of ours"))
+  }
+}
+
+pub fn member(token: Token) -> Result[Member, http.Error] = Ok(Member { user: user_of(token)? })
+
+pub fn admin(token: Token) -> Result[Admin, http.Error] {
+  let user = user_of(token)?
+  if user.admin { Ok(Admin { user: user }) } else { Err(http.error(403, "only an admin may do this")) }
+}
+
+impl Member {
+  pub fn tenant(self) -> Int = self.user.tenant
+  pub fn who(self) -> User = self.user
+}
+
+impl Admin {
+  pub fn tenant(self) -> Int = self.user.tenant
+  pub fn who(self) -> User = self.user
+}
+
+// What a function that reads across tenants needs.
+pub capability AllTenants

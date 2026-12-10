@@ -1,0 +1,78 @@
+// Who may do what, written with what the language has: opaque types for the
+// proof that a check ran, `Secret` and `PII` for what must not be shown, and
+// a capability for what crosses tenants. (`auth/auth.ayu` says how.)
+//
+//   ayu run examples/auth/main.ayu
+//   curl localhost:8080/notes                                              (401)
+//   curl localhost:8080/notes -H 'Authorization: Bearer token-of-ben'      (their tenant's notes)
+//   curl -X DELETE localhost:8080/notes/1 -H 'Authorization: Bearer token-of-ben'   (403)
+//   curl -X DELETE localhost:8080/notes/3 -H 'Authorization: Bearer token-of-ami'   (404: another tenant's)
+//   ayu caps examples/auth/main.ayu                                        (which functions cross tenants)
+import "auth"
+import "notes"
+import "std/http"
+
+fn list(token: auth.Token) -> Result[List[notes.Note], http.Error] = Ok(notes.mine(auth.member(token)?))
+
+// `notes.remove` takes an `Admin`, and only `auth.admin` makes one: leaving
+// the check out does not compile.
+fn remove((token, http.Path(at)): (auth.Token, http.Path[notes.NoteAt])) -> Result[(), http.Error] with Stdio {
+  let admin = auth.admin(token)?
+  notes.remove(admin, at.id)?
+  print(written_down(admin.who(), "removed note ${at.id}"))
+  Ok(())
+}
+
+// What is kept of who did what. It says who, without their email: `Show` of
+// `PII` is `***`.
+fn written_down(who: auth.User, what: String) -> String = "${what}: ${who}"
+
+fn count(token: auth.Token) -> Result[notes.Count, http.Error] with auth.AllTenants {
+  let _ = auth.admin(token)?
+  Ok(notes.count_all())
+}
+
+fn app(req: http.Request) -> http.Response with Stdio, auth.AllTenants =
+  http.router(req)
+    .handle(notes.list_notes(), list)
+    .handle(notes.remove_note(), remove)
+    .handle(notes.count_notes(), count)
+    .response()
+
+pub fn main() with Net, Spawn, Stdio, auth.AllTenants {
+  print("listening on http://localhost:8080")
+  match http.serve(8080, app) {
+    Ok(_) => {}
+    Err(e) => print("cannot serve: ${e}")
+  }
+}
+
+fn asked(method: String, target: String, token: String) -> http.Response with Stdio, auth.AllTenants =
+  app(http.request(method, target).with_header("Authorization", "Bearer ${token}"))
+
+test "a request without a token is not answered" with Stdio, auth.AllTenants {
+  let res = app(http.request("GET", "/notes"))
+  assert_eq(res.status, 401)
+  assert_eq(asked("GET", "/notes", "made-up").status, 401)
+}
+
+test "a member sees their tenant's notes" with Stdio, auth.AllTenants {
+  assert_eq(asked("GET", "/notes", "token-of-ben").text(), Some("[{\"id\":1,\"text\":\"mend the net\"},{\"id\":2,\"text\":\"wade upstream\"}]"))
+  assert_eq(asked("GET", "/notes", "token-of-cho").text(), Some("[{\"id\":3,\"text\":\"check the weir\"}]"))
+}
+
+test "only an admin removes a note, and only their tenant's" with Stdio, auth.AllTenants {
+  assert_eq(asked("DELETE", "/notes/1", "token-of-ben").status, 403)
+  assert_eq(asked("DELETE", "/notes/3", "token-of-ami").status, 404)
+  assert_eq(asked("DELETE", "/notes/1", "token-of-ami").status, 204)
+}
+
+test "what crosses tenants is an admin's" with Stdio, auth.AllTenants {
+  assert_eq(asked("GET", "/admin/count", "token-of-ben").status, 403)
+  assert_eq(asked("GET", "/admin/count", "token-of-ami").text(), Some("{\"notes\":3}"))
+}
+
+test "what is written down does not hold an email" {
+  let ami = auth.User { id: 1, tenant: 10, admin: true, email: PII.new("ami@river.example") }
+  assert_eq(written_down(ami, "removed note 1"), "removed note 1: User { id: 1, tenant: 10, admin: true, email: *** }")
+}

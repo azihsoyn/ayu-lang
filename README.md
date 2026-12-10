@@ -110,6 +110,7 @@ cargo run -- run examples/client.ayu -- http://localhost:8080/square/12   # std/
 cargo run -- run examples/upload.ayu        # std/http: a form with files, read whole as a type or in pieces as it comes, and file names that do not climb
 cargo run -- run examples/download.ayu -- http://localhost:8080/square/12   # a body counted as it comes (`get_fold`), a range, and an upload sent in chunks (`send_unfold`)
 cargo run -- run examples/api/main.ayu      # typed endpoints: the package api/ holds them and their types, the server gives each a handler; curl localhost:8080/todos
+cargo run -- test examples/auth/main.ayu    # who may do what, with no auth library: opaque types prove a check ran, Secret and PII keep tokens and emails out of logs, a capability marks what crosses tenants
 cargo run -- endpoints examples/api/main.ayu # the same endpoints and the shape of their types, as JSON for the tools of other languages
 cargo run -- run x/openapi/main.ayu -- examples/api/endpoints.json # one such tool, written in Ayu: an OpenAPI document from that list (x/ holds tools that are not part of the language)
 AYU_TIMINGS=1 cargo run -- check examples/http.ayu   # time each compiler phase

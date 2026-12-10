@@ -7858,7 +7858,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             ExprKind::Labelled(label, _) => {
                 return self.err(
                     span,
-                    format!("`{label}:` labels an argument, but this call takes its arguments by position: only a function declared with labelled parameters (after `*`) takes labels, and a function value, a builtin or a constructor takes none"),
+                    format!("`{label}:` labels an argument, but this call takes its arguments by position: only a function declared with labelled parameters (after `*`) takes labels, a variant whose declaration names its fields takes them, and a function value or a builtin takes none"),
                 );
             }
             ExprKind::Int(n) => (TExprKind::Int(*n), Types::INT),

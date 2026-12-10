@@ -321,49 +321,11 @@ fn scan(c: Command, list: Array[String]) -> Result[Found, Option[String]] {
     } else if a == "--help" || a == "-h" {
       return Err(None)
     } else {
-      // `--name`, `--name=value`, `-j`, `-j=4`, and letters written
-      // together, as getopt reads them: `-abc` is `-a -b -c`, and where a
-      // letter takes a value the rest of the word is it (`-j4`, `-vj4`).
       let long = a.starts_with("--")
       let body = if long { a.substring(2, a.len()) } else { a.substring(1, a.len()) }
-      let letters = body.chars()
-      var uses: Array[(String, Option[String])] = []
-      match body.find("=") {
-        Some(at) => uses = uses.push((body.substring(0, at), Some(body.substring(at + 1, body.len()))))
-        None => {
-          if long || letters.len() == 1 {
-            uses = uses.push((body, None))
-          } else {
-            var j = 0
-            var taken = false
-            while j < letters.len() && !taken
-              invariant 0 <= j
-            {
-              let key = letters.at(j).to_string()
-              let takes = match by_short.get(key) {
-                Some(o) => o.kind != Flag
-                None => false
-              }
-              if takes && j + 1 < letters.len() {
-                var rest = ""
-                var k = j + 1
-                while k < letters.len()
-                  invariant 0 <= k
-                {
-                  rest = rest + letters.at(k).to_string()
-                  k = k + 1
-                }
-                uses = uses.push((key, Some(rest)))
-                taken = true
-              } else {
-                uses = uses.push((key, None))
-              }
-              j = j + 1
-            }
-          }
-        }
-      }
-      for (key, attached) in uses {
+      // An option whose value is the next argument: the last of them only.
+      var wanting: Option[Opt] = None
+      for (key, attached) in uses_of(body, long, by_short) {
         let found = if long { by_name.get(key) } else { by_short.get(key) }
         let o = match found {
           Some(o) => o
@@ -388,18 +350,25 @@ fn scan(c: Command, list: Array[String]) -> Result[Found, Option[String]] {
           if (o.kind == One || o.kind == Maybe) && !before.is_empty() {
             return Err(Some("${shown(o)} is given twice"))
           }
-          let value = match attached {
-            Some(v) => v
-            None => {
-              if i >= list.len() || list.at(i).starts_with("--") {
-                return Err(Some("${shown(o)} needs a value"))
-              }
-              i = i + 1
-              list.at(i - 1)
-            }
+          match attached {
+            Some(v) => given = given.insert(o.field, before.push(v))
+            None => wanting = Some(o)
           }
-          given = given.insert(o.field, before.push(value))
         }
+      }
+      match wanting {
+        Some(o) => {
+          if i >= list.len() || list.at(i).starts_with("--") {
+            return Err(Some("${shown(o)} needs a value"))
+          }
+          let before = match given.get(o.field) {
+            Some(b) => b
+            None => []
+          }
+          given = given.insert(o.field, before.push(list.at(i)))
+          i = i + 1
+        }
+        None => {}
       }
     }
   }
@@ -435,6 +404,47 @@ fn scan(c: Command, list: Array[String]) -> Result[Found, Option[String]] {
     }
   }
   Ok(Found { given: given, shown: shown_as })
+}
+
+// The options an argument after `-` or `--` (`body`, without them) gives,
+// each with the value written in it: `--name`, `--name=value`, `-j`, `-j=4`,
+// and letters written together, as getopt reads them: `-abc` is `-a -b -c`,
+// and where a letter takes a value the rest of the word is it (`-j4`,
+// `-vj4`).
+fn uses_of(body: String, long: Bool, by_short: Map[String, Opt]) -> Array[(String, Option[String])] {
+  match body.find("=") {
+    Some(at) => return [(body.substring(0, at), Some(body.substring(at + 1, body.len())))]
+    None => {}
+  }
+  let letters = body.chars()
+  if long || letters.len() <= 1 {
+    return [(body, None)]
+  }
+  var uses: Array[(String, Option[String])] = []
+  var j = 0
+  while j < letters.len()
+    invariant 0 <= j
+  {
+    let key = letters.at(j).to_string()
+    let takes = match by_short.get(key) {
+      Some(o) => o.kind != Flag
+      None => false
+    }
+    if takes && j + 1 < letters.len() {
+      var rest = ""
+      var k = j + 1
+      while k < letters.len()
+        invariant 0 <= k
+      {
+        rest = rest + letters.at(k).to_string()
+        k = k + 1
+      }
+      return uses.push((key, Some(rest)))
+    }
+    uses = uses.push((key, None))
+    j = j + 1
+  }
+  uses
 }
 
 // Whether `a` is a number (`-5`, `-0.5`): a positional argument, not an option.

@@ -79,3 +79,27 @@ fn a_condition_over_the_fields() {
         "{err}"
     );
 }
+
+/// Lint finds nothing in the function it checks with: the condition need
+/// not read every field.
+#[test]
+fn lint_leaves_the_fields_alone() {
+    let dir = std::env::temp_dir().join(format!("ayu-where-lint-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let program = dir.join("app.ayu");
+    std::fs::write(
+        &program,
+        "struct P {\n  a: Int\n  b: Int\n} where a > 0\n\npub fn main() with Stdio {\n  let p = P { a: 1, b: 2 }\n  print(\"${p.a + p.b}\")\n}\n",
+    )
+    .unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_ayu"))
+        .args(["lint", program.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    let text =
+        String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{text}");
+    assert!(!text.contains("never used"), "{text}");
+}

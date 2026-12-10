@@ -281,6 +281,8 @@ fn verify_where(prog: &TProgram, keep: &dyn Fn(usize) -> bool) -> Result<Vec<Goa
             }
             continue;
         }
+        let deadline = std::time::Instant::now() + budget();
+        cx.deadline = Some(deadline);
         match cx.function() {
             Ok(()) => {
                 let mut found = Vec::new();
@@ -298,9 +300,13 @@ fn verify_where(prog: &TProgram, keep: &dyn Fn(usize) -> bool) -> Result<Vec<Goa
                     });
                     any
                 };
-                if loops && found.iter().any(|(_, o)| *o != Outcome::Proved) {
+                if loops
+                    && std::time::Instant::now() < deadline
+                    && found.iter().any(|(_, o)| *o != Outcome::Proved)
+                {
                     let mut again = Cx::new(prog, fi, &types);
                     again.infer = true;
+                    again.deadline = Some(deadline);
                     if again.function().is_ok() {
                         let second = std::mem::take(&mut again.goals);
                         // The same goals, in the same order: each keeps the
@@ -910,6 +916,9 @@ struct Cx<'p> {
     /// Look for loop invariants ([`Cx::candidates`]): only in a second
     /// pass over a function that has goals the first did not prove.
     infer: bool,
+    /// When the function's time is up ([`budget`]): goals still
+    /// to be solved then are not checked.
+    deadline: Option<std::time::Instant>,
 }
 
 /// The most expressions a callee's body may have for its calls to be read
@@ -921,6 +930,18 @@ const INLINE_DEPTH: usize = 4;
 /// take on each question about them.
 const MAX_CANDIDATES: usize = 24;
 const INFER_TIMEOUT_MS: u32 = 400;
+/// How long the solver may take on one function's goals, all together: a
+/// long function of hard goals (std/gzip's inflater) would otherwise take
+/// many minutes, one query's timeout at a time.
+const FUNCTION_BUDGET: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// [`FUNCTION_BUDGET`], or `AYU_VERIFY_BUDGET_MS` milliseconds.
+fn budget() -> std::time::Duration {
+    std::env::var("AYU_VERIFY_BUDGET_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .map_or(FUNCTION_BUDGET, std::time::Duration::from_millis)
+}
 /// The longest term or path condition the verifier builds ([`Cx::expr`]).
 const MAX_TERM_BYTES: usize = 4 << 20;
 
@@ -1104,6 +1125,7 @@ impl<'p> Cx<'p> {
             timeout_ms: 5000,
             sliced: false,
             infer: false,
+            deadline: None,
         }
     }
 
@@ -3079,6 +3101,15 @@ impl<'p> Cx<'p> {
 
     /// Asks the solver whether the goal can fail.
     fn solve(&self, solver: &str, g: &Pending) -> Result<Outcome, String> {
+        if self
+            .deadline
+            .is_some_and(|d| std::time::Instant::now() >= d)
+        {
+            return Ok(Outcome::Unchecked(format!(
+                "the function's time ({} ms, AYU_VERIFY_BUDGET_MS) was spent on its other goals",
+                budget().as_millis()
+            )));
+        }
         self.run_solver(solver, g, &[])
     }
 

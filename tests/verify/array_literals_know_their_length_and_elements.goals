@@ -7,6 +7,6 @@
 24:3: proved: ensures result == 0 (none)
 31:3: proved: ensures result == x (grown)
 34:4: proved: 'at' requires 0 <= index < len() (grown)
-38:3: might fail: ensures result == x (wrong), e.g. when x = 4611686018427387911
+38:3: might fail: ensures result == x (wrong), e.g. when ...
 39:9: proved: 'at' requires 0 <= index < len() (wrong)
 proved: 1 operation(s) do not overflow

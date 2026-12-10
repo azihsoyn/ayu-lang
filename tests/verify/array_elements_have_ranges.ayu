@@ -1,0 +1,72 @@
+// What every element of an array of Ints is within (SPEC §7.1, "Ranges of
+// elements"): from a contract's `all`, a literal, `filled`, `set` and
+// `push`, and kept by loops where the verifier finds the bound.
+
+// Code lengths 0..15 index a table of 16 counts.
+fn counted(lengths: Array[Int]) -> Array[Int]
+  requires lengths.all(fn(l: Int) -> Bool { 0 <= l && l <= 15 })
+{
+  var counts = Array.filled(16, 0)
+  var i = 0
+  while i < lengths.len() {
+    let l = lengths.at(i)
+    counts = counts.set(l, counts.at(l) + 1)
+    i = i + 1
+  }
+  counts
+}
+
+fn small() -> Array[Int]
+  ensures result.all(fn(x: Int) -> Bool { 0 <= x && x <= 15 })
+{
+  var out: Array[Int] = []
+  var i = 0
+  while i < 10 {
+    out = out.push(i % 16)
+    i = i + 1
+  }
+  out
+}
+
+
+fn uses() -> Int {
+  let c = counted([1, 2, 15])
+  let d = counted(small())
+  c.len() + d.len()
+}
+
+// Wrong ones, but for `all` of an empty array, which holds.
+
+fn too_big() -> Array[Int]
+  ensures result.all(fn(x: Int) -> Bool { 0 <= x && x <= 15 })
+{
+  var out: Array[Int] = []
+  var i = 0
+  while i < 20 {
+    out = out.push(i % 17)
+    i = i + 1
+  }
+  out
+}
+
+fn set_big(a: Array[Int]) -> Array[Int]
+  requires a.all(fn(x: Int) -> Bool { x <= 3 }) && a.len() > 0
+  ensures result.all(fn(x: Int) -> Bool { x <= 3 })
+= a.set(0, 4)
+
+fn read_at(a: Array[Int], k: Int) -> Int
+  requires a.all(fn(x: Int) -> Bool { 0 <= x && x < 10 }) && 0 <= k && k < a.len()
+  ensures result <= 8
+= a.at(k)
+
+fn empty_ok(a: Array[Int]) -> Bool
+  requires a.len() == 0
+  ensures result
+= a.all(fn(x: Int) -> Bool { 5 <= x && x <= 1 })
+
+fn bound(n: Int) -> Array[Int]
+  requires n > 0
+  ensures result.all(fn(x: Int) -> Bool { x < n })
+= Array.filled(3, n)
+
+pub fn main() {}

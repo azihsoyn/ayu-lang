@@ -96,6 +96,7 @@ cargo run -- run examples/sjis.ayu          # std/sjis: a CSV for Excel in Japan
 cargo run -- run examples/ip.ayu            # std/ip: an address read one way, and a list of ranges that lets in what it says
 cargo run -- run examples/uuid.ayu          # std/uuid: a UUID read one way, ordered as Postgres orders it, and in JSON
 cargo run -- run examples/zip.ayu           # std/zip: an export of several CSV files as one zip, and an upload read with a limit
+cargo run -- run examples/tar.ayu           # std/tar: a backup as a .tar.gz, and an upload read back with gzip's limit
 cargo run -- run examples/invoice.ayu       # Decimal: an invoice with two rates of tax, each rounded once, and what floats did
 cargo run -- run examples/hash.ayu          # std/hash: SHA-256, and a message signed with a key, compared without `==`
 cargo run -- run examples/toml.ayu          # std/toml: TOML read as a type, the same way

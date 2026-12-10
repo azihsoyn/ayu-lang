@@ -235,6 +235,12 @@ methods, not operators (below).
   round, `<` or `<=`), is one unsigned comparison of `x - lo` with `hi - lo`, where
   the two would be a comparison, a branch and another comparison: `d >= 0 && d <= 9`
   in `bench/`'s `results` takes it 13% less time (`tests/range_and.rs`).
+  A condition `x * x <= n` (or `<`, either way round) bounds `x` by the square root
+  of the most `n` can be, either side of 0: the product was checked, or the
+  comparison would not have been reached. `while i * i <= n` in a sieve with `n` at
+  most 2,000,000 keeps `i` within 1414, and the inner loop's `j = i * i` and
+  `j = j + i` need no check: `bench/`'s `sieve` takes 7% less time
+  (`tests/square_bound.rs`).
   Their sites stay, as empty lines of `ayu:sites`
   (§7.1). It changes no result: it is not `--verify`, and `AYU_NO_RANGE=1` turns it off.
 - On the benchmarks of `bench/` the checks left cost little or nothing measurable, but
@@ -4118,8 +4124,10 @@ pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
   There are helpers for common elements and attributes: `div`, `button`, `input`,
   `class`, `on_click`, `on_input`, `on_check(Toggled)`, `on_key("Enter", Add)` and so on.
   `ayu screens` checks and unchecks a checkbox and presses each key (`press Enter in
-  input "What needs doing?"`). *(later)* Markup's own words for these (`oncheck=`), as
-  `oninput=` is; until then `onchange=${msg}` sends a message that carries nothing.
+  input "What needs doing?"`). Markup has words for them, as it has `oninput=`:
+  `oncheck=${Toggled}` is `on_check(Toggled)`, and `onkeydown=${html.key("Enter", Add)}`
+  is `on_key("Enter", Add)`, the event's name as HTML has it and the key in the value.
+  (`onchange` is not the checkbox's word: on a `<select>` it means the value chosen.)
 - **Drawing.** `std/html` walks the page and calls `ayu:dom.open/attr/on/text/close`, then
   `commit`. `ayu.js` builds a description from those calls and updates the document to
   match it, changing only what differs. An element whose tag is the same is kept, so an
@@ -4378,7 +4386,9 @@ pub fn main() with Stdio {
   an `Array[Html[M]]`, through `std/html`'s trait `Nodes`. An attribute is `"text"` (an
   Ayu string, with `${...}`) or `${...}`: a `String` or an `Int`; a `Bool`, present when
   `true`; an `Option[String]`, absent when `None`. `onclick=${msg}` and other `on...`
-  attributes take a message, and `oninput=${f}` a function from the input's text.
+  attributes take a message, `oninput=${f}` a function from the input's text, `oncheck=${f}`
+  one from whether a checkbox is checked, and `onkeydown=${html.key(key, msg)}` a key and
+  its message (an element may have one for each key).
 - **Bodies.** An empty body `{}` draws nothing, so an `$if` without `else` and
   `None => {}` need no empty value. A `$match` arm is an element or a body.
 - **What it is.** The parser reads markup into calls of `std/html`: `<p class="x">${v}</p>`

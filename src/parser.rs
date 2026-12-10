@@ -3141,6 +3141,14 @@ impl Parser<'_> {
                 Some(ev) if ev == "input" => {
                     some(at(ExprKind::Ctor(format!("{html}.OnInput"), vec![value])))
                 }
+                Some(ev) if ev == "check" => {
+                    some(at(ExprKind::Ctor(format!("{html}.OnCheck"), vec![value])))
+                }
+                // `onkeydown=${html.key("Enter", Add)}`: which key, and its message.
+                Some(ev) if ev == "keydown" => some(at(ExprKind::Call(
+                    format!("{html}.on_keydown"),
+                    vec![value],
+                ))),
                 Some(ev) => some(at(ExprKind::Ctor(
                     format!("{html}.On"),
                     vec![mk(ExprKind::Str(ev)), value],

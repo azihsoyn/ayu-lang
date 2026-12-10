@@ -700,6 +700,20 @@ pub fn on_check[M](make: fn(Bool) -> M) -> Attr[M] = OnCheck(make)
 // have one for each key.
 pub fn on_key[M](key: String, msg: M) -> Attr[M] = OnKey(key, msg)
 
+// A key and the message it sends, for markup's `onkeydown`:
+// `<input onkeydown=${html.key("Enter", Add)} />`. An element may have an
+// `onkeydown` for each key.
+pub struct Pressed[M] {
+  key: String
+  msg: M
+}
+
+// `key` (as the browser names it) pressed in the element sends `msg`.
+pub fn key[M](key: String, msg: M) -> Pressed[M] = Pressed { key: key, msg: msg }
+
+// What markup's `onkeydown=${p}` is read into: `on_key` of what `p` says.
+pub fn on_keydown[M](p: Pressed[M]) -> Attr[M] = OnKey(p.key, p.msg)
+
 // ------------------------------------------------------------ markup
 //
 // Markup in the shape of HTML (SPEC §10.4, a prototype) is compiled to calls

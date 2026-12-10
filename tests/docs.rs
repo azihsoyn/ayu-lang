@@ -1,7 +1,7 @@
 //! The documents are checked like code, so that what they say cannot drift
 //! from what the compiler does (AGENTS.md, "Status claims"):
 //!
-//! - every code block in SPEC.md, README.md and AGENTS.md has a language, and
+//! - every code block in SPEC.md, README.md, AGENTS.md and docs/ has a language, and
 //!   an Ayu block compiles, runs, fails or is marked as an excerpt or a plan,
 //!   as its info string says (`site/gen/src/markdown.rs` lists the tags);
 //! - the commands and flags of `ayu`'s usage text and the tools of `ayu mcp`
@@ -18,7 +18,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::process::Command;
 
-const DOCUMENTS: &[&str] = &["SPEC.md", "README.md", "AGENTS.md"];
+const DOCUMENTS: &[&str] = &[
+    "SPEC.md",
+    "README.md",
+    "AGENTS.md",
+    "docs/language.md",
+    "docs/internals.md",
+];
 
 fn read(path: &str) -> String {
     std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{path}: {e}"))
@@ -594,8 +600,8 @@ const STATUSES: &[&str] = &[
 fn the_registry_agrees_with_the_documents() {
     let spec = read("SPEC.md");
     let (_, pages) = split_spec(&spec);
-    let readme = read("README.md");
-    // The README's lines that say what is missing.
+    let readme = read("docs/language.md");
+    // The lines of the language at a glance that say what is missing.
     let limitations: Vec<String> = readme_sections(&readme)
         .into_iter()
         .flat_map(|(_, text)| {
@@ -617,7 +623,7 @@ fn the_registry_agrees_with_the_documents() {
         .collect();
     assert!(
         !limitations.is_empty(),
-        "README.md has no \"Current limitations\""
+        "docs/language.md has no \"Current limitations\""
     );
     let against = spec
         .split("**Decided against, and why**")
@@ -673,11 +679,11 @@ fn the_registry_agrees_with_the_documents() {
                 .find(|l| l.contains(&f.readme.to_lowercase()));
             match (done, named) {
                 (true, Some(line)) => problems.push(format!(
-                    "{} is implemented, but README.md's limitations say: {line}",
+                    "{} is implemented, but docs/language.md's limitations say: {line}",
                     f.id
                 )),
                 (false, None) => problems.push(format!(
-                    "{} is {}, but README.md's limitations do not name `{}`",
+                    "{} is {}, but docs/language.md's limitations do not name `{}`",
                     f.id, f.status, f.readme
                 )),
                 _ => {}

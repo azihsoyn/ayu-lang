@@ -283,7 +283,8 @@ so it never fails; a new string, as `subbytes(from, to)` on a `Bytes` is new byt
 sign and decimal digits, within `Int`), `to_float() -> Option[Float]` (what Rust's
 `f64::from_str` reads: a sign, digits with a point before, among or after them, an exponent,
 or `inf`, `infinity` or `nan` in any case; the nearest Float, halfway to the even one, and
-infinity past the largest; the reader `std/json` uses), `split(sep) -> Array[String]`,
+infinity past the largest; the reader `std/json` uses), `to_float32() -> Option[Float32]`
+(the same texts, as the nearest `Float32`), `split(sep) -> Array[String]`,
 `split_once(sep) -> Option[(String, String)]` (before and after the first `sep`),
 `to_upper()` and `to_lower()` (ASCII only, as `Char`'s: other characters stay as they
 are), `replace(from, to)` (every occurrence, left to right and not overlapping; an empty
@@ -501,8 +502,13 @@ an `Array[Float]`'s) and a Wasm `f32` in a variable, so a loop over one is as fa
 loop over Floats: 200 dot products of a million elements take 0.14 s either way. In a
 struct or a variant it has a field of eight bytes, as every value has. `map` over one with
 a closure of arithmetic takes four elements an instruction (§5): a million through
-`fn(x) { x * k + 1.0 }` take 0.1 ms, half a `Float`'s time. It is not yet read from text
-or JSON *(later)*, and the verifier knows nothing about it, as with `Float`.
+`fn(x) { x * k + 1.0 }` take 0.1 ms, half a `Float`'s time. `s.to_float32()` reads what
+`s.to_float()` reads, as the `Float32` nearest to the number written (Rust's
+`f32::from_str`; it is not always the nearest `Float` rounded again, and the difference
+is decided on the digits). In JSON (§13.6) a `Float32` is written with the digits it
+shows (`0.1`) and read as the `Float32` nearest to the Float the number is read as; a
+number past the largest `Float32` is an error, not infinity. The verifier knows nothing
+about it, as with `Float`.
 
 **`BigInt` and `Decimal` (implemented).** Exact numbers, for money and for integers that
 do not fit 64 bits. Both are structs of the prelude, written in Ayu, so they work wherever

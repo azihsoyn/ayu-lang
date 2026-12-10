@@ -2630,7 +2630,23 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
     A shift's check of its amount stays, proved or not: it is one comparison.
 
     The checks go before the Perceus pass, so memory is planned for the code that
-    remains. Plain builds keep every check and do not need Z3.
+    remains. Plain builds keep every check of the program's own code and do not need Z3.
+  - **Proved once for every build: the standard packages.** They are built into the
+    compiler, so what `--verify` proves of them is the same in every program.
+    `src/std/proved.txt` lists those checks (by function, kind, clause and position), each
+    package under a hash of what its proofs rest on: its files, those of the standard
+    packages it imports, and the prelude. Every build, run, test and bench leaves them
+    out, as `ayu build --verify` would, so a loop invariant proved in `std/gzip` costs
+    nothing at run time (decompressing a small stream 20,000 times: 0.80 s with the
+    checks, 0.14 s without). A package whose sources no longer match its hash keeps all
+    of its checks. A `requires` goes only where every caller is a standard package's
+    function outside a closure or a test: the program's own calls are not verified.
+    `ayu check --verify` still sees every check, since its proofs build on them.
+    `tests/std_proofs.rs` fails when the list is stale. Whether the verifier still proves
+    what it lists is checked when the list is rewritten, not in every run: what the solver
+    proves depends on its version (through the invariants inferred with it), and a proof
+    once found stays valid for the same sources.
+    `AYU_BLESS=1 cargo test --test std_proofs -- --ignored` rewrites it.
   - `ayu check --json --verify` adds the goals to the JSON report (§7.3), and exits 1
     if any might fail:
 

@@ -1,0 +1,473 @@
+# The checks of the standard packages that `--verify` proves (see src/std_proofs.rs).
+# Generated: AYU_BLESS=1 cargo test --test std_proofs -- --ignored
+package std/args 699dad07bab4dfed
+std/args.choose	Invariant	0	0 <= k
+std/args.choose	Invariant	0	1 <= i
+std/args.choose	Overflow	0	+
+std/args.choose	Overflow	1	+
+std/args.choose	Overflow	2	+
+std/args:cell	Ensures	0	result <= 4294967296
+std/args:cell	Requires	0	0 <= j && j < row.len()
+std/args:distance	Invariant	0	0 <= j && row.len() == y.len() + 1
+std/args:distance	Invariant	0	1 <= i && row.len() == y.len() + 1
+std/args:distance	Invariant	0	1 <= j && row.len() == y.len() + 1 && prev <= 4294967296
+std/args:distance	Overflow	0	+
+std/args:distance	Overflow	1	+
+std/args:distance	Overflow	2	+
+std/args:distance	Overflow	3	+
+std/args:distance	Overflow	4	+
+std/args:distance	Overflow	5	+
+std/args:distance	Overflow	6	+
+std/args:distance	Overflow	7	+
+std/args:distance	Overflow	8	+
+std/args:distance	Overflow	9	+
+std/args:distance	Overflow	0	-
+std/args:distance	Overflow	1	-
+std/args:distance	Overflow	2	-
+std/args:least_of	Ensures	0	result <= a && result <= b
+std/args:listed	Invariant	0	1 <= i
+std/args:listed	Overflow	0	+
+std/args:listed	Overflow	0	-
+std/args:listed	Overflow	1	-
+std/args:scan	Invariant	0	0 <= at
+std/args:scan	Invariant	0	0 <= i
+std/args:scan	Invariant	0	0 <= p && 0 <= at
+std/args:scan	Overflow	0	+
+std/args:scan	Overflow	1	+
+std/args:scan	Overflow	2	+
+std/args:scan	Overflow	3	+
+std/args:scan	Overflow	4	+
+std/args:scan	Overflow	5	+
+std/args:scan	Overflow	6	+
+std/args:scan	Overflow	7	+
+std/args:scan	Overflow	0	-
+std/args:upper	Invariant	0	0 <= i
+std/args:upper	Overflow	0	+
+std/args:upper	Overflow	0	-
+package std/auth 13fdd6846a350994
+std/auth:Keys.find	Overflow	0	+
+package std/base64 1bd931a11d276854
+std/base64:check	Invariant	0	0 <= i
+std/base64:check	Overflow	0	+
+std/base64:check	Requires	0	end <= b.len()
+std/base64:decoded	Invariant	0	0 <= i && i <= end && end <= n
+std/base64:decoded	Invariant	0	digits <= n
+std/base64:decoded	Overflow	0	+
+std/base64:decoded	Overflow	1	+
+std/base64:decoded	Overflow	2	+
+std/base64:decoded	Overflow	3	+
+std/base64:decoded	Overflow	4	+
+std/base64:decoded	Overflow	5	+
+std/base64:decoded	Overflow	6	+
+std/base64:decoded	Overflow	7	+
+std/base64:decoded	Overflow	8	+
+std/base64:decoded	Overflow	9	+
+std/base64:decoded	Overflow	10	+
+std/base64:decoded	Overflow	0	-
+std/base64:decoded	Overflow	1	-
+std/base64:decoded	Overflow	2	-
+std/base64:decoded	Overflow	3	-
+std/base64:decoded	Overflow	4	-
+std/base64:decoded	Overflow	5	-
+std/base64:decoded	Overflow	6	-
+std/base64:decoded	Overflow	7	-
+std/base64:digit	Ensures	0	0 <= result && result <= 127
+std/base64:digit	Overflow	0	+
+std/base64:digit	Overflow	1	+
+std/base64:digit	Overflow	0	-
+std/base64:digit	Requires	0	0 <= n && n < 64 && 0 <= c62 && c62 <= 127 && 0 <= c63 && c63 <= 127
+std/base64:encoded	Invariant	0	0 <= i && i <= n
+std/base64:encoded	Overflow	0	+
+std/base64:encoded	Overflow	1	+
+std/base64:encoded	Overflow	2	+
+std/base64:encoded	Overflow	3	+
+std/base64:encoded	Overflow	4	+
+std/base64:encoded	Overflow	0	-
+std/base64:encoded	Overflow	1	-
+std/base64:encoded	Requires	0	0 <= c62 && c62 <= 127 && 0 <= c63 && c63 <= 127
+std/base64:value	Ensures	0	-1 <= result && result <= 63
+std/base64:value	Overflow	0	+
+std/base64:value	Overflow	0	-
+std/base64:value	Overflow	1	-
+package std/config f4c90c6cf510a302
+package std/csv d6d4889bb65ad728
+std/csv:advance	Invariant	0	0 <= i && i <= n + 1
+std/csv:advance	Invariant	0	now < 4611686018427387904 + i && count < 4611686018427387904 + i
+std/csv:advance	Overflow	0	+
+std/csv:advance	Overflow	1	+
+std/csv:advance	Overflow	2	+
+std/csv:advance	Overflow	3	+
+std/csv:advance	Overflow	4	+
+std/csv:advance	Overflow	5	+
+std/csv:advance	Overflow	6	+
+std/csv:advance	Overflow	7	+
+std/csv:advance	Overflow	8	+
+std/csv:advance	Overflow	9	+
+std/csv:advance	Overflow	10	+
+std/csv:advance	Overflow	11	+
+std/csv:advance	Overflow	12	+
+std/csv:advance	Overflow	13	+
+std/csv:advance	Overflow	0	-
+std/csv:cell	Overflow	0	+
+std/csv:cell	Overflow	0	-
+package std/db 5dd0d3d44ca9026f
+std/db:Options.connect_timeout	Requires	0	d.as_ms() > 0
+std/db:Options.max_connections	Requires	0	n > 0
+std/db:Options.statement_timeout	Requires	0	d.as_ms() > 0
+std/db:byte_at	Ensures	0	0 <= result && result <= 255
+package std/der 3e4746f6a919b522
+package std/gzip f408c165694186cb
+std/gzip.reader	Requires	0	limit >= 0
+std/gzip:backwards	Ensures	0	0 <= result && result < 1.shift_left(n)
+std/gzip:backwards	Invariant	0	0 <= k && k <= n && 0 <= out && out < 1.shift_left(k)
+std/gzip:backwards	Overflow	0	*
+std/gzip:backwards	Overflow	0	+
+std/gzip:backwards	Overflow	1	+
+std/gzip:backwards	Requires	0	0 <= n && n <= 15
+std/gzip:backwards	Shift	0	shift_left
+std/gzip:backwards	Shift	1	shift_left
+std/gzip:codes	Invariant	0	0 <= at && table.len() == size
+std/gzip:codes	Invariant	0	0 <= i && i <= count && 0 <= max && max <= 15 && counts.len() == 16
+std/gzip:codes	Invariant	0	0 <= i && i <= count && first.len() == 16 && table.len() == size
+std/gzip:codes	Invariant	0	1 <= l && l <= 16 && 0 <= left && left <= 65536 && 0 <= code && code <= 65536
+std/gzip:codes	Invariant	0	code + 2 * left == 1.shift_left(l) && first.len() == 16
+std/gzip:codes	Invariant	0	first.all(fn(f: Int) -> Bool { 0 <= f && f <= 65536 })
+std/gzip:codes	Overflow	0	*
+std/gzip:codes	Overflow	1	*
+std/gzip:codes	Overflow	2	*
+std/gzip:codes	Overflow	3	*
+std/gzip:codes	Overflow	0	+
+std/gzip:codes	Overflow	1	+
+std/gzip:codes	Overflow	2	+
+std/gzip:codes	Overflow	3	+
+std/gzip:codes	Overflow	4	+
+std/gzip:codes	Overflow	5	+
+std/gzip:codes	Overflow	6	+
+std/gzip:codes	Overflow	7	+
+std/gzip:codes	Overflow	8	+
+std/gzip:codes	Overflow	9	+
+std/gzip:codes	Overflow	10	+
+std/gzip:codes	Overflow	0	-
+std/gzip:codes	Overflow	1	-
+std/gzip:codes	Shift	0	shift_left
+std/gzip:codes	Shift	1	shift_left
+std/gzip:codes	Shift	2	shift_left
+std/gzip:crc_table	Ensures	0	result.len() == 256
+std/gzip:crc_table	Invariant	0	0 <= b && table.len() == 256
+std/gzip:crc_table	Overflow	0	+
+std/gzip:crc_table	Overflow	1	+
+std/gzip:dist_bits	Ensures	0	result.len() == 30 && result.all(fn(x: Int) -> Bool { 0 <= x && x <= 13 })
+std/gzip:dist_from	Ensures	0	result.len() == 30 && result.all(fn(x: Int) -> Bool { 1 <= x && x <= 24577 })
+std/gzip:fixed	Invariant	0	144 <= i && i <= 256 && lengths.len() == 320
+std/gzip:fixed	Invariant	0	256 <= i && i <= 280 && lengths.len() == 320
+std/gzip:fixed	Invariant	0	288 <= i && i <= 320 && lengths.len() == 320
+std/gzip:fixed	Invariant	0	lengths.all(fn(l: Int) -> Bool { 0 <= l && l <= 15 })
+std/gzip:fixed	Invariant	1	lengths.all(fn(l: Int) -> Bool { 0 <= l && l <= 15 })
+std/gzip:fixed	Invariant	2	lengths.all(fn(l: Int) -> Bool { 0 <= l && l <= 15 })
+std/gzip:fixed	Overflow	0	+
+std/gzip:fixed	Overflow	1	+
+std/gzip:fixed	Overflow	2	+
+std/gzip:header	Invariant	0	0 <= i && i <= n + 2 - texts
+std/gzip:header	Invariant	0	0 <= texts && texts <= 2 && 0 <= i && i <= n + 2 - texts
+std/gzip:header	Overflow	0	*
+std/gzip:header	Overflow	1	*
+std/gzip:header	Overflow	0	+
+std/gzip:header	Overflow	1	+
+std/gzip:header	Overflow	2	+
+std/gzip:header	Overflow	3	+
+std/gzip:header	Overflow	4	+
+std/gzip:header	Overflow	5	+
+std/gzip:header	Overflow	6	+
+std/gzip:header	Overflow	7	+
+std/gzip:header	Overflow	8	+
+std/gzip:header	Overflow	9	+
+std/gzip:header	Overflow	10	+
+std/gzip:header	Overflow	11	+
+std/gzip:header	Overflow	12	+
+std/gzip:header	Overflow	13	+
+std/gzip:header	Overflow	14	+
+std/gzip:header	Overflow	15	+
+std/gzip:header	Overflow	16	+
+std/gzip:header	Overflow	17	+
+std/gzip:header	Overflow	18	+
+std/gzip:header	Overflow	19	+
+std/gzip:header	Overflow	20	+
+std/gzip:header	Overflow	0	-
+std/gzip:header	Overflow	1	-
+std/gzip:header	Overflow	2	-
+std/gzip:header	Overflow	3	-
+std/gzip:le32	Overflow	0	*
+std/gzip:le32	Overflow	1	*
+std/gzip:le32	Overflow	2	*
+std/gzip:le32	Overflow	0	+
+std/gzip:le32	Overflow	1	+
+std/gzip:le32	Overflow	2	+
+std/gzip:le32	Overflow	3	+
+std/gzip:le32	Overflow	4	+
+std/gzip:le32	Overflow	5	+
+std/gzip:le32	Overflow	0	-
+std/gzip:length_bits	Ensures	0	result.len() == 29 && result.all(fn(x: Int) -> Bool { 0 <= x && x <= 5 })
+std/gzip:length_from	Ensures	0	result.len() == 29 && result.all(fn(x: Int) -> Bool { 3 <= x && x <= 258 })
+std/gzip:writing	Invariant	0	0 <= d && d <= 32896 && stop <= 32768 && near.len() == 256 && far.len() == 256
+std/gzip:writing	Invariant	0	0 <= l && length_symbol.len() == 259
+std/gzip:writing	Invariant	0	0 <= s && length_symbol.len() == 259
+std/gzip:writing	Invariant	0	0 <= s && near.len() == 256 && far.len() == 256
+std/gzip:writing	Invariant	0	144 <= i && i <= 256 && lit_lengths.len() == 288
+std/gzip:writing	Invariant	0	256 <= i && i <= 280 && lit_lengths.len() == 288
+std/gzip:writing	Invariant	0	lit_lengths.all(fn(l: Int) -> Bool { 0 <= l && l <= 15 })
+std/gzip:writing	Invariant	1	lit_lengths.all(fn(l: Int) -> Bool { 0 <= l && l <= 15 })
+std/gzip:writing	Overflow	0	+
+std/gzip:writing	Overflow	1	+
+std/gzip:writing	Overflow	2	+
+std/gzip:writing	Overflow	3	+
+std/gzip:writing	Overflow	4	+
+std/gzip:writing	Overflow	5	+
+std/gzip:writing	Overflow	6	+
+std/gzip:writing	Overflow	7	+
+std/gzip:writing	Overflow	8	+
+std/gzip:writing	Overflow	0	-
+std/gzip:writing	Shift	0	shift_left
+std/gzip:writing	Shift	1	shift_left
+std/gzip:written_codes	Invariant	0	1 <= l && l <= 16 && 0 <= code && code <= 1000000000 && code + 640 <= 1.shift_left(l) * 640 && first.len() == 16
+std/gzip:written_codes	Overflow	0	*
+std/gzip:written_codes	Overflow	1	*
+std/gzip:written_codes	Overflow	0	+
+std/gzip:written_codes	Overflow	1	+
+std/gzip:written_codes	Overflow	2	+
+std/gzip:written_codes	Overflow	3	+
+std/gzip:written_codes	Overflow	4	+
+std/gzip:written_codes	Overflow	5	+
+std/gzip:written_codes	Overflow	6	+
+std/gzip:written_codes	Shift	0	shift_left
+package std/hash 3bcba96825b6ecdd
+std/hash.hmac_sha256	Overflow	0	+
+std/hash:words	Overflow	0	*
+std/hash:words	Overflow	1	*
+std/hash:words	Overflow	2	*
+std/hash:words	Overflow	3	*
+std/hash:words	Overflow	0	+
+std/hash:words	Overflow	1	+
+std/hash:words	Overflow	2	+
+std/hash:words	Overflow	3	+
+package std/html 318fa72415147513
+package std/http 063454625f32b713
+std/http.wrap	Overflow	0	-
+std/http.wrap	Overflow	1	-
+std/http:hex_of	Overflow	0	+
+std/http:hex_of	Overflow	1	+
+std/http:hex_of	Overflow	0	-
+std/http:hex_of	Overflow	1	-
+std/http:is_under	Overflow	0	+
+std/http:names_of	Overflow	0	+
+std/http:names_of	Overflow	1	+
+package std/ip 9c47d24d3fd9b813
+package std/json 20beb119710225bf
+std/json:byte	Ensures	0	(0 <= i && i < b.len()) == (result >= 0)
+std/json:byte	Ensures	0	-1 <= result && result <= 255
+std/json:element	Overflow	0	+
+std/json:element	Overflow	1	+
+std/json:element	Overflow	2	+
+std/json:element	Overflow	3	+
+std/json:element	Overflow	4	+
+std/json:escaped	Invariant	0	from <= i && i <= b.len()
+std/json:escaped	Overflow	0	+
+std/json:escaped	Overflow	1	+
+std/json:escaped	Overflow	2	+
+std/json:escaped	Overflow	3	+
+std/json:escaped	Overflow	0	-
+std/json:escaped	Requires	0	1 <= start && start <= from && from <= b.len()
+std/json:hex4	Ensures	0	-1 <= result && result <= 65535
+std/json:hex4	Ensures	0	result < 0 || i + 4 <= b.len()
+std/json:hex4	Overflow	0	*
+std/json:hex4	Overflow	1	*
+std/json:hex4	Overflow	2	*
+std/json:hex4	Overflow	0	+
+std/json:hex4	Overflow	1	+
+std/json:hex4	Overflow	2	+
+std/json:hex4	Overflow	3	+
+std/json:hex4	Overflow	4	+
+std/json:hex4	Overflow	5	+
+std/json:hex4	Overflow	6	+
+std/json:hex4	Requires	0	0 <= i && i <= b.len()
+std/json:hex_digit	Ensures	0	48 <= result && result <= 102
+std/json:hex_digit	Overflow	0	+
+std/json:hex_digit	Overflow	1	+
+std/json:hex_digit	Requires	0	0 <= n && n < 16
+std/json:hex_value	Ensures	0	-1 <= result && result <= 15
+std/json:hex_value	Ensures	0	result < 0 || c >= 0
+std/json:hex_value	Overflow	0	-
+std/json:hex_value	Overflow	1	-
+std/json:hex_value	Overflow	2	-
+std/json:is_digit	Ensures	0	result == (c >= 48 && c <= 57)
+std/json:object	Overflow	0	+
+std/json:object	Overflow	1	+
+std/json:object	Overflow	2	+
+std/json:object	Overflow	3	+
+std/json:object	Overflow	4	+
+std/json:push_utf8	Requires	0	0 <= c && c <= 1114111
+std/json:put_quoted	Invariant	0	0 <= i
+std/json:put_quoted	Overflow	0	+
+std/json:quoted	Overflow	0	+
+std/json:quoted	Overflow	0	-
+std/json:quoted	Requires	0	1 <= start && start <= b.len()
+std/json:rounded	Ensures	0	result.point <= v.point + 1
+std/json:rounded	Invariant	0	i < out.len()
+std/json:rounded	Overflow	0	+
+std/json:rounded	Overflow	1	+
+std/json:rounded	Overflow	2	+
+std/json:rounded	Overflow	3	+
+std/json:rounded	Overflow	4	+
+std/json:rounded	Overflow	0	-
+std/json:rounded	Overflow	1	-
+std/json:rounded	Overflow	2	-
+std/json:rounded	Requires	0	1 <= n && v.point < 9000000000
+std/json:same_whole	Invariant	0	0 <= e && e < 1000000
+std/json:same_whole	Invariant	0	0 <= j && 0 <= before && before <= j
+std/json:same_whole	Overflow	0	*
+std/json:same_whole	Overflow	0	+
+std/json:same_whole	Overflow	1	+
+std/json:same_whole	Overflow	2	+
+std/json:same_whole	Overflow	3	+
+std/json:same_whole	Overflow	4	+
+std/json:same_whole	Overflow	5	+
+std/json:same_whole	Overflow	6	+
+std/json:same_whole	Overflow	7	+
+std/json:same_whole	Overflow	8	+
+std/json:same_whole	Overflow	0	-
+std/json:same_whole	Overflow	1	-
+std/json:same_whole	Overflow	2	-
+std/json:shortest_in_full	Invariant	0	1 <= n
+std/json:shortest_in_full	Overflow	0	+
+std/json:simple_escape	Ensures	0	-1 <= result && result <= 127
+std/json:simple_escape	Ensures	0	result < 0 || e >= 0
+std/json:unicode	Ensures	0	match result {\n    Ok(c) => 0 <= c.value && c.value <= 1114111 && i < c.next && c.next <= b.len(),\n    Err(_) => true,\n  }
+std/json:unicode	Overflow	0	*
+std/json:unicode	Overflow	0	+
+std/json:unicode	Overflow	1	+
+std/json:unicode	Overflow	2	+
+std/json:unicode	Overflow	3	+
+std/json:unicode	Overflow	4	+
+std/json:unicode	Overflow	5	+
+std/json:unicode	Overflow	6	+
+std/json:unicode	Overflow	7	+
+std/json:unicode	Overflow	0	-
+std/json:unicode	Overflow	1	-
+std/json:unicode	Overflow	2	-
+std/json:unicode	Requires	0	0 <= i && i < b.len() - 1
+package std/process 162f45eef0fbe53c
+package std/regex 5e920980d75d6a94
+std/regex:class_in	Overflow	0	+
+std/regex:class_in	Overflow	0	-
+std/regex:has	Overflow	0	*
+std/regex:has	Overflow	1	*
+std/regex:has	Overflow	0	+
+std/regex:has	Overflow	1	+
+std/regex:has	Overflow	2	+
+std/regex:prefix	Overflow	0	+
+std/regex:prefix	Overflow	1	+
+std/regex:prefix	Overflow	2	+
+std/regex:prefix	Overflow	3	+
+package std/rsa a5bbf048168c0629
+std/rsa:certificate_key	Overflow	0	+
+package std/signal 91aa9e418bc5fb7f
+package std/sjis 742e8fed4a5e7996
+std/sjis.decode	Overflow	0	*
+std/sjis.decode	Overflow	1	*
+std/sjis.decode	Overflow	0	+
+std/sjis.decode	Overflow	1	+
+std/sjis.decode	Overflow	2	+
+std/sjis.decode	Overflow	3	+
+std/sjis.decode	Overflow	4	+
+std/sjis.decode	Overflow	5	+
+std/sjis.decode	Overflow	6	+
+std/sjis.decode	Overflow	7	+
+std/sjis.decode	Overflow	8	+
+std/sjis.decode	Overflow	0	-
+std/sjis.decode	Overflow	1	-
+std/sjis.decode	Overflow	2	-
+std/sjis.decode	Overflow	3	-
+package std/toml 49c2fe13e6656d6d
+std/toml:basic	Overflow	0	+
+std/toml:basic	Overflow	1	+
+std/toml:basic	Overflow	2	+
+std/toml:basic	Overflow	3	+
+std/toml:basic	Overflow	4	+
+std/toml:basic	Overflow	5	+
+std/toml:basic	Overflow	6	+
+std/toml:basic	Overflow	7	+
+std/toml:basic	Overflow	8	+
+std/toml:basic	Overflow	9	+
+std/toml:basic	Overflow	10	+
+std/toml:basic	Overflow	11	+
+std/toml:basic	Overflow	12	+
+std/toml:basic	Overflow	13	+
+std/toml:basic	Overflow	0	-
+std/toml:literal	Overflow	0	+
+std/toml:literal	Overflow	1	+
+std/toml:literal	Overflow	2	+
+std/toml:literal	Overflow	3	+
+std/toml:literal	Overflow	4	+
+std/toml:literal	Overflow	5	+
+std/toml:literal	Overflow	0	-
+std/toml:repeated	Requires	0	0 <= c && c <= 255
+std/toml:utf8	Requires	0	0 <= cp && cp <= 1114111
+package std/url 6830d495a7bca001
+std/url.encode	Overflow	0	+
+std/url:is_scheme	Overflow	0	+
+std/url:written	Overflow	0	+
+std/url:written	Overflow	1	+
+std/url:written	Overflow	2	+
+std/url:written	Overflow	3	+
+std/url:written	Overflow	4	+
+package std/uuid a996f6de07f8efaa
+package std/yaml 27a0c1547e25cae6
+std/yaml:flow_item	Overflow	0	+
+std/yaml:flow_item	Overflow	1	+
+std/yaml:key_at	Overflow	0	+
+std/yaml:key_at	Overflow	1	+
+std/yaml:key_at	Overflow	2	+
+std/yaml:key_at	Overflow	3	+
+std/yaml:key_end	Ensures	0	result == -1 || (0 <= result && result < b.len())
+std/yaml:key_end	Overflow	0	+
+std/yaml:key_end	Overflow	1	+
+std/yaml:key_end	Overflow	2	+
+std/yaml:key_end	Overflow	0	-
+std/yaml:node	Overflow	0	+
+std/yaml:node	Overflow	1	+
+std/yaml:node	Overflow	2	+
+std/yaml:node	Overflow	3	+
+std/yaml:node	Overflow	4	+
+std/yaml:node	Overflow	5	+
+std/yaml:quoted	Overflow	0	+
+std/yaml:quoted	Overflow	1	+
+std/yaml:quoted	Overflow	2	+
+std/yaml:quoted	Overflow	3	+
+std/yaml:quoted	Overflow	4	+
+std/yaml:quoted	Overflow	5	+
+std/yaml:quoted	Overflow	6	+
+std/yaml:quoted	Overflow	7	+
+std/yaml:quoted	Overflow	8	+
+std/yaml:quoted	Overflow	9	+
+std/yaml:quoted	Overflow	10	+
+std/yaml:quoted	Overflow	11	+
+std/yaml:quoted	Overflow	12	+
+std/yaml:quoted	Overflow	13	+
+std/yaml:quoted	Overflow	14	+
+std/yaml:quoted	Overflow	15	+
+std/yaml:quoted	Overflow	16	+
+std/yaml:quoted	Overflow	17	+
+std/yaml:starts_key	Overflow	0	+
+std/yaml:starts_key	Overflow	1	+
+std/yaml:utf8	Requires	0	0 <= cp && cp <= 1114111
+package std/zip 9af812673adc7b4f
+std/zip:clash	Overflow	0	+
+std/zip:clash	Overflow	1	+
+std/zip:clash	Overflow	2	+
+std/zip:clash	Overflow	3	+
+std/zip:clash	Overflow	4	+
+std/zip:clash	Overflow	0	-
+std/zip:folder_name	Overflow	0	+
+std/zip:folder_name	Overflow	0	-
+std/zip:unsafe_name	Overflow	0	+
+std/zip:unsafe_name	Overflow	1	+
+std/zip:unsafe_name	Overflow	0	-

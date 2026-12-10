@@ -640,7 +640,7 @@ fn real_main() -> Result<()> {
                     "--save keeps this module and --compare measures against a saved one: give one of them"
                 );
             }
-            let wasm = ayu::generate_benches(&load(input, ayu::Mode::Bench)?);
+            let wasm = ayu::generate_benches(&load_to_compile(input, ayu::Mode::Bench)?);
             if ayu::runtime::bench_names(&wasm).is_empty() {
                 bail!("{input} has no `bench \"name\" {{ ... }}` block");
             }
@@ -734,7 +734,7 @@ fn real_main() -> Result<()> {
                 _ => bail!("{USAGE}"),
             };
             options.debug = debug.unwrap_or_else(|| ayu::runtime::debug_from_env(true));
-            let program = load(input, ayu::Mode::Test)?;
+            let program = load_to_compile(input, ayu::Mode::Test)?;
             let results = ayu::runtime::run_tests_with(
                 &ayu::generate_tests(&program),
                 filter,
@@ -1700,6 +1700,16 @@ fn load(input: &str, mode: ayu::Mode) -> Result<ayu::typeck::TProgram> {
         .map_err(|e| anyhow::anyhow!("{}", ayu::package::describe(&files, &e)))
 }
 
+/// [`load`] for a program about to be compiled: the checks of the standard
+/// packages that the verifier proves are left out (`ayu::std_proofs`).
+fn load_to_compile(input: &str, mode: ayu::Mode) -> Result<ayu::typeck::TProgram> {
+    let mut files = Vec::new();
+    ayu::check_path_with(Path::new(input), mode, &mut files, |p| {
+        ayu::std_proofs::apply(p);
+    })
+    .map_err(|e| anyhow::anyhow!("{}", ayu::package::describe(&files, &e)))
+}
+
 /// Runs the model command `cmd` (with `sh -c`), the prompt on stdin;
 /// returns what it prints.
 fn run_model(cmd: &str, prompt: &str) -> Result<String, String> {
@@ -1734,6 +1744,9 @@ fn compile_file(path: &str, options: codegen::Options, verify: bool) -> Result<V
         let program = ayu::check_path_with(Path::new(path), ayu::Mode::Build, &mut files, |p| {
             outcome = ayu::verify::verify_program(p)
                 .map(|(goals, _)| ayu::verify::erase_proved(p, &goals));
+            // The standard packages' functions it does not reach are not
+            // verified here; the list proved them.
+            ayu::std_proofs::apply(p);
         })
         .map_err(|e| anyhow::anyhow!("{}", ayu::package::describe(&files, &e)))?;
         let (erased, all, overflow) = outcome.map_err(|e| anyhow::anyhow!(e))?;
@@ -1742,7 +1755,7 @@ fn compile_file(path: &str, options: codegen::Options, verify: bool) -> Result<V
         );
         program
     } else {
-        load(path, ayu::Mode::Build)?
+        load_to_compile(path, ayu::Mode::Build)?
     };
     for h in &program.holes {
         eprintln!(

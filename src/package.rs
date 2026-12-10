@@ -465,6 +465,11 @@ const STD: &[(&str, &[(&str, &str)])] = &[
     ("std/zip", &[("zip.ayu", include_str!("std/zip.ayu"))]),
 ];
 
+/// The standard packages' import paths, in order.
+pub fn std_paths() -> impl Iterator<Item = &'static str> {
+    STD.iter().map(|(p, _)| *p)
+}
+
 /// The files of the standard package `path` (`std/yaml`), as built into the
 /// compiler: name and text. `ayu lint std/yaml` lints them.
 pub fn std_files(path: &str) -> Option<&'static [(&'static str, &'static str)]> {

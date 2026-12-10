@@ -126,3 +126,37 @@ test "a command, then its own arguments" {
   assert_eq(command(["--help"]), "Keeps notes.")
   assert_eq(command(["add", "--help"]), "Usage: notes add [OPTIONS] <TEXT>")
 }
+
+// Letters written together, as `tar -xvf` takes them, and a number with a
+// point.
+struct Unpack derives Args {
+  @arg(short: "x")
+  extract: Bool
+  @arg(short: "v")
+  verbose: Bool
+  @arg(short: "f")
+  file: Option[String]
+  @arg(short: "r")
+  rate: Option[Float]
+}
+
+fn unpack_given(list: Array[String]) -> String {
+  let p: args.Parsed[Unpack] = args.parse(list)
+  match p {
+    args.Run(u) => "extract ${u.extract}, verbose ${u.verbose}, file ${u.file}, rate ${u.rate}"
+    args.Help(_) => "help"
+    args.Wrong(why) => why
+  }
+}
+
+test "letters written together, and a number with a point" {
+  assert_eq(unpack_given(["-xvf", "a.tar"]), "extract true, verbose true, file Some(a.tar), rate None")
+  // Where a letter takes a value, the rest of the word is it.
+  assert_eq(unpack_given(["-xfa.tar"]), "extract true, verbose false, file Some(a.tar), rate None")
+  assert_eq(unpack_given(["-vr0.5"]), "extract false, verbose true, file None, rate Some(0.5)")
+  assert_eq(unpack_given(["-r", "-1.5"]), "extract false, verbose false, file None, rate Some(-1.5)")
+  assert_eq(unpack_given(["-xq"]), "-q is not an option")
+  assert_eq(unpack_given(["-xx"]), "--extract is given twice")
+  assert_eq(unpack_given(["-vf"]), "--file needs a value")
+  assert_eq(unpack_given(["--rate", "fast"]), "--rate takes a number")
+}

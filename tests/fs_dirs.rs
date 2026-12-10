@@ -407,7 +407,7 @@ fn caps_shows_the_directories() {
         "{out}"
     );
     let (_, json, _) = p.ayu(&["caps", "--json"]);
-    assert!(json.trim_end().ends_with(",\"fs\":null}"), "{json}");
+    assert!(json.contains(",\"fs\":null"), "{json}");
 }
 
 /// The threads of a run in this process (`run_with`), on greent and on

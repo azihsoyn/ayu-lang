@@ -1,0 +1,366 @@
+//! `ayu dev`: runs a project while it is written (SPEC §10.6, "`ayu dev`").
+//!
+//! `ayu dev <server> [--page <page>]`: the server is run with `ayu run`, and
+//! run again each time a file of its project is saved and it still checks;
+//! a change that does not check is shown, and the server that ran keeps
+//! running. That is all for an API. With `--page`, the page is built for the
+//! browser (`ayu build --target web`) and a dev entry serves it: its files,
+//! and every other request passed on to the server, so the page calls its API
+//! on its own host as it will in production. After each rebuild the entry
+//! tells the page to reload, over server-sent events.
+//!
+//! What to run is given on the command line, never read from `ayu.toml`: the
+//! command says what it does.
+
+use std::collections::BTreeMap;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{Shutdown, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime};
+
+/// What `ayu dev` was asked to run.
+pub struct Options {
+    /// The server's program (a file or a package directory), if any.
+    pub server: Option<PathBuf>,
+    /// The page's program, if any.
+    pub page: Option<PathBuf>,
+    /// The dev entry's port, with a page.
+    pub port: u16,
+    /// Where the server listens, which the entry passes requests on to.
+    pub to: String,
+}
+
+/// The path the page listens to for "reload".
+const RELOAD: &str = "/__ayu/reload";
+
+/// Runs until interrupted (SIGINT, SIGTERM), then stops the server.
+pub fn run(opts: Options) -> Result<(), String> {
+    let ayu = std::env::current_exe().map_err(|e| e.to_string())?;
+    let stop = Arc::new(AtomicBool::new(false));
+    for sig in [signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM] {
+        signal_hook::flag::register(sig, Arc::clone(&stop)).map_err(|e| e.to_string())?;
+    }
+    let roots: Vec<PathBuf> = opts
+        .server
+        .iter()
+        .chain(&opts.page)
+        .map(|p| project_root(p))
+        .collect();
+    let built = std::env::temp_dir().join(format!("ayu-dev-{}", std::process::id()));
+    let listeners: Arc<Mutex<Vec<TcpStream>>> = Arc::default();
+    if let Some(page) = &opts.page {
+        build_page(&ayu, page, &built);
+        let listener = TcpListener::bind(("127.0.0.1", opts.port))
+            .map_err(|e| format!("cannot listen on port {}: {e}", opts.port))?;
+        eprintln!(
+            "dev: http://127.0.0.1:{}/ serves {}, and passes the rest on to {}",
+            opts.port,
+            page.display(),
+            opts.to
+        );
+        let (dir, to, listeners) = (built.clone(), opts.to.clone(), Arc::clone(&listeners));
+        std::thread::spawn(move || {
+            for conn in listener.incoming().flatten() {
+                let (dir, to, listeners) = (dir.clone(), to.clone(), Arc::clone(&listeners));
+                std::thread::spawn(move || entry(conn, &dir, &to, &listeners));
+            }
+        });
+    }
+    let mut server = opts.server.as_ref().and_then(|s| start_server(&ayu, s));
+    let mut seen = fingerprint(&roots);
+    while !stop.load(Ordering::Relaxed) {
+        std::thread::sleep(Duration::from_millis(300));
+        let now = fingerprint(&roots);
+        if now == seen {
+            continue;
+        }
+        seen = now;
+        let mut changed = false;
+        if let Some(s) = &opts.server {
+            if checks(&ayu, s) {
+                if let Some(mut old) = server.take() {
+                    let _ = old.kill();
+                    let _ = old.wait();
+                }
+                eprintln!("dev: running {} again", s.display());
+                server = start_server(&ayu, s);
+                changed = true;
+            } else {
+                eprintln!(
+                    "dev: {} does not check; the server that ran keeps running",
+                    s.display()
+                );
+            }
+        }
+        if let Some(page) = &opts.page {
+            changed |= build_page(&ayu, page, &built);
+        }
+        if changed && opts.page.is_some() {
+            // The page asks the server as it loads: once it listens (or
+            // after 20 seconds, for one that does not start).
+            if server.is_some() {
+                let start = std::time::Instant::now();
+                while TcpStream::connect(&opts.to).is_err()
+                    && start.elapsed() < Duration::from_secs(20)
+                    && !stop.load(Ordering::Relaxed)
+                {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            }
+            reload(&listeners);
+        }
+    }
+    if let Some(mut s) = server {
+        let _ = s.kill();
+        let _ = s.wait();
+    }
+    let _ = std::fs::remove_dir_all(&built);
+    Ok(())
+}
+
+/// The directory of the project `program` is in: the nearest above it with an
+/// `ayu.toml`, or its own.
+fn project_root(program: &Path) -> PathBuf {
+    let start = if program.is_dir() {
+        program.to_path_buf()
+    } else {
+        program
+            .parent()
+            .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
+    };
+    let start = std::fs::canonicalize(&start).unwrap_or(start);
+    let mut at = start.as_path();
+    loop {
+        if at.join("ayu.toml").is_file() {
+            return at.to_path_buf();
+        }
+        match at.parent() {
+            Some(up) => at = up,
+            None => return start,
+        }
+    }
+}
+
+/// Each Ayu file and `ayu.toml` under the roots, with when it was last
+/// changed and its size; `target/` and hidden directories left out.
+fn fingerprint(roots: &[PathBuf]) -> BTreeMap<PathBuf, (SystemTime, u64)> {
+    fn walk(dir: &Path, out: &mut BTreeMap<PathBuf, (SystemTime, u64)>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for e in entries.flatten() {
+            let path = e.path();
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') || name == "target" {
+                continue;
+            }
+            let Ok(meta) = e.metadata() else { continue };
+            if meta.is_dir() {
+                walk(&path, out);
+            } else if name.ends_with(".ayu") || name == "ayu.toml" {
+                let when = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+                out.insert(path, (when, meta.len()));
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    for r in roots {
+        walk(r, &mut out);
+    }
+    out
+}
+
+/// Whether `program` checks; what is wrong is shown as `ayu check` shows it.
+fn checks(ayu: &Path, program: &Path) -> bool {
+    Command::new(ayu)
+        .arg("check")
+        .arg(program)
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+fn start_server(ayu: &Path, program: &Path) -> Option<Child> {
+    match Command::new(ayu).arg("run").arg(program).spawn() {
+        Ok(c) => Some(c),
+        Err(e) => {
+            eprintln!("dev: cannot run {}: {e}", program.display());
+            None
+        }
+    }
+}
+
+/// Builds the page into `dir`: whether it built. A page that does not build
+/// is shown, and the one built before stays.
+fn build_page(ayu: &Path, page: &Path, dir: &Path) -> bool {
+    let next = dir.with_extension("next");
+    let _ = std::fs::remove_dir_all(&next);
+    let ok = Command::new(ayu)
+        .arg("build")
+        .arg(page)
+        .args(["--target", "web", "-o"])
+        .arg(&next)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .output()
+        .map(|o| {
+            if !o.status.success() {
+                eprint!("{}", String::from_utf8_lossy(&o.stderr));
+            }
+            o.status.success()
+        })
+        .unwrap_or(false);
+    if ok {
+        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::rename(&next, dir);
+    } else {
+        eprintln!(
+            "dev: {} does not build; the page built before stays",
+            page.display()
+        );
+    }
+    ok
+}
+
+/// Tells every page listening to reload, and forgets those gone.
+fn reload(listeners: &Mutex<Vec<TcpStream>>) {
+    let mut ls = listeners.lock().unwrap();
+    ls.retain_mut(|s| {
+        s.write_all(b"data: reload\n\n")
+            .and_then(|()| s.flush())
+            .is_ok()
+    });
+}
+
+/// The script the entry adds to the page: reload when told to.
+const RELOADER: &str =
+    "<script>new EventSource(\"/__ayu/reload\").onmessage = () => location.reload();</script>";
+
+/// One connection to the dev entry: one request (the entry answers with
+/// `Connection: close`).
+fn entry(mut conn: TcpStream, dir: &Path, to: &str, listeners: &Mutex<Vec<TcpStream>>) {
+    let Some((head, early)) = read_head(&mut conn) else {
+        return;
+    };
+    let target = head
+        .lines()
+        .next()
+        .and_then(|l| l.split(' ').nth(1))
+        .unwrap_or("/");
+    let path = target.split('?').next().unwrap_or("/");
+    if path == RELOAD {
+        let ok = conn
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\n\r\n")
+            .is_ok();
+        if ok {
+            listeners.lock().unwrap().push(conn);
+        }
+        return;
+    }
+    if let Some(file) = page_file(dir, path) {
+        let (body, kind) = file;
+        let _ = write!(
+            conn,
+            "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+            body.len()
+        )
+        .and_then(|()| conn.write_all(&body));
+        return;
+    }
+    pass_on(conn, &head, &early, to);
+}
+
+/// The page's file at `path`, with its type: `/` is its `index.html`, with
+/// the reloader added.
+fn page_file(dir: &Path, path: &str) -> Option<(Vec<u8>, &'static str)> {
+    let name = if path == "/" {
+        "index.html"
+    } else {
+        path.strip_prefix('/')?
+    };
+    if name.contains('/') || name.starts_with('.') {
+        return None;
+    }
+    let file = dir.join(name);
+    let kind = match file.extension()?.to_str()? {
+        "html" => "text/html; charset=utf-8",
+        "js" => "text/javascript",
+        "wasm" => "application/wasm",
+        _ => return None,
+    };
+    let body = std::fs::read(&file).ok()?;
+    if name == "index.html" {
+        let text =
+            String::from_utf8_lossy(&body).replace("</body>", &format!("{RELOADER}\n</body>"));
+        return Some((text.into_bytes(), kind));
+    }
+    Some((body, kind))
+}
+
+/// Reads a request's head: it, and what came after it in the same read.
+fn read_head(conn: &mut TcpStream) -> Option<(String, Vec<u8>)> {
+    let mut reader = BufReader::new(conn.try_clone().ok()?);
+    let mut head = String::new();
+    loop {
+        let mut line = String::new();
+        if reader.read_line(&mut line).ok()? == 0 {
+            return None;
+        }
+        let end = line == "\r\n" || line == "\n";
+        head.push_str(&line);
+        if end || head.len() > 64 * 1024 {
+            break;
+        }
+    }
+    Some((head, reader.buffer().to_vec()))
+}
+
+/// Passes a request on to the server and its answer back, as one
+/// connection each.
+fn pass_on(mut conn: TcpStream, head: &str, early: &[u8], to: &str) {
+    let Ok(mut up) = TcpStream::connect(to) else {
+        let text =
+            format!("the server at {to} is not answering: it may be starting, or not build\n");
+        let _ = write!(
+            conn,
+            "HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
+            text.len()
+        );
+        return;
+    };
+    // One request per connection: its own `Connection` header goes.
+    let mut lines: Vec<&str> = head
+        .trim_end()
+        .split("\r\n")
+        .filter(|l| !l.to_ascii_lowercase().starts_with("connection:"))
+        .collect();
+    lines.push("Connection: close");
+    let head = format!("{}\r\n\r\n", lines.join("\r\n"));
+    if up
+        .write_all(head.as_bytes())
+        .and_then(|()| up.write_all(early))
+        .is_err()
+    {
+        return;
+    }
+    if let (Ok(mut from), Ok(mut into)) = (conn.try_clone(), up.try_clone()) {
+        std::thread::spawn(move || {
+            let _ = std::io::copy(&mut from, &mut into);
+            let _ = into.shutdown(Shutdown::Write);
+        });
+    }
+    let mut buf = [0u8; 16 * 1024];
+    loop {
+        match up.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                if conn.write_all(&buf[..n]).is_err() {
+                    break;
+                }
+            }
+        }
+    }
+    let _ = conn.shutdown(Shutdown::Both);
+}

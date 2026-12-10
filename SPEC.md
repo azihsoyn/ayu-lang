@@ -2686,7 +2686,10 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
     what it lists is checked when the list is rewritten, not in every run: what the solver
     proves depends on its version (through the invariants inferred with it), and a proof
     once found stays valid for the same sources.
-    `AYU_BLESS=1 cargo test --test std_proofs -- --ignored` rewrites it.
+    `AYU_BLESS=1 cargo test --test std_proofs -- --ignored` rewrites it, keeping the lines
+    of each package whose hash is unchanged (a goal near the solver's time limit would
+    otherwise come and go with every rewrite); `AYU_BLESS=fresh` proves every package again,
+    after a change to the verifier.
   - `ayu check --json --verify` adds the goals to the JSON report (§7.3), and exits 1
     if any might fail:
 
@@ -3693,8 +3696,10 @@ Ordinary builds do not include the shim and pay nothing for it.
     function that reads `var text = so_far.text` out of the struct it is given, adds to
     the text and gives back a struct with it, called once for each of n parts, takes
     time in proportion to n instead of n², as does `acc = Acc { text: acc.text.concat(part), n: acc.n + 1 }` in a loop
-    (a `String`, `Bytes` and an `Array` all grow in place). For the object to be owned, a parameter whose field goes into a variable
-    that is assigned again, or to `set`, `push` or `pop`, is not borrowed (see below).
+    (a `String`, `Bytes` and an `Array` all grow in place). For the object to be owned, a parameter whose field goes to `set`, `push`
+    or `pop`, or into a variable that is assigned again or given to one of them
+    (`var items = a.items`, then `Acc { items: items.push(x), ... }`), is not borrowed
+    (see below; `tests/updated_field.rs`).
     The same holds for a part a pattern takes out: in `match held { Some(a) => a.push(x),
     ... }`, and in `let Bag { items, n } = bag` followed by `items.push(x)`, the
     parameter matched on is owned, so the `match` takes it apart and the part is the only
@@ -3777,7 +3782,8 @@ Ordinary builds do not include the shim and pay nothing for it.
     nothing. Inspecting means a `match` (unless an arm reuses the memory, or changes in
     place a part its pattern binds: both need ownership), a field read (unless the field goes straight to a function that owns
     it, as `self.tree` above, or to `set`, `push` or `pop`, or into a variable that is
-    assigned again: then the object is owned, so that the field can move out of it),
+    assigned again or given to one of those: then the object is owned, so that the
+    field can move out of it),
     `len()`, a comparison of strings (`compare`, `<`, `==`, `!=`), a read of a byte of
     one (as the prelude's hash of a string does: so hashing a key of a `Map` and looking for it count nothing), or
     passing it on to another borrowed parameter;
@@ -6295,9 +6301,11 @@ front end, so it reports the same errors as `check` and the same findings as `li
   above) is checked with the other files of its directory, which are one package, and an
   error in another file is reported on that file. A file elsewhere is checked alone.
 - **Go to definition** and **find references**, for functions, methods, variables,
-  parameters, types and variants. A call is followed to the function the type checker
-  chose, so `a.len()` goes to the `len` of `a`'s type; a type or a variant is found by
-  its name.
+  parameters, types, variants and struct fields. A call is followed to the function the
+  type checker chose, so `a.len()` goes to the `len` of `a`'s type, and a field read, a
+  struct literal or a struct pattern to the field of its struct (`p.x` and `q.x` are
+  two fields when `p` and `q` are of two types); a type or a variant is found by its
+  name.
 - **Hover**: a function's signature as the compiler reads it, with its capabilities
   (`with Net`) and its `requires` and `ensures`; a type's declaration; the line that
   declares a variable, and the type the checker gave it (`xs: Array[Int]`), which the
@@ -6317,7 +6325,7 @@ Not yet:
   `fmt` *(later)*
 - completion that respects capabilities: only functions callable under the current
   `with` clause are offered *(later)*
-- the type of any expression on hover, and definitions of struct fields *(later)*
+- the type of any expression on hover *(later)*
 - typed holes (§7.3): hovering `?name` shows the expected type, the allowed effects and
   the bindings in scope, and a code action asks `fill` to fill it in *(later)*
 - text an editor has not saved *(later)*

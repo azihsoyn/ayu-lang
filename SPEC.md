@@ -10001,7 +10001,7 @@ pub fn main() with Net, Spawn, Stdio {
   - **A request is matched by walking its own parts** through a tree of the routes'
     paths, so the work does not grow with the number of routes (a test of
     `tests/data/scales/std.ayu` holds this). On the 203 routes of the GitHub API that
-    Go's routers are compared on, a request takes about 0.3 µs, handler included, where
+    Go's routers are compared on, a request takes about 0.35 µs, handler included, where
     `req.route` on the same patterns takes 18 µs.
   - **The order routes are written in changes nothing.** A part that is written out is
     tried before a `:name`. Of `/users/new` and `/users/:id`, a request for `/users/new`

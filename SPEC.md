@@ -2239,7 +2239,9 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
   parameters that break it, or as not checked, and exits non-zero if any might fail.
   Each query has a 5-second timeout, and each run of Z3 is given at most 60 seconds and
   2 GB of memory (`-T:`, `-memory:`), so verifications run side by side cannot exhaust
-  the machine; past a limit the goal is not checked.
+  the machine; past a limit the goal is not checked. So is every goal of a function whose
+  formulas grow past 4 MB, which no code should need (a growth faster than the code's is
+  a bug in the verifier), before they take the machine's memory.
   - **What is checked.** Every function of the program's own packages, and of the
     packages it imports (the standard ones, dependencies) those that its own can reach:
     through calls, spawns, closures and contracts. A goal in a function the program never

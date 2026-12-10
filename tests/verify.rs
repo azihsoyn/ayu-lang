@@ -347,3 +347,35 @@ fn long_matches_do_not_double_their_conditions() {
     );
     assert!(text.contains("proved: ensures"), "{text}");
 }
+
+/// A formula past the verifier's limit (4 MB) leaves the function's goals
+/// unchecked, rather than taking the machine's memory: a growth the code
+/// does not need, as in `long_matches_do_not_double_their_conditions`,
+/// stops there. A string literal of 5 MB is past it too.
+#[test]
+fn a_formula_past_the_limit_is_not_checked() {
+    if !has_z3() {
+        return;
+    }
+    let src = format!(
+        "pub fn big() -> Int\n  ensures result == 1\n{{\n  let s = \"{}\"\n  s.len() - 5242879\n}}\n\npub fn main() {{}}\n",
+        "a".repeat(5 << 20)
+    );
+    let dir = std::env::temp_dir().join(format!("ayu-big-formula-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let program = dir.join("big.ayu");
+    std::fs::write(&program, &src).unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_ayu"))
+        .args(["check", "--verify", program.to_str().unwrap()])
+        .env("AYU_MAX_MEMORY_MB", "500")
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        text.contains("not checked: ensures result == 1 (big)")
+            && text.contains("formulas past 4 MB"),
+        "{text}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}

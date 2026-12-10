@@ -921,6 +921,8 @@ const INLINE_DEPTH: usize = 4;
 /// take on each question about them.
 const MAX_CANDIDATES: usize = 24;
 const INFER_TIMEOUT_MS: u32 = 400;
+/// The longest term or path condition the verifier builds ([`Cx::expr`]).
+const MAX_TERM_BYTES: usize = 4 << 20;
 
 /// A candidate loop invariant ([`Cx::candidates`]).
 enum Candidate<'e> {
@@ -1687,6 +1689,19 @@ impl<'p> Cx<'p> {
 
     /// Translates `e`, evaluated when `pc` holds.
     fn expr(&mut self, e: &TExpr, pc: &str) -> Result<Val, Unsupported> {
+        let v = self.expr_of(e, pc)?;
+        // A formula that grows with the code faster than the code does (a
+        // condition copied into each branch after it, say) is a bug in the
+        // verifier; past a limit, the function's goals are left unchecked
+        // rather than take the machine's memory.
+        let big = |t: &str| t.len() > MAX_TERM_BYTES;
+        if v.term.as_deref().is_some_and(big) || big(pc) {
+            return Err(format!("formulas past {} MB", MAX_TERM_BYTES >> 20));
+        }
+        Ok(v)
+    }
+
+    fn expr_of(&mut self, e: &TExpr, pc: &str) -> Result<Val, Unsupported> {
         use TExprKind as K;
         match &e.kind {
             K::Int(n) => Ok(Val::of(int(*n))),

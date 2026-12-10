@@ -152,6 +152,7 @@ fn check_text(src: &str, mode: Mode) -> Result<typeck::TProgram, CompileError> {
     let tokens = lexer::lex(src)?;
     let mut program = parser::parse(tokens, src)?;
     if program.imports.is_empty() {
+        experimental::in_a_file(&program.experimental)?;
         derived::resolve(&mut program.items)?;
         return check_program(program, mode, &[], Default::default());
     }
@@ -830,6 +831,7 @@ fn rename_types(item: &mut ast::Item, to: &std::collections::HashMap<String, Str
                 seq.front.iter_mut().for_each(|s| pattern(s, to));
                 seq.back.iter_mut().for_each(|s| pattern(s, to));
             }
+            PatternKind::Labelled(_, s) => pattern(s, to),
             _ => {}
         }
     }
@@ -933,6 +935,7 @@ fn item_refs(item: &ast::Item, names: &mut std::collections::HashSet<String>) {
                 seq.front.iter().for_each(|a| pattern(a, names));
                 seq.back.iter().for_each(|a| pattern(a, names));
             }
+            ast::PatternKind::Labelled(_, a) => pattern(a, names),
             _ => {}
         }
     }

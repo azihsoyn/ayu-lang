@@ -1,0 +1,149 @@
+// The playground page: which program its editor starts with, the link to
+// the program in the editor, and the examples to load.
+//
+// A link to the page holds a program: `#code=` and its UTF-8 in URL base64.
+// Opened with one, the editor starts with that program; without one, or with
+// one that does not read, with `hello()`. As the program changes, the page's
+// address follows it, so the address is always a link to what is in the
+// editor.
+//
+// The editor, its bar (site/controls) and fetching the examples stay in the
+// page's JavaScript (site/theme/playground.js). What it tells this app is a
+// `FromPage`, and what this app asks of it a `ToPage`, both as JSON
+// (SPEC §10.4, "An app and the page's JavaScript").
+
+import "std/base64"
+import "std/html"
+import "std/json"
+
+// An example the page can load: its name and its program.
+pub struct Example derives Eq, Show, Json {
+  name: String
+  source: String
+}
+
+// What the page's JavaScript is asked to do.
+pub enum ToPage derives Eq, Show, Json {
+  // Put `source` in the editor.
+  Load(source: String)
+  // Make the page's address end in `hash` ("" for none), without a new
+  // entry in the browser's history.
+  Address(hash: String)
+  // Offer these examples in the editor's bar.
+  Offer(names: Array[String])
+  // Copy the page's address, a link to the program, to the clipboard.
+  CopyLink
+}
+
+// What the page's JavaScript tells the app.
+pub enum FromPage derives Eq, Show, Json {
+  // The page opened, with this hash in its address ("" for none).
+  Opened(hash: String)
+  // The editor's program changed, by typing or by Reset.
+  Edited(source: String)
+  // The examples, once fetched.
+  Examples(examples: Array[Example])
+  // Example `index` was picked in the bar.
+  Picked(index: Int)
+  // The link was copied, or could not be.
+  Copied(ok: Bool)
+}
+
+pub struct Page derives With {
+  examples: Array[Example]
+  // What the copy button last did: "", "link copied", ...
+  said: String
+}
+
+pub enum Msg derives Eq, Show {
+  Copy
+  Heard(FromPage)
+}
+
+// The program the editor starts with, without a link.
+pub fn hello() -> String =
+  "// Edit this program, then press Run (or Ctrl+Enter).\nfn greet(name: String) -> String = \"hello, \${name}!\"\n\npub fn main() with Stdio {\n  print(greet(\"ayu\"))\n}\n"
+
+// The hash of the page's address that links to `source`: none for `hello()`.
+pub fn link(source: String) -> String = if source == hello() { "" } else { "#code=" + base64.encode_url(source.to_bytes()) }
+
+// The program a hash links to, if it is a link to one.
+pub fn linked(hash: String) -> Option[String] {
+  if !hash.starts_with("#code=") {
+    return None
+  }
+  match base64.decode_url(hash.substring(6, hash.len())) {
+    Ok(bytes) => bytes.decode_utf8()
+    Err(_) => None
+  }
+}
+
+pub fn start() -> Page = Page { examples: [], said: "" }
+
+fn ask(t: ToPage) -> html.Cmd[Msg] = html.to_js(t)
+
+pub fn update(p: Page, msg: Msg) -> (Page, Array[html.Cmd[Msg]]) = match msg {
+  Copy => (p.with_said(""), [ask(CopyLink)])
+  Heard(Opened(hash)) => match linked(hash) {
+    Some(source) => (p, [ask(Load(source))])
+    // A link that does not read is dropped from the address.
+    None => (p, [ask(Load(hello())), ask(Address(""))])
+  }
+  Heard(Edited(source)) => (p.with_said(""), [ask(Address(link(source)))])
+  Heard(Examples(examples)) => (p.with_examples(examples), [ask(Offer(examples.map(fn(e: Example) -> String { e.name })))])
+  Heard(Picked(i)) => match p.examples.get(i) {
+    Some(e) => (p, [ask(Load(e.source)), ask(Address(link(e.source)))])
+    None => (p, [])
+  }
+  Heard(Copied(ok)) => (p.with_said(if ok { "link copied" } else { "the link is in the address bar" }), [])
+}
+
+pub fn view(p: Page) -> html.Html[Msg] =
+  <div class="ayu-play-page">
+    <button type="button" onclick=${Copy}>Copy a link to this program</button>
+    <span role="status">${p.said}</span>
+  </div>
+
+pub fn main() -> html.App[Page, Msg] with Dom = html.program((start(), []), update, view).js(Heard)
+
+test "a link holds the program, and reads back" {
+  let source = "pub fn main() with Stdio {\n  print(\"héllo, 鮎\")\n}\n"
+  assert(link(source).starts_with("#code="))
+  assert_eq(linked(link(source)), Some(source))
+}
+
+test "the first program needs no link" {
+  assert_eq(link(hello()), "")
+}
+
+test "links made by the page before keep working" {
+  // `fn main() {}`, as the JavaScript wrote links: URL base64, no padding.
+  assert_eq(linked("#code=Zm4gbWFpbigpIHt9"), Some("fn main() {}"))
+}
+
+test "a link that does not read opens the first program" {
+  let (_, asked) = update(start(), Heard(Opened("#code=%%%")))
+  assert_eq(asked, [ask(Load(hello())), ask(Address(""))])
+  assert_eq(linked("#elsewhere"), None)
+  // Not UTF-8.
+  assert_eq(linked("#code=_w"), None)
+}
+
+test "an example is loaded, and the address follows it" {
+  let (p, offered) = update(start(), Heard(Examples([Example { name: "fib", source: "fn fib() {}" }])))
+  assert_eq(offered, [ask(Offer(["fib"]))])
+  assert_eq(update(p, Heard(Picked(0))).1, [ask(Load("fn fib() {}")), ask(Address(link("fn fib() {}")))])
+  assert(update(p, Heard(Picked(1))).1.is_empty())
+}
+
+test "the copy button says how it went" {
+  let (p, asked) = update(start(), Copy)
+  assert_eq(asked, [ask(CopyLink)])
+  assert_eq(update(p, Heard(Copied(true))).0.said, "link copied")
+}
+
+test "what is said, as JSON" {
+  assert_eq(json.write(Address("")), "{\"type\":\"Address\",\"value\":{\"hash\":\"\"}}")
+  let heard: Result[FromPage, json.Error] = json.read("{\"type\":\"Picked\",\"value\":{\"index\":2}}")
+  assert_eq(heard.ok(), Some(Picked(2)))
+}

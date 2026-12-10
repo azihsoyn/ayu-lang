@@ -129,6 +129,12 @@ pub(super) struct Run {
     pub(super) fs: Option<Arc<super::FsResolved>>,
     /// The program's `[process]`.
     pub(super) procs: Option<Arc<crate::procs::Procs>>,
+    /// The program's arguments, and what is told each port it listens on:
+    /// the run's, read here by every task ([`Host::args`]). A task that
+    /// held them itself would count a reference to each as it started and
+    /// ended, and the workers would pass those counts between their cores.
+    pub(super) args: Arc<Vec<String>>,
+    pub(super) listening: Option<super::Listening>,
 }
 
 impl Run {
@@ -225,16 +231,14 @@ impl Embedder for Ayu {
     }
 
     fn spawn(&self, parent: &mut Host, tid: i32, _task: i32) -> Option<Host> {
-        // Named by its place in the spawn tree, as on OS threads.
+        // No name: on OS threads a task is named by its place in the spawn
+        // tree, for a recording or the log of `ayu why`, and neither runs
+        // here ([`fits`]). Writing one took an allocation a task.
         parent.spawned += 1;
-        let name = format!("{}.{}", parent.thread(), parent.spawned);
         Some(Host {
             echo: parent.echo,
             tid: tid as u32,
-            args: parent.args.clone(),
-            listening: parent.listening.clone(),
             greent: parent.greent.clone(),
-            name,
             ..Host::default()
         })
     }
@@ -439,6 +443,8 @@ fn run_program(
         peers,
         fs,
         procs,
+        args: options.args.clone(),
+        listening: options.listening.clone(),
         ..Run::default()
     });
     let ready = super::ready::take_permission()
@@ -453,8 +459,6 @@ fn run_program(
     });
     let main = Host {
         echo: options.echo,
-        args: options.args.clone(),
-        listening: options.listening.clone(),
         greent: Some(run.clone()),
         ..Host::default()
     };

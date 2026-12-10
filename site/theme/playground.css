@@ -19,6 +19,13 @@
   font: inherit; padding: 0.2em 0.9em; border-radius: 4px; cursor: pointer;
   border: 1px solid var(--table-border-color); background: var(--bg); color: var(--fg);
 }
+/* Under the playground page's editor (site/play): a link to its program. */
+.ayu-play-page { display: flex; align-items: center; gap: 0.6em; margin-top: -0.4em; font-size: 0.85em; }
+.ayu-play-page button {
+  font: inherit; padding: 0.2em 0.9em; border-radius: 4px; cursor: pointer;
+  border: 1px solid var(--table-border-color); background: var(--bg); color: var(--fg);
+}
+.ayu-play-page [role=status] { opacity: 0.7; }
 .ayu-bar button.ayu-run { background: #1b5586; border-color: #1b5586; color: #fff; }
 .ayu-bar button:disabled { opacity: 0.6; cursor: default; }
 .ayu-status { margin-left: auto; opacity: 0.7; }
@@ -45,6 +52,17 @@ html.coal .ayu-output .ayu-problem, html.navy .ayu-output .ayu-problem, html.ayu
 }
 .tour-text > :first-child { margin-top: 0; }
 .tour-source { font-size: 0.85em; opacity: 0.8; }
+/* The tour's navigation (site/lessons): the lessons before and after, and a list of all. */
+.ayu-tour {
+  display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 0.3em 0.8em;
+  margin-bottom: 1.2em; font-size: 0.85em;
+}
+.ayu-tour-next { text-align: right; }
+.ayu-tour select {
+  font: inherit; padding: 0.2em 0.6em; border-radius: 4px; cursor: pointer; max-width: 16em;
+  border: 1px solid var(--table-border-color); background: var(--bg); color: var(--fg);
+}
+.ayu-tour-count { grid-column: 1 / -1; text-align: center; opacity: 0.7; }
 
 /* The page of a web app (std/html), drawn under its editor. */
 .ayu-preview {

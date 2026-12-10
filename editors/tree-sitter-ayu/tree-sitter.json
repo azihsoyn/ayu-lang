@@ -1,0 +1,23 @@
+{
+  "grammars": [
+    {
+      "name": "ayu",
+      "camelcase": "Ayu",
+      "scope": "source.ayu",
+      "path": ".",
+      "file-types": ["ayu"],
+      "highlights": "queries/highlights.scm"
+    }
+  ],
+  "metadata": {
+    "version": "0.1.0",
+    "license": "MIT OR Apache-2.0",
+    "description": "Ayu grammar for tree-sitter, for colouring",
+    "links": {
+      "repository": "https://github.com/azihsoyn/ayu-lang"
+    }
+  },
+  "bindings": {
+    "rust": true
+  }
+}

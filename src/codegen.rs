@@ -493,7 +493,10 @@ struct ReplayImports {
 fn val_type(types: &Types, ty: Ty) -> Option<ValType> {
     match types.kind(ty) {
         TyKind::Int => Some(ValType::I64),
-        TyKind::Float => Some(ValType::F64),
+        // A `Float32` is carried as the f64 that is the same number: what
+        // moves and keeps values needs no third kind, and its arithmetic
+        // rounds to single precision after each step (see [`Ctx::single`]).
+        TyKind::Float | TyKind::Float32 => Some(ValType::F64),
         TyKind::Char => Some(ValType::I32),
         TyKind::Bool | TyKind::Str | TyKind::Adt(..) | TyKind::Fn(..) => Some(ValType::I32),
         TyKind::Unit | TyKind::Never => None,
@@ -4630,6 +4633,17 @@ impl Ctx<'_> {
         val_type(self.types, ty)
     }
 
+    /// Rounds the f64 on the stack to the nearest `Float32`, as an f64.
+    ///
+    /// A `Float32`'s `+ - * /` and square root are done on the f64s that
+    /// carry it and rounded here. That is the single-precision result, to
+    /// the bit: an f64 has more than twice the digits of an f32 and two to
+    /// spare (53 >= 2 * 24 + 2), which is what makes rounding twice the same
+    /// as rounding once for these five operations.
+    fn single(&self, s: &mut InstructionSink<'_>) {
+        s.f32_demote_f64().f64_promote_f32();
+    }
+
     /// Loads a field from the address on the stack. Fields of type () have no value.
     fn load(&self, s: &mut InstructionSink<'_>, ty: Ty, offset: u32) {
         match self.vt(ty) {
@@ -6101,7 +6115,7 @@ impl Ctx<'_> {
                     self.box_unboxed(s, e.ty);
                 }
             }
-            TExprKind::Unary(UnOp::Neg, x) if x.ty == Types::FLOAT => {
+            TExprKind::Unary(UnOp::Neg, x) if x.ty == Types::FLOAT || x.ty == Types::FLOAT32 => {
                 self.expr(s, x);
                 s.f64_neg();
             }
@@ -6117,6 +6131,10 @@ impl Ctx<'_> {
                     s.end();
                 }
                 s.i64_sub();
+            }
+            // The nearest `Float32` to what is written, where it is one.
+            TExprKind::Float(x) if e.ty == Types::FLOAT32 => {
+                s.f64_const(f64::from(*x as f32).into());
             }
             TExprKind::Float(x) => {
                 s.f64_const((*x).into());
@@ -6170,11 +6188,22 @@ impl Ctx<'_> {
                     NumOp::TrailingZeros => s.i64_ctz(),
                     NumOp::FloatToBits => s.i64_reinterpret_f64(),
                     NumOp::FloatFromBits => s.f64_reinterpret_i64(),
+                    // Rounded once, from the Int: by way of a `Float` it
+                    // would be rounded twice.
+                    NumOp::IntToFloat32 => s.f32_convert_i64_s().f64_promote_f32(),
+                    NumOp::FloatToFloat32 => s.f32_demote_f64().f64_promote_f32(),
+                    NumOp::Float32ToFloat => s,
                 };
+                // Of a `Float32`, only the square root needs rounding: the
+                // others give a number it has.
+                if e.ty == Types::FLOAT32 && *op == NumOp::Sqrt {
+                    self.single(s);
+                }
             }
-            TExprKind::Binary(op, l, r) if l.ty == Types::FLOAT => {
+            TExprKind::Binary(op, l, r) if l.ty == Types::FLOAT || l.ty == Types::FLOAT32 => {
                 self.expr(s, l);
                 self.expr(s, r);
+                let arithmetic = matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div);
                 match op {
                     BinOp::Add => s.f64_add(),
                     BinOp::Sub => s.f64_sub(),
@@ -6190,6 +6219,9 @@ impl Ctx<'_> {
                         unreachable!("rejected by the type checker")
                     }
                 };
+                if arithmetic && l.ty == Types::FLOAT32 {
+                    self.single(s);
+                }
             }
             TExprKind::Unary(UnOp::Not, x) => {
                 self.expr(s, x);

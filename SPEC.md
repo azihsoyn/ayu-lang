@@ -445,7 +445,9 @@ nearest `Int`, Wasm's saturating conversion). `%` is `Int` only. Methods `floor(
 `max(y)`; `Float.pi()` and `Float.e()`, `to_radians()` and `to_degrees()`; `sin()`, `cos()`,
 `tan()`, `asin()`, `acos()`, `atan()`, `y.atan2(x)` (the order of C's `atan2(y, x)` and Go's
 `math.Atan2`), `exp()`, `ln()`, `log10()`, `log2()`, `pow(y)` and `rem(y)` (C's `fmod`: the
-sign of `x`, and NaN for `rem(0.0)`), with C99's edge cases (`(-0.0).pow(-1.0)` is `-inf`,
+sign of `x`, and NaN for `rem(0.0)`), `min(y)` and `max(y)` IEEE 754's (Wasm's `f64.min`
+and `f64.max`: a NaN on either side gives NaN, and `-0.0` is less than `0.0`; `Float`'s
+`Ord` has them, so a generic `T: Ord` gets the same), with C99's edge cases (`(-0.0).pow(-1.0)` is `-inf`,
 NaN to the power `0.0` is `1.0`, `(-8.0).pow(1.0 / 3.0)` is NaN). These are written in Ayu in the
 prelude, ported from musl's (fdlibm's, and Arm's for `exp`, `ln`, `log2` and `pow`), so
 every host gives the same bits. `==` is IEEE equality (NaN is not equal to itself).
@@ -455,6 +457,48 @@ has a point or an exponent (`2.0`, `1.0e-6`, `1.5e20`); scientific form is used 
 `1e-5` and from `1e15`. The formatter is written in Ayu in the prelude (scaling by powers
 of ten in double-double arithmetic, so no digit is off), not imported from the host, so
 imports stay exactly the program's capabilities. Not yet: parsing text to `Float`.
+
+**`Float32` implemented:** IEEE 754 single precision, for numbers kept by the million
+(an embedding, a matrix of weights, samples of sound), where half the memory matters more
+than the digits. There is no literal of its own: a float literal is a `Float32` where one
+is expected (`let x: Float32 = 0.1`, an argument, a field, the other side of a `Float32`'s
+`+`) and a `Float` everywhere else, and it is then the `Float32` nearest to what is
+written. Nothing converts unasked: `n.to_float32()` on an `Int` (rounded once, to the
+nearest) and on a `Float` (to the nearest; beyond the range, `inf`), `x.to_float()` (the
+same number, always), `x.to_int()` (as a `Float`'s). `+ - * /`, comparisons, `==`, unary
+`-`, and `floor()`, `ceil()`, `trunc()`, `round()`, `sqrt()`, `abs()`, `min(y)`, `max(y)`
+give the bits a single-precision machine gives; for the rest of `Float`'s (`sin`, `pow`,
+...), convert. Its text is the fewest digits that read back as the same `Float32`, in
+`Float`'s form (`0.1`, `2.0`, `1.0e-6`).
+
+```ayu run
+fn norm(v: Array[Float32]) -> Float32 {
+  var sum: Float32 = 0.0
+  for x in v { sum = sum + x * x }
+  sum.sqrt()
+}
+
+pub fn main() with Stdio {
+  let x: Float32 = 0.1
+  print(x)
+  print(x.to_float())
+  print(16777217.to_float32())
+  print(norm([0.6, 0.8]))
+  print("${x + 0.2 == 0.3}")
+}
+```
+
+```output
+0.1
+0.100000001490116
+16777216.0
+1.0
+true
+```
+
+A `Float32` is not yet smaller in memory than a `Float` *(later: four bytes an element in
+an `Array[Float32]`, and four elements to a vector instruction in `map`)*, it is not yet
+read from text or JSON *(later)*, and the verifier knows nothing about it, as with `Float`.
 
 **`BigInt` and `Decimal` (implemented).** Exact numbers, for money and for integers that
 do not fit 64 bits. Both are structs of the prelude, written in Ayu, so they work wherever
@@ -2326,8 +2370,9 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
     run time like any clause. So `counts.set(l, ...)` on an array of 16 is proved for
     each length `l`. In a loop, the second pass also looks for an upper and a lower
     bound of the range of each array the loop sets: 0, the numbers the loop has (and one
-    less), and the `Int` locals it sets (a counter); and for that its length stays where
-    it started. Each is kept only where every pass keeps it, as above. No quantifier
+    less), the `Int` locals it sets (a counter), and a counter plus how far the
+    greatest element was above it on entry (an element raised by one a pass, with the
+    counter); and that its length stays where it started. Each is kept only where every pass keeps it, as above. No quantifier
     reaches the solver: the ranges are functions of the array (`lo_D`, `hi_D`) that it
     knows only through those facts.
   - Structs, enums and tuples are SMT datatypes, one per instance of a generic type
@@ -3827,7 +3872,7 @@ pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
   `app.html()` can drive and inspect an app under Node.
 - **Commands.** `update` stays pure, yet an app has more to do than draw: wait, ask the
   page's JavaScript, call its server. So `update` may return, with the next state, what
-  is to happen, as values: `html.program(init, update, view)` takes an `update` that
+  is to happen, as values: `html.program(init, update, view, subs)` takes an `update` that
   returns `(S, Array[html.Cmd[M]])`, and an `init` that is the first state with what to
   do once it is shown. `[]` is nothing to do, and `[a, b]` both, in that order. `std/html`
   carries them out after the page is drawn.
@@ -3854,7 +3899,7 @@ pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
   fn view(toast: String) -> html.Html[Msg] =
     html.div([], [html.button([html.on_click(Save)], [html.text("Save")]), html.text(toast)])
 
-  pub fn main() -> html.App[String, Msg] with Dom = html.program(("", []), update, view)
+  pub fn main() -> html.App[String, Msg] with Dom = html.program(("", []), update, view, html.no_subs)
 
   test "a save shows a note, and hides it later" {
     let (toast, cmds) = update("", Save)
@@ -3866,8 +3911,56 @@ pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
   `html.app(state, update, view)` is a program whose `update` returns no commands.
   Commands are a list and not one value (Elm's `Cmd.none` and `Cmd.batch`), so that
   "nothing" and "both" read as any list does; F#'s Elmish is a list underneath too.
+- **Subscriptions.** A command happens once; some things an app hears for as long as it
+  is in a state: a clock's tick, a key pressed wherever the focus is. `html.program`'s
+  fourth argument, `subs: fn(S) -> Array[html.Sub[M]]`, says for each state what the app
+  listens to, as `view` says what it shows. After each update `std/html` compares what the
+  new state says with what it listens to: what is new starts, and what is no longer said
+  stops, so a timer never outlives the state that asked for it and is never started twice.
+  `html.no_subs` is a program that listens to nothing.
+  - `html.every(ms, msg)` sends `msg` every `ms` milliseconds (`setInterval` in `ayu.js`).
+  - `html.page_key(key, msg)` sends `msg` when `key` is pressed anywhere on the page
+    (one `keydown` listener on the document; `key` as the browser names it, `"Escape"`).
+
+  Two that hear the same thing (`every(1000, A)` and `every(1000, B)`) are one, the first
+  said; what it sends is that of the latest state. `ayu.js` hands what fired back as
+  handler `-3`. `Sub` is opaque and derives `Eq` and `Show`, as `Cmd` does, so a test checks
+  `subs` as a value, and `ayu screens` follows them as it follows handlers: "wait 1000 ms",
+  "press Escape on the page".
+
+  ```ayu
+  import "std/html"
+
+  struct Watch derives Eq, Show {
+    running: Bool
+    seconds: Int
+  }
+
+  enum Msg derives Eq, Show { Toggle, Tick }
+
+  fn update(w: Watch, msg: Msg) -> (Watch, Array[html.Cmd[Msg]]) = match msg {
+    Toggle => (Watch { running: !w.running, seconds: w.seconds }, [])
+    Tick => (Watch { running: w.running, seconds: w.seconds + 1 }, [])
+  }
+
+  fn view(w: Watch) -> html.Html[Msg] =
+    html.button([html.on_click(Toggle)], [html.text("${w.seconds} s")])
+
+  fn subs(w: Watch) -> Array[html.Sub[Msg]] =
+    if w.running { [html.every(1000, Tick), html.page_key("Escape", Toggle)] } else { [] }
+
+  pub fn main() -> html.App[Watch, Msg] with Dom =
+    html.program((Watch { running: false, seconds: 0 }, []), update, view, subs)
+
+  test "a stopped watch listens to nothing" {
+    assert_eq(subs(Watch { running: false, seconds: 5 }), [])
+  }
+  ```
+
+  Elm's subscriptions are the model: a function of the state, not a call to start and
+  one to stop, which a program can forget.
 - **An app and the page's JavaScript.** Some of a page is not the app's: an editor, a
-  worker, a library. `html.app_with_js(init, update, view, from_js)` makes a program that
+  worker, a library. `html.app_with_js(init, update, view, subs, from_js)` makes a program that
   works with it, in both directions, each in a type of the program's own, which
   `derives Json` (§13.6):
   - What the JavaScript is to do: the command `html.to_js(value)`. `std/html` hands
@@ -3910,7 +4003,7 @@ pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
   }
 
   pub fn main() -> html.App[Bool, Msg] with Dom =
-    html.app_with_js((false, []), update, view, from_js)
+    html.app_with_js((false, []), update, view, html.no_subs, from_js)
   ```
 
   ```js
@@ -3938,8 +4031,8 @@ pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
   `$for ... key k` adds) is matched with the old child of the same key wherever it was, and
   its node is moved rather than redrawn, so an input in a reordered list keeps what was
   typed in it. A child without a key is matched by its place, as before.
-- Not yet: other events' data (the pointer, a file chosen), subscriptions, and threads,
-  which need
+- Not yet: other events' data (the pointer, a file chosen), subscriptions to more than
+  timers and keys (the window's size, the server pushing), and threads, which need
   `SharedArrayBuffer` and cross-origin isolation. Tracing to the browser's performance
   timeline is also not done yet.
 
@@ -4166,7 +4259,7 @@ and sends the result back as a message. So the page's code never has `Net`: the 
 is:
 
 ```ayu later
-pub fn main() -> html.App[Model, Msg] with Dom = html.program(init, update, view)
+pub fn main() -> html.App[Model, Msg] with Dom = html.program(init, update, view, html.no_subs)
 ```
 
 A capability (a `Fetch`, once planned here) would say little. `update` and the
@@ -10566,8 +10659,9 @@ shows what makes the language different. The features are then deepened afterwar
        one executable for servers and containers (§12.9);
      - done: the `Dom` capability and `std/html`, an Elm-style framework whose `update`
        and `view` are pure by their types (§10.4);
-     - done: commands (§10.4: timers, `to_js`) and keyed children;
-     - remaining: a `Js` capability, subscriptions, and a model of waiting that suits
+     - done: commands (§10.4: timers, `to_js`), subscriptions (timers, keys) and keyed
+       children;
+     - remaining: a `Js` capability, more subscriptions, and a model of waiting that suits
        the main thread.
      - full-stack apps, with the types of an API shared between the server and what
        calls it (§10.6). Stage 1, the server (done): `std/json` and `derives Json`,

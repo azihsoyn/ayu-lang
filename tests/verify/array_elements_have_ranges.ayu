@@ -35,6 +35,22 @@ fn uses() -> Int {
   c.len() + d.len()
 }
 
+// Each pass raises one element by one, and the counter by one: every element
+// stays at most where the greatest began plus the passes.
+fn grown(lengths: Array[Int]) -> Array[Int]
+  requires lengths.all(fn(l: Int) -> Bool { 0 <= l && l <= 15 })
+  ensures result.all(fn(f: Int) -> Bool { f <= 100 + lengths.len() })
+{
+  var first = Array.filled(16, 100)
+  var i = 0
+  while i < lengths.len() {
+    let l = lengths.at(i)
+    first = first.set(l, first.at(l) + 1)
+    i = i + 1
+  }
+  first
+}
+
 // Wrong ones, but for `all` of an empty array, which holds.
 
 fn too_big() -> Array[Int]
@@ -70,3 +86,18 @@ fn bound(n: Int) -> Array[Int]
 = Array.filled(3, n)
 
 pub fn main() {}
+
+// By two a pass: past the bound.
+fn grown_twice(lengths: Array[Int]) -> Array[Int]
+  requires lengths.all(fn(l: Int) -> Bool { 0 <= l && l <= 15 })
+  ensures result.all(fn(f: Int) -> Bool { f <= 100 + lengths.len() })
+{
+  var first = Array.filled(16, 100)
+  var i = 0
+  while i < lengths.len() {
+    let l = lengths.at(i)
+    first = first.set(l, first.at(l) + 2)
+    i = i + 1
+  }
+  first
+}

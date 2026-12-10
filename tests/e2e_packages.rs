@@ -777,7 +777,7 @@ fn from_js(sent: FromPage) -> Msg = match sent {
 }
 
 pub fn main() -> html.App[Bar, Msg] with Dom =
-  html.app_with_js((Bar { running: false, status: "" }, [html.to_js(Hello)]), update, view, from_js)
+  html.app_with_js((Bar { running: false, status: "" }, [html.to_js(Hello)]), update, view, html.no_subs, from_js)
 
 test "it runs, then hears back" with Dom {
   let app = html.dispatch(main(), 0)

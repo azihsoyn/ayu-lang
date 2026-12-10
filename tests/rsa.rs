@@ -160,3 +160,36 @@ console.log(lines.join("\n"));
     );
     assert_eq!(stdout.trim(), "false\nRSA is not available in the browser");
 }
+
+/// A program that spawns runs on greent's threads, whose instances link
+/// `ayu:crypto` as a single-threaded run's do: a task verifies.
+#[test]
+fn a_spawned_task_verifies() {
+    let dir = std::env::temp_dir().join(format!("ayu-rsa-spawn-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let program = dir.join("app.ayu");
+    std::fs::write(
+        &program,
+        r#"
+fn work() -> Bool = rsa_verify_sha256(Bytes.new(), Bytes.new(), Bytes.new())
+
+pub fn main() with Spawn, Stdio {
+  let t = spawn work()
+  print("${t.join()}")
+}
+"#,
+    )
+    .unwrap();
+    let run = std::process::Command::new(env!("CARGO_BIN_EXE_ayu"))
+        .args(["run", program.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "Ok(false)");
+}

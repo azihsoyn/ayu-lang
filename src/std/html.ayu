@@ -58,6 +58,9 @@ pub struct App[S, M] {
   waiting: Array[(Int, fn(String) -> M)]
   // The number of the next thing waited for.
   next_id: Int
+  // What the app listens to in a state, and what it listens to now.
+  subs: fn(S) -> Array[Sub[M]]
+  listening: Array[Sub[M]]
 }
 
 // What `update` asks for besides the next state: a command (SPEC §10.4,
@@ -113,6 +116,54 @@ pub fn to_js[M, Out: json.ToJson](value: Out) -> Cmd[M] = ToJs(json.write(value)
 pub fn call[M, Req: http.Asked, Res: json.FromJson](endpoint: http.Endpoint[Req, Res], req: Req, reply: fn(Result[Res, http.Error]) -> M) -> Cmd[M] =
   Call(endpoint.call(req), fn(status: Int, body: String) -> M { reply(answer(status, body)) })
 
+// What an app listens to while it is in a state: a subscription (SPEC
+// §10.4, "Subscriptions"). The app's `subs` says, for each state, what it
+// listens to; once the state changes, what is no longer said stops and what
+// is new starts, so nothing goes on that the state does not ask for. Two
+// that hear the same thing (`every(1000, A)` and `every(1000, B)`) are one:
+// the first said.
+pub opaque enum Sub[M] {
+  // A message every so many milliseconds.
+  Every(Int, M)
+  // A message when a key is pressed, wherever the focus is on the page.
+  PageKey(String, M)
+}
+
+impl[M: Eq] Eq for Sub[M] {
+  fn eq(self, other: Sub[M]) -> Bool = match (self, other) {
+    (Every(a, x), Every(b, y)) => a == b && x == y
+    (PageKey(a, x), PageKey(b, y)) => a == b && x == y
+    _ => false
+  }
+}
+
+impl[M: Show] Show for Sub[M] {
+  fn to_string(self) -> String = match self {
+    Every(ms, msg) => "Every(${ms}, ${msg})"
+    PageKey(key, msg) => "PageKey(${key}, ${msg})"
+  }
+}
+
+// `msg` every `ms` milliseconds, for as long as the state says so.
+pub fn every[M](ms: Int, msg: M) -> Sub[M]
+  requires ms > 0
+  = Every(ms, msg)
+
+// `msg` when `key` (as the browser names it: "Escape", "ArrowUp", "k") is
+// pressed anywhere on the page.
+pub fn page_key[M](key: String, msg: M) -> Sub[M] = PageKey(key, msg)
+
+// What the host is told to listen to: "every <ms>" or "key <key>".
+fn heard[M](sub: Sub[M]) -> String = match sub {
+  Every(ms, _) => "every ${ms}"
+  PageKey(key, _) => "key ${key}"
+}
+
+fn message[M](sub: Sub[M]) -> M = match sub {
+  Every(_, msg) => msg
+  PageKey(_, msg) => msg
+}
+
 // What an answer is: a success's body read as a `Res` (no body is `null`),
 // or an error with the `detail` of the problem the server sent (RFC 9457).
 fn answer[Res: json.FromJson](status: Int, body: String) -> Result[Res, http.Error] {
@@ -141,27 +192,31 @@ struct Problem derives Json {
 
 // Starts a page with `state`, and shows it.
 pub fn app[S, M](state: S, update: fn(S, M) -> S, view: fn(S) -> Html[M]) -> App[S, M] with Dom =
-  begin(state, [], fn(s: S, msg: M) -> (S, Array[Cmd[M]]) { (update(s, msg), []) }, view, fn(_: String) -> Result[M, String] {
+  begin(state, [], fn(s: S, msg: M) -> (S, Array[Cmd[M]]) { (update(s, msg), []) }, view, fn(_: S) -> Array[Sub[M]] { [] }, fn(_: String) -> Result[M, String] {
     Err("this app hears nothing from JavaScript: it is an html.app; html.app_with_js makes one that does")
   })
 
 // Starts a page whose `update` also returns commands, as does `init`, the
 // first state with what to do once it is shown.
-pub fn program[S, M](init: (S, Array[Cmd[M]]), update: fn(S, M) -> (S, Array[Cmd[M]]), view: fn(S) -> Html[M]) -> App[S, M] with Dom {
+// `subs` says what it listens to in each state: `html.no_subs` for nothing.
+pub fn program[S, M](init: (S, Array[Cmd[M]]), update: fn(S, M) -> (S, Array[Cmd[M]]), view: fn(S) -> Html[M], subs: fn(S) -> Array[Sub[M]]) -> App[S, M] with Dom {
   let (state, first) = init
-  begin(state, first, update, view, fn(_: String) -> Result[M, String] {
+  begin(state, first, update, view, subs, fn(_: String) -> Result[M, String] {
     Err("this app hears nothing from JavaScript: it is an html.program; html.app_with_js makes one that does")
   })
 }
+
+// What a program that listens to nothing gives as its `subs`.
+pub fn no_subs[S, M](_: S) -> Array[Sub[M]] = []
 
 // A program that also hears from the page's JavaScript (SPEC §10.4, "An app
 // and the page's JavaScript"), in a type of its own: `In`, what the
 // JavaScript sends (`app.send(...)`), which `from_js` makes a message. What
 // does not read as an `In` is refused: `send` throws. What the app has to
 // say to the JavaScript is a command, `to_js`.
-pub fn app_with_js[S, M, In: json.FromJson](init: (S, Array[Cmd[M]]), update: fn(S, M) -> (S, Array[Cmd[M]]), view: fn(S) -> Html[M], from_js: fn(In) -> M) -> App[S, M] with Dom {
+pub fn app_with_js[S, M, In: json.FromJson](init: (S, Array[Cmd[M]]), update: fn(S, M) -> (S, Array[Cmd[M]]), view: fn(S) -> Html[M], subs: fn(S) -> Array[Sub[M]], from_js: fn(In) -> M) -> App[S, M] with Dom {
   let (state, first) = init
-  begin(state, first, update, view, fn(text: String) -> Result[M, String] {
+  begin(state, first, update, view, subs, fn(text: String) -> Result[M, String] {
     let read: Result[In, json.Error] = json.read(text)
     match read {
       Ok(sent) => Ok(from_js(sent))
@@ -170,10 +225,33 @@ pub fn app_with_js[S, M, In: json.FromJson](init: (S, Array[Cmd[M]]), update: fn
   })
 }
 
-fn begin[S, M](state: S, first: Array[Cmd[M]], update: fn(S, M) -> (S, Array[Cmd[M]]), view: fn(S) -> Html[M], from_js: fn(String) -> Result[M, String]) -> App[S, M] with Dom {
+fn begin[S, M](state: S, first: Array[Cmd[M]], update: fn(S, M) -> (S, Array[Cmd[M]]), view: fn(S) -> Html[M], subs: fn(S) -> Array[Sub[M]], from_js: fn(String) -> Result[M, String]) -> App[S, M] with Dom {
   let page = view(state)
   show(page)
-  perform(App { state: state, page: page, update: update, view: view, from_js: from_js, waiting: [], next_id: 0 }, first)
+  listen(perform(App { state: state, page: page, update: update, view: view, from_js: from_js, waiting: [], next_id: 0, subs: subs, listening: [] }, first))
+}
+
+// Tells the host what to stop listening to and what to start, as the
+// state's subscriptions differ from what it listens to now.
+fn listen[S, M](app: App[S, M]) -> App[S, M] with Dom {
+  let subs = app.subs
+  var now: Array[Sub[M]] = []
+  for s in subs(app.state) {
+    if !now.any(fn(t: Sub[M]) -> Bool { heard(t) == heard(s) }) {
+      now = now.push(s)
+    }
+  }
+  for old in app.listening {
+    if !now.any(fn(t: Sub[M]) -> Bool { heard(t) == heard(old) }) {
+      dom_emit("unlisten", heard(old))
+    }
+  }
+  for s in now {
+    if !app.listening.any(fn(t: Sub[M]) -> Bool { heard(t) == heard(s) }) {
+      dom_emit("listen", heard(s))
+    }
+  }
+  App { state: app.state, page: app.page, update: app.update, view: app.view, from_js: app.from_js, waiting: app.waiting, next_id: app.next_id, subs: subs, listening: now }
 }
 
 // The message of a call's answer: `text` is its status, `\n`, and its body.
@@ -207,14 +285,14 @@ fn perform[S, M](app: App[S, M], cmds: Array[Cmd[M]]) -> App[S, M] with Dom {
       ToJs(text) => dom_emit("out", text)
     }
   }
-  App { state: app.state, page: app.page, update: app.update, view: app.view, from_js: app.from_js, waiting: waiting, next_id: next }
+  App { state: app.state, page: app.page, update: app.update, view: app.view, from_js: app.from_js, waiting: waiting, next_id: next, subs: app.subs, listening: app.listening }
 }
 
 // Handles the event of handler `handler` (counted in the order `show` drew
 // them): updates the state with its message and shows the new page. Handler
-// -1 is what the JavaScript sent, and -2 what the app waited for: the
+// -1 is what the JavaScript sent, -2 what the app waited for: the
 // number of a timer that ran out, or of a call with `\n`, its status, `\n`
-// and the body.
+// and the body; and -3 what it listens to, as `listen` told the host.
 pub fn dispatch[S, M](app: App[S, M], handler: Int) -> App[S, M] with Dom {
   if handler == -1 {
     let from_js = app.from_js
@@ -242,9 +320,18 @@ pub fn dispatch[S, M](app: App[S, M], handler: Int) -> App[S, M] with Dom {
           from_js: app.from_js,
           waiting: app.waiting.filter(fn(w: (Int, fn(String) -> M)) -> Bool { w.0 != n }),
           next_id: app.next_id,
+          subs: app.subs,
+          listening: app.listening,
         }, make(rest))
         None => app
       }
+      None => app
+    }
+  }
+  if handler == -3 {
+    let said = dom_value()
+    return match app.listening.find(fn(s: Sub[M]) -> Bool { heard(s) == said }) {
+      Some(s) => step(app, message(s))
       None => app
     }
   }
@@ -269,7 +356,7 @@ fn step[S, M](app: App[S, M], msg: M) -> App[S, M] with Dom {
   let (state, cmds) = update(app.state, msg)
   let page = view(state)
   show(page)
-  perform(App { state: state, page: page, update: update, view: view, from_js: app.from_js, waiting: app.waiting, next_id: app.next_id }, cmds)
+  listen(perform(App { state: state, page: page, update: update, view: view, from_js: app.from_js, waiting: app.waiting, next_id: app.next_id, subs: app.subs, listening: app.listening }, cmds))
 }
 
 fn show[M](page: Html[M]) with Dom {
@@ -382,7 +469,11 @@ pub struct Screen {
 // of `texts`), up to `depth` steps, without a browser. `update` and `view`
 // are pure, so this is what the app does, not what a test happened to try
 // (SPEC §10.8, a prototype).
-pub fn screens[S, M](state: S, update: fn(S, M) -> S, view: fn(S) -> Html[M], texts: Array[String], depth: Int) -> Array[Screen] {
+pub fn screens[S, M](state: S, update: fn(S, M) -> S, view: fn(S) -> Html[M], texts: Array[String], depth: Int) -> Array[Screen] =
+  explore(state, update, view, fn(_: S) -> Array[(M, String)] { [] }, texts, depth)
+
+// `screens`, where `more` gives what else sends a message in a state.
+fn explore[S, M](state: S, update: fn(S, M) -> S, view: fn(S) -> Html[M], more: fn(S) -> Array[(M, String)], texts: Array[String], depth: Int) -> Array[Screen] {
   let first = view(state)
   var seen: Array[String] = [render(first)]
   var found: Array[Screen] = [Screen { html: render(first), steps: [] }]
@@ -391,7 +482,11 @@ pub fn screens[S, M](state: S, update: fn(S, M) -> S, view: fn(S) -> Html[M], te
   while d < depth {
     var next: Array[(S, Array[String])] = []
     for (s, steps) in level {
-      for (msg, what) in actions(view(s), texts) {
+      var all = actions(view(s), texts)
+      for m in more(s) {
+        all = all.push(m)
+      }
+      for (msg, what) in all {
         let after = update(s, msg)
         let html = render(view(after))
         if !seen.contains(html) {
@@ -409,14 +504,22 @@ pub fn screens[S, M](state: S, update: fn(S, M) -> S, view: fn(S) -> Html[M], te
 }
 
 // `screens` for an app made with `html.program` or `html.app_with_js`: from
-// what `init` starts with, through its pages' handlers. Its commands are
-// left aside, and what the JavaScript might send is not tried.
-pub fn screens_cmds[S, M](init: (S, Array[Cmd[M]]), update: fn(S, M) -> (S, Array[Cmd[M]]), view: fn(S) -> Html[M], texts: Array[String], depth: Int) -> Array[Screen] {
+// what `init` starts with, through its pages' handlers and what each state
+// listens to (a timer once). Its commands are left aside, and what the
+// JavaScript might send is not tried.
+pub fn screens_cmds[S, M](init: (S, Array[Cmd[M]]), update: fn(S, M) -> (S, Array[Cmd[M]]), view: fn(S) -> Html[M], subs: fn(S) -> Array[Sub[M]], texts: Array[String], depth: Int) -> Array[Screen] {
   let (state, _) = init
-  screens(state, fn(s: S, msg: M) -> S {
+  explore(state, fn(s: S, msg: M) -> S {
     let (next, _) = update(s, msg)
     next
-  }, view, texts, depth)
+  }, view, fn(s: S) -> Array[(M, String)] {
+    subs(s).map(fn(sub: Sub[M]) -> (M, String) {
+      match sub {
+        Every(ms, msg) => (msg, "wait ${ms} ms")
+        PageKey(key, msg) => (msg, "press ${key} on the page")
+      }
+    })
+  }, texts, depth)
 }
 
 // Every message the page `h` can send, with what a person does to send it.

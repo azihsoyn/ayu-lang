@@ -6,6 +6,11 @@ fn string_split(s: String, sep: String) -> Array[String]
   if sep == "" {
     return [s]
   }
+  // One byte between the parts, as in a path, a line of CSV or a header:
+  // the module counts them and cuts the parts in one go.
+  if sep.len() == 1 {
+    return s.raw_split(sep.byte_at(0))
+  }
   // Each part is copied out of `s` once: slicing off what is left after
   // every part would copy the rest of the string again for each of them.
   var parts: Array[String] = []

@@ -61,6 +61,7 @@ pub mod runtime;
 pub mod sched;
 pub mod screens;
 pub mod semconv;
+pub mod std_proofs;
 #[cfg(feature = "run")]
 pub mod tls;
 #[cfg(feature = "run")]
@@ -1036,17 +1037,46 @@ fn item_refs(item: &ast::Item, names: &mut std::collections::HashSet<String>) {
 
 /// Compiles source code into a WebAssembly binary module.
 pub fn compile(src: &str) -> Result<Vec<u8>, CompileError> {
-    on_compiler_stack(|| Ok(generate(&check(src)?)))
+    on_compiler_stack(|| Ok(generate(&check_to_compile(src, Mode::Build)?)))
 }
 
 /// Compiles source code together with its `test` blocks.
 pub fn compile_tests(src: &str) -> Result<Vec<u8>, CompileError> {
-    on_compiler_stack(|| Ok(generate_tests(&check_mode(src, Mode::Test)?)))
+    on_compiler_stack(|| Ok(generate_tests(&check_to_compile(src, Mode::Test)?)))
 }
 
 /// Compiles source code together with its `bench` blocks.
 pub fn compile_benches(src: &str) -> Result<Vec<u8>, CompileError> {
-    on_compiler_stack(|| Ok(generate_benches(&check_mode(src, Mode::Bench)?)))
+    on_compiler_stack(|| Ok(generate_benches(&check_to_compile(src, Mode::Bench)?)))
+}
+
+/// [`check_mode`] for a program about to be compiled: the checks of the
+/// standard packages that the verifier proves are left out
+/// ([`std_proofs`]). Not for the verifier, which needs them.
+pub fn check_to_compile(src: &str, mode: Mode) -> Result<typeck::TProgram, CompileError> {
+    check_with_before(src, mode, |p| {
+        std_proofs::apply(p);
+    })
+}
+
+/// [`check_mode`], letting `before` change the typed program before the
+/// Perceus pass, as [`check_path_with`] does.
+pub fn check_with_before(
+    src: &str,
+    mode: Mode,
+    before: impl FnOnce(&mut typeck::TProgram) + Send,
+) -> Result<typeck::TProgram, CompileError> {
+    on_compiler_stack(|| {
+        let tokens = lexer::lex(src)?;
+        let mut program = parser::parse(tokens, src)?;
+        if program.imports.is_empty() {
+            derived::resolve(&mut program.items)?;
+            return check_program_with(program, mode, &[], Default::default(), before);
+        }
+        let mut files = Vec::new();
+        let program = package::load_text_into(src, &mut files)?;
+        check_program_with(program, mode, &files, Default::default(), before)
+    })
 }
 
 /// Generates a module for `ayu bench`: without trace points, which would

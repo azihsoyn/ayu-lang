@@ -1,5 +1,5 @@
 # The checks of the standard packages that `--verify` proves (see src/std_proofs.rs).
-# Generated: AYU_BLESS=1 cargo test --test std_proofs
+# Generated: AYU_BLESS=1 cargo test --test std_proofs -- --ignored
 package std/args 699dad07bab4dfed
 std/args.choose	Invariant	0	0 <= k
 std/args.choose	Invariant	0	1 <= i

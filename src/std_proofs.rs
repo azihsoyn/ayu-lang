@@ -9,9 +9,9 @@
 //! package whose sources no longer match its hash (edited, and the list not
 //! written again) keeps all of its checks: the hash is of the sources built
 //! into this compiler, so it is checked by every build, not only by the test.
-//! `tests/std_proofs.rs` fails when the list's hashes are stale or the
-//! verifier now refutes a function it lists, and rewrites it with
-//! `AYU_BLESS=1`.
+//! `tests/std_proofs.rs` fails when the list's hashes are stale; with
+//! `-- --ignored` it also checks that the verifier refutes nothing listed,
+//! and with `AYU_BLESS=1` rewrites the list.
 //!
 //! A check is named by its function, its kind, its text and which of the
 //! function's checks of that kind and text it is, so that the list does not
@@ -207,7 +207,7 @@ pub fn generate() -> Result<String, String> {
     .map_err(|e| e.to_string())?;
     let found = found?;
     let mut text = String::from(
-        "# The checks of the standard packages that `--verify` proves (see src/std_proofs.rs).\n# Generated: AYU_BLESS=1 cargo test --test std_proofs\n",
+        "# The checks of the standard packages that `--verify` proves (see src/std_proofs.rs).\n# Generated: AYU_BLESS=1 cargo test --test std_proofs -- --ignored\n",
     );
     for path in crate::package::std_paths() {
         let hash = source_hash(path).expect("a standard package");

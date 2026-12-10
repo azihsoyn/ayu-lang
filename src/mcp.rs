@@ -9,6 +9,8 @@
 //!   runs away is stopped after a time limit and the server goes on.
 //! - `symbols`: the functions of a program, with their signatures,
 //!   capabilities and contracts.
+//! - `package`: the public API of a standard package, whose source is built
+//!   into `ayu`: types, functions, contracts and the comments above them.
 //! - `methods`: what a built-in type has, from the same source as the
 //!   compiler's errors.
 //! - `docs`: the sections of SPEC.md that match a query. The specification
@@ -251,6 +253,15 @@ const TOOLS: &[Tool] = &[
         &[PATH],
     ),
     (
+        "package",
+        "The public API of a standard package (`std/http`): its types as declared, the traits implemented for them, and each public function and method with its signature, capabilities, contracts and the comment above it, as JSON. Its source is built into `ayu`, so there is no file to read. Without a path, the standard packages.",
+        &[(
+            "path",
+            "A standard package's import path, such as `std/http`",
+            false,
+        )],
+    ),
+    (
         "methods",
         "List the methods of a built-in type, as `name(params)`.",
         &[(
@@ -379,6 +390,7 @@ fn call(name: &str, args: &Value) -> Result<String, String> {
         }
         "endpoints" => command(&["endpoints", path()?]),
         "symbols" => symbols(path()?),
+        "package" => package(arg("path")),
         "methods" => methods(arg("type").ok_or("'methods' needs a `type`")?),
         "docs" => Ok(docs(arg("query").unwrap_or(""))),
         "fmt" => {
@@ -516,6 +528,243 @@ fn symbols(path: &str) -> Result<String, String> {
         })
         .collect();
     Ok(Value::Arr(out).render())
+}
+
+/// The public API of a standard package (`std/http`): its types as declared,
+/// the traits implemented for them, and each public function and method with
+/// its signature, capabilities, contracts and the comment written above it.
+/// Without a path, the standard packages' import paths.
+///
+/// Their source is built into the compiler, so an agent has no file to read
+/// them from; this is that file's public part.
+fn package(path: Option<&str>) -> Result<String, String> {
+    let Some(path) = path else {
+        return Ok(crate::package::std_paths().collect::<Vec<_>>().join("\n"));
+    };
+    let Some(sources) = crate::package::std_files(path) else {
+        let known: Vec<&str> = crate::package::std_paths().collect();
+        return Err(format!(
+            "'{path}' is not a standard package; they are {}",
+            known.join(", ")
+        ));
+    };
+    let mut files = Vec::new();
+    let program = crate::check_std(path, crate::Mode::Build, &mut files)
+        .map_err(|e| crate::package::describe(&files, &e))?;
+    let mut tree_files = Vec::new();
+    let tree = crate::on_compiler_stack(|| {
+        crate::package::load_text_into(&format!("import {path:?}\n"), &mut tree_files)
+    })
+    .map_err(|e| crate::package::describe(&tree_files, &e))?;
+    // The lines of the file a span is in, if it is one of the package's.
+    let lines_of = |span: crate::error::Span| -> Option<Vec<&'static str>> {
+        let file = tree_files.get(span.file as usize)?.file_name()?.to_str()?;
+        let (_, text) = sources.iter().find(|(name, _)| *name == file)?;
+        Some(text.lines().collect())
+    };
+    let doc = |span: crate::error::Span| -> Value {
+        Value::Str(lines_of(span).map_or(String::new(), |l| comment_above(&l, span.line)))
+    };
+    let declaration = |span: crate::error::Span, whole: bool| -> String {
+        let Some(lines) = lines_of(span) else {
+            return String::new();
+        };
+        let at = span.line.saturating_sub(1);
+        let Some(first) = lines.get(at) else {
+            return String::new();
+        };
+        let indent = first.len() - first.trim_start().len();
+        let end = lines[at..].iter().position(|l| {
+            l.len() > indent && l[..indent].trim().is_empty() && l[indent..].starts_with('}')
+        });
+        match end {
+            Some(n) if whole && first.trim_end().ends_with('{') => lines[at..=at + n]
+                .iter()
+                .map(|l| l.get(indent..).unwrap_or(l.trim_start()))
+                // Other packages cannot read a private field.
+                .filter(|l| !l.trim_start().starts_with("private "))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            _ => first.trim().trim_end_matches('{').trim_end().to_string(),
+        }
+    };
+    let clauses = |func: &str, kind: crate::typeck::SiteKind| -> Value {
+        Value::Arr(
+            program
+                .sites
+                .iter()
+                .filter(|s| s.kind == kind && s.func == func)
+                .map(|s| Value::Str(s.text.clone()))
+                .collect(),
+        )
+    };
+    let obj = |members: Vec<(&str, Value)>| -> Value {
+        Value::Obj(
+            members
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v))
+                .collect(),
+        )
+    };
+    use crate::ast::Item;
+    // Outside its package an opaque type is a name and its methods.
+    let opaque = |span: crate::error::Span| {
+        lines_of(span)
+            .and_then(|l| l.get(span.line.saturating_sub(1)).copied())
+            .is_some_and(|l| l.split_whitespace().any(|w| w == "opaque"))
+    };
+    // A name as the parser and the checker write it: `std/url:Url.text`,
+    // `std/url.Url.text`.
+    let plain = |name: &str| name.replacen(':', ".", 1);
+    // A name in the package, as its own code writes it: `Url.text`, `from`.
+    let own = |name: &str| -> String {
+        let name = plain(name);
+        name.strip_prefix(path)
+            .and_then(|rest| rest.strip_prefix('.'))
+            .unwrap_or(&name)
+            .to_string()
+    };
+    let public_types: Vec<String> = tree
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Struct(s) if s.public && s.package == path => Some(plain(&s.name)),
+            Item::Enum(e) if e.public && e.package == path => Some(plain(&e.name)),
+            _ => None,
+        })
+        .collect();
+    // A method has no `pub` of its own: it is public where its type is.
+    // Those of a trait's impl are in `impls`.
+    let is_public = |f: &crate::ast::FnDecl| match &f.owner {
+        None => f.public,
+        Some(o) => {
+            o.trait_name.is_none()
+                && plain(&f.name)
+                    .rsplit_once('.')
+                    .is_some_and(|(ty, _)| public_types.iter().any(|t| t == ty))
+        }
+    };
+    let mut types = Vec::new();
+    let mut impls = Vec::new();
+    let mut functions = Vec::new();
+    for item in &tree.items {
+        let (kind, name, span, whole) = match item {
+            Item::Struct(s) if s.public && s.package == path => {
+                ("struct", &s.name, s.span, !opaque(s.span))
+            }
+            Item::Enum(e) if e.public && e.package == path => {
+                ("enum", &e.name, e.span, !opaque(e.span))
+            }
+            Item::Trait(t) if t.public && t.package == path => ("trait", &t.name, t.span, true),
+            Item::Capability(c) if c.public && c.package == path => {
+                ("capability", &c.name, c.span, false)
+            }
+            Item::Impl(i) if i.package == path && i.trait_ref.is_some() => {
+                // What `derives` adds, the type's declaration says.
+                let line = Value::Str(declaration(i.span, false));
+                if line.as_str().is_some_and(|l| l.starts_with("impl")) && !impls.contains(&line) {
+                    impls.push(line);
+                }
+                continue;
+            }
+            Item::Fn(f) if is_public(f) && f.package == path && f.test.is_none() && !f.prelude => {
+                // The checker's name for it, which for a method of a
+                // generic impl says the impl: `text (Hole[Part])`.
+                let wanted = plain(&f.name);
+                let sig = program.signatures.iter().find(|s| {
+                    let name = plain(&s.name);
+                    name == wanted
+                        || name
+                            .strip_prefix(wanted.as_str())
+                            .is_some_and(|rest| rest.starts_with(" ("))
+                });
+                let Some(sig) = sig else { continue };
+                let capabilities = sig
+                    .effects
+                    .to_string()
+                    .split(", ")
+                    .filter(|c| !c.is_empty())
+                    .map(|c| Value::Str(c.to_string()))
+                    .collect();
+                functions.push(obj(vec![
+                    ("name", Value::Str(own(&sig.name))),
+                    ("signature", Value::Str(as_written(&sig.signature))),
+                    ("capabilities", Value::Arr(capabilities)),
+                    (
+                        "requires",
+                        clauses(&sig.name, crate::typeck::SiteKind::Requires),
+                    ),
+                    (
+                        "ensures",
+                        clauses(&sig.name, crate::typeck::SiteKind::Ensures),
+                    ),
+                    ("doc", doc(f.span)),
+                ]));
+                continue;
+            }
+            _ => continue,
+        };
+        types.push(obj(vec![
+            ("kind", Value::Str(kind.to_string())),
+            ("name", Value::Str(own(name))),
+            ("declaration", Value::Str(declaration(span, whole))),
+            ("doc", doc(span)),
+        ]));
+    }
+    let header = sources
+        .first()
+        .map_or(String::new(), |(_, text)| file_comment(text));
+    Ok(obj(vec![
+        ("package", Value::Str(path.to_string())),
+        ("doc", Value::Str(header)),
+        ("types", Value::Arr(types)),
+        ("impls", Value::Arr(impls)),
+        ("functions", Value::Arr(functions)),
+    ])
+    .render())
+}
+
+/// A signature as a program that imports the packages writes it: `std/url.Url`
+/// and `std/url:Url.text` as `url.Url` and `url.Url.text`.
+fn as_written(signature: &str) -> String {
+    let mut out = signature.to_string();
+    for path in crate::package::std_paths() {
+        let name = path.rsplit('/').next().unwrap_or(path);
+        out = out
+            .replace(&format!("{path}:"), &format!("{name}."))
+            .replace(&format!("{path}."), &format!("{name}."));
+    }
+    out
+}
+
+/// The comment written right above line `line` (counted from 1), and above
+/// the attributes on the lines before it: its text without the slashes.
+fn comment_above(lines: &[&str], line: usize) -> String {
+    let mut above = line.saturating_sub(1);
+    while above > 0 && lines[above - 1].trim_start().starts_with('@') {
+        above -= 1;
+    }
+    let mut comment = Vec::new();
+    while above > 0 && lines[above - 1].trim_start().starts_with("//") {
+        above -= 1;
+        comment.push(uncomment(lines[above]));
+    }
+    comment.reverse();
+    comment.join("\n")
+}
+
+/// The comment a file starts with, up to its first blank line or code.
+fn file_comment(text: &str) -> String {
+    text.lines()
+        .take_while(|l| l.trim_start().starts_with("//"))
+        .map(uncomment)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn uncomment(line: &str) -> &str {
+    let text = line.trim_start().trim_start_matches('/');
+    text.strip_prefix(' ').unwrap_or(text)
 }
 
 /// The methods of a built-in type, as the compiler's error for a missing
@@ -666,6 +915,67 @@ mod tests {
         let unknown = handle(r#"{"jsonrpc":"2.0","id":2,"method":"nope"}"#).unwrap();
         assert!(unknown.contains("-32601"), "{unknown}");
         assert!(handle("{").unwrap().contains("-32700"));
+    }
+
+    #[test]
+    fn answers_a_standard_packages_api() {
+        let api = crate::json::parse(&text(&call("package", r#"{"path":"std/url"}"#))).unwrap();
+        let Some(Value::Arr(functions)) = api.get("functions") else {
+            panic!("{api:?}")
+        };
+        let named = |name: &str| {
+            functions
+                .iter()
+                .find(|f| f.get("name").and_then(Value::as_str) == Some(name))
+                .unwrap_or_else(|| panic!("no {name} in {api:?}"))
+        };
+        // A function, as a program that imports the package writes it, with
+        // the comment above it.
+        let parse = named("parse");
+        assert_eq!(
+            parse.get("signature").and_then(Value::as_str),
+            Some("fn url.parse(text: String) -> Result[url.Url, url.Error]")
+        );
+        assert!(
+            parse
+                .get("doc")
+                .and_then(Value::as_str)
+                .is_some_and(|d| d.starts_with("The URL `text` is")),
+            "{parse:?}"
+        );
+        // A method of a public type is public, though it has no `pub`.
+        named("Url.host");
+        let Some(Value::Arr(types)) = api.get("types") else {
+            panic!("{api:?}")
+        };
+        let declared = |name: &str| {
+            types
+                .iter()
+                .find(|t| t.get("name").and_then(Value::as_str) == Some(name))
+                .and_then(|t| t.get("declaration"))
+                .and_then(Value::as_str)
+                .unwrap_or_else(|| panic!("no {name} in {api:?}"))
+                .to_string()
+        };
+        assert_eq!(
+            declared("Error"),
+            "pub struct Error derives Eq {\n  message: String\n}"
+        );
+        // Outside its package an opaque type has no fields to show.
+        assert_eq!(declared("Url"), "pub opaque struct Url derives Eq");
+        // Contracts come with the function.
+        let http = crate::json::parse(&text(&call("package", r#"{"path":"std/http"}"#))).unwrap();
+        let rendered = http.render();
+        assert!(
+            rendered.contains(r#""requires":["d.as_ms() >= 1000"#),
+            "{rendered}"
+        );
+        // Without a path, the packages; a wrong one is an error that lists them.
+        let all = text(&call("package", "{}"));
+        assert!(all.lines().any(|l| l == "std/http"), "{all}");
+        let wrong = call("package", r#"{"path":"std/nope"}"#);
+        assert!(wrong.contains(r#""isError":true"#), "{wrong}");
+        assert!(wrong.contains("std/url"), "{wrong}");
     }
 
     #[test]

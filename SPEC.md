@@ -4554,12 +4554,16 @@ called. What it can decide is kept small:
   type's constructors and fields are public with it unless the type is `opaque` (§13.1):
   `Endpoint` and `Cmd` are opaque. *(later)* `ayu.js` refusing a call that is not in the
   list of endpoints made when the page was built.
-- An endpoint's path is on the page's own server: it starts with `/`, does not start
-  with `//` (which names another host) and has no `\`. `ayu.js` refuses any other, and
-  answers it with status 0 without calling anything. *(later)* Checking it where the
-  endpoint is made.
-- *(later)* Which endpoints a page calls listed by `ayu caps`: `GET /todos`, `POST
-  /todos`, rather than a capability that says only that something is called.
+- An endpoint's path is written out where it is made, `http.post("/todos")`, and is on
+  the page's own server: it starts with `/`, does not start with `//` (which names
+  another host) and has no `\`. A path built as the program runs, or another host's, is
+  a compile error at it. `ayu.js` still refuses any other path, answering it with status
+  0 without calling anything.
+- `ayu caps` lists the endpoints the program makes, rather than a capability that says
+  only that something is called: those `main` reaches, through calls and closures,
+  as `POST /todos` and `DELETE /todos/:id` (`"endpoints"` in `--json`). For a page,
+  they are all it can call; for a server, what it answers. An endpoint nothing uses, or
+  only a test, is not listed.
 - Calling any other address is a different feature, for later, that asks for a
   capability where the command is made, or lists the hosts in `ayu.toml`.
 
@@ -4644,8 +4648,6 @@ What it gives beyond types that agree:
     parameter.
   - Streaming and server-sent events; authentication; anything but JSON on the wire.
 - Stage 2:
-  - How `ayu caps` learns an endpoint's path: `http.post` takes only a literal (a
-    function the compiler knows), or the list is made as the page runs.
   - The layout of a project with a server and a page, and how `ayu.toml` names the two.
   - Later: running both sides in the site's playground, the server as a function call in
     the page.
@@ -5460,7 +5462,7 @@ command and flag there has a row, and a row that `ayu` does not have yet says *(
 | `ayu replay <file.ayurec> [--trace] [--profile]` | Replay a recorded run, without the network (§12.8); `--list [--json]` lists the calls a counterfactual replay can change, and `--override` / `--inject` change them, with `--record` to keep the new run |
 | `ayu why <file.ayurec> <file.ayu>:<line> <variable> [--nth N] [--depth D] [--json] [--program P]` | Why a variable had its value in a recorded run, or with `--output N` a printed line (§12.8) |
 | `ayu check [--verify] [--coverage] [--json] [--db [<url>]]` | Type check and report typed holes (§7.3). `--verify` runs the contract verifier (§7.1); `--coverage` finds contracts that leave a result open; `--db` checks the statements of `std/db` against the database at the URL, or at `DATABASE_URL`, without running them (§13.6) |
-| `ayu caps [--json]` | Capabilities of every function, which way the connections of each function with `Net` go, the module's host imports (§6.1), the peers `[net]` allows and the directories `[fs]` allows (§12.5) |
+| `ayu caps [--json]` | Capabilities of every function, which way the connections of each function with `Net` go, the module's host imports (§6.1), the peers `[net]` allows, the directories `[fs]` allows (§12.5), and the endpoints the program makes (§10.6) |
 | `ayu endpoints` | A program's typed endpoints and the shape of their types, as JSON (§13.6, `std/http`) |
 | `ayu screens <program> [--depth N] [--text S]... [-o <dir>]` | The pages a web app reaches from its start, with the steps to each (§10.4): `<dir>/index.html`, a catalog, and `<dir>/screens.txt`, to compare between versions |
 | `ayu diff <old-rev> [<new-rev>] [--json] [--all]` | How each function's behavior changed, proved with Z3 (§7.1) |

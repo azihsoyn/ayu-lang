@@ -30,6 +30,68 @@ const METHODS: [(&str, &str); 5] = [
     ("std/http.delete", "DELETE"),
 ];
 
+/// The functions that make an endpoint from its path: the methods' and
+/// `std/http.events` (server-sent events).
+pub const MAKERS: [(&str, &str); 6] = [
+    ("std/http.get", "GET"),
+    ("std/http.post", "POST"),
+    ("std/http.put", "PUT"),
+    ("std/http.patch", "PATCH"),
+    ("std/http.delete", "DELETE"),
+    ("std/http.events", "GET"),
+];
+
+/// Every endpoint's path is written out where it is made, and is a path of
+/// the program's own server (SPEC §10.6): so `ayu caps` lists the endpoints
+/// a page calls without running it, and a page cannot be made to call
+/// another host. A path built as the program runs is an error at it.
+pub fn check_paths(items: &[Item]) -> Result<(), CompileError> {
+    for item in items {
+        let Item::Fn(f) = item else { continue };
+        let mut found: Option<CompileError> = None;
+        crate::budget::walk(&f.body, &mut |e| {
+            if found.is_some() {
+                return;
+            }
+            let ExprKind::Call(name, args) = &e.kind else {
+                return;
+            };
+            let Some((maker, _)) = MAKERS.iter().find(|(m, _)| m == name) else {
+                return;
+            };
+            let short = maker.trim_start_matches("std/");
+            let Some(arg) = args.first() else { return };
+            found = match &arg.kind {
+                ExprKind::Str(path) => (!own_path(path)).then(|| {
+                    CompileError::new(
+                        arg.span,
+                        format!(
+                            "an endpoint's path is on the program's own server: it starts with `/`, not `//`, and has no `\\` (not {})",
+                            quote(path)
+                        ),
+                    )
+                }),
+                _ => Some(CompileError::new(
+                    arg.span,
+                    format!(
+                        "an endpoint's path is written out, as `{short}(\"/todos\")`: `ayu caps` reads it from here to list what a page calls, without running the program"
+                    ),
+                )),
+            };
+        });
+        if let Some(e) = found {
+            return Err(e);
+        }
+    }
+    Ok(())
+}
+
+/// Whether `path` is a path of the page's own server, as `ayu.js` checks
+/// it: it starts with `/`, does not start with `//`, and has no `\`.
+pub fn own_path(path: &str) -> bool {
+    path.starts_with('/') && !path.starts_with("//") && !path.contains('\\')
+}
+
 /// The list, as JSON text, of a program that has been loaded (and that type
 /// checks: this reads what it is given, and reports only what is its own).
 pub fn report(program: &Program) -> Result<String, CompileError> {
@@ -605,13 +667,14 @@ mod tests {
              fn bad() -> http.Endpoint[(), Int] = http.get(path())\npub fn main() {}",
         )
         .unwrap_err();
+        // Refused where the program is loaded, at the path (`check_paths`).
         assert!(
             e.message
-                .starts_with("the endpoint 'bad' is to be `http.get(\"/path\")`"),
+                .starts_with("an endpoint's path is written out, as `http.get(\"/todos\")`"),
             "{}",
             e.message
         );
-        assert_eq!((e.span.line, e.span.col), (3, 38));
+        assert_eq!((e.span.line, e.span.col), (3, 47)); // at `path()`
     }
 
     #[test]

@@ -255,10 +255,15 @@ pub fn report_json(
             modules_json(&limits.modules, |m| format!("{{{}}}", fs_lists(m)))
         ),
     };
+    let endpoints: Vec<String> = endpoints(program)
+        .into_iter()
+        .map(|(method, path)| format!("{{\"method\":{},\"path\":{}}}", quote(method), quote(&path)))
+        .collect();
     format!(
-        "{{\"functions\":[{}],\"imports\":[{}],\"net\":{net},\"fs\":{fs}}}\n",
+        "{{\"functions\":[{}],\"imports\":[{}],\"net\":{net},\"fs\":{fs},\"endpoints\":[{}]}}\n",
         funcs.join(","),
-        imports.join(",")
+        imports.join(","),
+        endpoints.join(",")
     )
 }
 
@@ -377,6 +382,78 @@ pub fn report_with(
     }
     if files.is_some() || imports_fs {
         out.push_str(&dirs_text(files));
+    }
+    out.push_str(&endpoints_text(program));
+    out
+}
+
+/// The endpoints the program makes as it runs, each its method and path: a
+/// call of `http.get("/todos")` (or another of [`crate::endpoints::MAKERS`])
+/// in a function `main` reaches, through calls, spawns and closures (a
+/// test's own endpoints are not the program's). A page calls only these, and
+/// a server answers them. The path is always written out
+/// ([`crate::endpoints::check_paths`]). A program without `main` (a
+/// library) makes those of its exports.
+pub fn endpoints(program: &TProgram) -> BTreeSet<(&'static str, String)> {
+    let funcs = &program.funcs;
+    let has_main = funcs.iter().any(|f| f.export && f.name == "main");
+    let mut seen = vec![false; funcs.len()];
+    let mut work: Vec<usize> = (0..funcs.len())
+        .filter(|&i| funcs[i].export && (!has_main || funcs[i].name == "main"))
+        .collect();
+    for &i in &work {
+        seen[i] = true;
+    }
+    let mut out = BTreeSet::new();
+    let mut next = Vec::new();
+    while let Some(i) = work.pop() {
+        each_callee(&funcs[i].body, &mut |e, callee| {
+            next.push(callee);
+            let name = &funcs[callee].name;
+            let base = name.split('[').next().unwrap_or(name);
+            if let TExprKind::Call(_, args) = &e.kind
+                && let Some((_, method)) = crate::endpoints::MAKERS.iter().find(|(m, _)| *m == base)
+                && let Some(TExprKind::Str(path)) = args.first().map(|a| &a.kind)
+            {
+                out.insert((*method, path.clone()));
+            }
+        });
+        for j in next.drain(..) {
+            if !seen[j] {
+                seen[j] = true;
+                work.push(j);
+            }
+        }
+    }
+    out
+}
+
+/// Each function `e` calls, spawns or makes a closure of, with the
+/// expression that does.
+fn each_callee(e: &TExpr, f: &mut impl FnMut(&TExpr, usize)) {
+    match &e.kind {
+        TExprKind::Call(Callee::Func(i), _)
+        | TExprKind::Spawn {
+            callee: Callee::Func(i),
+            ..
+        } => f(e, *i),
+        TExprKind::MakeClosure { func, .. } => f(e, *func),
+        _ => {}
+    }
+    crate::typeck::for_each_child_ref(e, &mut |c| each_callee(c, f));
+}
+
+/// The endpoints as the report ends with them, if there are any.
+fn endpoints_text(program: &TProgram) -> String {
+    let list = endpoints(program);
+    if list.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from(
+        "\nendpoints (of the program's own server: a page calls only these, a server answers them):\n",
+    );
+    for (method, path) in list {
+        writeln!(out, "  {method} {path}").unwrap();
     }
     out
 }

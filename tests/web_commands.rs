@@ -160,9 +160,6 @@ fn add_todo() -> http.Endpoint[http.Body[NewTodo], Todo] = http.post("/todos").s
 
 fn remove_todo() -> http.Endpoint[http.Path[At], ()] = http.delete("/todos/:id").no_content()
 
-// Not a path of this server: ayu.js refuses it.
-fn elsewhere() -> http.Endpoint[(), ()] = http.get("//elsewhere.example/x")
-
 struct Model derives Eq, Show {
   items: Array[Todo]
   said: String
@@ -183,7 +180,7 @@ fn update(m: Model, msg: Msg) -> (Model, Array[html.Cmd[Msg]]) = match msg {
   Remove => (m, [html.call(remove_todo(), http.Path(At { id: 1 }), Removed)])
   Removed(Ok(_)) => (Model { items: [], said: "removed" }, [])
   Removed(Err(e)) => (Model { items: m.items, said: "${e.status}: ${e.message}" }, [])
-  Away => (m, [html.call(elsewhere(), (), Removed)])
+  Away => (m, [])
 }
 
 fn view(m: Model) -> html.Html[Msg] =
@@ -242,8 +239,8 @@ fn calls_reach_the_server_and_answers_come_back() {
     ]);
     assert!(ok, "{err}");
     // `fetch` is a stand-in that answers as a server would: a body of
-    // several lines, no content, a problem, the network failing; and a path
-    // that is not this server's is refused before it is fetched.
+    // several lines, no content, a problem, the network failing. (A path that
+    // is not this server's does not compile: see below.)
     std::fs::write(
         out.join("drive.mjs"),
         r#"
@@ -280,11 +277,6 @@ next = () => { throw new TypeError("network down"); };
 app.dispatch(0);
 await wait(20);
 lines.push(span());
-// Not this server's path: refused, and never fetched.
-const before = asked.length;
-app.dispatch(2);
-await wait(20);
-lines.push(span() + ` fetched=${asked.length - before}`);
 console.log(asked.join("\n"));
 console.log(lines.join("\n"));
 "#,
@@ -306,10 +298,66 @@ console.log(lines.join("\n"));
             "0 removed",
             "0 422: text: expected a String",
             "0 0: network down",
-            "0 0: not a path of this page's server: //elsewhere.example/x fetched=0",
         ],
         "{}",
         String::from_utf8_lossy(&node.stderr)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_endpoints_path_is_written_out_and_is_this_servers() {
+    // So `ayu caps` lists what a page calls without running it, and a page
+    // cannot be made to call another host (SPEC §10.6).
+    let dir = std::env::temp_dir().join(format!("ayu-call-paths-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for (name, path, want) in [
+        (
+            "built",
+            "\"/todos/\" + \"x\"",
+            "an endpoint's path is written out, as `http.get(\"/todos\")`",
+        ),
+        (
+            "elsewhere",
+            "\"//elsewhere.example/x\"",
+            "an endpoint's path is on the program's own server",
+        ),
+        ("relative", "\"todos\"", "it starts with `/`"),
+    ] {
+        let file = dir.join(format!("{name}.ayu"));
+        std::fs::write(
+            &file,
+            format!("import \"std/http\"\n\nfn e() -> http.Endpoint[(), ()] = http.get({path})\n\npub fn main() {{}}\n"),
+        )
+        .unwrap();
+        let (ok, out, err) = ayu_cli(&["check", file.to_str().unwrap()]);
+        assert!(!ok && err.contains(want), "{name}: {out}{err}");
+    }
+    // `ayu caps` lists the endpoints `main` reaches: the page's calls, not an
+    // endpoint nothing uses, nor one only a test does.
+    let app = dir.join("calls.ayu");
+    std::fs::write(
+        &app,
+        CALLS.replace(
+            "pub fn main()",
+            "pub fn unused() -> http.Endpoint[(), ()] = http.get(\"/never\")\n\nfn tested() -> http.Endpoint[(), ()] = http.get(\"/tested\")\n\ntest \"only a test\" {\n  assert_eq(\"${tested().call(())}\", \"GET /tested\")\n}\n\npub fn main()",
+        ),
+    )
+    .unwrap();
+    let (ok, out, err) = ayu_cli(&["caps", app.to_str().unwrap()]);
+    assert!(ok, "{err}");
+    let listed = out.split("\nendpoints").nth(1).unwrap_or_default();
+    assert_eq!(
+        listed.lines().skip(1).collect::<Vec<_>>(),
+        ["  DELETE /todos/:id", "  POST /todos"],
+        "{out}"
+    );
+    let (ok, json, err) = ayu_cli(&["caps", "--json", app.to_str().unwrap()]);
+    assert!(ok, "{err}");
+    assert!(
+        json.contains(r#""endpoints":[{"method":"DELETE","path":"/todos/:id"},{"method":"POST","path":"/todos"}]"#),
+        "{json}"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }

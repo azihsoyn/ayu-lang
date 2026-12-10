@@ -716,6 +716,32 @@ pub fn routes() -> i64 {
             _ => None,
         }
     }
+    // What the handler is given and what it gives, as `std/http`'s are: a
+    // request with the route that answers it, and a response.
+    struct Request<'a> {
+        #[allow(dead_code)]
+        method: &'a str,
+        #[allow(dead_code)]
+        path: &'a str,
+        #[allow(dead_code)]
+        pattern: &'a str,
+        params: Vec<(&'a str, &'a str)>,
+    }
+    struct Response {
+        status: i64,
+        #[allow(dead_code)]
+        headers: Vec<(String, String)>,
+        #[allow(dead_code)]
+        body: Vec<u8>,
+    }
+    fn seen(req: &Request) -> Response {
+        Response {
+            status: 200 + req.params.len() as i64,
+            headers: Vec::new(),
+            body: Vec::new(),
+        }
+    }
+    let handle: fn(&Request) -> Response = black_box(seen);
     let table = black_box(GITHUB_API);
     let mut tree = vec![Node::default()];
     let mut shapes: Vec<Vec<&str>> = Vec::new();
@@ -778,7 +804,13 @@ pub fn routes() -> i64 {
                 .filter(|(name, _)| !name.is_empty())
                 .map(|(name, part)| (*name, *part))
                 .collect();
-            sum += 200 + black_box(params).len() as i64;
+            let req = Request {
+                method,
+                path,
+                pattern: table[entry].1,
+                params,
+            };
+            sum += black_box(handle(black_box(&req))).status;
         }
     }
     sum

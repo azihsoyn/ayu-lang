@@ -254,6 +254,23 @@ impl Host {
         self.greent.as_ref().and_then(|g| g.procs.clone())
     }
 
+    /// The program's arguments, for `Env`: the run's on greent, where a
+    /// task holds none of its own.
+    fn args(&self) -> &[String] {
+        match &self.greent {
+            Some(g) => &g.args,
+            None => &self.args,
+        }
+    }
+
+    /// What is told each port the program listens on.
+    fn listening(&self) -> Option<Listening> {
+        match &self.greent {
+            Some(g) => g.listening.clone(),
+            None => self.listening.clone(),
+        }
+    }
+
     /// The peers the program may listen on and connect to, and each
     /// module's own: `None` when it has no `[net]`, and may go anywhere.
     /// A call is held to those of the code that made it ([`peers_for`]).

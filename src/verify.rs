@@ -890,6 +890,10 @@ struct Cx<'p> {
     overflow: bool,
     /// The uninterpreted sorts that stand for the types not modeled.
     opaque: RefCell<BTreeSet<String>>,
+    /// The sorts of arrays of `Int` whose elements have a range: each has
+    /// `lo_S` and `hi_S`, the least and the greatest of a value's elements
+    /// (0 for an empty one), [`Cx::range`].
+    ranged: RefCell<BTreeSet<String>>,
     /// Starts the names of fresh constants, so that two versions of a
     /// function can share one script ([`relate`]).
     prefix: &'static str,
@@ -929,6 +933,8 @@ const INLINE_DEPTH: usize = 4;
 /// The most candidate invariants a loop gets, and how long the solver may
 /// take on each question about them.
 const MAX_CANDIDATES: usize = 24;
+/// The most candidate ranges of arrays a loop gets, beside those.
+const MAX_RANGE_CANDIDATES: usize = 24;
 const INFER_TIMEOUT_MS: u32 = 400;
 /// How long the solver may take on one function's goals, all together: a
 /// long function of hard goals (std/gzip's inflater) would otherwise take
@@ -953,6 +959,24 @@ enum Candidate<'e> {
     Compare(&'e TExpr, &'e TExpr, i64),
     /// The difference of two locals compared with theirs before the loop.
     Difference(u32, u32, &'static str, String),
+    /// Every element of an array local at most (`true`) or at least a
+    /// bound: a number from the loop, or an `Int` local's value.
+    Range(u32, bool, Bound),
+    /// An array local's length compared with its length before the loop.
+    Length(u32, &'static str, String),
+}
+
+impl Candidate<'_> {
+    /// About an array: its elements' range or its length.
+    fn is_array(&self) -> bool {
+        matches!(self, Candidate::Range(..) | Candidate::Length(..))
+    }
+}
+
+/// A bound of a [`Candidate::Range`].
+enum Bound {
+    Number(i64),
+    Local(u32),
 }
 
 const INT: &str = "Int";
@@ -1116,6 +1140,7 @@ impl<'p> Cx<'p> {
             in_contract: false,
             overflow: false,
             opaque: RefCell::new(BTreeSet::new()),
+            ranged: RefCell::new(BTreeSet::new()),
             prefix: "",
             ufs_per_version: false,
             approx: false,
@@ -1173,6 +1198,54 @@ impl<'p> Cx<'p> {
 
     /// An array operation: the length and the elements are exact; `at` and
     /// `set` prove their index in range.
+    /// The range of the array `a` of sort `sort` whose elements are of
+    /// type `elem`: its least and its greatest element (0 for an empty
+    /// one), terms over functions the solver knows nothing else of. Their
+    /// facts are what is true of those: an element read is within them,
+    /// and `set` and `push` widen them by the element written. A contract
+    /// gives one with `a.all(fn(x) { lo <= x && x <= hi })`, and a loop
+    /// keeps one the verifier finds ([`Candidate::Range`]). `None` unless
+    /// the elements are `Int`s.
+    fn range(&self, arr_ty: Ty, a: &str) -> Option<(String, String)> {
+        // Not `Bytes`, whose elements are bytes already: a range would say
+        // no more, and slow the solver on every byte read.
+        if a.is_empty()
+            || self.array_elem(arr_ty) != Some(Types::INT)
+            || matches!(self.types.borrow().kind(arr_ty), TyKind::Adt(b, _) if *b == BYTES)
+        {
+            return None;
+        }
+        let sort = self.sort(arr_ty)?;
+        self.ranged.borrow_mut().insert(sort.clone());
+        Some((format!("(lo_{sort} {a})"), format!("(hi_{sort} {a})")))
+    }
+
+    /// `b`, `a` with `v` written where `written` holds, named; its range is
+    /// `a`'s widened by `v` (only `v`'s, where `a` was empty).
+    fn widened(
+        &mut self,
+        arr_ty: Ty,
+        sort: &str,
+        a: &str,
+        b: String,
+        v: &str,
+        written: &str,
+    ) -> String {
+        if self.range(arr_ty, a).is_none() {
+            return b;
+        }
+        let b = self.define(sort, b);
+        if let (Some((lo, hi)), Some((lo_b, hi_b))) =
+            (self.range(arr_ty, a), self.range(arr_ty, &b))
+        {
+            let empty = format!("(= ({sort}_0_0 {a}) 0)");
+            self.facts.push(format!(
+                "(=> {written} (ite {empty} (and (= {lo_b} {v}) (= {hi_b} {v})) (and (<= (ite (< {v} {lo}) {v} {lo}) {lo_b}) (<= {hi_b} (ite (> {v} {hi}) {v} {hi})))))"
+            ));
+        }
+        b
+    }
+
     fn array_op(
         &mut self,
         op: ArrayOp,
@@ -1235,7 +1308,28 @@ impl<'p> Cx<'p> {
                 for k in 1..terms.len() {
                     elems = format!("(store {elems} {} {})", k - 1, value(k));
                 }
-                mk((terms.len() - 1).to_string(), elems)
+                let made = mk((terms.len() - 1).to_string(), elems);
+                // Its range is its least and greatest element.
+                let xs: Vec<String> = (1..terms.len()).map(value).collect();
+                if !xs.is_empty() && xs.len() <= 32 {
+                    let b = self.define(&sort, made);
+                    if let Some((lo, hi)) = self.range(arr_ty, &b) {
+                        for x in &xs {
+                            self.facts
+                                .push(format!("(and (<= {lo} {x}) (<= {x} {hi}))"));
+                        }
+                        let is = |bound: &str| {
+                            let eq: Vec<String> =
+                                xs.iter().map(|x| format!("(= {bound} {x})")).collect();
+                            format!("(or {})", eq.join(" "))
+                        };
+                        self.facts.push(is(&lo));
+                        self.facts.push(is(&hi));
+                    }
+                    b
+                } else {
+                    made
+                }
             }
             ArrayOp::Len => len.clone(),
             ArrayOp::Get(site) => {
@@ -1252,6 +1346,12 @@ impl<'p> Cx<'p> {
                 if let Some(b) = bounds(&es, &c) {
                     self.facts.push(b);
                 }
+                // And within the array's range.
+                if let Some((lo, hi)) = self.range(arr_ty, &a) {
+                    self.facts.push(format!(
+                        "(=> (and (<= 0 {i}) (< {i} {len})) (and (<= {lo} {c}) (<= {c} {hi})))"
+                    ));
+                }
                 if bytes {
                     self.facts.push(byte(&c));
                 }
@@ -1259,16 +1359,25 @@ impl<'p> Cx<'p> {
             }
             ArrayOp::Set(site) => {
                 let i = check(self, site, 1)?;
-                mk(len.clone(), format!("(store {elems} {i} {})", value(2)))
+                let b = mk(len.clone(), format!("(store {elems} {i} {})", value(2)));
+                self.widened(
+                    arr_ty,
+                    &sort,
+                    &a,
+                    b,
+                    &value(2),
+                    &format!("(and (<= 0 {i}) (< {i} {len}))"),
+                )
             }
             ArrayOp::Push(site) => {
                 if bytes {
                     check(self, site, 1)?;
                 }
-                mk(
+                let b = mk(
                     format!("(+ {len} 1)"),
                     format!("(store {elems} {len} {})", value(1)),
-                )
+                );
+                self.widened(arr_ty, &sort, &a, b, &value(1), &format!("(<= 0 {len})"))
             }
             // A string's UTF-8 bytes: as many as its byte length.
             ArrayOp::FromString => {
@@ -1306,10 +1415,24 @@ impl<'p> Cx<'p> {
                 self.facts.push(format!("(= {} {len})", byte_len(&s)));
                 s
             }
-            ArrayOp::Pop => format!(
-                "(ite (> {len} 0) {} {a})",
-                mk(format!("(- {len} 1)"), elems.clone())
-            ),
+            ArrayOp::Pop => {
+                let b = self.define(
+                    &sort,
+                    format!(
+                        "(ite (> {len} 0) {} {a})",
+                        mk(format!("(- {len} 1)"), elems.clone())
+                    ),
+                );
+                // Fewer of the same elements: within the same range.
+                if let Some((lo, hi)) = self.range(arr_ty, &a)
+                    && let Some((lo_b, hi_b)) = self.range(arr_ty, &b)
+                {
+                    self.facts.push(format!(
+                        "(=> (> ({sort}_0_0 {b}) 0) (and (<= {lo} {lo_b}) (<= {hi_b} {hi})))"
+                    ));
+                }
+                b
+            }
         };
         Ok(Val {
             term: Some(term),
@@ -2185,7 +2308,7 @@ impl<'p> Cx<'p> {
             });
         }
         // Invariants the verifier finds: candidates that hold on entry.
-        let candidates = self.candidates(&set, cond, pc);
+        let candidates = self.candidates(&set, cond, body, pc);
         for &i in &set {
             match self.local_sort(i) {
                 Some(sort) => {
@@ -2275,6 +2398,7 @@ impl<'p> Cx<'p> {
         &mut self,
         set: &BTreeSet<u32>,
         cond: &'e TExpr,
+        body: &TExpr,
         pc: &str,
     ) -> Vec<Candidate<'e>> {
         use TExprKind as K;
@@ -2286,7 +2410,19 @@ impl<'p> Cx<'p> {
             .filter(|i| self.local_sort(**i).as_deref() == Some(INT))
             .filter_map(|i| Some((*i, self.env.get(i)?.clone())))
             .collect();
-        if ints.is_empty() {
+        // Arrays of `Int`s the loop sets.
+        let arrays: Vec<u32> = set
+            .iter()
+            .copied()
+            .filter(|i| {
+                self.local_ty(*i).is_some_and(|t| {
+                    self.array_elem(t) == Some(Types::INT)
+                        && !matches!(self.types.borrow().kind(t), TyKind::Adt(a, _) if *a == BYTES)
+                })
+            })
+            .filter(|i| self.env.contains_key(i))
+            .collect();
+        if ints.is_empty() && arrays.is_empty() {
             return Vec::new();
         }
         let mut out = Vec::new();
@@ -2324,6 +2460,48 @@ impl<'p> Cx<'p> {
             }
         }
         out.truncate(MAX_CANDIDATES);
+        // For each array, a bound on every element: 0, the numbers of the
+        // loop, and the `Int` locals the loop sets (a counter).
+        if !arrays.is_empty() {
+            let mut numbers: Vec<i64> = vec![0];
+            for e in [cond, body] {
+                each(e, &mut |e| {
+                    if let K::Int(n) = e.kind
+                        && !numbers.contains(&n)
+                    {
+                        numbers.push(n);
+                    }
+                });
+            }
+            // One less too: `x < n` or `% n` leaves at most `n - 1`.
+            let less: Vec<i64> = numbers.iter().filter(|n| **n > 0).map(|n| n - 1).collect();
+            for n in less {
+                if !numbers.contains(&n) {
+                    numbers.push(n);
+                }
+            }
+            numbers.truncate(8);
+            let mut ranges = Vec::new();
+            for &a in arrays.iter().take(3) {
+                for &n in &numbers {
+                    ranges.push(Candidate::Range(a, true, Bound::Number(n)));
+                    ranges.push(Candidate::Range(a, false, Bound::Number(n)));
+                }
+                for (x, _) in ints.iter().take(3) {
+                    ranges.push(Candidate::Range(a, true, Bound::Local(*x)));
+                }
+            }
+            ranges.truncate(MAX_RANGE_CANDIDATES);
+            out.extend(ranges);
+        }
+        // Each array's length, against where it started.
+        for &a in &arrays {
+            if let (Some(t), Some(sort)) = (self.env.get(&a).cloned(), self.local_sort(a)) {
+                let len = format!("({sort}_0_0 {t})");
+                out.push(Candidate::Length(a, "=", len.clone()));
+                out.push(Candidate::Length(a, ">=", len));
+            }
+        }
         // Those about where a local starts hold on entry as they are; the
         // others are asked about.
         let mut kept = Vec::new();
@@ -2331,7 +2509,7 @@ impl<'p> Cx<'p> {
         for c in out {
             match &c {
                 Candidate::Start(_, _, start) if start != "0" => kept.push(c),
-                Candidate::Difference(..) => kept.push(c),
+                Candidate::Difference(..) | Candidate::Length(..) => kept.push(c),
                 _ => {
                     if let Some(t) = self.candidate_term(&c, pc) {
                         asked.push((c, t));
@@ -2339,21 +2517,27 @@ impl<'p> Cx<'p> {
                 }
             }
         }
-        loop {
-            let terms: Vec<String> = asked.iter().map(|(_, t)| t.clone()).collect();
-            match self.broken(pc, &terms, &[]) {
-                Some(b) if b.iter().any(|x| *x) => {
-                    let mut b = b.into_iter();
-                    asked.retain(|_| !b.next().unwrap_or(true));
-                }
-                Some(_) => break,
-                None => {
-                    asked.clear();
-                    break;
+        // Arrays' apart from the rest: a question the solver cannot answer
+        // in time loses only its own.
+        let (mut arrays, mut rest): (Vec<_>, Vec<_>) =
+            asked.into_iter().partition(|(c, _)| c.is_array());
+        for asked in [&mut rest, &mut arrays] {
+            loop {
+                let terms: Vec<String> = asked.iter().map(|(_, t)| t.clone()).collect();
+                match self.broken(pc, &terms, &[]) {
+                    Some(b) if b.iter().any(|x| *x) => {
+                        let mut b = b.into_iter();
+                        asked.retain(|_| !b.next().unwrap_or(true));
+                    }
+                    Some(_) => break,
+                    None => {
+                        asked.clear();
+                        break;
+                    }
                 }
             }
         }
-        kept.extend(asked.into_iter().map(|(c, _)| c));
+        kept.extend(rest.into_iter().chain(arrays).map(|(c, _)| c));
         kept
     }
 
@@ -2370,6 +2554,26 @@ impl<'p> Cx<'p> {
                 let l = self.quiet(l, pc)?;
                 let r = self.quiet(r, pc)?;
                 format!("(<= {l} (+ {r} {plus}))")
+            }
+            Candidate::Length(a, rel, start) => {
+                let sort = self.local_sort(*a)?;
+                format!("({rel} ({sort}_0_0 {}) {start})", self.env.get(a)?)
+            }
+            Candidate::Range(a, upper, bound) => {
+                let ty = self.local_ty(*a)?;
+                let sort = self.sort(ty)?;
+                let t = self.env.get(a)?.clone();
+                let (lo, hi) = self.range(ty, &t)?;
+                let b = match bound {
+                    Bound::Number(n) => int(*n),
+                    Bound::Local(x) => self.env.get(x)?.clone(),
+                };
+                let holds = if *upper {
+                    format!("(<= {hi} {b})")
+                } else {
+                    format!("(<= {b} {lo})")
+                };
+                format!("(=> (> ({sort}_0_0 {t}) 0) {holds})")
             }
         })
     }
@@ -2394,7 +2598,14 @@ impl<'p> Cx<'p> {
     /// Keeps the candidates that each pass keeps, given the others
     /// (Houdini): drops those a pass can break, until none can be, and
     /// asserts the rest.
-    fn inferred(&mut self, mut guarded: Vec<(Candidate, String)>, end: &str) {
+    fn inferred(&mut self, guarded: Vec<(Candidate, String)>, end: &str) {
+        // Arrays' apart from the rest, as in [`Cx::candidates`].
+        let (arrays, rest): (Vec<_>, Vec<_>) = guarded.into_iter().partition(|(c, _)| c.is_array());
+        self.inferred_of(rest, end);
+        self.inferred_of(arrays, end);
+    }
+
+    fn inferred_of(&mut self, mut guarded: Vec<(Candidate, String)>, end: &str) {
         let ends: Vec<Option<String>> = guarded
             .iter()
             .map(|(c, _)| self.candidate_term(c, end))
@@ -2474,13 +2685,16 @@ impl<'p> Cx<'p> {
     }
 
     fn local_sort(&self, i: u32) -> Option<String> {
+        self.sort(self.local_ty(i)?)
+    }
+
+    fn local_ty(&self, i: u32) -> Option<Ty> {
         let f = self.f;
-        let ty = if (i as usize) < f.params.len() {
+        Some(if (i as usize) < f.params.len() {
             f.params[i as usize]
         } else {
             *f.locals.get(i as usize - f.params.len())?
-        };
-        self.sort(ty)
+        })
     }
 
     /// A string operation: exact where SMT strings say the same thing
@@ -2865,6 +3079,19 @@ impl<'p> Cx<'p> {
                 returns,
             });
         }
+        // `a.all(fn(x) { lo <= x && x <= hi })` on an array of `Int`s: that
+        // its range is within those bounds.
+        if callee.prelude
+            && name.split('[').next() == Some("array_all")
+            && let [arr, f] = args
+            && let Some(Some(a)) = terms.first()
+            && let Some(term) = self.all_within(arr.ty, a, f, &pc)
+        {
+            return Ok(Val {
+                term: Some(term),
+                returns,
+            });
+        }
         // `is_some()`, `is_none()`, `is_ok()` and `is_err()` are which
         // variant the value is: the solver sees through them, so that an
         // `ensures result.is_err()` says as much as a `match` would.
@@ -2966,10 +3193,107 @@ impl<'p> Cx<'p> {
                 }
             }
         }
+        // `filled(n, x)`: every element is `x`.
+        if callee.prelude
+            && name.split('[').next() == Some("filled_array")
+            && let (Ok(r), [Some(n), Some(x)]) = (&result, &terms[..])
+            && let Some((lo, hi)) = self.range(callee.ret, r)
+        {
+            self.facts
+                .push(format!("(=> (> {n} 0) (and (= {lo} {x}) (= {hi} {x})))"));
+        }
         Ok(Val {
             term: result.ok(),
             returns,
         })
+    }
+
+    /// `a.all(f)`, for a closure `f` that compares its parameter with
+    /// bounds alone (`lo <= x && x <= hi`, or one of them, with `<`, `>`,
+    /// `>=` as well): that `a`'s range lies within the bounds, which is the
+    /// same thing. The bounds may be numbers or what the closure captures.
+    fn all_within(&mut self, arr_ty: Ty, a: &str, f: &TExpr, pc: &str) -> Option<String> {
+        use TExprKind as K;
+        let K::MakeClosure { func, captures, .. } = &f.kind else {
+            return None;
+        };
+        let sort = self.sort(arr_ty)?;
+        let (lo, hi) = self.range(arr_ty, a)?;
+        let closure = &self.prog.funcs[*func];
+        // The prologue copies the captured values into locals, in order.
+        let (prologue, tail): (&[TExpr], &TExpr) = match &closure.body.kind {
+            K::Block(stmts, Some(tail)) => (stmts, tail),
+            _ => (&[], &closure.body),
+        };
+        // What the closure's locals that hold them are, here.
+        if prologue.len() != captures.len() {
+            return None;
+        }
+        let mut captured: HashMap<u32, String> = HashMap::new();
+        for (stmt, c) in prologue.iter().zip(captures) {
+            let K::SetLocal(inner, _) = &stmt.kind else {
+                return None;
+            };
+            let t = self.quiet(c, pc)?;
+            captured.insert(*inner, t);
+        }
+        // The parameter, after the environment.
+        let x = 1u32;
+        let mut parts = Vec::new();
+        let mut stack = vec![tail];
+        while let Some(e) = stack.pop() {
+            let K::Binary(op, l, r) = &e.kind else {
+                return None;
+            };
+            if *op == BinOp::And {
+                stack.push(l);
+                stack.push(r);
+                continue;
+            }
+            let is_x = |e: &TExpr| matches!(e.kind, K::Local(i) if i == x);
+            // As `x <= b` (upper) or `b <= x` (lower), and how far.
+            let (upper, bound, by) = match (op, is_x(l), is_x(r)) {
+                (BinOp::Le, true, false) => (true, r, 0),
+                (BinOp::Lt, true, false) => (true, r, -1),
+                (BinOp::Ge, false, true) => (true, l, 0),
+                (BinOp::Gt, false, true) => (true, l, -1),
+                (BinOp::Ge, true, false) => (false, r, 0),
+                (BinOp::Gt, true, false) => (false, r, 1),
+                (BinOp::Le, false, true) => (false, l, 0),
+                (BinOp::Lt, false, true) => (false, l, 1),
+                _ => return None,
+            };
+            // Read with the captured values for the closure's locals: it may
+            // read no other.
+            let mut ok = true;
+            each(bound, &mut |e| {
+                if let K::Local(i) | K::Move(i) | K::SetLocal(i, _) = &e.kind {
+                    ok &= captured.contains_key(i) && !matches!(e.kind, K::SetLocal(..));
+                }
+            });
+            if !ok {
+                return None;
+            }
+            let saved = std::mem::replace(&mut self.env, captured.clone());
+            let saved_f = std::mem::replace(&mut self.f, closure);
+            let b = self.quiet(bound, "true");
+            self.f = saved_f;
+            self.env = saved;
+            let b = b?;
+            let b = if by == 0 { b } else { format!("(+ {b} {by})") };
+            parts.push(if upper {
+                format!("(<= {hi} {b})")
+            } else {
+                format!("(<= {b} {lo})")
+            });
+        }
+        if parts.is_empty() {
+            return None;
+        }
+        Some(format!(
+            "(=> (> ({sort}_0_0 {a}) 0) (and {}))",
+            parts.join(" ")
+        ))
     }
 
     /// The value of a call to `g`, read from `g`'s body with the arguments
@@ -3126,6 +3450,11 @@ impl<'p> Cx<'p> {
             script += &format!("(declare-sort {sort} 0)\n");
         }
         script += &datatypes;
+        for sort in self.ranged.borrow().iter() {
+            script += &format!(
+                "(declare-fun lo_{sort} ({sort}) Int)\n(declare-fun hi_{sort} ({sort}) Int)\n"
+            );
+        }
         for d in &self.decls {
             script += d;
             script.push('\n');

@@ -2315,6 +2315,21 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
     that starts at 0 and goes up stays in range. Each answer is checked as an invariant
     would be, so what is found is true; a goal proved by the first pass stays proved.
     Other invariants (a sum, a property of an array's contents) are still written.
+  - **Ranges of elements.** An array of `Int`s (not `Bytes`, whose elements are bytes
+    already) has a range: two numbers that every element lies between, its least and its
+    greatest. A literal's are its least and greatest element, `Array.filled(n, x)`'s are
+    `x`; `set` and `push` widen them by the element written, `pop` keeps them, and an
+    element read is within them. A contract states one with `all`: `requires
+    lengths.all(fn(l: Int) -> Bool { 0 <= l && l <= 15 })`, a closure that compares its
+    parameter with bounds alone (numbers, or values it captures), joined with `&&`; it is
+    read as "the range is within those bounds", which is the same thing, and checked at
+    run time like any clause. So `counts.set(l, ...)` on an array of 16 is proved for
+    each length `l`. In a loop, the second pass also looks for an upper and a lower
+    bound of the range of each array the loop sets: 0, the numbers the loop has (and one
+    less), and the `Int` locals it sets (a counter); and for that its length stays where
+    it started. Each is kept only where every pass keeps it, as above. No quantifier
+    reaches the solver: the ranges are functions of the array (`lo_D`, `hi_D`) that it
+    knows only through those facts.
   - Structs, enums and tuples are SMT datatypes, one per instance of a generic type
     (`List[Int]`), so `match`, constructors and fields are exact. Counterexamples are
     written as Ayu values: `xs = Cons(0, Cons(7, Nil))`, `s = Span { lo: 0, hi: 5 }`.

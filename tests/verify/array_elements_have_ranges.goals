@@ -1,0 +1,14 @@
+12:20: proved: 'at' requires 0 <= index < len() (counted)
+13:20: proved: 'set' requires 0 <= index < len() (counted)
+13:34: proved: 'at' requires 0 <= index < len() (counted)
+20:3: proved: ensures result.all(fn(x: Int) -> Bool { 0 <= x && x <= 15 }) (small)
+33:11: proved: 'counted' requires lengths.all(fn(l: Int) -> Bool { 0 <= l && l <= 15 }) (uses)
+34:11: proved: 'counted' requires lengths.all(fn(l: Int) -> Bool { 0 <= l && l <= 15 }) (uses)
+41:3: might fail: ensures result.all(fn(x: Int) -> Bool { 0 <= x && x <= 15 }) (too_big)
+54:3: might fail: ensures result.all(fn(x: Int) -> Bool { x <= 3 }) (set_big), e.g. when ...
+55:4: proved: 'set' requires 0 <= index < len() (set_big)
+59:3: might fail: ensures result <= 8 (read_at), e.g. when ...
+60:4: proved: 'at' requires 0 <= index < len() (read_at)
+64:3: proved: ensures result (empty_ok)
+69:3: might fail: ensures result.all(fn(x: Int) -> Bool { x < n }) (bound), e.g. when ...
+proved: 5 operation(s) do not overflow

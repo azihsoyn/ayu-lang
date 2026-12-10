@@ -9461,6 +9461,14 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         }
         let scrut = self.expr(scrut)?;
         let st = self.shallow(scrut.ty);
+        // `fn(_: ()) -> ...`: a parameter that is `_` takes nothing apart,
+        // so its body is the function's, whatever the parameter's type.
+        if param
+            && st == Types::UNIT
+            && matches!(arms, [a] if a.guard.is_none() && matches!(a.pat.kind, PatternKind::Wild))
+        {
+            return self.expr(&arms[0].body);
+        }
         if st == Types::UNIT || st == Types::NEVER {
             let n = self.name(st);
             return self.err(span, format!("cannot match on a value of type {n}"));

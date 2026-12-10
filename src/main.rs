@@ -971,6 +971,14 @@ fn real_main() -> Result<()> {
             }
             Ok(())
         }
+        Some("lsp") => {
+            if args.len() > 1 {
+                bail!("{USAGE}");
+            }
+            let stdin = std::io::stdin();
+            ayu::lsp::serve(stdin.lock(), std::io::stdout())?;
+            Ok(())
+        }
         Some("mcp") => {
             if args.len() > 1 {
                 bail!("{USAGE}");

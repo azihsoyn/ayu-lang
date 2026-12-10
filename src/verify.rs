@@ -211,6 +211,12 @@ pub fn verify_program(prog: &TProgram) -> Result<(Vec<Goal>, Unreached), String>
     Ok((goals, left))
 }
 
+/// The goals of the standard packages' functions in `prog`, for
+/// [`crate::std_proofs`].
+pub fn verify_std(prog: &TProgram) -> Result<Vec<Goal>, String> {
+    verify_where(prog, &|fi| prog.funcs[fi].package.starts_with("std/"))
+}
+
 /// Whether code of `package` is the program's own: its main package or
 /// one of its module's, not a standard one or a dependency's (whose path
 /// starts with a host, `github.com/...`).
@@ -4053,6 +4059,11 @@ fn describe(e: &TExprKind) -> String {
 }
 
 /// Calls `f` on `e` and every expression inside it.
+/// [`each`], for [`crate::std_proofs`].
+pub fn each_expr(e: &TExpr, f: &mut dyn FnMut(&TExpr)) {
+    each(e, f)
+}
+
 fn each(e: &TExpr, f: &mut dyn FnMut(&TExpr)) {
     f(e);
     crate::typeck::for_each_child_ref(e, &mut |c| each(c, f));
@@ -4072,8 +4083,15 @@ fn each(e: &TExpr, f: &mut dyn FnMut(&TExpr)) {
 /// which computes the same where nothing overflows. The third number is how
 /// many.
 pub fn erase_proved(prog: &mut TProgram, goals: &[Goal]) -> (usize, usize, usize) {
-    use std::collections::HashSet;
-    let failing: HashSet<&str> = goals
+    let proved = proved_sites(prog, goals);
+    erase_sites(prog, &|site: &u32| proved.contains(site))
+}
+
+/// The sites [`erase_proved`] leaves out: those whose goals are all proved,
+/// in functions whose goals are all proved, a `requires` only where every
+/// caller is checked.
+pub fn proved_sites(prog: &TProgram, goals: &[Goal]) -> std::collections::HashSet<u32> {
+    let failing: std::collections::HashSet<&str> = goals
         .iter()
         .filter(|g| g.outcome != Outcome::Proved)
         .map(|g| g.func.as_str())
@@ -4085,9 +4103,7 @@ pub fn erase_proved(prog: &mut TProgram, goals: &[Goal]) -> (usize, usize, usize
             *proved.entry(site).or_insert(true) &= ok;
         }
     }
-    // A `requires` stays if the function is called from outside (an export)
-    // or from code the verifier does not check.
-    let mut unchecked_callers = HashSet::new();
+    let mut unchecked_callers = std::collections::HashSet::new();
     for f in &prog.funcs {
         if f.closure || f.prelude || f.test.is_some() {
             each(&f.body, &mut |e| {
@@ -4104,7 +4120,18 @@ pub fn erase_proved(prog: &mut TProgram, goals: &[Goal]) -> (usize, usize, usize
             }
         }
     }
-    let erased = |site: &u32| proved.get(site) == Some(&true);
+    proved
+        .into_iter()
+        .filter(|(_, ok)| *ok)
+        .map(|(s, _)| s)
+        .collect()
+}
+
+/// Leaves out the checks of the sites `erased` picks: contract clauses,
+/// asserts, loop clauses, and the overflow checks of `+`, `-`, `*` and
+/// unary `-`. Returns how many contract checks went of how many, and how
+/// many overflow checks went.
+pub fn erase_sites(prog: &mut TProgram, erased: &dyn Fn(&u32) -> bool) -> (usize, usize, usize) {
     let mut all = BTreeSet::new();
     let mut gone = BTreeSet::new();
     for f in &mut prog.funcs {

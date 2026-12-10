@@ -119,9 +119,8 @@ readme = "extensions"
 
 [[feature]]
 id = "language-server"
-status = "later"
+status = "partial"
 spec = "12.6"
-readme = "language server"
 
 [[feature]]
 id = "impact-analysis"

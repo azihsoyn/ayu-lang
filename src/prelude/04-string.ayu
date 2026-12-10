@@ -6,6 +6,11 @@ fn string_split(s: String, sep: String) -> Array[String]
   if sep == "" {
     return [s]
   }
+  // One byte between the parts, as in a path, a line of CSV or a header:
+  // the module counts them and cuts the parts in one go.
+  if sep.len() == 1 {
+    return s.raw_split(sep.byte_at(0))
+  }
   // Each part is copied out of `s` once: slicing off what is left after
   // every part would copy the rest of the string again for each of them.
   var parts: Array[String] = []
@@ -43,6 +48,30 @@ fn string_split_once(s: String, sep: String) -> Option[(String, String)] {
   } else {
     Some((s.substring(0, at), s.substring(at + sep.len(), s.len())))
   }
+}
+
+// `s` written `n` times, one after another: "ab" 3 times is "ababab".
+// None of it for `n` of 0 or less. The text is built by doubling, in
+// as many steps as `n` has bits.
+fn string_repeat(s: String, n: Int) -> String
+  ensures n <= 0 || s == "" || result.len() == s.len() * n
+{
+  if n <= 0 || s == "" {
+    return ""
+  }
+  var out = ""
+  var part = s
+  var k = n
+  while k > 0 {
+    if k % 2 == 1 {
+      out = out + part
+    }
+    k = k / 2
+    if k > 0 {
+      part = part + part
+    }
+  }
+  out
 }
 
 // ASCII case mapping, as `Char`'s `to_upper()` and `to_lower()`: other

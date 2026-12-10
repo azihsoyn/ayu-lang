@@ -39,8 +39,8 @@
 // own server with `fetch` (the `fetch` option, for a test), and hands the
 // app the answer; and `html.to_js` hands a value, as JSON, to the
 // `onEmit(message, app)` option. What an app's state listens to (`html.every`,
-// `html.page_key`) runs while the state says so. An app made with
-// `html.app_with_js` also hears from the page's JavaScript: `app.send(message)`
+// `html.page_key`, `html.window_size`) runs while the state says so. An app given
+// `.js(from_js)` also hears from the page's JavaScript: `app.send(message)`
 // hands it a value that must read as its type, or `send` throws.
 
 /** A failure of the Ayu program, as opposed to a bug in the loader. */
@@ -146,9 +146,11 @@ export async function start(source, mount, options = {}) {
     }
     if (refused !== null) throw new Error(`the app refused what was sent: ${refused}`);
   };
-  // What the app listens to (`html.every`, `html.page_key`), by what it is:
-  // "every <ms>" or "key <key>". Each starts when the app first says it and
-  // stops when it no longer does; it hands back what it is as handler -3.
+  // What the app listens to (`html.every`, `html.page_key`,
+  // `html.window_size`), by what it is: "every <ms>", "key <key>" or "size".
+  // Each starts when the app first says it and stops when it no longer does;
+  // it hands back what it is as handler -3 ("size <width> <height>" for the
+  // window's size, said once at the start and after each change).
   const listening = new Map();
   const keys = new Set();
   let onKey = null;
@@ -171,6 +173,17 @@ export async function start(source, mount, options = {}) {
       }
       keys.add(arg);
       listening.set(what, () => keys.delete(arg));
+    } else if (what === "size") {
+      const win = mount?.ownerDocument?.defaultView ?? globalThis.window;
+      if (!win?.addEventListener) return;
+      const said = () => view.dispatch(-3, `size ${Math.round(win.innerWidth)} ${Math.round(win.innerHeight)}`);
+      win.addEventListener("resize", said);
+      // The size it starts in, once the event that asked is handled.
+      const first = setTimeout(said, 0);
+      listening.set(what, () => {
+        clearTimeout(first);
+        win.removeEventListener("resize", said);
+      });
     }
   };
   const unlisten = (what) => {

@@ -466,6 +466,9 @@ fn rust_declared(path: &Path) -> String {
 
 fn dump_program(program: &Program) -> String {
     let mut out = String::new();
+    for (name, s) in &program.experimental {
+        out += &format!("(experimental{} {name})\n", at(*s));
+    }
     for i in &program.imports {
         out += &format!("(import{} {} {})\n", at(i.span), text(&i.path), i.alias);
     }
@@ -572,6 +575,7 @@ fn dump_pattern(p: &Pattern) -> String {
         PatternKind::Bool(b) => format!("(bool{a} {b})"),
         PatternKind::Str(s) => format!("(str{a} {})", text(s)),
         PatternKind::Ctor(n, subs) => format!("(ctor{a} {n} {})", list(subs, dump_pattern)),
+        PatternKind::Labelled(l, x) => format!("(label{a} {l} {})", dump_pattern(x)),
         PatternKind::Struct(n, fields) => {
             let shown = list(fields, |(f, p, s)| {
                 format!("({f}{} {})", at(*s), dump_pattern(p))
@@ -876,6 +880,14 @@ fn parser_agrees_on_edge_cases() {
   b: Int,
 ) = 1",
         "fn f(a: Int, *) = 1",
+        "fn f(p: P) = match p { Work(how: h, n: _) => h, Pair(a: Some(x), b: [y]) => x, Rest => 0 }",
+        "fn f(p: P) = match p { Work(how:) => 1 }",
+        "fn f(p: P) = match p { Work(how: h,) => 1 }",
+        "@experimental(markup)\nimport \"std/html\"\nfn f() = <p>x</p>",
+        "@experimental(markup, other,)\n\n@experimental(third)\nfn f() = 1",
+        "@experimental()\nfn f() = 1",
+        "@experimental(markup)\n@allow(unused)\nfn f() = 1",
+        "fn g() = 1\n@experimental(markup)\nfn f() = 1",
         "fn f(a: Int, *,) = 1",
         "fn f(*, a: Int, *, b: Int) = 1",
         "fn f(*, (a, b): (Int, Int)) = 1",

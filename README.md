@@ -272,8 +272,9 @@ const { instance } = await WebAssembly.instantiate(bytes, {
 instance.exports.fib(20n); // 6765n (Int is i64, which maps to BigInt in JS)
 ```
 
-## Language (current state)
+## Language
 
+<<<<<<< HEAD
 | Feature | Syntax |
 | --- | --- |
 | Types | `Int` (64-bit signed: `+`, `-`, `*`, `/` and `%` fail on overflow, ``integer overflow in `+` at 3:12 in 'total'``; `a.wrapping_add(b)`, `wrapping_sub`, `wrapping_mul` and `wrapping_neg()` wrap around on purpose, and `a.checked_add(b)`, `checked_sub` and `checked_mul` give an `Option[Int]`; bits are methods: `bit_and`, `bit_or`, `bit_xor`, `bit_not`, `shift_left`, `shift_right` (arithmetic), `shift_right_unsigned` (logical), `count_ones`, `leading_zeros` and `trailing_zeros`, and a shift by an amount outside 0 to 63 fails), `Float` (64-bit), `Char` (a Unicode scalar value), `Bool`, `String`, `()`, user-defined `struct` and `enum` |
@@ -375,25 +376,23 @@ Current limitations:
 - A generic `pub` function is not exported from the module (it has no single Wasm
   signature); other packages can still call it.
 - Every *(later)* in [SPEC.md](SPEC.md) is something not built yet.
+=======
+[The language at a glance](https://azihsoyn.github.io/ayu-lang/language.html)
+([docs/language.md](docs/language.md)) lists what Ayu has today, feature by feature, and
+what it does not have yet. The [tour](https://azihsoyn.github.io/ayu-lang/) teaches it a
+lesson at a time, and [SPEC.md](SPEC.md) is the full specification.
+>>>>>>> origin/main
 
 ## How it works
 
+The compiler is written in Rust and emits Wasm directly:
+
 ```text
 source ─▶ lexer ─▶ parser ─▶ typeck ─▶ codegen ─▶ .wasm
-          tokens    AST       typed IR   wasm-encoder
 ```
 
-- `src/lexer.rs` — hand-written lexer with line/column positions; `selfhost/lexer` is the same lexer written in Ayu, the first step to self-hosting (`ayu run selfhost/lexer -- file.ayu` prints the tokens, and `tests/selfhost.rs` checks that both agree)
-- `src/parser.rs` — recursive descent parser with precedence climbing for binary operators; `selfhost/parser` is the parser written in Ayu (`ayu run selfhost/parser -- file.ayu` prints the syntax tree)
-- `src/typeck.rs` — type checking and name resolution into a typed IR with resolved local indices; `selfhost/typeck` is its rewrite in Ayu, begun with the steps before function bodies: loading the packages a program imports, adding the prelude, and collecting the declarations
-- `src/codegen.rs` — Wasm emission via [`wasm-encoder`](https://crates.io/crates/wasm-encoder)
-- `src/effects.rs` — capability sets; `src/caps.rs` — the `ayu caps` report
-- `src/endpoints.rs` — the `ayu endpoints` list: typed endpoints and the shape of their types, as JSON
-- `src/holes.rs` — typed hole reports for `ayu check`; `src/json.rs` — JSON output helpers
-- `src/prelude/` — the part of the standard library written in Ayu, one file per topic, read as one text (`List`, `Map`, methods of built-in types, the standard traits)
-- `src/runtime/` — runs modules with [Wasmtime](https://wasmtime.dev) for `run` and `test`: greent's patched Wasmtime, and greent itself for the tasks of `ayu run` (`greent.rs`)
-- `src/exe.rs` — executables (`ayu build --exe`): the payload format, what a runner says about itself, and running the program an executable carries; `src/runner.rs` — `ayu-runner`, that and nothing else
-- `src/trace.rs` — spans from trace points, the profile, and Chrome trace / OTLP output
+[How the compiler works](https://azihsoyn.github.io/ayu-lang/internals.html)
+([docs/internals.md](docs/internals.md)) says what each part of `src/` does.
 
 ## Performance
 

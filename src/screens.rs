@@ -24,13 +24,13 @@ pub struct Screen {
 }
 
 /// Adds `ayu_screens` to `program`, whose `main` must be `html.app(state,
-/// update, view)`, `html.program(init, update, view, subs)` or
-/// `html.app_with_js(init, update, view, subs, from_js)`.
+/// update, view)` or `html.program(init, update, view)`, followed by any of
+/// the app's methods (`.subs(f)`, `.js(from_js)`).
 pub fn add_entry(program: &mut Program, texts: &[String], depth: i64) -> Result<(), CompileError> {
     let not_an_app = |at: Span| {
         CompileError::new(
             at,
-            "ayu screens needs a web app: `pub fn main() -> html.App[S, M] with Dom = html.app(state, update, view)`, or `html.program(...)` or `html.app_with_js(...)` (SPEC §10.4)".to_string(),
+            "ayu screens needs a web app: `pub fn main() -> html.App[S, M] with Dom = html.app(state, update, view)`, or `html.program(init, update, view)` (SPEC §10.4)".to_string(),
         )
     };
     let main = program
@@ -48,23 +48,34 @@ pub fn add_entry(program: &mut Program, texts: &[String], depth: i64) -> Result<
             _ => return Err(not_an_app(main.span)),
         }
     }
+    // The app's methods: `.subs(f)` is what it listens to; `.js(from_js)`,
+    // what the JavaScript might send, is not tried.
+    let mut subs = None;
+    while let ExprKind::Method(app, method, args) = &body.kind {
+        match (method.as_str(), &args[..]) {
+            ("subs", [f]) => subs = subs.or(Some(f)),
+            ("js", [_]) => {}
+            _ => return Err(not_an_app(main.span)),
+        }
+        body = app;
+    }
     let ExprKind::Call(name, args) = &body.kind else {
         return Err(not_an_app(main.span));
     };
-    // `html.app(state, update, view)`, or `html.program(init, update, view,
-    // subs)` or `html.app_with_js(init, update, view, subs, from_js)`, whose
-    // `init` holds the state.
-    let (explore, state, update, view, subs) = match (name.as_str(), &args[..]) {
-        ("std/html.app", [state, update, view]) => ("screens", state, update, view, None),
-        ("std/html.program", [init, update, view, subs]) => {
-            ("screens_cmds", init, update, view, Some(subs))
+    // `html.app(state, update, view)` or `html.program(init, update, view)`,
+    // whose `init` holds the state.
+    let (explore, state, update, view) = match (name.as_str(), &args[..]) {
+        ("std/html.app", [state, update, view]) if subs.is_none() => {
+            ("screens", state, update, view)
         }
-        ("std/html.app_with_js", [init, update, view, subs, _]) => {
-            ("screens_cmds", init, update, view, Some(subs))
-        }
+        ("std/html.program", [init, update, view]) => ("screens_cmds", init, update, view),
         _ => return Err(not_an_app(main.span)),
     };
-    let subs_arg = if subs.is_some() { "ayu_subs(), " } else { "" };
+    let subs_arg = match (explore, subs) {
+        ("screens", _) => "",
+        (_, Some(_)) => "Some(ayu_subs()), ",
+        (_, None) => "None, ",
+    };
     let src = format!(
         "import \"std/html\"\n\
          pub fn {ENTRY}() with Stdio {{\n\

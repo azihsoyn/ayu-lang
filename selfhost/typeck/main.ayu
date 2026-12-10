@@ -72,7 +72,7 @@ fn declarations_at(path: String, prelude: parser.Program) -> String with Fs =
 fn declarations(src: String, prelude: parser.Program) -> String =
   match parser.parse(src) {
     Ok(p) => match resolve_derived(p.items) {
-      Ok(items) => declared(parser.Program { imports: p.imports, items: items }, prelude),
+      Ok(items) => declared(parser.Program { experimental: p.experimental, imports: p.imports, items: items }, prelude),
       Err(e) => "error ${e.span.line}:${e.span.col}: ${e.message}",
     },
     Err(e) => "error ${e.line}:${e.col}: ${e.message}",
@@ -131,7 +131,7 @@ fn the_prelude() -> parser.Program with Fs {
   let src = prelude_text().unwrap_or("")
   match parser.parse(src) {
     Ok(p) => p,
-    Err(_) => parser.Program { imports: Nil, items: Nil },
+    Err(_) => parser.Program { experimental: Nil, imports: Nil, items: Nil },
   }
 }
 

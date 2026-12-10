@@ -1,0 +1,13 @@
+# The tour's navigation (site/theme/playground.js), written in Ayu:
+# `ayu build site/lessons --target web`, which site/build.sh runs.
+[package]
+name = "lessons"
+version = "0.1.0"
+ayu = "0.1"
+
+[standards]
+otel = "1.45"
+
+# It is written in markup (SPEC §10.4), which is experimental (§13.9).
+[experimental]
+features = ["markup"]

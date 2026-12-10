@@ -105,7 +105,7 @@ pub fn add_prelude(program: parser.Program, prelude: parser.Program) -> parser.P
     }
     u = u + 1
   }
-  parser.Program { imports: program.imports, items: items.to_list() }
+  parser.Program { experimental: program.experimental, imports: program.imports, items: items.to_list() }
 }
 
 // A type of the prelude keeps this attribute, which no program can write:

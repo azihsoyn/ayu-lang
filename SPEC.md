@@ -296,7 +296,8 @@ infinity past the largest; the reader `std/json` uses), `to_float32() -> Option[
 `to_upper()` and `to_lower()` (ASCII only, as `Char`'s: other characters stay as they
 are; sixteen bytes an instruction, so a megabyte takes 0.1 ms and a header's name 13 ns),
 `replace(from, to)` (every occurrence, left to right and not overlapping; an empty
-`from` occurs nowhere, as with `split`) and
+`from` occurs nowhere, as with `split`), `repeat(n)` (`s` written `n` times; empty for
+`n <= 0`; built by doubling, in as many steps as `n` has bits) and
 `lines() -> Array[String]` (without `\n` or `\r\n`; a last line break starts no empty
 line). The search under `find`, `contains`, `split`, `split_once`, `replace` and
 `lines` looks for the pattern's first byte in 16 bytes at a time (Wasm's 128-bit
@@ -305,7 +306,10 @@ two megabytes are cut into lines of 200 bytes in 0.33 ms, where a search byte by
 byte took 1.26 ms (`tests/str_find.rs`). `==` and the order of two strings (`<`,
 `compare`) also read 16 bytes at a time, and a string shorter than that in two reads of
 8 or of 4 bytes: two equal megabytes are compared in 0.1 ms where they took 0.7, and two
-header names in 1.6 ns where they took 2.8 (`tests/str_equal.rs`). Byte offsets can split a UTF-8 character; `Char`
+header names in 1.6 ns where they took 2.8 (`tests/str_equal.rs`). `split` by one byte
+(a path's `/`, a comma) counts the separators the same way, makes the array once with
+room for every part and cuts them in one go: a path of seven parts takes 62 ns where
+it took 107 (`tests/str_split.rs`). Byte offsets can split a UTF-8 character; `Char`
 iteration will give a safe way to walk text. A string is a pointer to `[0] len | [4..] UTF-8 bytes`, after the object
 header of §9. Literals sit in a data segment below the heap with a negative count, so they
 are never freed.
@@ -2641,7 +2645,23 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
     A shift's check of its amount stays, proved or not: it is one comparison.
 
     The checks go before the Perceus pass, so memory is planned for the code that
-    remains. Plain builds keep every check and do not need Z3.
+    remains. Plain builds keep every check of the program's own code and do not need Z3.
+  - **Proved once for every build: the standard packages.** They are built into the
+    compiler, so what `--verify` proves of them is the same in every program.
+    `src/std/proved.txt` lists those checks (by function, kind, clause and position), each
+    package under a hash of what its proofs rest on: its files, those of the standard
+    packages it imports, and the prelude. Every build, run, test and bench leaves them
+    out, as `ayu build --verify` would, so a loop invariant proved in `std/gzip` costs
+    nothing at run time (decompressing a small stream 20,000 times: 0.80 s with the
+    checks, 0.14 s without). A package whose sources no longer match its hash keeps all
+    of its checks. A `requires` goes only where every caller is a standard package's
+    function outside a closure or a test: the program's own calls are not verified.
+    `ayu check --verify` still sees every check, since its proofs build on them.
+    `tests/std_proofs.rs` fails when the list is stale. Whether the verifier still proves
+    what it lists is checked when the list is rewritten, not in every run: what the solver
+    proves depends on its version (through the invariants inferred with it), and a proof
+    once found stays valid for the same sources.
+    `AYU_BLESS=1 cargo test --test std_proofs -- --ignored` rewrites it.
   - `ayu check --json --verify` adds the goals to the JSON report (§7.3), and exits 1
     if any might fail:
 
@@ -4070,7 +4090,7 @@ pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
   `app.html()` can drive and inspect an app under Node.
 - **Commands.** `update` stays pure, yet an app has more to do than draw: wait, ask the
   page's JavaScript, call its server. So `update` may return, with the next state, what
-  is to happen, as values: `html.program(init, update, view, subs)` takes an `update` that
+  is to happen, as values: `html.program(init, update, view)` takes an `update` that
   returns `(S, Array[html.Cmd[M]])`, and an `init` that is the first state with what to
   do once it is shown. `[]` is nothing to do, and `[a, b]` both, in that order. `std/html`
   carries them out after the page is drawn.
@@ -4097,7 +4117,7 @@ pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
   fn view(toast: String) -> html.Html[Msg] =
     html.div([], [html.button([html.on_click(Save)], [html.text("Save")]), html.text(toast)])
 
-  pub fn main() -> html.App[String, Msg] with Dom = html.program(("", []), update, view, html.no_subs)
+  pub fn main() -> html.App[String, Msg] with Dom = html.program(("", []), update, view)
 
   test "a save shows a note, and hides it later" {
     let (toast, cmds) = update("", Save)
@@ -4107,15 +4127,19 @@ pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
   ```
 
   `html.app(state, update, view)` is a program whose `update` returns no commands.
-  Commands are a list and not one value (Elm's `Cmd.none` and `Cmd.batch`), so that
+  What else an app does is added by its methods, each returning the app with it:
+  `.subs(f)` (below) and `.js(from_js)` (below), as in
+  `html.program(init, update, view).subs(subs)`. Ayu has no default arguments (§4), so a
+  feature an app does not use is not written, and a new one adds a method, not a
+  parameter to every app. Commands are a list and not one value (Elm's `Cmd.none` and `Cmd.batch`), so that
   "nothing" and "both" read as any list does; F#'s Elmish is a list underneath too.
 - **Subscriptions.** A command happens once; some things an app hears for as long as it
-  is in a state: a clock's tick, a key pressed wherever the focus is. `html.program`'s
-  fourth argument, `subs: fn(S) -> Array[html.Sub[M]]`, says for each state what the app
-  listens to, as `view` says what it shows. After each update `std/html` compares what the
+  is in a state: a clock's tick, a key pressed wherever the focus is. The app's method
+  `.subs(subs)`, with `subs: fn(S) -> Array[html.Sub[M]]`, says for each state what the
+  app listens to, as `view` says what it shows. After each update `std/html` compares what the
   new state says with what it listens to: what is new starts, and what is no longer said
   stops, so a timer never outlives the state that asked for it and is never started twice.
-  `html.no_subs` is a program that listens to nothing.
+  An app without `.subs` listens to nothing.
   - `html.every(ms, msg)` sends `msg` every `ms` milliseconds (`setInterval` in `ayu.js`).
   - `html.page_key(key, msg)` sends `msg` when `key` is pressed anywhere on the page
     (one `keydown` listener on the document; `key` as the browser names it, `"Escape"`).
@@ -4148,7 +4172,7 @@ pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
     if w.running { [html.every(1000, Tick), html.page_key("Escape", Toggle)] } else { [] }
 
   pub fn main() -> html.App[Watch, Msg] with Dom =
-    html.program((Watch { running: false, seconds: 0 }, []), update, view, subs)
+    html.program((Watch { running: false, seconds: 0 }, []), update, view).subs(subs)
 
   test "a stopped watch listens to nothing" {
     assert_eq(subs(Watch { running: false, seconds: 5 }), [])
@@ -4158,8 +4182,7 @@ pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
   Elm's subscriptions are the model: a function of the state, not a call to start and
   one to stop, which a program can forget.
 - **An app and the page's JavaScript.** Some of a page is not the app's: an editor, a
-  worker, a library. `html.app_with_js(init, update, view, subs, from_js)` makes a program that
-  works with it, in both directions, each in a type of the program's own, which
+  worker, a library. The app's method `.js(from_js)` makes it work with it, in both directions, each in a type of the program's own, which
   `derives Json` (§13.6):
   - What the JavaScript is to do: the command `html.to_js(value)`. `std/html` hands
     the value to the page as JSON after the page is drawn (the builtin `dom_emit`), and
@@ -4173,8 +4196,8 @@ pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
     `send` throws with what `std/json` found wrong.
 
   `update` keeps no capabilities: it says what is to happen, and `std/html` does it after
-  drawing the page. `html.app` and `html.program` hear nothing (`send` throws). `ayu
-  screens` takes all three; for a program it starts from `init`'s state and leaves aside
+  drawing the page. An app without `.js` hears nothing (`send` throws). `ayu
+  screens` takes either; for a program it starts from `init`'s state and leaves aside
   the commands and what might be sent. *(later)* `ayu build` writing the two types for
   the JavaScript (a `.d.ts`).
 
@@ -4201,7 +4224,7 @@ pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
   }
 
   pub fn main() -> html.App[Bool, Msg] with Dom =
-    html.app_with_js((false, []), update, view, html.no_subs, from_js)
+    html.program((false, []), update, view).js(from_js)
   ```
 
   ```js
@@ -4218,7 +4241,7 @@ pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
   doing?", click button "add"`. An element is named as a person would name it: its
   `aria-label`, its text, or its `placeholder`. Pages are told apart by their HTML.
   `ayu screens examples/todo --text milk --depth 4` does it for an app whose `main` is
-  `html.app(state, update, view)` (or `html.program` or `html.app_with_js`, above:
+  `html.app(state, update, view)` (or `html.program`, with its methods, above:
   `html.screens_cmds`) and
   writes them out: `examples/todo-screens/index.html`
   draws every page with the steps to it, and `screens.txt` has a page in two lines (`screen
@@ -4238,9 +4261,11 @@ pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
 an expression. Ayu goes inside with `$`, as `${...}` does in a string: a value is `${...}`,
 and Ayu's own `if`, `for` and `match` are `$if`, `$for` and `$match`, whose bodies are
 markup. It is the experimental feature `markup` (§13.9): a package that writes it turns it
-on in its `ayu.toml`, and without that the first element is an error, `'markup' is
-experimental; add it to [experimental] features in ayu.toml`. A program given as text (the
-playground) has no `ayu.toml`, so it cannot use markup yet.
+on in its `ayu.toml`, or a file turns it on for itself with `@experimental(markup)` at its
+top, before its imports; without either the first element is an error, `'markup' is
+experimental; add it to [experimental] features in ayu.toml, or write
+`@experimental(markup)` at the top of this file`. A program given as text (the
+playground) uses the line.
 
 ```toml
 [experimental]
@@ -4457,7 +4482,7 @@ and sends the result back as a message. So the page's code never has `Net`: the 
 is:
 
 ```ayu later
-pub fn main() -> html.App[Model, Msg] with Dom = html.program(init, update, view, html.no_subs)
+pub fn main() -> html.App[Model, Msg] with Dom = html.program(init, update, view)
 ```
 
 A capability (a `Fetch`, once planned here) would say little. `update` and the
@@ -10969,6 +10994,14 @@ features = ["plugin-slots"]
   that names it and says what to add: `'plugin-slots' is experimental; add it to
   [experimental] features in ayu.toml`. A name the compiler does not know is an error
   too, and says which names it knows.
+- **A file can turn on syntax for itself** (implemented), with a line at its top, before
+  its imports: `@experimental(markup)`. It covers that file alone, so a program of one
+  file, or one given as text (the playground, the tour), can use it without an
+  `ayu.toml`. Only a feature that is syntax may be turned on so; one that reaches the
+  whole program (names it exports) is turned on in `ayu.toml`. A dependency's files may
+  not: what a dependency uses is in its `ayu.toml`, where the project that builds it must
+  name it too (below). The line anywhere else, a name given twice, or one the compiler
+  does not know is an error.
 - **An experimental feature may change or go away in any release**, a patch release
   included, without a language version (§13.7): that is what turning it on accepts.
   What it changes is said in the release's notes. Nothing else in a release may break.
@@ -10981,13 +11014,15 @@ features = ["plugin-slots"]
   (`src/experimental.rs`), as gated changes are (§13.7): its name, what it covers
   (syntax, a standard package's API, a command, names in what is exported such as
   OpenTelemetry's in development, §12.7), the release it came in and its state. `ayu
-  version --experimental` prints the list. *(later)* In a standard package,
-  `@experimental("name")` before a declaration makes it one.
+  version --experimental` prints the list. *(later)* A declaration of a standard package
+  made part of one, in a form still to be decided (not `@experimental`, which turns one
+  on in a file).
 - **The features.**
   - `otel-development`: an export writes the OpenTelemetry names still in development
     under a version that leaves them out (§12.7): `thread.id` under `otel = "1.45"`.
   - `markup`: elements written in Ayu code, `<p>${x}</p>`, read into calls of `std/html`
-    (§10.4). Its error is at the first element of a file that writes one.
+    (§10.4). Its error is at the first element of a file that writes one. A file may turn
+    it on for itself.
 - **How one ends.** It becomes stable in a release, and from then on naming it in
   `[experimental]` does nothing but warn that it is no longer needed. Or it is removed,
   and naming it is the error for a name the compiler does not know, saying it was

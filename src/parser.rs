@@ -192,6 +192,7 @@ pub fn parse_written(tokens: Vec<Token>, src: &str, name: &str, path: &str) -> P
         p.skip_semis();
     }
     Ok(Program {
+        experimental: Vec::new(),
         imports: Vec::new(),
         items,
     })
@@ -223,6 +224,7 @@ pub fn parse_versioned(
         lang,
     };
     p.skip_semis();
+    let experimental = p.experimental()?;
     let mut imports = Vec::new();
     while matches!(p.peek(), Tok::Lower(w) if w == "import") {
         let mut import = p.import()?;
@@ -257,7 +259,11 @@ pub fn parse_versioned(
         }
         p.skip_semis();
     }
-    Ok(Program { imports, items })
+    Ok(Program {
+        experimental,
+        imports,
+        items,
+    })
 }
 
 /// For a struct with a `where` clause: the function each value built is
@@ -1036,6 +1042,30 @@ impl Parser<'_> {
 
     // ---------------------------------------------------------------- items
 
+    /// `@experimental(markup, ...)` lines at the top of a file, before its
+    /// imports: the names it gives, which the loader checks.
+    fn experimental(&mut self) -> PResult<Vec<(String, Span)>> {
+        let mut out = Vec::new();
+        while self.peek() == &Tok::At
+            && matches!(self.peek_at(1), Tok::Lower(w) if w == "experimental")
+        {
+            self.bump();
+            self.bump();
+            self.expect(Tok::LParen, "'('")?;
+            loop {
+                let (name, span) =
+                    self.lower("the name of an experimental feature, such as `markup`")?;
+                out.push((name, span));
+                if !self.eat(&Tok::Comma) || self.peek() == &Tok::RParen {
+                    break;
+                }
+            }
+            self.expect(Tok::RParen, "')'")?;
+            self.skip_semis();
+        }
+        Ok(out)
+    }
+
     /// The `@name(argument, ...)` lines before a declaration (SPEC §4,
     /// attributes).
     fn attributes(&mut self) -> PResult<Vec<Attribute>> {
@@ -1043,6 +1073,13 @@ impl Parser<'_> {
         while self.peek() == &Tok::At {
             let span = self.bump().span;
             let (name, _) = self.lower("an attribute name, such as `@allow`")?;
+            if name == "experimental" {
+                return Err(CompileError::new(
+                    span,
+                    "`@experimental(...)` goes at the top of a file, before its imports"
+                        .to_string(),
+                ));
+            }
             if !ATTRIBUTES.contains(&name.as_str()) {
                 return Err(CompileError::new(
                     span,

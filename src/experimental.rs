@@ -43,6 +43,11 @@ pub struct Feature {
     /// The release it came in.
     pub since: &'static str,
     pub state: State,
+    /// Whether a file may turn it on for itself, with
+    /// `@experimental(name)` at its top: syntax may, being the file's own;
+    /// what reaches a whole program (names it exports) is turned on in
+    /// `ayu.toml`.
+    pub in_a_file: bool,
 }
 
 /// `otel-development`: writes the OpenTelemetry names still in development
@@ -61,6 +66,7 @@ pub const FEATURES: &[Feature] = &[
                  `thread.id` under [standards] otel = \"1.45\" (SPEC §12.7)",
         since: "0.1.0",
         state: State::Experimental,
+        in_a_file: false,
     },
     Feature {
         name: MARKUP,
@@ -68,13 +74,59 @@ pub const FEATURES: &[Feature] = &[
                  read into calls of std/html (SPEC §10.4)",
         since: "0.1.0",
         state: State::Experimental,
+        in_a_file: true,
     },
 ];
 
 /// The error for using `feature` where it is not turned on, at the first
 /// place it is used.
 pub fn not_turned_on(feature: &str) -> String {
-    format!("'{feature}' is experimental; add it to [experimental] features in ayu.toml")
+    format!(
+        "'{feature}' is experimental; add it to [experimental] features in ayu.toml, or write `@experimental({feature})` at the top of this file"
+    )
+}
+
+/// The features a file turns on for itself with `@experimental(...)`,
+/// checked: each is one the compiler knows, still experimental, and one a
+/// file may turn on.
+pub fn in_a_file(
+    names: &[(String, crate::error::Span)],
+) -> Result<Enabled, crate::error::CompileError> {
+    let mut on = BTreeSet::new();
+    for (name, at) in names {
+        let err = |m: String| Err(crate::error::CompileError::new(*at, m));
+        match find(name) {
+            None => {
+                return err(format!(
+                    "'{name}' is not an experimental feature; the compiler knows {}",
+                    known()
+                ));
+            }
+            Some(f) => match f.state {
+                State::Stable { since } => {
+                    return err(format!(
+                        "'{name}' is stable since {since}; take out `@experimental({name})`"
+                    ));
+                }
+                State::Removed { since, why } => {
+                    return err(format!(
+                        "the experimental feature '{name}' was removed in {since}: {why}"
+                    ));
+                }
+                State::Experimental if !f.in_a_file => {
+                    return err(format!(
+                        "'{name}' reaches a whole program, so it is turned on in ayu.toml's [experimental] features, not in a file"
+                    ));
+                }
+                State::Experimental => {
+                    if !on.insert(name.clone()) {
+                        return err(format!("'{name}' is turned on twice"));
+                    }
+                }
+            },
+        }
+    }
+    Ok(Enabled(on))
 }
 
 /// The feature named `name`, if the compiler knows it.

@@ -1353,6 +1353,9 @@ pub enum StrOp {
     /// `(s, low) -> String`: a new string in which each of the 26 bytes
     /// from `low` is the letter's other case (prelude only).
     Case,
+    /// `(s, byte) -> Array[String]`: the parts of `s` between the bytes
+    /// that are `byte`, one more than there are of them (prelude only).
+    Split,
 }
 
 /// What a `bench` block's `measure { ... }` is made of, around a loop
@@ -1846,6 +1849,16 @@ impl Head {
             TyKind::Adt(a, _) => Head::Adt(*a),
             _ => return None,
         })
+    }
+}
+
+impl TProgram {
+    /// A type of the checked program as the source writes it (`Array[Int]`,
+    /// `fn(Request) -> Response with Net`), for a tool that says the type
+    /// of an expression: `ayu lsp`'s hover. The program's functions are
+    /// instances, so a type parameter left in one shows as `T0`.
+    pub fn show_ty(&self, ty: Ty) -> String {
+        show(&self.types, &self.adts, &[], ty)
     }
 }
 

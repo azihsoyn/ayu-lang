@@ -10,9 +10,10 @@
 // under the editor, and the page's events are sent back to it.
 //
 // The bar under an editor (Run, Test, Reset, the examples, what the last run
-// did) is itself an Ayu app, site/controls, made with `html.app_with_js`:
+// did) is itself an Ayu app, site/controls, made with `html.program(...).js(...)`:
 // it decides what the bar offers and says, and emits what this script is to
-// do; this script tells it what happened.
+// do; this script tells it what happened. The tour's navigation is another,
+// site/lessons.
 (function () {
   "use strict";
 
@@ -123,20 +124,25 @@
 
   // ------------------------------------------------------------ the bar
 
-  var controls = null; // The bar's module, fetched once for every editor.
+  var modules = {}; // The site's own apps, each fetched once: name -> bytes.
+
+  /** Starts the site's app `name` (playground/<name>.wasm) in `mount`; resolves with it. */
+  function startApp(name, mount, onEmit) {
+    runtime = runtime || import(new URL("playground/ayu.js", root));
+    modules[name] =
+      modules[name] ||
+      fetch(new URL("playground/" + name + ".wasm", root)).then(function (response) {
+        if (!response.ok) throw new Error("no " + name + ".wasm");
+        return response.arrayBuffer();
+      });
+    return Promise.all([runtime, modules[name]]).then(function (loaded) {
+      return loaded[0].start(loaded[1], mount, { onEmit: onEmit });
+    });
+  }
 
   /** Starts the bar's app in `mount`; resolves with it. */
   function startBar(mount, onEmit) {
-    runtime = runtime || import(new URL("playground/ayu.js", root));
-    controls =
-      controls ||
-      fetch(new URL("playground/controls.wasm", root)).then(function (response) {
-        if (!response.ok) throw new Error("no controls.wasm");
-        return response.arrayBuffer();
-      });
-    return Promise.all([runtime, controls]).then(function (loaded) {
-      return loaded[0].start(loaded[1], mount, { onEmit: onEmit });
-    });
+    return startApp("controls", mount, onEmit);
   }
 
   // ------------------------------------------------------------ an editor
@@ -186,7 +192,7 @@
     box.appendChild(preview);
     box.appendChild(output);
 
-    var self = { box: box, onChange: null, onExample: null };
+    var self = { box: box, onChange: null, onExample: null, onRan: null };
     var controlsApp = null; // The bar, once it has started.
     var pending = []; // What to tell the bar once it has.
 
@@ -291,6 +297,7 @@
         else if (done.status !== "ok" && done.status !== "stopped") show(done.message + "\n", true);
         // The bar says how it ended.
         tell("Done", { status: done.status, ms: ms, app: Boolean(done.app) });
+        if ((done.status === "ok" || done.app) && self.onRan) self.onRan();
       });
     }
 
@@ -360,9 +367,55 @@
   // ------------------------------------------------------------- the page
 
   // Runnable blocks: mdBook gives ```ayu,run the classes `language-ayu run`.
+  var editors = [];
   document.querySelectorAll("pre > code.language-ayu.run").forEach(function (code) {
-    editor(code.textContent.replace(/\n$/, "")).attach(code.parentElement);
+    var e = editor(code.textContent.replace(/\n$/, ""));
+    e.attach(code.parentElement);
+    editors.push(e);
   });
+
+  // A tour lesson: its navigation is the app site/lessons, told the lessons
+  // (playground/lessons.json), this one, and those done before (kept in the
+  // browser's storage).
+  var nav = document.querySelector(".ayu-tour-place[data-page]");
+  if (nav) {
+    var DONE = "ayu-tour-done";
+    var done = [];
+    try {
+      done = JSON.parse(localStorage.getItem(DONE) || "[]");
+      if (!Array.isArray(done)) done = [];
+    } catch (e) {
+      done = [];
+    }
+    var lessons = fetch(new URL("playground/lessons.json", root)).then(function (response) {
+      return response.ok ? response.json() : [];
+    });
+    var tour = startApp("lessons", nav, function (message) {
+      if (message.type === "Open") {
+        location.href = new URL(message.value.page + ".html", location.href).href;
+      } else if (message.type === "Remember") {
+        try {
+          localStorage.setItem(DONE, JSON.stringify(message.value.pages));
+        } catch (e) {
+          // Storage may be turned off; the marks then last for the visit.
+        }
+      }
+    });
+    Promise.all([tour, lessons])
+      .then(function (loaded) {
+        var app = loaded[0];
+        app.send({
+          type: "Opened",
+          value: { lessons: loaded[1], page: nav.dataset.page, runs: editors.length > 0, done: done },
+        });
+        editors.forEach(function (e) {
+          e.onRan = function () {
+            app.send({ type: "Ran" });
+          };
+        });
+      })
+      .catch(function () {});
+  }
 
   // The playground page: an editor, the examples, and a link to the code.
   var place = document.getElementById("ayu-playground");

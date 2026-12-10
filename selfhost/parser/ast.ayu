@@ -16,6 +16,9 @@ pub struct Name {
 }
 
 pub struct Program {
+  // `@experimental(markup)` at the top of the file: the features it turns
+  // on for itself, as written.
+  experimental: List[(String, Span)]
   imports: List[Import]
   items: List[Item]
 }

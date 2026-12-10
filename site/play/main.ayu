@@ -39,6 +39,9 @@ pub enum ToPage derives Eq, Show, Json {
 pub enum FromPage derives Eq, Show, Json {
   // The page opened, with this hash in its address ("" for none).
   Opened(hash: String)
+  // The hash changed without the page reloading: a link pasted into the
+  // address bar, or Back to one.
+  Followed(hash: String)
   // The editor's program changed, by typing or by Reset.
   Edited(source: String)
   // The examples, once fetched.
@@ -89,6 +92,12 @@ pub fn update(p: Page, msg: Msg) -> (Page, Array[html.Cmd[Msg]]) = match msg {
     // A link that does not read is dropped from the address.
     None => (p, [ask(Load(hello())), ask(Address(""))])
   }
+  // Only a link that reads changes the program: what is in the editor is not
+  // thrown away for an address that holds none.
+  Heard(Followed(hash)) => match linked(hash) {
+    Some(source) => (p, [ask(Load(source))])
+    None => (p, [])
+  }
   Heard(Edited(source)) => (p.with_said(""), [ask(Address(link(source)))])
   Heard(Examples(examples)) => (p.with_examples(examples), [ask(Offer(examples.map(fn(e: Example) -> String { e.name })))])
   Heard(Picked(i)) => match p.examples.get(i) {
@@ -127,6 +136,14 @@ test "a link that does not read opens the first program" {
   assert_eq(linked("#elsewhere"), None)
   // Not UTF-8.
   assert_eq(linked("#code=_w"), None)
+}
+
+test "a link followed later loads its program, and nothing else does" {
+  let source = "fn main() {}"
+  let (_, asked) = update(start(), Heard(Followed(link(source))))
+  assert_eq(asked, [ask(Load(source))])
+  let (_, ignored) = update(start(), Heard(Followed("#elsewhere")))
+  assert_eq(ignored, [])
 }
 
 test "an example is loaded, and the address follows it" {

@@ -1,0 +1,8 @@
+{
+  "name": "ayu",
+  "description": "The Ayu language server (`ayu lsp`) for .ayu files: the compiler's errors after each edit, definitions, references, hover and symbols. Needs `ayu` on the PATH.",
+  "version": "0.1.0",
+  "author": {
+    "name": "The Ayu authors"
+  }
+}

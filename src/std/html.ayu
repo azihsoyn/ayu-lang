@@ -1346,15 +1346,32 @@ pub fn d_each[E, T, M](site: Int, list_reads: Int, items: Int, item: Int, equal:
         for x in news {
           keys = keys.push(key((e1, x)))
         }
-        var same = olds.len() == news.len()
+        // The old elements, in their order, then perhaps new ones: those are
+        // appended. Otherwise the list is given again by its keys.
+        var prefix = olds.len() <= news.len()
         var j = 0
         for k in keys {
-          if same && old_at.get(k) != Some(j) {
-            same = false
+          if prefix && j < olds.len() && old_at.get(k) != Some(j) {
+            prefix = false
           }
           j = j + 1
         }
-        if !same {
+        let same = prefix && olds.len() == news.len()
+        if prefix && !same {
+          op_open("append", parent)
+          var n = olds.len()
+          while n < news.len() {
+            match news.get(n) {
+              Some(x) => {
+                let k = keys.get(n).unwrap_or("")
+                make((e1, x), join_at(here, k), k)
+              }
+              None => {}
+            }
+            n = n + 1
+          }
+          dom_close()
+        } else if !same {
           op_open("list", parent)
           dom_attr("keys", keys.join("\t"))
           var n = 0

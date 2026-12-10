@@ -683,6 +683,9 @@ function applyOps(mount, ops, view) {
       case "replace":
         node.replaceWith(op.children[0].real ?? create(op.children[0], view));
         break;
+      case "append":
+        for (const c of op.children) node.appendChild(c.real ?? create(c, view));
+        break;
       case "list": {
         // The children of `node`, by key, in the order `keys` gives; those
         // not there before are among the operation's children.

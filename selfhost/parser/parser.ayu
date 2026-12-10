@@ -3102,6 +3102,7 @@ fn alternatives(c: Cx, i: Int) -> Result[(Array[Pattern], Int), ParseError] {
 fn first_binding(p: Pattern) -> Option[(String, Span)] = match p.kind {
   PBind(n) => Some((n, p.span)),
   PCtor(_, ps) => first_in(ps),
+  PLabelled(_, x) => first_binding(x),
   PStruct(_, fields) => first_in(fields.map(fn(f: FieldPat) -> Pattern { f.pat })),
   PSeq(front, rest, back) => match rest {
     Some(Some(r)) => Some((r, p.span)),
@@ -3241,7 +3242,14 @@ fn ctor_pattern(c: Cx, i: Int, name: String) -> Result[(PatternKind, Int), Parse
   var j = i + 1
   var subs: Array[Pattern] = Array.new()
   while !punct(c, j, ")") {
-    let (p, k) = pattern(c, j)?
+    // `how: h`: the field named `how`.
+    let (p, k) = if is_lower(c, j) && punct(c, j + 1, ":") {
+      let (label, _) = lower(c, j, "a label")?
+      let (inner, k1) = pattern(c, j + 2)?
+      (Pattern { kind: PLabelled(label, inner), span: span(c, j) }, k1)
+    } else {
+      pattern(c, j)?
+    }
     subs = subs.push(p)
     j = k
     if punct(c, j, ",") {

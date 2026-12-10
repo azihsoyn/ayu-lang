@@ -288,6 +288,9 @@ pub enum PatternKind {
   // taken apart: the patterns before `..`, what `..` binds (`Some(None)` for
   // `..` alone, `None` without one), and those after it.
   PSeq(List[Pattern], Option[Option[String]], List[Pattern])
+  // `how: p`, a field of a variant named as its declaration names it
+  // (`Work(how: h)`): only inside a `PCtor`'s fields.
+  PLabelled(String, Pattern)
 }
 
 // A field of a struct pattern; `x` alone is `x: x`.

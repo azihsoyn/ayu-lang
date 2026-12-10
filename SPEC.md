@@ -11228,7 +11228,7 @@ fn add(base: String, token: Secret[String], text: String) -> Result[Todo, String
     beside the recording by its content, up to `[record] max_blob` (§12.5) of each
     body; each chunk sent is kept by its hash, and a replay that sends other bytes
     diverges.
-- *(later)*: TLS for a server (until then, behind a proxy or the mesh's sidecar); the
+- *(later)*: the
   machine's own trust store, as a setting that names it; a pool of connections kept
   alive for each host, which would also save TLS handshakes; a proxy (`HTTP_PROXY` is
   not read);

@@ -1,0 +1,615 @@
+// std/tar: the files of a tar archive, read and written (POSIX.1-2001's
+// ustar and pax formats; SPEC §13.6).
+//
+//   import "std/tar"
+//
+//   tar.read(data)                                    // Result[Array[tar.File], tar.Error]
+//   tar.write([("users.csv", a), ("orders.csv", b)])  // Result[Bytes, tar.Error]
+//
+// It is pure, and written in Ayu. A tar is not compressed, so its files are
+// never more than its own bytes; a `.tar.gz` is std/gzip's around it,
+// `tar.read(gzip.decompress(data, limit: n)?)`, and the limit is gzip's.
+//
+// **A file's name stays in the folder it is unpacked in.** A name from the
+// root (`/etc/passwd`), with a part that is `..`, `.` or empty, with a
+// backslash, a colon (a drive or a stream on Windows) or a control
+// character, and a file whose name is that of another file or of a folder,
+// are refused, as std/zip refuses them. A leading `./` is dropped, since
+// `tar -C dir .` writes one before every name, and the `./` it writes for
+// the folder itself is no entry. A symbolic link, a hard link, a device and
+// a FIFO are refused, not read as files; a folder is not given as a file.
+//
+// **A tar is read one way.** Every header's checksum must be its own; a
+// size or a pax record not written as the format says is an error, and so
+// is an entry with a long name both from pax and from GNU's `L`, an
+// extended header with no entry after it, and anything but zeros after the
+// end. A sparse file, and a global header that names a file, are refused.
+// A name that is not UTF-8 is refused.
+//
+// **The same files are always the same tar.** Each file is a ustar header
+// of mode 0644, owner 0 with no owner's name, at time 0, then its bytes; a
+// name too long for ustar's 100 bytes and prefix of 155 goes in a pax
+// header. The end is two blocks of zeros, and nothing pads it further.
+//
+// An error says which entry by its number (from 1), never its name or what
+// it holds: a name in an upload is someone's text.
+
+// A file of an archive: its name, a path with `/` between its parts, and
+// what it holds.
+pub struct File derives Eq {
+  name: String
+  bytes: Bytes
+}
+
+impl Show for File {
+  fn to_string(self) -> String = "tar.File(${self.name}, ${self.bytes.len()} bytes)"
+}
+
+// Why bytes are not read as a tar, or files are not written as one.
+pub enum Error derives Eq {
+  // It is not a tar: its first block is not a header.
+  NotTar
+  // It is a tar that is not written as the format says; the text says where.
+  Damaged(String)
+  // It is a tar, or files, that are not read or written here; the text
+  // says why.
+  Refused(String)
+}
+
+impl Show for Error {
+  fn to_string(self) -> String = match self {
+    NotTar => "not a tar: its first block is not a header"
+    Damaged(what) => "damaged tar: ${what}"
+    Refused(why) => "refused: ${why}"
+  }
+}
+
+// ----------------------------------------------------------------- reading
+
+// What extended headers say of the entry after them.
+struct Extended {
+  // From a pax header's `path`, or GNU's `L`.
+  name: Option[String]
+  // From a pax header's `size`.
+  size: Option[Int]
+  // Whether a header came that the entry is still to follow.
+  pending: Bool
+}
+
+fn nothing_extended() -> Extended = Extended { name: None, size: None, pending: false }
+
+// The files of the tar `data`, in their order.
+pub fn read(data: Bytes) -> Result[Array[File], Error] {
+  let n = data.len()
+  if n % 512 != 0 {
+    return Err(Damaged("its length is not a whole number of 512-byte blocks"))
+  }
+  var out: Array[File] = []
+  var named: Array[(String, Bool)] = []
+  var ext = nothing_extended()
+  var p = 0
+  var k = 1
+  while p < n {
+    if zeros(data, p, p + 512) {
+      if ext.pending {
+        return Err(Damaged("the extended header of entry ${k} has no entry after it"))
+      }
+      if !zeros(data, p, n) {
+        return Err(Damaged("there are bytes after the end"))
+      }
+      return apart(out, named)
+    }
+    if !checksum_is_its_own(data, p) {
+      return Err(if p == 0 { NotTar } else { Damaged("the header of entry ${k} has a checksum not its own") })
+    }
+    let format = format_of(data, p)
+    if format == 0 {
+      return Err(Refused("the header of entry ${k} is of a format not read here"))
+    }
+    let size = match ext.size {
+      Some(s) => s
+      None => match number(data, p + 124, 12) {
+        Some(s) => s
+        None => return Err(Damaged("the size of entry ${k} is not a number"))
+      }
+    }
+    let start = p + 512
+    if size > n - start {
+      return Err(Damaged("entry ${k} runs past the end"))
+    }
+    let body = data.subbytes(start, start + size)
+    let next = start + (size + 511) / 512 * 512
+    let flag = data.at(p + 156)
+    // `x`: a pax header, for the entry after it.
+    if flag == 120 {
+      if ext.pending {
+        return Err(Damaged("entry ${k} has two extended headers"))
+      }
+      ext = pax(body, k, ext)?
+      p = next
+      continue
+    }
+    // `g`: a global pax header, for every entry after it. One that says
+    // nothing of a file (git's, with the commit) is let be.
+    if flag == 103 {
+      let global = pax(body, k, nothing_extended())?
+      if global.name.is_some() || global.size.is_some() {
+        return Err(Refused("a global header names a file or a size, at entry ${k}"))
+      }
+      p = next
+      continue
+    }
+    // `L`: GNU's long name, for the entry after it; `K`, a long link,
+    // whose entry is a link, refused when it comes.
+    if flag == 76 || flag == 75 {
+      if flag == 76 {
+        if ext.name.is_some() {
+          return Err(Damaged("entry ${k} has two long names"))
+        }
+        ext = Extended { name: Some(utf8(c_string(body, 0, body.len()), k)?), size: ext.size, pending: true }
+      } else {
+        ext = Extended { name: ext.name, size: ext.size, pending: true }
+      }
+      p = next
+      continue
+    }
+    // `0`, NUL (a file, as tars before POSIX wrote it), `7` (contiguous,
+    // which is a file elsewhere) and `5`, a folder.
+    if flag == 49 || flag == 50 {
+      return Err(Refused("entry ${k} is a link"))
+    }
+    if flag == 51 || flag == 52 || flag == 54 {
+      return Err(Refused("entry ${k} is a device or a FIFO"))
+    }
+    if flag == 83 {
+      return Err(Refused("entry ${k} is a sparse file"))
+    }
+    if flag != 48 && flag != 0 && flag != 55 && flag != 53 {
+      return Err(Refused("entry ${k} is of a type not read here"))
+    }
+    let written = match ext.name {
+      Some(name) => name
+      None => utf8(header_name(data, p, format), k)?
+    }
+    let name = without_dots(written)
+    let folder = flag == 53 || name.ends_with("/")
+    let shown = if folder && !name.ends_with("/") { name + "/" } else { name }
+    // The `./` (or `.`) that `tar -C dir .` writes for the folder itself.
+    if !(folder && (name == "" || name == ".")) {
+      match unsafe_name(shown, folder) {
+        Some(why) => return Err(Refused("the name of entry ${k} ${why}"))
+        None => {}
+      }
+      named = named.push((shown, folder))
+      if !folder {
+        out = out.push(File { name: shown, bytes: body })
+      }
+    }
+    ext = nothing_extended()
+    p = next
+    k = k + 1
+  }
+  if ext.pending {
+    return Err(Damaged("the extended header of entry ${k} has no entry after it"))
+  }
+  apart(out, named)
+}
+
+fn apart(out: Array[File], named: Array[(String, Bool)]) -> Result[Array[File], Error] =
+  match clash(named) {
+    Some(why) => Err(Refused(why))
+    None => Ok(out)
+  }
+
+// Whether the bytes of `d` from `from` to `to` are all zero.
+fn zeros(d: Bytes, from: Int, to: Int) -> Bool {
+  var i = from
+  while i < to {
+    if d.at(i) != 0 {
+      return false
+    }
+    i = i + 1
+  }
+  true
+}
+
+// Whether the header at `p` has the checksum it says: the sum of its bytes
+// with the checksum's own eight as spaces, as most write it, or with bytes
+// over 127 as negative, as some old ones did.
+fn checksum_is_its_own(d: Bytes, p: Int) -> Bool {
+  var unsigned = 0
+  var signed = 0
+  var i = 0
+  while i < 512 {
+    let b = if i >= 148 && i < 156 { 32 } else { d.at(p + i) }
+    unsigned = unsigned + b
+    signed = signed + (if b > 127 { b - 256 } else { b })
+    i = i + 1
+  }
+  match number(d, p + 148, 8) {
+    Some(said) => said == unsigned || said == signed
+    None => false
+  }
+}
+
+// Which header the one at `p` is: 1 POSIX's ustar (`ustar` NUL `00`), 2
+// GNU's (`ustar  ` NUL), 3 one from before either (no magic), 0 another.
+fn format_of(d: Bytes, p: Int) -> Int {
+  let magic = d.subbytes(p + 257, p + 265)
+  if magic.subbytes(0, 6) == "ustar".to_bytes().push(0) {
+    1
+  } else if magic == "ustar  ".to_bytes().push(0) {
+    2
+  } else if zeros(magic, 0, 8) {
+    3
+  } else {
+    0
+  }
+}
+
+// The name a header writes: ustar's prefix, `/` and name, where it has a
+// prefix; else the name alone (GNU's header keeps other things there).
+fn header_name(d: Bytes, p: Int, format: Int) -> Bytes {
+  let name = c_string(d, p, p + 100)
+  if format != 1 {
+    return name
+  }
+  let prefix = c_string(d, p + 345, p + 500)
+  if prefix.len() == 0 { name } else { prefix.push(47).concat(name) }
+}
+
+// The bytes of `d` from `from` up to the first NUL, or to `to`.
+fn c_string(d: Bytes, from: Int, to: Int) -> Bytes {
+  var i = from
+  while i < to && d.at(i) != 0 {
+    i = i + 1
+  }
+  d.subbytes(from, i)
+}
+
+fn utf8(b: Bytes, k: Int) -> Result[String, Error] =
+  match b.decode_utf8() {
+    Some(s) => Ok(s)
+    None => Err(Refused("the name of entry ${k} is not UTF-8"))
+  }
+
+// `name` without the `./` before it, as many times as it is there: `./`
+// alone is "".
+fn without_dots(name: String) -> String {
+  var out = name
+  while out.starts_with("./") {
+    out = out.substring(2, out.len())
+  }
+  out
+}
+
+// The number in the `len` bytes at `at`: octal digits, after spaces and
+// before a NUL or spaces; or, where the first byte's high bit is set, the
+// bytes after it as one number, the highest first (GNU's, for a size past
+// 8 GiB). All NULs are 0. `None` if it is none of these, negative, or 2^52
+// or more.
+fn number(d: Bytes, at: Int, len: Int) -> Option[Int] {
+  let first = d.at(at)
+  if first >= 128 {
+    if first != 128 {
+      return None
+    }
+    var v = 0
+    var i = 1
+    while i < len {
+      if v >= 17592186044416 {
+        return None
+      }
+      v = v * 256 + d.at(at + i)
+      i = i + 1
+    }
+    return Some(v)
+  }
+  var i = 0
+  while i < len && d.at(at + i) == 32 {
+    i = i + 1
+  }
+  var v = 0
+  var digits = 0
+  while i < len && d.at(at + i) >= 48 && d.at(at + i) <= 55 {
+    if v >= 562949953421312 {
+      return None
+    }
+    v = v * 8 + d.at(at + i) - 48
+    digits = digits + 1
+    i = i + 1
+  }
+  while i < len {
+    let c = d.at(at + i)
+    if c != 0 && c != 32 {
+      return None
+    }
+    i = i + 1
+  }
+  if digits == 0 && !zeros(d, at, at + len) {
+    return None
+  }
+  Some(v)
+}
+
+// What a pax header's records say, added to `ext`: each is its length in
+// decimal (the whole record's, itself included), a space, `key=value` and
+// a newline. `path` and `size` are read; `GNU.sparse` is refused; the
+// others (times, owners, attributes) are let be.
+fn pax(body: Bytes, k: Int, ext: Extended) -> Result[Extended, Error] {
+  var name = ext.name
+  var size = ext.size
+  var i = 0
+  let n = body.len()
+  while i < n {
+    var j = i
+    var len = 0
+    while j < n && body.at(j) >= 48 && body.at(j) <= 57 && len < 100000000 {
+      len = len * 10 + body.at(j) - 48
+      j = j + 1
+    }
+    if j == i || j >= n || body.at(j) != 32 || len > n - i || len <= j - i + 1 || body.at(i + len - 1) != 10 {
+      return Err(Damaged("a record of the extended header of entry ${k} is not written as pax writes one"))
+    }
+    let record = body.subbytes(j + 1, i + len - 1)
+    var eq = 0
+    while eq < record.len() && record.at(eq) != 61 {
+      eq = eq + 1
+    }
+    if eq == 0 || eq == record.len() {
+      return Err(Damaged("a record of the extended header of entry ${k} has no key"))
+    }
+    let key = match record.subbytes(0, eq).decode_utf8() {
+      Some(s) => s
+      None => return Err(Damaged("a key of the extended header of entry ${k} is not UTF-8"))
+    }
+    let value = record.subbytes(eq + 1, record.len())
+    if key == "path" {
+      name = Some(utf8(value, k)?)
+    } else if key == "size" {
+      size = match value.decode_utf8() {
+        Some(s) => match decimal(s) {
+          Some(v) => Some(v)
+          None => return Err(Damaged("the size the extended header of entry ${k} gives is not a number"))
+        }
+        None => return Err(Damaged("the size the extended header of entry ${k} gives is not a number"))
+      }
+    } else if key.starts_with("GNU.sparse") {
+      return Err(Refused("entry ${k} is a sparse file"))
+    }
+    i = i + len
+  }
+  Ok(Extended { name: name, size: size, pending: true })
+}
+
+// `s` as a number of decimal digits, under 2^52; `None` if it is not one.
+fn decimal(s: String) -> Option[Int] {
+  let b = s.to_bytes()
+  if b.len() == 0 || b.len() > 15 {
+    return None
+  }
+  var v = 0
+  var i = 0
+  while i < b.len() {
+    let c = b.at(i)
+    if c < 48 || c > 57 {
+      return None
+    }
+    v = v * 10 + c - 48
+    i = i + 1
+  }
+  Some(v)
+}
+
+// Why `name` does not stay in the folder it is unpacked in, if it does not.
+// The name of a folder ends with `/`. (As std/zip's.)
+fn unsafe_name(name: String, folder: Bool) -> Option[String] {
+  if name.len() == 0 {
+    return Some("is empty")
+  }
+  let b = name.to_bytes()
+  var i = 0
+  while i < b.len() {
+    let c = b.at(i)
+    if c < 32 || c == 127 {
+      return Some("has a control character")
+    }
+    if c == 92 {
+      return Some("has a backslash")
+    }
+    if c == 58 {
+      return Some("has a colon, a drive or a stream on Windows")
+    }
+    i = i + 1
+  }
+  if name.starts_with("/") {
+    return Some("is from the root")
+  }
+  let parts = name.split("/")
+  let count = if folder { parts.len() - 1 } else { parts.len() }
+  var j = 0
+  while j < count {
+    let part = parts.at(j)
+    if part.len() == 0 {
+      return Some("has an empty part")
+    }
+    if part == "." || part == ".." {
+      return Some("has a part that is . or ..")
+    }
+    j = j + 1
+  }
+  None
+}
+
+// Why two names are not apart, if they are not: the same name twice, a
+// file and a folder of one name, or a file in what is a file. A folder may
+// come twice: tars list one again when its files are added later.
+fn clash(named: Array[(String, Bool)]) -> Option[String] {
+  var files: Map[String, Int] = Map.new()
+  var folders: Map[String, Int] = Map.new()
+  var k = 1
+  for item in named {
+    let key = if item.1 { folder_name(item.0) } else { item.0 }
+    if files.contains(key) || !item.1 && folders.contains(key) {
+      return Some("entry ${k} has the name of an entry before it")
+    }
+    if item.1 {
+      folders = folders.insert(key, k)
+    } else {
+      files = files.insert(key, k)
+    }
+    k = k + 1
+  }
+  k = 1
+  for item in named {
+    let parts = item.0.split("/")
+    var path = ""
+    var j = 0
+    while j < parts.len() - 1 {
+      path = if j == 0 { parts.at(0) } else { path + "/" + parts.at(j) }
+      if files.contains(path) {
+        return Some("entry ${k} is in a folder that is a file")
+      }
+      j = j + 1
+    }
+    k = k + 1
+  }
+  None
+}
+
+// A folder's name without its last `/`.
+fn folder_name(name: String) -> String {
+  let parts = name.split("/")
+  var out = parts.at(0)
+  var j = 1
+  while j < parts.len() - 1 {
+    out = out + "/" + parts.at(j)
+    j = j + 1
+  }
+  out
+}
+
+// ----------------------------------------------------------------- writing
+
+// A tar of `files`, each a name and what it holds, in that order. A name is
+// refused as `read` refuses it, and so is one that ends with `/`: a folder
+// is there by the files in it. A file of 8 GiB or more is refused.
+pub fn write(files: Array[(String, Bytes)]) -> Result[Bytes, Error] {
+  var named: Array[(String, Bool)] = []
+  var k = 1
+  for f in files {
+    match unsafe_name(f.0, false) {
+      Some(why) => return Err(Refused("the name of file ${k} ${why}"))
+      None => {}
+    }
+    if f.0.starts_with("./") {
+      return Err(Refused("the name of file ${k} has a part that is . or .."))
+    }
+    if f.1.len() > 8589934591 {
+      return Err(Refused("file ${k} is 8 GiB or more"))
+    }
+    named = named.push((f.0, false))
+    k = k + 1
+  }
+  match clash(named) {
+    Some(why) => return Err(Refused(why))
+    None => {}
+  }
+  var out = Bytes.new()
+  for f in files {
+    let name = f.0.to_bytes()
+    let (field, prefix) = match split_name(name) {
+      Some(parts) => parts
+      None => {
+        // Too long for ustar: a pax header says it, and the name field
+        // holds as much of it as fits, for a reader without pax.
+        let record = pax_record("path", f.0)
+        out = out.concat(header("././@PaxHeader".to_bytes(), Bytes.new(), 120, record.len())).concat(padded(record))
+        (name.subbytes(0, 100), Bytes.new())
+      }
+    }
+    out = out.concat(header(field, prefix, 48, f.1.len())).concat(padded(f.1))
+  }
+  Ok(out.concat(Bytes.filled(1024, 0)))
+}
+
+// `name` as ustar's name and prefix: itself where it fits in 100 bytes, or
+// cut at a `/` into a prefix of at most 155 and a name of at most 100.
+// `None` where neither is so.
+fn split_name(name: Bytes) -> Option[(Bytes, Bytes)] {
+  let n = name.len()
+  if n <= 100 {
+    return Some((name, Bytes.new()))
+  }
+  var i = 1
+  while i <= 155 && i < n - 1 {
+    if name.at(i) == 47 && n - i - 1 <= 100 {
+      return Some((name.subbytes(i + 1, n), name.subbytes(0, i)))
+    }
+    i = i + 1
+  }
+  None
+}
+
+// A pax record: its length in decimal, itself included, then ` key=value`
+// and a newline.
+fn pax_record(key: String, value: String) -> Bytes {
+  let rest = " ${key}=${value}\n".to_bytes()
+  var len = rest.len() + "${rest.len()}".len()
+  if "${len}".len() + rest.len() != len {
+    len = rest.len() + "${len}".len()
+  }
+  "${len}".to_bytes().concat(rest)
+}
+
+// A ustar header of a file of `size` bytes, of the type `flag`.
+fn header(name: Bytes, prefix: Bytes, flag: Int, size: Int) -> Bytes {
+  var h = to(name, 100)
+  h = h.concat(octal(420, 8))
+  h = h.concat(octal(0, 8))
+  h = h.concat(octal(0, 8))
+  h = h.concat(octal(size, 12))
+  h = h.concat(octal(0, 12))
+  h = h.concat(Bytes.filled(8, 32))
+  h = h.push(flag)
+  h = h.concat(Bytes.filled(100, 0))
+  h = h.concat("ustar".to_bytes().push(0)).concat("00".to_bytes())
+  h = h.concat(Bytes.filled(64, 0))
+  h = h.concat(octal(0, 8)).concat(octal(0, 8))
+  h = h.concat(to(prefix, 155)).concat(Bytes.filled(12, 0))
+  var sum = 0
+  var i = 0
+  while i < 512 {
+    sum = sum + h.at(i)
+    i = i + 1
+  }
+  let check = octal(sum, 7).push(32)
+  var j = 0
+  while j < 8 {
+    h = h.set(148 + j, check.at(j))
+    j = j + 1
+  }
+  h
+}
+
+// `b` and NULs after it, to `n` bytes (`b` is no longer).
+fn to(b: Bytes, n: Int) -> Bytes = b.concat(Bytes.filled(n - b.len(), 0))
+
+// `v` in `width - 1` octal digits, with leading zeros, and a NUL.
+fn octal(v: Int, width: Int) -> Bytes {
+  var digits = Bytes.filled(width - 1, 48)
+  var x = v
+  var i = width - 2
+  while i >= 0 {
+    digits = digits.set(i, 48 + x % 8)
+    x = x / 8
+    i = i - 1
+  }
+  digits.push(0)
+}
+
+// `b` and NULs after it to a whole number of 512-byte blocks.
+fn padded(b: Bytes) -> Bytes {
+  let rest = b.len() % 512
+  if rest == 0 { b } else { b.concat(Bytes.filled(512 - rest, 0)) }
+}

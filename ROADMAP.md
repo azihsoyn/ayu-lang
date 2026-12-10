@@ -82,6 +82,7 @@ language. Every missing piece is a reason to go back to Go.
 | zip (`std/zip`, §13.6): files read within a limit and by names that stay in their folder, and written the same every time | done |
 | zip: names in Shift_JIS, as Japanese Windows writes them | later |
 | zip: written a piece at a time, for an export that is not whole in memory | later |
+| tar (`std/tar`, §13.6): files by names that stay in their folder, links refused, and written the same every time | done |
 | Regular expressions (`std/regex`, §13.6): linear time, in Ayu, with Go's matches | done |
 | Shift_JIS (`std/sjis`, §13.6): Windows' code page 932 as the Encoding Standard has it, a character it does not have an error unless the program says what to write | done |
 | Regular expressions: two DFAs find where a match is (§13.6) | done |

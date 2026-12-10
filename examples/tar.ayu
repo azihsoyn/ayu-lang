@@ -1,0 +1,236 @@
+// std/tar: a backup of a few files as a .tar.gz, and an upload of one read
+// back, with the limit gzip's.
+import "std/gzip"
+import "std/tar"
+
+// The backup: the files as a tar, and the tar as gzip.
+fn backup(files: Array[(String, Bytes)]) -> Result[Bytes, String] = match tar.write(files) {
+  Ok(archive) => Ok(gzip.compress(archive))
+  Err(e) => Err("${e}")
+}
+
+// An upload: at most `limit` bytes once unpacked, since a few kilobytes of
+// gzip can stand for gigabytes; a tar itself is never more than its bytes.
+fn unpack(upload: Bytes, limit: Int) -> Result[Array[tar.File], String] {
+  let archive = match gzip.decompress(upload, limit: limit) {
+    Ok(b) => b
+    Err(e) => return Err("${e}")
+  }
+  match tar.read(archive) {
+    Ok(files) => Ok(files)
+    Err(e) => Err("${e}")
+  }
+}
+
+pub fn main() with Stdio {
+  let files = [("config/app.toml", "port = 8080\n".to_bytes()), ("data/鮎.csv", "name,seats\nAda,36\n".to_bytes())]
+  match backup(files) {
+    Ok(upload) => {
+      match unpack(upload, 1048576) {
+        Ok(back) => {
+          for f in back {
+            print("${f.name}: ${f.bytes.len()} bytes")
+          }
+        }
+        Err(why) => print(why)
+      }
+      match unpack(upload, 100) {
+        Ok(_) => print("unpacked within 100 bytes")
+        Err(why) => print(why)
+      }
+    }
+    Err(why) => print(why)
+  }
+  print("${tar.write([("../etc/passwd", Bytes.new())])}")
+}
+
+// --------------------------------------------------------------- the tests
+
+fn names(r: Result[Array[tar.File], tar.Error]) -> Array[String] = match r {
+  Ok(files) => files.map(fn(f: tar.File) -> String { f.name })
+  Err(_) => []
+}
+
+fn written(files: Array[(String, Bytes)]) -> Bytes = match tar.write(files) {
+  Ok(b) => b
+  Err(_) => Bytes.new()
+}
+
+// A ustar header as another writer may write it: of the type `flag` (a
+// byte), named `name`, saying `size`, with its checksum.
+fn header(name: String, flag: Int, size: Int) -> Bytes {
+  var h = to(name.to_bytes(), 100).concat(octal(420, 8)).concat(octal(0, 8)).concat(octal(0, 8))
+  h = h.concat(octal(size, 12)).concat(octal(0, 12)).concat(Bytes.filled(8, 32)).push(flag)
+  h = h.concat(Bytes.filled(100, 0)).concat("ustar".to_bytes().push(0)).concat("00".to_bytes())
+  h = h.concat(Bytes.filled(247, 0))
+  checked(h)
+}
+
+// `h` with the checksum its bytes make.
+fn checked(h: Bytes) -> Bytes {
+  var sum = 0
+  var i = 0
+  while i < 512 {
+    sum = sum + (if i >= 148 && i < 156 { 32 } else { h.at(i) })
+    i = i + 1
+  }
+  let check = octal(sum, 7).push(32)
+  var out = h
+  var j = 0
+  while j < 8 {
+    out = out.set(148 + j, check.at(j))
+    j = j + 1
+  }
+  out
+}
+
+fn to(b: Bytes, n: Int) -> Bytes = b.concat(Bytes.filled(n - b.len(), 0))
+
+fn octal(v: Int, width: Int) -> Bytes {
+  var digits = Bytes.filled(width - 1, 48)
+  var x = v
+  var i = width - 2
+  while i >= 0 {
+    digits = digits.set(i, 48 + x % 8)
+    x = x / 8
+    i = i - 1
+  }
+  digits.push(0)
+}
+
+fn padded(b: Bytes) -> Bytes {
+  let rest = b.len() % 512
+  if rest == 0 { b } else { b.concat(Bytes.filled(512 - rest, 0)) }
+}
+
+// An entry: its header and its bytes.
+fn entry(name: String, flag: Int, body: Bytes) -> Bytes = header(name, flag, body.len()).concat(padded(body))
+
+// A pax record: its length, itself included, then ` key=value` and a newline.
+fn record(key: String, value: String) -> Bytes {
+  let rest = " ${key}=${value}\n".to_bytes()
+  var len = rest.len() + "${rest.len()}".len()
+  if "${len}".len() + rest.len() != len {
+    len = rest.len() + "${len}".len()
+  }
+  "${len}".to_bytes().concat(rest)
+}
+
+fn ended(b: Bytes) -> Bytes = b.concat(Bytes.filled(1024, 0))
+
+// The types of entry the tests write.
+fn file_type() -> Int = 48
+
+fn folder_type() -> Int = 53
+
+fn pax_type() -> Int = 120
+
+test "what is written is read back, in its order, the same every time" {
+  let files = [("a.txt", "hello".to_bytes()), ("dir/b.bin", Bytes.filled(600, 7)), ("empty", Bytes.new())]
+  let archive = written(files)
+  assert_eq(tar.read(archive), Ok(files.map(fn(f: (String, Bytes)) -> tar.File { tar.File { name: f.0, bytes: f.1 } })))
+  assert_eq(written(files), written(files))
+  assert_eq(tar.read(written([])), Ok([]))
+  // A header and a block for "hello", a header and two blocks for 600
+  // bytes, a header for the empty file, and the end's two blocks.
+  assert_eq(archive.len(), 512 * 8)
+  // Owner 0, time 0, mode 0644: what a header holds besides the name is
+  // the same for every file.
+  assert_eq(archive.subbytes(100, 148), header("a.txt", file_type(), 5).subbytes(100, 148))
+}
+
+test "a long name goes in ustar's prefix, or in a pax header" {
+  let in_prefix = "p".repeat(150) + "/" + "n".repeat(90)
+  let long = "a/".repeat(200) + "鮎.txt"
+  let archive = written([(in_prefix, "x".to_bytes()), (long, "y".to_bytes())])
+  assert_eq(names(tar.read(archive)), [in_prefix, long])
+  // The first is a header and a block; the second starts with a pax header.
+  assert_eq(archive.at(1024 + 156), pax_type())
+  assert_eq(archive.at(156), file_type())
+}
+
+test "a name stays in the folder it is unpacked in" {
+  let bad = ["../etc/passwd", "/etc/passwd", "a/../../b", "a\\b", "C:/x", "a//b", "./a", "a/", "", "a\nb"]
+  for name in bad {
+    assert_eq(tar.write([(name, Bytes.new())]).is_err(), true)
+  }
+  for name in ["../etc/passwd", "/etc/passwd", "a/../../b", "a\\b", "C:/x", "a//b", "", "a\nb"] {
+    assert_eq(tar.read(ended(entry(name, file_type(), Bytes.new()))).is_err(), true)
+  }
+  assert_eq(tar.read(ended(entry("../x", file_type(), Bytes.new()))), Err(tar.Refused("the name of entry 1 has a part that is . or ..")))
+  assert_eq(tar.write([("a", Bytes.new()), ("a", Bytes.new())]), Err(tar.Refused("entry 2 has the name of an entry before it")))
+  assert_eq(tar.write([("a", Bytes.new()), ("a/b", Bytes.new())]), Err(tar.Refused("entry 2 is in a folder that is a file")))
+  // A folder may be listed twice; a file may not take a folder's name.
+  let twice = entry("d/", folder_type(), Bytes.new()).concat(entry("d", folder_type(), Bytes.new())).concat(entry("d/f", file_type(), Bytes.new()))
+  assert_eq(names(tar.read(ended(twice))), ["d/f"])
+  let clash = entry("d/", folder_type(), Bytes.new()).concat(entry("d", file_type(), Bytes.new()))
+  assert_eq(tar.read(ended(clash)), Err(tar.Refused("entry 2 has the name of an entry before it")))
+}
+
+test "the ./ that tar -C dir . writes is dropped" {
+  let archive = entry("./", folder_type(), Bytes.new()).concat(entry("./a.txt", file_type(), "a".to_bytes())).concat(entry("./sub/", folder_type(), Bytes.new())).concat(entry("./sub/b", file_type(), Bytes.new()))
+  assert_eq(names(tar.read(ended(archive))), ["a.txt", "sub/b"])
+  assert_eq(names(tar.read(ended(entry(".", folder_type(), Bytes.new())))), [])
+}
+
+test "a link, a device and a sparse file are refused" {
+  assert_eq(tar.read(ended(entry("l", 50, Bytes.new()))), Err(tar.Refused("entry 1 is a link")))
+  assert_eq(tar.read(ended(entry("h", 49, Bytes.new()))), Err(tar.Refused("entry 1 is a link")))
+  assert_eq(tar.read(ended(entry("d", 51, Bytes.new()))), Err(tar.Refused("entry 1 is a device or a FIFO")))
+  assert_eq(tar.read(ended(entry("s", 83, Bytes.new()))), Err(tar.Refused("entry 1 is a sparse file")))
+  let sparse = entry("x", pax_type(), record("GNU.sparse.major", "1")).concat(entry("f", file_type(), Bytes.new()))
+  assert_eq(tar.read(ended(sparse)), Err(tar.Refused("entry 1 is a sparse file")))
+}
+
+test "extended headers name the entry after them, once" {
+  let pax = entry("x", pax_type(), record("path", "long/鮎")).concat(entry("short", file_type(), "z".to_bytes()))
+  assert_eq(names(tar.read(ended(pax))), ["long/鮎"])
+  let gnu = entry("././@LongLink", 76, "gnu/long".to_bytes().push(0)).concat(entry("short", file_type(), Bytes.new()))
+  assert_eq(names(tar.read(ended(gnu))), ["gnu/long"])
+  let both = entry("././@LongLink", 76, "a".to_bytes()).concat(entry("x", 76, "b".to_bytes())).concat(entry("s", file_type(), Bytes.new()))
+  assert_eq(tar.read(ended(both)), Err(tar.Damaged("entry 1 has two long names")))
+  let pax_twice = entry("x", pax_type(), record("path", "a")).concat(entry("x", pax_type(), record("path", "b"))).concat(entry("s", file_type(), Bytes.new()))
+  assert_eq(tar.read(ended(pax_twice)), Err(tar.Damaged("entry 1 has two extended headers")))
+  assert_eq(tar.read(ended(entry("x", pax_type(), record("path", "a")))), Err(tar.Damaged("the extended header of entry 1 has no entry after it")))
+  // A pax size is the entry's, whatever its header says.
+  let sized = entry("x", pax_type(), record("size", "3")).concat(header("f", file_type(), 0)).concat(padded("abc".to_bytes()))
+  assert_eq(tar.read(ended(sized)), Ok([tar.File { name: "f", bytes: "abc".to_bytes() }]))
+  // A record whose length is not its own.
+  let wrong = entry("x", pax_type(), "8 path=a\n".to_bytes()).concat(entry("f", file_type(), Bytes.new()))
+  assert_eq(tar.read(ended(wrong)), Err(tar.Damaged("a record of the extended header of entry 1 is not written as pax writes one")))
+  // git's global header, with the commit, is let be; one with a path is not.
+  let git = entry("pax_global_header", 103, record("comment", "0123abcd")).concat(entry("f", file_type(), Bytes.new()))
+  assert_eq(names(tar.read(ended(git))), ["f"])
+  let global = entry("g", 103, record("path", "a")).concat(entry("f", file_type(), Bytes.new()))
+  assert_eq(tar.read(ended(global)), Err(tar.Refused("a global header names a file or a size, at entry 1")))
+}
+
+test "what is not a tar, or is cut short, or was changed, is an error" {
+  assert_eq(tar.read(Bytes.filled(512, 65)), Err(tar.NotTar))
+  assert_eq(tar.read("short".to_bytes()), Err(tar.Damaged("its length is not a whole number of 512-byte blocks")))
+  let archive = written([("a.txt", "hello".to_bytes()), ("b.txt", "world".to_bytes())])
+  // A byte of the second header turned.
+  assert_eq(tar.read(archive.set(1024 + 1, 66)), Err(tar.Damaged("the header of entry 2 has a checksum not its own")))
+  // A size past the end.
+  assert_eq(tar.read(archive.subbytes(0, 512)), Err(tar.Damaged("entry 1 runs past the end")))
+  // Something after the end.
+  assert_eq(tar.read(archive.set(archive.len() - 1, 1)), Err(tar.Damaged("there are bytes after the end")))
+  // No end at all is read: some writers stop after the last entry.
+  assert_eq(names(tar.read(archive.subbytes(0, 2048))), ["a.txt", "b.txt"])
+  // A size that is not octal.
+  let bad_size = checked(header("f", file_type(), 0).set(124, 57))
+  assert_eq(tar.read(ended(bad_size)), Err(tar.Damaged("the size of entry 1 is not a number")))
+}
+
+test "a size past 8 GiB is read in base 256, as GNU writes it" {
+  // 2 bytes, written GNU's way: the high bit set, then the number.
+  var h = header("f", file_type(), 0)
+  h = h.set(124, 128)
+  var i = 125
+  while i < 136 {
+    h = h.set(i, 0)
+    i = i + 1
+  }
+  h = h.set(135, 2)
+  assert_eq(tar.read(ended(checked(h).concat(padded("ab".to_bytes())))), Ok([tar.File { name: "f", bytes: "ab".to_bytes() }]))
+}

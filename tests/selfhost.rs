@@ -529,6 +529,7 @@ fn dump_contract(c: &Contract) -> String {
         ContractKind::Ensures => "ensures",
         ContractKind::Invariant => "invariant",
         ContractKind::Decreases => "decreases",
+        ContractKind::Same => "same",
     };
     format!(
         "({kind}{} {} {} {})",
@@ -765,6 +766,9 @@ fn parser_agrees_on_edge_cases() {
         "struct P { private: Int }\nopaque fn f() = 1",
         "pub opaque struct R[T] {\n  bit: Int\n  total: Int, limit: Int\n} where 0 <= bit && bit < 8\n  && f(total, [limit && 1]) && total >= 0\nstruct S { a: Int } where a > 0 || a < -1 && a != 3\nstruct T { a: Int } where (a > 0 || a < -1) && a |> g\nstruct U { a: Int } where a > 0 &&",
         "struct Q { a: Int } where\nstruct W { a: Int } where a &&& b",
+        "fn f(x: Int) -> Int\n  requires x > 0\n  same as g\n  ensures result > 0\n= x\nfn h(x: Int) -> Int with Stdio same as g = x\nfn same(as: Int) -> Int = as",
+        "fn f(x: Int) -> Int same as\n= x",
+        "fn f(x: Int) -> Int same as G = x",
         // capabilities of the program's own
         "pub capability AllTenants\ncapability Audit\nfn f() with AllTenants, Audit, e = ()",
         "import \"lib\"\nfn f() with lib.AllTenants = ()",

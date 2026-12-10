@@ -1197,6 +1197,13 @@ impl Cx<'_> {
             let crate::ast::Item::Fn(decl) = item else {
                 continue;
             };
+            // What a `same as` names is what the function means: it is
+            // used by the verifier and by `ayu test`, not by a build.
+            for c in &decl.contracts {
+                if c.kind == crate::ast::ContractKind::Same {
+                    named.insert((decl.span.file, c.text.clone()));
+                }
+            }
             if decl.generics.is_empty() {
                 continue;
             }

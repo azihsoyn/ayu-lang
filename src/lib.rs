@@ -299,6 +299,13 @@ fn check_program_with(
     let mut typed = phase("type check", || {
         typeck::check_versioned(&program, &names, versions)
     })?;
+    // `same as` runs both functions only in a test (SPEC §7, `same as`).
+    if mode == Mode::Test {
+        for f in &mut typed.funcs {
+            let same = std::mem::take(&mut f.same);
+            f.ensures.extend(same);
+        }
+    }
     if mode != Mode::Bench {
         // Checked, and then nothing's root: codegen leaves it out.
         for f in typed.funcs.iter_mut().filter(|f| f.bench) {

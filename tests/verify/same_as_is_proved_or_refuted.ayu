@@ -1,0 +1,31 @@
+// `same as f` (SPEC §7, "`same as`") is a goal: the function gives what `f`
+// gives, for every argument its `requires` allows.
+
+fn abs_diff_reference(a: Int, b: Int) -> Int
+  requires a >= 0 && b >= 0
+= if a > b { a - b } else { b - a }
+
+fn abs_diff(a: Int, b: Int) -> Int
+  requires a >= 0 && b >= 0
+  same as abs_diff_reference
+{
+  let d = a - b
+  if d < 0 { 0 - d } else { d }
+}
+
+fn mid_reference(lo: Int, hi: Int) -> Int
+  requires 0 <= lo && lo <= hi
+= (lo + hi) / 2
+
+// The same without overflowing.
+fn mid(lo: Int, hi: Int) -> Int
+  requires 0 <= lo && lo <= hi
+  same as mid_reference
+= lo + (hi - lo) / 2
+
+fn clamp_reference(x: Int) -> Int = if x < 0 { 0 } else if x > 100 { 100 } else { x }
+
+// Wrong at 100 and above.
+fn clamp(x: Int) -> Int
+  same as clamp_reference
+= if x < 0 { 0 } else if x >= 100 { 99 } else { x }

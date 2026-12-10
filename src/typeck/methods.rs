@@ -160,6 +160,12 @@ const METHODS: &[Method] = &[
         "to_float()",
         Op::Num(NumOp::IntToFloat, &[], Types::FLOAT),
     ),
+    m(
+        R::Int,
+        "to_float32",
+        "to_float32()",
+        Op::Num(NumOp::IntToFloat32, &[], Types::FLOAT32),
+    ),
     // `+`, `-` and `*` fail on overflow; these wrap around on purpose
     // (hashes, checksums, random number generators).
     m(
@@ -321,12 +327,6 @@ const METHODS: &[Method] = &[
     // `Float32`: what is one instruction with one result. The rest of
     // `Float`'s (`sin`, `pow`, ...) is reached by `to_float()`.
     m(
-        R::Int,
-        "to_float32",
-        "to_float32()",
-        Op::Num(NumOp::IntToFloat32, &[], Types::FLOAT32),
-    ),
-    m(
         R::Float,
         "to_float32",
         "to_float32()",
@@ -374,16 +374,16 @@ const METHODS: &[Method] = &[
         "abs()",
         Op::Num(NumOp::Abs, &[], Types::FLOAT32),
     ),
-    m(
+    private(
         R::Float32,
-        "min",
-        "min(y)",
+        "raw_min",
+        Access::Prelude,
         Op::Num(NumOp::Min, FLOAT32, Types::FLOAT32),
     ),
-    m(
+    private(
         R::Float32,
-        "max",
-        "max(y)",
+        "raw_max",
+        Access::Prelude,
         Op::Num(NumOp::Max, FLOAT32, Types::FLOAT32),
     ),
     m(

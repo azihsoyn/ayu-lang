@@ -1631,11 +1631,11 @@ fn method_errors_list_every_method() {
     for (body, want) in [
         (
             "1.5.foo()",
-            "it has to_int(), floor(), ceil(), trunc(), sqrt(), abs(), to_radians(), to_degrees(), round(), sin(), cos(), tan(), asin(), acos(), atan(), atan2(x), exp(), ln(), log10(), log2(), pow(y), rem(y) and to_string()",
+            "it has to_int(), floor(), ceil(), trunc(), sqrt(), abs(), to_float32(), to_radians(), to_degrees(), round(), sin(), cos(), tan(), asin(), acos(), atan(), atan2(x), exp(), ln(), log10(), log2(), pow(y), rem(y) and to_string()",
         ),
         (
             "1.foo()",
-            "it has to_float(), wrapping_add(b), wrapping_sub(b), wrapping_mul(b), wrapping_neg(), bit_and(b), bit_or(b), bit_xor(b), bit_not(), shift_left(n), shift_right(n), shift_right_unsigned(n), count_ones(), leading_zeros(), trailing_zeros(), abs(), checked_add(b), checked_sub(b), checked_mul(b), to_char() and to_string()",
+            "it has to_float(), to_float32(), wrapping_add(b), wrapping_sub(b), wrapping_mul(b), wrapping_neg(), bit_and(b), bit_or(b), bit_xor(b), bit_not(), shift_left(n), shift_right(n), shift_right_unsigned(n), count_ones(), leading_zeros(), trailing_zeros(), abs(), checked_add(b), checked_sub(b), checked_mul(b), to_char() and to_string()",
         ),
         (
             "\"a\".to_bytes().foo()",

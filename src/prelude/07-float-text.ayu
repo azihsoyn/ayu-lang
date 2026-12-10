@@ -90,7 +90,7 @@ fn fmt_zeros(n: Int) -> String {
 // Text for a Float: 15 significant digits with trailing zeros dropped, as
 // Lua's `%.14g` does, so `0.1 + 0.2` shows as `0.3`. Always has a point or an
 // exponent (`2.0`, `1.5e20`), so it reads back as a Float.
-fn float_to_string(x: Float) -> String = float_text(x, 15)
+fn float_to_string(x: Float) -> String = fmt_float(x, 15)
 
 // Text for a Float32: the fewest digits that read back as the same Float32
 // (nine always do), so `0.1` shows as `0.1` and not as the Float it is
@@ -99,7 +99,7 @@ fn float32_to_string(x: Float32) -> String {
   let wide = x.to_float()
   var digits = 1
   while digits < 9 {
-    let text = float_text(wide, digits)
+    let text = fmt_float(wide, digits)
     let same = match text.to_float() {
       Some(y) => y.to_float32() == x
       None => true
@@ -107,11 +107,11 @@ fn float32_to_string(x: Float32) -> String {
     if same { return text }
     digits = digits + 1
   }
-  float_text(wide, 9)
+  fmt_float(wide, 9)
 }
 
 // `x` to `digits` significant digits (1 to 15), trailing zeros dropped.
-fn float_text(x: Float, digits: Int) -> String {
+fn fmt_float(x: Float, digits: Int) -> String {
   if x != x { return "NaN" }
   if x == 1.0 / 0.0 { return "inf" }
   if x == -1.0 / 0.0 { return "-inf" }

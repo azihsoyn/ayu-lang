@@ -127,14 +127,26 @@ fn same(got: i64, want: f32, what: &str) {
     }
 }
 
-/// `min` and `max` are `Ord`'s, as a `Float`'s are: by `compare`, for
-/// which a NaN is equal to everything, so the first of the two is kept.
+/// `min` and `max` are IEEE 754's (and Wasm's): NaN if either is, and
+/// -0.0 below 0.0.
 fn least(a: f32, b: f32) -> f32 {
-    if a > b { b } else { a }
+    if a.is_nan() || b.is_nan() {
+        f32::NAN
+    } else if a == b {
+        if a.is_sign_negative() { a } else { b }
+    } else {
+        a.min(b)
+    }
 }
 
 fn most(a: f32, b: f32) -> f32 {
-    if a < b { b } else { a }
+    if a.is_nan() || b.is_nan() {
+        f32::NAN
+    } else if a == b {
+        if a.is_sign_positive() { a } else { b }
+    } else {
+        a.max(b)
+    }
 }
 
 #[test]
@@ -385,7 +397,7 @@ fn nothing_converts_between_the_two_floats_unasked() {
         ),
         (
             "pub fn f(a: Float32) -> Float32 = a.sin()",
-            "type Float32 has no method 'sin'; it has to_float(), to_int(), floor(), ceil(), trunc(), sqrt(), abs(), min(y), max(y)",
+            "type Float32 has no method 'sin'; it has to_float(), to_int(), floor(), ceil(), trunc(), sqrt(), abs(), round()",
         ),
     ] {
         let e = common::compile_err(src);

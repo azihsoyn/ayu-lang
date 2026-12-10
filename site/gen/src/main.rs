@@ -208,7 +208,14 @@ impl Site {
             ),
             ("How it works", "internals.md", "How the compiler works"),
         ] {
-            if let Some(text) = section(name) {
+            // A page of its own under docs/, which starts with its title;
+            // or, where the README still holds it, the README's section.
+            let own = format!("docs/{file}");
+            if self.root.join(&own).is_file() {
+                let (title, page) = own_page(&self.read(&own)?, title, prose);
+                self.write(file, &page)?;
+                summary.push(format!("[{title}]({file})"));
+            } else if let Some(text) = section(name) {
                 self.write(file, &format!("# {title}\n\n{}", map_prose(text, prose)))?;
                 summary.push(format!("[{title}]({file})"));
             }
@@ -609,6 +616,21 @@ fn map_prose(text: &str, prose: impl Fn(&str) -> String) -> String {
 }
 
 /// Turns `§7.3` into a link to that section's page.
+/// A page kept in a file of its own under `docs/`: its title, from its
+/// first heading (`default` when it has none), and its text for the site.
+/// The file is one directory below the README, so its links to the
+/// repository's files (`../SPEC.md`) are read as the README's are.
+fn own_page(text: &str, default: &str, prose: impl Fn(&str) -> String) -> (String, String) {
+    let title = text
+        .lines()
+        .find_map(|l| l.strip_prefix("# "))
+        .unwrap_or(default)
+        .trim()
+        .to_string();
+    let page = map_prose(text, |line| prose(&line.replace("](../", "](")));
+    (title, page)
+}
+
 fn section_links(text: &str, sections: &BTreeMap<String, String>, prefix: &str) -> String {
     let mut out = String::new();
     let mut rest = text;
@@ -918,6 +940,26 @@ mod tests {
             "([§7.9](spec/07-contracts.md), [§7](spec/07-contracts.md).)"
         );
         assert_eq!(section_links("§99 and §", &s, ""), "§99 and §");
+    }
+
+    #[test]
+    fn a_page_of_its_own_keeps_its_title_and_its_links_are_the_readme_s() {
+        let sections = BTreeMap::from([("7".to_string(), "07-contracts.md".to_string())]);
+        // As `readme` reads the README's prose.
+        let prose = |line: &str| {
+            let line = line.replace("](SPEC.md)", "](spec/index.md)");
+            section_links(&line, &sections, "spec/")
+        };
+        let text =
+            "# The language\n\nSee [the SPEC](../SPEC.md), §7.\n\n```sh\ncat ../SPEC.md §7\n```\n";
+        let (title, page) = own_page(text, "A default", prose);
+        assert_eq!(title, "The language");
+        assert_eq!(
+            page,
+            "# The language\n\nSee [the SPEC](spec/index.md), [§7](spec/07-contracts.md).\n\n```sh\ncat ../SPEC.md §7\n```\n"
+        );
+        // A page without a heading is named as the README's section was.
+        assert_eq!(own_page("text", "A default", prose).0, "A default");
     }
 
     #[test]

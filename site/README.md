@@ -7,7 +7,8 @@ time, so the site follows the language as `SPEC.md`, `README.md` and the example
 
 | Pages | Made from |
 | --- | --- |
-| Introduction, the language at a glance, how the compiler works | `README.md` |
+| Introduction | `README.md` |
+| The language at a glance, how the compiler works | `docs/language.md`, `docs/internals.md`; the README's sections of those names where the files are not there |
 | Specification, one page per section | `SPEC.md`, cut at its `##` and `###` headings; `§7.3` becomes a link |
 | Tour, one page per lesson | `tour/`: a lesson's leading comment is its text, the rest its program |
 | Examples, one page per program | `examples/` |

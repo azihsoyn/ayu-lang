@@ -108,3 +108,12 @@ fn a_package_whose_sources_changed_keeps_its_checks() {
     );
     assert_eq!(with_stale, 0, "a list for other sources left checks out");
 }
+
+/// Each package's hash covers only the parts of the prelude its functions
+/// reach, so that a change to another part leaves its proofs listed: every
+/// prelude function the list names is found in the prelude's text.
+#[test]
+fn the_list_places_the_prelude_functions_it_names() {
+    let list = std::fs::read_to_string(LIST).unwrap();
+    assert_eq!(ayu::std_proofs::unplaced(&list), Vec::<String>::new());
+}

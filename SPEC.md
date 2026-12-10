@@ -1662,6 +1662,12 @@ fn tour(n: Int, shape: Shape, xs: List[Int]) -> Float with Stdio {
     parameter takes and returns. Each argument is then checked against its parameter
     with the variables bound, so what a middleware's result does is the call's: a
     returned closure that prints makes the call need `Stdio`.
+  - A variable that no argument fixes takes what the call's expected type gives it: the
+    type of the `let` the call is bound to, or of the parameter it is passed to. With
+    `fn same[e](m: fn(Int) -> Int with e) -> fn(Int) -> Int with e`,
+    `let f: fn(Int) -> Int with Stdio = same(g)` binds `e` to `Stdio` before `g`, a
+    function generic over capabilities, is instantiated. Without an expected type such a
+    variable stands for none.
 
     ```ayu run
     // A middleware: the handler it returns may use what `next` uses, and the clock.

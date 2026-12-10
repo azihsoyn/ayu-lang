@@ -968,6 +968,28 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         adts: &program.adts,
         provenance: program.provenance,
     };
+    // A variable that a `match` takes a call's value apart from without the
+    // cell holds no object, nor does that `match`'s own: neither is dropped
+    // where the function returns (see [`Ctx::holding`]).
+    let all_owners: Vec<Vec<bool>> = program
+        .funcs
+        .iter()
+        .enumerate()
+        .map(|(g, f)| {
+            Ctx {
+                params: &f.params,
+                locals: &f.locals,
+                owners: &all_owners[g],
+                borrowed: &f.borrowed,
+                ..base
+            }
+            .holding(f)
+        })
+        .collect();
+    let base = Ctx {
+        all_owners: &all_owners,
+        ..base
+    };
     // Bodies of functions with `ensures` clauses, emitted after `alloc`:
     // (type, code, name).
     let mut inner_bodies: Vec<(u32, Function, String)> = Vec::new();
@@ -8474,6 +8496,23 @@ impl Ctx<'_> {
         set: &'e TExpr,
         next: &TExpr,
     ) -> Option<&'e TExpr> {
+        let (var, call) = self.fusable(set, next)?;
+        let ty = self.local_ty(var);
+        if self.owners.get(var as usize) == Some(&true) && self.managed(ty) {
+            let l = self.local(var);
+            s.local_get(l);
+            s.if_(BlockType::Empty);
+            s.local_get(l);
+            self.drop_value(s, ty);
+            s.i32_const(0).local_set(l);
+            s.end();
+        }
+        Some(call)
+    }
+
+    /// What [`Self::fuses`] takes: the variable and the call, when `set`
+    /// keeps the call's value only for `next` to take apart.
+    fn fusable<'e>(&self, set: &'e TExpr, next: &TExpr) -> Option<(u32, &'e TExpr)> {
         let TExprKind::SetLocal(var, call) = &set.kind else {
             return None;
         };
@@ -8488,17 +8527,94 @@ impl Ctx<'_> {
         {
             return None;
         }
-        let ty = self.local_ty(*var);
-        if self.owners.get(*var as usize) == Some(&true) && self.managed(ty) {
-            let l = self.local(*var);
-            s.local_get(l);
-            s.if_(BlockType::Empty);
-            s.local_get(l);
-            self.drop_value(s, ty);
-            s.i32_const(0).local_set(l);
-            s.end();
+        Some((*var, call))
+    }
+
+    /// `owners` of `f`, this context's function, less the variables that
+    /// never hold an object: one written only where [`Self::fuses`] keeps a
+    /// call for the `match` after it (the call's value goes to the arms,
+    /// never to the variable), and the own variable of a `match` that takes
+    /// such a call apart ([`Self::match_unboxed`] does not write it). They
+    /// are empty at every return, where a check of each was made, in each
+    /// copy of the body a call is expanded to: four or five for every `?`.
+    fn holding(&self, f: &TFunc) -> Vec<bool> {
+        // The `let`s fused with the `match` after them, and the `match`es
+        // on a call without the cell.
+        fn unboxed(
+            ctx: &Ctx<'_>,
+            e: &TExpr,
+            sets: &mut HashSet<*const TExpr>,
+            matches: &mut HashSet<*const TExpr>,
+        ) {
+            match &e.kind {
+                TExprKind::Block(stmts, tail) => {
+                    for (k, st) in stmts.iter().enumerate() {
+                        if let Some(next) = stmts.get(k + 1).or(tail.as_deref())
+                            && ctx.fusable(st, next).is_some()
+                        {
+                            sets.insert(st as *const TExpr);
+                            matches.insert(next as *const TExpr);
+                        }
+                    }
+                }
+                TExprKind::Match { scrut, arms, .. }
+                    if ctx.unboxed_callee(scrut) && ctx.unboxed_arms(arms) =>
+                {
+                    matches.insert(e as *const TExpr);
+                }
+                _ => {}
+            }
+            for_each_child_ref(e, &mut |c| unboxed(ctx, c, sets, matches));
         }
-        Some(call)
+        // The variables written anywhere else, which `owners` makes owners.
+        fn written(
+            e: &TExpr,
+            sets: &HashSet<*const TExpr>,
+            matches: &HashSet<*const TExpr>,
+            out: &mut [bool],
+        ) {
+            fn pat(p: &TPat, out: &mut [bool]) {
+                match p {
+                    TPat::Bind(l) => out[*l as usize] = true,
+                    TPat::Ctor { fields, .. } => fields.iter().for_each(|(p, _)| pat(p, out)),
+                    _ => {}
+                }
+            }
+            let at = e as *const TExpr;
+            match &e.kind {
+                TExprKind::SetLocal(i, _) if !sets.contains(&at) => out[*i as usize] = true,
+                TExprKind::Select { arms, .. } => {
+                    for a in arms.iter().filter(|a| !a.closed) {
+                        out[a.tmps[1] as usize] = true;
+                    }
+                }
+                TExprKind::ForChan { var, .. } => out[*var as usize] = true,
+                TExprKind::Match { local, arms, .. } => {
+                    if !matches.contains(&at) {
+                        out[*local as usize] = true;
+                    }
+                    arms.iter().for_each(|a| pat(&a.pat, out));
+                }
+                _ => {}
+            }
+            for_each_child_ref(e, &mut |c| written(c, sets, matches, out));
+        }
+        let (mut sets, mut matches) = (HashSet::new(), HashSet::new());
+        let mut held = vec![false; self.owners.len()];
+        held[..f.params.len()].fill(true);
+        if let Some(r) = f.result_local {
+            held[r as usize] = true;
+        }
+        for e in std::iter::once(&f.body).chain(f.requires.iter().chain(&f.ensures).map(|(_, c)| c))
+        {
+            unboxed(self, e, &mut sets, &mut matches);
+            written(e, &sets, &matches, &mut held);
+        }
+        self.owners
+            .iter()
+            .zip(held)
+            .map(|(owner, held)| *owner && held)
+            .collect()
     }
 
     /// A `match` on what `call` returns without the cell: the tag chooses

@@ -217,7 +217,10 @@ methods, not operators (below).
   `else` of `if n < 2` and `i + 1` in `for i in 0..n` have no check; a division has no
   zero check where its divisor cannot be 0, no `MIN / -1` check where the dividend
   cannot be `MIN` or the divisor -1, and a shift none where its amount is 0 to 63
-  (`x.shift_left(n.bit_and(63))`). Their sites stay, as empty lines of `ayu:sites`
+  (`x.shift_left(n.bit_and(63))`). A product by a constant is a multiple of it, so
+  `i * 64 + j` with `j` in 0 to 63 checks the product only: the largest multiple of 64
+  an `Int` holds is 63 below the largest `Int` (the place of element `j` of row `i`).
+  Their sites stay, as empty lines of `ayu:sites`
   (§7.1). It changes no result: it is not `--verify`, and `AYU_NO_RANGE=1` turns it off.
 - On the benchmarks of `bench/` the checks left cost little or nothing measurable, but
   where a body is little else than checked operations around recursive calls they show:

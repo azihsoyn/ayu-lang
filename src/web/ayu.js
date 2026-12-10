@@ -521,6 +521,8 @@ function patchChildren(parent, olds, news, view) {
     if (o.key !== undefined && !byKey.has(o.key)) byKey.set(o.key, i);
   });
   const used = new Set();
+  // For each new child, the place of the old child it reuses, or -1.
+  const from = [];
   const placed = news.map((now, i) => {
     let j;
     if (now.key !== undefined) {
@@ -529,18 +531,51 @@ function patchChildren(parent, olds, news, view) {
       j = i;
     }
     if (j === undefined || used.has(j) || nodes[j] === undefined) {
+      from.push(-1);
       return create(now, view);
     }
     used.add(j);
+    from.push(j);
     return patch(parent, nodes[j], olds[j], now, view);
   });
   nodes.forEach((node, j) => {
     if (!used.has(j) && node.parentNode === parent) parent.removeChild(node);
   });
-  placed.forEach((node, i) => {
-    const here = parent.childNodes[i];
-    if (here !== node) parent.insertBefore(node, here ?? null);
+  // The longest run of reused children already in their order stays where
+  // it is; only the others move. Swapping two rows of a thousand moves two,
+  // where placing each in turn would shift all those between.
+  const stays = inOrder(from);
+  let after = null;
+  for (let i = placed.length - 1; i >= 0; i--) {
+    const node = placed[i];
+    if (!stays.has(i) || node.parentNode !== parent) parent.insertBefore(node, after);
+    after = node;
+  }
+}
+
+/**
+ * The indices of a longest increasing subsequence of `from`, skipping its
+ * -1s: the new children whose old places are already in order.
+ */
+function inOrder(from) {
+  // tails[k]: the index in `from` that ends the best run of length k + 1.
+  const tails = [];
+  const before = new Array(from.length).fill(-1);
+  from.forEach((j, i) => {
+    if (j < 0) return;
+    let lo = 0;
+    let hi = tails.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (from[tails[mid]] < j) lo = mid + 1;
+      else hi = mid;
+    }
+    if (lo > 0) before[i] = tails[lo - 1];
+    tails[lo] = i;
   });
+  const out = new Set();
+  for (let i = tails.length ? tails[tails.length - 1] : -1; i >= 0; i = before[i]) out.add(i);
+  return out;
 }
 
 /** Updates `node` from `old` to `now`; returns the node that shows `now`. */

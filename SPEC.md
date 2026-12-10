@@ -1649,7 +1649,15 @@ fn tour(n: Int, shape: Shape, xs: List[Int]) -> Float with Stdio {
     all: its body stands where the call was, as if the loop had been written out
     (a `map`, a `filter` and a `fold` over a million numbers take 11 ms, 6 and 8,
     where they took 14, 10 and 9). What fails in it, an overflow or a division by
-    zero, is reported at the closure as before.
+    zero, is reported at the closure as before. And a `map` from an `Array[Float]` to
+    an `Array[Float]` whose closure is arithmetic of Floats alone (`+ - * /`, unary
+    `-`, `sqrt`, `abs`, `floor`, `ceil`, `trunc`, over the element, constants and
+    Floats it captured) takes two elements an instruction, with Wasm's 128-bit
+    vectors: each result depends on its element alone and has the bits the loop
+    over single elements gives, a NaN's included (`tests/float_map.rs`), and a
+    million elements through `fn(x) { x * k + 1.0 }` take 0.18 ms where they took
+    0.93. A `fold` stays one element after another: adding Floats in another order
+    rounds differently.
   - Capability variables (implemented): `fn map[T, U, e](xs: List[T], f: fn(T) -> U with e)
     -> List[U] with e` needs whatever `f` needs. Lower-case names among a function's type
     parameters are capability variables (at most 7). At a call, each variable is bound to

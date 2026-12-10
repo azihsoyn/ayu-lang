@@ -1124,6 +1124,21 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             called_fn: called.map(|(_, c)| c),
             ..base
         };
+        // `map` over Floats with a closure of Float arithmetic: two
+        // elements an instruction (see [`float_map`]), with locals of its
+        // own after the function's.
+        let vector = match called {
+            Some((_, c)) if trace.is_none() && ctx.why.is_none() => {
+                float_map(tys, f, &program.funcs[c]).map(|body| (&program.funcs[c], body))
+            }
+            _ => None,
+        };
+        let vector_first = wasm_params as u32 + locals.iter().map(|(n, _)| n).sum::<u32>();
+        if let Some((closure, _)) = vector {
+            locals.push((3, ValType::I32));
+            locals.push((1 + closure.locals.len() as u32, ValType::F64));
+            locals.push((1, ValType::V128));
+        }
         let mut func = Function::new(locals.clone());
         {
             let mut sink = func.instructions();
@@ -1156,6 +1171,8 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             } else if unboxed[i] {
                 // Every way through it ends in a `return`.
                 ctx.tail(&mut sink, &f.body);
+            } else if let (Some((closure, body)), true) = (vector, f.ensures.is_empty()) {
+                ctx.float_map(&mut sink, closure, body, vector_first);
             } else if f.ensures.is_empty() {
                 ctx.expr(&mut sink, &f.body);
                 ctx.why_return(&mut sink, &f.body, f.ret);
@@ -1194,9 +1211,13 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
                         why: ctx.why.map(|w| WhyCtx { exit: false, ..w }),
                         ..ctx
                     };
-                    ctx.expr(&mut s, &f.body);
-                    ctx.why_return(&mut s, &f.body, f.ret);
-                    ctx.end_function_school(&mut s);
+                    if let Some((closure, body)) = vector {
+                        ctx.float_map(&mut s, closure, body, vector_first);
+                    } else {
+                        ctx.expr(&mut s, &f.body);
+                        ctx.why_return(&mut s, &f.body, f.ret);
+                        ctx.end_function_school(&mut s);
+                    }
                     ctx.drop_owners(&mut s);
                     s.end();
                 }
@@ -4872,6 +4893,154 @@ impl Ctx<'_> {
 
     /// At a function's exit: drops what its locals own. A value being
     /// returned is on the stack and stays there.
+    /// The body of `map` for the closure `c` (see [`float_map`]): a new
+    /// array of as many Floats, each the closure's `body` of the element at
+    /// its place, two at a time and then the last one if the count is odd.
+    /// The array and the closure are only read. `first` is the first of
+    /// the locals this has: three i32s, an f64 for the element and one for
+    /// each variable of the closure, and a vector.
+    fn float_map(&self, s: &mut InstructionSink<'_>, c: &TFunc, body: &TExpr, first: u32) {
+        let rc = self.rc.expect("arrays are reference counted");
+        let (a, closure) = (self.local(0), self.local(1));
+        let (len, out, i) = (first, first + 1, first + 2);
+        let x = first + 3;
+        // A variable of the closure, by its number there (after its two
+        // parameters).
+        let var = |k: u32| x + 1 + (k - 2);
+        let vx = x + 1 + c.locals.len() as u32;
+        let tail = match &body.kind {
+            TExprKind::Block(stmts, Some(tail)) if !stmts.is_empty() => {
+                // What the closure captured, read out of it once.
+                for stmt in stmts {
+                    let TExprKind::SetLocal(k, v) = &stmt.kind else {
+                        unreachable!("a captured value")
+                    };
+                    let TExprKind::Load { offset, .. } = &v.kind else {
+                        unreachable!("a captured value")
+                    };
+                    s.local_get(closure);
+                    self.load(s, Types::FLOAT, *offset);
+                    s.local_set(var(*k));
+                }
+                &**tail
+            }
+            _ => body,
+        };
+        fn value(
+            e: &TExpr,
+            s: &mut InstructionSink<'_>,
+            wide: bool,
+            x: u32,
+            var: &dyn Fn(u32) -> u32,
+        ) {
+            match &e.kind {
+                TExprKind::Float(v) if wide => {
+                    let bits = v.to_bits() as u128;
+                    s.v128_const((bits | bits << 64) as i128);
+                }
+                TExprKind::Float(v) => {
+                    s.f64_const((*v).into());
+                }
+                TExprKind::Local(1) | TExprKind::Move(1) => {
+                    s.local_get(x);
+                }
+                TExprKind::Local(k) | TExprKind::Move(k) => {
+                    s.local_get(var(*k));
+                    if wide {
+                        s.f64x2_splat();
+                    }
+                }
+                TExprKind::Binary(op, l, r) => {
+                    value(l, s, wide, x, var);
+                    value(r, s, wide, x, var);
+                    match (op, wide) {
+                        (BinOp::Add, true) => s.f64x2_add(),
+                        (BinOp::Sub, true) => s.f64x2_sub(),
+                        (BinOp::Mul, true) => s.f64x2_mul(),
+                        (BinOp::Div, true) => s.f64x2_div(),
+                        (BinOp::Add, false) => s.f64_add(),
+                        (BinOp::Sub, false) => s.f64_sub(),
+                        (BinOp::Mul, false) => s.f64_mul(),
+                        (BinOp::Div, false) => s.f64_div(),
+                        _ => unreachable!("Float arithmetic"),
+                    };
+                }
+                TExprKind::Unary(_, v) => {
+                    value(v, s, wide, x, var);
+                    if wide {
+                        s.f64x2_neg()
+                    } else {
+                        s.f64_neg()
+                    };
+                }
+                TExprKind::Num(op, args) => {
+                    for arg in args {
+                        value(arg, s, wide, x, var);
+                    }
+                    match (op, wide) {
+                        (NumOp::Sqrt, true) => s.f64x2_sqrt(),
+                        (NumOp::Abs, true) => s.f64x2_abs(),
+                        (NumOp::Floor, true) => s.f64x2_floor(),
+                        (NumOp::Ceil, true) => s.f64x2_ceil(),
+                        (NumOp::Trunc, true) => s.f64x2_trunc(),
+                        (NumOp::Sqrt, false) => s.f64_sqrt(),
+                        (NumOp::Abs, false) => s.f64_abs(),
+                        (NumOp::Floor, false) => s.f64_floor(),
+                        (NumOp::Ceil, false) => s.f64_ceil(),
+                        (NumOp::Trunc, false) => s.f64_trunc(),
+                        _ => unreachable!("Float arithmetic"),
+                    };
+                }
+                TExprKind::Block(_, Some(t)) => value(t, s, wide, x, var),
+                _ => unreachable!("Float arithmetic"),
+            }
+        }
+        s.local_get(a).i32_load(mem(ARR_LEN, 2)).local_set(len);
+        s.local_get(len)
+            .i64_extend_i32_u()
+            .i32_const(shift(false))
+            .call(rc.array_alloc_index())
+            .local_set(out);
+        // Two at a time, while two are left; `i` counts bytes.
+        s.block(BlockType::Empty).loop_(BlockType::Empty);
+        s.local_get(i)
+            .i32_const(16)
+            .i32_add()
+            .local_get(len)
+            .i32_const(3)
+            .i32_shl()
+            .i32_gt_u()
+            .br_if(1);
+        s.local_get(a)
+            .local_get(i)
+            .i32_add()
+            .v128_load(mem(ARR_SLOTS, 3))
+            .local_set(vx);
+        s.local_get(out).local_get(i).i32_add();
+        value(tail, s, true, vx, &var);
+        s.v128_store(mem(ARR_SLOTS, 3));
+        s.local_get(i).i32_const(16).i32_add().local_set(i);
+        s.br(0).end().end();
+        // The last one of an odd count.
+        s.local_get(i)
+            .local_get(len)
+            .i32_const(3)
+            .i32_shl()
+            .i32_lt_u()
+            .if_(BlockType::Empty);
+        s.local_get(a)
+            .local_get(i)
+            .i32_add()
+            .f64_load(mem(ARR_SLOTS, 3))
+            .local_set(x);
+        s.local_get(out).local_get(i).i32_add();
+        value(tail, s, false, x, &var);
+        s.f64_store(mem(ARR_SLOTS, 3));
+        s.end();
+        s.local_get(out).local_get(len).i32_store(mem(ARR_LEN, 2));
+        s.local_get(out);
+    }
+
     fn drop_owners(&self, s: &mut InstructionSink<'_>) {
         if self.rc.is_none() {
             return;
@@ -10542,6 +10711,63 @@ fn closure_inlinable(f: &TFunc) -> bool {
             _ => simple(&f.body, &scalar, &mut size),
         }
         && size <= CLOSURE_BODY
+}
+
+/// Whether `f` is the prelude's `map` from an `Array[Float]` to an
+/// `Array[Float]`, compiled for the closure `c` whose body is arithmetic of
+/// Floats alone: `+ - * /`, unary `-`, `sqrt`, `abs`, `floor`, `ceil` and
+/// `trunc` of the element, constants and Floats it captured (not `min` and
+/// `max`, which a processor without an instruction for them gets by other
+/// steps for two Floats than for one, so a NaN's bits could differ). If
+/// so, the body: [`Ctx::float_map`] writes the loop for it, two elements an
+/// instruction of Wasm's 128-bit vectors.
+///
+/// Each of those is one instruction with one result for a lane as for a
+/// single Float (IEEE 754, which leaves nothing to choose but a NaN's
+/// bits, and those come out of the same rule either way), and each
+/// element's result depends on that element alone, so the array is the one
+/// the loop in the prelude makes. Nothing in such a body can fail.
+fn float_map<'a>(tys: &Types, f: &TFunc, c: &'a TFunc) -> Option<&'a TExpr> {
+    fn arithmetic(e: &TExpr) -> bool {
+        let ok = e.ty == Types::FLOAT
+            && match &e.kind {
+                TExprKind::Float(_) => true,
+                TExprKind::Local(i) | TExprKind::Move(i) => *i > 0,
+                TExprKind::Binary(op, ..) => {
+                    matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div)
+                }
+                TExprKind::Unary(UnOp::Neg, _) => true,
+                TExprKind::Num(op, _) => matches!(
+                    op,
+                    NumOp::Sqrt | NumOp::Abs | NumOp::Floor | NumOp::Ceil | NumOp::Trunc
+                ),
+                TExprKind::Block(stmts, Some(_)) => stmts.is_empty(),
+                _ => false,
+            };
+        let mut all = ok;
+        if ok {
+            for_each_child_ref(e, &mut |c| all &= arithmetic(c));
+        }
+        all
+    }
+    let floats = |t: Ty| matches!(tys.kind(t), TyKind::Adt(a, xs) if *a == crate::typeck::ARRAY && xs[..] == [Types::FLOAT]);
+    if !(f.prelude
+        && f.name.starts_with("array_map[")
+        && f.params.len() == 2
+        && floats(f.params[0])
+        && floats(f.ret)
+        && closure_inlinable(c)
+        && c.params.len() == 2
+        && c.params[1] == Types::FLOAT
+        && c.locals.iter().all(|t| *t == Types::FLOAT))
+    {
+        return None;
+    }
+    let tail = match &c.body.kind {
+        TExprKind::Block(stmts, Some(tail)) if !stmts.is_empty() => tail,
+        _ => &c.body,
+    };
+    arithmetic(tail).then_some(&c.body)
 }
 
 /// Calls `found` with each call of a function in `e`, and the function.

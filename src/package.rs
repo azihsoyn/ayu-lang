@@ -292,6 +292,9 @@ impl Loader<'_> {
             items.extend(program.items);
         }
         if path.is_empty() {
+            if features.has(experimental::UPDATES) {
+                crate::updates::add(&mut items);
+            }
             add_app_dispatch(&mut items);
             add_main_status(&mut items);
         } else {

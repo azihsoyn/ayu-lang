@@ -432,6 +432,26 @@ pub fn parse(src: String) -> Result[Program, ParseError] {
 fn parse_tokens(ts: Array[lexer.Token], src: String) -> Result[Program, ParseError] {
   var c = Cx { ts: ts, src: src, packages: Map.new(), depth: 0 }
   var i = skip_semis(c, 0)
+  // `@experimental(markup, ...)`, before the imports.
+  var experimental: Array[(String, Span)] = Array.new()
+  while punct(c, i, "@") && word(c, i + 1, "experimental") {
+    var j = expect(c, i + 2, "(", "'('")?
+    while true {
+      let s = span(c, j)
+      let (name, k) = lower(c, j, "the name of an experimental feature, such as `markup`")?
+      experimental = experimental.push((name, s))
+      j = k
+      if !punct(c, j, ",") || punct(c, j + 1, ")") {
+        if punct(c, j, ",") {
+          j = j + 1
+        }
+        break
+      }
+      j = j + 1
+    }
+    j = expect(c, j, ")", "')'")?
+    i = skip_semis(c, j)
+  }
   var imports: Array[Import] = Array.new()
   while word(c, i, "import") {
     let (imp, j) = import_decl(c, i)?
@@ -460,7 +480,7 @@ fn parse_tokens(ts: Array[lexer.Token], src: String) -> Result[Program, ParseErr
     items = push_all(items.push(it), derived)
     i = skip_semis(c, j)
   }
-  Ok(Program { imports: imports.to_list(), items: items.to_list() })
+  Ok(Program { experimental: experimental.to_list(), imports: imports.to_list(), items: items.to_list() })
 }
 
 // Parses impls the parser wrote for a file (a derived impl), in which
@@ -475,7 +495,7 @@ fn parse_written(ts: Array[lexer.Token], src: String, name: String, path: String
     items = push_all(items, methods)
     i = skip_semis(c, j)
   }
-  Ok(Program { imports: Nil, items: items.to_list() })
+  Ok(Program { experimental: Nil, imports: Nil, items: items.to_list() })
 }
 
 fn push_all[T](xs: Array[T], ys: List[T]) -> Array[T] =
@@ -552,6 +572,9 @@ fn attributes(c: Cx, i: Int) -> Result[(List[Attribute], Int), ParseError] {
   while punct(c, j, "@") {
     let s = span(c, j)
     let (name, k0) = lower(c, j + 1, "an attribute name, such as `@allow`")?
+    if name == "experimental" {
+      return fail(s, "`@experimental(...)` goes at the top of a file, before its imports")
+    }
     if name != "allow" && name != "arg" && name != "health" && name != "json" {
       return fail(s, "unknown attribute '@${name}'; the attributes are @allow, @arg, @health and @json")
     }

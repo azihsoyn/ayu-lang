@@ -335,6 +335,10 @@ pub enum ContractKind {
     /// `same as f`: the function gives what `f` gives, for every argument
     /// its `requires` allows. `expr` is `f`'s name.
     Same,
+    /// `cost n * log(n) where n = xs.len()`: how the work of a call grows
+    /// with the sizes of its input. `expr` is a block of the sizes as `let`s
+    /// and the growth; `ayu test` measures it (SPEC §7.1, `cost`).
+    Cost,
 }
 
 #[derive(Debug, Clone)]

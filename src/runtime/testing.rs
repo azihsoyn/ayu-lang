@@ -254,7 +254,7 @@ fn generate(once: impl Fn(Choices) -> Run, seed: u64) -> (Run, Option<Generated>
         show: false,
     };
     let mut r = once(made(0));
-    if r.made.made.is_empty() {
+    if r.made.made.is_empty() || r.made.once {
         return (r, None);
     }
     let mut runs = 1;

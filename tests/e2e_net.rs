@@ -25,7 +25,17 @@ fn cancel_interrupts_reads_and_writes() {
     let clients = [connect(), connect(), connect()];
     let out = server.join().unwrap().unwrap().1.output;
     drop(clients);
-    assert_eq!(out, ["cancelled", "cancelled", "cancelled", "promptly"]);
+    assert_eq!(
+        out,
+        [
+            "cancelled",
+            "read promptly",
+            "cancelled",
+            "read_bytes promptly",
+            "cancelled",
+            "write promptly"
+        ]
+    );
 }
 
 #[test]

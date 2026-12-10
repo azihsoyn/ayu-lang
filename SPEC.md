@@ -2686,7 +2686,10 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
     what it lists is checked when the list is rewritten, not in every run: what the solver
     proves depends on its version (through the invariants inferred with it), and a proof
     once found stays valid for the same sources.
-    `AYU_BLESS=1 cargo test --test std_proofs -- --ignored` rewrites it.
+    `AYU_BLESS=1 cargo test --test std_proofs -- --ignored` rewrites it, keeping the lines
+    of each package whose hash is unchanged (a goal near the solver's time limit would
+    otherwise come and go with every rewrite); `AYU_BLESS=fresh` proves every package again,
+    after a change to the verifier.
   - `ayu check --json --verify` adds the goals to the JSON report (§7.3), and exits 1
     if any might fail:
 

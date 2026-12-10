@@ -206,7 +206,7 @@ const ARR_MAX: i64 = 1 << 28;
 /// String layout: `[0] len (bytes) | [4..] UTF-8 bytes`.
 const STR_LEN: u32 = 0;
 const STR_BYTES: u32 = 4;
-const STR_HELPERS: [&str; 15] = [
+const STR_HELPERS: [&str; 16] = [
     "ayu.str_concat",
     "ayu.str_eq",
     "ayu.int_to_str",
@@ -222,6 +222,7 @@ const STR_HELPERS: [&str; 15] = [
     "ayu.str_compare",
     "ayu.str_compare_borrowed",
     "ayu.str_append_int",
+    "ayu.str_case",
 ];
 const STR_CONCAT: u32 = 0;
 /// The length from which a string that is appended to gets room to grow
@@ -245,6 +246,8 @@ fn str_op_index(op: StrOp) -> u32 {
         StrOp::Byte => 7,
         StrOp::FromChar => 8,
         StrOp::Compare => 9,
+        // (After the second `compare` and `append_int`.)
+        StrOp::Case => 12,
     }
 }
 /// In modules with threads, address 0 holds the number of heap bytes handed out.
@@ -1343,7 +1346,8 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             add_type(&mut types, &[Types::CHAR], Types::STRING),
             add_type(&mut types, &[Types::STRING, Types::STRING], Types::INT),
             add_type(&mut types, &[Types::STRING, Types::STRING], Types::INT),
-            // append_int
+            // append_int, case
+            add_type(&mut types, &[Types::STRING, Types::INT], Types::STRING),
             add_type(&mut types, &[Types::STRING, Types::INT], Types::STRING),
         ];
         let drop_str = rc.as_ref().map(|r| r.drop_index(Types::STRING));
@@ -1369,6 +1373,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
                 rc.is_some(),
                 threaded,
             ),
+            str_case_function(alloc_index, drop_str),
         ];
         for (ty, body) in tys.into_iter().zip(bodies.iter()) {
             functions.function(ty);
@@ -10143,6 +10148,83 @@ fn str_slice_function(alloc: u32, drop_str: Option<u32>) -> Function {
         .i64_sub()
         .i32_wrap_i64();
     copy_bytes(&mut s, copy);
+    drop_str_params(&mut s, 1, drop_str);
+    s.local_get(result).end();
+    f
+}
+
+/// `ayu.str_case(s, low) -> String`: a new string of the bytes of `s`, each
+/// of the 26 from `low` (`a` or `A`) as the letter's other case, which is
+/// the byte with bit 0x20 turned over. Sixteen bytes an instruction while
+/// sixteen are left; other bytes, those of longer characters among them,
+/// stay as they are.
+fn str_case_function(alloc: u32, drop_str: Option<u32>) -> Function {
+    let ([text, low], mut l) = Locals::params();
+    let len = l.i32();
+    let result = l.i32();
+    let i = l.i32();
+    let byte = l.i32();
+    let lows = l.add(ValType::V128);
+    let v = l.add(ValType::V128);
+    let mut f = l.function();
+    let mut s = f.instructions();
+    s.local_get(text).i32_load(mem(STR_LEN, 2)).local_set(len);
+    s.local_get(len)
+        .i32_const(STR_BYTES as i32)
+        .i32_add()
+        .call(alloc)
+        .local_tee(result)
+        .local_get(len)
+        .i32_store(mem(STR_LEN, 2));
+    s.local_get(low)
+        .i32_wrap_i64()
+        .i8x16_splat()
+        .local_set(lows);
+    s.block(BlockType::Empty).loop_(BlockType::Empty);
+    s.local_get(i)
+        .i32_const(16)
+        .i32_add()
+        .local_get(len)
+        .i32_gt_u()
+        .br_if(1);
+    s.local_get(result).local_get(i).i32_add();
+    s.local_get(text)
+        .local_get(i)
+        .i32_add()
+        .v128_load(mem(STR_BYTES, 0))
+        .local_tee(v);
+    // The bytes that are letters of the case: 0 to 25 above `low`.
+    s.local_get(v)
+        .local_get(lows)
+        .i8x16_sub()
+        .v128_const(i128::from_le_bytes([26; 16]))
+        .i8x16_lt_u()
+        .v128_const(i128::from_le_bytes([0x20; 16]))
+        .v128_and()
+        .v128_xor()
+        .v128_store(mem(STR_BYTES, 0));
+    s.local_get(i).i32_const(16).i32_add().local_set(i);
+    s.br(0).end().end();
+    s.block(BlockType::Empty).loop_(BlockType::Empty);
+    s.local_get(i).local_get(len).i32_ge_u().br_if(1);
+    s.local_get(result).local_get(i).i32_add();
+    s.local_get(text)
+        .local_get(i)
+        .i32_add()
+        .i32_load8_u(mem(STR_BYTES, 0))
+        .local_tee(byte);
+    s.local_get(byte)
+        .local_get(low)
+        .i32_wrap_i64()
+        .i32_sub()
+        .i32_const(26)
+        .i32_lt_u()
+        .i32_const(5)
+        .i32_shl()
+        .i32_xor()
+        .i32_store8(mem(STR_BYTES, 0));
+    s.local_get(i).i32_const(1).i32_add().local_set(i);
+    s.br(0).end().end();
     drop_str_params(&mut s, 1, drop_str);
     s.local_get(result).end();
     f

@@ -51,25 +51,13 @@ fn string_split_once(s: String, sep: String) -> Option[(String, String)] {
 fn string_to_upper(s: String) -> String
   ensures result.len() == s.len()
 {
-  let b = s.to_bytes()
-  var out = Bytes.new()
-  for k in 0..b.len() {
-    let c = b.at(k)
-    out = out.push(if c >= 97 && c <= 122 { c - 32 } else { c })
-  }
-  out.raw_string()
+  s.raw_case(97)
 }
 
 fn string_to_lower(s: String) -> String
   ensures result.len() == s.len()
 {
-  let b = s.to_bytes()
-  var out = Bytes.new()
-  for k in 0..b.len() {
-    let c = b.at(k)
-    out = out.push(if c >= 65 && c <= 90 { c + 32 } else { c })
-  }
-  out.raw_string()
+  s.raw_case(65)
 }
 
 // The lines of `s`, without their line breaks (`\n` or `\r\n`). A line

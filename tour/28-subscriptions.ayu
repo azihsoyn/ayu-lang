@@ -2,7 +2,8 @@
 //
 // A command happens once. Some things an app hears for as long as it is in a
 // state: a clock's tick, a key pressed anywhere on the page. `subs` says,
-// for each state, what the app listens to, as `view` says what it shows.
+// for each state, what the app listens to, as `view` says what it shows;
+// `.subs(subs)` gives it to the app.
 // `html.every(ms, msg)` sends `msg` every `ms` milliseconds, and
 // `html.page_key(key, msg)` when `key` is pressed.
 //
@@ -42,7 +43,7 @@ fn view(w: Watch) -> html.Html[Msg] =
 fn subs(w: Watch) -> Array[html.Sub[Msg]] =
   if w.running { [html.every(1000, Tick), html.page_key("Escape", Toggle)] } else { [] }
 
-pub fn main() -> html.App[Watch, Msg] with Dom = html.program((Watch { running: false, seconds: 0 }, []), update, view, subs)
+pub fn main() -> html.App[Watch, Msg] with Dom = html.program((Watch { running: false, seconds: 0 }, []), update, view).subs(subs)
 
 test "it listens only while it runs" {
   let stopped = Watch { running: false, seconds: 3 }

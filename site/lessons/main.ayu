@@ -116,7 +116,7 @@ pub fn view(t: Tour) -> html.Html[Msg] {
   </nav>
 }
 
-pub fn main() -> html.App[Tour, Msg] with Dom = html.app_with_js((start(), []), update, view, html.no_subs, Heard)
+pub fn main() -> html.App[Tour, Msg] with Dom = html.program((start(), []), update, view).js(Heard)
 
 fn three() -> Array[Lesson] = [
   Lesson { title: "Hello, Ayu", page: "01-hello" },

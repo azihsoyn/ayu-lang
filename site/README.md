@@ -79,7 +79,7 @@ Programs on the site run in the reader's browser, with the real compiler:
   an editor with a Run button, and a Test button when the program has `test` blocks. The generator marks the examples whose capabilities a page
   has (`Stdio`, `Random`, `Clock`, `Spawn`).
 - The bar under each editor (Run, Test, Reset, the examples, what the last run did) is an
-  Ayu app, [`controls/`](controls), made with `html.app_with_js` (SPEC §10.4).
+  Ayu app, [`controls/`](controls), made with `html.program(...).js(...)` (SPEC §10.4).
   - It decides what the bar offers and says. What it asks the page to do is a `ToPage`
     (`Run`, `Reset`, `Example`), and what `theme/playground.js` tells it is a `FromPage`
     (`Edited`, `Done`, ...): two enums of its own, sent as JSON.

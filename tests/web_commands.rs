@@ -29,7 +29,7 @@ fn view(m: Model) -> html.Html[Msg] =
   html.div([], [html.button([html.on_click(Save)], [html.text("Save")]), html.span([], [html.text("${m.toast} ${m.ticks}")])])
 
 pub fn main() -> html.App[Model, Msg] with Dom =
-  html.program((Model { toast: "", ticks: 0 }, [html.after(5, Tick)]), update, view)
+  html.program((Model { toast: "", ticks: 0 }, [html.after(5, Tick)]), update, view, html.no_subs)
 
 test "a save shows a toast, and hides it later" {
   let (m, cmds) = update(Model { toast: "", ticks: 0 }, Save)
@@ -194,7 +194,7 @@ fn view(m: Model) -> html.Html[Msg] =
     html.span([], [html.text("${m.items.len()} ${m.said}")]),
   ])
 
-pub fn main() -> html.App[Model, Msg] with Dom = html.program((Model { items: [], said: "" }, []), update, view)
+pub fn main() -> html.App[Model, Msg] with Dom = html.program((Model { items: [], said: "" }, []), update, view, html.no_subs)
 
 test "a call is a value: what it asks is compared, and shown without its body" {
   let (_, cmds) = update(Model { items: [], said: "" }, Add)

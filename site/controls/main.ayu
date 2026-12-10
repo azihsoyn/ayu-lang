@@ -127,7 +127,7 @@ pub fn view(b: Bar) -> html.Html[Msg] {
   </div>
 }
 
-pub fn main() -> html.App[Bar, Msg] with Dom = html.app_with_js((start(), []), update, view, Heard)
+pub fn main() -> html.App[Bar, Msg] with Dom = html.app_with_js((start(), []), update, view, html.no_subs, Heard)
 
 test "Test is offered when there is a test block" {
   assert(has_tests("fn f() {}\n\ntest \"adds\" {\n}\n"))

@@ -24,8 +24,8 @@ pub struct Screen {
 }
 
 /// Adds `ayu_screens` to `program`, whose `main` must be `html.app(state,
-/// update, view)`, `html.program(init, update, view)` or
-/// `html.app_with_js(init, update, view, from_js)`.
+/// update, view)`, `html.program(init, update, view, subs)` or
+/// `html.app_with_js(init, update, view, subs, from_js)`.
 pub fn add_entry(program: &mut Program, texts: &[String], depth: i64) -> Result<(), CompileError> {
     let not_an_app = |at: Span| {
         CompileError::new(
@@ -51,19 +51,24 @@ pub fn add_entry(program: &mut Program, texts: &[String], depth: i64) -> Result<
     let ExprKind::Call(name, args) = &body.kind else {
         return Err(not_an_app(main.span));
     };
-    // `html.app(state, update, view)`, or `html.program(init, update, view)`
-    // or `html.app_with_js(init, update, view, from_js)`, whose `init` holds
-    // the state.
-    let (explore, state, update, view) = match (name.as_str(), &args[..]) {
-        ("std/html.app", [state, update, view]) => ("screens", state, update, view),
-        ("std/html.program", [init, update, view]) => ("screens_cmds", init, update, view),
-        ("std/html.app_with_js", [init, update, view, _]) => ("screens_cmds", init, update, view),
+    // `html.app(state, update, view)`, or `html.program(init, update, view,
+    // subs)` or `html.app_with_js(init, update, view, subs, from_js)`, whose
+    // `init` holds the state.
+    let (explore, state, update, view, subs) = match (name.as_str(), &args[..]) {
+        ("std/html.app", [state, update, view]) => ("screens", state, update, view, None),
+        ("std/html.program", [init, update, view, subs]) => {
+            ("screens_cmds", init, update, view, Some(subs))
+        }
+        ("std/html.app_with_js", [init, update, view, subs, _]) => {
+            ("screens_cmds", init, update, view, Some(subs))
+        }
         _ => return Err(not_an_app(main.span)),
     };
+    let subs_arg = if subs.is_some() { "ayu_subs(), " } else { "" };
     let src = format!(
         "import \"std/html\"\n\
          pub fn {ENTRY}() with Stdio {{\n\
-         \x20 for s in html.{explore}(ayu_state(), ayu_update(), ayu_view(), ayu_texts(), {depth}) {{\n\
+         \x20 for s in html.{explore}(ayu_state(), ayu_update(), ayu_view(), {subs_arg}ayu_texts(), {depth}) {{\n\
          \x20   print({SCREEN:?})\n\
          \x20   for step in s.steps {{\n\
          \x20     print(step)\n\
@@ -88,6 +93,7 @@ pub fn add_entry(program: &mut Program, texts: &[String], depth: i64) -> Result<
         span: main.span,
     };
     let (state, update, view) = (state.clone(), update.clone(), view.clone());
+    let subs = subs.cloned();
     for item in &mut entry.items {
         if let Item::Fn(f) = item {
             f.body.walk_mut(&mut |e| {
@@ -102,6 +108,10 @@ pub fn add_entry(program: &mut Program, texts: &[String], depth: i64) -> Result<
                     "ayu_update" => &update,
                     "ayu_view" => &view,
                     "ayu_texts" => &texts,
+                    "ayu_subs" => match &subs {
+                        Some(subs) => subs,
+                        None => return,
+                    },
                     _ => return,
                 };
                 *e = with.clone();

@@ -1850,6 +1850,16 @@ impl Head {
     }
 }
 
+impl TProgram {
+    /// A type of the checked program as the source writes it (`Array[Int]`,
+    /// `fn(Request) -> Response with Net`), for a tool that says the type
+    /// of an expression: `ayu lsp`'s hover. The program's functions are
+    /// instances, so a type parameter left in one shows as `T0`.
+    pub fn show_ty(&self, ty: Ty) -> String {
+        show(&self.types, &self.adts, &[], ty)
+    }
+}
+
 /// Formats a type for error messages. `params` names the type parameters in scope.
 fn show(types: &Types, adts: &[AdtDef], params: &[String], ty: Ty) -> String {
     match types.kind(ty) {

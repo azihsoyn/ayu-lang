@@ -231,6 +231,10 @@ methods, not operators (below).
   cheaper one (nothing to correct for a negative dividend): a loop of
   `x = (x * 1103515245 + 12345) % 2147483648` and `x % 2001` takes 40% less time, and
   `bench/`'s `topk` 12% (`tests/unsigned_division.rs`).
+  `lo <= x && x <= hi`, for an `Int` variable and constants (each side either way
+  round, `<` or `<=`), is one unsigned comparison of `x - lo` with `hi - lo`, where
+  the two would be a comparison, a branch and another comparison: `d >= 0 && d <= 9`
+  in `bench/`'s `results` takes it 13% less time (`tests/range_and.rs`).
   Their sites stay, as empty lines of `ayu:sites`
   (§7.1). It changes no result: it is not `--verify`, and `AYU_NO_RANGE=1` turns it off.
 - On the benchmarks of `bench/` the checks left cost little or nothing measurable, but

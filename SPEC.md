@@ -3716,6 +3716,14 @@ Ordinary builds do not include the shim and pay nothing for it.
     => Point { x: x + 1, y: y } }`); what counts is the size of the object, a
     constructor's being its tag and its fields, so a struct taken apart may become a
     constructor's value of that size, and the other way.
+    Without a `match`, a struct built after the last read of a variable of its type
+    takes that variable's memory the same way: where the variable owns its value and
+    only statements of the body before the one the struct is built in read or write
+    it, the struct is built over the object if nothing else holds it, what is left in
+    its fields let go first. `Map.insert` reads `self`'s arrays out (`take`), then
+    builds the new map over `self`: `bench/`'s `maps` takes 5% less time, and `words`
+    3% (`tests/struct_shell.rs`). (A last read of a field that is an object takes the
+    variable whole and lets it go there, so there is then nothing left to reuse.)
   - **Leaving in the middle of an expression.** In `Pair(f()?, g()?)` or `x + g()?`,
     `g()?` may return when the first operand is already made. So where a later operand
     of a constructor, a literal, a call or an operator holds a `?`, a `return`, a

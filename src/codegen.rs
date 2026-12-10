@@ -880,6 +880,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         .then(|| program.funcs.iter().map(crate::owners::unit).collect());
     let no_slots = HashMap::new();
     let no_lens = HashMap::new();
+    let no_shells = HashMap::new();
     let all_owners: Vec<Vec<bool>> = program.funcs.iter().map(owners).collect();
     // With trace points or `ayu why`, each function is compiled once: its
     // sites are its own.
@@ -956,6 +957,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         ub_at: std::ptr::null(),
         inline_ret: None,
         len_loops: &no_lens,
+        shells: &no_shells,
         lens: [(0, 0); LENS_MAX],
         lens_n: 0,
         owned: [0; OWNED_MAX],
@@ -1144,6 +1146,14 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             0
         };
         let reuse_locals = reuse_locals(&f.body);
+        let shells = if rc.is_some() && trace.is_none() {
+            shells_in(&f.body, owners, &|x: u32| match f.params.get(x as usize) {
+                Some(t) => *t,
+                None => f.locals[x as usize - f.params.len()],
+            })
+        } else {
+            HashMap::new()
+        };
         let labels = Labels::default();
         let ctx = Ctx {
             labels: &labels,
@@ -1163,6 +1173,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             ret: f.ret,
             inline_slots: &inline_slots,
             len_loops: &len_loops,
+            shells: &shells,
             why,
             ub,
             ret_unboxed: unboxed[i],
@@ -3843,6 +3854,10 @@ struct Ctx<'a> {
     /// changes the length, which is then written to the array where the
     /// loop ends.
     len_loops: &'a HashMap<*const TExpr, Vec<(u32, u32, bool)>>,
+    /// The structs that may be built in the memory of a variable of the same
+    /// type that nothing reads again: each `Alloc`'s address, and the
+    /// variable (see [`shells_in`]).
+    shells: &'a HashMap<*const TExpr, u32>,
     /// The arrays whose lengths are in locals here, inside such loops: the
     /// Wasm local of each, and of its length.
     lens: [(u32, u32); LENS_MAX],
@@ -6765,7 +6780,49 @@ impl Ctx<'_> {
                 let header = if tag.is_some() { ENUM_HEADER } else { 0 };
                 let size = header + SLOT * fields.len() as u32;
                 let t = self.local(*tmp);
+                let shell = self.shells.get(&(e as *const TExpr)).copied();
                 match self.reuse {
+                    _ if let Some(x) = shell
+                        && self.inline_base.is_none() =>
+                    {
+                        // The memory of a variable of this type that nothing
+                        // reads again, if nothing else holds it: what is left
+                        // in its fields is let go (`take` has emptied those
+                        // read out of it), and the new value is written over
+                        // them (see [`shells_in`]).
+                        let rc = self.rc.expect("reference counting");
+                        let x = self.local(x);
+                        s.local_get(x).if_(BlockType::Result(ValType::I32));
+                        s.local_get(x).i32_const(HEADER as i32).i32_sub();
+                        if rc.atomic {
+                            s.i32_atomic_load(mem(HDR_RC, 2));
+                        } else {
+                            s.i32_load(mem(HDR_RC, 2));
+                        }
+                        s.i32_const(1).i32_eq();
+                        s.else_().i32_const(0).end();
+                        s.if_(BlockType::Result(ValType::I32));
+                        for (i, f) in fields.iter().enumerate() {
+                            if !self.managed(f.ty) {
+                                continue;
+                            }
+                            s.local_get(x);
+                            self.load(s, f.ty, header + SLOT * i as u32);
+                            if self.vt(f.ty) == Some(ValType::I32) {
+                                // Most are empty, read out by `take`: no call.
+                                s.local_tee(t).if_(BlockType::Empty);
+                                s.local_get(t);
+                                self.drop_value(s, f.ty);
+                                s.end();
+                            } else {
+                                self.drop_value(s, f.ty);
+                            }
+                        }
+                        s.local_get(x).i32_const(0).local_set(x);
+                        s.else_();
+                        self.alloc(s, size, t);
+                        s.end();
+                    }
                     Some((token, n)) if size == n => {
                         // The memory of a uniquely owned scrutinee, if there is one.
                         let token = self.local(token);
@@ -12299,6 +12356,65 @@ fn set_in(lp: &TExpr) -> Vec<(u32, Ty, bool)> {
 /// [`set_in`] without a `push`): the arrays, a local from `local` for each
 /// one's length, and whether the length is written back. An array whose
 /// length a loop around already keeps is that loop's.
+/// The structs a function builds that may take the memory of a variable of
+/// the same type: `Map { index: index, ... }` in `insert`, which read
+/// `self`'s fields out first. The variable must own its value and be
+/// written and read only by statements of the body before the one the
+/// struct is built in, so nothing reads it after (those statements run
+/// once, in order). Where the struct is built, if the variable holds an
+/// object that nothing else holds, its remaining fields are let go and its
+/// memory is the new struct's, in place of freeing it where the function
+/// returns and allocating again. The first such struct takes it; the
+/// variable is empty after, and the others allocate.
+fn shells_in(body: &TExpr, owners: &[bool], ty: &dyn Fn(u32) -> Ty) -> HashMap<*const TExpr, u32> {
+    let top: Vec<&TExpr> = match &body.kind {
+        TExprKind::Block(head, rest) => head.iter().chain(rest.as_deref()).collect(),
+        _ => vec![body],
+    };
+    fn mentions(e: &TExpr, out: &mut HashSet<u32>) {
+        match &e.kind {
+            TExprKind::Local(x) | TExprKind::Move(x) | TExprKind::SetLocal(x, _) => {
+                out.insert(*x);
+            }
+            _ => {}
+        }
+        for_each_child_ref(e, &mut |c| mentions(c, out));
+    }
+    // The last statement each variable is in.
+    let mut last: HashMap<u32, usize> = HashMap::new();
+    for (k, stmt) in top.iter().enumerate() {
+        let mut seen = HashSet::new();
+        mentions(stmt, &mut seen);
+        for x in seen {
+            last.insert(x, k);
+        }
+    }
+    fn allocs<'a>(e: &'a TExpr, out: &mut Vec<&'a TExpr>) {
+        if let TExprKind::Alloc {
+            tag: None, fields, ..
+        } = &e.kind
+            && fields.len() > 1
+        {
+            out.push(e);
+        }
+        for_each_child_ref(e, &mut |c| allocs(c, out));
+    }
+    let mut shells = HashMap::new();
+    for (k, stmt) in top.iter().enumerate() {
+        let mut built = Vec::new();
+        allocs(stmt, &mut built);
+        for a in built {
+            let found = (0..owners.len() as u32).find(|&x| {
+                owners[x as usize] && ty(x) == a.ty && last.get(&x).is_some_and(|&l| l < k)
+            });
+            if let Some(x) = found {
+                shells.insert(a as *const TExpr, x);
+            }
+        }
+    }
+    shells
+}
+
 fn len_loops_in(
     e: &TExpr,
     kept: &mut Vec<u32>,

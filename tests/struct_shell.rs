@@ -1,0 +1,162 @@
+//! A struct built after a variable of its type is read for the last time
+//! may take that variable's memory (`shells_in` in `src/codegen.rs`): if
+//! nothing else holds the object, what is left in its fields is let go and
+//! the new struct is written over it, in place of freeing it where the
+//! function returns and allocating again. `Map.insert` builds its result so,
+//! from `self`. A build with trace points takes no memory over: both builds
+//! must give the same results, and memory must not grow with the rounds.
+mod common;
+use ayu::runtime::{RunOptions, Runner};
+use common::{run_and_measure, wasm, wasm_no_trace};
+
+const SRC: &str = r#"
+struct Acc {
+  items: Array[Int],
+  name: String,
+  count: Int,
+  tag: String,
+}
+
+struct Pair {
+  a: Int,
+  b: Int,
+}
+
+fn long(n: Int) -> String = "name-0123456789012345678901234567890123456789-${n}"
+
+fn fresh() -> Acc = Acc { items: Array.new(), name: long(0), count: 0, tag: "t" }
+
+// `name` is not read: it is let go when the memory is taken. (`items` is
+// assigned again, so `a` is owned, not borrowed: its fields move out. The
+// last read is of a number, as in `Map.insert`: a last read of an object
+// takes `a` itself, which is let go there.)
+fn add(a: Acc, x: Int) -> Acc {
+  var items = a.items
+  let tag = a.tag
+  let count = a.count
+  items = items.push(x)
+  Acc { items: items, name: long(x), count: count + 1, tag: tag }
+}
+
+// Built in a loop, with a `return`, as `Map.insert` does.
+fn bump(a: Acc, n: Int) -> Acc {
+  var items = a.items
+  let name = a.name
+  let tag = a.tag
+  let count = a.count
+  var i = 0
+  while i < n {
+    if i == 3 {
+      return Acc { items: items.push(i), name: name, count: count + 100, tag: tag }
+    }
+    items = items.push(i)
+    i = i + 1
+  }
+  Acc { items: items, name: name, count: count + n, tag: tag }
+}
+
+// Only looked at: a borrowed parameter, whose object the caller holds.
+fn copy(a: Acc) -> Acc {
+  let c = a.count
+  let n = a.items.len()
+  Acc { items: Array.new(), name: "", count: c * 10 + n, tag: "" }
+}
+
+// Read in the struct that is built: its memory is not taken.
+fn swap(p: Pair) -> Pair = Pair { a: p.b, b: p.a }
+
+// The same with a variable the function owns: `r` is read while the new
+// struct's fields are written, so writing them over `r` would change it.
+fn flip(n: Int) -> Pair {
+  var r = Pair { a: n, b: n * 2 + 1 }
+  r = Pair { a: r.a + 1, b: r.b }
+  Pair { a: r.b, b: r.a }
+}
+
+fn show(a: Acc) -> Int {
+  var t = 0
+  for x in a.items {
+    t = t * 31 % 1000003 + x
+  }
+  t * 1000 + a.count * 10 + a.name.len() + a.tag.len()
+}
+
+pub fn adds(n: Int) -> Int {
+  var a = fresh()
+  var i = 0
+  while i < n {
+    a = add(a, i)
+    i = i + 1
+  }
+  show(a)
+}
+
+pub fn bumps(n: Int) -> Int = show(bump(add(fresh(), 7), n))
+
+// Held twice: the copy that is kept is as it was.
+pub fn shared(n: Int) -> Int {
+  let a = add(fresh(), n)
+  let kept = a
+  let b = add(a, n + 1)
+  show(kept) * 7 + show(b)
+}
+
+pub fn copies(n: Int) -> Int {
+  let a = add(add(fresh(), n), n)
+  let b = copy(a)
+  show(a) * 7 + show(b)
+}
+
+pub fn swaps(n: Int) -> Int {
+  let p = swap(Pair { a: n, b: n * 2 + 1 })
+  let q = flip(n)
+  (p.a * 1000 + p.b) * 1000000 + q.a * 1000 + q.b
+}
+
+// Built and dropped round after round: what the shells held is freed.
+pub fn churn(rounds: Int) -> Int {
+  var total = 0
+  var k = 0
+  while k < rounds {
+    var a = fresh()
+    var i = 0
+    while i < 20 {
+      a = add(a, i + k)
+      i = i + 1
+    }
+    total = total + show(a) % 1000
+    k = k + 1
+  }
+  total
+}
+"#;
+
+#[test]
+fn both_builds_agree() {
+    let (traced, plain) = (wasm(SRC), wasm_no_trace(SRC));
+    let runners = [Runner::new(&traced).unwrap(), Runner::new(&plain).unwrap()];
+    let call = |name: &str, n: i64| -> Vec<Option<i64>> {
+        runners
+            .iter()
+            .map(|r| r.call(name, &[n], RunOptions::default()).unwrap().0)
+            .collect()
+    };
+    for name in ["adds", "bumps", "shared", "copies", "swaps", "churn"] {
+        for n in [0, 1, 2, 5, 40] {
+            let got = call(name, n);
+            assert_eq!(got[0], got[1], "{name}({n})");
+        }
+    }
+    assert_eq!(
+        call("swaps", 5)[1],
+        Some((11 * 1000 + 5) * 1_000_000 + 11 * 1000 + 6)
+    );
+}
+
+#[test]
+fn what_the_shells_held_is_freed() {
+    let wasm = wasm_no_trace(SRC);
+    let (_, small) = run_and_measure(&wasm, "churn", 100);
+    let (_, large) = run_and_measure(&wasm, "churn", 20_000);
+    assert_eq!(small, large, "memory grew with the rounds");
+}

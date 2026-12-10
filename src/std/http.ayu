@@ -1248,6 +1248,215 @@ pub fn wrap_failure[e](
     answer(req)
   }
 
+// ------------------------------------------------------------------- CORS
+//
+// Which other sites' pages may read this server's responses (the Fetch
+// standard's CORS protocol). A browser lets a page of another origin read
+// a response only if the response names that origin, and asks first (a
+// "preflight", an OPTIONS request) before a request a form could not make.
+//
+// CORS opens: without it a browser already keeps other sites' pages from
+// reading. It guards nothing by itself: a request from an origin that is
+// not allowed still reaches the handler, and only its answer goes unread.
+//
+// What goes wrong elsewhere is refused or done here:
+//
+// - Any origin and credentials together. (Express's `cors` with
+//   `origin: true, credentials: true` answers every site with the user's
+//   cookies.) `http.cors_any()` has no credentials: a broken `requires`.
+// - An origin matched by the end or the start of its text: `evilexample.com`
+//   and `example.com.evil.com` pass for `example.com`. Origins are compared
+//   whole, and `https://*.example.com` is one label in place of the `*`.
+// - `null` allowed. (A sandboxed frame of any site is `null`.) It is
+//   not an origin `http.cors` takes.
+// - No `Vary: Origin`: a cache gives one origin's answer to another. It is
+//   on every response whose headers depend on the origin, added beside a
+//   `Vary` the handler set.
+// - A preflight that reaches the handler, which answers 404 or 405 to an
+//   OPTIONS it has no route for. It is answered here.
+
+// Which origins may read, and what they may send.
+pub opaque struct Cors {
+  any: Bool
+  exact: Array[String]
+  // `https://*.example.com` as (`https://`, `.example.com`).
+  under: Array[(String, String)]
+  methods: Array[String]
+  headers: Array[String]
+  exposed: Array[String]
+  credentials: Bool
+  // Seconds a browser may keep a preflight's answer.
+  max_age: Int
+}
+
+fn cors_of(any: Bool, exact: Array[String], under: Array[(String, String)]) -> Cors =
+  Cors {
+    any: any,
+    exact: exact,
+    under: under,
+    methods: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"],
+    headers: ["Content-Type", "Authorization"],
+    exposed: [],
+    credentials: false,
+    max_age: 600,
+  }
+
+// The pages of `origins` may read. An origin is written as a browser sends
+// it: a scheme, a host and a port if it is not the scheme's own, in lower
+// case, with no path (`https://app.example.com`, `http://localhost:5173`).
+// `https://*.example.com` is every host one label under `example.com`, and
+// not `example.com` itself. An error says which origin is not one.
+//
+// They may send GET, HEAD, POST, PUT, PATCH and DELETE with the headers
+// `Content-Type` and `Authorization`, without the user's cookies, and a
+// browser keeps what a preflight said for ten minutes, unless the methods
+// below say otherwise.
+pub fn cors(origins: Array[String]) -> Result[Cors, String] {
+  var exact: Array[String] = []
+  var under: Array[(String, String)] = []
+  for origin in origins {
+    let (scheme, rest) = if origin.starts_with("https://") {
+      ("https://", origin.substring(8, origin.len()))
+    } else if origin.starts_with("http://") {
+      ("http://", origin.substring(7, origin.len()))
+    } else {
+      return Err("not an origin, which starts with https:// or http://: ${origin}")
+    }
+    let (host, port) = match rest.find(":") {
+      Some(i) => (rest.substring(0, i), rest.substring(i, rest.len()))
+      None => (rest, "")
+    }
+    if port != "" && !is_port(port.substring(1, port.len())) {
+      return Err("not an origin, whose port is a number and which has no path: ${origin}")
+    }
+    if host.starts_with("*.") {
+      let above = host.substring(2, host.len())
+      if !is_host(above) || !above.contains(".") {
+        return Err("not origins, which are `*.` and a domain of two labels or more in lower case, with no path: ${origin}")
+      }
+      under = under.push((scheme, "." + above + port))
+    } else {
+      if !is_host(host) {
+        return Err("not an origin, which is a scheme and a host in lower case, with no path: ${origin}")
+      }
+      exact = exact.push(origin)
+    }
+  }
+  Ok(cors_of(false, exact, under))
+}
+
+// The pages of every origin may read, without the user's cookies: for
+// what is public anyway. As `cors` otherwise.
+pub fn cors_any() -> Cors = cors_of(true, [], [])
+
+// Whether `s` is a host's name in lower case: labels of letters, digits
+// and `-`, with dots between.
+fn is_host(s: String) -> Bool = s.len() > 0 && s.split(".").all(is_label)
+
+fn is_label(s: String) -> Bool {
+  let b = s.to_bytes()
+  var i = 0
+  while i < b.len() {
+    let c = byte(b, i)
+    if !(c == 45 || (c >= 48 && c <= 57) || (c >= 97 && c <= 122)) {
+      return false
+    }
+    i = i + 1
+  }
+  b.len() > 0
+}
+
+fn is_port(s: String) -> Bool = match s.to_int() {
+  Some(n) => n >= 1 && n <= 65535 && "${n}" == s
+  None => false
+}
+
+impl Cors {
+  // The methods a page may send, in place of the six.
+  pub fn methods(self, methods: Array[String]) -> Cors
+    requires methods.all(is_token)
+    = Cors { any: self.any, exact: self.exact, under: self.under, methods: methods, headers: self.headers, exposed: self.exposed, credentials: self.credentials, max_age: self.max_age }
+
+  // The request headers a page may set, in place of `Content-Type` and
+  // `Authorization`.
+  pub fn headers(self, names: Array[String]) -> Cors
+    requires names.all(is_token)
+    = Cors { any: self.any, exact: self.exact, under: self.under, methods: self.methods, headers: names, exposed: self.exposed, credentials: self.credentials, max_age: self.max_age }
+
+  // The response headers a page's script may read, beyond the few it
+  // always may (`Content-Type`, `Content-Length` and such).
+  pub fn expose(self, names: Array[String]) -> Cors
+    requires names.all(is_token)
+    = Cors { any: self.any, exact: self.exact, under: self.under, methods: self.methods, headers: self.headers, exposed: names, credentials: self.credentials, max_age: self.max_age }
+
+  // The page's requests come with the user's cookies for this server, and
+  // it reads the answers: every origin allowed acts as the user. Never
+  // with `cors_any`.
+  pub fn credentials(self) -> Cors
+    requires !self.any
+    = Cors { any: self.any, exact: self.exact, under: self.under, methods: self.methods, headers: self.headers, exposed: self.exposed, credentials: true, max_age: self.max_age }
+
+  // How long a browser keeps what a preflight said: up to a day (browsers
+  // keep it two hours or a day at most).
+  pub fn max_age(self, d: Duration) -> Cors
+    requires d.as_s() >= 0 && d.as_s() <= 86400
+    = Cors { any: self.any, exact: self.exact, under: self.under, methods: self.methods, headers: self.headers, exposed: self.exposed, credentials: self.credentials, max_age: d.as_s() }
+
+  // Whether the pages of `origin` may read.
+  pub fn allows(self, origin: String) -> Bool {
+    if self.any || self.exact.contains(origin) {
+      return true
+    }
+    for (scheme, above) in self.under {
+      if origin.starts_with(scheme) && origin.ends_with(above) && origin.len() > scheme.len() + above.len() {
+        if is_label(origin.substring(scheme.len(), origin.len() - above.len())) {
+          return true
+        }
+      }
+    }
+    false
+  }
+
+  // What answers `req`: a preflight is answered here, and another request
+  // by `next`, with the headers that let the origin's page read it if the
+  // origin is allowed. It is a middleware's body:
+  //
+  //   fn cors(req: Request, next: fn(Request) -> Response with Db) -> Response with Db = policy.apply(req, next)
+  pub fn apply[e](self, req: Request, next: fn(Request) -> Response with e) -> Response with e {
+    // A request with no origin, or with two, is not a page of another
+    // site's that a browser would let read.
+    let origins = req.headers.filter(fn(h: (String, String)) -> Bool { lower(h.0) == "origin" })
+    if origins.len() != 1 {
+      return self.varied(next(req))
+    }
+    let (_, origin) = origins.at(0)
+    let preflight = req.method == "OPTIONS" && !req.header("Access-Control-Request-Method").is_none()
+    if !self.allows(origin) {
+      return self.varied(if preflight { text(403, "this origin may not read\n") } else { next(req) })
+    }
+    if preflight {
+      let asked = empty(204)
+        .with_header("Access-Control-Allow-Methods", self.methods.join(", "))
+        .with_header("Access-Control-Allow-Headers", self.headers.join(", "))
+        .with_header("Access-Control-Max-Age", "${self.max_age}")
+        .with_header("Vary", "Access-Control-Request-Method, Access-Control-Request-Headers")
+      return self.varied(self.allowed(asked, origin))
+    }
+    let res = self.allowed(next(req), origin)
+    self.varied(if self.exposed.is_empty() { res } else { res.with_header("Access-Control-Expose-Headers", self.exposed.join(", ")) })
+  }
+
+  // The response, readable by the pages of `origin`.
+  fn allowed(self, res: Response, origin: String) -> Response {
+    let named = res.with_header("Access-Control-Allow-Origin", if self.any { "*" } else { origin })
+    if self.credentials { named.with_header("Access-Control-Allow-Credentials", "true") } else { named }
+  }
+
+  // The response, saying that it depends on the request's origin, which
+  // it does not when every origin gets the same.
+  fn varied(self, res: Response) -> Response = if self.any { res } else { res.with_header("Vary", "Origin") }
+}
+
 // ------------------------------------------------------------- the wire
 
 // How much of a request is read: more is refused, not kept.

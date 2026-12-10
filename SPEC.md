@@ -9952,6 +9952,60 @@ pub fn main() with Net, Spawn, Stdio {
     A router built once, with routes and middleware by path (`http.routes()`), waits
     for capability variables inside other types (§5).
   - `examples/middleware.ayu` tests each of the above.
+- **CORS**: which other sites' pages may read this server's responses (the Fetch
+  standard). `http.cors(origins)` is a policy, and `policy.apply(req, next)` is a
+  middleware's body.
+
+  ```ayu
+  import "std/http"
+
+  fn routes(req: http.Request) -> http.Response = http.text(200, "[]\n")
+
+  pub fn main() with Net, Spawn, Stdio {
+    match http.cors(["https://app.example.com", "https://*.example.app", "http://localhost:5173"]) {
+      Ok(policy) => {
+        let cors = fn(req: http.Request, next: fn(http.Request) -> http.Response) -> http.Response { policy.apply(req, next) }
+        let _ = http.serve(8080, http.wrap(routes, [cors]))
+      }
+      Err(why) => print(why)
+    }
+  }
+  ```
+
+  - **CORS opens, and guards nothing.** Without it a browser already keeps other
+    sites' pages from reading. A request from an origin that is not allowed still
+    reaches the handler; only its answer goes unread.
+  - **An origin is written as a browser sends it**: a scheme, a host in lower case, and
+    a port if it is not the scheme's own, with no path. What is not one is an `Err`
+    from `http.cors` that says which.
+    - `null` is not an origin: a sandboxed frame of any site is `null`.
+    - `https://*.example.com` is every host one label under `example.com`, and not
+      `example.com` itself. The `*` stands only first, over two labels or more.
+  - **An origin is compared whole.** Matching by the end or the start of the text lets
+    `evilexample.com` and `example.com.evil.example` pass for `example.com`.
+  - **Every origin, and credentials, are not said together.** `http.cors_any()` answers
+    `*`, and `.credentials()` on it is a broken `requires`. Express's `cors` with
+    `origin: true, credentials: true` answers every site with the user's cookies.
+
+    | A `Cors` says | Unless said |
+    | --- | --- |
+    | `.methods([...])` | `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE` |
+    | `.headers([...])`, the request headers a page may set | `Content-Type`, `Authorization` |
+    | `.expose([...])`, the response headers a script may read | none more |
+    | `.credentials()`, that requests come with the user's cookies | without them |
+    | `.max_age(d)`, how long a browser keeps a preflight's answer, a day at most | ten minutes |
+
+  - **A preflight is answered by the policy**, not by the routes, which would answer
+    an `OPTIONS` they do not have with 404 or 405: a 204 with what is allowed, or a 403
+    for an origin that is not.
+  - **`Vary: Origin` is on every response** of a policy that names origins, beside a
+    `Vary` the handler set, so a cache does not give one origin's answer to another.
+  - A request with two `Origin` headers has none. `policy.allows(origin)` says whether
+    an origin may read.
+  - *(later)* `policy.middleware()`, when a capability is taken from the type expected
+    (see "Middleware"); origins on an IPv6 address; Private Network Access; refusing
+    the requests of other origins (CSRF) rather than leaving them unread.
+  - `examples/cors.ayu` tests each of the above.
 - **A `Response`** has `status`, `headers` and `body`, which is `Bytes` too.
   - `http.text(status, body)`, `http.html(status, body)` and `http.json(status, x)` (any
     `x` whose type has `Json`) set the `Content-Type`.

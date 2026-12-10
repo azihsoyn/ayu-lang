@@ -418,9 +418,6 @@ export function hostImports(print = console.log, view = null, eprint = console.e
         }
         // `ayu:key` is no attribute's name: it is the element's key.
         if (n === "ayu:key") top().key = str(value);
-        // (An experiment.) `ayu:memo` names a memo's part; on `ayu:same`, it
-        // says the part is the one already on the page.
-        else if (n === "ayu:memo") top().memo = str(value);
         // (An experiment.) A derived page's address of an element, and its
         // events, sent back with the address.
         else if (n === "ayu:at") top().at = str(value);
@@ -579,32 +576,14 @@ export function draw(mount, old, tree, dispatch) {
 function patchChildren(parent, olds, news, view) {
   const nodes = Array.from(parent.childNodes);
   const byKey = new Map();
-  const byMemo = new Map();
   olds.forEach((o, i) => {
     if (o.key !== undefined && !byKey.has(o.key)) byKey.set(o.key, i);
-    if (o.memo !== undefined && !byMemo.has(o.memo)) byMemo.set(o.memo, i);
   });
   const used = new Set();
-  // Memo parts the same as before are claimed first, so no other child takes
-  // their nodes.
-  news.forEach((now) => {
-    if (now.tag === "ayu:same") {
-      const j = byMemo.get(now.memo);
-      if (j === undefined || nodes[j] === undefined) throw new Error(`ayu: no part ${now.memo} on the page to keep`);
-      used.add(j);
-    }
-  });
   // For each new child, the place of the old child it reuses, or -1.
   const from = [];
   const placed = news.map((now, i) => {
     let j;
-    // A memo's part the same as before: its node and description stay.
-    if (now.tag === "ayu:same") {
-      j = byMemo.get(now.memo);
-      from.push(j);
-      news[i] = olds[j];
-      return nodes[j];
-    }
     if (now.key !== undefined) {
       j = byKey.get(now.key);
     } else if (i < olds.length && olds[i].key === undefined) {

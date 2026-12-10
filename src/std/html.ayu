@@ -25,41 +25,6 @@ import "std/json"
 pub enum Html[M] {
   Element(String, Array[Attr[M]], Array[Html[M]])
   Text(String)
-  // (An experiment.) A part drawn by the function only when its key is not
-  // the one it had on the page before: `html.memo(key, render)`.
-  Memo(String, fn() -> Html[M])
-}
-
-// (An experiment.) A part of the page that is built, described and compared
-// only when `key` changes: the key is to say everything `render` reads,
-// `"${r.id} ${r.label} ${r.id == t.selected}"`. Its handlers are numbered
-// from a base of its own, so a part kept from before keeps its numbers.
-pub fn memo[M](key: String, render: fn() -> Html[M]) -> Html[M] = Memo(key, render)
-
-// Handlers of the page itself are numbered from 0; those of a memo from its
-// base, a multiple of this.
-fn scope_size() -> Int = 1048576
-
-// A memo's base: from its key, never 0.
-fn memo_base(key: String) -> Int {
-  var h = 2166136261
-  for b in key.to_bytes() {
-    h = ((h * 16777619) + b) % 2147483647
-  }
-  (h + 1) * scope_size()
-}
-
-// The keys of the memos on a page, not looking inside them.
-fn memo_keys[M](h: Html[M], into: Map[String, Bool]) -> Map[String, Bool] = match h {
-  Text(_) => into
-  Memo(key, _) => into.insert(key, true)
-  Element(_, _, children) => {
-    var out = into
-    for c in children {
-      out = memo_keys(c, out)
-    }
-    out
-  }
 }
 
 pub enum Attr[M] {
@@ -523,7 +488,7 @@ pub fn dispatch[S, M](app: App[S, M], handler: Int) -> App[S, M] with Dom {
     }
     return app
   }
-  match find_handler(app.page, handler) {
+  match find(app.page, handler) {
     Ok(On(_, msg)) => step(app, msg)
     Ok(OnInput(make)) => step(app, make(dom_value()))
     Ok(OnCheck(make)) => step(app, make(dom_value() == "true"))
@@ -555,54 +520,28 @@ fn step[S, M](app: App[S, M], msg: M) -> App[S, M] with Dom {
     }
     None => {
       let page = view(state)
-      show_after(page, memo_keys(app.page, Map.new()))
+      show(page)
       page
     }
   }
   listen(perform(App { state: state, page: page, update: update, view: view, from_js: app.from_js, waiting: app.waiting, next_id: app.next_id, listens_to: app.listens_to, listening: app.listening, keeper: app.keeper, derived: app.derived }, cmds))
 }
 
-fn show[M](page: Html[M]) with Dom = show_after(page, Map.new())
-
-// Shows `page`, where the memos whose keys are in `kept` were on the page
-// before: those are not drawn again (`ayu:same`).
-fn show_after[M](page: Html[M], kept: Map[String, Bool]) with Dom {
-  let _ = draw(page, 0, kept)
+fn show[M](page: Html[M]) with Dom {
+  let _ = draw(page, 0)
   dom_commit()
 }
 
-// Draws `h`, numbering its handlers from `next`; returns the next number. A
-// memo is drawn with its own numbers, and does not change `next`.
-fn draw[M](h: Html[M], next: Int, kept: Map[String, Bool]) -> Int with Dom = match h {
+// Draws `h`, numbering its handlers from `next`; returns the next number.
+fn draw[M](h: Html[M], next: Int) -> Int with Dom = match h {
   Text(s) => {
     dom_text(s)
-    next
-  }
-  Memo(key, render) => {
-    if kept.contains(key) {
-      dom_open("ayu:same")
-      dom_attr("ayu:memo", key)
-      dom_close()
-    } else {
-      match render() {
-        Element(tag, attrs, children) => {
-          dom_open(tag)
-          dom_attr("ayu:memo", key)
-          let after_attrs = draw_attrs(attrs, memo_base(key))
-          let _ = draw_children(children, after_attrs, kept)
-          dom_close()
-        }
-        other => {
-          let _ = draw(other, memo_base(key), kept)
-        }
-      }
-    }
     next
   }
   Element(tag, attrs, children) => {
     dom_open(tag)
     let after_attrs = draw_attrs(attrs, next)
-    let after = draw_children(children, after_attrs, kept)
+    let after = draw_children(children, after_attrs)
     dom_close()
     after
   }
@@ -638,46 +577,17 @@ fn draw_attrs[M](attrs: Array[Attr[M]], next: Int) -> Int with Dom {
   after
 }
 
-fn draw_children[M](children: Array[Html[M]], next: Int, kept: Map[String, Bool]) -> Int with Dom {
+fn draw_children[M](children: Array[Html[M]], next: Int) -> Int with Dom {
   var after = next
   for c in children {
-    after = draw(c, after, kept)
+    after = draw(c, after)
   }
   after
 }
 
-// The handler numbered `k` on the page `h`: of the page itself, or of the
-// memo whose base `k` is in.
-fn find_handler[M](h: Html[M], k: Int) -> Result[Attr[M], Int] =
-  if k < scope_size() {
-    find(h, k)
-  } else {
-    match find_memo(h, k - k % scope_size()) {
-      Some(part) => find(part, k % scope_size())
-      None => Err(k)
-    }
-  }
-
-// What the memo of base `base` on `h` draws, not looking inside memos.
-fn find_memo[M](h: Html[M], base: Int) -> Option[Html[M]] = match h {
-  Text(_) => None
-  Memo(key, render) => if memo_base(key) == base { Some(render()) } else { None }
-  Element(_, _, children) => {
-    for c in children {
-      match find_memo(c, base) {
-        Some(part) => return Some(part)
-        None => {}
-      }
-    }
-    None
-  }
-}
-
-// The handler numbered `k` in `h`, or `Err` with what is left of `k`; a
-// memo's handlers are not counted (`find_handler`).
+// The handler numbered `k` in `h`, or `Err` with what is left of `k`.
 fn find[M](h: Html[M], k: Int) -> Result[Attr[M], Int] = match h {
   Text(_) => Err(k)
-  Memo(_, _) => Err(k)
   Element(_, attrs, children) => match find_attr(attrs, k) {
     Ok(a) => Ok(a)
     Err(left) => find_child(children, left)
@@ -793,7 +703,6 @@ pub fn screens_cmds[S, M](init: (S, Array[Cmd[M]]), update: fn(S, M) -> (S, Arra
 // Every message the page `h` can send, with what a person does to send it.
 fn actions[M](h: Html[M], texts: Array[String]) -> Array[(M, String)] = match h {
   Text(_) => []
-  Memo(_, render) => actions(render(), texts)
   Element(tag, attrs, children) => {
     var out: Array[(M, String)] = []
     let name = accessible_name(h)
@@ -830,7 +739,6 @@ fn actions[M](h: Html[M], texts: Array[String]) -> Array[(M, String)] = match h 
 // `placeholder` (a rough part of the Accessible Name Computation).
 fn accessible_name[M](h: Html[M]) -> String = match h {
   Text(s) => s
-  Memo(_, render) => accessible_name(render())
   Element(_, attrs, children) => {
     var label = ""
     var placeholder = ""
@@ -1056,7 +964,6 @@ pub fn render[M](h: Html[M]) -> String = match h {
 
 fn render_node[M](h: Html[M]) -> String = match h {
   Text(s) => escape(s)
-  Memo(_, render) => render_node(render())
   Element(tag, attrs, children) => {
     var out = "<" + tag
     for a in attrs {
@@ -1224,7 +1131,7 @@ pub fn d_element[E, M](site: Int, tag: String, addressed: Bool, statics: Array[(
       match c {
         DText(t) => dom_text(t)
         DHole(_, f) => {
-          let _ = draw_children(f(e), 0, Map.new())
+          let _ = draw_children(f(e), 0)
         }
         DPart(p) => {
           let make = p.create

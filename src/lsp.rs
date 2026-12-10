@@ -541,7 +541,10 @@ impl Analysis {
                 }
                 // The name where it is declared.
                 for (name, span, _) in &f.local_names {
-                    if *span == at && name.as_deref() == Some(word.as_str()) {
+                    if name.as_deref() == Some(word.as_str())
+                        && span.line == at.line
+                        && (*span == at || self.name_in(*span, &word) == at)
+                    {
                         note(&mut found, *span);
                     }
                 }
@@ -697,6 +700,9 @@ impl Analysis {
             };
             out = format!("```ayu\n{shown}\n```");
         }
+        if let Some(typed) = self.local_type(span) {
+            out.push_str(&format!("\n\n`{typed}`"));
+        }
         if out.is_empty() || span.col != 1 {
             return out;
         }
@@ -715,6 +721,36 @@ impl Analysis {
             out.push_str(&format!("\n\n{}", comment.join("\n")));
         }
         out
+    }
+
+    /// `name: Type` of the local declared at `span`, where the span declares
+    /// one name and every instance of its function gives it the same type.
+    fn local_type(&self, span: Span) -> Option<String> {
+        let program = self.program.as_ref().ok()?;
+        let mut said: Vec<String> = Vec::new();
+        for f in &program.funcs {
+            if f.span.file != span.file {
+                continue;
+            }
+            for (ix, (name, at, _)) in f.local_names.iter().enumerate() {
+                let Some(name) = name else { continue };
+                if *at != span {
+                    continue;
+                }
+                let ty = match ix.checked_sub(f.params.len()) {
+                    None => f.params.get(ix),
+                    Some(n) => f.locals.get(n),
+                };
+                let line = format!("{name}: {}", program.show_ty(*ty?));
+                if !said.contains(&line) {
+                    said.push(line);
+                }
+            }
+        }
+        match said.len() {
+            1 => said.pop(),
+            _ => None,
+        }
     }
 
     /// The items of the program, as parsed: those written in its files.
@@ -1408,6 +1444,13 @@ impl Point {
             said.contains("struct Point {\n  x: Int\n  y: Int\n}"),
             "{said}"
         );
+        // A local is shown with its type, which the source does not write.
+        let said = hover_text(&ask(&mut server, "textDocument/hover", &main, 8, 26));
+        assert!(said.contains("let p = Point"), "{said}");
+        assert!(said.contains("`p: Point`"), "{said}");
+        // The same where it is declared.
+        let said = hover_text(&ask(&mut server, "textDocument/hover", &main, 7, 7));
+        assert!(said.contains("`p: Point`"), "{said}");
         // Capabilities are part of a signature.
         let said = hover_text(&ask(&mut server, "textDocument/hover", &main, 6, 9));
         assert!(said.contains("with Stdio"), "{said}");

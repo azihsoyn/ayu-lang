@@ -752,7 +752,7 @@ console.log(`${before} ${JSON.stringify(s1.childNodes[0].value)} ${form.childNod
         "{}",
         String::from_utf8_lossy(&node.stderr)
     );
-    // An app made with `html.app_with_js` asks the page's JavaScript to do
+    // An app given `.js(from_js)` asks the page's JavaScript to do
     // things (the command `html.to_js`), and hears back, each in a type of
     // its own, as JSON.
     let js_app = dir.join("withjs.ayu");
@@ -783,7 +783,7 @@ fn from_js(sent: FromPage) -> Msg = match sent {
 }
 
 pub fn main() -> html.App[Bar, Msg] with Dom =
-  html.app_with_js((Bar { running: false, status: "" }, [html.to_js(Hello)]), update, view, html.no_subs, from_js)
+  html.program((Bar { running: false, status: "" }, [html.to_js(Hello)]), update, view).js(from_js)
 
 test "it runs, then hears back" with Dom {
   let app = html.dispatch(main(), 0)

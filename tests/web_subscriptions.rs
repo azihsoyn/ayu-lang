@@ -32,7 +32,7 @@ fn view(w: Watch) -> html.Html[Msg] =
 fn subs(w: Watch) -> Array[html.Sub[Msg]] =
   if w.running { [html.every(10, Tick), html.page_key("Escape", Stop), html.every(10, Tick)] } else { [html.page_key("Enter", Start)] }
 
-pub fn main() -> html.App[Watch, Msg] with Dom = html.program((Watch { running: false, ticks: 0 }, []), update, view, subs)
+pub fn main() -> html.App[Watch, Msg] with Dom = html.program((Watch { running: false, ticks: 0 }, []), update, view).subs(subs)
 
 test "what it listens to follows the state" {
   assert_eq(subs(Watch { running: false, ticks: 0 }), [html.page_key("Enter", Start)])

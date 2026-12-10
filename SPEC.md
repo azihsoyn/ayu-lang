@@ -4078,7 +4078,7 @@ pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
   `app.html()` can drive and inspect an app under Node.
 - **Commands.** `update` stays pure, yet an app has more to do than draw: wait, ask the
   page's JavaScript, call its server. So `update` may return, with the next state, what
-  is to happen, as values: `html.program(init, update, view, subs)` takes an `update` that
+  is to happen, as values: `html.program(init, update, view)` takes an `update` that
   returns `(S, Array[html.Cmd[M]])`, and an `init` that is the first state with what to
   do once it is shown. `[]` is nothing to do, and `[a, b]` both, in that order. `std/html`
   carries them out after the page is drawn.
@@ -4105,7 +4105,7 @@ pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
   fn view(toast: String) -> html.Html[Msg] =
     html.div([], [html.button([html.on_click(Save)], [html.text("Save")]), html.text(toast)])
 
-  pub fn main() -> html.App[String, Msg] with Dom = html.program(("", []), update, view, html.no_subs)
+  pub fn main() -> html.App[String, Msg] with Dom = html.program(("", []), update, view)
 
   test "a save shows a note, and hides it later" {
     let (toast, cmds) = update("", Save)
@@ -4115,15 +4115,19 @@ pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
   ```
 
   `html.app(state, update, view)` is a program whose `update` returns no commands.
-  Commands are a list and not one value (Elm's `Cmd.none` and `Cmd.batch`), so that
+  What else an app does is added by its methods, each returning the app with it:
+  `.subs(f)` (below) and `.js(from_js)` (below), as in
+  `html.program(init, update, view).subs(subs)`. Ayu has no default arguments (§4), so a
+  feature an app does not use is not written, and a new one adds a method, not a
+  parameter to every app. Commands are a list and not one value (Elm's `Cmd.none` and `Cmd.batch`), so that
   "nothing" and "both" read as any list does; F#'s Elmish is a list underneath too.
 - **Subscriptions.** A command happens once; some things an app hears for as long as it
-  is in a state: a clock's tick, a key pressed wherever the focus is. `html.program`'s
-  fourth argument, `subs: fn(S) -> Array[html.Sub[M]]`, says for each state what the app
-  listens to, as `view` says what it shows. After each update `std/html` compares what the
+  is in a state: a clock's tick, a key pressed wherever the focus is. The app's method
+  `.subs(subs)`, with `subs: fn(S) -> Array[html.Sub[M]]`, says for each state what the
+  app listens to, as `view` says what it shows. After each update `std/html` compares what the
   new state says with what it listens to: what is new starts, and what is no longer said
   stops, so a timer never outlives the state that asked for it and is never started twice.
-  `html.no_subs` is a program that listens to nothing.
+  An app without `.subs` listens to nothing.
   - `html.every(ms, msg)` sends `msg` every `ms` milliseconds (`setInterval` in `ayu.js`).
   - `html.page_key(key, msg)` sends `msg` when `key` is pressed anywhere on the page
     (one `keydown` listener on the document; `key` as the browser names it, `"Escape"`).
@@ -4156,7 +4160,7 @@ pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
     if w.running { [html.every(1000, Tick), html.page_key("Escape", Toggle)] } else { [] }
 
   pub fn main() -> html.App[Watch, Msg] with Dom =
-    html.program((Watch { running: false, seconds: 0 }, []), update, view, subs)
+    html.program((Watch { running: false, seconds: 0 }, []), update, view).subs(subs)
 
   test "a stopped watch listens to nothing" {
     assert_eq(subs(Watch { running: false, seconds: 5 }), [])
@@ -4166,8 +4170,7 @@ pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
   Elm's subscriptions are the model: a function of the state, not a call to start and
   one to stop, which a program can forget.
 - **An app and the page's JavaScript.** Some of a page is not the app's: an editor, a
-  worker, a library. `html.app_with_js(init, update, view, subs, from_js)` makes a program that
-  works with it, in both directions, each in a type of the program's own, which
+  worker, a library. The app's method `.js(from_js)` makes it work with it, in both directions, each in a type of the program's own, which
   `derives Json` (§13.6):
   - What the JavaScript is to do: the command `html.to_js(value)`. `std/html` hands
     the value to the page as JSON after the page is drawn (the builtin `dom_emit`), and
@@ -4181,8 +4184,8 @@ pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
     `send` throws with what `std/json` found wrong.
 
   `update` keeps no capabilities: it says what is to happen, and `std/html` does it after
-  drawing the page. `html.app` and `html.program` hear nothing (`send` throws). `ayu
-  screens` takes all three; for a program it starts from `init`'s state and leaves aside
+  drawing the page. An app without `.js` hears nothing (`send` throws). `ayu
+  screens` takes either; for a program it starts from `init`'s state and leaves aside
   the commands and what might be sent. *(later)* `ayu build` writing the two types for
   the JavaScript (a `.d.ts`).
 
@@ -4209,7 +4212,7 @@ pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
   }
 
   pub fn main() -> html.App[Bool, Msg] with Dom =
-    html.app_with_js((false, []), update, view, html.no_subs, from_js)
+    html.program((false, []), update, view).js(from_js)
   ```
 
   ```js
@@ -4226,7 +4229,7 @@ pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
   doing?", click button "add"`. An element is named as a person would name it: its
   `aria-label`, its text, or its `placeholder`. Pages are told apart by their HTML.
   `ayu screens examples/todo --text milk --depth 4` does it for an app whose `main` is
-  `html.app(state, update, view)` (or `html.program` or `html.app_with_js`, above:
+  `html.app(state, update, view)` (or `html.program`, with its methods, above:
   `html.screens_cmds`) and
   writes them out: `examples/todo-screens/index.html`
   draws every page with the steps to it, and `screens.txt` has a page in two lines (`screen
@@ -4467,7 +4470,7 @@ and sends the result back as a message. So the page's code never has `Net`: the 
 is:
 
 ```ayu later
-pub fn main() -> html.App[Model, Msg] with Dom = html.program(init, update, view, html.no_subs)
+pub fn main() -> html.App[Model, Msg] with Dom = html.program(init, update, view)
 ```
 
 A capability (a `Fetch`, once planned here) would say little. `update` and the

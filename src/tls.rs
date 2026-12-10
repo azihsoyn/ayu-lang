@@ -1,5 +1,6 @@
 //! TLS for the host's outgoing connections: the HTTP client's `https://`
-//! (SPEC §13.6, "TLS") and Postgres (SPEC §6.1, `sslmode`).
+//! (SPEC §13.6, "TLS") and Postgres (SPEC §6.1, `sslmode`); and for the
+//! connections a listener accepts inside it (`listener.accept_tls`).
 //!
 //! rustls on aws-lc-rs, with Mozilla's roots built in (webpki-roots): no
 //! cryptography of Ayu's own. TLS 1.2 and 1.3 only; the server's certificate
@@ -122,6 +123,47 @@ fn make(settings: Settings, alpn: Alpn) -> Result<ClientConfig, String> {
         Alpn::Postgres => b"postgresql".to_vec(),
     }];
     Ok(config)
+}
+
+/// Server configurations already made, by a hash of the chain and key.
+static SERVER_CONFIGS: LazyLock<Mutex<HashMap<[u8; 32], Arc<rustls::ServerConfig>>>> =
+    LazyLock::new(Mutex::default);
+
+/// The configuration of a server that shows the certificate chain `chain`
+/// (PEM, the server's own certificate first) and holds `key` (PEM), or why
+/// it cannot be made: the error never quotes the key. TLS 1.2 and 1.3, no
+/// client certificate asked for, ALPN `http/1.1` offered.
+pub fn server_config(chain: &str, key: &str) -> Result<Arc<rustls::ServerConfig>, String> {
+    let mut h = Sha256::new();
+    for part in [chain, key] {
+        h.update((part.len() as u64).to_le_bytes());
+        h.update(part.as_bytes());
+    }
+    let id: [u8; 32] = h.finalize().into();
+    if let Some(c) = SERVER_CONFIGS.lock().unwrap().get(&id) {
+        return Ok(c.clone());
+    }
+    let certs = certificates(chain, "accept_tls")?;
+    let key = PrivateKeyDer::from_pem_slice(key.as_bytes()).map_err(|_| {
+        "the key given to accept_tls is not a private key in PEM (PKCS #8, PKCS #1 or SEC 1)"
+            .to_string()
+    })?;
+    let mut config = rustls::ServerConfig::builder_with_provider(provider())
+        .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])
+        .map_err(|e| format!("TLS cannot be set up: {e}"))?
+        .with_no_client_auth()
+        .with_single_cert(certs, key)
+        .map_err(|_| {
+            "the key given to accept_tls does not fit its certificate (or the certificate is not X.509 v3, or the key names its curve by parameters, not by name)".to_string()
+        })?;
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    let made = Arc::new(config);
+    let mut configs = SERVER_CONFIGS.lock().unwrap();
+    if configs.len() >= KEPT {
+        configs.clear();
+    }
+    configs.insert(id, made.clone());
+    Ok(made)
 }
 
 /// The certificates in `pem`, at least one.

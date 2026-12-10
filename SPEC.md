@@ -2376,8 +2376,8 @@ http_chunk http_close http_finish http_open http_range http_send http_take http_
 is_open listen listen_on log_write monotonic_ns now_ns port print process_run process_take
 random_bits read read_bytes rsa_sign rsa_verify_sha256 secure_bits set_deadline
 signal_cancel_on_stop signal_close signal_listen signal_next sleep stdin_read stdin_take
-stdio_is_terminal trace_enable trace_flags trace_ratio trace_sample unique_now_ns write
-write_bytes
+stdio_is_terminal tls_accept trace_enable trace_flags trace_ratio trace_sample
+unique_now_ns write write_bytes
 ```
 
 ## 7. Contracts and proofs
@@ -3054,6 +3054,20 @@ or write still waiting then, and every one after it, fails with `read: the conne
 deadline passed` (or `write: ...`); `set_deadline(Duration.zero())` (or less) clears it. A server uses it for its
 time limits (a client slow to send its headers or body, an idle keep-alive connection).
 It returns `()`; on a closed connection it fails like any use of one.
+`server.accept_tls(chain, key)` accepts the next connection inside TLS (implemented): the
+server shows `chain` (PEM certificates, its own first) and proves it holds `key` (a
+`Secret[String]`, a PEM private key: PKCS #8, PKCS #1 or SEC 1). TLS 1.2 and 1.3, rustls on
+aws-lc-rs as for the client (§13.6, "TLS"), ALPN `http/1.1`, no client certificate asked
+for. The connection is a `Conn` like any other: `read` and `write` take and give
+plaintext, and `close` sends TLS's `close_notify`. The handshake is done on the
+connection's first read or write, in the task that serves it, so a slow or hostile client
+holds up that task alone and never the accepting loop; a handshake that fails is that
+read's or write's error (`TLS: ...`). A chain or key that does not read, or a key that
+does not fit the certificate, is `accept_tls`'s error at once, before it waits, and no
+error quotes the key. A configuration is made once for a chain and key and reused. A
+recording names the chain by a hash and holds nothing of the key. *(later)* Several
+certificates chosen by the name the client asks for (SNI), and certificates reloaded
+while the server runs.
 
 `std/http` moves the loop into the library: `http.serve(8080, handle)`, with `handle` a
 function from a `Request` to a `Response` (§13.6). A school keeps only its live tasks, so the list does not grow with finished requests. On
@@ -11607,8 +11621,9 @@ each module held to its own `[net]` and `[fs]` lists at run time (§12.5).
   builtins behind capabilities, until static linking with Rust (§10.2) can use the
   crates directly. The HTTP client is built, over HTTP/1.1, and TLS for outgoing
   connections: the client's `https://` (§13.6, "TLS") and Postgres (§6.1, `sslmode`),
-  verifying certificates always. Left: TLS for a server, and client certificates for
-  Postgres.
+  verifying certificates always, and a server's side at the socket:
+  `listener.accept_tls(chain, key)` (§6.1). Left: `std/http`'s server serving TLS
+  itself, and client certificates for Postgres.
 - **Services, for microservices**: a call to another service as a language feature.
   `pub service Billing { fn charge(req: Charge) -> Result[Receipt, String] requires ... }`
   declares one; the server and the client are generated from it. A function that calls

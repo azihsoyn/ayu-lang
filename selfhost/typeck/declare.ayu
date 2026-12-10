@@ -499,7 +499,7 @@ fn builtin_adts() -> Array[AdtDef] {
 
 // The names a program cannot give its own function.
 fn builtin_fns() -> List[String] = [
-  "print", "eprint", "process_run", "process_take", "signal_cancel_on_stop", "signal_close", "signal_listen", "signal_next", "stdin_read", "stdin_take", "stdio_is_terminal", "listen", "listen_on", "read_bytes", "write_bytes", "accept", "port", "is_open", "set_deadline", "close", "read", "write", "conn_mark", "conn_peer", "conn_unmark", "failed", "error",
+  "print", "eprint", "process_run", "process_take", "signal_cancel_on_stop", "signal_close", "signal_listen", "signal_next", "stdin_read", "stdin_take", "stdio_is_terminal", "listen", "listen_on", "read_bytes", "write_bytes", "accept", "tls_accept", "port", "is_open", "set_deadline", "close", "read", "write", "conn_mark", "conn_peer", "conn_unmark", "failed", "error",
   "dom_open", "dom_attr", "dom_on",
   "dom_text", "dom_close", "dom_commit", "dom_value", "dom_emit", "now_ns", "unique_now_ns", "monotonic_ns", "sleep", "random_bits", "secure_bits", "arg_count",
   "env_arg", "env_lookup", "env_list", "env_take", "fs_read", "fs_write", "file_exists", "fs_list", "fs_take", "fs_stat", "fs_chunk", "fs_range",

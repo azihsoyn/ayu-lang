@@ -252,12 +252,14 @@ fn fixed() -> Fixed {
   var i = 144
   while i < 256
     invariant 144 <= i && i <= 256 && lengths.len() == 320
+    invariant lengths.all(fn(l: Int) -> Bool { 0 <= l && l <= 15 })
   {
     lengths = lengths.set(i, 9)
     i = i + 1
   }
   while i < 280
     invariant 256 <= i && i <= 280 && lengths.len() == 320
+    invariant lengths.all(fn(l: Int) -> Bool { 0 <= l && l <= 15 })
   {
     lengths = lengths.set(i, 7)
     i = i + 1
@@ -265,6 +267,7 @@ fn fixed() -> Fixed {
   i = 288
   while i < 320
     invariant 288 <= i && i <= 320 && lengths.len() == 320
+    invariant lengths.all(fn(l: Int) -> Bool { 0 <= l && l <= 15 })
   {
     lengths = lengths.set(i, 5)
     i = i + 1
@@ -272,10 +275,10 @@ fn fixed() -> Fixed {
   Fixed {
     lit: codes(lengths, 0, 288, true).unwrap_or(no_codes()),
     dist: codes(lengths, 288, 32, true).unwrap_or(no_codes()),
-    length_from: [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258],
-    length_bits: [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0],
-    dist_from: [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577],
-    dist_bits: [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13],
+    length_from: length_from(),
+    length_bits: length_bits(),
+    dist_from: dist_from(),
+    dist_bits: dist_bits(),
   }
 }
 
@@ -289,11 +292,16 @@ fn no_codes() -> Codes = Codes { table: [0, 0], bits: 1 }
 // be, or fewer than fill it (bits that would mean nothing), which is let
 // through only for a code of one symbol of one bit, and that only where
 // `one_may` (a block with a single distance is written so).
-fn codes(lengths: Array[Int], from: Int, count: Int, one_may: Bool) -> Option[Codes] {
+fn codes(lengths: Array[Int], from: Int, count: Int, one_may: Bool) -> Option[Codes]
+  requires 0 <= from && 0 <= count && count <= 320 && from <= lengths.len() - count
+  requires lengths.all(fn(l: Int) -> Bool { 0 <= l && l <= 15 })
+{
   var counts = Array.filled(16, 0)
   var max = 0
   var i = 0
-  while i < count {
+  while i < count
+    invariant 0 <= i && i <= count && 0 <= max && max <= 15 && counts.len() == 16
+  {
     let l = lengths.at(from + i)
     if l > 0 {
       counts = counts.set(l, counts.at(l) + 1)
@@ -311,7 +319,12 @@ fn codes(lengths: Array[Int], from: Int, count: Int, one_may: Bool) -> Option[Co
   var left = 1
   var code = 0
   var l = 1
-  while l < 16 {
+  // (So `code + 2 * left` is 2 to the `l`.)
+  while l < 16
+    invariant 1 <= l && l <= 16 && 0 <= left && left <= 65536 && 0 <= code && code <= 65536
+    invariant code + 2 * left == 1.shift_left(l) && first.len() == 16
+    invariant first.all(fn(f: Int) -> Bool { 0 <= f && f <= 65536 })
+  {
     left = left * 2 - counts.at(l)
     if left < 0 {
       return None
@@ -326,7 +339,9 @@ fn codes(lengths: Array[Int], from: Int, count: Int, one_may: Bool) -> Option[Co
   let size = 1.shift_left(max)
   var table = Array.filled(size, 0)
   i = 0
-  while i < count {
+  while i < count
+    invariant 0 <= i && i <= count && first.len() == 16 && table.len() == size
+  {
     let len = lengths.at(from + i)
     if len > 0 {
       let c = first.at(len)
@@ -336,7 +351,9 @@ fn codes(lengths: Array[Int], from: Int, count: Int, one_may: Bool) -> Option[Co
       // whatever the bits after it.
       var at = backwards(c, len)
       let step = 1.shift_left(len)
-      while at < size {
+      while at < size
+        invariant 0 <= at && table.len() == size
+      {
         table = table.set(at, i * 16 + len)
         at = at + step
       }
@@ -347,11 +364,16 @@ fn codes(lengths: Array[Int], from: Int, count: Int, one_may: Bool) -> Option[Co
 }
 
 // The low `n` bits of `code`, the last first.
-fn backwards(code: Int, n: Int) -> Int {
+fn backwards(code: Int, n: Int) -> Int
+  requires 0 <= n && n <= 15
+  ensures 0 <= result && result < 1.shift_left(n)
+{
   var from = code
   var out = 0
   var k = 0
-  while k < n {
+  while k < n
+    invariant 0 <= k && k <= n && 0 <= out && out < 1.shift_left(k)
+  {
     out = out * 2 + from.bit_and(1)
     from = from.shift_right(1)
     k = k + 1
@@ -402,7 +424,7 @@ fn block_codes(data: Bytes, at: Int, bits: Int, held: Int) -> Result[Own, Error]
     invariant 0 <= i && 0 <= pos && 0 <= have && have <= 64 && of_lengths.len() == 19
   {
     while have <= 48 && pos < n
-      invariant 0 <= pos && 0 <= have && have <= 56
+      invariant 0 <= pos && 0 <= have && have <= 64
     {
       buf = buf.bit_or(data.at(pos).shift_left(have))
       pos = pos + 1
@@ -898,14 +920,40 @@ struct Writing {
   dist_lengths: Array[Int]
 }
 
+// The least length each length symbol (257 on) stands for.
+fn length_from() -> Array[Int]
+  ensures result.len() == 29 && result.all(fn(x: Int) -> Bool { 3 <= x && x <= 258 })
+  = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258]
+
+// How many more bits each length symbol takes.
+fn length_bits() -> Array[Int]
+  ensures result.len() == 29 && result.all(fn(x: Int) -> Bool { 0 <= x && x <= 5 })
+  = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0]
+
+// The least distance each distance symbol stands for.
+fn dist_from() -> Array[Int]
+  ensures result.len() == 30 && result.all(fn(x: Int) -> Bool { 1 <= x && x <= 24577 })
+  = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577]
+
+// How many more bits each distance symbol takes.
+fn dist_bits() -> Array[Int]
+  ensures result.len() == 30 && result.all(fn(x: Int) -> Bool { 0 <= x && x <= 13 })
+  = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13]
+
 fn writing() -> Writing {
   let fixed = fixed()
+  let length_from = length_from()
+  let length_bits = length_bits()
   var length_symbol = Array.filled(259, 0)
   var s = 0
-  while s < 29 {
-    var l = fixed.length_from.at(s)
-    let stop = if s == 28 { 259 } else { l + 1.shift_left(fixed.length_bits.at(s)) }
-    while l < stop && l < 259 {
+  while s < 29
+    invariant 0 <= s && length_symbol.len() == 259
+  {
+    var l = length_from.at(s)
+    let stop = if s == 28 { 259 } else { l + 1.shift_left(length_bits.at(s)) }
+    while l < stop && l < 259
+      invariant 0 <= l && length_symbol.len() == 259
+    {
       length_symbol = length_symbol.set(l, s)
       l = l + 1
     }
@@ -913,11 +961,18 @@ fn writing() -> Writing {
   }
   var near = Array.filled(256, 0)
   var far = Array.filled(256, 0)
+  let dist_from = dist_from()
+  let dist_bits = dist_bits()
   s = 0
-  while s < 30 {
-    var d = fixed.dist_from.at(s) - 1
-    let stop = d + 1.shift_left(fixed.dist_bits.at(s))
-    while d < stop {
+  while s < 30
+    invariant 0 <= s && near.len() == 256 && far.len() == 256
+  {
+    var d = dist_from.at(s) - 1
+    let stop = d + 1.shift_left(dist_bits.at(s))
+    // (At most 24576 + 8192: the farthest distance is 32768.)
+    while d < stop
+      invariant 0 <= d && d <= 32896 && stop <= 32768 && near.len() == 256 && far.len() == 256
+    {
       if d < 256 {
         near = near.set(d, s)
         d = d + 1
@@ -930,11 +985,17 @@ fn writing() -> Writing {
   }
   var lit_lengths = Array.filled(288, 8)
   var i = 144
-  while i < 256 {
+  while i < 256
+    invariant 144 <= i && i <= 256 && lit_lengths.len() == 288
+    invariant lit_lengths.all(fn(l: Int) -> Bool { 0 <= l && l <= 15 })
+  {
     lit_lengths = lit_lengths.set(i, 9)
     i = i + 1
   }
-  while i < 280 {
+  while i < 280
+    invariant 256 <= i && i <= 280 && lit_lengths.len() == 288
+    invariant lit_lengths.all(fn(l: Int) -> Bool { 0 <= l && l <= 15 })
+  {
     lit_lengths = lit_lengths.set(i, 7)
     i = i + 1
   }
@@ -1537,7 +1598,10 @@ fn code_lengths(counts: Array[Int], count: Int, limit: Int) -> Array[Int] {
 
 // The codes of the lengths `lengths`, numbered as `codes` numbers them, each
 // backwards: as its bits go into the bytes.
-fn written_codes(lengths: Array[Int], count: Int) -> Array[Int] {
+fn written_codes(lengths: Array[Int], count: Int) -> Array[Int]
+  requires 0 <= count && count <= 320 && count <= lengths.len()
+  requires lengths.all(fn(l: Int) -> Bool { 0 <= l && l <= 15 })
+{
   var of_length = Array.filled(16, 0)
   var i = 0
   while i < count {
@@ -1547,7 +1611,9 @@ fn written_codes(lengths: Array[Int], count: Int) -> Array[Int] {
   var first = Array.filled(16, 0)
   var code = 0
   var l = 1
-  while l < 16 {
+  while l < 16
+    invariant 1 <= l && l <= 16 && 0 <= code && code <= 1000000000 && code + 640 <= 1.shift_left(l) * 640 && first.len() == 16
+  {
     first = first.set(l, code)
     code = (code + of_length.at(l)) * 2
     l = l + 1

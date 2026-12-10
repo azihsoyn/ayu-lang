@@ -128,12 +128,18 @@ pub opaque enum Sub[M] {
   Every(Int, M)
   // A message when a key is pressed, wherever the focus is on the page.
   PageKey(String, M)
+  // The message made of the window's width and height, in CSS pixels: once
+  // when it starts, and after each change.
+  WindowSize(fn(Int, Int) -> M)
 }
 
+// Two `WindowSize` are compared, and shown, by the message each makes of a
+// size: a function itself has no equality.
 impl[M: Eq] Eq for Sub[M] {
   fn eq(self, other: Sub[M]) -> Bool = match (self, other) {
     (Every(a, x), Every(b, y)) => a == b && x == y
     (PageKey(a, x), PageKey(b, y)) => a == b && x == y
+    (WindowSize(f), WindowSize(g)) => f(640, 480) == g(640, 480) && f(1, 2) == g(1, 2)
     _ => false
   }
 }
@@ -142,6 +148,7 @@ impl[M: Show] Show for Sub[M] {
   fn to_string(self) -> String = match self {
     Every(ms, msg) => "Every(${ms}, ${msg})"
     PageKey(key, msg) => "PageKey(${key}, ${msg})"
+    WindowSize(f) => "WindowSize(${f(640, 480)} at 640×480)"
   }
 }
 
@@ -154,15 +161,35 @@ pub fn every[M](ms: Int, msg: M) -> Sub[M]
 // pressed anywhere on the page.
 pub fn page_key[M](key: String, msg: M) -> Sub[M] = PageKey(key, msg)
 
-// What the host is told to listen to: "every <ms>" or "key <key>".
+// The message `resized` makes of the window's width and height, in CSS
+// pixels: once when it starts, so a state can lay out for the window it is
+// in, and after each change. `html.window_size(Resized)` with a
+// `Resized(Int, Int)` message.
+pub fn window_size[M](resized: fn(Int, Int) -> M) -> Sub[M] = WindowSize(resized)
+
+// What the host is told to listen to: "every <ms>", "key <key>" or "size".
 fn heard[M](sub: Sub[M]) -> String = match sub {
   Every(ms, _) => "every ${ms}"
   PageKey(key, _) => "key ${key}"
+  WindowSize(_) => "size"
 }
 
-fn message[M](sub: Sub[M]) -> M = match sub {
-  Every(_, msg) => msg
-  PageKey(_, msg) => msg
+// The message of `sub`, if what the host said (`said`) is what it hears:
+// "every <ms>" and "key <key>" as `heard` says them, and "size <width>
+// <height>" for the window's size.
+fn hears[M](sub: Sub[M], said: String) -> Option[M] = match sub {
+  Every(_, msg) => if said == heard(sub) { Some(msg) } else { None }
+  PageKey(_, msg) => if said == heard(sub) { Some(msg) } else { None }
+  WindowSize(resized) => match said.split_once(" ") {
+    Some(("size", size)) => match size.split_once(" ") {
+      Some((w, h)) => match (w.to_int(), h.to_int()) {
+        (Some(width), Some(height)) => Some(resized(width, height))
+        _ => None
+      }
+      None => None
+    }
+    _ => None
+  }
 }
 
 // What an answer is: a success's body read as a `Res` (no body is `null`),
@@ -336,10 +363,13 @@ pub fn dispatch[S, M](app: App[S, M], handler: Int) -> App[S, M] with Dom {
   }
   if handler == -3 {
     let said = dom_value()
-    return match app.listening.find(fn(s: Sub[M]) -> Bool { heard(s) == said }) {
-      Some(s) => step(app, message(s))
-      None => app
+    for s in app.listening {
+      match hears(s, said) {
+        Some(msg) => return step(app, msg)
+        None => {}
+      }
     }
+    return app
   }
   match find(app.page, handler) {
     Ok(On(_, msg)) => step(app, msg)
@@ -523,12 +553,16 @@ pub fn screens_cmds[S, M](init: (S, Array[Cmd[M]]), update: fn(S, M) -> (S, Arra
       Some(f) => f(s)
       None => []
     }
-    listens.map(fn(sub: Sub[M]) -> (M, String) {
+    var steps: Array[(M, String)] = []
+    for sub in listens {
       match sub {
-        Every(ms, msg) => (msg, "wait ${ms} ms")
-        PageKey(key, msg) => (msg, "press ${key} on the page")
+        Every(ms, msg) => steps = steps.push((msg, "wait ${ms} ms"))
+        PageKey(key, msg) => steps = steps.push((msg, "press ${key} on the page"))
+        // A wide window and a phone's.
+        WindowSize(resized) => steps = steps.push((resized(1280, 800), "make the window 1280×800")).push((resized(390, 844), "make the window 390×844"))
       }
-    })
+    }
+    steps
   }, texts, depth)
 }
 

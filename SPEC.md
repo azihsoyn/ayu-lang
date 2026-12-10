@@ -2638,7 +2638,10 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
     compiler, so what `--verify` proves of them is the same in every program.
     `src/std/proved.txt` lists those checks (by function, kind, clause and position), each
     package under a hash of what its proofs rest on: its files, those of the standard
-    packages it imports, and the prelude. Every build, run, test and bench leaves them
+    packages it imports, and the parts of the prelude its functions reach through the
+    typed program's calls (named on the package's line, `prelude=...`; the declarations
+    of the prelude's types and traits always count, comments never), so a change to a
+    prelude function no package calls leaves the list as it is. Every build, run, test and bench leaves them
     out, as `ayu build --verify` would, so a loop invariant proved in `std/gzip` costs
     nothing at run time (decompressing a small stream 20,000 times: 0.80 s with the
     checks, 0.14 s without). A package whose sources no longer match its hash keeps all

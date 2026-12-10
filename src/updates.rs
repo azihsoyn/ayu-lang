@@ -357,7 +357,25 @@ impl Gen {
         let list_fn = self.closure(loops, &format!("Array[{item_ty}]"), &list_hole);
         let key_hole = self.hole(&kargs[0]);
         let key_fn = self.closure(&inner, "String", &format!("html.key_of({key_hole})"));
+        let first_hole = self.holes.len();
         let body = self.element(el, &inner, Some(&kargs[0]))?;
+        // A field the body reads only as `x == state.field` (x reading the
+        // element alone): when only it changes, only the elements whose `x`
+        // is its old or new value are worked out again.
+        let (join_bits, touched) = match self.join(first_hole, &inner) {
+            Some((field, x)) if loops.is_empty() => {
+                let hole = self.hole(&x);
+                let s = &self.state_type;
+                let at = self.fields.iter().position(|(n, _)| *n == field)?;
+                (
+                    1u64 << at,
+                    format!(
+                        "Some(fn(ayu_old: {s}, ayu_new: {s}, {var}: {item_ty}) -> Bool {{\n let ayu_x = {hole}\n ayu_x == ayu_old.{field} || ayu_x == ayu_new.{field}\n}})"
+                    ),
+                )
+            }
+            _ => (0, "None".to_string()),
+        };
         let bit = item_bit(inner.len());
         let items = 1u64 << (ITEMS + field_at);
         let same = if self.eq_types.contains(&item_ty) {
@@ -366,8 +384,57 @@ impl Gen {
             "None".to_string()
         };
         Some(format!(
-            "html.d_each({site}, {list_reads}, {items}, {bit}, {same}, {list_fn}, {key_fn}, {body})"
+            "html.d_each({site}, {list_reads}, {items}, {bit}, {same}, {join_bits}, {touched}, {list_fn}, {key_fn}, {body})"
         ))
+    }
+
+    /// The one field of the state the holes from `first` read, each time as
+    /// `x == state.field` with `x` reading only the innermost loop's element,
+    /// with that `x`.
+    fn join(&self, first: usize, loops: &[Loop]) -> Option<(String, Expr)> {
+        let bit = item_bit(loops.len());
+        let mut found: Vec<(String, Expr)> = Vec::new();
+        let mut other = false;
+        for h in &self.holes[first..] {
+            self.joins_in(h, loops, bit, &mut found, &mut other);
+        }
+        match found.as_slice() {
+            [one] if !other => Some(one.clone()),
+            _ => None,
+        }
+    }
+
+    fn joins_in(
+        &self,
+        e: &Expr,
+        loops: &[Loop],
+        bit: u64,
+        found: &mut Vec<(String, Expr)>,
+        other: &mut bool,
+    ) {
+        let field_of = |e: &Expr| match &e.kind {
+            ExprKind::Field(of, f) if matches!(&of.kind, ExprKind::Var(v) if *v == self.state) => {
+                Some(f.clone())
+            }
+            _ => None,
+        };
+        if let ExprKind::Binary(crate::ast::BinOp::Eq, a, b) = &e.kind {
+            for (x, s) in [(a, b), (b, a)] {
+                if let Some(f) = field_of(s)
+                    && self.reads(x, loops) == bit
+                {
+                    found.push((f, (**x).clone()));
+                    return;
+                }
+            }
+        }
+        if field_of(e).is_some() || matches!(&e.kind, ExprKind::Var(v) if *v == self.state) {
+            *other = true;
+            return;
+        }
+        for c in children(e) {
+            self.joins_in(c, loops, bit, found, other);
+        }
     }
 
     /// What the arm's value, `(state, commands)`, changes of the state.

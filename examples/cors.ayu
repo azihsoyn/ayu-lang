@@ -1,0 +1,205 @@
+// CORS with std/http: which other sites' pages may read this API.
+//
+//   ayu run examples/cors.ayu     then, in another terminal:
+//   curl -i localhost:8080/api/notes -H 'Origin: https://app.example.com'
+//   ayu test examples/cors.ayu
+
+import "std/http"
+
+// The app's own page, every customer's under `example.app`, and a
+// developer's machine.
+fn origins() -> Array[String] = ["https://app.example.com", "https://*.example.app", "http://localhost:5173"]
+
+fn routes(req: http.Request) -> http.Response {
+  let at = req.route(["GET /api/notes", "POST /api/notes"])
+  match at.pattern {
+    "GET /api/notes" => http.text(200, "[]\n")
+    "POST /api/notes" => http.empty(201).with_header("Location", "/api/notes/1")
+    _ => at.unmatched()
+  }
+}
+
+// The API, read by the pages of `policy`'s origins.
+fn app(policy: http.Cors) -> fn(http.Request) -> http.Response {
+  let cors = fn(req: http.Request, next: fn(http.Request) -> http.Response) -> http.Response { policy.apply(req, next) }
+  http.wrap(routes, [cors])
+}
+
+pub fn main() with Net, Spawn, Stdio {
+  match http.cors(origins()) {
+    Ok(policy) => match http.serve(8080, app(policy.credentials())) {
+      Ok(_) => {}
+      Err(why) => print(why)
+    }
+    Err(why) => print(why)
+  }
+}
+
+fn policy() -> http.Cors = match http.cors(origins()) {
+  Ok(c) => c
+  Err(_) => http.cors_any()
+}
+
+fn from(origin: String, req: http.Request) -> http.Request = req.with_header("Origin", origin)
+
+fn preflight(origin: String, method: String) -> http.Request =
+  from(origin, http.request("OPTIONS", "/api/notes")).with_header("Access-Control-Request-Method", method)
+
+fn values(res: http.Response, name: String) -> Array[String] =
+  res.headers.filter(fn(h: (String, String)) -> Bool { h.0 == name }).map(fn(h: (String, String)) -> String { h.1 })
+
+test "a response names the origin that may read it" {
+  let res = app(policy())(from("https://app.example.com", http.request("GET", "/api/notes")))
+  assert_eq(res.status, 200)
+  assert_eq(values(res, "Access-Control-Allow-Origin"), ["https://app.example.com"])
+  assert_eq(values(res, "Access-Control-Allow-Credentials"), [])
+  assert_eq(values(res, "Vary"), ["Origin"])
+}
+
+test "an origin that may not read gets the response without the headers" {
+  let res = app(policy())(from("https://other.example", http.request("GET", "/api/notes")))
+  // CORS opens and guards nothing: the handler ran.
+  assert_eq(res.status, 200)
+  assert_eq(values(res, "Access-Control-Allow-Origin"), [])
+  assert_eq(values(res, "Vary"), ["Origin"])
+}
+
+test "a request with no origin is answered as it was" {
+  let res = app(policy())(http.request("GET", "/api/notes"))
+  assert_eq(res.status, 200)
+  assert_eq(values(res, "Access-Control-Allow-Origin"), [])
+  // A cache must not give this answer to a page's request.
+  assert_eq(values(res, "Vary"), ["Origin"])
+}
+
+// Express and Go's mux answer an OPTIONS they have no route for with 404
+// or 405, and the browser reports a CORS failure.
+test "a preflight is answered here, not by the routes" {
+  let res = app(policy())(preflight("https://app.example.com", "POST"))
+  assert_eq(res.status, 204)
+  assert_eq(values(res, "Access-Control-Allow-Origin"), ["https://app.example.com"])
+  assert_eq(values(res, "Access-Control-Allow-Methods"), ["GET, HEAD, POST, PUT, PATCH, DELETE"])
+  assert_eq(values(res, "Access-Control-Allow-Headers"), ["Content-Type, Authorization"])
+  assert_eq(values(res, "Access-Control-Max-Age"), ["600"])
+  assert_eq(values(res, "Vary"), ["Access-Control-Request-Method, Access-Control-Request-Headers", "Origin"])
+  let refused = app(policy())(preflight("https://other.example", "POST"))
+  assert_eq(refused.status, 403)
+  assert_eq(values(refused, "Access-Control-Allow-Origin"), [])
+  // An OPTIONS that asks nothing of CORS is the routes' to answer.
+  assert_eq(app(policy())(from("https://app.example.com", http.request("OPTIONS", "/api/notes"))).status, 405)
+}
+
+test "what a policy says otherwise" {
+  let p = policy().credentials().methods(["GET", "POST"]).headers(["Content-Type", "X-Request-Id"]).expose(["Location"]).max_age(Duration.h(2))
+  let asked = app(p)(preflight("http://localhost:5173", "POST"))
+  assert_eq(values(asked, "Access-Control-Allow-Methods"), ["GET, POST"])
+  assert_eq(values(asked, "Access-Control-Allow-Headers"), ["Content-Type, X-Request-Id"])
+  assert_eq(values(asked, "Access-Control-Max-Age"), ["7200"])
+  assert_eq(values(asked, "Access-Control-Allow-Credentials"), ["true"])
+  let res = app(p)(from("http://localhost:5173", http.request("POST", "/api/notes")))
+  assert_eq(res.status, 201)
+  assert_eq(values(res, "Access-Control-Allow-Origin"), ["http://localhost:5173"])
+  assert_eq(values(res, "Access-Control-Allow-Credentials"), ["true"])
+  assert_eq(values(res, "Access-Control-Expose-Headers"), ["Location"])
+}
+
+// The classic: an origin matched by how its text ends or starts.
+test "an origin is compared whole" {
+  let p = policy()
+  for origin in ["https://app.example.com", "http://localhost:5173", "https://acme.example.app", "https://a-1.example.app"] {
+    assert_eq("${origin} ${p.allows(origin)}", "${origin} true")
+  }
+  let not = [
+    // Ends or starts like one that may.
+    "https://evilapp.example.com",
+    "https://app.example.com.evil.example",
+    "https://evilexample.app",
+    "https://example.app.evil.example",
+    // Another scheme or port.
+    "http://app.example.com",
+    "https://app.example.com:8443",
+    "http://localhost:5174",
+    "http://localhost",
+    "http://acme.example.app",
+    "https://acme.example.app:8443",
+    // `*` is one label: not none, not two.
+    "https://example.app",
+    "https://.example.app",
+    "https://a.b.example.app",
+    // Not what a browser sends, which is lower case with no path.
+    "https://APP.example.com",
+    "https://app.example.com/",
+    "https://app.example.com.",
+    "https://evil.example/.example.app",
+    "https://evil.example#.example.app",
+    "https://evil.example?.example.app",
+    "https://user@acme.example.app",
+    // A sandboxed frame of any site.
+    "null",
+    "",
+    "*",
+  ]
+  for origin in not {
+    assert_eq("${origin} ${p.allows(origin)}", "${origin} false")
+  }
+}
+
+fn refused(origin: String) -> String = match http.cors([origin]) {
+  Ok(_) => "taken"
+  Err(why) => why
+}
+
+test "what is not an origin is an error where the policy is made" {
+  assert_eq(refused("null"), "not an origin, which starts with https:// or http://: null")
+  assert_eq(refused("*"), "not an origin, which starts with https:// or http://: *")
+  assert_eq(refused("app.example.com"), "not an origin, which starts with https:// or http://: app.example.com")
+  assert_eq(refused("https://app.example.com/"), "not an origin, which is a scheme and a host in lower case, with no path: https://app.example.com/")
+  assert_eq(refused("https://App.example.com"), "not an origin, which is a scheme and a host in lower case, with no path: https://App.example.com")
+  assert_eq(refused("https://app.example.com:https"), "not an origin, whose port is a number and which has no path: https://app.example.com:https")
+  assert_eq(refused("https://app.example.com:443/x"), "not an origin, whose port is a number and which has no path: https://app.example.com:443/x")
+  // Every site of a whole top-level domain, or a `*` anywhere else.
+  assert_eq(refused("https://*.com"), "not origins, which are `*.` and a domain of two labels or more in lower case, with no path: https://*.com")
+  assert_eq(refused("https://*"), "not an origin, which is a scheme and a host in lower case, with no path: https://*")
+  assert_eq(refused("https://app.*.example.com"), "not an origin, which is a scheme and a host in lower case, with no path: https://app.*.example.com")
+  assert_eq(refused("https://*app.example.com"), "not an origin, which is a scheme and a host in lower case, with no path: https://*app.example.com")
+  assert_eq(refused("http://localhost:5173"), "taken")
+}
+
+test "every origin is * and does not vary" {
+  let res = app(http.cors_any())(from("https://other.example", http.request("GET", "/api/notes")))
+  assert_eq(values(res, "Access-Control-Allow-Origin"), ["*"])
+  assert_eq(values(res, "Access-Control-Allow-Credentials"), [])
+  assert_eq(values(res, "Vary"), [])
+}
+
+fn any_origin_with_credentials() -> Bool = http.cors_any().credentials().allows("https://other.example")
+
+fn a_week_of_preflight() -> Bool = http.cors_any().max_age(Duration.h(24 * 7)).allows("https://other.example")
+
+fn a_method_that_is_a_list() -> Bool = http.cors_any().methods(["GET, POST"]).allows("https://other.example")
+
+// Express's `cors({ origin: true, credentials: true })` answers every
+// site with the user's cookies. Here it is a broken `requires`.
+test "every origin with credentials is not made" with Spawn {
+  for t in [spawn any_origin_with_credentials(), spawn a_week_of_preflight(), spawn a_method_that_is_a_list()] {
+    match t.try_join() {
+      Ok(_) => assert(false)
+      Err(why) => assert(why.contains("requires"))
+    }
+  }
+}
+
+// A cache that keys on the URL alone gives one origin's answer to another
+// unless the response says it varies: beside what the handler said, not in
+// its place.
+test "Vary is added beside the handler's" {
+  let handler = fn(req: http.Request) -> http.Response { http.text(200, "").with_header("Vary", "Accept-Encoding") }
+  let res = policy().apply(from("https://app.example.com", http.request("GET", "/")), handler)
+  assert_eq(values(res, "Vary"), ["Accept-Encoding", "Origin"])
+}
+
+test "two origins in one request are none" {
+  let req = from("https://app.example.com", from("https://other.example", http.request("GET", "/api/notes")))
+  let res = app(policy())(req)
+  assert_eq(values(res, "Access-Control-Allow-Origin"), [])
+}

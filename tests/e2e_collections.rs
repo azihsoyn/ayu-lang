@@ -1631,7 +1631,7 @@ fn method_errors_list_every_method() {
     for (body, want) in [
         (
             "1.5.foo()",
-            "it has to_int(), floor(), ceil(), trunc(), sqrt(), abs(), min(y), max(y), to_radians(), to_degrees(), round(), sin(), cos(), tan(), asin(), acos(), atan(), atan2(x), exp(), ln(), log10(), log2(), pow(y), rem(y) and to_string()",
+            "it has to_int(), floor(), ceil(), trunc(), sqrt(), abs(), to_radians(), to_degrees(), round(), sin(), cos(), tan(), asin(), acos(), atan(), atan2(x), exp(), ln(), log10(), log2(), pow(y), rem(y) and to_string()",
         ),
         (
             "1.foo()",

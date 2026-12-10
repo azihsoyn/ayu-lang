@@ -445,7 +445,9 @@ nearest `Int`, Wasm's saturating conversion). `%` is `Int` only. Methods `floor(
 `max(y)`; `Float.pi()` and `Float.e()`, `to_radians()` and `to_degrees()`; `sin()`, `cos()`,
 `tan()`, `asin()`, `acos()`, `atan()`, `y.atan2(x)` (the order of C's `atan2(y, x)` and Go's
 `math.Atan2`), `exp()`, `ln()`, `log10()`, `log2()`, `pow(y)` and `rem(y)` (C's `fmod`: the
-sign of `x`, and NaN for `rem(0.0)`), with C99's edge cases (`(-0.0).pow(-1.0)` is `-inf`,
+sign of `x`, and NaN for `rem(0.0)`), `min(y)` and `max(y)` IEEE 754's (Wasm's `f64.min`
+and `f64.max`: a NaN on either side gives NaN, and `-0.0` is less than `0.0`; `Float`'s
+`Ord` has them, so a generic `T: Ord` gets the same), with C99's edge cases (`(-0.0).pow(-1.0)` is `-inf`,
 NaN to the power `0.0` is `1.0`, `(-8.0).pow(1.0 / 3.0)` is NaN). These are written in Ayu in the
 prelude, ported from musl's (fdlibm's, and Arm's for `exp`, `ln`, `log2` and `pow`), so
 every host gives the same bits. `==` is IEEE equality (NaN is not equal to itself).

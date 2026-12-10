@@ -7,7 +7,8 @@ time, so the site follows the language as `SPEC.md`, `README.md` and the example
 
 | Pages | Made from |
 | --- | --- |
-| Introduction, the language at a glance, how the compiler works | `README.md` |
+| Introduction | `README.md` |
+| The language at a glance, how the compiler works | `docs/language.md`, `docs/internals.md`; the README's sections of those names where the files are not there |
 | Specification, one page per section | `SPEC.md`, cut at its `##` and `###` headings; `§7.3` becomes a link |
 | Tour, one page per lesson | `tour/`: a lesson's leading comment is its text, the rest its program |
 | Examples, one page per program | `examples/` |
@@ -49,6 +50,11 @@ pub fn main() with Stdio {
   is built, `site/playground/test.mjs` runs the lessons again as the page does. So a lesson
   cannot fall behind the language unnoticed.
 - A lesson that needs what a page lacks (`Fs`, `Net`) is shown as plain code.
+- At the top of each lesson, the tour's navigation links the lessons before and after,
+  lists them all, and marks those the reader has done: run in the page, or read when the
+  program cannot run there. It is an Ayu app, [`lessons/`](lessons), told the lessons by
+  `playground/lessons.json` (which the generator writes) and keeping what was done in the
+  browser's storage.
 
 ## The playground
 
@@ -73,11 +79,12 @@ Programs on the site run in the reader's browser, with the real compiler:
   an editor with a Run button, and a Test button when the program has `test` blocks. The generator marks the examples whose capabilities a page
   has (`Stdio`, `Random`, `Clock`, `Spawn`).
 - The bar under each editor (Run, Test, Reset, the examples, what the last run did) is an
-  Ayu app, [`controls/`](controls), made with `html.app_with_js` (SPEC §10.4).
+  Ayu app, [`controls/`](controls), made with `html.program(...).js(...)` (SPEC §10.4).
   - It decides what the bar offers and says. What it asks the page to do is a `ToPage`
     (`Run`, `Reset`, `Example`), and what `theme/playground.js` tells it is a `FromPage`
     (`Edited`, `Done`, ...): two enums of its own, sent as JSON.
-  - `site/build.sh` builds it with `ayu build --target web`.
+  - `site/build.sh` builds it with `ayu build --target web`, and the tour's navigation
+    (`lessons/`) the same way.
   - CI runs its tests and lints it.
   - The editor, the worker and the output stay in JavaScript.
 

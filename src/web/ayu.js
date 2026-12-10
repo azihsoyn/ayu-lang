@@ -39,8 +39,8 @@
 // own server with `fetch` (the `fetch` option, for a test), and hands the
 // app the answer; and `html.to_js` hands a value, as JSON, to the
 // `onEmit(message, app)` option. What an app's state listens to (`html.every`,
-// `html.page_key`) runs while the state says so. An app made with
-// `html.app_with_js` also hears from the page's JavaScript: `app.send(message)`
+// `html.page_key`) runs while the state says so. An app given
+// `.js(from_js)` also hears from the page's JavaScript: `app.send(message)`
 // hands it a value that must read as its type, or `send` throws.
 
 /** A failure of the Ayu program, as opposed to a bug in the loader. */

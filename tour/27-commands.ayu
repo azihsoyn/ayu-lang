@@ -6,9 +6,8 @@
 // `msg` after so many milliseconds. `[]` is nothing to do, and `[a, b]` is
 // both.
 //
-// `main` uses `html.program(init, update, view, subs)`: `init` is the first
-// state, with what to do once it is shown. `subs` is the next lesson; this
-// app listens to nothing, `html.no_subs`.
+// `main` uses `html.program(init, update, view)`: `init` is the first
+// state, with what to do once it is shown.
 //
 // Press **Run**, then **Start**. A command is a value, so the test checks
 // what `update` asked for without waiting a second.
@@ -36,7 +35,7 @@ fn view(left: Int) -> html.Html[Msg] =
     html.button([html.on_click(Start)], [html.text("Start")]),
   ])
 
-pub fn main() -> html.App[Int, Msg] with Dom = html.program((0, []), update, view, html.no_subs)
+pub fn main() -> html.App[Int, Msg] with Dom = html.program((0, []), update, view)
 
 test "a start counts down, a second at a time" {
   let (left, cmds) = update(0, Start)

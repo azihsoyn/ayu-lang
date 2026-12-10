@@ -10,7 +10,7 @@
 // under the editor, and the page's events are sent back to it.
 //
 // The bar under an editor (Run, Test, Reset, the examples, what the last run
-// did) is itself an Ayu app, site/controls, made with `html.app_with_js`:
+// did) is itself an Ayu app, site/controls, made with `html.program(...).js(...)`:
 // it decides what the bar offers and says, and emits what this script is to
 // do; this script tells it what happened. The tour's navigation is another,
 // site/lessons.

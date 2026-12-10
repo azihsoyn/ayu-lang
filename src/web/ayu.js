@@ -359,7 +359,23 @@ export function setDebug(instance, debug) {
  */
 export function hostImports(print = console.log, view = null, eprint = console.error) {
   const host = { memory: null, imports: null };
-  const str = (ptr) => readString(host.memory, ptr);
+  // A string literal (its reference count, before it, is negative) never
+  // changes and is never freed: it is read once.
+  const literals = new Map();
+  let view32 = null;
+  const str = (ptr) => {
+    const buffer = host.memory.buffer;
+    if (view32?.buffer !== buffer) view32 = new DataView(buffer);
+    if (ptr >= 4 && view32.getInt32(ptr - 4, true) < 0) {
+      let s = literals.get(ptr);
+      if (s === undefined) {
+        s = readString(host.memory, ptr);
+        literals.set(ptr, s);
+      }
+      return s;
+    }
+    return readString(host.memory, ptr);
+  };
   // The page being described: a stack of open elements.
   let stack = [{ children: [] }];
   const top = () => stack[stack.length - 1];

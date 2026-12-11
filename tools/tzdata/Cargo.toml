@@ -1,0 +1,14 @@
+[package]
+name = "ayu-tzdata"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Writes src/tzdata/zones.bin, the time zones Ayu bundles, from the IANA Time Zone Database"
+
+[dependencies]
+# The IANA Time Zone Database compiled to TZif, its version pinned by Cargo.lock.
+jiff-tzdb = "=1.0.0"
+
+[dev-dependencies]
+# Another reading of the same database, to check this one against.
+jiff = { version = "0.2", default-features = false, features = ["std", "tz-system", "tzdb-bundle-always"] }

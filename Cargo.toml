@@ -12,7 +12,7 @@ default-run = "ayu"
 # others are `cargo run -p ayu-site-gen`, `cargo build -p ayu-playground --target
 # wasm32-unknown-unknown` and `cargo run --release -p ayu-bench`.
 [workspace]
-members = [".", "site/gen", "site/playground", "bench"]
+members = [".", "site/gen", "site/playground", "bench", "tools/tzdata"]
 default-members = ["."]
 
 [features]

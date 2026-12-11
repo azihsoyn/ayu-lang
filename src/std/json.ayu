@@ -1591,6 +1591,36 @@ impl FromJson for Time {
   }
 }
 
+// A Date is written as `"2026-12-31"`, and a DateTime as
+// `"2026-12-31T09:00:00"` (no offset: one with an offset is a Time).
+impl ToJson for Date {
+  fn to_json(self) -> Value = String(self.to_string())
+}
+
+impl FromJson for Date {
+  fn from_json(v: Value) -> Result[Date, Error] = match v {
+    String(s) => match Date.parse(s) {
+      Ok(d) => Ok(d)
+      Err(e) => error(e)
+    }
+    other => expected("a Date as a string (such as \"2026-12-31\")", other)
+  }
+}
+
+impl ToJson for DateTime {
+  fn to_json(self) -> Value = String(self.to_string())
+}
+
+impl FromJson for DateTime {
+  fn from_json(v: Value) -> Result[DateTime, Error] = match v {
+    String(s) => match DateTime.parse(s) {
+      Ok(d) => Ok(d)
+      Err(e) => error(e)
+    }
+    other => expected("a DateTime as a string (such as \"2026-12-31T09:00:00\")", other)
+  }
+}
+
 // A Time whose JSON is whole seconds since 1970-01-01T00:00:00Z
 // (`1767225600`), as Unix and JWT's `exp` count them: a field of this type
 // says so where `Time` would be RFC 3339. `t.0` is the Time; what is

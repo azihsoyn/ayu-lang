@@ -206,7 +206,7 @@ const ARR_MAX: i64 = 1 << 28;
 /// String layout: `[0] len (bytes) | [4..] UTF-8 bytes`.
 const STR_LEN: u32 = 0;
 const STR_BYTES: u32 = 4;
-const STR_HELPERS: [&str; 18] = [
+const STR_HELPERS: [&str; 19] = [
     "ayu.str_concat",
     "ayu.str_eq",
     "ayu.int_to_str",
@@ -225,8 +225,11 @@ const STR_HELPERS: [&str; 18] = [
     "ayu.str_case",
     "ayu.str_split",
     "ayu.str_append_short",
+    "ayu.str_find_borrowed",
 ];
 const STR_CONCAT: u32 = 0;
+/// `ayu.str_find` that drops neither string (see [`StrOp::Find`]'s reads).
+const STR_FIND_BORROWED: u32 = 18;
 /// The length from which a string that is appended to gets room to grow
 /// (see [`str_concat_function`]). Below it, copying is cheap, and most
 /// strings made of two or three parts stay as long as their text.
@@ -284,6 +287,9 @@ pub const TASK_DEADLINE: u32 = 56;
 /// one), and what [`FAILURES`] was when it last did.
 const TASK_BUDGET: u32 = 52;
 const TASK_SEEN: u32 = 64;
+/// An i32: the log level of the thread that spawned it (SPEC §6.1), which
+/// the task starts with, in a module that logs.
+const TASK_LOG: u32 = 68;
 const TASK_ARGS: u32 = 72;
 /// A school walks its list at least once in this many spawns.
 const PRUNE_EVERY: i32 = 16;
@@ -376,6 +382,9 @@ pub const DEBUG_EXPORT: &str = "ayu_debug";
 /// the last global. No import and no capability: a function that reads it
 /// stays pure.
 pub const HASH_SEED_EXPORT: &str = "ayu_hash_seed";
+/// The log level outside every call of a function that says `Log`: above
+/// every level, so nothing is written (SPEC §6.1).
+const LOG_NONE: i32 = 4;
 /// The hash seed of an instance the host has not set: any value works, as
 /// nothing the program computes depends on it, and it is not 0, so that a
 /// hash that multiplies by it does not lose its input.
@@ -730,6 +739,18 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             + if bench.is_some() { 3 } else { 0 }
             + u32::from(debug.is_some())
     });
+    // The level from which the task writes logs (SPEC §6.1), after that, if
+    // code logs or says `Log`: 4 (none) until a function that says `Log`
+    // is called.
+    let log_global = live_funcs()
+        .any(|f| f.log_level.is_some() || reads_log_level(f))
+        .then(|| {
+            task_global(options.trace)
+                + if threaded { 2 } else { 0 }
+                + if bench.is_some() { 3 } else { 0 }
+                + u32::from(debug.is_some())
+                + u32::from(hash_seed.is_some())
+        });
     // `extern` functions (§10.1): one import each, called from the
     // function in place of a body.
     let mut extern_imports: HashMap<usize, u32> = HashMap::new();
@@ -790,7 +811,8 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             });
         }
     }
-    let strings = Strings::collect(program, &idle);
+    let strings = Strings::collect(program, &live, &idle);
+    let used_sites = std::cell::RefCell::new(HashSet::new());
     let str_base = alloc_index + 1 + helper_count;
     let str_count = if strings.used {
         STR_HELPERS.len() as u32
@@ -799,7 +821,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
     };
     // Reference counting (SPEC §9). With threads, counts change atomically.
     let rc_base = str_base + str_count;
-    let rc = Some(RcPlan::new(program, rc_base, threaded)).filter(|r| !r.order.is_empty());
+    let rc = Some(RcPlan::new(program, &live, rc_base, threaded)).filter(|r| !r.order.is_empty());
     let rc_count = rc.as_ref().map_or(0, |r| r.function_count());
     // Functions that return a `Result` or an `Option` without its cell.
     // Not those something else calls: the host (exports, tests), a thread's
@@ -852,12 +874,17 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         .iter()
         .map(|f| f.borrowed.iter().take(f.params.len()).copied().collect())
         .collect();
-    // With trace points every call is a span, so none is left out.
+    // With trace points every call is a span, so none is left out; nor is a
+    // function that says `Log`, whose call sets the log level.
     let inline: Vec<bool> = program
         .funcs
         .iter()
         .enumerate()
-        .map(|(i, f)| !options.trace && inlinable(f, i, unboxed[i]))
+        .map(|(i, f)| {
+            !options.trace
+                && (f.log_level.is_none() || log_global.is_none())
+                && inlinable(f, i, unboxed[i])
+        })
         .collect();
     // The types of the blocks that hold such a body where it returns
     // without a cell: no parameters, and the tag and one or two fields.
@@ -940,6 +967,8 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         bench,
         debug,
         hash_seed,
+        log_global,
+        log_scope: None,
         types: &program.types,
         import_count,
         alloc_index,
@@ -951,6 +980,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         wake_all,
         spawn_targets: &spawn_targets,
         strings: &strings,
+        used_sites: &used_sites,
         str_base,
         why: None,
         unboxed: &unboxed,
@@ -1139,6 +1169,12 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         // The object a reference is added to, where that is written out.
         let dup_scratch = wasm_params as u32 + locals.iter().map(|(n, _)| n).sum::<u32>();
         locals.push((1, ValType::I32));
+        // A function that says `Log`: where its caller's log level waits.
+        let log_scope = log_global.and(f.log_level).map(|level| {
+            let saved = wasm_params as u32 + locals.iter().map(|(n, _)| n).sum::<u32>();
+            locals.push((1, ValType::I32));
+            (saved, level)
+        });
         let owners = &all_owners[i];
         let fn_site = if trace.is_some() {
             sites.push(Site {
@@ -1187,6 +1223,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             closures: known.closures.get(i),
             called: called.map(|(k, c)| (k, import_count + c as u32)),
             called_fn: called.map(|(_, c)| c),
+            log_scope,
             ..base
         };
         // `map` over Floats with a closure of Float arithmetic: two
@@ -1209,6 +1246,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         {
             let mut sink = func.instructions();
             ctx.trace_point(&mut sink, true);
+            ctx.log_enter(&mut sink);
             ctx.why_enter(&mut sink, f);
             for (site, cond) in &f.requires {
                 ctx.check(&mut sink, *site, cond);
@@ -1274,6 +1312,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
                     // The outer function traces the call; returns in the body must not.
                     let ctx = Ctx {
                         fn_site: 0,
+                        log_scope: None,
                         why: ctx.why.map(|w| WhyCtx { exit: false, ..w }),
                         ..ctx
                     };
@@ -1291,6 +1330,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             }
             if !unboxed[i] {
                 ctx.drop_owners(&mut sink);
+                ctx.log_leave(&mut sink);
                 ctx.trace_point(&mut sink, false);
                 ctx.why_exit(&mut sink);
             }
@@ -1403,6 +1443,12 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
                 &[Types::STRING, Types::STRING, Types::INT, Types::BOOL],
                 Types::STRING,
             ),
+            // find_borrowed
+            add_type(
+                &mut types,
+                &[Types::STRING, Types::STRING, Types::INT],
+                Types::INT,
+            ),
         ];
         let drop_str = rc.as_ref().map(|r| r.drop_index(Types::STRING));
         let slice = str_base + str_op_index(StrOp::Slice);
@@ -1430,6 +1476,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             str_case_function(alloc_index, drop_str),
             str_split_function(alloc_index, drop_str),
             str_append_short_function(str_base + STR_CONCAT, rc.is_some(), threaded),
+            str_find_function(None),
         ];
         for (ty, body) in tys.into_iter().zip(bodies.iter()) {
             functions.function(ty);
@@ -1523,12 +1570,13 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
 
     // The name section: debuggers, profilers (perf maps, browser devtools) and
     // Wasm backtraces show these names instead of function indices.
-    let mut names = NameMap::new();
-    let mut index = 0;
-    let mut name = |n: &str| {
-        names.append(index, n);
-        index += 1;
+    let names = std::cell::RefCell::new(NameMap::new());
+    let index = std::cell::Cell::new(0);
+    let name = |n: &str| {
+        names.borrow_mut().append(index.get(), n);
+        index.set(index.get() + 1);
     };
+    let skip = || index.set(index.get() + 1);
     for b in &used_builtins {
         name(&format!("{}.{}", b.import_module(), b.name()));
     }
@@ -1562,8 +1610,13 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             name(&format!("{module}.{n}"));
         }
     }
-    for f in &program.funcs {
-        name(&f.name);
+    for (f, l) in program.funcs.iter().zip(&live) {
+        // A function nothing calls is not named: its body is never run.
+        if *l {
+            name(&f.name);
+        } else {
+            skip();
+        }
     }
     name("ayu.alloc");
     if threaded {
@@ -1601,7 +1654,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         name("wasi_thread_start");
     }
     let mut name_section = NameSection::new();
-    name_section.functions(&names);
+    name_section.functions(&names.into_inner());
 
     // Enough pages for the static data: a program with many literals has
     // more than one page of it.
@@ -1727,6 +1780,16 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         );
         exports.export(HASH_SEED_EXPORT, ExportKind::Global, g);
     }
+    if log_global.is_some() {
+        globals.global(
+            GlobalType {
+                val_type: ValType::I32,
+                mutable: true,
+                shared: false,
+            },
+            &ConstExpr::i32_const(LOG_NONE),
+        );
+    }
     exports.export("ayu_fail", ExportKind::Global, FAIL_SITE);
     exports.export("ayu_fail_left", ExportKind::Global, FAIL_VALUES[0]);
     exports.export("ayu_fail_right", ExportKind::Global, FAIL_VALUES[1]);
@@ -1795,6 +1858,14 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         module.section(&data);
     }
     module.section(&name_section);
+    // Of the program's sites, those no code written uses are idle too: the
+    // sites of functions not compiled, and of checks left out.
+    let used = used_sites.into_inner();
+    for id in 1..=program.sites.len() as u32 {
+        if !used.contains(&id) {
+            idle.insert(id);
+        }
+    }
     if (1..=sites.len() as u32).any(|id| !idle.contains(&id)) {
         module.section(&CustomSection {
             name: SITES_SECTION.into(),
@@ -3951,6 +4022,9 @@ struct Ctx<'a> {
     /// The `call_indirect` type of each closure type that is called.
     closure_types: &'a HashMap<Ty, u32>,
     strings: &'a Strings,
+    /// The sites the code written so far can fail at:
+    /// `ayu:sites` describes only those.
+    used_sites: &'a std::cell::RefCell<HashSet<u32>>,
     /// Index of the first string helper (see [`STR_HELPERS`]).
     str_base: u32,
     types: &'a Types,
@@ -3988,6 +4062,11 @@ struct Ctx<'a> {
     debug: Option<u32>,
     /// The global `ayu_hash_seed`, in a module that reads it.
     hash_seed: Option<u32>,
+    /// The task's log level (`log_level()`), in a module that logs.
+    log_global: Option<u32>,
+    /// In a function that says `Log`: the local that keeps its caller's
+    /// level, which every way out puts back, and its own level.
+    log_scope: Option<(u32, u8)>,
     /// Inside a `match` arm that may reuse its scrutinee: the reuse local and
     /// the size of an object that fits in its memory.
     reuse: Option<(u32, u32)>,
@@ -4442,6 +4521,10 @@ impl Ctx<'_> {
                 .i64_load(mem(TASK_DEADLINE, 3))
                 .global_set(self.deadline_global());
         }
+        if let Some(g) = self.log_global {
+            // It logs as the call that spawned it would.
+            s.local_get(task).i32_load(mem(TASK_LOG, 2)).global_set(g);
+        }
         // A failure in the task is caught here and recorded for `join`.
         s.block(BlockType::Empty);
         s.try_table(
@@ -4519,6 +4602,36 @@ impl Ctx<'_> {
         }
     }
 
+    /// In a function that says `Log`: keeps the caller's log level and
+    /// narrows it to the function's (SPEC §6.1). Outside every such call the
+    /// level is [`LOG_NONE`], and the first one sets its own; inside one, a
+    /// call never widens what its caller writes.
+    fn log_enter(&self, s: &mut InstructionSink<'_>) {
+        let (Some(g), Some((saved, level))) = (self.log_global, self.log_scope) else {
+            return;
+        };
+        let level = i32::from(level);
+        s.global_get(g).local_set(saved);
+        // The function's level where there was none, else the higher.
+        s.i32_const(level);
+        s.local_get(saved)
+            .i32_const(level)
+            .local_get(saved)
+            .i32_const(level)
+            .i32_gt_s()
+            .select();
+        s.local_get(saved).i32_const(LOG_NONE).i32_eq().select();
+        s.global_set(g);
+    }
+
+    /// Puts back the caller's log level, on a way out of a function that
+    /// says `Log`. Leaves the operand stack as it was.
+    fn log_leave(&self, s: &mut InstructionSink<'_>) {
+        if let (Some(g), Some((saved, _))) = (self.log_global, self.log_scope) {
+            s.local_get(saved).global_set(g);
+        }
+    }
+
     /// Calls `ayu:trace.enter` (or `exit`) if the host turned tracing on
     /// and the program has not turned it off.
     /// Leaves the operand stack as it was, so it can follow a return value.
@@ -4544,7 +4657,11 @@ impl Ctx<'_> {
     /// The site of the `kind` check of the arithmetic `e`, if it has one: an
     /// operation the range analysis proved has none.
     fn arith_site(&self, kind: SiteKind, e: &TExpr) -> Option<u32> {
-        arith_site(self.arith, self.ranges, kind, e)
+        let site = arith_site(self.arith, self.ranges, kind, e);
+        if let Some(site) = site {
+            self.site(site);
+        }
+        site
     }
 
     /// `l / r` or `l % r` on Ints: a divisor of 0 fails at the division's
@@ -4770,6 +4887,7 @@ impl Ctx<'_> {
 
     /// Records `site` as the failure and traps.
     fn fail(&self, s: &mut InstructionSink<'_>, site: u32) {
+        self.site(site);
         s.i32_const(site as i32);
         if self.threaded {
             s.call(self.helper(FAIL));
@@ -4777,6 +4895,11 @@ impl Ctx<'_> {
             s.global_set(FAIL_SITE);
         }
         s.unreachable();
+    }
+
+    /// Notes that the code uses `site` (see `used_sites`).
+    fn site(&self, site: u32) {
+        self.used_sites.borrow_mut().insert(site);
     }
 
     fn helper(&self, h: u32) -> u32 {
@@ -6949,13 +7072,31 @@ impl Ctx<'_> {
                     self.drop_value(s, args[0].ty);
                 }
             }
+            // `s.find(p)` (and `contains`) only reads: as with `==`, a side
+            // that is a variable, a field of one or a literal is read where
+            // it is, and any other is a string this owns, dropped after.
+            TExprKind::StrOp(StrOp::Find, args) => {
+                let (a, b) = (self.rc_scratch, self.rc_scratch + 1);
+                let own_l = self.read_string(s, &args[0], Some(&args[1]));
+                let own_r = self.read_string(s, &args[1], None);
+                if own_l || own_r {
+                    s.local_set(b).local_tee(a).local_get(b);
+                }
+                // It searches from an offset: here, the start.
+                s.i64_const(0);
+                s.call(self.str_base + STR_FIND_BORROWED);
+                if own_l {
+                    s.local_get(a);
+                    self.drop_value(s, args[0].ty);
+                }
+                if own_r {
+                    s.local_get(b);
+                    self.drop_value(s, args[1].ty);
+                }
+            }
             TExprKind::StrOp(op, args) => {
                 for a in args {
                     self.expr(s, a);
-                }
-                if *op == StrOp::Find {
-                    // `ayu.str_find` searches from an offset: here, the start.
-                    s.i64_const(0);
                 }
                 s.call(self.str_base + str_op_index(*op));
             }
@@ -7448,6 +7589,9 @@ impl Ctx<'_> {
                     s.local_get(tmp)
                         .global_get(self.deadline_global())
                         .i64_store(mem(TASK_DEADLINE, 3));
+                }
+                if let Some(g) = self.log_global {
+                    s.local_get(tmp).global_get(g).i32_store(mem(TASK_LOG, 2));
                 }
                 s.local_get(tmp)
                     .i32_const(case as i32)
@@ -8003,6 +8147,10 @@ impl Ctx<'_> {
             TExprKind::HashSeed => {
                 s.global_get(self.hash_seed.expect("the module has the hash seed"));
             }
+            TExprKind::LogLevel => {
+                s.global_get(self.log_global.expect("the module has the log level"))
+                    .i64_extend_i32_s();
+            }
             TExprKind::Cancelled(idle) => {
                 if self.threaded {
                     // A loop that only checks `cancelled()` must let the
@@ -8123,6 +8271,7 @@ impl Ctx<'_> {
                     self.end_school(s, self.scratch, ty);
                 }
                 self.drop_owners(s);
+                self.log_leave(s);
                 self.trace_point(s, false);
                 if self.why.is_some_and(|w| w.exit) {
                     self.why_exit(s);
@@ -8932,6 +9081,7 @@ impl Ctx<'_> {
                     }
                     (None, _) => {
                         self.drop_owners(s);
+                        self.log_leave(s);
                         self.trace_point(s, false);
                         s.return_();
                     }
@@ -9928,6 +10078,7 @@ fn uses_builtin(e: &TExpr, b: Builtin) -> bool {
         | TExprKind::Cancelled(_)
         | TExprKind::DebugOutput
         | TExprKind::HashSeed
+        | TExprKind::LogLevel
         | TExprKind::Hole(_) => false,
         TExprKind::SetLocal(_, x)
         | TExprKind::Unary(_, x)
@@ -9992,6 +10143,16 @@ fn reads_debug(e: &TExpr) -> bool {
     let mut found = matches!(e.kind, TExprKind::DebugOutput);
     crate::typeck::for_each_child_ref(e, &mut |c| found = found || reads_debug(c));
     found
+}
+
+/// Whether `f` reads the task's log level (`log_level()`).
+fn reads_log_level(f: &TFunc) -> bool {
+    fn reads(e: &TExpr) -> bool {
+        let mut found = matches!(e.kind, TExprKind::LogLevel);
+        crate::typeck::for_each_child_ref(e, &mut |c| found = found || reads(c));
+        found
+    }
+    reads(&f.body)
 }
 
 /// Whether `f` reads the run's hash seed (`hash_seed()`), in its body or
@@ -10122,7 +10283,7 @@ struct Strings {
 }
 
 impl Strings {
-    fn collect(program: &TProgram, idle: &HashSet<u32>) -> Strings {
+    fn collect(program: &TProgram, live: &[bool], idle: &HashSet<u32>) -> Strings {
         let mut texts: Vec<String> = Vec::new();
         let mut used = false;
         let mut tags: std::collections::BTreeSet<Option<i32>> = Default::default();
@@ -10173,7 +10334,17 @@ impl Strings {
             }
             crate::typeck::for_each_child_ref(e, &mut |c| walk(c, texts, used, tags));
         }
-        for f in &program.funcs {
+        // Only the functions compiled: a function nothing calls has a body
+        // that is never run, and its texts would only make the module larger.
+        let live_funcs = || {
+            program
+                .funcs
+                .iter()
+                .zip(live)
+                .filter(|(_, l)| **l)
+                .map(|(f, _)| f)
+        };
+        for f in live_funcs() {
             // A call that returns a `None` without its cell puts this one
             // in its place.
             let variants =
@@ -10195,11 +10366,8 @@ impl Strings {
             crate::typeck::for_each_child_ref(e, &mut |c| found |= handles_failures(c));
             found
         }
-        let failure_texts: Option<Vec<String>> = program
-            .funcs
-            .iter()
-            .any(|f| handles_failures(&f.body))
-            .then(|| {
+        let failure_texts: Option<Vec<String>> =
+            live_funcs().any(|f| handles_failures(&f.body)).then(|| {
                 std::iter::once(
                     "the task stopped on a Wasm trap (such as running out of stack)".to_string(),
                 )
@@ -12996,7 +13164,7 @@ struct RcPlan {
 }
 
 impl RcPlan {
-    fn new(program: &TProgram, base: u32, atomic: bool) -> RcPlan {
+    fn new(program: &TProgram, live: &[bool], base: u32, atomic: bool) -> RcPlan {
         let mut types = program.types.clone();
         let mut order = Vec::new();
         let mut seen = std::collections::HashSet::new();
@@ -13026,7 +13194,9 @@ impl RcPlan {
             }
             for_each_child_ref(e, &mut |c| walk(c, work, captures, first, arrays));
         }
-        for f in &program.funcs {
+        // The types of the functions compiled: a function nothing calls
+        // makes no values.
+        for (f, _) in program.funcs.iter().zip(live).filter(|(_, l)| **l) {
             work.extend(&f.params);
             work.extend(&f.locals);
             work.push(f.ret);
@@ -13062,11 +13232,24 @@ impl RcPlan {
         }
         // Deterministic order, so builds are reproducible.
         order.sort_by_key(|t| format!("{t:?}"));
+        // Every closure is dropped alike, whatever its type (its body's own
+        // `.drop` drops what it captured): one function for them all.
+        let is_fn = |t: &Ty| matches!(types.kind(*t), TyKind::Fn(..));
+        let fns: Vec<Ty> = order.iter().copied().filter(is_fn).collect();
+        if let Some(first) = fns.first().copied() {
+            order.retain(|t| !is_fn(t) || *t == first);
+        }
         let mut drops: HashMap<Ty, u32> = order
             .iter()
             .enumerate()
             .map(|(i, t)| (*t, base + 2 + i as u32))
             .collect();
+        if let Some(first) = fns.first() {
+            let one = drops[first];
+            for t in &fns {
+                drops.insert(*t, one);
+            }
+        }
         let tasks = !task_types.is_empty();
         for t in task_types {
             drops.insert(t, base + 2 + order.len() as u32);

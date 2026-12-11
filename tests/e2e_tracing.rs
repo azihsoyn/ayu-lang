@@ -711,15 +711,9 @@ fn logs_are_checked() {
     // Nor is a String: the message is a template.
     assert!(err("log_info(\"plain\")").contains("expected LogMessage, found String"));
     assert!(err("let s = \"x\"\nlog_info(s)").contains("expected LogMessage, found String"));
-    // Logging is a capability.
-    assert!(
-        compile_err("fn f() { log_warn(t\"x\") }").contains(
-            "calling 'log_warn' needs the capability Log, which 'f' does not declare; add `with Log` to the signature of 'f'"
-        )
-    );
-    assert!(
-        compile_err("fn f() with Stdio { log_warn(t\"x\") }").contains("needs the capability Log")
-    );
+    // Any function may log; `Log` is where the line is written (§6.1).
+    assert!(ayu::compile("fn f() { log_warn(t\"x\") }\npub fn main() with Log { f() }").is_ok());
+    assert!(err("log_level()").contains("'log_level' is the prelude's"));
     // The builtin beneath is the prelude's.
     assert!(err("log_write(1, \"a\", \"b\", \"}\")").contains("'log_write' is the prelude's"));
     // A type of the program's own is logged through one that can be.

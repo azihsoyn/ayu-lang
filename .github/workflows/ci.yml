@@ -19,9 +19,38 @@ env:
   RUSTFLAGS: -D warnings
 
 jobs:
-  test:
-    name: fmt, clippy, test
+  # The jobs run side by side; each one's name says what it checks.
+  lint:
+    name: fmt and clippy
     runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: lint
+      - name: Check formatting
+        run: cargo fmt --all --check
+      - name: Clippy
+        run: |
+          cargo clippy --all-targets --locked
+          cargo clippy --all-targets --locked -p ayu-bench -p ayu-tzdata -p ayu-site-gen
+      - name: Playground (site/playground)
+        # The compiler without its runner, built for WebAssembly. A failure here
+        # usually means a module outside `runtime`, `sched`, `replay` and `trace`
+        # started to use one of them, or Wasmtime: see the `runner` feature.
+        run: cargo clippy --locked -p ayu-playground --target wasm32-unknown-unknown
+
+  test:
+    name: test (${{ matrix.part }}/4)
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
     # For the `Db` capability's tests (`db_runs_statements_against_postgres`).
     services:
       postgres:
@@ -42,15 +71,12 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
-          # For site/playground: the compiler built for WebAssembly.
-          targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
-      - name: Check formatting
-        run: cargo fmt --check
-      - name: Clippy
-        run: cargo clippy --all-targets --locked
+        with:
+          shared-key: test
+          # One cache for the four parts: the first saves it.
+          save-if: ${{ matrix.part == 1 }}
+      - uses: taiki-e/install-action@nextest
       - name: Cache Z3
         uses: actions/cache@v6
         with:
@@ -61,11 +87,96 @@ jobs:
         # release (tools/z3/VERSION), not the distribution's package.
         run: tools/z3/install.sh >> "$GITHUB_PATH"
       - name: Test
+        # A quarter of the tests, chosen by a hash of their names.
         # Among them, `repository_lint_findings_are_kept` in tests/lint.rs runs
-        # `ayu lint` over the standard packages (`ayu lint std/<name>`),
-        # examples/, tour/, selfhost/ and x/, and fails on any finding that
-        # tests/lint_kept.txt does not keep, or one it keeps that is fixed.
-        run: cargo test --locked
+        # `ayu lint` over the standard packages, examples/, tour/, selfhost/
+        # and x/, and fails on any finding that tests/lint_kept.txt does not
+        # keep, or one it keeps that is fixed.
+        run: cargo nextest run --locked --partition hash:${{ matrix.part }}/4 --no-fail-fast
+
+  prelude:
+    name: the prelude's trusted contracts, checked at run time
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: prelude
+      - name: Test the prelude's trusted contracts as run-time checks
+        # A build of its own: AYU_CHECK_PRELUDE changes what is compiled.
+        run: AYU_CHECK_PRELUDE=1 cargo test --locked --test e2e_contracts prelude_contracts_hold
+
+  programs:
+    name: Ayu programs (examples, selfhost, x, tour)
+    runs-on: ubuntu-latest
+    env:
+      AYU: target/debug/ayu
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: programs
+      - name: Build the compiler
+        run: cargo build --locked
+      - name: Run examples
+        run: |
+          for f in examples/*.ayu examples/*/main.ayu; do
+            # Servers run until stopped; the end-to-end tests drive them.
+            if grep -qE "listen\(|http\.serve" "$f"; then echo "== $f (server, skipped)"; continue; fi
+            echo "== $f"
+            "$AYU" run "$f"
+          done
+      - name: Run the examples' test blocks
+        run: |
+          for f in examples/*.ayu examples/*/main.ayu; do
+            "$AYU" test "$f" --explore 20
+          done
+      - name: The compiler's stages written in Ayu (selfhost)
+        # `tests/selfhost.rs` checks them against the Rust ones; here they must
+        # be formatted and pass their own tests, and their lint findings are
+        # those tests/lint_kept.txt keeps (checked by `cargo test`).
+        run: |
+          "$AYU" fmt --check selfhost
+          for d in selfhost/*/; do
+            "$AYU" lint "$d"
+            "$AYU" test "$d"
+          done
+      - name: Tools outside the language (x)
+        # Ayu programs built on what the compiler writes out. Each must be
+        # formatted and pass its tests, with the lint findings that
+        # tests/lint_kept.txt keeps; the OpenAPI document and the map of
+        # `examples/api` are kept, so a change to them is seen in review.
+        run: |
+          "$AYU" fmt --check x
+          for d in x/*/; do
+            "$AYU" lint "$d"
+            "$AYU" test "$d"main.ayu
+          done
+          "$AYU" endpoints examples/api/main.ayu > /tmp/endpoints.json
+          "$AYU" run x/openapi/main.ayu -- /tmp/endpoints.json Todos 1.0.0 | diff - x/openapi/example.json
+          "$AYU" run x/map/main.ayu -- x/map/example/web/ayu.toml examples/api/ayu.toml@127.0.0.1 | diff - x/map/example.mmd
+      - name: Run the tour's lessons (tour)
+        # The lessons are the site's tour. Each must run, pass its tests and be
+        # formatted, so a change to the language cannot leave one out of date.
+        run: |
+          "$AYU" fmt --check tour
+          for f in tour/*.ayu; do
+            echo "== $f"
+            "$AYU" run "$f"
+            "$AYU" test "$f" --explore 20
+          done
+
+  others:
+    name: runner, doc tests, bench, tzdata, site
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: others
       - name: The runner without a compiler (ayu-runner)
         # What `ayu build --exe` compiles ahead of time for: the host and
         # Wasmtime's runtime, without the compiler or Cranelift. Its own target
@@ -76,75 +187,13 @@ jobs:
           cargo clippy --locked --lib --bins --no-default-features --features ayu-runner --target-dir target/runner
           cargo build --locked --no-default-features --features ayu-runner --bin ayu-runner --target-dir target/runner
           AYU_RUNNER_BIN="$PWD/target/runner/debug/ayu-runner" cargo test --locked --test exe
-      - name: Test the prelude's trusted contracts as run-time checks
-        run: AYU_CHECK_PRELUDE=1 cargo test --locked --test e2e_contracts prelude_contracts_hold
-      - name: Run examples
-        run: |
-          for f in examples/*.ayu examples/*/main.ayu; do
-            # Servers run until stopped; the end-to-end tests drive them.
-            if grep -qE "listen\(|http\.serve" "$f"; then echo "== $f (server, skipped)"; continue; fi
-            echo "== $f"
-            cargo run --quiet --locked -- run "$f"
-          done
-      - name: Run the examples' test blocks
-        run: |
-          for f in examples/*.ayu examples/*/main.ayu; do
-            cargo run --quiet --locked -- test "$f" --explore 20
-          done
+      - name: Doc tests (nextest does not run them)
+        run: cargo test --locked --doc
       - name: Benchmarks agree with their Rust versions (bench)
-        run: |
-          cargo fmt --check -p ayu-bench
-          cargo clippy --all-targets --locked -p ayu-bench
-          cargo test --locked -p ayu-bench
+        run: cargo test --locked -p ayu-bench
       - name: The bundled time zones (tools/tzdata)
-        run: |
-          cargo fmt --check -p ayu-tzdata
-          cargo clippy --all-targets --locked -p ayu-tzdata
-          cargo test --locked --release -p ayu-tzdata
-      - name: The compiler's stages written in Ayu (selfhost)
-        # `tests/selfhost.rs` checks them against the Rust ones; here they must
-        # be formatted and pass their own tests, and their lint findings are
-        # those tests/lint_kept.txt keeps (checked by `cargo test`).
-        run: |
-          cargo run --quiet --locked -- fmt --check selfhost
-          for d in selfhost/*/; do
-            cargo run --quiet --locked -- lint "$d"
-            cargo run --quiet --locked -- test "$d"
-          done
-      - name: Tools outside the language (x)
-        # Ayu programs built on what the compiler writes out. Each must be
-        # formatted and pass its tests, with the lint findings that
-        # tests/lint_kept.txt keeps; the OpenAPI document and the map of
-        # `examples/api` are kept, so a change to them is seen in review.
-        run: |
-          cargo run --quiet --locked -- fmt --check x
-          for d in x/*/; do
-            cargo run --quiet --locked -- lint "$d"
-            cargo run --quiet --locked -- test "$d"main.ayu
-          done
-          cargo run --quiet --locked -- endpoints examples/api/main.ayu > /tmp/endpoints.json
-          cargo run --quiet --locked -- run x/openapi/main.ayu -- /tmp/endpoints.json Todos 1.0.0 | diff - x/openapi/example.json
-          cargo run --quiet --locked -- run x/map/main.ayu -- x/map/example/web/ayu.toml examples/api/ayu.toml@127.0.0.1 | diff - x/map/example.mmd
-      - name: Run the tour's lessons (tour)
-        # The lessons are the site's tour. Each must run, pass its tests and be
-        # formatted, so a change to the language cannot leave one out of date.
-        run: |
-          cargo run --quiet --locked -- fmt --check tour
-          for f in tour/*.ayu; do
-            echo "== $f"
-            cargo run --quiet --locked -- run "$f"
-            cargo run --quiet --locked -- test "$f" --explore 20
-          done
+        run: cargo test --locked --release -p ayu-tzdata
       - name: Site generator (site/gen)
         run: |
-          cargo fmt --check -p ayu-site-gen
-          cargo clippy --all-targets --locked -p ayu-site-gen
           cargo test --locked -p ayu-site-gen
           cargo run --quiet --locked -p ayu-site-gen
-      - name: Playground (site/playground)
-        # The compiler without its runner, built for WebAssembly. A failure here
-        # usually means a module outside `runtime`, `sched`, `replay` and `trace`
-        # started to use one of them, or Wasmtime: see the `runner` feature.
-        run: |
-          cargo fmt --check -p ayu-playground
-          cargo clippy --locked -p ayu-playground --target wasm32-unknown-unknown

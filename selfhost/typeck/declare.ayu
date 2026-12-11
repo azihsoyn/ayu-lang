@@ -519,7 +519,7 @@ fn builtin_fns() -> List[String] = [
   "db_close", "db_take", "log_write", "trace_enable", "trace_sample", "trace_flags", "trace_ratio", "http_send", "http_take",
   "http_range", "http_open", "http_chunk", "http_close", "http_begin", "http_write", "http_finish",
   "rsa_verify_sha256", "ecdsa_p256_verify_sha256", "rsa_sign", "crypto_take",
-  "assert", "assert_eq", "chan", "cancelled", "hash_seed",
+  "assert", "assert_eq", "chan", "cancelled", "hash_seed", "log_level",
 ].to_list()
 
 // The types a program cannot define.

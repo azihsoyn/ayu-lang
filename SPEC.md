@@ -894,8 +894,23 @@ fn timed(start: Instant) -> String with Clock {
   process, from any task: a nanosecond after the last when the clock has not moved on,
   or went back. It is for what must come out in the order it was made, such as a UUID v7
   (RFC 9562 §6.2, method 3), as PostgreSQL keeps the last one it made; not for timing.
-- *(later)* Time zones (with tzdata kept as data that never changes), a date without a
-  time (for a birthday or a `date` column), and other formats.
+- **Dates on the wall**, in no zone: a `Date` is a day of the calendar, from year 1 to
+  9999 (a birthday, PostgreSQL's `date`), and a `DateTime` a date and a time of day,
+  from 1678 to 2261 as a `Time` (09:00 on a day, before it is known where). Neither is a
+  moment: a `Time` is.
+  - `Date.of(2026, 12, 31)` (a day that does not exist fails the contract, as
+    `Time.date`), `Date.parse("2026-12-31")`; `d.year()`, `d.month()`, `d.day()`,
+    `d.year_day()`, `d.weekday()`; `d.add_days(n)`, `d.add_months(n)` and
+    `d.add_years(n)` (a missing day becomes the month's last, as for a `Time`);
+    `d.days_until(other)`; `d.at(9, 30)`, a `DateTime`; `d.start_utc()`; and
+    `t.utc_date()`, the day a `Time` is in UTC. It shows as `2026-12-31`.
+  - `DateTime.parse("2026-12-31T09:00:00")` refuses an offset or a `Z`: with one, the
+    text is a `Time`. `dt.date()`, `dt.hour()` and the rest as a `Time` has them;
+    `dt.add(d)` on the wall clock, where a day is always 24 hours; `dt.add_months(n)`;
+    `dt.in_utc()`, and `t.utc_date_time()` back. It shows as `2026-12-31T09:00:00`,
+    with as many digits of the second as it needs.
+  - Both have `Eq`, `Ord` and `Hash`, and their JSON is the string they show as.
+- *(later)* Time zones (with tzdata kept as data that never changes) and other formats.
 
 *(later)* Type aliases:
 
@@ -2172,13 +2187,34 @@ Rules:
   type is 0. A failure (a trap, a broken contract) is 1. `ayu run file.ayu f` runs
   another function and prints its result as `=> n`. *(later)* `exit(code)`, to end from
   anywhere, if returning the status from `main` proves too far.
-  - `Log`: `log_debug`, `log_info`, `log_warn` and `log_error`, each taking a `t"..."`
-    literal (§12.7, structured logs). Logs are a capability of their own, not `Stdio`, so
-    `ayu caps` shows which functions log, a pure function cannot, and a dependency that
-    logs says so in its capability budget (§13.2). Also `set_tracing`,
-    `set_trace_sampling` and `tracing`, which turn the run's tracing on and off and read
-    it (§12.7): what leaves the process about the program is the program's to decide, in
-    the functions whose signatures say `Log`.
+  - `Log`: where logs are written. Any function may call `log_debug`, `log_info`,
+    `log_warn` and `log_error` (§12.7, structured logs), a library's and a pure one's as
+    well, as a Go or Rust library logs without asking its callers. The line is written
+    only while a function whose signature says `Log` is running (in its body, the
+    functions it calls and the tasks it spawns), and is dropped anywhere else. So a
+    program without `Log` in `main` writes no log at all, a library logs without changing
+    its callers' signatures, and `ayu caps` shows the functions where logs leave the
+    process. `Log[Warn]` writes only warnings and errors from the calls below it
+    (`Debug < Info < Warn < Error`; plain `Log` writes every level). A call narrows what
+    its caller writes and never widens it, so a wrapper quiets a noisy library for good:
+
+    ```ayu
+    // A library's: it logs, and says nothing about it in its signature.
+    fn parse_all(lines: List[String]) -> Int {
+      log_info(t"parsing ${lines.len()} lines")
+      lines.len()
+    }
+
+    // The program's: `parse_all`'s info is dropped here, its errors written.
+    fn load(lines: List[String]) -> Int with Log[Error] = parse_all(lines)
+    ```
+
+    Levels are a threshold, not a set: there is no "debug and errors only". A function
+    that says `Log` needs its caller to say it too, as any capability does, so whether a
+    program logs is in `main`'s signature. Also `set_tracing`, `set_trace_sampling` and
+    `tracing`, which turn the run's tracing on and off and read it (§12.7): what leaves
+    the process about the program is the program's to decide, in the functions whose
+    signatures say `Log`. Only `Log` takes an argument: `Stdio[Warn]` is an error.
   - `Fs`: `read_file(path) -> Result[String, String]` (UTF-8 text),
     `write_file(path, text) -> Result[(), String]`, `file_exists(path)`, and
     `read_dir(path) -> Result[Array[String], String]`: the names in a directory, files and
@@ -2436,7 +2472,7 @@ ecdsa_p256_verify_sha256 env_arg env_list
 env_lookup env_take eprint error failed file_exists fs_append fs_chunk fs_commit fs_create
 fs_list fs_range fs_read fs_stat fs_take fs_take_bytes fs_write hash_seed http_begin
 http_chunk http_close http_finish http_open http_range http_send http_take http_write
-is_open listen listen_on log_write monotonic_ns now_ns port print process_run process_take
+is_open listen listen_on log_level log_write monotonic_ns now_ns port print process_run process_take
 random_bits read read_bytes rsa_sign rsa_verify_sha256 secure_bits set_deadline
 signal_cancel_on_stop signal_close signal_listen signal_next sleep stdin_read stdin_take
 stdio_is_terminal tls_accept trace_enable trace_flags trace_ratio trace_sample
@@ -6782,7 +6818,9 @@ fn sign_in(user: User, ip: String) with Log {
 ```
 
 - **The functions.** `log_debug`, `log_info`, `log_warn` and `log_error`, from the prelude,
-  each take a `LogMessage` and need the capability `Log` (§6.1). A `LogMessage` is made only
+  each take a `LogMessage`. Any function may call them, and the line is written only under
+  a function whose signature says `Log`, at its level or above (`Log[Warn]`, §6.1). A
+  `LogMessage` is made only
   by a literal, so a String is a type error (`expected LogMessage, found String`), and so is
   a value made from one: the template is always text the program wrote.
 - **The line** is one JSON object on standard output, with, in order: `time` (RFC 3339 in
@@ -6823,7 +6861,9 @@ fn sign_in(user: User, ip: String) with Log {
   instead, in the message and in its attribute; its name and its provenance are as in a
   release run.
 - **Levels.** `AYU_LOG_LEVEL` (`debug`, `info`, `warn` or `error`, in any case) is the
-  least level written; `info` by default, and for a value it does not know.
+  least level the host writes; `info` by default, and for a value it does not know. It
+  narrows what `Log[...]` lets through and never widens it: a line is written when its
+  level is at least both.
 - **For people.** `AYU_LOG_FORMAT=text` writes `2026-12-06T09:30:00.123Z INFO  user 42
   signed in from 10.0.0.1`, with the trace's ids after the message when there are any.
   JSON stays the default when standard output is a terminal: the bytes a program writes do
@@ -11861,6 +11901,17 @@ shows what makes the language different. The features are then deepened afterwar
 
 - Trait coherence and orphan rules.
 - Byte literals (`b'a'`).
+- **Tracing scoped like logs.** `Log` decides where logs are written (§6.1); the same
+  could hold for trace points, a `Trace` capability under which spans are recorded. It
+  conflicts with tracing any program without changing its source (§12.7), so it would
+  more likely be a way to leave a part out (a library's calls, say) than one to opt in,
+  which wants a form for taking a capability away (`without Trace`) that the language
+  does not have. Not decided.
+- **Pinning external tools.** The proofs depend on the version of Z3 that made them
+  (`tools/z3/VERSION`, checked against `src/std/proved.txt`). A program's own external
+  tools (a solver, a code generator, the processes `[process]` lists) could be pinned the
+  same way, by version and checksum in `ayu.toml` and fetched by `ayu get`, so a build
+  does not depend on what is installed. Not decided.
 
 Settled since: a line that starts with `&&` or `||` continues the one before (§3, line
 continuation); generics are monomorphized (§9); counterexamples are reported in
@@ -12012,6 +12063,14 @@ each module held to its own `[net]` and `[fs]` lists at run time (§12.5).
 
 **Tooling**
 
+- **Documentation from the code.** What a function, type or rule does is written once,
+  in a comment on the code that does it (a doc comment on a prelude or `std` declaration,
+  `///` on the compiler's item), and the reference is generated from those comments; no
+  fact is only in a document. What a reader has to read stays narrow: an agent working
+  on a function reads its comment (or the page made from it), not this specification.
+  Prose here keeps what code cannot say: the principles (§2), decisions with their
+  reasons, the roadmap, the open questions and what was decided against. Moving the
+  reference parts of this specification into the code, a section at a time, is left.
 - **`llms.txt`**: a summary of the language for models, generated from the compiler's own
   tables (keywords, `methods.rs`, the prelude, the tour) and checked in CI, with only a
   "pitfalls" part written by hand.

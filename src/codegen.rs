@@ -10970,16 +10970,24 @@ fn str_find_function(drop_str: Option<u32>) -> Function {
         .i32_sub()
         .i32_gt_u()
         .br_if(1);
-    // Where 16 bytes of `s` are left, the pattern's first byte is looked
-    // for in all of them at once (Wasm's 128-bit vectors): none there, and
-    // the search goes on 16 bytes later; one there, and it goes on at it.
+    // The pattern's first byte is looked for in 16 bytes of `s` at once
+    // (Wasm's 128-bit vectors): none there, and the search goes on 16 bytes
+    // later; one there, and it goes on at it. Near the end of `s` the 16
+    // bytes run past it, into whatever memory follows: a byte found there
+    // is past the last start, where the search ends anyway. So a string
+    // shorter than 16 bytes, most names and words, is looked through at
+    // once too; only at the very end of memory does it go byte by byte.
     s.local_get(len_p)
         .i32_const(0)
         .i32_ne()
+        .local_get(text)
         .local_get(i)
-        .i32_const(16)
         .i32_add()
-        .local_get(len_s)
+        .i32_const((STR_BYTES + 16) as i32)
+        .i32_add()
+        .memory_size(0)
+        .i32_const(16)
+        .i32_shl()
         .i32_le_u()
         .i32_and();
     s.if_(BlockType::Empty);

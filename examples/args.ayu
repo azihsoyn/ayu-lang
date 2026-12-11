@@ -100,6 +100,10 @@ struct Add derives Args {
 
 struct Listing derives Args {
   limit: Option[Int]
+  // `-q` here is the command's own, beside the program's (below), as
+  // `git -p` (a pager) and `git log -p` (patches) are two.
+  @arg(short: "q", help: "the titles alone")
+  quick: Bool
 }
 
 fn command(list: Array[String]) -> String {
@@ -180,7 +184,7 @@ fn notes_in(list: Array[String]) -> String {
     args.Run(n) => {
       let what = match n.command {
         Add(a) => "add ${a.text}"
-        List(l) => "list ${l.limit}"
+        List(l) => "list ${l.limit} quick ${l.quick}"
         Version => "version"
       }
       "quiet ${n.quiet}, file ${n.file}: ${what}"
@@ -192,7 +196,11 @@ fn notes_in(list: Array[String]) -> String {
 
 test "options of the program, then its command and the command's" {
   assert_eq(notes_in(["-q", "--file", "n.txt", "add", "milk"]), "quiet true, file Some(n.txt): add milk")
-  assert_eq(notes_in(["list", "--limit", "5"]), "quiet false, file None: list Some(5)")
+  assert_eq(notes_in(["list", "--limit", "5"]), "quiet false, file None: list Some(5) quick false")
+  // The same letter before the command and after it: where it is says whose.
+  assert_eq(notes_in(["-q", "list"]), "quiet true, file None: list None quick false")
+  assert_eq(notes_in(["list", "-q"]), "quiet false, file None: list None quick true")
+  assert_eq(notes_in(["-q", "list", "-q"]), "quiet true, file None: list None quick true")
   // A value that is not an option is the option's, not the command.
   assert_eq(notes_in(["--file", "version", "version"]), "quiet false, file Some(version): version")
   // After `--`, the next argument is the command.

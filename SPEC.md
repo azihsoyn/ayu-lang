@@ -28,7 +28,7 @@ toolchain command is `ayu`.
   does not have to test.
 
 A feature that serves neither aim needs a strong reason. One that makes programs harder to
-predict, such as implicit conversions or user macros (§16, "Decided against"), is turned
+predict, such as implicit conversions or user macros (§2), is turned
 down even when it is convenient.
 
 1. **Compiles to WebAssembly with real multithreading.** A program with threads has the
@@ -91,9 +91,9 @@ down even when it is convenient.
   findings with their spans, and lint findings with their fixes (§12). Stable error codes
   are *(later)*.
 - **Single-file spec.** This document is one file, so that a model can search it as a
-  whole (`ayu mcp`'s `docs` tool, §12.10). It is long (around 85,000 tokens): it fits in
-  the larger context windows, not in every one, and an agent usually reads the sections
-  it needs.
+  whole (`ayu mcp`'s `docs` tool, §12.10). It is too long to read in one sitting, or to
+  fit in every context window: the table of contents and the section numbers are the way
+  in, and an agent usually reads the sections it needs.
 
 ## 3. Lexical structure
 
@@ -107,9 +107,10 @@ down even when it is convenient.
   - it is inside `( )`, `[ ]` or a `${ }`, where newlines are ignored;
   - the next line starts with `|>`, with `.name` (a method call or a field), or with `&&`
     or `||`, which cannot start an expression;
-  - in a function's header, the next line starts with `with`, `requires`, `ensures`, `=`
-    or, after a clause, the body's `{`; in a `while` loop's, with `invariant`,
-    `decreases` or, after one, the `{`.
+  - in a function's header, the next line starts with `with`, `requires`, `ensures`,
+    `same as` or `cost` followed by a name or a number (§7.1), `=` or, after a clause,
+    the body's `{`; in a `while` loop's, with `invariant`, `decreases` or, after one,
+    the `{`.
 
   Anything else that starts a line starts a statement: a line that starts with `+` or `-`
   is a new expression (`-x` is one), so a long sum ends its line with the operator. A long
@@ -415,7 +416,6 @@ grow doubles its capacity, so `push` is amortized constant time.
   header of §9. An `Array[Bool]` keeps an element in one byte, as `Bytes` does: a
   million flags take a megabyte, not eight, and a sieve over two million runs in 6.7
   ms where it took 8.2 (`tests/array_bool.rs`). Dropping an array drops its elements.
-- Not yet: slices and sorting.
 
 **`Slice[T]` implemented:** a part of an array, from one index up to another, that is
 not copied: it holds the array and where the part is. It is a value like any other, and
@@ -520,7 +520,7 @@ trailing zeros dropped, as Lua's `%.14g` does, so `0.1 + 0.2` shows as `0.3`. It
 has a point or an exponent (`2.0`, `1.0e-6`, `1.5e20`); scientific form is used below
 `1e-5` and from `1e15`. The formatter is written in Ayu in the prelude (scaling by powers
 of ten in double-double arithmetic, so no digit is off), not imported from the host, so
-imports stay exactly the program's capabilities. Not yet: parsing text to `Float`.
+imports stay exactly the program's capabilities. `s.to_float()` reads one from text (above).
 
 **`Float32` implemented:** IEEE 754 single precision, for numbers kept by the million
 (an embedding, a matrix of weights, samples of sound), where half the memory matters more
@@ -1055,7 +1055,7 @@ fn total[T: Score](xs: List[T]) -> Int = xs.fold(0, fn(n: Int, x: T) -> Int { n 
     the t-string's shape and makes it typed: the receiving API states its type, the
     literal is checked against it, and no String can stand in for one.
 - **Static dispatch.** Generic functions are instantiated for each type (§9), so a trait
-  method call is a direct call; there are no trait objects (*later*).
+  method call is a direct call; there are no trait objects *(later)*.
 - **The standard traits** live in the prelude:
   - `Eq` (`eq`, and `ne` by default): `a == b` and `a != b` on a type other than `Int`,
     `Float`, `Char`, `Bool` and `String` call `eq`. `assert_eq` works on any `Eq` type,
@@ -1071,9 +1071,9 @@ fn total[T: Score](xs: List[T]) -> Int = xs.fold(0, fn(n: Int, x: T) -> Int { n 
     derived.
   - `Add`, `Sub`, `Mul` and `Neg`: `+`, `-`, `*` and unary `-` on a struct or an enum
     (above).
-  - `Int`, `Float`, `Char`, `Bool` and `String` implement all three (`Bool` not `Ord`),
-    `Option` and `Result` implement `Eq` and `Show`, and `List` implements `Eq`, `Ord`
-    and `Show` (`[1, 2, 3]`), each when its elements do. `()` implements `Eq` and `Show`
+  - `Int`, `Float`, `Char`, `Bool` and `String` implement `Eq`, `Ord` and `Show` (`Bool`
+    not `Ord`), `Option` and `Result` implement `Eq` and `Show`, and `List` implements
+    `Eq`, `Ord` and `Show` (`[1, 2, 3]`), each when its elements do. `()` implements `Eq` and `Show`
     (`()`), so that a `Result[(), E]` compares and shows.
 - A program that defines its own `Eq`, `Ord`, `Show`, `Detailed`, `Add`, `Sub`, `Mul` or `Neg` trait leaves out the prelude's,
   and the prelude items that use it (§4, the prelude). Likewise `Template` and `Hole`:
@@ -1225,7 +1225,8 @@ enum Status derives Json {
 
 - It is `@name(arguments)`, on its own line before what it is about: a function, a struct
   or an enum, a field of a struct, or a constructor of an enum. Several may precede one
-  declaration, one to a line.
+  declaration, one to a line. `@experimental` is the one exception: it is about the file,
+  and goes at the top of it, before its imports (§13.9).
 - An argument of the attributes implemented so far is a lowercase word (`strict`,
   `unused_variable`) or a word with a value (`name: "created_at"`). A value is a literal:
   a string, an integer, a float, `true` or `false`. Arguments are separated by commas, and
@@ -1242,6 +1243,7 @@ enum Status derives Json {
   | `@health(ready)` | implemented | a function `fn() -> Result[(), String]` of the main package | it is the program's readiness check, which the admin server's `/readyz` calls (§12.9) |
   | `@json(...)` | implemented | a type that derives `Json`, its fields and constructors | how it is read and written (§13.6) |
   | `@arg(...)` | implemented | a field of a type that derives `Args` | how it is read from the command line (§13.6) |
+  | `@experimental(feature, ...)` | implemented | the top of a file, before its imports | turns on, for that file alone, experimental features that are syntax (§13.9) |
   | `@export("name")` | *(planned)* | a function | export it from the Wasm module under that name (§10.1) |
   | `@export_c("name")` | *(stage 2)* | a function | make it callable from C or Rust (§10.2) |
   | `@plugin(Trait)` | *(planned)* | the one function of a plugin package | it makes the plugin's value (§10.7) |
@@ -4030,7 +4032,7 @@ error: 'dedupe' is declared cost O(items) but costs O(items^2):
     a field must be named. A parameter that is a function (`f: fn(A) -> B`) stands for the
     cost of one call of it: `map` is `cost O(xs * f)`.
   - **Expected and amortized** costs are what is written. `Map.get` is `O(1)` expected,
-    since its hashes are seeded per run (§13.6), and `Array.push` is `O(1)` amortized.
+    since its hashes are seeded per run (§4, "The hash seed"), and `Array.push` is `O(1)` amortized.
     The prelude and the standard packages declare the cost of every function they
     export, so a call costs what its signature says, at its arguments' sizes.
 - **Inferred everywhere, checked where written.** The compiler infers the cost of every
@@ -5620,9 +5622,13 @@ accessibility, IME, selecting text and find in page.
   (Adapton); versions of types across a deploy (as Cambria does for schemas); running a
   program with holes (Hazel); journeys written as programs.
 
-## 11. Prompts *(draft, see note)*
+## 11. Prompts *(planned)*
 
-Reserved for native, injection-safe LLM prompting. The design is under discussion.
+Native, injection-safe LLM prompting. What it does is decided and recorded in §16
+("Prompts as typed templates"): data kept apart from instructions, `Untrusted[T]` for
+what comes from outside, the result read as a type, a model's tools within the caller's
+capabilities, responses recorded and replayed, and the API key kept by the host. Still
+open: the syntax and the API, which this section will hold.
 
 ## 12. Tooling
 
@@ -5718,8 +5724,8 @@ Commands that report problems give them as JSON with `--json`. The shapes so far
   expanded sugar): every token keeps its text, and only the space between tokens changes.
   - Two spaces of indentation per open bracket; brackets opened on one line count once.
   - A line that continues the one before (after an operator, `=`, `->` or `=>`, or
-    starting with `.method`, `|>`, `requires`, `ensures`, `where` or `with`) goes one
-    level in (what continues a line is §3's rule). After `=` or `=>` an expression
+    starting with `.method`, `|>`, `requires`, `ensures` or `with`) goes one level
+    in (what continues a line is §3's rule). After `=` or `=>` an expression
     begins, and its own continuations go one level further.
   - One space around binary operators, `=`, `->`, `=>` and `|>`, after `,` and `:`, and
     inside `{ }`; none inside `( )` and `[ ]`, around `.` and `..`, or after a unary `-`
@@ -7411,9 +7417,11 @@ whole program.
   until the next release: in Kubernetes the image is still the source of truth, and a
   rolling update remains the way to release. Swapping is for one server, for long
   connections, and for a fix that cannot wait for a rollout.
-- Not decided: signing a payload (as a plugin's, §10.7, phase 2); swapping a program
-  whose state lives in its own tasks (a server that keeps sessions in memory), which
-  would need a value handed from the old version to the new one, typed on both sides.
+- Not decided: signing a payload (as a plugin's, §10.7, phase 2).
+- Swapping a program whose state lives in its own tasks (a server that keeps sessions
+  in memory) is not built. Its direction is in §16 ("Research", "Changing code while it
+  runs"): the values of long-lived tasks are carried to the new version, with a
+  migration function, checked by the compiler, for a type whose shape changed.
 
 ### 12.10 `ayu mcp`: the toolchain for AI agents
 
@@ -11391,7 +11399,7 @@ ayu = "0.1"
 - **Before 1.0**, a breaking change may still land for every version at once, without a
   gate, when the maintainers decide. Integer overflow turning from wrapping into a trap
   is such a change: every version traps, and no version keeps wrapping. So is the
-  prelude.s `Decimal` taking its scale and rounding mode by label (`a.div(b, scale: 2,
+  prelude's `Decimal` taking its scale and rounding mode by label (`a.div(b, scale: 2,
   round: RoundHalfEven)`, §6): every version writes the labels. So is `Array` becoming
   the sequence the language gives: `[1, 2, 3]` is an `Array` (§4), and so are what
   `args()`, `env_vars()` and `s.split(sep)` return and the pieces and parts a template
@@ -11438,12 +11446,13 @@ build says so.
 ```toml
 # ayu.toml
 [experimental]
-features = ["plugin-slots"]
+features = ["markup"]
 ```
 
 - **Using one without turning it on is a compile error**, at the first place it is used,
-  that names it and says what to add: `'plugin-slots' is experimental; add it to
-  [experimental] features in ayu.toml`. A name the compiler does not know is an error
+  that names it and says what to add: `'markup' is experimental; add it to
+  [experimental] features in ayu.toml, or write `@experimental(markup)` at the top of
+  this file`. A name the compiler does not know is an error
   too, and says which names it knows.
 - **A file can turn on syntax for itself** (implemented), with a line at its top, before
   its imports: `@experimental(markup)`. It covers that file alone, so a program of one
@@ -11504,7 +11513,7 @@ shows what makes the language different. The features are then deepened afterwar
    capabilities, and `ayu caps` (done). Capabilities in function types (done). What `Fs`,
    `Env`, `Clock` and `Random` offer, recorded for replay (done). Files read and written
    in pieces, their pieces kept beside a recording (done, §6.1); the HTTP client's bodies
-   too (done, §13.6), the server's later (§16). Capability
+   too (done, §13.6), and the server's (done, §13.6, `run_streaming`). Capability
    polymorphism, capability variables `[e]` (done, §5), and a struct's (done, §5). Later:
    `restrict` (§6.1), and capability variables inside enums and other types.
 3. **Contracts and holes.**
@@ -11513,19 +11522,19 @@ shows what makes the language different. The features are then deepened afterwar
    - started: SMT verification (step 10)
 4. **Tests.**
    - done: `test` blocks, `assert` / `assert_eq`, `ayu test [--json]`
-   - remaining: test files (`_test.ayu`), property-based tests (`for x: T`), doc tests,
-     and test caching (§13.5)
+   - done: property-based tests (`test "name" for x: T`, §12.2)
+   - remaining: test files (`_test.ayu`), doc tests, and test caching (§13.5)
 5. **Tracing.** It comes before threads so that spans follow `spawn` from the start.
    - done: function spans, the `ayu_trace` switch, `ayu run --trace` (Chrome trace format),
      `--profile` (table and folded stacks), OTLP/HTTP JSON export, `ayu build --no-trace`,
      the name section, named trap paths, `ayu run --perf-map`, performance hints
      that measure lint findings in a profile, and the program turning its tracing on and
      off and sampling it (`set_tracing`, `OTEL_TRACES_SAMPLER`)
+   - done: following OpenTelemetry's versions (§12.7: the `schemaUrl`, one table of
+     names, snapshots of exports; §13.8: `[standards] otel` in `ayu.toml`)
    - remaining: `trace "name" { ... }` blocks, `ayu test --trace`, metrics, OTLP over
      https / protobuf, exporting a long run's spans while it runs, and skipping trace
-     points in tiny leaf functions, and following OpenTelemetry's versions (§12.7: the
-     `schemaUrl`, one table of names, snapshots of exports, `[standards] otel` in
-     `ayu.toml`, §13.8: done)
+     points in tiny leaf functions
 6. **Threads.**
    - done: shared memory and the wasi-threads module layout, `spawn f(x)`, `Task` and
      `join`, failures in tasks, and running threads under Wasmtime
@@ -11594,7 +11603,7 @@ shows what makes the language different. The features are then deepened afterwar
     Each stage is held to the Rust one it stands for: `tests/selfhost.rs` runs both over
     every Ayu file in the repository and over edge cases, and their output must match.
      - done: the lexer (`selfhost/lexer`), token for token and error for error. It keeps a
-       Float literal's text, as Ayu cannot read a Float from text yet;
+       Float literal's text;
      - done: the parser (`selfhost/parser`), tree for tree and error for error, with the
        impls a `derives` clause writes;
      - in progress: the type checker (`selfhost/typeck`). So far it adds the prelude to a
@@ -11709,16 +11718,17 @@ each module held to its own `[net]` and `[fs]` lists at run time (§12.5).
   reported as measured, never as a contract (`complexity O(n log n)` cannot be proved).
   A bound on how many capability calls grow with the input is a later step, the proved
   form of the `n-plus-one` lint.
-- **`@budget(alloc: 0)`**: a function that must not allocate.
 - **Stored data compatibility**: a change to a type that `derives Json` that makes JSON
   written by the previous version unreadable (a new required field, a changed type) is
   reported.
 
 **Running in production**
 
-- **The production runtime is a greent-style host** (§8.4): M:N scheduling, Ayu's
-  imports, OTel and shutdown in one, shipped with `--exe` (§12.9). Imports may later move
-  to `wasi:sockets` and `wasi:http`, so that Spin or wasmCloud can run a module.
+- **The production runtime, the rest** (§8.4): `ayu run` and executables (§12.9) already
+  run tasks on greent. Left: tracing (`--trace`, `--profile`, OTLP), `--record` and
+  `--perf-map` on greent, which run on OS threads today; and a task with a deadline
+  waiting for the time that is left of it, not in slices of 10 ms. Imports may later
+  move to `wasi:sockets` and `wasi:http`, so that Spin or wasmCloud can run a module.
 - **Signals in the program**: built (`std/signal`, §8.2). Left: `main` cancelled as a
   task is, and `signal.send_in_test` for `ayu test`.
 - **Structured logs, the rest** (§12.7): exporting them over OTLP beside the spans, and a
@@ -11762,22 +11772,25 @@ each module held to its own `[net]` and `[fs]` lists at run time (§12.5).
 - **`llms.txt`**: a summary of the language for models, generated from the compiler's own
   tables (keywords, `methods.rs`, the prelude, the tour) and checked in CI, with only a
   "pitfalls" part written by hand.
-- **Experimental features** behind `[experimental]` in `ayu.toml` (§13.9): a new feature
-  lands there first.
+- **Experimental features, the rest** (§13.9): `[experimental]` in `ayu.toml`,
+  `@experimental` in a file and `ayu version --experimental` are built. Left: `ayu caps`
+  and `ayu check` listing the experimental features a program uses, and a way to make a
+  declaration of a standard package part of one.
 - **The AST for other tools**: `ayu ast` as JSON, structural queries (`ayu query 'fn with
   Net'`), and rewrites on the tree (§12.6, §12.10).
 - **Debugging**: the call stack and locals at a failure, `dbg(x)` without a capability, a
   DAP debugger, and stepping back through a recording (§12.8).
 - **Performance**: benchmark history recorded in CI (the compiler's own, and `ayu bench`'s,
   §12.11), Wasm tail calls, and inlining small functions.
-- **Functions checked not to allocate** *(later, experimental first, §13.9)*: a function
+- **Functions checked not to allocate** *(later, experimental first, §13.9)*: what §9.1
+  plans as `alloc 0`, which replaced the planned `@budget(alloc: 0)`. A function
   marked so, and everything it calls, is checked by the compiler to allocate nothing on
   the heap, and the build lists every place that would, as OxCaml's `[@zero_alloc]` and
   Clang's `nonallocating` do. A hot loop or a handler with a latency budget then keeps
   that property, instead of a profile finding it lost. Ayu could go further than they do:
   with reference counting, also no count touched (no `inc` or `dec` that Perceus left
-  in). Open: how it is written (an attribute, or an effect in the `with` clause that a
-  function without it lacks), and what of a host call.
+  in). Open: how it is written (the `alloc` clause of §9.1, an attribute, or an effect
+  in the `with` clause that a function without it lacks), and what of a host call.
 - **Self-hosting is done** when the compiler built by itself builds itself again to the
   same bytes (§14, step 15).
 - **Around the language**: an ASCII-art logo in `ayu version` (in color on a terminal,
@@ -11813,7 +11826,7 @@ on; the same pieces work with other orchestrators and with other Proxy-Wasm host
   by hand.
 - **Deadlines follow the work.** The time the caller still waits
   (`x-envoy-expected-rq-timeout-ms`, `grpc-timeout`, or `Connect-Timeout-Ms`) becomes the
-  request task's deadline (cancellation, §8.2 stage 3), and outgoing calls send what is
+  request task's deadline (cancellation, §8.2), and outgoing calls send what is
   left. Work stops when the caller has given up.
 - **Retries the mesh can trust.** A service's function is marked `idempotent`; only those
   are retried, by the mesh or the client, and the generated route says so. A call that
@@ -11906,7 +11919,7 @@ deterministically (§8.5), and contracts are checked by Z3 (§7). Decided as dir
 Two that started here are built and described in their sections: the compatibility of
 versions, proved (`ayu compat`, §7.1), and counterfactual replay (`ayu replay --override`
 and `--inject`, §12.8). None of the rest is built yet. *(later)* Each is to land behind
-an experimental flag first (§13.9), which is designed but not built either.
+an experimental flag first (§13.9).
 
 - **Differential testing on production traffic.** Regression replay (above), for many
   recordings at once: `ayu replay --against <new version> <recordings...>` runs each
@@ -12026,8 +12039,9 @@ an experimental flag first (§13.9), which is designed but not built either.
   chose (ReDoS). Without them every match takes time linear in the text (§13.6).
 - Closing a `Conn` when its count reaches zero: when it closes would be hard to see;
   `close()` is explicit.
-- `slice` stopping on an index out of range: it clamps, as JavaScript does, until
-  `Result` and verified contracts make a stricter version pleasant.
+- `substring` and `subbytes` stopping on an index out of range: they clamp to the string
+  or the bytes, as JavaScript's `slice` does, so they never fail. The checked form is a
+  `Slice` (§4), whose `slice(from, to)` has a `requires` that `--verify` proves.
 - Refinement types in braces (`Int{n >= 0}`): braces read as a block or a struct; `where`
   and named types instead.
 - Session types: too much type machinery for a simple language; linear types and

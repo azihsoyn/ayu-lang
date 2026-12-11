@@ -99,7 +99,7 @@ Current limitations:
 - Tests sit beside the code in ordinary files; test files (`fib_test.ayu`) come later.
 - No `Mutex` or `Atomic`: threads share values through channels and `join`.
 - No `spawn { ... }` blocks (a task is a call, `spawn f(x)`), no `loop` with `break value`,
-  no type aliases (`type`, `newtype`), no hexadecimal or binary literals.
+  no type aliases (`type`), no hexadecimal or binary literals.
 - No `restrict`, no `ayu deps` / `ayu impact`, and no extensions for
   `lint` and `test`.
 - A generic `pub` function is not exported from the module (it has no single Wasm

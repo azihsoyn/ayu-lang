@@ -699,12 +699,25 @@ fn scan_char(src: &str, i: usize, span: Span) -> Result<(char, usize), CompileEr
 /// let ok = name != ""
 ///   && name.len() < 64
 /// ```
+///
+/// A line that holds only a comment is passed over: a comment may stand
+/// between the steps.
 fn continues(rest: &[u8]) -> bool {
-    let start = rest
-        .iter()
-        .position(|b| !matches!(b, b' ' | b'\t' | b'\r'))
-        .unwrap_or(rest.len());
-    let rest = &rest[start..];
+    let mut rest = rest;
+    loop {
+        let start = rest
+            .iter()
+            .position(|b| !matches!(b, b' ' | b'\t' | b'\r'))
+            .unwrap_or(rest.len());
+        rest = &rest[start..];
+        if !rest.starts_with(b"//") {
+            break;
+        }
+        match rest.iter().position(|&b| b == b'\n') {
+            Some(end) => rest = &rest[end + 1..],
+            None => return false,
+        }
+    }
     rest.starts_with(b"|>")
         || rest.starts_with(b"&&")
         || rest.starts_with(b"||")

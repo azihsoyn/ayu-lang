@@ -77,11 +77,11 @@ pub fn format(src: &str) -> Result<String, CompileError> {
         let closes_block = u.tok == Tok::RBrace && multiline[k];
         let newline = k > 0 && (gap.newlines > 0 || after_block || closes_block);
         if k == 0 {
-            f.comments(&gap, u);
+            f.comments(&gap, &units, k);
         } else if newline {
             f.trailing = gap.trailing.clone();
             f.end_line();
-            f.comments(&gap, u);
+            f.comments(&gap, &units, k);
         }
         // A `-` that starts a line is unary: a line goes on only after an
         // operator, so it begins a statement (`}` then `-1`).
@@ -486,8 +486,14 @@ impl Formatter {
 
     /// Writes the comments on lines of their own before `next`, and notes a
     /// blank line before it.
-    fn comments(&mut self, gap: &Gap, next: &Unit) {
-        let indent = self.stack.last().map_or(0, |o| o.indent);
+    fn comments(&mut self, gap: &Gap, units: &[Unit], k: usize) {
+        let next = &units[k];
+        // A comment before a line that goes on with the one before (a
+        // method chain's `.f()`) is indented as that line is.
+        let indent = match next.tok {
+            Tok::RParen | Tok::RBracket | Tok::RBrace => self.stack.last().map_or(0, |o| o.indent),
+            _ => self.indent_of(next, units, k).0,
+        };
         let after_open = matches!(self.prev, Some(Tok::LParen | Tok::LBracket | Tok::LBrace));
         for (i, c) in gap.comments.iter().enumerate() {
             let first_in_block = i == 0 && (after_open || self.lines.is_empty());
@@ -507,9 +513,17 @@ impl Formatter {
         if std::mem::take(&mut self.pending_blank) {
             self.blank();
         }
+        let (indent, new_base) = self.indent_of(u, units, k);
+        self.line_indent = indent;
+        *self.bases.last_mut().expect("the file's base") = new_base;
+    }
+
+    /// The indentation of a line that `units[k]` starts, and the base of
+    /// what continues it.
+    fn indent_of(&self, u: &Unit, units: &[Unit], k: usize) -> (usize, usize) {
         let level = self.stack.last().map_or(0, |o| o.indent);
         let base = *self.bases.last().expect("the file's base");
-        let (indent, new_base) = match u.tok {
+        match u.tok {
             Tok::RParen | Tok::RBracket | Tok::RBrace => (level.saturating_sub(1), base),
             // After `=` or `=>`, an expression begins, one level in; what
             // continues it goes one level further.
@@ -518,9 +532,7 @@ impl Formatter {
             }
             _ if self.continues(u, units.get(k + 1)) => (base + 1, base),
             _ => (level, level),
-        };
-        self.line_indent = indent;
-        *self.bases.last_mut().expect("the file's base") = new_base;
+        }
     }
 
     /// The line starting with `u` continues the line before.

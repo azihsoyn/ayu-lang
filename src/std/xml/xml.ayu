@@ -162,6 +162,13 @@ impl Element {
   // All the text in it, its elements' too, in order: `<p>a <b>b</b></p>`
   // is "a b". Comments and instructions are not text.
   pub fn text(self) -> String = texts(self, []).join("")
+
+  // The elements `path` leads to from this one (`xml.path`), in the order
+  // they are written, each once.
+  pub fn query(self, path: Path) -> Array[Element] = selected(self, path)
+
+  // The first element `path` leads to from this one, if any.
+  pub fn query_first(self, path: Path) -> Option[Element] = self.query(path).get(0)
 }
 
 fn texts(e: Element, out: Array[String]) -> Array[String] {
@@ -174,6 +181,353 @@ fn texts(e: Element, out: Array[String]) -> Array[String] {
     }
   }
   all
+}
+
+// ---------------------------------------------------------------- paths
+
+// A path to elements, in the part of XPath that Python's ElementTree reads:
+//
+//   item          the elements it holds named `item`, in any namespace
+//   {uri}item     ... in the namespace `uri`; `{}item` in none, `{uri}*` any name in it
+//   *             every element it holds
+//   .             the element itself
+//   ..            the element around it (none above where `query` began)
+//   a/b           each `b` in each `a`
+//   .//b          each `b` anywhere under it; `a//b` anywhere under each `a`
+//   b[@id]        ... with the attribute `id` (in no namespace; `@{uri}id` in one)
+//   b[@id='3']    ... whose `id` is "3"; `!=` for one that is not, `"3"` as well as `'3'`
+//   b[c]          ... holding a `c`
+//   b[c='x']      ... holding a `c` whose text is "x" (`!=` for not)
+//   b[.='x']      ... whose text is "x" (`!=` for not)
+//   b[2]          ... the second `b` in each element (counted from 1); `[last()]`, `[last()-1]`
+//
+// A path starts at the element `query` is called on, so one that begins
+// with `/` is an error: `.//b` is `b` anywhere. A text compared with is all
+// the text in an element, as `text` gives it, and predicates are applied
+// one after another: `b[@id][1]` is the first `b` with an `id`.
+pub opaque struct Path derives Eq, Show {
+  steps: Array[Step]
+}
+
+enum Step derives Eq, Show {
+  Here
+  Up
+  // The element and every element under it.
+  Below
+  Child(Test, Array[Pred])
+}
+
+// Which names a step takes.
+enum Test derives Eq, Show {
+  Any
+  Local(String)
+  // A namespace and a local name.
+  Exact(String, String)
+  // Any name in a namespace.
+  InSpace(String)
+}
+
+enum Pred derives Eq, Show {
+  HasAttr(Name)
+  // An attribute, a value, and whether it must be that value (`=`) or not.
+  AttrIs(Name, String, Bool)
+  Has(Test)
+  HasText(Test, String, Bool)
+  TextIs(String, Bool)
+  // The nth from the first, from 1, and from the last, from 0.
+  Nth(Int)
+  FromLast(Int)
+}
+
+// Reads a path (above). An error says where in the path it is wrong: line
+// 1, and the column.
+//
+//   let p = xml.path(".//item[@id='3']")?
+//   let found = feed.query(p)
+pub fn path(text: String) -> Result[Path, Error] {
+  let b = text.to_bytes()
+  if b.len() == 0 {
+    return bad(b, 0, "an empty path")
+  }
+  if byte(b, 0) == 47 {
+    return bad(b, 0, "a path starts at the element it is used on, so not with /: .//name is anywhere under it")
+  }
+  var steps: Array[Step] = []
+  var i = 0
+  while true {
+    let (step, next) = path_step(b, i)?
+    steps = steps.push(step)
+    i = next
+    if i == b.len() {
+      return Ok(Path { steps: steps })
+    }
+    if byte(b, i) != 47 {
+      return bad(b, i, "expected / or the end of the path")
+    }
+    if byte(b, i + 1) == 47 {
+      steps = steps.push(Below)
+      i = i + 2
+    } else {
+      i = i + 1
+    }
+    if i == b.len() {
+      return bad(b, i, "a path ends with a step, not with /")
+    }
+  }
+  Ok(Path { steps: steps })
+}
+
+fn path_step(b: Bytes, i: Int) -> Result[(Step, Int), Error] {
+  if at(b, i, "..") {
+    return Ok((Up, i + 2))
+  }
+  if byte(b, i) == 46 {
+    return Ok((Here, i + 1))
+  }
+  let (test, j) = path_test(b, i)?
+  var preds: Array[Pred] = []
+  var k = j
+  while byte(b, k) == 91 {
+    let (p, next) = predicate(b, k + 1)?
+    preds = preds.push(p)
+    k = next
+  }
+  Ok((Child(test, preds), k))
+}
+
+// `*`, `name`, `{uri}name`, `{uri}*` or `{*}name` at `i`.
+fn path_test(b: Bytes, i: Int) -> Result[(Test, Int), Error] {
+  if byte(b, i) == 42 {
+    return Ok((Any, i + 1))
+  }
+  if byte(b, i) == 123 {
+    let close = next_at(b, i + 1, "}")
+    if close < 0 {
+      return bad(b, i, "a { with no }")
+    }
+    let space = text_of(b, i + 1, close)
+    if byte(b, close + 1) == 42 {
+      return Ok((if space == "*" { Any } else { InSpace(space) }, close + 2))
+    }
+    let n = local_name(b, close + 1)?
+    return Ok((if space == "*" { Local(n.text) } else { Exact(space, n.text) }, n.next))
+  }
+  let n = local_name(b, i)?
+  Ok((Local(n.text), n.next))
+}
+
+// A name without a prefix at `i`: a path has no prefixes declared, so a
+// namespace is written as its URI.
+fn local_name(b: Bytes, i: Int) -> Result[Text, Error] {
+  let n = name(b, i)?
+  if n.text.contains(":") {
+    return bad(b, i, "a prefix means nothing in a path: write {uri}name")
+  }
+  Ok(n)
+}
+
+// What is in `[...]`, from after the `[`: the predicate, and where after
+// the `]`.
+fn predicate(b: Bytes, i: Int) -> Result[(Pred, Int), Error] {
+  let c = byte(b, i)
+  if c == 64 {
+    let (n, j) = attr_name(b, i + 1)?
+    return match compared(b, j)? {
+      Some((value, eq, k)) => closed(b, k, AttrIs(n, value, eq))
+      None => closed(b, j, HasAttr(n))
+    }
+  }
+  if c == 46 {
+    return match compared(b, i + 1)? {
+      Some((value, eq, k)) => closed(b, k, TextIs(value, eq))
+      None => bad(b, i + 1, "expected = or != after .")
+    }
+  }
+  if c >= 48 && c <= 57 {
+    let (n, j) = count(b, i)?
+    if n == 0 {
+      return bad(b, i, "a position counts from 1")
+    }
+    return closed(b, j, Nth(n))
+  }
+  if at(b, i, "last()") {
+    if byte(b, i + 6) == 45 {
+      let (n, j) = count(b, i + 7)?
+      return closed(b, j, FromLast(n))
+    }
+    return closed(b, i + 6, FromLast(0))
+  }
+  let (t, j) = path_test(b, i)?
+  match compared(b, j)? {
+    Some((value, eq, k)) => closed(b, k, HasText(t, value, eq))
+    None => closed(b, j, Has(t))
+  }
+}
+
+fn closed(b: Bytes, j: Int, p: Pred) -> Result[(Pred, Int), Error] = if byte(b, j) == 93 { Ok((p, j + 1)) } else { bad(b, j, "expected ]") }
+
+// `name` or `{uri}name` at `i`, as an attribute's name.
+fn attr_name(b: Bytes, i: Int) -> Result[(Name, Int), Error] {
+  if byte(b, i) == 123 {
+    let close = next_at(b, i + 1, "}")
+    if close < 0 {
+      return bad(b, i, "a { with no }")
+    }
+    let n = local_name(b, close + 1)?
+    return Ok((Name { space: text_of(b, i + 1, close), local: n.text }, n.next))
+  }
+  let n = local_name(b, i)?
+  Ok((Name { space: "", local: n.text }, n.next))
+}
+
+// `='value'` or `!='value'` at `i` (or with `"`): the value, whether it is
+// `=`, and where after it; or `None` where neither is.
+fn compared(b: Bytes, i: Int) -> Result[Option[(String, Bool, Int)], Error] {
+  var eq = true
+  var j = i
+  if byte(b, i) == 61 {
+    j = i + 1
+  } else if at(b, i, "!=") {
+    eq = false
+    j = i + 2
+  } else {
+    return Ok(None)
+  }
+  let q = byte(b, j)
+  if q != 39 && q != 34 {
+    return bad(b, j, "expected a value in quotes")
+  }
+  var k = j + 1
+  while k < b.len() && byte(b, k) != q {
+    k = k + 1
+  }
+  if k >= b.len() {
+    return bad(b, j, "a quote with no end")
+  }
+  Ok(Some((text_of(b, j + 1, k), eq, k + 1)))
+}
+
+// The digits at `i`, as a number, and where after them.
+fn count(b: Bytes, i: Int) -> Result[(Int, Int), Error] {
+  var n = 0
+  var j = i
+  while byte(b, j) >= 48 && byte(b, j) <= 57 {
+    if j - i >= 9 {
+      return bad(b, i, "a position too large")
+    }
+    n = n * 10 + byte(b, j) - 48
+    j = j + 1
+  }
+  if j == i {
+    return bad(b, i, "expected a number")
+  }
+  Ok((n, j))
+}
+
+// An element a path reached, the elements around it (the nearest first),
+// and where it is: the place of each element on the way to it, as text
+// that sorts in the order the elements are written.
+struct Reached {
+  e: Element
+  up: List[Reached]
+  key: String
+}
+
+fn selected(root: Element, p: Path) -> Array[Element] {
+  var now: Array[Reached] = [Reached { e: root, up: Nil, key: "" }]
+  for step in p.steps {
+    // Each element once, in the order written.
+    var next: SortedMap[String, Reached] = SortedMap.new()
+    // The last element all of whose elements are already in `next`, so
+    // that those under it are not walked again.
+    var walked: Option[String] = None
+    for r in now {
+      match step {
+        Here => next = next.insert(r.key, r)
+        Up => match r.up {
+          Cons(around, _) => next = next.insert(around.key, around)
+          Nil => {}
+        }
+        Below => {
+          let inside = match walked {
+            Some(k) => r.key.starts_with("${k}/")
+            None => false
+          }
+          if !inside {
+            next = below(r, next)
+            walked = Some(r.key)
+          }
+        }
+        Child(test, preds) => {
+          var kids = children_of(r).filter(fn(k: Reached) -> Bool { passes(test, k.e) })
+          for pred in preds {
+            kids = kept(kids, pred)
+          }
+          for k in kids {
+            next = next.insert(k.key, k)
+          }
+        }
+      }
+    }
+    now = next.values()
+  }
+  now.map(fn(r: Reached) -> Element { r.e })
+}
+
+fn children_of(r: Reached) -> Array[Reached] {
+  var out: Array[Reached] = []
+  let up = Cons(r, r.up)
+  var i = 0
+  for e in r.e.elements() {
+    out = out.push(Reached { e: e, up: up, key: "${r.key}/${padded(i)}" })
+    i = i + 1
+  }
+  out
+}
+
+// `r` and every element under it, added to `into`.
+fn below(r: Reached, into: SortedMap[String, Reached]) -> SortedMap[String, Reached] {
+  var all = into.insert(r.key, r)
+  for k in children_of(r) {
+    all = below(k, all)
+  }
+  all
+}
+
+// `i` in ten digits, so that places sort as numbers do.
+fn padded(i: Int) -> String {
+  var s = i.to_string()
+  while s.len() < 10 {
+    s = "0${s}"
+  }
+  s
+}
+
+fn passes(t: Test, e: Element) -> Bool = match t {
+  Any => true
+  Local(l) => e.name.local == l
+  Exact(s, l) => e.name.space == s && e.name.local == l
+  InSpace(s) => e.name.space == s
+}
+
+fn kept(rs: Array[Reached], p: Pred) -> Array[Reached] = match p {
+  Nth(n) => if n <= rs.len() { [rs.at(n - 1)] } else { [] }
+  FromLast(n) => if n < rs.len() { [rs.at(rs.len() - 1 - n)] } else { [] }
+  _ => rs.filter(fn(r: Reached) -> Bool { holds(r.e, p) })
+}
+
+fn holds(e: Element, p: Pred) -> Bool = match p {
+  HasAttr(n) => e.attr_in(n.space, n.local).is_some()
+  // As in ElementTree, `!=` takes an element that has the attribute.
+  AttrIs(n, v, eq) => match e.attr_in(n.space, n.local) {
+    Some(x) => (x == v) == eq
+    None => false
+  }
+  Has(t) => e.elements().any(fn(c: Element) -> Bool { passes(t, c) })
+  HasText(t, v, eq) => e.elements().any(fn(c: Element) -> Bool { passes(t, c) && (c.text() == v) == eq })
+  TextIs(v, eq) => (e.text() == v) == eq
+  Nth(_) => true
+  FromLast(_) => true
 }
 
 // ---------------------------------------------------------------- reading

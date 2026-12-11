@@ -423,3 +423,16 @@ fn xml_fed(text: String) -> Int {
 test "xml: a reader fed n elements and a long text in parts" {
   assert_scales(GrowsLinear, from: 1000, make: fn(n: Int) -> String { "<l>" + lines(n, fn(i: Int) -> String { "<i k=\"${i}\">a &amp; b</i>" }) + "<t>" + "x".repeat(n * 10) + "</t></l>" }, run: xml_fed)
 }
+
+// How many elements `path` selects in `e`.
+fn xml_queried(e: xml.Element, path: String) -> Int = match xml.path(path) {
+  Ok(p) => e.query(p).len()
+  Err(_) => -1
+}
+
+test "xml: a path through n elements, each once however many ways lead to it" {
+  // `.//i//j` reaches each `j` from its `i` and from the `l` around it.
+  assert_scales(GrowsNLogN, from: 1000, make: fn(n: Int) -> xml.Element {
+    xml.parse("<l>" + lines(n, fn(i: Int) -> String { "<i k=\"${i}\"><j>a</j></i>" }) + "</l>").unwrap_or(xml.element("l"))
+  }, run: fn(e: xml.Element) -> Int { xml_queried(e, ".//i//j") + xml_queried(e, "i[@k][last()]/..") })
+}

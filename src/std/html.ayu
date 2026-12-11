@@ -509,7 +509,13 @@ pub fn page[S, M](app: App[S, M]) -> Html[M] = app.page
 fn step[S, M](app: App[S, M], msg: M) -> App[S, M] with Dom {
   let update = app.update
   let view = app.view
-  let (state, cmds) = update(app.state, msg)
+  let ((state, cmds), hints) = match app.derived {
+    Some(d) => match d.hinted {
+      Some(h) => h(app.state, msg)
+      None => (update(app.state, msg), [])
+    }
+    None => (update(app.state, msg), [])
+  }
   let (page, derived) = match app.derived {
     // (An experiment.) Only what the message changed, as operations.
     Some(d) => {
@@ -517,9 +523,9 @@ fn step[S, M](app: App[S, M], msg: M) -> App[S, M] with Dom {
       let fix = d.live.patch
       op_open("begin", "")
       dom_close()
-      let (live, kept) = fix(state, changes(msg), d.kept)
+      let (live, kept) = fix(state, changes(msg), hints, d.kept)
       dom_commit()
-      (app.page, Some(Derived { live: live, changes: d.changes, kept: kept }))
+      (app.page, Some(Derived { live: live, hinted: d.hinted, changes: d.changes, kept: kept }))
     }
     None => {
       let page = view(state)
@@ -1881,6 +1887,9 @@ fn in_order(from: Array[Int]) -> Array[Bool] {
 // bits each message may change.
 pub struct Derived[S, M] {
   live: Live[S, M]
+  // `update`, also saying what each message did to the lists the page
+  // follows (see `d_hinted`), when the compiler made one.
+  hinted: Option[fn(S, M) -> ((S, Array[Cmd[M]]), Array[Int])]
   changes: fn(M) -> Int
   // What the page keeps between messages.
   kept: Map[String, Kept]
@@ -1891,7 +1900,7 @@ pub struct Derived[S, M] {
 // out only the new one, and an event's message is found without any.
 pub struct Live[S, M] {
   draw: fn(S, Map[String, Kept]) -> (Live[S, M], Map[String, Kept]) with Dom
-  patch: fn(S, Int, Map[String, Kept]) -> (Live[S, M], Map[String, Kept]) with Dom
+  patch: fn(S, Int, Array[Int], Map[String, Kept]) -> (Live[S, M], Map[String, Kept]) with Dom
   message: fn(String, Array[String], String, String, Map[String, Kept]) -> Option[M]
 }
 
@@ -1906,7 +1915,7 @@ fn live_of[S, E, M](make: fn(S) -> E, part: Part[E, M], e: E) -> Live[S, M] {
       let e1 = make(s)
       (live_of(make, part, e1), create(e1, "", "", kept))
     },
-    patch: fn(s: S, changed: Int, kept: Map[String, Kept]) -> (Live[S, M], Map[String, Kept]) with Dom {
+    patch: fn(s: S, changed: Int, hints: Array[Int], kept: Map[String, Kept]) -> (Live[S, M], Map[String, Kept]) with Dom {
       let e1 = make(s)
       (live_of(make, part, e1), fix(e, e1, changed, "", "", kept))
     },
@@ -1916,7 +1925,7 @@ fn live_of[S, E, M](make: fn(S) -> E, part: Part[E, M], e: E) -> Live[S, M] {
 
 // `live_of`, with the next environment worked out from the last one and
 // what the message changed (`step`), not from the state alone.
-fn live_inc[S, E, M](make: fn(S) -> E, step: fn(E, S, Int) -> E, part: Part[E, M], e: E) -> Live[S, M] {
+fn live_inc[S, E, M](make: fn(S) -> E, step: fn(E, S, Int, Array[Int]) -> E, part: Part[E, M], e: E) -> Live[S, M] {
   let create = part.create
   let fix = part.patch
   let ask = part.message
@@ -1925,8 +1934,8 @@ fn live_inc[S, E, M](make: fn(S) -> E, step: fn(E, S, Int) -> E, part: Part[E, M
       let e1 = make(s)
       (live_inc(make, step, part, e1), create(e1, "", "", kept))
     },
-    patch: fn(s: S, changed: Int, kept: Map[String, Kept]) -> (Live[S, M], Map[String, Kept]) with Dom {
-      let e1 = step(e, s, changed)
+    patch: fn(s: S, changed: Int, hints: Array[Int], kept: Map[String, Kept]) -> (Live[S, M], Map[String, Kept]) with Dom {
+      let e1 = step(e, s, changed, hints)
       (live_inc(make, step, part, e1), fix(e, e1, changed, "", "", kept))
     },
     message: fn(event: String, segs: Array[String], said: String, extra: String, kept: Map[String, Kept]) -> Option[M] { ask(e, event, segs, said, extra, kept) },
@@ -1940,7 +1949,7 @@ fn reset_with[S, M](d: Derived[S, M], state: S) -> Derived[S, M] with Dom {
   let (live, kept) = draw(state, Map.new())
   dom_close()
   dom_commit()
-  Derived { live: live, changes: d.changes, kept: kept }
+  Derived { live: live, hinted: d.hinted, changes: d.changes, kept: kept }
 }
 
 impl[S, M] App[S, M] {
@@ -1952,15 +1961,15 @@ impl[S, M] App[S, M] {
 
   // The same, with the environment's next worked out from its last (the
   // lets of `view` following a list by its changes).
-  pub fn derived_inc[E](self, make: fn(S) -> E, step: fn(E, S, Int) -> E, root: Part[E, M], changes: fn(M) -> Int) -> App[S, M] with Dom {
-    let d = reset_with(Derived { live: live_inc(make, step, root, make(self.state)), changes: changes, kept: Map.new() }, self.state)
+  pub fn derived_inc[E](self, make: fn(S) -> E, step: fn(E, S, Int, Array[Int]) -> E, hinted: Option[fn(S, M) -> ((S, Array[Cmd[M]]), Array[Int])], root: Part[E, M], changes: fn(M) -> Int) -> App[S, M] with Dom {
+    let d = reset_with(Derived { live: live_inc(make, step, root, make(self.state)), hinted: hinted, changes: changes, kept: Map.new() }, self.state)
     App { state: self.state, page: self.page, update: self.update, view: self.view, from_js: self.from_js, waiting: self.waiting, next_id: self.next_id, listens_to: self.listens_to, listening: self.listening, keeper: self.keeper, derived: Some(d) }
   }
 
   // The same, of a page drawn from an environment `make` works out from the
   // state (with `view`'s lets), once for each state.
   pub fn derived_env[E](self, make: fn(S) -> E, root: Part[E, M], changes: fn(M) -> Int) -> App[S, M] with Dom {
-    let d = reset_with(Derived { live: live_of(make, root, make(self.state)), changes: changes, kept: Map.new() }, self.state)
+    let d = reset_with(Derived { live: live_of(make, root, make(self.state)), hinted: None, changes: changes, kept: Map.new() }, self.state)
     App { state: self.state, page: self.page, update: self.update, view: self.view, from_js: self.from_js, waiting: self.waiting, next_id: self.next_id, listens_to: self.listens_to, listening: self.listening, keeper: self.keeper, derived: Some(d) }
   }
 }
@@ -1999,6 +2008,23 @@ pub fn d_diff[T: Eq](old: Array[T], new: Array[T]) -> Delta[T] {
     came = came.push(new.at(k))
   }
   Delta { gone: gone, came: came, whole: false }
+}
+
+// The change from `old` to `new`, from what `update` said it did (`hints`,
+// at `at`: `0` kept it, `1, i` set element `i`, `2` pushed one), or found
+// by `d_diff` where it said nothing it knows.
+pub fn d_hinted[T: Eq](old: Array[T], new: Array[T], hints: Array[Int], at: Int) -> Delta[T] {
+  let code = hints.get(at).unwrap_or(3)
+  let i = hints.get(at + 1).unwrap_or(0)
+  if code == 0 && old.len() == new.len() {
+    Delta { gone: [], came: [], whole: false }
+  } else if code == 1 && old.len() == new.len() && i >= 0 && i < old.len() {
+    Delta { gone: [old.at(i)], came: [new.at(i)], whole: false }
+  } else if code == 2 && new.len() == old.len() + 1 {
+    Delta { gone: [], came: [new.at(old.len())], whole: false }
+  } else {
+    d_diff(old, new)
+  }
 }
 
 // No change, to a list like `list`.

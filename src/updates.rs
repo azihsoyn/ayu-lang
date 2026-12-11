@@ -1065,18 +1065,137 @@ impl Gen {
             }
         }
         let mut diffs = String::new();
-        for f in &plan.sources {
+        for (k, f) in plan.sources.iter().enumerate() {
             let name = field(*f);
             diffs.push_str(&format!(
-                "let ayu_d_{name} = if ayu_changed.bit_and({bit}) == 0 {{ html.d_same({st}.{name}) }} else {{ html.d_diff(ayu_o_state.{name}, {st}.{name}) }}\n if ayu_d_{name}.whole {{\n return ayu_env_make({st})\n }}\n ",
-                bit = 1u64 << f
+                "let ayu_d_{name} = if ayu_changed.bit_and({bit}) == 0 {{ html.d_same({st}.{name}) }} else {{ html.d_hinted(ayu_o_state.{name}, {st}.{name}, ayu_hints, {at}) }}\n if ayu_d_{name}.whole {{\n return ayu_env_make({st})\n }}\n ",
+                bit = 1u64 << f,
+                at = 2 * k
             ));
         }
         format!(
             "fn ayu_env_make({st}: {sty}) -> {env_ty} {{\n {make}{pat}\n}}\n\
-             fn ayu_env_step(ayu_old: {env_ty}, {st}: {sty}, ayu_changed: Int) -> {env_ty} {{\n let {old} = ayu_old\n if ayu_changed.bit_and({params}) != 0 {{\n return ayu_env_make({st})\n }}\n {diffs}{step}{pat}\n}}\n",
+             fn ayu_env_step(ayu_old: {env_ty}, {st}: {sty}, ayu_changed: Int, ayu_hints: Array[Int]) -> {env_ty} {{\n let {old} = ayu_old\n if ayu_changed.bit_and({params}) != 0 {{\n return ayu_env_make({st})\n }}\n {diffs}{step}{pat}\n}}\n",
             params = plan.params
         )
+    }
+}
+
+/// An arm of `update`'s value, `(state, commands)`, with beside it what it
+/// did to each list `lists` follows (ILC's derivative, for the shapes it
+/// knows): two numbers a list, `0, _` kept it, `1, i` set its element
+/// `i`, `2, _` pushed one, `3, _` anything else.
+fn hinted(e: &Expr, state: &str, lists: &[String], n: &mut usize) -> Expr {
+    let span = e.span;
+    let at = |kind| Expr { kind, span };
+    let int = |i: i64| Expr {
+        kind: ExprKind::Int(i),
+        span,
+    };
+    let unknown = |e: Expr| {
+        let codes = lists.iter().flat_map(|_| [int(3), int(0)]).collect();
+        at(ExprKind::Ctor("Tuple2".into(), vec![e, at(ExprKind::List(codes))]))
+    };
+    let block = |b: &crate::ast::Block, n: &mut usize| -> Option<crate::ast::Block> {
+        let t = b.tail.as_ref()?;
+        Some(crate::ast::Block {
+            stmts: b.stmts.clone(),
+            tail: Some(Box::new(hinted(t, state, lists, n))),
+            span: b.span,
+        })
+    };
+    match &plain(e).kind {
+        ExprKind::Block(b) => match block(b, n) {
+            Some(b) => at(ExprKind::Block(b)),
+            None => unknown(e.clone()),
+        },
+        ExprKind::If(c, then, otherwise) => {
+            let Some(then) = block(then, n) else {
+                return unknown(e.clone());
+            };
+            let Some(o) = otherwise else {
+                return unknown(e.clone());
+            };
+            at(ExprKind::If(
+                c.clone(),
+                then,
+                Some(Box::new(hinted(o, state, lists, n))),
+            ))
+        }
+        ExprKind::Match(on, arms) => at(ExprKind::Match(
+            on.clone(),
+            arms.iter()
+                .map(|a| crate::ast::Arm {
+                    pat: a.pat.clone(),
+                    guard: a.guard.clone(),
+                    body: hinted(&a.body, state, lists, n),
+                    span: a.span,
+                })
+                .collect(),
+        )),
+        ExprKind::Ctor(t, xs) if t == "Tuple2" && xs.len() == 2 => {
+            let mut new_state = plain(&xs[0]).clone();
+            let mut stmts = Vec::new();
+            let mut codes = Vec::new();
+            let is_list = |v: &Expr, f: &str| {
+                matches!(&plain(v).kind, ExprKind::Field(of, g)
+                    if g == f && matches!(&plain(of).kind, ExprKind::Var(x) if x == state))
+            };
+            match &mut new_state.kind {
+                ExprKind::Var(v) if v == state => {
+                    codes = lists.iter().flat_map(|_| [int(0), int(0)]).collect();
+                }
+                ExprKind::StructLit(_, fs) => {
+                    for f in lists {
+                        let Some((_, v, _)) = fs.iter_mut().find(|(name, _, _)| name == f) else {
+                            codes.extend([int(3), int(0)]);
+                            continue;
+                        };
+                        if is_list(v, f) {
+                            codes.extend([int(0), int(0)]);
+                            continue;
+                        }
+                        match &mut v.kind {
+                            ExprKind::Method(recv, m, args)
+                                if m == "set" && args.len() == 2 && is_list(recv, f) =>
+                            {
+                                let name = format!("ayu_h{n}");
+                                *n += 1;
+                                stmts.push(Stmt::Let {
+                                    name: name.clone(),
+                                    mutable: false,
+                                    ty: None,
+                                    value: args[0].clone(),
+                                    span,
+                                });
+                                args[0] = at(ExprKind::Var(name.clone()));
+                                codes.extend([int(1), at(ExprKind::Var(name))]);
+                            }
+                            ExprKind::Method(recv, m, args)
+                                if m == "push" && args.len() == 1 && is_list(recv, f) =>
+                            {
+                                codes.extend([int(2), int(0)]);
+                            }
+                            _ => codes.extend([int(3), int(0)]),
+                        }
+                    }
+                }
+                _ => return unknown(e.clone()),
+            }
+            let value = at(ExprKind::Ctor(
+                "Tuple2".into(),
+                vec![
+                    at(ExprKind::Ctor("Tuple2".into(), vec![new_state, xs[1].clone()])),
+                    at(ExprKind::List(codes)),
+                ],
+            ));
+            at(ExprKind::Block(crate::ast::Block {
+                stmts,
+                tail: Some(Box::new(value)),
+                span,
+            }))
+        }
+        _ => unknown(e.clone()),
     }
 }
 
@@ -1274,9 +1393,27 @@ fn derive(items: &[Item], allow_inc: bool) -> Result<(Vec<Item>, usize), String>
             masks[i] = masks[i..].iter().fold(0, |a, m| a | m);
         }
     }
+    // With lists followed, `update` again, saying what each arm did to them.
+    if let Some(p) = &inc
+        && commands
+    {
+        let lists: Vec<String> = p.sources.iter().map(|f| g.fields[*f].0.clone()).collect();
+        let mut n = 0;
+        let body = hinted(&update.body, &ustate.name, &lists, &mut n);
+        g.holes.push(body);
+        inc_fns.push_str(&format!(
+            "fn ayu_update_h({}: {state_type}, {}: {msg_type}) -> (({state_type}, Array[html.Cmd[{msg_type}]]), Array[Int]) = ayu_hole({})\n",
+            ustate.name,
+            umsg.name,
+            g.holes.len() - 1
+        ));
+    }
     let derive = match &make {
+        Some(_) if inc.is_some() && commands => {
+            "ayu_app.derived_inc(ayu_env_make, ayu_env_step, Some(ayu_update_h), ayu_derived_view(), ayu_changes)".to_string()
+        }
         Some(_) if inc.is_some() => {
-            "ayu_app.derived_inc(ayu_env_make, ayu_env_step, ayu_derived_view(), ayu_changes)".to_string()
+            "ayu_app.derived_inc(ayu_env_make, ayu_env_step, None, ayu_derived_view(), ayu_changes)".to_string()
         }
         Some(m) => format!("ayu_app.derived_env({m}, ayu_derived_view(), ayu_changes)"),
         None => "ayu_app.derived(ayu_derived_view(), ayu_changes)".to_string(),
@@ -1297,7 +1434,7 @@ fn derive(items: &[Item], allow_inc: bool) -> Result<(Vec<Item>, usize), String>
     let mut out = program.items;
     for item in &mut out {
         let Item::Fn(f) = item else { continue };
-        if ["ayu_derived_view", "ayu_derive", "ayu_env_make", "ayu_env_step"].contains(&f.name.as_str()) {
+        if ["ayu_derived_view", "ayu_derive", "ayu_env_make", "ayu_env_step", "ayu_update_h"].contains(&f.name.as_str()) {
             fill(&mut f.body, &g.holes);
         }
         if f.name == "ayu_changes" {

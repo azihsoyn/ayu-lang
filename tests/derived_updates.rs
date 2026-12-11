@@ -544,3 +544,77 @@ fn commutes(label: &str, app_src: &str) {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A sorted list kept as runs (`html.Sorted`, what `sort_by(c).take(k)`
+/// in view is followed as), changed 400 times by elements taken out, put
+/// in (enough for runs to split) and replaced: always the list sort_by
+/// gives.
+const SORTED_RUNS: &str = r##"import "std/html"
+
+fn cmp(a: Int, b: Int) -> Int = a - b
+
+pub fn main() with Stdio {
+  var all: Array[Int] = []
+  var seed = 7
+  for _ in 0..100 {
+    seed = (seed * 1103515245 + 12345) % 2147483648
+    all = all.push(seed % 500)
+  }
+  var s = html.s_from(all.sort_by(cmp))
+  var bad = 0
+  for round in 0..400 {
+    seed = (seed * 1103515245 + 12345) % 2147483648
+    let i = seed % all.len()
+    seed = (seed * 1103515245 + 12345) % 2147483648
+    let x = seed % 500
+    // Three kinds of change: one taken out, one put in (many in a row, so
+    // that runs split), one replaced.
+    let kind = round % 3
+    let d: html.Delta[Int] = if kind == 0 && all.len() > 10 {
+      html.Delta { gone: [all.at(i)], came: [], whole: false }
+    } else if kind == 1 || round < 200 {
+      html.Delta { gone: [], came: [x, x, x / 2], whole: false }
+    } else {
+      html.Delta { gone: [all.at(i)], came: [x], whole: false }
+    }
+    var next: Array[Int] = []
+    var taken = false
+    for y in all {
+      if !taken && d.gone.len() > 0 && y == d.gone.at(0) {
+        taken = true
+      } else {
+        next = next.push(y)
+      }
+    }
+    for y in d.came {
+      next = next.push(y)
+    }
+    all = next
+    s = html.d_sorted(s, d, cmp)
+    if html.s_take(s, 100000) != all.sort_by(cmp) {
+      bad = bad + 1
+    }
+  }
+  var longest = 0
+  for run in s.runs {
+    if run.len() > longest {
+      longest = run.len()
+    }
+  }
+  print("${bad} wrong of 400, ${all.len()} elements, ${s.runs.len()} runs, the longest ${longest}")
+}
+"##;
+
+#[test]
+fn sorted_runs_follow_their_changes() {
+    let dir = std::env::temp_dir().join(format!("ayu-sorted-runs-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("main.ayu");
+    std::fs::write(&src, SORTED_RUNS).unwrap();
+    let (ok, out, err) = ayu_cli(&["run", src.to_str().unwrap()]);
+    assert!(ok, "{err}");
+    assert!(out.starts_with("0 wrong of 400"), "{out}");
+    let runs: usize = out.split(", ").nth(2).unwrap().split(' ').next().unwrap().parse().unwrap();
+    assert!(runs > 2, "no run split: {out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

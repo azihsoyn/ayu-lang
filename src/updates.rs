@@ -963,7 +963,7 @@ impl Gen {
                     self.holes.push(cargs[0].clone());
                     self.holes.push(args[0].clone());
                     plan.slots
-                        .push((format!("ayu_sorted_{name}"), format!("Array[{item}]")));
+                        .push((format!("ayu_sorted_{name}"), format!("html.Sorted[{item}]")));
                     plan.slots.push((name.clone(), t));
                     LetKind::TopK {
                         src,
@@ -1034,10 +1034,10 @@ impl Gen {
                 }
                 LetKind::TopK { src, cmp, k } => {
                     make.push_str(&format!(
-                        "let ayu_sorted_{name} = ayu_f_{src}.sort_by(ayu_hole({cmp}))\n let {name} = ayu_sorted_{name}.take(ayu_hole({k}))\n "
+                        "let ayu_sorted_{name} = html.s_from(ayu_f_{src}.sort_by(ayu_hole({cmp})))\n let {name} = html.s_take(ayu_sorted_{name}, ayu_hole({k}))\n "
                     ));
                     step.push_str(&format!(
-                        "let ayu_sorted_{name} = html.d_sort_by(ayu_o_ayu_sorted_{name}, ayu_f_{src}, ayu_hole({cmp}))\n let {name} = ayu_sorted_{name}.take(ayu_hole({k}))\n "
+                        "let ayu_sorted_{name} = html.d_sorted(ayu_o_ayu_sorted_{name}, ayu_f_{src}, ayu_hole({cmp}))\n let {name} = html.s_take(ayu_sorted_{name}, ayu_hole({k}))\n "
                     ));
                 }
                 LetKind::Other { hole } => {

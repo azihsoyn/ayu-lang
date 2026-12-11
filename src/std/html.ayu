@@ -2098,3 +2098,151 @@ pub fn d_sort_by[T: Eq, e](sorted: Array[T], d: Delta[T], cmp: fn(T, T) -> Int w
   }
   out
 }
+
+// (An experiment.) A sorted list kept as runs of at most 128 elements, so
+// that a change copies one run and the list of runs, not every element
+// (which the last environment still holds).
+pub struct Sorted[T] {
+  runs: Array[Array[T]]
+}
+
+// `sorted`, already in order, as runs of 64.
+pub fn s_from[T](sorted: Array[T]) -> Sorted[T] {
+  var runs: Array[Array[T]] = []
+  var run: Array[T] = []
+  for x in sorted {
+    run = run.push(x)
+    if run.len() == 64 {
+      runs = runs.push(run)
+      run = []
+    }
+  }
+  if run.len() > 0 {
+    runs = runs.push(run)
+  }
+  Sorted { runs: runs }
+}
+
+// The first `k` elements.
+pub fn s_take[T](s: Sorted[T], k: Int) -> Array[T] {
+  var out: Array[T] = []
+  for run in s.runs {
+    for x in run {
+      if out.len() < k {
+        out = out.push(x)
+      }
+    }
+    if out.len() >= k {
+      return out
+    }
+  }
+  out
+}
+
+// The run `x` belongs in: the first whose last element is not before it
+// (the last run, when every one is).
+fn s_run[T, e](s: Sorted[T], x: T, cmp: fn(T, T) -> Int with e) -> Int with e {
+  var lo = 0
+  var hi = s.runs.len()
+  while lo < hi {
+    let mid = (lo + hi) / 2
+    let run = s.runs.at(mid)
+    if cmp(run.at(run.len() - 1), x) < 0 {
+      lo = mid + 1
+    } else {
+      hi = mid
+    }
+  }
+  if lo == s.runs.len() && lo > 0 { lo - 1 } else { lo }
+}
+
+// `run` with `x` taken out, or as it is when `x` is not in it.
+fn s_without[T: Eq, e](run: Array[T], x: T, cmp: fn(T, T) -> Int with e) -> (Array[T], Bool) with e {
+  var p = d_place(run, x, cmp)
+  while p < run.len() && run.at(p) != x {
+    p = p + 1
+  }
+  if p == run.len() {
+    return (run, false)
+  }
+  var out: Array[T] = []
+  for i in 0..run.len() {
+    if i != p {
+      out = out.push(run.at(i))
+    }
+  }
+  (out, true)
+}
+
+// `sort_by(cmp)` of a list, from what it was before a change, as runs.
+pub fn d_sorted[T: Eq, e](s: Sorted[T], d: Delta[T], cmp: fn(T, T) -> Int with e) -> Sorted[T] with e {
+  var runs = s.runs
+  for x in d.gone {
+    var r = s_run(Sorted { runs: runs }, x, cmp)
+    var done = false
+    // Equal elements may go on into the runs after.
+    while !done && r < runs.len() {
+      let (run, found) = s_without(runs.at(r), x, cmp)
+      if found {
+        runs = if run.len() == 0 { cut(runs, r) } else { runs.set(r, run) }
+        done = true
+      } else {
+        r = r + 1
+      }
+    }
+  }
+  for x in d.came {
+    if runs.len() == 0 {
+      runs = [[x]]
+    } else {
+      let r = s_run(Sorted { runs: runs }, x, cmp)
+      let run = runs.at(r)
+      let q = d_place(run, x, cmp)
+      var out: Array[T] = []
+      for i in 0..q {
+        out = out.push(run.at(i))
+      }
+      out = out.push(x)
+      for i in q..run.len() {
+        out = out.push(run.at(i))
+      }
+      if out.len() > 128 {
+        var a: Array[T] = []
+        var b: Array[T] = []
+        for i in 0..out.len() {
+          if i < 64 { a = a.push(out.at(i)) } else { b = b.push(out.at(i)) }
+        }
+        runs = paste(runs.set(r, a), r + 1, b)
+      } else {
+        runs = runs.set(r, out)
+      }
+    }
+  }
+  Sorted { runs: runs }
+}
+
+// `a` without its element `i`.
+fn cut[T](a: Array[T], i: Int) -> Array[T] {
+  var out: Array[T] = []
+  for k in 0..a.len() {
+    if k != i {
+      out = out.push(a.at(k))
+    }
+  }
+  out
+}
+
+// `a` with `x` put in at `i`.
+fn paste[T](a: Array[T], i: Int, x: T) -> Array[T] {
+  var out: Array[T] = []
+  for k in 0..a.len() {
+    if k == i {
+      out = out.push(x)
+    }
+    out = out.push(a.at(k))
+  }
+  if i >= a.len() {
+    out = out.push(x)
+  }
+  out
+}

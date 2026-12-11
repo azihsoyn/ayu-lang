@@ -1,0 +1,116 @@
+// A heavier page: 100,000 rows, filtered as one types, with totals per
+// category and the 100 largest of what matches. Written as one would,
+// with no regard for the cost: `view` filters, groups and sorts.
+import "std/html"
+
+struct Row derives Eq, Show {
+  id: Int
+  name: String
+  cat: Int
+  value: Int
+}
+
+struct Model derives Eq, Show {
+  rows: Array[Row]
+  query: String
+  edits: Int
+}
+
+struct Total derives Eq, Show {
+  cat: Int
+  count: Int
+  sum: Int
+}
+
+enum Msg derives Eq, Show {
+  Load
+  Query(String)
+  Edit
+  Add
+}
+
+fn words() -> Array[String] = ["pretty", "large", "big", "small", "tall", "short", "long", "handsome", "plain", "quaint", "clean", "elegant", "easy", "angry", "crazy", "helpful", "mushy", "odd", "unsightly", "adorable", "table", "chair", "house", "desk", "car", "pony", "cookie", "burger", "pizza", "mouse"]
+
+fn load(n: Int) -> Array[Row] {
+  let w = words()
+  var rows: Array[Row] = []
+  var seed = 42
+  for id in 0..n {
+    seed = (seed * 1103515245 + 12345) % 2147483648
+    let a = w.get(seed % w.len()).unwrap_or("")
+    seed = (seed * 1103515245 + 12345) % 2147483648
+    let b = w.get(seed % w.len()).unwrap_or("")
+    seed = (seed * 1103515245 + 12345) % 2147483648
+    rows = rows.push(Row { id: id, name: "${a} ${b} ${id}", cat: seed % 10, value: (seed / 16) % 10000 })
+  }
+  rows
+}
+
+fn update(m: Model, msg: Msg) -> (Model, Array[html.Cmd[Msg]]) = match msg {
+  Load => (Model { rows: load(100000), query: m.query, edits: 0 }, [])
+  Query(q) => (Model { rows: m.rows, query: q, edits: m.edits }, [])
+  // A row's value changes: the next row of a fixed stride.
+  Edit => if m.rows.len() == 0 {
+    (m, [])
+  } else {
+    let i = (m.edits * 7919) % m.rows.len()
+    let r = m.rows.at(i)
+    (Model { rows: m.rows.set(i, Row { id: r.id, name: r.name, cat: r.cat, value: (r.value + 5003) % 10000 }), query: m.query, edits: m.edits + 1 }, [])
+  }
+  Add => {
+    let n = m.rows.len()
+    (Model { rows: m.rows.push(Row { id: n, name: "added row ${n}", cat: n % 10, value: (n * 37) % 10000 }), query: m.query, edits: m.edits }, [])
+  }
+}
+
+// Each category's number of rows and sum of values.
+fn totals(rows: Array[Row]) -> Array[Total] {
+  var count: Array[Int] = Array.filled(10, 0)
+  var sum: Array[Int] = Array.filled(10, 0)
+  for r in rows {
+    count = count.set(r.cat, count.at(r.cat) + 1)
+    sum = sum.set(r.cat, sum.at(r.cat) + r.value)
+  }
+  var out: Array[Total] = []
+  for c in 0..10 {
+    out = out.push(Total { cat: c, count: count.at(c), sum: sum.at(c) })
+  }
+  out
+}
+
+// The 100 of the largest value (the smaller id first among equals).
+fn top(rows: Array[Row]) -> Array[Row] {
+  let sorted = rows.sort_by(fn(a: Row, b: Row) -> Int { if a.value != b.value { b.value - a.value } else { a.id - b.id } })
+  var out: Array[Row] = []
+  for r in sorted {
+    if out.len() < 100 {
+      out = out.push(r)
+    }
+  }
+  out
+}
+
+fn view(m: Model) -> html.Html[Msg] {
+  let hits: Array[Row] = m.rows.filter(fn(r: Row) -> Bool { r.name.contains(m.query) })
+  let sums: Array[Total] = totals(hits)
+  let best: Array[Row] = top(hits)
+  <div>
+    <button id="load" onclick=${Load}>Load 100,000 rows</button>
+    <input id="q" oninput=${Query} />
+    <button id="edit" onclick=${Edit}>Edit a row</button>
+    <button id="add" onclick=${Add}>Add a row</button>
+    <p id="count">${hits.len()} match</p>
+    <table id="totals"><tbody>
+      $for t in sums key "${t.cat}" {
+        <tr><td>${t.cat}</td><td>${t.count}</td><td>${t.sum}</td></tr>
+      }
+    </tbody></table>
+    <table id="top"><tbody>
+      $for r in best key "${r.id}" {
+        <tr><td>${r.id}</td><td>${r.name}</td><td>${r.value}</td></tr>
+      }
+    </tbody></table>
+  </div>
+}
+
+pub fn main() -> html.App[Model, Msg] with Dom = html.program((Model { rows: [], query: "", edits: 0 }, []), update, view)

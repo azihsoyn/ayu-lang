@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>vanilla</title></head>
+<body>
+<div id="app"><div>
+<button id="run">Create 1,000 rows</button>
+<button id="runlots">Create 10,000 rows</button>
+<button id="add">Append 1,000 rows</button>
+<button id="update">Update every 10th row</button>
+<button id="clear">Clear</button>
+<button id="swaprows">Swap rows</button>
+<table><tbody id="tbody"></tbody></table>
+</div></div>
+<script>
+const A = ["pretty", "large", "big", "small", "tall", "short", "long", "handsome", "plain", "quaint", "clean", "elegant", "easy", "angry", "crazy", "helpful", "mushy", "odd", "unsightly", "adorable", "important", "inexpensive", "cheap", "expensive", "fancy"];
+const C = ["red", "yellow", "blue", "green", "pink", "brown", "purple", "brown", "white", "black", "orange"];
+const N = ["table", "chair", "house", "bbq", "desk", "car", "pony", "cookie", "sandwich", "burger", "pizza", "mouse", "keyboard"];
+let seed = 42, nextId = 1, rows = [], selected = null;
+const pick = (n) => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n; };
+const tbody = document.getElementById("tbody");
+const tpl = document.createElement("tr");
+tpl.innerHTML = "<td></td><td><a href='#'></a></td><td><a href='#'>x</a></td>";
+function build(count) {
+  const out = [];
+  for (let i = 0; i < count; i++) {
+    const label = A[pick(A.length)] + " " + C[pick(C.length)] + " " + N[pick(N.length)];
+    const tr = tpl.cloneNode(true);
+    const id = nextId++;
+    tr.firstChild.textContent = id;
+    tr.childNodes[1].firstChild.textContent = label;
+    tr.data = { id, label };
+    out.push(tr);
+  }
+  return out;
+}
+function fill(trs) { const f = document.createDocumentFragment(); for (const tr of trs) f.appendChild(tr); tbody.appendChild(f); }
+function clear() { tbody.textContent = ""; rows = []; selected = null; }
+document.getElementById("run").onclick = () => { clear(); rows = build(1000); fill(rows); };
+document.getElementById("runlots").onclick = () => { clear(); rows = build(10000); fill(rows); };
+document.getElementById("add").onclick = () => { const more = build(1000); rows = rows.concat(more); fill(more); };
+document.getElementById("update").onclick = () => { for (let i = 0; i < rows.length; i += 10) { const tr = rows[i]; tr.data.label += " !!!"; tr.childNodes[1].firstChild.textContent = tr.data.label; } };
+document.getElementById("clear").onclick = clear;
+document.getElementById("swaprows").onclick = () => {
+  if (rows.length > 998) {
+    const a = rows[1], b = rows[998];
+    const afterB = b.nextSibling;
+    tbody.insertBefore(b, a);
+    tbody.insertBefore(a, afterB);
+    rows[1] = b; rows[998] = a;
+  }
+};
+tbody.onclick = (e) => {
+  const a = e.target.closest("a"); if (!a) return;
+  e.preventDefault();
+  const tr = a.closest("tr");
+  if (a.parentNode === tr.childNodes[1]) {
+    if (selected) selected.className = "";
+    tr.className = "danger"; selected = tr;
+  } else {
+    tbody.removeChild(tr); rows.splice(rows.indexOf(tr), 1);
+    if (selected === tr) selected = null;
+  }
+};
+</script>
+</body></html>

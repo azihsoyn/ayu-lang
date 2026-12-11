@@ -75,6 +75,8 @@ pub struct App[S, M] {
   // How the state is written out and read back across a reload, for an app
   // that keeps it (`keep_on_reload`).
   keeper: Option[Keeper[S]]
+  // (An experiment.) The page as parts the compiler derived, when it did.
+  derived: Option[Derived[S, M]]
 }
 
 // A state written as JSON, and read back if it still reads.
@@ -308,14 +310,14 @@ fn begin[S, M](state: S, first: Array[Cmd[M]], update: fn(S, M) -> (S, Array[Cmd
   let deaf = fn(_: String) -> Result[M, String] {
     Err("this app hears nothing from JavaScript: give it `.js(from_js)` to hear it")
   }
-  perform(App { state: state, page: page, update: update, view: view, from_js: deaf, waiting: [], next_id: 0, listens_to: fn(_: S) -> Array[Sub[M]] { [] }, listening: [], keeper: None }, first)
+  perform(App { state: state, page: page, update: update, view: view, from_js: deaf, waiting: [], next_id: 0, listens_to: fn(_: S) -> Array[Sub[M]] { [] }, listening: [], keeper: None, derived: None }, first)
 }
 
 impl[S, M] App[S, M] {
   // The app, listening in each state to what `listens` says (SPEC §10.4,
   // "Subscriptions"): `html.every(1000, Tick)`, `html.page_key("Escape", Stop)`.
   pub fn subs(self, listens: fn(S) -> Array[Sub[M]]) -> App[S, M] with Dom =
-    listen(App { state: self.state, page: self.page, update: self.update, view: self.view, from_js: self.from_js, waiting: self.waiting, next_id: self.next_id, listens_to: listens, listening: self.listening, keeper: self.keeper })
+    listen(App { state: self.state, page: self.page, update: self.update, view: self.view, from_js: self.from_js, waiting: self.waiting, next_id: self.next_id, listens_to: listens, listening: self.listening, keeper: self.keeper, derived: self.derived })
 
   // The app, also hearing from the page's JavaScript (SPEC §10.4, "An app
   // and the page's JavaScript") in a type of its own: `In`, what the
@@ -330,7 +332,7 @@ impl[S, M] App[S, M] {
         Err(e) => Err(e.to_string())
       }
     }
-    App { state: self.state, page: self.page, update: self.update, view: self.view, from_js: hears, waiting: self.waiting, next_id: self.next_id, listens_to: self.listens_to, listening: self.listening, keeper: self.keeper }
+    App { state: self.state, page: self.page, update: self.update, view: self.view, from_js: hears, waiting: self.waiting, next_id: self.next_id, listens_to: self.listens_to, listening: self.listening, keeper: self.keeper, derived: self.derived }
   }
 }
 
@@ -352,7 +354,7 @@ impl[S: json.ToJson + json.FromJson, M] App[S, M] {
         }
       },
     }
-    App { state: self.state, page: self.page, update: self.update, view: self.view, from_js: self.from_js, waiting: self.waiting, next_id: self.next_id, listens_to: self.listens_to, listening: self.listening, keeper: Some(keeper) }
+    App { state: self.state, page: self.page, update: self.update, view: self.view, from_js: self.from_js, waiting: self.waiting, next_id: self.next_id, listens_to: self.listens_to, listening: self.listening, keeper: Some(keeper), derived: self.derived }
   }
 }
 
@@ -376,7 +378,7 @@ fn listen[S, M](app: App[S, M]) -> App[S, M] with Dom {
       dom_emit("listen", heard(s))
     }
   }
-  App { state: app.state, page: app.page, update: app.update, view: app.view, from_js: app.from_js, waiting: app.waiting, next_id: app.next_id, listens_to: subs, listening: now, keeper: app.keeper }
+  App { state: app.state, page: app.page, update: app.update, view: app.view, from_js: app.from_js, waiting: app.waiting, next_id: app.next_id, listens_to: subs, listening: now, keeper: app.keeper, derived: app.derived }
 }
 
 // The message of a call's answer: `text` is its status, `\n`, and its body
@@ -413,7 +415,7 @@ fn perform[S, M](app: App[S, M], cmds: Array[Cmd[M]]) -> App[S, M] with Dom {
       Download(name, mime, bytes) => dom_give("download\n${mime}\n${name}", bytes)
     }
   }
-  App { state: app.state, page: app.page, update: app.update, view: app.view, from_js: app.from_js, waiting: waiting, next_id: next, listens_to: app.listens_to, listening: app.listening, keeper: app.keeper }
+  App { state: app.state, page: app.page, update: app.update, view: app.view, from_js: app.from_js, waiting: waiting, next_id: next, listens_to: app.listens_to, listening: app.listening, keeper: app.keeper, derived: app.derived }
 }
 
 // Handles the event of handler `handler` (counted in the order `show` drew
@@ -462,6 +464,7 @@ pub fn dispatch[S, M](app: App[S, M], handler: Int) -> App[S, M] with Dom {
           listens_to: app.listens_to,
           listening: app.listening,
           keeper: app.keeper,
+          derived: app.derived,
         }, make(rest, raw))
         None => app
       }
@@ -478,8 +481,14 @@ pub fn dispatch[S, M](app: App[S, M], handler: Int) -> App[S, M] with Dom {
           Some(state) => {
             let view = app.view
             let page = view(state)
-            show(page)
-            listen(App { state: state, page: page, update: app.update, view: view, from_js: app.from_js, waiting: app.waiting, next_id: app.next_id, listens_to: app.listens_to, listening: app.listening, keeper: app.keeper })
+            let derived = match app.derived {
+              Some(d) => Some(reset_with(d, state))
+              None => {
+                show(page)
+                None
+              }
+            }
+            listen(App { state: state, page: page, update: app.update, view: view, from_js: app.from_js, waiting: app.waiting, next_id: app.next_id, listens_to: app.listens_to, listening: app.listening, keeper: app.keeper, derived: derived })
           }
           None => app
         }
@@ -497,6 +506,26 @@ pub fn dispatch[S, M](app: App[S, M], handler: Int) -> App[S, M] with Dom {
       None => {}
     }
     return app
+  }
+  // -6 (an experiment): an event of a derived page, `event\naddress`.
+  if handler == -6 {
+    return match app.derived {
+      Some(d) => match dom_value().split_once("\n") {
+        Some((event, rest)) => {
+          let (at, said) = match rest.split_once("\n") {
+            Some(p) => p
+            None => (rest, "")
+          }
+          let ask = d.live.message
+          match ask("", at.split("\t"), event, said, d.kept) {
+            Some(msg) => step(app, msg)
+            None => app
+          }
+        }
+        None => app
+      }
+      None => app
+    }
   }
   if handler == -3 {
     let said = dom_value()
@@ -539,10 +568,31 @@ pub fn page[S, M](app: App[S, M]) -> Html[M] = app.page
 fn step[S, M](app: App[S, M], msg: M) -> App[S, M] with Dom {
   let update = app.update
   let view = app.view
-  let (state, cmds) = update(app.state, msg)
-  let page = view(state)
-  show(page)
-  listen(perform(App { state: state, page: page, update: update, view: view, from_js: app.from_js, waiting: app.waiting, next_id: app.next_id, listens_to: app.listens_to, listening: app.listening, keeper: app.keeper }, cmds))
+  let ((state, cmds), hints) = match app.derived {
+    Some(d) => match d.hinted {
+      Some(h) => h(app.state, msg)
+      None => (update(app.state, msg), [])
+    }
+    None => (update(app.state, msg), [])
+  }
+  let (page, derived) = match app.derived {
+    // (An experiment.) Only what the message changed, as operations.
+    Some(d) => {
+      let changes = d.changes
+      let fix = d.live.patch
+      op_open("begin", "")
+      dom_close()
+      let (live, kept) = fix(state, changes(msg), hints, d.kept)
+      dom_commit()
+      (app.page, Some(Derived { live: live, hinted: d.hinted, changes: d.changes, kept: kept }))
+    }
+    None => {
+      let page = view(state)
+      show(page)
+      (page, None)
+    }
+  }
+  listen(perform(App { state: state, page: page, update: update, view: view, from_js: app.from_js, waiting: app.waiting, next_id: app.next_id, listens_to: app.listens_to, listening: app.listening, keeper: app.keeper, derived: derived }, cmds))
 }
 
 fn show[M](page: Html[M]) with Dom {
@@ -842,6 +892,9 @@ pub struct Pressed[M] {
 // `key` (as the browser names it) pressed in the element sends `msg`.
 pub fn key[M](key: String, msg: M) -> Pressed[M] = Pressed { key: key, msg: msg }
 
+// (An experiment.) `p`'s message, if `key` is its key.
+pub fn pressed[M](p: Pressed[M], key: String) -> Option[M] = if p.key == key { Some(p.msg) } else { None }
+
 // What markup's `onkeydown=${p}` is read into: `on_key` of what `p` says.
 pub fn on_keydown[M](p: Pressed[M]) -> Attr[M] = OnKey(p.key, p.msg)
 
@@ -857,6 +910,31 @@ pub fn on_keydown[M](p: Pressed[M]) -> Attr[M] = OnKey(p.key, p.msg)
 // array of elements.
 pub trait Nodes[M] {
   fn to_nodes(self) -> Array[Html[M]]
+}
+
+// The text a `${...}` in content is, when it is one text: what a derived
+// page draws as a text node of a shape.
+pub trait MaybeText {
+  fn to_text(self) -> Option[String]
+}
+
+impl[M] MaybeText for Html[M] {
+  fn to_text(self) -> Option[String] = match self {
+    Text(t) => Some(t)
+    _ => None
+  }
+}
+
+impl[M] MaybeText for Array[Html[M]] {
+  fn to_text(self) -> Option[String] = only_text(self)
+}
+
+impl MaybeText for String {
+  fn to_text(self) -> Option[String] = Some(self)
+}
+
+impl MaybeText for Int {
+  fn to_text(self) -> Option[String] = Some("${self}")
 }
 
 impl[M] Nodes[M] for Html[M] {
@@ -899,6 +977,9 @@ impl AttrValue for Int {
 
 // A hole in content.
 pub fn nodes[M, H: Nodes[M]](x: H) -> Array[Html[M]] = x.to_nodes()
+
+// A hole in content, as text when it is one.
+pub fn text_of[H: MaybeText](x: H) -> Option[String] = x.to_text()
 
 // An attribute whose value is a hole: absent for `false` and `None`.
 pub fn attr_of[M, V: AttrValue](name: String, v: V) -> Option[Attr[M]] = match v.attr_text() {
@@ -969,7 +1050,7 @@ pub fn keyed[M, K: KeyValue](k: K, nodes: Array[Html[M]]) -> Array[Html[M]] {
         out = out.push(Element(tag, attrs.push(Key(this)), children))
         i = i + 1
       }
-      Text(_) => {
+      _ => {
         out = out.push(n)
       }
     }
@@ -1027,6 +1108,1266 @@ fn escape(s: String) -> String {
       '"' => "&quot;"
       _ => c.to_string()
     }
+  }
+  out
+}
+
+// ------------------------------------------------------------ derived updates (an experiment)
+//
+// What the compiler makes of an app's `view` when the experimental feature
+// `updates` is on: the page as parts, each knowing which fields of the state
+// it reads (`reads`: a bit for each field, and one for each loop's element).
+// A message's arm of `update` says which fields it changes (`changes`), so
+// only the parts that read those are worked out again, and what changed is
+// written to the page as operations (`ayu:op`): no page is built or compared.
+// Not a spec; a measurement of the idea.
+
+// A part of the page, in an environment `E`: the state, and the element of
+// each loop the part is in, `((state, a), b)`.
+pub struct Part[E, M] {
+  reads: Int
+  // Its number in the template, the last segment of its address ("" for a
+  // loop, which has no element of its own).
+  site: String
+  // Draws the part, as `show` does. `at`: its address so far; `key`, the
+  // key of the loop's element it is the body of, or "". It returns what the
+  // page keeps (`Kept`), with its loops'.
+  create: fn(E, String, String, Map[String, Kept]) -> Map[String, Kept] with Dom
+  // Writes what changed between two environments, as operations. `changed`:
+  // the bits that may differ; `parent`: the address of the element it is in.
+  patch: fn(E, E, Int, String, String, Map[String, Kept]) -> Map[String, Kept] with Dom
+  // The message of `event` at the address `segs` (the rest of it, from
+  // `at`), with what the event says (an input's value, a key's name).
+  message: fn(E, String, Array[String], String, String, Map[String, Kept]) -> Option[M]
+  // When the part is an element whose shape does not change (fixed tags,
+  // text and attributes that are values, no loops): its shape as HTML with
+  // markers for what is worked out, and those values, each after a \u{0},
+  // in the markers' order. A loop of such elements sends each as the shape
+  // and its values, and ayu.js copies the shape: "" for any other part.
+  template: String
+  values: fn(E) -> String
+}
+
+// What a keyed loop keeps between messages, by its address: its elements'
+// keys in order, and, from the second time elements are looked up by key
+// without the list changing, where each key is (empty until then: looking
+// through the keys once costs less than making it). Both are made again
+// when the list changes.
+pub struct Kept {
+  keys: Array[String]
+  at: Map[String, Int]
+  looked: Int
+}
+
+fn kept_at(keys: Array[String]) -> Map[String, Int] {
+  var at: Map[String, Int] = Map.new()
+  var i = 0
+  for k in keys {
+    at = at.insert(k, i)
+    i = i + 1
+  }
+  at
+}
+
+// Drops what is kept for the loops whose address starts with `prefix`, or,
+// with `keys` given, with `prefix` and one of those keys: the elements they
+// were in are gone. (A loop left behind would only take room: one drawn at
+// its address again replaces it. So with one loop kept, nothing is looked
+// through.)
+fn forget_under(memo: Map[String, Kept], prefix: String, keys: Array[String]) -> Map[String, Kept] {
+  if memo.len() <= 1 {
+    return memo
+  }
+  var gone: Map[String, Bool] = Map.new()
+  for k in keys {
+    gone = gone.insert(k, true)
+  }
+  var out = memo
+  for a in memo.keys() {
+    if a.starts_with(prefix) {
+      let under = if keys.len() == 0 {
+        true
+      } else {
+        match a.substring(prefix.len(), a.len()).split_once("\t") {
+          Some((k, _)) => gone.contains(k)
+          None => false
+        }
+      }
+      if under {
+        out = out.remove(a)
+      }
+    }
+  }
+  out
+}
+
+// Where `key` is in what the loop keeps, -1 if nowhere.
+fn place_of(kept: Kept, key: String) -> Int =
+  if kept.at.len() > 0 {
+    kept.at.get(key).unwrap_or(-1)
+  } else {
+    var i = 0
+    for k in kept.keys {
+      if k == key {
+        return i
+      }
+      i = i + 1
+    }
+    -1
+  }
+
+// An attribute, worked out from the environment.
+pub struct DAttr[E, M] {
+  reads: Int
+  value: fn(E) -> Option[Attr[M]]
+}
+
+// What an element holds: a hole (text, or any nodes), or a part.
+pub enum DChild[E, M] {
+  DText(String)
+  // A text worked out (`${x}` alone in its place): one text node.
+  DTextOf(Int, fn(E) -> Option[String], fn(E) -> Array[Html[M]])
+  DHole(Int, fn(E) -> Array[Html[M]])
+  DPart(Part[E, M])
+}
+
+// The last segment of an address: the key of the loop element it is in.
+fn last_key(at: String) -> String = match at.split("\t").last() {
+  Some(k) => k
+  None => ""
+}
+
+fn join_at(at: String, more: String) -> String = if at == "" { more } else { "${at}\t${more}" }
+
+// A text node's new text, as one element: its element's address, its
+// place among the children, and the text (`ayu.js` reads them apart).
+fn text_op(at: String, index: Int, text: String) with Dom {
+  dom_open("ayu:t")
+  dom_attr("v", "${at}\u{0}${index}\u{0}${text}")
+  dom_close()
+}
+
+fn op_open(what: String, at: String) with Dom {
+  dom_open("ayu:op")
+  dom_attr("do", what)
+  dom_attr("at", at)
+}
+
+fn only_text[M](nodes: Array[Html[M]]) -> Option[String] =
+  if nodes.len() == 1 {
+    match nodes.get(0) {
+      Some(Text(s)) => Some(s)
+      _ => None
+    }
+  } else {
+    None
+  }
+
+fn rest_of(segs: Array[String], from: Int) -> Array[String] {
+  var out: Array[String] = []
+  var i = from
+  while i < segs.len() {
+    out = out.push(segs.get(i).unwrap_or(""))
+    i = i + 1
+  }
+  out
+}
+
+// The text of a `$for`'s key.
+pub fn key_of[K: KeyValue](k: K) -> String = k.key_text()
+
+// An element, numbered `site` in the template. `addressed`: whether
+// operations reach it (it has an event, or something that changes).
+// `events`: each event's name, and its message, worked out when it happens.
+pub fn d_element[E, M](site: Int, tag: String, addressed: Bool, statics: Array[(String, String)], events: Array[(String, fn(E, String) -> Option[M])], attrs: Array[DAttr[E, M]], children: Array[DChild[E, M]]) -> Part[E, M] {
+  let site_text = "${site}"
+  var reads = 0
+  for a in attrs {
+    reads = reads.bit_or(a.reads)
+  }
+  for c in children {
+    match c {
+      DHole(r, _) => {
+        reads = reads.bit_or(r)
+      }
+      DTextOf(r, _, _) => {
+        reads = reads.bit_or(r)
+      }
+      DPart(p) => {
+        reads = reads.bit_or(p.reads)
+      }
+      DText(_) => {}
+    }
+  }
+  let all = reads
+  let create = fn(e: E, at: String, key: String, memo0: Map[String, Kept]) -> Map[String, Kept] with Dom {
+    var memo = memo0
+    let addr = join_at(at, site_text)
+    dom_open(tag)
+    if addressed {
+      dom_attr("ayu:at", addr)
+    }
+    if key != "" {
+      dom_attr("ayu:key", key)
+    }
+    for (name, v) in statics {
+      dom_attr(name, v)
+    }
+    // ayu.js sends an event with the element's address.
+    for (event, _) in events {
+      dom_attr("ayu:on:${event}", "")
+    }
+    for a in attrs {
+      let value = a.value
+      match value(e) {
+        Some(Prop(name, v)) => dom_attr(name, v)
+        Some(On(event, _)) => dom_attr("ayu:on:${event}", addr)
+        Some(Key(k)) => dom_attr("ayu:key", k)
+        _ => {}
+      }
+    }
+    for c in children {
+      match c {
+        DText(t) => dom_text(t)
+        DTextOf(_, f, g) => match f(e) {
+          Some(t) => dom_text(t)
+          None => {
+            let _ = draw_children(g(e), 0)
+          }
+        }
+        DHole(_, f) => {
+          let _ = draw_children(f(e), 0)
+        }
+        DPart(p) => {
+          let make = p.create
+          memo = make(e, at, "", memo)
+        }
+      }
+    }
+    dom_close()
+    memo
+  }
+  let patch = fn(e0: E, e1: E, changed: Int, at: String, parent: String, memo0: Map[String, Kept]) -> Map[String, Kept] with Dom {
+    var memo = memo0
+    if changed.bit_and(all) != 0 {
+      let addr = join_at(at, site_text)
+      for a in attrs {
+        if changed.bit_and(a.reads) != 0 {
+          let value = a.value
+          match (value(e0), value(e1)) {
+            (Some(Prop(n, v0)), Some(Prop(_, v1))) => if v0 != v1 {
+              op_open("attr", addr)
+              dom_attr("name", n)
+              dom_attr("value", v1)
+              dom_close()
+            }
+            (Some(Prop(n, _)), None) => {
+              op_open("unattr", addr)
+              dom_attr("name", n)
+              dom_close()
+            }
+            (None, Some(Prop(n, v1))) => {
+              op_open("attr", addr)
+              dom_attr("name", n)
+              dom_attr("value", v1)
+              dom_close()
+            }
+            _ => {}
+          }
+        }
+      }
+      var i = 0
+      var replaced = false
+      for c in children {
+        match c {
+          DHole(r, f) => if !replaced && changed.bit_and(r) != 0 {
+            match (only_text(f(e0)), only_text(f(e1))) {
+              (Some(t0), Some(t1)) => if t0 != t1 {
+                text_op(addr, i, t1)
+              }
+              _ => {
+                replaced = true
+              }
+            }
+          }
+          DTextOf(r, f, _) => if !replaced && changed.bit_and(r) != 0 {
+            match (f(e0), f(e1)) {
+              (Some(t0), Some(t1)) => if t0 != t1 {
+                text_op(addr, i, t1)
+              }
+              _ => {
+                replaced = true
+              }
+            }
+          }
+          DPart(p) => if !replaced {
+            let fix = p.patch
+            memo = fix(e0, e1, changed, at, addr, memo)
+          }
+          DText(_) => {}
+        }
+        i = i + 1
+      }
+      if replaced {
+        op_open("replace", addr)
+        memo = forget_under(memo, if at == "" { "" } else { "${at}\t" }, [])
+        memo = create(e1, at, if at == "" { "" } else { last_key(at) }, memo)
+        dom_close()
+      }
+    }
+    memo
+  }
+  let message = fn(e: E, at: String, segs: Array[String], event: String, said: String, memo: Map[String, Kept]) -> Option[M] {
+    if segs.len() == 1 && segs.get(0) == Some(site_text) {
+      for (ev, make) in events {
+        if ev == event {
+          match make(e, said) {
+            Some(m) => return Some(m)
+            None => {}
+          }
+        }
+      }
+    }
+    for c in children {
+      match c {
+        DPart(p) => {
+          let ask = p.message
+          match ask(e, at, segs, event, said, memo) {
+            Some(m) => return Some(m)
+            None => {}
+          }
+        }
+        _ => {}
+      }
+    }
+    None
+  }
+  let (template, values) = shape_of(site_text, tag, addressed, statics, events, attrs, children)
+  Part { reads: all, site: site_text, create: create, patch: patch, message: message, template: template, values: values }
+}
+
+fn no_values[E](e: E) -> String = ""
+
+// The shape of an element, and its values (see `Part.template`), or "" if
+// it has a part that is not a shape (a loop, a hole of any nodes).
+fn shape_of[E, M](site: String, tag: String, addressed: Bool, statics: Array[(String, String)], events: Array[(String, fn(E, String) -> Option[M])], attrs: Array[DAttr[E, M]], children: Array[DChild[E, M]]) -> (String, fn(E) -> String) {
+  var out = "<" + tag
+  if addressed {
+    out = out + " ayu-at=\"" + site + "\""
+  }
+  if events.len() > 0 {
+    var kinds: Array[String] = []
+    for (ev, _) in events {
+      kinds = kinds.push(ev)
+    }
+    out = out + " ayu-on=\"" + kinds.join(" ") + "\""
+  }
+  for (name, v) in statics {
+    out = out + " " + name + "=\"" + escape(v) + "\""
+  }
+  // A worked-out attribute is a marker: its name comes with its value.
+  var k = 0
+  for _ in attrs {
+    out = out + " ayu-a${k}"
+    k = k + 1
+  }
+  out = out + ">"
+  for c in children {
+    match c {
+      DText(t) => {
+        out = out + escape(t)
+      }
+      DTextOf(_, _, _) => {
+        out = out + "<!--t-->"
+      }
+      DPart(p) => if p.template == "" {
+        return ("", no_values)
+      } else {
+        out = out + p.template
+      }
+      DHole(_, _) => return ("", no_values)
+    }
+  }
+  if is_void(tag) {
+    return ("", no_values)
+  }
+  out = out + "</" + tag + ">"
+  let values = fn(e: E) -> String {
+    var acc = ""
+    for a in attrs {
+      let value = a.value
+      acc = acc + match value(e) {
+        Some(Prop(name, v)) => "\u{0}" + name + "\u{1}" + v
+        _ => "\u{0}"
+      }
+    }
+    for c in children {
+      match c {
+        DTextOf(_, f, _) => match f(e) {
+          Some(t) => {
+            acc = acc + "\u{0}" + t
+          }
+          // Not one text: the element is drawn as it is.
+          None => return "\u{2}"
+        }
+        DPart(p) => {
+          let more = p.values
+          let v = more(e)
+          if v == "\u{2}" {
+            return v
+          }
+          acc = acc + v
+        }
+        _ => {}
+      }
+    }
+    acc
+  }
+  (out, values)
+}
+
+// `$for x in list key k { body }`, the only content of its element:
+// `list_reads`, what the list reads; `items`, the bit saying its elements
+// may have changed (not only which there are); `item`, the bit of its
+// element; `equal`, for a type with `Eq`, whether an element is as it was;
+// `touched`, for the fields `join_bits` the body reads as `x == state.field`,
+// whether an element's `x` is the field's old or new value; `join_key`, when
+// that `x` is the loop's key, the key the field's value makes, so the
+// elements are found by what the loop keeps.
+pub fn d_each[E, T, M](site: Int, list_reads: Int, items: Int, item: Int, equal: Option[fn(T, T) -> Bool], join_bits: Int, touched: Option[fn(E, E, T) -> Bool], join_key: Option[fn(E) -> String], list: fn(E) -> Array[T], key_of_item: Option[fn((E, T)) -> String], body: Part[(E, T), M]) -> Part[E, M] {
+  // Without a key, an element is known by where it is.
+  let keyed = key_of_item.is_some()
+  let key = match key_of_item {
+    Some(k) => k
+    None => fn(p: (E, T)) -> String { "" }
+  }
+  let key_at = fn(e: E, x: T, i: Int) -> String { if keyed { key((e, x)) } else { "${i}" } }
+  let body_reads = body.reads
+  let reads = list_reads.bit_or(body_reads.bit_and(item.bit_not()))
+  let site_text = "${site}"
+  // An element of the list: its shape and values when it has a shape.
+  let template = body.template
+  let values = body.values
+  let full = body.create
+  let make = fn(ex: (E, T), at: String, k: String, memo: Map[String, Kept]) -> Map[String, Kept] with Dom {
+    if template == "" {
+      return full(ex, at, k, memo)
+    }
+    let v = values(ex)
+    if v == "\u{2}" {
+      return full(ex, at, k, memo)
+    }
+    dom_open("ayu:row")
+    dom_attr("tpl", template)
+    dom_attr("v", at + "\u{0}" + k + v)
+    dom_close()
+    memo
+  }
+  // Elements made one after another go together: their values, all after
+  // one another, in one string (`flush`).
+  let flush = fn(batch: Array[String]) with Dom {
+    if batch.len() > 0 {
+      dom_open("ayu:rows")
+      dom_attr("tpl", template)
+      dom_attr("v", batch.join("\u{0}"))
+      dom_close()
+    }
+  }
+  let add = fn(batch: Array[String], ex: (E, T), at: String, k: String, memo: Map[String, Kept]) -> (Array[String], Map[String, Kept]) with Dom {
+    if template == "" {
+      return (batch, full(ex, at, k, memo))
+    }
+    let v = values(ex)
+    if v == "\u{2}" {
+      flush(batch)
+      return ([], full(ex, at, k, memo))
+    }
+    (batch.push(at + "\u{0}" + k + v), memo)
+  }
+  let create = fn(e: E, at: String, unused: String, memo0: Map[String, Kept]) -> Map[String, Kept] with Dom {
+    var memo = memo0
+    let here = join_at(at, site_text)
+    var keys: Array[String] = []
+    var batch: Array[String] = []
+    for x in list(e) {
+      let k = key_at(e, x, keys.len())
+      let (b, m) = add(batch, (e, x), join_at(here, k), k, memo)
+      batch = b
+      memo = m
+      keys = keys.push(k)
+    }
+    flush(batch)
+    if keyed {
+      memo = memo.insert(here, Kept { keys: keys, at: Map.new(), looked: 0 })
+    }
+    memo
+  }
+  let patch = fn(e0: E, e1: E, changed: Int, at: String, parent: String, memo0: Map[String, Kept]) -> Map[String, Kept] with Dom {
+    var memo = memo0
+    if changed.bit_and(reads) != 0 {
+      let here = join_at(at, site_text)
+      let olds = list(e0)
+      let news = list(e1)
+        let fix = body.patch
+      if changed.bit_and(list_reads) != 0 {
+        let old_keys = match memo.get(here) {
+          Some(kept) => kept.keys
+          None => {
+            var ks: Array[String] = []
+            for x in olds {
+              ks = ks.push(key_at(e0, x, ks.len()))
+            }
+            ks
+          }
+        }
+        var keys: Array[String] = []
+        for x in news {
+          keys = keys.push(key_at(e1, x, keys.len()))
+        }
+        let n0 = old_keys.len()
+        let n1 = keys.len()
+        // The keys alike at the start and at the end stay where they are.
+        var pre = 0
+        while pre < n0 && pre < n1 && old_keys.get(pre) == keys.get(pre) {
+          pre = pre + 1
+        }
+        var suf = 0
+        while suf < n0 - pre && suf < n1 - pre && old_keys.get(n0 - 1 - suf) == keys.get(n1 - 1 - suf) {
+          suf = suf + 1
+        }
+        // `from`: the old place of each new element, -1 for a new one;
+        // `moving`: the places of those to move, the new ones among them.
+        var from: Array[Int] = []
+        var j = 0
+        while j < n1 {
+          from = from.push(if j < pre { j } else if j >= n1 - suf { j - n1 + n0 } else { -1 })
+          j = j + 1
+        }
+        var moving: Array[Bool] = []
+        for _ in keys {
+          moving = moving.push(false)
+        }
+        var removed: Array[String] = []
+        // Of the same length, most elements in place: those not are the
+        // ones to look at (a swap: two).
+        var differ: Array[Int] = []
+        if n0 == n1 {
+          var d = pre
+          while d < n1 - suf && differ.len() <= 32 {
+            if old_keys.get(d) != keys.get(d) {
+              differ = differ.push(d)
+            } else {
+              from = from.set(d, d)
+            }
+            d = d + 1
+          }
+        }
+        let few = n0 == n1 && differ.len() <= 32
+        let look: Array[Int] = if few {
+          differ
+        } else {
+          var all: Array[Int] = []
+          var d = pre
+          while d < n1 - suf {
+            all = all.push(d)
+            d = d + 1
+          }
+          all
+        }
+        let old_look: Array[Int] = if few {
+          differ
+        } else {
+          var all: Array[Int] = []
+          var d = pre
+          while d < n0 - suf {
+            all = all.push(d)
+            d = d + 1
+          }
+          all
+        }
+        var old_at: Map[String, Int] = Map.new()
+        for o in old_look {
+          old_at = old_at.insert(old_keys.get(o).unwrap_or(""), o)
+        }
+        var new_at: Map[String, Int] = Map.new()
+        for d in look {
+          let k = keys.get(d).unwrap_or("")
+          new_at = new_at.insert(k, d)
+          from = from.set(d, old_at.get(k).unwrap_or(-1))
+        }
+        for o in old_look {
+          let k = old_keys.get(o).unwrap_or("")
+          if !new_at.contains(k) {
+            removed = removed.push(k)
+          }
+        }
+        if few {
+          // Each element looked at moves.
+          for d in look {
+            moving = moving.set(d, true)
+          }
+        } else {
+          // Those not in the longest run already in order move.
+          var mid: Array[Int] = []
+          for d in look {
+            mid = mid.push(from.get(d).unwrap_or(-1))
+          }
+          let stays = in_order(mid)
+          var m = 0
+          for d in look {
+            if !stays.get(m).unwrap_or(false) {
+              moving = moving.set(d, true)
+            }
+            m = m + 1
+          }
+        }
+        let same = removed.len() == 0 && n0 == n1 && look.len() == 0
+        var kept = false
+        for o in from {
+          if o >= 0 {
+            kept = true
+          }
+        }
+        if !kept && n0 > 0 {
+          // Nothing stays: the element is emptied and filled again.
+          memo = forget_under(memo, "${here}\t", [])
+          op_open("fill", parent)
+          var n = 0
+          var batch: Array[String] = []
+          for x in news {
+            let k = keys.get(n).unwrap_or("")
+            let (b, m) = add(batch, (e1, x), join_at(here, k), k, memo)
+            batch = b
+            memo = m
+            n = n + 1
+          }
+          flush(batch)
+          dom_close()
+        } else if pre == n0 && n1 > n0 {
+          // The old elements, in their order, then new ones: appended.
+          op_open("append", parent)
+          var n = n0
+          var batch: Array[String] = []
+          while n < n1 {
+            match news.get(n) {
+              Some(x) => {
+                let k = keys.get(n).unwrap_or("")
+                let (b, m) = add(batch, (e1, x), join_at(here, k), k, memo)
+                batch = b
+                memo = m
+              }
+              None => {}
+            }
+            n = n + 1
+          }
+          flush(batch)
+          dom_close()
+        } else if !same {
+          // The elements gone, and each move, by address, from the last: what
+          // an element goes before is in place by then.
+          op_open("moves", parent)
+          var gone: Array[String] = []
+          for k in removed {
+            gone = gone.push(join_at(join_at(here, k), body.site))
+          }
+          dom_attr("removed", gone.join("\n"))
+          if removed.len() > 0 {
+            memo = forget_under(memo, "${here}\t", removed)
+          }
+          var moves: Array[String] = []
+          var p = n1 - 1
+          while p >= 0 {
+            if moving.get(p).unwrap_or(false) {
+              moves = moves.push(join_at(join_at(here, keys.get(p).unwrap_or("")), body.site))
+              moves = moves.push(if p + 1 < n1 { join_at(join_at(here, keys.get(p + 1).unwrap_or("")), body.site) } else { "" })
+            }
+            p = p - 1
+          }
+          dom_attr("moves", moves.join("\n"))
+          var q = 0
+          var batch: Array[String] = []
+          for x in news {
+            if from.get(q).unwrap_or(-1) < 0 {
+              let k = keys.get(q).unwrap_or("")
+              let (b, m) = add(batch, (e1, x), join_at(here, k), k, memo)
+              batch = b
+              memo = m
+            }
+            q = q + 1
+          }
+          flush(batch)
+          dom_close()
+        }
+        if keyed {
+          memo = memo.insert(here, Kept { keys: keys, at: Map.new(), looked: 0 })
+        }
+        // The elements' parts change if the elements may have, and only
+        // those of elements not equal to what they were.
+        // (Without keys, an element is its place's: any change of the list
+        // may change it.)
+        let inner = if !keyed || changed.bit_and(items) != 0 { changed.bit_or(item) } else { changed }
+        if inner.bit_and(body_reads) != 0 {
+          var n = 0
+          for x in news {
+            let o = from.get(n).unwrap_or(-1)
+            if o >= 0 {
+              match olds.get(o) {
+                Some(old) => {
+                  let mask = match equal {
+                    Some(eq) => if inner != changed && eq(old, x) { changed } else { inner }
+                    None => inner
+                  }
+                  if mask.bit_and(body_reads) != 0 {
+                    memo = fix((e0, old), (e1, x), mask, join_at(here, keys.get(n).unwrap_or("")), parent, memo)
+                  }
+                }
+                None => {}
+              }
+            }
+            n = n + 1
+          }
+        }
+      } else if changed.bit_and(body_reads) != 0 {
+        let joined = changed.bit_and(body_reads).bit_and(join_bits.bit_not()) == 0
+        match (joined, join_key, memo.get(here)) {
+          (true, Some(jk), Some(kept0)) => {
+            // Only the elements whose key is the field's old or new value,
+            // found by what the loop keeps.
+            let kept = if kept0.at.len() == 0 && kept0.keys.len() > 0 {
+              if kept0.looked > 0 {
+                Kept { keys: kept0.keys, at: kept_at(kept0.keys), looked: kept0.looked + 1 }
+              } else {
+                Kept { keys: kept0.keys, at: kept0.at, looked: 1 }
+              }
+            } else {
+              kept0
+            }
+            let (k0, k1) = (jk(e0), jk(e1))
+            for k in if k0 == k1 { [k0] } else { [k0, k1] } {
+              let p = place_of(kept, k)
+              match (olds.get(p), news.get(p)) {
+                (Some(old), Some(x)) => {
+                  memo = fix((e0, old), (e1, x), changed, join_at(here, k), parent, memo)
+                }
+                _ => {}
+              }
+            }
+            memo = memo.insert(here, kept)
+          }
+          _ => {
+            var n = 0
+            for x in news {
+              let go = if joined {
+                match touched {
+                  Some(t) => t(e0, e1, x)
+                  None => true
+                }
+              } else {
+                true
+              }
+              if go {
+                match olds.get(n) {
+                  Some(old) => {
+                    memo = fix((e0, old), (e1, x), changed, join_at(here, key_at(e1, x, n)), parent, memo)
+                  }
+                  None => {}
+                }
+              }
+              n = n + 1
+            }
+          }
+        }
+      }
+    }
+    memo
+  }
+  let message = fn(e: E, at: String, segs: Array[String], event: String, said: String, memo: Map[String, Kept]) -> Option[M] {
+    if segs.len() >= 2 && segs.get(0) == Some(site_text) {
+      let here = join_at(at, site_text)
+      let k = segs.get(1).unwrap_or("")
+      let ask = body.message
+      let xs = list(e)
+      // Where the loop keeps its keys, the element is found there.
+      match memo.get(here) {
+        Some(kept) => {
+          return match xs.get(place_of(kept, k)) {
+            Some(x) => ask((e, x), join_at(here, k), rest_of(segs, 2), event, said, memo)
+            None => None
+          }
+        }
+        None => {}
+      }
+      var i = 0
+      for x in xs {
+        if key_at(e, x, i) == k {
+          return ask((e, x), join_at(here, k), rest_of(segs, 2), event, said, memo)
+        }
+        i = i + 1
+      }
+    }
+    None
+  }
+  Part { reads: reads, site: "", create: create, patch: patch, message: message, template: "", values: no_values }
+}
+
+// Which places of `from` (old places, -1 for none) are in its longest run
+// that only goes up: those elements stay where they are.
+fn in_order(from: Array[Int]) -> Array[Bool] {
+  var tails: Array[Int] = []
+  var before: Array[Int] = []
+  var i = 0
+  for j in from {
+    before = before.push(-1)
+    if j >= 0 {
+      var lo = 0
+      var hi = tails.len()
+      while lo < hi {
+        let mid = (lo + hi) / 2
+        if from.get(tails.get(mid).unwrap_or(0)).unwrap_or(0) < j {
+          lo = mid + 1
+        } else {
+          hi = mid
+        }
+      }
+      if lo > 0 {
+        before = before.set(i, tails.get(lo - 1).unwrap_or(-1))
+      }
+      if lo == tails.len() {
+        tails = tails.push(i)
+      } else {
+        tails = tails.set(lo, i)
+      }
+    }
+    i = i + 1
+  }
+  var out: Array[Bool] = []
+  for _ in from {
+    out = out.push(false)
+  }
+  var at = tails.last().unwrap_or(-1)
+  while at >= 0 {
+    out = out.set(at, true)
+    at = before.get(at).unwrap_or(-1)
+  }
+  out
+}
+
+// What the compiler made of `view` and `update`: the page as parts, and the
+// bits each message may change.
+pub struct Derived[S, M] {
+  live: Live[S, M]
+  // `update`, also saying what each message did to the lists the page
+  // follows (see `d_hinted`), when the compiler made one.
+  hinted: Option[fn(S, M) -> ((S, Array[Cmd[M]]), Array[Int])]
+  changes: fn(M) -> Int
+  // What the page keeps between messages.
+  kept: Map[String, Kept]
+}
+
+// The page as it is shown, holding the environment it was drawn from (the
+// state and what `view`'s lets worked out from it), so that a message works
+// out only the new one, and an event's message is found without any.
+pub struct Live[S, M] {
+  draw: fn(S, Map[String, Kept]) -> (Live[S, M], Map[String, Kept]) with Dom
+  patch: fn(S, Int, Array[Int], Map[String, Kept]) -> (Live[S, M], Map[String, Kept]) with Dom
+  message: fn(String, Array[String], String, String, Map[String, Kept]) -> Option[M]
+}
+
+// The page of `part`, shown from the environment `e`; `make` works one out
+// from a state.
+fn live_of[S, E, M](make: fn(S) -> E, part: Part[E, M], e: E) -> Live[S, M] {
+  let create = part.create
+  let fix = part.patch
+  let ask = part.message
+  Live {
+    draw: fn(s: S, kept: Map[String, Kept]) -> (Live[S, M], Map[String, Kept]) with Dom {
+      let e1 = make(s)
+      (live_of(make, part, e1), create(e1, "", "", kept))
+    },
+    patch: fn(s: S, changed: Int, hints: Array[Int], kept: Map[String, Kept]) -> (Live[S, M], Map[String, Kept]) with Dom {
+      let e1 = make(s)
+      (live_of(make, part, e1), fix(e, e1, changed, "", "", kept))
+    },
+    message: fn(event: String, segs: Array[String], said: String, extra: String, kept: Map[String, Kept]) -> Option[M] { ask(e, event, segs, said, extra, kept) },
+  }
+}
+
+// `live_of`, with the next environment worked out from the last one and
+// what the message changed (`step`), not from the state alone.
+fn live_inc[S, E, M](make: fn(S) -> E, step: fn(E, S, Int, Array[Int]) -> E, part: Part[E, M], e: E) -> Live[S, M] {
+  let create = part.create
+  let fix = part.patch
+  let ask = part.message
+  Live {
+    draw: fn(s: S, kept: Map[String, Kept]) -> (Live[S, M], Map[String, Kept]) with Dom {
+      let e1 = make(s)
+      (live_inc(make, step, part, e1), create(e1, "", "", kept))
+    },
+    patch: fn(s: S, changed: Int, hints: Array[Int], kept: Map[String, Kept]) -> (Live[S, M], Map[String, Kept]) with Dom {
+      let e1 = step(e, s, changed, hints)
+      (live_inc(make, step, part, e1), fix(e, e1, changed, "", "", kept))
+    },
+    message: fn(event: String, segs: Array[String], said: String, extra: String, kept: Map[String, Kept]) -> Option[M] { ask(e, event, segs, said, extra, kept) },
+  }
+}
+
+// Draws the whole page from `state` in place of what is shown.
+fn reset_with[S, M](d: Derived[S, M], state: S) -> Derived[S, M] with Dom {
+  op_open("reset", "")
+  let draw = d.live.draw
+  let (live, kept) = draw(state, Map.new())
+  dom_close()
+  dom_commit()
+  Derived { live: live, hinted: d.hinted, changes: d.changes, kept: kept }
+}
+
+impl[S, M] App[S, M] {
+  // (An experiment.) The app, updating the page from what each message
+  // changes (`ayu.toml`'s experimental `updates` adds it).
+  pub fn derived(self, root: Part[S, M], changes: fn(M) -> Int) -> App[S, M] with Dom {
+    self.derived_env(fn(s: S) -> S { s }, root, changes)
+  }
+
+  // The same, with the environment's next worked out from its last (the
+  // lets of `view` following a list by its changes).
+  pub fn derived_inc[E](self, make: fn(S) -> E, step: fn(E, S, Int, Array[Int]) -> E, hinted: Option[fn(S, M) -> ((S, Array[Cmd[M]]), Array[Int])], root: Part[E, M], changes: fn(M) -> Int) -> App[S, M] with Dom {
+    let d = reset_with(Derived { live: live_inc(make, step, root, make(self.state)), hinted: hinted, changes: changes, kept: Map.new() }, self.state)
+    App { state: self.state, page: self.page, update: self.update, view: self.view, from_js: self.from_js, waiting: self.waiting, next_id: self.next_id, listens_to: self.listens_to, listening: self.listening, keeper: self.keeper, derived: Some(d) }
+  }
+
+  // The same, of a page drawn from an environment `make` works out from the
+  // state (with `view`'s lets), once for each state.
+  pub fn derived_env[E](self, make: fn(S) -> E, root: Part[E, M], changes: fn(M) -> Int) -> App[S, M] with Dom {
+    let d = reset_with(Derived { live: live_of(make, root, make(self.state)), hinted: None, changes: changes, kept: Map.new() }, self.state)
+    App { state: self.state, page: self.page, update: self.update, view: self.view, from_js: self.from_js, waiting: self.waiting, next_id: self.next_id, listens_to: self.listens_to, listening: self.listening, keeper: self.keeper, derived: Some(d) }
+  }
+}
+
+// (An experiment.) What changed in a list between two states, as the
+// elements that left and those that came (a multiset: their order is not
+// kept), so that what `view` works out from the list follows it without
+// going through the list again. `whole`: too much changed, work it all out.
+pub struct Delta[T] {
+  gone: Array[T]
+  came: Array[T]
+  whole: Bool
+}
+
+// The elements between the longest common start and end of `old` and `new`.
+pub fn d_diff[T: Eq](old: Array[T], new: Array[T]) -> Delta[T] {
+  let (n, m) = (old.len(), new.len())
+  var i = 0
+  while i < n && i < m && old.at(i) == new.at(i) {
+    i = i + 1
+  }
+  var j = 0
+  while j < n - i && j < m - i && old.at(n - 1 - j) == new.at(m - 1 - j) {
+    j = j + 1
+  }
+  // More than a quarter of the list: working it all out costs less.
+  if (n - i - j) + (m - i - j) > (n + m) / 4 + 64 {
+    return Delta { gone: [], came: [], whole: true }
+  }
+  var gone: Array[T] = []
+  for k in i..n - j {
+    gone = gone.push(old.at(k))
+  }
+  var came: Array[T] = []
+  for k in i..m - j {
+    came = came.push(new.at(k))
+  }
+  Delta { gone: gone, came: came, whole: false }
+}
+
+// The change from `old` to `new`, from what `update` said it did (`hints`,
+// at `at`: `0` kept it, `1, i` set element `i`, `2` pushed one, `4` made
+// it anew), or found
+// by `d_diff` where it said nothing it knows.
+pub fn d_hinted[T: Eq](old: Array[T], new: Array[T], hints: Array[Int], at: Int) -> Delta[T] {
+  let code = hints.get(at).unwrap_or(3)
+  let i = hints.get(at + 1).unwrap_or(0)
+  if code == 0 && old.len() == new.len() {
+    Delta { gone: [], came: [], whole: false }
+  } else if code == 1 && old.len() == new.len() && i >= 0 && i < old.len() {
+    Delta { gone: [old.at(i)], came: [new.at(i)], whole: false }
+  } else if code == 2 && new.len() == old.len() + 1 {
+    Delta { gone: [], came: [new.at(old.len())], whole: false }
+  } else if code == 4 {
+    Delta { gone: [], came: [], whole: true }
+  } else {
+    d_diff(old, new)
+  }
+}
+
+// No change, to a list like `list`.
+pub fn d_same[T](list: Array[T]) -> Delta[T] = Delta { gone: [], came: [], whole: false }
+
+// `filter(keep)` of a list, as a change to it.
+pub fn d_filter[T, e](d: Delta[T], keep: fn(T) -> Bool with e) -> Delta[T] with e =
+  Delta { gone: d.gone.filter(keep), came: d.came.filter(keep), whole: d.whole }
+
+// `sum_by(groups, key, value)` of a list, from what it was before a change.
+pub fn d_sum_by[T, e](sums: Array[Int], d: Delta[T], key: fn(T) -> Int with e, value: fn(T) -> Int with e) -> Array[Int] with e {
+  var out = sums
+  for x in d.gone {
+    let k = key(x)
+    if k >= 0 && k < out.len() {
+      out = out.set(k, out.at(k) - value(x))
+    }
+  }
+  for x in d.came {
+    let k = key(x)
+    if k >= 0 && k < out.len() {
+      out = out.set(k, out.at(k) + value(x))
+    }
+  }
+  out
+}
+
+// Where `x` goes in `sorted` (by `cmp`): the first place whose element is
+// not before it.
+fn d_place[T, e](sorted: Array[T], x: T, cmp: fn(T, T) -> Int with e) -> Int with e {
+  var lo = 0
+  var hi = sorted.len()
+  while lo < hi {
+    let mid = (lo + hi) / 2
+    if cmp(sorted.at(mid), x) < 0 {
+      lo = mid + 1
+    } else {
+      hi = mid
+    }
+  }
+  lo
+}
+
+// `sort_by(cmp)` of a list, from what it was before a change: each element
+// that left is taken out and each that came put in where it goes, moving
+// what lies after them.
+pub fn d_sort_by[T: Eq, e](sorted: Array[T], d: Delta[T], cmp: fn(T, T) -> Int with e) -> Array[T] with e {
+  var out = sorted
+  for x in d.gone {
+    var p = d_place(out, x, cmp)
+    while p < out.len() && out.at(p) != x {
+      p = p + 1
+    }
+    if p < out.len() {
+      while p + 1 < out.len() {
+        out = out.set(p, out.at(p + 1))
+        p = p + 1
+      }
+      out = out.pop()
+    }
+  }
+  for x in d.came {
+    let q = d_place(out, x, cmp)
+    out = out.push(x)
+    var p = out.len() - 1
+    while p > q {
+      out = out.set(p, out.at(p - 1))
+      p = p - 1
+    }
+    out = out.set(q, x)
+  }
+  out
+}
+
+// (An experiment.) A sorted list kept as runs of at most 128 elements, so
+// that a change copies one run and the list of runs, not every element
+// (which the last environment still holds).
+pub struct Sorted[T] {
+  runs: Array[Array[T]]
+  // The list not sorted yet: it is sorted the first time a change needs
+  // it (a page that only shows the first `k` needs no more than those).
+  pending: Option[Array[T]]
+}
+
+// `list`, to be sorted when a change first needs it.
+pub fn s_lazy[T](list: Array[T]) -> Sorted[T] = Sorted { runs: [], pending: Some(list) }
+
+// The first `k` of `list` by `cmp`, as `list.sort_by(cmp).take(k)` gives
+// them (equal ones in the order of the list), going through it once.
+pub fn top_k[T, e](list: Array[T], k: Int, cmp: fn(T, T) -> Int with e) -> Array[T] with e {
+  var out: Array[T] = []
+  for x in list {
+    if out.len() < k || cmp(x, out.at(out.len() - 1)) < 0 {
+      // After the ones equal to it, which came first.
+      var lo = 0
+      var hi = out.len()
+      while lo < hi {
+        let mid = (lo + hi) / 2
+        if cmp(out.at(mid), x) <= 0 { lo = mid + 1 } else { hi = mid }
+      }
+      if out.len() < k {
+        out = out.push(x)
+      }
+      var p = out.len() - 1
+      while p > lo {
+        out = out.set(p, out.at(p - 1))
+        p = p - 1
+      }
+      out = out.set(lo, x)
+    }
+  }
+  out
+}
+
+// `sorted`, already in order, as runs of 64.
+pub fn s_from[T](sorted: Array[T]) -> Sorted[T] {
+  var runs: Array[Array[T]] = []
+  var run: Array[T] = []
+  for x in sorted {
+    run = run.push(x)
+    if run.len() == 64 {
+      runs = runs.push(run)
+      run = []
+    }
+  }
+  if run.len() > 0 {
+    runs = runs.push(run)
+  }
+  Sorted { runs: runs, pending: None }
+}
+
+// The first `k` elements.
+pub fn s_take[T](s: Sorted[T], k: Int) -> Array[T] {
+  var out: Array[T] = []
+  for run in s.runs {
+    for x in run {
+      if out.len() < k {
+        out = out.push(x)
+      }
+    }
+    if out.len() >= k {
+      return out
+    }
+  }
+  out
+}
+
+// The run `x` belongs in: the first whose last element is not before it
+// (the last run, when every one is).
+fn s_run[T, e](s: Sorted[T], x: T, cmp: fn(T, T) -> Int with e) -> Int with e {
+  var lo = 0
+  var hi = s.runs.len()
+  while lo < hi {
+    let mid = (lo + hi) / 2
+    let run = s.runs.at(mid)
+    if cmp(run.at(run.len() - 1), x) < 0 {
+      lo = mid + 1
+    } else {
+      hi = mid
+    }
+  }
+  if lo == s.runs.len() && lo > 0 { lo - 1 } else { lo }
+}
+
+// `run` with `x` taken out, or as it is when `x` is not in it.
+fn s_without[T: Eq, e](run: Array[T], x: T, cmp: fn(T, T) -> Int with e) -> (Array[T], Bool) with e {
+  var p = d_place(run, x, cmp)
+  while p < run.len() && run.at(p) != x {
+    p = p + 1
+  }
+  if p == run.len() {
+    return (run, false)
+  }
+  var out: Array[T] = []
+  for i in 0..run.len() {
+    if i != p {
+      out = out.push(run.at(i))
+    }
+  }
+  (out, true)
+}
+
+// `sort_by(cmp)` of a list, from what it was before a change, as runs;
+// `None` when an element comes in equal by `cmp` to one there, whose order
+// only the list knows (sort_by keeps equal ones in the list's order).
+pub fn d_sorted[T: Eq, e](s: Sorted[T], d: Delta[T], cmp: fn(T, T) -> Int with e) -> Option[Sorted[T]] with e {
+  var runs = match s.pending {
+    Some(list) => s_from(list.sort_by(cmp)).runs
+    None => s.runs
+  }
+  for x in d.gone {
+    var r = s_run(Sorted { runs: runs, pending: None }, x, cmp)
+    var done = false
+    // Equal elements may go on into the runs after.
+    while !done && r < runs.len() {
+      let (run, found) = s_without(runs.at(r), x, cmp)
+      if found {
+        runs = if run.len() == 0 { cut(runs, r) } else { runs.set(r, run) }
+        done = true
+      } else {
+        r = r + 1
+      }
+    }
+  }
+  for x in d.came {
+    if runs.len() == 0 {
+      runs = [[x]]
+    } else {
+      let r = s_run(Sorted { runs: runs, pending: None }, x, cmp)
+      let run = runs.at(r)
+      let lower = d_place(run, x, cmp)
+      // Among elements equal to it by `cmp`, only the list knows where it
+      // goes, unless all of them are `==` to it: then after them.
+      var q = lower
+      while q < run.len() && cmp(run.at(q), x) == 0 {
+        if run.at(q) != x {
+          return None
+        }
+        q = q + 1
+      }
+      if q == run.len() && r + 1 < runs.len() && cmp(runs.at(r + 1).at(0), x) == 0 {
+        return None
+      }
+      if lower == 0 && r > 0 && cmp(runs.at(r - 1).at(runs.at(r - 1).len() - 1), x) == 0 {
+        return None
+      }
+      var out: Array[T] = []
+      for i in 0..q {
+        out = out.push(run.at(i))
+      }
+      out = out.push(x)
+      for i in q..run.len() {
+        out = out.push(run.at(i))
+      }
+      if out.len() > 128 {
+        var a: Array[T] = []
+        var b: Array[T] = []
+        for i in 0..out.len() {
+          if i < 64 { a = a.push(out.at(i)) } else { b = b.push(out.at(i)) }
+        }
+        runs = paste(runs.set(r, a), r + 1, b)
+      } else {
+        runs = runs.set(r, out)
+      }
+    }
+  }
+  Some(Sorted { runs: runs, pending: None })
+}
+
+// `a` without its element `i`.
+fn cut[T](a: Array[T], i: Int) -> Array[T] {
+  var out: Array[T] = []
+  for k in 0..a.len() {
+    if k != i {
+      out = out.push(a.at(k))
+    }
+  }
+  out
+}
+
+// `a` with `x` put in at `i`.
+fn paste[T](a: Array[T], i: Int, x: T) -> Array[T] {
+  var out: Array[T] = []
+  for k in 0..a.len() {
+    if k == i {
+      out = out.push(x)
+    }
+    out = out.push(a.at(k))
+  }
+  if i >= a.len() {
+    out = out.push(x)
   }
   out
 }

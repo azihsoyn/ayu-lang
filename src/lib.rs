@@ -72,6 +72,7 @@ pub mod trace;
 pub mod typeck;
 pub mod types;
 pub mod tzdata;
+pub mod updates;
 pub mod verify;
 pub mod web;
 pub mod why;

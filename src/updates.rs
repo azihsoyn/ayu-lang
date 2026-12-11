@@ -1,0 +1,1901 @@
+//! Derived updates (an experiment, the experimental feature `updates`).
+//!
+//! For an app made by `html.program(init, update, view)` or `html.app(...)`
+//! whose `view` is markup, the compiler works out from the source which
+//! fields of the state each part of the page reads, and which fields each arm
+//! of `update` can change. It writes the page as parts (`std/html`'s
+//! `d_element`, `d_each`) with those reads, and a function from a message to
+//! what it changes; the app then updates only the parts that read what a
+//! message changed, without building or comparing the page. Where the source
+//! is of a shape it does not know, it leaves the app as it is.
+
+use crate::ast::{Block, Expr, ExprKind, FnDecl, Item, Pattern, PatternKind, Stmt, TypeExpr};
+use crate::{lexer, parser};
+
+/// Where the bits of a list field's elements start: field `i`'s is
+/// `1 << (ITEMS + i)`.
+const ITEMS: usize = 20;
+
+/// The bit of a loop's element, at depth `d` (1 for the outermost loop).
+fn item_bit(d: usize) -> u64 {
+    1 << (40 + d)
+}
+
+fn show() -> bool {
+    std::env::var_os("AYU_SHOW_UPDATES").is_some()
+}
+
+/// Adds the derived page to the app `main` returns, if it can.
+pub fn add(items: &mut Vec<Item>) {
+    let derived = match derive(items, true) {
+        Err(why) if why.starts_with("incremental") => {
+            eprintln!(
+                "updates: view's lets are worked out whole for every message: {}",
+                why.trim_start_matches("incremental: ")
+            );
+            derive(items, false)
+        }
+        other => other,
+    };
+    match derived {
+        Ok((generated, main_at, report)) => {
+            for line in report {
+                eprintln!("updates: {line}");
+            }
+            let Item::Fn(main) = &mut items[main_at] else {
+                unreachable!("main is a function")
+            };
+            wrap_program(&mut main.body);
+            items.extend(generated);
+        }
+        Err(why) => {
+            eprintln!("updates: the page is not derived (view runs for every message): {why}");
+        }
+    }
+}
+
+fn find_fn<'a>(items: &'a [Item], name: &str) -> Option<&'a FnDecl> {
+    items.iter().find_map(|i| match i {
+        Item::Fn(f) if f.name == name && f.owner.is_none() => Some(f),
+        _ => None,
+    })
+}
+
+/// The tail of a block, through blocks without statements.
+fn plain(e: &Expr) -> &Expr {
+    match &e.kind {
+        ExprKind::Block(Block {
+            stmts,
+            tail: Some(t),
+            ..
+        }) if stmts.is_empty() => plain(t),
+        _ => e,
+    }
+}
+
+/// Whether two expressions are the same name or chain of fields (`r.id`).
+/// A key written `key r.id` is the text `"${r.id}"`, which, for the types a
+/// key can be (`String`, `Int`), is the key `r.id` makes.
+fn same_path(a: &Expr, b: &Expr) -> bool {
+    let unwrap = |e: &Expr| -> Expr {
+        match &plain(e).kind {
+            ExprKind::Template(parts) if parts.len() == 1 => parts[0].clone(),
+            _ => plain(e).clone(),
+        }
+    };
+    let (a, b) = (unwrap(a), unwrap(b));
+    match (&a.kind, &b.kind) {
+        (ExprKind::Var(x), ExprKind::Var(y)) => x == y,
+        (ExprKind::Field(x, f), ExprKind::Field(y, g)) => f == g && same_path(x, y),
+        _ => false,
+    }
+}
+
+fn is_program(e: &Expr) -> bool {
+    matches!(&e.kind, ExprKind::Call(n, args)
+        if (n == "std/html.program" || n == "std/html.app") && args.len() == 3)
+}
+
+/// The `html.program(init, update, view)` in `e`: `update`, `view`, and
+/// whether `update` returns commands too.
+fn find_program(e: &Expr) -> Option<(String, String, bool)> {
+    if let ExprKind::Call(n, args) = &e.kind
+        && is_program(e)
+        && let (ExprKind::Var(u), ExprKind::Var(v)) = (&args[1].kind, &args[2].kind)
+    {
+        return Some((u.clone(), v.clone(), n == "std/html.program"));
+    }
+    children(e).into_iter().find_map(find_program)
+}
+
+/// `html.program(...)` becomes `ayu_derive(html.program(...))`.
+fn wrap_program(e: &mut Expr) {
+    if is_program(e) {
+        let inner = e.clone();
+        e.kind = ExprKind::Call("ayu_derive".to_string(), vec![inner]);
+        return;
+    }
+    for c in children_mut(e) {
+        wrap_program(c);
+    }
+}
+
+/// Whether `s` is written the same in Ayu as Rust's `{:?}` writes it.
+fn literal(s: &str) -> bool {
+    !s.chars()
+        .any(|c| matches!(c, '$' | '\\' | '"') || c.is_control())
+}
+
+fn type_text(t: &TypeExpr) -> Option<String> {
+    match t {
+        TypeExpr::Named(n, args, _) if !n.contains('/') && !n.contains(':') => {
+            if args.is_empty() {
+                Some(n.clone())
+            } else {
+                let args: Option<Vec<String>> = args.iter().map(type_text).collect();
+                Some(format!("{n}[{}]", args?.join(", ")))
+            }
+        }
+        _ => None,
+    }
+}
+
+/// A pattern of names, `_` and tuples, as written, with the names it binds.
+fn pattern_text(p: &Pattern, names: &mut Vec<String>) -> Option<String> {
+    match &p.kind {
+        PatternKind::Wild => Some("_".to_string()),
+        PatternKind::Bind(n) => {
+            names.push(n.clone());
+            Some(n.clone())
+        }
+        PatternKind::Ctor(t, ps) if t.starts_with("Tuple") => {
+            let parts: Option<Vec<String>> = ps.iter().map(|p| pattern_text(p, names)).collect();
+            Some(format!("({})", parts?.join(", ")))
+        }
+        _ => None,
+    }
+}
+
+/// The names of std/html whose values are events.
+const EVENTS: &[&str] = &[
+    "std/html.On",
+    "std/html.OnInput",
+    "std/html.OnCheck",
+    "std/html.on_keydown",
+];
+
+/// Generated source, or why the shape is not known.
+type Out = Result<String, String>;
+
+struct Gen {
+    state: String,
+    state_type: String,
+    msg_type: String,
+    /// The state's fields, by bit.
+    fields: Vec<(String, TypeExpr)>,
+    holes: Vec<Expr>,
+    sites: usize,
+    /// The program's structs that derive `Eq`: a loop over one skips the
+    /// elements equal to what they were.
+    eq_types: Vec<String>,
+    /// `view`'s `let`s before its markup: name, hole, what it reads.
+    lets: Vec<(String, usize, u64)>,
+    /// The element type of each of those `let`s that is a list, as far as
+    /// its annotation or its value says.
+    let_items: Vec<(String, String)>,
+    /// The types of `view`'s `let`s, when each is written: then they are
+    /// worked out once for a state and are part of the environment,
+    /// `((state, a), b)`, before any loop's element.
+    let_types: Option<Vec<String>>,
+    /// When `view`'s lets follow a list by its changes (see [`IncPlan`]):
+    /// the environment's parts after the state, by name and type.
+    env_slots: Option<Vec<(String, String)>>,
+    /// Why the lets do not follow a list, when one is a filter of it.
+    inc_why: Option<String>,
+    /// The program's functions that return a page, whose events a hole
+    /// could not reach.
+    html_fns: Vec<String>,
+    /// Whether the next element is a loop's body, which a loop's operations
+    /// name by its address.
+    body_next: bool,
+}
+
+/// A loop the code is in: its element's pattern, the names it binds, and its
+/// type when it is known.
+#[derive(Clone)]
+struct Loop {
+    pat: String,
+    names: Vec<String>,
+    ty: Option<String>,
+}
+
+impl Gen {
+    /// Every field's bit, and every list field's elements' bit.
+    fn all_fields(&self) -> u64 {
+        let n = self.fields.len();
+        ((1u64 << n) - 1) | (((1u64 << n) - 1) << ITEMS)
+    }
+
+    /// Whether the new value `v` of the list field `field` holds only
+    /// elements its old value had, unchanged (`filter`, `reverse`, `push`,
+    /// ...): then no element's part needs working out again.
+    fn keeps_items(&self, v: &Expr, field: &str) -> bool {
+        match &plain(v).kind {
+            ExprKind::Field(of, f) => {
+                f == field && matches!(&of.kind, ExprKind::Var(s) if *s == self.state)
+            }
+            ExprKind::List(xs) => xs.is_empty(),
+            ExprKind::Method(recv, m, _) => {
+                matches!(
+                    m.as_str(),
+                    "filter" | "reverse" | "push" | "sort" | "sort_by"
+                ) && self.keeps_items(recv, field)
+            }
+            _ => false,
+        }
+    }
+
+    /// `ayu_hole(n)` for `e`, after the `let`s of `view` it uses.
+    fn hole(&mut self, e: &Expr) -> String {
+        let mut used = Vec::new();
+        self.lets_in(e, &mut used);
+        self.holes.push(e.clone());
+        let n = self.holes.len() - 1;
+        let mut out = String::new();
+        for (i, (name, h, _)) in self.lets.iter().enumerate() {
+            // (In the environment already, when the lets are.)
+            if used.contains(&i) && self.let_types.is_none() {
+                out.push_str(&format!("let {name} = ayu_hole({h})\n "));
+            }
+        }
+        out.push_str(&format!("ayu_hole({n})"));
+        out
+    }
+
+    /// The `let`s of `view` that `e` uses, and those they use.
+    fn lets_in(&self, e: &Expr, used: &mut Vec<usize>) {
+        if let ExprKind::Var(v) = &e.kind
+            && let Some(i) = self.lets.iter().rposition(|(n, _, _)| n == v)
+            && !used.contains(&i)
+        {
+            used.push(i);
+            let value = self.holes[self.lets[i].1].clone();
+            self.lets_in(&value, used);
+        }
+        for c in children(e) {
+            self.lets_in(c, used);
+        }
+    }
+
+    /// The bits `e` reads: a field of the state, the whole state, a `let`
+    /// of `view`, or a loop's element.
+    fn reads(&self, e: &Expr, loops: &[Loop]) -> u64 {
+        match &e.kind {
+            ExprKind::Field(inner, f) => {
+                if let ExprKind::Var(v) = &inner.kind
+                    && *v == self.state
+                {
+                    return match self.fields.iter().position(|(n, _)| n == f) {
+                        Some(i) => 1 << i,
+                        None => self.all_fields(),
+                    };
+                }
+                self.reads(inner, loops)
+            }
+            ExprKind::Var(v) => {
+                if let Some(d) = loops.iter().rposition(|l| l.names.contains(v)) {
+                    return item_bit(d + 1);
+                }
+                if *v == self.state {
+                    return self.all_fields();
+                }
+                self.lets
+                    .iter()
+                    .rev()
+                    .find(|(n, _, _)| n == v)
+                    .map_or(0, |(_, _, r)| *r)
+            }
+            _ => children(e)
+                .into_iter()
+                .fold(0, |acc, c| acc | self.reads(c, loops)),
+        }
+    }
+
+    /// The environment's type, if every loop's is known, and how a closure
+    /// takes it apart, at `loops`.
+    fn env(&self, loops: &[Loop]) -> (Option<String>, String) {
+        let mut ty = Some(self.state_type.clone());
+        let mut pat = self.state.clone();
+        if let Some(slots) = &self.env_slots {
+            for (name, t) in slots {
+                ty = ty.map(|e| format!("({e}, {t})"));
+                pat = format!("({pat}, {name})");
+            }
+        } else if let Some(ts) = &self.let_types {
+            for ((name, _, _), t) in self.lets.iter().zip(ts) {
+                ty = ty.map(|e| format!("({e}, {t})"));
+                pat = format!("({pat}, {name})");
+            }
+        }
+        for l in loops {
+            ty = match (ty, &l.ty) {
+                (Some(t), Some(lt)) => Some(format!("({t}, {lt})")),
+                _ => None,
+            };
+            pat = format!("({pat}, {})", l.pat);
+        }
+        (ty, pat)
+    }
+
+    /// A closure of the environment (and `extra` parameters) returning
+    /// `ret` (if given), with `body`.
+    fn closure(&self, loops: &[Loop], extra: &str, ret: Option<&str>, body: &str) -> String {
+        let (ty, pat) = self.env(loops);
+        let ret = ret.map(|r| format!(" -> {r}")).unwrap_or_default();
+        if loops.is_empty() && self.let_types.is_none() {
+            format!(
+                "fn({}: {}{extra}){ret} {{\n {body}\n}}",
+                self.state, self.state_type
+            )
+        } else {
+            let param = match ty {
+                Some(t) => format!("ayu_env: {t}"),
+                None => "ayu_env".to_string(),
+            };
+            format!("fn({param}{extra}){ret} {{\n let {pat} = ayu_env\n {body}\n}}")
+        }
+    }
+
+    /// Whether `e` may make events the derived page cannot reach: an event
+    /// written in it, or a call of a function that makes a page.
+    fn has_events(&self, e: &Expr) -> bool {
+        let here = match &e.kind {
+            ExprKind::Ctor(c, _) | ExprKind::Call(c, _) => {
+                EVENTS.contains(&c.as_str()) || self.html_fns.contains(c)
+            }
+            ExprKind::Apply(..) => true,
+            _ => false,
+        };
+        here || children(e).into_iter().any(|c| self.has_events(c))
+    }
+
+    /// The part for the markup element `e`.
+    fn element(&mut self, e: &Expr, loops: &[Loop]) -> Out {
+        let ExprKind::Call(n, args) = &e.kind else {
+            return Err("an element that is not markup".into());
+        };
+        if n != "std/html.element" || args.len() != 3 {
+            return Err(format!("{n} in place of an element"));
+        }
+        let (ExprKind::Str(tag), ExprKind::List(attrs), ExprKind::List(parts)) =
+            (&args[0].kind, &args[1].kind, &args[2].kind)
+        else {
+            return Err("an element of an unknown shape".into());
+        };
+        let site = self.sites;
+        self.sites += 1;
+        let m = self.msg_type.clone();
+        let attr_ret = format!("Option[html.Attr[{m}]]");
+        let event_ret = format!("Option[{m}]");
+        let mut addressed = std::mem::take(&mut self.body_next);
+        let mut attr_parts = Vec::new();
+        let mut statics = Vec::new();
+        let mut events = Vec::new();
+        for a in attrs {
+            // `name="text"`: written once, not worked out.
+            if let ExprKind::Ctor(some, inner) = &a.kind
+                && some == "Some"
+                && let [
+                    Expr {
+                        kind: ExprKind::Ctor(c, pv),
+                        ..
+                    },
+                ] = inner.as_slice()
+                && c == "std/html.Prop"
+                && let [
+                    Expr {
+                        kind: ExprKind::Str(n),
+                        ..
+                    },
+                    Expr {
+                        kind: ExprKind::Str(v),
+                        ..
+                    },
+                ] = pv.as_slice()
+                && literal(n)
+                && literal(v)
+            {
+                statics.push(format!("({n:?}, {v:?})"));
+                continue;
+            }
+            // An event: its name, and its message, worked out when it happens
+            // from what the event says (`ayu_value`).
+            let event = match &a.kind {
+                ExprKind::Ctor(some, inner) if some == "Some" && inner.len() == 1 => {
+                    match &inner[0].kind {
+                        ExprKind::Ctor(c, args) if c == "std/html.On" => match args.as_slice() {
+                            [
+                                Expr {
+                                    kind: ExprKind::Str(ev),
+                                    ..
+                                },
+                                msg,
+                            ] if literal(ev) => {
+                                let h = self.hole(msg);
+                                Some((ev.clone(), format!("Some({h})")))
+                            }
+                            _ => return Err("an event of a name worked out".into()),
+                        },
+                        ExprKind::Ctor(c, args) if c == "std/html.OnInput" && args.len() == 1 => {
+                            let h = self.hole(&args[0]);
+                            Some((
+                                "input".to_string(),
+                                format!("let ayu_env_make = {{\n {h}\n }}\n Some(ayu_env_make(ayu_value))"),
+                            ))
+                        }
+                        ExprKind::Ctor(c, args) if c == "std/html.OnCheck" && args.len() == 1 => {
+                            let h = self.hole(&args[0]);
+                            Some((
+                                "change".to_string(),
+                                format!(
+                                    "let ayu_env_make = {{\n {h}\n }}\n Some(ayu_env_make(ayu_value == \"true\"))"
+                                ),
+                            ))
+                        }
+                        ExprKind::Call(c, args)
+                            if c == "std/html.on_keydown" && args.len() == 1 =>
+                        {
+                            let h = self.hole(&args[0]);
+                            Some((
+                                "keydown".to_string(),
+                                format!("html.pressed({{\n {h}\n }}, ayu_value)"),
+                            ))
+                        }
+                        ExprKind::Ctor(c, _) if c == "std/html.Prop" => None,
+                        _ => return Err("an attribute of an unknown shape".into()),
+                    }
+                }
+                ExprKind::Call(c, _) if c == "std/html.attr_of" => None,
+                _ => return Err("an attribute of an unknown shape".into()),
+            };
+            if let Some((ev, body)) = event {
+                addressed = true;
+                events.push(format!(
+                    "({ev:?}, {})",
+                    self.closure(loops, ", ayu_value: String", Some(&event_ret), &body)
+                ));
+                continue;
+            }
+            let reads = self.reads(a, loops);
+            if reads != 0 {
+                addressed = true;
+            }
+            let hole = self.hole(a);
+            attr_parts.push(format!(
+                "html.DAttr {{ reads: {reads}, value: {} }}",
+                self.closure(loops, "", Some(&attr_ret), &hole)
+            ));
+        }
+        let nodes_ret = format!("Array[html.Html[{m}]]");
+        let mut child_parts = Vec::new();
+        for p in parts {
+            match &p.kind {
+                ExprKind::List(xs) if xs.len() == 1 => match &xs[0].kind {
+                    ExprKind::Ctor(c, t) if c == "std/html.Text" => match t.as_slice() {
+                        [
+                            Expr {
+                                kind: ExprKind::Str(text),
+                                ..
+                            },
+                        ] if literal(text) => {
+                            child_parts.push(format!("html.DText({text:?})"));
+                        }
+                        _ => {
+                            let reads = self.reads(p, loops);
+                            if reads != 0 {
+                                addressed = true;
+                            }
+                            let hole = self.hole(p);
+                            child_parts.push(format!(
+                                "html.DHole({reads}, {})",
+                                self.closure(loops, "", Some(&nodes_ret), &hole)
+                            ));
+                        }
+                    },
+                    _ => {
+                        let el = self.element(&xs[0], loops)?;
+                        child_parts.push(format!("html.DPart({el})"));
+                    }
+                },
+                ExprKind::Call(c, xs) if c == "std/html.each" && xs.len() == 2 => {
+                    // The loop must be all the element holds: its operations
+                    // name the element.
+                    if parts.len() != 1 {
+                        return Err("a $for beside other content".into());
+                    }
+                    addressed = true;
+                    child_parts.push(format!("html.DPart({})", self.each(&xs[0], &xs[1], loops)?));
+                }
+                // `${x}`: a text node of its own when `x` is text, which a
+                // shape can hold.
+                ExprKind::Call(c, xs) if c == "std/html.nodes" && xs.len() == 1 => {
+                    let reads = self.reads(p, loops);
+                    if reads != 0 {
+                        addressed = true;
+                    }
+                    let x = self.hole(&xs[0]);
+                    let text = format!("html.text_of({{\n {x}\n }})");
+                    let nodes = format!("html.nodes({{\n {x}\n }})");
+                    child_parts.push(format!(
+                        "html.DTextOf({reads}, {}, {})",
+                        self.closure(loops, "", Some("Option[String]"), &text),
+                        self.closure(loops, "", Some(&nodes_ret), &nodes)
+                    ));
+                }
+                // A value, `$if` or `$match`: worked out again, and the
+                // element drawn again if it is not one text, when what it
+                // reads changes. Its events could not be reached.
+                _ => {
+                    if self.has_events(p) {
+                        return Err("events inside a value, $if or $match".into());
+                    }
+                    let reads = self.reads(p, loops);
+                    if reads != 0 {
+                        addressed = true;
+                    }
+                    let hole = self.hole(p);
+                    child_parts.push(format!(
+                        "html.DHole({reads}, {})",
+                        self.closure(loops, "", Some(&nodes_ret), &hole)
+                    ));
+                }
+            }
+        }
+        Ok(format!(
+            "html.d_element({site}, {tag:?}, {addressed}, [{}], [{}], [{}], [{}])",
+            statics.join(", "),
+            events.join(", "),
+            attr_parts.join(", "),
+            child_parts.join(", ")
+        ))
+    }
+
+    /// `$for pattern in list [key k] { <element> }`.
+    fn each(&mut self, list: &Expr, lambda: &Expr, loops: &[Loop]) -> Out {
+        let ExprKind::Lambda { params, body, .. } = &lambda.kind else {
+            return Err("a $for of an unknown shape".into());
+        };
+        let [(param, None, _)] = params.as_slice() else {
+            return Err("a $for of an unknown shape".into());
+        };
+        // A pattern is matched in the body: `match param { pattern => ... }`.
+        let mut names = Vec::new();
+        let (pat, body) = match &plain(body).kind {
+            ExprKind::Match(on, arms)
+                if param.starts_with(parser::PARAM_PREFIX)
+                    && matches!(&on.kind, ExprKind::Var(v) if v == param)
+                    && arms.len() == 1 =>
+            {
+                let pat = pattern_text(&arms[0].pat, &mut names)
+                    .ok_or("a $for pattern of an unknown shape")?;
+                (pat, &arms[0].body)
+            }
+            _ => {
+                names.push(param.clone());
+                (param.clone(), &**body)
+            }
+        };
+        // `html.keyed(k, { html.children([[<element>]]) })`, or the children.
+        let (key, content) = match &plain(body).kind {
+            ExprKind::Call(keyed, kargs) if keyed == "std/html.keyed" && kargs.len() == 2 => {
+                (Some(&kargs[0]), &kargs[1])
+            }
+            _ => (None, body),
+        };
+        let ExprKind::Call(ch, cargs) = &plain(content).kind else {
+            return Err("a $for body of an unknown shape".into());
+        };
+        if ch != "std/html.children" || cargs.len() != 1 {
+            return Err("a $for body of an unknown shape".into());
+        }
+        let el = match &cargs[0].kind {
+            ExprKind::List(parts) => match parts.as_slice() {
+                [
+                    Expr {
+                        kind: ExprKind::List(els),
+                        ..
+                    },
+                ] if els.len() == 1 => &els[0],
+                _ => return Err("a $for body that is not one element".into()),
+            },
+            _ => return Err("a $for body of an unknown shape".into()),
+        };
+        // The element type, when the list is a field written `Array[T]`.
+        let field_at = match &list.kind {
+            ExprKind::Field(of, field) if matches!(&of.kind, ExprKind::Var(v) if *v == self.state) => {
+                self.fields.iter().position(|(n, _)| n == field)
+            }
+            _ => None,
+        };
+        let item_ty = self.item_type(list);
+        let site = self.sites;
+        self.sites += 1;
+        let list_reads = self.reads(list, loops);
+        let mut inner = loops.to_vec();
+        inner.push(Loop {
+            pat: pat.clone(),
+            names: names.clone(),
+            ty: item_ty.clone(),
+        });
+        let list_hole = self.hole(list);
+        let list_ret = item_ty.as_ref().map(|t| format!("Array[{t}]"));
+        let list_fn = self.closure(loops, "", list_ret.as_deref(), &list_hole);
+        let key_fn = match key {
+            Some(k) => {
+                // A loop keeps its keys from one message to the next, so a
+                // key reads its element alone.
+                if self.reads(k, &inner) & !item_bit(inner.len()) != 0 {
+                    return Err("a $for key that reads more than its element".into());
+                }
+                let h = self.hole(k);
+                format!(
+                    "Some({})",
+                    self.closure(&inner, "", Some("String"), &format!("html.key_of({h})"))
+                )
+            }
+            None => "None".to_string(),
+        };
+        let first_hole = self.holes.len();
+        self.body_next = true;
+        let body = self.element(el, &inner)?;
+        // A field the body reads only as `x == state.field` (x reading the
+        // element alone): when only it changes, only the elements whose `x`
+        // is its old or new value are worked out again.
+        let (join_bits, touched, join_key) = match (self.join(first_hole, &inner), &item_ty) {
+            (Some((field, x)), Some(t)) if loops.is_empty() && self.let_types.is_none() => {
+                let hole = self.hole(&x);
+                let s = &self.state_type;
+                let at = self
+                    .fields
+                    .iter()
+                    .position(|(n, _)| *n == field)
+                    .ok_or("a join on no field")?;
+                // When `x` is the key, the elements are found by their keys.
+                let join_key = match key {
+                    Some(k) if same_path(k, &x) => {
+                        format!("Some(fn(ayu_s: {s}) -> String {{ html.key_of(ayu_s.{field}) }})")
+                    }
+                    _ => "None".to_string(),
+                };
+                (
+                    1u64 << at,
+                    format!(
+                        "Some(fn(ayu_old: {s}, ayu_new: {s}, {pat}: {t}) -> Bool {{\n let ayu_x = {{\n {hole}\n }}\n ayu_x == ayu_old.{field} || ayu_x == ayu_new.{field}\n}})"
+                    ),
+                    join_key,
+                )
+            }
+            _ => (0, "None".to_string(), "None".to_string()),
+        };
+        let bit = item_bit(inner.len());
+        // The elements may change when the field's do, or, for a list worked
+        // out from the state, when anything it reads does.
+        let items = match field_at {
+            Some(i) => 1u64 << (ITEMS + i),
+            None => list_reads | ((list_reads & ((1 << ITEMS) - 1)) << ITEMS),
+        };
+        let same = match &item_ty {
+            Some(t) if self.eq_types.contains(t) => {
+                format!("Some(fn(a: {t}, b: {t}) -> Bool {{ a == b }})")
+            }
+            _ => "None".to_string(),
+        };
+        Ok(format!(
+            "html.d_each({site}, {list_reads}, {items}, {bit}, {same}, {join_bits}, {touched}, {join_key}, {list_fn}, {key_fn}, {body})"
+        ))
+    }
+
+    /// The type of the elements of `list`, when it is a field of the state
+    /// written `Array[T]`, or such a field through `enumerate`, `filter`,
+    /// `reverse`, `sort_by` ...
+    fn item_type(&self, list: &Expr) -> Option<String> {
+        match &plain(list).kind {
+            ExprKind::Field(of, field) if matches!(&of.kind, ExprKind::Var(v) if *v == self.state) =>
+            {
+                let i = self.fields.iter().position(|(n, _)| n == field)?;
+                match &self.fields[i].1 {
+                    TypeExpr::Named(arr, targs, _) if arr == "Array" && targs.len() == 1 => {
+                        type_text(&targs[0])
+                    }
+                    _ => None,
+                }
+            }
+            ExprKind::Method(recv, m, _) => match m.as_str() {
+                "enumerate" => Some(format!("(Int, {})", self.item_type(recv)?)),
+                "filter" | "reverse" | "sort" | "sort_by" | "take" | "skip" => self.item_type(recv),
+                _ => None,
+            },
+            ExprKind::Var(v) => self
+                .let_items
+                .iter()
+                .rev()
+                .find(|(n, _)| n == v)
+                .map(|(_, t)| t.clone()),
+            _ => None,
+        }
+    }
+
+    /// The one field of the state the holes from `first` read, each time as
+    /// `x == state.field` with `x` reading only the innermost loop's element,
+    /// with that `x`.
+    fn join(&self, first: usize, loops: &[Loop]) -> Option<(String, Expr)> {
+        let bit = item_bit(loops.len());
+        let mut found: Vec<(String, Expr)> = Vec::new();
+        let mut other = false;
+        for h in &self.holes[first..] {
+            self.joins_in(h, loops, bit, &mut found, &mut other);
+        }
+        match found.as_slice() {
+            [one] if !other => Some(one.clone()),
+            _ => None,
+        }
+    }
+
+    fn joins_in(
+        &self,
+        e: &Expr,
+        loops: &[Loop],
+        bit: u64,
+        found: &mut Vec<(String, Expr)>,
+        other: &mut bool,
+    ) {
+        let field_of = |e: &Expr| match &e.kind {
+            ExprKind::Field(of, f) if matches!(&of.kind, ExprKind::Var(v) if *v == self.state) => {
+                Some(f.clone())
+            }
+            _ => None,
+        };
+        if let ExprKind::Binary(crate::ast::BinOp::Eq, a, b) = &e.kind {
+            for (x, s) in [(a, b), (b, a)] {
+                if let Some(f) = field_of(s)
+                    && self.reads(x, loops) == bit
+                {
+                    found.push((f, (**x).clone()));
+                    return;
+                }
+            }
+        }
+        // The state read otherwise, directly or through a `let`.
+        let through_let = matches!(&e.kind, ExprKind::Var(v)
+            if self.lets.iter().any(|(n, _, r)| n == v && *r != 0));
+        if field_of(e).is_some()
+            || through_let
+            || matches!(&e.kind, ExprKind::Var(v) if *v == self.state)
+        {
+            *other = true;
+            return;
+        }
+        for c in children(e) {
+            self.joins_in(c, loops, bit, found, other);
+        }
+    }
+
+    /// What the arm's value, `(state, commands)`, changes of the state.
+    fn changes(&self, e: &Expr) -> u64 {
+        let all = self.all_fields();
+        match &plain(e).kind {
+            ExprKind::Ctor(t, xs) if t == "Tuple2" && xs.len() == 2 => self.state_changes(&xs[0]),
+            ExprKind::Block(b) => b.tail.as_ref().map_or(all, |t| self.changes(t)),
+            ExprKind::If(_, then, otherwise) => {
+                let a = then.tail.as_ref().map_or(all, |t| self.changes(t));
+                let b = otherwise.as_ref().map_or(all, |o| self.changes(o));
+                a | b
+            }
+            ExprKind::Match(_, arms) => arms.iter().fold(0, |acc, a| acc | self.changes(&a.body)),
+            _ => all,
+        }
+    }
+
+    fn state_changes(&self, e: &Expr) -> u64 {
+        let all = self.all_fields();
+        match &plain(e).kind {
+            ExprKind::Var(v) if *v == self.state => 0,
+            ExprKind::StructLit(_, fs) => {
+                let mut out = 0;
+                for (i, (name, ty)) in self.fields.iter().enumerate() {
+                    let value = fs.iter().find(|(n, _, _)| n == name).map(|(_, v, _)| v);
+                    let same = value.is_some_and(|v| {
+                        matches!(&v.kind, ExprKind::Field(of, f)
+                                if f == name && matches!(&of.kind, ExprKind::Var(s) if *s == self.state))
+                    });
+                    if !same {
+                        out |= 1 << i;
+                        let list = matches!(ty, TypeExpr::Named(a, _, _) if a == "Array");
+                        if list && !value.is_some_and(|v| self.keeps_items(v, name)) {
+                            out |= 1 << (ITEMS + i);
+                        }
+                    }
+                }
+                out
+            }
+            ExprKind::Block(b) => b.tail.as_ref().map_or(all, |t| self.state_changes(t)),
+            ExprKind::If(_, then, otherwise) => {
+                let a = then.tail.as_ref().map_or(all, |t| self.state_changes(t));
+                let b = otherwise.as_ref().map_or(all, |o| self.state_changes(o));
+                a | b
+            }
+            ExprKind::Match(_, arms) => arms
+                .iter()
+                .fold(0, |acc, a| acc | self.state_changes(&a.body)),
+            _ => all,
+        }
+    }
+}
+
+/// How a let of `view` follows a list of the state by its changes (stage
+/// one of the delta IR, an experiment): a filter of the list, kept as its
+/// count; `sum_by` of such a filter; `sort_by(c).take(k)` of one, kept as
+/// the whole sorted list and its first `k`; any other let is worked out
+/// again from the others, and may use a filter only as `len()`.
+enum LetKind {
+    Filter { field: usize, pred: usize },
+    SumBy { src: String, key: usize, value: usize },
+    TopK { src: String, cmp: usize, k: usize },
+    Other { hole: usize },
+}
+
+struct IncPlan {
+    kinds: Vec<(String, LetKind)>,
+    slots: Vec<(String, String)>,
+    /// The fields the closures read: a message that changes one works
+    /// everything out again.
+    params: u64,
+    /// The lists followed, by field.
+    sources: Vec<usize>,
+    filters: Vec<String>,
+}
+
+/// Whether `e` uses one of `names` other than as `name.len()`.
+fn uses_whole(e: &Expr, names: &[String]) -> bool {
+    match &e.kind {
+        ExprKind::Method(recv, m, args)
+            if m == "len"
+                && args.is_empty()
+                && matches!(&plain(recv).kind, ExprKind::Var(v) if names.contains(v)) =>
+        {
+            false
+        }
+        ExprKind::Var(v) => names.contains(v),
+        _ => children(e).into_iter().any(|c| uses_whole(c, names)),
+    }
+}
+
+/// `e` with each `name.len()` of `names` as `name`.
+fn count_lens(e: &mut Expr, names: &[String]) {
+    if let ExprKind::Method(recv, m, args) = &e.kind
+        && m == "len"
+        && args.is_empty()
+        && let ExprKind::Var(v) = &plain(recv).kind
+        && names.contains(v)
+    {
+        e.kind = ExprKind::Var(v.clone());
+        return;
+    }
+    for c in children_mut(e) {
+        count_lens(c, names);
+    }
+}
+
+impl Gen {
+    fn plan_inc(&mut self) -> Option<IncPlan> {
+        let types = self.let_types.clone()?;
+        let mut plan = IncPlan {
+            kinds: Vec::new(),
+            slots: Vec::new(),
+            params: 0,
+            sources: Vec::new(),
+            filters: Vec::new(),
+        };
+        let mut items: Vec<(String, String)> = Vec::new();
+        for (i, (name, h, _)) in self.lets.clone().iter().enumerate() {
+            let v = plain(&self.holes[*h]).clone();
+            let t = types[i].clone();
+            let src_of = |e: &Expr| match &plain(e).kind {
+                ExprKind::Var(v) if plan.filters.contains(v) => Some(v.clone()),
+                _ => None,
+            };
+            let kind = match &v.kind {
+                ExprKind::Method(recv, m, args) if m == "filter" && args.len() == 1 => {
+                    let ExprKind::Field(of, f) = &plain(recv).kind else {
+                        return None;
+                    };
+                    if !matches!(&of.kind, ExprKind::Var(x) if *x == self.state) {
+                        return None;
+                    }
+                    let field = self.fields.iter().position(|(n, _)| n == f)?;
+                    let item = match &self.fields[field].1 {
+                        TypeExpr::Named(arr, targs, _) if arr == "Array" && targs.len() == 1 => {
+                            type_text(&targs[0])?
+                        }
+                        _ => return None,
+                    };
+                    if !self.eq_types.contains(&item) {
+                        return None;
+                    }
+                    let reads = self.reads(&args[0], &[]);
+                    if reads & (1 << field) != 0 {
+                        return None;
+                    }
+                    plan.params |= reads;
+                    if !plan.sources.contains(&field) {
+                        plan.sources.push(field);
+                    }
+                    items.push((name.clone(), item));
+                    self.holes.push(args[0].clone());
+                    plan.filters.push(name.clone());
+                    plan.slots.push((name.clone(), "Int".into()));
+                    LetKind::Filter {
+                        field,
+                        pred: self.holes.len() - 1,
+                    }
+                }
+                ExprKind::Method(recv, m, args) if m == "sum_by" && args.len() == 3 => {
+                    let src = src_of(recv)?;
+                    plan.params |= args.iter().fold(0, |a, x| a | self.reads(x, &[]));
+                    // The groups, the key and the value, in that order.
+                    self.holes.push(args[0].clone());
+                    self.holes.push(args[1].clone());
+                    self.holes.push(args[2].clone());
+                    plan.slots.push((name.clone(), t));
+                    LetKind::SumBy {
+                        src,
+                        key: self.holes.len() - 2,
+                        value: self.holes.len() - 1,
+                    }
+                }
+                ExprKind::Method(inner, m, args)
+                    if m == "take"
+                        && args.len() == 1
+                        && matches!(&plain(inner).kind, ExprKind::Method(_, s, a) if s == "sort_by" && a.len() == 1) =>
+                {
+                    let ExprKind::Method(recv, _, cargs) = &plain(inner).kind else {
+                        unreachable!("sort_by")
+                    };
+                    let src = src_of(recv)?;
+                    let item = items.iter().find(|(n, _)| *n == src)?.1.clone();
+                    plan.params |= self.reads(&cargs[0], &[]) | self.reads(&args[0], &[]);
+                    self.holes.push(cargs[0].clone());
+                    self.holes.push(args[0].clone());
+                    plan.slots
+                        .push((format!("ayu_sorted_{name}"), format!("html.Sorted[{item}]")));
+                    plan.slots.push((name.clone(), t));
+                    LetKind::TopK {
+                        src,
+                        cmp: self.holes.len() - 2,
+                        k: self.holes.len() - 1,
+                    }
+                }
+                _ => {
+                    if uses_whole(&v, &plan.filters) {
+                        self.inc_why = Some(format!(
+                            "`{name}` reads the filter{} as a whole list; `sum_by` and `sort_by(c).take(k)` of it, or its `len()`, follow its changes",
+                            if plan.filters.len() == 1 { format!(" `{}`", plan.filters[0]) } else { String::new() }
+                        ));
+                        return None;
+                    }
+                    plan.slots.push((name.clone(), t));
+                    LetKind::Other { hole: *h }
+                }
+            };
+            plan.kinds.push((name.clone(), kind));
+        }
+        (!plan.filters.is_empty()).then_some(plan)
+    }
+
+    /// The page's holes, with each filter's `len()` read from its count;
+    /// why not, where one uses the filter otherwise.
+    fn rewrite_counts(&mut self, plan: &IncPlan) -> Result<(), String> {
+        let own: Vec<usize> = self.lets.iter().map(|(_, h, _)| *h).collect();
+        for (i, h) in self.holes.iter_mut().enumerate() {
+            let other = plan
+                .kinds
+                .iter()
+                .any(|(_, k)| matches!(k, LetKind::Other { hole } if *hole == i));
+            if own.contains(&i) && !other {
+                continue;
+            }
+            if uses_whole(h, &plan.filters) {
+                return Err("incremental: the page uses a filter other than as its len()".into());
+            }
+            count_lens(h, &plan.filters);
+        }
+        Ok(())
+    }
+
+    /// `ayu_env_make`, the environment of a state, and `ayu_env_step`, the next from
+    /// the last and what changed.
+    fn inc_fns(&self, plan: &IncPlan, env_ty: &str) -> String {
+        let (st, sty) = (&self.state, &self.state_type);
+        let (_, pat) = self.env(&[]);
+        let field = |i: usize| self.fields[i].0.clone();
+        let mut make = String::new();
+        let mut step = String::new();
+        for (name, k) in &plan.kinds {
+            match k {
+                LetKind::Filter { field: f, pred } => {
+                    let f = field(*f);
+                    make.push_str(&format!(
+                        "let ayu_f_{name} = {st}.{f}.filter(ayu_hole({pred}))\n let {name} = ayu_f_{name}.len()\n "
+                    ));
+                    step.push_str(&format!(
+                        "let ayu_f_{name} = html.d_filter(ayu_d_{f}, ayu_hole({pred}))\n let {name} = ayu_o_{name} + ayu_f_{name}.came.len() - ayu_f_{name}.gone.len()\n "
+                    ));
+                }
+                LetKind::SumBy { src, key, value } => {
+                    make.push_str(&format!(
+                        "let {name} = ayu_f_{src}.sum_by(ayu_hole({}), ayu_hole({key}), ayu_hole({value}))\n ",
+                        key - 1
+                    ));
+                    step.push_str(&format!(
+                        "let {name} = html.d_sum_by(ayu_o_{name}, ayu_f_{src}, ayu_hole({key}), ayu_hole({value}))\n "
+                    ));
+                }
+                LetKind::TopK { src, cmp, k } => {
+                    make.push_str(&format!(
+                        "let ayu_sorted_{name} = html.s_lazy(ayu_f_{src})\n let {name} = html.top_k(ayu_f_{src}, ayu_hole({k}), ayu_hole({cmp}))\n "
+                    ));
+                    step.push_str(&format!(
+                        "let ayu_sorted_{name} = match html.d_sorted(ayu_o_ayu_sorted_{name}, ayu_f_{src}, ayu_hole({cmp})) {{\n Some(ayu_s) => ayu_s\n None => return ayu_env_make({st})\n }}\n let {name} = html.s_take(ayu_sorted_{name}, ayu_hole({k}))\n "
+                    ));
+                }
+                LetKind::Other { hole } => {
+                    make.push_str(&format!("let {name} = ayu_hole({hole})\n "));
+                    step.push_str(&format!("let {name} = ayu_hole({hole})\n "));
+                }
+            }
+        }
+        // The last environment, with the parts the step reads.
+        let kept: Vec<String> = plan
+            .kinds
+            .iter()
+            .flat_map(|(n, k)| match k {
+                LetKind::Filter { .. } | LetKind::SumBy { .. } => vec![n.clone()],
+                LetKind::TopK { .. } => vec![format!("ayu_sorted_{n}")],
+                LetKind::Other { .. } => vec![],
+            })
+            .collect();
+        let mut old = "ayu_o_state".to_string();
+        for (n, _) in &plan.slots {
+            if kept.contains(n) {
+                old = format!("({old}, ayu_o_{n})");
+            } else {
+                old = format!("({old}, _)");
+            }
+        }
+        let mut diffs = String::new();
+        for (k, f) in plan.sources.iter().enumerate() {
+            let name = field(*f);
+            diffs.push_str(&format!(
+                "let ayu_d_{name} = if ayu_changed.bit_and({bit}) == 0 {{ html.d_same({st}.{name}) }} else {{ html.d_hinted(ayu_o_state.{name}, {st}.{name}, ayu_hints, {at}) }}\n if ayu_d_{name}.whole {{\n return ayu_env_make({st})\n }}\n ",
+                bit = 1u64 << f,
+                at = 2 * k
+            ));
+        }
+        format!(
+            "fn ayu_env_make({st}: {sty}) -> {env_ty} {{\n {make}{pat}\n}}\n\
+             fn ayu_env_step(ayu_old: {env_ty}, {st}: {sty}, ayu_changed: Int, ayu_hints: Array[Int]) -> {env_ty} {{\n let {old} = ayu_old\n if ayu_changed.bit_and({params}) != 0 {{\n return ayu_env_make({st})\n }}\n {diffs}{step}{pat}\n}}\n",
+            params = plan.params
+        )
+    }
+}
+
+/// Whether `e` reads `state.field`.
+fn mentions_field(e: &Expr, state: &str, field: &str) -> bool {
+    match &e.kind {
+        ExprKind::Field(of, f) if f == field && matches!(&plain(of).kind, ExprKind::Var(x) if x == state) => true,
+        ExprKind::Var(x) if x == state => true,
+        _ => children(e).into_iter().any(|c| mentions_field(c, state, field)),
+    }
+}
+
+/// A message's pattern, for a report: `Edit`, `Query(_)`.
+fn arm_label(p: &Pattern) -> String {
+    match &p.kind {
+        PatternKind::Ctor(n, ps) => {
+            let n = n.rsplit('.').next().unwrap_or(n);
+            if ps.is_empty() {
+                n.to_string()
+            } else {
+                format!("{n}(..)")
+            }
+        }
+        _ => "_".to_string(),
+    }
+}
+
+/// What the arm value `e` may do to each of `lists`: "kept", "set(i)",
+/// "push" or "other" (see [`hinted`]).
+fn hint_kinds(e: &Expr, state: &str, lists: &[String]) -> Vec<std::collections::BTreeSet<&'static str>> {
+    let all = |k: &'static str| lists.iter().map(|_| [k].into_iter().collect()).collect();
+    let union = |a: Vec<std::collections::BTreeSet<&'static str>>, b: Vec<std::collections::BTreeSet<&'static str>>| {
+        a.into_iter().zip(b).map(|(x, y)| x.union(&y).copied().collect()).collect()
+    };
+    match &plain(e).kind {
+        ExprKind::Block(b) => match &b.tail {
+            Some(t) => hint_kinds(t, state, lists),
+            None => all("other"),
+        },
+        ExprKind::If(_, then, otherwise) => match (&then.tail, otherwise) {
+            (Some(t), Some(o)) => union(hint_kinds(t, state, lists), hint_kinds(o, state, lists)),
+            _ => all("other"),
+        },
+        ExprKind::Match(_, arms) => arms
+            .iter()
+            .map(|a| hint_kinds(&a.body, state, lists))
+            .reduce(union)
+            .unwrap_or_else(|| all("other")),
+        ExprKind::Ctor(t, xs) if t == "Tuple2" && xs.len() == 2 => {
+            let is_list = |v: &Expr, f: &str| {
+                matches!(&plain(v).kind, ExprKind::Field(of, g)
+                    if g == f && matches!(&plain(of).kind, ExprKind::Var(x) if x == state))
+            };
+            match &plain(&xs[0]).kind {
+                ExprKind::Var(v) if v == state => all("kept"),
+                ExprKind::StructLit(_, fs) => lists
+                    .iter()
+                    .map(|f| {
+                        let k = match fs.iter().find(|(n, _, _)| n == f).map(|(_, v, _)| v) {
+                            Some(v) if is_list(v, f) => "kept",
+                            Some(v) => match &plain(v).kind {
+                                ExprKind::Method(recv, m, args) if m == "set" && args.len() == 2 && is_list(recv, f) => "set(i)",
+                                ExprKind::Method(recv, m, args) if m == "push" && args.len() == 1 && is_list(recv, f) => "push",
+                                _ if !mentions_field(v, state, f) => "new",
+                                _ => "other",
+                            },
+                            None => "other",
+                        };
+                        [k].into_iter().collect()
+                    })
+                    .collect(),
+                _ => all("other"),
+            }
+        }
+        _ => all("other"),
+    }
+}
+
+/// An arm of `update`'s value, `(state, commands)`, with beside it what it
+/// did to each list `lists` follows (ILC's derivative, for the shapes it
+/// knows): two numbers a list, `0, _` kept it, `1, i` set its element
+/// `i`, `2, _` pushed one, `3, _` anything else.
+fn hinted(e: &Expr, state: &str, lists: &[String], n: &mut usize) -> Expr {
+    let span = e.span;
+    let at = |kind| Expr { kind, span };
+    let int = |i: i64| Expr {
+        kind: ExprKind::Int(i),
+        span,
+    };
+    let unknown = |e: Expr| {
+        let codes = lists.iter().flat_map(|_| [int(3), int(0)]).collect();
+        at(ExprKind::Ctor("Tuple2".into(), vec![e, at(ExprKind::List(codes))]))
+    };
+    let block = |b: &crate::ast::Block, n: &mut usize| -> Option<crate::ast::Block> {
+        let t = b.tail.as_ref()?;
+        Some(crate::ast::Block {
+            stmts: b.stmts.clone(),
+            tail: Some(Box::new(hinted(t, state, lists, n))),
+            span: b.span,
+        })
+    };
+    match &plain(e).kind {
+        ExprKind::Block(b) => match block(b, n) {
+            Some(b) => at(ExprKind::Block(b)),
+            None => unknown(e.clone()),
+        },
+        ExprKind::If(c, then, otherwise) => {
+            let Some(then) = block(then, n) else {
+                return unknown(e.clone());
+            };
+            let Some(o) = otherwise else {
+                return unknown(e.clone());
+            };
+            at(ExprKind::If(
+                c.clone(),
+                then,
+                Some(Box::new(hinted(o, state, lists, n))),
+            ))
+        }
+        ExprKind::Match(on, arms) => at(ExprKind::Match(
+            on.clone(),
+            arms.iter()
+                .map(|a| crate::ast::Arm {
+                    pat: a.pat.clone(),
+                    guard: a.guard.clone(),
+                    body: hinted(&a.body, state, lists, n),
+                    span: a.span,
+                })
+                .collect(),
+        )),
+        ExprKind::Ctor(t, xs) if t == "Tuple2" && xs.len() == 2 => {
+            let mut new_state = plain(&xs[0]).clone();
+            let mut stmts = Vec::new();
+            let mut codes = Vec::new();
+            let is_list = |v: &Expr, f: &str| {
+                matches!(&plain(v).kind, ExprKind::Field(of, g)
+                    if g == f && matches!(&plain(of).kind, ExprKind::Var(x) if x == state))
+            };
+            match &mut new_state.kind {
+                ExprKind::Var(v) if v == state => {
+                    codes = lists.iter().flat_map(|_| [int(0), int(0)]).collect();
+                }
+                ExprKind::StructLit(_, fs) => {
+                    for f in lists {
+                        let Some((_, v, _)) = fs.iter_mut().find(|(name, _, _)| name == f) else {
+                            codes.extend([int(3), int(0)]);
+                            continue;
+                        };
+                        if is_list(v, f) {
+                            codes.extend([int(0), int(0)]);
+                            continue;
+                        }
+                        let fresh = !mentions_field(v, state, f);
+                        match &mut v.kind {
+                            ExprKind::Method(recv, m, args)
+                                if m == "set" && args.len() == 2 && is_list(recv, f) =>
+                            {
+                                let name = format!("ayu_h{n}");
+                                *n += 1;
+                                stmts.push(Stmt::Let {
+                                    name: name.clone(),
+                                    mutable: false,
+                                    ty: None,
+                                    value: args[0].clone(),
+                                    span,
+                                });
+                                args[0] = at(ExprKind::Var(name.clone()));
+                                codes.extend([int(1), at(ExprKind::Var(name))]);
+                            }
+                            ExprKind::Method(recv, m, args)
+                                if m == "push" && args.len() == 1 && is_list(recv, f) =>
+                            {
+                                codes.extend([int(2), int(0)]);
+                            }
+                            // Made with no reference to the list: all of it is new.
+                            _ if fresh => codes.extend([int(4), int(0)]),
+                            _ => codes.extend([int(3), int(0)]),
+                        }
+                    }
+                }
+                _ => return unknown(e.clone()),
+            }
+            let value = at(ExprKind::Ctor(
+                "Tuple2".into(),
+                vec![
+                    at(ExprKind::Ctor("Tuple2".into(), vec![new_state, xs[1].clone()])),
+                    at(ExprKind::List(codes)),
+                ],
+            ));
+            at(ExprKind::Block(crate::ast::Block {
+                stmts,
+                tail: Some(Box::new(value)),
+                span,
+            }))
+        }
+        _ => unknown(e.clone()),
+    }
+}
+
+/// The items to add, and where `main` is; why not, where the app is not of a
+/// shape this knows.
+fn derive(items: &[Item], allow_inc: bool) -> Result<(Vec<Item>, usize, Vec<String>), String> {
+    let main_at = items
+        .iter()
+        .position(|i| matches!(i, Item::Fn(f) if f.name == "main" && f.owner.is_none()))
+        .ok_or("no main")?;
+    let Item::Fn(main) = &items[main_at] else {
+        unreachable!("main is a function")
+    };
+    let (update_name, view_name, commands) =
+        find_program(&main.body).ok_or("main makes no html.program(init, update, view)")?;
+    let view = find_fn(items, &view_name).ok_or("view is not a function")?;
+    let update = find_fn(items, &update_name).ok_or("update is not a function")?;
+    let [state] = view.params.as_slice() else {
+        return Err("view takes more than the state".into());
+    };
+    let state_type = type_text(&state.ty).ok_or("a state type of an unknown shape")?;
+    let Some(TypeExpr::Named(html, margs, _)) = &view.ret else {
+        return Err("view returns no html.Html".into());
+    };
+    if html != "std/html.Html" || margs.len() != 1 {
+        return Err("view returns no html.Html".into());
+    }
+    let msg_type = type_text(&margs[0]).ok_or("a message type of an unknown shape")?;
+    let fields = items
+        .iter()
+        .find_map(|i| match i {
+            Item::Struct(s) if s.name == state_type && s.generics.is_empty() => Some(
+                s.fields
+                    .iter()
+                    .map(|f| (f.name.clone(), f.ty.clone()))
+                    .collect::<Vec<_>>(),
+            ),
+            _ => None,
+        })
+        // Any other state is one field, read and changed as a whole.
+        .unwrap_or_else(|| vec![(String::new(), state.ty.clone())]);
+    if fields.len() > ITEMS {
+        return Err("a state of too many fields".into());
+    }
+    let html_fns = items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Fn(f)
+                if f.ret
+                    .as_ref()
+                    .is_some_and(|t| format!("{t:?}").contains("std/html.Html")) =>
+            {
+                Some(f.name.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    let mut g = Gen {
+        state: state.name.clone(),
+        state_type: state_type.clone(),
+        msg_type: msg_type.clone(),
+        fields,
+        holes: Vec::new(),
+        sites: 0,
+        eq_types: items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Struct(s)
+                    if s.generics.is_empty() && s.derives.iter().any(|(d, _)| d == "Eq") =>
+                {
+                    Some(s.name.clone())
+                }
+                _ => None,
+            })
+            .collect(),
+        lets: Vec::new(),
+        let_items: Vec::new(),
+        let_types: None,
+        env_slots: None,
+        inc_why: None,
+        html_fns,
+        body_next: false,
+    };
+    // `view`: `let`s, then the markup.
+    let markup = match &view.body.kind {
+        ExprKind::Block(b) => {
+            for st in &b.stmts {
+                let Stmt::Let { name, value, ty, .. } = st else {
+                    return Err("a statement in view that is not a let".into());
+                };
+                let written = ty.as_ref().and_then(type_text);
+                g.let_types = match (g.let_types.take(), written) {
+                    (Some(mut ts), Some(t)) => {
+                        ts.push(t);
+                        Some(ts)
+                    }
+                    (None, Some(t)) if g.lets.is_empty() => Some(vec![t]),
+                    _ => None,
+                };
+                if ty.is_none() {
+                    g.let_types = None;
+                }
+                let item = match ty {
+                    Some(TypeExpr::Named(arr, targs, _)) if arr == "Array" && targs.len() == 1 => {
+                        type_text(&targs[0])
+                    }
+                    _ => g.item_type(value),
+                };
+                if let Some(item) = item {
+                    g.let_items.push((name.clone(), item));
+                }
+                let reads = g.reads(value, &[]);
+                g.holes.push(value.clone());
+                g.lets.push((name.clone(), g.holes.len() - 1, reads));
+            }
+            plain(b.tail.as_deref().ok_or("view ends without markup")?)
+        }
+        _ => &view.body,
+    };
+    let markup =
+        as_markup(markup).ok_or("a page that is neither markup nor std/html's functions")?;
+    let inc = if allow_inc { g.plan_inc() } else { None };
+    if let Some(p) = &inc {
+        g.env_slots = Some(p.slots.clone());
+    }
+    let root = g.element(&markup, &[])?;
+    if let Some(p) = &inc {
+        g.rewrite_counts(p)?;
+    }
+    // With the lets in the environment, the page is worked out from it: the
+    // lets once for each state.
+    let mut inc_fns = String::new();
+    let (env_ty, make) = match &g.let_types {
+        Some(_) if inc.is_some() => {
+            let p = inc.as_ref().expect("a plan");
+            let (ty, _) = g.env(&[]);
+            let ty = ty.ok_or("an environment of no type")?;
+            inc_fns = g.inc_fns(p, &ty);
+            (ty, Some(String::new()))
+        }
+        Some(_) if !g.lets.is_empty() => {
+            let (ty, pat) = g.env(&[]);
+            let ty = ty.ok_or("an environment of no type")?;
+            let mut make = String::new();
+            for (name, h, _) in &g.lets {
+                make.push_str(&format!("let {name} = ayu_hole({h})\n "));
+            }
+            let make = format!(
+                "fn({}: {}) -> {ty} {{\n {make}{pat}\n}}",
+                g.state, g.state_type
+            );
+            (ty, Some(make))
+        }
+        _ => (g.state_type.clone(), None),
+    };
+    // `update`: a `match` on the message, each arm's value the new state.
+    let [ustate, umsg] = update.params.as_slice() else {
+        return Err("update takes other than the state and a message".into());
+    };
+    let ExprKind::Match(on, arms) = &plain(&update.body).kind else {
+        return Err("update is not a match on the message".into());
+    };
+    if !matches!(&on.kind, ExprKind::Var(v) if *v == umsg.name) {
+        return Err("update is not a match on the message".into());
+    }
+    let ug = Gen {
+        state: ustate.name.clone(),
+        state_type: String::new(),
+        msg_type: String::new(),
+        fields: g.fields.clone(),
+        holes: Vec::new(),
+        sites: 0,
+        eq_types: Vec::new(),
+        lets: Vec::new(),
+        let_items: Vec::new(),
+        let_types: None,
+        env_slots: None,
+        inc_why: None,
+        html_fns: Vec::new(),
+        body_next: false,
+    };
+    let masks: Vec<u64> = arms
+        .iter()
+        .map(|a| {
+            if commands {
+                ug.changes(&a.body)
+            } else {
+                ug.state_changes(&a.body)
+            }
+        })
+        .collect();
+    // A guard may read the state, which `ayu_changes` has not: an arm with
+    // one is taken without it, and changes what it or any arm after it does.
+    let mut masks = masks;
+    for i in (0..arms.len()).rev() {
+        if arms[i].guard.is_some() {
+            masks[i] = masks[i..].iter().fold(0, |a, m| a | m);
+        }
+    }
+    // What a build says of it (stage two of the delta IR): which lets
+    // follow which list, and for each message what is worked out again.
+    let mut report = Vec::new();
+    let names = |bits: u64| -> String {
+        g.fields
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| bits & (1 << i) != 0)
+            .map(|(_, (n, _))| format!("`{n}`"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    match &inc {
+        Some(p) => {
+            let lists: Vec<String> = p.sources.iter().map(|f| g.fields[*f].0.clone()).collect();
+            let follow: Vec<String> = p
+                .kinds
+                .iter()
+                .filter_map(|(n, k)| match k {
+                    LetKind::Filter { .. } => Some(format!("`{n}` (filter, kept as its count)")),
+                    LetKind::SumBy { .. } => Some(format!("`{n}` (sum_by)")),
+                    LetKind::TopK { .. } => Some(format!("`{n}` (sort_by, take)")),
+                    LetKind::Other { .. } => None,
+                })
+                .collect();
+            report.push(format!(
+                "view's lets {} follow {} by its changes",
+                follow.join(", "),
+                lists.iter().map(|l| format!("`{l}`")).collect::<Vec<_>>().join(", ")
+            ));
+            for (a, m) in arms.iter().zip(&masks) {
+                let label = arm_label(&a.pat);
+                let line = if m & p.params != 0 {
+                    format!(
+                        "{label}: changes {}, which the lets read: they are worked out again whole",
+                        names(m & p.params)
+                    )
+                } else {
+                    let kinds = hint_kinds(&a.body, &ustate.name, &lists);
+                    let parts: Vec<String> = lists
+                        .iter()
+                        .zip(&p.sources)
+                        .zip(kinds)
+                        .filter(|((_, f), _)| m & (1 << **f) != 0)
+                        .map(|((l, _), k)| {
+                            if k.contains("other") {
+                                format!("`{l}` is compared with what it was (worked out again whole past a quarter of it)")
+                            } else if k.contains("new") {
+                                format!("`{l}` is made anew: the lets are worked out again whole")
+                            } else {
+                                let ks: Vec<&str> = k.iter().copied().filter(|k| *k != "kept").collect();
+                                format!("`{l}` followed by {} (O(change))", ks.join(" or "))
+                            }
+                        })
+                        .collect();
+                    if parts.is_empty() {
+                        format!("{label}: the lets stay as they are")
+                    } else {
+                        format!("{label}: {}", parts.join("; "))
+                    }
+                };
+                report.push(line);
+            }
+        }
+        None if g.let_types.is_some() && !g.lets.is_empty() => {
+            report.push(match &g.inc_why {
+                Some(why) => format!("view's lets are worked out whole once for every message: {why}"),
+                None => "view's lets are worked out whole once for every message (none is a filter of a list of the state)".into(),
+            });
+        }
+        None if !g.lets.is_empty() => {
+            report.push("view's lets are worked out again in each part that reads them (give each a type to work them out once)".into());
+        }
+        None => {}
+    }
+    // With lists followed, `update` again, saying what each arm did to them.
+    if let Some(p) = &inc
+        && commands
+    {
+        let lists: Vec<String> = p.sources.iter().map(|f| g.fields[*f].0.clone()).collect();
+        let mut n = 0;
+        let body = hinted(&update.body, &ustate.name, &lists, &mut n);
+        g.holes.push(body);
+        inc_fns.push_str(&format!(
+            "fn ayu_update_h({}: {state_type}, {}: {msg_type}) -> (({state_type}, Array[html.Cmd[{msg_type}]]), Array[Int]) = ayu_hole({})\n",
+            ustate.name,
+            umsg.name,
+            g.holes.len() - 1
+        ));
+    }
+    let derive = match &make {
+        Some(_) if inc.is_some() && commands => {
+            "ayu_app.derived_inc(ayu_env_make, ayu_env_step, Some(ayu_update_h), ayu_derived_view(), ayu_changes)".to_string()
+        }
+        Some(_) if inc.is_some() => {
+            "ayu_app.derived_inc(ayu_env_make, ayu_env_step, None, ayu_derived_view(), ayu_changes)".to_string()
+        }
+        Some(m) => format!("ayu_app.derived_env({m}, ayu_derived_view(), ayu_changes)"),
+        None => "ayu_app.derived(ayu_derived_view(), ayu_changes)".to_string(),
+    };
+    let src = format!(
+        "import \"std/html\"\n\
+         fn ayu_derived_view() -> html.Part[{env_ty}, {msg_type}] = {root}\n\
+         fn ayu_changes(ayu_msg: {msg_type}) -> Int = 0\n\
+         fn ayu_derive(ayu_app: html.App[{state_type}, {msg_type}]) -> html.App[{state_type}, {msg_type}] with Dom = {derive}\n\
+         {inc_fns}"
+    );
+    if show() {
+        eprintln!("{src}\nchanges by arm: {masks:?}");
+    }
+    let tokens = lexer::lex(&src).map_err(|e| format!("the derived page does not lex: {e:?}"))?;
+    let program = parser::parse(tokens, &src)
+        .map_err(|e| format!("the derived page does not parse: {e:?}"))?;
+    let mut out = program.items;
+    for item in &mut out {
+        let Item::Fn(f) = item else { continue };
+        if ["ayu_derived_view", "ayu_derive", "ayu_env_make", "ayu_env_step", "ayu_update_h"].contains(&f.name.as_str()) {
+            fill(&mut f.body, &g.holes);
+        }
+        if f.name == "ayu_changes" {
+            let span = f.body.span;
+            let new_arms = arms
+                .iter()
+                .zip(&masks)
+                .map(|(a, m)| crate::ast::Arm {
+                    pat: a.pat.clone(),
+                    guard: None,
+                    body: Expr {
+                        kind: ExprKind::Int(*m as i64),
+                        span,
+                    },
+                    span: a.span,
+                })
+                .collect();
+            f.body = Expr {
+                kind: ExprKind::Match(
+                    Box::new(Expr {
+                        kind: ExprKind::Var("ayu_msg".to_string()),
+                        span,
+                    }),
+                    new_arms,
+                ),
+                span,
+            };
+        }
+    }
+    Ok((out, main_at, report))
+}
+
+/// The elements std/html has a function for, `html.div(attrs, children)`.
+const ELEMENT_FNS: &[&str] = &[
+    "div", "span", "p", "h1", "h2", "ul", "li", "button", "label", "input",
+];
+
+/// A page written with std/html's functions (`html.div([html.class("a")],
+/// [html.text("b")])`), in the shape markup is read into; the markup as it is.
+fn as_markup(e: &Expr) -> Option<Expr> {
+    let at = |kind| Expr { kind, span: e.span };
+    let ExprKind::Call(n, args) = &e.kind else {
+        return None;
+    };
+    if n == "std/html.element" {
+        return Some(e.clone());
+    }
+    let (tag, attrs, children) = match (n.strip_prefix("std/html."), args.as_slice()) {
+        (Some("el"), [t, a, c]) => match &t.kind {
+            ExprKind::Str(t) => (t.clone(), a, Some(c)),
+            _ => return None,
+        },
+        (Some("input"), [a]) => ("input".to_string(), a, None),
+        (Some(f), [a, c]) if ELEMENT_FNS.contains(&f) && f != "input" => {
+            (f.to_string(), a, Some(c))
+        }
+        _ => return None,
+    };
+    let ExprKind::List(attrs) = &attrs.kind else {
+        return None;
+    };
+    let some = |x: Expr| at(ExprKind::Ctor("Some".to_string(), vec![x]));
+    let prop = |name: &str, v: &Expr| {
+        some(at(ExprKind::Ctor(
+            "std/html.Prop".to_string(),
+            vec![at(ExprKind::Str(name.to_string())), v.clone()],
+        )))
+    };
+    let mut out_attrs = Vec::new();
+    for a in attrs {
+        let ExprKind::Call(f, xs) = &a.kind else {
+            return None;
+        };
+        let ctor = |c: &str, xs: Vec<Expr>| some(at(ExprKind::Ctor(format!("std/html.{c}"), xs)));
+        out_attrs.push(match (f.strip_prefix("std/html.")?, xs.as_slice()) {
+            ("attr", [name, v]) => match &name.kind {
+                ExprKind::Str(name) => prop(name, v),
+                _ => return None,
+            },
+            (f @ ("class" | "id" | "value" | "placeholder"), [v]) => prop(f, v),
+            ("on", [ev, m]) => ctor("On", vec![ev.clone(), m.clone()]),
+            ("on_click", [m]) => ctor(
+                "On",
+                vec![at(ExprKind::Str("click".to_string())), m.clone()],
+            ),
+            ("on_input", [f]) => ctor("OnInput", vec![f.clone()]),
+            ("on_check", [f]) => ctor("OnCheck", vec![f.clone()]),
+            ("on_key", [k, m]) => some(at(ExprKind::Call(
+                "std/html.on_keydown".to_string(),
+                vec![at(ExprKind::Call(
+                    "std/html.key".to_string(),
+                    vec![k.clone(), m.clone()],
+                ))],
+            ))),
+            _ => return None,
+        });
+    }
+    let mut parts = Vec::new();
+    if let Some(children) = children {
+        let ExprKind::List(cs) = &children.kind else {
+            return None;
+        };
+        for c in cs {
+            let node = match &c.kind {
+                ExprKind::Call(f, xs) if f == "std/html.text" && xs.len() == 1 => {
+                    at(ExprKind::Ctor("std/html.Text".to_string(), xs.clone()))
+                }
+                _ => as_markup(c)?,
+            };
+            parts.push(at(ExprKind::List(vec![node])));
+        }
+    }
+    Some(at(ExprKind::Call(
+        "std/html.element".to_string(),
+        vec![
+            at(ExprKind::Str(tag)),
+            at(ExprKind::List(out_attrs)),
+            at(ExprKind::List(parts)),
+        ],
+    )))
+}
+
+/// Puts the holes in place of `ayu_hole(n)`.
+fn fill(e: &mut Expr, holes: &[Expr]) {
+    if let ExprKind::Call(n, args) = &e.kind
+        && n == "ayu_hole"
+        && let [
+            Expr {
+                kind: ExprKind::Int(i),
+                ..
+            },
+        ] = args.as_slice()
+    {
+        *e = holes[*i as usize].clone();
+        return;
+    }
+    for c in children_mut(e) {
+        fill(c, holes);
+    }
+}
+
+fn block_exprs(b: &Block) -> Vec<&Expr> {
+    let mut out: Vec<&Expr> = b
+        .stmts
+        .iter()
+        .map(|s| match s {
+            Stmt::Let { value, .. } => value,
+            Stmt::Expr(e) => e,
+        })
+        .collect();
+    out.extend(b.tail.as_deref());
+    out
+}
+
+fn block_exprs_mut(b: &mut Block) -> Vec<&mut Expr> {
+    let mut out: Vec<&mut Expr> = b
+        .stmts
+        .iter_mut()
+        .map(|s| match s {
+            Stmt::Let { value, .. } => value,
+            Stmt::Expr(e) => e,
+        })
+        .collect();
+    out.extend(b.tail.as_deref_mut());
+    out
+}
+
+/// The expressions directly inside `e`.
+fn children(e: &Expr) -> Vec<&Expr> {
+    use ExprKind as K;
+    match &e.kind {
+        K::Int(_) | K::Float(_) | K::Char(_) | K::Bool(_) | K::Unit | K::Var(_) => vec![],
+        K::Break | K::Continue | K::Hole(_) | K::Str(_) => vec![],
+        K::Ctor(_, xs) | K::List(xs) | K::Call(_, xs) | K::Spawn(_, xs) | K::Template(xs) => {
+            xs.iter().collect()
+        }
+        K::TemplateLit(_, xs) => xs.iter().collect(),
+        K::StructLit(_, fs) => fs.iter().map(|(_, v, _)| v).collect(),
+        K::Field(x, _) | K::Unary(_, x) | K::Assign(_, x) | K::Try(x) | K::Measure(x) => vec![x],
+        K::Labelled(_, x) => vec![x],
+        K::Lambda { body, .. } => vec![body],
+        K::Apply(f, xs) | K::Method(f, _, xs) => {
+            let mut v: Vec<&Expr> = vec![f];
+            v.extend(xs.iter());
+            v
+        }
+        K::Binary(_, a, b) => vec![a, b],
+        K::Block(b) => block_exprs(b),
+        K::If(c, then, otherwise) => {
+            let mut v: Vec<&Expr> = vec![c];
+            v.extend(block_exprs(then));
+            v.extend(otherwise.as_deref());
+            v
+        }
+        K::Match(x, arms) => {
+            let mut v: Vec<&Expr> = vec![x];
+            for a in arms {
+                v.extend(a.guard.as_ref());
+                v.push(&a.body);
+            }
+            v
+        }
+        K::While(c, _, b) => {
+            let mut v: Vec<&Expr> = vec![c];
+            v.extend(block_exprs(b));
+            v
+        }
+        K::For(_, x, b) => {
+            let mut v: Vec<&Expr> = vec![x];
+            v.extend(block_exprs(b));
+            v
+        }
+        K::Return(x) => x.as_deref().into_iter().collect(),
+        K::Select {
+            arms,
+            default,
+            cancelled,
+        } => {
+            let mut v: Vec<&Expr> = Vec::new();
+            for a in arms {
+                v.push(&a.chan);
+                v.push(&a.body);
+            }
+            v.extend(default.as_deref());
+            v.extend(cancelled.as_deref());
+            v
+        }
+        K::School(x, d) => {
+            let mut v: Vec<&Expr> = vec![x];
+            v.extend(d.as_deref());
+            v
+        }
+    }
+}
+
+fn children_mut(e: &mut Expr) -> Vec<&mut Expr> {
+    use ExprKind as K;
+    match &mut e.kind {
+        K::Int(_) | K::Float(_) | K::Char(_) | K::Bool(_) | K::Unit | K::Var(_) => vec![],
+        K::Break | K::Continue | K::Hole(_) | K::Str(_) => vec![],
+        K::Ctor(_, xs) | K::List(xs) | K::Call(_, xs) | K::Spawn(_, xs) | K::Template(xs) => {
+            xs.iter_mut().collect()
+        }
+        K::TemplateLit(_, xs) => xs.iter_mut().collect(),
+        K::StructLit(_, fs) => fs.iter_mut().map(|(_, v, _)| v).collect(),
+        K::Field(x, _) | K::Unary(_, x) | K::Assign(_, x) | K::Try(x) | K::Measure(x) => vec![x],
+        K::Labelled(_, x) => vec![x],
+        K::Lambda { body, .. } => vec![body],
+        K::Apply(f, xs) | K::Method(f, _, xs) => {
+            let mut v: Vec<&mut Expr> = vec![f];
+            v.extend(xs.iter_mut());
+            v
+        }
+        K::Binary(_, a, b) => vec![a, b],
+        K::Block(b) => block_exprs_mut(b),
+        K::If(c, then, otherwise) => {
+            let mut v: Vec<&mut Expr> = vec![c];
+            v.extend(block_exprs_mut(then));
+            v.extend(otherwise.as_deref_mut());
+            v
+        }
+        K::Match(x, arms) => {
+            let mut v: Vec<&mut Expr> = vec![x];
+            for a in arms {
+                v.extend(a.guard.as_mut());
+                v.push(&mut a.body);
+            }
+            v
+        }
+        K::While(c, _, b) => {
+            let mut v: Vec<&mut Expr> = vec![c];
+            v.extend(block_exprs_mut(b));
+            v
+        }
+        K::For(_, x, b) => {
+            let mut v: Vec<&mut Expr> = vec![x];
+            v.extend(block_exprs_mut(b));
+            v
+        }
+        K::Return(x) => x.as_deref_mut().into_iter().collect(),
+        K::Select {
+            arms,
+            default,
+            cancelled,
+        } => {
+            let mut v: Vec<&mut Expr> = Vec::new();
+            for a in arms {
+                v.push(&mut a.chan);
+                v.push(&mut a.body);
+            }
+            v.extend(default.as_deref_mut());
+            v.extend(cancelled.as_deref_mut());
+            v
+        }
+        K::School(x, d) => {
+            let mut v: Vec<&mut Expr> = vec![x];
+            v.extend(d.as_deref_mut());
+            v
+        }
+    }
+}

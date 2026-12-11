@@ -1,0 +1,9 @@
+#!/bin/sh
+# Builds the Ayu pages into out/, with the official benchmark's stylesheet.
+set -e
+cd "$(dirname "$0")"
+AYU=${AYU:-ayu}
+for d in rows derived; do
+  (cd $d && $AYU build rows.ayu --target web -o ../out/$d 2>/dev/null)
+  sed -i '' 's#</head>#<link href="/css/currentStyle.css" rel="stylesheet"/></head>#' out/$d/index.html
+done

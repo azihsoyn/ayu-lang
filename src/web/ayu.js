@@ -791,13 +791,22 @@ function delegate(node, events, view) {
     mount.addEventListener(kind, (e) => {
       for (let n = e.target; n && n !== mount; n = n.parentNode) {
         if (n.__ayuOn?.[kind] !== undefined) {
-          if (kind === "submit") e.preventDefault();
+          if (owned(kind, n)) e.preventDefault();
           view.dispatch(-6, `${kind}\n${n.__ayuAt}\n${said(kind, e)}`);
           return;
         }
       }
     });
   }
+}
+
+/**
+ * Whether the page's handler takes the place of what the browser would do:
+ * a form is not sent, and a link with a click handler does not navigate
+ * (`<a href="#" onclick=...>` would otherwise jump to the top).
+ */
+function owned(kind, node) {
+  return kind === "submit" || (kind === "click" && node.tagName === "A");
 }
 
 /**
@@ -829,7 +838,7 @@ function listen(node, events, view) {
       const now = node.__ayu.events;
       const handler = kind === "keydown" ? now[`keydown:${e.key}`] : now[kind];
       if (handler === undefined) return;
-      if (kind === "submit") e.preventDefault();
+      if (owned(kind, node)) e.preventDefault();
       // What the event says: whether a checkbox is checked, the key, or
       // the value of what was edited.
       view.dispatch(handler, said(kind, e));

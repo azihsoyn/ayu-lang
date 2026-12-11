@@ -1,0 +1,883 @@
+// std/xml: reading and writing XML (SPEC §13.6).
+//
+//   import "std/xml"
+//
+//   let feed = xml.parse(text)?                    // the document's element
+//   let titles = feed.find_all("item").map(fn(e: xml.Element) -> String { e.text() })
+//   let out = xml.write(xml.element("p").with_attr("id", "1").with_text("hi"))
+//
+// XML 1.0 with namespaces, in UTF-8. What is read is a tree: an `Element`
+// has a name, attributes and children, each child an element, text, a
+// comment or a processing instruction. A name is its namespace's URI and
+// its local part, as the prefix it was written with declares them; the
+// prefix is kept too, so that writing a tree gives back the same names.
+//
+// A document type is read past and not used: no DTD is read, from the text
+// or from elsewhere, and so no entity is expanded but the five XML defines
+// (`&amp;`, `&lt;`, `&gt;`, `&quot;`, `&apos;`) and character references
+// (`&#x41;`). A document type with declarations in it (`<!DOCTYPE a [ ...
+// ]>`) is an error, as is an entity of another name: so reading XML cannot
+// read a file (XXE) or grow without end (entities in entities), whatever
+// the text holds.
+//
+// Text that is not XML is reported with its line and column, and not with
+// what is written there: a document may hold a secret.
+
+// How deeply elements may nest.
+fn max_depth() -> Int = 256
+
+// The namespace the prefix `xml` stands for, and that of `xmlns`.
+fn xml_space() -> String = "http://www.w3.org/XML/1998/namespace"
+
+fn xmlns_space() -> String = "http://www.w3.org/2000/xmlns/"
+
+// Why text is not XML: where, and what is wrong there.
+pub struct Error derives Eq {
+  line: Int
+  column: Int
+  message: String
+}
+
+impl Show for Error {
+  fn to_string(self) -> String = "line ${self.line}, column ${self.column}: ${self.message}"
+}
+
+// A name: the URI of its namespace ("" for none) and its local part. An
+// `xmlns` declaration's name is in the namespace `xmlns` is
+// (`http://www.w3.org/2000/xmlns/`), as in the DOM.
+pub struct Name derives Eq, Show {
+  space: String
+  local: String
+}
+
+// An attribute: its name, the prefix it was written with ("" for none),
+// and its value, with references replaced.
+pub struct Attr derives Eq, Show {
+  name: Name
+  prefix: String
+  value: String
+}
+
+// What an element holds.
+pub enum Node derives Eq, Show {
+  Element(Element)
+  // Text, with references replaced; a CDATA section is text too, joined to
+  // the text beside it.
+  Text(String)
+  Comment(String)
+  // `<?target data?>`
+  Instruction(String, String)
+}
+
+// An element: its name, the prefix it was written with ("" for none), its
+// attributes in the order written (namespace declarations among them), and
+// what it holds.
+pub struct Element derives Eq {
+  name: Name
+  prefix: String
+  attrs: Array[Attr]
+  children: Array[Node]
+}
+
+// An element of this local name, in no namespace, empty.
+pub fn element(local: String) -> Element = Element { name: Name { space: "", local: local }, prefix: "", attrs: [], children: [] }
+
+// An element in the namespace `space`, written with `prefix` ("" for the
+// default namespace). `write` declares the prefix where it is not already.
+pub fn element_in(space: String, prefix: String, local: String) -> Element =
+  Element { name: Name { space: space, local: local }, prefix: prefix, attrs: [], children: [] }
+
+// An element shows as the XML `write` gives.
+impl Show for Element {
+  fn to_string(self) -> String = write(self)
+}
+
+impl Element {
+  // The value of the attribute of this local name in no namespace: the
+  // attributes written without a prefix.
+  pub fn attr(self, local: String) -> Option[String] = self.attr_in("", local)
+
+  // The value of the attribute of this namespace and local name.
+  pub fn attr_in(self, space: String, local: String) -> Option[String] {
+    for a in self.attrs {
+      if a.name.local == local && a.name.space == space {
+        return Some(a.value)
+      }
+    }
+    None
+  }
+
+  // The element with the attribute `local` (in no namespace) set to
+  // `value`: in its place if it was there, else after the others.
+  pub fn with_attr(self, local: String, value: String) -> Element {
+    var attrs = self.attrs
+    var i = 0
+    while i < attrs.len() {
+      let a = attrs.at(i)
+      if a.name.local == local && a.name.space == "" {
+        return Element { name: self.name, prefix: self.prefix, attrs: attrs.set(i, Attr { name: a.name, prefix: "", value: value }), children: self.children }
+      }
+      i = i + 1
+    }
+    attrs = attrs.push(Attr { name: Name { space: "", local: local }, prefix: "", value: value })
+    Element { name: self.name, prefix: self.prefix, attrs: attrs, children: self.children }
+  }
+
+  // The element with `child` after what it holds.
+  pub fn with_child(self, child: Element) -> Element =
+    Element { name: self.name, prefix: self.prefix, attrs: self.attrs, children: self.children.push(Element(child)) }
+
+  // The element with `text` after what it holds.
+  pub fn with_text(self, text: String) -> Element =
+    Element { name: self.name, prefix: self.prefix, attrs: self.attrs, children: self.children.push(Text(text)) }
+
+  // The elements it holds, in order.
+  pub fn elements(self) -> Array[Element] {
+    var out: Array[Element] = []
+    for n in self.children {
+      match n {
+        Element(e) => out = out.push(e)
+        _ => {}
+      }
+    }
+    out
+  }
+
+  // The first element it holds of this local name, in any namespace.
+  // `find_in` names the namespace too.
+  pub fn find(self, local: String) -> Option[Element] = self.elements().find(fn(e: Element) -> Bool { e.name.local == local })
+
+  // The elements it holds of this local name, in any namespace.
+  pub fn find_all(self, local: String) -> Array[Element] = self.elements().filter(fn(e: Element) -> Bool { e.name.local == local })
+
+  // The first element it holds of this namespace and local name.
+  pub fn find_in(self, space: String, local: String) -> Option[Element] =
+    self.elements().find(fn(e: Element) -> Bool { e.name.local == local && e.name.space == space })
+
+  // The elements it holds of this namespace and local name.
+  pub fn find_all_in(self, space: String, local: String) -> Array[Element] =
+    self.elements().filter(fn(e: Element) -> Bool { e.name.local == local && e.name.space == space })
+
+  // All the text in it, its elements' too, in order: `<p>a <b>b</b></p>`
+  // is "a b". Comments and instructions are not text.
+  pub fn text(self) -> String = texts(self, []).join("")
+}
+
+fn texts(e: Element, out: Array[String]) -> Array[String] {
+  var all = out
+  for n in e.children {
+    match n {
+      Text(s) => all = all.push(s)
+      Element(child) => all = texts(child, all)
+      _ => {}
+    }
+  }
+  all
+}
+
+// ---------------------------------------------------------------- reading
+
+// Reads XML text: its element, with what is in it. What is before and after
+// the element (the declaration, a document type, comments, instructions) is
+// checked and not kept.
+pub fn parse(source: String) -> Result[Element, Error] {
+  // A line ends with "\n": "\r\n" and "\r" are read as it (XML 1.0 §2.11).
+  let b = source.replace("\r\n", "\n").replace("\r", "\n").to_bytes()
+  allowed(b)?
+  // (A file may start with a byte order mark, as some editors write one.)
+  var i = if byte(b, 0) == 239 && byte(b, 1) == 187 && byte(b, 2) == 191 { 3 } else { 0 }
+  if at(b, i, "<?xml") && is_space(byte(b, i + 5)) {
+    i = declaration(b, i)?
+  }
+  i = misc(b, i, true)?
+  if byte(b, i) != 60 || byte(b, i + 1) == 47 {
+    return bad(b, i, "expected the document's element")
+  }
+  let made = element_at(b, i, Nil, 0)?
+  let end = misc(b, made.next, false)?
+  if end < b.len() {
+    return bad(b, end, "only comments and instructions are after the document's element")
+  }
+  Ok(made.element)
+}
+
+fn bad[T](b: Bytes, at: Int, what: String) -> Result[T, Error] {
+  var line = 1
+  var col = 1
+  var i = 0
+  while i < at && i < b.len() {
+    let c = byte(b, i)
+    if c == 10 {
+      line = line + 1
+      col = 1
+    } else if c < 128 || c >= 192 {
+      // (The bytes 128 to 191 continue a character.)
+      col = col + 1
+    }
+    i = i + 1
+  }
+  Err(Error { line: line, column: col, message: what })
+}
+
+fn byte(b: Bytes, i: Int) -> Int = match b.get(i) {
+  Some(c) => c
+  None => -1
+}
+
+// Whether `s` is at `i`.
+fn at(b: Bytes, i: Int, s: String) -> Bool {
+  let t = s.to_bytes()
+  var k = 0
+  while k < t.len() {
+    if byte(b, i + k) != byte(t, k) {
+      return false
+    }
+    k = k + 1
+  }
+  true
+}
+
+// Where `s` is next, from `i`, or -1.
+fn next_at(b: Bytes, from: Int, s: String) -> Int {
+  let first = byte(s.to_bytes(), 0)
+  var i = from
+  while i < b.len() {
+    if byte(b, i) == first && at(b, i, s) {
+      return i
+    }
+    i = i + 1
+  }
+  -1
+}
+
+fn is_space(c: Int) -> Bool = c == 32 || c == 10 || c == 9
+
+fn spaces(b: Bytes, from: Int) -> Int {
+  var i = from
+  while is_space(byte(b, i)) {
+    i = i + 1
+  }
+  i
+}
+
+// The characters XML does not allow anywhere: the controls but tab and line
+// end, and U+FFFE and U+FFFF. (Lines already end in "\n" alone.)
+fn allowed(b: Bytes) -> Result[(), Error] {
+  var i = 0
+  while i < b.len() {
+    let c = byte(b, i)
+    if c < 32 && c != 9 && c != 10 {
+      return bad(b, i, "a control character is not allowed in XML")
+    }
+    if c == 239 && byte(b, i + 1) == 191 && (byte(b, i + 2) == 190 || byte(b, i + 2) == 191) {
+      return bad(b, i, "U+FFFE and U+FFFF are not allowed in XML")
+    }
+    i = i + 1
+  }
+  Ok(())
+}
+
+struct Text {
+  text: String
+  next: Int
+}
+
+fn text_of(b: Bytes, from: Int, to: Int) -> String = b.subbytes(from, to).decode_utf8().unwrap_or("")
+
+fn is_name_start(c: Int) -> Bool = (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 || c == 58 || c >= 128
+
+fn is_name_char(c: Int) -> Bool = is_name_start(c) || (c >= 48 && c <= 57) || c == 45 || c == 46
+
+// A name at `i`.
+fn name(b: Bytes, i: Int) -> Result[Text, Error] {
+  if !is_name_start(byte(b, i)) {
+    return bad(b, i, "expected a name")
+  }
+  var j = i + 1
+  while is_name_char(byte(b, j)) {
+    j = j + 1
+  }
+  Ok(Text { text: text_of(b, i, j), next: j })
+}
+
+// `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` at `i`: after it.
+fn declaration(b: Bytes, i: Int) -> Result[Int, Error] {
+  let end = next_at(b, i, "?>")
+  if end < 0 {
+    return bad(b, i, "the XML declaration is not closed with '?>'")
+  }
+  var j = i + 5
+  var seen: Array[String] = []
+  while spaces(b, j) < end {
+    let k = spaces(b, j)
+    let n = name(b, k)?
+    let e = spaces(b, n.next)
+    if byte(b, e) != 61 {
+      return bad(b, e, "expected '='")
+    }
+    let v = value(b, spaces(b, e + 1))?
+    if n.text == "version" && seen.is_empty() {
+      if v.text != "1.0" {
+        return bad(b, k, "only XML 1.0 is read")
+      }
+    } else if n.text == "encoding" && seen == ["version"] {
+      let enc = v.text.to_lower()
+      if enc != "utf-8" && enc != "utf8" {
+        return bad(b, k, "only UTF-8 is read: XML is read from a String")
+      }
+    } else if n.text == "standalone" && !seen.contains("standalone") && !seen.is_empty() {
+      if v.text != "yes" && v.text != "no" {
+        return bad(b, k, "standalone is \"yes\" or \"no\"")
+      }
+    } else {
+      return bad(b, k, "the XML declaration has version, then encoding and standalone if they are there")
+    }
+    seen = seen.push(n.text)
+    j = v.next
+  }
+  if seen.is_empty() {
+    return bad(b, i, "the XML declaration has no version")
+  }
+  Ok(end + 2)
+}
+
+// After the spaces, comments and instructions from `i`, and a document type
+// where `doctype` is true (before the element).
+fn misc(b: Bytes, from: Int, doctype: Bool) -> Result[Int, Error] {
+  var i = spaces(b, from)
+  var typed = !doctype
+  while true {
+    if at(b, i, "<!--") {
+      i = comment(b, i)?.next
+    } else if at(b, i, "<?") {
+      i = instruction(b, i)?.0.next
+    } else if at(b, i, "<!DOCTYPE") && !typed {
+      i = document_type(b, i)?
+      typed = true
+    } else {
+      return Ok(i)
+    }
+    i = spaces(b, i)
+  }
+  Ok(i)
+}
+
+// `<!DOCTYPE ...>` at `i`, read past: after it. One with declarations in it
+// is refused, so that no entity is defined.
+fn document_type(b: Bytes, i: Int) -> Result[Int, Error] {
+  var j = i + 9
+  var quote = 0
+  while j < b.len() {
+    let c = byte(b, j)
+    if quote != 0 {
+      if c == quote {
+        quote = 0
+      }
+    } else if c == 34 || c == 39 {
+      quote = c
+    } else if c == 91 {
+      return bad(b, j, "a document type's declarations are not read: no DTD is read, and no entity but XML's own is expanded")
+    } else if c == 62 {
+      return Ok(j + 1)
+    }
+    j = j + 1
+  }
+  bad(b, i, "the document type is not closed with '>'")
+}
+
+// `<!-- ... -->` at `i`: what it says, and after it.
+fn comment(b: Bytes, i: Int) -> Result[Text, Error] {
+  let end = next_at(b, i + 4, "--")
+  if end < 0 {
+    return bad(b, i, "the comment is not closed with '-->'")
+  }
+  if byte(b, end + 2) != 62 {
+    return bad(b, end, "'--' is not allowed in a comment")
+  }
+  Ok(Text { text: text_of(b, i + 4, end), next: end + 3 })
+}
+
+// `<?target data?>` at `i`: its target, and its data with after it.
+fn instruction(b: Bytes, i: Int) -> Result[(Text, String), Error] {
+  let target = name(b, i + 2)?
+  if target.text.to_lower() == "xml" {
+    return bad(b, i, "'<?xml' is the declaration, and only at the very start")
+  }
+  let end = next_at(b, target.next, "?>")
+  if end < 0 {
+    return bad(b, i, "the instruction is not closed with '?>'")
+  }
+  if end > target.next && !is_space(byte(b, target.next)) {
+    return bad(b, target.next, "expected a space after the instruction's target")
+  }
+  let data = text_of(b, spaces(b, target.next).min(end), end)
+  Ok((Text { text: data, next: end + 2 }, target.text))
+}
+
+// `&...;` at `i`: the character it stands for, and after it.
+struct Code {
+  code: Int
+  next: Int
+}
+
+fn reference(b: Bytes, i: Int) -> Result[Code, Error] {
+  if byte(b, i + 1) == 35 {
+    let hex = byte(b, i + 2) == 120
+    var j = if hex { i + 3 } else { i + 2 }
+    let from = j
+    var n = 0
+    while byte(b, j) != 59 {
+      let d = digit(byte(b, j))
+      if d < 0 || (!hex && d > 9) || j - from >= 8 {
+        return bad(b, i, "expected a character reference: '&#' and digits, or '&#x' and hex digits, then ';'")
+      }
+      n = if hex { n * 16 + d } else { n * 10 + d }
+      j = j + 1
+    }
+    if j == from {
+      return bad(b, i, "expected digits in the character reference")
+    }
+    if !is_char(n) {
+      return bad(b, i, "the character reference is not of a character XML allows")
+    }
+    return Ok(Code { code: n, next: j + 1 })
+  }
+  let n = name(b, i + 1)?
+  if byte(b, n.next) != 59 {
+    return bad(b, n.next, "expected ';' after the entity's name")
+  }
+  let code = match n.text {
+    "amp" => 38
+    "lt" => 60
+    "gt" => 62
+    "quot" => 34
+    "apos" => 39
+    _ => return bad(b, i, "the entity is not defined: only &amp; &lt; &gt; &quot; &apos; and character references are read, as no DTD is")
+  }
+  Ok(Code { code: code, next: n.next + 1 })
+}
+
+fn digit(c: Int) -> Int =
+  if c >= 48 && c <= 57 {
+    c - 48
+  } else if c >= 97 && c <= 102 {
+    c - 87
+  } else if c >= 65 && c <= 70 {
+    c - 55
+  } else {
+    -1
+  }
+
+// The characters XML allows (XML 1.0, 2.2).
+fn is_char(c: Int) -> Bool =
+  c == 9 || c == 10 || c == 13 || (c >= 32 && c <= 55295) || (c >= 57344 && c <= 65533) || (c >= 65536 && c <= 1114111)
+
+// `out` and the character `cp` as UTF-8.
+fn utf8(out: Bytes, cp: Int) -> Bytes
+  requires 0 <= cp && cp <= 1114111
+  =
+    if cp < 128 {
+      out.push(cp)
+    } else if cp < 2048 {
+      out.push(192 + cp / 64).push(128 + cp % 64)
+    } else if cp < 65536 {
+      out.push(224 + cp / 4096).push(128 + cp / 64 % 64).push(128 + cp % 64)
+    } else {
+      out.push(240 + cp / 262144).push(128 + cp / 4096 % 64).push(128 + cp / 64 % 64).push(128 + cp % 64)
+    }
+
+// An attribute's value at its quote, with references replaced and each tab
+// and line end read as a space (XML 1.0, 3.3.3).
+fn value(b: Bytes, i: Int) -> Result[Text, Error] {
+  let q = byte(b, i)
+  if q != 34 && q != 39 {
+    return bad(b, i, "expected a value in quotes")
+  }
+  var j = i + 1
+  var out = Bytes.new()
+  while byte(b, j) != q {
+    let c = byte(b, j)
+    if c == -1 {
+      return bad(b, i, "the value is not closed")
+    }
+    if c == 60 {
+      return bad(b, j, "'<' is not allowed in a value: write '&lt;'")
+    }
+    if c == 38 {
+      let r = reference(b, j)?
+      if r.code < 0 || r.code > 1114111 {
+        return bad(b, j, "the character reference is not of a character XML allows")
+      }
+      out = utf8(out, r.code)
+      j = r.next
+    } else {
+      out = out.push(if c == 9 || c == 10 { 32 } else { c })
+      j = j + 1
+    }
+  }
+  Ok(Text { text: out.decode_utf8().unwrap_or(""), next: j + 1 })
+}
+
+// A name as it was written, split at its colon: the prefix ("" for none)
+// and the local part.
+fn split_name(b: Bytes, at: Int, qname: String) -> Result[(String, String), Error] = match qname.split_once(":") {
+  None => Ok(("", qname))
+  Some((p, l)) =>
+    if p == "" || l == "" || l.contains(":") {
+      bad(b, at, "a name has at most one ':', between its prefix and its local part")
+    } else {
+      Ok((p, l))
+    }
+}
+
+// The URI the prefix stands for in `scope` (the latest declaration first):
+// for "" the default namespace, "" where there is none.
+fn bound(scope: List[(String, String)], prefix: String) -> Option[String] {
+  var rest = scope
+  while true {
+    match rest {
+      Cons((p, uri), tail) => {
+        if p == prefix {
+          return Some(uri)
+        }
+        rest = tail
+      }
+      Nil => return if prefix == "" { Some("") } else if prefix == "xml" { Some(xml_space()) } else { None }
+    }
+  }
+  None
+}
+
+struct Made {
+  element: Element
+  next: Int
+}
+
+// An attribute as written: its name, its value, and where it is.
+struct Written {
+  qname: String
+  value: String
+  at: Int
+}
+
+// The element at `i`, in `scope`, at `depth` elements in.
+fn element_at(b: Bytes, i: Int, scope: List[(String, String)], depth: Int) -> Result[Made, Error] {
+  if depth >= max_depth() {
+    return bad(b, i, "elements nest more than ${max_depth()} deep")
+  }
+  let n = name(b, i + 1)?
+  let tag = attributes(b, n.next)?
+  let scope_in = declared(b, tag.written, scope)?
+  let (prefix, local) = split_name(b, i + 1, n.text)?
+  let space = match bound(scope_in, prefix) {
+    Some(uri) => uri
+    None => return bad(b, i + 1, "the prefix '${prefix}' is not declared")
+  }
+  let attrs = named(b, tag.written, scope_in)?
+  let full = Name { space: space, local: local }
+  if tag.empty {
+    return Ok(Made { element: Element { name: full, prefix: prefix, attrs: attrs, children: [] }, next: tag.next })
+  }
+  let held = content(b, tag.next, scope_in, depth)?
+  // The end tag, `</name>`.
+  let end = held.next
+  let closing = if is_name_start(byte(b, end + 2)) { name(b, end + 2)?.text } else { "" }
+  let after = spaces(b, end + 2 + closing.to_bytes().len())
+  if closing != n.text || byte(b, after) != 62 {
+    return bad(b, end, "expected '</${n.text}>'")
+  }
+  Ok(Made { element: Element { name: full, prefix: prefix, attrs: attrs, children: held.nodes }, next: after + 1 })
+}
+
+struct Tag {
+  written: Array[Written]
+  empty: Bool
+  next: Int
+}
+
+// The attributes from `from` to the tag's end: them, whether the tag ends
+// with "/>", and after it.
+fn attributes(b: Bytes, from: Int) -> Result[Tag, Error] {
+  var j = from
+  var written: Array[Written] = []
+  // The names so far, so that an element of many attributes is read in
+  // time in proportion to them.
+  var seen: Map[String, Bool] = Map.new()
+  while true {
+    let k = spaces(b, j)
+    if byte(b, k) == 62 {
+      return Ok(Tag { written: written, empty: false, next: k + 1 })
+    }
+    if byte(b, k) == 47 && byte(b, k + 1) == 62 {
+      return Ok(Tag { written: written, empty: true, next: k + 2 })
+    }
+    if byte(b, k) == -1 {
+      return bad(b, k, "the text ends inside a tag")
+    }
+    if k == j {
+      return bad(b, k, "expected a space, '>' or '/>'")
+    }
+    let an = name(b, k)?
+    let e = spaces(b, an.next)
+    if byte(b, e) != 61 {
+      return bad(b, e, "expected '=' after the attribute's name")
+    }
+    let v = value(b, spaces(b, e + 1))?
+    if seen.contains(an.text) {
+      return bad(b, k, "the attribute is written twice")
+    }
+    seen = seen.insert(an.text, true)
+    written = written.push(Written { qname: an.text, value: v.text, at: k })
+    j = v.next
+  }
+  bad(b, j, "the text ends inside a tag")
+}
+
+// `scope` with the namespaces the attributes declare.
+fn declared(b: Bytes, written: Array[Written], scope: List[(String, String)]) -> Result[List[(String, String)], Error] {
+  var s = scope
+  for w in written {
+    if w.qname == "xmlns" {
+      if w.value == xml_space() || w.value == xmlns_space() {
+        return bad(b, w.at, "that namespace is not a default namespace")
+      }
+      s = Cons(("", w.value), s)
+    } else if w.qname.starts_with("xmlns:") {
+      let p = w.qname.substring(6, w.qname.len())
+      if p == "" || p.contains(":") {
+        return bad(b, w.at, "expected a prefix after 'xmlns:'")
+      }
+      if w.value == "" {
+        return bad(b, w.at, "a prefix cannot be declared as no namespace in XML 1.0")
+      }
+      if p == "xmlns" || (p == "xml") != (w.value == xml_space()) || w.value == xmlns_space() {
+        return bad(b, w.at, "the prefixes xml and xmlns are XML's own")
+      }
+      s = Cons((p, w.value), s)
+    }
+  }
+  Ok(s)
+}
+
+// The attributes with their names in `scope`. Two of one name, in a
+// namespace two prefixes declare, are an error.
+fn named(b: Bytes, written: Array[Written], scope: List[(String, String)]) -> Result[Array[Attr], Error] {
+  var attrs: Array[Attr] = []
+  var seen: Map[String, Bool] = Map.new()
+  for w in written {
+    let (prefix, local) = split_name(b, w.at, w.qname)?
+    let name = if w.qname == "xmlns" {
+      Name { space: xmlns_space(), local: "xmlns" }
+    } else if prefix == "xmlns" {
+      Name { space: xmlns_space(), local: local }
+    } else if prefix == "" {
+      // An attribute without a prefix is in no namespace, whatever the
+      // default namespace is.
+      Name { space: "", local: local }
+    } else {
+      match bound(scope, prefix) {
+        Some(uri) => Name { space: uri, local: local }
+        None => return bad(b, w.at, "the prefix '${prefix}' is not declared")
+      }
+    }
+    // (A namespace has no line end: a value has it read as a space.)
+    let key = "${name.local}\n${name.space}"
+    if seen.contains(key) {
+      return bad(b, w.at, "the attribute is written twice, with two prefixes of one namespace")
+    }
+    seen = seen.insert(key, true)
+    attrs = attrs.push(Attr { name: name, prefix: prefix, value: w.value })
+  }
+  Ok(attrs)
+}
+
+struct Held {
+  nodes: Array[Node]
+  // Where the end tag starts.
+  next: Int
+}
+
+// What an element holds, from `from` to its end tag.
+fn content(b: Bytes, from: Int, scope: List[(String, String)], depth: Int) -> Result[Held, Error] {
+  var i = from
+  var nodes: Array[Node] = []
+  var text = Bytes.new()
+  while true {
+    let c = byte(b, i)
+    if c == -1 {
+      return bad(b, i, "the text ends before the element's end tag")
+    }
+    if c == 60 {
+      if byte(b, i + 1) == 47 {
+        return Ok(Held { nodes: with_text(nodes, text), next: i })
+      }
+      if at(b, i, "<![CDATA[") {
+        let end = next_at(b, i + 9, "]]>")
+        if end < 0 {
+          return bad(b, i, "the CDATA section is not closed with ']]>'")
+        }
+        text = text.concat(b.subbytes(i + 9, end))
+        i = end + 3
+      } else if at(b, i, "<!--") {
+        let c = comment(b, i)?
+        nodes = with_text(nodes, text).push(Comment(c.text))
+        text = Bytes.new()
+        i = c.next
+      } else if at(b, i, "<?") {
+        let (data, target) = instruction(b, i)?
+        nodes = with_text(nodes, text).push(Instruction(target, data.text))
+        text = Bytes.new()
+        i = data.next
+      } else if byte(b, i + 1) == 33 {
+        return bad(b, i, "a declaration is only before the document's element")
+      } else {
+        let made = element_at(b, i, scope, depth + 1)?
+        nodes = with_text(nodes, text).push(Element(made.element))
+        text = Bytes.new()
+        i = made.next
+      }
+    } else if c == 38 {
+      let r = reference(b, i)?
+      if r.code < 0 || r.code > 1114111 {
+        return bad(b, i, "the character reference is not of a character XML allows")
+      }
+      text = utf8(text, r.code)
+      i = r.next
+    } else {
+      if c == 93 && at(b, i, "]]>") {
+        return bad(b, i, "']]>' is not allowed in text: write ']]&gt;'")
+      }
+      text = text.push(c)
+      i = i + 1
+    }
+  }
+  bad(b, i, "the text ends before the element's end tag")
+}
+
+// `nodes` and the text read since the last of them, if there is any.
+fn with_text(nodes: Array[Node], text: Bytes) -> Array[Node] =
+  if text.is_empty() {
+    nodes
+  } else {
+    nodes.push(Text(text.decode_utf8().unwrap_or("")))
+  }
+
+// ---------------------------------------------------------------- writing
+
+// The element as XML text, which `parse` reads back as it. A prefix that is
+// not declared where it is used is declared on the element; an attribute
+// in a namespace written without a prefix is given one (`ns1`, ...).
+pub fn write(e: Element) -> String = written(e, Nil, []).join("")
+
+// The element as an XML document: a declaration, it, and a line end.
+pub fn document(e: Element) -> String = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n${write(e)}\n"
+
+fn qualified(prefix: String, local: String) -> String = if prefix == "" { local } else { "${prefix}:${local}" }
+
+fn written(e: Element, scope: List[(String, String)], out: Array[String]) -> Array[String] {
+  var s = scope
+  var parts = out
+  // The declarations it has, in scope for its name and attributes.
+  for a in e.attrs {
+    if a.name.space == xmlns_space() {
+      s = Cons((if a.prefix == "" { "" } else { a.name.local }, a.value), s)
+    }
+  }
+  // A prefix of no namespace cannot be written: the name is written
+  // without one.
+  let prefix = if e.name.space == "" { "" } else { e.prefix }
+  var extra: Array[String] = []
+  if bound(s, prefix) != Some(e.name.space) {
+    s = Cons((prefix, e.name.space), s)
+    extra = extra.push(if prefix == "" { " xmlns" } else { " xmlns:${prefix}" } + "=\"${escaped(e.name.space, true)}\"")
+  }
+  let tag = qualified(prefix, e.name.local)
+  parts = parts.push("<${tag}")
+  var made = 0
+  for a in e.attrs {
+    var p = a.prefix
+    if a.name.space == xmlns_space() {
+      p = if a.prefix == "" { "" } else { "xmlns" }
+    } else if a.name.space == "" {
+      p = ""
+    } else if bound(s, p) != Some(a.name.space) || p == "" {
+      // Its namespace needs a prefix declared for it.
+      if p == "" {
+        made = made + 1
+        p = "ns${made}"
+        while bound(s, p).is_some() {
+          made = made + 1
+          p = "ns${made}"
+        }
+      }
+      s = Cons((p, a.name.space), s)
+      extra = extra.push(" xmlns:${p}=\"${escaped(a.name.space, true)}\"")
+    }
+    let local = if a.name.space == xmlns_space() && a.prefix == "" { "xmlns" } else { a.name.local }
+    parts = parts.push(" ${qualified(p, local)}=\"${escaped(a.value, true)}\"")
+  }
+  for x in extra {
+    parts = parts.push(x)
+  }
+  if e.children.is_empty() {
+    return parts.push("/>")
+  }
+  parts = parts.push(">")
+  for n in e.children {
+    parts = match n {
+      Element(child) => written(child, s, parts)
+      Text(t) => parts.push(escaped(t, false))
+      // "--" cannot be in a comment, nor "?>" in an instruction: a space
+      // goes between.
+      Comment(c) => parts.push("<!--${spaced(c, "--", "- -")}${if c.ends_with("-") { " " } else { "" }}-->")
+      Instruction(target, data) =>
+        parts.push("<?${target}${if data == "" { "" } else { " " }}${spaced(data, "?>", "? >")}?>")
+    }
+  }
+  parts.push("</${tag}>")
+}
+
+// `s` with each `from` (which may overlap the next) written as `to`.
+fn spaced(s: String, from: String, to: String) -> String {
+  var t = s
+  while t.contains(from) {
+    t = t.replace(from, to)
+  }
+  t
+}
+
+// Text or a value (`attr`) as XML writes it: `&`, `<` and `>` as
+// references, and in a value `"`, tab and line ends too, so that they read
+// back as they were. A character XML does not allow is written as U+FFFD.
+fn escaped(s: String, attr: Bool) -> String {
+  let b = s.to_bytes()
+  var out = Bytes.new()
+  var i = 0
+  while i < b.len() {
+    let c = byte(b, i)
+    if c == 38 {
+      out = out.concat("&amp;".to_bytes())
+    } else if c == 60 {
+      out = out.concat("&lt;".to_bytes())
+    } else if c == 62 {
+      out = out.concat("&gt;".to_bytes())
+    } else if c == 13 {
+      out = out.concat("&#13;".to_bytes())
+    } else if attr && c == 34 {
+      out = out.concat("&quot;".to_bytes())
+    } else if attr && c == 9 {
+      out = out.concat("&#9;".to_bytes())
+    } else if attr && c == 10 {
+      out = out.concat("&#10;".to_bytes())
+    } else if c < 32 && c != 9 && c != 10 {
+      out = utf8(out, 65533)
+    } else if c == 239 && byte(b, i + 1) == 191 && (byte(b, i + 2) == 190 || byte(b, i + 2) == 191) {
+      out = utf8(out, 65533)
+      i = i + 2
+    } else if c >= 0 {
+      out = out.push(c)
+    }
+    i = i + 1
+  }
+  out.decode_utf8().unwrap_or("")
+}

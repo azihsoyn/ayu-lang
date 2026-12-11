@@ -104,6 +104,7 @@ cargo run -- run examples/csv.ayu           # std/csv: rows read as a type, a pi
 cargo run -- run examples/url.ayu           # std/url: a URL made from parts, each written for where it stands
 cargo run -- run examples/db.ayu            # std/db: SQL as a template, rows as types; set DATABASE_URL to a Postgres database
 cargo run -- run examples/yaml.ayu          # std/yaml: YAML too, where the type says what `1.10` and `NO` are
+cargo run -- run examples/xml.ayu           # std/xml: XML as a tree, and written back; no DTD is read
 cargo run -- run examples/args.ayu -- Ada -n 2   # std/args: a program's arguments as a type, with --help made from it
 cargo run -- run examples/config.ayu        # std/config: settings from the environment as a type; try PORT=9000 and PORT=http
 cargo run -- run examples/server.ayu        # std/http: a server as one function from a request to a response; curl localhost:8080/square/12

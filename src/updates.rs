@@ -62,6 +62,24 @@ fn plain(e: &Expr) -> &Expr {
     }
 }
 
+/// Whether two expressions are the same name or chain of fields (`r.id`).
+/// A key written `key r.id` is the text `"${r.id}"`, which, for the types a
+/// key can be (`String`, `Int`), is the key `r.id` makes.
+fn same_path(a: &Expr, b: &Expr) -> bool {
+    let unwrap = |e: &Expr| -> Expr {
+        match &plain(e).kind {
+            ExprKind::Template(parts) if parts.len() == 1 => parts[0].clone(),
+            _ => plain(e).clone(),
+        }
+    };
+    let (a, b) = (unwrap(a), unwrap(b));
+    match (&a.kind, &b.kind) {
+        (ExprKind::Var(x), ExprKind::Var(y)) => x == y,
+        (ExprKind::Field(x, f), ExprKind::Field(y, g)) => f == g && same_path(x, y),
+        _ => false,
+    }
+}
+
 fn is_program(e: &Expr) -> bool {
     matches!(&e.kind, ExprKind::Call(n, args)
         if (n == "std/html.program" || n == "std/html.app") && args.len() == 3)
@@ -563,6 +581,11 @@ impl Gen {
         let list_fn = self.closure(loops, "", list_ret.as_deref(), &list_hole);
         let key_fn = match key {
             Some(k) => {
+                // A loop keeps its keys from one message to the next, so a
+                // key reads its element alone.
+                if self.reads(k, &inner) & !item_bit(inner.len()) != 0 {
+                    return Err("a $for key that reads more than its element".into());
+                }
                 let h = self.hole(k);
                 format!(
                     "Some({})",
@@ -577,7 +600,7 @@ impl Gen {
         // A field the body reads only as `x == state.field` (x reading the
         // element alone): when only it changes, only the elements whose `x`
         // is its old or new value are worked out again.
-        let (join_bits, touched) = match (self.join(first_hole, &inner), &item_ty) {
+        let (join_bits, touched, join_key) = match (self.join(first_hole, &inner), &item_ty) {
             (Some((field, x)), Some(t)) if loops.is_empty() => {
                 let hole = self.hole(&x);
                 let s = &self.state_type;
@@ -586,14 +609,22 @@ impl Gen {
                     .iter()
                     .position(|(n, _)| *n == field)
                     .ok_or("a join on no field")?;
+                // When `x` is the key, the elements are found by their keys.
+                let join_key = match key {
+                    Some(k) if same_path(k, &x) => {
+                        format!("Some(fn(ayu_s: {s}) -> String {{ html.key_of(ayu_s.{field}) }})")
+                    }
+                    _ => "None".to_string(),
+                };
                 (
                     1u64 << at,
                     format!(
                         "Some(fn(ayu_old: {s}, ayu_new: {s}, {pat}: {t}) -> Bool {{\n let ayu_x = {{\n {hole}\n }}\n ayu_x == ayu_old.{field} || ayu_x == ayu_new.{field}\n}})"
                     ),
+                    join_key,
                 )
             }
-            _ => (0, "None".to_string()),
+            _ => (0, "None".to_string(), "None".to_string()),
         };
         let bit = item_bit(inner.len());
         // The elements may change when the field's do, or, for a list worked
@@ -609,7 +640,7 @@ impl Gen {
             _ => "None".to_string(),
         };
         Ok(format!(
-            "html.d_each({site}, {list_reads}, {items}, {bit}, {same}, {join_bits}, {touched}, {list_fn}, {key_fn}, {body})"
+            "html.d_each({site}, {list_reads}, {items}, {bit}, {same}, {join_bits}, {touched}, {join_key}, {list_fn}, {key_fn}, {body})"
         ))
     }
 

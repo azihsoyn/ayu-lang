@@ -435,11 +435,14 @@ pub fn dispatch[S, M](app: App[S, M], handler: Int) -> App[S, M] with Dom {
           Some(state) => {
             let view = app.view
             let page = view(state)
-            match app.derived {
-              Some(d) => reset_with(d, state)
-              None => show(page)
+            let derived = match app.derived {
+              Some(d) => Some(reset_with(d, state))
+              None => {
+                show(page)
+                None
+              }
             }
-            listen(App { state: state, page: page, update: app.update, view: view, from_js: app.from_js, waiting: app.waiting, next_id: app.next_id, listens_to: app.listens_to, listening: app.listening, keeper: app.keeper, derived: app.derived })
+            listen(App { state: state, page: page, update: app.update, view: view, from_js: app.from_js, waiting: app.waiting, next_id: app.next_id, listens_to: app.listens_to, listening: app.listening, keeper: app.keeper, derived: derived })
           }
           None => app
         }
@@ -468,7 +471,7 @@ pub fn dispatch[S, M](app: App[S, M], handler: Int) -> App[S, M] with Dom {
             None => (rest, "")
           }
           let ask = d.root.message
-          match ask(app.state, at.split("\t"), event, said) {
+          match ask(app.state, "", at.split("\t"), event, said, d.kept) {
             Some(msg) => step(app, msg)
             None => app
           }
@@ -507,24 +510,24 @@ fn step[S, M](app: App[S, M], msg: M) -> App[S, M] with Dom {
   let update = app.update
   let view = app.view
   let (state, cmds) = update(app.state, msg)
-  let page = match app.derived {
+  let (page, derived) = match app.derived {
     // (An experiment.) Only what the message changed, as operations.
     Some(d) => {
       let changes = d.changes
       let fix = d.root.patch
       op_open("begin", "")
       dom_close()
-      fix(app.state, state, changes(msg), "", "")
+      let kept = fix(app.state, state, changes(msg), "", "", d.kept)
       dom_commit()
-      app.page
+      (app.page, Some(Derived { root: d.root, changes: d.changes, kept: kept }))
     }
     None => {
       let page = view(state)
       show(page)
-      page
+      (page, None)
     }
   }
-  listen(perform(App { state: state, page: page, update: update, view: view, from_js: app.from_js, waiting: app.waiting, next_id: app.next_id, listens_to: app.listens_to, listening: app.listening, keeper: app.keeper, derived: app.derived }, cmds))
+  listen(perform(App { state: state, page: page, update: update, view: view, from_js: app.from_js, waiting: app.waiting, next_id: app.next_id, listens_to: app.listens_to, listening: app.listening, keeper: app.keeper, derived: derived }, cmds))
 }
 
 fn show[M](page: Html[M]) with Dom {
@@ -1024,15 +1027,52 @@ pub struct Part[E, M] {
   // loop, which has no element of its own).
   site: String
   // Draws the part, as `show` does. `at`: its address so far; `key`, the
-  // key of the loop's element it is the body of, or "".
-  create: fn(E, String, String) with Dom
+  // key of the loop's element it is the body of, or "". It returns what the
+  // page keeps (`Kept`), with its loops'.
+  create: fn(E, String, String, Map[String, Kept]) -> Map[String, Kept] with Dom
   // Writes what changed between two environments, as operations. `changed`:
   // the bits that may differ; `parent`: the address of the element it is in.
-  patch: fn(E, E, Int, String, String) with Dom
+  patch: fn(E, E, Int, String, String, Map[String, Kept]) -> Map[String, Kept] with Dom
   // The message of `event` at the address `segs` (the rest of it, from
-  // here), with what the event says (an input's value, a key's name).
-  message: fn(E, Array[String], String, String) -> Option[M]
+  // `at`), with what the event says (an input's value, a key's name).
+  message: fn(E, String, Array[String], String, String, Map[String, Kept]) -> Option[M]
 }
+
+// What a keyed loop keeps between messages, by its address: its elements'
+// keys in order, and, from the second time elements are looked up by key
+// without the list changing, where each key is (empty until then: looking
+// through the keys once costs less than making it). Both are made again
+// when the list changes.
+pub struct Kept {
+  keys: Array[String]
+  at: Map[String, Int]
+  looked: Int
+}
+
+fn kept_at(keys: Array[String]) -> Map[String, Int] {
+  var at: Map[String, Int] = Map.new()
+  var i = 0
+  for k in keys {
+    at = at.insert(k, i)
+    i = i + 1
+  }
+  at
+}
+
+// Where `key` is in what the loop keeps, -1 if nowhere.
+fn place_of(kept: Kept, key: String) -> Int =
+  if kept.at.len() > 0 {
+    kept.at.get(key).unwrap_or(-1)
+  } else {
+    var i = 0
+    for k in kept.keys {
+      if k == key {
+        return i
+      }
+      i = i + 1
+    }
+    -1
+  }
 
 // An attribute, worked out from the environment.
 pub struct DAttr[E, M] {
@@ -1105,7 +1145,8 @@ pub fn d_element[E, M](site: Int, tag: String, addressed: Bool, statics: Array[(
     }
   }
   let all = reads
-  let create = fn(e: E, at: String, key: String) with Dom {
+  let create = fn(e: E, at: String, key: String, memo0: Map[String, Kept]) -> Map[String, Kept] with Dom {
+    var memo = memo0
     let addr = join_at(at, site_text)
     dom_open(tag)
     if addressed {
@@ -1138,13 +1179,15 @@ pub fn d_element[E, M](site: Int, tag: String, addressed: Bool, statics: Array[(
         }
         DPart(p) => {
           let make = p.create
-          make(e, at, "")
+          memo = make(e, at, "", memo)
         }
       }
     }
     dom_close()
+    memo
   }
-  let patch = fn(e0: E, e1: E, changed: Int, at: String, parent: String) with Dom {
+  let patch = fn(e0: E, e1: E, changed: Int, at: String, parent: String, memo0: Map[String, Kept]) -> Map[String, Kept] with Dom {
+    var memo = memo0
     if changed.bit_and(all) != 0 {
       let addr = join_at(at, site_text)
       for a in attrs {
@@ -1191,7 +1234,7 @@ pub fn d_element[E, M](site: Int, tag: String, addressed: Bool, statics: Array[(
           }
           DPart(p) => if !replaced {
             let fix = p.patch
-            fix(e0, e1, changed, at, addr)
+            memo = fix(e0, e1, changed, at, addr, memo)
           }
           DText(_) => {}
         }
@@ -1199,12 +1242,13 @@ pub fn d_element[E, M](site: Int, tag: String, addressed: Bool, statics: Array[(
       }
       if replaced {
         op_open("replace", addr)
-        create(e1, at, if at == "" { "" } else { last_key(at) })
+        memo = create(e1, at, if at == "" { "" } else { last_key(at) }, memo)
         dom_close()
       }
     }
+    memo
   }
-  let message = fn(e: E, segs: Array[String], event: String, said: String) -> Option[M] {
+  let message = fn(e: E, at: String, segs: Array[String], event: String, said: String, memo: Map[String, Kept]) -> Option[M] {
     if segs.len() == 1 && segs.get(0) == Some(site_text) {
       for (ev, make) in events {
         if ev == event {
@@ -1219,7 +1263,7 @@ pub fn d_element[E, M](site: Int, tag: String, addressed: Bool, statics: Array[(
       match c {
         DPart(p) => {
           let ask = p.message
-          match ask(e, segs, event, said) {
+          match ask(e, at, segs, event, said, memo) {
             Some(m) => return Some(m)
             None => {}
           }
@@ -1237,8 +1281,10 @@ pub fn d_element[E, M](site: Int, tag: String, addressed: Bool, statics: Array[(
 // may have changed (not only which there are); `item`, the bit of its
 // element; `equal`, for a type with `Eq`, whether an element is as it was;
 // `touched`, for the fields `join_bits` the body reads as `x == state.field`,
-// whether an element's `x` is the field's old or new value.
-pub fn d_each[E, T, M](site: Int, list_reads: Int, items: Int, item: Int, equal: Option[fn(T, T) -> Bool], join_bits: Int, touched: Option[fn(E, E, T) -> Bool], list: fn(E) -> Array[T], key_of_item: Option[fn((E, T)) -> String], body: Part[(E, T), M]) -> Part[E, M] {
+// whether an element's `x` is the field's old or new value; `join_key`, when
+// that `x` is the loop's key, the key the field's value makes, so the
+// elements are found by what the loop keeps.
+pub fn d_each[E, T, M](site: Int, list_reads: Int, items: Int, item: Int, equal: Option[fn(T, T) -> Bool], join_bits: Int, touched: Option[fn(E, E, T) -> Bool], join_key: Option[fn(E) -> String], list: fn(E) -> Array[T], key_of_item: Option[fn((E, T)) -> String], body: Part[(E, T), M]) -> Part[E, M] {
   // Without a key, an element is known by where it is.
   let keyed = key_of_item.is_some()
   let key = match key_of_item {
@@ -1249,17 +1295,23 @@ pub fn d_each[E, T, M](site: Int, list_reads: Int, items: Int, item: Int, equal:
   let body_reads = body.reads
   let reads = list_reads.bit_or(body_reads.bit_and(item.bit_not()))
   let site_text = "${site}"
-  let create = fn(e: E, at: String, unused: String) with Dom {
+  let create = fn(e: E, at: String, unused: String, memo0: Map[String, Kept]) -> Map[String, Kept] with Dom {
+    var memo = memo0
     let here = join_at(at, site_text)
     let make = body.create
-    var i = 0
+    var keys: Array[String] = []
     for x in list(e) {
-      let k = key_at(e, x, i)
-      make((e, x), join_at(here, k), k)
-      i = i + 1
+      let k = key_at(e, x, keys.len())
+      memo = make((e, x), join_at(here, k), k, memo)
+      keys = keys.push(k)
     }
+    if keyed {
+      memo = memo.insert(here, Kept { keys: keys, at: Map.new(), looked: 0 })
+    }
+    memo
   }
-  let patch = fn(e0: E, e1: E, changed: Int, at: String, parent: String) with Dom {
+  let patch = fn(e0: E, e1: E, changed: Int, at: String, parent: String, memo0: Map[String, Kept]) -> Map[String, Kept] with Dom {
+    var memo = memo0
     if changed.bit_and(reads) != 0 {
       let here = join_at(at, site_text)
       let olds = list(e0)
@@ -1267,11 +1319,15 @@ pub fn d_each[E, T, M](site: Int, list_reads: Int, items: Int, item: Int, equal:
       let make = body.create
       let fix = body.patch
       if changed.bit_and(list_reads) != 0 {
-        var old_keys: Array[String] = []
-        var i = 0
-        for x in olds {
-          old_keys = old_keys.push(key_at(e0, x, i))
-          i = i + 1
+        let old_keys = match memo.get(here) {
+          Some(kept) => kept.keys
+          None => {
+            var ks: Array[String] = []
+            for x in olds {
+              ks = ks.push(key_at(e0, x, ks.len()))
+            }
+            ks
+          }
         }
         var keys: Array[String] = []
         for x in news {
@@ -1387,7 +1443,7 @@ pub fn d_each[E, T, M](site: Int, list_reads: Int, items: Int, item: Int, equal:
           var n = 0
           for x in news {
             let k = keys.get(n).unwrap_or("")
-            make((e1, x), join_at(here, k), k)
+            memo = make((e1, x), join_at(here, k), k, memo)
             n = n + 1
           }
           dom_close()
@@ -1399,7 +1455,7 @@ pub fn d_each[E, T, M](site: Int, list_reads: Int, items: Int, item: Int, equal:
             match news.get(n) {
               Some(x) => {
                 let k = keys.get(n).unwrap_or("")
-                make((e1, x), join_at(here, k), k)
+                memo = make((e1, x), join_at(here, k), k, memo)
               }
               None => {}
             }
@@ -1429,11 +1485,14 @@ pub fn d_each[E, T, M](site: Int, list_reads: Int, items: Int, item: Int, equal:
           for x in news {
             if from.get(q).unwrap_or(-1) < 0 {
               let k = keys.get(q).unwrap_or("")
-              make((e1, x), join_at(here, k), k)
+              memo = make((e1, x), join_at(here, k), k, memo)
             }
             q = q + 1
           }
           dom_close()
+        }
+        if keyed {
+          memo = memo.insert(here, Kept { keys: keys, at: Map.new(), looked: 0 })
         }
         // The elements' parts change if the elements may have, and only
         // those of elements not equal to what they were.
@@ -1452,7 +1511,7 @@ pub fn d_each[E, T, M](site: Int, list_reads: Int, items: Int, item: Int, equal:
                     None => inner
                   }
                   if mask.bit_and(body_reads) != 0 {
-                    fix((e0, old), (e1, x), mask, join_at(here, keys.get(n).unwrap_or("")), parent)
+                    memo = fix((e0, old), (e1, x), mask, join_at(here, keys.get(n).unwrap_or("")), parent, memo)
                   }
                 }
                 None => {}
@@ -1463,35 +1522,78 @@ pub fn d_each[E, T, M](site: Int, list_reads: Int, items: Int, item: Int, equal:
         }
       } else if changed.bit_and(body_reads) != 0 {
         let joined = changed.bit_and(body_reads).bit_and(join_bits.bit_not()) == 0
-        var n = 0
-        for x in news {
-          let go = if joined {
-            match touched {
-              Some(t) => t(e0, e1, x)
-              None => true
+        match (joined, join_key, memo.get(here)) {
+          (true, Some(jk), Some(kept0)) => {
+            // Only the elements whose key is the field's old or new value,
+            // found by what the loop keeps.
+            let kept = if kept0.at.len() == 0 && kept0.keys.len() > 0 {
+              if kept0.looked > 0 {
+                Kept { keys: kept0.keys, at: kept_at(kept0.keys), looked: kept0.looked + 1 }
+              } else {
+                Kept { keys: kept0.keys, at: kept0.at, looked: 1 }
+              }
+            } else {
+              kept0
             }
-          } else {
-            true
+            let (k0, k1) = (jk(e0), jk(e1))
+            for k in if k0 == k1 { [k0] } else { [k0, k1] } {
+              let p = place_of(kept, k)
+              match (olds.get(p), news.get(p)) {
+                (Some(old), Some(x)) => {
+                  memo = fix((e0, old), (e1, x), changed, join_at(here, k), parent, memo)
+                }
+                _ => {}
+              }
+            }
+            memo = memo.insert(here, kept)
           }
-          if go {
-            match olds.get(n) {
-              Some(old) => fix((e0, old), (e1, x), changed, join_at(here, key_at(e1, x, n)), parent)
-              None => {}
+          _ => {
+            var n = 0
+            for x in news {
+              let go = if joined {
+                match touched {
+                  Some(t) => t(e0, e1, x)
+                  None => true
+                }
+              } else {
+                true
+              }
+              if go {
+                match olds.get(n) {
+                  Some(old) => {
+                    memo = fix((e0, old), (e1, x), changed, join_at(here, key_at(e1, x, n)), parent, memo)
+                  }
+                  None => {}
+                }
+              }
+              n = n + 1
             }
           }
-          n = n + 1
         }
       }
     }
+    memo
   }
-  let message = fn(e: E, segs: Array[String], event: String, said: String) -> Option[M] {
+  let message = fn(e: E, at: String, segs: Array[String], event: String, said: String, memo: Map[String, Kept]) -> Option[M] {
     if segs.len() >= 2 && segs.get(0) == Some(site_text) {
+      let here = join_at(at, site_text)
       let k = segs.get(1).unwrap_or("")
       let ask = body.message
+      let xs = list(e)
+      // Where the loop keeps its keys, the element is found there.
+      match memo.get(here) {
+        Some(kept) => {
+          return match xs.get(place_of(kept, k)) {
+            Some(x) => ask((e, x), join_at(here, k), rest_of(segs, 2), event, said, memo)
+            None => None
+          }
+        }
+        None => {}
+      }
       var i = 0
-      for x in list(e) {
+      for x in xs {
         if key_at(e, x, i) == k {
-          return ask((e, x), rest_of(segs, 2), event, said)
+          return ask((e, x), join_at(here, k), rest_of(segs, 2), event, said, memo)
         }
         i = i + 1
       }
@@ -1548,23 +1650,25 @@ fn in_order(from: Array[Int]) -> Array[Bool] {
 pub struct Derived[S, M] {
   root: Part[S, M]
   changes: fn(M) -> Int
+  // What the page keeps between messages.
+  kept: Map[String, Kept]
 }
 
 // Draws the whole page from `state` in place of what is shown.
-fn reset_with[S, M](d: Derived[S, M], state: S) with Dom {
+fn reset_with[S, M](d: Derived[S, M], state: S) -> Derived[S, M] with Dom {
   op_open("reset", "")
   let make = d.root.create
-  make(state, "", "")
+  let kept = make(state, "", "", Map.new())
   dom_close()
   dom_commit()
+  Derived { root: d.root, changes: d.changes, kept: kept }
 }
 
 impl[S, M] App[S, M] {
   // (An experiment.) The app, updating the page from what each message
   // changes (`ayu.toml`'s experimental `updates` adds it).
   pub fn derived(self, root: Part[S, M], changes: fn(M) -> Int) -> App[S, M] with Dom {
-    let d = Derived { root: root, changes: changes }
-    reset_with(d, self.state)
+    let d = reset_with(Derived { root: root, changes: changes, kept: Map.new() }, self.state)
     App { state: self.state, page: self.page, update: self.update, view: self.view, from_js: self.from_js, waiting: self.waiting, next_id: self.next_id, listens_to: self.listens_to, listening: self.listening, keeper: self.keeper, derived: Some(d) }
   }
 }

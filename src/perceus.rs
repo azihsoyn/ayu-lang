@@ -424,17 +424,32 @@ pub fn borrows_scrutinee(scrut: &TExpr, arms: &[crate::typeck::TArm], borrowed: 
 }
 
 /// Whether `e` can be assigned to a borrowed variable: it reads a borrowed
-/// local, a field of one or an element of such an array (`let node =
-/// tree.at(at)`), so its value is kept alive by what keeps that local's
-/// value alive.
+/// local, or goes from one through fields and elements of arrays (`let node
+/// = tree.at(at)`, `tree.at(at).ends`, `m.keys.raw_get(i)`), so its value
+/// is kept alive by what keeps that local's value alive.
 pub fn borrowed_source(e: &TExpr, borrowed: &[bool]) -> bool {
-    let obj = match &e.kind {
-        TExprKind::Local(_) => e,
-        TExprKind::Load { obj, .. } => obj,
-        TExprKind::ArrayOp(ArrayOp::Get(_), xs, _) => &xs[0],
-        _ => return false,
-    };
-    matches!(obj.kind, TExprKind::Local(w) if borrowed.get(w as usize) == Some(&true))
+    match &e.kind {
+        TExprKind::Local(w) => borrowed.get(*w as usize) == Some(&true),
+        TExprKind::Load { obj, .. } => borrowed_source(obj, borrowed),
+        // (Of an array that is a variable or a field.)
+        TExprKind::ArrayOp(ArrayOp::Get(_), xs, _) => {
+            matches!(xs[0].kind, TExprKind::Local(_) | TExprKind::Load { .. })
+                && borrowed_source(&xs[0], borrowed)
+        }
+        _ => false,
+    }
+}
+
+/// The indexes of the elements read on the way of a [`borrowed_source`].
+fn source_indexes<'a>(e: &'a TExpr, out: &mut Vec<&'a TExpr>) {
+    match &e.kind {
+        TExprKind::Load { obj, .. } => source_indexes(obj, out),
+        TExprKind::ArrayOp(ArrayOp::Get(_), xs, _) => {
+            out.push(&xs[1]);
+            source_indexes(&xs[0], out);
+        }
+        _ => {}
+    }
 }
 
 /// Whether a comparison of the strings `args` reads them without a
@@ -540,8 +555,10 @@ fn demote(e: &TExpr, mine: &mut [bool], cx: &Demote) {
         TExprKind::SetLocal(i, v) => {
             if mine[*i as usize] && borrowed_source(v, mine) {
                 // The index of an element is read as anything else is.
-                if let TExprKind::ArrayOp(ArrayOp::Get(_), xs, _) = &v.kind {
-                    demote(&xs[1], mine, cx);
+                let mut indexes = Vec::new();
+                source_indexes(v, &mut indexes);
+                for x in indexes {
+                    demote(x, mine, cx);
                 }
             } else {
                 mine[*i as usize] = false;

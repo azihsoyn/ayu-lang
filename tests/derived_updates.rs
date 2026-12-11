@@ -1,0 +1,682 @@
+// Derived updates (an experiment, the experimental feature `updates`): an app
+// whose page is updated from what each message changes shows, after every
+// event, the page its `view` draws. The same source is built with and without
+// the feature, the same random clicks go to both, and the pages are compared
+// after each: patch(view(s), msg) == view(update(s, msg)).
+mod common;
+use common::*;
+
+const APP: &str = r#"
+import "std/html"
+
+struct Item derives Eq, Show {
+  id: Int
+  label: String
+  done: Bool
+}
+
+struct Model derives Eq, Show {
+  items: Array[Item]
+  selected: Int
+  next: Int
+  loud: Bool
+  clicks: Int
+}
+
+enum Msg derives Eq, Show {
+  Add
+  AddFront
+  Toggle(Int)
+  Select(Int)
+  Rename(Int)
+  Remove(Int)
+  Reverse
+  Clear
+  Loud
+  Nothing
+}
+
+fn item(id: Int) -> Item = Item { id: id, label: "item ${id}", done: false }
+
+fn update(m: Model, msg: Msg) -> (Model, Array[html.Cmd[Msg]]) = match msg {
+  Add => (Model { items: m.items.push(item(m.next)), selected: m.selected, next: m.next + 1, loud: m.loud, clicks: m.clicks + 1 }, [])
+  AddFront => {
+    var items = [item(m.next)]
+    for it in m.items {
+      items = items.push(it)
+    }
+    (Model { items: items, selected: m.selected, next: m.next + 1, loud: m.loud, clicks: m.clicks + 1 }, [])
+  }
+  Toggle(id) => (Model { items: m.items.map(fn(it: Item) -> Item { if it.id == id { Item { id: it.id, label: it.label, done: !it.done } } else { it } }), selected: m.selected, next: m.next, loud: m.loud, clicks: m.clicks + 1 }, [])
+  Select(id) => (Model { items: m.items, selected: id, next: m.next, loud: m.loud, clicks: m.clicks + 1 }, [])
+  Rename(id) => (Model { items: m.items.map(fn(it: Item) -> Item { if it.id == id { Item { id: it.id, label: it.label + "!", done: it.done } } else { it } }), selected: m.selected, next: m.next, loud: m.loud, clicks: m.clicks + 1 }, [])
+  Remove(id) => (Model { items: m.items.filter(fn(it: Item) -> Bool { it.id != id }), selected: m.selected, next: m.next, loud: m.loud, clicks: m.clicks + 1 }, [])
+  Reverse => (Model { items: m.items.reverse(), selected: m.selected, next: m.next, loud: m.loud, clicks: m.clicks + 1 }, [])
+  Clear => (Model { items: [], selected: 0, next: m.next, loud: m.loud, clicks: m.clicks + 1 }, [])
+  Loud => (Model { items: m.items, selected: m.selected, next: m.next, loud: !m.loud, clicks: m.clicks + 1 }, [])
+  Nothing => (m, [])
+}
+
+fn view(m: Model) -> html.Html[Msg] =
+  <div>
+    <p class=${if m.loud { Some("loud") } else { None }}>${m.clicks} clicks, ${m.items.len()} items, selected ${m.selected}</p>
+    <button onclick=${Add}>add</button>
+    <button onclick=${AddFront}>add first</button>
+    <button onclick=${Reverse}>reverse</button>
+    <button onclick=${Clear}>clear</button>
+    <button onclick=${Loud}>loud</button>
+    <button onclick=${Nothing}>nothing</button>
+    <ul>
+      $for it in m.items key it.id {
+        <li class=${if it.id == m.selected { Some("on") } else { None }}>
+          <button onclick=${Select(it.id)}>${it.label}</button>
+          <button onclick=${Toggle(it.id)}>${if it.done { "done" } else { "to do" }}</button>
+          <button onclick=${Rename(it.id)}>rename ${it.id}</button>
+          <button onclick=${Remove(it.id)}>remove ${it.id}</button>
+          $if it.done {
+            <s>finished</s>
+          }
+        </li>
+      }
+    </ul>
+  </div>
+
+pub fn main() -> html.App[Model, Msg] with Dom = html.program((Model { items: [item(1), item(2), item(3)], selected: 0, next: 4, loud: false, clicks: 0 }, []), update, view)
+"#;
+
+// The shapes the first does not have: `let`s in `view`, typing, checkboxes,
+// keys, a loop without keys over `enumerate`, `$if`.
+const FORM: &str = r#"
+import "std/html"
+
+struct Row derives Eq {
+  text: String
+  done: Bool
+}
+
+struct Form {
+  rows: Array[Row]
+  draft: String
+  show_done: Bool
+  pressed: Int
+}
+
+enum Msg {
+  Typed(String)
+  Add
+  Check(Int, Bool)
+  ShowDone(Bool)
+  Drop(Int)
+  Escape
+}
+
+fn update(f: Form, msg: Msg) -> Form = match msg {
+  Typed(t) => Form { rows: f.rows, draft: t, show_done: f.show_done, pressed: f.pressed }
+  Add => if f.draft == "" { f } else { Form { rows: f.rows.push(Row { text: f.draft, done: false }), draft: "", show_done: f.show_done, pressed: f.pressed + 1 } }
+  Check(i, on) => Form { rows: match f.rows.get(i) { Some(r) => f.rows.set(i, Row { text: r.text, done: on }), None => f.rows }, draft: f.draft, show_done: f.show_done, pressed: f.pressed }
+  ShowDone(on) => Form { rows: f.rows, draft: f.draft, show_done: on, pressed: f.pressed }
+  Drop(i) => Form { rows: f.rows.enumerate().filter(fn(p: (Int, Row)) -> Bool { p.0 != i }).map(fn(p: (Int, Row)) -> Row { p.1 }), draft: f.draft, show_done: f.show_done, pressed: f.pressed }
+  Escape => Form { rows: f.rows, draft: "", show_done: f.show_done, pressed: f.pressed + 1 }
+}
+
+fn view(f: Form) -> html.Html[Msg] {
+  let open = f.rows.filter(fn(r: Row) -> Bool { !r.done }).len()
+  let title = "${open} open of ${f.rows.len()}"
+  <section>
+    <h2>${title}</h2>
+    <input value=${f.draft} oninput=${Typed} onkeydown=${html.key("Enter", Add)} onkeydown=${html.key("Escape", Escape)} />
+    <label><input type="checkbox" oncheck=${ShowDone} />show done</label>
+    <p>
+      $if f.show_done {
+        <span>showing done, ${f.pressed} keys</span>
+      } else {
+        <b>hiding done</b>
+      }
+    </p>
+    <ol>
+      $for (i, r) in f.rows.enumerate() {
+        <li class=${if r.done { "done" } else { "" }}>
+          <input type="checkbox" oncheck=${fn(on: Bool) -> Msg { Check(i, on) }} />
+          <button onclick=${Drop(i)}>${r.text} ${if f.show_done || !r.done { "shown" } else { "hidden" }}</button>
+        </li>
+      }
+    </ol>
+  </section>
+}
+
+pub fn main() -> html.App[Form, Msg] with Dom = html.app(Form { rows: [], draft: "", show_done: false, pressed: 0 }, update, view)
+"#;
+
+const DRIVE: &str = r#"
+import { start, shapeEvents } from "./plain/ayu.js";
+import { readFileSync } from "node:fs";
+// A stand-in for the DOM that keeps listeners, so clicks can be fired.
+class Node_ {
+  constructor(tag, text) { this.tag = tag; this.data = text; this.childNodes = []; this.parentNode = null; this.listeners = {}; this.attrs = {}; }
+  appendChild(c) { return this.insertBefore(c, null); }
+  insertBefore(c, ref) {
+    if (c.parentNode) c.parentNode.removeChild(c);
+    const i = ref ? this.childNodes.indexOf(ref) : this.childNodes.length;
+    this.childNodes.splice(i, 0, c);
+    c.parentNode = this;
+    return c;
+  }
+  removeChild(c) { this.childNodes.splice(this.childNodes.indexOf(c), 1); c.parentNode = null; return c; }
+  replaceChild(c, old) { this.insertBefore(c, old); return this.removeChild(old); }
+  replaceWith(c) { this.parentNode.replaceChild(c, this); }
+  set textContent(t) { for (const c of [...this.childNodes]) this.removeChild(c); if (t) this.appendChild(new Node_(undefined, t)); }
+  get tagName() { return this.tag?.toUpperCase(); }
+  get firstChild() { return this.childNodes[0] ?? null; }
+  get nextSibling() { const s = this.parentNode?.childNodes; return s ? s[s.indexOf(this) + 1] ?? null : null; }
+  cloneNode(deep) {
+    const c = new Node_(this.tag, this.data);
+    c.attrs = { ...this.attrs };
+    if (deep) for (const k of this.childNodes) c.appendChild(k.cloneNode(true));
+    return c;
+  }
+  setAttribute(name, value) { this.attrs[name] = value; }
+  removeAttribute(name) { delete this.attrs[name]; }
+  addEventListener(kind, f) { (this.listeners[kind] ??= []).push(f); }
+  // An event goes up from its target, as a browser's does.
+  fire(kind, key) {
+    const e = { type: kind, target: this, key, preventDefault() {} };
+    for (let n = this; n; n = n.parentNode) for (const f of n.listeners[kind] ?? []) f(e);
+  }
+}
+globalThis.document = {
+  createElement: (tag) => new Node_(tag),
+  createTextNode: (text) => new Node_(undefined, text),
+};
+const html = (n) => n.tag === undefined
+  ? n.data
+  : `<${n.tag}${Object.keys(n.attrs).sort().map((k) => ` ${k}="${n.attrs[k]}"`).join("")}${n.value === undefined ? "" : ` .value="${n.value}"`}>${n.childNodes.map(html).join("")}</${n.tag}>`;
+// Each element's events, and the element: the page itself listens for a
+// derived page's.
+const events = (n, out = []) => {
+  // (An element of a list drawn from a shape has its events in the shape.)
+  const shaped = n.__ayuOn || n.__ayuAt !== undefined ? undefined : shapeEvents?.(n)?.events;
+  const kinds = n.__ayuOn ? Object.keys(n.__ayuOn) : shaped ? Object.keys(shaped) : n.tag === "main" ? [] : Object.keys(n.listeners);
+  for (const k of kinds.sort()) out.push([n, k]);
+  for (const c of n.childNodes) if (c.tag !== undefined) events(c, out);
+  return out;
+};
+const clickable = (n) => events(n).filter(([_, k]) => k === "click").map(([n]) => n);
+const plain = new Node_("main");
+const derived = new Node_("main");
+await start(readFileSync(new URL("./plain/app.wasm", import.meta.url)), plain);
+await start(readFileSync(new URL("./derived/app.wasm", import.meta.url)), derived);
+// The derived page's events are heard on the page, by address: it is derived.
+const isDerived = events(derived).length > 0 && events(derived).every(([n]) => n.__ayuOn !== undefined || shapeEvents(n)?.events !== undefined);
+let seed = 11;
+// (The high bits: the low ones of this generator repeat in short cycles.)
+const rand = (n) => { seed = (seed * 1103515245 + 12345) % 2147483648; return Math.floor(seed / 65536) % n; };
+let steps = 0;
+let same = html(plain) === html(derived);
+// The most elements with an address on the page at once.
+const addressed = (n) => (n.__ayuAt !== undefined ? 1 : 0) + n.childNodes.reduce((s, c) => s + addressed(c), 0);
+let peak = addressed(derived);
+while (same && steps < 400) {
+  const a = events(plain);
+  const b = events(derived);
+  if (a.length !== b.length || a.some(([_, k], i) => b[i][1] !== k)) { same = false; break; }
+  const i = rand(a.length);
+  const kind = a[i][1];
+  // What the event says: a word typed, a box checked or not, a key.
+  const word = ["", "milk", "eggs", "tea"][rand(4)];
+  const checked = rand(2) === 1;
+  const key = ["Enter", "Escape", "a"][rand(3)];
+  for (const [n] of [a[i], b[i]]) {
+    if (kind === "input") n.value = word;
+    if (kind === "change") { n.type = "checkbox"; n.checked = checked; }
+    n.fire(kind, key);
+  }
+  steps++;
+  same = html(plain) === html(derived);
+  peak = Math.max(peak, addressed(derived));
+}
+// What ayu.js keeps by address does not grow with the events: the
+// addresses of elements gone are dropped.
+const within = (n) => { for (; n; n = n.parentNode) if (n === derived) return true; return false; };
+const left = [...(derived.__ayuAddresses ?? new Map()).values()].filter((n) => !within(n)).length;
+const leaked = left > 2 * Math.max(16, peak);
+if (leaked) {
+  console.log(`${left} addresses of elements gone are kept (at most ${peak} on the page at once)`);
+} else if (!same) {
+  console.log(`after ${steps} clicks:\n${html(plain)}\n${html(derived)}`);
+} else {
+  console.log(`${isDerived} ${steps} ${html(plain).length}`);
+}
+"#;
+
+#[test]
+fn a_derived_page_is_the_page_view_draws_after_every_event() {
+    commutes("rows", APP);
+}
+
+#[test]
+fn a_derived_form_is_the_page_view_draws_after_every_event() {
+    commutes("form", FORM);
+}
+
+/// A page whose `view` filters, groups and sorts in `let`s (the dashboard
+/// of bench/frontend, smaller).
+const DASH: &str = r##"// A heavier page: 100,000 rows, filtered as one types, with totals per
+// category and the 100 largest of what matches. Written as one would,
+// with no regard for the cost: `view` filters, groups and sorts.
+import "std/html"
+
+struct Row derives Eq, Show {
+  id: Int
+  name: String
+  cat: Int
+  value: Int
+}
+
+struct Model derives Eq, Show {
+  rows: Array[Row]
+  query: String
+}
+
+struct Total derives Eq, Show {
+  cat: Int
+  count: Int
+  sum: Int
+}
+
+enum Msg derives Eq, Show {
+  Load
+  Query(String)
+}
+
+fn words() -> Array[String] = ["milk", "eggs", "tea", "big", "small"]
+
+fn load(n: Int) -> Array[Row] {
+  let w = words()
+  var rows: Array[Row] = []
+  var seed = 42
+  for id in 0..n {
+    seed = (seed * 1103515245 + 12345) % 2147483648
+    let a = w.get(seed % w.len()).unwrap_or("")
+    seed = (seed * 1103515245 + 12345) % 2147483648
+    let b = w.get(seed % w.len()).unwrap_or("")
+    seed = (seed * 1103515245 + 12345) % 2147483648
+    rows = rows.push(Row { id: id, name: "${a} ${b} ${id}", cat: seed % 10, value: (seed / 16) % 10000 })
+  }
+  rows
+}
+
+fn update(m: Model, msg: Msg) -> (Model, Array[html.Cmd[Msg]]) = match msg {
+  Load => (Model { rows: load(60), query: m.query }, [])
+  Query(q) => (Model { rows: m.rows, query: q }, [])
+}
+
+// Each category's number of rows and sum of values.
+fn totals(rows: Array[Row]) -> Array[Total] {
+  var count: Array[Int] = Array.filled(10, 0)
+  var sum: Array[Int] = Array.filled(10, 0)
+  for r in rows {
+    count = count.set(r.cat, count.at(r.cat) + 1)
+    sum = sum.set(r.cat, sum.at(r.cat) + r.value)
+  }
+  var out: Array[Total] = []
+  for c in 0..10 {
+    out = out.push(Total { cat: c, count: count.at(c), sum: sum.at(c) })
+  }
+  out
+}
+
+// The 100 of the largest value (the smaller id first among equals).
+fn top(rows: Array[Row]) -> Array[Row] {
+  let sorted = rows.sort_by(fn(a: Row, b: Row) -> Int { if a.value != b.value { b.value - a.value } else { a.id - b.id } })
+  var out: Array[Row] = []
+  for r in sorted {
+    if out.len() < 7 {
+      out = out.push(r)
+    }
+  }
+  out
+}
+
+fn view(m: Model) -> html.Html[Msg] {
+  let hits: Array[Row] = m.rows.filter(fn(r: Row) -> Bool { r.name.contains(m.query) })
+  let sums: Array[Total] = totals(hits)
+  let best: Array[Row] = top(hits)
+  <div>
+    <button id="load" onclick=${Load}>Load 100,000 rows</button>
+    <input id="q" oninput=${Query} />
+    <p id="count">${hits.len()} match</p>
+    <table id="totals"><tbody>
+      $for t in sums key "${t.cat}" {
+        <tr><td>${t.cat}</td><td>${t.count}</td><td>${t.sum}</td></tr>
+      }
+    </tbody></table>
+    <table id="top"><tbody>
+      $for r in best key "${r.id}" {
+        <tr><td>${r.id}</td><td>${r.name}</td><td>${r.value}</td></tr>
+      }
+    </tbody></table>
+  </div>
+}
+
+pub fn main() -> html.App[Model, Msg] with Dom = html.program((Model { rows: [], query: "" }, []), update, view)
+"##;
+
+/// The dashboard written with the operators of arrays, whose lets follow
+/// the rows by their changes (`ayu_env_step`).
+const DASH_OPS: &str = r##"// The page of ../dash, with `view` written with the operators of arrays
+// (filter, sum_by, sort_by, take) where ../dash has loops of its own.
+import "std/html"
+
+struct Row derives Eq, Show {
+  id: Int
+  name: String
+  cat: Int
+  value: Int
+}
+
+struct Model derives Eq, Show {
+  rows: Array[Row]
+  query: String
+  edits: Int
+}
+
+struct Total derives Eq, Show {
+  cat: Int
+  count: Int
+  sum: Int
+}
+
+enum Msg derives Eq, Show {
+  Load
+  Query(String)
+  Edit
+  Add
+}
+
+fn words() -> Array[String] = ["milk", "eggs", "tea", "big", "small"]
+
+fn load(n: Int) -> Array[Row] {
+  let w = words()
+  var rows: Array[Row] = []
+  var seed = 42
+  for id in 0..n {
+    seed = (seed * 1103515245 + 12345) % 2147483648
+    let a = w.get(seed % w.len()).unwrap_or("")
+    seed = (seed * 1103515245 + 12345) % 2147483648
+    let b = w.get(seed % w.len()).unwrap_or("")
+    seed = (seed * 1103515245 + 12345) % 2147483648
+    rows = rows.push(Row { id: id, name: "${a} ${b} ${id}", cat: seed % 10, value: (seed / 16) % 10000 })
+  }
+  rows
+}
+
+fn update(m: Model, msg: Msg) -> (Model, Array[html.Cmd[Msg]]) = match msg {
+  Load => (Model { rows: load(60), query: m.query, edits: 0 }, [])
+  Query(q) => (Model { rows: m.rows, query: q, edits: m.edits }, [])
+  // A row's value changes: the next row of a fixed stride.
+  Edit => if m.rows.len() == 0 {
+    (m, [])
+  } else {
+    let i = (m.edits * 17) % m.rows.len()
+    let r = m.rows.at(i)
+    (Model { rows: m.rows.set(i, Row { id: r.id, name: r.name, cat: r.cat, value: (r.value + 5003) % 10000 }), query: m.query, edits: m.edits + 1 }, [])
+  }
+  Add => {
+    let n = m.rows.len()
+    (Model { rows: m.rows.push(Row { id: n, name: "added row ${n}", cat: n % 10, value: (n * 37) % 10000 }), query: m.query, edits: m.edits }, [])
+  }
+}
+
+// The rows by value, the largest first (the smaller id first among equals).
+fn by_value(a: Row, b: Row) -> Int = if a.value != b.value { b.value - a.value } else { a.id - b.id }
+
+fn totals_of(counts: Array[Int], sums: Array[Int]) -> Array[Total] {
+  var out: Array[Total] = []
+  for c in 0..counts.len() {
+    out = out.push(Total { cat: c, count: counts.at(c), sum: sums.at(c) })
+  }
+  out
+}
+
+fn view(m: Model) -> html.Html[Msg] {
+  let hits: Array[Row] = m.rows.filter(fn(r: Row) -> Bool { r.name.contains(m.query) })
+  let counts: Array[Int] = hits.sum_by(10, fn(r: Row) -> Int { r.cat }, fn(r: Row) -> Int { 1 })
+  let amounts: Array[Int] = hits.sum_by(10, fn(r: Row) -> Int { r.cat }, fn(r: Row) -> Int { r.value })
+  let sums: Array[Total] = totals_of(counts, amounts)
+  let best: Array[Row] = hits.sort_by(by_value).take(7)
+  <div>
+    <button id="load" onclick=${Load}>Load 100,000 rows</button>
+    <input id="q" oninput=${Query} />
+    <button id="edit" onclick=${Edit}>Edit a row</button>
+    <button id="add" onclick=${Add}>Add a row</button>
+    <p id="count">${hits.len()} match</p>
+    <table id="totals"><tbody>
+      $for t in sums key "${t.cat}" {
+        <tr><td>${t.cat}</td><td>${t.count}</td><td>${t.sum}</td></tr>
+      }
+    </tbody></table>
+    <table id="top"><tbody>
+      $for r in best key "${r.id}" {
+        <tr><td>${r.id}</td><td>${r.name}</td><td>${r.value}</td></tr>
+      }
+    </tbody></table>
+  </div>
+}
+
+pub fn main() -> html.App[Model, Msg] with Dom = html.program((Model { rows: [], query: "", edits: 0 }, []), update, view)
+"##;
+
+#[test]
+fn a_derived_page_whose_lets_follow_changes_is_the_page_view_draws() {
+    commutes("dashops", DASH_OPS);
+}
+
+#[test]
+fn a_derived_page_that_computes_in_view_is_the_page_view_draws() {
+    commutes("dash", DASH);
+}
+
+#[test]
+fn the_todo_example_derived_is_the_page_view_draws() {
+    commutes("todo", include_str!("../examples/todo/main.ayu"));
+}
+
+#[test]
+fn the_counter_example_derived_is_the_page_view_draws() {
+    // A state that is not a struct, and a page of std/html's functions.
+    commutes("counter", include_str!("../examples/counter.ayu"));
+}
+
+#[test]
+fn the_web_app_lesson_derived_is_the_page_view_draws() {
+    commutes("lesson", include_str!("../tour/13-web-app.ayu"));
+}
+
+/// Builds `app` with and without derived updates and drives both with the
+/// same 400 random events.
+fn commutes(label: &str, app_src: &str) {
+    if std::process::Command::new("node")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        eprintln!("node is not installed: not running the web app");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("ayu-derived-{label}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for (name, features) in [
+        ("plain", r#"["markup"]"#),
+        ("derived", r#"["markup", "updates"]"#),
+    ] {
+        let src = dir.join("src").join(name);
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(
+            src.join("ayu.toml"),
+            format!(
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\nayu = \"0.1\"\n\n[standards]\notel = \"1.45\"\n\n[experimental]\nfeatures = {features}\n"
+            ),
+        )
+        .unwrap();
+        let app = src.join("app.ayu");
+        std::fs::write(&app, app_src).unwrap();
+        let out = dir.join(name);
+        let (ok, _, err) = ayu_cli(&[
+            "build",
+            app.to_str().unwrap(),
+            "--target",
+            "web",
+            "-o",
+            out.to_str().unwrap(),
+        ]);
+        assert!(ok, "{err}");
+    }
+    std::fs::write(dir.join("drive.mjs"), DRIVE).unwrap();
+    let node = std::process::Command::new("node")
+        .arg(dir.join("drive.mjs"))
+        .output()
+        .unwrap();
+    let out = String::from_utf8_lossy(&node.stdout);
+    assert!(
+        out.trim().starts_with("true 400 "),
+        "{out}{}",
+        String::from_utf8_lossy(&node.stderr)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A sorted list kept as runs (`html.Sorted`, what `sort_by(c).take(k)`
+/// in view is followed as), changed 400 times by elements taken out, put
+/// in (enough for runs to split) and replaced, some equal by the order to
+/// others but not the same: always the list sort_by gives, or worked out
+/// whole where only the list knows the order; and `top_k` is `take` of it.
+const SORTED_RUNS: &str = r##"import "std/html"
+
+// Elements ordered by their first number only: ones with the same first
+// number and another second are equal by `cmp` but not `==`.
+fn cmp(a: (Int, Int), b: (Int, Int)) -> Int = a.0 - b.0
+
+pub fn main() with Stdio {
+  var all: Array[(Int, Int)] = []
+  var seed = 7
+  for _ in 0..100 {
+    seed = (seed * 1103515245 + 12345) % 2147483648
+    all = all.push((seed % 500, 0))
+  }
+  var s = html.s_lazy(all)
+  var bad = 0
+  var whole = 0
+  for round in 0..400 {
+    seed = (seed * 1103515245 + 12345) % 2147483648
+    let i = seed % all.len()
+    seed = (seed * 1103515245 + 12345) % 2147483648
+    let x = seed % 500
+    // Taken out, put in (many in a row, so that runs split), replaced;
+    // now and then one equal by `cmp` to others but not the same.
+    let tag = if round % 7 == 0 { round } else { 0 }
+    let kind = round % 3
+    let d: html.Delta[(Int, Int)] = if kind == 0 && all.len() > 10 {
+      html.Delta { gone: [all.at(i)], came: [], whole: false }
+    } else if kind == 1 || round < 200 {
+      html.Delta { gone: [], came: [(x, tag), (x, 0), (x / 2, 0)], whole: false }
+    } else {
+      html.Delta { gone: [all.at(i)], came: [(x, tag)], whole: false }
+    }
+    var next: Array[(Int, Int)] = []
+    var taken = false
+    for y in all {
+      if !taken && d.gone.len() > 0 && y == d.gone.at(0) {
+        taken = true
+      } else {
+        next = next.push(y)
+      }
+    }
+    for y in d.came {
+      next = next.push(y)
+    }
+    all = next
+    s = match html.d_sorted(s, d, cmp) {
+      Some(n) => n
+      None => {
+        whole = whole + 1
+        html.s_lazy(all)
+      }
+    }
+    let shown = match s.pending {
+      Some(_) => all.sort_by(cmp)
+      None => html.s_take(s, 100000)
+    }
+    if shown != all.sort_by(cmp) || html.top_k(all, 50, cmp) != all.sort_by(cmp).take(50) {
+      bad = bad + 1
+    }
+  }
+  var runs = 0
+  match html.d_sorted(s, html.d_same(all), cmp) {
+    Some(n) => runs = n.runs.len()
+    None => {}
+  }
+  print("${bad} wrong of 400, ${whole} worked out whole, ${runs} runs")
+}
+"##;
+
+#[test]
+fn sorted_runs_follow_their_changes() {
+    let dir = std::env::temp_dir().join(format!("ayu-sorted-runs-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("main.ayu");
+    std::fs::write(&src, SORTED_RUNS).unwrap();
+    let (ok, out, err) = ayu_cli(&["run", src.to_str().unwrap()]);
+    assert!(ok, "{err}");
+    assert!(out.starts_with("0 wrong of 400"), "{out}");
+    let num = |i: usize| -> usize { out.split(", ").nth(i).unwrap().split(' ').next().unwrap().parse().unwrap() };
+    assert!(num(2) > 2, "no run split: {out}");
+    assert!(num(1) < 300, "mostly worked out whole: {out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What `ayu build` says of a derived page (its lines `updates: ...`).
+fn report(label: &str, src: &str) -> String {
+    let dir = std::env::temp_dir().join(format!("ayu-report-{label}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("ayu.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nayu = \"0.1\"\n\n[standards]\notel = \"1.45\"\n\n[experimental]\nfeatures = [\"markup\", \"updates\"]\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("app.ayu"), src).unwrap();
+    let out = dir.join("out");
+    let (ok, _, err) = ayu_cli(&[
+        "build",
+        dir.join("app.ayu").to_str().unwrap(),
+        "--target",
+        "web",
+        "-o",
+        out.to_str().unwrap(),
+    ]);
+    assert!(ok, "{err}");
+    let _ = std::fs::remove_dir_all(&dir);
+    err.lines()
+        .filter(|l| l.starts_with("updates: "))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn a_build_says_which_messages_the_lets_follow() {
+    let r = report("dashops", DASH_OPS);
+    for line in [
+        "updates: view's lets `hits` (filter, kept as its count), `counts` (sum_by), `amounts` (sum_by), `best` (sort_by, take) follow `rows` by its changes",
+        "updates: Load: `rows` is made anew: the lets are worked out again whole",
+        "updates: Query(..): changes `query`, which the lets read: they are worked out again whole",
+        "updates: Edit: `rows` followed by set(i) (O(change))",
+        "updates: Add: `rows` followed by push (O(change))",
+    ] {
+        assert!(r.contains(line), "{line}\nnot in\n{r}");
+    }
+    let r = report("dash", DASH);
+    assert!(
+        r.contains("`sums` reads the filter `hits` as a whole list"),
+        "{r}"
+    );
+}

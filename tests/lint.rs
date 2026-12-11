@@ -550,6 +550,31 @@ fn sjis_encode_without_a_map() {
     assert_eq!(found(&dir), [(3, 31, "sjis_encode")]);
 }
 
+/// A `Bytes` put in a string that is not printed: reported at the hole,
+/// and not a string given straight to `print` or `eprint`, nor
+/// `b.to_string()` written out, nor a `Bytes` inside another value.
+#[test]
+fn bytes_in_text() {
+    let dir = project(
+        "bytes-in-text",
+        "fn key(b: Bytes) -> String = \"cache/${b}\"\n\n\
+         fn header(b: Bytes) -> String = \"X-Id: \" + \"${b}!\"\n\n\
+         fn meant(b: Bytes) -> String = b.to_string()\n\n\
+         fn nested(b: Bytes) -> String = \"${[b]}\"\n\n\
+         struct Blob {\n  b: Bytes\n}\n\n\
+         impl Show for Blob {\n  fn to_string(self) -> String = \"blob ${self.b}\"\n}\n\n\
+         test \"shown\" {\n  assert_eq(\"a\".to_bytes(), \"a\".to_bytes())\n}\n\n\
+         @allow(bytes_in_text)\n\
+         fn allowed(b: Bytes) -> String = \"${b}\"\n\n\
+         pub fn main() with Stdio {\n  let b = \"hi\".to_bytes()\n  print(\"got ${b} and ${b.len()}\")\n  eprint(\"${b}\")\n  print(\"${key(b)} ${header(b)} ${meant(b)} ${nested(b)} ${allowed(b)} ${Blob { b: b }}\")\n  print(\"x\" + \"${b}\")\n}\n",
+        None,
+    );
+    assert_eq!(
+        found(&dir),
+        [(1, 39, "bytes_in_text"), (3, 47, "bytes_in_text")]
+    );
+}
+
 /// A `Secret` made of text that the program has in it.
 #[test]
 fn a_secret_written_in_the_program() {

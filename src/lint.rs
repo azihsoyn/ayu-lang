@@ -17,6 +17,7 @@
 //! | L0013 | secret-in-source  | a `Secret` made of text written in the program |                     |
 //! | L0014 | regex-pattern     | a pattern written in the program that `regex.compile` refuses |      |
 //! | L0015 | sjis-encode       | `sjis.encode`, which a Mac's `〜` makes fail, without a map of what to write in its place | |
+//! | L0016 | bytes-in-text     | a `Bytes` put in a string (`"${b}"`) that is not printed: its shown form `b"..."`, not its text | |
 //!
 //! The last two read performance from the code: capabilities show which
 //! calls reach the network, and types show which operations walk a whole
@@ -40,7 +41,9 @@ use crate::ast::{BinOp, Item};
 use crate::effects::Effect;
 use crate::error::Span;
 use crate::typeck::AdtKind;
-use crate::typeck::{ArrayOp, Callee, TExpr, TExprKind, TFunc, TPat, TProgram, for_each_child_ref};
+use crate::typeck::{
+    ArrayOp, Builtin, Callee, TExpr, TExprKind, TFunc, TPat, TProgram, for_each_child_ref,
+};
 use crate::types::{TyKind, Types};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -118,7 +121,11 @@ pub const SJIS_ENCODE: Rule = Rule {
     code: "L0015",
     name: "sjis_encode",
 };
-pub const RULES: [Rule; 15] = [
+pub const BYTES_IN_TEXT: Rule = Rule {
+    code: "L0016",
+    name: "bytes_in_text",
+};
+pub const RULES: [Rule; 16] = [
     UNUSED_VARIABLE,
     UNUSED_PARAMETER,
     UNUSED_FUNCTION,
@@ -134,6 +141,7 @@ pub const RULES: [Rule; 15] = [
     SECRET_IN_SOURCE,
     REGEX_PATTERN,
     SJIS_ENCODE,
+    BYTES_IN_TEXT,
 ];
 
 /// A text edit: replace bytes `start..end` of `file` with `text`.
@@ -259,6 +267,7 @@ pub fn lint(path: &Path) -> Result<Vec<Finding>, String> {
         cx.unsafe_sql(f, &mut out);
         cx.signatures(f, &mut out);
         cx.sjis_encodes(f, &mut out);
+        cx.bytes_in_text(f, &mut out);
         if f.closure {
             continue;
         }
@@ -963,6 +972,57 @@ impl Cx<'_> {
                 out.extend(self.finding(f, SJIS_ENCODE, e.span, message, None));
             }
         });
+    }
+
+    /// `bytes-in-text`: a `Bytes` that is a hole of a string (`"${b}"`),
+    /// where the string is not given straight to `print` or `eprint` (nor
+    /// shown by a failed `assert_eq`, nor in a `Show`). The
+    /// hole is its shown form, `b"..."` (SPEC §4), which looks enough like
+    /// text to pass for it in a path, a header, a key or what is hashed.
+    /// A hole is told from `b.to_string()` written out, which asks for the
+    /// shown form, by its span: the call the hole makes is the span of the
+    /// bytes themselves. A `Bytes` inside another value (`"${[b]}"`,
+    /// `"${Some(b)}"`, a struct's field) is shown by that value's `Show`,
+    /// and is not seen.
+    fn bytes_in_text(&self, f: &TFunc, out: &mut Vec<Finding>) {
+        fn go(cx: &Cx, f: &TFunc, e: &TExpr, printed: bool, out: &mut Vec<Finding>) {
+            // What is printed, and the values a failed `assert_eq` shows.
+            if matches!(
+                e.kind,
+                TExprKind::Call(
+                    Callee::Builtin(Builtin::Print | Builtin::PrintStr | Builtin::Eprint),
+                    _,
+                ) | TExprKind::Assert { .. }
+            ) {
+                for_each_child_ref(e, &mut |c| go(cx, f, c, true, out));
+                return;
+            }
+            if let TExprKind::Call(Callee::Func(gi), args) = &e.kind
+                && let [b] = &args[..]
+                && b.ty == Types::BYTES
+                && b.span == e.span
+                && base(&cx.prog.funcs[*gi].name).ends_with("to_string")
+                && !printed
+            {
+                let message = "a `Bytes` in a string is its shown form, `b\"...\"`, and not the text it holds: take the text with `b.decode_utf8()`, hex digits with `hash.hex(b)`, or a short view for a log with `b.preview(n)`; write `b.to_string()` where the shown form is meant".to_string();
+                out.extend(cx.finding(f, BYTES_IN_TEXT, e.span, message, None));
+            }
+            // What a string is made of keeps it printed: its parts joined
+            // (`+`), and the chain a long one is kept in.
+            let keeps = printed
+                && matches!(
+                    e.kind,
+                    TExprKind::Binary(BinOp::Add, ..)
+                        | TExprKind::Block(..)
+                        | TExprKind::SetLocal(..)
+                );
+            for_each_child_ref(e, &mut |c| go(cx, f, c, keeps, out));
+        }
+        // A `Show`, written or derived, makes a shown form itself.
+        if base(&f.name).ends_with(".to_string") {
+            return;
+        }
+        go(self, f, &f.body, false, out);
     }
 
     /// `regex-pattern`: a pattern written in the program as a string, given

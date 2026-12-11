@@ -940,6 +940,8 @@ fn timed(start: Instant) -> String with Clock {
     refusing an offset that disagrees with the zone at that moment (it calls
     `Zone.find`). Two are equal when the moment and the zone are; it has no order, so
     sort by `time()`.
+  - Their JSON is the string they show as: a `Zone`'s name and a `Zoned`'s RFC 9557
+    form. Reading either finds the zone with `Zone.find`.
   - Zone abbreviations (`JST`, `CST`) are not kept: one names several zones.
 - `Zone.local() -> Result[Zone, String] with Env, Fs` is the host's zone: the
   environment variable `TZ` (`Asia/Tokyo`, `:Asia/Tokyo`, a path into a `zoneinfo`

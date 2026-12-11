@@ -1653,6 +1653,38 @@ impl FromJson for DateTime {
   }
 }
 
+// A Zone is written as its name (`"Asia/Tokyo"`, `"UTC"`, `"+05:30"`), and a
+// Zoned as RFC 9557 (`"2026-12-11T18:00:00+09:00[Asia/Tokyo]"`). Reading
+// either finds the zone by its name (`Zone.find`), so a program that reads
+// one carries every zone.
+impl ToJson for Zone {
+  fn to_json(self) -> Value = String(self.name())
+}
+
+impl FromJson for Zone {
+  fn from_json(v: Value) -> Result[Zone, Error] = match v {
+    String(s) => match Zone.find(s) {
+      Some(z) => Ok(z)
+      None => error("no time zone \"${s}\" in the database")
+    }
+    other => expected("a Zone as its name (such as \"Asia/Tokyo\")", other)
+  }
+}
+
+impl ToJson for Zoned {
+  fn to_json(self) -> Value = String(self.to_string())
+}
+
+impl FromJson for Zoned {
+  fn from_json(v: Value) -> Result[Zoned, Error] = match v {
+    String(s) => match Zoned.parse(s) {
+      Ok(z) => Ok(z)
+      Err(e) => error(e)
+    }
+    other => expected("a Zoned as a string (such as \"2026-12-11T18:00:00+09:00[Asia/Tokyo]\")", other)
+  }
+}
+
 // A Time whose JSON is whole seconds since 1970-01-01T00:00:00Z
 // (`1767225600`), as Unix and JWT's `exp` count them: a field of this type
 // says so where `Time` would be RFC 3339. `t.0` is the Time; what is

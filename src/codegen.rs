@@ -13204,11 +13204,24 @@ impl RcPlan {
         }
         // Deterministic order, so builds are reproducible.
         order.sort_by_key(|t| format!("{t:?}"));
+        // Every closure is dropped alike, whatever its type (its body's own
+        // `.drop` drops what it captured): one function for them all.
+        let is_fn = |t: &Ty| matches!(types.kind(*t), TyKind::Fn(..));
+        let fns: Vec<Ty> = order.iter().copied().filter(is_fn).collect();
+        if let Some(first) = fns.first().copied() {
+            order.retain(|t| !is_fn(t) || *t == first);
+        }
         let mut drops: HashMap<Ty, u32> = order
             .iter()
             .enumerate()
             .map(|(i, t)| (*t, base + 2 + i as u32))
             .collect();
+        if let Some(first) = fns.first() {
+            let one = drops[first];
+            for t in &fns {
+                drops.insert(*t, one);
+            }
+        }
         let tasks = !task_types.is_empty();
         for t in task_types {
             drops.insert(t, base + 2 + order.len() as u32);

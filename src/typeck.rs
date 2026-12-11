@@ -2162,8 +2162,17 @@ fn resolve_type(
                 None => Types::UNIT,
             };
             let mut e = Effects::NONE;
-            for (name, span) in effects {
-                e = e.union(resolve_effect(name, pkg, effect_params, *span)?);
+            for (i, (name, span)) in effects.iter().enumerate() {
+                // `(fn() with Stdio, Int)`: the comma goes on with the list.
+                let after_comma = |mut err: CompileError| {
+                    if i > 0 && name.starts_with(|c: char| c.is_ascii_uppercase()) {
+                        err.message += &format!(
+                            "; after `with`, a comma goes on with the capabilities: if '{name}' is a type, put the fn type in parentheses, as in `(fn() -> Int with Stdio)`"
+                        );
+                    }
+                    err
+                };
+                e = e.union(resolve_effect(name, pkg, effect_params, *span).map_err(after_comma)?);
             }
             Ok(types.intern(TyKind::Fn(ps, r, e)))
         }
@@ -9004,7 +9013,15 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             return Ok(());
         }
         let fname = &self.decl.name;
-        let fix = if self.effects.is_empty() {
+        // `fn make() -> fn() -> Int with Stdio`: the clause is the returned
+        // function's.
+        let returned = self.decl.effects.is_empty()
+            && matches!(&self.decl.ret, Some(TypeExpr::Fn { effects, .. }) if !effects.is_empty());
+        let fix = if returned {
+            format!(
+                "the `with` after `-> fn(...)` is the returned function's; for '{fname}' itself, put the function type in parentheses: `-> (fn(...) -> T) with {missing}`"
+            )
+        } else if self.effects.is_empty() {
             format!("add `with {missing}` to the signature of '{fname}'")
         } else {
             format!(

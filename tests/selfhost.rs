@@ -1277,6 +1277,9 @@ fn declarations_agree_on_edge_cases() {
         "struct R[T, e] { hs: Array[fn(T) -> T with e, Net] }\nimpl[T, e] R[T, e] { fn get(self, h: fn(T) -> T with e) -> R[T, e] = self }\nfn r[e]() -> R[Int, e] = R { hs: [] }\nfn a(x: R[Int], y: R[Int, Net, Db], z: R[String, Stdio]) = 1",
         "struct R[e] { x: Int }\nfn f(r: R[Array[Int]]) = 1",
         "struct R[e] { x: Int }\nfn f(r: R[Nope]) = 1",
+        // a type after a comma in a fn type's `with` list
+        "fn f(p: (fn() -> Int with Stdio, Int)) = 1",
+        "fn f(p: ((fn() -> Int with Stdio), Int)) = 1",
         "enum E[T] { A, B(T, (Int, T)), C(x: Option[T], y: Result[Int, String]) }",
         "struct P { a: Float, b: Char, c: Bool, d: String, e: (), f: Bytes, g: Array[Int], h: Task[Int], i: Chan[Int], j: Listener, k: Conn }",
         "struct P { a: (Int, Bool, String, Char, Float, Int) }",

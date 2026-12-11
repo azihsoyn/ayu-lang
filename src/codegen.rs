@@ -857,7 +857,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         .funcs
         .iter()
         .enumerate()
-        .map(|(i, f)| !options.trace && inlinable(f, unboxed[i]))
+        .map(|(i, f)| !options.trace && inlinable(f, i, unboxed[i]))
         .collect();
     // The types of the blocks that hold such a body where it returns
     // without a cell: no parameters, and the tag and one or two fields.
@@ -6488,20 +6488,35 @@ impl Ctx<'_> {
                     s.local_set(base + k);
                 }
                 let callee = &self.funcs[*g];
+                // In a block that takes its value, and that a `return` in
+                // it branches to with one (its variables, numbers, need
+                // nothing dropped on the way).
+                let vt = self.vt(callee.ret).expect("a number");
+                s.block(BlockType::Result(vt));
+                let depth = self.labels.depth.get() + 1;
+                self.labels.open(1);
                 let body = Ctx {
                     params: &callee.params,
-                    locals: &[],
+                    locals: &callee.locals,
                     owners: &[],
                     borrowed: &[],
                     reuse: None,
+                    reuse_locals: &[],
+                    school: None,
                     inline_base: Some(base),
                     why: None,
+                    ret: callee.ret,
+                    ret_unboxed: false,
+                    inline_ret: Some(depth),
+                    arms: None,
                     closures: None,
                     called: None,
                     called_fn: None,
                     ..*self
                 };
                 body.expr(s, &callee.body);
+                s.end();
+                self.labels.close(1);
             }
             TExprKind::Call(callee, args) => {
                 self.call(s, e, *callee, args);
@@ -8000,6 +8015,12 @@ impl Ctx<'_> {
                 s.br(self.labels.to(target));
             }
             TExprKind::Return(Some(v)) if self.ret_unboxed => self.tail(s, v),
+            // In a body of numbers expanded in place: to the end of the
+            // block that holds it, with the value.
+            TExprKind::Return(Some(v)) if self.inline_ret.is_some() => {
+                self.expr(s, v);
+                s.br(self.labels.to(self.inline_ret.unwrap()));
+            }
             TExprKind::Return(v) => {
                 if let Some(v) = v {
                     self.expr(s, v);
@@ -11600,7 +11621,7 @@ fn fitting_operand(op: BinOp, c: i64, left: bool) -> (i128, i128) {
 /// makes an `Err`): a check like `if d >= 0 && d <= 9 { Ok(d) } else {
 /// Err("not a digit") }`, whose caller then tests a tag it can see being
 /// set. A call in it stays a call.
-fn inlinable(f: &TFunc, results: bool) -> bool {
+fn inlinable(f: &TFunc, me: usize, results: bool) -> bool {
     let scalar = |t: Ty| {
         [
             Types::INT,
@@ -11711,6 +11732,48 @@ fn inlinable(f: &TFunc, results: bool) -> bool {
         }
         all
     }
+    // A body of statements as [`plain`] takes, with nothing in it but
+    // numbers (and `()`, a statement's value): no string, constructor or
+    // `match`. Nor a call of the function itself: expanded into itself, a
+    // recursive one (`fib`) only grows, and ran 12% slower.
+    fn numbers(e: &TExpr, me: usize, size: &mut u32) -> bool {
+        *size += 1;
+        let number = [
+            Types::INT,
+            Types::FLOAT,
+            Types::FLOAT32,
+            Types::BOOL,
+            Types::CHAR,
+            Types::UNIT,
+            Types::NEVER,
+        ]
+        .contains(&e.ty);
+        let ok = number
+            && matches!(
+                e.kind,
+                TExprKind::Int(_)
+                    | TExprKind::Float(_)
+                    | TExprKind::Char(_)
+                    | TExprKind::Bool(_)
+                    | TExprKind::Unit
+                    | TExprKind::Local(_)
+                    | TExprKind::Move(_)
+                    | TExprKind::SetLocal(..)
+                    | TExprKind::Num(..)
+                    | TExprKind::Unary(..)
+                    | TExprKind::Binary(..)
+                    | TExprKind::If(..)
+                    | TExprKind::Block(..)
+                    | TExprKind::Return(Some(_))
+                    | TExprKind::Call(Callee::Func(_), _)
+            )
+            && !matches!(e.kind, TExprKind::Call(Callee::Func(g), _) if g == me);
+        let mut all = ok;
+        if ok {
+            for_each_child_ref(e, &mut |c| all &= numbers(c, me, size));
+        }
+        all
+    }
     let mut size = 0;
     let params = f.params.len() as u32;
     let mut whole = 0;
@@ -11725,6 +11788,25 @@ fn inlinable(f: &TFunc, results: bool) -> bool {
         && f.params.iter().all(|t| scalar(*t))
         && plain(&f.body, &mut whole)
         && whole <= INLINE_BODY
+    {
+        return true;
+    }
+    // A body of statements of numbers that returns a number, with early
+    // `return`s: `let x = digit(a); if x < 0 { return -1 }; x * 10 + y`.
+    // Its variables are numbers too, so nothing in it holds a reference.
+    let mut statements = 0;
+    if !results
+        && !f.closure
+        && !f.export
+        && f.import.is_none()
+        && f.test.is_none()
+        && f.result_local.is_none()
+        && f.requires.is_empty()
+        && f.ensures.is_empty()
+        && scalar(f.ret)
+        && f.params.iter().chain(&f.locals).all(|t| scalar(*t))
+        && numbers(&f.body, me, &mut statements)
+        && statements <= INLINE_BODY
     {
         return true;
     }

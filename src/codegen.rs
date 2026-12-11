@@ -284,6 +284,9 @@ pub const TASK_DEADLINE: u32 = 56;
 /// one), and what [`FAILURES`] was when it last did.
 const TASK_BUDGET: u32 = 52;
 const TASK_SEEN: u32 = 64;
+/// An i32: the log level of the thread that spawned it (SPEC §6.1), which
+/// the task starts with, in a module that logs.
+const TASK_LOG: u32 = 68;
 const TASK_ARGS: u32 = 72;
 /// A school walks its list at least once in this many spawns.
 const PRUNE_EVERY: i32 = 16;
@@ -376,6 +379,9 @@ pub const DEBUG_EXPORT: &str = "ayu_debug";
 /// the last global. No import and no capability: a function that reads it
 /// stays pure.
 pub const HASH_SEED_EXPORT: &str = "ayu_hash_seed";
+/// The log level outside every call of a function that says `Log`: above
+/// every level, so nothing is written (SPEC §6.1).
+const LOG_NONE: i32 = 4;
 /// The hash seed of an instance the host has not set: any value works, as
 /// nothing the program computes depends on it, and it is not 0, so that a
 /// hash that multiplies by it does not lose its input.
@@ -730,6 +736,18 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             + if bench.is_some() { 3 } else { 0 }
             + u32::from(debug.is_some())
     });
+    // The level from which the task writes logs (SPEC §6.1), after that, if
+    // code logs or says `Log`: 4 (none) until a function that says `Log`
+    // is called.
+    let log_global = live_funcs()
+        .any(|f| f.log_level.is_some() || reads_log_level(f))
+        .then(|| {
+            task_global(options.trace)
+                + if threaded { 2 } else { 0 }
+                + if bench.is_some() { 3 } else { 0 }
+                + u32::from(debug.is_some())
+                + u32::from(hash_seed.is_some())
+        });
     // `extern` functions (§10.1): one import each, called from the
     // function in place of a body.
     let mut extern_imports: HashMap<usize, u32> = HashMap::new();
@@ -852,12 +870,17 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         .iter()
         .map(|f| f.borrowed.iter().take(f.params.len()).copied().collect())
         .collect();
-    // With trace points every call is a span, so none is left out.
+    // With trace points every call is a span, so none is left out; nor is a
+    // function that says `Log`, whose call sets the log level.
     let inline: Vec<bool> = program
         .funcs
         .iter()
         .enumerate()
-        .map(|(i, f)| !options.trace && inlinable(f, i, unboxed[i]))
+        .map(|(i, f)| {
+            !options.trace
+                && (f.log_level.is_none() || log_global.is_none())
+                && inlinable(f, i, unboxed[i])
+        })
         .collect();
     // The types of the blocks that hold such a body where it returns
     // without a cell: no parameters, and the tag and one or two fields.
@@ -940,6 +963,8 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         bench,
         debug,
         hash_seed,
+        log_global,
+        log_scope: None,
         types: &program.types,
         import_count,
         alloc_index,
@@ -1139,6 +1164,12 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         // The object a reference is added to, where that is written out.
         let dup_scratch = wasm_params as u32 + locals.iter().map(|(n, _)| n).sum::<u32>();
         locals.push((1, ValType::I32));
+        // A function that says `Log`: where its caller's log level waits.
+        let log_scope = log_global.and(f.log_level).map(|level| {
+            let saved = wasm_params as u32 + locals.iter().map(|(n, _)| n).sum::<u32>();
+            locals.push((1, ValType::I32));
+            (saved, level)
+        });
         let owners = &all_owners[i];
         let fn_site = if trace.is_some() {
             sites.push(Site {
@@ -1187,6 +1218,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             closures: known.closures.get(i),
             called: called.map(|(k, c)| (k, import_count + c as u32)),
             called_fn: called.map(|(_, c)| c),
+            log_scope,
             ..base
         };
         // `map` over Floats with a closure of Float arithmetic: two
@@ -1209,6 +1241,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         {
             let mut sink = func.instructions();
             ctx.trace_point(&mut sink, true);
+            ctx.log_enter(&mut sink);
             ctx.why_enter(&mut sink, f);
             for (site, cond) in &f.requires {
                 ctx.check(&mut sink, *site, cond);
@@ -1274,6 +1307,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
                     // The outer function traces the call; returns in the body must not.
                     let ctx = Ctx {
                         fn_site: 0,
+                        log_scope: None,
                         why: ctx.why.map(|w| WhyCtx { exit: false, ..w }),
                         ..ctx
                     };
@@ -1291,6 +1325,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             }
             if !unboxed[i] {
                 ctx.drop_owners(&mut sink);
+                ctx.log_leave(&mut sink);
                 ctx.trace_point(&mut sink, false);
                 ctx.why_exit(&mut sink);
             }
@@ -1726,6 +1761,16 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             &ConstExpr::i64_const(DEFAULT_HASH_SEED),
         );
         exports.export(HASH_SEED_EXPORT, ExportKind::Global, g);
+    }
+    if log_global.is_some() {
+        globals.global(
+            GlobalType {
+                val_type: ValType::I32,
+                mutable: true,
+                shared: false,
+            },
+            &ConstExpr::i32_const(LOG_NONE),
+        );
     }
     exports.export("ayu_fail", ExportKind::Global, FAIL_SITE);
     exports.export("ayu_fail_left", ExportKind::Global, FAIL_VALUES[0]);
@@ -3988,6 +4033,11 @@ struct Ctx<'a> {
     debug: Option<u32>,
     /// The global `ayu_hash_seed`, in a module that reads it.
     hash_seed: Option<u32>,
+    /// The task's log level (`log_level()`), in a module that logs.
+    log_global: Option<u32>,
+    /// In a function that says `Log`: the local that keeps its caller's
+    /// level, which every way out puts back, and its own level.
+    log_scope: Option<(u32, u8)>,
     /// Inside a `match` arm that may reuse its scrutinee: the reuse local and
     /// the size of an object that fits in its memory.
     reuse: Option<(u32, u32)>,
@@ -4442,6 +4492,10 @@ impl Ctx<'_> {
                 .i64_load(mem(TASK_DEADLINE, 3))
                 .global_set(self.deadline_global());
         }
+        if let Some(g) = self.log_global {
+            // It logs as the call that spawned it would.
+            s.local_get(task).i32_load(mem(TASK_LOG, 2)).global_set(g);
+        }
         // A failure in the task is caught here and recorded for `join`.
         s.block(BlockType::Empty);
         s.try_table(
@@ -4516,6 +4570,36 @@ impl Ctx<'_> {
     fn drop_task_ref(&self, s: &mut InstructionSink<'_>, task: u32) {
         if let Some(d) = self.rc.and_then(|r| r.task_drop_index()) {
             s.local_get(task).call(d);
+        }
+    }
+
+    /// In a function that says `Log`: keeps the caller's log level and
+    /// narrows it to the function's (SPEC §6.1). Outside every such call the
+    /// level is [`LOG_NONE`], and the first one sets its own; inside one, a
+    /// call never widens what its caller writes.
+    fn log_enter(&self, s: &mut InstructionSink<'_>) {
+        let (Some(g), Some((saved, level))) = (self.log_global, self.log_scope) else {
+            return;
+        };
+        let level = i32::from(level);
+        s.global_get(g).local_set(saved);
+        // The function's level where there was none, else the higher.
+        s.i32_const(level);
+        s.local_get(saved)
+            .i32_const(level)
+            .local_get(saved)
+            .i32_const(level)
+            .i32_gt_s()
+            .select();
+        s.local_get(saved).i32_const(LOG_NONE).i32_eq().select();
+        s.global_set(g);
+    }
+
+    /// Puts back the caller's log level, on a way out of a function that
+    /// says `Log`. Leaves the operand stack as it was.
+    fn log_leave(&self, s: &mut InstructionSink<'_>) {
+        if let (Some(g), Some((saved, _))) = (self.log_global, self.log_scope) {
+            s.local_get(saved).global_set(g);
         }
     }
 
@@ -7389,6 +7473,9 @@ impl Ctx<'_> {
                         .global_get(self.deadline_global())
                         .i64_store(mem(TASK_DEADLINE, 3));
                 }
+                if let Some(g) = self.log_global {
+                    s.local_get(tmp).global_get(g).i32_store(mem(TASK_LOG, 2));
+                }
                 s.local_get(tmp)
                     .i32_const(case as i32)
                     .i32_store(mem(TASK_CASE, 2));
@@ -7943,6 +8030,10 @@ impl Ctx<'_> {
             TExprKind::HashSeed => {
                 s.global_get(self.hash_seed.expect("the module has the hash seed"));
             }
+            TExprKind::LogLevel => {
+                s.global_get(self.log_global.expect("the module has the log level"))
+                    .i64_extend_i32_s();
+            }
             TExprKind::Cancelled(idle) => {
                 if self.threaded {
                     // A loop that only checks `cancelled()` must let the
@@ -8063,6 +8154,7 @@ impl Ctx<'_> {
                     self.end_school(s, self.scratch, ty);
                 }
                 self.drop_owners(s);
+                self.log_leave(s);
                 self.trace_point(s, false);
                 if self.why.is_some_and(|w| w.exit) {
                     self.why_exit(s);
@@ -8872,6 +8964,7 @@ impl Ctx<'_> {
                     }
                     (None, _) => {
                         self.drop_owners(s);
+                        self.log_leave(s);
                         self.trace_point(s, false);
                         s.return_();
                     }
@@ -9868,6 +9961,7 @@ fn uses_builtin(e: &TExpr, b: Builtin) -> bool {
         | TExprKind::Cancelled(_)
         | TExprKind::DebugOutput
         | TExprKind::HashSeed
+        | TExprKind::LogLevel
         | TExprKind::Hole(_) => false,
         TExprKind::SetLocal(_, x)
         | TExprKind::Unary(_, x)
@@ -9932,6 +10026,16 @@ fn reads_debug(e: &TExpr) -> bool {
     let mut found = matches!(e.kind, TExprKind::DebugOutput);
     crate::typeck::for_each_child_ref(e, &mut |c| found = found || reads_debug(c));
     found
+}
+
+/// Whether `f` reads the task's log level (`log_level()`).
+fn reads_log_level(f: &TFunc) -> bool {
+    fn reads(e: &TExpr) -> bool {
+        let mut found = matches!(e.kind, TExprKind::LogLevel);
+        crate::typeck::for_each_child_ref(e, &mut |c| found = found || reads(c));
+        found
+    }
+    reads(&f.body)
 }
 
 /// Whether `f` reads the run's hash seed (`hash_seed()`), in its body or

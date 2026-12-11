@@ -1252,6 +1252,10 @@ pub struct TFunc {
     pub ready: bool,
     /// Defined in the prelude.
     pub prelude: bool,
+    /// The level from which logs are written in a call of it, if it says
+    /// `Log` (`with Log[Warn]` is 2): a call narrows what its caller
+    /// writes, and never widens it (SPEC §6.1). `None` leaves it as it is.
+    pub log_level: Option<u8>,
     /// The package it is written in: `""` for the main package, an import
     /// path for another (a closure's is its function's). Which code it is
     /// decides the limits a `Net` or `Fs` call is held to (`owners`).
@@ -1626,6 +1630,11 @@ pub enum TExprKind {
     /// to place its keys, so that a client choosing keys cannot make them
     /// collide; what the program computes never depends on it.
     HashSeed,
+    /// `log_level()` (prelude only): the level from which the current call
+    /// writes logs, 0 (debug) to 3 (error), or 4 outside every call of a
+    /// function that says `Log` (SPEC §6.1). A task's own, which `spawn`
+    /// passes on.
+    LogLevel,
     /// Fails with `site` unless `cond` holds. `values` are reported with the
     /// failure (the two sides of `assert_eq`).
     Assert {
@@ -2211,6 +2220,22 @@ fn resolve_effect(
     if let Some(i) = effect_params.iter().position(|p| p == name) {
         return Ok(Effects::var(i));
     }
+    // `Log[Warn]`: the level is the function's (`log_level`).
+    if let Some((base, arg)) = name.strip_suffix(']').and_then(|n| n.split_once('[')) {
+        if base != "Log" {
+            return Err(CompileError::new(
+                span,
+                format!("'{base}' takes no argument: only `Log` does, a level (`Log[Warn]`)"),
+            ));
+        }
+        if log_level_of(arg).is_none() {
+            return Err(CompileError::new(
+                span,
+                format!("'{arg}' is not a level of `Log`: write Debug, Info, Warn or Error"),
+            ));
+        }
+        return Ok(Effects::one(Effect::Log));
+    }
     if let Some(e) = find_capability(pkg, name) {
         return Ok(e);
     }
@@ -2241,6 +2266,30 @@ fn resolve_effect(
             ))
         }
     }
+}
+
+/// A level of `Log[...]`, as `log_write` numbers them.
+fn log_level_of(name: &str) -> Option<u8> {
+    match name {
+        "Debug" => Some(0),
+        "Info" => Some(1),
+        "Warn" => Some(2),
+        "Error" => Some(3),
+        _ => None,
+    }
+}
+
+/// The level from which logs are written in a call of a function with these
+/// capabilities (`with Log` is 0, every level; `with Log[Warn]` is 2), or
+/// `None` without `Log`: a log is written only in such a call (SPEC §6.1).
+pub fn declared_log_level(effects: &[(String, Span)]) -> Option<u8> {
+    effects.iter().find_map(|(n, _)| match n.as_str() {
+        "Log" => Some(0),
+        n => n
+            .strip_prefix("Log[")
+            .and_then(|r| r.strip_suffix(']'))
+            .and_then(log_level_of),
+    })
 }
 
 fn param_tys(types: &mut Types, n: usize) -> Vec<Ty> {
@@ -2567,7 +2616,14 @@ pub fn builtin_names() -> Vec<&'static str> {
     let mut names: Vec<&str> = Builtin::ALL
         .iter()
         .map(|b| b.source_name())
-        .chain(["assert", "assert_eq", "chan", "cancelled", "hash_seed"])
+        .chain([
+            "assert",
+            "assert_eq",
+            "chan",
+            "cancelled",
+            "hash_seed",
+            "log_level",
+        ])
         // Not names a program could write (`school(deadline:)`).
         .filter(|n| n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
         .collect();
@@ -3787,6 +3843,7 @@ pub fn for_each_child(e: &mut TExpr, f: &mut dyn FnMut(&mut TExpr)) {
         | TExprKind::Cancelled(_)
         | TExprKind::DebugOutput
         | TExprKind::HashSeed
+        | TExprKind::LogLevel
         | TExprKind::Hole(_) => {}
         TExprKind::SetLocal(_, x)
         | TExprKind::Unary(_, x)
@@ -3912,6 +3969,7 @@ pub fn for_each_child_ref<'a>(e: &'a TExpr, f: &mut dyn FnMut(&'a TExpr)) {
         | TExprKind::Cancelled(_)
         | TExprKind::DebugOutput
         | TExprKind::HashSeed
+        | TExprKind::LogLevel
         | TExprKind::Hole(_) => {}
         TExprKind::SetLocal(_, x)
         | TExprKind::Unary(_, x)
@@ -4582,6 +4640,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 params,
                 param_names: Vec::new(),
                 prelude: self.decl.prelude,
+                log_level: None,
                 package: self.decl.package.clone(),
                 ret: self.zonk(c.ret),
                 effects: c.effects,
@@ -4715,6 +4774,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             allow: self.decl.allowed().map(String::from).collect(),
             ready: self.decl.attrs.iter().any(|a| a.name == "health"),
             prelude: self.decl.prelude,
+            log_level: declared_log_level(&self.decl.effects),
             package: self.decl.package.clone(),
             ret: self.cur.ret,
             effects: self.effects,
@@ -8600,13 +8660,27 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     }
                     let params = self.builtin_params(b);
                     let args = self.args(name, &params, args, span)?;
-                    self.require(b.effect().map_or(Effects::NONE, Effects::one), name, span)?;
+                    // A log is written from any function, and only in a
+                    // call of one that says `Log` (`log_level()`, SPEC §6.1).
+                    if b != Builtin::LogWrite {
+                        self.require(b.effect().map_or(Effects::NONE, Effects::one), name, span)?;
+                    }
                     let call = TExpr {
                         kind: TExprKind::Call(Callee::Builtin(b), args),
                         ty: b.ret(),
                         span,
                     };
                     return Ok(self.net_result(b, call, span));
+                } else if name == "log_level" {
+                    // The level from which this call writes logs (4: none).
+                    if !self.decl.prelude {
+                        return self.err(
+                            span,
+                            "'log_level' is the prelude's: log_info and the others read it, to write a log only in a call of a function that says `Log`",
+                        );
+                    }
+                    self.args(name, &[], args, span)?;
+                    (TExprKind::LogLevel, Types::INT)
                 } else if name == "hash_seed" {
                     // Only a `Map` reads it, to place its keys: a result
                     // that depended on it would differ from run to run.

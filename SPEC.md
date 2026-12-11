@@ -2172,13 +2172,34 @@ Rules:
   type is 0. A failure (a trap, a broken contract) is 1. `ayu run file.ayu f` runs
   another function and prints its result as `=> n`. *(later)* `exit(code)`, to end from
   anywhere, if returning the status from `main` proves too far.
-  - `Log`: `log_debug`, `log_info`, `log_warn` and `log_error`, each taking a `t"..."`
-    literal (§12.7, structured logs). Logs are a capability of their own, not `Stdio`, so
-    `ayu caps` shows which functions log, a pure function cannot, and a dependency that
-    logs says so in its capability budget (§13.2). Also `set_tracing`,
-    `set_trace_sampling` and `tracing`, which turn the run's tracing on and off and read
-    it (§12.7): what leaves the process about the program is the program's to decide, in
-    the functions whose signatures say `Log`.
+  - `Log`: where logs are written. Any function may call `log_debug`, `log_info`,
+    `log_warn` and `log_error` (§12.7, structured logs), a library's and a pure one's as
+    well, as a Go or Rust library logs without asking its callers. The line is written
+    only while a function whose signature says `Log` is running (in its body, the
+    functions it calls and the tasks it spawns), and is dropped anywhere else. So a
+    program without `Log` in `main` writes no log at all, a library logs without changing
+    its callers' signatures, and `ayu caps` shows the functions where logs leave the
+    process. `Log[Warn]` writes only warnings and errors from the calls below it
+    (`Debug < Info < Warn < Error`; plain `Log` writes every level). A call narrows what
+    its caller writes and never widens it, so a wrapper quiets a noisy library for good:
+
+    ```ayu
+    // A library's: it logs, and says nothing about it in its signature.
+    fn parse_all(lines: List[String]) -> Int {
+      log_info(t"parsing ${lines.len()} lines")
+      lines.len()
+    }
+
+    // The program's: `parse_all`'s info is dropped here, its errors written.
+    fn load(lines: List[String]) -> Int with Log[Error] = parse_all(lines)
+    ```
+
+    Levels are a threshold, not a set: there is no "debug and errors only". A function
+    that says `Log` needs its caller to say it too, as any capability does, so whether a
+    program logs is in `main`'s signature. Also `set_tracing`, `set_trace_sampling` and
+    `tracing`, which turn the run's tracing on and off and read it (§12.7): what leaves
+    the process about the program is the program's to decide, in the functions whose
+    signatures say `Log`. Only `Log` takes an argument: `Stdio[Warn]` is an error.
   - `Fs`: `read_file(path) -> Result[String, String]` (UTF-8 text),
     `write_file(path, text) -> Result[(), String]`, `file_exists(path)`, and
     `read_dir(path) -> Result[Array[String], String]`: the names in a directory, files and
@@ -2436,7 +2457,7 @@ ecdsa_p256_verify_sha256 env_arg env_list
 env_lookup env_take eprint error failed file_exists fs_append fs_chunk fs_commit fs_create
 fs_list fs_range fs_read fs_stat fs_take fs_take_bytes fs_write hash_seed http_begin
 http_chunk http_close http_finish http_open http_range http_send http_take http_write
-is_open listen listen_on log_write monotonic_ns now_ns port print process_run process_take
+is_open listen listen_on log_level log_write monotonic_ns now_ns port print process_run process_take
 random_bits read read_bytes rsa_sign rsa_verify_sha256 secure_bits set_deadline
 signal_cancel_on_stop signal_close signal_listen signal_next sleep stdin_read stdin_take
 stdio_is_terminal tls_accept trace_enable trace_flags trace_ratio trace_sample
@@ -6767,7 +6788,9 @@ fn sign_in(user: User, ip: String) with Log {
 ```
 
 - **The functions.** `log_debug`, `log_info`, `log_warn` and `log_error`, from the prelude,
-  each take a `LogMessage` and need the capability `Log` (§6.1). A `LogMessage` is made only
+  each take a `LogMessage`. Any function may call them, and the line is written only under
+  a function whose signature says `Log`, at its level or above (`Log[Warn]`, §6.1). A
+  `LogMessage` is made only
   by a literal, so a String is a type error (`expected LogMessage, found String`), and so is
   a value made from one: the template is always text the program wrote.
 - **The line** is one JSON object on standard output, with, in order: `time` (RFC 3339 in
@@ -6808,7 +6831,9 @@ fn sign_in(user: User, ip: String) with Log {
   instead, in the message and in its attribute; its name and its provenance are as in a
   release run.
 - **Levels.** `AYU_LOG_LEVEL` (`debug`, `info`, `warn` or `error`, in any case) is the
-  least level written; `info` by default, and for a value it does not know.
+  least level the host writes; `info` by default, and for a value it does not know. It
+  narrows what `Log[...]` lets through and never widens it: a line is written when its
+  level is at least both.
 - **For people.** `AYU_LOG_FORMAT=text` writes `2026-12-06T09:30:00.123Z INFO  user 42
   signed in from 10.0.0.1`, with the trace's ids after the message when there are any.
   JSON stays the default when standard output is a terminal: the bytes a program writes do

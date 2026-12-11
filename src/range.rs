@@ -1311,6 +1311,13 @@ fn wrapping(op: NumOp, xs: &[Iv]) -> Iv {
         (NumOp::CountOnes | NumOp::LeadingZeros | NumOp::TrailingZeros, _) => {
             return Iv { lo: 0, hi: 64 };
         }
+        // A 32-bit word, unsigned.
+        (NumOp::RotateRight32 | NumOp::RotateLeft32, _) => {
+            return Iv {
+                lo: 0,
+                hi: u32::MAX as i64,
+            };
+        }
         _ => {}
     }
     let range = match (op, xs) {

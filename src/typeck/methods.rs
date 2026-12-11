@@ -244,6 +244,18 @@ const METHODS: &[Method] = &[
     ),
     m(
         R::Int,
+        "rotate_right32",
+        "rotate_right32(n)",
+        Op::Num(NumOp::RotateRight32, INT, Types::INT),
+    ),
+    m(
+        R::Int,
+        "rotate_left32",
+        "rotate_left32(n)",
+        Op::Num(NumOp::RotateLeft32, INT, Types::INT),
+    ),
+    m(
+        R::Int,
         "count_ones",
         "count_ones()",
         Op::Num(NumOp::CountOnes, &[], Types::INT),

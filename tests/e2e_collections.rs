@@ -1635,7 +1635,7 @@ fn method_errors_list_every_method() {
         ),
         (
             "1.foo()",
-            "it has to_float(), to_float32(), wrapping_add(b), wrapping_sub(b), wrapping_mul(b), wrapping_neg(), bit_and(b), bit_or(b), bit_xor(b), bit_not(), shift_left(n), shift_right(n), shift_right_unsigned(n), count_ones(), leading_zeros(), trailing_zeros(), abs(), checked_add(b), checked_sub(b), checked_mul(b), to_char() and to_string()",
+            "it has to_float(), to_float32(), wrapping_add(b), wrapping_sub(b), wrapping_mul(b), wrapping_neg(), bit_and(b), bit_or(b), bit_xor(b), bit_not(), shift_left(n), shift_right(n), shift_right_unsigned(n), rotate_right32(n), rotate_left32(n), count_ones(), leading_zeros(), trailing_zeros(), abs(), checked_add(b), checked_sub(b), checked_mul(b), to_char() and to_string()",
         ),
         (
             "\"a\".to_bytes().foo()",

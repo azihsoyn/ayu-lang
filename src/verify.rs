@@ -2974,6 +2974,20 @@ impl<'p> Cx<'p> {
                 format!("(div (mod {x} 18446744073709551616) {})", 1u128 << k)
             }
             (NumOp::ShiftRightUnsigned, _) => shift("bvlshr"),
+            // The low 32 bits rotated by the amount's low 5 bits (a shift
+            // by 32 is 0 here, so an amount of 0 keeps the word).
+            (NumOp::RotateRight32 | NumOp::RotateLeft32, _) => {
+                let w = format!("((_ extract 31 0) {})", b(0));
+                let a = format!("(bvand ((_ extract 31 0) {}) #x0000001f)", b(1));
+                let (to, back) = if op == NumOp::RotateRight32 {
+                    ("bvlshr", "bvshl")
+                } else {
+                    ("bvshl", "bvlshr")
+                };
+                format!(
+                    "(bits.int ((_ zero_extend 32) (bvor ({to} {w} {a}) ({back} {w} (bvsub #x00000020 {a})))))"
+                )
+            }
             (NumOp::CountOnes, _) => format!("(bits.ones {})", b(0)),
             (NumOp::LeadingZeros, _) => format!("(bits.clz {})", b(0)),
             _ => format!("(bits.ctz {})", b(0)),
@@ -2999,6 +3013,9 @@ impl<'p> Cx<'p> {
             NumOp::ShiftRight | NumOp::ShiftRightUnsigned => {
                 self.facts
                     .push(format!("(=> (>= {x} 0) {})", range("0", x)));
+            }
+            NumOp::RotateRight32 | NumOp::RotateLeft32 => {
+                self.facts.push(range("0", "4294967295"));
             }
             // A shift left by a number written in the code that does not
             // reach the sign bit is a product.

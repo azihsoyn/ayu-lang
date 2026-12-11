@@ -6590,6 +6590,19 @@ impl Ctx<'_> {
                     NumOp::ShiftLeft => s.i64_shl(),
                     NumOp::ShiftRight => s.i64_shr_s(),
                     NumOp::ShiftRightUnsigned => s.i64_shr_u(),
+                    // One 32-bit rotation, which takes its amount modulo 32
+                    // as Ayu does: the word and the amount are the low 32
+                    // bits of each.
+                    NumOp::RotateRight32 | NumOp::RotateLeft32 => {
+                        let n = self.rc_scratch + 3;
+                        s.local_set(n).i32_wrap_i64().local_get(n).i32_wrap_i64();
+                        if *op == NumOp::RotateRight32 {
+                            s.i32_rotr()
+                        } else {
+                            s.i32_rotl()
+                        }
+                        .i64_extend_i32_u()
+                    }
                     NumOp::CountOnes => s.i64_popcnt(),
                     NumOp::LeadingZeros => s.i64_clz(),
                     NumOp::TrailingZeros => s.i64_ctz(),

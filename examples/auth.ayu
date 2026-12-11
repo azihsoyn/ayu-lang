@@ -1,4 +1,5 @@
-// std/auth: JSON Web Tokens signed with RS256, checked and made.
+// std/auth: JSON Web Tokens signed with RS256 or ES256, checked, and made
+// with RS256.
 //
 //   ayu run examples/auth.ayu
 //   ayu test examples/auth.ayu
@@ -78,8 +79,8 @@ test "a token Node signed, and one signed here, check" {
 }
 
 test "alg none, HS256 with the public key as its secret, and crit are refused" {
-  assert_eq(check(none_token()), "Algorithm: a token signed with an algorithm other than RS256")
-  assert_eq(check(hs256_token()), "Algorithm: a token signed with an algorithm other than RS256")
+  assert_eq(check(none_token()), "Algorithm: a token signed with an algorithm other than RS256 and ES256")
+  assert_eq(check(hs256_token()), "Algorithm: a token signed with an algorithm other than RS256 and ES256")
   assert_eq(check(crit_token()), "Algorithm: a token whose header has crit, of extensions that are not read")
 }
 
@@ -178,7 +179,8 @@ test "a header with a field written twice is refused" {
 
 test "a JWK Set: keys of other types and uses are passed over" {
   let set = "{\"keys\": [" +
-    "{\"kty\": \"EC\", \"kid\": \"e\", \"crv\": \"P-256\", \"x\": \"AA\", \"y\": \"AA\"}," +
+    "{\"kty\": \"EC\", \"kid\": \"e\", \"crv\": \"P-384\", \"x\": \"AA\", \"y\": \"AA\"}," +
+    "{\"kty\": \"OKP\", \"kid\": \"o\", \"crv\": \"Ed25519\", \"x\": \"AA\"}," +
     "{\"kty\": \"RSA\", \"kid\": \"enc\", \"use\": \"enc\", \"n\": \"AQAB\", \"e\": \"AQAB\"}," +
     "{\"kty\": \"RSA\", \"kid\": \"k1\", \"use\": \"sig\", \"alg\": \"RS256\", \"n\": \"${jwk_n()}\", \"e\": \"AQAB\"}]}"
   match auth.jwks(set) {
@@ -192,7 +194,7 @@ test "a JWK Set: keys of other types and uses are passed over" {
     }
   }
   assert_eq(fail("{\"keys\": [{\"kty\": \"RSA\", \"n\": \"AQAB\", \"e\": \"AQAB\"}]}"), "a key of a JWK Set: an RSA key of 17 bits: keys of 2048 to 8192 bits are read")
-  assert_eq(fail("{\"keys\": []}"), "a JWK Set with no RSA key for RS256")
+  assert_eq(fail("{\"keys\": []}"), "a JWK Set with no RSA key for RS256 and no EC key of P-256 for ES256")
 }
 
 test "certificates by id, as Google publishes them" {
@@ -442,3 +444,79 @@ fn duplicate_token() -> String =
     "XvjeQuf4dXgajWQxLi9YgbF7K_qFXSLLrnln67KjRv8Zc7e0-JGIWXdLX1WOvvT2" +
     "2G4cIcNo8I3X8U0N3K0h_Rj8UdGuqemw4QWez6EDzpbWemwbqINFYpObnbTB1Wj_" +
     "ZhzrodipCQmJyDfXNHVTVOkF8n5RlhSMlZa2nmKotg"
+
+// An EC key of P-256 and tokens it signed (ES256), made with the crypto of
+// Node: the signature as JWS writes it, r and s, and in DER, which JWS does
+// not use.
+fn ec_pem() -> String =
+  [
+    "-----BEGIN PUBLIC KEY-----",
+    "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEXTP5ypYTZSaSOffV9OAguCvRCVps",
+    "hVzo2L3OhCrEDzm89l3bq4HyuZuKj+0CqVi3AhVb7bNvtFKwq2mW7vif/Q==",
+    "-----END PUBLIC KEY-----",
+  ].join("\n")
+
+fn ec_x() -> String = "XTP5ypYTZSaSOffV9OAguCvRCVpshVzo2L3OhCrEDzk"
+
+fn ec_y() -> String = "vPZd26uB8rmbio_tAqlYtwIVW-2zb7RSsKtplu74n_0"
+
+fn es_token() -> String = "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6ImUxIn0.eyJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwiYXVkIjpbImF5dS10ZXN0Il0sInN1YiI6InVzZXItMiIsIm5hbWUiOiJBeXUiLCJpYXQiOjE3NjUwMDAwMDAsImV4cCI6MTc2NTAwMzYwMH0.iuICAwNrTPbgH9dwwQ51zqGwaiqYym23ff8QVWa5ZNA7424o8rttMV_MNI8q3XJcb_L1yuYQAfoPJwIq8rt0Zg"
+
+fn es_der_token() -> String = "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6ImUxIn0.eyJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwiYXVkIjpbImF5dS10ZXN0Il0sInN1YiI6InVzZXItMiIsIm5hbWUiOiJBeXUiLCJpYXQiOjE3NjUwMDAwMDAsImV4cCI6MTc2NTAwMzYwMH0.MEQCIHtjX8Yo42QEtpq101dSrqcBXTMWabUrBoRBpauJYLsbAiBVFYLlGa3BSVKW7nep0K-r8mpQiLZHYMt0-AG3I8fpXw"
+
+fn ec_keys() -> auth.Keys = auth.ec_key("e1", ec_pem()).unwrap_or(keys())
+
+test "a token signed with ES256 checks with its EC key, from PEM or a JWK Set" {
+  assert_eq(check_at(es_token(), ec_keys(), now()), "user-2")
+  let set = "{\"keys\": [{\"kty\": \"EC\", \"kid\": \"e1\", \"use\": \"sig\", \"alg\": \"ES256\", \"crv\": \"P-256\", \"x\": \"${ec_x()}\", \"y\": \"${ec_y()}\"}," +
+    "{\"kty\": \"RSA\", \"kid\": \"k1\", \"n\": \"${jwk_n()}\", \"e\": \"AQAB\"}]}"
+  match auth.jwks(set) {
+    Ok(k) => {
+      assert_eq(k.len(), 2)
+      assert_eq(check_at(es_token(), k, now()), "user-2")
+      assert_eq(check_at(token(), k, now()), "user-1")
+    }
+    Err(_) => assert(false)
+  }
+}
+
+test "the key decides the algorithm, not the header" {
+  // An RS256 token whose kid is an EC key, and an ES256 one whose kid is an
+  // RSA key, are refused before their signatures are looked at.
+  let ec_as_k1 = auth.ec_key("k1", ec_pem()).unwrap_or(keys())
+  assert_eq(check_at(token(), ec_as_k1, now()), "Algorithm: a token whose alg is not that of its key")
+  let rsa_as_e1 = match rsa.public_key(certificate()) {
+    Ok(k) => auth.key("e1", k)
+    Err(_) => keys()
+  }
+  assert_eq(check_at(es_token(), rsa_as_e1, now()), "Algorithm: a token whose alg is not that of its key")
+}
+
+test "an ES256 signature that is changed, or in DER, does not check" {
+  assert_eq(check_at(es_der_token(), ec_keys(), now()), "Signature: a token whose signature does not check")
+  let parts = es_token().split(".")
+  let other = base64.encode_url("{\"iss\":\"https://issuer.example\",\"aud\":\"ayu-test\",\"sub\":\"admin\",\"name\":\"Ayu\",\"exp\":1765003600}".to_bytes())
+  assert_eq(check_at("${parts.at(0)}.${other}.${parts.at(2)}", ec_keys(), now()), "Signature: a token whose signature does not check")
+}
+
+test "the ES256 example of RFC 7515 checks, then is from another issuer" {
+  let set = "{\"keys\": [{\"kty\": \"EC\", \"crv\": \"P-256\", \"x\": \"f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU\", \"y\": \"x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0\"}]}"
+  let token = "eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiJqb2UiLA0KICJleHAiOjEzMDA4MTkzODAsDQogImh0dHA6Ly9leGFtcGxlLmNvbS9pc19yb290Ijp0cnVlfQ.DtEhU3ljbEg8L38VWAfUAqOyKAM6-Xx-F4GawxaepmXFCgfTjDxw5djxLa8ISlSApmWQxfKTUJqPP3-Kg6NU1Q"
+  match auth.jwks(set) {
+    Ok(k) => assert_eq(check_at(token, k, Time.unix(1300819000)), "Issuer: a token from another issuer")
+    Err(_) => assert(false)
+  }
+}
+
+test "an EC key that is not one of P-256 is refused" {
+  let fail = fn(r: Result[auth.Keys, auth.Error]) -> String {
+    match r {
+      Ok(_) => "ok"
+      Err(e) => "${e}"
+    }
+  }
+  assert_eq(fail(auth.ec_key("", public_key_pem())), "a PUBLIC KEY that is not an EC key of P-256")
+  assert_eq(fail(auth.ec_key("", certificate())), "an EC key is one PEM block of a PUBLIC KEY")
+  assert_eq(fail(auth.jwks("{\"keys\": [{\"kty\": \"EC\", \"crv\": \"P-256\", \"x\": \"AA\", \"y\": \"AA\"}]}")), "an EC key of a JWK Set whose x and y are not 32 bytes each")
+  assert_eq(fail(auth.jwks("{\"keys\": [{\"kty\": \"EC\", \"crv\": \"P-256\"}]}")), "an EC key of a JWK Set without x and y")
+}

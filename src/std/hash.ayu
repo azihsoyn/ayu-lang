@@ -228,8 +228,16 @@ fn absorb(state: Array[Int], src: Bytes, from: Int, to: Int, k: Array[Int]) -> A
       a = t1.wrapping_add(s0).wrapping_add(maj).bit_and(mask)
       t = t + 1
     }
-    s = s.set(0, (s.at(0) + a).bit_and(mask)).set(1, (s.at(1) + b).bit_and(mask)).set(2, (s.at(2) + c).bit_and(mask)).set(3, (s.at(3) + d).bit_and(mask))
-    s = s.set(4, (s.at(4) + e).bit_and(mask)).set(5, (s.at(5) + f).bit_and(mask)).set(6, (s.at(6) + g).bit_and(mask)).set(7, (s.at(7) + h).bit_and(mask))
+    // One `set` at a time: in a chain, the later ones read the `s` from
+    // before it, which keeps that alive, so the first `set` copied it.
+    s = s.set(0, (s.at(0) + a).bit_and(mask))
+    s = s.set(1, (s.at(1) + b).bit_and(mask))
+    s = s.set(2, (s.at(2) + c).bit_and(mask))
+    s = s.set(3, (s.at(3) + d).bit_and(mask))
+    s = s.set(4, (s.at(4) + e).bit_and(mask))
+    s = s.set(5, (s.at(5) + f).bit_and(mask))
+    s = s.set(6, (s.at(6) + g).bit_and(mask))
+    s = s.set(7, (s.at(7) + h).bit_and(mask))
     at = at + 64
   }
   s

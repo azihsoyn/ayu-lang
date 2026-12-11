@@ -9263,7 +9263,7 @@ fn allowed(list: Array[String], peer: String) -> Result[Bool, ip.Error] {
       something else too (a secret header, mutual TLS).
     - A rate limit keyed by the address treats `None` as one key of its own, or
       refuses, never as no limit.
-  *(later)* `Forwarded` (RFC 7239).
+  - `Forwarded` (RFC 7239) is not read (§16, "Decided against").
 - `examples/ip.ayu` tests each of the above. On 4,000 addresses it reads and writes
   what Go's `netip` does (after `Unmap`), and on 5,400 ranges and addresses it says
   what `Prefix.Contains` says.
@@ -11953,6 +11953,15 @@ an experimental flag first (§13.9), which is designed but not built either.
     loaded, with plugins.
 
 **Decided against, and why**
+
+- Reading `Forwarded` (RFC 7239) for a request's client (`req.client_ip`, §13.6): what
+  the load balancers in use document (AWS's, Google Cloud's, Cloudflare, CloudFront) is
+  that they write X-Forwarded-For; none says it writes `Forwarded` or removes one a
+  client sent. A header a proxy passes on as it came is the client's to write, so a
+  client behind one of them could name itself any address (`Forwarded: for=10.0.0.1`)
+  and pass a list of who may come in. Reading both and preferring one (Rack, Spring)
+  is that hole. If a header is ever to be chosen, it is one the proxy overwrites
+  (`CF-Connecting-IP`), read alone, with no other to fall back to.
 
 - Patching single functions of a running program (Erlang's hot code loading): a patch
   of one function cannot be checked against the rest of the program it lands in, so what

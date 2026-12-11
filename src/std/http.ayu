@@ -237,8 +237,9 @@ impl Request {
   // `[2001:db8::1]:443`): digits, and nothing else after it.
   //
   // `Forwarded` (RFC 7239) is not read: the load balancers in use promise
-  // to write X-Forwarded-For, not to write or remove it, and one that passes
-  // a client's on would let the client name itself.
+  // to write X-Forwarded-For, not to write `Forwarded` or remove a client's,
+  // and one that passes a client's on would let the client name itself
+  // (SPEC §16).
   pub fn client_ip(self, *, proxies: ip.Set) -> Option[ip.Addr] {
     let peer = match self.peer {
       Some(a) => a
@@ -399,6 +400,11 @@ fn forwarded_for(item: String) -> Option[ip.Addr] {
     let k = match item.find("]") {
       Some(k) => k
       None => return None
+    }
+    // Brackets hold IPv6 alone: `[1.2.3.4]` is not how an IPv4 address is
+    // written.
+    if item.substring(1, k).find(":").is_none() {
+      return None
     }
     let after = item.substring(k + 1, item.len())
     if after != "" && !(after.starts_with(":") && is_port(after.substring(1, after.len()))) {

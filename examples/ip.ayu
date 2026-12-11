@@ -166,6 +166,18 @@ test "the client's address, through the proxies a program trusts" {
   assert_eq(client(via("10.0.0.5", ["[2001:db8::1]junk"]), lb), "none")
   assert_eq(client(via("10.0.0.5", ["[2001:db8::1]:"]), lb), "none")
   assert_eq(client(via("10.0.0.5", ["[2001:db8::1]"]), lb), "2001:db8::1")
+  assert_eq(client(via("10.0.0.5", ["[1.2.3.4]:80"]), lb), "none")
+  assert_eq(client(via("10.0.0.5", ["198.51.100.9:65535"]), lb), "198.51.100.9")
+  assert_eq(client(via("10.0.0.5", ["198.51.100.9:65536"]), lb), "none")
+  // Read on past a header of proxies alone, to the one before it.
+  assert_eq(client(via("10.0.0.5", ["198.51.100.9", "10.1.2.3"]), lb), "198.51.100.9")
+  // An IPv4 address written as IPv6 is the IPv4 address: a proxy's is
+  // passed, and a client's is the client's.
+  assert_eq(client(via("10.0.0.5", ["198.51.100.9, ::ffff:10.1.2.3"]), lb), "198.51.100.9")
+  assert_eq(client(via("10.0.0.5", ["::ffff:198.51.100.9"]), lb), "198.51.100.9")
+  // The header's name, in any letters' case.
+  let shouted = via("10.0.0.5", []).with_header("X-FORWARDED-FOR", "198.51.100.9")
+  assert_eq(client(shouted, lb), "198.51.100.9")
   // An empty item where it was to be read: none.
   assert_eq(client(via("10.0.0.5", ["198.51.100.9,"]), lb), "none")
   // What the client wrote at the left is never read, however it is written:

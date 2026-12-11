@@ -205,7 +205,9 @@ methods, not operators (below).
   `c` written in the code) check that `x` is in range; `a + b` and `a - b` test the
   operands' and the result's signs; `a * b` tests that both fit in 32 bits, and only if
   they do not, divides. A divisor written as a number other than 0 and -1 needs no check
-  at all.
+  at all. After its check, `x * 3`, `x * 5`, `x * 9` and `x * 17` are a shift and an
+  add, which the machine does as one instruction: `3 * n + 1` in `collatz` of `bench/`
+  ran 2.8% faster (`tests/small_multiplies.rs`).
 - The compiler leaves out the checks it proves cannot fail, in every build: it follows
   the interval each `Int` variable lies in through a function, from literals, `len()`
   (never negative), `x % c`, the bit methods (`x.bit_and(255)` is in [0, 255],

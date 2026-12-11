@@ -362,10 +362,24 @@ fn scan_char(src: String, b: Bytes, i: Int, line: Int, col: Int) -> Result[(Int,
 // Whether the line from byte `i` continues the expression before it: it
 // starts with `|>`, with `.name` (a method call), or with `&&` or `||`,
 // which cannot start an expression.
+// A line that holds only a comment is passed over: a comment may stand
+// between the steps.
 fn continues(b: Bytes, i0: Int) -> Bool {
   var i = i0
   while at(b, i) == 32 || at(b, i) == 9 || at(b, i) == 13 {
     i = i + 1
+  }
+  while at(b, i) == code('/') && at(b, i + 1) == code('/') {
+    while i < b.len() && at(b, i) != 10 {
+      i = i + 1
+    }
+    if i >= b.len() {
+      return false
+    }
+    i = i + 1
+    while at(b, i) == 32 || at(b, i) == 9 || at(b, i) == 13 {
+      i = i + 1
+    }
   }
   let c = at(b, i)
   let pipe = c == code('|') && at(b, i + 1) == code('>')

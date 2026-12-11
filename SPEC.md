@@ -106,7 +106,8 @@ down even when it is convenient.
     `|>`, ...), `=`, `->`, `=>`, `,`, `.` or an opening bracket;
   - it is inside `( )`, `[ ]` or a `${ }`, where newlines are ignored;
   - the next line starts with `|>`, with `.name` (a method call or a field), or with `&&`
-    or `||`, which cannot start an expression;
+    or `||`, which cannot start an expression; lines that hold only a comment between
+    them are passed over, so a comment may stand between the steps of a chain;
   - in a function's header, the next line starts with `with`, `requires`, `ensures`,
     `same as` or `cost` followed by a name or a number (§7.1), `=` or, after a clause,
     the body's `{`; in a `while` loop's, with `invariant`, `decreases` or, after one,

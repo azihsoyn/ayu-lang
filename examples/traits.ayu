@@ -1,4 +1,5 @@
-// Traits: `ayu run examples/traits.ayu`.
+// Traits: `impl Eq`, `Ord` and `Show` make `==`, `<` and sorting, and "${...}" work on a type.
+//   ayu run examples/traits.ayu
 //
 // `impl Eq` makes `==` work on a type, `impl Ord` makes `<` work (and with it
 // sorting), and `impl Show` lets a value appear in "${...}". The standard

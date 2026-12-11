@@ -1,5 +1,6 @@
-// Packages: `ayu run examples/packages/main.ayu`. Each import names a
-// directory of the project (the one with ayu.toml); `as` renames it.
+// Packages: each import names a directory of the project (the one with
+// ayu.toml), and `as` renames it.
+//   ayu run examples/packages/main.ayu
 import "geometry"
 import "util/text" as t
 

@@ -1,4 +1,5 @@
-// Counts words with a `Map`: `ayu run examples/words.ayu`.
+// Counts words with a `Map`, and groups them by count.
+//   ayu run examples/words.ayu
 //
 // A Map is a value: `insert` and `remove` return a new map and leave the old
 // one as it was. Its keys may be of any type that implements `Ord`, and walks

@@ -1042,10 +1042,10 @@ impl Gen {
                 }
                 LetKind::TopK { src, cmp, k } => {
                     make.push_str(&format!(
-                        "let ayu_sorted_{name} = html.s_from(ayu_f_{src}.sort_by(ayu_hole({cmp})))\n let {name} = html.s_take(ayu_sorted_{name}, ayu_hole({k}))\n "
+                        "let ayu_sorted_{name} = html.s_lazy(ayu_f_{src})\n let {name} = html.top_k(ayu_f_{src}, ayu_hole({k}), ayu_hole({cmp}))\n "
                     ));
                     step.push_str(&format!(
-                        "let ayu_sorted_{name} = html.d_sorted(ayu_o_ayu_sorted_{name}, ayu_f_{src}, ayu_hole({cmp}))\n let {name} = html.s_take(ayu_sorted_{name}, ayu_hole({k}))\n "
+                        "let ayu_sorted_{name} = match html.d_sorted(ayu_o_ayu_sorted_{name}, ayu_f_{src}, ayu_hole({cmp})) {{\n Some(ayu_s) => ayu_s\n None => return ayu_env_make({st})\n }}\n let {name} = html.s_take(ayu_sorted_{name}, ayu_hole({k}))\n "
                     ));
                 }
                 LetKind::Other { hole } => {

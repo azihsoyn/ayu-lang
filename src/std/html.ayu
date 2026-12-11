@@ -2107,6 +2107,39 @@ pub fn d_sort_by[T: Eq, e](sorted: Array[T], d: Delta[T], cmp: fn(T, T) -> Int w
 // (which the last environment still holds).
 pub struct Sorted[T] {
   runs: Array[Array[T]]
+  // The list not sorted yet: it is sorted the first time a change needs
+  // it (a page that only shows the first `k` needs no more than those).
+  pending: Option[Array[T]]
+}
+
+// `list`, to be sorted when a change first needs it.
+pub fn s_lazy[T](list: Array[T]) -> Sorted[T] = Sorted { runs: [], pending: Some(list) }
+
+// The first `k` of `list` by `cmp`, as `list.sort_by(cmp).take(k)` gives
+// them (equal ones in the order of the list), going through it once.
+pub fn top_k[T, e](list: Array[T], k: Int, cmp: fn(T, T) -> Int with e) -> Array[T] with e {
+  var out: Array[T] = []
+  for x in list {
+    if out.len() < k || cmp(x, out.at(out.len() - 1)) < 0 {
+      // After the ones equal to it, which came first.
+      var lo = 0
+      var hi = out.len()
+      while lo < hi {
+        let mid = (lo + hi) / 2
+        if cmp(out.at(mid), x) <= 0 { lo = mid + 1 } else { hi = mid }
+      }
+      if out.len() < k {
+        out = out.push(x)
+      }
+      var p = out.len() - 1
+      while p > lo {
+        out = out.set(p, out.at(p - 1))
+        p = p - 1
+      }
+      out = out.set(lo, x)
+    }
+  }
+  out
 }
 
 // `sorted`, already in order, as runs of 64.
@@ -2123,7 +2156,7 @@ pub fn s_from[T](sorted: Array[T]) -> Sorted[T] {
   if run.len() > 0 {
     runs = runs.push(run)
   }
-  Sorted { runs: runs }
+  Sorted { runs: runs, pending: None }
 }
 
 // The first `k` elements.
@@ -2177,11 +2210,16 @@ fn s_without[T: Eq, e](run: Array[T], x: T, cmp: fn(T, T) -> Int with e) -> (Arr
   (out, true)
 }
 
-// `sort_by(cmp)` of a list, from what it was before a change, as runs.
-pub fn d_sorted[T: Eq, e](s: Sorted[T], d: Delta[T], cmp: fn(T, T) -> Int with e) -> Sorted[T] with e {
-  var runs = s.runs
+// `sort_by(cmp)` of a list, from what it was before a change, as runs;
+// `None` when an element comes in equal by `cmp` to one there, whose order
+// only the list knows (sort_by keeps equal ones in the list's order).
+pub fn d_sorted[T: Eq, e](s: Sorted[T], d: Delta[T], cmp: fn(T, T) -> Int with e) -> Option[Sorted[T]] with e {
+  var runs = match s.pending {
+    Some(list) => s_from(list.sort_by(cmp)).runs
+    None => s.runs
+  }
   for x in d.gone {
-    var r = s_run(Sorted { runs: runs }, x, cmp)
+    var r = s_run(Sorted { runs: runs, pending: None }, x, cmp)
     var done = false
     // Equal elements may go on into the runs after.
     while !done && r < runs.len() {
@@ -2198,9 +2236,24 @@ pub fn d_sorted[T: Eq, e](s: Sorted[T], d: Delta[T], cmp: fn(T, T) -> Int with e
     if runs.len() == 0 {
       runs = [[x]]
     } else {
-      let r = s_run(Sorted { runs: runs }, x, cmp)
+      let r = s_run(Sorted { runs: runs, pending: None }, x, cmp)
       let run = runs.at(r)
-      let q = d_place(run, x, cmp)
+      let lower = d_place(run, x, cmp)
+      // Among elements equal to it by `cmp`, only the list knows where it
+      // goes, unless all of them are `==` to it: then after them.
+      var q = lower
+      while q < run.len() && cmp(run.at(q), x) == 0 {
+        if run.at(q) != x {
+          return None
+        }
+        q = q + 1
+      }
+      if q == run.len() && r + 1 < runs.len() && cmp(runs.at(r + 1).at(0), x) == 0 {
+        return None
+      }
+      if lower == 0 && r > 0 && cmp(runs.at(r - 1).at(runs.at(r - 1).len() - 1), x) == 0 {
+        return None
+      }
       var out: Array[T] = []
       for i in 0..q {
         out = out.push(run.at(i))
@@ -2221,7 +2274,7 @@ pub fn d_sorted[T: Eq, e](s: Sorted[T], d: Delta[T], cmp: fn(T, T) -> Int with e
       }
     }
   }
-  Sorted { runs: runs }
+  Some(Sorted { runs: runs, pending: None })
 }
 
 // `a` without its element `i`.

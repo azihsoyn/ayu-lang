@@ -547,37 +547,42 @@ fn commutes(label: &str, app_src: &str) {
 
 /// A sorted list kept as runs (`html.Sorted`, what `sort_by(c).take(k)`
 /// in view is followed as), changed 400 times by elements taken out, put
-/// in (enough for runs to split) and replaced: always the list sort_by
-/// gives.
+/// in (enough for runs to split) and replaced, some equal by the order to
+/// others but not the same: always the list sort_by gives, or worked out
+/// whole where only the list knows the order; and `top_k` is `take` of it.
 const SORTED_RUNS: &str = r##"import "std/html"
 
-fn cmp(a: Int, b: Int) -> Int = a - b
+// Elements ordered by their first number only: ones with the same first
+// number and another second are equal by `cmp` but not `==`.
+fn cmp(a: (Int, Int), b: (Int, Int)) -> Int = a.0 - b.0
 
 pub fn main() with Stdio {
-  var all: Array[Int] = []
+  var all: Array[(Int, Int)] = []
   var seed = 7
   for _ in 0..100 {
     seed = (seed * 1103515245 + 12345) % 2147483648
-    all = all.push(seed % 500)
+    all = all.push((seed % 500, 0))
   }
-  var s = html.s_from(all.sort_by(cmp))
+  var s = html.s_lazy(all)
   var bad = 0
+  var whole = 0
   for round in 0..400 {
     seed = (seed * 1103515245 + 12345) % 2147483648
     let i = seed % all.len()
     seed = (seed * 1103515245 + 12345) % 2147483648
     let x = seed % 500
-    // Three kinds of change: one taken out, one put in (many in a row, so
-    // that runs split), one replaced.
+    // Taken out, put in (many in a row, so that runs split), replaced;
+    // now and then one equal by `cmp` to others but not the same.
+    let tag = if round % 7 == 0 { round } else { 0 }
     let kind = round % 3
-    let d: html.Delta[Int] = if kind == 0 && all.len() > 10 {
+    let d: html.Delta[(Int, Int)] = if kind == 0 && all.len() > 10 {
       html.Delta { gone: [all.at(i)], came: [], whole: false }
     } else if kind == 1 || round < 200 {
-      html.Delta { gone: [], came: [x, x, x / 2], whole: false }
+      html.Delta { gone: [], came: [(x, tag), (x, 0), (x / 2, 0)], whole: false }
     } else {
-      html.Delta { gone: [all.at(i)], came: [x], whole: false }
+      html.Delta { gone: [all.at(i)], came: [(x, tag)], whole: false }
     }
-    var next: Array[Int] = []
+    var next: Array[(Int, Int)] = []
     var taken = false
     for y in all {
       if !taken && d.gone.len() > 0 && y == d.gone.at(0) {
@@ -590,18 +595,27 @@ pub fn main() with Stdio {
       next = next.push(y)
     }
     all = next
-    s = html.d_sorted(s, d, cmp)
-    if html.s_take(s, 100000) != all.sort_by(cmp) {
+    s = match html.d_sorted(s, d, cmp) {
+      Some(n) => n
+      None => {
+        whole = whole + 1
+        html.s_lazy(all)
+      }
+    }
+    let shown = match s.pending {
+      Some(_) => all.sort_by(cmp)
+      None => html.s_take(s, 100000)
+    }
+    if shown != all.sort_by(cmp) || html.top_k(all, 50, cmp) != all.sort_by(cmp).take(50) {
       bad = bad + 1
     }
   }
-  var longest = 0
-  for run in s.runs {
-    if run.len() > longest {
-      longest = run.len()
-    }
+  var runs = 0
+  match html.d_sorted(s, html.d_same(all), cmp) {
+    Some(n) => runs = n.runs.len()
+    None => {}
   }
-  print("${bad} wrong of 400, ${all.len()} elements, ${s.runs.len()} runs, the longest ${longest}")
+  print("${bad} wrong of 400, ${whole} worked out whole, ${runs} runs")
 }
 "##;
 
@@ -614,8 +628,9 @@ fn sorted_runs_follow_their_changes() {
     let (ok, out, err) = ayu_cli(&["run", src.to_str().unwrap()]);
     assert!(ok, "{err}");
     assert!(out.starts_with("0 wrong of 400"), "{out}");
-    let runs: usize = out.split(", ").nth(2).unwrap().split(' ').next().unwrap().parse().unwrap();
-    assert!(runs > 2, "no run split: {out}");
+    let num = |i: usize| -> usize { out.split(", ").nth(i).unwrap().split(' ').next().unwrap().parse().unwrap() };
+    assert!(num(2) > 2, "no run split: {out}");
+    assert!(num(1) < 300, "mostly worked out whole: {out}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

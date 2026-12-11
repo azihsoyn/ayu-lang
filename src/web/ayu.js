@@ -900,6 +900,9 @@ function applyOps(mount, ops, view) {
           }
         }
         const fresh = op.children.map((c) => c.real ?? create(c, view));
+        // New rows are moved by address before they are on the page: noted
+        // now, not when the page is next looked through.
+        for (const f of fresh) if (f.__ayuRowAt !== undefined) (view.rows ??= new Map()).set(f.__ayuRowAt, f);
         if (fresh[0]?.__ayuRowAt !== undefined) rowsIn(view, node);
         if (op.attrs.moves !== "") {
           const m = op.attrs.moves.split("\n");

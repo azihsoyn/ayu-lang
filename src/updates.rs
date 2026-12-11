@@ -169,6 +169,13 @@ struct Gen {
     eq_types: Vec<String>,
     /// `view`'s `let`s before its markup: name, hole, what it reads.
     lets: Vec<(String, usize, u64)>,
+    /// The element type of each of those `let`s that is a list, as far as
+    /// its annotation or its value says.
+    let_items: Vec<(String, String)>,
+    /// The types of `view`'s `let`s, when each is written: then they are
+    /// worked out once for a state and are part of the environment,
+    /// `((state, a), b)`, before any loop's element.
+    let_types: Option<Vec<String>>,
     /// The program's functions that return a page, whose events a hole
     /// could not reach.
     html_fns: Vec<String>,
@@ -220,7 +227,8 @@ impl Gen {
         let n = self.holes.len() - 1;
         let mut out = String::new();
         for (i, (name, h, _)) in self.lets.iter().enumerate() {
-            if used.contains(&i) {
+            // (In the environment already, when the lets are.)
+            if used.contains(&i) && self.let_types.is_none() {
                 out.push_str(&format!("let {name} = ayu_hole({h})\n "));
             }
         }
@@ -282,6 +290,12 @@ impl Gen {
     fn env(&self, loops: &[Loop]) -> (Option<String>, String) {
         let mut ty = Some(self.state_type.clone());
         let mut pat = self.state.clone();
+        if let Some(ts) = &self.let_types {
+            for ((name, _, _), t) in self.lets.iter().zip(ts) {
+                ty = ty.map(|e| format!("({e}, {t})"));
+                pat = format!("({pat}, {name})");
+            }
+        }
         for l in loops {
             ty = match (ty, &l.ty) {
                 (Some(t), Some(lt)) => Some(format!("({t}, {lt})")),
@@ -297,7 +311,7 @@ impl Gen {
     fn closure(&self, loops: &[Loop], extra: &str, ret: Option<&str>, body: &str) -> String {
         let (ty, pat) = self.env(loops);
         let ret = ret.map(|r| format!(" -> {r}")).unwrap_or_default();
-        if loops.is_empty() {
+        if loops.is_empty() && self.let_types.is_none() {
             format!(
                 "fn({}: {}{extra}){ret} {{\n {body}\n}}",
                 self.state, self.state_type
@@ -617,7 +631,7 @@ impl Gen {
         // element alone): when only it changes, only the elements whose `x`
         // is its old or new value are worked out again.
         let (join_bits, touched, join_key) = match (self.join(first_hole, &inner), &item_ty) {
-            (Some((field, x)), Some(t)) if loops.is_empty() => {
+            (Some((field, x)), Some(t)) if loops.is_empty() && self.let_types.is_none() => {
                 let hole = self.hole(&x);
                 let s = &self.state_type;
                 let at = self
@@ -680,6 +694,12 @@ impl Gen {
                 "filter" | "reverse" | "sort" | "sort_by" | "take" | "skip" => self.item_type(recv),
                 _ => None,
             },
+            ExprKind::Var(v) => self
+                .let_items
+                .iter()
+                .rev()
+                .find(|(n, _)| n == v)
+                .map(|(_, t)| t.clone()),
             _ => None,
         }
     }
@@ -864,6 +884,8 @@ fn derive(items: &[Item]) -> Result<(Vec<Item>, usize), String> {
             })
             .collect(),
         lets: Vec::new(),
+        let_items: Vec::new(),
+        let_types: None,
         html_fns,
         body_next: false,
     };
@@ -871,9 +893,30 @@ fn derive(items: &[Item]) -> Result<(Vec<Item>, usize), String> {
     let markup = match &view.body.kind {
         ExprKind::Block(b) => {
             for st in &b.stmts {
-                let Stmt::Let { name, value, .. } = st else {
+                let Stmt::Let { name, value, ty, .. } = st else {
                     return Err("a statement in view that is not a let".into());
                 };
+                let written = ty.as_ref().and_then(type_text);
+                g.let_types = match (g.let_types.take(), written) {
+                    (Some(mut ts), Some(t)) => {
+                        ts.push(t);
+                        Some(ts)
+                    }
+                    (None, Some(t)) if g.lets.is_empty() => Some(vec![t]),
+                    _ => None,
+                };
+                if ty.is_none() {
+                    g.let_types = None;
+                }
+                let item = match ty {
+                    Some(TypeExpr::Named(arr, targs, _)) if arr == "Array" && targs.len() == 1 => {
+                        type_text(&targs[0])
+                    }
+                    _ => g.item_type(value),
+                };
+                if let Some(item) = item {
+                    g.let_items.push((name.clone(), item));
+                }
                 let reads = g.reads(value, &[]);
                 g.holes.push(value.clone());
                 g.lets.push((name.clone(), g.holes.len() - 1, reads));
@@ -885,6 +928,23 @@ fn derive(items: &[Item]) -> Result<(Vec<Item>, usize), String> {
     let markup =
         as_markup(markup).ok_or("a page that is neither markup nor std/html's functions")?;
     let root = g.element(&markup, &[])?;
+    // With the lets in the environment, the page is worked out from it: the
+    // lets once for each state.
+    let root = match &g.let_types {
+        Some(_) if !g.lets.is_empty() => {
+            let (ty, pat) = g.env(&[]);
+            let ty = ty.ok_or("an environment of no type")?;
+            let mut make = String::new();
+            for (name, h, _) in &g.lets {
+                make.push_str(&format!("let {name} = ayu_hole({h})\n "));
+            }
+            format!(
+                "html.with_env(fn({}: {}) -> {ty} {{\n {make}{pat}\n}}, {root})",
+                g.state, g.state_type
+            )
+        }
+        _ => root,
+    };
     // `update`: a `match` on the message, each arm's value the new state.
     let [ustate, umsg] = update.params.as_slice() else {
         return Err("update takes other than the state and a message".into());
@@ -904,6 +964,8 @@ fn derive(items: &[Item]) -> Result<(Vec<Item>, usize), String> {
         sites: 0,
         eq_types: Vec::new(),
         lets: Vec::new(),
+        let_items: Vec::new(),
+        let_types: None,
         html_fns: Vec::new(),
         body_next: false,
     };

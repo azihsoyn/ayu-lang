@@ -1073,6 +1073,28 @@ pub struct Part[E, M] {
   values: fn(E) -> String
 }
 
+// The part `inner`, of an environment `make` works out from the state once
+// (what `view`'s lets are): the compiler's way to work them out once for a
+// state and not in each part that reads them.
+pub fn with_env[S, E, M](make: fn(S) -> E, inner: Part[E, M]) -> Part[S, M] {
+  let create = inner.create
+  let patch = inner.patch
+  let message = inner.message
+  let values = inner.values
+  let reads = inner.reads
+  Part {
+    reads: reads,
+    site: inner.site,
+    create: fn(s: S, at: String, key: String, memo: Map[String, Kept]) -> Map[String, Kept] with Dom { create(make(s), at, key, memo) },
+    patch: fn(s0: S, s1: S, changed: Int, at: String, parent: String, memo: Map[String, Kept]) -> Map[String, Kept] with Dom {
+      if changed.bit_and(reads) == 0 { memo } else { patch(make(s0), make(s1), changed, at, parent, memo) }
+    },
+    message: fn(s: S, event: String, segs: Array[String], said: String, extra: String, memo: Map[String, Kept]) -> Option[M] { message(make(s), event, segs, said, extra, memo) },
+    template: inner.template,
+    values: fn(s: S) -> String { values(make(s)) },
+  }
+}
+
 // What a keyed loop keeps between messages, by its address: its elements'
 // keys in order, and, from the second time elements are looked up by key
 // without the list changing, where each key is (empty until then: looking

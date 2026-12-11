@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>dash: vanilla</title></head>
+<body><main><div>
+<button id="load">Load 100,000 rows</button>
+<input id="q">
+<p id="count">0 match</p>
+<table id="totals"><tbody></tbody></table>
+<table id="top"><tbody></tbody></table>
+</div></main>
+<script>
+// The same page as dash.ayu, written by hand for speed: the rows in
+// columns, one pass per keystroke that counts, sums and keeps the 100
+// largest in a sorted buffer, and table rows reused with their text nodes.
+const words = ["pretty", "large", "big", "small", "tall", "short", "long", "handsome", "plain", "quaint", "clean", "elegant", "easy", "angry", "crazy", "helpful", "mushy", "odd", "unsightly", "adorable", "table", "chair", "house", "desk", "car", "pony", "cookie", "burger", "pizza", "mouse"];
+let names = [], cats = new Int32Array(0), values = new Int32Array(0), n = 0;
+const next = (s) => (Math.imul(s, 1103515245) + 12345) & 0x7fffffff;
+function load(count) {
+  names = new Array(count); cats = new Int32Array(count); values = new Int32Array(count);
+  let seed = 42;
+  for (let id = 0; id < count; id++) {
+    seed = next(seed); const a = words[seed % words.length];
+    seed = next(seed); const b = words[seed % words.length];
+    seed = next(seed);
+    names[id] = a + " " + b + " " + id; cats[id] = seed % 10; values[id] = Math.floor(seed / 16) % 10000;
+  }
+  n = count;
+}
+const countText = document.querySelector("#count").firstChild;
+const totalsBody = document.querySelector("#totals tbody");
+const topBody = document.querySelector("#top tbody");
+const row3 = () => { const tr = document.createElement("tr"); for (let i = 0; i < 3; i++) tr.appendChild(document.createElement("td")).appendChild(document.createTextNode("")); return tr; };
+const set3 = (tr, a, b, c) => { const t = tr.firstChild; t.firstChild.data = a; t.nextSibling.firstChild.data = b; t.nextSibling.nextSibling.firstChild.data = c; };
+const count = new Int32Array(10), sum = new Float64Array(10);
+const best = new Int32Array(100);
+let query = "";
+function render() {
+  count.fill(0); sum.fill(0);
+  let hits = 0, kept = 0;
+  for (let i = 0; i < n; i++) {
+    if (!names[i].includes(query)) continue;
+    hits++;
+    const c = cats[i], v = values[i];
+    count[c]++; sum[c] += v;
+    // Keep the 100 largest (smaller id first among equals), sorted.
+    if (kept < 100 || v > values[best[kept - 1]]) {
+      let j = kept < 100 ? kept++ : 99;
+      while (j > 0 && values[best[j - 1]] < v) { best[j] = best[j - 1]; j--; }
+      best[j] = i;
+    }
+  }
+  countText.data = hits + " match";
+  if (n > 0) {
+    if (totalsBody.childNodes.length === 0) for (let c = 0; c < 10; c++) totalsBody.appendChild(row3());
+    let tr = totalsBody.firstChild;
+    for (let c = 0; c < 10; c++, tr = tr.nextSibling) set3(tr, String(c), String(count[c]), String(sum[c]));
+  }
+  while (topBody.childNodes.length > kept) topBody.removeChild(topBody.lastChild);
+  while (topBody.childNodes.length < kept) topBody.appendChild(row3());
+  let tr = topBody.firstChild;
+  for (let k = 0; k < kept; k++, tr = tr.nextSibling) { const i = best[k]; set3(tr, String(i), names[i], String(values[i])); }
+}
+document.querySelector("#load").addEventListener("click", () => { load(100000); render(); });
+document.querySelector("#q").addEventListener("input", (e) => { query = e.target.value; render(); });
+</script></body></html>

@@ -1024,6 +1024,11 @@ pub enum NumOp {
     ShiftLeft,
     ShiftRight,
     ShiftRightUnsigned,
+    /// `a.rotate_right32(n)` and `rotate_left32(n)`: the low 32 bits of `a`,
+    /// as an unsigned 32-bit word, rotated by `n` modulo 32: 0 to 2^32 - 1.
+    /// Never fails.
+    RotateRight32,
+    RotateLeft32,
     /// `a.count_ones()`, `leading_zeros()` and `trailing_zeros()`: 0 to 64.
     CountOnes,
     LeadingZeros,
@@ -1055,6 +1060,8 @@ impl NumOp {
                 | NumOp::ShiftLeft
                 | NumOp::ShiftRight
                 | NumOp::ShiftRightUnsigned
+                | NumOp::RotateRight32
+                | NumOp::RotateLeft32
                 | NumOp::CountOnes
                 | NumOp::LeadingZeros
                 | NumOp::TrailingZeros

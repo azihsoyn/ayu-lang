@@ -1,0 +1,26 @@
+// `rotate_right32` and `rotate_left32`: the low 32 bits rotated, exactly,
+// so a rotation one way is the other way's by 32 minus the amount, and the
+// result is an unsigned 32-bit word whatever the receiver and the amount.
+
+fn word(x: Int, n: Int) -> Int
+  ensures 0 <= result && result <= 4294967295
+= x.rotate_right32(n)
+
+fn both_ways(x: Int) -> Int
+  ensures result == x.rotate_left32(24)
+= x.rotate_right32(8)
+
+fn modulo(x: Int) -> Int
+  ensures result == x.rotate_right32(3)
+= x.rotate_right32(35)
+
+fn back(x: Int) -> Int
+  requires 0 <= x && x <= 4294967295
+  ensures result == x
+= x.rotate_right32(13).rotate_left32(13)
+
+// Wrong on purpose: a rotation moves the high bit to the low end.
+fn wrong(x: Int) -> Int
+  requires x == 2147483648
+  ensures result > 1
+= x.rotate_left32(1)

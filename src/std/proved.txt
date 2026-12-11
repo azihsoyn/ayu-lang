@@ -245,7 +245,7 @@ std/gzip:written_codes	Overflow	4	+
 std/gzip:written_codes	Overflow	5	+
 std/gzip:written_codes	Overflow	6	+
 std/gzip:written_codes	Shift	0	shift_left
-package std/hash 79e4f794aedbd9a2 prelude=Secret.expose,bytes_concat,bytes_decode_utf8,filled_array,option_unwrap_or
+package std/hash 44eacce97bbef3dd prelude=Secret.expose,bytes_concat,bytes_decode_utf8,filled_array,option_unwrap_or
 std/hash.hmac_sha256	Overflow	0	+
 std/hash:words	Overflow	0	*
 std/hash:words	Overflow	1	*

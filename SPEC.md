@@ -262,6 +262,14 @@ methods, not operators (below).
   and `count_ones()`, `leading_zeros()` and `trailing_zeros()` (0 to 64). Each is one or
   two Wasm instructions (`i64.and`, `i64.shl`, `i64.popcnt`, ...), for hashes, encodings,
   checksums and flags (`examples/bits.ayu` writes base64 and FNV-1a with them).
+  - `a.rotate_right32(n)` and `rotate_left32(n)` rotate a 32-bit word: the low 32 bits
+    of `a`, unsigned, by `n` modulo 32, so the result is 0 to 2^32 - 1 and a rotation
+    never fails (rotating by 32 is rotating by 0, not a wrap nobody asked for). Hashes
+    and ciphers of 32-bit words (SHA-256, ChaCha20, MurmurHash3) are written with them,
+    and each is one `i32.rotr` or `i32.rotl`: written with shifts in 64 bits, a
+    rotation of a word was four instructions and a mask, and `std/hash`'s SHA-256 took
+    14% longer. A 64-bit rotation is written with the shifts:
+    `x.shift_left(13).bit_or(x.shift_right_unsigned(51))`.
   - A shift's amount must be 0 to 63. Wasm takes it modulo 64, which would be a wrap
     around nobody asked for, so outside that range the shift fails, at a site of its own
     (kind `shift`, §7.1), as an overflow does:
@@ -289,6 +297,7 @@ pub fn main() with Stdio {
   print((-8).shift_right(1))
   print((-1).shift_right_unsigned(60))
   print(255.count_ones())
+  print(2147483649.rotate_right32(1))
 }
 ```
 
@@ -298,6 +307,7 @@ write: false
 -4
 15
 8
+3221225472
 ```
 
 ```ayu error out of range

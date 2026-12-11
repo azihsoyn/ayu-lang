@@ -2115,6 +2115,18 @@ impl Parser<'_> {
         while self.peek() == &Tok::Pipe {
             let at = self.bump().span;
             let rhs = self.binary(0)?;
+            // `|>` is the loosest operator, so `x |> f == y` is
+            // `x |> (f == y)`: no operator gives a function, so say what was
+            // meant.
+            if let ExprKind::Binary(op, f, _) = &rhs.kind {
+                let op = op.symbol();
+                return Err(CompileError::new(
+                    f.span,
+                    format!(
+                        "the right side of `|>` is a function, and `|>` is looser than `{op}`; write `(x |> f) {op} y`"
+                    ),
+                ));
+            }
             Self::link(&mut tall, &lhs, [&rhs], at)?;
             let span = rhs.span;
             let first = |args: Vec<Expr>, lhs: Expr| -> Vec<Expr> {

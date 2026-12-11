@@ -1897,7 +1897,8 @@ fn tour(n: Int, shape: Shape, xs: List[Int]) -> Float with Stdio {
     `Routes[e, f]`).
 - `x |> f(a)` is `f(x, a)`; `x |> f` is `f(x)`; `x |> Some` is `Some(x)`; any other right
   side is a function value applied to `x`. It is resolved by the parser and has the lowest
-  precedence (`a + b |> f` is `f(a + b)`). A line that starts with `|>` or `.name`
+  precedence (`a + b |> f` is `f(a + b)`), so an operator on its right side is an error
+  that says to write the pipe in parentheses: `(x |> f) == y`. A line that starts with `|>` or `.name`
   continues the previous line (§3, line continuation), so pipelines and method chains can
   be written one step per line. Methods are not functions in scope: `xs |> map(f)` does
   not find `List`'s `map`; write `xs.map(f)`.

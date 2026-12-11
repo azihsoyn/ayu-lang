@@ -997,3 +997,102 @@ pub fn after_never(n: Int) -> Int = never(n) + n
         }
     }
 }
+
+#[test]
+fn a_loop_counter_that_adds_one_cannot_reach_the_end() {
+    // A run takes fewer than 2^62 steps (SPEC §4), so a local a loop only
+    // adds 1 to, coming in below 2^62, stays below `MAX`. One that adds
+    // more, is given something else in the loop, or comes in unknown keeps
+    // its check.
+    let src = "\
+pub fn steps(n: Int) -> Int {
+  var x = n
+  var count = 0
+  while x > 1 {
+    if x % 2 == 0 { x = x / 2 } else { x = 3 * (x % 1000) + 1 }
+    count = count + 1
+  }
+  count
+}
+pub fn written_out(n: Int) -> Int {
+  var count = 0
+  var x = n
+  while x > 0 {
+    x = x / 3
+    count = 1 + count
+  }
+  count
+}
+pub fn nested(n: Int) -> Int {
+  var count = 0
+  var i = n
+  while i > 0 {
+    var j = i
+    while j > 0 {
+      j = j / 2
+      count = count + 1
+    }
+    i = i / 2
+  }
+  count
+}
+pub fn by_two(n: Int) -> Int {
+  var count = 0
+  var x = n
+  while x > 0 {
+    x = x / 2
+    count = count + 2
+  }
+  count
+}
+pub fn reset(n: Int) -> Int {
+  var count = 0
+  var x = n
+  while x > 0 {
+    x = x / 2
+    count = count + 1
+    if x == 5 { count = count * 3 }
+  }
+  count
+}
+pub fn from_a_parameter(n: Int) -> Int {
+  var count = n
+  var x = 3
+  while x > 0 {
+    x = x - 1
+    count = count + 1
+  }
+  count
+}
+";
+    let (on, off) = (build(src, true), build(src, false));
+    let mut kept = checked(&on);
+    kept.sort();
+    kept.retain(|s| !s.contains(" / ") && !s.contains(" % "));
+    let expected = [
+        "by_two 37:19 +",
+        "from_a_parameter 56:19 +",
+        "reset 46:19 +",
+        "reset 47:31 *",
+    ];
+    assert_eq!(kept, expected, "the checks kept");
+    let (on, off) = (Runner::new(&on).unwrap(), Runner::new(&off).unwrap());
+    let mut values: Vec<i64> = EDGES.to_vec();
+    values.extend(-3..=40);
+    for name in [
+        "steps",
+        "written_out",
+        "nested",
+        "by_two",
+        "reset",
+        "from_a_parameter",
+    ] {
+        for a in &values {
+            assert_eq!(
+                outcome(&on, name, &[*a]),
+                outcome(&off, name, &[*a]),
+                "{name}({a})"
+            );
+        }
+    }
+}

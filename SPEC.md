@@ -241,6 +241,13 @@ methods, not operators (below).
   most 2,000,000 keeps `i` within 1414, and the inner loop's `j = i * i` and
   `j = j + i` need no check: `bench/`'s `sieve` takes 7% less time
   (`tests/square_bound.rs`).
+  One thing is assumed rather than shown: a run takes fewer than 2^62 steps, over a
+  century at a step a nanosecond. A variable that a loop writes only as `n = n + 1`
+  (or `1 + n`), and that comes into the loop below 2^62, then stays below what it came
+  in with plus 2^62, so a loop's counter has no check: `count = count + 1` in
+  `bench/`'s `collatz` takes it 4 to 8% less time (`tests/ranges.rs`). One that adds
+  more, is given anything else in the loop, or comes in unknown (a parameter) keeps
+  its check.
   Their sites stay, as empty lines of `ayu:sites`
   (§7.1). It changes no result: it is not `--verify`, and `AYU_NO_RANGE=1` turns it off.
 - On the benchmarks of `bench/` the checks left cost little or nothing measurable, but

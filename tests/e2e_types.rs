@@ -1669,11 +1669,11 @@ fn array_patterns_take_an_array_or_a_slice_apart() {
         ),
         (
             "fn f(a: Array[Int]) -> Int { let [x] = a\n x }",
-            "expected a variable name, found LBracket",
+            "expected a variable name, found '['",
         ),
         (
             "fn f([x, ..]: Array[Int]) -> Int = x",
-            "expected a parameter name, found LBracket",
+            "expected a parameter name, found '['",
         ),
     ] {
         let e = compile_err(src);

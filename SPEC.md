@@ -3638,6 +3638,10 @@ Ordinary builds do not include the shim and pay nothing for it.
     Reading a variable adds a reference. Functions own their parameters and drop them on
     return, with the variables, pattern bindings and `match` scrutinees they own.
     Assigning drops the old value. A field read borrows the object it reads from.
+    Without threads, a reference is added where it is needed, in four instructions and
+    two branches (the object is there; it is not static), not by a call: passing strings
+    and arrays around adds references more than it does anything else, and the call was
+    a good part of each (`routes` in `bench/` −7%, `words` −3%).
   - At zero, a drop function per type drops the fields, then frees the object. A field of
     the object's own type, such as a list's tail, is dropped in a loop, so dropping a long
     list does not grow the stack. Closures carry the table slot of a function that drops

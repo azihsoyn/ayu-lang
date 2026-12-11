@@ -241,7 +241,12 @@ pub fn borrow(prog: &mut TProgram) {
                     };
                     // A parameter, a variable a pattern binds, or one that
                     // is assigned (`demote` looks at what is assigned).
-                    let kind = if i < f.params.len() {
+                    // A closure's body borrows the closure from the start
+                    // (see below), so what it captured, read out of it
+                    // into variables, can be borrowed too.
+                    let kind = if i == 0 && f.closure {
+                        true
+                    } else if i < f.params.len() {
                         !pinned[fi] && !assigned[i]
                     } else {
                         bound[i] != assigned[i]

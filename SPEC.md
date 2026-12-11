@@ -3883,7 +3883,11 @@ Ordinary builds do not include the shim and pay nothing for it.
     tree, change no reference count at all; a benchmark of list and tree functions runs
     in less than half the time (0.61 s to 0.28 s).
   - **Closure calls.** A closure's body borrows the closure: it reads the captured
-    values from it and does not drop it. A call through a variable (`f(x)`, in a loop
+    values from it and does not drop it. The variables it reads them into are
+    borrowed too, under the rule for borrowed variables above, so a call that only
+    looks at what was captured counts none of it (`std/http`'s handler captures the
+    route tree and five values more; `routes` in `bench/` took 7.5 ms for 7.9, and
+    `topk` 17.5 for 18.1: `tests/closure_captures_borrowed.rs`). A call through a variable (`f(x)`, in a loop
     of `map`) adds no reference, as the variable holds the closure until the call
     returns: its reads in the arguments are then not moves (`f(f(x))`), and if an
     argument assigns it, the call takes a reference of its own. A closure that is not

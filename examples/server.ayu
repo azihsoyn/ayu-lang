@@ -126,7 +126,7 @@ test "a body that is not text" {
   assert_eq(sum(req).status, 422)
 }
 
-// (The lint rule `http-no-body` reports both of these: here they are meant.)
+// (The lint rule `http_no_body` reports both of these: here they are meant.)
 @allow(http_no_body)
 test "a status without a body is sent without one" {
   let sent = http.render(http.text(204, "dropped").with_header("X-Trace", "1"))
@@ -242,7 +242,7 @@ test "the weights of Accept-Encoding" {
 }
 
 // A body that is small, already compressed, or not the resource is left as
-// it is, and so is the response's head. (`http-no-body` reports the 304 with a
+// it is, and so is the response's head. (`http_no_body` reports the 304 with a
 // body and the `as_is()`: here they are meant.)
 @allow(http_no_body)
 test "what is not worth gzip" {

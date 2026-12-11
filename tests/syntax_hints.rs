@@ -1,0 +1,57 @@
+// Mistakes that other languages make natural get a hint of what Ayu writes.
+mod common;
+use common::*;
+
+#[test]
+fn common_mistakes_are_named() {
+    for (src, want) in [
+        (
+            "pub fn main() with Stdio {\n  let xs = [1, 2, 3]\n  print(xs[0])\n}",
+            "Ayu has no `[]` indexing: write `xs.at(i)` (its index checked) or `xs.get(i)` (an `Option`)",
+        ),
+        (
+            "pub fn main() with Stdio {\n  var x = 0\n  x += 1\n}",
+            "Ayu has no `+=`: write `x = x + y`",
+        ),
+        (
+            "pub fn main() with Stdio {\n  var x = 9\n  x %= 2\n}",
+            "Ayu has no `%=`: write `x = x % y`",
+        ),
+        (
+            "struct P { x: Int }\npub fn main() with Stdio {\n  var p = P { x: 1 }\n  p.x = 2\n}",
+            "a field is not assigned on its own",
+        ),
+        (
+            "pub fn main() with Stdio { print(0xff) }",
+            "Ayu has no hexadecimal, binary or octal literals yet",
+        ),
+        (
+            "fn f(x: Int) -> Int requires x > 0 with Stdio { x }",
+            "expected '{', found 'with'; `with` comes before `requires` and `ensures`",
+        ),
+        (
+            "struct P { x: Int }\npub fn main() with Stdio {\n  let p = P { x: 1 }\n  if p == P { x: 1 } { print(1) }\n}",
+            "a struct literal in the head of an `if`, `while`, `for` or `match` goes in parentheses: `(P { x: 1 })`",
+        ),
+        (
+            "struct lower_struct { x: Int }",
+            "this name starts with an upper-case letter, and is written in UpperCamelCase: `LowerStruct`",
+        ),
+        (
+            "struct S { MyField: Int }",
+            "this name starts with a lower-case letter, and is written in snake_case: `my_field`",
+        ),
+        ("struct S { HTTPServer: Int }", "`http_server`"),
+        ("fn f(x: int) -> Int = x", "`Int`"),
+    ] {
+        let err = compile_err(src);
+        assert!(err.contains(want), "{src}: {err}");
+    }
+}
+
+#[test]
+fn a_list_literal_after_a_space_is_not_indexing() {
+    // `f [1]` is not `f[1]`: no hint about indexing.
+    let err = compile_err("pub fn main() with Stdio {\n  let xs = [1]\n  print(xs [0])\n}");
+    assert!(!err.contains("indexing"), "{err}");
+}

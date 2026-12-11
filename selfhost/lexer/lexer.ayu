@@ -10,8 +10,8 @@
 pub enum Tok {
   // `42`, `1_000`
   Num(Int)
-  // `1.5`, `6.02e23`: the literal's text, without `_`. (Ayu cannot read a
-  // Float from text yet, so the value is left to the compiler.)
+  // `1.5`, `6.02e23`: the literal's text, without `_`; the value is left to
+  // the compiler.
   Real(String)
   // `'a'`, `'\u{1F41F}'`: the code point.
   Ch(Int)

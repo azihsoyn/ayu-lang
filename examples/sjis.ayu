@@ -6,7 +6,7 @@ import "std/sjis"
 
 // A report for Excel: CSV rows, in Shift_JIS, with Windows' line ends. What
 // people typed is written with what Windows has for a Mac's `〜` and five
-// more (`ayu lint` reports a plain `sjis.encode`, `sjis-encode`).
+// more (`ayu lint` reports a plain `sjis.encode`, `sjis_encode`).
 fn report(rows: Array[Array[String]]) -> Result[Bytes, sjis.Error] =
   sjis.encode_replacing(rows.map(fn(r: Array[String]) -> String { csv.record(r) }).join("\r\n") + "\r\n", sjis.look_alikes())
 

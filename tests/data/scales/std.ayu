@@ -15,6 +15,7 @@ import "std/http"
 import "std/url"
 import "std/json"
 import "std/toml"
+import "std/xml"
 import "std/yaml"
 import "std/tar"
 import "std/zip"
@@ -378,4 +379,24 @@ test "http: a request among n routes" {
 test "tar: n files written, and read back" {
   assert_scales(GrowsLinear, from: 100, make: small_files, run: fn(files: Array[(String, Bytes)]) -> Bool { tar.write(files).is_ok() })
   assert_scales(GrowsLinear, from: 100, make: fn(n: Int) -> Bytes { tar.write(small_files(n)).unwrap_or(Bytes.new()) }, run: fn(b: Bytes) -> Bool { tar.read(b).is_ok() })
+}
+
+test "xml: an element of n attributes" {
+  assert_scales(GrowsLinear, from: 1000, make: fn(n: Int) -> String { "<e" + lines(n, fn(i: Int) -> String { " a${i}=\"${i}\"" }) + "/>" }, run: xml.parse)
+}
+
+test "xml: an element holding n elements and n references" {
+  assert_scales(GrowsLinear, from: 1000, make: fn(n: Int) -> String { "<l>" + lines(n, fn(i: Int) -> String { "<i k=\"${i}\">a &amp; b</i>" }) + "</l>" }, run: xml.parse)
+}
+
+test "xml: writing an element of n elements" {
+  assert_scales(GrowsLinear, from: 1000, make: fn(n: Int) -> xml.Element {
+    var e = xml.element("l")
+    var i = 0
+    while i < n {
+      e = e.with_child(xml.element("i").with_attr("k", "${i}").with_text("a & b"))
+      i = i + 1
+    }
+    e
+  }, run: xml.write)
 }

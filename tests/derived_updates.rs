@@ -481,6 +481,27 @@ fn the_todo_example_derived_is_the_page_view_draws() {
     commutes("todo", include_str!("../examples/todo/main.ayu"));
 }
 
+/// The todo example with its items deriving Eq: its `left` (a filter's
+/// `len()`, with no type written) follows the items, from an `update` that
+/// returns the state alone.
+fn todo_eq() -> String {
+    include_str!("../examples/todo/main.ayu").replace("struct Item {", "struct Item derives Eq {")
+}
+
+#[test]
+fn the_todo_example_with_eq_follows_its_items_and_is_the_page_view_draws() {
+    commutes("todo-eq", &todo_eq());
+    let r = report("todo-eq", &todo_eq());
+    for line in [
+        "updates: view's lets `left` (filter, kept as its count) follow `items` by its changes",
+        "updates: Add: `items` followed by push (O(change))",
+    ] {
+        assert!(r.contains(line), "{line}\nnot in\n{r}");
+    }
+    let r = report("todo", include_str!("../examples/todo/main.ayu"));
+    assert!(r.contains("`Item` does not derive Eq"), "{r}");
+}
+
 #[test]
 fn the_counter_example_derived_is_the_page_view_draws() {
     // A state that is not a struct, and a page of std/html's functions.

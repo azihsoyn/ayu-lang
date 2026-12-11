@@ -55,7 +55,8 @@ fn shape(kind: &str) -> Option<Shape> {
         "clock.now" | "clock.unique" | "clock.monotonic" | "random.bits" | "random.secure"
         | "env.arg_count" | "port" => Shape::Number,
         "fs.exists" | "is_open" => Shape::Flag,
-        "env.arg" | "env.list" | "env.lookup" | "fs.read" | "fs.list" | "db.query" => Shape::Text,
+        "env.arg" | "env.list" | "env.lookup" | "fs.read" | "fs.list" | "fs.local_zone"
+        | "db.query" => Shape::Text,
         "db.open" | "db.begin" | "db.exec" | "db.commit" | "db.rollback" | "db.close" => {
             Shape::Count
         }
@@ -82,7 +83,7 @@ fn faults(kind: &str) -> &'static [&'static str] {
     ];
     match kind {
         "fs.read" | "fs.list" | "fs.write" => &["error:<message>"],
-        "env.lookup" => &["missing"],
+        "env.lookup" | "fs.local_zone" => &["missing"],
         "db.query" | "db.exec" => DB_STATEMENT,
         "db.begin" => &["error:<message>", "cancelled", "closed"],
         "db.commit" | "db.rollback" => &["error:<message>", "conflict", "closed"],
@@ -163,7 +164,7 @@ fn answer(kind: &str, o: &Outcome) -> String {
     }
     match shape {
         Shape::Text | Shape::Count | Shape::Done if o.ret < 0 => {
-            if kind == "env.lookup" && o.ret == -1 && o.bytes.is_empty() {
+            if matches!(kind, "env.lookup" | "fs.local_zone") && o.ret == -1 && o.bytes.is_empty() {
                 "missing".to_string()
             } else {
                 failed(text(&o.bytes))

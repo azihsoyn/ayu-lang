@@ -941,7 +941,21 @@ fn timed(start: Instant) -> String with Clock {
     `Zone.find`). Two are equal when the moment and the zone are; it has no order, so
     sort by `time()`.
   - Zone abbreviations (`JST`, `CST`) are not kept: one names several zones.
-- *(later)* `Zone.local()`, the host's zone, and other formats.
+- `Zone.local() -> Result[Zone, String] with Env, Fs` is the host's zone: the
+  environment variable `TZ` (`Asia/Tokyo`, `:Asia/Tokyo`, a path into a `zoneinfo`
+  directory, or empty for UTC), else the zone `/etc/localtime` links to.
+  - That link is read by its own builtin, `fs_local_zone()`, which gives where it points
+    and nothing of any file, so `[fs]` need not list `/etc`; the signature still says
+    `Fs`.
+  - Where the zone came from is logged at `info` (written in a call of a function that
+    says `Log`, §6.1), so that a time the program shows can be traced to its source: `time zone Asia/Tokyo from /etc/localtime ->
+    /usr/share/zoneinfo/Asia/Tokyo` (attributes `zone` and `source`), or `from
+    TZ=Asia/Tokyo`. A zone it cannot find is logged at `warn`, with its source, and is
+    an `Err`.
+  - Both answers are recorded, so a replay sees the same zone, and `ayu replay
+    --override fs.local_zone=...` tries another. A program that calls it carries every
+    zone.
+- *(later)* Other formats.
 
 *(later)* Type aliases:
 
@@ -2501,7 +2515,8 @@ crypto_take db_begin db_close db_commit db_exec db_open db_query db_rollback db_
 dom_attr dom_close dom_commit dom_emit dom_on dom_open dom_take dom_text dom_value
 ecdsa_p256_verify_sha256 env_arg env_list
 env_lookup env_take eprint error failed file_exists fs_append fs_chunk fs_commit fs_create
-fs_list fs_range fs_read fs_stat fs_take fs_take_bytes fs_write hash_seed http_begin
+fs_list fs_local_zone fs_range fs_read fs_stat fs_take fs_take_bytes fs_write hash_seed
+http_begin
 http_chunk http_close http_finish http_open http_range http_send http_take http_write
 is_open listen listen_on log_level log_write monotonic_ns now_ns port print process_run process_take
 random_bits read read_bytes rsa_sign rsa_verify_sha256 secure_bits set_deadline

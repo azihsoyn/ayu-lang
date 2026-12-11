@@ -514,7 +514,7 @@ fn builtin_fns() -> List[String] = [
   "print", "eprint", "process_run", "process_take", "signal_cancel_on_stop", "signal_close", "signal_listen", "signal_next", "stdin_read", "stdin_take", "stdio_is_terminal", "listen", "listen_on", "read_bytes", "write_bytes", "accept", "tls_accept", "port", "is_open", "set_deadline", "close", "read", "write", "conn_mark", "conn_peer", "conn_unmark", "failed", "error",
   "dom_open", "dom_attr", "dom_on",
   "dom_text", "dom_close", "dom_commit", "dom_value", "dom_take", "dom_emit", "now_ns", "unique_now_ns", "monotonic_ns", "sleep", "random_bits", "secure_bits", "arg_count",
-  "env_arg", "env_lookup", "env_list", "env_take", "fs_read", "fs_write", "file_exists", "fs_list", "fs_take", "fs_stat", "fs_chunk", "fs_range",
+  "env_arg", "env_lookup", "env_list", "env_take", "fs_read", "fs_write", "file_exists", "fs_list", "fs_local_zone", "fs_take", "fs_stat", "fs_chunk", "fs_range",
   "fs_take_bytes", "fs_create", "fs_append", "fs_commit", "db_open", "db_query", "db_exec", "db_begin", "db_commit", "db_rollback",
   "db_close", "db_take", "log_write", "trace_enable", "trace_sample", "trace_flags", "trace_ratio", "http_send", "http_take",
   "http_range", "http_open", "http_chunk", "http_close", "http_begin", "http_write", "http_finish",

@@ -1978,6 +1978,12 @@ fn pipe(c: Cx, i: Int, ns: Bool) -> Result[(Expr, Int), ParseError] {
   var tall = -1
   while punct(c, j, "|>") {
     let (rhs, k) = binary(c, j + 1, 0, ns)?
+    // `|>` is the loosest operator, so `x |> f == y` is `x |> (f == y)`: no
+    // operator gives a function, so say what was meant.
+    match rhs.kind {
+      EBinary(op, f, _) => return fail(f.span, "the right side of `|>` is a function, and `|>` is looser than `${op}`; write `(x |> f) ${op} y`"),
+      _ => {},
+    }
     tall = link(tall, lhs, [rhs].to_list(), span(c, j))?
     j = k
     let s = rhs.span

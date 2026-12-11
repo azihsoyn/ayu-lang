@@ -55,6 +55,7 @@ language. Every missing piece is a reason to go back to Go.
 | --- | --- |
 | HTTP server, typed endpoints, Postgres, JSON, TOML, YAML, config, logs | done |
 | TOML 1.1: inline tables on several lines, `\e` and `\xHH`, times without seconds (`std/toml`, §13.6) | done |
+| XML 1.0 with namespaces, read as a tree and written, no DTD read (`std/xml`, §13.6); a part at a time, paths and `derives` next | in progress |
 | `BigInt` and `Decimal` for exact amounts; `Int` overflow fails instead of wrapping | done |
 | Labelled arguments (`a.div(b, scale: 2, round: RoundHalfEven)`) | in progress (#243) |
 | Time types: `Instant`, `Duration` and `Time` with a calendar, replacing milliseconds as `Int` (§4) | done |

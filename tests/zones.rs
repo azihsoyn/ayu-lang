@@ -196,3 +196,93 @@ fn a_program_carries_only_the_zones_it_can_use() {
     );
     assert_eq!(unused, one);
 }
+
+/// `Zone.local()` from `TZ`, run as a program is, with that variable set.
+fn local_with(tz: Option<&str>) -> String {
+    let dir = std::env::temp_dir().join(format!("ayu-zone-local-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("local.ayu");
+    std::fs::write(
+        &file,
+        "pub fn main() with Stdio, Env, Fs, Log {\n  match Zone.local() {\n    Ok(z) => print(z.name())\n    Err(e) => print(e)\n  }\n}\n",
+    )
+    .unwrap();
+    let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_ayu"));
+    cmd.arg("run").arg(&file);
+    match tz {
+        Some(tz) => cmd.env("TZ", tz),
+        None => cmd.env_remove("TZ"),
+    };
+    let out = cmd.output().unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    // The program's own line, not the log's JSON.
+    stdout
+        .lines()
+        .filter(|l| !l.starts_with('{'))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The log lines of a run of `Zone.local()` with `TZ`, from a `main` with
+/// the capabilities `caps`.
+fn local_log(tz: &str, caps: &str) -> String {
+    let dir = std::env::temp_dir().join(format!("ayu-zone-log-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("local.ayu");
+    std::fs::write(
+        &file,
+        format!("pub fn main() with {caps} {{\n  match Zone.local() {{\n    Ok(_) => ()\n    Err(_) => ()\n  }}\n}}\n"),
+    )
+    .unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_ayu"))
+        .arg("run")
+        .arg(&file)
+        .env("TZ", tz)
+        .output()
+        .unwrap();
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+}
+
+#[test]
+fn where_the_local_zone_came_from_is_logged() {
+    let log = local_log("Asia/Tokyo", "Env, Fs, Log");
+    assert!(
+        log.contains("time zone Asia/Tokyo from TZ=Asia/Tokyo"),
+        "{log}"
+    );
+    assert!(log.contains("\"source\":\"TZ=Asia/Tokyo\""), "{log}");
+    let log = local_log("Mars/Base", "Env, Fs, Log");
+    assert!(
+        log.contains("\"level\":\"warn\"") && log.contains("Mars/Base from TZ=Mars/Base"),
+        "{log}"
+    );
+    // Written only in a call of a function that says `Log`.
+    let log = local_log("Asia/Tokyo", "Env, Fs");
+    assert!(!log.contains("time zone"), "{log}");
+}
+
+#[test]
+fn the_local_zone_is_tz_first() {
+    assert_eq!(local_with(Some("Asia/Tokyo")), "Asia/Tokyo");
+    assert_eq!(local_with(Some(":Europe/Paris")), "Europe/Paris");
+    assert_eq!(
+        local_with(Some("/usr/share/zoneinfo/America/New_York")),
+        "America/New_York"
+    );
+    assert_eq!(local_with(Some("")), "UTC");
+    assert_eq!(
+        local_with(Some("JST-9")),
+        "the host's time zone \"JST-9\" (from TZ=JST-9) is not in the database"
+    );
+    // Without TZ, /etc/localtime: whatever this machine says, a name the
+    // database has, or why not.
+    let host = local_with(None);
+    assert!(
+        host.contains('/') || host == "UTC" || host.starts_with("the host's time zone"),
+        "{host}"
+    );
+}

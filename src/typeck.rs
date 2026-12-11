@@ -240,6 +240,11 @@ pub enum Builtin {
     /// `fs_list(path)`: the names in the directory, sorted, one a line; their
     /// length, or `-1 - length` of an error message.
     FsList,
+    /// `fs_local_zone()`: where `/etc/localtime` links to
+    /// (`/usr/share/zoneinfo/Asia/Tokyo`), left for `fs_take`: its length,
+    /// or -1 if it is not a link. It reads that link alone, never a file's
+    /// contents, so `[fs]` need not list `/etc` (`Zone.local()`).
+    FsLocalZone,
     /// `fs_take(n)`: the string the last `Fs` call left, of length `n`.
     FsTake,
     // A file in pieces (SPEC §6.1), beneath the prelude's `fold_chunks`,
@@ -363,7 +368,7 @@ pub const ERROR_CAP: u32 = 512;
 pub const READ_CAP: u32 = 4096;
 
 impl Builtin {
-    pub const ALL: [Builtin; 90] = [
+    pub const ALL: [Builtin; 91] = [
         Builtin::Print,
         Builtin::PrintStr,
         Builtin::Eprint,
@@ -420,6 +425,7 @@ impl Builtin {
         Builtin::FsWrite,
         Builtin::FsExists,
         Builtin::FsList,
+        Builtin::FsLocalZone,
         Builtin::FsTake,
         Builtin::FsStat,
         Builtin::FsChunk,
@@ -522,6 +528,7 @@ impl Builtin {
             Builtin::FsWrite => "write",
             Builtin::FsExists => "exists",
             Builtin::FsList => "list",
+            Builtin::FsLocalZone => "local_zone",
             Builtin::FsStat => "stat",
             Builtin::FsChunk => "chunk",
             Builtin::FsRange => "range",
@@ -725,6 +732,7 @@ impl Builtin {
             Builtin::FsWrite => "fs_write",
             Builtin::FsExists => "file_exists",
             Builtin::FsList => "fs_list",
+            Builtin::FsLocalZone => "fs_local_zone",
             Builtin::FsTake => "fs_take",
             Builtin::FsStat => "fs_stat",
             Builtin::FsChunk => "fs_chunk",
@@ -806,6 +814,7 @@ impl Builtin {
             Builtin::EnvLookup | Builtin::FsRead | Builtin::FsExists | Builtin::FsList => {
                 vec![Types::STRING]
             }
+            Builtin::FsLocalZone => Vec::new(),
             Builtin::FsWrite | Builtin::DbOpen => vec![Types::STRING, Types::STRING],
             Builtin::DbQuery | Builtin::DbExec => vec![Types::INT, Types::STRING, Types::STRING],
             Builtin::DbBegin
@@ -876,7 +885,8 @@ impl Builtin {
             | Builtin::EnvList
             | Builtin::FsRead
             | Builtin::FsWrite
-            | Builtin::FsList => Types::INT,
+            | Builtin::FsList
+            | Builtin::FsLocalZone => Types::INT,
             Builtin::FsExists => Types::BOOL,
             Builtin::EnvTake | Builtin::FsTake | Builtin::DbTake | Builtin::StdinTake => {
                 Types::STRING
@@ -977,6 +987,7 @@ impl Builtin {
             | Builtin::FsWrite
             | Builtin::FsExists
             | Builtin::FsList
+            | Builtin::FsLocalZone
             | Builtin::FsTake
             | Builtin::FsStat
             | Builtin::FsChunk

@@ -162,6 +162,25 @@ pub(super) fn link<T: Data>(linker: &mut Linker<T>) -> Result<()> {
     linker
         .func_wrap(
             "ayu:fs",
+            "local_zone",
+            |mut caller: Caller<'_, T>| -> wasmtime::Result<i64> {
+                // Not checked against `[fs]`: it reads where one link
+                // points, and nothing of any file.
+                leaving_call(
+                    &mut caller,
+                    "fs.local_zone",
+                    || Asked::new(&[]),
+                    || match local_zone() {
+                        Some(name) => left(Ok(name.into_bytes())),
+                        None => value(-1),
+                    },
+                )
+            },
+        )
+        .map_err(e)?;
+    linker
+        .func_wrap(
+            "ayu:fs",
             "list",
             |mut caller: Caller<'_, T>, path: i32| -> wasmtime::Result<i64> {
                 let path = string_arg(&mut caller, path);
@@ -609,4 +628,12 @@ fn link_pieces<T: Data>(linker: &mut Linker<T>) -> Result<()> {
         )
         .map_err(e)?;
     Ok(())
+}
+
+/// Where `/etc/localtime` links to (`/usr/share/zoneinfo/Asia/Tokyo`, or
+/// macOS's `/var/db/timezone/zoneinfo/Asia/Tokyo`); the prelude takes the
+/// zone's name from it.
+fn local_zone() -> Option<String> {
+    let target = std::fs::read_link("/etc/localtime").ok()?;
+    target.to_str().map(str::to_string)
 }

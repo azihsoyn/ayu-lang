@@ -46,6 +46,42 @@ impl Zone {
 
   fn utc() -> Zone = zone_fixed("UTC", 0)
 
+  // The host's zone: the environment variable `TZ` (`Asia/Tokyo`,
+  // `:Asia/Tokyo`, a path into a `zoneinfo` directory, or empty for UTC),
+  // else the zone `/etc/localtime` links to. Where it came from is logged
+  // (`time zone Asia/Tokyo from /etc/localtime -> ...`), so that a time a
+  // program shows can be traced to its source; the line is written in a
+  // call of a function that says `Log` (SPEC §6.1). A program that calls it
+  // carries every zone (`Zone.find`).
+  fn local() -> Result[Zone, String] with Env, Fs {
+    let (zone, source) = match env_var("TZ") {
+      Some(tz) => (zone_tz_name(tz), "TZ=${tz}")
+      None => {
+        let n = fs_local_zone()
+        if n < 0 {
+          log_warn(t"the host's time zone is not known: TZ is not set, and /etc/localtime is not a link")
+          return Err("the host's time zone is not known: TZ is not set, and /etc/localtime is not a link")
+        }
+        let target = fs_take(n)
+        (zone_tz_name(target), "/etc/localtime -> ${target}")
+      }
+    }
+    if zone == "" {
+      log_info(t"time zone UTC from ${source}")
+      return Ok(Zone.utc())
+    }
+    match Zone.find(zone) {
+      Some(z) => {
+        log_info(t"time zone ${zone} from ${source}")
+        Ok(z)
+      }
+      None => {
+        log_warn(t"the host's time zone ${zone} from ${source} is not in the database")
+        Err("the host's time zone \"${zone}\" (from ${source}) is not in the database")
+      }
+    }
+  }
+
   // One offset all year: `Zone.offset(Duration.h(9))`, named `+09:00`.
   fn offset(d: Duration) -> Zone
     requires d.0 % 1000000000 == 0
@@ -194,6 +230,16 @@ impl Show for Zoned {
 
 fn zone_fixed(name: String, seconds: Int) -> Zone =
   Zone { name: name, offsets: [seconds], initial: 0, at: Array.new(), to: Array.new(), rule_kind: 0, rule: Array.new() }
+
+// The zone's name in `TZ`: without a leading `:`, and what follows
+// `zoneinfo/` in a path.
+fn zone_tz_name(tz: String) -> String {
+  let name = if tz.starts_with(":") { tz.substring(1, tz.len()) } else { tz }
+  match name.find("zoneinfo/") {
+    Some(i) => name.substring(i + 9, name.len())
+    None => name
+  }
+}
 
 // `+09:00`, `-03:30`, and `+00:19:32` for an offset of the 19th century.
 fn zone_offset_text(seconds: Int) -> String {

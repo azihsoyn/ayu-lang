@@ -104,6 +104,7 @@ cargo run -- run examples/csv.ayu           # std/csv: rows read as a type, a pi
 cargo run -- run examples/url.ayu           # std/url: a URL made from parts, each written for where it stands
 cargo run -- run examples/db.ayu            # std/db: SQL as a template, rows as types; set DATABASE_URL to a Postgres database
 cargo run -- run examples/yaml.ayu          # std/yaml: YAML too, where the type says what `1.10` and `NO` are
+cargo run -- run examples/xml.ayu           # std/xml: XML as a tree, and written back; no DTD is read
 cargo run -- run examples/args.ayu -- Ada -n 2   # std/args: a program's arguments as a type, with --help made from it
 cargo run -- run examples/config.ayu        # std/config: settings from the environment as a type; try PORT=9000 and PORT=http
 cargo run -- run examples/server.ayu        # std/http: a server as one function from a request to a response; curl localhost:8080/square/12
@@ -162,7 +163,9 @@ abs.ayu: ok, with 1 unfinished hole(s)
 the same way, for example `postcondition failed at 2:3: 'abs' ensures result >= 0, but its
 result breaks it`.
 
-`ayu check --verify` proves contracts before the program runs, with [Z3](https://github.com/Z3Prover/z3).
+`ayu check --verify` proves contracts before the program runs, with [Z3](https://github.com/Z3Prover/z3)
+(the version the repository's proofs are made with is in `tools/z3/VERSION`; `tools/z3/install.sh`
+installs it).
 It also proves that the arithmetic around them does not overflow (an overflow stops the
 program, as a division by zero does), or finds where it can:
 

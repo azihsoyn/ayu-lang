@@ -4006,7 +4006,14 @@ Ordinary builds do not include the shim and pay nothing for it.
     has one reference and that much room left, the copy whose `push`es have nothing to
     check runs, and otherwise the loop as written. `array_map`, and every loop that
     fills an `Array.with_capacity(n)`, is one: `bench/`'s `arrays` takes about 10%
-    less time, and `sieve` about 7% (`tests/reserved_push.rs`).
+    less time, and `sieve` about 7% (`tests/reserved_push.rs`). A loop that pushes in
+    every round (not in a branch) and that only its condition ends (no `break` or
+    `return`) pushes exactly `end - i` times: where it begins, it makes room for them
+    all at once (up to about a million elements; one that fails early asks no more
+    than that), and the copy without checks runs. The room is the length it ends
+    with, where growing as it filled would have held the old array and a new one
+    twice the size: `xs = xs.push(i)` from `Array.new()` in `arrays` takes 12.7% less
+    time (`tests/reserve_ahead.rs`).
     **A loop that only sets elements of an array makes the array its own once.** A
     `set` changes the array in place if nothing else holds it and copies it first
     otherwise, so each `set` reads the array's count. Where `a = a.set(i, x)`,
@@ -4028,6 +4035,14 @@ Ordinary builds do not include the shim and pay nothing for it.
     it, so no body is written four times, and not in a build with trace points or
     for `ayu why`, which keep one copy. A dot product of 64 floats out of a larger
     array takes 22% less time (`tests/loop_bounds.rs`).
+  - **A read within a known length has no check.** The range analysis (§4) follows
+    the length of each array variable as an interval: `Array.filled(n, x)` and a
+    literal say it, `set` keeps it, `push` and `pop` change it by one, a private
+    function's parameter is as long as every call's argument, and a call is as long
+    as what the function returns. A read or `set` whose index lies within it has no
+    bounds check: `var w = Array.filled(64, 0)`, then `w.at(t - 15)` with `t` in 16 to
+    63. SHA-256's message schedule in `std/hash` reads and sets its 64 words so, and
+    `sha256` in `bench/` takes 4.4% less time (`tests/array_lengths.rs`).
   - **Where a function returns**, what its variables own is dropped: a check of each
     that may hold an object. A variable that `f(x)?` keeps a call's value in only for
     the `match` that takes it apart holds none, since the value goes to the arms
@@ -7785,7 +7800,7 @@ Implemented (`src/package.rs`):
     every field is hidden already.
 - A plain name means the package's own item if it has one, and otherwise the prelude's.
 - **Standard packages** are built into the compiler and imported by `std/...` paths:
-  `std/args`, `std/auth`, `std/base64`, `std/config`, `std/csv`, `std/db`, `std/der`, `std/gzip`, `std/hash`, `std/html` (§10.4), `std/http`, `std/ip`, `std/json`, `std/process`, `std/regex`, `std/rsa`, `std/signal`, `std/sjis`, `std/tar`, `std/toml`, `std/url`, `std/uuid`, `std/yaml` and
+  `std/args`, `std/auth`, `std/base64`, `std/config`, `std/csv`, `std/db`, `std/der`, `std/gzip`, `std/hash`, `std/html` (§10.4), `std/http`, `std/ip`, `std/json`, `std/process`, `std/regex`, `std/rsa`, `std/signal`, `std/sjis`, `std/tar`, `std/toml`, `std/url`, `std/uuid`, `std/xml`, `std/yaml` and
   `std/zip` (§13.6). So a project's own directory `std` cannot be imported. An unknown `std/` path is an error that lists the
   standard packages.
 - `ayu run|test|check|build|caps` take a file or a directory:
@@ -8481,6 +8496,74 @@ fn load(text: String) -> Result[(Settings, json.Value), json.Error] {
   - `examples/yaml.ayu` tests what writing YAML has done to other readers: each of
     those texts as a value, as a key and as an item, written and read back.
 
+**`std/xml`** reads XML 1.0 with namespaces as a tree, and writes a tree as XML. It is
+pure.
+
+```ayu
+import "std/xml"
+
+fn titles(text: String) -> Result[Array[String], xml.Error] {
+  let feed = xml.parse(text)?
+  Ok(feed.find_all("item").map(fn(e: xml.Element) -> String { e.text() }))
+}
+
+fn paragraph() -> String = xml.write(xml.element("p").with_attr("id", "1").with_text("a < b"))
+```
+
+- **What is read is a tree**, as Python's `ElementTree` and .NET's `XDocument` read
+  it. `xml.parse(text)` gives the document's `Element`: its `name`, the `prefix` it
+  was written with, its `attrs` in the order written, and its `children`. Each child
+  is a `Node`: `Element`, `Text`, `Comment` or `Instruction(target, data)`. A CDATA
+  section is text, joined to the text beside it. The declaration, a document type,
+  and comments and instructions outside the element are checked and not kept.
+- **A name is its namespace and its local part** (`xml.Name { space, local }`), as
+  the prefixes in scope declare them. An attribute written without a prefix is in no
+  namespace, whatever the default namespace is, as Namespaces in XML 1.0 says.
+  - `e.attr("id")` is the value of an attribute without a prefix, and
+    `e.attr_in(space, local)` names its namespace.
+  - `e.find("item")` and `e.find_all("item")` are the elements it holds of that local
+    name, in any namespace, and `find_in` and `find_all_in` name the namespace too.
+  - `e.elements()` is the elements it holds, and `e.text()` all the text in it, its
+    elements' too (`<p>a <b>b</b></p>` is `"a b"`).
+- **No DTD is read**, from the text or from anywhere else, and no entity is expanded
+  but XML's five (`&amp;`, `&lt;`, `&gt;`, `&quot;`, `&apos;`) and character
+  references (`&#x41;`). A document type is read past (`<!DOCTYPE html>`, or one that
+  names a DTD it does not read). One with declarations in it (`<!DOCTYPE a [ ... ]>`)
+  is an error, as is any other entity. So reading XML cannot read a file or ask a
+  server for one (XXE), and cannot grow without end through entities in entities
+  ("billion laughs"), whatever the text holds.
+- What XML 1.0 refuses is refused: a tag that does not close, an attribute written
+  twice (or twice under two prefixes of one namespace), `<` in a value, `]]>` in
+  text, `--` in a comment, a prefix not declared, a character XML does not allow,
+  written or as a reference. Line ends are read as `\n`, and in a value tabs and line
+  ends are read as spaces (as XML 1.0 normalizes attribute values). Only XML 1.0 in UTF-8 is read: an
+  `encoding` in the declaration other than UTF-8 is an error.
+- **What a document can cost is bounded.** Elements nest at most 256 deep, as
+  libxml2's default limit: deeper is an error, not a stack that runs out. A document
+  is read in time in proportion to its length, however many attributes an element has
+  (`tests/data/scales/std.ayu`).
+- Text that is not XML is reported with its line and column, and never with what is
+  written there: a document may hold a secret.
+- **`xml.write(e)` writes an element as XML** that `parse` reads back as it, and
+  `xml.document(e)` adds the declaration before it and a line end after it.
+  - `&`, `<` and `>` are written as references; in a value `"`, tabs and line ends
+    too, so that they read back as they were. A character XML does not allow is
+    written as U+FFFD.
+  - A prefix that is not declared where it is used is declared on the element, and
+    an attribute in a namespace that has no prefix is given one (`ns1`). So a tree
+    built with `xml.element_in(space, prefix, local)` writes as it should, and a tree
+    read and written is the same text, its prefixes the same.
+  - `--` cannot be in a comment, nor `?>` in an instruction: a space is written
+    between their characters.
+- An `Element` shows as the XML `write` gives.
+- *(later)* Reading XML a part at a time, finding elements by a path
+  (`.//item[@id='3']`), and reading a type from XML by `derives`, as Go's
+  `encoding/xml` does.
+- Not read, on purpose: DTDs and entities (above), XML 1.1, encodings other than
+  UTF-8, XSLT and XML Schema, and XML signatures (XML-DSig), whose checking is where
+  libraries have let forged SAML through. SAML goes through an identity provider or
+  a library made for it.
+
 **`std/base64`** writes bytes as text and reads them back (RFC 4648). It is pure.
 
 ```ayu
@@ -9027,9 +9110,10 @@ fn sign(pem: Secret[String], message: Bytes) -> Result[Bytes, rsa.Error] {
   - the e=3 forgery is refused;
   - each of the errors above.
 
-**`std/auth`** checks and makes JSON Web Tokens signed with RS256 (RFC 7519, RFC 7515),
-and reads the keys that check them: a JWK Set (RFC 7517), or an object of certificates
-by id, which Google publishes for Firebase. Checking is pure; fetching keys needs
+**`std/auth`** checks JSON Web Tokens signed with RS256 or ES256 and makes them with
+RS256 (RFC 7519, RFC 7515, RFC 7518). It reads the keys that check them: a JWK Set
+(RFC 7517), an EC key in PEM, or an object of certificates by id, which Google
+publishes for Firebase. Checking is pure; fetching keys needs
 `Net` and `Clock`. It is the token half of authentication (§16, "Authentication and
 authorization"). Who acts, and what they may do, are not built yet.
 
@@ -9058,13 +9142,17 @@ fn keys() -> Result[auth.Keys, auth.Error] with Net, Clock =
   pure.
 - `auth.rules(issuer:, audience:)` gives a leeway of a minute for clocks that differ.
 - The checks run in this order, and the first that fails is the error:
-  - **the header**: `alg` is `RS256`, and nothing else is accepted. `none` is refused,
+  - **the header**: `alg` is `RS256` or `ES256`, and nothing else is accepted. `none` is refused,
     and so is `HS256` with the public key as its secret, the algorithm confusion that
     let tokens be forged where a library took the header's word. A `crit` header is
     refused too, as RFC 7515 asks of a reader that knows no extension.
   - **the key**: the one whose `kid` the header names. With no `kid`, it is the only key
-    there is.
-  - **the signature**, checked with `std/rsa`.
+    there is. **The key decides the algorithm**: an RSA key checks RS256 and an EC key of
+    P-256 checks ES256. A header that names the other is an `Algorithm` error, so the
+    header never chooses how its own signature is checked.
+  - **the signature**: RS256 with `std/rsa`; ES256 as ECDSA over P-256 with SHA-256, the
+    signature being `r` and `s` of 32 bytes each, as JWS writes it (a DER signature does
+    not check).
   - **the times**: `exp` is required and in the future. `nbf` and `iat`, if present, are
     in the past.
   - **the issuer and audience**: `iss` is the issuer, and `aud` (one name or a list)
@@ -9072,9 +9160,12 @@ fn keys() -> Result[auth.Keys, auth.Error] with Net, Clock =
   - **the claims**, read with `std/json`.
 - The JSON of the header and of the claims is read strictly. A name written twice is an
   error, so two readers cannot take two values of one claim.
-- `auth.jwks(text)` reads a JWK Set's RSA keys for signing. EC keys and keys for
-  encryption are passed over. `auth.certificates(text)` reads the keys of certificates
-  by id, which are not checked.
+- `auth.jwks(text)` reads a JWK Set's keys for signing: RSA keys, and EC keys of P-256
+  (`crv: "P-256"`, `x` and `y` of 32 bytes each). Keys of other curves and types (`OKP`)
+  and keys for encryption are passed over. `auth.ec_key(kid, pem)` reads one EC key of
+  P-256 from a `PUBLIC KEY` in PEM, and `auth.key(kid, key)` takes one RSA key.
+  `auth.certificates(text)` reads the RSA keys of certificates by id, which are not
+  checked.
 - `auth.fetch_keys(url)` reads either form, from an `https://` URL only: whoever could
   change the keys on their way could sign any token, so any other URL is a `Keys` error.
   Keys from elsewhere come through `auth.with_keys_from` (below). The keys are fresh for
@@ -9117,8 +9208,9 @@ fn keys() -> Result[auth.Keys, auth.Error] with Net, Clock =
     minute, so tokens with made-up ids cannot make each request fetch.
   - `auth.with_keys_from(fetch, body)` does the same with keys from elsewhere, such as a
     file or a test's keys. `keys.until(t)` sets when keys like that go stale.
-- `auth.sign(claims, private_key, kid)` makes a token. A service account uses one to ask
-  for an access token (RFC 7523).
+- `auth.sign(claims, private_key, kid)` makes a token, signed with RS256. A service
+  account uses one to ask for an access token (RFC 7523). Signing with ES256 is not
+  built *(later)*.
 - `examples/auth.ayu` tests the following:
   - a token made by Node checks, and so does one signed here;
   - `none`, HS256 with the public key as its secret, and `crit` are refused;
@@ -9127,6 +9219,9 @@ fn keys() -> Result[auth.Keys, auth.Error] with Net, Clock =
   - issuer and audience are checked;
   - a claim written twice is refused;
   - a JWK Set and Google's certificates are read;
+  - an ES256 token checks with its key from PEM or a JWK Set, and RFC 7515's ES256
+    example checks; a key of the other type than the header's `alg` is refused, and so
+    is a changed or DER signature;
   - held keys are fetched once while fresh, and again when stale, after a failure
     (ten seconds later) and for an unknown `kid` (once a minute).
 

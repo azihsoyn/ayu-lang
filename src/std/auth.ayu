@@ -1,5 +1,6 @@
-// std/auth: JSON Web Tokens signed with RS256 (RFC 7519, RFC 7515), checked
-// and made, and the keys that check them (JWKS, RFC 7517; SPEC §13.6).
+// std/auth: JSON Web Tokens signed with RS256 or ES256 (RFC 7519, RFC 7515,
+// RFC 7518), checked, made with RS256, and the keys that check them (JWKS,
+// RFC 7517; SPEC §13.6).
 //
 //   import "std/auth"
 //
@@ -7,18 +8,21 @@
 //   let rules = auth.rules(issuer: "https://example.com", audience: "my-app")
 //   let claims: Claims = auth.verify(token, keys, rules)?
 //
-// A token is three parts in base64url: a header, the claims, and the RS256
+// A token is three parts in base64url: a header, the claims, and the
 // signature of the first two. `verify` checks, in this order, and stops at
 // the first that fails:
 //
-// - **the header**: `alg` is `RS256`, and nothing else is. `none`, and
-//   `HS256` with the public key as its secret (the confusion of algorithms
-//   that let tokens be forged where a library took the header's word), are
-//   errors. A header with `crit` is one too, as RFC 7515 §4.1.11 asks of a
+// - **the header**: `alg` is `RS256` or `ES256`, and nothing else is.
+//   `none`, and `HS256` with the public key as its secret (the confusion of
+//   algorithms that let tokens be forged where a library took the header's
+//   word), are errors. A header with `crit` is one too, as RFC 7515 §4.1.11 asks of a
 //   reader that knows no extension;
 // - **the key**: the one whose `kid` the header names; with no `kid`, the
-//   only key there is;
-// - **the signature**, with that key (std/rsa);
+//   only key there is. Its type decides the algorithm: an RSA key checks
+//   RS256 and an EC P-256 key ES256, and a header that names the other is
+//   an error, so the header never chooses how its own signature is checked;
+// - **the signature**, with that key (std/rsa, or ECDSA over P-256 with
+//   SHA-256, the signature `r` and `s` of 32 bytes each as JWS writes it);
 // - **the times**: `exp` is required and in the future; `nbf` and `iat`, if
 //   there, are not; each with `leeway` for clocks that differ;
 // - **who it is from and for**: `iss` is the rules' issuer, and `aud` (one
@@ -32,6 +36,7 @@
 // credential, and its claims may be personal data.
 
 import "std/base64"
+import "std/der"
 import "std/http"
 import "std/json"
 import "std/rsa"
@@ -47,7 +52,8 @@ pub struct Error derives Eq {
 pub enum Kind derives Eq, Show {
   // Not three parts of base64url, or a part that is not JSON.
   Malformed
-  // An `alg` other than RS256, or a `crit` header.
+  // An `alg` other than RS256 and ES256, one not that of its key, or a
+  // `crit` header.
   Algorithm
   // No key has the header's `kid`.
   UnknownKey
@@ -87,9 +93,22 @@ pub fn rules(*, issuer: String, audience: String) -> Rules =
 
 // ---------------------------------------------------------------- keys
 
+// A key that checks signatures: RSA, for RS256, or a point of P-256 for
+// ES256 (SEC 1, uncompressed: 4, then x and y of 32 bytes each).
+enum Key derives Eq {
+  Rsa(rsa.PublicKey)
+  P256(Bytes)
+}
+
+// The algorithm a key checks.
+fn algorithm(key: Key) -> String = match key {
+  Rsa(_) => "RS256"
+  P256(_) => "ES256"
+}
+
 // Public keys by their ids (`kid`), and until when they may be kept.
 pub opaque struct Keys derives Eq {
-  keys: Array[(String, rsa.PublicKey)]
+  keys: Array[(String, Key)]
   // From the answer's `Cache-Control: max-age`, when it was fetched.
   expires: Option[Time]
 }
@@ -106,7 +125,7 @@ impl Keys {
   }
 
   // The key with `kid`; with no `kid`, the only key.
-  fn find(self, kid: Option[String]) -> Option[rsa.PublicKey] = match kid {
+  fn find(self, kid: Option[String]) -> Option[Key] = match kid {
     Some(id) => {
       for (k, key) in self.keys {
         if k == id {
@@ -119,8 +138,43 @@ impl Keys {
   }
 }
 
-// One key, with its id (or "" for a token with no `kid`).
-pub fn key(kid: String, key: rsa.PublicKey) -> Keys = Keys { keys: [(kid, key)], expires: None }
+// One RSA key, with its id (or "" for a token with no `kid`).
+pub fn key(kid: String, key: rsa.PublicKey) -> Keys = Keys { keys: [(kid, Rsa(key))], expires: None }
+
+// One EC P-256 key for ES256, with its id (or ""), from PEM: a `PUBLIC
+// KEY` (SubjectPublicKeyInfo), as `openssl ec -pubout` writes it.
+pub fn ec_key(kid: String, pem: String) -> Result[Keys, Error] {
+  let blocks = der.pem(pem).map_err(fn(e: der.Error) -> Error { Error { kind: Keys, message: "an EC key that is not PEM: ${e}" } })?
+  if blocks.len() != 1 || blocks.at(0).label != "PUBLIC KEY" {
+    return fail(Keys, "an EC key is one PEM block of a PUBLIC KEY")
+  }
+  let point = match der.read(blocks.at(0).bytes) {
+    Ok(der.Sequence(parts)) => if parts.len() == 2 && parts.at(0) == der.Sequence([der.Oid("1.2.840.10045.2.1"), der.Oid("1.2.840.10045.3.1.7")]) {
+      match parts.at(1) {
+        der.BitString(bits, 0) => bits
+        _ => Bytes.new()
+      }
+    } else {
+      return fail(Keys, "a PUBLIC KEY that is not an EC key of P-256")
+    }
+    _ => Bytes.new()
+  }
+  if point.len() != 65 || point.get(0) != Some(4) {
+    return fail(Keys, "an EC key whose point is not 65 bytes, uncompressed")
+  }
+  Ok(Keys { keys: [(kid, P256(point))], expires: None })
+}
+
+// The point of P-256 a JWK's `x` and `y` are (RFC 7518 §6.2.1): 32 bytes
+// each in base64url.
+fn p256_jwk(x: String, y: String) -> Result[Key, Error] {
+  let xs = base64.decode_url(x).map_err(fn(_e: base64.Error) -> Error { Error { kind: Keys, message: "an EC key of a JWK Set whose x is not base64url" } })?
+  let ys = base64.decode_url(y).map_err(fn(_e: base64.Error) -> Error { Error { kind: Keys, message: "an EC key of a JWK Set whose y is not base64url" } })?
+  if xs.len() != 32 || ys.len() != 32 {
+    return fail(Keys, "an EC key of a JWK Set whose x and y are not 32 bytes each")
+  }
+  Ok(P256(Bytes.new().push(4).concat(xs).concat(ys)))
+}
 
 impl Keys {
   // These keys, to be fetched again after `t` (for keys a program fetches
@@ -137,32 +191,44 @@ struct Jwk derives Json {
   alg: Option[String]
   n: Option[String]
   e: Option[String]
+  crv: Option[String]
+  x: Option[String]
+  y: Option[String]
 }
 
 struct Jwks derives Json {
   keys: Array[Jwk]
 }
 
-// The RSA keys of a JWK Set (RFC 7517 §5), as an issuer publishes them at
-// its `jwks_uri`. Keys of another type (`EC`, `OKP`), for encryption, or for
-// another algorithm are passed over; an RSA key that does not read is an
-// error, as is a set with no key to use.
+// The keys of a JWK Set (RFC 7517 §5), as an issuer publishes them at its
+// `jwks_uri`: RSA keys for RS256 and EC keys of P-256 for ES256. Keys of
+// another type (`OKP`) or curve, for encryption, or for another algorithm
+// are passed over; a key of these that does not read is an error, as is a
+// set with no key to use.
 pub fn jwks(text: String) -> Result[Keys, Error] {
   let set: Jwks = json.read(text).map_err(fn(e: json.Error) -> Error { Error { kind: Keys, message: "a JWK Set that is not one: ${e}" } })?
-  var out: Array[(String, rsa.PublicKey)] = []
+  var out: Array[(String, Key)] = []
   for k in set.keys {
-    let usable = k.kty == "RSA" && k.usage.unwrap_or("sig") == "sig" && k.alg.unwrap_or("RS256") == "RS256"
+    let signs = k.usage.unwrap_or("sig") == "sig"
+    let usable = k.kty == "RSA" && signs && k.alg.unwrap_or("RS256") == "RS256"
+    if k.kty == "EC" && signs && k.crv == Some("P-256") && k.alg.unwrap_or("ES256") == "ES256" {
+      let (x, y) = match (k.x, k.y) {
+        (Some(x), Some(y)) => (x, y)
+        _ => return fail(Keys, "an EC key of a JWK Set without x and y")
+      }
+      out = out.push((k.kid.unwrap_or(""), p256_jwk(x, y)?))
+    }
     if usable {
       let (n, e) = match (k.n, k.e) {
         (Some(n), Some(e)) => (n, e)
         _ => return fail(Keys, "an RSA key of a JWK Set without n and e")
       }
       let key = rsa.public_key_jwk(n, e).map_err(fn(why: rsa.Error) -> Error { Error { kind: Keys, message: "a key of a JWK Set: ${why}" } })?
-      out = out.push((k.kid.unwrap_or(""), key))
+      out = out.push((k.kid.unwrap_or(""), Rsa(key)))
     }
   }
   if out.is_empty() {
-    return fail(Keys, "a JWK Set with no RSA key for RS256")
+    return fail(Keys, "a JWK Set with no RSA key for RS256 and no EC key of P-256 for ES256")
   }
   Ok(Keys { keys: out, expires: None })
 }
@@ -175,14 +241,14 @@ pub fn certificates(text: String) -> Result[Keys, Error] {
     Ok(json.Object(fields)) => fields
     _ => return fail(Keys, "certificates that are not an object of ids and PEM")
   }
-  var out: Array[(String, rsa.PublicKey)] = []
+  var out: Array[(String, Key)] = []
   for (kid, value) in fields {
     let pem = match value {
       json.String(s) => s
       _ => return fail(Keys, "certificates that are not an object of ids and PEM")
     }
     let key = rsa.public_key(pem).map_err(fn(why: rsa.Error) -> Error { Error { kind: Keys, message: "a certificate: ${why}" } })?
-    out = out.push((kid, key))
+    out = out.push((kid, Rsa(key)))
   }
   if out.is_empty() {
     return fail(Keys, "no certificates")
@@ -370,9 +436,11 @@ pub fn verify_at[C: json.FromJson](token: String, keys: Keys, rules: Rules, now:
     return fail(Malformed, "a token that is not three parts with dots between")
   }
   let header = object(parts.at(0), "header")?
-  match field(header, "alg") {
-    Some(json.String(alg)) => if alg != "RS256" {
-      return fail(Algorithm, "a token signed with an algorithm other than RS256")
+  let alg = match field(header, "alg") {
+    Some(json.String(a)) => if a != "RS256" && a != "ES256" {
+      return fail(Algorithm, "a token signed with an algorithm other than RS256 and ES256")
+    } else {
+      a
     }
     _ => return fail(Algorithm, "a token whose header has no alg")
   }
@@ -386,8 +454,15 @@ pub fn verify_at[C: json.FromJson](token: String, keys: Keys, rules: Rules, now:
   }
   let key = keys.find(kid).ok_or(Error { kind: UnknownKey, message: "a token signed with a key that is not one of the keys" })?
   let signature = base64.decode_url(parts.at(2)).map_err(fn(_e: base64.Error) -> Error { Error { kind: Malformed, message: "a token whose signature is not base64url" } })?
+  if algorithm(key) != alg {
+    return fail(Algorithm, "a token whose alg is not that of its key")
+  }
   let signed = (parts.at(0) + "." + parts.at(1)).to_bytes()
-  if !rsa.verify_sha256(key, signed, signature) {
+  let checks = match key {
+    Rsa(k) => rsa.verify_sha256(k, signed, signature)
+    P256(point) => ecdsa_p256_verify_sha256(point, signed, signature)
+  }
+  if !checks {
     return fail(Signature, "a token whose signature does not check")
   }
   let claims = object(parts.at(1), "claims")?

@@ -798,6 +798,16 @@ pub fn contracts(
 const Z3_SECONDS: u32 = 60;
 const Z3_MEGABYTES: u32 = 2048;
 
+/// The solver's version, as `z3 --version` says it (`5.4.1`), or `None`
+/// without one, or for another solver.
+pub fn solver_version() -> Option<String> {
+    let solver = std::env::var("AYU_SMT").unwrap_or_else(|_| "z3".to_string());
+    let out = Command::new(solver).arg("--version").output().ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let rest = text.strip_prefix("Z3 version ")?;
+    Some(rest.split_whitespace().next()?.to_string())
+}
+
 /// The solver reading SMT-LIB on stdin. Z3 is given its limits; another
 /// solver (`AYU_SMT`) is run as it is, since its flags differ.
 fn solver_command(solver: &str) -> Command {

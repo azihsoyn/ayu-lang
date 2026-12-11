@@ -38,6 +38,10 @@ CI runs these three, with warnings as errors.
   reports for it in a `.goals` file. A change to what is proved updates them:
   `AYU_BLESS=1 cargo test --test verify` writes them, and their diff is part of the review. Where Z3's
   version decides which counterexample it finds, the line ends `e.g. when ...` instead.
+- Z3 is pinned: `tools/z3/VERSION` is the version CI runs and `src/std/proved.txt` is made
+  with (its `# Solver:` line says so, and the rewrite refuses another). Install it with
+  `export AYU_SMT="$(tools/z3/install.sh)/z3"`, which takes Z3's own release and checks
+  its SHA-256; a distribution's package is another version, which proves other goals.
 - The repository's Ayu code is linted by `cargo test --test lint`: the standard packages
   (`ayu lint std/yaml`, SPEC §12.3; a file of `src/std` cannot be linted on its own),
   `examples/`, `tour/`, `selfhost/` and `x/`. Its findings must be those

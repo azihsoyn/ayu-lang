@@ -5537,6 +5537,8 @@ impl Ctx<'_> {
         args: &[TExpr],
         tmps: &[u32],
         ty: Ty,
+        // Whether the index is proved within the array (`Get`, `Set`).
+        inside: bool,
     ) {
         let rc = self.rc.expect("arrays are reference counted");
         let info = |arr: Ty| self.array_info(arr);
@@ -5587,7 +5589,9 @@ impl Ctx<'_> {
                     self.drop_value(s, args[0].ty);
                 }
             }
-            ArrayOp::Get(site) => self.array_get(s, Some(site), args, tmps, ty, true),
+            ArrayOp::Get(site) => {
+                self.array_get(s, (!inside).then_some(site), args, tmps, ty, true)
+            }
             ArrayOp::Set(site) => {
                 let (t, bytes) = info(args[0].ty);
                 let (ta, ti, tx) = (
@@ -5603,7 +5607,9 @@ impl Ctx<'_> {
                 if self.vt(t).is_some() {
                     s.local_set(tx);
                 }
-                self.array_bounds(s, ta, ti, site, self.kept_len(&args[0]));
+                if !inside {
+                    self.array_bounds(s, ta, ti, site, self.kept_len(&args[0]));
+                }
                 if bytes == Slot::One && t == Types::INT {
                     self.byte_check(s, tx, site);
                 }
@@ -6107,10 +6113,10 @@ impl Ctx<'_> {
         }
     }
 
-    /// Whether `e`, a read of an array, is one the loop around made sure is
-    /// in bounds.
+    /// Whether `e`, a read of an array, is in bounds without a check: the
+    /// loop around made sure of it, or the range analysis proved it.
     fn is_inside(&self, e: &TExpr) -> bool {
-        self.inside[..self.inside_n].contains(&(e as *const TExpr))
+        self.inside[..self.inside_n].contains(&(e as *const TExpr)) || self.ranges.in_bounds(e)
     }
 
     fn array_bounds(
@@ -7041,7 +7047,9 @@ impl Ctx<'_> {
                 let site = (!self.is_inside(e)).then_some(*site);
                 self.array_get(s, site, args, tmps, e.ty, true);
             }
-            TExprKind::ArrayOp(op, args, tmps) => self.array_op(s, *op, args, tmps, e.ty),
+            TExprKind::ArrayOp(op, args, tmps) => {
+                self.array_op(s, *op, args, tmps, e.ty, self.ranges.in_bounds(e))
+            }
             TExprKind::TaskSettle(x) => {
                 let release = self.borrow(s, x);
                 emit_yield(s, self.sched);
@@ -7343,6 +7351,65 @@ impl Ctx<'_> {
                     .filter(|_| inner.reserved == u32::MAX && counted.is_none());
                 if let Some(r) = reserve {
                     let (a, len, at) = (self.local(r.array), r.len, self.local(r.at));
+                    let end = |s: &mut InstructionSink<'_>| {
+                        match r.end {
+                            End::Local(x) => s.local_get(self.local(x)),
+                            End::Len(x) => s
+                                .local_get(self.local(x))
+                                .i32_load(mem(ARR_LEN, 2))
+                                .i64_extend_i32_u(),
+                            End::Int(n) => s.i64_const(n),
+                        };
+                    };
+                    if r.every {
+                        // A loop that pushes in every round and stops only
+                        // at its condition pushes `end - at` times (one
+                        // more for `<=`): room for them all is made once,
+                        // where it begins, rather than as it fills, and the
+                        // copy below without checks runs. The room asked for
+                        // is the length it ends with; growing would have
+                        // given at least that.
+                        let rounds = self.rc_scratch + 4;
+                        let rc = self.rc.expect("arrays are reference counted");
+                        let ty = match self.params.get(r.array as usize) {
+                            Some(t) => *t,
+                            None => self.locals[r.array as usize - self.params.len()],
+                        };
+                        let (elem, bytes) = self.array_info(ty);
+                        s.local_get(at).i64_const(0).i64_ge_s();
+                        s.local_get(a).i32_const(0).i32_ne().i32_and();
+                        s.if_(BlockType::Empty);
+                        end(s);
+                        s.local_get(at).i64_sub();
+                        if r.through {
+                            s.i64_const(1).i64_add();
+                        }
+                        s.local_tee(rounds).i64_const(0).i64_gt_s();
+                        s.local_get(rounds)
+                            .i64_const(RESERVE_AHEAD)
+                            .i64_le_s()
+                            .i32_and();
+                        s.local_get(a)
+                            .i32_load(mem(ARR_CAP, 2))
+                            .local_get(len)
+                            .i32_sub()
+                            .i64_extend_i32_u()
+                            .local_get(rounds)
+                            .i64_lt_s()
+                            .i32_and();
+                        s.if_(BlockType::Empty);
+                        s.local_get(a)
+                            .local_get(len)
+                            .local_get(rounds)
+                            .i32_wrap_i64()
+                            .i32_add()
+                            .i32_const(self.managed(elem) as i32)
+                            .i32_const(shift(bytes))
+                            .call(rc.array_own_index())
+                            .local_set(a);
+                        s.end();
+                        s.end();
+                    }
                     // `at >= 0`, so that `end - at` is what it says; the array
                     // is there; and then the checks a `push` makes, once.
                     s.local_get(at).i64_const(0).i64_ge_s();
@@ -7362,14 +7429,7 @@ impl Ctx<'_> {
                         .local_get(len)
                         .i32_sub()
                         .i64_extend_i32_u();
-                    match r.end {
-                        End::Local(x) => s.local_get(self.local(x)),
-                        End::Len(x) => s
-                            .local_get(self.local(x))
-                            .i32_load(mem(ARR_LEN, 2))
-                            .i64_extend_i32_u(),
-                        End::Int(n) => s.i64_const(n),
-                    };
+                    end(s);
                     s.local_get(at).i64_sub();
                     if r.through {
                         s.i64_gt_s();
@@ -12537,7 +12597,15 @@ struct Reserve {
     at: u32,
     end: End,
     through: bool,
+    /// Whether every round pushes, and only the loop's condition ends it
+    /// (no `break` or `return`): then it pushes exactly `end - at` times.
+    every: bool,
 }
+
+/// The most elements a loop that pushes every round makes room for before
+/// it starts (see [`Reserve::every`]): one that fails early has asked for
+/// no more memory than this beyond what it used.
+const RESERVE_AHEAD: i64 = 1 << 20;
 
 /// `while at < end { ...; out = out.push(x); ...; at = at + 1 }` (or
 /// `at <= end`, `end` a local, a constant or an array's length), where
@@ -12594,6 +12662,7 @@ fn reserved_in(e: &TExpr, kept: &[(u32, u32, bool)]) -> Option<Reserve> {
         writes: Vec<u32>,
         pushes: Vec<u32>,
         loops: bool,
+        exits: bool,
     }
     fn walk(e: &TExpr, seen: &mut Seen) {
         match &e.kind {
@@ -12609,6 +12678,7 @@ fn reserved_in(e: &TExpr, kept: &[(u32, u32, bool)]) -> Option<Reserve> {
             TExprKind::While(..) | TExprKind::ForChan { .. } | TExprKind::Continue => {
                 seen.loops = true
             }
+            TExprKind::Break | TExprKind::Return(_) => seen.exits = true,
             _ => {}
         }
         for_each_child_ref(e, &mut |c| walk(c, seen));
@@ -12624,12 +12694,18 @@ fn reserved_in(e: &TExpr, kept: &[(u32, u32, bool)]) -> Option<Reserve> {
         return None;
     }
     kept.iter().find_map(|&(a, len, _)| {
+        // The push as a statement of the round itself, not in a branch.
+        let pushed = |x: &&TExpr| {
+            matches!(&x.kind, TExprKind::SetLocal(y, v) if *y == a
+            && matches!(&v.kind, TExprKind::ArrayOp(ArrayOp::Push(_), ..)))
+        };
         (a != at && seen.pushes.iter().filter(|x| **x == a).count() == 1).then_some(Reserve {
             array: a,
             len,
             at,
             end,
             through,
+            every: !seen.exits && top.iter().any(pushed),
         })
     })
 }

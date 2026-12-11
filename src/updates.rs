@@ -930,7 +930,7 @@ fn derive(items: &[Item]) -> Result<(Vec<Item>, usize), String> {
     let root = g.element(&markup, &[])?;
     // With the lets in the environment, the page is worked out from it: the
     // lets once for each state.
-    let root = match &g.let_types {
+    let (env_ty, make) = match &g.let_types {
         Some(_) if !g.lets.is_empty() => {
             let (ty, pat) = g.env(&[]);
             let ty = ty.ok_or("an environment of no type")?;
@@ -938,12 +938,13 @@ fn derive(items: &[Item]) -> Result<(Vec<Item>, usize), String> {
             for (name, h, _) in &g.lets {
                 make.push_str(&format!("let {name} = ayu_hole({h})\n "));
             }
-            format!(
-                "html.with_env(fn({}: {}) -> {ty} {{\n {make}{pat}\n}}, {root})",
+            let make = format!(
+                "fn({}: {}) -> {ty} {{\n {make}{pat}\n}}",
                 g.state, g.state_type
-            )
+            );
+            (ty, Some(make))
         }
-        _ => root,
+        _ => (g.state_type.clone(), None),
     };
     // `update`: a `match` on the message, each arm's value the new state.
     let [ustate, umsg] = update.params.as_slice() else {
@@ -987,11 +988,15 @@ fn derive(items: &[Item]) -> Result<(Vec<Item>, usize), String> {
             masks[i] = masks[i..].iter().fold(0, |a, m| a | m);
         }
     }
+    let derive = match &make {
+        Some(m) => format!("ayu_app.derived_env({m}, ayu_derived_view(), ayu_changes)"),
+        None => "ayu_app.derived(ayu_derived_view(), ayu_changes)".to_string(),
+    };
     let src = format!(
         "import \"std/html\"\n\
-         fn ayu_derived_view() -> html.Part[{state_type}, {msg_type}] = {root}\n\
+         fn ayu_derived_view() -> html.Part[{env_ty}, {msg_type}] = {root}\n\
          fn ayu_changes(ayu_msg: {msg_type}) -> Int = 0\n\
-         fn ayu_derive(ayu_app: html.App[{state_type}, {msg_type}]) -> html.App[{state_type}, {msg_type}] with Dom = ayu_app.derived(ayu_derived_view(), ayu_changes)\n"
+         fn ayu_derive(ayu_app: html.App[{state_type}, {msg_type}]) -> html.App[{state_type}, {msg_type}] with Dom = {derive}\n"
     );
     if show() {
         eprintln!("{src}\nchanges by arm: {masks:?}");
@@ -1002,7 +1007,7 @@ fn derive(items: &[Item]) -> Result<(Vec<Item>, usize), String> {
     let mut out = program.items;
     for item in &mut out {
         let Item::Fn(f) = item else { continue };
-        if f.name == "ayu_derived_view" {
+        if f.name == "ayu_derived_view" || f.name == "ayu_derive" {
             fill(&mut f.body, &g.holes);
         }
         if f.name == "ayu_changes" {

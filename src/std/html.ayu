@@ -470,8 +470,8 @@ pub fn dispatch[S, M](app: App[S, M], handler: Int) -> App[S, M] with Dom {
             Some(p) => p
             None => (rest, "")
           }
-          let ask = d.root.message
-          match ask(app.state, "", at.split("\t"), event, said, d.kept) {
+          let ask = d.live.message
+          match ask("", at.split("\t"), event, said, d.kept) {
             Some(msg) => step(app, msg)
             None => app
           }
@@ -514,12 +514,12 @@ fn step[S, M](app: App[S, M], msg: M) -> App[S, M] with Dom {
     // (An experiment.) Only what the message changed, as operations.
     Some(d) => {
       let changes = d.changes
-      let fix = d.root.patch
+      let fix = d.live.patch
       op_open("begin", "")
       dom_close()
-      let kept = fix(app.state, state, changes(msg), "", "", d.kept)
+      let (live, kept) = fix(state, changes(msg), d.kept)
       dom_commit()
-      (app.page, Some(Derived { root: d.root, changes: d.changes, kept: kept }))
+      (app.page, Some(Derived { live: live, changes: d.changes, kept: kept }))
     }
     None => {
       let page = view(state)
@@ -1071,28 +1071,6 @@ pub struct Part[E, M] {
   // and its values, and ayu.js copies the shape: "" for any other part.
   template: String
   values: fn(E) -> String
-}
-
-// The part `inner`, of an environment `make` works out from the state once
-// (what `view`'s lets are): the compiler's way to work them out once for a
-// state and not in each part that reads them.
-pub fn with_env[S, E, M](make: fn(S) -> E, inner: Part[E, M]) -> Part[S, M] {
-  let create = inner.create
-  let patch = inner.patch
-  let message = inner.message
-  let values = inner.values
-  let reads = inner.reads
-  Part {
-    reads: reads,
-    site: inner.site,
-    create: fn(s: S, at: String, key: String, memo: Map[String, Kept]) -> Map[String, Kept] with Dom { create(make(s), at, key, memo) },
-    patch: fn(s0: S, s1: S, changed: Int, at: String, parent: String, memo: Map[String, Kept]) -> Map[String, Kept] with Dom {
-      if changed.bit_and(reads) == 0 { memo } else { patch(make(s0), make(s1), changed, at, parent, memo) }
-    },
-    message: fn(s: S, event: String, segs: Array[String], said: String, extra: String, memo: Map[String, Kept]) -> Option[M] { message(make(s), event, segs, said, extra, memo) },
-    template: inner.template,
-    values: fn(s: S) -> String { values(make(s)) },
-  }
 }
 
 // What a keyed loop keeps between messages, by its address: its elements'
@@ -1902,27 +1880,61 @@ fn in_order(from: Array[Int]) -> Array[Bool] {
 // What the compiler made of `view` and `update`: the page as parts, and the
 // bits each message may change.
 pub struct Derived[S, M] {
-  root: Part[S, M]
+  live: Live[S, M]
   changes: fn(M) -> Int
   // What the page keeps between messages.
   kept: Map[String, Kept]
 }
 
+// The page as it is shown, holding the environment it was drawn from (the
+// state and what `view`'s lets worked out from it), so that a message works
+// out only the new one, and an event's message is found without any.
+pub struct Live[S, M] {
+  draw: fn(S, Map[String, Kept]) -> (Live[S, M], Map[String, Kept]) with Dom
+  patch: fn(S, Int, Map[String, Kept]) -> (Live[S, M], Map[String, Kept]) with Dom
+  message: fn(String, Array[String], String, String, Map[String, Kept]) -> Option[M]
+}
+
+// The page of `part`, shown from the environment `e`; `make` works one out
+// from a state.
+fn live_of[S, E, M](make: fn(S) -> E, part: Part[E, M], e: E) -> Live[S, M] {
+  let create = part.create
+  let fix = part.patch
+  let ask = part.message
+  Live {
+    draw: fn(s: S, kept: Map[String, Kept]) -> (Live[S, M], Map[String, Kept]) with Dom {
+      let e1 = make(s)
+      (live_of(make, part, e1), create(e1, "", "", kept))
+    },
+    patch: fn(s: S, changed: Int, kept: Map[String, Kept]) -> (Live[S, M], Map[String, Kept]) with Dom {
+      let e1 = make(s)
+      (live_of(make, part, e1), fix(e, e1, changed, "", "", kept))
+    },
+    message: fn(event: String, segs: Array[String], said: String, extra: String, kept: Map[String, Kept]) -> Option[M] { ask(e, event, segs, said, extra, kept) },
+  }
+}
+
 // Draws the whole page from `state` in place of what is shown.
 fn reset_with[S, M](d: Derived[S, M], state: S) -> Derived[S, M] with Dom {
   op_open("reset", "")
-  let make = d.root.create
-  let kept = make(state, "", "", Map.new())
+  let draw = d.live.draw
+  let (live, kept) = draw(state, Map.new())
   dom_close()
   dom_commit()
-  Derived { root: d.root, changes: d.changes, kept: kept }
+  Derived { live: live, changes: d.changes, kept: kept }
 }
 
 impl[S, M] App[S, M] {
   // (An experiment.) The app, updating the page from what each message
   // changes (`ayu.toml`'s experimental `updates` adds it).
   pub fn derived(self, root: Part[S, M], changes: fn(M) -> Int) -> App[S, M] with Dom {
-    let d = reset_with(Derived { root: root, changes: changes, kept: Map.new() }, self.state)
+    self.derived_env(fn(s: S) -> S { s }, root, changes)
+  }
+
+  // The same, of a page drawn from an environment `make` works out from the
+  // state (with `view`'s lets), once for each state.
+  pub fn derived_env[E](self, make: fn(S) -> E, root: Part[E, M], changes: fn(M) -> Int) -> App[S, M] with Dom {
+    let d = reset_with(Derived { live: live_of(make, root, make(self.state)), changes: changes, kept: Map.new() }, self.state)
     App { state: self.state, page: self.page, update: self.update, view: self.view, from_js: self.from_js, waiting: self.waiting, next_id: self.next_id, listens_to: self.listens_to, listening: self.listening, keeper: self.keeper, derived: Some(d) }
   }
 }

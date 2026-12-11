@@ -164,6 +164,9 @@ pub enum Builtin {
     /// `dom_value()`: the value of the input of the event being handled
     /// (of any length), or `""`.
     DomValue,
+    /// `dom_take(n)`: the `n` bytes the host holds for the event being
+    /// handled (a call's answer that is not text), as a `Bytes`.
+    DomTake,
     /// `dom_emit(kind, text)`: hands the page's host what the app asks of it
     /// (`"out"`, as JSON), or why what it sent was refused (`"refused"`).
     DomEmit,
@@ -360,7 +363,7 @@ pub const ERROR_CAP: u32 = 512;
 pub const READ_CAP: u32 = 4096;
 
 impl Builtin {
-    pub const ALL: [Builtin; 89] = [
+    pub const ALL: [Builtin; 90] = [
         Builtin::Print,
         Builtin::PrintStr,
         Builtin::Eprint,
@@ -398,6 +401,7 @@ impl Builtin {
         Builtin::DomClose,
         Builtin::DomCommit,
         Builtin::DomValue,
+        Builtin::DomTake,
         Builtin::DomEmit,
         Builtin::ClockNow,
         Builtin::ClockMonotonic,
@@ -492,6 +496,7 @@ impl Builtin {
             Builtin::DomClose => "close",
             Builtin::DomCommit => "commit",
             Builtin::DomValue => "value",
+            Builtin::DomTake => "take",
             Builtin::DomEmit => "emit",
             Builtin::ClockNow => "now",
             Builtin::ClockMonotonic => "monotonic",
@@ -587,7 +592,11 @@ impl Builtin {
     pub fn takes_bytes(self) -> bool {
         matches!(
             self,
-            Builtin::HttpTake | Builtin::FsTakeBytes | Builtin::ProcessTake | Builtin::CryptoTake
+            Builtin::HttpTake
+                | Builtin::FsTakeBytes
+                | Builtin::ProcessTake
+                | Builtin::CryptoTake
+                | Builtin::DomTake
         )
     }
 
@@ -679,7 +688,8 @@ impl Builtin {
             | Builtin::ProcessTake
             | Builtin::HttpTake
             | Builtin::FsTakeBytes
-            | Builtin::CryptoTake => (vec![Types::BOOL, Types::BOOL], Types::UNIT),
+            | Builtin::CryptoTake
+            | Builtin::DomTake => (vec![Types::BOOL, Types::BOOL], Types::UNIT),
             _ => (self.params(), self.ret()),
         }
     }
@@ -696,6 +706,7 @@ impl Builtin {
             Builtin::DomClose => "dom_close",
             Builtin::DomCommit => "dom_commit",
             Builtin::DomValue => "dom_value",
+            Builtin::DomTake => "dom_take",
             Builtin::DomEmit => "dom_emit",
             Builtin::ClockNow => "now_ns",
             Builtin::ClockMonotonic => "monotonic_ns",
@@ -811,7 +822,7 @@ impl Builtin {
                 vec![Types::BYTES, Types::BYTES, Types::BYTES]
             }
             Builtin::RsaSign => vec![Types::BYTES, Types::BYTES],
-            Builtin::CryptoTake => vec![Types::INT],
+            Builtin::CryptoTake | Builtin::DomTake => vec![Types::INT],
             Builtin::HttpTake | Builtin::HttpChunk | Builtin::HttpClose | Builtin::HttpFinish => {
                 vec![Types::INT]
             }
@@ -898,7 +909,9 @@ impl Builtin {
             | Builtin::HttpFinish
             | Builtin::RsaSign => Types::INT,
             Builtin::RsaVerify | Builtin::EcdsaVerify => Types::BOOL,
-            Builtin::HttpTake | Builtin::FsTakeBytes | Builtin::CryptoTake => Types::BYTES,
+            Builtin::HttpTake | Builtin::FsTakeBytes | Builtin::CryptoTake | Builtin::DomTake => {
+                Types::BYTES
+            }
             Builtin::FsStat
             | Builtin::FsChunk
             | Builtin::FsRange
@@ -946,6 +959,7 @@ impl Builtin {
             | Builtin::DomClose
             | Builtin::DomCommit
             | Builtin::DomValue
+            | Builtin::DomTake
             | Builtin::DomEmit => Effect::Dom,
             Builtin::ClockNow
             | Builtin::ClockMonotonic

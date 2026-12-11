@@ -2467,7 +2467,7 @@ their names (`'read' is a builtin function`), though a method may. The names, wh
 ```text
 accept arg_count assert assert_eq cancelled chan close conn_mark conn_peer conn_unmark
 crypto_take db_begin db_close db_commit db_exec db_open db_query db_rollback db_take
-dom_attr dom_close dom_commit dom_emit dom_on dom_open dom_text dom_value
+dom_attr dom_close dom_commit dom_emit dom_on dom_open dom_take dom_text dom_value
 ecdsa_p256_verify_sha256 env_arg env_list
 env_lookup env_take eprint error failed file_exists fs_append fs_chunk fs_commit fs_create
 fs_list fs_range fs_read fs_stat fs_take fs_take_bytes fs_write hash_seed http_begin
@@ -4324,7 +4324,9 @@ pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
     `ayu.js`, which hands the timer's number back as handler `-2`).
   - `html.to_js(value)` hands a value to the page's JavaScript, as JSON (below).
   - `html.call(endpoint, request, reply)` calls an endpoint of the page's own server, and
-    sends `reply`'s message made of the answer (§10.6).
+    sends `reply`'s message made of the answer (§10.6). An answer of `Bytes` comes as
+    they are (`ayu.js` hands them back as handler `-7`, and the module copies them with
+    `dom_take`).
 
   `Cmd` is opaque (§13.1): only these functions make one, so what an app can ask for is
   what they offer, whatever code computed it. Commands derive `Eq` and `Show`, so a test
@@ -4644,6 +4646,19 @@ what comes back. `Req` says where what is sent is read from (`http.Path[T]`,
 `http.Query[T]`, `http.Body[T]`, or a tuple of them; §13.6), and `Res` must implement
 `Json`. There are no top-level values, so an endpoint is a function without parameters.
 
+**An endpoint that answers `Bytes`** (a file, a picture, a format that is not JSON) sends
+them as they are, with `Content-Type: application/octet-stream`, and a page's
+`html.call` hands them to the app as they are: no JSON, no base64. The type decides it:
+`ToJson` and `FromJson` have `raw` and `from_raw`, which are `None` for every type but
+`Bytes`. Inside JSON (a field of a struct), `Bytes` is a string of its base64, as
+OpenAPI's `format: byte` says, and a page reads that too when another server sends it so.
+
+```ayu
+import "std/http"
+
+pub fn report() -> http.Endpoint[(), Bytes] = http.get("/report.csv")
+```
+
 **The server** gives each endpoint a handler of its types, and `http.serve` (§13.6) runs
 them: one task per request, and a failure in a handler becomes a 500 response.
 
@@ -4734,7 +4749,10 @@ lists is better than a capability's name: the endpoints themselves.
   (the `fetch` option of `start`, for a test) and hands the answer back as handler `-2`:
   the call's number, its status and its body. A number is never used again, and is
   forgotten once answered. The answer enters the program as the event's value does
-  (`dom_value`), so that is the one place a recording of a page has to keep.
+  (`dom_value`), so that is the one place a recording of a page has to keep. An answer
+  of `Bytes` (`application/octet-stream`) is handed back as handler `-7` instead, with
+  how many bytes there are, and `dom_take(n)` copies them in: a recording keeps those
+  too.
 - What `Req` holds is written into the request by the trait `http.Asked`, the
   counterpart of `Sent`: `http.Path[T]` fills the path's `:name` parts, `http.Query[T]`
   the query (a `None` left out), `http.Body[T]` the body as JSON, each part
@@ -8210,6 +8228,30 @@ impl json.FromJson for Todo {
   - `json.value(x)` is `x` as a `Value`, and `json.from(v) -> Result[T, Error]` reads one.
   - `json.read_bytes(b)` and `json.write_bytes(x)` are `read` and `write` for text that is
     `Bytes`, as it comes from and goes to a file or the network (and `json.parse_bytes`).
+  - **`Bytes` in JSON** is a string of its base64 (RFC 4648 §4, padded), as OpenAPI's
+    `format: byte` says. As an endpoint's answer, `Bytes` go as they are, not as JSON
+    (§10.6): `ToJson.raw` is the bytes of a value that is sent so, and
+    `FromJson.from_raw` reads them; both are `None` for every other type.
+
+    ```ayu run
+    import "std/json"
+
+    struct File derives Json { name: String, data: Bytes }
+
+    pub fn main() with Stdio {
+      print(json.write(File { name: "a.txt", data: "hi!".to_bytes() }))
+      let back: Result[File, json.Error] = json.read("{\"name\": \"a.txt\", \"data\": \"aGkh\"}")
+      print(match back {
+        Ok(f) => f.data.decode_utf8().unwrap_or("?")
+        Err(e) => e.to_string()
+      })
+    }
+    ```
+
+    ```output
+    {"name":"a.txt","data":"aGkh"}
+    hi!
+    ```
 - **`json.Value`** is JSON whose shape is not known, or not yet read: `Null`, `Bool(Bool)`,
   `Int(Int)`, `Float(Float)`, `String(String)`, `Array(Array[Value])` or
   `Object(Array[(String, Value)])`. An object keeps its fields in the order they were
@@ -10711,7 +10753,7 @@ pub fn main() with Net, Spawn, Stdio {
   | A `Routes` | |
   | --- | --- |
   | `.get(path, handle)`, `.post`, `.put`, `.patch`, `.delete`, `.on(method, path, handle)` | a route. A handler is a `fn(Request) -> Response`, as everywhere |
-  | `.handle(endpoint, f)` | a route for an `Endpoint[Req, Res]` (below): what is sent is read as `Req`, and what `f` gives is written as JSON |
+  | `.handle(endpoint, f)` | a route for an `Endpoint[Req, Res]` (below): what is sent is read as `Req`, and what `f` gives is written as JSON (`Bytes` as they are, §10.6) |
   | `.use(middleware)` | a middleware around every route of these |
   | `.under(prefix, routes)` | the routes of another `Routes` under a path, inside its middlewares |
   | `.handler()` | what answers a request, a `Result`: an `Err` if two routes are one |
@@ -11155,6 +11197,7 @@ pub fn main() with Net, Spawn, Stdio {
     | `kind` | Stands for | With |
     | --- | --- | --- |
     | `int`, `float`, `bool`, `string` | the JSON of that type | |
+    | `bytes` | `Bytes`: in JSON a string of base64; as an endpoint's answer, sent as it is (§10.6) | |
     | `null` | `()` | |
     | `any` | `json.Value`: any JSON | |
     | `list` | `Array[T]` or `List[T]`, an array | `items` |

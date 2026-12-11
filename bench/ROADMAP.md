@@ -1,0 +1,75 @@
+# Performance roadmap
+
+What is planned for Ayu's speed, and what is decided about it. SPEC §1's second aim is
+speed in the class of Go and Rust. The milestone below makes that concrete. Nothing on
+this page is built yet unless it says so.
+
+## The milestone
+
+Two parts:
+
+- **The programs of `bench/` within about 1.5x of Rust.** These are the programs that
+  `cargo run --release -p ayu-bench` runs, measured against the same algorithm in Rust.
+- **A check in CI that a change makes nothing slower** *(planned)*: see below.
+
+Where the rows stood on 2026-12-11 (main with #683, an arm64 laptop, 11 runs, the
+median):
+
+| benchmark | ayu | rust | next to rust |
+| --- | ---: | ---: | --- |
+| `trees` | 87.6 ms | 247.3 ms | 2.8x faster |
+| `lists` | 36.9 ms | 37.4 ms | the same |
+| `csvcheck` | 16.0 ms | 16.3 ms | the same |
+| `strings` | 3.5 ms | 3.3 ms | 1.1x slower |
+| `sieve` | 5.3 ms | 4.5 ms | 1.2x slower |
+| `arrays` | 4.5 ms | 3.4 ms | 1.3x slower |
+| `words` | 4.0 ms | 3.1 ms | 1.3x slower |
+| `topk` | 19.4 ms | 13.7 ms | 1.4x slower |
+| `fib` | 84.5 ms | 57.3 ms | 1.5x slower |
+| `maps` | 4.7 ms | 3.1 ms | 1.5x slower |
+| `collatz` | 154.8 ms | 97.5 ms | 1.6x slower |
+| `sha256` | 15.8 ms | 10.1 ms | 1.6x slower |
+| `routes` | 7.4 ms | 4.3 ms | 1.7x slower |
+| `results` | 2.6 ms | 1.3 ms | 2.1x slower |
+
+Above 1.5x, and what is known of why:
+
+- **`collatz` and `results`**: the machine code Cranelift (wasmtime's compiler) makes,
+  next to LLVM's. Cranelift keeps a multiply where LLVM finds one shift and add. It
+  loads a 64-bit constant again for each use inside a loop, where LLVM loads it once.
+  It cannot see that `digit`'s `0 <= d <= 9` always holds there. Ayu's Wasm can do
+  little more about these. How the milestone counts such rows is still to be decided.
+- **`sha256`**: bounds checks on the round constants and the state, whose lengths the
+  range analysis cannot follow: the constants come from parsing a hex string, and the
+  state comes back through `absorb`'s result. Words held in `Int`, cut to 32 bits with
+  a mask, where Rust has `u32`.
+- **`routes`**: splitting the path, the request remade for each route tried, and the
+  allocation and freeing of parameters. These come from how `std/http` uses one
+  request. A radix tree like httprouter's was tried and gained nothing: the byte
+  loops it needs, written in Ayu, cost what `split` and `Map` save.
+
+## A check in CI that nothing got slower *(planned)*
+
+This was put off on 2026-12-11 as a larger piece of work. What was discussed:
+
+- **Count instructions, not time.** CI's machines are shared, and a time measured on
+  them moves by 5 to 10%. wasmtime's fuel counts the Wasm instructions a run executes,
+  the same count every time. `ayu-bench` would get a mode that reports it. Each pull
+  request would be compared with `main`, and the check would fail above a threshold,
+  for example 2% more. The size of each module would be compared as well.
+- **What it cannot see.** A count of instructions is not time. Caches, branch
+  prediction and the machine instructions Cranelift chooses do not show in it. When
+  wasmtime is upgraded, every count moves, and the baseline is taken again.
+- **What it adds to.** The pull requests for speed pin the code they make with tests
+  that need no timing, as LLVM's FileCheck and Rust's codegen tests do. Examples: no
+  bounds check in this loop (`tests/array_lengths.rs`), no drop in this function
+  (`tests/borrowed_paths.rs`), no `i64.mul` for `3 * n` (`tests/small_multiplies.rs`),
+  memory that does not grow with the rounds. A change that undoes one of them fails
+  in CI already.
+- **How others keep their speed**, for reference:
+  - Rust's rustc-perf measures instruction counts for every merge on a dedicated
+    machine, and its regressions are triaged weekly.
+  - Go's changes show `benchstat` comparisons in review, and perf.golang.org records
+    them.
+  - V8 and CPython keep dashboards of continuous runs on fixed hardware, and bisect
+    what regresses.

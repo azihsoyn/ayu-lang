@@ -11,6 +11,9 @@ text and sequences.
 Each row is one run of the same algorithm in each language on an arm64 laptop; the
 sections below say how they were measured.
 
+[ROADMAP.md](ROADMAP.md) has the milestone for speed (every row within about 1.5x of
+Rust), where each row stands against it, and the check in CI that is planned.
+
 | | benchmark | ayu | rust | go | next to rust | next to go |
 | --- | --- | ---: | ---: | ---: | --- | --- |
 | **Faster** | `trees`: allocate and free | 84.4 ms | 241.6 ms | 127.4 ms | 2.9x faster | 1.5x faster |

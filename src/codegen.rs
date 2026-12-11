@@ -206,7 +206,7 @@ const ARR_MAX: i64 = 1 << 28;
 /// String layout: `[0] len (bytes) | [4..] UTF-8 bytes`.
 const STR_LEN: u32 = 0;
 const STR_BYTES: u32 = 4;
-const STR_HELPERS: [&str; 17] = [
+const STR_HELPERS: [&str; 18] = [
     "ayu.str_concat",
     "ayu.str_eq",
     "ayu.int_to_str",
@@ -224,6 +224,7 @@ const STR_HELPERS: [&str; 17] = [
     "ayu.str_append_int",
     "ayu.str_case",
     "ayu.str_split",
+    "ayu.str_append_short",
 ];
 const STR_CONCAT: u32 = 0;
 /// The length from which a string that is appended to gets room to grow
@@ -233,6 +234,7 @@ const STR_GROWS: i32 = 32;
 const STR_EQ: u32 = 1;
 const INT_TO_STR: u32 = 2;
 const STR_APPEND_INT: u32 = 14;
+const STR_APPEND_SHORT: u32 = 17;
 
 /// The helper index of a [`StrOp`], after the first three helpers.
 fn str_op_index(op: StrOp) -> u32 {
@@ -1390,6 +1392,12 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             add_type(&mut types, &[Types::STRING, Types::INT], Types::STRING),
             add_type(&mut types, &[Types::STRING, Types::INT], Types::STRING),
             add_type(&mut types, &[Types::STRING, Types::INT], Types::STRING),
+            // append_short: the string, the literal, its bytes, their count
+            add_type(
+                &mut types,
+                &[Types::STRING, Types::STRING, Types::INT, Types::BOOL],
+                Types::STRING,
+            ),
         ];
         let drop_str = rc.as_ref().map(|r| r.drop_index(Types::STRING));
         let slice = str_base + str_op_index(StrOp::Slice);
@@ -1416,6 +1424,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             ),
             str_case_function(alloc_index, drop_str),
             str_split_function(alloc_index, drop_str),
+            str_append_short_function(str_base + STR_CONCAT, rc.is_some(), threaded),
         ];
         for (ty, body) in tys.into_iter().zip(bodies.iter()) {
             functions.function(ty);
@@ -8107,6 +8116,16 @@ impl Ctx<'_> {
     /// straight after it (see [`str_append_int_function`]).
     fn append(&self, s: &mut InstructionSink<'_>, e: &TExpr) {
         match &e.kind {
+            // A literal of up to eight bytes: written in one store where the
+            // string has room (see [`str_append_short_function`]).
+            TExprKind::Str(text) if (1..=8).contains(&text.len()) && self.why.is_none() => {
+                let mut word = [0u8; 8];
+                word[..text.len()].copy_from_slice(text.as_bytes());
+                self.expr(s, e);
+                s.i64_const(i64::from_le_bytes(word))
+                    .i32_const(text.len() as i32)
+                    .call(self.str_base + STR_APPEND_SHORT);
+            }
             TExprKind::ToStr(x) if x.ty == Types::INT && self.why.is_none() => {
                 self.expr(s, x);
                 s.call(self.str_base + STR_APPEND_INT);
@@ -11065,6 +11084,54 @@ fn int_to_str_function(alloc: u32) -> Function {
 /// are written after it and `a` is the result, as [`str_concat_function`]
 /// does with a string, with no string made for the digits on the way.
 /// Otherwise it is those two calls.
+/// `ayu.str_append_short(a, literal, bytes, k) -> string`: `a` with the
+/// literal added, whose `k` bytes (1 to 8) are `bytes`, first byte lowest.
+/// When `a` is this call's alone and has room for eight more bytes, they are
+/// written with one store after its text (those past the `k` are beyond its
+/// length, where nothing reads them) and its length grows by `k`: no copy
+/// of the literal and no call to let it go, which a static string needs
+/// none of. Otherwise `ayu.str_concat` adds it.
+fn str_append_short_function(concat: u32, counted: bool, atomic: bool) -> Function {
+    let ([a, literal, bytes, k], mut l) = Locals::params();
+    let len_a = l.i32();
+    let mut f = l.function();
+    let mut s = f.instructions();
+    if counted {
+        s.block(BlockType::Empty); // $slow
+        s.local_get(a).i32_const(HEADER as i32).i32_sub();
+        if atomic {
+            s.i32_atomic_load(mem(HDR_RC, 2));
+        } else {
+            s.i32_load(mem(HDR_RC, 2));
+        }
+        s.i32_const(1).i32_ne().br_if(0);
+        s.local_get(a).i32_load(mem(STR_LEN, 2)).local_set(len_a);
+        s.local_get(a)
+            .i32_const(HEADER as i32)
+            .i32_sub()
+            .i32_load(mem(HDR_SIZE, 2))
+            .local_get(len_a)
+            .i32_const((STR_BYTES + 8) as i32)
+            .i32_add()
+            .i32_lt_u()
+            .br_if(0);
+        s.local_get(a)
+            .local_get(len_a)
+            .i32_add()
+            .local_get(bytes)
+            .i64_store(mem(STR_BYTES, 0));
+        s.local_get(a)
+            .local_get(len_a)
+            .local_get(k)
+            .i32_add()
+            .i32_store(mem(STR_LEN, 2));
+        s.local_get(a).return_();
+        s.end();
+    }
+    s.local_get(a).local_get(literal).call(concat).end();
+    f
+}
+
 fn str_append_int_function(concat: u32, to_str: u32, counted: bool, atomic: bool) -> Function {
     let ([a, n], mut l) = Locals::params();
     let magnitude = l.i64(); // unsigned

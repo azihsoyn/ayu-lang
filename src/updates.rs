@@ -904,42 +904,48 @@ impl Gen {
                 ExprKind::Var(v) if plan.filters.contains(v) => Some(v.clone()),
                 _ => None,
             };
-            let kind = match &v.kind {
+            // `list.filter(p)`, or `list.filter(p).len()` (kept as its count
+            // alone, and read as a number).
+            let (filter, count) = match &v.kind {
                 ExprKind::Method(recv, m, args) if m == "filter" && args.len() == 1 => {
-                    let ExprKind::Field(of, f) = &plain(recv).kind else {
-                        return None;
-                    };
-                    if !matches!(&of.kind, ExprKind::Var(x) if *x == self.state) {
-                        return None;
+                    (Some((recv.as_ref().clone(), args[0].clone())), false)
+                }
+                ExprKind::Method(inner, m, a) if m == "len" && a.is_empty() => match &plain(inner).kind {
+                    ExprKind::Method(recv, m, args) if m == "filter" && args.len() == 1 => {
+                        (Some((recv.as_ref().clone(), args[0].clone())), true)
                     }
-                    let field = self.fields.iter().position(|(n, _)| n == f)?;
-                    let item = match &self.fields[field].1 {
-                        TypeExpr::Named(arr, targs, _) if arr == "Array" && targs.len() == 1 => {
-                            type_text(&targs[0])?
-                        }
-                        _ => return None,
-                    };
-                    if !self.eq_types.contains(&item) {
-                        return None;
+                    _ => (None, false),
+                },
+                _ => (None, false),
+            };
+            let followed = match &filter {
+                Some((recv, pred)) => match self.filter_of(recv, pred) {
+                    Ok(f) => Some(f),
+                    Err(why) => {
+                        self.inc_why = Some(format!("`{name}`: {why}"));
+                        None
                     }
-                    let reads = self.reads(&args[0], &[]);
-                    if reads & (1 << field) != 0 {
-                        return None;
-                    }
+                },
+                None => None,
+            };
+            let kind = match (&v.kind, followed) {
+                (_, Some((field, item, reads))) => {
                     plan.params |= reads;
                     if !plan.sources.contains(&field) {
                         plan.sources.push(field);
                     }
-                    items.push((name.clone(), item));
-                    self.holes.push(args[0].clone());
-                    plan.filters.push(name.clone());
+                    self.holes.push(filter.expect("a filter").1);
+                    if !count {
+                        items.push((name.clone(), item));
+                        plan.filters.push(name.clone());
+                    }
                     plan.slots.push((name.clone(), "Int".into()));
                     LetKind::Filter {
                         field,
                         pred: self.holes.len() - 1,
                     }
                 }
-                ExprKind::Method(recv, m, args) if m == "sum_by" && args.len() == 3 => {
+                (ExprKind::Method(recv, m, args), None) if m == "sum_by" && args.len() == 3 => {
                     let src = src_of(recv)?;
                     plan.params |= args.iter().fold(0, |a, x| a | self.reads(x, &[]));
                     // The groups, the key and the value, in that order.
@@ -953,7 +959,7 @@ impl Gen {
                         value: self.holes.len() - 1,
                     }
                 }
-                ExprKind::Method(inner, m, args)
+                (ExprKind::Method(inner, m, args), None)
                     if m == "take"
                         && args.len() == 1
                         && matches!(&plain(inner).kind, ExprKind::Method(_, s, a) if s == "sort_by" && a.len() == 1) =>
@@ -989,7 +995,55 @@ impl Gen {
             };
             plan.kinds.push((name.clone(), kind));
         }
-        (!plan.filters.is_empty()).then_some(plan)
+        let follows = plan.kinds.iter().any(|(_, k)| matches!(k, LetKind::Filter { .. }));
+        follows.then_some(plan)
+    }
+
+    /// The field, element type and what `pred` reads, when `list.filter(pred)`
+    /// can follow the list by its changes; why not.
+    fn filter_of(&self, list: &Expr, pred: &Expr) -> Result<(usize, String, u64), String> {
+        let ExprKind::Field(of, f) = &plain(list).kind else {
+            return Err("it filters what is not a list of the state".into());
+        };
+        if !matches!(&plain(of).kind, ExprKind::Var(x) if *x == self.state) {
+            return Err("it filters what is not a list of the state".into());
+        }
+        let field = self
+            .fields
+            .iter()
+            .position(|(n, _)| n == f)
+            .ok_or("it filters what is not a list of the state")?;
+        let item = match &self.fields[field].1 {
+            TypeExpr::Named(arr, targs, _) if arr == "Array" && targs.len() == 1 => {
+                type_text(&targs[0]).ok_or("a list of elements of an unknown type")?
+            }
+            _ => return Err(format!("`{f}` is not an Array")),
+        };
+        if !self.eq_types.contains(&item) {
+            return Err(format!(
+                "`{item}` does not derive Eq, which following `{f}` by its changes needs"
+            ));
+        }
+        let reads = self.reads(pred, &[]);
+        if reads & (1 << field) != 0 {
+            return Err(format!("the filter reads `{f}` itself"));
+        }
+        Ok((field, item, reads))
+    }
+
+    /// The type of a let of `view` written without one, where its value
+    /// says: `len()` is an Int, a filter of a list an Array of its elements.
+    fn infer_let(&self, value: &Expr) -> Option<String> {
+        match &plain(value).kind {
+            ExprKind::Method(_, m, a) if m == "len" && a.is_empty() => Some("Int".into()),
+            ExprKind::Method(_, m, _) if m == "sum_by" => Some("Array[Int]".into()),
+            ExprKind::Method(recv, m, _)
+                if ["filter", "sort_by", "sort", "take", "reverse"].contains(&m.as_str()) =>
+            {
+                Some(format!("Array[{}]", self.item_type(recv)?))
+            }
+            _ => None,
+        }
     }
 
     /// The page's holes, with each filter's `len()` read from its count;
@@ -1115,26 +1169,33 @@ fn arm_label(p: &Pattern) -> String {
 
 /// What the arm value `e` may do to each of `lists`: "kept", "set(i)",
 /// "push" or "other" (see [`hinted`]).
-fn hint_kinds(e: &Expr, state: &str, lists: &[String]) -> Vec<std::collections::BTreeSet<&'static str>> {
+fn hint_kinds(e: &Expr, state: &str, lists: &[String], bare: bool) -> Vec<std::collections::BTreeSet<&'static str>> {
     let all = |k: &'static str| lists.iter().map(|_| [k].into_iter().collect()).collect();
     let union = |a: Vec<std::collections::BTreeSet<&'static str>>, b: Vec<std::collections::BTreeSet<&'static str>>| {
         a.into_iter().zip(b).map(|(x, y)| x.union(&y).copied().collect()).collect()
     };
     match &plain(e).kind {
         ExprKind::Block(b) => match &b.tail {
-            Some(t) => hint_kinds(t, state, lists),
+            Some(t) => hint_kinds(t, state, lists, bare),
             None => all("other"),
         },
         ExprKind::If(_, then, otherwise) => match (&then.tail, otherwise) {
-            (Some(t), Some(o)) => union(hint_kinds(t, state, lists), hint_kinds(o, state, lists)),
+            (Some(t), Some(o)) => union(hint_kinds(t, state, lists, bare), hint_kinds(o, state, lists, bare)),
             _ => all("other"),
         },
         ExprKind::Match(_, arms) => arms
             .iter()
-            .map(|a| hint_kinds(&a.body, state, lists))
+            .map(|a| hint_kinds(&a.body, state, lists, bare))
             .reduce(union)
             .unwrap_or_else(|| all("other")),
-        ExprKind::Ctor(t, xs) if t == "Tuple2" && xs.len() == 2 => {
+        ExprKind::StructLit(..) | ExprKind::Var(_) if bare => {
+            let tuple = Expr {
+                kind: ExprKind::Ctor("Tuple2".into(), vec![e.clone(), Expr { kind: ExprKind::List(vec![]), span: e.span }]),
+                span: e.span,
+            };
+            hint_kinds(&tuple, state, lists, false)
+        }
+        ExprKind::Ctor(t, xs) if t == "Tuple2" && xs.len() == 2 && !bare => {
             let is_list = |v: &Expr, f: &str| {
                 matches!(&plain(v).kind, ExprKind::Field(of, g)
                     if g == f && matches!(&plain(of).kind, ExprKind::Var(x) if x == state))
@@ -1168,7 +1229,7 @@ fn hint_kinds(e: &Expr, state: &str, lists: &[String]) -> Vec<std::collections::
 /// did to each list `lists` follows (ILC's derivative, for the shapes it
 /// knows): two numbers a list, `0, _` kept it, `1, i` set its element
 /// `i`, `2, _` pushed one, `3, _` anything else.
-fn hinted(e: &Expr, state: &str, lists: &[String], n: &mut usize) -> Expr {
+fn hinted(e: &Expr, state: &str, lists: &[String], bare: bool, n: &mut usize) -> Expr {
     let span = e.span;
     let at = |kind| Expr { kind, span };
     let int = |i: i64| Expr {
@@ -1177,13 +1238,19 @@ fn hinted(e: &Expr, state: &str, lists: &[String], n: &mut usize) -> Expr {
     };
     let unknown = |e: Expr| {
         let codes = lists.iter().flat_map(|_| [int(3), int(0)]).collect();
+        // (A state alone, with no commands.)
+        let e = if bare {
+            at(ExprKind::Ctor("Tuple2".into(), vec![e, at(ExprKind::List(vec![]))]))
+        } else {
+            e
+        };
         at(ExprKind::Ctor("Tuple2".into(), vec![e, at(ExprKind::List(codes))]))
     };
     let block = |b: &crate::ast::Block, n: &mut usize| -> Option<crate::ast::Block> {
         let t = b.tail.as_ref()?;
         Some(crate::ast::Block {
             stmts: b.stmts.clone(),
-            tail: Some(Box::new(hinted(t, state, lists, n))),
+            tail: Some(Box::new(hinted(t, state, lists, bare, n))),
             span: b.span,
         })
     };
@@ -1202,7 +1269,7 @@ fn hinted(e: &Expr, state: &str, lists: &[String], n: &mut usize) -> Expr {
             at(ExprKind::If(
                 c.clone(),
                 then,
-                Some(Box::new(hinted(o, state, lists, n))),
+                Some(Box::new(hinted(o, state, lists, bare, n))),
             ))
         }
         ExprKind::Match(on, arms) => at(ExprKind::Match(
@@ -1211,12 +1278,17 @@ fn hinted(e: &Expr, state: &str, lists: &[String], n: &mut usize) -> Expr {
                 .map(|a| crate::ast::Arm {
                     pat: a.pat.clone(),
                     guard: a.guard.clone(),
-                    body: hinted(&a.body, state, lists, n),
+                    body: hinted(&a.body, state, lists, bare, n),
                     span: a.span,
                 })
                 .collect(),
         )),
-        ExprKind::Ctor(t, xs) if t == "Tuple2" && xs.len() == 2 => {
+        // An `update` that returns the state alone: as with no commands.
+        ExprKind::StructLit(..) | ExprKind::Var(_) if bare => {
+            let tuple = at(ExprKind::Ctor("Tuple2".into(), vec![e.clone(), at(ExprKind::List(vec![]))]));
+            hinted(&tuple, state, lists, false, n)
+        }
+        ExprKind::Ctor(t, xs) if t == "Tuple2" && xs.len() == 2 && !bare => {
             let mut new_state = plain(&xs[0]).clone();
             let mut stmts = Vec::new();
             let mut codes = Vec::new();
@@ -1372,7 +1444,10 @@ fn derive(items: &[Item], allow_inc: bool) -> Result<(Vec<Item>, usize, Vec<Stri
                 let Stmt::Let { name, value, ty, .. } = st else {
                     return Err("a statement in view that is not a let".into());
                 };
-                let written = ty.as_ref().and_then(type_text);
+                let written = ty
+                    .as_ref()
+                    .and_then(type_text)
+                    .or_else(|| g.infer_let(value));
                 g.let_types = match (g.let_types.take(), written) {
                     (Some(mut ts), Some(t)) => {
                         ts.push(t);
@@ -1381,9 +1456,6 @@ fn derive(items: &[Item], allow_inc: bool) -> Result<(Vec<Item>, usize, Vec<Stri
                     (None, Some(t)) if g.lets.is_empty() => Some(vec![t]),
                     _ => None,
                 };
-                if ty.is_none() {
-                    g.let_types = None;
-                }
                 let item = match ty {
                     Some(TypeExpr::Named(arr, targs, _)) if arr == "Array" && targs.len() == 1 => {
                         type_text(&targs[0])
@@ -1519,7 +1591,7 @@ fn derive(items: &[Item], allow_inc: bool) -> Result<(Vec<Item>, usize, Vec<Stri
                         names(m & p.params)
                     )
                 } else {
-                    let kinds = hint_kinds(&a.body, &ustate.name, &lists);
+                    let kinds = hint_kinds(&a.body, &ustate.name, &lists, !commands);
                     let parts: Vec<String> = lists
                         .iter()
                         .zip(&p.sources)
@@ -1557,12 +1629,10 @@ fn derive(items: &[Item], allow_inc: bool) -> Result<(Vec<Item>, usize, Vec<Stri
         None => {}
     }
     // With lists followed, `update` again, saying what each arm did to them.
-    if let Some(p) = &inc
-        && commands
-    {
+    if let Some(p) = &inc {
         let lists: Vec<String> = p.sources.iter().map(|f| g.fields[*f].0.clone()).collect();
         let mut n = 0;
-        let body = hinted(&update.body, &ustate.name, &lists, &mut n);
+        let body = hinted(&update.body, &ustate.name, &lists, !commands, &mut n);
         g.holes.push(body);
         inc_fns.push_str(&format!(
             "fn ayu_update_h({}: {state_type}, {}: {msg_type}) -> (({state_type}, Array[html.Cmd[{msg_type}]]), Array[Int]) = ayu_hole({})\n",
@@ -1572,11 +1642,8 @@ fn derive(items: &[Item], allow_inc: bool) -> Result<(Vec<Item>, usize, Vec<Stri
         ));
     }
     let derive = match &make {
-        Some(_) if inc.is_some() && commands => {
-            "ayu_app.derived_inc(ayu_env_make, ayu_env_step, Some(ayu_update_h), ayu_derived_view(), ayu_changes)".to_string()
-        }
         Some(_) if inc.is_some() => {
-            "ayu_app.derived_inc(ayu_env_make, ayu_env_step, None, ayu_derived_view(), ayu_changes)".to_string()
+            "ayu_app.derived_inc(ayu_env_make, ayu_env_step, Some(ayu_update_h), ayu_derived_view(), ayu_changes)".to_string()
         }
         Some(m) => format!("ayu_app.derived_env({m}, ayu_derived_view(), ayu_changes)"),
         None => "ayu_app.derived(ayu_derived_view(), ayu_changes)".to_string(),

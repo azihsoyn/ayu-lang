@@ -618,3 +618,50 @@ fn sorted_runs_follow_their_changes() {
     assert!(runs > 2, "no run split: {out}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// What `ayu build` says of a derived page (its lines `updates: ...`).
+fn report(label: &str, src: &str) -> String {
+    let dir = std::env::temp_dir().join(format!("ayu-report-{label}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("ayu.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nayu = \"0.1\"\n\n[standards]\notel = \"1.45\"\n\n[experimental]\nfeatures = [\"markup\", \"updates\"]\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("app.ayu"), src).unwrap();
+    let out = dir.join("out");
+    let (ok, _, err) = ayu_cli(&[
+        "build",
+        dir.join("app.ayu").to_str().unwrap(),
+        "--target",
+        "web",
+        "-o",
+        out.to_str().unwrap(),
+    ]);
+    assert!(ok, "{err}");
+    let _ = std::fs::remove_dir_all(&dir);
+    err.lines()
+        .filter(|l| l.starts_with("updates: "))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn a_build_says_which_messages_the_lets_follow() {
+    let r = report("dashops", DASH_OPS);
+    for line in [
+        "updates: view's lets `hits` (filter, kept as its count), `counts` (sum_by), `amounts` (sum_by), `best` (sort_by, take) follow `rows` by its changes",
+        "updates: Load: `rows` is made anew: the lets are worked out again whole",
+        "updates: Query(..): changes `query`, which the lets read: they are worked out again whole",
+        "updates: Edit: `rows` followed by set(i) (O(change))",
+        "updates: Add: `rows` followed by push (O(change))",
+    ] {
+        assert!(r.contains(line), "{line}\nnot in\n{r}");
+    }
+    let r = report("dash", DASH);
+    assert!(
+        r.contains("`sums` reads the filter `hits` as a whole list"),
+        "{r}"
+    );
+}

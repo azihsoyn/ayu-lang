@@ -2011,7 +2011,8 @@ pub fn d_diff[T: Eq](old: Array[T], new: Array[T]) -> Delta[T] {
 }
 
 // The change from `old` to `new`, from what `update` said it did (`hints`,
-// at `at`: `0` kept it, `1, i` set element `i`, `2` pushed one), or found
+// at `at`: `0` kept it, `1, i` set element `i`, `2` pushed one, `4` made
+// it anew), or found
 // by `d_diff` where it said nothing it knows.
 pub fn d_hinted[T: Eq](old: Array[T], new: Array[T], hints: Array[Int], at: Int) -> Delta[T] {
   let code = hints.get(at).unwrap_or(3)
@@ -2022,6 +2023,8 @@ pub fn d_hinted[T: Eq](old: Array[T], new: Array[T], hints: Array[Int], at: Int)
     Delta { gone: [old.at(i)], came: [new.at(i)], whole: false }
   } else if code == 2 && new.len() == old.len() + 1 {
     Delta { gone: [], came: [new.at(old.len())], whole: false }
+  } else if code == 4 {
+    Delta { gone: [], came: [], whole: true }
   } else {
     d_diff(old, new)
   }

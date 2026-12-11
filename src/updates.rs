@@ -29,15 +29,19 @@ fn show() -> bool {
 pub fn add(items: &mut Vec<Item>) {
     let derived = match derive(items, true) {
         Err(why) if why.starts_with("incremental") => {
-            if show() {
-                eprintln!("updates: lets worked out whole: {why}");
-            }
+            eprintln!(
+                "updates: view's lets are worked out whole for every message: {}",
+                why.trim_start_matches("incremental: ")
+            );
             derive(items, false)
         }
         other => other,
     };
     match derived {
-        Ok((generated, main_at)) => {
+        Ok((generated, main_at, report)) => {
+            for line in report {
+                eprintln!("updates: {line}");
+            }
             let Item::Fn(main) = &mut items[main_at] else {
                 unreachable!("main is a function")
             };
@@ -45,9 +49,7 @@ pub fn add(items: &mut Vec<Item>) {
             items.extend(generated);
         }
         Err(why) => {
-            if show() {
-                eprintln!("updates: not derived: {why}");
-            }
+            eprintln!("updates: the page is not derived (view runs for every message): {why}");
         }
     }
 }
@@ -188,6 +190,8 @@ struct Gen {
     /// When `view`'s lets follow a list by its changes (see [`IncPlan`]):
     /// the environment's parts after the state, by name and type.
     env_slots: Option<Vec<(String, String)>>,
+    /// Why the lets do not follow a list, when one is a filter of it.
+    inc_why: Option<String>,
     /// The program's functions that return a page, whose events a hole
     /// could not reach.
     html_fns: Vec<String>,
@@ -973,6 +977,10 @@ impl Gen {
                 }
                 _ => {
                     if uses_whole(&v, &plan.filters) {
+                        self.inc_why = Some(format!(
+                            "`{name}` reads the filter{} as a whole list; `sum_by` and `sort_by(c).take(k)` of it, or its `len()`, follow its changes",
+                            if plan.filters.len() == 1 { format!(" `{}`", plan.filters[0]) } else { String::new() }
+                        ));
                         return None;
                     }
                     plan.slots.push((name.clone(), t));
@@ -1081,6 +1089,81 @@ impl Gen {
     }
 }
 
+/// Whether `e` reads `state.field`.
+fn mentions_field(e: &Expr, state: &str, field: &str) -> bool {
+    match &e.kind {
+        ExprKind::Field(of, f) if f == field && matches!(&plain(of).kind, ExprKind::Var(x) if x == state) => true,
+        ExprKind::Var(x) if x == state => true,
+        _ => children(e).into_iter().any(|c| mentions_field(c, state, field)),
+    }
+}
+
+/// A message's pattern, for a report: `Edit`, `Query(_)`.
+fn arm_label(p: &Pattern) -> String {
+    match &p.kind {
+        PatternKind::Ctor(n, ps) => {
+            let n = n.rsplit('.').next().unwrap_or(n);
+            if ps.is_empty() {
+                n.to_string()
+            } else {
+                format!("{n}(..)")
+            }
+        }
+        _ => "_".to_string(),
+    }
+}
+
+/// What the arm value `e` may do to each of `lists`: "kept", "set(i)",
+/// "push" or "other" (see [`hinted`]).
+fn hint_kinds(e: &Expr, state: &str, lists: &[String]) -> Vec<std::collections::BTreeSet<&'static str>> {
+    let all = |k: &'static str| lists.iter().map(|_| [k].into_iter().collect()).collect();
+    let union = |a: Vec<std::collections::BTreeSet<&'static str>>, b: Vec<std::collections::BTreeSet<&'static str>>| {
+        a.into_iter().zip(b).map(|(x, y)| x.union(&y).copied().collect()).collect()
+    };
+    match &plain(e).kind {
+        ExprKind::Block(b) => match &b.tail {
+            Some(t) => hint_kinds(t, state, lists),
+            None => all("other"),
+        },
+        ExprKind::If(_, then, otherwise) => match (&then.tail, otherwise) {
+            (Some(t), Some(o)) => union(hint_kinds(t, state, lists), hint_kinds(o, state, lists)),
+            _ => all("other"),
+        },
+        ExprKind::Match(_, arms) => arms
+            .iter()
+            .map(|a| hint_kinds(&a.body, state, lists))
+            .reduce(union)
+            .unwrap_or_else(|| all("other")),
+        ExprKind::Ctor(t, xs) if t == "Tuple2" && xs.len() == 2 => {
+            let is_list = |v: &Expr, f: &str| {
+                matches!(&plain(v).kind, ExprKind::Field(of, g)
+                    if g == f && matches!(&plain(of).kind, ExprKind::Var(x) if x == state))
+            };
+            match &plain(&xs[0]).kind {
+                ExprKind::Var(v) if v == state => all("kept"),
+                ExprKind::StructLit(_, fs) => lists
+                    .iter()
+                    .map(|f| {
+                        let k = match fs.iter().find(|(n, _, _)| n == f).map(|(_, v, _)| v) {
+                            Some(v) if is_list(v, f) => "kept",
+                            Some(v) => match &plain(v).kind {
+                                ExprKind::Method(recv, m, args) if m == "set" && args.len() == 2 && is_list(recv, f) => "set(i)",
+                                ExprKind::Method(recv, m, args) if m == "push" && args.len() == 1 && is_list(recv, f) => "push",
+                                _ if !mentions_field(v, state, f) => "new",
+                                _ => "other",
+                            },
+                            None => "other",
+                        };
+                        [k].into_iter().collect()
+                    })
+                    .collect(),
+                _ => all("other"),
+            }
+        }
+        _ => all("other"),
+    }
+}
+
 /// An arm of `update`'s value, `(state, commands)`, with beside it what it
 /// did to each list `lists` follows (ILC's derivative, for the shapes it
 /// knows): two numbers a list, `0, _` kept it, `1, i` set its element
@@ -1155,6 +1238,7 @@ fn hinted(e: &Expr, state: &str, lists: &[String], n: &mut usize) -> Expr {
                             codes.extend([int(0), int(0)]);
                             continue;
                         }
+                        let fresh = !mentions_field(v, state, f);
                         match &mut v.kind {
                             ExprKind::Method(recv, m, args)
                                 if m == "set" && args.len() == 2 && is_list(recv, f) =>
@@ -1176,6 +1260,8 @@ fn hinted(e: &Expr, state: &str, lists: &[String], n: &mut usize) -> Expr {
                             {
                                 codes.extend([int(2), int(0)]);
                             }
+                            // Made with no reference to the list: all of it is new.
+                            _ if fresh => codes.extend([int(4), int(0)]),
                             _ => codes.extend([int(3), int(0)]),
                         }
                     }
@@ -1201,7 +1287,7 @@ fn hinted(e: &Expr, state: &str, lists: &[String], n: &mut usize) -> Expr {
 
 /// The items to add, and where `main` is; why not, where the app is not of a
 /// shape this knows.
-fn derive(items: &[Item], allow_inc: bool) -> Result<(Vec<Item>, usize), String> {
+fn derive(items: &[Item], allow_inc: bool) -> Result<(Vec<Item>, usize, Vec<String>), String> {
     let main_at = items
         .iter()
         .position(|i| matches!(i, Item::Fn(f) if f.name == "main" && f.owner.is_none()))
@@ -1275,6 +1361,7 @@ fn derive(items: &[Item], allow_inc: bool) -> Result<(Vec<Item>, usize), String>
         let_items: Vec::new(),
         let_types: None,
         env_slots: None,
+        inc_why: None,
         html_fns,
         body_next: false,
     };
@@ -1372,6 +1459,7 @@ fn derive(items: &[Item], allow_inc: bool) -> Result<(Vec<Item>, usize), String>
         let_items: Vec::new(),
         let_types: None,
         env_slots: None,
+        inc_why: None,
         html_fns: Vec::new(),
         body_next: false,
     };
@@ -1392,6 +1480,81 @@ fn derive(items: &[Item], allow_inc: bool) -> Result<(Vec<Item>, usize), String>
         if arms[i].guard.is_some() {
             masks[i] = masks[i..].iter().fold(0, |a, m| a | m);
         }
+    }
+    // What a build says of it (stage two of the delta IR): which lets
+    // follow which list, and for each message what is worked out again.
+    let mut report = Vec::new();
+    let names = |bits: u64| -> String {
+        g.fields
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| bits & (1 << i) != 0)
+            .map(|(_, (n, _))| format!("`{n}`"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    match &inc {
+        Some(p) => {
+            let lists: Vec<String> = p.sources.iter().map(|f| g.fields[*f].0.clone()).collect();
+            let follow: Vec<String> = p
+                .kinds
+                .iter()
+                .filter_map(|(n, k)| match k {
+                    LetKind::Filter { .. } => Some(format!("`{n}` (filter, kept as its count)")),
+                    LetKind::SumBy { .. } => Some(format!("`{n}` (sum_by)")),
+                    LetKind::TopK { .. } => Some(format!("`{n}` (sort_by, take)")),
+                    LetKind::Other { .. } => None,
+                })
+                .collect();
+            report.push(format!(
+                "view's lets {} follow {} by its changes",
+                follow.join(", "),
+                lists.iter().map(|l| format!("`{l}`")).collect::<Vec<_>>().join(", ")
+            ));
+            for (a, m) in arms.iter().zip(&masks) {
+                let label = arm_label(&a.pat);
+                let line = if m & p.params != 0 {
+                    format!(
+                        "{label}: changes {}, which the lets read: they are worked out again whole",
+                        names(m & p.params)
+                    )
+                } else {
+                    let kinds = hint_kinds(&a.body, &ustate.name, &lists);
+                    let parts: Vec<String> = lists
+                        .iter()
+                        .zip(&p.sources)
+                        .zip(kinds)
+                        .filter(|((_, f), _)| m & (1 << **f) != 0)
+                        .map(|((l, _), k)| {
+                            if k.contains("other") {
+                                format!("`{l}` is compared with what it was (worked out again whole past a quarter of it)")
+                            } else if k.contains("new") {
+                                format!("`{l}` is made anew: the lets are worked out again whole")
+                            } else {
+                                let ks: Vec<&str> = k.iter().copied().filter(|k| *k != "kept").collect();
+                                format!("`{l}` followed by {} (O(change))", ks.join(" or "))
+                            }
+                        })
+                        .collect();
+                    if parts.is_empty() {
+                        format!("{label}: the lets stay as they are")
+                    } else {
+                        format!("{label}: {}", parts.join("; "))
+                    }
+                };
+                report.push(line);
+            }
+        }
+        None if g.let_types.is_some() && !g.lets.is_empty() => {
+            report.push(match &g.inc_why {
+                Some(why) => format!("view's lets are worked out whole once for every message: {why}"),
+                None => "view's lets are worked out whole once for every message (none is a filter of a list of the state)".into(),
+            });
+        }
+        None if !g.lets.is_empty() => {
+            report.push("view's lets are worked out again in each part that reads them (give each a type to work them out once)".into());
+        }
+        None => {}
     }
     // With lists followed, `update` again, saying what each arm did to them.
     if let Some(p) = &inc
@@ -1464,7 +1627,7 @@ fn derive(items: &[Item], allow_inc: bool) -> Result<(Vec<Item>, usize), String>
             };
         }
     }
-    Ok((out, main_at))
+    Ok((out, main_at, report))
 }
 
 /// The elements std/html has a function for, `html.div(attrs, children)`.

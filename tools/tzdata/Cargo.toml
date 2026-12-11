@@ -6,7 +6,9 @@ publish = false
 description = "Writes src/tzdata/zones.bin, the time zones Ayu bundles, from the IANA Time Zone Database"
 
 [dependencies]
-# The IANA Time Zone Database compiled to TZif, its version pinned by Cargo.lock.
+# The IANA Time Zone Database (public domain) compiled to TZif, its version
+# pinned by Cargo.lock. Dual-licensed Unlicense or MIT; used under the
+# Unlicense (see README.md).
 jiff-tzdb = "=1.0.0"
 
 [dev-dependencies]

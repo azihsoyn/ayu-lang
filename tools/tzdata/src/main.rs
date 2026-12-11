@@ -1,6 +1,10 @@
 //! Writes `src/tzdata/zones.bin` and `src/tzdata/VERSION` from the IANA
 //! Time Zone Database that `jiff-tzdb` carries. Run from the repository's
 //! root: `cargo run -p ayu-tzdata`.
+//!
+//! The data is the IANA Time Zone Database (public domain), compiled to TZif
+//! by the `jiff-tzdb` crate (Unlicense or MIT, used under the Unlicense):
+//! see lib.rs and README.md.
 
 fn main() {
     let data = match ayu_tzdata::generate() {

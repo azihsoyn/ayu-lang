@@ -6,6 +6,18 @@
 //! and the rule for every time after its last change. Abbreviations
 //! (`JST`, `CST`) are not kept: one names several zones, and nothing prints
 //! them.
+//!
+//! Where the data comes from, and its terms:
+//!
+//! - The IANA Time Zone Database, <https://www.iana.org/time-zones>, in the
+//!   public domain. Its release is `version()` (written to
+//!   `src/tzdata/VERSION`).
+//! - Compiled to TZif with `zic` by the `jiff-tzdb` crate
+//!   (<https://crates.io/crates/jiff-tzdb>, by Andrew Gallant, from
+//!   <https://github.com/BurntSushi/jiff>), dual-licensed under the
+//!   Unlicense or MIT, and used here under the Unlicense.
+//! - `zones.bin` is this crate's rewriting of that data, under the
+//!   repository's license.
 
 use std::collections::BTreeMap;
 

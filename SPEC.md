@@ -8017,7 +8017,7 @@ enum Status derives Json {
 | Written | Before | Says |
 | --- | --- | --- |
 | `@json(name: "created_at")` | a field, or a constructor | its name in the JSON, in place of the one in Ayu, both read and written |
-| `@json(strict)` | a struct | a key that is not one of the fields is an error: `todos[0].colour: not a field of Todo` |
+| `@json(strict)` | a struct, or an enum | a key that is not one of the fields is an error: `todos[0].colour: not a field of Todo`. Before an enum: a key of its object other than `type` and `value` (`size: not a field of Part`), or of a constructor's named values (`value.colour: not a field of Note`). What a model writes is read so, and a field it made up is an error, not dropped |
 | `@json(names: "camelCase")` | a struct, or an enum | the rule for the names of its fields, or of its constructors, in the JSON: `created_at` is `createdAt`. A `name` of their own comes first |
 | `@json(omit_none)` | a struct, or a field whose type is written `Option[...]` | a field that is `None` is left out when written, in place of `null`: before a struct, each of its fields that is an `Option` |
 

@@ -452,10 +452,24 @@ place in the same way, and the elements are `Int`s from 0 to 255.
   `s.to_bytes()`, a string's UTF-8 bytes.
 - Reading: `b.len()`, `get(i) -> Option[Int]`, `at(i)`, `is_empty()`, `for x in b`,
   `fold(init, f)`, `to_list()`, `subbytes(from, to)` (clamped, as `substring` on a string),
-  `concat(other)`, `==` and `"${b}"` (`[104, 105]`). `subbytes` and `concat` copy
+  `concat(other)`, `==` and `"${b}"` (below). `subbytes` and `concat` copy
   their bytes at once (`memory.copy`, through a primitive of the prelude's that checks
   its range itself): a megabyte is cut out in 12 microseconds, where a loop that
   pushed each byte took 730 (`tests/bytes_append.rs`).
+- Shown: `"${b}"` is `b"..."`, the printable ASCII (0x20 to 0x7e) as it is but `"` and
+  `\` escaped (`\"`, `\\`), and every other byte written one way: `\n`, `\r` and `\t`
+  for 0x0a, 0x0d and 0x09, else `\x` and two hex digits in lower case (`\x00`, `\x7f`,
+  `\xc3\xa9` for `é`: the bytes are not read as UTF-8). So `"GET /\r\n".to_bytes()`
+  shows `b"GET /\r\n"`, the text is always printable ASCII on one line, which a terminal
+  or a log line takes as it is (no escape sequence, no line break, no bidirectional
+  control), and no two byte strings show the same. It is the whole of the bytes, cut
+  nowhere, as a `to_string()` is a value and not only a view. A hash or a key is shown
+  with `hash.hex(b)` (§13.6), which other tools write too. A `b"..."` literal, if the
+  language gets one, reads exactly this text back, escapes and all, and has no holes.
+  `b.preview(n)` (`requires n >= 0`) shows the first `n` bytes the same way and, if
+  there are more, how many there are in all, after the closing quote, where no byte's
+  escape can write it: `b"GET /" ... (1500 bytes)`. With `n` at least `b.len()` it is
+  `"${b}"`. It is what a log line wants of a body whose size the peer chose.
 - Changing: `set(i, b)` and `push(b)`, whose `requires` also checks that `b` is a byte
   (`'push' requires 0 <= byte <= 255`), and `pop()`.
 - Text: `b.decode_utf8() -> Option[String]` is `None` unless the bytes are UTF-8 (no

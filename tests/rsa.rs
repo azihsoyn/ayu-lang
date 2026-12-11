@@ -56,7 +56,7 @@ pub fn main() with Stdio {{
   let message = "header.payload".to_bytes()
   match signed(key, message) {{
     Ok(sig) => {{
-      print("${{sig}}")
+      print("${{sig.to_list()}}")
       print("${{rsa_verify_sha256(public, message, sig)}}")
       print("${{rsa_verify_sha256(public, "header.payloae".to_bytes(), sig)}}")
       print("${{rsa_verify_sha256(public, message, sig.set(7, sig.at(7).bit_xor(1)))}}")

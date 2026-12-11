@@ -1,0 +1,47 @@
+# The checks of std/regex that the verifier proves, which every build leaves out (SPEC §13.10).
+# Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
+solver = "Z3 5.4.1"
+hash = "13c452e9279a19bf"
+prelude = [
+  "Int.to_string",
+  "Map.get",
+  "Map.insert",
+  "Map.new",
+  "String.compare",
+  "String.hash",
+  "String.shown",
+  "array_contains",
+  "array_find",
+  "array_fold",
+  "array_is_empty",
+  "array_join",
+  "array_map",
+  "array_reverse",
+  "bytes_decode_utf8",
+  "error_made",
+  "error_passed",
+  "filled_array",
+  "hidden_char",
+  "map_find",
+  "map_index",
+  "map_place",
+  "map_same",
+  "map_slot",
+  "option_is_none",
+  "option_is_some",
+  "option_unwrap_or",
+  "shown_text",
+]
+proved = [
+  { fn = "std/regex:class_in", kind = "overflow", nth = 0, check = "+" },
+  { fn = "std/regex:class_in", kind = "overflow", nth = 0, check = "-" },
+  { fn = "std/regex:has", kind = "overflow", nth = 0, check = "*" },
+  { fn = "std/regex:has", kind = "overflow", nth = 1, check = "*" },
+  { fn = "std/regex:has", kind = "overflow", nth = 0, check = "+" },
+  { fn = "std/regex:has", kind = "overflow", nth = 1, check = "+" },
+  { fn = "std/regex:has", kind = "overflow", nth = 2, check = "+" },
+  { fn = "std/regex:prefix", kind = "overflow", nth = 0, check = "+" },
+  { fn = "std/regex:prefix", kind = "overflow", nth = 1, check = "+" },
+  { fn = "std/regex:prefix", kind = "overflow", nth = 2, check = "+" },
+  { fn = "std/regex:prefix", kind = "overflow", nth = 3, check = "+" },
+]

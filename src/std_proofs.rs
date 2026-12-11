@@ -2,20 +2,21 @@
 //! when the compiler is built (SPEC §7.1, "Proved once for every build").
 //!
 //! The standard packages are built into the compiler, so what `--verify`
-//! proves of them is the same for every program. `src/std/proved.txt` lists
-//! those checks, each package under a hash of what its proofs rest on: its
-//! own files, those of the standard packages it imports, and the parts of
-//! the prelude its functions reach.
+//! proves of them is the same for every program. Each package's
+//! `ayu.proofs` (`src/std/<name>/ayu.proofs`, SPEC §13.10) lists those
+//! checks under a hash of what its proofs rest on: its own files, those of
+//! the standard packages it imports, and the parts of the prelude its
+//! functions reach.
 //! A build of any program leaves them out, as `ayu build --verify` would; a
-//! package whose sources no longer match its hash (edited, and the list not
-//! written again) keeps all of its checks: the hash is of the sources built
-//! into this compiler, so it is checked by every build, not only by the test.
-//! `tests/std_proofs.rs` fails when the list's hashes are stale; with
+//! package whose sources no longer match its hash (edited, and its proofs
+//! not written again) keeps all of its checks: the hash is of the sources
+//! built into this compiler, so it is checked by every build, not only by
+//! the test. `tests/std_proofs.rs` fails when a hash is stale; with
 //! `-- --ignored` it also checks that the verifier refutes nothing listed,
-//! and with `AYU_BLESS=1` rewrites the list.
+//! and with `AYU_BLESS=1` writes the files again.
 //!
 //! A check is named by its function, its kind, its text and which of the
-//! function's checks of that kind and text it is, so that the list does not
+//! function's checks of that kind and text it is, so that a file does not
 //! depend on the program it was worked out in.
 
 use std::collections::{HashMap, HashSet};
@@ -23,12 +24,307 @@ use std::sync::LazyLock;
 
 use crate::typeck::{Callee, TExprKind, TProgram};
 
-/// The list, as built into the compiler.
-const PROVED: &str = include_str!("std/proved.txt");
-
 /// A check: function, kind, text, and which of the function's checks of
 /// that kind and text it is.
 type Key = (String, String, String, usize);
+
+/// A package's `ayu.proofs` (SPEC §13.10), read.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Proofs {
+    /// The solver that proved them, `Z3 5.4.1`.
+    pub solver: String,
+    /// What the proofs rest on, hashed: 16 hex digits.
+    pub hash: String,
+    /// The prelude functions the package's functions reach, which the hash
+    /// covers.
+    pub prelude: Vec<String>,
+    /// The checks proved.
+    pub proved: Vec<Key>,
+}
+
+impl Proofs {
+    /// Reads an `ayu.proofs`: a TOML document of `solver`, `hash`,
+    /// `prelude` and `proved`, as [`Proofs::write`] makes it.
+    pub fn parse(text: &str) -> Result<Proofs, String> {
+        let table = toml::document(text)?;
+        let string = |key: &str| match table.iter().find(|(k, _)| k == key) {
+            Some((_, toml::Value::String(s))) => Ok(s.clone()),
+            _ => Err(format!("`{key}` is not a string")),
+        };
+        let array = |key: &str| match table.iter().find(|(k, _)| k == key) {
+            Some((_, toml::Value::Array(a))) => Ok(a.clone()),
+            _ => Err(format!("`{key}` is not an array")),
+        };
+        let prelude = array("prelude")?
+            .into_iter()
+            .map(|v| match v {
+                toml::Value::String(s) => Ok(s),
+                _ => Err("`prelude` holds a value that is not a string".to_string()),
+            })
+            .collect::<Result<_, _>>()?;
+        let mut proved = Vec::new();
+        for v in array("proved")? {
+            let toml::Value::Table(t) = v else {
+                return Err("`proved` holds a value that is not a table".to_string());
+            };
+            let field = |key: &str| t.iter().find(|(k, _)| k == key).map(|(_, v)| v);
+            match (field("fn"), field("kind"), field("nth"), field("check")) {
+                (
+                    Some(toml::Value::String(func)),
+                    Some(toml::Value::String(kind)),
+                    Some(toml::Value::Int(nth)),
+                    Some(toml::Value::String(check)),
+                ) if *nth >= 0 => {
+                    proved.push((func.clone(), kind.clone(), check.clone(), *nth as usize))
+                }
+                _ => {
+                    return Err(
+                        "a check of `proved` needs `fn`, `kind`, `nth` and `check`".to_string()
+                    );
+                }
+            }
+        }
+        Ok(Proofs {
+            solver: string("solver")?,
+            hash: string("hash")?,
+            prelude,
+            proved,
+        })
+    }
+
+    /// The file for the package `path`.
+    pub fn write(&self, path: &str) -> String {
+        let q = toml::quote;
+        let mut out = format!(
+            "# The checks of {path} that the verifier proves, which every build leaves out (SPEC §13.10).\n# Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.\n"
+        );
+        out += &format!("solver = {}\nhash = {}\n", q(&self.solver), q(&self.hash));
+        if self.prelude.is_empty() {
+            out += "prelude = []\n";
+        } else {
+            out += "prelude = [\n";
+            for p in &self.prelude {
+                out += &format!("  {},\n", q(p));
+            }
+            out += "]\n";
+        }
+        if self.proved.is_empty() {
+            out += "proved = []\n";
+        } else {
+            out += "proved = [\n";
+            for (func, kind, check, nth) in &self.proved {
+                out += &format!(
+                    "  {{ fn = {}, kind = {}, nth = {nth}, check = {} }},\n",
+                    q(func),
+                    q(kind),
+                    q(check)
+                );
+            }
+            out += "]\n";
+        }
+        out
+    }
+
+    /// Whether the hash is that of the sources of `path` built in.
+    fn current(&self, path: &str) -> bool {
+        source_hash(path, &self.prelude)
+            .map(|h| format!("{h:016x}"))
+            .as_deref()
+            == Some(self.hash.as_str())
+    }
+}
+
+/// The part of TOML that an `ayu.proofs` is written in: keys with strings,
+/// integers, arrays and inline tables, and comments.
+mod toml {
+    #[derive(Debug, Clone, PartialEq)]
+    pub enum Value {
+        String(String),
+        Int(i64),
+        Array(Vec<Value>),
+        Table(Vec<(String, Value)>),
+    }
+
+    /// A string as TOML writes it.
+    pub fn quote(s: &str) -> String {
+        let mut out = String::from("\"");
+        for c in s.chars() {
+            match c {
+                '"' => out += "\\\"",
+                '\\' => out += "\\\\",
+                '\n' => out += "\\n",
+                '\t' => out += "\\t",
+                c if c.is_control() => out += &format!("\\u{:04X}", c as u32),
+                c => out.push(c),
+            }
+        }
+        out.push('"');
+        out
+    }
+
+    struct Reader<'a> {
+        chars: std::iter::Peekable<std::str::Chars<'a>>,
+        line: usize,
+    }
+
+    impl Reader<'_> {
+        fn error<T>(&self, what: &str) -> Result<T, String> {
+            Err(format!("line {}: {what}", self.line))
+        }
+
+        /// Skips spaces, and with `lines` also line ends and comments.
+        fn skip(&mut self, lines: bool) {
+            while let Some(&c) = self.chars.peek() {
+                match c {
+                    ' ' | '\t' | '\r' => {}
+                    '\n' if lines => self.line += 1,
+                    '#' if lines => {
+                        while self.chars.peek().is_some_and(|&c| c != '\n') {
+                            self.chars.next();
+                        }
+                        continue;
+                    }
+                    _ => return,
+                }
+                self.chars.next();
+            }
+        }
+
+        fn key(&mut self) -> Result<String, String> {
+            let mut key = String::new();
+            while let Some(&c) = self.chars.peek() {
+                if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                    key.push(c);
+                    self.chars.next();
+                } else {
+                    break;
+                }
+            }
+            if key.is_empty() {
+                return self.error("a key was expected");
+            }
+            self.skip(false);
+            if self.chars.next() != Some('=') {
+                return self.error("`=` was expected after a key");
+            }
+            self.skip(false);
+            Ok(key)
+        }
+
+        fn value(&mut self) -> Result<Value, String> {
+            match self.chars.peek() {
+                Some('"') => {
+                    self.chars.next();
+                    let mut s = String::new();
+                    loop {
+                        match self.chars.next() {
+                            Some('"') => return Ok(Value::String(s)),
+                            Some('\\') => match self.chars.next() {
+                                Some('n') => s.push('\n'),
+                                Some('t') => s.push('\t'),
+                                Some('"') => s.push('"'),
+                                Some('\\') => s.push('\\'),
+                                Some('u') => {
+                                    let hex: String =
+                                        (0..4).filter_map(|_| self.chars.next()).collect();
+                                    match u32::from_str_radix(&hex, 16)
+                                        .ok()
+                                        .and_then(char::from_u32)
+                                    {
+                                        Some(c) => s.push(c),
+                                        None => return self.error("a bad \\u escape"),
+                                    }
+                                }
+                                _ => return self.error("an escape TOML does not have"),
+                            },
+                            Some('\n') | None => return self.error("a string is not closed"),
+                            Some(c) => s.push(c),
+                        }
+                    }
+                }
+                Some('[') => {
+                    self.chars.next();
+                    let mut items = Vec::new();
+                    loop {
+                        self.skip(true);
+                        if self.chars.peek() == Some(&']') {
+                            self.chars.next();
+                            return Ok(Value::Array(items));
+                        }
+                        items.push(self.value()?);
+                        self.skip(true);
+                        match self.chars.next() {
+                            Some(',') => {}
+                            Some(']') => return Ok(Value::Array(items)),
+                            _ => return self.error("`,` or `]` was expected in an array"),
+                        }
+                    }
+                }
+                Some('{') => {
+                    self.chars.next();
+                    let mut fields = Vec::new();
+                    loop {
+                        self.skip(false);
+                        if self.chars.peek() == Some(&'}') && fields.is_empty() {
+                            self.chars.next();
+                            return Ok(Value::Table(fields));
+                        }
+                        let key = self.key()?;
+                        fields.push((key, self.value()?));
+                        self.skip(false);
+                        match self.chars.next() {
+                            Some(',') => {}
+                            Some('}') => return Ok(Value::Table(fields)),
+                            _ => return self.error("`,` or `}` was expected in a table"),
+                        }
+                    }
+                }
+                Some(c) if c.is_ascii_digit() || *c == '-' => {
+                    let mut n = String::new();
+                    while let Some(&c) = self.chars.peek() {
+                        if c.is_ascii_digit() || c == '-' || c == '_' {
+                            n.push(c);
+                            self.chars.next();
+                        } else {
+                            break;
+                        }
+                    }
+                    match n.replace('_', "").parse() {
+                        Ok(n) => Ok(Value::Int(n)),
+                        Err(_) => self.error("a bad integer"),
+                    }
+                }
+                _ => self.error("a string, an integer, an array or a table was expected"),
+            }
+        }
+    }
+
+    /// The keys and values of a document without tables (`[name]`).
+    pub fn document(text: &str) -> Result<Vec<(String, Value)>, String> {
+        let mut r = Reader {
+            chars: text.chars().peekable(),
+            line: 1,
+        };
+        let mut out: Vec<(String, Value)> = Vec::new();
+        loop {
+            r.skip(true);
+            if r.chars.peek().is_none() {
+                return Ok(out);
+            }
+            let key = r.key()?;
+            if out.iter().any(|(k, _)| *k == key) {
+                return r.error(&format!("`{key}` is given twice"));
+            }
+            let value = r.value()?;
+            out.push((key, value));
+            r.skip(false);
+            match r.chars.peek() {
+                None | Some('\n') | Some('#') => {}
+                _ => return r.error("a line holds one key"),
+            }
+        }
+    }
+}
 
 /// FNV-1a, 64 bits: stable across builds and platforms.
 fn fnv(bytes: &[u8], mut h: u64) -> u64 {
@@ -144,15 +440,15 @@ fn prelude_hash(reached: &[String], h: u64) -> u64 {
     h
 }
 
-/// The prelude functions a list names that no part of the prelude is
+/// The prelude functions the files name that no part of the prelude is
 /// found for: each makes its package's hash cover the whole prelude, so a
-/// change anywhere in it makes the list stale for that package.
+/// change anywhere in it makes that package's file stale.
 #[doc(hidden)]
-pub fn unplaced(list: &str) -> Vec<String> {
+pub fn unplaced(files: &[(&str, String)]) -> Vec<String> {
     let mut out = Vec::new();
-    for line in list.lines() {
-        if let Some((_, _, reached)) = line.strip_prefix("package ").and_then(header) {
-            for name in reached {
+    for (_, text) in files {
+        if let Ok(proofs) = Proofs::parse(text) {
+            for name in proofs.prelude {
                 let h = prelude_hash(std::slice::from_ref(&name), 1);
                 if h == fnv(crate::PRELUDE.as_bytes(), 1) {
                     out.push(name);
@@ -189,52 +485,31 @@ pub fn source_hash(package: &str, reached: &[String]) -> Option<u64> {
     Some(h)
 }
 
-/// The list, read: the proved checks of each package whose hash matches
-/// the sources built in.
-static LISTED: LazyLock<HashSet<Key>> = LazyLock::new(|| read(PROVED));
+/// The proofs built in, read: the proved checks of each package whose
+/// hash matches the sources built in.
+static LISTED: LazyLock<HashSet<Key>> = LazyLock::new(|| {
+    read(
+        crate::package::std_packages()
+            .iter()
+            .map(|p| (p.path, p.proofs)),
+    )
+});
 
-/// Reads a list: the checks of each package whose hash matches the
-/// sources built into the compiler. A package edited since the list was
-/// written has another hash, so none of its checks is read: it keeps them
-/// all until the list is written again.
-fn read(list: &str) -> HashSet<Key> {
+/// Reads the `ayu.proofs` of standard packages, by path: the checks of
+/// each whose hash matches the sources built into the compiler. A package
+/// edited since its file was written has another hash, so none of its
+/// checks is read: it keeps them all until the file is written again. A
+/// file that cannot be read gives none either.
+fn read<'a>(files: impl Iterator<Item = (&'a str, &'a str)>) -> HashSet<Key> {
     let mut out = HashSet::new();
-    let mut current = false;
-    for line in list.lines() {
-        if let Some(rest) = line.strip_prefix("package ") {
-            let Some((path, hash, reached)) = header(rest) else {
-                current = false;
-                continue;
-            };
-            current = source_hash(path, &reached)
-                .map(|h| format!("{h:016x}"))
-                .as_deref()
-                == Some(hash);
-        } else if current
-            && let [func, kind, n, text] = line.splitn(4, '\t').collect::<Vec<_>>()[..]
-            && let Ok(n) = n.parse()
+    for (path, text) in files {
+        if let Ok(proofs) = Proofs::parse(text)
+            && proofs.current(path)
         {
-            out.insert((func.to_string(), kind.to_string(), text.to_string(), n));
+            out.extend(proofs.proved);
         }
     }
     out
-}
-
-/// A package's line, after `package `: its path, its hash, and the prelude
-/// functions it reaches (`prelude=a,b`).
-fn header(rest: &str) -> Option<(&str, &str, Vec<String>)> {
-    let mut parts = rest.split(' ');
-    let (path, hash) = (parts.next()?, parts.next()?);
-    let reached = match parts.next() {
-        Some(r) => r
-            .strip_prefix("prelude=")?
-            .split(',')
-            .filter(|n| !n.is_empty())
-            .map(str::to_string)
-            .collect(),
-        None => Vec::new(),
-    };
-    Some((path, hash, reached))
 }
 
 /// The prelude functions each standard package's functions reach, through
@@ -281,6 +556,18 @@ fn reached_prelude(prog: &TProgram) -> HashMap<String, Vec<String>> {
     out
 }
 
+/// A check's kind as `ayu.proofs` names it: `overflow`, `assert_eq`.
+fn kind_name(kind: &crate::typeck::SiteKind) -> String {
+    let mut out = String::new();
+    for (i, c) in format!("{kind:?}").chars().enumerate() {
+        if c.is_ascii_uppercase() && i > 0 {
+            out.push('_');
+        }
+        out.push(c.to_ascii_lowercase());
+    }
+    out
+}
+
 /// The key of each site of a standard package's function, by site id.
 fn keys(prog: &TProgram) -> HashMap<u32, (String, Key)> {
     let package: HashMap<&str, &str> = prog
@@ -297,13 +584,8 @@ fn keys(prog: &TProgram) -> HashMap<u32, (String, Key)> {
         else {
             continue;
         };
-        let kind = format!("{:?}", site.kind);
-        // One line of the list each.
-        let text = site
-            .text
-            .replace('\\', "\\\\")
-            .replace('\n', "\\n")
-            .replace('\t', "\\t");
+        let kind = kind_name(&site.kind);
+        let text = site.text.clone();
         let n = count
             .entry((site.func.clone(), kind.clone(), text.clone()))
             .or_insert(0);
@@ -316,7 +598,7 @@ fn keys(prog: &TProgram) -> HashMap<u32, (String, Key)> {
     out
 }
 
-/// Leaves out of `prog` the checks of the standard packages that the list
+/// Leaves out of `prog` the checks of the standard packages that their files
 /// says are proved. A `requires` goes only where every function that calls
 /// it is a standard package's, outside a closure or a test: the others are
 /// not verified. Returns how many checks went, contract and overflow.
@@ -324,11 +606,12 @@ pub fn apply(prog: &mut TProgram) -> usize {
     apply_from(prog, &LISTED)
 }
 
-/// [`apply`] with the list `list` in place of the one built in: for the
-/// tests of what a list that no longer matches its package does.
+/// [`apply`] with the `ayu.proofs` files `files` (by package path) in place
+/// of those built in: for the tests of what a file that no longer matches
+/// its package does.
 #[doc(hidden)]
-pub fn apply_list(prog: &mut TProgram, list: &str) -> usize {
-    apply_from(prog, &read(list))
+pub fn apply_files(prog: &mut TProgram, files: &[(&str, String)]) -> usize {
+    apply_from(prog, &read(files.iter().map(|(p, t)| (*p, t.as_str()))))
 }
 
 fn apply_from(prog: &mut TProgram, listed: &HashSet<Key>) -> usize {
@@ -365,19 +648,23 @@ fn apply_from(prog: &mut TProgram, listed: &HashSet<Key>) -> usize {
     contracts + overflow
 }
 
-/// Works the list out: verifies every standard package's functions, in a
-/// program that imports them all, and writes the checks that are proved,
-/// as [`apply`] reads them.
-/// It runs one solver at a time, in this thread: a few minutes, and no
-/// more memory than one goal needs.
-pub fn generate() -> Result<String, String> {
-    let src: String = crate::package::std_paths()
+/// A program that imports every standard package.
+fn every_package() -> String {
+    crate::package::std_paths()
         .map(|p| format!("import {p:?}\n"))
         .chain(["pub fn main() {}\n".to_string()])
-        .collect();
+        .collect()
+}
+
+/// Works the proofs out: verifies every standard package's functions, in a
+/// program that imports them all, and gives each package's `ayu.proofs`,
+/// by path, as [`apply`] reads them.
+/// It runs one solver at a time, in this thread: a few minutes, and no
+/// more memory than one goal needs.
+pub fn generate() -> Result<Vec<(&'static str, String)>, String> {
     let mut found: Result<Vec<(String, Key)>, String> = Ok(Vec::new());
     let mut reached = HashMap::new();
-    crate::check_with_before(&src, crate::Mode::Build, |prog| {
+    crate::check_with_before(&every_package(), crate::Mode::Build, |prog| {
         reached = reached_prelude(prog);
         found = crate::verify::verify_std(prog).map(|goals| {
             let proved = crate::verify::proved_sites(prog, &goals);
@@ -390,95 +677,62 @@ pub fn generate() -> Result<String, String> {
     })
     .map_err(|e| e.to_string())?;
     let found = found?;
-    // What a solver proves depends on its version: the list says which
+    // What a solver proves depends on its version: each file says which
     // made it, the one `tools/z3/VERSION` pins.
     let solver = crate::verify::solver_version().unwrap_or_else(|| "unknown".to_string());
-    let mut text = format!(
-        "# The checks of the standard packages that `--verify` proves (see src/std_proofs.rs).\n# Generated: AYU_BLESS=1 cargo test --test std_proofs -- --ignored\n# Solver: Z3 {solver}\n",
-    );
-    for path in crate::package::std_paths() {
-        let names = reached.get(path).cloned().unwrap_or_default();
-        let hash = source_hash(path, &names).expect("a standard package");
-        text += &format!("package {path} {hash:016x} prelude={}\n", names.join(","));
-        for (_, (func, kind, check, n)) in found.iter().filter(|(p, _)| p == path) {
-            text += &format!("{func}\t{kind}\t{n}\t{check}\n");
-        }
-    }
-    Ok(text)
+    Ok(crate::package::std_paths()
+        .map(|path| {
+            let prelude = reached.get(path).cloned().unwrap_or_default();
+            let hash = source_hash(path, &prelude).expect("a standard package");
+            let proofs = Proofs {
+                solver: format!("Z3 {solver}"),
+                hash: format!("{hash:016x}"),
+                prelude,
+                proved: found
+                    .iter()
+                    .filter(|(p, _)| p == path)
+                    .map(|(_, k)| k.clone())
+                    .collect(),
+            };
+            (path, proofs.write(path))
+        })
+        .collect())
 }
 
-/// `now`, with the lines of each package whose header (path, hash and the
-/// prelude functions it reaches) is the same in `old` taken from `old`.
+/// A package's `ayu.proofs` worked out again (`now`), or the one it had
+/// (`old`) when both rest on the same: hash, prelude functions and solver.
 /// What was proved once stays proved for the same sources; only how long
 /// the solver takes varies, so a goal at the edge of its time limit would
-/// otherwise come and go with each rewrite of the list.
+/// otherwise come and go with each rewrite.
 pub fn keep_unchanged(old: &str, now: &str) -> String {
-    fn sections(list: &str) -> Vec<(Option<&str>, Vec<&str>)> {
-        let mut out: Vec<(Option<&str>, Vec<&str>)> = vec![(None, Vec::new())];
-        for line in list.lines() {
-            if line.starts_with("package ") {
-                out.push((Some(line), Vec::new()));
-            } else {
-                out.last_mut().unwrap().1.push(line);
-            }
+    match (Proofs::parse(old), Proofs::parse(now)) {
+        (Ok(o), Ok(n)) if o.hash == n.hash && o.prelude == n.prelude && o.solver == n.solver => {
+            old.to_string()
         }
-        out
+        _ => now.to_string(),
     }
-    let before = sections(old);
-    let mut text = String::new();
-    for (header, lines) in sections(now) {
-        let kept = header.and_then(|h| before.iter().find(|(o, _)| *o == Some(h)));
-        if let Some(h) = header {
-            text += h;
-            text += "\n";
-        }
-        for line in kept.map_or(&lines, |(_, l)| l) {
-            text += line;
-            text += "\n";
-        }
-    }
-    text
 }
 
-/// The packages a list names whose hash is not that of the sources built
-/// in, and the standard packages it leaves out: a list to write again.
-pub fn stale(list: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut named = Vec::new();
-    for line in list.lines() {
-        if let Some(rest) = line.strip_prefix("package ") {
-            let Some((path, hash, reached)) = header(rest) else {
-                continue;
-            };
-            named.push(path.to_string());
-            if source_hash(path, &reached)
-                .map(|h| format!("{h:016x}"))
-                .as_deref()
-                != Some(hash)
-            {
-                out.push(path.to_string());
-            }
-        }
-    }
-    for path in crate::package::std_paths() {
-        if !named.iter().any(|n| n == path) {
-            out.push(path.to_string());
-        }
-    }
-    out
+/// The packages whose `ayu.proofs` (in `files`, by path) is not for the
+/// sources built in, cannot be read, or is missing: files to write again.
+pub fn stale(files: &[(&str, String)]) -> Vec<String> {
+    crate::package::std_paths()
+        .filter(|path| {
+            !files.iter().any(|(p, text)| {
+                p == path && Proofs::parse(text).is_ok_and(|proofs| proofs.current(path))
+            })
+        })
+        .map(str::to_string)
+        .collect()
 }
 
-/// The lines of `list` that the verifier now refutes: checks of a function
-/// with a goal that fails for some input. A goal the solver gives up on
-/// (out of time) is not one: what was proved once stays proved for the
-/// same sources, and how long the solver takes depends on the machine.
-pub fn refuted(list: &str) -> Result<Vec<String>, String> {
-    let src: String = crate::package::std_paths()
-        .map(|p| format!("import {p:?}\n"))
-        .chain(["pub fn main() {}\n".to_string()])
-        .collect();
+/// The checks listed in `files` that the verifier now refutes: checks of a
+/// function with a goal that fails for some input. A goal the solver gives
+/// up on (out of time) is not one: what was proved once stays proved for
+/// the same sources, and how long the solver takes depends on the machine.
+pub fn refuted(files: &[(&str, String)]) -> Result<Vec<String>, String> {
     let mut found: Result<HashSet<String>, String> = Ok(HashSet::new());
-    crate::check_with_before(&src, crate::Mode::Build, |prog| {
+    crate::check_with_before(&every_package(), crate::Mode::Build, |prog| {
         found = crate::verify::verify_std(prog).map(|goals| {
             goals
                 .iter()
@@ -489,10 +743,13 @@ pub fn refuted(list: &str) -> Result<Vec<String>, String> {
     })
     .map_err(|e| e.to_string())?;
     let failing = found?;
-    Ok(list
-        .lines()
-        .filter(|l| !l.starts_with('#') && !l.starts_with("package "))
-        .filter(|l| l.split('\t').next().is_some_and(|f| failing.contains(f)))
-        .map(str::to_string)
-        .collect())
+    let mut out = Vec::new();
+    for (_, text) in files {
+        for (func, kind, check, nth) in Proofs::parse(text)?.proved {
+            if failing.contains(&func) {
+                out.push(format!("{func} {kind} {nth} {check}"));
+            }
+        }
+    }
+    Ok(out)
 }

@@ -1,0 +1,37 @@
+# The checks of std/sjis that the verifier proves, which every build leaves out (SPEC §13.10).
+# Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
+solver = "Z3 5.4.1"
+hash = "ce7997bd6c52ee04"
+prelude = [
+  "Map.get",
+  "Map.insert",
+  "Map.new",
+  "String.compare",
+  "String.hash",
+  "bytes_concat",
+  "bytes_decode_utf8",
+  "error_made",
+  "filled_array",
+  "map_find",
+  "map_index",
+  "map_place",
+  "map_same",
+  "map_slot",
+]
+proved = [
+  { fn = "std/sjis.decode", kind = "overflow", nth = 0, check = "*" },
+  { fn = "std/sjis.decode", kind = "overflow", nth = 1, check = "*" },
+  { fn = "std/sjis.decode", kind = "overflow", nth = 0, check = "+" },
+  { fn = "std/sjis.decode", kind = "overflow", nth = 1, check = "+" },
+  { fn = "std/sjis.decode", kind = "overflow", nth = 2, check = "+" },
+  { fn = "std/sjis.decode", kind = "overflow", nth = 3, check = "+" },
+  { fn = "std/sjis.decode", kind = "overflow", nth = 4, check = "+" },
+  { fn = "std/sjis.decode", kind = "overflow", nth = 5, check = "+" },
+  { fn = "std/sjis.decode", kind = "overflow", nth = 6, check = "+" },
+  { fn = "std/sjis.decode", kind = "overflow", nth = 7, check = "+" },
+  { fn = "std/sjis.decode", kind = "overflow", nth = 8, check = "+" },
+  { fn = "std/sjis.decode", kind = "overflow", nth = 0, check = "-" },
+  { fn = "std/sjis.decode", kind = "overflow", nth = 1, check = "-" },
+  { fn = "std/sjis.decode", kind = "overflow", nth = 2, check = "-" },
+  { fn = "std/sjis.decode", kind = "overflow", nth = 3, check = "-" },
+]

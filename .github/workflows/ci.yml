@@ -83,7 +83,7 @@ jobs:
           path: ~/.cache/ayu
           key: z3-${{ runner.os }}-${{ hashFiles('tools/z3/VERSION', 'tools/z3/install.sh') }}
       - name: Install Z3 (for `ayu check --verify`)
-        # The version that src/std/proved.txt is made with, from Z3's own
+        # The version that src/std/*/ayu.proofs are made with, from Z3's own
         # release (tools/z3/VERSION), not the distribution's package.
         run: tools/z3/install.sh >> "$GITHUB_PATH"
       - name: Test

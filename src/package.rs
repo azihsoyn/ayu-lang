@@ -25,7 +25,7 @@ pub fn load(path: &Path, files: &mut Vec<PathBuf>) -> Result<Program, CompileErr
     load_versioned(path, files).map(|(program, _)| program)
 }
 
-/// [`load`], with the language version of each package (SPEC §13.7): the
+/// [`load`], with the language version of each package (SPEC §13.10): the
 /// project's from its `ayu.toml`, a dependency's from the module's own.
 pub fn load_versioned(
     path: &Path,
@@ -328,8 +328,8 @@ impl Loader<'_> {
             return Ok(());
         }
         if let Some(name) = path.strip_prefix("std/") {
-            let Some((_, files)) = STD.iter().find(|(p, _)| *p == path) else {
-                let known: Vec<&str> = STD.iter().map(|(p, _)| *p).collect();
+            let Some(files) = std_files(path) else {
+                let known: Vec<&str> = std_paths().collect();
                 return Err(CompileError::new(
                     at,
                     format!(
@@ -345,7 +345,7 @@ impl Loader<'_> {
             return self.package(path, "", lang_version::CURRENT, &sources);
         }
         if self.text {
-            let std: Vec<String> = STD.iter().map(|(p, _)| format!("{p:?}")).collect();
+            let std: Vec<String> = std_paths().map(|p| format!("{p:?}")).collect();
             return Err(CompileError::new(
                 at,
                 format!(
@@ -443,57 +443,73 @@ impl Loader<'_> {
 /// The standard packages, built into the compiler: import path -> files.
 /// `import "std/html"` loads one, so a project's own directory `std` cannot
 /// be imported.
-const STD: &[(&str, &[(&str, &str)])] = &[
-    ("std/args", &[("args.ayu", include_str!("std/args.ayu"))]),
-    ("std/auth", &[("auth.ayu", include_str!("std/auth.ayu"))]),
-    (
-        "std/base64",
-        &[("base64.ayu", include_str!("std/base64.ayu"))],
-    ),
-    (
-        "std/config",
-        &[("config.ayu", include_str!("std/config.ayu"))],
-    ),
-    ("std/csv", &[("csv.ayu", include_str!("std/csv.ayu"))]),
-    ("std/db", &[("db.ayu", include_str!("std/db.ayu"))]),
-    ("std/der", &[("der.ayu", include_str!("std/der.ayu"))]),
-    ("std/gzip", &[("gzip.ayu", include_str!("std/gzip.ayu"))]),
-    ("std/hash", &[("hash.ayu", include_str!("std/hash.ayu"))]),
-    ("std/html", &[("html.ayu", include_str!("std/html.ayu"))]),
-    ("std/http", &[("http.ayu", include_str!("std/http.ayu"))]),
-    ("std/ip", &[("ip.ayu", include_str!("std/ip.ayu"))]),
-    ("std/json", &[("json.ayu", include_str!("std/json.ayu"))]),
-    (
-        "std/process",
-        &[("process.ayu", include_str!("std/process.ayu"))],
-    ),
-    ("std/regex", &[("regex.ayu", include_str!("std/regex.ayu"))]),
-    ("std/rsa", &[("rsa.ayu", include_str!("std/rsa.ayu"))]),
-    (
-        "std/signal",
-        &[("signal.ayu", include_str!("std/signal.ayu"))],
-    ),
-    ("std/sjis", &[("sjis.ayu", include_str!("std/sjis.ayu"))]),
-    ("std/tar", &[("tar.ayu", include_str!("std/tar.ayu"))]),
-    ("std/toml", &[("toml.ayu", include_str!("std/toml.ayu"))]),
-    ("std/url", &[("url.ayu", include_str!("std/url.ayu"))]),
-    ("std/uuid", &[("uuid.ayu", include_str!("std/uuid.ayu"))]),
-    ("std/xml", &[("xml.ayu", include_str!("std/xml.ayu"))]),
-    ("std/yaml", &[("yaml.ayu", include_str!("std/yaml.ayu"))]),
-    ("std/zip", &[("zip.ayu", include_str!("std/zip.ayu"))]),
+/// A standard package: its import path, its files (each in
+/// `src/std/<name>/`), and its proofs (`ayu.proofs`, SPEC §13.10).
+macro_rules! std_package {
+    ($name:literal) => {
+        StdPackage {
+            path: concat!("std/", $name),
+            files: &[(
+                concat!($name, ".ayu"),
+                include_str!(concat!("std/", $name, "/", $name, ".ayu")),
+            )],
+            proofs: include_str!(concat!("std/", $name, "/ayu.proofs")),
+        }
+    };
+}
+
+/// A standard package, as built into the compiler.
+pub struct StdPackage {
+    /// `std/yaml`.
+    pub path: &'static str,
+    /// Its files: name and text.
+    pub files: &'static [(&'static str, &'static str)],
+    /// Its `ayu.proofs`.
+    pub proofs: &'static str,
+}
+
+const STD: &[StdPackage] = &[
+    std_package!("args"),
+    std_package!("auth"),
+    std_package!("base64"),
+    std_package!("config"),
+    std_package!("csv"),
+    std_package!("db"),
+    std_package!("der"),
+    std_package!("gzip"),
+    std_package!("hash"),
+    std_package!("html"),
+    std_package!("http"),
+    std_package!("ip"),
+    std_package!("json"),
+    std_package!("process"),
+    std_package!("regex"),
+    std_package!("rsa"),
+    std_package!("signal"),
+    std_package!("sjis"),
+    std_package!("tar"),
+    std_package!("toml"),
+    std_package!("url"),
+    std_package!("uuid"),
+    std_package!("xml"),
+    std_package!("yaml"),
+    std_package!("zip"),
 ];
 
 /// The standard packages' import paths, in order.
 pub fn std_paths() -> impl Iterator<Item = &'static str> {
-    STD.iter().map(|(p, _)| *p)
+    STD.iter().map(|p| p.path)
+}
+
+/// The standard packages, as built into the compiler.
+pub fn std_packages() -> &'static [StdPackage] {
+    STD
 }
 
 /// The files of the standard package `path` (`std/yaml`), as built into the
 /// compiler: name and text. `ayu lint std/yaml` lints them.
 pub fn std_files(path: &str) -> Option<&'static [(&'static str, &'static str)]> {
-    STD.iter()
-        .find(|(p, _)| *p == path)
-        .map(|(_, files)| *files)
+    STD.iter().find(|p| p.path == path).map(|p| p.files)
 }
 
 /// For a web app: `main` returns the `std/html.App` it starts, and the page

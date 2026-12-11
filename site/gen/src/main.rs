@@ -9,7 +9,7 @@
 //! | `tour/*.md`, one per lesson | `tour/`: a lesson's leading comment is its text |
 //! | `examples/*.md`, one per program | `examples/` |
 //! | `cli.md` | the usage text in `src/main.rs` |
-//! | `std/*.md` | the `pub` items of `src/std/*.ayu` |
+//! | `std/*.md` | the `pub` items of `src/std/*/*.ayu` |
 //! | `prelude.md` | `src/prelude/*.ayu` |
 //! | `assets/`, the favicon | `assets/logo/` |
 //!
@@ -395,12 +395,15 @@ impl Site {
         if !dir.is_dir() {
             return Ok(());
         }
-        for path in sorted_entries(&dir)? {
-            if !has_extension(&path, "ayu") {
+        for package in sorted_entries(&dir)? {
+            // A package is a directory, `src/std/yaml/yaml.ayu`.
+            let stem = file_name(&package);
+            let path = package.join(format!("{stem}.ayu"));
+            if !path.is_file() {
                 continue;
             }
             let source = fs::read_to_string(&path)?;
-            let (stem, name) = (file_stem(&path), file_name(&path));
+            let name = format!("{stem}/{stem}.ayu");
             let links = |text: &str| section_links(text, &self.sections, "../spec/");
             let mut page = format!("# std/{stem}\n\n");
             let about = leading_comment(&source);

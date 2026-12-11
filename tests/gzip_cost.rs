@@ -2,7 +2,7 @@
 // so), counted in instructions. The tables a reader builds run again for
 // every entry, and their loop invariants read whole arrays at each pass:
 // checked at run time, a thousand entries took about 3.2 billion
-// instructions. Proved once and left out (src/std/proved.txt), they take
+// instructions. Proved once and left out (src/std/gzip/ayu.proofs), they take
 // about 0.27 billion. A large input does not show it. If this fails after
 // a change to std/gzip, `AYU_BLESS=1 cargo test --test std_proofs` may be
 // all it needs: a package whose list is stale keeps all its checks.

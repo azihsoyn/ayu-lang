@@ -1,8 +1,9 @@
-//! `src/std/proved.txt`: the checks of the standard packages that the
-//! verifier proves, which every build leaves out (`ayu::std_proofs`).
-//! Without the `z3` command these tests pass without checking anything.
+//! `src/std/<name>/ayu.proofs`: the checks of each standard package that
+//! the verifier proves, which every build leaves out (`ayu::std_proofs`,
+//! SPEC §13.10). Without the `z3` command these tests pass without checking
+//! anything.
 //!
-//! After a change to a standard package (or the prelude), rewrite the list:
+//! After a change to a standard package (or the prelude), write them again:
 //! `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`.
 
 fn has_z3() -> bool {
@@ -12,7 +13,18 @@ fn has_z3() -> bool {
         .is_ok_and(|o| o.status.success())
 }
 
-const LIST: &str = "src/std/proved.txt";
+/// Where the standard package `path` (`std/gzip`) keeps its proofs.
+fn file_of(path: &str) -> String {
+    format!("src/{path}/ayu.proofs")
+}
+
+/// Each standard package's `ayu.proofs`, as the checkout has it (an empty
+/// text for a missing one), by path.
+fn files() -> Vec<(&'static str, String)> {
+    ayu::package::std_paths()
+        .map(|p| (p, std::fs::read_to_string(file_of(p)).unwrap_or_default()))
+        .collect()
+}
 
 fn pinned_z3() -> String {
     std::fs::read_to_string("tools/z3/VERSION")
@@ -21,25 +33,53 @@ fn pinned_z3() -> String {
         .to_string()
 }
 
-/// The list says the solver that made it, and that is the pinned one.
+/// Each file says the solver that made it, and that is the pinned one.
 #[test]
-fn the_list_was_made_with_the_pinned_solver() {
-    let listed = std::fs::read_to_string(LIST).unwrap();
-    let want = format!("# Solver: Z3 {}", pinned_z3());
-    assert!(
-        listed.lines().any(|l| l == want),
-        "{LIST} does not say `{want}`; rewrite it with that Z3 (tools/z3/install.sh)"
-    );
+fn the_proofs_were_made_with_the_pinned_solver() {
+    let want = format!("Z3 {}", pinned_z3());
+    for (path, text) in files() {
+        let proofs = ayu::std_proofs::Proofs::parse(&text)
+            .unwrap_or_else(|e| panic!("{}: {e}", file_of(path)));
+        assert_eq!(
+            proofs.solver,
+            want,
+            "{} was made with another solver; write it again with {want} (tools/z3/install.sh)",
+            file_of(path)
+        );
+    }
 }
 
 #[test]
-fn the_list_is_for_these_sources() {
-    let listed = std::fs::read_to_string(LIST).unwrap();
-    let stale = ayu::std_proofs::stale(&listed);
+fn the_proofs_are_for_these_sources() {
+    let stale = ayu::std_proofs::stale(&files());
     assert!(
         stale.is_empty(),
-        "{LIST} is out of date for {stale:?} (their sources changed); rewrite it with `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`"
+        "the ayu.proofs of {stale:?} are out of date (their sources changed); write them again with `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`"
     );
+}
+
+/// A file reads back as it was written.
+#[test]
+fn a_proofs_file_reads_back() {
+    for (path, text) in files() {
+        let proofs = ayu::std_proofs::Proofs::parse(&text).unwrap();
+        assert_eq!(proofs.write(path), text, "{}", file_of(path));
+    }
+    let tricky = ayu::std_proofs::Proofs {
+        solver: "Z3 5.4.1".to_string(),
+        hash: "0123456789abcdef".to_string(),
+        prelude: Vec::new(),
+        proved: vec![(
+            "std/a:f".to_string(),
+            "ensures".to_string(),
+            "match r {\n  Ok(\"x\\y\") => true,\n\t_ => false }".to_string(),
+            2,
+        )],
+    };
+    let text = tricky.write("std/a");
+    assert_eq!(ayu::std_proofs::Proofs::parse(&text), Ok(tricky));
+    assert!(ayu::std_proofs::Proofs::parse("solver = \"x\"\nsolver = \"y\"\n").is_err());
+    assert!(ayu::std_proofs::Proofs::parse("solver = \"x\" hash = \"y\"\n").is_err());
 }
 
 /// Not run by default: what the solver proves or refutes depends on its
@@ -70,20 +110,22 @@ fn the_verifier_refutes_nothing_listed() {
             "the list is made with Z3 {pinned} (tools/z3/VERSION); install it with `tools/z3/install.sh` and set AYU_SMT to its `z3`"
         );
         let now = ayu::std_proofs::generate().expect("the standard packages verify");
-        // A package whose sources did not change keeps its lines, unless
+        // A package whose sources did not change keeps its file, unless
         // `AYU_BLESS=fresh` (after a change to the verifier itself).
-        let old = match std::env::var("AYU_BLESS").as_deref() {
-            Ok("fresh") => String::new(),
-            _ => std::fs::read_to_string(LIST).unwrap_or_default(),
-        };
-        std::fs::write(LIST, ayu::std_proofs::keep_unchanged(&old, &now)).unwrap();
+        let fresh = std::env::var("AYU_BLESS").as_deref() == Ok("fresh");
+        for (path, text) in now {
+            let old = match fresh {
+                true => String::new(),
+                false => std::fs::read_to_string(file_of(path)).unwrap_or_default(),
+            };
+            std::fs::write(file_of(path), ayu::std_proofs::keep_unchanged(&old, &text)).unwrap();
+        }
         return;
     }
-    let listed = std::fs::read_to_string(LIST).unwrap();
-    let refuted = ayu::std_proofs::refuted(&listed).expect("the standard packages verify");
+    let refuted = ayu::std_proofs::refuted(&files()).expect("the standard packages verify");
     assert!(
         refuted.is_empty(),
-        "{LIST} lists checks of functions the verifier now refutes: {refuted:?}; rewrite it with `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`"
+        "ayu.proofs lists checks of functions the verifier now refutes: {refuted:?}; write them again with `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`"
     );
 }
 
@@ -112,52 +154,62 @@ pub fn main() with Stdio {
 
 #[test]
 fn a_package_whose_sources_changed_keeps_its_checks() {
-    // The list as if written for other sources of std/gzip: its hash is
+    // The file as if written for other sources of std/gzip: its hash is
     // not the one of the sources built in, as after an edit.
-    let list = std::fs::read_to_string(LIST).unwrap();
-    let stale: String = list
-        .lines()
-        .map(|l| match l.strip_prefix("package std/gzip ") {
-            Some(_) => "package std/gzip 0000000000000000".to_string(),
-            None => l.to_string(),
-        })
-        .map(|l| l + "\n")
-        .collect();
+    let text = std::fs::read_to_string(file_of("std/gzip")).unwrap();
+    let mut proofs = ayu::std_proofs::Proofs::parse(&text).unwrap();
+    proofs.hash = "0000000000000000".to_string();
+    let list = [("std/gzip", text.clone())];
+    let stale = [("std/gzip", proofs.write("std/gzip"))];
     let src =
         "import \"std/gzip\"\npub fn main() with Stdio { print(gzip.crc32(\"ayu\".to_bytes())) }";
     let mut with_list = 0;
     ayu::check_with_before(src, ayu::Mode::Build, |p| {
-        with_list = ayu::std_proofs::apply_list(p, &list)
+        with_list = ayu::std_proofs::apply_files(p, &list)
     })
     .unwrap();
     let mut with_stale = usize::MAX;
     ayu::check_with_before(src, ayu::Mode::Build, |p| {
-        with_stale = ayu::std_proofs::apply_list(p, &stale)
+        with_stale = ayu::std_proofs::apply_files(p, &stale)
     })
     .unwrap();
     assert!(
         with_list > 0,
-        "the list leaves out none of std/gzip's checks"
+        "std/gzip's ayu.proofs leaves out none of its checks"
     );
-    assert_eq!(with_stale, 0, "a list for other sources left checks out");
+    assert_eq!(with_stale, 0, "proofs for other sources left checks out");
 }
 
 /// Each package's hash covers only the parts of the prelude its functions
-/// reach, so that a change to another part leaves its proofs listed: every
-/// prelude function the list names is found in the prelude's text.
+/// reach, so that a change to another part leaves its proofs as they are:
+/// every prelude function a file names is found in the prelude's text.
 #[test]
-fn the_list_places_the_prelude_functions_it_names() {
-    let list = std::fs::read_to_string(LIST).unwrap();
-    assert_eq!(ayu::std_proofs::unplaced(&list), Vec::<String>::new());
+fn the_proofs_place_the_prelude_functions_they_name() {
+    assert_eq!(ayu::std_proofs::unplaced(&files()), Vec::<String>::new());
 }
 
 #[test]
-fn a_rewrite_keeps_the_lines_of_a_package_whose_sources_did_not_change() {
-    let old = "# head\npackage std/a 01 prelude=f\nstd/a.f\tOverflow\t0\t+\nstd/a.f\tOverflow\t1\t+\npackage std/b 02 prelude=\nstd/b.g\tRequires\t0\tx > 0\n";
-    // std/a timed out this time; std/b's sources changed.
-    let now = "# head\npackage std/a 01 prelude=f\npackage std/b 03 prelude=\nstd/b.h\tRequires\t0\ty > 0\npackage std/c 04 prelude=\n";
-    assert_eq!(
-        ayu::std_proofs::keep_unchanged(old, now),
-        "# head\npackage std/a 01 prelude=f\nstd/a.f\tOverflow\t0\t+\nstd/a.f\tOverflow\t1\t+\npackage std/b 03 prelude=\nstd/b.h\tRequires\t0\ty > 0\npackage std/c 04 prelude=\n"
-    );
+fn a_rewrite_keeps_the_file_of_a_package_whose_sources_did_not_change() {
+    let file = |hash: &str, check: &str| {
+        ayu::std_proofs::Proofs {
+            solver: "Z3 5.4.1".to_string(),
+            hash: hash.to_string(),
+            prelude: vec!["f".to_string()],
+            proved: vec![(
+                "std/a.f".to_string(),
+                "overflow".to_string(),
+                check.to_string(),
+                0,
+            )],
+        }
+        .write("std/a")
+    };
+    // This time the solver timed out on `+`; the sources are the same.
+    let (old, now) = (file("01", "+"), file("01", "-"));
+    assert_eq!(ayu::std_proofs::keep_unchanged(&old, &now), old);
+    // The sources changed.
+    let now = file("02", "-");
+    assert_eq!(ayu::std_proofs::keep_unchanged(&old, &now), now);
+    // A file not there before.
+    assert_eq!(ayu::std_proofs::keep_unchanged("", &now), now);
 }

@@ -2,13 +2,13 @@
 
 The version of [Z3](https://github.com/Z3Prover/z3) that Ayu's proofs are made with: `VERSION`.
 
-What a solver proves within its time limit depends on its version. A goal one version proves in a second, another may give up on; `std/hash:words`'s overflow goals are proved by Z3 5.4 and not by 4.13. So `src/std/proved.txt`, whose checks every build leaves out, is made with this version alone:
+What a solver proves within its time limit depends on its version. A goal one version proves in a second, another may give up on; `std/hash:words`'s overflow goals are proved by Z3 5.4 and not by 4.13. So each standard package's `ayu.proofs` (`src/std/<name>/ayu.proofs`), whose checks every build leaves out, is made with this version alone:
 
-- its `# Solver:` line says the version that made it, and `cargo test --test std_proofs` checks that it is this one;
-- `AYU_BLESS=1 cargo test --test std_proofs -- --ignored` refuses to rewrite it with another;
+- its `solver` says the version that made it, and `cargo test --test std_proofs` checks that it is this one;
+- `AYU_BLESS=1 cargo test --test std_proofs -- --ignored` refuses to write them with another;
 - CI installs this version, so that `tests/verify/`'s findings are the ones written here.
 
-A proof stays valid whichever version found it. What the pin keeps is that anyone can make the same list again.
+A proof stays valid whichever version found it. What the pin keeps is that anyone can make the same files again.
 
 ## Installing it
 

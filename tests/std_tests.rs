@@ -7,7 +7,11 @@ use std::process::Command;
 fn the_standard_packages_pass_their_tests() {
     let mut ran = 0;
     for entry in std::fs::read_dir("src/std").unwrap() {
-        let path = entry.unwrap().path();
+        let dir = entry.unwrap().path();
+        let Some(name) = dir.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let path = dir.join(format!("{name}.ayu"));
         let text = std::fs::read_to_string(&path).unwrap_or_default();
         if !text.lines().any(|l| l.starts_with("test \"")) {
             continue;

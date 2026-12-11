@@ -1,4 +1,4 @@
-# URLs that std/url's `url.parse` (src/std/url.ayu) and the HTTP client's
+# URLs that std/url's `url.parse` (src/std/url/url.ayu) and the HTTP client's
 # reader (src/runtime/http.rs) must read the same way: both refuse one, or
 # both take it, with the same scheme, host, port, path, query and fragment.
 # tests/url_agreement.rs holds them to it (SPEC §13.6). Two readers that

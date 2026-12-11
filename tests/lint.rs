@@ -825,8 +825,8 @@ fn repository_lint_findings_are_kept() {
         .unwrap()
         .filter_map(|e| {
             let path = e.ok()?.path();
-            let name = path.file_name()?.to_str()?.strip_suffix(".ayu")?;
-            Some(name.to_string())
+            path.is_dir().then_some(())?;
+            Some(path.file_name()?.to_str()?.to_string())
         })
         .collect();
     std_names.sort();
@@ -864,7 +864,7 @@ fn repository_lint_findings_are_kept() {
             .unwrap_or_else(|e| panic!("ayu lint {}: {e}", input.display()));
         for f in findings {
             if let Some(name) = input.to_str().and_then(|i| i.strip_prefix("std/")) {
-                assert_eq!(f.file, PathBuf::from(format!("src/std/{name}.ayu")));
+                assert_eq!(f.file, PathBuf::from(format!("src/std/{name}/{name}.ayu")));
             }
             got.push(format!(
                 "{}: {} {}: {}",

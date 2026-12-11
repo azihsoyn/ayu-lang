@@ -995,15 +995,19 @@ fn capabilities() -> Value {
 /// What is checked for a file: its directory when the file is in a module
 /// (an `ayu.toml` is in the directory or above it), where a directory's
 /// files are one package, and else the file alone. `None` for a file of the
-/// compiler's own source (`src/std`, `src/prelude`), which is compiled into
+/// compiler's own source (`src/std/<name>`, `src/prelude`), which is compiled into
 /// every program and cannot be checked by itself.
 fn program_of(path: &Path) -> Option<PathBuf> {
     let dir = path.parent()?;
-    if let (Some(name), Some(src)) = (dir.file_name(), dir.parent())
-        && (name == "std" || name == "prelude")
-        && src.file_name().is_some_and(|n| n == "src")
-        && src.with_file_name("Cargo.toml").is_file()
-    {
+    // `src/prelude/x.ayu` and `src/std/<name>/x.ayu`.
+    let compilers = |dir: &Path, name: &str| {
+        dir.file_name().is_some_and(|n| n == name)
+            && dir.parent().is_some_and(|src| {
+                src.file_name().is_some_and(|n| n == "src")
+                    && src.with_file_name("Cargo.toml").is_file()
+            })
+    };
+    if compilers(dir, "prelude") || dir.parent().is_some_and(|d| compilers(d, "std")) {
         return None;
     }
     let in_module = dir.ancestors().any(|d| d.join("ayu.toml").is_file());
@@ -1667,7 +1671,7 @@ pub fn main() with Stdio {
         let dir = Scratch::new("compiler");
         dir.write("Cargo.toml", "");
         let std = dir.write(
-            "src/std/thing.ayu",
+            "src/std/thing/thing.ayu",
             "pub fn f() -> Int = undefined_here()\n",
         );
         assert_eq!(program_of(&std), None);

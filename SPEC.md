@@ -8574,9 +8574,23 @@ fn paragraph() -> String = xml.write(xml.element("p").with_attr("id", "1").with_
   - `--` cannot be in a comment, nor `?>` in an instruction: a space is written
     between their characters.
 - An `Element` shows as the XML `write` gives.
-- *(later)* Reading XML a part at a time, finding elements by a path
-  (`.//item[@id='3']`), and reading a type from XML by `derives`, as Go's
-  `encoding/xml` does.
+- **XML read a part at a time**, as Go's `xml.Decoder` and Java's StAX read it, for a
+  document larger than is held at once. `xml.reader()` gives a `Reader`, and
+  `r.feed(chunk)` the reader after the part and the `Event`s that ended in it:
+  `Start(element)` (its name, prefix and attributes, no children), `End(name)`, and
+  `Content(node)` for text, a comment or an instruction. `r.finish()` gives the rest.
+  `xml.events(text)` gives the events of a whole text, and `parse` is built on them, so
+  the two read the same and refuse the same, at the same line and column.
+  - A part may end anywhere: in a tag, a reference, a line end (`\r` then `\n`) or a
+    character. Bytes that are not UTF-8 are an error at their line and column.
+  - A tag, comment, instruction or document type is held until it ends, up to 1 MiB
+    (`r.max_markup_bytes(n)`): a longer one is an error. Text and CDATA are given at
+    the next markup and are not held to the limit.
+  - `examples/xml.ayu` feeds each of its texts, XML or not, 1, 2, 3, 7, 64 and 4096
+    bytes at a time, and checks that the events, or the error, are those of the text
+    read whole.
+- *(later)* Finding elements by a path (`.//item[@id='3']`), and reading a type from
+  XML by `derives`, as Go's `encoding/xml` does.
 - Not read, on purpose: DTDs and entities (above), XML 1.1, encodings other than
   UTF-8, XSLT and XML Schema, and XML signatures (XML-DSig), whose checking is where
   libraries have let forged SAML through. SAML goes through an identity provider or

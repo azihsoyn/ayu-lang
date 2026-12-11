@@ -50,8 +50,8 @@ pub fn main() with Stdio {
     assert_eq!(
         lines(src),
         [
-            "[b, d, a, c]",
-            "[Apple, apple, fig, pear]",
+            r#"["b", "d", "a", "c"]"#,
+            r#"["Apple", "apple", "fig", "pear"]"#,
             "[] [1]",
             "[3, 2, 1]"
         ]

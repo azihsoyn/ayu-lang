@@ -77,7 +77,7 @@ fn subs(p: Page) -> Array[html.Sub[Msg]] = if p.paused { [] } else { [html.event
 pub fn main() -> html.App[Page, Msg] with Dom = html.program((Page { last: "", paused: false }, []), update, view).subs(subs)
 
 test "what a page listens to from the server is a value" {
-  assert_eq("${subs(Page { last: "", paused: false })}", "[FromServer(/rooms/a%20b/changes)]")
+  assert_eq("${subs(Page { last: "", paused: false })}", "[FromServer(\"/rooms/a%20b/changes\")]")
   assert_eq(subs(Page { last: "", paused: true }), [])
   assert_eq(changes().url(http.Path(Room { room: "a b" })), "/rooms/a%20b/changes")
 }

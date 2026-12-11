@@ -286,14 +286,14 @@ pub fn main() with Db, Stdio {{
     assert_eq!(
         out,
         [
-            r#"Some(Customer { id: 1, email: ***, plan: free'; drop table ayu_std_db; --, tags: [a, b "q" \ c, ], note: None })"#,
+            r#"Some(Customer { id: 1, email: ***, plan: "free'; drop table ayu_std_db; --", tags: ["a", "b \"q\" \\ c", ""], note: None })"#,
             "hi",
             "None",
             "unique ayu_std_db_email_key",
             "not null",
             "1",
             "pro: 1, and back",
-            "1 true Some(kept)",
+            r#"1 true Some("kept")"#,
             "invalid input syntax for type integer (22P02)",
             "a row is not what is read: row[0].email: the field is missing",
             "expected a row, and there is none",
@@ -952,16 +952,16 @@ pub fn main() with Stdio {
         [
             r#"{"mail":"a@x.example","plan":"pro","note":null}"#,
             r#"{"id":1,"plan":"pro"}"#,
-            "UserCard { id: 1, plan: pro }",
+            r#"UserCard { id: 1, plan: "pro" }"#,
             "true",
-            "UserPatch { id: Some(1), email: Some(***), plan: Some(pro), note: None, created_at: Some(today) }",
-            "Brief { plan: Some(pro), note: None }",
-            "Plan { plan: pro }",
-            "Ok(Change { email: Some(***), plan: Some(free), note: None })",
+            r#"UserPatch { id: Some(1), email: Some(***), plan: Some("pro"), note: None, created_at: Some("today") }"#,
+            r#"Brief { plan: Some("pro"), note: None }"#,
+            r#"Plan { plan: "pro" }"#,
+            r#"Ok(Change { email: Some(***), plan: Some("free"), note: None })"#,
             "Ok(Change { email: None, plan: None, note: None })",
-            "Page { items: [a, b], total: 2 } true",
+            r#"Page { items: ["a", "b"], total: 2 } true"#,
             "Counts { items: Some([1]), total: Some(1) }",
-            "User { id: 2, email: ***, plan: pro, note: None, created_at: now }",
+            r#"User { id: 2, email: ***, plan: "pro", note: None, created_at: "now" }"#,
         ]
     );
     // A derived struct may come before the struct it is derived from.
@@ -1230,17 +1230,17 @@ pub fn main() with Stdio {
         lines(src),
         [
             "OrderLine { id: 1, total: 30, email: Some(***) }",
-            "Named { id: 1, total: 30, buyer: 9, contact: Some(***), name: ayu }",
+            r#"Named { id: 1, total: 30, buyer: 9, contact: Some(***), name: "ayu" }"#,
             r#"{"id":1,"total":30,"buyer":9,"contact":"a@x.example","n":"ayu"}"#,
             r#"{"id":1,"total":30,"buyer":9,"n":"x"}"#,
-            "Row { id: 1, total: 30, user_id: 9, uid: 9, name: ayu } true",
-            "Three { id: 1, name: ayu, shop_id: 4, city: Gifu }",
-            "Narrow { name: ayu, city: Gifu }",
-            "Patch { total: Some(30), name: Some(ayu) }",
-            "Ok(Patch { total: None, name: Some(b) })",
+            r#"Row { id: 1, total: 30, user_id: 9, uid: 9, name: "ayu" } true"#,
+            r#"Three { id: 1, name: "ayu", shop_id: 4, city: "Gifu" }"#,
+            r#"Narrow { name: "ayu", city: "Gifu" }"#,
+            r#"Patch { total: Some(30), name: Some("ayu") }"#,
+            r#"Ok(Patch { total: None, name: Some("b") })"#,
             "Twice { id: 1, again: 1 }",
             r#"{"userId":9,"contactMail":"a@x.example"}"#,
-            "Page { items: [1, 2], name: ayu }",
+            r#"Page { items: [1, 2], name: "ayu" }"#,
         ]
     );
     // With several parts, `from` takes one value of each, in order.
@@ -1405,7 +1405,7 @@ fn derived_structs_join_parts_of_other_packages() {
         out,
         [
             "Line { id: 1, total: 2, account_id: 7, plan: Pro }",
-            "Pair { id: 7, secret: h, plan: Pro }",
+            r#"Pair { id: 7, secret: "h", plan: Pro }"#,
         ]
     );
     for (body, error) in [
@@ -1540,7 +1540,7 @@ pub fn main() with Stdio {{
         )
     };
     let before = "  id: Int\n  plan: String\n  email: String";
-    assert_eq!(lines(&program(before)), ["[plan = pro]"]);
+    assert_eq!(lines(&program(before)), [r#"["plan = pro"]"#]);
     let after = "  id: Int\n  plan: String\n  email: String\n  phone: String";
     let e = compile_err(&program(after));
     assert!(

@@ -920,7 +920,7 @@ fn a_field_moves_out_at_the_last_use_of_its_object() {
             "20",
             "19",
             "g!!! 15",
-            "{a: 1, b: 2} {b: 20, c: 3}"
+            r#"{"a": 1, "b": 2} {"b": 20, "c": 3}"#
         ]
     );
     assert!(failures(&src).is_empty());
@@ -1293,13 +1293,13 @@ fn a_field_moves_out_of_a_variable_not_read_again() {
         out,
         [
             "a! a/[7, 7]/0",
-            "bx/[7, 7, 0]/1 [b/[7, 7]/0, b/[7, 7]/0]",
+            r#"bx/[7, 7, 0]/1 ["b/[7, 7]/0", "b/[7, 7]/0"]"#,
             "cx/[7, 7, 0]/1 c/[7, 7]/0",
             "dx/[7, 7, 0]/1 d/[7, 7]/0",
             "o+ o/[7, 7]/0 L",
             "p+ M 0",
             "01234z/[0, 7, 0, 1, 2, 3, 4]/6 01234/[7, 7, 0, 1, 2, 3, 4]/5",
-            "[base2, base1, base0] base/[7, 7]/0",
+            r#"["base2", "base1", "base0"] base/[7, 7]/0"#,
             "e1! e2/[7, 7]/0",
             "h?"
         ]
@@ -2434,7 +2434,7 @@ pub fn main() with Stdio {
     assert_eq!(
         lines(src),
         [
-            "[13, 16, 19, 22] [<1>, <2>, <3>, <4>] [9, 18, 27, 36] [11, 12, 13, 14]",
+            r#"[13, 16, 19, 22] ["<1>", "<2>", "<3>", "<4>"] [9, 18, 27, 36] [11, 12, 13, 14]"#,
             "[2, 4] 100",
             "[11, 13, 14]",
             "21 8 4 -15",
@@ -2442,7 +2442,7 @@ pub fn main() with Stdio {
             "say 2",
             "say 3",
             "say 4",
-            "4 [Err(odd 1), Ok(1), Err(odd 3), Ok(2)]",
+            r#"4 [Err("odd 1"), Ok(1), Err("odd 3"), Ok(2)]"#,
             "120",
         ]
     );
@@ -2542,7 +2542,7 @@ pub fn main() with Stdio {
 "#;
     assert_eq!(
         lines(src),
-        ["57 53 Err(odd 5) Ok(h1h2) Err(odd 5) odd p1even 0 21"]
+        [r#"57 53 Err("odd 5") Ok("h1h2") Err("odd 5") odd p1even 0 21"#]
     );
     let wasm = wasm(src);
     let pages = |n: i64, b: i64| run(&wasm, "churn", &[n, b], false).unwrap().1.memory_pages;
@@ -2927,7 +2927,7 @@ pub fn main() with Stdio {
     assert_eq!(
         lines(src),
         [
-            "[from, to] 9",
+            r#"["from", "to"] 9"#,
             "3 33",
             "6 [1, 2, 3, 10, 20, 30]",
             "[1, 2, 3, -2, -1, 0, 100, 300, 500]",
@@ -3076,7 +3076,7 @@ pub fn past(n: Int) -> Int {
             "[5, 6] [5, 6]",
             "[[0, 0, 0], [0, 1, 2], [1, 3, 5]] [3, 6, 9]",
             "[1, 1, 1, 1, 1, 1] [9, 2, 1, 4, 1, 6]",
-            "[a, b, c] [a0, b1, c2] b\"abc\" b\"ABC\"",
+            r#"["a", "b", "c"] ["a0", "b1", "c2"] b"abc" b"ABC""#,
             "[106, 206, 306] [[101, 2, 3], [101, 102, 3], [101, 102, 103]] [1] [3, 3, 5, 7, 3]",
         ]
     );

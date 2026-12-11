@@ -1064,7 +1064,25 @@ fn total[T: Score](xs: List[T]) -> Int = xs.fold(0, fn(n: Int, x: T) -> Int { n 
     `<=`, `>`, `>=`) on a type other than a number or `Char` is `a.compare(b) < 0`.
     Strings compare by bytes, which for UTF-8 is by code points, and lists
     lexicographically.
-  - `Show` (`to_string`): `"${x}"` calls it.
+  - `Show` (`to_string`): `"${x}"` calls it. Its other method, `shown()`, is the value
+    as it is shown inside another (an element, an option's value, a field): by default
+    its `to_string()`, but a `String` or a `Char` quoted, as a literal that reads back as
+    it. So `["a, b"]` shows `["a, b"]` and `["a", "b"]` shows `["a", "b"]`, where both
+    were `[a, b]`; `Some('x')` shows `Some('x')`. The quote and `\` are escaped (`\"` in
+    a string, `\'` in a character), `${` in a string is `\${`, `\n`, `\r` and `\t` are
+    written so, and these are `\u{...}` in lower-case hex, as Unicode 16.0 has them:
+    the controls (C0, DEL, C1); the format characters (Cf), the line and paragraph
+    separators, and what is drawn as nothing (Default_Ignorable_Code_Point: the
+    bidirectional controls, the zero-width ones, the byte order mark, the Hangul
+    fillers, the variation selectors, so `"✔️"` is `"✔\u{fe0f}"`, the tags); the
+    noncharacters; and private use, which looks like whatever the reader's font says.
+    Each character is written one way, so two strings that differ show apart, and a
+    shown string cannot break a line, move the cursor or reorder what a terminal draws.
+    Other text is as it is (`"鮎 🐟"`, a space of another width), and an unassigned code
+    point too: a terminal draws it as a box. The set is fixed for a version of Ayu, and
+    a later one may add to it. A `String` on its own (`"${s}"`, `print(s)`) is its text,
+    as it was. Every `Show` of the prelude that holds other values calls `shown()` on
+    them, and so does a derived one; a program's own `Show` of a container should too.
   - `Detailed` (`detailed`): a value's text with what `Show` leaves out, such as the
     input an error was about. A program calls it where it wants it; the runtime calls
     it only in a debug run, where it writes a value for a person (§12.12). It is not
@@ -1085,8 +1103,8 @@ fn total[T: Score](xs: List[T]) -> Int = xs.fold(0, fn(n: Int, x: T) -> Int { n 
   - `Eq`: equal when the variants are the same and every field is equal.
   - `Ord`: by the variants' order, then field by field, lexicographically.
   - `Hash` (for a `Map`'s keys, above): which variant, then every field, in order.
-  - `Show`: `Card { rank: 3, suit: ♥ }` for a struct, `Rect(2.0, 3.0)` and `Dot` for
-    variants.
+  - `Show`: `Card { rank: 3, suit: '♥' }` for a struct, `Rect(2.0, 3.0)` and `Dot` for
+    variants, each field by its `shown()` (above): `User { name: "Ann" }`.
   - A generic type's impl bounds every parameter: `struct Pair[A, B] derives Eq` gives
     `impl[A: Eq, B: Eq] Eq for Pair[A, B]`.
   - A field whose type lacks the trait is an error at the trait's name in `derives`.
@@ -1276,7 +1294,7 @@ pub fn main() with Stdio {
 ```
 
 ```output
-{a: 2, the: 4}
+{"a": 2, "the": 4}
 ```
 
 - **Keys** implement `Hash`, `Eq` and `Ord`: `Int`, `Char`, `Bool`, `String`, `BigInt`,
@@ -1311,7 +1329,7 @@ pub fn main() with Stdio {
   ```
 
   ```output
-  {a: {y: 1}, b: {x: 2, z: 1}}
+  {"a": {"y": 1}, "b": {"x": 2, "z": 1}}
   ```
 
   Written as `by_team.insert(team, by_team.get_or(team, Map.new()).insert(user, 1))`
@@ -1796,7 +1814,7 @@ fn tour(n: Int, shape: Shape, xs: List[Int]) -> Float with Stdio {
     ```
 
     ```output
-    [Typed(a), Typed(b)]
+    [Typed("a"), Typed("b")]
     Moved(1, 2)
     Some(Some(3))
     ```
@@ -8806,8 +8824,8 @@ pub fn main() with Stdio {
 
 ```output
 true false true
-Some(2026) Some(12) at 5
-Some(2027) Some(03) at 16
+Some("2026") Some("12") at 5
+Some("2027") Some("03") at 16
 $1
 the pattern is not one std/regex reads, at its byte 6: a back-reference, which cannot be matched in time linear in the text (SPEC §16)
 ```
@@ -9054,7 +9072,7 @@ pub fn main() with Stdio {
 ```output
 35 bytes for Excel
 Err(line 1, column 3: a character that Shift_JIS does not have)
-Ok(10～20)
+Ok("10～20")
 ```
 
 - **It is the Encoding Standard's `shift_jis`** (WHATWG), which is Windows' code page
@@ -9583,7 +9601,7 @@ pub fn main() with Stdio {
 ```
 
 ```output
-[a.csv, b.csv] to exports, dry run false, jobs Some(4), tags [x, y]
+["a.csv", "b.csv"] to exports, dry run false, jobs Some(4), tags ["x", "y"]
 wrong: --jobs takes an integer
 wrong: --dry-rn is not an option; did you mean --dry-run?
 wrong: --bucket is required
@@ -10764,9 +10782,9 @@ pub fn main() with Net, Spawn, Stdio {
   ```
 
   ```output
-  Some(gzip) Some(Accept-Encoding) 96 bytes
+  Some("gzip") Some("Accept-Encoding") 96 bytes
   read back: 2100 bytes
-  None Some(Accept-Encoding) 2100 bytes
+  None Some("Accept-Encoding") 2100 bytes
   ```
 
   - **Only where the request says it takes gzip**: its `Accept-Encoding` names `gzip`

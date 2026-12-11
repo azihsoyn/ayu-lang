@@ -2494,6 +2494,27 @@ fn link_impls(g: &mut Globals, types: &mut Types, program: &Program) -> Result<(
                     ),
                 ));
             }
+            // `Show`'s `shown()` left to its default is the impl's own
+            // `to_string()`: the same text, called so that the impl's bounds
+            // are checked where it is called (`Some(secret).shown()` is an
+            // error there, and not in the prelude's default).
+            // (A program's own `Show` renames the prelude's, which is then
+            // the one this is for.)
+            let renamed = format!("{}Show", crate::PRELUDE_PREFIX);
+            let prelude_show = if g.traits.iter().any(|t| t.name == renamed) {
+                renamed.as_str()
+            } else {
+                "Show"
+            };
+            let tfi = if m == "shown" && g.traits[ti].name == prelude_show {
+                g.impls[*k]
+                    .methods
+                    .iter()
+                    .find(|(n, _)| n == "to_string")
+                    .map_or(tfi, |&(_, f)| f)
+            } else {
+                tfi
+            };
             g.impls[*k].methods.push((m.clone(), tfi));
             // The type's own method of this name stays what the name means.
             match g.methods.get_mut(&(head, m.clone())) {

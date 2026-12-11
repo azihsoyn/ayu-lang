@@ -1685,11 +1685,11 @@ pub fn main() with Stdio {
     assert_eq!(
         lines(src),
         [
-            "{a: new!}",
-            "{a: new!!}",
-            "{a: new!!!, b: bee, c: sea!, d: dee!, e: new!}",
+            r#"{"a": "new!"}"#,
+            r#"{"a": "new!!"}"#,
+            r#"{"a": "new!!!", "b": "bee", "c": "sea!", "d": "dee!", "e": "new!"}"#,
             "bee of 5: bee new!!!",
-            "{a: new!!!, b: bee, c: sea!, d: dee!, e: new!}",
+            r#"{"a": "new!!!", "b": "bee", "c": "sea!", "d": "dee!", "e": "new!"}"#,
             "new!!! new!!!!",
             "45",
         ]

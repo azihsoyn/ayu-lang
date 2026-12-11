@@ -79,29 +79,29 @@ impl Show for Range {
 enum Tuple2[A, B] derives Eq, Ord { Tuple2(A, B) }
 
 impl[A: Show, B: Show] Show for Tuple2[A, B] {
-  fn to_string(self) -> String = match self { Tuple2(a, b) => "(${a}, ${b})" }
+  fn to_string(self) -> String = match self { Tuple2(a, b) => "(${a.shown()}, ${b.shown()})" }
 }
 
 enum Tuple3[A, B, C] derives Eq, Ord { Tuple3(A, B, C) }
 
 impl[A: Show, B: Show, C: Show] Show for Tuple3[A, B, C] {
-  fn to_string(self) -> String = match self { Tuple3(a, b, c) => "(${a}, ${b}, ${c})" }
+  fn to_string(self) -> String = match self { Tuple3(a, b, c) => "(${a.shown()}, ${b.shown()}, ${c.shown()})" }
 }
 
 enum Tuple4[A, B, C, D] derives Eq, Ord { Tuple4(A, B, C, D) }
 
 impl[A: Show, B: Show, C: Show, D: Show] Show for Tuple4[A, B, C, D] {
-  fn to_string(self) -> String = match self { Tuple4(a, b, c, d) => "(${a}, ${b}, ${c}, ${d})" }
+  fn to_string(self) -> String = match self { Tuple4(a, b, c, d) => "(${a.shown()}, ${b.shown()}, ${c.shown()}, ${d.shown()})" }
 }
 
 enum Tuple5[A, B, C, D, E] derives Eq, Ord { Tuple5(A, B, C, D, E) }
 
 impl[A: Show, B: Show, C: Show, D: Show, E: Show] Show for Tuple5[A, B, C, D, E] {
-  fn to_string(self) -> String = match self { Tuple5(a, b, c, d, e) => "(${a}, ${b}, ${c}, ${d}, ${e})" }
+  fn to_string(self) -> String = match self { Tuple5(a, b, c, d, e) => "(${a.shown()}, ${b.shown()}, ${c.shown()}, ${d.shown()}, ${e.shown()})" }
 }
 
 enum Tuple6[A, B, C, D, E, F] derives Eq, Ord { Tuple6(A, B, C, D, E, F) }
 
 impl[A: Show, B: Show, C: Show, D: Show, E: Show, F: Show] Show for Tuple6[A, B, C, D, E, F] {
-  fn to_string(self) -> String = match self { Tuple6(a, b, c, d, e, f) => "(${a}, ${b}, ${c}, ${d}, ${e}, ${f})" }
+  fn to_string(self) -> String = match self { Tuple6(a, b, c, d, e, f) => "(${a.shown()}, ${b.shown()}, ${c.shown()}, ${d.shown()}, ${e.shown()}, ${f.shown()})" }
 }

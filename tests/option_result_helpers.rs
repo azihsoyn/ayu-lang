@@ -33,7 +33,7 @@ pub fn main() with Stdio {
         lines(src),
         [
             "5 7 Some(4) None Some(1) Some(2)",
-            "42 Ok(8) Err(not a number: x) 15"
+            r#"42 Ok(8) Err("not a number: x") 15"#
         ]
     );
 }

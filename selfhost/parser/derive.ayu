@@ -89,7 +89,7 @@ fn struct_impls(d: StructDecl, packages: Map[String, String]) -> Result[List[Ite
       let mixed = fields.fold("state", fn(h: String, f: String) -> String { "self.${f}.hash(${h})" })
       "fn hash(self, state: Int) -> Int = ${mixed}"
     } else {
-      let shown = fields.map(fn(f: String) -> String { "${f}: \${self.${f}}" })
+      let shown = fields.map(fn(f: String) -> String { "${f}: \${self.${f}.shown()}" })
       let shown_text = if shown.len() == 0 {
         d.name
       } else {
@@ -200,7 +200,7 @@ fn derive_enum(d: EnumDecl, packages: Map[String, String]) -> Result[List[Item],
     } else {
       let arms = variants.map(fn(v: (String, Int)) -> String {
         let (name, n) = v
-        let shown = numbered("a", n).map(fn(x: String) -> String { "\${${x}}" })
+        let shown = numbered("a", n).map(fn(x: String) -> String { "\${${x}.shown()}" })
         let shown_text = if n == 0 {
           name
         } else {

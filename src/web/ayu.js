@@ -376,6 +376,8 @@ export function hostImports(print = console.log, view = null, eprint = console.e
     }
     return readString(host.memory, ptr);
   };
+  // (An experiment.) The shapes of list elements, by where their text is.
+  const shapes = new Map();
   // The page being described: a stack of open elements.
   let stack = [{ children: [] }];
   const top = () => stack[stack.length - 1];
@@ -389,6 +391,12 @@ export function hostImports(print = console.log, view = null, eprint = console.e
       open: (tag) => {
         const t = str(tag);
         const parent = top();
+        // (An experiment.) An element of a list that has a shape: the shape,
+        // copied, and its values (see `rowOf`).
+        if (t === "ayu:row") {
+          stack.push({ tag: t, row: true, tpl: null, values: "" });
+          return;
+        }
         // (An experiment.) What an operation of a derived page draws is
         // made as elements at once: nothing compares it with a description.
         if (view?.mount && (parent.real || (parent.tag === "ayu:op" && t !== "ayu:op"))) {
@@ -405,6 +413,15 @@ export function hostImports(print = console.log, view = null, eprint = console.e
       },
       attr: (name, value) => {
         const n = str(name);
+        if (top().row) {
+          // A shape is the same string each time: read and made once.
+          if (n === "tpl") {
+            let tpl = shapes.get(value);
+            if (tpl === undefined) shapes.set(value, (tpl = shapeOf(str(value))));
+            top().tpl = tpl;
+          } else top().values = str(value);
+          return;
+        }
         const real = top().real;
         if (real) {
           if (n === "ayu:key") real.__ayuKey = str(value);
@@ -426,7 +443,7 @@ export function hostImports(print = console.log, view = null, eprint = console.e
           top().attrs[n] = str(value);
           // An operation's element, found now: what the operation draws may
           // take its address.
-          if (n === "at" && top().tag === "ayu:op") top().target = view?.at?.get(top().attrs.at);
+          if (n === "at" && top().tag === "ayu:op") top().target = view ? addressed(view, top().attrs.at) : undefined;
         }
       },
       on: (event, handler) => {
@@ -439,6 +456,13 @@ export function hostImports(print = console.log, view = null, eprint = console.e
       },
       close: () => {
         const el = stack.pop();
+        if (el.row) {
+          const node = rowOf(el.tpl, el.values, view);
+          const parent = top();
+          if (parent.real) parent.real.appendChild(node);
+          else parent.children.push({ tag: el.tpl.tag, real: node, events: {}, children: [] });
+          return;
+        }
         if (el.real) {
           if (Object.keys(el.events).length) delegate(el.real, el.events, view);
           if (el.value !== undefined) setAttr(el.real, "value", el.value, undefined);
@@ -638,6 +662,130 @@ function inOrder(from) {
 }
 
 /**
+ * (An experiment.) A list element's shape: HTML whose markers say what is
+ * worked out. `ayu-at` is an element's site (its address is the row's and
+ * the site), `ayu-on` the kinds of event it has, `ayu-aN` an attribute
+ * worked out, and a comment a text worked out. Returns the element to copy
+ * and its slots, in the order of the values.
+ */
+function shapeOf(html) {
+  // The shape is HTML that `shape_of` in std/html writes, so a few lines
+  // read it: elements, attributes in double quotes, the markers, and text.
+  const slots = [];
+  const plain = (t) => t.replace(/&(lt|gt|quot|amp);/g, (_, e) => ({ lt: "<", gt: ">", quot: '"', amp: "&" })[e]);
+  let i = 0;
+  const element = (path) => {
+    i++;
+    let j = i;
+    while (html[i] !== " " && html[i] !== ">") i++;
+    const node = document.createElement(html.slice(j, i));
+    while (html[i] === " ") {
+      i++;
+      j = i;
+      while (html[i] !== "=" && html[i] !== " " && html[i] !== ">") i++;
+      const name = html.slice(j, i);
+      let value = null;
+      if (html[i] === "=") {
+        i += 2;
+        j = i;
+        i = html.indexOf('"', i);
+        value = plain(html.slice(j, i));
+        i++;
+      }
+      if (name === "ayu-at") slots.push({ kind: "at", path, site: value });
+      else if (name === "ayu-on") {
+        const events = {};
+        for (const k of value.split(" ")) events[k] = "@";
+        slots.push({ kind: "on", path, events });
+      } else if (name.startsWith("ayu-a")) slots.push({ kind: "attr", path });
+      else node.setAttribute(name, value);
+    }
+    i++;
+    let k = 0;
+    while (!html.startsWith("</", i)) {
+      if (html.startsWith("<!--t-->", i)) {
+        node.appendChild(document.createTextNode(""));
+        slots.push({ kind: "text", path: path.concat([k]) });
+        i += 8;
+      } else if (html[i] === "<") node.appendChild(element(path.concat([k])));
+      else {
+        j = i;
+        i = html.indexOf("<", i);
+        node.appendChild(document.createTextNode(plain(html.slice(j, i))));
+      }
+      k++;
+    }
+    i = html.indexOf(">", i) + 1;
+    return node;
+  };
+  const root = element([]);
+  // The filler, written as one would by hand: each slot reached by
+  // firstChild and nextSibling, the values set in order.
+  const reach = (path) => "n" + path.map((i) => ".firstChild" + ".nextSibling".repeat(i)).join("");
+  let code = "let x, c;\n";
+  let v = 2;
+  const sites = new Map();
+  const events = new Map();
+  for (const sl of slots) if (sl.kind === "at") sites.set(sl.site, sl.path);
+  const kinds = [];
+  for (const sl of slots) {
+    const n = reach(sl.path);
+    if (sl.kind === "text") code += `${n}.data = vs[${v++}];\n`;
+    else if (sl.kind === "attr")
+      code += `x = vs[${v++}]; if (x !== "") { c = x.indexOf("\\x01"); ${n}.setAttribute(x.slice(0, c), x.slice(c + 1)); }\n`;
+    else if (sl.kind === "on") {
+      // The element's events (one object for every copy), and its site: its
+      // address is the row's and the site.
+      events.set(sl.path.join("."), sl.events);
+      const site = [...sites].find(([, p]) => p.join(".") === sl.path.join("."))?.[0];
+      code += `${n}.__ayuOn = on[${kinds.length}]; ${n}.__ayuSite = ${JSON.stringify(site)};\n`;
+      kinds.push(sl.events);
+    }
+  }
+  // A slot's site, by its path, for an event.
+  const siteAt = new Map();
+  for (const [site, path] of sites) siteAt.set(path.join("."), site);
+  return { tag: html.slice(1).split(/[ >]/)[0], root, slots, sites, events, siteAt, fill: ((f) => (n, vs) => f(n, vs, kinds))(new Function("n", "vs", "on", code)) };
+}
+
+/**
+ * (An experiment.) The element at address `a`: noted when it was made, or
+ * in a list element made from a shape, found from the element's address
+ * and the shape (only the element itself is noted).
+ */
+function addressed(view, a) {
+  const n = view.at?.get(a);
+  if (n !== undefined || !view.rows) return n;
+  const cut = a.lastIndexOf("\t");
+  const row = view.rows.get(a.slice(0, cut));
+  if (!row) return undefined;
+  const path = row.__ayuRow.tpl.sites.get(a.slice(cut + 1));
+  if (!path) return undefined;
+  let x = row;
+  for (const i of path) x = x.childNodes[i];
+  return x;
+}
+
+/**
+ * A copy of `tpl` with `values`: the row's address, its key, then a value
+ * for each attribute and text, each after a \0 (an attribute's is its name,
+ * \1, and its value, or nothing when it has none).
+ */
+function rowOf(tpl, values, view) {
+  const vs = values.split("\0");
+  const node = tpl.root.cloneNode(true);
+  node.__ayuKey = vs[1];
+  node.__ayuRow = { tpl, at: vs[0] };
+  (view.rows ??= new Map()).set(vs[0], node);
+  if (!tpl.listening) {
+    tpl.listening = true;
+    for (const events of tpl.events.values()) listenFor(events, view);
+  }
+  tpl.fill(node, vs);
+  return node;
+}
+
+/**
  * (An experiment.) Applies the operations of a derived page: each names the
  * element it changes by its address (`ayu:at`).
  */
@@ -647,7 +795,7 @@ function applyOps(mount, ops, view) {
   mount.__ayuAddresses = at;
   for (const op of ops) {
     const { do: what, at: where } = op.attrs;
-    const node = op.target ?? at.get(where);
+    const node = op.target ?? addressed(view, where);
     switch (what) {
       case "begin":
         break;
@@ -688,16 +836,17 @@ function applyOps(mount, ops, view) {
         // what it goes before, "" for the end), from the last.
         if (op.attrs.removed !== "") {
           for (const a of op.attrs.removed.split("\n")) {
-            const gone = at.get(a);
+            const gone = addressed(view, a);
             if (gone?.parentNode) gone.parentNode.removeChild(gone);
             at.delete(a);
+            if (gone?.__ayuRow) view.rows.delete(gone.__ayuRow.at);
           }
         }
         const fresh = op.children.map((c) => c.real ?? create(c, view));
         if (op.attrs.moves !== "") {
           const m = op.attrs.moves.split("\n");
           for (let i = 0; i < m.length; i += 2) {
-            node.insertBefore(at.get(m[i]), m[i + 1] === "" ? null : at.get(m[i + 1]));
+            node.insertBefore(addressed(view, m[i]), m[i + 1] === "" ? null : addressed(view, m[i + 1]));
           }
         }
         // (New elements are among the moves; any left go at the end.)
@@ -711,9 +860,10 @@ function applyOps(mount, ops, view) {
   // The addresses of elements no longer on the page (gone with an element
   // replaced, removed or emptied) are dropped now and then: when there are
   // twice as many as after the last time, so it costs little per operation.
-  if (at.size > 2 * (view.atAfterSweep ?? 16)) {
+  if (at.size + (view.rows?.size ?? 0) > 2 * (view.atAfterSweep ?? 16)) {
     for (const [a, n] of at) if (!within(n, mount)) at.delete(a);
-    view.atAfterSweep = Math.max(16, at.size);
+    if (view.rows) for (const [a, n] of view.rows) if (!within(n, mount)) view.rows.delete(a);
+    view.atAfterSweep = Math.max(16, at.size + (view.rows?.size ?? 0));
   }
 }
 
@@ -798,6 +948,10 @@ function setAttr(node, name, value, old) {
  */
 function delegate(node, events, view) {
   node.__ayuOn = events;
+  listenFor(events, view);
+}
+
+function listenFor(events, view) {
   const mount = view.mount;
   const kinds = (mount.__ayuDelegated ??= new Set());
   for (const kind of Object.keys(events)) {
@@ -807,12 +961,19 @@ function delegate(node, events, view) {
       for (let n = e.target; n && n !== mount; n = n.parentNode) {
         if (n.__ayuOn?.[kind] !== undefined) {
           if (owned(kind, n)) e.preventDefault();
-          view.dispatch(-6, `${kind}\n${n.__ayuAt}\n${said(kind, e)}`);
+          view.dispatch(-6, `${kind}\n${n.__ayuAt ?? rowAddress(n)}\n${said(kind, e)}`);
           return;
         }
       }
     });
   }
+}
+
+/** The address of an element of a shape: its row's, and its site. */
+function rowAddress(n) {
+  let r = n;
+  while (r && !r.__ayuRow) r = r.parentNode;
+  return `${r.__ayuRow.at}\t${n.__ayuSite}`;
 }
 
 /**

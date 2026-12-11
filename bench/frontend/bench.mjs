@@ -42,8 +42,9 @@ for (const impl of impls) {
   for (const [name, setup, act] of ops) {
     const times = [];
     for (let run = 0; run < RUNS; run++) {
-      await send("Page.navigate", { url: `${base}/${impl}/index.html?r=${run}${Math.random()}` });
-      for (let i = 0; i < 100; i++) { if (await ev("!!document.querySelector('#run')").catch(() => false)) break; await sleep(50); }
+      const token = `t${Math.random()}`.slice(2);
+      await send("Page.navigate", { url: `${base}/${impl}/index.html?r=${run}${Math.random()}&k=${token}` });
+      for (let i = 0; i < 100; i++) { if (await ev(`location.search.includes("${token}") && document.readyState === "complete" && !!document.querySelector("#run")`).catch(() => false)) break; await sleep(50); }
       for (const s of setup) { await ev(click(s)); await sleep(50); }
       await sleep(100);
       const t = await ev(process.env.PAINT

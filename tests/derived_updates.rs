@@ -166,6 +166,14 @@ class Node_ {
   replaceWith(c) { this.parentNode.replaceChild(c, this); }
   set textContent(t) { for (const c of [...this.childNodes]) this.removeChild(c); if (t) this.appendChild(new Node_(undefined, t)); }
   get tagName() { return this.tag?.toUpperCase(); }
+  get firstChild() { return this.childNodes[0] ?? null; }
+  get nextSibling() { const s = this.parentNode?.childNodes; return s ? s[s.indexOf(this) + 1] ?? null : null; }
+  cloneNode(deep) {
+    const c = new Node_(this.tag, this.data);
+    c.attrs = { ...this.attrs };
+    if (deep) for (const k of this.childNodes) c.appendChild(k.cloneNode(true));
+    return c;
+  }
   setAttribute(name, value) { this.attrs[name] = value; }
   removeAttribute(name) { delete this.attrs[name]; }
   addEventListener(kind, f) { (this.listeners[kind] ??= []).push(f); }

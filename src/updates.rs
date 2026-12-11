@@ -481,6 +481,22 @@ impl Gen {
                     addressed = true;
                     child_parts.push(format!("html.DPart({})", self.each(&xs[0], &xs[1], loops)?));
                 }
+                // `${x}`: a text node of its own when `x` is text, which a
+                // shape can hold.
+                ExprKind::Call(c, xs) if c == "std/html.nodes" && xs.len() == 1 => {
+                    let reads = self.reads(p, loops);
+                    if reads != 0 {
+                        addressed = true;
+                    }
+                    let x = self.hole(&xs[0]);
+                    let text = format!("html.text_of({{\n {x}\n }})");
+                    let nodes = format!("html.nodes({{\n {x}\n }})");
+                    child_parts.push(format!(
+                        "html.DTextOf({reads}, {}, {})",
+                        self.closure(loops, "", Some("Option[String]"), &text),
+                        self.closure(loops, "", Some(&nodes_ret), &nodes)
+                    ));
+                }
                 // A value, `$if` or `$match`: worked out again, and the
                 // element drawn again if it is not one text, when what it
                 // reads changes. Its events could not be reached.

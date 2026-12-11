@@ -837,6 +837,31 @@ pub trait Nodes[M] {
   fn to_nodes(self) -> Array[Html[M]]
 }
 
+// The text a `${...}` in content is, when it is one text: what a derived
+// page draws as a text node of a shape.
+pub trait MaybeText {
+  fn to_text(self) -> Option[String]
+}
+
+impl[M] MaybeText for Html[M] {
+  fn to_text(self) -> Option[String] = match self {
+    Text(t) => Some(t)
+    _ => None
+  }
+}
+
+impl[M] MaybeText for Array[Html[M]] {
+  fn to_text(self) -> Option[String] = only_text(self)
+}
+
+impl MaybeText for String {
+  fn to_text(self) -> Option[String] = Some(self)
+}
+
+impl MaybeText for Int {
+  fn to_text(self) -> Option[String] = Some("${self}")
+}
+
 impl[M] Nodes[M] for Html[M] {
   fn to_nodes(self) -> Array[Html[M]] = [self]
 }
@@ -877,6 +902,9 @@ impl AttrValue for Int {
 
 // A hole in content.
 pub fn nodes[M, H: Nodes[M]](x: H) -> Array[Html[M]] = x.to_nodes()
+
+// A hole in content, as text when it is one.
+pub fn text_of[H: MaybeText](x: H) -> Option[String] = x.to_text()
 
 // An attribute whose value is a hole: absent for `false` and `None`.
 pub fn attr_of[M, V: AttrValue](name: String, v: V) -> Option[Attr[M]] = match v.attr_text() {
@@ -1036,6 +1064,13 @@ pub struct Part[E, M] {
   // The message of `event` at the address `segs` (the rest of it, from
   // `at`), with what the event says (an input's value, a key's name).
   message: fn(E, String, Array[String], String, String, Map[String, Kept]) -> Option[M]
+  // When the part is an element whose shape does not change (fixed tags,
+  // text and attributes that are values, no loops): its shape as HTML with
+  // markers for what is worked out, and those values, each after a \u{0},
+  // in the markers' order. A loop of such elements sends each as the shape
+  // and its values, and ayu.js copies the shape: "" for any other part.
+  template: String
+  values: fn(E) -> String
 }
 
 // What a keyed loop keeps between messages, by its address: its elements'
@@ -1115,6 +1150,8 @@ pub struct DAttr[E, M] {
 // What an element holds: a hole (text, or any nodes), or a part.
 pub enum DChild[E, M] {
   DText(String)
+  // A text worked out (`${x}` alone in its place): one text node.
+  DTextOf(Int, fn(E) -> Option[String], fn(E) -> Array[Html[M]])
   DHole(Int, fn(E) -> Array[Html[M]])
   DPart(Part[E, M])
 }
@@ -1170,6 +1207,9 @@ pub fn d_element[E, M](site: Int, tag: String, addressed: Bool, statics: Array[(
       DHole(r, _) => {
         reads = reads.bit_or(r)
       }
+      DTextOf(r, _, _) => {
+        reads = reads.bit_or(r)
+      }
       DPart(p) => {
         reads = reads.bit_or(p.reads)
       }
@@ -1206,6 +1246,12 @@ pub fn d_element[E, M](site: Int, tag: String, addressed: Bool, statics: Array[(
     for c in children {
       match c {
         DText(t) => dom_text(t)
+        DTextOf(_, f, g) => match f(e) {
+          Some(t) => dom_text(t)
+          None => {
+            let _ = draw_children(g(e), 0)
+          }
+        }
         DHole(_, f) => {
           let _ = draw_children(f(e), 0)
         }
@@ -1264,6 +1310,19 @@ pub fn d_element[E, M](site: Int, tag: String, addressed: Bool, statics: Array[(
               }
             }
           }
+          DTextOf(r, f, _) => if !replaced && changed.bit_and(r) != 0 {
+            match (f(e0), f(e1)) {
+              (Some(t0), Some(t1)) => if t0 != t1 {
+                op_open("text", addr)
+                dom_attr("index", "${i}")
+                dom_attr("value", t1)
+                dom_close()
+              }
+              _ => {
+                replaced = true
+              }
+            }
+          }
           DPart(p) => if !replaced {
             let fix = p.patch
             memo = fix(e0, e1, changed, at, addr, memo)
@@ -1306,7 +1365,88 @@ pub fn d_element[E, M](site: Int, tag: String, addressed: Bool, statics: Array[(
     }
     None
   }
-  Part { reads: all, site: site_text, create: create, patch: patch, message: message }
+  let (template, values) = shape_of(site_text, tag, addressed, statics, events, attrs, children)
+  Part { reads: all, site: site_text, create: create, patch: patch, message: message, template: template, values: values }
+}
+
+fn no_values[E](e: E) -> String = ""
+
+// The shape of an element, and its values (see `Part.template`), or "" if
+// it has a part that is not a shape (a loop, a hole of any nodes).
+fn shape_of[E, M](site: String, tag: String, addressed: Bool, statics: Array[(String, String)], events: Array[(String, fn(E, String) -> Option[M])], attrs: Array[DAttr[E, M]], children: Array[DChild[E, M]]) -> (String, fn(E) -> String) {
+  var out = "<" + tag
+  if addressed {
+    out = out + " ayu-at=\"" + site + "\""
+  }
+  if events.len() > 0 {
+    var kinds: Array[String] = []
+    for (ev, _) in events {
+      kinds = kinds.push(ev)
+    }
+    out = out + " ayu-on=\"" + kinds.join(" ") + "\""
+  }
+  for (name, v) in statics {
+    out = out + " " + name + "=\"" + escape(v) + "\""
+  }
+  // A worked-out attribute is a marker: its name comes with its value.
+  var k = 0
+  for _ in attrs {
+    out = out + " ayu-a${k}"
+    k = k + 1
+  }
+  out = out + ">"
+  for c in children {
+    match c {
+      DText(t) => {
+        out = out + escape(t)
+      }
+      DTextOf(_, _, _) => {
+        out = out + "<!--t-->"
+      }
+      DPart(p) => if p.template == "" {
+        return ("", no_values)
+      } else {
+        out = out + p.template
+      }
+      DHole(_, _) => return ("", no_values)
+    }
+  }
+  if is_void(tag) {
+    return ("", no_values)
+  }
+  out = out + "</" + tag + ">"
+  let values = fn(e: E) -> String {
+    var acc = ""
+    for a in attrs {
+      let value = a.value
+      acc = acc + match value(e) {
+        Some(Prop(name, v)) => "\u{0}" + name + "\u{1}" + v
+        _ => "\u{0}"
+      }
+    }
+    for c in children {
+      match c {
+        DTextOf(_, f, _) => match f(e) {
+          Some(t) => {
+            acc = acc + "\u{0}" + t
+          }
+          // Not one text: the element is drawn as it is.
+          None => return "\u{2}"
+        }
+        DPart(p) => {
+          let more = p.values
+          let v = more(e)
+          if v == "\u{2}" {
+            return v
+          }
+          acc = acc + v
+        }
+        _ => {}
+      }
+    }
+    acc
+  }
+  (out, values)
 }
 
 // `$for x in list key k { body }`, the only content of its element:
@@ -1328,10 +1468,27 @@ pub fn d_each[E, T, M](site: Int, list_reads: Int, items: Int, item: Int, equal:
   let body_reads = body.reads
   let reads = list_reads.bit_or(body_reads.bit_and(item.bit_not()))
   let site_text = "${site}"
+  // An element of the list: its shape and values when it has a shape.
+  let template = body.template
+  let values = body.values
+  let full = body.create
+  let make = fn(ex: (E, T), at: String, k: String, memo: Map[String, Kept]) -> Map[String, Kept] with Dom {
+    if template == "" {
+      return full(ex, at, k, memo)
+    }
+    let v = values(ex)
+    if v == "\u{2}" {
+      return full(ex, at, k, memo)
+    }
+    dom_open("ayu:row")
+    dom_attr("tpl", template)
+    dom_attr("v", at + "\u{0}" + k + v)
+    dom_close()
+    memo
+  }
   let create = fn(e: E, at: String, unused: String, memo0: Map[String, Kept]) -> Map[String, Kept] with Dom {
     var memo = memo0
     let here = join_at(at, site_text)
-    let make = body.create
     var keys: Array[String] = []
     for x in list(e) {
       let k = key_at(e, x, keys.len())
@@ -1349,8 +1506,7 @@ pub fn d_each[E, T, M](site: Int, list_reads: Int, items: Int, item: Int, equal:
       let here = join_at(at, site_text)
       let olds = list(e0)
       let news = list(e1)
-      let make = body.create
-      let fix = body.patch
+        let fix = body.patch
       if changed.bit_and(list_reads) != 0 {
         let old_keys = match memo.get(here) {
           Some(kept) => kept.keys
@@ -1637,7 +1793,7 @@ pub fn d_each[E, T, M](site: Int, list_reads: Int, items: Int, item: Int, equal:
     }
     None
   }
-  Part { reads: reads, site: "", create: create, patch: patch, message: message }
+  Part { reads: reads, site: "", create: create, patch: patch, message: message, template: "", values: no_values }
 }
 
 // Which places of `from` (old places, -1 for none) are in its longest run

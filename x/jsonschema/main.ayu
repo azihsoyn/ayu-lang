@@ -18,7 +18,8 @@ struct Field derives Json {
   hint: Option[String]
 }
 
-// What a model may draw: these and nothing else.
+// What a model may draw: these and nothing else, with no fields but these.
+@json(strict)
 enum Widget derives Json {
   Note(body: String, tone: Tone)
   Form(fields: Array[Field], submit: String)
@@ -72,6 +73,7 @@ test "what the model makes up is an error that says where" {
   assert_eq(reading("{\"type\": \"Carousel\"}"), "type: expected \"Note\", \"Form\" or \"Column\", found another String")
   assert_eq(reading("{\"type\": \"Note\", \"value\": {\"body\": \"Hi\", \"tone\": \"Shout\"}}"), "value.tone: expected \"Calm\" or \"Loud\", found another String")
   assert_eq(reading("{\"type\": \"Form\", \"value\": {\"fields\": [{\"label\": \"Name\", \"colour\": \"red\"}], \"submit\": \"Go\"}}"), "value.fields[0].colour: not a field of Field")
+  assert_eq(reading("{\"type\": \"Note\", \"value\": {\"body\": \"Hi\", \"tone\": \"Calm\", \"size\": 3}}"), "value.size: not a field of Note")
 }
 
 test "OpenAI: an object as the whole, every field required" {

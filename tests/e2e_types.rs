@@ -1138,6 +1138,19 @@ enum Shape derives Eq, Show, Json {
   Rect(Float, Float)
 }
 
+// No keys but its own, in its object and in a constructor's named values.
+@json(strict)
+enum Part derives Eq, Show, Json {
+  Note(body: String)
+  Line
+  Pair(Int, Int)
+}
+
+// Without `strict`, other keys are not read.
+enum Lax derives Eq, Show, Json {
+  Memo(body: String)
+}
+
 fn out[T: json.ToJson](r: Result[T, json.Error]) -> String = match r {
   Ok(x) => json.write(x),
   Err(e) => "error ${e}",
@@ -1173,6 +1186,14 @@ pub fn main() with Stdio {
   print("${same == Ok(shapes)}")
   let shape: Result[Shape, json.Error] = json.read("{\"type\": \"Dot\"}")
   print(out(shape))
+  let parts: Result[List[Part], json.Error] = json.read("[{\"type\": \"Note\", \"value\": {\"body\": \"a\"}}, {\"type\": \"Line\"}, {\"type\": \"Pair\", \"value\": [1, 2]}]")
+  print(out(parts))
+  let prop: Result[List[Part], json.Error] = json.read("[{\"type\": \"Note\", \"value\": {\"body\": \"a\", \"colour\": \"red\"}}]")
+  print(out(prop))
+  let beside: Result[Part, json.Error] = json.read("{\"type\": \"Line\", \"size\": 2}")
+  print(out(beside))
+  let lax: Result[Lax, json.Error] = json.read("{\"type\": \"Memo\", \"value\": {\"body\": \"a\", \"colour\": \"red\"}, \"size\": 2}")
+  print(out(lax))
 }
 "##;
     assert_eq!(
@@ -1193,6 +1214,10 @@ pub fn main() with Stdio {
             r#"[{"type":"dot"},{"type":"circle \"c\"","value":1.5},{"type":"Rect","value":[1.0,2.0]}]"#,
             "true",
             r#"error type: expected "dot", "circle \"c\"" or "Rect", found another String"#,
+            r#"[{"type":"Note","value":{"body":"a"}},{"type":"Line"},{"type":"Pair","value":[1,2]}]"#,
+            "error [0].value.colour: not a field of Note",
+            "error size: not a field of Part",
+            r#"{"type":"Memo","value":{"body":"a"}}"#,
         ]
     );
     // What `@json` may say is checked where it is written.
@@ -1210,8 +1235,8 @@ pub fn main() with Stdio {
             "3:7: 'strict' is given twice",
         ),
         (
-            "@json(strict)\nenum E derives Json { A }",
-            "2:7: `strict` is for a struct: an enum already refuses a constructor it does not have",
+            "@json(omit_none)\nenum E derives Json { A }",
+            "2:7: `omit_none` is for a struct and its fields",
         ),
         (
             "struct P derives Json {\n  @json(strict)\n  x: Int\n}",
@@ -1432,7 +1457,7 @@ pub fn main() with Stdio {
         ),
         (
             "@json(x)\nenum E derives Json { A }",
-            r#"2:7: `@json` before an enum takes `names: "..."`, not 'x'; `name: "..."` goes before a field or a constructor"#,
+            r#"2:7: `@json` before an enum takes `strict` and `names: "..."`, not 'x'; `name: "..."` goes before a field or a constructor"#,
         ),
     ];
     for (src, message) in errors {

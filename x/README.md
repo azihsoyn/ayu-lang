@@ -141,7 +141,7 @@ The package is [jsonschema/jsonschema.ayu](jsonschema/jsonschema.ayu), imported 
 says a type is made of (`json.Shape`) as a JSON Schema, for a model asked to write a
 value of the type: a structured output, or the parts a generated page may use. What the
 model writes is read with `json.read`, whose error says where it went wrong, to be sent
-back. JSON Schema has many versions, and each model's API takes a part of one, so it is
+back; with `@json(strict)` on the types, a field the model made up is one such error. JSON Schema has many versions, and each model's API takes a part of one, so it is
 not a standard package.
 
 | | |

@@ -290,7 +290,9 @@ fn json_names<'a>(
 }
 
 /// What the `@json` of a type says, but for `names` (see `json_rule`):
-/// `strict`, and `omit_none` for all its fields. A struct's may say them.
+/// `strict`, and `omit_none` for all its fields. A struct's may say both,
+/// an enum's `strict`: no keys but its own, in its object and in the named
+/// values of a constructor.
 fn json_of_type(attrs: &[Attribute], is_struct: bool) -> Result<(bool, bool), CompileError> {
     let (mut strict, mut omit) = (false, false);
     for arg in json_args(attrs)? {
@@ -301,16 +303,13 @@ fn json_of_type(attrs: &[Attribute], is_struct: bool) -> Result<(bool, bool), Co
             let (kind, takes) = if is_struct {
                 ("a struct", "`strict`, `omit_none` and `names: \"...\"`")
             } else {
-                ("an enum", "`names: \"...\"`")
+                ("an enum", "`strict` and `names: \"...\"`")
             };
             format!(
                 "`@json` before {kind} takes {takes}, not '{}'; `name: \"...\"` goes before a field or a constructor",
                 arg.name
             )
-        } else if !is_struct && arg.name == "strict" {
-            "`strict` is for a struct: an enum already refuses a constructor it does not have"
-                .to_string()
-        } else if !is_struct {
+        } else if !is_struct && arg.name == "omit_none" {
             "`omit_none` is for a struct and its fields".to_string()
         } else {
             strict |= flag(arg, "strict")?;
@@ -559,7 +558,7 @@ pub fn for_enum(e: &EnumDecl, packages: &Packages) -> Result<Vec<Item>, CompileE
         "constructors",
         json_rule(&e.attrs)?,
     )?;
-    json_of_type(&e.attrs, false)?;
+    let (strict, _) = json_of_type(&e.attrs, false)?;
     let newtype = e
         .attrs
         .iter()
@@ -572,7 +571,7 @@ pub fn for_enum(e: &EnumDecl, packages: &Packages) -> Result<Vec<Item>, CompileE
         |name, ty| match name {
             "Args" => command.clone().unwrap_or_default(),
             "Json" if newtype => newtype_json(&e.variants[0].name, ty),
-            "Json" => enum_json(e, &names, ty) + &enum_shape(e, &names, ty),
+            "Json" => enum_json(e, &names, ty, strict) + &enum_shape(e, &names, ty),
             "Eq" => {
                 let mut arms = String::new();
                 for &(v, n) in &variants {
@@ -663,7 +662,7 @@ fn newtype_json(name: &str, ty: &str) -> String {
     )
 }
 
-fn enum_json(e: &EnumDecl, names: &[String], ty: &str) -> String {
+fn enum_json(e: &EnumDecl, names: &[String], ty: &str, strict: bool) -> String {
     let plain = e.variants.iter().all(|v| v.fields.is_empty());
     let mut write = String::new();
     let mut read = String::new();
@@ -699,9 +698,19 @@ fn enum_json(e: &EnumDecl, names: &[String], ty: &str) -> String {
                     format!("json.inside(\"value\", {})?", read_field("value", f, t))
                 })
                 .collect();
+            // A strict enum refuses the keys that are not the constructor's.
+            let only = if strict {
+                let known: Vec<String> = fields.iter().map(|f| format!("\"{f}\"")).collect();
+                format!(
+                    "\n      let value: json.Value = json.inside(\"value\", value.only([{}], of: \"{name}\"))?",
+                    known.join(", ")
+                )
+            } else {
+                String::new()
+            };
             (
                 format!("json.Object([{}])", pairs.join(", ")),
-                "let value: json.Value = v.field(\"value\")?".to_string(),
+                format!("let value: json.Value = v.field(\"value\")?{only}"),
                 values,
             )
         } else if n == 1 {
@@ -741,8 +750,17 @@ fn enum_json(e: &EnumDecl, names: &[String], ty: &str) -> String {
         )
     };
     let close = if plain { "" } else { ")" };
+    // A strict enum's object has no keys but `type` and `value`.
+    let outer = if strict && !plain {
+        format!(
+            "    let v: json.Value = v.only([\"type\", \"value\"], of: \"{}\")?\n",
+            e.name
+        )
+    } else {
+        String::new()
+    };
     format!(
-        "fn to_json(self) -> json.Value = match self {{\n{write}  }}\n  fn from_json(v: json.Value) -> Result[{ty}, json.Error] {{\n    let name: String = {name}\n{read}    {unknown}(\"{}\", name: name){close}\n  }}",
+        "fn to_json(self) -> json.Value = match self {{\n{write}  }}\n  fn from_json(v: json.Value) -> Result[{ty}, json.Error] {{\n{outer}    let name: String = {name}\n{read}    {unknown}(\"{}\", name: name){close}\n  }}",
         one_of(names)
     )
 }

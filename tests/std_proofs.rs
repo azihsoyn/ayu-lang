@@ -14,6 +14,24 @@ fn has_z3() -> bool {
 
 const LIST: &str = "src/std/proved.txt";
 
+fn pinned_z3() -> String {
+    std::fs::read_to_string("tools/z3/VERSION")
+        .unwrap()
+        .trim()
+        .to_string()
+}
+
+/// The list says the solver that made it, and that is the pinned one.
+#[test]
+fn the_list_was_made_with_the_pinned_solver() {
+    let listed = std::fs::read_to_string(LIST).unwrap();
+    let want = format!("# Solver: Z3 {}", pinned_z3());
+    assert!(
+        listed.lines().any(|l| l == want),
+        "{LIST} does not say `{want}`; rewrite it with that Z3 (tools/z3/install.sh)"
+    );
+}
+
 #[test]
 fn the_list_is_for_these_sources() {
     let listed = std::fs::read_to_string(LIST).unwrap();
@@ -42,6 +60,15 @@ fn the_verifier_refutes_nothing_listed() {
     // (`AYU_MAX_MEMORY_MB`).
     ayu::runtime::watch_memory();
     if std::env::var_os("AYU_BLESS").is_some() {
+        // The list is made with the pinned solver alone: another version
+        // proves other goals (see above).
+        let pinned = pinned_z3();
+        let found = ayu::verify::solver_version();
+        assert_eq!(
+            found.as_deref(),
+            Some(pinned.as_str()),
+            "the list is made with Z3 {pinned} (tools/z3/VERSION); install it with `tools/z3/install.sh` and set AYU_SMT to its `z3`"
+        );
         let now = ayu::std_proofs::generate().expect("the standard packages verify");
         // A package whose sources did not change keeps its lines, unless
         // `AYU_BLESS=fresh` (after a change to the verifier itself).

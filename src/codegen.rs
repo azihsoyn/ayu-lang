@@ -5453,6 +5453,8 @@ impl Ctx<'_> {
         args: &[TExpr],
         tmps: &[u32],
         ty: Ty,
+        // Whether the index is proved within the array (`Get`, `Set`).
+        inside: bool,
     ) {
         let rc = self.rc.expect("arrays are reference counted");
         let info = |arr: Ty| self.array_info(arr);
@@ -5503,7 +5505,9 @@ impl Ctx<'_> {
                     self.drop_value(s, args[0].ty);
                 }
             }
-            ArrayOp::Get(site) => self.array_get(s, Some(site), args, tmps, ty, true),
+            ArrayOp::Get(site) => {
+                self.array_get(s, (!inside).then_some(site), args, tmps, ty, true)
+            }
             ArrayOp::Set(site) => {
                 let (t, bytes) = info(args[0].ty);
                 let (ta, ti, tx) = (
@@ -5519,7 +5523,9 @@ impl Ctx<'_> {
                 if self.vt(t).is_some() {
                     s.local_set(tx);
                 }
-                self.array_bounds(s, ta, ti, site, self.kept_len(&args[0]));
+                if !inside {
+                    self.array_bounds(s, ta, ti, site, self.kept_len(&args[0]));
+                }
                 if bytes == Slot::One && t == Types::INT {
                     self.byte_check(s, tx, site);
                 }
@@ -6023,10 +6029,10 @@ impl Ctx<'_> {
         }
     }
 
-    /// Whether `e`, a read of an array, is one the loop around made sure is
-    /// in bounds.
+    /// Whether `e`, a read of an array, is in bounds without a check: the
+    /// loop around made sure of it, or the range analysis proved it.
     fn is_inside(&self, e: &TExpr) -> bool {
-        self.inside[..self.inside_n].contains(&(e as *const TExpr))
+        self.inside[..self.inside_n].contains(&(e as *const TExpr)) || self.ranges.in_bounds(e)
     }
 
     fn array_bounds(
@@ -6957,7 +6963,9 @@ impl Ctx<'_> {
                 let site = (!self.is_inside(e)).then_some(*site);
                 self.array_get(s, site, args, tmps, e.ty, true);
             }
-            TExprKind::ArrayOp(op, args, tmps) => self.array_op(s, *op, args, tmps, e.ty),
+            TExprKind::ArrayOp(op, args, tmps) => {
+                self.array_op(s, *op, args, tmps, e.ty, self.ranges.in_bounds(e))
+            }
             TExprKind::TaskSettle(x) => {
                 let release = self.borrow(s, x);
                 emit_yield(s, self.sched);

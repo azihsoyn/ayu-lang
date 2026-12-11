@@ -4007,6 +4007,14 @@ Ordinary builds do not include the shim and pay nothing for it.
     it, so no body is written four times, and not in a build with trace points or
     for `ayu why`, which keep one copy. A dot product of 64 floats out of a larger
     array takes 22% less time (`tests/loop_bounds.rs`).
+  - **A read within a known length has no check.** The range analysis (§4) follows
+    the length of each array variable as an interval: `Array.filled(n, x)` and a
+    literal say it, `set` keeps it, `push` and `pop` change it by one, a private
+    function's parameter is as long as every call's argument, and a call is as long
+    as what the function returns. A read or `set` whose index lies within it has no
+    bounds check: `var w = Array.filled(64, 0)`, then `w.at(t - 15)` with `t` in 16 to
+    63. SHA-256's message schedule in `std/hash` reads and sets its 64 words so, and
+    `sha256` in `bench/` takes 4.4% less time (`tests/array_lengths.rs`).
   - **Where a function returns**, what its variables own is dropped: a check of each
     that may hold an object. A variable that `f(x)?` keeps a call's value in only for
     the `match` that takes it apart holds none, since the value goes to the arms

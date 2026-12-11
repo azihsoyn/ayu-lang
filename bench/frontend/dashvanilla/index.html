@@ -3,6 +3,8 @@
 <body><main><div>
 <button id="load">Load 100,000 rows</button>
 <input id="q">
+<button id="edit">Edit a row</button>
+<button id="add">Add a row</button>
 <p id="count">0 match</p>
 <table id="totals"><tbody></tbody></table>
 <table id="top"><tbody></tbody></table>
@@ -60,5 +62,11 @@ function render() {
   for (let k = 0; k < kept; k++, tr = tr.nextSibling) { const i = best[k]; set3(tr, String(i), names[i], String(values[i])); }
 }
 document.querySelector("#load").addEventListener("click", () => { load(100000); render(); });
+let edits = 0;
+document.querySelector("#edit").addEventListener("click", () => { const i = (edits * 7919) % n; values[i] = (values[i] + 5003) % 10000; edits++; render(); });
+document.querySelector("#add").addEventListener("click", () => {
+  if (n === cats.length) { const grow = (a) => { const b = new Int32Array(a.length * 2 || 16); b.set(a); return b; }; cats = grow(cats); values = grow(values); }
+  names[n] = "added row " + n; cats[n] = n % 10; values[n] = (n * 37) % 10000; n++; render();
+});
 document.querySelector("#q").addEventListener("input", (e) => { query = e.target.value; render(); });
 </script></body></html>

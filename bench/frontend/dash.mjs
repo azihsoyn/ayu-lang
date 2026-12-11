@@ -23,7 +23,8 @@ const ev = async (expr) => { const r = await send("Runtime.evaluate", { expressi
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 await send("Page.enable");
 const word = "angry";
-const steps = [...[...word].map((_, i) => word.slice(0, i + 1)), ...[...word].map((_, i) => word.slice(0, word.length - 1 - i))];
+// Each step: typing a query, or a click (`#edit`, `#add`), with the query "an".
+const steps = [...[...word].map((_, i) => word.slice(0, i + 1)), ...[...word].map((_, i) => word.slice(0, word.length - 1 - i)), "an", ...Array(5).fill("#edit"), ...Array(5).fill("#add")];
 const median = xs => { const s = [...xs].sort((a, b) => a - b); return s[s.length >> 1]; };
 const results = {}; const pages = {};
 for (const impl of impls) {
@@ -37,11 +38,18 @@ for (const impl of impls) {
     await sleep(50);
     for (let s = 0; s < steps.length; s++) {
       const [script, total, shown] = await ev(`(() => {
+        const step = ${JSON.stringify(steps[s])};
         const q = document.querySelector("#q");
-        q.value = ${JSON.stringify(steps[s])};
-        const t0 = performance.now();
-        q.dispatchEvent(new Event("input", { bubbles: true }));
-        const t1 = performance.now();
+        let t0, t1;
+        if (step.startsWith("#")) {
+          const b = document.querySelector(step);
+          t0 = performance.now(); b.click(); t1 = performance.now();
+        } else {
+          q.value = step;
+          t0 = performance.now();
+          q.dispatchEvent(new Event("input", { bubbles: true }));
+          t1 = performance.now();
+        }
         document.body.offsetHeight;
         const t2 = performance.now();
         return [t1 - t0, t2 - t0, document.querySelector("#count").textContent + "|" + [...document.querySelectorAll("#totals td, #top tr:nth-child(-n+3) td, #top tr:last-child td")].map(x => x.textContent).join(",") + "|" + document.querySelectorAll("#top tr").length];

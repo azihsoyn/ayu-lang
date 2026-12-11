@@ -87,7 +87,7 @@ for (const impl of impls) {
         const dt = p.timeDeltas;
         p.samples.forEach((sid, i) => {
           const node = byId.get(sid);
-          let k = kindOf(node.callFrame);
+          let k = process.env.FN ? (node.callFrame.functionName || "(" + (node.callFrame.url || "").split("/").pop() + ")") : kindOf(node.callFrame);
           if (process.env.DUMP && k === "other " && globalThis.parents === undefined) { globalThis.parents = 1; let n = node; const chain = []; for (let d = 0; d < 6 && n; d++) { chain.push(n.callFrame.functionName + "@" + (n.callFrame.url||"").slice(-20)); n = p.nodes.find(m => m.children?.includes(n.id)); } console.error(chain.join(" <- ")); }
           (kinds[name] ??= {})[k] = ((kinds[name] ??= {})[k] ?? 0) + (dt[i + 1] ?? 0) / 1000;
         });
@@ -103,7 +103,7 @@ if (process.env.PROFILE) {
   for (const [n] of ops) {
     const k = kinds[n] ?? {};
     const all = Object.values(k).reduce((a, b) => a + b, 0);
-    const top = Object.entries(k).sort((a, b) => b[1] - a[1]).slice(0, 8).map(([x, v]) => `${x} ${(100 * v / all).toFixed(0)}%`);
+    const top = Object.entries(k).sort((a, b) => b[1] - a[1]).slice(0, Number(process.env.TOP ?? 8)).map(([x, v]) => `${x} ${(100 * v / all).toFixed(0)}%`);
     console.log(`${n}: ${top.join(", ")}`);
   }
 }

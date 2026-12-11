@@ -1,0 +1,125 @@
+// The page of ../dash, with the algorithm of ../dashvanilla: one pass over
+// the rows that counts, sums and keeps the 100 largest in order.
+import "std/html"
+
+struct Row derives Eq, Show {
+  id: Int
+  name: String
+  cat: Int
+  value: Int
+}
+
+struct Model derives Eq, Show {
+  rows: Array[Row]
+  query: String
+  edits: Int
+}
+
+struct Total derives Eq, Show {
+  cat: Int
+  count: Int
+  sum: Int
+}
+
+enum Msg derives Eq, Show {
+  Load
+  Query(String)
+  Edit
+  Add
+}
+
+fn words() -> Array[String] = ["pretty", "large", "big", "small", "tall", "short", "long", "handsome", "plain", "quaint", "clean", "elegant", "easy", "angry", "crazy", "helpful", "mushy", "odd", "unsightly", "adorable", "table", "chair", "house", "desk", "car", "pony", "cookie", "burger", "pizza", "mouse"]
+
+fn load(n: Int) -> Array[Row] {
+  let w = words()
+  var rows: Array[Row] = []
+  var seed = 42
+  for id in 0..n {
+    seed = (seed * 1103515245 + 12345) % 2147483648
+    let a = w.get(seed % w.len()).unwrap_or("")
+    seed = (seed * 1103515245 + 12345) % 2147483648
+    let b = w.get(seed % w.len()).unwrap_or("")
+    seed = (seed * 1103515245 + 12345) % 2147483648
+    rows = rows.push(Row { id: id, name: "${a} ${b} ${id}", cat: seed % 10, value: (seed / 16) % 10000 })
+  }
+  rows
+}
+
+fn update(m: Model, msg: Msg) -> (Model, Array[html.Cmd[Msg]]) = match msg {
+  Load => (Model { rows: load(100000), query: m.query, edits: 0 }, [])
+  Query(q) => (Model { rows: m.rows, query: q, edits: m.edits }, [])
+  // A row's value changes: the next row of a fixed stride.
+  Edit => {
+    let i = (m.edits * 7919) % m.rows.len()
+    let r = m.rows.at(i)
+    (Model { rows: m.rows.set(i, Row { id: r.id, name: r.name, cat: r.cat, value: (r.value + 5003) % 10000 }), query: m.query, edits: m.edits + 1 }, [])
+  }
+  Add => {
+    let n = m.rows.len()
+    (Model { rows: m.rows.push(Row { id: n, name: "added row ${n}", cat: n % 10, value: (n * 37) % 10000 }), query: m.query, edits: m.edits }, [])
+  }
+}
+
+struct Seen derives Eq, Show {
+  hits: Int
+  sums: Array[Total]
+  best: Array[Row]
+}
+
+// Whether `a` goes before `b`: the larger value, then the smaller id.
+fn before(a: Row, b: Row) -> Bool = a.value > b.value || (a.value == b.value && a.id < b.id)
+
+fn seen(rows: Array[Row], q: String) -> Seen {
+  var count: Array[Int] = Array.filled(10, 0)
+  var sum: Array[Int] = Array.filled(10, 0)
+  var best: Array[Row] = []
+  var hits = 0
+  for r in rows {
+    if r.name.contains(q) {
+      hits = hits + 1
+      count = count.set(r.cat, count.at(r.cat) + 1)
+      sum = sum.set(r.cat, sum.at(r.cat) + r.value)
+      if best.len() < 100 || before(r, best.at(best.len() - 1)) {
+        var j = if best.len() < 100 { best.len() } else { 99 }
+        if best.len() < 100 {
+          best = best.push(r)
+        }
+        while j > 0 && before(r, best.at(j - 1)) {
+          best = best.set(j, best.at(j - 1))
+          j = j - 1
+        }
+        best = best.set(j, r)
+      }
+    }
+  }
+  var sums: Array[Total] = []
+  for c in 0..10 {
+    sums = sums.push(Total { cat: c, count: count.at(c), sum: sum.at(c) })
+  }
+  Seen { hits: hits, sums: sums, best: best }
+}
+
+fn view(m: Model) -> html.Html[Msg] {
+  let s: Seen = seen(m.rows, m.query)
+  let sums: Array[Total] = s.sums
+  let best: Array[Row] = s.best
+  <div>
+    <button id="load" onclick=${Load}>Load 100,000 rows</button>
+    <input id="q" oninput=${Query} />
+    <button id="edit" onclick=${Edit}>Edit a row</button>
+    <button id="add" onclick=${Add}>Add a row</button>
+    <p id="count">${s.hits} match</p>
+    <table id="totals"><tbody>
+      $for t in sums key "${t.cat}" {
+        <tr><td>${t.cat}</td><td>${t.count}</td><td>${t.sum}</td></tr>
+      }
+    </tbody></table>
+    <table id="top"><tbody>
+      $for r in best key "${r.id}" {
+        <tr><td>${r.id}</td><td>${r.name}</td><td>${r.value}</td></tr>
+      }
+    </tbody></table>
+  </div>
+}
+
+pub fn main() -> html.App[Model, Msg] with Dom = html.program((Model { rows: [], query: "", edits: 0 }, []), update, view)

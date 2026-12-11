@@ -13,7 +13,7 @@ time, so the site follows the language as `SPEC.md`, `README.md` and the example
 | Tour, one page per lesson | `tour/`: a lesson's leading comment is its text, the rest its program |
 | Examples, one page per program | `examples/` |
 | Command line | the usage text in `src/main.rs` |
-| Standard packages (`std/html`) | the `pub` items of `src/std/*.ayu`, with their comments |
+| Standard packages (`std/html`) | the `pub` items of `src/std/*/*.ayu`, with their comments |
 | The prelude | `src/prelude/*.ayu` |
 | Playground, and the Run buttons on examples | `playground/` (the compiler built for WebAssembly), `src/web/ayu.js`, and the examples a page can run |
 

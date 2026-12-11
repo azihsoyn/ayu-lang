@@ -206,7 +206,7 @@ fn load_ast(path: &Path, files: &mut Vec<PathBuf>) -> Result<crate::ast::Program
 /// Lints the program at `path`: a file or a directory, as `ayu check` loads
 /// it, or a standard package by its import path (`std/yaml`), as the
 /// compiler compiles it for a program that imports it. A standard package's
-/// findings name its file in the compiler's source, `src/std/yaml.ayu`.
+/// findings name its file in the compiler's source, `src/std/yaml/yaml.ayu`.
 pub fn lint(path: &Path) -> Result<Vec<Finding>, String> {
     let mut files = Vec::new();
     let std = std_package(path);
@@ -223,7 +223,7 @@ pub fn lint(path: &Path) -> Result<Vec<Finding>, String> {
             for (file, text) in crate::package::std_files(std).unwrap_or_default() {
                 let built_in = PathBuf::from(format!("<std>/{name}/{file}"));
                 if let Some(i) = files.iter().position(|f| *f == built_in) {
-                    files[i] = Path::new("src/std").join(file);
+                    files[i] = Path::new("src/std").join(name).join(file);
                     sources.insert(i, text.to_string());
                 }
             }

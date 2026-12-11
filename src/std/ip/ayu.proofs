@@ -1,0 +1,25 @@
+# The checks of std/ip that the verifier proves, which every build leaves out (SPEC §13.10).
+# Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
+solver = "Z3 5.4.1"
+hash = "60ba850aaa3a481f"
+prelude = [
+  "Array.eq",
+  "Bool.hash",
+  "Int.eq",
+  "Int.hash",
+  "Option.eq",
+  "array_find",
+  "array_get",
+  "array_map",
+  "bytes_get",
+  "bytes_to_list",
+  "error_made",
+  "error_passed",
+  "hash_mix",
+  "list_contains",
+  "list_len",
+  "option_is_some",
+  "option_unwrap_or",
+  "result_map",
+]
+proved = []

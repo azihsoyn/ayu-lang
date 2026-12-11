@@ -2769,24 +2769,24 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
     remains. Plain builds keep every check of the program's own code and do not need Z3.
   - **Proved once for every build: the standard packages.** They are built into the
     compiler, so what `--verify` proves of them is the same in every program.
-    `src/std/proved.txt` lists those checks (by function, kind, clause and position), each
-    package under a hash of what its proofs rest on: its files, those of the standard
+    Each package's `ayu.proofs` (`src/std/gzip/ayu.proofs`, §13.10) lists those checks (by
+    function, kind, clause and position) under a hash of what its proofs rest on: its files, those of the standard
     packages it imports, and the parts of the prelude its functions reach through the
-    typed program's calls (named on the package's line, `prelude=...`; the declarations
+    typed program's calls (named in the file's `prelude`; the declarations
     of the prelude's types and traits always count, comments never), so a change to a
-    prelude function no package calls leaves the list as it is. Every build, run, test and bench leaves them
+    prelude function no package calls leaves the files as they are. Every build, run, test and bench leaves them
     out, as `ayu build --verify` would, so a loop invariant proved in `std/gzip` costs
     nothing at run time (decompressing a small stream 20,000 times: 0.80 s with the
     checks, 0.14 s without). A package whose sources no longer match its hash keeps all
     of its checks. A `requires` goes only where every caller is a standard package's
     function outside a closure or a test: the program's own calls are not verified.
     `ayu check --verify` still sees every check, since its proofs build on them.
-    `tests/std_proofs.rs` fails when the list is stale. Whether the verifier still proves
-    what it lists is checked when the list is rewritten, not in every run: what the solver
+    `tests/std_proofs.rs` fails when a file is stale. Whether the verifier still proves
+    what they list is checked when they are written again, not in every run: what the solver
     proves depends on its version (through the invariants inferred with it), and a proof
     once found stays valid for the same sources.
-    `AYU_BLESS=1 cargo test --test std_proofs -- --ignored` rewrites it, keeping the lines
-    of each package whose hash is unchanged (a goal near the solver's time limit would
+    `AYU_BLESS=1 cargo test --test std_proofs -- --ignored` writes them again, keeping the
+    file of each package whose hash is unchanged (a goal near the solver's time limit would
     otherwise come and go with every rewrite); `AYU_BLESS=fresh` proves every package again,
     after a change to the verifier.
   - `ayu check --json --verify` adds the goals to the JSON report (§7.3), and exits 1
@@ -6131,12 +6131,12 @@ test "reads config" with Fs {          // tests declare their capabilities too
   is known to be small, with a comment saying why. `ayu run --profile` measures each
   finding in the run and reports the ones that actually cost (§12.7).
 - **The standard packages** (§13.6) are linted by their import path: `ayu lint std/yaml`.
-  A file of one cannot be linted as a program of its own, as `ayu lint src/std/yaml.ayu`:
+  A file of one cannot be linted as a program of its own, as `ayu lint src/std/yaml/yaml.ayu`:
   in the compiler it is a package that a program imports, its names qualified
   (`std/yaml.read`), so its `read` does not clash with the builtin as a program's would.
   `ayu lint std/yaml` lints the package as the compiler compiles it for a program that
   imports it, from the files built into the compiler, and names them by their paths in
-  the compiler's source (`src/std/yaml.ayu`); `--fix` is refused, as the fix belongs
+  the compiler's source (`src/std/yaml/yaml.ayu`); `--fix` is refused, as the fix belongs
   there. A project's own directory `std` cannot be imported, so `std/...` always names a
   standard package. As for any package, a generic function is linted through its
   instances, and a package imported alone has none: a generic function is not linted,
@@ -11818,6 +11818,57 @@ features = ["markup"]
   removed and why.
 - *(later)* `ayu caps` and `ayu check` list the experimental features a program uses,
   with the packages that use them.
+
+### 13.10 Proofs (`ayu.proofs`)
+
+What `--verify` proved of a package (§7.1) is kept beside its sources, so that a build
+leaves those checks out without running a solver.
+
+```toml
+# src/std/gzip/ayu.proofs
+solver = "Z3 5.4.1"
+hash = "5bfff78e45efc87d"
+prelude = ["Int.compare", "array_get"]
+proved = [
+  { fn = "std/gzip.reader", kind = "requires", nth = 0, check = "limit >= 0" },
+  { fn = "std/gzip:backwards", kind = "overflow", nth = 0, check = "+" },
+]
+```
+
+- **One file for each package**, in the package's directory (§13.1), written by the
+  verifier and never by hand. It is TOML, as `ayu.toml` is, with four keys:
+  - `solver`: the solver and its version. What a solver proves within its time limit
+    depends on its version, so the file says which made it; for the standard packages it
+    is the one `tools/z3/VERSION` pins.
+  - `hash`: 16 hex digits, the 64-bit FNV-1a of what the proofs rest on: the package's
+    files (names and text), those of the packages it imports and theirs, and the parts of
+    the prelude named in `prelude`, with the declarations of the prelude's types, traits
+    and capabilities. The prelude's comments never count.
+  - `prelude`: the prelude functions the package's functions reach through the typed
+    program's calls, the compiler's own included.
+  - `proved`: each check proved. `fn` is the function as the compiler names it
+    (`std/gzip.reader`, and `std/gzip:backwards` for a private one), `kind` the check's
+    kind (`requires`, `ensures`, `invariant`, `overflow`, `shift`, ...), `check` its text
+    (the clause, the operator of an overflow, the method of a shift), and `nth` which of
+    the function's checks of that kind and text it is, from 0. No line or column: the
+    file does not depend on the program it was worked out in.
+- **What it does.** A build leaves out the checks listed for a package whose hash is that
+  of its sources, as `ayu build --verify` would (a `requires` only where every caller is
+  verified, §7.1). A file whose hash differs, one that cannot be read, or none, leaves
+  every check in: an edit makes a file stale, never wrong. Each package has its own, so
+  changes to two packages never touch the same file.
+- **A file is a claim, so who made it matters.** A false one would leave out checks that
+  can fail.
+  - The standard packages' files are built into the compiler with their sources
+    (`src/std/<name>/ayu.proofs`) and trusted as the compiler is. `cargo test --test
+    std_proofs` fails when one is stale, and `AYU_BLESS=1 cargo test --test std_proofs
+    -- --ignored` writes them again with the pinned solver.
+  - *(later)* A project's own packages: `ayu check --verify --write-proofs` writes their
+    files, on the developer's machine or in the project's CI, and builds use them.
+  - *(later)* A dependency's file is not trusted as fetched. A build uses it only after
+    verifying the package itself and finding the same, which the build cache (§13.3)
+    keeps, so each version is verified once. A file signed by a CI the project trusts
+    could later stand in for that.
 ## 14. Roadmap
 
 The order puts each distinguishing feature in early, in a small form, so that real Ayu code
@@ -11954,7 +12005,7 @@ shows what makes the language different. The features are then deepened afterwar
   which wants a form for taking a capability away (`without Trace`) that the language
   does not have. Not decided.
 - **Pinning external tools.** The proofs depend on the version of Z3 that made them
-  (`tools/z3/VERSION`, checked against `src/std/proved.txt`). A program's own external
+  (`tools/z3/VERSION`, checked against each `ayu.proofs`, §13.10). A program's own external
   tools (a solver, a code generator, the processes `[process]` lists) could be pinned the
   same way, by version and checksum in `ayu.toml` and fetched by `ayu get`, so a build
   does not depend on what is installed. Not decided.

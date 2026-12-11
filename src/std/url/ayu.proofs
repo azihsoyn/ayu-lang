@@ -1,0 +1,26 @@
+# The checks of std/url that the verifier proves, which every build leaves out (SPEC §13.10).
+# Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
+solver = "Z3 5.4.1"
+hash = "7c8d858b499e0a6f"
+prelude = [
+  "Int.eq",
+  "Option.eq",
+  "String.eq",
+  "array_get",
+  "array_join",
+  "bytes_decode_utf8",
+  "error_made",
+  "error_passed",
+  "option_is_some",
+  "option_unwrap_or",
+  "string_split",
+]
+proved = [
+  { fn = "std/url.encode", kind = "overflow", nth = 0, check = "+" },
+  { fn = "std/url:is_scheme", kind = "overflow", nth = 0, check = "+" },
+  { fn = "std/url:written", kind = "overflow", nth = 0, check = "+" },
+  { fn = "std/url:written", kind = "overflow", nth = 1, check = "+" },
+  { fn = "std/url:written", kind = "overflow", nth = 2, check = "+" },
+  { fn = "std/url:written", kind = "overflow", nth = 3, check = "+" },
+  { fn = "std/url:written", kind = "overflow", nth = 4, check = "+" },
+]

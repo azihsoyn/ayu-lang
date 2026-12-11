@@ -1,0 +1,28 @@
+# The checks of std/der that the verifier proves, which every build leaves out (SPEC §13.10).
+# Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
+solver = "Z3 5.4.1"
+hash = "1a9b8493e3c39cc8"
+prelude = [
+  "Array.eq",
+  "Bool.to_string",
+  "Bytes.eq",
+  "Int.to_string",
+  "array_is_empty",
+  "array_join",
+  "array_map",
+  "array_sort_by",
+  "bytes_concat",
+  "bytes_decode_utf8",
+  "bytes_get",
+  "bytes_subbytes",
+  "char_is_digit",
+  "error_made",
+  "error_passed",
+  "option_ok_or",
+  "option_unwrap_or",
+  "result_map",
+  "result_map_err",
+  "string_chars",
+  "string_split",
+]
+proved = []

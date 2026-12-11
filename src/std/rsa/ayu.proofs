@@ -1,0 +1,34 @@
+# The checks of std/rsa that the verifier proves, which every build leaves out (SPEC §13.10).
+# Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
+solver = "Z3 5.4.1"
+hash = "03b677c2fea86fde"
+prelude = [
+  "Array.eq",
+  "Bytes.eq",
+  "Int.eq",
+  "Option.eq",
+  "Secret.expose",
+  "Secret.new",
+  "array_get",
+  "array_is_empty",
+  "array_join",
+  "array_map",
+  "array_sort_by",
+  "bytes_concat",
+  "bytes_decode_utf8",
+  "bytes_get",
+  "bytes_subbytes",
+  "char_is_digit",
+  "error_made",
+  "error_passed",
+  "option_ok_or",
+  "option_unwrap_or",
+  "result_map",
+  "result_map_err",
+  "rsa_sign_sha256",
+  "string_chars",
+  "string_split",
+]
+proved = [
+  { fn = "std/rsa:certificate_key", kind = "overflow", nth = 0, check = "+" },
+]

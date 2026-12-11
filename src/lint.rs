@@ -38,7 +38,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::ast::{BinOp, Item};
-use crate::effects::Effect;
+use crate::effects::{Effect, Effects};
 use crate::error::Span;
 use crate::typeck::AdtKind;
 use crate::typeck::{
@@ -522,7 +522,9 @@ impl Cx<'_> {
     /// Capabilities in `with` that the body does not use.
     fn capabilities(&self, f: &TFunc, out: &mut Vec<Finding>) {
         let Some(used) = f.used_effects else { return };
-        let unused = f.effects.minus(used);
+        // `Log` is where logs are written, for every call below it, so it is
+        // used even with no log in the body (SPEC §6.1).
+        let unused = f.effects.minus(used).minus(Effects::one(Effect::Log));
         if unused.is_empty()
             || f.method
             || self.prog.holes.iter().any(|h| f.name.starts_with(&h.func))
@@ -538,7 +540,7 @@ impl Cx<'_> {
             let list_start = with + 4;
             let rest = &sig[list_start..];
             let list_len = rest
-                .find(|c: char| !(c.is_alphanumeric() || c == ',' || c == ' '))
+                .find(|c: char| !(c.is_alphanumeric() || matches!(c, ',' | ' ' | '[' | ']')))
                 .unwrap_or(rest.len());
             let list = rest[..list_len].trim_end();
             let kept: Vec<&str> = list

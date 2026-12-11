@@ -1920,6 +1920,12 @@ fn capability(c: Cx, i: Int) -> Result[(Name, Int), ParseError] {
     lexer.Lower(name) => Ok((Name { text: name, span: s }, i + 1)),
     _ => {
       let (name, j) = upper(c, i, "a capability name such as Stdio")?
+      // `Log[Warn]`: a capability with its argument (only `Log` takes one).
+      if punct(c, j, "[") {
+        let (arg, k) = upper(c, j + 1, "a level such as Warn")?
+        let k = expect(c, k, "]", "']'")?
+        return Ok((Name { text: "${name}[${arg}]", span: s }, k))
+      }
       Ok((Name { text: name, span: s }, j))
     },
   }

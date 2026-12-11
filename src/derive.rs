@@ -997,12 +997,38 @@ fn args_command(s: &StructDecl) -> Result<Option<String>, CompileError> {
     // The kinds of the positional arguments so far: once, then maybe, then
     // all the rest, in that order.
     let mut places: Vec<&str> = Vec::new();
+    // The field `@arg(command)`, and its type: the program's commands,
+    // which come after its options.
+    let mut command: Option<(&str, String)> = None;
     for f in &s.fields {
         let kind = arg_kind(&f.ty);
         let mut positional = false;
         let mut short = String::new();
         let mut help = String::new();
-        for arg in arg_args(&f.attrs)? {
+        let attrs = arg_args(&f.attrs)?;
+        if let Some(arg) = attrs.iter().find(|a| a.name == "command") {
+            if arg.value.is_some() || attrs.len() > 1 {
+                return Err(CompileError::new(
+                    arg.span,
+                    "`command` takes no value, and nothing beside it: `@arg(command)`".to_string(),
+                ));
+            }
+            if command.is_some() {
+                return Err(CompileError::new(
+                    arg.span,
+                    "a program has one field of commands".to_string(),
+                ));
+            }
+            if kind != "One" {
+                return Err(CompileError::new(
+                    arg.span,
+                    "the field of commands is of an enum that derives Args, given once".to_string(),
+                ));
+            }
+            command = Some((&f.name, written_type(&f.ty, f.span)?));
+            continue;
+        }
+        for arg in attrs {
             match arg.name.as_str() {
                 "positional" => {
                     if arg.value.is_some() {
@@ -1052,7 +1078,7 @@ fn args_command(s: &StructDecl) -> Result<Option<String>, CompileError> {
                     return Err(CompileError::new(
                         arg.span,
                         format!(
-                            "`@arg` on a field takes `positional`, `short` and `help`, not `{other}`"
+                            "`@arg` on a field takes `positional`, `short`, `help` and `command`, not `{other}`"
                         ),
                     ));
                 }
@@ -1087,6 +1113,23 @@ fn args_command(s: &StructDecl) -> Result<Option<String>, CompileError> {
         reads.push(format!("{}: {how}", f.name));
     }
     let ty = &s.name;
+    if let Some((field, of)) = &command {
+        if !places.is_empty() {
+            return Err(CompileError::new(
+                s.span,
+                "a program of commands has no positional arguments: the first argument that is not an option is the command".to_string(),
+            ));
+        }
+        reads.push(format!("{field}: chosen"));
+        return Ok(Some(format!(
+            "fn parse_args(list: Array[String], program: String) -> args.Parsed[{ty}] = args.parse_commanded(list, program, args.Command {{ name: \"{}\", about: \"{}\", options: [{}] }}, fn(found: args.Found, chosen: {of}) -> Result[{ty}, String] {{ Ok({} {{ {} }}) }})",
+            literal(&name),
+            literal(&about),
+            options.join(", "),
+            s.name,
+            reads.join(", ")
+        )));
+    }
     let made = if reads.is_empty() {
         format!("{} {{}}", s.name)
     } else {

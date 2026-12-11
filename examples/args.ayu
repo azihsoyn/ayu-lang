@@ -160,3 +160,49 @@ test "letters written together, and a number with a point" {
   assert_eq(unpack_given(["-vf"]), "--file needs a value")
   assert_eq(unpack_given(["--rate", "fast"]), "--rate takes a number")
 }
+
+// Options of the whole program, before its command, as `git -C dir status`
+// takes them: a field `@arg(command)` of an enum of commands, beside the
+// options.
+@arg(name: "notes", about: "Keeps notes.")
+struct NotesIn derives Args {
+  @arg(short: "q", help: "says less")
+  quiet: Bool
+  @arg(help: "the file the notes are in")
+  file: Option[String]
+  @arg(command)
+  command: Notes
+}
+
+fn notes_in(list: Array[String]) -> String {
+  let p: args.Parsed[NotesIn] = args.parse(list)
+  match p {
+    args.Run(n) => {
+      let what = match n.command {
+        Add(a) => "add ${a.text}"
+        List(l) => "list ${l.limit}"
+        Version => "version"
+      }
+      "quiet ${n.quiet}, file ${n.file}: ${what}"
+    }
+    args.Help(text) => text
+    args.Wrong(why) => why
+  }
+}
+
+test "options of the program, then its command and the command's" {
+  assert_eq(notes_in(["-q", "--file", "n.txt", "add", "milk"]), "quiet true, file Some(n.txt): add milk")
+  assert_eq(notes_in(["list", "--limit", "5"]), "quiet false, file None: list Some(5)")
+  // A value that is not an option is the option's, not the command.
+  assert_eq(notes_in(["--file", "version", "version"]), "quiet false, file Some(version): version")
+  // After `--`, the next argument is the command.
+  assert_eq(notes_in(["-q", "--", "version"]), "quiet true, file None: version")
+  assert_eq(notes_in(["-q"]), "a command is needed: add, list or version")
+  assert_eq(notes_in(["--quite", "version"]), "--quite is not an option; did you mean --quiet?")
+  // An option of the program after the command says where it goes.
+  assert_eq(notes_in(["add", "milk", "--file", "n.txt"]), "--file is an option of notes, and comes before the command: notes --file ...")
+  assert_eq(notes_in(["add", "milk", "-q"]), "-q is an option of notes, and comes before the command: notes -q ...")
+  // The help before the command has both; after it, the command's own.
+  assert_eq(notes_in(["--help"]), "Keeps notes.\n\nUsage: notes [OPTIONS] <COMMAND>\n\nCommands:\n  add      adds a note\n  list     lists the notes\n  version\n\nOptions:\n  -q, --quiet        says less\n      --file <FILE>  the file the notes are in\n  -h, --help         this help\n\nThe options of a command are in notes <COMMAND> --help.")
+  assert_eq(notes_in(["add", "--help"]).split("\n").at(0), "Usage: notes add [OPTIONS] <TEXT>")
+}

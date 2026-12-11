@@ -1442,7 +1442,8 @@ fn two(a: Int, b: Int) -> Result[Int, String] {
   Ok(x * 10 + y)
 }
 
-// Not expanded: it can fail, it calls, it allocates.
+// A division (which fails for 0 where it is written, expanded or not) and
+// calls are expanded too; a string is not.
 fn half(a: Int, b: Int) -> Int = a / b
 fn twice(n: Int) -> Int = larger(n, n) + larger(n, 0)
 fn text(n: Int) -> String = "${n}"
@@ -1600,9 +1601,11 @@ pub fn turned(n: Int) -> Int = rotate(6, n)
             count("text"),
         ]
     };
-    assert_eq!(calls(false), [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1]);
+    // `half` (a division) and `twice` (calls) are bodies of numbers, which
+    // are expanded too (`tests/inline_return.rs`); `text` makes a string.
+    assert_eq!(calls(false), [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
     let traced = calls(true);
-    assert!(traced[..10].iter().all(|n| *n > 0), "{traced:?}");
+    assert!(traced[..12].iter().all(|n| *n > 0), "{traced:?}");
 }
 
 /// A small function with variables and `?` in it is expanded where it is

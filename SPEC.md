@@ -6452,7 +6452,17 @@ OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318 ayu run app.ayu   # send to a 
   of the typed program), and the calls of such functions inside it, three deep at most;
   a function is not expanded inside itself. Its variables are the caller's locals, empty
   each time and dropped on each way out, and a `?` in it passes the error on with the
-  place it has in its own function.
+  place it has in its own function. A function of numbers whose body divides, calls
+  other functions or is statements is expanded too, under the same limits, when its
+  variables are numbers as well and it does not call itself (`a / b`, `let x =
+  digit(a); if x < 0 { return -1 }; ...; x * 10 + y`); a division by 0 fails where it
+  is written, with the same message, as an overflow does:
+  its body goes in a block that takes its value, and a `return` in it branches to the
+  end of that block with its value, not out of the caller (`tests/inline_return.rs`).
+  Results written that way, with `-1` for an error, took 3.5 ms for what `results` in
+  `bench/` does with `Result` in 2.5 ms, which was expanded; now 2.8 ms. A function
+  that calls itself stays a call: expanded into itself, `fib` only grew, and ran 12%
+  slower.
 - *(later)* `trace "load users" { ... }` is an expression that opens a
   span around a block, with optional attributes. Very small functions can opt out with an
   attribute, and a lint rule suggests it when their spans dominate a profile.

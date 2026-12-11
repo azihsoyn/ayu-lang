@@ -21,8 +21,8 @@ struct Field derives Json {
 // What a model may draw: these and nothing else, with no fields but these.
 @json(strict)
 enum Widget derives Json {
-  Note(body: String, tone: Tone)
-  Form(fields: Array[Field], submit: String)
+  Note(tone: Tone, body: String)
+  Form(submit: String, fields: Array[Field])
   Column(children: Array[Widget])
 }
 
@@ -34,8 +34,8 @@ struct Page derives Json {
 
 // Parts without a tree of them, as Claude's strict output takes.
 enum Flat derives Json {
-  Notice(body: String, tone: Tone)
-  Ask(fields: Array[Field], submit: String)
+  Notice(tone: Tone, body: String)
+  Ask(submit: String, fields: Array[Field])
 }
 
 fn catalog() -> json.Value = jsonschema.of_type(fn(w: Widget) -> () {})
@@ -94,4 +94,22 @@ test "Gemini: a tree, every field required" {
   let text = text_of(jsonschema.gemini(json.shape_of(fn(w: Widget) -> () {})))
   assert_eq(text.contains("\"items\":{\"$ref\":\"#/$defs/Widget\"}"), true)
   assert_eq(text.contains("\"required\":[\"label\",\"hint\"]"), true)
+}
+
+// A part whose text comes before what it needs to show.
+@json(strict)
+enum Slow derives Json {
+  Card(body: String, tone: Tone, pinned: Option[Bool])
+  Strip(items: Array[String], label: String)
+  // Which of two texts is long, a type does not say: not noted.
+  Quote(body: String, by: String)
+}
+
+test "a required field after a long one is noted, with what to do" {
+  assert_eq(jsonschema.order_notes(json.shape_of(fn(s: Slow) -> () {})), [
+    "Card: tone comes after body (text), so a Card shows only once its body is whole: put body after tone",
+    "Strip: label comes after items (a list), so a Strip shows only once its items is whole: put items after label",
+  ])
+  // The catalog above has its long fields last: nothing to note.
+  assert_eq(jsonschema.order_notes(json.shape_of(fn(w: Widget) -> () {})), [])
 }

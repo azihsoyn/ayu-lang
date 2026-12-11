@@ -150,9 +150,18 @@ not a standard package.
 | `jsonschema.openai(shape)` | OpenAI's Structured Outputs: every field required, the whole an object (an enum goes in a field of a struct), or `Err` saying so |
 | `jsonschema.claude(shape)` | Claude's structured outputs: no type that holds itself, or `Err` saying which does |
 | `jsonschema.gemini(shape)` | Gemini's `responseJsonSchema`: every field required, as its guide asks |
+| `jsonschema.order_notes(shape)` | where a type's order keeps a streamed answer from showing as it comes, and what to move (below) |
 | a struct or enum without type parameters | one of `$defs`, by its name, so a tree of them refers to itself; for an API, the whole is the type itself, not a `$ref` |
 | a struct | an `object` that takes no other keys; a field of `Option` is not required, except where every field is |
 | an enum of names | a `string` with an `enum` of them |
 | an enum that holds values | an `anyOf` (not `oneOf`, which Claude refuses) of objects with the name in `type`, an `enum` of one, and what is held in `value` |
 | an `Option` | `anyOf` the type and `null` |
 | a type with type parameters, `json.Value`, or one whose JSON is written by hand | as it is used, or any value (`{}`) |
+
+A model writes the fields in the schema's order (OpenAI's and Gemini's APIs keep it), and
+`json.read_partial` shows a part of a streamed answer once its required fields have all
+come. So `Note(body: String, tone: Tone)` shows nothing until its body is whole, and
+`Note(tone: Tone, body: String)` shows at once, its body growing. `order_notes` names the
+first kind: a required field after a list, or after text when the field does not grow (a
+choice, a number, a part). Which of two texts is the long one, a type does not say, so
+text before text or a list is not noted.

@@ -199,6 +199,7 @@ fn fields_of(shape: json.Shape) -> List[(String, json.Shape)] = match shape {
   json.Fields(fields) => fields().to_list()
   json.Maybe(inner) => fields_of(inner)
   json.Hidden(inner) => fields_of(inner)
+  json.Named(_, inner) => fields_of(inner)
   _ => Nil
 }
 
@@ -207,6 +208,7 @@ fn is_list(shape: json.Shape) -> Bool = match shape {
   json.Items(_) => true
   json.Maybe(inner) => is_list(inner)
   json.Hidden(inner) => is_list(inner)
+  json.Named(_, inner) => is_list(inner)
   _ => false
 }
 
@@ -224,6 +226,7 @@ fn is_struct(shape: json.Shape) -> Bool = match shape {
   json.Fields(_) => true
   json.Maybe(inner) => is_struct(inner)
   json.Hidden(inner) => is_struct(inner)
+  json.Named(_, inner) => is_struct(inner)
   _ => false
 }
 
@@ -231,6 +234,7 @@ fn is_struct(shape: json.Shape) -> Bool = match shape {
 fn is_secret(shape: json.Shape) -> Bool = match shape {
   json.Hidden(_) => true
   json.Maybe(inner) => is_secret(inner)
+  json.Named(_, inner) => is_secret(inner)
   _ => false
 }
 
@@ -298,8 +302,8 @@ fn structs(fields: List[(String, json.Shape)], at: List[String], depth: Int) -> 
   var all: List[List[String]] = Nil
   for field in fields {
     let (key, shape) = field
-    let bare = match shape {
-      json.Hidden(inner) => inner
+    let bare = match json.bare(shape) {
+      json.Hidden(inner) => json.bare(inner)
       other => other
     }
     match bare {

@@ -429,13 +429,17 @@ fn struct_impls(s: &StructDecl, packages: &Packages) -> Result<Vec<Item>, Compil
                     .zip(&keys)
                     .map(|(f, k)| format!("(\"{k}\", json.field_shape(fn(x: {ty}) {{ x.{f} }}))"))
                     .collect();
-                let shape = format!(
-                    "\n  fn shape(of: Option[{ty}]) -> json.Shape = json.Fields(fn() -> Array[(String, json.Shape)] {{ {} }})",
+                let fields_shape = format!(
+                    "json.Fields(fn() -> Array[(String, json.Shape)] {{ {} }})",
                     if shapes.is_empty() {
                         "[]".to_string()
                     } else {
                         format!("[{}]", shapes.join(", "))
                     }
+                );
+                let shape = format!(
+                    "\n  fn shape(of: Option[{ty}]) -> json.Shape = {}",
+                    named_shape(&s.name, s.generics.is_empty(), &fields_shape)
                 );
                 if !strict {
                     return format!(
@@ -568,7 +572,7 @@ pub fn for_enum(e: &EnumDecl, packages: &Packages) -> Result<Vec<Item>, CompileE
         |name, ty| match name {
             "Args" => command.clone().unwrap_or_default(),
             "Json" if newtype => newtype_json(&e.variants[0].name, ty),
-            "Json" => enum_json(e, &names, ty),
+            "Json" => enum_json(e, &names, ty) + &enum_shape(e, &names, ty),
             "Eq" => {
                 let mut arms = String::new();
                 for &(v, n) in &variants {
@@ -740,6 +744,74 @@ fn enum_json(e: &EnumDecl, names: &[String], ty: &str) -> String {
     format!(
         "fn to_json(self) -> json.Value = match self {{\n{write}  }}\n  fn from_json(v: json.Value) -> Result[{ty}, json.Error] {{\n    let name: String = {name}\n{read}    {unknown}(\"{}\", name: name){close}\n  }}",
         one_of(names)
+    )
+}
+
+/// A type's shape in its name (`json.Named`), so that what is made of it
+/// can say where it holds itself; a generic type's name is not one type's.
+fn named_shape(name: &str, concrete: bool, shape: &str) -> String {
+    if concrete {
+        format!("json.Named(\"{name}\", {shape})")
+    } else {
+        shape.to_string()
+    }
+}
+
+/// What an enum's JSON is made of: one of its names, or for one with values,
+/// `{"type": name}` with what each variant holds as `"value"`. A value is
+/// found by a `match`, whose type is what the variant holds.
+fn enum_shape(e: &EnumDecl, names: &[String], ty: &str) -> String {
+    let plain = e.variants.iter().all(|v| v.fields.is_empty());
+    let all = if plain {
+        let keys: Vec<String> = names
+            .iter()
+            .map(|k| format!("\"{}\"", literal(k)))
+            .collect();
+        format!("json.Choice([{}])", keys.join(", "))
+    } else {
+        let only = e.variants.len() == 1;
+        let each: Vec<String> = e
+            .variants
+            .iter()
+            .zip(names)
+            .map(|(v, key)| {
+                let key = literal(key);
+                let n = v.fields.len();
+                // The shape of the variant's `i`th value.
+                let held = |i: usize| {
+                    let pats: Vec<&str> = (0..n).map(|j| if j == i { "a" } else { "_" }).collect();
+                    let other = if only { "" } else { "\n _ => None" };
+                    format!(
+                        "json.held_shape(fn(x: {ty}) {{ match x {{\n {}({}) => Some(a){other}\n }} }})",
+                        v.name,
+                        pats.join(", ")
+                    )
+                };
+                let named: Option<Vec<&str>> = v.fields.iter().map(|(f, _)| f.as_deref()).collect();
+                let value = match named {
+                    _ if n == 0 => "None".to_string(),
+                    Some(fields) => {
+                        let pairs: Vec<String> = fields
+                            .iter()
+                            .enumerate()
+                            .map(|(i, f)| format!("(\"{f}\", {})", held(i)))
+                            .collect();
+                        format!(
+                            "Some(json.Fields(fn() -> Array[(String, json.Shape)] {{ [{}] }}))",
+                            pairs.join(", ")
+                        )
+                    }
+                    None if n == 1 => format!("Some({})", held(0)),
+                    None => "Some(json.Plain)".to_string(),
+                };
+                format!("(\"{key}\", {value})")
+            })
+            .collect();
+        format!("json.Tagged([{}])", each.join(", "))
+    };
+    format!(
+        "\n  fn shape(of: Option[{ty}]) -> json.Shape = {}",
+        named_shape(&e.name, e.generics.is_empty(), &all)
     )
 }
 

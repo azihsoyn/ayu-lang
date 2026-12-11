@@ -1,0 +1,95 @@
+// The JSON Schema of a catalog of parts a model may draw a page with, and
+// what reading its answer says when it is not one of them.
+//
+//   ayu run x/jsonschema/main.ayu
+//
+// The package is `jsonschema/`, for a program to import.
+import "std/json"
+import "jsonschema"
+
+enum Tone derives Json {
+  Calm
+  Loud
+}
+
+@json(strict)
+struct Field derives Json {
+  label: String
+  hint: Option[String]
+}
+
+// What a model may draw: these and nothing else.
+enum Widget derives Json {
+  Note(body: String, tone: Tone)
+  Form(fields: Array[Field], submit: String)
+  Column(children: Array[Widget])
+}
+
+// A page: the whole, an object, as OpenAI asks.
+struct Page derives Json {
+  title: String
+  root: Widget
+}
+
+// Parts without a tree of them, as Claude's strict output takes.
+enum Flat derives Json {
+  Notice(body: String, tone: Tone)
+  Ask(fields: Array[Field], submit: String)
+}
+
+fn catalog() -> json.Value = jsonschema.of_type(fn(w: Widget) -> () {})
+
+fn page() -> json.Shape = json.shape_of(fn(p: Page) -> () {})
+
+// What reading `text` as a `Widget` says: "read", or where it went wrong.
+fn reading(text: String) -> String {
+  let drawn: Result[Widget, json.Error] = json.read(text)
+  match drawn {
+    Ok(_) => "read"
+    Err(e) => e.to_string()
+  }
+}
+
+fn text_of(r: Result[json.Value, String]) -> String = match r {
+  Ok(v) => json.write(v)
+  Err(why) => why
+}
+
+pub fn main() with Stdio {
+  print(json.pretty(catalog()))
+}
+
+test "a tree of parts is one of $defs, and refers to itself" {
+  let text = json.write(catalog())
+  assert_eq(text.starts_with("{\"$ref\":\"#/$defs/Widget\",\"$defs\":{\"Widget\":{\"anyOf\":[{\"type\":\"object\",\"properties\":{\"type\":{\"type\":\"string\",\"enum\":[\"Note\"]}"), true)
+  assert_eq(text.contains("\"children\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/Widget\"}}"), true)
+  assert_eq(text.contains("\"Tone\":{\"type\":\"string\",\"enum\":[\"Calm\",\"Loud\"]}"), true)
+  assert_eq(text.contains("\"Field\":{\"type\":\"object\",\"properties\":{\"label\":{\"type\":\"string\"},\"hint\":{\"anyOf\":[{\"type\":\"string\"},{\"type\":\"null\"}]}},\"required\":[\"label\"],\"additionalProperties\":false}"), true)
+}
+
+test "what the model makes up is an error that says where" {
+  assert_eq(reading("{\"type\": \"Column\", \"value\": {\"children\": [{\"type\": \"Note\", \"value\": {\"body\": \"Hi\", \"tone\": \"Calm\"}}]}}"), "read")
+  assert_eq(reading("{\"type\": \"Carousel\"}"), "type: expected \"Note\", \"Form\" or \"Column\", found another String")
+  assert_eq(reading("{\"type\": \"Note\", \"value\": {\"body\": \"Hi\", \"tone\": \"Shout\"}}"), "value.tone: expected \"Calm\" or \"Loud\", found another String")
+  assert_eq(reading("{\"type\": \"Form\", \"value\": {\"fields\": [{\"label\": \"Name\", \"colour\": \"red\"}], \"submit\": \"Go\"}}"), "value.fields[0].colour: not a field of Field")
+}
+
+test "OpenAI: an object as the whole, every field required" {
+  assert_eq(text_of(jsonschema.openai(json.shape_of(fn(w: Widget) -> () {}))), "OpenAI's Structured Outputs take an object as the whole: put the value in a field of a struct")
+  let text = text_of(jsonschema.openai(page()))
+  assert_eq(text.starts_with("{\"type\":\"object\",\"properties\":{\"title\":{\"type\":\"string\"},\"root\":{\"$ref\":\"#/$defs/Widget\"}}"), true)
+  assert_eq(text.contains("\"required\":[\"label\",\"hint\"]"), true)
+}
+
+test "Claude: no tree, fields that may be left out" {
+  assert_eq(text_of(jsonschema.claude(json.shape_of(fn(w: Widget) -> () {}))), "Claude's structured outputs take no type that holds itself, as Widget does")
+  let text = text_of(jsonschema.claude(json.shape_of(fn(f: Flat) -> () {})))
+  assert_eq(text.contains("\"required\":[\"label\"]"), true)
+  assert_eq(text.starts_with("{\"anyOf\":["), true)
+}
+
+test "Gemini: a tree, every field required" {
+  let text = text_of(jsonschema.gemini(json.shape_of(fn(w: Widget) -> () {})))
+  assert_eq(text.contains("\"items\":{\"$ref\":\"#/$defs/Widget\"}"), true)
+  assert_eq(text.contains("\"required\":[\"label\",\"hint\"]"), true)
+}

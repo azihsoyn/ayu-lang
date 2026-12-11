@@ -1,0 +1,203 @@
+// JSON Schemas of Ayu types, made from what `derives Json` says a type is
+// made of (`json.Shape`): for a model asked to write a value of the type (a
+// structured output, or the parts a generated page may use), whose answer
+// is then read with `json.read`.
+//
+// JSON Schema has many versions, and each model's API takes a part of one,
+// so this is not a standard package. `of` writes draft 2020-12 in the part
+// the APIs share; `openai`, `claude` and `gemini` fit what each one's strict
+// (constrained) output takes, or say why the type cannot be written so.
+import "std/json"
+
+// What one API takes of JSON Schema.
+struct Dialect {
+  // Every field in `required`, a field of `Option` as one that may be null.
+  all_required: Bool
+  // A type that holds itself.
+  recursion: Bool
+  // The whole a value of something other than an object.
+  any_root: Bool
+  name: String
+}
+
+// The schema of what reads as `shape`, draft 2020-12. Each type of the
+// program is one of `$defs`, so a tree of them refers to itself; an object
+// takes no keys but its fields; a field of `Option` is not required. An
+// enum's variants are `anyOf`, not `oneOf` (their names tell them apart, and
+// not every API takes `oneOf`), and a name is an `enum` of one.
+pub fn of(shape: json.Shape) -> json.Value =
+  match written(shape, Dialect { all_required: false, recursion: true, any_root: true, name: "" }) {
+    Ok(v) => v
+    Err(_) => json.Object([])
+  }
+
+// The schema of `T`, named as `json.shape_of` names it:
+// `jsonschema.of_type(fn(x: Card) -> () {})`.
+pub fn of_type[T: json.FromJson](witness: fn(T) -> ()) -> json.Value = of(json.shape_of(witness))
+
+// For OpenAI's Structured Outputs (`strict: true`): every field required, a
+// field of `Option` as `anyOf` it and null, and the whole an object (a
+// struct: an enum goes in a field of one).
+pub fn openai(shape: json.Shape) -> Result[json.Value, String] =
+  written(shape, Dialect { all_required: true, recursion: true, any_root: false, name: "OpenAI's Structured Outputs" })
+
+// For Claude's structured outputs and strict tools: no type that holds
+// itself. (A request takes at most 24 fields that are not required and 16
+// unions in all its schemas, which one schema does not know.)
+pub fn claude(shape: json.Shape) -> Result[json.Value, String] =
+  written(shape, Dialect { all_required: false, recursion: false, any_root: true, name: "Claude's structured outputs" })
+
+// For Gemini's `responseJsonSchema`, whose guide asks for fields that are
+// required and may be null rather than fields left out.
+pub fn gemini(shape: json.Shape) -> Result[json.Value, String] =
+  written(shape, Dialect { all_required: true, recursion: true, any_root: true, name: "Gemini" })
+
+fn written(shape: json.Shape, d: Dialect) -> Result[json.Value, String] {
+  let w = schema_in(shape, d, Made { defs: [], recursive: "" })
+  if !d.recursion && w.1.recursive != "" {
+    return Err("${d.name} take no type that holds itself, as ${w.1.recursive} does")
+  }
+  // For an API, the whole is the type itself, not a reference to it.
+  let whole = match (reference(w.0), d.name != "") {
+    (Some(r), true) => match w.1.defs.find(fn(e: (String, json.Value)) -> Bool { "#/$defs/${e.0}" == r }) {
+      Some(e) => e.1
+      None => w.0
+    }
+    _ => w.0
+  }
+  let root = match whole {
+    json.Object(pairs) => pairs
+    _ => []
+  }
+  if !d.any_root && !is_object(json.bare(shape)) {
+    return Err("${d.name} take an object as the whole: put the value in a field of a struct")
+  }
+  Ok(if w.1.defs.is_empty() { json.Object(root) } else { json.Object(root.push(("$defs", json.Object(w.1.defs)))) })
+}
+
+// The type a schema refers to, if it is only a `$ref`.
+fn reference(v: json.Value) -> Option[String] = match v {
+  json.Object(pairs) => if pairs.len() == 1 {
+    match pairs.get(0) {
+      Some((k, json.String(r))) => if k == "$ref" { Some(r) } else { None }
+      _ => None
+    }
+  } else {
+    None
+  }
+  _ => None
+}
+
+fn is_object(shape: json.Shape) -> Bool = match shape {
+  json.Fields(_) => true
+  _ => false
+}
+
+// What is made so far: the types of `$defs` (null while one is being
+// made), and a type found inside itself.
+struct Made {
+  defs: Array[(String, json.Value)]
+  recursive: String
+}
+
+fn kind(name: String) -> json.Value = json.Object([("type", json.String(name))])
+
+fn nullable(s: json.Value) -> json.Value = json.Object([("anyOf", json.Array([s, kind("null")]))])
+
+fn closed(props: Array[(String, json.Value)], required: Array[String]) -> json.Value {
+  var names: Array[json.Value] = []
+  for r in required {
+    names = names.push(json.String(r))
+  }
+  json.Object([("type", json.String("object")), ("properties", json.Object(props)), ("required", json.Array(names)), ("additionalProperties", json.Bool(false))])
+}
+
+fn schema_in(shape: json.Shape, d: Dialect, made0: Made) -> (json.Value, Made) {
+  var made = made0
+  let one = match shape {
+    json.Plain => json.Object([])
+    json.Text => kind("string")
+    json.Whole => kind("integer")
+    json.Number => kind("number")
+    json.Truth => kind("boolean")
+    json.Hidden(inner) => return schema_in(inner, d, made)
+    json.Maybe(inner) => {
+      let (s, m) = schema_in(inner, d, made)
+      made = m
+      nullable(s)
+    }
+    json.Items(inner) => {
+      let (s, m) = schema_in(inner, d, made)
+      made = m
+      json.Object([("type", json.String("array")), ("items", s)])
+    }
+    json.Choice(names) => {
+      var all: Array[json.Value] = []
+      for n in names {
+        all = all.push(json.String(n))
+      }
+      json.Object([("type", json.String("string")), ("enum", json.Array(all))])
+    }
+    json.Named(name, inner) => {
+      var known: Option[json.Value] = None
+      for e in made.defs {
+        if e.0 == name {
+          known = Some(e.1)
+        }
+      }
+      match known {
+        // Being made: the type is inside itself.
+        Some(json.Null) => {
+          if made.recursive == "" {
+            made = Made { defs: made.defs, recursive: name }
+          }
+        }
+        Some(_) => {}
+        None => {
+          made = Made { defs: made.defs.push((name, json.Null)), recursive: made.recursive }
+          let (s, m) = schema_in(inner, d, made)
+          var out: Array[(String, json.Value)] = []
+          for e in m.defs {
+            out = out.push(if e.0 == name { (name, s) } else { e })
+          }
+          made = Made { defs: out, recursive: m.recursive }
+        }
+      }
+      json.Object([("$ref", json.String("#/$defs/${name}"))])
+    }
+    json.Fields(fields) => {
+      var props: Array[(String, json.Value)] = []
+      var required: Array[String] = []
+      for f in fields() {
+        let (s, m) = schema_in(f.1, d, made)
+        made = m
+        props = props.push((f.0, s))
+        match f.1 {
+          json.Maybe(_) => if d.all_required {
+            required = required.push(f.0)
+          }
+          _ => {
+            required = required.push(f.0)
+          }
+        }
+      }
+      closed(props, required)
+    }
+    json.Tagged(variants) => {
+      var each: Array[json.Value] = []
+      for v in variants {
+        let tag = ("type", json.Object([("type", json.String("string")), ("enum", json.Array([json.String(v.0)]))]))
+        each = each.push(match v.1 {
+          Some(held) => {
+            let (s, m) = schema_in(held, d, made)
+            made = m
+            closed([tag, ("value", s)], ["type", "value"])
+          }
+          None => closed([tag], ["type"])
+        })
+      }
+      json.Object([("anyOf", json.Array(each))])
+    }
+  }
+  (one, made)
+}

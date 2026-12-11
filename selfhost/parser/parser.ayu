@@ -194,7 +194,57 @@ fn fail[T](s: Span, message: String) -> Result[T, ParseError] =
   Err(ParseError { line: s.line, col: s.col, message: message })
 
 fn unexpected[T](c: Cx, i: Int, what: String) -> Result[T, ParseError] =
-  fail(span(c, i), "expected ${what}, found ${found(c, i)}")
+  fail(span(c, i), "expected ${what}, found ${found(c, i)}${hint(c, i, what)}")
+
+// What was likely meant, for a mistake that other languages make natural:
+// `xs[0]`, `x += 1`, `p.x = 2`, `0xff`, a header's clauses out of order, a
+// struct literal in the head of an `if`.
+fn hint(c: Cx, i: Int, what: String) -> String {
+  let text = fn(back: Int) -> String {
+    if i - back < 0 {
+      ""
+    } else {
+      let t = c.ts.at(i - back)
+      c.src.substring(t.start, t.end)
+    }
+  }
+  let first = fn(t: String) -> Int { t.to_bytes().get(0).unwrap_or(0) }
+  let name = fn(t: String) -> Bool { (first(t) >= 97 && first(t) <= 122) || first(t) == 95 }
+  let upper = fn(t: String) -> Bool { first(t) >= 65 && first(t) <= 90 }
+  let touching = i > 0 && c.ts.at(i - 1).end == c.ts.at(i).start
+  let prev = text(1)
+  let arith = prev == "+" || prev == "-" || prev == "*" || prev == "/" || prev == "%"
+  match tok(c, i) {
+    lexer.Punct("[") => if touching && (name(prev) || prev == ")" || prev == "]" || prev.ends_with("\"")) {
+      "; Ayu has no `[]` indexing: write `xs.at(i)` (its index checked) or `xs.get(i)` (an `Option`)"
+    } else {
+      ""
+    },
+    lexer.Punct("=") => if touching && arith {
+      "; Ayu has no `${prev}=`: write `x = x ${prev} y`"
+    } else if name(prev) && text(2) == "." {
+      "; a field is not assigned on its own: make a new value of the struct, with the field changed"
+    } else {
+      ""
+    },
+    lexer.Lower(w) => if touching && prev == "0" && (w.starts_with("x") || w.starts_with("b") || w.starts_with("o")) {
+      "; Ayu has no hexadecimal, binary or octal literals yet: write the number in decimal"
+    } else {
+      ""
+    },
+    lexer.Keyword("with") => if what == "'{'" {
+      "; `with` comes before `requires` and `ensures`"
+    } else {
+      ""
+    },
+    lexer.Punct(":") => if name(prev) && text(2) == "{" && upper(text(3)) {
+      "; a struct literal in the head of an `if`, `while`, `for` or `match` goes in parentheses: `(P { x: 1 })`"
+    } else {
+      ""
+    },
+    _ => "",
+  }
+}
 
 // The token at `i` as an error message shows it.
 fn found(c: Cx, i: Int) -> String = match tok(c, i) {
@@ -219,12 +269,64 @@ fn expect_kw(c: Cx, i: Int, k: String, what: String) -> Result[Int, ParseError] 
 
 fn lower(c: Cx, i: Int, what: String) -> Result[(String, Int), ParseError] = match tok(c, i) {
   lexer.Lower(name) => Ok((name, i + 1)),
+  // The case is the kind of name (SPEC §3).
+  lexer.Upper(name) => fail(span(c, i), "expected ${what}, found ${found(c, i)}${hint(c, i, what)}; this name starts with a lower-case letter, and is written in snake_case: `${snake_case(name)}`"),
   _ => unexpected(c, i, what),
 }
 
 fn upper(c: Cx, i: Int, what: String) -> Result[(String, Int), ParseError] = match tok(c, i) {
   lexer.Upper(name) => Ok((name, i + 1)),
+  // The case is the kind of name (SPEC §3).
+  lexer.Lower(name) => fail(span(c, i), "expected ${what}, found ${found(c, i)}${hint(c, i, what)}; this name starts with an upper-case letter, and is written in UpperCamelCase: `${upper_camel_case(name)}`"),
   _ => unexpected(c, i, what),
+}
+
+fn is_upper_byte(b: Int) -> Bool = b >= 65 && b <= 90
+
+fn is_lower_or_digit(b: Int) -> Bool = (b >= 97 && b <= 122) || (b >= 48 && b <= 57)
+
+// `MyField` as `my_field`, `HTTPServer` as `http_server`.
+fn snake_case(name: String) -> String {
+  let b = name.to_bytes()
+  var out = Bytes.new()
+  var i = 0
+  while i < b.len() {
+    let ch = b.at(i)
+    if is_upper_byte(ch) {
+      // A new word: after a lower-case letter or a digit, or before one in a
+      // run of capitals (`HTTPServer`).
+      let after_lower = i > 0 && is_lower_or_digit(b.at(i - 1))
+      let next = b.get(i + 1).unwrap_or(0)
+      let ends_run = i > 0 && is_upper_byte(b.at(i - 1)) && next >= 97 && next <= 122
+      if after_lower || ends_run {
+        out = out.push(95)
+      }
+      out = out.push(ch + 32)
+    } else {
+      out = out.push(ch)
+    }
+    i = i + 1
+  }
+  out.decode_utf8().unwrap_or(name)
+}
+
+// `lower_struct` as `LowerStruct`.
+fn upper_camel_case(name: String) -> String {
+  let b = name.to_bytes()
+  var out = Bytes.new()
+  var start = true
+  var i = 0
+  while i < b.len() {
+    let ch = b.at(i)
+    if ch == 95 {
+      start = true
+    } else {
+      out = out.push(if start && ch >= 97 && ch <= 122 { ch - 32 } else { ch })
+      start = false
+    }
+    i = i + 1
+  }
+  out.decode_utf8().unwrap_or(name)
 }
 
 // A name for a new variable, which may not hide an imported package.

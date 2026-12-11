@@ -3,19 +3,19 @@
 # and x/. `cargo test --test lint` fails when it finds something else: fix a
 # new finding, or keep it here, and drop one that is fixed.
 # `AYU_BLESS=1 cargo test --test lint` writes this file; its diff is reviewed.
-selfhost/parser/derive.ayu: L0007 quadratic-loop: `len()` on a List walks all of it, on every iteration; compute it once before the loop, or use an Array
-selfhost/parser/derive.ayu: L0007 quadratic-loop: `len()` on a List walks all of it, on every iteration; compute it once before the loop, or use an Array
-src/std/toml.ayu: L0007 quadratic-loop: `len()` on a List walks all of it, on every iteration; compute it once before the loop, or use an Array
-src/std/toml.ayu: L0007 quadratic-loop: `len()` on a List walks all of it, on every iteration; compute it once before the loop, or use an Array
-src/std/toml.ayu: L0007 quadratic-loop: `len()` on a List walks all of it, on every iteration; compute it once before the loop, or use an Array
-src/std/toml.ayu: L0007 quadratic-loop: `len()` on a List walks all of it, on every iteration; compute it once before the loop, or use an Array
-src/std/yaml.ayu: L0007 quadratic-loop: `append` copies the whole List, so appending in a loop takes quadratic time; add to the front with `Cons` and `reverse()` once at the end, or `push` to an Array
-src/std/yaml.ayu: L0007 quadratic-loop: `len()` on a List walks all of it, on every iteration; compute it once before the loop, or use an Array
-src/std/yaml.ayu: L0007 quadratic-loop: `len()` on a List walks all of it, on every iteration; compute it once before the loop, or use an Array
-tour/17-derived-structs.ayu: L0010 unread-field: field 'user_id' of 'Order' is never read
-tour/23-state.ayu: L0007 quadratic-loop: `append` copies the whole List, so appending in a loop takes quadratic time; add to the front with `Cons` and `reverse()` once at the end, or `push` to an Array
-tour/23-state.ayu: L0007 quadratic-loop: `len()` on a List walks all of it, on every iteration; compute it once before the loop, or use an Array
-tour/24-database.ayu: L0003 unused-function: function 'change' is never called
-tour/24-database.ayu: L0003 unused-function: function 'find' is never called
-tour/24-database.ayu: L0003 unused-function: function 'signup_all' is never called
-tour/26-client.ayu: L0003 unused-function: function 'find' is never called
+selfhost/parser/derive.ayu: L0007 quadratic_loop: `len()` on a List walks all of it, on every iteration; compute it once before the loop, or use an Array
+selfhost/parser/derive.ayu: L0007 quadratic_loop: `len()` on a List walks all of it, on every iteration; compute it once before the loop, or use an Array
+src/std/toml.ayu: L0007 quadratic_loop: `len()` on a List walks all of it, on every iteration; compute it once before the loop, or use an Array
+src/std/toml.ayu: L0007 quadratic_loop: `len()` on a List walks all of it, on every iteration; compute it once before the loop, or use an Array
+src/std/toml.ayu: L0007 quadratic_loop: `len()` on a List walks all of it, on every iteration; compute it once before the loop, or use an Array
+src/std/toml.ayu: L0007 quadratic_loop: `len()` on a List walks all of it, on every iteration; compute it once before the loop, or use an Array
+src/std/yaml.ayu: L0007 quadratic_loop: `append` copies the whole List, so appending in a loop takes quadratic time; add to the front with `Cons` and `reverse()` once at the end, or `push` to an Array
+src/std/yaml.ayu: L0007 quadratic_loop: `len()` on a List walks all of it, on every iteration; compute it once before the loop, or use an Array
+src/std/yaml.ayu: L0007 quadratic_loop: `len()` on a List walks all of it, on every iteration; compute it once before the loop, or use an Array
+tour/17-derived-structs.ayu: L0010 unread_field: field 'user_id' of 'Order' is never read
+tour/23-state.ayu: L0007 quadratic_loop: `append` copies the whole List, so appending in a loop takes quadratic time; add to the front with `Cons` and `reverse()` once at the end, or `push` to an Array
+tour/23-state.ayu: L0007 quadratic_loop: `len()` on a List walks all of it, on every iteration; compute it once before the loop, or use an Array
+tour/24-database.ayu: L0003 unused_function: function 'change' is never called
+tour/24-database.ayu: L0003 unused_function: function 'find' is never called
+tour/24-database.ayu: L0003 unused_function: function 'signup_all' is never called
+tour/26-client.ayu: L0003 unused_function: function 'find' is never called

@@ -33,6 +33,21 @@ pub(super) fn link<T: Data>(linker: &mut Linker<T>) -> Result<()> {
     linker
         .func_wrap(
             m,
+            "ecdsa_p256_verify_sha256",
+            |mut caller: Caller<'_, T>, key: i32, message: i32, sig: i32| -> i32 {
+                let memory = caller.get_export("memory");
+                let mut arg = |p: i32| read_object(&mut caller, memory.clone(), p as u32 as i64, 8);
+                let (Some(key), Some(message), Some(sig)) = (arg(key), arg(message), arg(sig))
+                else {
+                    return 0;
+                };
+                i32::from(verify_es256(&key, &message, &sig))
+            },
+        )
+        .map_err(e)?;
+    linker
+        .func_wrap(
+            m,
             "rsa_sign",
             |mut caller: Caller<'_, T>, key: i32, message: i32| -> i64 {
                 let memory = caller.get_export("memory");
@@ -80,6 +95,18 @@ pub(crate) fn verify(key: &[u8], message: &[u8], sig: &[u8]) -> bool {
     UnparsedPublicKey::new(&signature::RSA_PKCS1_2048_8192_SHA256, key)
         .verify(message, sig)
         .is_ok()
+}
+
+/// Whether `sig` (`r || s`, 64 bytes, as JWS writes it) is an ECDSA P-256
+/// SHA-256 signature (ES256) of `message` under `key`, an uncompressed SEC1
+/// point (`0x04 || x || y`, 65 bytes). Anything not well formed is false.
+pub(crate) fn verify_es256(key: &[u8], message: &[u8], sig: &[u8]) -> bool {
+    key.len() == 65
+        && key[0] == 4
+        && sig.len() == 64
+        && UnparsedPublicKey::new(&signature::ECDSA_P256_SHA256_FIXED, key)
+            .verify(message, sig)
+            .is_ok()
 }
 
 /// `message` signed with RSASSA-PKCS1-v1_5 SHA-256 under `key`: a PKCS#8

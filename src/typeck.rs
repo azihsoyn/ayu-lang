@@ -338,6 +338,12 @@ pub enum Builtin {
     /// PKCS#1 RSAPublicKey (DER, 2048 to 8192 bits). A pure function the host
     /// computes (`ayu:crypto`): no capability.
     RsaVerify,
+    /// `ecdsa_p256_verify_sha256(public_key, message, signature)`: whether
+    /// the signature (`r || s`, 64 bytes, as JWS writes it) is an ECDSA
+    /// P-256 SHA-256 one (ES256) of the message under the public key (an
+    /// uncompressed SEC1 point, 65 bytes). False for a key or a signature
+    /// that is not well formed. Pure (`ayu:crypto`): no capability.
+    EcdsaVerify,
     /// `rsa_sign(private_key, message)`: the signature's length, left for
     /// `crypto_take`, or `-1 - length` of an error (prelude only:
     /// `rsa_sign_sha256` takes the key as a `Secret`).
@@ -354,7 +360,7 @@ pub const ERROR_CAP: u32 = 512;
 pub const READ_CAP: u32 = 4096;
 
 impl Builtin {
-    pub const ALL: [Builtin; 88] = [
+    pub const ALL: [Builtin; 89] = [
         Builtin::Print,
         Builtin::PrintStr,
         Builtin::Eprint,
@@ -441,6 +447,7 @@ impl Builtin {
         Builtin::HttpWrite,
         Builtin::HttpFinish,
         Builtin::RsaVerify,
+        Builtin::EcdsaVerify,
         Builtin::RsaSign,
         Builtin::CryptoTake,
     ];
@@ -532,6 +539,7 @@ impl Builtin {
             Builtin::HttpWrite => "http_write",
             Builtin::HttpFinish => "http_finish",
             Builtin::RsaVerify => "rsa_verify_sha256",
+            Builtin::EcdsaVerify => "ecdsa_p256_verify_sha256",
             Builtin::RsaSign => "rsa_sign",
             Builtin::CryptoTake => "crypto_take",
         }
@@ -600,6 +608,7 @@ impl Builtin {
         ) || matches!(
             self,
             Builtin::RsaVerify
+                | Builtin::EcdsaVerify
                 | Builtin::RsaSign
                 | Builtin::WriteBytes
                 | Builtin::ListenOn
@@ -798,7 +807,9 @@ impl Builtin {
             Builtin::TraceSample => vec![Types::FLOAT],
             Builtin::TraceFlags | Builtin::TraceRatio => Vec::new(),
             Builtin::HttpSend | Builtin::HttpBegin => vec![Types::BYTES],
-            Builtin::RsaVerify => vec![Types::BYTES, Types::BYTES, Types::BYTES],
+            Builtin::RsaVerify | Builtin::EcdsaVerify => {
+                vec![Types::BYTES, Types::BYTES, Types::BYTES]
+            }
             Builtin::RsaSign => vec![Types::BYTES, Types::BYTES],
             Builtin::CryptoTake => vec![Types::INT],
             Builtin::HttpTake | Builtin::HttpChunk | Builtin::HttpClose | Builtin::HttpFinish => {
@@ -886,7 +897,7 @@ impl Builtin {
             | Builtin::HttpWrite
             | Builtin::HttpFinish
             | Builtin::RsaSign => Types::INT,
-            Builtin::RsaVerify => Types::BOOL,
+            Builtin::RsaVerify | Builtin::EcdsaVerify => Types::BOOL,
             Builtin::HttpTake | Builtin::FsTakeBytes | Builtin::CryptoTake => Types::BYTES,
             Builtin::FsStat
             | Builtin::FsChunk
@@ -903,7 +914,9 @@ impl Builtin {
     /// alone, so it needs no capability and a recording leaves it out.
     pub fn effect(self) -> Option<Effect> {
         match self {
-            Builtin::RsaVerify | Builtin::RsaSign | Builtin::CryptoTake => None,
+            Builtin::RsaVerify | Builtin::EcdsaVerify | Builtin::RsaSign | Builtin::CryptoTake => {
+                None
+            }
             _ => Some(self.capability()),
         }
     }

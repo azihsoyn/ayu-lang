@@ -544,7 +544,50 @@ impl Parser<'_> {
             }
             tok => describe(tok),
         };
-        CompileError::new(self.span(), format!("expected {what}, found {found}"))
+        let hint = self.hint(what);
+        CompileError::new(self.span(), format!("expected {what}, found {found}{hint}"))
+    }
+
+    /// What was likely meant, for a mistake that other languages make
+    /// natural: `xs[0]`, `x += 1`, `p.x = 2`, `0xff`, a header's clauses out
+    /// of order, a struct literal in the head of an `if`.
+    fn hint(&self, what: &str) -> String {
+        // Tokens already read gave their payloads away (`bump`): what they
+        // were is read from the source.
+        let text = |back: usize| {
+            self.pos
+                .checked_sub(back)
+                .map(|i| &self.tokens[i])
+                .map_or("", |t| &self.src[t.start..t.end])
+        };
+        let cur = &self.tokens[self.pos];
+        let touching = self.pos > 0 && self.tokens[self.pos - 1].end == cur.start;
+        let name = |t: &str| t.starts_with(|c: char| c.is_ascii_lowercase() || c == '_');
+        let upper = |t: &str| t.starts_with(|c: char| c.is_ascii_uppercase());
+        let prev = text(1);
+        match &cur.tok {
+            Tok::LBracket
+                if touching && (name(prev) || matches!(prev, ")" | "]") || prev.ends_with('"')) =>
+            {
+                "; Ayu has no `[]` indexing: write `xs.at(i)` (its index checked) or `xs.get(i)` (an `Option`)".to_string()
+            }
+            Tok::Assign if touching && matches!(prev, "+" | "-" | "*" | "/" | "%") => {
+                format!("; Ayu has no `{prev}=`: write `x = x {prev} y`")
+            }
+            Tok::Assign if name(prev) && text(2) == "." => {
+                "; a field is not assigned on its own: make a new value of the struct, with the field changed".to_string()
+            }
+            Tok::Lower(w) if touching && prev == "0" && w.starts_with(['x', 'b', 'o']) => {
+                "; Ayu has no hexadecimal, binary or octal literals yet: write the number in decimal".to_string()
+            }
+            Tok::With if what == "'{'" => {
+                "; `with` comes before `requires` and `ensures`".to_string()
+            }
+            Tok::Colon if name(prev) && text(2) == "{" && upper(text(3)) => {
+                "; a struct literal in the head of an `if`, `while`, `for` or `match` goes in parentheses: `(P { x: 1 })`".to_string()
+            }
+            _ => String::new(),
+        }
     }
 
     /// Parses with `f` one level deeper, or refuses past [`MAX_NESTING`].
@@ -579,6 +622,15 @@ impl Parser<'_> {
     fn lower(&mut self, what: &str) -> PResult<(String, Span)> {
         match self.peek().clone() {
             Tok::Lower(name) => Ok((name, self.bump().span)),
+            // The case is the kind of name (SPEC §3).
+            Tok::Upper(name) => {
+                let mut e = self.unexpected(what);
+                e.message += &format!(
+                    "; this name starts with a lower-case letter, and is written in snake_case: `{}`",
+                    snake_case(&name)
+                );
+                Err(e)
+            }
             _ => Err(self.unexpected(what)),
         }
     }
@@ -696,6 +748,15 @@ impl Parser<'_> {
     fn upper(&mut self, what: &str) -> PResult<(String, Span)> {
         match self.peek().clone() {
             Tok::Upper(name) => Ok((name, self.bump().span)),
+            // The case is the kind of name (SPEC §3).
+            Tok::Lower(name) => {
+                let mut e = self.unexpected(what);
+                e.message += &format!(
+                    "; this name starts with an upper-case letter, and is written in UpperCamelCase: `{}`",
+                    upper_camel_case(&name)
+                );
+                Err(e)
+            }
             _ => Err(self.unexpected(what)),
         }
     }
@@ -3482,6 +3543,43 @@ fn describe(tok: &Tok) -> String {
             None => format!("{other:?}"),
         },
     }
+}
+
+/// `MyField` as `my_field`, `HTTPServer` as `http_server`.
+fn snake_case(name: &str) -> String {
+    let chars: Vec<char> = name.chars().collect();
+    let mut out = String::new();
+    for (i, &c) in chars.iter().enumerate() {
+        if c.is_ascii_uppercase() {
+            // A new word: after a lower-case letter or a digit, or before
+            // one in a run of capitals (`HTTPServer`).
+            let after_lower =
+                i > 0 && (chars[i - 1].is_ascii_lowercase() || chars[i - 1].is_ascii_digit());
+            let ends_run = i > 0
+                && chars[i - 1].is_ascii_uppercase()
+                && chars.get(i + 1).is_some_and(|n| n.is_ascii_lowercase());
+            if after_lower || ends_run {
+                out.push('_');
+            }
+            out.push(c.to_ascii_lowercase());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// `lower_struct` as `LowerStruct`.
+fn upper_camel_case(name: &str) -> String {
+    name.split('_')
+        .filter(|w| !w.is_empty())
+        .map(|w| {
+            let mut cs = w.chars();
+            cs.next()
+                .map(|c| c.to_ascii_uppercase().to_string() + cs.as_str())
+                .unwrap_or_default()
+        })
+        .collect()
 }
 
 /// How a keyword or punctuation token is written.

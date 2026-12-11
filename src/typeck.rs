@@ -1649,6 +1649,10 @@ pub enum TExprKind {
     /// function that says `Log` (SPEC §6.1). A task's own, which `spawn`
     /// passes on.
     LogLevel,
+    /// `tz_data()` (prelude only): the time zones the program carries, in
+    /// `src/tzdata/zones.bin`'s form, which the compiler writes into the
+    /// module (`crate::tzdata`).
+    TzData,
     /// Fails with `site` unless `cond` holds. `values` are reported with the
     /// failure (the two sides of `assert_eq`).
     Assert {
@@ -2637,6 +2641,7 @@ pub fn builtin_names() -> Vec<&'static str> {
             "cancelled",
             "hash_seed",
             "log_level",
+            "tz_data",
         ])
         // Not names a program could write (`school(deadline:)`).
         .filter(|n| n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
@@ -3858,6 +3863,7 @@ pub fn for_each_child(e: &mut TExpr, f: &mut dyn FnMut(&mut TExpr)) {
         | TExprKind::DebugOutput
         | TExprKind::HashSeed
         | TExprKind::LogLevel
+        | TExprKind::TzData
         | TExprKind::Hole(_) => {}
         TExprKind::SetLocal(_, x)
         | TExprKind::Unary(_, x)
@@ -3984,6 +3990,7 @@ pub fn for_each_child_ref<'a>(e: &'a TExpr, f: &mut dyn FnMut(&'a TExpr)) {
         | TExprKind::DebugOutput
         | TExprKind::HashSeed
         | TExprKind::LogLevel
+        | TExprKind::TzData
         | TExprKind::Hole(_) => {}
         TExprKind::SetLocal(_, x)
         | TExprKind::Unary(_, x)
@@ -8706,6 +8713,15 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     }
                     self.args(name, &[], args, span)?;
                     (TExprKind::HashSeed, Types::INT)
+                } else if name == "tz_data" {
+                    if !self.decl.prelude {
+                        return self.err(
+                            span,
+                            "'tz_data' is the prelude's: `Zone.named` and `Zone.find` read the time zones the program carries",
+                        );
+                    }
+                    self.args(name, &[], args, span)?;
+                    (TExprKind::TzData, Types::BYTES)
                 } else {
                     // The names before the time types (SPEC §4).
                     let renamed = match name.as_str() {

@@ -1,6 +1,6 @@
 # tools/tzdata
 
-Writes `src/tzdata/zones.bin` and `src/tzdata/VERSION`. Together they are the time zones Ayu bundles *(planned: the prelude does not read them yet)*, taken from the [IANA Time Zone Database](https://www.iana.org/time-zones). Run it from the repository's root:
+Writes `src/tzdata/zones.bin` and `src/tzdata/VERSION`. Together they are the time zones Ayu bundles (SPEC §4, "Time zones"; the compiler writes the zones a program can use into its module, and the prelude reads them there, `src/prelude/27-zone.ayu`), taken from the [IANA Time Zone Database](https://www.iana.org/time-zones). Run it from the repository's root:
 
 ```sh
 cargo run -p ayu-tzdata

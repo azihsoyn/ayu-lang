@@ -71,6 +71,7 @@ pub mod tls;
 pub mod trace;
 pub mod typeck;
 pub mod types;
+pub mod tzdata;
 pub mod verify;
 pub mod web;
 pub mod why;
@@ -324,6 +325,7 @@ fn check_program_with(
         }
     }
     phase("linear types", || linear::check(&program, &typed))?;
+    phase("time zones", || tzdata::check(&typed))?;
     before(&mut typed);
     phase("perceus", || perceus::optimize(&mut typed));
     Ok(typed)

@@ -910,7 +910,38 @@ fn timed(start: Instant) -> String with Clock {
     `dt.in_utc()`, and `t.utc_date_time()` back. It shows as `2026-12-31T09:00:00`,
     with as many digits of the second as it needs.
   - Both have `Eq`, `Ord` and `Hash`, and their JSON is the string they show as.
-- *(later)* Time zones (with tzdata kept as data that never changes) and other formats.
+- **Time zones.** A `Zone` is the rules of a place's clocks: an IANA zone
+  (`Zone.named("Asia/Tokyo")`), `Zone.utc()`, or one offset all year
+  (`Zone.offset(Duration.h(9))`, named `+09:00`). A `Zoned` is a `Time` seen in a
+  `Zone`.
+  - The zones come from the IANA database the compiler bundles (`src/tzdata`, release
+    `2026f`, which `ayu version` prints), never from the host's: a program says the same
+    offset on every machine, and in a replay. A newer compiler may say another for a zone
+    whose rules changed.
+  - A program carries only the zones it can use, which the compiler writes into the
+    module. The name given to `Zone.named` must be a literal that the database has: a
+    variable is an error that points to `Zone.find`, and an unknown name is one, with the
+    name it differs from only in case (`"asia/tokyo"`: did you mean `"Asia/Tokyo"`?).
+    `Zone.find(name) -> Option[Zone]` takes a name known when the program runs (an IANA
+    name, `"UTC"`, or `"+05:30"`), and a program that can call it carries every zone,
+    about 100 kB. One that uses no zone carries none.
+  - `z.name()`, `z.offset_at(t)`, `z.at(t)` (a `Zoned`), and `z.start_of(d)`, the first
+    moment of a `Date` there (a day that a change skips starts later).
+  - `z.time_of(dt)` is the moment its clocks read a `DateTime`, as Temporal's
+    "compatible": a reading the clocks skip (02:30, when they go from 02:00 to 03:00) is
+    read with the offset before the change, so an hour later (03:30); one they show
+    twice is the earlier. `z.resolve(dt)` tells the cases apart: `Exact(t)`,
+    `Skipped(earlier, later)` or `Repeated(earlier, later)`, a `Local`.
+  - A `Zoned` has `time()`, `zone()`, `offset()`, `date_time()`, `date()` and the parts
+    as a `DateTime` has them. `zd.add(d)` is a length of time later; `zd.add_days(n)`
+    and `zd.add_months(n)` keep the reading of the clocks, read as `time_of` does, so a
+    day of 23 or 25 hours keeps the time of day. It shows as RFC 9557,
+    `2026-12-11T18:00:00+09:00[Asia/Tokyo]`, and `Zoned.parse` reads that form,
+    refusing an offset that disagrees with the zone at that moment (it calls
+    `Zone.find`). Two are equal when the moment and the zone are; it has no order, so
+    sort by `time()`.
+  - Zone abbreviations (`JST`, `CST`) are not kept: one names several zones.
+- *(later)* `Zone.local()`, the host's zone, and other formats.
 
 *(later)* Type aliases:
 
@@ -2459,8 +2490,8 @@ exported from the Wasm module (§9).
 
 The compiler implements some functions itself: those of the capabilities (§6.1), `assert`
 and `assert_eq` (§12.2), `chan` and `cancelled` (§8), the ones beneath the prelude's
-functions (`fs_read` beneath `read_file`), and `hash_seed`, which only the prelude may
-call (§4, "The hash seed"). A function of the program may not have one of
+functions (`fs_read` beneath `read_file`), and `hash_seed` and `tz_data`, which only the
+prelude may call (§4, "The hash seed" and "Time zones"). A function of the program may not have one of
 their names (`'read' is a builtin function`), though a method may. The names, which
 `cargo test --test docs` checks against the compiler:
 
@@ -2476,7 +2507,7 @@ is_open listen listen_on log_level log_write monotonic_ns now_ns port print proc
 random_bits read read_bytes rsa_sign rsa_verify_sha256 secure_bits set_deadline
 signal_cancel_on_stop signal_close signal_listen signal_next sleep stdin_read stdin_take
 stdio_is_terminal tls_accept trace_enable trace_flags trace_ratio trace_sample
-unique_now_ns write write_bytes
+tz_data unique_now_ns write write_bytes
 ```
 
 ## 7. Contracts and proofs

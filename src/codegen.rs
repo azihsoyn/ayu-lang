@@ -811,7 +811,9 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             });
         }
     }
-    let strings = Strings::collect(program, &live, &idle);
+    // The time zones the program can read (`tz_data()`), if any.
+    let zones = crate::tzdata::selected(program, &live).map(|w| crate::tzdata::subset(&w));
+    let strings = Strings::collect(program, &live, &idle, zones.as_deref());
     let used_sites = std::cell::RefCell::new(HashSet::new());
     let str_base = alloc_index + 1 + helper_count;
     let str_count = if strings.used {
@@ -8146,6 +8148,9 @@ impl Ctx<'_> {
                 s.global_get(self.log_global.expect("the module has the log level"))
                     .i64_extend_i32_s();
             }
+            TExprKind::TzData => {
+                s.i32_const(self.strings.zones.expect("the module carries its zones") as i32);
+            }
             TExprKind::Cancelled(idle) => {
                 if self.threaded {
                     // A loop that only checks `cancelled()` must let the
@@ -10074,6 +10079,7 @@ fn uses_builtin(e: &TExpr, b: Builtin) -> bool {
         | TExprKind::DebugOutput
         | TExprKind::HashSeed
         | TExprKind::LogLevel
+        | TExprKind::TzData
         | TExprKind::Hole(_) => false,
         TExprKind::SetLocal(_, x)
         | TExprKind::Unary(_, x)
@@ -10275,10 +10281,17 @@ struct Strings {
     failures: Option<u32>,
     /// The number of sites in that table.
     failure_count: u32,
+    /// The address of the time zones the program carries (`tz_data()`).
+    zones: Option<u32>,
 }
 
 impl Strings {
-    fn collect(program: &TProgram, live: &[bool], idle: &HashSet<u32>) -> Strings {
+    fn collect(
+        program: &TProgram,
+        live: &[bool],
+        idle: &HashSet<u32>,
+        zones: Option<&[u8]>,
+    ) -> Strings {
         let mut texts: Vec<String> = Vec::new();
         let mut used = false;
         let mut tags: std::collections::BTreeSet<Option<i32>> = Default::default();
@@ -10429,8 +10442,24 @@ impl Strings {
                 data.push(0);
             }
         }
+        // The time zones, as a static `Bytes`: the size, a negative count,
+        // then the array (length, capacity, the bytes).
+        let zones = zones.map(|z| {
+            let size = (ARR_SLOTS as usize + z.len()).next_multiple_of(8) as u32;
+            data.extend_from_slice(&size.to_le_bytes());
+            data.extend_from_slice(&(-1i32).to_le_bytes());
+            let at = STATIC_START + data.len() as u32;
+            data.extend_from_slice(&(z.len() as u32).to_le_bytes());
+            data.extend_from_slice(&(z.len() as u32).to_le_bytes());
+            data.extend_from_slice(z);
+            while data.len() % 8 != 0 {
+                data.push(0);
+            }
+            at
+        });
         let heap_start = (STATIC_START as usize + data.len()) as i32;
         Strings {
+            zones,
             tables,
             used,
             addrs,

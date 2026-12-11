@@ -1,7 +1,7 @@
 # The checks of std/sjis that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "ce7997bd6c52ee04"
+hash = "45b39ad4e7e20f66"
 prelude = [
   "Map.get",
   "Map.insert",

@@ -1,0 +1,410 @@
+// ------------------------------------------------------------------- zone
+//
+// `Zone`, the rules of a place's clocks: an IANA zone (`Asia/Tokyo`) or one
+// offset from UTC all year (`+09:00`). `Zoned`, a `Time` with its `Zone`.
+//
+// The zones come from the IANA database the compiler bundles
+// (`src/tzdata`), never from the host's, so a program says the same on
+// every machine and in a replay. The compiler writes into the program only
+// the zones it can use (`tz_data()`): each `Zone.named("Asia/Tokyo")`, whose
+// name must be a literal that the database has; all of them if it can call
+// `Zone.find`, whose name is known only when it runs.
+
+pub opaque struct Zone {
+  name: String
+  // Each offset from UTC the zone had, in seconds.
+  offsets: Array[Int]
+  // The offset before the first change, as an index into `offsets`.
+  initial: Int
+  // Each change: its moment in Unix seconds, ascending, and the offset
+  // from then on.
+  at: Array[Int]
+  to: Array[Int]
+  // What holds after the last change: 0, the last offset stays; 1, the
+  // offset `rule[0]`; 2, standard time `rule[0]` and daylight saving time
+  // `rule[1]`, from `rule[2..7]` to `rule[7..12]` (each a kind of day, its
+  // three numbers and a time of day, as `zone_when` reads them).
+  rule_kind: Int
+  rule: Array[Int]
+}
+
+impl Zone {
+  // The zone the database has under `name`, which must be written as a
+  // literal (the compiler checks it, and carries that zone alone):
+  // `Zone.named("Asia/Tokyo")`.
+  fn named(name: String) -> Zone = match zone_lookup(name) {
+    Some(z) => z
+    // The compiler made sure the program carries it.
+    None => Zone.utc()
+  }
+
+  // The zone named `name` when the program runs: an IANA name
+  // (`"Europe/Paris"`), `"UTC"`, or an offset (`"+05:30"`). A program that
+  // calls it carries every zone, about 100 kB.
+  fn find(name: String) -> Option[Zone] =
+    if name.starts_with("+") || name.starts_with("-") { zone_parse_offset(name) } else { zone_lookup(name) }
+
+  fn utc() -> Zone = zone_fixed("UTC", 0)
+
+  // One offset all year: `Zone.offset(Duration.h(9))`, named `+09:00`.
+  fn offset(d: Duration) -> Zone
+    requires d.0 % 1000000000 == 0
+    requires d.0 > -86400000000000 && d.0 < 86400000000000
+    = zone_fixed(zone_offset_text(d.0 / 1000000000), d.0 / 1000000000)
+
+  // `Asia/Tokyo`, `UTC` or `+09:00`.
+  fn name(self) -> String = self.name
+
+  // How far its clocks are ahead of UTC at `t`.
+  fn offset_at(self, t: Time) -> Duration = Duration.s(zone_offset(self, time_floor_div(t.0, 1000000000)))
+
+  // `t` on its clocks.
+  fn at(self, t: Time) -> Zoned = Zoned { time: t, zone: self }
+
+  // The moment its clocks read `dt`. A reading the clocks skip (02:30 when
+  // they go from 02:00 to 03:00) is read with the offset before the change,
+  // so it is an hour later (03:30); one they show twice (01:30 when they go
+  // back from 02:00 to 01:00) is the earlier. As Temporal's "compatible";
+  // `resolve` tells the cases apart.
+  fn time_of(self, dt: DateTime) -> Time = match self.resolve(dt) {
+    Exact(t) => t
+    Skipped(_, later) => later
+    Repeated(earlier, _) => earlier
+  }
+
+  // Whether its clocks read `dt` once, never or twice.
+  fn resolve(self, dt: DateTime) -> Local {
+    let local = time_floor_div(dt.0, 1000000000)
+    let nanos = dt.0 - local * 1000000000
+    // The offsets a day before and a day after: a zone changes at most
+    // once in two days.
+    let before = zone_offset(self, local - 86400)
+    let after = zone_offset(self, local + 86400)
+    let a = local - before
+    let b = local - after
+    let at = fn(s: Int) -> Time { Time(s * 1000000000 + nanos) }
+    if before == after {
+      return Exact(at(a))
+    }
+    let fits_a = zone_offset(self, a) == before
+    let fits_b = zone_offset(self, b) == after
+    if fits_a && fits_b {
+      if a < b { Repeated(at(a), at(b)) } else { Repeated(at(b), at(a)) }
+    } else if fits_a {
+      Exact(at(a))
+    } else if fits_b {
+      Exact(at(b))
+    } else if a < b {
+      Skipped(at(a), at(b))
+    } else {
+      Skipped(at(b), at(a))
+    }
+  }
+
+  // The first moment of `d` there: midnight, or the end of a change that
+  // skips it (some zones' days have started at 01:00).
+  fn start_of(self, d: Date) -> Time = self.time_of(d.at(0, 0))
+}
+
+impl Eq for Zone { fn eq(self, other: Zone) -> Bool = self.name == other.name }
+
+impl Show for Zone { fn to_string(self) -> String = self.name }
+
+// A reading of a zone's clocks (`z.resolve(dt)`): the one moment it is, a
+// reading the clocks skip, with the moment it would be read with the offset
+// after the change and with the one before, or a reading they show twice,
+// with both moments, earlier first.
+pub enum Local derives Eq, Show {
+  Exact(Time)
+  Skipped(Time, Time)
+  Repeated(Time, Time)
+}
+
+// A moment with the zone it is seen in: what `2026-12-11T18:00:00+09:00
+// [Asia/Tokyo]` says (RFC 9557). Two are equal when both the moment and the
+// zone are. It has no order, so that a sort does not sort by accident by
+// one of them: sort by `time()`.
+pub opaque struct Zoned {
+  time: Time
+  zone: Zone
+}
+
+impl Zoned {
+  fn time(self) -> Time = self.time
+  fn zone(self) -> Zone = self.zone
+  fn offset(self) -> Duration = self.zone.offset_at(self.time)
+  // What its clocks read.
+  fn date_time(self) -> DateTime = DateTime(self.time.0 + self.offset().0)
+  fn date(self) -> Date = self.date_time().date()
+  fn year(self) -> Int = self.date_time().year()
+  fn month(self) -> Int = self.date_time().month()
+  fn day(self) -> Int = self.date_time().day()
+  fn hour(self) -> Int = self.date_time().hour()
+  fn minute(self) -> Int = self.date_time().minute()
+  fn second(self) -> Int = self.date_time().second()
+  fn nanosecond(self) -> Int = self.date_time().nanosecond()
+  fn weekday(self) -> Weekday = self.date_time().weekday()
+
+  // A length of time later: the clocks may say more or less.
+  fn add(self, d: Duration) -> Zoned = Zoned { time: self.time.add(d), zone: self.zone }
+  // The same reading of the clocks `n` days (months) on, read as
+  // `time_of` reads it: a day of 23 or 25 hours keeps the time of day.
+  fn add_days(self, n: Int) -> Zoned {
+    let dt = self.date_time()
+    let moved = DateTime(dt.0 + n * 86400000000000)
+    self.zone.at(self.zone.time_of(moved))
+  }
+  fn add_months(self, n: Int) -> Zoned = self.zone.at(self.zone.time_of(self.date_time().add_months(n)))
+
+  // RFC 9557: `2026-12-11T18:00:00+09:00[Asia/Tokyo]`. An offset that
+  // disagrees with the zone at that moment is refused, as Temporal does. A
+  // program that calls it carries every zone (`Zone.find`).
+  fn parse(text: String) -> Result[Zoned, String] {
+    let bad = Err("not a zoned time (such as \"2026-12-11T18:00:00+09:00[Asia/Tokyo]\"): \"${text}\"")
+    let open = match text.find("[") {
+      Some(i) => i
+      None => return bad
+    }
+    if !text.ends_with("]") {
+      return bad
+    }
+    let head = text.substring(0, open)
+    let name = text.substring(open + 1, text.len() - 1)
+    let t = Time.parse_rfc3339(head)?
+    let zone = match Zone.find(name) {
+      Some(z) => z
+      None => return Err("no time zone \"${name}\" in the database: \"${text}\"")
+    }
+    // The offset written: what the clock read, less the moment.
+    let local = if head.ends_with("Z") { head.substring(0, head.len() - 1) } else { head.substring(0, head.len() - 6) }
+    let written = DateTime.parse(local)?.0 - t.0
+    if written != zone.offset_at(t).0 {
+      return Err("the offset disagrees with ${name} at that moment: \"${text}\"")
+    }
+    Ok(Zoned { time: t, zone: zone })
+  }
+}
+
+impl Eq for Zoned { fn eq(self, other: Zoned) -> Bool = self.time == other.time && self.zone == other.zone }
+
+impl Show for Zoned {
+  fn to_string(self) -> String =
+    self.date_time().to_string() + zone_offset_text(self.offset().0 / 1000000000) + "[" + self.zone.name + "]"
+}
+
+fn zone_fixed(name: String, seconds: Int) -> Zone =
+  Zone { name: name, offsets: [seconds], initial: 0, at: Array.new(), to: Array.new(), rule_kind: 0, rule: Array.new() }
+
+// `+09:00`, `-03:30`, and `+00:19:32` for an offset of the 19th century.
+fn zone_offset_text(seconds: Int) -> String {
+  let sign = if seconds < 0 { "-" } else { "+" }
+  let s = if seconds < 0 { -seconds } else { seconds }
+  let hm = sign + time_pad(s / 3600, 2) + ":" + time_pad(s / 60 % 60, 2)
+  if s % 60 == 0 { hm } else { hm + ":" + time_pad(s % 60, 2) }
+}
+
+// `+09:00` or `-03:30` as a zone of one offset.
+fn zone_parse_offset(text: String) -> Option[Zone] {
+  if text.len() != 6 || text.byte_at(3) != 58 {
+    return None
+  }
+  let h = time_digits_at(text, 1, 2)
+  let m = time_digits_at(text, 4, 2)
+  if h < 0 || m < 0 || h > 23 || m > 59 {
+    return None
+  }
+  let s = (h * 60 + m) * 60
+  Some(zone_fixed(text, if text.byte_at(0) == 45 { -s } else { s }))
+}
+
+// The offset in seconds at `s`, Unix seconds.
+fn zone_offset(z: Zone, s: Int) -> Int {
+  let n = z.at.len()
+  if n == 0 || s < z.at.raw_get(0) {
+    return if n == 0 && z.rule_kind != 0 { zone_rule_offset(z, s) } else { z.offsets.raw_get(z.initial) }
+  }
+  // The last change at or before `s`.
+  var lo = 0
+  var hi = n - 1
+  while lo < hi {
+    let mid = (lo + hi + 1) / 2
+    if z.at.raw_get(mid) <= s {
+      lo = mid
+    } else {
+      hi = mid - 1
+    }
+  }
+  if lo == n - 1 && z.rule_kind != 0 { zone_rule_offset(z, s) } else { z.offsets.raw_get(z.to.raw_get(lo)) }
+}
+
+// The offset the rule after the last change gives at `s`.
+fn zone_rule_offset(z: Zone, s: Int) -> Int {
+  let std = z.rule.raw_get(0)
+  if z.rule_kind == 1 {
+    return std
+  }
+  let dst = z.rule.raw_get(1)
+  let (year, _, _) = time_civil_from_days(time_floor_div(s + std, 86400))
+  // Each change is read in the time it ends: the start in standard time,
+  // the end in daylight saving time.
+  let start = zone_when(z.rule, 2, year) - std
+  let end = zone_when(z.rule, 7, year) - dst
+  let in_dst = if start < end { start <= s && s < end } else { !(end <= s && s < start) }
+  if in_dst { dst } else { std }
+}
+
+// The local moment, in seconds since 1970-01-01T00:00:00, that the day and
+// time of day at `rule[i..i + 5]` name in `year`: `Mm.w.d` (0), `Jn` (1) or
+// `n` (2), as RFC 8536 §3.3.1 has them.
+fn zone_when(rule: Array[Int], i: Int, year: Int) -> Int {
+  let kind = rule.raw_get(i)
+  let a = rule.raw_get(i + 1)
+  let leap = time_days_in_month(year, 2) == 29
+  let jan1 = time_days_from_civil(year, 1, 1)
+  let day = if kind == 0 {
+    // Weekday `c` (0 is Sunday) of week `b` (5, the last) of month `a`.
+    let b = rule.raw_get(i + 2)
+    let c = rule.raw_get(i + 3)
+    let first = time_days_from_civil(year, a, 1)
+    // 1970-01-01 was a Thursday, day 4 from Sunday.
+    let first_weekday = time_floor_mod(first + 4, 7)
+    var d = 1 + time_floor_mod(c - first_weekday, 7) + 7 * (b - 1)
+    while d > time_days_in_month(year, a) {
+      d = d - 7
+    }
+    first + d - 1
+  } else if kind == 1 {
+    // Day `a` from 1 to 365, February 29 not counted.
+    jan1 + a - 1 + if leap && a >= 60 { 1 } else { 0 }
+  } else {
+    jan1 + a
+  }
+  day * 86400 + rule.raw_get(i + 4)
+}
+
+// The zone `name` among those the program carries.
+fn zone_lookup(name: String) -> Option[Zone] {
+  let data = tz_data()
+  let want = name.to_bytes()
+  // "AYTZ", the form, the version.
+  let (vlen, v) = zone_varint(data, 5)
+  let (count, after) = zone_varint(data, v + vlen)
+  var at = after
+  var found = -1
+  var i = 0
+  while i < count {
+    let (len, p) = zone_varint(data, at)
+    let (zone, next) = zone_varint(data, p + len)
+    if found < 0 && len == want.len() && zone_same(data, p, want) {
+      found = zone
+    }
+    at = next
+    i = i + 1
+  }
+  if found < 0 {
+    return None
+  }
+  // Past the zones before it.
+  let (_, first) = zone_varint(data, at)
+  var z = first
+  var k = 0
+  while k < found {
+    let (len, p) = zone_varint(data, z)
+    z = p + len
+    k = k + 1
+  }
+  let (_, start) = zone_varint(data, z)
+  Some(zone_read(name, data, start))
+}
+
+fn zone_same(data: Bytes, at: Int, want: Bytes) -> Bool {
+  var i = 0
+  while i < want.len() {
+    if data.raw_get(at + i) != want.raw_get(i) {
+      return false
+    }
+    i = i + 1
+  }
+  true
+}
+
+// A zone as `tools/tzdata/README.md` writes it, from `at`.
+fn zone_read(name: String, data: Bytes, at: Int) -> Zone {
+  let (types, p0) = zone_varint(data, at)
+  var p = p0
+  var offsets: Array[Int] = Array.with_capacity(types)
+  var i = 0
+  while i < types {
+    let (off, q) = zone_signed(data, p)
+    offsets = offsets.raw_push(off)
+    // `is_dst`, which nothing reads.
+    p = q + 1
+    i = i + 1
+  }
+  let (initial, p1) = zone_varint(data, p)
+  let (changes, p2) = zone_varint(data, p1)
+  p = p2
+  var at_: Array[Int] = Array.with_capacity(changes)
+  var to: Array[Int] = Array.with_capacity(changes)
+  var moment = 0
+  i = 0
+  while i < changes {
+    let (delta, q) = zone_signed(data, p)
+    let (index, r) = zone_varint(data, q)
+    moment = moment + delta
+    at_ = at_.raw_push(moment)
+    to = to.raw_push(index)
+    p = r
+    i = i + 1
+  }
+  let kind = data.raw_get(p)
+  p = p + 1
+  var rule: Array[Int] = Array.with_capacity(12)
+  if kind >= 1 {
+    let (std, q) = zone_signed(data, p)
+    rule = rule.raw_push(std)
+    p = q
+  }
+  if kind == 2 {
+    let (dst, q) = zone_signed(data, p)
+    rule = rule.raw_push(dst)
+    p = q
+    var w = 0
+    while w < 2 {
+      let day = data.raw_get(p)
+      rule = rule.raw_push(day)
+      if day == 0 {
+        rule = rule.raw_push(data.raw_get(p + 1)).raw_push(data.raw_get(p + 2)).raw_push(data.raw_get(p + 3))
+        p = p + 4
+      } else {
+        let (n, q2) = zone_varint(data, p + 1)
+        rule = rule.raw_push(n).raw_push(0).raw_push(0)
+        p = q2
+      }
+      let (time, q3) = zone_signed(data, p)
+      rule = rule.raw_push(time)
+      p = q3
+      w = w + 1
+    }
+  }
+  Zone { name: name, offsets: offsets, initial: initial, at: at_, to: to, rule_kind: kind, rule: rule }
+}
+
+// A LEB128 varint at `at`, and where what follows starts.
+fn zone_varint(data: Bytes, at: Int) -> (Int, Int) {
+  var v = 0
+  var shift = 1
+  var p = at
+  while data.raw_get(p) >= 128 {
+    v = v + (data.raw_get(p) - 128) * shift
+    shift = shift * 128
+    p = p + 1
+  }
+  (v + data.raw_get(p) * shift, p + 1)
+}
+
+// A zigzag-coded varint: 0, 1, 2, 3 are 0, -1, 1, -2.
+fn zone_signed(data: Bytes, at: Int) -> (Int, Int) {
+  let (u, p) = zone_varint(data, at)
+  (if u % 2 == 0 { u / 2 } else { -(u + 1) / 2 }, p)
+}

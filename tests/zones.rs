@@ -286,3 +286,41 @@ fn the_local_zone_is_tz_first() {
         "{host}"
     );
 }
+
+#[test]
+fn zones_and_zoned_times_are_json_strings() {
+    let got = out(r#"import "std/json"
+struct Meeting derives Json { zone: Zone, at: Zoned }
+pub fn main() with Stdio {
+  let tokyo = Zone.named("Asia/Tokyo")
+  let m = Meeting { zone: tokyo, at: tokyo.at(Time.date(2026, 12, 11).add(Duration.h(9))) }
+  let text = json.write(m)
+  print(text)
+  let back: Result[Meeting, json.Error] = json.read(text)
+  match back {
+    Ok(b) => print("${b.zone} ${b.at} ${b.at == m.at}")
+    Err(e) => print("${e}")
+  }
+  let bad: Result[Meeting, json.Error] = json.read("{\"zone\": \"Mars/Base\", \"at\": \"2026-12-11T18:00:00+09:00[Asia/Tokyo]\"}")
+  match bad {
+    Ok(_) => print("read")
+    Err(e) => print("${e}")
+  }
+  let off: Result[Meeting, json.Error] = json.read("{\"zone\": \"UTC\", \"at\": \"2026-12-11T18:00:00+08:00[Asia/Tokyo]\"}")
+  match off {
+    Ok(_) => print("read")
+    Err(e) => print("${e}")
+  }
+}
+"#);
+    assert_eq!(
+        got[0],
+        r#"{"zone":"Asia/Tokyo","at":"2026-12-11T18:00:00+09:00[Asia/Tokyo]"}"#
+    );
+    assert_eq!(
+        got[1],
+        "Asia/Tokyo 2026-12-11T18:00:00+09:00[Asia/Tokyo] true"
+    );
+    assert!(got[2].contains("no time zone \"Mars/Base\""), "{}", got[2]);
+    assert!(got[3].contains("the offset disagrees"), "{}", got[3]);
+}

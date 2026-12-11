@@ -438,8 +438,20 @@ fn resolve_type(
         None => TyUnit,
       }
       var e: List[Int] = Nil
+      var i = 0
       for n in effects {
-        e = union(e, resolve_effect(type_names, pkg, n.text, effect_params, n.span)?)
+        // `(fn() with Stdio, Int)`: the comma goes on with the list.
+        let first = n.text.to_bytes().get(0).unwrap_or(0)
+        let got = match resolve_effect(type_names, pkg, n.text, effect_params, n.span) {
+          Ok(x) => x,
+          Err(x) => if i > 0 && first >= 65 && first <= 90 {
+            return Err(TypeError { span: x.span, message: "${x.message}; after `with`, a comma goes on with the capabilities: if '${n.text}' is a type, put the fn type in parentheses, as in `(fn() -> Int with Stdio)`" })
+          } else {
+            return Err(x)
+          },
+        }
+        e = union(e, got)
+        i = i + 1
       }
       Ok(TyFn(pts, r, e))
     },

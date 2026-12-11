@@ -3,8 +3,10 @@
 //! SPEC §13.10). Without the `z3` command these tests pass without checking
 //! anything.
 //!
-//! After a change to a standard package (or the prelude), write them again:
-//! `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`.
+//! A change to a standard package (or the prelude) makes its file stale,
+//! and the package keeps all of its checks until the file is written again:
+//! CI does that once the change is on main (.github/workflows/proofs.yml),
+//! or by hand, `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`.
 
 fn has_z3() -> bool {
     std::process::Command::new("z3")
@@ -47,15 +49,6 @@ fn the_proofs_were_made_with_the_pinned_solver() {
             file_of(path)
         );
     }
-}
-
-#[test]
-fn the_proofs_are_for_these_sources() {
-    let stale = ayu::std_proofs::stale(&files());
-    assert!(
-        stale.is_empty(),
-        "the ayu.proofs of {stale:?} are out of date (their sources changed); write them again with `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`"
-    );
 }
 
 /// A file reads back as it was written.
@@ -109,6 +102,8 @@ fn the_verifier_refutes_nothing_listed() {
             Some(pinned.as_str()),
             "the list is made with Z3 {pinned} (tools/z3/VERSION); install it with `tools/z3/install.sh` and set AYU_SMT to its `z3`"
         );
+        let stale = ayu::std_proofs::stale(&files());
+        eprintln!("proving again: {stale:?}");
         let now = ayu::std_proofs::generate().expect("the standard packages verify");
         // A package whose sources did not change keeps its file, unless
         // `AYU_BLESS=fresh` (after a change to the verifier itself).
@@ -178,6 +173,7 @@ fn a_package_whose_sources_changed_keeps_its_checks() {
         "std/gzip's ayu.proofs leaves out none of its checks"
     );
     assert_eq!(with_stale, 0, "proofs for other sources left checks out");
+    assert!(ayu::std_proofs::stale(&stale).contains(&"std/gzip".to_string()));
 }
 
 /// Each package's hash covers only the parts of the prelude its functions

@@ -726,7 +726,8 @@ pub fn stale(files: &[(&str, String)]) -> Vec<String> {
         .collect()
 }
 
-/// The checks listed in `files` that the verifier now refutes: checks of a
+/// The checks listed in the current files of `files` that the verifier now
+/// refutes: checks of a
 /// function with a goal that fails for some input. A goal the solver gives
 /// up on (out of time) is not one: what was proved once stays proved for
 /// the same sources, and how long the solver takes depends on the machine.
@@ -744,8 +745,13 @@ pub fn refuted(files: &[(&str, String)]) -> Result<Vec<String>, String> {
     .map_err(|e| e.to_string())?;
     let failing = found?;
     let mut out = Vec::new();
-    for (_, text) in files {
-        for (func, kind, check, nth) in Proofs::parse(text)?.proved {
+    for (path, text) in files {
+        // A stale file's checks stay in every build, whatever it says.
+        let proofs = Proofs::parse(text)?;
+        if !proofs.current(path) {
+            continue;
+        }
+        for (func, kind, check, nth) in proofs.proved {
             if failing.contains(&func) {
                 out.push(format!("{func} {kind} {nth} {check}"));
             }

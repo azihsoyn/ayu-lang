@@ -1,0 +1,67 @@
+name: Proofs
+
+# The standard packages' `ayu.proofs` (SPEC §13.10), written again by the
+# verifier with the pinned Z3. A change need not write them: a package whose
+# file is stale keeps all of its checks, which is safe, only slower. On a
+# branch this shows what the change would write; on main it commits it.
+on:
+  push:
+    branches: ["**"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: proofs-${{ github.ref }}
+  # On main, only the newest commit's run writes the files.
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  proofs:
+    name: ayu.proofs written again
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: proofs
+      - name: Cache Z3
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/ayu
+          key: z3-${{ runner.os }}-${{ hashFiles('tools/z3/VERSION', 'tools/z3/install.sh') }}
+      - name: Install Z3
+        run: tools/z3/install.sh >> "$GITHUB_PATH"
+      - name: Prove the standard packages again
+        # Keeps the file of each package whose sources did not change.
+        run: AYU_BLESS=1 cargo test --locked --test std_proofs -- --ignored the_verifier_refutes_nothing_listed
+      - name: What changed
+        run: |
+          {
+            echo '### ayu.proofs'
+            if git diff --quiet -- src/std; then
+              echo 'Every file is current.'
+            else
+              echo 'Written again (committed once this is on main):'
+              echo '```'
+              git diff --stat -- src/std
+              echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Commit them to main
+        if: github.ref == 'refs/heads/main'
+        run: |
+          if git diff --quiet -- src/std; then
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- 'src/std/*/ayu.proofs'
+          git commit -m "ayu.proofs written again for ${GITHUB_SHA::8}"
+          # Main may have moved on: that commit's own run proves it again.
+          git pull --rebase origin main
+          git push origin HEAD:main

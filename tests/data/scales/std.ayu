@@ -400,3 +400,26 @@ test "xml: writing an element of n elements" {
     e
   }, run: xml.write)
 }
+
+// The events of `text` fed 64 bytes at a time.
+fn xml_fed(text: String) -> Int {
+  let b = text.to_bytes()
+  var r = xml.reader()
+  var n = 0
+  var i = 0
+  while i < b.len() {
+    match r.feed(b.subbytes(i, (i + 64).min(b.len()))) {
+      Ok((next, events)) => {
+        r = next
+        n = n + events.len()
+      }
+      Err(_) => return -1
+    }
+    i = i + 64
+  }
+  n
+}
+
+test "xml: a reader fed n elements and a long text in parts" {
+  assert_scales(GrowsLinear, from: 1000, make: fn(n: Int) -> String { "<l>" + lines(n, fn(i: Int) -> String { "<i k=\"${i}\">a &amp; b</i>" }) + "<t>" + "x".repeat(n * 10) + "</t></l>" }, run: xml_fed)
+}

@@ -205,3 +205,102 @@ test "a comment or an instruction is written so that it is one" {
   assert_eq(xml.write(a), "<a><!--a - - b - --><?t x ? > y?></a>")
   assert(why(xml.write(a)) == "")
 }
+
+// ---------------------------------------------------------------- a part at a time
+
+// The events of `text` fed `size` bytes at a time, or the error.
+fn chunked(text: String, size: Int) -> Result[Array[xml.Event], xml.Error] = fed(text.to_bytes(), size, xml.reader())
+
+fn fed(b: Bytes, size: Int, start: xml.Reader) -> Result[Array[xml.Event], xml.Error] {
+  var r = start
+  var out: Array[xml.Event] = []
+  var i = 0
+  while i < b.len() {
+    let (next, events) = r.feed(b.subbytes(i, (i + size).min(b.len())))?
+    for e in events {
+      out = out.push(e)
+    }
+    r = next
+    i = i + size
+  }
+  for e in r.finish()? {
+    out = out.push(e)
+  }
+  Ok(out)
+}
+
+// Texts to read whole and in parts, some of them not XML.
+fn samples() -> Array[String] = [
+  feed(),
+  "\u{FEFF}<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n<!DOCTYPE a>\r\n<a xmlns=\"urn:one\" xmlns:t=\"urn:two\" t:k=\"v&amp;w\">\r\n x&#x1F600;y\r<t:b>é<![CDATA[ <&>]] ]]>漢字</t:b><?pi data?><!-- c -->\r\n</a>\r\n<!-- after -->",
+  "<a>\n  <b>secret</c>\n</a>",
+  "<a b=\"1\" b=\"2\"/>",
+  "<!DOCTYPE a [<!ENTITY x SYSTEM \"file:///etc/passwd\">]><a>&x;</a>",
+  "<a>&nbsp;</a>",
+  "<a><![CDATA[ unclosed </a>",
+  "<a></a><b/>",
+  "<a>]]></a>",
+  "<a>\n\n   text",
+  " <?xml version=\"1.0\"?><a/>",
+]
+
+test "a reader gives the events of the text whole, in parts of any size" {
+  for text in samples() {
+    let whole = xml.events(text)
+    for size in [1, 2, 3, 7, 64, 4096] {
+      assert_eq(chunked(text, size), whole)
+    }
+  }
+}
+
+test "events are the starts, ends and content of the elements" {
+  let events = xml.events("<!-- c --><a k=\"1\">x<b/>y</a>").unwrap_or([])
+  assert_eq(events.len(), 7)
+  assert_eq(events.at(0), xml.Content(xml.Comment(" c ")))
+  assert_eq(events.at(1), xml.Start(xml.element("a").with_attr("k", "1")))
+  assert_eq(events.at(2), xml.Content(xml.Text("x")))
+  assert_eq(events.at(3), xml.Start(xml.element("b")))
+  assert_eq(events.at(4), xml.End(xml.Name { space: "", local: "b" }))
+  assert_eq(events.at(6), xml.End(xml.Name { space: "", local: "a" }))
+}
+
+test "a part may end in a character, a line end or a reference" {
+  // "é" is two bytes, and "\r\n" one line end, wherever the part ends.
+  let text = "<a>é\r\n&amp;</a>"
+  let b = text.to_bytes()
+  var i = 1
+  while i < b.len() {
+    let r = xml.reader()
+    let got = match r.feed(b.subbytes(0, i)) {
+      Ok((r2, first)) => match r2.feed(b.subbytes(i, b.len())) {
+        Ok((r3, second)) => match r3.finish() {
+          Ok(third) => "${first.len() + second.len() + third.len()}"
+          Err(e) => "${e}"
+        }
+        Err(e) => "${e}"
+      }
+      Err(e) => "${e}"
+    }
+    assert_eq(got, "3")
+    i = i + 1
+  }
+  assert_eq(chunked(text, 1), Ok([xml.Start(xml.element("a")), xml.Content(xml.Text("é\n&")), xml.End(xml.Name { space: "", local: "a" })]))
+}
+
+test "bytes that are not UTF-8 are an error at their line and column" {
+  let b = "<a>\nok ".to_bytes().push(255).concat("</a>".to_bytes())
+  assert_eq(fed(b, 3, xml.reader()), Err(xml.Error { line: 2, column: 4, message: "the text is not UTF-8" }))
+  // A character cut off at the end is not one.
+  assert_eq(fed("<a/>".to_bytes().push(195), 1, xml.reader()), Err(xml.Error { line: 1, column: 5, message: "the text is not UTF-8" }))
+}
+
+test "markup longer than the limit is an error; text is not held to it" {
+  let long = "<a k=\"${"x".repeat(5000)}\"/>"
+  assert_eq(chunked(long, 100).is_ok(), true)
+  match fed(long.to_bytes(), 100, xml.reader().max_markup_bytes(1000)) {
+    Ok(_) => assert(false)
+    Err(e) => assert_eq(e.message, "markup longer than 1000 bytes")
+  }
+  let text = "<a>${"x".repeat(5000)}<![CDATA[${"y".repeat(5000)}]]></a>"
+  assert_eq(fed(text.to_bytes(), 100, xml.reader().max_markup_bytes(1000)).map(fn(e: Array[xml.Event]) -> Int { e.len() }), Ok(3))
+}

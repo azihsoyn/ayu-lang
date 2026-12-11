@@ -5,6 +5,7 @@
 //   let feed = xml.parse(text)?                    // the document's element
 //   let titles = feed.find_all("item").map(fn(e: xml.Element) -> String { e.text() })
 //   let out = xml.write(xml.element("p").with_attr("id", "1").with_text("hi"))
+//   let (r, events) = xml.reader().feed(chunk)?    // or a part at a time
 //
 // XML 1.0 with namespaces, in UTF-8. What is read is a tree: an `Element`
 // has a name, attributes and children, each child an element, text, a
@@ -180,25 +181,484 @@ fn texts(e: Element, out: Array[String]) -> Array[String] {
 // Reads XML text: its element, with what is in it. What is before and after
 // the element (the declaration, a document type, comments, instructions) is
 // checked and not kept.
-pub fn parse(source: String) -> Result[Element, Error] {
-  // A line ends with "\n": "\r\n" and "\r" are read as it (XML 1.0 §2.11).
-  let b = source.replace("\r\n", "\n").replace("\r", "\n").to_bytes()
-  allowed(b)?
-  // (A file may start with a byte order mark, as some editors write one.)
-  var i = if byte(b, 0) == 239 && byte(b, 1) == 187 && byte(b, 2) == 191 { 3 } else { 0 }
-  if at(b, i, "<?xml") && is_space(byte(b, i + 5)) {
-    i = declaration(b, i)?
+pub fn parse(source: String) -> Result[Element, Error] = tree(events(source)?)
+
+// What XML text holds, in order, as a `Reader` gives it: each element's
+// start and end, and the text, comments and instructions between.
+pub fn events(source: String) -> Result[Array[Event], Error] {
+  let (_, events) = advance(Reader { max: 0, held: Bytes.new(), carry: Bytes.new(), cr: false, started: false, line: 1, column: 1, state: 0, typed: false, open: Nil, depth: 0, text: Bytes.new(), in_cdata: false }, source.to_bytes(), true)?
+  Ok(events)
+}
+
+// What a `Reader` gives, in the order it is in the text.
+pub enum Event derives Eq, Show {
+  // An element's start: its name, prefix and attributes. Its `children` are
+  // empty: they are the events up to its `End`.
+  Start(Element)
+  // An element's end; `<a/>` is a start and an end.
+  End(Name)
+  // Text in an element (references replaced, CDATA joined to it), or a
+  // comment or an instruction, in the element or around it. Never an
+  // `Element`: an element is its start and its end.
+  Content(Node)
+}
+
+// The tree the events are: the document's element.
+fn tree(events: Array[Event]) -> Result[Element, Error] {
+  // The element being read, what it holds so far, and the elements around
+  // it with what each held before it, the nearest first. What an element
+  // holds is added to in place, so an element of many is read in time in
+  // proportion to them.
+  var current = element("")
+  var held: Array[Node] = []
+  var outer: List[(Element, Array[Node])] = Nil
+  var depth = 0
+  for ev in events {
+    match ev {
+      Start(e) => {
+        if depth > 0 {
+          outer = Cons((current, held), outer)
+        }
+        current = e
+        held = []
+        depth = depth + 1
+      }
+      End(_) => {
+        let done = Element { name: current.name, prefix: current.prefix, attrs: current.attrs, children: held }
+        depth = depth - 1
+        if depth == 0 {
+          return Ok(done)
+        }
+        match outer {
+          Cons((e, nodes), rest) => {
+            current = e
+            held = nodes.push(Element(done))
+            outer = rest
+          }
+          Nil => return Err(Error { line: 0, column: 0, message: "an end with no start" })
+        }
+      }
+      Content(node) => if depth > 0 {
+        held = held.push(node)
+      }
+    }
   }
-  i = misc(b, i, true)?
-  if byte(b, i) != 60 || byte(b, i + 1) == 47 {
-    return bad(b, i, "expected the document's element")
+  Err(Error { line: 0, column: 0, message: "no element" })
+}
+
+// Reads XML a part at a time, as it arrives: from a file, or from a request
+// that is larger than is held at once. `feed` gives the events each part
+// ends, and `finish` those after the last.
+//
+//   var r = xml.reader()
+//   let (r2, events) = r.feed(chunk)?
+//
+// It reads what `parse` reads, and refuses what it refuses, at the same line
+// and column. A tag, comment, instruction or document type is held whole
+// until it ends, up to 1 MiB (`max_markup_bytes`): a longer one is an error.
+// Text and CDATA are held only until the next markup, however long.
+pub opaque struct Reader {
+  // The longest markup held, in bytes; 0 for no limit.
+  max: Int
+  // What has arrived and is not yet read: lines end in "\n", and it is
+  // UTF-8, the characters XML allows.
+  held: Bytes
+  // The end of the last part, a character not yet whole.
+  carry: Bytes
+  // The last part ended with "\r": a "\n" first in the next is that line end.
+  cr: Bool
+  started: Bool
+  // The line and column of `held`'s first byte.
+  line: Int
+  column: Int
+  // 0 before the document's element, 1 in it, 2 after it.
+  state: Int
+  typed: Bool
+  // The elements open, the innermost first: each as written, and the
+  // namespaces in scope in it.
+  open: List[(String, List[(String, String)])]
+  depth: Int
+  // Text read and not yet given.
+  text: Bytes
+  in_cdata: Bool
+}
+
+// A reader, with markup of 1 MiB at most.
+pub fn reader() -> Reader = Reader { max: 1048576, held: Bytes.new(), carry: Bytes.new(), cr: false, started: false, line: 1, column: 1, state: 0, typed: false, open: Nil, depth: 0, text: Bytes.new(), in_cdata: false }
+
+impl Reader {
+  // With another limit on a tag, comment, instruction or document type, in
+  // bytes.
+  pub fn max_markup_bytes(self, n: Int) -> Reader
+    requires n > 0
+    = Reader { max: n, held: self.held, carry: self.carry, cr: self.cr, started: self.started, line: self.line, column: self.column, state: self.state, typed: self.typed, open: self.open, depth: self.depth, text: self.text, in_cdata: self.in_cdata }
+
+  // The reader after `chunk`, and the events that ended in it. A part may
+  // end anywhere: in a tag, in a reference, in a character.
+  pub fn feed(self, chunk: Bytes) -> Result[(Reader, Array[Event]), Error] = advance(self, chunk, false)
+
+  // The events after the last part. Text that ends before the document's
+  // element does is an error.
+  pub fn finish(self) -> Result[Array[Event], Error] {
+    let (_, events) = advance(self, Bytes.new(), true)?
+    Ok(events)
   }
-  let made = element_at(b, i, Nil, 0)?
-  let end = misc(b, made.next, false)?
-  if end < b.len() {
-    return bad(b, end, "only comments and instructions are after the document's element")
+}
+
+// The error at `at` of `b`, which starts at `line` and `column`.
+fn bad_at[T](line: Int, column: Int, b: Bytes, at: Int, what: String) -> Result[T, Error] = match bad(b, at, what) {
+  Err(e) => Err(moved(line, column, e))
+  Ok(x) => Ok(x)
+}
+
+// An error found in text that starts at `line` and `column`.
+fn moved(line: Int, column: Int, e: Error) -> Error =
+  if e.line == 1 {
+    Error { line: line, column: e.column + column - 1, message: e.message }
+  } else {
+    Error { line: e.line + line - 1, column: e.column, message: e.message }
   }
-  Ok(made.element)
+
+// The line and column after `b` from `line` and `column`.
+fn after(line: Int, column: Int, b: Bytes, to: Int) -> (Int, Int) {
+  var l = line
+  var c = column
+  var i = 0
+  while i < to && i < b.len() {
+    let x = byte(b, i)
+    if x == 10 {
+      l = l + 1
+      c = 1
+    } else if x < 128 || x >= 192 {
+      c = c + 1
+    }
+    i = i + 1
+  }
+  (l, c)
+}
+
+// The part as it is read: lines ending in "\n" ("\r\n" and "\r" are read as
+// it, XML 1.0, 2.11), whole characters of UTF-8, each one XML allows. What
+// it gives: the bytes, the end of a character not yet whole, and whether
+// the part ended with "\r".
+fn taken(r: Reader, chunk: Bytes, last: Bool) -> Result[(Bytes, Bytes, Bool), Error] {
+  let raw = r.carry.concat(chunk)
+  // Where the last whole character ends.
+  var whole = raw.len()
+  if !last {
+    var k = raw.len() - 1
+    while k >= 0 && k >= raw.len() - 3 && byte(raw, k) >= 128 && byte(raw, k) < 192 {
+      k = k - 1
+    }
+    if k >= 0 {
+      let lead = byte(raw, k)
+      let size = if lead >= 240 { 4 } else if lead >= 224 { 3 } else if lead >= 192 { 2 } else { 1 }
+      if k + size > raw.len() {
+        whole = k
+      }
+    }
+  }
+  let part = raw.subbytes(0, whole)
+  if part.decode_utf8().is_none() {
+    // Where: the first byte from which the rest is not UTF-8.
+    var at = 0
+    while at < part.len() && part.subbytes(0, at + 1).decode_utf8().is_some() {
+      at = at + 1
+    }
+    return bad_at(r.line, r.column, r.held.concat(part), r.held.len() + at, "the text is not UTF-8")
+  }
+  var out = Bytes.new()
+  var i = 0
+  var cr = r.cr
+  while i < part.len() {
+    let c = byte(part, i)
+    if c == 13 {
+      out = out.push(10)
+      cr = true
+    } else {
+      if !(c == 10 && cr) {
+        if c < 32 && c != 9 && c != 10 {
+          return bad_at(r.line, r.column, r.held.concat(out), r.held.len() + out.len(), "a control character is not allowed in XML")
+        }
+        if c == 239 && byte(part, i + 1) == 191 && (byte(part, i + 2) == 190 || byte(part, i + 2) == 191) {
+          return bad_at(r.line, r.column, r.held.concat(out), r.held.len() + out.len(), "U+FFFE and U+FFFF are not allowed in XML")
+        }
+        out = out.push(c)
+      }
+      cr = false
+    }
+    i = i + 1
+  }
+  Ok((out, raw.subbytes(whole, raw.len()), cr))
+}
+
+// Where the tag or document type at `i` ends (at its `>`), past what is in
+// quotes; -1 if it does not end in `b`, and -2 at a `[` (a document type's
+// declarations).
+fn markup_end(b: Bytes, i: Int, doctype: Bool) -> Int {
+  var j = i + 1
+  var quote = 0
+  while j < b.len() {
+    let c = byte(b, j)
+    if quote != 0 {
+      if c == quote {
+        quote = 0
+      }
+    } else if c == 34 || c == 39 {
+      quote = c
+    } else if doctype && c == 91 {
+      return -2
+    } else if c == 62 {
+      return j
+    } else if !doctype && c == 60 {
+      // A `<` in a tag, outside a value, is an error found where it is.
+      return j
+    }
+    j = j + 1
+  }
+  -1
+}
+
+// Where the end of `ends` is from `from`, -1 if not in `b`.
+fn ending(b: Bytes, from: Int, ends: String) -> Int = next_at(b, from, ends)
+
+// `events` and the text read since the last of them, if there is any.
+fn flushed(events: Array[Event], text: Bytes) -> Array[Event] =
+  if text.is_empty() {
+    events
+  } else {
+    events.push(Content(Text(text.decode_utf8().unwrap_or(""))))
+  }
+
+// `r` after `chunk`, with the events that ended in it; `last` says nothing
+// follows.
+fn advance(r: Reader, chunk: Bytes, last: Bool) -> Result[(Reader, Array[Event]), Error] {
+  let (part, carry, cr) = taken(r, chunk, last)?
+  let b = r.held.concat(part)
+  let line = r.line
+  let column = r.column
+  var events: Array[Event] = []
+  var state = r.state
+  var typed = r.typed
+  var open = r.open
+  var depth = r.depth
+  var text = r.text
+  var in_cdata = r.in_cdata
+  var started = r.started
+  var i = 0
+  // Whether the rest waits for more of the text.
+  var waits = false
+  if !started {
+    // (A file may start with a byte order mark, as some editors write one.)
+    if b.len() < 3 && !last {
+      return Ok((Reader { max: r.max, held: b, carry: carry, cr: cr, started: false, line: line, column: column, state: state, typed: typed, open: open, depth: depth, text: text, in_cdata: in_cdata }, []))
+    }
+    if byte(b, 0) == 239 && byte(b, 1) == 187 && byte(b, 2) == 191 {
+      i = 3
+    }
+    if b.len() - i < 6 && !last && at(b, i, "<?xml".substring(0, (b.len() - i).max(0).min(5))) {
+      return Ok((Reader { max: r.max, held: b, carry: carry, cr: cr, started: false, line: line, column: column, state: state, typed: typed, open: open, depth: depth, text: text, in_cdata: in_cdata }, []))
+    }
+    if at(b, i, "<?xml") && is_space(byte(b, i + 5)) {
+      let end = ending(b, i, "?>")
+      if end < 0 {
+        if !last {
+          return Ok((Reader { max: r.max, held: b, carry: carry, cr: cr, started: false, line: line, column: column, state: state, typed: typed, open: open, depth: depth, text: text, in_cdata: in_cdata }, []))
+        }
+      }
+      i = match declaration(b, i) {
+        Ok(next) => next
+        Err(e) => return Err(moved(line, column, e))
+      }
+    }
+    started = true
+  }
+  while i < b.len() && !waits {
+    if in_cdata {
+      let end = ending(b, i, "]]>")
+      if end < 0 {
+        // All but what may be the start of "]]>", and whole characters.
+        var keep = (b.len() - 2).max(i)
+        while keep > i && byte(b, keep) >= 128 && byte(b, keep) < 192 {
+          keep = keep - 1
+        }
+        text = text.concat(b.subbytes(i, keep))
+        i = keep
+        waits = true
+      } else {
+        text = text.concat(b.subbytes(i, end))
+        i = end + 3
+        in_cdata = false
+      }
+    } else {
+      let c = byte(b, i)
+      if c != 60 {
+        if state != 1 {
+          if !is_space(c) {
+            return bad_at(line, column, b, i, if state == 0 { "expected the document's element" } else { "only comments and instructions are after the document's element" })
+          }
+          i = i + 1
+        } else if c == 38 {
+          // A reference is at most `&#x10FFFF;`, or a name and `;`.
+          let semi = ending(b, i, ";")
+          if semi < 0 && !last {
+            if b.len() - i > 64 {
+              let _ = reference(b, i).map_err(fn(e: Error) -> Error { moved(line, column, e) })?
+            }
+            waits = true
+          } else {
+            let code = reference(b, i).map_err(fn(e: Error) -> Error { moved(line, column, e) })?
+            if code.code < 0 || code.code > 1114111 {
+              return bad_at(line, column, b, i, "the character reference is not of a character XML allows")
+            }
+            text = utf8(text, code.code)
+            i = code.next
+          }
+        } else if c == 93 {
+          if b.len() - i < 3 && !last {
+            waits = true
+          } else if at(b, i, "]]>") {
+            return bad_at(line, column, b, i, "']]>' is not allowed in text: write ']]&gt;'")
+          } else {
+            text = text.push(93)
+            i = i + 1
+          }
+        } else {
+          var j = i
+          while j < b.len() && byte(b, j) != 60 && byte(b, j) != 38 && byte(b, j) != 93 {
+            j = j + 1
+          }
+          text = text.concat(b.subbytes(i, j))
+          i = j
+        }
+      } else if b.len() - i < 9 && !last {
+        waits = true
+      } else if at(b, i, "<!--") {
+        let end = ending(b, i + 4, "--")
+        if (end < 0 || end + 2 >= b.len()) && !last {
+          waits = true
+        } else {
+          let note = comment(b, i).map_err(fn(e: Error) -> Error { moved(line, column, e) })?
+          events = flushed(events, text).push(Content(Comment(note.text)))
+          text = Bytes.new()
+          i = note.next
+        }
+      } else if at(b, i, "<![CDATA[") {
+        if state != 1 {
+          return bad_at(line, column, b, i, if state == 0 { "expected the document's element" } else { "only comments and instructions are after the document's element" })
+        }
+        in_cdata = true
+        i = i + 9
+      } else if at(b, i, "<?") {
+        if ending(b, i, "?>") < 0 && !last {
+          waits = true
+        } else {
+          let (data, target) = instruction(b, i).map_err(fn(e: Error) -> Error { moved(line, column, e) })?
+          events = flushed(events, text).push(Content(Instruction(target, data.text)))
+          text = Bytes.new()
+          i = data.next
+        }
+      } else if at(b, i, "<!DOCTYPE") && state == 0 && !typed {
+        let end = markup_end(b, i, true)
+        if end == -2 {
+          let open_at = next_at(b, i, "[")
+          return bad_at(line, column, b, open_at, "a document type's declarations are not read: no DTD is read, and no entity but XML's own is expanded")
+        }
+        if end < 0 {
+          if !last {
+            waits = true
+          } else {
+            return bad_at(line, column, b, i, "the document type is not closed with '>'")
+          }
+        } else {
+          typed = true
+          i = end + 1
+        }
+      } else if byte(b, i + 1) == 33 {
+        return bad_at(line, column, b, i, if state == 1 { "a declaration is only before the document's element" } else { "expected the document's element" })
+      } else if byte(b, i + 1) == 47 {
+        let end = markup_end(b, i, false)
+        if end < 0 && !last {
+          waits = true
+        } else {
+          let (top, scope, rest) = match open {
+            Cons((q, s), rest) => (q, s, rest)
+            Nil => return bad_at(line, column, b, i, if state == 0 { "expected the document's element" } else { "only comments and instructions are after the document's element" })
+          }
+          let closing = if is_name_start(byte(b, i + 2)) { name(b, i + 2).map_err(fn(e: Error) -> Error { moved(line, column, e) })?.text } else { "" }
+          let close = spaces(b, i + 2 + closing.to_bytes().len())
+          if closing != top || byte(b, close) != 62 {
+            return bad_at(line, column, b, i, "expected '</${top}>'")
+          }
+          let (prefix, local) = split_name(b, i, top).map_err(fn(e: Error) -> Error { moved(line, column, e) })?
+          let space = bound(scope, prefix).unwrap_or("")
+          events = flushed(events, text).push(End(Name { space: space, local: local }))
+          text = Bytes.new()
+          open = rest
+          depth = depth - 1
+          if depth == 0 {
+            state = 2
+          }
+          i = close + 1
+        }
+      } else {
+        if state == 2 {
+          return bad_at(line, column, b, i, "only comments and instructions are after the document's element")
+        }
+        let end = markup_end(b, i, false)
+        if end < 0 && !last {
+          waits = true
+        } else {
+          if depth >= max_depth() {
+            return bad_at(line, column, b, i, "elements nest more than ${max_depth()} deep")
+          }
+          let n = name(b, i + 1).map_err(fn(e: Error) -> Error { moved(line, column, e) })?
+          let tag = attributes(b, n.next).map_err(fn(e: Error) -> Error { moved(line, column, e) })?
+          let outer = match open {
+            Cons((_, s), _) => s
+            Nil => Nil
+          }
+          let scope = declared(b, tag.written, outer).map_err(fn(e: Error) -> Error { moved(line, column, e) })?
+          let (prefix, local) = split_name(b, i + 1, n.text).map_err(fn(e: Error) -> Error { moved(line, column, e) })?
+          let space = match bound(scope, prefix) {
+            Some(uri) => uri
+            None => return bad_at(line, column, b, i + 1, "the prefix '${prefix}' is not declared")
+          }
+          let attrs = named(b, tag.written, scope).map_err(fn(e: Error) -> Error { moved(line, column, e) })?
+          let full = Name { space: space, local: local }
+          events = flushed(events, text).push(Start(Element { name: full, prefix: prefix, attrs: attrs, children: [] }))
+          text = Bytes.new()
+          state = 1
+          if tag.empty {
+            events = events.push(End(full))
+            if depth == 0 {
+              state = 2
+            }
+          } else {
+            open = Cons((n.text, scope), open)
+            depth = depth + 1
+          }
+          i = tag.next
+        }
+      }
+    }
+  }
+  if waits && r.max > 0 && b.len() - i > r.max && !in_cdata {
+    return bad_at(line, column, b, i, "markup longer than ${r.max} bytes")
+  }
+  if last {
+    if in_cdata {
+      return bad_at(line, column, b, b.len(), "the CDATA section is not closed with ']]>'")
+    }
+    if state == 0 {
+      return bad_at(line, column, b, b.len(), "expected the document's element")
+    }
+    if state == 1 {
+      return bad_at(line, column, b, b.len(), "the text ends before the element's end tag")
+    }
+  }
+  let (l, col) = after(line, column, b, i)
+  Ok((Reader { max: r.max, held: b.subbytes(i, b.len()), carry: carry, cr: cr, started: started, line: l, column: col, state: state, typed: typed, open: open, depth: depth, text: text, in_cdata: in_cdata }, events))
 }
 
 fn bad[T](b: Bytes, at: Int, what: String) -> Result[T, Error] {
@@ -262,20 +722,6 @@ fn spaces(b: Bytes, from: Int) -> Int {
 
 // The characters XML does not allow anywhere: the controls but tab and line
 // end, and U+FFFE and U+FFFF. (Lines already end in "\n" alone.)
-fn allowed(b: Bytes) -> Result[(), Error] {
-  var i = 0
-  while i < b.len() {
-    let c = byte(b, i)
-    if c < 32 && c != 9 && c != 10 {
-      return bad(b, i, "a control character is not allowed in XML")
-    }
-    if c == 239 && byte(b, i + 1) == 191 && (byte(b, i + 2) == 190 || byte(b, i + 2) == 191) {
-      return bad(b, i, "U+FFFE and U+FFFF are not allowed in XML")
-    }
-    i = i + 1
-  }
-  Ok(())
-}
 
 struct Text {
   text: String
@@ -343,49 +789,7 @@ fn declaration(b: Bytes, i: Int) -> Result[Int, Error] {
 
 // After the spaces, comments and instructions from `i`, and a document type
 // where `doctype` is true (before the element).
-fn misc(b: Bytes, from: Int, doctype: Bool) -> Result[Int, Error] {
-  var i = spaces(b, from)
-  var typed = !doctype
-  while true {
-    if at(b, i, "<!--") {
-      i = comment(b, i)?.next
-    } else if at(b, i, "<?") {
-      i = instruction(b, i)?.0.next
-    } else if at(b, i, "<!DOCTYPE") && !typed {
-      i = document_type(b, i)?
-      typed = true
-    } else {
-      return Ok(i)
-    }
-    i = spaces(b, i)
-  }
-  Ok(i)
-}
 
-// `<!DOCTYPE ...>` at `i`, read past: after it. One with declarations in it
-// is refused, so that no entity is defined.
-fn document_type(b: Bytes, i: Int) -> Result[Int, Error] {
-  var j = i + 9
-  var quote = 0
-  while j < b.len() {
-    let c = byte(b, j)
-    if quote != 0 {
-      if c == quote {
-        quote = 0
-      }
-    } else if c == 34 || c == 39 {
-      quote = c
-    } else if c == 91 {
-      return bad(b, j, "a document type's declarations are not read: no DTD is read, and no entity but XML's own is expanded")
-    } else if c == 62 {
-      return Ok(j + 1)
-    }
-    j = j + 1
-  }
-  bad(b, i, "the document type is not closed with '>'")
-}
-
-// `<!-- ... -->` at `i`: what it says, and after it.
 fn comment(b: Bytes, i: Int) -> Result[Text, Error] {
   let end = next_at(b, i + 4, "--")
   if end < 0 {
@@ -548,12 +952,7 @@ fn bound(scope: List[(String, String)], prefix: String) -> Option[String] {
   None
 }
 
-struct Made {
-  element: Element
-  next: Int
-}
 
-// An attribute as written: its name, its value, and where it is.
 struct Written {
   qname: String
   value: String
@@ -561,33 +960,6 @@ struct Written {
 }
 
 // The element at `i`, in `scope`, at `depth` elements in.
-fn element_at(b: Bytes, i: Int, scope: List[(String, String)], depth: Int) -> Result[Made, Error] {
-  if depth >= max_depth() {
-    return bad(b, i, "elements nest more than ${max_depth()} deep")
-  }
-  let n = name(b, i + 1)?
-  let tag = attributes(b, n.next)?
-  let scope_in = declared(b, tag.written, scope)?
-  let (prefix, local) = split_name(b, i + 1, n.text)?
-  let space = match bound(scope_in, prefix) {
-    Some(uri) => uri
-    None => return bad(b, i + 1, "the prefix '${prefix}' is not declared")
-  }
-  let attrs = named(b, tag.written, scope_in)?
-  let full = Name { space: space, local: local }
-  if tag.empty {
-    return Ok(Made { element: Element { name: full, prefix: prefix, attrs: attrs, children: [] }, next: tag.next })
-  }
-  let held = content(b, tag.next, scope_in, depth)?
-  // The end tag, `</name>`.
-  let end = held.next
-  let closing = if is_name_start(byte(b, end + 2)) { name(b, end + 2)?.text } else { "" }
-  let after = spaces(b, end + 2 + closing.to_bytes().len())
-  if closing != n.text || byte(b, after) != 62 {
-    return bad(b, end, "expected '</${n.text}>'")
-  }
-  Ok(Made { element: Element { name: full, prefix: prefix, attrs: attrs, children: held.nodes }, next: after + 1 })
-}
 
 struct Tag {
   written: Array[Written]
@@ -691,76 +1063,6 @@ fn named(b: Bytes, written: Array[Written], scope: List[(String, String)]) -> Re
   Ok(attrs)
 }
 
-struct Held {
-  nodes: Array[Node]
-  // Where the end tag starts.
-  next: Int
-}
-
-// What an element holds, from `from` to its end tag.
-fn content(b: Bytes, from: Int, scope: List[(String, String)], depth: Int) -> Result[Held, Error] {
-  var i = from
-  var nodes: Array[Node] = []
-  var text = Bytes.new()
-  while true {
-    let c = byte(b, i)
-    if c == -1 {
-      return bad(b, i, "the text ends before the element's end tag")
-    }
-    if c == 60 {
-      if byte(b, i + 1) == 47 {
-        return Ok(Held { nodes: with_text(nodes, text), next: i })
-      }
-      if at(b, i, "<![CDATA[") {
-        let end = next_at(b, i + 9, "]]>")
-        if end < 0 {
-          return bad(b, i, "the CDATA section is not closed with ']]>'")
-        }
-        text = text.concat(b.subbytes(i + 9, end))
-        i = end + 3
-      } else if at(b, i, "<!--") {
-        let c = comment(b, i)?
-        nodes = with_text(nodes, text).push(Comment(c.text))
-        text = Bytes.new()
-        i = c.next
-      } else if at(b, i, "<?") {
-        let (data, target) = instruction(b, i)?
-        nodes = with_text(nodes, text).push(Instruction(target, data.text))
-        text = Bytes.new()
-        i = data.next
-      } else if byte(b, i + 1) == 33 {
-        return bad(b, i, "a declaration is only before the document's element")
-      } else {
-        let made = element_at(b, i, scope, depth + 1)?
-        nodes = with_text(nodes, text).push(Element(made.element))
-        text = Bytes.new()
-        i = made.next
-      }
-    } else if c == 38 {
-      let r = reference(b, i)?
-      if r.code < 0 || r.code > 1114111 {
-        return bad(b, i, "the character reference is not of a character XML allows")
-      }
-      text = utf8(text, r.code)
-      i = r.next
-    } else {
-      if c == 93 && at(b, i, "]]>") {
-        return bad(b, i, "']]>' is not allowed in text: write ']]&gt;'")
-      }
-      text = text.push(c)
-      i = i + 1
-    }
-  }
-  bad(b, i, "the text ends before the element's end tag")
-}
-
-// `nodes` and the text read since the last of them, if there is any.
-fn with_text(nodes: Array[Node], text: Bytes) -> Array[Node] =
-  if text.is_empty() {
-    nodes
-  } else {
-    nodes.push(Text(text.decode_utf8().unwrap_or("")))
-  }
 
 // ---------------------------------------------------------------- writing
 

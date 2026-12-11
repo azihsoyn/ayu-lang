@@ -1,0 +1,109 @@
+// A page a model draws while its answer streams in, that keeps what the
+// user typed when the model sends the page again:
+// `ayu build examples/genui.ayu --target web`; the page's JavaScript hands it
+// the answer as it comes, `app.send({chunk: null})` for a new answer, then
+// `app.send({chunk: text})` for each piece.
+//
+// - What an answer says so far is read with `json.read_partial`: a part shows
+//   once its fields are all there, and its last text grows.
+// - Each part has an id the model keeps when it sends the page again. The
+//   page is keyed by it (`html.keyed`), so a part sent again is the same
+//   element, focus and all, wherever it moved; what the user typed is kept
+//   by it too, in the model.
+// - The id must be whole before the part shows, or each step of it ("n",
+//   "na", ...) would be a new part. A number is: `json.read_partial` shows a
+//   number only once it has ended. A string id is whole only when a
+//   required field comes after it, so it would go first.
+
+import "std/html"
+import "std/json"
+
+// The parts a model may draw, each with an id it keeps when it sends the
+// page again.
+@json(strict)
+enum Part derives Json, Eq, Show {
+  Note(id: Int, body: String)
+  Ask(id: Int, label: String)
+}
+
+fn id_of(p: Part) -> Int = match p {
+  Note(id, _) => id
+  Ask(id, _) => id
+}
+
+struct Model {
+  // The answer being streamed, and what it says so far.
+  text: String
+  parts: Array[Part]
+  // What the user typed, by the id of the part: a part sent again keeps it.
+  typed: Map[Int, String]
+}
+
+enum Msg {
+  Began
+  Streamed(String)
+  Typed(Int, String)
+}
+
+// From the page's JavaScript: a new answer begins, or more of it comes.
+struct Sent derives Json {
+  chunk: Option[String]
+}
+
+fn from_js(s: Sent) -> Msg = match s.chunk {
+  Some(c) => Streamed(c)
+  None => Began
+}
+
+// What a new answer says so far, then the parts of the last one it has not
+// sent again yet: so a part does not leave the page and come back as the
+// page is sent again.
+fn merged(now: Array[Part], before: Array[Part]) -> Array[Part] {
+  let ids = now.map(id_of)
+  before.fold(now, fn(acc, p) { if ids.contains(id_of(p)) { acc } else { acc.push(p) } })
+}
+
+fn update(m: Model, msg: Msg) -> (Model, Array[html.Cmd[Msg]]) = match msg {
+  Began => (Model { text: "", parts: m.parts, typed: m.typed }, [])
+  Streamed(chunk) => {
+    let text = m.text + chunk
+    let now: Array[Part] = match json.read_partial(text) {
+      Some(ps) => ps
+      None => []
+    }
+    (Model { text: text, parts: merged(now, m.parts), typed: m.typed }, [])
+  }
+  Typed(id, t) => (Model { text: m.text, parts: m.parts, typed: m.typed.insert(id, t) }, [])
+}
+
+fn part(m: Model, p: Part) -> html.Html[Msg] = match p {
+  Note(_, body) => html.p([], [html.text(body)])
+  Ask(id, label) => html.label([], [
+    html.text(label),
+    html.input([html.value(m.typed.get(id).unwrap_or("")), html.on_input(fn(t: String) -> Msg { Typed(id, t) })]),
+  ])
+}
+
+fn view(m: Model) -> html.Html[Msg] =
+  html.div([], m.parts.fold([], fn(acc: Array[html.Html[Msg]], p: Part) {
+    html.keyed(id_of(p), [part(m, p)]).fold(acc, fn(a: Array[html.Html[Msg]], n: html.Html[Msg]) { a.push(n) })
+  }))
+
+pub fn main() -> html.App[Model, Msg] with Dom =
+  html.program((Model { text: "", parts: [], typed: Map.new() }, []), update, view).js(from_js)
+
+test "a new answer keeps the parts it has not sent again yet, after its own" {
+  let before = [Note(1, "Hi"), Ask(7, "Name")]
+  assert_eq(merged([Note(3, "More"), Ask(7, "Your name")], before), [Note(3, "More"), Ask(7, "Your name"), Note(1, "Hi")])
+  assert_eq(merged([], before), before)
+}
+
+test "what was typed stays with its part as the page is sent again" {
+  let start = Model { text: "", parts: [], typed: Map.new() }
+  let (m1, _) = update(start, Streamed("[{\"type\": \"Ask\", \"value\": {\"id\": 7, \"label\": \"Name\"}}]"))
+  let (m2, _) = update(m1, Typed(7, "Kim"))
+  let (m3, _) = update(m2, Began)
+  let (m4, _) = update(m3, Streamed("[{\"type\": \"Ask\", \"value\": {\"id\": 7, \"label\": \"Your"))
+  assert_eq(m4.parts, [Ask(7, "Your")])
+  assert_eq(m4.typed.get(7), Some("Kim"))
+}

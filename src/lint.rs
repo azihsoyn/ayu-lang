@@ -2,22 +2,22 @@
 //!
 //! | code  | rule              | finds                                         | fix                 |
 //! |-------|-------------------|-----------------------------------------------|---------------------|
-//! | L0001 | unused-variable   | a `let`, `var` or pattern binding never read  | rename it to `_x`   |
-//! | L0002 | unused-parameter  | a parameter never read                        | rename it to `_x`   |
-//! | L0003 | unused-function   | a private function nothing calls              |                     |
-//! | L0004 | needless-var      | a `var` never assigned after its declaration  | `var` → `let`       |
-//! | L0005 | unused-capability | a capability in `with` the body never uses    | drop it from `with` |
-//! | L0006 | n-plus-one        | a `Net` call for each element of a collection |                     |
-//! | L0007 | quadratic-loop    | linear work repeated in a loop                |                     |
-//! | L0008 | http-no-body      | a body for a status that HTTP gives none      |                     |
-//! | L0009 | unsafe-sql        | SQL made from text, around the template       |                     |
-//! | L0010 | unread-field      | a struct's field that nothing reads           |                     |
-//! | L0011 | timing-compare    | a signature or a secret compared with `==`    |                     |
-//! | L0012 | empty-key         | a message signed with a key that is empty     |                     |
-//! | L0013 | secret-in-source  | a `Secret` made of text written in the program |                     |
-//! | L0014 | regex-pattern     | a pattern written in the program that `regex.compile` refuses |      |
-//! | L0015 | sjis-encode       | `sjis.encode`, which a Mac's `〜` makes fail, without a map of what to write in its place | |
-//! | L0016 | bytes-in-text     | a `Bytes` put in a string (`"${b}"`) that is not printed: its shown form `b"..."`, not its text | |
+//! | L0001 | unused_variable   | a `let`, `var` or pattern binding never read  | rename it to `_x`   |
+//! | L0002 | unused_parameter  | a parameter never read                        | rename it to `_x`   |
+//! | L0003 | unused_function   | a private function nothing calls              |                     |
+//! | L0004 | needless_var      | a `var` never assigned after its declaration  | `var` → `let`       |
+//! | L0005 | unused_capability | a capability in `with` the body never uses    | drop it from `with` |
+//! | L0006 | n_plus_one        | a `Net` call for each element of a collection |                     |
+//! | L0007 | quadratic_loop    | linear work repeated in a loop                |                     |
+//! | L0008 | http_no_body      | a body for a status that HTTP gives none      |                     |
+//! | L0009 | unsafe_sql        | SQL made from text, around the template       |                     |
+//! | L0010 | unread_field      | a struct's field that nothing reads           |                     |
+//! | L0011 | timing_compare    | a signature or a secret compared with `==`    |                     |
+//! | L0012 | empty_key         | a message signed with a key that is empty     |                     |
+//! | L0013 | secret_in_source  | a `Secret` made of text written in the program |                     |
+//! | L0014 | regex_pattern     | a pattern written in the program that `regex.compile` refuses |      |
+//! | L0015 | sjis_encode       | `sjis.encode`, which a Mac's `〜` makes fail, without a map of what to write in its place | |
+//! | L0016 | bytes_in_text     | a `Bytes` put in a string (`"${b}"`) that is not printed: its shown form `b"..."`, not its text | |
 //!
 //! The last two read performance from the code: capabilities show which
 //! calls reach the network, and types show which operations walk a whole
@@ -27,7 +27,7 @@
 //! rule's level: `unused_variable = "allow" | "warn" | "deny"`. Every rule
 //! warns by default; `deny` makes `ayu lint` fail.
 //!
-//! `unread-field` is of a struct and not of a function, so it is turned off
+//! `unread_field` is of a struct and not of a function, so it is turned off
 //! only in `ayu.toml`.
 //!
 //! Only the main package's files are linted, not its dependencies or the
@@ -53,8 +53,8 @@ pub enum Level {
     Deny,
 }
 
-/// A rule: its code and name (`unused_variable` in `@allow` and `ayu.toml`;
-/// `unused-variable` in reports).
+/// A rule: its code and name, `unused_variable`, written the same in
+/// `@allow`, `ayu.toml` and reports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rule {
     pub code: &'static str,
@@ -355,7 +355,7 @@ pub fn json(findings: &[Finding]) -> String {
             format!(
                 "{{\"code\":{},\"rule\":{},\"severity\":{},\"file\":{},\"line\":{},\"col\":{},\"message\":{},\"fixes\":[{fixes}]}}",
                 quote(f.rule.code),
-                quote(&f.rule.name.replace('_', "-")),
+                quote(f.rule.name),
                 quote(match f.level {
                     Level::Deny => "error",
                     _ => "warning",
@@ -778,7 +778,7 @@ impl Cx<'_> {
         }
     }
 
-    /// `unsafe-sql`: each call of `db.unsafe_sql`, which makes SQL from text.
+    /// `unsafe_sql`: each call of `db.unsafe_sql`, which makes SQL from text.
     /// It is the one way around the template, so every use of it is listed,
     /// and stays only with an `@allow` that says where the text comes from.
     fn unsafe_sql(&self, f: &TFunc, out: &mut Vec<Finding>) {
@@ -794,7 +794,7 @@ impl Cx<'_> {
         });
     }
 
-    /// `timing-compare` and `empty-key` (`std/hash`). An `Hmac` has no `==`,
+    /// `timing_compare` and `empty_key` (`std/hash`). An `Hmac` has no `==`,
     /// so that a signature is compared with `same`; its `bytes()` or `hex()`
     /// compared with `==` is the way around that. And a key that is written
     /// as no bytes signs for anyone.
@@ -936,7 +936,7 @@ impl Cx<'_> {
         });
     }
 
-    /// `http-no-body`: what `std/http` is asked to send against HTTP. A
+    /// `http_no_body`: what `std/http` is asked to send against HTTP. A
     /// response made with a body for a status that has none (the body is not
     /// sent), and one marked `as_is()` (it is, whatever HTTP says). A
     /// response that is both has both findings.
@@ -963,7 +963,7 @@ impl Cx<'_> {
         });
     }
 
-    /// `sjis-encode`: a call of `sjis.encode`, which is an error for a
+    /// `sjis_encode`: a call of `sjis.encode`, which is an error for a
     /// character that Shift_JIS does not have, and so for `〜` as a Mac
     /// types it (U+301C) and five more that Windows has another of. A text
     /// that people typed is written with `sjis.encode_replacing`, which says
@@ -980,7 +980,7 @@ impl Cx<'_> {
         });
     }
 
-    /// `bytes-in-text`: a `Bytes` that is a hole of a string (`"${b}"`),
+    /// `bytes_in_text`: a `Bytes` that is a hole of a string (`"${b}"`),
     /// where the string is not given straight to `print` or `eprint` (nor
     /// shown by a failed `assert_eq`, nor in a `Show`). The
     /// hole is its shown form, `b"..."` (SPEC §4), which looks enough like
@@ -1031,7 +1031,7 @@ impl Cx<'_> {
         go(self, f, &f.body, false, out);
     }
 
-    /// `unused-value`: a statement that is a value and does nothing, as the
+    /// `unused_value`: a statement that is a value and does nothing, as the
     /// second line of `let x = 10` / `  - 3`, which is a statement of its
     /// own (SPEC §3): a literal, a variable, or an operator on them.
     fn unused_values(&self, f: &TFunc, out: &mut Vec<Finding>) {
@@ -1061,7 +1061,7 @@ impl Cx<'_> {
         go(self, f, &f.body, out);
     }
 
-    /// `regex-pattern`: a pattern written in the program as a string, given
+    /// `regex_pattern`: a pattern written in the program as a string, given
     /// to `regex.compile`, that it refuses. Each is compiled by `std/regex`
     /// itself, in a program made of them all, so what is reported is what
     /// `compile` would answer when the program runs, and the two never
@@ -1536,11 +1536,13 @@ fn levels(path: &Path) -> Result<HashMap<String, Level>, String> {
                 ));
             }
         };
+        // `unused-variable` is `unused_variable`, as older versions printed it.
+        let key = key.replace('-', "_");
         if !RULES.iter().any(|r| r.name == key) {
             // Rules of later versions and plugins: not an error.
             continue;
         }
-        out.insert(key.to_string(), level);
+        out.insert(key, level);
     }
     Ok(out)
 }

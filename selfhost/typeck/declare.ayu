@@ -518,7 +518,7 @@ fn builtin_fns() -> List[String] = [
   "fs_take_bytes", "fs_create", "fs_append", "fs_commit", "db_open", "db_query", "db_exec", "db_begin", "db_commit", "db_rollback",
   "db_close", "db_take", "log_write", "trace_enable", "trace_sample", "trace_flags", "trace_ratio", "http_send", "http_take",
   "http_range", "http_open", "http_chunk", "http_close", "http_begin", "http_write", "http_finish",
-  "rsa_verify_sha256", "rsa_sign", "crypto_take",
+  "rsa_verify_sha256", "ecdsa_p256_verify_sha256", "rsa_sign", "crypto_take",
   "assert", "assert_eq", "chan", "cancelled", "hash_seed",
 ].to_list()
 

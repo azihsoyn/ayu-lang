@@ -787,6 +787,17 @@ fn parser_agrees_on_edge_cases() {
         // an operator on the right of `|>`
         "fn f() = 3 |> double == 6",
         "fn f() = (3 |> double) == 6 && 1 + 2 |> g",
+        // hints for mistakes other languages make natural
+        "fn f() { g(xs[0]) }",
+        "fn f() {\n  x += 1\n}",
+        "fn f() {\n  p.x = 2\n}",
+        "fn f() = g(0xff)",
+        "fn f(x: Int) -> Int requires x > 0 with Stdio { x }",
+        "fn f() {\n  if p == P { x: 1 } { 1 }\n}",
+        "fn f() = match P { x: 1 } { _ => 1 }",
+        "struct lower_struct { x: Int }",
+        "struct S { MyField: Int, HTTPServer2x: Int }",
+        "enum E { A, snake_variant }\nfn f(x: int) = x",
         // comparisons do not chain
         "fn f() = a < b < c",
         "fn f() = a == b != false",

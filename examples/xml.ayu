@@ -1,0 +1,207 @@
+// std/xml: XML read as a tree, and written back.
+//
+//   ayu run examples/xml.ayu
+//   ayu test examples/xml.ayu
+
+import "std/xml"
+
+fn feed() -> String =
+  [
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
+    "<!-- a feed -->",
+    "<rss version=\"2.0\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\">",
+    "  <channel>",
+    "    <title>Notes &amp; news</title>",
+    "    <item><title>First</title><dc:creator>Ann</dc:creator></item>",
+    "    <item><title><![CDATA[<Second>]]></title></item>",
+    "  </channel>",
+    "</rss>",
+  ].join("\n")
+
+pub fn main() with Stdio {
+  match xml.parse(feed()) {
+    Ok(rss) => match rss.find("channel") {
+      Some(channel) => {
+        let items = channel.find_all("item").map(fn(e: xml.Element) -> String { title(e) })
+        print("${title(channel)}: ${items.join(", ")}")
+      }
+      None => print("no channel")
+    }
+    Err(why) => print("not read: ${why}")
+  }
+}
+
+fn title(e: xml.Element) -> String = match e.find("title") {
+  Some(t) => t.text()
+  None => ""
+}
+
+fn parsed(text: String) -> xml.Element = xml.parse(text).unwrap_or(xml.element("not read"))
+
+// What is wrong with the text, or "" where it is XML.
+fn why(text: String) -> String = match xml.parse(text) {
+  Ok(_) => ""
+  Err(e) => "${e}"
+}
+
+test "a feed is read as a tree" {
+  let rss = parsed(feed())
+  assert_eq(rss.name.local, "rss")
+  assert_eq(rss.attr("version"), Some("2.0"))
+  let channel = rss.find("channel").unwrap_or(xml.element("none"))
+  assert_eq(title(channel), "Notes & news")
+  let items = channel.find_all("item")
+  assert_eq(items.len(), 2)
+  assert_eq(title(items.at(1)), "<Second>")
+  let creator = items.at(0).find_in("http://purl.org/dc/elements/1.1/", "creator").unwrap_or(xml.element("none"))
+  assert_eq(creator.prefix, "dc")
+  assert_eq(creator.text(), "Ann")
+  assert_eq(items.at(0).find_in("", "creator"), None)
+}
+
+test "text is what is between the tags, references replaced" {
+  let p = parsed("<p>a &lt;b&gt; &#65;&#x42;&#x1F600; <i>c</i> &quot;d&apos;</p>")
+  assert_eq(p.text(), "a <b> AB😀 c \"d'")
+  assert_eq(p.children.len(), 3)
+  assert_eq(p.children.at(0), xml.Text("a <b> AB😀 "))
+}
+
+test "CDATA is text, joined to the text beside it" {
+  let p = parsed("<p>a<![CDATA[ <&> ]]>b</p>")
+  assert_eq(p.children, [xml.Text("a <&> b")])
+}
+
+test "comments and instructions are kept in an element, and are not text" {
+  let p = parsed("<p>a<!-- note --><?php echo 1; ?>b</p>")
+  assert_eq(p.children, [xml.Text("a"), xml.Comment(" note "), xml.Instruction("php", "echo 1; "), xml.Text("b")])
+  assert_eq(p.text(), "ab")
+}
+
+test "line ends are read as \\n, and in a value as a space" {
+  let p = parsed("<p a=\"x\ty\r\nz\" b=\"1&#10;2\">1\r\n2\r3</p>")
+  assert_eq(p.text(), "1\n2\n3")
+  assert_eq(p.attr("a"), Some("x y z"))
+  assert_eq(p.attr("b"), Some("1\n2"))
+}
+
+test "names are in the namespaces their prefixes declare" {
+  let text = "<a xmlns=\"urn:one\" xmlns:t=\"urn:two\" t:k=\"1\" k=\"2\"><b/><t:c xmlns:t=\"urn:three\"/><d xmlns=\"\"/></a>"
+  let a = parsed(text)
+  assert_eq(a.name, xml.Name { space: "urn:one", local: "a" })
+  assert_eq(a.attr_in("urn:two", "k"), Some("1"))
+  // An attribute without a prefix is in no namespace.
+  assert_eq(a.attr("k"), Some("2"))
+  let kids = a.elements()
+  assert_eq(kids.at(0).name, xml.Name { space: "urn:one", local: "b" })
+  assert_eq(kids.at(1).name, xml.Name { space: "urn:three", local: "c" })
+  assert_eq(kids.at(2).name, xml.Name { space: "", local: "d" })
+  assert_eq(parsed("<x:a xmlns:x=\"urn:x\" xml:lang=\"en\"/>").attr_in("http://www.w3.org/XML/1998/namespace", "lang"), Some("en"))
+}
+
+test "a document type is read past, and no DTD is read" {
+  assert_eq(parsed("<!DOCTYPE html><html/>").name.local, "html")
+  assert_eq(parsed("<!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.1//EN\" \"http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd\"><svg/>").name.local, "svg")
+  // XXE: an entity that reads a file is never defined.
+  assert(why("<!DOCTYPE a [<!ENTITY x SYSTEM \"file:///etc/passwd\">]><a>&x;</a>").contains("declarations are not read"))
+  // Entities in entities, a billion of them in a few lines.
+  assert(why("<!DOCTYPE a [<!ENTITY a \"aaaa\"><!ENTITY b \"&a;&a;&a;&a;\">]><a>&b;</a>").contains("declarations are not read"))
+  // An entity is not defined without a DTD.
+  assert(why("<a>&nbsp;</a>").contains("the entity is not defined"))
+  // A `[` in a quoted identifier is not a declaration.
+  assert_eq(parsed("<!DOCTYPE a SYSTEM \"x[1].dtd\"><a/>").name.local, "a")
+}
+
+test "text that is not XML is an error at its line and column, and not quoted" {
+  assert_eq(why("<a>\n  <b>secret</c>\n</a>"), "line 2, column 12: expected '</b>'")
+  assert_eq(why("<a>"), "line 1, column 4: the text ends before the element's end tag")
+  assert_eq(why(""), "line 1, column 1: expected the document's element")
+  assert_eq(why("<a/><b/>"), "line 1, column 5: only comments and instructions are after the document's element")
+  assert(why("<a x=\"1\" x=\"2\"/>").contains("written twice"))
+  assert(why("<a xmlns:p=\"urn:p\" xmlns:q=\"urn:p\" p:x=\"1\" q:x=\"2\"/>").contains("written twice"))
+  assert(why("<p:a/>").contains("the prefix 'p' is not declared"))
+  assert(why("<a b=\"<\"/>").contains("'<' is not allowed in a value"))
+  assert(why("<a>]]></a>").contains("']]>' is not allowed"))
+  assert(why("<a><!-- a -- b --></a>").contains("'--' is not allowed"))
+  assert(why("<a>&#0;</a>").contains("not of a character XML allows"))
+  assert(why("<a>&#xD800;</a>").contains("not of a character XML allows"))
+  assert(why("<a>&#99999999999;</a>").contains("expected a character reference"))
+  assert(why("<a>\u{1}</a>").contains("control character"))
+  assert(why("<a b=1/>").contains("expected a value in quotes"))
+  assert(why("<a b=\"1\"c=\"2\"/>").contains("expected a space"))
+  assert(why("<?xml version=\"1.1\"?><a/>").contains("only XML 1.0"))
+  assert(why("<?xml version=\"1.0\" encoding=\"Shift_JIS\"?><a/>").contains("only UTF-8"))
+  assert(why(" <?xml version=\"1.0\"?><a/>").contains("only at the very start"))
+  assert(why("<a xmlns:p=\"\"/>").contains("cannot be declared as no namespace"))
+  assert(why("<a xmlns:xml=\"urn:other\"/>").contains("XML's own"))
+  assert(why("<a:b:c xmlns:a=\"urn:a\"/>").contains("at most one ':'"))
+  assert(why("<a><!DOCTYPE b></a>").contains("only before the document's element"))
+}
+
+test "elements nest at most 256 deep" {
+  let deep = "<a>".repeat(256) + "</a>".repeat(256)
+  assert(why(deep) == "")
+  assert(why("<a>".repeat(257) + "</a>".repeat(257)).contains("nest more than 256"))
+}
+
+test "many attributes, long text and many elements are read in linear time" {
+  var parts: Array[String] = []
+  for i in 0..20000 {
+    parts = parts.push(" a${i}=\"${i}\"")
+  }
+  let attrs = parts.join("")
+  let e = parsed("<e${attrs}/>")
+  assert_eq(e.attrs.len(), 20000)
+  assert_eq(e.attr("a19999"), Some("19999"))
+  assert(why("<e${attrs} a5=\"x\"/>").contains("written twice"))
+  assert_eq(parsed("<t>${"x&amp;".repeat(100000)}</t>").text().len(), 200000)
+  assert_eq(parsed("<l>${"<i/>".repeat(100000)}</l>").children.len(), 100000)
+  assert_eq(parsed("<c><!--${"-".repeat(1)}${"a-".repeat(50000)}a--></c>").children.len(), 1)
+}
+
+test "a byte order mark and the declaration are read past" {
+  assert_eq(parsed("\u{FEFF}<?xml version=\"1.0\" encoding=\"utf-8\" standalone=\"yes\"?>\n<a/>").name.local, "a")
+}
+
+test "an element is built and written" {
+  let p = xml.element("p").with_attr("id", "1").with_text("a < b & \"c\"").with_child(xml.element("br")).with_attr("id", "2")
+  assert_eq(xml.write(p), "<p id=\"2\">a &lt; b &amp; \"c\"<br/></p>")
+  assert_eq(xml.document(xml.element("a")), "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<a/>\n")
+}
+
+test "values are written so that they read back the same" {
+  let a = xml.element("a").with_attr("v", "x\"y\tz\n<&>\r").with_text("1\r\n2 ]]> \u{1}")
+  assert_eq(xml.write(a), "<a v=\"x&quot;y&#9;z&#10;&lt;&amp;&gt;&#13;\">1&#13;\n2 ]]&gt; \u{FFFD}</a>")
+  let back = parsed(xml.write(a))
+  assert_eq(back.attr("v"), Some("x\"y\tz\n<&>\r"))
+  assert_eq(back.text(), "1\r\n2 ]]> \u{FFFD}")
+}
+
+test "a tree read and written is the same text, its names the same" {
+  let text = "<a xmlns=\"urn:one\" xmlns:t=\"urn:two\" t:k=\"1\"><b>x</b><t:c/><!--n--><?pi d?></a>"
+  assert_eq(xml.write(parsed(text)), text)
+  assert_eq(parsed(xml.write(parsed(feed()))), parsed(feed()))
+}
+
+test "write declares the namespaces it uses" {
+  let a = xml.element_in("urn:one", "", "a").with_child(xml.element_in("urn:two", "t", "b")).with_child(xml.element("c"))
+  assert_eq(xml.write(a), "<a xmlns=\"urn:one\"><t:b xmlns:t=\"urn:two\"/><c xmlns=\"\"/></a>")
+  let q = xml.Element {
+    name: xml.Name { space: "", local: "q" },
+    prefix: "",
+    attrs: [xml.Attr { name: xml.Name { space: "urn:k", local: "k" }, prefix: "", value: "1" }],
+    children: [],
+  }
+  assert_eq(xml.write(q), "<q ns1:k=\"1\" xmlns:ns1=\"urn:k\"/>")
+  assert_eq(parsed(xml.write(q)).attr_in("urn:k", "k"), Some("1"))
+}
+
+test "a comment or an instruction is written so that it is one" {
+  let a = xml.Element {
+    name: xml.Name { space: "", local: "a" },
+    prefix: "",
+    attrs: [],
+    children: [xml.Comment("a -- b -"), xml.Instruction("t", "x ?> y")],
+  }
+  assert_eq(xml.write(a), "<a><!--a - - b - --><?t x ? > y?></a>")
+  assert(why(xml.write(a)) == "")
+}

@@ -18,6 +18,13 @@
 //! that while the loop runs, and one that comes in below 2^62 never reaches
 //! `MAX` (see [`counters`]).
 //!
+//! An array (or `Bytes`) has the interval of its length, which reads of its
+//! elements check against: a variable given `Array.filled(64, 0)` is 64
+//! long, and still is after `w = w.set(t, x)`, so `w.at(t - 15)` with `t` in
+//! 16 to 63 needs no bounds check. A literal is as long as it is written,
+//! `push` and `pop` add and take one, and a parameter is as long as every
+//! call's argument is (see [`given`]).
+//!
 //! What a function returns has an interval too, found from its body and
 //! used where it is called. An object (`Ok(n)`, `Some(n)`, a struct, a
 //! tuple) has the interval that holds its `Int` fields, which a constructor
@@ -78,6 +85,7 @@ impl Ranges {
         // was found after itself is followed again, a few times at most:
         // each was found from intervals that were true, so every one is.
         let mut returns = vec![TOP; funcs.len()];
+        let fills: Vec<Option<usize>> = funcs.iter().map(fill_param).collect();
         let mut found: Vec<Option<Found>> = funcs.iter().map(|_| None).collect();
         // Last first: a program's functions come before the prelude's and
         // the instances of generic ones, which they call.
@@ -86,8 +94,9 @@ impl Ranges {
             let mut changed = HashSet::new();
             for &i in &again {
                 let f = &funcs[i];
-                let out = Analysis::run(types, f, checked, &returns);
-                let known = f.import.is_none() && (f.ret == Types::INT || carrier(types, f.ret));
+                let out = Analysis::run(types, f, checked, &returns, &fills);
+                let known = f.import.is_none()
+                    && (f.ret == Types::INT || carrier(types, f.ret) || sized(types, f.ret));
                 if known && out.returned != returns[i] {
                     returns[i] = out.returned;
                     changed.insert(i);
@@ -112,7 +121,7 @@ impl Ranges {
         }
         // What was proved knowing the arguments each function is given is
         // true as well: an operation is safe when either pass shows it.
-        for (at, p) in given(types, funcs, live, checked, &returns) {
+        for (at, p) in given(types, funcs, live, checked, &returns, &fills) {
             let q = proved.entry(at).or_insert(p);
             q.overflow |= p.overflow;
             q.zero |= p.zero;
@@ -129,6 +138,12 @@ impl Ranges {
 
     /// Whether the amount of `e`, a shift, is in 0 to 63.
     pub fn shift_in_range(&self, e: &TExpr) -> bool {
+        self.proved.get(&addr(e)).is_some_and(|p| p.overflow)
+    }
+
+    /// Whether the index of `e`, an element's read or `set`, is within
+    /// the array.
+    pub fn in_bounds(&self, e: &TExpr) -> bool {
         self.proved.get(&addr(e)).is_some_and(|p| p.overflow)
     }
 
@@ -175,6 +190,7 @@ fn given(
     live: &[bool],
     checked: &dyn Fn(&TExpr) -> bool,
     returns: &[Iv],
+    fills: &[Option<usize>],
 ) -> HashMap<usize, Proof> {
     fn walk(e: &TExpr, calls: &mut Vec<(usize, usize)>, wild: &mut Vec<usize>) {
         match &e.kind {
@@ -219,7 +235,7 @@ fn given(
         if !live[i] || f.import.is_some() {
             continue;
         }
-        let out = Analysis::run_given(types, f, checked, returns, args[i].as_deref());
+        let out = Analysis::run_given(types, f, checked, returns, fills, args[i].as_deref());
         found[i] = Some(out.proved);
         for (at, g) in &calls[i] {
             let callee = &funcs[*g];
@@ -230,7 +246,12 @@ fn given(
                 .unwrap_or_else(|| vec![NONE; callee.params.len()]);
             for (k, slot) in new.iter_mut().enumerate() {
                 let iv = match passed {
-                    Some(ivs) if callee.params[k] == Types::INT && ivs[k].lo <= ivs[k].hi => ivs[k],
+                    Some(ivs)
+                        if (callee.params[k] == Types::INT || sized(types, callee.params[k]))
+                            && ivs[k].lo <= ivs[k].hi =>
+                    {
+                        ivs[k]
+                    }
                     _ => TOP,
                 };
                 *slot = if slot.lo > slot.hi { iv } else { slot.hull(iv) };
@@ -433,6 +454,9 @@ struct Analysis<'p> {
     /// `Int` field it may have, [`NONE`] when it has none (`Err("...")`).
     /// The interval of an expression that is an object means the same.
     returns: &'p [Iv],
+    /// Of each function that returns `Array.filled(n, x)` of a parameter
+    /// `n` (see [`fill_param`]), that parameter.
+    fills: &'p [Option<usize>],
     /// What this function returns, so far.
     returned: Iv,
     calls: HashSet<usize>,
@@ -479,7 +503,41 @@ const NONE: Iv = Iv {
 /// Whether a value of type `ty` is an object with fields, whose `Int`
 /// fields the analysis follows (`Ok(n)`, `Some(n)`, a struct, a tuple).
 fn carrier(types: &Types, ty: crate::types::Ty) -> bool {
-    matches!(types.kind(ty), crate::types::TyKind::Adt(..))
+    matches!(types.kind(ty), crate::types::TyKind::Adt(..)) && !sized(types, ty)
+}
+
+/// Whether a value of type `ty` is an array or `Bytes`, whose interval is
+/// that of its length.
+fn sized(types: &Types, ty: crate::types::Ty) -> bool {
+    matches!(types.kind(ty), crate::types::TyKind::Adt(a, _)
+        if *a == crate::typeck::ARRAY || *a == crate::typeck::BYTES)
+}
+
+/// The parameter `n` of a function whose body ends in `raw_fill(n, x)` of
+/// a parameter it does not assign (the prelude's `filled_array` and
+/// `filled_bytes`): what it returns is `max(n, 0)` long, which its interval,
+/// one for every call, cannot say.
+fn fill_param(f: &TFunc) -> Option<usize> {
+    let mut tail = &f.body;
+    while let TExprKind::Block(_, Some(t)) = &tail.kind {
+        tail = t;
+    }
+    let TExprKind::ArrayOp(ArrayOp::Fill, xs, _) = &tail.kind else {
+        return None;
+    };
+    let TExprKind::Local(n) = xs[1].kind else {
+        return None;
+    };
+    ((n as usize) < f.params.len() && !writes(&f.body).contains(&n)).then_some(n as usize)
+}
+
+/// The length of an array of length `n` after `push` (`by` 1) or `pop`
+/// (`by` -1, and nothing taken from an empty one).
+fn grown(n: Iv, by: i128) -> Iv {
+    if n.lo < 0 {
+        return TOP;
+    }
+    Iv::clamp((n.lo as i128 + by).max(0), (n.hi as i128 + by).max(0)).unwrap_or(TOP)
 }
 
 /// How many rounds a loop gets to settle before what it writes is forgotten.
@@ -500,8 +558,9 @@ impl<'p> Analysis<'p> {
         f: &TFunc,
         checked: &'p dyn Fn(&TExpr) -> bool,
         returns: &'p [Iv],
+        fills: &'p [Option<usize>],
     ) -> Found {
-        Analysis::run_given(types, f, checked, returns, None)
+        Analysis::run_given(types, f, checked, returns, fills, None)
     }
 
     /// Follows `f` given arguments in `given` (anything, with `None`).
@@ -510,11 +569,13 @@ impl<'p> Analysis<'p> {
         f: &TFunc,
         checked: &'p dyn Fn(&TExpr) -> bool,
         returns: &'p [Iv],
+        fills: &'p [Option<usize>],
         given: Option<&[Iv]>,
     ) -> Found {
         let mut a = Analysis {
             types,
             returns,
+            fills,
             returned: NONE,
             calls: HashSet::new(),
             passed: HashMap::new(),
@@ -529,7 +590,7 @@ impl<'p> Analysis<'p> {
         // `requires` is checked before the body runs.
         let mut st = State::top();
         for (l, iv) in given.into_iter().flatten().enumerate() {
-            if f.params[l] == Types::INT && a.tracked(l as u32) {
+            if (f.params[l] == Types::INT || sized(types, f.params[l])) && a.tracked(l as u32) {
                 st.set(l as u32, *iv);
             }
         }
@@ -554,11 +615,12 @@ impl<'p> Analysis<'p> {
             };
         }
         // One that never returns has no value to speak of.
-        let returned = if a.returned.lo > a.returned.hi && f.ret == Types::INT {
-            TOP
-        } else {
-            a.returned
-        };
+        let returned =
+            if a.returned.lo > a.returned.hi && (f.ret == Types::INT || sized(types, f.ret)) {
+                TOP
+            } else {
+                a.returned
+            };
         Found {
             proved: a.proved,
             returned,
@@ -569,7 +631,7 @@ impl<'p> Analysis<'p> {
 
     /// The interval a local of type `ty` may be given, and read with.
     fn follows(&self, l: u32, ty: crate::types::Ty) -> bool {
-        self.tracked(l) && (ty == Types::INT || carrier(self.types, ty))
+        self.tracked(l) && (ty == Types::INT || carrier(self.types, ty) || sized(self.types, ty))
     }
 
     fn found(&mut self, e: &TExpr, overflow: bool, zero: bool) {
@@ -764,6 +826,8 @@ impl<'p> Analysis<'p> {
                                 {
                                     let known = carrier(self.types, scrut.ty) && s.lo <= s.hi;
                                     a.set(*l, if known { s } else { TOP });
+                                } else if let TPat::Bind(l) = p {
+                                    a.vars.remove(l);
                                 }
                             }
                         }
@@ -837,8 +901,37 @@ impl<'p> Analysis<'p> {
                 if !st.live {
                     return TOP;
                 }
+                // An array's interval is its length's, never below 0 (an
+                // empty one, NONE, is in code not reached).
+                let len = |iv: Iv| {
+                    if iv.lo >= 0 && iv.lo <= iv.hi {
+                        iv
+                    } else {
+                        TOP
+                    }
+                };
                 match &e.kind {
-                    TExprKind::ArrayOp(ArrayOp::Len, ..) => LENGTH,
+                    TExprKind::ArrayOp(ArrayOp::Len, ..) => {
+                        len(ivs[0]).meet(LENGTH).unwrap_or(LENGTH)
+                    }
+                    TExprKind::ArrayOp(ArrayOp::Get(_) | ArrayOp::Set(_), ..) => {
+                        let n = len(ivs[0]);
+                        self.found(e, n != TOP && ivs[1].lo >= 0 && ivs[1].hi < n.lo, true);
+                        if matches!(e.kind, TExprKind::ArrayOp(ArrayOp::Set(_), ..)) {
+                            n
+                        } else {
+                            TOP
+                        }
+                    }
+                    TExprKind::ArrayOp(ArrayOp::Push(_), ..) => grown(len(ivs[0]), 1),
+                    TExprKind::ArrayOp(ArrayOp::Pop, ..) => grown(len(ivs[0]), -1),
+                    TExprKind::ArrayOp(ArrayOp::Fill, ..) => {
+                        Iv::clamp(ivs[1].lo.max(0) as i128, ivs[1].hi.max(0) as i128).unwrap_or(TOP)
+                    }
+                    // `(capacity)`, empty, or a literal `(n, x0, ...)`.
+                    TExprKind::ArrayOp(ArrayOp::New, ..) if sized(self.types, e.ty) => {
+                        Iv::exact(xs.len() as i64 - 1)
+                    }
                     TExprKind::Num(NumOp::CharToInt, _) => LENGTH,
                     TExprKind::Num(op, _) if op.is_shift() => {
                         // A shift by an amount that cannot be outside 0 to
@@ -867,7 +960,18 @@ impl<'p> Analysis<'p> {
                                 *a = a.hull(*b);
                             }
                         }
-                        if e.ty == Types::INT && iv.lo > iv.hi {
+                        if sized(self.types, e.ty) {
+                            let iv = len(iv);
+                            match self.fills[*g] {
+                                Some(n) => {
+                                    let n = ivs[n];
+                                    let filled =
+                                        Iv::clamp(n.lo.max(0) as i128, n.hi.max(0) as i128);
+                                    filled.and_then(|f| f.meet(iv)).unwrap_or(iv)
+                                }
+                                None => iv,
+                            }
+                        } else if e.ty == Types::INT && iv.lo > iv.hi {
                             TOP
                         } else if e.ty == Types::INT || carrier(self.types, e.ty) {
                             iv

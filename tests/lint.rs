@@ -143,7 +143,7 @@ fn the_manifest_sets_levels() {
     assert_eq!(findings[0].level, Level::Deny);
     let json = lint::json(&findings);
     assert!(
-        json.contains(r#""code":"L0001","rule":"unused-variable","severity":"error""#),
+        json.contains(r#""code":"L0001","rule":"unused_variable","severity":"error""#),
         "{json}"
     );
     assert!(
@@ -449,6 +449,13 @@ pub fn main() with Stdio {
         "unread-field-off",
         "struct P {\n  a: Int\n  b: Int\n}\n\npub fn main() with Stdio {\n  print(\"${P { a: 1, b: 2 }.a}\")\n}\n",
         Some("[lint]\nunread_field = \"allow\"\n"),
+    );
+    assert_eq!(found(&dir), []);
+    // Written as reports wrote it before: the same rule.
+    let dir = project(
+        "unread-field-kebab",
+        "struct P {\n  a: Int\n  b: Int\n}\n\npub fn main() with Stdio {\n  print(\"${P { a: 1, b: 2 }.a}\")\n}\n",
+        Some("[lint]\nunread-field = \"allow\"\n"),
     );
     assert_eq!(found(&dir), []);
 }
@@ -863,7 +870,7 @@ fn repository_lint_findings_are_kept() {
                 "{}: {} {}: {}",
                 f.file.display(),
                 f.rule.code,
-                f.rule.name.replace('_', "-"),
+                f.rule.name,
                 f.message
             ));
         }

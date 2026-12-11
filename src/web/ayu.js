@@ -393,7 +393,7 @@ export function hostImports(print = console.log, view = null, eprint = console.e
         const parent = top();
         // (An experiment.) An element of a list that has a shape: the shape,
         // copied, and its values (see `rowOf`).
-        if (t === "ayu:row") {
+        if (t === "ayu:row" || t === "ayu:rows") {
           stack.push({ tag: t, row: true, tpl: null, values: "" });
           return;
         }
@@ -457,10 +457,17 @@ export function hostImports(print = console.log, view = null, eprint = console.e
       close: () => {
         const el = stack.pop();
         if (el.row) {
-          const node = rowOf(el.tpl, el.values, view);
           const parent = top();
-          if (parent.real) parent.real.appendChild(node);
-          else parent.children.push({ tag: el.tpl.tag, real: node, events: {}, children: [] });
+          // One or more elements: each one's address, key and values, all
+          // after one another.
+          const vs = el.values.split("\0");
+          const width = 2 + el.tpl.width;
+          for (let off = 0; off < vs.length; off += width) {
+            const node = rowOf(el.tpl, vs, off, view);
+            if (parent.real) parent.real.appendChild(node);
+            else parent.children.push({ tag: el.tpl.tag, real: node, events: {}, children: [] });
+          }
+          if (parent.real) rowsIn(view, parent.real);
           return;
         }
         if (el.real) {
@@ -723,29 +730,23 @@ function shapeOf(html) {
   // firstChild and nextSibling, the values set in order.
   const reach = (path) => "n" + path.map((i) => ".firstChild" + ".nextSibling".repeat(i)).join("");
   let code = "let x, c;\n";
-  let v = 2;
+  let v = 0;
   const sites = new Map();
   const events = new Map();
   for (const sl of slots) if (sl.kind === "at") sites.set(sl.site, sl.path);
   const kinds = [];
   for (const sl of slots) {
     const n = reach(sl.path);
-    if (sl.kind === "text") code += `${n}.data = vs[${v++}];\n`;
+    if (sl.kind === "text") code += `${n}.data = vs[o + ${v++}];\n`;
     else if (sl.kind === "attr")
-      code += `x = vs[${v++}]; if (x !== "") { c = x.indexOf("\\x01"); ${n}.setAttribute(x.slice(0, c), x.slice(c + 1)); }\n`;
-    else if (sl.kind === "on") {
-      // The element's events (one object for every copy), and its site: its
-      // address is the row's and the site.
-      events.set(sl.path.join("."), sl.events);
-      const site = [...sites].find(([, p]) => p.join(".") === sl.path.join("."))?.[0];
-      code += `${n}.__ayuOn = on[${kinds.length}]; ${n}.__ayuSite = ${JSON.stringify(site)};\n`;
-      kinds.push(sl.events);
-    }
+      code += `x = vs[o + ${v++}]; if (x !== "") { c = x.indexOf("\\x01"); ${n}.setAttribute(x.slice(0, c), x.slice(c + 1)); }\n`;
+    // An element's events are found from the shape when one happens.
+    else if (sl.kind === "on") events.set(sl.path.join("."), sl.events);
   }
   // A slot's site, by its path, for an event.
   const siteAt = new Map();
   for (const [site, path] of sites) siteAt.set(path.join("."), site);
-  return { tag: html.slice(1).split(/[ >]/)[0], root, slots, sites, events, siteAt, fill: ((f) => (n, vs) => f(n, vs, kinds))(new Function("n", "vs", "on", code)) };
+  return { tag: html.slice(1).split(/[ >]/)[0], root, slots, sites, events, siteAt, width: v, fill: new Function("n", "vs", "o", code) };
 }
 
 /**
@@ -755,11 +756,22 @@ function shapeOf(html) {
  */
 function addressed(view, a) {
   const n = view.at?.get(a);
-  if (n !== undefined || !view.rows) return n;
+  if (n !== undefined || !view.rowParents) return n;
   const cut = a.lastIndexOf("\t");
-  const row = view.rows.get(a.slice(0, cut));
+  const rows = (view.rows ??= new Map());
+  let row = rows.get(a.slice(0, cut));
+  if (!row) {
+    // Rows are noted by their address when one is first looked for after
+    // more were made: making them notes nothing.
+    for (const p of view.rowParents) {
+      if (!p.__ayuRowsStale) continue;
+      for (let c = p.firstChild; c; c = c.nextSibling) if (c.__ayuRowAt !== undefined) rows.set(c.__ayuRowAt, c);
+      p.__ayuRowsStale = false;
+    }
+    row = rows.get(a.slice(0, cut));
+  }
   if (!row) return undefined;
-  const path = row.__ayuRow.tpl.sites.get(a.slice(cut + 1));
+  const path = row.__ayuTpl.sites.get(a.slice(cut + 1));
   if (!path) return undefined;
   let x = row;
   for (const i of path) x = x.childNodes[i];
@@ -771,18 +783,42 @@ function addressed(view, a) {
  * for each attribute and text, each after a \0 (an attribute's is its name,
  * \1, and its value, or nothing when it has none).
  */
-function rowOf(tpl, values, view) {
-  const vs = values.split("\0");
+function rowOf(tpl, vs, off, view) {
   const node = tpl.root.cloneNode(true);
-  node.__ayuKey = vs[1];
-  node.__ayuRow = { tpl, at: vs[0] };
-  (view.rows ??= new Map()).set(vs[0], node);
+  node.__ayuRowAt = vs[off];
+  node.__ayuKey = vs[off + 1];
+  node.__ayuTpl = tpl;
   if (!tpl.listening) {
     tpl.listening = true;
     for (const events of tpl.events.values()) listenFor(events, view);
   }
-  tpl.fill(node, vs);
+  tpl.fill(node, vs, off + 2);
   return node;
+}
+
+/** Notes that `parent` has rows made from a shape not yet noted by address. */
+function rowsIn(view, parent) {
+  (view.rowParents ??= new Set()).add(parent);
+  parent.__ayuRowsStale = true;
+}
+
+/** Of a derived page's element, its events, from the shape it is in, if any. */
+export function shapeEvents(n) {
+  const up = [];
+  let r = n;
+  while (r && !r.__ayuTpl) {
+    up.push(r);
+    r = r.parentNode;
+  }
+  if (!r) return undefined;
+  const path = [];
+  let at = r;
+  for (let k = up.length - 1; k >= 0; k--) {
+    path.push(Array.prototype.indexOf.call(at.childNodes, up[k]));
+    at = up[k];
+  }
+  const key = path.join(".");
+  return { events: r.__ayuTpl.events.get(key), at: `${r.__ayuRowAt}\t${r.__ayuTpl.siteAt.get(key)}` };
 }
 
 /**
@@ -804,6 +840,7 @@ function applyOps(mount, ops, view) {
         // one's is replaced by the new element's.
         mount.textContent = "";
         for (const c of op.children) mount.appendChild(c.real ?? create(c, view));
+        if (op.children.some((c) => c.real?.__ayuRowAt !== undefined)) rowsIn(view, mount);
         view.tree = op.children;
         break;
       }
@@ -826,10 +863,12 @@ function applyOps(mount, ops, view) {
           const real = c.real ?? create(c, view);
           node.appendChild(real);
         }
+        if (op.children[0]?.real?.__ayuRowAt !== undefined) rowsIn(view, node);
         break;
       case "fill":
         node.textContent = "";
         for (const c of op.children) node.appendChild(c.real ?? create(c, view));
+        if (op.children[0]?.real?.__ayuRowAt !== undefined) rowsIn(view, node);
         break;
       case "moves": {
         // Elements by address: those gone, then each move (an element, and
@@ -839,10 +878,11 @@ function applyOps(mount, ops, view) {
             const gone = addressed(view, a);
             if (gone?.parentNode) gone.parentNode.removeChild(gone);
             at.delete(a);
-            if (gone?.__ayuRow) view.rows.delete(gone.__ayuRow.at);
+            if (gone?.__ayuRowAt !== undefined) view.rows?.delete(gone.__ayuRowAt);
           }
         }
         const fresh = op.children.map((c) => c.real ?? create(c, view));
+        if (fresh[0]?.__ayuRowAt !== undefined) rowsIn(view, node);
         if (op.attrs.moves !== "") {
           const m = op.attrs.moves.split("\n");
           for (let i = 0; i < m.length; i += 2) {
@@ -961,20 +1001,22 @@ function listenFor(events, view) {
       for (let n = e.target; n && n !== mount; n = n.parentNode) {
         if (n.__ayuOn?.[kind] !== undefined) {
           if (owned(kind, n)) e.preventDefault();
-          view.dispatch(-6, `${kind}\n${n.__ayuAt ?? rowAddress(n)}\n${said(kind, e)}`);
+          view.dispatch(-6, `${kind}\n${n.__ayuAt}\n${said(kind, e)}`);
           return;
+        }
+        if (n.__ayuAt === undefined) {
+          const shaped = shapeEvents(n);
+          if (shaped?.events?.[kind] !== undefined) {
+            if (owned(kind, n)) e.preventDefault();
+            view.dispatch(-6, `${kind}\n${shaped.at}\n${said(kind, e)}`);
+            return;
+          }
         }
       }
     });
   }
 }
 
-/** The address of an element of a shape: its row's, and its site. */
-function rowAddress(n) {
-  let r = n;
-  while (r && !r.__ayuRow) r = r.parentNode;
-  return `${r.__ayuRow.at}\t${n.__ayuSite}`;
-}
 
 /**
  * Whether the page's handler takes the place of what the browser would do:

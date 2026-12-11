@@ -148,7 +148,7 @@ pub fn main() -> html.App[Form, Msg] with Dom = html.app(Form { rows: [], draft:
 "#;
 
 const DRIVE: &str = r#"
-import { start } from "./plain/ayu.js";
+import { start, shapeEvents } from "./plain/ayu.js";
 import { readFileSync } from "node:fs";
 // A stand-in for the DOM that keeps listeners, so clicks can be fired.
 class Node_ {
@@ -193,7 +193,9 @@ const html = (n) => n.tag === undefined
 // Each element's events, and the element: the page itself listens for a
 // derived page's.
 const events = (n, out = []) => {
-  const kinds = n.__ayuOn ? Object.keys(n.__ayuOn) : n.tag === "main" ? [] : Object.keys(n.listeners);
+  // (An element of a list drawn from a shape has its events in the shape.)
+  const shaped = n.__ayuOn || n.__ayuAt !== undefined ? undefined : shapeEvents?.(n)?.events;
+  const kinds = n.__ayuOn ? Object.keys(n.__ayuOn) : shaped ? Object.keys(shaped) : n.tag === "main" ? [] : Object.keys(n.listeners);
   for (const k of kinds.sort()) out.push([n, k]);
   for (const c of n.childNodes) if (c.tag !== undefined) events(c, out);
   return out;
@@ -204,7 +206,7 @@ const derived = new Node_("main");
 await start(readFileSync(new URL("./plain/app.wasm", import.meta.url)), plain);
 await start(readFileSync(new URL("./derived/app.wasm", import.meta.url)), derived);
 // The derived page's events are heard on the page, by address: it is derived.
-const isDerived = events(derived).length > 0 && events(derived).every(([n]) => n.__ayuOn !== undefined);
+const isDerived = events(derived).length > 0 && events(derived).every(([n]) => n.__ayuOn !== undefined || shapeEvents(n)?.events !== undefined);
 let seed = 11;
 // (The high bits: the low ones of this generator repeat in short cycles.)
 const rand = (n) => { seed = (seed * 1103515245 + 12345) % 2147483648; return Math.floor(seed / 65536) % n; };

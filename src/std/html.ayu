@@ -1486,15 +1486,40 @@ pub fn d_each[E, T, M](site: Int, list_reads: Int, items: Int, item: Int, equal:
     dom_close()
     memo
   }
+  // Elements made one after another go together: their values, all after
+  // one another, in one string (`flush`).
+  let flush = fn(batch: Array[String]) with Dom {
+    if batch.len() > 0 {
+      dom_open("ayu:rows")
+      dom_attr("tpl", template)
+      dom_attr("v", batch.join("\u{0}"))
+      dom_close()
+    }
+  }
+  let add = fn(batch: Array[String], ex: (E, T), at: String, k: String, memo: Map[String, Kept]) -> (Array[String], Map[String, Kept]) with Dom {
+    if template == "" {
+      return (batch, full(ex, at, k, memo))
+    }
+    let v = values(ex)
+    if v == "\u{2}" {
+      flush(batch)
+      return ([], full(ex, at, k, memo))
+    }
+    (batch.push(at + "\u{0}" + k + v), memo)
+  }
   let create = fn(e: E, at: String, unused: String, memo0: Map[String, Kept]) -> Map[String, Kept] with Dom {
     var memo = memo0
     let here = join_at(at, site_text)
     var keys: Array[String] = []
+    var batch: Array[String] = []
     for x in list(e) {
       let k = key_at(e, x, keys.len())
-      memo = make((e, x), join_at(here, k), k, memo)
+      let (b, m) = add(batch, (e, x), join_at(here, k), k, memo)
+      batch = b
+      memo = m
       keys = keys.push(k)
     }
+    flush(batch)
     if keyed {
       memo = memo.insert(here, Kept { keys: keys, at: Map.new(), looked: 0 })
     }
@@ -1631,26 +1656,34 @@ pub fn d_each[E, T, M](site: Int, list_reads: Int, items: Int, item: Int, equal:
           memo = forget_under(memo, "${here}\t", [])
           op_open("fill", parent)
           var n = 0
+          var batch: Array[String] = []
           for x in news {
             let k = keys.get(n).unwrap_or("")
-            memo = make((e1, x), join_at(here, k), k, memo)
+            let (b, m) = add(batch, (e1, x), join_at(here, k), k, memo)
+            batch = b
+            memo = m
             n = n + 1
           }
+          flush(batch)
           dom_close()
         } else if pre == n0 && n1 > n0 {
           // The old elements, in their order, then new ones: appended.
           op_open("append", parent)
           var n = n0
+          var batch: Array[String] = []
           while n < n1 {
             match news.get(n) {
               Some(x) => {
                 let k = keys.get(n).unwrap_or("")
-                memo = make((e1, x), join_at(here, k), k, memo)
+                let (b, m) = add(batch, (e1, x), join_at(here, k), k, memo)
+                batch = b
+                memo = m
               }
               None => {}
             }
             n = n + 1
           }
+          flush(batch)
           dom_close()
         } else if !same {
           // The elements gone, and each move, by address, from the last: what
@@ -1675,13 +1708,17 @@ pub fn d_each[E, T, M](site: Int, list_reads: Int, items: Int, item: Int, equal:
           }
           dom_attr("moves", moves.join("\n"))
           var q = 0
+          var batch: Array[String] = []
           for x in news {
             if from.get(q).unwrap_or(-1) < 0 {
               let k = keys.get(q).unwrap_or("")
-              memo = make((e1, x), join_at(here, k), k, memo)
+              let (b, m) = add(batch, (e1, x), join_at(here, k), k, memo)
+              batch = b
+              memo = m
             }
             q = q + 1
           }
+          flush(batch)
           dom_close()
         }
         if keyed {

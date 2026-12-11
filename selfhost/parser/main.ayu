@@ -35,7 +35,7 @@ test "let with a tuple is a match" {
 }
 
 test "errors" {
-  assert_eq(tree("fn f() = )"), "error 1:10: expected an expression, found RParen")
+  assert_eq(tree("fn f() = )"), "error 1:10: expected an expression, found ')'")
   assert_eq(tree("fn f() = x.1e5"), "error 1:12: expected a field or method name, found float 1e5")
 }
 

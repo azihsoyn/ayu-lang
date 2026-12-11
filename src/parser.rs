@@ -866,7 +866,16 @@ impl Parser<'_> {
             let span = self.bump().span;
             return Ok((name, span));
         }
-        self.upper("a capability name such as Stdio")
+        let (name, span) = self.upper("a capability name such as Stdio")?;
+        // `Log[Warn]`: a capability with its argument, which the type
+        // checker reads (only `Log` takes one, a level).
+        if self.peek() == &Tok::LBracket {
+            self.bump();
+            let (arg, _) = self.upper("a level such as Warn")?;
+            self.expect(Tok::RBracket, "']'")?;
+            return Ok((format!("{name}[{arg}]"), span));
+        }
+        Ok((name, span))
     }
 
     /// `[T: Show + Eq, U, e]`: type parameters with the traits they must

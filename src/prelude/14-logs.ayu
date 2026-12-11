@@ -108,12 +108,20 @@ impl[T: Hole[LogValue], E: Hole[LogValue]] Hole[LogValue] for Result[T, E] {
   }
 }
 
-// Writes a log line at each level, if the level is at least the host's
-// minimum (`AYU_LOG_LEVEL`, info by default).
-fn log_debug(message: LogMessage) with Log = log_write(0, message.template, message.text, message.attrs)
-fn log_info(message: LogMessage) with Log = log_write(1, message.template, message.text, message.attrs)
-fn log_warn(message: LogMessage) with Log = log_write(2, message.template, message.text, message.attrs)
-fn log_error(message: LogMessage) with Log = log_write(3, message.template, message.text, message.attrs)
+// Writes a log line at each level. Any function may log, a library's as well as a pure one: the line is
+// written only in a call of a function that says `Log`, at its level or
+// above (`with Log[Warn]` writes warnings and errors), and nowhere else
+// (SPEC §6.1). The host may hold back more (`AYU_LOG_LEVEL`).
+// Each calls `log_write` itself: the host names the span of the function
+// that called it (one call out).
+fn log_debug(message: LogMessage) =
+  if log_level() <= 0 { log_write(0, message.template, message.text, message.attrs) }
+fn log_info(message: LogMessage) =
+  if log_level() <= 1 { log_write(1, message.template, message.text, message.attrs) }
+fn log_warn(message: LogMessage) =
+  if log_level() <= 2 { log_write(2, message.template, message.text, message.attrs) }
+fn log_error(message: LogMessage) =
+  if log_level() <= 3 { log_write(3, message.template, message.text, message.attrs) }
 
 // The program's control of its trace (SPEC §12.7, "Turning tracing on and
 // off"). The runtime never changes it on its own: a program that wants a

@@ -3835,11 +3835,15 @@ Ordinary builds do not include the shim and pay nothing for it.
     field can move out of it),
     `len()`, a comparison of strings (`compare`, `<`, `==`, `!=`), a read of a byte of
     one (as the prelude's hash of a string does: so hashing a key of a `Map` and looking for it count nothing), or
-    passing it on to another borrowed parameter;
+    passing it, or a field of it, on to another borrowed parameter (a field goes in a new
+    variable that is borrowed too);
     the variables a pattern binds in a borrowed value are borrowed too, under the same
     rule, and so is a variable that is only ever assigned borrowed values: a borrowed
-    parameter or variable, or a field of one (`var rest = xs`, then `rest = tail` in a
-    loop; `var t = self.tree`, then `t = l` down a tree). Whatever is borrowed is a
+    parameter or variable, a field of one, or an element of such an array (`var rest =
+    xs`, then `rest = tail` in a loop; `var t = self.tree`, then `t = l` down a tree;
+    `let node = tree.at(at)`, then `node.fixed.get(part)`). `std/http` finds a route that
+    way, counting no node, map or part of the path: `routes` in `bench/` took 9.4 ms for
+    10.6 ms, and `words` 4.2 for 4.4 (`tests/borrowed_elements.rs`). Whatever is borrowed is a
     parameter's value or a part of one, which the caller keeps alive until the function
     returns. So the loops of `len`, `fold`, `get` and `find` on a list and of `SortedMap.get`
     count nothing. The largest consistent set is found by starting from every candidate and

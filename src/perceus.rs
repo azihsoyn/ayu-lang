@@ -369,6 +369,7 @@ pub fn borrow(prog: &mut TProgram) {
             mine: &b,
             new_local: &mut new_local,
             lent: &mut lent,
+            made: Vec::new(),
         };
         hoisting.hoist(&mut f.body);
         for (_, c) in f.requires.iter_mut().chain(&mut f.ensures) {
@@ -647,11 +648,40 @@ struct Hoist<'a> {
     /// The new variables that are borrowed: those that hold a borrowed
     /// value (see [`borrowed_source`]) for a borrowed parameter.
     lent: &'a mut Vec<u32>,
+    /// All the new variables.
+    made: Vec<u32>,
 }
 
 impl Hoist<'_> {
     fn hoist(&mut self, e: &mut TExpr) {
         for_each_child(e, &mut |c| self.hoist(c));
+        // A `match` on such a call: the arguments are stored before the
+        // `match`, which then has the call itself, and so can take what
+        // the call returns without a cell (`match node.fixed.get(part)`).
+        if let TExprKind::Match { scrut, .. } = &mut e.kind
+            && let TExprKind::Block(stmts, Some(call)) = &mut scrut.kind
+            && matches!(call.kind, TExprKind::Call(..))
+            && stmts
+                .iter()
+                .all(|st| matches!(st.kind, TExprKind::SetLocal(t, _) if self.made.contains(&t)))
+        {
+            let unit = || TExpr {
+                kind: TExprKind::Unit,
+                ty: Types::UNIT,
+                span: e.span,
+            };
+            let stmts = std::mem::take(stmts);
+            let call = std::mem::replace(&mut **call, unit());
+            **scrut = call;
+            let span = e.span;
+            let whole = std::mem::replace(e, unit());
+            *e = TExpr {
+                ty: whole.ty,
+                kind: TExprKind::Block(stmts, Some(Box::new(whole))),
+                span,
+            };
+            return;
+        }
         let TExprKind::Call(callee, args) = &mut e.kind else {
             return;
         };
@@ -678,6 +708,7 @@ impl Hoist<'_> {
         let mut stmts = Vec::new();
         for (k, a) in args.iter_mut().enumerate() {
             let t = (self.new_local)(a.ty);
+            self.made.push(t);
             if borrowed.get(k) == Some(&true) && borrowed_source(a, self.mine) {
                 self.lent.push(t);
             }

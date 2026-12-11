@@ -894,8 +894,23 @@ fn timed(start: Instant) -> String with Clock {
   process, from any task: a nanosecond after the last when the clock has not moved on,
   or went back. It is for what must come out in the order it was made, such as a UUID v7
   (RFC 9562 §6.2, method 3), as PostgreSQL keeps the last one it made; not for timing.
-- *(later)* Time zones (with tzdata kept as data that never changes), a date without a
-  time (for a birthday or a `date` column), and other formats.
+- **Dates on the wall**, in no zone: a `Date` is a day of the calendar, from year 1 to
+  9999 (a birthday, PostgreSQL's `date`), and a `DateTime` a date and a time of day,
+  from 1678 to 2261 as a `Time` (09:00 on a day, before it is known where). Neither is a
+  moment: a `Time` is.
+  - `Date.of(2026, 12, 31)` (a day that does not exist fails the contract, as
+    `Time.date`), `Date.parse("2026-12-31")`; `d.year()`, `d.month()`, `d.day()`,
+    `d.year_day()`, `d.weekday()`; `d.add_days(n)`, `d.add_months(n)` and
+    `d.add_years(n)` (a missing day becomes the month's last, as for a `Time`);
+    `d.days_until(other)`; `d.at(9, 30)`, a `DateTime`; `d.start_utc()`; and
+    `t.utc_date()`, the day a `Time` is in UTC. It shows as `2026-12-31`.
+  - `DateTime.parse("2026-12-31T09:00:00")` refuses an offset or a `Z`: with one, the
+    text is a `Time`. `dt.date()`, `dt.hour()` and the rest as a `Time` has them;
+    `dt.add(d)` on the wall clock, where a day is always 24 hours; `dt.add_months(n)`;
+    `dt.in_utc()`, and `t.utc_date_time()` back. It shows as `2026-12-31T09:00:00`,
+    with as many digits of the second as it needs.
+  - Both have `Eq`, `Ord` and `Hash`, and their JSON is the string they show as.
+- *(later)* Time zones (with tzdata kept as data that never changes) and other formats.
 
 *(later)* Type aliases:
 

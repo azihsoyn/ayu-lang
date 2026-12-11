@@ -575,6 +575,29 @@ fn bytes_in_text() {
     );
 }
 
+/// A statement that is only a value: the second line of `let x = 10` /
+/// `  - 3` is a statement of its own.
+#[test]
+fn unused_value() {
+    let dir = project(
+        "unused-value",
+        "fn f(a: Int) -> Int {\n  let x = a\n    - 3\n  x\n}\n\n\
+         fn g(a: Int, b: Bool) -> Int {\n  a + 1\n  !b\n  let y = a -\n    3\n  y\n}\n\n\
+         @allow(unused_value)\n\
+         fn h(a: Int) -> Int {\n  a\n  a\n}\n\n\
+         pub fn main() with Stdio {\n  print(\"${f(1)} ${g(1, true)} ${h(1)}\")\n}\n",
+        None,
+    );
+    assert_eq!(
+        found(&dir),
+        [
+            (3, 5, "unused_value"),
+            (8, 5, "unused_value"),
+            (9, 3, "unused_value")
+        ]
+    );
+}
+
 /// A `Secret` made of text that the program has in it.
 #[test]
 fn a_secret_written_in_the_program() {

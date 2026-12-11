@@ -928,6 +928,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         borrowed_params: &borrowed_params,
         locals: &[],
         rc_scratch: 0,
+        dup_scratch: None,
         arith: &arith,
         ranges: &ranges,
         threaded,
@@ -1135,6 +1136,9 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
                 locals.push((count, ValType::I32));
             }
         }
+        // The object a reference is added to, where that is written out.
+        let dup_scratch = wasm_params as u32 + locals.iter().map(|(n, _)| n).sum::<u32>();
+        locals.push((1, ValType::I32));
         let owners = &all_owners[i];
         let fn_site = if trace.is_some() {
             sites.push(Site {
@@ -1164,6 +1168,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             owners,
             reuse_locals: &reuse_locals,
             borrowed: &f.borrowed,
+            dup_scratch: Some(dup_scratch),
             rc_scratch: if threaded {
                 scratch + SCRATCH_I32 + 1
             } else {
@@ -3922,6 +3927,9 @@ struct Ctx<'a> {
     locals: &'a [Ty],
     /// A Wasm i32 local for reference counting.
     rc_scratch: u32,
+    /// A scratch i32 that only [`Ctx::dup`] uses, where it adds the
+    /// reference itself.
+    dup_scratch: Option<u32>,
     /// The sites of the program's Int arithmetic (division by zero and
     /// overflow), by kind and the operator's position.
     arith: &'a HashMap<(SiteKind, u32, usize, usize), u32>,
@@ -4939,11 +4947,43 @@ impl Ctx<'_> {
     }
 
     /// Adds a reference to the object on the stack (which stays on the stack).
+    ///
+    /// In a function of a module without threads, written out where it is:
+    /// as `ayu.dup` does, the count of an object that is there and not
+    /// static goes up by one. A call for so little was a good part of what
+    /// it cost (a program that passes strings and arrays around adds
+    /// references more than anything else: `routes` in `bench/` −7%).
     fn dup(&self, s: &mut InstructionSink<'_>, ty: Ty) {
         if let Some(rc) = self.rc
             && managed(self.types, ty)
         {
-            s.call(rc.dup_index());
+            match self.dup_scratch.filter(|_| !self.threaded) {
+                Some(d) => {
+                    s.local_tee(d).if_(BlockType::Empty);
+                    s.local_get(d)
+                        .i32_const(HEADER as i32)
+                        .i32_sub()
+                        .i32_load(mem(HDR_RC, 2))
+                        .i32_const(0)
+                        .i32_ge_s()
+                        .if_(BlockType::Empty);
+                    s.local_get(d)
+                        .i32_const(HEADER as i32)
+                        .i32_sub()
+                        .local_get(d)
+                        .i32_const(HEADER as i32)
+                        .i32_sub()
+                        .i32_load(mem(HDR_RC, 2))
+                        .i32_const(1)
+                        .i32_add()
+                        .i32_store(mem(HDR_RC, 2));
+                    s.end().end();
+                    s.local_get(d);
+                }
+                None => {
+                    s.call(rc.dup_index());
+                }
+            }
         }
     }
 

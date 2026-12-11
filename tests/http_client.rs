@@ -332,7 +332,7 @@ fn a_body_in_gzip_is_read_for_the_program() {
     let out = run(&src);
     assert_eq!(out[0], "200 None None 16 fish in a river\n");
     // Asked for by the program: as it came.
-    assert_eq!(out[1], "200 Some(gzip) Some(36) 36 <bytes>");
+    assert_eq!(out[1], r#"200 Some("gzip") Some("36") 36 <bytes>"#);
     // 132 bytes that stand for 100000: `max_body` is of the body as read.
     assert_eq!(
         out[2],
@@ -347,9 +347,9 @@ fn a_body_in_gzip_is_read_for_the_program() {
             "{out:?}"
         );
     }
-    assert_eq!(out[6], "200 None Some(8) 8 as it is");
-    assert_eq!(out[7], "200 Some(gzip) Some(36) 0 ");
-    assert_eq!(out[8], "200 None Some(8) 2 as");
+    assert_eq!(out[6], r#"200 None Some("8") 8 as it is"#);
+    assert_eq!(out[7], r#"200 Some("gzip") Some("36") 0 "#);
+    assert_eq!(out[8], r#"200 None Some("8") 2 as"#);
     let got = server.requests();
     let asks = |r: &String| r.matches("Accept-Encoding").count();
     assert_eq!(

@@ -372,5 +372,5 @@ impl[K: Hash + Eq + Ord, V: Eq] Eq for Map[K, V] {
 // `{a: 1, b: 2}`
 impl[K: Hash + Eq + Ord + Show, V: Show] Show for Map[K, V] {
   fn to_string(self) -> String =
-    "{" + self.entries().map(fn(e: (K, V)) -> String { "${e.0}: ${e.1}" }).join(", ") + "}"
+    "{" + self.entries().map(fn(e: (K, V)) -> String { "${e.0.shown()}: ${e.1.shown()}" }).join(", ") + "}"
 }

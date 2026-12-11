@@ -247,5 +247,5 @@ impl[K: Show, V: Show] Show for SortedMap[K, V] {
 
 fn sorted_show[K: Show, V: Show](t: SortedTree[K, V], rest: List[String]) -> List[String] = match t {
   SortedLeaf => rest
-  SortedNode(l, k, v, r, _) => sorted_show(l, Cons("${k}: ${v}", sorted_show(r, rest)))
+  SortedNode(l, k, v, r, _) => sorted_show(l, Cons("${k.shown()}: ${v.shown()}", sorted_show(r, rest)))
 }

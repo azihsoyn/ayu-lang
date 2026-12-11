@@ -824,10 +824,10 @@ pub fn main() with Stdio, Clock {
             "1500 1 1.5 true 6s 500ms",
             "2s 1s -2s",
             "Ok(1h30m0s) Ok(-1h30m0s) Ok(500ns) Ok(1.000000001s)",
-            "Err(unknown unit \"x\" in duration \"2x\") Err(invalid duration \"\") Err(missing unit in duration \"5\") Err(invalid duration \"9223372036854775808ns\")",
+            r#"Err("unknown unit \"x\" in duration \"2x\"") Err("invalid duration \"\"") Err("missing unit in duration \"5\"") Err("invalid duration \"9223372036854775808ns\"")"#,
             "2026-01-01T00:00:00Z 2026-01-01T00:00:00.5Z 1969-12-31T23:59:59Z 2000-02-29T00:00:00.123Z",
             "true Ok(2026-01-01T00:00:00.25Z)",
-            "Err(out of range in RFC 3339 time: \"2001-02-29T00:00:00Z\") Err(out of range of a Time (1677 to 2262): \"9999-12-31T00:00:00Z\")",
+            r#"Err("out of range in RFC 3339 time: \"2001-02-29T00:00:00Z\"") Err("out of range of a Time (1677 to 2262): \"9999-12-31T00:00:00Z\"")"#,
             "10m0s 1767225600 -1",
             "true 1s",
         ]
@@ -924,13 +924,13 @@ pub fn main() with Stdio {
     assert_eq!(
         lines(src),
         [
-            "{a: 1, b: 20, c: 3} 3",
+            r#"{"a": 1, "b": 20, "c": 3} 3"#,
             "Some(20) None 0 true",
-            "[a, b, c] [1, 20, 3]",
+            r#"["a", "b", "c"] [1, 20, 3]"#,
             "a1b20c3",
-            "{b: 20, c: 3} 3 2 true",
+            r#"{"b": 20, "c": 3} 3 2 true"#,
             "true false",
-            "{x: 2}",
+            r#"{"x": 2}"#,
         ]
     );
 }
@@ -947,11 +947,11 @@ fn a_map_is_a_hash_table_that_shows_only_its_keys_and_values() {
             "368 368 true true true",
             "true true",
             "true true",
-            "{1: A, 2: b, 3: c} {1: A, 2: b, 3: c} true [1, 2, 3] [A, b, c]",
-            "{1: A, 2: b, 3: c} {2: b!, 3: c, 4: d} false 3 3",
-            "{: 1, a longer word than eight bytes: 1, apple: 3, pear: 2} Some(3) None true",
-            "1 [one again]",
-            "{Name(a): 1, Name(b): 1, Id(1): 1, Id(2): 1, At(Point { x: 1, y: 2 }): 2, Nothing: 1} Some(2) None",
+            r#"{1: "A", 2: "b", 3: "c"} {1: "A", 2: "b", 3: "c"} true [1, 2, 3] ["A", "b", "c"]"#,
+            r#"{1: "A", 2: "b", 3: "c"} {2: "b!", 3: "c", 4: "d"} false 3 3"#,
+            r#"{"": 1, "a longer word than eight bytes": 1, "apple": 3, "pear": 2} Some(3) None true"#,
+            r#"1 ["one again"]"#,
+            r#"{Name("a"): 1, Name("b"): 1, Id(1): 1, Id(2): 1, At(Point { x: 1, y: 2 }): 2, Nothing: 1} Some(2) None"#,
             "{} 0 None true true",
         ]
     );
@@ -1128,7 +1128,7 @@ pub fn chain(n: Int) -> Int {
     assert_eq!(
         lines(src),
         [
-            "[2, 8] [3, 8, 2, 5] [(5, x), (2, y), (8, z)] [(0, x), (1, y), (2, z)]",
+            r#"[2, 8] [3, 8, 2, 5] [(5, "x"), (2, "y"), (8, "z")] [(0, "x"), (1, "y"), (2, "z")]"#,
             "Some(2) None true false x, y, z",
             "[] [] [] 0 [] None solo",
         ]
@@ -1184,13 +1184,13 @@ pub fn main() with Stdio {
     assert_eq!(
         lines(src),
         [
-            "[1, 2, 3] [1, 2, 3, 4] 3 2 0 [[1], [], [2, 3]] [(1, a)]",
+            r#"[1, 2, 3] [1, 2, 3, 4] 3 2 0 [[1], [], [2, 3]] [(1, "a")]"#,
             "say 1",
             "say 5",
             "x",
             "y",
             "[1, 7, 3, 2, 5] 3",
-            "Ok([1, 2, 3]) Err(odd 3)",
+            r#"Ok([1, 2, 3]) Err("odd 3")"#,
             "6 true true",
             "p",
             "q",
@@ -1334,11 +1334,11 @@ fn example_words() {
     assert_eq!(
         lines(&example("words")),
         [
-            "8 words: {and: 2, bat: 1, cat: 1, hat: 1, mat: 1, on: 1, sat: 1, the: 4}",
+            r#"8 words: {"and": 2, "bat": 1, "cat": 1, "hat": 1, "mat": 1, "on": 1, "sat": 1, "the": 4}"#,
             "the: Some(4), dog: None",
-            "{1: [bat, cat, hat, mat, on, sat], 2: [and], 4: [the]}",
+            r#"{1: ["bat", "cat", "hat", "mat", "on", "sat"], 2: ["and"], 4: ["the"]}"#,
             "most frequent: the (4 times)",
-            "[bat, cat, hat, mat, on, sat] (still 8 in the first map)",
+            r#"["bat", "cat", "hat", "mat", "on", "sat"] (still 8 in the first map)"#,
         ]
     );
 }
@@ -1528,7 +1528,7 @@ pub fn main() with Stdio {
             "[0, 1, 4, 9, 16] [0, 1, 4, 9, 16] [-1, 1, 4, 9, 16]",
             "Some(16) None None Some(16) 0",
             "29",
-            "[1, 2] [a, bb, c] true"
+            r#"[1, 2] ["a", "bb", "c"] true"#
         ]
     );
     // An index out of range fails `at`'s contract.
@@ -1697,7 +1697,7 @@ pub fn main() with Stdio {
         [
             "Some(8) None",
             "1 9 true true Some(20)",
-            "Err(missing) Some(7) Some(not a number: x) 0",
+            r#"Err("missing") Some(7) Some("not a number: x") 0"#,
             "Ok(5) Err(15) true true",
             "🐟 café A",
         ]

@@ -18,6 +18,11 @@ trait Ord {
 
 trait Show {
   fn to_string(self) -> String
+  // The value as it is shown inside another (an array's element, an
+  // option's, a struct's field): its `to_string()`, but a `String` or a
+  // `Char` quoted, with what cannot be seen written as an escape
+  // (`shown_text`). Each `Show` of a value that holds others calls it.
+  fn shown(self) -> String = self.to_string()
 }
 
 // A value's text with what `Show` leaves out, such as the input an error
@@ -144,10 +149,16 @@ impl Ord for String {
 impl Show for Int { fn to_string(self) -> String = "${self}" }
 impl Show for Float { fn to_string(self) -> String = "${self}" }
 impl Show for Float32 { fn to_string(self) -> String = "${self}" }
-impl Show for Char { fn to_string(self) -> String = "${self}" }
+impl Show for Char {
+  fn to_string(self) -> String = "${self}"
+  fn shown(self) -> String = shown_text("${self}", 39)
+}
 impl Show for Bool { fn to_string(self) -> String = "${self}" }
 impl Show for () { fn to_string(self) -> String = "()" }
-impl Show for String { fn to_string(self) -> String = self }
+impl Show for String {
+  fn to_string(self) -> String = self
+  fn shown(self) -> String = shown_text(self, 34)
+}
 
 impl[T: Eq] Eq for Option[T] {
   fn eq(self, other: Option[T]) -> Bool = match self {
@@ -158,7 +169,7 @@ impl[T: Eq] Eq for Option[T] {
 
 impl[T: Show] Show for Option[T] {
   fn to_string(self) -> String = match self {
-    Some(x) => "Some(${x.to_string()})"
+    Some(x) => "Some(${x.shown()})"
     None => "None"
   }
 }
@@ -172,8 +183,8 @@ impl[T: Eq, E: Eq] Eq for Result[T, E] {
 
 impl[T: Show, E: Show] Show for Result[T, E] {
   fn to_string(self) -> String = match self {
-    Ok(x) => "Ok(${x.to_string()})"
-    Err(e) => "Err(${e.to_string()})"
+    Ok(x) => "Ok(${x.shown()})"
+    Err(e) => "Err(${e.shown()})"
   }
 }
 
@@ -241,5 +252,5 @@ impl[T: Ord] Ord for List[T] {
 
 // `[1, 2, 3]`
 impl[T: Show] Show for List[T] {
-  fn to_string(self) -> String = "[" + self.map(fn(x: T) -> String { x.to_string() }).join(", ") + "]"
+  fn to_string(self) -> String = "[" + self.map(fn(x: T) -> String { x.shown() }).join(", ") + "]"
 }

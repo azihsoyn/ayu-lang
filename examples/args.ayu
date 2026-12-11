@@ -44,10 +44,10 @@ fn given(list: Array[String]) -> String {
 
 test "options and positional arguments, in any order" {
   assert_eq(given([]), "names [], loud false, times None")
-  assert_eq(given(["Ada", "--loud", "Grace", "-n", "2"]), "names [Ada, Grace], loud true, times Some(2)")
-  assert_eq(given(["--times=3", "Ada"]), "names [Ada], loud false, times Some(3)")
+  assert_eq(given(["Ada", "--loud", "Grace", "-n", "2"]), "names [\"Ada\", \"Grace\"], loud true, times Some(2)")
+  assert_eq(given(["--times=3", "Ada"]), "names [\"Ada\"], loud false, times Some(3)")
   // After `--`, what looks like an option is a name.
-  assert_eq(given(["--", "--loud"]), "names [--loud], loud false, times None")
+  assert_eq(given(["--", "--loud"]), "names [\"--loud\"], loud false, times None")
 }
 
 test "what is wrong says which option, never what was given" {
@@ -118,7 +118,7 @@ fn command(list: Array[String]) -> String {
 }
 
 test "a command, then its own arguments" {
-  assert_eq(command(["add", "buy milk", "--tag", "home"]), "add buy milk [home]")
+  assert_eq(command(["add", "buy milk", "--tag", "home"]), "add buy milk [\"home\"]")
   assert_eq(command(["list", "--limit", "5"]), "list Some(5)")
   assert_eq(command(["version"]), "version")
   assert_eq(command([]), "a command is needed: add, list or version")
@@ -154,9 +154,9 @@ fn unpack_given(list: Array[String]) -> String {
 }
 
 test "letters written together, and a number with a point" {
-  assert_eq(unpack_given(["-xvf", "a.tar"]), "extract true, verbose true, file Some(a.tar), rate None")
+  assert_eq(unpack_given(["-xvf", "a.tar"]), "extract true, verbose true, file Some(\"a.tar\"), rate None")
   // Where a letter takes a value, the rest of the word is it.
-  assert_eq(unpack_given(["-xfa.tar"]), "extract true, verbose false, file Some(a.tar), rate None")
+  assert_eq(unpack_given(["-xfa.tar"]), "extract true, verbose false, file Some(\"a.tar\"), rate None")
   assert_eq(unpack_given(["-vr0.5"]), "extract false, verbose true, file None, rate Some(0.5)")
   assert_eq(unpack_given(["-r", "-1.5"]), "extract false, verbose false, file None, rate Some(-1.5)")
   assert_eq(unpack_given(["-xq"]), "-q is not an option")
@@ -195,14 +195,14 @@ fn notes_in(list: Array[String]) -> String {
 }
 
 test "options of the program, then its command and the command's" {
-  assert_eq(notes_in(["-q", "--file", "n.txt", "add", "milk"]), "quiet true, file Some(n.txt): add milk")
+  assert_eq(notes_in(["-q", "--file", "n.txt", "add", "milk"]), "quiet true, file Some(\"n.txt\"): add milk")
   assert_eq(notes_in(["list", "--limit", "5"]), "quiet false, file None: list Some(5) quick false")
   // The same letter before the command and after it: where it is says whose.
   assert_eq(notes_in(["-q", "list"]), "quiet true, file None: list None quick false")
   assert_eq(notes_in(["list", "-q"]), "quiet false, file None: list None quick true")
   assert_eq(notes_in(["-q", "list", "-q"]), "quiet true, file None: list None quick true")
   // A value that is not an option is the option's, not the command.
-  assert_eq(notes_in(["--file", "version", "version"]), "quiet false, file Some(version): version")
+  assert_eq(notes_in(["--file", "version", "version"]), "quiet false, file Some(\"version\"): version")
   // After `--`, the next argument is the command.
   assert_eq(notes_in(["-q", "--", "version"]), "quiet true, file None: version")
   assert_eq(notes_in(["-q"]), "a command is needed: add, list or version")

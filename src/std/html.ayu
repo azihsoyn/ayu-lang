@@ -102,8 +102,8 @@ impl[M: Eq] Eq for Cmd[M] {
 // A call shows as its method and path only (`http.Call`'s `Show`).
 impl[M: Show] Show for Cmd[M] {
   fn to_string(self) -> String = match self {
-    After(ms, msg) => "After(${ms}, ${msg})"
-    ToJs(text) => "ToJs(${text})"
+    After(ms, msg) => "After(${ms}, ${msg.shown()})"
+    ToJs(text) => "ToJs(${text.shown()})"
     Call(c, _) => "Call(${c})"
   }
 }
@@ -160,10 +160,10 @@ impl[M: Eq] Eq for Sub[M] {
 
 impl[M: Show] Show for Sub[M] {
   fn to_string(self) -> String = match self {
-    Every(ms, msg) => "Every(${ms}, ${msg})"
-    PageKey(key, msg) => "PageKey(${key}, ${msg})"
+    Every(ms, msg) => "Every(${ms}, ${msg.shown()})"
+    PageKey(key, msg) => "PageKey(${key.shown()}, ${msg.shown()})"
     WindowSize(f) => "WindowSize(${f(640, 480)} at 640×480)"
-    FromServer(url, _) => "FromServer(${url})"
+    FromServer(url, _) => "FromServer(${url.shown()})"
   }
 }
 

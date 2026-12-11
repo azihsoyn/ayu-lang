@@ -153,7 +153,7 @@ fn times(s: String, n: Int) -> String {
 // What has gone wrong in other readers of JSON, and does not here.
 test "what JSON did to other readers" {
   let rest = "\"name\": \"n\", \"admin\": false, \"balance\": 1"
-  assert_eq(account("\"id\": 1, ${rest}"), "Member { id: 1, name: n, admin: false, balance: 1.0 }")
+  assert_eq(account("\"id\": 1, ${rest}"), "Member { id: 1, name: \"n\", admin: false, balance: 1.0 }")
   // Two readers that take one text differently (a check in one service, the
   // use in another). A name written twice: the first for some, the last for
   // others.
@@ -191,7 +191,7 @@ test "what JSON did to other readers" {
   // A name that means something to the reader's own objects (JavaScript's
   // `__proto__`): a field like any other, and not one of `Member`.
   assert_eq(parsed("{\"__proto__\": {\"admin\": true}}"), "{\"__proto__\":{\"admin\":true}}")
-  assert_eq(account("\"id\": 1, ${rest}, \"__proto__\": {\"admin\": true}"), "Member { id: 1, name: n, admin: false, balance: 1.0 }")
+  assert_eq(account("\"id\": 1, ${rest}, \"__proto__\": {\"admin\": true}"), "Member { id: 1, name: \"n\", admin: false, balance: 1.0 }")
   // Text made to cost more than its length: brackets that overflow the
   // reader's stack, and digits that take quadratic time to make a number
   // of (Python's int, CVE-2020-10735). Each is refused where it is found.
@@ -224,7 +224,7 @@ test "JSON whose shape is not known is a Value" {
       assert_eq(got(name), Some("ayu"))
       assert_eq(got(nick), Some(None))
       assert_eq(got(age), Some(None))
-      assert_eq("${got(scores)}", "Some({a: 1, b: 2})")
+      assert_eq("${got(scores)}", "Some({\"a\": 1, \"b\": 2})")
       assert_eq("${v.get("sizes")}", "Some([20,30])")
       match v.get("sizes") {
         Some(sizes) => assert_eq(sizes.item(1), Some(json.Int(30)))

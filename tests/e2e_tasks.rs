@@ -219,11 +219,11 @@ fn a_school_deadline_cancels_its_slow_tasks() {
     assert_eq!(
         out,
         [
-            "Ok(Err(cancelled))",
+            r#"Ok(Err("cancelled"))"#,
             "Ok(Ok(2))",
             "Ok(7)",
-            "Ok(Err(cancelled))",
-            "Ok(Err(cancelled))",
+            r#"Ok(Err("cancelled"))"#,
+            r#"Ok(Err("cancelled"))"#,
             "at the deadline",
             "Ok(Ok(3))",
         ]

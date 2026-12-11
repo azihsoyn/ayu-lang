@@ -777,11 +777,13 @@ struct Block {
   head: String
   type_name: String
   given: List[String]
+  // The function of its `to_string`, if it gives one (-1 if not).
+  to_string: Int
   span: parser.Span
 }
 
-// `b` that gives the method `name` too.
-fn giving(b: Block, name: String) -> Block = Block {
+// `b` that gives the method `name`, the function `index`, too.
+fn giving(b: Block, name: String, index: Int) -> Block = Block {
   trait_index: b.trait_index,
   args: b.args,
   shown: b.shown,
@@ -789,6 +791,7 @@ fn giving(b: Block, name: String) -> Block = Block {
   head: b.head,
   type_name: b.type_name,
   given: Cons(name, b.given),
+  to_string: if name == "to_string" { index } else { b.to_string },
   span: b.span,
 }
 
@@ -878,6 +881,7 @@ fn link_impls(g: Globals, p: parser.Program) -> Result[Globals, TypeError] {
               head: head,
               type_name: tname,
               given: Nil,
+              to_string: -1,
               span: imp.span,
             })
             order = order.push(place)
@@ -955,7 +959,7 @@ fn link_impls(g: Globals, p: parser.Program) -> Result[Globals, TypeError] {
       Some(found) => found,
       None => continue,
     }
-    blocks = blocks.insert(b, giving(x, owner.method))
+    blocks = blocks.insert(b, giving(x, owner.method, index))
     let tr = g.traits.at(x.trait_index)
     let want_fi = match tfi {
       Some(t) => t,
@@ -1023,6 +1027,12 @@ fn link_impls(g: Globals, p: parser.Program) -> Result[Globals, TypeError] {
       if required {
         return err(block.span, "the impl of trait '${block.shown}' for type ${block.type_name} is missing the method '${name}'")
       }
+      // `Show`'s `shown()` left to its default is the impl's own
+      // `to_string()`: the same text, called so that the impl's bounds are
+      // checked where it is called. (A program's own `Show` renames the
+      // prelude's, which is then the one this is for.)
+      let prelude_show = if g.traits.find(fn(t: TraitDef) -> Bool { t.name == "prelude:Show" }).is_some() { "prelude:Show" } else { "Show" }
+      let tfi = if name == "shown" && tr.name == prelude_show && block.to_string >= 0 { block.to_string } else { tfi }
       // The type's own method of this name stays what the name means.
       let key = "${block.head} ${name}"
       match methods.get(key) {

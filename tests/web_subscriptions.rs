@@ -36,7 +36,7 @@ pub fn main() -> html.App[Watch, Msg] with Dom = html.program((Watch { running: 
 
 test "what it listens to follows the state" {
   assert_eq(subs(Watch { running: false, ticks: 0 }), [html.page_key("Enter", Start)])
-  assert_eq("${subs(Watch { running: true, ticks: 3 })}", "[Every(10, Tick), PageKey(Escape, Stop), Every(10, Tick)]")
+  assert_eq("${subs(Watch { running: true, ticks: 3 })}", "[Every(10, Tick), PageKey(\"Escape\", Stop), Every(10, Tick)]")
 }
 "#;
 

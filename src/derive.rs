@@ -512,7 +512,7 @@ fn struct_impls(s: &StructDecl, packages: &Packages) -> Result<Vec<Item>, Compil
             _ => {
                 let shown: Vec<String> = fields
                     .iter()
-                    .map(|f| format!("{f}: ${{self.{f}}}"))
+                    .map(|f| format!("{f}: ${{self.{f}.shown()}}"))
                     .collect();
                 let text = if shown.is_empty() {
                     s.name.clone()
@@ -635,7 +635,7 @@ pub fn for_enum(e: &EnumDecl, packages: &Packages) -> Result<Vec<Item>, CompileE
             _ => {
                 let mut arms = String::new();
                 for &(v, n) in &variants {
-                    let shown: Vec<String> = (0..n).map(|i| format!("${{a{i}}}")).collect();
+                    let shown: Vec<String> = (0..n).map(|i| format!("${{a{i}.shown()}}")).collect();
                     let text = if n == 0 {
                         v.to_string()
                     } else {

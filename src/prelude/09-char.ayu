@@ -57,3 +57,111 @@ fn string_chars(s: String) -> Array[Char]
   }
   out
 }
+
+// Whether code point `c` is written as an escape where a string or a
+// character is shown inside a value (`shown_text`), as Unicode 16.0 has
+// them: a control (C0, DEL and C1); a format character (Cf), a line or
+// paragraph separator (Zl, Zp), or one that is drawn as nothing
+// (Default_Ignorable_Code_Point: the bidirectional controls, the zero-width
+// ones, the byte order mark, the Hangul fillers, the variation selectors,
+// the tags); a noncharacter (U+FDD0 to U+FDEF, and the last two of each
+// plane); and private use (U+E000 to U+F8FF, planes 15 and 16), which looks
+// like whatever the reader's font says. A space of another width (U+3000,
+// U+00A0) is seen, and is not among them. The set is fixed for a version of
+// Ayu, and a later one may add to it.
+fn hidden_char(c: Int) -> Bool =
+  if c < 160 {
+    c < 32 || c >= 127
+  } else {
+    c.bit_and(65534) == 65534
+      || c >= 983040
+      || c == 173
+      || c == 847
+      || c >= 1536 && c <= 1541
+      || c == 1564
+      || c == 1757
+      || c == 1807
+      || c >= 2192 && c <= 2193
+      || c == 2274
+      || c >= 4447 && c <= 4448
+      || c >= 6068 && c <= 6069
+      || c >= 6155 && c <= 6159
+      || c >= 8203 && c <= 8207
+      || c >= 8232 && c <= 8238
+      || c >= 8288 && c <= 8303
+      || c == 12644
+      || c >= 57344 && c <= 63743
+      || c >= 64976 && c <= 65007
+      || c >= 65024 && c <= 65039
+      || c == 65279
+      || c == 65440
+      || c >= 65520 && c <= 65531
+      || c == 69821
+      || c == 69837
+      || c >= 78896 && c <= 78911
+      || c >= 113824 && c <= 113827
+      || c >= 119155 && c <= 119162
+      || c >= 917504 && c <= 921599
+  }
+
+// `s` as a literal that reads back as it: between `quote`s (`"`, 34, for a
+// string; `'`, 39, for a character), with the quote and `\` escaped, `${`
+// written `\${` in a string, `\n`, `\r` and `\t`, and every other
+// character `hidden_char` names as `\u{...}` in lower-case hex. Each
+// character is written one way, so two texts that differ show apart.
+fn shown_text(s: String, quote: Int) -> String {
+  let n = s.len()
+  var out = Bytes.with_capacity(n + 2).push(quote)
+  var i = 0
+  while i < n {
+    let b = s.byte_at(i)
+    var c = b
+    var extra = 0
+    if b >= 240 {
+      c = b - 240
+      extra = 3
+    } else if b >= 224 {
+      c = b - 224
+      extra = 2
+    } else if b >= 192 {
+      c = b - 192
+      extra = 1
+    }
+    var k = 1
+    while k <= extra {
+      c = c * 64 + (s.byte_at(i + k) - 128)
+      k = k + 1
+    }
+    if c == quote || c == 92 {
+      out = out.push(92).push(c)
+    } else if c == 36 && quote == 34 && i + 1 < n && s.byte_at(i + 1) == 123 {
+      out = out.push(92).push(36)
+    } else if c == 10 {
+      out = out.push(92).push(110)
+    } else if c == 13 {
+      out = out.push(92).push(114)
+    } else if c == 9 {
+      out = out.push(92).push(116)
+    } else if hidden_char(c) {
+      out = out.push(92).push(117).push(123)
+      var digits = 1
+      while c.shift_right(4 * digits) > 0 {
+        digits = digits + 1
+      }
+      while digits > 0 {
+        digits = digits - 1
+        let d = c.shift_right(4 * digits).bit_and(15)
+        out = out.push(if d < 10 { d + 48 } else { d + 87 })
+      }
+      out = out.push(125)
+    } else {
+      var j = i
+      while j <= i + extra {
+        out = out.push(s.byte_at(j))
+        j = j + 1
+      }
+    }
+    i = i + 1 + extra
+  }
+  out.push(quote).raw_string()
+}

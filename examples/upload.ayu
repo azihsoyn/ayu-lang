@@ -86,7 +86,7 @@ test "a form is read whole as a type" {
 test "a form is read in pieces as it comes, wherever a piece ends" with Net {
   let body = form([field("note", "a\r\n--Xy is not the end"), file("data", "d.bin", "application/octet-stream", "0123456789\r\n--Xy")]).to_bytes()
   let whole = parts_of(posted(""), http.incoming_of(body))
-  assert_eq(whole, Ok(["Field(note, a\r\n--Xy is not the end)", "FileStart(FileStart { field: data, file_name: d.bin, content_type: application/octet-stream })", "FileBytes(b\"0123456789\\r\\n--Xy\")", "FileEnd"]))
+  assert_eq(whole, Ok(["Field(\"note\", \"a\\r\\n--Xy is not the end\")", "FileStart(FileStart { field: \"data\", file_name: \"d.bin\", content_type: \"application/octet-stream\" })", "FileBytes(b\"0123456789\\r\\n--Xy\")", "FileEnd"]))
   // In pieces of every size, the same fields, and the same bytes of a
   // file (in other pieces).
   for size in 1..body.len() {
@@ -101,7 +101,7 @@ test "a form is read in pieces as it comes, wherever a piece ends" with Net {
       Ok(p) => p
       Err(e) => ["${e}"]
     }
-    assert_eq(got.get(0), Some("Field(note, a\r\n--Xy is not the end)"))
+    assert_eq(got.get(0), Some("Field(\"note\", \"a\\r\\n--Xy is not the end\")"))
     assert_eq(got.last(), Some("FileEnd"))
   }
   // A handler stops when it has what it needs, and the rest is not read.
@@ -136,7 +136,7 @@ test "what other readers did" with Net {
   // A quoted name is as a browser writes it: `"` is `%22`, and `\` is a
   // character.
   let quoted = "Content-Disposition: form-data; name=\"avatar\"; filename=\"say %22hi%22.png\"\r\n\r\nx"
-  assert_eq(parts_of(posted(form([quoted])), http.incoming_of(form([quoted]).to_bytes())).map(fn(p: Array[String]) -> Option[String] { p.get(0) }), Ok(Some("FileStart(FileStart { field: avatar, file_name: say \"hi\".png, content_type: application/octet-stream })")))
+  assert_eq(parts_of(posted(form([quoted])), http.incoming_of(form([quoted]).to_bytes())).map(fn(p: Array[String]) -> Option[String] { p.get(0) }), Ok(Some("FileStart(FileStart { field: \"avatar\", file_name: \"say \\\"hi\\\".png\", content_type: \"application/octet-stream\" })")))
   // Each limit is said, and more is an error that says which.
   var many: Array[String] = []
   for i in 0..30 {

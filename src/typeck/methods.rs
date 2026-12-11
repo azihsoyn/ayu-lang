@@ -653,6 +653,22 @@ impl<'g, 'a> FnChecker<'g, 'a> {
     /// The error for a type without methods of its own, with a hint.
     fn no_method(&mut self, oty: Ty, method: &str, span: Span) -> Result<TExpr, CompileError> {
         let n = self.name(oty);
+        // A `Secret` has no `Show` on purpose: a derived `Show` that calls a
+        // field's `shown()` says why, as `"${secret}"` does.
+        if method == "shown" || method == "to_string" && self.secret_hint(oty).is_some() {
+            if matches!(self.types.kind(oty), TyKind::Fn(..)) {
+                return self.err(span, format!("cannot turn a function ({n}) into text"));
+            }
+            if let Some(h) = self.secret_hint(oty) {
+                return self.err(span, format!("cannot turn a {n} into text: {h}"));
+            }
+            if !matches!(self.types.kind(oty), TyKind::Param(_)) {
+                return self.err(
+                    span,
+                    format!("cannot turn a {n} into text: it does not implement trait 'Show'; add `impl Show for {n} {{ fn to_string(self) -> String = ... }}`"),
+                );
+            }
+        }
         // A trait that has the method, to suggest.
         let has = self
             .g

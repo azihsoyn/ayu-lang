@@ -238,11 +238,11 @@ pub fn main() with Stdio {
     assert_eq!(
         lines(src),
         [
-            "UserId(42) Name(ayu)",
+            r#"UserId(42) Name("ayu")"#,
             "root",
             "user 42",
             "true true",
-            "Some(x)",
+            r#"Some("x")"#,
             "3.5",
             "42",
             "7",
@@ -318,7 +318,7 @@ pub fn main() with Stdio {
         [
             "Ids([UserId(3), UserId(4)]) 2 Some(UserId(3))",
             "1 a",
-            "true Some(x) 7"
+            r#"true Some("x") 7"#
         ]
     );
 }
@@ -427,7 +427,7 @@ pub fn main() with Stdio {
             "true true true [[1], [2, 3]]",
             "true false true true",
             "true 3 y",
-            "Err(bad) [apple, fig, pear]"
+            r#"Err("bad") ["apple", "fig", "pear"]"#
         ]
     );
 }
@@ -932,7 +932,7 @@ fn example_traits() {
             "sorted: [3♥, 10♠, Q♦]",
             "points: 23",
             "Q♦ beats 3♥: true",
-            "[apple, fig, pear] true Some(3)",
+            r#"["apple", "fig", "pear"] true Some(3)"#,
             "[HighCard(13), Pair(2), Pair(9), Flush]"
         ]
     );
@@ -960,9 +960,9 @@ pub fn main() with Stdio {
     assert_eq!(
         lines(src),
         [
-            "Card { rank: 3, suit: ♥ } true false false",
+            r#"Card { rank: 3, suit: "♥" } true false false"#,
             "[Dot, Circle(1.5), Rect(2.0, 3.0)] true false true",
-            "Pair { a: 1, b: Some(x) } true",
+            r#"Pair { a: 1, b: Some("x") } true"#,
             "Node(Leaf, 2, Node(Leaf, 3, Leaf)) true false true Empty true"
         ]
     );
@@ -987,7 +987,7 @@ pub fn main() with Stdio {
         .iter()
         .map(|v| v.to_string())
         .collect::<Vec<_>>(),
-        ["2 (3, y) \"v\" 20"]
+        [r#"2 (3, "y") "v" 20"#]
     );
     assert!(
         compile_err("enum E derives With { A }").contains(
@@ -1493,11 +1493,11 @@ pub fn main() with Stdio {
         lines(src),
         [
             "3 2",
-            "((x, 1), 2.5, true) 1 2.5 (one, 1)",
+            r#"(("x", 1), 2.5, true) 1 2.5 ("one", 1)"#,
             "true true false",
             "b",
-            "{a: 1, b: 3} [(a, 1), (b, 3)]",
-            "[(1, x), (2, y)] [(0, p), (1, q)]",
+            r#"{"a": 1, "b": 3} [("a", 1), ("b", 3)]"#,
+            r#"[(1, "x"), (2, "y")] [(0, "p"), (1, "q")]"#,
             "6",
         ]
     );
@@ -1745,7 +1745,7 @@ pub fn main() with Stdio {
             "on the x axis at 2",
             "elsewhere",
             "nowhere",
-            "[a, b] 2",
+            r#"["a", "b"] 2"#,
             "[1]",
         ]
     );

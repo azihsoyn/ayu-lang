@@ -43,9 +43,9 @@ impl Eq for Bytes {
   }
 }
 
-// `[104, 105]`, as an array of `Int`s shows.
+// `b"hi\n"`: see `shown_bytes`.
 impl Show for Bytes {
-  fn to_string(self) -> String = self.to_list().to_string()
+  fn to_string(self) -> String = shown_bytes(self, self.len())
 }
 
 impl Range {

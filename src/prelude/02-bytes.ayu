@@ -64,6 +64,43 @@ fn bytes_to_list(b: Bytes) -> List[Int]
   out
 }
 
+// The first `end` bytes (at most `b.len()`) as they are shown: `b"..."`,
+// with the printable ASCII as it is but `"` and `\` escaped, and every
+// other byte written one way: `\n`, `\r`, `\t`, else `\x` and two hex
+// digits in lower case. The text is printable ASCII on one line, and no two
+// byte strings give the same one.
+fn shown_bytes(b: Bytes, end: Int) -> String {
+  var out = Bytes.with_capacity(end + 3).push(98).push(34)
+  var i = 0
+  while i < end {
+    let c = b.raw_get(i)
+    if c == 34 || c == 92 {
+      out = out.push(92).push(c)
+    } else if c >= 32 && c <= 126 {
+      out = out.push(c)
+    } else if c == 10 {
+      out = out.push(92).push(110)
+    } else if c == 13 {
+      out = out.push(92).push(114)
+    } else if c == 9 {
+      out = out.push(92).push(116)
+    } else {
+      let hi = c.shift_right(4)
+      let lo = c.bit_and(15)
+      out = out.push(92).push(120).push(if hi < 10 { hi + 48 } else { hi + 87 }).push(if lo < 10 { lo + 48 } else { lo + 87 })
+    }
+    i = i + 1
+  }
+  out.push(34).raw_string()
+}
+
+// The first `n` bytes as they are shown, then, if there are more, how many
+// there are in all: `b"GET /" ... (1500 bytes)`. The count is outside the
+// quotes, where no byte's escape can write it.
+fn bytes_preview(b: Bytes, n: Int) -> String
+  requires n >= 0
+  = if n >= b.len() { shown_bytes(b, b.len()) } else { shown_bytes(b, n) + " ... (" + b.len().to_string() + " bytes)" }
+
 // The text these bytes encode, or `None` if they are not UTF-8: a byte that
 // cannot start a character, a character cut short, one encoded longer than
 // it needs, a surrogate, or a code point beyond U+10FFFF.

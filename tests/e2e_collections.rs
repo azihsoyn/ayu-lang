@@ -1584,10 +1584,10 @@ pub fn main() with Stdio {
     assert_eq!(
         out,
         [
-            "15 [104, 195, 169] [104] 0",
+            "15 b\"h\\xc3\\xa9\" b\"h\" 0",
             "Some(héllo, 鮎🐟) None",
             "Some(Acd) Some(bcd) true",
-            "None Some(99) 100 [255, 255] 3",
+            "None Some(99) 100 b\"\\xff\\xff\" 3",
             "Some(Acd) 264",
             "None",
             "None",
@@ -1639,7 +1639,7 @@ fn method_errors_list_every_method() {
         ),
         (
             "\"a\".to_bytes().foo()",
-            "pop(), get(i), is_empty(), subbytes(from, to), concat(other), fold(init, f), to_list() and decode_utf8()",
+            "pop(), get(i), is_empty(), subbytes(from, to), concat(other), fold(init, f), to_list(), preview(n) and decode_utf8()",
         ),
         (
             "[1].to_list().foo()",

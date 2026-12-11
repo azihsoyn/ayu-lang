@@ -86,7 +86,7 @@ test "a form is read whole as a type" {
 test "a form is read in pieces as it comes, wherever a piece ends" with Net {
   let body = form([field("note", "a\r\n--Xy is not the end"), file("data", "d.bin", "application/octet-stream", "0123456789\r\n--Xy")]).to_bytes()
   let whole = parts_of(posted(""), http.incoming_of(body))
-  assert_eq(whole, Ok(["Field(note, a\r\n--Xy is not the end)", "FileStart(FileStart { field: data, file_name: d.bin, content_type: application/octet-stream })", "FileBytes([48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 13, 10, 45, 45, 88, 121])", "FileEnd"]))
+  assert_eq(whole, Ok(["Field(note, a\r\n--Xy is not the end)", "FileStart(FileStart { field: data, file_name: d.bin, content_type: application/octet-stream })", "FileBytes(b\"0123456789\\r\\n--Xy\")", "FileEnd"]))
   // In pieces of every size, the same fields, and the same bytes of a
   // file (in other pieces).
   for size in 1..body.len() {

@@ -1915,3 +1915,103 @@ pub fn main() with Stdio {
         "{line}"
     );
 }
+
+#[test]
+fn json_read_partial_only_grows() {
+    // Every first part of a streamed answer, by character: each value read
+    // is the last one or more of it, never less, and a part shows once its
+    // fields are all there.
+    let src = r##"
+import "std/json"
+
+enum Tone derives Show, Json {
+  Calm
+  Loud
+}
+
+@json(strict)
+enum Widget derives Show, Json {
+  Note(body: String, tone: Tone)
+  Column(children: Array[Widget])
+}
+
+pub fn main() with Stdio {
+  let full = "{\"type\": \"Column\", \"value\": {\"children\": [{\"type\": \"Note\", \"value\": {\"tone\": \"Calm\", \"body\": \"Hi, 世界\"}}, {\"type\": \"Note\", \"value\": {\"body\": \"Bye\", \"tone\": \"Loud\"}}]}}"
+  let b = full.to_bytes()
+  var last = ""
+  var i = 0
+  while i <= b.len() {
+    match b.subbytes(0, i).decode_utf8() {
+      Some(text) => {
+        let so_far: Option[Widget] = json.read_partial(text)
+        let shown = "${so_far}"
+        if shown != last {
+          print(shown)
+          last = shown
+        }
+      }
+      None => {}
+    }
+    i = i + 1
+  }
+}
+"##;
+    assert_eq!(
+        lines(src),
+        [
+            "None",
+            "Some(Column([]))",
+            "Some(Column([Note(\"\", Calm)]))",
+            "Some(Column([Note(\"H\", Calm)]))",
+            "Some(Column([Note(\"Hi\", Calm)]))",
+            "Some(Column([Note(\"Hi,\", Calm)]))",
+            "Some(Column([Note(\"Hi, \", Calm)]))",
+            "Some(Column([Note(\"Hi, 世\", Calm)]))",
+            "Some(Column([Note(\"Hi, 世界\", Calm)]))",
+            "Some(Column([Note(\"Hi, 世界\", Calm), Note(\"Bye\", Loud)]))",
+        ]
+    );
+    // A string cut inside an escape, a number or a word not yet ended, a
+    // key with no value: left out until they are whole.
+    let src = r##"
+import "std/json"
+
+struct P derives Show, Json {
+  name: String
+  n: Option[Int]
+}
+
+pub fn main() with Stdio {
+  for t in ["{\"name\": \"a\\", "{\"name\": \"a\\u00", "{\"name\": \"a\\u00e9", "{\"name\": \"x\", \"n\": 1", "{\"name\": \"x\", \"n\": 12,", "{\"name\": \"x\", \"n\": tr", "{\"name\": \"x\", \"n\"", "{\"na"] {
+    let p: Option[P] = json.read_partial(t)
+    print("${p}")
+  }
+}
+"##;
+    assert_eq!(
+        lines(src),
+        [
+            "Some(P { name: \"a\", n: None })",
+            "Some(P { name: \"a\", n: None })",
+            "Some(P { name: \"aé\", n: None })",
+            "Some(P { name: \"x\", n: None })",
+            "Some(P { name: \"x\", n: Some(12) })",
+            "Some(P { name: \"x\", n: None })",
+            "Some(P { name: \"x\", n: None })",
+            "None",
+        ]
+    );
+    // Text that is not JSON (a model's answer may be anything) is no value,
+    // not a failure.
+    let src = r##"
+import "std/json"
+
+pub fn main() with Stdio {
+  for t in [":", "]]]", "}{:,", "{\"a\": [}", ",,,", "nul", "\\u", "[\"\\uD83D"] {
+    let v: Option[json.Value] = json.read_partial(t)
+    print("${v}")
+  }
+}
+"##;
+    assert_eq!(lines(src), ["None"; 8]);
+}

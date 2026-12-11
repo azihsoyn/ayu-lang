@@ -8104,6 +8104,43 @@ impl json.FromJson for Todo {
   - `json.write(x)` is text without spaces, and `json.pretty(x)` text indented for people.
   - `json.read(text) -> Result[T, Error]` parses and reads. The `T` is the type the result
     is used as, so no reader is named: `let n: Int = json.read(text)?`.
+  - `json.read_partial(text) -> Option[T]` reads partial JSON: the first part of the
+    JSON of a `T` while the rest is on its way (a model's answer, streamed). It is the
+    largest whole `T` the text so far makes, not a `T` with fields missing, as
+    Pydantic's `allow_partial` and the AI SDK's `DeepPartial` give, which every reader
+    of the value would have to check. What is open is closed: a string that has begun is read as far
+    as it goes, and an array or object as what it has so far; a number, `true`, `false`,
+    `null` or key not yet ended is left out. Then, while the value is not a `T`, its last
+    thing is left out (an element whose fields have not all come), so that what is read
+    only grows as more comes, and a page drawn from it does not jump. When the text is
+    all there, `json.read` says whether it is a `T`, and if not, where.
+    The order of a type's fields is the order a model writes them in, for the APIs that
+    keep a schema's order: so an element shows as soon as its short fields have come
+    when they are before its long text (`Note(tone: Tone, body: String)` shows, and its
+    body grows; `Note(body: String, tone: Tone)` shows only once the body is whole).
+
+    ```ayu run
+    import "std/json"
+
+    struct Step derives Json, Show {
+      title: String
+      done: Bool
+    }
+
+    pub fn main() with Stdio {
+      let text = "[{\"title\": \"Buy milk\", \"done\": true}, {\"title\": \"Write to Ki"
+      let steps: Option[Array[Step]] = json.read_partial(text)
+      print("${steps}")
+      let more: Option[Array[Step]] = json.read_partial(text + "m\", \"done\": false}, {\"ti")
+      print("${more}")
+    }
+    ```
+
+    ```output
+    Some([Step { title: "Buy milk", done: true }])
+    Some([Step { title: "Buy milk", done: true }, Step { title: "Write to Kim", done: false }])
+    ```
+
   - `json.value(x)` is `x` as a `Value`, and `json.from(v) -> Result[T, Error]` reads one.
   - `json.read_bytes(b)` and `json.write_bytes(x)` are `read` and `write` for text that is
     `Bytes`, as it comes from and goes to a file or the network (and `json.parse_bytes`).

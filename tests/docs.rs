@@ -714,7 +714,9 @@ fn the_registry_agrees_with_the_documents() {
 fn example_summary(source: &str) -> Option<String> {
     let mut text = String::new();
     for line in source.lines() {
-        let Some(rest) = line.strip_prefix("//") else { break };
+        let Some(rest) = line.strip_prefix("//") else {
+            break;
+        };
         // A blank comment line, or an indented command, ends the paragraph.
         if rest.trim().is_empty() || rest.starts_with("   ") {
             break;
@@ -763,7 +765,10 @@ fn the_examples_list_is_made_from_their_comments() {
             None => missing.push(file.display().to_string()),
         }
     }
-    report("examples without a comment at the top saying what they show", missing);
+    report(
+        "examples without a comment at the top saying what they show",
+        missing,
+    );
     entries.sort();
     let mut out = String::from(
         "# Examples\n\n<!-- Made from the comment at the top of each example by \

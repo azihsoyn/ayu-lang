@@ -6301,6 +6301,10 @@ impl Ctx<'_> {
                         s.local_get(self.local(w));
                         self.load(s, v.ty, *offset);
                     }
+                    TExprKind::ArrayOp(ArrayOp::Get(site), args, tmps) => {
+                        let site = (!self.is_inside(v)).then_some(*site);
+                        self.array_get(s, site, args, tmps, v.ty, false);
+                    }
                     _ => unreachable!("a borrowed variable is assigned a borrowed value"),
                 }
                 s.local_set(self.local(*i));

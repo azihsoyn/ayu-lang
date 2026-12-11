@@ -362,13 +362,24 @@ pub fn borrow(prog: &mut TProgram) {
             locals.push(ty);
             first + locals.len() as u32 - 1
         };
-        hoist(&mut f.body, &params, types, &mut new_local);
+        let mut lent = Vec::new();
+        let mut hoisting = Hoist {
+            params: &params,
+            types,
+            mine: &b,
+            new_local: &mut new_local,
+            lent: &mut lent,
+        };
+        hoisting.hoist(&mut f.body);
         for (_, c) in f.requires.iter_mut().chain(&mut f.ensures) {
-            hoist(c, &params, types, &mut new_local);
+            hoisting.hoist(c);
         }
         f.locals = locals;
         let mut b = b;
         b.resize(f.params.len() + f.locals.len(), false);
+        for t in lent {
+            b[t as usize] = true;
+        }
         f.borrowed = if b.contains(&true) { b } else { Vec::new() };
     }
 }
@@ -407,12 +418,14 @@ pub fn borrows_scrutinee(scrut: &TExpr, arms: &[crate::typeck::TArm], borrowed: 
 }
 
 /// Whether `e` can be assigned to a borrowed variable: it reads a borrowed
-/// local, or a field of one, so its value is kept alive by what keeps that
-/// local's value alive.
+/// local, a field of one or an element of such an array (`let node =
+/// tree.at(at)`), so its value is kept alive by what keeps that local's
+/// value alive.
 pub fn borrowed_source(e: &TExpr, borrowed: &[bool]) -> bool {
     let obj = match &e.kind {
         TExprKind::Local(_) => e,
         TExprKind::Load { obj, .. } => obj,
+        TExprKind::ArrayOp(ArrayOp::Get(_), xs, _) => &xs[0],
         _ => return false,
     };
     matches!(obj.kind, TExprKind::Local(w) if borrowed.get(w as usize) == Some(&true))
@@ -519,7 +532,12 @@ fn demote(e: &TExpr, mine: &mut [bool], cx: &Demote) {
         // A variable stays borrowed while everything assigned to it is
         // borrowed too; then the assignment needs no reference either.
         TExprKind::SetLocal(i, v) => {
-            if !(mine[*i as usize] && borrowed_source(v, mine)) {
+            if mine[*i as usize] && borrowed_source(v, mine) {
+                // The index of an element is read as anything else is.
+                if let TExprKind::ArrayOp(ArrayOp::Get(_), xs, _) = &v.kind {
+                    demote(&xs[1], mine, cx);
+                }
+            } else {
                 mine[*i as usize] = false;
                 // A variable that is assigned again is updated, as `var
                 // text = so_far.text` is by `text = text.concat(...)`.
@@ -576,7 +594,12 @@ fn demote(e: &TExpr, mine: &mut [bool], cx: &Demote) {
         }
         TExprKind::Call(Callee::Func(g), args) => {
             for (k, a) in args.iter().enumerate() {
-                if cx.all[*g].get(k) == Some(&true) && var(a).is_some() {
+                // A variable, or a field of a borrowed one, for a borrowed
+                // parameter: lent (`hoist` puts the field in a borrowed
+                // variable).
+                if cx.all[*g].get(k) == Some(&true)
+                    && (var(a).is_some() || borrowed_source(a, mine))
+                {
                     continue;
                 }
                 // A field handed to a function that owns it (`map_insert(
@@ -615,67 +638,78 @@ fn demote(e: &TExpr, mine: &mut [bool], cx: &Demote) {
 /// Makes the arguments of calls that pass borrowed parameters variables
 /// which nothing assigns before the call: when one is not, every argument is
 /// first stored in a new variable, in order.
-fn hoist(
-    e: &mut TExpr,
-    params: &[Vec<bool>],
-    types: &Types,
-    new_local: &mut dyn FnMut(crate::types::Ty) -> u32,
-) {
-    for_each_child(e, &mut |c| hoist(c, params, types, new_local));
-    let TExprKind::Call(callee, args) = &mut e.kind else {
-        return;
-    };
-    let borrowed = borrowed_params(*callee, params, types);
-    let assigned = |x: u32| {
-        args.iter().any(|a| {
-            let mut found = false;
-            each(a, &mut |e| {
-                if let TExprKind::SetLocal(i, _) = e.kind {
-                    found |= i == x;
-                }
+struct Hoist<'a> {
+    params: &'a [Vec<bool>],
+    types: &'a Types,
+    /// The function's borrowed locals.
+    mine: &'a [bool],
+    new_local: &'a mut dyn FnMut(crate::types::Ty) -> u32,
+    /// The new variables that are borrowed: those that hold a borrowed
+    /// value (see [`borrowed_source`]) for a borrowed parameter.
+    lent: &'a mut Vec<u32>,
+}
+
+impl Hoist<'_> {
+    fn hoist(&mut self, e: &mut TExpr) {
+        for_each_child(e, &mut |c| self.hoist(c));
+        let TExprKind::Call(callee, args) = &mut e.kind else {
+            return;
+        };
+        let borrowed = borrowed_params(*callee, self.params, self.types);
+        let assigned = |x: u32| {
+            args.iter().any(|a| {
+                let mut found = false;
+                each(a, &mut |e| {
+                    if let TExprKind::SetLocal(i, _) = e.kind {
+                        found |= i == x;
+                    }
+                });
+                found
+            })
+        };
+        let simple = args
+            .iter()
+            .enumerate()
+            .all(|(k, a)| borrowed.get(k) != Some(&true) || var(a).is_some_and(|x| !assigned(x)));
+        if simple {
+            return;
+        }
+        let span = e.span;
+        let mut stmts = Vec::new();
+        for (k, a) in args.iter_mut().enumerate() {
+            let t = (self.new_local)(a.ty);
+            if borrowed.get(k) == Some(&true) && borrowed_source(a, self.mine) {
+                self.lent.push(t);
+            }
+            let ty = a.ty;
+            let value = std::mem::replace(
+                a,
+                TExpr {
+                    kind: TExprKind::Local(t),
+                    ty,
+                    span,
+                },
+            );
+            stmts.push(TExpr {
+                kind: TExprKind::SetLocal(t, Box::new(value)),
+                ty: Types::UNIT,
+                span,
             });
-            found
-        })
-    };
-    let simple = args
-        .iter()
-        .enumerate()
-        .all(|(k, a)| borrowed.get(k) != Some(&true) || var(a).is_some_and(|x| !assigned(x)));
-    if simple {
-        return;
-    }
-    let span = e.span;
-    let mut stmts = Vec::new();
-    for a in args.iter_mut() {
-        let t = new_local(a.ty);
-        let ty = a.ty;
-        let value = std::mem::replace(
-            a,
+        }
+        let call = std::mem::replace(
+            e,
             TExpr {
-                kind: TExprKind::Local(t),
-                ty,
+                kind: TExprKind::Unit,
+                ty: Types::UNIT,
                 span,
             },
         );
-        stmts.push(TExpr {
-            kind: TExprKind::SetLocal(t, Box::new(value)),
-            ty: Types::UNIT,
+        *e = TExpr {
+            ty: call.ty,
+            kind: TExprKind::Block(stmts, Some(Box::new(call))),
             span,
-        });
+        };
     }
-    let call = std::mem::replace(
-        e,
-        TExpr {
-            kind: TExprKind::Unit,
-            ty: Types::UNIT,
-            span,
-        },
-    );
-    *e = TExpr {
-        ty: call.ty,
-        kind: TExprKind::Block(stmts, Some(Box::new(call))),
-        span,
-    };
 }
 
 /// Keeps what an expression has made in variables when a later part of it

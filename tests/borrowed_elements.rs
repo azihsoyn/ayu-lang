@@ -1,0 +1,222 @@
+//! An element read out of a borrowed array into a variable that is only
+//! looked at is borrowed too (`borrowed_source` in `src/perceus.rs`): the
+//! array, which the caller holds, keeps it alive, so the read adds no
+//! reference and nothing is dropped for it. So is a field of a borrowed
+//! variable given to a function that borrows that parameter, which used to
+//! make the variable owned. `std/http`'s `route_walk` read a node, its map
+//! and a part of the path that way, and counted each.
+//!
+//! An element that leaves (returned, put in an array, captured by a
+//! closure) still takes a reference, and what the caller changes in its
+//! array afterwards does not reach it.
+mod common;
+use common::*;
+use wasmparser::{Name, NameSectionReader, Operator, Parser, Payload};
+
+const SRC: &str = r#"
+struct Node {
+  name: String,
+  next: Int,
+  kids: Array[Int],
+}
+
+fn build(n: Int) -> Array[Node] {
+  var t: Array[Node] = []
+  var i = 0
+  while i < n {
+    t = t.push(Node { name: "node-${i}", next: if i + 1 < n { i + 1 } else { -1 }, kids: Array.filled(i % 4, i) })
+    i = i + 1
+  }
+  t
+}
+
+// Read and looked at; the array goes on to the next call.
+fn walk(tree: Array[Node], at: Int) -> Int {
+  let node = tree.at(at)
+  if node.next < 0 {
+    return node.name.len()
+  }
+  let first = if node.kids.is_empty() { 0 } else { node.kids.at(0) }
+  walk(tree, node.next) + node.kids.len() + first
+}
+
+// Returned.
+fn pick(tree: Array[Node], at: Int) -> Node {
+  let node = tree.at(at)
+  node
+}
+
+// A field put in a new array.
+fn names(tree: Array[Node]) -> Array[String] {
+  var out: Array[String] = []
+  var i = 0
+  while i < tree.len() {
+    let node = tree.at(i)
+    out = out.push(node.name)
+    i = i + 1
+  }
+  out
+}
+
+// Captured by a closure.
+fn later(tree: Array[Node], at: Int) -> fn() -> Int {
+  let node = tree.at(at)
+  fn() -> Int { node.name.len() * 10 + node.kids.len() }
+}
+
+// Strings of an array compared, as the parts of a path are.
+fn count(parts: Array[String], word: String) -> Int {
+  var n = 0
+  var i = 0
+  while i < parts.len() {
+    let part = parts.at(i)
+    if part == word {
+      n = n + 1
+    }
+    i = i + 1
+  }
+  n
+}
+
+// An element of an array the function owns, which it then changes where
+// it is: the element must still be there to be read.
+pub fn replaced(n: Int) -> Int {
+  var total = 0
+  var r = 0
+  while r < n {
+    var t = build(4)
+    let node = t.at(1)
+    t = t.set(1, Node { name: "other-1", next: 9, kids: [7, 7, 7] })
+    let noise = build(4)
+    total = total + node.name.len() * 100 + node.next * 10 + node.kids.len() + t.at(1).next + noise.len()
+    r = r + 1
+  }
+  total
+}
+
+pub fn rounds(n: Int) -> Int {
+  var total = 0
+  var r = 0
+  while r < n {
+    var t = build(20)
+    let first = pick(t, 3)
+    let all = names(t)
+    let f = later(t, 13)
+    total = total + walk(t, 0)
+    // The caller changes its array where it is: what was taken out of it
+    // stays as it was.
+    t = t.set(3, Node { name: "changed", next: -1, kids: [] })
+    t = t.set(13, Node { name: "x", next: -1, kids: [] })
+    total = total + first.name.len() + first.kids.len() + all.at(3).len() + f() + count(all, "node-7") + walk(t, 0)
+    r = r + 1
+  }
+  total
+}
+"#;
+
+/// What one round gives, worked out as the program does.
+fn one_round() -> i64 {
+    let n = 20i64;
+    let names: Vec<String> = (0..n).map(|i| format!("node-{i}")).collect();
+    let kids = |i: i64| i % 4;
+    let first = |i: i64| if kids(i) == 0 { 0 } else { i };
+    // The tree as built, then with 3 and 13 replaced.
+    let walk = |changed: bool| {
+        let mut sum = 0;
+        let mut at = 0;
+        loop {
+            if changed && (at == 3 || at == 13) {
+                return sum + if at == 3 { 7 } else { 1 };
+            }
+            if at == n - 1 {
+                return sum + names[at as usize].len() as i64;
+            }
+            sum += kids(at) + first(at);
+            at += 1;
+        }
+    };
+    walk(false)
+        + names[3].len() as i64
+        + kids(3)
+        + names[3].len() as i64
+        + (names[13].len() as i64 * 10 + kids(13))
+        + 1
+        + walk(true)
+}
+
+#[test]
+fn borrowed_elements_give_what_owned_ones_did_and_leak_nothing() {
+    let wasm = wasm_no_trace(SRC);
+    let (one, _) = run_and_measure(&wasm, "rounds", 1);
+    assert_eq!(one, one_round());
+    let (small, pages_small) = run_and_measure(&wasm, "rounds", 10);
+    let (large, pages_large) = run_and_measure(&wasm, "rounds", 3_000);
+    assert_eq!((small, large), (10 * one, 3_000 * one));
+    assert_eq!(pages_small, pages_large, "memory grows with the rounds");
+    let (replaced, pages_one) = run_and_measure(&wasm, "replaced", 1);
+    assert_eq!(replaced, 600 + 20 + 1 + 9 + 4);
+    let (many, pages_many) = run_and_measure(&wasm, "replaced", 3_000);
+    assert_eq!((many, pages_many), (3_000 * replaced, pages_one));
+    // The same with trace points, where nothing is expanded.
+    let (traced, _) = run_and_measure(&common::wasm(SRC), "rounds", 10);
+    assert_eq!(traced, small);
+}
+
+/// The drops each function calls, by the name of the function.
+fn drops_in(w: &[u8], func: &str) -> Vec<String> {
+    let mut names = std::collections::HashMap::new();
+    let mut bodies = Vec::new();
+    let mut imported = 0;
+    for payload in Parser::new(0).parse_all(w) {
+        match payload.unwrap() {
+            Payload::ImportSection(r) => {
+                imported = r
+                    .into_imports()
+                    .filter(|i| matches!(i.as_ref().unwrap().ty, wasmparser::TypeRef::Func(_)))
+                    .count() as u32;
+            }
+            Payload::CodeSectionEntry(body) => {
+                let mut called = Vec::new();
+                for op in body.get_operators_reader().unwrap() {
+                    if let Operator::Call { function_index } = op.unwrap() {
+                        called.push(function_index);
+                    }
+                }
+                bodies.push(called);
+            }
+            Payload::CustomSection(c) if c.name() == "name" => {
+                let r = NameSectionReader::new(wasmparser::BinaryReader::new(
+                    c.data(),
+                    c.data_offset(),
+                ));
+                for n in r {
+                    if let Name::Function(map) = n.unwrap() {
+                        for naming in map {
+                            let naming = naming.unwrap();
+                            names.insert(naming.index, naming.name.to_string());
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let at = names
+        .iter()
+        .find(|(_, n)| n.as_str() == func)
+        .map(|(i, _)| *i)
+        .unwrap();
+    bodies[(at - imported) as usize]
+        .iter()
+        .filter_map(|c| names.get(c))
+        .filter(|n| n.starts_with("ayu.drop"))
+        .cloned()
+        .collect()
+}
+
+#[test]
+fn an_element_only_looked_at_is_not_counted() {
+    let wasm = wasm_no_trace(SRC);
+    assert_eq!(drops_in(&wasm, "walk"), Vec::<String>::new());
+    assert_eq!(drops_in(&wasm, "count"), Vec::<String>::new());
+}

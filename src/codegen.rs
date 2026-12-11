@@ -1467,12 +1467,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             char_to_str_function(alloc_index),
             str_compare_function(drop_str),
             str_compare_function(None),
-            str_append_int_function(
-                str_base + STR_CONCAT,
-                str_base + INT_TO_STR,
-                rc.is_some(),
-                threaded,
-            ),
+            str_append_int_function(alloc_index, drop_str, rc.is_some(), threaded),
             str_case_function(alloc_index, drop_str),
             str_split_function(alloc_index, drop_str),
             str_append_short_function(str_base + STR_CONCAT, rc.is_some(), threaded),
@@ -11570,13 +11565,6 @@ fn int_to_str_function(alloc: u32) -> Function {
     f
 }
 
-/// `ayu.str_append_int(a, n) -> string`: `a` and then `n` written out, as
-/// `a + n.to_string()` gives. It owns `a`.
-///
-/// When `a` has no other owner and its memory has room for the digits, they
-/// are written after it and `a` is the result, as [`str_concat_function`]
-/// does with a string, with no string made for the digits on the way.
-/// Otherwise it is those two calls.
 /// `ayu.str_append_short(a, literal, bytes, k) -> string`: `a` with the
 /// literal added, whose `k` bytes (1 to 8) are `bytes`, first byte lowest.
 /// When `a` is this call's alone and has room for eight more bytes, they are
@@ -11625,7 +11613,22 @@ fn str_append_short_function(concat: u32, counted: bool, atomic: bool) -> Functi
     f
 }
 
-fn str_append_int_function(concat: u32, to_str: u32, counted: bool, atomic: bool) -> Function {
+/// `ayu.str_append_int(a, n) -> string`: `a` and then `n` written out, as
+/// `a + n.to_string()` gives. It owns `a`.
+///
+/// When `a` has no other owner and its memory has room for the digits, they
+/// are written after it and `a` is the result, as [`str_concat_function`]
+/// does with a string. Otherwise they are written into one new string with
+/// `a`'s bytes (half as much room again for an `a` of [`STR_GROWS`] bytes or
+/// more, as `str_concat` gives), and `a` is let go: `"w${n}"` from a literal
+/// makes one string, where it made one for the digits, another for the
+/// two, and freed the first.
+fn str_append_int_function(
+    alloc: u32,
+    drop_str: Option<u32>,
+    counted: bool,
+    atomic: bool,
+) -> Function {
     let ([a, n], mut l) = Locals::params();
     let magnitude = l.i64(); // unsigned
     let rest = l.i64(); // a copy, for counting digits
@@ -11633,6 +11636,8 @@ fn str_append_int_function(concat: u32, to_str: u32, counted: bool, atomic: bool
     let negative = l.i32();
     let len_a = l.i32();
     let pos = l.i32(); // the write position
+    let result = l.i32();
+    let size = l.i32();
     let mut f = l.function();
     let mut s = f.instructions();
     if counted {
@@ -11714,7 +11719,89 @@ fn str_append_int_function(concat: u32, to_str: u32, counted: bool, atomic: bool
         s.local_get(a).return_();
         s.end();
     }
-    s.local_get(a).local_get(n).call(to_str).call(concat).end();
+    // Otherwise one new string with `a`'s bytes and the digits, given room
+    // to grow as `str_concat` gives a long one, and `a` let go: the number
+    // is never a string of its own.
+    s.local_get(n).i64_const(0).i64_lt_s().local_set(negative);
+    s.i64_const(0)
+        .local_get(n)
+        .i64_sub()
+        .local_get(n)
+        .local_get(negative)
+        .select()
+        .local_tee(magnitude)
+        .local_set(rest);
+    s.local_get(negative).i32_const(1).i32_add().local_set(len);
+    s.block(BlockType::Empty).loop_(BlockType::Empty);
+    s.local_get(rest).i64_const(10).i64_lt_u().br_if(1);
+    s.local_get(rest).i64_const(10).i64_div_u().local_set(rest);
+    s.local_get(len).i32_const(1).i32_add().local_set(len);
+    s.br(0).end().end();
+    s.local_get(a).i32_load(mem(STR_LEN, 2)).local_set(len_a);
+    s.local_get(len_a)
+        .local_get(len)
+        .i32_add()
+        .i32_const(STR_BYTES as i32)
+        .i32_add()
+        .local_set(size);
+    s.local_get(len_a).i32_const(STR_GROWS).i32_ge_u();
+    s.if_(BlockType::Empty);
+    s.local_get(size)
+        .local_get(size)
+        .i32_const(1)
+        .i32_shr_u()
+        .i32_add()
+        .local_set(size);
+    s.end();
+    s.local_get(size).call(alloc).local_set(result);
+    s.local_get(result)
+        .i32_const(STR_BYTES as i32)
+        .i32_add()
+        .local_get(a)
+        .i32_const(STR_BYTES as i32)
+        .i32_add()
+        .local_get(len_a)
+        .memory_copy(0, 0);
+    if let Some(d) = drop_str {
+        s.local_get(a).call(d);
+    }
+    s.local_get(negative).if_(BlockType::Empty);
+    s.local_get(result)
+        .local_get(len_a)
+        .i32_add()
+        .i32_const(b'-' as i32)
+        .i32_store8(mem(STR_BYTES, 0));
+    s.end();
+    s.local_get(result)
+        .local_get(len_a)
+        .local_get(len)
+        .i32_add()
+        .i32_store(mem(STR_LEN, 2));
+    s.local_get(result)
+        .local_get(len_a)
+        .i32_add()
+        .local_get(len)
+        .i32_add()
+        .i32_const(STR_BYTES as i32 - 1)
+        .i32_add()
+        .local_set(pos);
+    s.loop_(BlockType::Empty);
+    s.local_get(pos)
+        .local_get(magnitude)
+        .i64_const(10)
+        .i64_rem_u()
+        .i32_wrap_i64()
+        .i32_const(b'0' as i32)
+        .i32_add()
+        .i32_store8(mem(0, 0));
+    s.local_get(pos).i32_const(1).i32_sub().local_set(pos);
+    s.local_get(magnitude)
+        .i64_const(10)
+        .i64_div_u()
+        .local_tee(magnitude);
+    s.i64_const(0).i64_ne().br_if(0);
+    s.end();
+    s.local_get(result).end();
     f
 }
 

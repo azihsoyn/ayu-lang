@@ -3861,7 +3861,10 @@ Ordinary builds do not include the shim and pay nothing for it.
     after `s` in turn, in the order written, so the parts are not first put together in
     a string of their own. An `Int` written out (`${n}`, `n.to_string()`) is a part
     like the others, and its digits are written straight after `s` when `s` has the
-    room, with no string made for them. So is a literal of one to eight bytes (`","`,
+    room, with no string made for them; when it has not, or is held elsewhere (the
+    literal `"w"` of `"w${n}"`), they go into one new string after its text, which
+    is not made for the digits first either (`words` in `bench/` takes 6.7% less
+    time, and `csvcheck` 6.1%: `tests/append_int.rs`). So is a literal of one to eight bytes (`","`,
     `"</li>"`): when `s` has eight bytes of room, they are written after it in one
     store, and its length grows by the literal's. The store's bytes past that length
     are beyond the text, where nothing reads them.

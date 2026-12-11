@@ -787,6 +787,10 @@ fn parser_agrees_on_edge_cases() {
         // an operator on the right of `|>`
         "fn f() = 3 |> double == 6",
         "fn f() = (3 |> double) == 6 && 1 + 2 |> g",
+        // comparisons do not chain
+        "fn f() = a < b < c",
+        "fn f() = a == b != false",
+        "fn f() = a < b == c < d && (a == b) == c",
         "pub opaque struct R[T] {\n  bit: Int\n  total: Int, limit: Int\n} where 0 <= bit && bit < 8\n  && f(total, [limit && 1]) && total >= 0\nstruct S { a: Int } where a > 0 || a < -1 && a != 3\nstruct T { a: Int } where (a > 0 || a < -1) && a |> g\nstruct U { a: Int } where a > 0 &&",
         "struct Q { a: Int } where\nstruct W { a: Int } where a &&& b",
         "fn f(x: Int) -> Int\n  requires x > 0\n  same as g\n  ensures result > 0\n= x\nfn h(x: Int) -> Int with Stdio same as g = x\nfn same(as: Int) -> Int = as",

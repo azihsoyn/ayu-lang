@@ -1729,6 +1729,9 @@ fn tour(n: Int, shape: Shape, xs: List[Int]) -> Float with Stdio {
   leave a `school` block, which must wait for its tasks. *(later)* `loop { ... break
   value ... }`.
 - `if` without `else` has type `()`.
+- Comparisons do not chain: `a < b < c` and `a == b == c` are errors that say to write
+  `a < b && b < c`, or to put the first in parentheses. `==` and `!=` bind more loosely
+  than `<`, `<=`, `>` and `>=`, so `a < b == c < d` compares two Bools.
 - `x |> f(a)` means `f(x, a)`.
 - Lambdas use `fn(params) { body }`. Their parameter types are inferred.
   - A lambda's header is a function declaration's without the name, type parameters and

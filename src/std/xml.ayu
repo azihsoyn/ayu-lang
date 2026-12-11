@@ -952,7 +952,6 @@ fn bound(scope: List[(String, String)], prefix: String) -> Option[String] {
   None
 }
 
-
 struct Written {
   qname: String
   value: String
@@ -1062,7 +1061,6 @@ fn named(b: Bytes, written: Array[Written], scope: List[(String, String)]) -> Re
   }
   Ok(attrs)
 }
-
 
 // ---------------------------------------------------------------- writing
 

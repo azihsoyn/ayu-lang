@@ -481,6 +481,19 @@ fn the_todo_example_derived_is_the_page_view_draws() {
     commutes("todo", include_str!("../examples/todo/main.ayu"));
 }
 
+/// The benchmark's table: `update` sets rows in a loop (each row then
+/// changes alone), and swaps two (their keys move, so the loop compares).
+#[test]
+fn the_benchmark_table_derived_is_the_page_view_draws() {
+    // Few rows, so that the buttons are clicked as often as the rows.
+    let small = include_str!("../bench/frontend/derived/rows.ayu")
+        .replace("build(t, 10000)", "build(t, 9)")
+        .replace("build(t, 1000)", "build(t, 4)")
+        .replace("i = i + 10", "i = i + 3")
+        .replace("998", "4");
+    commutes("jsfb", &small);
+}
+
 /// The todo example with its items deriving Eq: its `left` (a filter's
 /// `len()`, with no type written) follows the items, from an `update` that
 /// returns the state alone.

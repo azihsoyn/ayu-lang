@@ -192,6 +192,9 @@ struct Gen {
     env_slots: Option<Vec<(String, String)>>,
     /// Why the lets do not follow a list, when one is a filter of it.
     inc_why: Option<String>,
+    /// The lists of the state `update` says what it did to (see
+    /// [`hinted`]): those the lets follow, and those a `$for` goes through.
+    hint_lists: Vec<usize>,
     /// The program's functions that return a page, whose events a hole
     /// could not reach.
     html_fns: Vec<String>,
@@ -617,6 +620,20 @@ impl Gen {
             }
             _ => None,
         };
+        // Where `update` says what it did to the list, when it is a field
+        // and only the state is around it.
+        let hint_at: i64 = match field_at {
+            Some(f) if loops.is_empty() => {
+                match self.hint_lists.iter().position(|x| *x == f) {
+                    Some(k) => k as i64,
+                    None => {
+                        self.hint_lists.push(f);
+                        (self.hint_lists.len() - 1) as i64
+                    }
+                }
+            }
+            _ => -1,
+        };
         let item_ty = self.item_type(list);
         let site = self.sites;
         self.sites += 1;
@@ -691,7 +708,7 @@ impl Gen {
             _ => "None".to_string(),
         };
         Ok(format!(
-            "html.d_each({site}, {list_reads}, {items}, {bit}, {same}, {join_bits}, {touched}, {join_key}, {list_fn}, {key_fn}, {body})"
+            "html.d_each({site}, {hint_at}, {list_reads}, {items}, {bit}, {same}, {join_bits}, {touched}, {join_key}, {list_fn}, {key_fn}, {body})"
         ))
     }
 
@@ -1130,16 +1147,38 @@ impl Gen {
         for (k, f) in plan.sources.iter().enumerate() {
             let name = field(*f);
             diffs.push_str(&format!(
-                "let ayu_d_{name} = if ayu_changed.bit_and({bit}) == 0 {{ html.d_same({st}.{name}) }} else {{ html.d_hinted(ayu_o_state.{name}, {st}.{name}, ayu_hints, {at}) }}\n if ayu_d_{name}.whole {{\n return ayu_env_make({st})\n }}\n ",
-                bit = 1u64 << f,
-                at = 2 * k
+                "let ayu_d_{name} = if ayu_changed.bit_and({bit}) == 0 {{ html.d_same({st}.{name}) }} else {{ html.d_hinted(ayu_o_state.{name}, {st}.{name}, ayu_hints, {k}) }}\n if ayu_d_{name}.whole {{\n return ayu_env_make({st})\n }}\n ",
+                bit = 1u64 << f
             ));
         }
         format!(
             "fn ayu_env_make({st}: {sty}) -> {env_ty} {{\n {make}{pat}\n}}\n\
-             fn ayu_env_step(ayu_old: {env_ty}, {st}: {sty}, ayu_changed: Int, ayu_hints: Array[Int]) -> {env_ty} {{\n let {old} = ayu_old\n if ayu_changed.bit_and({params}) != 0 {{\n return ayu_env_make({st})\n }}\n {diffs}{step}{pat}\n}}\n",
+             fn ayu_env_step(ayu_old: {env_ty}, {st}: {sty}, ayu_changed: Int, ayu_hints: Array[Array[Int]]) -> {env_ty} {{\n let {old} = ayu_old\n if ayu_changed.bit_and({params}) != 0 {{\n return ayu_env_make({st})\n }}\n {diffs}{step}{pat}\n}}\n",
             params = plan.params
         )
+    }
+}
+
+/// Whether `v` is `state.f.set(i, x)`, or a chain of such sets.
+fn set_chain_on(v: &Expr, is_list: &dyn Fn(&Expr, &str) -> bool, f: &str) -> bool {
+    let mut cur = v;
+    while let ExprKind::Method(recv, m, args) = &plain(cur).kind
+        && m == "set"
+        && args.len() == 2
+    {
+        cur = recv;
+    }
+    !std::ptr::eq(cur, v) && is_list(cur, f)
+}
+
+/// Whether the arm value `t` gives the field `f` of its new state as `x`.
+fn reads_var_as_field(t: &Expr, x: &str, f: &str) -> bool {
+    match &plain(t).kind {
+        ExprKind::Ctor(_, xs) => xs.iter().any(|e| reads_var_as_field(e, x, f)),
+        ExprKind::StructLit(_, fs) => fs
+            .iter()
+            .any(|(n, v, _)| n == f && matches!(&plain(v).kind, ExprKind::Var(y) if y == x)),
+        _ => false,
     }
 }
 
@@ -1176,7 +1215,19 @@ fn hint_kinds(e: &Expr, state: &str, lists: &[String], bare: bool) -> Vec<std::c
     };
     match &plain(e).kind {
         ExprKind::Block(b) => match &b.tail {
-            Some(t) => hint_kinds(t, state, lists, bare),
+            Some(t) => {
+                let mine = tracked_vars(b, state, lists);
+                let mut k = hint_kinds(t, state, lists, bare);
+                // A variable that only sets, given as the list.
+                for (x, f) in &mine {
+                    if let Some(i) = lists.iter().position(|l| l == f)
+                        && reads_var_as_field(t, x, f)
+                    {
+                        k[i] = ["set(i) in a loop"].into_iter().collect();
+                    }
+                }
+                k
+            }
             None => all("other"),
         },
         ExprKind::If(_, then, otherwise) => match (&then.tail, otherwise) {
@@ -1208,7 +1259,7 @@ fn hint_kinds(e: &Expr, state: &str, lists: &[String], bare: bool) -> Vec<std::c
                         let k = match fs.iter().find(|(n, _, _)| n == f).map(|(_, v, _)| v) {
                             Some(v) if is_list(v, f) => "kept",
                             Some(v) => match &plain(v).kind {
-                                ExprKind::Method(recv, m, args) if m == "set" && args.len() == 2 && is_list(recv, f) => "set(i)",
+                                ExprKind::Method(_, m, args) if m == "set" && args.len() == 2 && set_chain_on(v, &is_list, f) => "set(i)",
                                 ExprKind::Method(recv, m, args) if m == "push" && args.len() == 1 && is_list(recv, f) => "push",
                                 _ if !mentions_field(v, state, f) => "new",
                                 _ => "other",
@@ -1225,19 +1276,116 @@ fn hint_kinds(e: &Expr, state: &str, lists: &[String], bare: bool) -> Vec<std::c
     }
 }
 
+/// The variables of an arm's block that start as a followed list
+/// (`var rows = state.rows`) and are only ever assigned an element set
+/// (`rows = rows.set(i, x)`), with their list: the indices set are noted
+/// as the arm runs.
+fn tracked_vars(b: &crate::ast::Block, state: &str, lists: &[String]) -> Vec<(String, String)> {
+    fn only_sets(e: &Expr, x: &str) -> bool {
+        if let ExprKind::Assign(name, v) = &e.kind
+            && name == x
+        {
+            let ok = matches!(&plain(v).kind, ExprKind::Method(recv, m, args)
+                if m == "set" && args.len() == 2 && matches!(&plain(recv).kind, ExprKind::Var(y) if y == x));
+            if !ok {
+                return false;
+            }
+        }
+        children(e).into_iter().all(|c| only_sets(c, x))
+    }
+    let mut out = Vec::new();
+    for st in &b.stmts {
+        let Stmt::Let { name, mutable: true, value, .. } = st else {
+            continue;
+        };
+        let ExprKind::Field(of, f) = &plain(value).kind else {
+            continue;
+        };
+        if !lists.contains(f) || !matches!(&plain(of).kind, ExprKind::Var(v) if v == state) {
+            continue;
+        }
+        let all = b.stmts.iter().all(|s| match s {
+            Stmt::Let { value, .. } => only_sets(value, name),
+            Stmt::Expr(e) => only_sets(e, name),
+        }) && b.tail.as_ref().is_none_or(|t| only_sets(t, name));
+        if all {
+            out.push((name.clone(), f.clone()));
+        }
+    }
+    out
+}
+
+/// `e` with each `x = x.set(i, v)` also noting `i` in `ayu_t_x`.
+fn note_sets(e: &mut Expr, x: &str, n: &mut usize) {
+    if let ExprKind::Assign(name, v) = &e.kind
+        && name == x
+        && let ExprKind::Method(_, _, args) = &plain(v).kind
+    {
+        let span = e.span;
+        let at = |kind| Expr { kind, span };
+        let i = format!("ayu_h{n}");
+        *n += 1;
+        let t = format!("ayu_t_{x}");
+        let mut set = plain(v).clone();
+        if let ExprKind::Method(_, _, a) = &mut set.kind {
+            a[0] = at(ExprKind::Var(i.clone()));
+        }
+        let index = args[0].clone();
+        *e = at(ExprKind::Block(crate::ast::Block {
+            stmts: vec![
+                Stmt::Let {
+                    name: i.clone(),
+                    mutable: false,
+                    ty: None,
+                    value: index,
+                    span,
+                },
+                Stmt::Expr(at(ExprKind::Assign(
+                    t.clone(),
+                    Box::new(at(ExprKind::Method(
+                        Box::new(at(ExprKind::Var(t))),
+                        "push".into(),
+                        vec![at(ExprKind::Var(i))],
+                    ))),
+                ))),
+            ],
+            tail: Some(Box::new(at(ExprKind::Assign(x.to_string(), Box::new(set))))),
+            span,
+        }));
+        return;
+    }
+    for c in children_mut(e) {
+        note_sets(c, x, n);
+    }
+}
+
 /// An arm of `update`'s value, `(state, commands)`, with beside it what it
 /// did to each list `lists` follows (ILC's derivative, for the shapes it
-/// knows): two numbers a list, `0, _` kept it, `1, i` set its element
-/// `i`, `2, _` pushed one, `3, _` anything else.
+/// knows): for each list, `[0]` kept it, `[1, i, j, ...]` set the elements
+/// `i`, `j` ... (`state.list.set(i, x).set(j, y)`, or a variable started
+/// as the list and only assigned sets, in a loop or not), `[2]` pushed one,
+/// `[3]` anything else, `[4]` made it anew.
 fn hinted(e: &Expr, state: &str, lists: &[String], bare: bool, n: &mut usize) -> Expr {
+    hinted_in(e, state, lists, bare, &[], n)
+}
+
+fn hinted_in(
+    e: &Expr,
+    state: &str,
+    lists: &[String],
+    bare: bool,
+    tracked: &[(String, String)],
+    n: &mut usize,
+) -> Expr {
     let span = e.span;
     let at = |kind| Expr { kind, span };
     let int = |i: i64| Expr {
         kind: ExprKind::Int(i),
         span,
     };
+    let code = |c: i64| at(ExprKind::List(vec![int(c)]));
     let unknown = |e: Expr| {
-        let codes = lists.iter().flat_map(|_| [int(3), int(0)]).collect();
+        let codes = lists.iter().map(|_| code(3)).collect();
         // (A state alone, with no commands.)
         let e = if bare {
             at(ExprKind::Ctor("Tuple2".into(), vec![e, at(ExprKind::List(vec![]))]))
@@ -1246,30 +1394,62 @@ fn hinted(e: &Expr, state: &str, lists: &[String], bare: bool, n: &mut usize) ->
         };
         at(ExprKind::Ctor("Tuple2".into(), vec![e, at(ExprKind::List(codes))]))
     };
-    let block = |b: &crate::ast::Block, n: &mut usize| -> Option<crate::ast::Block> {
-        let t = b.tail.as_ref()?;
-        Some(crate::ast::Block {
-            stmts: b.stmts.clone(),
-            tail: Some(Box::new(hinted(t, state, lists, bare, n))),
-            span: b.span,
-        })
-    };
     match &plain(e).kind {
-        ExprKind::Block(b) => match block(b, n) {
-            Some(b) => at(ExprKind::Block(b)),
-            None => unknown(e.clone()),
-        },
-        ExprKind::If(c, then, otherwise) => {
-            let Some(then) = block(then, n) else {
+        ExprKind::Block(b) => {
+            let Some(t) = &b.tail else {
                 return unknown(e.clone());
             };
-            let Some(o) = otherwise else {
+            let mine = tracked_vars(b, state, lists);
+            let mut stmts = Vec::new();
+            for st in &b.stmts {
+                let mut st = st.clone();
+                for (x, _) in &mine {
+                    match &mut st {
+                        Stmt::Let { value, .. } => note_sets(value, x, n),
+                        Stmt::Expr(e) => note_sets(e, x, n),
+                    }
+                }
+                let starts = matches!(&st, Stmt::Let { name, .. } if mine.iter().any(|(x, _)| x == name));
+                let name = match &st {
+                    Stmt::Let { name, .. } => name.clone(),
+                    _ => String::new(),
+                };
+                stmts.push(st);
+                if starts {
+                    stmts.push(Stmt::Let {
+                        name: format!("ayu_t_{name}"),
+                        mutable: true,
+                        ty: None,
+                        value: at(ExprKind::Call("std/html.h_none".into(), vec![])),
+                        span,
+                    });
+                }
+            }
+            let mut all: Vec<(String, String)> = tracked.to_vec();
+            all.extend(mine.iter().cloned());
+            let mut tail = t.as_ref().clone();
+            for (x, _) in &mine {
+                note_sets(&mut tail, x, n);
+            }
+            at(ExprKind::Block(crate::ast::Block {
+                stmts,
+                tail: Some(Box::new(hinted_in(&tail, state, lists, bare, &all, n))),
+                span: b.span,
+            }))
+        }
+        ExprKind::If(c, then, otherwise) => {
+            let (Some(t), Some(o)) = (&then.tail, otherwise) else {
                 return unknown(e.clone());
+            };
+            let then = crate::ast::Block {
+                stmts: then.stmts.clone(),
+                tail: Some(Box::new(hinted_in(t, state, lists, bare, tracked, n))),
+                span: then.span,
             };
             at(ExprKind::If(
                 c.clone(),
                 then,
-                Some(Box::new(hinted(o, state, lists, bare, n))),
+                Some(Box::new(hinted_in(o, state, lists, bare, tracked, n))),
             ))
         }
         ExprKind::Match(on, arms) => at(ExprKind::Match(
@@ -1278,7 +1458,7 @@ fn hinted(e: &Expr, state: &str, lists: &[String], bare: bool, n: &mut usize) ->
                 .map(|a| crate::ast::Arm {
                     pat: a.pat.clone(),
                     guard: a.guard.clone(),
-                    body: hinted(&a.body, state, lists, bare, n),
+                    body: hinted_in(&a.body, state, lists, bare, tracked, n),
                     span: a.span,
                 })
                 .collect(),
@@ -1286,7 +1466,7 @@ fn hinted(e: &Expr, state: &str, lists: &[String], bare: bool, n: &mut usize) ->
         // An `update` that returns the state alone: as with no commands.
         ExprKind::StructLit(..) | ExprKind::Var(_) if bare => {
             let tuple = at(ExprKind::Ctor("Tuple2".into(), vec![e.clone(), at(ExprKind::List(vec![]))]));
-            hinted(&tuple, state, lists, false, n)
+            hinted_in(&tuple, state, lists, false, tracked, n)
         }
         ExprKind::Ctor(t, xs) if t == "Tuple2" && xs.len() == 2 && !bare => {
             let mut new_state = plain(&xs[0]).clone();
@@ -1298,43 +1478,76 @@ fn hinted(e: &Expr, state: &str, lists: &[String], bare: bool, n: &mut usize) ->
             };
             match &mut new_state.kind {
                 ExprKind::Var(v) if v == state => {
-                    codes = lists.iter().flat_map(|_| [int(0), int(0)]).collect();
+                    codes = lists.iter().map(|_| code(0)).collect();
                 }
                 ExprKind::StructLit(_, fs) => {
                     for f in lists {
                         let Some((_, v, _)) = fs.iter_mut().find(|(name, _, _)| name == f) else {
-                            codes.extend([int(3), int(0)]);
+                            codes.push(code(3));
                             continue;
                         };
                         if is_list(v, f) {
-                            codes.extend([int(0), int(0)]);
+                            codes.push(code(0));
+                            continue;
+                        }
+                        if let ExprKind::Var(x) = &plain(v).kind
+                            && let Some((x, _)) = tracked.iter().find(|(y, l)| y == x && l == f)
+                        {
+                            codes.push(at(ExprKind::Call(
+                                "std/html.h_sets".into(),
+                                vec![at(ExprKind::Var(format!("ayu_t_{x}")))],
+                            )));
                             continue;
                         }
                         let fresh = !mentions_field(v, state, f);
-                        match &mut v.kind {
-                            ExprKind::Method(recv, m, args)
-                                if m == "set" && args.len() == 2 && is_list(recv, f) =>
+                        // A chain of sets on the list: each index, in order.
+                        let mut depth = 0;
+                        let mut cur = &*v;
+                        while let ExprKind::Method(recv, m, args) = &plain(cur).kind
+                            && m == "set"
+                            && args.len() == 2
+                        {
+                            depth += 1;
+                            cur = recv;
+                        }
+                        if depth > 0 && is_list(cur, f) {
+                            let mut indices = Vec::new();
+                            let mut cur = &mut *v;
+                            let mut found = Vec::new();
+                            while let ExprKind::Method(recv, m, args) = &mut cur.kind
+                                && m == "set"
                             {
                                 let name = format!("ayu_h{n}");
                                 *n += 1;
+                                found.push((name.clone(), args[0].clone()));
+                                args[0] = at(ExprKind::Var(name.clone()));
+                                indices.push(name);
+                                cur = recv;
+                            }
+                            // Innermost first, as they run.
+                            for (name, value) in found.into_iter().rev() {
                                 stmts.push(Stmt::Let {
-                                    name: name.clone(),
+                                    name,
                                     mutable: false,
                                     ty: None,
-                                    value: args[0].clone(),
+                                    value,
                                     span,
                                 });
-                                args[0] = at(ExprKind::Var(name.clone()));
-                                codes.extend([int(1), at(ExprKind::Var(name))]);
                             }
+                            let mut list = vec![int(1)];
+                            list.extend(indices.into_iter().rev().map(|i| at(ExprKind::Var(i))));
+                            codes.push(at(ExprKind::List(list)));
+                            continue;
+                        }
+                        match &v.kind {
                             ExprKind::Method(recv, m, args)
                                 if m == "push" && args.len() == 1 && is_list(recv, f) =>
                             {
-                                codes.extend([int(2), int(0)]);
+                                codes.push(code(2));
                             }
                             // Made with no reference to the list: all of it is new.
-                            _ if fresh => codes.extend([int(4), int(0)]),
-                            _ => codes.extend([int(3), int(0)]),
+                            _ if fresh => codes.push(code(4)),
+                            _ => codes.push(code(3)),
                         }
                     }
                 }
@@ -1434,6 +1647,7 @@ fn derive(items: &[Item], allow_inc: bool) -> Result<(Vec<Item>, usize, Vec<Stri
         let_types: None,
         env_slots: None,
         inc_why: None,
+        hint_lists: Vec::new(),
         html_fns,
         body_next: false,
     };
@@ -1478,6 +1692,7 @@ fn derive(items: &[Item], allow_inc: bool) -> Result<(Vec<Item>, usize, Vec<Stri
     let inc = if allow_inc { g.plan_inc() } else { None };
     if let Some(p) = &inc {
         g.env_slots = Some(p.slots.clone());
+        g.hint_lists = p.sources.clone();
     }
     let root = g.element(&markup, &[])?;
     if let Some(p) = &inc {
@@ -1532,6 +1747,7 @@ fn derive(items: &[Item], allow_inc: bool) -> Result<(Vec<Item>, usize, Vec<Stri
         let_types: None,
         env_slots: None,
         inc_why: None,
+        hint_lists: Vec::new(),
         html_fns: Vec::new(),
         body_next: false,
     };
@@ -1629,13 +1845,13 @@ fn derive(items: &[Item], allow_inc: bool) -> Result<(Vec<Item>, usize, Vec<Stri
         None => {}
     }
     // With lists followed, `update` again, saying what each arm did to them.
-    if let Some(p) = &inc {
-        let lists: Vec<String> = p.sources.iter().map(|f| g.fields[*f].0.clone()).collect();
+    if !g.hint_lists.is_empty() {
+        let lists: Vec<String> = g.hint_lists.iter().map(|f| g.fields[*f].0.clone()).collect();
         let mut n = 0;
         let body = hinted(&update.body, &ustate.name, &lists, !commands, &mut n);
         g.holes.push(body);
         inc_fns.push_str(&format!(
-            "fn ayu_update_h({}: {state_type}, {}: {msg_type}) -> (({state_type}, Array[html.Cmd[{msg_type}]]), Array[Int]) = ayu_hole({})\n",
+            "fn ayu_update_h({}: {state_type}, {}: {msg_type}) -> (({state_type}, Array[html.Cmd[{msg_type}]]), Array[Array[Int]]) = ayu_hole({})\n",
             ustate.name,
             umsg.name,
             g.holes.len() - 1
@@ -1647,6 +1863,11 @@ fn derive(items: &[Item], allow_inc: bool) -> Result<(Vec<Item>, usize, Vec<Stri
         }
         Some(m) => format!("ayu_app.derived_env({m}, ayu_derived_view(), ayu_changes)"),
         None => "ayu_app.derived(ayu_derived_view(), ayu_changes)".to_string(),
+    };
+    let derive = if !g.hint_lists.is_empty() && inc.is_none() {
+        format!("{derive}.hinted_by(ayu_update_h)")
+    } else {
+        derive
     };
     let src = format!(
         "import \"std/html\"\n\

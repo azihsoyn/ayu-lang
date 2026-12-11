@@ -9502,11 +9502,14 @@ pub fn main() with Env, Stdio {
     `DB__URL`, not knowing it.
 - **What a type is made of** is `json.shape_of(fn(x: Settings) -> () {})`, a
   `json.Shape`: `Plain`, `Items(shape)`, `Maybe(shape)`, `Hidden(shape)` (a `Secret` of
-  it) or `Fields(fn() -> Array[(String, Shape)])` (a function, so that a type that holds
-  itself can say so). It is
-  `FromJson`'s second method, `shape`, which `derives` writes for a struct and which
-  is `Plain` where it is not written; the function given to `shape_of` is not called,
-  and only names the type.
+  it), `Fields(fn() -> Array[(String, Shape)])` (a function, so that a type that holds
+  itself can say so), `Text`, `Whole`, `Number` and `Truth` (a `String`, an `Int`, a
+  `Float`, a `Bool`), `Choice(names)` (an enum without values), `Tagged(variants)` (an
+  enum with them: each name, and what it holds, if anything), or `Named(name, shape)`,
+  a struct or enum without type parameters, by its name (`json.bare` takes the name
+  off). It is `FromJson`'s second method, `shape`, which `derives` writes for a struct
+  and an enum and which is `Plain` where it is not written; the function given to
+  `shape_of` is not called, and only names the type.
 - **`config.load("settings.json")` reads a file, and the environment over it**
   (`with Fs, Env`). A variable that is set is read in place of what the file has,
   and the rest of the file stays: the file holds what is the same everywhere, and the

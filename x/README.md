@@ -15,6 +15,7 @@ Tools that are built on Ayu and are not part of it, in the way of Go's `golang.o
 | [map](map) | A map of services, as a Mermaid flowchart, from the `[net]` of each one's `ayu.toml` |
 | [matrix](matrix) | Dense matrices of `Float`, and linear systems solved by Cholesky, LU and least squares by QR |
 | [ulid](ulid) | ULIDs: a package to make, read and order them, and a tool that does it from the command line |
+| [jsonschema](jsonschema) | JSON Schemas of Ayu types, for a model asked to write values of them |
 
 ## openapi
 
@@ -129,3 +130,29 @@ matrix is a value, changed in place where nothing else refers to it.
 200 random problems (Cholesky, LU and least squares, up to 8 unknowns) give what
 gonum gives to within 1e-13, and the same determinants.
 
+## jsonschema
+
+```sh
+ayu run x/jsonschema/main.ayu      # the schema of a catalog of parts a model may draw
+```
+
+The package is [jsonschema/jsonschema.ayu](jsonschema/jsonschema.ayu), imported as
+`"github.com/azihsoyn/ayu-lang/x/jsonschema/jsonschema"`. It writes what `derives Json`
+says a type is made of (`json.Shape`) as a JSON Schema, for a model asked to write a
+value of the type: a structured output, or the parts a generated page may use. What the
+model writes is read with `json.read`, whose error says where it went wrong, to be sent
+back. JSON Schema has many versions, and each model's API takes a part of one, so it is
+not a standard package.
+
+| | |
+| --- | --- |
+| `jsonschema.of_type(fn(x: Widget) -> () {})`, `jsonschema.of(shape)` | draft 2020-12, in the part the APIs below share |
+| `jsonschema.openai(shape)` | OpenAI's Structured Outputs: every field required, the whole an object (an enum goes in a field of a struct), or `Err` saying so |
+| `jsonschema.claude(shape)` | Claude's structured outputs: no type that holds itself, or `Err` saying which does |
+| `jsonschema.gemini(shape)` | Gemini's `responseJsonSchema`: every field required, as its guide asks |
+| a struct or enum without type parameters | one of `$defs`, by its name, so a tree of them refers to itself; for an API, the whole is the type itself, not a `$ref` |
+| a struct | an `object` that takes no other keys; a field of `Option` is not required, except where every field is |
+| an enum of names | a `string` with an `enum` of them |
+| an enum that holds values | an `anyOf` (not `oneOf`, which Claude refuses) of objects with the name in `type`, an `enum` of one, and what is held in `value` |
+| an `Option` | `anyOf` the type and `null` |
+| a type with type parameters, `json.Value`, or one whose JSON is written by hand | as it is used, or any value (`{}`) |

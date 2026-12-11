@@ -709,3 +709,79 @@ fn the_registry_agrees_with_the_documents() {
         problems,
     );
 }
+
+/// The first sentence of the comment at the top of an example: what it shows.
+fn example_summary(source: &str) -> Option<String> {
+    let mut text = String::new();
+    for line in source.lines() {
+        let Some(rest) = line.strip_prefix("//") else { break };
+        // A blank comment line, or an indented command, ends the paragraph.
+        if rest.trim().is_empty() || rest.starts_with("   ") {
+            break;
+        }
+        if !text.is_empty() {
+            text.push(' ');
+        }
+        text.push_str(rest.trim());
+    }
+    if text.is_empty() {
+        return None;
+    }
+    let mut end = text.len();
+    let bytes = text.as_bytes();
+    let mut in_code = false;
+    for (i, b) in bytes.iter().enumerate() {
+        if *b == b'`' {
+            in_code = !in_code;
+        }
+        if !in_code && *b == b'.' && (i + 1 == bytes.len() || bytes[i + 1] == b' ') {
+            end = i + 1;
+            break;
+        }
+    }
+    Some(text[..end].replace('|', "\\|"))
+}
+
+/// `examples/README.md` is made from the examples' own comments, so the list
+/// cannot drift from them; `AYU_BLESS=1 cargo test --test docs` writes it.
+#[test]
+fn the_examples_list_is_made_from_their_comments() {
+    let mut entries: Vec<(String, String, String)> = Vec::new();
+    let mut missing = Vec::new();
+    for entry in std::fs::read_dir("examples").unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_string_lossy().to_string();
+        let (link, file) = if path.extension().is_some_and(|e| e == "ayu") {
+            (name.clone(), path.clone())
+        } else if path.join("main.ayu").exists() {
+            (format!("{name}/"), path.join("main.ayu"))
+        } else {
+            continue;
+        };
+        match example_summary(&read(file.to_str().unwrap())) {
+            Some(s) => entries.push((name, link, s)),
+            None => missing.push(file.display().to_string()),
+        }
+    }
+    report("examples without a comment at the top saying what they show", missing);
+    entries.sort();
+    let mut out = String::from(
+        "# Examples\n\n<!-- Made from the comment at the top of each example by \
+         `AYU_BLESS=1 cargo test --test docs`: change the comments, not this file. -->\n\n\
+         Run one with `ayu run examples/<name>` (or `cargo run -- run ...` from a checkout); \
+         the comment at its top says what else to try.\n\n\
+         | Example | What it shows |\n|---|---|\n",
+    );
+    for (name, link, summary) in &entries {
+        out.push_str(&format!("| [{name}]({link}) | {summary} |\n"));
+    }
+    let path = "examples/README.md";
+    if std::env::var_os("AYU_BLESS").is_some() {
+        std::fs::write(path, &out).unwrap();
+    }
+    assert_eq!(
+        std::fs::read_to_string(path).unwrap_or_default(),
+        out,
+        "{path} is out of date; rewrite it with `AYU_BLESS=1 cargo test --test docs`"
+    );
+}

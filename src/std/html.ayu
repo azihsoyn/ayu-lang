@@ -1059,6 +1059,38 @@ fn kept_at(keys: Array[String]) -> Map[String, Int] {
   at
 }
 
+// Drops what is kept for the loops whose address starts with `prefix`, or,
+// with `keys` given, with `prefix` and one of those keys: the elements they
+// were in are gone. (A loop left behind would only take room: one drawn at
+// its address again replaces it. So with one loop kept, nothing is looked
+// through.)
+fn forget_under(memo: Map[String, Kept], prefix: String, keys: Array[String]) -> Map[String, Kept] {
+  if memo.len() <= 1 {
+    return memo
+  }
+  var gone: Map[String, Bool] = Map.new()
+  for k in keys {
+    gone = gone.insert(k, true)
+  }
+  var out = memo
+  for a in memo.keys() {
+    if a.starts_with(prefix) {
+      let under = if keys.len() == 0 {
+        true
+      } else {
+        match a.substring(prefix.len(), a.len()).split_once("\t") {
+          Some((k, _)) => gone.contains(k)
+          None => false
+        }
+      }
+      if under {
+        out = out.remove(a)
+      }
+    }
+  }
+  out
+}
+
 // Where `key` is in what the loop keeps, -1 if nowhere.
 fn place_of(kept: Kept, key: String) -> Int =
   if kept.at.len() > 0 {
@@ -1242,6 +1274,7 @@ pub fn d_element[E, M](site: Int, tag: String, addressed: Bool, statics: Array[(
       }
       if replaced {
         op_open("replace", addr)
+        memo = forget_under(memo, if at == "" { "" } else { "${at}\t" }, [])
         memo = create(e1, at, if at == "" { "" } else { last_key(at) }, memo)
         dom_close()
       }
@@ -1439,6 +1472,7 @@ pub fn d_each[E, T, M](site: Int, list_reads: Int, items: Int, item: Int, equal:
         }
         if !kept && n0 > 0 {
           // Nothing stays: the element is emptied and filled again.
+          memo = forget_under(memo, "${here}\t", [])
           op_open("fill", parent)
           var n = 0
           for x in news {
@@ -1471,6 +1505,9 @@ pub fn d_each[E, T, M](site: Int, list_reads: Int, items: Int, item: Int, equal:
             gone = gone.push(join_at(join_at(here, k), body.site))
           }
           dom_attr("removed", gone.join("\n"))
+          if removed.len() > 0 {
+            memo = forget_under(memo, "${here}\t", removed)
+          }
           var moves: Array[String] = []
           var p = n1 - 1
           while p >= 0 {

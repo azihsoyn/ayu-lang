@@ -643,6 +643,8 @@ function inOrder(from) {
  */
 function applyOps(mount, ops, view) {
   const at = (view.at ??= new Map());
+  // (Kept on the page too, for tests to see what is left in it.)
+  mount.__ayuAddresses = at;
   for (const op of ops) {
     const { do: what, at: where } = op.attrs;
     const node = op.target ?? at.get(where);
@@ -706,6 +708,19 @@ function applyOps(mount, ops, view) {
         throw new Error(`ayu: no operation ${what}`);
     }
   }
+  // The addresses of elements no longer on the page (gone with an element
+  // replaced, removed or emptied) are dropped now and then: when there are
+  // twice as many as after the last time, so it costs little per operation.
+  if (at.size > 2 * (view.atAfterSweep ?? 16)) {
+    for (const [a, n] of at) if (!within(n, mount)) at.delete(a);
+    view.atAfterSweep = Math.max(16, at.size);
+  }
+}
+
+/** Whether `node` is in `root`. */
+function within(node, root) {
+  for (let n = node; n; n = n.parentNode) if (n === root) return true;
+  return false;
 }
 
 /** Updates `node` from `old` to `now`; returns the node that shows `now`. */

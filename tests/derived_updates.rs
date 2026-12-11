@@ -202,6 +202,9 @@ let seed = 11;
 const rand = (n) => { seed = (seed * 1103515245 + 12345) % 2147483648; return Math.floor(seed / 65536) % n; };
 let steps = 0;
 let same = html(plain) === html(derived);
+// The most elements with an address on the page at once.
+const addressed = (n) => (n.__ayuAt !== undefined ? 1 : 0) + n.childNodes.reduce((s, c) => s + addressed(c), 0);
+let peak = addressed(derived);
 while (same && steps < 400) {
   const a = events(plain);
   const b = events(derived);
@@ -219,8 +222,16 @@ while (same && steps < 400) {
   }
   steps++;
   same = html(plain) === html(derived);
+  peak = Math.max(peak, addressed(derived));
 }
-if (!same) {
+// What ayu.js keeps by address does not grow with the events: the
+// addresses of elements gone are dropped.
+const within = (n) => { for (; n; n = n.parentNode) if (n === derived) return true; return false; };
+const left = [...(derived.__ayuAddresses ?? new Map()).values()].filter((n) => !within(n)).length;
+const leaked = left > 2 * Math.max(16, peak);
+if (leaked) {
+  console.log(`${left} addresses of elements gone are kept (at most ${peak} on the page at once)`);
+} else if (!same) {
   console.log(`after ${steps} clicks:\n${html(plain)}\n${html(derived)}`);
 } else {
   console.log(`${isDerived} ${steps} ${html(plain).length}`);

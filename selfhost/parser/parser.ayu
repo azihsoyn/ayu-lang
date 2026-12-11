@@ -270,21 +270,14 @@ fn describe(t: lexer.Tok) -> String = match t {
   lexer.Ch(ch) => "character ${char_debug(ch)}",
   lexer.Lower(s) => "'${s}'",
   lexer.Upper(s) => "'${s}'",
-  lexer.Hole(s) => "Hole(${quote(s)})",
-  lexer.Text(s) => "Str(${quote(s)})",
-  lexer.TextStart(s) => "StrStart(${quote(s)})",
-  lexer.TextMid(s) => "StrMid(${quote(s)})",
-  lexer.TextEnd(s) => "StrEnd(${quote(s)})",
-  // `fn` is `Fn`, and so on; `_` is `Underscore`.
-  lexer.Keyword(k) => if k == "_" {
-    "Underscore"
-  } else if k == "t" {
-    "TemplateMark"
-  } else {
-    let b = k.to_bytes()
-    b.set(0, b.at(0) - 32).decode_utf8().unwrap_or(k)
-  },
-  lexer.Punct(p) => punct_name(p),
+  lexer.Hole(s) => "'?${s}'",
+  lexer.Text(s) => "string ${quote(s)}",
+  lexer.TextStart(_) => "a string",
+  lexer.TextMid(_) => "a string",
+  lexer.TextEnd(_) => "a string",
+  // A keyword or punctuation as it is written.
+  lexer.Keyword(k) => "'${k}'",
+  lexer.Punct(p) => if p == ";" { "end of line (or ';')" } else { "'${p}'" },
   lexer.TagOpen(n) => "<${n}",
   lexer.AttrName(n) => "the attribute ${n}",
   lexer.TagClose(n) => "</${n}>",
@@ -300,42 +293,6 @@ fn describe(t: lexer.Tok) -> String = match t {
     _ => "'}'",
   },
   lexer.Eof => "end of file",
-}
-
-fn punct_name(p: String) -> String = match p {
-  ";" => "end of line (or ';')",
-  "(" => "LParen",
-  ")" => "RParen",
-  "{" => "LBrace",
-  "}" => "RBrace",
-  "[" => "LBracket",
-  "]" => "RBracket",
-  "," => "Comma",
-  ":" => "Colon",
-  "." => "Dot",
-  ".." => "DotDot",
-  "..=" => "DotDotEq",
-  "?" => "Question",
-  "@" => "At",
-  "->" => "Arrow",
-  "=>" => "FatArrow",
-  "+" => "Plus",
-  "-" => "Minus",
-  "*" => "Star",
-  "/" => "Slash",
-  "%" => "Percent",
-  "!" => "Bang",
-  "=" => "Assign",
-  "==" => "EqEq",
-  "!=" => "NotEq",
-  "<" => "Lt",
-  "<=" => "Le",
-  ">" => "Gt",
-  ">=" => "Ge",
-  "&&" => "AndAnd",
-  "||" => "OrOr",
-  "|>" => "Pipe",
-  other => other,
 }
 
 fn hex_digits(n: Int) -> String {
@@ -2044,10 +2001,22 @@ fn binary(c: Cx, i: Int, min_level: Int, ns: Bool) -> Result[(Expr, Int), ParseE
   var lhs = first
   var j = j0
   var tall = -1
+  var compared = ""
+  var compared_at = -1
   while level(tok(c, j)) >= 0 && level(tok(c, j)) >= min_level {
     let op = match tok(c, j) {
       lexer.Punct(p) => p,
       _ => "",
+    }
+    // Comparisons do not chain: `a < b < c` would compare a Bool with `c`,
+    // and `a == b == c` reads as what it is not.
+    let comparison = level(tok(c, j)) == 2 || level(tok(c, j)) == 3
+    if comparison && compared_at == level(tok(c, j)) {
+      return fail(span(c, j), "comparisons do not chain: write `a ${compared} b && b ${op} c`, or put the first in parentheses: `(a ${compared} b) ${op} c`")
+    }
+    if comparison {
+      compared = op
+      compared_at = level(tok(c, j))
     }
     let (rhs, k) = binary(c, j + 1, level(tok(c, j)) + 1, ns)?
     tall = link(tall, lhs, [rhs].to_list(), span(c, j))?

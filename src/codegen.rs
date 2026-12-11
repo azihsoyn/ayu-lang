@@ -4702,12 +4702,22 @@ impl Ctx<'_> {
                     }
                     fail_if(s);
                 }
-                if left {
+                // `x * 3`, `x * 5`, `x * 9`, `x * 17`, which fit (checked
+                // above): `(x << k) + x`. Cranelift makes that one add of a
+                // shifted operand, where the multiply takes longer: 3n + 1
+                // in `collatz` of `bench/` ran 2.8% faster.
+                let shift = (op == BinOp::Mul && c > 2 && (c - 1).count_ones() == 1 && c <= 17)
+                    .then(|| (c - 1).trailing_zeros());
+                if let Some(k) = shift {
+                    s.local_get(a).i64_const(k as i64).i64_shl();
+                    s.local_get(a).i64_add();
+                } else if left {
                     s.i64_const(c).local_get(a);
+                    wasm_op(s);
                 } else {
                     s.local_get(a).i64_const(c);
+                    wasm_op(s);
                 }
-                wasm_op(s);
             }
             None => {
                 self.expr(s, l);
@@ -5946,6 +5956,37 @@ impl Ctx<'_> {
     /// (an i64) is within the array in local `ta`.
     /// `a[i]`: the element, with a reference of its own if `dup`. Without,
     /// the caller reads it while the array is alive and takes nothing.
+    /// A value a borrowed variable is assigned (see
+    /// `perceus::borrowed_source`): a borrowed local, or a way from one
+    /// through fields and elements, read without a reference.
+    fn borrowed_read(&self, s: &mut InstructionSink<'_>, e: &TExpr) {
+        match &e.kind {
+            TExprKind::Local(w) => {
+                s.local_get(self.local(*w));
+            }
+            TExprKind::Load { obj, offset, .. } => {
+                self.borrowed_read(s, obj);
+                self.load(s, e.ty, *offset);
+            }
+            // The array is read the same way: the borrowed variable keeps
+            // it alive too.
+            TExprKind::ArrayOp(ArrayOp::Get(site), args, tmps) => {
+                let bytes = self.array_info(args[0].ty).1;
+                let (ta, ti) = (self.local(tmps[0]), self.local(tmps[1]));
+                self.borrowed_read(s, &args[0]);
+                s.local_set(ta);
+                self.expr(s, &args[1]);
+                s.local_set(ti);
+                if !self.is_inside(e) {
+                    self.array_bounds(s, ta, ti, *site, self.kept_len(&args[0]));
+                }
+                self.array_slot(s, ta, ti, bytes);
+                self.elem_load(s, e.ty, bytes);
+            }
+            _ => unreachable!("a borrowed variable is assigned a borrowed value"),
+        }
+    }
+
     fn array_get(
         &self,
         s: &mut InstructionSink<'_>,
@@ -6290,23 +6331,7 @@ impl Ctx<'_> {
             // is a borrowed local or a field of one (see `perceus::borrow`),
             // read as it is.
             TExprKind::SetLocal(i, v) if self.borrowed.get(*i as usize) == Some(&true) => {
-                match &v.kind {
-                    TExprKind::Local(w) => {
-                        s.local_get(self.local(*w));
-                    }
-                    TExprKind::Load { obj, offset, .. } => {
-                        let TExprKind::Local(w) = obj.kind else {
-                            unreachable!("a field of a borrowed local")
-                        };
-                        s.local_get(self.local(w));
-                        self.load(s, v.ty, *offset);
-                    }
-                    TExprKind::ArrayOp(ArrayOp::Get(site), args, tmps) => {
-                        let site = (!self.is_inside(v)).then_some(*site);
-                        self.array_get(s, site, args, tmps, v.ty, false);
-                    }
-                    _ => unreachable!("a borrowed variable is assigned a borrowed value"),
-                }
+                self.borrowed_read(s, v);
                 s.local_set(self.local(*i));
             }
             // `text = text + "w${n},"`: each part of what is added goes

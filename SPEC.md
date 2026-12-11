@@ -106,7 +106,8 @@ down even when it is convenient.
     `|>`, ...), `=`, `->`, `=>`, `,`, `.` or an opening bracket;
   - it is inside `( )`, `[ ]` or a `${ }`, where newlines are ignored;
   - the next line starts with `|>`, with `.name` (a method call or a field), or with `&&`
-    or `||`, which cannot start an expression;
+    or `||`, which cannot start an expression; lines that hold only a comment between
+    them are passed over, so a comment may stand between the steps of a chain;
   - in a function's header, the next line starts with `with`, `requires`, `ensures`,
     `same as` or `cost` followed by a name or a number (§7.1), `=` or, after a clause,
     the body's `{`; in a `while` loop's, with `invariant`, `decreases` or, after one,
@@ -204,7 +205,9 @@ methods, not operators (below).
   `c` written in the code) check that `x` is in range; `a + b` and `a - b` test the
   operands' and the result's signs; `a * b` tests that both fit in 32 bits, and only if
   they do not, divides. A divisor written as a number other than 0 and -1 needs no check
-  at all.
+  at all. After its check, `x * 3`, `x * 5`, `x * 9` and `x * 17` are a shift and an
+  add, which the machine does as one instruction: `3 * n + 1` in `collatz` of `bench/`
+  ran 2.8% faster (`tests/small_multiplies.rs`).
 - The compiler leaves out the checks it proves cannot fail, in every build: it follows
   the interval each `Int` variable lies in through a function, from literals, `len()`
   (never negative), `x % c`, the bit methods (`x.bit_and(255)` is in [0, 255],
@@ -1728,6 +1731,9 @@ fn tour(n: Int, shape: Shape, xs: List[Int]) -> Float with Stdio {
   leave a `school` block, which must wait for its tasks. *(later)* `loop { ... break
   value ... }`.
 - `if` without `else` has type `()`.
+- Comparisons do not chain: `a < b < c` and `a == b == c` are errors that say to write
+  `a < b && b < c`, or to put the first in parentheses. `==` and `!=` bind more loosely
+  than `<`, `<=`, `>` and `>=`, so `a < b == c < d` compares two Bools.
 - `x |> f(a)` means `f(x, a)`.
 - Lambdas use `fn(params) { body }`. Their parameter types are inferred.
   - A lambda's header is a function declaration's without the name, type parameters and
@@ -3862,7 +3868,10 @@ Ordinary builds do not include the shim and pay nothing for it.
     xs`, then `rest = tail` in a loop; `var t = self.tree`, then `t = l` down a tree;
     `let node = tree.at(at)`, then `node.fixed.get(part)`). `std/http` finds a route that
     way, counting no node, map or part of the path: `routes` in `bench/` took 9.4 ms for
-    10.6 ms, and `words` 4.2 for 4.4 (`tests/borrowed_elements.rs`). Whatever is borrowed is a
+    10.6 ms, and `words` 4.2 for 4.4 (`tests/borrowed_elements.rs`). The way from a
+    borrowed variable may take any number of fields and elements (`tree.at(at).ends`,
+    `t.rows.at(i).cells.at(2)`): its handler reads the routes that end at a node so,
+    and `routes` took 7.3 ms for 7.6 (`tests/borrowed_paths.rs`). Whatever is borrowed is a
     parameter's value or a part of one, which the caller keeps alive until the function
     returns. So the loops of `len`, `fold`, `get` and `find` on a list and of `SortedMap.get`
     count nothing. The largest consistent set is found by starting from every candidate and
@@ -5995,6 +6004,7 @@ test "reads config" with Fs {          // tests declare their capabilities too
   | L0014 | `regex-pattern` | a pattern written in the program as a string that `regex.compile` refuses (`std/regex`, §13.6), with what it would answer when the program runs: each is compiled by `std/regex` itself, so the two never differ. A pattern made at run time is not looked at | |
   | L0015 | `sjis-encode` | a call of `sjis.encode` (`std/sjis`, §13.6), which fails on a character that Shift_JIS does not have, `〜` as a Mac types it among them: text that people typed is written with `sjis.encode_replacing(s, sjis.look_alikes())`, which says what to write in its place. Where the error is meant, `@allow(sjis_encode)` says so | |
   | L0016 | `bytes-in-text` | a `Bytes` that is a hole of a string (`"cache/${key}"`), where the string is not given straight to `print` or `eprint`, shown by a failed `assert_eq`, or made in a `Show`: the hole is the shown form, `b"..."` (§4), which looks enough like text to pass for it in a path, a header, a key or what is hashed. Take the text with `b.decode_utf8()`, hex digits with `hash.hex(b)`, or a short view for a log with `b.preview(n)`; `b.to_string()` written out asks for the shown form and is not reported. A `Bytes` inside another value (`"${[b]}"`, a struct with one) is shown by that value's `Show` and is not seen | |
+  | L0017 | `unused_value` | a statement that is only a value: a literal, a variable, or an operator on them. Usually the second line of an expression meant to go on, as `let x = 10` then `  - 3`: a line that starts with an operator other than `|>`, `.`, `&&` or `||` is a statement of its own (§3). End the line before with the operator | |
 
   All warn by default. A name starting with `_` is never unused. Stubs whose body has a
   hole, methods (whose signature a trait may fix), tests, exported functions and code the
@@ -8096,6 +8106,43 @@ impl json.FromJson for Todo {
   - `json.write(x)` is text without spaces, and `json.pretty(x)` text indented for people.
   - `json.read(text) -> Result[T, Error]` parses and reads. The `T` is the type the result
     is used as, so no reader is named: `let n: Int = json.read(text)?`.
+  - `json.read_partial(text) -> Option[T]` reads partial JSON: the first part of the
+    JSON of a `T` while the rest is on its way (a model's answer, streamed). It is the
+    largest whole `T` the text so far makes, not a `T` with fields missing, as
+    Pydantic's `allow_partial` and the AI SDK's `DeepPartial` give, which every reader
+    of the value would have to check. What is open is closed: a string that has begun is read as far
+    as it goes, and an array or object as what it has so far; a number, `true`, `false`,
+    `null` or key not yet ended is left out. Then, while the value is not a `T`, its last
+    thing is left out (an element whose fields have not all come), so that what is read
+    only grows as more comes, and a page drawn from it does not jump. When the text is
+    all there, `json.read` says whether it is a `T`, and if not, where.
+    The order of a type's fields is the order a model writes them in, for the APIs that
+    keep a schema's order: so an element shows as soon as its short fields have come
+    when they are before its long text (`Note(tone: Tone, body: String)` shows, and its
+    body grows; `Note(body: String, tone: Tone)` shows only once the body is whole).
+
+    ```ayu run
+    import "std/json"
+
+    struct Step derives Json, Show {
+      title: String
+      done: Bool
+    }
+
+    pub fn main() with Stdio {
+      let text = "[{\"title\": \"Buy milk\", \"done\": true}, {\"title\": \"Write to Ki"
+      let steps: Option[Array[Step]] = json.read_partial(text)
+      print("${steps}")
+      let more: Option[Array[Step]] = json.read_partial(text + "m\", \"done\": false}, {\"ti")
+      print("${more}")
+    }
+    ```
+
+    ```output
+    Some([Step { title: "Buy milk", done: true }])
+    Some([Step { title: "Buy milk", done: true }, Step { title: "Write to Kim", done: false }])
+    ```
+
   - `json.value(x)` is `x` as a `Value`, and `json.from(v) -> Result[T, Error]` reads one.
   - `json.read_bytes(b)` and `json.write_bytes(x)` are `read` and `write` for text that is
     `Bytes`, as it comes from and goes to a file or the network (and `json.parse_bytes`).

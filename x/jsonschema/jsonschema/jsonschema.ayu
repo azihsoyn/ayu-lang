@@ -201,3 +201,86 @@ fn schema_in(shape: json.Shape, d: Dialect, made0: Made) -> (json.Value, Made) {
   }
   (one, made)
 }
+
+// What in a type's order keeps a streamed answer from showing as it comes.
+// A model writes the fields in the schema's order (OpenAI's and Gemini's
+// keep it), and `json.read_partial` shows an element once all its required
+// fields have come: so a required field after a long one keeps the element
+// from showing until the long one is whole. What is long is a list, or text
+// before what does not grow (a choice, a number, a part): a type cannot say
+// which of two texts is the long one, so text before text or a list is not
+// noted.
+// Each note names the type, the fields and what to do: put the long one
+// after the other.
+pub fn order_notes(shape: json.Shape) -> Array[String] = notes_in(shape, "", []).0
+
+fn streams(shape: json.Shape) -> Bool = match json.bare(shape) {
+  json.Text => true
+  json.Items(_) => true
+  json.Hidden(inner) => streams(inner)
+  _ => false
+}
+
+fn is_text(shape: json.Shape) -> Bool = match json.bare(shape) {
+  json.Text => true
+  json.Hidden(inner) => is_text(inner)
+  _ => false
+}
+
+fn what(shape: json.Shape) -> String = match json.bare(shape) {
+  json.Items(_) => "a list"
+  _ => "text"
+}
+
+// The notes of `shape`, a part of the type named `of`, and the named types
+// already looked at.
+fn notes_in(shape: json.Shape, of: String, seen0: Array[String]) -> (Array[String], Array[String]) {
+  var seen = seen0
+  var notes: Array[String] = []
+  match shape {
+    json.Named(name, inner) => if !seen.contains(name) {
+      seen = seen.push(name)
+      let (n, s) = notes_in(inner, name, seen)
+      notes = joined(notes, n)
+      seen = s
+    }
+    json.Maybe(inner) => return notes_in(inner, of, seen)
+    json.Hidden(inner) => return notes_in(inner, of, seen)
+    json.Items(inner) => return notes_in(inner, of, seen)
+    json.Fields(fields) => {
+      var long: Option[(String, json.Shape)] = None
+      for f in fields() {
+        let required = match f.1 {
+          json.Maybe(_) => false
+          _ => true
+        }
+        match long {
+          Some((name, shape)) => if required && (!is_text(shape) || !streams(f.1)) {
+            notes = notes.push("${of}: ${f.0} comes after ${name} (${what(shape)}), so a ${of} shows only once its ${name} is whole: put ${name} after ${f.0}")
+          }
+          None => {}
+        }
+        if long.is_none() && streams(f.1) {
+          long = Some((f.0, f.1))
+        }
+        let (n, s) = notes_in(f.1, of, seen)
+        notes = joined(notes, n)
+        seen = s
+      }
+    }
+    json.Tagged(variants) => for v in variants {
+      match v.1 {
+        Some(held) => {
+          let (n, s) = notes_in(held, v.0, seen)
+          notes = joined(notes, n)
+          seen = s
+        }
+        None => {}
+      }
+    }
+    _ => {}
+  }
+  (notes, seen)
+}
+
+fn joined(a: Array[String], b: Array[String]) -> Array[String] = b.fold(a, fn(acc, x) { acc.push(x) })

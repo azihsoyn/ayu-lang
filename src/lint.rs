@@ -125,7 +125,11 @@ pub const BYTES_IN_TEXT: Rule = Rule {
     code: "L0016",
     name: "bytes_in_text",
 };
-pub const RULES: [Rule; 16] = [
+pub const UNUSED_VALUE: Rule = Rule {
+    code: "L0017",
+    name: "unused_value",
+};
+pub const RULES: [Rule; 17] = [
     UNUSED_VARIABLE,
     UNUSED_PARAMETER,
     UNUSED_FUNCTION,
@@ -142,6 +146,7 @@ pub const RULES: [Rule; 16] = [
     REGEX_PATTERN,
     SJIS_ENCODE,
     BYTES_IN_TEXT,
+    UNUSED_VALUE,
 ];
 
 /// A text edit: replace bytes `start..end` of `file` with `text`.
@@ -268,6 +273,7 @@ pub fn lint(path: &Path) -> Result<Vec<Finding>, String> {
         cx.signatures(f, &mut out);
         cx.sjis_encodes(f, &mut out);
         cx.bytes_in_text(f, &mut out);
+        cx.unused_values(f, &mut out);
         if f.closure {
             continue;
         }
@@ -1023,6 +1029,36 @@ impl Cx<'_> {
             return;
         }
         go(self, f, &f.body, false, out);
+    }
+
+    /// `unused-value`: a statement that is a value and does nothing, as the
+    /// second line of `let x = 10` / `  - 3`, which is a statement of its
+    /// own (SPEC §3): a literal, a variable, or an operator on them.
+    fn unused_values(&self, f: &TFunc, out: &mut Vec<Finding>) {
+        fn pure(e: &TExpr) -> bool {
+            match &e.kind {
+                TExprKind::Int(_)
+                | TExprKind::Float(_)
+                | TExprKind::Char(_)
+                | TExprKind::Bool(_)
+                | TExprKind::Local(_) => true,
+                TExprKind::Unary(_, x) => pure(x),
+                TExprKind::Binary(_, a, b) => pure(a) && pure(b),
+                _ => false,
+            }
+        }
+        fn go(cx: &Cx, f: &TFunc, e: &TExpr, out: &mut Vec<Finding>) {
+            if let TExprKind::Block(stmts, _) = &e.kind {
+                for s in stmts {
+                    if pure(s) {
+                        let message = "this value is not used; if it goes on with the line before, end that line with the operator: a line that starts with one is a statement of its own (SPEC §3)".to_string();
+                        out.extend(cx.finding(f, UNUSED_VALUE, s.span, message, None));
+                    }
+                }
+            }
+            for_each_child_ref(e, &mut |c| go(cx, f, c, out));
+        }
+        go(self, f, &f.body, out);
     }
 
     /// `regex-pattern`: a pattern written in the program as a string, given

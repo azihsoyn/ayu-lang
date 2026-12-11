@@ -245,6 +245,7 @@ fn lexer_agrees_on_edge_cases() {
         "1_000 0 9223372036854775807 9223372036854775808 5.to_string() 1.5 1_0.2_5 6.02e23 1e9 2E-3 1e+5 3e 4e+",
         "1e308 1e309 0.0001e312 1e-400 00012.5e305 0.0",
         // a line that starts with `&&`, `||`, `|>` or `.name` goes on; `|` or `&` alone does not
+        "a\n  // c\n  .b\n  // d\n  // e\n  |> f\n// g\nh\n  // i",
         "a\n  && b\n  || c\n  |> d\n  .e\n|x\n&y\n  &&\n||",
         "match x { a | b => 1 }",
         // template literals: `t` right before `"`, else a name
@@ -786,6 +787,10 @@ fn parser_agrees_on_edge_cases() {
         // an operator on the right of `|>`
         "fn f() = 3 |> double == 6",
         "fn f() = (3 |> double) == 6 && 1 + 2 |> g",
+        // comparisons do not chain
+        "fn f() = a < b < c",
+        "fn f() = a == b != false",
+        "fn f() = a < b == c < d && (a == b) == c",
         "pub opaque struct R[T] {\n  bit: Int\n  total: Int, limit: Int\n} where 0 <= bit && bit < 8\n  && f(total, [limit && 1]) && total >= 0\nstruct S { a: Int } where a > 0 || a < -1 && a != 3\nstruct T { a: Int } where (a > 0 || a < -1) && a |> g\nstruct U { a: Int } where a > 0 &&",
         "struct Q { a: Int } where\nstruct W { a: Int } where a &&& b",
         "fn f(x: Int) -> Int\n  requires x > 0\n  same as g\n  ensures result > 0\n= x\nfn h(x: Int) -> Int with Stdio same as g = x\nfn same(as: Int) -> Int = as",

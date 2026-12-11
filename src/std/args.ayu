@@ -22,6 +22,9 @@
 // argument is positional. Short letters may be written together, as getopt
 // reads them: `-xvf a.tar`, and `-j4` where `j` takes a value.
 //
+// Options of the whole program come before its command (`tool -v upload`):
+// a field `@arg(command)`, of an enum that derives `Args`, beside them.
+//
 // `--help` (and `-h`) is the help, made from the declaration: `run` writes it
 // and the program ends with 0. An argument that is wrong is written to
 // standard error and the program ends with 2, as getopt's and clap's do; a
@@ -98,6 +101,9 @@ impl Value for Float {
 pub opaque struct Found {
   given: Map[String, Array[String]]
   shown: Map[String, String]
+  // For a program of commands with options of its own: the command and
+  // what follows it.
+  rest: Array[String]
 }
 
 impl Found {
@@ -161,7 +167,7 @@ pub fn parse_as[T: Args](list: Array[String], *, program: String) -> Parsed[T] =
 // was found.
 pub fn parse_struct[T](list: Array[String], program: String, c: Command, made: fn(Found) -> Result[T, String]) -> Parsed[T] {
   let named = if program.len() > 0 { Command { name: program, about: c.about, options: c.options } } else { c }
-  match scan(named, list) {
+  match scan(named, list, false) {
     Err(None) => Help(help(named))
     Err(Some(why)) => Wrong(why)
     Ok(found) => match made(found) {
@@ -169,6 +175,77 @@ pub fn parse_struct[T](list: Array[String], program: String, c: Command, made: f
       Err(why) => Wrong(why)
     }
   }
+}
+
+// What `derives Args` writes for a struct with a field `@arg(command)`:
+// the options of `c`, which come before the command (`tool -v upload`, as
+// `git -C dir status`), then the command of type `C` and the arguments
+// after it, which are the command's. `made` makes the struct of both.
+// `--help` before the command is the program's help: its options and its
+// commands; after it, the command's.
+pub fn parse_commanded[T, C: Args](list: Array[String], program: String, c: Command, made: fn(Found, C) -> Result[T, String]) -> Parsed[T] {
+  let named = if program.len() > 0 { Command { name: program, about: c.about, options: c.options } } else { c }
+  match scan(named, list, true) {
+    Err(None) => {
+      let commands: Parsed[C] = parse_as(["--help"], program: named.name)
+      let listed = match commands {
+        Help(text) => commands_part(text)
+        _ => ""
+      }
+      Help(commanded_help(named, listed))
+    }
+    Err(Some(why)) => Wrong(why)
+    Ok(found) => {
+      let chosen: Parsed[C] = parse_as(found.rest, program: named.name)
+      match chosen {
+        Run(command) => match made(found, command) {
+          Ok(v) => Run(v)
+          Err(why) => Wrong(why)
+        }
+        Help(text) => Help(text)
+        Wrong(why) => Wrong(placed(why, named))
+      }
+    }
+  }
+}
+
+// `why` the arguments of a command are wrong, and where an option it does
+// not have is the program's own, that it comes before the command.
+fn placed(why: String, c: Command) -> String {
+  for o in c.options {
+    let long = "--${o.name} is not an option"
+    let short = "-${o.short} is not an option"
+    if why.starts_with(long) || (o.short.len() > 0 && why.starts_with(short)) {
+      let written = if why.starts_with(long) { "--${o.name}" } else { "-${o.short}" }
+      return "${written} is an option of ${c.name}, and comes before the command: ${c.name} ${written} ..."
+    }
+  }
+  why
+}
+
+// The `Commands:` part of a program of commands' help, its rows alone.
+fn commands_part(text: String) -> String {
+  let start = match text.find("Commands:\n") {
+    Some(k) => k + 10
+    None => return ""
+  }
+  let after = text.substring(start, text.len())
+  match after.find("\n\n") {
+    Some(k) => after.substring(0, k)
+    None => after
+  }
+}
+
+// The help of a program of commands with options of its own: its options
+// come before the command.
+fn commanded_help(c: Command, commands: String) -> String {
+  let own = help(c)
+  let options = match own.find("Options:\n") {
+    Some(k) => own.substring(k, own.len())
+    None => ""
+  }
+  let head = if c.about.len() > 0 { "${c.about}\n\n" } else { "" }
+  "${head}Usage: ${c.name} [OPTIONS] <COMMAND>\n\nCommands:\n${commands}\n\n${options}\n\nThe options of a command are in ${c.name} <COMMAND> --help."
 }
 
 // A command of an enum that derives `Args`: its name and its help.
@@ -289,7 +366,9 @@ pub fn run[T: Args, e](f: fn(T) -> Result[(), String] with e) -> Int with Env, S
 fn shown(o: Opt) -> String = if o.positional { "<${upper(o.name)}>" } else { "--${o.name}" }
 
 // What was given for each field; `Err(None)` when the help is asked for.
-fn scan(c: Command, list: Array[String]) -> Result[Found, Option[String]] {
+// With `commands`, the first argument that is not an option, or the one
+// after `--`, is the command: it and those after it are `rest`.
+fn scan(c: Command, list: Array[String], commands: Bool) -> Result[Found, Option[String]] {
   var by_name: Map[String, Opt] = Map.new()
   var by_short: Map[String, Opt] = Map.new()
   var places: Array[Opt] = []
@@ -308,13 +387,17 @@ fn scan(c: Command, list: Array[String]) -> Result[Found, Option[String]] {
   var given: Map[String, Array[String]] = Map.new()
   var loose: Array[String] = []
   var only_loose = false
+  // Where the command is, with `commands`.
+  var command_at = -1
   var i = 0
-  while i < list.len()
+  while i < list.len() && command_at < 0
     invariant 0 <= i
   {
     let a = list.at(i)
     i = i + 1
-    if only_loose || a == "-" || !a.starts_with("-") || is_number(a) {
+    if commands && (a == "--" || a == "-" || !a.starts_with("-") || is_number(a)) {
+      command_at = if a == "--" { i } else { i - 1 }
+    } else if only_loose || a == "-" || !a.starts_with("-") || is_number(a) {
       loose = loose.push(a)
     } else if a == "--" {
       only_loose = true
@@ -403,7 +486,17 @@ fn scan(c: Command, list: Array[String]) -> Result[Found, Option[String]] {
       return Err(Some("${shown(o)} is required"))
     }
   }
-  Ok(Found { given: given, shown: shown_as })
+  var rest: Array[String] = []
+  if command_at >= 0 {
+    var k = command_at
+    while k < list.len()
+      invariant 0 <= k
+    {
+      rest = rest.push(list.at(k))
+      k = k + 1
+    }
+  }
+  Ok(Found { given: given, shown: shown_as, rest: rest })
 }
 
 // The options an argument after `-` or `--` (`body`, without them) gives,

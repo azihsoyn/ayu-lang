@@ -9607,7 +9607,8 @@ Options:
   `String`, `Int` and `Float` do, and a program's own type may.
 - **`@arg(...)`** says what the type cannot (§4): before a field, `positional` (in
   order: those given once, then one that may be left out, then one `Array` that takes
-  the rest), `short: "j"` and `help: "..."`; before the struct, `name` (the program's
+  the rest), `short: "j"`, `help: "..."` and `command` (below, "Options of the whole
+  program"); before the struct, `name` (the program's
   name in the help; the struct's in kebab case without it) and `about`. An `@arg` that
   says anything else, a short letter twice or `h`, and a field named `help` are errors
   at compile time:
@@ -9664,8 +9665,55 @@ Options:
   }
   ```
 
-  Options before the command (`tool --verbose upload`) are not read *(later)*: an
-  option is the command's.
+  **Options of the whole program** come before its command, as `git -C dir status` and
+  `docker --host h ps` take them: a struct that derives `Args` with a field
+  `@arg(command)`, of an enum of commands, beside its options. The first argument that is
+  not an option (nor an option's value), or the one after `--`, is the command, and the
+  rest are the command's: `tool -v --config c.toml upload a.csv`. `tool --help` lists the
+  program's options and its commands; `tool upload --help` is the command's. An option of
+  the program written after the command is an error that says where it goes (`--config
+  is an option of tool, and comes before the command: tool --config ...`): an option
+  means one thing, by where it is, as with Python's `argparse` (clap's `global` and
+  cobra's persistent flags may also come after). Such a struct has no positional
+  arguments, and one field of commands:
+
+  ```ayu
+  import "std/args"
+
+  struct Upload derives Args {
+    @arg(positional)
+    files: Array[String]
+  }
+
+  enum Command derives Args {
+    Upload(Upload)
+    Version
+  }
+
+  @arg(name: "tool")
+  struct Tool derives Args {
+    @arg(short: "v", help: "says more")
+    verbose: Bool
+    config: Option[String]
+    @arg(command)
+    command: Command
+  }
+  ```
+
+  ```ayu error a program of commands has no positional arguments
+  import "std/args"
+
+  enum Command derives Args {
+    Version
+  }
+
+  struct Tool derives Args {
+    @arg(positional)
+    target: String
+    @arg(command)
+    command: Command
+  }
+  ```
 - Not yet *(later)*: shell completion. Settings that may also come from the environment
   are `std/config`'s.
 - Other languages: Rust's clap derives the same from a struct, with `#[arg(...)]`;

@@ -1,6 +1,6 @@
 # The checks of the standard packages that `--verify` proves (see src/std_proofs.rs).
 # Generated: AYU_BLESS=1 cargo test --test std_proofs -- --ignored
-package std/args 397735efda976439 prelude=Char.to_string,Map.contains,Map.entries,Map.get,Map.insert,Map.len,Map.new,String.compare,String.hash,array_get,array_is_empty,array_join,array_map,bytes_decode_utf8,bytes_get,decimal_after,decimal_before,decimal_byte,decimal_compare,decimal_digit,decimal_float_of,decimal_half_down,decimal_half_up,decimal_in_full,decimal_is_digit,decimal_nearest,decimal_of,decimal_parts,decimal_place_digit,decimal_power_of_ten,decimal_scale,decimal_settled,decimal_times,decimal_value,decimal_wide_nearest,decimal_wide_over,decimal_wide_product,decimal_wide_scaled,decimal_wide_sum,decimal_wide_sum_of_larger,decimal_wide_times,decimal_word,error_made,filled_array,map_find,map_index,map_order,map_place,map_same,map_slot,option_is_some,option_unwrap_or,string_chars,string_to_float
+package std/args 762b8a61f8770f81 prelude=Char.to_string,Map.contains,Map.entries,Map.get,Map.insert,Map.len,Map.new,String.compare,String.hash,array_get,array_is_empty,array_join,array_map,bytes_decode_utf8,bytes_get,decimal_after,decimal_before,decimal_byte,decimal_compare,decimal_digit,decimal_float_of,decimal_half_down,decimal_half_up,decimal_in_full,decimal_is_digit,decimal_nearest,decimal_of,decimal_parts,decimal_place_digit,decimal_power_of_ten,decimal_scale,decimal_settled,decimal_times,decimal_value,decimal_wide_nearest,decimal_wide_over,decimal_wide_product,decimal_wide_scaled,decimal_wide_sum,decimal_wide_sum_of_larger,decimal_wide_times,decimal_word,error_made,filled_array,map_find,map_index,map_order,map_place,map_same,map_slot,option_is_some,option_unwrap_or,string_chars,string_to_float
 std/args.choose	Invariant	0	0 <= k
 std/args.choose	Invariant	0	1 <= i
 std/args.choose	Overflow	0	+
@@ -31,6 +31,7 @@ std/args:listed	Overflow	0	-
 std/args:listed	Overflow	1	-
 std/args:scan	Invariant	0	0 <= at
 std/args:scan	Invariant	0	0 <= i
+std/args:scan	Invariant	0	0 <= k
 std/args:scan	Invariant	0	0 <= p && 0 <= at
 std/args:scan	Overflow	0	+
 std/args:scan	Overflow	1	+
@@ -40,6 +41,8 @@ std/args:scan	Overflow	4	+
 std/args:scan	Overflow	5	+
 std/args:scan	Overflow	6	+
 std/args:scan	Overflow	7	+
+std/args:scan	Overflow	8	+
+std/args:scan	Overflow	0	-
 std/args:upper	Invariant	0	0 <= i
 std/args:upper	Overflow	0	+
 std/args:upper	Overflow	0	-

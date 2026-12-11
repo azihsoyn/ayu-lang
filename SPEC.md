@@ -3851,7 +3851,9 @@ Ordinary builds do not include the shim and pay nothing for it.
     Parameters of exported functions, tests, closures and spawned functions stay owned,
     as their callers pass references. An argument for a borrowed parameter is a
     variable, which keeps the value alive during the call; any other argument is first
-    stored in a new one, and a variable read there for the last time is dropped after
+    stored in a new one (before the `match` when the call is what a `match` is on, so
+    that it still takes an `Option` or a `Result` without a cell: `match
+    node.fixed.get(part)`, `tests/match_on_lent_call.rs`), and a variable read there for the last time is dropped after
     the call: always when it is the last argument, and whatever the other arguments are
     when the call returns a value with a reference count, which may be a part of what
     was lent (`held.unwrap_or(default)` gives what `held` had: it is then the only

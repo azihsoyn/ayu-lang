@@ -8,7 +8,7 @@
 //!   on one line once. A line that closes a bracket goes back to the level of
 //!   the line that opened it.
 //! - A line that continues the one before (after an operator, `=`, `->` or
-//!   `=>`, or starting with `.method`, `|>`, `requires`, `ensures`, `where` or
+//!   `=>`, or starting with `.method`, `|>`, `requires`, `ensures` or
 //!   `with`) is indented one more level.
 //! - Within a line: one space around binary operators, `=`, `->`, `=>` and
 //!   `|>`, after `,` and `:`, and inside `{ }`; none inside `( )` and `[ ]`,

@@ -390,8 +390,11 @@ pub fn generate() -> Result<String, String> {
     })
     .map_err(|e| e.to_string())?;
     let found = found?;
-    let mut text = String::from(
-        "# The checks of the standard packages that `--verify` proves (see src/std_proofs.rs).\n# Generated: AYU_BLESS=1 cargo test --test std_proofs -- --ignored\n",
+    // What a solver proves depends on its version: the list says which
+    // made it, the one `tools/z3/VERSION` pins.
+    let solver = crate::verify::solver_version().unwrap_or_else(|| "unknown".to_string());
+    let mut text = format!(
+        "# The checks of the standard packages that `--verify` proves (see src/std_proofs.rs).\n# Generated: AYU_BLESS=1 cargo test --test std_proofs -- --ignored\n# Solver: Z3 {solver}\n",
     );
     for path in crate::package::std_paths() {
         let names = reached.get(path).cloned().unwrap_or_default();

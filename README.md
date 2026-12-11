@@ -66,7 +66,7 @@ proved. `ayu diff HEAD` proves that a change to a pure function keeps its behavi
 shows an input where it does not. Every program can be traced (OpenTelemetry, Perfetto, a
 profile) without changing its source, and a run can be recorded and replayed exactly.
 
-[examples/](examples/README.md) has a program for each part of the language and the
+[examples/](https://github.com/azihsoyn/ayu-lang/tree/main/examples) has a program for each part of the language and the
 standard library (HTTP servers, JSON, databases, channels, web pages), each saying at its
 top how to run it.
 

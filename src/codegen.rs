@@ -809,6 +809,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         }
     }
     let strings = Strings::collect(program, &live, &idle);
+    let used_sites = std::cell::RefCell::new(HashSet::new());
     let str_base = alloc_index + 1 + helper_count;
     let str_count = if strings.used {
         STR_HELPERS.len() as u32
@@ -976,6 +977,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         wake_all,
         spawn_targets: &spawn_targets,
         strings: &strings,
+        used_sites: &used_sites,
         str_base,
         why: None,
         unboxed: &unboxed,
@@ -1846,6 +1848,14 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         module.section(&data);
     }
     module.section(&name_section);
+    // Of the program's sites, those no code written uses are idle too: the
+    // sites of functions not compiled, and of checks left out.
+    let used = used_sites.into_inner();
+    for id in 1..=program.sites.len() as u32 {
+        if !used.contains(&id) {
+            idle.insert(id);
+        }
+    }
     if (1..=sites.len() as u32).any(|id| !idle.contains(&id)) {
         module.section(&CustomSection {
             name: SITES_SECTION.into(),
@@ -4002,6 +4012,9 @@ struct Ctx<'a> {
     /// The `call_indirect` type of each closure type that is called.
     closure_types: &'a HashMap<Ty, u32>,
     strings: &'a Strings,
+    /// The sites the code written so far can fail at:
+    /// `ayu:sites` describes only those.
+    used_sites: &'a std::cell::RefCell<HashSet<u32>>,
     /// Index of the first string helper (see [`STR_HELPERS`]).
     str_base: u32,
     types: &'a Types,
@@ -4634,7 +4647,11 @@ impl Ctx<'_> {
     /// The site of the `kind` check of the arithmetic `e`, if it has one: an
     /// operation the range analysis proved has none.
     fn arith_site(&self, kind: SiteKind, e: &TExpr) -> Option<u32> {
-        arith_site(self.arith, self.ranges, kind, e)
+        let site = arith_site(self.arith, self.ranges, kind, e);
+        if let Some(site) = site {
+            self.site(site);
+        }
+        site
     }
 
     /// `l / r` or `l % r` on Ints: a divisor of 0 fails at the division's
@@ -4860,6 +4877,7 @@ impl Ctx<'_> {
 
     /// Records `site` as the failure and traps.
     fn fail(&self, s: &mut InstructionSink<'_>, site: u32) {
+        self.site(site);
         s.i32_const(site as i32);
         if self.threaded {
             s.call(self.helper(FAIL));
@@ -4867,6 +4885,11 @@ impl Ctx<'_> {
             s.global_set(FAIL_SITE);
         }
         s.unreachable();
+    }
+
+    /// Notes that the code uses `site` (see `used_sites`).
+    fn site(&self, site: u32) {
+        self.used_sites.borrow_mut().insert(site);
     }
 
     fn helper(&self, h: u32) -> u32 {

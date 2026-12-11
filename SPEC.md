@@ -2314,8 +2314,12 @@ Rules:
     constant time with aws-lc (`ayu:crypto`; written in Ayu, signing would take time that
     depends on the key): their results depend on their arguments alone, so a recording
     leaves them out and a replay computes them again, and `ayu caps` lists their imports
-    as "pure". In a browser there is no RSA: a signature does not verify, and signing
-    fails. `rsa_sign` and `crypto_take` beneath them are the prelude's.
+    as "pure". `ecdsa_p256_verify_sha256(public_key, message, signature) -> Bool` is
+    ECDSA on P-256 with SHA-256 (ES256): the public key is an uncompressed SEC1 point
+    (`0x04 || x || y`, 65 bytes), and the signature `r || s` (64 bytes), as JWS writes
+    it; anything else is `false`. In a browser there is neither: a signature does not
+    verify, and signing fails. `rsa_sign` and `crypto_take` beneath them are the
+    prelude's.
   - `Db`: a database through a driver in the host, Postgres first, under `std/db`
     (§13.6). The builtins beneath it, which `std/db` wraps:
     - `db_open(url, options)` gives a pool's handle and connects once, so a wrong URL or
@@ -2427,7 +2431,8 @@ their names (`'read' is a builtin function`), though a method may. The names, wh
 ```text
 accept arg_count assert assert_eq cancelled chan close conn_mark conn_peer conn_unmark
 crypto_take db_begin db_close db_commit db_exec db_open db_query db_rollback db_take
-dom_attr dom_close dom_commit dom_emit dom_on dom_open dom_text dom_value env_arg env_list
+dom_attr dom_close dom_commit dom_emit dom_on dom_open dom_text dom_value
+ecdsa_p256_verify_sha256 env_arg env_list
 env_lookup env_take eprint error failed file_exists fs_append fs_chunk fs_commit fs_create
 fs_list fs_range fs_read fs_stat fs_take fs_take_bytes fs_write hash_seed http_begin
 http_chunk http_close http_finish http_open http_range http_send http_take http_write

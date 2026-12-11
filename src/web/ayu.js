@@ -415,12 +415,14 @@ export function hostImports(print = console.log, view = null, eprint = console.e
         return bytes.length;
       },
     },
-    // RSA (SPEC §6.1, "Signatures") is not here: the browser has no
-    // synchronous RSA. A signature does not verify, and signing fails.
+    // RSA and ECDSA (SPEC §6.1, "Signatures") are not here: the browser has
+    // no synchronous RSA or ECDSA. A signature does not verify, and signing
+    // fails.
     "ayu:crypto": (() => {
       let left = new Uint8Array(0);
       return {
         rsa_verify_sha256: () => 0,
+        ecdsa_p256_verify_sha256: () => 0,
         rsa_sign: () => {
           left = new TextEncoder().encode("RSA is not available in the browser");
           return BigInt(-1 - left.length);

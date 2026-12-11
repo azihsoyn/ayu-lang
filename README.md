@@ -163,7 +163,9 @@ abs.ayu: ok, with 1 unfinished hole(s)
 the same way, for example `postcondition failed at 2:3: 'abs' ensures result >= 0, but its
 result breaks it`.
 
-`ayu check --verify` proves contracts before the program runs, with [Z3](https://github.com/Z3Prover/z3).
+`ayu check --verify` proves contracts before the program runs, with [Z3](https://github.com/Z3Prover/z3)
+(the version the repository's proofs are made with is in `tools/z3/VERSION`; `tools/z3/install.sh`
+installs it).
 It also proves that the arithmetic around them does not overflow (an overflow stops the
 program, as a division by zero does), or finds where it can:
 

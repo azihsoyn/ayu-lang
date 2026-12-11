@@ -3985,7 +3985,14 @@ Ordinary builds do not include the shim and pay nothing for it.
     has one reference and that much room left, the copy whose `push`es have nothing to
     check runs, and otherwise the loop as written. `array_map`, and every loop that
     fills an `Array.with_capacity(n)`, is one: `bench/`'s `arrays` takes about 10%
-    less time, and `sieve` about 7% (`tests/reserved_push.rs`).
+    less time, and `sieve` about 7% (`tests/reserved_push.rs`). A loop that pushes in
+    every round (not in a branch) and that only its condition ends (no `break` or
+    `return`) pushes exactly `end - i` times: where it begins, it makes room for them
+    all at once (up to about a million elements; one that fails early asks no more
+    than that), and the copy without checks runs. The room is the length it ends
+    with, where growing as it filled would have held the old array and a new one
+    twice the size: `xs = xs.push(i)` from `Array.new()` in `arrays` takes 12.7% less
+    time (`tests/reserve_ahead.rs`).
     **A loop that only sets elements of an array makes the array its own once.** A
     `set` changes the array in place if nothing else holds it and copies it first
     otherwise, so each `set` reads the array's count. Where `a = a.set(i, x)`,
@@ -9092,9 +9099,10 @@ fn sign(pem: Secret[String], message: Bytes) -> Result[Bytes, rsa.Error] {
   - the e=3 forgery is refused;
   - each of the errors above.
 
-**`std/auth`** checks and makes JSON Web Tokens signed with RS256 (RFC 7519, RFC 7515),
-and reads the keys that check them: a JWK Set (RFC 7517), or an object of certificates
-by id, which Google publishes for Firebase. Checking is pure; fetching keys needs
+**`std/auth`** checks JSON Web Tokens signed with RS256 or ES256 and makes them with
+RS256 (RFC 7519, RFC 7515, RFC 7518). It reads the keys that check them: a JWK Set
+(RFC 7517), an EC key in PEM, or an object of certificates by id, which Google
+publishes for Firebase. Checking is pure; fetching keys needs
 `Net` and `Clock`. It is the token half of authentication (§16, "Authentication and
 authorization"). Who acts, and what they may do, are not built yet.
 
@@ -9123,13 +9131,17 @@ fn keys() -> Result[auth.Keys, auth.Error] with Net, Clock =
   pure.
 - `auth.rules(issuer:, audience:)` gives a leeway of a minute for clocks that differ.
 - The checks run in this order, and the first that fails is the error:
-  - **the header**: `alg` is `RS256`, and nothing else is accepted. `none` is refused,
+  - **the header**: `alg` is `RS256` or `ES256`, and nothing else is accepted. `none` is refused,
     and so is `HS256` with the public key as its secret, the algorithm confusion that
     let tokens be forged where a library took the header's word. A `crit` header is
     refused too, as RFC 7515 asks of a reader that knows no extension.
   - **the key**: the one whose `kid` the header names. With no `kid`, it is the only key
-    there is.
-  - **the signature**, checked with `std/rsa`.
+    there is. **The key decides the algorithm**: an RSA key checks RS256 and an EC key of
+    P-256 checks ES256. A header that names the other is an `Algorithm` error, so the
+    header never chooses how its own signature is checked.
+  - **the signature**: RS256 with `std/rsa`; ES256 as ECDSA over P-256 with SHA-256, the
+    signature being `r` and `s` of 32 bytes each, as JWS writes it (a DER signature does
+    not check).
   - **the times**: `exp` is required and in the future. `nbf` and `iat`, if present, are
     in the past.
   - **the issuer and audience**: `iss` is the issuer, and `aud` (one name or a list)
@@ -9137,9 +9149,12 @@ fn keys() -> Result[auth.Keys, auth.Error] with Net, Clock =
   - **the claims**, read with `std/json`.
 - The JSON of the header and of the claims is read strictly. A name written twice is an
   error, so two readers cannot take two values of one claim.
-- `auth.jwks(text)` reads a JWK Set's RSA keys for signing. EC keys and keys for
-  encryption are passed over. `auth.certificates(text)` reads the keys of certificates
-  by id, which are not checked.
+- `auth.jwks(text)` reads a JWK Set's keys for signing: RSA keys, and EC keys of P-256
+  (`crv: "P-256"`, `x` and `y` of 32 bytes each). Keys of other curves and types (`OKP`)
+  and keys for encryption are passed over. `auth.ec_key(kid, pem)` reads one EC key of
+  P-256 from a `PUBLIC KEY` in PEM, and `auth.key(kid, key)` takes one RSA key.
+  `auth.certificates(text)` reads the RSA keys of certificates by id, which are not
+  checked.
 - `auth.fetch_keys(url)` reads either form, from an `https://` URL only: whoever could
   change the keys on their way could sign any token, so any other URL is a `Keys` error.
   Keys from elsewhere come through `auth.with_keys_from` (below). The keys are fresh for
@@ -9182,8 +9197,9 @@ fn keys() -> Result[auth.Keys, auth.Error] with Net, Clock =
     minute, so tokens with made-up ids cannot make each request fetch.
   - `auth.with_keys_from(fetch, body)` does the same with keys from elsewhere, such as a
     file or a test's keys. `keys.until(t)` sets when keys like that go stale.
-- `auth.sign(claims, private_key, kid)` makes a token. A service account uses one to ask
-  for an access token (RFC 7523).
+- `auth.sign(claims, private_key, kid)` makes a token, signed with RS256. A service
+  account uses one to ask for an access token (RFC 7523). Signing with ES256 is not
+  built *(later)*.
 - `examples/auth.ayu` tests the following:
   - a token made by Node checks, and so does one signed here;
   - `none`, HS256 with the public key as its secret, and `crit` are refused;
@@ -9192,6 +9208,9 @@ fn keys() -> Result[auth.Keys, auth.Error] with Net, Clock =
   - issuer and audience are checked;
   - a claim written twice is refused;
   - a JWK Set and Google's certificates are read;
+  - an ES256 token checks with its key from PEM or a JWK Set, and RFC 7515's ES256
+    example checks; a key of the other type than the header's `alg` is refused, and so
+    is a changed or DER signature;
   - held keys are fetched once while fresh, and again when stale, after a failure
     (ten seconds later) and for an unknown `kid` (once a minute).
 

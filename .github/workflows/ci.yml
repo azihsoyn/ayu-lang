@@ -51,14 +51,15 @@ jobs:
         run: cargo fmt --check
       - name: Clippy
         run: cargo clippy --all-targets --locked
+      - name: Cache Z3
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/ayu
+          key: z3-${{ runner.os }}-${{ hashFiles('tools/z3/VERSION', 'tools/z3/install.sh') }}
       - name: Install Z3 (for `ayu check --verify`)
-        # The package mirrors fail now and then (exit code 100): three tries.
-        run: |
-          for try in 1 2 3; do
-            sudo apt-get update && sudo apt-get install -y z3 && break
-            sleep 15
-          done
-          z3 --version
+        # The version that src/std/proved.txt is made with, from Z3's own
+        # release (tools/z3/VERSION), not the distribution's package.
+        run: tools/z3/install.sh >> "$GITHUB_PATH"
       - name: Test
         # Among them, `repository_lint_findings_are_kept` in tests/lint.rs runs
         # `ayu lint` over the standard packages (`ayu lint std/<name>`),

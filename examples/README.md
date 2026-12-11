@@ -8,7 +8,7 @@ Run one with `ayu run examples/<name>` (or `cargo run -- run ...` from a checkou
 |---|---|
 | [api](api/) | A server whose API is typed: each endpoint of the package `api` gets a handler of its types. |
 | [args.ayu](args.ayu) | std/args: a program's command-line arguments, read as a type. |
-| [auth.ayu](auth.ayu) | std/auth: JSON Web Tokens signed with RS256, checked and made. |
+| [auth.ayu](auth.ayu) | std/auth: JSON Web Tokens signed with RS256 or ES256, checked, and made with RS256. |
 | [base64.ayu](base64.ayu) | std/base64: bytes as text, and back, read one way only. |
 | [bits.ayu](bits.ayu) | Base64 (RFC 4648) and the 64-bit FNV-1a hash, written with the bit methods of `Int`: `bit_and`, `bit_or`, `bit_xor` and the shifts (SPEC §4). |
 | [chan.ayu](chan.ayu) | Channels: `chan(capacity)` makes a `Chan[T]`. |

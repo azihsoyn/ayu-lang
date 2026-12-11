@@ -45,3 +45,9 @@ day    = 0 month:u8 week:u8 weekday:u8             Mm.w.d: weekday (0 is Sunday)
 Names whose data is the same, such as a link (`Asia/Calcutta` and `Asia/Kolkata`), point to one zone. A program that names one zone needs only that name's entry and that zone. The compiler can write those alone, in the same form.
 
 Zone abbreviations (`JST`, `CST`) are not kept: one abbreviation names several zones, and Ayu does not print them. Leap seconds are not kept either. The generator refuses data that has them.
+
+## Where the data comes from, and its terms
+
+- **The IANA Time Zone Database** (<https://www.iana.org/time-zones>), release `2026f` as `src/tzdata/VERSION` says. It is in the public domain.
+- **Compiled to TZif by the `jiff-tzdb` crate** 1.0.0 (<https://crates.io/crates/jiff-tzdb>, <https://github.com/BurntSushi/jiff>), with `zic`, from the "rearguard" data in the "slim" format. The crate is dual-licensed under the Unlicense or MIT. It is used here under the Unlicense, which releases it into the public domain.
+- `zones.bin` is this generator's rewriting of that data. It is under the repository's license, as the rest of the code is.

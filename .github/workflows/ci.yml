@@ -93,9 +93,19 @@ jobs:
         # and x/, and fails on any finding that tests/lint_kept.txt does not
         # keep, or one it keeps that is fixed.
         run: cargo nextest run --locked --partition hash:${{ matrix.part }}/4 --no-fail-fast
+
+  prelude:
+    name: the prelude's trusted contracts, checked at run time
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: prelude
       - name: Test the prelude's trusted contracts as run-time checks
-        if: matrix.part == 1
-        run: AYU_CHECK_PRELUDE=1 cargo nextest run --locked -E 'test(prelude_contracts_hold)'
+        # A build of its own: AYU_CHECK_PRELUDE changes what is compiled.
+        run: AYU_CHECK_PRELUDE=1 cargo test --locked --test e2e_contracts prelude_contracts_hold
 
   programs:
     name: Ayu programs (examples, selfhost, x, tour)

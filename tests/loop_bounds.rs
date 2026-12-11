@@ -3,7 +3,8 @@
 //! `src/codegen.rs`). A build with trace points keeps every check, so the
 //! two are compared: the same value, or the same failure at the same read.
 mod common;
-use common::{run, wasm, wasm_no_trace};
+use ayu::runtime::{RunOptions, Runner};
+use common::{wasm, wasm_no_trace};
 
 const SRC: &str = r#"
 fn filled(n: Int, by: Int) -> Array[Int] {
@@ -94,7 +95,9 @@ pub fn texts(from: Int, to: Int, k: Int, lens: Int) -> Int {
 
 #[test]
 fn a_loop_without_its_checks_does_what_the_loop_with_them_does() {
-    let (with, without) = (wasm(SRC), wasm_no_trace(SRC));
+    // Compiled once each: compiling, not running, is what a call costs.
+    let with = Runner::new(&wasm(SRC)).unwrap();
+    let without = Runner::new(&wasm_no_trace(SRC)).unwrap();
     let ends = [-2, -1, 0, 1, 2, 5, 9, 10, 11, 12];
     let (mut ran, mut failed) = (0, 0);
     for name in ["two", "mixed", "leaves", "assigned", "texts"] {
@@ -103,7 +106,8 @@ fn a_loop_without_its_checks_does_what_the_loop_with_them_does() {
                 for k in [-3, -1, 0, 1, 2, 4] {
                     for lens in [0, 10, 64 * 10, 64 * 10 + 10, 64 * 12 + 9, 64 * 9 + 12] {
                         let args = [from, to, k, lens];
-                        let outcome = |m: &[u8]| match run(m, name, &args, false) {
+                        let outcome = |m: &Runner| match m.call(name, &args, RunOptions::default())
+                        {
                             Ok((v, _)) => format!("{v:?}"),
                             Err(e) => format!("failed: {e}"),
                         };

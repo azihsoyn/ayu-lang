@@ -27,7 +27,16 @@ fn show() -> bool {
 
 /// Adds the derived page to the app `main` returns, if it can.
 pub fn add(items: &mut Vec<Item>) {
-    match derive(items) {
+    let derived = match derive(items, true) {
+        Err(why) if why.starts_with("incremental") => {
+            if show() {
+                eprintln!("updates: lets worked out whole: {why}");
+            }
+            derive(items, false)
+        }
+        other => other,
+    };
+    match derived {
         Ok((generated, main_at)) => {
             let Item::Fn(main) = &mut items[main_at] else {
                 unreachable!("main is a function")
@@ -176,6 +185,9 @@ struct Gen {
     /// worked out once for a state and are part of the environment,
     /// `((state, a), b)`, before any loop's element.
     let_types: Option<Vec<String>>,
+    /// When `view`'s lets follow a list by its changes (see [`IncPlan`]):
+    /// the environment's parts after the state, by name and type.
+    env_slots: Option<Vec<(String, String)>>,
     /// The program's functions that return a page, whose events a hole
     /// could not reach.
     html_fns: Vec<String>,
@@ -290,7 +302,12 @@ impl Gen {
     fn env(&self, loops: &[Loop]) -> (Option<String>, String) {
         let mut ty = Some(self.state_type.clone());
         let mut pat = self.state.clone();
-        if let Some(ts) = &self.let_types {
+        if let Some(slots) = &self.env_slots {
+            for (name, t) in slots {
+                ty = ty.map(|e| format!("({e}, {t})"));
+                pat = format!("({pat}, {name})");
+            }
+        } else if let Some(ts) = &self.let_types {
             for ((name, _, _), t) in self.lets.iter().zip(ts) {
                 ty = ty.map(|e| format!("({e}, {t})"));
                 pat = format!("({pat}, {name})");
@@ -409,7 +426,7 @@ impl Gen {
                             let h = self.hole(&args[0]);
                             Some((
                                 "input".to_string(),
-                                format!("let ayu_make = {{\n {h}\n }}\n Some(ayu_make(ayu_value))"),
+                                format!("let ayu_env_make = {{\n {h}\n }}\n Some(ayu_env_make(ayu_value))"),
                             ))
                         }
                         ExprKind::Ctor(c, args) if c == "std/html.OnCheck" && args.len() == 1 => {
@@ -417,7 +434,7 @@ impl Gen {
                             Some((
                                 "change".to_string(),
                                 format!(
-                                    "let ayu_make = {{\n {h}\n }}\n Some(ayu_make(ayu_value == \"true\"))"
+                                    "let ayu_env_make = {{\n {h}\n }}\n Some(ayu_env_make(ayu_value == \"true\"))"
                                 ),
                             ))
                         }
@@ -811,9 +828,261 @@ impl Gen {
     }
 }
 
+/// How a let of `view` follows a list of the state by its changes (stage
+/// one of the delta IR, an experiment): a filter of the list, kept as its
+/// count; `sum_by` of such a filter; `sort_by(c).take(k)` of one, kept as
+/// the whole sorted list and its first `k`; any other let is worked out
+/// again from the others, and may use a filter only as `len()`.
+enum LetKind {
+    Filter { field: usize, pred: usize },
+    SumBy { src: String, key: usize, value: usize },
+    TopK { src: String, cmp: usize, k: usize },
+    Other { hole: usize },
+}
+
+struct IncPlan {
+    kinds: Vec<(String, LetKind)>,
+    slots: Vec<(String, String)>,
+    /// The fields the closures read: a message that changes one works
+    /// everything out again.
+    params: u64,
+    /// The lists followed, by field.
+    sources: Vec<usize>,
+    filters: Vec<String>,
+}
+
+/// Whether `e` uses one of `names` other than as `name.len()`.
+fn uses_whole(e: &Expr, names: &[String]) -> bool {
+    match &e.kind {
+        ExprKind::Method(recv, m, args)
+            if m == "len"
+                && args.is_empty()
+                && matches!(&plain(recv).kind, ExprKind::Var(v) if names.contains(v)) =>
+        {
+            false
+        }
+        ExprKind::Var(v) => names.contains(v),
+        _ => children(e).into_iter().any(|c| uses_whole(c, names)),
+    }
+}
+
+/// `e` with each `name.len()` of `names` as `name`.
+fn count_lens(e: &mut Expr, names: &[String]) {
+    if let ExprKind::Method(recv, m, args) = &e.kind
+        && m == "len"
+        && args.is_empty()
+        && let ExprKind::Var(v) = &plain(recv).kind
+        && names.contains(v)
+    {
+        e.kind = ExprKind::Var(v.clone());
+        return;
+    }
+    for c in children_mut(e) {
+        count_lens(c, names);
+    }
+}
+
+impl Gen {
+    fn plan_inc(&mut self) -> Option<IncPlan> {
+        let types = self.let_types.clone()?;
+        let mut plan = IncPlan {
+            kinds: Vec::new(),
+            slots: Vec::new(),
+            params: 0,
+            sources: Vec::new(),
+            filters: Vec::new(),
+        };
+        let mut items: Vec<(String, String)> = Vec::new();
+        for (i, (name, h, _)) in self.lets.clone().iter().enumerate() {
+            let v = plain(&self.holes[*h]).clone();
+            let t = types[i].clone();
+            let src_of = |e: &Expr| match &plain(e).kind {
+                ExprKind::Var(v) if plan.filters.contains(v) => Some(v.clone()),
+                _ => None,
+            };
+            let kind = match &v.kind {
+                ExprKind::Method(recv, m, args) if m == "filter" && args.len() == 1 => {
+                    let ExprKind::Field(of, f) = &plain(recv).kind else {
+                        return None;
+                    };
+                    if !matches!(&of.kind, ExprKind::Var(x) if *x == self.state) {
+                        return None;
+                    }
+                    let field = self.fields.iter().position(|(n, _)| n == f)?;
+                    let item = match &self.fields[field].1 {
+                        TypeExpr::Named(arr, targs, _) if arr == "Array" && targs.len() == 1 => {
+                            type_text(&targs[0])?
+                        }
+                        _ => return None,
+                    };
+                    if !self.eq_types.contains(&item) {
+                        return None;
+                    }
+                    let reads = self.reads(&args[0], &[]);
+                    if reads & (1 << field) != 0 {
+                        return None;
+                    }
+                    plan.params |= reads;
+                    if !plan.sources.contains(&field) {
+                        plan.sources.push(field);
+                    }
+                    items.push((name.clone(), item));
+                    self.holes.push(args[0].clone());
+                    plan.filters.push(name.clone());
+                    plan.slots.push((name.clone(), "Int".into()));
+                    LetKind::Filter {
+                        field,
+                        pred: self.holes.len() - 1,
+                    }
+                }
+                ExprKind::Method(recv, m, args) if m == "sum_by" && args.len() == 3 => {
+                    let src = src_of(recv)?;
+                    plan.params |= args.iter().fold(0, |a, x| a | self.reads(x, &[]));
+                    // The groups, the key and the value, in that order.
+                    self.holes.push(args[0].clone());
+                    self.holes.push(args[1].clone());
+                    self.holes.push(args[2].clone());
+                    plan.slots.push((name.clone(), t));
+                    LetKind::SumBy {
+                        src,
+                        key: self.holes.len() - 2,
+                        value: self.holes.len() - 1,
+                    }
+                }
+                ExprKind::Method(inner, m, args)
+                    if m == "take"
+                        && args.len() == 1
+                        && matches!(&plain(inner).kind, ExprKind::Method(_, s, a) if s == "sort_by" && a.len() == 1) =>
+                {
+                    let ExprKind::Method(recv, _, cargs) = &plain(inner).kind else {
+                        unreachable!("sort_by")
+                    };
+                    let src = src_of(recv)?;
+                    let item = items.iter().find(|(n, _)| *n == src)?.1.clone();
+                    plan.params |= self.reads(&cargs[0], &[]) | self.reads(&args[0], &[]);
+                    self.holes.push(cargs[0].clone());
+                    self.holes.push(args[0].clone());
+                    plan.slots
+                        .push((format!("ayu_sorted_{name}"), format!("Array[{item}]")));
+                    plan.slots.push((name.clone(), t));
+                    LetKind::TopK {
+                        src,
+                        cmp: self.holes.len() - 2,
+                        k: self.holes.len() - 1,
+                    }
+                }
+                _ => {
+                    if uses_whole(&v, &plan.filters) {
+                        return None;
+                    }
+                    plan.slots.push((name.clone(), t));
+                    LetKind::Other { hole: *h }
+                }
+            };
+            plan.kinds.push((name.clone(), kind));
+        }
+        (!plan.filters.is_empty()).then_some(plan)
+    }
+
+    /// The page's holes, with each filter's `len()` read from its count;
+    /// why not, where one uses the filter otherwise.
+    fn rewrite_counts(&mut self, plan: &IncPlan) -> Result<(), String> {
+        let own: Vec<usize> = self.lets.iter().map(|(_, h, _)| *h).collect();
+        for (i, h) in self.holes.iter_mut().enumerate() {
+            let other = plan
+                .kinds
+                .iter()
+                .any(|(_, k)| matches!(k, LetKind::Other { hole } if *hole == i));
+            if own.contains(&i) && !other {
+                continue;
+            }
+            if uses_whole(h, &plan.filters) {
+                return Err("incremental: the page uses a filter other than as its len()".into());
+            }
+            count_lens(h, &plan.filters);
+        }
+        Ok(())
+    }
+
+    /// `ayu_env_make`, the environment of a state, and `ayu_env_step`, the next from
+    /// the last and what changed.
+    fn inc_fns(&self, plan: &IncPlan, env_ty: &str) -> String {
+        let (st, sty) = (&self.state, &self.state_type);
+        let (_, pat) = self.env(&[]);
+        let field = |i: usize| self.fields[i].0.clone();
+        let mut make = String::new();
+        let mut step = String::new();
+        for (name, k) in &plan.kinds {
+            match k {
+                LetKind::Filter { field: f, pred } => {
+                    let f = field(*f);
+                    make.push_str(&format!(
+                        "let ayu_f_{name} = {st}.{f}.filter(ayu_hole({pred}))\n let {name} = ayu_f_{name}.len()\n "
+                    ));
+                    step.push_str(&format!(
+                        "let ayu_f_{name} = html.d_filter(ayu_d_{f}, ayu_hole({pred}))\n let {name} = ayu_o_{name} + ayu_f_{name}.came.len() - ayu_f_{name}.gone.len()\n "
+                    ));
+                }
+                LetKind::SumBy { src, key, value } => {
+                    make.push_str(&format!(
+                        "let {name} = ayu_f_{src}.sum_by(ayu_hole({}), ayu_hole({key}), ayu_hole({value}))\n ",
+                        key - 1
+                    ));
+                    step.push_str(&format!(
+                        "let {name} = html.d_sum_by(ayu_o_{name}, ayu_f_{src}, ayu_hole({key}), ayu_hole({value}))\n "
+                    ));
+                }
+                LetKind::TopK { src, cmp, k } => {
+                    make.push_str(&format!(
+                        "let ayu_sorted_{name} = ayu_f_{src}.sort_by(ayu_hole({cmp}))\n let {name} = ayu_sorted_{name}.take(ayu_hole({k}))\n "
+                    ));
+                    step.push_str(&format!(
+                        "let ayu_sorted_{name} = html.d_sort_by(ayu_o_ayu_sorted_{name}, ayu_f_{src}, ayu_hole({cmp}))\n let {name} = ayu_sorted_{name}.take(ayu_hole({k}))\n "
+                    ));
+                }
+                LetKind::Other { hole } => {
+                    make.push_str(&format!("let {name} = ayu_hole({hole})\n "));
+                    step.push_str(&format!("let {name} = ayu_hole({hole})\n "));
+                }
+            }
+        }
+        // The last environment, with the parts the step reads.
+        let kept: Vec<String> = plan
+            .kinds
+            .iter()
+            .flat_map(|(n, k)| match k {
+                LetKind::Filter { .. } | LetKind::SumBy { .. } => vec![n.clone()],
+                LetKind::TopK { .. } => vec![format!("ayu_sorted_{n}")],
+                LetKind::Other { .. } => vec![],
+            })
+            .collect();
+        let mut old = "ayu_o_state".to_string();
+        for (n, _) in &plan.slots {
+            if kept.contains(n) {
+                old = format!("({old}, ayu_o_{n})");
+            } else {
+                old = format!("({old}, _)");
+            }
+        }
+        let mut diffs = String::new();
+        for f in &plan.sources {
+            let name = field(*f);
+            diffs.push_str(&format!(
+                "let ayu_d_{name} = if ayu_changed.bit_and({bit}) == 0 {{ html.d_same({st}.{name}) }} else {{ html.d_diff(ayu_o_state.{name}, {st}.{name}) }}\n if ayu_d_{name}.whole {{\n return ayu_env_make({st})\n }}\n ",
+                bit = 1u64 << f
+            ));
+        }
+        format!(
+            "fn ayu_env_make({st}: {sty}) -> {env_ty} {{\n {make}{pat}\n}}\n\
+             fn ayu_env_step(ayu_old: {env_ty}, {st}: {sty}, ayu_changed: Int) -> {env_ty} {{\n let {old} = ayu_old\n if ayu_changed.bit_and({params}) != 0 {{\n return ayu_env_make({st})\n }}\n {diffs}{step}{pat}\n}}\n",
+            params = plan.params
+        )
+    }
+}
+
 /// The items to add, and where `main` is; why not, where the app is not of a
 /// shape this knows.
-fn derive(items: &[Item]) -> Result<(Vec<Item>, usize), String> {
+fn derive(items: &[Item], allow_inc: bool) -> Result<(Vec<Item>, usize), String> {
     let main_at = items
         .iter()
         .position(|i| matches!(i, Item::Fn(f) if f.name == "main" && f.owner.is_none()))
@@ -886,6 +1155,7 @@ fn derive(items: &[Item]) -> Result<(Vec<Item>, usize), String> {
         lets: Vec::new(),
         let_items: Vec::new(),
         let_types: None,
+        env_slots: None,
         html_fns,
         body_next: false,
     };
@@ -927,10 +1197,25 @@ fn derive(items: &[Item]) -> Result<(Vec<Item>, usize), String> {
     };
     let markup =
         as_markup(markup).ok_or("a page that is neither markup nor std/html's functions")?;
+    let inc = if allow_inc { g.plan_inc() } else { None };
+    if let Some(p) = &inc {
+        g.env_slots = Some(p.slots.clone());
+    }
     let root = g.element(&markup, &[])?;
+    if let Some(p) = &inc {
+        g.rewrite_counts(p)?;
+    }
     // With the lets in the environment, the page is worked out from it: the
     // lets once for each state.
+    let mut inc_fns = String::new();
     let (env_ty, make) = match &g.let_types {
+        Some(_) if inc.is_some() => {
+            let p = inc.as_ref().expect("a plan");
+            let (ty, _) = g.env(&[]);
+            let ty = ty.ok_or("an environment of no type")?;
+            inc_fns = g.inc_fns(p, &ty);
+            (ty, Some(String::new()))
+        }
         Some(_) if !g.lets.is_empty() => {
             let (ty, pat) = g.env(&[]);
             let ty = ty.ok_or("an environment of no type")?;
@@ -967,6 +1252,7 @@ fn derive(items: &[Item]) -> Result<(Vec<Item>, usize), String> {
         lets: Vec::new(),
         let_items: Vec::new(),
         let_types: None,
+        env_slots: None,
         html_fns: Vec::new(),
         body_next: false,
     };
@@ -989,6 +1275,9 @@ fn derive(items: &[Item]) -> Result<(Vec<Item>, usize), String> {
         }
     }
     let derive = match &make {
+        Some(_) if inc.is_some() => {
+            "ayu_app.derived_inc(ayu_env_make, ayu_env_step, ayu_derived_view(), ayu_changes)".to_string()
+        }
         Some(m) => format!("ayu_app.derived_env({m}, ayu_derived_view(), ayu_changes)"),
         None => "ayu_app.derived(ayu_derived_view(), ayu_changes)".to_string(),
     };
@@ -996,7 +1285,8 @@ fn derive(items: &[Item]) -> Result<(Vec<Item>, usize), String> {
         "import \"std/html\"\n\
          fn ayu_derived_view() -> html.Part[{env_ty}, {msg_type}] = {root}\n\
          fn ayu_changes(ayu_msg: {msg_type}) -> Int = 0\n\
-         fn ayu_derive(ayu_app: html.App[{state_type}, {msg_type}]) -> html.App[{state_type}, {msg_type}] with Dom = {derive}\n"
+         fn ayu_derive(ayu_app: html.App[{state_type}, {msg_type}]) -> html.App[{state_type}, {msg_type}] with Dom = {derive}\n\
+         {inc_fns}"
     );
     if show() {
         eprintln!("{src}\nchanges by arm: {masks:?}");
@@ -1007,7 +1297,7 @@ fn derive(items: &[Item]) -> Result<(Vec<Item>, usize), String> {
     let mut out = program.items;
     for item in &mut out {
         let Item::Fn(f) = item else { continue };
-        if f.name == "ayu_derived_view" || f.name == "ayu_derive" {
+        if ["ayu_derived_view", "ayu_derive", "ayu_env_make", "ayu_env_step"].contains(&f.name.as_str()) {
             fill(&mut f.body, &g.holes);
         }
         if f.name == "ayu_changes" {

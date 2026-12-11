@@ -1914,6 +1914,25 @@ fn live_of[S, E, M](make: fn(S) -> E, part: Part[E, M], e: E) -> Live[S, M] {
   }
 }
 
+// `live_of`, with the next environment worked out from the last one and
+// what the message changed (`step`), not from the state alone.
+fn live_inc[S, E, M](make: fn(S) -> E, step: fn(E, S, Int) -> E, part: Part[E, M], e: E) -> Live[S, M] {
+  let create = part.create
+  let fix = part.patch
+  let ask = part.message
+  Live {
+    draw: fn(s: S, kept: Map[String, Kept]) -> (Live[S, M], Map[String, Kept]) with Dom {
+      let e1 = make(s)
+      (live_inc(make, step, part, e1), create(e1, "", "", kept))
+    },
+    patch: fn(s: S, changed: Int, kept: Map[String, Kept]) -> (Live[S, M], Map[String, Kept]) with Dom {
+      let e1 = step(e, s, changed)
+      (live_inc(make, step, part, e1), fix(e, e1, changed, "", "", kept))
+    },
+    message: fn(event: String, segs: Array[String], said: String, extra: String, kept: Map[String, Kept]) -> Option[M] { ask(e, event, segs, said, extra, kept) },
+  }
+}
+
 // Draws the whole page from `state` in place of what is shown.
 fn reset_with[S, M](d: Derived[S, M], state: S) -> Derived[S, M] with Dom {
   op_open("reset", "")
@@ -1931,10 +1950,125 @@ impl[S, M] App[S, M] {
     self.derived_env(fn(s: S) -> S { s }, root, changes)
   }
 
+  // The same, with the environment's next worked out from its last (the
+  // lets of `view` following a list by its changes).
+  pub fn derived_inc[E](self, make: fn(S) -> E, step: fn(E, S, Int) -> E, root: Part[E, M], changes: fn(M) -> Int) -> App[S, M] with Dom {
+    let d = reset_with(Derived { live: live_inc(make, step, root, make(self.state)), changes: changes, kept: Map.new() }, self.state)
+    App { state: self.state, page: self.page, update: self.update, view: self.view, from_js: self.from_js, waiting: self.waiting, next_id: self.next_id, listens_to: self.listens_to, listening: self.listening, keeper: self.keeper, derived: Some(d) }
+  }
+
   // The same, of a page drawn from an environment `make` works out from the
   // state (with `view`'s lets), once for each state.
   pub fn derived_env[E](self, make: fn(S) -> E, root: Part[E, M], changes: fn(M) -> Int) -> App[S, M] with Dom {
     let d = reset_with(Derived { live: live_of(make, root, make(self.state)), changes: changes, kept: Map.new() }, self.state)
     App { state: self.state, page: self.page, update: self.update, view: self.view, from_js: self.from_js, waiting: self.waiting, next_id: self.next_id, listens_to: self.listens_to, listening: self.listening, keeper: self.keeper, derived: Some(d) }
   }
+}
+
+// (An experiment.) What changed in a list between two states, as the
+// elements that left and those that came (a multiset: their order is not
+// kept), so that what `view` works out from the list follows it without
+// going through the list again. `whole`: too much changed, work it all out.
+pub struct Delta[T] {
+  gone: Array[T]
+  came: Array[T]
+  whole: Bool
+}
+
+// The elements between the longest common start and end of `old` and `new`.
+pub fn d_diff[T: Eq](old: Array[T], new: Array[T]) -> Delta[T] {
+  let (n, m) = (old.len(), new.len())
+  var i = 0
+  while i < n && i < m && old.at(i) == new.at(i) {
+    i = i + 1
+  }
+  var j = 0
+  while j < n - i && j < m - i && old.at(n - 1 - j) == new.at(m - 1 - j) {
+    j = j + 1
+  }
+  // More than a quarter of the list: working it all out costs less.
+  if (n - i - j) + (m - i - j) > (n + m) / 4 + 64 {
+    return Delta { gone: [], came: [], whole: true }
+  }
+  var gone: Array[T] = []
+  for k in i..n - j {
+    gone = gone.push(old.at(k))
+  }
+  var came: Array[T] = []
+  for k in i..m - j {
+    came = came.push(new.at(k))
+  }
+  Delta { gone: gone, came: came, whole: false }
+}
+
+// No change, to a list like `list`.
+pub fn d_same[T](list: Array[T]) -> Delta[T] = Delta { gone: [], came: [], whole: false }
+
+// `filter(keep)` of a list, as a change to it.
+pub fn d_filter[T, e](d: Delta[T], keep: fn(T) -> Bool with e) -> Delta[T] with e =
+  Delta { gone: d.gone.filter(keep), came: d.came.filter(keep), whole: d.whole }
+
+// `sum_by(groups, key, value)` of a list, from what it was before a change.
+pub fn d_sum_by[T, e](sums: Array[Int], d: Delta[T], key: fn(T) -> Int with e, value: fn(T) -> Int with e) -> Array[Int] with e {
+  var out = sums
+  for x in d.gone {
+    let k = key(x)
+    if k >= 0 && k < out.len() {
+      out = out.set(k, out.at(k) - value(x))
+    }
+  }
+  for x in d.came {
+    let k = key(x)
+    if k >= 0 && k < out.len() {
+      out = out.set(k, out.at(k) + value(x))
+    }
+  }
+  out
+}
+
+// Where `x` goes in `sorted` (by `cmp`): the first place whose element is
+// not before it.
+fn d_place[T, e](sorted: Array[T], x: T, cmp: fn(T, T) -> Int with e) -> Int with e {
+  var lo = 0
+  var hi = sorted.len()
+  while lo < hi {
+    let mid = (lo + hi) / 2
+    if cmp(sorted.at(mid), x) < 0 {
+      lo = mid + 1
+    } else {
+      hi = mid
+    }
+  }
+  lo
+}
+
+// `sort_by(cmp)` of a list, from what it was before a change: each element
+// that left is taken out and each that came put in where it goes, moving
+// what lies after them.
+pub fn d_sort_by[T: Eq, e](sorted: Array[T], d: Delta[T], cmp: fn(T, T) -> Int with e) -> Array[T] with e {
+  var out = sorted
+  for x in d.gone {
+    var p = d_place(out, x, cmp)
+    while p < out.len() && out.at(p) != x {
+      p = p + 1
+    }
+    if p < out.len() {
+      while p + 1 < out.len() {
+        out = out.set(p, out.at(p + 1))
+        p = p + 1
+      }
+      out = out.pop()
+    }
+  }
+  for x in d.came {
+    let q = d_place(out, x, cmp)
+    out = out.push(x)
+    var p = out.len() - 1
+    while p > q {
+      out = out.set(p, out.at(p - 1))
+      p = p - 1
+    }
+    out = out.set(q, x)
+  }
+  out
 }

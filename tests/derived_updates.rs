@@ -361,6 +361,116 @@ fn view(m: Model) -> html.Html[Msg] {
 pub fn main() -> html.App[Model, Msg] with Dom = html.program((Model { rows: [], query: "" }, []), update, view)
 "##;
 
+/// The dashboard written with the operators of arrays, whose lets follow
+/// the rows by their changes (`ayu_env_step`).
+const DASH_OPS: &str = r##"// The page of ../dash, with `view` written with the operators of arrays
+// (filter, sum_by, sort_by, take) where ../dash has loops of its own.
+import "std/html"
+
+struct Row derives Eq, Show {
+  id: Int
+  name: String
+  cat: Int
+  value: Int
+}
+
+struct Model derives Eq, Show {
+  rows: Array[Row]
+  query: String
+  edits: Int
+}
+
+struct Total derives Eq, Show {
+  cat: Int
+  count: Int
+  sum: Int
+}
+
+enum Msg derives Eq, Show {
+  Load
+  Query(String)
+  Edit
+  Add
+}
+
+fn words() -> Array[String] = ["milk", "eggs", "tea", "big", "small"]
+
+fn load(n: Int) -> Array[Row] {
+  let w = words()
+  var rows: Array[Row] = []
+  var seed = 42
+  for id in 0..n {
+    seed = (seed * 1103515245 + 12345) % 2147483648
+    let a = w.get(seed % w.len()).unwrap_or("")
+    seed = (seed * 1103515245 + 12345) % 2147483648
+    let b = w.get(seed % w.len()).unwrap_or("")
+    seed = (seed * 1103515245 + 12345) % 2147483648
+    rows = rows.push(Row { id: id, name: "${a} ${b} ${id}", cat: seed % 10, value: (seed / 16) % 10000 })
+  }
+  rows
+}
+
+fn update(m: Model, msg: Msg) -> (Model, Array[html.Cmd[Msg]]) = match msg {
+  Load => (Model { rows: load(60), query: m.query, edits: 0 }, [])
+  Query(q) => (Model { rows: m.rows, query: q, edits: m.edits }, [])
+  // A row's value changes: the next row of a fixed stride.
+  Edit => if m.rows.len() == 0 {
+    (m, [])
+  } else {
+    let i = (m.edits * 17) % m.rows.len()
+    let r = m.rows.at(i)
+    (Model { rows: m.rows.set(i, Row { id: r.id, name: r.name, cat: r.cat, value: (r.value + 5003) % 10000 }), query: m.query, edits: m.edits + 1 }, [])
+  }
+  Add => {
+    let n = m.rows.len()
+    (Model { rows: m.rows.push(Row { id: n, name: "added row ${n}", cat: n % 10, value: (n * 37) % 10000 }), query: m.query, edits: m.edits }, [])
+  }
+}
+
+// The rows by value, the largest first (the smaller id first among equals).
+fn by_value(a: Row, b: Row) -> Int = if a.value != b.value { b.value - a.value } else { a.id - b.id }
+
+fn totals_of(counts: Array[Int], sums: Array[Int]) -> Array[Total] {
+  var out: Array[Total] = []
+  for c in 0..counts.len() {
+    out = out.push(Total { cat: c, count: counts.at(c), sum: sums.at(c) })
+  }
+  out
+}
+
+fn view(m: Model) -> html.Html[Msg] {
+  let hits: Array[Row] = m.rows.filter(fn(r: Row) -> Bool { r.name.contains(m.query) })
+  let counts: Array[Int] = hits.sum_by(10, fn(r: Row) -> Int { r.cat }, fn(r: Row) -> Int { 1 })
+  let amounts: Array[Int] = hits.sum_by(10, fn(r: Row) -> Int { r.cat }, fn(r: Row) -> Int { r.value })
+  let sums: Array[Total] = totals_of(counts, amounts)
+  let best: Array[Row] = hits.sort_by(by_value).take(7)
+  <div>
+    <button id="load" onclick=${Load}>Load 100,000 rows</button>
+    <input id="q" oninput=${Query} />
+    <button id="edit" onclick=${Edit}>Edit a row</button>
+    <button id="add" onclick=${Add}>Add a row</button>
+    <p id="count">${hits.len()} match</p>
+    <table id="totals"><tbody>
+      $for t in sums key "${t.cat}" {
+        <tr><td>${t.cat}</td><td>${t.count}</td><td>${t.sum}</td></tr>
+      }
+    </tbody></table>
+    <table id="top"><tbody>
+      $for r in best key "${r.id}" {
+        <tr><td>${r.id}</td><td>${r.name}</td><td>${r.value}</td></tr>
+      }
+    </tbody></table>
+  </div>
+}
+
+pub fn main() -> html.App[Model, Msg] with Dom = html.program((Model { rows: [], query: "", edits: 0 }, []), update, view)
+"##;
+
+#[test]
+fn a_derived_page_whose_lets_follow_changes_is_the_page_view_draws() {
+    commutes("dashops", DASH_OPS);
+}
+
 #[test]
 fn a_derived_page_that_computes_in_view_is_the_page_view_draws() {
     commutes("dash", DASH);

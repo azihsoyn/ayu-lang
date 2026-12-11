@@ -2187,9 +2187,26 @@ impl Parser<'_> {
     fn binary(&mut self, min_level: u8) -> PResult<Expr> {
         let mut lhs = self.unary()?;
         let mut tall = None;
+        let mut compared = None;
         while let Some((op, level)) = binop(self.peek()) {
             if level < min_level {
                 break;
+            }
+            // Comparisons do not chain: `a < b < c` would compare a Bool
+            // with `c`, and `a == b == c` reads as what it is not.
+            if let Some((first, at)) = compared
+                && at == level
+            {
+                let (first, second) = (BinOp::symbol(first), op.symbol());
+                return Err(CompileError::new(
+                    self.span(),
+                    format!(
+                        "comparisons do not chain: write `a {first} b && b {second} c`, or put the first in parentheses: `(a {first} b) {second} c`"
+                    ),
+                ));
+            }
+            if level == 2 || level == 3 {
+                compared = Some((op, level));
             }
             let span = self.bump().span;
             let rhs = self.binary(level + 1)?;

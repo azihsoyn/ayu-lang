@@ -55,7 +55,7 @@ pub struct App[S, M] {
   // What the app waits for, a timer or an answer, each with its number and
   // what makes the message from what comes back. A number is never used
   // again, and an entry goes once it is answered.
-  waiting: Array[(Int, fn(String) -> M)]
+  waiting: Array[(Int, fn(String, Option[Bytes]) -> M)]
   // The number of the next thing waited for.
   next_id: Int
   // What the app listens to in a state, and what it listens to now.
@@ -84,8 +84,9 @@ pub opaque enum Cmd[M] {
   // Hand the page's JavaScript a value, as JSON text.
   ToJs(String)
   // Call an endpoint of the page's own server; the answer, as its status
-  // and body, makes the message.
-  Call(http.Call, fn(Int, String) -> M)
+  // and body, makes the message: the body as text, or as bytes when it came
+  // as they are (an endpoint that answers `Bytes`).
+  Call(http.Call, fn(Int, String, Option[Bytes]) -> M)
 }
 
 // Two calls are the same command when they ask the same thing: what makes
@@ -122,8 +123,11 @@ pub fn to_js[M, Out: json.ToJson](value: Out) -> Cmd[M] = ToJs(json.write(value)
 // came back, or `Err` with why not. The network failing is status 0.
 //
 //   Add => (m, [html.call(api.add_todo(), http.Body(NewTodo { text: m.draft }), Added)])
+//
+// An endpoint that answers `Bytes` (a file, a picture) sends them as they
+// are, and they come as they are: no JSON, no base64.
 pub fn call[M, Req: http.Asked, Res: json.FromJson](endpoint: http.Endpoint[Req, Res], req: Req, reply: fn(Result[Res, http.Error]) -> M) -> Cmd[M] =
-  Call(endpoint.call(req), fn(status: Int, body: String) -> M { reply(answer(status, body)) })
+  Call(endpoint.call(req), fn(status: Int, body: String, raw: Option[Bytes]) -> M { reply(answer(status, body, raw)) })
 
 // What an app listens to while it is in a state: a subscription (SPEC
 // §10.4, "Subscriptions"). The app's `subs` method gives the function that
@@ -232,11 +236,19 @@ fn hears[M](sub: Sub[M], said: String) -> Option[M] = match sub {
 
 // What an answer is: a success's body read as a `Res` (no body is `null`),
 // or an error with the `detail` of the problem the server sent (RFC 9457).
-fn answer[Res: json.FromJson](status: Int, body: String) -> Result[Res, http.Error] {
+// A body that came as bytes is read by `from_raw`: only `Bytes` reads it.
+fn answer[Res: json.FromJson](status: Int, body: String, raw: Option[Bytes]) -> Result[Res, http.Error] {
   if status == 0 {
     return Err(http.error(0, body))
   }
   if status >= 200 && status < 300 {
+    match raw {
+      Some(b) => return match Res.from_raw(b) {
+        Some(x) => Ok(x)
+        None => Err(http.error(status, "the answer did not read: it is bytes, and JSON was expected"))
+      }
+      None => {}
+    }
     let read: Result[Res, json.Error] = json.read(if body == "" { "null" } else { body })
     return match read {
       Ok(x) => Ok(x)
@@ -347,10 +359,11 @@ fn listen[S, M](app: App[S, M]) -> App[S, M] with Dom {
   App { state: app.state, page: app.page, update: app.update, view: app.view, from_js: app.from_js, waiting: app.waiting, next_id: app.next_id, listens_to: subs, listening: now, keeper: app.keeper }
 }
 
-// The message of a call's answer: `text` is its status, `\n`, and its body.
-fn answered[M](text: String, reply: fn(Int, String) -> M) -> M = match text.split_once("\n") {
-  Some((status, body)) => reply(status.to_int().unwrap_or(0), body)
-  None => reply(text.to_int().unwrap_or(0), "")
+// The message of a call's answer: `text` is its status, `\n`, and its body
+// (or nothing, when the body came as bytes: `raw`).
+fn answered[M](text: String, raw: Option[Bytes], reply: fn(Int, String, Option[Bytes]) -> M) -> M = match text.split_once("\n") {
+  Some((status, body)) => reply(status.to_int().unwrap_or(0), body, raw)
+  None => reply(text.to_int().unwrap_or(0), "", raw)
 }
 
 // Carries out `cmds`, after the page is drawn.
@@ -363,7 +376,7 @@ fn perform[S, M](app: App[S, M], cmds: Array[Cmd[M]]) -> App[S, M] with Dom {
       // number back as handler -2 when it is done.
       After(ms, msg) => {
         dom_emit("after", "${next} ${ms}")
-        waiting = waiting.push((next, fn(_: String) -> M { msg }))
+        waiting = waiting.push((next, fn(_: String, _: Option[Bytes]) -> M { msg }))
         next = next + 1
       }
       Call(c, reply) => {
@@ -372,7 +385,7 @@ fn perform[S, M](app: App[S, M], cmds: Array[Cmd[M]]) -> App[S, M] with Dom {
           None => ""
         }
         dom_emit("call", "${next} ${c.method} ${c.url}${body}")
-        waiting = waiting.push((next, fn(text: String) -> M { answered(text, reply) }))
+        waiting = waiting.push((next, fn(text: String, raw: Option[Bytes]) -> M { answered(text, raw, reply) }))
         next = next + 1
       }
       ToJs(text) => dom_emit("out", text)
@@ -386,7 +399,9 @@ fn perform[S, M](app: App[S, M], cmds: Array[Cmd[M]]) -> App[S, M] with Dom {
 // -1 is what the JavaScript sent, -2 what the app waited for: the
 // number of a timer that ran out, or of a call with `\n`, its status, `\n`
 // and the body; -3 what it listens to, as `listen` told the host; -4 a state
-// kept across a reload, and -5 asks for the state to keep.
+// kept across a reload, and -5 asks for the state to keep. -7 is a call
+// whose body came as bytes: its number, `\n`, its status, `\n`, and how many
+// bytes the host holds, which `dom_take` takes.
 pub fn dispatch[S, M](app: App[S, M], handler: Int) -> App[S, M] with Dom {
   if handler == -1 {
     let from_js = app.from_js
@@ -398,26 +413,34 @@ pub fn dispatch[S, M](app: App[S, M], handler: Int) -> App[S, M] with Dom {
       }
     }
   }
-  if handler == -2 {
+  if handler == -2 || handler == -7 {
     let value = dom_value()
-    let (number, rest) = match value.split_once("\n") {
+    let (number, said) = match value.split_once("\n") {
       Some((n, r)) => (n, r)
       None => (value, "")
     }
+    let (rest, raw) = if handler == -7 {
+      match said.split_once("\n") {
+        Some((status, count)) => (status, Some(dom_take(count.to_int().unwrap_or(0))))
+        None => (said, Some(Bytes.new()))
+      }
+    } else {
+      (said, None)
+    }
     return match number.to_int() {
-      Some(n) => match app.waiting.find(fn(w: (Int, fn(String) -> M)) -> Bool { w.0 == n }) {
+      Some(n) => match app.waiting.find(fn(w: (Int, fn(String, Option[Bytes]) -> M)) -> Bool { w.0 == n }) {
         Some((_, make)) => step(App {
           state: app.state,
           page: app.page,
           update: app.update,
           view: app.view,
           from_js: app.from_js,
-          waiting: app.waiting.filter(fn(w: (Int, fn(String) -> M)) -> Bool { w.0 != n }),
+          waiting: app.waiting.filter(fn(w: (Int, fn(String, Option[Bytes]) -> M)) -> Bool { w.0 != n }),
           next_id: app.next_id,
           listens_to: app.listens_to,
           listening: app.listening,
           keeper: app.keeper,
-        }, make(rest))
+        }, make(rest, raw))
         None => app
       }
       None => app

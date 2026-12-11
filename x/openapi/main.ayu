@@ -91,7 +91,13 @@ fn operation(e: json.Value, types: Array[(String, json.Value)]) -> json.Value {
   let given: Array[(String, json.Value)] = if status == 204 {
     [("description", json.String("No Content"))]
   } else {
-    [("description", json.String("The answer")), ("content", as_json("application/json", schema(part(e, "response"), [], types, 0)))]
+    let response = part(e, "response")
+    // An answer of bytes is sent as it is, not as JSON.
+    if text(response, "kind") == "bytes" {
+      [("description", json.String("The answer")), ("content", as_json("application/octet-stream", json.Object([("type", json.String("string")), ("format", json.String("binary"))])))]
+    } else {
+      [("description", json.String("The answer")), ("content", as_json("application/json", schema(response, [], types, 0)))]
+    }
   }
   let refused = json.Object([
     ("description", json.String("A problem (RFC 9457)")),
@@ -142,6 +148,8 @@ fn schema(shape: json.Value, bound: Array[(String, json.Value)], types: Array[(S
     "float" => of_type("number")
     "bool" => of_type("boolean")
     "string" => of_type("string")
+    // In JSON, a string of base64.
+    "bytes" => json.Object([("type", json.String("string")), ("format", json.String("byte"))])
     "null" => of_type("null")
     "list" => json.Object([("type", json.String("array")), ("items", schema(part(shape, "items"), bound, types, depth))])
     "option" => json.Object([("anyOf", json.Array([schema(part(shape, "of"), bound, types, depth), of_type("null")]))])

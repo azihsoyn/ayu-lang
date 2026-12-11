@@ -412,6 +412,8 @@ impl<'a> Lister<'a> {
             "Float" => kind("float"),
             "Bool" => kind("bool"),
             "String" => kind("string"),
+            // Base64 inside JSON; an answer that is bytes goes as it is.
+            "Bytes" => kind("bytes"),
             "List" | "Array" => format!("{{\"kind\": \"list\", \"items\": {}}}", of(0, self)?),
             "Option" => format!("{{\"kind\": \"option\", \"of\": {}}}", of(0, self)?),
             "Map" => format!("{{\"kind\": \"map\", \"values\": {}}}", of(1, self)?),

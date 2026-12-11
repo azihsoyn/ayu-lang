@@ -23,6 +23,10 @@ pub(super) fn link<T: Data>(linker: &mut Linker<T>) -> Result<()> {
     linker
         .func_wrap(m, "value", |_: i32, _: i32| -> i32 { 0 })
         .map_err(e)?;
+    // No call is answered here, so no bytes are held for `dom_take`.
+    linker
+        .func_wrap(m, "take", |_: i32, _: i32| {})
+        .map_err(e)?;
     linker
         .func_wrap(m, "emit", |_: i32, _: i32| {})
         .map_err(e)?;

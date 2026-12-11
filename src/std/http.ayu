@@ -980,8 +980,14 @@ fn called[Req: Sent, Res: json.ToJson, e](
   }
 }
 
+// (An answer of `Bytes` is sent as it is, not as JSON: `ToJson.raw`.)
 fn outcome[Res: json.ToJson](status: Int, result: Result[Res, Error]) -> Response = match result {
-  Ok(x) => if status == 204 { empty(204) } else { json(status, x) }
+  Ok(x) => if status == 204 { empty(204) } else {
+    match x.raw() {
+      Some(b) => bytes(status, "application/octet-stream", b)
+      None => json(status, x)
+    }
+  }
   Err(e) => failure_of(e)
 }
 

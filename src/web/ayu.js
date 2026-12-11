@@ -118,7 +118,7 @@ export async function start(source, mount, options = {}) {
     EventSource: Source = globalThis.EventSource,
     kept,
   } = options;
-  const view = { mount, tree: [], value: "", emitted: [] };
+  const view = { mount, tree: [], value: "", bytes: new Uint8Array(0), emitted: [] };
   const { module, instance } = await load(source, print, view, eprint);
   const { main, ayu_dispatch } = instance.exports;
   if (typeof ayu_dispatch !== "function") {
@@ -209,7 +209,10 @@ export async function start(source, mount, options = {}) {
   // A call to the page's own server (`html.call`): "<number> <METHOD>
   // <url>", then a line with the body as JSON if there is one. The answer is
   // handed back as handler -2: the number, its status (0 if the network
-  // failed) and its body, a line each, the body last and whole.
+  // failed) and its body, a line each, the body last and whole. A body sent
+  // as bytes (`application/octet-stream`: an endpoint that answers `Bytes`)
+  // is handed back as they are, as handler -7: the number, the status and
+  // how many bytes there are, which the module takes (`dom_take`).
   const call = (text) => {
     const line = text.indexOf("\n");
     const head = line < 0 ? text : text.slice(0, line);
@@ -221,7 +224,7 @@ export async function start(source, mount, options = {}) {
       setTimeout(() => answer(0, `not a path of this page's server: ${url}`));
       return;
     }
-    const init = { method, headers: { Accept: "application/json" } };
+    const init = { method, headers: { Accept: "application/json, application/octet-stream" } };
     if (body !== undefined) {
       init.body = body;
       init.headers["Content-Type"] = "application/json";
@@ -229,7 +232,17 @@ export async function start(source, mount, options = {}) {
     Promise.resolve()
       .then(() => fetchFn(url, init))
       .then(
-        (res) => res.text().then((said) => answer(res.status, said)),
+        (res) =>
+          /^application\/octet-stream\b/i.test(res.headers?.get?.("Content-Type") ?? "") && res.ok
+            ? res.arrayBuffer().then((b) => {
+                view.bytes = new Uint8Array(b);
+                try {
+                  view.dispatch(-7, `${id}\n${res.status}\n${view.bytes.length}`);
+                } finally {
+                  view.bytes = new Uint8Array(0);
+                }
+              })
+            : res.text().then((said) => answer(res.status, said)),
         (e) => answer(0, String(e?.message ?? e)),
       );
   };
@@ -413,6 +426,10 @@ export function hostImports(print = console.log, view = null, eprint = console.e
         const bytes = new TextEncoder().encode(view ? view.value : "");
         if (bytes.length <= cap) new Uint8Array(host.memory.buffer, buf, bytes.length).set(bytes);
         return bytes.length;
+      },
+      // The bytes of a call's answer (handler -7), copied as they are.
+      take: (buf, n) => {
+        new Uint8Array(host.memory.buffer, buf, n).set(view.bytes.subarray(0, n));
       },
     },
     // RSA and ECDSA (SPEC §6.1, "Signatures") are not here: the browser has

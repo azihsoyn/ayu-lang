@@ -160,6 +160,9 @@ fn add_todo() -> http.Endpoint[http.Body[NewTodo], Todo] = http.post("/todos").s
 
 fn remove_todo() -> http.Endpoint[http.Path[At], ()] = http.delete("/todos/:id").no_content()
 
+// An endpoint that answers bytes: they are sent and come as they are.
+fn report() -> http.Endpoint[(), Bytes] = http.get("/report")
+
 struct Model derives Eq, Show {
   items: Array[Todo]
   said: String
@@ -170,6 +173,8 @@ enum Msg derives Eq, Show {
   Added(Result[Todo, http.Error])
   Remove
   Removed(Result[(), http.Error])
+  Fetch
+  Fetched(Result[Bytes, http.Error])
   Away
 }
 
@@ -180,6 +185,9 @@ fn update(m: Model, msg: Msg) -> (Model, Array[html.Cmd[Msg]]) = match msg {
   Remove => (m, [html.call(remove_todo(), http.Path(At { id: 1 }), Removed)])
   Removed(Ok(_)) => (Model { items: [], said: "removed" }, [])
   Removed(Err(e)) => (Model { items: m.items, said: "${e.status}: ${e.message}" }, [])
+  Fetch => (m, [html.call(report(), (), Fetched)])
+  Fetched(Ok(b)) => (Model { items: m.items, said: "${b.len()} bytes, the last ${b.get(b.len() - 1).unwrap_or(-1)}" }, [])
+  Fetched(Err(e)) => (Model { items: m.items, said: "${e.status}: ${e.message}" }, [])
   Away => (m, [])
 }
 
@@ -188,6 +196,7 @@ fn view(m: Model) -> html.Html[Msg] =
     html.button([html.on_click(Add)], [html.text("add")]),
     html.button([html.on_click(Remove)], [html.text("remove")]),
     html.button([html.on_click(Away)], [html.text("away")]),
+    html.button([html.on_click(Fetch)], [html.text("fetch")]),
     html.span([], [html.text("${m.items.len()} ${m.said}")]),
   ])
 
@@ -200,6 +209,12 @@ test "a call is a value: what it asks is compared, and shown without its body" {
   assert_eq("${cmds}", "[Call(POST /todos)]")
   let (_, gone) = update(Model { items: [], said: "" }, Remove)
   assert_eq("${gone}", "[Call(DELETE /todos/1)]")
+}
+
+test "an endpoint that answers bytes sends them as they are" {
+  let res = http.router(http.request("GET", "/report")).handle(report(), fn(_: ()) -> Result[Bytes, http.Error] { Ok(Bytes.filled(3, 7)) }).response()
+  assert_eq(res.header("Content-Type"), Some("application/octet-stream"))
+  assert_eq(res.body, Bytes.filled(3, 7))
 }
 
 test "an answer is a message like any other" {
@@ -219,7 +234,7 @@ fn calls_reach_the_server_and_answers_come_back() {
     std::fs::write(&app, CALLS).unwrap();
     // A call compares by what it asks, and shows without its body.
     let (ok, out, err) = ayu_cli(&["test", app.to_str().unwrap()]);
-    assert!(ok && out.contains("2 passed"), "{out}{err}");
+    assert!(ok && out.contains("3 passed"), "{out}{err}");
     if std::process::Command::new("node")
         .arg("--version")
         .output()
@@ -277,6 +292,22 @@ next = () => { throw new TypeError("network down"); };
 app.dispatch(0);
 await wait(20);
 lines.push(span());
+// Bytes, as they are: none of them is text, and none is lost.
+const bytes = new Uint8Array(70000).map((_, i) => (i * 7) % 256);
+next = () => ({
+  status: 200,
+  ok: true,
+  headers: { get: (n) => (n.toLowerCase() === "content-type" ? "application/octet-stream" : null) },
+  arrayBuffer: async () => bytes.buffer,
+});
+app.dispatch(3);
+await wait(20);
+lines.push(span());
+// Bytes another server sent as JSON, in base64.
+next = answer(200, '"AP8H"');
+app.dispatch(3);
+await wait(20);
+lines.push(span());
 console.log(asked.join("\n"));
 console.log(lines.join("\n"));
 "#,
@@ -294,10 +325,14 @@ console.log(lines.join("\n"));
             "DELETE /todos/1 - -",
             r#"POST /todos application/json {"text":"milk\nand eggs"}"#,
             r#"POST /todos application/json {"text":"milk\nand eggs"}"#,
+            "GET /report - -",
+            "GET /report - -",
             "1 added 1",
             "0 removed",
             "0 422: text: expected a String",
             "0 0: network down",
+            "0 70000 bytes, the last 9",
+            "0 3 bytes, the last 7",
         ],
         "{}",
         String::from_utf8_lossy(&node.stderr)
@@ -350,13 +385,13 @@ fn an_endpoints_path_is_written_out_and_is_this_servers() {
     let listed = out.split("\nendpoints").nth(1).unwrap_or_default();
     assert_eq!(
         listed.lines().skip(1).collect::<Vec<_>>(),
-        ["  DELETE /todos/:id", "  POST /todos"],
+        ["  DELETE /todos/:id", "  GET /report", "  POST /todos"],
         "{out}"
     );
     let (ok, json, err) = ayu_cli(&["caps", "--json", app.to_str().unwrap()]);
     assert!(ok, "{err}");
     assert!(
-        json.contains(r#""endpoints":[{"method":"DELETE","path":"/todos/:id"},{"method":"POST","path":"/todos"}]"#),
+        json.contains(r#""endpoints":[{"method":"DELETE","path":"/todos/:id"},{"method":"GET","path":"/report"},{"method":"POST","path":"/todos"}]"#),
         "{json}"
     );
     let _ = std::fs::remove_dir_all(&dir);

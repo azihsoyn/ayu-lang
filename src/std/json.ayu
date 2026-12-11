@@ -34,6 +34,8 @@
 // Numbers: one written without a fraction or an exponent that fits an `Int`
 // is an `Int`, and any other a `Float`. A `Float` reads both.
 
+import "std/base64"
+
 // A JSON value. An object keeps its fields in the order they were written.
 pub enum Value derives Eq {
   Null
@@ -909,6 +911,11 @@ fn reads_as(shown: String, x: Float) -> Bool = match number(shown.to_bytes(), 0)
 // through `json.write` and `json.value`.
 pub trait ToJson {
   fn to_json(self) -> Value
+
+  // The value as bytes sent as they are, not as JSON, where a type is that:
+  // `Bytes` is, as an endpoint's answer (std/http, SPEC §10.6). Every other
+  // type is `None`, and goes as JSON.
+  fn raw(self) -> Option[Bytes] = None
 }
 
 // What can be read from JSON: `from_json` reads the value, or says why the
@@ -925,6 +932,11 @@ pub trait FromJson {
   // that does not say is `Plain`. (`of` only names the type: `json.shape_of`
   // is how it is asked.)
   fn shape(of: Option[Self]) -> Shape = Plain
+
+  // The value read from bytes that came as they are, not as JSON (the
+  // other side of `ToJson.raw`): `Bytes` reads them, every other type is
+  // `None`.
+  fn from_raw(b: Bytes) -> Option[Self] = None
 }
 
 // What the JSON of a type is made of, as far as its type says.
@@ -1496,6 +1508,26 @@ impl FromJson for Float32 {
 
 impl ToJson for String {
   fn to_json(self) -> Value = String(self)
+}
+
+// Bytes in JSON are a string of their base64 (RFC 4648 §4, with padding), as
+// OpenAPI's `format: byte` says; as an endpoint's answer they are sent as
+// they are (`raw`).
+impl ToJson for Bytes {
+  fn to_json(self) -> Value = String(base64.encode(self))
+  fn raw(self) -> Option[Bytes] = Some(self)
+}
+
+impl FromJson for Bytes {
+  fn from_json(v: Value) -> Result[Bytes, Error] = match v {
+    String(s) => match base64.decode(s) {
+      Ok(b) => Ok(b)
+      Err(_) => error("expected base64, found a String that is not")
+    }
+    other => expected("a String of base64", other)
+  }
+  fn shape(of: Option[Bytes]) -> Shape = Text
+  fn from_raw(b: Bytes) -> Option[Bytes] = Some(b)
 }
 
 impl FromJson for String {

@@ -314,7 +314,7 @@ pub fn row_as[T: json.FromJson](names: Array[String], row: Array[String], *, lin
   row_with(names, row, optional(json.shape_of(fn(x: T) -> () {})), line)
 
 // The names of the fields of a type that may be `None`.
-fn optional(shape: json.Shape) -> Array[String] = match shape {
+fn optional(shape: json.Shape) -> Array[String] = match json.bare(shape) {
   json.Fields(fields) => fields().filter(fn(f: (String, json.Shape)) -> Bool {
     match f.1 {
       json.Maybe(_) => true

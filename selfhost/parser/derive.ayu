@@ -140,7 +140,7 @@ fn derive_enum(d: EnumDecl, packages: Map[String, String]) -> Result[List[Item],
     } else if trait_name == "Json" && newtype {
       newtype_json(d.variants.get(0).map(fn(v: Variant) -> String { v.name }).unwrap_or(d.name), t)
     } else if trait_name == "Json" {
-      enum_json(d, names, t)
+      enum_json(d, names, t) + enum_shape(d, names, t)
     } else if trait_name == "Eq" {
       let other = if several {
         ", _ => false"
@@ -537,7 +537,8 @@ fn struct_json(d: StructDecl, keys: List[String], strict: Bool, omitted: List[St
     "(\"${k}\", json.field_shape(fn(x: ${t}) { x.${f.name} }))"
   })
   let listed = if shapes.len() == 0 { "[]" } else { "[${shapes.join(", ")}]" }
-  let shape = "\n  fn shape(of: Option[${t}]) -> json.Shape = json.Fields(fn() -> Array[(String, json.Shape)] { ${listed} })"
+  let fields_shape = "json.Fields(fn() -> Array[(String, json.Shape)] { ${listed} })"
+  let shape = "\n  fn shape(of: Option[${t}]) -> json.Shape = ${named_shape(d.name, d.generics == Nil, fields_shape)}"
   if !strict {
     return "fn to_json(self) -> json.Value = ${object}\n  fn from_json(v: json.Value) -> Result[${t}, json.Error] = ${from}${shape}"
   }
@@ -629,6 +630,56 @@ fn enum_json(d: EnumDecl, names: List[String], t: String) -> String {
     ")"
   }
   "fn to_json(self) -> json.Value = match self {\n${write}  }\n  fn from_json(v: json.Value) -> Result[${t}, json.Error] {\n    let name: String = ${name_from}\n${read}    ${unknown}(\"${one_of(names)}\", name: name)${close}\n  }"
+}
+
+// A type's shape in its name (`json.Named`), so that what is made of it can
+// say where it holds itself; a generic type's name is not one type's.
+fn named_shape(name: String, concrete: Bool, shape: String) -> String =
+  if concrete { "json.Named(\"${name}\", ${shape})" } else { shape }
+
+// What an enum's JSON is made of: one of its names, or for one with values,
+// `{"type": name}` with what each variant holds as `"value"`. A value is
+// found by a `match`, whose type is what the variant holds.
+fn enum_shape(d: EnumDecl, names: List[String], t: String) -> String {
+  let plain = d.variants.filter(fn(v: Variant) -> Bool { v.fields.len() > 0 }).len() == 0
+  let all = if plain {
+    let keys = names.map(fn(k: String) -> String { "\"${literal(k)}\"" })
+    "json.Choice([${keys.join(", ")}])"
+  } else {
+    let only = d.variants.len() == 1
+    let each = d.variants.zip(names).map(fn(p: (Variant, String)) -> String {
+      let (v, own) = p
+      let key = literal(own)
+      let n = v.fields.len()
+      // The shape of the variant's `i`th value.
+      let held = fn(i: Int) -> String {
+        let pats = numbered("", n).enumerate().map(fn(e: (Int, String)) -> String { if e.0 == i { "a" } else { "_" } })
+        let other = if only { "" } else { "\n _ => None" }
+        "json.held_shape(fn(x: ${t}) { match x {\n ${v.name}(${pats.join(", ")}) => Some(a)${other}\n } })"
+      }
+      let named = v.fields.filter(fn(f: (Option[String], TypeExpr)) -> Bool {
+        let (label, _) = f
+        label.is_none()
+      }).len() == 0
+      let value = if n == 0 {
+        "None"
+      } else if named {
+        let pairs = v.fields.enumerate().map(fn(e: (Int, (Option[String], TypeExpr))) -> String {
+          let (i, f) = e
+          let (label, _) = f
+          "(\"${label.unwrap_or("")}\", ${held(i)})"
+        })
+        "Some(json.Fields(fn() -> Array[(String, json.Shape)] { [${pairs.join(", ")}] }))"
+      } else if n == 1 {
+        "Some(${held(0)})"
+      } else {
+        "Some(json.Plain)"
+      }
+      "(\"${key}\", ${value})"
+    })
+    "json.Tagged([${each.join(", ")}])"
+  }
+  "\n  fn shape(of: Option[${t}]) -> json.Shape = ${named_shape(d.name, d.generics == Nil, all)}"
 }
 
 // A pattern's numbered wildcards (`_0`) as plain `_`.

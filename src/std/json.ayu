@@ -941,6 +941,26 @@ pub enum Shape {
   // An object with these fields, by their names in the JSON. (It is a
   // function so that a type that holds itself can say so.)
   Fields(fn() -> Array[(String, Shape)])
+  // A String, an Int, any number, a Bool.
+  Text
+  Whole
+  Number
+  Truth
+  // A type of the program, by its name: what is made of it can say where
+  // a type holds itself (a tree of them), as a JSON Schema does.
+  Named(String, Shape)
+  // An enum without values: one of these strings.
+  Choice(Array[String])
+  // An enum with values: `{"type": name}`, with `"value"` for a variant
+  // that holds one.
+  Tagged(Array[(String, Option[Shape])])
+}
+
+// The shape inside a type's name, a `Secret` or an `Option`: what the value
+// is made of.
+pub fn bare(shape: Shape) -> Shape = match shape {
+  Named(_, inner) => bare(inner)
+  other => other
 }
 
 // The shape of `T`: `json.shape_of(fn(x: Settings) -> () {})`. The function
@@ -953,6 +973,14 @@ pub fn shape_of[T: FromJson](witness: fn(T) -> ()) -> Shape {
 // The shape of what `get` gives, which is not called: a derived impl names
 // the type of a field so, `json.field_shape(fn(x: Todo) { x.id })`.
 pub fn field_shape[S, T: FromJson](get: fn(S) -> T) -> Shape {
+  let none: Option[T] = None
+  T.shape(none)
+}
+
+// The shape of what `get` finds, which is not called: a derived impl names
+// what an enum's variant holds so, `json.held_shape(fn(x: Shape) { match x
+// { Circle(a) => Some(a) _ => None } })`.
+pub fn held_shape[S, T: FromJson](get: fn(S) -> Option[T]) -> Shape {
   let none: Option[T] = None
   T.shape(none)
 }
@@ -1215,6 +1243,7 @@ impl FromJson for Bool {
     Bool(b) => Ok(b)
     other => expected("a Bool", other)
   }
+  fn shape(of: Option[Bool]) -> Shape = Truth
 }
 
 impl ToJson for Int {
@@ -1226,6 +1255,7 @@ impl FromJson for Int {
     Int(n) => Ok(n)
     other => expected("an Int", other)
   }
+  fn shape(of: Option[Int]) -> Shape = Whole
 }
 
 // A number: one written as an Int is read as a Float too.
@@ -1239,6 +1269,7 @@ impl FromJson for Float {
     Int(n) => Ok(n.to_float())
     other => expected("a number", other)
   }
+  fn shape(of: Option[Float]) -> Shape = Number
 }
 
 // A Float32 is written with the digits it shows, the fewest that read back
@@ -1275,6 +1306,7 @@ impl FromJson for String {
     String(s) => Ok(s)
     other => expected("a String", other)
   }
+  fn shape(of: Option[String]) -> Shape = Text
 }
 
 // A BigInt or a Decimal is written as a string with every digit (`"12.30"`),

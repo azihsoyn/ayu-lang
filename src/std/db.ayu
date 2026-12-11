@@ -787,6 +787,7 @@ fn is_struct(shape: json.Shape) -> Bool = match shape {
   json.Fields(_) => true
   json.Maybe(inner) => is_struct(inner)
   json.Hidden(inner) => is_struct(inner)
+  json.Named(_, inner) => is_struct(inner)
   _ => false
 }
 

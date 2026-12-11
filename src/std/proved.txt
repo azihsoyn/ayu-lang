@@ -462,7 +462,7 @@ std/url:written	Overflow	2	+
 std/url:written	Overflow	3	+
 std/url:written	Overflow	4	+
 package std/uuid a10a5a15be81c3ae prelude=Int.eq,Int.hash,Option.eq,Time.as_unix_ns,Time.now_unique,Time.unix_ms,bytes_get,error_made,hash_mix,option_unwrap_or,random_bytes
-package std/xml 4ccb6962106945a0 prelude=Array.eq,Int.compare,Map.contains,Map.insert,Map.new,Option.eq,String.compare,String.eq,String.hash,String.shown,array_contains,array_filter,array_find,array_is_empty,array_join,bytes_concat,bytes_decode_utf8,bytes_get,bytes_is_empty,bytes_subbytes,error_made,error_passed,filled_array,hidden_char,map_find,map_index,map_place,map_same,map_slot,option_is_none,option_is_some,option_unwrap_or,result_map_err,shown_text,string_replace,string_split,string_split_once,string_to_lower
+package std/xml 395169a42a8532ca prelude=Array.eq,Int.compare,Map.contains,Map.insert,Map.new,Option.eq,String.compare,String.eq,String.hash,String.shown,array_contains,array_filter,array_find,array_is_empty,array_join,bytes_concat,bytes_decode_utf8,bytes_get,bytes_is_empty,bytes_subbytes,error_made,error_passed,filled_array,hidden_char,map_find,map_index,map_place,map_same,map_slot,option_is_none,option_is_some,option_unwrap_or,result_map_err,shown_text,string_replace,string_split,string_split_once,string_to_lower
 std/xml:Element.with_attr	Overflow	0	+
 std/xml:escaped	Overflow	0	+
 std/xml:escaped	Overflow	1	+

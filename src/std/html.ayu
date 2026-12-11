@@ -1164,6 +1164,14 @@ fn last_key(at: String) -> String = match at.split("\t").last() {
 
 fn join_at(at: String, more: String) -> String = if at == "" { more } else { "${at}\t${more}" }
 
+// A text node's new text, as one element: its element's address, its
+// place among the children, and the text (`ayu.js` reads them apart).
+fn text_op(at: String, index: Int, text: String) with Dom {
+  dom_open("ayu:t")
+  dom_attr("v", "${at}\u{0}${index}\u{0}${text}")
+  dom_close()
+}
+
 fn op_open(what: String, at: String) with Dom {
   dom_open("ayu:op")
   dom_attr("do", what)
@@ -1300,10 +1308,7 @@ pub fn d_element[E, M](site: Int, tag: String, addressed: Bool, statics: Array[(
           DHole(r, f) => if !replaced && changed.bit_and(r) != 0 {
             match (only_text(f(e0)), only_text(f(e1))) {
               (Some(t0), Some(t1)) => if t0 != t1 {
-                op_open("text", addr)
-                dom_attr("index", "${i}")
-                dom_attr("value", t1)
-                dom_close()
+                text_op(addr, i, t1)
               }
               _ => {
                 replaced = true
@@ -1313,10 +1318,7 @@ pub fn d_element[E, M](site: Int, tag: String, addressed: Bool, statics: Array[(
           DTextOf(r, f, _) => if !replaced && changed.bit_and(r) != 0 {
             match (f(e0), f(e1)) {
               (Some(t0), Some(t1)) => if t0 != t1 {
-                op_open("text", addr)
-                dom_attr("index", "${i}")
-                dom_attr("value", t1)
-                dom_close()
+                text_op(addr, i, t1)
               }
               _ => {
                 replaced = true

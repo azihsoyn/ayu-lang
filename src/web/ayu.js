@@ -397,6 +397,13 @@ export function hostImports(print = console.log, view = null, eprint = console.e
           stack.push({ tag: t, row: true, tpl: null, values: "" });
           return;
         }
+        // (An experiment.) A text operation in one attribute (`text_op`).
+        if (t === "ayu:t") {
+          const op = { tag: "ayu:op", attrs: { do: "text" }, events: {}, children: [], packed: true };
+          parent.children.push(op);
+          stack.push(op);
+          return;
+        }
         // (An experiment.) What an operation of a derived page draws is
         // made as elements at once: nothing compares it with a description.
         if (view?.mount && (parent.real || (parent.tag === "ayu:op" && t !== "ayu:op"))) {
@@ -413,6 +420,17 @@ export function hostImports(print = console.log, view = null, eprint = console.e
       },
       attr: (name, value) => {
         const n = str(name);
+        if (top().packed) {
+          const v = str(value);
+          const a = v.indexOf("\0");
+          const b = v.indexOf("\0", a + 1);
+          const op = top();
+          op.attrs.at = v.slice(0, a);
+          op.attrs.index = v.slice(a + 1, b);
+          op.attrs.value = v.slice(b + 1);
+          op.target = view ? addressed(view, op.attrs.at) : undefined;
+          return;
+        }
         if (top().row) {
           // A shape is the same string each time: read and made once.
           if (n === "tpl") {

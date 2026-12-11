@@ -11887,6 +11887,17 @@ shows what makes the language different. The features are then deepened afterwar
 
 - Trait coherence and orphan rules.
 - Byte literals (`b'a'`).
+- **Tracing scoped like logs.** `Log` decides where logs are written (§6.1); the same
+  could hold for trace points, a `Trace` capability under which spans are recorded. It
+  conflicts with tracing any program without changing its source (§12.7), so it would
+  more likely be a way to leave a part out (a library's calls, say) than one to opt in,
+  which wants a form for taking a capability away (`without Trace`) that the language
+  does not have. Not decided.
+- **Pinning external tools.** The proofs depend on the version of Z3 that made them
+  (`tools/z3/VERSION`, checked against `src/std/proved.txt`). A program's own external
+  tools (a solver, a code generator, the processes `[process]` lists) could be pinned the
+  same way, by version and checksum in `ayu.toml` and fetched by `ayu get`, so a build
+  does not depend on what is installed. Not decided.
 
 Settled since: a line that starts with `&&` or `||` continues the one before (§3, line
 continuation); generics are monomorphized (§9); counterexamples are reported in
@@ -12038,6 +12049,14 @@ each module held to its own `[net]` and `[fs]` lists at run time (§12.5).
 
 **Tooling**
 
+- **Documentation from the code.** What a function, type or rule does is written once,
+  in a comment on the code that does it (a doc comment on a prelude or `std` declaration,
+  `///` on the compiler's item), and the reference is generated from those comments; no
+  fact is only in a document. What a reader has to read stays narrow: an agent working
+  on a function reads its comment (or the page made from it), not this specification.
+  Prose here keeps what code cannot say: the principles (§2), decisions with their
+  reasons, the roadmap, the open questions and what was decided against. Moving the
+  reference parts of this specification into the code, a section at a time, is left.
 - **`llms.txt`**: a summary of the language for models, generated from the compiler's own
   tables (keywords, `methods.rs`, the prelude, the tour) and checked in CI, with only a
   "pitfalls" part written by hand.

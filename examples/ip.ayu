@@ -153,9 +153,29 @@ test "the client's address, through the proxies a program trusts" {
   // An address that is not one, where it was to be read: none.
   assert_eq(client(via("10.0.0.5", ["unknown"]), lb), "none")
   assert_eq(client(via("10.0.0.5", ["010.0.0.1"]), lb), "none")
-  // A proxy with no header, or only proxies: the furthest.
-  assert_eq(client(via("10.0.0.5", []), lb), "10.0.0.5")
-  assert_eq(client(via("10.0.0.5", ["10.9.9.9"]), lb), "10.9.9.9")
+  // A proxy with no header, or only proxies: who sent it is not known,
+  // and a proxy is never the client. (Its address would be one inside, and
+  // pass a list of those.)
+  assert_eq(client(via("10.0.0.5", []), lb), "none")
+  assert_eq(client(via("10.0.0.5", ["10.9.9.9"]), lb), "none")
+  assert_eq(client(via("10.0.0.5", ["10.9.9.9", "10.1.1.1"]), lb), "none")
+  // A port is a number, and nothing follows an address and its port.
+  assert_eq(client(via("10.0.0.5", ["198.51.100.9:abc"]), lb), "none")
+  assert_eq(client(via("10.0.0.5", ["198.51.100.9:0"]), lb), "none")
+  assert_eq(client(via("10.0.0.5", ["198.51.100.9:065535"]), lb), "none")
+  assert_eq(client(via("10.0.0.5", ["[2001:db8::1]junk"]), lb), "none")
+  assert_eq(client(via("10.0.0.5", ["[2001:db8::1]:"]), lb), "none")
+  assert_eq(client(via("10.0.0.5", ["[2001:db8::1]"]), lb), "2001:db8::1")
+  // An empty item where it was to be read: none.
+  assert_eq(client(via("10.0.0.5", ["198.51.100.9,"]), lb), "none")
+  // What the client wrote at the left is never read, however it is written:
+  // a long list, or one an address could not be read from.
+  let long = "1.1.1.1,".repeat(5000)
+  assert_eq(client(via("10.0.0.5", ["${long}198.51.100.9"]), lb), "198.51.100.9")
+  assert_eq(client(via("10.0.0.5", ["not an address, 198.51.100.9"]), lb), "198.51.100.9")
+  // A header of another name is not read: `Forwarded` least of all.
+  let forged = via("10.0.0.5", []).with_header("Forwarded", "for=10.0.0.1")
+  assert_eq(client(forged, lb), "none")
   // A request a test makes has no peer.
   assert_eq(client(http.request("GET", "/"), lb), "none")
 }

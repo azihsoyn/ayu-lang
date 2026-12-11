@@ -9238,8 +9238,31 @@ fn allowed(list: Array[String], peer: String) -> Result[Bool, ip.Error] {
   `X-Forwarded-For` is read from its right, past each proxy, to the first address that
   is not one, and no further, since what is to its left the client wrote. Reading its
   first address is how lists of who may come in were passed (a client sends
-  `X-Forwarded-For: 10.0.0.1`). Without proxies it is not read; an item that is not an
-  address gives `None`, which a list lets nowhere in. `req.with_peer(a)` is a test's.
+  `X-Forwarded-For: 10.0.0.1`). Every such header, in the order sent, is one list.
+  Without proxies it is not read. `req.with_peer(a)` is a test's.
+  - **Where who sent it is not known, it is `None`**, which a list of who may come in
+    lets nowhere in: the peer is a proxy and no header says for whom (a proxy set up
+    without it, another way in, a service beside the proxy), every address is a
+    proxy's, or an item it was to read is not an address (`unknown`, a name, an empty
+    item). A proxy's own address is never the client's: it is one inside, and would
+    pass a list of those. (Rack gives the furthest proxy then.) A health check that
+    comes without the header is let in by its peer, `req.peer`, not by `client_ip`.
+  - **An item is read one way**: an address as `ip.parse` reads it, with a port or not
+    (`203.0.113.7:4711`, `[2001:db8::1]:443`), the port a number from 1 to 65535 and
+    nothing after it. What is left of the item read last is not looked at, however
+    long it is or whatever it holds.
+  - **What the library cannot see**, and the program's setup must:
+    - An address in `proxies` may name any client it likes. A whole subnet named for a
+      load balancer whose addresses change lets every other service in it do so too.
+    - Each proxy in between is named, an ingress or a sidecar as well as the load
+      balancer: one left out makes every request its inside address.
+    - Google Cloud's external Application Load Balancer adds two addresses, the
+      client's and then its own forwarding rule's: that address is one of `proxies`.
+    - A CDN's address ranges prove that a request came through that CDN, not through
+      this program's setup of it, since others' setups share them: the origin checks
+      something else too (a secret header, mutual TLS).
+    - A rate limit keyed by the address treats `None` as one key of its own, or
+      refuses, never as no limit.
   *(later)* `Forwarded` (RFC 7239).
 - `examples/ip.ayu` tests each of the above. On 4,000 addresses it reads and writes
   what Go's `netip` does (after `Unmap`), and on 5,400 ranges and addresses it says

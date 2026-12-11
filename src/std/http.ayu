@@ -218,44 +218,56 @@ impl Request {
 
   // The client's address: the peer's, or, where the peer is one of
   // `proxies` (a load balancer's addresses), the address it says it
-  // forwarded the request for. `X-Forwarded-For` is read from its right,
-  // past each address in `proxies`, to the first that is not one: what is
-  // to its left was written by the client, who may write anything. Without
-  // `proxies` nothing is read from it. `None` if the peer is not known, or
-  // an address it was to read is not one (`unknown`, a name): a list of
-  // who may come in then lets none in. An address with a port
-  // (`203.0.113.7:4711`, `[2001:db8::1]:443`, as some proxies write it) is
-  // the address.
+  // forwarded the request for.
+  //
+  // `X-Forwarded-For` is read from its right (every such header, in the
+  // order sent, is one list), past each address in `proxies`, to the first
+  // that is not one, and no further: what is to its left was written by the
+  // client, who may write anything, so it is never looked at. Without
+  // `proxies` nothing is read from it.
+  //
+  // `None` where who sent it is not known: the peer is not known (a test's
+  // request), the peer is a proxy and no header says for whom (a proxy that
+  // was set up without it, another way in, a service beside it), every
+  // address is a proxy's, or an address it was to read is not one
+  // (`unknown`, a name). A list of who may come in then lets none in. A
+  // proxy's own address is never the client's.
+  //
+  // An address may have a port as some proxies write it (`203.0.113.7:4711`,
+  // `[2001:db8::1]:443`): digits, and nothing else after it.
+  //
+  // `Forwarded` (RFC 7239) is not read: the load balancers in use promise
+  // to write X-Forwarded-For, not to write or remove it, and one that passes
+  // a client's on would let the client name itself.
   pub fn client_ip(self, *, proxies: ip.Set) -> Option[ip.Addr] {
-    var at = match self.peer {
+    let peer = match self.peer {
       Some(a) => a
       None => return None
     }
-    if !proxies.contains(at) {
-      return Some(at)
+    if !proxies.contains(peer) {
+      return Some(peer)
     }
-    // Every X-Forwarded-For, in the order sent, is one list.
-    var hops: Array[String] = []
-    for h in self.headers {
-      if lower(h.0) == "x-forwarded-for" {
-        for item in h.1.split(",") {
-          hops = hops.push(item.trim())
+    // The headers from the last, and each one's items from its right.
+    var h = self.headers.len() - 1
+    while h >= 0 {
+      let (name, value) = self.headers.get(h).unwrap_or(("", ""))
+      if lower(name) == "x-forwarded-for" {
+        let items = value.split(",")
+        var i = items.len() - 1
+        while i >= 0 {
+          let at = match forwarded_for(items.get(i).unwrap_or("").trim()) {
+            Some(a) => a
+            None => return None
+          }
+          if !proxies.contains(at) {
+            return Some(at)
+          }
+          i = i - 1
         }
       }
+      h = h - 1
     }
-    var i = hops.len() - 1
-    while i >= 0 {
-      at = match forwarded_for(hops.get(i).unwrap_or("")) {
-        Some(a) => a
-        None => return None
-      }
-      if !proxies.contains(at) {
-        return Some(at)
-      }
-      i = i - 1
-    }
-    // Every one is a proxy: the furthest is the client.
-    Some(at)
+    None
   }
 
   // What the `:name` part of its route stood for, decoded, where `Routes`
@@ -378,21 +390,30 @@ impl Route {
 fn at_peer(req: Request, peer: Option[ip.Addr]) -> Request =
   Request { method: req.method, path: req.path, query: req.query, headers: req.headers, body: req.body, peer: peer, route: req.route }
 
-// An address in X-Forwarded-For: an IP, with a port after it or not.
+// An address in X-Forwarded-For: an IP, with a port after it or not
+// (`1.2.3.4:4711`, `[2001:db8::1]:443`). The port is a number from 1 to
+// 65535 as it is written, and nothing else may follow: an item is read one
+// way, or not at all.
 fn forwarded_for(item: String) -> Option[ip.Addr] {
   if item.starts_with("[") {
-    return match item.find("]") {
-      Some(k) => ip.parse(item.substring(1, k)).ok()
-      None => None
+    let k = match item.find("]") {
+      Some(k) => k
+      None => return None
     }
+    let after = item.substring(k + 1, item.len())
+    if after != "" && !(after.starts_with(":") && is_port(after.substring(1, after.len()))) {
+      return None
+    }
+    return ip.parse(item.substring(1, k)).ok()
   }
-  // IPv4 with a port has one ':'; IPv6 has more.
-  let colons = item.split(":").len() - 1
-  if colons == 1 {
-    return match item.find(":") {
-      Some(k) => ip.parse(item.substring(0, k)).ok()
-      None => None
+  // IPv4 with a port has one ':'; IPv6 has more, and its port is written
+  // after brackets.
+  let parts = item.split(":")
+  if parts.len() == 2 {
+    if !is_port(parts.get(1).unwrap_or("")) {
+      return None
     }
+    return ip.parse(parts.get(0).unwrap_or("")).ok()
   }
   ip.parse(item).ok()
 }

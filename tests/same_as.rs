@@ -36,14 +36,15 @@ fn a_test_runs_both_at_each_call() {
 #[test]
 fn a_build_runs_only_the_function() {
     assert_eq!(call(CLAMP, "clamp", &[100]), Some(99));
-    // The reference is not compiled into the build: its body is a stub.
+    // The reference is not compiled into the build: its body is a stub,
+    // and the name section does not name it.
     let wasm = ayu::compile(CLAMP).unwrap();
-    assert!(body_size(&wasm, "clamp_reference") <= 4);
-    assert!(body_size(&wasm, "clamp") > 4);
+    assert_eq!(body_size(&wasm, "clamp_reference"), None);
+    assert!(body_size(&wasm, "clamp").is_some_and(|n| n > 4));
 }
 
-/// The size of the body of the function named `name` in a module.
-fn body_size(wasm: &[u8], name: &str) -> usize {
+/// The size of the body of the function named `name` in a module, if one is.
+fn body_size(wasm: &[u8], name: &str) -> Option<usize> {
     use wasmparser::{Name, Parser, Payload};
     let mut imported = 0;
     let mut sizes = Vec::new();
@@ -72,7 +73,7 @@ fn body_size(wasm: &[u8], name: &str) -> usize {
             _ => {}
         }
     }
-    sizes[(index.expect("the function is named") - imported) as usize]
+    index.map(|i| sizes[(i - imported) as usize])
 }
 
 #[test]

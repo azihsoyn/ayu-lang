@@ -78,10 +78,12 @@ pub fn owner_of(f: &TFunc, deps: &[Dependency]) -> Owner {
 /// module's path, and the name the one the module's name section gives it.
 /// A function not listed is no one's. Names, not indices: every runtime's
 /// frames carry the name, and an index depends on how the module that runs
-/// is laid out, which is the host's.
+/// is laid out, which is the host's. Only functions compiled are listed: one
+/// nothing calls is not named, and never on a stack.
 pub fn section(program: &TProgram, deps: &[Dependency]) -> String {
     let mut out = String::new();
-    for f in &program.funcs {
+    let live = crate::codegen::reachable(program);
+    for (f, _) in program.funcs.iter().zip(&live).filter(|(_, l)| **l) {
         match owner_of(f, deps) {
             Owner::Std => {}
             Owner::Program => out.push_str(&format!(". {}\n", f.name)),

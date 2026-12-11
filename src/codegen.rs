@@ -808,7 +808,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             });
         }
     }
-    let strings = Strings::collect(program, &idle);
+    let strings = Strings::collect(program, &live, &idle);
     let str_base = alloc_index + 1 + helper_count;
     let str_count = if strings.used {
         STR_HELPERS.len() as u32
@@ -817,7 +817,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
     };
     // Reference counting (SPEC §9). With threads, counts change atomically.
     let rc_base = str_base + str_count;
-    let rc = Some(RcPlan::new(program, rc_base, threaded)).filter(|r| !r.order.is_empty());
+    let rc = Some(RcPlan::new(program, &live, rc_base, threaded)).filter(|r| !r.order.is_empty());
     let rc_count = rc.as_ref().map_or(0, |r| r.function_count());
     // Functions that return a `Result` or an `Option` without its cell.
     // Not those something else calls: the host (exports, tests), a thread's
@@ -1558,12 +1558,13 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
 
     // The name section: debuggers, profilers (perf maps, browser devtools) and
     // Wasm backtraces show these names instead of function indices.
-    let mut names = NameMap::new();
-    let mut index = 0;
-    let mut name = |n: &str| {
-        names.append(index, n);
-        index += 1;
+    let names = std::cell::RefCell::new(NameMap::new());
+    let index = std::cell::Cell::new(0);
+    let name = |n: &str| {
+        names.borrow_mut().append(index.get(), n);
+        index.set(index.get() + 1);
     };
+    let skip = || index.set(index.get() + 1);
     for b in &used_builtins {
         name(&format!("{}.{}", b.import_module(), b.name()));
     }
@@ -1597,8 +1598,13 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             name(&format!("{module}.{n}"));
         }
     }
-    for f in &program.funcs {
-        name(&f.name);
+    for (f, l) in program.funcs.iter().zip(&live) {
+        // A function nothing calls is not named: its body is never run.
+        if *l {
+            name(&f.name);
+        } else {
+            skip();
+        }
     }
     name("ayu.alloc");
     if threaded {
@@ -1636,7 +1642,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         name("wasi_thread_start");
     }
     let mut name_section = NameSection::new();
-    name_section.functions(&names);
+    name_section.functions(&names.into_inner());
 
     // Enough pages for the static data: a program with many literals has
     // more than one page of it.
@@ -10226,7 +10232,7 @@ struct Strings {
 }
 
 impl Strings {
-    fn collect(program: &TProgram, idle: &HashSet<u32>) -> Strings {
+    fn collect(program: &TProgram, live: &[bool], idle: &HashSet<u32>) -> Strings {
         let mut texts: Vec<String> = Vec::new();
         let mut used = false;
         let mut tags: std::collections::BTreeSet<Option<i32>> = Default::default();
@@ -10277,7 +10283,17 @@ impl Strings {
             }
             crate::typeck::for_each_child_ref(e, &mut |c| walk(c, texts, used, tags));
         }
-        for f in &program.funcs {
+        // Only the functions compiled: a function nothing calls has a body
+        // that is never run, and its texts would only make the module larger.
+        let live_funcs = || {
+            program
+                .funcs
+                .iter()
+                .zip(live)
+                .filter(|(_, l)| **l)
+                .map(|(f, _)| f)
+        };
+        for f in live_funcs() {
             // A call that returns a `None` without its cell puts this one
             // in its place.
             let variants =
@@ -10299,11 +10315,8 @@ impl Strings {
             crate::typeck::for_each_child_ref(e, &mut |c| found |= handles_failures(c));
             found
         }
-        let failure_texts: Option<Vec<String>> = program
-            .funcs
-            .iter()
-            .any(|f| handles_failures(&f.body))
-            .then(|| {
+        let failure_texts: Option<Vec<String>> =
+            live_funcs().any(|f| handles_failures(&f.body)).then(|| {
                 std::iter::once(
                     "the task stopped on a Wasm trap (such as running out of stack)".to_string(),
                 )
@@ -13100,7 +13113,7 @@ struct RcPlan {
 }
 
 impl RcPlan {
-    fn new(program: &TProgram, base: u32, atomic: bool) -> RcPlan {
+    fn new(program: &TProgram, live: &[bool], base: u32, atomic: bool) -> RcPlan {
         let mut types = program.types.clone();
         let mut order = Vec::new();
         let mut seen = std::collections::HashSet::new();
@@ -13130,7 +13143,9 @@ impl RcPlan {
             }
             for_each_child_ref(e, &mut |c| walk(c, work, captures, first, arrays));
         }
-        for f in &program.funcs {
+        // The types of the functions compiled: a function nothing calls
+        // makes no values.
+        for (f, _) in program.funcs.iter().zip(live).filter(|(_, l)| **l) {
             work.extend(&f.params);
             work.extend(&f.locals);
             work.push(f.ret);

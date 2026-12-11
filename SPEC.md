@@ -3863,7 +3863,10 @@ Ordinary builds do not include the shim and pay nothing for it.
     xs`, then `rest = tail` in a loop; `var t = self.tree`, then `t = l` down a tree;
     `let node = tree.at(at)`, then `node.fixed.get(part)`). `std/http` finds a route that
     way, counting no node, map or part of the path: `routes` in `bench/` took 9.4 ms for
-    10.6 ms, and `words` 4.2 for 4.4 (`tests/borrowed_elements.rs`). Whatever is borrowed is a
+    10.6 ms, and `words` 4.2 for 4.4 (`tests/borrowed_elements.rs`). The way from a
+    borrowed variable may take any number of fields and elements (`tree.at(at).ends`,
+    `t.rows.at(i).cells.at(2)`): its handler reads the routes that end at a node so,
+    and `routes` took 7.3 ms for 7.6 (`tests/borrowed_paths.rs`). Whatever is borrowed is a
     parameter's value or a part of one, which the caller keeps alive until the function
     returns. So the loops of `len`, `fold`, `get` and `find` on a list and of `SortedMap.get`
     count nothing. The largest consistent set is found by starting from every candidate and

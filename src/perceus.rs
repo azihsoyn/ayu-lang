@@ -585,6 +585,13 @@ fn demote(e: &TExpr, mine: &mut [bool], cx: &Demote) {
                 demote(x, mine, cx);
             }
         }
+        TExprKind::StrOp(StrOp::Find, xs) if xs.iter().any(|x| var(x).is_some()) => {
+            for x in xs {
+                if var(x).is_none() {
+                    demote(x, mine, cx);
+                }
+            }
+        }
         TExprKind::Binary(crate::ast::BinOp::Eq | crate::ast::BinOp::Ne, l, r)
             if l.ty == Types::STRING && (var(l).is_some() || var(r).is_some()) =>
         {

@@ -206,7 +206,7 @@ const ARR_MAX: i64 = 1 << 28;
 /// String layout: `[0] len (bytes) | [4..] UTF-8 bytes`.
 const STR_LEN: u32 = 0;
 const STR_BYTES: u32 = 4;
-const STR_HELPERS: [&str; 18] = [
+const STR_HELPERS: [&str; 19] = [
     "ayu.str_concat",
     "ayu.str_eq",
     "ayu.int_to_str",
@@ -225,8 +225,11 @@ const STR_HELPERS: [&str; 18] = [
     "ayu.str_case",
     "ayu.str_split",
     "ayu.str_append_short",
+    "ayu.str_find_borrowed",
 ];
 const STR_CONCAT: u32 = 0;
+/// `ayu.str_find` that drops neither string (see [`StrOp::Find`]'s reads).
+const STR_FIND_BORROWED: u32 = 18;
 /// The length from which a string that is appended to gets room to grow
 /// (see [`str_concat_function`]). Below it, copying is cheap, and most
 /// strings made of two or three parts stay as long as their text.
@@ -1440,6 +1443,12 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
                 &[Types::STRING, Types::STRING, Types::INT, Types::BOOL],
                 Types::STRING,
             ),
+            // find_borrowed
+            add_type(
+                &mut types,
+                &[Types::STRING, Types::STRING, Types::INT],
+                Types::INT,
+            ),
         ];
         let drop_str = rc.as_ref().map(|r| r.drop_index(Types::STRING));
         let slice = str_base + str_op_index(StrOp::Slice);
@@ -1467,6 +1476,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             str_case_function(alloc_index, drop_str),
             str_split_function(alloc_index, drop_str),
             str_append_short_function(str_base + STR_CONCAT, rc.is_some(), threaded),
+            str_find_function(None),
         ];
         for (ty, body) in tys.into_iter().zip(bodies.iter()) {
             functions.function(ty);
@@ -7062,13 +7072,31 @@ impl Ctx<'_> {
                     self.drop_value(s, args[0].ty);
                 }
             }
+            // `s.find(p)` (and `contains`) only reads: as with `==`, a side
+            // that is a variable, a field of one or a literal is read where
+            // it is, and any other is a string this owns, dropped after.
+            TExprKind::StrOp(StrOp::Find, args) => {
+                let (a, b) = (self.rc_scratch, self.rc_scratch + 1);
+                let own_l = self.read_string(s, &args[0], Some(&args[1]));
+                let own_r = self.read_string(s, &args[1], None);
+                if own_l || own_r {
+                    s.local_set(b).local_tee(a).local_get(b);
+                }
+                // It searches from an offset: here, the start.
+                s.i64_const(0);
+                s.call(self.str_base + STR_FIND_BORROWED);
+                if own_l {
+                    s.local_get(a);
+                    self.drop_value(s, args[0].ty);
+                }
+                if own_r {
+                    s.local_get(b);
+                    self.drop_value(s, args[1].ty);
+                }
+            }
             TExprKind::StrOp(op, args) => {
                 for a in args {
                     self.expr(s, a);
-                }
-                if *op == StrOp::Find {
-                    // `ayu.str_find` searches from an offset: here, the start.
-                    s.i64_const(0);
                 }
                 s.call(self.str_base + str_op_index(*op));
             }

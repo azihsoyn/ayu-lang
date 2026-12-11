@@ -95,6 +95,11 @@ jobs:
           cargo fmt --check -p ayu-bench
           cargo clippy --all-targets --locked -p ayu-bench
           cargo test --locked -p ayu-bench
+      - name: The bundled time zones (tools/tzdata)
+        run: |
+          cargo fmt --check -p ayu-tzdata
+          cargo clippy --all-targets --locked -p ayu-tzdata
+          cargo test --locked --release -p ayu-tzdata
       - name: The compiler's stages written in Ayu (selfhost)
         # `tests/selfhost.rs` checks them against the Rust ones; here they must
         # be formatted and pass their own tests, and their lint findings are

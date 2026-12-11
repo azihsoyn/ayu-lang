@@ -3985,7 +3985,14 @@ Ordinary builds do not include the shim and pay nothing for it.
     has one reference and that much room left, the copy whose `push`es have nothing to
     check runs, and otherwise the loop as written. `array_map`, and every loop that
     fills an `Array.with_capacity(n)`, is one: `bench/`'s `arrays` takes about 10%
-    less time, and `sieve` about 7% (`tests/reserved_push.rs`).
+    less time, and `sieve` about 7% (`tests/reserved_push.rs`). A loop that pushes in
+    every round (not in a branch) and that only its condition ends (no `break` or
+    `return`) pushes exactly `end - i` times: where it begins, it makes room for them
+    all at once (up to about a million elements; one that fails early asks no more
+    than that), and the copy without checks runs. The room is the length it ends
+    with, where growing as it filled would have held the old array and a new one
+    twice the size: `xs = xs.push(i)` from `Array.new()` in `arrays` takes 12.7% less
+    time (`tests/reserve_ahead.rs`).
     **A loop that only sets elements of an array makes the array its own once.** A
     `set` changes the array in place if nothing else holds it and copies it first
     otherwise, so each `set` reads the array's count. Where `a = a.set(i, x)`,

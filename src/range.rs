@@ -13,6 +13,10 @@
 //! leaves nothing to join. A loop is run until its locals' intervals stop
 //! growing, a bound that grows going straight to `MIN` or `MAX` (so `i` of
 //! `for i in 0..n` is in `[0, MAX - 1]` inside, and `i + 1` cannot overflow).
+//! One bound comes from an assumption instead: a run takes fewer than 2^62
+//! steps, so a local a loop only adds 1 to (a counter) grows by less than
+//! that while the loop runs, and one that comes in below 2^62 never reaches
+//! `MAX` (see [`counters`]).
 //!
 //! What a function returns has an interval too, found from its body and
 //! used where it is called. An object (`Ok(n)`, `Some(n)`, a struct, a
@@ -977,6 +981,17 @@ impl<'p> Analysis<'p> {
         self.record = false;
         let mut head = entry.clone();
         let mut settled = false;
+        // A counter (see [`counters`]) that comes in below `RUN_STEPS` stays
+        // below what it came in with plus `RUN_STEPS`: a run takes fewer
+        // steps than that, and each step adds at most 1.
+        let caps: Vec<(u32, i64)> = counters(cond, body)
+            .into_iter()
+            .filter(|l| self.tracked(*l))
+            .filter_map(|l| {
+                let iv = entry.vars.get(&l)?;
+                (iv.hi < RUN_STEPS).then(|| (l, iv.hi + (RUN_STEPS - 1)))
+            })
+            .collect();
         for n in 0..ROUNDS {
             let (back, _) = self.round(cond, body, &head);
             // The first rounds only join: a value a round makes anew from
@@ -989,6 +1004,14 @@ impl<'p> Analysis<'p> {
             } else {
                 head.widen(&joined)
             };
+            let mut next = next;
+            for &(l, cap) in &caps {
+                if let Some(iv) = next.vars.get_mut(&l)
+                    && iv.hi > cap
+                {
+                    iv.hi = cap;
+                }
+            }
             if next == head {
                 settled = true;
                 break;
@@ -1404,6 +1427,42 @@ fn pure(e: &TExpr) -> bool {
     if ok {
         for_each_child_ref(e, &mut |c| all &= pure(c));
     }
+    all
+}
+
+/// How many steps a run takes at most, which the program is taken to stay
+/// under (SPEC §4): 2^62, over a century at a step a nanosecond.
+const RUN_STEPS: i64 = 1 << 62;
+
+/// The locals a loop with condition `cond` and body `body` writes only by
+/// adding 1 to them (`n = n + 1` or `n = 1 + n`): each counts steps of the run,
+/// so it grows by less than [`RUN_STEPS`] while the loop runs.
+fn counters(cond: &TExpr, body: &TExpr) -> HashSet<u32> {
+    fn go(e: &TExpr, all: &mut HashSet<u32>, other: &mut HashSet<u32>) {
+        match &e.kind {
+            TExprKind::SetLocal(l, v) => {
+                all.insert(*l);
+                let one = |x: &TExpr| matches!(x.kind, TExprKind::Int(1));
+                let it = |x: &TExpr| matches!(x.kind, TExprKind::Local(m) if m == *l);
+                let step = matches!(&v.kind, TExprKind::Binary(BinOp::Add, a, b)
+                    if (it(a) && one(b)) || (one(a) && it(b)));
+                if !step {
+                    other.insert(*l);
+                }
+            }
+            TExprKind::Match { arms, .. } => {
+                for a in arms {
+                    binds(&a.pat, other);
+                }
+            }
+            _ => {}
+        }
+        for_each_child_ref(e, &mut |c| go(c, all, other));
+    }
+    let (mut all, mut other) = (HashSet::new(), HashSet::new());
+    go(cond, &mut all, &mut other);
+    go(body, &mut all, &mut other);
+    all.retain(|l| !other.contains(l));
     all
 }
 

@@ -5974,7 +5974,7 @@ test "reads config" with Fs {          // tests declare their capabilities too
 
 ### 12.3 `lint`
 
-- Built-in rules have stable codes and short names, such as `L0001 unused-variable`. Each
+- Built-in rules have stable codes and short names, such as `L0001 unused_variable`. Each
   rule has a default severity, and many come with an automatic fix (`lint --fix`).
 - A finding can be suppressed at the item it applies to with `@allow(unused_variable)`,
   on the line before a function or a method. The suppression must name the rule: an unknown name is
@@ -5986,31 +5986,31 @@ test "reads config" with Fs {          // tests declare their capabilities too
 
   | Code | Rule | Finds | Fix |
   |------|------|-------|-----|
-  | L0001 | `unused-variable` | a `let`, `var`, `for` or pattern binding that is never read | rename it to `_x`; a struct pattern's field written alone, `x: _` |
-  | L0002 | `unused-parameter` | a parameter that is never read | rename it to `_x` |
-  | L0003 | `unused-function` | a private function that nothing calls | |
-  | L0004 | `needless-var` | a `var` that is never assigned after its declaration | `var` → `let` |
-  | L0005 | `unused-capability` | a capability in `with` that the body never uses | drop it from `with` |
-  | L0006 | `n-plus-one` | a call that uses `Net`, made for each element of a collection | |
-  | L0007 | `quadratic-loop` | linear work repeated in a loop: `get(i)`, `len()` or `append` on a `List`, or going through a `List`, an `Array` or `Bytes` that the loop itself makes longer (`find`, `contains`, `filter`, `map`, `reverse`, `join`, `subbytes`); one the loop's body starts again on each turn does not grow with it, and is not reported | |
-  | L0008 | `http-no-body` | a body for a status that HTTP gives none (`std/http`, §13.6): `http.text(204, ...)`, whose body is not sent, and `as_is()`, which sends one anyway | |
-  | L0009 | `unsafe-sql` | SQL made from text (`std/db`, §13.6): each call of `db.unsafe_sql`, which stays only with an `@allow(unsafe_sql)` that says where the text comes from | |
-  | L0010 | `unread-field` | a field of a struct that nothing reads: the value put in it goes nowhere | |
-  | L0011 | `timing-compare` | a signature compared with `==` or `!=` (`std/hash`, §13.6): the `bytes()` or `hex()` of an `Hmac`, written in the comparison or kept in a `let` first, where `mac.same(signature)` looks at every byte. And what a `Secret` held (`token.expose()`), compared so as it is, in a `Some`, or in a text made with it (`"Bearer " + token.expose()`), where `hash.same(a, b)` does; not in a test | |
-  | L0012 | `empty-key` | a message signed with a key that is written as no bytes (`std/hash`, §13.6): `hash.hmac_sha256(Secret.new(Bytes.new()), ...)`, which anyone can sign as | |
-  | L0013 | `secret-in-source` | a `Secret` made of text written in the program (`Secret.new("s3cret")`, outside a test): whoever reads the source, a build or its history has it. Read it from the settings (`std/config`) | |
-  | L0014 | `regex-pattern` | a pattern written in the program as a string that `regex.compile` refuses (`std/regex`, §13.6), with what it would answer when the program runs: each is compiled by `std/regex` itself, so the two never differ. A pattern made at run time is not looked at | |
-  | L0015 | `sjis-encode` | a call of `sjis.encode` (`std/sjis`, §13.6), which fails on a character that Shift_JIS does not have, `〜` as a Mac types it among them: text that people typed is written with `sjis.encode_replacing(s, sjis.look_alikes())`, which says what to write in its place. Where the error is meant, `@allow(sjis_encode)` says so | |
-  | L0016 | `bytes-in-text` | a `Bytes` that is a hole of a string (`"cache/${key}"`), where the string is not given straight to `print` or `eprint`, shown by a failed `assert_eq`, or made in a `Show`: the hole is the shown form, `b"..."` (§4), which looks enough like text to pass for it in a path, a header, a key or what is hashed. Take the text with `b.decode_utf8()`, hex digits with `hash.hex(b)`, or a short view for a log with `b.preview(n)`; `b.to_string()` written out asks for the shown form and is not reported. A `Bytes` inside another value (`"${[b]}"`, a struct with one) is shown by that value's `Show` and is not seen | |
+  | L0001 | `unused_variable` | a `let`, `var`, `for` or pattern binding that is never read | rename it to `_x`; a struct pattern's field written alone, `x: _` |
+  | L0002 | `unused_parameter` | a parameter that is never read | rename it to `_x` |
+  | L0003 | `unused_function` | a private function that nothing calls | |
+  | L0004 | `needless_var` | a `var` that is never assigned after its declaration | `var` → `let` |
+  | L0005 | `unused_capability` | a capability in `with` that the body never uses | drop it from `with` |
+  | L0006 | `n_plus_one` | a call that uses `Net`, made for each element of a collection | |
+  | L0007 | `quadratic_loop` | linear work repeated in a loop: `get(i)`, `len()` or `append` on a `List`, or going through a `List`, an `Array` or `Bytes` that the loop itself makes longer (`find`, `contains`, `filter`, `map`, `reverse`, `join`, `subbytes`); one the loop's body starts again on each turn does not grow with it, and is not reported | |
+  | L0008 | `http_no_body` | a body for a status that HTTP gives none (`std/http`, §13.6): `http.text(204, ...)`, whose body is not sent, and `as_is()`, which sends one anyway | |
+  | L0009 | `unsafe_sql` | SQL made from text (`std/db`, §13.6): each call of `db.unsafe_sql`, which stays only with an `@allow(unsafe_sql)` that says where the text comes from | |
+  | L0010 | `unread_field` | a field of a struct that nothing reads: the value put in it goes nowhere | |
+  | L0011 | `timing_compare` | a signature compared with `==` or `!=` (`std/hash`, §13.6): the `bytes()` or `hex()` of an `Hmac`, written in the comparison or kept in a `let` first, where `mac.same(signature)` looks at every byte. And what a `Secret` held (`token.expose()`), compared so as it is, in a `Some`, or in a text made with it (`"Bearer " + token.expose()`), where `hash.same(a, b)` does; not in a test | |
+  | L0012 | `empty_key` | a message signed with a key that is written as no bytes (`std/hash`, §13.6): `hash.hmac_sha256(Secret.new(Bytes.new()), ...)`, which anyone can sign as | |
+  | L0013 | `secret_in_source` | a `Secret` made of text written in the program (`Secret.new("s3cret")`, outside a test): whoever reads the source, a build or its history has it. Read it from the settings (`std/config`) | |
+  | L0014 | `regex_pattern` | a pattern written in the program as a string that `regex.compile` refuses (`std/regex`, §13.6), with what it would answer when the program runs: each is compiled by `std/regex` itself, so the two never differ. A pattern made at run time is not looked at | |
+  | L0015 | `sjis_encode` | a call of `sjis.encode` (`std/sjis`, §13.6), which fails on a character that Shift_JIS does not have, `〜` as a Mac types it among them: text that people typed is written with `sjis.encode_replacing(s, sjis.look_alikes())`, which says what to write in its place. Where the error is meant, `@allow(sjis_encode)` says so | |
+  | L0016 | `bytes_in_text` | a `Bytes` that is a hole of a string (`"cache/${key}"`), where the string is not given straight to `print` or `eprint`, shown by a failed `assert_eq`, or made in a `Show`: the hole is the shown form, `b"..."` (§4), which looks enough like text to pass for it in a path, a header, a key or what is hashed. Take the text with `b.decode_utf8()`, hex digits with `hash.hex(b)`, or a short view for a log with `b.preview(n)`; `b.to_string()` written out asks for the shown form and is not reported. A `Bytes` inside another value (`"${[b]}"`, a struct with one) is shown by that value's `Show` and is not seen | |
   | L0017 | `unused_value` | a statement that is only a value: a literal, a variable, or an operator on them. Usually the second line of an expression meant to go on, as `let x = 10` then `  - 3`: a line that starts with an operator other than `|>`, `.`, `&&` or `||` is a statement of its own (§3). End the line before with the operator | |
 
   All warn by default. A name starting with `_` is never unused. Stubs whose body has a
   hole, methods (whose signature a trait may fix), tests, exported functions and code the
   compiler derives are left alone where a rule would not make sense for them.
-  `unused-capability` is the least-privilege rule: a function should ask only for what it
+  `unused_capability` is the least-privilege rule: a function should ask only for what it
   needs, so that `ayu caps` and dependency budgets (§13.2) stay tight. Fixing one function
   can let its callers drop the capability too; `--fix` repeats until nothing changes.
-- **`unread-field`** is for a field that was added and not followed. A derived struct
+- **`unread_field`** is for a field that was added and not followed. A derived struct
   (§4) gets a field when its source does (`struct Patch = User omit(id) partial`), and a
   function that takes a `Patch` apart field by field (to make the `set` of an `update`,
   §13.6) goes on compiling without it: what the caller put in the field is dropped, and
@@ -6031,13 +6031,13 @@ test "reads config" with Fs {          // tests declare their capabilities too
     does: a field read in one place and forgotten in another is not found. A struct
     pattern (§5), which must name each field, finds that one at compile time.
 - **Performance rules** read cost from what the compiler already knows, without running
-  the program. Capabilities say which calls reach the network: `n-plus-one` reports a
+  the program. Capabilities say which calls reach the network: `n_plus_one` reports a
   call to a function that needs `Net` in the body of a `for` over a list, an array, a
   map or a range, and `map`, `filter`, `fold` and the like given a function that needs
   `Net`, since each makes one round trip per element where one request for all of
   them might do. `while` loops and `for` over channels are left alone, as reading a
   connection or serving one request per iteration is what they are for. Types say which
-  operations take linear time: `quadratic-loop` reports `get(i)`, `len()` and `append` on
+  operations take linear time: `quadratic_loop` reports `get(i)`, `len()` and `append` on
   a `List` inside any loop, and suggests an `Array`, a `len()` computed once, or `Cons`
   with one `reverse()` (`s = s + ...` on a `String` is not one of them: it adds to the
   string where it is, §9). It also reports work on what the loop itself makes
@@ -6061,7 +6061,7 @@ test "reads config" with Fs {          // tests declare their capabilities too
   there. A project's own directory `std` cannot be imported, so `std/...` always names a
   standard package. As for any package, a generic function is linted through its
   instances, and a package imported alone has none: a generic function is not linted,
-  and a private function that only generic ones call is reported by `unused-function`.
+  and a private function that only generic ones call is reported by `unused_function`.
 
 ### 12.4 Extensions (extending `lint` and `test`) *(later)*
 
@@ -6106,7 +6106,8 @@ n_plus_one = "allow"
   relative to (§13.1). Its `ayu` is the language version (§13.7): `ayu get` writes it into
   an `ayu.toml` it creates, and a manifest without it is compiled as the oldest version
   the compiler supports, with a warning.
-- `[lint]` sets each rule's level (§12.3).
+- `[lint]` sets each rule's level (§12.3). A rule is named as in reports and `@allow`
+  (`unused_variable`); `unused-variable`, as reports wrote it before, is the same rule.
 - `[standards]` names the versions of outside standards that what the program writes
   follows (§13.8): `otel = "1.45"`.
 - `[experimental]` turns on features that are not settled (§13.9).
@@ -6576,7 +6577,7 @@ same trace.
 
   ```text
   performance hints (lint rules that found these, with what this run spent on them):
-    main.ayu:4:15: [L0007 quadratic-loop] 'list_len' ran 3001 times inside 1 call of 'sum' (at most 3001 in one), 62.142ms, 58% of the run
+    main.ayu:4:15: [L0007 quadratic_loop] 'list_len' ran 3001 times inside 1 call of 'sum' (at most 3001 in one), 62.142ms, 58% of the run
       `len()` on a List walks all of it, on every iteration; compute it once before the loop, or use an Array
   ```
 
@@ -7365,7 +7366,7 @@ env: [{ name: AYU_ADMIN_PORT, value: "9000" }]
   like any other: its capabilities are declared and checked as any function's, and it
   needs none of `main`'s. A program has at most one; it is not a method and takes no
   type parameters. It need not be `pub`, and nothing calls it in the program, so the
-  `unused-function` lint does not report it.
+  `unused_function` lint does not report it.
 
   ```ayu
   @health(ready)
@@ -8739,9 +8740,9 @@ fn from_the_service(key: Secret[Bytes], body: Bytes, signature: String) -> Bool 
 - What `same` promises is how it is written: it looks at every byte of its first
   value, and no step depends on what a byte is. What the machine that runs it does
   is not in its hands. `mac.bytes() == signature` can be written, and is the
-  comparison this is here to avoid: `ayu lint` reports it (`timing-compare`, §12.3).
+  comparison this is here to avoid: `ayu lint` reports it (`timing_compare`, §12.3).
 - **A key may be empty**, as RFC 2104 has it, and then anyone can sign. One that is
-  written so is reported by `ayu lint` (`empty-key`), and `std/config` does not
+  written so is reported by `ayu lint` (`empty_key`), and `std/config` does not
   read a `Secret` that is set to nothing.
 - **Not for a password.** SHA-256 is fast, which a password's hash must not be: one
   that is stolen is guessed a billion times a second. Hashing passwords,
@@ -8889,7 +8890,7 @@ the pattern is not one std/regex reads, at its byte 6: a back-reference, which c
   and groups more than 1000 deep are an error. `Error`'s text says where in the pattern,
   never the pattern or a text.
 - **A pattern written in the program is checked before it runs**: `ayu lint` reports one
-  that `regex.compile` refuses (`regex-pattern`, §12.3).
+  that `regex.compile` refuses (`regex_pattern`, §12.3).
 - **Where a match is, two DFAs find**, made when the pattern is compiled, as RE2 and
   Rust find it: one reads forward to where the first match ends, the other back from
   there to where it starts, a look in a table for each character. The program runs
@@ -9107,7 +9108,7 @@ Ok("10～20")
   still an error. `sjis.look_alikes()` is the six that a Mac or Java writes where Windows
   has another that looks the same (`〜 ‖ — ¢ £ ¬` for `～ ∥ ― ￠ ￡ ￢`); a program adds
   its own with `.insert("é", "e")`. Read back, each is Windows' one. `ayu lint` reports
-  a plain `sjis.encode` (`sjis-encode`, §12.3): text that people typed has a Mac's `〜`
+  a plain `sjis.encode` (`sjis_encode`, §12.3): text that people typed has a Mac's `〜`
   sooner or later, and the error is found then.
 - What the Standard says that is not a table: `¥` and `‾` are written as the bytes of
   `\` and `~`, `−` (U+2212) as `－`, and the byte 0x80 is U+0080.
@@ -9843,7 +9844,7 @@ let changed = pool.run(t"update customers set plan = ${plan} where id = ${id}")?
       (`this pattern for 'Patch' does not name its field 'note'`) until each puts it in its SQL, or
       says `note: _`. A function that reads `patch.plan` in place of the pattern
       compiles without the new field; `ayu lint` then reports a field that nothing
-      reads at all (`unread-field`, §12.3).
+      reads at all (`unread_field`, §12.3).
   - **`db.all_of(conditions)`** and **`db.any_of(conditions)`** are the conditions of
     a `where` that are there or not: `(a) and (b)`, `(a) or (b)`. A condition that is
     no SQL (`t""`) is not there, which is how a search leaves a filter out; with none
@@ -9876,7 +9877,7 @@ let changed = pool.run(t"update customers set plan = ${plan} where id = ${id}")?
   - `q.text()` is the statement as the database is sent it (`... where id = $1`). It
     holds no value, so it may be printed and kept.
   - `db.unsafe_sql(text)` is the one way around the template, for SQL that is made
-    elsewhere, such as a migration's file. `ayu lint` reports each call of it (`unsafe-sql`, §12.3).
+    elsewhere, such as a migration's file. `ayu lint` reports each call of it (`unsafe_sql`, §12.3).
 - **What is wanted back chooses the function**, not the kind of statement:
   `insert ... returning id` is read with `one`.
 
@@ -10764,7 +10765,7 @@ pub fn main() with Net, Spawn, Stdio {
     body there could be read as one. (Go's `net/http` does the same.)
   - **`res.as_is()`** is the way out, for a server that must answer as another one
     did: the response is sent as it is given, body and all.
-  - **`ayu lint` reports both** (`http-no-body`, §12.3): a body given to a status
+  - **`ayu lint` reports both** (`http_no_body`, §12.3): a body given to a status
     that is written out and has none (`http.text(204, "gone")`: use `http.empty(204)`),
     and each `as_is()`, which stays only with an `@allow(http_no_body)` that says why.
 - **`res.gzipped(req)`** is the response with its body as gzip (`std/gzip`), when the
@@ -11806,7 +11807,7 @@ each module held to its own `[net]` and `[fs]` lists at run time (§12.5).
 - **Resource counts**: capability calls counted at run time, and costs measured and
   reported as measured, never as a contract (`complexity O(n log n)` cannot be proved).
   A bound on how many capability calls grow with the input is a later step, the proved
-  form of the `n-plus-one` lint.
+  form of the `n_plus_one` lint.
 - **Stored data compatibility**: a change to a type that `derives Json` that makes JSON
   written by the previous version unreadable (a new required field, a changed type) is
   reported.

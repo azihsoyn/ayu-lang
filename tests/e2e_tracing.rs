@@ -767,7 +767,7 @@ pub fn main() with Stdio { print(sum((0..2000).to_list())) }
     assert!(ok, "{err}");
     assert!(err.contains("performance hints"), "{err}");
     assert!(
-        err.contains("main.ayu:4:15: [L0007 quadratic-loop] 'list_len' ran 2001 times inside 1 call of 'sum' (at most 2001 in one)"),
+        err.contains("main.ayu:4:15: [L0007 quadratic_loop] 'list_len' ran 2001 times inside 1 call of 'sum' (at most 2001 in one)"),
         "{err}"
     );
     assert!(err.contains("compute it once before the loop"), "{err}");

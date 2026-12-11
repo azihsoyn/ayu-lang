@@ -941,7 +941,7 @@ fn real_main() -> Result<()> {
                         f.span.line,
                         f.span.col,
                         f.rule.code,
-                        f.rule.name.replace('_', "-"),
+                        f.rule.name,
                         f.message
                     );
                 }
@@ -2225,7 +2225,7 @@ fn perf_hints(input: &Path, spans: &[ayu::trace::Span]) -> String {
             f.span.line,
             f.span.col,
             f.rule.code,
-            f.rule.name.replace('_', "-"),
+            f.rule.name,
             f.message
         ));
     }

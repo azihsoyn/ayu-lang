@@ -222,17 +222,17 @@ diff HEAD..working tree: 1 different, 1 same
 
 `ayu lint` finds unused variables, parameters and functions, `var`s that could be `let`,
 capabilities a function declares but does not use, and a struct's fields that nothing reads
-(`unread-field`: one that a derived struct got from its source and no function followed);
+(`unread_field`: one that a derived struct got from its source and no function followed);
 `ayu lint --fix` fixes what it can. Two
-rules read performance from capabilities and types: `n-plus-one` (a `Net` call for each
-element of a collection) and `quadratic-loop` (`get(i)`, `len()` or `append` on a `List`
+rules read performance from capabilities and types: `n_plus_one` (a `Net` call for each
+element of a collection) and `quadratic_loop` (`get(i)`, `len()` or `append` on a `List`
 inside a loop):
 
 ```console
 $ ayu lint
-main.ayu:5:1: warning[L0005 unused-capability]: 'greet' declares Net but never uses it; a function should ask only for what it needs (fix: change it to `with Stdio`)
-main.ayu:18:3: warning[L0001 unused-variable]: variable 'unused' is never used (fix: rename it to '_unused')
-main.ayu:31:22: warning[L0006 n-plus-one]: 'load' uses Net and is called for each element of the loop (N+1); fetch them in one request if the service allows it
+main.ayu:5:1: warning[L0005 unused_capability]: 'greet' declares Net but never uses it; a function should ask only for what it needs (fix: change it to `with Stdio`)
+main.ayu:18:3: warning[L0001 unused_variable]: variable 'unused' is never used (fix: rename it to '_unused')
+main.ayu:31:22: warning[L0006 n_plus_one]: 'load' uses Net and is called for each element of the loop (N+1); fetch them in one request if the service allows it
 ```
 
 Every program can be traced without changing its source. The compiler puts a trace point at
@@ -255,7 +255,7 @@ places that actually cost something in this run:
 
 ```text
 performance hints (lint rules that found these, with what this run spent on them):
-  main.ayu:4:15: [L0007 quadratic-loop] 'list_len' ran 3001 times inside 1 call of 'sum' (at most 3001 in one), 62.142ms, 58% of the run
+  main.ayu:4:15: [L0007 quadratic_loop] 'list_len' ran 3001 times inside 1 call of 'sum' (at most 3001 in one), 62.142ms, 58% of the run
     `len()` on a List walks all of it, on every iteration; compute it once before the loop, or use an Array
 ```
 

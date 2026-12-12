@@ -11,6 +11,9 @@ text and sequences.
 Each row is one run of the same algorithm in each language on an arm64 laptop; the
 sections below say how they were measured.
 
+[game/](game/README.md) has the problems of The Computer Language Benchmarks Game,
+measured against that site's own programs in Rust, Go and C.
+
 [ROADMAP.md](ROADMAP.md) has the milestone for speed (every row within about 1.5x of
 Rust), where each row stands against it, and the check in CI that is planned.
 

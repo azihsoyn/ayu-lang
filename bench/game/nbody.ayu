@@ -1,0 +1,142 @@
+// n-body from The Computer Language Benchmarks Game
+// (https://benchmarksgame-team.pages.debian.net/benchmarksgame/description/nbody.html):
+// the orbits of the Jovian planets, with a simple symplectic integrator, for
+// the number of steps given (50,000,000 in its measurements). It prints the
+// energy before and after with 9 decimals, as its programs do.
+//
+// The bodies' numbers and the steps are those of its programs (the plain
+// Rust one, contributed by the Rust Project Developers and TeXitoi, BSD
+// 3-clause: https://salsa.debian.org/benchmarksgame-team/benchmarksgame).
+// The bodies are kept as seven arrays of `Float`, one for each of their
+// quantities.
+
+fn pi() -> Float = 3.141592653589793
+
+fn solar_mass() -> Float = 4.0 * pi() * pi()
+
+struct System {
+  x: Array[Float],
+  y: Array[Float],
+  z: Array[Float],
+  vx: Array[Float],
+  vy: Array[Float],
+  vz: Array[Float],
+  mass: Array[Float],
+}
+
+fn start() -> System {
+  let solar_mass = solar_mass()
+  let year = 365.24
+  let x0 = [0.0, 4.84143144246472090e0, 8.34336671824457987e0, 1.28943695621391310e1, 1.53796971148509165e1]
+  let y0 = [0.0, -1.16032004402742839e0, 4.12479856412430479e0, -1.51111514016986312e1, -2.59193146099879641e1]
+  let z0 = [0.0, -1.03622044471123109e-1, -4.03523417114321381e-1, -2.23307578892655734e-1, 1.79258772950371181e-1]
+  let vx0 = [0.0, 1.66007664274403694e-3 * year, -2.76742510726862411e-3 * year, 2.96460137564761618e-3 * year, 2.68067772490389322e-3 * year]
+  let vy0 = [0.0, 7.69901118419740425e-3 * year, 4.99852801234917238e-3 * year, 2.37847173959480950e-3 * year, 1.62824170038242295e-3 * year]
+  let vz0 = [0.0, -6.90460016972063023e-5 * year, 2.30417297573763929e-5 * year, -2.96589568540237556e-5 * year, -9.51592254519715870e-5 * year]
+  let mass0 = [solar_mass, 9.54791938424326609e-4 * solar_mass, 2.85885980666130812e-4 * solar_mass, 4.36624404335156298e-5 * solar_mass, 5.15138902046611451e-5 * solar_mass]
+  System { x: x0, y: y0, z: z0, vx: vx0, vy: vy0, vz: vz0, mass: mass0 }
+}
+
+// The sun moved so that the momentum of the whole is zero.
+fn offset_momentum(s: System) -> System {
+  var px = 0.0
+  var py = 0.0
+  var pz = 0.0
+  var i = 0
+  while i < s.mass.len() {
+    px = px + s.vx.at(i) * s.mass.at(i)
+    py = py + s.vy.at(i) * s.mass.at(i)
+    pz = pz + s.vz.at(i) * s.mass.at(i)
+    i = i + 1
+  }
+  System {
+    x: s.x,
+    y: s.y,
+    z: s.z,
+    vx: s.vx.set(0, 0.0 - px / solar_mass()),
+    vy: s.vy.set(0, 0.0 - py / solar_mass()),
+    vz: s.vz.set(0, 0.0 - pz / solar_mass()),
+    mass: s.mass,
+  }
+}
+
+fn energy(s: System) -> Float {
+  var e = 0.0
+  let n = s.mass.len()
+  var i = 0
+  while i < n {
+    let vx = s.vx.at(i)
+    let vy = s.vy.at(i)
+    let vz = s.vz.at(i)
+    e = e + (vx * vx + vy * vy + vz * vz) * s.mass.at(i) / 2.0
+    var j = i + 1
+    while j < n {
+      let dx = s.x.at(i) - s.x.at(j)
+      let dy = s.y.at(i) - s.y.at(j)
+      let dz = s.z.at(i) - s.z.at(j)
+      e = e - s.mass.at(i) * s.mass.at(j) / (dx * dx + dy * dy + dz * dz).sqrt()
+      j = j + 1
+    }
+    i = i + 1
+  }
+  e
+}
+
+// `steps` steps of `dt`.
+fn advance(s: System, dt: Float, steps: Int) -> System {
+  var x = s.x
+  var y = s.y
+  var z = s.z
+  var vx = s.vx
+  var vy = s.vy
+  var vz = s.vz
+  let mass = s.mass
+  let n = mass.len()
+  var step = 0
+  while step < steps {
+    var i = 0
+    while i < n {
+      var j = i + 1
+      while j < n {
+        let dx = x.at(i) - x.at(j)
+        let dy = y.at(i) - y.at(j)
+        let dz = z.at(i) - z.at(j)
+        let d2 = dx * dx + dy * dy + dz * dz
+        let mag = dt / (d2 * d2.sqrt())
+        let mj = mass.at(j) * mag
+        vx = vx.set(i, vx.at(i) - dx * mj)
+        vy = vy.set(i, vy.at(i) - dy * mj)
+        vz = vz.set(i, vz.at(i) - dz * mj)
+        let mi = mass.at(i) * mag
+        vx = vx.set(j, vx.at(j) + dx * mi)
+        vy = vy.set(j, vy.at(j) + dy * mi)
+        vz = vz.set(j, vz.at(j) + dz * mi)
+        j = j + 1
+      }
+      x = x.set(i, x.at(i) + dt * vx.at(i))
+      y = y.set(i, y.at(i) + dt * vy.at(i))
+      z = z.set(i, z.at(i) + dt * vz.at(i))
+      i = i + 1
+    }
+    step = step + 1
+  }
+  System { x: x, y: y, z: z, vx: vx, vy: vy, vz: vz, mass: mass }
+}
+
+// `x` with 9 decimals, as C's `%.9f` writes it.
+fn decimals9(x: Float) -> String {
+  let scaled = (x.abs() * 1000000000.0).round().to_int()
+  let whole = scaled / 1000000000
+  let part = (scaled % 1000000000 + 1000000000).to_string()
+  let sign = if x < 0.0 && scaled != 0 { "-" } else { "" }
+  "${sign}${whole}.${part.substring(1, part.len())}"
+}
+
+pub fn main() with Stdio, Env {
+  let given = args()
+  let steps = if given.len() > 0 { given.at(0).to_int().unwrap_or(1000) } else { 1000 }
+  var s = offset_momentum(start())
+  print(decimals9(energy(s)))
+  s = advance(s, 0.01, steps)
+  print(decimals9(energy(s)))
+}

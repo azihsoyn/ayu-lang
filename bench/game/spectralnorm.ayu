@@ -1,0 +1,94 @@
+// spectral-norm from The Computer Language Benchmarks Game
+// (https://benchmarksgame-team.pages.debian.net/benchmarksgame/description/spectralnorm.html):
+// the spectral norm of an infinite matrix A, whose entry at (i, j) is
+// 1 / ((i + j) * (i + j + 1) / 2 + i + 1), by the power method on A^T A for n
+// rows (5,500 in its measurements), printed with 9 decimals. The rows of each
+// product are shared among `PARTS` tasks, as the Benchmarks Game's fastest
+// programs share them among the cores; greent runs the tasks on them.
+
+fn a(i: Int, j: Int) -> Float = 1.0 / ((i + j) * (i + j + 1) / 2 + i + 1).to_float()
+
+// How many tasks each product is cut into.
+fn parts() -> Int = 16
+
+// Rows `from` to `to` of A times `v`, or of A transposed times `v`.
+fn rows(v: Array[Float], from: Int, to: Int, transposed: Bool) -> Array[Float] {
+  let n = v.len()
+  var out: Array[Float] = Array.with_capacity(to - from)
+  var i = from
+  while i < to {
+    var sum = 0.0
+    var j = 0
+    if transposed {
+      while j < n {
+        sum = sum + a(j, i) * v.at(j)
+        j = j + 1
+      }
+    } else {
+      while j < n {
+        sum = sum + a(i, j) * v.at(j)
+        j = j + 1
+      }
+    }
+    out = out.push(sum)
+    i = i + 1
+  }
+  out
+}
+
+// A (or A transposed) times `v`, its rows shared among tasks.
+fn times(v: Array[Float], transposed: Bool) -> Array[Float] with Spawn {
+  let n = v.len()
+  var tasks: Array[Task[Array[Float]]] = []
+  var k = 0
+  while k < parts() {
+    tasks = tasks.push(spawn rows(v, n * k / parts(), n * (k + 1) / parts(), transposed))
+    k = k + 1
+  }
+  var out: Array[Float] = Array.with_capacity(n)
+  for t in tasks {
+    for x in t.join().unwrap_or([]) {
+      out = out.push(x)
+    }
+  }
+  out
+}
+
+fn times_both(v: Array[Float]) -> Array[Float] with Spawn = times(times(v, false), true)
+
+fn dot(x: Array[Float], y: Array[Float]) -> Float {
+  var sum = 0.0
+  var i = 0
+  while i < x.len() {
+    sum = sum + x.at(i) * y.at(i)
+    i = i + 1
+  }
+  sum
+}
+
+fn spectral_norm(n: Int) -> Float with Spawn {
+  var u = Array.filled(n, 1.0)
+  var v = Array.filled(n, 0.0)
+  var k = 0
+  while k < 10 {
+    v = times_both(u)
+    u = times_both(v)
+    k = k + 1
+  }
+  (dot(u, v) / dot(v, v)).sqrt()
+}
+
+// `x` with 9 decimals, as C's `%.9f` writes it.
+fn decimals9(x: Float) -> String {
+  let scaled = (x.abs() * 1000000000.0).round().to_int()
+  let whole = scaled / 1000000000
+  let part = (scaled % 1000000000 + 1000000000).to_string()
+  let sign = if x < 0.0 && scaled != 0 { "-" } else { "" }
+  "${sign}${whole}.${part.substring(1, part.len())}"
+}
+
+pub fn main() with Stdio, Env, Spawn {
+  let given = args()
+  let n = if given.len() > 0 { given.at(0).to_int().unwrap_or(100) } else { 100 }
+  print(decimals9(spectral_norm(n)))
+}

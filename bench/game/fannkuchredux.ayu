@@ -1,0 +1,156 @@
+// fannkuch-redux from The Computer Language Benchmarks Game
+// (https://benchmarksgame-team.pages.debian.net/benchmarksgame/description/fannkuchredux.html):
+// for every permutation of 1..n (12 in its measurements), the flips of the
+// first k elements, k being the first element, until it is 1. It prints a
+// checksum of the flips (added for even permutations, taken away for odd
+// ones) and the most flips any permutation took.
+//
+// The algorithm is that of the Benchmarks Game's Go program
+// (fannkuchredux.go, contributed by Oleg Mazurov, BSD 3-clause:
+// https://salsa.debian.org/benchmarksgame-team/benchmarksgame): the
+// permutations in the order of a counter, cut into chunks of an even size
+// that tasks take; greent runs them on the cores.
+
+// How many chunks the permutations are cut into.
+fn chunks() -> Int = 64
+
+fn factorials(n: Int) -> Array[Int] {
+  var f = Array.filled(n + 1, 1)
+  var i = 1
+  while i <= n {
+    f = f.set(i, f.at(i - 1) * i)
+    i = i + 1
+  }
+  f
+}
+
+// The checksum and the most flips of the permutations `from` to `to`
+// (`from` even) of 0..n.
+fn chunk(n: Int, from: Int, to: Int) -> (Int, Int) {
+  let fact = factorials(n)
+  var p = Array.filled(n, 0)
+  var pp = Array.filled(n, 0)
+  var count = Array.filled(n, 0)
+  var i = 0
+  while i < n {
+    p = p.set(i, i)
+    i = i + 1
+  }
+  // The permutation numbered `from`.
+  var idx = from
+  i = n - 1
+  while i > 0 {
+    let d = idx / fact.at(i)
+    count = count.set(i, d)
+    idx = idx % fact.at(i)
+    var j = 0
+    while j < n {
+      pp = pp.set(j, p.at(j))
+      j = j + 1
+    }
+    j = 0
+    while j <= i {
+      p = p.set(j, if j + d <= i { pp.at(j + d) } else { pp.at(j + d - i - 1) })
+      j = j + 1
+    }
+    i = i - 1
+  }
+  var most = 1
+  var checksum = 0
+  var sign = true
+  idx = from
+  while true {
+    let first = p.at(0)
+    if first != 0 {
+      var flips = 1
+      if p.at(first) != 0 {
+        var j = 0
+        while j < n {
+          pp = pp.set(j, p.at(j))
+          j = j + 1
+        }
+        var p0 = first
+        while true {
+          flips = flips + 1
+          var lo = 1
+          var hi = p0 - 1
+          while lo < hi {
+            let t = pp.at(lo)
+            pp = pp.set(lo, pp.at(hi))
+            pp = pp.set(hi, t)
+            lo = lo + 1
+            hi = hi - 1
+          }
+          let t = pp.at(p0)
+          pp = pp.set(p0, p0)
+          p0 = t
+          if pp.at(p0) == 0 {
+            break
+          }
+        }
+      }
+      if most < flips {
+        most = flips
+      }
+      checksum = if sign { checksum + flips } else { checksum - flips }
+    }
+    idx = idx + 1
+    if idx == to {
+      break
+    }
+    // The next permutation.
+    if sign {
+      p = p.set(0, p.at(1))
+      p = p.set(1, first)
+    } else {
+      let t = p.at(1)
+      p = p.set(1, p.at(2))
+      p = p.set(2, t)
+      var k = 2
+      var head = first
+      while true {
+        count = count.set(k, count.at(k) + 1)
+        if count.at(k) <= k {
+          break
+        }
+        count = count.set(k, 0)
+        var j = 0
+        while j <= k {
+          p = p.set(j, p.at(j + 1))
+          j = j + 1
+        }
+        p = p.set(k + 1, head)
+        head = p.at(0)
+        k = k + 1
+      }
+    }
+    sign = !sign
+  }
+  (checksum, most)
+}
+
+pub fn main() with Stdio, Env, Spawn {
+  let given = args()
+  let n = if given.len() > 0 { given.at(0).to_int().unwrap_or(7) } else { 7 }
+  let all = factorials(n).at(n)
+  var size = (all + chunks() - 1) / chunks()
+  size = size + size % 2
+  var tasks: Array[Task[(Int, Int)]] = []
+  var from = 0
+  while from < all {
+    let to = if from + size < all { from + size } else { all }
+    tasks = tasks.push(spawn chunk(n, from, to))
+    from = to
+  }
+  var checksum = 0
+  var most = 0
+  for t in tasks {
+    let (c, m) = t.join().unwrap_or((0, 0))
+    checksum = checksum + c
+    if m > most {
+      most = m
+    }
+  }
+  print("${checksum}")
+  print("Pfannkuchen(${n}) = ${most}")
+}

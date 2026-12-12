@@ -422,6 +422,30 @@ const LOG_NONE: i32 = 4;
 /// nothing the program computes depends on it, and it is not 0, so that a
 /// hash that multiplies by it does not lose its input.
 pub const DEFAULT_HASH_SEED: i64 = 0x2545_f491_4f6c_dd1d;
+/// The module's function types, each written once: functions of the same
+/// signature share one.
+#[derive(Default)]
+struct FuncTypes {
+    section: TypeSection,
+    index: HashMap<(Vec<ValType>, Vec<ValType>), u32>,
+}
+
+impl FuncTypes {
+    /// The index of the type taking `params` and giving `results`.
+    fn func(&mut self, params: Vec<ValType>, results: Vec<ValType>) -> u32 {
+        let next = self.section.len();
+        *self
+            .index
+            .entry((params, results))
+            .or_insert_with_key(|(p, r)| {
+                self.section
+                    .ty()
+                    .function(p.iter().copied(), r.iter().copied());
+                next
+            })
+    }
+}
+
 /// The import module of the trace points. It is not a capability: trace points
 /// only observe (SPEC §12.7).
 pub const TRACE_MODULE: &str = "ayu:trace";
@@ -618,7 +642,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         .filter(|b| used(*b) || (*b == Builtin::ClockPassed && used(Builtin::ClockDeadline)))
         .collect();
 
-    let mut types = TypeSection::new();
+    let mut types = FuncTypes::default();
     let mut imports = ImportSection::new();
     let mut functions = FunctionSection::new();
     let mut memories = MemorySection::new();
@@ -627,13 +651,10 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
     let mut codes = CodeSection::new();
     let mut tags = TagSection::new();
 
-    // One type entry per function for simplicity; deduplication can come later.
     let tys = &program.types;
-    let add_type = |types: &mut TypeSection, params: &[Ty], ret: Ty| {
+    let add_type = |types: &mut FuncTypes, params: &[Ty], ret: Ty| {
         let params: Vec<ValType> = params.iter().filter_map(|t| val_type(tys, *t)).collect();
-        let index = types.len();
-        types.ty().function(params, val_type(tys, ret));
-        index
+        types.func(params, val_type(tys, ret).into_iter().collect())
     };
 
     for b in &used_builtins {
@@ -935,8 +956,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         for (slots, ty) in ub_blocks.iter_mut().enumerate() {
             let mut results = vec![ValType::I32];
             results.resize(1 + slots, ValType::I64);
-            *ty = types.len();
-            types.ty().function([], results);
+            *ty = types.func(Vec::new(), results);
         }
     }
     // Which code each function is (`owners::unit`), when the program has a
@@ -1091,9 +1111,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             let params: Vec<ValType> = f.params.iter().filter_map(|t| val_type(tys, *t)).collect();
             let mut results = vec![ValType::I32];
             results.resize(1 + slots, ValType::I64);
-            let index = types.len();
-            types.ty().function(params, results);
-            index
+            types.func(params, results)
         } else {
             add_type(&mut types, &f.params, f.ret)
         };
@@ -1390,8 +1408,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
     }
 
     // fn alloc(size: i32) -> i32
-    let alloc_ty = types.len();
-    types.ty().function([ValType::I32], [ValType::I32]);
+    let alloc_ty = types.func(vec![ValType::I32], vec![ValType::I32]);
     functions.function(alloc_ty);
     codes.function(&if threaded {
         shared_alloc_function(alloc_index, strings.heap_start, bench)
@@ -1829,7 +1846,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
     exports.export("ayu_fail_right", ExportKind::Global, FAIL_VALUES[1]);
 
     let mut module = Module::new();
-    module.section(&types);
+    module.section(&types.section);
     if !imports.is_empty() {
         module.section(&imports);
     }

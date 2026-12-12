@@ -119,9 +119,9 @@ pub fn view(t: Tour) -> html.Html[Msg] {
 pub fn main() -> html.App[Tour, Msg] with Dom = html.program((start(), []), update, view).js(Heard)
 
 fn three() -> Array[Lesson] = [
-  Lesson { title: "Hello, Ayu", page: "01-hello" },
-  Lesson { title: "Values", page: "02-values" },
-  Lesson { title: "Types", page: "03-types" },
+  Lesson { title: "Hello, Ayu", page: "01-hello" }
+  Lesson { title: "Values", page: "02-values" }
+  Lesson { title: "Types", page: "03-types" }
 ]
 
 fn opened(page: String, done: Array[String]) -> Tour = update(start(), Heard(Opened(lessons: three(), page, runs: true, done))).0

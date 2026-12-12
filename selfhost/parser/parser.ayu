@@ -182,12 +182,39 @@ fn skip_semis(c: Cx, i: Int) -> Int {
 }
 
 // Skips separators (new lines, `;` and `,`) between elements in braces.
-fn skip_separators(c: Cx, i: Int) -> Int {
+// Line ends and `,` between the elements of a list in `{ }`: any number,
+// but never `,,`.
+fn skip_separators(c: Cx, i: Int) -> Result[Int, ParseError] {
   var j = i
   while semi(c, j) || punct(c, j, ",") {
+    if punct(c, j, ",") && punct(c, j + 1, ",") {
+      return fail(span(c, j + 1), double_comma())
+    }
     j = j + 1
   }
-  j
+  Ok(j)
+}
+
+fn double_comma() -> String = "`,,` leaves an element out: one `,` goes between two elements"
+
+// After an element of a list in `( )` or `[ ]`: whether another may follow,
+// and where. A `,`, a line end or both separate two elements, the list may
+// end after one, and `,,` is an error. A `;` written out is none.
+fn more(c: Cx, i: Int, close: String) -> Result[(Bool, Int), ParseError] {
+  var j = i
+  var separated = false
+  while semi(c, j) && c.ts.at(j).start == c.ts.at(j).end {
+    j = j + 1
+    separated = true
+  }
+  if punct(c, j, ",") {
+    if punct(c, j + 1, ",") {
+      return fail(span(c, j + 1), double_comma())
+    }
+    j = j + 1
+    separated = true
+  }
+  Ok((separated && !punct(c, j, close), j))
 }
 
 fn fail[T](s: Span, message: String) -> Result[T, ParseError] =
@@ -500,13 +527,11 @@ fn parse_tokens(ts: Array[lexer.Token], src: String) -> Result[Program, ParseErr
       let (name, k) = lower(c, j, "the name of an experimental feature, such as `markup`")?
       experimental = experimental.push((name, s))
       j = k
-      if !punct(c, j, ",") || punct(c, j + 1, ")") {
-        if punct(c, j, ",") {
-          j = j + 1
-        }
+      let (again, k_sep) = more(c, j, ")")?
+      j = k_sep
+      if !again {
         break
       }
-      j = j + 1
     }
     j = expect(c, j, ")", "')'")?
     i = skip_semis(c, j)
@@ -573,8 +598,8 @@ fn import_decl(c: Cx, i: Int) -> Result[(Import, Int), ParseError] {
   })
   if path == "" || path.starts_with("/") || bad_segment.is_some() {
     return fail(
-      s,
-      "${quote(path)} is not a package path: use the package's directory, relative to the project, as in \"util/text\"",
+      s
+      "${quote(path)} is not a package path: use the package's directory, relative to the project, as in \"util/text\""
     )
   }
   var j = i + 2
@@ -587,16 +612,16 @@ fn import_decl(c: Cx, i: Int) -> Result[(Import, Int), ParseError] {
     let last = segments.reverse().get(0).unwrap_or(path)
     if !package_name(last) {
       return fail(
-        s,
-        "'${last}' cannot be used as a name; give the package one with `as`, as in `import ${quote(path)} as name`",
+        s
+        "'${last}' cannot be used as a name; give the package one with `as`, as in `import ${quote(path)} as name`"
       )
     }
     alias = last
   }
   match c.packages.get(alias) {
     Some(other) => fail(
-      s,
-      "'${alias}' already names the package ${quote(other)}; give one of them another name with `as`",
+      s
+      "'${alias}' already names the package ${quote(other)}; give one of them another name with `as`"
     ),
     None => Ok((Import { path: path, alias: alias, span: s }, j)),
   }
@@ -659,9 +684,9 @@ fn attributes(c: Cx, i: Int) -> Result[(List[Attribute], Int), ParseError] {
         return fail(arg_span, "'${arg}' is given twice in `@${name}`")
       }
       args = args.push(AttrArg { name: arg, value: value, span: arg_span })
-      if punct(c, j, ",") {
-        j = j + 1
-      } else {
+      let (again, k_sep) = more(c, j, ")")?
+      j = k_sep
+      if !again {
         break
       }
     }
@@ -1024,9 +1049,9 @@ fn fn_generics(c: Cx, i: Int) -> Result[(List[String], List[List[TraitRef]], Lis
         }
         types = types.push(n)
       }
-      if punct(c, j, ",") {
-        j = j + 1
-      } else {
+      let (again, k_sep) = more(c, j, "]")?
+      j = k_sep
+      if !again {
         break
       }
     }
@@ -1055,9 +1080,9 @@ fn trait_ref(c: Cx, i: Int) -> Result[(TraitRef, Int), ParseError] {
       let (t, k2) = ty(c, m)?
       args = args.push(t)
       m = k2
-      if punct(c, m, ",") {
-        m = m + 1
-      } else {
+      let (again, k_sep) = more(c, m, "]")?
+      m = k_sep
+      if !again {
         break
       }
     }
@@ -1106,11 +1131,11 @@ fn fn_decl(c: Cx, i: Int, self_ty: Option[TypeExpr], in_trait: Bool, module: Opt
     }
     if own_self.is_some() {
       params = params.push(Param { name: "self", ty: own_self.unwrap_or(TUnit(ps)), span: ps, labelled: false })
-      if punct(c, j + 1, ",") {
-        j = j + 2
+      let (again, k_sep) = more(c, j + 1, ")")?
+      j = k_sep
+      if again {
         continue
       }
-      j = j + 1
       break
     }
     if punct(c, j, "*") {
@@ -1151,9 +1176,9 @@ fn fn_decl(c: Cx, i: Int, self_ty: Option[TypeExpr], in_trait: Bool, module: Opt
       j = k4
     }
     params = params.push(Param { name: pname, ty: t, span: ps, labelled: labelled })
-    if punct(c, j, ",") {
-      j = j + 1
-    } else {
+    let (again, k_sep) = more(c, j, ")")?
+    j = k_sep
+    if !again {
       break
     }
   }
@@ -1327,9 +1352,9 @@ fn type_params(c: Cx, i: Int) -> Result[(List[String], Int), ParseError] {
       }
       names = names.push(n)
       j = k
-      if punct(c, j, ",") {
-        j = j + 1
-      } else {
+      let (again, k_sep) = more(c, j, "]")?
+      j = k_sep
+      if !again {
         break
       }
     }
@@ -1362,7 +1387,7 @@ fn derives(c: Cx, i: Int) -> Result[(List[Name], Int), ParseError] {
 // After a field or a variant: the separator, or the `}` that ends them.
 fn element_end(c: Cx, i: Int) -> Result[Int, ParseError] =
   if ends_element(c, i) {
-    Ok(skip_separators(c, i))
+    skip_separators(c, i)
   } else {
     unexpected(c, i, "',' or a new line")
   }
@@ -1388,7 +1413,7 @@ fn struct_decl(c: Cx, i: Int, public: Bool, attrs: List[Attribute]) -> Result[(S
   let (derived, k2) = derives(c, k1)?
   let place = PType(name, derives_json(derived), derives_xml(derived))
   check_places(attrs, place)?
-  var j = skip_separators(c, expect(c, k2, "{", "'{'")?)
+  var j = skip_separators(c, expect(c, k2, "{", "'{'")?)?
   var fields: Array[Field] = Array.new()
   while !punct(c, j, "}") {
     let (written, at_attrs_end) = attributes(c, j)?
@@ -1570,9 +1595,9 @@ fn derived_part(c: Cx, i: Int) -> Result[(DerivedPart, Int), ParseError] {
       let (t, k) = ty(c, j)?
       args = args.push(t)
       j = k
-      if punct(c, j, ",") {
-        j = j + 1
-      } else {
+      let (again, k_sep) = more(c, j, "]")?
+      j = k_sep
+      if !again {
         break
       }
     }
@@ -1606,9 +1631,9 @@ fn derived_part(c: Cx, i: Int) -> Result[(DerivedPart, Int), ParseError] {
         j = k2
       }
       names = names.push(Picked { name: Name { text: field, span: at }, rename: rename })
-      if punct(c, j, ",") {
-        j = j + 1
-      } else {
+      let (again, k_sep) = more(c, j, ")")?
+      j = k_sep
+      if !again {
         break
       }
     }
@@ -1656,7 +1681,7 @@ fn enum_decl(c: Cx, i: Int, public: Bool, attrs: List[Attribute]) -> Result[(Enu
   let (derived, k2) = derives(c, k1)?
   let place = PType(name, derives_json(derived), derives_xml(derived))
   check_places(attrs, place)?
-  var j = skip_separators(c, expect(c, k2, "{", "'{'")?)
+  var j = skip_separators(c, expect(c, k2, "{", "'{'")?)?
   var variants: Array[Variant] = Array.new()
   while !punct(c, j, "}") {
     let (variant_attrs, at_name) = attributes(c, j)?
@@ -1678,9 +1703,9 @@ fn enum_decl(c: Cx, i: Int, public: Bool, attrs: List[Attribute]) -> Result[(Enu
         let (t, k4) = ty(c, j)?
         fields = fields.push((fname, t))
         j = k4
-        if punct(c, j, ",") {
-          j = j + 1
-        } else {
+        let (again, k_sep) = more(c, j, ")")?
+        j = k_sep
+        if !again {
           break
         }
       }
@@ -1739,7 +1764,7 @@ fn trait_decl(c: Cx, i: Int, public: Bool) -> Result[(TraitDecl, Int), ParseErro
   // What each method's `Self` is bounded by: this trait, with its own type
   // parameters as the arguments.
   let bound = TraitRef { name: name, args: generics.map(fn(g: String) -> TypeExpr { TNamed(g, Nil, ns) }), span: ns }
-  var j = skip_separators(c, expect(c, k1, "{", "'{'")?)
+  var j = skip_separators(c, expect(c, k1, "{", "'{'")?)?
   var methods: Array[FnDecl] = Array.new()
   while !punct(c, j, "}") {
     let (attrs, at_fn) = attributes(c, j)?
@@ -1763,7 +1788,7 @@ fn trait_decl(c: Cx, i: Int, public: Bool) -> Result[(TraitDecl, Int), ParseErro
     }
     let unbounded = generics.map(fn(_g: String) -> List[TraitRef] { Nil })
     methods = methods.push(method(f, owner, "${name}.${f.name}", Cons("Self", generics), Cons([bound].to_list(), unbounded), Nil))
-    j = skip_separators(c, k)
+    j = skip_separators(c, k)?
   }
   Ok((TraitDecl { name: name, generics: generics, public: public, package: "", methods: methods.to_list(), span: s }, j + 1))
 }
@@ -1793,7 +1818,7 @@ fn impl_decl(c: Cx, i: Int) -> Result[(List[Item], Int), ParseError] {
     TUnit(_) => "()",
     other => return fail(type_span(other), "methods can be defined for named types and () only"),
   }
-  j = skip_separators(c, expect(c, j, "{", "'{'")?)
+  j = skip_separators(c, expect(c, j, "{", "'{'")?)?
   let header = ImplDecl { generics: generics, effect_params: effects, bounds: bounds, trait_ref: trait_ref, self_ty: self_ty, package: "", span: s }
   var items: Array[Item] = [ImplItem(header)]
   while !punct(c, j, "}") {
@@ -1810,7 +1835,7 @@ fn impl_decl(c: Cx, i: Int) -> Result[(List[Item], Int), ParseError] {
       impl_span: s,
     }
     items = items.push(FnItem(method(f, owner, "${type_name}.${f.name}", generics, bounds, effects)))
-    j = skip_separators(c, k)
+    j = skip_separators(c, k)?
   }
   Ok((items.to_list(), j + 1))
 }
@@ -1835,13 +1860,15 @@ fn ty(c0: Cx, i: Int) -> Result[(TypeExpr, Int), ParseError] {
     let (first, j0) = ty(c, i + 1)?
     var items: Array[TypeExpr] = Array.new().push(first)
     var j = j0
-    while punct(c, j, ",") && !punct(c, j + 1, ")") {
-      let (t, k) = ty(c, j + 1)?
+    while true {
+      let (again, k_sep) = more(c, j, ")")?
+      j = k_sep
+      if !again {
+        break
+      }
+      let (t, k) = ty(c, j)?
       items = items.push(t)
       j = k
-    }
-    if punct(c, j, ",") {
-      j = j + 1
     }
     j = expect(c, j, ")", "')'")?
     if items.len() == 1 {
@@ -1857,9 +1884,9 @@ fn ty(c0: Cx, i: Int) -> Result[(TypeExpr, Int), ParseError] {
       let (t, k) = ty(c, j)?
       params = params.push(t)
       j = k
-      if punct(c, j, ",") {
-        j = j + 1
-      } else {
+      let (again, k_sep) = more(c, j, ")")?
+      j = k_sep
+      if !again {
         break
       }
     }
@@ -1909,9 +1936,9 @@ fn ty(c0: Cx, i: Int) -> Result[(TypeExpr, Int), ParseError] {
       }
       args = args.push(t)
       j = k
-      if punct(c, j, ",") {
-        j = j + 1
-      } else {
+      let (again, k_sep) = more(c, j, "]")?
+      j = k_sep
+      if !again {
         break
       }
     }
@@ -2273,9 +2300,9 @@ fn call_args(c: Cx, i: Int) -> Result[(List[Expr], Int), ParseError] {
     }
     args = args.push(e)
     j = k
-    if punct(c, j, ",") {
-      j = j + 1
-    } else {
+    let (again, k_sep) = more(c, j, ")")?
+    j = k_sep
+    if !again {
       break
     }
   }
@@ -2475,9 +2502,9 @@ fn lambda(c: Cx, i: Int) -> Result[(ExprKind, Int), ParseError] {
       j = k2
     }
     params = params.push(LambdaParam { name: name, ty: t, span: ps })
-    if punct(c, j, ",") {
-      j = j + 1
-    } else {
+    let (again, k_sep) = more(c, j, ")")?
+    j = k_sep
+    if !again {
       break
     }
   }
@@ -2570,13 +2597,15 @@ fn paren(c: Cx, i: Int) -> Result[(Expr, Int), ParseError] {
   let (first, j0) = expr(c, i + 1, false)?
   var items: Array[Expr] = Array.new().push(first)
   var j = j0
-  while punct(c, j, ",") && !punct(c, j + 1, ")") {
-    let (e, k) = expr(c, j + 1, false)?
+  while true {
+    let (again, k_sep) = more(c, j, ")")?
+    j = k_sep
+    if !again {
+      break
+    }
+    let (e, k) = expr(c, j, false)?
     items = items.push(e)
     j = k
-  }
-  if punct(c, j, ",") {
-    j = j + 1
   }
   j = expect(c, j, ")", "')'")?
   if items.len() == 1 {
@@ -2596,9 +2625,9 @@ fn list_lit(c: Cx, i: Int) -> Result[(Expr, Int), ParseError] {
     let (e, k) = expr(c, j, false)?
     items = items.push(e)
     j = k
-    if punct(c, j, ",") {
-      j = j + 1
-    } else {
+    let (again, k_sep) = more(c, j, "]")?
+    j = k_sep
+    if !again {
       break
     }
   }
@@ -2608,7 +2637,7 @@ fn list_lit(c: Cx, i: Int) -> Result[(Expr, Int), ParseError] {
 
 // `Name { field: value, ... }`, at the `{`.
 fn struct_lit(c: Cx, i: Int, name: String) -> Result[(ExprKind, Int), ParseError] {
-  var j = skip_separators(c, expect(c, i, "{", "'{'")?)
+  var j = skip_separators(c, expect(c, i, "{", "'{'")?)?
   var fields: Array[FieldInit] = Array.new()
   while !punct(c, j, "}") {
     let fs = span(c, j)
@@ -2625,7 +2654,7 @@ fn struct_lit(c: Cx, i: Int, name: String) -> Result[(ExprKind, Int), ParseError
     if !ends_element(c, j) {
       return unexpected(c, j, "',' or '}'")
     }
-    j = skip_separators(c, j)
+    j = skip_separators(c, j)?
   }
   Ok((EStruct(name, fields.to_list()), j + 1))
 }
@@ -2720,7 +2749,7 @@ fn while_loop(c: Cx, i: Int) -> Result[(ExprKind, Int), ParseError] {
 // The arms of `select { v = ch.recv() => body, ch.closed() => body,
 // cancelled() => body, else => body }`, at the `{`.
 fn select_arms(c: Cx, i: Int) -> Result[(ExprKind, Int), ParseError] {
-  var j = skip_separators(c, expect(c, i, "{", "'{'")?)
+  var j = skip_separators(c, expect(c, i, "{", "'{'")?)?
   var arms: Array[SelectArm] = Array.new()
   var default: Option[Expr] = None
   var cancelled: Option[Expr] = None
@@ -2746,8 +2775,8 @@ fn select_arms(c: Cx, i: Int) -> Result[(ExprKind, Int), ParseError] {
         EMethod(obj, m, Nil) if m == "closed" && bind.is_none() => Some((obj, true)),
         ECall(f, Nil) if f == "cancelled" && bind.is_none() => None,
         _ => return fail(
-          s,
-          "a select arm waits for a value or the end of a channel: `v = ch.recv() => ...`, `ch.recv() => ...` or `ch.closed() => ...` (or `cancelled() => ...`, `else => ...`)",
+          s
+          "a select arm waits for a value or the end of a channel: `v = ch.recv() => ...`, `ch.recv() => ...` or `ch.closed() => ...` (or `cancelled() => ...`, `else => ...`)"
         ),
       }
       let k2 = expect(c, k, "=>", "'=>'")?
@@ -2770,7 +2799,7 @@ fn select_arms(c: Cx, i: Int) -> Result[(ExprKind, Int), ParseError] {
     if !ends_element(c, j) {
       return unexpected(c, j, "',' or a new line")
     }
-    j = skip_separators(c, j)
+    j = skip_separators(c, j)?
   }
   Ok((ESelect(arms.to_list(), default, cancelled), j + 1))
 }
@@ -2970,7 +2999,7 @@ fn check_labels(callee: String, params: List[(String, Bool)], args: List[Expr], 
 
 // The arms of a `match`, at the `{`.
 fn match_arms(c: Cx, i: Int) -> Result[(List[Arm], Int), ParseError] {
-  var j = skip_separators(c, expect(c, i, "{", "'{'")?)
+  var j = skip_separators(c, expect(c, i, "{", "'{'")?)?
   var arms: Array[Arm] = Array.new()
   while !punct(c, j, "}") {
     let s = span(c, j)
@@ -2991,7 +3020,7 @@ fn match_arms(c: Cx, i: Int) -> Result[(List[Arm], Int), ParseError] {
     if !ends_element(c, j) {
       return unexpected(c, j, "',' or a new line")
     }
-    j = skip_separators(c, j)
+    j = skip_separators(c, j)?
   }
   Ok((arms.to_list(), j + 1))
 }
@@ -3196,7 +3225,7 @@ fn markup_for(c: Cx, i: Int) -> Result[(Expr, Int), ParseError] {
 fn markup_match(c: Cx, i: Int) -> Result[(Expr, Int), ParseError] {
   let s = span(c, i)
   let (value, j0) = expr(c, i, true)?
-  var j = skip_separators(c, expect(c, j0, "{", "'{'")?)
+  var j = skip_separators(c, expect(c, j0, "{", "'{'")?)?
   var arms: Array[Arm] = Array.new()
   while !punct(c, j, "}") {
     let a = span(c, j)
@@ -3224,7 +3253,7 @@ fn markup_match(c: Cx, i: Int) -> Result[(Expr, Int), ParseError] {
     if !ends_element(c, j) {
       return unexpected(c, j, "',' or a new line")
     }
-    j = skip_separators(c, j)
+    j = skip_separators(c, j)?
   }
   Ok((ex(EMatch(value, arms.to_list()), s), j + 1))
 }
@@ -3326,13 +3355,15 @@ fn pattern(c0: Cx, i: Int) -> Result[(Pattern, Int), ParseError] {
       let (first, j0) = pattern(c, i + 1)?
       var items: Array[Pattern] = Array.new().push(first)
       var j = j0
-      while punct(c, j, ",") && !punct(c, j + 1, ")") {
-        let (p2, k) = pattern(c, j + 1)?
+      while true {
+        let (again, k_sep) = more(c, j, ")")?
+        j = k_sep
+        if !again {
+          break
+        }
+        let (p2, k) = pattern(c, j)?
         items = items.push(p2)
         j = k
-      }
-      if punct(c, j, ",") {
-        j = j + 1
       }
       j = expect(c, j, ")", "')'")?
       if items.len() == 1 {
@@ -3375,10 +3406,11 @@ fn pattern(c0: Cx, i: Int) -> Result[(Pattern, Int), ParseError] {
           }
           j = k
         }
-        if !punct(c, j, ",") {
+        let (again, k_sep) = more(c, j, "]")?
+        j = k_sep
+        if !again {
           break
         }
-        j = j + 1
       }
       j = expect(c, j, "]", "']'")?
       done(PSeq(front.to_list(), rest, back.to_list()), j)
@@ -3407,9 +3439,9 @@ fn ctor_pattern(c: Cx, i: Int, name: String) -> Result[(PatternKind, Int), Parse
     }
     subs = subs.push(p)
     j = k
-    if punct(c, j, ",") {
-      j = j + 1
-    } else {
+    let (again, k_sep) = more(c, j, ")")?
+    j = k_sep
+    if !again {
       break
     }
   }
@@ -3420,7 +3452,7 @@ fn ctor_pattern(c: Cx, i: Int, name: String) -> Result[(PatternKind, Int), Parse
 // `Name { a, b: p }`, at the `{`: a struct's fields, each written alone
 // (bound to a variable of its name) or with a pattern after a `:`.
 fn struct_pattern(c: Cx, i: Int, name: String) -> Result[(PatternKind, Int), ParseError] {
-  var j = skip_separators(c, expect(c, i, "{", "'{'")?)
+  var j = skip_separators(c, expect(c, i, "{", "'{'")?)?
   var fields: Array[FieldPat] = Array.new()
   while !punct(c, j, "}") {
     if punct(c, j, "..") {
@@ -3441,7 +3473,7 @@ fn struct_pattern(c: Cx, i: Int, name: String) -> Result[(PatternKind, Int), Par
     if !ends_element(c, j) {
       return unexpected(c, j, "',' or '}'")
     }
-    j = skip_separators(c, j)
+    j = skip_separators(c, j)?
   }
   Ok((PStruct(name, fields.to_list()), j + 1))
 }

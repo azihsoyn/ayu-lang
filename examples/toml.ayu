@@ -28,26 +28,26 @@ struct Build derives Eq, Show, Json {
 
 fn manifest() -> String =
   [
-    "# A package.",
-    "name = \"reel\"",
-    "version = \"1.10\"",
-    "keywords = [",
-    "  \"fishing\",",
-    "  \"line\",   # a comma may follow the last",
-    "]",
-    "",
-    "[build]",
-    "jobs = 4",
-    "release = true",
-    "ratio = 0.5",
-    "",
-    "[[authors]]",
-    "name = \"Ayu\"",
-    "since = 2026-12-06",
-    "",
-    "[[authors]]",
-    "name = \"Koi\"",
-    "since = 2027-01-01",
+    "# A package."
+    "name = \"reel\""
+    "version = \"1.10\""
+    "keywords = ["
+    "  \"fishing\","
+    "  \"line\",   # a comma may follow the last"
+    "]"
+    ""
+    "[build]"
+    "jobs = 4"
+    "release = true"
+    "ratio = 0.5"
+    ""
+    "[[authors]]"
+    "name = \"Ayu\""
+    "since = 2026-12-06"
+    ""
+    "[[authors]]"
+    "name = \"Koi\""
+    "since = 2027-01-01"
   ].join("\n")
 
 pub fn main() with Stdio {
@@ -104,23 +104,23 @@ test "a type is written as TOML, and read back as itself" {
   // The values of a table come before the tables in it, and a field that
   // is `None` is left out: TOML has no null.
   assert_eq(text, [
-    "name = \"reel\"",
-    "version = \"1.10\"",
-    "keywords = [\"fishing\", \"line\"]",
-    "",
-    "[[authors]]",
-    "name = \"Ayu\"",
-    "since = \"2026-12-06\"",
-    "",
-    "[[authors]]",
-    "name = \"Koi\"",
-    "since = \"2027-01-01\"",
-    "",
-    "[build]",
-    "jobs = 4",
-    "release = true",
-    "ratio = 0.5",
-    "",
+    "name = \"reel\""
+    "version = \"1.10\""
+    "keywords = [\"fishing\", \"line\"]"
+    ""
+    "[[authors]]"
+    "name = \"Ayu\""
+    "since = \"2026-12-06\""
+    ""
+    "[[authors]]"
+    "name = \"Koi\""
+    "since = \"2027-01-01\""
+    ""
+    "[build]"
+    "jobs = 4"
+    "release = true"
+    "ratio = 0.5"
+    ""
   ].join("\n"))
   assert_eq(toml.read(text), Ok(p))
 }
@@ -140,11 +140,11 @@ test "what writing TOML did to other readers" {
   // date; a key is as it is only if it is letters, digits, `_` and `-`.
   for s in ["", " ", "no", "true", "1", "1.10", "007", "inf", "nan", "2026-12-06", "12:30:00", "a = b", "[a]", "[[a]]", "#a", "a.b", "\"a\"", "'a'", "\"\"\"", "'''", "a\\", "\\u0041"] {
     assert(there_and_back(json.Object([
-      ("k", json.String(s)),
-      (s, json.Int(1)),
-      ("l", json.Array([json.String(s)])),
-      ("t", json.Object([(s, json.Object([("x", json.String(s))]))])),
-      ("each", json.Array([json.Object([(s, json.Int(1))])])),
+      ("k", json.String(s))
+      (s, json.Int(1))
+      ("l", json.Array([json.String(s)]))
+      ("t", json.Object([(s, json.Object([("x", json.String(s))]))]))
+      ("each", json.Array([json.Object([(s, json.Int(1))])]))
     ])))
   }
   // A dot in a key is in the key, not a table in a table.
@@ -160,12 +160,12 @@ test "what writing TOML did to other readers" {
   assert_eq(written(json.Object([("db", json.Object([("port", json.Int(1))])), ("name", json.String("x"))])), "name = \"x\"\n\n[db]\nport = 1\n")
   assert(there_and_back(json.Object([
     ("each", json.Array([
-      json.Object([("in", json.Object([("x", json.Int(1))])), ("n", json.Int(1)), ("more", json.Array([json.Object([]), json.Object([])]))]),
-      json.Object([("n", json.Int(2))]),
-    ])),
-    ("mixed", json.Array([json.Int(1), json.Object([("a", json.Array([])), ("b", json.Object([]))])])),
-    ("empty", json.Object([])),
-    ("deep", json.Object([("er", json.Object([("x", json.Int(1))]))])),
+      json.Object([("in", json.Object([("x", json.Int(1))])), ("n", json.Int(1)), ("more", json.Array([json.Object([]), json.Object([])]))])
+      json.Object([("n", json.Int(2))])
+    ]))
+    ("mixed", json.Array([json.Int(1), json.Object([("a", json.Array([])), ("b", json.Object([]))])]))
+    ("empty", json.Object([]))
+    ("deep", json.Object([("er", json.Object([("x", json.Int(1))]))]))
   ])))
   // What TOML cannot say is an error that says where, not something else:
   // no null in a list, and not a list or a number at the top.
@@ -252,10 +252,10 @@ test "an error says where" {
 // which are `:00`.
 test "TOML 1.1" {
   let long = [
-    "point = {",
-    "  x = 1,   # across",
-    "  y = 2,   # up",
-    "}",
+    "point = {"
+    "  x = 1,   # across"
+    "  y = 2,   # up"
+    "}"
   ].join("\n")
   assert_eq(as_json(long), "{\"point\":{\"x\":1,\"y\":2}}")
   assert_eq(as_json("a = { b = 1, }"), "{\"a\":{\"b\":1}}")

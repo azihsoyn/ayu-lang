@@ -31,13 +31,13 @@ fn file(name: String, file_name: String, kind: String, data: String) -> String =
 
 fn profile() -> String =
   form([
-    field("name", "Ayu"),
-    field("age", "3"),
-    field("tags", "fish"),
-    field("tags", "river"),
-    file("avatar", "me.png", "image/png", "PNG..."),
-    file("cv", "", "application/octet-stream", ""),
-    file("photos", "a.jpg", "image/jpeg", "JPEG"),
+    field("name", "Ayu")
+    field("age", "3")
+    field("tags", "fish")
+    field("tags", "river")
+    file("avatar", "me.png", "image/png", "PNG...")
+    file("cv", "", "application/octet-stream", "")
+    file("photos", "a.jpg", "image/jpeg", "JPEG")
   ])
 
 // The parts a body gives, each as text.
@@ -117,13 +117,13 @@ test "a form is read in pieces as it comes, wherever a piece ends" with Net {
 // readers that each read another name.
 test "what other readers did" with Net {
   let names = posted(form([
-    file("avatar", "../../etc/passwd", "text/plain", "x"),
-    file("photos", "C:\\Users\\me\\a.jpg", "image/jpeg", "x"),
-    file("photos", "..", "image/jpeg", "x"),
-    file("photos", "a\u{7}b.png", "image/png", "x"),
-    field("name", "a"),
-    field("age", "1"),
-    field("tags", "x"),
+    file("avatar", "../../etc/passwd", "text/plain", "x")
+    file("photos", "C:\\Users\\me\\a.jpg", "image/jpeg", "x")
+    file("photos", "..", "image/jpeg", "x")
+    file("photos", "a\u{7}b.png", "image/png", "x")
+    field("name", "a")
+    field("age", "1")
+    field("tags", "x")
   ]))
   let read: Result[Profile, json.Error] = names.multipart()
   match read {

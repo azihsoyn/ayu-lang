@@ -111,33 +111,33 @@ test "an origin is compared whole" {
   }
   let not = [
     // Ends or starts like one that may.
-    "https://evilapp.example.com",
-    "https://app.example.com.evil.example",
-    "https://evilexample.app",
-    "https://example.app.evil.example",
+    "https://evilapp.example.com"
+    "https://app.example.com.evil.example"
+    "https://evilexample.app"
+    "https://example.app.evil.example"
     // Another scheme or port.
-    "http://app.example.com",
-    "https://app.example.com:8443",
-    "http://localhost:5174",
-    "http://localhost",
-    "http://acme.example.app",
-    "https://acme.example.app:8443",
+    "http://app.example.com"
+    "https://app.example.com:8443"
+    "http://localhost:5174"
+    "http://localhost"
+    "http://acme.example.app"
+    "https://acme.example.app:8443"
     // `*` is one label: not none, not two.
-    "https://example.app",
-    "https://.example.app",
-    "https://a.b.example.app",
+    "https://example.app"
+    "https://.example.app"
+    "https://a.b.example.app"
     // Not what a browser sends, which is lower case with no path.
-    "https://APP.example.com",
-    "https://app.example.com/",
-    "https://app.example.com.",
-    "https://evil.example/.example.app",
-    "https://evil.example#.example.app",
-    "https://evil.example?.example.app",
-    "https://user@acme.example.app",
+    "https://APP.example.com"
+    "https://app.example.com/"
+    "https://app.example.com."
+    "https://evil.example/.example.app"
+    "https://evil.example#.example.app"
+    "https://evil.example?.example.app"
+    "https://user@acme.example.app"
     // A sandboxed frame of any site.
-    "null",
-    "",
-    "*",
+    "null"
+    ""
+    "*"
   ]
   for origin in not {
     assert_eq("${origin} ${p.allows(origin)}", "${origin} false")

@@ -356,12 +356,12 @@ fn find[V](m: Map[String, V], pkg: String, name: String) -> Option[V] {
 // A written type in package `pkg`. `params` are the type parameters in scope, as
 // `TyParam(i)`; `effect_params` the capability variables.
 fn resolve_type(
-  adts: Array[AdtDef],
-  type_names: Map[String, Int],
-  pkg: String,
-  params: List[String],
-  effect_params: List[String],
-  t: parser.TypeExpr,
+  adts: Array[AdtDef]
+  type_names: Map[String, Int]
+  pkg: String
+  params: List[String]
+  effect_params: List[String]
+  t: parser.TypeExpr
 ) -> Result[Ty, TypeError] {
   let all = fn(ts: List[parser.TypeExpr]) -> Result[List[Ty], TypeError] {
     var out: Array[Ty] = Array.new()
@@ -490,36 +490,36 @@ fn type_span(t: parser.TypeExpr) -> parser.Span = match t {
 fn builtin_adts() -> Array[AdtDef] {
   let t = TyParam(0)
   [
-    AdtDef { name: "Task", params: ["T"].to_list(), kind: KTask },
-    AdtDef { name: "Chan", params: ["T"].to_list(), kind: KChan },
+    AdtDef { name: "Task", params: ["T"].to_list(), kind: KTask }
+    AdtDef { name: "Chan", params: ["T"].to_list(), kind: KChan }
     AdtDef {
       name: "Option",
       params: ["T"].to_list(),
       kind: KEnum([VariantDef { name: "None", fields: Nil }, VariantDef { name: "Some", fields: [t].to_list() }].to_list()),
-    },
-    AdtDef { name: "Listener", params: Nil, kind: KHandle },
-    AdtDef { name: "Conn", params: Nil, kind: KHandle },
+    }
+    AdtDef { name: "Listener", params: Nil, kind: KHandle }
+    AdtDef { name: "Conn", params: Nil, kind: KHandle }
     AdtDef {
       name: "Result",
       params: ["T", "E"].to_list(),
       kind: KEnum([VariantDef { name: "Ok", fields: [t].to_list() }, VariantDef { name: "Err", fields: [TyParam(1)].to_list() }].to_list()),
-    },
-    AdtDef { name: "Array", params: ["T"].to_list(), kind: KArray },
-    AdtDef { name: "Bytes", params: Nil, kind: KArray },
+    }
+    AdtDef { name: "Array", params: ["T"].to_list(), kind: KArray }
+    AdtDef { name: "Bytes", params: Nil, kind: KArray }
   ]
 }
 
 // The names a program cannot give its own function.
 fn builtin_fns() -> List[String] = [
-  "print", "eprint", "process_run", "process_take", "signal_cancel_on_stop", "signal_close", "signal_listen", "signal_next", "stdin_read", "stdin_take", "stdio_is_terminal", "listen", "listen_on", "read_bytes", "write_bytes", "accept", "tls_accept", "port", "is_open", "set_deadline", "close", "read", "write", "conn_mark", "conn_peer", "conn_unmark", "failed", "error",
-  "dom_open", "dom_attr", "dom_on",
-  "dom_text", "dom_close", "dom_commit", "dom_value", "dom_take", "dom_emit", "dom_give", "now_ns", "unique_now_ns", "monotonic_ns", "sleep", "random_bits", "secure_bits", "arg_count",
-  "env_arg", "env_lookup", "env_list", "env_take", "fs_read", "fs_write", "file_exists", "fs_list", "fs_local_zone", "fs_take", "fs_stat", "fs_chunk", "fs_range",
-  "fs_take_bytes", "fs_create", "fs_append", "fs_commit", "db_open", "db_query", "db_exec", "db_begin", "db_commit", "db_rollback",
-  "db_close", "db_take", "log_write", "trace_enable", "trace_sample", "trace_flags", "trace_ratio", "http_send", "http_take",
-  "http_range", "http_open", "http_chunk", "http_close", "http_begin", "http_write", "http_finish",
-  "rsa_verify_sha256", "ecdsa_p256_verify_sha256", "rsa_sign", "crypto_take",
-  "assert", "assert_eq", "chan", "cancelled", "hash_seed", "log_level", "tz_data",
+  "print", "eprint", "process_run", "process_take", "signal_cancel_on_stop", "signal_close", "signal_listen", "signal_next", "stdin_read", "stdin_take", "stdio_is_terminal", "listen", "listen_on", "read_bytes", "write_bytes", "accept", "tls_accept", "port", "is_open", "set_deadline", "close", "read", "write", "conn_mark", "conn_peer", "conn_unmark", "failed", "error"
+  "dom_open", "dom_attr", "dom_on"
+  "dom_text", "dom_close", "dom_commit", "dom_value", "dom_take", "dom_emit", "dom_give", "now_ns", "unique_now_ns", "monotonic_ns", "sleep", "random_bits", "secure_bits", "arg_count"
+  "env_arg", "env_lookup", "env_list", "env_take", "fs_read", "fs_write", "file_exists", "fs_list", "fs_local_zone", "fs_take", "fs_stat", "fs_chunk", "fs_range"
+  "fs_take_bytes", "fs_create", "fs_append", "fs_commit", "db_open", "db_query", "db_exec", "db_begin", "db_commit", "db_rollback"
+  "db_close", "db_take", "log_write", "trace_enable", "trace_sample", "trace_flags", "trace_ratio", "http_send", "http_take"
+  "http_range", "http_open", "http_chunk", "http_close", "http_begin", "http_write", "http_finish"
+  "rsa_verify_sha256", "ecdsa_p256_verify_sha256", "rsa_sign", "crypto_take"
+  "assert", "assert_eq", "chan", "cancelled", "hash_seed", "log_level", "tz_data"
 ].to_list()
 
 // The types a program cannot define.
@@ -701,13 +701,13 @@ pub fn declare(p: parser.Program) -> Result[Globals, TypeError] {
 
 // A function's signature, added to `sigs`.
 fn add_sig(
-  adts: Array[AdtDef],
-  type_names: Map[String, Int],
-  traits: Array[TraitDef],
-  trait_names: Map[String, Int],
-  fn_names: Map[String, Int],
-  sigs: Array[FnSig],
-  f: parser.FnDecl,
+  adts: Array[AdtDef]
+  type_names: Map[String, Int]
+  traits: Array[TraitDef]
+  trait_names: Map[String, Int]
+  fn_names: Map[String, Int]
+  sigs: Array[FnSig]
+  f: parser.FnDecl
 ) -> Result[(Map[String, Int], Array[FnSig]), TypeError] {
   let method = match f.owner {
     Some(_) => true,
@@ -755,14 +755,14 @@ fn add_sig(
 // A trait as a bound or an impl names it, in package `pkg`, where `params`
 // and `effect_params` are in scope.
 fn resolve_trait(
-  adts: Array[AdtDef],
-  type_names: Map[String, Int],
-  traits: Array[TraitDef],
-  trait_names: Map[String, Int],
-  pkg: String,
-  params: List[String],
-  effect_params: List[String],
-  t: parser.TraitRef,
+  adts: Array[AdtDef]
+  type_names: Map[String, Int]
+  traits: Array[TraitDef]
+  trait_names: Map[String, Int]
+  pkg: String
+  params: List[String]
+  effect_params: List[String]
+  t: parser.TraitRef
 ) -> Result[TraitApp, TypeError] {
   let ti = match find(trait_names, pkg, t.name) {
     Some(ti) => ti,

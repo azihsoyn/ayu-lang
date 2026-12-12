@@ -450,10 +450,10 @@ fn duplicate_token() -> String =
 // not use.
 fn ec_pem() -> String =
   [
-    "-----BEGIN PUBLIC KEY-----",
-    "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEXTP5ypYTZSaSOffV9OAguCvRCVps",
-    "hVzo2L3OhCrEDzm89l3bq4HyuZuKj+0CqVi3AhVb7bNvtFKwq2mW7vif/Q==",
-    "-----END PUBLIC KEY-----",
+    "-----BEGIN PUBLIC KEY-----"
+    "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEXTP5ypYTZSaSOffV9OAguCvRCVps"
+    "hVzo2L3OhCrEDzm89l3bq4HyuZuKj+0CqVi3AhVb7bNvtFKwq2mW7vif/Q=="
+    "-----END PUBLIC KEY-----"
   ].join("\n")
 
 fn ec_x() -> String = "XTP5ypYTZSaSOffV9OAguCvRCVpshVzo2L3OhCrEDzk"

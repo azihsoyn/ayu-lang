@@ -66,9 +66,9 @@ fn total(parts: Array[ByRate]) -> Decimal {
 fn dec(text: String) -> Decimal = Decimal.parse(text).unwrap_or(Decimal.from(0))
 
 fn order() -> Array[Line] = [
-  Line { name: "鮎の甘露煮", unit_price: dec("980"), quantity: 3, rate: Reduced },
-  Line { name: "日本酒 一升", unit_price: dec("2480"), quantity: 1, rate: Standard },
-  Line { name: "保冷バッグ", unit_price: dec("198"), quantity: 2, rate: Standard },
+  Line { name: "鮎の甘露煮", unit_price: dec("980"), quantity: 3, rate: Reduced }
+  Line { name: "日本酒 一升", unit_price: dec("2480"), quantity: 1, rate: Standard }
+  Line { name: "保冷バッグ", unit_price: dec("198"), quantity: 2, rate: Standard }
 ]
 
 pub fn main() with Stdio {
@@ -95,9 +95,9 @@ test "the tax of each rate, once for the invoice" {
 // the invoice rules do not allow.
 test "a tax rounded on each line is another number" {
   let lines = [
-    Line { name: "団子", unit_price: dec("98"), quantity: 1, rate: Reduced },
-    Line { name: "団子", unit_price: dec("98"), quantity: 1, rate: Reduced },
-    Line { name: "団子", unit_price: dec("98"), quantity: 1, rate: Reduced },
+    Line { name: "団子", unit_price: dec("98"), quantity: 1, rate: Reduced }
+    Line { name: "団子", unit_price: dec("98"), quantity: 1, rate: Reduced }
+    Line { name: "団子", unit_price: dec("98"), quantity: 1, rate: Reduced }
   ]
   var each = Decimal.from(0)
   for line in lines {

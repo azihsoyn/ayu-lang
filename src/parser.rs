@@ -565,10 +565,42 @@ impl Parser<'_> {
     }
 
     /// Skips separators (newlines, `;` and `,`) between list elements in braces.
-    fn skip_separators(&mut self) {
+    /// Line ends and `,` between the elements of a list in `{ }`: any
+    /// number, but never `,,`.
+    fn skip_separators(&mut self) -> PResult<()> {
         while matches!(self.peek(), Tok::Semi | Tok::Comma) {
-            self.bump();
+            if self.bump().tok == Tok::Comma {
+                self.no_double_comma()?;
+            }
         }
+        Ok(())
+    }
+
+    /// After an element of a list in `( )` or `[ ]`: whether another may
+    /// follow. A `,`, a line end or both separate two elements, the list may
+    /// end after one, and `,,` is an error. A `;` written out is none.
+    fn more(&mut self, close: &Tok) -> PResult<bool> {
+        let mut separated = false;
+        while self.peek() == &Tok::Semi && self.tokens[self.pos].start == self.tokens[self.pos].end
+        {
+            self.bump();
+            separated = true;
+        }
+        if self.eat(&Tok::Comma) {
+            separated = true;
+            self.no_double_comma()?;
+        }
+        Ok(separated && self.peek() != close)
+    }
+
+    fn no_double_comma(&self) -> PResult<()> {
+        if self.peek() == &Tok::Comma {
+            return Err(CompileError::new(
+                self.span(),
+                "`,,` leaves an element out: one `,` goes between two elements",
+            ));
+        }
+        Ok(())
     }
 
     fn unexpected(&self, what: &str) -> CompileError {
@@ -810,10 +842,7 @@ impl Parser<'_> {
             // `(T)`: parentheses only group, as in `-> (fn() -> Int) with Stdio`;
             // `(A, B)` is a tuple.
             let mut items = vec![self.ty()?];
-            while self.eat(&Tok::Comma) {
-                if self.peek() == &Tok::RParen {
-                    break;
-                }
+            while self.more(&Tok::RParen)? {
                 items.push(self.ty()?);
             }
             self.expect(Tok::RParen, "')'")?;
@@ -828,7 +857,7 @@ impl Parser<'_> {
             let mut params = Vec::new();
             while self.peek() != &Tok::RParen {
                 params.push(self.ty()?);
-                if !self.eat(&Tok::Comma) {
+                if !self.more(&Tok::RParen)? {
                     break;
                 }
             }
@@ -881,7 +910,7 @@ impl Parser<'_> {
                 } else {
                     args.push(self.ty()?);
                 }
-                if !self.eat(&Tok::Comma) {
+                if !self.more(&Tok::RBracket)? {
                     break;
                 }
             }
@@ -950,7 +979,7 @@ impl Parser<'_> {
                     ));
                 }
                 list.push(name);
-                if !self.eat(&Tok::Comma) {
+                if !self.more(&Tok::RBracket)? {
                     break;
                 }
             }
@@ -981,7 +1010,7 @@ impl Parser<'_> {
         if self.eat(&Tok::LBracket) {
             loop {
                 args.push(self.ty()?);
-                if !self.eat(&Tok::Comma) {
+                if !self.more(&Tok::RBracket)? {
                     break;
                 }
             }
@@ -1033,7 +1062,7 @@ impl Parser<'_> {
             package: String::new(),
             span: impl_span,
         })];
-        self.skip_separators();
+        self.skip_separators()?;
         while self.peek() != &Tok::RBrace {
             let attrs = self.attributes()?;
             check_places(&attrs, Place::Function)?;
@@ -1055,7 +1084,7 @@ impl Parser<'_> {
             // Visibility comes from the type: a method is wherever its type is.
             f.public = false;
             methods.push(Item::Fn(f));
-            self.skip_separators();
+            self.skip_separators()?;
         }
         self.bump();
         Ok(methods)
@@ -1080,7 +1109,7 @@ impl Parser<'_> {
         };
         self.expect(Tok::LBrace, "'{'")?;
         let mut methods = Vec::new();
-        self.skip_separators();
+        self.skip_separators()?;
         while self.peek() != &Tok::RBrace {
             let attrs = self.attributes()?;
             check_places(&attrs, Place::Function)?;
@@ -1112,7 +1141,7 @@ impl Parser<'_> {
                 std::iter::once(vec![bound.clone()]).chain(generics.iter().map(|_| Vec::new())),
             );
             methods.push(f);
-            self.skip_separators();
+            self.skip_separators()?;
         }
         self.bump();
         Ok(TraitDecl {
@@ -1137,7 +1166,7 @@ impl Parser<'_> {
                     ));
                 }
                 names.push(name);
-                if !self.eat(&Tok::Comma) {
+                if !self.more(&Tok::RBracket)? {
                     break;
                 }
             }
@@ -1162,7 +1191,7 @@ impl Parser<'_> {
                 let (name, span) =
                     self.lower("the name of an experimental feature, such as `markup`")?;
                 out.push((name, span));
-                if !self.eat(&Tok::Comma) || self.peek() == &Tok::RParen {
+                if !self.more(&Tok::RParen)? {
                     break;
                 }
             }
@@ -1227,7 +1256,7 @@ impl Parser<'_> {
                     value,
                     span: arg_span,
                 });
-                if !self.eat(&Tok::Comma) {
+                if !self.more(&Tok::RParen)? {
                     break;
                 }
             }
@@ -1526,7 +1555,7 @@ impl Parser<'_> {
         check_places(&attrs, Place::Type(&name, reads))?;
         self.expect(Tok::LBrace, "'{'")?;
         let mut fields = Vec::new();
-        self.skip_separators();
+        self.skip_separators()?;
         while self.peek() != &Tok::RBrace {
             let mut field_attrs = self.attributes()?;
             check_places(&field_attrs, Place::Type(&name, reads))?;
@@ -1552,7 +1581,7 @@ impl Parser<'_> {
             if !matches!(self.peek(), Tok::Semi | Tok::Comma | Tok::RBrace) {
                 return Err(self.unexpected("',' or a new line"));
             }
-            self.skip_separators();
+            self.skip_separators()?;
         }
         self.bump();
         let invariants = if self.peek() == &Tok::Where {
@@ -1691,7 +1720,7 @@ impl Parser<'_> {
         if self.eat(&Tok::LBracket) {
             loop {
                 args.push(self.ty()?);
-                if !self.eat(&Tok::Comma) {
+                if !self.more(&Tok::RBracket)? {
                     break;
                 }
             }
@@ -1731,7 +1760,7 @@ impl Parser<'_> {
                     span: at,
                     rename,
                 });
-                if !self.eat(&Tok::Comma) {
+                if !self.more(&Tok::RParen)? {
                     break;
                 }
             }
@@ -1793,7 +1822,7 @@ impl Parser<'_> {
         check_places(&attrs, Place::Type(&name, reads))?;
         self.expect(Tok::LBrace, "'{'")?;
         let mut variants = Vec::new();
-        self.skip_separators();
+        self.skip_separators()?;
         while self.peek() != &Tok::RBrace {
             let variant_attrs = self.attributes()?;
             check_places(&variant_attrs, Place::Type(&name, reads))?;
@@ -1811,7 +1840,7 @@ impl Parser<'_> {
                             None
                         };
                     fields.push((fname, self.ty()?));
-                    if !self.eat(&Tok::Comma) {
+                    if !self.more(&Tok::RParen)? {
                         break;
                     }
                 }
@@ -1826,7 +1855,7 @@ impl Parser<'_> {
             if !matches!(self.peek(), Tok::Semi | Tok::Comma | Tok::RBrace) {
                 return Err(self.unexpected("',' or a new line"));
             }
-            self.skip_separators();
+            self.skip_separators()?;
         }
         self.bump();
         Ok(EnumDecl {
@@ -1880,7 +1909,7 @@ impl Parser<'_> {
                     span: pspan,
                     labelled: false,
                 });
-                if !self.eat(&Tok::Comma) {
+                if !self.more(&Tok::RParen)? {
                     break;
                 }
                 continue;
@@ -1939,7 +1968,7 @@ impl Parser<'_> {
                 span: pspan,
                 labelled,
             });
-            if !self.eat(&Tok::Comma) {
+            if !self.more(&Tok::RParen)? {
                 break;
             }
         }
@@ -2444,14 +2473,14 @@ impl Parser<'_> {
                     kind: ExprKind::Labelled(label, Box::new(value)),
                     span,
                 });
-                if !self.eat(&Tok::Comma) {
+                if !self.more(&Tok::RParen)? {
                     break;
                 }
                 continue;
             }
             self.no_assignment("; to give a labelled argument, write `{name}: ...`")?;
             args.push(self.expr()?);
-            if !self.eat(&Tok::Comma) {
+            if !self.more(&Tok::RParen)? {
                 break;
             }
         }
@@ -2526,7 +2555,7 @@ impl Parser<'_> {
                         None
                     };
                     params.push((name, ty, pspan));
-                    if !self.eat(&Tok::Comma) {
+                    if !self.more(&Tok::RParen)? {
                         break;
                     }
                 }
@@ -2663,10 +2692,7 @@ impl Parser<'_> {
                 } else {
                     let saved = std::mem::replace(&mut self.no_struct, false);
                     let mut items = vec![self.expr()?];
-                    while self.eat(&Tok::Comma) {
-                        if self.peek() == &Tok::RParen {
-                            break;
-                        }
+                    while self.more(&Tok::RParen)? {
                         items.push(self.expr()?);
                     }
                     self.no_struct = saved;
@@ -2686,7 +2712,7 @@ impl Parser<'_> {
                 let mut items = Vec::new();
                 while self.peek() != &Tok::RBracket {
                     items.push(self.expr()?);
-                    if !self.eat(&Tok::Comma) {
+                    if !self.more(&Tok::RBracket)? {
                         break;
                     }
                 }
@@ -2781,7 +2807,7 @@ impl Parser<'_> {
     fn struct_lit(&mut self, name: String) -> PResult<ExprKind> {
         self.expect(Tok::LBrace, "'{'")?;
         let mut fields = Vec::new();
-        self.skip_separators();
+        self.skip_separators()?;
         while self.peek() != &Tok::RBrace {
             let (fname, fspan) = self.lower("a field name")?;
             let value = if self.eat(&Tok::Colon) {
@@ -2797,7 +2823,7 @@ impl Parser<'_> {
             if !matches!(self.peek(), Tok::Semi | Tok::Comma | Tok::RBrace) {
                 return Err(self.unexpected("',' or '}'"));
             }
-            self.skip_separators();
+            self.skip_separators()?;
         }
         self.bump();
         Ok(ExprKind::StructLit(name, fields))
@@ -2877,7 +2903,7 @@ impl Parser<'_> {
         let mut arms = Vec::new();
         let mut default = None;
         let mut cancelled = None;
-        self.skip_separators();
+        self.skip_separators()?;
         while self.peek() != &Tok::RBrace {
             let span = self.span();
             if self.eat(&Tok::Else) {
@@ -2949,7 +2975,7 @@ impl Parser<'_> {
             if !matches!(self.peek(), Tok::Semi | Tok::Comma | Tok::RBrace) {
                 return Err(self.unexpected("',' or a new line"));
             }
-            self.skip_separators();
+            self.skip_separators()?;
         }
         self.bump();
         self.no_struct = saved;
@@ -2988,7 +3014,7 @@ impl Parser<'_> {
         self.expect(Tok::LBrace, "'{'")?;
         let saved = std::mem::replace(&mut self.no_struct, false);
         let mut arms = Vec::new();
-        self.skip_separators();
+        self.skip_separators()?;
         while self.peek() != &Tok::RBrace {
             let span = self.span();
             let pats = self.alternatives()?;
@@ -3010,7 +3036,7 @@ impl Parser<'_> {
             if !matches!(self.peek(), Tok::Semi | Tok::Comma | Tok::RBrace) {
                 return Err(self.unexpected("',' or a new line"));
             }
-            self.skip_separators();
+            self.skip_separators()?;
         }
         self.bump();
         self.no_struct = saved;
@@ -3082,10 +3108,7 @@ impl Parser<'_> {
             Tok::LParen => {
                 self.bump();
                 let mut items = vec![self.pattern()?];
-                while self.eat(&Tok::Comma) {
-                    if self.peek() == &Tok::RParen {
-                        break;
-                    }
+                while self.more(&Tok::RParen)? {
                     items.push(self.pattern()?);
                 }
                 self.expect(Tok::RParen, "')'")?;
@@ -3128,7 +3151,7 @@ impl Parser<'_> {
                     } else {
                         front.push(self.pattern()?);
                     }
-                    if !self.eat(&Tok::Comma) {
+                    if !self.more(&Tok::RBracket)? {
                         break;
                     }
                 }
@@ -3157,7 +3180,7 @@ impl Parser<'_> {
                 } else {
                     subs.push(self.pattern()?);
                 }
-                if !self.eat(&Tok::Comma) {
+                if !self.more(&Tok::RParen)? {
                     break;
                 }
             }
@@ -3171,7 +3194,7 @@ impl Parser<'_> {
     fn struct_pattern(&mut self, name: String) -> PResult<PatternKind> {
         self.expect(Tok::LBrace, "'{'")?;
         let mut fields = Vec::new();
-        self.skip_separators();
+        self.skip_separators()?;
         while self.peek() != &Tok::RBrace {
             if self.peek() == &Tok::DotDot {
                 return Err(CompileError::new(self.span(), REST_PATTERN));
@@ -3198,7 +3221,7 @@ impl Parser<'_> {
             if !matches!(self.peek(), Tok::Semi | Tok::Comma | Tok::RBrace) {
                 return Err(self.unexpected("',' or '}'"));
             }
-            self.skip_separators();
+            self.skip_separators()?;
         }
         self.bump();
         Ok(PatternKind::Struct(name, fields))
@@ -3500,7 +3523,7 @@ impl Parser<'_> {
         self.expect(Tok::LBrace, "'{'")?;
         let saved = std::mem::replace(&mut self.no_struct, false);
         let mut arms = Vec::new();
-        self.skip_separators();
+        self.skip_separators()?;
         while self.peek() != &Tok::RBrace {
             let aspan = self.span();
             let pats = self.alternatives()?;
@@ -3532,7 +3555,7 @@ impl Parser<'_> {
             if !matches!(self.peek(), Tok::Semi | Tok::Comma | Tok::RBrace) {
                 return Err(self.unexpected("',' or a new line"));
             }
-            self.skip_separators();
+            self.skip_separators()?;
         }
         self.bump();
         self.no_struct = saved;

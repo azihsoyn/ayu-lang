@@ -184,7 +184,8 @@ fn formats_derived_structs() {
     assert_eq!(format(want).unwrap(), want);
     // Several parts, and renames.
     let src = "struct OrderLine=Order pick( id,total )+User   pick(id  as  user_id,email)\nstruct Row = Order+lib.User pick(email) partial derives FromJson\nstruct Wide = Order +\nUser pick(\nid as user_id,\nemail\n)\n";
-    let want = "struct OrderLine = Order pick(id, total) + User pick(id as user_id, email)\nstruct Row = Order + lib.User pick(email) partial derives FromJson\nstruct Wide = Order +\n  User pick(\n    id as user_id,\n    email\n  )\n";
+    // A line end separates the names: the `,` at the end of the line goes.
+    let want = "struct OrderLine = Order pick(id, total) + User pick(id as user_id, email)\nstruct Row = Order + lib.User pick(email) partial derives FromJson\nstruct Wide = Order +\n  User pick(\n    id as user_id\n    email\n  )\n";
     assert_eq!(format(src).unwrap(), want);
     assert_eq!(format(want).unwrap(), want);
 }
@@ -202,7 +203,8 @@ fn formats_struct_patterns() {
 #[test]
 fn formats_array_patterns() {
     let src = "fn f(a: Array[Int]) -> Int = match a {\n  []=>0,\n  [ x ]=>x,\n  [x,y,]=>x+y,\n  [first,..rest]=>first+rest.len(),\n  [..init,last] if last>0=>init.len(),\n  [first,..,last]=>first+last,\n  [ .. ]=>1,\n}\n";
-    let expected = "fn f(a: Array[Int]) -> Int = match a {\n  [] => 0,\n  [x] => x,\n  [x, y,] => x + y,\n  [first, ..rest] => first + rest.len(),\n  [..init, last] if last > 0 => init.len(),\n  [first, .., last] => first + last,\n  [..] => 1,\n}\n";
+    // The `,` after the last element of a list on one line goes.
+    let expected = "fn f(a: Array[Int]) -> Int = match a {\n  [] => 0,\n  [x] => x,\n  [x, y] => x + y,\n  [first, ..rest] => first + rest.len(),\n  [..init, last] if last > 0 => init.len(),\n  [first, .., last] => first + last,\n  [..] => 1,\n}\n";
     let once = format(src).unwrap();
     assert_eq!(once, expected);
     assert_eq!(format(&once).unwrap(), once);

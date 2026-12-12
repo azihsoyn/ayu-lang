@@ -146,8 +146,8 @@ test "the program's own name wins" with Fs {
 
 test "tests by one name" with Fs {
   assert_eq(
-    program("test \"a\" {}\ntest \"a\" {}", the_prelude()),
-    "error 2:1: there is already a test named \"a\" (line 1)",
+    program("test \"a\" {}\ntest \"a\" {}", the_prelude())
+    "error 2:1: there is already a test named \"a\" (line 1)"
   )
 }
 
@@ -158,8 +158,8 @@ test "declarations" with Fs {
   assert(d.contains("\nmethod Sq area 1\n"))
   assert(d.contains("\nimpl Area Sq 3:1"))
   assert_eq(
-    declarations("trait Area { fn area(self) -> Int }\nstruct Sq {}\nimpl Area for Sq {}", the_prelude()),
-    "error 3:1: the impl of trait 'Area' for type Sq is missing the method 'area'",
+    declarations("trait Area { fn area(self) -> Int }\nstruct Sq {}\nimpl Area for Sq {}", the_prelude())
+    "error 3:1: the impl of trait 'Area' for type Sq is missing the method 'area'"
   )
 }
 
@@ -172,12 +172,12 @@ test "declarations of a generic trait" with Fs {
   assert(d.contains("\nimpl Hole[Int] Int 4:1\nimpl Hole[Part] Int 3:1"))
   assert(d.contains(" f[H](H) -> Part with [] bounds [Hole[Part]]\n"))
   assert_eq(
-    declarations("trait Hole[P] { fn hole(self) -> P }\nimpl Hole[Int] for Int { fn hole(self) -> Int = 1 }\nimpl Hole[Int] for Int { fn hole(self) -> Int = 2 }", the_prelude()),
-    "error 3:1: trait 'Hole[Int]' is already implemented for type Int (line 2)",
+    declarations("trait Hole[P] { fn hole(self) -> P }\nimpl Hole[Int] for Int { fn hole(self) -> Int = 1 }\nimpl Hole[Int] for Int { fn hole(self) -> Int = 2 }", the_prelude())
+    "error 3:1: trait 'Hole[Int]' is already implemented for type Int (line 2)"
   )
   assert_eq(
-    declarations("trait Hole[P] { fn hole(self) -> P }\nfn f[H: Hole](x: H) = 1", the_prelude()),
-    "error 2:9: trait 'Hole' takes 1 type argument(s), but 0 were given",
+    declarations("trait Hole[P] { fn hole(self) -> P }\nfn f[H: Hole](x: H) = 1", the_prelude())
+    "error 2:9: trait 'Hole' takes 1 type argument(s), but 0 were given"
   )
 }
 
@@ -187,7 +187,7 @@ test "declarations of derived structs" with Fs {
   assert(d.contains("\nfn 0 N.from[](U) -> N with [] bounds \n"))
   assert(d.contains("\nimpl Eq N 2:39"))
   assert_eq(
-    declarations("struct A = B pick(x)\nstruct B = A pick(x)", the_prelude()),
-    "error 1:1: 'A' is derived from itself: A = B = A",
+    declarations("struct A = B pick(x)\nstruct B = A pick(x)", the_prelude())
+    "error 1:1: 'A' is derived from itself: A = B = A"
   )
 }

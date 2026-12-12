@@ -122,67 +122,67 @@ test "a URL is read into its parts" {
 test "a URL that readers take differently is not read" {
   let refused = [
     // A host that looks like another's.
-    "https://bank.example@evil.example/",
-    "https://bank.example:pw@evil.example/",
+    "https://bank.example@evil.example/"
+    "https://bank.example:pw@evil.example/"
     // A `\` is a `/` to a browser and a letter to others.
-    "https://evil.example\\@bank.example/",
-    "https:\\\\bank.example/",
+    "https://evil.example\\@bank.example/"
+    "https:\\\\bank.example/"
     // Spaces, tabs and line ends, which some readers take out.
-    " https://bank.example/",
-    "https://bank.example/ ",
-    "https://bank.example/a b",
-    "https://bank\t.example/",
-    "https://bank.example/\r\nHost: evil.example",
+    " https://bank.example/"
+    "https://bank.example/ "
+    "https://bank.example/a b"
+    "https://bank\t.example/"
+    "https://bank.example/\r\nHost: evil.example"
     // No scheme, no `//`, no host.
-    "//bank.example/",
-    "bank.example/x",
-    "https:/bank.example/",
-    "https:///x",
-    "://bank.example/",
+    "//bank.example/"
+    "bank.example/x"
+    "https:/bank.example/"
+    "https:///x"
+    "://bank.example/"
     // Hosts and ports that are not ones.
-    "https://bank_example/",
-    "https://bank.example:/",
-    "https://bank.example:0/",
-    "https://bank.example:65536/",
-    "https://bank.example:80a/",
-    "https://[::1/",
-    "https://[::1]x/",
-    "https://[bank.example]/",
+    "https://bank_example/"
+    "https://bank.example:/"
+    "https://bank.example:0/"
+    "https://bank.example:65536/"
+    "https://bank.example:80a/"
+    "https://[::1/"
+    "https://[::1]x/"
+    "https://[bank.example]/"
     // An address written another way than four numbers from 0 to 255, which
     // some readers take as 127.0.0.1 and some as a name.
-    "https://2130706433/",
-    "https://0x7f000001/",
-    "https://0x7f.0.0.1/",
-    "https://0177.0.0.1/",
-    "https://127.1/",
-    "https://127.0.0.01/",
-    "https://256.0.0.1/",
-    "https://1.2.3.4.5/",
-    "https://example.123/",
-    "https://example.0xyz/",
+    "https://2130706433/"
+    "https://0x7f000001/"
+    "https://0x7f.0.0.1/"
+    "https://0177.0.0.1/"
+    "https://127.1/"
+    "https://127.0.0.01/"
+    "https://256.0.0.1/"
+    "https://1.2.3.4.5/"
+    "https://example.123/"
+    "https://example.0xyz/"
     // Empty labels: a `.` first or last, or two together.
-    "https://bank.example./",
-    "https://.bank.example/",
-    "https://bank..example/",
-    "https://./",
+    "https://bank.example./"
+    "https://.bank.example/"
+    "https://bank..example/"
+    "https://./"
     // An IPv6 address is eight groups, `::` once, and no zone.
-    "https://[abc]/",
-    "https://[::1::2]/",
-    "https://[1:2:3:4:5:6:7:8:9]/",
-    "https://[::1.2.3.256]/",
-    "https://[fe80::1%25eth0]/",
+    "https://[abc]/"
+    "https://[::1::2]/"
+    "https://[1:2:3:4:5:6:7:8:9]/"
+    "https://[::1.2.3.256]/"
+    "https://[fe80::1%25eth0]/"
     // Letters outside ASCII, and a `%` that is not `%XX`.
-    "https://bänk.example/",
-    "https://bank.example/é",
-    "https://bank.example/%",
-    "https://bank.example/%2",
-    "https://bank.example/%zz",
-    "https://bank.example/?q=%",
+    "https://bänk.example/"
+    "https://bank.example/é"
+    "https://bank.example/%"
+    "https://bank.example/%2"
+    "https://bank.example/%zz"
+    "https://bank.example/?q=%"
     // What a path, a query or a fragment does not hold.
-    "https://bank.example/a\"b",
-    "https://bank.example/<a>",
-    "https://bank.example/a#b#c",
-    "https://bank.example/{id}",
+    "https://bank.example/a\"b"
+    "https://bank.example/<a>"
+    "https://bank.example/a#b#c"
+    "https://bank.example/{id}"
   ]
   for text in refused {
     assert_eq(url.parse(text).is_err(), true)

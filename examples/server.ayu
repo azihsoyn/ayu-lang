@@ -247,13 +247,13 @@ test "the weights of Accept-Encoding" {
 test "what is not worth gzip" {
   let req = asking("gzip")
   for res in [
-    http.text(200, "short"),
-    http.bytes(200, "image/png", lines_of(100).to_bytes()),
-    http.bytes(200, "application/octet-stream", lines_of(100).to_bytes()),
-    http.text(206, lines_of(100)),
-    http.text(304, lines_of(100)),
-    http.text(200, lines_of(100)).with_header("Content-Encoding", "br"),
-    http.text(200, lines_of(100)).as_is(),
+    http.text(200, "short")
+    http.bytes(200, "image/png", lines_of(100).to_bytes())
+    http.bytes(200, "application/octet-stream", lines_of(100).to_bytes())
+    http.text(206, lines_of(100))
+    http.text(304, lines_of(100))
+    http.text(200, lines_of(100)).with_header("Content-Encoding", "br")
+    http.text(200, lines_of(100)).as_is()
   ] {
     assert_eq(sent(res.gzipped(req)), sent(res))
   }

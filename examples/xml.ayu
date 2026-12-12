@@ -7,15 +7,15 @@ import "std/xml"
 
 fn feed() -> String =
   [
-    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
-    "<!-- a feed -->",
-    "<rss version=\"2.0\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\">",
-    "  <channel>",
-    "    <title>Notes &amp; news</title>",
-    "    <item><title>First</title><dc:creator>Ann</dc:creator></item>",
-    "    <item><title><![CDATA[<Second>]]></title></item>",
-    "  </channel>",
-    "</rss>",
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+    "<!-- a feed -->"
+    "<rss version=\"2.0\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\">"
+    "  <channel>"
+    "    <title>Notes &amp; news</title>"
+    "    <item><title>First</title><dc:creator>Ann</dc:creator></item>"
+    "    <item><title><![CDATA[<Second>]]></title></item>"
+    "  </channel>"
+    "</rss>"
   ].join("\n")
 
 pub fn main() with Stdio {
@@ -231,17 +231,17 @@ fn fed(b: Bytes, size: Int, start: xml.Reader) -> Result[Array[xml.Event], xml.E
 
 // Texts to read whole and in parts, some of them not XML.
 fn samples() -> Array[String] = [
-  feed(),
-  "\u{FEFF}<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n<!DOCTYPE a>\r\n<a xmlns=\"urn:one\" xmlns:t=\"urn:two\" t:k=\"v&amp;w\">\r\n x&#x1F600;y\r<t:b>é<![CDATA[ <&>]] ]]>漢字</t:b><?pi data?><!-- c -->\r\n</a>\r\n<!-- after -->",
-  "<a>\n  <b>secret</c>\n</a>",
-  "<a b=\"1\" b=\"2\"/>",
-  "<!DOCTYPE a [<!ENTITY x SYSTEM \"file:///etc/passwd\">]><a>&x;</a>",
-  "<a>&nbsp;</a>",
-  "<a><![CDATA[ unclosed </a>",
-  "<a></a><b/>",
-  "<a>]]></a>",
-  "<a>\n\n   text",
-  " <?xml version=\"1.0\"?><a/>",
+  feed()
+  "\u{FEFF}<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n<!DOCTYPE a>\r\n<a xmlns=\"urn:one\" xmlns:t=\"urn:two\" t:k=\"v&amp;w\">\r\n x&#x1F600;y\r<t:b>é<![CDATA[ <&>]] ]]>漢字</t:b><?pi data?><!-- c -->\r\n</a>\r\n<!-- after -->"
+  "<a>\n  <b>secret</c>\n</a>"
+  "<a b=\"1\" b=\"2\"/>"
+  "<!DOCTYPE a [<!ENTITY x SYSTEM \"file:///etc/passwd\">]><a>&x;</a>"
+  "<a>&nbsp;</a>"
+  "<a><![CDATA[ unclosed </a>"
+  "<a></a><b/>"
+  "<a>]]></a>"
+  "<a>\n\n   text"
+  " <?xml version=\"1.0\"?><a/>"
 ]
 
 test "a reader gives the events of the text whole, in parts of any size" {
@@ -306,10 +306,10 @@ test "markup longer than the limit is an error; text is not held to it" {
 }
 
 fn catalog() -> xml.Element = parsed([
-  "<shop xmlns:x=\"urn:x\">",
-  "<shelf name=\"a\"><item id=\"1\"><name>Pen</name></item><item id=\"2\" sale=\"yes\"><name>Ink</name></item></shelf>",
-  "<shelf name=\"b\"><item id=\"3\"><name>Pad</name><item id=\"4\"><name>Refill</name></item></item><x:item id=\"5\"/></shelf>",
-  "</shop>",
+  "<shop xmlns:x=\"urn:x\">"
+  "<shelf name=\"a\"><item id=\"1\"><name>Pen</name></item><item id=\"2\" sale=\"yes\"><name>Ink</name></item></shelf>"
+  "<shelf name=\"b\"><item id=\"3\"><name>Pad</name><item id=\"4\"><name>Refill</name></item></item><x:item id=\"5\"/></shelf>"
+  "</shop>"
 ].join(""))
 
 // The `id` of each element `path` selects in the catalog.

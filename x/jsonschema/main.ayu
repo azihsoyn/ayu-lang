@@ -107,8 +107,8 @@ enum Slow derives Json {
 
 test "a required field after a long one is noted, with what to do" {
   assert_eq(jsonschema.order_notes(json.shape_of(fn(s: Slow) -> () {})), [
-    "Card: tone comes after body (text), so a Card shows only once its body is whole: put body after tone",
-    "Strip: label comes after items (a list), so a Strip shows only once its items is whole: put items after label",
+    "Card: tone comes after body (text), so a Card shows only once its body is whole: put body after tone"
+    "Strip: label comes after items (a list), so a Strip shows only once its items is whole: put items after label"
   ])
   // The catalog above has its long fields last: nothing to note.
   assert_eq(jsonschema.order_notes(json.shape_of(fn(w: Widget) -> () {})), [])

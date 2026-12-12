@@ -105,7 +105,8 @@ down even when it is convenient.
   other sections refer to it. A line goes on to the next one when:
   - it ends with a token that cannot end an expression: an operator (`+`, `&&`, `==`,
     `|>`, ...), `=`, `->`, `=>`, `,`, `.` or an opening bracket;
-  - it is inside `( )`, `[ ]` or a `${ }`, where newlines are ignored;
+  - it is inside a `${ }`, where newlines are ignored, or the next line closes the `( )`
+    or `[ ]` it is in;
   - the next line starts with `|>`, with `.name` (a method call or a field), or with `&&`
     or `||`, which cannot start an expression; lines that hold only a comment between
     them are passed over, so a comment may stand between the steps of a chain;
@@ -114,7 +115,8 @@ down even when it is convenient.
     the body's `{`; in a `while` loop's, with `invariant`, `decreases` or, after one,
     the `{`.
 
-  Anything else that starts a line starts a statement: a line that starts with `+` or `-`
+  Anything else that starts a line starts a statement, or in `( )` and `[ ]` the next
+  element of the list: a line that starts with `+` or `-`
   is a new expression (`-x` is one), so a long sum ends its line with the operator. A long
   condition can break either way:
 
@@ -134,6 +136,35 @@ down even when it is convenient.
   ```output
   true
   ```
+- **Separators.** The elements of a list, in `( )`, `[ ]` or `{ }` (arguments,
+  parameters, type arguments, arrays, tuples, patterns, fields, variants, arms), are
+  separated by `,`, by a line end, or by both; any list may end with one, and `,,` is an
+  error. A `;` written out separates statements only. In `( )` and `[ ]`, `ayu fmt` writes
+  a list on one line with `, ` between its elements and none after the last, and a list
+  over several lines with a line end after each element and no `,` (a `,` after `*`,
+  which ends no element, stays). *(later)* The same for the lists in `{ }`, which it
+  leaves as written.
+
+  ```ayu run
+  fn area(
+    w: Int
+    h: Int
+  ) -> Int = w * h
+
+  pub fn main() with Stdio {
+    let sizes = [
+      (2, 3)
+      (4, 5)
+    ]
+    for s in sizes { print(area(s.0, s.1)) }
+  }
+  ```
+
+  ```output
+  6
+  20
+  ```
+
 - **Nesting.** Brackets, blocks, types, patterns and prefix operators nest at most 128
   levels deep, and one expression is at most 256 levels deep, counting each binary
   operator, call or field after a value, `|>` and `else if` of a chain as a level. An
@@ -5884,6 +5915,8 @@ Commands that report problems give them as JSON with `--json`. The shapes so far
     Comments after code on consecutive lines are aligned, as `gofmt` does.
   - The layout's output must lex to the same tokens as its input, or `fmt` refuses (a
     bug of the formatter), so it never changes what a program means.
+  - A `,` that a line end or the closing bracket makes unneeded goes, in `( )` and `[ ]`
+    (§3, "Separators"), which means the same.
   - One pass before the layout does move tokens: each contract goes where §7.1's rule
     of thumb puts it (`requires b != 0` becomes `b: Int where b != 0`, `ensures result
     >= 0` becomes `-> Int where result >= 0`, and a `where` relating two parameters

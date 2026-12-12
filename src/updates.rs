@@ -1341,7 +1341,7 @@ impl Gen {
                         l = list(src)
                     ));
                     step.push_str(&format!(
-                        "let ayu_sorted_{name} = match html.d_sorted(ayu_o_ayu_sorted_{name}, {}, ayu_hole({cmp})) {{\n Some(ayu_s) => ayu_s\n None => return ayu_env_make({st})\n }}\n let {name} = html.s_take(ayu_sorted_{name}, ayu_hole({k}))\n ",
+                        "let (ayu_sorted_{name}, {name}) = match html.d_top(ayu_o_ayu_sorted_{name}, ayu_o_{name}, {}, ayu_hole({cmp}), ayu_hole({k})) {{\n Some(ayu_s) => ayu_s\n None => return ayu_env_make({st})\n }}\n ",
                         src.delta()
                     ));
                 }
@@ -1359,7 +1359,7 @@ impl Gen {
                 LetKind::Filter { .. } | LetKind::Map { .. } | LetKind::SumBy { .. } => {
                     vec![n.clone()]
                 }
-                LetKind::TopK { .. } => vec![format!("ayu_sorted_{n}")],
+                LetKind::TopK { .. } => vec![format!("ayu_sorted_{n}"), n.clone()],
                 LetKind::Any { .. } => vec![format!("ayu_c_{n}")],
                 LetKind::Other { .. } => vec![],
             })

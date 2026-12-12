@@ -8,11 +8,12 @@ cargo run -p ayu-tzdata
 
 The database comes compiled to TZif (RFC 8536) by the `jiff-tzdb` crate, whose version `Cargo.lock` pins. Updating it is a version bump of `jiff-tzdb`, a run of the generator, and a review of the diff of `VERSION`. A tzdata release changes the rules of a few zones a year, so programs compiled after an update can say another offset for those zones in the future.
 
-`cargo test -p ayu-tzdata --release` checks three things:
+`cargo test -p ayu-tzdata --release` checks four things:
 
 - `zones.bin` is what the generator writes;
 - every zone reads back as it was written;
 - every zone's offset, every 6 hours from 1900 to 2100 and a second either side of each change, is what [jiff](https://docs.rs/jiff) says. jiff is another reading of the same database, with its own TZif and POSIX TZ code.
+- the prelude's reading of `zones.bin` (`src/prelude/27-zone.ayu`), run in an Ayu program as `Zone.offset_at`, says what jiff says too: at a second before and at each change from 1900 to 2100, and twice a year. It is the reading programs use, and past a zone's last change it works the offset out from the zone's rule.
 
 ## The form of `zones.bin`
 

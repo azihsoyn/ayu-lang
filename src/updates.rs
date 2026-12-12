@@ -859,6 +859,12 @@ enum LetKind {
         src: Src,
         pred: usize,
     },
+    /// `map(f)`: like a filter, kept as its count, its changes those of
+    /// its list through `f`.
+    Map {
+        src: Src,
+        f: usize,
+    },
     SumBy {
         src: Src,
         key: usize,
@@ -1002,6 +1008,20 @@ impl Gen {
                         }
                     }
                 }
+                ExprKind::Method(recv, m, args) if m == "map" && args.len() == 1 => {
+                    match self.follow_map(recv, &args[0], &mut plan, &mut items) {
+                        Ok((src, f, item)) => {
+                            items.push((name.clone(), item));
+                            plan.filters.push(name.clone());
+                            plan.slots.push((name.clone(), "Int".into()));
+                            Some(LetKind::Map { src, f })
+                        }
+                        Err(why) => {
+                            self.inc_why = Some(format!("`{name}`: {why}"));
+                            None
+                        }
+                    }
+                }
                 ExprKind::Method(recv, m, args)
                     if (m == "any" || m == "all") && args.len() == 1 =>
                 {
@@ -1053,6 +1073,15 @@ impl Gen {
                         unreachable!("sort_by")
                     };
                     match self.follow(recv, &mut plan, &mut items) {
+                        Ok((_, item))
+                            if !self.eq_types.contains(&item)
+                                && !["Int", "String", "Bool", "Float"].contains(&item.as_str()) =>
+                        {
+                            self.inc_why = Some(format!(
+                                "`{name}`: `{item}` does not derive Eq, which sorting by changes needs"
+                            ));
+                            None
+                        }
                         Ok((src, item)) => {
                             plan.params |= self.reads(&cargs[0], &[]) | self.reads(&args[0], &[]);
                             self.holes.push(cargs[0].clone());
@@ -1137,6 +1166,15 @@ impl Gen {
                     .push((name.clone(), LetKind::Filter { src, pred }));
                 Ok((Src::Let(name), item))
             }
+            ExprKind::Method(recv, m, args) if m == "map" && args.len() == 1 => {
+                let (src, f, item) = self.follow_map(recv, &args[0], plan, items)?;
+                let name = format!("ayu_l{}", plan.kinds.len() + plan.slots.len());
+                items.push((name.clone(), item.clone()));
+                plan.filters.push(name.clone());
+                plan.slots.push((name.clone(), "Int".into()));
+                plan.kinds.push((name.clone(), LetKind::Map { src, f }));
+                Ok((Src::Let(name), item))
+            }
             ExprKind::Field(of, f) if matches!(&plain(of).kind, ExprKind::Var(x) if *x == self.state) =>
             {
                 let field = self
@@ -1164,6 +1202,24 @@ impl Gen {
         }
     }
 
+    /// `list.map(f)` of a followed list: the list, `f` as a hole, and what
+    /// it makes, which `f` must say (`fn(r: Row) -> Int { ... }`).
+    fn follow_map(
+        &mut self,
+        list: &Expr,
+        f: &Expr,
+        plan: &mut IncPlan,
+        items: &mut Vec<(String, String)>,
+    ) -> Result<(Src, usize, String), String> {
+        let ExprKind::Lambda { ret: Some(ret), .. } = &plain(f).kind else {
+            return Err("a map whose function does not say what it makes".into());
+        };
+        let item = type_text(ret).ok_or("a map to a type of an unknown shape")?;
+        let (src, _) = self.follow(list, plan, items)?;
+        let f = self.follow_pred(f, plan);
+        Ok((src, f, item))
+    }
+
     /// A predicate of a followed list, as a hole; a message that changes
     /// what it reads works everything out again.
     fn follow_pred(&mut self, pred: &Expr, plan: &mut IncPlan) -> usize {
@@ -1181,6 +1237,10 @@ impl Gen {
                 Some("Bool".into())
             }
             ExprKind::Method(_, m, _) if m == "sum_by" => Some("Array[Int]".into()),
+            ExprKind::Method(_, m, a) if m == "map" && a.len() == 1 => match &plain(&a[0]).kind {
+                ExprKind::Lambda { ret: Some(t), .. } => Some(format!("Array[{}]", type_text(t)?)),
+                _ => None,
+            },
             ExprKind::Method(recv, m, _)
                 if ["filter", "sort_by", "sort", "take", "reverse"].contains(&m.as_str()) =>
             {
@@ -1228,6 +1288,16 @@ impl Gen {
                     ));
                     step.push_str(&format!(
                         "let ayu_f_{name} = html.d_filter({}, ayu_hole({pred}))\n let {name} = ayu_o_{name} + ayu_f_{name}.came.len() - ayu_f_{name}.gone.len()\n ",
+                        src.delta()
+                    ));
+                }
+                LetKind::Map { src, f } => {
+                    make.push_str(&format!(
+                        "let ayu_f_{name} = {}.map(ayu_hole({f}))\n let {name} = ayu_f_{name}.len()\n ",
+                        list(src)
+                    ));
+                    step.push_str(&format!(
+                        "let ayu_f_{name} = html.d_map({}, ayu_hole({f}))\n let {name} = ayu_o_{name} + ayu_f_{name}.came.len() - ayu_f_{name}.gone.len()\n ",
                         src.delta()
                     ));
                 }
@@ -1286,7 +1356,9 @@ impl Gen {
             .kinds
             .iter()
             .flat_map(|(n, k)| match k {
-                LetKind::Filter { .. } | LetKind::SumBy { .. } => vec![n.clone()],
+                LetKind::Filter { .. } | LetKind::Map { .. } | LetKind::SumBy { .. } => {
+                    vec![n.clone()]
+                }
                 LetKind::TopK { .. } => vec![format!("ayu_sorted_{n}")],
                 LetKind::Any { .. } => vec![format!("ayu_c_{n}")],
                 LetKind::Other { .. } => vec![],
@@ -2005,6 +2077,7 @@ fn derive(items: &[Item], allow_inc: bool) -> Result<(Vec<Item>, usize, Vec<Stri
                 .iter()
                 .filter_map(|(n, k)| match k {
                     LetKind::Filter { .. } => Some(format!("`{n}` (filter, kept as its count)")),
+                    LetKind::Map { .. } => Some(format!("`{n}` (map, kept as its count)")),
                     LetKind::SumBy { .. } => Some(format!("`{n}` (sum_by)")),
                     LetKind::TopK { .. } => Some(format!("`{n}` (sort_by, take)")),
                     LetKind::Any { all, .. } => Some(format!(

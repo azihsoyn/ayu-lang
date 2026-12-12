@@ -2221,6 +2221,10 @@ pub fn d_same[T](list: Array[T]) -> Delta[T] = Delta { gone: [], came: [], whole
 pub fn d_filter[T, e](d: Delta[T], keep: fn(T) -> Bool with e) -> Delta[T] with e =
   Delta { gone: d.gone.filter(keep), came: d.came.filter(keep), whole: d.whole }
 
+// `map(f)` of a list, as a change to it.
+pub fn d_map[T, U, e](d: Delta[T], f: fn(T) -> U with e) -> Delta[U] with e =
+  Delta { gone: d.gone.map(f), came: d.came.map(f), whole: d.whole }
+
 // `sum_by(groups, key, value)` of a list, from what it was before a change.
 pub fn d_sum_by[T, e](sums: Array[Int], d: Delta[T], key: fn(T) -> Int with e, value: fn(T) -> Int with e) -> Array[Int] with e {
   var out = sums

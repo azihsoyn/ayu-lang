@@ -16,7 +16,9 @@ fn has_z3() -> bool {
 
 /// What `ayu check --verify` prints for a program: each goal and what
 /// became of it, but for the proofs that arithmetic does not overflow, which
-/// are only counted.
+/// are only counted. A goal in a standard package is named by its function
+/// (which `describe` gives) and not by its line, so that an edit to the
+/// package moves no other function's goals.
 fn report(src: &str) -> String {
     let prog = ayu::check(src).unwrap_or_else(|e| panic!("{e}"));
     let goals: Vec<Goal> = verify(&prog).unwrap();
@@ -27,7 +29,11 @@ fn report(src: &str) -> String {
             overflow += 1;
             continue;
         }
-        out += &format!("{}:{}: {}\n", g.span.line, g.span.col, g.describe());
+        if g.func.starts_with("std/") {
+            out += &format!("{}\n", g.describe());
+        } else {
+            out += &format!("{}:{}: {}\n", g.span.line, g.span.col, g.describe());
+        }
     }
     if overflow > 0 {
         out += &format!("proved: {overflow} operation(s) do not overflow\n");

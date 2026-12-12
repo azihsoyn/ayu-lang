@@ -39,10 +39,14 @@ Above 1.5x, and what is known of why:
   loads a 64-bit constant again for each use inside a loop, where LLVM loads it once.
   It cannot see that `digit`'s `0 <= d <= 9` always holds there. Ayu's Wasm can do
   little more about these. How the milestone counts such rows is still to be decided.
-- **`sha256`**: bounds checks on the round constants and the state, whose lengths the
-  range analysis cannot follow: the constants come from parsing a hex string, and the
-  state comes back through `absorb`'s result. Words held in `Int`, cut to 32 bits with
-  a mask, where Rust has `u32`.
+- **`sha256`**: not the bounds checks. Tried on 2026-12-12: with the round constants and
+  the state as array literals, and one call of `absorb`, the range analysis follows
+  their lengths and 25 of `absorb`'s 29 checks go. The time is the same (15.6 ms against
+  15.5 ms, alternated), since a check that never fails is predicted and is not on the
+  path the rounds wait on. So following lengths through results was not built. The
+  round loop's Wasm is what Rust's is, with words in `Int` cut by a mask where Rust
+  has `u32`. What is left is in the machine code Cranelift makes of it, as for
+  `collatz`.
 - **`routes`**: splitting the path, the request remade for each route tried, and the
   allocation and freeing of parameters. These come from how `std/http` uses one
   request. A radix tree like httprouter's was tried and gained nothing: the byte

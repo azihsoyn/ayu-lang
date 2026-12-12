@@ -159,6 +159,7 @@ version = "0.1.0"
 name = "ayu-tzdata"
 version = "0.1.0"
 dependencies = [
+ "ayu-lang",
  "jiff",
  "jiff-tzdb 1.0.0",
 ]

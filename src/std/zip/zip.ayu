@@ -519,3 +519,177 @@ fn le(b: Bytes, v: Int, n: Int) -> Bytes {
   }
   out
 }
+
+// ------------------------------------------------------- writing in pieces
+
+// A writer of a zip a piece at a time, for an export that is not whole in
+// memory: `file(name)` begins a file (ending the one before), `write(data)`
+// adds to what it holds, and `finish()` ends the last and writes the
+// directory. Each gives the bytes of the zip that are ready, to be sent or
+// written in order. It holds DEFLATE's window and block (`gzip.deflater`,
+// some 200 KiB) and some 50 bytes and the name of each file for the
+// directory, whatever the files hold.
+//
+// Every file is DEFLATE, with its CRC-32 and sizes after it (flag 3), since
+// they are known only at its end. Names are refused as `write` refuses
+// them, when the file is begun. The same names and the same bytes in them
+// are the same zip, however they come in pieces; it is not what `write`
+// writes, which stores a file as it is where that is smaller. Zip64 is not
+// written: past 4 GiB, or of 65,535 files, is `Refused`.
+pub opaque struct Writer {
+  // The bytes of the zip given so far.
+  at: Int
+  // The file being written, if one is begun: its name, where its header
+  // is, its DEFLATE so far, and how many bytes of the data and of DEFLATE.
+  name: Option[Bytes]
+  header_at: Int
+  deflate: gzip.Writer
+  size: Int
+  packed: Int
+  // The files begun, and the directory of those ended.
+  count: Int
+  central: Bytes
+  // Each file's name, and each folder a file is in, for `clash`.
+  files: Map[String, Int]
+  folders: Map[String, Int]
+}
+
+pub fn writer() -> Writer = Writer {
+  at: 0,
+  name: None,
+  header_at: 0,
+  deflate: gzip.deflater(),
+  size: 0,
+  packed: 0,
+  count: 0,
+  central: Bytes.new(),
+  files: Map.new(),
+  folders: Map.new(),
+}
+
+impl Writer {
+  // Ends the file before, if there is one, and begins one of `name`, a path
+  // with `/` between its parts.
+  pub fn file(self, name: String) -> Result[(Writer, Bytes), Error] {
+    let k = self.count + 1
+    match unsafe_name(name, false) {
+      Some(why) => return Err(Refused("the name of file ${k} ${why}"))
+      None => {}
+    }
+    let bytes = name.to_bytes()
+    if bytes.len() > 65535 {
+      return Err(Refused("the name of file ${k} is longer than 65535 bytes"))
+    }
+    if k >= 65535 {
+      return Err(Refused("more than 65534 files, which is zip64: it is not written"))
+    }
+    if self.files.contains(name) || self.folders.contains(name) {
+      return Err(Refused("entry ${k} has the name of an entry before it"))
+    }
+    // Each folder the file is in, none of which may be a file.
+    let parts = name.split("/")
+    var folders = self.folders
+    var path = ""
+    var j = 0
+    while j < parts.len() - 1 {
+      path = if j == 0 { parts.at(0) } else { path + "/" + parts.at(j) }
+      if self.files.contains(path) {
+        return Err(Refused("entry ${k} is in a folder that is a file"))
+      }
+      folders = folders.insert(path, k)
+      j = j + 1
+    }
+    let (ended, done) = self.end_file()?
+    // Version 2.0, sizes after the data and UTF-8 names (flags 8 and
+    // 2048), DEFLATE, 1980-01-01 at midnight, and no CRC-32 or sizes yet.
+    let local = le(le(le(le(le(le(le(le(le(le(le(Bytes.new(), 67324752, 4), 20, 2), 2056, 2), 8, 2), 0, 2), 33, 2), 0, 4), 0, 4), 0, 4), bytes.len(), 2), 0, 2).concat(bytes)
+    let out = done.concat(local)
+    let next = Writer {
+      at: ended.at + local.len(),
+      name: Some(bytes),
+      header_at: ended.at,
+      deflate: gzip.deflater(),
+      size: 0,
+      packed: 0,
+      count: k,
+      central: ended.central,
+      files: ended.files.insert(name, k),
+      folders: folders,
+    }
+    Ok((next, out))
+  }
+
+  // Adds `data` to what the file begun holds.
+  pub fn write(self, data: Bytes) -> Result[(Writer, Bytes), Error] {
+    if self.name.is_none() {
+      return Err(Refused("bytes written before a file is begun: call file(name) first"))
+    }
+    let (d, out) = self.deflate.write(data)
+    let next = Writer {
+      at: self.at + out.len(),
+      name: self.name,
+      header_at: self.header_at,
+      deflate: d,
+      size: self.size + data.len(),
+      packed: self.packed + out.len(),
+      count: self.count,
+      central: self.central,
+      files: self.files,
+      folders: self.folders,
+    }
+    next.within()?
+    Ok((next, out))
+  }
+
+  // Ends the last file, and writes the directory and its end.
+  pub fn finish(self) -> Result[Bytes, Error] {
+    let (ended, done) = self.end_file()?
+    let from = ended.at
+    if from + ended.central.len() >= 4294967295 {
+      return Err(Refused("more than 4 GiB, which is zip64: it is not written"))
+    }
+    let n = ended.count
+    let end = le(le(le(le(le(le(le(le(Bytes.new(), 101010256, 4), 0, 2), 0, 2), n, 2), n, 2), ended.central.len(), 4), from, 4), 0, 2)
+    Ok(done.concat(ended.central).concat(end))
+  }
+
+  // An error if the zip has come to 4 GiB, or the file to as much.
+  fn within(self) -> Result[(), Error] =
+    if self.at >= 4294967295 || self.size >= 4294967295 { Err(Refused("more than 4 GiB, which is zip64: it is not written")) } else { Ok(()) }
+
+  // The writer with no file begun, and the bytes that end the one that was:
+  // the rest of its DEFLATE, then its CRC-32 and sizes. Its entry goes into
+  // the directory.
+  fn end_file(self) -> Result[(Writer, Bytes), Error] {
+    match self.name {
+      None => Ok((self, Bytes.new()))
+      Some(name) => {
+        let crc = self.deflate.crc32()
+        let rest = self.deflate.finish()
+        let packed = self.packed + rest.len()
+        let descriptor = le(le(le(le(Bytes.new(), 134695760, 4), crc, 4), packed, 4), self.size, 4)
+        let out = rest.concat(descriptor)
+        let ended = Writer {
+          at: self.at + out.len(),
+          name: None,
+          header_at: 0,
+          deflate: self.deflate,
+          size: 0,
+          packed: 0,
+          count: self.count,
+          central: self.central,
+          files: self.files,
+          folders: self.folders,
+        }
+        ended.within()?
+        if packed >= 4294967295 {
+          return Err(Refused("more than 4 GiB, which is zip64: it is not written"))
+        }
+        // As `write` writes it, with flag 8: made by Unix (3), mode 0100644.
+        let common = le(le(le(le(le(le(le(le(Bytes.new(), 20, 2), 2056, 2), 8, 2), 0, 2), 33, 2), crc, 4), packed, 4), self.size, 4)
+        let entry = le(le(le(le(le(le(le(le(le(Bytes.new(), 33639248, 4), 788, 2).concat(common), name.len(), 2), 0, 2), 0, 2), 0, 2), 0, 2), 2175008768, 4), self.header_at, 4).concat(name)
+        Ok((Writer { at: ended.at, name: None, header_at: 0, deflate: ended.deflate, size: 0, packed: 0, count: ended.count, central: ended.central.concat(entry), files: ended.files, folders: ended.folders }, out))
+      }
+    }
+  }
+}

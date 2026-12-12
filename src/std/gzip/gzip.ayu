@@ -94,10 +94,16 @@ pub fn inflate(data: Bytes, *, limit: Int where limit >= 0) -> Result[Bytes, Err
 // `data` as DEFLATE as it is: what `compress` writes, without the header
 // and the checksum, for `inflate` and every reader of RFC 1951.
 pub fn deflate(data: Bytes) -> Bytes {
-  let start = writer()
-  let w = Writer { w: start.w, raw: true, crcs: start.crcs, started: false, data: start.data, base: 0, i: 0, from: 0, head: start.head, prev: start.prev, symbols: start.symbols, lit_counts: start.lit_counts, dist_counts: start.dist_counts, buf: 0, have: 0, crc: start.crc }
-  let (after, out) = w.write(data)
+  let (after, out) = deflater().write(data)
   out.concat(after.finish())
+}
+
+// A writer of DEFLATE as it is (`deflate`), a piece at a time: for a
+// format that frames it itself, as zip does. Whatever the pieces, what it
+// writes is what `deflate` writes for all of them together.
+pub fn deflater() -> Writer {
+  let start = writer()
+  Writer { w: start.w, raw: true, crcs: start.crcs, started: false, data: start.data, base: 0, i: 0, from: 0, head: start.head, prev: start.prev, symbols: start.symbols, lit_counts: start.lit_counts, dist_counts: start.dist_counts, buf: 0, have: 0, crc: start.crc }
 }
 
 // The CRC-32 of `data`, as gzip, zip and PNG check what they hold with.
@@ -1081,6 +1087,9 @@ impl Writer {
 
   // The rest of the gzip: the last block, its checksum and its length.
   pub fn finish(self) -> Bytes = deflate_step(self, Bytes.new(), true, false).1
+
+  // The CRC-32 of all the data written so far, as `crc32` gives it.
+  pub fn crc32(self) -> Int = self.crc.bit_xor(4294967295)
 }
 
 // The longest a block may be, in bytes of the data, and still be written as

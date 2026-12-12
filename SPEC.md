@@ -400,7 +400,12 @@ grow doubles its capacity, so `push` is amortized constant time.
   len()`, `last() -> Option[T]`, `is_empty()`, `for x in a`, `map(f)`, `filter(keep)`,
   `fold(init, f)`, `reverse()`, `zip(b)`, `enumerate()`, `find(f) -> Option[T]`,
   `all(f)`, `any(f)`, `contains(x)` (when `T` is `Eq`), `join(sep)` (on `Array[String]`) and `to_list()`:
-  what a `List` has under the same names, with the same results. `==` and `"${a}"` (`[1, 2, 3]`) for elements with `Eq` and `Show`.
+  what a `List` has under the same names, with the same results. Arrays alone have
+  `take(n)`, the first `n` elements (all when there are fewer, none for `n <= 0`), and
+  `sum_by(groups, key, value) -> Array[Int]`: for each group `0..groups`, the sum of
+  `value(x)` over the elements whose `key(x)` is that group, in one pass that calls each
+  function once per element in order (a key outside the groups counts in none; a count is
+  `value` giving 1). `==` and `"${a}"` (`[1, 2, 3]`) for elements with `Eq` and `Show`.
 - Changing: `set(i, x)` (same `requires` as `at`), `push(x)`, `pop()` (an empty array
   stays empty).
 - Ordering: `sort()` by `compare` (when `T` is `Ord`), and `sort_by(cmp)` by a function

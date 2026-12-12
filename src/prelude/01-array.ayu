@@ -64,6 +64,40 @@ fn array_filter[T, e](a: Array[T], keep: fn(T) -> Bool with e) -> Array[T] with 
   out
 }
 
+// The first `n` elements, in order: all of them when there are fewer, none
+// when `n` is 0 or less.
+fn array_take[T](a: Array[T], n: Int) -> Array[T]
+  ensures result.len() <= a.len()
+{
+  let k = if n < a.len() { n } else { a.len() }
+  var out: Array[T] = Array.with_capacity(if k > 0 { k } else { 0 })
+  var i = 0
+  while i < k {
+    out = out.raw_push(a.raw_get(i))
+    i = i + 1
+  }
+  out
+}
+
+// For each group `0..groups`, the sum of `value` over the elements `key`
+// puts in it, in one pass: `key` and `value` are called once for each
+// element. An element whose key is outside `0..groups` counts in none.
+fn array_sum_by[T, e](a: Array[T], groups: Int, key: fn(T) -> Int with e, value: fn(T) -> Int with e) -> Array[Int] with e
+  ensures result.len() == if groups > 0 { groups } else { 0 }
+{
+  var out: Array[Int] = filled_array(if groups > 0 { groups } else { 0 }, 0)
+  var i = 0
+  while i < a.len() {
+    let x = a.raw_get(i)
+    let k = key(x)
+    if k >= 0 && k < out.len() {
+      out = out.raw_set(k, out.raw_get(k) + value(x))
+    }
+    i = i + 1
+  }
+  out
+}
+
 // The elements from the last to the first.
 fn array_reverse[T](a: Array[T]) -> Array[T]
   ensures result.len() == a.len()

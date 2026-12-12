@@ -1,0 +1,181 @@
+// A JSON API server of the kind a B2B SaaS has, to measure Ayu where an
+// application spends its time: parsing requests, routing, a middleware,
+// reading and writing JSON, and lists of records. `go/` and `rust/` are the
+// same server in Go (net/http, encoding/json) and Rust (axum, serde), and
+// `run.py` puts each under the same load.
+//
+//   GET  /health                               ok
+//   GET  /api/users?role=admin&limit=20&offset=40   a page of the users with that role
+//   GET  /api/users/:id                        one user, or 404
+//   POST /api/orders                           an order's lines, checked and totalled
+//
+// Everything under /api needs `Authorization: Bearer bench-token`. The users
+// are made when the server starts, the same 1,000 in every language.
+//
+//   ayu build bench/server/main.ayu --exe --release -o server && ./server 8080
+import "std/http"
+import "std/json"
+
+struct User derives Json {
+  id: Int
+  name: String
+  email: String
+  role: String
+  active: Bool
+  tags: Array[String]
+}
+
+struct Page derives Json {
+  total: Int
+  offset: Int
+  users: Array[User]
+}
+
+struct UserQuery derives Json {
+  role: Option[String]
+  limit: Option[Int]
+  offset: Option[Int]
+}
+
+struct Item derives Json {
+  sku: String
+  quantity: Int
+  unit_price_cents: Int
+}
+
+struct Order derives Json {
+  customer_id: Int
+  items: Array[Item]
+}
+
+struct Line derives Json {
+  sku: String
+  quantity: Int
+  total_cents: Int
+}
+
+struct Receipt derives Json {
+  customer_id: Int
+  lines: Array[Line]
+  subtotal_cents: Int
+  tax_cents: Int
+  total_cents: Int
+}
+
+fn roles() -> Array[String] = ["admin", "member", "viewer"]
+
+fn users() -> Array[User] {
+  var all: Array[User] = Array.with_capacity(1000)
+  var i = 1
+  while i <= 1000 {
+    var tags: Array[String] = ["team-${i % 7}"]
+    if i % 5 == 0 {
+      tags = tags.push("billing")
+    }
+    all = all.push(User {
+      id: i,
+      name: "User ${i}",
+      email: "user${i}@example.com",
+      role: roles().at(i % 3),
+      active: i % 4 != 0,
+      tags: tags,
+    })
+    i = i + 1
+  }
+  all
+}
+
+fn health(_req: http.Request) -> http.Response = http.text(200, "ok\n")
+
+fn bad(detail: String) -> http.Response = http.text(400, "${detail}\n")
+
+fn list(all: Array[User], req: http.Request) -> http.Response {
+  let read: Result[UserQuery, json.Error] = req.query_as()
+  match read {
+    Err(_) => bad("bad query")
+    Ok(q) => {
+      let limit = q.limit.unwrap_or(20)
+      let offset = q.offset.unwrap_or(0)
+      if limit < 1 || limit > 100 || offset < 0 {
+        bad("limit is 1 to 100, offset 0 or more")
+      } else {
+        let matching = match q.role {
+          Some(role) => all.filter(fn(u: User) -> Bool { u.role == role })
+          None => all
+        }
+        let end = if offset + limit < matching.len() { offset + limit } else { matching.len() }
+        let page = if offset < end { matching.slice(offset, end).to_array() } else { [] }
+        http.json(200, Page { total: matching.len(), offset: offset, users: page })
+      }
+    }
+  }
+}
+
+fn one(all: Array[User], req: http.Request) -> http.Response = match req.param("id").to_int() {
+  Some(id) if id >= 1 && id <= all.len() => http.json(200, all.at(id - 1))
+  _ => http.text(404, "no such user\n")
+}
+
+fn order(req: http.Request) -> http.Response {
+  let read: Result[Order, json.Error] = req.json()
+  match read {
+    Err(_) => bad("bad order")
+    Ok(o) => {
+      if o.items.len() == 0 || o.items.len() > 100 {
+        bad("an order has 1 to 100 items")
+      } else {
+        var lines: Array[Line] = Array.with_capacity(o.items.len())
+        var subtotal = 0
+        var ok = true
+        for item in o.items {
+          if item.quantity < 1 || item.unit_price_cents < 0 {
+            ok = false
+          }
+          let total = item.quantity * item.unit_price_cents
+          subtotal = subtotal + total
+          lines = lines.push(Line { sku: item.sku, quantity: item.quantity, total_cents: total })
+        }
+        if !ok {
+          bad("a quantity is 1 or more, a price 0 or more")
+        } else {
+          let tax = subtotal / 10
+          http.json(201, Receipt {
+            customer_id: o.customer_id,
+            lines: lines,
+            subtotal_cents: subtotal,
+            tax_cents: tax,
+            total_cents: subtotal + tax,
+          })
+        }
+      }
+    }
+  }
+}
+
+fn signed_in[e](req: http.Request, next: fn(http.Request) -> http.Response with e) -> http.Response with e =
+  match req.header("Authorization") {
+    Some(given) if given == "Bearer bench-token" => next(req)
+    _ => http.text(401, "sign in\n")
+  }
+
+pub fn main() with Net, Spawn, Stdio, Env {
+  let given = args()
+  let port = if given.len() > 0 { given.at(0).to_int().unwrap_or(8080) } else { 8080 }
+  let all = users()
+  let api = http.routes()
+    .use(signed_in)
+    .get("/users", fn(req: http.Request) -> http.Response { list(all, req) })
+    .get("/users/:id", fn(req: http.Request) -> http.Response { one(all, req) })
+    .post("/orders", order)
+  let app = http.routes().get("/health", health).under("/api", api)
+  match app.handler() {
+    Ok(handle) => {
+      print("listening on ${port}")
+      match http.serve(port, handle) {
+        Ok(_) => {}
+        Err(e) => print("cannot serve: ${e}")
+      }
+    }
+    Err(why) => print(why)
+  }
+}

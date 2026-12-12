@@ -1,0 +1,18 @@
+[package]
+name = "ayu-bench-server"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# Not a member of the repository's workspace: it is built only by ../run.py.
+[workspace]
+
+[dependencies]
+axum = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net"] }
+
+[profile.release]
+codegen-units = 1
+lto = true

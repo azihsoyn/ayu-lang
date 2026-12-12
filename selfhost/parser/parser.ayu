@@ -294,66 +294,23 @@ fn expect_kw(c: Cx, i: Int, k: String, what: String) -> Result[Int, ParseError] 
     unexpected(c, i, what)
   }
 
+// The words that start an item but are not keywords to the lexer; like
+// keywords, none of them is a name (SPEC §3).
+fn reserved(name: String) -> Bool = ["bench", "capability", "extern", "impl", "import", "newtype", "test", "trait"].to_list().any(fn(w: String) -> Bool { w == name })
+
 fn lower(c: Cx, i: Int, what: String) -> Result[(String, Int), ParseError] = match tok(c, i) {
+  lexer.Lower(name) if reserved(name) => fail(span(c, i), "expected ${what}, found '${name}', a reserved word: it starts an item (SPEC §3)"),
   lexer.Lower(name) => Ok((name, i + 1)),
   // The case is the kind of name (SPEC §3).
-  lexer.Upper(name) => fail(span(c, i), "expected ${what}, found ${found(c, i)}${hint(c, i, what)}; this name starts with a lower-case letter, and is written in snake_case: `${snake_case(name)}`"),
+  lexer.Upper(name) => fail(span(c, i), "expected ${what}, found ${found(c, i)}${hint(c, i, what)}; this name starts with a lower-case letter, and is written in snake_case: `${lexer.snake_case(name)}`"),
   _ => unexpected(c, i, what),
 }
 
 fn upper(c: Cx, i: Int, what: String) -> Result[(String, Int), ParseError] = match tok(c, i) {
   lexer.Upper(name) => Ok((name, i + 1)),
   // The case is the kind of name (SPEC §3).
-  lexer.Lower(name) => fail(span(c, i), "expected ${what}, found ${found(c, i)}${hint(c, i, what)}; this name starts with an upper-case letter, and is written in UpperCamelCase: `${upper_camel_case(name)}`"),
+  lexer.Lower(name) => fail(span(c, i), "expected ${what}, found ${found(c, i)}${hint(c, i, what)}; this name starts with an upper-case letter, and is written in UpperCamelCase: `${lexer.upper_camel_case(name)}`"),
   _ => unexpected(c, i, what),
-}
-
-fn is_upper_byte(b: Int) -> Bool = b >= 65 && b <= 90
-
-fn is_lower_or_digit(b: Int) -> Bool = (b >= 97 && b <= 122) || (b >= 48 && b <= 57)
-
-// `MyField` as `my_field`, `HTTPServer` as `http_server`.
-fn snake_case(name: String) -> String {
-  let b = name.to_bytes()
-  var out = Bytes.new()
-  var i = 0
-  while i < b.len() {
-    let ch = b.at(i)
-    if is_upper_byte(ch) {
-      // A new word: after a lower-case letter or a digit, or before one in a
-      // run of capitals (`HTTPServer`).
-      let after_lower = i > 0 && is_lower_or_digit(b.at(i - 1))
-      let next = b.get(i + 1).unwrap_or(0)
-      let ends_run = i > 0 && is_upper_byte(b.at(i - 1)) && next >= 97 && next <= 122
-      if after_lower || ends_run {
-        out = out.push(95)
-      }
-      out = out.push(ch + 32)
-    } else {
-      out = out.push(ch)
-    }
-    i = i + 1
-  }
-  out.decode_utf8().unwrap_or(name)
-}
-
-// `lower_struct` as `LowerStruct`.
-fn upper_camel_case(name: String) -> String {
-  let b = name.to_bytes()
-  var out = Bytes.new()
-  var start = true
-  var i = 0
-  while i < b.len() {
-    let ch = b.at(i)
-    if ch == 95 {
-      start = true
-    } else {
-      out = out.push(if start && ch >= 97 && ch <= 122 { ch - 32 } else { ch })
-      start = false
-    }
-    i = i + 1
-  }
-  out.decode_utf8().unwrap_or(name)
 }
 
 // A name for a new variable, which may not hide an imported package.
@@ -927,7 +884,7 @@ fn with_attrs(f: FnDecl, attrs: List[Attribute]) -> FnDecl = FnDecl {
   ret: f.ret,
   effects: f.effects,
   contracts: f.contracts,
-  test: f.test,
+  test_name: f.test_name,
   attrs: attrs,
   body: f.body,
   span: f.span,
@@ -938,7 +895,7 @@ fn with_list(c: Cx, i: Int) -> Result[(Array[Name], Int), ParseError] {
   var out: Array[Name] = Array.new()
   var j = i + 1
   while true {
-    let (cap, k) = capability(c, j)?
+    let (cap, k) = capability_ref(c, j)?
     out = out.push(cap)
     j = k
     if punct(c, j, ",") {
@@ -997,7 +954,7 @@ fn test_decl(c: Cx, i: Int, kind: String) -> Result[(FnDecl, Int), ParseError] {
     ret: None,
     effects: effects.to_list(),
     contracts: Nil,
-    test: Some(name),
+    test_name: Some(name),
     attrs: Nil,
     body: Expr { kind: EBlock(b), span: b.span },
     span: s,
@@ -1268,7 +1225,7 @@ fn fn_decl(c: Cx, i: Int, self_ty: Option[TypeExpr], in_trait: Bool, module: Opt
     ret: ret,
     effects: effects.to_list(),
     contracts: contracts.to_list(),
-    test: None,
+    test_name: None,
     attrs: Nil,
     body: body,
     span: s,
@@ -1510,7 +1467,7 @@ fn invariant_fn(d: StructDecl) -> List[Item] {
     ret: None,
     effects: Nil,
     contracts: contracts,
-    test: None,
+    test_name: None,
     attrs: Nil,
     body: Expr { kind: EUnit, span: d.span },
     span: d.span,
@@ -1742,7 +1699,7 @@ fn method(f: FnDecl, owner: Owner, name: String, generics: List[String], bounds:
     ret: f.ret,
     effects: f.effects,
     contracts: f.contracts,
-    test: f.test,
+    test_name: f.test_name,
     attrs: f.attrs,
     body: f.body,
     span: f.span,
@@ -1904,7 +1861,7 @@ fn ty(c0: Cx, i: Int) -> Result[(TypeExpr, Int), ParseError] {
     if kw(c, j, "with") {
       j = j + 1
       while true {
-        let (cap, k) = capability(c, j)?
+        let (cap, k) = capability_ref(c, j)?
         effects = effects.push(cap)
         j = k
         let another = is_upper(c, j + 1) || (is_lower(c, j + 1) && !punct(c, j + 2, ":"))
@@ -1948,7 +1905,7 @@ fn ty(c0: Cx, i: Int) -> Result[(TypeExpr, Int), ParseError] {
 }
 
 // A capability (`Stdio`) or a capability variable (`e`).
-fn capability(c: Cx, i: Int) -> Result[(Name, Int), ParseError] {
+fn capability_ref(c: Cx, i: Int) -> Result[(Name, Int), ParseError] {
   let s = span(c, i)
   match package_prefix(c, i) {
     Some((path, j)) => {

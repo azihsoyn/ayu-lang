@@ -450,7 +450,7 @@ fn rename_fn(f: parser.FnDecl, to: Map[String, String]) -> parser.FnDecl {
     ret: f.ret.map(fn(t: parser.TypeExpr) -> parser.TypeExpr { rename_ty(t, to) }),
     effects: f.effects,
     contracts: f.contracts.map(fn(c: parser.Contract) -> parser.Contract { rename_contract(c, to) }),
-    test: f.test,
+    test_name: f.test_name,
     attrs: f.attrs,
     body: rename_expr(f.body, to),
     span: f.span,

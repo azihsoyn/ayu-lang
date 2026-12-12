@@ -119,7 +119,7 @@ fn dump_fn(f: FnDecl) -> String {
     "(${p.name}${at(p.span)} ${dump_ty(p.ty)}${labelled})"
   })
   let header = "${f.name} ${opt(f.owner, dump_owner)} ${f.public} ${list(f.generics, plain)} ${bounds} ${list(f.effect_params, plain)} ${params}"
-  let rest = "${opt(f.ret, dump_ty)} ${list(f.effects, name)} ${list(f.contracts, dump_contract)} ${opt(f.test, text)} ${list(f.attrs, dump_attr)}"
+  let rest = "${opt(f.ret, dump_ty)} ${list(f.effects, name)} ${list(f.contracts, dump_contract)} ${opt(f.test_name, text)} ${list(f.attrs, dump_attr)}"
   "(fn${at(f.span)} ${header} ${rest} ${dump_expr(f.body)})"
 }
 

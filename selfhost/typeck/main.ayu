@@ -96,7 +96,7 @@ fn duplicate_test(p: parser.Program) -> Option[parser.ParseError] {
   var seen: Map[String, Int] = Map.new()
   for it in p.items {
     match it {
-      parser.FnItem(f) => match f.test {
+      parser.FnItem(f) => match f.test_name {
         Some(name) => match seen.get(f.name) {
           Some(line) => return Some(parser.ParseError {
             line: f.span.line,

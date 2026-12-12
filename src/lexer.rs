@@ -897,6 +897,9 @@ pub fn lex_file(src: &str, file: u32) -> Result<Vec<Token>, CompileError> {
                 i += 1;
             }
             let word = &src[start..i];
+            if let Some(message) = mixed_case(word) {
+                return Err(CompileError::new(span, message));
+            }
             col += i - start;
             let tok = match word {
                 "t" if bytes.get(i) == Some(&b'"') => Tok::TemplateMark,
@@ -1154,4 +1157,62 @@ pub fn lex_file(src: &str, file: u32) -> Result<Vec<Token>, CompileError> {
         end: src.len(),
     });
     Ok(out)
+}
+
+/// Why `word` is not a name: the case of its first letter is the kind of
+/// name (SPEC §3), and the rest follows it. `None` for a good one.
+fn mixed_case(word: &str) -> Option<String> {
+    let first = word.as_bytes()[0];
+    if first.is_ascii_uppercase() {
+        word.contains('_').then(|| {
+            format!(
+                "`{word}` is not a name: one that starts with an upper-case letter is written in UpperCamelCase, without `_`: `{}`",
+                upper_camel_case(word)
+            )
+        })
+    } else {
+        word.bytes().any(|b| b.is_ascii_uppercase()).then(|| {
+            format!(
+                "`{word}` is not a name: one that starts with a lower-case letter is written in snake_case: `{}`",
+                snake_case(word)
+            )
+        })
+    }
+}
+
+/// `HTTPServer` as `http_server`.
+pub(crate) fn snake_case(name: &str) -> String {
+    let chars: Vec<char> = name.chars().collect();
+    let mut out = String::new();
+    for (i, &c) in chars.iter().enumerate() {
+        if c.is_ascii_uppercase() {
+            // A new word: after a lower-case letter or a digit, or before
+            // one in a run of capitals (`HTTPServer`).
+            let after_lower =
+                i > 0 && (chars[i - 1].is_ascii_lowercase() || chars[i - 1].is_ascii_digit());
+            let ends_run = i > 0
+                && chars[i - 1].is_ascii_uppercase()
+                && chars.get(i + 1).is_some_and(|n| n.is_ascii_lowercase());
+            if after_lower || ends_run {
+                out.push('_');
+            }
+            out.push(c.to_ascii_lowercase());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// `lower_struct` as `LowerStruct`.
+pub(crate) fn upper_camel_case(name: &str) -> String {
+    name.split('_')
+        .filter(|w| !w.is_empty())
+        .map(|w| {
+            let mut cs = w.chars();
+            cs.next()
+                .map(|c| c.to_ascii_uppercase().to_string() + cs.as_str())
+                .unwrap_or_default()
+        })
+        .collect()
 }

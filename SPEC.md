@@ -174,7 +174,19 @@ down even when it is convenient.
   template. Past either, the program is a compile error (`nested too deeply`), not a
   compiler that runs out of stack.
 - Identifiers: `snake_case` for values and functions, `UpperCamel` for types, traits and
-  constructors. The compiler enforces this, so a name always shows its namespace.
+  constructors. The compiler enforces this, so a name always shows its namespace: the
+  first letter says which kind of name it is, and a name that mixes the cases is an error
+  that gives its spelling (`myFunc` is written `my_func`, `My_Point` `MyPoint`).
+- **Reserved words.** These are never names:
+  - keywords: `fn`, `pub`, `let`, `var`, `if`, `else`, `match`, `while`, `for`, `in`,
+    `break`, `continue`, `return`, `with`, `requires`, `ensures`, `invariant`,
+    `decreases`, `where`, `spawn`, `school`, `select`, `struct`, `enum`, `true`,
+    `false` and `_`;
+  - the other words that start an item: `trait`, `impl`, `newtype`, `capability`,
+    `extern`, `import`, `test` and `bench`.
+
+  The words the grammar reads in one place only (`as`, `derives`, `pick`, `omit`,
+  `partial`, `cost`, `same`, `t` before a `"`) are names everywhere else.
 - Literals:
   - integers: `42`, `1_000`; *(later)* `0xff`, `0b1010`
   - floats: `3.14`, `1e9`

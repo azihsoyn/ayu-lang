@@ -156,7 +156,7 @@ fn package(l: Loader, path: String, sources: List[(String, String)]) -> Result[L
       Err(e) => return load_fail(parser.Span { line: e.line, col: e.col }, e.message),
     }
     for imp in p.imports {
-      now = import(now, imp.path, imp.span)?
+      now = load_import(now, imp.path, imp.span)?
     }
     for it in p.items {
       items = items.push(it)
@@ -168,7 +168,7 @@ fn package(l: Loader, path: String, sources: List[(String, String)]) -> Result[L
     // Tests run only for the package being tested.
     items.to_list().filter(fn(it: parser.Item) -> Bool {
       match it {
-        parser.FnItem(f) => f.test == None,
+        parser.FnItem(f) => f.test_name == None,
         _ => true,
       }
     }).map(fn(it: parser.Item) -> parser.Item { qualify(it, path) })
@@ -181,7 +181,7 @@ fn package(l: Loader, path: String, sources: List[(String, String)]) -> Result[L
 }
 
 // Loads the package `path`, imported at `at`.
-fn import(l: Loader, path: String, at: parser.Span) -> Result[Loader, LoadError] with Fs {
+fn load_import(l: Loader, path: String, at: parser.Span) -> Result[Loader, LoadError] with Fs {
   var chain: Array[String] = Array.new()
   var cycle = false
   for p in l.stack {
@@ -302,7 +302,7 @@ fn fn_in(f: parser.FnDecl, name: String, path: String) -> parser.FnDecl = parser
   ret: f.ret,
   effects: f.effects,
   contracts: f.contracts,
-  test: f.test,
+  test_name: f.test_name,
   attrs: f.attrs,
   body: f.body,
   span: f.span,
@@ -367,7 +367,7 @@ fn add_app_dispatch(items: List[parser.Item]) -> List[parser.Item] {
     ret: Some(ret),
     effects: f.effects,
     contracts: f.contracts,
-    test: f.test,
+    test_name: f.test_name,
     attrs: f.attrs,
     body: body,
     span: f.span,

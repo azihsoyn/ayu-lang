@@ -37,9 +37,11 @@ proved: invariant 0 <= i && i <= b.len() && 1 <= line && line <= i + 1 && 1 <= c
 proved: invariant 0 <= i && i <= b.len() && 1 <= line && line <= i + 1 && 1 <= col && col <= i + 1: kept by each pass (std/json:syntax[std/json:Code])
 proved: ensures -1 <= result && result <= 255 (std/json:byte)
 proved: ensures (0 <= i && i < b.len()) == (result >= 0) (std/json:byte)
+proved: 'at' requires 0 <= index < len() (std/json:byte)
 proved: ensures result == (c >= 48 && c <= 57) (std/json:is_digit)
 proved: 'std/json:quoted' requires 1 <= start && start <= b.len() (std/json:element)
 proved: 'std/json:quoted' requires 1 <= start && start <= b.len() (std/json:object)
+proved: 'at' requires 0 <= index < len() (std/json:named)
 proved: 'std/json:escaped' requires 1 <= start && start <= from && from <= b.len() (std/json:quoted)
 proved: invariant from <= i && i <= b.len(): on entry (std/json:escaped)
 proved: invariant from <= i && i <= b.len(): kept by each pass (std/json:escaped)
@@ -69,7 +71,7 @@ proved: 'push' requires 0 <= byte <= 255 (std/json:push_utf8)
 proved: 'push' requires 0 <= byte <= 255 (std/json:push_utf8)
 proved: 'push' requires 0 <= byte <= 255 (std/json:push_utf8)
 proved: 'push' requires 0 <= byte <= 255 (std/json:push_utf8)
-not checked: 'std/json:same_whole' requires 0 <= from && from <= to && to <= b.len() (std/json:number): the verifier does not handle values other than Int and Bool yet
+not checked: 'std/json:same_whole' requires 0 <= from && from <= to && to <= b.len() (std/json:any_number): the verifier does not handle values other than Int and Bool yet
 proved: invariant 0 <= j && 0 <= before && before <= j: on entry (std/json:same_whole)
 proved: invariant 0 <= j && 0 <= before && before <= j: kept by each pass (std/json:same_whole)
 proved: 'push' requires 0 <= byte <= 255 (std/json:same_whole)
@@ -188,4 +190,4 @@ proved: 'push' requires 0 <= byte <= 255 (std/base64:decoded)
 proved: invariant 0 <= i: on entry (std/base64:check)
 proved: invariant 0 <= i: kept by each pass (std/base64:check)
 proved: 'at' requires 0 <= index < len() (std/base64:check)
-proved: 126 operation(s) do not overflow
+proved: 141 operation(s) do not overflow

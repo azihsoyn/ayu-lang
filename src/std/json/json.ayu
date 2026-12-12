@@ -244,12 +244,10 @@ fn syntax[T](b: Bytes, at: Int, what: String) -> Result[T, Error] where result.i
 }
 
 // The byte at `i`, or -1 after the end.
+// (Not `b.get(i)`, whose `Option` costs three times the read.)
 fn byte(b: Bytes, i: Int) -> Int where -1 <= result && result <= 255
   ensures (0 <= i && i < b.len()) == (result >= 0)
-  = match b.get(i) {
-    Some(c) => c
-    None => -1
-  }
+  = if 0 <= i && i < b.len() { b.at(i) } else { -1 }
 
 fn skip(b: Bytes, from: Int) -> Int {
   var i = from
@@ -280,27 +278,21 @@ fn element(b: Bytes, i: Int, depth: Int) -> Result[Parsed, Error] {
   if c == 45 || is_digit(c) {
     return number(b, i)
   }
-  if c == 116 {
-    return word(b, i, "true", Bool(true))
+  // (Byte by byte: `true`, `false` and `null` are often most of an array.)
+  if c == 116 && byte(b, i + 1) == 114 && byte(b, i + 2) == 117 && byte(b, i + 3) == 101 {
+    return Ok(Parsed { value: Bool(true), next: i + 4 })
   }
-  if c == 102 {
-    return word(b, i, "false", Bool(false))
+  if c == 102 && byte(b, i + 1) == 97 && byte(b, i + 2) == 108 && byte(b, i + 3) == 115 && byte(b, i + 4) == 101 {
+    return Ok(Parsed { value: Bool(false), next: i + 5 })
   }
-  if c == 110 {
-    return word(b, i, "null", Null)
+  if c == 110 && byte(b, i + 1) == 117 && byte(b, i + 2) == 108 && byte(b, i + 3) == 108 {
+    return Ok(Parsed { value: Null, next: i + 4 })
   }
   if c == -1 {
     return syntax(b, i, "the text ends where a value is expected")
   }
   syntax(b, i, "expected a value")
 }
-
-fn word(b: Bytes, i: Int, name: String, v: Value) -> Result[Parsed, Error] =
-  if b.subbytes(i, i + name.len()) == name.to_bytes() {
-    Ok(Parsed { value: v, next: i + name.len() })
-  } else {
-    syntax(b, i, "expected a value")
-  }
 
 // The items of an array, after its `[`.
 fn array(b: Bytes, start: Int, depth: Int) -> Result[Parsed, Error] {
@@ -332,18 +324,37 @@ fn object(b: Bytes, start: Int, depth: Int) -> Result[Parsed, Error] {
     return Ok(Parsed { value: Object([]), next: i + 1 })
   }
   var fields: Array[(String, Value)] = []
-  var seen: Map[String, Bool] = Map.new()
+  var seen: Option[Map[String, Bool]] = None
   while true {
     if byte(b, i) != 34 {
       return syntax(b, i, "expected a field name in quotes")
     }
     let name = quoted(b, i + 1)?
     // Which of two fields with one name is meant? Programs disagree, so
-    // neither is taken.
-    if seen.contains(name.text) {
+    // neither is taken. Most objects have a few fields, which are compared
+    // with the name; past 8, a map keeps the check from growing with the
+    // square of their number.
+    let twice = match seen {
+      Some(m) => m.contains(name.text)
+      None => named(fields, name.text)
+    }
+    if twice {
       return syntax(b, i, "the field \"${name.text}\" is in this object twice")
     }
-    seen = seen.insert(name.text, true)
+    if fields.len() >= 8 {
+      var names: Map[String, Bool] = match seen {
+        Some(m) => m
+        None => Map.new()
+      }
+      // (Let go here, so that the map is changed in place, not copied.)
+      seen = None
+      if names.len() == 0 {
+        for f in fields {
+          names = names.insert(f.0, true)
+        }
+      }
+      seen = Some(names.insert(name.text, true))
+    }
     i = skip(b, name.next)
     if byte(b, i) != 58 {
       return syntax(b, i, "expected ':' after the field name")
@@ -361,6 +372,18 @@ fn object(b: Bytes, start: Int, depth: Int) -> Result[Parsed, Error] {
     i = skip(b, i + 1)
   }
   syntax(b, i, "expected '}'")
+}
+
+// Whether one of the fields has the name.
+fn named(fields: Array[(String, Value)], name: String) -> Bool {
+  var j = 0
+  while j < fields.len() {
+    if fields.at(j).0 == name {
+      return true
+    }
+    j = j + 1
+  }
+  false
 }
 
 // A string, after its opening quote.
@@ -522,7 +545,27 @@ fn push_utf8(out: Bytes, c: Int where 0 <= c && c <= 1114111) -> Bytes
     }
 
 // A number: `-`? digits (`.` digits)? ((`e` | `E`) (`+` | `-`)? digits)?
+// Most are whole and short: up to 18 digits always fit an `Int`, so those
+// are read here without the checks `any_number` makes on each digit.
 fn number(b: Bytes, start: Int) -> Result[Parsed, Error] {
+  let negative = byte(b, start) == 45
+  let first = if negative { start + 1 } else { start }
+  var i = first
+  var n = 0
+  var c = byte(b, i)
+  while c >= 48 && c <= 57 && i - first < 18 {
+    n = n * 10 + (c - 48)
+    i = i + 1
+    c = byte(b, i)
+  }
+  let digits = i - first
+  if digits == 0 || digits == 18 || c == 46 || c == 101 || c == 69 || (digits > 1 && byte(b, first) == 48) {
+    return any_number(b, start)
+  }
+  Ok(Parsed { value: Int(if negative { -n } else { n }), next: i })
+}
+
+fn any_number(b: Bytes, start: Int) -> Result[Parsed, Error] {
   var i = start
   let negative = byte(b, i) == 45
   if negative {

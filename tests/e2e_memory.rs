@@ -1581,9 +1581,10 @@ pub fn turned(n: Int) -> Int = rotate(6, n)
                 _ => {}
             }
         }
-        let count = |name: &str| {
-            let index = names.iter().find(|(_, n)| n == name).unwrap().0;
-            called.iter().filter(|c| **c == index).count()
+        // (A function nothing calls is not in the module.)
+        let count = |name: &str| match names.iter().find(|(_, n)| n == name) {
+            Some((index, _)) => called.iter().filter(|c| *c == index).count(),
+            None => 0,
         };
         [
             count("larger"),
@@ -2454,9 +2455,10 @@ pub fn main() with Stdio {
     let out: Vec<String> = out.iter().map(|v| v.to_string()).collect();
     assert_eq!(out, lines(src));
     // The general `array_map[Int, Int]`, and one for each of two closures
-    // (`triple` is one closure, however often it is passed).
+    // (`triple` is one closure, however often it is passed). The general
+    // `array_filter[Int]` nothing calls, so the module leaves it out.
     assert_eq!(functions_named(&wasm, "array_map[Int, Int]"), 3);
-    assert_eq!(functions_named(&wasm, "array_filter[Int]"), 2);
+    assert_eq!(functions_named(&wasm, "array_filter[Int]"), 1);
     assert_eq!(functions_named(&wasm, "twice"), 1);
     assert_eq!(functions_named(&wasm, "thrice"), 1);
     let pages = |n: i64| run(&wasm, "churn", &[n], false).unwrap().1.memory_pages;

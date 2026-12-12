@@ -743,8 +743,13 @@ enum Shape {
 `Circle(radius: Float)` above. A value of it, and a pattern for it, then name them as a
 call names its labelled parameters (§4): `Rect(w: 2.0, h: 3.0)`, `Rect(w: a, h: b) => a * b`.
 
-- The labels are optional, but they are all given or none is: `Rect(2.0, 3.0)` and
-  `Rect(w, h) =>` stay as they are, and `Rect(w: 2.0, 3.0)` is an error.
+- A field the declaration names is always given by its name, so a value or a pattern
+  reads the same wherever it is written: `Rect(2.0, 3.0)` is an error (``'Rect' names
+  its fields, so they are given by name: field 1 is `w:`, as in 'Rect(w: ..., h: ...)'``),
+  and a field it does not name is given by position.
+- A variable of the field's own name names it, as in a struct literal or pattern (§5):
+  `Rect(w, h: 3.0)` builds one from the variable `w`, and `Rect(w, h) =>` binds `w`
+  and `h`.
 - A label names the field in its place, in the order declared, and no field is left out
   (a pattern names one it does not use as `h: _`). A label that is another field's name,
   or one where the declaration names none (`Some(value: 1)`), is an error.
@@ -4523,7 +4528,7 @@ pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
   enum FromPage derives Json { Done(result: String) }
 
   fn update(running: Bool, msg: Msg) -> (Bool, Array[html.Cmd[Msg]]) = match msg {
-    Run => (true, [html.to_js(Work("fast"))])
+    Run => (true, [html.to_js(Work(how: "fast"))])
     Finished(_) => (false, [])
   }
 

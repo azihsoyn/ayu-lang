@@ -951,7 +951,7 @@ struct Empty derives Eq, Ord, Show {}
 pub fn main() with Stdio {
   let c = Card { rank: 3, suit: "♥" }
   print("${c} ${c == Card { rank: 3, suit: "♥" }} ${c < Card { rank: 3, suit: "♠" }} ${c != c}")
-  print("${[Dot, Circle(1.5), Rect(2.0, 3.0)].to_list()} ${Circle(1.0) < Rect(0.0, 0.0)} ${Rect(1.0, 2.0) < Rect(1.0, 1.0)} ${Dot == Dot}")
+  print("${[Dot, Circle(1.5), Rect(w: 2.0, h: 3.0)].to_list()} ${Circle(1.0) < Rect(w: 0.0, h: 0.0)} ${Rect(w: 1.0, h: 2.0) < Rect(w: 1.0, h: 1.0)} ${Dot == Dot}")
   print("${Pair { a: 1, b: Some("x") }} ${Pair { a: [1].to_list(), b: 'c' } == Pair { a: [1].to_list(), b: 'c' }}")
   let t = Node(Leaf, 2, Node(Leaf, 3, Leaf))
   print("${t} ${t == t} ${t < Node(Leaf, 2, Leaf)} ${Only(1) < Only(2)} ${Empty {}} ${Empty {} == Empty {}}")
@@ -1022,7 +1022,7 @@ fn derived_json() {
          enum Kind derives Eq, Show, Json { Plain, Sized(Int), Named(name: String, value: Option[Int]) }\n\
          struct Box[T] derives Eq, Show, Json { json: T, value: List[Kind], name: Option[String] }\n\
          pub fn main() with Stdio {\n\
-           let b = Box { json: 1, value: [Plain, Sized(2), Named(\"n\", None)].to_list(), name: None }\n\
+           let b = Box { json: 1, value: [Plain, Sized(2), Named(name: \"n\", value: None)].to_list(), name: None }\n\
            print(j.write(b))\n\
            let back: Result[Box[Int], j.Error] = j.read(j.write(b))\n\
            print(\"${back == Ok(b)}\")\n\

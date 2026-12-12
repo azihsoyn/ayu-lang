@@ -90,7 +90,7 @@ pub fn update(p: Page, msg: Msg) -> (Page, Array[html.Cmd[Msg]]) = match msg {
   Heard(Opened(hash)) => match linked(hash) {
     Some(source) => (p, [ask(Load(source))])
     // A link that does not read is dropped from the address.
-    None => (p, [ask(Load(hello())), ask(Address(""))])
+    None => (p, [ask(Load(source: hello())), ask(Address(hash: ""))])
   }
   // Only a link that reads changes the program: what is in the editor is not
   // thrown away for an address that holds none.
@@ -98,10 +98,10 @@ pub fn update(p: Page, msg: Msg) -> (Page, Array[html.Cmd[Msg]]) = match msg {
     Some(source) => (p, [ask(Load(source))])
     None => (p, [])
   }
-  Heard(Edited(source)) => (p.with_said(""), [ask(Address(link(source)))])
-  Heard(Examples(examples)) => (p.with_examples(examples), [ask(Offer(examples.map(fn(e: Example) -> String { e.name })))])
-  Heard(Picked(i)) => match p.examples.get(i) {
-    Some(e) => (p, [ask(Load(e.source)), ask(Address(link(e.source)))])
+  Heard(Edited(source)) => (p.with_said(""), [ask(Address(hash: link(source)))])
+  Heard(Examples(examples)) => (p.with_examples(examples), [ask(Offer(names: examples.map(fn(e: Example) -> String { e.name })))])
+  Heard(Picked(index: i)) => match p.examples.get(i) {
+    Some(e) => (p, [ask(Load(source: e.source)), ask(Address(hash: link(e.source)))])
     None => (p, [])
   }
   Heard(Copied(ok)) => (p.with_said(if ok { "link copied" } else { "the link is in the address bar" }), [])
@@ -131,8 +131,8 @@ test "links made by the page before keep working" {
 }
 
 test "a link that does not read opens the first program" {
-  let (_, asked) = update(start(), Heard(Opened("#code=%%%")))
-  assert_eq(asked, [ask(Load(hello())), ask(Address(""))])
+  let (_, asked) = update(start(), Heard(Opened(hash: "#code=%%%")))
+  assert_eq(asked, [ask(Load(source: hello())), ask(Address(hash: ""))])
   assert_eq(linked("#elsewhere"), None)
   // Not UTF-8.
   assert_eq(linked("#code=_w"), None)
@@ -140,27 +140,27 @@ test "a link that does not read opens the first program" {
 
 test "a link followed later loads its program, and nothing else does" {
   let source = "fn main() {}"
-  let (_, asked) = update(start(), Heard(Followed(link(source))))
+  let (_, asked) = update(start(), Heard(Followed(hash: link(source))))
   assert_eq(asked, [ask(Load(source))])
-  let (_, ignored) = update(start(), Heard(Followed("#elsewhere")))
+  let (_, ignored) = update(start(), Heard(Followed(hash: "#elsewhere")))
   assert_eq(ignored, [])
 }
 
 test "an example is loaded, and the address follows it" {
-  let (p, offered) = update(start(), Heard(Examples([Example { name: "fib", source: "fn fib() {}" }])))
-  assert_eq(offered, [ask(Offer(["fib"]))])
-  assert_eq(update(p, Heard(Picked(0))).1, [ask(Load("fn fib() {}")), ask(Address(link("fn fib() {}")))])
-  assert(update(p, Heard(Picked(1))).1.is_empty())
+  let (p, offered) = update(start(), Heard(Examples(examples: [Example { name: "fib", source: "fn fib() {}" }])))
+  assert_eq(offered, [ask(Offer(names: ["fib"]))])
+  assert_eq(update(p, Heard(Picked(index: 0))).1, [ask(Load(source: "fn fib() {}")), ask(Address(hash: link("fn fib() {}")))])
+  assert(update(p, Heard(Picked(index: 1))).1.is_empty())
 }
 
 test "the copy button says how it went" {
   let (p, asked) = update(start(), Copy)
   assert_eq(asked, [ask(CopyLink)])
-  assert_eq(update(p, Heard(Copied(true))).0.said, "link copied")
+  assert_eq(update(p, Heard(Copied(ok: true))).0.said, "link copied")
 }
 
 test "what is said, as JSON" {
-  assert_eq(json.write(Address("")), "{\"type\":\"Address\",\"value\":{\"hash\":\"\"}}")
+  assert_eq(json.write(Address(hash: "")), "{\"type\":\"Address\",\"value\":{\"hash\":\"\"}}")
   let heard: Result[FromPage, json.Error] = json.read("{\"type\":\"Picked\",\"value\":{\"index\":2}}")
-  assert_eq(heard.ok(), Some(Picked(2)))
+  assert_eq(heard.ok(), Some(Picked(index: 2)))
 }

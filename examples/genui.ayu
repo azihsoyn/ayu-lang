@@ -27,8 +27,8 @@ enum Part derives Json, Eq, Show {
 }
 
 fn id_of(p: Part) -> Int = match p {
-  Note(id, _) => id
-  Ask(id, _) => id
+  Note(id, body: _) => id
+  Ask(id, label: _) => id
 }
 
 struct Model {
@@ -77,7 +77,7 @@ fn update(m: Model, msg: Msg) -> (Model, Array[html.Cmd[Msg]]) = match msg {
 }
 
 fn part(m: Model, p: Part) -> html.Html[Msg] = match p {
-  Note(_, body) => html.p([], [html.text(body)])
+  Note(id: _, body) => html.p([], [html.text(body)])
   Ask(id, label) => html.label([], [
     html.text(label),
     html.input([html.value(m.typed.get(id).unwrap_or("")), html.on_input(fn(t: String) -> Msg { Typed(id, t) })]),
@@ -93,8 +93,8 @@ pub fn main() -> html.App[Model, Msg] with Dom =
   html.program((Model { text: "", parts: [], typed: Map.new() }, []), update, view).js(from_js)
 
 test "a new answer keeps the parts it has not sent again yet, after its own" {
-  let before = [Note(1, "Hi"), Ask(7, "Name")]
-  assert_eq(merged([Note(3, "More"), Ask(7, "Your name")], before), [Note(3, "More"), Ask(7, "Your name"), Note(1, "Hi")])
+  let before = [Note(id: 1, body: "Hi"), Ask(id: 7, label: "Name")]
+  assert_eq(merged([Note(id: 3, body: "More"), Ask(id: 7, label: "Your name")], before), [Note(id: 3, body: "More"), Ask(id: 7, label: "Your name"), Note(id: 1, body: "Hi")])
   assert_eq(merged([], before), before)
 }
 
@@ -104,6 +104,6 @@ test "what was typed stays with its part as the page is sent again" {
   let (m2, _) = update(m1, Typed(7, "Kim"))
   let (m3, _) = update(m2, Began)
   let (m4, _) = update(m3, Streamed("[{\"type\": \"Ask\", \"value\": {\"id\": 7, \"label\": \"Your"))
-  assert_eq(m4.parts, [Ask(7, "Your")])
+  assert_eq(m4.parts, [Ask(id: 7, label: "Your")])
   assert_eq(m4.typed.get(7), Some("Kim"))
 }

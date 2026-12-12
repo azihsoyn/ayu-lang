@@ -72,7 +72,7 @@ pub fn update(t: Tour, msg: Msg) -> (Tour, Array[html.Cmd[Msg]]) = match msg {
 fn finish(t: Tour) -> (Tour, Array[html.Cmd[Msg]]) = match t.lessons.get(t.at) {
   Some(l) if !t.done.contains(l.page) => {
     let done = t.done.push(l.page)
-    (t.with_done(done), [ask(Remember(done))])
+    (t.with_done(done), [ask(Remember(pages: done))])
   }
   _ => (t, [])
 }
@@ -124,7 +124,7 @@ fn three() -> Array[Lesson] = [
   Lesson { title: "Types", page: "03-types" },
 ]
 
-fn opened(page: String, done: Array[String]) -> Tour = update(start(), Heard(Opened(three(), page, true, done))).0
+fn opened(page: String, done: Array[String]) -> Tour = update(start(), Heard(Opened(lessons: three(), page, runs: true, done))).0
 
 test "the page shown is found among the lessons" {
   assert_eq(opened("02-values", []).at, 1)
@@ -138,16 +138,16 @@ test "a lesson no longer in the tour is forgotten" {
 test "a lesson run is remembered once" {
   let (t, asked) = update(opened("02-values", ["01-hello"]), Heard(Ran))
   assert_eq(t.done, ["01-hello", "02-values"])
-  assert_eq(asked, [ask(Remember(["01-hello", "02-values"]))])
+  assert_eq(asked, [ask(Remember(pages: ["01-hello", "02-values"]))])
   let (again, more) = update(t, Heard(Ran))
   assert_eq(again.done, t.done)
   assert(more.is_empty())
 }
 
 test "a lesson whose program cannot run here is done once read" {
-  let (t, asked) = update(start(), Heard(Opened(three(), "03-types", false, [])))
+  let (t, asked) = update(start(), Heard(Opened(lessons: three(), page: "03-types", runs: false, done: [])))
   assert_eq(t.done, ["03-types"])
-  assert_eq(asked, [ask(Remember(["03-types"]))])
+  assert_eq(asked, [ask(Remember(pages: ["03-types"]))])
 }
 
 test "nothing is remembered before the page says which lesson it is" {
@@ -156,7 +156,7 @@ test "nothing is remembered before the page says which lesson it is" {
 
 test "only another lesson is opened" {
   let t = opened("01-hello", [])
-  assert_eq(update(t, Go("03-types")).1, [ask(Open("03-types"))])
+  assert_eq(update(t, Go("03-types")).1, [ask(Open(page: "03-types"))])
   assert(update(t, Go("01-hello")).1.is_empty())
   assert(update(t, Go("javascript:alert(1)")).1.is_empty())
 }
@@ -168,7 +168,7 @@ test "a lesson done is marked in the list" {
 }
 
 test "what is said, as JSON" {
-  assert_eq(json.write(Open("03-types")), "{\"type\":\"Open\",\"value\":{\"page\":\"03-types\"}}")
+  assert_eq(json.write(Open(page: "03-types")), "{\"type\":\"Open\",\"value\":{\"page\":\"03-types\"}}")
   let heard: Result[FromPage, json.Error] = json.read("{\"type\":\"Opened\",\"value\":{\"lessons\":[{\"title\":\"Values\",\"page\":\"02-values\"}],\"page\":\"02-values\",\"runs\":true,\"done\":[]}}")
-  assert_eq(heard.ok(), Some(Opened([Lesson { title: "Values", page: "02-values" }], "02-values", true, [])))
+  assert_eq(heard.ok(), Some(Opened(lessons: [Lesson { title: "Values", page: "02-values" }], page: "02-values", runs: true, done: [])))
 }

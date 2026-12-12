@@ -116,13 +116,28 @@ fn numbered(prefix: String, n: Int) -> List[String] {
 }
 
 // A variant's pattern: `Name`, or `Name(a0, a1)` with the names `prefix`
-// gives.
-fn variant_pattern(name: String, n: Int, prefix: String) -> String =
-  if n == 0 {
-    name
-  } else {
-    "${name}(${numbered(prefix, n).join(", ")})"
+// gives, labelled where the variant names its fields.
+fn variant_pattern(d: EnumDecl, name: String, n: Int, prefix: String) -> String =
+  match d.variants.find(fn(v: Variant) -> Bool { v.name == name && v.fields.len() == n }) {
+    Some(v) => ctor_text(v, numbered(prefix, n)),
+    None => name,
   }
+
+// A constructor applied to `values`, each labelled with its field's name
+// where the constructor names its fields: `Circle(center: a0, r: a1)`.
+fn ctor_text(v: Variant, values: List[String]) -> String {
+  if values.len() == 0 {
+    return v.name
+  }
+  let args = v.fields.zip(values).map(fn(p: ((Option[String], TypeExpr), String)) -> String {
+    let (field, value) = p
+    match field.0 {
+      Some(label) => "${label}: ${value}",
+      None => value,
+    }
+  })
+  "${v.name}(${args.join(", ")})"
+}
 
 // The impls an enum's `derives` clause asks for.
 fn derive_enum(d: EnumDecl, packages: Map[String, String]) -> Result[List[Item], ParseError] {
@@ -168,7 +183,7 @@ fn derive_enum(d: EnumDecl, packages: Map[String, String]) -> Result[List[Item],
         } else {
           same.join(" && ")
         }
-        "    ${variant_pattern(name, n, "a")} => match other { ${variant_pattern(name, n, "b")} => ${all_same}${other} }\n"
+        "    ${variant_pattern(d, name, n, "a")} => match other { ${variant_pattern(d, name, n, "b")} => ${all_same}${other} }\n"
       })
       "fn eq(self, other: Self) -> Bool = match self {\n${arms.join("")}  }"
     } else if trait_name == "Ord" {
@@ -177,7 +192,7 @@ fn derive_enum(d: EnumDecl, packages: Map[String, String]) -> Result[List[Item],
         let arms = variants.enumerate().map(fn(e: (Int, (String, Int))) -> String {
           let (i, v) = e
           let (name, n) = v
-          "${variant_pattern(name, n, "_")} => ${i}"
+          "${variant_pattern(d, name, n, "_")} => ${i}"
         })
         "match ${of} { ${arms.join(", ")} }"
       }
@@ -189,7 +204,7 @@ fn derive_enum(d: EnumDecl, packages: Map[String, String]) -> Result[List[Item],
       let arms = variants.map(fn(v: (String, Int)) -> String {
         let (name, n) = v
         let pairs = numbered("a", n).zip(numbered("b", n))
-        "    ${variant_pattern(name, n, "a")} => match other { ${variant_pattern(name, n, "b")} => {\n${lexicographic(pairs)}\n}${other} }\n"
+        "    ${variant_pattern(d, name, n, "a")} => match other { ${variant_pattern(d, name, n, "b")} => {\n${lexicographic(pairs)}\n}${other} }\n"
       }).join("")
       if several {
         "fn compare(self, other: Self) -> Int {\n  let i = ${wild(index("self"))}\n  let j = ${wild(index("other"))}\n  if i != j { i - j } else { match self {\n${arms}  } }\n}"
@@ -202,7 +217,7 @@ fn derive_enum(d: EnumDecl, packages: Map[String, String]) -> Result[List[Item],
         let (i, v) = e
         let (name, n) = v
         let mixed = numbered("a", n).fold("${i}.hash(state)", fn(h: String, x: String) -> String { "${x}.hash(${h})" })
-        "    ${variant_pattern(name, n, "a")} => ${mixed}\n"
+        "    ${variant_pattern(d, name, n, "a")} => ${mixed}\n"
       }).join("")
       "fn hash(self, state: Int) -> Int = match self {\n${arms}  }"
     } else {
@@ -214,7 +229,7 @@ fn derive_enum(d: EnumDecl, packages: Map[String, String]) -> Result[List[Item],
         } else {
           "${name}(${shown.join(", ")})"
         }
-        "    ${variant_pattern(name, n, "a")} => \"${derive_escape(shown_text)}\"\n"
+        "    ${variant_pattern(d, name, n, "a")} => \"${derive_escape(shown_text)}\"\n"
       })
       "fn to_string(self) -> String = match self {\n${arms.join("")}  }"
     }
@@ -625,8 +640,8 @@ fn enum_json(d: EnumDecl, names: List[String], t: String, strict: Bool) -> Strin
         held = "json.Array([${items.join(", ")}])"
         before = "let all: json.Value = v.field(\"value\")?\n      let value: json.Value = json.inside(\"value\", all.tuple(${n}))?"
       }
-      write = write + "    ${name}(${vars.join(", ")}) => json.Object([(\"type\", json.String(\"${key}\")), (\"value\", ${held})])\n"
-      read = read + "    if name == \"${key}\" {\n      ${before}\n      return Ok(${name}(${values.join(", ")}))\n    }\n"
+      write = write + "    ${ctor_text(v, vars)} => json.Object([(\"type\", json.String(\"${key}\")), (\"value\", ${held})])\n"
+      read = read + "    if name == \"${key}\" {\n      ${before}\n      return Ok(${ctor_text(v, values)})\n    }\n"
     }
   }
   let name_from = if plain {
@@ -676,7 +691,7 @@ fn enum_shape(d: EnumDecl, names: List[String], t: String) -> String {
       let held = fn(i: Int) -> String {
         let pats = numbered("", n).enumerate().map(fn(e: (Int, String)) -> String { if e.0 == i { "a" } else { "_" } })
         let other = if only { "" } else { "\n _ => None" }
-        "json.held_shape(fn(x: ${t}) { match x {\n ${v.name}(${pats.join(", ")}) => Some(a)${other}\n } })"
+        "json.held_shape(fn(x: ${t}) { match x {\n ${ctor_text(v, pats)} => Some(a)${other}\n } })"
       }
       let named = v.fields.filter(fn(f: (Option[String], TypeExpr)) -> Bool {
         let (label, _) = f
@@ -1293,7 +1308,7 @@ fn args_enum(d: EnumDecl) -> Result[String, ParseError] {
     subs = subs.push("args.Sub { name: \"${command}\", help: \"${literal(help)}\" }")
     let arm = match v.fields {
       Nil => "args.Chose(${i}, rest) => {\n      let stop: Option[args.Parsed[${t}]] = args.alone(rest, \"\${name} ${command}\", \"${literal(help)}\")\n      match stop {\n        None => args.Run(${v.name})\n        Some(p) => p\n      }\n    }"
-      Cons(field, Nil) => "args.Chose(${i}, rest) => {\n      let p: args.Parsed[${written_type(field.1, v.span)?}] = args.parse_as(rest, program: \"\${name} ${command}\")\n      match p {\n        args.Run(x) => args.Run(${v.name}(x))\n        args.Help(text) => args.Help(text)\n        args.Wrong(why) => args.Wrong(why)\n      }\n    }"
+      Cons(field, Nil) => "args.Chose(${i}, rest) => {\n      let p: args.Parsed[${written_type(field.1, v.span)?}] = args.parse_as(rest, program: \"\${name} ${command}\")\n      match p {\n        args.Run(x) => args.Run(${ctor_text(v, ["x"].to_list())})\n        args.Help(text) => args.Help(text)\n        args.Wrong(why) => args.Wrong(why)\n      }\n    }"
       _ => return fail(v.span, "a command holds one value, whose type derives Args, or none")
     }
     arms = arms.push(arm)

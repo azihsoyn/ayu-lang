@@ -14,25 +14,25 @@ enum Shape {
 // Integer approximation of pi * r^2.
 fn area(s: Shape) -> Int =
   match s {
-    Circle(_, r) => 314 * r * r / 100
-    Rect(_, w, h) if w == h => w * w
-    Rect(_, w, h) => w * h
+    Circle(center: _, r) => 314 * r * r / 100
+    Rect(top_left: _, w, h) if w == h => w * w
+    Rect(top_left: _, w, h) => w * h
     Empty => 0
   }
 
 fn describe(s: Shape) -> Int =
   match s {
-    Circle(p, _) if p.x == 0 && p.y == 0 => 1 // centered circle
-    Circle(_, _) => 2
-    Rect(_, _, _) => 3
+    Circle(center: p, r: _) if p.x == 0 && p.y == 0 => 1 // centered circle
+    Circle(center: _, r: _) => 2
+    Rect(top_left: _, w: _, h: _) => 3
     Empty => 0
   }
 
 pub fn main() with Stdio {
   let origin = Point { x: 0, y: 0 }
-  let shapes = Cons(Circle(origin, 10), Cons(Rect(Point { x: 1, y: 2 }, 3, 4), Cons(Empty, Nil)))
+  let shapes = Cons(head: Circle(center: origin, r: 10), tail: Cons(head: Rect(top_left: Point { x: 1, y: 2 }, w: 3, h: 4), tail: Cons(head: Empty, tail: Nil)))
   print(total_area(shapes))
-  print(describe(Circle(origin, 1)))
+  print(describe(Circle(center: origin, r: 1)))
 }
 
 // A linked list of shapes, until generics arrive.
@@ -44,5 +44,5 @@ enum Shapes {
 fn total_area(xs: Shapes) -> Int =
   match xs {
     Nil => 0
-    Cons(s, rest) => area(s) + total_area(rest)
+    Cons(head: s, tail: rest) => area(s) + total_area(rest)
   }

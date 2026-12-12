@@ -23,23 +23,23 @@ enum Shape {
 
 fn area(s: Shape) -> Int =
   match s {
-    Circle(_, r) => 314 * r * r / 100
-    Rect(_, w, h) if w == h => w * w
-    Rect(_, w, h) => w * h
+    Circle(center: _, r) => 314 * r * r / 100
+    Rect(top_left: _, w, h) if w == h => w * w
+    Rect(top_left: _, w, h) => w * h
     Empty => 0
   }
 
 fn name(s: Shape) -> String =
   match s {
-    Circle(p, _) if p.x == 0 && p.y == 0 => "a circle at the origin"
-    Circle(_, _) => "a circle"
-    Rect(_, _, _) => "a rectangle"
+    Circle(center: p, r: _) if p.x == 0 && p.y == 0 => "a circle at the origin"
+    Circle(center: _, r: _) => "a circle"
+    Rect(top_left: _, w: _, h: _) => "a rectangle"
     Empty => "nothing"
   }
 
 pub fn main() with Stdio {
   let origin = Point { x: 0, y: 0 }
-  let shapes = [Circle(origin, 10), Rect(Point { x: 1, y: 2 }, 3, 4), Empty]
+  let shapes = [Circle(center: origin, r: 10), Rect(top_left: Point { x: 1, y: 2 }, w: 3, h: 4), Empty]
   for s in shapes {
     print("${name(s)} with area ${area(s)}")
   }

@@ -10,7 +10,7 @@
 //! package by its path. `Json` derives both. `ToXml` and `FromXml` are those
 //! of `std/xml` in the same way, and `Xml` derives both.
 
-use crate::ast::{AttrArg, AttrValue, Attribute, EnumDecl, Item, StructDecl, TypeExpr};
+use crate::ast::{AttrArg, AttrValue, Attribute, EnumDecl, Item, StructDecl, TypeExpr, Variant};
 use crate::error::{CompileError, Span};
 use std::collections::HashMap;
 
@@ -563,18 +563,10 @@ pub fn for_enum(e: &EnumDecl, packages: &Packages) -> Result<Vec<Item>, CompileE
     }
     let command = args_enum(e)?;
     // Each variant with its fields' count.
-    let variants: Vec<(&str, usize)> = e
-        .variants
-        .iter()
-        .map(|v| (v.name.as_str(), v.fields.len()))
-        .collect();
-    let pattern = |name: &str, n: usize, prefix: &str| {
-        if n == 0 {
-            name.to_string()
-        } else {
-            let vars: Vec<String> = (0..n).map(|i| format!("{prefix}{i}")).collect();
-            format!("{name}({})", vars.join(", "))
-        }
+    let variants: Vec<(&Variant, usize)> = e.variants.iter().map(|v| (v, v.fields.len())).collect();
+    let pattern = |v: &Variant, n: usize, prefix: &str| {
+        let vars: Vec<String> = (0..n).map(|i| format!("{prefix}{i}")).collect();
+        ctor(v, &vars)
     };
     let several = variants.len() > 1;
     // The constructors' names in the JSON.
@@ -665,9 +657,9 @@ pub fn for_enum(e: &EnumDecl, packages: &Packages) -> Result<Vec<Item>, CompileE
                 for &(v, n) in &variants {
                     let shown: Vec<String> = (0..n).map(|i| format!("${{a{i}.shown()}}")).collect();
                     let text = if n == 0 {
-                        v.to_string()
+                        v.name.clone()
                     } else {
-                        format!("{v}({})", shown.join(", "))
+                        format!("{}({})", v.name, shown.join(", "))
                     };
                     arms += &format!("    {} => \"{}\"\n", pattern(v, n, "a"), escape(&text));
                 }
@@ -761,12 +753,12 @@ fn enum_json(e: &EnumDecl, names: &[String], ty: &str, strict: bool) -> String {
             )
         };
         write += &format!(
-            "    {name}({}) => json.Object([(\"type\", json.String(\"{key}\")), (\"value\", {held})])\n",
-            vars.join(", ")
+            "    {} => json.Object([(\"type\", json.String(\"{key}\")), (\"value\", {held})])\n",
+            ctor(v, &vars)
         );
         read += &format!(
-            "    if name == \"{key}\" {{\n      {before}\n      return Ok({name}({}))\n    }}\n",
-            values.join(", ")
+            "    if name == \"{key}\" {{\n      {before}\n      return Ok({})\n    }}\n",
+            ctor(v, &values)
         );
     }
     let (name, unknown) = if plain {
@@ -825,12 +817,13 @@ fn enum_shape(e: &EnumDecl, names: &[String], ty: &str) -> String {
                 let n = v.fields.len();
                 // The shape of the variant's `i`th value.
                 let held = |i: usize| {
-                    let pats: Vec<&str> = (0..n).map(|j| if j == i { "a" } else { "_" }).collect();
+                    let pats: Vec<String> = (0..n)
+                        .map(|j| if j == i { "a" } else { "_" }.to_string())
+                        .collect();
                     let other = if only { "" } else { "\n _ => None" };
                     format!(
-                        "json.held_shape(fn(x: {ty}) {{ match x {{\n {}({}) => Some(a){other}\n }} }})",
-                        v.name,
-                        pats.join(", ")
+                        "json.held_shape(fn(x: {ty}) {{ match x {{\n {} => Some(a){other}\n }} }})",
+                        ctor(v, &pats)
                     )
                 };
                 let named: Option<Vec<&str>> = v.fields.iter().map(|(f, _)| f.as_deref()).collect();
@@ -1612,9 +1605,9 @@ fn args_enum(e: &EnumDecl) -> Result<Option<String>, CompileError> {
                 v.name
             ),
             [(_, t)] => format!(
-                "args.Chose({i}, rest) => {{\n      let p: args.Parsed[{}] = args.parse_as(rest, program: \"${{name}} {command}\")\n      match p {{\n        args.Run(x) => args.Run({}(x))\n        args.Help(text) => args.Help(text)\n        args.Wrong(why) => args.Wrong(why)\n      }}\n    }}",
+                "args.Chose({i}, rest) => {{\n      let p: args.Parsed[{}] = args.parse_as(rest, program: \"${{name}} {command}\")\n      match p {{\n        args.Run(x) => args.Run({})\n        args.Help(text) => args.Help(text)\n        args.Wrong(why) => args.Wrong(why)\n      }}\n    }}",
                 written_type(t, v.span)?,
-                v.name
+                ctor(v, &["x".to_string()])
             ),
             _ => {
                 return Err(CompileError::new(
@@ -1648,4 +1641,22 @@ fn kebab(name: &str) -> String {
         }
     }
     out
+}
+
+/// A constructor applied to `values`, each labelled with its field's name
+/// where the constructor names its fields (SPEC §3.3): `Circle(center: a0, r: a1)`.
+fn ctor(v: &Variant, values: &[String]) -> String {
+    if values.is_empty() {
+        return v.name.clone();
+    }
+    let args: Vec<String> = v
+        .fields
+        .iter()
+        .zip(values)
+        .map(|((name, _), value)| match name {
+            Some(n) => format!("{n}: {value}"),
+            None => value.clone(),
+        })
+        .collect();
+    format!("{}({})", v.name, args.join(", "))
 }

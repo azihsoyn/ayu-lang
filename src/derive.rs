@@ -551,16 +551,6 @@ pub fn for_enum(e: &EnumDecl, packages: &Packages) -> Result<Vec<Item>, CompileE
             "`With` is derived for a struct, whose fields it replaces one at a time".to_string(),
         ));
     }
-    if let Some((_, at)) = e
-        .derives
-        .iter()
-        .find(|(n, _)| XML_DERIVES.contains(&n.as_str()))
-    {
-        return Err(CompileError::new(
-            *at,
-            "`Xml` is derived for a struct: an enum's XML is not yet written or read".to_string(),
-        ));
-    }
     let command = args_enum(e)?;
     // Each variant with its fields' count.
     let variants: Vec<(&Variant, usize)> = e.variants.iter().map(|v| (v, v.fields.len())).collect();
@@ -583,6 +573,15 @@ pub fn for_enum(e: &EnumDecl, packages: &Packages) -> Result<Vec<Item>, CompileE
         .attrs
         .iter()
         .any(|a| a.name == crate::parser::NEWTYPE_ATTR);
+    let xml = if e
+        .derives
+        .iter()
+        .any(|(d, _)| XML_DERIVES.contains(&d.as_str()))
+    {
+        xml_enum(e, newtype)?
+    } else {
+        String::new()
+    };
     expand(
         &e.name,
         &e.generics,
@@ -592,6 +591,7 @@ pub fn for_enum(e: &EnumDecl, packages: &Packages) -> Result<Vec<Item>, CompileE
             "Args" => command.clone().unwrap_or_default(),
             "Json" if newtype => newtype_json(&e.variants[0].name, ty),
             "Json" => enum_json(e, &names, ty, strict) + &enum_shape(e, &names, ty),
+            "Xml" => xml.replace("{TYPE}", ty),
             "Eq" => {
                 let mut arms = String::new();
                 for &(v, n) in &variants {
@@ -1115,26 +1115,7 @@ fn xml_local(arg: &AttrArg, s: &str) -> Result<(), CompileError> {
 /// `@xml(attr)` or `@xml(text)`; `Option[...]` may be missing, and
 /// `Array[...]` is each element of that name.
 fn xml_struct(s: &StructDecl) -> Result<String, CompileError> {
-    let (mut space, mut local, mut strict) = (String::new(), s.name.clone(), false);
-    for arg in xml_args(&s.attrs)? {
-        match arg.name.as_str() {
-            "name" => {
-                local = xml_text(arg)?;
-                xml_local(arg, &local)?;
-            }
-            "space" => space = xml_text(arg)?,
-            "strict" if arg.value.is_none() => strict = true,
-            _ => {
-                return Err(CompileError::new(
-                    arg.span,
-                    format!(
-                        "`@xml` before a struct takes `name: \"...\"`, `space: \"...\"` and `strict`, not '{}'",
-                        arg.name
-                    ),
-                ));
-            }
-        }
-    }
+    let (space, local, strict) = xml_of_type(&s.attrs, &s.name, "a struct")?;
     let mut write = vec!["var out = e".to_string()];
     let mut read = Vec::new();
     let (mut attrs, mut children) = (Vec::new(), Vec::new());
@@ -1265,6 +1246,217 @@ fn xml_struct(s: &StructDecl) -> Result<String, CompileError> {
         write.join("\n    "),
         literal(&space),
         literal(&local)
+    ))
+}
+
+/// The name and namespace an `@xml` before a type gives it (its own name if
+/// none), and whether it says `strict`.
+fn xml_of_type(
+    attrs: &[Attribute],
+    own: &str,
+    what: &str,
+) -> Result<(String, String, bool), CompileError> {
+    let (mut space, mut local, mut strict) = (String::new(), own.to_string(), false);
+    for arg in xml_args(attrs)? {
+        match arg.name.as_str() {
+            "name" => {
+                local = xml_text(arg)?;
+                xml_local(arg, &local)?;
+            }
+            "space" => space = xml_text(arg)?,
+            "strict" if arg.value.is_none() => strict = true,
+            _ => {
+                return Err(CompileError::new(
+                    arg.span,
+                    format!(
+                        "`@xml` before {what} takes `name: \"...\"`, `space: \"...\"` and `strict`, not '{}'",
+                        arg.name
+                    ),
+                ));
+            }
+        }
+    }
+    Ok((space, local, strict))
+}
+
+/// `to_xml`, `xml_name` and `from_xml` for an enum, with `{TYPE}` for its
+/// type. One none of whose constructors holds a value is text, the
+/// constructor's name; any other holds one element, named for the
+/// constructor, with what it holds: one value written in it, or named
+/// values as elements of their names. A newtype is the value it wraps.
+fn xml_enum(e: &EnumDecl, newtype: bool) -> Result<String, CompileError> {
+    let (space, local, strict) = xml_of_type(&e.attrs, &e.name, "an enum")?;
+    let name = format!(
+        "fn xml_name(of: Option[{{TYPE}}]) -> xml.Name = xml.Name {{ space: \"{}\", local: \"{}\" }}",
+        literal(&space),
+        literal(&local)
+    );
+    if newtype {
+        return Ok(format!(
+            "fn to_xml(self, e: xml.Element) -> xml.Element = self.0.to_xml(e)\n  {name}\n  fn from_xml(e: xml.Element) -> Result[{{TYPE}}, xml.Error] = Ok({}(xml.from_element(e)?))",
+            e.variants[0].name
+        ));
+    }
+    let plain = e.variants.iter().all(|v| v.fields.is_empty());
+    // Each constructor's namespace and name in the XML.
+    let mut names: Vec<(String, String)> = Vec::new();
+    for v in &e.variants {
+        let (mut vspace, mut vlocal) = (String::new(), v.name.clone());
+        for arg in xml_args(&v.attrs)? {
+            match arg.name.as_str() {
+                "name" => {
+                    vlocal = xml_text(arg)?;
+                    if !plain {
+                        xml_local(arg, &vlocal)?;
+                    }
+                }
+                "space" if !plain => vspace = xml_text(arg)?,
+                _ => {
+                    let takes = if plain {
+                        "`name: \"...\"` (its text)"
+                    } else {
+                        "`name: \"...\"` and `space: \"...\"`"
+                    };
+                    return Err(CompileError::new(
+                        arg.span,
+                        format!(
+                            "`@xml` before a constructor takes {takes}, not '{}'",
+                            arg.name
+                        ),
+                    ));
+                }
+            }
+        }
+        if v.fields.len() > 1 && v.fields.iter().any(|(n, _)| n.is_none()) {
+            return Err(CompileError::new(
+                v.span,
+                format!(
+                    "'{}' holds {} values without names, and its XML would not say which is which: name them, as `{}(a: ..., b: ...)`",
+                    v.name,
+                    v.fields.len(),
+                    v.name
+                ),
+            ));
+        }
+        if names.iter().any(|(s, l)| *l == vlocal && *s == vspace) {
+            return Err(CompileError::new(
+                v.span,
+                format!(
+                    "two constructors are '{vlocal}' in the XML: give one another with `@xml(name: \"...\")`"
+                ),
+            ));
+        }
+        names.push((vspace, vlocal));
+    }
+    let vars = |n: usize| -> Vec<String> { (0..n).map(|i| format!("v{i}")).collect() };
+    if plain {
+        let texts: Vec<String> = names
+            .iter()
+            .map(|(_, l)| format!("\"{}\"", literal(l)))
+            .collect();
+        let write: Vec<String> = e
+            .variants
+            .iter()
+            .zip(&texts)
+            .map(|(v, t)| format!("{} => {t}", v.name))
+            .collect();
+        let mut read: Vec<String> = e
+            .variants
+            .iter()
+            .enumerate()
+            .map(|(i, v)| format!("{i} => Ok({})", v.name))
+            .collect();
+        if let Some(last) = read.last_mut() {
+            *last = format!("_ => Ok({})", e.variants[e.variants.len() - 1].name);
+        }
+        return Ok(format!(
+            "fn to_xml(self, e: xml.Element) -> xml.Element = e.with_text(match self {{ {} }})\n  {name}\n  fn from_xml(e: xml.Element) -> Result[{{TYPE}}, xml.Error] = match xml.text_choice(e, [{}])? {{\n    {}\n  }}",
+            write.join(", "),
+            texts.join(", "),
+            read.join("\n    ")
+        ));
+    }
+    let mut write: Vec<String> = Vec::new();
+    let mut read: Vec<String> = Vec::new();
+    for (i, (v, (sp, lo))) in e.variants.iter().zip(&names).enumerate() {
+        let (sp, lo) = (literal(sp), literal(lo));
+        let values = vars(v.fields.len());
+        let pattern = ctor(v, &values);
+        let fun = "fn() -> Result[{TYPE}, xml.Error]";
+        let (made, value) = match v.fields.as_slice() {
+            [] => (
+                format!("e.with_child(xml.new_child(e, \"{sp}\", \"{lo}\"))"),
+                format!("Ok({})", v.name),
+            ),
+            [(None, _)] => (
+                format!("xml.with_child_value(e, \"{sp}\", \"{lo}\", v0)"),
+                format!(
+                    "xml.within(c, {fun} {{ Ok({}(xml.from_element(c)?)) }})",
+                    v.name
+                ),
+            ),
+            fields => {
+                let mut inner = format!("xml.new_child(e, \"{sp}\", \"{lo}\")");
+                let mut got: Vec<String> = Vec::new();
+                let mut known: Vec<String> = Vec::new();
+                for ((f, ty), x) in fields.iter().zip(&values) {
+                    let f = f.as_deref().unwrap_or_default();
+                    let many = matches!(ty, TypeExpr::Named(n, _, _) if n == "Array");
+                    let how = if many {
+                        "child_values"
+                    } else if optional(ty) {
+                        "maybe_child_value"
+                    } else {
+                        "child_value"
+                    };
+                    inner = if many {
+                        format!("xml.with_child_values({inner}, \"\", \"{f}\", {x})")
+                    } else if optional(ty) {
+                        format!("xml.with_maybe_child_value({inner}, \"\", \"{f}\", {x})")
+                    } else {
+                        format!("xml.with_child_value({inner}, \"\", \"{f}\", {x})")
+                    };
+                    got.push(format!("{f}: xml.{how}(c, \"\", \"{f}\")?"));
+                    known.push(format!("xml.Name {{ space: \"\", local: \"{f}\" }}"));
+                }
+                let check = if strict {
+                    format!("xml.only_known(c, [], [{}])?\n      ", known.join(", "))
+                } else {
+                    String::new()
+                };
+                (
+                    format!("e.with_child({inner})"),
+                    format!(
+                        "xml.within(c, {fun} {{\n      {check}Ok({}({}))\n    }})",
+                        v.name,
+                        got.join(", ")
+                    ),
+                )
+            }
+        };
+        write.push(format!("{pattern} => {made}"));
+        let arm = if i + 1 == e.variants.len() {
+            "_".to_string()
+        } else {
+            i.to_string()
+        };
+        read.push(format!("{arm} => {value}"));
+    }
+    let choices: Vec<String> = names
+        .iter()
+        .map(|(s, l)| {
+            format!(
+                "xml.Name {{ space: \"{}\", local: \"{}\" }}",
+                literal(s),
+                literal(l)
+            )
+        })
+        .collect();
+    Ok(format!(
+        "fn to_xml(self, e: xml.Element) -> xml.Element = match self {{\n    {}\n  }}\n  {name}\n  fn from_xml(e: xml.Element) -> Result[{{TYPE}}, xml.Error] {{\n    let (i, c) = xml.choice(e, [{}], {strict})?\n    match i {{\n    {}\n    }}\n  }}",
+        write.join("\n    "),
+        choices.join(", "),
+        read.join("\n    ")
     ))
 }
 

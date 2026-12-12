@@ -468,3 +468,71 @@ test "a generic struct, and one without a name, is of the struct's name" {
   let back: Result[Holder[Int], xml.Error] = xml.decode("<Holder><value>4</value></Holder>")
   assert_eq(back.map(fn(h: Holder[Int]) -> Int { h.value }), Ok(4))
 }
+
+enum Size derives Xml, Eq, Show {
+  Small
+  @xml(name: "big")
+  Large
+}
+
+enum Shape derives Xml, Eq, Show {
+  Dot
+  Circle(Float)
+  Label(text: String, size: Int, note: Option[String], tags: Array[String])
+}
+
+@xml(name: "drawing")
+struct Drawing derives Xml, Eq, Show {
+  @xml(attr)
+  size: Size
+  shapes: Array[Shape]
+}
+
+fn drawing() -> Drawing = Drawing {
+  size: Large,
+  shapes: [Dot, Circle(1.5), Label(text: "a", size: 3, note: None, tags: ["x", "y"])],
+}
+
+fn error_of(r: Result[Drawing, xml.Error]) -> String = match r {
+  Ok(_) => "no error"
+  Err(e) => e.to_string()
+}
+
+test "an enum without values is text; any other is an element named for its constructor" {
+  let text = xml.encode(drawing())
+  assert_eq(text, "<drawing size=\"big\"><shapes><Dot/></shapes><shapes><Circle>1.5</Circle></shapes><shapes><Label><text>a</text><size>3</size><tags>x</tags><tags>y</tags></Label></shapes></drawing>")
+  let back: Result[Drawing, xml.Error] = xml.decode(text)
+  assert_eq(back, Ok(drawing()))
+  // The text of an enum is read without the spaces around it.
+  let spaced: Result[Size, xml.Error] = xml.decode("<Size> Small </Size>")
+  assert_eq(spaced, Ok(Small))
+}
+
+test "a constructor that is not the enum's is an error that lists them" {
+  assert_eq(error_of(xml.decode("<drawing size=\"medium\"/>")), "attribute size: expected Small or big")
+  assert_eq(error_of(xml.decode("<drawing size=\"Small\"><shapes><Square/></shapes></drawing>")), "<shapes>: expected an element <Dot>, <Circle> or <Label>")
+  assert_eq(error_of(xml.decode("<drawing size=\"Small\"><shapes><Label><text>a</text><size>x</size></Label></shapes></drawing>")), "<shapes>: <Label>: <size>: expected an Int")
+}
+
+@xml(name: "event", strict)
+enum Event derives Xml, Eq, Show {
+  @xml(name: "start")
+  Started(at: Int)
+  @xml(name: "stop")
+  Stopped
+}
+
+newtype Id = Int derives Xml, Eq, Show
+
+test "a strict enum takes one constructor's element and nothing else; a newtype is what it wraps" {
+  assert_eq(xml.encode(Started(at: 5)), "<event><start><at>5</at></start></event>")
+  let one: Result[Event, xml.Error] = xml.decode("<event><stop/></event>")
+  assert_eq(one, Ok(Stopped))
+  let two: Result[Event, xml.Error] = xml.decode("<event><stop/><stop/></event>")
+  assert_eq(two.map_err(fn(e: xml.Error) -> String { e.to_string() }), Err("more than one of <start> or <stop>"))
+  let extra: Result[Event, xml.Error] = xml.decode("<event><start><at>1</at><by>x</by></start></event>")
+  assert_eq(extra.map_err(fn(e: xml.Error) -> String { e.to_string() }), Err("<start>: an element the type does not have: <by>"))
+  assert_eq(xml.encode(Id(7)), "<Id>7</Id>")
+  let id: Result[Id, xml.Error] = xml.decode("<n>8</n>")
+  assert_eq(id, Ok(Id(8)))
+}

@@ -67,17 +67,17 @@ test "the help is made from the declaration" {
     _ => ""
   }
   assert_eq(text, [
-    "Greets each name it is given, or the world.",
-    "",
-    "Usage: greet [OPTIONS] [<NAMES>...]",
-    "",
-    "Arguments:",
-    "  [<NAMES>...]  who to greet",
-    "",
-    "Options:",
-    "      --loud           with an exclamation mark",
-    "  -n, --times <TIMES>  how many times",
-    "  -h, --help           this help",
+    "Greets each name it is given, or the world."
+    ""
+    "Usage: greet [OPTIONS] [<NAMES>...]"
+    ""
+    "Arguments:"
+    "  [<NAMES>...]  who to greet"
+    ""
+    "Options:"
+    "      --loud           with an exclamation mark"
+    "  -n, --times <TIMES>  how many times"
+    "  -h, --help           this help"
   ].join("\n"))
 }
 

@@ -34,6 +34,10 @@ fn common_mistakes_are_named() {
             "`x = ...` is a statement, not a value: it goes on a line of a block or after an arm's `=>`",
         ),
         (
+            "pub fn main() {\n  let xs = [1,, 2]\n}",
+            "`,,` leaves an element out: one `,` goes between two elements",
+        ),
+        (
             "pub fn main() with Stdio { print(0xff) }",
             "Ayu has no hexadecimal, binary or octal literals yet",
         ),

@@ -45,15 +45,15 @@ fn greeting(m: Model) -> String =
 
 fn view(m: Model) -> html.Html[Msg] =
   html.div([], [
-    html.p([], [html.text(greeting(m))]),
-    html.button([html.on_click(Dec)], [html.text("-")]),
-    html.button([html.on_click(Inc)], [html.text("+")]),
-    html.button([html.on_click(Reset)], [html.text("reset")]),
+    html.p([], [html.text(greeting(m))])
+    html.button([html.on_click(Dec)], [html.text("-")])
+    html.button([html.on_click(Inc)], [html.text("+")])
+    html.button([html.on_click(Reset)], [html.text("reset")])
     html.input([
-      html.value(m.name),
-      html.placeholder("your name"),
-      html.on_input(Typed),
-    ]),
+      html.value(m.name)
+      html.placeholder("your name")
+      html.on_input(Typed)
+    ])
   ])
 
 pub fn main() -> html.App[Model, Msg] with Dom =

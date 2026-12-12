@@ -65,8 +65,8 @@ pub fn main() with Stdio, Fs, Env {
 test "rows are read as a type, by the names of the first row" {
   let customers: Result[Array[Customer], csv.Error] = csv.read(export())
   assert_eq(customers, Ok([
-    Customer { name: "Ada", seats: 36, note: None },
-    Customer { name: "Lovelace, Inc.", seats: -5, note: Some("said \"hi\"\r\nand left") },
+    Customer { name: "Ada", seats: 36, note: None }
+    Customer { name: "Lovelace, Inc.", seats: -5, note: Some("said \"hi\"\r\nand left") }
   ]))
   // The order of the columns is the file's, and the names say which is which.
   let turned: Result[Array[Customer], csv.Error] = csv.read("seats,note,name\n1,x,Ada\n")

@@ -38,6 +38,7 @@ pub mod exe;
 pub mod experimental;
 pub mod fill;
 pub mod fmt;
+mod fmt_commas;
 mod fmt_contracts;
 pub mod holes;
 pub mod json;

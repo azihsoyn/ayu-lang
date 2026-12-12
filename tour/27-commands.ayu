@@ -31,8 +31,8 @@ fn update(left: Int, msg: Msg) -> (Int, Array[html.Cmd[Msg]]) =
 
 fn view(left: Int) -> html.Html[Msg] =
   html.div([], [
-    html.p([], [html.text(if left > 0 { "${left} seconds left" } else { "Ready" })]),
-    html.button([html.on_click(Start)], [html.text("Start")]),
+    html.p([], [html.text(if left > 0 { "${left} seconds left" } else { "Ready" })])
+    html.button([html.on_click(Start)], [html.text("Start")])
   ])
 
 pub fn main() -> html.App[Int, Msg] with Dom = html.program((0, []), update, view)

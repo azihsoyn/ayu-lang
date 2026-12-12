@@ -79,8 +79,8 @@ fn update(m: Model, msg: Msg) -> (Model, Array[html.Cmd[Msg]]) = match msg {
 fn part(m: Model, p: Part) -> html.Html[Msg] = match p {
   Note(id: _, body) => html.p([], [html.text(body)])
   Ask(id, label) => html.label([], [
-    html.text(label),
-    html.input([html.value(m.typed.get(id).unwrap_or("")), html.on_input(fn(t: String) -> Msg { Typed(id, t) })]),
+    html.text(label)
+    html.input([html.value(m.typed.get(id).unwrap_or("")), html.on_input(fn(t: String) -> Msg { Typed(id, t) })])
   ])
 }
 

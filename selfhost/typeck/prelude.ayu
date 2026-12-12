@@ -510,10 +510,10 @@ fn rename_expr(e: parser.Expr, to: Map[String, String]) -> parser.Expr {
     parser.ECtor(n, args) => parser.ECtor(rename(n, to), args.map(x)),
     parser.EList(items) => parser.EList(items.map(x)),
     parser.EStruct(n, fields) => parser.EStruct(
-      rename(n, to),
+      rename(n, to)
       fields.map(fn(f: parser.FieldInit) -> parser.FieldInit {
         parser.FieldInit { name: f.name, value: x(f.value), span: f.span }
-      }),
+      })
     ),
     parser.EField(o, f) => parser.EField(x(o), f),
     parser.ECall(f, args) => parser.ECall(f, args.map(x)),
@@ -529,15 +529,15 @@ fn rename_expr(e: parser.Expr, to: Map[String, String]) -> parser.Expr {
     parser.EBlock(b) => parser.EBlock(block(b)),
     parser.EIf(c, then, other) => parser.EIf(x(c), block(then), other.map(x)),
     parser.EMatch(s, arms) => parser.EMatch(
-      x(s),
+      x(s)
       arms.map(fn(a: parser.Arm) -> parser.Arm {
         parser.Arm { pat: rename_pattern(a.pat, to), guard: a.guard.map(x), body: x(a.body), span: a.span }
-      }),
+      })
     ),
     parser.EWhile(c, contracts, b) => parser.EWhile(
-      x(c),
-      contracts.map(fn(k: parser.Contract) -> parser.Contract { rename_contract(k, to) }),
-      block(b),
+      x(c)
+      contracts.map(fn(k: parser.Contract) -> parser.Contract { rename_contract(k, to) })
+      block(b)
     ),
     parser.EFor(p, c, b) => parser.EFor(rename_pattern(p, to), x(c), block(b)),
     parser.EReturn(v) => parser.EReturn(v.map(x)),
@@ -547,9 +547,9 @@ fn rename_expr(e: parser.Expr, to: Map[String, String]) -> parser.Expr {
     parser.ESelect(arms, default, cancelled) => parser.ESelect(
       arms.map(fn(a: parser.SelectArm) -> parser.SelectArm {
         parser.SelectArm { bind: a.bind, closed: a.closed, chan: x(a.chan), body: x(a.body), span: a.span }
-      }),
-      default.map(x),
-      cancelled.map(x),
+      })
+      default.map(x)
+      cancelled.map(x)
     ),
     parser.ETemplate(parts) => parser.ETemplate(parts.map(x)),
     parser.EMethod(o, m, args) => parser.EMethod(x(o), m, args.map(x)),

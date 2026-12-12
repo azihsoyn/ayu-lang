@@ -925,9 +925,9 @@ impl Router {
   // read as `Req`, and what `f` gives is written as JSON. A request that
   // does not read is a 422 that says where.
   pub fn handle[Req: Sent, Res: json.ToJson, e](
-    self,
-    to: Endpoint[Req, Res],
-    f: fn(Req) -> Result[Res, Error] with e,
+    self
+    to: Endpoint[Req, Res]
+    f: fn(Req) -> Result[Res, Error] with e
   ) -> Router with e = match self.at(to.method, to.path) {
     Ok(at) => self.answered(called(self.req, at, to.status, f))
     Err(next) => next
@@ -966,10 +966,10 @@ impl Router {
 }
 
 fn called[Req: Sent, Res: json.ToJson, e](
-  req: Request,
-  at: Route,
-  status: Int,
-  f: fn(Req) -> Result[Res, Error] with e,
+  req: Request
+  at: Route
+  status: Int
+  f: fn(Req) -> Result[Res, Error] with e
 ) -> Response with e {
   let sent: Result[Req, Error] = Req.read(req, at)
   match sent {
@@ -1228,8 +1228,8 @@ fn lower(s: String) -> String {
 
 // `handle` with each of `around` around it, the first outermost.
 pub fn wrap[e](
-  handle: fn(Request) -> Response with e,
-  around: Array[fn(Request, fn(Request) -> Response with e) -> Response with e],
+  handle: fn(Request) -> Response with e
+  around: Array[fn(Request, fn(Request) -> Response with e) -> Response with e]
 ) -> fn(Request) -> Response with e {
   var wrapped = handle
   var i = around.len() - 1
@@ -1246,8 +1246,8 @@ pub fn wrap[e](
 // straight to what is next. A prefix is a path from `/` that does not end
 // in one, or `/` itself, which is every request.
 pub fn under[e](
-  prefix: String where prefix == "/" || (prefix.starts_with("/") && !prefix.ends_with("/")),
-  middleware: fn(Request, fn(Request) -> Response with e) -> Response with e,
+  prefix: String where prefix == "/" || (prefix.starts_with("/") && !prefix.ends_with("/"))
+  middleware: fn(Request, fn(Request) -> Response with e) -> Response with e
 ) -> fn(Request, fn(Request) -> Response with e) -> Response with e
 {
   let parts = if prefix == "/" { [""] } else { prefix.split("/") }
@@ -1280,8 +1280,8 @@ fn is_under(prefix: Array[String], path: Array[String]) -> Bool {
 //
 //   http.server().run_with(http.wrap(app, around), http.wrap_failure(on_failure, around))
 pub fn wrap_failure[e](
-  on_failure: fn(Request, String) -> Response with e,
-  around: Array[fn(Request, fn(Request) -> Response with e) -> Response with e],
+  on_failure: fn(Request, String) -> Response with e
+  around: Array[fn(Request, fn(Request) -> Response with e) -> Response with e]
 ) -> fn(Request, String) -> Response with e =
   fn(req: Request, why: String) -> Response with e {
     let answer = wrap(fn(failed: Request) -> Response with e { on_failure(failed, why) }, around)
@@ -2061,9 +2061,9 @@ impl Server {
   // and to choose the response. The text is for the server's own eyes: it
   // names the program's lines, so it does not belong in the response.
   pub fn run_with[e](
-    self,
-    handle: fn(Request) -> Response with e,
-    on_failure: fn(Request, String) -> Response with e,
+    self
+    handle: fn(Request) -> Response with e
+    on_failure: fn(Request, String) -> Response with e
   ) -> Result[(), String] with Net, Spawn, e =
     self.run_streaming_with(handle, on_failure, [], fn(req: Request, body: Incoming) -> Response { body.refuse(failure()) })
 
@@ -2080,21 +2080,21 @@ impl Server {
   // runs. A connection that carried one goes on after its response only if
   // the handler read the body to its end.
   pub fn run_streaming[e](
-    self,
-    handle: fn(Request) -> Response with e,
-    streams: Array[String],
-    stream: fn(Request, Incoming) -> Response with Net, e,
+    self
+    handle: fn(Request) -> Response with e
+    streams: Array[String]
+    stream: fn(Request, Incoming) -> Response with Net, e
   ) -> Result[(), String] with Net, Spawn, e =
     self.run_streaming_with(handle, fn(req: Request, why: String) -> Response { failure() }, streams, stream)
 
   // As `run_streaming`, with what to answer when a handler fails (as
   // `run_with`).
   pub fn run_streaming_with[e](
-    self,
-    handle: fn(Request) -> Response with e,
-    on_failure: fn(Request, String) -> Response with e,
-    streams: Array[String],
-    stream: fn(Request, Incoming) -> Response with Net, e,
+    self
+    handle: fn(Request) -> Response with e
+    on_failure: fn(Request, String) -> Response with e
+    streams: Array[String]
+    stream: fn(Request, Incoming) -> Response with Net, e
   ) -> Result[(), String] with Net, Spawn, e {
     let listener = listen_on(self.host, self.port)?
     var taken = 0
@@ -2146,14 +2146,14 @@ fn failure() -> Response = text(500, "internal server error\n")
 // follows it cannot be told from its body), when the server is stopping, and
 // when the next request does not begin within the idle time.
 fn answer[e](
-  conn: Conn,
-  listener: Listener,
-  limits: Limits,
-  places: Chan[Int],
-  handle: fn(Request) -> Response with e,
-  on_failure: fn(Request, String) -> Response with e,
-  streams: Array[String],
-  stream: fn(Request, Incoming) -> Response with Net, e,
+  conn: Conn
+  listener: Listener
+  limits: Limits
+  places: Chan[Int]
+  handle: fn(Request) -> Response with e
+  on_failure: fn(Request, String) -> Response with e
+  streams: Array[String]
+  stream: fn(Request, Incoming) -> Response with Net, e
 ) with Net, Spawn, e {
   // Who is at the other end, for every request of the connection.
   let peer = match peer_address(conn) {
@@ -2271,9 +2271,9 @@ fn turn_away(conn: Conn) with Net {
 // here as a value (§8.2), so that it ends neither the connection's task nor
 // the server.
 fn guarded[e](
-  req: Request,
-  handle: fn(Request) -> Response with e,
-  on_failure: fn(Request, String) -> Response with e,
+  req: Request
+  handle: fn(Request) -> Response with e
+  on_failure: fn(Request, String) -> Response with e
 ) -> Response with Spawn, e {
   let first = spawn handled(req, handle)
   match first.try_join() {
@@ -2296,10 +2296,10 @@ fn handled[e](req: Request, handle: fn(Request) -> Response with e) -> Response 
 
 // As `guarded`, for a handler given a body that is not read yet.
 fn guarded_stream[e](
-  req: Request,
-  body: Incoming,
-  stream: fn(Request, Incoming) -> Response with Net, e,
-  on_failure: fn(Request, String) -> Response with e,
+  req: Request
+  body: Incoming
+  stream: fn(Request, Incoming) -> Response with Net, e
+  on_failure: fn(Request, String) -> Response with e
 ) -> Response with Net, Spawn, e {
   let first = spawn handled_stream(req, body, stream)
   match first.try_join() {
@@ -2989,13 +2989,13 @@ impl[Req: Sent, Ev: json.ToJson] Events[Req, Ev] {
   // A request of another method or path is answered 405 or 404, and one
   // whose `Req` does not read 422, as `Router.handle` answers them.
   pub fn serve[S, e](
-    self,
-    req: Request,
-    body: Incoming,
-    open: fn(Req) -> Result[S, Error] with e,
-    next: fn(S) -> Pushed[Ev, S] with e,
+    self
+    req: Request
+    body: Incoming
+    open: fn(Req) -> Result[S, Error] with e
+    next: fn(S) -> Pushed[Ev, S] with e
     *,
-    within: Duration where within.as_ms() > 0,
+    within: Duration where within.as_ms() > 0
   ) -> Response with Net, e
   {
     let at = req.route([self.pattern()])

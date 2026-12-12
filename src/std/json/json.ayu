@@ -1992,9 +1992,9 @@ pub fn from_texts_split[T: FromJson](names: Array[(String, Array[String])], *, s
 // is missing there is said by its own name (`db.url`). An error's path is a
 // place's, as in JSON.
 pub fn from_texts_placed[T: FromJson](
-  names: Array[(Array[String], Array[String])],
-  objects: Array[Array[String]],
-  separator: String,
+  names: Array[(Array[String], Array[String])]
+  objects: Array[Array[String]]
+  separator: String
 ) -> Result[T, Error] = from_texts_over(Object([]), names, objects, separator)
 
 // As `from_texts_placed`, over `base`: the names are read into the object
@@ -2002,10 +2002,10 @@ pub fn from_texts_placed[T: FromJson](
 // `base` as it is. Settings from a file, and the environment over them, are
 // read so (`std/config`).
 pub fn from_texts_over[T: FromJson](
-  base: Value,
-  names: Array[(Array[String], Array[String])],
-  objects: Array[Array[String]],
-  separator: String,
+  base: Value
+  names: Array[(Array[String], Array[String])]
+  objects: Array[Array[String]]
+  separator: String
 ) -> Result[T, Error] {
   var given = names.map(fn(n: (Array[String], Array[String])) -> Given {
     Given { place: n.0, name: path_of(n.0), texts: n.1, separator: separator, form: 0, why: None }

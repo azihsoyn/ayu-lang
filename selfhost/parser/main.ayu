@@ -24,8 +24,8 @@ fn tree(src: String) -> String = match parse(src) {
 
 test "precedence and pipes" {
   assert_eq(
-    tree("fn f() = a + b * c |> g"),
-    "(fn@1:1 f _ false [] [] [] [] _ [] [] _ [] (call@1:23 g [(+@1:12 (var@1:10 a) (*@1:16 (var@1:14 b) (var@1:18 c)))]))",
+    tree("fn f() = a + b * c |> g")
+    "(fn@1:1 f _ false [] [] [] [] _ [] [] _ [] (call@1:23 g [(+@1:12 (var@1:10 a) (*@1:16 (var@1:14 b) (var@1:18 c)))]))"
   )
 }
 
@@ -41,12 +41,12 @@ test "errors" {
 
 test "types and impls" {
   assert_eq(
-    tree("struct P[T] derives Eq { x: T }"),
+    tree("struct P[T] derives Eq { x: T }")
     [
-      "(struct@1:1 P false [T] [] [Eq@1:21] [(x@1:26 (named@1:29 T []) [])] [] [] _)",
-      "(impl@1:21 [T] [] [[Eq@1:21[]]] Eq@1:21[] (named@1:21 P [(named@1:21 T [])]))",
-      "(fn@1:21 P.eq (owner@1:21 (named@1:21 P [(named@1:21 T [])]) Eq@1:21 eq true false) false [T] [[Eq@1:21[]]] [] [(self@1:21 (named@1:21 P [(named@1:21 T [])])) (other@1:21 (named@1:21 P [(named@1:21 T [])]))] (named@1:21 Bool []) [] [] _ [] (==@1:21 (field@1:21 (var@1:21 self) x) (field@1:21 (var@1:21 other) x)))",
-    ].to_list().join("\n"),
+      "(struct@1:1 P false [T] [] [Eq@1:21] [(x@1:26 (named@1:29 T []) [])] [] [] _)"
+      "(impl@1:21 [T] [] [[Eq@1:21[]]] Eq@1:21[] (named@1:21 P [(named@1:21 T [])]))"
+      "(fn@1:21 P.eq (owner@1:21 (named@1:21 P [(named@1:21 T [])]) Eq@1:21 eq true false) false [T] [[Eq@1:21[]]] [] [(self@1:21 (named@1:21 P [(named@1:21 T [])])) (other@1:21 (named@1:21 P [(named@1:21 T [])]))] (named@1:21 Bool []) [] [] _ [] (==@1:21 (field@1:21 (var@1:21 self) x) (field@1:21 (var@1:21 other) x)))"
+    ].to_list().join("\n")
   )
   assert_eq(tree("struct P { x: Int } derives Eq"), "error 1:21: expected 'fn', 'struct', 'enum', 'newtype', 'trait', 'impl', 'test' or 'bench', found 'derives'")
 }
@@ -55,12 +55,12 @@ test "derived structs" {
   // The parts and their rules; the fields and the derived impls come once
   // every package is loaded (`selfhost/typeck/derived.ayu`).
   assert_eq(
-    tree("struct P[T] = Q[T] omit(a, b) partial derives Eq"),
-    "(struct@1:1 P false [T] [] [Eq@1:47] [] [] [] (from [((named@1:15 Q [(named@1:17 T [])]) (omit [a@1:25 b@1:28]))] true))",
+    tree("struct P[T] = Q[T] omit(a, b) partial derives Eq")
+    "(struct@1:1 P false [T] [] [Eq@1:47] [] [] [] (from [((named@1:15 Q [(named@1:17 T [])]) (omit [a@1:25 b@1:28]))] true))"
   )
   assert_eq(
-    tree("struct P = Q pick(a as b) + R"),
-    "(struct@1:1 P false [] [] [] [] [] [] (from [((named@1:12 Q []) (pick [(a@1:19 b@1:24)])) ((named@1:29 R []) all)] false))",
+    tree("struct P = Q pick(a as b) + R")
+    "(struct@1:1 P false [] [] [] [] [] [] (from [((named@1:12 Q []) (pick [(a@1:19 b@1:24)])) ((named@1:29 R []) all)] false))"
   )
   assert_eq(tree("struct P = Q pick(a, a)"), "error 1:22: 'a' is named twice")
   assert_eq(tree("struct P = Q omit(a as b)"), "error 1:21: a field is renamed only in `pick(...)`: `pick(x as y)`")

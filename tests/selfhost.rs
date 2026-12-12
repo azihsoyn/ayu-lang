@@ -220,8 +220,9 @@ fn builtin_names_agree() {
         .nth(1)
         .and_then(|rest| rest.split(']').next())
         .expect("builtin_fns in declare.ayu");
+    // One per line, or several with `,` between them.
     let mut names: Vec<&str> = list
-        .split(',')
+        .split([',', '\n'])
         .map(|n| n.trim().trim_matches('"'))
         .filter(|n| !n.is_empty())
         .collect();
@@ -774,6 +775,14 @@ fn parser_agrees_on_edge_cases() {
         "fn f() { var t = 0\n  if t = 1 { } }",
         "fn f() { var t = 0\n  while t = 1 { } }",
         "fn f() { var t = 0\n  let u = t = 1 }",
+        // separators: a line end in `( )` and `[ ]`, a trailing `,`, never `,,`
+        "fn f[T, U,](\n  a: T\n  b: U,\n) -> (T, U) = (\n  a\n  b\n)\nfn g() = [\n  1\n  2,\n]\nfn h(x: (Int, Int)) = match x { (a\n b) => a, }",
+        "fn f() = [1,, 2]",
+        "fn f() = g(1,, 2)",
+        "fn f(o: Option[Int]) = match o { Some(n) => n,, None => 0 }",
+        "struct P { x: Int,, y: Int }",
+        "fn f(a: Int; b: Int) = a",
+        "fn f() = (1\n- 2)",
         // insides hidden from other packages
         "pub opaque struct Admin { id: Int }\nopaque enum Role { Owner }\npub opaque linear struct Tx { id: Int }",
         "pub struct User { name: String, private hash: Int, @json(rename = \"p\") private private: Int }",

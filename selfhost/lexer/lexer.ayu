@@ -388,6 +388,26 @@ fn continues(b: Bytes, i0: Int) -> Bool {
   pipe || method || logic
 }
 
+// Whether the next line that is not blank or a comment starts with `)` or `]`.
+fn closes(b: Bytes, i0: Int) -> Bool {
+  var i = i0
+  while true {
+    while at(b, i) == 32 || at(b, i) == 9 || at(b, i) == 13 || at(b, i) == 10 {
+      i = i + 1
+    }
+    if !(at(b, i) == code('/') && at(b, i + 1) == code('/')) {
+      break
+    }
+    while i < b.len() && at(b, i) != 10 {
+      i = i + 1
+    }
+    if i >= b.len() {
+      return false
+    }
+  }
+  at(b, i) == code(')') || at(b, i) == code(']')
+}
+
 // The text from `from` to `to` without `_`: `1_000` is `1000`.
 fn digits(src: String, from: Int, to: Int) -> String {
   let b = src.to_bytes()
@@ -538,7 +558,9 @@ pub fn lex(src: String) -> Result[Array[Token], LexError] {
       last = last_tok(out)
     } else if c == 10 {
       let heads = top == hole_mark() || top == if_head() || top == for_head() || top == match_head()
-      let significant = top != code('(') && top != code('[') && top != code('$') && !heads
+      // In `( )` and `[ ]`, a line that closes the list ends it.
+      let in_list = top == code('(') || top == code('[')
+      let significant = top != code('$') && !heads && !(in_list && closes(b, i + 1))
       if significant && ends_statement(last) && !continues(b, i + 1) {
         out = out.push(Token { tok: Punct(";"), line: line, col: col, start: i, end: i })
         last = Punct(";")

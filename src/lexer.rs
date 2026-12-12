@@ -135,7 +135,7 @@ pub struct Token {
     pub end: usize,
 }
 
-fn ends_statement(tok: &Tok) -> bool {
+pub(crate) fn ends_statement(tok: &Tok) -> bool {
     matches!(
         tok,
         Tok::Int(_)
@@ -727,6 +727,26 @@ fn continues(rest: &[u8]) -> bool {
                 .is_some_and(|b| b.is_ascii_lowercase() || *b == b'_'))
 }
 
+/// Whether the next line that is not blank or a comment starts with `)` or `]`.
+fn closes(rest: &[u8]) -> bool {
+    let mut rest = rest;
+    loop {
+        let start = rest
+            .iter()
+            .position(|b| !matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
+            .unwrap_or(rest.len());
+        rest = &rest[start..];
+        if !rest.starts_with(b"//") {
+            break;
+        }
+        match rest.iter().position(|&b| b == b'\n') {
+            Some(end) => rest = &rest[end + 1..],
+            None => return false,
+        }
+    }
+    matches!(rest.first(), Some(b')' | b']'))
+}
+
 pub fn lex(src: &str) -> Result<Vec<Token>, CompileError> {
     lex_file(src, 0)
 }
@@ -746,9 +766,7 @@ pub fn lex_file(src: &str, file: u32) -> Result<Vec<Token>, CompileError> {
     let newline_significant = |brackets: &Vec<u8>| {
         !matches!(
             brackets.last().copied(),
-            Some(
-                b'(' | b'[' | b'$' | mark::HOLE | mark::IF_HEAD | mark::FOR_HEAD | mark::MATCH_HEAD
-            )
+            Some(b'$' | mark::HOLE | mark::IF_HEAD | mark::FOR_HEAD | mark::MATCH_HEAD)
         )
     };
 
@@ -778,6 +796,9 @@ pub fn lex_file(src: &str, file: u32) -> Result<Vec<Token>, CompileError> {
             if newline_significant(&brackets)
                 && out.last().is_some_and(|t| ends_statement(&t.tok))
                 && !continues(&bytes[i + 1..])
+                // In `( )` and `[ ]`, a line that closes the list ends it.
+                && !(matches!(brackets.last(), Some(b'(' | b'['))
+                    && closes(&bytes[i + 1..]))
             {
                 out.push(Token {
                     tok: Tok::Semi,

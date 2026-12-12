@@ -74,11 +74,11 @@ pub fn from_file[T: json.FromJson](name: String, *, text: String, vars: Array[(S
 
 // As `from_file`, of the variables whose names start with `prefix`.
 pub fn from_file_prefixed[T: json.FromJson](
-  name: String,
+  name: String
   *,
-  text: String,
-  vars: Array[(String, String)],
-  prefix: String,
+  text: String
+  vars: Array[(String, String)]
+  prefix: String
 ) -> Result[T, json.Error] {
   if name.ends_with(".yaml") || name.ends_with(".yml") {
     // In YAML the type says what a value without quotes is (`std/yaml`), so

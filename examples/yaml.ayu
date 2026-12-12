@@ -26,20 +26,20 @@ struct Database derives Eq, Show, Json {
 
 fn release() -> String =
   [
-    "# A release.",
-    "name: reel",
-    "version: 1.10          # text, because the field is",
-    "country: NO            # and not false",
-    "replicas: 3",
-    "ratio: 1",
-    "canary: true",
-    "regions: [tokyo, 0451, osaka]",
-    "notes: |",
-    "  Cast further.",
-    "  Reel slower.",
-    "database:",
-    "  host: db.internal",
-    "  port: 5432",
+    "# A release."
+    "name: reel"
+    "version: 1.10          # text, because the field is"
+    "country: NO            # and not false"
+    "replicas: 3"
+    "ratio: 1"
+    "canary: true"
+    "regions: [tokyo, 0451, osaka]"
+    "notes: |"
+    "  Cast further."
+    "  Reel slower."
+    "database:"
+    "  host: db.internal"
+    "  port: 5432"
   ].join("\n")
 
 pub fn main() with Stdio {
@@ -115,16 +115,16 @@ test "a value with a name is written once: anchors, aliases and merge keys" {
   assert_eq(as_json("\"<<\": 1"), "{\"<<\":1}")
   // The type says what a value is where it is read again, too.
   let stack: Result[Stack, json.Error] = yaml.read([
-    "defaults: &defaults",
-    "  image: api",
-    "  version: 1.10",
-    "  replicas: 2",
-    "  debug: no",
-    "web: *defaults",
-    "worker:",
-    "  <<: *defaults",
-    "  replicas: 5",
-    "  debug: yes",
+    "defaults: &defaults"
+    "  image: api"
+    "  version: 1.10"
+    "  replicas: 2"
+    "  debug: no"
+    "web: *defaults"
+    "worker:"
+    "  <<: *defaults"
+    "  replicas: 5"
+    "  debug: yes"
   ].join("\n"))
   assert_eq(stack, Ok(Stack {
     web: Service { image: "api", version: "1.10", replicas: 2, debug: false },
@@ -226,21 +226,21 @@ test "a type is written as YAML, and read back as itself" {
   }
   let text = yaml.write(r)
   assert_eq(text, [
-    "name: reel",
-    "version: \"1.10\"",
-    "country: \"NO\"",
-    "replicas: 3",
-    "ratio: 0.5",
-    "canary: true",
-    "regions:",
-    "  - tokyo",
-    "  - osaka north",
-    "owner: null",
-    "notes: \"one line\\nand another\"",
-    "database:",
-    "  host: db.internal",
-    "  port: 5432",
-    "",
+    "name: reel"
+    "version: \"1.10\""
+    "country: \"NO\""
+    "replicas: 3"
+    "ratio: 0.5"
+    "canary: true"
+    "regions:"
+    "  - tokyo"
+    "  - osaka north"
+    "owner: null"
+    "notes: \"one line\\nand another\""
+    "database:"
+    "  host: db.internal"
+    "  port: 5432"
+    ""
   ].join("\n"))
   assert_eq(yaml.read(text), Ok(r))
 }

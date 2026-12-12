@@ -17,8 +17,8 @@ import "std/json"
 // (A real server would keep them in a file or a database. That is not what
 // this example is about.)
 fn todos() -> Array[api.Todo] = [
-  api.Todo { id: 1, text: "mend the net", done: true },
-  api.Todo { id: 2, text: "wade upstream", done: false },
+  api.Todo { id: 1, text: "mend the net", done: true }
+  api.Todo { id: 2, text: "wade upstream", done: false }
 ]
 
 fn list(http.Query(only): http.Query[api.Filter]) -> Result[Array[api.Todo], http.Error] = match only.done {

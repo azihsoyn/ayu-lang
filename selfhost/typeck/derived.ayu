@@ -423,15 +423,15 @@ fn qualified(r: Resolver, t: parser.TypeExpr, pkg: String, params: List[String])
   },
   parser.TUnit(sp) => parser.TUnit(sp),
   parser.TFn(ps, ret, effects, sp) => parser.TFn(
-    ps.map(fn(p: parser.TypeExpr) -> parser.TypeExpr { qualified(r, p, pkg, params) }),
+    ps.map(fn(p: parser.TypeExpr) -> parser.TypeExpr { qualified(r, p, pkg, params) })
     match ret {
       Some(x) => Some(qualified(r, x, pkg, params)),
       None => None,
-    },
+    }
     effects.map(fn(e: parser.Name) -> parser.Name {
       parser.Name { text: qualified_name(e.text, pkg, fn(q: String) -> Bool { r.capabilities.contains(q) }), span: e.span }
-    }),
-    sp,
+    })
+    sp
   ),
 }
 
@@ -457,13 +457,13 @@ fn substitute(t: parser.TypeExpr, params: List[String], args: List[parser.TypeEx
   },
   parser.TUnit(sp) => parser.TUnit(sp),
   parser.TFn(ps, ret, effects, sp) => parser.TFn(
-    ps.map(fn(p: parser.TypeExpr) -> parser.TypeExpr { substitute(p, params, args) }),
+    ps.map(fn(p: parser.TypeExpr) -> parser.TypeExpr { substitute(p, params, args) })
     match ret {
       Some(x) => Some(substitute(x, params, args)),
       None => None,
-    },
-    effects,
-    sp,
+    }
+    effects
+    sp
   ),
 }
 

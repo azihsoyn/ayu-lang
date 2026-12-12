@@ -34,9 +34,9 @@ fn update(w: Watch, msg: Msg) -> (Watch, Array[html.Cmd[Msg]]) =
 
 fn view(w: Watch) -> html.Html[Msg] =
   html.div([], [
-    html.p([], [html.text("${w.seconds} s")]),
-    html.button([html.on_click(Toggle)], [html.text(if w.running { "Stop" } else { "Start" })]),
-    html.button([html.on_click(Reset)], [html.text("Reset")]),
+    html.p([], [html.text("${w.seconds} s")])
+    html.button([html.on_click(Toggle)], [html.text(if w.running { "Stop" } else { "Start" })])
+    html.button([html.on_click(Reset)], [html.text("Reset")])
   ])
 
 // Running: a tick each second, and Escape stops. Stopped: nothing.

@@ -398,7 +398,25 @@ export function setDebug(instance, debug) {
  */
 export function hostImports(print = console.log, view = null, eprint = console.error) {
   const host = { memory: null, imports: null };
-  const str = (ptr) => readString(host.memory, ptr);
+  // A string literal (its reference count, before it, is negative) never
+  // changes and is never freed: it is read once.
+  const literals = new Map();
+  let view32 = null;
+  const str = (ptr) => {
+    const buffer = host.memory.buffer;
+    if (view32?.buffer !== buffer) view32 = new DataView(buffer);
+    if (ptr >= 4 && view32.getInt32(ptr - 4, true) < 0) {
+      let s = literals.get(ptr);
+      if (s === undefined) {
+        s = readString(host.memory, ptr);
+        literals.set(ptr, s);
+      }
+      return s;
+    }
+    return readString(host.memory, ptr);
+  };
+  // (An experiment.) The shapes of list elements, by where their text is.
+  const shapes = new Map();
   // The page being described: a stack of open elements.
   let stack = [{ children: [] }];
   const top = () => stack[stack.length - 1];
@@ -410,29 +428,119 @@ export function hostImports(print = console.log, view = null, eprint = console.e
     },
     "ayu:dom": {
       open: (tag) => {
-        const el = { tag: str(tag), attrs: {}, events: {}, children: [] };
-        top().children.push(el);
+        const t = str(tag);
+        const parent = top();
+        // (An experiment.) An element of a list that has a shape: the shape,
+        // copied, and its values (see `rowOf`).
+        if (t === "ayu:row" || t === "ayu:rows") {
+          stack.push({ tag: t, row: true, tpl: null, values: "" });
+          return;
+        }
+        // (An experiment.) A text operation in one attribute (`text_op`).
+        if (t === "ayu:t") {
+          const op = { tag: "ayu:op", attrs: { do: "text" }, events: {}, children: [], packed: true };
+          parent.children.push(op);
+          stack.push(op);
+          return;
+        }
+        // (An experiment.) What an operation of a derived page draws is
+        // made as elements at once: nothing compares it with a description.
+        if (view?.mount && (parent.real || (parent.tag === "ayu:op" && t !== "ayu:op"))) {
+          const node = document.createElement(t);
+          const el = { tag: t, real: node, events: {}, value: undefined, children: [] };
+          if (parent.real) parent.real.appendChild(node);
+          else parent.children.push(el);
+          stack.push(el);
+          return;
+        }
+        const el = { tag: t, attrs: {}, events: {}, children: [] };
+        parent.children.push(el);
         stack.push(el);
       },
       attr: (name, value) => {
         const n = str(name);
+        if (top().packed) {
+          const v = str(value);
+          const a = v.indexOf("\0");
+          const b = v.indexOf("\0", a + 1);
+          const op = top();
+          op.attrs.at = v.slice(0, a);
+          op.attrs.index = v.slice(a + 1, b);
+          op.attrs.value = v.slice(b + 1);
+          op.target = view ? addressed(view, op.attrs.at) : undefined;
+          return;
+        }
+        if (top().row) {
+          // A shape is the same string each time: read and made once.
+          if (n === "tpl") {
+            let tpl = shapes.get(value);
+            if (tpl === undefined) shapes.set(value, (tpl = shapeOf(str(value))));
+            top().tpl = tpl;
+          } else top().values = str(value);
+          return;
+        }
+        const real = top().real;
+        if (real) {
+          if (n === "ayu:key") real.__ayuKey = str(value);
+          else if (n === "ayu:at") {
+            real.__ayuAt = str(value);
+            (view.at ??= new Map()).set(real.__ayuAt, real);
+          } else if (n.startsWith("ayu:on:")) top().events[n.slice(7)] = "@";
+          else if (n === "value") top().value = str(value);
+          else setAttr(real, n, str(value), undefined);
+          return;
+        }
         // `ayu:key` is no attribute's name: it is the element's key.
         if (n === "ayu:key") top().key = str(value);
-        else top().attrs[n] = str(value);
+        // (An experiment.) A derived page's address of an element, and its
+        // events, sent back with the address.
+        else if (n === "ayu:at") top().at = str(value);
+        else if (n.startsWith("ayu:on:")) top().events[n.slice(7)] = "@";
+        else {
+          top().attrs[n] = str(value);
+          // An operation's element, found now: what the operation draws may
+          // take its address.
+          if (n === "at" && top().tag === "ayu:op") top().target = view ? addressed(view, top().attrs.at) : undefined;
+        }
       },
       on: (event, handler) => {
         top().events[str(event)] = Number(handler);
       },
       text: (ptr) => {
-        top().children.push({ text: str(ptr) });
+        const real = top().real;
+        if (real) real.appendChild(document.createTextNode(str(ptr)));
+        else top().children.push({ text: str(ptr) });
       },
       close: () => {
-        stack.pop();
+        const el = stack.pop();
+        if (el.row) {
+          const parent = top();
+          // One or more elements: each one's address, key and values, all
+          // after one another.
+          const vs = el.values.split("\0");
+          const width = 2 + el.tpl.width;
+          for (let off = 0; off < vs.length; off += width) {
+            const node = rowOf(el.tpl, vs, off, view);
+            if (parent.real) parent.real.appendChild(node);
+            else parent.children.push({ tag: el.tpl.tag, real: node, events: {}, children: [] });
+          }
+          if (parent.real) rowsIn(view, parent.real);
+          return;
+        }
+        if (el.real) {
+          if (Object.keys(el.events).length) delegate(el.real, el.events, view);
+          if (el.value !== undefined) setAttr(el.real, "value", el.value, undefined);
+        }
       },
       commit: () => {
         const tree = stack[0].children;
         stack = [{ children: [] }];
         if (view) {
+          // (An experiment.) A derived page sends what changed, as operations.
+          if (tree[0]?.tag === "ayu:op") {
+            if (view.mount) applyOps(view.mount, tree, view);
+            return;
+          }
           if (view.mount) {
             patchChildren(view.mount, view.tree, tree, view);
           }
@@ -633,6 +741,246 @@ function inOrder(from) {
   return out;
 }
 
+/**
+ * (An experiment.) A list element's shape: HTML whose markers say what is
+ * worked out. `ayu-at` is an element's site (its address is the row's and
+ * the site), `ayu-on` the kinds of event it has, `ayu-aN` an attribute
+ * worked out, and a comment a text worked out. Returns the element to copy
+ * and its slots, in the order of the values.
+ */
+function shapeOf(html) {
+  // The shape is HTML that `shape_of` in std/html writes, so a few lines
+  // read it: elements, attributes in double quotes, the markers, and text.
+  const slots = [];
+  const plain = (t) => t.replace(/&(lt|gt|quot|amp);/g, (_, e) => ({ lt: "<", gt: ">", quot: '"', amp: "&" })[e]);
+  let i = 0;
+  const element = (path) => {
+    i++;
+    let j = i;
+    while (html[i] !== " " && html[i] !== ">") i++;
+    const node = document.createElement(html.slice(j, i));
+    while (html[i] === " ") {
+      i++;
+      j = i;
+      while (html[i] !== "=" && html[i] !== " " && html[i] !== ">") i++;
+      const name = html.slice(j, i);
+      let value = null;
+      if (html[i] === "=") {
+        i += 2;
+        j = i;
+        i = html.indexOf('"', i);
+        value = plain(html.slice(j, i));
+        i++;
+      }
+      if (name === "ayu-at") slots.push({ kind: "at", path, site: value });
+      else if (name === "ayu-on") {
+        const events = {};
+        for (const k of value.split(" ")) events[k] = "@";
+        slots.push({ kind: "on", path, events });
+      } else if (name.startsWith("ayu-a")) slots.push({ kind: "attr", path });
+      else node.setAttribute(name, value);
+    }
+    i++;
+    let k = 0;
+    while (!html.startsWith("</", i)) {
+      if (html.startsWith("<!--t-->", i)) {
+        node.appendChild(document.createTextNode(""));
+        slots.push({ kind: "text", path: path.concat([k]) });
+        i += 8;
+      } else if (html[i] === "<") node.appendChild(element(path.concat([k])));
+      else {
+        j = i;
+        i = html.indexOf("<", i);
+        node.appendChild(document.createTextNode(plain(html.slice(j, i))));
+      }
+      k++;
+    }
+    i = html.indexOf(">", i) + 1;
+    return node;
+  };
+  const root = element([]);
+  // The filler, written as one would by hand: each slot reached by
+  // firstChild and nextSibling, the values set in order.
+  const reach = (path) => "n" + path.map((i) => ".firstChild" + ".nextSibling".repeat(i)).join("");
+  let code = "let x, c;\n";
+  let v = 0;
+  const sites = new Map();
+  const events = new Map();
+  for (const sl of slots) if (sl.kind === "at") sites.set(sl.site, sl.path);
+  const kinds = [];
+  for (const sl of slots) {
+    const n = reach(sl.path);
+    if (sl.kind === "text") code += `${n}.data = vs[o + ${v++}];\n`;
+    else if (sl.kind === "attr")
+      code += `x = vs[o + ${v++}]; if (x !== "") { c = x.indexOf("\\x01"); ${n}.setAttribute(x.slice(0, c), x.slice(c + 1)); }\n`;
+    // An element's events are found from the shape when one happens.
+    else if (sl.kind === "on") events.set(sl.path.join("."), sl.events);
+  }
+  // A slot's site, by its path, for an event.
+  const siteAt = new Map();
+  for (const [site, path] of sites) siteAt.set(path.join("."), site);
+  return { tag: html.slice(1).split(/[ >]/)[0], root, slots, sites, events, siteAt, width: v, fill: new Function("n", "vs", "o", code) };
+}
+
+/**
+ * (An experiment.) The element at address `a`: noted when it was made, or
+ * in a list element made from a shape, found from the element's address
+ * and the shape (only the element itself is noted).
+ */
+function addressed(view, a) {
+  const n = view.at?.get(a);
+  if (n !== undefined || !view.rowParents) return n;
+  const cut = a.lastIndexOf("\t");
+  const row = view.rows?.get(a.slice(0, cut));
+  if (!row) return undefined;
+  const path = row.__ayuTpl.sites.get(a.slice(cut + 1));
+  if (!path) return undefined;
+  let x = row;
+  for (const i of path) x = x.childNodes[i];
+  return x;
+}
+
+/**
+ * A copy of `tpl` with `values`: the row's address, its key, then a value
+ * for each attribute and text, each after a \0 (an attribute's is its name,
+ * \1, and its value, or nothing when it has none).
+ */
+function rowOf(tpl, vs, off, view) {
+  const node = tpl.root.cloneNode(true);
+  node.__ayuRowAt = vs[off];
+  node.__ayuKey = vs[off + 1];
+  node.__ayuTpl = tpl;
+  // Noted by address as it is made: the first address looked for after
+  // many rows are made does not look through them all.
+  (view.rows ??= new Map()).set(vs[off], node);
+  if (!tpl.listening) {
+    tpl.listening = true;
+    for (const events of tpl.events.values()) listenFor(events, view);
+  }
+  tpl.fill(node, vs, off + 2);
+  return node;
+}
+
+/** Notes that `parent` has rows made from a shape (each noted by address as it is made). */
+function rowsIn(view, parent) {
+  (view.rowParents ??= new Set()).add(parent);
+}
+
+/** Of a derived page's element, its events, from the shape it is in, if any. */
+export function shapeEvents(n) {
+  const up = [];
+  let r = n;
+  while (r && !r.__ayuTpl) {
+    up.push(r);
+    r = r.parentNode;
+  }
+  if (!r) return undefined;
+  const path = [];
+  let at = r;
+  for (let k = up.length - 1; k >= 0; k--) {
+    path.push(Array.prototype.indexOf.call(at.childNodes, up[k]));
+    at = up[k];
+  }
+  const key = path.join(".");
+  return { events: r.__ayuTpl.events.get(key), at: `${r.__ayuRowAt}\t${r.__ayuTpl.siteAt.get(key)}` };
+}
+
+/**
+ * (An experiment.) Applies the operations of a derived page: each names the
+ * element it changes by its address (`ayu:at`).
+ */
+function applyOps(mount, ops, view) {
+  const at = (view.at ??= new Map());
+  // (Kept on the page too, for tests to see what is left in it.)
+  mount.__ayuAddresses = at;
+  for (const op of ops) {
+    const { do: what, at: where } = op.attrs;
+    const node = op.target ?? addressed(view, where);
+    switch (what) {
+      case "begin":
+        break;
+      case "reset": {
+        // The new elements' addresses were noted as they were made; an old
+        // one's is replaced by the new element's.
+        mount.textContent = "";
+        for (const c of op.children) mount.appendChild(c.real ?? create(c, view));
+        if (op.children.some((c) => c.real?.__ayuRowAt !== undefined)) rowsIn(view, mount);
+        view.tree = op.children;
+        break;
+      }
+      case "attr":
+        setAttr(node, op.attrs.name, op.attrs.value, undefined);
+        break;
+      case "unattr":
+        node.removeAttribute(op.attrs.name);
+        break;
+      case "text":
+        node.childNodes[Number(op.attrs.index)].data = op.attrs.value;
+        break;
+      case "replace": {
+        const real = op.children[0].real ?? create(op.children[0], view);
+        node.replaceWith(real);
+        break;
+      }
+      case "append": {
+        const made = [];
+        for (const c of op.children) {
+          const real = c.real ?? create(c, view);
+          node.appendChild(real);
+          made.push(real);
+        }
+        if (made[0]?.__ayuRowAt !== undefined) rowsIn(view, node);
+        break;
+      }
+      case "fill":
+        node.textContent = "";
+        for (const c of op.children) node.appendChild(c.real ?? create(c, view));
+        if (op.children[0]?.real?.__ayuRowAt !== undefined) rowsIn(view, node);
+        break;
+      case "moves": {
+        // Elements by address: those gone, then each move (an element, and
+        // what it goes before, "" for the end), from the last.
+        if (op.attrs.removed !== "") {
+          for (const a of op.attrs.removed.split("\n")) {
+            const gone = addressed(view, a);
+            if (gone?.parentNode) gone.parentNode.removeChild(gone);
+            at.delete(a);
+            // (Only its own: a row made in this message may have its address.)
+            if (gone?.__ayuRowAt !== undefined && view.rows?.get(gone.__ayuRowAt) === gone) view.rows.delete(gone.__ayuRowAt);
+          }
+        }
+        const fresh = op.children.map((c) => c.real ?? create(c, view));
+        if (fresh[0]?.__ayuRowAt !== undefined) rowsIn(view, node);
+        if (op.attrs.moves !== "") {
+          const m = op.attrs.moves.split("\n");
+          for (let i = 0; i < m.length; i += 2) {
+            node.insertBefore(addressed(view, m[i]), m[i + 1] === "" ? null : addressed(view, m[i + 1]));
+          }
+        }
+        // (New elements are among the moves; any left go at the end.)
+        for (const c of fresh) if (c.parentNode !== node) node.appendChild(c);
+        break;
+      }
+      default:
+        throw new Error(`ayu: no operation ${what}`);
+    }
+  }
+  // The addresses of elements no longer on the page (gone with an element
+  // replaced, removed or emptied) are dropped now and then: when there are
+  // twice as many as after the last time, so it costs little per operation.
+  if (at.size + (view.rows?.size ?? 0) > 2 * (view.atAfterSweep ?? 16)) {
+    for (const [a, n] of at) if (!within(n, mount)) at.delete(a);
+    if (view.rows) for (const [a, n] of view.rows) if (!within(n, mount)) view.rows.delete(a);
+    view.atAfterSweep = Math.max(16, at.size + (view.rows?.size ?? 0));
+  }
+}
+
+/** Whether `node` is in `root`. */
+function within(node, root) {
+  for (let n = node; n; n = n.parentNode) if (n === root) return true;
+  return false;
+}
+
 /** Updates `node` from `old` to `now`; returns the node that shows `now`. */
 function patch(parent, node, old, now, view) {
   const isText = (n) => n.text !== undefined;
@@ -668,10 +1016,16 @@ function create(n, view) {
     return document.createTextNode(n.text);
   }
   const node = document.createElement(n.tag);
+  if (n.at !== undefined) {
+    node.__ayuAt = n.at;
+    (view.at ??= new Map()).set(n.at, node);
+  }
+  if (n.key !== undefined) node.__ayuKey = n.key;
   for (const [name, value] of Object.entries(n.attrs)) {
     if (name !== "value") setAttr(node, name, value, undefined);
   }
-  listen(node, n.events, view);
+  if (Object.values(n.events).some((h) => typeof h === "string")) delegate(node, n.events, view);
+  else listen(node, n.events, view);
   for (const c of n.children) {
     node.appendChild(create(c, view));
   }
@@ -695,6 +1049,68 @@ function setAttr(node, name, value, old) {
   }
 }
 
+/**
+ * (An experiment.) A derived page's events: the element notes their kinds,
+ * and one listener on the page for each kind sends the event of the nearest
+ * element that has it, with that element's address.
+ */
+function delegate(node, events, view) {
+  node.__ayuOn = events;
+  listenFor(events, view);
+}
+
+function listenFor(events, view) {
+  const mount = view.mount;
+  const kinds = (mount.__ayuDelegated ??= new Set());
+  for (const kind of Object.keys(events)) {
+    if (kinds.has(kind)) continue;
+    kinds.add(kind);
+    mount.addEventListener(kind, (e) => {
+      for (let n = e.target; n && n !== mount; n = n.parentNode) {
+        if (n.__ayuOn?.[kind] !== undefined) {
+          if (owned(kind, n)) e.preventDefault();
+          view.dispatch(-6, `${kind}\n${n.__ayuAt}\n${said(kind, e)}`);
+          return;
+        }
+        if (n.__ayuAt === undefined) {
+          const shaped = shapeEvents(n);
+          if (shaped?.events?.[kind] !== undefined) {
+            if (owned(kind, n)) e.preventDefault();
+            view.dispatch(-6, `${kind}\n${shaped.at}\n${said(kind, e)}`);
+            return;
+          }
+        }
+      }
+    });
+  }
+}
+
+
+/**
+ * Whether the page's handler takes the place of what the browser would do:
+ * a form is not sent, and a link with a click handler does not navigate
+ * (`<a href="#" onclick=...>` would otherwise jump to the top).
+ */
+function owned(kind, node) {
+  return kind === "submit" || (kind === "click" && node.tagName === "A");
+}
+
+/**
+ * What an event says: whether a checkbox is checked, the key, or the value
+ * of what was edited.
+ */
+function said(kind, e) {
+  const target = e.target;
+  const checkable = kind === "change" && /^(checkbox|radio)$/i.test(target?.type ?? "");
+  return checkable
+    ? String(Boolean(target.checked))
+    : kind === "keydown"
+      ? e.key
+      : typeof target?.value === "string"
+        ? target.value
+        : "";
+}
+
 /** Points the element's events at their handlers, listening once per kind. */
 function listen(node, events, view) {
   const state = (node.__ayu ??= { events: {}, listening: new Set() });
@@ -713,19 +1129,10 @@ function listen(node, events, view) {
       }
       const handler = kind === "keydown" ? now[`keydown:${e.key}`] : now[kind];
       if (handler === undefined) return;
-      if (kind === "submit") e.preventDefault();
+      if (owned(kind, node)) e.preventDefault();
       // What the event says: whether a checkbox is checked, the key, or
       // the value of what was edited.
-      const target = e.target;
-      const checkable = kind === "change" && /^(checkbox|radio)$/i.test(target?.type ?? "");
-      const value = checkable
-        ? String(Boolean(target.checked))
-        : kind === "keydown"
-          ? e.key
-          : typeof target?.value === "string"
-            ? target.value
-            : "";
-      view.dispatch(handler, value);
+      view.dispatch(handler, said(kind, e));
     });
   }
 }

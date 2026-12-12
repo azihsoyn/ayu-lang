@@ -6603,6 +6603,10 @@ Not yet:
   the bindings in scope, and a code action asks `fill` to fill it in *(later)*
 - text an editor has not saved *(later)*
 
+**In Vim and Neovim.** `editors/vim` gives `.ayu` files their filetype, colours and
+indentation, and Neovim (0.11 and later) the server with `vim.lsp.enable('ayu')`; Vim
+starts it through an LSP plugin. Its README says how to install it.
+
 **In Claude Code.** The repository is a plugin marketplace with one plugin, `ayu`, which
 starts `ayu lsp` for `.ayu` files. With `ayu` on the `PATH`:
 

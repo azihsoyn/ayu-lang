@@ -24,7 +24,7 @@ use wasmtime::{Caller, Linker};
 struct Sockets {
     next: i32,
     listeners: HashMap<i32, TcpListener>,
-    conns: HashMap<i32, TcpStream>,
+    conns: HashMap<i32, Arc<Conn>>,
     /// Bytes read from a connection but not handed out yet: the start of a
     /// character that `read` will finish.
     pending: HashMap<i32, Vec<u8>>,
@@ -35,6 +35,38 @@ struct Sockets {
     /// time ([`TLS_SLICE`]), so a write waits at most a slice for a read in
     /// another task.
     tls: HashMap<i32, Arc<Mutex<rustls::ServerConnection>>>,
+}
+
+/// A connection of the table. A call that waits shares it (an `Arc`) rather
+/// than a handle of its own (`try_clone`): that was a `dup` and a `close` for
+/// each read and write. `close` shuts it down, which ends a call waiting on
+/// it, and the socket is closed when the last call lets it go.
+#[derive(Debug)]
+struct Conn {
+    stream: TcpStream,
+    /// The time-out its reads and writes have now, `None` until one is set:
+    /// a call sets it only when it changes, not with two `setsockopt` each
+    /// time.
+    slice: Mutex<Option<Option<std::time::Duration>>>,
+}
+
+impl Conn {
+    fn new(stream: TcpStream) -> Conn {
+        Conn {
+            stream,
+            slice: Mutex::new(None),
+        }
+    }
+
+    /// Reads and writes wait at most `slice` (`None`: as long as it takes).
+    fn wait_at_most(&self, slice: Option<std::time::Duration>) {
+        let mut now = self.slice.lock().unwrap();
+        if *now != Some(slice) {
+            let _ = self.stream.set_read_timeout(slice);
+            let _ = self.stream.set_write_timeout(slice);
+            *now = Some(slice);
+        }
+    }
 }
 
 /// The longest a read or a write on a TLS connection holds its state.
@@ -106,19 +138,19 @@ fn closed_listener() -> String {
 impl Sockets {
     fn add_conn(&mut self, c: TcpStream) -> i32 {
         self.next += 1;
-        self.conns.insert(self.next, c);
+        self.conns.insert(self.next, Arc::new(Conn::new(c)));
         self.next
     }
 
-    /// A handle of its own to connection `h`, so that blocking calls run
-    /// without holding the table's lock.
-    fn conn(h: i32) -> wasmtime::Result<TcpStream> {
+    /// Connection `h`, so that blocking calls run without holding the
+    /// table's lock.
+    fn conn(h: i32) -> wasmtime::Result<Arc<Conn>> {
         let table = SOCKETS.lock().unwrap();
         let c = table
             .conns
             .get(&h)
             .ok_or_else(|| err!("use of a closed connection"))?;
-        c.try_clone().map_err(|e| err!("{e}"))
+        Ok(c.clone())
     }
 
     /// Runs `op`, a read or a write (`what`) on `conn` (connection `h`),
@@ -128,7 +160,7 @@ impl Sockets {
     fn wait<T>(
         h: i32,
         what: &str,
-        conn: &TcpStream,
+        conn: &Conn,
         interrupt: &Interrupt,
         op: impl FnMut() -> std::io::Result<T>,
     ) -> Result<T, String> {
@@ -139,7 +171,7 @@ impl Sockets {
     fn wait_at_most<T>(
         h: i32,
         what: &str,
-        conn: &TcpStream,
+        conn: &Conn,
         interrupt: &Interrupt,
         most: Option<std::time::Duration>,
         mut op: impl FnMut() -> std::io::Result<T>,
@@ -155,8 +187,7 @@ impl Sockets {
                 },
             };
             let slice = [left, interrupt.slice(), most].into_iter().flatten().min();
-            let _ = conn.set_read_timeout(slice);
-            let _ = conn.set_write_timeout(slice);
+            conn.wait_at_most(slice);
             match op() {
                 Ok(v) => return Ok(v),
                 Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
@@ -182,7 +213,7 @@ impl Sockets {
     /// does.
     fn tls_read(
         h: i32,
-        conn: &TcpStream,
+        conn: &Conn,
         tls: &Mutex<rustls::ServerConnection>,
         buf: &mut [u8],
         interrupt: &Interrupt,
@@ -190,7 +221,7 @@ impl Sockets {
         use std::io::ErrorKind;
         Sockets::wait_at_most(h, "read", conn, interrupt, Some(TLS_SLICE), || {
             let mut state = tls.lock().unwrap();
-            let mut sock = conn;
+            let mut sock = &conn.stream;
             loop {
                 match state.reader().read(buf) {
                     Ok(n) => return Ok(n),
@@ -218,7 +249,7 @@ impl Sockets {
     /// takes more. Until the handshake is done, the handshake goes on here.
     fn tls_write(
         h: i32,
-        conn: &TcpStream,
+        conn: &Conn,
         tls: &Mutex<rustls::ServerConnection>,
         bytes: &[u8],
         interrupt: &Interrupt,
@@ -236,7 +267,7 @@ impl Sockets {
             done += n;
             Sockets::wait_at_most(h, "write", conn, interrupt, Some(TLS_SLICE), || {
                 let mut state = tls.lock().unwrap();
-                let mut sock = conn;
+                let mut sock = &conn.stream;
                 loop {
                     while state.wants_write() {
                         state.write_tls(&mut sock)?;
@@ -269,7 +300,7 @@ impl Sockets {
         let mut done = 0;
         while done < bytes.len() {
             let n = Sockets::wait(h, "write", &conn, interrupt, || {
-                (&conn).write(&bytes[done..])
+                (&conn.stream).write(&bytes[done..])
             })?;
             if n == 0 {
                 return Err("write: the connection takes no more bytes".to_string());
@@ -366,7 +397,7 @@ impl Sockets {
         let n = match Sockets::tls(h) {
             Some(tls) => Sockets::tls_read(h, &conn, &tls, &mut bytes[start..], interrupt)?,
             None => Sockets::wait(h, "read", &conn, interrupt, || {
-                (&conn).read(&mut bytes[start..])
+                (&conn.stream).read(&mut bytes[start..])
             })?,
         };
         bytes.truncate(start + n);
@@ -883,7 +914,7 @@ pub(super) fn link<T: Data>(linker: &mut Linker<T>) -> Result<()> {
                             .unwrap()
                             .conns
                             .get(&c)
-                            .and_then(|s| s.peer_addr().ok());
+                            .and_then(|s| s.stream.peer_addr().ok());
                         match addr {
                             Some(a) => {
                                 let text = format!("{} {}", unmapped(a.ip()), a.port());
@@ -947,11 +978,11 @@ pub(super) fn link<T: Data>(linker: &mut Linker<T>) -> Result<()> {
                 if let Some(tls) = tls {
                     let mut state = tls.lock().unwrap();
                     state.send_close_notify();
-                    let _ = c.set_write_timeout(Some(TLS_SLICE));
-                    let mut sock = &c;
+                    c.wait_at_most(Some(TLS_SLICE));
+                    let mut sock = &c.stream;
                     while state.wants_write() && state.write_tls(&mut sock).is_ok() {}
                 }
-                let _ = c.shutdown(std::net::Shutdown::Both);
+                let _ = c.stream.shutdown(std::net::Shutdown::Both);
             }
         })
         .map_err(e)?;

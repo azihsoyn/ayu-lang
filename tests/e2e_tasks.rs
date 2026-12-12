@@ -732,7 +732,10 @@ fn reference_counting_across_threads() {
         assert_eq!(result, Some(240 * rounds));
         host.memory_pages
     };
-    levels_off("lists sent between threads", pages, 3_000, 30_000, 3);
+    // Its caches are still growing after 3,000 rounds (11 to 13 pages, as
+    // the threads happen to meet), and level off by 30,000 at 14 to 16: 16
+    // after 300,000 too. So the warm-up is 30,000.
+    levels_off("lists sent between threads", pages, 30_000, 150_000, 4);
 }
 
 #[test]

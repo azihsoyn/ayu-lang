@@ -1,0 +1,136 @@
+// fasta from The Computer Language Benchmarks Game
+// (https://benchmarksgame-team.pages.debian.net/benchmarksgame/description/fasta.html):
+// DNA sequences in FASTA format, 60 letters a line, for n (25,000,000 in its
+// measurements): 2n letters that repeat the ALU sequence, then 3n and 5n
+// letters picked at random by weight, with the linear congruential
+// generator its programs all use, so the output is the same in every
+// language.
+//
+// The weights and the ALU sequence are those of its programs (BSD 3-clause:
+// https://salsa.debian.org/benchmarksgame-team/benchmarksgame), and so is the
+// way a letter is picked: its plain Go program's loop (contributed by The Go
+// Authors), with the cumulative weights as limits on the generator's integer
+// numbers, as in its fastest Rust program (`fasta.rust-3`, contributed by the
+// Rust Project Developers, TeXitoi and Matt Brubeck), made into a table of a
+// letter for each of those numbers, as in its fastest C program
+// (`fasta.gcc-3`, by Drake Diedrich). Lines are written into
+// `Bytes`, a block of them at a time, and each block is printed as one
+// string.
+
+fn width() -> Int = 60
+
+// How many lines a block has.
+fn lines() -> Int = 1024
+
+fn alu() -> String =
+  "GGCCGGGCGCGGTGGCTCACGCCTGTAATCCCAGCACTTTGG" +
+  "GAGGCCGAGGCGGGCGGATCACCTGAGGTCAGGAGTTCGAGA" +
+  "CCAGCCTGGCCAACATGGTGAAACCCCGTCTCTACTAAAAAT" +
+  "ACAAAAATTAGCCGGGCGTGGTGGCGCGCGCCTGTAATCCCA" +
+  "GCTACTCGGGAGGCTGAGGCAGGAGAATCGCTTGAACCCGGG" +
+  "AGGCGGAGGTTGCAGTGAGCCGAGATCGCGCCACTGCACTCC" +
+  "AGCCTGGGCGACAGAGCGAGACTCCGTCTCAAAAA"
+
+// Prints the first `len` bytes of `block`, the last of them a newline,
+// which `print` writes.
+fn flush(block: Bytes, len: Int) with Stdio {
+  print(block.subbytes(0, len - 1).decode_utf8().unwrap_or(""))
+}
+
+// `count` letters of `s` over and over.
+fn repeat_fasta(s: Bytes, count: Int) with Stdio {
+  let n = s.len()
+  // `s` and its start again, so that a line never wraps around.
+  let s2 = s.concat(s.subbytes(0, width()))
+  var block = Bytes.filled(lines() * (width() + 1), 10)
+  var len = 0
+  var pos = 0
+  var left = count
+  while left > 0 {
+    let line = if left < width() { left } else { width() }
+    var i = 0
+    while i < line {
+      block = block.set(len + i, s2.at(pos + i))
+      i = i + 1
+    }
+    block = block.set(len + line, 10)
+    len = len + line + 1
+    pos = pos + line
+    if pos >= n {
+      pos = pos - n
+    }
+    left = left - line
+    if len + width() + 1 > block.len() {
+      flush(block, len)
+      len = 0
+    }
+  }
+  if len > 0 {
+    flush(block, len)
+  }
+}
+
+fn im() -> Int = 139968
+
+// `count` letters, each `letters.at(k)` for the first k whose cumulative
+// weight, times `im()`, is at least the generator's next number. Returns the
+// generator's last number, where the next sequence starts.
+fn random_fasta(letters: Bytes, weights: Array[Float], count: Int, seed: Int) -> Int with Stdio {
+  // The weights, cumulative.
+  var cumulative = weights
+  var k = 1
+  while k < cumulative.len() {
+    cumulative = cumulative.set(k, cumulative.at(k) + cumulative.at(k - 1))
+    k = k + 1
+  }
+  let last = cumulative.len() - 1
+  // The letter for each number the generator can give: a letter is then one
+  // load, with no search and no `Float`.
+  var table = Bytes.filled(im(), 0)
+  var j = 0
+  var r = 0
+  while r < im() {
+    while j < last && (cumulative.at(j) * im().to_float()).floor().to_int() < r {
+      j = j + 1
+    }
+    table = table.set(r, letters.at(j))
+    r = r + 1
+  }
+  var block = Bytes.filled(lines() * (width() + 1), 10)
+  var len = 0
+  var state = seed
+  var left = count
+  while left > 0 {
+    let line = if left < width() { left } else { width() }
+    var i = 0
+    while i < line {
+      state = (state * 3877 + 29573) % im()
+      block = block.set(len + i, table.at(state))
+      i = i + 1
+    }
+    block = block.set(len + line, 10)
+    len = len + line + 1
+    left = left - line
+    if len + width() + 1 > block.len() {
+      flush(block, len)
+      len = 0
+    }
+  }
+  if len > 0 {
+    flush(block, len)
+  }
+  state
+}
+
+pub fn main() with Stdio, Env {
+  let given = args()
+  let n = if given.len() > 0 { given.at(0).to_int().unwrap_or(1000) } else { 1000 }
+  print(">ONE Homo sapiens alu")
+  repeat_fasta(alu().to_bytes(), 2 * n)
+  print(">TWO IUB ambiguity codes")
+  let iub = [0.27, 0.12, 0.12, 0.27, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02]
+  let seed = random_fasta("acgtBDHKMNRSVWY".to_bytes(), iub, 3 * n, 42)
+  print(">THREE Homo sapiens frequency")
+  let homo = [0.3029549426680, 0.1979883004921, 0.1975473066391, 0.3015094502008]
+  let _ = random_fasta("acgt".to_bytes(), homo, 5 * n, seed)
+}

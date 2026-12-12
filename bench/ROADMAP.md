@@ -76,7 +76,7 @@ rules for writing them and versions in many languages. In order:
    bedcov, with results for more than 20 languages.
 4. **PolyBench/C**: loops over matrices, which studies of Wasm's speed use.
 
-n-body, spectral-norm, fannkuch-redux and binary-trees are in
+n-body, spectral-norm, fannkuch-redux, binary-trees and fasta are in
 [game/](game/README.md), with what they showed. binary-trees was 93x the fastest Rust
 on 4 cores, because Ayu's tasks passed freed objects to each other in batches of 32.
 Batches that grow with a task's work, up to 64 KB of each size, took it from 33.5 s to

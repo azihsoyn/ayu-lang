@@ -32,7 +32,8 @@ fn xml_space() -> String = "http://www.w3.org/XML/1998/namespace"
 
 fn xmlns_space() -> String = "http://www.w3.org/2000/xmlns/"
 
-// Why text is not XML: where, and what is wrong there.
+// Why text is not XML, or not the value asked for: where (line 0 where
+// there is no place, as for a value read from a tree), and what is wrong.
 pub struct Error derives Eq {
   line: Int
   column: Int
@@ -40,7 +41,7 @@ pub struct Error derives Eq {
 }
 
 impl Show for Error {
-  fn to_string(self) -> String = "line ${self.line}, column ${self.column}: ${self.message}"
+  fn to_string(self) -> String = if self.line == 0 { self.message } else { "line ${self.line}, column ${self.column}: ${self.message}" }
 }
 
 // A name: the URI of its namespace ("" for none) and its local part. An
@@ -1534,4 +1535,213 @@ fn escaped(s: String, attr: Bool) -> String {
     i = i + 1
   }
   out.decode_utf8().unwrap_or("")
+}
+
+// ---------------------------------------------------------------- values
+
+// A value written as XML: what it adds to the element it is, its
+// attributes and what it holds. `derives Xml` (or `ToXml`) writes it for a
+// struct, as each field says (SPEC §13.6):
+//
+//   @xml(name: "item")
+//   struct Item derives Xml {
+//     @xml(attr) id: Int        // an attribute
+//     name: String              // an element it holds, <name>
+//     tags: Array[String]       // one <tags> each
+//     note: Option[String]      // <note>, or none
+//   }
+//
+//   let text = xml.encode(item)
+pub trait ToXml {
+  fn to_xml(self, e: Element) -> Element
+
+  // The name of an element that is a value of this type: a struct's own
+  // name, or its `@xml(name: ...)`. (`of` only names the type.)
+  fn xml_name(of: Option[Self]) -> Name = Name { space: "", local: "value" }
+}
+
+// A value read from XML: from the element it is. `derives Xml` (or
+// `FromXml`) reads it for a struct. An element or attribute the type does
+// not have is read past, unless the type says `@xml(strict)`.
+pub trait FromXml {
+  fn from_xml(e: Element) -> Result[Self, Error]
+}
+
+// Text is what an element holds, and a number or a `Bool` is that text
+// read, without the spaces around it, as XML Schema's types read it.
+impl ToXml for String {
+  fn to_xml(self, e: Element) -> Element = e.with_text(self)
+}
+
+impl FromXml for String {
+  fn from_xml(e: Element) -> Result[String, Error] = Ok(own_text(e))
+}
+
+impl ToXml for Int {
+  fn to_xml(self, e: Element) -> Element = e.with_text(self.to_string())
+}
+
+impl FromXml for Int {
+  fn from_xml(e: Element) -> Result[Int, Error] = match own_text(e).trim().to_int() {
+    Some(n) => Ok(n)
+    None => value_error("expected an Int")
+  }
+}
+
+impl ToXml for Float {
+  fn to_xml(self, e: Element) -> Element = e.with_text(self.to_string())
+}
+
+impl FromXml for Float {
+  fn from_xml(e: Element) -> Result[Float, Error] = match own_text(e).trim().to_float() {
+    Some(x) => Ok(x)
+    None => value_error("expected a Float")
+  }
+}
+
+impl ToXml for Bool {
+  fn to_xml(self, e: Element) -> Element = e.with_text(if self { "true" } else { "false" })
+}
+
+// `true`, `false`, `1` or `0`, as XML Schema's boolean.
+impl FromXml for Bool {
+  fn from_xml(e: Element) -> Result[Bool, Error] = match own_text(e).trim() {
+    "true" => Ok(true)
+    "1" => Ok(true)
+    "false" => Ok(false)
+    "0" => Ok(false)
+    _ => value_error("expected true or false")
+  }
+}
+
+// A value as an element: of its type's name (`xml_name`).
+pub fn to_element[T: ToXml](x: T) -> Element {
+  let none: Option[T] = None
+  let n = T.xml_name(none)
+  x.to_xml(Element { name: n, prefix: "", attrs: [], children: [] })
+}
+
+// A value from an element, whatever the element's name.
+pub fn from_element[T: FromXml](e: Element) -> Result[T, Error] = T.from_xml(e)
+
+// A value as XML text: `write(to_element(x))`.
+pub fn encode[T: ToXml](x: T) -> String = write(to_element(x))
+
+// A value read from XML text: `parse`, then `from_element`. An error in
+// the text has its line and column; one in what the text holds (an element
+// missing, a number that is not one) says where by the elements' names.
+pub fn decode[T: FromXml](text: String) -> Result[T, Error] = T.from_xml(parse(text)?)
+
+// What derived impls call. A field's element is matched by its local name,
+// in any namespace unless the field names one (`space` not ""), as `find`
+// does; an attribute is in the namespace it names, "" for none.
+
+// The text an element holds itself, not its elements' (as XML Schema reads
+// an element of a simple type).
+fn own_text(e: Element) -> String {
+  var out: Array[String] = []
+  for n in e.children {
+    match n {
+      Text(s) => out = out.push(s)
+      _ => {}
+    }
+  }
+  out.join("")
+}
+
+fn value_error[T](message: String) -> Result[T, Error] = Err(Error { line: 0, column: 0, message: message })
+
+// An error inside an element, said with the element's name before it.
+fn inside(local: String, e: Error) -> Error =
+  Error { line: e.line, column: e.column, message: if e.line == 0 { "<${local}>: ${e.message}" } else { e.message } }
+
+fn is_named(e: Element, space: String, local: String) -> Bool = e.name.local == local && (space == "" || e.name.space == space)
+
+// The element `e` holds of this name, read as a `T`: an error if there is none.
+pub fn child_value[T: FromXml](e: Element, space: String, local: String) -> Result[T, Error] {
+  for c in e.elements() {
+    if is_named(c, space, local) {
+      return T.from_xml(c).map_err(fn(why: Error) -> Error { inside(local, why) })
+    }
+  }
+  value_error("expected an element <${local}>")
+}
+
+// The element `e` holds of this name, read as a `T`, or `None` if there is none.
+pub fn maybe_child_value[T: FromXml](e: Element, space: String, local: String) -> Result[Option[T], Error] {
+  for c in e.elements() {
+    if is_named(c, space, local) {
+      return match T.from_xml(c) {
+        Ok(x) => Ok(Some(x))
+        Err(why) => Err(inside(local, why))
+      }
+    }
+  }
+  Ok(None)
+}
+
+// Each element `e` holds of this name, read as a `T`, in order.
+pub fn child_values[T: FromXml](e: Element, space: String, local: String) -> Result[Array[T], Error] {
+  var out: Array[T] = []
+  for c in e.elements() {
+    if is_named(c, space, local) {
+      match T.from_xml(c) {
+        Ok(x) => out = out.push(x)
+        Err(why) => return Err(inside(local, why))
+      }
+    }
+  }
+  Ok(out)
+}
+
+// The attribute of this name read as a `T` (as the text of an element):
+// an error if there is none.
+pub fn attr_value[T: FromXml](e: Element, space: String, local: String) -> Result[T, Error] = match maybe_attr_value(e, space, local)? {
+  Some(x) => Ok(x)
+  None => value_error("expected an attribute ${local}")
+}
+
+// The attribute of this name read as a `T`, or `None` if there is none.
+pub fn maybe_attr_value[T: FromXml](e: Element, space: String, local: String) -> Result[Option[T], Error] = match e.attr_in(space, local) {
+  Some(v) => match T.from_xml(element("").with_text(v)) {
+    Ok(x) => Ok(Some(x))
+    Err(why) => Err(Error { line: 0, column: 0, message: "attribute ${local}: ${why.message}" })
+  }
+  None => Ok(None)
+}
+
+// The text `e` holds itself, read as a `T`.
+pub fn text_value[T: FromXml](e: Element) -> Result[T, Error] = T.from_xml(element("").with_text(own_text(e)))
+
+// `e` with an element of this name, `x` written in it, after what it holds.
+// An element in no namespace is in the namespace of `e`.
+pub fn with_child_value[T: ToXml](e: Element, space: String, local: String, x: T) -> Element {
+  let s = if space == "" { e.name.space } else { space }
+  let p = if s == e.name.space { e.prefix } else { "" }
+  e.with_child(x.to_xml(Element { name: Name { space: s, local: local }, prefix: p, attrs: [], children: [] }))
+}
+
+// `e` with the attribute of this name, `x` written as its value.
+pub fn with_attr_value[T: ToXml](e: Element, space: String, local: String, x: T) -> Element =
+  Element { name: e.name, prefix: e.prefix, attrs: e.attrs.push(Attr { name: Name { space: space, local: local }, prefix: "", value: own_text(x.to_xml(element(""))) }), children: e.children }
+
+// `e` with `x` written as text it holds.
+pub fn with_text_value[T: ToXml](e: Element, x: T) -> Element = e.with_text(own_text(x.to_xml(element(""))))
+
+// For `@xml(strict)`: an error if `e` has an attribute (but a namespace
+// declaration) or holds an element that is not one of these names.
+pub fn only_known(e: Element, attrs: Array[Name], children: Array[Name]) -> Result[(), Error] {
+  for a in e.attrs {
+    let declared = a.name.space == xmlns_space()
+    let known = attrs.any(fn(n: Name) -> Bool { n.local == a.name.local && n.space == a.name.space })
+    if !declared && !known {
+      return value_error("an attribute the type does not have: ${a.name.local}")
+    }
+  }
+  for c in e.elements() {
+    if !children.any(fn(n: Name) -> Bool { is_named(c, n.space, n.local) }) {
+      return value_error("an element the type does not have: <${c.name.local}>")
+    }
+  }
+  Ok(())
 }

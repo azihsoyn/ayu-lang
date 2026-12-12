@@ -5,7 +5,8 @@
 // trait's name in the `derives` clause, so that an error in it points there.
 //
 // `Json` is the trait of the standard package `std/json`, which the file
-// imports under any name: the impl names the package by its path.
+// imports under any name: the impl names the package by its path. `Xml` is
+// `std/xml`'s in the same way.
 
 import "lexer"
 
@@ -61,9 +62,12 @@ fn struct_impls(d: StructDecl, packages: Map[String, String]) -> Result[List[Ite
     }
   }
   let omitted = left_out.to_list()
+  let xml = if d.derives.filter(fn(n: Name) -> Bool { of_xml(n.text) }).len() > 0 { xml_struct(d)? } else { "" }
   derive_expand(d.name, d.generics, d.derives, packages, fn(trait_name: String, t: String) -> String {
     if trait_name == "Json" {
       struct_json(d, keys, strict, omitted, t)
+    } else if trait_name == "Xml" {
+      xml.replace("{TYPE}", t)
     } else if trait_name == "Args" {
       command
     } else if trait_name == "With" {
@@ -124,6 +128,10 @@ fn variant_pattern(name: String, n: Int, prefix: String) -> String =
 fn derive_enum(d: EnumDecl, packages: Map[String, String]) -> Result[List[Item], ParseError] {
   match d.derives.find(fn(n: Name) -> Bool { n.text == "With" }) {
     Some(n) => return fail(n.span, "`With` is derived for a struct, whose fields it replaces one at a time")
+    None => {}
+  }
+  match d.derives.find(fn(n: Name) -> Bool { of_xml(n.text) }) {
+    Some(n) => return fail(n.span, "`Xml` is derived for a struct: an enum's XML is not yet written or read")
     None => {}
   }
   let command = args_enum(d)?
@@ -768,7 +776,7 @@ fn literal(s: String) -> String {
 }
 
 // The derivable traits.
-fn derivable(name: String) -> Bool = name == "Eq" || name == "Ord" || name == "Hash" || name == "Show" || of_json(name) || name == "Args" || name == "With"
+fn derivable(name: String) -> Bool = name == "Eq" || name == "Ord" || name == "Hash" || name == "Show" || of_json(name) || of_xml(name) || name == "Args" || name == "With"
 
 // What `std/json` derives: `Json` is both of the others, which are its traits.
 fn of_json(name: String) -> Bool = name == "Json" || name == "ToJson" || name == "FromJson"
@@ -780,6 +788,16 @@ fn json_half(both: String, of: String) -> String {
   if of == "ToJson" { both.substring(0, at) } else { both.substring(at, both.len()).trim() }
 }
 
+// What `std/xml` derives: `Xml` is both of the others.
+fn of_xml(name: String) -> Bool = name == "Xml" || name == "ToXml" || name == "FromXml"
+
+// The methods of one of `std/xml`'s traits, from those written for a type:
+// `to_xml` and `xml_name`, then `from_xml`.
+fn xml_half(both: String, of: String) -> String {
+  let at = both.find("\n  fn from_xml(").unwrap_or(both.len())
+  if of == "ToXml" { both.substring(0, at) } else { both.substring(at, both.len()).trim() }
+}
+
 // Checks a `derives` clause: each trait can be derived, none twice, and
 // `std/json` is imported for its traits.
 fn check_clause(derived: List[Name], packages: Map[String, String]) -> Result[(), ParseError] {
@@ -787,11 +805,15 @@ fn check_clause(derived: List[Name], packages: Map[String, String]) -> Result[()
   for d in derived {
     let name = d.text
     if !derivable(name) {
-      return fail(d.span, "cannot derive '${name}'; what can be derived is Eq, Ord, Hash, Show, Json, FromJson, ToJson, Args and With")
+      return fail(d.span, "cannot derive '${name}'; what can be derived is Eq, Ord, Hash, Show, Json, FromJson, ToJson, Xml, FromXml, ToXml, Args and With")
     }
     let json = of_json(name)
-    // (`Json` is `ToJson` and `FromJson`: with either, one is derived twice.)
-    if has(seen, name) || (json && (if name == "Json" { has(seen, "ToJson") || has(seen, "FromJson") } else { has(seen, "Json") })) {
+    let xml = of_xml(name)
+    // (`Json` is `ToJson` and `FromJson`: with either, one is derived
+    // twice; and so is `Xml`.)
+    let json_twice = json && (if name == "Json" { has(seen, "ToJson") || has(seen, "FromJson") } else { has(seen, "Json") })
+    let xml_twice = xml && (if name == "Xml" { has(seen, "ToXml") || has(seen, "FromXml") } else { has(seen, "Xml") })
+    if has(seen, name) || json_twice || xml_twice {
       return fail(d.span, "'${name}' is derived twice")
     }
     seen = seen.push(name)
@@ -800,6 +822,9 @@ fn check_clause(derived: List[Name], packages: Map[String, String]) -> Result[()
     }
     if json && packages.values().filter(fn(path: String) -> Bool { path == "std/json" }).len() == 0 {
       return fail(d.span, "`${name}` is the trait of the standard package: to derive it, add `import \"std/json\"`")
+    }
+    if xml && packages.values().filter(fn(path: String) -> Bool { path == "std/xml" }).len() == 0 {
+      return fail(d.span, "`${name}` is the trait of the standard package: to derive it, add `import \"std/xml\"`")
     }
   }
   Ok(())
@@ -818,12 +843,17 @@ fn derive_expand(
   for d in derived {
     let name = d.text
     let json = of_json(name)
+    let xml = of_xml(name)
     let t = if generics == Nil { type_name } else { "${type_name}[${generics.join(", ")}]" }
     // The traits to implement, and the method of each.
     let impls: List[(String, String)] = if json {
       let both = write("Json", t)
       let wanted = if name == "Json" { ["ToJson", "FromJson"].to_list() } else { [name].to_list() }
       wanted.map(fn(w: String) -> (String, String) { ("json.${w}", json_half(both, w)) })
+    } else if xml {
+      let both = write("Xml", t)
+      let wanted = if name == "Xml" { ["ToXml", "FromXml"].to_list() } else { [name].to_list() }
+      wanted.map(fn(w: String) -> (String, String) { ("xml.${w}", xml_half(both, w)) })
     } else if name == "Args" {
       [("args.Args", write(name, t))].to_list()
     } else {
@@ -849,6 +879,8 @@ fn derive_expand(
       })
       let parsed = if json {
         parse_written(moved, src, "json", "std/json")
+      } else if xml {
+        parse_written(moved, src, "xml", "std/xml")
       } else if name == "Args" {
         parse_written(moved, src, "args", "std/args")
       } else {
@@ -861,6 +893,146 @@ fn derive_expand(
     }
   }
   Ok(items.to_list())
+}
+
+// The arguments of a declaration's `@xml` attributes: an argument given
+// twice is an error.
+fn xml_args(attrs: List[Attribute]) -> Result[List[AttrArg], ParseError] {
+  var args: Array[AttrArg] = Array.new()
+  var given: Array[String] = Array.new()
+  for a in attrs {
+    if a.name == "xml" {
+      for arg in a.args {
+        if has(given, arg.name) {
+          return fail(arg.span, "'${arg.name}' is given twice")
+        }
+        given = given.push(arg.name)
+        args = args.push(arg)
+      }
+    }
+  }
+  Ok(args.to_list())
+}
+
+// The text of an `@xml` argument that takes one, as `name: "item"`.
+fn xml_text(arg: AttrArg) -> Result[String, ParseError] = match arg.value {
+  Some(AStr(text)) if text != "" => Ok(text)
+  _ => fail(arg.span, "`${arg.name}` takes a string that is not empty: `@xml(${arg.name}: \"...\")`")
+}
+
+// Whether an XML name is one: a local name has no `:` (a namespace is given
+// by `space`), and starts as XML names do. (A character past ASCII is
+// taken, as XML takes most of them.)
+fn xml_local(arg: AttrArg, s: String) -> Result[(), ParseError] {
+  let b = s.to_bytes()
+  var ok = b.len() > 0
+  var k = 0
+  while ok && k < b.len() {
+    let c = b.at(k)
+    let letter = (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 || c >= 128
+    ok = letter || (k > 0 && ((c >= 48 && c <= 57) || c == 45 || c == 46))
+    k = k + 1
+  }
+  if ok { Ok(()) } else { fail(arg.span, "`name` is an XML name without a prefix (a namespace is `space: \"uri\"`)") }
+}
+
+// `to_xml`, `xml_name` and `from_xml` for a struct, with `{TYPE}` for its
+// type. A field is an element it holds, of the field's name, unless it says
+// `@xml(attr)` or `@xml(text)`; `Option[...]` may be missing, and
+// `Array[...]` is each element of that name.
+fn xml_struct(d: StructDecl) -> Result[String, ParseError] {
+  var space = ""
+  var local = d.name
+  var strict = false
+  for arg in xml_args(d.attrs)? {
+    if arg.name == "name" {
+      local = xml_text(arg)?
+      xml_local(arg, local)?
+    } else if arg.name == "space" {
+      space = xml_text(arg)?
+    } else if arg.name == "strict" && arg.value.is_none() {
+      strict = true
+    } else {
+      return fail(arg.span, "`@xml` before a struct takes `name: \"...\"`, `space: \"...\"` and `strict`, not '${arg.name}'")
+    }
+  }
+  var write: Array[String] = ["var out = e"]
+  var read: Array[String] = []
+  var attrs: Array[String] = []
+  var children: Array[String] = []
+  var has_text = false
+  for f in d.fields {
+    // 0 an element it holds, 1 an attribute, 2 its text.
+    var place = 0
+    var fspace = ""
+    var flocal = f.name
+    for arg in xml_args(f.attrs)? {
+      if (arg.name == "attr" || arg.name == "text") && arg.value.is_none() {
+        if place != 0 {
+          return fail(arg.span, "a field is an attribute or the text, not both")
+        }
+        place = if arg.name == "attr" { 1 } else { 2 }
+        if place == 2 {
+          if has_text {
+            return fail(arg.span, "one field of a struct is its text, not two")
+          }
+          has_text = true
+        }
+      } else if arg.name == "name" {
+        flocal = xml_text(arg)?
+        xml_local(arg, flocal)?
+      } else if arg.name == "space" {
+        fspace = xml_text(arg)?
+      } else {
+        return fail(arg.span, "`@xml` before a field takes `attr`, `text`, `name: \"...\"` and `space: \"...\"`, not '${arg.name}'")
+      }
+    }
+    let many = match f.ty {
+      TNamed(n, _, _) => n == "Array",
+      _ => false,
+    }
+    let maybe = optional(f.ty)
+    let kind = if many { "an Array" } else { "an Option" }
+    if place == 2 && (many || maybe) {
+      return fail(f.span, "the text of an element is one value: '${f.name}' is ${kind}")
+    }
+    if place == 1 && many {
+      return fail(f.span, "an attribute is one value: '${f.name}' is ${kind}")
+    }
+    let sp = literal(fspace)
+    let lo = literal(flocal)
+    let name = f.name
+    let named = "xml.Name { space: \"${sp}\", local: \"${lo}\" }"
+    if place == 1 {
+      attrs = attrs.push(named)
+      if maybe {
+        write = write.push("match self.${name} {\n      Some(x) => out = xml.with_attr_value(out, \"${sp}\", \"${lo}\", x)\n      None => {}\n    }")
+        read = read.push("${name}: xml.maybe_attr_value(e, \"${sp}\", \"${lo}\")?")
+      } else {
+        write = write.push("out = xml.with_attr_value(out, \"${sp}\", \"${lo}\", self.${name})")
+        read = read.push("${name}: xml.attr_value(e, \"${sp}\", \"${lo}\")?")
+      }
+    } else if place == 2 {
+      write = write.push("out = xml.with_text_value(out, self.${name})")
+      read = read.push("${name}: xml.text_value(e)?")
+    } else {
+      children = children.push(named)
+      if many {
+        write = write.push("for x in self.${name} {\n      out = xml.with_child_value(out, \"${sp}\", \"${lo}\", x)\n    }")
+        read = read.push("${name}: xml.child_values(e, \"${sp}\", \"${lo}\")?")
+      } else if maybe {
+        write = write.push("match self.${name} {\n      Some(x) => out = xml.with_child_value(out, \"${sp}\", \"${lo}\", x)\n      None => {}\n    }")
+        read = read.push("${name}: xml.maybe_child_value(e, \"${sp}\", \"${lo}\")?")
+      } else {
+        write = write.push("out = xml.with_child_value(out, \"${sp}\", \"${lo}\", self.${name})")
+        read = read.push("${name}: xml.child_value(e, \"${sp}\", \"${lo}\")?")
+      }
+    }
+  }
+  write = write.push("out")
+  let check = if strict { "\n    xml.only_known(e, [${attrs.join(", ")}], [${children.join(", ")}])?" } else { "" }
+  let value = if read.len() == 0 { d.name + " {}" } else { "${d.name} { ${read.join(", ")} }" }
+  Ok("fn to_xml(self, e: xml.Element) -> xml.Element {\n    ${write.join("\n    ")}\n  }\n  fn xml_name(of: Option[{TYPE}]) -> xml.Name = xml.Name { space: \"${literal(space)}\", local: \"${literal(local)}\" }\n  fn from_xml(e: xml.Element) -> Result[{TYPE}, xml.Error] {${check}\n    Ok(${value})\n  }")
 }
 
 fn internal(message: String, src: String) -> String = "internal error deriving: ${message} in\n${src}"

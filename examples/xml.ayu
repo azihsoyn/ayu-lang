@@ -383,3 +383,88 @@ test "a path that is wrong is an error at its column" {
   assert_eq(ids("item[.]"), "error: line 1, column 7: expected = or != after .")
   assert_eq(ids("a b"), "error: line 1, column 2: expected / or the end of the path")
 }
+
+// ---------------------------------------------------------------- values
+
+@xml(name: "part")
+struct Part derives Xml, Eq, Show {
+  @xml(attr) code: String
+  @xml(attr) size: Option[Int]
+  @xml(text) label: String
+}
+
+@xml(name: "order")
+struct Order derives Xml, Eq, Show {
+  @xml(attr) id: Int
+  paid: Bool
+  @xml(name: "part") parts: Array[Part]
+  note: Option[String]
+  total: Float
+}
+
+fn order() -> Order = Order {
+  id: 7,
+  paid: true,
+  parts: [Part { code: "a&b", size: Some(2), label: "Pen <blue>" }, Part { code: "c", size: None, label: "" }],
+  note: None,
+  total: 2.5,
+}
+
+test "a struct is written as its fields say, and read back the same" {
+  let text = xml.encode(order())
+  assert_eq(text, "<order id=\"7\"><paid>true</paid><part code=\"a&amp;b\" size=\"2\">Pen &lt;blue&gt;</part><part code=\"c\"></part><total>2.5</total></order>")
+  let back: Result[Order, xml.Error] = xml.decode(text)
+  assert_eq(back, Ok(order()))
+}
+
+test "an element may be missing where the field is an Option or an Array" {
+  let read: Result[Order, xml.Error] = xml.decode("<order id=\"1\"><paid>0</paid><total> 3 </total></order>")
+  assert_eq(read, Ok(Order { id: 1, paid: false, parts: [], note: None, total: 3.0 }))
+}
+
+test "what is not the type is an error that names where, and not the value" {
+  let no_total: Result[Order, xml.Error] = xml.decode("<order id=\"1\"><paid>true</paid></order>")
+  assert_eq(no_total.map_err(fn(e: xml.Error) -> String { e.to_string() }), Err("expected an element <total>"))
+  let bad_id: Result[Order, xml.Error] = xml.decode("<order id=\"secret-1\"><paid>true</paid><total>1</total></order>")
+  assert_eq(bad_id.map_err(fn(e: xml.Error) -> String { e.to_string() }), Err("attribute id: expected an Int"))
+  let deep: Result[Order, xml.Error] = xml.decode("<order id=\"1\"><paid>true</paid><part size=\"x\">p</part><total>1</total></order>")
+  assert_eq(deep.map_err(fn(e: xml.Error) -> String { e.to_string() }), Err("<part>: expected an attribute code"))
+  let text: Result[Order, xml.Error] = xml.decode("<order")
+  assert_eq(text.map_err(fn(e: xml.Error) -> String { e.to_string() }), Err("line 1, column 7: the text ends inside a tag"))
+}
+
+@xml(name: "feed", space: "http://www.w3.org/2005/Atom", strict)
+struct Feed derives Xml, Eq, Show {
+  title: String
+  @xml(name: "id") ids: Array[String]
+}
+
+test "a type in a namespace writes it once, and its elements are in it" {
+  let text = xml.encode(Feed { title: "News", ids: ["a"] })
+  assert_eq(text, "<feed xmlns=\"http://www.w3.org/2005/Atom\"><title>News</title><id>a</id></feed>")
+  let back: Result[Feed, xml.Error] = xml.decode(text)
+  assert_eq(back, Ok(Feed { title: "News", ids: ["a"] }))
+  // Read under a prefix, it is the same.
+  let prefixed: Result[Feed, xml.Error] = xml.decode("<a:feed xmlns:a=\"http://www.w3.org/2005/Atom\"><a:title>News</a:title></a:feed>")
+  assert_eq(prefixed, Ok(Feed { title: "News", ids: [] }))
+}
+
+test "a strict type refuses an element or attribute it does not have" {
+  let extra: Result[Feed, xml.Error] = xml.decode("<feed xmlns=\"http://www.w3.org/2005/Atom\"><title>t</title><updated>x</updated></feed>")
+  assert_eq(extra.map_err(fn(e: xml.Error) -> String { e.to_string() }), Err("an element the type does not have: <updated>"))
+  let attr: Result[Feed, xml.Error] = xml.decode("<feed xmlns=\"http://www.w3.org/2005/Atom\" lang=\"en\"><title>t</title></feed>")
+  assert_eq(attr.map_err(fn(e: xml.Error) -> String { e.to_string() }), Err("an attribute the type does not have: lang"))
+  // One that is not strict reads past them.
+  let loose: Result[Order, xml.Error] = xml.decode("<order id=\"1\" x=\"y\"><paid>true</paid><extra/><total>1</total></order>")
+  assert_eq(loose.map(fn(o: Order) -> Int { o.id }), Ok(1))
+}
+
+struct Holder[T] derives Xml {
+  value: T
+}
+
+test "a generic struct, and one without a name, is of the struct's name" {
+  assert_eq(xml.encode(Holder { value: 3 }), "<Holder><value>3</value></Holder>")
+  let back: Result[Holder[Int], xml.Error] = xml.decode("<Holder><value>4</value></Holder>")
+  assert_eq(back.map(fn(h: Holder[Int]) -> Int { h.value }), Ok(4))
+}

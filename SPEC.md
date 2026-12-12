@@ -1169,7 +1169,7 @@ fn total[T: Score](xs: List[T]) -> Int = xs.fold(0, fn(n: Int, x: T) -> Int { n 
 - **Deriving (implemented).** `struct Card derives Eq, Ord, Hash, Show { ... }` (or `enum ...
   derives ...`) writes the impls from the fields:
   - `Json`, both traits of `std/json`, and `ToJson` and `FromJson`, each of them: see
-    §13.6.
+    §13.6. `Xml`, `ToXml` and `FromXml` are `std/xml`'s in the same way, for a struct.
   - `Eq`: equal when the variants are the same and every field is equal.
   - `Ord`: by the variants' order, then field by field, lexicographically.
   - `Hash` (for a `Map`'s keys, above): which variant, then every field, in order.
@@ -1330,7 +1330,7 @@ enum Status derives Json {
   | `@allow(rule, ...)` | implemented | a function | these lint rules do not report here (§12.3) |
   | `@health(ready)` | implemented | a function `fn() -> Result[(), String]` of the main package | it is the program's readiness check, which the admin server's `/readyz` calls (§12.9) |
   | `@json(...)` | implemented | a type that derives `Json`, its fields and constructors | how it is read and written (§13.6) |
-  | `@xml(...)` | parsed; read by `derives Xml` *(planned)* | a type that derives `Xml`, its fields and constructors | how it is read and written as XML (`std/xml`, §13.6): on the type `name`, `space` and `strict`, on a field `attr`, `text`, `name` and `space` |
+  | `@xml(...)` | implemented | a struct that derives `Xml`, and its fields | how it is read and written as XML (`std/xml`, §13.6): on the type `name`, `space` and `strict`, on a field `attr`, `text`, `name` and `space` |
   | `@arg(...)` | implemented | a field of a type that derives `Args` | how it is read from the command line (§13.6) |
   | `@experimental(feature, ...)` | implemented | the top of a file, before its imports | turns on, for that file alone, experimental features that are syntax (§13.9) |
   | `@export("name")` | *(planned)* | a function | export it from the Wasm module under that name (§10.1) |
@@ -8734,7 +8734,67 @@ fn paragraph() -> String = xml.write(xml.element("p").with_attr("id", "1").with_
   ```output
   Ink
   ```
-- *(later)* Reading a type from XML by `derives`, as Go's `encoding/xml` does.
+- **A struct written and read as XML by `derives Xml`** (or `ToXml`, `FromXml`), as Go's
+  `encoding/xml`, .NET's `XmlSerializer` and Java's JAXB do. `xml.encode(x)` writes a
+  value, `xml.decode(text)` reads one, and `xml.to_element` and `xml.from_element` do
+  the same with a tree.
+  - A field is an element the struct's element holds, of the field's name; `Option[...]`
+    may be missing, and `Array[...]` is each element of that name, in order.
+    `@xml(attr)` makes a field an attribute, and `@xml(text)` the text the element
+    holds. `@xml(name: "...")` gives another name, and `@xml(space: "uri")` a
+    namespace.
+  - The struct's element is of the struct's name, or its `@xml(name: ...)`, in its
+    `@xml(space: ...)`. Its fields' elements are in that namespace too when written,
+    and read by their local name in any namespace, as `find` reads them.
+  - `String`, `Int`, `Float` and `Bool` are text (`true`, `false`, `1` or `0` read
+    as a `Bool`); a number or a `Bool` is read without the spaces around it. Another
+    type implements `ToXml` and `FromXml`, or derives them.
+  - An element or attribute the type does not have is read past, unless the type says
+    `@xml(strict)`, as `@json(strict)`.
+  - An error in what the text holds names where by the elements' names
+    (`<part>: attribute code: expected an Int`), and never quotes the value.
+  - A field that is an attribute or the text is one value, not an `Array`, and a struct
+    has one field of text at most:
+
+    ```ayu error an attribute is one value: 'tags' is an Array
+    import "std/xml"
+
+    struct Item derives Xml {
+      @xml(attr) tags: Array[String]
+    }
+    ```
+  - *(later)* An enum.
+
+    ```ayu error `Xml` is derived for a struct
+    import "std/xml"
+
+    enum Size derives Xml { Small, Large }
+    ```
+
+  ```ayu run
+  import "std/xml"
+
+  @xml(name: "item")
+  struct Item derives Xml {
+    @xml(attr) id: Int
+    name: String
+    tags: Array[String]
+  }
+
+  pub fn main() with Stdio {
+    print(xml.encode(Item { id: 3, name: "Pen", tags: ["blue", "fine"] }))
+    let back: Result[Item, xml.Error] = xml.decode("<item id=\"4\"><name>Ink</name></item>")
+    match back {
+      Ok(i) => print("${i.id} ${i.name} ${i.tags.len()}")
+      Err(why) => print("not read: ${why}")
+    }
+  }
+  ```
+
+  ```output
+  <item id="3"><name>Pen</name><tags>blue</tags><tags>fine</tags></item>
+  4 Ink 0
+  ```
 - Not read, on purpose: DTDs and entities (above), XML 1.1, encodings other than
   UTF-8, XSLT and XML Schema, and XML signatures (XML-DSig), whose checking is where
   libraries have let forged SAML through. SAML goes through an identity provider or

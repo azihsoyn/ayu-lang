@@ -7,15 +7,17 @@
 //!
 //! `ToJson` and `FromJson` are the traits of the standard package `std/json`
 //! (SPEC §13.6), which the file imports under any name: the impl names the
-//! package by its path. `Json` derives both.
+//! package by its path. `Json` derives both. `ToXml` and `FromXml` are those
+//! of `std/xml` in the same way, and `Xml` derives both.
 
 use crate::ast::{AttrArg, AttrValue, Attribute, EnumDecl, Item, StructDecl, TypeExpr};
 use crate::error::{CompileError, Span};
 use std::collections::HashMap;
 
 /// The traits that can be derived.
-pub const DERIVABLE: [&str; 9] = [
-    "Eq", "Ord", "Hash", "Show", "Json", "FromJson", "ToJson", "Args", "With",
+pub const DERIVABLE: [&str; 12] = [
+    "Eq", "Ord", "Hash", "Show", "Json", "FromJson", "ToJson", "Xml", "FromXml", "ToXml", "Args",
+    "With",
 ];
 
 /// What `std/json` derives: `Json` is both of the others, which are its
@@ -24,6 +26,12 @@ pub const JSON_DERIVES: [&str; 3] = ["Json", "ToJson", "FromJson"];
 
 /// The package of the `Json` trait, and the name the derived impl has for it.
 const JSON: (&str, &str) = ("json", "std/json");
+
+/// What `std/xml` derives: `Xml` is both of the others.
+pub const XML_DERIVES: [&str; 3] = ["Xml", "ToXml", "FromXml"];
+
+/// The package of the `Xml` trait, and the name the derived impl has for it.
+const XML: (&str, &str) = ("xml", "std/xml");
 
 /// The package of the `Args` trait, and the name the derived impl has for it.
 const ARGS: (&str, &str) = ("args", "std/args");
@@ -376,6 +384,15 @@ fn struct_impls(s: &StructDecl, packages: &Packages) -> Result<Vec<Item>, Compil
     .map(|k| literal(k))
     .collect();
     let (strict, omit_all) = json_of_type(&s.attrs, true)?;
+    let xml = if s
+        .derives
+        .iter()
+        .any(|(d, _)| XML_DERIVES.contains(&d.as_str()))
+    {
+        xml_struct(s)?
+    } else {
+        String::new()
+    };
     // The fields that are left out when they are `None`.
     let mut omitted: Vec<String> = Vec::new();
     for (f, k) in s.fields.iter().zip(&keys) {
@@ -453,6 +470,7 @@ fn struct_impls(s: &StructDecl, packages: &Packages) -> Result<Vec<Item>, Compil
                     s.name
                 )
             }
+            "Xml" => xml.replace("{TYPE}", ty),
             "Args" => command.clone().unwrap_or_default(),
             // For each field, a copy with that field replaced.
             "With" => s
@@ -531,6 +549,16 @@ pub fn for_enum(e: &EnumDecl, packages: &Packages) -> Result<Vec<Item>, CompileE
         return Err(CompileError::new(
             *at,
             "`With` is derived for a struct, whose fields it replaces one at a time".to_string(),
+        ));
+    }
+    if let Some((_, at)) = e
+        .derives
+        .iter()
+        .find(|(n, _)| XML_DERIVES.contains(&n.as_str()))
+    {
+        return Err(CompileError::new(
+            *at,
+            "`Xml` is derived for a struct: an enum's XML is not yet written or read".to_string(),
         ));
     }
     let command = args_enum(e)?;
@@ -874,15 +902,18 @@ pub fn check_clause(derives: &[(String, Span)], packages: &Packages) -> Result<(
             return Err(CompileError::new(
                 *span,
                 format!(
-                    "cannot derive '{name}'; what can be derived is Eq, Ord, Hash, Show, Json, FromJson, ToJson, Args and With"
+                    "cannot derive '{name}'; what can be derived is Eq, Ord, Hash, Show, Json, FromJson, ToJson, Xml, FromXml, ToXml, Args and With"
                 ),
             ));
         }
         let json = JSON_DERIVES.contains(&name.as_str());
-        // (`Json` is `ToJson` and `FromJson`: with either, one is derived twice.)
+        let xml = XML_DERIVES.contains(&name.as_str());
+        // (`Json` is `ToJson` and `FromJson`: with either, one is derived
+        // twice; and so is `Xml`.)
         if derives[..i].iter().any(|(n, _)| {
             n == name
                 || (json && JSON_DERIVES.contains(&n.as_str()) && (n == "Json" || name == "Json"))
+                || (xml && XML_DERIVES.contains(&n.as_str()) && (n == "Xml" || name == "Xml"))
         }) {
             return Err(CompileError::new(
                 *span,
@@ -903,6 +934,14 @@ pub fn check_clause(derives: &[(String, Span)], packages: &Packages) -> Result<(
                 ),
             ));
         }
+        if xml && !packages.values().any(|path| path == XML.1) {
+            return Err(CompileError::new(
+                *span,
+                format!(
+                    "`{name}` is the trait of the standard package: to derive it, add `import \"std/xml\"`"
+                ),
+            ));
+        }
     }
     Ok(())
 }
@@ -919,6 +958,7 @@ fn expand(
     let mut items = Vec::new();
     for (name, span) in derives {
         let json = JSON_DERIVES.contains(&name.as_str());
+        let xml = XML_DERIVES.contains(&name.as_str());
         let ty = if generics.is_empty() {
             type_name.to_string()
         } else {
@@ -935,6 +975,17 @@ fn expand(
             wanted
                 .iter()
                 .map(|t| (format!("json.{t}"), json_half(&both, t)))
+                .collect()
+        } else if xml {
+            let both = method("Xml", &ty);
+            let wanted: &[&str] = if name == "Xml" {
+                &XML_DERIVES[1..]
+            } else {
+                &[name.as_str()]
+            };
+            wanted
+                .iter()
+                .map(|t| (format!("xml.{t}"), xml_half(&both, t)))
                 .collect()
         } else if name == "Args" {
             vec![(format!("{}.Args", ARGS.0), method(name, &ty))]
@@ -964,6 +1015,8 @@ fn expand(
             }
             let program = if json {
                 crate::parser::parse_written(tokens, &src, JSON.0, JSON.1)
+            } else if xml {
+                crate::parser::parse_written(tokens, &src, XML.0, XML.1)
             } else if name.starts_with(ARGS.0) {
                 crate::parser::parse_written(tokens, &src, ARGS.0, ARGS.1)
             } else {
@@ -986,6 +1039,240 @@ fn json_half(both: &str, of: &str) -> String {
     } else {
         both[at..].trim_start().to_string()
     }
+}
+
+/// The methods of one of `std/xml`'s traits, from those written for a type:
+/// `to_xml` and `xml_name`, then `from_xml`.
+fn xml_half(both: &str, of: &str) -> String {
+    const READ: &str = "\n  fn from_xml(";
+    let at = both.find(READ).unwrap_or(both.len());
+    if of == "ToXml" {
+        both[..at].to_string()
+    } else {
+        both[at..].trim_start().to_string()
+    }
+}
+
+/// Where a field of a struct that derives `Xml` is.
+#[derive(PartialEq)]
+enum XmlPlace {
+    /// An element it holds (the default).
+    Child,
+    /// An attribute: `@xml(attr)`.
+    Attr,
+    /// The text it holds: `@xml(text)`.
+    Text,
+}
+
+/// The arguments of a declaration's `@xml` attributes: an argument given
+/// twice is an error.
+fn xml_args(attrs: &[Attribute]) -> Result<Vec<&AttrArg>, CompileError> {
+    let mut args: Vec<&AttrArg> = Vec::new();
+    for arg in attrs
+        .iter()
+        .filter(|a| a.name == "xml")
+        .flat_map(|a| &a.args)
+    {
+        if args.iter().any(|other| other.name == arg.name) {
+            return Err(CompileError::new(
+                arg.span,
+                format!("'{}' is given twice", arg.name),
+            ));
+        }
+        args.push(arg);
+    }
+    Ok(args)
+}
+
+/// The text of an `@xml` argument that takes one, as `name: "item"`.
+fn xml_text(arg: &AttrArg) -> Result<String, CompileError> {
+    match &arg.value {
+        Some(AttrValue::Str(s)) if !s.is_empty() => Ok(s.clone()),
+        _ => Err(CompileError::new(
+            arg.span,
+            format!(
+                "`{}` takes a string that is not empty: `@xml({}: \"...\")`",
+                arg.name, arg.name
+            ),
+        )),
+    }
+}
+
+/// Whether an XML name is one: a local name has no `:` (a namespace is
+/// given by `space`), and starts as XML names do.
+fn xml_local(arg: &AttrArg, s: &str) -> Result<(), CompileError> {
+    // (A character past ASCII is taken, as XML takes most of them.)
+    let first = s.chars().next().unwrap_or(' ');
+    let ok = (first.is_ascii_alphabetic() || first == '_' || !first.is_ascii())
+        && s.chars().all(|c| {
+            c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.' || !c.is_ascii()
+        });
+    if ok {
+        Ok(())
+    } else {
+        Err(CompileError::new(
+            arg.span,
+            "`name` is an XML name without a prefix (a namespace is `space: \"uri\"`)".to_string(),
+        ))
+    }
+}
+
+/// `to_xml`, `xml_name` and `from_xml` for a struct, with `{TYPE}` for its
+/// type. A field is an element it holds, of the field's name, unless it says
+/// `@xml(attr)` or `@xml(text)`; `Option[...]` may be missing, and
+/// `Array[...]` is each element of that name.
+fn xml_struct(s: &StructDecl) -> Result<String, CompileError> {
+    let (mut space, mut local, mut strict) = (String::new(), s.name.clone(), false);
+    for arg in xml_args(&s.attrs)? {
+        match arg.name.as_str() {
+            "name" => {
+                local = xml_text(arg)?;
+                xml_local(arg, &local)?;
+            }
+            "space" => space = xml_text(arg)?,
+            "strict" if arg.value.is_none() => strict = true,
+            _ => {
+                return Err(CompileError::new(
+                    arg.span,
+                    format!(
+                        "`@xml` before a struct takes `name: \"...\"`, `space: \"...\"` and `strict`, not '{}'",
+                        arg.name
+                    ),
+                ));
+            }
+        }
+    }
+    let mut write = vec!["var out = e".to_string()];
+    let mut read = Vec::new();
+    let (mut attrs, mut children) = (Vec::new(), Vec::new());
+    let mut text: Option<Span> = None;
+    for f in &s.fields {
+        let (mut place, mut fspace, mut flocal) = (XmlPlace::Child, String::new(), f.name.clone());
+        for arg in xml_args(&f.attrs)? {
+            match arg.name.as_str() {
+                "attr" | "text" if arg.value.is_none() => {
+                    if place != XmlPlace::Child {
+                        return Err(CompileError::new(
+                            arg.span,
+                            "a field is an attribute or the text, not both".to_string(),
+                        ));
+                    }
+                    place = if arg.name == "attr" {
+                        XmlPlace::Attr
+                    } else {
+                        XmlPlace::Text
+                    };
+                    if place == XmlPlace::Text {
+                        if text.is_some() {
+                            return Err(CompileError::new(
+                                arg.span,
+                                "one field of a struct is its text, not two".to_string(),
+                            ));
+                        }
+                        text = Some(arg.span);
+                    }
+                }
+                "name" => {
+                    flocal = xml_text(arg)?;
+                    xml_local(arg, &flocal)?;
+                }
+                "space" => fspace = xml_text(arg)?,
+                _ => {
+                    return Err(CompileError::new(
+                        arg.span,
+                        format!(
+                            "`@xml` before a field takes `attr`, `text`, `name: \"...\"` and `space: \"...\"`, not '{}'",
+                            arg.name
+                        ),
+                    ));
+                }
+            }
+        }
+        let many = matches!(&f.ty, TypeExpr::Named(n, _, _) if n == "Array");
+        let maybe = optional(&f.ty);
+        let at = |what: &str| -> Result<(), CompileError> {
+            Err(CompileError::new(
+                f.span,
+                format!(
+                    "{what}: '{}' is {}",
+                    f.name,
+                    if many { "an Array" } else { "an Option" }
+                ),
+            ))
+        };
+        if place == XmlPlace::Text && (many || maybe) {
+            at("the text of an element is one value")?;
+        }
+        if place == XmlPlace::Attr && many {
+            at("an attribute is one value")?;
+        }
+        let (sp, lo, name) = (literal(&fspace), literal(&flocal), &f.name);
+        let named = format!("xml.Name {{ space: \"{sp}\", local: \"{lo}\" }}");
+        match place {
+            XmlPlace::Attr => {
+                attrs.push(named);
+                if maybe {
+                    write.push(format!(
+                        "match self.{name} {{\n      Some(x) => out = xml.with_attr_value(out, \"{sp}\", \"{lo}\", x)\n      None => {{}}\n    }}"
+                    ));
+                    read.push(format!(
+                        "{name}: xml.maybe_attr_value(e, \"{sp}\", \"{lo}\")?"
+                    ));
+                } else {
+                    write.push(format!(
+                        "out = xml.with_attr_value(out, \"{sp}\", \"{lo}\", self.{name})"
+                    ));
+                    read.push(format!("{name}: xml.attr_value(e, \"{sp}\", \"{lo}\")?"));
+                }
+            }
+            XmlPlace::Text => {
+                write.push(format!("out = xml.with_text_value(out, self.{name})"));
+                read.push(format!("{name}: xml.text_value(e)?"));
+            }
+            XmlPlace::Child => {
+                children.push(named);
+                if many {
+                    write.push(format!(
+                        "for x in self.{name} {{\n      out = xml.with_child_value(out, \"{sp}\", \"{lo}\", x)\n    }}"
+                    ));
+                    read.push(format!("{name}: xml.child_values(e, \"{sp}\", \"{lo}\")?"));
+                } else if maybe {
+                    write.push(format!(
+                        "match self.{name} {{\n      Some(x) => out = xml.with_child_value(out, \"{sp}\", \"{lo}\", x)\n      None => {{}}\n    }}"
+                    ));
+                    read.push(format!(
+                        "{name}: xml.maybe_child_value(e, \"{sp}\", \"{lo}\")?"
+                    ));
+                } else {
+                    write.push(format!(
+                        "out = xml.with_child_value(out, \"{sp}\", \"{lo}\", self.{name})"
+                    ));
+                    read.push(format!("{name}: xml.child_value(e, \"{sp}\", \"{lo}\")?"));
+                }
+            }
+        }
+    }
+    write.push("out".to_string());
+    let check = if strict {
+        format!(
+            "\n    xml.only_known(e, [{}], [{}])?",
+            attrs.join(", "),
+            children.join(", ")
+        )
+    } else {
+        String::new()
+    };
+    let value = if read.is_empty() {
+        s.name.clone() + " {}"
+    } else {
+        format!("{} {{ {} }}", s.name, read.join(", "))
+    };
+    Ok(format!(
+        "fn to_xml(self, e: xml.Element) -> xml.Element {{\n    {}\n  }}\n  fn xml_name(of: Option[{{TYPE}}]) -> xml.Name = xml.Name {{ space: \"{}\", local: \"{}\" }}\n  fn from_xml(e: xml.Element) -> Result[{{TYPE}}, xml.Error] {{{check}\n    Ok({value})\n  }}",
+        write.join("\n    "),
+        literal(&space),
+        literal(&local)
+    ))
 }
 
 fn internal(at: Span, src: &str, e: CompileError) -> CompileError {

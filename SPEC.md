@@ -3924,8 +3924,10 @@ Ordinary builds do not include the shim and pay nothing for it.
     store, and its length grows by the literal's. The store's bytes past that length
     are beyond the text, where nothing reads them.
     A text shorter than 32 bytes is copied by the module's own code, 8 bytes at a
-    time, in `+` and in `substring`: `memory.copy` is a call into the engine, which
-    costs more than so few bytes.
+    time, in `+`, in `substring` and for each part `split` cuts (a part of a path, a
+    field of CSV): `memory.copy` is a call into the engine, which costs more than so
+    few bytes (`strings` in `bench/` takes 14.7% less time with it in `split`, `routes`
+    7.2%: `tests/str_split.rs`).
   - **A `Result` or an `Option` is returned without its cell.** A function that returns
     one returns its tag and its fields (an `Err`'s provenance too, §5) as Wasm values,
     so `Ok(x)` at the end of a function allocates nothing, and what another such

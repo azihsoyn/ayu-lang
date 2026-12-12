@@ -290,6 +290,9 @@ One run of `python3 bench/other/compare.py csvcheck topk`, on the same laptop:
 
 ## Tasks and channels
 
+[server/](server/README.md) is an application under load: one JSON API server in Ayu,
+Go and Rust, with the requests a second, the latency and the memory of each.
+
 [concurrent/tasks.ayu](concurrent/tasks.ayu) has four workloads on `spawn` and channels,
 and [concurrent/go](concurrent/go) the same with goroutines:
 

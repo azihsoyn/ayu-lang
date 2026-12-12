@@ -540,11 +540,11 @@ fn dash_whole() -> String {
     dash_shapes()
         .replace(
             "  let high = values.filter(fn(v: Int) -> Bool { v > 8000 }).len()\n",
-            "  let high = values.filter(fn(v: Int) -> Bool { v > 8000 }).len()\n  let spread: Int = big.fold(0, fn(a: Int, r: Row) -> Int { a + r.value % 7 })\n",
+            "  let high = values.filter(fn(v: Int) -> Bool { v > 8000 }).len()\n  let spread: Int = big.fold(0, fn(a: Int, r: Row) -> Int { a + r.value % 7 })\n  let widest: Int = big.fold(0, fn(a: Int, r: Row) -> Int { if r.value > a { r.value } else { a } })\n",
         )
         .replace(
             r#"<p id="high">${high} high, ${values.len()} values</p>"#,
-            r#"<p id="high">${high} high, ${values.len()} values, spread ${spread}</p>
+            r#"<p id="high">${high} high, ${values.len()} values, spread ${spread}, widest ${widest}</p>
     <p id="first">
       $for r in big.take(3) {
         <i>${r.id}</i>
@@ -558,12 +558,13 @@ fn a_let_that_reads_a_followed_list_whole_is_worked_out_whole_alone() {
     let src = dash_whole();
     let r = report("whole", &src);
     for line in [
-        "`spread` is worked out whole, O(n), for every message: `fold` reads `big` as a whole list",
+        "`spread` (fold, a sum)",
+        "`widest` is worked out whole, O(n), for every message: `fold` reads `big` as a whole list",
         "the page reads `big` as a whole list",
         "`big` (filter, kept as its count)",
         "`counts` (sum_by)",
         "`tops` (sort_by, take)",
-        "Edit: `rows` followed by set(i) (O(change)); `spread` worked out whole (O(n))",
+        "Edit: `rows` followed by set(i) (O(change)); `widest` worked out whole (O(n))",
     ] {
         assert!(r.contains(line), "{line}\nnot in\n{r}");
     }
@@ -571,11 +572,12 @@ fn a_let_that_reads_a_followed_list_whole_is_worked_out_whole_alone() {
     let json = reported_json();
     for part in [
         r#""derived": true"#,
-        r#"{"name": "spread", "worked_out": "whole", "cost": "O(n)", "why": "fold reads big as a whole list"}"#,
+        r#"{"name": "spread", "worked_out": "by its changes", "as": "fold, a sum"}"#,
+        r#"{"name": "widest", "worked_out": "whole", "cost": "O(n)", "why": "fold reads big as a whole list"}"#,
         r#"{"name": "big", "worked_out": "by its changes", "as": "filter"}"#,
         r#"{"name": "tops", "worked_out": "by its changes", "as": "sort_by, take"}"#,
         r#""page_reads_whole": ["big"]"#,
-        r#"{"message": "Edit", "lets": "follow", "lists": [{"list": "rows", "by": "set(i)", "cost": "O(change)"}], "worked_out_whole": ["spread"]}"#,
+        r#"{"message": "Edit", "lets": "follow", "lists": [{"list": "rows", "by": "set(i)", "cost": "O(change)"}], "worked_out_whole": ["widest"]}"#,
         r#"{"message": "Query(..)", "lets": "whole", "why": "changes query, which the lets read"}"#,
     ] {
         assert!(json.contains(part), "{part}\nnot in\n{json}");

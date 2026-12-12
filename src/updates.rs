@@ -898,6 +898,14 @@ enum LetKind {
         all: bool,
         item: String,
     },
+    /// `fold(init, fn(a, x) { a + h(x) })` (or `a - h(x)`): a sum, which
+    /// a change moves by `h` of what came less `h` of what went.
+    Sum {
+        src: Src,
+        init: usize,
+        h: usize,
+        minus: bool,
+    },
     Other {
         hole: usize,
     },
@@ -1084,6 +1092,61 @@ fn strip_ticks(s: &str) -> String {
     s.replace('`', "")
 }
 
+/// `fn(a: Int, x: T) -> Int { a + h }` (or `a - h`, or `h + a`) where `h`
+/// does not read `a`: `fn(x: T) -> Int { h }`, and whether it is taken away.
+/// A fold of it is a sum, which follows a list by its changes.
+fn additive(f: &Expr) -> Option<(Expr, bool)> {
+    let ExprKind::Lambda {
+        params,
+        effects,
+        body,
+        ..
+    } = &plain(f).kind
+    else {
+        return None;
+    };
+    let [(acc, _, _), x] = params.as_slice() else {
+        return None;
+    };
+    let mut body = plain(body);
+    while let ExprKind::Block(b) = &body.kind {
+        if !b.stmts.is_empty() {
+            return None;
+        }
+        body = plain(b.tail.as_deref()?);
+    }
+    let is_acc = |e: &Expr| matches!(&plain(e).kind, ExprKind::Var(v) if v == acc);
+    let (h, minus) = match &body.kind {
+        ExprKind::Binary(crate::ast::BinOp::Add, l, r) if is_acc(l) => (r, false),
+        ExprKind::Binary(crate::ast::BinOp::Add, l, r) if is_acc(r) => (l, false),
+        ExprKind::Binary(crate::ast::BinOp::Sub, l, r) if is_acc(l) => (r, true),
+        _ => return None,
+    };
+    if mentions(h, acc) {
+        return None;
+    }
+    Some((
+        Expr {
+            kind: ExprKind::Lambda {
+                params: vec![x.clone()],
+                ret: Some(TypeExpr::Named("Int".into(), vec![], f.span)),
+                effects: effects.clone(),
+                body: h.clone(),
+            },
+            span: f.span,
+        },
+        minus,
+    ))
+}
+
+/// Whether `e` reads the variable `v`.
+fn mentions(e: &Expr, v: &str) -> bool {
+    match &e.kind {
+        ExprKind::Var(x) => x == v,
+        _ => children(e).into_iter().any(|c| mentions(c, v)),
+    }
+}
+
 /// What a let does, as a report says it: the method it ends in.
 fn shape(e: &Expr) -> String {
     match &plain(e).kind {
@@ -1193,6 +1256,32 @@ impl Gen {
                                 pred,
                                 all: m == "all",
                                 item,
+                            })
+                        }
+                        Err(why) => {
+                            self.inc_why = Some(format!("`{name}`: {why}"));
+                            None
+                        }
+                    }
+                }
+                ExprKind::Method(recv, m, args)
+                    if m == "fold"
+                        && args.len() == 2
+                        && t == "Int"
+                        && additive(&args[1]).is_some() =>
+                {
+                    let (h, minus) = additive(&args[1]).expect("additive");
+                    match self.follow(recv, &mut plan, &mut items) {
+                        Ok((src, _)) => {
+                            plan.params |= self.reads(&args[0], &[]) | self.reads(&args[1], &[]);
+                            self.holes.push(args[0].clone());
+                            self.holes.push(h);
+                            plan.slots.push((name.clone(), "Int".into()));
+                            Some(LetKind::Sum {
+                                src,
+                                init: self.holes.len() - 2,
+                                h: self.holes.len() - 1,
+                                minus,
                             })
                         }
                         Err(why) => {
@@ -1556,6 +1645,22 @@ impl Gen {
                         src.delta()
                     ));
                 }
+                LetKind::Sum {
+                    src,
+                    init,
+                    h,
+                    minus,
+                } => {
+                    let op = if *minus { "-" } else { "+" };
+                    make.push_str(&format!(
+                        "let {name} = ayu_hole({init}) {op} html.sum_of({}, ayu_hole({h}))\n ",
+                        list(src)
+                    ));
+                    step.push_str(&format!(
+                        "let {name} = ayu_o_{name} {op} html.d_sum({}, ayu_hole({h}))\n ",
+                        src.delta()
+                    ));
+                }
                 LetKind::Other { hole } => {
                     make.push_str(&format!("let {name} = ayu_hole({hole})\n "));
                     step.push_str(&format!("let {name} = ayu_hole({hole})\n "));
@@ -1567,7 +1672,10 @@ impl Gen {
             .kinds
             .iter()
             .flat_map(|(n, k)| match k {
-                LetKind::Filter { .. } | LetKind::Map { .. } | LetKind::SumBy { .. } => {
+                LetKind::Filter { .. }
+                | LetKind::Map { .. }
+                | LetKind::SumBy { .. }
+                | LetKind::Sum { .. } => {
                     vec![n.clone()]
                 }
                 LetKind::TopK { .. } => vec![format!("ayu_sorted_{n}"), n.clone()],
@@ -2294,6 +2402,7 @@ fn derive(
                     LetKind::Filter { .. } => Some(format!("`{n}` (filter, kept as its count)")),
                     LetKind::Map { .. } => Some(format!("`{n}` (map, kept as its count)")),
                     LetKind::SumBy { .. } => Some(format!("`{n}` (sum_by)")),
+                    LetKind::Sum { .. } => Some(format!("`{n}` (fold, a sum)")),
                     LetKind::TopK { .. } => Some(format!("`{n}` (sort_by, take)")),
                     LetKind::Any { all, .. } => Some(format!(
                         "`{n}` ({}, kept as a count)",
@@ -2310,6 +2419,7 @@ fn derive(
                     LetKind::Filter { .. } => "filter",
                     LetKind::Map { .. } => "map",
                     LetKind::SumBy { .. } => "sum_by",
+                    LetKind::Sum { .. } => "fold, a sum",
                     LetKind::TopK { .. } => "sort_by, take",
                     LetKind::Any { all: true, .. } => "all",
                     LetKind::Any { .. } => "any",

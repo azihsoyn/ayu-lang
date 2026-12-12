@@ -2226,6 +2226,18 @@ pub fn d_map[T, U, e](d: Delta[T], f: fn(T) -> U with e) -> Delta[U] with e =
   Delta { gone: d.gone.map(f), came: d.came.map(f), whole: d.whole }
 
 // `sum_by(groups, key, value)` of a list, from what it was before a change.
+// The sum of `h` over `list`.
+pub fn sum_of[T, e](list: Array[T], h: fn(T) -> Int with e) -> Int with e {
+  var s = 0
+  for x in list {
+    s = s + h(x)
+  }
+  s
+}
+
+// How a change moves a sum of `h`: `h` of what came, less `h` of what went.
+pub fn d_sum[T, e](d: Delta[T], h: fn(T) -> Int with e) -> Int with e = sum_of(d.came, h) - sum_of(d.gone, h)
+
 pub fn d_sum_by[T, e](sums: Array[Int], d: Delta[T], key: fn(T) -> Int with e, value: fn(T) -> Int with e) -> Array[Int] with e {
   var out = sums
   for x in d.gone {

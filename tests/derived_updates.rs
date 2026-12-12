@@ -474,7 +474,8 @@ fn a_derived_page_whose_lets_follow_changes_is_the_page_view_draws() {
 /// The page of DASH_OPS with lets of more shapes: a filter of a filter
 /// (a let's, and two in a row with no name), `filter(p).len()`, `any` and
 /// `all`, `sum_by` and `sort_by(c).take(k)` of the state's list itself and
-/// of a filter with no name; and a message that takes a row out.
+/// of a filter with no name; `map(f)`, named and not, and what is made of
+/// it; and a message that takes a row out.
 fn dash_shapes() -> String {
     let lets = r#"  let hits = m.rows.filter(fn(r: Row) -> Bool { r.name.contains(m.query) })
   let big = hits.filter(fn(r: Row) -> Bool { r.value > 5000 }).filter(fn(r: Row) -> Bool { r.cat < 7 })
@@ -485,6 +486,9 @@ fn dash_shapes() -> String {
   let amounts: Array[Int] = hits.sum_by(10, fn(r: Row) -> Int { r.cat }, fn(r: Row) -> Int { r.value })
   let sums: Array[Total] = totals_of(counts, amounts)
   let best: Array[Row] = m.rows.filter(fn(r: Row) -> Bool { r.cat != 3 }).sort_by(by_value).take(7)
+  let values = m.rows.map(fn(r: Row) -> Int { r.value })
+  let high = values.filter(fn(v: Int) -> Bool { v > 8000 }).len()
+  let tops: Array[Int] = hits.map(fn(r: Row) -> Int { r.value / 100 }).sort_by(fn(a: Int, b: Int) -> Int { b - a }).take(3)
 "#;
     let ops = DASH_OPS;
     let start = ops.find("  let hits").unwrap();
@@ -493,7 +497,13 @@ fn dash_shapes() -> String {
     out.replace(
         r#"<p id="count">${hits.len()} match</p>"#,
         r#"<p id="count">${hits.len()} match, ${big.len()} big, ${small} small, ${if some_nine { "a nine" } else { "no nine" }}, ${if all_low { "all low" } else { "not all low" }}</p>
-    <button id="drop" onclick=${Drop}>Drop a row</button>"#,
+    <button id="drop" onclick=${Drop}>Drop a row</button>
+    <p id="high">${high} high, ${values.len()} values</p>
+    <p id="tops">
+      $for v in tops {
+        <i>${v}</i>
+      }
+    </p>"#,
     )
     .replace("  Add\n}", "  Add\n  Drop\n}")
     .replace(
@@ -513,6 +523,9 @@ fn lets_of_more_shapes_follow_changes_and_are_the_page_view_draws() {
         "`all_low` (all, kept as a count)",
         "`counts` (sum_by)",
         "`best` (sort_by, take)",
+        "`values` (map, kept as its count)",
+        "`high` (filter, kept as its count)",
+        "`tops` (sort_by, take)",
         "Edit: `rows` followed by set(i) (O(change))",
     ] {
         assert!(r.contains(line), "{line}\nnot in\n{r}");

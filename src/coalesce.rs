@@ -95,6 +95,9 @@ struct Step {
     /// counted from the first local that is not a parameter.
     uses: Option<usize>,
     defs: Option<usize>,
+    /// For a write of what was just read from a local (`local.get y;
+    /// local.set x`), `y`: the two hold the same value there.
+    copy_of: Option<usize>,
     next: Vec<usize>,
 }
 
@@ -153,7 +156,7 @@ fn coalesce(body: &FunctionBody<'_>, params: usize) -> Option<wasm_encoder::Func
     };
     for (i, op) in ops.iter().enumerate() {
         let mut next = Vec::new();
-        let (mut uses, mut defs) = (None, None);
+        let (mut uses, mut defs, mut copy_of) = (None, None, None);
         let fall = if i + 1 < len { Some(i + 1) } else { None };
         match op {
             Operator::LocalGet { local_index } => {
@@ -162,6 +165,11 @@ fn coalesce(body: &FunctionBody<'_>, params: usize) -> Option<wasm_encoder::Func
             }
             Operator::LocalSet { local_index } | Operator::LocalTee { local_index } => {
                 defs = local(*local_index);
+                if let Some(Operator::LocalGet { local_index: from }) =
+                    i.checked_sub(1).map(|p| &ops[p])
+                {
+                    copy_of = local(*from);
+                }
                 next.extend(fall);
             }
             Operator::Block { .. } => {
@@ -222,7 +230,12 @@ fn coalesce(body: &FunctionBody<'_>, params: usize) -> Option<wasm_encoder::Func
             | Operator::BrOnCastFail { .. } => return None,
             _ => next.extend(fall),
         }
-        steps.push(Step { uses, defs, next });
+        steps.push(Step {
+            uses,
+            defs,
+            copy_of,
+            next,
+        });
     }
     // Liveness, backwards until nothing changes: what is live before each
     // instruction.
@@ -267,13 +280,14 @@ fn coalesce(body: &FunctionBody<'_>, params: usize) -> Option<wasm_encoder::Func
                 out_buf[w] |= live_in[s * words + w];
             }
         }
-        for w in 0..words {
-            let mut bits = out_buf[w];
+        for (w, &word) in out_buf.iter().enumerate() {
+            let mut bits = word;
             while bits != 0 {
                 let b = bits.trailing_zeros() as usize;
                 bits &= bits - 1;
                 let y = w * 64 + b;
-                if y != d && y < n {
+                // (A copy and what it copies hold the same value.)
+                if y != d && y < n && step.copy_of != Some(y) {
                     adj[d * words + y / 64] |= 1 << (y % 64);
                     adj[y * words + d / 64] |= 1 << (d % 64);
                 }
@@ -282,15 +296,32 @@ fn coalesce(body: &FunctionBody<'_>, params: usize) -> Option<wasm_encoder::Func
     }
     // Each local, in order of first use, takes the first shared local of
     // its type that none of those already in it interferes with.
+    // A copy takes, if it can, the local of what it copies (or of a copy
+    // of it), so that the copy is no longer there.
+    let mut copies: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for s in &steps {
+        if let (Some(x), Some(y)) = (s.defs, s.copy_of)
+            && x != y
+        {
+            copies[x].push(y);
+            copies[y].push(x);
+        }
+    }
     let mut colors: Vec<(ValType, Vec<u64>, u32)> = Vec::new();
     let mut color_of = vec![usize::MAX; n];
     for s in &steps {
         for x in s.uses.iter().chain(s.defs.iter()) {
             if color_of[*x] == usize::MAX {
                 let row = &adj[*x * words..(*x + 1) * words];
-                let found = colors.iter().position(|(t, members, _)| {
+                let fits = |c: usize| {
+                    let (t, members, _) = &colors[c];
                     *t == types[*x] && members.iter().zip(row).all(|(m, a)| m & a == 0)
-                });
+                };
+                let found = copies[*x]
+                    .iter()
+                    .map(|y| color_of[*y])
+                    .find(|c| *c != usize::MAX && fits(*c))
+                    .or_else(|| (0..colors.len()).find(|c| fits(*c)));
                 let c = match found {
                     Some(c) => c,
                     None => {
@@ -336,7 +367,28 @@ fn coalesce(body: &FunctionBody<'_>, params: usize) -> Option<wasm_encoder::Func
         }
     };
     let mut f = wasm_encoder::Function::new(decls);
-    for op in ops {
+    // A copy of a local to itself is left out: `local.get a; local.set a`,
+    // and the `local.tee a` of `local.get a; local.tee a`.
+    let same = |a: &Operator<'_>, b: &Operator<'_>| match (a, b) {
+        (Operator::LocalGet { local_index: x }, Operator::LocalSet { local_index: y })
+        | (Operator::LocalGet { local_index: x }, Operator::LocalTee { local_index: y }) => {
+            map(*x) == map(*y)
+        }
+        _ => false,
+    };
+    let mut skip = vec![false; ops.len()];
+    for i in 0..ops.len().saturating_sub(1) {
+        if !skip[i] && same(&ops[i], &ops[i + 1]) {
+            skip[i + 1] = true;
+            if matches!(ops[i + 1], Operator::LocalSet { .. }) {
+                skip[i] = true;
+            }
+        }
+    }
+    for (op, skipped) in ops.into_iter().zip(skip) {
+        if skipped {
+            continue;
+        }
         let op = match op {
             Operator::LocalGet { local_index } => Operator::LocalGet {
                 local_index: map(local_index),

@@ -2015,3 +2015,54 @@ pub fn main() with Stdio {
 "##;
     assert_eq!(lines(src), ["None"; 8]);
 }
+
+#[test]
+fn json_parse_numbers_words_and_fields() {
+    // What `json.parse` reads at the edges of its short ways: whole numbers
+    // up to 18 digits and past them, a leading zero, `-0`; `true`, `false`
+    // and `null` cut short; a field named twice among few fields and among
+    // many (past 8, where a map takes over the check).
+    let src = r##"
+import "std/json"
+
+fn show(t: String) -> String = match json.parse(t) {
+  Ok(v) => json.write(v)
+  Err(e) => "error: ${e.message}"
+}
+
+pub fn main() with Stdio {
+  let many = "{\"a\":1,\"b\":2,\"c\":3,\"d\":4,\"e\":5,\"f\":6,\"g\":7,\"h\":8,\"i\":9,\"j\":10"
+  for t in ["7", "-12", "-0", "0", "123456789012345678", "-999999999999999999", "9223372036854775807", "-9223372036854775808", "9223372036854775808", "1.5", "1e3", "01", "-", "[1,2]", "[true,false,null]", "tru", "nul", "falsy", "{\"a\":1,\"a\":2}", many + "}", many + ",\"a\":0}", many + ",\"j\":0}", many + ",\"i\":0,\"k\":1}"] {
+    print(show(t))
+  }
+}
+"##;
+    assert_eq!(
+        lines(src),
+        [
+            "7",
+            "-12",
+            "0",
+            "0",
+            "123456789012345678",
+            "-999999999999999999",
+            "9223372036854775807",
+            "-9223372036854775808",
+            "error: 1:1: the whole number is past what an Int holds, and a Float would round it: send it as text",
+            "1.5",
+            "1000.0",
+            "error: 1:1: a number cannot start with 0",
+            "error: 1:2: expected a digit",
+            "[1,2]",
+            "[true,false,null]",
+            "error: 1:1: expected a value",
+            "error: 1:1: expected a value",
+            "error: 1:1: expected a value",
+            "error: 1:8: the field \"a\" is in this object twice",
+            "{\"a\":1,\"b\":2,\"c\":3,\"d\":4,\"e\":5,\"f\":6,\"g\":7,\"h\":8,\"i\":9,\"j\":10}",
+            "error: 1:63: the field \"a\" is in this object twice",
+            "error: 1:63: the field \"j\" is in this object twice",
+            "error: 1:63: the field \"i\" is in this object twice",
+        ]
+    );
+}

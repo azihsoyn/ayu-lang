@@ -45,8 +45,8 @@ impl Score for Card {
   fn points(self) -> Int = self.rank
 }
 
-fn sum_to(n: Int) -> Int
-  requires n >= 0
+fn sum_to(n: Int where n >= 0, cap: Int) -> Int
+  requires n <= cap
 {
   var i = 0
   var s = 0

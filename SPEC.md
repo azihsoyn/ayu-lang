@@ -8681,8 +8681,37 @@ fn paragraph() -> String = xml.write(xml.element("p").with_attr("id", "1").with_
   - `examples/xml.ayu` feeds each of its texts, XML or not, 1, 2, 3, 7, 64 and 4096
     bytes at a time, and checks that the events, or the error, are those of the text
     read whole.
-- *(later)* Finding elements by a path (`.//item[@id='3']`), and reading a type from
-  XML by `derives`, as Go's `encoding/xml` does.
+- **Elements found by a path**, in the part of XPath that Python's `ElementTree`
+  reads. `xml.path(text)` reads a path, or gives an `Error` at its column, and
+  `e.query(p)` gives the elements it leads to from `e`, in the order they are
+  written, each once; `e.query_first(p)` the first.
+  - Steps: `item` (in any namespace, as `find`), `{uri}item`, `{}item` (in none),
+    `{uri}*`, `*`, `.`, `..`, `a/b`, and `a//b` for `b` anywhere under `a`
+    (`.//b` under `e`). A path starts at `e`: one that begins with `/` is an error.
+  - Predicates: `[@id]`, `[@id='3']`, `[@id!='3']` (an element that has `id`),
+    `[c]`, `[c='x']`, `[.='x']`, and positions `[2]`, `[last()]`, `[last()-1]`,
+    counted in each element. A text compared with is all of an element's text, as
+    `text` gives it. A prefix (`x:item`) is an error: no prefixes are declared in a
+    path, so a namespace is written as its URI.
+  - Each element is walked once however many ways lead to it (`.//a//b`), so a
+    path through n elements takes time in n log n (`tests/data/scales/std.ayu`).
+
+  ```ayu run
+  import "std/xml"
+
+  pub fn main() with Stdio {
+    let shop = "<shop><item id=\"1\">Pen</item><item id=\"3\">Ink</item></shop>"
+    match (xml.parse(shop), xml.path(".//item[@id='3']")) {
+      (Ok(e), Ok(p)) => print(e.query(p).map(fn(i: xml.Element) -> String { i.text() }).join(", "))
+      _ => print("not read")
+    }
+  }
+  ```
+
+  ```output
+  Ink
+  ```
+- *(later)* Reading a type from XML by `derives`, as Go's `encoding/xml` does.
 - Not read, on purpose: DTDs and entities (above), XML 1.1, encodings other than
   UTF-8, XSLT and XML Schema, and XML signatures (XML-DSig), whose checking is where
   libraries have let forged SAML through. SAML goes through an identity provider or

@@ -8979,6 +8979,9 @@ Err(the gzip ends before its end)
   checksum, and `gzip.inflate(data, limit: n) -> Result[Bytes, gzip.Error]` reads it
   back as `decompress` reads a member, within `limit`; bytes after its last block are
   an error. `gzip.crc32(data) -> Int` is the CRC-32 gzip, zip and PNG check with.
+  `gzip.deflater()` is a `gzip.Writer` of DEFLATE as it is, a piece at a time: what
+  it writes for all the pieces is what `deflate` writes for them together. `w.crc32()`
+  is the CRC-32 of the data a writer has been given so far.
 
 **`std/zip`** reads the files of a zip archive, and writes them (PKWARE's APPNOTE),
 for an export of several files as one download and an upload of many at once. It is
@@ -9043,6 +9046,70 @@ Err(refused: the name of file 1 has a part that is . or ..)
   first time (1980-01-01), as a file of mode 0644, and DEFLATE where that is smaller,
   the bytes as they are where not. Zip64 is not written: past 4 GiB, or of 65,535
   files, is `Refused`.
+- **A zip written a piece at a time**, for an export that is not whole in memory:
+  `zip.writer()` is a `zip.Writer`. `w.file(name)` ends the file before, if any, and
+  begins one; `w.write(data)` adds to what it holds; `w.finish()` ends the last and
+  writes the directory. Each gives the bytes of the zip that are ready
+  (`Result[(zip.Writer, Bytes), zip.Error]`, and `Result[Bytes, zip.Error]` from
+  `finish`), to send (`out.stream`, `std/http`) or write (`write_chunks`, §6.1) in
+  order.
+  - A name is refused as `write` refuses it, when its file is begun: the same name
+    twice, a file in what is a file, a file where a folder is. `write` before any
+    `file` is `Refused`.
+  - Every file is DEFLATE (`gzip.deflater()`, DEFLATE a piece at a time), with its
+    CRC-32 and sizes after it (flag 3), since they are known only at its end. **The
+    same names and bytes are the same zip, however they come in pieces**; it is not
+    what `zip.write` writes, which chooses for each file whether it is smaller stored.
+  - It holds DEFLATE's window and block (some 200 KiB), and some 50 bytes and the name
+    of each file for the directory: 106 MB of CSV rows, made a thousand at a time and
+    written by `write_chunks`, took 1.6 s in 51 MB of memory for the whole process.
+  - Zip64 is not written *(later)*: a zip or a file that comes to 4 GiB, or a file
+    begun past 65,534, is `Refused` when it does.
+
+  ```ayu
+  import "std/http"
+  import "std/zip"
+  import "std/csv"
+
+  fn app(req: http.Request) -> http.Response = http.text(200, "hello\n")
+
+  // Where the export is: the writer, the next row, and bytes not sent yet.
+  struct At {
+    w: zip.Writer
+    row: Int
+    ready: Bytes
+  }
+
+  fn page(at: Option[At]) -> http.Piece[Option[At]] = match at {
+    None => http.End
+    Some(a) => if a.row >= 1000 {
+      match a.w.finish() {
+        Ok(rest) => http.More(a.ready.concat(rest), None)
+        Err(e) => http.Fail(e.to_string())
+      }
+    } else {
+      match a.w.write(csv.record(["${a.row}", "a customer"]).to_bytes()) {
+        Ok((w, b)) => http.More(a.ready.concat(b), Some(At { w: w, row: a.row + 1, ready: Bytes.new() }))
+        Err(e) => http.Fail(e.to_string())
+      }
+    }
+  }
+
+  fn export(req: http.Request, body: http.Incoming) -> http.Response with Net {
+    let out = body.reply()
+    match zip.writer().file("customers.csv") {
+      Ok((w, head)) => {
+        let start = Some(At { w: w, row: 0, ready: head })
+        out.stream(http.empty(200).with_header("Content-Type", "application/zip"), start, page, within: Duration.s(300))
+      }
+      Err(e) => out.send(http.text(500, "${e}\n"))
+    }
+  }
+
+  pub fn main() with Net, Spawn {
+    let _ = http.server().run_streaming(app, ["GET /export"], export)
+  }
+  ```
 - `zip.Error` is `NotZip`, `Damaged(what)`, `TooLarge(limit)` or `Refused(why)`. It
   names an entry by its number from 1, never by its name, and never has what it holds:
   a name in an upload is someone's text.

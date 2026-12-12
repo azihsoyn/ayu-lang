@@ -99,3 +99,59 @@ test "an entry is read as its directory and its header both say, and a link is r
   let link = archive.set(32 + 40, 255).set(32 + 41, 161)
   assert_eq(zip.read(link, limit: 10), Err(zip.Refused("entry 1 is a symbolic link")))
 }
+
+// A zip written a piece at a time: each file's bytes cut into pieces of
+// `step` bytes.
+fn in_pieces(files: Array[(String, Bytes)], step: Int) -> Result[Bytes, zip.Error] {
+  var w = zip.writer()
+  var out = Bytes.new()
+  for f in files {
+    let (begun, head) = w.file(f.0)?
+    w = begun
+    out = out.concat(head)
+    var at = 0
+    while at < f.1.len() {
+      let end = if at + step > f.1.len() { f.1.len() } else { at + step }
+      let (more, part) = w.write(f.1.subbytes(at, end))?
+      w = more
+      out = out.concat(part)
+      at = end
+    }
+  }
+  Ok(out.concat(w.finish()?))
+}
+
+fn rows(n: Int) -> Bytes {
+  var out = Bytes.new()
+  var i = 0
+  while i < n {
+    out = out.concat("${i},customer ${i % 7}\r\n".to_bytes())
+    i = i + 1
+  }
+  out
+}
+
+test "a zip written in pieces is read back, and is the same however it is cut" {
+  let files = [("customers.csv", rows(3000)), ("empty.txt", Bytes.new()), ("notes/readme.txt", "hello".to_bytes())]
+  let one = in_pieces(files, 1000000)
+  assert_eq(one.is_ok(), true)
+  assert_eq(in_pieces(files, 1), one)
+  assert_eq(in_pieces(files, 4096), one)
+  let back = match one {
+    Ok(archive) => zip.read(archive, limit: 1000000)
+    Err(e) => Err(e)
+  }
+  let expected = files.map(fn(f: (String, Bytes)) -> zip.File { zip.File { name: f.0, bytes: f.1 } })
+  assert_eq(back, Ok(expected))
+  // No files is a zip of none.
+  assert_eq(zip.writer().finish().map(fn(z: Bytes) -> Result[Array[zip.File], zip.Error] { zip.read(z, limit: 1) }), Ok(Ok([])))
+}
+
+test "a zip written in pieces refuses names as write does, when the file is begun" {
+  let begun = fn(names: Array[String]) -> Result[Bytes, zip.Error] { in_pieces(names.map(fn(n: String) -> (String, Bytes) { (n, Bytes.new()) }), 1) }
+  assert_eq(begun(["../x"]), Err(zip.Refused("the name of file 1 has a part that is . or ..")))
+  assert_eq(begun(["a", "a"]), Err(zip.Refused("entry 2 has the name of an entry before it")))
+  assert_eq(begun(["a/b", "a"]), Err(zip.Refused("entry 2 has the name of an entry before it")))
+  assert_eq(begun(["a", "a/b"]), Err(zip.Refused("entry 2 is in a folder that is a file")))
+  assert_eq(zip.writer().write("x".to_bytes()).map(fn(p: (zip.Writer, Bytes)) -> Int { p.1.len() }), Err(zip.Refused("bytes written before a file is begun: call file(name) first")))
+}

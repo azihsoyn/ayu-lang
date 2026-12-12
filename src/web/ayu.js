@@ -831,18 +831,7 @@ function addressed(view, a) {
   const n = view.at?.get(a);
   if (n !== undefined || !view.rowParents) return n;
   const cut = a.lastIndexOf("\t");
-  const rows = (view.rows ??= new Map());
-  let row = rows.get(a.slice(0, cut));
-  if (!row) {
-    // Rows are noted by their address when one is first looked for after
-    // more were made: making them notes nothing.
-    for (const p of view.rowParents) {
-      if (!p.__ayuRowsStale) continue;
-      for (let c = p.firstChild; c; c = c.nextSibling) if (c.__ayuRowAt !== undefined) rows.set(c.__ayuRowAt, c);
-      p.__ayuRowsStale = false;
-    }
-    row = rows.get(a.slice(0, cut));
-  }
+  const row = view.rows?.get(a.slice(0, cut));
   if (!row) return undefined;
   const path = row.__ayuTpl.sites.get(a.slice(cut + 1));
   if (!path) return undefined;
@@ -861,6 +850,9 @@ function rowOf(tpl, vs, off, view) {
   node.__ayuRowAt = vs[off];
   node.__ayuKey = vs[off + 1];
   node.__ayuTpl = tpl;
+  // Noted by address as it is made: the first address looked for after
+  // many rows are made does not look through them all.
+  (view.rows ??= new Map()).set(vs[off], node);
   if (!tpl.listening) {
     tpl.listening = true;
     for (const events of tpl.events.values()) listenFor(events, view);
@@ -869,24 +861,9 @@ function rowOf(tpl, vs, off, view) {
   return node;
 }
 
-/** Notes that `parent` has rows made from a shape not yet noted by address. */
+/** Notes that `parent` has rows made from a shape (each noted by address as it is made). */
 function rowsIn(view, parent) {
   (view.rowParents ??= new Set()).add(parent);
-  parent.__ayuRowsStale = true;
-}
-
-/**
- * Notes `made`, rows just put in `parent`, by address: when the others of
- * `parent` are noted already, these are, without looking through them all
- * again at the next address looked for.
- */
-function rowsMade(view, parent, made) {
-  if (made[0]?.__ayuRowAt === undefined) return;
-  if (view.rows && view.rowParents?.has(parent) && !parent.__ayuRowsStale) {
-    for (const r of made) if (r.__ayuRowAt !== undefined) view.rows.set(r.__ayuRowAt, r);
-  } else {
-    rowsIn(view, parent);
-  }
 }
 
 /** Of a derived page's element, its events, from the shape it is in, if any. */
@@ -952,7 +929,7 @@ function applyOps(mount, ops, view) {
           node.appendChild(real);
           made.push(real);
         }
-        rowsMade(view, node, made);
+        if (made[0]?.__ayuRowAt !== undefined) rowsIn(view, node);
         break;
       }
       case "fill":
@@ -968,15 +945,12 @@ function applyOps(mount, ops, view) {
             const gone = addressed(view, a);
             if (gone?.parentNode) gone.parentNode.removeChild(gone);
             at.delete(a);
-            if (gone?.__ayuRowAt !== undefined) view.rows?.delete(gone.__ayuRowAt);
+            // (Only its own: a row made in this message may have its address.)
+            if (gone?.__ayuRowAt !== undefined && view.rows?.get(gone.__ayuRowAt) === gone) view.rows.delete(gone.__ayuRowAt);
           }
         }
         const fresh = op.children.map((c) => c.real ?? create(c, view));
-        // New rows are moved by address before they are on the page: noted
-        // now, not when the page is next looked through.
-        const noted = view.rows && view.rowParents?.has(node) && !node.__ayuRowsStale;
-        for (const f of fresh) if (f.__ayuRowAt !== undefined) (view.rows ??= new Map()).set(f.__ayuRowAt, f);
-        if (fresh[0]?.__ayuRowAt !== undefined && !noted) rowsIn(view, node);
+        if (fresh[0]?.__ayuRowAt !== undefined) rowsIn(view, node);
         if (op.attrs.moves !== "") {
           const m = op.attrs.moves.split("\n");
           for (let i = 0; i < m.length; i += 2) {

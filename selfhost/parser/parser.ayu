@@ -1173,6 +1173,9 @@ fn fn_decl(c: Cx, i: Int, self_ty: Option[TypeExpr], in_trait: Bool, module: Opt
   // clauses. Each may start on a new line, and so may the body (`= ...`,
   // or `{` after clauses).
   var effects: Array[Name] = Array.new()
+  // The `where` clauses of the parameters and the return type: `with` may
+  // follow them, but no `requires` or `ensures`.
+  let in_signature = contracts.len()
   while true {
     if semi(c, j) {
       let n = skip_semis(c, j)
@@ -1183,7 +1186,7 @@ fn fn_decl(c: Cx, i: Int, self_ty: Option[TypeExpr], in_trait: Bool, module: Opt
       }
       j = n
     }
-    if kw(c, j, "with") && effects.len() == 0 && contracts.len() == 0 {
+    if kw(c, j, "with") && effects.len() == 0 && contracts.len() == in_signature {
       let (caps, k) = with_list(c, j)?
       effects = caps
       j = k

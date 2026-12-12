@@ -376,8 +376,7 @@ fn hex(b: Bytes) -> String {
 }
 
 // The byte of `b` at `i`, or `0` (48) past its end.
-fn byte_at(b: Bytes, i: Int) -> Int
-  ensures 0 <= result && result <= 255
+fn byte_at(b: Bytes, i: Int) -> Int where 0 <= result && result <= 255
   = match b.get(i) {
     Some(d) => d
     None => 48
@@ -544,25 +543,21 @@ pub fn ping(url: Secret[String]) -> Result[(), Error] with Db = pool(url).connec
 
 impl Options {
   // How many connections the pool may hold at once: 10.
-  pub fn max_connections(self, n: Int) -> Options
-    requires n > 0
+  pub fn max_connections(self, n: Int where n > 0) -> Options
     = Options { driver: self.driver, url: self.url, connections: n, connect_ms: self.connect_ms, statement_ms: self.statement_ms, rows: self.rows, trust: self.trust }
 
   // How long connecting may take: 5 seconds. At least a millisecond.
-  pub fn connect_timeout(self, d: Duration) -> Options
-    requires d.as_ms() > 0
+  pub fn connect_timeout(self, d: Duration where d.as_ms() > 0) -> Options
     = Options { driver: self.driver, url: self.url, connections: self.connections, connect_ms: d.as_ms(), statement_ms: self.statement_ms, rows: self.rows, trust: self.trust }
 
   // How long a statement may take: 30 seconds. There is no statement
   // without a limit. At least a millisecond.
-  pub fn statement_timeout(self, d: Duration) -> Options
-    requires d.as_ms() > 0
+  pub fn statement_timeout(self, d: Duration where d.as_ms() > 0) -> Options
     = Options { driver: self.driver, url: self.url, connections: self.connections, connect_ms: self.connect_ms, statement_ms: d.as_ms(), rows: self.rows, trust: self.trust }
 
   // How many rows a statement may give: 10000. More is an error, not a
   // program out of memory.
-  pub fn max_rows(self, n: Int) -> Options
-    requires n > 0
+  pub fn max_rows(self, n: Int where n > 0) -> Options
     = Options { driver: self.driver, url: self.url, connections: self.connections, connect_ms: self.connect_ms, statement_ms: self.statement_ms, rows: n, trust: self.trust }
 
   // For a connection inside TLS (SPEC §6.1, `sslmode`): trusts the

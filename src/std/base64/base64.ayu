@@ -50,15 +50,13 @@ pub fn decode_url(text: String) -> Result[Bytes, Error] = decoded(text, 45, 95, 
 
 // The digit for six bits, `c62` and `c63` being the last two of the
 // alphabet.
-fn digit(n: Int, c62: Int, c63: Int) -> Int
+fn digit(n: Int, c62: Int, c63: Int) -> Int where 0 <= result && result <= 127
   requires 0 <= n && n < 64 && 0 <= c62 && c62 <= 127 && 0 <= c63 && c63 <= 127
-  ensures 0 <= result && result <= 127
   =
     if n < 26 { n + 65 } else if n < 52 { n + 71 } else if n < 62 { n - 4 } else if n == 62 { c62 } else { c63 }
 
 // The six bits of the digit `c`, or -1 if it is not one.
-fn value(c: Int, c62: Int, c63: Int) -> Int
-  ensures -1 <= result && result <= 63
+fn value(c: Int, c62: Int, c63: Int) -> Int where -1 <= result && result <= 63
   =
     if c >= 65 && c <= 90 {
       c - 65

@@ -27,8 +27,7 @@ impl Duration {
   fn as_s_float(self) -> Float = self.0.to_float() / 1000000000.0
 
   fn times(self, n: Int) -> Duration = Duration(self.0 * n)
-  fn div(self, n: Int) -> Duration
-    requires n != 0
+  fn div(self, n: Int where n != 0) -> Duration
     = Duration(self.0 / n)
   fn abs(self) -> Duration = if self.0 < 0 { Duration(-self.0) } else { self }
   // Rounded toward zero, or to the nearest (halves away from zero), to a
@@ -228,11 +227,9 @@ impl Time {
   // made, such as a UUID v7; not for timing.
   fn now_unique() -> Time with Clock = Time(unique_now_ns())
   // A Time is from 1677-09-21 to 2262-04-11.
-  fn unix(s: Int) -> Time
-    requires s >= -9223372036 && s <= 9223372035
+  fn unix(s: Int where s >= -9223372036 && s <= 9223372035) -> Time
     = Time(s * 1000000000)
-  fn unix_ms(ms: Int) -> Time
-    requires ms >= -9223372036854 && ms <= 9223372036854
+  fn unix_ms(ms: Int where ms >= -9223372036854 && ms <= 9223372036854) -> Time
     = Time(ms * 1000000)
   fn unix_ns(ns: Int) -> Time = Time(ns)
   // Seconds since 1970-01-01T00:00:00Z, rounded down.
@@ -268,9 +265,8 @@ impl Time {
   // Midnight UTC at the start of a day of the Gregorian calendar. A day that
   // does not exist (`Time.date(2026, 2, 30)`) fails the contract rather than
   // becoming another, as Go's `time.Date` would make it March 2.
-  fn date(year: Int, month: Int, day: Int) -> Time
+  fn date(year: Int where year >= 1678 && year <= 2261, month: Int, day: Int) -> Time
     requires month >= 1 && month <= 12 && day >= 1 && day <= time_days_in_month(year, month)
-    requires year >= 1678 && year <= 2261
     = Time(time_days_from_civil(year, month, day) * 86400000000000)
 
   // The parts of the time in UTC: `t.year()`, `t.month()` (1 to 12),

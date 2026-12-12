@@ -28,6 +28,19 @@ fn files() -> Vec<(&'static str, String)> {
         .collect()
 }
 
+/// Whether std/gzip's `ayu.proofs` is for the sources built in. A change to
+/// its sources or to the prelude makes it stale until the bot writes it again
+/// on main (SPEC §13.10); the tests that need proved checks wait for that.
+fn gzip_proofs_current() -> bool {
+    let current = ayu::std_proofs::stale(&files())
+        .iter()
+        .all(|p| p != "std/gzip");
+    if !current {
+        eprintln!("std/gzip's ayu.proofs is stale: skipped until it is written again");
+    }
+    current
+}
+
 fn pinned_z3() -> String {
     std::fs::read_to_string("tools/z3/VERSION")
         .unwrap()
@@ -126,6 +139,9 @@ fn the_verifier_refutes_nothing_listed() {
 
 #[test]
 fn a_build_leaves_out_the_proved_checks() {
+    if !gzip_proofs_current() {
+        return;
+    }
     let src = r#"import "std/gzip"
 pub fn main() with Stdio {
   match gzip.inflate(gzip.deflate("ayu ayu ayu".to_bytes()), limit: 100) {
@@ -149,6 +165,9 @@ pub fn main() with Stdio {
 
 #[test]
 fn a_package_whose_sources_changed_keeps_its_checks() {
+    if !gzip_proofs_current() {
+        return;
+    }
     // The file as if written for other sources of std/gzip: its hash is
     // not the one of the sources built in, as after an edit.
     let text = std::fs::read_to_string(file_of("std/gzip")).unwrap();

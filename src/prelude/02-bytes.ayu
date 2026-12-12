@@ -16,8 +16,7 @@ fn bytes_get(b: Bytes, i: Int) -> Option[Int]
 fn bytes_is_empty(b: Bytes) -> Bool = b.len() == 0
 
 // `Bytes.filled(n, x)`: `n` copies of the byte `x` (which must be one).
-fn filled_bytes(n: Int, x: Int) -> Bytes
-  requires 0 <= x && x <= 255
+fn filled_bytes(n: Int, x: Int where 0 <= x && x <= 255) -> Bytes
   ensures result.len() == if n > 0 { n } else { 0 }
 {
   Bytes.with_capacity(n).raw_fill(n, x)
@@ -97,8 +96,7 @@ fn shown_bytes(b: Bytes, end: Int) -> String {
 // The first `n` bytes as they are shown, then, if there are more, how many
 // there are in all: `b"GET /" ... (1500 bytes)`. The count is outside the
 // quotes, where no byte's escape can write it.
-fn bytes_preview(b: Bytes, n: Int) -> String
-  requires n >= 0
+fn bytes_preview(b: Bytes, n: Int where n >= 0) -> String
   = if n >= b.len() { shown_bytes(b, b.len()) } else { shown_bytes(b, n) + " ... (" + b.len().to_string() + " bytes)" }
 
 // The text these bytes encode, or `None` if they are not UTF-8: a byte that

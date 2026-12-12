@@ -33,8 +33,7 @@ fn sum(req: http.Request) -> http.Response {
   }
 }
 
-fn percent(part: Int, whole: Int) -> Int
-  requires whole > 0
+fn percent(part: Int, whole: Int where whole > 0) -> Int
   = part * 100 / whole
 
 // A bug: nothing here checks that the whole is above zero, so `/percent/1/0`

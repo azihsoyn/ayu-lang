@@ -45,7 +45,9 @@ CI runs these three, with warnings as errors.
   its SHA-256; a distribution's package is another version, which proves other goals.
 - Do not write `ayu.proofs` in a change to a standard package or the prelude: a stale one
   only keeps checks in, and CI writes them again once the change is on main
-  (`.github/workflows/proofs.yml`). So two changes never conflict over them.
+  (`.github/workflows/proofs.yml`). So two changes never conflict over them. The tests
+  that need std/gzip's proved checks left out (`tests/gzip_cost.rs`, two in
+  `tests/std_proofs.rs`) skip while its file is stale.
 - The repository's Ayu code is linted by `cargo test --test lint`: the standard packages
   (`ayu lint std/yaml`, SPEC §12.3; a file of `src/std` cannot be linted on its own),
   `examples/`, `tour/`, `selfhost/` and `x/`. Its findings must be those

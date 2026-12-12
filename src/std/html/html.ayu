@@ -125,8 +125,7 @@ impl[M: Show] Show for Cmd[M] {
 }
 
 // A command that sends `msg` to `update` once `ms` milliseconds have passed.
-pub fn after[M](ms: Int, msg: M) -> Cmd[M]
-  requires ms >= 0
+pub fn after[M](ms: Int where ms >= 0, msg: M) -> Cmd[M]
   = After(ms, msg)
 
 // A command that hands `value` to the page's JavaScript, as JSON: its
@@ -192,8 +191,7 @@ impl[M: Show] Show for Sub[M] {
 }
 
 // `msg` every `ms` milliseconds, for as long as the state says so.
-pub fn every[M](ms: Int, msg: M) -> Sub[M]
-  requires ms > 0
+pub fn every[M](ms: Int where ms > 0, msg: M) -> Sub[M]
   = Every(ms, msg)
 
 // `msg` when `key` (as the browser names it: "Escape", "ArrowUp", "k") is

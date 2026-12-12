@@ -22,6 +22,9 @@
 //!
 //! The output is checked to lex to the same tokens as the input, so
 //! formatting never changes what a program means; and it is idempotent.
+//!
+//! Before that, one pass does move tokens: a contract goes where SPEC §7.1's
+//! rule of thumb puts it (`crate::fmt_contracts`), which means the same.
 
 use crate::error::{CompileError, Span};
 use crate::lexer::{self, Tok, Token};
@@ -29,6 +32,9 @@ use crate::lexer::{self, Tok, Token};
 /// Formats `src`. An error is a syntax error of the source (it does not lex),
 /// or a bug of the formatter (it would change the tokens).
 pub fn format(src: &str) -> Result<String, CompileError> {
+    // Contracts first: they move to where they belong (SPEC §7.1).
+    let moved = crate::fmt_contracts::canonical(src);
+    let src = moved.as_str();
     let tokens = lexer::lex(src)?;
     let units = units(&tokens);
     // The blocks whose `{` and `}` are on different lines: they get lines of

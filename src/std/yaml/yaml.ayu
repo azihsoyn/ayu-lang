@@ -1285,8 +1285,7 @@ fn hex(b: Bytes, i: Int, n: Int) -> Int {
 }
 
 // `out` and the character `cp` as UTF-8.
-fn utf8(out: Bytes, cp: Int) -> Bytes
-  requires 0 <= cp && cp <= 1114111
+fn utf8(out: Bytes, cp: Int where 0 <= cp && cp <= 1114111) -> Bytes
   =
     if cp < 128 {
       out.push(cp)

@@ -609,9 +609,8 @@ fn least_of(a: Int, b: Int) -> Int
 // An entry of `distance`'s row: a distance between two names, so never
 // above 2^32. The bound is there for the verifier, which does not follow
 // what the row holds; it changes no value.
-fn cell(row: Array[Int], j: Int) -> Int
+fn cell(row: Array[Int], j: Int) -> Int where result <= 4294967296
   requires 0 <= j && j < row.len()
-  ensures result <= 4294967296
   = least_of(row.at(j), 4294967296)
 
 fn upper(s: String) -> String {

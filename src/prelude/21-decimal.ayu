@@ -39,8 +39,7 @@ impl Decimal {
     = Decimal { coefficient: BigInt.from(n), scale: 0 }
 
   // `coefficient * 10^-scale`: `Decimal.new(BigInt.from(1230), scale: 2)` is 12.30.
-  fn new(coefficient: BigInt, *, scale: Int) -> Decimal
-    requires scale >= 0
+  fn new(coefficient: BigInt, *, scale: Int where scale >= 0) -> Decimal
     = Decimal { coefficient: coefficient, scale: scale }
 
   // Decimal text: an optional sign, digits, and a point with digits after it
@@ -66,15 +65,13 @@ impl Decimal {
   // The same value with `scale` digits after the point, rounded by
   // `round` where digits are dropped: `d.round(scale: 2, round: RoundHalfEven)`
   // is 2.34 for 2.345.
-  fn round(self, *, scale: Int, round: Rounding) -> Decimal
-    requires scale >= 0
+  fn round(self, *, scale: Int where scale >= 0, round: Rounding) -> Decimal
     = dec_round(self, scale, round)
 
   // The same value with `scale` digits after the point, or `None` if that
   // would drop a digit that is not 0: 1.50 to scale 1 is 1.5, to scale 0 is
   // `None`. To drop digits, say how: `round`.
-  fn rescale(self, *, scale: Int) -> Option[Decimal]
-    requires scale >= 0
+  fn rescale(self, *, scale: Int where scale >= 0) -> Option[Decimal]
     = dec_rescale(self, scale)
 
   // The same value with no zero at the end of its fraction: 1.500 -> 1.5,

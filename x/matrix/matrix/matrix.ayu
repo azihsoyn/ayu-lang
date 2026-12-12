@@ -50,8 +50,7 @@ pub fn zeros(rows: Int, cols: Int) -> Matrix
   = Matrix { rows: rows, cols: cols, data: Array.filled(rows * cols, 0.0) }
 
 // The identity matrix of `n` by `n`.
-pub fn identity(n: Int) -> Matrix
-  requires n >= 0
+pub fn identity(n: Int where n >= 0) -> Matrix
 {
   var data = Array.filled(n * n, 0.0)
   for i in 0..n {

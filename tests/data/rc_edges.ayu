@@ -1,8 +1,7 @@
 enum Shape { Circle(String, Int), Rect(String, Int, Int) }
 struct Box { label: String, inner: Shape }
 
-fn tag(s: String) -> String
-  requires s.len() > 0
+fn tag(s: String where s.len() > 0) -> String
   ensures result.len() == s.len() + 2
   = "<" + s + ">"
 

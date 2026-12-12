@@ -1957,6 +1957,9 @@ impl Parser<'_> {
         // The rest of the header: `with ...`, then `requires` / `ensures` clauses. Each may
         // start on a new line, and so may the body (`= ...`, or `{` after clauses).
         let mut effects = Vec::new();
+        // The `where` clauses of the parameters and the return type: `with`
+        // may follow them, but no `requires` or `ensures`.
+        let in_signature = param_contracts.len();
         let mut contracts = param_contracts;
         loop {
             if self.peek() == &Tok::Semi {
@@ -1971,7 +1974,7 @@ impl Parser<'_> {
                 self.skip_semis();
             }
             match self.peek() {
-                Tok::With if effects.is_empty() && contracts.is_empty() => {
+                Tok::With if effects.is_empty() && contracts.len() == in_signature => {
                     self.bump();
                     loop {
                         let (name, span) = self.capability()?;

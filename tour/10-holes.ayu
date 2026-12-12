@@ -14,8 +14,7 @@
 // capabilities are part of the signature, what is filled in can never do
 // more than the signature allows.
 
-fn abs(x: Int) -> Int
-  ensures result >= 0
+fn abs(x: Int) -> Int where result >= 0
 {
   if x < 0 { ?negate } else { x }
 }

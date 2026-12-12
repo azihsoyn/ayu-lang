@@ -507,8 +507,7 @@ fn quotes(b: Bytes, i: Int, quote: Int) -> Int {
   n
 }
 
-fn repeated(out: Bytes, c: Int, times: Int) -> Bytes
-  requires 0 <= c && c <= 255
+fn repeated(out: Bytes, c: Int where 0 <= c && c <= 255, times: Int) -> Bytes
 {
   var all = out
   var n = 0
@@ -670,8 +669,7 @@ fn digit(c: Int) -> Int =
   }
 
 // `out` and the character `cp` as UTF-8.
-fn utf8(out: Bytes, cp: Int) -> Bytes
-  requires 0 <= cp && cp <= 1114111
+fn utf8(out: Bytes, cp: Int where 0 <= cp && cp <= 1114111) -> Bytes
   =
     if cp < 128 {
       out.push(cp)

@@ -258,8 +258,7 @@ struct DecimalParts {
 
 // The digit at `i`: past the end, the digits go on as zeros.
 // A digit of `d`, which holds digits (0 to 9), or 0 past its end.
-fn decimal_digit(d: Bytes, i: Int) -> Int
-  ensures 0 <= result && result <= 9
+fn decimal_digit(d: Bytes, i: Int) -> Int where 0 <= result && result <= 9
   = if 0 <= i && i < d.len() { d.at(i) % 10 } else { 0 }
 
 // -1, 0 or 1 as `a` is below, equal to or above `b`.
@@ -365,8 +364,7 @@ fn decimal_half_down(p: DecimalParts) -> DecimalDigits
 
 // m * 2^q, every digit of it. For a q below zero that is m * 5^-q with the
 // point moved: 2^q = 5^-q / 10^-q. The number is kept nine digits to an Int.
-fn decimal_in_full(m: Int, q: Int) -> DecimalDigits
-  requires -1100 <= q && q < 1100
+fn decimal_in_full(m: Int, q: Int where -1100 <= q && q < 1100) -> DecimalDigits
   ensures result.point <= result.digits.len()
   ensures result.point >= -1100
 {
@@ -406,13 +404,10 @@ fn decimal_in_full(m: Int, q: Int) -> DecimalDigits
 
 // The decimal digit of `limb` at `place`. A limb is never below 0; the
 // `+ 10` says to the verifier that the digit is not either.
-fn decimal_place_digit(limb: Int, place: Int) -> Int
-  requires place > 0
-  ensures 0 <= result && result <= 9
+fn decimal_place_digit(limb: Int, place: Int where place > 0) -> Int where 0 <= result && result <= 9
   = (limb / place % 10 + 10) % 10
 
-fn decimal_times(limbs: Array[Int], by: Int) -> Array[Int]
-  requires 0 < by && by < 1000000000
+fn decimal_times(limbs: Array[Int], by: Int where 0 < by && by < 1000000000) -> Array[Int]
 {
   var out = limbs
   var carry = 0

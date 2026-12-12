@@ -86,14 +86,12 @@ pub fn reader() -> Reader = Reader { separator: 44, max_field: 1048576, started:
 impl Reader {
   // With another separator: `";"`, or `"\t"`. It is one ASCII character
   // that is not a quote or a line end.
-  pub fn separator(self, sep: String) -> Reader
-    requires sep.len() == 1 && sep != "\"" && sep != "\r" && sep != "\n"
+  pub fn separator(self, sep: String where sep.len() == 1 && sep != "\"" && sep != "\r" && sep != "\n") -> Reader
     = Reader { separator: sep.to_bytes().at(0), max_field: self.max_field, started: self.started, held: self.held, now: self.now, line: self.line, width: self.width, fields: self.fields, count: self.count, field: self.field, mode: self.mode }
 
   // The longest field that is read, in bytes: a longer one is an error, not
   // a program out of memory. 1 MiB if not said.
-  pub fn max_field_bytes(self, n: Int) -> Reader
-    requires n > 0
+  pub fn max_field_bytes(self, n: Int where n > 0) -> Reader
     = Reader { separator: self.separator, max_field: n, started: self.started, held: self.held, now: self.now, line: self.line, width: self.width, fields: self.fields, count: self.count, field: self.field, mode: self.mode }
 
   // The reader after `chunk`, and the rows that ended in it. A piece may

@@ -70,8 +70,7 @@ impl Show for Error {
 // What `data` is the gzip of: every member of it, one after another. It is
 // at most `limit` bytes, or the error is `TooLarge`. (It is a reader fed
 // all of it at once.)
-pub fn decompress(data: Bytes, *, limit: Int) -> Result[Bytes, Error]
-  requires limit >= 0
+pub fn decompress(data: Bytes, *, limit: Int where limit >= 0) -> Result[Bytes, Error]
 {
   let (r, out) = reader(limit: limit).feed(data)?
   let rest = r.finish()?
@@ -83,8 +82,7 @@ pub fn decompress(data: Bytes, *, limit: Int) -> Result[Bytes, Error]
 // checksum after it. It is for a format that holds DEFLATE in its own
 // frame, zip's: that format says how long `data` is and checks what it
 // stands for. Bytes after the last block are an error.
-pub fn inflate(data: Bytes, *, limit: Int) -> Result[Bytes, Error]
-  requires limit >= 0
+pub fn inflate(data: Bytes, *, limit: Int where limit >= 0) -> Result[Bytes, Error]
 {
   let start = reader(limit: limit)
   let r = Reader { limit: start.limit, raw: true, held: start.held, bit: 0, phase: at_block(), last: false, lit: start.lit, dist: start.dist, left: 0, window: start.window, member: 0, total: 0, crc: start.crc, crcs: start.crcs, fixed: start.fixed }
@@ -183,8 +181,7 @@ fn le32(data: Bytes, at: Int) -> Int
 
 // CRC-32 (the polynomial 0xEDB88320, as gzip, zip and PNG use it): for each
 // byte, what eight steps of it do.
-fn crc_table() -> Array[Int]
-  ensures result.len() == 256
+fn crc_table() -> Array[Int] where result.len() == 256
 {
   var table = Array.filled(256, 0)
   var b = 0
@@ -292,9 +289,8 @@ fn no_codes() -> Codes = Codes { table: [0, 0], bits: 1 }
 // be, or fewer than fill it (bits that would mean nothing), which is let
 // through only for a code of one symbol of one bit, and that only where
 // `one_may` (a block with a single distance is written so).
-fn codes(lengths: Array[Int], from: Int, count: Int, one_may: Bool) -> Option[Codes]
+fn codes(lengths: Array[Int] where lengths.all(fn(l: Int) -> Bool { 0 <= l && l <= 15 }), from: Int, count: Int, one_may: Bool) -> Option[Codes]
   requires 0 <= from && 0 <= count && count <= 320 && from <= lengths.len() - count
-  requires lengths.all(fn(l: Int) -> Bool { 0 <= l && l <= 15 })
 {
   var counts = Array.filled(16, 0)
   var max = 0
@@ -364,8 +360,7 @@ fn codes(lengths: Array[Int], from: Int, count: Int, one_may: Bool) -> Option[Co
 }
 
 // The low `n` bits of `code`, the last first.
-fn backwards(code: Int, n: Int) -> Int
-  requires 0 <= n && n <= 15
+fn backwards(code: Int, n: Int where 0 <= n && n <= 15) -> Int
   ensures 0 <= result && result < 1.shift_left(n)
 {
   var from = code
@@ -549,8 +544,7 @@ fn at_end() -> Int = 5
 
 // A reader of gzip that gives at most `limit` bytes, all its pieces
 // together: more is `TooLarge`.
-pub fn reader(*, limit: Int) -> Reader
-  requires limit >= 0
+pub fn reader(*, limit: Int where limit >= 0) -> Reader
   = Reader { limit: limit, raw: false, held: Bytes.new(), bit: 0, phase: before_any(), last: false, lit: no_codes(), dist: no_codes(), left: 0, window: Bytes.new(), member: 0, total: 0, crc: 4294967295, crcs: crc_table(), fixed: fixed() }
 
 impl Reader {
@@ -575,8 +569,7 @@ impl Reader {
 // a chunk of the file, what it stands for, and the last 32 KiB, whatever the
 // file's size. As `feed`, a member's checksum is checked at its end, after
 // `f` was given what it stands for; an error then is the fold's.
-pub fn fold_file[S, e](path: String, init: S, f: fn(S, Bytes) -> Step[S] with e, *, limit: Int) -> Result[S, Error] with Fs, e
-  requires limit >= 0
+pub fn fold_file[S, e](path: String, init: S, f: fn(S, Bytes) -> Step[S] with e, *, limit: Int where limit >= 0) -> Result[S, Error] with Fs, e
 {
   let folded = fold_chunks(path, Folding { reader: reader(limit: limit), state: init, failed: None, stopped: false }, fn(at: Folding[S], chunk: Bytes) -> Step[Folding[S]] with e {
     match at.reader.feed(chunk) {
@@ -921,23 +914,19 @@ struct Writing {
 }
 
 // The least length each length symbol (257 on) stands for.
-fn length_from() -> Array[Int]
-  ensures result.len() == 29 && result.all(fn(x: Int) -> Bool { 3 <= x && x <= 258 })
+fn length_from() -> Array[Int] where result.len() == 29 && result.all(fn(x: Int) -> Bool { 3 <= x && x <= 258 })
   = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258]
 
 // How many more bits each length symbol takes.
-fn length_bits() -> Array[Int]
-  ensures result.len() == 29 && result.all(fn(x: Int) -> Bool { 0 <= x && x <= 5 })
+fn length_bits() -> Array[Int] where result.len() == 29 && result.all(fn(x: Int) -> Bool { 0 <= x && x <= 5 })
   = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0]
 
 // The least distance each distance symbol stands for.
-fn dist_from() -> Array[Int]
-  ensures result.len() == 30 && result.all(fn(x: Int) -> Bool { 1 <= x && x <= 24577 })
+fn dist_from() -> Array[Int] where result.len() == 30 && result.all(fn(x: Int) -> Bool { 1 <= x && x <= 24577 })
   = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577]
 
 // How many more bits each distance symbol takes.
-fn dist_bits() -> Array[Int]
-  ensures result.len() == 30 && result.all(fn(x: Int) -> Bool { 0 <= x && x <= 13 })
+fn dist_bits() -> Array[Int] where result.len() == 30 && result.all(fn(x: Int) -> Bool { 0 <= x && x <= 13 })
   = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13]
 
 fn writing() -> Writing {
@@ -1598,9 +1587,8 @@ fn code_lengths(counts: Array[Int], count: Int, limit: Int) -> Array[Int] {
 
 // The codes of the lengths `lengths`, numbered as `codes` numbers them, each
 // backwards: as its bits go into the bytes.
-fn written_codes(lengths: Array[Int], count: Int) -> Array[Int]
+fn written_codes(lengths: Array[Int] where lengths.all(fn(l: Int) -> Bool { 0 <= l && l <= 15 }), count: Int) -> Array[Int]
   requires 0 <= count && count <= 320 && count <= lengths.len()
-  requires lengths.all(fn(l: Int) -> Bool { 0 <= l && l <= 15 })
 {
   var of_length = Array.filled(16, 0)
   var i = 0

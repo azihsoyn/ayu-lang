@@ -88,10 +88,11 @@ fn array_sum_by[T, e](a: Array[T], groups: Int, key: fn(T) -> Int with e, value:
   var out: Array[Int] = filled_array(if groups > 0 { groups } else { 0 }, 0)
   var i = 0
   while i < a.len() {
-    let x = a.raw_get(i)
-    let k = key(x)
+    // The element is read where each function is given it, so that it is
+    // lent to a function that only reads it, with no reference taken.
+    let k = key(a.raw_get(i))
     if k >= 0 && k < out.len() {
-      out = out.raw_set(k, out.raw_get(k) + value(x))
+      out = out.raw_set(k, out.raw_get(k) + value(a.raw_get(i)))
     }
     i = i + 1
   }

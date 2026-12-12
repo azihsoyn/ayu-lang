@@ -67,6 +67,8 @@ pub fn rounds(n: Int) -> Int {
     let by = rs.sort_by(by_cat)
     total = total + by.at(1).value + rs.filter(heavy).len() + rs.map(score).fold(0, fn(a: Int, x: Int) -> Int { a + x })
     total = total + rs.filter(fn(r: Row) -> Bool { heavy(r) }).len()
+    // Two closures, each its own parameter: both in place.
+    total = total + rs.sum_by(4, fn(r: Row) -> Int { r.cat }, fn(r: Row) -> Int { r.value }).at(1)
     // The rows stay whole: their names are read after.
     total = total + rs.at(k % rs.len()).name.len()
     k = k + 1

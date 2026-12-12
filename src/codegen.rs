@@ -946,8 +946,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         first_closure,
         known: &known,
         closures: None,
-        called: None,
-        called_fn: None,
+        called: &[],
         closure_types: &closure_types,
         rc: rc.as_ref(),
         owners: &[],
@@ -1034,14 +1033,16 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
     let mut inner_bodies: Vec<(u32, Function, String)> = Vec::new();
 
     // Every function, then those compiled again for a closure.
-    let jobs: Vec<(usize, Option<(u32, usize)>)> = (0..program.funcs.len())
-        .map(|i| (i, None))
-        .chain(
-            known
-                .order
+    let jobs: Vec<(usize, Vec<(u32, usize)>)> = (0..program.funcs.len())
+        .map(|i| (i, Vec::new()))
+        .chain(known.order.iter().map(|(g, cs)| {
+            let called = known.param[*g]
                 .iter()
-                .map(|&(g, c)| (g, Some((known.param[g].expect("a parameter"), c)))),
-        )
+                .zip(cs)
+                .filter_map(|(k, c)| Some((*k, (*c)?)))
+                .collect();
+            (*g, called)
+        }))
         .collect();
     for (i, called) in jobs {
         let f = &program.funcs[i];
@@ -1058,7 +1059,8 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         } else {
             add_type(&mut types, &f.params, f.ret)
         };
-        if called.is_none() {
+        // (Compiled again for closures, a function has at least one.)
+        if called.is_empty() {
             functions.function(ty);
         }
         if f.export {
@@ -1136,10 +1138,10 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         }
         // Compiled for a closure whose body is small: its calls here are
         // the body, in place.
-        if let Some((k, c)) = called
-            && closure_inlinable(&program.funcs[c])
-        {
-            expanded.closure_calls(&f.body, k, c);
+        for &(k, c) in &called {
+            if closure_inlinable(&program.funcs[c]) {
+                expanded.closure_calls(&f.body, k, c);
+            }
         }
         let next = expanded.next;
         // The scratch locals of the `ayu why` hooks: an i32, an i64, an f64.
@@ -1200,6 +1202,10 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             HashMap::new()
         };
         let labels = Labels::default();
+        let called_at: Vec<(u32, u32, usize)> = called
+            .iter()
+            .map(|&(k, c)| (k, import_count + c as u32, c))
+            .collect();
         let ctx = Ctx {
             labels: &labels,
             params: &f.params,
@@ -1224,16 +1230,15 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             ub,
             ret_unboxed: unboxed[i],
             closures: known.closures.get(i),
-            called: called.map(|(k, c)| (k, import_count + c as u32)),
-            called_fn: called.map(|(_, c)| c),
+            called: &called_at,
             log_scope,
             ..base
         };
         // `map` over Floats with a closure of Float arithmetic: two
         // elements an instruction (see [`float_map`]), with locals of its
         // own after the function's.
-        let vector = match called {
-            Some((_, c)) if trace.is_none() && ctx.why.is_none() => {
+        let vector = match called[..] {
+            [(_, c)] if trace.is_none() && ctx.why.is_none() => {
                 float_map(tys, f, &program.funcs[c]).map(|body| (&program.funcs[c], body))
             }
             _ => None,
@@ -1339,17 +1344,10 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             }
             sink.end();
         }
-        match called {
-            None => {
-                codes.function(&func);
-            }
-            Some((_, c)) => {
-                debug_assert_eq!(
-                    known.index(i, c),
-                    Some(first_inner + inner_bodies.len() as u32)
-                );
-                inner_bodies.push((ty, func, f.name.clone()));
-            }
+        if called.is_empty() {
+            codes.function(&func);
+        } else {
+            inner_bodies.push((ty, func, f.name.clone()));
         }
     }
 
@@ -4012,11 +4010,10 @@ struct Ctx<'a> {
     /// The variables of this function that hold a closure with a known
     /// body. `None` in a body expanded in place, whose variables are others.
     closures: Option<&'a HashMap<u32, usize>>,
-    /// In a function compiled for a closure: the parameter that holds it,
-    /// and the Wasm index of its body.
-    called: Option<(u32, u32)>,
-    /// With `called`: the closure's function among the program's.
-    called_fn: Option<usize>,
+    /// In a function compiled for closures: for each, the parameter that
+    /// holds it, the Wasm index of its body, and its function among the
+    /// program's.
+    called: &'a [(u32, u32, usize)],
     /// The `call_indirect` type of each closure type that is called.
     closure_types: &'a HashMap<Ty, u32>,
     strings: &'a Strings,
@@ -4175,10 +4172,10 @@ impl Ctx<'_> {
     /// called with, when there is one.
     fn call_target(&self, callee: Callee, args: &[TExpr]) -> u32 {
         if let Callee::Func(g) = callee
-            && let Some(k) = self.known.param.get(g).copied().flatten()
+            && g < self.known.param.len()
             && let Some(closures) = self.closures
-            && let Some(c) = closure_of(&args[k as usize], closures)
-            && let Some(index) = self.known.index(g, c)
+            && let Some(key) = self.known.key(g, args, closures)
+            && let Some(index) = self.known.index(g, key)
         {
             return index;
         }
@@ -6690,8 +6687,7 @@ impl Ctx<'_> {
                     inline_ret: Some(depth),
                     arms: None,
                     closures: None,
-                    called: None,
-                    called_fn: None,
+                    called: &[],
                     ..*self
                 };
                 body.expr(s, &callee.body);
@@ -6971,10 +6967,16 @@ impl Ctx<'_> {
                 // The closure this function was compiled for, with a small
                 // body (see [`closure_inlinable`]): the body, in place,
                 // with the closure and the arguments in its parameters.
-                let in_place = match (self.called, self.called_fn, &callee.kind) {
-                    (Some((k, _)), Some(c), TExprKind::Local(v) | TExprKind::Move(v))
-                        if *v == k
-                            && args.iter().all(|a| !self.managed(a.ty) || self.lendable(a)) =>
+                // The closure, if this function was compiled for it.
+                let known = match &callee.kind {
+                    TExprKind::Local(v) | TExprKind::Move(v) => {
+                        self.called.iter().find(|(k, _, _)| k == v).copied()
+                    }
+                    _ => None,
+                };
+                let in_place = match known {
+                    Some((_, _, c))
+                        if args.iter().all(|a| !self.managed(a.ty) || self.lendable(a)) =>
                     {
                         self.inline_slots
                             .get(&(e as *const TExpr))
@@ -6987,10 +6989,8 @@ impl Ctx<'_> {
                 // that function, called by name, where it borrows each
                 // argument that is not a number and the argument can be
                 // lent (see [`forwarded`]).
-                let forward = match (in_place, self.called, self.called_fn, &callee.kind) {
-                    (None, Some((k, _)), Some(c), TExprKind::Local(v) | TExprKind::Move(v))
-                        if *v == k =>
-                    {
+                let forward = match (in_place, known) {
+                    (None, Some((_, _, c))) => {
                         forwarded(&self.funcs[c]).filter(|&h| {
                             let borrowed = crate::perceus::borrowed_params(
                                 Callee::Func(h),
@@ -7047,8 +7047,7 @@ impl Ctx<'_> {
                         inline_base: Some(base),
                         why: None,
                         closures: None,
-                        called: None,
-                        called_fn: None,
+                        called: &[],
                         ..*self
                     };
                     body.expr(s, &f.body);
@@ -7056,13 +7055,13 @@ impl Ctx<'_> {
                     for a in args {
                         self.expr(s, a);
                     }
-                    match (self.called, &callee.kind) {
-                        // The closure this function was compiled for: its body
+                    match known {
+                        // A closure this function was compiled for: its body
                         // is called by name.
-                        (Some((k, body)), TExprKind::Local(v) | TExprKind::Move(v)) if *v == k => {
+                        Some((_, body, _)) => {
                             s.call(body);
                         }
-                        _ => {
+                        None => {
                             s.local_get(self.local(*tmp)).i32_load(mem(0, 2));
                             s.call_indirect(0, self.closure_types[&callee.ty]);
                         }
@@ -8745,8 +8744,7 @@ impl Ctx<'_> {
                 inline_ret: Some(depth),
                 arms,
                 closures: None,
-                called: None,
-                called_fn: None,
+                called: &[],
                 ..*self
             };
             body.tail(s, &f.body);
@@ -12578,14 +12576,15 @@ fn has_school(types: &Types, e: &TExpr) -> bool {
 /// the calling function, to a closure literal.
 #[derive(Default)]
 struct Known {
-    /// For each function, the parameter it may be compiled for.
-    param: Vec<Option<u32>>,
+    /// For each function, the parameters it may be compiled for.
+    param: Vec<Vec<u32>>,
     /// For each function, its variables that hold a closure whose body is
     /// known: set once, to a closure literal.
     closures: Vec<HashMap<u32, usize>>,
-    /// The (function, closure body) pairs, in the order they are compiled.
-    order: Vec<(usize, usize)>,
-    at: HashMap<(usize, usize), u32>,
+    /// The functions compiled again, each with the closure body known for
+    /// each of its `param` (or none), in the order they are compiled.
+    order: Vec<(usize, Vec<Option<usize>>)>,
+    at: HashMap<(usize, Vec<Option<usize>>), u32>,
     /// The Wasm index of the first of them.
     first: u32,
 }
@@ -12605,7 +12604,7 @@ impl Known {
         inline: &[bool],
         imported: impl Fn(usize) -> bool,
     ) -> Known {
-        let param: Vec<Option<u32>> = program
+        let param: Vec<Vec<u32>> = program
             .funcs
             .iter()
             .enumerate()
@@ -12627,7 +12626,7 @@ impl Known {
                     && !unboxed[g]
                     && !inline[g];
                 if !plain {
-                    return None;
+                    return Vec::new();
                 }
                 let mut size = 0;
                 let mut assigned = HashSet::new();
@@ -12657,9 +12656,11 @@ impl Known {
                     walk(c, &mut size, &mut assigned, &mut called);
                 }
                 if size > KNOWN_MAX {
-                    return None;
+                    return Vec::new();
                 }
-                (0..f.params.len() as u32).find(|k| called.contains(k) && !assigned.contains(k))
+                (0..f.params.len() as u32)
+                    .filter(|k| called.contains(k) && !assigned.contains(k))
+                    .collect()
             })
             .collect();
         let closures: Vec<HashMap<u32, usize>> = program
@@ -12694,12 +12695,11 @@ impl Known {
         };
         fn calls(e: &TExpr, known: &mut Known, caller: usize) {
             if let TExprKind::Call(Callee::Func(g), args) = &e.kind
-                && let Some(k) = known.param[*g]
-                && let Some(c) = closure_of(&args[k as usize], &known.closures[caller])
-                && !known.at.contains_key(&(*g, c))
+                && let Some(key) = known.key(*g, args, &known.closures[caller])
+                && !known.at.contains_key(&(*g, key.clone()))
             {
-                known.at.insert((*g, c), known.order.len() as u32);
-                known.order.push((*g, c));
+                known.at.insert((*g, key.clone()), known.order.len() as u32);
+                known.order.push((*g, key));
             }
             for_each_child_ref(e, &mut |x| calls(x, known, caller));
         }
@@ -12715,9 +12715,24 @@ impl Known {
         known
     }
 
-    /// The Wasm index of function `g` compiled for closure body `c`.
-    fn index(&self, g: usize, c: usize) -> Option<u32> {
-        self.at.get(&(g, c)).map(|j| self.first + j)
+    /// The closure bodies a call of `g` with `args` is known to pass for
+    /// each of its `param`, if it is known to pass any.
+    fn key(
+        &self,
+        g: usize,
+        args: &[TExpr],
+        closures: &HashMap<u32, usize>,
+    ) -> Option<Vec<Option<usize>>> {
+        let key: Vec<Option<usize>> = self.param[g]
+            .iter()
+            .map(|k| closure_of(&args[*k as usize], closures))
+            .collect();
+        key.iter().any(Option::is_some).then_some(key)
+    }
+
+    /// The Wasm index of function `g` compiled for the closure bodies `key`.
+    fn index(&self, g: usize, key: Vec<Option<usize>>) -> Option<u32> {
+        self.at.get(&(g, key)).map(|j| self.first + j)
     }
 }
 

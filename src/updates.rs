@@ -322,19 +322,23 @@ impl Gen {
     /// The environment's type, if every loop's is known, and how a closure
     /// takes it apart, at `loops`.
     fn env(&self, loops: &[Loop]) -> (Option<String>, String) {
-        let mut ty = Some(self.state_type.clone());
-        let mut pat = self.state.clone();
+        // The state and the lets, as a balanced tuple: its depth grows as
+        // the log of how many there are, under the type checker's limit.
+        let mut tys = vec![self.state_type.clone()];
+        let mut pats = vec![self.state.clone()];
         if let Some(slots) = &self.env_slots {
             for (name, t) in slots {
-                ty = ty.map(|e| format!("({e}, {t})"));
-                pat = format!("({pat}, {name})");
+                tys.push(t.clone());
+                pats.push(name.clone());
             }
         } else if let Some(ts) = &self.let_types {
             for ((name, _, _), t) in self.lets.iter().zip(ts) {
-                ty = ty.map(|e| format!("({e}, {t})"));
-                pat = format!("({pat}, {name})");
+                tys.push(t.clone());
+                pats.push(name.clone());
             }
         }
+        let mut ty = Some(balanced(&tys));
+        let mut pat = balanced(&pats);
         for l in loops {
             ty = match (ty, &l.ty) {
                 (Some(t), Some(lt)) => Some(format!("({t}, {lt})")),
@@ -906,6 +910,14 @@ enum LetKind {
         h: usize,
         minus: bool,
     },
+    /// `fold(init, fn(a, x) { if h(x) > a { h(x) } else { a } })`: the
+    /// greatest (or least) of `h` and `init`, kept as the first of the
+    /// values of `h` in order, which a change moves.
+    Extreme {
+        src: Src,
+        init: usize,
+        max: bool,
+    },
     Other {
         hole: usize,
     },
@@ -1139,6 +1151,84 @@ fn additive(f: &Expr) -> Option<(Expr, bool)> {
     ))
 }
 
+/// `fn(a: Int, x: T) -> Int { if e > a { e } else { a } }`, `e` a path
+/// from `x` (`x.value`), or any of its other ways round (`a < e`, `>=`, the
+/// branches the other way): `fn(x: T) -> Int { e }`, and whether it keeps
+/// the greatest (else the least). A fold of it follows a list by its
+/// changes, as the first of the values in order.
+fn extreme(f: &Expr) -> Option<(Expr, bool)> {
+    let ExprKind::Lambda {
+        params,
+        effects,
+        body,
+        ..
+    } = &plain(f).kind
+    else {
+        return None;
+    };
+    let [(acc, _, _), x] = params.as_slice() else {
+        return None;
+    };
+    let tail = |e: &Expr| -> Option<Expr> {
+        let mut e = plain(e);
+        while let ExprKind::Block(b) = &e.kind {
+            if !b.stmts.is_empty() {
+                return None;
+            }
+            e = plain(b.tail.as_deref()?);
+        }
+        Some(e.clone())
+    };
+    let body = tail(body)?;
+    let ExprKind::If(cond, then, Some(otherwise)) = &body.kind else {
+        return None;
+    };
+    let then = tail(then.tail.as_deref()?)?;
+    let otherwise = tail(otherwise)?;
+    let is_acc = |e: &Expr| matches!(&plain(e).kind, ExprKind::Var(v) if v == acc);
+    // The value of the element, and whether the condition picks it.
+    let (e, picked_when_true) = match (is_acc(&then), is_acc(&otherwise)) {
+        (false, true) => (then, true),
+        (true, false) => (otherwise, false),
+        _ => return None,
+    };
+    if mentions(&e, acc) || !mentions(&e, &x.0) {
+        return None;
+    }
+    use crate::ast::BinOp;
+    let ExprKind::Binary(op, l, r) = &plain(cond).kind else {
+        return None;
+    };
+    // The condition as `e op a`.
+    let flip = |op: &BinOp| match op {
+        BinOp::Lt => Some(BinOp::Gt),
+        BinOp::Le => Some(BinOp::Ge),
+        BinOp::Gt => Some(BinOp::Lt),
+        BinOp::Ge => Some(BinOp::Le),
+        _ => None,
+    };
+    let op = if same_path(l, &e) && is_acc(r) {
+        flip(&flip(op)?)?
+    } else if is_acc(l) && same_path(r, &e) {
+        flip(op)?
+    } else {
+        return None;
+    };
+    let greater = matches!(op, BinOp::Gt | BinOp::Ge);
+    Some((
+        Expr {
+            kind: ExprKind::Lambda {
+                params: vec![x.clone()],
+                ret: Some(TypeExpr::Named("Int".into(), vec![], f.span)),
+                effects: effects.clone(),
+                body: Box::new(e),
+            },
+            span: f.span,
+        },
+        greater == picked_when_true,
+    ))
+}
+
 /// Whether `e` reads the variable `v`.
 fn mentions(e: &Expr, v: &str) -> bool {
     match &e.kind {
@@ -1153,6 +1243,17 @@ fn shape(e: &Expr) -> String {
         ExprKind::Method(_, m, _) => format!("`{m}` reads"),
         ExprKind::Call(f, _) => format!("`{f}` reads"),
         _ => "it reads".into(),
+    }
+}
+
+/// `parts` as a tuple of pairs, balanced: `((a, b), (c, d))`.
+fn balanced(parts: &[String]) -> String {
+    match parts {
+        [one] => one.clone(),
+        _ => {
+            let (l, r) = parts.split_at(parts.len() / 2);
+            format!("({}, {})", balanced(l), balanced(r))
+        }
     }
 }
 
@@ -1282,6 +1383,39 @@ impl Gen {
                                 init: self.holes.len() - 2,
                                 h: self.holes.len() - 1,
                                 minus,
+                            })
+                        }
+                        Err(why) => {
+                            self.inc_why = Some(format!("`{name}`: {why}"));
+                            None
+                        }
+                    }
+                }
+                ExprKind::Method(recv, m, args)
+                    if m == "fold"
+                        && args.len() == 2
+                        && t == "Int"
+                        && extreme(&args[1]).is_some() =>
+                {
+                    let (h, max) = extreme(&args[1]).expect("extreme");
+                    // The values of `h`, a map that follows the list.
+                    let mapped = Expr {
+                        kind: ExprKind::Method(recv.clone(), "map".into(), vec![h]),
+                        span: v.span,
+                    };
+                    match self.follow(&mapped, &mut plan, &mut items) {
+                        Ok((src, _)) => {
+                            plan.params |= self.reads(&args[0], &[]) | self.reads(&args[1], &[]);
+                            self.holes.push(args[0].clone());
+                            plan.slots
+                                .push((format!("ayu_sorted_{name}"), "html.Sorted[Int]".into()));
+                            plan.slots
+                                .push((format!("ayu_t_{name}"), "Array[Int]".into()));
+                            plan.slots.push((name.clone(), "Int".into()));
+                            Some(LetKind::Extreme {
+                                src,
+                                init: self.holes.len() - 1,
+                                max,
                             })
                         }
                         Err(why) => {
@@ -1661,6 +1795,26 @@ impl Gen {
                         src.delta()
                     ));
                 }
+                LetKind::Extreme { src, init, max } => {
+                    // The values in order, the greatest first for a max.
+                    let cmp = if *max {
+                        "fn(ayu_p: Int, ayu_q: Int) -> Int { if ayu_p > ayu_q { -1 } else if ayu_p < ayu_q { 1 } else { 0 } }"
+                    } else {
+                        "fn(ayu_p: Int, ayu_q: Int) -> Int { if ayu_p < ayu_q { -1 } else if ayu_p > ayu_q { 1 } else { 0 } }"
+                    };
+                    let better = if *max { ">" } else { "<" };
+                    let value = format!(
+                        "let {name} = match ayu_t_{name}.get(0) {{\n Some(ayu_v) => if ayu_v {better} ayu_hole({init}) {{ ayu_v }} else {{ ayu_hole({init}) }}\n None => ayu_hole({init})\n }}\n "
+                    );
+                    make.push_str(&format!(
+                        "let ayu_sorted_{name} = html.s_lazy({l})\n let ayu_t_{name} = html.top_k({l}, 1, {cmp})\n {value}",
+                        l = list(src)
+                    ));
+                    step.push_str(&format!(
+                        "let (ayu_sorted_{name}, ayu_t_{name}) = match html.d_top(ayu_o_ayu_sorted_{name}, ayu_o_ayu_t_{name}, {}, {cmp}, 1) {{\n Some(ayu_s) => ayu_s\n None => return ayu_env_make({st})\n }}\n {value}",
+                        src.delta()
+                    ));
+                }
                 LetKind::Other { hole } => {
                     make.push_str(&format!("let {name} = ayu_hole({hole})\n "));
                     step.push_str(&format!("let {name} = ayu_hole({hole})\n "));
@@ -1679,18 +1833,20 @@ impl Gen {
                     vec![n.clone()]
                 }
                 LetKind::TopK { .. } => vec![format!("ayu_sorted_{n}"), n.clone()],
+                LetKind::Extreme { .. } => vec![format!("ayu_sorted_{n}"), format!("ayu_t_{n}")],
                 LetKind::Any { .. } => vec![format!("ayu_c_{n}")],
                 LetKind::Other { .. } => vec![],
             })
             .collect();
-        let mut old = "ayu_o_state".to_string();
+        let mut olds = vec!["ayu_o_state".to_string()];
         for (n, _) in &plan.slots {
-            if kept.contains(n) {
-                old = format!("({old}, ayu_o_{n})");
+            olds.push(if kept.contains(n) {
+                format!("ayu_o_{n}")
             } else {
-                old = format!("({old}, _)");
-            }
+                "_".into()
+            });
         }
+        let old = balanced(&olds);
         let mut diffs = String::new();
         for (k, f) in plan.sources.iter().enumerate() {
             let name = field(*f);
@@ -2403,6 +2559,10 @@ fn derive(
                     LetKind::Map { .. } => Some(format!("`{n}` (map, kept as its count)")),
                     LetKind::SumBy { .. } => Some(format!("`{n}` (sum_by)")),
                     LetKind::Sum { .. } => Some(format!("`{n}` (fold, a sum)")),
+                    LetKind::Extreme { max, .. } => Some(format!(
+                        "`{n}` (fold, a {})",
+                        if *max { "max" } else { "min" }
+                    )),
                     LetKind::TopK { .. } => Some(format!("`{n}` (sort_by, take)")),
                     LetKind::Any { all, .. } => Some(format!(
                         "`{n}` ({}, kept as a count)",
@@ -2420,6 +2580,8 @@ fn derive(
                     LetKind::Map { .. } => "map",
                     LetKind::SumBy { .. } => "sum_by",
                     LetKind::Sum { .. } => "fold, a sum",
+                    LetKind::Extreme { max: true, .. } => "fold, a max",
+                    LetKind::Extreme { .. } => "fold, a min",
                     LetKind::TopK { .. } => "sort_by, take",
                     LetKind::Any { all: true, .. } => "all",
                     LetKind::Any { .. } => "any",

@@ -37,7 +37,7 @@ for (const impl of impls) {
     if (k === 0) console.error(`${impl}: load ${loadMs.toFixed(1)} ms`);
     await sleep(50);
     for (let s = 0; s < steps.length; s++) {
-      const [script, total, shown] = await ev(`(() => {
+      const [script, total, shown] = await ev(`(async () => {
         const step = ${JSON.stringify(steps[s])};
         const q = document.querySelector("#q");
         let t0, t1;
@@ -50,6 +50,8 @@ for (const impl of impls) {
           q.dispatchEvent(new Event("input", { bubbles: true }));
           t1 = performance.now();
         }
+        await Promise.resolve();
+        t1 = performance.now();
         document.body.offsetHeight;
         const t2 = performance.now();
         return [t1 - t0, t2 - t0, document.querySelector("#count").textContent + "|" + [...document.querySelectorAll("#totals td, #top tr:nth-child(-n+3) td, #top tr:last-child td")].map(x => x.textContent).join(",") + "|" + document.querySelectorAll("#top tr").length];

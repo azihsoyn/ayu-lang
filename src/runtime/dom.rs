@@ -30,5 +30,8 @@ pub(super) fn link<T: Data>(linker: &mut Linker<T>) -> Result<()> {
     linker
         .func_wrap(m, "emit", |_: i32, _: i32| {})
         .map_err(e)?;
+    linker
+        .func_wrap(m, "give", |_: i32, _: i32| {})
+        .map_err(e)?;
     Ok(())
 }

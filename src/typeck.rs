@@ -170,6 +170,10 @@ pub enum Builtin {
     /// `dom_emit(kind, text)`: hands the page's host what the app asks of it
     /// (`"out"`, as JSON), or why what it sent was refused (`"refused"`).
     DomEmit,
+    /// `dom_give(text, bytes)`: hands the page's host bytes as they are,
+    /// with what to do with them (`"download\n<type>\n<name>"`: a file to
+    /// save).
+    DomGive,
     // `Clock`, `Random`, `Env` and `Fs` (SPEC §6.1). A builtin that makes a
     // string of any length leaves it with the host and returns its length;
     // `<cap>_take(n)` then makes the string. The prelude wraps them (as
@@ -368,7 +372,7 @@ pub const ERROR_CAP: u32 = 512;
 pub const READ_CAP: u32 = 4096;
 
 impl Builtin {
-    pub const ALL: [Builtin; 91] = [
+    pub const ALL: [Builtin; 92] = [
         Builtin::Print,
         Builtin::PrintStr,
         Builtin::Eprint,
@@ -408,6 +412,7 @@ impl Builtin {
         Builtin::DomValue,
         Builtin::DomTake,
         Builtin::DomEmit,
+        Builtin::DomGive,
         Builtin::ClockNow,
         Builtin::ClockMonotonic,
         Builtin::ClockSleep,
@@ -504,6 +509,7 @@ impl Builtin {
             Builtin::DomValue => "value",
             Builtin::DomTake => "take",
             Builtin::DomEmit => "emit",
+            Builtin::DomGive => "give",
             Builtin::ClockNow => "now",
             Builtin::ClockMonotonic => "monotonic",
             Builtin::ClockSleep => "sleep",
@@ -715,6 +721,7 @@ impl Builtin {
             Builtin::DomValue => "dom_value",
             Builtin::DomTake => "dom_take",
             Builtin::DomEmit => "dom_emit",
+            Builtin::DomGive => "dom_give",
             Builtin::ClockNow => "now_ns",
             Builtin::ClockMonotonic => "monotonic_ns",
             Builtin::ClockSleep => "sleep",
@@ -794,6 +801,7 @@ impl Builtin {
             Builtin::NetFailed | Builtin::NetError => Vec::new(),
             Builtin::DomOpen | Builtin::DomText => vec![Types::STRING],
             Builtin::DomAttr | Builtin::DomEmit => vec![Types::STRING, Types::STRING],
+            Builtin::DomGive => vec![Types::STRING, Types::BYTES],
             Builtin::DomOn => vec![Types::STRING, Types::INT],
             Builtin::DomClose | Builtin::DomCommit | Builtin::DomValue => Vec::new(),
             Builtin::ClockNow
@@ -871,6 +879,7 @@ impl Builtin {
             | Builtin::DomClose
             | Builtin::DomCommit
             | Builtin::DomEmit
+            | Builtin::DomGive
             | Builtin::ClockSleep => Types::UNIT,
             Builtin::ClockPassed => Types::BOOL,
             Builtin::ClockNow
@@ -970,7 +979,8 @@ impl Builtin {
             | Builtin::DomCommit
             | Builtin::DomValue
             | Builtin::DomTake
-            | Builtin::DomEmit => Effect::Dom,
+            | Builtin::DomEmit
+            | Builtin::DomGive => Effect::Dom,
             Builtin::ClockNow
             | Builtin::ClockMonotonic
             | Builtin::ClockSleep

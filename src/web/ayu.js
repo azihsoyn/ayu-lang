@@ -107,6 +107,10 @@ export async function run(source, options = {}) {
  * value)` handles an event as the page does, `app.send(message)` hands the
  * app what the JavaScript has to say, and `app.html()` describes the page
  * as HTML text. `onEmit(message, app)` gets what the app asks for.
+ * `app.pick(handler, files)` hands a file input's handler the files picked
+ * (each with `name`, `type` and `arrayBuffer()`), as the page does; and
+ * `onDownload(name, type, bytes)` gets a file the app hands the browser to
+ * save (`html.download`), saved by default.
  */
 export async function start(source, mount, options = {}) {
   const {
@@ -114,6 +118,7 @@ export async function start(source, mount, options = {}) {
     eprint = console.error,
     onFailure = (e) => console.error(e),
     onEmit = () => {},
+    onDownload = saveFile,
     fetch: fetchFn = (...a) => globalThis.fetch(...a),
     EventSource: Source = globalThis.EventSource,
     kept,
@@ -138,8 +143,14 @@ export async function start(source, mount, options = {}) {
     const emitted = view.emitted;
     view.emitted = [];
     let refused = null;
-    for (const [kind, text] of emitted) {
+    for (const [kind, text, bytes] of emitted) {
       if (kind === "out") onEmit(JSON.parse(text), app);
+      else if (kind === "give") {
+        // "download\n<type>\n<name>": the name last, as it may hold anything.
+        const [, type] = text.split("\n", 2);
+        const name = text.slice(text.indexOf("\n", text.indexOf("\n") + 1) + 1);
+        onDownload(name, type, bytes);
+      }
       else if (kind === "after") {
         // A timer: its number, and its milliseconds. Handler -2 hands the
         // number back when it runs out.
@@ -290,6 +301,21 @@ export async function start(source, mount, options = {}) {
       onFailure(e);
     }
   };
+  // The files picked in a file input (`onfile`), each read whole and handed
+  // to its handler in order: how many bytes, its type and its name, a line
+  // each, the name last; the module takes the bytes (`dom_take`).
+  view.pick = async (handler, files) => {
+    for (const file of files) {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      view.bytes = bytes;
+      try {
+        view.dispatch(handler, `${bytes.length}\n${file.type ?? ""}\n${file.name ?? ""}`);
+      } finally {
+        view.bytes = new Uint8Array(0);
+      }
+    }
+  };
+  app.pick = view.pick;
   // A state kept across a reload (`ayu dev`): handler -4 goes on from it, if
   // the app keeps its state and the text still reads as its type.
   if (typeof kept === "string") app.dispatch(-4, kept);
@@ -420,6 +446,15 @@ export function hostImports(print = console.log, view = null, eprint = console.e
       emit: (kind, text) => {
         if (view) view.emitted?.push([str(kind), str(text)]);
       },
+      // Bytes as they are, copied out (a `Bytes`: its length at offset 0,
+      // the bytes from 8), with what to do with them: "download\n<type>\n
+      // <name>", a file to save.
+      give: (text, ptr) => {
+        if (!view) return;
+        const len = new DataView(host.memory.buffer).getUint32(ptr, true);
+        const bytes = new Uint8Array(host.memory.buffer, ptr + 8, len).slice();
+        view.emitted?.push(["give", str(text), bytes]);
+      },
       // The value's length in bytes; written only if it fits in `cap`, or
       // the program asks again with room for all of it.
       value: (buf, cap) => {
@@ -427,7 +462,8 @@ export function hostImports(print = console.log, view = null, eprint = console.e
         if (bytes.length <= cap) new Uint8Array(host.memory.buffer, buf, bytes.length).set(bytes);
         return bytes.length;
       },
-      // The bytes of a call's answer (handler -7), copied as they are.
+      // The bytes of a call's answer (handler -7) or of a file picked,
+      // copied as they are.
       take: (buf, n) => {
         new Uint8Array(host.memory.buffer, buf, n).set(view.bytes.subarray(0, n));
       },
@@ -670,6 +706,11 @@ function listen(node, events, view) {
     state.listening.add(kind);
     node.addEventListener(kind, (e) => {
       const now = node.__ayu.events;
+      // A file input's files are read before its handler gets them.
+      if (kind === "change" && now["change:files"] !== undefined) {
+        view.pick(now["change:files"], [...(e.target?.files ?? [])]);
+        return;
+      }
       const handler = kind === "keydown" ? now[`keydown:${e.key}`] : now[kind];
       if (handler === undefined) return;
       if (kind === "submit") e.preventDefault();
@@ -687,6 +728,20 @@ function listen(node, events, view) {
       view.dispatch(handler, value);
     });
   }
+}
+
+/**
+ * Saves `bytes` as a file named `name` in a browser (`html.download`): a link
+ * to them, clicked. Outside a browser there is nowhere to save it.
+ */
+function saveFile(name, type, bytes) {
+  if (typeof document === "undefined") return;
+  const url = URL.createObjectURL(new Blob([bytes], { type: type || "application/octet-stream" }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url));
 }
 
 /** A page description as HTML text, for tests and debugging. */

@@ -25,6 +25,16 @@ fn show() -> bool {
     std::env::var_os("AYU_SHOW_UPDATES").is_some()
 }
 
+/// What the last build said of its derived page, as JSON (`updates.json`
+/// beside a page built for the web).
+static LAST: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// What the last build said of its derived page, as JSON, if it derived
+/// one or tried to.
+pub fn last_report() -> Option<String> {
+    LAST.lock().unwrap_or_else(|e| e.into_inner()).take()
+}
+
 /// Adds the derived page to the app `main` returns, if it can.
 pub fn add(items: &mut Vec<Item>) {
     let derived = match derive(items, true) {
@@ -38,7 +48,8 @@ pub fn add(items: &mut Vec<Item>) {
         other => other,
     };
     match derived {
-        Ok((generated, main_at, report)) => {
+        Ok((generated, main_at, report, json)) => {
+            *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some(json);
             for line in report {
                 eprintln!("updates: {line}");
             }
@@ -49,6 +60,10 @@ pub fn add(items: &mut Vec<Item>) {
             items.extend(generated);
         }
         Err(why) => {
+            *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some(format!(
+                "{{\n  \"derived\": false,\n  \"why_not\": {}\n}}\n",
+                json_str(&strip_ticks(&why))
+            ));
             eprintln!("updates: the page is not derived (view runs for every message): {why}");
         }
     }
@@ -1016,6 +1031,57 @@ fn whole_all(e: &mut Expr, defs: &[(String, Expr)]) {
     for c in children_mut(e) {
         whole_all(c, defs);
     }
+}
+
+/// What a build says of the derived page, for `updates.json`: each let of
+/// `view`, how it is worked out; and each message, what it works out again.
+#[derive(Default)]
+struct Facts {
+    derived: bool,
+    why: Option<String>,
+    lets: Vec<String>,
+    page_whole: Vec<String>,
+    messages: Vec<String>,
+}
+
+impl Facts {
+    fn json(&self) -> String {
+        format!(
+            "{{\n  \"derived\": true,\n  \"lets_follow\": {},\n  \"why_not\": {},\n  \"lets\": [\n    {}\n  ],\n  \"page_reads_whole\": [{}],\n  \"messages\": [\n    {}\n  ]\n}}\n",
+            self.derived,
+            self.why
+                .as_deref()
+                .map_or("null".into(), |w| json_str(&strip_ticks(w))),
+            self.lets.join(",\n    "),
+            self.page_whole
+                .iter()
+                .map(|n| json_str(n))
+                .collect::<Vec<_>>()
+                .join(", "),
+            self.messages.join(",\n    ")
+        )
+    }
+}
+
+/// `s` as a JSON string.
+fn json_str(s: &str) -> String {
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// A report's words without the backticks of code, for JSON.
+fn strip_ticks(s: &str) -> String {
+    s.replace('`', "")
 }
 
 /// What a let does, as a report says it: the method it ends in.
@@ -2002,7 +2068,10 @@ fn hinted_in(
 
 /// The items to add, and where `main` is; why not, where the app is not of a
 /// shape this knows.
-fn derive(items: &[Item], allow_inc: bool) -> Result<(Vec<Item>, usize, Vec<String>), String> {
+fn derive(
+    items: &[Item],
+    allow_inc: bool,
+) -> Result<(Vec<Item>, usize, Vec<String>, String), String> {
     let main_at = items
         .iter()
         .position(|i| matches!(i, Item::Fn(f) if f.name == "main" && f.owner.is_none()))
@@ -2205,6 +2274,7 @@ fn derive(items: &[Item], allow_inc: bool) -> Result<(Vec<Item>, usize, Vec<Stri
     // What a build says of it (stage two of the delta IR): which lets
     // follow which list, and for each message what is worked out again.
     let mut report = Vec::new();
+    let mut facts = Facts::default();
     let names = |bits: u64| -> String {
         g.fields
             .iter()
@@ -2232,6 +2302,41 @@ fn derive(items: &[Item], allow_inc: bool) -> Result<(Vec<Item>, usize, Vec<Stri
                     LetKind::Other { .. } => None,
                 })
                 .collect();
+            for (n, k) in &p.kinds {
+                if n.starts_with("ayu_") {
+                    continue;
+                }
+                let shape = match k {
+                    LetKind::Filter { .. } => "filter",
+                    LetKind::Map { .. } => "map",
+                    LetKind::SumBy { .. } => "sum_by",
+                    LetKind::TopK { .. } => "sort_by, take",
+                    LetKind::Any { all: true, .. } => "all",
+                    LetKind::Any { .. } => "any",
+                    LetKind::Other { .. } => {
+                        let why = p.whole.iter().find(|(w, _)| w == n).map(|(_, y)| y.clone());
+                        facts.lets.push(match why {
+                            Some(why) => format!(
+                                "{{\"name\": {}, \"worked_out\": \"whole\", \"cost\": \"O(n)\", \"why\": {}}}",
+                                json_str(n),
+                                json_str(&strip_ticks(&why))
+                            ),
+                            None => format!(
+                                "{{\"name\": {}, \"worked_out\": \"again\", \"why\": \"made of what is not a followed list\"}}",
+                                json_str(n)
+                            ),
+                        });
+                        continue;
+                    }
+                };
+                facts.lets.push(format!(
+                    "{{\"name\": {}, \"worked_out\": \"by its changes\", \"as\": {}}}",
+                    json_str(n),
+                    json_str(shape)
+                ));
+            }
+            facts.page_whole = p.page_whole.clone();
+            facts.derived = true;
             report.push(format!(
                 "view's lets {} follow {} by its changes",
                 follow.join(", "),
@@ -2254,18 +2359,40 @@ fn derive(items: &[Item], allow_inc: bool) -> Result<(Vec<Item>, usize, Vec<Stri
             for (a, m) in arms.iter().zip(&masks) {
                 let label = arm_label(&a.pat);
                 let line = if m & p.params != 0 {
+                    facts.messages.push(format!(
+                        "{{\"message\": {}, \"lets\": \"whole\", \"why\": {}}}",
+                        json_str(&label),
+                        json_str(&format!(
+                            "changes {}, which the lets read",
+                            strip_ticks(&names(m & p.params))
+                        ))
+                    ));
                     format!(
                         "{label}: changes {}, which the lets read: they are worked out again whole",
                         names(m & p.params)
                     )
                 } else {
                     let kinds = hint_kinds(&a.body, &ustate.name, &lists, !commands);
+                    let mut lists_json = Vec::new();
                     let parts: Vec<String> = lists
                         .iter()
                         .zip(&p.sources)
                         .zip(kinds)
                         .filter(|((_, f), _)| m & (1 << **f) != 0)
                         .map(|((l, _), k)| {
+                            let (how, cost) = if k.contains("other") {
+                                ("compared".to_string(), "O(n)")
+                            } else if k.contains("new") {
+                                ("made anew".to_string(), "O(n)")
+                            } else {
+                                let ks: Vec<&str> = k.iter().copied().filter(|k| *k != "kept").collect();
+                                (ks.join(" or "), "O(change)")
+                            };
+                            lists_json.push(format!(
+                                "{{\"list\": {}, \"by\": {}, \"cost\": \"{cost}\"}}",
+                                json_str(l),
+                                json_str(&how)
+                            ));
                             if k.contains("other") {
                                 format!("`{l}` is compared with what it was (worked out again whole past a quarter of it)")
                             } else if k.contains("new") {
@@ -2276,22 +2403,50 @@ fn derive(items: &[Item], allow_inc: bool) -> Result<(Vec<Item>, usize, Vec<Stri
                             }
                         })
                         .collect();
-                    if parts.is_empty() {
-                        format!("{label}: the lets stay as they are")
+                    // The lets worked out whole are, for this message too.
+                    let whole: Vec<String> = p.whole.iter().map(|(n, _)| n.clone()).collect();
+                    facts.messages.push(format!(
+                        "{{\"message\": {}, \"lets\": \"follow\", \"lists\": [{}], \"worked_out_whole\": [{}]}}",
+                        json_str(&label),
+                        lists_json.join(", "),
+                        whole.iter().map(|n| json_str(n)).collect::<Vec<_>>().join(", ")
+                    ));
+                    let also = if whole.is_empty() {
+                        String::new()
                     } else {
-                        format!("{label}: {}", parts.join("; "))
+                        format!(
+                            "; {} worked out whole (O(n))",
+                            whole
+                                .iter()
+                                .map(|n| format!("`{n}`"))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        )
+                    };
+                    if parts.is_empty() && whole.is_empty() {
+                        format!("{label}: the lets stay as they are")
+                    } else if parts.is_empty() {
+                        format!("{label}: the lets that follow stay as they are{also}")
+                    } else {
+                        format!("{label}: {}{also}", parts.join("; "))
                     }
                 };
                 report.push(line);
             }
         }
         None if g.let_types.is_some() && !g.lets.is_empty() => {
+            facts.why = Some(
+                g.inc_why
+                    .clone()
+                    .unwrap_or("none is a filter of a list of the state".into()),
+            );
             report.push(match &g.inc_why {
                 Some(why) => format!("view's lets are worked out whole once for every message: {why}"),
                 None => "view's lets are worked out whole once for every message (none is a filter of a list of the state)".into(),
             });
         }
         None if !g.lets.is_empty() => {
+            facts.why = Some("a let of view has no type written or known".into());
             report.push("view's lets are worked out again in each part that reads them (give each a type to work them out once)".into());
         }
         None => {}
@@ -2379,7 +2534,7 @@ fn derive(items: &[Item], allow_inc: bool) -> Result<(Vec<Item>, usize, Vec<Stri
             };
         }
     }
-    Ok((out, main_at, report))
+    Ok((out, main_at, report, facts.json()))
 }
 
 /// The elements std/html has a function for, `html.div(attrs, children)`.

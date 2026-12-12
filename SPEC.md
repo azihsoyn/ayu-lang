@@ -3821,7 +3821,9 @@ Ordinary builds do not include the shim and pay nothing for it.
     trees are not spread among other threads' in the same lines of the CPU's cache, and
     one that does little holds little (binary-trees of the Benchmarks Game, 4 threads:
     34 s to 10.4 s). New memory comes to a task in chunks of its own, which it cuts its
-    objects from, 2 KB at first and twice the last one up to 64 KB, for the same reason. A thread that finds it held sleeps
+    objects from, 2 KB at first and twice the last one up to 64 KB, for the same reason.
+    A task that ends gives what it kept because it was busy (its grown batches, the rest of
+    a chunk after its first) back to the shared lists, so a cache no task uses holds little. A thread that finds it held sleeps
     (`memory.atomic.wait32`) until it is freed, since a host may have stopped the thread
     that holds it; it is held only inside the allocator, which never blocks, so the
     deterministic scheduler never switches threads while it is held. A task that ends

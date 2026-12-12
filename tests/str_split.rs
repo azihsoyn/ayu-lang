@@ -136,3 +136,72 @@ fn splitting_keeps_no_memory() {
     assert!(small != large);
     assert_eq!(pages_small, pages_large, "memory grew with the rounds");
 }
+
+/// The instructions of the function named `func`.
+fn body_of<'a>(w: &'a [u8], func: &str) -> Vec<wasmparser::Operator<'a>> {
+    use wasmparser::{Name, NameSectionReader, Parser, Payload};
+    let mut names = std::collections::HashMap::new();
+    let mut bodies = Vec::new();
+    let mut imported = 0;
+    for payload in Parser::new(0).parse_all(w) {
+        match payload.unwrap() {
+            Payload::ImportSection(r) => {
+                imported = r
+                    .into_imports()
+                    .filter(|i| matches!(i.as_ref().unwrap().ty, wasmparser::TypeRef::Func(_)))
+                    .count() as u32;
+            }
+            Payload::CodeSectionEntry(body) => {
+                let ops = body.get_operators_reader().unwrap();
+                bodies.push(ops.into_iter().map(|o| o.unwrap()).collect::<Vec<_>>());
+            }
+            Payload::CustomSection(c) if c.name() == "name" => {
+                let r = NameSectionReader::new(wasmparser::BinaryReader::new(
+                    c.data(),
+                    c.data_offset(),
+                ));
+                for n in r {
+                    if let Name::Function(map) = n.unwrap() {
+                        for naming in map {
+                            let naming = naming.unwrap();
+                            names.insert(naming.name.to_string(), naming.index);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    bodies.swap_remove((names[func] - imported) as usize)
+}
+
+/// A part shorter than 32 bytes (a part of a path, a field of CSV) is
+/// copied by the module's own code, as `+` and `substring` do: `memory.copy`
+/// is a call into the engine, which costs more than so few bytes. So every
+/// `memory.copy` of `split` is inside the `if` of a length of 32 or more.
+#[test]
+fn a_short_part_is_copied_without_memory_copy() {
+    use wasmparser::Operator;
+    let wasm = module(false);
+    let ops = body_of(&wasm, "ayu.str_split");
+    let mut copies = 0;
+    for (at, op) in ops.iter().enumerate() {
+        if !matches!(op, Operator::MemoryCopy { .. }) {
+            continue;
+        }
+        copies += 1;
+        let opened = ops[..at]
+            .iter()
+            .rposition(|o| matches!(o, Operator::If { .. }))
+            .expect("an if before the copy");
+        assert!(
+            matches!(
+                &ops[opened - 2..opened],
+                [Operator::I32Const { value: 32 }, Operator::I32GeU]
+            ),
+            "a memory.copy not behind the length of 32: {:?}",
+            &ops[opened.saturating_sub(4)..=opened]
+        );
+    }
+    assert!(copies > 0, "split copies its parts");
+}

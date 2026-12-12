@@ -11299,6 +11299,7 @@ fn str_split_function(alloc: u32, drop_str: Option<u32>) -> Function {
     let to = l.i32();
     let part = l.i32();
     let seps = l.add(ValType::V128);
+    let copy = [l.i32(), l.i32(), l.i32(), l.i32()];
     let mut f = l.function();
     let mut s = f.instructions();
     s.local_get(text).i32_load(mem(STR_LEN, 2)).local_set(len);
@@ -11392,7 +11393,8 @@ fn str_split_function(alloc: u32, drop_str: Option<u32>) -> Function {
             .i32_add()
             .i32_const(STR_BYTES as i32)
             .i32_add();
-        s.local_get(to).local_get(from).i32_sub().memory_copy(0, 0);
+        s.local_get(to).local_get(from).i32_sub();
+        copy_bytes(s, copy);
         s.local_get(slot).local_get(part).i32_store(mem(0, 2));
         s.local_get(slot).i32_const(8).i32_add().local_set(slot);
         s.local_get(to).i32_const(1).i32_add().local_set(from);

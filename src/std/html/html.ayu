@@ -1534,7 +1534,7 @@ fn shape_of[E, M](site: String, tag: String, addressed: Bool, statics: Array[(St
 // whether an element's `x` is the field's old or new value; `join_key`, when
 // that `x` is the loop's key, the key the field's value makes, so the
 // elements are found by what the loop keeps.
-pub fn d_each[E, T, M](site: Int, hint_at: Int, list_reads: Int, items: Int, item: Int, equal: Option[fn(T, T) -> Bool], join_bits: Int, touched: Option[fn(E, E, T) -> Bool], join_key: Option[fn(E) -> String], list: fn(E) -> Array[T], key_of_item: Option[fn((E, T)) -> String], body: Part[(E, T), M]) -> Part[E, M] {
+pub fn d_each[E, T, M](site: Int, hint_at: Int, list_reads: Int, items: Int, item: Int, equal: Option[fn(T, T) -> Bool], join_bits: Int, touched: Option[fn(E, E, T) -> Bool], join_key: Option[fn(E) -> String], let_hint: Option[fn(E) -> Array[Int]], list: fn(E) -> Array[T], key_of_item: Option[fn((E, T)) -> String], body: Part[(E, T), M]) -> Part[E, M] {
   // Without a key, an element is known by where it is.
   let keyed = key_of_item.is_some()
   let key = match key_of_item {
@@ -1611,7 +1611,11 @@ pub fn d_each[E, T, M](site: Int, hint_at: Int, list_reads: Int, items: Int, ite
       let fix = body.patch
       // What `update` said it did: elements set in place, each keeping its
       // key, change only themselves.
-      let h = hint_of(memo, hint_at)
+      // Or, for a list the environment keeps, what it says the step did.
+      let h = match let_hint {
+        Some(f) => f(e1)
+        None => hint_of(memo, hint_at)
+      }
       let set = if h.get(0) == Some(1) && olds.len() == news.len() && changed.bit_and(body_reads.bit_and(items.bit_or(list_reads).bit_or(item).bit_not())) == 0 {
         set_places(h, news.len())
       } else {
@@ -1649,108 +1653,193 @@ pub fn d_each[E, T, M](site: Int, hint_at: Int, list_reads: Int, items: Int, ite
             ks
           }
         }
+        // `[5, op, p, ...]`: the elements put in, taken out or set, in
+        // order; the others' keys are the old ones, and only the elements
+        // put in or set (`fresh`) may have changed.
+        // `old_place`: the old place of each, -1 for one put in; `gone`:
+        // the keys of those taken out.
         var keys: Array[String] = []
-        for x in news {
-          keys = keys.push(key_at(e1, x, keys.len()))
+        var fresh: Array[Bool] = []
+        var old_place: Array[Int] = []
+        var gone: Array[String] = []
+        if h.get(0) == Some(5) && keyed && memo.get(here).is_some() {
+          var ks = old_keys
+          var fr: Array[Bool] = []
+          var og: Array[Int] = []
+          for _ in ks {
+            fr = fr.push(false)
+            og = og.push(og.len())
+          }
+          var out: Array[String] = []
+          var good = true
+          var k = 1
+          while good && k + 1 < h.len() {
+            let (op, p) = (h.at(k), h.at(k + 1))
+            if op == 0 && p >= 0 && p < ks.len() {
+              fr = fr.set(p, true)
+            } else if op == 1 && p >= 0 && p <= ks.len() {
+              ks = insert_at(ks, p, "")
+              fr = insert_at(fr, p, true)
+              og = insert_at(og, p, 0 - 1)
+            } else if op == 2 && p >= 0 && p < ks.len() {
+              if og.at(p) >= 0 {
+                out = out.push(old_keys.at(og.at(p)))
+              }
+              ks = remove_at(ks, p)
+              fr = remove_at(fr, p)
+              og = remove_at(og, p)
+            } else {
+              good = false
+            }
+            k = k + 2
+          }
+          if good && ks.len() == news.len() {
+            var j = 0
+            for f in fr {
+              if f {
+                let key = key_at(e1, news.at(j), j)
+                ks = ks.set(j, key)
+                // Set to an element of another key: the old one goes, and
+                // this one comes.
+                let o = og.at(j)
+                if o >= 0 && old_keys.at(o) != key {
+                  out = out.push(old_keys.at(o))
+                  og = og.set(j, 0 - 1)
+                }
+              }
+              j = j + 1
+            }
+            keys = ks
+            fresh = fr
+            old_place = og
+            gone = out
+          }
+        }
+        if fresh.len() != news.len() || news.len() == 0 {
+          keys = []
+          fresh = []
+          for x in news {
+            keys = keys.push(key_at(e1, x, keys.len()))
+          }
         }
         let n0 = old_keys.len()
         let n1 = keys.len()
-        // The keys alike at the start and at the end stay where they are.
-        var pre = 0
-        while pre < n0 && pre < n1 && old_keys.get(pre) == keys.get(pre) {
-          pre = pre + 1
-        }
-        var suf = 0
-        while suf < n0 - pre && suf < n1 - pre && old_keys.get(n0 - 1 - suf) == keys.get(n1 - 1 - suf) {
-          suf = suf + 1
-        }
-        // `from`: the old place of each new element, -1 for a new one;
-        // `moving`: the places of those to move, the new ones among them.
-        var from: Array[Int] = []
-        var j = 0
-        while j < n1 {
-          from = from.push(if j < pre { j } else if j >= n1 - suf { j - n1 + n0 } else { -1 })
-          j = j + 1
-        }
-        var moving: Array[Bool] = []
-        for _ in keys {
-          moving = moving.push(false)
-        }
-        var removed: Array[String] = []
-        // Of the same length, most elements in place: those not are the
-        // ones to look at (a swap: two).
-        var differ: Array[Int] = []
-        if n0 == n1 {
-          var d = pre
-          while d < n1 - suf && differ.len() <= 32 {
-            if old_keys.get(d) != keys.get(d) {
-              differ = differ.push(d)
-            } else {
-              from = from.set(d, d)
+        // With what the step did, the old place of each and those gone are
+        // known: the keys need not be compared.
+        let direct = old_place.len() == news.len() && news.len() > 0
+        let (pre, from, moving, removed, look_n) = if direct {
+          var moving: Array[Bool] = []
+          var looked = 0
+          for o in old_place {
+            moving = moving.push(o < 0)
+            if o < 0 {
+              looked = looked + 1
             }
-            d = d + 1
           }
-        }
-        let few = n0 == n1 && differ.len() <= 32
-        let look: Array[Int] = if few {
-          differ
+          var pre = 0
+          while pre < n0 && pre < n1 && old_place.at(pre) == pre {
+            pre = pre + 1
+          }
+          (pre, old_place, moving, gone, looked)
         } else {
-          var all: Array[Int] = []
-          var d = pre
-          while d < n1 - suf {
-            all = all.push(d)
-            d = d + 1
+          // The keys alike at the start and at the end stay where they are.
+          var pre = 0
+          while pre < n0 && pre < n1 && old_keys.get(pre) == keys.get(pre) {
+            pre = pre + 1
           }
-          all
-        }
-        let old_look: Array[Int] = if few {
-          differ
-        } else {
-          var all: Array[Int] = []
-          var d = pre
-          while d < n0 - suf {
-            all = all.push(d)
-            d = d + 1
+          var suf = 0
+          while suf < n0 - pre && suf < n1 - pre && old_keys.get(n0 - 1 - suf) == keys.get(n1 - 1 - suf) {
+            suf = suf + 1
           }
-          all
-        }
-        var old_at: Map[String, Int] = Map.new()
-        for o in old_look {
-          old_at = old_at.insert(old_keys.get(o).unwrap_or(""), o)
-        }
-        var new_at: Map[String, Int] = Map.new()
-        for d in look {
-          let k = keys.get(d).unwrap_or("")
-          new_at = new_at.insert(k, d)
-          from = from.set(d, old_at.get(k).unwrap_or(-1))
-        }
-        for o in old_look {
-          let k = old_keys.get(o).unwrap_or("")
-          if !new_at.contains(k) {
-            removed = removed.push(k)
+          // `from`: the old place of each new element, -1 for a new one;
+          // `moving`: the places of those to move, the new ones among them.
+          var from: Array[Int] = []
+          var j = 0
+          while j < n1 {
+            from = from.push(if j < pre { j } else if j >= n1 - suf { j - n1 + n0 } else { -1 })
+            j = j + 1
           }
-        }
-        if few {
-          // Each element looked at moves.
+          var moving: Array[Bool] = []
+          for _ in keys {
+            moving = moving.push(false)
+          }
+          var removed: Array[String] = []
+          // Of the same length, most elements in place: those not are the
+          // ones to look at (a swap: two).
+          var differ: Array[Int] = []
+          if n0 == n1 {
+            var d = pre
+            while d < n1 - suf && differ.len() <= 32 {
+              if old_keys.get(d) != keys.get(d) {
+                differ = differ.push(d)
+              } else {
+                from = from.set(d, d)
+              }
+              d = d + 1
+            }
+          }
+          let few = n0 == n1 && differ.len() <= 32
+          let look: Array[Int] = if few {
+            differ
+          } else {
+            var all: Array[Int] = []
+            var d = pre
+            while d < n1 - suf {
+              all = all.push(d)
+              d = d + 1
+            }
+            all
+          }
+          let old_look: Array[Int] = if few {
+            differ
+          } else {
+            var all: Array[Int] = []
+            var d = pre
+            while d < n0 - suf {
+              all = all.push(d)
+              d = d + 1
+            }
+            all
+          }
+          var old_at: Map[String, Int] = Map.new()
+          for o in old_look {
+            old_at = old_at.insert(old_keys.get(o).unwrap_or(""), o)
+          }
+          var new_at: Map[String, Int] = Map.new()
           for d in look {
-            moving = moving.set(d, true)
+            let k = keys.get(d).unwrap_or("")
+            new_at = new_at.insert(k, d)
+            from = from.set(d, old_at.get(k).unwrap_or(-1))
           }
-        } else {
-          // Those not in the longest run already in order move.
-          var mid: Array[Int] = []
-          for d in look {
-            mid = mid.push(from.get(d).unwrap_or(-1))
+          for o in old_look {
+            let k = old_keys.get(o).unwrap_or("")
+            if !new_at.contains(k) {
+              removed = removed.push(k)
+            }
           }
-          let stays = in_order(mid)
-          var m = 0
-          for d in look {
-            if !stays.get(m).unwrap_or(false) {
+          if few {
+            // Each element looked at moves.
+            for d in look {
               moving = moving.set(d, true)
             }
-            m = m + 1
+          } else {
+            // Those not in the longest run already in order move.
+            var mid: Array[Int] = []
+            for d in look {
+              mid = mid.push(from.get(d).unwrap_or(-1))
+            }
+            let stays = in_order(mid)
+            var m = 0
+            for d in look {
+              if !stays.get(m).unwrap_or(false) {
+                moving = moving.set(d, true)
+              }
+              m = m + 1
+            }
           }
+          (pre, from, moving, removed, look.len())
         }
-        let same = removed.len() == 0 && n0 == n1 && look.len() == 0
+        let same = removed.len() == 0 && n0 == n1 && look_n == 0
         var kept = false
         for o in from {
           if o >= 0 {
@@ -1842,9 +1931,13 @@ pub fn d_each[E, T, M](site: Int, hint_at: Int, list_reads: Int, items: Int, ite
             if o >= 0 {
               match olds.get(o) {
                 Some(old) => {
-                  let mask = match equal {
-                    Some(eq) => if inner != changed && eq(old, x) { changed } else { inner }
-                    None => inner
+                  let mask = if fresh.len() > 0 && !fresh.at(n) {
+                    changed
+                  } else {
+                    match equal {
+                      Some(eq) => if inner != changed && eq(old, x) { changed } else { inner }
+                      None => inner
+                    }
                   }
                   if mask.bit_and(body_reads) != 0 {
                     memo = fix((e0, old), (e1, x), mask, join_at(here, keys.get(n).unwrap_or("")), parent, memo)
@@ -2555,4 +2648,176 @@ fn paste[T](a: Array[T], i: Int, x: T) -> Array[T] {
     out = out.push(x)
   }
   out
+}
+
+// Which elements of a list a filter keeps, with how many it keeps before
+// each place (a Fenwick tree: `tree[i]` counts those in `(i - low(i), i]`,
+// counting from 1), so that a change at a place of the list is found in
+// the filtered list in O(log n).
+pub struct Flags {
+  on: Array[Bool]
+  tree: Array[Int]
+}
+
+fn low_bit(i: Int) -> Int = i.bit_and(0 - i)
+
+fn flags_of(on: Array[Bool]) -> Flags {
+  var tree: Array[Int] = [0]
+  for b in on {
+    tree = tree.push(if b { 1 } else { 0 })
+  }
+  var i = 1
+  while i < tree.len() {
+    let j = i + low_bit(i)
+    if j < tree.len() {
+      tree = tree.set(j, tree.at(j) + tree.at(i))
+    }
+    i = i + 1
+  }
+  Flags { on: on, tree: tree }
+}
+
+// How many are kept before place `i`.
+fn flags_before(f: Flags, i: Int) -> Int {
+  var s = 0
+  var k = i
+  while k > 0 {
+    s = s + f.tree.at(k)
+    k = k - low_bit(k)
+  }
+  s
+}
+
+fn flags_set(f: Flags, i: Int, b: Bool) -> Flags {
+  if f.on.at(i) == b {
+    return f
+  }
+  let by = if b { 1 } else { 0 - 1 }
+  var tree = f.tree
+  var k = i + 1
+  while k < tree.len() {
+    tree = tree.set(k, tree.at(k) + by)
+    k = k + low_bit(k)
+  }
+  Flags { on: f.on.set(i, b), tree: tree }
+}
+
+fn flags_push(f: Flags, b: Bool) -> Flags {
+  let n = f.on.len() + 1
+  let below = flags_before(f, n - 1) - flags_before(f, n - low_bit(n))
+  Flags { on: f.on.push(b), tree: f.tree.push(below + if b { 1 } else { 0 }) }
+}
+
+fn insert_at[T](a: Array[T], p: Int, x: T) -> Array[T] {
+  if p == a.len() {
+    return a.push(x)
+  }
+  var out: Array[T] = []
+  var k = 0
+  for y in a {
+    if k == p {
+      out = out.push(x)
+    }
+    out = out.push(y)
+    k = k + 1
+  }
+  out
+}
+
+fn remove_at[T](a: Array[T], p: Int) -> Array[T] {
+  var out: Array[T] = []
+  var k = 0
+  for y in a {
+    if k != p {
+      out = out.push(y)
+    }
+    k = k + 1
+  }
+  out
+}
+
+// `list.filter(keep)`, kept with which elements it keeps.
+pub fn pos_make[T, e](list: Array[T], keep: fn(T) -> Bool with e) -> (Array[T], Flags) with e {
+  var out: Array[T] = []
+  var on: Array[Bool] = []
+  for x in list {
+    let b = keep(x)
+    on = on.push(b)
+    if b {
+      out = out.push(x)
+    }
+  }
+  (out, flags_of(on))
+}
+
+// The filtered list after what `update` said it did to the list (the hint
+// `at`), and what that did to the filtered list, by place: `[0]` nothing,
+// `[1, p, ...]` set places `p` ..., `[5, op, p, op, p, ...]` in order,
+// each op 0 to set place `p`, 1 to put an element in at `p`, 2 to take
+// the one at `p` out. None when it must be worked out whole.
+pub fn pos_step[T, e](kept: Array[T], flags: Flags, old: Array[T], new: Array[T], changed: Bool, hints: Array[Array[Int]], at: Int, keep: fn(T) -> Bool with e) -> Option[(Array[T], Flags, Array[Int])] with e {
+  if !changed {
+    return Some((kept, flags, [0]))
+  }
+  let h = hints.get(at).unwrap_or([3])
+  let code = h.get(0).unwrap_or(3)
+  if code == 0 && old.len() == new.len() {
+    Some((kept, flags, [0]))
+  } else if code == 1 && old.len() == new.len() && h.len() - 1 <= old.len() / 4 + 64 && flags.on.len() == new.len() {
+    let set = set_places(h, new.len())
+    if set.len() == 0 && h.len() > 1 {
+      return None
+    }
+    var list = kept
+    var f = flags
+    var ops: Array[Int] = []
+    var only_sets = true
+    for i in set {
+      let x = new.at(i)
+      let (a, b) = (f.on.at(i), keep(x))
+      let p = flags_before(f, i)
+      if a && b {
+        list = list.set(p, x)
+        ops = ops.push(0).push(p)
+      } else if b {
+        list = insert_at(list, p, x)
+        ops = ops.push(1).push(p)
+        only_sets = false
+      } else if a {
+        list = remove_at(list, p)
+        ops = ops.push(2).push(p)
+        only_sets = false
+      }
+      f = flags_set(f, i, b)
+    }
+    let hint = if ops.len() == 0 {
+      [0]
+    } else if only_sets {
+      var places: Array[Int] = [1]
+      var k = 1
+      while k < ops.len() {
+        places = places.push(ops.at(k))
+        k = k + 2
+      }
+      places
+    } else {
+      var all: Array[Int] = [5]
+      for v in ops {
+        all = all.push(v)
+      }
+      all
+    }
+    Some((list, f, hint))
+  } else if code == 2 && new.len() == old.len() + 1 && flags.on.len() == old.len() {
+    let x = new.at(old.len())
+    let b = keep(x)
+    let f = flags_push(flags, b)
+    if b {
+      Some((kept.push(x), f, [5, 1, kept.len()]))
+    } else {
+      Some((kept, f, [0]))
+    }
+  } else {
+    None
+  }
 }

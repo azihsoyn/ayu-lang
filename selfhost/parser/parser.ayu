@@ -634,8 +634,8 @@ fn attributes(c: Cx, i: Int) -> Result[(List[Attribute], Int), ParseError] {
     if name == "experimental" {
       return fail(s, "`@experimental(...)` goes at the top of a file, before its imports")
     }
-    if name != "allow" && name != "arg" && name != "health" && name != "json" {
-      return fail(s, "unknown attribute '@${name}'; the attributes are @allow, @arg, @health and @json")
+    if name != "allow" && name != "arg" && name != "health" && name != "json" && name != "xml" {
+      return fail(s, "unknown attribute '@${name}'; the attributes are @allow, @arg, @health, @json and @xml")
     }
     j = expect(c, k0, "(", "'('")?
     var args: Array[AttrArg] = Array.new()
@@ -701,8 +701,8 @@ fn attributes(c: Cx, i: Int) -> Result[(List[Attribute], Int), ParseError] {
 enum Place {
   PFunction
   // A type, or a field or constructor of one: the type's name, and whether
-  // it derives `Json`.
-  PType(String, Bool)
+  // it derives `Json` and `Xml` (which read `@json` and `@xml`).
+  PType(String, Bool, Bool)
   PElsewhere
 }
 
@@ -710,7 +710,7 @@ fn check_places(attrs: List[Attribute], place: Place) -> Result[(), ParseError] 
   for a in attrs {
     let ok = match place {
       PFunction => a.name == "allow" || a.name == "health",
-      PType(_, json) => a.name == linear_attr() || a.name == opaque_attr() || a.name == "arg" || a.name == "json" && json,
+      PType(_, json, xml) => a.name == linear_attr() || a.name == opaque_attr() || a.name == "arg" || a.name == "json" && json || a.name == "xml" && xml,
       PElsewhere => false,
     }
     if !ok {
@@ -720,9 +720,14 @@ fn check_places(attrs: List[Attribute], place: Place) -> Result[(), ParseError] 
         fail(a.span, "`@health` goes before a function")
       } else if a.name == "arg" {
         fail(a.span, "`@arg` goes before a field of a type that derives Args")
+      } else if a.name == "xml" {
+        match place {
+          PType(name, _, _) => fail(a.span, "`@xml` is read by `derives Xml`, which '${name}' does not have"),
+          _ => fail(a.span, "`@xml` goes before a type that derives Xml, or one of its fields or constructors"),
+        }
       } else {
         match place {
-          PType(name, _) => fail(a.span, "`@json` is read by `derives Json`, which '${name}' does not have"),
+          PType(name, _, _) => fail(a.span, "`@json` is read by `derives Json`, which '${name}' does not have"),
           _ => fail(a.span, "`@json` goes before a type that derives Json, or one of its fields or constructors"),
         }
       }
@@ -742,9 +747,15 @@ fn given_arg(args: Array[AttrArg], name: String) -> Bool {
 }
 
 // Whether the type's `derives` clause has `Json`, or one of its two traits.
-fn derives_json(derived: List[Name]) -> Bool {
+fn derives_json(derived: List[Name]) -> Bool = derives_one(derived, "Json")
+
+// Whether the type's `derives` clause has `Xml`, or one of its two traits.
+fn derives_xml(derived: List[Name]) -> Bool = derives_one(derived, "Xml")
+
+// Whether the `derives` clause has `name`, `To<name>` or `From<name>`.
+fn derives_one(derived: List[Name], name: String) -> Bool {
   for d in derived {
-    if d.text == "Json" || d.text == "ToJson" || d.text == "FromJson" {
+    if d.text == name || d.text == "To${name}" || d.text == "From${name}" {
       return true
     }
   }
@@ -1372,7 +1383,7 @@ fn struct_decl(c: Cx, i: Int, public: Bool, attrs: List[Attribute]) -> Result[(S
     return derived_struct(c, k1 + 1, name, public, generics, attrs, s)
   }
   let (derived, k2) = derives(c, k1)?
-  let place = PType(name, derives_json(derived))
+  let place = PType(name, derives_json(derived), derives_xml(derived))
   check_places(attrs, place)?
   var j = skip_separators(c, expect(c, k2, "{", "'{'")?)
   var fields: Array[Field] = Array.new()
@@ -1521,7 +1532,7 @@ fn derived_struct(c: Cx, i: Int, name: String, public: Bool, generics: List[Stri
     }
     return unexpected(c, k, what)
   }
-  check_places(attrs, PType(name, derives_json(derived)))?
+  check_places(attrs, PType(name, derives_json(derived), derives_xml(derived)))?
   check_clause(derived, c.packages)?
   let d = StructDecl {
     name: name,
@@ -1619,7 +1630,7 @@ fn newtype_decl(c: Cx, i: Int, public: Bool, attrs: List[Attribute]) -> Result[(
   let k1 = expect(c, k0, "=", "'=' and the type it wraps")?
   let (base, k2) = ty(c, k1)?
   let (derived, k3) = derives(c, k2)?
-  check_places(attrs, PType(name, false))?
+  check_places(attrs, PType(name, derives_json(derived), derives_xml(derived)))?
   let all = concat(attrs, Cons(Attribute { name: newtype_attr(), args: Nil, span: s }, Nil))
   let variant = Variant { name: name, fields: Cons((None, base), Nil), attrs: Nil, span: ns }
   let d = EnumDecl {
@@ -1640,7 +1651,7 @@ fn enum_decl(c: Cx, i: Int, public: Bool, attrs: List[Attribute]) -> Result[(Enu
   let (name, k0) = upper(c, i + 1, "an enum name")?
   let (generics, k1) = type_params(c, k0)?
   let (derived, k2) = derives(c, k1)?
-  let place = PType(name, derives_json(derived))
+  let place = PType(name, derives_json(derived), derives_xml(derived))
   check_places(attrs, place)?
   var j = skip_separators(c, expect(c, k2, "{", "'{'")?)
   var variants: Array[Variant] = Array.new()

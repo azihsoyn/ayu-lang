@@ -610,7 +610,19 @@ fn attributes_are_checked_where_they_stand() {
     for (src, want) in [
         (
             "@deny(x)\nfn f() {}",
-            "1:1: unknown attribute '@deny'; the attributes are @allow, @arg, @health and @json",
+            "1:1: unknown attribute '@deny'; the attributes are @allow, @arg, @health, @json and @xml",
+        ),
+        (
+            "@xml(strict)\nfn f() {}",
+            "1:1: `@xml` goes before a type that derives Xml, or one of its fields or constructors",
+        ),
+        (
+            "struct P derives Eq {\n  @xml(attr)\n  x: Int\n}",
+            "2:3: `@xml` is read by `derives Xml`, which 'P' does not have",
+        ),
+        (
+            "@xml(name: \"p\") enum E { A }",
+            "1:1: `@xml` is read by `derives Xml`, which 'E' does not have",
         ),
         (
             "@arg(positional)\nfn f() {}",

@@ -1,7 +1,7 @@
 # The checks of std/json that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "cc11420165f91b2f"
+hash = "3b0e5893ed7d15b8"
 prelude = [
   "Array.eq",
   "BigInt.abs",
@@ -21,6 +21,7 @@ prelude = [
   "Duration.as_ns",
   "Duration.ns",
   "Duration.parse",
+  "Duration.s",
   "Float32.to_string",
   "Int.compare",
   "Int.eq",
@@ -48,6 +49,13 @@ prelude = [
   "Time.unix",
   "Time.unix_ms",
   "Tuple2.eq",
+  "Zone.find",
+  "Zone.name",
+  "Zone.offset_at",
+  "Zoned.date_time",
+  "Zoned.offset",
+  "Zoned.parse",
+  "Zoned.to_string",
   "array_contains",
   "array_filter",
   "array_find",
@@ -129,12 +137,24 @@ prelude = [
   "time_days_in_month",
   "time_digits_at",
   "time_floor_div",
+  "time_floor_mod",
   "time_fraction",
   "time_gcd",
   "time_is_digit",
   "time_pad",
   "time_parse_duration",
   "time_rfc3339",
+  "zone_fixed",
+  "zone_lookup",
+  "zone_offset",
+  "zone_offset_text",
+  "zone_parse_offset",
+  "zone_read",
+  "zone_rule_offset",
+  "zone_same",
+  "zone_signed",
+  "zone_varint",
+  "zone_when",
 ]
 proved = [
   { fn = "std/json:byte", kind = "ensures", nth = 0, check = "(0 <= i && i < b.len()) == (result >= 0)" },

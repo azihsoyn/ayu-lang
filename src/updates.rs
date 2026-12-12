@@ -123,11 +123,14 @@ fn find_program(e: &Expr) -> Option<(String, String, bool)> {
     children(e).into_iter().find_map(find_program)
 }
 
-/// `html.program(...)` becomes `ayu_derive(html.program(...))`.
+/// `html.program(init, update, view)` becomes `ayu_program(init)`, which
+/// starts the derived app without `view`.
 fn wrap_program(e: &mut Expr) {
-    if is_program(e) {
-        let inner = e.clone();
-        e.kind = ExprKind::Call("ayu_derive".to_string(), vec![inner]);
+    if let ExprKind::Call(_, args) = &e.kind
+        && is_program(e)
+    {
+        let init = args[0].clone();
+        e.kind = ExprKind::Call("ayu_program".to_string(), vec![init]);
         return;
     }
     for c in children_mut(e) {
@@ -2856,11 +2859,36 @@ fn derive(
     } else {
         derive
     };
+    // The app started without `view`; with `update` again (saying what it
+    // did to the lists), without `update` either.
+    let up = if !g.hint_lists.is_empty() {
+        format!(
+            "fn(ayu_s: {state_type}, ayu_m: {msg_type}) -> ({state_type}, Array[html.Cmd[{msg_type}]]) {{ ayu_update_h(ayu_s, ayu_m).0 }}"
+        )
+    } else if commands {
+        update_name.clone()
+    } else {
+        format!(
+            "fn(ayu_s: {state_type}, ayu_m: {msg_type}) -> ({state_type}, Array[html.Cmd[{msg_type}]]) {{ ({update_name}(ayu_s, ayu_m), []) }}"
+        )
+    };
+    let (init_ty, init) = if commands {
+        (
+            format!("({state_type}, Array[html.Cmd[{msg_type}]])"),
+            "ayu_init".to_string(),
+        )
+    } else {
+        (state_type.clone(), "(ayu_init, [])".to_string())
+    };
+    let program_fn = format!(
+        "fn ayu_program(ayu_init: {init_ty}) -> html.App[{state_type}, {msg_type}] with Dom = html.program_derived({init}, {up}, ayu_derive)"
+    );
     let src = format!(
         "import \"std/html\"\n\
          fn ayu_derived_view() -> html.Part[{env_ty}, {msg_type}] = {root}\n\
          fn ayu_changes(ayu_msg: {msg_type}) -> Int = 0\n\
          fn ayu_derive(ayu_app: html.App[{state_type}, {msg_type}]) -> html.App[{state_type}, {msg_type}] with Dom = {derive}\n\
+         {program_fn}\n\
          {inc_fns}"
     );
     if show() {

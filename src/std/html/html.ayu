@@ -2189,6 +2189,19 @@ fn reset_with[S, M](d: Derived[S, M], state: S) -> Derived[S, M] with Dom {
   Derived { live: live, hinted: d.hinted, changes: d.changes, kept: kept }
 }
 
+// (An experiment.) `program` for an app whose page `derive` makes (what
+// `updates` makes of `html.program(init, update, view)`): the page is drawn
+// once, by `derive`, and `view` is not called, so it need not be in the
+// module.
+pub fn program_derived[S, M](init: (S, Array[Cmd[M]]), update: fn(S, M) -> (S, Array[Cmd[M]]), derive: fn(App[S, M]) -> App[S, M] with Dom) -> App[S, M] with Dom {
+  let (state, first) = init
+  let nothing = fn(_: S) -> Html[M] { Text("") }
+  let deaf = fn(_: String) -> Result[M, String] {
+    Err("this app hears nothing from JavaScript: give it `.js(from_js)` to hear it")
+  }
+  derive(perform(App { state: state, page: Text(""), update: update, view: nothing, from_js: deaf, waiting: [], next_id: 0, listens_to: fn(_: S) -> Array[Sub[M]] { [] }, listening: [], keeper: None, derived: None }, first))
+}
+
 impl[S, M] App[S, M] {
   // (An experiment.) The app, updating the page from what each message
   // changes (`ayu.toml`'s experimental `updates` adds it).

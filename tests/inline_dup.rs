@@ -141,8 +141,11 @@ fn dup_calls(w: &[u8]) -> usize {
             _ => {}
         }
     }
-    let dup = dup.expect("ayu.dup");
-    calls.iter().filter(|&&c| c == dup).count()
+    // (Nothing calls `ayu.dup` if it is not in the module.)
+    match dup {
+        Some(dup) => calls.iter().filter(|&&c| c == dup).count(),
+        None => 0,
+    }
 }
 
 #[test]

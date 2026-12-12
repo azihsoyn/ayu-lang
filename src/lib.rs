@@ -58,6 +58,7 @@ pub mod parser;
 pub mod peers;
 pub mod perceus;
 pub mod procs;
+pub mod prune;
 pub mod range;
 #[cfg(feature = "run")]
 pub mod replay;

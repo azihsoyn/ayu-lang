@@ -1429,13 +1429,15 @@ pub fn main() -> Int with Spawn {
             _ => {}
         }
     }
-    let index = |name: &str| names.iter().find(|(_, n)| n == name).unwrap().0;
-    let end = index("ayu.school_end");
-    let ends = |name: &str| {
-        bodies[(index(name) - imports) as usize]
+    let index = |name: &str| names.iter().find(|(_, n)| n == name).map(|(i, _)| *i);
+    let end = index("ayu.school_end").expect("ayu.school_end");
+    // (A function nothing calls is not in the module, and ends nothing.)
+    let ends = |name: &str| match index(name) {
+        Some(i) => bodies[(i - imports) as usize]
             .iter()
             .filter(|c| **c == end)
-            .count()
+            .count(),
+        None => 0,
     };
     for name in ["fib", "early", "checked", "twice", "main"] {
         assert_eq!(ends(name), 0, "{name}");

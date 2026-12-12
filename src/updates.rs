@@ -210,6 +210,10 @@ struct Gen {
     /// The lists of the state `update` says what it did to (see
     /// [`hinted`]): those the lets follow, and those a `$for` goes through.
     hint_lists: Vec<usize>,
+    /// The filter lets a `$for` goes through, kept as lists with their
+    /// places (`IncPlan::positional`), and the holes of those loops' lists.
+    positional: Vec<String>,
+    pos_holes: Vec<(usize, String)>,
     /// The program's functions that return a page, whose events a hole
     /// could not reach.
     html_fns: Vec<String>,
@@ -664,6 +668,18 @@ impl Gen {
             ty: item_ty.clone(),
         });
         let list_hole = self.hole(list);
+        // A filter kept with its places: the list the environment keeps,
+        // and what the step did to it.
+        let let_hint = match &plain(list).kind {
+            ExprKind::Var(n) if self.positional.contains(n) => {
+                self.pos_holes.push((self.holes.len() - 1, n.clone()));
+                format!(
+                    "Some({})",
+                    self.closure(loops, "", Some("Array[Int]"), &format!("ayu_h_{n}"))
+                )
+            }
+            _ => "None".to_string(),
+        };
         let list_ret = item_ty.as_ref().map(|t| format!("Array[{t}]"));
         let list_fn = self.closure(loops, "", list_ret.as_deref(), &list_hole);
         let key_fn = match key {
@@ -727,7 +743,7 @@ impl Gen {
             _ => "None".to_string(),
         };
         Ok(format!(
-            "html.d_each({site}, {hint_at}, {list_reads}, {items}, {bit}, {same}, {join_bits}, {touched}, {join_key}, {list_fn}, {key_fn}, {body})"
+            "html.d_each({site}, {hint_at}, {list_reads}, {items}, {bit}, {same}, {join_bits}, {touched}, {join_key}, {let_hint}, {list_fn}, {key_fn}, {body})"
         ))
     }
 
@@ -965,6 +981,11 @@ struct IncPlan {
     whole: Vec<(String, String)>,
     /// What the page reads as a whole list, worked out whole in it.
     page_whole: Vec<String>,
+    /// Filter lets of a list of the state that a `$for` goes through:
+    /// kept as lists, with which elements they keep, so that what `update`
+    /// did to the list is found in them by place (the let, its element,
+    /// the field, the hint of the field).
+    positional: Vec<(String, String, String, usize)>,
 }
 
 /// The names of `names` that `e` uses other than as `name.len()`, in order.
@@ -1246,6 +1267,21 @@ fn shape(e: &Expr) -> String {
     }
 }
 
+/// The lets that a `$for` of `e` goes through as they are: `$for x in n`.
+fn for_lists(e: &Expr, out: &mut Vec<String>) {
+    if let ExprKind::Call(c, xs) = &e.kind
+        && c == "std/html.each"
+        && xs.len() == 2
+        && let ExprKind::Var(n) = &plain(&xs[0]).kind
+        && !out.contains(n)
+    {
+        out.push(n.clone());
+    }
+    for c in children(e) {
+        for_lists(c, out);
+    }
+}
+
 /// `parts` as a tuple of pairs, balanced: `((a, b), (c, d))`.
 fn balanced(parts: &[String]) -> String {
     match parts {
@@ -1274,7 +1310,7 @@ fn count_lens(e: &mut Expr, names: &[String]) {
 }
 
 impl Gen {
-    fn plan_inc(&mut self) -> Option<IncPlan> {
+    fn plan_inc(&mut self, markup: &Expr) -> Option<IncPlan> {
         let types = self.let_types.clone()?;
         let mut plan = IncPlan {
             kinds: Vec::new(),
@@ -1285,6 +1321,7 @@ impl Gen {
             defs: Vec::new(),
             whole: Vec::new(),
             page_whole: Vec::new(),
+            positional: Vec::new(),
         };
         let mut items: Vec<(String, String)> = Vec::new();
         for (i, (name, h, _)) in self.lets.clone().iter().enumerate() {
@@ -1561,6 +1598,38 @@ impl Gen {
             self.inc_why = Some("a let made of a list reads the list itself in a function".into());
             return None;
         }
+        // The filters of a list of the state that a `$for` goes through.
+        let mut looped = Vec::new();
+        for_lists(markup, &mut looped);
+        for n in looped {
+            let Some((
+                _,
+                LetKind::Filter {
+                    src: Src::Field(f), ..
+                },
+            )) = plan.kinds.iter().find(|(k, _)| *k == n)
+            else {
+                continue;
+            };
+            let (Some(item), Some(at)) = (
+                items.iter().find(|(k, _)| *k == n).map(|(_, t)| t.clone()),
+                self.fields
+                    .iter()
+                    .position(|(x, _)| x == f)
+                    .and_then(|i| plan.sources.iter().position(|s| *s == i)),
+            ) else {
+                continue;
+            };
+            if !plan.filters.contains(&n) || plan.positional.iter().any(|(k, ..)| *k == n) {
+                continue;
+            }
+            plan.slots
+                .push((format!("ayu_pl_{n}"), format!("Array[{item}]")));
+            plan.slots
+                .push((format!("ayu_fw_{n}"), "html.Flags".into()));
+            plan.slots.push((format!("ayu_h_{n}"), "Array[Int]".into()));
+            plan.positional.push((n, item, f.clone(), at));
+        }
         follows.then_some(plan)
     }
 
@@ -1691,6 +1760,13 @@ impl Gen {
             if own.contains(&i) && !other {
                 continue;
             }
+            if let Some((_, n)) = self.pos_holes.iter().find(|(k, _)| *k == i) {
+                *h = Expr {
+                    kind: ExprKind::Var(format!("ayu_pl_{n}")),
+                    span: h.span,
+                };
+                continue;
+            }
             // The page reads a followed list as a whole list: it is
             // worked out whole there.
             for r in whole_uses(h, &plan.filters) {
@@ -1724,6 +1800,20 @@ impl Gen {
                         "let ayu_f_{name} = html.d_filter({}, ayu_hole({pred}))\n let {name} = ayu_o_{name} + ayu_f_{name}.came.len() - ayu_f_{name}.gone.len()\n ",
                         src.delta()
                     ));
+                    if let Some((_, _, f, at)) = plan.positional.iter().find(|(n, ..)| n == name) {
+                        let bit = 1u64
+                            << self
+                                .fields
+                                .iter()
+                                .position(|(x, _)| x == f)
+                                .expect("a field");
+                        make.push_str(&format!(
+                            "let (ayu_pl_{name}, ayu_fw_{name}) = html.pos_make({st}.{f}, ayu_hole({pred}))\n let ayu_h_{name}: Array[Int] = [4]\n "
+                        ));
+                        step.push_str(&format!(
+                            "let (ayu_pl_{name}, ayu_fw_{name}, ayu_h_{name}) = match html.pos_step(ayu_o_ayu_pl_{name}, ayu_o_ayu_fw_{name}, ayu_o_state.{f}, {st}.{f}, ayu_changed.bit_and({bit}) != 0, ayu_hints, {at}, ayu_hole({pred})) {{\n Some(ayu_r) => ayu_r\n None => return ayu_env_make({st})\n }}\n "
+                        ));
+                    }
                 }
                 LetKind::Map { src, f } => {
                     make.push_str(&format!(
@@ -1826,6 +1916,9 @@ impl Gen {
             .kinds
             .iter()
             .flat_map(|(n, k)| match k {
+                LetKind::Filter { .. } if plan.positional.iter().any(|(p, ..)| p == n) => {
+                    vec![n.clone(), format!("ayu_pl_{n}"), format!("ayu_fw_{n}")]
+                }
                 LetKind::Filter { .. }
                 | LetKind::Map { .. }
                 | LetKind::SumBy { .. }
@@ -2411,6 +2504,8 @@ fn derive(
         env_slots: None,
         inc_why: None,
         hint_lists: Vec::new(),
+        positional: Vec::new(),
+        pos_holes: Vec::new(),
         html_fns,
         body_next: false,
     };
@@ -2455,10 +2550,11 @@ fn derive(
     };
     let markup =
         as_markup(markup).ok_or("a page that is neither markup nor std/html's functions")?;
-    let mut inc = if allow_inc { g.plan_inc() } else { None };
+    let mut inc = if allow_inc { g.plan_inc(&markup) } else { None };
     if let Some(p) = &inc {
         g.env_slots = Some(p.slots.clone());
         g.hint_lists = p.sources.clone();
+        g.positional = p.positional.iter().map(|(n, ..)| n.clone()).collect();
     }
     let root = g.element(&markup, &[])?;
     if let Some(p) = &mut inc {
@@ -2514,6 +2610,8 @@ fn derive(
         env_slots: None,
         inc_why: None,
         hint_lists: Vec::new(),
+        positional: Vec::new(),
+        pos_holes: Vec::new(),
         html_fns: Vec::new(),
         body_next: false,
     };
@@ -2555,6 +2653,9 @@ fn derive(
                 .kinds
                 .iter()
                 .filter_map(|(n, k)| match k {
+                    LetKind::Filter { .. } if p.positional.iter().any(|(k, ..)| k == n) => Some(
+                        format!("`{n}` (filter, kept with its places, which its `$for` follows)"),
+                    ),
                     LetKind::Filter { .. } => Some(format!("`{n}` (filter, kept as its count)")),
                     LetKind::Map { .. } => Some(format!("`{n}` (map, kept as its count)")),
                     LetKind::SumBy { .. } => Some(format!("`{n}` (sum_by)")),
@@ -2576,6 +2677,9 @@ fn derive(
                     continue;
                 }
                 let shape = match k {
+                    LetKind::Filter { .. } if p.positional.iter().any(|(k, ..)| k == n) => {
+                        "filter, kept with its places"
+                    }
                     LetKind::Filter { .. } => "filter",
                     LetKind::Map { .. } => "map",
                     LetKind::SumBy { .. } => "sum_by",

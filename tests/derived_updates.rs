@@ -589,6 +589,68 @@ fn a_let_that_reads_a_followed_list_whole_is_worked_out_whole_alone() {
     commutes("whole", &src);
 }
 
+/// `dash_shapes` with a filter of the state's list that `$for`s go
+/// through, with a key and without: kept with its places, so that a row
+/// set, which may come into it or go out of it, and a row added, are
+/// found in it by place.
+fn dash_places() -> String {
+    dash_shapes()
+        .replace(
+            "  let high = values.filter(fn(v: Int) -> Bool { v > 8000 }).len()\n",
+            "  let high = values.filter(fn(v: Int) -> Bool { v > 8000 }).len()\n  let cheap = m.rows.filter(fn(r: Row) -> Bool { r.value < 3000 })\n",
+        )
+        .replace(
+            r#"<p id="high">${high} high, ${values.len()} values</p>"#,
+            r#"<p id="high">${high} high, ${values.len()} values, ${cheap.len()} cheap</p>
+    <table id="cheap"><tbody>
+      $for r in cheap key "${r.id}" {
+        <tr><td>${r.id}</td><td>${r.value}</td></tr>
+      }
+    </tbody></table>
+    <p id="cheap-plain">
+      $for r in cheap {
+        <i>${r.value}</i>
+      }
+    </p>"#,
+        )
+        // Two rows set at once: one may come in or go out while the other
+        // stays and changes.
+        .replace("  Drop\n}", "  Drop\n  Bump\n}")
+        .replace(
+            "  Drop => {",
+            "  Bump => if m.rows.len() < 2 {\n    (m, [])\n  } else {\n    let i = (m.edits * 7) % (m.rows.len() - 1)\n    let (a, b) = (m.rows.at(i), m.rows.at(i + 1))\n    (Model { rows: m.rows.set(i, Row { id: a.id, name: a.name, cat: a.cat, value: (a.value + 211) % 10000 }).set(i + 1, Row { id: b.id, name: b.name, cat: b.cat, value: (b.value + 5003) % 10000 }), query: m.query, edits: m.edits + 1 }, [])\n  }\n  Drop => {",
+        )
+        .replace(
+            r#"<button id="drop" onclick=${Drop}>Drop a row</button>"#,
+            r#"<button id="drop" onclick=${Drop}>Drop a row</button>
+    <button id="bump" onclick=${Bump}>Bump two rows</button>"#,
+        )
+        // (A row added has an id no other row has: a key is one element's.)
+        .replace(
+            "Row { id: n, name: \"added row ${n}\"",
+            "Row { id: n + m.edits * 1000, name: \"added row ${n}\"",
+        )
+}
+
+#[test]
+fn a_filter_a_for_goes_through_is_followed_by_place() {
+    let src = dash_places();
+    let r = report("places", &src);
+    for line in [
+        "`cheap` (filter, kept with its places, which its `$for` follows)",
+        "`big` (filter, kept as its count)",
+        "Edit: `rows` followed by set(i) (O(change))",
+        "Bump: `rows` followed by set(i) (O(change))",
+    ] {
+        assert!(r.contains(line), "{line}\nnot in\n{r}");
+    }
+    assert!(!r.contains("the page reads `cheap` as a whole list"), "{r}");
+    let json = reported_json();
+    let part = r#"{"name": "cheap", "worked_out": "by its changes", "as": "filter, kept with its places"}"#;
+    assert!(json.contains(part), "{part}\nnot in\n{json}");
+    commutes("places", &src);
+}
+
 #[test]
 fn a_derived_page_that_computes_in_view_is_the_page_view_draws() {
     commutes("dash", DASH);

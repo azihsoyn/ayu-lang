@@ -875,6 +875,20 @@ function rowsIn(view, parent) {
   parent.__ayuRowsStale = true;
 }
 
+/**
+ * Notes `made`, rows just put in `parent`, by address: when the others of
+ * `parent` are noted already, these are, without looking through them all
+ * again at the next address looked for.
+ */
+function rowsMade(view, parent, made) {
+  if (made[0]?.__ayuRowAt === undefined) return;
+  if (view.rows && view.rowParents?.has(parent) && !parent.__ayuRowsStale) {
+    for (const r of made) if (r.__ayuRowAt !== undefined) view.rows.set(r.__ayuRowAt, r);
+  } else {
+    rowsIn(view, parent);
+  }
+}
+
 /** Of a derived page's element, its events, from the shape it is in, if any. */
 export function shapeEvents(n) {
   const up = [];
@@ -931,13 +945,16 @@ function applyOps(mount, ops, view) {
         node.replaceWith(real);
         break;
       }
-      case "append":
+      case "append": {
+        const made = [];
         for (const c of op.children) {
           const real = c.real ?? create(c, view);
           node.appendChild(real);
+          made.push(real);
         }
-        if (op.children[0]?.real?.__ayuRowAt !== undefined) rowsIn(view, node);
+        rowsMade(view, node, made);
         break;
+      }
       case "fill":
         node.textContent = "";
         for (const c of op.children) node.appendChild(c.real ?? create(c, view));
@@ -957,8 +974,9 @@ function applyOps(mount, ops, view) {
         const fresh = op.children.map((c) => c.real ?? create(c, view));
         // New rows are moved by address before they are on the page: noted
         // now, not when the page is next looked through.
+        const noted = view.rows && view.rowParents?.has(node) && !node.__ayuRowsStale;
         for (const f of fresh) if (f.__ayuRowAt !== undefined) (view.rows ??= new Map()).set(f.__ayuRowAt, f);
-        if (fresh[0]?.__ayuRowAt !== undefined) rowsIn(view, node);
+        if (fresh[0]?.__ayuRowAt !== undefined && !noted) rowsIn(view, node);
         if (op.attrs.moves !== "") {
           const m = op.attrs.moves.split("\n");
           for (let i = 0; i < m.length; i += 2) {

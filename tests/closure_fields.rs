@@ -7,6 +7,10 @@
 //! last field read can take it) is given it as a call would be, and what a
 //! branch did not move is dropped after the body.
 //!
+//! A function named where a closure goes (`sort_by(by_cat)`), or a
+//! closure that only calls one with its arguments, is called by name with
+//! the rows lent to it, where it borrows them.
+//!
 //! Each case gives what the traced build gives (there, no function is
 //! compiled for a closure), and memory does not grow with the rounds.
 mod common;
@@ -31,6 +35,13 @@ fn rows(n: Int) -> Array[Row] {
   out
 }
 
+// Functions named where a closure goes.
+fn by_cat(a: Row, b: Row) -> Int = if a.cat != b.cat { a.cat - b.cat } else { a.value - b.value }
+
+fn heavy(r: Row) -> Bool = r.value > 50
+
+fn score(r: Row) -> Int = r.cat * 3 + r.value
+
 pub fn rounds(n: Int) -> Int {
   var total = 0
   var k = 0
@@ -52,6 +63,10 @@ pub fn rounds(n: Int) -> Int {
     total = total + rs.map(fn(r: Row) -> Float { r.weight * 2.0 }).fold(0.0, fn(a: Float, x: Float) -> Float { a + x }).to_int()
     let sorted = rs.sort_by(fn(a: Row, b: Row) -> Int { if a.cat != b.cat { a.cat - b.cat } else { b.value - a.value } })
     total = total + sorted.at(0).value + sorted.at(sorted.len() - 1).cat
+    // Functions named, and a closure that calls one.
+    let by = rs.sort_by(by_cat)
+    total = total + by.at(1).value + rs.filter(heavy).len() + rs.map(score).fold(0, fn(a: Int, x: Int) -> Int { a + x })
+    total = total + rs.filter(fn(r: Row) -> Bool { heavy(r) }).len()
     // The rows stay whole: their names are read after.
     total = total + rs.at(k % rs.len()).name.len()
     k = k + 1

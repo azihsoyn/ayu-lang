@@ -986,6 +986,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         str_base,
         why: None,
         unboxed: &unboxed,
+        inline: &inline,
         ub_blocks,
         all_owners: &all_owners,
         chan_ub,
@@ -4087,6 +4088,8 @@ struct Ctx<'a> {
     why: Option<WhyCtx<'a>>,
     /// Which functions return without the cell (see [`unboxed_variants`]).
     unboxed: &'a [bool],
+    /// Which functions are expanded where they are called (see [`inlinable`]).
+    inline: &'a [bool],
     /// Whether the function being emitted is one of them.
     ret_unboxed: bool,
     /// The types of blocks that give a tag and 0, 1 or 2 fields.
@@ -6979,7 +6982,44 @@ impl Ctx<'_> {
                     }
                     _ => None,
                 };
-                if let Some((base, c)) = in_place {
+                // A closure that passes its arguments on to a function, as
+                // a function named for a closure is (`sort_by(by_value)`):
+                // that function, called by name, where it borrows each
+                // argument that is not a number and the argument can be
+                // lent (see [`forwarded`]).
+                let forward = match (in_place, self.called, self.called_fn, &callee.kind) {
+                    (None, Some((k, _)), Some(c), TExprKind::Local(v) | TExprKind::Move(v))
+                        if *v == k =>
+                    {
+                        forwarded(&self.funcs[c]).filter(|&h| {
+                            let borrowed = crate::perceus::borrowed_params(
+                                Callee::Func(h),
+                                self.borrowed_params,
+                                self.types,
+                            );
+                            // (One expanded where it is called is, in the
+                            // closure's body.)
+                            !self.unboxed[h]
+                                && !self.inline[h]
+                                && args.iter().enumerate().all(|(k, a)| {
+                                    !self.managed(a.ty)
+                                        || borrowed.get(k) == Some(&true) && self.lendable(a)
+                                })
+                        })
+                    }
+                    _ => None,
+                };
+                if let Some(h) = forward {
+                    s.drop();
+                    for a in args {
+                        if self.managed(a.ty) {
+                            self.lend_arg(s, a);
+                        } else {
+                            self.expr(s, a);
+                        }
+                    }
+                    s.call(self.func_index(Callee::Func(h)));
+                } else if let Some((base, c)) = in_place {
                     s.local_set(base);
                     let f = &self.funcs[c];
                     // A parameter that is not a number the body only reads
@@ -12466,6 +12506,27 @@ fn float_map<'a>(tys: &Types, f: &TFunc, c: &'a TFunc) -> Option<(&'a TExpr, Ty)
         _ => &c.body,
     };
     arithmetic(tail, t).then_some((&c.body, t))
+}
+
+/// The function the closure `c` calls with its arguments as they are and
+/// nothing else (`fn(a, b) { by_value(a, b) }`, what a function named
+/// where a closure goes is), if it is one.
+fn forwarded(c: &TFunc) -> Option<usize> {
+    if !c.closure || !c.requires.is_empty() || !c.ensures.is_empty() || c.result_local.is_some() {
+        return None;
+    }
+    let call = match &c.body.kind {
+        TExprKind::Block(stmts, Some(tail)) if stmts.is_empty() => tail,
+        _ => &c.body,
+    };
+    let TExprKind::Call(Callee::Func(h), args) = &call.kind else {
+        return None;
+    };
+    let passed = args.len() + 1 == c.params.len()
+        && args.iter().enumerate().all(|(k, a)| {
+            matches!(a.kind, TExprKind::Local(i) | TExprKind::Move(i) if i == k as u32 + 1)
+        });
+    passed.then_some(*h)
 }
 
 /// Whether `e` moves variable `v` (gives its reference away).

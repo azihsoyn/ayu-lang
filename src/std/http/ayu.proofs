@@ -1,7 +1,7 @@
 # The checks of std/http that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "bcaf2930cfa9528c"
+hash = "7c5a4e45cdcf01c4"
 prelude = [
   "Array.eq",
   "Bytes.eq",
@@ -16,6 +16,7 @@ prelude = [
   "Map.contains",
   "Map.get",
   "Map.insert",
+  "Map.len",
   "Map.new",
   "Option.eq",
   "Secret.expose",

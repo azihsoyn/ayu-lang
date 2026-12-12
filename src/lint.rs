@@ -1160,6 +1160,8 @@ impl Cx<'_> {
         // What the compiler writes and nothing calls does not read a field:
         // the function a `derives FromJson` names the type with (`shape`),
         // and a derived struct's `from` when the program never narrows to it.
+        // Nor does its `read_json`, which names each field's type the same
+        // way (`json.unread(fn(x: T) { x.f })`).
         let mut called = HashSet::new();
         for f in &self.prog.funcs {
             each(&f.body, &mut |e| {
@@ -1183,6 +1185,7 @@ impl Cx<'_> {
         let mut made = HashSet::new();
         for (fi, f) in self.prog.funcs.iter().enumerate() {
             if base(&f.name).contains(".shape")
+                || base(&f.name).contains(".read_json")
                 || narrowing.contains(base(&f.name)) && !called.contains(&fi)
             {
                 continue;

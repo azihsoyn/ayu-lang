@@ -2066,3 +2066,126 @@ pub fn main() with Stdio {
         ]
     );
 }
+
+#[test]
+fn json_read_straight_is_read_through_a_value() {
+    // `json.read` reads a type that derives `Json` straight from the text,
+    // and gives up to `parse` and `from_json` on anything else: what it
+    // gives is what they give, value or error, whatever the text.
+    let src = r##"
+import "std/json"
+
+struct Tag derives Eq, Show, Json {
+  name: String
+}
+
+struct Item derives Eq, Show, Json {
+  id: Int
+  label: String
+  score: Float
+  on: Bool
+  tags: Array[Tag]
+  note: Option[String]
+  nested: Option[Item]
+}
+
+@json(strict)
+struct Point derives Eq, Show, Json {
+  x: Int
+  y: Int
+}
+
+struct Empty derives Eq, Show, Json {}
+
+fn same[T: json.FromJson + Show](t: String, straight: Result[T, json.Error]) -> String {
+  let through: Result[T, json.Error] = match json.parse(t) {
+    Ok(v) => json.from(v)
+    Err(e) => Err(e)
+  }
+  let a = "${straight}"
+  let b = "${through}"
+  if a == b { a } else { "DIFFERENT: ${a} / ${b}" }
+}
+
+pub fn main() with Stdio {
+  let items = [
+    "{\"id\": 1, \"label\": \"a\", \"score\": 2, \"on\": true, \"tags\": [{\"name\": \"x\"}]}",
+    " { \"tags\" : [ ] , \"on\" : false , \"score\" : 1.5 , \"label\" : \"\\u00e9\\n\" , \"id\" : -3 } ",
+    "{\"id\": 1, \"label\": \"a\", \"score\": 2, \"on\": true, \"tags\": [], \"note\": null, \"other\": [1, {\"z\": null}]}",
+    "{\"id\": 1, \"label\": \"a\", \"score\": 2, \"on\": true, \"tags\": [], \"note\": \"n\", \"nested\": {\"id\": 2, \"label\": \"b\", \"score\": 0, \"on\": true, \"tags\": []}}",
+    "{\"id\": 1, \"label\": \"a\", \"score\": 2, \"on\": true}",
+    "{\"id\": 1, \"id\": 2, \"label\": \"a\", \"score\": 2, \"on\": true, \"tags\": []}",
+    "{\"id\": 1, \"label\": \"a\", \"score\": 2, \"on\": true, \"tags\": [], \"o\": 1, \"o\": 2}",
+    "{\"id\": 1.5, \"label\": \"a\", \"score\": 2, \"on\": true, \"tags\": []}",
+    "{\"id\": 1, \"label\": 7, \"score\": 2, \"on\": true, \"tags\": []}",
+    "{\"id\": 1, \"label\": \"a\", \"score\": \"2\", \"on\": true, \"tags\": []}",
+    "{\"id\": 1, \"label\": \"a\", \"score\": 2, \"on\": null, \"tags\": []}",
+    "{\"id\": 1, \"label\": \"a\", \"score\": 2, \"on\": true, \"tags\": [{\"name\": 1}]}",
+    "{\"id\": 1, \"label\": \"a\", \"score\": 2, \"on\": true, \"tags\": [],}",
+    "{\"id\": 1, \"label\": \"a\", \"score\": 2, \"on\": true, \"tags\": []} x",
+    "{\"id\": 1, \"label\": \"a\", \"score\": 2, \"on\": true, \"tags\": [], \"other\": [1,]}",
+    "{\"id\": 1 \"label\": \"a\"}",
+    "[1]",
+    "",
+  ]
+  for t in items {
+    let r: Result[Item, json.Error] = json.read(t)
+    print(same(t, r))
+  }
+  for t in ["{\"x\": 1, \"y\": 2}", "{\"y\": 2, \"x\": 1}", "{\"x\": 1, \"y\": 2, \"z\": 3}", "{\"x\": 1}"] {
+    let r: Result[Point, json.Error] = json.read(t)
+    print(same(t, r))
+  }
+  for t in ["{}", " { } ", "{\"a\": 1}", "{\"a\": 1, \"a\": 1}", "[]"] {
+    let r: Result[Empty, json.Error] = json.read(t)
+    print(same(t, r))
+  }
+  // Nested deeper than `parse` follows: refused the same way.
+  var deep = "{\"id\": 1, \"label\": \"a\", \"score\": 2, \"on\": true, \"tags\": [], \"nested\": "
+  var close = "}"
+  for _ in 0..210 {
+    deep = deep + "{\"id\": 1, \"label\": \"a\", \"score\": 2, \"on\": true, \"tags\": [], \"nested\": "
+    close = close + "}"
+  }
+  let d: Result[Item, json.Error] = json.read(deep + "null" + close + close)
+  let r = same(deep + "null" + close + close, d)
+  print(r.substring(0, 60))
+  let ok: Result[Array[Option[Float]], json.Error] = json.read("[1, null, 2.5, -0]")
+  print("${ok}")
+}
+"##;
+    let out = lines(src);
+    assert!(
+        out.iter().all(|l| !l.starts_with("DIFFERENT")),
+        "{}",
+        out.join("\n")
+    );
+    assert_eq!(out.len(), 29, "{}", out.join("\n"));
+    assert!(
+        out[0].starts_with(
+            "Ok(Item { id: 1, label: \"a\", score: 2.0, on: true, tags: [Tag { name: \"x\" }]"
+        ),
+        "{}",
+        out[0]
+    );
+    assert!(out[2].starts_with("Ok("), "{}", out[2]);
+    assert!(out[3].contains("nested: Some(Item { id: 2"), "{}", out[3]);
+    assert_eq!(out[4], "Err(tags: the field is missing)");
+    assert!(out[5].contains("twice"), "{}", out[5]);
+    assert!(out[6].contains("twice"), "{}", out[6]);
+    assert_eq!(
+        out[11],
+        "Err(tags[0].name: expected a String, found an Int)"
+    );
+    assert_eq!(out[18], "Ok(Point { x: 1, y: 2 })");
+    assert_eq!(out[19], "Ok(Point { x: 1, y: 2 })");
+    assert_eq!(out[20], "Err(z: not a field of Point)");
+    assert_eq!(out[22], "Ok(Empty)");
+    assert_eq!(out[24], "Ok(Empty)");
+    assert!(
+        out[27].contains("nested deeper than 200 levels"),
+        "{}",
+        out[27]
+    );
+    assert_eq!(out[28], "Ok([Some(1.0), None, Some(2.5), Some(0.0)])");
+}

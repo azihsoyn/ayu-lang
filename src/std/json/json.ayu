@@ -278,20 +278,35 @@ fn element(b: Bytes, i: Int, depth: Int) -> Result[Parsed, Error] {
   if c == 45 || is_digit(c) {
     return number(b, i)
   }
-  // (Byte by byte: `true`, `false` and `null` are often most of an array.)
-  if c == 116 && byte(b, i + 1) == 114 && byte(b, i + 2) == 117 && byte(b, i + 3) == 101 {
+  let w = element_word(b, i)
+  if w == 1 {
     return Ok(Parsed { value: Bool(true), next: i + 4 })
   }
-  if c == 102 && byte(b, i + 1) == 97 && byte(b, i + 2) == 108 && byte(b, i + 3) == 115 && byte(b, i + 4) == 101 {
+  if w == 2 {
     return Ok(Parsed { value: Bool(false), next: i + 5 })
   }
-  if c == 110 && byte(b, i + 1) == 117 && byte(b, i + 2) == 108 && byte(b, i + 3) == 108 {
+  if w == 3 {
     return Ok(Parsed { value: Null, next: i + 4 })
   }
   if c == -1 {
     return syntax(b, i, "the text ends where a value is expected")
   }
   syntax(b, i, "expected a value")
+}
+
+// Which word is at `i`: 1 `true`, 2 `false`, 3 `null`, else 0. (Byte by
+// byte: they are often most of an array.)
+fn element_word(b: Bytes, i: Int) -> Int {
+  let c = byte(b, i)
+  if c == 116 && byte(b, i + 1) == 114 && byte(b, i + 2) == 117 && byte(b, i + 3) == 101 {
+    1
+  } else if c == 102 && byte(b, i + 1) == 97 && byte(b, i + 2) == 108 && byte(b, i + 3) == 115 && byte(b, i + 4) == 101 {
+    2
+  } else if c == 110 && byte(b, i + 1) == 117 && byte(b, i + 2) == 108 && byte(b, i + 3) == 108 {
+    3
+  } else {
+    0
+  }
 }
 
 // The items of an array, after its `[`.
@@ -972,6 +987,111 @@ pub trait FromJson {
   // other side of `ToJson.raw`): `Bytes` reads them, every other type is
   // `None`.
   fn from_raw(b: Bytes) -> Option[Self] = None
+
+  // The value read straight from the JSON text `b` at `at` (where a value
+  // begins), without a `Value` in between, and where it ends; `None` where
+  // that would not be what `from_json` reads, which `read` then asks instead,
+  // for its error. So it may give up on anything it does not expect, and it
+  // must not read what `from_json` refuses. `depth` is how deep `at` is.
+  // `derives` writes it for a struct; for other types it reads a `Value`.
+  fn read_json(b: Bytes, at: Int, depth: Int) -> Option[Got[Self]] = match element(b, at, depth) {
+    Ok(p) => match Self.from_json(p.value) {
+      Ok(x) => Some(Got { value: x, next: p.next })
+      Err(_) => None
+    }
+    Err(_) => None
+  }
+}
+
+// What `read_json` read, and the index after it.
+pub struct Got[T] {
+  value: T
+  next: Int
+}
+
+// The JSON text `b` read as a `T`: straight, and else through a `Value`, which
+// gives the error.
+fn read_text[T: FromJson](b: Bytes) -> Result[T, Error] {
+  match T.read_json(b, skip(b, 0), 0) {
+    Some(g) => if skip(b, g.next) == b.len() {
+      return Ok(g.value)
+    }
+    None => {}
+  }
+  let v = parse_bytes(b)?
+  T.from_json(v)
+}
+
+// What the `read_json` that `derives` writes for a struct is made of. They
+// say `None` wherever `parse` would fail, and in what that code leaves to
+// `from_json`.
+
+// A field not read yet, of the type `get` gives.
+pub fn unread[S, T](get: fn(S) -> T) -> Option[T] = None
+
+// The index after the `{` of an object at `at`, and its spaces.
+pub fn open_object(b: Bytes, at: Int, depth: Int) -> Option[Int] =
+  if byte(b, at) == 123 && depth < max_depth() { Some(skip(b, at + 1)) } else { None }
+
+// Whether the object ends at `i`, at once after its `{`.
+pub fn empty_object(b: Bytes, i: Int) -> Bool = byte(b, i) == 125
+
+// A field's name at `i`, and the index of its value.
+pub fn field_name(b: Bytes, i: Int) -> Option[Got[String]] {
+  if byte(b, i) != 34 {
+    return None
+  }
+  match quoted(b, i + 1) {
+    Ok(t) => {
+      let j = skip(b, t.next)
+      if byte(b, j) != 58 {
+        return None
+      }
+      Some(Got { value: t.text, next: skip(b, j + 1) })
+    }
+    Err(_) => None
+  }
+}
+
+// A field's value as a `T`, given what it is now: `None` if it was read
+// before (a name twice) or cannot be.
+pub fn field_value[T: FromJson](now: Option[T], b: Bytes, i: Int, depth: Int) -> Option[Got[T]] = match now {
+  Some(_) => None
+  None => T.read_json(b, i, depth)
+}
+
+// A value of a field that is not the type's, read to check it and left: the
+// index after it. `None` if the name was among `others` (twice).
+pub fn other_field(others: Array[String], name: String, b: Bytes, i: Int, depth: Int) -> Option[Int] {
+  for o in others {
+    if o == name {
+      return None
+    }
+  }
+  match element(b, i, depth) {
+    Ok(p) => Some(p.next)
+    Err(_) => None
+  }
+}
+
+// After a field's value at `i`: the index of the next field's name, or, if
+// the object ends, minus the index after its `}` and one.
+pub fn after_field(b: Bytes, i: Int) -> Option[Int] {
+  let j = skip(b, i)
+  let c = byte(b, j)
+  if c == 44 {
+    Some(skip(b, j + 1))
+  } else if c == 125 {
+    Some(-(j + 2))
+  } else {
+    None
+  }
+}
+
+// A field of an `Option` type that was not there: `None`.
+pub fn none_if_unread[T](x: Option[Option[T]]) -> Option[T] = match x {
+  Some(v) => v
+  None => None
 }
 
 // What the JSON of a type is made of, as far as its type says.
@@ -1033,10 +1153,7 @@ pub fn held_shape[S, T: FromJson](get: fn(S) -> Option[T]) -> Shape {
 }
 
 // Reads text as a `T`: `let todos: Array[Todo] = json.read(text)?`.
-pub fn read[T: FromJson](source: String) -> Result[T, Error] {
-  let v = parse(source)?
-  T.from_json(v)
-}
+pub fn read[T: FromJson](source: String) -> Result[T, Error] = read_text(source.to_bytes())
 
 // Partial JSON: what of a `T` the first part of its JSON says, as the rest
 // is still on its way (a model's answer, streamed). Not a `T` with fields
@@ -1236,10 +1353,7 @@ fn trimmed(b: Bytes) -> Bytes {
 }
 
 // As `read`, for text that is still bytes.
-pub fn read_bytes[T: FromJson](b: Bytes) -> Result[T, Error] {
-  let v = parse_bytes(b)?
-  T.from_json(v)
-}
+pub fn read_bytes[T: FromJson](b: Bytes) -> Result[T, Error] = read_text(b)
 
 // An error of a `from_json` written by hand, for a value that is JSON of the
 // right shape and still not a `T`: `return json.error("the end is before the
@@ -1488,6 +1602,11 @@ impl FromJson for Bool {
     other => expected("a Bool", other)
   }
   fn shape(of: Option[Bool]) -> Shape = Truth
+  fn read_json(b: Bytes, at: Int, depth: Int) -> Option[Got[Bool]] = match element_word(b, at) {
+    1 => Some(Got { value: true, next: at + 4 })
+    2 => Some(Got { value: false, next: at + 5 })
+    _ => None
+  }
 }
 
 impl ToJson for Int {
@@ -1500,6 +1619,13 @@ impl FromJson for Int {
     other => expected("an Int", other)
   }
   fn shape(of: Option[Int]) -> Shape = Whole
+  fn read_json(b: Bytes, at: Int, depth: Int) -> Option[Got[Int]] = match number(b, at) {
+    Ok(p) => match p.value {
+      Int(n) => Some(Got { value: n, next: p.next })
+      _ => None
+    }
+    Err(_) => None
+  }
 }
 
 // A number: one written as an Int is read as a Float too.
@@ -1514,6 +1640,14 @@ impl FromJson for Float {
     other => expected("a number", other)
   }
   fn shape(of: Option[Float]) -> Shape = Number
+  fn read_json(b: Bytes, at: Int, depth: Int) -> Option[Got[Float]] = match number(b, at) {
+    Ok(p) => match p.value {
+      Float(x) => Some(Got { value: x, next: p.next })
+      Int(n) => Some(Got { value: n.to_float(), next: p.next })
+      _ => None
+    }
+    Err(_) => None
+  }
 }
 
 // A Float32 is written with the digits it shows, the fewest that read back
@@ -1571,6 +1705,15 @@ impl FromJson for String {
     other => expected("a String", other)
   }
   fn shape(of: Option[String]) -> Shape = Text
+  fn read_json(b: Bytes, at: Int, depth: Int) -> Option[Got[String]] =
+    if byte(b, at) != 34 {
+      None
+    } else {
+      match quoted(b, at + 1) {
+        Ok(t) => Some(Got { value: t.text, next: t.next })
+        Err(_) => None
+      }
+    }
 }
 
 // A BigInt or a Decimal is written as a string with every digit (`"12.30"`),
@@ -1912,6 +2055,31 @@ impl[T: FromJson] FromJson for Array[T] {
     other => expected("an array", other)
   }
 
+  fn read_json(b: Bytes, at: Int, depth: Int) -> Option[Got[Array[T]]] {
+    if byte(b, at) != 91 || depth >= max_depth() {
+      return None
+    }
+    var i = skip(b, at + 1)
+    var items: Array[T] = []
+    if byte(b, i) == 93 {
+      return Some(Got { value: items, next: i + 1 })
+    }
+    while true {
+      let g = T.read_json(b, i, depth + 1)?
+      items = items.push(g.value)
+      i = skip(b, g.next)
+      let c = byte(b, i)
+      if c == 93 {
+        return Some(Got { value: items, next: i + 1 })
+      }
+      if c != 44 {
+        return None
+      }
+      i = skip(b, i + 1)
+    }
+    None
+  }
+
   fn shape(of: Option[Array[T]]) -> Shape {
     let item: Option[T] = None
     Items(T.shape(item))
@@ -1974,6 +2142,16 @@ impl[T: FromJson] FromJson for Option[T] {
       Err(e) => Err(e)
     }
   }
+
+  fn read_json(b: Bytes, at: Int, depth: Int) -> Option[Got[Option[T]]] =
+    if element_word(b, at) == 3 {
+      Some(Got { value: None, next: at + 4 })
+    } else {
+      match T.read_json(b, at, depth) {
+        Some(g) => Some(Got { value: Some(g.value), next: g.next })
+        None => None
+      }
+    }
 
   fn shape(of: Option[Option[T]]) -> Shape {
     let inner: Option[T] = None

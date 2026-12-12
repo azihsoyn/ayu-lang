@@ -526,6 +526,31 @@ fn one_of(names: List[String]) -> String {
   })
 }
 
+// `read_json` for a struct (see `FromJson.read_json` in `std/json`): its
+// object read straight from the text, each field by the `read_json` of its
+// type, into a variable `f_<field>` that is `None` until it is read. Any
+// field missing or twice, any key a strict type does not have, and anything
+// else `parse` would refuse gives `None`, so that `from_json` says why.
+fn json_direct(d: StructDecl, keys: List[String], strict: Bool, t: String) -> String {
+  let slots = d.fields.map(fn(f: Field) -> String {
+    "    var f_${f.name} = json.unread(fn(x: ${t}) { x.${f.name} })\n"
+  })
+  let others = if strict { "" } else { "    var others: Array[String] = []\n" }
+  let tests = d.fields.zip(keys).map(fn(p: (Field, String)) -> String {
+    let (f, k) = p
+    "if k.value == \"${k}\" {\n        let g = json.field_value(f_${f.name}, b, k.next, depth + 1)?\n        f_${f.name} = Some(g.value)\n        i = json.after_field(b, g.next)?\n      } else "
+  })
+  let rest = if strict {
+    "{\n        return None\n      }\n"
+  } else {
+    "{\n        let next = json.other_field(others, k.value, b, k.next, depth + 1)?\n        others = others.push(k.value)\n        i = json.after_field(b, next)?\n      }\n"
+  }
+  let made = d.fields.map(fn(f: Field) -> String {
+    if optional(f.ty) { "${f.name}: json.none_if_unread(f_${f.name})" } else { "${f.name}: f_${f.name}?" }
+  })
+  "\n  fn read_json(b: Bytes, at: Int, depth: Int) -> Option[json.Got[${t}]] {\n    var i = json.open_object(b, at, depth)?\n${slots.join("")}${others}    if json.empty_object(b, i) {\n      i = -(i + 2)\n    }\n    while i >= 0 {\n      let k = json.field_name(b, i)?\n      ${tests.join("")}${rest}    }\n    Some(json.Got { value: ${d.name} { ${made.join(", ")} }, next: -i - 1 })\n  }"
+}
+
 // `to_json` and `from_json` for a struct: an object with the fields' names
 // in the JSON, `keys`.
 fn struct_json(d: StructDecl, keys: List[String], strict: Bool, omitted: List[String], t: String) -> String {
@@ -557,7 +582,7 @@ fn struct_json(d: StructDecl, keys: List[String], strict: Bool, omitted: List[St
   })
   let listed = if shapes.len() == 0 { "[]" } else { "[${shapes.join(", ")}]" }
   let fields_shape = "json.Fields(fn() -> Array[(String, json.Shape)] { ${listed} })"
-  let shape = "\n  fn shape(of: Option[${t}]) -> json.Shape = ${named_shape(d.name, d.generics == Nil, fields_shape)}"
+  let shape = "\n  fn shape(of: Option[${t}]) -> json.Shape = ${named_shape(d.name, d.generics == Nil, fields_shape)}${json_direct(d, keys, strict, t)}"
   if !strict {
     return "fn to_json(self) -> json.Value = ${object}\n  fn from_json(v: json.Value) -> Result[${t}, json.Error] = ${from}${shape}"
   }

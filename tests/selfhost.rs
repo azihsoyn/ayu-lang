@@ -768,6 +768,12 @@ fn parser_agrees_on_the_repository() {
 #[test]
 fn parser_agrees_on_edge_cases() {
     let cases = [
+        // assignment: a statement, in a block or after an arm's `=>`
+        "fn f(o: Option[Int]) {\n  var t = 0\n  t = t + 1\n  match o { Some(n) => t = t + n, None => {} }\n}",
+        "fn f() { var t = 0\n  g(t = 1) }",
+        "fn f() { var t = 0\n  if t = 1 { } }",
+        "fn f() { var t = 0\n  while t = 1 { } }",
+        "fn f() { var t = 0\n  let u = t = 1 }",
         // insides hidden from other packages
         "pub opaque struct Admin { id: Int }\nopaque enum Role { Owner }\npub opaque linear struct Tx { id: Int }",
         "pub struct User { name: String, private hash: Int, @json(rename = \"p\") private private: Int }",

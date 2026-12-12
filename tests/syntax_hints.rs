@@ -22,6 +22,18 @@ fn common_mistakes_are_named() {
             "a field is not assigned on its own",
         ),
         (
+            "fn g(*, x: Int) -> Int = x\npub fn main() {\n  var x = 0\n  let y = g(x = 5)\n}",
+            "`x = ...` is a statement, not a value: it goes on a line of a block or after an arm's `=>`; to give a labelled argument, write `x: ...`",
+        ),
+        (
+            "pub fn main() with Stdio {\n  var x = 0\n  if x = 5 { print(x) }\n}",
+            "`x = ...` is a statement, not a value: it goes on a line of a block or after an arm's `=>`; to compare, write `x == ...`",
+        ),
+        (
+            "pub fn main() {\n  var x = 0\n  let y = x = 5\n}",
+            "`x = ...` is a statement, not a value: it goes on a line of a block or after an arm's `=>`",
+        ),
+        (
             "pub fn main() with Stdio { print(0xff) }",
             "Ayu has no hexadecimal, binary or octal literals yet",
         ),

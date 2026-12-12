@@ -2005,7 +2005,7 @@ fn block_rest(c: Cx, i: Int, s: Span) -> Result[(Block, Int), ParseError] {
 fn stmt(c: Cx, i: Int) -> Result[(Stmt, Int), ParseError] {
   let s = span(c, i)
   if !(kw(c, i, "let") || kw(c, i, "var")) {
-    let (e, j) = expr(c, i, false)?
+    let (e, j) = statement_expr(c, i)?
     return Ok((SExpr(e), j))
   }
   let mutable = kw(c, i, "var")
@@ -2031,8 +2031,13 @@ fn stmt(c: Cx, i: Int) -> Result[(Stmt, Int), ParseError] {
 
 fn expr(c0: Cx, i: Int, ns: Bool) -> Result[(Expr, Int), ParseError] {
   let c = deeper(c0, i)?
-  // Assignment: `name = expr`
-  let assigned = match tok(c, i) {
+  no_assignment(c, i, "")?
+  pipe(c, i, ns)
+}
+
+// The name assigned at `i`, as in `name = expr`, or "".
+fn assigned_at(c: Cx, i: Int) -> String =
+  match tok(c, i) {
     lexer.Lower(name) => if punct(c, i + 1, "=") {
       name
     } else {
@@ -2040,12 +2045,32 @@ fn expr(c0: Cx, i: Int, ns: Bool) -> Result[(Expr, Int), ParseError] {
     },
     _ => "",
   }
+
+// What a statement is, where one may be: a line of a block, or what follows
+// a `match` or `select` arm's `=>`. An assignment `name = expr` is one, and
+// no value.
+fn statement_expr(c: Cx, i: Int) -> Result[(Expr, Int), ParseError] {
+  let assigned = assigned_at(c, i)
   if assigned != "" {
-    let (value, j) = expr(c, i + 2, ns)?
+    let (value, j) = expr(c, i + 2, false)?
     return Ok((Expr { kind: EAssign(assigned, value), span: span(c, i) }, j))
   }
-  pipe(c, i, ns)
+  expr(c, i, false)
 }
+
+// An error at an assignment where a value is wanted, with `hint` for what
+// such code usually means there.
+fn no_assignment(c: Cx, i: Int, hint: String) -> Result[(), ParseError] {
+  let name = assigned_at(c, i)
+  if name != "" {
+    let h = hint.replace("{name}", name)
+    return fail(span(c, i), "`${name} = ...` is a statement, not a value: it goes on a line of a block or after an arm's `=>`${h}")
+  }
+  Ok(())
+}
+
+// The hint at an assignment in a condition: `if x = 5`.
+fn compare_hint() -> String = "; to compare, write `{name} == ...`"
 
 // `x |> f(a)` is `f(x, a)`, `x |> f` is `f(x)`, and `x |> Some` is
 // `Some(x)`; any other right side is a function value applied to `x`.
@@ -2243,6 +2268,7 @@ fn call_args(c: Cx, i: Int) -> Result[(List[Expr], Int), ParseError] {
       let (value, k1) = expr(c, j + 2, false)?
       (Expr { kind: ELabelled(label, value), span: span(c, j) }, k1)
     } else {
+      no_assignment(c, j, "; to give a labelled argument, write `{name}: ...`")?
       expr(c, j, false)?
     }
     args = args.push(e)
@@ -2611,6 +2637,7 @@ fn if_expr(c: Cx, i: Int) -> Result[(Expr, Int), ParseError] {
   var els: Option[Expr] = None
   var j = i
   while true {
+    no_assignment(c, j + 1, compare_hint())?
     let (cond, k0) = expr(c, j + 1, true)?
     let (then, k) = block(c, k0)?
     links = links.push((span(c, j), cond, then))
@@ -2659,6 +2686,7 @@ fn if_expr(c: Cx, i: Int) -> Result[(Expr, Int), ParseError] {
 
 // `while cond invariant ... decreases ... { body }`, at `while`.
 fn while_loop(c: Cx, i: Int) -> Result[(ExprKind, Int), ParseError] {
+  no_assignment(c, i + 1, compare_hint())?
   let (cond, j0) = expr(c, i + 1, true)?
   var j = j0
   // `invariant` and `decreases` clauses: each may be on a line of its
@@ -2703,11 +2731,11 @@ fn select_arms(c: Cx, i: Int) -> Result[(ExprKind, Int), ParseError] {
       if default.is_some() {
         return fail(s, "a select has at most one `else` arm")
       }
-      let (e, k) = expr(c, j, false)?
+      let (e, k) = statement_expr(c, j)?
       default = Some(e)
       j = k
     } else {
-      let (head, k) = expr(c, j, false)?
+      let (head, k) = statement_expr(c, j)?
       let (bind, call) = match head.kind {
         EAssign(name, value) => (Some(name), value),
         _ => (None, head),
@@ -2725,7 +2753,7 @@ fn select_arms(c: Cx, i: Int) -> Result[(ExprKind, Int), ParseError] {
       let k2 = expect(c, k, "=>", "'=>'")?
       match waits {
         Some((chan, closed)) => {
-          let (body, k3) = expr(c, k2, false)?
+          let (body, k3) = statement_expr(c, k2)?
           arms = arms.push(SelectArm { bind: bind, closed: closed, chan: chan, body: body, span: s })
           j = k3
         },
@@ -2733,7 +2761,7 @@ fn select_arms(c: Cx, i: Int) -> Result[(ExprKind, Int), ParseError] {
           if cancelled.is_some() {
             return fail(s, "a select has at most one `cancelled()` arm")
           }
-          let (body, k3) = expr(c, k2, false)?
+          let (body, k3) = statement_expr(c, k2)?
           cancelled = Some(body)
           j = k3
         },
@@ -2955,7 +2983,7 @@ fn match_arms(c: Cx, i: Int) -> Result[(List[Arm], Int), ParseError] {
       j = k2
     }
     j = expect(c, j, "=>", "'=>'")?
-    let (body, k3) = expr(c, j, false)?
+    let (body, k3) = statement_expr(c, j)?
     for pat in pats {
       arms = arms.push(Arm { pat: pat, guard: guard, body: body, span: s })
     }

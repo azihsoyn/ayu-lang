@@ -406,6 +406,9 @@ pub fn is_remote(path: &str) -> bool {
     path.split('/').next().is_some_and(|s| s.contains('.'))
 }
 
+/// The hint at an assignment in a condition: `if x = 5`.
+const COMPARE: &str = "; to compare, write `{name} == ...`";
+
 struct Parser<'s> {
     src: &'s str,
     tokens: Vec<Token>,
@@ -2136,7 +2139,7 @@ impl Parser<'_> {
         let mutable = match self.peek() {
             Tok::Let => false,
             Tok::Var => true,
-            _ => return Ok(Stmt::Expr(self.expr()?)),
+            _ => return Ok(Stmt::Expr(self.statement_expr()?)),
         };
         self.bump();
         // `let _ = e` evaluates `e` and discards it. `_` can never be read back.
@@ -2191,7 +2194,14 @@ impl Parser<'_> {
     }
 
     fn expr_here(&mut self) -> PResult<Expr> {
-        // Assignment: `name = expr`
+        self.no_assignment("")?;
+        self.pipe()
+    }
+
+    /// What a statement is, where one may be: a line of a block, or what
+    /// follows a `match` or `select` arm's `=>`. An assignment `name = expr`
+    /// is one, and no value: `()`.
+    fn statement_expr(&mut self) -> PResult<Expr> {
         if let (Tok::Lower(name), Tok::Assign) = (self.peek().clone(), self.peek_at(1)) {
             let span = self.bump().span;
             self.bump();
@@ -2201,7 +2211,22 @@ impl Parser<'_> {
                 span,
             });
         }
-        self.pipe()
+        self.expr()
+    }
+
+    /// An error at an assignment where a value is wanted, with `hint` for
+    /// what such code usually means there.
+    fn no_assignment(&self, hint: &str) -> PResult<()> {
+        if let (Tok::Lower(name), Tok::Assign) = (self.peek(), self.peek_at(1)) {
+            let hint = hint.replace("{name}", name);
+            return Err(CompileError::new(
+                self.span(),
+                format!(
+                    "`{name} = ...` is a statement, not a value: it goes on a line of a block or after an arm's `=>`{hint}"
+                ),
+            ));
+        }
+        Ok(())
     }
 
     /// `x |> f(a)` is `f(x, a)`, `x |> f` is `f(x)`, and `x |> Some` is
@@ -2424,6 +2449,7 @@ impl Parser<'_> {
                 }
                 continue;
             }
+            self.no_assignment("; to give a labelled argument, write `{name}: ...`")?;
             args.push(self.expr()?);
             if !self.eat(&Tok::Comma) {
                 break;
@@ -2694,6 +2720,7 @@ impl Parser<'_> {
             }
             Tok::While => {
                 self.bump();
+                self.no_assignment(COMPARE)?;
                 let cond = self.expr_no_struct()?;
                 // `invariant` and `decreases` clauses, each may be on a line of its
                 // own, and so may the `{` after them.
@@ -2782,6 +2809,7 @@ impl Parser<'_> {
         let mut links = Vec::new();
         let els = loop {
             let span = self.expect(Tok::If, "'if'")?;
+            self.no_assignment(COMPARE)?;
             let cond = self.expr_no_struct()?;
             let then = self.block()?;
             links.push((span, cond, then));
@@ -2860,9 +2888,9 @@ impl Parser<'_> {
                         "a select has at most one `else` arm",
                     ));
                 }
-                default = Some(Box::new(self.expr()?));
+                default = Some(Box::new(self.statement_expr()?));
             } else {
-                let head = self.expr()?;
+                let head = self.statement_expr()?;
                 let (bind, call) = match head.kind {
                     ExprKind::Assign(name, value) => (Some(name), *value),
                     kind => (
@@ -2898,7 +2926,7 @@ impl Parser<'_> {
                 self.expect(Tok::FatArrow, "'=>'")?;
                 match waits {
                     Some((chan, closed)) => {
-                        let body = self.expr()?;
+                        let body = self.statement_expr()?;
                         arms.push(SelectArm {
                             bind,
                             closed,
@@ -2914,7 +2942,7 @@ impl Parser<'_> {
                                 "a select has at most one `cancelled()` arm",
                             ));
                         }
-                        cancelled = Some(Box::new(self.expr()?));
+                        cancelled = Some(Box::new(self.statement_expr()?));
                     }
                 }
             }
@@ -2970,7 +2998,7 @@ impl Parser<'_> {
                 None
             };
             self.expect(Tok::FatArrow, "'=>'")?;
-            let body = self.expr()?;
+            let body = self.statement_expr()?;
             for pat in pats {
                 arms.push(Arm {
                     pat,

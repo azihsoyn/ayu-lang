@@ -42,7 +42,7 @@ down even when it is convenient.
 2. **Go-like simple concurrency.** `spawn`, channels and `select`, without `async`/`await` or
    function coloring.
 3. **Expressive types.** Algebraic data types, generics, traits, exhaustive pattern matching.
-   Everything is an expression.
+   Everything is an expression but an assignment (§5).
 4. **Functional feel.** Immutable values by default, first-class functions, pipelines.
 5. **Verification.** Contracts (`requires` / `ensures` / `invariant` / `decreases`) checked
    statically by an SMT solver. Lean-style theorems and tactics later.
@@ -1644,7 +1644,14 @@ struct.
 
 ## 5. Expressions
 
-Everything is an expression. A block `{ ... }` evaluates to its last expression.
+Everything is an expression but an assignment. A block `{ ... }` evaluates to its last
+expression.
+
+- **Assignment is a statement.** `count = count + 1` is a line of a block, or what
+  follows a `match` or `select` arm's `=>` (`Some(n) => total = total + n`, an arm that
+  gives no value). Where a value is wanted it is an error, with what such code usually
+  means: `f(x = 5)` is `f(x: 5)` (a labelled argument, §6), `if x = 5` is `if x == 5`,
+  and `let y = x = 5` is two lines.
 
 ```ayu
 enum Shape {

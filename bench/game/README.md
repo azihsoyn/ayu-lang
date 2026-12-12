@@ -62,6 +62,7 @@ its CPU time is in brackets when it used more than one core:
 | n-body | 1.94 s | 1.12 s `rust-2` | 1.39 s `go-3` | 1.54 s `gcc-6` | 1.19 s `rust-3` | 1.69 s `go-8` |
 | spectral-norm | 0.42 s (1.51) | 0.09 s `rust-5` (0.30) | 0.07 s `go-2` (0.80) | 0.60 s `gcc-3` | 0.43 s `rust-7` | 1.01 s `go-2` |
 | fannkuch-redux | 4.86 s (19.4) | 3.56 s `rust-5` (13.8) | 0.86 s `go-2` (14.6) | 5.11 s `gcc-2` (20.0) | 12.84 s `rust-4` | 26.15 s `go-3` |
+| fasta | 0.99 s | 1.32 s `rust-3` | 1.06 s `go-2` (2.10) | 0.71 s `gcc-3` | 1.47 s `rust-3` | 2.68 s `go-1` |
 | binary-trees | 10.4 s (33.4) | 0.36 s `rust-1` (2.3) | 3.22 s `go-3` (12.3) | 1.23 s `gcc-5` (7.9) | 1.96 s `rust-3` | 38.0 s `go-2` |
 
 What the rows say:
@@ -88,6 +89,16 @@ What the rows say:
   one worker (18.6 s) on 4. This row was measured later than the others, on a busier
   machine.
 
-The other problems (fasta, k-nucleotide, reverse-complement, mandelbrot, pidigits,
+- **fasta**: 1.4x the fastest C, and faster than every Rust program (1.3x `rust-3`) and
+  than Go's (`go-2` prints on one thread what another makes). Ayu picks a letter as
+  `gcc-3` does, from a table of one for each number the generator gives, with the
+  table made from integer limits as `rust-3` has them. Written as the plain Go program
+  (`go-1`) is, with a search of `Float` weights for each letter, it took 2.77 s, 1.14x
+  that program natively and level with it on Wasm; with `rust-3`'s integer limits and
+  no table, 2.06 s. The time left goes on each letter's checked store into `Bytes`
+  and the generator's multiply and remainder (by a constant, which Cranelift turns
+  into a multiplication).
+
+The other problems (k-nucleotide, reverse-complement, mandelbrot, pidigits,
 regex-redux) are not ported yet *(planned)*. pidigits needs big integers, regex-redux
 regular expressions, and mandelbrot writes a bitmap to standard output.

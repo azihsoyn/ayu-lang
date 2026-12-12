@@ -1,7 +1,7 @@
 # The checks of std/args that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "a445239954141740"
+hash = "e6fc047867934a15"
 prelude = [
   "Char.to_string",
   "Map.contains",

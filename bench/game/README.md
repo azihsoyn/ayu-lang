@@ -62,7 +62,7 @@ its CPU time is in brackets when it used more than one core:
 | n-body | 1.94 s | 1.12 s `rust-2` | 1.39 s `go-3` | 1.54 s `gcc-6` | 1.19 s `rust-3` | 1.69 s `go-8` |
 | spectral-norm | 0.42 s (1.51) | 0.09 s `rust-5` (0.30) | 0.07 s `go-2` (0.80) | 0.60 s `gcc-3` | 0.43 s `rust-7` | 1.01 s `go-2` |
 | fannkuch-redux | 4.86 s (19.4) | 3.56 s `rust-5` (13.8) | 0.86 s `go-2` (14.6) | 5.11 s `gcc-2` (20.0) | 12.84 s `rust-4` | 26.15 s `go-3` |
-| binary-trees | 33.5 s (124.8) | 0.36 s `rust-1` (2.3) | 3.22 s `go-3` (12.3) | 1.23 s `gcc-5` (7.9) | 1.96 s `rust-3` | 38.0 s `go-2` |
+| binary-trees | 10.4 s (33.4) | 0.36 s `rust-1` (2.3) | 3.22 s `go-3` (12.3) | 1.23 s `gcc-5` (7.9) | 1.96 s `rust-3` | 38.0 s `go-2` |
 
 What the rows say:
 
@@ -79,14 +79,14 @@ What the rows say:
   (`rust-2`) that start 4 threads. `go-2` sets its own number of threads (256) and used
   all 18 cores; the Go programs that keep to 4 (`go-1`, `go-3`) are 1.4x faster than Ayu.
   On Wasm, Ayu is 2.6x faster than Rust and 5.4x faster than Go.
-- **binary-trees**: 93x the fastest Rust, 10x Go, and 1.1x faster than Go on Wasm. The
-  fastest Rust programs allocate their trees in an arena (`typed_arena`),
-  which the rules allow, where Ayu frees every node as its count reaches 0. But the gap
-  is in Ayu's allocator. Its tasks pass freed objects to each other in batches of 32, so
-  a node lies in the same cache line as another thread's, and 4 cores took more CPU than
-  one for the same work. Larger batches for a task that frees and allocates many objects
-  take it to 5.5 s (`AYU_WORKERS=4`), at a cost in memory held by each task. That is
-  being weighed: see [../ROADMAP.md](../ROADMAP.md).
+- **binary-trees**: 29x the fastest Rust, 3.2x Go, and 3.7x faster than Go on Wasm. The
+  fastest Rust programs allocate their trees in an arena (`typed_arena`), which the rules
+  allow, where Ayu frees every node as its count reaches 0. Ayu took 33.5 s (124.8 s of
+  CPU) before its tasks' caches of freed objects grew with their work: with batches of
+  32 objects between tasks, a node lay in the same cache line as another thread's, and 4
+  cores took more CPU than one for the same work. It still takes 1.7 times the CPU of
+  one worker (18.6 s) on 4. This row was measured later than the others, on a busier
+  machine.
 
 The other problems (fasta, k-nucleotide, reverse-complement, mandelbrot, pidigits,
 regex-redux) are not ported yet *(planned)*. pidigits needs big integers, regex-redux

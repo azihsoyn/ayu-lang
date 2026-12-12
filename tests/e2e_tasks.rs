@@ -700,6 +700,27 @@ pub fn main() with Spawn, Stdio {
     }
 }
 
+/// Asserts that memory stops growing with the work done: `pages(n)` is the
+/// memory (in 64 KB pages) a run of `n` rounds ends with. What tasks keep of
+/// the objects they freed grows with the work until their caches are full,
+/// up to 64 KB of objects of each size for a task that frees and allocates
+/// many, and a few more pages with how many tasks happen to run at once.
+/// So after `warm` rounds, `large` rounds may take at most `slack` pages
+/// more. A leak keeps growing: `large` is several times `warm`, and even 16
+/// bytes a round, the smallest object, takes more than the slack.
+fn levels_off(what: &str, pages: impl Fn(i64) -> u64, warm: i64, large: i64, slack: u64) {
+    let warmed = pages(warm);
+    let grown = pages(large);
+    assert!(
+        grown <= warmed + slack,
+        "{what}: {warmed} pages after {warm} rounds, {grown} after {large}"
+    );
+    assert!(
+        (large - warm) as u64 * 16 > (slack + 1) * 65536,
+        "a leak of 16 bytes a round would fit in the slack"
+    );
+}
+
 #[test]
 fn reference_counting_across_threads() {
     // Lists of strings go through a channel while the sender keeps using
@@ -711,10 +732,7 @@ fn reference_counting_across_threads() {
         assert_eq!(result, Some(240 * rounds));
         host.memory_pages
     };
-    let small = pages(100);
-    for _ in 0..10 {
-        assert_eq!(pages(3_000), small, "memory grew with the number of rounds");
-    }
+    levels_off("lists sent between threads", pages, 3_000, 30_000, 3);
 }
 
 #[test]
@@ -779,13 +797,8 @@ pub fn many(rounds: Int) -> Int with Spawn {
     // A thread that has ended gives its cache of freed objects back a moment
     // after its task is done, and a task that starts before then takes a new
     // one: how much memory a run uses depends a little on how fast threads
-    // end, not on the rounds. A leak grows with them: 16 bytes a round, the
-    // smallest object, would be five pages here.
-    let (few, many) = (pages(20), pages(20_000));
-    assert!(
-        many <= few + 1,
-        "tasks or channels were not freed: {few} page(s) for 20 rounds, {many} for 20,000"
-    );
+    // end, which a longer run sees more of.
+    levels_off("tasks or channels", pages, 20_000, 100_000, 5);
 }
 
 /// Tasks that start and end many at a time take their caches of freed
@@ -934,8 +947,7 @@ fn select_receives_from_whichever_channel_is_ready() {
         assert_eq!(result, Some((0..n).map(|i| 6 + digits(i)).sum()));
         host.memory_pages
     };
-    let small = pages(100);
-    assert_eq!(pages(20_000), small, "received values were not freed");
+    levels_off("received values", pages, 20_000, 60_000, 2);
 }
 
 /// What `send` and `recv` give is taken apart without a cell when a `?` or
@@ -1013,8 +1025,7 @@ pub fn floats() -> Int with Spawn {
         assert_eq!(result, Some((0..n).map(|i| 5 + digits(i)).sum()));
         host.memory_pages
     };
-    let small = pages(100);
-    assert_eq!(pages(20_000), small, "what was received was not freed");
+    levels_off("what was received", pages, 20_000, 60_000, 2);
     assert_eq!(run(&wasm, "floats", &[], false).unwrap().0, Some(176));
 }
 
@@ -1150,8 +1161,7 @@ fn closing_channels() {
         assert_eq!(result, Some((0..n).map(|i| 6 + digits(i)).sum()));
         host.memory_pages
     };
-    let small = pages(100);
-    assert_eq!(pages(20_000), small, "received values were not freed");
+    levels_off("received values", pages, 20_000, 60_000, 2);
 }
 
 #[test]
@@ -1304,10 +1314,10 @@ pub fn stress(rounds: Int) -> Int with Spawn {
         (result.unwrap(), host.memory_pages)
     };
     let (one, _) = pages(1);
-    let (small, pages_small) = pages(5);
-    let (large, pages_large) = pages(300);
+    let (small, _) = pages(5);
+    let (large, _) = pages(300);
     assert_eq!((small, large), (5 * one, 300 * one));
-    assert_eq!(pages_small, pages_large, "memory grew with the rounds");
+    levels_off("shared arrays", |n| pages(n).1, 300, 30_000, 2);
 }
 
 /// No channel carries a linear value: one left in the channel, or one whose
@@ -1447,29 +1457,21 @@ fn tasks_keep_freed_objects_and_pass_them_on_in_batches() {
     let wasm = wasm(&std::fs::read_to_string("tests/data/thread_cache.ayu").unwrap());
     // "t-i": three letters for i < 10, four for 10 <= i < 100.
     let list = |n: i64| 3 * n.min(10) + 4 * (n - 10).max(0);
-    for (func, small, large, expected) in [
+    for (func, warm, expected) in [
         (
             "one_way",
-            200,
             20_000,
             &(|n: i64| n * list(40)) as &dyn Fn(i64) -> i64,
         ),
-        ("with_main", 200, 20_000, &|n: i64| n * (list(40) + list(7))),
-        ("many", 30, 3_000, &|n: i64| n * list(20)),
+        ("with_main", 20_000, &|n: i64| n * (list(40) + list(7))),
+        ("many", 6_000, &|n: i64| n * list(20)),
     ] {
         let pages = |n: i64| {
             let (result, host) = run(&wasm, func, &[n], false).unwrap();
             assert_eq!(result, Some(expected(n)), "{func}({n})");
             host.memory_pages
         };
-        let few = pages(small);
-        for _ in 0..3 {
-            let many = pages(large);
-            assert!(
-                many <= few + 2,
-                "{func}: {few} pages for {small}, {many} for {large}"
-            );
-        }
+        levels_off(func, pages, warm, 4 * warm, 2);
     }
 }
 

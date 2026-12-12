@@ -3810,12 +3810,18 @@ Ordinary builds do not include the shim and pay nothing for it.
   - With threads, counts change atomically: a drop subtracts atomically, and only the
     thread that takes a count from 1 to 0 frees. A task has a cache of freed objects of its own, a
     list for each size, which it allocates from and frees to without a lock or an atomic
-    instruction. Only whole batches of 32 go between a cache and the shared lists: a list
-    that reaches 32 becomes the cache's spare batch, and the spare it replaces goes to the
+    instruction. Only whole batches go between a cache and the shared lists: a list that
+    reaches a batch becomes the cache's spare batch, and the spare it replaces goes to the
     shared list; an empty list takes the spare, or a batch from the shared list. So what
     one task frees another can allocate, and the lock that guards the shared lists is
-    taken at most once in 32 times, not every time (objects over 1024 bytes have one
-    shared list, and take it every time). A thread that finds it held sleeps
+    taken once a batch, not every time (objects over 1024 bytes have one shared list, and
+    take it every time). A batch is 32 objects at first, and doubles each time the task
+    passes one to or takes one from the shared lists, up to 64 KB of objects of the size:
+    a task that frees and allocates many objects keeps more of them, so the nodes of its
+    trees are not spread among other threads' in the same lines of the CPU's cache, and
+    one that does little holds little (binary-trees of the Benchmarks Game, 4 threads:
+    34 s to 10.4 s). New memory comes to a task in chunks of its own, which it cuts its
+    objects from, 2 KB at first and twice the last one up to 64 KB, for the same reason. A thread that finds it held sleeps
     (`memory.atomic.wait32`) until it is freed, since a host may have stopped the thread
     that holds it; it is held only inside the allocator, which never blocks, so the
     deterministic scheduler never switches threads while it is held. A task that ends

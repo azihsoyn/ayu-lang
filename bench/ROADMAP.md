@@ -77,11 +77,12 @@ rules for writing them and versions in many languages. In order:
 4. **PolyBench/C**: loops over matrices, which studies of Wasm's speed use.
 
 n-body, spectral-norm, fannkuch-redux and binary-trees are in
-[game/](game/README.md), with what they showed: binary-trees is 93x the fastest Rust
-on 4 cores, because Ayu's tasks pass freed objects to each other in small batches.
-Larger batches for a task that frees and allocates many objects take it from 33.5 s to
-5.5 s. But every task would then hold more freed memory, and Ayu runs many tasks at
-once, so how much a task may hold is still to be decided.
+[game/](game/README.md), with what they showed. binary-trees was 93x the fastest Rust
+on 4 cores, because Ayu's tasks passed freed objects to each other in batches of 32.
+Batches that grow with a task's work, up to 64 KB of each size, took it from 33.5 s to
+10.4 s (29x). Each busy task holds that much more memory. A cache for each worker
+(each OS thread) rather than each task would not grow with the number of tasks *(planned)*.
+4 workers still take 1.7 times the CPU of one.
 
 A program that needs what Ayu does not have yet (floating-point functions, standard
 input, big integers for pidigits, regular expressions for regex-redux) says so, and

@@ -16,9 +16,8 @@ pub opaque newtype Date = Int derives Eq, Ord, Hash
 impl Date {
   // A day that does not exist (`Date.of(2026, 2, 30)`) fails the contract
   // rather than becoming another, as `Time.date` does.
-  fn of(year: Int, month: Int, day: Int) -> Date
+  fn of(year: Int where year >= 1 && year <= 9999, month: Int, day: Int) -> Date
     requires month >= 1 && month <= 12 && day >= 1 && day <= time_days_in_month(year, month)
-    requires year >= 1 && year <= 9999
     = Date(time_days_from_civil(year, month, day))
 
   // `2026-12-31`: four digits of the year, two of the month and the day.

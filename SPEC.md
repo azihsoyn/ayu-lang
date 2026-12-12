@@ -2542,9 +2542,7 @@ tz_data unique_now_ns write write_bytes
 ## 7. Contracts and proofs
 
 ```ayu fragment
-fn div(a: Int, b: Int) -> Int
-  requires b != 0
-= a / b
+fn div(a: Int, b: Int where b != 0) -> Int = a / b
 
 fn binary_search(xs: Array[Int], target: Int) -> Option[Int]   // pure: no `with` clause
   requires is_sorted(xs)
@@ -2577,7 +2575,10 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
 - The rule of thumb: a fact about one value goes on that value. A relation between several
   goes in `requires` / `ensures`. If the same relation keeps appearing, the values probably
   form a type of their own: `struct Range { lo: Int, hi: Int } where lo <= hi`, checked
-  whenever a `Range` is built (§4, invariants). Named refinements, such as
+  whenever a `Range` is built (§4, invariants). `ayu fmt` moves each clause to the place
+  this rule gives (§12.1), so a signature reads one way: a `requires` that names one
+  parameter goes on it, an `ensures` that names only `result` goes on the return type,
+  and a `where` that names an earlier parameter becomes a `requires`. Named refinements, such as
   `type Nat = Int where self >= 0`, are also planned *(later)*. They are checked at
   function boundaries, and inside a body they are plain `Int`.
 
@@ -5935,8 +5936,14 @@ Commands that report problems give them as JSON with `--json`. The shapes so far
     its `{` end a line and its `}` start one. A `;` at the end of a line goes.
   - At most one blank line in a row, and none at the start or end of a block or file.
     Comments after code on consecutive lines are aligned, as `gofmt` does.
-  - The output must lex to the same tokens as the input, or `fmt` refuses (a bug of
-    the formatter), so it never changes what a program means.
+  - The layout's output must lex to the same tokens as its input, or `fmt` refuses (a
+    bug of the formatter), so it never changes what a program means.
+  - One pass before the layout does move tokens: each contract goes where §7.1's rule
+    of thumb puts it (`requires b != 0` becomes `b: Int where b != 0`, `ensures result
+    >= 0` becomes `-> Int where result >= 0`, and a `where` relating two parameters
+    becomes a `requires`), which means the same. It leaves a clause where it is when its
+    place already has one, when a comment follows it, or when the function has `cost`
+    or `same as`, or no body.
   - *(later)* Breaking long lines, which needs the syntax tree with its comments.
 - The formatter is also exposed as a library function. `fill` (and the language server,
   *(later)*) format every edit they make, so AI-written code always reaches a human already in

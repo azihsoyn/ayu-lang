@@ -188,9 +188,7 @@ fn put_quoted(out: Bytes, s: String) -> Bytes {
 }
 
 // The byte of the hexadecimal digit for `n`.
-fn hex_digit(n: Int) -> Int
-  requires 0 <= n && n < 16
-  ensures 48 <= result && result <= 102
+fn hex_digit(n: Int where 0 <= n && n < 16) -> Int where 48 <= result && result <= 102
   = if n < 10 { 48 + n } else { 87 + n }
 
 // ---------------------------------------------------------------- parsing
@@ -224,8 +222,7 @@ pub fn parse_bytes(b: Bytes) -> Result[Value, Error] {
 }
 
 // An error in the text at byte `at`, with its line and column.
-fn syntax[T](b: Bytes, at: Int, what: String) -> Result[T, Error]
-  ensures result.is_err()
+fn syntax[T](b: Bytes, at: Int, what: String) -> Result[T, Error] where result.is_err()
 {
   var line = 1
   var col = 1
@@ -247,8 +244,7 @@ fn syntax[T](b: Bytes, at: Int, what: String) -> Result[T, Error]
 }
 
 // The byte at `i`, or -1 after the end.
-fn byte(b: Bytes, i: Int) -> Int
-  ensures -1 <= result && result <= 255
+fn byte(b: Bytes, i: Int) -> Int where -1 <= result && result <= 255
   ensures (0 <= i && i < b.len()) == (result >= 0)
   = match b.get(i) {
     Some(c) => c
@@ -435,8 +431,7 @@ fn escaped(b: Bytes, start: Int, from: Int) -> Result[Text, Error]
 }
 
 // The byte an escape letter stands for, or -1.
-fn simple_escape(e: Int) -> Int
-  ensures -1 <= result && result <= 127
+fn simple_escape(e: Int) -> Int where -1 <= result && result <= 127
   ensures result < 0 || e >= 0
   =
     if e == 34 || e == 92 || e == 47 {
@@ -487,9 +482,8 @@ fn unicode(b: Bytes, i: Int) -> Result[Code, Error]
 }
 
 // The number written by the four hexadecimal digits at `i`, or -1.
-fn hex4(b: Bytes, i: Int) -> Int
+fn hex4(b: Bytes, i: Int) -> Int where -1 <= result && result <= 65535
   requires 0 <= i && i <= b.len()
-  ensures -1 <= result && result <= 65535
   ensures result < 0 || i + 4 <= b.len()
 {
   let d0 = hex_value(byte(b, i))
@@ -502,8 +496,7 @@ fn hex4(b: Bytes, i: Int) -> Int
   ((d0 * 16 + d1) * 16 + d2) * 16 + d3
 }
 
-fn hex_value(c: Int) -> Int
-  ensures -1 <= result && result <= 15
+fn hex_value(c: Int) -> Int where -1 <= result && result <= 15
   ensures result < 0 || c >= 0
   =
     if is_digit(c) {
@@ -516,8 +509,7 @@ fn hex_value(c: Int) -> Int
       -1
     }
 
-fn push_utf8(out: Bytes, c: Int) -> Bytes
-  requires 0 <= c && c <= 1114111
+fn push_utf8(out: Bytes, c: Int where 0 <= c && c <= 1114111) -> Bytes
   =
     if c < 128 {
       out.push(c)

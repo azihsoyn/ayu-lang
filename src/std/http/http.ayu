@@ -526,8 +526,7 @@ impl Cookie {
 
   // How long the browser keeps it (`Max-Age`): at least a second, and at
   // most 400 days, which is as long as browsers keep one.
-  pub fn max_age(self, d: Duration) -> Cookie
-    requires d.as_ms() >= 1000 && d.as_ms() <= 34560000000
+  pub fn max_age(self, d: Duration where d.as_ms() >= 1000 && d.as_ms() <= 34560000000) -> Cookie
     = Cookie { name: self.name, value: self.value, path: self.path, domain: self.domain, max_age: Some(d.as_ms() / 1000), http_only: self.http_only, secure: self.secure, same_site: self.same_site }
 
   // From where it is sent: see `SameSite`. `CrossSite` is for a cookie that
@@ -667,8 +666,7 @@ impl[Req, Res] Endpoint[Req, Res] {
   // The endpoint with another status for what it gives than 200:
   // `http.post("/todos").status(201)`. It is one of a success that has a
   // body: not 204 nor 205, which have none (`no_content`).
-  pub fn status(self, status: Int) -> Endpoint[Req, Res]
-    requires 200 <= status && status < 300 && status != 204 && status != 205
+  pub fn status(self, status: Int where 200 <= status && status < 300 && status != 204 && status != 205) -> Endpoint[Req, Res]
   {
     Endpoint { method: self.method, path: self.path, status: status }
   }
@@ -1248,10 +1246,9 @@ pub fn wrap[e](
 // straight to what is next. A prefix is a path from `/` that does not end
 // in one, or `/` itself, which is every request.
 pub fn under[e](
-  prefix: String,
+  prefix: String where prefix == "/" || (prefix.starts_with("/") && !prefix.ends_with("/")),
   middleware: fn(Request, fn(Request) -> Response with e) -> Response with e,
 ) -> fn(Request, fn(Request) -> Response with e) -> Response with e
-  requires prefix == "/" || (prefix.starts_with("/") && !prefix.ends_with("/"))
 {
   let parts = if prefix == "/" { [""] } else { prefix.split("/") }
   fn(req: Request, next: fn(Request) -> Response with e) -> Response with e {
@@ -1416,20 +1413,17 @@ fn is_port(s: String) -> Bool = match s.to_int() {
 
 impl Cors {
   // The methods a page may send, in place of the six.
-  pub fn methods(self, methods: Array[String]) -> Cors
-    requires methods.all(is_token)
+  pub fn methods(self, methods: Array[String] where methods.all(is_token)) -> Cors
     = Cors { any: self.any, exact: self.exact, under: self.under, methods: methods, headers: self.headers, exposed: self.exposed, credentials: self.credentials, max_age: self.max_age }
 
   // The request headers a page may set, in place of `Content-Type` and
   // `Authorization`.
-  pub fn headers(self, names: Array[String]) -> Cors
-    requires names.all(is_token)
+  pub fn headers(self, names: Array[String] where names.all(is_token)) -> Cors
     = Cors { any: self.any, exact: self.exact, under: self.under, methods: self.methods, headers: names, exposed: self.exposed, credentials: self.credentials, max_age: self.max_age }
 
   // The response headers a page's script may read, beyond the few it
   // always may (`Content-Type`, `Content-Length` and such).
-  pub fn expose(self, names: Array[String]) -> Cors
-    requires names.all(is_token)
+  pub fn expose(self, names: Array[String] where names.all(is_token)) -> Cors
     = Cors { any: self.any, exact: self.exact, under: self.under, methods: self.methods, headers: self.headers, exposed: names, credentials: self.credentials, max_age: self.max_age }
 
   // The page's requests come with the user's cookies for this server, and
@@ -1441,8 +1435,7 @@ impl Cors {
 
   // How long a browser keeps what a preflight said: up to a day (browsers
   // keep it two hours or a day at most).
-  pub fn max_age(self, d: Duration) -> Cors
-    requires d.as_s() >= 0 && d.as_s() <= 86400
+  pub fn max_age(self, d: Duration where d.as_s() >= 0 && d.as_s() <= 86400) -> Cors
     = Cors { any: self.any, exact: self.exact, under: self.under, methods: self.methods, headers: self.headers, exposed: self.exposed, credentials: self.credentials, max_age: d.as_s() }
 
   // Whether the pages of `origin` may read.
@@ -1561,30 +1554,24 @@ impl[e] Routes[e] {
     requires is_token(method) && is_route_path(path)
     = Routes { entries: self.entries.push((method, path, handle)), around: self.around, scopes: self.scopes }
 
-  pub fn get(self, path: String, handle: fn(Request) -> Response with e) -> Routes[e]
-    requires is_route_path(path)
+  pub fn get(self, path: String where is_route_path(path), handle: fn(Request) -> Response with e) -> Routes[e]
     = self.on("GET", path, handle)
 
-  pub fn post(self, path: String, handle: fn(Request) -> Response with e) -> Routes[e]
-    requires is_route_path(path)
+  pub fn post(self, path: String where is_route_path(path), handle: fn(Request) -> Response with e) -> Routes[e]
     = self.on("POST", path, handle)
 
-  pub fn put(self, path: String, handle: fn(Request) -> Response with e) -> Routes[e]
-    requires is_route_path(path)
+  pub fn put(self, path: String where is_route_path(path), handle: fn(Request) -> Response with e) -> Routes[e]
     = self.on("PUT", path, handle)
 
-  pub fn patch(self, path: String, handle: fn(Request) -> Response with e) -> Routes[e]
-    requires is_route_path(path)
+  pub fn patch(self, path: String where is_route_path(path), handle: fn(Request) -> Response with e) -> Routes[e]
     = self.on("PATCH", path, handle)
 
-  pub fn delete(self, path: String, handle: fn(Request) -> Response with e) -> Routes[e]
-    requires is_route_path(path)
+  pub fn delete(self, path: String where is_route_path(path), handle: fn(Request) -> Response with e) -> Routes[e]
     = self.on("DELETE", path, handle)
 
   // `f` answers the endpoint `to` (see "endpoints"): what is sent is read
   // as `Req`, and what `f` gives is written as JSON.
-  pub fn handle[Req: Sent, Res: json.ToJson](self, to: Endpoint[Req, Res], f: fn(Req) -> Result[Res, Error] with e) -> Routes[e]
-    requires is_token(to.method) && is_route_path(to.path)
+  pub fn handle[Req: Sent, Res: json.ToJson](self, to: Endpoint[Req, Res] where is_token(to.method) && is_route_path(to.path), f: fn(Req) -> Result[Res, Error] with e) -> Routes[e]
     = self.on(to.method, to.path, fn(req: Request) -> Response with e { called(req, req.route, to.status, f) })
 
   // `middleware` around every route of these, and around the answer to a
@@ -1595,8 +1582,7 @@ impl[e] Routes[e] {
   // The routes of `inner` under `prefix`, inside its middlewares: its
   // `/users/:id` is `/api/users/:id` under `/api`, and its `/` is `/api`.
   // A prefix is a path that does not end in `/`.
-  pub fn under(self, prefix: String, inner: Routes[e]) -> Routes[e]
-    requires is_route_path(prefix) && !prefix.ends_with("/")
+  pub fn under(self, prefix: String where is_route_path(prefix) && !prefix.ends_with("/"), inner: Routes[e]) -> Routes[e]
   {
     var entries = self.entries
     for (method, path, handle) in inner.entries {
@@ -2020,32 +2006,27 @@ impl Server {
   pub fn on(self, host: String, *, port: Int) -> Server = Server { host: host, port: port, stop_after: self.stop_after, limits: self.limits, tls: self.tls }
 
   // Stopping once that many connections were taken: for a test.
-  pub fn stop_after(self, connections: Int) -> Server
-    requires connections > 0
+  pub fn stop_after(self, connections: Int where connections > 0) -> Server
     = Server { host: self.host, port: self.port, stop_after: connections, limits: self.limits, tls: self.tls }
 
   // How long a request's head may take to come, from the connection's start:
   // one that takes longer is answered 408 and closed.
-  pub fn head_timeout(self, d: Duration) -> Server
-    requires d.as_ms() > 0
+  pub fn head_timeout(self, d: Duration where d.as_ms() > 0) -> Server
     = self.limited(Limits { connections: self.limits.connections, head_ms: d.as_ms(), body_ms: self.limits.body_ms, write_ms: self.limits.write_ms, idle_ms: self.limits.idle_ms, keep_alive: self.limits.keep_alive })
 
   // How long a request's body may take to come, from its head's end: one
   // that takes longer is answered 408 and closed.
-  pub fn body_timeout(self, d: Duration) -> Server
-    requires d.as_ms() > 0
+  pub fn body_timeout(self, d: Duration where d.as_ms() > 0) -> Server
     = self.limited(Limits { connections: self.limits.connections, head_ms: self.limits.head_ms, body_ms: d.as_ms(), write_ms: self.limits.write_ms, idle_ms: self.limits.idle_ms, keep_alive: self.limits.keep_alive })
 
   // How long the response may take to be taken: the connection of one who
   // does not read is closed then.
-  pub fn write_timeout(self, d: Duration) -> Server
-    requires d.as_ms() > 0
+  pub fn write_timeout(self, d: Duration where d.as_ms() > 0) -> Server
     = self.limited(Limits { connections: self.limits.connections, head_ms: self.limits.head_ms, body_ms: self.limits.body_ms, write_ms: d.as_ms(), idle_ms: self.limits.idle_ms, keep_alive: self.limits.keep_alive })
 
   // How long a connection may wait for its next request, after a response:
   // it is closed then.
-  pub fn idle_timeout(self, d: Duration) -> Server
-    requires d.as_ms() > 0
+  pub fn idle_timeout(self, d: Duration where d.as_ms() > 0) -> Server
     = self.limited(Limits { connections: self.limits.connections, head_ms: self.limits.head_ms, body_ms: self.limits.body_ms, write_ms: self.limits.write_ms, idle_ms: d.as_ms(), keep_alive: self.limits.keep_alive })
 
   // Whether a connection carries more than one request, one after another
@@ -2055,8 +2036,7 @@ impl Server {
 
   // How many connections it has at one time: one that comes when it has that
   // many is answered 503 and closed, without a task of its own.
-  pub fn max_connections(self, connections: Int) -> Server
-    requires connections > 0
+  pub fn max_connections(self, connections: Int where connections > 0) -> Server
     = self.limited(Limits { connections: connections, head_ms: self.limits.head_ms, body_ms: self.limits.body_ms, write_ms: self.limits.write_ms, idle_ms: self.limits.idle_ms, keep_alive: self.limits.keep_alive })
 
   fn limited(self, limits: Limits) -> Server = Server { host: self.host, port: self.port, stop_after: self.stop_after, limits: limits, tls: self.tls }
@@ -2643,8 +2623,7 @@ impl Outgoing {
   // HTTP/1.0 has no chunks: to such a request the pieces are sent as they
   // are, and the response ends where the connection does (RFC 9112, 6.3),
   // so there one that is cut cannot be told from a whole one.
-  pub fn stream[S, e](self, given: Response, init: S, next: fn(S) -> Piece[S] with e, *, within: Duration) -> Response with Net, e
-    requires within.as_ms() > 0
+  pub fn stream[S, e](self, given: Response, init: S, next: fn(S) -> Piece[S] with e, *, within: Duration where within.as_ms() > 0) -> Response with Net, e
   {
     let (head, zipped) = if self.gzip_asked {
       match gzip_headers(given, self.gzip_taken) {
@@ -3016,9 +2995,8 @@ impl[Req: Sent, Ev: json.ToJson] Events[Req, Ev] {
     open: fn(Req) -> Result[S, Error] with e,
     next: fn(S) -> Pushed[Ev, S] with e,
     *,
-    within: Duration,
+    within: Duration where within.as_ms() > 0,
   ) -> Response with Net, e
-    requires within.as_ms() > 0
   {
     let at = req.route([self.pattern()])
     if at.pattern == "" {
@@ -3600,20 +3578,17 @@ impl Client {
   // How long a whole call may take: resolving the name, connecting,
   // sending, the response's head and body, and every redirect. 30 seconds
   // if not said. There is no call without a limit. At least a millisecond.
-  pub fn timeout(self, d: Duration) -> Client
-    requires d.as_ms() > 0
+  pub fn timeout(self, d: Duration where d.as_ms() > 0) -> Client
     = Client { timeout_ms: d.as_ms(), max_body: self.max_body, redirects: self.redirects, public_only: self.public_only, secrets: self.secrets, tls: self.tls, keep: self.keep }
 
   // The largest body of a response that is read: a larger one is
   // `TooLarge`. 10 MiB if not said; at most 1 GiB.
-  pub fn max_body(self, bytes: Int) -> Client
-    requires bytes > 0 && bytes <= 1073741824
+  pub fn max_body(self, bytes: Int where bytes > 0 && bytes <= 1073741824) -> Client
     = Client { timeout_ms: self.timeout_ms, max_body: bytes, redirects: self.redirects, public_only: self.public_only, secrets: self.secrets, tls: self.tls, keep: self.keep }
 
   // How many redirects (301, 302, 303, 307, 308) a call follows: 0 if not
   // said, so that a redirect is the response; at most 20.
-  pub fn max_redirects(self, n: Int) -> Client
-    requires n >= 0 && n <= 20
+  pub fn max_redirects(self, n: Int where n >= 0 && n <= 20) -> Client
     = Client { timeout_ms: self.timeout_ms, max_body: self.max_body, redirects: n, public_only: self.public_only, secrets: self.secrets, tls: self.tls, keep: self.keep }
 
   // Connecting only to public addresses: not to this machine, a private
@@ -3650,8 +3625,7 @@ impl Client {
 
   // `Authorization: Basic ...` (RFC 7617) on every request. A user's name
   // cannot hold a colon.
-  pub fn basic_auth(self, user: String, password: Secret[String]) -> Client
-    requires user.find(":").is_none()
+  pub fn basic_auth(self, user: String where user.find(":").is_none(), password: Secret[String]) -> Client
     = self.secret_header("Authorization", Secret.new("Basic " + base64.encode("${user}:${password.expose()}".to_bytes())))
 
   // For `https://` only: trusts the certificate authorities in `pem` (one
@@ -3705,8 +3679,7 @@ impl Client {
   // call, the fold included. It does not ask for gzip (`send` does): what
   // is folded is the body as it came, even one a server sent in gzip
   // unasked (its `Content-Encoding` says so).
-  pub fn send_fold[S, e](self, req: Request, init: S, f: fn(S, Bytes) -> Step[S] with e, *, limit: Int) -> Result[(Response, S), ClientError] with Net, e
-    requires limit > 0
+  pub fn send_fold[S, e](self, req: Request, init: S, f: fn(S, Bytes) -> Step[S] with e, *, limit: Int where limit > 0) -> Result[(Response, S), ClientError] with Net, e
   {
     match http_fold_body(encoded(self, req), limit, init, f) {
       Ok((head, state)) => Ok((response_of(head), state))
@@ -3716,8 +3689,7 @@ impl Client {
 
   // GET `url`, folding over the body of a success: `self.send_fold(
   // http.request("GET", url), init, f, limit: limit)`.
-  pub fn get_fold[S, e](self, url: String, init: S, f: fn(S, Bytes) -> Step[S] with e, *, limit: Int) -> Result[(Response, S), ClientError] with Net, e
-    requires limit > 0
+  pub fn get_fold[S, e](self, url: String, init: S, f: fn(S, Bytes) -> Step[S] with e, *, limit: Int where limit > 0) -> Result[(Response, S), ClientError] with Net, e
     = self.send_fold(request("GET", url), init, f, limit: limit)
 
   // Sends the request with the body `next` gives, a chunk at a time until

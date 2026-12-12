@@ -644,8 +644,7 @@ pub fn reader() -> Reader = Reader { max: 1048576, held: Bytes.new(), carry: Byt
 impl Reader {
   // With another limit on a tag, comment, instruction or document type, in
   // bytes.
-  pub fn max_markup_bytes(self, n: Int) -> Reader
-    requires n > 0
+  pub fn max_markup_bytes(self, n: Int where n > 0) -> Reader
     = Reader { max: n, held: self.held, carry: self.carry, cr: self.cr, started: self.started, line: self.line, column: self.column, state: self.state, typed: self.typed, open: self.open, depth: self.depth, text: self.text, in_cdata: self.in_cdata }
 
   // The reader after `chunk`, and the events that ended in it. A part may
@@ -1232,8 +1231,7 @@ fn is_char(c: Int) -> Bool =
   c == 9 || c == 10 || c == 13 || (c >= 32 && c <= 55295) || (c >= 57344 && c <= 65533) || (c >= 65536 && c <= 1114111)
 
 // `out` and the character `cp` as UTF-8.
-fn utf8(out: Bytes, cp: Int) -> Bytes
-  requires 0 <= cp && cp <= 1114111
+fn utf8(out: Bytes, cp: Int where 0 <= cp && cp <= 1114111) -> Bytes
   =
     if cp < 128 {
       out.push(cp)

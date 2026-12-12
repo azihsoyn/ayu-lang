@@ -77,8 +77,7 @@ impl Show for Error {
 
 // The files of the zip `data`, in the order of its directory: at most
 // `limit` bytes together, or the error is `TooLarge`.
-pub fn read(data: Bytes, *, limit: Int) -> Result[Array[File], Error]
-  requires limit >= 0
+pub fn read(data: Bytes, *, limit: Int where limit >= 0) -> Result[Array[File], Error]
 {
   let end = directory_end(data)?
   let entries = directory(data, end)?

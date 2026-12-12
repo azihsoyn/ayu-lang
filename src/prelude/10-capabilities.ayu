@@ -318,8 +318,7 @@ fn random_float() -> Float with Random =
 // `n` random bytes from the operating system's secure source, for what must
 // not be guessed but is not secret: a UUID, an identifier in a URL. A
 // recording keeps them, and in a test the seed fixes them.
-fn random_bytes(n: Int) -> Bytes with Random
-  requires n >= 0
+fn random_bytes(n: Int where n >= 0) -> Bytes with Random
   ensures result.len() == n
 {
   var out = Bytes.with_capacity(n)
@@ -350,8 +349,7 @@ fn rsa_sign_sha256(private_key: Secret[Bytes], message: Bytes) -> Result[Bytes, 
 // `n` random bytes for key material: a key, a session token, a password
 // reset link. The same source, but a recording leaves them out, and a
 // replay stops where they were drawn and asks for them.
-fn secure_bytes(n: Int) -> Secret[Bytes] with Random
-  requires n >= 0
+fn secure_bytes(n: Int where n >= 0) -> Secret[Bytes] with Random
 {
   var out = Bytes.with_capacity(n)
   var bits = 0

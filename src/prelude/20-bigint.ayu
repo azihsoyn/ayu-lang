@@ -33,46 +33,40 @@ impl BigInt {
 
   // The quotient, rounded toward zero, as `Int`'s `/` is. Dividing by zero
   // fails.
-  fn div(self, other: BigInt) -> BigInt
-    requires !other.is_zero()
+  fn div(self, other: BigInt where !other.is_zero()) -> BigInt
   {
     let (q, _) = big_div_rem(self, other)
     q
   }
 
   // The remainder of `div`: it has the sign of `self`, as `Int`'s `%` has.
-  fn rem(self, other: BigInt) -> BigInt
-    requires !other.is_zero()
+  fn rem(self, other: BigInt where !other.is_zero()) -> BigInt
   {
     let (_, r) = big_div_rem(self, other)
     r
   }
 
   // Both at once: `(self.div(other), self.rem(other))`.
-  fn div_rem(self, other: BigInt) -> (BigInt, BigInt)
-    requires !other.is_zero()
+  fn div_rem(self, other: BigInt where !other.is_zero()) -> (BigInt, BigInt)
     = big_div_rem(self, other)
 
   // The quotient whose remainder is never negative: -7 by 2 is -4, and
   // -7 `rem_euclid` 2 is 1.
-  fn div_euclid(self, other: BigInt) -> BigInt
-    requires !other.is_zero()
+  fn div_euclid(self, other: BigInt where !other.is_zero()) -> BigInt
   {
     let (q, _) = big_div_rem_euclid(self, other)
     q
   }
 
   // The remainder of `div_euclid`: from 0 to `|other| - 1`.
-  fn rem_euclid(self, other: BigInt) -> BigInt
-    requires !other.is_zero()
+  fn rem_euclid(self, other: BigInt where !other.is_zero()) -> BigInt
   {
     let (_, r) = big_div_rem_euclid(self, other)
     r
   }
 
   // `self` to the power `e`, by squaring: `BigInt.from(2).pow(100)`.
-  fn pow(self, e: Int) -> BigInt
-    requires e >= 0
+  fn pow(self, e: Int where e >= 0) -> BigInt
     = big_pow(self, e)
 
   // The value as an Int, or `None` outside Int's range.

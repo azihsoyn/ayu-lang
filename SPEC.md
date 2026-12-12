@@ -38,7 +38,8 @@ down even when it is convenient.
    [greent](https://github.com/azihsoyn/greent-wasmtime)). Its capabilities are imports of
    its own (`ayu:stdio`, `ayu:net`, ..., §6.1), so a program that uses one needs a host
    that provides Ayu's imports: the `ayu` runner, an executable from `ayu build --exe`, or
-   the page runtime of `--target web`.
+   the page runtime of `--target web`. `--target wasip1` *(later)* writes them in terms of
+   WASI's instead, for any WASI runtime (§10.9).
 2. **Go-like simple concurrency.** `spawn`, channels and `select`, without `async`/`await` or
    function coloring.
 3. **Expressive types.** Algebraic data types, generics, traits, exhaustive pattern matching.
@@ -5824,6 +5825,39 @@ accessibility, IME, selecting text and find in page.
   (Adapton); versions of types across a deploy (as Cambria does for schemas); running a
   program with holes (Hazel); journeys written as programs.
 
+### 10.9 Any WASI runtime *(planned)*
+
+A program built for Ayu's host needs that host (§1): its capabilities are imports of
+Ayu's own. `ayu build <program> --target wasip1 [-o out.wasm]` *(later)* writes a module
+that any runtime with WASI preview 1 runs instead (Wasmtime, Wasmer, WasmEdge, wazero,
+Node's and Deno's WASI), as Rust's `wasm32-wasip1` and Go's `GOOS=wasip1` do.
+
+- **The boundary does not move.** The program is compiled as for Ayu's host, with its
+  `ayu:<capability>` functions (§6.1). For this target the compiler also writes those
+  functions, inside the module, in terms of WASI's: `ayu:stdio` on `fd_read` and
+  `fd_write`, `ayu:env` on `args_get` and `environ_get`, `ayu:clock` on `clock_time_get`
+  and `poll_oneoff`, `ayu:random` on `random_get`, `ayu:fs` on `path_open` and the
+  directories the runtime opens to the program. The module then imports only
+  `wasi_snapshot_preview1`, and for a program with threads, wasi-threads (§8.4). A later
+  WASI is one more such layer, written from the same functions: `--target wasip2` would
+  build a component, and the language, the standard library and programs stay as they
+  are. That is why the target is named by its version.
+- **What WASI does not have is refused when the program is built.** A program that uses
+  `Db`, `Process`, `Signal`, `Dom`, `Ffi` or `Net` is an error that names the capability
+  and the functions that use it (`ayu caps` lists them), as `--target web` does (§10.4).
+  It does not fail when it runs.
+- **Threads** take the wasi-threads layout they have everywhere (§8.4), so a program that
+  spawns runs on a runtime that has wasi-threads (Wasmtime with its threads turned on,
+  Wasmer). WASI preview 2's components cannot share memory yet: `Spawn` would be refused
+  there until they can.
+- **What only Ayu's host gives** is not in such a module: recording and replay (§12.8),
+  traces sent anywhere (§12.7; the module is built without trace points), and the limits
+  a manifest grants (§12.5). A failure prints its message on standard error and exits
+  with the status Ayu's host gives it.
+- **`Net`** comes later, as Go's `wasip1` port has it: a server accepts on a socket the
+  runtime opened for it (`wasmtime run --tcplisten`), through `sock_accept`, `sock_recv`
+  and `sock_send`.
+
 ## 11. Prompts *(planned)*
 
 Native, injection-safe LLM prompting. What it does is decided and recorded in §16
@@ -5843,7 +5877,7 @@ command and flag there has a row, and a row that `ayu` does not have yet says *(
 
 | Command | Purpose |
 | --- | --- |
-| `ayu build [-o <out>] [--no-trace] [--verify]` | Compile to `.wasm`; `--verify` leaves out the checks `ayu check --verify` proves (§7.1); `--target web` writes a page (§10.4); `--exe` makes one executable, with `--runner` choosing the `ayu` it carries (§12.9), which runs in release mode unless `--debug` (`--release` says so; §12.12); `--obj` emits a relocatable object *(stage 2)* |
+| `ayu build [-o <out>] [--no-trace] [--verify]` | Compile to `.wasm`; `--verify` leaves out the checks `ayu check --verify` proves (§7.1); `--target web` writes a page (§10.4); `--target wasip1` *(later)* a module any WASI runtime runs (§10.9); `--exe` makes one executable, with `--runner` choosing the `ayu` it carries (§12.9), which runs in release mode unless `--debug` (`--release` says so; §12.12); `--obj` emits a relocatable object *(stage 2)* |
 | `ayu run [--trace[=file]] [--profile[=file]] [--perf-map] [--verify] [--debug \| --release]` | Build and run with the bundled runner, optionally traced (§12.7); a debug run unless `--release` (§12.12) |
 | `ayu run --record[=file.ayurec]` | Record the run, to replay it exactly (§12.8) |
 | `ayu dev [<server>] [--page <page>] [--port N] [--to <host:port>]` | Run the server again on each save that checks; with a page, serve it and pass the rest on to the server, reloading the page after each rebuild (§10.6) |

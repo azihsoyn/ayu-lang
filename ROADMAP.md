@@ -132,6 +132,7 @@ language. Every missing piece is a reason to go back to Go.
 | Signed releases and a dependency audit in CI (`cargo deny` / `cargo audit`) | todo |
 | Tracking security fixes in the patched Wasmtime that greent publishes | todo: needs an owner and a process |
 | A package index, or a documented way to find packages (`ayu get` works from git today) | todo |
+| Any WASI runtime: `ayu build --target wasip1` writes the capabilities' imports in terms of WASI, so Wasmtime, Wasmer, WasmEdge, wazero or Node run the module (§10.9); a capability WASI lacks is refused when the program is built; `Net` and `--target wasip2` after | todo |
 | Writing: why the two places above matter, with the demo from stage 1 | todo |
 | At least one real service of our own running on Ayu, and a write-up of what it took | todo |
 

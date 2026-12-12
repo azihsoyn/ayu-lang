@@ -1683,3 +1683,74 @@ fn greent_reports_failures_as_threads_does() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_task_that_uses_up_its_chunk_gives_back_nothing_else() {
+    // A task that ends gives the rest of its chunk of new memory to the list
+    // of large objects. Its size was taken as `end - chunk - header` and
+    // compared unsigned, so a chunk used up to the byte gave a size that
+    // wrapped around, and the memory after the chunk, which another object
+    // held, went to the list: a later large object overwrote that one (an
+    // `unaligned atomic` trap, or a node that changed), and a list of large
+    // objects that came round to itself hung the allocator under its lock
+    // (bench/server stopped in 4 runs of 10). Nodes are 64 bytes with their
+    // header, which divides each chunk, and each count from 90 to 520 is
+    // tried, so some task ends with its chunk used up. Without the fix, one
+    // run in three failed; this runs it ten times.
+    let src = r#"
+struct Node {
+  a: Int
+  b: Int
+  c: Int
+  d: Int
+  e: Int
+  f: Int
+  g: Int
+}
+
+// Makes `n` nodes of 64 bytes each from the task's chunks of new memory, so
+// that some task ends with its chunk used up to the byte; keeps them while
+// it makes large arrays, then checks they are as made.
+fn work(n: Int) -> Int {
+  var nodes: Array[Node] = Array.with_capacity(600)
+  var i = 0
+  while i < n {
+    nodes = nodes.push(Node { a: i, b: i + 1, c: i + 2, d: i + 3, e: i + 4, f: i + 5, g: i + 6 })
+    i = i + 1
+  }
+  let big: Array[Int] = Array.filled(300 + n, n)
+  var bad = 0
+  for x in nodes {
+    if x.b != x.a + 1 || x.g != x.a + 6 {
+      bad = bad + 1
+    }
+  }
+  bad + big.at(0) - n
+}
+
+pub fn main() with Spawn, Stdio {
+  var bad = 0
+  var round = 0
+  while round < 60 {
+    var tasks: Array[Task[Int]] = []
+    var n = 90
+    while n < 520 {
+      tasks = tasks.push(spawn work(n))
+      n = n + 1
+    }
+    for t in tasks {
+      bad = bad + match t.join() {
+        Ok(b) => b
+        Err(_) => 1000
+      }
+    }
+    round = round + 1
+  }
+  print(bad)
+}
+"#;
+    for _ in 0..10 {
+        let out: Vec<String> = printed(src).iter().map(|v| v.to_string()).collect();
+        assert_eq!(out, ["0"]);
+    }
+}

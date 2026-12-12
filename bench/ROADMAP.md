@@ -76,6 +76,13 @@ rules for writing them and versions in many languages. In order:
    bedcov, with results for more than 20 languages.
 4. **PolyBench/C**: loops over matrices, which studies of Wasm's speed use.
 
+n-body, spectral-norm, fannkuch-redux and binary-trees are in
+[game/](game/README.md), with what they showed: binary-trees is 93x the fastest Rust
+on 4 cores, because Ayu's tasks pass freed objects to each other in small batches.
+Larger batches for a task that frees and allocates many objects take it from 33.5 s to
+5.5 s. But every task would then hold more freed memory, and Ayu runs many tasks at
+once, so how much a task may hold is still to be decided.
+
 A program that needs what Ayu does not have yet (floating-point functions, standard
 input, big integers for pidigits, regular expressions for regex-redux) says so, and
 waits for it. What is ported goes into `bench/`, next to the Rust and Go it is

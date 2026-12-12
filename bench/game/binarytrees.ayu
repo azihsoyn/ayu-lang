@@ -1,0 +1,57 @@
+// binary-trees from The Computer Language Benchmarks Game
+// (https://benchmarksgame-team.pages.debian.net/benchmarksgame/description/binarytrees.html):
+// perfect binary trees made and walked, many of them, up to a depth of n
+// (21 in its measurements), and one long-lived tree. Every node is a cell of
+// its own, a leaf too (a node with no children), as the rules ask; none is
+// kept in a pool. Each depth's trees are made in a task of its own; greent
+// runs the tasks on the cores.
+
+struct Node {
+  left: Option[Node],
+  right: Option[Node],
+}
+
+fn tree(depth: Int) -> Node =
+  if depth <= 0 {
+    Node { left: None, right: None }
+  } else {
+    Node { left: Some(tree(depth - 1)), right: Some(tree(depth - 1)) }
+  }
+
+fn check(node: Node) -> Int =
+  match (node.left, node.right) {
+    (Some(l), Some(r)) => 1 + check(l) + check(r)
+    _ => 1
+  }
+
+fn min_depth() -> Int = 4
+
+// What the line for `depth` says: `iterations` trees made and checked.
+fn trees_of(depth: Int, iterations: Int) -> String {
+  var sum = 0
+  var i = 0
+  while i < iterations {
+    sum = sum + check(tree(depth))
+    i = i + 1
+  }
+  "${iterations}\t trees of depth ${depth}\t check: ${sum}"
+}
+
+pub fn main() with Stdio, Env, Spawn {
+  let given = args()
+  let n = if given.len() > 0 { given.at(0).to_int().unwrap_or(10) } else { 10 }
+  let max_depth = if min_depth() + 2 > n { min_depth() + 2 } else { n }
+  let stretch = max_depth + 1
+  print("stretch tree of depth ${stretch}\t check: ${check(tree(stretch))}")
+  let long_lived = tree(max_depth)
+  var tasks: Array[Task[String]] = []
+  var depth = min_depth()
+  while depth <= max_depth {
+    tasks = tasks.push(spawn trees_of(depth, 1.shift_left(max_depth - depth + min_depth())))
+    depth = depth + 2
+  }
+  for t in tasks {
+    print(t.join().unwrap_or(""))
+  }
+  print("long lived tree of depth ${max_depth}\t check: ${check(long_lived)}")
+}

@@ -563,9 +563,22 @@ fn a_let_that_reads_a_followed_list_whole_is_worked_out_whole_alone() {
         "`big` (filter, kept as its count)",
         "`counts` (sum_by)",
         "`tops` (sort_by, take)",
-        "Edit: `rows` followed by set(i) (O(change))",
+        "Edit: `rows` followed by set(i) (O(change)); `spread` worked out whole (O(n))",
     ] {
         assert!(r.contains(line), "{line}\nnot in\n{r}");
+    }
+    // The same, as JSON beside the page.
+    let json = reported_json();
+    for part in [
+        r#""derived": true"#,
+        r#"{"name": "spread", "worked_out": "whole", "cost": "O(n)", "why": "fold reads big as a whole list"}"#,
+        r#"{"name": "big", "worked_out": "by its changes", "as": "filter"}"#,
+        r#"{"name": "tops", "worked_out": "by its changes", "as": "sort_by, take"}"#,
+        r#""page_reads_whole": ["big"]"#,
+        r#"{"message": "Edit", "lets": "follow", "lists": [{"list": "rows", "by": "set(i)", "cost": "O(change)"}], "worked_out_whole": ["spread"]}"#,
+        r#"{"message": "Query(..)", "lets": "whole", "why": "changes query, which the lets read"}"#,
+    ] {
+        assert!(json.contains(part), "{part}\nnot in\n{json}");
     }
     commutes("whole", &src);
 }
@@ -777,6 +790,36 @@ fn sorted_runs_follow_their_changes() {
 }
 
 /// What `ayu build` says of a derived page (its lines `updates: ...`).
+thread_local! {
+    /// The `updates.json` of the last `report` on this thread.
+    static REPORTED: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
+/// The `updates.json` the last `report` wrote, checked to be JSON where
+/// Node is installed.
+fn reported_json() -> String {
+    let json = REPORTED.with(|r| r.borrow().clone());
+    assert!(!json.is_empty(), "no updates.json");
+    if let Ok(out) = std::process::Command::new("node")
+        .args(["-e", "JSON.parse(require('fs').readFileSync(0, 'utf8'))"])
+        .stdin(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .and_then(|mut c| {
+            use std::io::Write;
+            c.stdin.take().unwrap().write_all(json.as_bytes())?;
+            c.wait_with_output()
+        })
+    {
+        assert!(
+            out.status.success(),
+            "not JSON: {}\n{json}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    json
+}
+
 fn report(label: &str, src: &str) -> String {
     let dir = std::env::temp_dir().join(format!("ayu-report-{label}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -797,6 +840,8 @@ fn report(label: &str, src: &str) -> String {
         out.to_str().unwrap(),
     ]);
     assert!(ok, "{err}");
+    let json = std::fs::read_to_string(out.join("updates.json")).unwrap_or_default();
+    REPORTED.with(|r| *r.borrow_mut() = json);
     let _ = std::fs::remove_dir_all(&dir);
     err.lines()
         .filter(|l| l.starts_with("updates: "))

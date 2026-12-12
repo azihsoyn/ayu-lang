@@ -8786,8 +8786,17 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     .map(|f| self.types.subst(*f, &targs))
                     .collect();
                 // `Work(how: "fast")`: each label names the field in its place.
-                let labels: Vec<Option<&str>> = args.iter().map(crate::ast::label_of).collect();
-                self.all_or_none(name, &labels, span)?;
+                // A variable of the field's own name names it too, as in a
+                // struct literal: `Circle(center, r: 5)`.
+                let labels: Vec<Option<&str>> = args
+                    .iter()
+                    .enumerate()
+                    .map(|(i, a)| match (&a.kind, names.get(i)) {
+                        (ExprKind::Var(v), Some(Some(n))) if v == n => Some(v.as_str()),
+                        _ => crate::ast::label_of(a),
+                    })
+                    .collect();
+                self.labels_as_declared(name, &names, &labels, span)?;
                 for (i, a) in args.iter().enumerate() {
                     if let Some(label) = labels[i] {
                         self.field_label(name, &names, i, label, a.span)?;
@@ -9371,14 +9380,32 @@ impl<'g, 'a> FnChecker<'g, 'a> {
     ) -> Result<TExpr, CompileError> {
         let params: Vec<(String, Option<TypeExpr>, Span)> =
             (0..n).map(|i| (format!("${i}"), None, span)).collect();
+        // The fields the variant names are given by name, as anywhere else.
+        let names: Vec<Option<String>> = match find(&self.g.ctors, &self.decl.package, name) {
+            Some(&(adt, vi)) => match &self.g.adts[adt].kind {
+                AdtKind::Enum { variants } => variants[vi].names.clone(),
+                _ => Vec::new(),
+            },
+            None => Vec::new(),
+        };
         let body = Expr {
             kind: ExprKind::Ctor(
                 name.to_string(),
                 params
                     .iter()
-                    .map(|(p, _, _)| Expr {
-                        kind: ExprKind::Var(p.clone()),
-                        span,
+                    .enumerate()
+                    .map(|(i, (p, _, _))| {
+                        let var = Expr {
+                            kind: ExprKind::Var(p.clone()),
+                            span,
+                        };
+                        match names.get(i) {
+                            Some(Some(label)) => Expr {
+                                kind: ExprKind::Labelled(label.clone(), Box::new(var)),
+                                span,
+                            },
+                            _ => var,
+                        }
                     })
                     .collect(),
             ),
@@ -10143,19 +10170,36 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         })
     }
 
-    /// A variant's fields are all labelled or none is: one way to write
-    /// each value and each pattern.
-    fn all_or_none(
+    /// A field the variant's declaration names is given by that name, and
+    /// one it does not name by position (SPEC §4, "Named fields of a
+    /// variant"): one way to write each value and each pattern.
+    fn labels_as_declared(
         &self,
         ctor: &str,
+        names: &[Option<String>],
         labels: &[Option<&str>],
         span: Span,
     ) -> Result<(), CompileError> {
-        if labels.iter().any(|l| l.is_some()) && labels.iter().any(|l| l.is_none()) {
-            return self.err(
-                span,
-                format!("the fields of '{ctor}' are given all by name or all by position, not some of each"),
-            );
+        for (i, label) in labels.iter().enumerate() {
+            if label.is_none()
+                && let Some(Some(n)) = names.get(i)
+            {
+                let all: Vec<String> = names
+                    .iter()
+                    .map(|n| match n {
+                        Some(n) => format!("{n}: ..."),
+                        None => "...".to_string(),
+                    })
+                    .collect();
+                return self.err(
+                    span,
+                    format!(
+                        "'{ctor}' names its fields, so they are given by name: field {} is `{n}:`, as in '{ctor}({})'",
+                        i + 1,
+                        all.join(", ")
+                    ),
+                );
+            }
         }
         Ok(())
     }
@@ -10284,14 +10328,18 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                         ),
                     );
                 }
+                // A name bound as the field's own name names it, as in a
+                // struct pattern: `Circle(center: _, r)`.
                 let labels: Vec<Option<&str>> = subs
                     .iter()
-                    .map(|p| match &p.kind {
-                        PatternKind::Labelled(l, _) => Some(l.as_str()),
+                    .enumerate()
+                    .map(|(i, p)| match (&p.kind, names.get(i)) {
+                        (PatternKind::Labelled(l, _), _) => Some(l.as_str()),
+                        (PatternKind::Bind(v), Some(Some(n))) if v == n => Some(v.as_str()),
                         _ => None,
                     })
                     .collect();
-                self.all_or_none(name, &labels, span)?;
+                self.labels_as_declared(name, &names, &labels, span)?;
                 let mut fields = Vec::new();
                 let targs = self.read_args(&targs);
                 for (i, (sub, fty)) in subs.iter().zip(ftys).enumerate() {

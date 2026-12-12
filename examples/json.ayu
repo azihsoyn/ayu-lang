@@ -476,14 +476,14 @@ struct Drawing[T] derives Eq, Show, Json {
 }
 
 test "derived for enums and generic types" {
-  let d = Drawing { color: Green, shapes: [Dot, Circle(1.5), Rect(1.0, 2.0), Label("hi", None)] }
+  let d = Drawing { color: Green, shapes: [Dot, Circle(1.5), Rect(1.0, 2.0), Label(text: "hi", size: None)] }
   let shapes = "[{\"type\":\"Dot\"},{\"type\":\"Circle\",\"value\":1.5},{\"type\":\"Rect\",\"value\":[1.0,2.0]},{\"type\":\"Label\",\"value\":{\"text\":\"hi\",\"size\":null}}]"
   assert_eq(json.write(d), "{\"color\":\"Green\",\"shapes\":${shapes}}")
   let back: Result[Drawing[Shape], json.Error] = json.read(json.write(d))
   assert_eq(back, Ok(d))
   // A value that is named may be missing, if it is an Option.
   let label: Result[Shape, json.Error] = json.read("{\"type\": \"Label\", \"value\": {\"text\": \"x\"}}")
-  assert_eq(label, Ok(Label("x", None)))
+  assert_eq(label, Ok(Label(text: "x", size: None)))
 }
 
 test "derived readers say where and what" {

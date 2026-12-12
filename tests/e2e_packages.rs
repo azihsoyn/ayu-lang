@@ -803,7 +803,7 @@ enum FromPage derives Json { Done(text: String, ms: Int) }
 struct Bar { running: Bool, status: String }
 
 fn update(b: Bar, msg: Msg) -> (Bar, Array[html.Cmd[Msg]]) = match msg {
-  Run => (Bar { running: true, status: "running" }, [html.to_js(Work("fast"))])
+  Run => (Bar { running: true, status: "running" }, [html.to_js(Work(how: "fast"))])
   Finished(s, ms) => (Bar { running: false, status: "${s} in ${ms} ms" }, [])
 }
 
@@ -820,7 +820,7 @@ pub fn main() -> html.App[Bar, Msg] with Dom =
 test "it runs, then hears back" with Dom {
   let app = html.dispatch(main(), 0)
   assert(html.state(app).running)
-  assert_eq(from_js(Done("ok", 3)), Finished("ok", 3))
+  assert_eq(from_js(Done(text: "ok", ms: 3)), Finished("ok", 3))
 }
 "#,
     )

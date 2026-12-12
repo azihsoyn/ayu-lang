@@ -67,7 +67,7 @@ pub fn update(b: Bar, msg: Msg) -> (Bar, Array[html.Cmd[Msg]]) = match msg {
   Start(mode) => (b.with_running(Some(mode)).with_status("running…"), [ask(Run(mode))])
   // The first option, "Examples…", is no example.
   Pick(i) => (b, match i.to_int() {
-    Some(n) if n >= 0 && n < b.examples.len() => [ask(Example(n))]
+    Some(n) if n >= 0 && n < b.examples.len() => [ask(Example(index: n))]
     _ => []
   })
   Clicked(Reset) => (b.with_running(None).with_status(""), [ask(Reset)])
@@ -75,7 +75,7 @@ pub fn update(b: Bar, msg: Msg) -> (Bar, Array[html.Cmd[Msg]]) = match msg {
   Heard(Edited(source)) => (b.with_has_tests(has_tests(source)), [])
   Heard(RunKey) => update(b, Start(Running))
   Heard(Examples(names)) => (b.with_examples(names), [])
-  Heard(Done(how, ms, app)) => (b.with_status(status(b.running, how, ms, app)).with_running(None), [])
+  Heard(Done(status: how, ms, app)) => (b.with_status(status(b.running, how, ms, app)).with_running(None), [])
   Heard(Stopped) => (b.with_status("stopped"), [])
 }
 
@@ -151,28 +151,28 @@ test "a run says how it ended" {
 test "one run at a time, and the JavaScript is asked to do it" {
   let (b, asked) = update(start(), Start(Testing))
   assert_eq(b.status, "running…")
-  assert_eq(asked, [ask(Run(Testing))])
+  assert_eq(asked, [ask(Run(mode: Testing))])
   let (_, again) = update(b, Heard(RunKey))
   assert(again.is_empty())
-  let (done, _) = update(b, Heard(Done("ok", 4, false)))
+  let (done, _) = update(b, Heard(Done(status: "ok", ms: 4, app: false)))
   assert_eq(done.status, "tested in 4 ms")
   assert(done.running.is_none())
 }
 
 test "only an example is picked" {
-  let (b, _) = update(start(), Heard(Examples(["counter", "fib"])))
-  assert_eq(update(b, Pick("1")).1, [ask(Example(1))])
+  let (b, _) = update(start(), Heard(Examples(names: ["counter", "fib"])))
+  assert_eq(update(b, Pick("1")).1, [ask(Example(index: 1))])
   assert(update(b, Pick("Examples…")).1.is_empty())
   assert(update(b, Pick("2")).1.is_empty())
 }
 
 test "what is said, as JSON" {
-  assert_eq(json.write(Run(Testing)), "{\"type\":\"Run\",\"value\":{\"mode\":\"Testing\"}}")
+  assert_eq(json.write(Run(mode: Testing)), "{\"type\":\"Run\",\"value\":{\"mode\":\"Testing\"}}")
   assert_eq(json.write(Reset), "{\"type\":\"Reset\"}")
   let key: Result[FromPage, json.Error] = json.read("{\"type\":\"RunKey\"}")
   assert_eq(key.ok(), Some(RunKey))
   let heard: Result[FromPage, json.Error] = json.read("{\"type\":\"Done\",\"value\":{\"status\":\"ok\",\"ms\":3,\"app\":false}}")
-  assert_eq(heard.ok(), Some(Done("ok", 3, false)))
+  assert_eq(heard.ok(), Some(Done(status: "ok", ms: 3, app: false)))
   let wrong: Result[FromPage, json.Error] = json.read("{\"type\":\"Done\",\"value\":{\"status\":1}}")
   assert(wrong.is_err())
 }

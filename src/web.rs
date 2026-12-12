@@ -98,9 +98,48 @@ fn check_imports(wasm: &[u8], scheduled: bool) -> Result<(), String> {
 pub fn write(dir: &Path, name: &str, wasm: &[u8]) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
     std::fs::write(dir.join(format!("{name}.wasm")), wasm)?;
-    std::fs::write(dir.join("ayu.js"), RUNTIME)?;
+    std::fs::write(dir.join("ayu.js"), shipped(RUNTIME))?;
     std::fs::write(dir.join("index.html"), page(name, is_app(wasm)))?;
     Ok(())
+}
+
+/// The runtime as a page loads it: without its comments, blank lines and
+/// indentation (it is about two fifths of the size compressed). Every line
+/// of code stays a line of its own, so no statement runs into the next; a
+/// line in a template literal over several lines would change, so with one
+/// (a line of code with an odd number of backquotes) it is shipped as it is.
+pub fn shipped(src: &str) -> String {
+    let mut out = String::with_capacity(src.len() / 2);
+    let mut in_comment = false;
+    for line in src.lines() {
+        let t = line.trim();
+        if in_comment {
+            if t.contains("*/") {
+                if !t.ends_with("*/") {
+                    return src.to_string();
+                }
+                in_comment = false;
+            }
+            continue;
+        }
+        if t.is_empty() || t.starts_with("//") {
+            continue;
+        }
+        if t.starts_with("/*") {
+            match t.find("*/") {
+                None => in_comment = true,
+                Some(e) if e + 2 == t.len() => {}
+                Some(_) => return src.to_string(),
+            }
+            continue;
+        }
+        if t.matches('`').count() % 2 == 1 {
+            return src.to_string();
+        }
+        out.push_str(t);
+        out.push('\n');
+    }
+    out
 }
 
 /// Whether `wasm` is a web app: it exports `ayu_dispatch` (see `std/html`).

@@ -9,6 +9,7 @@ source ─▶ lexer ─▶ parser ─▶ typeck ─▶ codegen ─▶ .wasm
 - `src/parser.rs` — recursive descent parser with precedence climbing for binary operators; `selfhost/parser` is the parser written in Ayu (`ayu run selfhost/parser -- file.ayu` prints the syntax tree)
 - `src/typeck.rs` — type checking and name resolution into a typed IR with resolved local indices; `selfhost/typeck` is its rewrite in Ayu, begun with the steps before function bodies: loading the packages a program imports, adding the prelude, and collecting the declarations
 - `src/codegen.rs` — Wasm emission via [`wasm-encoder`](https://crates.io/crates/wasm-encoder)
+- `src/coalesce.rs` — after codegen, the locals of each function that are never live at once become one, so that a module compresses smaller (a page's, about a sixth); `src/web.rs` ships the page runtime `web/ayu.js` without its comments and indentation
 - `src/effects.rs` — capability sets; `src/caps.rs` — the `ayu caps` report
 - `src/endpoints.rs` — the `ayu endpoints` list: typed endpoints and the shape of their types, as JSON
 - `src/holes.rs` — typed hole reports for `ayu check`; `src/json.rs` — JSON output helpers

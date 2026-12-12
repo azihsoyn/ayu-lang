@@ -2519,7 +2519,8 @@ their names (`'read' is a builtin function`), though a method may. The names, wh
 ```text
 accept arg_count assert assert_eq cancelled chan close conn_mark conn_peer conn_unmark
 crypto_take db_begin db_close db_commit db_exec db_open db_query db_rollback db_take
-dom_attr dom_close dom_commit dom_emit dom_on dom_open dom_take dom_text dom_value
+dom_attr dom_close dom_commit dom_emit dom_give dom_on dom_open dom_take dom_text
+dom_value
 ecdsa_p256_verify_sha256 env_arg env_list
 env_lookup env_take eprint error failed file_exists fs_append fs_chunk fs_commit fs_create
 fs_list fs_local_zone fs_range fs_read fs_stat fs_take fs_take_bytes fs_write hash_seed
@@ -4348,12 +4349,18 @@ pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
   - `OnKey(key, msg)`, a key pressed in the element, named as the browser names it
     (`KeyboardEvent.key`: `"Enter"`, `"Escape"`, `"a"`). An element may have one for each
     key: `ayu.js` listens to `keydown` once, and a key without one sends nothing.
+  - `OnFile(make)`, a file input's `change`: each file picked sends the message `make`
+    gives of an `html.File { name, mime, bytes }`, in the order picked. `ayu.js` reads
+    each file whole and hands its bytes over as they are (copied with `dom_take`, as a
+    call's answer of `Bytes` is), with no text and no base64; `mime` is the type the
+    browser says, `""` when it does not know one.
 
   There are helpers for common elements and attributes: `div`, `button`, `input`,
   `class`, `on_click`, `on_input`, `on_check(Toggled)`, `on_key("Enter", Add)` and so on.
   `ayu screens` checks and unchecks a checkbox and presses each key (`press Enter in
   input "What needs doing?"`). Markup has words for them, as it has `oninput=`:
-  `oncheck=${Toggled}` is `on_check(Toggled)`, and `onkeydown=${html.key("Enter", Add)}`
+  `oncheck=${Toggled}` is `on_check(Toggled)`, `onfile=${Picked}` is `on_file(Picked)`
+  (`<input type="file" onfile=${Picked}>`), and `onkeydown=${html.key("Enter", Add)}`
   is `on_key("Enter", Add)`, the event's name as HTML has it and the key in the value.
   (`onchange` is not the checkbox's word: on a `<select>` it means the value chosen.)
 - **Drawing.** `std/html` walks the page and calls `ayu:dom.open/attr/on/text/close`, then
@@ -4384,6 +4391,10 @@ pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
     sends `reply`'s message made of the answer (§10.6). An answer of `Bytes` comes as
     they are (`ayu.js` hands them back as handler `-7`, and the module copies them with
     `dom_take`).
+  - `html.download(name, mime, bytes)` hands the browser a file the page made to save,
+    named `name` (a CSV, a picture). The bytes go out as they are through `dom_give`, and
+    `ayu.js` saves them by a link to a `Blob`, clicked; under Node, `start`'s
+    `onDownload(name, type, bytes)` gets them instead.
 
   `Cmd` is opaque (§13.1): only these functions make one, so what an app can ask for is
   what they offer, whatever code computed it. Commands derive `Eq` and `Show`, so a test
@@ -4618,7 +4629,8 @@ pub fn main() with Stdio {
   Ayu string, with `${...}`) or `${...}`: a `String` or an `Int`; a `Bool`, present when
   `true`; an `Option[String]`, absent when `None`. `onclick=${msg}` and other `on...`
   attributes take a message, `oninput=${f}` a function from the input's text, `oncheck=${f}`
-  one from whether a checkbox is checked, and `onkeydown=${html.key(key, msg)}` a key and
+  one from whether a checkbox is checked, `onfile=${f}` one from each file picked (an
+  `html.File`), and `onkeydown=${html.key(key, msg)}` a key and
   its message (an element may have one for each key).
 - **Bodies.** An empty body `{}` draws nothing, so an `$if` without `else` and
   `None => {}` need no empty value. A `$match` arm is an element or a body.

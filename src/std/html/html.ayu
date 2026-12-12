@@ -40,9 +40,20 @@ pub enum Attr[M] {
   // A key pressed in the element: the key as the browser names it
   // (`"Enter"`, `"Escape"`, `"a"`), and the message it sends.
   OnKey(String, M)
+  // A file input's `change`: each file picked sends the message made of it,
+  // in order (`<input type="file" onfile=${Picked}>`).
+  OnFile(fn(File) -> M)
   // What tells this element apart from the others in its list, so that the
   // page keeps it when the list changes order: `$for t in xs key t.id`.
   Key(String)
+}
+
+// A file the user picked: its name, its type as the browser says it
+// (`"text/csv"`, or `""` when it does not know), and its bytes, as they are.
+pub struct File derives Eq, Show {
+  name: String
+  mime: String
+  bytes: Bytes
 }
 
 pub struct App[S, M] {
@@ -75,7 +86,7 @@ pub struct Keeper[S] {
 // What `update` asks for besides the next state: a command (SPEC §10.4,
 // "Commands"). `update` stays pure: it returns commands as values, and this
 // package carries them out once the page is drawn. Only this package makes
-// one, through `after`, `to_js` and `call`, so what an app can ask for is
+// one, through `after`, `to_js`, `call` and `download`, so what an app can ask for is
 // what they offer. Commands compare and show, so a test of `update` checks
 // them as values: `assert_eq(cmds, [html.after(3000, Hide)])`.
 pub opaque enum Cmd[M] {
@@ -87,6 +98,8 @@ pub opaque enum Cmd[M] {
   // and body, makes the message: the body as text, or as bytes when it came
   // as they are (an endpoint that answers `Bytes`).
   Call(http.Call, fn(Int, String, Option[Bytes]) -> M)
+  // Hand the browser a file to save: its name, its type and its bytes.
+  Download(String, String, Bytes)
 }
 
 // Two calls are the same command when they ask the same thing: what makes
@@ -96,6 +109,7 @@ impl[M: Eq] Eq for Cmd[M] {
     (After(a, x), After(b, y)) => a == b && x == y
     (ToJs(a), ToJs(b)) => a == b
     (Call(a, _), Call(b, _)) => a == b
+    (Download(n, t, x), Download(m, u, y)) => n == m && t == u && x == y
     _ => false
   }
 }
@@ -106,6 +120,7 @@ impl[M: Show] Show for Cmd[M] {
     After(ms, msg) => "After(${ms}, ${msg.shown()})"
     ToJs(text) => "ToJs(${text.shown()})"
     Call(c, _) => "Call(${c})"
+    Download(name, mime, bytes) => "Download(${name.shown()}, ${mime.shown()}, ${bytes.len()} bytes)"
   }
 }
 
@@ -117,6 +132,11 @@ pub fn after[M](ms: Int, msg: M) -> Cmd[M]
 // A command that hands `value` to the page's JavaScript, as JSON: its
 // `onEmit` gets it (SPEC §10.4, "An app and the page's JavaScript").
 pub fn to_js[M, Out: json.ToJson](value: Out) -> Cmd[M] = ToJs(json.write(value))
+
+// A command that hands the browser `bytes` to save as a file named `name`,
+// of type `mime` (`"text/csv"`): a file the page made, such as a report.
+// The bytes go to the browser as they are, without text or base64.
+pub fn download[M](name: String, mime: String, bytes: Bytes) -> Cmd[M] = Download(name, mime, bytes)
 
 // A command that calls `endpoint` of the page's own server with `req`
 // (SPEC §10.6), and sends what `reply` makes of the answer: `Ok` with what
@@ -389,6 +409,8 @@ fn perform[S, M](app: App[S, M], cmds: Array[Cmd[M]]) -> App[S, M] with Dom {
         next = next + 1
       }
       ToJs(text) => dom_emit("out", text)
+      // The bytes go as they are; the host makes them a file to save.
+      Download(name, mime, bytes) => dom_give("download\n${mime}\n${name}", bytes)
     }
   }
   App { state: app.state, page: app.page, update: app.update, view: app.view, from_js: app.from_js, waiting: waiting, next_id: next, listens_to: app.listens_to, listening: app.listening, keeper: app.keeper }
@@ -491,6 +513,19 @@ pub fn dispatch[S, M](app: App[S, M], handler: Int) -> App[S, M] with Dom {
     Ok(OnInput(make)) => step(app, make(dom_value()))
     Ok(OnCheck(make)) => step(app, make(dom_value() == "true"))
     Ok(OnKey(_, msg)) => step(app, msg)
+    // A file picked: how many bytes, `\n`, its type, `\n`, its name (last,
+    // as it may hold anything); the host holds the bytes, which `dom_take`
+    // takes.
+    Ok(OnFile(make)) => match dom_value().split_once("\n") {
+      Some((count, rest)) => {
+        let (mime, name) = match rest.split_once("\n") {
+          Some((t, n)) => (t, n)
+          None => (rest, "")
+        }
+        step(app, make(File { name: name, mime: mime, bytes: dom_take(count.to_int().unwrap_or(0)) }))
+      }
+      None => app
+    }
     _ => app
   }
 }
@@ -551,6 +586,12 @@ fn draw_attrs[M](attrs: Array[Attr[M]], next: Int) -> Int with Dom {
       // the key's to the one of its name.
       OnKey(key, _) => {
         dom_on("keydown:${key}", after)
+        after = after + 1
+      }
+      // `change:files` is a file input's `change`: ayu.js reads the files
+      // and hands over each one.
+      OnFile(_) => {
+        dom_on("change:files", after)
         after = after + 1
       }
       // `ayu:key` is no attribute's name: ayu.js keeps it as the key.
@@ -780,6 +821,10 @@ pub fn on_input[M](make: fn(String) -> M) -> Attr[M] = OnInput(make)
 // A checkbox's change: `html.on_check(Toggled)` sends `Toggled(true)` when
 // it is checked and `Toggled(false)` when it is not.
 pub fn on_check[M](make: fn(Bool) -> M) -> Attr[M] = OnCheck(make)
+
+// The message made of each file picked in a file input, in order: markup's
+// `onfile=${Picked}`.
+pub fn on_file[M](make: fn(File) -> M) -> Attr[M] = OnFile(make)
 
 // A key pressed in the element: `html.on_key("Enter", Add)`. `key` is the
 // key's name as the browser gives it (`KeyboardEvent.key`). An element may

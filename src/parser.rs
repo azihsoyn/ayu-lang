@@ -341,7 +341,7 @@ impl Reads {
         let any = |names: &[&str]| derives.iter().any(|(d, _)| names.contains(&d.as_str()));
         Reads {
             json: any(&crate::derive::JSON_DERIVES),
-            xml: any(&["Xml", "ToXml", "FromXml"]),
+            xml: any(&crate::derive::XML_DERIVES),
         }
     }
 }

@@ -316,21 +316,42 @@ fn invariant_fn(s: &StructDecl) -> Option<Item> {
 }
 
 /// The attributes there are (SPEC §4, attributes).
-const ATTRIBUTES: [&str; 4] = ["allow", "arg", "health", "json"];
+const ATTRIBUTES: [&str; 5] = ["allow", "arg", "health", "json", "xml"];
 
 /// Where attributes stand, for checking that they may.
 enum Place<'a> {
     Function,
     /// A type, or a field or constructor of one: the type's name, and
-    /// whether it derives `Json`.
-    Type(&'a str, bool),
+    /// what of its derives an attribute is read by.
+    Type(&'a str, Reads),
     Elsewhere,
+}
+
+/// Which derives of a type read attributes: `@json` is read by `derives
+/// Json` (or `ToJson`, `FromJson`), `@xml` by `derives Xml` (or `ToXml`,
+/// `FromXml`).
+#[derive(Clone, Copy)]
+struct Reads {
+    json: bool,
+    xml: bool,
+}
+
+impl Reads {
+    fn of(derives: &[(String, Span)]) -> Reads {
+        let any = |names: &[&str]| derives.iter().any(|(d, _)| names.contains(&d.as_str()));
+        Reads {
+            json: any(&crate::derive::JSON_DERIVES),
+            xml: any(&["Xml", "ToXml", "FromXml"]),
+        }
+    }
 }
 
 fn check_places(attrs: &[Attribute], place: Place) -> PResult<()> {
     for a in attrs {
         match (a.name.as_str(), &place) {
-            ("allow" | "health", Place::Function) | ("json", Place::Type(_, true)) => {}
+            ("allow" | "health", Place::Function) => {}
+            ("json", Place::Type(_, r)) if r.json => {}
+            ("xml", Place::Type(_, r)) if r.xml => {}
             // What it says, and whether the type derives `Args`, `derives
             // Args` checks (`src/derive.rs`).
             ("arg", Place::Type(..)) => {}
@@ -350,10 +371,22 @@ fn check_places(attrs: &[Attribute], place: Place) -> PResult<()> {
                     "`@arg` goes before a field of a type that derives Args",
                 ));
             }
-            ("json", Place::Type(name, false)) => {
+            ("json", Place::Type(name, _)) => {
                 return Err(CompileError::new(
                     a.span,
                     format!("`@json` is read by `derives Json`, which '{name}' does not have"),
+                ));
+            }
+            ("xml", Place::Type(name, _)) => {
+                return Err(CompileError::new(
+                    a.span,
+                    format!("`@xml` is read by `derives Xml`, which '{name}' does not have"),
+                ));
+            }
+            ("xml", _) => {
+                return Err(CompileError::new(
+                    a.span,
+                    "`@xml` goes before a type that derives Xml, or one of its fields or constructors",
                 ));
             }
             _ => {
@@ -1154,7 +1187,7 @@ impl Parser<'_> {
                 return Err(CompileError::new(
                     span,
                     format!(
-                        "unknown attribute '@{name}'; the attributes are @allow, @arg, @health and @json"
+                        "unknown attribute '@{name}'; the attributes are @allow, @arg, @health, @json and @xml"
                     ),
                 ));
             }
@@ -1486,16 +1519,14 @@ impl Parser<'_> {
             return self.derived_struct(name, generics, attrs, span);
         }
         let derives = self.derives()?;
-        let json = derives
-            .iter()
-            .any(|(d, _)| crate::derive::JSON_DERIVES.contains(&d.as_str()));
-        check_places(&attrs, Place::Type(&name, json))?;
+        let reads = Reads::of(&derives);
+        check_places(&attrs, Place::Type(&name, reads))?;
         self.expect(Tok::LBrace, "'{'")?;
         let mut fields = Vec::new();
         self.skip_separators();
         while self.peek() != &Tok::RBrace {
             let mut field_attrs = self.attributes()?;
-            check_places(&field_attrs, Place::Type(&name, json))?;
+            check_places(&field_attrs, Place::Type(&name, reads))?;
             if matches!(self.peek(), Tok::Lower(w) if w == "private")
                 && matches!(self.peek_at(1), Tok::Lower(_))
             {
@@ -1627,10 +1658,8 @@ impl Parser<'_> {
             };
             return Err(self.unexpected(what));
         }
-        let json = derives
-            .iter()
-            .any(|(d, _)| crate::derive::JSON_DERIVES.contains(&d.as_str()));
-        check_places(&attrs, Place::Type(&name, json))?;
+        let reads = Reads::of(&derives);
+        check_places(&attrs, Place::Type(&name, reads))?;
         crate::derive::check_clause(&derives, &self.packages)?;
         Ok(StructDecl {
             name,
@@ -1728,10 +1757,8 @@ impl Parser<'_> {
         self.expect(Tok::Assign, "'=' and the type it wraps")?;
         let base = self.ty()?;
         let derives = self.derives()?;
-        let json = derives
-            .iter()
-            .any(|(d, _)| crate::derive::JSON_DERIVES.contains(&d.as_str()));
-        check_places(&attrs, Place::Type(&name, json))?;
+        let reads = Reads::of(&derives);
+        check_places(&attrs, Place::Type(&name, reads))?;
         attrs.push(Attribute {
             name: NEWTYPE_ATTR.to_string(),
             args: Vec::new(),
@@ -1759,16 +1786,14 @@ impl Parser<'_> {
         let (name, _) = self.upper("an enum name")?;
         let generics = self.generics()?;
         let derives = self.derives()?;
-        let json = derives
-            .iter()
-            .any(|(d, _)| crate::derive::JSON_DERIVES.contains(&d.as_str()));
-        check_places(&attrs, Place::Type(&name, json))?;
+        let reads = Reads::of(&derives);
+        check_places(&attrs, Place::Type(&name, reads))?;
         self.expect(Tok::LBrace, "'{'")?;
         let mut variants = Vec::new();
         self.skip_separators();
         while self.peek() != &Tok::RBrace {
             let variant_attrs = self.attributes()?;
-            check_places(&variant_attrs, Place::Type(&name, json))?;
+            check_places(&variant_attrs, Place::Type(&name, reads))?;
             let (vname, vspan) = self.upper("a variant name")?;
             let mut fields = Vec::new();
             if self.eat(&Tok::LParen) {

@@ -75,7 +75,7 @@ pub fn main() with Stdio, Spawn {
     |> parse
     .map(name_of)
   select {
-    v = ch.recv() => print(v)
+    let v = ch.recv() => print(v)
     ch.closed() => break
   }
 }

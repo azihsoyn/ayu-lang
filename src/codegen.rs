@@ -3253,18 +3253,24 @@ fn give_back(s: &mut InstructionSink<'_>, cell: u32, object: u32, size: u32) {
         .i32_gt_u();
     s.if_(BlockType::Empty);
     {
+        // What is left is `end - chunk`, which may be less than a header
+        // (or 0): compared before the header is taken off, so that it does
+        // not wrap around to a large size and give away the memory after
+        // the chunk, which another object holds.
         s.global_get(CACHE)
             .i32_load(mem(CACHE_CHUNK_END, 2))
             .global_get(CACHE)
             .i32_load(mem(CACHE_CHUNK, 2))
             .local_tee(object)
             .i32_sub()
-            .i32_const(HEADER as i32)
-            .i32_sub()
             .local_tee(size)
-            .i32_const(SMALL_MAX)
+            .i32_const(HEADER as i32 + SMALL_MAX)
             .i32_gt_u();
         s.if_(BlockType::Empty);
+        s.local_get(size)
+            .i32_const(HEADER as i32)
+            .i32_sub()
+            .local_set(size);
         s.local_get(object)
             .local_get(size)
             .i32_store(mem(HDR_SIZE, 2));

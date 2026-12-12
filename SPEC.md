@@ -2830,8 +2830,8 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
     function outside a closure or a test: the program's own calls are not verified.
     `ayu check --verify` still sees every check, since its proofs build on them.
     A change need not write them: once it is on main, CI proves the stale packages again
-    and commits their files (`.github/workflows/proofs.yml`; on a branch it shows what it
-    would write), and until then they keep their checks. Whether the verifier still proves
+    and merges their files through a pull request of its own
+    (`.github/workflows/proofs.yml`; on a branch it shows what it would write), and until then they keep their checks. Whether the verifier still proves
     what they list is checked when they are written again, not in every run: what the solver
     proves depends on its version (through the invariants inferred with it), and a proof
     once found stays valid for the same sources.
@@ -11912,8 +11912,8 @@ proved = [
   - The standard packages' files are built into the compiler with their sources
     (`src/std/<name>/ayu.proofs`) and trusted as the compiler is. They are written with
     the pinned solver, by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored` or by
-    CI, which writes the stale ones again after each change lands on main and commits
-    them, so that a change to a package needs no solver to be merged.
+    CI, which writes the stale ones again after each change lands on main and merges
+    them through a pull request, so that a change to a package needs no solver to be merged.
   - *(later)* A project's own packages: `ayu check --verify --write-proofs` writes their
     files, on the developer's machine or in the project's CI, and builds use them.
   - *(later)* A dependency's file is not trusted as fetched. A build uses it only after

@@ -3,13 +3,16 @@ name: Proofs
 # The standard packages' `ayu.proofs` (SPEC §13.10), written again by the
 # verifier with the pinned Z3. A change need not write them: a package whose
 # file is stale keeps all of its checks, which is safe, only slower. On a
-# branch this shows what the change would write; on main it commits it.
+# branch this shows what the change would write; on main it opens a pull
+# request with the files and merges it (main takes changes only by pull
+# request).
 on:
   push:
     branches: ["**"]
 
 permissions:
   contents: write
+  pull-requests: write
 
 concurrency:
   group: proofs-${{ github.ref }}
@@ -52,16 +55,27 @@ jobs:
               echo '```'
             fi
           } >> "$GITHUB_STEP_SUMMARY"
-      - name: Commit them to main
+      - name: Merge them into main
         if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           if git diff --quiet -- src/std; then
             exit 0
           fi
+          # An older run's pull request is for an older main: this one replaces it.
+          for n in $(gh pr list --state open --json number,headRefName \
+              -q '.[] | select(.headRefName | startswith("bot/proofs-")) | .number'); do
+            gh pr close "$n" --delete-branch --comment "Replaced by the run for ${GITHUB_SHA::8}."
+          done
+          branch="bot/proofs-${GITHUB_SHA::8}"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$branch"
           git add -- 'src/std/*/ayu.proofs'
           git commit -m "ayu.proofs written again for ${GITHUB_SHA::8}"
-          # Main may have moved on: that commit's own run proves it again.
-          git pull --rebase origin main
-          git push origin HEAD:main
+          git push origin "$branch"
+          gh pr create --base main --head "$branch" \
+            --title "ayu.proofs written again for ${GITHUB_SHA::8}" \
+            --body "The verifier's proofs of the standard packages after ${GITHUB_SHA}, written by the Proofs workflow with the pinned Z3 (SPEC §13.10). Only \`ayu.proofs\` files change."
+          gh pr merge "$branch" --squash --delete-branch

@@ -425,6 +425,7 @@ fn real_main() -> Result<()> {
             let options = codegen::Options {
                 // Pages do not trace yet.
                 trace: trace && !web,
+                compact: web,
                 ..codegen::Options::default()
             };
             // An executable's code for greent is of the program without

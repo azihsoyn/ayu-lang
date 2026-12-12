@@ -443,6 +443,10 @@ pub struct Options {
     /// section (see [`crate::why`]). Only `ayu why` builds this, to replay a
     /// recording on it.
     pub why: bool,
+    /// Smaller code where it costs little time: a reference is added by a
+    /// call to `ayu.dup`, not written out where it is. For pages, which are
+    /// downloaded before they run and whose engine inlines a call so small.
+    pub compact: bool,
 }
 
 impl Default for Options {
@@ -452,6 +456,7 @@ impl Default for Options {
             sched: false,
             record: false,
             why: false,
+            compact: false,
         }
     }
 }
@@ -1246,7 +1251,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             owners,
             reuse_locals: &reuse_locals,
             borrowed: &f.borrowed,
-            dup_scratch: Some(dup_scratch),
+            dup_scratch: (!options.compact).then_some(dup_scratch),
             rc_scratch: if threaded {
                 scratch + SCRATCH_I32 + 1
             } else {

@@ -57,14 +57,18 @@ language. Every missing piece is a reason to go back to Go.
 | TOML 1.1: inline tables on several lines, `\e` and `\xHH`, times without seconds (`std/toml`, §13.6) | done |
 | XML 1.0 with namespaces, read as a tree, a part at a time, found by paths, written, and a struct or enum by `derives Xml`; no DTD read (`std/xml`, §13.6) | done |
 | `BigInt` and `Decimal` for exact amounts; `Int` overflow fails instead of wrapping | done |
-| Labelled arguments (`a.div(b, scale: 2, round: RoundHalfEven)`) | in progress (#243) |
+| Labelled arguments (`a.div(b, scale: 2, round: RoundHalfEven)`) | done (#243) |
 | Time types: `Instant`, `Duration` and `Time` with a calendar, replacing milliseconds as `Int` (§4) | done |
-| Time zones, and a date without a time (a birthday, a `date` column) | later |
+| A date without a time (`Date`, a birthday, a `date` column) and a wall clock (`DateTime`) (§4) | done (#672) |
+| Time zones: `Zone` and `Zoned` from the IANA database the compiler bundles, each program carrying only the zones it can use (§4) | done (#691, #696) |
 | HTTP client: HTTP/1.1, with timeouts, limits, redirects, secrets kept out of recordings, and `traceparent` (§13.6) | done (#287) |
 | Forms with files (`multipart/form-data`): `req.multipart()` whole as a type, `body.fold_multipart(...)` in pieces, every limit said (§13.6) | done |
-| TLS, client first (outgoing HTTP and Postgres); servers behind a proxy until then | done for clients (#308): `https://` and Postgres's `sslmode` (§13.6 "TLS", §6.1); TLS for servers todo |
+| TLS, client first (outgoing HTTP and Postgres); servers behind a proxy until then | done for clients (#308): `https://` and Postgres's `sslmode` (§13.6 "TLS", §6.1) |
+| TLS for servers: `listener.accept_tls(chain, key)`, and `.tls(chain, key)` in `std/http` (§6.1, §13.6) | done (#615, #637); several certificates chosen by SNI, and certificates reloaded while it runs, later |
 | Cryptography: SHA-256, HMAC-SHA-256 and a comparison that looks at every byte (`std/hash`, §13.6) | done (#282) |
-| Cryptography: authenticated encryption, password hashing, signatures, secure random bytes | todo (see below) |
+| Cryptography: secure random bytes from the OS (`random_bytes`, `secure_bytes`, §6.1) | done (#431) |
+| Cryptography: signatures, RS256 checked and made (`std/rsa`) and ES256 checked, in JSON Web Tokens (`std/auth`, §13.6) | done (#519, #527, #540, #668, #678); ES256 made later |
+| Cryptography: authenticated encryption, password hashing | later (see below) |
 | base64 (`std/base64`) and hex (`hash.hex`, `hash.from_hex`) (§13.6) | done (#278, #282) |
 | UUID (`std/uuid`, §13.6): read, written, ordered, in JSON and `std/db` | done |
 | UUID v4 and v7 made (`uuid.v4()`, `uuid.v7()`) | done |
@@ -89,7 +93,7 @@ language. Every missing piece is a reason to go back to Go.
 | Regular expressions: two DFAs find where a match is (§13.6) | done |
 | Regular expressions: the bytes every match starts with looked for first (§13.6) | done |
 | Regular expressions: DFAs with assertions (§13.6) | done |
-| Regular expressions that take time in proportion to the text, whatever the pattern (as Go's and Rust's do): one that a user's input can make take minutes is not offered | todo |
+| Regular expressions that take time in proportion to the text, whatever the pattern (as Go's and Rust's do): one that a user's input can make take minutes is not offered | done (#398, `std/regex`, §13.6) |
 | Bitwise operations on `Int`, as methods (`a.bit_and(b)`, `x.shift_left(n)`) rather than operators | done |
 | Database migrations | todo, as a tool under [x/](x) and not a standard package: there are many ways to migrate (files of SQL run in order, a schema compared with the database, at start or as a step of its own), and the standard library does not choose one |
 | From #242: `List.contains`, writing to stderr (`eprint`), `with` in a lambda's header, generic functions as values, the builtins' names in SPEC §6.2 | done |

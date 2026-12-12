@@ -1,0 +1,12 @@
+{
+  "name": "ayu-bench-frameworks",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "@sveltejs/vite-plugin-svelte": "7.3.3",
+    "solid-js": "1.9.20",
+    "svelte": "5.60.2",
+    "vite": "8.4.2",
+    "vite-plugin-solid": "2.11.17"
+  }
+}

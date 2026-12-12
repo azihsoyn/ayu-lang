@@ -19,3 +19,20 @@ RUNS=15 node bench/frontend/bench.mjs http://127.0.0.1:8790 vanilla rows derived
 clicks, and times the measured click to the next paint (`PAINT=1`) or to the layout
 after it; it prints the medians and their ratios to the first implementation. Time to
 the paint is rounded to frames, so it is noisy: compare to the layout.
+
+## Solid and Svelte
+
+`frameworks/` has both pages (`solid`, `svelte`: the operations above; `solid-dash`,
+`svelte-dash`: the page of `dashops`) written with Solid 1.9 and Svelte 5 as their
+documentation suggests: signals, memos and `<For>`; runes, `$derived` and a keyed
+`{#each}`. The dashboards compute what `dashops`'s `view` does, the same way (filter,
+count and sum, sort and take 100), so they compare code written plainly.
+
+```sh
+(cd bench/frontend/frameworks && npm install && npx vite build) && cp -R bench/frontend/frameworks/dist/* bench/frontend/out/
+RUNS=10 node bench/frontend/bench.mjs http://127.0.0.1:8790 vanilla derived rows solid svelte
+RUNS=5 node bench/frontend/dash.mjs http://127.0.0.1:8790 dashvanilla dashops solid-dash svelte-dash
+```
+
+Svelte 5 changes the page in a microtask after the event, so both scripts wait for one
+before they read the layout.

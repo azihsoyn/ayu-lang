@@ -49,7 +49,7 @@ for (const impl of impls) {
       await sleep(100);
       const t = await ev(process.env.PAINT
         ? `new Promise((done) => { const t0 = performance.now(); ${click(act)}; requestAnimationFrame(() => setTimeout(() => done(performance.now() - t0))); })`
-        : `(() => { const t0 = performance.now(); ${click(act)}; document.body.offsetHeight; return performance.now() - t0; })()`);
+        : `(async () => { const t0 = performance.now(); ${click(act)}; await Promise.resolve(); document.body.offsetHeight; return performance.now() - t0; })()`);
       times.push(t);
     }
     results[impl][name] = median(times);

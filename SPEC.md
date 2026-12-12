@@ -4096,7 +4096,10 @@ Ordinary builds do not include the shim and pay nothing for it.
     `a = a.push(x)`, `a.len()` and `a.at(i)` are all a `while` or a `for` says of `a`,
     the count is read once, where the loop begins (the outermost such loop), and the
     copy made there if something else holds the array; the `set`s in the loop go
-    without. An array one variable alone holds stays so until the variable is read as
+    without. Up to sixteen arrays are made a loop's own at once: n-body, of The
+    Computer Language Benchmarks Game, sets six, the bodies' places and speeds, and
+    with a call left in its loop Cranelift kept no `Float` in a register across it
+    (`tests/owned_arrays.rs`). An array one variable alone holds stays so until the variable is read as
     a value, which such a loop does not do. A loop that then sets nothing has copied a
     shared array for nothing, which nobody can see. If the loop does not push to the
     array either, its length cannot change in it, so the length is read once there

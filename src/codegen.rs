@@ -13009,8 +13009,12 @@ fn reserved_in(e: &TExpr, kept: &[(u32, u32, bool)]) -> Option<Reserve> {
     })
 }
 
-/// The most arrays that loops have made their own at once.
-const OWNED_MAX: usize = 4;
+/// The most arrays that loops have made their own at once. A `set` of one
+/// past these keeps its check and the call that copies a shared array, and
+/// with that call in a loop Cranelift keeps no float in a register across
+/// it: n-body (The Computer Language Benchmarks Game) sets six arrays, and
+/// took twice as long with four.
+const OWNED_MAX: usize = 16;
 
 /// The most reads of arrays one loop takes the checks out of.
 const INSIDE_MAX: usize = 8;

@@ -42,6 +42,18 @@ fn common_mistakes_are_named() {
             "the arm a select runs when no other is ready is `_ => ...`, as in `match`",
         ),
         (
+            "fn countItems() -> Int = 0\npub fn main() {}",
+            "`countItems` is not a name: one that starts with a lower-case letter is written in snake_case: `count_items`",
+        ),
+        (
+            "struct Http_Server { port: Int }\npub fn main() {}",
+            "`Http_Server` is not a name: one that starts with an upper-case letter is written in UpperCamelCase, without `_`: `HttpServer`",
+        ),
+        (
+            "pub fn main() {\n  let test = 1\n}",
+            "expected a variable name, found 'test', a reserved word: it starts an item (SPEC §3)",
+        ),
+        (
             "pub fn main() {\n  let xs = [1,, 2]\n}",
             "`,,` leaves an element out: one `,` goes between two elements",
         ),

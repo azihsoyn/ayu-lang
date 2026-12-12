@@ -1056,7 +1056,7 @@ struct Count {
   bad: Bool
 }
 
-fn import(req: http.Request, body: http.Incoming) -> http.Response with Net {
+fn import_csv(req: http.Request, body: http.Incoming) -> http.Response with Net {
   if req.header("Authorization").is_none() {
     return body.refuse(http.text(401, "no\n"))
   }
@@ -1073,7 +1073,7 @@ fn import(req: http.Request, body: http.Incoming) -> http.Response with Net {
 }
 
 pub fn main() with Net, Spawn, Stdio {
-  match http.server().on("127.0.0.1", port: 0).stop_after(16).run_streaming(app, ["POST /imports/:name"], import) {
+  match http.server().on("127.0.0.1", port: 0).stop_after(16).run_streaming(app, ["POST /imports/:name"], import_csv) {
     Ok(_) => print("stopped")
     Err(e) => print("error: " + e)
   }

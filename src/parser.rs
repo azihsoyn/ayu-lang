@@ -2,7 +2,7 @@
 
 use crate::ast::*;
 use crate::error::{CompileError, Span};
-use crate::lexer::{Tok, Token};
+use crate::lexer::{Tok, Token, snake_case, upper_camel_case};
 use std::collections::HashMap;
 
 type PResult<T> = Result<T, CompileError>;
@@ -16,6 +16,18 @@ pub const EXTERN_BODY: &str = " extern ";
 /// The name of a parameter written as a pattern, before its place: one no
 /// program can write.
 pub const PARAM_PREFIX: &str = " param ";
+/// The words that start an item but are not keywords to the lexer; like
+/// keywords, none of them is a name (SPEC §3).
+pub const RESERVED: [&str; 8] = [
+    "bench",
+    "capability",
+    "extern",
+    "impl",
+    "import",
+    "newtype",
+    "test",
+    "trait",
+];
 /// The value a select arm receives, when its `let` takes it apart.
 const SELECT_VALUE: &str = " select value ";
 /// `linear struct` and `linear enum` are kept as this attribute, which no
@@ -691,6 +703,12 @@ impl Parser<'_> {
 
     fn lower(&mut self, what: &str) -> PResult<(String, Span)> {
         match self.peek().clone() {
+            Tok::Lower(name) if RESERVED.contains(&name.as_str()) => Err(CompileError::new(
+                self.span(),
+                format!(
+                    "expected {what}, found '{name}', a reserved word: it starts an item (SPEC §3)"
+                ),
+            )),
             Tok::Lower(name) => Ok((name, self.bump().span)),
             // The case is the kind of name (SPEC §3).
             Tok::Upper(name) => {
@@ -3675,43 +3693,6 @@ fn describe(tok: &Tok) -> String {
             None => format!("{other:?}"),
         },
     }
-}
-
-/// `MyField` as `my_field`, `HTTPServer` as `http_server`.
-fn snake_case(name: &str) -> String {
-    let chars: Vec<char> = name.chars().collect();
-    let mut out = String::new();
-    for (i, &c) in chars.iter().enumerate() {
-        if c.is_ascii_uppercase() {
-            // A new word: after a lower-case letter or a digit, or before
-            // one in a run of capitals (`HTTPServer`).
-            let after_lower =
-                i > 0 && (chars[i - 1].is_ascii_lowercase() || chars[i - 1].is_ascii_digit());
-            let ends_run = i > 0
-                && chars[i - 1].is_ascii_uppercase()
-                && chars.get(i + 1).is_some_and(|n| n.is_ascii_lowercase());
-            if after_lower || ends_run {
-                out.push('_');
-            }
-            out.push(c.to_ascii_lowercase());
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
-
-/// `lower_struct` as `LowerStruct`.
-fn upper_camel_case(name: &str) -> String {
-    name.split('_')
-        .filter(|w| !w.is_empty())
-        .map(|w| {
-            let mut cs = w.chars();
-            cs.next()
-                .map(|c| c.to_ascii_uppercase().to_string() + cs.as_str())
-                .unwrap_or_default()
-        })
-        .collect()
 }
 
 /// How a keyword or punctuation token is written.

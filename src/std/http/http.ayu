@@ -2073,7 +2073,7 @@ impl Server {
   // in pieces (`Incoming.fold`). Every other request is `handle`'s, read whole
   // as with `run`.
   //
-  //   fn import(req: http.Request, body: http.Incoming) -> http.Response with Net { ... }
+  //   fn import_csv(req: http.Request, body: http.Incoming) -> http.Response with Net { ... }
   //   http.server().run_streaming(app, ["POST /imports"], import)
   //
   // Which requests are read so is decided from the head, before any handler

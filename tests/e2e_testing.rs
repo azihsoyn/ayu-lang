@@ -17,11 +17,9 @@ fn tests_are_left_out_of_normal_builds() {
     assert!(test_names(&wasm(src)).is_empty());
     let wasm = ayu::compile_tests(src).unwrap();
     assert_eq!(test_names(&wasm), ["one"]);
-    // A function named `test` is still allowed.
-    assert_eq!(
-        call("pub fn test(x: Int) -> Int = x", "test", &[3]),
-        Some(3)
-    );
+    // `test` starts an item, so it is no name (SPEC §3).
+    let err = ayu::compile("pub fn test(x: Int) -> Int = x").unwrap_err();
+    assert!(err.to_string().contains("'test', a reserved word"), "{err}");
 }
 
 #[test]

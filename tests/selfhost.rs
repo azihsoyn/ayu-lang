@@ -769,6 +769,14 @@ fn parser_agrees_on_the_repository() {
 #[test]
 fn parser_agrees_on_edge_cases() {
     let cases = [
+        // names: the case is the kind, and reserved words are none
+        "fn myFunc() = 1",
+        "struct My_Point { x: Int }",
+        "fn f(_unused: Int, x2: Int, HTTPServer: Int) = 1",
+        "fn f(test: Int) = test",
+        "struct S { impl: Int }",
+        "fn f() {\n  let import = 1\n}",
+        "fn f() = x.trait",
         // select: `let` takes a pattern, `_` is the default arm
         "fn f() = select {\n  let (a, b) = c.recv() => a + b\n  let _ = d.recv() => 0\n  _ => 1\n}",
         "fn f() = select { x = c.recv() => x }",

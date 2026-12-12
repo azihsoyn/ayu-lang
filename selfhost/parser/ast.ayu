@@ -236,7 +236,7 @@ pub struct FnDecl {
   // `requires`, `ensures` and `where` clauses, in source order.
   contracts: List[Contract]
   // For `test "name" { ... }`: the test's name.
-  test: Option[String]
+  test_name: Option[String]
   // `@allow(rule, ...)`, the lint rules it turns off.
   attrs: List[Attribute]
   body: Expr

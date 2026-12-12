@@ -285,7 +285,7 @@ fn path_step(b: Bytes, i: Int) -> Result[(Step, Int), Error] {
   if byte(b, i) == 46 {
     return Ok((Here, i + 1))
   }
-  let (test, j) = path_test(b, i)?
+  let (node_test, j) = path_test(b, i)?
   var preds: Array[Pred] = []
   var k = j
   while byte(b, k) == 91 {
@@ -293,7 +293,7 @@ fn path_step(b: Bytes, i: Int) -> Result[(Step, Int), Error] {
     preds = preds.push(p)
     k = next
   }
-  Ok((Child(test, preds), k))
+  Ok((Child(node_test, preds), k))
 }
 
 // `*`, `name`, `{uri}name`, `{uri}*` or `{*}name` at `i`.
@@ -459,8 +459,8 @@ fn selected(root: Element, p: Path) -> Array[Element] {
             walked = Some(r.key)
           }
         }
-        Child(test, preds) => {
-          var kids = children_of(r).filter(fn(k: Reached) -> Bool { passes(test, k.e) })
+        Child(node_test, preds) => {
+          var kids = children_of(r).filter(fn(k: Reached) -> Bool { passes(node_test, k.e) })
           for pred in preds {
             kids = kept(kids, pred)
           }

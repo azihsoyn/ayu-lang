@@ -133,3 +133,59 @@ fn a_local_still_zero_is_not_given_to_one_written_before_it_is_read() {
     );
     assert_eq!(locals_after(&wasm), 2);
 }
+
+#[test]
+fn a_copy_shares_the_local_it_copies_and_the_copy_is_gone() {
+    // a = 1; b = a; a + b: `b` holds what `a` does, so they share a local
+    // and `b = a` is left out.
+    let wasm = module(
+        2,
+        &[
+            I::I32Const(1),
+            I::LocalSet(0),
+            I::LocalGet(0),
+            I::LocalSet(1),
+            I::LocalGet(0),
+            I::LocalGet(1),
+            I::I32Add,
+            I::End,
+        ],
+    );
+    assert_eq!(locals_after(&wasm), 1);
+    let out = ayu::coalesce::coalesce_locals(&wasm);
+    let sets = wasmparser::Parser::new(0)
+        .parse_all(&out)
+        .filter_map(|p| match p.unwrap() {
+            wasmparser::Payload::CodeSectionEntry(body) => Some(
+                body.get_operators_reader()
+                    .unwrap()
+                    .into_iter()
+                    .filter(|o| matches!(o, Ok(wasmparser::Operator::LocalSet { .. })))
+                    .count(),
+            ),
+            _ => None,
+        })
+        .sum::<usize>();
+    assert_eq!(sets, 1);
+}
+
+#[test]
+fn a_copy_written_again_while_the_first_is_live_does_not() {
+    // a = 1; b = a; b = 2; a + b: after `b = 2` they differ.
+    let wasm = module(
+        2,
+        &[
+            I::I32Const(1),
+            I::LocalSet(0),
+            I::LocalGet(0),
+            I::LocalSet(1),
+            I::I32Const(2),
+            I::LocalSet(1),
+            I::LocalGet(0),
+            I::LocalGet(1),
+            I::I32Add,
+            I::End,
+        ],
+    );
+    assert_eq!(locals_after(&wasm), 2);
+}

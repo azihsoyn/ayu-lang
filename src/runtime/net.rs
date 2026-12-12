@@ -48,6 +48,9 @@ struct Conn {
     /// a call sets it only when it changes, not with two `setsockopt` each
     /// time.
     slice: Mutex<Option<Option<std::time::Duration>>>,
+    /// Whether it does not block, its reads and writes waiting for it to be
+    /// ready instead ([`ready_io`]): set by the first of them on greent.
+    ready: std::sync::atomic::AtomicBool,
 }
 
 impl Conn {
@@ -55,6 +58,16 @@ impl Conn {
         Conn {
             stream,
             slice: Mutex::new(None),
+            ready: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    /// Makes it not block, for [`ready_io`].
+    fn not_blocking(&self) {
+        use std::sync::atomic::Ordering;
+        if !self.ready.load(Ordering::Relaxed) {
+            let _ = self.stream.set_nonblocking(true);
+            self.ready.store(true, Ordering::Relaxed);
         }
     }
 
@@ -65,6 +78,18 @@ impl Conn {
             let _ = self.stream.set_read_timeout(slice);
             let _ = self.stream.set_write_timeout(slice);
             *now = Some(slice);
+        }
+    }
+}
+
+impl Drop for Conn {
+    /// Drops what greent waits for on it before the socket closes, since
+    /// the next socket may be given the same descriptor.
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        if *self.ready.get_mut() {
+            use std::os::fd::AsRawFd;
+            greent_wasmtime::embed::forget(self.stream.as_raw_fd());
         }
     }
 }
@@ -178,14 +203,7 @@ impl Sockets {
     ) -> Result<T, String> {
         use std::io::ErrorKind;
         loop {
-            let deadline = SOCKETS.lock().unwrap().deadlines.get(&h).copied();
-            let left = match deadline {
-                None => None,
-                Some(d) => match d.checked_duration_since(std::time::Instant::now()) {
-                    Some(left) if !left.is_zero() => Some(left),
-                    _ => return Err(deadline_passed(what)),
-                },
-            };
+            let left = Sockets::left(h, what)?;
             let slice = [left, interrupt.slice(), most].into_iter().flatten().min();
             conn.wait_at_most(slice);
             match op() {
@@ -198,6 +216,19 @@ impl Sockets {
                 Err(e) if e.kind() == ErrorKind::Interrupted => {}
                 Err(e) => return Err(format!("{what}: {e}")),
             }
+        }
+    }
+
+    /// How long connection `h` has until its deadline (`None`: no
+    /// deadline); an error for a read or a write (`what`) once it has passed.
+    fn left(h: i32, what: &str) -> Result<Option<std::time::Duration>, String> {
+        let deadline = SOCKETS.lock().unwrap().deadlines.get(&h).copied();
+        match deadline {
+            None => Ok(None),
+            Some(d) => match d.checked_duration_since(std::time::Instant::now()) {
+                Some(left) if !left.is_zero() => Ok(Some(left)),
+                _ => Err(deadline_passed(what)),
+            },
         }
     }
 
@@ -297,11 +328,20 @@ impl Sockets {
         if let Some(tls) = Sockets::tls(h) {
             return Sockets::tls_write(h, &conn, &tls, bytes, interrupt);
         }
+        Sockets::write_all(bytes, &mut |rest| {
+            Sockets::wait(h, "write", &conn, interrupt, || (&conn.stream).write(rest))
+        })
+    }
+
+    /// Writes all of `bytes` with `send`, which writes some of what it is
+    /// given.
+    fn write_all(
+        bytes: &[u8],
+        send: &mut dyn FnMut(&[u8]) -> Result<usize, String>,
+    ) -> Result<(), String> {
         let mut done = 0;
         while done < bytes.len() {
-            let n = Sockets::wait(h, "write", &conn, interrupt, || {
-                (&conn.stream).write(&bytes[done..])
-            })?;
+            let n = send(&bytes[done..])?;
             if n == 0 {
                 return Err("write: the connection takes no more bytes".to_string());
             }
@@ -381,7 +421,7 @@ impl Sockets {
     /// Reads from connection `h`: the bytes left over from the last call
     /// first, then at most what fills `cap`. Also says how many bytes came
     /// from the connection now (0 at the end of input).
-    fn read(h: i32, cap: usize, interrupt: &Interrupt) -> Result<(Vec<u8>, usize), String> {
+    fn read(h: i32, cap: usize, fill: &mut Fill) -> Result<(Vec<u8>, usize), String> {
         let mut bytes = SOCKETS
             .lock()
             .unwrap()
@@ -394,26 +434,30 @@ impl Sockets {
         }
         let conn = Sockets::conn(h).map_err(|e| e.to_string())?;
         bytes.resize(cap, 0);
-        let n = match Sockets::tls(h) {
-            Some(tls) => Sockets::tls_read(h, &conn, &tls, &mut bytes[start..], interrupt)?,
-            None => Sockets::wait(h, "read", &conn, interrupt, || {
-                (&conn.stream).read(&mut bytes[start..])
-            })?,
-        };
+        let n = fill(&conn, &mut bytes[start..])?;
         bytes.truncate(start + n);
         Ok((bytes, n))
+    }
+
+    /// Reads what connection `h` has into `buf`, waiting in a thread of its
+    /// own (see [`Sockets::wait`]), and inside TLS if it was accepted so.
+    fn fill(h: i32, conn: &Conn, buf: &mut [u8], interrupt: &Interrupt) -> Result<usize, String> {
+        match Sockets::tls(h) {
+            Some(tls) => Sockets::tls_read(h, conn, &tls, buf, interrupt),
+            None => Sockets::wait(h, "read", conn, interrupt, || (&conn.stream).read(buf)),
+        }
     }
 
     /// `conn.read()`: UTF-8 text, never part of a character. A character cut
     /// off at the end waits for the next call. `""` at the end of input.
     /// `conn.read_bytes()`: whatever came, after what `read` left.
-    fn read_bytes(h: i32, cap: usize, interrupt: &Interrupt) -> Result<Vec<u8>, String> {
-        Sockets::read(h, cap, interrupt).map(|(bytes, _)| bytes)
+    fn read_bytes(h: i32, cap: usize, fill: &mut Fill) -> Result<Vec<u8>, String> {
+        Sockets::read(h, cap, fill).map(|(bytes, _)| bytes)
     }
 
-    fn read_text(h: i32, cap: usize, interrupt: &Interrupt) -> Result<Vec<u8>, String> {
+    fn read_text(h: i32, cap: usize, fill: &mut Fill) -> Result<Vec<u8>, String> {
         loop {
-            let (mut bytes, n) = Sockets::read(h, cap, interrupt)?;
+            let (mut bytes, n) = Sockets::read(h, cap, fill)?;
             match std::str::from_utf8(&bytes) {
                 Ok(_) => return Ok(bytes),
                 // A character cut off at the end: keep it for the next call.
@@ -501,10 +545,37 @@ fn counted_read<T: Data>(
     call: &str,
     c: i32,
     cap: i32,
-    read: fn(i32, usize, &Interrupt) -> Result<Vec<u8>, String>,
+    read: fn(i32, usize, &mut Fill) -> Result<Vec<u8>, String>,
 ) -> wasmtime::Result<Outcome> {
     let interrupt = Interrupt::of(caller);
     let run = run_of(caller);
+    #[cfg(unix)]
+    if ready_here(caller, c) {
+        let mut trap = None;
+        let r = read(c, cap.max(0) as usize, &mut |conn, buf| {
+            ready_io(
+                caller,
+                c,
+                "read",
+                conn,
+                &interrupt,
+                false,
+                &mut trap,
+                || (&conn.stream).read(buf),
+            )
+        });
+        if let Some(trap) = trap {
+            return Err(trap);
+        }
+        let o = Outcome {
+            ret: r.as_ref().map_or(0, |b| b.len() as i64),
+            bytes: r.as_ref().cloned().unwrap_or_default(),
+            error: r.err(),
+        };
+        caller.data_mut().host().net_error = o.error.clone();
+        count(run, c, o.bytes.len().min(cap.max(0) as usize));
+        return Ok(o);
+    }
     let body = counted_body(run, c);
     let o = blocking_net_call(
         caller,
@@ -515,7 +586,9 @@ fn counted_read<T: Data>(
             ..Asked::new(&[Arg::Int(c.into()), Arg::Int(cap.into())])
         },
         move |interrupt| {
-            let r = read(c, cap.max(0) as usize, interrupt);
+            let r = read(c, cap.max(0) as usize, &mut |conn, buf| {
+                Sockets::fill(c, conn, buf, interrupt)
+            });
             Outcome {
                 ret: r.as_ref().map_or(0, |b| b.len() as i64),
                 bytes: r.as_ref().cloned().unwrap_or_default(),
@@ -525,6 +598,104 @@ fn counted_read<T: Data>(
     )?;
     count(run, c, o.bytes.len().min(cap.max(0) as usize));
     Ok(o)
+}
+
+/// How a read fills a buffer from a connection: some bytes, 0 at the end of
+/// input.
+type Fill<'a> = dyn FnMut(&Conn, &mut [u8]) -> Result<usize, String> + 'a;
+
+/// Whether a read or a write on connection `c` waits for the socket to be
+/// ready ([`ready_io`]) instead of in a thread of its own: on greent, not
+/// in a recorded or replayed run, and not inside TLS.
+#[cfg(unix)]
+fn ready_here<T: Data>(caller: &mut Caller<'_, T>, c: i32) -> bool {
+    T::waits_ready() && caller.data_mut().host().replay.is_none() && Sockets::tls(c).is_none()
+}
+
+/// Runs `op`, a read or a write (`what`, which `write` says) on `conn`
+/// (connection `h`), which it makes not block, until it gives something
+/// other than `WouldBlock`, waiting in between for the socket to be ready
+/// with only the green thread stopped. It ends as [`Sockets::wait`] does:
+/// at the deadline, or once the task is cancelled. If the run stops
+/// meanwhile, `trap` gets greent's error, for the call to trap with.
+#[cfg(unix)]
+#[allow(clippy::too_many_arguments)]
+fn ready_io<T: Data, R>(
+    caller: &mut Caller<'_, T>,
+    h: i32,
+    what: &str,
+    conn: &Conn,
+    interrupt: &Interrupt,
+    write: bool,
+    trap: &mut Option<wasmtime::Error>,
+    mut op: impl FnMut() -> std::io::Result<R>,
+) -> Result<R, String> {
+    use std::io::ErrorKind;
+    use std::os::fd::AsRawFd;
+    conn.not_blocking();
+    loop {
+        // The deadline first, as in [`Sockets::wait`]: a call after it
+        // fails even if the socket is ready.
+        let left = Sockets::left(h, what)?;
+        match op() {
+            Ok(v) => return Ok(v),
+            Err(e) if e.kind() == ErrorKind::WouldBlock => {}
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) => return Err(format!("{what}: {e}")),
+        }
+        if let Some(why) = interrupt.why() {
+            return Err(why);
+        }
+        let slice = [left, interrupt.slice()].into_iter().flatten().min();
+        if let Err(e) = T::wait_ready(caller, conn.stream.as_raw_fd(), write, slice) {
+            let message = e.to_string();
+            *trap = Some(e);
+            return Err(message);
+        }
+    }
+}
+
+/// `conn.write(text)` and `conn.write_bytes(bytes)` (`call`).
+fn write_call<T: Data, B: AsRef<[u8]> + Send + 'static>(
+    caller: &mut Caller<'_, T>,
+    call: &str,
+    c: i32,
+    bytes: B,
+) -> wasmtime::Result<()> {
+    let interrupt = Interrupt::of(caller);
+    #[cfg(unix)]
+    if ready_here(caller, c) {
+        let mut trap = None;
+        let r = Sockets::conn(c)
+            .map_err(|e| e.to_string())
+            .and_then(|conn| {
+                Sockets::write_all(bytes.as_ref(), &mut |rest| {
+                    ready_io(
+                        caller,
+                        c,
+                        "write",
+                        &conn,
+                        &interrupt,
+                        true,
+                        &mut trap,
+                        || (&conn.stream).write(rest),
+                    )
+                })
+            });
+        if let Some(trap) = trap {
+            return Err(trap);
+        }
+        caller.data_mut().host().net_error = r.err();
+        return Ok(());
+    }
+    blocking_net_call(
+        caller,
+        call,
+        (bytes, interrupt),
+        |(bytes, _)| Asked::new(&[Arg::Int(c.into())]).wrote(bytes.as_ref()),
+        move |(bytes, interrupt)| outcome(Sockets::write(c, bytes.as_ref(), interrupt).map(|()| 0)),
+    )?;
+    Ok(())
 }
 
 /// The error of a read or write (`what`) that hit its connection's deadline.
@@ -813,17 +984,7 @@ pub(super) fn link<T: Data>(linker: &mut Linker<T>) -> Result<()> {
             |mut caller: Caller<'_, T>, c: i32, ptr: i32| -> wasmtime::Result<()> {
                 let memory = caller.get_export("memory");
                 let text = read_string(&mut caller, memory, ptr as u32 as i64).unwrap_or_default();
-                let interrupt = Interrupt::of(&mut caller);
-                blocking_net_call(
-                    &mut caller,
-                    "write",
-                    (text, interrupt),
-                    |(text, _)| Asked::new(&[Arg::Int(c.into())]).wrote(text.as_bytes()),
-                    move |(text, interrupt)| {
-                        outcome(Sockets::write(c, text.as_bytes(), interrupt).map(|()| 0))
-                    },
-                )?;
-                Ok(())
+                write_call(&mut caller, "write", c, text)
             },
         )
         .map_err(e)?;
@@ -835,17 +996,7 @@ pub(super) fn link<T: Data>(linker: &mut Linker<T>) -> Result<()> {
                 let memory = caller.get_export("memory");
                 let bytes =
                     read_object(&mut caller, memory, ptr as u32 as i64, 8).unwrap_or_default();
-                let interrupt = Interrupt::of(&mut caller);
-                blocking_net_call(
-                    &mut caller,
-                    "write_bytes",
-                    (bytes, interrupt),
-                    |(bytes, _)| Asked::new(&[Arg::Int(c.into())]).wrote(bytes),
-                    move |(bytes, interrupt)| {
-                        outcome(Sockets::write(c, bytes, interrupt).map(|()| 0))
-                    },
-                )?;
-                Ok(())
+                write_call(&mut caller, "write_bytes", c, bytes)
             },
         )
         .map_err(e)?;

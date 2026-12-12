@@ -181,6 +181,20 @@ impl Data for greent_wasmtime::Host {
     fn stop_flag(&mut self) -> StopFlag {
         StopFlag::Greent(self.run_handle())
     }
+
+    fn waits_ready() -> bool {
+        cfg!(unix)
+    }
+
+    #[cfg(unix)]
+    fn wait_ready(
+        caller: &mut Caller<'_, Self>,
+        fd: std::os::fd::RawFd,
+        write: bool,
+        timeout: Option<std::time::Duration>,
+    ) -> wasmtime::Result<bool> {
+        greent_wasmtime::embed::wait_ready(caller, fd, write, timeout)
+    }
 }
 
 /// Ayu's side of a run on greent: the host functions, and a [`Host`] for

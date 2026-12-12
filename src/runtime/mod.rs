@@ -339,6 +339,25 @@ trait Data: Send + Sized + 'static {
 
     /// What tells whether the run is ending, for a wait to stop.
     fn stop_flag(&mut self) -> StopFlag;
+
+    /// Whether [`Data::wait_ready`] waits for a socket without a thread: on
+    /// greent. Elsewhere a call that waits on one runs in [`Data::blocking`].
+    fn waits_ready() -> bool {
+        false
+    }
+
+    /// Waits until the socket `fd` may be ready to read (or, with `write`,
+    /// to write): true, false once `timeout` has passed. Only where
+    /// [`Data::waits_ready`].
+    #[cfg(unix)]
+    fn wait_ready(
+        _: &mut Caller<'_, Self>,
+        _fd: std::os::fd::RawFd,
+        _write: bool,
+        _timeout: Option<std::time::Duration>,
+    ) -> wasmtime::Result<bool> {
+        unreachable!("only where waits_ready")
+    }
 }
 
 impl Data for Host {

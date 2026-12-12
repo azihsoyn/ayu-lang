@@ -232,8 +232,8 @@ fn fetches(results: Array[Result[auth.Keys, String]]) -> Chan[Result[auth.Keys, 
 fn fetch_from(ch: Chan[Result[auth.Keys, String]]) -> fn() -> Result[auth.Keys, auth.Error] with Spawn =
   fn() -> Result[auth.Keys, auth.Error] with Spawn {
     let r = select {
-      r = ch.recv() => r
-      else => Err("no more fetches")
+      let r = ch.recv() => r
+      _ => Err("no more fetches")
     }
     match r {
       Ok(k) => Ok(k)
@@ -247,8 +247,8 @@ fn left(ch: Chan[Result[auth.Keys, String]]) -> Int with Spawn {
   var more = true
   while more {
     more = select {
-      _r = ch.recv() => true
-      else => false
+      let _r = ch.recv() => true
+      _ => false
     }
     if more {
       n = n + 1

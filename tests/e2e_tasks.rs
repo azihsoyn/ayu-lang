@@ -234,7 +234,7 @@ fn a_school_deadline_cancels_its_slow_tasks() {
 fn deadlines_and_the_cancelled_arm_are_deterministic_under_the_scheduler() {
     let src = r#"
 fn picker(ch: Chan[Int]) -> String with Spawn = select {
-  v = ch.recv() => "got ${v}"
+  let v = ch.recv() => "got ${v}"
   cancelled() => "cancelled"
 }
 fn slow() -> Result[Int, String] with Spawn, Clock {
@@ -366,7 +366,7 @@ fn school_and_select_syntax_errors() {
             .contains("Clock")
     );
     assert!(
-        compile_err("fn f(ch: Chan[Int]) -> Int with Spawn = select {\n  v = ch.recv() => v\n  cancelled() => 1\n  cancelled() => 2\n}")
+        compile_err("fn f(ch: Chan[Int]) -> Int with Spawn = select {\n  let v = ch.recv() => v\n  cancelled() => 1\n  cancelled() => 2\n}")
             .contains("at most one `cancelled()`")
     );
 }
@@ -1050,8 +1050,8 @@ fn taker(a: Chan[Int], b: Chan[Int], n: Int) -> Int with Spawn {
   var i = 0
   while i < n {
     sum = sum + select {
-      v = a.recv() => v
-      w = b.recv() => w
+      let v = a.recv() => v
+      let w = b.recv() => w
     }
     i = i + 1
   }
@@ -1097,7 +1097,7 @@ fn select_deadlocks_and_errors() {
 test "stuck" with Spawn {
   let a: Chan[Int] = chan(0)
   let b: Chan[Int] = chan(0)
-  assert_eq(select { x = a.recv() => x, y = b.recv() => y }, 1)
+  assert_eq(select { let x = a.recv() => x, let y = b.recv() => y }, 1)
 }
 "#;
     assert_eq!(
@@ -1113,19 +1113,19 @@ test "stuck" with Spawn {
             "a select arm waits for a value or the end of a channel",
         ),
         (
-            "fn f(c: Chan[Int]) -> Int = select { v = c.recv() => v }",
+            "fn f(c: Chan[Int]) -> Int = select { let v = c.recv() => v }",
             "calling 'select' needs the capability Spawn",
         ),
         (
-            "fn f(c: Int) -> Int with Spawn = select { v = c.recv() => v }",
+            "fn f(c: Int) -> Int with Spawn = select { let v = c.recv() => v }",
             "a select arm receives from a channel, found Int",
         ),
         (
-            "fn f(c: Chan[Int]) -> Int with Spawn = select { v = c.recv() => v, else => 1, else => 2 }",
-            "a select has at most one `else` arm",
+            "fn f(c: Chan[Int]) -> Int with Spawn = select { let v = c.recv() => v, _ => 1, _ => 2 }",
+            "a select has at most one `_` arm",
         ),
         (
-            "fn f(c: Chan[Int]) -> Int with Spawn = select { v = c.recv() => v, else => \"no\" }",
+            "fn f(c: Chan[Int]) -> Int with Spawn = select { let v = c.recv() => v, _ => \"no\" }",
             "branches have different types: Int and String",
         ),
     ];
@@ -1202,7 +1202,7 @@ test "recv" with Spawn {
             "calling 'for' needs the capability Spawn",
         ),
         (
-            "fn f(c: Chan[Int]) -> Int with Spawn = select { v = c.closed() => 1 }",
+            "fn f(c: Chan[Int]) -> Int with Spawn = select { let v = c.closed() => 1 }",
             "a select arm waits for a value or the end of a channel",
         ),
         (

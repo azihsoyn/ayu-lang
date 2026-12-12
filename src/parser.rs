@@ -16,6 +16,8 @@ pub const EXTERN_BODY: &str = " extern ";
 /// The name of a parameter written as a pattern, before its place: one no
 /// program can write.
 pub const PARAM_PREFIX: &str = " param ";
+/// The value a select arm receives, when its `let` takes it apart.
+const SELECT_VALUE: &str = " select value ";
 /// `linear struct` and `linear enum` are kept as this attribute, which no
 /// program can write (see `crate::linear`).
 pub const LINEAR_ATTR: &str = " linear";
@@ -2895,8 +2897,12 @@ impl Parser<'_> {
         Ok(ms)
     }
 
-    /// The arms of `select { v = ch.recv() => body, ch.recv() => body,
-    /// cancelled() => body, else => body }`.
+    /// The arms of `select { let v = ch.recv() => body, ch.recv() => body,
+    /// ch.closed() => body, cancelled() => body, _ => body }`.
+    ///
+    /// `let` takes a pattern that matches every value, as `let` does in a
+    /// block: `let (a, b) = ch.recv() => body` is `let v = ch.recv() =>
+    /// match v { (a, b) => body }`.
     fn select_arms(&mut self) -> PResult<ExprKind> {
         self.expect(Tok::LBrace, "'{'")?;
         let saved = std::mem::replace(&mut self.no_struct, false);
@@ -2906,53 +2912,88 @@ impl Parser<'_> {
         self.skip_separators()?;
         while self.peek() != &Tok::RBrace {
             let span = self.span();
-            if self.eat(&Tok::Else) {
-                self.expect(Tok::FatArrow, "'=>'")?;
+            if self.peek() == &Tok::Else {
+                return Err(CompileError::new(
+                    span,
+                    "the arm a select runs when no other is ready is `_ => ...`, as in `match`",
+                ));
+            }
+            if self.peek() == &Tok::Underscore && self.peek_at(1) == &Tok::FatArrow {
+                self.bump();
+                self.bump();
                 if default.is_some() {
-                    return Err(CompileError::new(
-                        span,
-                        "a select has at most one `else` arm",
-                    ));
+                    return Err(CompileError::new(span, "a select has at most one `_` arm"));
                 }
                 default = Some(Box::new(self.statement_expr()?));
             } else {
-                let head = self.statement_expr()?;
-                let (bind, call) = match head.kind {
-                    ExprKind::Assign(name, value) => (Some(name), *value),
-                    kind => (
-                        None,
-                        Expr {
-                            kind,
-                            span: head.span,
-                        },
-                    ),
+                let pat = if self.eat(&Tok::Let) {
+                    let pat = self.pattern()?;
+                    self.expect(Tok::Assign, "'='")?;
+                    Some(pat)
+                } else {
+                    None
                 };
+                let head = self.statement_expr()?;
+                if let ExprKind::Assign(name, _) = &head.kind {
+                    return Err(CompileError::new(
+                        span,
+                        format!(
+                            "a select arm names what it receives with `let`: `let {name} = ch.recv() => ...`"
+                        ),
+                    ));
+                }
+                let binds = matches!(&pat, Some(p) if !matches!(p.kind, PatternKind::Wild));
                 // `None` for the `cancelled()` arm.
-                let waits = match call.kind {
+                let waits = match head.kind {
                     ExprKind::Method(obj, m, args) if m == "recv" && args.is_empty() => {
                         Some((*obj, false))
                     }
                     ExprKind::Method(obj, m, args)
-                        if m == "closed" && args.is_empty() && bind.is_none() =>
+                        if m == "closed" && args.is_empty() && !binds =>
                     {
                         Some((*obj, true))
                     }
-                    ExprKind::Call(f, args)
-                        if f == "cancelled" && args.is_empty() && bind.is_none() =>
-                    {
+                    ExprKind::Call(f, args) if f == "cancelled" && args.is_empty() && !binds => {
                         None
                     }
                     _ => {
                         return Err(CompileError::new(
                             span,
-                            "a select arm waits for a value or the end of a channel: `v = ch.recv() => ...`, `ch.recv() => ...` or `ch.closed() => ...` (or `cancelled() => ...`, `else => ...`)",
+                            "a select arm waits for a value or the end of a channel: `let v = ch.recv() => ...`, `ch.recv() => ...` or `ch.closed() => ...` (or `cancelled() => ...`, `_ => ...`)",
                         ));
                     }
                 };
                 self.expect(Tok::FatArrow, "'=>'")?;
+                let body = self.statement_expr()?;
                 match waits {
                     Some((chan, closed)) => {
-                        let body = self.statement_expr()?;
+                        let (bind, body) = match pat {
+                            Some(Pattern {
+                                kind: PatternKind::Bind(name),
+                                ..
+                            }) => (Some(name), body),
+                            Some(pat) if binds => {
+                                let name = SELECT_VALUE.to_string();
+                                let at = pat.span;
+                                let body = Expr {
+                                    kind: ExprKind::Match(
+                                        Box::new(Expr {
+                                            kind: ExprKind::Var(name.clone()),
+                                            span: at,
+                                        }),
+                                        vec![Arm {
+                                            pat,
+                                            guard: None,
+                                            body,
+                                            span: at,
+                                        }],
+                                    ),
+                                    span: at,
+                                };
+                                (Some(name), body)
+                            }
+                            _ => (None, body),
+                        };
                         arms.push(SelectArm {
                             bind,
                             closed,
@@ -2968,7 +3009,7 @@ impl Parser<'_> {
                                 "a select has at most one `cancelled()` arm",
                             ));
                         }
-                        cancelled = Some(Box::new(self.statement_expr()?));
+                        cancelled = Some(Box::new(body));
                     }
                 }
             }

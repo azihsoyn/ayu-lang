@@ -3125,7 +3125,7 @@ fn demo() -> Result[Int, String] with Stdio, Spawn {
   let quit: Chan[Int] = chan(1)
   quit.close()
   let s = select {
-    x = ch.recv() => x
+    let x = ch.recv() => x
     quit.closed() => -1
   }
   Ok(w + s)
@@ -3405,14 +3405,14 @@ fn start(ports: List[Int]) with Net, Spawn, Clock {
 - **`select` has a `cancelled() => ...` arm**, ready when no channel arm is and the task
   is cancelled: at once if it is already, or when the cancellation comes while the
   select waits. Like a call that need not wait, an arm whose channel is ready is still
-  taken in a cancelled task, whatever the arm's place; with `else` too, `cancelled()`
-  comes first. A select has at most one, and binds nothing (`v = cancelled()` is an
+  taken in a cancelled task, whatever the arm's place; with `_` too, `cancelled()`
+  comes first. A select has at most one, and binds nothing (`let v = cancelled()` is an
   error).
 
   ```ayu
   fn next(jobs: Chan[Int]) -> Result[Int, String] with Spawn {
     select {
-      job = jobs.recv() => Ok(job * 2)
+      let job = jobs.recv() => Ok(job * 2)
       cancelled() => Err("cancelled")
     }
   }
@@ -3423,7 +3423,7 @@ fn start(ports: List[Int]) with Net, Spawn, Clock {
   the arms say everything a select can do, and the program says what cancellation
   does by writing the arm. Such a task holds up the school (or the shutdown) that waits
   for it; under `ayu test` a run in which it is the last to wait is a deadlock, which
-  says `waits in a select`. One with `else` never waits.
+  says `waits in a select`. One with `_` never waits.
 - The error is the text `cancelled`, a `String` like the network calls' errors, so `?`
   passes it on in the same functions. *(later)* A typed error, with the typed `NetError`.
 - `join` on a task that failed fails as before; `try_join` stays the way to handle a
@@ -3556,12 +3556,14 @@ fn start(ports: List[Int]) with Net, Spawn, Clock {
   - Schools (§8.2): functions and `school { }` blocks wait for their tasks, returned
     tasks are adopted by the caller, and failures travel up through `join` and schools.
     `return` inside a `school` block is not supported yet.
-  - `select { v = a.recv() => ..., b.recv() => ..., else => ... }` (needs `Spawn`):
+  - `select { let v = a.recv() => ..., b.recv() => ..., _ => ... }` (needs `Spawn`):
     receives from the first arm whose channel has a value and runs its body; the arms'
     bodies have one type, like `match`. Arms are tried in source order, so earlier arms
     take priority (Go picks at random among ready arms; an order is deterministic and
-    lets a quit channel come first). With `else`, a select that finds nothing ready runs
-    `else` instead of waiting. Otherwise it sleeps until the next send on any channel
+    lets a quit channel come first). An arm that receives names the value with `let`,
+    which takes a pattern that matches every value, as a `let` in a block does
+    (`let (id, reply) = jobs.recv() => ...`); `let _` or no `let` drops it. With a `_`
+    arm, as in `match`, a select that finds nothing ready runs it instead of waiting. Otherwise it sleeps until the next send on any channel
     (a global send counter it waits on) and tries again; deadlock reports say "waits in
     a select". A send moves that counter only when a select is asleep: the select
     counts itself and looks at its channels once more before it sleeps, so a send either
@@ -12170,7 +12172,7 @@ shows what makes the language different. The features are then deepened afterwar
    - done: schools (functions and `school { }`), handing over returned tasks, and
      failures that travel through `join` and schools as Wasm exceptions
    - done: `task.try_join()`, which turns a task's failure into an `Err`
-   - done: `select` over `recv` and `closed()` arms, with an optional `else`
+   - done: `select` over `recv` and `closed()` arms, with an optional `_` arm
    - done: cancellation (§8.2): `cancel`, `cancelled`, the `Result` of every wait, the
      `cancelled()` arm of `select`, school deadlines, and the shutdown's grace period
    - done: `close` and `for v in ch`

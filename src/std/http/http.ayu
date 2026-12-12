@@ -2114,8 +2114,8 @@ impl Server {
       match accepted {
         Ok(conn) => {
           let place = select {
-            p = places.recv() => p
-            else => -1
+            let p = places.recv() => p
+            _ => -1
           }
           if place < 0 {
             turn_away(conn)

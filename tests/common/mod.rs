@@ -309,7 +309,7 @@ pub fn woken_from_sleep() with Spawn, Stdio, Clock {
 }
 
 // Waits in a `select`, which a cancellation does not interrupt.
-fn gated(gate: Chan[Int]) -> Int with Spawn = select { v = gate.recv() => v }
+fn gated(gate: Chan[Int]) -> Int with Spawn = select { let v = gate.recv() => v }
 
 // The joined task goes on waiting, so the `Err` comes from the cancelled
 // task's own `join`. The gate opens only once `join` has given its result,
@@ -417,7 +417,7 @@ pub fn loops_and_tries() with Spawn, Stdio, Clock {
 pub const CANCEL_STAGE3: &str = r#"
 // Waits in a select with a `cancelled()` arm.
 fn picker(ch: Chan[Int]) -> String with Spawn = select {
-  v = ch.recv() => "got ${v}"
+  let v = ch.recv() => "got ${v}"
   cancelled() => "cancelled"
 }
 
@@ -430,7 +430,7 @@ fn late_picker(ch: Chan[Int]) -> String with Spawn {
 // A select without the arm goes on waiting in a cancelled task: it has no
 // `Err` to give.
 fn plain(ch: Chan[Int]) -> String with Spawn = select {
-  v = ch.recv() => "got ${v}"
+  let v = ch.recv() => "got ${v}"
 }
 
 pub fn select_arms() with Spawn, Stdio, Clock {

@@ -34,6 +34,14 @@ fn common_mistakes_are_named() {
             "`x = ...` is a statement, not a value: it goes on a line of a block or after an arm's `=>`",
         ),
         (
+            "pub fn main() with Spawn {\n  let ch: Chan[Int] = chan(1)\n  let v = select { x = ch.recv() => x }\n}",
+            "a select arm names what it receives with `let`: `let x = ch.recv() => ...`",
+        ),
+        (
+            "pub fn main() with Spawn {\n  let ch: Chan[Int] = chan(1)\n  let v = select { ch.recv() => 1, else => 0 }\n}",
+            "the arm a select runs when no other is ready is `_ => ...`, as in `match`",
+        ),
+        (
             "pub fn main() {\n  let xs = [1,, 2]\n}",
             "`,,` leaves an element out: one `,` goes between two elements",
         ),

@@ -2746,8 +2746,10 @@ fn while_loop(c: Cx, i: Int) -> Result[(ExprKind, Int), ParseError] {
   Ok((EWhile(cond, contracts.to_list(), body), k))
 }
 
-// The arms of `select { v = ch.recv() => body, ch.closed() => body,
-// cancelled() => body, else => body }`, at the `{`.
+// The arms of `select { let v = ch.recv() => body, ch.closed() => body,
+// cancelled() => body, _ => body }`, at the `{`. `let` takes a pattern
+// that matches every value: `let (a, b) = ch.recv() => body` is
+// `let v = ch.recv() => match v { (a, b) => body }`.
 fn select_arms(c: Cx, i: Int) -> Result[(ExprKind, Int), ParseError] {
   var j = skip_separators(c, expect(c, i, "{", "'{'")?)?
   var arms: Array[SelectArm] = Array.new()
@@ -2756,43 +2758,68 @@ fn select_arms(c: Cx, i: Int) -> Result[(ExprKind, Int), ParseError] {
   while !punct(c, j, "}") {
     let s = span(c, j)
     if kw(c, j, "else") {
-      j = expect(c, j + 1, "=>", "'=>'")?
+      return fail(s, "the arm a select runs when no other is ready is `_ => ...`, as in `match`")
+    }
+    if kw(c, j, "_") && punct(c, j + 1, "=>") {
       if default.is_some() {
-        return fail(s, "a select has at most one `else` arm")
+        return fail(s, "a select has at most one `_` arm")
       }
-      let (e, k) = statement_expr(c, j)?
+      let (e, k) = statement_expr(c, j + 2)?
       default = Some(e)
       j = k
     } else {
+      var pat: Option[Pattern] = None
+      if kw(c, j, "let") {
+        let (p, k) = pattern(c, j + 1)?
+        pat = Some(p)
+        j = expect(c, k, "=", "'='")?
+      }
       let (head, k) = statement_expr(c, j)?
-      let (bind, call) = match head.kind {
-        EAssign(name, value) => (Some(name), value),
-        _ => (None, head),
+      match head.kind {
+        EAssign(name, _) => return fail(s, "a select arm names what it receives with `let`: `let ${name} = ch.recv() => ...`"),
+        _ => {},
+      }
+      let binds = match pat {
+        Some(p) => match p.kind {
+          PWild => false,
+          _ => true,
+        },
+        None => false,
       }
       // `None` for the `cancelled()` arm.
-      let waits = match call.kind {
+      let waits = match head.kind {
         EMethod(obj, m, Nil) if m == "recv" => Some((obj, false)),
-        EMethod(obj, m, Nil) if m == "closed" && bind.is_none() => Some((obj, true)),
-        ECall(f, Nil) if f == "cancelled" && bind.is_none() => None,
+        EMethod(obj, m, Nil) if m == "closed" && !binds => Some((obj, true)),
+        ECall(f, Nil) if f == "cancelled" && !binds => None,
         _ => return fail(
           s
-          "a select arm waits for a value or the end of a channel: `v = ch.recv() => ...`, `ch.recv() => ...` or `ch.closed() => ...` (or `cancelled() => ...`, `else => ...`)"
+          "a select arm waits for a value or the end of a channel: `let v = ch.recv() => ...`, `ch.recv() => ...` or `ch.closed() => ...` (or `cancelled() => ...`, `_ => ...`)"
         ),
       }
       let k2 = expect(c, k, "=>", "'=>'")?
+      let (body, k3) = statement_expr(c, k2)?
+      j = k3
       match waits {
         Some((chan, closed)) => {
-          let (body, k3) = statement_expr(c, k2)?
-          arms = arms.push(SelectArm { bind: bind, closed: closed, chan: chan, body: body, span: s })
-          j = k3
+          let (bind, arm_body) = match pat {
+            Some(p) => match p.kind {
+              PBind(name) => (Some(name), body),
+              PWild => (None, body),
+              _ => {
+                let value = Expr { kind: EVar(select_value()), span: p.span }
+                let arm = Arm { pat: p, guard: None, body: body, span: p.span }
+                (Some(select_value()), Expr { kind: EMatch(value, [arm].to_list()), span: p.span })
+              },
+            },
+            None => (None, body),
+          }
+          arms = arms.push(SelectArm { bind: bind, closed: closed, chan: chan, body: arm_body, span: s })
         },
         None => {
           if cancelled.is_some() {
             return fail(s, "a select has at most one `cancelled()` arm")
           }
-          let (body, k3) = statement_expr(c, k2)?
           cancelled = Some(body)
-          j = k3
         },
       }
     }
@@ -2803,6 +2830,9 @@ fn select_arms(c: Cx, i: Int) -> Result[(ExprKind, Int), ParseError] {
   }
   Ok((ESelect(arms.to_list(), default, cancelled), j + 1))
 }
+
+// The value a select arm receives, when its `let` takes it apart.
+fn select_value() -> String = " select value "
 
 // The arguments of `school(deadline: d) { ... }`, at the `(`: the
 // deadline's expression, and where the block starts. `deadline` is a

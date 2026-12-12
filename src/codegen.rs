@@ -6282,6 +6282,28 @@ impl Ctx<'_> {
         root(e).is_some_and(|v| !lets_go(then, v))
     }
 
+    /// Whether `e` can be lent to a closure's body put in place of its call:
+    /// a variable, a field of one, or an element of an array one holds.
+    fn lendable(&self, e: &TExpr) -> bool {
+        match &e.kind {
+            TExprKind::ArrayOp(ArrayOp::Get(_), xs, _) => {
+                self.lent(&xs[0]) && self.kept_over(&xs[0], &xs[1])
+            }
+            _ => self.lent(e),
+        }
+    }
+
+    /// Emits `e`, which [`Ctx::lendable`] accepts, with no reference taken.
+    fn lend_arg(&self, s: &mut InstructionSink<'_>, e: &TExpr) {
+        match &e.kind {
+            TExprKind::ArrayOp(ArrayOp::Get(site), xs, tmps) => {
+                let site = (!self.is_inside(e)).then_some(*site);
+                self.array_get(s, site, xs, tmps, e.ty, false);
+            }
+            _ => self.lend(s, e),
+        }
+    }
+
     /// Emits `e`, which [`Ctx::lent`] accepts, with no reference taken.
     fn lend(&self, s: &mut InstructionSink<'_>, e: &TExpr) {
         match &e.kind {
@@ -6948,7 +6970,8 @@ impl Ctx<'_> {
                 // with the closure and the arguments in its parameters.
                 let in_place = match (self.called, self.called_fn, &callee.kind) {
                     (Some((k, _)), Some(c), TExprKind::Local(v) | TExprKind::Move(v))
-                        if *v == k =>
+                        if *v == k
+                            && args.iter().all(|a| !self.managed(a.ty) || self.lendable(a)) =>
                     {
                         self.inline_slots
                             .get(&(e as *const TExpr))
@@ -6958,13 +6981,21 @@ impl Ctx<'_> {
                 };
                 if let Some((base, c)) = in_place {
                     s.local_set(base);
+                    let f = &self.funcs[c];
+                    // A parameter that is not a number the body only reads
+                    // through its fields (see [`closure_inlinable`]): the
+                    // argument, a variable, a field of one or an element of
+                    // an array one holds, is lent to it where it is.
                     for a in args {
-                        self.expr(s, a);
+                        if self.managed(a.ty) {
+                            self.lend_arg(s, a);
+                        } else {
+                            self.expr(s, a);
+                        }
                     }
                     for k in (1..=args.len() as u32).rev() {
                         s.local_set(base + k);
                     }
-                    let f = &self.funcs[c];
                     let body = Ctx {
                         params: &f.params,
                         locals: &f.locals,
@@ -12306,8 +12337,11 @@ const CLOSURE_BODY: u32 = 40;
 /// expand.
 ///
 /// The body is arithmetic, comparisons and choices of numbers, over its
-/// parameters and the numbers it captured: nothing that allocates, counts a
-/// reference or calls. What can fail in it (an overflow, a division by
+/// parameters, the numbers in their fields and the numbers it captured:
+/// nothing that allocates, counts a reference or calls. A parameter that
+/// is not a number is only read through its fields, never moved, so the
+/// call lends it (see `CallClosure`), and is put in place only where the
+/// argument can be lent. What can fail in it (an overflow, a division by
 /// zero) fails at its own site, which names the closure as before.
 fn closure_inlinable(f: &TFunc) -> bool {
     let scalar = |t: Ty| {
@@ -12322,6 +12356,13 @@ fn closure_inlinable(f: &TFunc) -> bool {
     };
     fn simple(e: &TExpr, scalar: &dyn Fn(Ty) -> bool, size: &mut u32) -> bool {
         *size += 1;
+        // A number in a field of a parameter (`r.cat`): read where the
+        // argument is, which the caller holds (see `CallClosure`).
+        if let TExprKind::Load { obj, .. } = &e.kind
+            && matches!(obj.kind, TExprKind::Local(i) if i > 0)
+        {
+            return scalar(e.ty);
+        }
         let ok = match &e.kind {
             TExprKind::Int(_) | TExprKind::Float(_) | TExprKind::Char(_) | TExprKind::Bool(_) => {
                 true
@@ -12355,7 +12396,7 @@ fn closure_inlinable(f: &TFunc) -> bool {
         && f.ensures.is_empty()
         && f.result_local.is_none()
         && scalar(f.ret)
-        && f.params.iter().skip(1).all(|t| scalar(*t))
+        && (1..f.params.len() as u32).all(|p| !moves(&f.body, p))
         && f.locals.iter().all(|t| scalar(*t))
         && match &f.body.kind {
             TExprKind::Block(stmts, Some(tail)) if !stmts.is_empty() => {
@@ -12425,6 +12466,13 @@ fn float_map<'a>(tys: &Types, f: &TFunc, c: &'a TFunc) -> Option<(&'a TExpr, Ty)
         _ => &c.body,
     };
     arithmetic(tail, t).then_some((&c.body, t))
+}
+
+/// Whether `e` moves variable `v` (gives its reference away).
+fn moves(e: &TExpr, v: u32) -> bool {
+    let mut found = matches!(e.kind, TExprKind::Move(i) if i == v);
+    for_each_child_ref(e, &mut |c| found |= moves(c, v));
+    found
 }
 
 /// Calls `found` with each call of a function in `e`, and the function.

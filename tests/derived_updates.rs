@@ -533,6 +533,43 @@ fn lets_of_more_shapes_follow_changes_and_are_the_page_view_draws() {
     commutes("shapes", &src);
 }
 
+/// `dash_shapes` with a let that folds a followed list, and a part of the
+/// page that goes over one: those are worked out whole, and the others
+/// still follow.
+fn dash_whole() -> String {
+    dash_shapes()
+        .replace(
+            "  let high = values.filter(fn(v: Int) -> Bool { v > 8000 }).len()\n",
+            "  let high = values.filter(fn(v: Int) -> Bool { v > 8000 }).len()\n  let spread: Int = big.fold(0, fn(a: Int, r: Row) -> Int { a + r.value % 7 })\n",
+        )
+        .replace(
+            r#"<p id="high">${high} high, ${values.len()} values</p>"#,
+            r#"<p id="high">${high} high, ${values.len()} values, spread ${spread}</p>
+    <p id="first">
+      $for r in big.take(3) {
+        <i>${r.id}</i>
+      }
+    </p>"#,
+        )
+}
+
+#[test]
+fn a_let_that_reads_a_followed_list_whole_is_worked_out_whole_alone() {
+    let src = dash_whole();
+    let r = report("whole", &src);
+    for line in [
+        "`spread` is worked out whole, O(n), for every message: `fold` reads `big` as a whole list",
+        "the page reads `big` as a whole list",
+        "`big` (filter, kept as its count)",
+        "`counts` (sum_by)",
+        "`tops` (sort_by, take)",
+        "Edit: `rows` followed by set(i) (O(change))",
+    ] {
+        assert!(r.contains(line), "{line}\nnot in\n{r}");
+    }
+    commutes("whole", &src);
+}
+
 #[test]
 fn a_derived_page_that_computes_in_view_is_the_page_view_draws() {
     commutes("dash", DASH);
@@ -779,9 +816,14 @@ fn a_build_says_which_messages_the_lets_follow() {
     ] {
         assert!(r.contains(line), "{line}\nnot in\n{r}");
     }
+    // `dash` gives `hits` whole to functions of its own: those lets are
+    // worked out whole, and `hits` still follows.
     let r = report("dash", DASH);
-    assert!(
-        r.contains("`sums` reads the filter `hits` as a whole list"),
-        "{r}"
-    );
+    for line in [
+        "view's lets `hits` (filter, kept as its count) follow `rows` by its changes",
+        "`sums` is worked out whole, O(n), for every message: `totals` reads `hits` as a whole list",
+        "`best` is worked out whole, O(n), for every message: `top` reads `hits` as a whole list",
+    ] {
+        assert!(r.contains(line), "{line}\nnot in\n{r}");
+    }
 }

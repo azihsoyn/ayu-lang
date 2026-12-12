@@ -3670,9 +3670,11 @@ fn start(ports: List[Int]) with Net, Spawn, Clock {
   `wasi.thread-spawn`, and `memory.atomic.wait32/64` and `notify`, which it rewrites into
   calls to its scheduler, so a `join`, a channel or a lock that waits parks the green thread
   and the worker runs another. The host's calls that wait park only their green thread too:
-  `accept`, `read` and `write` on a socket and every `Db` call run on greent's pool of OS
-  threads while the green thread is parked (greent's `blocking`), and `sleep` waits on
-  greent's timer. A wait of the module (`join`, a channel, a `select`) has no timeout
+  `read` and `write` on a connection do not block, and wait for its socket to be ready on
+  greent's reactor (greent's `wait_ready`), with no OS thread of their own; `accept`, a
+  connection inside TLS, a recorded or replayed run, and every `Db` call run on greent's
+  pool of OS threads while the green thread is parked (greent's `blocking`), and `sleep`
+  waits on greent's timer. A wait of the module (`join`, a channel, a `select`) has no timeout
   there: greent wakes every task that waits when a `cancel` or the end of a shutdown's
   grace period asks it to (`greent.wake_all`, §8.2, §12.9), and when the run is stopped.
   The host calls still wait in slices of 10 ms that see the task's cancellation, its

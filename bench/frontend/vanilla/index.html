@@ -1,15 +1,7 @@
 <!DOCTYPE html>
 <html><head><meta charset="utf-8"><title>vanilla</title></head>
 <body>
-<div id="app"><div>
-<button id="run">Create 1,000 rows</button>
-<button id="runlots">Create 10,000 rows</button>
-<button id="add">Append 1,000 rows</button>
-<button id="update">Update every 10th row</button>
-<button id="clear">Clear</button>
-<button id="swaprows">Swap rows</button>
-<table><tbody id="tbody"></tbody></table>
-</div></div>
+<div id="app"><div class="container"><div class="jumbotron"><div class="row"><div class="col-md-6"><h1>vanilla</h1></div><div class="col-md-6"><div class="row"><div class="col-sm-6 smallpad"><button type="button" class="btn btn-primary btn-block" id="run">Create 1,000 rows</button></div><div class="col-sm-6 smallpad"><button type="button" class="btn btn-primary btn-block" id="runlots">Create 10,000 rows</button></div><div class="col-sm-6 smallpad"><button type="button" class="btn btn-primary btn-block" id="add">Append 1,000 rows</button></div><div class="col-sm-6 smallpad"><button type="button" class="btn btn-primary btn-block" id="update">Update every 10th row</button></div><div class="col-sm-6 smallpad"><button type="button" class="btn btn-primary btn-block" id="clear">Clear</button></div><div class="col-sm-6 smallpad"><button type="button" class="btn btn-primary btn-block" id="swaprows">Swap Rows</button></div></div></div></div></div><table class="table table-hover table-striped test-data"><tbody id="tbody"></tbody></table><span class="preloadicon glyphicon glyphicon-remove" aria-hidden="true"></span></div></div>
 <script>
 const A = ["pretty", "large", "big", "small", "tall", "short", "long", "handsome", "plain", "quaint", "clean", "elegant", "easy", "angry", "crazy", "helpful", "mushy", "odd", "unsightly", "adorable", "important", "inexpensive", "cheap", "expensive", "fancy"];
 const C = ["red", "yellow", "blue", "green", "pink", "brown", "purple", "brown", "white", "black", "orange"];
@@ -18,7 +10,7 @@ let seed = 42, nextId = 1, rows = [], selected = null;
 const pick = (n) => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n; };
 const tbody = document.getElementById("tbody");
 const tpl = document.createElement("tr");
-tpl.innerHTML = "<td></td><td><a href='#'></a></td><td><a href='#'>x</a></td>";
+tpl.innerHTML = "<td class='col-md-1'></td><td class='col-md-4'><a></a></td><td class='col-md-1'><a><span class='glyphicon glyphicon-remove' aria-hidden='true'></span></a></td><td class='col-md-6'></td>";
 function build(count) {
   const out = [];
   for (let i = 0; i < count; i++) {

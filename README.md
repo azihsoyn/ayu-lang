@@ -91,20 +91,27 @@ source ─▶ lexer ─▶ parser ─▶ typeck ─▶ codegen ─▶ .wasm
 ## Performance
 
 `cargo run --release -p ayu-bench` runs the programs in `bench/` and the same algorithms
-in idiomatic Rust, and checks that they agree. On an arm64 laptop:
+in idiomatic Rust, and checks that they agree. On an arm64 laptop (21 runs, the median):
 
 ```text
-benchmark      ayu run       rust    ratio
-fib            82.5 ms    53.7 ms     1.5x    calls and arithmetic
-trees          79.8 ms   234.6 ms     0.3x    allocation and reference counting
-maps            5.2 ms     3.0 ms     1.8x    a hash table written in Ayu against HashMap
-words           4.8 ms     2.8 ms     1.7x    text counted in a Map with String keys
+benchmark      ayu run       rust    next to rust
+trees          87.8 ms   242.0 ms    2.8x faster    allocation and reference counting
+lists          35.8 ms    37.2 ms    the same       a linked list mapped, filtered, reversed
+strings         3.5 ms     3.3 ms    1.1x slower    building and splitting text
+words           3.8 ms     2.9 ms    1.3x slower    text counted in a Map with String keys
+maps            4.2 ms     3.1 ms    1.4x slower    a hash table written in Ayu against HashMap
+arrays          4.6 ms     3.3 ms    1.4x slower    push, map and a loop
+fib            86.0 ms    56.9 ms    1.5x slower    calls and arithmetic
+sha256         15.5 ms     9.7 ms    1.6x slower    bit operations on 32-bit words
+routes          7.1 ms     4.2 ms    1.7x slower    an HTTP router: paths split and matched
+results         2.5 ms     1.2 ms    2.0x slower    `?` through small functions
 ```
 
-Plain loops, calls, maps and text are within about 2x of Rust, arrays a little over 2x
-behind, linked lists level, and allocating trees is faster.
-[bench/README.md](bench/README.md) has all the programs, what
-each column measures, and how to compare two versions of the compiler.
+Allocating is faster than Rust and linked lists are level. Text, maps, arrays and calls
+are within 1.5x; the rest are within 2x. The milestone is every program within about
+1.5x of Rust: [bench/ROADMAP.md](bench/ROADMAP.md) says where each stands and why.
+[bench/README.md](bench/README.md) has all the programs, Go next to them, what each
+column measures, and how to compare two versions of the compiler.
 
 ## Development
 

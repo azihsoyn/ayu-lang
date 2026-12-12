@@ -1,7 +1,7 @@
 # The checks of std/url that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "5e98ddeeeb2f1575"
+hash = "bad6822d014f3727"
 prelude = [
   "Int.eq",
   "Option.eq",

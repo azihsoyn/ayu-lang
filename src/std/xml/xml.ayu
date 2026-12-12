@@ -1715,10 +1715,30 @@ pub fn text_value[T: FromXml](e: Element) -> Result[T, Error] = T.from_xml(eleme
 
 // `e` with an element of this name, `x` written in it, after what it holds.
 // An element in no namespace is in the namespace of `e`.
-pub fn with_child_value[T: ToXml](e: Element, space: String, local: String, x: T) -> Element {
+pub fn with_child_value[T: ToXml](e: Element, space: String, local: String, x: T) -> Element =
+  e.with_child(x.to_xml(new_child(e, space, local)))
+
+// `e` with an element of this name for `x` if it is `Some`.
+pub fn with_maybe_child_value[T: ToXml](e: Element, space: String, local: String, x: Option[T]) -> Element = match x {
+  Some(v) => with_child_value(e, space, local, v)
+  None => e
+}
+
+// `e` with an element of this name for each of `xs`, in order.
+pub fn with_child_values[T: ToXml](e: Element, space: String, local: String, xs: Array[T]) -> Element {
+  var out = e
+  for x in xs {
+    out = with_child_value(out, space, local, x)
+  }
+  out
+}
+
+// An empty element of this name, to go in `e`: in no namespace, it is in
+// the namespace of `e`, with its prefix.
+pub fn new_child(e: Element, space: String, local: String) -> Element {
   let s = if space == "" { e.name.space } else { space }
   let p = if s == e.name.space { e.prefix } else { "" }
-  e.with_child(x.to_xml(Element { name: Name { space: s, local: local }, prefix: p, attrs: [], children: [] }))
+  Element { name: Name { space: s, local: local }, prefix: p, attrs: [], children: [] }
 }
 
 // `e` with the attribute of this name, `x` written as its value.
@@ -1744,4 +1764,66 @@ pub fn only_known(e: Element, attrs: Array[Name], children: Array[Name]) -> Resu
     }
   }
   Ok(())
+}
+
+// For an enum none of whose constructors holds a value: which of `names`
+// the text `e` holds is, without the spaces around it.
+pub fn text_choice(e: Element, names: Array[String]) -> Result[Int, Error] {
+  let t = own_text(e).trim()
+  for (i, n) in names.enumerate() {
+    if n == t {
+      return Ok(i)
+    }
+  }
+  value_error("expected ${listed(names)}")
+}
+
+// For any other enum: the element `e` holds that is one of `names`, a
+// constructor's, and which. With `strict`, another element, or a second
+// constructor's, is an error; without, they are read past.
+pub fn choice(e: Element, names: Array[Name], strict: Bool) -> Result[(Int, Element), Error] {
+  var found: Option[(Int, Element)] = None
+  for c in e.elements() {
+    var at = -1
+    for (i, n) in names.enumerate() {
+      if at < 0 && is_named(c, n.space, n.local) {
+        at = i
+      }
+    }
+    if at < 0 {
+      if strict {
+        return value_error("an element the type does not have: <${c.name.local}>")
+      }
+    } else {
+      match found {
+        None => found = Some((at, c))
+        Some(_) => if strict {
+          return value_error("more than one of ${tags(names)}")
+        }
+      }
+    }
+  }
+  match found {
+    Some(f) => Ok(f)
+    None => value_error("expected an element ${tags(names)}")
+  }
+}
+
+// What a constructor's element `c` holds, read by `read`: an error says
+// `c`'s name before it.
+pub fn within[T](c: Element, read: fn() -> Result[T, Error]) -> Result[T, Error] =
+  read().map_err(fn(why: Error) -> Error { inside(c.name.local, why) })
+
+// `<a>, <b> or <c>`.
+fn tags(names: Array[Name]) -> String = listed(names.map(fn(n: Name) -> String { "<${n.local}>" }))
+
+// `a, b or c`.
+fn listed(items: Array[String]) -> String {
+  let n = items.len()
+  if n < 2 {
+    return items.join("")
+  }
+  let first = items.slice(0, n - 1).to_array().join(", ")
+  let last = items.at(n - 1)
+  "${first} or ${last}"
 }

@@ -1174,7 +1174,7 @@ fn total[T: Score](xs: List[T]) -> Int = xs.fold(0, fn(n: Int, x: T) -> Int { n 
 - **Deriving (implemented).** `struct Card derives Eq, Ord, Hash, Show { ... }` (or `enum ...
   derives ...`) writes the impls from the fields:
   - `Json`, both traits of `std/json`, and `ToJson` and `FromJson`, each of them: see
-    §13.6. `Xml`, `ToXml` and `FromXml` are `std/xml`'s in the same way, for a struct.
+    §13.6. `Xml`, `ToXml` and `FromXml` are `std/xml`'s in the same way.
   - `Eq`: equal when the variants are the same and every field is equal.
   - `Ord`: by the variants' order, then field by field, lexicographically.
   - `Hash` (for a `Map`'s keys, above): which variant, then every field, in order.
@@ -1335,7 +1335,7 @@ enum Status derives Json {
   | `@allow(rule, ...)` | implemented | a function | these lint rules do not report here (§12.3) |
   | `@health(ready)` | implemented | a function `fn() -> Result[(), String]` of the main package | it is the program's readiness check, which the admin server's `/readyz` calls (§12.9) |
   | `@json(...)` | implemented | a type that derives `Json`, its fields and constructors | how it is read and written (§13.6) |
-  | `@xml(...)` | implemented | a struct that derives `Xml`, and its fields | how it is read and written as XML (`std/xml`, §13.6): on the type `name`, `space` and `strict`, on a field `attr`, `text`, `name` and `space` |
+  | `@xml(...)` | implemented | a type that derives `Xml`, and its fields and constructors | how it is read and written as XML (`std/xml`, §13.6): on the type `name`, `space` and `strict`, on a field `attr`, `text`, `name` and `space`, on a constructor `name` and `space` |
   | `@arg(...)` | implemented | a field of a type that derives `Args` | how it is read from the command line (§13.6) |
   | `@experimental(feature, ...)` | implemented | the top of a file, before its imports | turns on, for that file alone, experimental features that are syntax (§13.9) |
   | `@export("name")` | *(planned)* | a function | export it from the Wasm module under that name (§10.1) |
@@ -8747,7 +8747,7 @@ fn paragraph() -> String = xml.write(xml.element("p").with_attr("id", "1").with_
   ```output
   Ink
   ```
-- **A struct written and read as XML by `derives Xml`** (or `ToXml`, `FromXml`), as Go's
+- **A struct or enum written and read as XML by `derives Xml`** (or `ToXml`, `FromXml`), as Go's
   `encoding/xml`, .NET's `XmlSerializer` and Java's JAXB do. `xml.encode(x)` writes a
   value, `xml.decode(text)` reads one, and `xml.to_element` and `xml.from_element` do
   the same with a tree.
@@ -8776,12 +8776,27 @@ fn paragraph() -> String = xml.write(xml.element("p").with_attr("id", "1").with_
       @xml(attr) tags: Array[String]
     }
     ```
-  - *(later)* An enum.
+  - **An enum none of whose constructors holds a value** is text, the constructor's name
+    (`<size>Small</size>`, or an attribute `size="Small"`), as JSON's `"Small"`. It is
+    read without the spaces around it, and another name is an error that lists them:
+    `expected Small or Large`.
+  - **Any other enum** holds one element, named for the constructor, as XML Schema's
+    `choice` and JAXB do: `<shape><Dot/></shape>`, `<shape><Circle>1.5</Circle></shape>`
+    for one value, and `<shape><Label><text>a</text><size>3</size></Label></shape>` for
+    named values, each an element as a struct's field is. An element that is no
+    constructor's is read past, unless the enum says `@xml(strict)`, which also refuses
+    a second constructor's element and, in one with named values, an element it does
+    not have. None is an error that lists them: `expected an element <Dot>, <Circle> or
+    <Label>`.
+  - `@xml(name: "...")` before a constructor gives it another name, and `@xml(space:
+    "uri")` a namespace. A newtype that derives `Xml` is the value it wraps.
+  - A constructor that holds several values without names is an error, as its XML would
+    not say which is which:
 
-    ```ayu error `Xml` is derived for a struct
+    ```ayu error holds 2 values without names
     import "std/xml"
 
-    enum Size derives Xml { Small, Large }
+    enum Shape derives Xml { Dot, Rect(Float, Float) }
     ```
 
   ```ayu run

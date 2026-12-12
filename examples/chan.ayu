@@ -82,7 +82,7 @@ fn worker(jobs: Chan[Int], quit: Chan[()], result: Chan[Int]) -> Result[(), Stri
   var running = true
   while running {
     select {
-      j = jobs.recv() => sum = sum + j
+      let j = jobs.recv() => sum = sum + j
       quit.recv() => running = false
     }
   }
@@ -102,8 +102,8 @@ test "select takes a ready channel or runs else" with Spawn {
   let a: Chan[Int] = chan(1)
   let b: Chan[Int] = chan(1)
   assert(b.send(2).is_ok())
-  assert_eq(select { v = a.recv() => v, v = b.recv() => v * 10 }, 20)
-  assert_eq(select { v = a.recv() => v, else => -1 }, -1)
+  assert_eq(select { let v = a.recv() => v, let v = b.recv() => v * 10 }, 20)
+  assert_eq(select { let v = a.recv() => v, _ => -1 }, -1)
 }
 
 test "a buffered channel keeps order" with Spawn {

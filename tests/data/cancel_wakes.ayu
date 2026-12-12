@@ -14,8 +14,8 @@ fn sender(never: Chan[Int]) -> Int with Spawn = match never.send(1) {
 }
 
 fn chooser(a: Chan[Int], b: Chan[Int]) -> Int with Spawn = select {
-  v = a.recv() => v
-  v = b.recv() => v
+  let v = a.recv() => v
+  let v = b.recv() => v
   cancelled() => 1
 }
 

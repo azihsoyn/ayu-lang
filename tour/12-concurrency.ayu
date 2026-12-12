@@ -56,8 +56,8 @@ fn wait_forever(ch: Chan[Int]) -> Result[Int, String] with Spawn {
 
 // Takes the first of two channels to have a value, or stops if cancelled.
 fn first(a: Chan[Int], b: Chan[Int]) -> String with Spawn = select {
-  v = a.recv() => "a: ${v}"
-  v = b.recv() => "b: ${v}"
+  let v = a.recv() => "a: ${v}"
+  let v = b.recv() => "b: ${v}"
   cancelled() => "stopped"
 }
 

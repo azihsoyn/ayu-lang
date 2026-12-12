@@ -45,8 +45,8 @@ impl Score for Card {
   fn points(self) -> Int = self.rank
 }
 
-fn sum_to(n: Int) -> Int
-  requires n >= 0
+fn sum_to(n: Int where n >= 0, cap: Int) -> Int
+  requires n <= cap
 {
   var i = 0
   var s = 0
@@ -75,7 +75,7 @@ pub fn main() with Stdio, Spawn {
     |> parse
     .map(name_of)
   select {
-    v = ch.recv() => print(v)
+    let v = ch.recv() => print(v)
     ch.closed() => break
   }
 }

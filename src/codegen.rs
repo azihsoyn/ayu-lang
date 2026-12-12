@@ -107,15 +107,48 @@ const CACHES: u32 = FREE_LISTS + 4 * 140;
 /// of its heap in memory, so the global [`HEAP_PTR`] is free for this.
 ///
 /// A cache has 16 bytes for each size `8 * k`, at `16 * k`: `[0]` a list of
-/// freed objects, `[4]` how many, `[8]` a spare batch. Allocating pops the
-/// list and freeing pushes, with no lock and no atomic instruction. Only a
-/// full list ([`BATCH`] objects) or an empty one goes to the shared lists,
-/// a batch at a time.
+/// freed objects, `[4]` how many, `[8]` a spare batch, `[12]` how many
+/// objects a batch has. Allocating pops the list and freeing pushes, with no
+/// lock and no atomic instruction. Only a full list (a batch) or an empty one
+/// goes to the shared lists, a batch at a time.
 const CACHE: u32 = HEAP_PTR;
-const CACHE_SIZE: i32 = 16 * 129;
+const CACHE_SIZE: i32 = CACHE_GROWN as i32 + 4;
+/// In a cache, after the sizes' 16 bytes: 1 once a size's batch has grown
+/// (see [`grow_batch`]), until the task gives back what it kept (see
+/// [`give_back`]).
+const CACHE_GROWN: u32 = 16 * 129;
 const CACHE_COUNT: u32 = 4;
 const CACHE_SPARE: u32 = 8;
+/// How many objects of the size a batch has, or 0 for [`BATCH`].
+const CACHE_LIMIT: u32 = 12;
+/// In a cache, where no size's 16 bytes are (the sizes start at 8, at 16):
+/// what is left of the thread's chunk of new memory, from here to the end.
+/// Not at 0: a cache no thread uses is linked to the next through its first
+/// word (see [`CACHES`]).
+const CACHE_CHUNK: u32 = 4;
+const CACHE_CHUNK_END: u32 = 8;
+/// The size of the thread's next chunk, or 0 for [`FIRST_CHUNK`].
+const CACHE_CHUNK_SIZE: u32 = 12;
+/// The most memory a thread takes for its new small objects at a time. When
+/// each object of new memory came from one bump shared by every thread, the
+/// objects of different threads lay side by side, in the same lines of the
+/// CPU's cache, and every change of a count in one thread took the line from
+/// the others. A chunk of a thread's own keeps its objects together
+/// (binary-trees of the Benchmarks Game on 4 threads: 10.0 s to 8.2 s, with
+/// batches that grow).
+const CHUNK: i32 = 64 * 1024;
+/// A thread's first chunk; each next one is twice the last, up to [`CHUNK`].
+/// More than [`SMALL_MAX`], so that a chunk is a large object.
+const FIRST_CHUNK: i32 = 2 * 1024;
+/// A batch's objects at first (see [`batch`]).
 const BATCH: i32 = 32;
+/// The most bytes of objects of one size a batch grows to (see
+/// [`grow_batch`]). An object freed into the shared lists is taken by any
+/// thread, and lies in a line of the CPU's cache with objects another thread
+/// still uses: with batches of 32 objects, the nodes of binary-trees went
+/// from thread to thread, and 4 threads took 4.9 times the CPU of one for
+/// its work.
+const BATCH_BYTES: i32 = 64 * 1024;
 const SMALL_MAX: i32 = 1024;
 /// In modules without threads, objects of at most [`PAGED_MAX`] bytes live
 /// in pages of [`PAGE`] bytes, each of one size, so that objects allocated one after another lie
@@ -2835,6 +2868,35 @@ fn set_count(s: &mut InstructionSink<'_>, object: u32, value: &dyn Fn(&mut Instr
     s.i32_store(mem(HDR_RC, 2));
 }
 
+/// Pushes how many objects a batch of the size whose 16 bytes of the cache
+/// are at local `cell` has: [`BATCH`] at first, more once the thread has
+/// passed batches to and from the shared lists (see [`grow_batch`]).
+fn batch(s: &mut InstructionSink<'_>, cell: u32) {
+    s.local_get(cell).i32_load(mem(CACHE_LIMIT, 2));
+    s.i32_const(BATCH);
+    s.local_get(cell).i32_load(mem(CACHE_LIMIT, 2));
+    s.select();
+}
+
+/// Doubles the batch of the size in local `size`, whose 16 bytes of the
+/// cache are at local `cell`, up to [`BATCH_BYTES`] of objects: the thread
+/// has just given the shared lists a batch, or taken one.
+fn grow_batch(s: &mut InstructionSink<'_>, cell: u32, size: u32) {
+    s.local_get(cell);
+    batch(s, cell);
+    s.i32_const(1).i32_shl();
+    s.i32_const(BATCH_BYTES).local_get(size).i32_div_u();
+    batch(s, cell);
+    s.i32_const(1).i32_shl();
+    s.i32_const(BATCH_BYTES).local_get(size).i32_div_u();
+    s.i32_lt_u();
+    s.select();
+    s.i32_store(mem(CACHE_LIMIT, 2));
+    s.global_get(CACHE)
+        .i32_const(1)
+        .i32_store(mem(CACHE_GROWN, 2));
+}
+
 /// Pushes the word in the header of the object in local `object`, where its
 /// count is: for the first object of a batch, the next batch.
 fn get_count(s: &mut InstructionSink<'_>, object: u32) {
@@ -2935,9 +2997,9 @@ fn pop_shared(
         s.local_get(cell)
             .i32_const(0)
             .i32_store(mem(CACHE_SPARE, 2));
-        s.local_get(cell)
-            .i32_const(BATCH)
-            .i32_store(mem(CACHE_COUNT, 2));
+        s.local_get(cell);
+        batch(s, cell);
+        s.i32_store(mem(CACHE_COUNT, 2));
         s.br(1);
         s.end();
         // No spare either: a batch from the shared list.
@@ -2949,9 +3011,13 @@ fn pop_shared(
         get_count(s, object);
         s.i32_store(mem(0, 2));
         unlock(s);
-        s.local_get(cell)
-            .i32_const(BATCH)
-            .i32_store(mem(CACHE_COUNT, 2));
+        // The batch was made by a thread whose batches may be longer or
+        // shorter than this one's. The count is then wrong, which only moves
+        // where this list next becomes a batch: its end is where its link is 0.
+        s.local_get(cell);
+        batch(s, cell);
+        s.i32_store(mem(CACHE_COUNT, 2));
+        grow_batch(s, cell, size);
         s.br(1);
         s.end();
         unlock(s);
@@ -2972,6 +3038,77 @@ fn pop_shared(
             s.i32_const(1);
         });
         s.local_get(object).return_();
+        s.end();
+        // None freed anywhere: new memory, from the thread's own chunk (see
+        // [`CHUNK`]), and a new chunk when it is used up.
+        s.loop_(BlockType::Empty);
+        s.global_get(CACHE)
+            .i32_load(mem(CACHE_CHUNK, 2))
+            .local_tee(object);
+        s.if_(BlockType::Empty);
+        s.local_get(object)
+            .i32_const(HEADER as i32)
+            .i32_add()
+            .local_tee(object)
+            .local_get(size)
+            .i32_add()
+            .global_get(CACHE)
+            .i32_load(mem(CACHE_CHUNK_END, 2))
+            .i32_le_u();
+        s.if_(BlockType::Empty);
+        s.global_get(CACHE)
+            .local_get(object)
+            .local_get(size)
+            .i32_add()
+            .i32_store(mem(CACHE_CHUNK, 2));
+        s.local_get(object)
+            .i32_const(HEADER as i32)
+            .i32_sub()
+            .local_get(size)
+            .i32_store(mem(HDR_SIZE, 2));
+        set_count(s, object, &|s| {
+            s.i32_const(1);
+        });
+        s.local_get(object).return_();
+        s.end();
+        s.end();
+        // The next chunk is twice the last, from [`FIRST_CHUNK`] to
+        // [`CHUNK`]: a task that allocates little holds little. Larger than
+        // the sizes a cache holds, so this does not come back here.
+        s.global_get(CACHE)
+            .i32_load(mem(CACHE_CHUNK_SIZE, 2))
+            .local_tee(cell)
+            .i32_const(FIRST_CHUNK)
+            .local_get(cell)
+            .select()
+            .local_tee(cell)
+            .call(alloc)
+            .local_set(object);
+        s.global_get(CACHE)
+            .local_get(object)
+            .i32_store(mem(CACHE_CHUNK, 2));
+        // To the end of the object it got, which may be larger than asked:
+        // a large object comes whole from the first one on the list that is
+        // large enough.
+        s.global_get(CACHE)
+            .local_get(object)
+            .local_get(object)
+            .i32_const(HEADER as i32)
+            .i32_sub()
+            .i32_load(mem(HDR_SIZE, 2))
+            .i32_add()
+            .i32_store(mem(CACHE_CHUNK_END, 2));
+        s.global_get(CACHE)
+            .local_get(cell)
+            .i32_const(1)
+            .i32_shl()
+            .i32_const(CHUNK)
+            .local_get(cell)
+            .i32_const(CHUNK)
+            .i32_lt_u()
+            .select()
+            .i32_store(mem(CACHE_CHUNK_SIZE, 2));
+        s.br(0);
         s.end();
     }
     s.else_();
@@ -3028,6 +3165,112 @@ fn enter_cache(s: &mut InstructionSink<'_>, alloc: u32, cache: u32, head: u32) {
         .memory_fill(0);
     s.end();
     s.local_get(cache).global_set(CACHE);
+}
+
+/// At the end of a task, before [`leave_cache`]: what the task kept because it
+/// was busy goes to the shared lists, so that a cache no task uses holds
+/// little. For each size whose batch has grown (see [`grow_batch`]), its list
+/// and spare batch go to the shared list as two batches, and the size starts
+/// again at [`BATCH`]. A task that took more than one chunk gives the rest of
+/// its chunk to the list of large objects, and the next task starts again at
+/// [`FIRST_CHUNK`]. Tasks end a moment after they say they have, so a task
+/// that starts then takes a new cache: without this, every such cache kept
+/// up to 64 KB of each size and a chunk. Locals `cell`, `object` and `size`
+/// are scratch.
+fn give_back(s: &mut InstructionSink<'_>, cell: u32, object: u32, size: u32) {
+    // The sizes, if one has grown: `cell` from the cache's 16 bytes for 8 to
+    // those for SMALL_MAX.
+    s.global_get(CACHE).i32_load(mem(CACHE_GROWN, 2));
+    s.if_(BlockType::Empty);
+    s.global_get(CACHE)
+        .i32_const(0)
+        .i32_store(mem(CACHE_GROWN, 2));
+    s.global_get(CACHE).i32_const(16).i32_add().local_set(cell);
+    s.loop_(BlockType::Empty);
+    s.local_get(cell).i32_load(mem(CACHE_LIMIT, 2));
+    s.if_(BlockType::Empty);
+    {
+        s.local_get(cell)
+            .global_get(CACHE)
+            .i32_sub()
+            .i32_const(1)
+            .i32_shr_u()
+            .local_set(size);
+        for at in [0, CACHE_SPARE] {
+            s.local_get(cell).i32_load(mem(at, 2)).local_tee(object);
+            s.if_(BlockType::Empty);
+            spin_lock(s);
+            set_count(s, object, &|s| {
+                shared_list(s, size);
+                s.i32_load(mem(0, 2));
+            });
+            shared_list(s, size);
+            s.local_get(object).i32_store(mem(0, 2));
+            unlock(s);
+            s.end();
+        }
+        s.local_get(cell).i64_const(0).i64_store(mem(0, 3));
+        s.local_get(cell).i64_const(0).i64_store(mem(8, 3));
+    }
+    s.end();
+    s.local_get(cell)
+        .i32_const(16)
+        .i32_add()
+        .local_tee(cell)
+        .global_get(CACHE)
+        .i32_const(CACHE_GROWN as i32)
+        .i32_add()
+        .i32_lt_u()
+        .br_if(0);
+    s.end();
+    s.end();
+    // The rest of the chunk, if the task took more than its first.
+    s.global_get(CACHE)
+        .i32_load(mem(CACHE_CHUNK_SIZE, 2))
+        .i32_const(2 * FIRST_CHUNK)
+        .i32_gt_u();
+    s.if_(BlockType::Empty);
+    {
+        s.global_get(CACHE)
+            .i32_load(mem(CACHE_CHUNK_END, 2))
+            .global_get(CACHE)
+            .i32_load(mem(CACHE_CHUNK, 2))
+            .local_tee(object)
+            .i32_sub()
+            .i32_const(HEADER as i32)
+            .i32_sub()
+            .local_tee(size)
+            .i32_const(SMALL_MAX)
+            .i32_gt_u();
+        s.if_(BlockType::Empty);
+        s.local_get(object)
+            .local_get(size)
+            .i32_store(mem(HDR_SIZE, 2));
+        s.local_get(object)
+            .i32_const(HEADER as i32)
+            .i32_add()
+            .local_set(object);
+        spin_lock(s);
+        s.local_get(object)
+            .i32_const(FREE_LISTS as i32)
+            .i32_load(mem(0, 2))
+            .i32_store(mem(0, 2));
+        s.i32_const(FREE_LISTS as i32)
+            .local_get(object)
+            .i32_store(mem(0, 2));
+        unlock(s);
+        s.global_get(CACHE)
+            .i32_const(0)
+            .i32_store(mem(CACHE_CHUNK, 2));
+        s.global_get(CACHE)
+            .i32_const(0)
+            .i32_store(mem(CACHE_CHUNK_END, 2));
+        s.end();
+        s.global_get(CACHE)
+            .i32_const(0)
+            .i32_store(mem(CACHE_CHUNK_SIZE, 2));
+    }
+    s.end();
 }
 
 /// At the end of a thread: leaves its cache, with the freed objects in it,
@@ -3933,9 +4176,9 @@ fn shared_free_function(alloc: u32, free: u32) -> Function {
             .i32_load(mem(CACHE_COUNT, 2))
             .i32_const(1)
             .i32_add()
-            .local_tee(other)
-            .i32_const(BATCH)
-            .i32_eq();
+            .local_tee(other);
+        batch(&mut s, cell);
+        s.i32_ge_u();
         s.if_(BlockType::Empty);
         s.local_get(cell)
             .i32_load(mem(CACHE_SPARE, 2))
@@ -3949,6 +4192,7 @@ fn shared_free_function(alloc: u32, free: u32) -> Function {
         shared_list(&mut s, size);
         s.local_get(other).i32_store(mem(0, 2));
         unlock(&mut s);
+        grow_batch(&mut s, cell, size);
         s.end();
         s.local_get(cell)
             .local_get(object)
@@ -4505,11 +4749,12 @@ impl Ctx<'_> {
     /// `wasi_thread_start(tid, task)`: runs the task's function with its
     /// arguments, stores the result, marks the task done and wakes joiners.
     fn thread_start(&self, funcs: &[TFunc], why: Option<(u32, u32)>) -> Function {
-        let mut f = Function::new([(1, ValType::I32), (1, ValType::I64)]);
+        let mut f = Function::new([(1, ValType::I32), (1, ValType::I64), (3, ValType::I32)]);
         let mut s = f.instructions();
         let task = 1;
         let cache = 2;
         let head = 3;
+        let [cell, object, size] = [4, 5, 6];
         s.local_get(task).global_set(self.me());
         enter_cache(&mut s, self.alloc_index, cache, head);
         if self.deadlines() {
@@ -4562,6 +4807,7 @@ impl Ctx<'_> {
         emit_notify(&mut s, self.sched, TASK_STATE);
         s.drop();
         self.drop_task_ref(&mut s, task);
+        give_back(&mut s, cell, object, size);
         leave_cache(&mut s, cache, head);
         s.return_();
         s.end(); // try_table
@@ -4587,6 +4833,7 @@ impl Ctx<'_> {
         emit_notify(&mut s, self.sched, TASK_STATE);
         s.drop();
         self.drop_task_ref(&mut s, task);
+        give_back(&mut s, cell, object, size);
         leave_cache(&mut s, cache, head);
         s.end();
         f

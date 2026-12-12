@@ -471,6 +471,55 @@ fn a_derived_page_whose_lets_follow_changes_is_the_page_view_draws() {
     commutes("dashops", DASH_OPS);
 }
 
+/// The page of DASH_OPS with lets of more shapes: a filter of a filter
+/// (a let's, and two in a row with no name), `filter(p).len()`, `any` and
+/// `all`, `sum_by` and `sort_by(c).take(k)` of the state's list itself and
+/// of a filter with no name; and a message that takes a row out.
+fn dash_shapes() -> String {
+    let lets = r#"  let hits = m.rows.filter(fn(r: Row) -> Bool { r.name.contains(m.query) })
+  let big = hits.filter(fn(r: Row) -> Bool { r.value > 5000 }).filter(fn(r: Row) -> Bool { r.cat < 7 })
+  let small = m.rows.filter(fn(r: Row) -> Bool { r.value < 1000 }).len()
+  let some_nine = hits.any(fn(r: Row) -> Bool { r.value > 9500 })
+  let all_low = m.rows.all(fn(r: Row) -> Bool { r.value >= 300 })
+  let counts: Array[Int] = m.rows.sum_by(10, fn(r: Row) -> Int { r.cat }, fn(r: Row) -> Int { 1 })
+  let amounts: Array[Int] = hits.sum_by(10, fn(r: Row) -> Int { r.cat }, fn(r: Row) -> Int { r.value })
+  let sums: Array[Total] = totals_of(counts, amounts)
+  let best: Array[Row] = m.rows.filter(fn(r: Row) -> Bool { r.cat != 3 }).sort_by(by_value).take(7)
+"#;
+    let ops = DASH_OPS;
+    let start = ops.find("  let hits").unwrap();
+    let end = ops.find("  <div>").unwrap();
+    let out = format!("{}{lets}{}", &ops[..start], &ops[end..]);
+    out.replace(
+        r#"<p id="count">${hits.len()} match</p>"#,
+        r#"<p id="count">${hits.len()} match, ${big.len()} big, ${small} small, ${if some_nine { "a nine" } else { "no nine" }}, ${if all_low { "all low" } else { "not all low" }}</p>
+    <button id="drop" onclick=${Drop}>Drop a row</button>"#,
+    )
+    .replace("  Add\n}", "  Add\n  Drop\n}")
+    .replace(
+        "  Add => {",
+        "  Drop => {\n    let n = m.rows.len()\n    let gone = (m.edits * 13 + 5) % (n + 1)\n    (Model { rows: m.rows.filter(fn(r: Row) -> Bool { r.id != gone }), query: m.query, edits: m.edits + 1 }, [])\n  }\n  Add => {",
+    )
+}
+
+#[test]
+fn lets_of_more_shapes_follow_changes_and_are_the_page_view_draws() {
+    let src = dash_shapes();
+    let r = report("shapes", &src);
+    for line in [
+        "`big` (filter, kept as its count)",
+        "`small` (filter, kept as its count)",
+        "`some_nine` (any, kept as a count)",
+        "`all_low` (all, kept as a count)",
+        "`counts` (sum_by)",
+        "`best` (sort_by, take)",
+        "Edit: `rows` followed by set(i) (O(change))",
+    ] {
+        assert!(r.contains(line), "{line}\nnot in\n{r}");
+    }
+    commutes("shapes", &src);
+}
+
 #[test]
 fn a_derived_page_that_computes_in_view_is_the_page_view_draws() {
     commutes("dash", DASH);
@@ -662,7 +711,16 @@ fn sorted_runs_follow_their_changes() {
     let (ok, out, err) = ayu_cli(&["run", src.to_str().unwrap()]);
     assert!(ok, "{err}");
     assert!(out.starts_with("0 wrong of 400"), "{out}");
-    let num = |i: usize| -> usize { out.split(", ").nth(i).unwrap().split(' ').next().unwrap().parse().unwrap() };
+    let num = |i: usize| -> usize {
+        out.split(", ")
+            .nth(i)
+            .unwrap()
+            .split(' ')
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap()
+    };
     assert!(num(2) > 2, "no run split: {out}");
     assert!(num(1) < 300, "mostly worked out whole: {out}");
     let _ = std::fs::remove_dir_all(&dir);

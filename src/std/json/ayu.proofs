@@ -1,7 +1,7 @@
 # The checks of std/json that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "858af02174a010a9"
+hash = "524e2a2038fb400c"
 prelude = [
   "Array.eq",
   "BigInt.abs",
@@ -9,7 +9,6 @@ prelude = [
   "BigInt.is_zero",
   "BigInt.parse",
   "BigInt.to_string",
-  "Bytes.eq",
   "Date.parse",
   "Date.to_string",
   "DateTime.parse",
@@ -30,6 +29,7 @@ prelude = [
   "Map.contains",
   "Map.get",
   "Map.insert",
+  "Map.len",
   "Map.new",
   "Option.eq",
   "Slice.is_empty",
@@ -164,6 +164,19 @@ proved = [
   { fn = "std/json:element", kind = "overflow", nth = 2, check = "+" },
   { fn = "std/json:element", kind = "overflow", nth = 3, check = "+" },
   { fn = "std/json:element", kind = "overflow", nth = 4, check = "+" },
+  { fn = "std/json:element", kind = "overflow", nth = 5, check = "+" },
+  { fn = "std/json:element", kind = "overflow", nth = 6, check = "+" },
+  { fn = "std/json:element", kind = "overflow", nth = 7, check = "+" },
+  { fn = "std/json:element", kind = "overflow", nth = 8, check = "+" },
+  { fn = "std/json:element", kind = "overflow", nth = 9, check = "+" },
+  { fn = "std/json:element", kind = "overflow", nth = 10, check = "+" },
+  { fn = "std/json:element", kind = "overflow", nth = 11, check = "+" },
+  { fn = "std/json:element", kind = "overflow", nth = 12, check = "+" },
+  { fn = "std/json:element", kind = "overflow", nth = 13, check = "+" },
+  { fn = "std/json:element", kind = "overflow", nth = 14, check = "+" },
+  { fn = "std/json:element", kind = "overflow", nth = 15, check = "+" },
+  { fn = "std/json:element", kind = "overflow", nth = 16, check = "+" },
+  { fn = "std/json:element", kind = "overflow", nth = 17, check = "+" },
   { fn = "std/json:escaped", kind = "invariant", nth = 0, check = "from <= i && i <= b.len()" },
   { fn = "std/json:escaped", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/json:escaped", kind = "overflow", nth = 1, check = "+" },
@@ -194,11 +207,13 @@ proved = [
   { fn = "std/json:hex_value", kind = "overflow", nth = 1, check = "-" },
   { fn = "std/json:hex_value", kind = "overflow", nth = 2, check = "-" },
   { fn = "std/json:is_digit", kind = "ensures", nth = 0, check = "result == (c >= 48 && c <= 57)" },
+  { fn = "std/json:named", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/json:object", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/json:object", kind = "overflow", nth = 1, check = "+" },
   { fn = "std/json:object", kind = "overflow", nth = 2, check = "+" },
   { fn = "std/json:object", kind = "overflow", nth = 3, check = "+" },
   { fn = "std/json:object", kind = "overflow", nth = 4, check = "+" },
+  { fn = "std/json:object", kind = "overflow", nth = 5, check = "+" },
   { fn = "std/json:push_utf8", kind = "requires", nth = 0, check = "0 <= c && c <= 1114111" },
   { fn = "std/json:put_quoted", kind = "invariant", nth = 0, check = "0 <= i" },
   { fn = "std/json:put_quoted", kind = "overflow", nth = 0, check = "+" },

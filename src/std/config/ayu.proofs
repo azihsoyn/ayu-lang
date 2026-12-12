@@ -1,13 +1,13 @@
 # The checks of std/config that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "d039079ad571c305"
+hash = "556d0746460c4558"
 prelude = [
-  "Bytes.eq",
   "Int.eq",
   "List.eq",
   "Map.contains",
   "Map.insert",
+  "Map.len",
   "Map.new",
   "Option.eq",
   "SortedMap.contains",

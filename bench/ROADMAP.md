@@ -6,10 +6,12 @@ this page is built yet unless it says so.
 
 ## The milestone
 
-Two parts:
+Three parts:
 
 - **The programs of `bench/` within about 1.5x of Rust.** These are the programs that
   `cargo run --release -p ayu-bench` runs, measured against the same algorithm in Rust.
+- **Benchmarks that others wrote** *(planned)*: see below. `bench/`'s programs were
+  written alongside Ayu, so they cannot carry a claim of being fast on their own.
 - **A check in CI that a change makes nothing slower** *(planned)*: see below.
 
 Where the rows stood on 2026-12-11 (main with #683, an arm64 laptop, 11 runs, the
@@ -51,6 +53,33 @@ Above 1.5x, and what is known of why:
   allocation and freeing of parameters. These come from how `std/http` uses one
   request. A radix tree like httprouter's was tried and gained nothing: the byte
   loops it needs, written in Ayu, cost what `split` and `Map` save.
+
+## Benchmarks that others wrote *(planned)*
+
+Added on 2026-12-12. A claim of speed needs programs Ayu's authors did not choose, with
+rules for writing them and versions in many languages. In order:
+
+1. **[The Computer Language Benchmarks Game](https://benchmarksgame-team.pages.debian.net/benchmarksgame/)**:
+   n-body, spectral-norm, fannkuch-redux, mandelbrot, binary-trees, fasta,
+   k-nucleotide, reverse-complement, pidigits and regex-redux. It is the comparison
+   between languages that is best known, and its programs in Rust, Go, C and others
+   can be built to Wasm and run on the same Wasmtime. That makes it a test of both
+   claims: next to native code, and the fastest on Wasm. Its fastest programs use
+   SIMD, threads and tuning by hand. So every row says what it is compared with: the
+   fastest program in each language, or a plain one.
+2. **[Are We Fast Yet](https://github.com/smarr/are-we-fast-yet)** (Marr et al., 2016):
+   14 programs (Richards, DeltaBlue, Havlak, CD, Json, NBody, Queens, ...) made for
+   comparing languages fairly. It has rules: one algorithm, written with what every
+   language has. Its programs are object oriented, and Ayu would write them with
+   structs and traits.
+3. **[plb2](https://github.com/attractivechaos/plb2)**: nqueen, matmul, sudoku and
+   bedcov, with results for more than 20 languages.
+4. **PolyBench/C**: loops over matrices, which studies of Wasm's speed use.
+
+A program that needs what Ayu does not have yet (floating-point functions, standard
+input, big integers for pidigits, regular expressions for regex-redux) says so, and
+waits for it. What is ported goes into `bench/`, next to the Rust and Go it is
+measured against.
 
 ## A check in CI that nothing got slower *(planned)*
 

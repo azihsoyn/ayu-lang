@@ -769,6 +769,12 @@ fn parser_agrees_on_the_repository() {
 #[test]
 fn parser_agrees_on_edge_cases() {
     let cases = [
+        // select: `let` takes a pattern, `_` is the default arm
+        "fn f() = select {\n  let (a, b) = c.recv() => a + b\n  let _ = d.recv() => 0\n  _ => 1\n}",
+        "fn f() = select { x = c.recv() => x }",
+        "fn f() = select { c.recv() => 1, else => 2 }",
+        "fn f() = select { let v = cancelled() => 1 }",
+        "fn f() = select { let v = c.closed() => 1 }",
         // assignment: a statement, in a block or after an arm's `=>`
         "fn f(o: Option[Int]) {\n  var t = 0\n  t = t + 1\n  match o { Some(n) => t = t + n, None => {} }\n}",
         "fn f() { var t = 0\n  g(t = 1) }",
@@ -889,10 +895,10 @@ fn parser_agrees_on_edge_cases() {
         "fn f() = for x on xs {}",
         "fn f() { return }\nfn g() { return 1 }\nfn h() = match x { _ => return, }",
         "fn f() = ?todo + ?_x",
-        "fn f() = select {\n  v = a.recv() => v\n  b.recv() => 1, c.closed() => 2\n  else => 3\n}",
-        "fn f() = select { else => 1, else => 2 }",
+        "fn f() = select {\n  let v = a.recv() => v\n  b.recv() => 1, c.closed() => 2\n  _ => 3\n}",
+        "fn f() = select { _ => 1, _ => 2 }",
         "fn f() = select { v = c.closed() => 1 }",
-        "fn f() = select {\n  v = a.recv() => v\n  cancelled() => 0\n  else => 3\n}",
+        "fn f() = select {\n  let v = a.recv() => v\n  cancelled() => 0\n  _ => 3\n}",
         "fn f() = select { cancelled() => 1, cancelled() => 2 }",
         "fn f() = select { v = cancelled() => 1 }",
         "fn f() = select { cancelled(1) => 1 }",

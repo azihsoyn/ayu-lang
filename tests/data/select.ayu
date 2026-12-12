@@ -21,8 +21,8 @@ fn merge() -> Int with Spawn {
   var total = 0
   while got < 5 {
     total = total + select {
-      v = nums.recv() => v
-      s = strs.recv() => s.len()
+      let v = nums.recv() => v
+      let s = strs.recv() => s.len()
     }
     got = got + 1
   }
@@ -31,8 +31,8 @@ fn merge() -> Int with Spawn {
 
 // `else` runs when no channel has a value.
 fn poll(ch: Chan[Int]) -> String with Spawn = select {
-  v = ch.recv() => "got ${v}"
-  else => "nothing"
+  let v = ch.recv() => "got ${v}"
+  _ => "nothing"
 }
 
 // A quit channel ends a worker loop.
@@ -41,7 +41,7 @@ fn worker(jobs: Chan[Int], quit: Chan[()], out: Chan[Int]) with Spawn {
   var running = true
   while running {
     select {
-      j = jobs.recv() => sum = sum + j
+      let j = jobs.recv() => sum = sum + j
       quit.recv() => running = false
     }
   }
@@ -91,8 +91,8 @@ pub fn churn(n: Int) -> Int with Spawn {
   var bytes = 0
   while got < n {
     bytes = bytes + select {
-      s = ch.recv() => s.len()
-      t = other.recv() => t.len()
+      let s = ch.recv() => s.len()
+      let t = other.recv() => t.len()
     }
     got = got + 1
   }

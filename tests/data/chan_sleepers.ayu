@@ -41,8 +41,8 @@ fn merge(a: Chan[Int], b: Chan[Int]) -> Int with Spawn {
   var a_open = true
   while a_open {
     select {
-      v = a.recv() => sum = sum + v
-      v = b.recv() => sum = sum + v
+      let v = a.recv() => sum = sum + v
+      let v = b.recv() => sum = sum + v
       a.closed() => a_open = false
     }
   }

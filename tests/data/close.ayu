@@ -43,7 +43,7 @@ fn until_closed() -> String with Spawn {
   var open = true
   while open {
     select {
-      s = ch.recv() => out = out + s + " "
+      let s = ch.recv() => out = out + s + " "
       ch.closed() => open = false
     }
   }

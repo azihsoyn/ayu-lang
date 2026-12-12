@@ -494,7 +494,7 @@ pub enum ExprKind {
     Hole(String),
     /// `expr?`: the value inside `Ok` / `Some`, or return the `Err` / `None`.
     Try(Box<Expr>),
-    /// `select { v = ch.recv() => body, ..., else => body }`: waits until one
+    /// `select { let v = ch.recv() => body, ..., _ => body }`: waits until one
     /// of the channels has a value (or, with `else`, runs `else` if none has).
     /// `cancelled() => body` runs when none has and the task is cancelled.
     Select {

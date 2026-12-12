@@ -99,10 +99,12 @@ proved: 'push' requires 0 <= byte <= 255 (std/json:decimal_text)
 proved: 'push' requires 0 <= byte <= 255 (std/json:decimal_text)
 proved: 'push' requires 0 <= byte <= 255 (std/json:decimal_text)
 proved: 'push' requires 0 <= byte <= 255 (std/json:put_digits)
+proved: 'std/json:quoted' requires 1 <= start && start <= b.len() (std/json.field_name)
 proved: 'set' requires 0 <= index < len() (std/json:without_last)
 proved: 'set' requires 0 <= index < len() (std/json:without_last)
 not checked: 'set' requires 0 <= index < len() (std/json:close_partial): the verifier does not handle `break` and `continue` yet
 not checked: 'set' requires 0 <= index < len() (std/json:close_partial): the verifier does not handle `break` and `continue` yet
+proved: 'std/json:quoted' requires 1 <= start && start <= b.len() (std/json:String.read_json)
 proved: 'Time.unix' requires s >= -9223372036 && s <= 9223372035 (std/json:UnixSeconds.from_json)
 proved: 'Time.unix_ms' requires ms >= -9223372036854 && ms <= 9223372036854 (std/json:UnixMillis.from_json)
 proved: 'at' requires 0 <= index < len() (std/json:is_iso_duration)
@@ -190,4 +192,4 @@ proved: 'push' requires 0 <= byte <= 255 (std/base64:decoded)
 proved: invariant 0 <= i: on entry (std/base64:check)
 proved: invariant 0 <= i: kept by each pass (std/base64:check)
 proved: 'at' requires 0 <= index < len() (std/base64:check)
-proved: 141 operation(s) do not overflow
+proved: 134 operation(s) do not overflow

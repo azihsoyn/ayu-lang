@@ -51,6 +51,55 @@ fn read_field(of: &str, name: &str, ty: &TypeExpr) -> String {
     format!("{of}.{how}(\"{name}\")")
 }
 
+/// `read_json` for a struct (see `FromJson.read_json` in `std/json`): its
+/// object read straight from the text, each field by the `read_json` of its
+/// type, into a variable `f_<field>` that is `None` until it is read. Any
+/// field missing or twice, any key a strict type does not have, and anything
+/// else `parse` would refuse gives `None`, so that `from_json` says why.
+fn json_direct(s: &StructDecl, keys: &[String], strict: bool, ty: &str) -> String {
+    let mut out = format!(
+        "\n  fn read_json(b: Bytes, at: Int, depth: Int) -> Option[json.Got[{ty}]] {{\n    var i = json.open_object(b, at, depth)?\n"
+    );
+    for f in &s.fields {
+        out += &format!(
+            "    var f_{0} = json.unread(fn(x: {ty}) {{ x.{0} }})\n",
+            f.name
+        );
+    }
+    if !strict {
+        out += "    var others: Array[String] = []\n";
+    }
+    out += "    if json.empty_object(b, i) {\n      i = -(i + 2)\n    }\n    while i >= 0 {\n      let k = json.field_name(b, i)?\n      ";
+    for (f, k) in s.fields.iter().zip(keys) {
+        out += &format!(
+            "if k.value == \"{k}\" {{\n        let g = json.field_value(f_{0}, b, k.next, depth + 1)?\n        f_{0} = Some(g.value)\n        i = json.after_field(b, g.next)?\n      }} else ",
+            f.name
+        );
+    }
+    out += if strict {
+        "{\n        return None\n      }\n"
+    } else {
+        "{\n        let next = json.other_field(others, k.value, b, k.next, depth + 1)?\n        others = others.push(k.value)\n        i = json.after_field(b, next)?\n      }\n"
+    };
+    let made: Vec<String> = s
+        .fields
+        .iter()
+        .map(|f| {
+            if optional(&f.ty) {
+                format!("{0}: json.none_if_unread(f_{0})", f.name)
+            } else {
+                format!("{0}: f_{0}?", f.name)
+            }
+        })
+        .collect();
+    out += &format!(
+        "    }}\n    Some(json.Got {{ value: {} {{ {} }}, next: -i - 1 }})\n  }}",
+        s.name,
+        made.join(", ")
+    );
+    out
+}
+
 /// How a struct that derives `Json` is written: whether a key that is not a
 /// field's is an error, and for each field its name in the JSON and whether
 /// it is left out when `None`. (`ayu endpoints` writes it out.)
@@ -454,8 +503,9 @@ fn struct_impls(s: &StructDecl, packages: &Packages) -> Result<Vec<Item>, Compil
                     }
                 );
                 let shape = format!(
-                    "\n  fn shape(of: Option[{ty}]) -> json.Shape = {}",
-                    named_shape(&s.name, s.generics.is_empty(), &fields_shape)
+                    "\n  fn shape(of: Option[{ty}]) -> json.Shape = {}{}",
+                    named_shape(&s.name, s.generics.is_empty(), &fields_shape),
+                    json_direct(s, &keys, strict, ty)
                 );
                 if !strict {
                     return format!(

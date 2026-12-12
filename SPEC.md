@@ -8274,6 +8274,17 @@ impl json.FromJson for Todo {
   an endpoint that takes nothing is sent, §13.6 `std/http`) implement both. So does
   `PII[T]`, as `T`; `Secret[T]` implements `FromJson` only (§4, Secrets). An error of
   reading either leaves out what was found.
+- **Read straight from the text.** `FromJson` also has `read_json(b: Bytes, at: Int,
+  depth: Int) -> Option[json.Got[Self]]`: the value read from JSON text at `at` without
+  a `Value` in between, and where it ends. `derives Json` writes it for a struct, and
+  `Bool`, `Int`, `Float`, `String`, `Array[T]` and `Option[T]` have it; for any other
+  type, and an impl written by hand, it reads a `Value` and calls `from_json`.
+  `json.read` and `json.read_bytes` use it. Where it gives `None` (anything
+  unexpected: a field missing or twice, a value of another type, text `parse` refuses)
+  they read through a `Value` instead, which gives the error, so the value and the
+  error are the same either way. The functions the derived `read_json` calls
+  (`json.open_object`, `json.field_name`, `json.field_value`, ...) are public for it,
+  not for programs.
 - **Through the traits**, writing for any `T: ToJson` and reading for any `T: FromJson`:
   - `json.write(x)` is text without spaces, and `json.pretty(x)` text indented for people.
   - `json.read(text) -> Result[T, Error]` parses and reads. The `T` is the type the result

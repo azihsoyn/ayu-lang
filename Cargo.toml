@@ -55,7 +55,7 @@ sha2 = "0.10.9"
 # SIGTERM, SIGINT, SIGHUP and SIGQUIT: a graceful shutdown (and a recording
 # written out before exiting).
 signal-hook = { version = "0.3.18", optional = true }
-wasm-encoder = "0.263.0"
+wasm-encoder = { version = "0.263.0", features = ["wasmparser"] }
 wasmparser = "0.263.0"
 # The runner: greent (SPEC §8.4), which runs the tasks of `ayu run` and of
 # executables as green threads on a few threads of the operating system, and

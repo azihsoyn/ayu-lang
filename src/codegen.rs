@@ -1874,7 +1874,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             data: why.encode().into_bytes().into(),
         });
     }
-    module.finish()
+    crate::coalesce::coalesce_locals(&module.finish())
 }
 
 /// What a failure of a site says, as the host reports it (and as

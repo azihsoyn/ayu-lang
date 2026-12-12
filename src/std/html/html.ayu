@@ -2298,10 +2298,13 @@ pub struct Sorted[T] {
   // The list not sorted yet: it is sorted the first time a change needs
   // it (a page that only shows the first `k` needs no more than those).
   pending: Option[Array[T]]
+  // While it is pending, the changes made to it since (see `d_top`).
+  gone: Array[T]
+  came: Array[T]
 }
 
 // `list`, to be sorted when a change first needs it.
-pub fn s_lazy[T](list: Array[T]) -> Sorted[T] = Sorted { runs: [], pending: Some(list) }
+pub fn s_lazy[T](list: Array[T]) -> Sorted[T] = Sorted { runs: [], pending: Some(list), gone: [], came: [] }
 
 // The first `k` of `list` by `cmp`, as `list.sort_by(cmp).take(k)` gives
 // them (equal ones in the order of the list), going through it once.
@@ -2344,10 +2347,50 @@ pub fn s_from[T](sorted: Array[T]) -> Sorted[T] {
   if run.len() > 0 {
     runs = runs.push(run)
   }
-  Sorted { runs: runs, pending: None }
+  Sorted { runs: runs, pending: None, gone: [], came: [] }
 }
 
 // The first `k` elements.
+// The sorted list `s` after the change `d`, and its first `k`, from `top`
+// its first `k` before. Where the list is not sorted yet and every element
+// that came or left goes after the last of `top` (not equal to it), the
+// first `k` stay and the list is not sorted: the change is kept for when
+// it is. None where only the list knows the order (see `d_sorted`).
+pub fn d_top[T: Eq, e](s: Sorted[T], top: Array[T], d: Delta[T], cmp: fn(T, T) -> Int with e, k: Int) -> Option[(Sorted[T], Array[T])] with e {
+  match s.pending {
+    Some(list) => if k > 0 && top.len() == k && s.gone.len() + s.came.len() + d.gone.len() + d.came.len() <= 256 {
+      let last = top.at(k - 1)
+      var after = true
+      for x in d.gone {
+        if cmp(last, x) >= 0 {
+          after = false
+        }
+      }
+      for x in d.came {
+        if cmp(last, x) >= 0 {
+          after = false
+        }
+      }
+      if after {
+        var gone = s.gone
+        for x in d.gone {
+          gone = gone.push(x)
+        }
+        var came = s.came
+        for x in d.came {
+          came = came.push(x)
+        }
+        return Some((Sorted { runs: [], pending: Some(list), gone: gone, came: came }, top))
+      }
+    }
+    None => {}
+  }
+  match d_sorted(s, d, cmp) {
+    Some(t) => Some((t, s_take(t, k)))
+    None => None
+  }
+}
+
 pub fn s_take[T](s: Sorted[T], k: Int) -> Array[T] {
   var out: Array[T] = []
   for run in s.runs {
@@ -2403,11 +2446,22 @@ fn s_without[T: Eq, e](run: Array[T], x: T, cmp: fn(T, T) -> Int with e) -> (Arr
 // only the list knows (sort_by keeps equal ones in the list's order).
 pub fn d_sorted[T: Eq, e](s: Sorted[T], d: Delta[T], cmp: fn(T, T) -> Int with e) -> Option[Sorted[T]] with e {
   var runs = match s.pending {
-    Some(list) => s_from(list.sort_by(cmp)).runs
+    Some(list) => {
+      let sorted = s_from(list.sort_by(cmp))
+      if s.gone.len() + s.came.len() == 0 {
+        sorted.runs
+      } else {
+        // The changes made while it was pending, first.
+        match d_sorted(sorted, Delta { gone: s.gone, came: s.came, whole: false }, cmp) {
+          Some(t) => t.runs
+          None => return None
+        }
+      }
+    }
     None => s.runs
   }
   for x in d.gone {
-    var r = s_run(Sorted { runs: runs, pending: None }, x, cmp)
+    var r = s_run(Sorted { runs: runs, pending: None, gone: [], came: [] }, x, cmp)
     var done = false
     // Equal elements may go on into the runs after.
     while !done && r < runs.len() {
@@ -2424,7 +2478,7 @@ pub fn d_sorted[T: Eq, e](s: Sorted[T], d: Delta[T], cmp: fn(T, T) -> Int with e
     if runs.len() == 0 {
       runs = [[x]]
     } else {
-      let r = s_run(Sorted { runs: runs, pending: None }, x, cmp)
+      let r = s_run(Sorted { runs: runs, pending: None, gone: [], came: [] }, x, cmp)
       let run = runs.at(r)
       let lower = d_place(run, x, cmp)
       // Among elements equal to it by `cmp`, only the list knows where it
@@ -2462,7 +2516,7 @@ pub fn d_sorted[T: Eq, e](s: Sorted[T], d: Delta[T], cmp: fn(T, T) -> Int with e
       }
     }
   }
-  Some(Sorted { runs: runs, pending: None })
+  Some(Sorted { runs: runs, pending: None, gone: [], came: [] })
 }
 
 // `a` without its element `i`.

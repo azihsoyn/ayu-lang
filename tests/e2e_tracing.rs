@@ -334,7 +334,7 @@ fn functions_are_named_in_the_module() {
             "clamp",
             "fact",
             "main",
-            "ayu.alloc",
+            // (`ayu.alloc` is not: nothing here allocates.)
             "max.body",
             "clamp.body",
             "fact.body",

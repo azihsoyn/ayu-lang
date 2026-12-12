@@ -923,20 +923,107 @@ struct IncPlan {
     /// The lists followed, by field.
     sources: Vec<usize>,
     filters: Vec<String>,
+    /// What each filter (or map) is, to be worked out whole where it is
+    /// read as a whole list.
+    defs: Vec<(String, Expr)>,
+    /// The lets worked out whole for every message, and why.
+    whole: Vec<(String, String)>,
+    /// What the page reads as a whole list, worked out whole in it.
+    page_whole: Vec<String>,
 }
 
-/// Whether `e` uses one of `names` other than as `name.len()`.
-fn uses_whole(e: &Expr, names: &[String]) -> bool {
-    match &e.kind {
-        ExprKind::Method(recv, m, args)
-            if m == "len"
-                && args.is_empty()
-                && matches!(&plain(recv).kind, ExprKind::Var(v) if names.contains(v)) =>
-        {
-            false
+/// The names of `names` that `e` uses other than as `name.len()`, in order.
+fn whole_uses(e: &Expr, names: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    fn go(e: &Expr, names: &[String], out: &mut Vec<String>) {
+        match &e.kind {
+            ExprKind::Method(recv, m, args)
+                if m == "len"
+                    && args.is_empty()
+                    && matches!(&plain(recv).kind, ExprKind::Var(v) if names.contains(v)) => {}
+            ExprKind::Var(v) if names.contains(v) => {
+                if !out.contains(v) {
+                    out.push(v.clone());
+                }
+            }
+            _ => {
+                for c in children(e) {
+                    go(c, names, out);
+                }
+            }
         }
-        ExprKind::Var(v) => names.contains(v),
-        _ => children(e).into_iter().any(|c| uses_whole(c, names)),
+    }
+    go(e, names, &mut out);
+    out
+}
+
+/// `e` with each followed list it reads as a whole list (other than as
+/// `name.len()`) written out as what it is, down to the lists of the state.
+fn whole_lists(e: &mut Expr, defs: &[(String, Expr)]) {
+    if let ExprKind::Method(recv, m, args) = &e.kind
+        && m == "len"
+        && args.is_empty()
+        && matches!(&plain(recv).kind, ExprKind::Var(v) if defs.iter().any(|(n, _)| n == v))
+    {
+        return;
+    }
+    if let ExprKind::Var(v) = &e.kind
+        && let Some((_, d)) = defs.iter().find(|(n, _)| n == v)
+    {
+        let mut d = d.clone();
+        // Down to the lists of the state: within it, even `.len()` is of
+        // the list itself.
+        whole_all(&mut d, defs);
+        *e = d;
+        return;
+    }
+    for c in children_mut(e) {
+        whole_lists(c, defs);
+    }
+}
+
+/// `e` with each list of `renames` it reads as a whole list (other than as
+/// `name.len()`) read from the name it is shared under.
+fn rename_whole(e: &mut Expr, renames: &[(String, String)]) {
+    if let ExprKind::Method(recv, m, args) = &e.kind
+        && m == "len"
+        && args.is_empty()
+        && matches!(&plain(recv).kind, ExprKind::Var(v) if renames.iter().any(|(n, _)| n == v))
+    {
+        return;
+    }
+    if let ExprKind::Var(v) = &e.kind
+        && let Some((_, to)) = renames.iter().find(|(n, _)| n == v)
+    {
+        e.kind = ExprKind::Var(to.clone());
+        return;
+    }
+    for c in children_mut(e) {
+        rename_whole(c, renames);
+    }
+}
+
+/// `e` with every followed list written out as what it is.
+fn whole_all(e: &mut Expr, defs: &[(String, Expr)]) {
+    if let ExprKind::Var(v) = &e.kind
+        && let Some((_, d)) = defs.iter().find(|(n, _)| n == v)
+    {
+        let mut d = d.clone();
+        whole_all(&mut d, defs);
+        *e = d;
+        return;
+    }
+    for c in children_mut(e) {
+        whole_all(c, defs);
+    }
+}
+
+/// What a let does, as a report says it: the method it ends in.
+fn shape(e: &Expr) -> String {
+    match &plain(e).kind {
+        ExprKind::Method(_, m, _) => format!("`{m}` reads"),
+        ExprKind::Call(f, _) => format!("`{f}` reads"),
+        _ => "it reads".into(),
     }
 }
 
@@ -965,6 +1052,9 @@ impl Gen {
             params: 0,
             sources: Vec::new(),
             filters: Vec::new(),
+            defs: Vec::new(),
+            whole: Vec::new(),
+            page_whole: Vec::new(),
         };
         let mut items: Vec<(String, String)> = Vec::new();
         for (i, (name, h, _)) in self.lets.clone().iter().enumerate() {
@@ -978,6 +1068,7 @@ impl Gen {
                         Ok((src, item)) => {
                             let pred = self.follow_pred(&args[0], &mut plan);
                             items.push((name.clone(), item));
+                            plan.defs.push((name.clone(), v.clone()));
                             plan.filters.push(name.clone());
                             plan.slots.push((name.clone(), "Int".into()));
                             Some(LetKind::Filter { src, pred })
@@ -1012,6 +1103,7 @@ impl Gen {
                     match self.follow_map(recv, &args[0], &mut plan, &mut items) {
                         Ok((src, f, item)) => {
                             items.push((name.clone(), item));
+                            plan.defs.push((name.clone(), v.clone()));
                             plan.filters.push(name.clone());
                             plan.slots.push((name.clone(), "Int".into()));
                             Some(LetKind::Map { src, f })
@@ -1108,19 +1200,65 @@ impl Gen {
             let kind = match kind {
                 Some(k) => k,
                 None => {
-                    if uses_whole(&v, &plan.filters) {
-                        self.inc_why = Some(format!(
-                            "`{name}` reads the filter{} as a whole list; `sum_by`, `sort_by(c).take(k)`, `filter`, `any` and `all` of it, or its `len()`, follow its changes",
-                            if plan.filters.len() == 1 {
-                                format!(" `{}`", plan.filters[0])
-                            } else {
-                                String::new()
-                            }
+                    // A let that reads a followed list as a whole list
+                    // is worked out whole, from the lists of the state,
+                    // for every message; the others still follow.
+                    let read = whole_uses(&v, &plan.filters);
+                    let hole = if read.is_empty() {
+                        *h
+                    } else {
+                        plan.whole.push((
+                            name.clone(),
+                            format!(
+                                "{} {} as a whole list{}",
+                                shape(&v),
+                                read.iter()
+                                    .map(|r| format!("`{r}`"))
+                                    .collect::<Vec<_>>()
+                                    .join(", "),
+                                self.inc_why
+                                    .take()
+                                    .map_or(String::new(), |w| format!(" ({w})"))
+                            ),
                         ));
-                        return None;
-                    }
+                        // Each list read whole is worked out once for
+                        // every message, before the first let that reads
+                        // it, and those lets share it.
+                        let mut renames: Vec<(String, String)> = Vec::new();
+                        for r in &read {
+                            let shared = format!("ayu_w_{r}");
+                            if !plan.kinds.iter().any(|(n, _)| *n == shared) {
+                                let item =
+                                    items.iter().find(|(n, _)| n == r).map(|(_, t)| t.clone());
+                                let Some(item) = item else {
+                                    self.inc_why = Some(format!(
+                                        "`{r}`: a list of elements of an unknown type"
+                                    ));
+                                    return None;
+                                };
+                                let mut e = Expr {
+                                    kind: ExprKind::Var(r.clone()),
+                                    span: v.span,
+                                };
+                                whole_all(&mut e, &plan.defs);
+                                self.holes.push(e);
+                                plan.slots.push((shared.clone(), format!("Array[{item}]")));
+                                plan.kinds.push((
+                                    shared.clone(),
+                                    LetKind::Other {
+                                        hole: self.holes.len() - 1,
+                                    },
+                                ));
+                            }
+                            renames.push((r.clone(), shared));
+                        }
+                        let mut e = v.clone();
+                        rename_whole(&mut e, &renames);
+                        self.holes.push(e);
+                        self.holes.len() - 1
+                    };
                     plan.slots.push((name.clone(), t));
-                    LetKind::Other { hole: *h }
+                    LetKind::Other { hole }
                 }
             };
             plan.kinds.push((name.clone(), kind));
@@ -1159,6 +1297,7 @@ impl Gen {
                 let (src, item) = self.follow(recv, plan, items)?;
                 let pred = self.follow_pred(&args[0], plan);
                 let name = format!("ayu_l{}", plan.kinds.len() + plan.slots.len());
+                plan.defs.push((name.clone(), plain(e).clone()));
                 items.push((name.clone(), item.clone()));
                 plan.filters.push(name.clone());
                 plan.slots.push((name.clone(), "Int".into()));
@@ -1169,6 +1308,7 @@ impl Gen {
             ExprKind::Method(recv, m, args) if m == "map" && args.len() == 1 => {
                 let (src, f, item) = self.follow_map(recv, &args[0], plan, items)?;
                 let name = format!("ayu_l{}", plan.kinds.len() + plan.slots.len());
+                plan.defs.push((name.clone(), plain(e).clone()));
                 items.push((name.clone(), item.clone()));
                 plan.filters.push(name.clone());
                 plan.slots.push((name.clone(), "Int".into()));
@@ -1252,7 +1392,7 @@ impl Gen {
 
     /// The page's holes, with each filter's `len()` read from its count;
     /// why not, where one uses the filter otherwise.
-    fn rewrite_counts(&mut self, plan: &IncPlan) -> Result<(), String> {
+    fn rewrite_counts(&mut self, plan: &mut IncPlan) -> Result<(), String> {
         let own: Vec<usize> = self.lets.iter().map(|(_, h, _)| *h).collect();
         for (i, h) in self.holes.iter_mut().enumerate() {
             let other = plan
@@ -1262,9 +1402,14 @@ impl Gen {
             if own.contains(&i) && !other {
                 continue;
             }
-            if uses_whole(h, &plan.filters) {
-                return Err("incremental: the page uses a filter other than as its len()".into());
+            // The page reads a followed list as a whole list: it is
+            // worked out whole there.
+            for r in whole_uses(h, &plan.filters) {
+                if !plan.page_whole.contains(&r) {
+                    plan.page_whole.push(r);
+                }
             }
+            whole_lists(h, &plan.defs);
             count_lens(h, &plan.filters);
         }
         Ok(())
@@ -1977,13 +2122,13 @@ fn derive(items: &[Item], allow_inc: bool) -> Result<(Vec<Item>, usize, Vec<Stri
     };
     let markup =
         as_markup(markup).ok_or("a page that is neither markup nor std/html's functions")?;
-    let inc = if allow_inc { g.plan_inc() } else { None };
+    let mut inc = if allow_inc { g.plan_inc() } else { None };
     if let Some(p) = &inc {
         g.env_slots = Some(p.slots.clone());
         g.hint_lists = p.sources.clone();
     }
     let root = g.element(&markup, &[])?;
-    if let Some(p) = &inc {
+    if let Some(p) = &mut inc {
         g.rewrite_counts(p)?;
     }
     // With the lets in the environment, the page is worked out from it: the
@@ -2096,6 +2241,16 @@ fn derive(items: &[Item], allow_inc: bool) -> Result<(Vec<Item>, usize, Vec<Stri
                     .collect::<Vec<_>>()
                     .join(", ")
             ));
+            for (n, why) in &p.whole {
+                report.push(format!(
+                    "`{n}` is worked out whole, O(n), for every message: {why}; `filter`, `map`, `sum_by`, `sort_by(c).take(k)`, `any`, `all` and `len()` of it follow its changes"
+                ));
+            }
+            for n in &p.page_whole {
+                report.push(format!(
+                    "the page reads `{n}` as a whole list: it is worked out whole, O(n), where it is read, for every message that changes what it reads"
+                ));
+            }
             for (a, m) in arms.iter().zip(&masks) {
                 let label = arm_label(&a.pat);
                 let line = if m & p.params != 0 {

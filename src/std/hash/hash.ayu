@@ -1,28 +1,57 @@
 /// std/hash: SHA-256, and HMAC-SHA-256 to sign a message with a key
-/// (FIPS 180-4, RFC 2104; SPEC §13.6).
+/// (FIPS 180-4, RFC 2104; SPEC §13.6). It is pure.
 ///
-///   import "std/hash"
+/// ```ayu
+/// import "std/hash"
 ///
-///   hash.hex(hash.sha256(data))                 // "ba7816bf...", 64 digits
-///   let mac = hash.hmac_sha256(key, message)    // key: Secret[Bytes]; of a
-///                                               // Secret[String], key.to_bytes()
-///   mac.same(signature)                         // is this the signature that came?
+/// fn etag(body: Bytes) -> String = hash.hex(hash.sha256(body))   // 64 hex digits
 ///
-/// It is pure.
+/// // A message as a service sends it to a program it shares a key with: the body, and
+/// // the signature of the body as hex digits. Is it from the service?
+/// fn from_the_service(key: Secret[Bytes], body: Bytes, signature: String) -> Bool =
+///   match hash.from_hex(signature) {
+///     Some(given) => hash.hmac_sha256(key, body).same(given)
+///     None => false
+///   }
+/// ```
+///
+/// `hash.sha256(data)` is the 32 bytes of the hash. `hash.hex(bytes)` writes
+/// bytes as hex digits in lower case, and `hash.from_hex(text)` reads them,
+/// in either case, as `Option[Bytes]`: `None` for anything but two hex
+/// digits for every byte.
+///
+/// `hash.hmac_sha256(key, message)` is an `Hmac`. The key is a
+/// `Secret[Bytes]`, so it is not printed or logged; a key that is read as
+/// text, as `std/config` reads one, is `key.to_bytes()`, which is a secret
+/// still. `mac.bytes()` and `mac.hex()` are what is sent with a message,
+/// and `mac.same(signature)` says whether a signature that came is this one.
 ///
 /// **A signature is not compared with `==`.** `==` stops at the first byte
 /// that differs, so how long it takes tells how much of a guess is right,
-/// and a signature can be found a byte at a time. An `Hmac` has no `==`:
-/// `same` looks at every byte whatever they are. `hash.same(a, b)` is the
-/// same for two `Bytes`, for a token that is compared with one that came.
+/// and a signature can be found a byte at a time. An `Hmac` has no `==`
+/// (`hash.hmac_sha256(key, body) == sent` does not compile). `hash.same(a,
+/// b)` is the same comparison for two `Bytes`, for a token that is compared
+/// with one that came. Bytes of another length are not the same, and nor is
+/// nothing: a comparison of the bytes that both have would take an empty
+/// signature, or the first byte of one.
 ///
-/// What `same` promises is how it is written: no step of it depends on a
-/// byte's value. What a machine does with it is not in its hands.
+/// What `same` promises is how it is written: it looks at every byte of its
+/// first value, and no step depends on what a byte is. What the machine that
+/// runs it does is not in its hands. `mac.bytes() == signature` can be
+/// written, and is the comparison this is here to avoid: `ayu lint` reports
+/// it (`timing_compare`).
+///
+/// **A key may be empty**, as RFC 2104 has it, and then anyone can sign. One
+/// that is written so is reported by `ayu lint` (`empty_key`), and
+/// `std/config` does not read a `Secret` that is set to nothing.
 ///
 /// **Not for a password.** SHA-256 is fast, which is what a password's hash
 /// must not be: one that is stolen is guessed a billion times a second. And
 /// not here: MD5 and SHA-1, which are broken, encryption, and keys or tokens
-/// made at random.
+/// made at random. Signatures with a public key are `std/rsa`'s.
+///
+/// `examples/hash.ayu` tests the examples of FIPS 180-4, every case of RFC
+/// 4231, and the lengths around a block, where the padding changes.
 
 /// The SHA-256 of `data`: 32 bytes.
 pub fn sha256(data: Bytes) -> Bytes {

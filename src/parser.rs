@@ -28,6 +28,25 @@ pub const RESERVED: [&str; 8] = [
     "test",
     "trait",
 ];
+
+/// Words with a meaning in some places only, and names everywhere else:
+/// `as` in an import, `derives` after a type, `pick` and `omit` in a type
+/// made from another, `self` as a method's receiver. A test holds the list
+/// to the words the parser compares names with.
+pub const CONTEXTUAL: [&str; 12] = [
+    "as",
+    "cost",
+    "derives",
+    "experimental",
+    "key",
+    "measure",
+    "omit",
+    "partial",
+    "pick",
+    "private",
+    "same",
+    "self",
+];
 /// The value a select arm receives, when its `let` takes it apart.
 const SELECT_VALUE: &str = " select value ";
 /// `linear struct` and `linear enum` are kept as this attribute, which no

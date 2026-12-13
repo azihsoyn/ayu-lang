@@ -747,6 +747,59 @@ fn closes(rest: &[u8]) -> bool {
     matches!(rest.first(), Some(b')' | b']'))
 }
 
+/// The words the lexer keeps, and the token each is: a program cannot name
+/// anything with one. With the parser's (`parser::RESERVED`, the items'
+/// words, and `parser::CONTEXTUAL`, the words that are names elsewhere),
+/// they are every word with a meaning of its own, for an editor to color.
+const KEYWORD_TOKENS: [(&str, Tok); 26] = [
+    ("fn", Tok::Fn),
+    ("pub", Tok::Pub),
+    ("let", Tok::Let),
+    ("var", Tok::Var),
+    ("if", Tok::If),
+    ("else", Tok::Else),
+    ("match", Tok::Match),
+    ("while", Tok::While),
+    ("return", Tok::Return),
+    ("with", Tok::With),
+    ("requires", Tok::Requires),
+    ("ensures", Tok::Ensures),
+    ("invariant", Tok::Invariant),
+    ("decreases", Tok::Decreases),
+    ("where", Tok::Where),
+    ("spawn", Tok::Spawn),
+    ("school", Tok::School),
+    ("select", Tok::Select),
+    ("for", Tok::For),
+    ("break", Tok::Break),
+    ("continue", Tok::Continue),
+    ("in", Tok::In),
+    ("true", Tok::True),
+    ("false", Tok::False),
+    ("struct", Tok::Struct),
+    ("enum", Tok::Enum),
+];
+
+/// The words the lexer keeps (see `KEYWORD_TOKENS`), `true` and `false`
+/// among them.
+pub const KEYWORDS: [&str; 26] = {
+    let mut out = [""; 26];
+    let mut i = 0;
+    while i < 26 {
+        out[i] = KEYWORD_TOKENS[i].0;
+        i += 1;
+    }
+    out
+};
+
+fn keyword_token(word: &str) -> Tok {
+    KEYWORD_TOKENS
+        .iter()
+        .find(|(w, _)| *w == word)
+        .map(|(_, t)| t.clone())
+        .expect("a keyword")
+}
+
 pub fn lex(src: &str) -> Result<Vec<Token>, CompileError> {
     lex_file(src, 0)
 }
@@ -903,33 +956,8 @@ pub fn lex_file(src: &str, file: u32) -> Result<Vec<Token>, CompileError> {
             col += i - start;
             let tok = match word {
                 "t" if bytes.get(i) == Some(&b'"') => Tok::TemplateMark,
-                "fn" => Tok::Fn,
-                "pub" => Tok::Pub,
-                "let" => Tok::Let,
-                "var" => Tok::Var,
-                "if" => Tok::If,
-                "else" => Tok::Else,
-                "match" => Tok::Match,
-                "while" => Tok::While,
-                "return" => Tok::Return,
-                "with" => Tok::With,
-                "requires" => Tok::Requires,
-                "ensures" => Tok::Ensures,
-                "invariant" => Tok::Invariant,
-                "decreases" => Tok::Decreases,
-                "where" => Tok::Where,
-                "spawn" => Tok::Spawn,
-                "school" => Tok::School,
-                "select" => Tok::Select,
-                "for" => Tok::For,
-                "break" => Tok::Break,
-                "continue" => Tok::Continue,
-                "in" => Tok::In,
-                "true" => Tok::True,
-                "false" => Tok::False,
-                "struct" => Tok::Struct,
-                "enum" => Tok::Enum,
                 "_" => Tok::Underscore,
+                w if KEYWORDS.contains(&w) => keyword_token(w),
                 w if w.as_bytes()[0].is_ascii_uppercase() => Tok::Upper(w.to_string()),
                 w => Tok::Lower(w.to_string()),
             };

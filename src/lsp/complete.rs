@@ -175,7 +175,7 @@ fn in_with(lead: &str) -> bool {
 
 /// The function of file `file` the cursor on `line` is in: the last one
 /// that starts above it, closures included.
-fn enclosing(program: &TProgram, file: u32, line: usize) -> Option<usize> {
+pub(super) fn enclosing(program: &TProgram, file: u32, line: usize) -> Option<usize> {
     program
         .funcs
         .iter()
@@ -363,7 +363,12 @@ fn methods(
 
 /// The type of the local `name` of function `f` (or of the function a
 /// closure is in), the one declared nearest above `line`.
-fn type_of(program: &TProgram, f: usize, name: &str, line: usize) -> Option<crate::types::Ty> {
+pub(super) fn type_of(
+    program: &TProgram,
+    f: usize,
+    name: &str,
+    line: usize,
+) -> Option<crate::types::Ty> {
     let mut funcs = vec![f];
     if program.funcs[f].closure
         && let Some(outer) = program.funcs[..f].iter().rposition(|g| !g.closure)
@@ -390,7 +395,7 @@ fn type_of(program: &TProgram, f: usize, name: &str, line: usize) -> Option<crat
 
 /// A name without the package it is of: `Request.route` of
 /// `std/http.Request.route`.
-fn unqualified(name: &str) -> &str {
+pub(super) fn unqualified(name: &str) -> &str {
     match name.rfind('/') {
         Some(slash) => match name[slash..].find(['.', ':']) {
             Some(at) => &name[slash + at + 1..],
@@ -402,7 +407,7 @@ fn unqualified(name: &str) -> &str {
 
 /// The packages a file imports, by the name it calls them: `http` for
 /// `import "std/http"`, `web` for `import "std/http" as web`.
-fn imports(source: &str) -> Vec<(String, String)> {
+pub(super) fn imports(source: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
     for line in source.lines() {
         let Some(rest) = line.trim_start().strip_prefix("import ") else {

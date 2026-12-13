@@ -8961,95 +8961,30 @@ with it. How it is used, and the values it reads and writes:
 - A certificate is read, not checked: whether to trust it is another question.
 
 **`std/regex`** is regular expressions, matched in time linear in the text. It is pure,
-and written in Ayu.
+and written in Ayu. How it is used, the syntax it reads and what it matches:
+[docs/std/regex.md](docs/std/regex.md).
 
-```ayu run
-import "std/regex"
-
-pub fn main() with Stdio {
-  match regex.compile("(?<year>\\d{4})-(?<month>\\d{2})") {
-    Ok(date) => {
-      print("${date.is_whole("2026-12")} ${date.is_whole("2026-12!")} ${date.is_match("due 2026-12")}")
-      for c in date.captures_all("from 2026-12 to 2027-03") {
-        print("${c.get("year")} ${c.get("month")} at ${c.matched().start}")
-      }
-      print(date.replace_all("2026-12", "$1"))
-    }
-    Err(e) => print("${e}")
-  }
-  match regex.compile("(\\w+) \\1") {
-    Ok(_) => print("compiled")
-    Err(e) => print("${e}")
-  }
-}
-```
-
-```output
-true false true
-Some("2026") Some("12") at 5
-Some("2027") Some("03") at 16
-$1
-the pattern is not one std/regex reads, at its byte 6: a back-reference, which cannot be matched in time linear in the text (SPEC §16)
-```
-
-- **`regex.compile(pattern) -> Result[Regex, regex.Error]`**, and of a `Regex`:
-  `is_match(s)` (some of `s` matches), `is_whole(s)` (all of it does: what a check of
-  input asks), `find(s) -> Option[Match]`, `find_all(s)`, `captures(s) ->
-  Option[Captures]`, `captures_all(s)`, `replace_all(s, replacement)`,
-  `replace_all_by(s, f)`, `split(s)` and `groups()`. A `Match` is `start`, `end` (bytes
-  of the UTF-8, as `substring` takes them) and `text`; a `Captures` gives `at(i)` (0 is
-  the whole match), `get(name)` and `matched()`.
 - **Linear in the text, whatever the pattern and the text.** Every way the pattern could
-  match goes forward at once, a character at a time (a Pike VM, as RE2, Go and Rust
-  do): the time is at most the text's length times the pattern's size. An engine that
-  tries one way and goes back to try another (JavaScript, Python, Java, .NET by default)
-  can take years on `(a+)+$` and forty `a`s and a `!`, so a server that matches what
-  it is sent is stopped by one request (ReDoS). A back-reference (`\1`) makes
-  matching NP-hard, so no engine matches it in linear time: it is an error (§16,
-  "Decided against"). A look ahead or behind (`(?=`, `(?!`, `(?<=`, `(?<!`) can be
+  match goes forward at once (a Pike VM, as RE2, Go and Rust do). An engine that tries
+  one way and goes back to try another (JavaScript, Python, Java, .NET by default) can
+  take years on `(a+)+$` and forty `a`s and a `!`, so a server that matches what it
+  is sent is stopped by one request (ReDoS). A back-reference (`\1`) makes matching
+  NP-hard, so it is an error (§16, "Decided against"). A look ahead or behind can be
   matched in linear time (Barrière and Pit-Claudel, PLDI 2024), but needs more than a
-  Pike VM; Go and Rust do not read it, and it is an error here too, for now (*later*).
-- **The syntax is what Go and Rust share**: `.`, classes (`[a-z]`, `[^...]`), `*`, `+`,
-  `?`, `{n}`, `{n,}`, `{n,m}` (up to 1000), each lazy with a `?` after it, `|`, `( )`,
-  `(?: )`, `(?<name> )` (and `(?P<name> )`), `^`, `$`, `\b`, `\B`, `\A`, `\z`, the flags `(?i)`,
-  `(?m)`, `(?s)` (and `(?i: )`, `(?-i)`), `\d`, `\w`, `\s` and their capitals, `\n`, `\t`,
-  `\r`, `\f`, `\v`, `\a`, `\x41`, `\x{1F41F}`, and a backslash before ASCII punctuation.
-  What engines read in two ways is an error instead of one of them: a `{` that starts no
-  repetition (write `\{`), a `[` in a class (`\[`), a repetition of a repetition (`a**`),
-  an escape of a letter that means nothing.
-- **What it matches is Go's.** A match is the one that starts first, and then the one
-  the pattern says first (leftmost-first: `a|ab` finds `a` in `ab`); a group repeated
-  keeps its last turn; `x*` is compiled as Go and Rust compile it, so that which turn a
-  group keeps is theirs.
-- **`$` is the end of the text**: `^\d+$` does not match `"123\n"` (it does in Python
-  and Perl). `(?m)` makes `^` and `$` match at line breaks too, and `(?s)` makes `.`
-  match a line break.
-- **`\d` is `[0-9]`**, and `\w` and `\s` are ASCII, as in Go: a check of digits does not
-  let full-width `１２３` through. `(?i)` makes ASCII letters match either case, and other
-  letters only as written. *(later)*: Unicode's classes (`\p{L}`) and case folding.
-- **A `Regex` keeps nothing between calls** (JavaScript's `lastIndex` makes the same
-  call answer two ways), so it is shared as any value is.
-- **`replace_all(s, replacement)` puts the replacement in as it is**, `$` and all, so text
-  from someone else cannot name a group (`$1`, `$&`); `replace_all_by(s, f)` makes each
-  replacement of the match's groups. `find_all`, `replace_all` and `split` pass over a
-  match of nothing right where a match ended, as Go and Rust do; `split` keeps every
-  piece, the empty ones at the end too (Java drops them).
-- **Limits**: a pattern of more than 100,000 steps (`(?:a{1000}){1000}`) is `TooLarge`,
-  and groups more than 1000 deep are an error. `Error`'s text says where in the pattern,
-  never the pattern or a text.
-- **A pattern written in the program is checked before it runs**: `ayu lint` reports one
-  that `regex.compile` refuses (`regex_pattern`, §12.3).
-- **Where a match is, two DFAs find**, made when the pattern is compiled, as RE2 and
-  Rust find it: one reads forward to where the first match ends, the other back from
-  there to where it starts, a look in a table for each character. The program runs
-  only for the groups, from where the match starts. An assertion (`^`, `$`, `\b`) asks
-  what is on both sides of where it is: a state knows the side it came from (the edge
-  of the text, a line feed, a character of `\w`, another), and the next character
-  tells the other. A pattern whose DFAs would have more than 1000 states is matched by
-  the program alone; it is linear either way, and the matches are the same.
-- **A match is looked for only where its first bytes are**: the bytes every match
-  starts with (`fish` of `fish\d+`, `鮎の` of `鮎の(\w+)`) are found as bytes are,
-  and matching starts there.
+  Pike VM; it is an error too, for now (*later*).
+- **What engines read in two ways is an error instead of one of them**: a `{` that
+  starts no repetition, a `[` in a class, a repetition of a repetition (`a**`), an
+  escape of a letter that means nothing. The syntax is what Go and Rust share, and what
+  it matches is Go's (leftmost-first).
+- **`$` is the end of the text** (`^\d+$` does not match `"123\n"`, as it does in
+  Python and Perl), and **`\d` is `[0-9]`**: a check of digits does not let
+  full-width `１２３` through.
+- **A `Regex` keeps nothing between calls** (JavaScript's `lastIndex`), so it is
+  shared as any value is. **`replace_all` puts the replacement in as it is**, `$` and
+  all, so text from someone else cannot name a group.
+- An error says where in the pattern, never the pattern or a text. `ayu lint` reports
+  a pattern written in the program that `regex.compile` refuses (`regex_pattern`,
+  §12.3).
 - *(later)*: a look ahead or behind matched in linear time, and a pattern refused by
   the compiler itself.
 
@@ -9345,90 +9280,26 @@ and what it reads, refuses and writes: [docs/std/csv.md](docs/std/csv.md).
   first field, where it is found as a first column that is not there. Neither guards
   against formulas; OWASP's advice is the `'` written here.
 
-**`std/config`** reads a program's settings from the environment, as a type
-(`examples/config.ayu`).
+**`std/config`** reads a program's settings from the environment, and a file, as a
+type. How it is used, and how each variable is read:
+[docs/std/config.md](docs/std/config.md).
 
-```ayu
-import "std/config"
-import "std/json"
-
-struct Settings derives Json {
-  port: Int
-  database_url: String
-  debug: Option[Bool]
-}
-
-pub fn main() with Env, Stdio {
-  let read: Result[Settings, json.Error] = config.read()
-  match read {
-    Ok(settings) => print("on port ${settings.port}")
-    Err(why) => print("cannot start: ${why}")        // PORT: expected an Int
-  }
-}
-```
-
-- **A field is the variable of its name in upper case**: `database_url` is
-  `DATABASE_URL`. Its value is read as what the field takes (`json.from_texts`), and
-  one that is not set is a field that is missing.
-- `config.read()` needs `Env` (it calls `env_vars()`, §6.1). `config.from(vars)` makes
-  the settings from variables given as `Array[(String, String)]`, and is pure: it is
-  what a test calls.
-- `config.read_prefixed("APP_")` and `config.from_prefixed(vars, prefix: "APP_")` read only
-  the variables whose names start so, without the prefix: `port` is `APP_PORT`. A
-  type with `@json(strict)` then refuses a misspelled variable, which it cannot among
-  all of the environment's.
-- **An error names the variable, and not what it holds**: `PORT: expected an Int`,
-  `DATABASE_URL: is not set`. An error is printed and kept in logs, and a variable
-  may hold a secret, whether or not its field says so. It is the first variable that
-  does not fit, not all of them.
-- **A secret is a `Secret` from the start**: `db_password: Secret[String]` in a type
-  that derives `FromJson`. The settings then cannot be printed or sent. **A secret
-  that is set to nothing is an error** (`WEBHOOK_KEY: is empty`, for `WEBHOOK_KEY=`
-  or spaces, in the environment or in a file): a key that is empty signs for anyone,
-  and elsewhere it is found when someone does. One that may be left out is an
-  `Option[Secret[String]]`, and is left out. A field that is not a `Secret` may be
-  empty.
-- **Two variables that differ only in their case** (`PORT` and `port`) are one
-  setting, and an error: which of them is read is not left to the order of the
-  environment. **A list with nothing between two commas, or after the last**
-  (`HOSTS=a,`) is an error (`HOSTS[1]: is empty`), where an item that is `""` would be
-  one of an allow-list. A number or a `Bool` is read without the spaces and the line's
-  end around it (a value from a file of secrets ends with one), and what is nearly one
-  is not guessed at: `yes`, `1` and `TRUE` are not a `Bool`, nor `0x1F`, `08` and
-  `1e3` an `Int`, and a variable set to nothing is not a number.
-- **A length of time says its unit**: `timeout: Duration` reads `TIMEOUT=30s`, `1h30m`
-  or `PT30S`, and `TIMEOUT=30` is an error, which seconds or milliseconds it would be
-  left unsaid (§4).
-- **A list is the items between commas**: `hosts: List[String]` reads `HOSTS=a, b` as
-  two, and `HOSTS=` as none. The field says so, not the variable: `greeting: String`
-  reads `GREETING=hello, world` as it is.
-- **A struct in a field is the variables that start with its name**: with
-  `db: Database`, `DB_URL` is the `url` of the database, and so on inwards.
-
-  ```ayu fragment
-  struct Settings derives FromJson {
-    port: Int               // PORT
-    db: Database            // DB_URL, DB_POOL
-    smtp: Option[Smtp]      // SMTP_HOST, SMTP_PORT: None when neither is set
-  }
-  ```
-
-  - The type says which variable is which field, so nothing is guessed: `derives`
-    writes what a struct is made of (`json.Shape`, below), and `std/config` places each
-    variable by it. `DB_URL` is `db.url` because `db` takes a struct that has `url`;
-    with no such field it is the field `db_url`, or a variable that is not a setting.
-  - An error names the variable of whichever part: `DB_URL: is not set`,
-    `SMTP_PORT: expected an Int`. An optional part with one variable set and another
-    missing is an error, not `None`.
-  - A variable that two fields could mean (`db_url: String` next to `db: Database`
-    with a `url`) is an error that names both: rename one.
-  - A part with `@json(strict)` refuses a variable that starts with its name and is
-    none of its fields (`SMTP_PROT: not a field of Smtp`), without a prefix for the
-    whole.
-  - A struct whose `FromJson` is written by hand does not say what it is made of,
-    and is read as one value. Other languages: Go's envconfig and Spring Boot read
-    `DB_URL` so, knowing the type; .NET, pydantic-settings and Rust's config need
-    `DB__URL`, not knowing it.
+- **A field is the variable of its name in upper case** (`database_url` is
+  `DATABASE_URL`), and the field says what the text is: a number, a list between
+  commas, a `Duration` with its unit, a struct of the variables that start with its
+  name (`DB_URL` is `db.url`). The type says which variable is which field, so
+  nothing is guessed. Other languages: Go's envconfig and Spring Boot read `DB_URL`
+  so, knowing the type; .NET, pydantic-settings and Rust's config need `DB__URL`.
+- **An error names the variable, and not what it holds**: an error is printed and kept
+  in logs, and a variable may hold a secret, whether or not its field says so.
+- **A secret is a `Secret` from the start**, and **one set to nothing is an error**: a
+  key that is empty signs for anyone, and elsewhere it is found when someone does.
+- **What is nearly a value is an error, not a guess**: two variables that differ only
+  in case, an empty item of a list, `yes` for a `Bool`, `08` for an `Int`, `30` for
+  a `Duration` (seconds or milliseconds would be left unsaid, §4).
+- **The environment over a file** (`config.load`): the file holds what is the same
+  everywhere, and the environment what differs and what is secret. It is the order of
+  Spring Boot, .NET's configuration, Rust's figment and config, and pydantic-settings.
 - **What a type is made of** is `json.shape_of(fn(x: Settings) -> () {})`, a
   `json.Shape`: `Plain`, `Items(shape)`, `Maybe(shape)`, `Hidden(shape)` (a `Secret` of
   it), `Fields(fn() -> Array[(String, Shape)])` (a function, so that a type that holds
@@ -9439,26 +9310,6 @@ pub fn main() with Env, Stdio {
   off). It is `FromJson`'s second method, `shape`, which `derives` writes for a struct
   and an enum and which is `Plain` where it is not written; the function given to
   `shape_of` is not called, and only names the type.
-- **`config.load("settings.json")` reads a file, and the environment over it**
-  (`with Fs, Env`). A variable that is set is read in place of what the file has,
-  and the rest of the file stays: the file holds what is the same everywhere, and the
-  environment what differs and what is secret.
-  - The file's fields are the type's, as JSON names them (`db.url`); the variables
-    are placed as without a file (`DB_URL`).
-  - An error is the variable's (`PORT: expected an Int`) or the file's, by the
-    field's path in it (`db.url: expected a String, in settings.json`), and does not
-    say what either holds. What neither has names both:
-    `db.url: is not set: give it in settings.json, or as DB_URL`.
-  - A file that is not there is an error; so is a file that is not an object.
-  - `config.load_prefixed(path, prefix: "APP_")` takes only the variables that start so.
-    `config.from_file(name, text: text, vars: vars)` and `from_file_prefixed` are pure: a test
-    gives them the file's text and the variables.
-  - The format is the name's ending: `.json`, `.toml` (`std/toml`), or `.yaml` and
-    `.yml` (`std/yaml`). Each is read into the same `json.Value`, so all of the above
-    is one behavior. In YAML the field says what a value without quotes is, as it
-    does for a variable.
-  - Other languages: the environment over a file is the order of Spring Boot, .NET's
-    configuration, Rust's figment and config, and pydantic-settings.
 
 **`std/args`** reads a program's command-line arguments as a type, as `std/config`
 reads its environment (`examples/args.ayu`).

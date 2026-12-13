@@ -3874,7 +3874,12 @@ Ordinary builds do not include the shim and pay nothing for it.
     shared list; an empty list takes the spare, or a batch from the shared list. So what
     one task frees another can allocate, and the lock that guards the shared lists is
     taken once a batch, not every time (objects over 1024 bytes have one shared list, and
-    take it every time). A batch is 32 objects at first, and doubles each time the task
+    take it every time). Popping an object off the cache, and pushing one on while
+    its list is short of a batch, are functions of their own, which call another
+    for anything else: in one function with the rest, every allocation and every
+    free saved and restored the ten registers the rest needs, and a program that
+    reads and writes JSON on a module with threads ran 20% slower than on one
+    without (100 MB/s read, now 125). A batch is 32 objects at first, and doubles each time the task
     passes one to or takes one from the shared lists, up to 64 KB of objects of the size:
     a task that frees and allocates many objects keeps more of them, so the nodes of its
     trees are not spread among other threads' in the same lines of the CPU's cache, and

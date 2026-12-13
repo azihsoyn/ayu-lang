@@ -9510,82 +9510,15 @@ it is, and what it refuses: [docs/std/sjis.md](docs/std/sjis.md).
   typed has a Mac's `〜` sooner or later, and the error is found then.
 
 **`std/url`** makes a URL from parts and reads one into them (RFC 3986). It is pure.
+How it is used, what it writes for a value and what it refuses:
+[docs/std/url.md](docs/std/url.md).
 
-```ayu run
-import "std/url"
-
-fn show(r: Result[url.Url, url.Error]) -> String = match r {
-  Ok(u) => u.text()
-  Err(e) => "not a URL: ${e}"
-}
-
-fn file(api: url.Url, name: String) -> Result[url.Url, url.Error] = url.from(t"${api}/files/${name}?as=${"a&b"}")
-
-pub fn main() with Stdio {
-  match url.parse("https://API.example.com/v1/") {
-    Ok(api) => {
-      print(show(file(api, "report 2026.pdf")))
-      print(show(file(api, "../../admin")))
-      print(show(file(api, "..")))
-      print(api.host())
-    }
-    Err(e) => print("${e}")
-  }
-  print(show(url.parse("https://bank.example@evil.example/login")))
-}
-```
-
-```output
-https://api.example.com/v1/files/report%202026.pdf?as=a%26b
-https://api.example.com/v1/files/..%2F..%2Fadmin?as=a%26b
-not a URL: a value in the path is empty, `.` or `..`: it would be a segment that is not there, or one that goes up
-api.example.com
-not a URL: the URL has a user before its host (`user@host`): what proves who calls is given as a header, and a host after an `@` is how a URL is made to look like another's
-```
-
-- **A value is written for where it stands.** `url.from(t"...")` makes a `Url` from a
-  template, as `std/db` makes a statement from one: what is in a `${...}` (a `String`,
-  an `Int`, a `Bool`) is one segment of the path, or one name or value of the query or
-  the fragment, and every byte of it that is not a letter, a digit or one of `-._~` is
-  written as `%XX`. So a value cannot add a segment (`/`), a parameter (`&`, `=`), a
-  query or a fragment (`?`, `#`), or be read as an escape (`%`). Joining text does not
-  give that: `"/files/" + name` is whatever `name` holds.
-  - **A value in the path is a segment that is there**: one that is empty, `.` or `..`
-    is an error, as a server reads those as no segment or as the directory above.
-  - **Where a URL goes is not a value**: a `${...}` where the scheme, the host or the
-    port is written is an error. The first `${...}` may be a `Url`, the base the rest
-    is added to (with or without its last `/`); a base with a query or a fragment, or
-    one that is not first, is an error.
-  - What the template writes is then read by `url.parse`, so `from` gives nothing that
-    `parse` refuses.
-- **A URL is read one way.** `url.parse(text)` reads
-  `scheme://host[:port][/path][?query][#fragment]` as the RFC writes it, and refuses
-  what readers take differently, since a check made by one reader does not hold for a
-  call made by another:
-  - a user before the host (`https://bank.example@evil.example/`);
-  - a `\`, which is a `/` to a browser and a letter to others;
-  - a space, a tab, a line end or any other control character, anywhere, which some
-    readers take out;
-  - a letter outside ASCII (it is written as `%XX`; a host name, in its `xn--` form);
-  - a `%` that is not `%XX`, and a character a path, a query or a fragment does not
-    hold (`"`, `<`, `{`, a second `#`);
-  - no scheme, no `//`, no host; a host with a character that is not a letter, a
-    digit, `-` or `.` (so no `_`), unless it is an IPv6 address in `[...]` as RFC 4291
-    writes one (eight groups, `::` once, the last two may be an IPv4 address; no zone,
-    `%25eth0`); a port that is not 1 to 65535;
-  - a host with an empty label: a leading or trailing `.` (`bank.example.`,
-    `bank.example.:80`, `.bank.example`), `a..b`, `.` and `..`;
-  - an IPv4 address in another form than four decimal parts. A host (not in `[...]`)
-    whose last label is all digits, or starts with `0x` or `0X`, must be exactly four
-    parts of one to three digits, each 0 to 255, with no leading zero unless the part
-    is `0`: `2130706433`, `0x7f.1`, `0177.0.0.1`, `127.1`, `127.0.0.01`, `1.2.3.4.5`,
-    `256.0.0.1`, `example.123` and `a.0x1` are refused, as resolvers read them as
-    different addresses or as none. `1password.example`, `a.1b`, `a.0a`,
-    `10.example` and `0.0.0.0` are read.
-
-  The scheme and the host are given in lower case. Nothing is repaired, and a path's
-  `.` and `..` are kept as they are written: `parse` says what a URL is, not what a
-  server will make of it.
+- **A value is written for where it stands**: in `url.from(t"...")` a value is one
+  segment or one name or value of the query, escaped for that place, so it cannot add a
+  segment or a parameter, and where a URL goes (its scheme, host and port) is never a
+  value. Joining text does not give that: `"/files/" + name` is whatever `name` holds.
+- **A URL is read one way**, and refused where readers take it differently, since a
+  check made by one reader does not hold for a call made by another.
 - **It reads a URL as the client does.** `http.fetch` and the other calls of the
   client (below, "The client") read a URL in the host, with a reader of their own:
   the two are held to one corpus, `tests/data/urls.txt` (`tests/url_agreement.rs`),
@@ -9594,26 +9527,13 @@ not a URL: the URL has a user before its host (`user@host`): what proves who cal
   zones, ports, spaces and control characters, letters outside ASCII, fullwidth
   letters, odd and doubled schemes, `?` and `#` around `@`). Over each, both refuse
   it, or both give the same scheme, host, port, path, query and fragment, so a host
-  a program checks with `url.parse` is the host the client calls. The client then
-  calls only `http` and `https`, and refuses a fragment, which it never sends.
-- **What a `Url` gives**: `text()`, `scheme()`, `host()`, `port()` (`None` if it writes
-  none), `path()` and `query()` (as they are written, their `%XX` not read), `origin()`
-  (`https://api.example.com:8443`) and `same_origin(other)`, `query_value(name)` (the
-  first value of that name, its `%XX` and `+` read) and `with_query(name, value)`
-  (the URL with `name=value` after what its query has). A `Url` is opaque: one is
-  made by `from` or `parse` only, so holding one says it was read.
-- **`host()` is the text as written**, in lower case, not an address. Comparing it
-  is for allowing a known name (`u.host() == "api.example.com"`), not for refusing
-  addresses: one address has many spellings (`[::1]`, `[0:0:0:0:0:0:0:1]`,
-  `[::ffff:127.0.0.1]`), and a name resolves to whatever its owner says. Refusing
-  addresses is the job of `[net]` (§12.5) and of the client's `public_only()`
-  (below), which compare the addresses a call resolves to: `[net]` matches an IP
-  literal as an address, not as text (`src/peers.rs`, `Target::of` and
+  a program checks with `url.parse` is the host the client calls.
+- **`host()` is the text as written, not an address**: one address has many spellings
+  (`[::1]`, `[0:0:0:0:0:0:0:1]`, `[::ffff:127.0.0.1]`), and a name resolves to whatever
+  its owner says. Refusing addresses is the job of `[net]` (§12.5) and of the client's
+  `public_only()` (below), which compare the addresses a call resolves to: `[net]`
+  matches an IP literal as an address, not as text (`src/peers.rs`, `Target::of` and
   `Peer::matches`).
-- `url.encode(text)` is what `from` writes for a value, and `url.decode(text, plus)`
-  reads `%XX` back, and `+` as a space if `plus` (a query written by a form); it is
-  `None` for a `%` that is not `%XX`, or bytes that are not UTF-8. A space is written
-  `%20`, never `+`.
 - **An error says what is wrong, and not what is written there**: a URL may hold a
   token.
 - Other languages: a URL is added to a segment or a parameter at a time in Rust's
@@ -9628,7 +9548,6 @@ not a URL: the URL has a user before its host (`user@host`): what proves who cal
 - *(later)* A `Url` given to `std/http`'s client as it is (`http.request` takes text:
   `u.text()`); a list or an `Option` as a value of the query; a reference resolved
   against a base (RFC 3986 §5).
-- `examples/url.ayu` tests each of the above.
 
 **`std/uuid`** is UUIDs as RFC 9562 writes them. Reading and writing them is pure. How it
 is used, how a UUID is read and written, and how one is made:

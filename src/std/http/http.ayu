@@ -1097,10 +1097,11 @@ fn decoded(s: String, plus: Bool) -> String {
   }
 }
 
-fn byte(b: Bytes, i: Int) -> Int = match b.get(i) {
-  Some(c) => c
-  None => -1
-}
+// The byte at `i`, or -1 outside `b`.
+// (Not `b.get(i)`, whose `Option` costs three times the read.)
+fn byte(b: Bytes, i: Int) -> Int where -1 <= result && result <= 255
+  ensures (0 <= i && i < b.len()) == (result >= 0)
+  = if 0 <= i && i < b.len() { b.at(i) } else { -1 }
 
 fn hex(c: Int) -> Int =
   if c >= 48 && c <= 57 {

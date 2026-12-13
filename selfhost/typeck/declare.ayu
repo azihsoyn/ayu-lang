@@ -522,10 +522,11 @@ fn builtin_fns() -> List[String] = [
   "assert", "assert_eq", "chan", "cancelled", "hash_seed", "log_level", "tz_data"
 ].to_list()
 
-// The types a program cannot define.
+// The types a program cannot define (typeck::BUILT_IN_TYPES).
 fn built_in_type(name: String) -> Bool =
-  name == "Int" || name == "Bool" || name == "String" || name == "Task" || name == "Chan" || name == "Option" ||
-    name == "Result" || name == "Listener" || name == "Conn" || name == "Array" || name == "Bytes"
+  name == "Int" || name == "Float" || name == "Float32" || name == "Char" || name == "Bool" ||
+    name == "String" || name == "Task" || name == "Chan" || name == "Option" || name == "Result" ||
+    name == "Listener" || name == "Conn" || name == "Array" || name == "Bytes"
 
 pub fn declare(p: parser.Program) -> Result[Globals, TypeError] {
   var adts = builtin_adts()

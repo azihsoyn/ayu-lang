@@ -8852,117 +8852,31 @@ is used, and what it reads and refuses: [docs/std/base64.md](docs/std/base64.md)
   part of it is in the error.
 
 **`std/gzip`** writes gzip, and reads what gzip wrote (RFC 1952, and DEFLATE, RFC 1951). It is pure,
-and written in Ayu: the same bytes give the same answer on every machine and in a page.
+and written in Ayu: the same bytes give the same answer on every machine and in a page. How
+it is used, whole and a piece at a time, and what it reads and refuses:
+[docs/std/gzip.md](docs/std/gzip.md).
 
-```ayu run
-import "std/base64"
-import "std/gzip"
-
-pub fn main() with Stdio {
-  let data = base64.decode("H4sIAAAAAAAAE8tIzcnJ11FIr8os4AIAhh+CpAwAAAA=").unwrap_or(Bytes.new())
-  match gzip.decompress(data, limit: 1024) {
-    Ok(read) => print(read.decode_utf8().unwrap_or("").trim())
-    Err(why) => print("${why}")
-  }
-  print("${gzip.decompress(data, limit: 4)}")
-  print("${gzip.decompress(data.subbytes(0, 20), limit: 1024)}")
-}
-```
-
-```output
-hello, gzip
-Err(the gzip stands for more than 4 bytes)
-Err(the gzip ends before its end)
-```
-
-- `gzip.compress(data) -> Bytes` is `data` as gzip: one member, which `decompress`
-  and every other reader of gzip reads back to `data`.
-  - **The same data is the same gzip**, on every machine and every day, from the same
-    version of Ayu: the header has no time, no name and no system. A file can be compared
-    with the one written before, and a recorded run replays. A version that compresses
-    better writes other bytes, which read back to the same data: what is promised is the
-    data, not the bytes of its gzip, as Go, .NET and zlib promise it.
-  - **There is no level to choose** (zlib's 1 to 9, Go's `NewWriterLevel`, Python's
-    `compresslevel`): the web's `CompressionStream` has none either. One may be added,
-    as an optional argument that says what matters (size or time) and not a number whose
-    meaning changes with the implementation. It is about as small as `gzip -3` makes it: 100 MB
-    of CSV became 26.3 MB in 1.3 s (zlib: 26.3 MB at level 3 in 0.6 s, 23.7 MB at level 6
-    in 1.3 s), on an arm64 Mac in a release build. What does not compress is written as
-    it is, 5 bytes larger for each 16 KiB.
-  - It takes time in proportion to the data, whatever the data (`tests/scales.rs`: one
-    byte said over and over is what a compressor that looks back without a bound is
-    slow on).
-  - **Not for a secret beside what someone else chose.** How small data becomes tells
-    what repeats in it: a secret and text from someone else, compressed together, give
-    the secret away to who can see the size (CRIME, BREACH). They are compressed apart,
-    or not at all; nothing here compresses a response on its own.
-- `gzip.decompress(data, limit: n) -> Result[Bytes, gzip.Error]` is what `data` is the
-  gzip of.
-- **`limit` is not optional**, and has no default. A few bytes of gzip can stand for
-  gigabytes (100,000 zeros are 132 bytes of it, and so on up), so what reads gzip that
-  came from someone else says the most it will take: more is `TooLarge(limit)`, and no
-  more than `limit` bytes are ever held.
-- **All of it is read.** A file may be several members one after another (`cat a.gz
-  b.gz`), and they are all read, as `gzip -d` reads them: a reader that stops after the
-  first gives a part of the data as if it were the whole. Bytes after the last member
-  that are not gzip are an error, not ignored.
-- **All of it is checked.** A member ends with a CRC-32 and a length, and both must be
-  those of what was read (`Checksum`); a header's own checksum is checked where there is
-  one. A file that was cut short is `Truncated` at every length, never data.
-- `gzip.Error` is `NotGzip`, `Truncated`, `Damaged(what)`, `TooLarge(limit)` or
-  `Checksum`, and of `fold_file`, `File(why)`. Its text says what is wrong and never has
-  the data in it.
-- It takes time in proportion to what is read (`tests/scales.rs`): 100 MB of CSV, 24 MB
-  as gzip, was read in 0.55 s, where zlib read it in 0.48 s, on an arm64 Mac in a release
-  build.
-- A header's file name, comment, time and extra field are passed over: they say nothing
-  of the data, and a name out of a file is not a path to write to.
-- `examples/gzip.ayu` writes and reads back (runs, bytes with nothing to find, a copy
-  from as far back as one may be), and reads what zlib wrote (every kind of block, a header with
-  everything it may have, members one after another), and tests each of the above: every
-  length of a file cut short, and every byte of one changed.
-- **A piece at a time**, for a file that is never whole in memory: `gzip.reader(limit:
-  n)`, then `r.feed(piece) -> Result[(gzip.Reader, Bytes), gzip.Error]` for each piece,
-  which gives what could be read of it, and `r.finish() -> Result[Bytes, gzip.Error]`
-  after the last, an error unless the last piece ended a member. A piece may end
-  anywhere, and whatever the pieces, what is read is what `decompress` reads, errors
-  too (`decompress` is a reader fed all of it). What a reader holds is the last 32 KiB
-  it gave and the part of a piece it could not read yet: 100 MB of CSV, 24 MB as gzip,
-  was read in 0.74 s in 33 MB of memory for the whole process, where `decompress`
-  held 311 MB. `gzip.fold_file(path, init, f, limit: n)` is a reader over a file's
-  chunks (`fold_chunks`, §6.1), as `csv.fold_file` is, and a piece it gives can go on
-  to `csv.reader().feed`; its own error is `gzip.File(why)`.
-  - **A member's checksum is checked at its end**, after what it stands for was given:
-    a fold that acts on each piece has acted when the error comes, and what it keeps
-    is good only when the fold's answer is `Ok`. (A piece in which an error is found gives
-    nothing of itself.)
-  - A header is at most 1 MiB (its name and comment are text for people), so a reader
-    that waits for the end of one does not wait without end.
-- **Writing a piece at a time**: `gzip.writer()`, then `w.write(piece) -> (gzip.Writer,
-  Bytes)` for each piece of the data, which gives the gzip that can be written so far,
-  and `w.finish() -> Bytes` after the last. **Whatever the pieces, what is written is
-  what `compress` writes** for all of them, byte for byte: a place is looked at only
-  when the 262 bytes after it are there (the longest copy, and the three bytes after its
-  last place), and `compress` is a writer given all of it. A writer keeps the last 32
-  KiB, and a block's bytes while it may be written as they are (128 KiB at most: a
-  longer block's own codes are always smaller). `gzip.write_file(path, init, next)` is a
-  writer over `write_chunks` (§6.1): 100 MB of CSV rows, made a thousand at a time, were
-  written in 1.6 s in 53 MB of memory for the whole process, where `compress` held 336
-  MB. A piece may be of any size: of one byte, 200 KB were written in 0.25 s.
-- **`w.flush() -> (gzip.Writer, Bytes)`** gives the gzip of all the data so far,
-  so that a reader has every byte of it now (zlib's sync flush, Go's `Flush`): for data
-  that is to arrive as it is made, an event of a stream. It ends a block and writes an
-  empty one that ends on a byte (5 bytes), so what is written is no longer what
-  `compress` writes; a copy may still reach back past it.
-- A compressed body in `std/http`: `res.gzipped(req)` and `out.gzipped(req)` (§13.6).
-- **DEFLATE as it is**, for a format that holds it in a frame of its own (zip):
-  `gzip.deflate(data) -> Bytes` is what `compress` writes without gzip's header and
-  checksum, and `gzip.inflate(data, limit: n) -> Result[Bytes, gzip.Error]` reads it
-  back as `decompress` reads a member, within `limit`; bytes after its last block are
-  an error. `gzip.crc32(data) -> Int` is the CRC-32 gzip, zip and PNG check with.
-  `gzip.deflater()` is a `gzip.Writer` of DEFLATE as it is, a piece at a time: what
-  it writes for all the pieces is what `deflate` writes for them together. `w.crc32()`
-  is the CRC-32 of the data a writer has been given so far.
+- **The same data is the same gzip**, on every machine and every day, from the same
+  version of Ayu: the header has no time, no name and no system. A file can be compared
+  with the one written before, and a recorded run replays. What is promised is the data,
+  not the bytes of its gzip, as Go, .NET and zlib promise it.
+- **There is no level to choose** (zlib's 1 to 9, Go's `NewWriterLevel`, Python's
+  `compresslevel`): the web's `CompressionStream` has none either. One may be added, as
+  an optional argument that says what matters (size or time) and not a number whose
+  meaning changes with the implementation.
+- **`limit` is not optional** when reading. A few bytes of gzip can stand for gigabytes
+  (100,000 zeros are 132 bytes of it, and so on up), so what reads gzip that came from
+  someone else says the most it will take.
+- **All of it is read, and checked**: a reader that stops after the first member gives
+  a part of the data as if it were the whole, and a file cut short or changed is an
+  error, never data.
+- **Not for a secret beside what someone else chose.** How small data becomes tells
+  what repeats in it: a secret and text from someone else, compressed together, give
+  the secret away to who can see the size (CRIME, BREACH). Nothing here compresses a
+  response on its own.
+- A piece at a time, what is read and written is what reading or writing it whole
+  gives, byte for byte and error for error; a member's checksum is checked at its end,
+  after what it stands for was given.
 
 **`std/zip`** reads the files of a zip archive, and writes them (PKWARE's APPNOTE),
 for an export of several files as one download and an upload of many at once. It is

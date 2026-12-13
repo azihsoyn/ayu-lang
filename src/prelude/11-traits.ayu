@@ -1,8 +1,8 @@
-// ---------------------------------------------------------------- traits
-//
-// `a == b` on a type other than a number, Char, Bool or String calls `a.eq(b)`;
-// `a < b` (and `<=`, `>`, `>=`) on a type other than a number or Char calls
-// `a.compare(b) < 0`; and `"${x}"` calls `x.to_string()`.
+/// ---------------------------------------------------------------- traits
+///
+/// `a == b` on a type other than a number, Char, Bool or String calls `a.eq(b)`;
+/// `a < b` (and `<=`, `>`, `>=`) on a type other than a number or Char calls
+/// `a.compare(b) < 0`; and `"${x}"` calls `x.to_string()`.
 
 trait Eq {
   fn eq(self, other: Self) -> Bool
@@ -18,10 +18,10 @@ trait Ord {
 
 trait Show {
   fn to_string(self) -> String
-  // The value as it is shown inside another (an array's element, an
-  // option's, a struct's field): its `to_string()`, but a `String` or a
-  // `Char` quoted, with what cannot be seen written as an escape
-  // (`shown_text`). Each `Show` of a value that holds others calls it.
+  /// The value as it is shown inside another (an array's element, an
+  /// option's, a struct's field): its `to_string()`, but a `String` or a
+  /// `Char` quoted, with what cannot be seen written as an escape
+  /// (`shown_text`). Each `Show` of a value that holds others calls it.
   fn shown(self) -> String = self.to_string()
 }
 
@@ -127,13 +127,13 @@ impl Ord for Int {
 }
 impl Ord for Float {
   fn compare(self, other: Float) -> Int = if self < other { -1 } else if self > other { 1 } else { 0 }
-  // IEEE 754's: a NaN on either side gives NaN, and -0.0 is less than 0.0.
+  /// IEEE 754's: a NaN on either side gives NaN, and -0.0 is less than 0.0.
   fn min(self, other: Float) -> Float = self.raw_min(other)
   fn max(self, other: Float) -> Float = self.raw_max(other)
 }
 impl Ord for Float32 {
   fn compare(self, other: Float32) -> Int = if self < other { -1 } else if self > other { 1 } else { 0 }
-  // IEEE 754's, as `Float`'s.
+  /// IEEE 754's, as `Float`'s.
   fn min(self, other: Float32) -> Float32 = self.raw_min(other)
   fn max(self, other: Float32) -> Float32 = self.raw_max(other)
 }

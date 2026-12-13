@@ -1,39 +1,39 @@
-// std/der: ASN.1 values in DER, the encoding of keys and certificates
-// (X.690), and the PEM text they travel in (RFC 7468; SPEC §13.6).
-//
-//   import "std/der"
-//
-//   let blocks = der.pem(text)?            // the `-----BEGIN ...-----` blocks
-//   let value = der.read(blocks.at(0).bytes)?
-//   match value {
-//     der.Sequence(items) => ...
-//     _ => ...
-//   }
-//   der.write(der.Sequence([der.integer_unsigned(n), der.integer_unsigned(e)]))
-//
-// It is pure.
-//
-// **DER only, read one way.** BER writes one value many ways: a length in
-// more bytes than it needs, a length left open and closed by two zero
-// bytes, an integer with zeros in front, a string cut into pieces, a
-// boolean as any byte but 0. DER keeps one of each, and `read` refuses the
-// others, so the bytes a signature covers are the bytes read: a reader that
-// takes both lets two encodings of one key, or of one certificate, pass as
-// one (the forged signatures of CVE-2006-4339 and BERserk hid their garbage
-// in such slack).
-//
-// **What it reads is bounded.** A length past the end of the bytes is an
-// error before anything is made of it, a length takes at most 4 bytes, and
-// values nest at most 32 deep, so no input makes it run out of memory or of
-// stack.
-//
-// An error says at which byte the value is wrong, and not what is written
-// there: the bytes may be a private key. For the same reason a `Value` and a
-// `Block` have no `Show`: a key read from PEM is not printed by mistake.
+/// std/der: ASN.1 values in DER, the encoding of keys and certificates
+/// (X.690), and the PEM text they travel in (RFC 7468; SPEC §13.6).
+///
+///   import "std/der"
+///
+///   let blocks = der.pem(text)?            // the `-----BEGIN ...-----` blocks
+///   let value = der.read(blocks.at(0).bytes)?
+///   match value {
+///     der.Sequence(items) => ...
+///     _ => ...
+///   }
+///   der.write(der.Sequence([der.integer_unsigned(n), der.integer_unsigned(e)]))
+///
+/// It is pure.
+///
+/// **DER only, read one way.** BER writes one value many ways: a length in
+/// more bytes than it needs, a length left open and closed by two zero
+/// bytes, an integer with zeros in front, a string cut into pieces, a
+/// boolean as any byte but 0. DER keeps one of each, and `read` refuses the
+/// others, so the bytes a signature covers are the bytes read: a reader that
+/// takes both lets two encodings of one key, or of one certificate, pass as
+/// one (the forged signatures of CVE-2006-4339 and BERserk hid their garbage
+/// in such slack).
+///
+/// **What it reads is bounded.** A length past the end of the bytes is an
+/// error before anything is made of it, a length takes at most 4 bytes, and
+/// values nest at most 32 deep, so no input makes it run out of memory or of
+/// stack.
+///
+/// An error says at which byte the value is wrong, and not what is written
+/// there: the bytes may be a private key. For the same reason a `Value` and a
+/// `Block` have no `Show`: a key read from PEM is not printed by mistake.
 
 import "std/base64"
 
-// Why bytes are not DER, or text not PEM.
+/// Why bytes are not DER, or text not PEM.
 pub struct Error derives Eq {
   // The byte of the input the error is at, from 0.
   at: Int
@@ -44,7 +44,7 @@ impl Show for Error {
   fn to_string(self) -> String = "byte ${self.at}: ${self.message}"
 }
 
-// The class and number of a tag that `Value` has no case of its own for.
+/// The class and number of a tag that `Value` has no case of its own for.
 pub struct Tag derives Eq, Show {
   // 0 universal, 1 application, 2 context-specific (`[0]`), 3 private.
   class: Int
@@ -53,7 +53,7 @@ pub struct Tag derives Eq, Show {
   constructed: Bool
 }
 
-// An ASN.1 value.
+/// An ASN.1 value.
 pub enum Value derives Eq {
   Boolean(Bool)
   // Two's complement, big-endian, in as few bytes as it takes.
@@ -85,7 +85,7 @@ pub enum Value derives Eq {
 // The deepest values nest.
 fn most_depth() -> Int = 32
 
-// The one value `data` holds, with nothing after it.
+/// The one value `data` holds, with nothing after it.
 pub fn read(data: Bytes) -> Result[Value, Error] {
   let (value, next) = value_at(data, 0, data.len(), 0)?
   if next != data.len() {
@@ -94,8 +94,8 @@ pub fn read(data: Bytes) -> Result[Value, Error] {
   Ok(value)
 }
 
-// The values `data` holds, one after another (the content of a
-// constructed `Tagged` value, or none).
+/// The values `data` holds, one after another (the content of a
+/// constructed `Tagged` value, or none).
 pub fn read_all(data: Bytes) -> Result[Array[Value], Error] = values_in(data, 0, data.len(), 0)
 
 fn values_in(data: Bytes, from: Int, to: Int, depth: Int) -> Result[Array[Value], Error] {
@@ -356,9 +356,9 @@ fn compare(a: Bytes, b: Bytes) -> Int {
 
 // ----------------------------------------------------------------- writing
 
-// `value` in DER. A SET's elements are written in DER's order. An
-// `Integer` is written as it is given: `integer_unsigned` and `integer`
-// make one in the fewest bytes.
+/// `value` in DER. A SET's elements are written in DER's order. An
+/// `Integer` is written as it is given: `integer_unsigned` and `integer`
+/// make one in the fewest bytes.
 pub fn write(value: Value) -> Bytes = match value {
   Boolean(b) => tlv(1, false, Bytes.new().push(if b { 255 } else { 0 }))
   Integer(bytes) => tlv(2, false, bytes)
@@ -374,9 +374,9 @@ pub fn write(value: Value) -> Bytes = match value {
   Other(tag, content) => tagged(tag, content)
 }
 
-// An INTEGER of the unsigned big-endian number `magnitude` (an RSA
-// modulus, a JWK's `n`): its zeros in front left out, and a zero put in
-// front where the first bit is set, so that it is not negative.
+/// An INTEGER of the unsigned big-endian number `magnitude` (an RSA
+/// modulus, a JWK's `n`): its zeros in front left out, and a zero put in
+/// front where the first bit is set, so that it is not negative.
 pub fn integer_unsigned(magnitude: Bytes) -> Value {
   var from = 0
   while from < magnitude.len() - 1 && byte(magnitude, from) == 0 {
@@ -386,7 +386,7 @@ pub fn integer_unsigned(magnitude: Bytes) -> Value {
   Integer(if byte(digits, 0) >= 128 { Bytes.new().push(0).concat(digits) } else { digits })
 }
 
-// An INTEGER of `n`.
+/// An INTEGER of `n`.
 pub fn integer(n: Int) -> Value {
   var bytes = Bytes.new()
   var rest = n
@@ -400,7 +400,7 @@ pub fn integer(n: Int) -> Value {
   Integer(bytes)
 }
 
-// An `Integer`'s value as an `Int`, when it fits in one.
+/// An `Integer`'s value as an `Int`, when it fits in one.
 pub fn small(value: Value) -> Option[Int] = match value {
   Integer(bytes) => if bytes.len() > 8 || bytes.len() == 0 {
     None
@@ -480,19 +480,19 @@ fn base128(n: Int) -> Bytes {
 
 // --------------------------------------------------------------------- PEM
 
-// A PEM block: its label (`CERTIFICATE`, `PUBLIC KEY`, `PRIVATE KEY`) and
-// the bytes of its base64.
+/// A PEM block: its label (`CERTIFICATE`, `PUBLIC KEY`, `PRIVATE KEY`) and
+/// the bytes of its base64.
 pub struct Block derives Eq {
   label: String
   bytes: Bytes
 }
 
-// The blocks of a PEM text, in order. Text between blocks is passed over
-// (RFC 7468 allows it); inside one, lines are base64, with spaces and tabs
-// around them, and padded at the end. A block with headers (`Proc-Type:
-// 4,ENCRYPTED`, the old RFC 1421 form an encrypted key has), an END line
-// whose label is not its BEGIN line's, and a block with no END line are
-// errors.
+/// The blocks of a PEM text, in order. Text between blocks is passed over
+/// (RFC 7468 allows it); inside one, lines are base64, with spaces and tabs
+/// around them, and padded at the end. A block with headers (`Proc-Type:
+/// 4,ENCRYPTED`, the old RFC 1421 form an encrypted key has), an END line
+/// whose label is not its BEGIN line's, and a block with no END line are
+/// errors.
 pub fn pem(text: String) -> Result[Array[Block], Error] {
   var out: Array[Block] = []
   var label: Option[String] = None
@@ -554,7 +554,7 @@ fn boundary(line: String, word: String) -> Option[String] {
   Some(label)
 }
 
-// `bytes` as a PEM block: base64 in lines of 64.
+/// `bytes` as a PEM block: base64 in lines of 64.
 pub fn to_pem(label: String, bytes: Bytes) -> String {
   let body = base64.encode(bytes)
   var out = "-----BEGIN ${label}-----\n"

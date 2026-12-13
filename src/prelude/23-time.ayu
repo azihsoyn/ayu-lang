@@ -1,10 +1,10 @@
-// ------------------------------------------------------------------- time
-//
-// `Duration`, a length of time; `Instant`, a reading of the monotonic clock,
-// for measuring; `Time`, a moment in UTC, for showing and storing. Each is a
-// count of nanoseconds (a Duration of up to about 292 years either way; a
-// Time from 1677 to 2262), opaque outside the prelude, so the one way to
-// make one is to say its unit: `Duration.ms(200)`, `Time.unix(1767225600)`.
+/// ------------------------------------------------------------------- time
+///
+/// `Duration`, a length of time; `Instant`, a reading of the monotonic clock,
+/// for measuring; `Time`, a moment in UTC, for showing and storing. Each is a
+/// count of nanoseconds (a Duration of up to about 292 years either way; a
+/// Time from 1677 to 2262), opaque outside the prelude, so the one way to
+/// make one is to say its unit: `Duration.ms(200)`, `Time.unix(1767225600)`.
 
 pub opaque newtype Duration = Int derives Eq, Ord, Hash
 
@@ -19,7 +19,7 @@ impl Duration {
   fn h(n: Int) -> Duration = Duration(n * 3600000000000)
   fn zero() -> Duration = Duration(0)
 
-  // How many whole units, rounded toward zero.
+  /// How many whole units, rounded toward zero.
   fn as_ns(self) -> Int = self.0
   fn as_us(self) -> Int = self.0 / 1000
   fn as_ms(self) -> Int = self.0 / 1000000
@@ -30,8 +30,8 @@ impl Duration {
   fn div(self, n: Int where n != 0) -> Duration
     = Duration(self.0 / n)
   fn abs(self) -> Duration = if self.0 < 0 { Duration(-self.0) } else { self }
-  // Rounded toward zero, or to the nearest (halves away from zero), to a
-  // multiple of `m`; as it is when `m` is not positive.
+  /// Rounded toward zero, or to the nearest (halves away from zero), to a
+  /// multiple of `m`; as it is when `m` is not positive.
   fn truncate(self, m: Duration) -> Duration =
     if m.0 <= 0 { self } else { Duration(self.0 - self.0 % m.0) }
   fn round(self, m: Duration) -> Duration {
@@ -44,9 +44,9 @@ impl Duration {
     if size * 2 < m.0 { Duration(down) } else if self.0 < 0 { Duration(down - m.0) } else { Duration(down + m.0) }
   }
 
-  // As Go's `time.ParseDuration` reads one: `300ms`, `-1.5h`, `2h45m`, a
-  // sign, then numbers each with a unit (`ns`, `us` or `µs`, `ms`, `s`, `m`,
-  // `h`), or `0`. Fractions are exact to the nanosecond.
+  /// As Go's `time.ParseDuration` reads one: `300ms`, `-1.5h`, `2h45m`, a
+  /// sign, then numbers each with a unit (`ns`, `us` or `µs`, `ms`, `s`, `m`,
+  /// `h`), or `0`. Fractions are exact to the nanosecond.
   fn parse(text: String) -> Result[Duration, String] = time_parse_duration(text)
 }
 
@@ -221,18 +221,18 @@ pub opaque newtype Time = Int derives Eq, Ord, Hash
 
 impl Time {
   fn now() -> Time with Clock = Time(now_ns())
-  // The time, but after every Time this gave before in the process, from
-  // any task: a nanosecond later than the last when the clock has not
-  // moved on or went back. For what must come out in the order it was
-  // made, such as a UUID v7; not for timing.
+  /// The time, but after every Time this gave before in the process, from
+  /// any task: a nanosecond later than the last when the clock has not
+  /// moved on or went back. For what must come out in the order it was
+  /// made, such as a UUID v7; not for timing.
   fn now_unique() -> Time with Clock = Time(unique_now_ns())
-  // A Time is from 1677-09-21 to 2262-04-11.
+  /// A Time is from 1677-09-21 to 2262-04-11.
   fn unix(s: Int where s >= -9223372036 && s <= 9223372035) -> Time
     = Time(s * 1000000000)
   fn unix_ms(ms: Int where ms >= -9223372036854 && ms <= 9223372036854) -> Time
     = Time(ms * 1000000)
   fn unix_ns(ns: Int) -> Time = Time(ns)
-  // Seconds since 1970-01-01T00:00:00Z, rounded down.
+  /// Seconds since 1970-01-01T00:00:00Z, rounded down.
   fn as_unix(self) -> Int = time_floor_div(self.0, 1000000000)
   fn as_unix_ms(self) -> Int = time_floor_div(self.0, 1000000)
   fn as_unix_ns(self) -> Int = self.0
@@ -240,8 +240,8 @@ impl Time {
   fn add(self, d: Duration) -> Time = Time(self.0 + d.0)
   fn sub(self, d: Duration) -> Time = Time(self.0 - d.0)
 
-  // RFC 3339 in UTC, with as many digits of the second as it needs:
-  // `2026-01-01T00:00:00Z`, `2026-01-01T00:00:00.5Z`.
+  /// RFC 3339 in UTC, with as many digits of the second as it needs:
+  /// `2026-01-01T00:00:00Z`, `2026-01-01T00:00:00.5Z`.
   fn to_rfc3339(self) -> String {
     let secs = time_floor_div(self.0, 1000000000)
     let nanos = self.0 - secs * 1000000000
@@ -259,19 +259,19 @@ impl Time {
       frac + "Z"
   }
 
-  // An RFC 3339 time: `2026-01-01T09:00:00+09:00`, `2026-01-01T00:00:00.25Z`.
+  /// An RFC 3339 time: `2026-01-01T09:00:00+09:00`, `2026-01-01T00:00:00.25Z`.
   fn parse_rfc3339(text: String) -> Result[Time, String] = time_rfc3339(text)
 
-  // Midnight UTC at the start of a day of the Gregorian calendar. A day that
-  // does not exist (`Time.date(2026, 2, 30)`) fails the contract rather than
-  // becoming another, as Go's `time.Date` would make it March 2.
+  /// Midnight UTC at the start of a day of the Gregorian calendar. A day that
+  /// does not exist (`Time.date(2026, 2, 30)`) fails the contract rather than
+  /// becoming another, as Go's `time.Date` would make it March 2.
   fn date(year: Int where year >= 1678 && year <= 2261, month: Int, day: Int) -> Time
     requires month >= 1 && month <= 12 && day >= 1 && day <= time_days_in_month(year, month)
     = Time(time_days_from_civil(year, month, day) * 86400000000000)
 
-  // The parts of the time in UTC: `t.year()`, `t.month()` (1 to 12),
-  // `t.day()` (1 to 31), `t.hour()`, `t.minute()`, `t.second()`,
-  // `t.nanosecond()`, `t.year_day()` (1 to 366) and `t.weekday()`.
+  /// The parts of the time in UTC: `t.year()`, `t.month()` (1 to 12),
+  /// `t.day()` (1 to 31), `t.hour()`, `t.minute()`, `t.second()`,
+  /// `t.nanosecond()`, `t.year_day()` (1 to 366) and `t.weekday()`.
   fn year(self) -> Int {
     let (y, _, _) = time_civil_from_days(time_days(self))
     y
@@ -292,7 +292,7 @@ impl Time {
     let (y, _, _) = time_civil_from_days(time_days(self))
     time_days(self) - time_days_from_civil(y, 1, 1) + 1
   }
-  // 1970-01-01 was a Thursday.
+  /// 1970-01-01 was a Thursday.
   fn weekday(self) -> Weekday = match time_floor_mod(time_days(self) + 3, 7) {
     0 => Monday
     1 => Tuesday
@@ -303,9 +303,9 @@ impl Time {
     _ => Sunday
   }
 
-  // The same time of day, `n` months on (or back). A day the month does not
-  // have becomes its last: 2026-01-31 plus a month is 2026-02-28, as
-  // PostgreSQL, Temporal and java.time have it.
+  /// The same time of day, `n` months on (or back). A day the month does not
+  /// have becomes its last: 2026-01-31 plus a month is 2026-02-28, as
+  /// PostgreSQL, Temporal and java.time have it.
   fn add_months(self, n: Int) -> Time {
     let (y, m, d) = time_civil_from_days(time_days(self))
     let total = y * 12 + (m - 1) + n
@@ -317,9 +317,9 @@ impl Time {
   }
   fn add_years(self, n: Int) -> Time = self.add_months(n * 12)
 
-  // Rounded down, or to the nearest (halves up), to a multiple of `d` since
-  // 1970-01-01T00:00:00Z: `t.truncate(Duration.h(24))` is the start of its
-  // day. As it is when `d` is not positive.
+  /// Rounded down, or to the nearest (halves up), to a multiple of `d` since
+  /// 1970-01-01T00:00:00Z: `t.truncate(Duration.h(24))` is the start of its
+  /// day. As it is when `d` is not positive.
   fn truncate(self, d: Duration) -> Time =
     if d.0 <= 0 { self } else { Time(self.0 - time_floor_mod(self.0, d.0)) }
   fn round(self, d: Duration) -> Time {
@@ -335,9 +335,9 @@ impl Time {
 fn time_days(t: Time) -> Int = time_floor_div(t.0, 86400000000000)
 fn time_of_day(t: Time) -> Int = time_floor_mod(t.0, 86400000000000)
 
-// A day of the week, from Monday as ISO 8601 has it. It has no order:
-// the week goes round, so a Friday is neither before nor after a Monday;
-// sort by `iso_number()`.
+/// A day of the week, from Monday as ISO 8601 has it. It has no order:
+/// the week goes round, so a Friday is neither before nor after a Monday;
+/// sort by `iso_number()`.
 pub enum Weekday derives Eq, Hash, Show {
   Monday
   Tuesday
@@ -349,8 +349,8 @@ pub enum Weekday derives Eq, Hash, Show {
 }
 
 impl Weekday {
-  // Monday is 1 and Sunday 7, as ISO 8601, java.time and PostgreSQL's
-  // `isodow` number them.
+  /// Monday is 1 and Sunday 7, as ISO 8601, java.time and PostgreSQL's
+  /// `isodow` number them.
   fn iso_number(self) -> Int = match self {
     Monday => 1
     Tuesday => 2

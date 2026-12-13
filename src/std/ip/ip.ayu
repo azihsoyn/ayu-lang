@@ -1,57 +1,57 @@
-// std/ip: IP addresses and ranges of them, as values (SPEC §13.6).
-//
-//   import "std/ip"
-//
-//   let a = ip.parse("203.0.113.7")?           // an ip.Addr, IPv4 or IPv6
-//   let office = ip.prefix("203.0.113.0/24")?  // an ip.Prefix
-//   office.contains(a)                         // true
-//   let allowed = ip.set(["203.0.113.0/24", "2001:db8::/32", "198.51.100.9"])?
-//   allowed.contains(a)                        // true
-//
-// It is pure.
-//
-// **An address is read one way.** IPv4 is four numbers from 0 to 255 with
-// a `.` between them, and none with a 0 before it: `010.0.0.1` is an
-// error, since some readers take it as octal (8.0.0.1) and others as
-// decimal, which is how a check on one let a request through to another
-// (Go's `net.ParseIP` before 1.17). `1.2.3`, `0x7f.0.0.1` and a number
-// alone are errors too. IPv6 is as RFC 4291 writes it, in either case,
-// with one `::` at most, and an IPv4 address at its end if it is one; a
-// zone (`fe80::1%eth0`) is an error.
-//
-// **An IPv4 address is one value however it is written**: `::ffff:1.2.3.4`
-// (as a listener for IPv4 and IPv6 gives an IPv4 peer) is `1.2.3.4`, so a
-// range of IPv4 addresses contains it. A reader that keeps them apart lets
-// an address that a list refuses through in its other form.
-//
-// An `Addr` is written as RFC 5952 says (`2001:db8::1`, in lower case, the
-// longest run of zeros as `::`), ordered (IPv4 before IPv6, then by its
-// bits), a key of a `Map`, and a field of a struct that `derives Json`, as
-// its text. So are a `Prefix` and a `Set`'s items.
+/// std/ip: IP addresses and ranges of them, as values (SPEC §13.6).
+///
+///   import "std/ip"
+///
+///   let a = ip.parse("203.0.113.7")?           // an ip.Addr, IPv4 or IPv6
+///   let office = ip.prefix("203.0.113.0/24")?  // an ip.Prefix
+///   office.contains(a)                         // true
+///   let allowed = ip.set(["203.0.113.0/24", "2001:db8::/32", "198.51.100.9"])?
+///   allowed.contains(a)                        // true
+///
+/// It is pure.
+///
+/// **An address is read one way.** IPv4 is four numbers from 0 to 255 with
+/// a `.` between them, and none with a 0 before it: `010.0.0.1` is an
+/// error, since some readers take it as octal (8.0.0.1) and others as
+/// decimal, which is how a check on one let a request through to another
+/// (Go's `net.ParseIP` before 1.17). `1.2.3`, `0x7f.0.0.1` and a number
+/// alone are errors too. IPv6 is as RFC 4291 writes it, in either case,
+/// with one `::` at most, and an IPv4 address at its end if it is one; a
+/// zone (`fe80::1%eth0`) is an error.
+///
+/// **An IPv4 address is one value however it is written**: `::ffff:1.2.3.4`
+/// (as a listener for IPv4 and IPv6 gives an IPv4 peer) is `1.2.3.4`, so a
+/// range of IPv4 addresses contains it. A reader that keeps them apart lets
+/// an address that a list refuses through in its other form.
+///
+/// An `Addr` is written as RFC 5952 says (`2001:db8::1`, in lower case, the
+/// longest run of zeros as `::`), ordered (IPv4 before IPv6, then by its
+/// bits), a key of a `Map`, and a field of a struct that `derives Json`, as
+/// its text. So are a `Prefix` and a `Set`'s items.
 
 import "std/json"
 
-// An address: 128 bits, the first 64 in `hi`. An IPv4 address is held as
-// `::ffff:a.b.c.d`, and `v4` says it is one.
+/// An address: 128 bits, the first 64 in `hi`. An IPv4 address is held as
+/// `::ffff:a.b.c.d`, and `v4` says it is one.
 pub opaque struct Addr derives Eq, Hash {
   hi: Int
   lo: Int
   v4: Bool
 }
 
-// A range of addresses: an address whose bits after the first `bits` are
-// 0, and those bits.
+/// A range of addresses: an address whose bits after the first `bits` are
+/// 0, and those bits.
 pub opaque struct Prefix derives Eq, Hash {
   addr: Addr
   bits: Int
 }
 
-// Ranges and addresses, as a list of those a program allows or refuses.
+/// Ranges and addresses, as a list of those a program allows or refuses.
 pub opaque struct Set derives Eq {
   prefixes: Array[Prefix]
 }
 
-// Why text is not an address or a range.
+/// Why text is not an address or a range.
 pub struct Error derives Eq {
   message: String
 }
@@ -68,7 +68,7 @@ fn mapped() -> Int = 281470681743360
 
 // ------------------------------------------------------------ reading
 
-// The address `text` is, or why it is not one.
+/// The address `text` is, or why it is not one.
 pub fn parse(text: String) -> Result[Addr, Error] {
   let b = text.to_bytes()
   if b.len() == 0 {
@@ -207,10 +207,10 @@ fn v6(b: Bytes) -> Result[Addr, Error] {
   Ok(Addr { hi: hi, lo: lo, v4: hi == 0 && lo.shift_right_unsigned(32) == 65535 })
 }
 
-// The range `text` is (`10.0.0.0/8`, `2001:db8::/32`), or why it is not
-// one. An address with bits set after the prefix's (`10.0.0.1/8`) is an
-// error: it is a range written as an address, or an address written with
-// the wrong length, and either is a list that does not say what was meant.
+/// The range `text` is (`10.0.0.0/8`, `2001:db8::/32`), or why it is not
+/// one. An address with bits set after the prefix's (`10.0.0.1/8`) is an
+/// error: it is a range written as an address, or an address written with
+/// the wrong length, and either is a list that does not say what was meant.
 pub fn prefix(text: String) -> Result[Prefix, Error] {
   let slash = match text.find("/") {
     Some(k) => k
@@ -247,8 +247,8 @@ fn masked(a: Addr, n: Int) -> Addr {
   Addr { hi: hi, lo: lo, v4: a.v4 }
 }
 
-// The ranges and addresses in `items` (`10.0.0.0/8`, `203.0.113.7`), or
-// the first that is neither, with its place in the list.
+/// The ranges and addresses in `items` (`10.0.0.0/8`, `203.0.113.7`), or
+/// the first that is neither, with its place in the list.
 pub fn set(items: Array[String]) -> Result[Set, Error] {
   var prefixes: Array[Prefix] = []
   var i = 0
@@ -266,17 +266,17 @@ pub fn set(items: Array[String]) -> Result[Set, Error] {
 // ------------------------------------------------------------ addresses
 
 impl Addr {
-  // Whether it is IPv4 (`::ffff:a.b.c.d` included).
+  /// Whether it is IPv4 (`::ffff:a.b.c.d` included).
   pub fn is_v4(self) -> Bool = self.v4
 
-  // The range of it alone: `/32` or `/128`.
+  /// The range of it alone: `/32` or `/128`.
   pub fn as_prefix(self) -> Prefix = Prefix { addr: self, bits: if self.v4 { 32 } else { 128 } }
 
-  // `127.0.0.0/8`, `::1`.
+  /// `127.0.0.0/8`, `::1`.
   pub fn is_loopback(self) -> Bool = if self.v4 { self.lo.shift_right_unsigned(24).bit_and(255) == 127 } else { self.hi == 0 && self.lo == 1 }
 
-  // Addresses for a network of one's own: `10.0.0.0/8`, `172.16.0.0/12`,
-  // `192.168.0.0/16` (RFC 1918) and `fc00::/7` (RFC 4193).
+  /// Addresses for a network of one's own: `10.0.0.0/8`, `172.16.0.0/12`,
+  /// `192.168.0.0/16` (RFC 1918) and `fc00::/7` (RFC 4193).
   pub fn is_private(self) -> Bool {
     if self.v4 {
       let a = self.lo.shift_right_unsigned(24).bit_and(255)
@@ -287,10 +287,10 @@ impl Addr {
     }
   }
 
-  // `169.254.0.0/16`, `fe80::/10`.
+  /// `169.254.0.0/16`, `fe80::/10`.
   pub fn is_link_local(self) -> Bool = if self.v4 { self.lo.shift_right_unsigned(16).bit_and(65535) == 43518 } else { self.hi.shift_right_unsigned(54) == 1018 }
 
-  // `0.0.0.0`, `::`.
+  /// `0.0.0.0`, `::`.
   pub fn is_unspecified(self) -> Bool = if self.v4 { self.lo == mapped() } else { self.hi == 0 && self.lo == 0 }
 }
 
@@ -378,18 +378,18 @@ fn unsigned(a: Int, b: Int) -> Int {
 // ------------------------------------------------------------ ranges
 
 impl Prefix {
-  // Its first address.
+  /// Its first address.
   pub fn addr(self) -> Addr = self.addr
 
-  // How many of the first bits are the range's: 0 to 32 for IPv4, 0 to
-  // 128 for IPv6.
+  /// How many of the first bits are the range's: 0 to 32 for IPv4, 0 to
+  /// 128 for IPv6.
   pub fn bits(self) -> Int = self.bits
 
-  // Of the 128 bits that an IPv4 address is held in.
+  /// Of the 128 bits that an IPv4 address is held in.
   fn full_bits(self) -> Int = if self.addr.v4 { self.bits + 96 } else { self.bits }
 
-  // Whether `a` is in it. An IPv4 range has no IPv6 address in it, and an
-  // IPv6 range no IPv4 one (`::ffff:0:0/96` written as IPv6 is IPv4).
+  /// Whether `a` is in it. An IPv4 range has no IPv6 address in it, and an
+  /// IPv6 range no IPv4 one (`::ffff:0:0/96` written as IPv6 is IPv4).
   pub fn contains(self, a: Addr) -> Bool = a.v4 == self.addr.v4 && masked(a, self.full_bits()) == self.addr
 }
 
@@ -398,11 +398,11 @@ impl Show for Prefix {
 }
 
 impl Set {
-  // Whether `a` is in one of its ranges.
+  /// Whether `a` is in one of its ranges.
   pub fn contains(self, a: Addr) -> Bool = self.prefixes.find(fn(p: Prefix) -> Bool { p.contains(a) }).is_some()
 
-  // Its ranges, in the order they were given (an address as `/32` or
-  // `/128`).
+  /// Its ranges, in the order they were given (an address as `/32` or
+  /// `/128`).
   pub fn prefixes(self) -> Array[Prefix] = self.prefixes
 }
 

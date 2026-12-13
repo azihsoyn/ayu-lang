@@ -1,12 +1,12 @@
-// The prelude: part of every program, unless the program defines one of its
-// names itself (then the program's definitions are used, and the prelude is
-// left out). A function here is compiled only if the program uses it.
-//
-// `xs.len()` on a List calls `list_len(xs)`, and `s.split(sep)` on a String
-// calls `string_split(s, sep)`: methods of built-in types are the prelude
-// functions named `<type>_<method>` (see `src/typeck/methods.rs`), so a
-// helper that is not a method must not start with `list_`, `string_`,
-// `int_`, `float_`, `char_`, `array_`, `bytes_`, `option_` or `result_`.
+/// The prelude: part of every program, unless the program defines one of its
+/// names itself (then the program's definitions are used, and the prelude is
+/// left out). A function here is compiled only if the program uses it.
+///
+/// `xs.len()` on a List calls `list_len(xs)`, and `s.split(sep)` on a String
+/// calls `string_split(s, sep)`: methods of built-in types are the prelude
+/// functions named `<type>_<method>` (see `src/typeck/methods.rs`), so a
+/// helper that is not a method must not start with `list_`, `string_`,
+/// `int_`, `float_`, `char_`, `array_`, `bytes_`, `option_` or `result_`.
 
 enum List[T] {
   Nil

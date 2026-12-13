@@ -1,29 +1,29 @@
-// ------------------------------------------------------------------- logs
-//
-// `log_info(t"user ${user.id} signed in from ${ip}")` writes one line of
-// JSON (SPEC §12.7, structured logs). The literal's text is the message's
-// template, the same at every call, so logs group by it; each hole is an
-// attribute, named after its expression when that is a variable or a field
-// of one (`user.id`, `ip`), else `arg0`, `arg1`, ... by its place. The host
-// adds the time, the level and the trace's ids, and filters by level.
-//
-// A hole becomes a `LogValue`: what it shows as in the message, and as JSON.
-// A `Secret` has no `Hole[LogValue]`, so logging one is a type error; a
-// `PII` is `***`. A type of the program's own becomes one through a value
-// that has it: `impl Hole[LogValue] for UserId { fn hole(self) -> LogValue
-// = self.id.hole() }`.
+/// ------------------------------------------------------------------- logs
+///
+/// `log_info(t"user ${user.id} signed in from ${ip}")` writes one line of
+/// JSON (SPEC §12.7, structured logs). The literal's text is the message's
+/// template, the same at every call, so logs group by it; each hole is an
+/// attribute, named after its expression when that is a variable or a field
+/// of one (`user.id`, `ip`), else `arg0`, `arg1`, ... by its place. The host
+/// adds the time, the level and the trace's ids, and filters by level.
+///
+/// A hole becomes a `LogValue`: what it shows as in the message, and as JSON.
+/// A `Secret` has no `Hole[LogValue]`, so logging one is a type error; a
+/// `PII` is `***`. A type of the program's own becomes one through a value
+/// that has it: `impl Hole[LogValue] for UserId { fn hole(self) -> LogValue
+/// = self.id.hole() }`.
 
 pub struct LogValue { text: String, json: String }
 
-// A log message: its template (`user {user.id} signed in`), the message as
-// shown, and the attributes as the members of a JSON object.
+/// A log message: its template (`user {user.id} signed in`), the message as
+/// shown, and the attributes as the members of a JSON object.
 pub struct LogMessage { template: String, text: String, attrs: String }
 
 impl Template[LogValue] for LogMessage {
   fn from_template(pieces: Array[String], parts: Array[LogValue]) -> LogMessage = log_message(pieces, parts, [])
   fn from_template_named(pieces: Array[String], parts: Array[LogValue], names: Array[String]) -> LogMessage =
     log_message(pieces, parts, names)
-  // A hole that is an error adds `err.trace` and `err.notes` (SPEC §12.7).
+  /// A hole that is an error adds `err.trace` and `err.notes` (SPEC §12.7).
   fn from_template_errors(pieces: Array[String], parts: Array[LogValue], names: Array[String], errors: Array[List[ErrorStep]]) -> LogMessage {
     let m = log_message(pieces, parts, names)
     match log_first_steps(errors) {
@@ -128,9 +128,9 @@ fn log_error(message: LogMessage) =
 // switch at run time writes the route that calls these, with its own
 // authentication, or reads its configuration at start.
 
-// What `tracing()` gives: whether spans are kept now (the run exports them
-// and tracing was not turned off), the share of traces kept, and whether the
-// run exports spans at all (`--trace`, `--profile`, an OTLP endpoint).
+/// What `tracing()` gives: whether spans are kept now (the run exports them
+/// and tracing was not turned off), the share of traces kept, and whether the
+/// run exports spans at all (`--trace`, `--profile`, an OTLP endpoint).
 pub struct Tracing { on: Bool, ratio: Float, exporting: Bool }
 
 // Turns tracing on or off, for every thread of the run. Off, a trace point

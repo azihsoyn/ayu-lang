@@ -1,4 +1,4 @@
-// ------------------------------------------------------------------- Char
+/// ------------------------------------------------------------------- Char
 
 // `n.to_char()`: the character with code point `n`, if it is a Unicode scalar
 // value (0 to 0x10FFFF, outside the surrogates 0xD800 to 0xDFFF).

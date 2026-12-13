@@ -1,11 +1,11 @@
-// ------------------------------------------------------------------ Slice
-//
-// `Slice[T]`: a part of an array, from one index up to another, that is
-// not copied: it holds the array. It is a value like any other, and read
-// only: `map`, `filter`, `reverse` and `to_array` give an `Array`. While a
-// slice is held its array has one reference more, so a change to the array
-// copies it (the slice keeps what it had), and a small slice of a large
-// array keeps the whole array: `to_array()` lets go of it.
+/// ------------------------------------------------------------------ Slice
+///
+/// `Slice[T]`: a part of an array, from one index up to another, that is
+/// not copied: it holds the array. It is a value like any other, and read
+/// only: `map`, `filter`, `reverse` and `to_array` give an `Array`. While a
+/// slice is held its array has one reference more, so a change to the array
+/// copies it (the slice keeps what it had), and a small slice of a large
+/// array keeps the whole array: `to_array()` lets go of it.
 
 pub struct Slice[T] {
   of: Array[T],
@@ -14,13 +14,13 @@ pub struct Slice[T] {
 }
 
 impl[T] Array[T] {
-  // All of the array.
+  /// All of the array.
   fn as_slice(self) -> Slice[T]
     ensures result.len() == self.len()
     = Slice { of: self, from: 0, count: self.len() }
 
-  // The elements from `from` up to `to`. The indexes are checked, not
-  // clamped: a part that is not there is a mistake.
+  /// The elements from `from` up to `to`. The indexes are checked, not
+  /// clamped: a part that is not there is a mistake.
   fn slice(self, from: Int, to: Int) -> Slice[T]
     requires 0 <= from && from <= to && to <= self.len()
     ensures result.len() == to - from
@@ -41,7 +41,7 @@ impl[T] Slice[T] {
 
   fn last(self) -> Option[T] = self.get(self.count - 1)
 
-  // The elements from `from` up to `to` of this slice: no copy either.
+  /// The elements from `from` up to `to` of this slice: no copy either.
   fn slice(self, from: Int, to: Int) -> Slice[T]
     requires 0 <= from && from <= to && to <= self.len()
     ensures result.len() == to - from

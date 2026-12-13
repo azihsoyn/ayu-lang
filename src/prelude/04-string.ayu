@@ -1,5 +1,5 @@
-// The parts of `s` between occurrences of `sep`: "a,b,,c" gives "a", "b",
-// "" and "c". An empty `sep` gives `s` alone.
+/// The parts of `s` between occurrences of `sep`: "a,b,,c" gives "a", "b",
+/// "" and "c". An empty `sep` gives `s` alone.
 fn string_split(s: String, sep: String) -> Array[String] where result.len() >= 1
 {
   if sep == "" {

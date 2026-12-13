@@ -1,9 +1,9 @@
-// Bytes. `Bytes` is built in: an array of bytes, one byte each, with the
-// same primitives as `Array` (`len()`, `at(i)`, `set(i, b)`, `push(b)`,
-// `pop()`, and here `raw_get(i)` and the like). Its elements are `Int`s from
-// 0 to 255: `set` and `push` check the byte with a `requires` of their own.
-// `s.to_bytes()` gives a string's UTF-8 bytes; `raw_string()`, here only,
-// the bytes as a string unchecked.
+/// Bytes. `Bytes` is built in: an array of bytes, one byte each, with the
+/// same primitives as `Array` (`len()`, `at(i)`, `set(i, b)`, `push(b)`,
+/// `pop()`, and here `raw_get(i)` and the like). Its elements are `Int`s from
+/// 0 to 255: `set` and `push` check the byte with a `requires` of their own.
+/// `s.to_bytes()` gives a string's UTF-8 bytes; `raw_string()`, here only,
+/// the bytes as a string unchecked.
 
 // The byte at `i`, or `None` outside.
 fn bytes_get(b: Bytes, i: Int) -> Option[Int]

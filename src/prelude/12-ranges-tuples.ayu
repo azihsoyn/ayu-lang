@@ -1,8 +1,8 @@
-// ------------------------------------------------------------------ ranges
-//
-// `a..b` is `Range { start: a, end: b }`: the Ints from `a` up to, but not
-// including, `b`. `a..=b` includes `b`. `for i in 0..n` counts without
-// building anything.
+/// ------------------------------------------------------------------ ranges
+///
+/// `a..b` is `Range { start: a, end: b }`: the Ints from `a` up to, but not
+/// including, `b`. `a..=b` includes `b`. `for i in 0..n` counts without
+/// building anything.
 
 pub struct Range derives Eq { start: Int, end: Int }
 

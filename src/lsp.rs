@@ -9,7 +9,8 @@
 //! - the items of a file, and of the program it belongs to;
 //! - what may be written where the cursor is (`complete`);
 //! - a name changed everywhere it is used (`rename`);
-//! - a file formatted as `ayu fmt` would.
+//! - a file formatted as `ayu fmt` would;
+//! - the signature of the call being written (`signature`).
 //!
 //! A file open in the editor is checked as the editor holds it, saved or
 //! not (`crate::sources`); the other files of its program as they are on
@@ -18,6 +19,7 @@
 
 mod complete;
 mod rename;
+mod signature;
 
 use std::collections::HashSet;
 use std::io::{BufRead, Write};
@@ -228,6 +230,7 @@ impl Server {
             "textDocument/prepareRename" => answer(self.prepare_rename(&params)),
             "textDocument/rename" => answer(self.rename(&params)),
             "textDocument/formatting" => answer(formatting(&params)),
+            "textDocument/signatureHelp" => reply(self.signature_help(&params)),
             _ => match id {
                 // A request this server does not answer; a notification is ignored.
                 Some(id) => vec![
@@ -397,6 +400,17 @@ impl Server {
                 .map(|(rank, c)| c.to_value(rank))
                 .collect(),
         )
+    }
+
+    /// The signature of the call being written at the position.
+    fn signature_help(&mut self, params: &Value) -> Value {
+        let Some((path, line, col)) = position(params) else {
+            return Value::Null;
+        };
+        let source = crate::sources::read(&path).unwrap_or_default();
+        let typed = self.typed(&path);
+        let file = typed.and_then(|a| a.file_index(&path));
+        signature::help(typed, file, &source, line, col).unwrap_or(Value::Null)
     }
 
     /// The definitions the name at the position stands for.
@@ -1205,6 +1219,13 @@ fn capabilities() -> Value {
                 ("documentSymbolProvider", Value::Bool(true)),
                 ("workspaceSymbolProvider", Value::Bool(true)),
                 ("documentFormattingProvider", Value::Bool(true)),
+                (
+                    "signatureHelpProvider",
+                    obj(vec![(
+                        "triggerCharacters",
+                        Value::Arr(vec![text("("), text(",")]),
+                    )]),
+                ),
                 (
                     "renameProvider",
                     obj(vec![("prepareProvider", Value::Bool(true))]),
@@ -2392,5 +2413,76 @@ pub fn main() with Stdio {
         let int = offered(&mut server, &file, 5, 5);
         assert!(int.contains(&"to_float".to_string()), "{int:?}");
         assert!(!int.contains(&"split".to_string()), "{int:?}");
+    }
+
+    #[test]
+    fn signature_help_marks_the_parameter_being_written() {
+        let dir = Scratch::new("signature");
+        let good = "struct P {
+  x: Int,
+}
+
+impl P {
+  fn moved(self, dx: Int, dy: Int) -> P = P { x: self.x + dx + dy }
+}
+
+fn area(width: Int, height: Int) -> Int = width * height
+
+pub fn main() with Stdio {
+  let p = P { x: 1 }
+  let word = \"a,b\"
+  print(area(2, 3) + p.moved(1, 2).x + word.len())
+}
+";
+        let file = dir.write("main.ayu", good);
+        let mut server = Server::default();
+        send(&mut server, &with_text("textDocument/didOpen", &file, good));
+        let writing = good.replacen(
+            "  print(",
+            "  area(1, \n  p.moved(\n  word.split(\n  print(",
+            1,
+        );
+        send(
+            &mut server,
+            &with_text("textDocument/didChange", &file, &writing),
+        );
+        let help = |server: &mut Server, line, col| {
+            let found = ask(server, "textDocument/signatureHelp", &file, line, col);
+            let label = found.get("signatures").map(|s| match s {
+                Value::Arr(list) => list[0].get("label").unwrap().as_str().unwrap().to_string(),
+                _ => panic!(),
+            });
+            (
+                label,
+                found
+                    .get("activeParameter")
+                    .map(|_| number(&found, "activeParameter")),
+            )
+        };
+        // The second argument of a function.
+        let (label, active) = help(&mut server, 14, 11);
+        assert_eq!(
+            label.as_deref(),
+            Some("fn area(width: Int, height: Int) -> Int")
+        );
+        assert_eq!(active, Some(1));
+        // A method: `self` is not an argument written.
+        let (label, active) = help(&mut server, 15, 11);
+        let label = label.unwrap_or_default();
+        assert!(
+            label.contains("fn moved(self, dx: Int, dy: Int)"),
+            "{label}"
+        );
+        assert_eq!(active, Some(0));
+        // A built-in type's method.
+        let (label, active) = help(&mut server, 16, 14);
+        let label = label.unwrap_or_default();
+        assert!(label.contains("split(self"), "{label}");
+        assert_eq!(active, Some(0));
+        // Outside a call: nothing.
+        assert_eq!(
+            ask(&mut server, "textDocument/signatureHelp", &file, 12, 5),
+            Value::Null
+        );
     }
 }

@@ -81,6 +81,13 @@ Why text or a value could not be read. `path` says where in the value
 pub trait ToJson {
   fn to_json(self) -> Value
 
+  /// The value's JSON written after `out`, as `to_json` then written would
+  /// be, without a `Value` in between. `depth` is how far in it is, for the
+  /// indentation, or -1 to write without spaces. `derives` writes it for a
+  /// struct, and the numbers, strings, arrays and `Option`s of `std/json`
+  /// have their own; other types write `to_json`.
+  fn write_json(self, out: Bytes, depth: Int) -> Bytes = emit(out, self.to_json(), depth)
+
   /// The value as bytes sent as they are, not as JSON, where a type is that:
   /// `Bytes` is, as an endpoint's answer (std/http, SPEC §10.6). Every other
   /// type is `None`, and goes as JSON.
@@ -276,6 +283,40 @@ fn json.pretty[T: json.ToJson](x: T) -> String
 ```
 
 `x` as JSON text for people: one item per line, indented by two spaces.
+
+### open_write
+
+```ayu
+fn json.open_write(out: Bytes) -> Bytes
+```
+
+What the `write_json` that `derives` writes for a struct is made of: an
+object is opened, each field is written with its key, and it is closed,
+as `emit` writes an `Object`. Public for it, not for programs.
+
+### put_field
+
+```ayu
+fn json.put_field[T: json.ToJson](out: Bytes, key: String, x: T, depth: Int) -> Bytes
+```
+
+A field of the object `open_write` began, and its key.
+
+### put_unless_null
+
+```ayu
+fn json.put_unless_null(out: Bytes, key: String, v: json.Value, depth: Int) -> Bytes
+```
+
+A field left out when it is null.
+
+### close_write
+
+```ayu
+fn json.close_write(out: Bytes, depth: Int) -> Bytes
+```
+
+The end of the object `open_write` began.
 
 ### parse
 

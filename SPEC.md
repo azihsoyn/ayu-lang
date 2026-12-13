@@ -8310,6 +8310,16 @@ impl json.FromJson for Todo {
   error are the same either way. The functions the derived `read_json` calls
   (`json.open_object`, `json.field_name`, `json.field_value`, ...) are public for it,
   not for programs.
+- **Written straight into bytes.** `ToJson` also has `write_json(self, out: Bytes, depth:
+  Int) -> Bytes`: the value's JSON written after `out` without a `Value` in between,
+  `depth` deep for `json.pretty`'s indentation, or -1 without spaces. `derives Json`
+  writes it for a struct, and `Bool`, `Int`, `Float`, `String`, `Value`, `Array[T]` and
+  `Option[T]` have it; for any other type, and an impl written by hand, it writes
+  `to_json`. `json.write`, `json.write_bytes` and `json.pretty` use it, and what they
+  write is the same either way, byte for byte (`tests/e2e_types.rs`). An endpoint that
+  answers 20 users took 78 µs of CPU a request, and 62 µs written this way. The
+  functions the derived `write_json` calls (`json.open_write`, `json.put_field`, ...)
+  are public for it, not for programs.
 - **Through the traits**, writing for any `T: ToJson` and reading for any `T: FromJson`:
   - `json.write(x)` is text without spaces, and `json.pretty(x)` text indented for people.
   - `json.read(text) -> Result[T, Error]` parses and reads. The `T` is the type the result

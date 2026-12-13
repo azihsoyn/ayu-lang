@@ -8,7 +8,7 @@ usage:
   ayu build <program> [-o <out.wasm>] [--no-trace] [--verify]
                                                 (--verify: leave out the contract checks
                                                  that `ayu check --verify` proves)
-  ayu build <program> --target web [-o <dir>]  (a page: <dir>/index.html, ayu.js, the module)
+  ayu build <program> --target web [-o <dir>] [--debug]  (a page: <dir>/index.html, ayu.js, the module; --debug keeps the functions' names)
   ayu build <program> --exe [-o <file>] [--runner <ayu-runner or ayu binary>] [--debug | --release]
                                                 (one executable that runs `main`, compiled ahead
                                                  of time for the runner's platform; the runner
@@ -394,11 +394,12 @@ fn real_main() -> Result<()> {
             if runner.is_some() && !exe {
                 bail!("--runner goes with --exe\n{USAGE}");
             }
-            // The mode is the host's, not the module's: a `.wasm` or a page
-            // has none.
-            if debug.is_some() && !exe {
+            // The mode is the host's, not the module's: a `.wasm` has none. A
+            // page built for debugging keeps its functions' names, which only
+            // a browser's stack traces show.
+            if debug.is_some() && !exe && !web {
                 bail!(
-                    "--debug and --release go with --exe: the mode is the runner's, and a module runs in either\n{USAGE}"
+                    "--debug and --release go with --exe or --target web: the mode is the runner's, and a module runs in either\n{USAGE}"
                 );
             }
             let (input, rest) = rest.split_first().context(USAGE)?;
@@ -448,6 +449,11 @@ fn real_main() -> Result<()> {
                 let name = Path::new(input)
                     .file_stem()
                     .map_or("main".into(), |s| s.to_string_lossy().into_owned());
+                let wasm = if debug == Some(true) {
+                    wasm
+                } else {
+                    ayu::web::without_names(&wasm)
+                };
                 ayu::web::write(&output, &name, &wasm)
                     .with_context(|| format!("writing {}", output.display()))?;
                 eprintln!(

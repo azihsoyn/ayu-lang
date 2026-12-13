@@ -208,13 +208,15 @@ fn reads_within_the_length_are_not_checked() {
     // `either_length`, `given_short`), or a length not known (`filled_any`,
     // `pushed_in_loop`, `replaced_in_loop`, an array out of a pattern), or
     // none at all (`negative_fill`, `pop_empty` before its `push`).
+    // (`reads_any`, which only reads the array it borrows, is put in place
+    // of its calls, so its check is in `given_short`.)
     let expected = [
         "after_pop",
         "either_length",
         "filled_any",
+        "given_short",
         "negative_fill",
         "pushed_in_loop",
-        "reads_any",
         "replaced_in_loop",
         "set_past",
         "through_a_pattern",

@@ -6557,6 +6557,27 @@ impl Ctx<'_> {
         root(e).is_some_and(|v| !lets_go(then, v))
     }
 
+    /// Whether each argument of a call that is not a number can be lent to
+    /// the callee's body put in place of the call: a variable or a field of
+    /// one, which the other arguments leave alone.
+    fn lends_all(&self, args: &[TExpr]) -> bool {
+        fn lets_go(e: &TExpr, v: u32) -> bool {
+            let mut found = matches!(&e.kind,
+                TExprKind::Move(i) | TExprKind::SetLocal(i, _) if *i == v);
+            for_each_child_ref(e, &mut |c| found |= lets_go(c, v));
+            found
+        }
+        args.iter().enumerate().all(|(k, a)| {
+            let others =
+                |ok: &dyn Fn(&TExpr) -> bool| args.iter().enumerate().all(|(j, b)| j == k || ok(b));
+            match a.kind {
+                _ if !self.managed(a.ty) => true,
+                TExprKind::Move(v) => others(&|b| !lets_go(b, v)),
+                _ => self.lent(a) && others(&|b| self.kept_over(a, b)),
+            }
+        })
+    }
+
     /// Whether `e` can be lent to a closure's body put in place of its call:
     /// a variable, a field of one, or an element of an array one holds.
     fn lendable(&self, e: &TExpr) -> bool {
@@ -6930,11 +6951,22 @@ impl Ctx<'_> {
             // the arguments in locals, in place of the call. Wasmtime does
             // not inline calls within a module.
             TExprKind::Call(Callee::Func(g), args)
-                if !self.unboxed[*g] && self.inline_slots.contains_key(&(e as *const TExpr)) =>
+                if !self.unboxed[*g]
+                    && self.inline_slots.contains_key(&(e as *const TExpr))
+                    && self.lends_all(args) =>
             {
                 let base = self.inline_slots[&(e as *const TExpr)];
+                // An argument that is not a number, which the body only
+                // reads ([`inlinable`]), is lent where it is; one given
+                // away there (its variable's last use) is dropped after.
                 for a in args {
-                    self.expr(s, a);
+                    match a.kind {
+                        TExprKind::Move(v) if self.managed(a.ty) => {
+                            s.local_get(self.local(v));
+                        }
+                        _ if self.managed(a.ty) => self.lend(s, a),
+                        _ => self.expr(s, a),
+                    }
                 }
                 for k in (0..args.len() as u32).rev() {
                     s.local_set(base + k);
@@ -6951,7 +6983,7 @@ impl Ctx<'_> {
                     params: &callee.params,
                     locals: &callee.locals,
                     owners: &[],
-                    borrowed: &[],
+                    borrowed: &callee.borrowed,
                     reuse: None,
                     reuse_locals: &[],
                     school: None,
@@ -6968,6 +7000,26 @@ impl Ctx<'_> {
                 body.expr(s, &callee.body);
                 s.end();
                 self.labels.close(1);
+                // What it ensures, of the value it gave.
+                if let Some(r) = callee.result_local
+                    && !callee.ensures.is_empty()
+                {
+                    s.local_tee(body.local(r));
+                    for (site, cond) in &callee.ensures {
+                        body.check(s, *site, cond);
+                    }
+                }
+                // As a call drops them (see `call`), and empties the
+                // variable, which is dropped again otherwise on the way out.
+                for a in args {
+                    if let TExprKind::Move(v) = a.kind
+                        && self.managed(a.ty)
+                    {
+                        s.local_get(self.local(v));
+                        self.drop_value(s, a.ty);
+                        s.i32_const(0).local_set(self.local(v));
+                    }
+                }
             }
             TExprKind::Call(callee, args) => {
                 self.call(s, e, *callee, args);
@@ -12501,6 +12553,62 @@ fn inlinable(f: &TFunc, me: usize, results: bool) -> bool {
         }
         all
     }
+    // A body as [`numbers`] takes that also reads an `Array` or `Bytes`
+    // parameter it borrows: its length, and its elements that are numbers
+    // (`b.len()`, `b.at(i)`), and nothing else of it. The caller lends its
+    // argument where it is (see `Call`), so nothing is counted.
+    fn reads(e: &TExpr, lent: &[u32], size: &mut u32) -> bool {
+        if let TExprKind::ArrayOp(ArrayOp::Len | ArrayOp::Get(_), xs, _) = &e.kind
+            && matches!(xs[0].kind, TExprKind::Local(p) if lent.contains(&p))
+        {
+            *size += 1;
+            let number = [Types::INT, Types::FLOAT, Types::BOOL, Types::CHAR].contains(&e.ty);
+            return number && xs[1..].iter().all(|x| reads(x, lent, size));
+        }
+        *size += 1;
+        let number = [
+            Types::INT,
+            Types::FLOAT,
+            Types::FLOAT32,
+            Types::BOOL,
+            Types::CHAR,
+            Types::UNIT,
+            Types::NEVER,
+        ]
+        .contains(&e.ty);
+        let ok = number
+            && matches!(
+                e.kind,
+                TExprKind::Int(_)
+                    | TExprKind::Float(_)
+                    | TExprKind::Char(_)
+                    | TExprKind::Bool(_)
+                    | TExprKind::Unit
+                    | TExprKind::Local(_)
+                    | TExprKind::Move(_)
+                    | TExprKind::SetLocal(..)
+                    | TExprKind::Num(..)
+                    | TExprKind::Unary(..)
+                    | TExprKind::Binary(..)
+                    | TExprKind::If(..)
+                    | TExprKind::Block(..)
+                    | TExprKind::Return(Some(_))
+            );
+        let mut all = ok;
+        if ok {
+            for_each_child_ref(e, &mut |c| all &= reads(c, lent, size));
+        }
+        all
+    }
+    // Whether variable `v` is only a temporary of a read [`reads`] takes.
+    fn scratch(e: &TExpr, v: u32) -> bool {
+        let mut only = match &e.kind {
+            TExprKind::Local(i) | TExprKind::Move(i) | TExprKind::SetLocal(i, _) => *i != v,
+            _ => true,
+        };
+        for_each_child_ref(e, &mut |c| only &= scratch(c, v));
+        only
+    }
     let mut size = 0;
     let params = f.params.len() as u32;
     let mut whole = 0;
@@ -12534,6 +12642,33 @@ fn inlinable(f: &TFunc, me: usize, results: bool) -> bool {
         && f.params.iter().chain(&f.locals).all(|t| scalar(*t))
         && numbers(&f.body, me, &mut statements)
         && statements <= INLINE_BODY
+    {
+        return true;
+    }
+    // One that reads a borrowed `Array` or `Bytes` ([`reads`]), as
+    // `byte(b, i)` does, with what it `ensures` checked where it is put.
+    let lent: Vec<u32> = (0..params)
+        .filter(|&p| !scalar(f.params[p as usize]))
+        .collect();
+    let mut reading = 0;
+    if !results
+        && !lent.is_empty()
+        && !f.closure
+        && !f.export
+        && f.import.is_none()
+        && f.test.is_none()
+        && f.requires.is_empty()
+        && scalar(f.ret)
+        && lent
+            .iter()
+            .all(|&p| f.borrowed.get(p as usize) == Some(&true) && !moves(&f.body, p))
+        && f.locals.iter().enumerate().all(|(k, t)| {
+            // (A read's own temporaries hold the array it reads, lent.)
+            scalar(*t) || scratch(&f.body, params + k as u32)
+        })
+        && reads(&f.body, &lent, &mut reading)
+        && f.ensures.iter().all(|(_, c)| reads(c, &lent, &mut reading))
+        && reading <= INLINE_BODY
     {
         return true;
     }

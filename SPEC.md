@@ -6692,7 +6692,15 @@ OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318 ayu run app.ayu   # send to a 
   Results written that way, with `-1` for an error, took 3.5 ms for what `results` in
   `bench/` does with `Result` in 2.5 ms, which was expanded; now 2.8 ms. A function
   that calls itself stays a call: expanded into itself, `fib` only grew, and ran 12%
-  slower.
+  slower. Such a function of numbers may also read an `Array` or `Bytes` it borrows,
+  its length and its elements that are numbers, and `ensures` something of its result:
+  `byte(b, i) = if 0 <= i && i < b.len() { b.at(i) } else { -1 }`. The argument is lent
+  where it is (a variable or a field of one that the other arguments leave alone, or
+  one given away there, which is dropped after), so no reference is counted; what it
+  ensures is checked where the body is put, and an index past the end fails at its
+  own site with the same message (`tests/inline_lent.rs`). A loop that called such a
+  `byte` once a byte took 120 ms where the body written in place took 66 ms; expanded,
+  it takes the same.
 - *(later)* `trace "load users" { ... }` is an expression that opens a
   span around a block, with optional attributes. Very small functions can opt out with an
   attribute, and a lint rule suggests it when their spans dominate a profile.

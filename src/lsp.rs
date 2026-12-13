@@ -1698,6 +1698,7 @@ fn uri_of(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeSet;
 
     /// A directory of its own for a test, removed when the test ends.
     struct Scratch(PathBuf);
@@ -2925,5 +2926,112 @@ pub fn main() with Stdio {
         assert!(built_in.contains(&"print".to_string()), "{built_in:?}");
         let help = ask(&mut server, "textDocument/signatureHelp", &file, 5, 9);
         assert!(help.render().contains("print("), "{help:?}");
+    }
+
+    /// The words of `text` that look like Ayu words (lower-case letters).
+    fn lower_words(text: &str) -> BTreeSet<String> {
+        text.split(|c: char| !(c.is_ascii_lowercase() || c == '_'))
+            .filter(|w| !w.is_empty())
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// The text between `from` and the first `to` after it.
+    fn between<'a>(text: &'a str, from: &str, to: &str) -> &'a str {
+        let at = text.find(from).unwrap_or_else(|| panic!("no {from:?}")) + from.len();
+        let rest = &text[at..];
+        &rest[..rest
+            .find(to)
+            .unwrap_or_else(|| panic!("no {to:?} after {from:?}"))]
+    }
+
+    /// The editors' grammars colour exactly the compiler's words: every
+    /// reserved one (SPEC §3), and beside them only words that have a
+    /// meaning in their place. A word the language gains or drops fails
+    /// here until the editors follow.
+    #[test]
+    fn the_editors_know_the_compiler_s_words() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("editors");
+        let read = |p: &str| std::fs::read_to_string(root.join(p)).unwrap();
+        let reserved: BTreeSet<String> = crate::lexer::KEYWORDS
+            .iter()
+            .chain(crate::parser::RESERVED.iter())
+            .map(|w| w.to_string())
+            .collect();
+        let allowed: BTreeSet<String> = reserved
+            .iter()
+            .cloned()
+            .chain(crate::parser::CONTEXTUAL.iter().map(|w| w.to_string()))
+            .collect();
+        let built_in: BTreeSet<String> = crate::typeck::BUILT_IN_TYPES
+            .iter()
+            .map(|w| w.to_string())
+            .collect();
+
+        // Vim: its `syntax keyword` lines, types apart.
+        let vim = read("vim/syntax/ayu.vim");
+        let mut vim_words = BTreeSet::new();
+        let mut vim_types = BTreeSet::new();
+        for line in vim.lines() {
+            let mut parts = line.split_whitespace();
+            if (parts.next(), parts.next()) != (Some("syntax"), Some("keyword")) {
+                continue;
+            }
+            let group = parts.next().unwrap_or_default();
+            if group == "ayuTodo" {
+                continue;
+            }
+            let into = if group == "ayuBuiltinType" {
+                &mut vim_types
+            } else {
+                &mut vim_words
+            };
+            into.extend(parts.map(str::to_string));
+        }
+        // tree-sitter: the grammar's `_keyword` and `boolean`, and the
+        // highlights' keyword list, which must be the grammar's.
+        let grammar = read("tree-sitter-ayu/grammar.js");
+        let mut ts_words = lower_words(between(&grammar, "_keyword: (_) =>", "),"));
+        ts_words.remove("choice");
+        let ts_booleans = lower_words(between(&grammar, "boolean: (_) =>", ")"));
+        let highlights = read("tree-sitter-ayu/queries/highlights.scm");
+        let highlighted = lower_words(between(&highlights, "\n[\n", "] @keyword"));
+        assert_eq!(
+            highlighted, ts_words,
+            "highlights.scm's keywords are the grammar's"
+        );
+        ts_words.extend(ts_booleans.into_iter().filter(|w| w != "choice"));
+        // VS Code: the words of its `\b(...)\b` patterns.
+        let vscode = read("vscode/syntaxes/ayu.tmLanguage.json");
+        let mut vscode_words = BTreeSet::new();
+        for (at, _) in vscode.match_indices("\\\\b(") {
+            let inside = between(&vscode[at..], "\\\\b(", ")");
+            if inside
+                .split('|')
+                .all(|w| !w.is_empty() && w.chars().all(|c| c.is_ascii_lowercase()))
+            {
+                vscode_words.extend(inside.split('|').map(str::to_string));
+            }
+        }
+        vscode_words.extend(lower_words(between(&vscode, "\"\\\\bself", "\\\\b\"")));
+
+        for (editor, words) in [
+            ("vim", &vim_words),
+            ("tree-sitter", &ts_words),
+            ("vscode", &vscode_words),
+        ] {
+            let missing: Vec<_> = reserved.difference(words).collect();
+            assert!(missing.is_empty(), "{editor} does not colour {missing:?}");
+            let unknown: Vec<_> = words.difference(&allowed).collect();
+            assert!(
+                unknown.is_empty(),
+                "{editor} colours {unknown:?}, which the compiler does not keep"
+            );
+        }
+        let missing: Vec<_> = built_in.difference(&vim_types).collect();
+        assert!(
+            missing.is_empty(),
+            "vim does not colour the types {missing:?}"
+        );
     }
 }

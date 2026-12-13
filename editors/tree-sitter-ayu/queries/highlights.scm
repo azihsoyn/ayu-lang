@@ -37,6 +37,6 @@
 ((string) . (identifier) @keyword
   (#eq? @keyword "as"))
 ((identifier) @keyword . [(type_identifier) (brackets)]
-  (#any-of? @keyword "derives" "type"))
+  (#eq? @keyword "derives"))
 ((identifier) @variable.builtin
   (#eq? @variable.builtin "self"))

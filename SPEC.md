@@ -6591,6 +6591,13 @@ front end, so it reports the same errors as `check` and the same findings as `li
   found like any others, and a variable it captures leads to the declaration outside.
 - **Symbols** of a file and of the program: functions, methods, tests, structs, enums
   and their variants, traits and capabilities.
+- **Completion**, from the last text of the program that checked (what is being written
+  seldom does): after `x.` the fields and methods of `x`'s type, the public functions
+  and types of the package imported as `x`, or the variants and associated functions of
+  the type `X`; after `with`, the capabilities; elsewhere the locals declared above,
+  nearest first, the program's functions and types, and the keywords. A function that
+  needs a capability the enclosing function does not have is not offered: it could not
+  be called there.
 
 A file open in the editor is checked as the editor holds it, saved or not, and the other
 files of its program as they are on disk. Changes that come while a check runs are
@@ -6601,8 +6608,8 @@ Not yet:
 
 - quick fixes taken from the `fixes` of `lint --json` (§12), rename, and formatting via
   `fmt` *(later)*
-- completion that respects capabilities: only functions callable under the current
-  `with` clause are offered *(later)*
+- completion of the methods of built-in types (`s.split`) and of the prelude's
+  functions *(later)*
 - the type of any expression on hover *(later)*
 - typed holes (§7.3): hovering `?name` shows the expected type, the allowed effects and
   the bindings in scope, and a code action asks `fill` to fill it in *(later)*
@@ -12246,9 +12253,9 @@ shows what makes the language different. The features are then deepened afterwar
    effects.
 11. **Interop stage 2.** Relocatable objects, linking with `wasm-ld`, and `bindgen`.
 12. **Language server.** `ayu lsp` (§12.6).
-    - done: diagnostics (of unsaved text too), definitions, references, hover, symbols;
-      a Claude Code plugin
-    - remaining: quick fixes, rename, formatting, completion
+    - done: diagnostics (of unsaved text too), definitions, references, hover, symbols,
+      completion; a Claude Code plugin
+    - remaining: quick fixes, rename, formatting, completion of built-in methods
 13. **The browser**:
      - done: a JS host for the imports, `ayu build --target web` (§10.4); `ayu build --exe`,
        one executable for servers and containers (§12.9);

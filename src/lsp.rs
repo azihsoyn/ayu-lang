@@ -6,12 +6,15 @@
 //!   compiler's error, or the linter's findings when there is none;
 //! - where a name is defined, and where it is used;
 //! - what a function's signature is, with its capabilities and contracts;
-//! - the items of a file, and of the program it belongs to.
+//! - the items of a file, and of the program it belongs to;
+//! - what may be written where the cursor is (`complete`).
 //!
 //! A file open in the editor is checked as the editor holds it, saved or
 //! not (`crate::sources`); the other files of its program as they are on
 //! disk. Changes that come faster than a check are checked once, at the
 //! last of them.
+
+mod complete;
 
 use std::collections::HashSet;
 use std::io::{BufRead, Write};
@@ -132,6 +135,9 @@ struct Server {
     /// Bumped by every change to a file: an analysis is of one generation.
     generation: u64,
     cached: Option<(u64, Analysis)>,
+    /// The last analysis whose program checked, when the cached one's did
+    /// not: what is being written seldom checks, and completion needs types.
+    good: Option<Analysis>,
     /// The files diagnostics were last sent for, to clear them later.
     reported: HashSet<PathBuf>,
 }
@@ -193,6 +199,7 @@ impl Server {
             "textDocument/hover" => reply(self.hover(&params)),
             "textDocument/documentSymbol" => reply(self.document_symbols(&params)),
             "workspace/symbol" => reply(self.workspace_symbols(&params)),
+            "textDocument/completion" => reply(self.completion(&params)),
             _ => match id {
                 // A request this server does not answer; a notification is ignored.
                 Some(id) => vec![
@@ -232,6 +239,13 @@ impl Server {
                     crate::package::load(&target, &mut tree_files).ok(),
                 )
             };
+            // The last that checked is kept while the program does not.
+            if let Some((_, old)) = self.cached.take()
+                && old.program.is_ok()
+                && old.target == target
+            {
+                self.good = Some(old);
+            }
             self.cached = Some((
                 self.generation,
                 Analysis {
@@ -327,6 +341,34 @@ impl Server {
                 .render()
             })
             .collect()
+    }
+
+    /// The analysis of the program `path` is in that checked last: the
+    /// current one, or else the last that did.
+    fn typed(&mut self, path: &Path) -> Option<&Analysis> {
+        let target = self.analysis(path).target.clone();
+        match &self.cached {
+            Some((_, a)) if a.program.is_ok() => Some(a),
+            _ => self.good.as_ref().filter(|a| a.target == target),
+        }
+    }
+
+    /// What may be written at the position.
+    fn completion(&mut self, params: &Value) -> Value {
+        let Some((path, line, col)) = position(params) else {
+            return Value::Null;
+        };
+        let source = crate::sources::read(&path).unwrap_or_default();
+        let typed = self.typed(&path);
+        let file = typed.and_then(|a| a.file_index(&path));
+        let found = complete::candidates(typed, file, &source, line, col);
+        Value::Arr(
+            found
+                .iter()
+                .enumerate()
+                .map(|(rank, c)| c.to_value(rank))
+                .collect(),
+        )
     }
 
     /// The definitions the name at the position stands for.
@@ -1024,6 +1066,10 @@ fn capabilities() -> Value {
                 ("hoverProvider", Value::Bool(true)),
                 ("documentSymbolProvider", Value::Bool(true)),
                 ("workspaceSymbolProvider", Value::Bool(true)),
+                (
+                    "completionProvider",
+                    obj(vec![("triggerCharacters", Value::Arr(vec![text(".")]))]),
+                ),
             ]),
         ),
         (
@@ -1885,5 +1931,85 @@ pub fn main() with Stdio {
         );
         let last = output.rsplit("Content-Length").next().unwrap();
         assert!(last.contains("\"line\":2"), "{last}");
+    }
+
+    /// The labels completion offers at a position, in its order.
+    fn offered(server: &mut Server, path: &Path, line: usize, col: usize) -> Vec<String> {
+        let Value::Arr(list) = ask(server, "textDocument/completion", path, line, col) else {
+            panic!("not a list");
+        };
+        list.iter()
+            .map(|c| c.get("label").unwrap().as_str().unwrap().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn completion_offers_what_fits_where_the_cursor_is() {
+        let dir = Scratch::new("complete");
+        let good = "import \"std/http\"
+
+struct Point {
+  x: Int,
+  y: Int,
+}
+
+impl Point {
+  fn norm(self) -> Int = self.x * self.x + self.y * self.y
+  fn origin() -> Point = Point { x: 0, y: 0 }
+}
+
+fn read_it() -> Int with Fs = 1
+
+fn rows() -> Int = 2
+
+pub fn main() with Stdio {
+  let p = Point { x: 1, y: 2 }
+  let total = rows()
+  print(p.norm() + total + http.empty(200).status)
+}
+";
+        let file = dir.write("main.ayu", good);
+        let mut server = Server::default();
+        let opened = send(&mut server, &with_text("textDocument/didOpen", &file, good));
+        // It checks: the linter's warnings, no error.
+        let found = published(&opened, &file).unwrap();
+        assert!(
+            found.iter().all(|d| d.split(' ').nth(1) == Some("2")),
+            "{found:?}"
+        );
+        // Lines being written, which do not check: what is known comes from
+        // the text that did.
+        let lines = ["  p.", "  r", "  http.no", "  Point.", "fn f() with Net, "];
+        let editing = good.replacen("  print(", &format!("{}\n  print(", lines.join("\n")), 1);
+        send(
+            &mut server,
+            &with_text("textDocument/didChange", &file, &editing),
+        );
+        let at = |n: usize| 20 + n;
+        // A value: its fields and its methods that take `self`.
+        assert_eq!(offered(&mut server, &file, at(0), 5), ["x", "y", "norm"]);
+        // Locals, nearest first, then functions and keywords. `read_it`
+        // needs `Fs`, which `main` does not have.
+        assert_eq!(
+            offered(&mut server, &file, at(1), 4),
+            ["rows", "return", "requires"]
+        );
+        let near = offered(&mut server, &file, at(1), 3);
+        assert_eq!(&near[..3], ["total", "p", "rows"], "{near:?}");
+        // A package: its public functions, not its private ones.
+        assert_eq!(offered(&mut server, &file, at(2), 10), Vec::<String>::new());
+        let http = offered(&mut server, &file, at(2), 8);
+        assert!(
+            http.contains(&"empty".to_string()) && !http.contains(&"no_route".to_string()),
+            "{http:?}"
+        );
+        // A type: its associated functions.
+        assert_eq!(offered(&mut server, &file, at(3), 9), ["origin"]);
+        // A `with` list: the capabilities.
+        let caps = offered(&mut server, &file, at(4), 18);
+        assert!(
+            caps.contains(&"Net".to_string()) && caps.contains(&"Fs".to_string()),
+            "{caps:?}"
+        );
     }
 }

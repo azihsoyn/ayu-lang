@@ -251,6 +251,18 @@ fn items(program: &TProgram, here: Option<usize>, out: &mut Vec<Candidate>) {
         }
         out.push(Candidate::new(&sig.name, FUNCTION, &sig.signature));
     }
+    // The prelude's, after the program's own, and those the compiler
+    // builds in (`print`, `assert`).
+    for sig in &program.prelude_functions {
+        if callable(program, here, sig.effects) {
+            out.push(Candidate::new(&sig.name, FUNCTION, &sig.signature));
+        }
+    }
+    for f in crate::typeck::builtin_functions() {
+        if callable(program, here, f.effects) {
+            out.push(Candidate::new(&f.name, FUNCTION, &f.call));
+        }
+    }
     for adt in &program.adts {
         let name = last_part(&adt.name);
         if adt.name.contains('/') || !name.starts_with(|c: char| c.is_ascii_uppercase()) {

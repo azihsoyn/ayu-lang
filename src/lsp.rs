@@ -2395,12 +2395,14 @@ pub fn main() with Stdio {
         let at = |n: usize| 20 + n;
         // A value: its fields and its methods that take `self`.
         assert_eq!(offered(&mut server, &file, at(0), 5), ["x", "y", "norm"]);
-        // Locals, nearest first, then functions and keywords. `read_it`
-        // needs `Fs`, which `main` does not have.
-        assert_eq!(
-            offered(&mut server, &file, at(1), 4),
-            ["rows", "return", "requires"]
-        );
+        // Locals, nearest first, then the program's functions, the
+        // prelude's, and keywords. `read_it` needs `Fs`, which `main` does
+        // not have.
+        let r = offered(&mut server, &file, at(1), 4);
+        assert_eq!(r.first().map(String::as_str), Some("rows"), "{r:?}");
+        assert!(r.contains(&"read_line".to_string()), "{r:?}");
+        assert_eq!(&r[r.len() - 2..], ["return", "requires"], "{r:?}");
+        assert!(!r.contains(&"read_it".to_string()), "{r:?}");
         let near = offered(&mut server, &file, at(1), 3);
         assert_eq!(&near[..3], ["total", "p", "rows"], "{near:?}");
         // A package: its public functions, not its private ones.
@@ -2897,5 +2899,31 @@ pub fn main() with Stdio {
         // the next diagnostics.
         server.generation += 1;
         assert!(actions(&mut server).is_empty());
+    }
+
+    #[test]
+    fn completion_and_signature_help_know_the_prelude_functions() {
+        let dir = Scratch::new("complete-prelude");
+        let good = "pub fn main() with Stdio {\n  print(1)\n}\n";
+        let file = dir.write("main.ayu", good);
+        let mut server = Server::default();
+        send(&mut server, &with_text("textDocument/didOpen", &file, good));
+        let editing = good.replacen("  print(", "  read_\n  log_info(\n  pr\n  print(", 1);
+        send(
+            &mut server,
+            &with_text("textDocument/didChange", &file, &editing),
+        );
+        // `read_line` needs only `Stdio`; `read_file` needs `Fs`, which
+        // `main` does not have.
+        let read = offered(&mut server, &file, 2, 8);
+        assert!(read.contains(&"read_line".to_string()), "{read:?}");
+        assert!(!read.contains(&"read_file".to_string()), "{read:?}");
+        let help = ask(&mut server, "textDocument/signatureHelp", &file, 3, 12);
+        assert!(help.render().contains("log_info("), "{help:?}");
+        // Those the compiler builds in.
+        let built_in = offered(&mut server, &file, 4, 5);
+        assert!(built_in.contains(&"print".to_string()), "{built_in:?}");
+        let help = ask(&mut server, "textDocument/signatureHelp", &file, 5, 9);
+        assert!(help.render().contains("print("), "{help:?}");
     }
 }

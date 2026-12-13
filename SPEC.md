@@ -749,7 +749,11 @@ compiler does not implement itself is the prelude function `<type>_<method>`: `x
 on a `List` calls `list_m(xs, args)`, and `s.m(args)` on a `String` calls `string_m(s,
 args)` (likewise `int_`, `float_`, `char_`, `array_` and `bytes_`). The prelude's helpers
 that are not methods have other names, and an error for a method that does not exist lists
-the type's methods from both sources. So far: `xs.len()`, `reverse()`, `get(i) ->
+the type's methods from both sources. As in any package, only the prelude's functions with
+`pub` are a program's to call, as functions or as methods; the others are its own
+(`libm_high`, `mag_add`), and calling one is an error that says so. Some of the `pub`
+ones are there for the standard packages (`decimal_value`, `filled_array`), which are
+outside the prelude like any program. So far: `xs.len()`, `reverse()`, `get(i) ->
 Option[T]`, `find(f) -> Option[T]`, `all(f)` and `any(f)` (`all` is true of an empty list, `any` false), `contains(x)` (when `T` is `Eq`), `append(x)`, `map(f)`, `filter(f)`, `fold(init, f)`, `join(sep)` (on `List[String]`), `zip(ys)` and
 `enumerate()`; and `s.split(sep)`, an `Array[String]`. The functions use loops, not recursion, so long lists do not overflow the
 stack. Other functions of the prelude include `Map`, `BigInt`, `Decimal` and

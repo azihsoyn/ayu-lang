@@ -536,7 +536,7 @@ fn libm_rem_pio2_large(x: Array[Float], e0: Int, nx: Int) -> LibmRemPio2 {
 // ---- sin.c, cos.c, tan.c
 
 // The sine of `x` radians.
-fn float_sin(x: Float) -> Float {
+pub fn float_sin(x: Float) -> Float {
   let ix = libm_high(x).bit_and(2147483647)
   // |x| ~< pi/4
   if ix <= 1072243195 {
@@ -565,7 +565,7 @@ fn float_sin(x: Float) -> Float {
 }
 
 // The cosine of `x` radians.
-fn float_cos(x: Float) -> Float {
+pub fn float_cos(x: Float) -> Float {
   let ix = libm_high(x).bit_and(2147483647)
   // |x| ~< pi/4
   if ix <= 1072243195 {
@@ -594,7 +594,7 @@ fn float_cos(x: Float) -> Float {
 }
 
 // The tangent of `x` radians.
-fn float_tan(x: Float) -> Float {
+pub fn float_tan(x: Float) -> Float {
   let ix = libm_high(x).bit_and(2147483647)
   // |x| ~< pi/4
   if ix <= 1072243195 {
@@ -633,7 +633,7 @@ fn libm_asin_r(z: Float) -> Float {
 }
 
 // The arcsine of `x`, in radians: NaN outside [-1, 1].
-fn float_asin(x: Float) -> Float {
+pub fn float_asin(x: Float) -> Float {
   let pio2_hi = 1.57079632679489655800e+00 // 0x3FF921FB, 0x54442D18
   let pio2_lo = 6.12323399573676603587e-17 // 0x3C91A626, 0x33145C07
   let hx = libm_high(x)
@@ -671,7 +671,7 @@ fn float_asin(x: Float) -> Float {
 }
 
 // The arccosine of `x`, in radians: NaN outside [-1, 1].
-fn float_acos(x: Float) -> Float {
+pub fn float_acos(x: Float) -> Float {
   let pio2_hi = 1.57079632679489655800e+00 // 0x3FF921FB, 0x54442D18
   let pio2_lo = 6.12323399573676603587e-17 // 0x3C91A626, 0x33145C07
   let hx = libm_high(x)
@@ -712,7 +712,7 @@ fn float_acos(x: Float) -> Float {
 // ---- atan.c, atan2.c
 
 // The arctangent of `x`, in radians.
-fn float_atan(x0: Float) -> Float {
+pub fn float_atan(x0: Float) -> Float {
   // atanhi[id] and atanlo[id]: atan(0.5), atan(1.0), atan(1.5), atan(inf)
   let atanhi = "3fddac670561bb4f3fe921fb54442d183fef730bd281f69b3ff921fb54442d18"
   let atanlo = "3c7a2b7f222f65e23c81a62633145c073c7007887af0cbbd3c91a62633145c07"
@@ -785,7 +785,7 @@ fn float_atan(x0: Float) -> Float {
 
 // The angle of the point (x, y) from the x axis, in radians in [-pi, pi]:
 // `y.atan2(x)`, as C's atan2(y, x) and Go's math.Atan2(y, x).
-fn float_atan2(y: Float, x: Float) -> Float {
+pub fn float_atan2(y: Float, x: Float) -> Float {
   let pi = 3.1415926535897931160E+00    // 0x400921FB, 0x54442D18
   let pi_lo = 1.2246467991473531772E-16 // 0x3CA1A626, 0x33145C07
   if x != x || y != y {
@@ -898,7 +898,7 @@ fn libm_exp_special(tmp: Float, sbits: Int, ki: Int) -> Float {
 }
 
 // e to the power `x`.
-fn float_exp(x: Float) -> Float {
+pub fn float_exp(x: Float) -> Float {
   let inv_ln2_n = 184.6649652337873          // 0x1.71547652b82fep0 * N
   let neg_ln2_hi_n = -0.005415212348111709   // -0x1.62e42fefa0000p-8
   let neg_ln2_lo_n = -1.2864023111638346e-14 // -0x1.cf79abc9e3b3ap-47
@@ -966,7 +966,7 @@ fn libm_log_tab2() -> String =
   "3fe61000014fb66b3c7e026c91425b3c3fe63000034db4953c8dbfea48005d413fe650000d94d4783c8e7fa786d6a5b73fe67000074e6fad3c61fcea6b54254c3fe68ffffedf0faebc7c7e274c590efd3fe6b0000763c5bcbc8ac16848dcda013fe6d0001e5cc1f63c833f1c9d4993113fe6efffeb05f63ebc7e80041ae22d533fe710000e8697803c7bff66710979523fe72ffffc67e9123c8c00e226bd87243fe74fffdf81116abc6e02916ef101d23fe770000f679c90bc67fc71cd549c743fe78ffffa7ec8353c81bec19ef504833fe7affffe20c2e6bc707e1729cc64653fe7cfffed3fc900bc808072087b8b1c3fe7efffe9261a763c8dc0286d9df9ae3fe81000049ca3e83c897fd251e54c333fe8300017932c8fbc8afee9b630f3813fe850000633739c3c89bfbf6b6535bc3fe87000204289c6bc8bbf65f3117b753fe88fffebf57904bc89006ea23dcb573fe8b00022bc04dfbc7d00df38e04b0a3fe8cfffe50c1b8abc88007146ff9f053fe8effffc918e433c83817bd07a70383fe910001efa5fc73c893e9176dfb4033fe9300013467bb93c7f804e4b9802763fe94fffe6ee076fbc8f7ef0d9ff622e3fe96fffde3c12d1bc7082aa962638ba3fe98ffff4458a0dbc87801b9164a8ef3fe9afffdd982e3ebc8740e08a5a93373fe9cfffed49fb663c3fce08c19be0003fe9f00020f19c51bc8a3faa27885b0a3fea10001145b0063c74ff489958da563fea300007bbf6fa3c8cbeab8a2b6d183fea500010971d793c88fecadd7879303fea70001df52e48bc8f41763dd8abdb3fea90001c593352bc8ebf0284c276123feab0002a4f3e4bbc69fd043cff3f5f3feacfffd7ae1ed1bc823ee7129070b43feaefffee5104783c6a063ee00edea33feb0fffdb650d5b3c5a06c8381f0ab93feb2ffffeaaca57bc79011e74233c1d3feb4fffd995badcbc79ff1068862a9f3feb7000249e659c3c8aff45d0864f3e3feb8ffff98716403c7cfe7796c2c3f93febafffd204cb4fbc63ff27eef22bc43febcfffd2415c45bc6cffb7ee3bea213febeffff86309dfbc814103972e0b5c3fec0fffe1b576533c8bc16494b76a193fec2ffff1fa57e3bc64feef8d30c6ed3fec4fffdcbfe424bc843f68bcec47753fec6fffed54b9f73c847ea3f053e0ec3fec8fffeb998fd53c7383068df992f13fecb0002125219abc68fd8e64180e043feccfffdd94469c3c8e7ebe1cc7ea723fecefffeafdc4763c8ebe39ad9f88fe3fed1000169af82b3c757d91a8b95a713fed30000d0ff71d3c89c1906970c7da3fed4fffea790fc4bc580e37c558fe0c3fed70002edc87e5bc7f80d64dc10f443fed900021dc82aabc747c8f94fd5c5c3fedafffd86b02833c8c7f1dc521617e3fedd000296c47393c88019eb2ffb1533fedefffe54490f53c6e00d2c652cc893fee0fffcdabf694bc7f8340202d69d23fee2fffdb52c8dd3c7b00c1ca1b08643fee4ffff24216ef3c72ffa8b094ab513fee6fffe88a5e11bc57f673b1efbe593fee9000119eff0dbc84808d5e0bc8013feeafffdfa517443c780006d54320b53feed0001a127fa1bc5002f860565c923feef00007babcc4bc8540445d35e6113fef0ffff57a8d02bc4ffb3139ef91053fef30001ee58ac73c8a81acf27311553fef4ffff58234943c8a3f41d4d7c7433fef6ffffca94c6bbc6202f41c9878753fef8fffe1f9c4413c777dd1f477e74b3fefafffd2e0e37ebc6f01199a7ca3313fefd0001c77e49e3c7181ee4bceacb13fefeffff7e0c331bc6e05370170875a3ff00ffff465606ebc8a7ead491c0ada3ff02ffff3867a58bc977f69c3fcb2e03ff04ffffdfc0d173c97bffe34cb945b3ff0700003cd4d823c820083c0e456cb3ff08ffff9f2cbe8bc6dffdfbe37751a3ff0b000010cda65bc913f7faee626eb3ff0d00001a4d3383c807dfa79489ff73ff0effffadafdfdbc77040570d66bc03ff110000bbafd963c8e80d4846d0b623ff12ffffae5f45d3c9dbffa64fd36ef3ff150000dd59ad93c9a0077701250ae3ff170000f21559a3c8dfdf9e2e3deee3ff18ffffc2754263c910030dc3b72733ff1b000123d3c593c997f79800301883ff1cffff8299eb7bc65f932ab9f8c673ff1effff48ad4003c937fbf9da75beb3ff210000c8b86a43c9f806b91fd5b223ff23000038543033c93ffc2eb9fbf333ff24fffffbcf6843c7601e77e2e2e723ff26ffff52921d93c7ffcbb767f0c613ff2900014933a3cbc7202ca3c02412b3ff2b00014556313bc92808233f21f023ff2cfffebfe523bbc88ff7e384fdcf23ff2f0000bb8ad96bc85ff51503041c53ff30ffffb7ae2afbc810071885e289d3ff32ffffeac5f7fbc91ff5d3fb7b7153ff350000ca667563c957f82228b82bd3ff3700011fbf7213c8000bac40dd5cc3ff38ffff9592fb9bc943f9d2db2a7513ff3b00004ddd2423c857f6b707638e13ff3cffff5b2c9573c7a023a10bf12313ff3efffeab0b4183c987f6d66b152b03ff410001532aff43c67f8375f1985243ff4300017478b293c8301e672dc51433ff44fffe795b4633c89ff69b8b2895a3ff46fffe80475e0bc95c0b19bc2f2543ff48fffef6fc1e73c9b4009f23a2a723ff4afffe5bea704bc94ffb7bf0d7d453ff4d000171027debc99c06471dc6a3d3ff4f0000ff03ee23c977f890b85531c3ff5100012dc4bd13c6004657166a4363ff530001605277abc96bfcece2332093ff54fffecdb704cbc8902720505a1d73ff56fffef5f54a93c9bbfe60ec964123ff5900017e610123c887ec581afef903ff5b00003c93e92bc9f41080abf0cc03ff5d0001d4919bcbc98812afb2547293ff5efffe7b87a89bc947eb780ed6904"
 
 // The natural logarithm of `x`: -inf at 0, NaN below.
-fn float_ln(x: Float) -> Float {
+pub fn float_ln(x: Float) -> Float {
   let ln2hi = 0.6931471805598903    // 0x1.62e42fefa3800p-1
   let ln2lo = 5.497923018708371e-14 // 0x1.ef35793c76730p-45
   var ix = x.raw_bits()
@@ -1055,7 +1055,7 @@ fn float_ln(x: Float) -> Float {
 // ---- log10.c (fdlibm)
 
 // The base-10 logarithm of `x`: -inf at 0, NaN below.
-fn float_log10(x0: Float) -> Float {
+pub fn float_log10(x0: Float) -> Float {
   let ivln10hi = 4.34294481878168880939e-01  // 0x3fdbcb7b, 0x15200000
   let ivln10lo = 2.50829467116452752298e-11  // 0x3dbb9438, 0xca9aadd5
   let log10_2hi = 3.01029995663611771306e-01 // 0x3FD34413, 0x509F6000
@@ -1131,7 +1131,7 @@ fn libm_log2_tab2() -> String =
   "3fe6200012b90a8e3c8904ab0644b6053fe66000045734a63c61ff9bea62f7a93fe69fffc325f2c53c827ecfcb3c90ba3fe6e00038b95a043c88ff88567393263fe71fffe09994e33c8afd40275f82b13fe7600015590e10bc72fd75b42383413fe7a00012655bd53c7808e67c242b763fe7e0003259e9a6bc6208e426f622b73fe81fffedb4b2d2bc8402461ea5c92f3fe860002dfafcc33c6df7f4a2f29a1f3fe89ffff78c6b50bc8e0453094995fd3fe8e00039671566bc8a04f3bec77b453fe91fffe2bf1745bc77fa34400e203c3fe95fffcc5c9fd1bc76ff8005a0695d3fe9a0003bba47673c70f8c4c4ec7e033fe9dfffe7b92da53c8e7fd9478c46023fea1fffd72efdafbc6a0c554dcdae7e3fea5fffde04ff953c867da98ce9b26b3fea9fffca5e8d2bbc8284c9b54c13de3feadfffddad03ea3c5812c8ea602e3c3feb1ffff10d3d4dbc8efaddad27789c3feb5fffce21165a3c53cb1719c612373feb9fffd950e6743c73f7d94194ce003febe000139ca8af3c750ac4215d9bc03fec20005b46df993c6beea653e9c1c93fec600040b9f7aebc7c079f274a70d63feca0006255fd8abc7a0b4076e84c1f3fecdfffd94c095d3c88f933f99ab5d73fed1ffff975d6cfbc582c08665fe1be3fed5fffa2561c93bc7b04289bd295f33fed9fff9d228b0c3c870251340fa2363fede00065bc7e16bc75011e16a4d80c3fee200002f647913c89802f09ef62e03fee600057d7a6d8bc7e0b75580cf7fa3feea00027edc00cbc8c8483094598113feee0006cf5cb7cbc8f8027951576f43fef2000782b7dccbc8f81d97274538f3fef6000260c450abc4071002727ffdc3fef9fffe88cd533bc581bdce1fda8b03fefdfffd50f86893c87f91acb918e6e3ff02000042923673c9b7ff3653246813ff05fffe3e3d6683c86fa08ddae957b3ff0a0000a85a757bc57e2de80d3fb913ff0e0001a5f3fccbc91823305c5f0143ff11ffff8afbaf5bc8bfabb6680bac23ff15fffe54d91adbc9d7f121737e7ef3ff1a00011ac36e13c9c000a0516f5ff3ff1e00019c84248bc9082fbe4da5da03ff220000ffe5e6ebc88fdd04c9cfb433ff26000269fd8913c8cfe2a7994d1823ff2a00029a6e6dabc700273715e8bc53ff2dfffe0293e393c9b7c39dab2a6f93ff31ffff7dcf0823c7df1336edc52543ff35ffff05a8b60bc9e03564ccd31eb3ff3a0002e0eaecc3c75f0e74bd3a4773ff3e000043bb2363c9c7dcb149d88333ff4200002d187ff3c7e08afcf2d3d283ff460000d387cb13c820837856599a63ff4a00004569f89bc89fa5c904fbcd23ff4e000043543f3bc781125ed1753293ff51fffcc027f0f3c9883d8847754dc3ff55ffffd87b36fbc8709e731d028073ff59ffff21df7ba3c87f79f68727b023ff5dfffebfc3481bc9180902e30e93e"
 
 // The base-2 logarithm of `x`: -inf at 0, NaN below.
-fn float_log2(x: Float) -> Float {
+pub fn float_log2(x: Float) -> Float {
   let invln2hi = 1.4426950407214463     // 0x1.7154765200000p+0
   let invln2lo = 1.6751713164886512e-10 // 0x1.705fc2eefa200p-33
   var ix = x.raw_bits()
@@ -1394,7 +1394,7 @@ fn libm_zeroinfnan(i: Int) -> Bool =
 
 // `x` to the power `y`, as C's pow: `(-8.0).pow(1.0 / 3.0)` is NaN, and
 // `x.pow(0.0)` is 1.0 even for NaN.
-fn float_pow(x: Float, y: Float) -> Float {
+pub fn float_pow(x: Float, y: Float) -> Float {
   let one = 4607182418800017408 // asuint64(1.0)
   var sign_bias = 0
   var ix = x.raw_bits()
@@ -1479,7 +1479,7 @@ fn float_pow(x: Float, y: Float) -> Float {
 
 // The remainder of `x / y` that has the sign of `x`, as C's fmod and Go's
 // math.Mod: `(-7.0).rem(2.0)` is -1.0, and `x.rem(0.0)` is NaN.
-fn float_rem(x: Float, y: Float) -> Float {
+pub fn float_rem(x: Float, y: Float) -> Float {
   var uxi = x.raw_bits()
   var uyi = y.raw_bits()
   var ex = uxi.shift_right_unsigned(52).bit_and(2047)

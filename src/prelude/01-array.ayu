@@ -7,26 +7,26 @@
 /// only reference to the old one, they change it in place instead of copying.
 
 // The element at `i`, or `None` outside the array.
-fn array_get[T](a: Array[T], i: Int) -> Option[T]
+pub fn array_get[T](a: Array[T], i: Int) -> Option[T]
   ensures match result {
     Some(_) => 0 <= i && i < a.len(),
     None => i < 0 || i >= a.len(),
   }
   = if i >= 0 && i < a.len() { Some(a.raw_get(i)) } else { None }
 
-fn array_last[T](a: Array[T]) -> Option[T] = a.get(a.len() - 1)
+pub fn array_last[T](a: Array[T]) -> Option[T] = a.get(a.len() - 1)
 
-fn array_is_empty[T](a: Array[T]) -> Bool = a.len() == 0
+pub fn array_is_empty[T](a: Array[T]) -> Bool = a.len() == 0
 
 // `Array.filled(n, x)`: `n` copies of `x`.
-fn filled_array[T](n: Int, x: T) -> Array[T]
+pub fn filled_array[T](n: Int, x: T) -> Array[T]
   ensures result.len() == if n > 0 { n } else { 0 }
 {
   let out: Array[T] = Array.with_capacity(n)
   out.raw_fill(n, x)
 }
 
-fn array_map[T, U, e](a: Array[T], f: fn(T) -> U with e) -> Array[U] with e
+pub fn array_map[T, U, e](a: Array[T], f: fn(T) -> U with e) -> Array[U] with e
   ensures result.len() == a.len()
 {
   var out: Array[U] = Array.with_capacity(a.len())
@@ -38,7 +38,7 @@ fn array_map[T, U, e](a: Array[T], f: fn(T) -> U with e) -> Array[U] with e
   out
 }
 
-fn array_fold[T, A, e](a: Array[T], init: A, f: fn(A, T) -> A with e) -> A with e {
+pub fn array_fold[T, A, e](a: Array[T], init: A, f: fn(A, T) -> A with e) -> A with e {
   var acc = init
   var i = 0
   while i < a.len() {
@@ -49,7 +49,7 @@ fn array_fold[T, A, e](a: Array[T], init: A, f: fn(A, T) -> A with e) -> A with 
 }
 
 // The elements `keep` is true of, in order.
-fn array_filter[T, e](a: Array[T], keep: fn(T) -> Bool with e) -> Array[T] with e
+pub fn array_filter[T, e](a: Array[T], keep: fn(T) -> Bool with e) -> Array[T] with e
   ensures result.len() <= a.len()
 {
   var out: Array[T] = Array.new()
@@ -66,7 +66,7 @@ fn array_filter[T, e](a: Array[T], keep: fn(T) -> Bool with e) -> Array[T] with 
 
 // The first `n` elements, in order: all of them when there are fewer, none
 // when `n` is 0 or less.
-fn array_take[T](a: Array[T], n: Int) -> Array[T]
+pub fn array_take[T](a: Array[T], n: Int) -> Array[T]
   ensures result.len() <= a.len()
 {
   let k = if n < a.len() { n } else { a.len() }
@@ -82,7 +82,7 @@ fn array_take[T](a: Array[T], n: Int) -> Array[T]
 // For each group `0..groups`, the sum of `value` over the elements `key`
 // puts in it, in one pass: `key` and `value` are called once for each
 // element. An element whose key is outside `0..groups` counts in none.
-fn array_sum_by[T, e](a: Array[T], groups: Int, key: fn(T) -> Int with e, value: fn(T) -> Int with e) -> Array[Int] with e
+pub fn array_sum_by[T, e](a: Array[T], groups: Int, key: fn(T) -> Int with e, value: fn(T) -> Int with e) -> Array[Int] with e
   ensures result.len() == if groups > 0 { groups } else { 0 }
 {
   var out: Array[Int] = filled_array(if groups > 0 { groups } else { 0 }, 0)
@@ -100,7 +100,7 @@ fn array_sum_by[T, e](a: Array[T], groups: Int, key: fn(T) -> Int with e, value:
 }
 
 // The elements from the last to the first.
-fn array_reverse[T](a: Array[T]) -> Array[T]
+pub fn array_reverse[T](a: Array[T]) -> Array[T]
   ensures result.len() == a.len()
 {
   var out: Array[T] = Array.with_capacity(a.len())
@@ -114,7 +114,7 @@ fn array_reverse[T](a: Array[T]) -> Array[T]
 
 // The elements in order, by `compare` (the `Ord` trait). Stable: equal
 // elements keep their order.
-fn array_sort[T: Ord](a: Array[T]) -> Array[T]
+pub fn array_sort[T: Ord](a: Array[T]) -> Array[T]
   ensures result.len() == a.len()
   = a.sort_by(fn(x: T, y: T) -> Int { x.compare(y) })
 
@@ -122,7 +122,7 @@ fn array_sort[T: Ord](a: Array[T]) -> Array[T]
 // goes first, 0 when either may, positive when the second goes first, as
 // `compare` does. Stable, by merging runs of 1, 2, 4, ... elements: `cmp`
 // is called O(n log n) times.
-fn array_sort_by[T, e](a: Array[T], cmp: fn(T, T) -> Int with e) -> Array[T] with e
+pub fn array_sort_by[T, e](a: Array[T], cmp: fn(T, T) -> Int with e) -> Array[T] with e
   ensures result.len() == a.len()
 {
   let n = a.len()
@@ -161,7 +161,7 @@ fn array_sort_by[T, e](a: Array[T], cmp: fn(T, T) -> Int with e) -> Array[T] wit
 }
 
 // Pairs of the elements at the same place, as many as the shorter has.
-fn array_zip[T, U](a: Array[T], b: Array[U]) -> Array[(T, U)]
+pub fn array_zip[T, U](a: Array[T], b: Array[U]) -> Array[(T, U)]
   ensures result.len() == if a.len() < b.len() { a.len() } else { b.len() }
 {
   let n = if a.len() < b.len() { a.len() } else { b.len() }
@@ -175,7 +175,7 @@ fn array_zip[T, U](a: Array[T], b: Array[U]) -> Array[(T, U)]
 }
 
 // Each element with its index, from 0.
-fn array_enumerate[T](a: Array[T]) -> Array[(Int, T)]
+pub fn array_enumerate[T](a: Array[T]) -> Array[(Int, T)]
   ensures result.len() == a.len()
 {
   var out: Array[(Int, T)] = Array.with_capacity(a.len())
@@ -188,7 +188,7 @@ fn array_enumerate[T](a: Array[T]) -> Array[(Int, T)]
 }
 
 // The first element `f` is true of.
-fn array_find[T, e](a: Array[T], f: fn(T) -> Bool with e) -> Option[T] with e {
+pub fn array_find[T, e](a: Array[T], f: fn(T) -> Bool with e) -> Option[T] with e {
   var i = 0
   while i < a.len() {
     let x = a.raw_get(i)
@@ -203,7 +203,7 @@ fn array_find[T, e](a: Array[T], f: fn(T) -> Bool with e) -> Option[T] with e {
 // Whether `f` is true of every element (true of an empty array). In a
 // contract, `a.all(fn(x) { lo <= x && x <= hi })` gives the verifier a
 // range for every element.
-fn array_all[T, e](a: Array[T], f: fn(T) -> Bool with e) -> Bool with e {
+pub fn array_all[T, e](a: Array[T], f: fn(T) -> Bool with e) -> Bool with e {
   var i = 0
   while i < a.len() {
     if !f(a.raw_get(i)) {
@@ -215,7 +215,7 @@ fn array_all[T, e](a: Array[T], f: fn(T) -> Bool with e) -> Bool with e {
 }
 
 // Whether `f` is true of some element (false of an empty array).
-fn array_any[T, e](a: Array[T], f: fn(T) -> Bool with e) -> Bool with e {
+pub fn array_any[T, e](a: Array[T], f: fn(T) -> Bool with e) -> Bool with e {
   var i = 0
   while i < a.len() {
     if f(a.raw_get(i)) {
@@ -226,7 +226,7 @@ fn array_any[T, e](a: Array[T], f: fn(T) -> Bool with e) -> Bool with e {
   false
 }
 
-fn array_contains[T: Eq](a: Array[T], x: T) -> Bool {
+pub fn array_contains[T: Eq](a: Array[T], x: T) -> Bool {
   var i = 0
   while i < a.len() {
     if a.raw_get(i) == x {
@@ -239,7 +239,7 @@ fn array_contains[T: Eq](a: Array[T], x: T) -> Bool {
 
 // The strings of `a`, with `sep` between them, in time in proportion to
 // the result (see `list_join`).
-fn array_join(a: Array[String], sep: String) -> String {
+pub fn array_join(a: Array[String], sep: String) -> String {
   var out = ""
   var i = 0
   while i < a.len() {
@@ -252,7 +252,7 @@ fn array_join(a: Array[String], sep: String) -> String {
   out
 }
 
-fn array_to_list[T](a: Array[T]) -> List[T]
+pub fn array_to_list[T](a: Array[T]) -> List[T]
   ensures result.len() == a.len()
 {
   var out: List[T] = Nil

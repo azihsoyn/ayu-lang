@@ -6,17 +6,17 @@
 /// the bytes as a string unchecked.
 
 // The byte at `i`, or `None` outside.
-fn bytes_get(b: Bytes, i: Int) -> Option[Int]
+pub fn bytes_get(b: Bytes, i: Int) -> Option[Int]
   ensures match result {
     Some(v) => 0 <= i && i < b.len() && 0 <= v && v <= 255,
     None => i < 0 || i >= b.len(),
   }
   = if i >= 0 && i < b.len() { Some(b.raw_get(i)) } else { None }
 
-fn bytes_is_empty(b: Bytes) -> Bool = b.len() == 0
+pub fn bytes_is_empty(b: Bytes) -> Bool = b.len() == 0
 
 // `Bytes.filled(n, x)`: `n` copies of the byte `x` (which must be one).
-fn filled_bytes(n: Int, x: Int where 0 <= x && x <= 255) -> Bytes
+pub fn filled_bytes(n: Int, x: Int where 0 <= x && x <= 255) -> Bytes
   ensures result.len() == if n > 0 { n } else { 0 }
 {
   Bytes.with_capacity(n).raw_fill(n, x)
@@ -24,7 +24,7 @@ fn filled_bytes(n: Int, x: Int where 0 <= x && x <= 255) -> Bytes
 
 // The bytes from `from` up to `to`, clamped to the bytes, as `substring` on
 // a string is.
-fn bytes_subbytes(b: Bytes, from: Int, to: Int) -> Bytes
+pub fn bytes_subbytes(b: Bytes, from: Int, to: Int) -> Bytes
   ensures result.len() <= b.len()
   ensures !(0 <= from && from <= to && to <= b.len()) || result.len() == to - from
 {
@@ -34,14 +34,14 @@ fn bytes_subbytes(b: Bytes, from: Int, to: Int) -> Bytes
 }
 
 // These bytes, then `other`'s.
-fn bytes_concat(b: Bytes, other: Bytes) -> Bytes
+pub fn bytes_concat(b: Bytes, other: Bytes) -> Bytes
   ensures result.len() == b.len() + other.len()
 {
   let n = other.len()
   b.raw_append(other, 0, n)
 }
 
-fn bytes_fold[A, e](b: Bytes, init: A, f: fn(A, Int) -> A with e) -> A with e {
+pub fn bytes_fold[A, e](b: Bytes, init: A, f: fn(A, Int) -> A with e) -> A with e {
   var acc = init
   var i = 0
   while i < b.len() {
@@ -51,7 +51,7 @@ fn bytes_fold[A, e](b: Bytes, init: A, f: fn(A, Int) -> A with e) -> A with e {
   acc
 }
 
-fn bytes_to_list(b: Bytes) -> List[Int]
+pub fn bytes_to_list(b: Bytes) -> List[Int]
   ensures result.len() == b.len()
 {
   var out: List[Int] = Nil
@@ -96,13 +96,13 @@ fn shown_bytes(b: Bytes, end: Int) -> String {
 // The first `n` bytes as they are shown, then, if there are more, how many
 // there are in all: `b"GET /" ... (1500 bytes)`. The count is outside the
 // quotes, where no byte's escape can write it.
-fn bytes_preview(b: Bytes, n: Int where n >= 0) -> String
+pub fn bytes_preview(b: Bytes, n: Int where n >= 0) -> String
   = if n >= b.len() { shown_bytes(b, b.len()) } else { shown_bytes(b, n) + " ... (" + b.len().to_string() + " bytes)" }
 
 // The text these bytes encode, or `None` if they are not UTF-8: a byte that
 // cannot start a character, a character cut short, one encoded longer than
 // it needs, a surrogate, or a code point beyond U+10FFFF.
-fn bytes_decode_utf8(b: Bytes) -> Option[String] {
+pub fn bytes_decode_utf8(b: Bytes) -> Option[String] {
   let n = b.len()
   // A run of ASCII is passed 16 bytes at a time: `i` is at the next byte
   // that is not ASCII, or at the end.
@@ -153,7 +153,7 @@ fn bytes_decode_utf8(b: Bytes) -> Option[String] {
 
 // The first element for which `f` is true, or `None`.
 // Whether `f` is true of every element (true of an empty list).
-fn list_all[T, e](xs: List[T], f: fn(T) -> Bool with e) -> Bool with e {
+pub fn list_all[T, e](xs: List[T], f: fn(T) -> Bool with e) -> Bool with e {
   var rest = xs
   while true {
     match rest {
@@ -170,7 +170,7 @@ fn list_all[T, e](xs: List[T], f: fn(T) -> Bool with e) -> Bool with e {
 }
 
 // Whether `f` is true of some element (false of an empty list).
-fn list_any[T, e](xs: List[T], f: fn(T) -> Bool with e) -> Bool with e {
+pub fn list_any[T, e](xs: List[T], f: fn(T) -> Bool with e) -> Bool with e {
   var rest = xs
   while true {
     match rest {
@@ -186,7 +186,7 @@ fn list_any[T, e](xs: List[T], f: fn(T) -> Bool with e) -> Bool with e {
   false
 }
 
-fn list_find[T, e](xs: List[T], f: fn(T) -> Bool with e) -> Option[T] with e {
+pub fn list_find[T, e](xs: List[T], f: fn(T) -> Bool with e) -> Option[T] with e {
   var rest = xs
   while true {
     match rest {
@@ -203,7 +203,7 @@ fn list_find[T, e](xs: List[T], f: fn(T) -> Bool with e) -> Option[T] with e {
 }
 
 // Whether some element equals `x`.
-fn list_contains[T: Eq](xs: List[T], x: T) -> Bool {
+pub fn list_contains[T: Eq](xs: List[T], x: T) -> Bool {
   var rest = xs
   while true {
     match rest {

@@ -4941,6 +4941,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             // packages call it.
             export: self.decl.public
                 && self.decl.package.is_empty()
+                && !self.decl.prelude
                 && self.decl.generics.is_empty(),
             params: self.params,
             param_names: self.decl.params.iter().map(|p| p.name.clone()).collect(),
@@ -7549,7 +7550,16 @@ impl<'g, 'a> FnChecker<'g, 'a> {
 
     /// The function `name` refers to in the function being checked.
     fn find_fn(&self, name: &str) -> Option<usize> {
-        find(&self.g.fn_names, &self.decl.package, name).copied()
+        find(&self.g.fn_names, &self.decl.package, name)
+            .copied()
+            .filter(|&fi| self.visible(fi))
+    }
+
+    /// Whether the function being checked may call `fi`: the prelude's
+    /// functions without `pub` are its own (SPEC §4).
+    fn visible(&self, fi: usize) -> bool {
+        let d = self.g.sigs[fi].decl;
+        !d.prelude || d.public || self.decl.prelude
     }
 
     /// The prelude function `name`, unless the program replaced it.
@@ -8898,6 +8908,12 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                         return self.err(
                             span,
                             format!("unknown function '{name}'; it is `{now}` now"),
+                        );
+                    }
+                    if self.prelude_fn(name).is_some() {
+                        return self.err(
+                            span,
+                            format!("unknown function '{name}': the prelude has one, but only for its own code"),
                         );
                     }
                     let why = hidden(name, |n| self.g.fn_names.contains_key(n));

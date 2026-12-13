@@ -1,28 +1,28 @@
-// std/xml: reading and writing XML (SPEC §13.6).
-//
-//   import "std/xml"
-//
-//   let feed = xml.parse(text)?                    // the document's element
-//   let titles = feed.find_all("item").map(fn(e: xml.Element) -> String { e.text() })
-//   let out = xml.write(xml.element("p").with_attr("id", "1").with_text("hi"))
-//   let (r, events) = xml.reader().feed(chunk)?    // or a part at a time
-//
-// XML 1.0 with namespaces, in UTF-8. What is read is a tree: an `Element`
-// has a name, attributes and children, each child an element, text, a
-// comment or a processing instruction. A name is its namespace's URI and
-// its local part, as the prefix it was written with declares them; the
-// prefix is kept too, so that writing a tree gives back the same names.
-//
-// A document type is read past and not used: no DTD is read, from the text
-// or from elsewhere, and so no entity is expanded but the five XML defines
-// (`&amp;`, `&lt;`, `&gt;`, `&quot;`, `&apos;`) and character references
-// (`&#x41;`). A document type with declarations in it (`<!DOCTYPE a [ ...
-// ]>`) is an error, as is an entity of another name: so reading XML cannot
-// read a file (XXE) or grow without end (entities in entities), whatever
-// the text holds.
-//
-// Text that is not XML is reported with its line and column, and not with
-// what is written there: a document may hold a secret.
+/// std/xml: reading and writing XML (SPEC §13.6).
+///
+///   import "std/xml"
+///
+///   let feed = xml.parse(text)?                    // the document's element
+///   let titles = feed.find_all("item").map(fn(e: xml.Element) -> String { e.text() })
+///   let out = xml.write(xml.element("p").with_attr("id", "1").with_text("hi"))
+///   let (r, events) = xml.reader().feed(chunk)?    // or a part at a time
+///
+/// XML 1.0 with namespaces, in UTF-8. What is read is a tree: an `Element`
+/// has a name, attributes and children, each child an element, text, a
+/// comment or a processing instruction. A name is its namespace's URI and
+/// its local part, as the prefix it was written with declares them; the
+/// prefix is kept too, so that writing a tree gives back the same names.
+///
+/// A document type is read past and not used: no DTD is read, from the text
+/// or from elsewhere, and so no entity is expanded but the five XML defines
+/// (`&amp;`, `&lt;`, `&gt;`, `&quot;`, `&apos;`) and character references
+/// (`&#x41;`). A document type with declarations in it (`<!DOCTYPE a [ ...
+/// ]>`) is an error, as is an entity of another name: so reading XML cannot
+/// read a file (XXE) or grow without end (entities in entities), whatever
+/// the text holds.
+///
+/// Text that is not XML is reported with its line and column, and not with
+/// what is written there: a document may hold a secret.
 
 // How deeply elements may nest.
 fn max_depth() -> Int = 256
@@ -32,8 +32,8 @@ fn xml_space() -> String = "http://www.w3.org/XML/1998/namespace"
 
 fn xmlns_space() -> String = "http://www.w3.org/2000/xmlns/"
 
-// Why text is not XML, or not the value asked for: where (line 0 where
-// there is no place, as for a value read from a tree), and what is wrong.
+/// Why text is not XML, or not the value asked for: where (line 0 where
+/// there is no place, as for a value read from a tree), and what is wrong.
 pub struct Error derives Eq {
   line: Int
   column: Int
@@ -44,23 +44,23 @@ impl Show for Error {
   fn to_string(self) -> String = if self.line == 0 { self.message } else { "line ${self.line}, column ${self.column}: ${self.message}" }
 }
 
-// A name: the URI of its namespace ("" for none) and its local part. An
-// `xmlns` declaration's name is in the namespace `xmlns` is
-// (`http://www.w3.org/2000/xmlns/`), as in the DOM.
+/// A name: the URI of its namespace ("" for none) and its local part. An
+/// `xmlns` declaration's name is in the namespace `xmlns` is
+/// (`http://www.w3.org/2000/xmlns/`), as in the DOM.
 pub struct Name derives Eq, Show {
   space: String
   local: String
 }
 
-// An attribute: its name, the prefix it was written with ("" for none),
-// and its value, with references replaced.
+/// An attribute: its name, the prefix it was written with ("" for none),
+/// and its value, with references replaced.
 pub struct Attr derives Eq, Show {
   name: Name
   prefix: String
   value: String
 }
 
-// What an element holds.
+/// What an element holds.
 pub enum Node derives Eq, Show {
   Element(Element)
   // Text, with references replaced; a CDATA section is text too, joined to
@@ -71,9 +71,9 @@ pub enum Node derives Eq, Show {
   Instruction(String, String)
 }
 
-// An element: its name, the prefix it was written with ("" for none), its
-// attributes in the order written (namespace declarations among them), and
-// what it holds.
+/// An element: its name, the prefix it was written with ("" for none), its
+/// attributes in the order written (namespace declarations among them), and
+/// what it holds.
 pub struct Element derives Eq {
   name: Name
   prefix: String
@@ -81,11 +81,11 @@ pub struct Element derives Eq {
   children: Array[Node]
 }
 
-// An element of this local name, in no namespace, empty.
+/// An element of this local name, in no namespace, empty.
 pub fn element(local: String) -> Element = Element { name: Name { space: "", local: local }, prefix: "", attrs: [], children: [] }
 
-// An element in the namespace `space`, written with `prefix` ("" for the
-// default namespace). `write` declares the prefix where it is not already.
+/// An element in the namespace `space`, written with `prefix` ("" for the
+/// default namespace). `write` declares the prefix where it is not already.
 pub fn element_in(space: String, prefix: String, local: String) -> Element =
   Element { name: Name { space: space, local: local }, prefix: prefix, attrs: [], children: [] }
 
@@ -95,11 +95,11 @@ impl Show for Element {
 }
 
 impl Element {
-  // The value of the attribute of this local name in no namespace: the
-  // attributes written without a prefix.
+  /// The value of the attribute of this local name in no namespace: the
+  /// attributes written without a prefix.
   pub fn attr(self, local: String) -> Option[String] = self.attr_in("", local)
 
-  // The value of the attribute of this namespace and local name.
+  /// The value of the attribute of this namespace and local name.
   pub fn attr_in(self, space: String, local: String) -> Option[String] {
     for a in self.attrs {
       if a.name.local == local && a.name.space == space {
@@ -109,8 +109,8 @@ impl Element {
     None
   }
 
-  // The element with the attribute `local` (in no namespace) set to
-  // `value`: in its place if it was there, else after the others.
+  /// The element with the attribute `local` (in no namespace) set to
+  /// `value`: in its place if it was there, else after the others.
   pub fn with_attr(self, local: String, value: String) -> Element {
     var attrs = self.attrs
     var i = 0
@@ -125,15 +125,15 @@ impl Element {
     Element { name: self.name, prefix: self.prefix, attrs: attrs, children: self.children }
   }
 
-  // The element with `child` after what it holds.
+  /// The element with `child` after what it holds.
   pub fn with_child(self, child: Element) -> Element =
     Element { name: self.name, prefix: self.prefix, attrs: self.attrs, children: self.children.push(Element(child)) }
 
-  // The element with `text` after what it holds.
+  /// The element with `text` after what it holds.
   pub fn with_text(self, text: String) -> Element =
     Element { name: self.name, prefix: self.prefix, attrs: self.attrs, children: self.children.push(Text(text)) }
 
-  // The elements it holds, in order.
+  /// The elements it holds, in order.
   pub fn elements(self) -> Array[Element] {
     var out: Array[Element] = []
     for n in self.children {
@@ -145,30 +145,30 @@ impl Element {
     out
   }
 
-  // The first element it holds of this local name, in any namespace.
-  // `find_in` names the namespace too.
+  /// The first element it holds of this local name, in any namespace.
+  /// `find_in` names the namespace too.
   pub fn find(self, local: String) -> Option[Element] = self.elements().find(fn(e: Element) -> Bool { e.name.local == local })
 
-  // The elements it holds of this local name, in any namespace.
+  /// The elements it holds of this local name, in any namespace.
   pub fn find_all(self, local: String) -> Array[Element] = self.elements().filter(fn(e: Element) -> Bool { e.name.local == local })
 
-  // The first element it holds of this namespace and local name.
+  /// The first element it holds of this namespace and local name.
   pub fn find_in(self, space: String, local: String) -> Option[Element] =
     self.elements().find(fn(e: Element) -> Bool { e.name.local == local && e.name.space == space })
 
-  // The elements it holds of this namespace and local name.
+  /// The elements it holds of this namespace and local name.
   pub fn find_all_in(self, space: String, local: String) -> Array[Element] =
     self.elements().filter(fn(e: Element) -> Bool { e.name.local == local && e.name.space == space })
 
-  // All the text in it, its elements' too, in order: `<p>a <b>b</b></p>`
-  // is "a b". Comments and instructions are not text.
+  /// All the text in it, its elements' too, in order: `<p>a <b>b</b></p>`
+  /// is "a b". Comments and instructions are not text.
   pub fn text(self) -> String = texts(self, []).join("")
 
-  // The elements `path` leads to from this one (`xml.path`), in the order
-  // they are written, each once.
+  /// The elements `path` leads to from this one (`xml.path`), in the order
+  /// they are written, each once.
   pub fn query(self, path: Path) -> Array[Element] = selected(self, path)
 
-  // The first element `path` leads to from this one, if any.
+  /// The first element `path` leads to from this one, if any.
   pub fn query_first(self, path: Path) -> Option[Element] = self.query(path).get(0)
 }
 
@@ -186,26 +186,26 @@ fn texts(e: Element, out: Array[String]) -> Array[String] {
 
 // ---------------------------------------------------------------- paths
 
-// A path to elements, in the part of XPath that Python's ElementTree reads:
-//
-//   item          the elements it holds named `item`, in any namespace
-//   {uri}item     ... in the namespace `uri`; `{}item` in none, `{uri}*` any name in it
-//   *             every element it holds
-//   .             the element itself
-//   ..            the element around it (none above where `query` began)
-//   a/b           each `b` in each `a`
-//   .//b          each `b` anywhere under it; `a//b` anywhere under each `a`
-//   b[@id]        ... with the attribute `id` (in no namespace; `@{uri}id` in one)
-//   b[@id='3']    ... whose `id` is "3"; `!=` for one that is not, `"3"` as well as `'3'`
-//   b[c]          ... holding a `c`
-//   b[c='x']      ... holding a `c` whose text is "x" (`!=` for not)
-//   b[.='x']      ... whose text is "x" (`!=` for not)
-//   b[2]          ... the second `b` in each element (counted from 1); `[last()]`, `[last()-1]`
-//
-// A path starts at the element `query` is called on, so one that begins
-// with `/` is an error: `.//b` is `b` anywhere. A text compared with is all
-// the text in an element, as `text` gives it, and predicates are applied
-// one after another: `b[@id][1]` is the first `b` with an `id`.
+/// A path to elements, in the part of XPath that Python's ElementTree reads:
+///
+///   item          the elements it holds named `item`, in any namespace
+///   {uri}item     ... in the namespace `uri`; `{}item` in none, `{uri}*` any name in it
+///   *             every element it holds
+///   .             the element itself
+///   ..            the element around it (none above where `query` began)
+///   a/b           each `b` in each `a`
+///   .//b          each `b` anywhere under it; `a//b` anywhere under each `a`
+///   b[@id]        ... with the attribute `id` (in no namespace; `@{uri}id` in one)
+///   b[@id='3']    ... whose `id` is "3"; `!=` for one that is not, `"3"` as well as `'3'`
+///   b[c]          ... holding a `c`
+///   b[c='x']      ... holding a `c` whose text is "x" (`!=` for not)
+///   b[.='x']      ... whose text is "x" (`!=` for not)
+///   b[2]          ... the second `b` in each element (counted from 1); `[last()]`, `[last()-1]`
+///
+/// A path starts at the element `query` is called on, so one that begins
+/// with `/` is an error: `.//b` is `b` anywhere. A text compared with is all
+/// the text in an element, as `text` gives it, and predicates are applied
+/// one after another: `b[@id][1]` is the first `b` with an `id`.
 pub opaque struct Path derives Eq, Show {
   steps: Array[Step]
 }
@@ -240,11 +240,11 @@ enum Pred derives Eq, Show {
   FromLast(Int)
 }
 
-// Reads a path (above). An error says where in the path it is wrong: line
-// 1, and the column.
-//
-//   let p = xml.path(".//item[@id='3']")?
-//   let found = feed.query(p)
+/// Reads a path (above). An error says where in the path it is wrong: line
+/// 1, and the column.
+///
+///   let p = xml.path(".//item[@id='3']")?
+///   let found = feed.query(p)
 pub fn path(text: String) -> Result[Path, Error] {
   let b = text.to_bytes()
   if b.len() == 0 {
@@ -533,19 +533,19 @@ fn holds(e: Element, p: Pred) -> Bool = match p {
 
 // ---------------------------------------------------------------- reading
 
-// Reads XML text: its element, with what is in it. What is before and after
-// the element (the declaration, a document type, comments, instructions) is
-// checked and not kept.
+/// Reads XML text: its element, with what is in it. What is before and after
+/// the element (the declaration, a document type, comments, instructions) is
+/// checked and not kept.
 pub fn parse(source: String) -> Result[Element, Error] = tree(events(source)?)
 
-// What XML text holds, in order, as a `Reader` gives it: each element's
-// start and end, and the text, comments and instructions between.
+/// What XML text holds, in order, as a `Reader` gives it: each element's
+/// start and end, and the text, comments and instructions between.
 pub fn events(source: String) -> Result[Array[Event], Error] {
   let (_, events) = advance(Reader { max: 0, held: Bytes.new(), carry: Bytes.new(), cr: false, started: false, line: 1, column: 1, state: 0, typed: false, open: Nil, depth: 0, text: Bytes.new(), in_cdata: false }, source.to_bytes(), true)?
   Ok(events)
 }
 
-// What a `Reader` gives, in the order it is in the text.
+/// What a `Reader` gives, in the order it is in the text.
 pub enum Event derives Eq, Show {
   // An element's start: its name, prefix and attributes. Its `children` are
   // empty: they are the events up to its `End`.
@@ -601,17 +601,17 @@ fn tree(events: Array[Event]) -> Result[Element, Error] {
   Err(Error { line: 0, column: 0, message: "no element" })
 }
 
-// Reads XML a part at a time, as it arrives: from a file, or from a request
-// that is larger than is held at once. `feed` gives the events each part
-// ends, and `finish` those after the last.
-//
-//   var r = xml.reader()
-//   let (r2, events) = r.feed(chunk)?
-//
-// It reads what `parse` reads, and refuses what it refuses, at the same line
-// and column. A tag, comment, instruction or document type is held whole
-// until it ends, up to 1 MiB (`max_markup_bytes`): a longer one is an error.
-// Text and CDATA are held only until the next markup, however long.
+/// Reads XML a part at a time, as it arrives: from a file, or from a request
+/// that is larger than is held at once. `feed` gives the events each part
+/// ends, and `finish` those after the last.
+///
+///   var r = xml.reader()
+///   let (r2, events) = r.feed(chunk)?
+///
+/// It reads what `parse` reads, and refuses what it refuses, at the same line
+/// and column. A tag, comment, instruction or document type is held whole
+/// until it ends, up to 1 MiB (`max_markup_bytes`): a longer one is an error.
+/// Text and CDATA are held only until the next markup, however long.
 pub opaque struct Reader {
   // The longest markup held, in bytes; 0 for no limit.
   max: Int
@@ -638,21 +638,21 @@ pub opaque struct Reader {
   in_cdata: Bool
 }
 
-// A reader, with markup of 1 MiB at most.
+/// A reader, with markup of 1 MiB at most.
 pub fn reader() -> Reader = Reader { max: 1048576, held: Bytes.new(), carry: Bytes.new(), cr: false, started: false, line: 1, column: 1, state: 0, typed: false, open: Nil, depth: 0, text: Bytes.new(), in_cdata: false }
 
 impl Reader {
-  // With another limit on a tag, comment, instruction or document type, in
-  // bytes.
+  /// With another limit on a tag, comment, instruction or document type, in
+  /// bytes.
   pub fn max_markup_bytes(self, n: Int where n > 0) -> Reader
     = Reader { max: n, held: self.held, carry: self.carry, cr: self.cr, started: self.started, line: self.line, column: self.column, state: self.state, typed: self.typed, open: self.open, depth: self.depth, text: self.text, in_cdata: self.in_cdata }
 
-  // The reader after `chunk`, and the events that ended in it. A part may
-  // end anywhere: in a tag, in a reference, in a character.
+  /// The reader after `chunk`, and the events that ended in it. A part may
+  /// end anywhere: in a tag, in a reference, in a character.
   pub fn feed(self, chunk: Bytes) -> Result[(Reader, Array[Event]), Error] = advance(self, chunk, false)
 
-  // The events after the last part. Text that ends before the document's
-  // element does is an error.
+  /// The events after the last part. Text that ends before the document's
+  /// element does is an error.
   pub fn finish(self) -> Result[Array[Event], Error] {
     let (_, events) = advance(self, Bytes.new(), true)?
     Ok(events)
@@ -1417,12 +1417,12 @@ fn named(b: Bytes, written: Array[Written], scope: List[(String, String)]) -> Re
 
 // ---------------------------------------------------------------- writing
 
-// The element as XML text, which `parse` reads back as it. A prefix that is
-// not declared where it is used is declared on the element; an attribute
-// in a namespace written without a prefix is given one (`ns1`, ...).
+/// The element as XML text, which `parse` reads back as it. A prefix that is
+/// not declared where it is used is declared on the element; an attribute
+/// in a namespace written without a prefix is given one (`ns1`, ...).
 pub fn write(e: Element) -> String = written(e, Nil, []).join("")
 
-// The element as an XML document: a declaration, it, and a line end.
+/// The element as an XML document: a declaration, it, and a line end.
 pub fn document(e: Element) -> String = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n${write(e)}\n"
 
 fn qualified(prefix: String, local: String) -> String = if prefix == "" { local } else { "${prefix}:${local}" }
@@ -1537,30 +1537,30 @@ fn escaped(s: String, attr: Bool) -> String {
 
 // ---------------------------------------------------------------- values
 
-// A value written as XML: what it adds to the element it is, its
-// attributes and what it holds. `derives Xml` (or `ToXml`) writes it for a
-// struct, as each field says (SPEC §13.6):
-//
-//   @xml(name: "item")
-//   struct Item derives Xml {
-//     @xml(attr) id: Int        // an attribute
-//     name: String              // an element it holds, <name>
-//     tags: Array[String]       // one <tags> each
-//     note: Option[String]      // <note>, or none
-//   }
-//
-//   let text = xml.encode(item)
+/// A value written as XML: what it adds to the element it is, its
+/// attributes and what it holds. `derives Xml` (or `ToXml`) writes it for a
+/// struct, as each field says (SPEC §13.6):
+///
+///   @xml(name: "item")
+///   struct Item derives Xml {
+///     @xml(attr) id: Int        // an attribute
+///     name: String              // an element it holds, <name>
+///     tags: Array[String]       // one <tags> each
+///     note: Option[String]      // <note>, or none
+///   }
+///
+///   let text = xml.encode(item)
 pub trait ToXml {
   fn to_xml(self, e: Element) -> Element
 
-  // The name of an element that is a value of this type: a struct's own
-  // name, or its `@xml(name: ...)`. (`of` only names the type.)
+  /// The name of an element that is a value of this type: a struct's own
+  /// name, or its `@xml(name: ...)`. (`of` only names the type.)
   fn xml_name(of: Option[Self]) -> Name = Name { space: "", local: "value" }
 }
 
-// A value read from XML: from the element it is. `derives Xml` (or
-// `FromXml`) reads it for a struct. An element or attribute the type does
-// not have is read past, unless the type says `@xml(strict)`.
+/// A value read from XML: from the element it is. `derives Xml` (or
+/// `FromXml`) reads it for a struct. An element or attribute the type does
+/// not have is read past, unless the type says `@xml(strict)`.
 pub trait FromXml {
   fn from_xml(e: Element) -> Result[Self, Error]
 }
@@ -1612,22 +1612,22 @@ impl FromXml for Bool {
   }
 }
 
-// A value as an element: of its type's name (`xml_name`).
+/// A value as an element: of its type's name (`xml_name`).
 pub fn to_element[T: ToXml](x: T) -> Element {
   let none: Option[T] = None
   let n = T.xml_name(none)
   x.to_xml(Element { name: n, prefix: "", attrs: [], children: [] })
 }
 
-// A value from an element, whatever the element's name.
+/// A value from an element, whatever the element's name.
 pub fn from_element[T: FromXml](e: Element) -> Result[T, Error] = T.from_xml(e)
 
-// A value as XML text: `write(to_element(x))`.
+/// A value as XML text: `write(to_element(x))`.
 pub fn encode[T: ToXml](x: T) -> String = write(to_element(x))
 
-// A value read from XML text: `parse`, then `from_element`. An error in
-// the text has its line and column; one in what the text holds (an element
-// missing, a number that is not one) says where by the elements' names.
+/// A value read from XML text: `parse`, then `from_element`. An error in
+/// the text has its line and column; one in what the text holds (an element
+/// missing, a number that is not one) says where by the elements' names.
 pub fn decode[T: FromXml](text: String) -> Result[T, Error] = T.from_xml(parse(text)?)
 
 // What derived impls call. A field's element is matched by its local name,
@@ -1655,7 +1655,7 @@ fn inside(local: String, e: Error) -> Error =
 
 fn is_named(e: Element, space: String, local: String) -> Bool = e.name.local == local && (space == "" || e.name.space == space)
 
-// The element `e` holds of this name, read as a `T`: an error if there is none.
+/// The element `e` holds of this name, read as a `T`: an error if there is none.
 pub fn child_value[T: FromXml](e: Element, space: String, local: String) -> Result[T, Error] {
   for c in e.elements() {
     if is_named(c, space, local) {
@@ -1665,7 +1665,7 @@ pub fn child_value[T: FromXml](e: Element, space: String, local: String) -> Resu
   value_error("expected an element <${local}>")
 }
 
-// The element `e` holds of this name, read as a `T`, or `None` if there is none.
+/// The element `e` holds of this name, read as a `T`, or `None` if there is none.
 pub fn maybe_child_value[T: FromXml](e: Element, space: String, local: String) -> Result[Option[T], Error] {
   for c in e.elements() {
     if is_named(c, space, local) {
@@ -1678,7 +1678,7 @@ pub fn maybe_child_value[T: FromXml](e: Element, space: String, local: String) -
   Ok(None)
 }
 
-// Each element `e` holds of this name, read as a `T`, in order.
+/// Each element `e` holds of this name, read as a `T`, in order.
 pub fn child_values[T: FromXml](e: Element, space: String, local: String) -> Result[Array[T], Error] {
   var out: Array[T] = []
   for c in e.elements() {
@@ -1692,14 +1692,14 @@ pub fn child_values[T: FromXml](e: Element, space: String, local: String) -> Res
   Ok(out)
 }
 
-// The attribute of this name read as a `T` (as the text of an element):
-// an error if there is none.
+/// The attribute of this name read as a `T` (as the text of an element):
+/// an error if there is none.
 pub fn attr_value[T: FromXml](e: Element, space: String, local: String) -> Result[T, Error] = match maybe_attr_value(e, space, local)? {
   Some(x) => Ok(x)
   None => value_error("expected an attribute ${local}")
 }
 
-// The attribute of this name read as a `T`, or `None` if there is none.
+/// The attribute of this name read as a `T`, or `None` if there is none.
 pub fn maybe_attr_value[T: FromXml](e: Element, space: String, local: String) -> Result[Option[T], Error] = match e.attr_in(space, local) {
   Some(v) => match T.from_xml(element("").with_text(v)) {
     Ok(x) => Ok(Some(x))
@@ -1708,21 +1708,21 @@ pub fn maybe_attr_value[T: FromXml](e: Element, space: String, local: String) ->
   None => Ok(None)
 }
 
-// The text `e` holds itself, read as a `T`.
+/// The text `e` holds itself, read as a `T`.
 pub fn text_value[T: FromXml](e: Element) -> Result[T, Error] = T.from_xml(element("").with_text(own_text(e)))
 
-// `e` with an element of this name, `x` written in it, after what it holds.
-// An element in no namespace is in the namespace of `e`.
+/// `e` with an element of this name, `x` written in it, after what it holds.
+/// An element in no namespace is in the namespace of `e`.
 pub fn with_child_value[T: ToXml](e: Element, space: String, local: String, x: T) -> Element =
   e.with_child(x.to_xml(new_child(e, space, local)))
 
-// `e` with an element of this name for `x` if it is `Some`.
+/// `e` with an element of this name for `x` if it is `Some`.
 pub fn with_maybe_child_value[T: ToXml](e: Element, space: String, local: String, x: Option[T]) -> Element = match x {
   Some(v) => with_child_value(e, space, local, v)
   None => e
 }
 
-// `e` with an element of this name for each of `xs`, in order.
+/// `e` with an element of this name for each of `xs`, in order.
 pub fn with_child_values[T: ToXml](e: Element, space: String, local: String, xs: Array[T]) -> Element {
   var out = e
   for x in xs {
@@ -1731,23 +1731,23 @@ pub fn with_child_values[T: ToXml](e: Element, space: String, local: String, xs:
   out
 }
 
-// An empty element of this name, to go in `e`: in no namespace, it is in
-// the namespace of `e`, with its prefix.
+/// An empty element of this name, to go in `e`: in no namespace, it is in
+/// the namespace of `e`, with its prefix.
 pub fn new_child(e: Element, space: String, local: String) -> Element {
   let s = if space == "" { e.name.space } else { space }
   let p = if s == e.name.space { e.prefix } else { "" }
   Element { name: Name { space: s, local: local }, prefix: p, attrs: [], children: [] }
 }
 
-// `e` with the attribute of this name, `x` written as its value.
+/// `e` with the attribute of this name, `x` written as its value.
 pub fn with_attr_value[T: ToXml](e: Element, space: String, local: String, x: T) -> Element =
   Element { name: e.name, prefix: e.prefix, attrs: e.attrs.push(Attr { name: Name { space: space, local: local }, prefix: "", value: own_text(x.to_xml(element(""))) }), children: e.children }
 
-// `e` with `x` written as text it holds.
+/// `e` with `x` written as text it holds.
 pub fn with_text_value[T: ToXml](e: Element, x: T) -> Element = e.with_text(own_text(x.to_xml(element(""))))
 
-// For `@xml(strict)`: an error if `e` has an attribute (but a namespace
-// declaration) or holds an element that is not one of these names.
+/// For `@xml(strict)`: an error if `e` has an attribute (but a namespace
+/// declaration) or holds an element that is not one of these names.
 pub fn only_known(e: Element, attrs: Array[Name], children: Array[Name]) -> Result[(), Error] {
   for a in e.attrs {
     let declared = a.name.space == xmlns_space()
@@ -1764,8 +1764,8 @@ pub fn only_known(e: Element, attrs: Array[Name], children: Array[Name]) -> Resu
   Ok(())
 }
 
-// For an enum none of whose constructors holds a value: which of `names`
-// the text `e` holds is, without the spaces around it.
+/// For an enum none of whose constructors holds a value: which of `names`
+/// the text `e` holds is, without the spaces around it.
 pub fn text_choice(e: Element, names: Array[String]) -> Result[Int, Error] {
   let t = own_text(e).trim()
   for (i, n) in names.enumerate() {
@@ -1776,9 +1776,9 @@ pub fn text_choice(e: Element, names: Array[String]) -> Result[Int, Error] {
   value_error("expected ${listed(names)}")
 }
 
-// For any other enum: the element `e` holds that is one of `names`, a
-// constructor's, and which. With `strict`, another element, or a second
-// constructor's, is an error; without, they are read past.
+/// For any other enum: the element `e` holds that is one of `names`, a
+/// constructor's, and which. With `strict`, another element, or a second
+/// constructor's, is an error; without, they are read past.
 pub fn choice(e: Element, names: Array[Name], strict: Bool) -> Result[(Int, Element), Error] {
   var found: Option[(Int, Element)] = None
   for c in e.elements() {
@@ -1807,8 +1807,8 @@ pub fn choice(e: Element, names: Array[Name], strict: Bool) -> Result[(Int, Elem
   }
 }
 
-// What a constructor's element `c` holds, read by `read`: an error says
-// `c`'s name before it.
+/// What a constructor's element `c` holds, read by `read`: an error says
+/// `c`'s name before it.
 pub fn within[T](c: Element, read: fn() -> Result[T, Error]) -> Result[T, Error] =
   read().map_err(fn(why: Error) -> Error { inside(c.name.local, why) })
 

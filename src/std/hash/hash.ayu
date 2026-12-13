@@ -1,30 +1,30 @@
-// std/hash: SHA-256, and HMAC-SHA-256 to sign a message with a key
-// (FIPS 180-4, RFC 2104; SPEC §13.6).
-//
-//   import "std/hash"
-//
-//   hash.hex(hash.sha256(data))                 // "ba7816bf...", 64 digits
-//   let mac = hash.hmac_sha256(key, message)    // key: Secret[Bytes]; of a
-//                                               // Secret[String], key.to_bytes()
-//   mac.same(signature)                         // is this the signature that came?
-//
-// It is pure.
-//
-// **A signature is not compared with `==`.** `==` stops at the first byte
-// that differs, so how long it takes tells how much of a guess is right,
-// and a signature can be found a byte at a time. An `Hmac` has no `==`:
-// `same` looks at every byte whatever they are. `hash.same(a, b)` is the
-// same for two `Bytes`, for a token that is compared with one that came.
-//
-// What `same` promises is how it is written: no step of it depends on a
-// byte's value. What a machine does with it is not in its hands.
-//
-// **Not for a password.** SHA-256 is fast, which is what a password's hash
-// must not be: one that is stolen is guessed a billion times a second. And
-// not here: MD5 and SHA-1, which are broken, encryption, and keys or tokens
-// made at random.
+/// std/hash: SHA-256, and HMAC-SHA-256 to sign a message with a key
+/// (FIPS 180-4, RFC 2104; SPEC §13.6).
+///
+///   import "std/hash"
+///
+///   hash.hex(hash.sha256(data))                 // "ba7816bf...", 64 digits
+///   let mac = hash.hmac_sha256(key, message)    // key: Secret[Bytes]; of a
+///                                               // Secret[String], key.to_bytes()
+///   mac.same(signature)                         // is this the signature that came?
+///
+/// It is pure.
+///
+/// **A signature is not compared with `==`.** `==` stops at the first byte
+/// that differs, so how long it takes tells how much of a guess is right,
+/// and a signature can be found a byte at a time. An `Hmac` has no `==`:
+/// `same` looks at every byte whatever they are. `hash.same(a, b)` is the
+/// same for two `Bytes`, for a token that is compared with one that came.
+///
+/// What `same` promises is how it is written: no step of it depends on a
+/// byte's value. What a machine does with it is not in its hands.
+///
+/// **Not for a password.** SHA-256 is fast, which is what a password's hash
+/// must not be: one that is stolen is guessed a billion times a second. And
+/// not here: MD5 and SHA-1, which are broken, encryption, and keys or tokens
+/// made at random.
 
-// The SHA-256 of `data`: 32 bytes.
+/// The SHA-256 of `data`: 32 bytes.
 pub fn sha256(data: Bytes) -> Bytes {
   let k = round_constants()
   let n = data.len()
@@ -57,7 +57,7 @@ pub fn sha256(data: Bytes) -> Bytes {
   out
 }
 
-// `data` as hex digits, two for a byte, `a` to `f` in lower case.
+/// `data` as hex digits, two for a byte, `a` to `f` in lower case.
 pub fn hex(data: Bytes) -> String {
   var out = Bytes.new()
   for c in data {
@@ -68,8 +68,8 @@ pub fn hex(data: Bytes) -> String {
   out.decode_utf8().unwrap_or("")
 }
 
-// The bytes `text` is the hex digits of, in either case, or `None` if it is
-// not two hex digits for every byte.
+/// The bytes `text` is the hex digits of, in either case, or `None` if it is
+/// not two hex digits for every byte.
 pub fn from_hex(text: String) -> Option[Bytes] {
   let b = text.to_bytes()
   if b.len() % 2 != 0 {
@@ -100,13 +100,13 @@ fn hex_value(c: Int) -> Int =
     -1
   }
 
-// What a message and a key give: only one who has the key can make it, so
-// a message that comes with it came from one, as it is.
+/// What a message and a key give: only one who has the key can make it, so
+/// a message that comes with it came from one, as it is.
 pub opaque struct Hmac {
   code: Bytes
 }
 
-// The HMAC-SHA-256 of `message` with `key`: 32 bytes.
+/// The HMAC-SHA-256 of `message` with `key`: 32 bytes.
 pub fn hmac_sha256(key: Secret[Bytes], message: Bytes) -> Hmac {
   let given = key.expose()
   // A key longer than a block is its hash.
@@ -124,18 +124,18 @@ pub fn hmac_sha256(key: Secret[Bytes], message: Bytes) -> Hmac {
 }
 
 impl Hmac {
-  // Whether `signature` is this, looking at every byte.
+  /// Whether `signature` is this, looking at every byte.
   pub fn same(self, signature: Bytes) -> Bool = same(self.code, signature)
 
-  // Its 32 bytes, to send with the message.
+  /// Its 32 bytes, to send with the message.
   pub fn bytes(self) -> Bytes = self.code
 
-  // Its bytes as 64 hex digits, to send with the message.
+  /// Its bytes as 64 hex digits, to send with the message.
   pub fn hex(self) -> String = hex(self.code)
 }
 
-// Whether `a` and `b` are the same bytes, looking at every byte of `a`
-// whatever `b` is: how long it takes says how long `a` is and nothing else.
+/// Whether `a` and `b` are the same bytes, looking at every byte of `a`
+/// whatever `b` is: how long it takes says how long `a` is and nothing else.
 pub fn same(a: Bytes, b: Bytes) -> Bool {
   var differ = a.len().bit_xor(b.len())
   var i = 0

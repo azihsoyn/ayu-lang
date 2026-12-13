@@ -1,45 +1,45 @@
-// std/gzip: writing gzip, and reading what gzip wrote (RFC 1952, and
-// DEFLATE, RFC 1951; SPEC §13.6).
-//
-//   import "std/gzip"
-//
-//   gzip.compress(data)                      // Bytes
-//   gzip.decompress(data, limit: 10485760)   // Result[Bytes, gzip.Error]
-//
-// and a piece at a time, for a file that is never whole in memory:
-// `gzip.reader`, `gzip.fold_file`, `gzip.writer`, `gzip.write_file`.
-//
-// It is pure, and written in Ayu: the same bytes give the same answer on
-// every machine and in a page.
-//
-// **`limit` is not optional.** A few bytes of gzip can stand for gigabytes
-// (a kilobyte of zeros a thousand times over is still a kilobyte), so what
-// reads gzip from someone else says the most it will take: more is
-// `TooLarge`, and no more than `limit` bytes are ever held.
-//
-// **All of it is read, and checked.** A file may be several gzip members one
-// after another (`cat a.gz b.gz`), and they are all read, as `gzip -d` does:
-// a reader that stops after the first gives a part of the data as if it were
-// the whole. Each member ends with a checksum and a length, and both must be
-// those of what was read: a file that was cut short, or changed, is an
-// error and never data. Bytes after the last member that are not gzip are
-// an error too.
-//
-// **What is written is the same every time.** The header has no time, no
-// name and no system, so the same data is the same gzip, from the same
-// version of Ayu: a file can be compared with the one written before, and a
-// recording of a run replays. (A version that compresses better writes other
-// bytes, which read back to the same data.)
-// There is one way of compressing and no level to choose: about as small as
-// `gzip -3` makes it.
-//
-// **Not for a secret beside what someone else chose.** How small data
-// becomes tells what repeats in it: a response that holds a secret and text
-// its reader sent, compressed together, gives the secret away a byte at a
-// time to who can see its size (CRIME, BREACH). Compress them apart, or not
-// at all.
+/// std/gzip: writing gzip, and reading what gzip wrote (RFC 1952, and
+/// DEFLATE, RFC 1951; SPEC §13.6).
+///
+///   import "std/gzip"
+///
+///   gzip.compress(data)                      // Bytes
+///   gzip.decompress(data, limit: 10485760)   // Result[Bytes, gzip.Error]
+///
+/// and a piece at a time, for a file that is never whole in memory:
+/// `gzip.reader`, `gzip.fold_file`, `gzip.writer`, `gzip.write_file`.
+///
+/// It is pure, and written in Ayu: the same bytes give the same answer on
+/// every machine and in a page.
+///
+/// **`limit` is not optional.** A few bytes of gzip can stand for gigabytes
+/// (a kilobyte of zeros a thousand times over is still a kilobyte), so what
+/// reads gzip from someone else says the most it will take: more is
+/// `TooLarge`, and no more than `limit` bytes are ever held.
+///
+/// **All of it is read, and checked.** A file may be several gzip members one
+/// after another (`cat a.gz b.gz`), and they are all read, as `gzip -d` does:
+/// a reader that stops after the first gives a part of the data as if it were
+/// the whole. Each member ends with a checksum and a length, and both must be
+/// those of what was read: a file that was cut short, or changed, is an
+/// error and never data. Bytes after the last member that are not gzip are
+/// an error too.
+///
+/// **What is written is the same every time.** The header has no time, no
+/// name and no system, so the same data is the same gzip, from the same
+/// version of Ayu: a file can be compared with the one written before, and a
+/// recording of a run replays. (A version that compresses better writes other
+/// bytes, which read back to the same data.)
+/// There is one way of compressing and no level to choose: about as small as
+/// `gzip -3` makes it.
+///
+/// **Not for a secret beside what someone else chose.** How small data
+/// becomes tells what repeats in it: a response that holds a secret and text
+/// its reader sent, compressed together, gives the secret away a byte at a
+/// time to who can see its size (CRIME, BREACH). Compress them apart, or not
+/// at all.
 
-// Why bytes are not read as gzip. Its text never has the data in it.
+/// Why bytes are not read as gzip. Its text never has the data in it.
 pub enum Error derives Eq {
   // It does not start as gzip does.
   NotGzip
@@ -67,9 +67,9 @@ impl Show for Error {
   }
 }
 
-// What `data` is the gzip of: every member of it, one after another. It is
-// at most `limit` bytes, or the error is `TooLarge`. (It is a reader fed
-// all of it at once.)
+/// What `data` is the gzip of: every member of it, one after another. It is
+/// at most `limit` bytes, or the error is `TooLarge`. (It is a reader fed
+/// all of it at once.)
 pub fn decompress(data: Bytes, *, limit: Int where limit >= 0) -> Result[Bytes, Error]
 {
   let (r, out) = reader(limit: limit).feed(data)?
@@ -77,11 +77,11 @@ pub fn decompress(data: Bytes, *, limit: Int where limit >= 0) -> Result[Bytes, 
   Ok(if rest.is_empty() { out } else { out.concat(rest) })
 }
 
-// DEFLATE as it is (RFC 1951): what `data` stands for, read as
-// `decompress` reads a member's, without gzip's header before it and
-// checksum after it. It is for a format that holds DEFLATE in its own
-// frame, zip's: that format says how long `data` is and checks what it
-// stands for. Bytes after the last block are an error.
+/// DEFLATE as it is (RFC 1951): what `data` stands for, read as
+/// `decompress` reads a member's, without gzip's header before it and
+/// checksum after it. It is for a format that holds DEFLATE in its own
+/// frame, zip's: that format says how long `data` is and checks what it
+/// stands for. Bytes after the last block are an error.
 pub fn inflate(data: Bytes, *, limit: Int where limit >= 0) -> Result[Bytes, Error]
 {
   let start = reader(limit: limit)
@@ -91,22 +91,22 @@ pub fn inflate(data: Bytes, *, limit: Int where limit >= 0) -> Result[Bytes, Err
   Ok(if rest.is_empty() { out } else { out.concat(rest) })
 }
 
-// `data` as DEFLATE as it is: what `compress` writes, without the header
-// and the checksum, for `inflate` and every reader of RFC 1951.
+/// `data` as DEFLATE as it is: what `compress` writes, without the header
+/// and the checksum, for `inflate` and every reader of RFC 1951.
 pub fn deflate(data: Bytes) -> Bytes {
   let (after, out) = deflater().write(data)
   out.concat(after.finish())
 }
 
-// A writer of DEFLATE as it is (`deflate`), a piece at a time: for a
-// format that frames it itself, as zip does. Whatever the pieces, what it
-// writes is what `deflate` writes for all of them together.
+/// A writer of DEFLATE as it is (`deflate`), a piece at a time: for a
+/// format that frames it itself, as zip does. Whatever the pieces, what it
+/// writes is what `deflate` writes for all of them together.
 pub fn deflater() -> Writer {
   let start = writer()
   Writer { w: start.w, raw: true, crcs: start.crcs, started: false, data: start.data, base: 0, i: 0, from: 0, head: start.head, prev: start.prev, symbols: start.symbols, lit_counts: start.lit_counts, dist_counts: start.dist_counts, buf: 0, have: 0, crc: start.crc }
 }
 
-// The CRC-32 of `data`, as gzip, zip and PNG check what they hold with.
+/// The CRC-32 of `data`, as gzip, zip and PNG check what they hold with.
 pub fn crc32(data: Bytes) -> Int = crc_of(crc_table(), data, 0, data.len())
 
 // ---------------------------------------------------------------- the file
@@ -502,11 +502,11 @@ fn block_codes(data: Bytes, at: Int, bits: Int, held: Int) -> Result[Own, Error]
 
 // ------------------------------------------------------- a piece at a time
 
-// What reads gzip a piece at a time: `gzip.reader(limit: n)`, then `feed`
-// for each piece and `finish` after the last. What it holds is the last 32
-// KiB it gave (a copy reaches that far back at most) and the part of a
-// piece it could not read yet (of a symbol, a block's codes or a header),
-// whatever the size of the whole.
+/// What reads gzip a piece at a time: `gzip.reader(limit: n)`, then `feed`
+/// for each piece and `finish` after the last. What it holds is the last 32
+/// KiB it gave (a copy reaches that far back at most) and the part of a
+/// piece it could not read yet (of a symbol, a block's codes or a header),
+/// whatever the size of the whole.
 pub opaque struct Reader {
   limit: Int
   // DEFLATE as it is, without gzip's header and checksum (`inflate`).
@@ -548,33 +548,33 @@ fn in_plain() -> Int = 4
 
 fn at_end() -> Int = 5
 
-// A reader of gzip that gives at most `limit` bytes, all its pieces
-// together: more is `TooLarge`.
+/// A reader of gzip that gives at most `limit` bytes, all its pieces
+/// together: more is `TooLarge`.
 pub fn reader(*, limit: Int where limit >= 0) -> Reader
   = Reader { limit: limit, raw: false, held: Bytes.new(), bit: 0, phase: before_any(), last: false, lit: no_codes(), dist: no_codes(), left: 0, window: Bytes.new(), member: 0, total: 0, crc: 4294967295, crcs: crc_table(), fixed: fixed() }
 
 impl Reader {
-  // The reader after `chunk`, and the bytes it stands for that could be
-  // read. A piece may end anywhere: in a header, in a code, in a checksum.
-  // A member's checksum is checked at its end, so what was given before is
-  // given whatever it says: a fold that keeps what it is given keeps it
-  // only when all of it has been read.
+  /// The reader after `chunk`, and the bytes it stands for that could be
+  /// read. A piece may end anywhere: in a header, in a code, in a checksum.
+  /// A member's checksum is checked at its end, so what was given before is
+  /// given whatever it says: a fold that keeps what it is given keeps it
+  /// only when all of it has been read.
   pub fn feed(self, chunk: Bytes) -> Result[(Reader, Bytes), Error] = read(self, chunk)
 
-  // The end: an error unless the last piece ended a member, and what is
-  // left to give (nothing, when every piece was fed).
+  /// The end: an error unless the last piece ended a member, and what is
+  /// left to give (nothing, when every piece was fed).
   pub fn finish(self) -> Result[Bytes, Error] {
     let (r, out) = read(self, Bytes.new())?
     if r.phase == between() && r.held.is_empty() { Ok(out) } else { Err(Truncated) }
   }
 }
 
-// Folds `f` over what the gzip file at `path` stands for, a piece at a time
-// as it is read (`fold_chunks`, SPEC §6.1): `f` is given the state so far
-// and a piece, and says `Continue(state)` or `Stop(state)`. What is held is
-// a chunk of the file, what it stands for, and the last 32 KiB, whatever the
-// file's size. As `feed`, a member's checksum is checked at its end, after
-// `f` was given what it stands for; an error then is the fold's.
+/// Folds `f` over what the gzip file at `path` stands for, a piece at a time
+/// as it is read (`fold_chunks`, SPEC §6.1): `f` is given the state so far
+/// and a piece, and says `Continue(state)` or `Stop(state)`. What is held is
+/// a chunk of the file, what it stands for, and the last 32 KiB, whatever the
+/// file's size. As `feed`, a member's checksum is checked at its end, after
+/// `f` was given what it stands for; an error then is the fold's.
 pub fn fold_file[S, e](path: String, init: S, f: fn(S, Bytes) -> Step[S] with e, *, limit: Int where limit >= 0) -> Result[S, Error] with Fs, e
 {
   let folded = fold_chunks(path, Folding { reader: reader(limit: limit), state: init, failed: None, stopped: false }, fn(at: Folding[S], chunk: Bytes) -> Step[Folding[S]] with e {
@@ -896,9 +896,9 @@ fn read(r: Reader, chunk: Bytes) -> Result[(Reader, Bytes), Error] {
 
 // ----------------------------------------------------------------- writing
 
-// `data` as gzip: one member, which `decompress` and every other reader of
-// gzip reads back to `data`. The same bytes are always written for the same
-// data: the header has no time, name or system in it.
+/// `data` as gzip: one member, which `decompress` and every other reader of
+/// gzip reads back to `data`. The same bytes are always written for the same
+/// data: the header has no time, name or system in it.
 pub fn compress(data: Bytes) -> Bytes {
   let (w, out) = writer().write(data)
   out.concat(w.finish())
@@ -1016,17 +1016,17 @@ fn long_enough() -> Int = 32
 // How many literals and copies a block holds before it is written.
 fn block_symbols() -> Int = 16384
 
-// `data` as DEFLATE, a piece at a time.
-//
-// What was read is kept by the three bytes it begins with: `head` is the
-// last place that began with them (and 1, so that 0 is none), and `prev`,
-// for each place of the last 32768, the one before it that began so. A
-// literal is kept as its byte, a copy as `back * 512 + length`. Places are
-// counted from the start of the data; `data` holds the bytes from `base`.
-//
-// A place is looked at only when the 262 bytes after it are known, or all of
-// them are (the longest copy, and the three bytes after its last place): so
-// what is written does not depend on where the pieces end.
+/// `data` as DEFLATE, a piece at a time.
+///
+/// What was read is kept by the three bytes it begins with: `head` is the
+/// last place that began with them (and 1, so that 0 is none), and `prev`,
+/// for each place of the last 32768, the one before it that began so. A
+/// literal is kept as its byte, a copy as `back * 512 + length`. Places are
+/// counted from the start of the data; `data` holds the bytes from `base`.
+///
+/// A place is looked at only when the 262 bytes after it are known, or all of
+/// them are (the longest copy, and the three bytes after its last place): so
+/// what is written does not depend on where the pieces end.
 pub opaque struct Writer {
   w: Writing
   // DEFLATE as it is, without gzip's header and checksum (`deflate`).
@@ -1050,9 +1050,9 @@ pub opaque struct Writer {
   crc: Int
 }
 
-// A writer of gzip: `write` for each piece of the data, and `finish` after
-// the last. Whatever the pieces, what it writes is what `compress` writes
-// for all of them together.
+/// A writer of gzip: `write` for each piece of the data, and `finish` after
+/// the last. Whatever the pieces, what it writes is what `compress` writes
+/// for all of them together.
 pub fn writer() -> Writer = Writer {
   w: writing(),
   raw: false,
@@ -1073,22 +1073,22 @@ pub fn writer() -> Writer = Writer {
 }
 
 impl Writer {
-  // The writer after `data`, and the bytes of gzip that can be written so
-  // far: a few hundred bytes of the data at least are held until more
-  // comes, and a block is written when it is whole.
+  /// The writer after `data`, and the bytes of gzip that can be written so
+  /// far: a few hundred bytes of the data at least are held until more
+  /// comes, and a block is written when it is whole.
   pub fn write(self, data: Bytes) -> (Writer, Bytes) = deflate_step(self, data, false, false).0
 
-  // The writer, and the gzip of all the data so far that it held: what a
-  // reader needs to read every byte written until now, as zlib's sync flush
-  // and Go's `Flush` give, for data that is to arrive as it is made (a
-  // response in pieces). Each costs some bytes (5, and a block's codes),
-  // and a copy goes on reaching back past it.
+  /// The writer, and the gzip of all the data so far that it held: what a
+  /// reader needs to read every byte written until now, as zlib's sync flush
+  /// and Go's `Flush` give, for data that is to arrive as it is made (a
+  /// response in pieces). Each costs some bytes (5, and a block's codes),
+  /// and a copy goes on reaching back past it.
   pub fn flush(self) -> (Writer, Bytes) = deflate_step(self, Bytes.new(), false, true).0
 
-  // The rest of the gzip: the last block, its checksum and its length.
+  /// The rest of the gzip: the last block, its checksum and its length.
   pub fn finish(self) -> Bytes = deflate_step(self, Bytes.new(), true, false).1
 
-  // The CRC-32 of all the data written so far, as `crc32` gives it.
+  /// The CRC-32 of all the data written so far, as `crc32` gives it.
   pub fn crc32(self) -> Int = self.crc.bit_xor(4294967295)
 }
 
@@ -1246,11 +1246,11 @@ fn deflate_step(s: Writer, chunk: Bytes, ended: Bool, flushed: Bool) -> ((Writer
   ((next, bits.out), Bytes.new())
 }
 
-// Writes the gzip of the data `next` gives, a piece at a time until `None`,
-// to the file at `path` (`write_chunks`, SPEC §6.1): what is held is a
-// piece, what the writer keeps (some 200 KiB), and what it writes of it,
-// whatever the size of the whole. The file is what `compress` writes for
-// all the pieces together.
+/// Writes the gzip of the data `next` gives, a piece at a time until `None`,
+/// to the file at `path` (`write_chunks`, SPEC §6.1): what is held is a
+/// piece, what the writer keeps (some 200 KiB), and what it writes of it,
+/// whatever the size of the whole. The file is what `compress` writes for
+/// all the pieces together.
 pub fn write_file[S, e](path: String, init: S, next: fn(S) -> Option[(Bytes, S)] with e) -> Result[(), String] with Fs, e {
   let start: Option[(Writer, S)] = Some((writer(), init))
   write_chunks(path, start, fn(at: Option[(Writer, S)]) -> Option[(Bytes, Option[(Writer, S)])] with e {

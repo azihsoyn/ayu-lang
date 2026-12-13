@@ -1,32 +1,32 @@
-// std/http: an HTTP/1.1 server, and a client (SPEC §13.6).
-//
-//   import "std/http"
-//
-//   fn app(req: http.Request) -> http.Response {
-//     let at = req.route(["GET /", "GET /square/:n"])
-//     match at.pattern {
-//       "GET /" => http.text(200, "hello\n")
-//       "GET /square/:n" => square(at.param("n"))
-//       _ => at.unmatched()
-//     }
-//   }
-//
-//   pub fn main() with Net, Spawn, Stdio {
-//     match http.serve(8080, app) {
-//       Ok(_) => {}
-//       Err(e) => print("cannot serve: ${e}")
-//     }
-//   }
-//
-// A server is one function from a `Request` to a `Response`. `serve` needs
-// `Net` and `Spawn`, and whatever capabilities the function has and no more:
-// a server that reads files says `with Fs` on its function, and on `main`.
-//
-// Reading a request and writing a response are pure, so a server is tested
-// without a network: `app(http.request("GET", "/square/12"))`.
-//
-// A `Client` calls another server, with `Net` alone: `http.fetch(url)`, or
-// `http.client()` and its methods (below).
+/// std/http: an HTTP/1.1 server, and a client (SPEC §13.6).
+///
+///   import "std/http"
+///
+///   fn app(req: http.Request) -> http.Response {
+///     let at = req.route(["GET /", "GET /square/:n"])
+///     match at.pattern {
+///       "GET /" => http.text(200, "hello\n")
+///       "GET /square/:n" => square(at.param("n"))
+///       _ => at.unmatched()
+///     }
+///   }
+///
+///   pub fn main() with Net, Spawn, Stdio {
+///     match http.serve(8080, app) {
+///       Ok(_) => {}
+///       Err(e) => print("cannot serve: ${e}")
+///     }
+///   }
+///
+/// A server is one function from a `Request` to a `Response`. `serve` needs
+/// `Net` and `Spawn`, and whatever capabilities the function has and no more:
+/// a server that reads files says `with Fs` on its function, and on `main`.
+///
+/// Reading a request and writing a response are pure, so a server is tested
+/// without a network: `app(http.request("GET", "/square/12"))`.
+///
+/// A `Client` calls another server, with `Net` alone: `http.fetch(url)`, or
+/// `http.client()` and its methods (below).
 
 import "std/base64"
 import "std/gzip"
@@ -34,8 +34,8 @@ import "std/ip"
 import "std/json"
 import "std/url" as urls
 
-// A request. `path` is as it was sent, without the query: `/todos/3`.
-// `query` is what followed the `?`, and `headers` are in the order sent.
+/// A request. `path` is as it was sent, without the query: `/todos/3`.
+/// `query` is what followed the `?`, and `headers` are in the order sent.
 pub struct Request {
   method: String
   path: String
@@ -53,8 +53,8 @@ pub struct Request {
   route: Route
 }
 
-// A response. `serve` adds `Content-Length`, and `Connection: close` to the
-// last one of a connection.
+/// A response. `serve` adds `Content-Length`, and `Connection: close` to the
+/// last one of a connection.
 pub struct Response {
   status: Int
   headers: Array[(String, String)]
@@ -66,7 +66,7 @@ pub struct Response {
   sent: Bool
 }
 
-// Which of a list of patterns a request matched: see `Request.route`.
+/// Which of a list of patterns a request matched: see `Request.route`.
 pub struct Route {
   // The pattern that matched, or "" if none did.
   pattern: String
@@ -78,50 +78,50 @@ pub struct Route {
 
 // ------------------------------------------------------------ responses
 
-// A response with a body of plain text.
+/// A response with a body of plain text.
 pub fn text(status: Int, body: String) -> Response =
   Response { status: status, headers: [("Content-Type", "text/plain; charset=utf-8")], body: body.to_bytes(), as_is: false, sent: false }
 
-// A response with a body of HTML.
+/// A response with a body of HTML.
 pub fn html(status: Int, body: String) -> Response =
   Response { status: status, headers: [("Content-Type", "text/html; charset=utf-8")], body: body.to_bytes(), as_is: false, sent: false }
 
-// A response whose body is `x` as JSON.
+/// A response whose body is `x` as JSON.
 pub fn json[T: json.ToJson](status: Int, x: T) -> Response =
   Response { status: status, headers: [("Content-Type", "application/json")], body: json.write_bytes(x), as_is: false, sent: false }
 
-// A response whose body is those bytes, of that type: `http.bytes(200,
-// "image/png", picture)`.
+/// A response whose body is those bytes, of that type: `http.bytes(200,
+/// "image/png", picture)`.
 pub fn bytes(status: Int, content_type: String, body: Bytes) -> Response =
   Response { status: status, headers: [("Content-Type", content_type)], body: body, as_is: false, sent: false }
 
-// A response without a body: `http.empty(204)`.
+/// A response without a body: `http.empty(204)`.
 pub fn empty(status: Int) -> Response = Response { status: status, headers: [], body: Bytes.new(), as_is: false, sent: false }
 
 impl Response {
-  // The response with one more header, as `Request.with_header`.
+  /// The response with one more header, as `Request.with_header`.
   pub fn with_header(self, name: String, value: String) -> Response =
     Response { status: self.status, headers: self.headers.push((name, value)), body: self.body, as_is: self.as_is, sent: false }
 
-  // The response, to be sent as it is given even where HTTP says otherwise:
-  // with its body, though its status has none (a 204, say). It is for a
-  // server that must answer as another one did; what reads such a response
-  // may take the body for the next response. `ayu lint` reports each use.
+  /// The response, to be sent as it is given even where HTTP says otherwise:
+  /// with its body, though its status has none (a 204, say). It is for a
+  /// server that must answer as another one did; what reads such a response
+  /// may take the body for the next response. `ayu lint` reports each use.
   pub fn as_is(self) -> Response = Response { status: self.status, headers: self.headers, body: self.body, as_is: true, sent: false }
 
-  // The response with its body as gzip, if `req` says it takes gzip
-  // (`Accept-Encoding`) and the body is worth it: of a type that is text
-  // (`gzip_worth`), of 1 KiB or more, with a status whose body is the
-  // resource (not a 206, a 204 or a 304) and not encoded already. Otherwise
-  // it is the response as it is. Where the answer depends on the request it
-  // says so (`Vary: Accept-Encoding`), so a cache keeps both; a strong
-  // `ETag` becomes weak, as the bytes are not those it named.
-  //
-  // **It is asked for, response by response, and never of a secret beside
-  // what someone else chose.** How small a body becomes tells what repeats
-  // in it: a page with a token and text from the request, compressed
-  // together, gives the token away to who sees its size (BREACH). So
-  // nothing compresses every response of a server.
+  /// The response with its body as gzip, if `req` says it takes gzip
+  /// (`Accept-Encoding`) and the body is worth it: of a type that is text
+  /// (`gzip_worth`), of 1 KiB or more, with a status whose body is the
+  /// resource (not a 206, a 204 or a 304) and not encoded already. Otherwise
+  /// it is the response as it is. Where the answer depends on the request it
+  /// says so (`Vary: Accept-Encoding`), so a cache keeps both; a strong
+  /// `ETag` becomes weak, as the bytes are not those it named.
+  ///
+  /// **It is asked for, response by response, and never of a secret beside
+  /// what someone else chose.** How small a body becomes tells what repeats
+  /// in it: a page with a token and text from the request, compressed
+  /// together, gives the token away to who sees its size (BREACH). So
+  /// nothing compresses every response of a server.
   pub fn gzipped(self, req: Request) -> Response {
     if self.sent || self.body.len() < 1024 {
       return self
@@ -133,11 +133,11 @@ impl Response {
     }
   }
 
-  // The body as text, if it is UTF-8: what a test compares.
+  /// The body as text, if it is UTF-8: what a test compares.
   pub fn text(self) -> Option[String] = self.body.decode_utf8()
 
-  // The first header of that name, whatever its letters' case: what a
-  // client reads of a response.
+  /// The first header of that name, whatever its letters' case: what a
+  /// client reads of a response.
   pub fn header(self, name: String) -> Option[String] {
     let wanted = lower(name)
     match self.headers.find(fn(h: (String, String)) -> Bool { lower(h.0) == wanted }) {
@@ -146,8 +146,8 @@ impl Response {
     }
   }
 
-  // The body read as JSON: what a test of an endpoint compares, and what a
-  // client reads of a response.
+  /// The body read as JSON: what a test of an endpoint compares, and what a
+  /// client reads of a response.
   pub fn json[T: json.FromJson](self) -> Result[T, json.Error] = json.read_bytes(self.body)
 }
 
@@ -184,62 +184,62 @@ fn gzip_headers(res: Response, takes: Bool) -> Option[(Array[(String, String)], 
 // The route of a request that no `Routes` answered.
 fn no_route() -> Route = Route { pattern: "", params: [], allowed: [] }
 
-// A request as a test makes it: `http.request("GET", "/todos?done=true")`.
+/// A request as a test makes it: `http.request("GET", "/todos?done=true")`.
 pub fn request(method: String, target: String) -> Request {
   let (path, query) = split_target(target)
   Request { method: method, path: path, query: query, headers: [], body: Bytes.new(), peer: None, route: no_route() }
 }
 
 impl Request {
-  // The request with a body of text, for a test.
+  /// The request with a body of text, for a test.
   pub fn with_body(self, body: String) -> Request = self.with_bytes(body.to_bytes())
 
-  // The request with a body of bytes.
+  /// The request with a body of bytes.
   pub fn with_bytes(self, body: Bytes) -> Request =
     Request { method: self.method, path: self.path, query: self.query, headers: self.headers, body: body, peer: self.peer, route: self.route }
 
-  // The body as text, if it is UTF-8.
+  /// The body as text, if it is UTF-8.
   pub fn text(self) -> Option[String] = self.body.decode_utf8()
 
-  // The request with `x` as its body, as JSON and said to be: what a test
-  // sends an endpoint that takes a `Body`.
+  /// The request with `x` as its body, as JSON and said to be: what a test
+  /// sends an endpoint that takes a `Body`.
   pub fn with_json[T: json.ToJson](self, x: T) -> Request = self.with_bytes(json.write_bytes(x)).with_header("Content-Type", "application/json")
 
-  // The request with JSON that is written out as its body: what a test
-  // sends to see a body that does not fit refused.
+  /// The request with JSON that is written out as its body: what a test
+  /// sends to see a body that does not fit refused.
   pub fn with_json_text(self, body: String) -> Request = self.with_body(body).with_header("Content-Type", "application/json")
 
-  // The request with one more header, for a test.
+  /// The request with one more header, for a test.
   pub fn with_header(self, name: String, value: String) -> Request =
     Request { method: self.method, path: self.path, query: self.query, headers: self.headers.push((name, value)), body: self.body, peer: self.peer, route: self.route }
 
-  // The request from `peer`, for a test.
+  /// The request from `peer`, for a test.
   pub fn with_peer(self, peer: ip.Addr) -> Request = at_peer(self, Some(peer))
 
-  // The client's address: the peer's, or, where the peer is one of
-  // `proxies` (a load balancer's addresses), the address it says it
-  // forwarded the request for.
-  //
-  // `X-Forwarded-For` is read from its right (every such header, in the
-  // order sent, is one list), past each address in `proxies`, to the first
-  // that is not one, and no further: what is to its left was written by the
-  // client, who may write anything, so it is never looked at. Without
-  // `proxies` nothing is read from it.
-  //
-  // `None` where who sent it is not known: the peer is not known (a test's
-  // request), the peer is a proxy and no header says for whom (a proxy that
-  // was set up without it, another way in, a service beside it), every
-  // address is a proxy's, or an address it was to read is not one
-  // (`unknown`, a name). A list of who may come in then lets none in. A
-  // proxy's own address is never the client's.
-  //
-  // An address may have a port as some proxies write it (`203.0.113.7:4711`,
-  // `[2001:db8::1]:443`): digits, and nothing else after it.
-  //
-  // `Forwarded` (RFC 7239) is not read: the load balancers in use promise
-  // to write X-Forwarded-For, not to write `Forwarded` or remove a client's,
-  // and one that passes a client's on would let the client name itself
-  // (SPEC §16).
+  /// The client's address: the peer's, or, where the peer is one of
+  /// `proxies` (a load balancer's addresses), the address it says it
+  /// forwarded the request for.
+  ///
+  /// `X-Forwarded-For` is read from its right (every such header, in the
+  /// order sent, is one list), past each address in `proxies`, to the first
+  /// that is not one, and no further: what is to its left was written by the
+  /// client, who may write anything, so it is never looked at. Without
+  /// `proxies` nothing is read from it.
+  ///
+  /// `None` where who sent it is not known: the peer is not known (a test's
+  /// request), the peer is a proxy and no header says for whom (a proxy that
+  /// was set up without it, another way in, a service beside it), every
+  /// address is a proxy's, or an address it was to read is not one
+  /// (`unknown`, a name). A list of who may come in then lets none in. A
+  /// proxy's own address is never the client's.
+  ///
+  /// An address may have a port as some proxies write it (`203.0.113.7:4711`,
+  /// `[2001:db8::1]:443`): digits, and nothing else after it.
+  ///
+  /// `Forwarded` (RFC 7239) is not read: the load balancers in use promise
+  /// to write X-Forwarded-For, not to write `Forwarded` or remove a client's,
+  /// and one that passes a client's on would let the client name itself
+  /// (SPEC §16).
   pub fn client_ip(self, *, proxies: ip.Set) -> Option[ip.Addr] {
     let peer = match self.peer {
       Some(a) => a
@@ -271,11 +271,11 @@ impl Request {
     None
   }
 
-  // What the `:name` part of its route stood for, decoded, where `Routes`
-  // answers it: "" for a name its route does not have.
+  /// What the `:name` part of its route stood for, decoded, where `Routes`
+  /// answers it: "" for a name its route does not have.
   pub fn param(self, name: String) -> String = self.route.param(name)
 
-  // The first header of that name, whatever its letters' case.
+  /// The first header of that name, whatever its letters' case.
   pub fn header(self, name: String) -> Option[String] {
     let wanted = lower(name)
     match self.headers.find(fn(h: (String, String)) -> Bool {
@@ -287,8 +287,8 @@ impl Request {
     }
   }
 
-  // The first value of that name in the query, decoded: for `?q=a+b%21`,
-  // `req.query_value("q")` is `Some("a b!")`.
+  /// The first value of that name in the query, decoded: for `?q=a+b%21`,
+  /// `req.query_value("q")` is `Some("a b!")`.
   pub fn query_value(self, name: String) -> Option[String] {
     for pair in self.query.split("&") {
       let (key, value) = match pair.find("=") {
@@ -302,14 +302,14 @@ impl Request {
     None
   }
 
-  // The body read as JSON: `let new: NewTodo = req.json()?`.
+  /// The body read as JSON: `let new: NewTodo = req.json()?`.
   pub fn json[T: json.FromJson](self) -> Result[T, json.Error] = json.read_bytes(self.body)
 
-  // The body read as a form in `multipart/form-data`, whole (it is within
-  // 1 MiB, as every body read so): `let p: Profile = req.multipart()?`. Its
-  // fields are read as `query_as` reads a query's names, and a file as a
-  // `File` field. A body too large to hold is read in pieces, by
-  // `Incoming.fold_multipart`.
+  /// The body read as a form in `multipart/form-data`, whole (it is within
+  /// 1 MiB, as every body read so): `let p: Profile = req.multipart()?`. Its
+  /// fields are read as `query_as` reads a query's names, and a file as a
+  /// `File` field. A body too large to hold is read in pieces, by
+  /// `Incoming.fold_multipart`.
   pub fn multipart[T: json.FromJson](self) -> Result[T, json.Error] {
     let start = match reading(self, max_names()) {
       Ok(r) => r
@@ -325,25 +325,25 @@ impl Request {
     }
   }
 
-  // The query read as a type, each name as a field: for `?done=true&limit=10`,
-  // `let search: Search = req.query_as()?` is `Search { done: Some(true),
-  // limit: 10 }`. A value is read as what its field takes: a number or
-  // `true` or `false` where the field is one, and text where it is text. A
-  // name written more than once is a list (`?tag=a&tag=b`), and so is one
-  // written once whose field is a list. A name that is not written is a
-  // field that is missing: an `Option` reads it as `None`.
+  /// The query read as a type, each name as a field: for `?done=true&limit=10`,
+  /// `let search: Search = req.query_as()?` is `Search { done: Some(true),
+  /// limit: 10 }`. A value is read as what its field takes: a number or
+  /// `true` or `false` where the field is one, and text where it is text. A
+  /// name written more than once is a list (`?tag=a&tag=b`), and so is one
+  /// written once whose field is a list. A name that is not written is a
+  /// field that is missing: an `Option` reads it as `None`.
   pub fn query_as[T: json.FromJson](self) -> Result[T, json.Error] = asked(self.query)
 
-  // The first of `patterns` that the request matches. A pattern is a method
-  // and a path, `"GET /todos/:id"`: a part that starts with `:` stands for
-  // any one part of the path, and `Route.param` gives what it stood for.
-  //
-  //   let at = req.route(["GET /todos", "GET /todos/:id"])
-  //   match at.pattern {
-  //     "GET /todos" => list()
-  //     "GET /todos/:id" => show(at.param("id"))
-  //     _ => at.unmatched()
-  //   }
+  /// The first of `patterns` that the request matches. A pattern is a method
+  /// and a path, `"GET /todos/:id"`: a part that starts with `:` stands for
+  /// any one part of the path, and `Route.param` gives what it stood for.
+  ///
+  ///   let at = req.route(["GET /todos", "GET /todos/:id"])
+  ///   match at.pattern {
+  ///     "GET /todos" => list()
+  ///     "GET /todos/:id" => show(at.param("id"))
+  ///     _ => at.unmatched()
+  ///   }
   pub fn route(self, patterns: Array[String]) -> Route {
     let parts = self.path.split("/")
     var allowed: Array[String] = []
@@ -367,7 +367,7 @@ impl Request {
 }
 
 impl Route {
-  // What `:name` stood for in the path, decoded; "" if the pattern has none.
+  /// What `:name` stood for in the path, decoded; "" if the pattern has none.
   pub fn param(self, name: String) -> String {
     match self.params.find(fn(p: (String, String)) -> Bool {
       let (n, _) = p
@@ -378,8 +378,8 @@ impl Route {
     }
   }
 
-  // The response for a request that matched no pattern: 404, or 405 with the
-  // methods there are if the path is one of the patterns'.
+  /// The response for a request that matched no pattern: 404, or 405 with the
+  /// methods there are if the path is one of the patterns'.
   pub fn unmatched(self) -> Response =
     if self.allowed.is_empty() {
       text(404, "not found\n")
@@ -445,7 +445,7 @@ fn forwarded_for(item: String) -> Option[ip.Addr] {
 //   domain beside the real one ("cookie tossing"), and servers differ on
 //   which of the two they read. A `__Host-` name cannot be set so.
 
-// Where a cookie is sent from (`SameSite`).
+/// Where a cookie is sent from (`SameSite`).
 pub enum SameSite derives Eq, Show {
   // With requests this site makes, and when a link on another site is
   // followed here; not with what another site's page sends by itself (a
@@ -458,7 +458,7 @@ pub enum SameSite derives Eq, Show {
   CrossSite
 }
 
-// A cookie to set. It has no `Show`: its value is often what signs a user in.
+/// A cookie to set. It has no `Show`: its value is often what signs a user in.
 pub opaque struct Cookie {
   name: String
   value: Secret[String]
@@ -471,14 +471,14 @@ pub opaque struct Cookie {
   same_site: SameSite
 }
 
-// A cookie `name` of `value`: `HttpOnly`, `Secure`, `SameSite=Lax`, for
-// this host and every path, until the browser is closed. An error if the
-// name is not a word (a token of RFC 9110) or the value has a character a
-// cookie's cannot: a space, `"`, `,`, `;`, `\`, a control character, or one
-// outside ASCII. What may hold any text goes in as `base64.encode_url`.
+/// A cookie `name` of `value`: `HttpOnly`, `Secure`, `SameSite=Lax`, for
+/// this host and every path, until the browser is closed. An error if the
+/// name is not a word (a token of RFC 9110) or the value has a character a
+/// cookie's cannot: a space, `"`, `,`, `;`, `\`, a control character, or one
+/// outside ASCII. What may hold any text goes in as `base64.encode_url`.
 pub fn cookie(name: String, value: String) -> Result[Cookie, String] = secret_cookie(name, Secret.new(value))
 
-// As `cookie`, of a value that is a secret (a session's token).
+/// As `cookie`, of a value that is a secret (a session's token).
 pub fn secret_cookie(name: String, value: Secret[String]) -> Result[Cookie, String] {
   if !is_token(name) {
     return Err("a cookie's name is a word (a token of RFC 9110): no space, no `=`, no `;`")
@@ -524,51 +524,51 @@ fn is_cookie_path(s: String) -> Bool = s.starts_with("/") && !s.contains(";") &&
 impl Cookie {
   pub fn name(self) -> String = self.name
 
-  // How long the browser keeps it (`Max-Age`): at least a second, and at
-  // most 400 days, which is as long as browsers keep one.
+  /// How long the browser keeps it (`Max-Age`): at least a second, and at
+  /// most 400 days, which is as long as browsers keep one.
   pub fn max_age(self, d: Duration where d.as_ms() >= 1000 && d.as_ms() <= 34560000000) -> Cookie
     = Cookie { name: self.name, value: self.value, path: self.path, domain: self.domain, max_age: Some(d.as_ms() / 1000), http_only: self.http_only, secure: self.secure, same_site: self.same_site }
 
-  // From where it is sent: see `SameSite`. `CrossSite` is for a cookie that
-  // is `Secure`, as browsers take no other.
+  /// From where it is sent: see `SameSite`. `CrossSite` is for a cookie that
+  /// is `Secure`, as browsers take no other.
   pub fn same_site(self, s: SameSite) -> Cookie
     requires s != CrossSite || self.secure
     = Cookie { name: self.name, value: self.value, path: self.path, domain: self.domain, max_age: self.max_age, http_only: self.http_only, secure: self.secure, same_site: s }
 
-  // Sent only with requests under `path`. A cookie is not kept from the
-  // rest of the site by its path (a page of the site reads it through a
-  // frame): it is which requests carry it. Not for a `__Host-` cookie,
-  // whose path is `/`.
+  /// Sent only with requests under `path`. A cookie is not kept from the
+  /// rest of the site by its path (a page of the site reads it through a
+  /// frame): it is which requests carry it. Not for a `__Host-` cookie,
+  /// whose path is `/`.
   pub fn path(self, path: String) -> Cookie
     requires is_cookie_path(path) && (path == "/" || !self.name.starts_with("__Host-"))
     = Cookie { name: self.name, value: self.value, path: path, domain: self.domain, max_age: self.max_age, http_only: self.http_only, secure: self.secure, same_site: self.same_site }
 
-  // Sent to `domain` and every host under it, where without it the cookie
-  // is for the host that set it alone. Every host under the domain can
-  // then read it, and set one of its name. Not for a `__Host-` cookie.
+  /// Sent to `domain` and every host under it, where without it the cookie
+  /// is for the host that set it alone. Every host under the domain can
+  /// then read it, and set one of its name. Not for a `__Host-` cookie.
   pub fn domain(self, domain: String) -> Cookie
     requires is_cookie_domain(domain) && !self.name.starts_with("__Host-")
     = Cookie { name: self.name, value: self.value, path: self.path, domain: Some(domain), max_age: self.max_age, http_only: self.http_only, secure: self.secure, same_site: self.same_site }
 
-  // Read by the page's scripts too (without `HttpOnly`): for what a page
-  // shows, never for what signs a user in, which a script injected into
-  // the page would then read.
+  /// Read by the page's scripts too (without `HttpOnly`): for what a page
+  /// shows, never for what signs a user in, which a script injected into
+  /// the page would then read.
   pub fn readable_by_scripts(self) -> Cookie = Cookie { name: self.name, value: self.value, path: self.path, domain: self.domain, max_age: self.max_age, http_only: false, secure: self.secure, same_site: self.same_site }
 
-  // Sent over `http://` too (without `Secure`): for a server run on a
-  // developer's machine without TLS, in a browser that does not take
-  // `localhost` for secure. Not for a `__Host-` or `__Secure-` cookie, nor a
-  // `CrossSite` one, which browsers take only with `Secure`.
+  /// Sent over `http://` too (without `Secure`): for a server run on a
+  /// developer's machine without TLS, in a browser that does not take
+  /// `localhost` for secure. Not for a `__Host-` or `__Secure-` cookie, nor a
+  /// `CrossSite` one, which browsers take only with `Secure`.
   pub fn over_http(self) -> Cookie
     requires !self.name.starts_with("__Host-") && !self.name.starts_with("__Secure-") && self.same_site != CrossSite
     = Cookie { name: self.name, value: self.value, path: self.path, domain: self.domain, max_age: self.max_age, http_only: self.http_only, secure: false, same_site: self.same_site }
 
-  // The cookie that takes this one back: of the same name, path and domain
-  // (a browser keeps a cookie that another path's or domain's would
-  // replace), with no value, and gone at once.
+  /// The cookie that takes this one back: of the same name, path and domain
+  /// (a browser keeps a cookie that another path's or domain's would
+  /// replace), with no value, and gone at once.
   pub fn expired(self) -> Cookie = Cookie { name: self.name, value: Secret.new(""), path: self.path, domain: self.domain, max_age: Some(0), http_only: self.http_only, secure: self.secure, same_site: self.same_site }
 
-  // The value of its `Set-Cookie` header.
+  /// The value of its `Set-Cookie` header.
   fn header(self) -> String {
     var out = "${self.name}=${self.value.expose()}; Path=${self.path}"
     match self.domain {
@@ -594,26 +594,26 @@ impl Cookie {
 }
 
 impl Response {
-  // The response, setting `cookie` (one `Set-Cookie` header a cookie).
+  /// The response, setting `cookie` (one `Set-Cookie` header a cookie).
   pub fn with_cookie(self, cookie: Cookie) -> Response = self.with_header("Set-Cookie", cookie.header())
 }
 
 impl Request {
-  // The value of the cookie `name`, if the request carries it once: `None`
-  // if it does not, and if it carries two of that name, of which neither
-  // can be told to be the one this server set (see "cookies" above).
+  /// The value of the cookie `name`, if the request carries it once: `None`
+  /// if it does not, and if it carries two of that name, of which neither
+  /// can be told to be the one this server set (see "cookies" above).
   pub fn cookie(self, name: String) -> Option[String] {
     let all = self.cookies(name)
     if all.len() == 1 { Some(all.at(0)) } else { None }
   }
 
-  // As `cookie`, of a value that is a secret (a session's token).
+  /// As `cookie`, of a value that is a secret (a session's token).
   pub fn secret_cookie(self, name: String) -> Option[Secret[String]] = match self.cookie(name) {
     Some(value) => Some(Secret.new(value))
     None => None
   }
 
-  // Every value the request carries for the cookie `name`, in order.
+  /// Every value the request carries for the cookie `name`, in order.
   pub fn cookies(self, name: String) -> Array[String] {
     var out: Array[String] = []
     for (header, value) in self.headers {
@@ -638,22 +638,22 @@ fn cookie_unquoted(s: String) -> String = if s.len() >= 2 && s.starts_with("\"")
 
 // ------------------------------------------------------------ endpoints
 
-// An endpoint: a method and a path, with the type of what is sent to it and
-// of what comes back. It is a value that the server and what calls it share:
-//
-//   pub fn add_todo() -> http.Endpoint[http.Body[NewTodo], Todo] = http.post("/todos")
-//
-// `Req` says where what is sent is read from: `http.Path[T]` is the path's
-// `:name` parts, `http.Query[T]` the query, `http.Body[T]` the body as JSON,
-// and `()` nothing. A tuple of them is each of them:
-//
-//   pub fn rename_todo() -> http.Endpoint[(http.Path[TodoAt], http.Body[NewTodo]), Todo] =
-//     http.put("/todos/:id")
-//
-// Each has one constructor, of its name, so a handler's parameter takes out
-// what was read:
-//
-//   fn one(http.Path(at): http.Path[TodoAt]) -> Result[Todo, http.Error] = find(at.id)
+/// An endpoint: a method and a path, with the type of what is sent to it and
+/// of what comes back. It is a value that the server and what calls it share:
+///
+///   pub fn add_todo() -> http.Endpoint[http.Body[NewTodo], Todo] = http.post("/todos")
+///
+/// `Req` says where what is sent is read from: `http.Path[T]` is the path's
+/// `:name` parts, `http.Query[T]` the query, `http.Body[T]` the body as JSON,
+/// and `()` nothing. A tuple of them is each of them:
+///
+///   pub fn rename_todo() -> http.Endpoint[(http.Path[TodoAt], http.Body[NewTodo]), Todo] =
+///     http.put("/todos/:id")
+///
+/// Each has one constructor, of its name, so a handler's parameter takes out
+/// what was read:
+///
+///   fn one(http.Path(at): http.Path[TodoAt]) -> Result[Todo, http.Error] = find(at.id)
 pub opaque struct Endpoint[Req, Res] {
   method: String
   // As a pattern of `route`: `/todos/:id`.
@@ -663,9 +663,9 @@ pub opaque struct Endpoint[Req, Res] {
 }
 
 impl[Req, Res] Endpoint[Req, Res] {
-  // The endpoint with another status for what it gives than 200:
-  // `http.post("/todos").status(201)`. It is one of a success that has a
-  // body: not 204 nor 205, which have none (`no_content`).
+  /// The endpoint with another status for what it gives than 200:
+  /// `http.post("/todos").status(201)`. It is one of a success that has a
+  /// body: not 204 nor 205, which have none (`no_content`).
   pub fn status(self, status: Int where 200 <= status && status < 300 && status != 204 && status != 205) -> Endpoint[Req, Res]
   {
     Endpoint { method: self.method, path: self.path, status: status }
@@ -673,9 +673,9 @@ impl[Req, Res] Endpoint[Req, Res] {
 }
 
 impl[Req] Endpoint[Req, ()] {
-  // The endpoint with the status 204, "no content": nothing is sent back.
-  // Only an endpoint that gives `()` has it, so no handler's answer is
-  // dropped: `http.delete("/todos/:id").no_content()`.
+  /// The endpoint with the status 204, "no content": nothing is sent back.
+  /// Only an endpoint that gives `()` has it, so no handler's answer is
+  /// dropped: `http.delete("/todos/:id").no_content()`.
   pub fn no_content(self) -> Endpoint[Req, ()] = Endpoint { method: self.method, path: self.path, status: 204 }
 }
 
@@ -689,26 +689,26 @@ pub fn patch[Req: Sent, Res: json.ToJson](path: String) -> Endpoint[Req, Res] = 
 
 pub fn delete[Req: Sent, Res: json.ToJson](path: String) -> Endpoint[Req, Res] = Endpoint { method: "DELETE", path: path, status: 200 }
 
-// The `:name` parts of an endpoint's path, each the field of that name:
-// for `/todos/:todo/comments/:id`, a `T` with the fields `todo` and `id`. A
-// part is read as what its field takes, as a query's value is.
+/// The `:name` parts of an endpoint's path, each the field of that name:
+/// for `/todos/:todo/comments/:id`, a `T` with the fields `todo` and `id`. A
+/// part is read as what its field takes, as a query's value is.
 pub enum Path[T] {
   Path(T)
 }
 
-// The query, each name a field of `T`: as `Request.query_as` reads it.
+/// The query, each name a field of `T`: as `Request.query_as` reads it.
 pub enum Query[T] {
   Query(T)
 }
 
-// The body, read as JSON. No body at all is `null`, which an `Option` reads.
+/// The body, read as JSON. No body at all is `null`, which an `Option` reads.
 pub enum Body[T] {
   Body(T)
 }
 
-// What an endpoint can take: something read from a request. `at` is the
-// route, for the path's parts. A type of the program can be one too: one
-// that is read from a header, say.
+/// What an endpoint can take: something read from a request. `at` is the
+/// route, for the path's parts. A type of the program can be one too: one
+/// that is read from a header, say.
 pub trait Sent {
   fn read(req: Request, at: Route) -> Result[Self, Error]
 }
@@ -762,10 +762,10 @@ impl[A: Sent, B: Sent, C: Sent] Sent for (A, B, C) {
   fn read(req: Request, at: Route) -> Result[(A, B, C), Error] = Ok((A.read(req, at)?, B.read(req, at)?, C.read(req, at)?))
 }
 
-// A request to an endpoint, as a page sends it (`html.call`, SPEC §10.6):
-// the method, the path with its `:name` parts and its query filled in, and
-// the body as JSON, if there is one. It shows as its method and path, and
-// never its query or body, which may hold what is not for a log.
+/// A request to an endpoint, as a page sends it (`html.call`, SPEC §10.6):
+/// the method, the path with its `:name` parts and its query filled in, and
+/// the body as JSON, if there is one. It shows as its method and path, and
+/// never its query or body, which may hold what is not for a log.
 pub struct Call derives Eq {
   method: String
   url: String
@@ -780,13 +780,13 @@ impl Show for Call {
 }
 
 impl[Req: Asked, Res] Endpoint[Req, Res] {
-  // The request that sends `req` to this endpoint: what `Sent` reads on
-  // the server, written the other way round.
+  /// The request that sends `req` to this endpoint: what `Sent` reads on
+  /// the server, written the other way round.
   pub fn call(self, req: Req) -> Call = req.ask(Call { method: self.method, url: self.path, body: None })
 }
 
-// What can be sent to an endpoint from a page: the counterpart of `Sent`,
-// which puts into a request what `Sent` reads out of it.
+/// What can be sent to an endpoint from a page: the counterpart of `Sent`,
+/// which puts into a request what `Sent` reads out of it.
 pub trait Asked {
   fn ask(self, call: Call) -> Call
 }
@@ -796,7 +796,7 @@ impl Asked for () {
 }
 
 impl[T: json.ToJson] Asked for Path[T] {
-  // Each `:name` part of the path is the field of that name.
+  /// Each `:name` part of the path is the field of that name.
   fn ask(self, call: Call) -> Call {
     let Path(x) = self
     let parts = texts_of(json.value(x))
@@ -819,8 +819,8 @@ impl[T: json.ToJson] Asked for Path[T] {
 }
 
 impl[T: json.ToJson] Asked for Query[T] {
-  // Each field is a name of the query, and a field that is `None` is left
-  // out.
+  /// Each field is a name of the query, and a field that is `None` is left
+  /// out.
   fn ask(self, call: Call) -> Call {
     let Query(x) = self
     var url_ = call.url
@@ -891,9 +891,9 @@ fn is_json(content_type: String) -> Bool {
   kind == "application/json" || (kind.starts_with("application/") && kind.ends_with("+json"))
 }
 
-// Why a handler did not answer: the status, and words for the one who asked.
-// It is sent as RFC 9457 has it: `{"title": "Not Found", "status": 404,
-// "detail": "there is no todo 9"}`, as `application/problem+json`.
+/// Why a handler did not answer: the status, and words for the one who asked.
+/// It is sent as RFC 9457 has it: `{"title": "Not Found", "status": 404,
+/// "detail": "there is no todo 9"}`, as `application/problem+json`.
 pub struct Error derives Eq, Show {
   status: Int
   message: String
@@ -901,16 +901,16 @@ pub struct Error derives Eq, Show {
 
 pub fn error(status: Int, message: String) -> Error = Error { status: status, message: message }
 
-// A request on its way through the endpoints of a server: each `handle`
-// answers it if it is that endpoint's, and `response` is the answer.
-//
-//   fn app(req: http.Request) -> http.Response with Fs =
-//     http.router(req)
-//       .handle(api.list_todos(), list)
-//       .handle(api.add_todo(), add)
-//       .response()
-//
-// The capabilities of `app` are those of the handlers, and no more.
+/// A request on its way through the endpoints of a server: each `handle`
+/// answers it if it is that endpoint's, and `response` is the answer.
+///
+///   fn app(req: http.Request) -> http.Response with Fs =
+///     http.router(req)
+///       .handle(api.list_todos(), list)
+///       .handle(api.add_todo(), add)
+///       .response()
+///
+/// The capabilities of `app` are those of the handlers, and no more.
 pub opaque struct Router {
   req: Request
   answer: Option[Response]
@@ -921,9 +921,9 @@ pub opaque struct Router {
 pub fn router(req: Request) -> Router = Router { req: req, answer: None, allowed: [] }
 
 impl Router {
-  // Answers the request with `f` if it is this endpoint's: what is sent is
-  // read as `Req`, and what `f` gives is written as JSON. A request that
-  // does not read is a 422 that says where.
+  /// Answers the request with `f` if it is this endpoint's: what is sent is
+  /// read as `Req`, and what `f` gives is written as JSON. A request that
+  /// does not read is a 422 that says where.
   pub fn handle[Req: Sent, Res: json.ToJson, e](
     self
     to: Endpoint[Req, Res]
@@ -933,8 +933,8 @@ impl Router {
     Err(next) => next
   }
 
-  // The answer: what a handler gave, or 404, or 405 with the methods there
-  // are if the path is an endpoint's under another method.
+  /// The answer: what a handler gave, or 404, or 405 with the methods there
+  /// are if the path is an endpoint's under another method.
   pub fn response(self) -> Response = match self.answer {
     Some(res) => res
     None =>
@@ -945,8 +945,8 @@ impl Router {
       }
   }
 
-  // The route if the request is that endpoint's and is not answered yet;
-  // otherwise the router to go on with.
+  /// The route if the request is that endpoint's and is not answered yet;
+  /// otherwise the router to go on with.
   fn at(self, method: String, path: String) -> Result[Route, Router] {
     if !self.answer.is_none() {
       return Err(self)
@@ -1227,7 +1227,7 @@ fn lower(s: String) -> String {
 //   compares the start of the text, or a decoded path where the router
 //   reads another, is passed by a path written another way.)
 
-// `handle` with each of `around` around it, the first outermost.
+/// `handle` with each of `around` around it, the first outermost.
 pub fn wrap[e](
   handle: fn(Request) -> Response with e
   around: Array[fn(Request, fn(Request) -> Response with e) -> Response with e]
@@ -1243,9 +1243,9 @@ pub fn wrap[e](
   wrapped
 }
 
-// `middleware` for the requests under `prefix` alone, the others going
-// straight to what is next. A prefix is a path from `/` that does not end
-// in one, or `/` itself, which is every request.
+/// `middleware` for the requests under `prefix` alone, the others going
+/// straight to what is next. A prefix is a path from `/` that does not end
+/// in one, or `/` itself, which is every request.
 pub fn under[e](
   prefix: String where prefix == "/" || (prefix.starts_with("/") && !prefix.ends_with("/"))
   middleware: fn(Request, fn(Request) -> Response with e) -> Response with e
@@ -1272,14 +1272,14 @@ fn is_under(prefix: Array[String], path: Array[String]) -> Bool {
   true
 }
 
-// What answers a request whose handler failed (`run_with`'s `on_failure`),
-// with `around` around it too. A handler that fails is answered outside
-// the middlewares around it, so a header they add to every response (CORS's,
-// without which a browser shows the page a failure of its own in place of
-// the 500) is missing from that one unless the failure's answer is wrapped
-// as the handler is:
-//
-//   http.server().run_with(http.wrap(app, around), http.wrap_failure(on_failure, around))
+/// What answers a request whose handler failed (`run_with`'s `on_failure`),
+/// with `around` around it too. A handler that fails is answered outside
+/// the middlewares around it, so a header they add to every response (CORS's,
+/// without which a browser shows the page a failure of its own in place of
+/// the 500) is missing from that one unless the failure's answer is wrapped
+/// as the handler is:
+///
+///   http.server().run_with(http.wrap(app, around), http.wrap_failure(on_failure, around))
 pub fn wrap_failure[e](
   on_failure: fn(Request, String) -> Response with e
   around: Array[fn(Request, fn(Request) -> Response with e) -> Response with e]
@@ -1316,7 +1316,7 @@ pub fn wrap_failure[e](
 // - A preflight that reaches the handler, which answers 404 or 405 to an
 //   OPTIONS it has no route for. It is answered here.
 
-// Which origins may read, and what they may send.
+/// Which origins may read, and what they may send.
 pub opaque struct Cors {
   any: Bool
   exact: Array[String]
@@ -1342,16 +1342,16 @@ fn cors_of(any: Bool, exact: Array[String], under: Array[(String, String)]) -> C
     max_age: 600,
   }
 
-// The pages of `origins` may read. An origin is written as a browser sends
-// it: a scheme, a host and a port if it is not the scheme's own, in lower
-// case, with no path (`https://app.example.com`, `http://localhost:5173`).
-// `https://*.example.com` is every host one label under `example.com`, and
-// not `example.com` itself. An error says which origin is not one.
-//
-// They may send GET, HEAD, POST, PUT, PATCH and DELETE with the headers
-// `Content-Type` and `Authorization`, without the user's cookies, and a
-// browser keeps what a preflight said for ten minutes, unless the methods
-// below say otherwise.
+/// The pages of `origins` may read. An origin is written as a browser sends
+/// it: a scheme, a host and a port if it is not the scheme's own, in lower
+/// case, with no path (`https://app.example.com`, `http://localhost:5173`).
+/// `https://*.example.com` is every host one label under `example.com`, and
+/// not `example.com` itself. An error says which origin is not one.
+///
+/// They may send GET, HEAD, POST, PUT, PATCH and DELETE with the headers
+/// `Content-Type` and `Authorization`, without the user's cookies, and a
+/// browser keeps what a preflight said for ten minutes, unless the methods
+/// below say otherwise.
 pub fn cors(origins: Array[String]) -> Result[Cors, String] {
   var exact: Array[String] = []
   var under: Array[(String, String)] = []
@@ -1386,8 +1386,8 @@ pub fn cors(origins: Array[String]) -> Result[Cors, String] {
   Ok(cors_of(false, exact, under))
 }
 
-// The pages of every origin may read, without the user's cookies: for
-// what is public anyway. As `cors` otherwise.
+/// The pages of every origin may read, without the user's cookies: for
+/// what is public anyway. As `cors` otherwise.
 pub fn cors_any() -> Cors = cors_of(true, [], [])
 
 // Whether `s` is a host's name in lower case: labels of letters, digits
@@ -1413,33 +1413,33 @@ fn is_port(s: String) -> Bool = match s.to_int() {
 }
 
 impl Cors {
-  // The methods a page may send, in place of the six.
+  /// The methods a page may send, in place of the six.
   pub fn methods(self, methods: Array[String] where methods.all(is_token)) -> Cors
     = Cors { any: self.any, exact: self.exact, under: self.under, methods: methods, headers: self.headers, exposed: self.exposed, credentials: self.credentials, max_age: self.max_age }
 
-  // The request headers a page may set, in place of `Content-Type` and
-  // `Authorization`.
+  /// The request headers a page may set, in place of `Content-Type` and
+  /// `Authorization`.
   pub fn headers(self, names: Array[String] where names.all(is_token)) -> Cors
     = Cors { any: self.any, exact: self.exact, under: self.under, methods: self.methods, headers: names, exposed: self.exposed, credentials: self.credentials, max_age: self.max_age }
 
-  // The response headers a page's script may read, beyond the few it
-  // always may (`Content-Type`, `Content-Length` and such).
+  /// The response headers a page's script may read, beyond the few it
+  /// always may (`Content-Type`, `Content-Length` and such).
   pub fn expose(self, names: Array[String] where names.all(is_token)) -> Cors
     = Cors { any: self.any, exact: self.exact, under: self.under, methods: self.methods, headers: self.headers, exposed: names, credentials: self.credentials, max_age: self.max_age }
 
-  // The page's requests come with the user's cookies for this server, and
-  // it reads the answers: every origin allowed acts as the user. Never
-  // with `cors_any`.
+  /// The page's requests come with the user's cookies for this server, and
+  /// it reads the answers: every origin allowed acts as the user. Never
+  /// with `cors_any`.
   pub fn credentials(self) -> Cors
     requires !self.any
     = Cors { any: self.any, exact: self.exact, under: self.under, methods: self.methods, headers: self.headers, exposed: self.exposed, credentials: true, max_age: self.max_age }
 
-  // How long a browser keeps what a preflight said: up to a day (browsers
-  // keep it two hours or a day at most).
+  /// How long a browser keeps what a preflight said: up to a day (browsers
+  /// keep it two hours or a day at most).
   pub fn max_age(self, d: Duration where d.as_s() >= 0 && d.as_s() <= 86400) -> Cors
     = Cors { any: self.any, exact: self.exact, under: self.under, methods: self.methods, headers: self.headers, exposed: self.exposed, credentials: self.credentials, max_age: d.as_s() }
 
-  // Whether the pages of `origin` may read.
+  /// Whether the pages of `origin` may read.
   pub fn allows(self, origin: String) -> Bool {
     if self.any || self.exact.contains(origin) {
       return true
@@ -1454,11 +1454,11 @@ impl Cors {
     false
   }
 
-  // What answers `req`: a preflight is answered here, and another request
-  // by `next`, with the headers that let the origin's page read it if the
-  // origin is allowed. It is a middleware's body:
-  //
-  //   fn cors(req: Request, next: fn(Request) -> Response with Db) -> Response with Db = policy.apply(req, next)
+  /// What answers `req`: a preflight is answered here, and another request
+  /// by `next`, with the headers that let the origin's page read it if the
+  /// origin is allowed. It is a middleware's body:
+  ///
+  ///   fn cors(req: Request, next: fn(Request) -> Response with Db) -> Response with Db = policy.apply(req, next)
   pub fn apply[e](self, req: Request, next: fn(Request) -> Response with e) -> Response with e {
     // A request with no origin, or with two, is not a page of another
     // site's that a browser would let read.
@@ -1483,14 +1483,14 @@ impl Cors {
     self.varied(if self.exposed.is_empty() { res } else { res.with_header("Access-Control-Expose-Headers", self.exposed.join(", ")) })
   }
 
-  // The response, readable by the pages of `origin`.
+  /// The response, readable by the pages of `origin`.
   fn allowed(self, res: Response, origin: String) -> Response {
     let named = res.with_header("Access-Control-Allow-Origin", if self.any { "*" } else { origin })
     if self.credentials { named.with_header("Access-Control-Allow-Credentials", "true") } else { named }
   }
 
-  // The response, saying that it depends on the request's origin, which
-  // it does not when every origin gets the same.
+  /// The response, saying that it depends on the request's origin, which
+  /// it does not when every origin gets the same.
   fn varied(self, res: Response) -> Response = if self.any { res } else { res.with_header("Vary", "Origin") }
 }
 
@@ -1527,8 +1527,8 @@ impl Cors {
 // - A path whose method has no route is 405 with `Allow`, not 404, and a
 //   HEAD is answered by the GET's handler, the server leaving the body out.
 
-// Routes whose handlers need `e`. Each method gives the routes with one
-// thing more.
+/// Routes whose handlers need `e`. Each method gives the routes with one
+/// thing more.
 pub opaque struct Routes[e] {
   // Each route: its method, its path, and its handler inside the
   // middlewares of the `Routes` it was written in under this one.
@@ -1539,7 +1539,7 @@ pub opaque struct Routes[e] {
   scopes: Array[(String, Array[fn(Request, fn(Request) -> Response with e) -> Response with e])]
 }
 
-// No routes yet.
+/// No routes yet.
 pub fn routes[e]() -> Routes[e] = Routes { entries: [], around: [], scopes: [] }
 
 // Whether `path` is a route's: from `/`, with no query, and no `:` that
@@ -1548,9 +1548,9 @@ fn is_route_path(path: String) -> Bool =
   path.starts_with("/") && !path.contains("?") && !path.contains("#") && path.split("/").all(fn(part: String) -> Bool { part != ":" })
 
 impl[e] Routes[e] {
-  // `handle` answers `method` requests for `path`. A part of the path
-  // written `:name` stands for any one part that is not empty, which the
-  // handler reads with `req.param("name")`.
+  /// `handle` answers `method` requests for `path`. A part of the path
+  /// written `:name` stands for any one part that is not empty, which the
+  /// handler reads with `req.param("name")`.
   pub fn on(self, method: String, path: String, handle: fn(Request) -> Response with e) -> Routes[e]
     requires is_token(method) && is_route_path(path)
     = Routes { entries: self.entries.push((method, path, handle)), around: self.around, scopes: self.scopes }
@@ -1570,19 +1570,19 @@ impl[e] Routes[e] {
   pub fn delete(self, path: String where is_route_path(path), handle: fn(Request) -> Response with e) -> Routes[e]
     = self.on("DELETE", path, handle)
 
-  // `f` answers the endpoint `to` (see "endpoints"): what is sent is read
-  // as `Req`, and what `f` gives is written as JSON.
+  /// `f` answers the endpoint `to` (see "endpoints"): what is sent is read
+  /// as `Req`, and what `f` gives is written as JSON.
   pub fn handle[Req: Sent, Res: json.ToJson](self, to: Endpoint[Req, Res] where is_token(to.method) && is_route_path(to.path), f: fn(Req) -> Result[Res, Error] with e) -> Routes[e]
     = self.on(to.method, to.path, fn(req: Request) -> Response with e { called(req, req.route, to.status, f) })
 
-  // `middleware` around every route of these, and around the answer to a
-  // request that none of them takes. Of two, the first is the outermost.
+  /// `middleware` around every route of these, and around the answer to a
+  /// request that none of them takes. Of two, the first is the outermost.
   pub fn use(self, middleware: fn(Request, fn(Request) -> Response with e) -> Response with e) -> Routes[e] =
     Routes { entries: self.entries, around: self.around.push(middleware), scopes: self.scopes }
 
-  // The routes of `inner` under `prefix`, inside its middlewares: its
-  // `/users/:id` is `/api/users/:id` under `/api`, and its `/` is `/api`.
-  // A prefix is a path that does not end in `/`.
+  /// The routes of `inner` under `prefix`, inside its middlewares: its
+  /// `/users/:id` is `/api/users/:id` under `/api`, and its `/` is `/api`.
+  /// A prefix is a path that does not end in `/`.
   pub fn under(self, prefix: String where is_route_path(prefix) && !prefix.ends_with("/"), inner: Routes[e]) -> Routes[e]
   {
     var entries = self.entries
@@ -1600,9 +1600,9 @@ impl[e] Routes[e] {
     Routes { entries: entries, around: self.around, scopes: scopes }
   }
 
-  // What answers a request: the handler of its route with `req.param`
-  // filled in, inside the middlewares. An error if two routes are one
-  // (see "routes" above), which says both.
+  /// What answers a request: the handler of its route with `req.param`
+  /// filled in, inside the middlewares. An error if two routes are one
+  /// (see "routes" above), which says both.
   pub fn handler(self) -> Result[(fn(Request) -> Response with e), String] {
     var nodes = [route_node()]
     var handlers: Array[fn(Request) -> Response with e] = []
@@ -1763,8 +1763,8 @@ fn max_head() -> Int = 16384
 
 fn max_body() -> Int = 1048576
 
-// The request written in `source`, which is its head and its body; or the
-// response that says why it is not one (400).
+/// The request written in `source`, which is its head and its body; or the
+/// response that says why it is not one (400).
 pub fn parse(source: String) -> Result[Request, Response] {
   let (head, body) = match source.find("\r\n\r\n") {
     Some(i) => (source.substring(0, i), source.substring(i + 4, source.len()))
@@ -1867,11 +1867,11 @@ fn length_of(s: String) -> Int {
   if b.len() == 0 { -1 } else { n }
 }
 
-// The response as it is sent. A header whose name or value holds a line
-// break is left out: it would be read as two. A response whose status has
-// no body (`has_no_body`) is sent without the one it was given, and without
-// a `Content-Length`: what reads it takes the next bytes for the next
-// response, whatever the length says. (`as_is` says otherwise.)
+/// The response as it is sent. A header whose name or value holds a line
+/// break is left out: it would be read as two. A response whose status has
+/// no body (`has_no_body`) is sent without the one it was given, and without
+/// a `Content-Length`: what reads it takes the next bytes for the next
+/// response, whatever the length says. (`as_is` says otherwise.)
 pub fn render(res: Response) -> Bytes = rendered(res, true, false)
 
 // A response as it is sent on a connection that is closed after it
@@ -1943,24 +1943,24 @@ fn reason(status: Int) -> String = match status {
 
 // ----------------------------------------------------------- the server
 
-// Serves requests on a port, each in its own task, until the program is
-// asked to stop (SIGTERM, ^C: then it returns `Ok` once the requests in
-// flight are answered) or the listener fails: `handle` answers each. The
-// error is why it could not listen, or why it stopped. Only this machine can
-// reach it. It is `http.server().on("127.0.0.1", port: port).run(handle)`: a
-// server that is set up another way is written so.
-//
-// A request whose `handle` fails (a contract, an `assert`) is answered with
-// a 500, and the server goes on. `run_with` says what else to do then.
+/// Serves requests on a port, each in its own task, until the program is
+/// asked to stop (SIGTERM, ^C: then it returns `Ok` once the requests in
+/// flight are answered) or the listener fails: `handle` answers each. The
+/// error is why it could not listen, or why it stopped. Only this machine can
+/// reach it. It is `http.server().on("127.0.0.1", port: port).run(handle)`: a
+/// server that is set up another way is written so.
+///
+/// A request whose `handle` fails (a contract, an `assert`) is answered with
+/// a 500, and the server goes on. `run_with` says what else to do then.
 pub fn serve[e](port: Int, handle: fn(Request) -> Response with e) -> Result[(), String] with Net, Spawn, e =
   server().on("127.0.0.1", port: port).run(handle)
 
-// How a server is set up: what it listens on, and when it stops. Each method
-// gives the server with one thing changed, and `run` starts it:
-//
-//   http.server().on("0.0.0.0", port: 8080).run(app)
-//
-// What is not said is the careful choice: only this machine reaches it.
+/// How a server is set up: what it listens on, and when it stops. Each method
+/// gives the server with one thing changed, and `run` starts it:
+///
+///   http.server().on("0.0.0.0", port: 8080).run(app)
+///
+/// What is not said is the careful choice: only this machine reaches it.
 pub opaque struct Server {
   host: String
   port: Int
@@ -1989,10 +1989,10 @@ struct Limits {
   keep_alive: Bool
 }
 
-// A server on port 8080 of this machine alone.
-// It waits 10 seconds for a request's head, 30 for its body, and 30 for the
-// response to be taken: a server without such limits is held by whoever
-// sends slowly.
+/// A server on port 8080 of this machine alone.
+/// It waits 10 seconds for a request's head, 30 for its body, and 30 for the
+/// response to be taken: a server without such limits is held by whoever
+/// sends slowly.
 pub fn server() -> Server = Server {
   host: "127.0.0.1",
   port: 8080,
@@ -2002,65 +2002,65 @@ pub fn server() -> Server = Server {
 }
 
 impl Server {
-  // On an address of this machine and a port: `"0.0.0.0"` is every address
-  // it has, which is what a container needs to be reached from outside.
+  /// On an address of this machine and a port: `"0.0.0.0"` is every address
+  /// it has, which is what a container needs to be reached from outside.
   pub fn on(self, host: String, *, port: Int) -> Server = Server { host: host, port: port, stop_after: self.stop_after, limits: self.limits, tls: self.tls }
 
-  // Stopping once that many connections were taken: for a test.
+  /// Stopping once that many connections were taken: for a test.
   pub fn stop_after(self, connections: Int where connections > 0) -> Server
     = Server { host: self.host, port: self.port, stop_after: connections, limits: self.limits, tls: self.tls }
 
-  // How long a request's head may take to come, from the connection's start:
-  // one that takes longer is answered 408 and closed.
+  /// How long a request's head may take to come, from the connection's start:
+  /// one that takes longer is answered 408 and closed.
   pub fn head_timeout(self, d: Duration where d.as_ms() > 0) -> Server
     = self.limited(Limits { connections: self.limits.connections, head_ms: d.as_ms(), body_ms: self.limits.body_ms, write_ms: self.limits.write_ms, idle_ms: self.limits.idle_ms, keep_alive: self.limits.keep_alive })
 
-  // How long a request's body may take to come, from its head's end: one
-  // that takes longer is answered 408 and closed.
+  /// How long a request's body may take to come, from its head's end: one
+  /// that takes longer is answered 408 and closed.
   pub fn body_timeout(self, d: Duration where d.as_ms() > 0) -> Server
     = self.limited(Limits { connections: self.limits.connections, head_ms: self.limits.head_ms, body_ms: d.as_ms(), write_ms: self.limits.write_ms, idle_ms: self.limits.idle_ms, keep_alive: self.limits.keep_alive })
 
-  // How long the response may take to be taken: the connection of one who
-  // does not read is closed then.
+  /// How long the response may take to be taken: the connection of one who
+  /// does not read is closed then.
   pub fn write_timeout(self, d: Duration where d.as_ms() > 0) -> Server
     = self.limited(Limits { connections: self.limits.connections, head_ms: self.limits.head_ms, body_ms: self.limits.body_ms, write_ms: d.as_ms(), idle_ms: self.limits.idle_ms, keep_alive: self.limits.keep_alive })
 
-  // How long a connection may wait for its next request, after a response:
-  // it is closed then.
+  /// How long a connection may wait for its next request, after a response:
+  /// it is closed then.
   pub fn idle_timeout(self, d: Duration where d.as_ms() > 0) -> Server
     = self.limited(Limits { connections: self.limits.connections, head_ms: self.limits.head_ms, body_ms: self.limits.body_ms, write_ms: self.limits.write_ms, idle_ms: d.as_ms(), keep_alive: self.limits.keep_alive })
 
-  // Whether a connection carries more than one request, one after another
-  // (it does, unless this says `false`: then each is closed after its
-  // response).
+  /// Whether a connection carries more than one request, one after another
+  /// (it does, unless this says `false`: then each is closed after its
+  /// response).
   pub fn keep_alive(self, kept: Bool) -> Server = self.limited(Limits { connections: self.limits.connections, head_ms: self.limits.head_ms, body_ms: self.limits.body_ms, write_ms: self.limits.write_ms, idle_ms: self.limits.idle_ms, keep_alive: kept })
 
-  // How many connections it has at one time: one that comes when it has that
-  // many is answered 503 and closed, without a task of its own.
+  /// How many connections it has at one time: one that comes when it has that
+  /// many is answered 503 and closed, without a task of its own.
   pub fn max_connections(self, connections: Int where connections > 0) -> Server
     = self.limited(Limits { connections: connections, head_ms: self.limits.head_ms, body_ms: self.limits.body_ms, write_ms: self.limits.write_ms, idle_ms: self.limits.idle_ms, keep_alive: self.limits.keep_alive })
 
   fn limited(self, limits: Limits) -> Server = Server { host: self.host, port: self.port, stop_after: self.stop_after, limits: limits, tls: self.tls }
 
-  // Inside TLS: `https://`. Each connection is accepted with `chain` (PEM
-  // certificates, the server's own first) and `key` (its PEM private key),
-  // as `Listener.accept_tls` takes them: TLS 1.3 and 1.2, and a handshake
-  // done in the connection's own task, so a slow client holds up no other.
-  // A chain or key that does not read, or a key that does not fit the
-  // certificate, is `run`'s error before any connection is served, and the
-  // error never quotes the key.
-  //
-  //   http.server().on("0.0.0.0", port: 8443).tls(chain, key).run(app)
+  /// Inside TLS: `https://`. Each connection is accepted with `chain` (PEM
+  /// certificates, the server's own first) and `key` (its PEM private key),
+  /// as `Listener.accept_tls` takes them: TLS 1.3 and 1.2, and a handshake
+  /// done in the connection's own task, so a slow client holds up no other.
+  /// A chain or key that does not read, or a key that does not fit the
+  /// certificate, is `run`'s error before any connection is served, and the
+  /// error never quotes the key.
+  ///
+  ///   http.server().on("0.0.0.0", port: 8443).tls(chain, key).run(app)
   pub fn tls(self, chain: String, key: Secret[String]) -> Server = Server { host: self.host, port: self.port, stop_after: self.stop_after, limits: self.limits, tls: Some((chain, key)) }
 
-  // Serves, as `http.serve` does.
+  /// Serves, as `http.serve` does.
   pub fn run[e](self, handle: fn(Request) -> Response with e) -> Result[(), String] with Net, Spawn, e =
     self.run_with(handle, fn(req: Request, why: String) -> Response { failure() })
 
-  // As `run`, with what to answer when `handle` fails: `on_failure` is given
-  // the request and the failure as the host would print it, to write it down
-  // and to choose the response. The text is for the server's own eyes: it
-  // names the program's lines, so it does not belong in the response.
+  /// As `run`, with what to answer when `handle` fails: `on_failure` is given
+  /// the request and the failure as the host would print it, to write it down
+  /// and to choose the response. The text is for the server's own eyes: it
+  /// names the program's lines, so it does not belong in the response.
   pub fn run_with[e](
     self
     handle: fn(Request) -> Response with e
@@ -2068,18 +2068,18 @@ impl Server {
   ) -> Result[(), String] with Net, Spawn, e =
     self.run_streaming_with(handle, on_failure, [], fn(req: Request, body: Incoming) -> Response { body.refuse(failure()) })
 
-  // As `run`, where the requests that match one of `streams` (patterns as
-  // `Request.route` takes them, `"POST /imports/:name"`) are given to
-  // `stream` with their body not read yet: a body too large to hold, read
-  // in pieces (`Incoming.fold`). Every other request is `handle`'s, read whole
-  // as with `run`.
-  //
-  //   fn import_csv(req: http.Request, body: http.Incoming) -> http.Response with Net { ... }
-  //   http.server().run_streaming(app, ["POST /imports"], import)
-  //
-  // Which requests are read so is decided from the head, before any handler
-  // runs. A connection that carried one goes on after its response only if
-  // the handler read the body to its end.
+  /// As `run`, where the requests that match one of `streams` (patterns as
+  /// `Request.route` takes them, `"POST /imports/:name"`) are given to
+  /// `stream` with their body not read yet: a body too large to hold, read
+  /// in pieces (`Incoming.fold`). Every other request is `handle`'s, read whole
+  /// as with `run`.
+  ///
+  ///   fn import_csv(req: http.Request, body: http.Incoming) -> http.Response with Net { ... }
+  ///   http.server().run_streaming(app, ["POST /imports"], import)
+  ///
+  /// Which requests are read so is decided from the head, before any handler
+  /// runs. A connection that carried one goes on after its response only if
+  /// the handler read the body to its end.
   pub fn run_streaming[e](
     self
     handle: fn(Request) -> Response with e
@@ -2088,8 +2088,8 @@ impl Server {
   ) -> Result[(), String] with Net, Spawn, e =
     self.run_streaming_with(handle, fn(req: Request, why: String) -> Response { failure() }, streams, stream)
 
-  // As `run_streaming`, with what to answer when a handler fails (as
-  // `run_with`).
+  /// As `run_streaming`, with what to answer when a handler fails (as
+  /// `run_with`).
   pub fn run_streaming_with[e](
     self
     handle: fn(Request) -> Response with e
@@ -2479,10 +2479,10 @@ fn blank_line(b: Bytes, from: Int) -> Int {
 
 // ------------------------------------------------- a body read in pieces
 
-// The body of a request that is not read yet (`Server.run_streaming`). It
-// is linear: a handler ends it once, by reading it (`fold`) or by refusing
-// it (`refuse`), and the compiler says so if it does neither, or both, or
-// keeps it for after the response.
+/// The body of a request that is not read yet (`Server.run_streaming`). It
+/// is linear: a handler ends it once, by reading it (`fold`) or by refusing
+/// it (`refuse`), and the compiler says so if it does neither, or both, or
+/// keeps it for after the response.
 pub opaque linear struct Incoming {
   // The connection it comes on; none for one made of bytes (`incoming_of`).
   conn: Option[Conn]
@@ -2498,9 +2498,9 @@ pub opaque linear struct Incoming {
   head_only: Bool
 }
 
-// The response to a request, not sent yet (`Incoming.reply`,
-// `Incoming.fold_to_reply`). It is linear: a handler ends it once, by
-// sending a response in pieces (`stream`) or whole (`send`).
+/// The response to a request, not sent yet (`Incoming.reply`,
+/// `Incoming.fold_to_reply`). It is linear: a handler ends it once, by
+/// sending a response in pieces (`stream`) or whole (`send`).
 pub opaque linear struct Outgoing {
   conn: Option[Conn]
   modern: Bool
@@ -2510,7 +2510,7 @@ pub opaque linear struct Outgoing {
   gzip_taken: Bool
 }
 
-// What the function of a response in pieces says next.
+/// What the function of a response in pieces says next.
 pub enum Piece[S] {
   // These bytes, and the state to go on with.
   More(Bytes, S)
@@ -2522,7 +2522,7 @@ pub enum Piece[S] {
   Fail(String)
 }
 
-// Why a body was not read to its end.
+/// Why a body was not read to its end.
 pub enum BodyError derives Eq {
   // It is larger than the `limit`.
   BodyTooLarge
@@ -2541,7 +2541,7 @@ impl Show for BodyError {
 }
 
 impl BodyError {
-  // The response that says so: 413, 408 or 400.
+  /// The response that says so: 413, 408 or 400.
   pub fn response(self) -> Response = match self {
     BodyTooLarge => text(413, "the request's body is too large\n")
     BodyTooSlow => text(408, "the request's body took too long\n")
@@ -2549,13 +2549,13 @@ impl BodyError {
   }
 }
 
-// A body that is `bytes`, for a handler's test: `fold` gives them as one
-// piece.
+/// A body that is `bytes`, for a handler's test: `fold` gives them as one
+/// piece.
 pub fn incoming_of(bytes: Bytes) -> Incoming = Incoming { conn: None, early: bytes, length: bytes.len(), expects: false, modern: true, head_only: false }
 
-// A body that comes in `pieces`, for a handler's test: `fold` gives them
-// one at a time, as they would come from a connection (where a piece may
-// end anywhere).
+/// A body that comes in `pieces`, for a handler's test: `fold` gives them
+/// one at a time, as they would come from a connection (where a piece may
+/// end anywhere).
 pub fn incoming_in(pieces: Array[Bytes]) -> Incoming {
   let chunked = pieces.fold(Bytes.new(), fn(b: Bytes, p: Bytes) -> Bytes {
     if p.len() == 0 { b } else { b.concat("${hex_of(p.len())}\r\n".to_bytes()).concat(p).concat("\r\n".to_bytes()) }
@@ -2564,21 +2564,21 @@ pub fn incoming_in(pieces: Array[Bytes]) -> Incoming {
 }
 
 impl Incoming {
-  // Reads the body: folds `f` over its pieces as they come, as `fold_chunks`
-  // folds over a file's, and gives the last state. A piece may end anywhere.
-  // `limit` is the most bytes it may be, and `within` the time all of it
-  // may take: both are said for each body, and neither has a "none". A
-  // larger one is `BodyTooLarge`, before any of it is read when its length is
-  // said; one that takes longer is `BodyTooSlow`.
-  //
-  // One who asked first (`Expect: 100-continue`) is told to send only now.
-  // After a `Stop`, or an error, the rest is not read.
+  /// Reads the body: folds `f` over its pieces as they come, as `fold_chunks`
+  /// folds over a file's, and gives the last state. A piece may end anywhere.
+  /// `limit` is the most bytes it may be, and `within` the time all of it
+  /// may take: both are said for each body, and neither has a "none". A
+  /// larger one is `BodyTooLarge`, before any of it is read when its length is
+  /// said; one that takes longer is `BodyTooSlow`.
+  ///
+  /// One who asked first (`Expect: 100-continue`) is told to send only now.
+  /// After a `Stop`, or an error, the rest is not read.
   pub fn fold[S, e](self, init: S, f: fn(S, Bytes) -> Step[S] with e, *, limit: Int, within: Duration) -> Result[S, BodyError] with Net, e
     requires limit > 0 && within.as_ms() > 0
     = read_body(self.conn, self.early, self.length, self.expects, init, f, limit, within.as_ms())
 
-  // As `fold`, giving also the response to send: for a handler that reads
-  // the body and answers in pieces (`Outgoing.stream`).
+  /// As `fold`, giving also the response to send: for a handler that reads
+  /// the body and answers in pieces (`Outgoing.stream`).
   pub fn fold_to_reply[S, e](self, init: S, f: fn(S, Bytes) -> Step[S] with e, *, limit: Int, within: Duration) -> (Result[S, BodyError], Outgoing) with Net, e
     requires limit > 0 && within.as_ms() > 0
   {
@@ -2586,44 +2586,44 @@ impl Incoming {
     (read_body(self.conn, self.early, self.length, self.expects, init, f, limit, within.as_ms()), out)
   }
 
-  // The response to send, without reading the body (as `refuse`): for a
-  // handler that answers in pieces.
+  /// The response to send, without reading the body (as `refuse`): for a
+  /// handler that answers in pieces.
   pub fn reply(self) -> Outgoing = Outgoing { conn: self.conn, modern: self.modern, head_only: self.head_only, gzip_asked: false, gzip_taken: false }
 
-  // Answers without reading the body: `res`, as it is. One who asked first
-  // (`Expect: 100-continue`) then sends none of it.
+  /// Answers without reading the body: `res`, as it is. One who asked first
+  /// (`Expect: 100-continue`) then sends none of it.
   pub fn refuse(self, res: Response) -> Response = res
 }
 
 impl Outgoing {
-  // The response, to be sent in gzip when `req` takes it and `stream`'s
-  // head is worth it, as `Response.gzipped` says (a body's size is not
-  // known before it is sent, so it is not asked). Each piece `next` gives
-  // is sent when it is given, in gzip (a sync flush): a piece of an export
-  // or an event of a stream is not held back for the ones after it.
-  // `send` sends its response as it is: `res.gzipped(req)` asks for it.
+  /// The response, to be sent in gzip when `req` takes it and `stream`'s
+  /// head is worth it, as `Response.gzipped` says (a body's size is not
+  /// known before it is sent, so it is not asked). Each piece `next` gives
+  /// is sent when it is given, in gzip (a sync flush): a piece of an export
+  /// or an event of a stream is not held back for the ones after it.
+  /// `send` sends its response as it is: `res.gzipped(req)` asks for it.
   pub fn gzipped(self, req: Request) -> Outgoing =
     Outgoing { conn: self.conn, modern: self.modern, head_only: self.head_only, gzip_asked: true, gzip_taken: takes_gzip(req) }
 
-  // Sends `res`, whole: what a handler answers when it has nothing to send
-  // in pieces (an error it knows before the first piece).
+  /// Sends `res`, whole: what a handler answers when it has nothing to send
+  /// in pieces (an error it knows before the first piece).
   pub fn send(self, res: Response) -> Response = res
 
-  // Sends a response in pieces: the status and headers of `head` (its body
-  // is not used), then what `next` gives from the state, piece after piece,
-  // as `write_chunks` writes a file (chunked transfer encoding). It gives
-  // the response for the handler to return, which says it was sent.
-  //
-  // `next` says `More(bytes, state)`, `End`, or `Fail(why)`. After the head
-  // is sent the status cannot change, so a response that cannot be
-  // finished is cut: the connection is closed without the chunk that ends
-  // a response, and the one who reads knows it is not whole. `within`
-  // is the time all of it may take, a millisecond or more: there is no response
-  // without one. One who stops reading ends it the same way.
-  //
-  // HTTP/1.0 has no chunks: to such a request the pieces are sent as they
-  // are, and the response ends where the connection does (RFC 9112, 6.3),
-  // so there one that is cut cannot be told from a whole one.
+  /// Sends a response in pieces: the status and headers of `head` (its body
+  /// is not used), then what `next` gives from the state, piece after piece,
+  /// as `write_chunks` writes a file (chunked transfer encoding). It gives
+  /// the response for the handler to return, which says it was sent.
+  ///
+  /// `next` says `More(bytes, state)`, `End`, or `Fail(why)`. After the head
+  /// is sent the status cannot change, so a response that cannot be
+  /// finished is cut: the connection is closed without the chunk that ends
+  /// a response, and the one who reads knows it is not whole. `within`
+  /// is the time all of it may take, a millisecond or more: there is no response
+  /// without one. One who stops reading ends it the same way.
+  ///
+  /// HTTP/1.0 has no chunks: to such a request the pieces are sent as they
+  /// are, and the response ends where the connection does (RFC 9112, 6.3),
+  /// so there one that is cut cannot be told from a whole one.
   pub fn stream[S, e](self, given: Response, init: S, next: fn(S) -> Piece[S] with e, *, within: Duration where within.as_ms() > 0) -> Response with Net, e
   {
     let (head, zipped) = if self.gzip_asked {
@@ -2935,16 +2935,16 @@ fn chunk_size(line: Bytes) -> Int {
 
 // ------------------------------------------------ server-sent events
 
-// An endpoint that sends events, one after another, for as long as the
-// connection lasts: server-sent events (`text/event-stream`), as a page
-// listens to them with `html.events` (SPEC §10.6, "Events from the
-// server"). Like an `Endpoint`, a value the server and the page share:
-//
-//   pub fn changes() -> http.Events[(), Change] = http.events("/todos/changes")
-//
-// It is a `GET`. `Req` is what the page sends with it, read as an
-// endpoint's is: `http.Path[T]`, `http.Query[T]`, or `()`; a body cannot
-// be sent. Each event is an `Ev`, sent as JSON.
+/// An endpoint that sends events, one after another, for as long as the
+/// connection lasts: server-sent events (`text/event-stream`), as a page
+/// listens to them with `html.events` (SPEC §10.6, "Events from the
+/// server"). Like an `Endpoint`, a value the server and the page share:
+///
+///   pub fn changes() -> http.Events[(), Change] = http.events("/todos/changes")
+///
+/// It is a `GET`. `Req` is what the page sends with it, read as an
+/// endpoint's is: `http.Path[T]`, `http.Query[T]`, or `()`; a body cannot
+/// be sent. Each event is an `Ev`, sent as JSON.
 pub opaque struct Events[Req, Ev] {
   // As a pattern of `route`: `/todos/:id/changes`.
   path: String
@@ -2952,7 +2952,7 @@ pub opaque struct Events[Req, Ev] {
 
 pub fn events[Req: Sent, Ev: json.ToJson](path: String) -> Events[Req, Ev] = Events { path: path }
 
-// What the function of an event stream says next.
+/// What the function of an event stream says next.
 pub enum Pushed[Ev, S] {
   // Send this event, and go on with the state.
   Push(Ev, S)
@@ -2965,30 +2965,30 @@ pub enum Pushed[Ev, S] {
 }
 
 impl[Req, Ev] Events[Req, Ev] {
-  // The pattern of its requests, for `run_streaming`'s list:
-  // `"GET /todos/changes"`.
+  /// The pattern of its requests, for `run_streaming`'s list:
+  /// `"GET /todos/changes"`.
   pub fn pattern(self) -> String = "GET " + self.path
 }
 
 impl[Req: Asked, Ev] Events[Req, Ev] {
-  // The address a page listens to for `req`: the path with its `:name`
-  // parts and its query filled in.
+  /// The address a page listens to for `req`: the path with its `:name`
+  /// parts and its query filled in.
   pub fn url(self, req: Req) -> String = req.ask(Call { method: "GET", url: self.path, body: None }).url
 }
 
 impl[Req: Sent, Ev: json.ToJson] Events[Req, Ev] {
-  // Answers `req`, a request of this endpoint, with events: `open` reads
-  // what was sent and gives the first state (or the error to answer
-  // instead), and `next` is asked for each event in turn, as `Outgoing.stream`
-  // asks for pieces; it may wait (on a channel, say) until there is one.
-  // Each is sent as it is given. `within` is the time the stream may last,
-  // after which the connection is closed and the browser connects again.
-  //
-  //   fn changes(req: http.Request, body: http.Incoming) -> http.Response with Net, Spawn =
-  //     api.changes().serve(req, body, fn(nothing: ()) -> Result[Int, http.Error] { Ok(0) }, next, within: Duration.s(300))
-  //
-  // A request of another method or path is answered 405 or 404, and one
-  // whose `Req` does not read 422, as `Router.handle` answers them.
+  /// Answers `req`, a request of this endpoint, with events: `open` reads
+  /// what was sent and gives the first state (or the error to answer
+  /// instead), and `next` is asked for each event in turn, as `Outgoing.stream`
+  /// asks for pieces; it may wait (on a channel, say) until there is one.
+  /// Each is sent as it is given. `within` is the time the stream may last,
+  /// after which the connection is closed and the browser connects again.
+  ///
+  ///   fn changes(req: http.Request, body: http.Incoming) -> http.Response with Net, Spawn =
+  ///     api.changes().serve(req, body, fn(nothing: ()) -> Result[Int, http.Error] { Ok(0) }, next, within: Duration.s(300))
+  ///
+  /// A request of another method or path is answered 405 or 404, and one
+  /// whose `Req` does not read 422, as `Router.handle` answers them.
   pub fn serve[S, e](
     self
     req: Request
@@ -3030,9 +3030,9 @@ fn event_piece[Ev: json.ToJson, S](said: Pushed[Ev, S]) -> Piece[S] = match said
 
 // ------------------------------------------------- multipart/form-data
 
-// A part of a body in `multipart/form-data` (RFC 7578), as
-// `Incoming.fold_multipart` gives them, in the order they came: a field of
-// text whole, a file in pieces between its start and its end.
+/// A part of a body in `multipart/form-data` (RFC 7578), as
+/// `Incoming.fold_multipart` gives them, in the order they came: a field of
+/// text whole, a file in pieces between its start and its end.
 pub enum Part derives Eq, Show {
   // A field's name and its text.
   Field(String, String)
@@ -3041,8 +3041,8 @@ pub enum Part derives Eq, Show {
   FileEnd
 }
 
-// The start of a file: the field it is for, the name it had where it was
-// sent, and the type that the sender said it is.
+/// The start of a file: the field it is for, the name it had where it was
+/// sent, and the type that the sender said it is.
 pub struct FileStart derives Eq, Show {
   field: String
   // Without its directories (`../../etc/passwd` is `passwd`), without
@@ -3054,8 +3054,8 @@ pub struct FileStart derives Eq, Show {
   content_type: String
 }
 
-// A file sent with a form, whole: a field of a type that `Request.multipart`
-// reads (`avatar: http.File`).
+/// A file sent with a form, whole: a field of a type that `Request.multipart`
+/// reads (`avatar: http.File`).
 pub struct File derives Eq {
   // As `FileStart.file_name`: a name to show.
   file_name: String
@@ -3403,17 +3403,17 @@ struct Folding[S] {
 }
 
 impl Incoming {
-  // Reads a body in `multipart/form-data` (RFC 7578), as a browser sends a
-  // form with files: folds `f` over its parts as they come, as `fold` does
-  // over its pieces. A field is given whole, and a file in pieces:
-  // `FileStart`, then `FileBytes` as they come, then `FileEnd`. `limit` and
-  // `within` are `fold`'s, and `parts` the most parts it may have: none of
-  // them has a "none", since a form without them is how a server is run
-  // out of memory. A field's text is at most 64 KiB, and a part's headers
-  // 8 KiB.
-  //
-  // A body that is not a form, or that ends before its last boundary, is
-  // `BodyBroken` (400), which says why and not what was written.
+  /// Reads a body in `multipart/form-data` (RFC 7578), as a browser sends a
+  /// form with files: folds `f` over its parts as they come, as `fold` does
+  /// over its pieces. A field is given whole, and a file in pieces:
+  /// `FileStart`, then `FileBytes` as they come, then `FileEnd`. `limit` and
+  /// `within` are `fold`'s, and `parts` the most parts it may have: none of
+  /// them has a "none", since a form without them is how a server is run
+  /// out of memory. A field's text is at most 64 KiB, and a part's headers
+  /// 8 KiB.
+  ///
+  /// A body that is not a form, or that ends before its last boundary, is
+  /// `BodyBroken` (400), which says why and not what was written.
   pub fn fold_multipart[S, e](self, req: Request, init: S, f: fn(S, Part) -> Step[S] with e, *, limit: Int, within: Duration, parts: Int) -> Result[S, BodyError] with Net, e
     requires limit > 0 && within.as_ms() > 0 && parts > 0
   {
@@ -3543,9 +3543,9 @@ fn form_of[T: json.FromJson](got: Array[Part]) -> Result[T, json.Error] {
 // A `Response` is what the server answered, whatever its status: a 404 is
 // not an error. An `Err` is a call that got no response.
 
-// How a client calls: each method gives the client with one thing changed.
-// What is not said is the careful choice: 30 seconds for a whole call, a
-// body of at most 10 MiB, and no redirect followed.
+/// How a client calls: each method gives the client with one thing changed.
+/// What is not said is the careful choice: 30 seconds for a whole call, a
+/// body of at most 10 MiB, and no redirect followed.
 pub opaque struct Client {
   timeout_ms: Int
   max_body: Int
@@ -3569,117 +3569,117 @@ struct TlsSettings {
   key: Secret[String]
 }
 
-// A client with the careful settings.
+/// A client with the careful settings.
 pub fn client() -> Client = Client { timeout_ms: 30000, max_body: 10485760, redirects: 0, public_only: false, secrets: [], tls: TlsSettings { trust: "", client: false, cert: "", key: Secret.new("") }, keep: true }
 
-// GET `url`, with the careful settings: `http.client().get(url)`.
+/// GET `url`, with the careful settings: `http.client().get(url)`.
 pub fn fetch(url: String) -> Result[Response, ClientError] with Net = client().get(url)
 
 impl Client {
-  // How long a whole call may take: resolving the name, connecting,
-  // sending, the response's head and body, and every redirect. 30 seconds
-  // if not said. There is no call without a limit. At least a millisecond.
+  /// How long a whole call may take: resolving the name, connecting,
+  /// sending, the response's head and body, and every redirect. 30 seconds
+  /// if not said. There is no call without a limit. At least a millisecond.
   pub fn timeout(self, d: Duration where d.as_ms() > 0) -> Client
     = Client { timeout_ms: d.as_ms(), max_body: self.max_body, redirects: self.redirects, public_only: self.public_only, secrets: self.secrets, tls: self.tls, keep: self.keep }
 
-  // The largest body of a response that is read: a larger one is
-  // `TooLarge`. 10 MiB if not said; at most 1 GiB.
+  /// The largest body of a response that is read: a larger one is
+  /// `TooLarge`. 10 MiB if not said; at most 1 GiB.
   pub fn max_body(self, bytes: Int where bytes > 0 && bytes <= 1073741824) -> Client
     = Client { timeout_ms: self.timeout_ms, max_body: bytes, redirects: self.redirects, public_only: self.public_only, secrets: self.secrets, tls: self.tls, keep: self.keep }
 
-  // How many redirects (301, 302, 303, 307, 308) a call follows: 0 if not
-  // said, so that a redirect is the response; at most 20.
+  /// How many redirects (301, 302, 303, 307, 308) a call follows: 0 if not
+  /// said, so that a redirect is the response; at most 20.
   pub fn max_redirects(self, n: Int where n >= 0 && n <= 20) -> Client
     = Client { timeout_ms: self.timeout_ms, max_body: self.max_body, redirects: n, public_only: self.public_only, secrets: self.secrets, tls: self.tls, keep: self.keep }
 
-  // Connecting only to public addresses: not to this machine, a private
-  // network or a link-local address (where clouds keep instance metadata).
-  // For a URL that comes from a user (a webhook), so that it cannot reach
-  // what is inside. Checked on the address connected to, after its name is
-  // resolved, and at each redirect.
+  /// Connecting only to public addresses: not to this machine, a private
+  /// network or a link-local address (where clouds keep instance metadata).
+  /// For a URL that comes from a user (a webhook), so that it cannot reach
+  /// what is inside. Checked on the address connected to, after its name is
+  /// resolved, and at each redirect.
   pub fn public_only(self) -> Client = Client { timeout_ms: self.timeout_ms, max_body: self.max_body, redirects: self.redirects, public_only: true, secrets: self.secrets, tls: self.tls, keep: self.keep }
 
-  // Whether the connection of a call is kept, idle, for the next call to the
-  // same place (scheme, host and port) by a client with the same settings,
-  // which then has no connecting and no TLS handshake to do. It is, if not
-  // said. A connection is kept when its response was read to the end, for
-  // 90 seconds at most, or a second less than the server says it keeps it
-  // (`Keep-Alive: timeout`). One the server closed meanwhile is found
-  // closed before it is used; if it closes as the request is sent, a `GET`,
-  // `HEAD`, `PUT`, `DELETE` or `OPTIONS` is sent again on a new connection,
-  // once, and a `POST` or `PATCH` is the error it met (`Io`): it may have
-  // been acted on.
+  /// Whether the connection of a call is kept, idle, for the next call to the
+  /// same place (scheme, host and port) by a client with the same settings,
+  /// which then has no connecting and no TLS handshake to do. It is, if not
+  /// said. A connection is kept when its response was read to the end, for
+  /// 90 seconds at most, or a second less than the server says it keeps it
+  /// (`Keep-Alive: timeout`). One the server closed meanwhile is found
+  /// closed before it is used; if it closes as the request is sent, a `GET`,
+  /// `HEAD`, `PUT`, `DELETE` or `OPTIONS` is sent again on a new connection,
+  /// once, and a `POST` or `PATCH` is the error it met (`Io`): it may have
+  /// been acted on.
   pub fn keep_alive(self, on: Bool) -> Client = Client { timeout_ms: self.timeout_ms, max_body: self.max_body, redirects: self.redirects, public_only: self.public_only, secrets: self.secrets, tls: self.tls, keep: on }
 
-  // A header every request has, whose value is a secret: left out of
-  // recordings, never in an error, and not sent on to another host by a
-  // redirect. To an `http://` URL it crosses the network in the clear, as
-  // all of the call does; to an `https://` one, inside TLS. A header HTTP
-  // gives one value (`Authorization`, say) is given once: set twice, here or
-  // in the request, the call is `Invalid`.
+  /// A header every request has, whose value is a secret: left out of
+  /// recordings, never in an error, and not sent on to another host by a
+  /// redirect. To an `http://` URL it crosses the network in the clear, as
+  /// all of the call does; to an `https://` one, inside TLS. A header HTTP
+  /// gives one value (`Authorization`, say) is given once: set twice, here or
+  /// in the request, the call is `Invalid`.
   pub fn secret_header(self, name: String, value: Secret[String]) -> Client =
     Client { timeout_ms: self.timeout_ms, max_body: self.max_body, redirects: self.redirects, public_only: self.public_only, secrets: self.secrets.push((name, value)), tls: self.tls, keep: self.keep }
 
-  // `Authorization: Bearer <token>` on every request.
+  /// `Authorization: Bearer <token>` on every request.
   pub fn bearer(self, token: Secret[String]) -> Client =
     self.secret_header("Authorization", Secret.new("Bearer " + token.expose()))
 
-  // `Authorization: Basic ...` (RFC 7617) on every request. A user's name
-  // cannot hold a colon.
+  /// `Authorization: Basic ...` (RFC 7617) on every request. A user's name
+  /// cannot hold a colon.
   pub fn basic_auth(self, user: String where user.find(":").is_none(), password: Secret[String]) -> Client
     = self.secret_header("Authorization", Secret.new("Basic " + base64.encode("${user}:${password.expose()}".to_bytes())))
 
-  // For `https://` only: trusts the certificate authorities in `pem` (one
-  // or more PEM certificates, `-----BEGIN CERTIFICATE-----`) instead of the
-  // public ones the runner carries, for a private service or a test's
-  // server. Given again, it trusts those too. A `pem` that does not read as
-  // certificates makes each `https://` call `Invalid`; an `http://` call
-  // has no TLS, and this changes nothing of it. Nothing turns verifying off.
+  /// For `https://` only: trusts the certificate authorities in `pem` (one
+  /// or more PEM certificates, `-----BEGIN CERTIFICATE-----`) instead of the
+  /// public ones the runner carries, for a private service or a test's
+  /// server. Given again, it trusts those too. A `pem` that does not read as
+  /// certificates makes each `https://` call `Invalid`; an `http://` call
+  /// has no TLS, and this changes nothing of it. Nothing turns verifying off.
   pub fn trust(self, pem: String) -> Client =
     Client { timeout_ms: self.timeout_ms, max_body: self.max_body, redirects: self.redirects, public_only: self.public_only, secrets: self.secrets, tls: TlsSettings { trust: self.tls.trust + pem + "\n", client: self.tls.client, cert: self.tls.cert, key: self.tls.key }, keep: self.keep }
 
-  // For `https://` only: the client's own certificate (PEM, the chain from
-  // its own up), shown to a server that asks for one (mutual TLS), and its
-  // private key (PEM), a secret: never in a recording or an error. An
-  // empty or unreadable certificate or key makes each `https://` call
-  // `Invalid`; an `http://` call shows no certificate.
+  /// For `https://` only: the client's own certificate (PEM, the chain from
+  /// its own up), shown to a server that asks for one (mutual TLS), and its
+  /// private key (PEM), a secret: never in a recording or an error. An
+  /// empty or unreadable certificate or key makes each `https://` call
+  /// `Invalid`; an `http://` call shows no certificate.
   pub fn client_cert(self, cert: String, key: Secret[String]) -> Client =
     Client { timeout_ms: self.timeout_ms, max_body: self.max_body, redirects: self.redirects, public_only: self.public_only, secrets: self.secrets, tls: TlsSettings { trust: self.tls.trust, client: true, cert: cert, key: key }, keep: self.keep }
 
-  // GET `url`: `self.send(http.request("GET", url))`.
+  /// GET `url`: `self.send(http.request("GET", url))`.
   pub fn get(self, url: String) -> Result[Response, ClientError] with Net = self.send(request("GET", url))
 
-  // Sends a request made with `http.request(method, url)`, whose target is
-  // a whole `http://` or `https://` URL, and its `with_header`, `with_body`, `with_bytes`
-  // or `with_json`; the response, whatever its status.
-  //
-  // **A body in gzip is read for the program**, as Go's client reads it: a
-  // request that does not say `Accept-Encoding` itself (nor `Range`, and is
-  // not a `HEAD`) is sent with `Accept-Encoding: gzip`, and a response in
-  // gzip comes back read, its `Content-Encoding` and `Content-Length` gone.
-  // `max_body` is of the body as it is read, so a few bytes of gzip that
-  // stand for gigabytes are `TooLarge`. A request that says
-  // `Accept-Encoding` (`identity`, to have none) gets the body as it came.
+  /// Sends a request made with `http.request(method, url)`, whose target is
+  /// a whole `http://` or `https://` URL, and its `with_header`, `with_body`, `with_bytes`
+  /// or `with_json`; the response, whatever its status.
+  ///
+  /// **A body in gzip is read for the program**, as Go's client reads it: a
+  /// request that does not say `Accept-Encoding` itself (nor `Range`, and is
+  /// not a `HEAD`) is sent with `Accept-Encoding: gzip`, and a response in
+  /// gzip comes back read, its `Content-Encoding` and `Content-Length` gone.
+  /// `max_body` is of the body as it is read, so a few bytes of gzip that
+  /// stand for gigabytes are `TooLarge`. A request that says
+  /// `Accept-Encoding` (`identity`, to have none) gets the body as it came.
   pub fn send(self, req: Request) -> Result[Response, ClientError] with Net = exchange(self, req)
 
-  // Sends the request, and folds `f` over the response's body as it comes,
-  // in pieces of up to 64 KiB, as `fold_chunks` folds over a file: the
-  // response, without its body, and the last state.
-  //
-  // Only a success (2xx) is folded, as `curl -f` fails on an error, so
-  // an error page never reaches `f`: another status gives the response
-  // with its body read whole, as `send` reads it (within `max_body`, and
-  // `TooLarge` past it), and `init` untouched. With redirects followed
-  // (`max_redirects`), only the last response is folded; the ones before
-  // it are dropped unread.
-  //
-  // `limit` is the most bytes of body folded, in place of `max_body`; a
-  // larger body is `TooLarge`, before it is read when its length is said.
-  // It is more than 0: there is no "no limit", so a program that takes
-  // anything writes a large number. The client's timeout covers the whole
-  // call, the fold included. It does not ask for gzip (`send` does): what
-  // is folded is the body as it came, even one a server sent in gzip
-  // unasked (its `Content-Encoding` says so).
+  /// Sends the request, and folds `f` over the response's body as it comes,
+  /// in pieces of up to 64 KiB, as `fold_chunks` folds over a file: the
+  /// response, without its body, and the last state.
+  ///
+  /// Only a success (2xx) is folded, as `curl -f` fails on an error, so
+  /// an error page never reaches `f`: another status gives the response
+  /// with its body read whole, as `send` reads it (within `max_body`, and
+  /// `TooLarge` past it), and `init` untouched. With redirects followed
+  /// (`max_redirects`), only the last response is folded; the ones before
+  /// it are dropped unread.
+  ///
+  /// `limit` is the most bytes of body folded, in place of `max_body`; a
+  /// larger body is `TooLarge`, before it is read when its length is said.
+  /// It is more than 0: there is no "no limit", so a program that takes
+  /// anything writes a large number. The client's timeout covers the whole
+  /// call, the fold included. It does not ask for gzip (`send` does): what
+  /// is folded is the body as it came, even one a server sent in gzip
+  /// unasked (its `Content-Encoding` says so).
   pub fn send_fold[S, e](self, req: Request, init: S, f: fn(S, Bytes) -> Step[S] with e, *, limit: Int where limit > 0) -> Result[(Response, S), ClientError] with Net, e
   {
     match http_fold_body(encoded(self, req), limit, init, f) {
@@ -3688,31 +3688,31 @@ impl Client {
     }
   }
 
-  // GET `url`, folding over the body of a success: `self.send_fold(
-  // http.request("GET", url), init, f, limit: limit)`.
+  /// GET `url`, folding over the body of a success: `self.send_fold(
+  /// http.request("GET", url), init, f, limit: limit)`.
   pub fn get_fold[S, e](self, url: String, init: S, f: fn(S, Bytes) -> Step[S] with e, *, limit: Int where limit > 0) -> Result[(Response, S), ClientError] with Net, e
     = self.send_fold(request("GET", url), init, f, limit: limit)
 
-  // Sends the request with the body `next` gives, a chunk at a time until
-  // `None` (chunked transfer encoding), in place of its own: an upload
-  // that is never whole. A redirect is the response, whatever
-  // `max_redirects` says: the body cannot be sent again.
+  /// Sends the request with the body `next` gives, a chunk at a time until
+  /// `None` (chunked transfer encoding), in place of its own: an upload
+  /// that is never whole. A redirect is the response, whatever
+  /// `max_redirects` says: the body cannot be sent again.
   pub fn send_unfold[S, e](self, req: Request, init: S, next: fn(S) -> Option[(Bytes, S)] with e) -> Result[Response, ClientError] with Net, e =
     match http_send_unfold(encoded(self, if asks_gzip(req) { req.with_bytes(Bytes.new()).with_header("Accept-Encoding", "gzip") } else { req.with_bytes(Bytes.new()) }), init, next) {
       Ok(got) => read_gzip(response_of(got), asks_gzip(req), self.max_body)
       Err(why) => Err(client_error(why.decode_utf8().unwrap_or("")))
     }
 
-  // GET the `len` bytes of `url` from `from` (`Range: bytes=...`). A 206
-  // must say in its `Content-Range` that it starts at `from` and ends no
-  // later than the range asked (it may end early, at the resource's end),
-  // or the call is `Protocol`; its body is those bytes. A server that does
-  // not serve ranges answers 200 with the whole body: it is read up to the
-  // range's end and no further, the range is cut out of it, and a range
-  // that ends past `max_body` is `TooLarge`, before anything is read. Any
-  // other status is the response as `send` gives it. `len` is at most
-  // `max_body`. Two calls to a resource that changes between them may see
-  // two versions of it (`If-Range` is not sent yet).
+  /// GET the `len` bytes of `url` from `from` (`Range: bytes=...`). A 206
+  /// must say in its `Content-Range` that it starts at `from` and ends no
+  /// later than the range asked (it may end early, at the resource's end),
+  /// or the call is `Protocol`; its body is those bytes. A server that does
+  /// not serve ranges answers 200 with the whole body: it is read up to the
+  /// range's end and no further, the range is cut out of it, and a range
+  /// that ends past `max_body` is `TooLarge`, before anything is read. Any
+  /// other status is the response as `send` gives it. `len` is at most
+  /// `max_body`. Two calls to a resource that changes between them may see
+  /// two versions of it (`If-Range` is not sent yet).
   pub fn get_range(self, url: String, *, from: Int, len: Int) -> Result[Response, ClientError] with Net
     requires from >= 0 && len > 0
   {
@@ -3724,8 +3724,8 @@ impl Client {
   }
 }
 
-// Why a call got no response. Its text names the host at most: never the
-// URL (its query may hold a token), a header's value or a body.
+/// Why a call got no response. Its text names the host at most: never the
+/// URL (its query may hold a token), a header's value or a body.
 pub enum ClientError derives Eq {
   // The request is not one the client sends: a URL or a header that is not
   // as the RFCs write it, which is refused, never repaired.

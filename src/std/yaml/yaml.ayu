@@ -1,45 +1,45 @@
-// std/yaml: reading YAML (SPEC §13.6).
-//
-//   import "std/yaml"
-//
-//   let settings: Settings = yaml.read(text)?      // the type says what to read
-//   let v: json.Value = yaml.parse(text)?          // or the value, as it is
-//
-// YAML is read as the value `std/json` reads JSON as, and a type is read
-// from it as from JSON: `derives FromJson` reads a type from YAML too.
-//
-// The type says what a value written without quotes is. `version: 1.10` is
-// the text `1.10` for a `String` field and a number for a `Float`, and
-// `country: NO` is text for a `String` field and `false` for a `Bool`: `yes`,
-// `no`, `on` and `off` are a `Bool` where the field is one, and text
-// anywhere else. Without a type (`yaml.parse`), a value is what YAML 1.2
-// says: `1.10` is a number, and `NO` is text.
-//
-// It reads the YAML that settings are written in: mappings and sequences in
-// blocks and between brackets, the three kinds of string, `|` and `>`
-// blocks, comments, and a value with a name that is written once and read
-// again: anchors and aliases (`&a`, `*a`) and merge keys (`<<: *a`). What
-// it does not read is an error, never read as something else: tags
-// (`!!str`), keys that are not text (`? [a, b]`), and a second document.
-//
-// Text that is not YAML is reported with its line and column, and not with
-// what is written there: settings may hold a secret.
+/// std/yaml: reading YAML (SPEC §13.6).
+///
+///   import "std/yaml"
+///
+///   let settings: Settings = yaml.read(text)?      // the type says what to read
+///   let v: json.Value = yaml.parse(text)?          // or the value, as it is
+///
+/// YAML is read as the value `std/json` reads JSON as, and a type is read
+/// from it as from JSON: `derives FromJson` reads a type from YAML too.
+///
+/// The type says what a value written without quotes is. `version: 1.10` is
+/// the text `1.10` for a `String` field and a number for a `Float`, and
+/// `country: NO` is text for a `String` field and `false` for a `Bool`: `yes`,
+/// `no`, `on` and `off` are a `Bool` where the field is one, and text
+/// anywhere else. Without a type (`yaml.parse`), a value is what YAML 1.2
+/// says: `1.10` is a number, and `NO` is text.
+///
+/// It reads the YAML that settings are written in: mappings and sequences in
+/// blocks and between brackets, the three kinds of string, `|` and `>`
+/// blocks, comments, and a value with a name that is written once and read
+/// again: anchors and aliases (`&a`, `*a`) and merge keys (`<<: *a`). What
+/// it does not read is an error, never read as something else: tags
+/// (`!!str`), keys that are not text (`? [a, b]`), and a second document.
+///
+/// Text that is not YAML is reported with its line and column, and not with
+/// what is written there: settings may hold a secret.
 
 import "std/json"
 
 // How deep mappings and sequences may nest.
 fn max_depth() -> Int = 200
 
-// Reads YAML text as a `T`.
+/// Reads YAML text as a `T`.
 pub fn read[T: json.FromJson](source: String) -> Result[T, json.Error] {
   let d = document(source)?
   read_document(d, fn(v: json.Value) -> Result[T, json.Error] { json.from(v) })
 }
 
-// `x` as YAML: what `read` reads back as `x`, whatever reads it. A struct
-// is a mapping with its fields in their order, a list is a sequence under
-// its key, and a text that a reader could take for something else (`no`,
-// `1.10`, `2026-12-06`, `a: b`, ``) is in quotes.
+/// `x` as YAML: what `read` reads back as `x`, whatever reads it. A struct
+/// is a mapping with its fields in their order, a list is a sequence under
+/// its key, and a text that a reader could take for something else (`no`,
+/// `1.10`, `2026-12-06`, `a: b`, ``) is in quotes.
 pub fn write[T: json.ToJson](x: T) -> String = written(x.to_json(), 0, "", Nil).reverse().join("")
 
 // The pieces of `v` after `out` (the last first), in a block indented by
@@ -151,15 +151,15 @@ fn is_word(s: String) -> Bool {
   w == "y" || w == "n" || w == "yes" || w == "no" || w == "on" || w == "off"
 }
 
-// Reads YAML text as a `json.Value`, each value written without quotes as
-// what YAML 1.2 says it is.
+/// Reads YAML text as a `json.Value`, each value written without quotes as
+/// what YAML 1.2 says it is.
 pub fn parse(source: String) -> Result[json.Value, json.Error] {
   let d = document(source)?
   Ok(d.value)
 }
 
-// YAML that has been read, and not yet as a type: its value, and what else
-// each value written without quotes may be.
+/// YAML that has been read, and not yet as a type: its value, and what else
+/// each value written without quotes may be.
 pub opaque struct Document {
   value: json.Value
   plain: List[Plain]
@@ -180,11 +180,11 @@ enum Step {
   Item(Int)
 }
 
-// Reads `d` with `read`, which reads a value as a type: where it refuses a
-// number, `true` or `false` that was written without quotes, it is given
-// the text that was written instead, and where it refuses the text `yes`,
-// `no`, `on` or `off`, the `Bool`. `yaml.read` is this with `json.from`;
-// `std/config` reads a file's settings so, the environment over them.
+/// Reads `d` with `read`, which reads a value as a type: where it refuses a
+/// number, `true` or `false` that was written without quotes, it is given
+/// the text that was written instead, and where it refuses the text `yes`,
+/// `no`, `on` or `off`, the `Bool`. `yaml.read` is this with `json.from`;
+/// `std/config` reads a file's settings so, the environment over them.
 pub fn read_document[T](d: Document, read: fn(json.Value) -> Result[T, json.Error]) -> Result[T, json.Error] {
   var v = d.value
   var left = d.plain
@@ -231,7 +231,7 @@ fn swapped(v: json.Value, steps: List[Step], new: json.Value) -> json.Value = ma
   }
 }
 
-// Reads YAML text as a `Document`.
+/// Reads YAML text as a `Document`.
 pub fn document(source: String) -> Result[Document, json.Error] {
   let b = source.to_bytes()
   var i = content(b, 0)?

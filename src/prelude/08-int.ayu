@@ -1,4 +1,4 @@
-// -------------------------------------------------------------------- Int
+/// -------------------------------------------------------------------- Int
 
 // The distance from zero. Fails for the smallest Int, as `-n` does: its
 // distance does not fit.

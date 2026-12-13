@@ -1,11 +1,11 @@
-// -------------------------------------------------------------- SortedMap
-//
-// `SortedMap[K, V]`: a `Map` that is a tree (an AVL tree), for keys of an
-// ordered type. Lookups, inserts and removals take O(log n) steps however
-// the map is held: a map that something else holds too shares all of its
-// tree but the path to the key, where a `Map` is copied whole. So it is the
-// one to keep older versions of, and to change a map inside a map without
-// `update`. Walks go in key order.
+/// -------------------------------------------------------------- SortedMap
+///
+/// `SortedMap[K, V]`: a `Map` that is a tree (an AVL tree), for keys of an
+/// ordered type. Lookups, inserts and removals take O(log n) steps however
+/// the map is held: a map that something else holds too shares all of its
+/// tree but the path to the key, where a `Map` is copied whole. So it is the
+/// one to keep older versions of, and to change a map inside a map without
+/// `update`. Walks go in key order.
 
 pub struct SortedMap[K, V] { tree: SortedTree[K, V], size: Int }
 
@@ -19,7 +19,7 @@ impl[K: Ord, V] SortedMap[K, V] {
 
   fn is_empty(self) -> Bool = self.size == 0
 
-  // The value for `key`, if it has one.
+  /// The value for `key`, if it has one.
   fn get(self, key: K) -> Option[V] {
     var t = self.tree
     var going = true
@@ -41,7 +41,7 @@ impl[K: Ord, V] SortedMap[K, V] {
     None
   }
 
-  // The value for `key`, or `default` if it has none.
+  /// The value for `key`, or `default` if it has none.
   fn get_or(self, key: K, default: V) -> V = match self.get(key) {
     Some(v) => v
     None => default
@@ -52,13 +52,13 @@ impl[K: Ord, V] SortedMap[K, V] {
     None => false
   }
 
-  // The map with `key` set to `value`, in place of any value it had.
+  /// The map with `key` set to `value`, in place of any value it had.
   fn insert(self, key: K, value: V) -> SortedMap[K, V] {
     let size = if self.contains(key) { self.size } else { self.size + 1 }
     SortedMap { tree: sorted_insert(self.tree, key, value), size: size }
   }
 
-  // The map without `key`.
+  /// The map without `key`.
   fn remove(self, key: K) -> SortedMap[K, V] =
     if self.contains(key) {
       // The size first: reading the tree is then the last use of `self`,
@@ -69,24 +69,24 @@ impl[K: Ord, V] SortedMap[K, V] {
       self
     }
 
-  // The keys, in order.
+  /// The keys, in order.
   fn keys(self) -> Array[K] = sorted_keys(self.tree, Array.with_capacity(self.size))
 
-  // The values, in the order of their keys.
+  /// The values, in the order of their keys.
   fn values(self) -> Array[V] = sorted_values(self.tree, Array.with_capacity(self.size))
 
-  // The keys with their values, in key order.
+  /// The keys with their values, in key order.
   fn entries(self) -> Array[(K, V)] = sorted_entries(self.tree, Array.with_capacity(self.size))
 
-  // The map with `key` set to `f` of the value it had, if any.
+  /// The map with `key` set to `f` of the value it had, if any.
   fn update[e](self, key: K, f: fn(Option[V]) -> V with e) -> SortedMap[K, V] with e =
     self.insert(key, f(self.get(key)))
 
-  // The map of the pairs; a later pair's value wins over an earlier one's.
+  /// The map of the pairs; a later pair's value wins over an earlier one's.
   fn from_list(pairs: List[(K, V)]) -> SortedMap[K, V] =
     pairs.fold(SortedMap.new(), fn(m: SortedMap[K, V], p: (K, V)) -> SortedMap[K, V] { m.insert(p.0, p.1) })
 
-  // `f(...f(f(init, k1, v1), k2, v2)..., kn, vn)`, in key order.
+  /// `f(...f(f(init, k1, v1), k2, v2)..., kn, vn)`, in key order.
   fn fold[A, e](self, init: A, f: fn(A, K, V) -> A with e) -> A with e = sorted_fold(self.tree, init, f)
 }
 

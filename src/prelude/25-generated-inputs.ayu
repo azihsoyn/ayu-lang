@@ -1,4 +1,4 @@
-// ------------------------------------------------------- generated inputs
+/// ------------------------------------------------------- generated inputs
 
 // The inputs of a `for` test (SPEC §12.2), made from their types. Each is
 // made of choices the host gives, from 0 up; the host makes a failing input
@@ -19,11 +19,11 @@ extern "ayu:gen" fn gen_showing() -> Bool
 // One character of that text; -1 ends an input's.
 extern "ayu:gen" fn gen_text(c: Int)
 
-// A type whose values a `for` test can be given.
+/// A type whose values a `for` test can be given.
 pub trait Arbitrary {
-  // A value made of choices.
+  /// A value made of choices.
   fn arbitrary() -> Self
-  // The value as a program writes it: `"a\"b"`, `['x']`.
+  /// The value as a program writes it: `"a\"b"`, `['x']`.
   fn written(self) -> String
 }
 
@@ -48,7 +48,7 @@ fn gen_more(len: Int) -> Bool = len < 64 && gen_draw(8) != 0
 // host can lower a size and keep the value under it.
 
 impl Arbitrary for Int {
-  // Mostly below 16, sometimes up to 2^32, now and then up to 2^63.
+  /// Mostly below 16, sometimes up to 2^32, now and then up to 2^63.
   fn arbitrary() -> Int {
     let size = gen_draw(16)
     let m = gen_draw(if size < 8 {
@@ -73,7 +73,7 @@ impl Arbitrary for Bool {
 }
 
 impl Arbitrary for Float {
-  // A small fraction, and now and then NaN, an infinity or -0.0.
+  /// A small fraction, and now and then NaN, an infinity or -0.0.
   fn arbitrary() -> Float {
     let kind = gen_draw(16)
     let n = Int.arbitrary()
@@ -90,8 +90,8 @@ impl Arbitrary for Float {
 }
 
 impl Arbitrary for Float32 {
-  // As a `Float`, then the nearest `Float32`, and now and then the smallest
-  // one above 0.
+  /// As a `Float`, then the nearest `Float32`, and now and then the smallest
+  /// one above 0.
   fn arbitrary() -> Float32 {
     let x = Float.arbitrary()
     if gen_draw(16) == 15 { 1.0e-45 } else { x.to_float32() }
@@ -100,7 +100,7 @@ impl Arbitrary for Float32 {
 }
 
 impl Arbitrary for Char {
-  // Mostly a lowercase letter, sometimes other ASCII, now and then any.
+  /// Mostly a lowercase letter, sometimes other ASCII, now and then any.
   fn arbitrary() -> Char {
     let kind = gen_draw(8)
     let n = if kind < 6 {

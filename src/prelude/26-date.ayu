@@ -1,26 +1,26 @@
-// ------------------------------------------------------------------- date
-//
-// `Date`, a day of the proleptic Gregorian calendar, and `DateTime`, a date
-// and a time of day: what a wall calendar and a wall clock say, in no zone.
-// A birthday or a PostgreSQL `date` is a Date; 09:00 on a day, before it is
-// known where, is a DateTime. A moment is a `Time`: a DateTime becomes one
-// in a zone, and a Time is read as one in a zone.
-//
-// A Date counts days since 1970-01-01, from year 1 to 9999; a DateTime
-// counts nanoseconds since 1970-01-01T00:00:00 on the wall clock, from 1678
-// to 2261 as a Time does. Both are opaque: `Date.of(2026, 12, 31)`,
-// `d.at(9, 0)`.
+/// ------------------------------------------------------------------- date
+///
+/// `Date`, a day of the proleptic Gregorian calendar, and `DateTime`, a date
+/// and a time of day: what a wall calendar and a wall clock say, in no zone.
+/// A birthday or a PostgreSQL `date` is a Date; 09:00 on a day, before it is
+/// known where, is a DateTime. A moment is a `Time`: a DateTime becomes one
+/// in a zone, and a Time is read as one in a zone.
+///
+/// A Date counts days since 1970-01-01, from year 1 to 9999; a DateTime
+/// counts nanoseconds since 1970-01-01T00:00:00 on the wall clock, from 1678
+/// to 2261 as a Time does. Both are opaque: `Date.of(2026, 12, 31)`,
+/// `d.at(9, 0)`.
 
 pub opaque newtype Date = Int derives Eq, Ord, Hash
 
 impl Date {
-  // A day that does not exist (`Date.of(2026, 2, 30)`) fails the contract
-  // rather than becoming another, as `Time.date` does.
+  /// A day that does not exist (`Date.of(2026, 2, 30)`) fails the contract
+  /// rather than becoming another, as `Time.date` does.
   fn of(year: Int where year >= 1 && year <= 9999, month: Int, day: Int) -> Date
     requires month >= 1 && month <= 12 && day >= 1 && day <= time_days_in_month(year, month)
     = Date(time_days_from_civil(year, month, day))
 
-  // `2026-12-31`: four digits of the year, two of the month and the day.
+  /// `2026-12-31`: four digits of the year, two of the month and the day.
   fn parse(text: String) -> Result[Date, String] {
     if text.len() != 10 || text.byte_at(4) != 45 || text.byte_at(7) != 45 {
       return Err("not a date (such as \"2026-12-31\"): \"${text}\"")
@@ -49,16 +49,16 @@ impl Date {
     let (_, _, d) = time_civil_from_days(self.0)
     d
   }
-  // 1 to 366.
+  /// 1 to 366.
   fn year_day(self) -> Int = self.0 - time_days_from_civil(self.year(), 1, 1) + 1
   fn weekday(self) -> Weekday = date_weekday(self.0)
 
-  // `n` days on (or back), within years 1 to 9999.
+  /// `n` days on (or back), within years 1 to 9999.
   fn add_days(self, n: Int) -> Date
     requires self.0 + n >= -719162 && self.0 + n <= 2932896
     = Date(self.0 + n)
-  // A day the month does not have becomes its last: 2026-01-31 plus a month
-  // is 2026-02-28, as `Time.add_months` has it.
+  /// A day the month does not have becomes its last: 2026-01-31 plus a month
+  /// is 2026-02-28, as `Time.add_months` has it.
   fn add_months(self, n: Int) -> Date {
     let (y, m, d) = time_civil_from_days(self.0)
     let total = y * 12 + (m - 1) + n
@@ -68,24 +68,24 @@ impl Date {
     Date(time_days_from_civil(year, month, if d > last { last } else { d }))
   }
   fn add_years(self, n: Int) -> Date = self.add_months(n * 12)
-  // How many days on `other` is: negative when it is before.
+  /// How many days on `other` is: negative when it is before.
   fn days_until(self, other: Date) -> Int = other.0 - self.0
 
-  // The time of day on this date: `d.at(9, 30)`.
+  /// The time of day on this date: `d.at(9, 30)`.
   fn at(self, hour: Int, minute: Int) -> DateTime
     requires hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59
     requires self.0 >= -106751 && self.0 <= 106750
     = DateTime(self.0 * 86400000000000 + (hour * 60 + minute) * 60000000000)
-  // Midnight UTC at its start.
+  /// Midnight UTC at its start.
   fn start_utc(self) -> Time
     requires self.0 >= -106751 && self.0 <= 106750
     = Time(self.0 * 86400000000000)
 }
 
 impl Time {
-  // The day it is in UTC.
+  /// The day it is in UTC.
   fn utc_date(self) -> Date = Date(time_days(self))
-  // What a clock in UTC reads.
+  /// What a clock in UTC reads.
   fn utc_date_time(self) -> DateTime = DateTime(self.0)
 }
 
@@ -110,8 +110,8 @@ fn date_weekday(days: Int) -> Weekday = match time_floor_mod(days + 3, 7) {
 pub opaque newtype DateTime = Int derives Eq, Ord, Hash
 
 impl DateTime {
-  // `2026-12-31T09:00:00`, with any digits of the second. An offset or a
-  // `Z` is refused: with one, it is a `Time` (`Time.parse_rfc3339`).
+  /// `2026-12-31T09:00:00`, with any digits of the second. An offset or a
+  /// `Z` is refused: with one, it is a `Time` (`Time.parse_rfc3339`).
   fn parse(text: String) -> Result[DateTime, String] {
     let n = text.len()
     let bad = Err("not a date and time (such as \"2026-12-31T09:00:00\"): \"${text}\"")
@@ -166,17 +166,17 @@ impl DateTime {
   fn nanosecond(self) -> Int = time_floor_mod(self.0, 86400000000000) % 1000000000
   fn weekday(self) -> Weekday = self.date().weekday()
 
-  // On the wall clock, in no zone: a day is always 24 hours.
+  /// On the wall clock, in no zone: a day is always 24 hours.
   fn add(self, d: Duration) -> DateTime = DateTime(self.0 + d.0)
   fn sub(self, d: Duration) -> DateTime = DateTime(self.0 - d.0)
   fn since(self, earlier: DateTime) -> Duration = Duration(self.0 - earlier.0)
-  // The time of day kept; a day the month does not have becomes its last.
+  /// The time of day kept; a day the month does not have becomes its last.
   fn add_months(self, n: Int) -> DateTime {
     let day = self.date().add_months(n)
     DateTime(day.0 * 86400000000000 + time_floor_mod(self.0, 86400000000000))
   }
   fn add_years(self, n: Int) -> DateTime = self.add_months(n * 12)
-  // The moment a clock in UTC reads this.
+  /// The moment a clock in UTC reads this.
   fn in_utc(self) -> Time = Time(self.0)
 }
 

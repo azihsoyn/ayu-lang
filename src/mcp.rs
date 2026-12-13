@@ -544,7 +544,7 @@ fn symbols(path: &str) -> Result<String, String> {
 ///
 /// Their source is built into the compiler, so an agent has no file to read
 /// them from; this is that file's public part.
-fn package(path: Option<&str>, only: Option<&str>) -> Result<String, String> {
+pub(crate) fn package(path: Option<&str>, only: Option<&str>) -> Result<String, String> {
     let Some(path) = path else {
         return Ok(crate::package::std_paths().collect::<Vec<_>>().join("\n"));
     };
@@ -758,15 +758,16 @@ fn as_written(signature: &str) -> String {
     out
 }
 
-/// The comment written right above line `line` (counted from 1), and above
-/// the attributes on the lines before it: its text without the slashes.
+/// The doc comment (`///`) written right above line `line` (counted from
+/// 1), and above the attributes on the lines before it: its text without the
+/// slashes. A `//` comment is a note on the code, not part of its docs.
 fn comment_above(lines: &[&str], line: usize) -> String {
     let mut above = line.saturating_sub(1);
     while above > 0 && lines[above - 1].trim_start().starts_with('@') {
         above -= 1;
     }
     let mut comment = Vec::new();
-    while above > 0 && lines[above - 1].trim_start().starts_with("//") {
+    while above > 0 && lines[above - 1].trim_start().starts_with("///") {
         above -= 1;
         comment.push(uncomment(lines[above]));
     }
@@ -774,10 +775,11 @@ fn comment_above(lines: &[&str], line: usize) -> String {
     comment.join("\n")
 }
 
-/// The comment a file starts with, up to its first blank line or code.
+/// The doc comment (`///`) a file starts with, up to its first blank line
+/// or code.
 fn file_comment(text: &str) -> String {
     text.lines()
-        .take_while(|l| l.trim_start().starts_with("//"))
+        .take_while(|l| l.trim_start().starts_with("///"))
         .map(uncomment)
         .collect::<Vec<_>>()
         .join("\n")

@@ -1,29 +1,29 @@
-// std/rsa: RSA signatures with SHA-256 (PKCS#1 v1.5, RFC 8017: JWT's
-// RS256), and the keys they are made and checked with (SPEC §13.6).
-//
-//   import "std/rsa"
-//
-//   let key = rsa.public_key(pem)?          // a certificate, or a public key
-//   rsa.verify_sha256(key, message, signature)   // Bool
-//
-//   let private = rsa.private_key(settings.signing_key)?   // a Secret[String]
-//   let signature = rsa.sign_sha256(private, message)?
-//
-// Keys are read here, in Ayu (std/der); the arithmetic is the runtime's
-// (aws-lc, `ayu:crypto`), which takes the same time whatever the key.
-//
-// **A key is checked when it is read**, not when it is used: one of fewer
-// than 2048 bits (or more than 8192), an exponent that is even or below 3,
-// a key of another algorithm (an EC key, RSA-PSS's) in a PEM block, and an
-// encrypted private key are errors there. A signature that does not check
-// is `false`, whatever is wrong with it.
-//
-// An error says what is wrong with a key, never what is written in it.
+/// std/rsa: RSA signatures with SHA-256 (PKCS#1 v1.5, RFC 8017: JWT's
+/// RS256), and the keys they are made and checked with (SPEC §13.6).
+///
+///   import "std/rsa"
+///
+///   let key = rsa.public_key(pem)?          // a certificate, or a public key
+///   rsa.verify_sha256(key, message, signature)   // Bool
+///
+///   let private = rsa.private_key(settings.signing_key)?   // a Secret[String]
+///   let signature = rsa.sign_sha256(private, message)?
+///
+/// Keys are read here, in Ayu (std/der); the arithmetic is the runtime's
+/// (aws-lc, `ayu:crypto`), which takes the same time whatever the key.
+///
+/// **A key is checked when it is read**, not when it is used: one of fewer
+/// than 2048 bits (or more than 8192), an exponent that is even or below 3,
+/// a key of another algorithm (an EC key, RSA-PSS's) in a PEM block, and an
+/// encrypted private key are errors there. A signature that does not check
+/// is `false`, whatever is wrong with it.
+///
+/// An error says what is wrong with a key, never what is written in it.
 
 import "std/base64"
 import "std/der"
 
-// Why a key was not read, or a signature not made.
+/// Why a key was not read, or a signature not made.
 pub struct Error derives Eq {
   message: String
 }
@@ -32,18 +32,18 @@ impl Show for Error {
   fn to_string(self) -> String = self.message
 }
 
-// An RSA public key: PKCS#1's RSAPublicKey, in DER.
+/// An RSA public key: PKCS#1's RSAPublicKey, in DER.
 pub opaque struct PublicKey derives Eq {
   der: Bytes
   bits: Int
 }
 
 impl PublicKey {
-  // The size of the modulus.
+  /// The size of the modulus.
   pub fn bits(self) -> Int = self.bits
 }
 
-// An RSA private key: PKCS#8's PrivateKeyInfo, in DER, a secret.
+/// An RSA private key: PKCS#8's PrivateKeyInfo, in DER, a secret.
 pub opaque struct PrivateKey {
   der: Secret[Bytes]
   bits: Int
@@ -57,9 +57,9 @@ fn wrong[T](message: String) -> Result[T, Error] = Err(Error { message: message 
 
 fn rsa_encryption() -> String = "1.2.840.113549.1.1.1"
 
-// The public key of the first PEM block of `text`: a `CERTIFICATE` (its
-// subject's key; the certificate is not checked), a `PUBLIC KEY`
-// (SubjectPublicKeyInfo) or an `RSA PUBLIC KEY` (PKCS#1).
+/// The public key of the first PEM block of `text`: a `CERTIFICATE` (its
+/// subject's key; the certificate is not checked), a `PUBLIC KEY`
+/// (SubjectPublicKeyInfo) or an `RSA PUBLIC KEY` (PKCS#1).
 pub fn public_key(text: String) -> Result[PublicKey, Error] {
   let blocks = der.pem(text).map_err(fn(e: der.Error) -> Error { Error { message: "not PEM: ${e}" } })?
   if blocks.is_empty() {
@@ -77,11 +77,11 @@ pub fn public_key(text: String) -> Result[PublicKey, Error] {
   }
 }
 
-// A public key in DER: a SubjectPublicKeyInfo, as `PUBLIC KEY` holds.
+/// A public key in DER: a SubjectPublicKeyInfo, as `PUBLIC KEY` holds.
 pub fn public_key_der(bytes: Bytes) -> Result[PublicKey, Error] = spki_key(bytes)
 
-// A public key from a JWK's `n` and `e` (RFC 7518 §6.3.1): base64url, no
-// padding, with no zero byte in front.
+/// A public key from a JWK's `n` and `e` (RFC 7518 §6.3.1): base64url, no
+/// padding, with no zero byte in front.
 pub fn public_key_jwk(n: String, e: String) -> Result[PublicKey, Error] {
   let modulus = base64.decode_url(n).map_err(fn(_e: base64.Error) -> Error { Error { message: "the JWK's n is not base64url" } })?
   let exponent = base64.decode_url(e).map_err(fn(_e: base64.Error) -> Error { Error { message: "the JWK's e is not base64url" } })?
@@ -200,10 +200,10 @@ fn bit_length(magnitude: Bytes) -> Int {
 fn read_der(bytes: Bytes, what: String) -> Result[der.Value, Error] =
   der.read(bytes).map_err(fn(e: der.Error) -> Error { Error { message: "a ${what} that is not DER: ${e}" } })
 
-// The private key of the first PEM block of `text`: a `PRIVATE KEY`
-// (PKCS#8, unencrypted) or an `RSA PRIVATE KEY` (PKCS#1). An `ENCRYPTED
-// PRIVATE KEY`, and an RSA PRIVATE KEY with `Proc-Type: 4,ENCRYPTED`, are
-// errors: decrypt it first.
+/// The private key of the first PEM block of `text`: a `PRIVATE KEY`
+/// (PKCS#8, unencrypted) or an `RSA PRIVATE KEY` (PKCS#1). An `ENCRYPTED
+/// PRIVATE KEY`, and an RSA PRIVATE KEY with `Proc-Type: 4,ENCRYPTED`, are
+/// errors: decrypt it first.
 pub fn private_key(text: Secret[String]) -> Result[PrivateKey, Error] {
   let blocks = der.pem(text.expose()).map_err(fn(e: der.Error) -> Error { Error { message: "not PEM: ${e}" } })?
   if blocks.is_empty() {
@@ -256,10 +256,10 @@ fn pkcs1_private_bits(bytes: Bytes) -> Result[Int, Error] = match read_der(bytes
   _ => wrong("an RSA private key that is not a SEQUENCE")
 }
 
-// Whether `signature` is `key`'s RS256 signature of `message`.
+/// Whether `signature` is `key`'s RS256 signature of `message`.
 pub fn verify_sha256(key: PublicKey, message: Bytes, signature: Bytes) -> Bool =
   rsa_verify_sha256(key.der, message, signature)
 
-// `key`'s RS256 signature of `message`: as many bytes as the modulus.
+/// `key`'s RS256 signature of `message`: as many bytes as the modulus.
 pub fn sign_sha256(key: PrivateKey, message: Bytes) -> Result[Bytes, Error] =
   rsa_sign_sha256(key.der, message).map_err(fn(why: String) -> Error { Error { message: why } })

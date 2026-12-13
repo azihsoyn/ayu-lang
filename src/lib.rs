@@ -31,6 +31,7 @@ pub mod derived;
 pub mod dev;
 pub mod diff;
 pub mod dirs;
+pub mod docs;
 pub mod effects;
 pub mod endpoints;
 pub mod entry;

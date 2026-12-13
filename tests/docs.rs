@@ -214,13 +214,9 @@ fn the_tags_are_read() {
 
 // ---------------------------------------------------------------- the CLI
 
-/// The usage text in `src/main.rs`.
+/// The usage text, `ayu --help` (`src/cli.rs`).
 fn usage() -> String {
-    let source = read("src/main.rs");
-    let open = "const USAGE: &str = \"\\\n";
-    let start = source.find(open).expect("USAGE in src/main.rs") + open.len();
-    let len = source[start..].find("\";").unwrap();
-    source[start..start + len].replace("\\\"", "\"")
+    ayu::cli::USAGE.to_string()
 }
 
 /// The `--flags` in `text`.

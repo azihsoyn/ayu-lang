@@ -20,10 +20,10 @@ pub fn std_pages() -> Result<Vec<Page>, String> {
     crate::package::std_paths().map(page).collect()
 }
 
-/// Every page `ayu docs` writes, with its path under `docs/`: the
-/// prelude's and each standard package's (`std/http.md`).
+/// Every page `ayu docs` writes, with its path under `docs/`: the command
+/// line's, the prelude's and each standard package's (`std/http.md`).
 pub fn pages() -> Result<Vec<Page>, String> {
-    let mut all = vec![prelude_page()?];
+    let mut all = vec![cli_page(), prelude_page()?];
     for mut p in std_pages()? {
         p.file = format!("std/{}", p.file);
         all.push(p);
@@ -91,6 +91,61 @@ pub fn page(path: &str) -> Result<Page, String> {
             .map(|i| format!("{path}.{i}"))
             .collect(),
     })
+}
+
+/// The command line's reference (`docs/cli.md`), from `ayu --help`
+/// (`crate::cli::USAGE`): a section for each command, with its lines.
+pub fn cli_page() -> Page {
+    let mut out = String::from(
+        "<!-- Made by `ayu docs` from src/cli.rs; edit `USAGE` there. -->\n\n# The `ayu` command\n\n",
+    );
+    let mut sections: Vec<(String, Vec<&str>)> = Vec::new();
+    let mut after = Vec::new();
+    // The section the lines go to: a command's lines may come in more than
+    // one place (`ayu replay` with a recording, and with `--list`).
+    let mut current = None;
+    for line in crate::cli::USAGE.lines().skip_while(|l| *l == "usage:") {
+        let command = line
+            .strip_prefix("  ayu ")
+            .and_then(|rest| rest.split_whitespace().next());
+        match (command, current) {
+            (Some(c), _) => {
+                let at = match sections.iter().position(|(name, _)| name == c) {
+                    Some(at) => at,
+                    None => {
+                        sections.push((c.to_string(), Vec::new()));
+                        sections.len() - 1
+                    }
+                };
+                sections[at].1.push(line);
+                current = Some(at);
+            }
+            (None, Some(at)) if line.starts_with("  ") => sections[at].1.push(line),
+            _ => {
+                current = None;
+                after.push(line);
+            }
+        }
+    }
+    for (name, lines) in &sections {
+        let indent = lines
+            .iter()
+            .map(|l| l.len() - l.trim_start().len())
+            .min()
+            .unwrap_or(0);
+        let text: Vec<&str> = lines.iter().map(|l| &l[indent.min(l.len())..]).collect();
+        out += &format!("## ayu {name}\n\n");
+        out += &format!("```\n{}\n```\n\n", text.join("\n"));
+    }
+    let rest = after.join("\n");
+    if !rest.trim().is_empty() {
+        out += &format!("{}\n", rest.trim());
+    }
+    Page {
+        file: "cli.md".into(),
+        markdown: tidy(&out),
+        undocumented: Vec::new(),
+    }
 }
 
 /// The prelude's reference (`docs/prelude.md`): what every program has

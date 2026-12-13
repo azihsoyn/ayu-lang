@@ -5869,7 +5869,7 @@ command and flag there has a row, and a row that `ayu` does not have yet says *(
 | `ayu bench [--json] [--time MS] [--samples N] [--save DIR] [--compare DIR]` | Measure the `bench` blocks: the time, objects and bytes of one run of each `measure`; `--save` keeps the module and `--compare` measures it in turn with the one built now (§12.11) |
 | `ayu lint [--fix] [--json]` | Run the built-in lint rules (§12.3); `ayu lint std/yaml` lints a standard package |
 | `ayu fill [--tries N]` | Fill in typed holes with a model (`$AYU_FILL_CMD`) until the code compiles and its contracts are proved (§7.3) |
-| `ayu docs [-o <dir>] [--check]` | The reference of the prelude and the standard packages, `docs/prelude.md` and `docs/std/<package>.md`, made from their doc comments; CI checks the committed files are current |
+| `ayu docs [-o <dir>] [--check]` | The reference of the command line, the prelude and the standard packages, `docs/cli.md`, `docs/prelude.md` and `docs/std/<package>.md`, made from their doc comments; CI checks the committed files are current |
 | `ayu mcp` | The toolchain as a Model Context Protocol server for AI agents (§12.10) |
 | `ayu get [host/owner/repo[@vX.Y.Z]]...` | Add or update dependencies in `ayu.toml`, fetch them and write `ayu.lock` (§13.2) |
 | `ayu version [--changes \| --experimental]` | The compiler's version and the language versions it compiles; `--changes` lists the changes gated by language version (§13.7), `--experimental` the experimental features (§13.9) |
@@ -12491,8 +12491,8 @@ each module held to its own `[net]` and `[fs]` lists at run time (§12.5).
   public declarations of the standard packages and the prelude carry `///` comments,
   `ayu docs` makes `docs/std/` and `docs/prelude.md` from them (the built-in types'
   methods, the prelude's types and functions), and `tests/std_docs.rs` checks they are
-  current and that the declarations with no comment only become fewer. Left: the CLI's
-  reference, and moving the reference parts of this specification (§13.6 first) into the
+  current and that the declarations with no comment only become fewer; `docs/cli.md` is
+  made from `ayu --help` (`src/cli.rs`). Left: moving the reference parts of this specification (§13.6 first) into the
   code, a section at a time.
 - **`llms.txt`**: a summary of the language for models, generated from the compiler's own
   tables (keywords, `methods.rs`, the prelude, the tour) and checked in CI, with only a

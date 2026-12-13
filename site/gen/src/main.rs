@@ -334,7 +334,10 @@ impl Site {
     // -------------------------------------------------------------- SPEC.md
 
     fn spec(&mut self, preamble: &str, pages: &[SpecPage]) -> io::Result<()> {
-        let links = |line: &str| section_links(line, &self.sections, "");
+        // Its pages are in spec/; the reference made in docs/ (`docs/std/json.md`)
+        // is one directory up on the site (`../std/json.md`).
+        let links =
+            |line: &str| section_links(&line.replace("](docs/", "](../"), &self.sections, "");
         let (title, rest) = preamble.trim().split_once('\n').unwrap_or((preamble, ""));
         let contents: Vec<String> = pages
             .iter()
@@ -373,95 +376,55 @@ impl Site {
 
     // ------------------------------------------------------------ reference
 
-    fn cli(&mut self) -> io::Result<()> {
-        let source = self.read("src/main.rs")?;
-        let Some(usage) = usage_text(&source) else {
-            return Ok(());
+    /// A page of the reference `ayu docs` makes, `docs/<from>` (committed,
+    /// and checked to be current), as the site's `<to>`: its `§` links to
+    /// the specification's pages, `prefix` up from where it is.
+    fn reference(&self, from: &str, to: &str, prefix: &str) -> io::Result<bool> {
+        let Ok(text) = self.read(&format!("docs/{from}")) else {
+            return Ok(false);
         };
-        self.write(
-            "cli.md",
-            &format!(
-                "# Command line\n\nWhat `ayu` prints when it is run without a command \
-                 ([src/main.rs]({REPO}/blob/main/src/main.rs)).\n\n```text\n{}\n```",
-                usage.trim_end()
-            ),
-        )?;
-        self.summary.push("- [Command line](cli.md)".into());
+        // The note that the page is made, for the repository's readers.
+        let text = match text.split_once('\n') {
+            Some((first, rest)) if first.starts_with("<!--") => rest.trim_start(),
+            _ => text.as_str(),
+        };
+        let links = |line: &str| section_links(line, &self.sections, prefix);
+        self.write(to, &map_prose(text, links))?;
+        Ok(true)
+    }
+
+    fn cli(&mut self) -> io::Result<()> {
+        if self.reference("cli.md", "cli.md", "spec/")? {
+            self.summary.push("- [Command line](cli.md)".into());
+        }
         Ok(())
     }
 
     fn std(&mut self) -> io::Result<()> {
-        let dir = self.root.join("src").join("std");
-        if !dir.is_dir() {
+        let Ok(entries) = fs::read_dir(self.root.join("docs/std")) else {
             return Ok(());
-        }
-        for package in sorted_entries(&dir)? {
-            // A package is a directory, `src/std/yaml/yaml.ayu`.
-            let stem = file_name(&package);
-            let path = package.join(format!("{stem}.ayu"));
-            if !path.is_file() {
-                continue;
+        };
+        let mut stems: Vec<String> = entries
+            .filter_map(|e| e.ok()?.file_name().into_string().ok())
+            .filter_map(|n| n.strip_suffix(".md").map(str::to_string))
+            .collect();
+        stems.sort();
+        for stem in stems {
+            if self.reference(
+                &format!("std/{stem}.md"),
+                &format!("std/{stem}.md"),
+                "../spec/",
+            )? {
+                self.summary.push(format!("- [std/{stem}](std/{stem}.md)"));
             }
-            let source = fs::read_to_string(&path)?;
-            let name = format!("{stem}/{stem}.ayu");
-            let links = |text: &str| section_links(text, &self.sections, "../spec/");
-            let mut page = format!("# std/{stem}\n\n");
-            let about = leading_comment(&source);
-            if !about.is_empty() {
-                page.push_str(&links(&comment_markdown(&about)));
-                page.push_str("\n\n");
-            }
-            page.push_str(&format!(
-                "`import \"std/{stem}\"` — [src/std/{name}]({REPO}/blob/main/src/std/{name})\n"
-            ));
-            let items = public_items(&source);
-            for (heading, functions) in [("Types", false), ("Functions", true)] {
-                let mut found = items
-                    .iter()
-                    .filter(|item| item.signature.starts_with("pub fn") == functions)
-                    .peekable();
-                if found.peek().is_none() {
-                    continue;
-                }
-                page.push_str(&format!("\n## {heading}\n"));
-                for item in found {
-                    page.push_str(&format!("\n```ayu\n{}\n```\n", item.signature));
-                    if !item.comment.is_empty() {
-                        page.push_str(&format!("\n{}\n", links(&comment_markdown(&item.comment))));
-                    }
-                }
-            }
-            self.write(&format!("std/{stem}.md"), &page)?;
-            self.summary.push(format!("- [std/{stem}](std/{stem}.md)"));
         }
         Ok(())
     }
 
     fn prelude(&mut self) -> io::Result<()> {
-        // Its pieces, a blank line between two, as the compiler reads them.
-        let mut names: Vec<String> = fs::read_dir(self.root.join("src/prelude"))?
-            .filter_map(|e| e.ok()?.file_name().into_string().ok())
-            .filter(|n| n.ends_with(".ayu"))
-            .collect();
-        names.sort();
-        let mut source = String::new();
-        for name in names {
-            if !source.is_empty() {
-                source.push('\n');
-            }
-            source += &self.read(&format!("src/prelude/{name}"))?;
+        if self.reference("prelude.md", "prelude.md", "spec/")? {
+            self.summary.push("- [The prelude](prelude.md)".into());
         }
-        self.write(
-            "prelude.md",
-            &format!(
-                "# The prelude\n\nThe part of the standard library that is written in Ayu and \
-                 added to every program ([src/prelude/]({REPO}/tree/main/src/prelude)). \
-                 `xs.len()` on a `List` calls `list_len(xs)`: methods of built-in types are \
-                 the functions named `<type>_<method>`.\n\n```ayu\n{}\n```",
-                source.trim_end()
-            ),
-        )?;
-        self.summary.push("- [The prelude](prelude.md)".into());
         Ok(())
     }
 
@@ -663,7 +626,19 @@ fn section_links(text: &str, sections: &BTreeMap<String, String>, prefix: &str) 
         }
         let number = &after[..len];
         let major = number.split('.').next().unwrap_or_default();
-        match sections.get(number).or_else(|| sections.get(major)) {
+        // `RFC 4648 §5` is a section of the RFC, not of the specification.
+        let words: Vec<&str> = out.split_whitespace().rev().take(2).collect();
+        let elsewhere = words.len() == 2
+            && words[1].trim_start_matches(['(', '[']) == "RFC"
+            && words[0]
+                .trim_end_matches(',')
+                .chars()
+                .all(|c| c.is_ascii_digit());
+        match sections
+            .get(number)
+            .or_else(|| sections.get(major))
+            .filter(|_| !elsewhere)
+        {
             Some(file) => out.push_str(&format!("[§{number}]({prefix}{file})")),
             None => {
                 out.push('§');
@@ -790,18 +765,6 @@ fn keywords(lexer: &str, parser: &str) -> Vec<String> {
     words
 }
 
-/// The usage text: the string constant `USAGE` of `src/main.rs`.
-fn usage_text(source: &str) -> Option<String> {
-    let open = "const USAGE: &str = \"\\\n";
-    let start = source.find(open)? + open.len();
-    let len = source[start..].find("\";")?;
-    Some(
-        source[start..start + len]
-            .replace("\\\"", "\"")
-            .replace("\\\\", "\\"),
-    )
-}
-
 /// The comment a file starts with, without its `//`.
 fn leading_comment(source: &str) -> String {
     let lines: Vec<&str> = source
@@ -828,110 +791,6 @@ fn lesson(source: &str) -> (String, String, &str) {
     )
 }
 
-/// A comment as Markdown: its indented lines are code.
-fn comment_markdown(comment: &str) -> String {
-    let mut out: Vec<&str> = Vec::new();
-    let mut in_code = false;
-    for line in comment.split('\n') {
-        let blank = line.trim().is_empty();
-        let indented = line.starts_with("  ") && !blank;
-        if indented && !in_code {
-            out.extend(["", "```ayu"]);
-            in_code = true;
-        } else if in_code && !indented && !blank {
-            while out.last() == Some(&"") {
-                out.pop();
-            }
-            out.extend(["```", ""]);
-            in_code = false;
-        }
-        out.push(if in_code && !blank { &line[2..] } else { line });
-    }
-    if in_code {
-        while out.last() == Some(&"") {
-            out.pop();
-        }
-        out.push("```");
-    }
-    out.join("\n")
-}
-
-struct Item {
-    comment: String,
-    signature: String,
-}
-
-/// Where a function's body starts in `text`: its `{`, or the `=` of
-/// `fn f() -> Int = expr`, outside any brackets.
-fn body_start(text: &str) -> Option<usize> {
-    let bytes = text.as_bytes();
-    let mut depth = 0usize;
-    for (i, &b) in bytes.iter().enumerate() {
-        match b {
-            b'(' | b'[' => depth += 1,
-            b')' | b']' => depth = depth.saturating_sub(1),
-            b'{' if depth == 0 => return Some(i),
-            b'=' if depth == 0 => {
-                let before = i.checked_sub(1).map(|j| bytes[j]);
-                let after = bytes.get(i + 1);
-                let operator = matches!(before, Some(b'<' | b'>' | b'=' | b'!'))
-                    || matches!(after, Some(b'=' | b'>'));
-                if !operator {
-                    return Some(i);
-                }
-            }
-            _ => {}
-        }
-    }
-    None
-}
-
-/// The `pub` items of a file: their comments and signatures.
-fn public_items(source: &str) -> Vec<Item> {
-    let lines: Vec<&str> = source.split('\n').collect();
-    let mut items = Vec::new();
-    let mut comment: Vec<&str> = Vec::new();
-    let mut i = 0;
-    while i < lines.len() {
-        let line = lines[i];
-        if let Some(text) = line.strip_prefix("//") {
-            comment.push(text.strip_prefix(' ').unwrap_or(text));
-        } else if line.starts_with("pub ") {
-            let mut text = line.to_string();
-            let is_type = ["pub struct", "pub enum", "pub trait"]
-                .iter()
-                .any(|word| starts_with_word(line, word));
-            let signature = if is_type {
-                // A type's body is part of what it is.
-                while !text.trim_end().ends_with('}') && i + 1 < lines.len() {
-                    i += 1;
-                    text.push('\n');
-                    text.push_str(lines[i]);
-                }
-                text
-            } else {
-                // A function's is not.
-                while body_start(&text).is_none() && i + 1 < lines.len() {
-                    i += 1;
-                    text.push('\n');
-                    text.push_str(lines[i]);
-                }
-                let end = body_start(&text).unwrap_or(text.len());
-                text[..end].trim_end().to_string()
-            };
-            items.push(Item {
-                comment: comment.join("\n").trim().to_string(),
-                signature,
-            });
-            comment.clear();
-        } else {
-            comment.clear();
-        }
-        i += 1;
-    }
-    items
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -941,6 +800,14 @@ mod tests {
             .into_iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect()
+    }
+
+    #[test]
+    fn an_rfc_s_sections_are_not_linked() {
+        assert_eq!(
+            section_links("(RFC 4648 §5) and §7", &sections(), "spec/"),
+            "(RFC 4648 §5) and [§7](spec/07-contracts.md)"
+        );
     }
 
     #[test]
@@ -1013,33 +880,6 @@ mod tests {
     }
 
     #[test]
-    fn signatures_stop_at_the_body() {
-        let source = "// Not attached.\n\n// Doubles `x`.\npub fn double(x: Int where x >= 0) -> Int = x * 2\n\
-                      fn private() {}\n\
-                      pub fn app[S](\n  update: fn(S) -> S,\n) -> App[S] with Dom {\n  body\n}\n\
-                      pub enum Html {\n  Text(String)\n}\n";
-        let items = public_items(source);
-        let signatures: Vec<&str> = items.iter().map(|i| i.signature.as_str()).collect();
-        assert_eq!(
-            signatures,
-            [
-                "pub fn double(x: Int where x >= 0) -> Int",
-                "pub fn app[S](\n  update: fn(S) -> S,\n) -> App[S] with Dom",
-                "pub enum Html {\n  Text(String)\n}",
-            ]
-        );
-        assert_eq!(items[0].comment, "Doubles `x`.");
-    }
-
-    #[test]
-    fn indented_comment_lines_are_code() {
-        assert_eq!(
-            comment_markdown("Use it:\n\n  import \"std/html\"\n\n  main()\n\nThen run."),
-            "Use it:\n\n\n```ayu\nimport \"std/html\"\n\nmain()\n```\n\nThen run."
-        );
-    }
-
-    #[test]
     fn keywords_come_from_the_lexer_and_the_parser() {
         let lexer = "match word {\n    \"fn\" => Tok::Fn,\n    \"true\" => Tok::True,\n    \"_\" => Tok::Underscore,\n    w => Tok::Lower(w),\n}";
         let parser = "Tok::Lower(w) if w == \"import\" => {}\nif w == \"import\" {}\nif now == \"never\" {}\nif w == \"fn\" {}";
@@ -1085,15 +925,6 @@ mod tests {
         assert_eq!(
             json_string("a \"b\"\n\t\\ </script>"),
             r#""a \"b\"\n\t\\ \u003c/script>""#
-        );
-    }
-
-    #[test]
-    fn usage_is_read_from_the_constant() {
-        let source = "const USAGE: &str = \"\\\nusage:\n  ayu run \\\"x\\\"\";\nfn main() {}";
-        assert_eq!(
-            usage_text(source).as_deref(),
-            Some("usage:\n  ayu run \"x\"")
         );
     }
 }

@@ -74,7 +74,6 @@ The size of the modulus.
 fn rsa.PrivateKey.bits(self: rsa.PrivateKey) -> Int
 ```
 
-
 ### public_key
 
 ```ayu

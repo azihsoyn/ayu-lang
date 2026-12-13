@@ -28,9 +28,9 @@ pub fn string_split(s: String, sep: String) -> Array[String] where result.len() 
   parts
 }
 
-// `s` with every occurrence of `from` replaced by `to`, left to right and
-// not overlapping: "a.b.c" with "." and "/" gives "a/b/c". An empty `from`
-// occurs nowhere, as with `split`.
+/// `s` with every occurrence of `from` replaced by `to`, left to right and
+/// not overlapping: "a.b.c" with "." and "/" gives "a/b/c". An empty `from`
+/// occurs nowhere, as with `split`.
 pub fn string_replace(s: String, from: String, to: String) -> String {
   if from == "" || s.find_from(from, 0) < 0 {
     return s
@@ -38,8 +38,8 @@ pub fn string_replace(s: String, from: String, to: String) -> String {
   s.split(from).join(to)
 }
 
-// `s` at the first `sep`: what is before it and what is after, or `None`
-// where `sep` is not in `s`. "k=v=w" at "=" gives "k" and "v=w".
+/// `s` at the first `sep`: what is before it and what is after, or `None`
+/// where `sep` is not in `s`. "k=v=w" at "=" gives "k" and "v=w".
 pub fn string_split_once(s: String, sep: String) -> Option[(String, String)] {
   let at = s.find_from(sep, 0)
   if at < 0 {
@@ -49,9 +49,9 @@ pub fn string_split_once(s: String, sep: String) -> Option[(String, String)] {
   }
 }
 
-// `s` written `n` times, one after another: "ab" 3 times is "ababab".
-// None of it for `n` of 0 or less. The text is built by doubling, in
-// as many steps as `n` has bits.
+/// `s` written `n` times, one after another: "ab" 3 times is "ababab".
+/// None of it for `n` of 0 or less. The text is built by doubling, in
+/// as many steps as `n` has bits.
 pub fn string_repeat(s: String, n: Int) -> String
   ensures n <= 0 || s == "" || result.len() == s.len() * n
 {
@@ -73,9 +73,9 @@ pub fn string_repeat(s: String, n: Int) -> String
   out
 }
 
-// ASCII case mapping, as `Char`'s `to_upper()` and `to_lower()`: other
-// characters stay as they are. Only bytes below 128 change, so the text
-// stays UTF-8.
+/// ASCII case mapping, as `Char`'s `to_upper()` and `to_lower()`: other
+/// characters stay as they are. Only bytes below 128 change, so the text
+/// stays UTF-8.
 pub fn string_to_upper(s: String) -> String
   ensures result.len() == s.len()
 {
@@ -88,9 +88,9 @@ pub fn string_to_lower(s: String) -> String
   s.raw_case(65)
 }
 
-// The lines of `s`, without their line breaks (`\n` or `\r\n`). A line
-// break ends a line rather than starting one: "a\nb\n" gives "a" and "b",
-// "a\n\nb" gives "a", "" and "b", and "" gives none.
+/// The lines of `s`, without their line breaks (`\n` or `\r\n`). A line
+/// break ends a line rather than starting one: "a\nb\n" gives "a" and "b",
+/// "a\n\nb" gives "a", "" and "b", and "" gives none.
 pub fn string_lines(s: String) -> Array[String] {
   var lines: Array[String] = []
   var from = 0

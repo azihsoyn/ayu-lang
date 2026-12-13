@@ -1,10 +1,10 @@
-/// ------------------------------------------------------------------- time
-///
-/// `Duration`, a length of time; `Instant`, a reading of the monotonic clock,
-/// for measuring; `Time`, a moment in UTC, for showing and storing. Each is a
-/// count of nanoseconds (a Duration of up to about 292 years either way; a
-/// Time from 1677 to 2262), opaque outside the prelude, so the one way to
-/// make one is to say its unit: `Duration.ms(200)`, `Time.unix(1767225600)`.
+// ------------------------------------------------------------------- time
+//
+// `Duration`, a length of time; `Instant`, a reading of the monotonic clock,
+// for measuring; `Time`, a moment in UTC, for showing and storing. Each is a
+// count of nanoseconds (a Duration of up to about 292 years either way; a
+// Time from 1677 to 2262), opaque outside the prelude, so the one way to
+// make one is to say its unit: `Duration.ms(200)`, `Time.unix(1767225600)`.
 
 pub opaque newtype Duration = Int derives Eq, Ord, Hash
 

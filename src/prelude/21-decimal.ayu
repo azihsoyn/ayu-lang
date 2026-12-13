@@ -1,13 +1,13 @@
-/// --------------------------------------------------------------- Decimal
-///
-/// `Decimal`: an exact decimal number, a BigInt coefficient times 10^-scale,
-/// so `12.30` is 1230 with scale 2. The scale is never below 0. Nothing rounds
-/// unless asked to: `+`, `-` and `*` are exact (the scale of a sum is the
-/// larger, of a product the sum), and `div`, `round` and `rescale` take the
-/// scale wanted and, where digits would go, a `Rounding`.
-///
-/// `==` and `<` compare values, so `1.0 == 1.00`; `same_representation` also
-/// compares the scales, which `Show` keeps (`1.0` and `1.00`).
+// --------------------------------------------------------------- Decimal
+//
+// `Decimal`: an exact decimal number, a BigInt coefficient times 10^-scale,
+// so `12.30` is 1230 with scale 2. The scale is never below 0. Nothing rounds
+// unless asked to: `+`, `-` and `*` are exact (the scale of a sum is the
+// larger, of a product the sum), and `div`, `round` and `rescale` take the
+// scale wanted and, where digits would go, a `Rounding`.
+//
+// `==` and `<` compare values, so `1.0 == 1.00`; `same_representation` also
+// compares the scales, which `Show` keeps (`1.0` and `1.00`).
 
 pub struct Decimal { coefficient: BigInt, scale: Int }
 

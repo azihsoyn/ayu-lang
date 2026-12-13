@@ -131,7 +131,6 @@ is there by the files in it.
 fn zip.writer() -> zip.Writer
 ```
 
-
 ### Writer.file
 
 ```ayu

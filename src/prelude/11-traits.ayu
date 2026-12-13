@@ -1,8 +1,8 @@
-/// ---------------------------------------------------------------- traits
-///
-/// `a == b` on a type other than a number, Char, Bool or String calls `a.eq(b)`;
-/// `a < b` (and `<=`, `>`, `>=`) on a type other than a number or Char calls
-/// `a.compare(b) < 0`; and `"${x}"` calls `x.to_string()`.
+// ---------------------------------------------------------------- traits
+//
+// `a == b` on a type other than a number, Char, Bool or String calls `a.eq(b)`;
+// `a < b` (and `<=`, `>`, `>=`) on a type other than a number or Char calls
+// `a.compare(b) < 0`; and `"${x}"` calls `x.to_string()`.
 
 trait Eq {
   fn eq(self, other: Self) -> Bool

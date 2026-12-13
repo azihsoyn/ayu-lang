@@ -243,7 +243,6 @@ its parameters are. It holds no value, so it may be printed and kept.
 fn db.ident(name: String) -> db.Ident
 ```
 
-
 ### join
 
 ```ayu
@@ -563,7 +562,6 @@ fn db.Tx.maybe[T: json.FromJson](self: db.Tx, q: db.Sql) -> Result[Option[T], db
 
 Needs `Db`.
 
-
 ### Tx.rows
 
 ```ayu
@@ -572,7 +570,6 @@ fn db.Tx.rows[T: json.FromJson](self: db.Tx, q: db.Sql) -> Result[Array[T], db.E
 
 Needs `Db`.
 
-
 ### Tx.run
 
 ```ayu
@@ -580,7 +577,6 @@ fn db.Tx.run(self: db.Tx, q: db.Sql) -> Result[Int, db.Error] with Db
 ```
 
 Needs `Db`.
-
 
 ### read_rows
 

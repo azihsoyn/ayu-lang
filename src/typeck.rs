@@ -1165,9 +1165,13 @@ pub struct TProgram {
     pub builtin_methods: Vec<(Receiver, Vec<MethodInfo>)>,
     /// The prelude's `List`, when it has methods (`methods_of`).
     pub list_adt: Option<usize>,
-    /// The methods of the program's types, by the index in `adts` of the
-    /// type their `self` is: those of its own `impl`s and of trait impls.
+    /// The methods of the program's types and the prelude's, by the index
+    /// in `adts` of the type their `self` is: those of their own `impl`s
+    /// and of trait impls.
     pub adt_methods: Vec<(usize, MethodInfo)>,
+    /// The prelude's `pub` functions that are not a built-in type's methods
+    /// (`read_file`, `log_info`), for its reference.
+    pub prelude_functions: Vec<SigInfo>,
 }
 
 impl TProgram {
@@ -3586,7 +3590,7 @@ pub fn check_versioned(
     let adt_methods = g
         .sigs
         .iter()
-        .filter(|sig| sig.of_trait.is_none() && !sig.decl.prelude)
+        .filter(|sig| sig.of_trait.is_none())
         .filter_map(|sig| {
             let owner = sig.decl.owner.as_ref().filter(|o| o.has_self)?;
             let TyKind::Adt(a, _) = types.kind(*sig.params.first()?) else {
@@ -3617,6 +3621,31 @@ pub fn check_versioned(
             ))
         })
         .collect();
+    let method_prefix = |name: &str| {
+        methods::RECEIVERS
+            .iter()
+            .filter_map(|r| r.prefix())
+            .any(|p| {
+                name.strip_prefix(p)
+                    .is_some_and(|rest| rest.starts_with('_'))
+            })
+    };
+    let prelude_functions = g
+        .sigs
+        .iter()
+        .enumerate()
+        .filter(|(_, sig)| {
+            sig.decl.prelude
+                && sig.decl.public
+                && sig.decl.owner.is_none()
+                && !method_prefix(&sig.decl.name)
+        })
+        .map(|(i, sig)| SigInfo {
+            name: g.fn_name(i),
+            signature: signature_text(&types, &g.adts, &g.traits, sig),
+            effects: sig.effects,
+        })
+        .collect();
     erase_newtypes(&g.newtypes, &mut types, &mut g.adts, &mut funcs);
     let mut fields = std::mem::take(&mut sites.fields);
     fields.sort_by_key(|f| (f.at.file, f.at.line, f.at.col, f.adt, f.field));
@@ -3634,6 +3663,7 @@ pub fn check_versioned(
         builtin_methods,
         list_adt,
         adt_methods,
+        prelude_functions,
     })
 }
 

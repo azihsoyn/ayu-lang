@@ -99,7 +99,6 @@ pub enum Kind derives Eq {
 }
 ```
 
-
 ### Value
 
 ```ayu
@@ -201,7 +200,6 @@ Every value of `field`, in the order they were given.
 ```ayu
 fn args.Found.name_of(self: args.Found, field: String) -> String
 ```
-
 
 ### parse
 

@@ -1,7 +1,7 @@
-/// ------------------------------------------------------------------- Char
+// ------------------------------------------------------------------- Char
 
-// `n.to_char()`: the character with code point `n`, if it is a Unicode scalar
-// value (0 to 0x10FFFF, outside the surrogates 0xD800 to 0xDFFF).
+/// `n.to_char()`: the character with code point `n`, if it is a Unicode scalar
+/// value (0 to 0x10FFFF, outside the surrogates 0xD800 to 0xDFFF).
 pub fn int_to_char(n: Int) -> Option[Char] {
   if n >= 0 && n <= 1114111 && (n < 55296 || n > 57343) {
     Some(n.to_char_unchecked())
@@ -10,14 +10,14 @@ pub fn int_to_char(n: Int) -> Option[Char] {
   }
 }
 
-// ASCII classification; other characters answer false.
+/// ASCII classification; other characters answer false.
 pub fn char_is_digit(c: Char) -> Bool = c >= '0' && c <= '9'
 
 pub fn char_is_alpha(c: Char) -> Bool = c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
 
 pub fn char_is_whitespace(c: Char) -> Bool = c == ' ' || c == '\t' || c == '\n' || c == '\r'
 
-// ASCII case mapping; other characters are unchanged.
+/// ASCII case mapping; other characters are unchanged.
 pub fn char_to_upper(c: Char) -> Char {
   if c >= 'a' && c <= 'z' { (c.to_int() - 32).to_char_unchecked() } else { c }
 }
@@ -26,7 +26,7 @@ pub fn char_to_lower(c: Char) -> Char {
   if c >= 'A' && c <= 'Z' { (c.to_int() + 32).to_char_unchecked() } else { c }
 }
 
-// The characters of `s`, decoded from UTF-8.
+/// The characters of `s`, decoded from UTF-8.
 pub fn string_chars(s: String) -> Array[Char]
   ensures result.len() <= s.len()
 {

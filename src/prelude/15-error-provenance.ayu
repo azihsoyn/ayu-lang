@@ -1,12 +1,12 @@
-/// ---------------------------------------------------------- error provenance
-///
-/// An `Err` carries its provenance (SPEC §5): where it was made, the `?`s
-/// that passed it on, and the notes `.note(t"...")` added, newest first.
-/// The compiler keeps it in a hidden field of the `Err`, and beside the
-/// variable an `Err(e)` pattern binds. Only a log line shows it
-/// (`from_template_errors`), so no program reads it as a value. Only the
-/// prelude calls `error_provenance(e)`, which gives the steps, and
-/// `error_with(e, steps)`, which makes an `Err` with them.
+// ---------------------------------------------------------- error provenance
+//
+// An `Err` carries its provenance (SPEC §5): where it was made, the `?`s
+// that passed it on, and the notes `.note(t"...")` added, newest first.
+// The compiler keeps it in a hidden field of the `Err`, and beside the
+// variable an `Err(e)` pattern binds. Only a log line shows it
+// (`from_template_errors`), so no program reads it as a value. Only the
+// prelude calls `error_provenance(e)`, which gives the steps, and
+// `error_with(e, steps)`, which makes an `Err` with them.
 
 pub enum ErrorStep {
   // A place: `config.ayu:12 load`.

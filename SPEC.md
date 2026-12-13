@@ -9511,128 +9511,33 @@ fn allowed(list: Array[String], peer: String) -> Result[Bool, ip.Error] {
   what `Prefix.Contains` says.
 
 **`std/csv`** reads and writes rows of text with commas between (RFC 4180). It is
-pure, but for its folds over a file.
+pure, but for its folds over a file. How it is used, as a type and a piece at a time,
+and what it reads, refuses and writes: [docs/std/csv.md](docs/std/csv.md).
 
-```ayu run
-import "std/csv"
-import "std/json"
-
-struct Customer derives FromJson, ToJson {
-  name: String
-  seats: Int
-  note: Option[String]
-}
-
-pub fn main() with Stdio {
-  let read: Result[Array[Customer], csv.Error] = csv.read("name,seats,note\r\nAda,36,\r\n\"Lovelace, Inc.\",2,vip\r\n")
-  match read {
-    Ok(customers) => {
-      for c in customers {
-        print("${c.name}: ${c.seats}")
-      }
-    }
-    Err(e) => print("${e}")
-  }
-  let wrong: Result[Array[Customer], csv.Error] = csv.read("name,seats,note\nAda,many,\n")
-  match wrong {
-    Ok(_) => print("read")
-    Err(e) => print("${e}")
-  }
-  let typed = Customer { name: "=HYPERLINK(\"http://evil.example\")", seats: -5, note: None }
-  print(csv.write([typed], bom: false).unwrap_or("").split("\r\n").join(" | "))
-}
-```
-
-```output
-Ada: 36
-Lovelace, Inc.: 2
-line 2, field 2: seats: expected an Int, found a String
-name,seats,note | "'=HYPERLINK(""http://evil.example"")",-5, | 
-```
-
-- **Rows are read as a type.** `csv.read(text)` gives an `Array[T]` for a struct that
-  `derives FromJson`: the first row names the fields, in any order, and each row after
-  it is a `T`. A field's text is a number or a Bool where the type takes one. An empty
-  field is `None` where the type takes an `Option`, and the empty text where it takes
-  text. A name that is in the first row twice is an error, as one of the two would not
-  be read. `csv.parse(text)` gives every row, the first too, as its texts, and
-  `csv.row_as(names, row, line: n)` reads one of them as a type.
-- **A file is folded over, a chunk at a time.** `csv.fold_file(path, init, f)` gives
-  `f` the state so far and each row after the first as a `T` (the type of `f`'s
-  parameter, read as `csv.read` reads it), and `f` says `Continue(state)` or
-  `Stop(state)`, as with `fold_chunks` (§6.1), which it is made of. It is `with Fs`,
-  and with what `f` does (a row put in a database is `with Db`).
-
-  ```ayu
-  import "std/csv"
-  import "std/json"
-
-  struct Customer derives FromJson {
-    name: String
-    seats: Int
-  }
-
-  fn seats(path: String) -> Result[Int, csv.Error] with Fs =
-    csv.fold_file(path, 0, fn(sum: Int, c: Customer) -> Step[Int] { Continue(sum + c.seats) })
-  ```
-
-  What is held is a chunk (64 KiB) and the row being read, whatever the file's size: a
-  file of 328 MB (6,000,000 rows of five fields) was read in 2.0 s as texts and in 7.2
-  s as a type, in 53 MB of memory for the whole process, on an arm64 Mac in a release
-  build. A row that is not a `T`, or text that is not CSV, ends the fold with its
-  error and the line it is on; what `f` did for the rows before it is done. What
-  becomes of those rows is not the reader's to say, and is said where they are kept:
-  an import that must be all or nothing is folded inside one transaction, and one that
-  keeps what was read is given a transaction for each so many rows. The file's own error (it is
-  not there, it changed while it was read) is an `Error` of line 0.
-  `csv.fold_file_rows(path, init, f)` gives `f` every row, the first too, as its
-  texts: for a file without a first row of names, and for an import that goes on past a
-  row it cannot read (`csv.row_as`, and count the ones refused). Both are methods of a
-  reader too (`csv.reader().separator(";").fold_file(path, init, f)`). *(later)* The
-  same over a request's body, when it is read in pieces (§16).
-- **Bytes from elsewhere are fed a piece at a time.** `csv.reader()` is given bytes as
-  they come: `r.feed(chunk)` gives the reader to go on with and the rows that ended in
-  the chunk, and `r.finish()` the last row, if the text did not end with a line end. A
-  piece may end anywhere (in a field, between a quote and its pair, between CR and LF,
-  in a character, in the byte order mark), and the rows are the same whatever the
-  pieces are. `parse`, `read` and the folds are that reader.
-  - `.separator(";")` reads another separator (`"\t"`), and `.max_field_bytes(n)` sets
-    the longest field that is read: 1 MiB if not said, and a longer one is an error,
-    not a program out of memory.
-- **A row is read one way.** These are errors, with the line the row begins on, and
-  nothing is repaired, since a reader that guesses puts a value in the wrong column:
-  a quote that is not closed; text after a closing quote; a quote in a field that is
-  not in quotes; a row with more or fewer fields than the first; a CR without an LF;
-  bytes that are not UTF-8. A line ends with CR LF or with LF, the last line need not
-  end, and an empty line is a row of one empty field. A byte order mark at the start
-  (which a spreadsheet writes) is not part of the first name. Text in another encoding
-  (Shift_JIS, say) is converted before it is read (`sjis.decode`, `std/sjis` above); *(later)*
-  converted a piece at a time.
-- **An error says where, and not what a field holds**: `line 3, field 2: seats:
-  expected an Int, found a String`. A row may be a person's.
+- **Rows are read as a type**, by the names of the first row, so a column cannot be
+  read as another by its place.
+- **A file is folded over, a chunk at a time**, in memory that does not grow with the
+  file. What becomes of the rows before an error is not the reader's to say, and is
+  said where they are kept: an import that must be all or nothing is folded inside one
+  transaction. *(later)* The same over a request's body, when it is read in pieces
+  (§16), and text in another encoding converted a piece at a time.
+- **A row is read one way**, and nothing is repaired, since a reader that guesses puts
+  a value in the wrong column. **An error says where, and not what a field holds**: a
+  row may be a person's.
 - **Text is not written as a formula.** A spreadsheet runs a cell that begins with
   `=`, `+`, `-` or `@` (or a tab or a CR) as a formula, so what a user typed as a name
-  runs for whoever opens the export. `csv.write(rows, bom: b)`, for structs that `derive
-  ToJson`, writes a header and a row for each: text with a `'` before it if it begins
-  so, a number and a Bool as they are (the type says `-5` is a number), and `None` as
-  nothing; a field that is a list or a struct is an error. `csv.record(fields)` writes
-  one row of texts the same way, and `csv.record_as_is(fields)` writes them as they
-  are, for text that is meant to be a formula. A field is in quotes if it has a comma,
-  a quote, a line end, or a space at either end, and lines end with CR LF.
+  runs for whoever opens the export: `csv.write` and `csv.record` put a `'` before it,
+  and only `csv.record_as_is` writes a formula.
 - **Whether a file begins with the byte order mark is said where it is written.**
   Excel reads a CSV without the mark in the encoding of its country (Shift_JIS in
   Japan), so an export for people has it; a program's reader (Go's, Python's `csv`,
   PostgreSQL's `COPY`) takes it as part of the first name, so a file for a program
   does not. Either default fails quietly for the other, so there is none: `bom:` is
-  not optional in `csv.write(rows, bom: true)`, nor in `csv.first_row(names, bom:
-  true)`, the first row of a file written a row at a time (the rows after it are
-  `csv.record`s, which never have it). The reader skips the mark if it is there.
+  not optional.
 - Other languages: Go's `encoding/csv` and Rust's `csv` read UTF-8 and leave other
   encodings to a converter before them, as here. Go leaves the byte order mark in the
   first field, where it is found as a first column that is not there. Neither guards
   against formulas; OWASP's advice is the `'` written here.
-- `examples/csv.ayu` tests each of the above, and that the pieces may end anywhere; it
-  folds over files it writes, and `tests/e2e_packages.rs` holds what that prints.
 
 **`std/config`** reads a program's settings from the environment, as a type
 (`examples/config.ayu`).

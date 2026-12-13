@@ -9395,90 +9395,26 @@ and what it reads, refuses and writes: [docs/std/csv.md](docs/std/csv.md).
   first field, where it is found as a first column that is not there. Neither guards
   against formulas; OWASP's advice is the `'` written here.
 
-**`std/config`** reads a program's settings from the environment, as a type
-(`examples/config.ayu`).
+**`std/config`** reads a program's settings from the environment, and a file, as a
+type. How it is used, and how each variable is read:
+[docs/std/config.md](docs/std/config.md).
 
-```ayu
-import "std/config"
-import "std/json"
-
-struct Settings derives Json {
-  port: Int
-  database_url: String
-  debug: Option[Bool]
-}
-
-pub fn main() with Env, Stdio {
-  let read: Result[Settings, json.Error] = config.read()
-  match read {
-    Ok(settings) => print("on port ${settings.port}")
-    Err(why) => print("cannot start: ${why}")        // PORT: expected an Int
-  }
-}
-```
-
-- **A field is the variable of its name in upper case**: `database_url` is
-  `DATABASE_URL`. Its value is read as what the field takes (`json.from_texts`), and
-  one that is not set is a field that is missing.
-- `config.read()` needs `Env` (it calls `env_vars()`, §6.1). `config.from(vars)` makes
-  the settings from variables given as `Array[(String, String)]`, and is pure: it is
-  what a test calls.
-- `config.read_prefixed("APP_")` and `config.from_prefixed(vars, prefix: "APP_")` read only
-  the variables whose names start so, without the prefix: `port` is `APP_PORT`. A
-  type with `@json(strict)` then refuses a misspelled variable, which it cannot among
-  all of the environment's.
-- **An error names the variable, and not what it holds**: `PORT: expected an Int`,
-  `DATABASE_URL: is not set`. An error is printed and kept in logs, and a variable
-  may hold a secret, whether or not its field says so. It is the first variable that
-  does not fit, not all of them.
-- **A secret is a `Secret` from the start**: `db_password: Secret[String]` in a type
-  that derives `FromJson`. The settings then cannot be printed or sent. **A secret
-  that is set to nothing is an error** (`WEBHOOK_KEY: is empty`, for `WEBHOOK_KEY=`
-  or spaces, in the environment or in a file): a key that is empty signs for anyone,
-  and elsewhere it is found when someone does. One that may be left out is an
-  `Option[Secret[String]]`, and is left out. A field that is not a `Secret` may be
-  empty.
-- **Two variables that differ only in their case** (`PORT` and `port`) are one
-  setting, and an error: which of them is read is not left to the order of the
-  environment. **A list with nothing between two commas, or after the last**
-  (`HOSTS=a,`) is an error (`HOSTS[1]: is empty`), where an item that is `""` would be
-  one of an allow-list. A number or a `Bool` is read without the spaces and the line's
-  end around it (a value from a file of secrets ends with one), and what is nearly one
-  is not guessed at: `yes`, `1` and `TRUE` are not a `Bool`, nor `0x1F`, `08` and
-  `1e3` an `Int`, and a variable set to nothing is not a number.
-- **A length of time says its unit**: `timeout: Duration` reads `TIMEOUT=30s`, `1h30m`
-  or `PT30S`, and `TIMEOUT=30` is an error, which seconds or milliseconds it would be
-  left unsaid (§4).
-- **A list is the items between commas**: `hosts: List[String]` reads `HOSTS=a, b` as
-  two, and `HOSTS=` as none. The field says so, not the variable: `greeting: String`
-  reads `GREETING=hello, world` as it is.
-- **A struct in a field is the variables that start with its name**: with
-  `db: Database`, `DB_URL` is the `url` of the database, and so on inwards.
-
-  ```ayu fragment
-  struct Settings derives FromJson {
-    port: Int               // PORT
-    db: Database            // DB_URL, DB_POOL
-    smtp: Option[Smtp]      // SMTP_HOST, SMTP_PORT: None when neither is set
-  }
-  ```
-
-  - The type says which variable is which field, so nothing is guessed: `derives`
-    writes what a struct is made of (`json.Shape`, below), and `std/config` places each
-    variable by it. `DB_URL` is `db.url` because `db` takes a struct that has `url`;
-    with no such field it is the field `db_url`, or a variable that is not a setting.
-  - An error names the variable of whichever part: `DB_URL: is not set`,
-    `SMTP_PORT: expected an Int`. An optional part with one variable set and another
-    missing is an error, not `None`.
-  - A variable that two fields could mean (`db_url: String` next to `db: Database`
-    with a `url`) is an error that names both: rename one.
-  - A part with `@json(strict)` refuses a variable that starts with its name and is
-    none of its fields (`SMTP_PROT: not a field of Smtp`), without a prefix for the
-    whole.
-  - A struct whose `FromJson` is written by hand does not say what it is made of,
-    and is read as one value. Other languages: Go's envconfig and Spring Boot read
-    `DB_URL` so, knowing the type; .NET, pydantic-settings and Rust's config need
-    `DB__URL`, not knowing it.
+- **A field is the variable of its name in upper case** (`database_url` is
+  `DATABASE_URL`), and the field says what the text is: a number, a list between
+  commas, a `Duration` with its unit, a struct of the variables that start with its
+  name (`DB_URL` is `db.url`). The type says which variable is which field, so
+  nothing is guessed. Other languages: Go's envconfig and Spring Boot read `DB_URL`
+  so, knowing the type; .NET, pydantic-settings and Rust's config need `DB__URL`.
+- **An error names the variable, and not what it holds**: an error is printed and kept
+  in logs, and a variable may hold a secret, whether or not its field says so.
+- **A secret is a `Secret` from the start**, and **one set to nothing is an error**: a
+  key that is empty signs for anyone, and elsewhere it is found when someone does.
+- **What is nearly a value is an error, not a guess**: two variables that differ only
+  in case, an empty item of a list, `yes` for a `Bool`, `08` for an `Int`, `30` for
+  a `Duration` (seconds or milliseconds would be left unsaid, §4).
+- **The environment over a file** (`config.load`): the file holds what is the same
+  everywhere, and the environment what differs and what is secret. It is the order of
+  Spring Boot, .NET's configuration, Rust's figment and config, and pydantic-settings.
 - **What a type is made of** is `json.shape_of(fn(x: Settings) -> () {})`, a
   `json.Shape`: `Plain`, `Items(shape)`, `Maybe(shape)`, `Hidden(shape)` (a `Secret` of
   it), `Fields(fn() -> Array[(String, Shape)])` (a function, so that a type that holds
@@ -9489,26 +9425,6 @@ pub fn main() with Env, Stdio {
   off). It is `FromJson`'s second method, `shape`, which `derives` writes for a struct
   and an enum and which is `Plain` where it is not written; the function given to
   `shape_of` is not called, and only names the type.
-- **`config.load("settings.json")` reads a file, and the environment over it**
-  (`with Fs, Env`). A variable that is set is read in place of what the file has,
-  and the rest of the file stays: the file holds what is the same everywhere, and the
-  environment what differs and what is secret.
-  - The file's fields are the type's, as JSON names them (`db.url`); the variables
-    are placed as without a file (`DB_URL`).
-  - An error is the variable's (`PORT: expected an Int`) or the file's, by the
-    field's path in it (`db.url: expected a String, in settings.json`), and does not
-    say what either holds. What neither has names both:
-    `db.url: is not set: give it in settings.json, or as DB_URL`.
-  - A file that is not there is an error; so is a file that is not an object.
-  - `config.load_prefixed(path, prefix: "APP_")` takes only the variables that start so.
-    `config.from_file(name, text: text, vars: vars)` and `from_file_prefixed` are pure: a test
-    gives them the file's text and the variables.
-  - The format is the name's ending: `.json`, `.toml` (`std/toml`), or `.yaml` and
-    `.yml` (`std/yaml`). Each is read into the same `json.Value`, so all of the above
-    is one behavior. In YAML the field says what a value without quotes is, as it
-    does for a variable.
-  - Other languages: the environment over a file is the order of Spring Boot, .NET's
-    configuration, Rust's figment and config, and pydantic-settings.
 
 **`std/args`** reads a program's command-line arguments as a type, as `std/config`
 reads its environment (`examples/args.ayu`).

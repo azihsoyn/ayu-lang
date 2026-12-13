@@ -10,6 +10,10 @@
 // name must be a literal that the database has; all of them if it can call
 // `Zone.find`, whose name is known only when it runs.
 
+/// The rules of a place's clocks: an IANA zone (`Zone.named("Asia/Tokyo")`)
+/// or one offset from UTC all year. The zones come from the IANA database the
+/// compiler bundles, never from the host's, so a program says the same on
+/// every machine and in a replay.
 pub opaque struct Zone {
   name: String
   // Each offset from UTC the zone had, in seconds.
@@ -44,6 +48,7 @@ impl Zone {
   fn find(name: String) -> Option[Zone] =
     if name.starts_with("+") || name.starts_with("-") { zone_parse_offset(name) } else { zone_lookup(name) }
 
+  /// UTC: an offset of 0 all year.
   fn utc() -> Zone = zone_fixed("UTC", 0)
 
   /// The host's zone: the environment variable `TZ` (`Asia/Tokyo`,
@@ -166,19 +171,31 @@ pub opaque struct Zoned {
 }
 
 impl Zoned {
+  /// The moment.
   fn time(self) -> Time = self.time
+  /// Its zone.
   fn zone(self) -> Zone = self.zone
+  /// The zone's offset from UTC at that moment.
   fn offset(self) -> Duration = self.zone.offset_at(self.time)
   /// What its clocks read.
   fn date_time(self) -> DateTime = DateTime(self.time.0 + self.offset().0)
+  /// The date its clocks show.
   fn date(self) -> Date = self.date_time().date()
+  /// The year its clocks show.
   fn year(self) -> Int = self.date_time().year()
+  /// The month its clocks show, 1 to 12.
   fn month(self) -> Int = self.date_time().month()
+  /// The day of the month its clocks show, 1 to 31.
   fn day(self) -> Int = self.date_time().day()
+  /// The hour its clocks show, 0 to 23.
   fn hour(self) -> Int = self.date_time().hour()
+  /// The minute its clocks show, 0 to 59.
   fn minute(self) -> Int = self.date_time().minute()
+  /// The second its clocks show, 0 to 59.
   fn second(self) -> Int = self.date_time().second()
+  /// The nanoseconds past the second.
   fn nanosecond(self) -> Int = self.date_time().nanosecond()
+  /// The day of the week its clocks show.
   fn weekday(self) -> Weekday = self.date_time().weekday()
 
   /// A length of time later: the clocks may say more or less.
@@ -190,6 +207,9 @@ impl Zoned {
     let moved = DateTime(dt.0 + n * 86400000000000)
     self.zone.at(self.zone.time_of(moved))
   }
+  /// `n` months on by its clocks, the time of day kept: a day the month does
+  /// not have becomes its last, and a time the clocks skip or show twice is
+  /// read as the zone reads it (`time_of`).
   fn add_months(self, n: Int) -> Zoned = self.zone.at(self.zone.time_of(self.date_time().add_months(n)))
 
   /// RFC 9557: `2026-12-11T18:00:00+09:00[Asia/Tokyo]`. An offset that

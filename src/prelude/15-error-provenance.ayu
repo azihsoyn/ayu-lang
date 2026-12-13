@@ -8,6 +8,8 @@
 // prelude calls `error_provenance(e)`, which gives the steps, and
 // `error_with(e, steps)`, which makes an `Err` with them.
 
+/// A step of an error's provenance (SPEC §5), as a log line shows it: where
+/// it was made or passed on by a `?`, or a note added with `.note(t"...")`.
 pub enum ErrorStep {
   // A place: `config.ayu:12 load`.
   ErrorAt(String),

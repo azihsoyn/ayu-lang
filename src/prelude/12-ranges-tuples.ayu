@@ -4,6 +4,8 @@
 // including, `b`. `a..=b` includes `b`. `for i in 0..n` counts without
 // building anything.
 
+/// `a..b`: the Ints from `a` up to, but not including, `b`; `a..=b`
+/// includes `b`. `for i in 0..n` counts without building anything.
 pub struct Range derives Eq { start: Int, end: Int }
 
 impl[T: Eq] Eq for Array[T] {
@@ -49,12 +51,16 @@ impl Show for Bytes {
 }
 
 impl Range {
+  /// How many Ints it has: 0 when `end` is not after `start`.
   fn len(self) -> Int = if self.end > self.start { self.end - self.start } else { 0 }
 
+  /// Whether it has no Ints.
   fn is_empty(self) -> Bool = self.end <= self.start
 
+  /// Whether `start <= n < end`.
   fn contains(self, n: Int) -> Bool = n >= self.start && n < self.end
 
+  /// Its Ints as a `List`, in order.
   fn to_list(self) -> List[Int] {
     var out: List[Int] = Nil
     var i = self.end - 1

@@ -5,7 +5,7 @@
 /// Public items with no `///` comment. They only go down: document an item
 /// and lower its count, and give every new public item a comment.
 const UNDOCUMENTED_STD: usize = 51;
-const UNDOCUMENTED_PRELUDE: usize = 158;
+const UNDOCUMENTED_PRELUDE: usize = 0;
 
 #[test]
 fn the_reference_is_made_from_the_code() {

@@ -1,10 +1,12 @@
 // Option and Result: `o.unwrap_or(d)` calls `option_unwrap_or(o, d)`.
 
+/// Whether it is `Some`.
 pub fn option_is_some[T](o: Option[T]) -> Bool = match o {
   Some(_) => true,
   None => false,
 }
 
+/// Whether it is `None`.
 pub fn option_is_none[T](o: Option[T]) -> Bool = !option_is_some(o)
 
 /// The value, or `default` for `None`.
@@ -13,6 +15,7 @@ pub fn option_unwrap_or[T](o: Option[T], default: T) -> T = match o {
   None => default,
 }
 
+/// `Some(f(x))` for `Some(x)`; `None` stays `None`.
 pub fn option_map[T, U, e](o: Option[T], f: fn(T) -> U with e) -> Option[U] with e = match o {
   Some(x) => Some(f(x)),
   None => None,
@@ -42,11 +45,13 @@ pub fn option_ok_or[T, E](o: Option[T], e: E) -> Result[T, E] = match o {
   None => Err(e),
 }
 
+/// Whether it is `Ok`.
 pub fn result_is_ok[T, E](r: Result[T, E]) -> Bool = match r {
   Ok(_) => true,
   Err(_) => false,
 }
 
+/// Whether it is `Err`.
 pub fn result_is_err[T, E](r: Result[T, E]) -> Bool = !result_is_ok(r)
 
 /// The value of `Ok`, as an Option.
@@ -67,6 +72,7 @@ pub fn result_unwrap_or[T, E](r: Result[T, E], default: T) -> T = match r {
   Err(_) => default,
 }
 
+/// `Ok(f(x))` for `Ok(x)`; an `Err` stays as it is.
 pub fn result_map[T, U, E, e](r: Result[T, E], f: fn(T) -> U with e) -> Result[U, E] with e = match r {
   Ok(x) => Ok(f(x)),
   Err(e) => Err(e),

@@ -13,8 +13,10 @@ pub fn int_to_char(n: Int) -> Option[Char] {
 /// ASCII classification; other characters answer false.
 pub fn char_is_digit(c: Char) -> Bool = c >= '0' && c <= '9'
 
+/// Whether it is an ASCII letter, `a` to `z` or `A` to `Z`.
 pub fn char_is_alpha(c: Char) -> Bool = c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
 
+/// Whether it is a space, a tab, `\n` or `\r`.
 pub fn char_is_whitespace(c: Char) -> Bool = c == ' ' || c == '\t' || c == '\n' || c == '\r'
 
 /// ASCII case mapping; other characters are unchanged.
@@ -22,6 +24,7 @@ pub fn char_to_upper(c: Char) -> Char {
   if c >= 'a' && c <= 'z' { (c.to_int() - 32).to_char_unchecked() } else { c }
 }
 
+/// ASCII case mapping; other characters are unchanged.
 pub fn char_to_lower(c: Char) -> Char {
   if c >= 'A' && c <= 'Z' { (c.to_int() + 32).to_char_unchecked() } else { c }
 }

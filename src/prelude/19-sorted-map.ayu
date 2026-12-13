@@ -7,16 +7,23 @@
 // one to keep older versions of, and to change a map inside a map without
 // `update`. Walks go in key order.
 
+/// A map that is a tree (an AVL tree), for keys of an ordered type. Lookups,
+/// inserts and removals take O(log n) steps however the map is held: a map
+/// that something else holds too shares all of its tree but the path to the
+/// key, where a `Map` is copied whole. Walks go in key order.
 pub struct SortedMap[K, V] { tree: SortedTree[K, V], size: Int }
 
 // The node's height is kept with it.
 enum SortedTree[K, V] { SortedLeaf, SortedNode(SortedTree[K, V], K, V, SortedTree[K, V], Int) }
 
 impl[K: Ord, V] SortedMap[K, V] {
+  /// A map with no keys.
   fn new() -> SortedMap[K, V] = SortedMap { tree: SortedLeaf, size: 0 }
 
+  /// How many keys it has.
   fn len(self) -> Int = self.size
 
+  /// Whether it has no keys.
   fn is_empty(self) -> Bool = self.size == 0
 
   /// The value for `key`, if it has one.
@@ -47,6 +54,7 @@ impl[K: Ord, V] SortedMap[K, V] {
     None => default
   }
 
+  /// Whether it has a value for `key`.
   fn contains(self, key: K) -> Bool = match self.get(key) {
     Some(_) => true
     None => false

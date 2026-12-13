@@ -356,6 +356,8 @@ pub fn decimal_half_up(p: DecimalParts) -> DecimalDigits
   requires -9007199254740992 < p.m && p.m < 9007199254740992
   = decimal_in_full(2 * p.m + 1, p.q - 1)
 
+/// For std's reading of numbers: the shortest decimal digits that read back
+/// to the Float `p` at the boundary below it.
 pub fn decimal_half_down(p: DecimalParts) -> DecimalDigits
   requires -1074 <= p.q && p.q < 1056
   requires -9007199254740992 < p.m && p.m < 9007199254740992
@@ -529,6 +531,8 @@ struct Float32Sides {
   above: Float
 }
 
+/// For std's reading of numbers: the two Float32s that `a`, a Float above
+/// zero exactly halfway between them, lies between; `a` twice otherwise.
 pub fn float32_halves(a: Float) -> Float32Sides {
   // Below 2^-126 the Float32s are 2^-149 apart; from there on, 2^29 of the
   // Floats lie between two of them.

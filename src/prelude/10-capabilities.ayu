@@ -299,7 +299,10 @@ pub fn read_input() -> String with Stdio {
 /// Whether standard input, output or error is a terminal, rather than a
 /// file or a pipe: whether to color, or to ask. Under `ayu test`, false.
 pub fn stdin_is_terminal() -> Bool with Stdio = stdio_is_terminal(0)
+/// Whether standard output is a terminal (not a file or a pipe), to decide
+/// whether to color what is written.
 pub fn stdout_is_terminal() -> Bool with Stdio = stdio_is_terminal(1)
+/// Whether standard error is a terminal (not a file or a pipe).
 pub fn stderr_is_terminal() -> Bool with Stdio = stdio_is_terminal(2)
 
 /// A random Int from `lo` up to, but not including, `hi`.

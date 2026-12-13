@@ -7,6 +7,10 @@
 // copies it (the slice keeps what it had), and a small slice of a large
 // array keeps the whole array: `to_array()` lets go of it.
 
+/// A part of an array, from one index up to another, that is not copied:
+/// it holds the array. It is read only: `map`, `filter`, `reverse` and
+/// `to_array` give an `Array`. A small slice of a large array keeps the whole
+/// array: `to_array()` lets go of it.
 pub struct Slice[T] {
   of: Array[T],
   from: Int,
@@ -28,17 +32,22 @@ impl[T] Array[T] {
 }
 
 impl[T] Slice[T] {
+  /// How many elements it has.
   fn len(self) -> Int = self.count
 
+  /// Whether it has no elements.
   fn is_empty(self) -> Bool = self.count == 0
 
+  /// The element at `index`, which must be in the slice.
   fn at(self, index: Int) -> T
     requires 0 <= index && index < self.len()
     = self.of.raw_get(self.from + index)
 
+  /// The element at `i`, or `None` outside the slice.
   fn get(self, i: Int) -> Option[T] =
     if i >= 0 && i < self.count { Some(self.of.raw_get(self.from + i)) } else { None }
 
+  /// The last element, or `None` for an empty slice.
   fn last(self) -> Option[T] = self.get(self.count - 1)
 
   /// The elements from `from` up to `to` of this slice: no copy either.
@@ -47,6 +56,7 @@ impl[T] Slice[T] {
     ensures result.len() == to - from
     = Slice { of: self.of, from: self.from + from, count: to - from }
 
+  /// Its elements, copied into an `Array` of their own.
   fn to_array(self) -> Array[T]
     ensures result.len() == self.len()
   {
@@ -59,6 +69,7 @@ impl[T] Slice[T] {
     out
   }
 
+  /// `f` of each element, in order, as an `Array`.
   fn map[U, e](self, f: fn(T) -> U with e) -> Array[U] with e
     ensures result.len() == self.len()
   {
@@ -71,6 +82,7 @@ impl[T] Slice[T] {
     out
   }
 
+  /// The elements for which `keep` is true, in order, as an `Array`.
   fn filter[e](self, keep: fn(T) -> Bool with e) -> Array[T] with e
     ensures result.len() <= self.len()
   {
@@ -86,6 +98,7 @@ impl[T] Slice[T] {
     out
   }
 
+  /// The elements in the opposite order, as an `Array`.
   fn reverse(self) -> Array[T]
     ensures result.len() == self.len()
   {
@@ -98,6 +111,7 @@ impl[T] Slice[T] {
     out
   }
 
+  /// `f` applied to `init` and each element in turn, from the first.
   fn fold[A, e](self, init: A, f: fn(A, T) -> A with e) -> A with e {
     var acc = init
     var i = 0
@@ -108,6 +122,7 @@ impl[T] Slice[T] {
     acc
   }
 
+  /// Whether `f` is true of every element (true for none).
   fn all[e](self, f: fn(T) -> Bool with e) -> Bool with e {
     var i = 0
     while i < self.count {
@@ -119,6 +134,7 @@ impl[T] Slice[T] {
     true
   }
 
+  /// Whether `f` is true of some element.
   fn any[e](self, f: fn(T) -> Bool with e) -> Bool with e {
     var i = 0
     while i < self.count {
@@ -130,6 +146,7 @@ impl[T] Slice[T] {
     false
   }
 
+  /// The first element for which `f` is true, if any.
   fn find[e](self, f: fn(T) -> Bool with e) -> Option[T] with e {
     var i = 0
     while i < self.count {
@@ -144,6 +161,7 @@ impl[T] Slice[T] {
 }
 
 impl[T: Eq] Slice[T] {
+  /// Whether an element is `== x`.
   fn contains(self, x: T) -> Bool {
     var i = 0
     while i < self.count {

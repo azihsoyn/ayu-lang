@@ -18,7 +18,7 @@ fn handle(n: Int) -> Result[Int, String] with Db = if n >= 0 {{ Ok(n) }} else {{
 fn either(r: Result[String, String]) -> String = match r {{ Ok(t) => t, Err(e) => e }}
 
 pub fn main() -> Result[(), String] with Db, Stdio {{
-  let pool = handle(db_open("{url}", "{{\"pool_size\": 2, \"max_rows\": 3, \"statement_timeout_ms\": 300}}"))?
+  let pool = handle(db_open("{url}", "{{\"pool_size\": 2, \"max_rows\": 3, \"statement_timeout_ms\": 1500}}"))?
   let _ = handle(db_exec(pool, "drop table if exists ayu_e2e", ""))?
   let _ = handle(db_exec(pool, "create table ayu_e2e (id uuid primary key, email text unique, balance numeric(10, 2), tags text[], meta jsonb, n bigint)", ""))?
   print(handle(db_exec(pool, "insert into ayu_e2e values ($1, $2, $3, $4, $5, $6)", "[{{\"text\":\"00000000-0000-0000-0000-000000000001\"}},{{\"text\":\"a@x.example\"}},{{\"int\":\"12\"}},{{\"text\":\"{{a,b}}\"}},{{\"text\":\"{{\\\"k\\\": 1}}\"}},{{\"int\":\"9007199254740993\"}}]"))?)
@@ -30,7 +30,7 @@ pub fn main() -> Result[(), String] with Db, Stdio {{
   print(take(db_query(pool, "select email from ayu_e2e", ""))?)
   print(either(take(db_query(tx, "select 1", ""))))
   print(either(take(db_query(pool, "select generate_series(1, 5)", ""))))
-  print(either(take(db_query(pool, "select pg_sleep(2)", ""))))
+  print(either(take(db_query(pool, "select pg_sleep(5)", ""))))
   let _ = handle(db_exec(pool, "drop table ayu_e2e", ""))?
   let _ = handle(db_close(pool))?
   print(either(take(db_query(pool, "select 1", ""))))
@@ -221,7 +221,7 @@ fn why[T](r: Result[T, db.Error]) -> String = match r {{
 }}
 
 fn go() -> Result[(), db.Error] with Db, Stdio {{
-  let pool = db.pool(Secret.new("{url}")).max_connections(2).max_rows(3).statement_timeout(Duration.ms(300)).open()?
+  let pool = db.pool(Secret.new("{url}")).max_connections(2).max_rows(3).statement_timeout(Duration.ms(1500)).open()?
   let _ = pool.run(t"drop table if exists ayu_std_db")?
   let _ = pool.run(t"create table ayu_std_db (id bigserial primary key, email text unique not null, plan text not null, tags text[] not null, note text, data bytea)")?
   let email = PII.new("a@x.example")
@@ -268,7 +268,7 @@ fn go() -> Result[(), db.Error] with Db, Stdio {{
   print(why(no_row))
   let many: Result[Array[Int], db.Error] = pool.rows(t"select generate_series(1, 5)")
   print(why(many))
-  let slow: Result[Int, db.Error] = pool.run(t"select pg_sleep(2)")
+  let slow: Result[Int, db.Error] = pool.run(t"select pg_sleep(5)")
   print(why(slow))
   let _ = pool.run(t"drop table ayu_std_db")?
   pool.close()?

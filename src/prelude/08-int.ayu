@@ -2,11 +2,11 @@
 
 // The distance from zero. Fails for the smallest Int, as `-n` does: its
 // distance does not fit.
-fn int_abs(n: Int) -> Int = if n < 0 { -n } else { n }
+pub fn int_abs(n: Int) -> Int = if n < 0 { -n } else { n }
 
 // `+`, `-` and `*` fail when the result does not fit in an Int. These give
 // `None` instead (and `wrapping_add` and the like wrap around on purpose).
-fn int_checked_add(a: Int, b: Int) -> Option[Int]
+pub fn int_checked_add(a: Int, b: Int) -> Option[Int]
   ensures match result {
     Some(r) => r == a + b,
     None => b > 0 && a > 9223372036854775807 - b || b < 0 && a < -9223372036854775807 - 1 - b,
@@ -19,7 +19,7 @@ fn int_checked_add(a: Int, b: Int) -> Option[Int]
   }
 }
 
-fn int_checked_sub(a: Int, b: Int) -> Option[Int]
+pub fn int_checked_sub(a: Int, b: Int) -> Option[Int]
   ensures match result {
     Some(r) => r == a - b,
     None => b < 0 && a > 9223372036854775807 + b || b > 0 && a < -9223372036854775807 - 1 + b,
@@ -32,7 +32,7 @@ fn int_checked_sub(a: Int, b: Int) -> Option[Int]
   }
 }
 
-fn int_checked_mul(a: Int, b: Int) -> Option[Int]
+pub fn int_checked_mul(a: Int, b: Int) -> Option[Int]
   ensures match result {
     Some(r) => r == a * b,
     None => a != 0 && b != 0,

@@ -54,6 +54,10 @@ fn common_mistakes_are_named() {
             "expected a variable name, found 'test', a reserved word: it starts an item (SPEC §3)",
         ),
         (
+            "pub fn main() {\n  let x = libm_high(1.0)\n}",
+            "unknown function 'libm_high': the prelude has one, but only for its own code",
+        ),
+        (
             "pub fn main() {\n  let xs = [1,, 2]\n}",
             "`,,` leaves an element out: one `,` goes between two elements",
         ),

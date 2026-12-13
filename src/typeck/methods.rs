@@ -565,7 +565,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         }
         if let Some(prefix) = on.prefix() {
             let name = format!("{prefix}_{method}");
-            if self.prelude_fn(&name).is_some() {
+            if self.prelude_fn(&name).is_some_and(|fi| self.visible(fi)) {
                 return self.prelude_method(&name, obj, method, args, span);
             }
         }
@@ -1092,7 +1092,7 @@ pub(super) fn method_list(g: &Globals, types: &Types, on: Receiver) -> Vec<Metho
             let Some(name) = sig.decl.name.strip_prefix(&prefix) else {
                 continue;
             };
-            if !sig.decl.prelude || name == "to_string" {
+            if !sig.decl.prelude || !sig.decl.public || name == "to_string" {
                 continue;
             }
             // As a call writes them: `round(scale: ..., round: ...)`.

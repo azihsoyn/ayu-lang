@@ -187,7 +187,9 @@ pub fn check_with_prelude_fns(
             if let ast::Item::Fn(f) = item
                 && prelude.contains(&f.name.as_str())
             {
+                // The prelude's, and so for the program to call.
                 f.prelude = true;
+                f.public = true;
             }
         }
         derived::resolve(&mut program.items)?;
@@ -517,7 +519,7 @@ fn add_cost_tests(program: &mut ast::Program) {
         let at = |kind| Expr { kind, span };
         let call = |name: &str, args: Vec<Expr>| at(ExprKind::Call(name.into(), args));
         let text = |t: &str| at(ExprKind::Str(t.into()));
-        let mut stmts = vec![Stmt::Expr(call("gen_once", Vec::new()))];
+        let mut stmts = vec![Stmt::Expr(call("gen_run_once", Vec::new()))];
         for (i, p) in f.params.iter().enumerate() {
             if i != cost.param {
                 stmts.push(Stmt::Let {

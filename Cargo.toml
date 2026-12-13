@@ -63,13 +63,13 @@ wasmparser = "0.263.0"
 # everything else too, so the binary has one Wasmtime. greent is not
 # published, so it is pinned to a commit. The `runner` feature adds profiling
 # (perf maps).
-greent-wasmtime = { git = "https://github.com/azihsoyn/greent-wasmtime", rev = "4733192698900b1fe8862b675e6381df46f7d4c4", default-features = false, optional = true }
+greent-wasmtime = { git = "https://github.com/azihsoyn/greent-wasmtime", rev = "46fc3c24ba2eb1ad3de8fabbec1fdfa27f3b737e", default-features = false, optional = true }
 # Not used directly: it gives Wasmtime's Cranelift both the x86-64 and the
 # arm64 backend, so that `ayu build --exe` compiles for a runner of the other
 # architecture, for Wasmtime and for greent (`Program::precompile_for`). It is
 # the one in greent's patched Wasmtime. greent's `cross` feature would do the
 # same with every backend Cranelift has, which `ayu` does not need.
-cranelift-codegen = { git = "https://github.com/azihsoyn/greent-wasmtime", rev = "4733192698900b1fe8862b675e6381df46f7d4c4", optional = true, default-features = false, features = [
+cranelift-codegen = { git = "https://github.com/azihsoyn/greent-wasmtime", rev = "46fc3c24ba2eb1ad3de8fabbec1fdfa27f3b737e", optional = true, default-features = false, features = [
     "x86",
     "arm64",
 ] }
@@ -126,7 +126,7 @@ opt-level = 2
 # too (`git ls-tree <rev> vendor/wasmtime-src` in greent). They are 0.264;
 # Ayu's own wasm-encoder and wasmparser stay 0.263, which this does not touch.
 [patch.crates-io]
-wasm-encoder = { git = "https://github.com/azihsoyn/greent-wasmtime-vendor", rev = "998c072ab37617abe5e4b06f885bf4c951fda7fe" }
-wasmparser = { git = "https://github.com/azihsoyn/greent-wasmtime-vendor", rev = "998c072ab37617abe5e4b06f885bf4c951fda7fe" }
-wasmprinter = { git = "https://github.com/azihsoyn/greent-wasmtime-vendor", rev = "998c072ab37617abe5e4b06f885bf4c951fda7fe" }
-wit-component = { git = "https://github.com/azihsoyn/greent-wasmtime-vendor", rev = "998c072ab37617abe5e4b06f885bf4c951fda7fe" }
+wasm-encoder = { git = "https://github.com/azihsoyn/greent-wasmtime-vendor", rev = "a8eb660bd73b32428da030d1804c0bbc5b1ee9b6" }
+wasmparser = { git = "https://github.com/azihsoyn/greent-wasmtime-vendor", rev = "a8eb660bd73b32428da030d1804c0bbc5b1ee9b6" }
+wasmprinter = { git = "https://github.com/azihsoyn/greent-wasmtime-vendor", rev = "a8eb660bd73b32428da030d1804c0bbc5b1ee9b6" }
+wit-component = { git = "https://github.com/azihsoyn/greent-wasmtime-vendor", rev = "a8eb660bd73b32428da030d1804c0bbc5b1ee9b6" }

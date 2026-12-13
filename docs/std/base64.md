@@ -2,32 +2,42 @@
 
 # std/base64
 
-std/base64: bytes as text, and back (RFC 4648; SPEC §13.6).
+std/base64: bytes as text, and back (RFC 4648; SPEC §13.6). It is pure.
 
-```ayu fragment
+```ayu
 import "std/base64"
 
-base64.encode(data)             // "Zm9vYg==": `+` and `/`, padded with `=`
-base64.decode(text)?            // the bytes, or where the text is not base64
-base64.encode_url(data)         // "Zm9vYg": `-` and `_`, no padding (a URL, a JWT)
-base64.decode_url(text)?
+fn both(data: Bytes) -> (String, String) =
+  (base64.encode(data), base64.encode_url(data))   // ("+/8=", "-_8") for the bytes fb ff
+
+fn back(text: String) -> Result[Bytes, base64.Error] = base64.decode(text)
 ```
 
-It is pure.
+`encode` writes the digits `A`-`Z`, `a`-`z`, `0`-`9`, `+` and `/`, and `=`
+after the last ones to make them four. `encode_url` writes `-` and `_` for
+the last two digits and no padding (RFC 4648 §5), as a URL, a file name and
+a JWT have it. `decode` and `decode_url` read them.
 
-**Bytes have one text, and a text is read one way.** `decode` reads what
-`encode` writes and nothing else: text with a space or a line break in
-it, with padding that is missing, too long or in the middle, with a digit
-of the other alphabet, or whose last digit has bits that no byte uses
-(`Zh==`, where `Zg==` is written) is an error. A reader that takes those
-gives two texts the same bytes, so a check made on the text (a signature,
-a list of what was seen) does not hold for the bytes.
+**A text is read one way**: `decode` reads what `encode` writes and nothing
+else. Each of these is an error:
 
-An error says where the text is wrong, and not what is written there: the
-text may be a password or a key.
+- a space or a line break, and any other byte that is not a digit: none is
+skipped. Text from a writer that breaks lines (MIME, PEM) has its line
+breaks taken out by the program, which so says that it takes them;
+- padding that is missing, too long or not at the end (`Zg`, `Zg===`,
+`Zg==Zg==`), and any padding in URL base64;
+- a digit of the other alphabet (`-` in `decode`, `+` in `decode_url`);
+- a last digit with bits that no byte uses and that are not 0: `Zh==`,
+which other readers take as the bytes of `Zg==`.
+
+An error says where the text is wrong, and not what is written there
+(`byte 8: not a base64 digit`): the text may be a password or a key.
 
 It is not written to take the same time for every text of a length, so
 how long a call takes may tell something of what is read.
+
+`examples/base64.ayu` tests the vectors of RFC 4648 §10, and each of the
+texts above.
 
 ## Types
 

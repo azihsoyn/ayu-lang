@@ -1,57 +1,57 @@
-// std/args: a program's command-line arguments, read as a type (SPEC §13.6).
-//
-//   import "std/args"
-//
-//   struct Upload derives Args {
-//     @arg(positional, help: "the files to send")
-//     files: Array[String]
-//     @arg(help: "the bucket they go to")
-//     bucket: String            // --bucket NAME, which must be given
-//     dry_run: Bool             // --dry-run, a flag
-//     @arg(short: "j")
-//     jobs: Option[Int]         // --jobs 4, or -j 4, or not at all
-//     tag: Array[String]        // --tag a --tag b
-//   }
-//
-//   pub fn main() -> Int with Env, Stdio = args.run(upload)
-//
-// A field is the option of its name, with `-` for `_`. Its type says how it
-// is given: a `Bool` is a flag, with no value; an `Option` may be left out;
-// an `Array` may be given again and again; any other must be given once.
-// `--name value` and `--name=value` are the same, and after `--` every
-// argument is positional. Short letters may be written together, as getopt
-// reads them: `-xvf a.tar`, and `-j4` where `j` takes a value.
-//
-// Options of the whole program come before its command (`tool -v upload`):
-// a field `@arg(command)`, of an enum that derives `Args`, beside them.
-//
-// `--help` (and `-h`) is the help, made from the declaration: `run` writes it
-// and the program ends with 0. An argument that is wrong is written to
-// standard error and the program ends with 2, as getopt's and clap's do; a
-// function that returns `Err(why)` ends it with 1.
-//
-// **An error never has a value in it**, only the option's name: an argument
-// may be a token (`--token ...`) that does not belong in a log.
-//
-// Making the type from the arguments is pure: a test gives `args.parse` the
-// arguments it wants.
+/// std/args: a program's command-line arguments, read as a type (SPEC §13.6).
+///
+///   import "std/args"
+///
+///   struct Upload derives Args {
+///     @arg(positional, help: "the files to send")
+///     files: Array[String]
+///     @arg(help: "the bucket they go to")
+///     bucket: String            // --bucket NAME, which must be given
+///     dry_run: Bool             // --dry-run, a flag
+///     @arg(short: "j")
+///     jobs: Option[Int]         // --jobs 4, or -j 4, or not at all
+///     tag: Array[String]        // --tag a --tag b
+///   }
+///
+///   pub fn main() -> Int with Env, Stdio = args.run(upload)
+///
+/// A field is the option of its name, with `-` for `_`. Its type says how it
+/// is given: a `Bool` is a flag, with no value; an `Option` may be left out;
+/// an `Array` may be given again and again; any other must be given once.
+/// `--name value` and `--name=value` are the same, and after `--` every
+/// argument is positional. Short letters may be written together, as getopt
+/// reads them: `-xvf a.tar`, and `-j4` where `j` takes a value.
+///
+/// Options of the whole program come before its command (`tool -v upload`):
+/// a field `@arg(command)`, of an enum that derives `Args`, beside them.
+///
+/// `--help` (and `-h`) is the help, made from the declaration: `run` writes it
+/// and the program ends with 0. An argument that is wrong is written to
+/// standard error and the program ends with 2, as getopt's and clap's do; a
+/// function that returns `Err(why)` ends it with 1.
+///
+/// **An error never has a value in it**, only the option's name: an argument
+/// may be a token (`--token ...`) that does not belong in a log.
+///
+/// Making the type from the arguments is pure: a test gives `args.parse` the
+/// arguments it wants.
 
-// What `derives Args` implements: the arguments `list` as the type.
-// `program` is the program's name in the help, "" for the type's own: a
-// command's is the program's and its own (`tool upload`).
+/// What `derives Args` implements: the arguments `list` as the type.
+/// `program` is the program's name in the help, "" for the type's own: a
+/// command's is the program's and its own (`tool upload`).
 pub trait Args {
   fn parse_args(list: Array[String], program: String) -> Parsed[Self]
 }
 
-// A program's options and positional arguments, in the order of its fields.
+/// A program's options and positional arguments, in the order of its fields.
 pub struct Command {
   name: String
   about: String
   options: Array[Opt]
 }
 
-// An option, or a positional argument: its field, its name on the command
-// line (without `--`), a letter (`-j`) or "", its help, and how it is given.
+/// An option, or a positional argument: its field, its name on the command
+/// line (without `--`), a letter (`-j`) or "", its help, and how it is given.
 pub struct Opt {
   field: String
   name: String
@@ -72,9 +72,9 @@ pub enum Kind derives Eq {
   Many
 }
 
-// A type an argument is read as: a field's, or an `Option`'s or an
-// `Array`'s items. Its error is what the argument should have been ("an
-// integer"), never the argument.
+/// A type an argument is read as: a field's, or an `Option`'s or an
+/// `Array`'s items. Its error is what the argument should have been ("an
+/// integer"), never the argument.
 pub trait Value {
   fn from_arg(text: String) -> Result[Self, String]
 }
@@ -97,7 +97,7 @@ impl Value for Float {
   }
 }
 
-// What was found for each field: the arguments given for it, in order.
+/// What was found for each field: the arguments given for it, in order.
 pub opaque struct Found {
   given: Map[String, Array[String]]
   shown: Map[String, String]
@@ -107,10 +107,10 @@ pub opaque struct Found {
 }
 
 impl Found {
-  // Whether the flag `field` was given.
+  /// Whether the flag `field` was given.
   pub fn flag(self, field: String) -> Bool = self.given.contains(field)
 
-  // The value of `field`, which was given once.
+  /// The value of `field`, which was given once.
   pub fn one[T: Value](self, field: String) -> Result[T, String] {
     let all: Array[T] = self.many(field)?
     match all.get(0) {
@@ -119,13 +119,13 @@ impl Found {
     }
   }
 
-  // The value of `field`, if it was given.
+  /// The value of `field`, if it was given.
   pub fn maybe[T: Value](self, field: String) -> Result[Option[T], String] {
     let all: Array[T] = self.many(field)?
     Ok(all.get(0))
   }
 
-  // Every value of `field`, in the order they were given.
+  /// Every value of `field`, in the order they were given.
   pub fn many[T: Value](self, field: String) -> Result[Array[T], String] {
     let texts = match self.given.get(field) {
       Some(t) => t
@@ -147,24 +147,24 @@ impl Found {
   }
 }
 
-// What the arguments are: the type, the help that was asked for, or why
-// they are wrong.
+/// What the arguments are: the type, the help that was asked for, or why
+/// they are wrong.
 pub enum Parsed[T] {
   Run(T)
   Help(String)
   Wrong(String)
 }
 
-// The arguments `list` (`args()`, without the program's name) as a `T`.
+/// The arguments `list` (`args()`, without the program's name) as a `T`.
 pub fn parse[T: Args](list: Array[String]) -> Parsed[T] = T.parse_args(list, "")
 
-// As `parse`, with the program named `program` in the help: what the
-// `Args` of an enum calls for the type of the command chosen.
+/// As `parse`, with the program named `program` in the help: what the
+/// `Args` of an enum calls for the type of the command chosen.
 pub fn parse_as[T: Args](list: Array[String], *, program: String) -> Parsed[T] = T.parse_args(list, program)
 
-// What `derives Args` writes for a struct: the arguments `list` by the
-// options and positional arguments of `c`, and the struct `made` of what
-// was found.
+/// What `derives Args` writes for a struct: the arguments `list` by the
+/// options and positional arguments of `c`, and the struct `made` of what
+/// was found.
 pub fn parse_struct[T](list: Array[String], program: String, c: Command, made: fn(Found) -> Result[T, String]) -> Parsed[T] {
   let named = if program.len() > 0 { Command { name: program, about: c.about, options: c.options } } else { c }
   match scan(named, list, false) {
@@ -177,12 +177,12 @@ pub fn parse_struct[T](list: Array[String], program: String, c: Command, made: f
   }
 }
 
-// What `derives Args` writes for a struct with a field `@arg(command)`:
-// the options of `c`, which come before the command (`tool -v upload`, as
-// `git -C dir status`), then the command of type `C` and the arguments
-// after it, which are the command's. `made` makes the struct of both.
-// `--help` before the command is the program's help: its options and its
-// commands; after it, the command's.
+/// What `derives Args` writes for a struct with a field `@arg(command)`:
+/// the options of `c`, which come before the command (`tool -v upload`, as
+/// `git -C dir status`), then the command of type `C` and the arguments
+/// after it, which are the command's. `made` makes the struct of both.
+/// `--help` before the command is the program's help: its options and its
+/// commands; after it, the command's.
 pub fn parse_commanded[T, C: Args](list: Array[String], program: String, c: Command, made: fn(Found, C) -> Result[T, String]) -> Parsed[T] {
   let named = if program.len() > 0 { Command { name: program, about: c.about, options: c.options } } else { c }
   match scan(named, list, true) {
@@ -248,21 +248,21 @@ fn commanded_help(c: Command, commands: String) -> String {
   "${head}Usage: ${c.name} [OPTIONS] <COMMAND>\n\nCommands:\n${commands}\n\n${options}\n\nThe options of a command are in ${c.name} <COMMAND> --help."
 }
 
-// A command of an enum that derives `Args`: its name and its help.
+/// A command of an enum that derives `Args`: its name and its help.
 pub struct Sub {
   name: String
   help: String
 }
 
-// Which command the first argument is, and the arguments after it; or the
-// help (`true`) or why the arguments are wrong (`false`).
+/// Which command the first argument is, and the arguments after it; or the
+/// help (`true`) or why the arguments are wrong (`false`).
 pub enum Choice {
   Chose(Int, Array[String])
   Stop(String, Bool)
 }
 
-// What `derives Args` writes for an enum: which of `subs` the first of
-// `list` names. `program` and `about` are for the help.
+/// What `derives Args` writes for an enum: which of `subs` the first of
+/// `list` names. `program` and `about` are for the help.
 pub fn choose(list: Array[String], program: String, about: String, subs: Array[Sub]) -> Choice {
   let names = subs.map(fn(s: Sub) -> String { s.name })
   let first = match list.get(0) {
@@ -299,9 +299,9 @@ pub fn choose(list: Array[String], program: String, about: String, subs: Array[S
   Stop("the first argument is not a command: ${listed(names)}${nearest_of(first, by_name, "")}", false)
 }
 
-// What `derives Args` writes for a command with nothing in it
-// (`tool version`): `None` when nothing follows it, and otherwise its
-// help or why that is wrong.
+/// What `derives Args` writes for a command with nothing in it
+/// (`tool version`): `None` when nothing follows it, and otherwise its
+/// help or why that is wrong.
 pub fn alone[T](rest: Array[String], program: String, about: String) -> Option[Parsed[T]] = match rest.get(0) {
   None => None
   Some(a) => if a == "--help" || a == "-h" {
@@ -336,10 +336,10 @@ fn commands_help(program: String, about: String, subs: Array[Sub]) -> String {
   "${head}Usage: ${program} <COMMAND>\n\nCommands:\n${table(rows)}\n\nOptions:\n  -h, --help  this help\n\nThe options of a command are in ${program} <COMMAND> --help."
 }
 
-// Runs `f` on the program's arguments as a `T`, and gives the program's exit
-// status: 0 when it is `Ok` or the help was asked for, 1 when it is
-// `Err(why)` (written to standard error), and 2 when the arguments are
-// wrong (written to standard error, with how to see the help).
+/// Runs `f` on the program's arguments as a `T`, and gives the program's exit
+/// status: 0 when it is `Ok` or the help was asked for, 1 when it is
+/// `Err(why)` (written to standard error), and 2 when the arguments are
+/// wrong (written to standard error, with how to see the help).
 pub fn run[T: Args, e](f: fn(T) -> Result[(), String] with e) -> Int with Env, Stdio, e {
   let p: Parsed[T] = parse(args())
   match p {

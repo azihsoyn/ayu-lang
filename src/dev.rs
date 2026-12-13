@@ -200,7 +200,7 @@ fn build_page(ayu: &Path, page: &Path, dir: &Path) -> bool {
     let ok = Command::new(ayu)
         .arg("build")
         .arg(page)
-        .args(["--target", "web", "-o"])
+        .args(["--target", "web", "--debug", "-o"])
         .arg(&next)
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped())

@@ -1,20 +1,20 @@
-// -------------------------------------------------------------------- Map
-//
-// `Map[K, V]`: keys, each with a value. It is a value like any other:
-// `m.insert(k, v)` returns a new map and leaves `m` as it was; a map that
-// nothing else holds is changed in place, as an `Array` is.
-//
-// It is a hash table: the entries are side by side in `keys`, `vals` and
-// `hashes`, in no order that means anything, and `index` (a power of two
-// long, `mask` one less) has for a hash the place of its entry plus one, or
-// 0, found by looking from the hash's slot onward. A slot also keeps the
-// top half of its entry's hash, above the place (`map_slot`), so a search
-// passes the entries of other hashes without reading them. So a lookup, an insert
-// and a removal take a constant number of steps on average. What a program
-// sees depends on the keys and values alone, never on the hashes or on the
-// order they were put in: walks (`keys`, `entries`, `fold`, `for`, `Show`)
-// go in key order, sorting the entries first unless they are already in
-// order (`ordered`), as they are when the keys were inserted ascending.
+/// -------------------------------------------------------------------- Map
+///
+/// `Map[K, V]`: keys, each with a value. It is a value like any other:
+/// `m.insert(k, v)` returns a new map and leaves `m` as it was; a map that
+/// nothing else holds is changed in place, as an `Array` is.
+///
+/// It is a hash table: the entries are side by side in `keys`, `vals` and
+/// `hashes`, in no order that means anything, and `index` (a power of two
+/// long, `mask` one less) has for a hash the place of its entry plus one, or
+/// 0, found by looking from the hash's slot onward. A slot also keeps the
+/// top half of its entry's hash, above the place (`map_slot`), so a search
+/// passes the entries of other hashes without reading them. So a lookup, an insert
+/// and a removal take a constant number of steps on average. What a program
+/// sees depends on the keys and values alone, never on the hashes or on the
+/// order they were put in: walks (`keys`, `entries`, `fold`, `for`, `Show`)
+/// go in key order, sorting the entries first unless they are already in
+/// order (`ordered`), as they are when the keys were inserted ascending.
 
 pub struct Map[K, V] {
   index: Array[Int],
@@ -33,7 +33,7 @@ impl[K: Hash + Eq + Ord, V] Map[K, V] {
 
   fn is_empty(self) -> Bool = self.keys.len() == 0
 
-  // The value for `key`, if it has one.
+  /// The value for `key`, if it has one.
   fn get(self, key: K) -> Option[V] {
     let at = map_find(self, key, key.hash(hash_seed()))
     if at < 0 { None } else { Some(self.vals.raw_get(at)) }
@@ -47,7 +47,7 @@ impl[K: Hash + Eq + Ord, V] Map[K, V] {
   fn contains(self, key: K) -> Bool =
     map_find(self, key, key.hash(hash_seed())) >= 0
 
-  // The map with `key` set to `value`, in place of any value it had.
+  /// The map with `key` set to `value`, in place of any value it had.
   fn insert(self, key: K, value: V) -> Map[K, V] {
     let h = key.hash(hash_seed())
     // Variables that are assigned again, so that the map is owned and its
@@ -86,7 +86,7 @@ impl[K: Hash + Eq + Ord, V] Map[K, V] {
     Map { index: index, hashes: hashes, keys: keys, vals: vals, mask: mask, ordered: ordered }
   }
 
-  // The map without `key`.
+  /// The map without `key`.
   fn remove(self, key: K) -> Map[K, V] {
     let h = key.hash(hash_seed())
     var index = self.index
@@ -148,7 +148,7 @@ impl[K: Hash + Eq + Ord, V] Map[K, V] {
     Map { index: index, hashes: hashes, keys: keys, vals: vals, mask: mask, ordered: ordered && at == last }
   }
 
-  // The keys, in order.
+  /// The keys, in order.
   fn keys(self) -> Array[K]
     ensures result.len() == self.len()
   {
@@ -162,7 +162,7 @@ impl[K: Hash + Eq + Ord, V] Map[K, V] {
     out
   }
 
-  // The values, in the order of their keys.
+  /// The values, in the order of their keys.
   fn values(self) -> Array[V]
     ensures result.len() == self.len()
   {
@@ -176,7 +176,7 @@ impl[K: Hash + Eq + Ord, V] Map[K, V] {
     out
   }
 
-  // The keys with their values, in key order.
+  /// The keys with their values, in key order.
   fn entries(self) -> Array[(K, V)]
     ensures result.len() == self.len()
   {
@@ -191,12 +191,12 @@ impl[K: Hash + Eq + Ord, V] Map[K, V] {
     out
   }
 
-  // The map with `key` set to `f` of the value it had, if any: one hash
-  // and one search, as an `insert`. The value is taken out of the map
-  // first, so `f` is given one that nothing else holds, and what it does to
-  // it (an `insert` into a map in this map, a `push`) happens in place. Its
-  // place holds another of the map's values meanwhile (an array has no
-  // empty slot), or the map is one entry shorter when it has no other.
+  /// The map with `key` set to `f` of the value it had, if any: one hash
+  /// and one search, as an `insert`. The value is taken out of the map
+  /// first, so `f` is given one that nothing else holds, and what it does to
+  /// it (an `insert` into a map in this map, a `push`) happens in place. Its
+  /// place holds another of the map's values meanwhile (an array has no
+  /// empty slot), or the map is one entry shorter when it has no other.
   fn update[e](self, key: K, f: fn(Option[V]) -> V with e) -> Map[K, V] with e {
     let h = key.hash(hash_seed())
     var index = self.index
@@ -243,11 +243,11 @@ impl[K: Hash + Eq + Ord, V] Map[K, V] {
     Map { index: index, hashes: hashes, keys: keys, vals: vals, mask: mask, ordered: ordered }
   }
 
-  // The map of the pairs; a later pair's value wins over an earlier one's.
+  /// The map of the pairs; a later pair's value wins over an earlier one's.
   fn from_list(pairs: List[(K, V)]) -> Map[K, V] =
     pairs.fold(Map.new(), fn(m: Map[K, V], p: (K, V)) -> Map[K, V] { m.insert(p.0, p.1) })
 
-  // `f(...f(f(init, k1, v1), k2, v2)..., kn, vn)`, in key order.
+  /// `f(...f(f(init, k1, v1), k2, v2)..., kn, vn)`, in key order.
   fn fold[A, e](self, init: A, f: fn(A, K, V) -> A with e) -> A with e {
     let order = map_order(self.keys, self.ordered)
     var acc = init

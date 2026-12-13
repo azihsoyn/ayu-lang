@@ -1,35 +1,35 @@
-// std/csv: rows of text with commas between, read and written (RFC 4180;
-// SPEC §13.6).
-//
-//   import "std/csv"
-//
-//   let people: Array[Person] = csv.read(text)?     // by the names of the first row
-//   let rows = csv.parse(text)?                    // or every row, as texts
-//   csv.write(people, bom: true)?                  // a header and a row for each
-//   csv.fold_file(path, 0, fn(n: Int, p: Person) -> Step[Int] { Continue(n + 1) })?
-//
-// It is pure, but for the folds over a file, which are `with Fs`.
-//
-// **A file is read a piece at a time.** A `Reader` is given bytes as they
-// come (`feed`), in pieces that end anywhere, and gives the rows that are
-// whole; what it keeps is the row it is in, not the file. `fold_file` gives
-// it a file's chunks, and `parse` and `read` the whole text.
-//
-// **A row is read one way.** A quote that is not closed, text after a
-// closing quote, a quote in a field that is not in quotes, a row with more
-// or fewer fields than the first, and bytes that are not UTF-8 are errors
-// with the line they are on, and are not repaired: a reader that guesses
-// puts a value in the wrong column. An error does not say what a field
-// holds: a row may be a person's.
-//
-// **Text is not a formula.** A spreadsheet runs a cell that begins with
-// `=`, `+`, `-` or `@` as a formula, so a name such as `=HYPERLINK(...)`
-// that a user typed runs for whoever opens the export. `write` and `record`
-// put a `'` before such text; a number is written as it is.
+/// std/csv: rows of text with commas between, read and written (RFC 4180;
+/// SPEC §13.6).
+///
+///   import "std/csv"
+///
+///   let people: Array[Person] = csv.read(text)?     // by the names of the first row
+///   let rows = csv.parse(text)?                    // or every row, as texts
+///   csv.write(people, bom: true)?                  // a header and a row for each
+///   csv.fold_file(path, 0, fn(n: Int, p: Person) -> Step[Int] { Continue(n + 1) })?
+///
+/// It is pure, but for the folds over a file, which are `with Fs`.
+///
+/// **A file is read a piece at a time.** A `Reader` is given bytes as they
+/// come (`feed`), in pieces that end anywhere, and gives the rows that are
+/// whole; what it keeps is the row it is in, not the file. `fold_file` gives
+/// it a file's chunks, and `parse` and `read` the whole text.
+///
+/// **A row is read one way.** A quote that is not closed, text after a
+/// closing quote, a quote in a field that is not in quotes, a row with more
+/// or fewer fields than the first, and bytes that are not UTF-8 are errors
+/// with the line they are on, and are not repaired: a reader that guesses
+/// puts a value in the wrong column. An error does not say what a field
+/// holds: a row may be a person's.
+///
+/// **Text is not a formula.** A spreadsheet runs a cell that begins with
+/// `=`, `+`, `-` or `@` as a formula, so a name such as `=HYPERLINK(...)`
+/// that a user typed runs for whoever opens the export. `write` and `record`
+/// put a `'` before such text; a number is written as it is.
 
 import "std/json"
 
-// Why text is not CSV, or a row is not what a type reads.
+/// Why text is not CSV, or a row is not what a type reads.
 pub struct Error derives Eq {
   // The line the row begins on, from 1; 0 for the file itself (it is not
   // there, it changed while it was read).
@@ -45,8 +45,8 @@ impl Show for Error {
 
 // --------------------------------------------------------------- reading
 
-// What reads CSV a piece at a time: `csv.reader()`, then `feed` for each
-// piece and `finish` after the last.
+/// What reads CSV a piece at a time: `csv.reader()`, then `feed` for each
+/// piece and `finish` after the last.
 pub opaque struct Reader {
   separator: Int
   max_field: Int
@@ -80,29 +80,29 @@ fn after_quote() -> Int = 3
 
 fn after_cr() -> Int = 4
 
-// A reader of fields with commas between, each of 1 MiB at most.
+/// A reader of fields with commas between, each of 1 MiB at most.
 pub fn reader() -> Reader = Reader { separator: 44, max_field: 1048576, started: false, held: Bytes.new(), now: 1, line: 1, width: 0, fields: [], count: 0, field: Bytes.new(), mode: 0 }
 
 impl Reader {
-  // With another separator: `";"`, or `"\t"`. It is one ASCII character
-  // that is not a quote or a line end.
+  /// With another separator: `";"`, or `"\t"`. It is one ASCII character
+  /// that is not a quote or a line end.
   pub fn separator(self, sep: String where sep.len() == 1 && sep != "\"" && sep != "\r" && sep != "\n") -> Reader
     = Reader { separator: sep.to_bytes().at(0), max_field: self.max_field, started: self.started, held: self.held, now: self.now, line: self.line, width: self.width, fields: self.fields, count: self.count, field: self.field, mode: self.mode }
 
-  // The longest field that is read, in bytes: a longer one is an error, not
-  // a program out of memory. 1 MiB if not said.
+  /// The longest field that is read, in bytes: a longer one is an error, not
+  /// a program out of memory. 1 MiB if not said.
   pub fn max_field_bytes(self, n: Int where n > 0) -> Reader
     = Reader { separator: self.separator, max_field: n, started: self.started, held: self.held, now: self.now, line: self.line, width: self.width, fields: self.fields, count: self.count, field: self.field, mode: self.mode }
 
-  // The reader after `chunk`, and the rows that ended in it. A piece may
-  // end anywhere: in a field, between a quote and its pair, in a character.
+  /// The reader after `chunk`, and the rows that ended in it. A piece may
+  /// end anywhere: in a field, between a quote and its pair, in a character.
   pub fn feed(self, chunk: Bytes) -> Result[(Reader, Array[Array[String]]), Error] {
     let (next, rows) = advance(self, chunk, false)?
     Ok((next, unlined(rows)))
   }
 
-  // The last row, if the text did not end with a line end. A quote that is
-  // still open is an error.
+  /// The last row, if the text did not end with a line end. A quote that is
+  /// still open is an error.
   pub fn finish(self) -> Result[Array[Array[String]], Error] {
     let (_, rows) = advance(self, Bytes.new(), true)?
     Ok(unlined(rows))
@@ -259,21 +259,21 @@ fn advance(r: Reader, chunk: Bytes, last: Bool) -> Result[(Reader, Array[(Int, A
   Ok((Reader { separator: r.separator, max_field: r.max_field, started: started, held: held, now: now, line: line, width: width, fields: fields, count: count, field: field, mode: mode }, rows))
 }
 
-// Every row of `text`, the first one too, as its fields.
+/// Every row of `text`, the first one too, as its fields.
 pub fn parse(text: String) -> Result[Array[Array[String]], Error] = reader().finish_with(text.to_bytes())
 
 impl Reader {
-  // The rows of `data`, which is all there is.
+  /// The rows of `data`, which is all there is.
   pub fn finish_with(self, data: Bytes) -> Result[Array[Array[String]], Error] {
     let (_, rows) = advance(self, data, true)?
     Ok(unlined(rows))
   }
 }
 
-// The rows of `text` after the first, each read as a `T` by the names the
-// first row gives its fields (`derives FromJson`): a field's text is a
-// number if the type takes one, and an empty field is `None` where the type
-// takes an `Option` (and the empty text where it takes text).
+/// The rows of `text` after the first, each read as a `T` by the names the
+/// first row gives its fields (`derives FromJson`): a field's text is a
+/// number if the type takes one, and an empty field is `None` where the type
+/// takes an `Option` (and the empty text where it takes text).
 pub fn read[T: json.FromJson](text: String) -> Result[Array[T], Error] {
   let (_, rows) = advance(reader(), text.to_bytes(), true)?
   match rows {
@@ -291,8 +291,8 @@ pub fn read[T: json.FromJson](text: String) -> Result[Array[T], Error] {
   }
 }
 
-// `names` as a first row: it is an error if a name is there twice, since
-// one of the two fields would not be read.
+/// `names` as a first row: it is an error if a name is there twice, since
+/// one of the two fields would not be read.
 pub fn header(names: Array[String]) -> Result[(), Error] {
   var seen: Map[String, Bool] = Map.new()
   var at = 1
@@ -306,8 +306,8 @@ pub fn header(names: Array[String]) -> Result[(), Error] {
   Ok(())
 }
 
-// A row as a `T`, by the names of the first row. `line` is where the row is,
-// for an error.
+/// A row as a `T`, by the names of the first row. `line` is where the row is,
+/// for an error.
 pub fn row_as[T: json.FromJson](names: Array[String], row: Array[String], *, line: Int) -> Result[T, Error] =
   row_with(names, row, optional(json.shape_of(fn(x: T) -> () {})), line)
 
@@ -418,18 +418,18 @@ fn fold_lined[S, e](reader: Reader, path: String, init: S, f: fn(S, Int, Array[S
 }
 
 impl Reader {
-  // Folds `f` over the rows of the file at `path`, the first row too, as
-  // their texts: `f` is given the state so far and a row, and says
-  // `Continue(state)` or `Stop(state)`. The file is read a chunk at a time
-  // (`fold_chunks`, SPEC §6.1), so what is held is a chunk and the row being
-  // read, whatever the file's size.
+  /// Folds `f` over the rows of the file at `path`, the first row too, as
+  /// their texts: `f` is given the state so far and a row, and says
+  /// `Continue(state)` or `Stop(state)`. The file is read a chunk at a time
+  /// (`fold_chunks`, SPEC §6.1), so what is held is a chunk and the row being
+  /// read, whatever the file's size.
   pub fn fold_file_rows[S, e](self, path: String, init: S, f: fn(S, Array[String]) -> Step[S] with e) -> Result[S, Error] with Fs, e =
     fold_lined(self, path, init, fn(state: S, line: Int, row: Array[String]) -> Result[Step[S], Error] with e { Ok(f(state, row)) })
 
-  // As `fold_file_rows`, over the rows after the first, each read as a `T`
-  // by the names the first row gives (as `csv.read`). A row that is not a
-  // `T` ends the fold with its error; what `f` did for the rows before it
-  // is done.
+  /// As `fold_file_rows`, over the rows after the first, each read as a `T`
+  /// by the names the first row gives (as `csv.read`). A row that is not a
+  /// `T` ends the fold with its error; what `f` did for the rows before it
+  /// is done.
   pub fn fold_file[T: json.FromJson, S, e](self, path: String, init: S, f: fn(S, T) -> Step[S] with e) -> Result[S, Error] with Fs, e {
     let may_be_none = optional(json.shape_of(fn(x: T) -> () {}))
     let none: Option[Array[String]] = None
@@ -455,34 +455,34 @@ impl Reader {
   }
 }
 
-// `csv.reader().fold_file(path, init, f)`.
+/// `csv.reader().fold_file(path, init, f)`.
 pub fn fold_file[T: json.FromJson, S, e](path: String, init: S, f: fn(S, T) -> Step[S] with e) -> Result[S, Error] with Fs, e = reader().fold_file(path, init, f)
 
-// `csv.reader().fold_file_rows(path, init, f)`.
+/// `csv.reader().fold_file_rows(path, init, f)`.
 pub fn fold_file_rows[S, e](path: String, init: S, f: fn(S, Array[String]) -> Step[S] with e) -> Result[S, Error] with Fs, e = reader().fold_file_rows(path, init, f)
 
 // --------------------------------------------------------------- writing
 
-// One row, with its line end (CR LF): each field in quotes if it has a
-// comma, a quote, a line end, or a space at either end. Text that a
-// spreadsheet would run as a formula (it begins with `=`, `+`, `-`, `@`, a
-// tab or a CR) has a `'` put before it.
+/// One row, with its line end (CR LF): each field in quotes if it has a
+/// comma, a quote, a line end, or a space at either end. Text that a
+/// spreadsheet would run as a formula (it begins with `=`, `+`, `-`, `@`, a
+/// tab or a CR) has a `'` put before it.
 pub fn record(fields: Array[String]) -> String = fields.map(fn(f: String) -> String { cell(f, true) }).join(",") + "\r\n"
 
-// As `record`, with every field as it is: for text that is meant to be a
-// formula, and for one that is known to be a number.
+/// As `record`, with every field as it is: for text that is meant to be a
+/// formula, and for one that is known to be a number.
 pub fn record_as_is(fields: Array[String]) -> String = fields.map(fn(f: String) -> String { cell(f, false) }).join(",") + "\r\n"
 
-// A header and a row for each of `rows`, by the fields of `T` (`derives
-// ToJson`): text is written as `record` writes it, a number and a Bool as
-// they are, and `None` as nothing. No rows are no text: the names are not
-// known. A field that is a list or a struct is an error.
-//
-// `bom` is said each time: with it, the text begins with the byte order
-// mark, by which a spreadsheet (Excel) reads it as UTF-8 and not in the
-// encoding of its country; a program that reads CSV may take the mark as
-// part of the first name. `true` for a file people open, `false` for one a
-// program reads.
+/// A header and a row for each of `rows`, by the fields of `T` (`derives
+/// ToJson`): text is written as `record` writes it, a number and a Bool as
+/// they are, and `None` as nothing. No rows are no text: the names are not
+/// known. A field that is a list or a struct is an error.
+///
+/// `bom` is said each time: with it, the text begins with the byte order
+/// mark, by which a spreadsheet (Excel) reads it as UTF-8 and not in the
+/// encoding of its country; a program that reads CSV may take the mark as
+/// part of the first name. `true` for a file people open, `false` for one a
+/// program reads.
 pub fn write[T: json.ToJson](rows: Array[T], *, bom: Bool) -> Result[String, Error] {
   var out: Array[String] = []
   var line = 2
@@ -512,10 +512,10 @@ pub fn write[T: json.ToJson](rows: Array[T], *, bom: Bool) -> Result[String, Err
   Ok(out.join(""))
 }
 
-// The first row of a file written a row at a time: `names` as `record`
-// writes them, and before them the byte order mark if `bom` (as `write`
-// says). The rows after it are `record`s. A name there twice is an error,
-// since one of the two fields would not be read.
+/// The first row of a file written a row at a time: `names` as `record`
+/// writes them, and before them the byte order mark if `bom` (as `write`
+/// says). The rows after it are `record`s. A name there twice is an error,
+/// since one of the two fields would not be read.
 pub fn first_row(names: Array[String], *, bom: Bool) -> Result[String, Error] {
   header(names)?
   Ok(mark(bom) + record(names))

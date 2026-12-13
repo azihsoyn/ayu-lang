@@ -8,7 +8,7 @@ usage:
   ayu build <program> [-o <out.wasm>] [--no-trace] [--verify]
                                                 (--verify: leave out the contract checks
                                                  that `ayu check --verify` proves)
-  ayu build <program> --target web [-o <dir>]  (a page: <dir>/index.html, ayu.js, the module)
+  ayu build <program> --target web [-o <dir>] [--debug]  (a page: <dir>/index.html, ayu.js, the module; --debug keeps the functions' names)
   ayu build <program> --exe [-o <file>] [--runner <ayu-runner or ayu binary>] [--debug | --release]
                                                 (one executable that runs `main`, compiled ahead
                                                  of time for the runner's platform; the runner
@@ -104,6 +104,9 @@ usage:
   ayu lsp                                       (a language server on stdio: diagnostics,
                                                  definitions, references, hover and symbols
                                                  for an editor or an agent)
+  ayu docs [-o <dir>] [--check]                (the standard packages' reference, made from
+                                                 their `///` comments, as <dir>/<package>.md
+                                                 (docs/std); --check: say which differ)
   ayu mcp                                       (a Model Context Protocol server on stdio:
                                                  check, verify, coverage, diff, compat, test,
                                                  lint, caps, why, endpoints, symbols,
@@ -391,11 +394,12 @@ fn real_main() -> Result<()> {
             if runner.is_some() && !exe {
                 bail!("--runner goes with --exe\n{USAGE}");
             }
-            // The mode is the host's, not the module's: a `.wasm` or a page
-            // has none.
-            if debug.is_some() && !exe {
+            // The mode is the host's, not the module's: a `.wasm` has none. A
+            // page built for debugging keeps its functions' names, which only
+            // a browser's stack traces show.
+            if debug.is_some() && !exe && !web {
                 bail!(
-                    "--debug and --release go with --exe: the mode is the runner's, and a module runs in either\n{USAGE}"
+                    "--debug and --release go with --exe or --target web: the mode is the runner's, and a module runs in either\n{USAGE}"
                 );
             }
             let (input, rest) = rest.split_first().context(USAGE)?;
@@ -445,6 +449,11 @@ fn real_main() -> Result<()> {
                 let name = Path::new(input)
                     .file_stem()
                     .map_or("main".into(), |s| s.to_string_lossy().into_owned());
+                let wasm = if debug == Some(true) {
+                    wasm
+                } else {
+                    ayu::web::without_names(&wasm)
+                };
                 ayu::web::write(&output, &name, &wasm)
                     .with_context(|| format!("writing {}", output.display()))?;
                 eprintln!(
@@ -1018,6 +1027,47 @@ fn real_main() -> Result<()> {
             }
             let stdin = std::io::stdin();
             ayu::lsp::serve(std::io::BufReader::new(stdin), std::io::stdout())?;
+            Ok(())
+        }
+        Some("docs") => {
+            let check = args[1..].iter().any(|a| a == "--check");
+            let dir = match args[1..].iter().position(|a| a == "-o") {
+                Some(i) => args
+                    .get(i + 2)
+                    .ok_or_else(|| anyhow::anyhow!("{USAGE}"))?
+                    .clone(),
+                None => "docs/std".to_string(),
+            };
+            if let Some(f) = args[1..]
+                .iter()
+                .find(|a| *a != "--check" && *a != "-o" && **a != dir)
+            {
+                bail!("unexpected {f}\n{USAGE}");
+            }
+            let pages = ayu::docs::std_pages().map_err(|e| anyhow::anyhow!(e))?;
+            let mut stale = Vec::new();
+            for page in &pages {
+                let path = Path::new(&dir).join(&page.file);
+                if std::fs::read_to_string(&path).ok().as_deref() == Some(page.markdown.as_str()) {
+                    continue;
+                }
+                if check {
+                    stale.push(path.display().to_string());
+                } else {
+                    std::fs::create_dir_all(&dir)?;
+                    std::fs::write(&path, &page.markdown)?;
+                }
+            }
+            let undocumented: usize = pages.iter().map(|p| p.undocumented.len()).sum();
+            if undocumented > 0 {
+                eprintln!("{undocumented} public items have no `///` comment");
+            }
+            if !stale.is_empty() {
+                bail!(
+                    "not made from the code as it is now (run `ayu docs`): {}",
+                    stale.join(", ")
+                );
+            }
             Ok(())
         }
         Some("mcp") => {

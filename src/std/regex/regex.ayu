@@ -1,66 +1,66 @@
-// std/regex: regular expressions, matched in time linear in the text
-// (SPEC §13.6).
-//
-//   import "std/regex"
-//
-//   let date = regex.compile("(?<year>\\d{4})-(?<month>\\d{2})")?
-//   date.is_whole("2026-12")                  // true: all of it matches
-//   date.is_match("due 2026-12, or later")    // true: some of it does
-//   date.captures("2026-12").map(fn(c: regex.Captures) -> Option[String] { c.get("year") })
-//
-// **It never takes longer than the text is long.** Every way the pattern
-// could match goes forward at once, a character at a time (a Pike VM, as
-// RE2, Go and Rust do), so the time is at most the text's length times the
-// pattern's size, whatever the text. Where a match is, two DFAs made when
-// the pattern is compiled find, a look in a table for each character
-// (`Dfas`), and only where the bytes every match starts with are
-// (`prefix`). A pattern matched by trying one way and
-// going back to try another (JavaScript, Python, Java) can take years on a
-// few dozen characters someone chose (`(a+)+$` against `aaaa...a!`): a
-// server that matches what it is sent is stopped by one request (ReDoS).
-// So a back-reference (`\1`), which no engine matches in linear time (it
-// makes matching NP-hard), is an error (SPEC §16). A look ahead or behind
-// (`(?=`, `(?!`, `(?<=`, `(?<!`) can be matched in linear time, but
-// not by a Pike VM alone: it is an error too, for now (*later*).
-//
-// **What is read, and what is not.** The syntax is what Go and Rust share:
-// `.`, `[a-z]`, `[^...]`, `*`, `+`, `?`, `{n}`, `{n,}`, `{n,m}` (at most
-// 1000), each with a `?` after it to take as little as it can, `|`, `( )`,
-// `(?: )`, `(?<name> )`, `^`, `$`, `\b`, `\B`, `\A`, `\z`, the flags `(?i)`,
-// `(?m)` and `(?s)` (and `(?i: )`), and the escapes `\d`, `\w`, `\s` (ASCII
-// only, and their capitals), `\n`, `\t`, `\r`, `\f`, `\v`, `\a`, `\x41`,
-// `\x{1F41F}` and a backslash before any ASCII punctuation. What another
-// engine reads another way is an error, not a guess: a `{` that does not
-// start a repetition (write `\{`), a `[` inside a class (write `\[`), a
-// repetition of a repetition (`a**`), an escape of a letter that means
-// nothing.
-//
-// **`$` is the end of the text**, not the end of a last line: `^\d+$` does
-// not match "123\n", as it does in Python and Perl. With `(?m)`, `^` and `$`
-// match at the lines' ends too.
-//
-// **`\d` is 0 to 9.** `\d`, `\w` and `\s` are ASCII, as in Go: a check of
-// digits does not let `１２３` (full-width) through, as it would where `\d`
-// is any digit Unicode has. `(?i)` makes ASCII letters match either case;
-// other letters match as they are written (*later*: Unicode's case folding,
-// and its classes, `\p{L}`).
-//
-// **A match is where it starts first, and then what the pattern says
-// first** (leftmost-first, as Perl, Go and Rust): `a|ab` finds `a` in "ab".
-// Where it is, is in bytes of the text's UTF-8, as `substring` takes them;
-// a match never starts or ends inside a character.
-//
-// **A `Regex` is a value.** It keeps nothing between calls (JavaScript's
-// `lastIndex` makes the same call give two answers), so it can be shared
-// between tasks as it is.
-//
-// **What replaces a match is the text given**: `replace_all(s, replacement)`
-// puts `replacement` in as it is, `$` and all, so text that came from
-// someone else cannot name a group (`$1`, `$&`); `replace_all_by` takes a function of the
-// match, for a replacement made of its groups.
+/// std/regex: regular expressions, matched in time linear in the text
+/// (SPEC §13.6).
+///
+///   import "std/regex"
+///
+///   let date = regex.compile("(?<year>\\d{4})-(?<month>\\d{2})")?
+///   date.is_whole("2026-12")                  // true: all of it matches
+///   date.is_match("due 2026-12, or later")    // true: some of it does
+///   date.captures("2026-12").map(fn(c: regex.Captures) -> Option[String] { c.get("year") })
+///
+/// **It never takes longer than the text is long.** Every way the pattern
+/// could match goes forward at once, a character at a time (a Pike VM, as
+/// RE2, Go and Rust do), so the time is at most the text's length times the
+/// pattern's size, whatever the text. Where a match is, two DFAs made when
+/// the pattern is compiled find, a look in a table for each character
+/// (`Dfas`), and only where the bytes every match starts with are
+/// (`prefix`). A pattern matched by trying one way and
+/// going back to try another (JavaScript, Python, Java) can take years on a
+/// few dozen characters someone chose (`(a+)+$` against `aaaa...a!`): a
+/// server that matches what it is sent is stopped by one request (ReDoS).
+/// So a back-reference (`\1`), which no engine matches in linear time (it
+/// makes matching NP-hard), is an error (SPEC §16). A look ahead or behind
+/// (`(?=`, `(?!`, `(?<=`, `(?<!`) can be matched in linear time, but
+/// not by a Pike VM alone: it is an error too, for now (*later*).
+///
+/// **What is read, and what is not.** The syntax is what Go and Rust share:
+/// `.`, `[a-z]`, `[^...]`, `*`, `+`, `?`, `{n}`, `{n,}`, `{n,m}` (at most
+/// 1000), each with a `?` after it to take as little as it can, `|`, `( )`,
+/// `(?: )`, `(?<name> )`, `^`, `$`, `\b`, `\B`, `\A`, `\z`, the flags `(?i)`,
+/// `(?m)` and `(?s)` (and `(?i: )`), and the escapes `\d`, `\w`, `\s` (ASCII
+/// only, and their capitals), `\n`, `\t`, `\r`, `\f`, `\v`, `\a`, `\x41`,
+/// `\x{1F41F}` and a backslash before any ASCII punctuation. What another
+/// engine reads another way is an error, not a guess: a `{` that does not
+/// start a repetition (write `\{`), a `[` inside a class (write `\[`), a
+/// repetition of a repetition (`a**`), an escape of a letter that means
+/// nothing.
+///
+/// **`$` is the end of the text**, not the end of a last line: `^\d+$` does
+/// not match "123\n", as it does in Python and Perl. With `(?m)`, `^` and `$`
+/// match at the lines' ends too.
+///
+/// **`\d` is 0 to 9.** `\d`, `\w` and `\s` are ASCII, as in Go: a check of
+/// digits does not let `１２３` (full-width) through, as it would where `\d`
+/// is any digit Unicode has. `(?i)` makes ASCII letters match either case;
+/// other letters match as they are written (*later*: Unicode's case folding,
+/// and its classes, `\p{L}`).
+///
+/// **A match is where it starts first, and then what the pattern says
+/// first** (leftmost-first, as Perl, Go and Rust): `a|ab` finds `a` in "ab".
+/// Where it is, is in bytes of the text's UTF-8, as `substring` takes them;
+/// a match never starts or ends inside a character.
+///
+/// **A `Regex` is a value.** It keeps nothing between calls (JavaScript's
+/// `lastIndex` makes the same call give two answers), so it can be shared
+/// between tasks as it is.
+///
+/// **What replaces a match is the text given**: `replace_all(s, replacement)`
+/// puts `replacement` in as it is, `$` and all, so text that came from
+/// someone else cannot name a group (`$1`, `$&`); `replace_all_by` takes a function of the
+/// match, for a replacement made of its groups.
 
-// Why a pattern is not compiled. Its text says where in the pattern, never
-// what the pattern or a text matched against it is.
+/// Why a pattern is not compiled. Its text says where in the pattern, never
+/// what the pattern or a text matched against it is.
 pub enum Error derives Eq {
   // The pattern is not written as std/regex reads it: the byte of the
   // pattern where it is not, and why.
@@ -77,7 +77,7 @@ impl Show for Error {
   }
 }
 
-// A compiled pattern: `regex.compile(pattern)`.
+/// A compiled pattern: `regex.compile(pattern)`.
 pub opaque struct Regex {
   // The program, an instruction each: what it does (`op_*`), and its
   // arguments.
@@ -100,21 +100,21 @@ pub opaque struct Regex {
   prefix: Array[Int]
 }
 
-// Where a match is in the text, in bytes, and what it is.
+/// Where a match is in the text, in bytes, and what it is.
 pub struct Match derives Eq, Show {
   start: Int
   end: Int
   text: String
 }
 
-// What a match's groups matched: `c.at(1)`, `c.get("year")`.
+/// What a match's groups matched: `c.at(1)`, `c.get("year")`.
 pub opaque struct Captures {
   text: String
   slots: Array[Int]
   names: Array[String]
 }
 
-// The most steps a pattern's program may have.
+/// The most steps a pattern's program may have.
 pub fn most_steps() -> Int = 100000
 
 // The most times a repetition may say (`{1000}`), as RE2 and Go.
@@ -123,7 +123,7 @@ fn most_times() -> Int = 1000
 // How deep groups may go in each other.
 fn most_depth() -> Int = 1000
 
-// `pattern` compiled, or why it is not.
+/// `pattern` compiled, or why it is not.
 pub fn compile(pattern: String) -> Result[Regex, Error] {
   let (node, groups, names) = parse(pattern)?
   if size(node) > most_steps() {
@@ -141,7 +141,7 @@ pub fn compile(pattern: String) -> Result[Regex, Error] {
 }
 
 impl Regex {
-  // Whether some of `s` matches.
+  /// Whether some of `s` matches.
   pub fn is_match(self, s: String) -> Bool = match self.dfas {
     Some(d) => forward_end(d, self.prefix, s.to_bytes(), 0, true) >= 0
     None => {
@@ -151,41 +151,41 @@ impl Regex {
     }
   }
 
-  // Whether all of `s` matches, from its start to its end: what a check of
-  // what someone typed asks (`\d+` is in "abc123", and is not all of it).
+  /// Whether all of `s` matches, from its start to its end: what a check of
+  /// what someone typed asks (`\d+` is in "abc123", and is not all of it).
   pub fn is_whole(self, s: String) -> Bool = match self.dfas {
     Some(d) => backward_start(d, s.to_bytes(), 0, s.len()) == 0
     None => run(self, s.to_bytes(), 0, true, true, false).is_some()
   }
 
-  // The first match in `s`.
+  /// The first match in `s`.
   pub fn find(self, s: String) -> Option[Match] = match first_slots(self, s.to_bytes(), 0, false) {
     Some(slots) => Some(Match { start: slots.at(0), end: slots.at(1), text: s.substring(slots.at(0), slots.at(1)) })
     None => None
   }
 
-  // Each match in `s`, one after another, none inside another. A match of
-  // nothing right where the one before it ended is passed over, as Go and
-  // Rust do: `a*` finds "" and "aaa" in "baaa".
+  /// Each match in `s`, one after another, none inside another. A match of
+  /// nothing right where the one before it ended is passed over, as Go and
+  /// Rust do: `a*` finds "" and "aaa" in "baaa".
   pub fn find_all(self, s: String) -> Array[Match] =
     all_slots(self, s, false).map(fn(slots: Array[Int]) -> Match { Match { start: slots.at(0), end: slots.at(1), text: s.substring(slots.at(0), slots.at(1)) } })
 
-  // The groups of the first match in `s`.
+  /// The groups of the first match in `s`.
   pub fn captures(self, s: String) -> Option[Captures] = match first_slots(self, s.to_bytes(), 0, true) {
     Some(slots) => Some(Captures { text: s, slots: slots, names: self.names })
     None => None
   }
 
-  // The groups of each match in `s`, as `find_all` finds them.
+  /// The groups of each match in `s`, as `find_all` finds them.
   pub fn captures_all(self, s: String) -> Array[Captures] =
     all_slots(self, s, true).map(fn(slots: Array[Int]) -> Captures { Captures { text: s, slots: slots, names: self.names } })
 
-  // `s` with each match (`find_all`) replaced by `replacement`, as it is: a `$` in
-  // it is a `$`.
+  /// `s` with each match (`find_all`) replaced by `replacement`, as it is: a `$` in
+  /// it is a `$`.
   pub fn replace_all(self, s: String, replacement: String) -> String =
     replaced(s, all_slots(self, s, false), fn(_: Array[Int]) -> String { replacement })
 
-  // `s` with each match replaced by what `f` makes of its groups.
+  /// `s` with each match replaced by what `f` makes of its groups.
   pub fn replace_all_by[e](self, s: String, f: fn(Captures) -> String with e) -> String with e {
     var out = ""
     var last = 0
@@ -196,9 +196,9 @@ impl Regex {
     out + s.substring(last, s.len())
   }
 
-  // The pieces of `s` between the matches: as many as the matches and one,
-  // an empty one kept wherever it is (`,` splits "a,b," into "a", "b" and
-  // "").
+  /// The pieces of `s` between the matches: as many as the matches and one,
+  /// an empty one kept wherever it is (`,` splits "a,b," into "a", "b" and
+  /// "").
   pub fn split(self, s: String) -> Array[String] {
     var out: Array[String] = []
     var last = 0
@@ -209,13 +209,13 @@ impl Regex {
     out.push(s.substring(last, s.len()))
   }
 
-  // How many groups the pattern has, the whole match not counted.
+  /// How many groups the pattern has, the whole match not counted.
   pub fn groups(self) -> Int = self.names.len() - 1
 }
 
 impl Captures {
-  // What group `i` matched (0 is the whole match), or `None` if it took no
-  // part in the match (`(a)|b` matching "b").
+  /// What group `i` matched (0 is the whole match), or `None` if it took no
+  /// part in the match (`(a)|b` matching "b").
   pub fn at(self, i: Int) -> Option[String]
     requires 0 <= i && 2 * i < self.slots.len()
   {
@@ -223,8 +223,8 @@ impl Captures {
     if from < 0 { None } else { Some(self.text.substring(from, self.slots.at(2 * i + 1))) }
   }
 
-  // What the group named `name` matched, or `None` if it took no part. A
-  // name the pattern does not have is a mistake, not a `None`.
+  /// What the group named `name` matched, or `None` if it took no part. A
+  /// name the pattern does not have is a mistake, not a `None`.
   pub fn get(self, name: String) -> Option[String]
     requires name != "" && self.names.contains(name)
   {
@@ -235,7 +235,7 @@ impl Captures {
     self.at(i)
   }
 
-  // Where the whole match is, and what it is.
+  /// Where the whole match is, and what it is.
   pub fn matched(self) -> Match =
     Match { start: self.slots.at(0), end: self.slots.at(1), text: self.text.substring(self.slots.at(0), self.slots.at(1)) }
 }

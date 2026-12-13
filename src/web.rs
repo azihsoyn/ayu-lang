@@ -103,6 +103,30 @@ pub fn write(dir: &Path, name: &str, wasm: &[u8]) -> std::io::Result<()> {
     Ok(())
 }
 
+/// `wasm` without its `name` section, the functions' names, which only a
+/// browser's stack traces show (a failure's message is read from
+/// `ayu:sites`); `wasm` itself if it cannot be read.
+pub fn without_names(wasm: &[u8]) -> Vec<u8> {
+    let mut out = wasm_encoder::Module::new();
+    for payload in wasmparser::Parser::new(0).parse_all(wasm) {
+        let Ok(payload) = payload else {
+            return wasm.to_vec();
+        };
+        if let wasmparser::Payload::CustomSection(c) = &payload
+            && c.name() == "name"
+        {
+            continue;
+        }
+        if let Some((id, range)) = payload.as_section() {
+            out.section(&wasm_encoder::RawSection {
+                id,
+                data: &wasm[range.start as usize..range.end as usize],
+            });
+        }
+    }
+    out.finish()
+}
+
 /// The runtime as a page loads it: without its comments, blank lines and
 /// indentation (it is about two fifths of the size compressed). Every line
 /// of code stays a line of its own, so no statement runs into the next; a

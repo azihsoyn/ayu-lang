@@ -98,7 +98,10 @@ down even when it is convenient.
 
 ## 3. Lexical structure
 
-- Comments: `// line` and `/// doc comment`.
+- Comments: `// line` and `/// doc comment`. A doc comment says what the declaration right
+  below it (after its attributes) does, for its users; `ayu docs` and `ayu mcp` show it,
+  and only it. A `//` comment is a note on the code. A `///` block at the top of a
+  package's first file, before a blank line, is the package's.
 - Statements end at a newline. The rule follows Go: a newline ends a statement when the
   line's last token could end an expression. `;` is allowed but `fmt` removes it.
 - **Line continuation.** This is the one rule (`src/lexer.rs`, and the header parser);
@@ -4320,6 +4323,9 @@ is the same one the command line runs; `ayu.js` supplies its host imports.
   capability is rejected, with the capability named (`ayu caps` shows which functions use
   it), and so is a program with threads, rather than failing when the page loads.
 - Pages are built without trace points for now.
+- A page leaves out its functions' names (the module's `name` section), which only a
+  browser's stack traces show: a failure's message comes from `ayu:sites`. `--debug`
+  keeps them, and `ayu dev` builds its page that way.
 
 **Web apps (`std/html`).** Pages are written in the style of Elm. An app is three things:
 
@@ -5836,7 +5842,7 @@ command and flag there has a row, and a row that `ayu` does not have yet says *(
 
 | Command | Purpose |
 | --- | --- |
-| `ayu build [-o <out>] [--no-trace] [--verify]` | Compile to `.wasm`; `--verify` leaves out the checks `ayu check --verify` proves (§7.1); `--target web` writes a page (§10.4); `--exe` makes one executable, with `--runner` choosing the `ayu` it carries (§12.9), which runs in release mode unless `--debug` (`--release` says so; §12.12); `--obj` emits a relocatable object *(stage 2)* |
+| `ayu build [-o <out>] [--no-trace] [--verify]` | Compile to `.wasm`; `--verify` leaves out the checks `ayu check --verify` proves (§7.1); `--target web` writes a page (§10.4), without its functions' names unless `--debug`; `--exe` makes one executable, with `--runner` choosing the `ayu` it carries (§12.9), which runs in release mode unless `--debug` (`--release` says so; §12.12); `--obj` emits a relocatable object *(stage 2)* |
 | `ayu run [--trace[=file]] [--profile[=file]] [--perf-map] [--verify] [--debug \| --release]` | Build and run with the bundled runner, optionally traced (§12.7); a debug run unless `--release` (§12.12) |
 | `ayu run --record[=file.ayurec]` | Record the run, to replay it exactly (§12.8) |
 | `ayu dev [<server>] [--page <page>] [--port N] [--to <host:port>]` | Run the server again on each save that checks; with a page, serve it and pass the rest on to the server, reloading the page after each rebuild (§10.6) |
@@ -5854,6 +5860,7 @@ command and flag there has a row, and a row that `ayu` does not have yet says *(
 | `ayu bench [--json] [--time MS] [--samples N] [--save DIR] [--compare DIR]` | Measure the `bench` blocks: the time, objects and bytes of one run of each `measure`; `--save` keeps the module and `--compare` measures it in turn with the one built now (§12.11) |
 | `ayu lint [--fix] [--json]` | Run the built-in lint rules (§12.3); `ayu lint std/yaml` lints a standard package |
 | `ayu fill [--tries N]` | Fill in typed holes with a model (`$AYU_FILL_CMD`) until the code compiles and its contracts are proved (§7.3) |
+| `ayu docs [-o <dir>] [--check]` | The standard packages' reference, `docs/std/<package>.md`, made from their doc comments; CI checks the committed files are current |
 | `ayu mcp` | The toolchain as a Model Context Protocol server for AI agents (§12.10) |
 | `ayu get [host/owner/repo[@vX.Y.Z]]...` | Add or update dependencies in `ayu.toml`, fetch them and write `ayu.lock` (§13.2) |
 | `ayu version [--changes \| --experimental]` | The compiler's version and the language versions it compiles; `--changes` lists the changes gated by language version (§13.7), `--experimental` the experimental features (§13.9) |
@@ -12444,8 +12451,12 @@ each module held to its own `[net]` and `[fs]` lists at run time (§12.5).
   fact is only in a document. What a reader has to read stays narrow: an agent working
   on a function reads its comment (or the page made from it), not this specification.
   Prose here keeps what code cannot say: the principles (§2), decisions with their
-  reasons, the roadmap, the open questions and what was decided against. Moving the
-  reference parts of this specification into the code, a section at a time, is left.
+  reasons, the roadmap, the open questions and what was decided against. Done: the
+  standard packages' public declarations carry `///` comments, `ayu docs` makes
+  `docs/std/` from them, and `tests/std_docs.rs` checks it is current and that the
+  declarations with no comment only become fewer. Left: the prelude's reference, the
+  CLI's, and moving the reference parts of this specification (§13.6 first) into the
+  code, a section at a time.
 - **`llms.txt`**: a summary of the language for models, generated from the compiler's own
   tables (keywords, `methods.rs`, the prelude, the tour) and checked in CI, with only a
   "pitfalls" part written by hand.

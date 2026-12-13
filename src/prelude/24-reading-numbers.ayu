@@ -1,12 +1,12 @@
-// ------------------------------------------------------- reading numbers
-//
-// `s.to_float()`, and `std/json`'s numbers: a number written in decimal is
-// read as the Float nearest to it, halfway going to the even one, as Rust's
-// `f64::from_str` and Go's `strconv.ParseFloat` read it. Where a Float's own
-// arithmetic would round, it is decided in two steps: first with twice a
-// Float's digits, which settles all but the numbers that lie almost halfway
-// between two Floats, and for those exactly, on the number written out in
-// full as decimal digits.
+/// ------------------------------------------------------- reading numbers
+///
+/// `s.to_float()`, and `std/json`'s numbers: a number written in decimal is
+/// read as the Float nearest to it, halfway going to the even one, as Rust's
+/// `f64::from_str` and Go's `strconv.ParseFloat` read it. Where a Float's own
+/// arithmetic would round, it is decided in two steps: first with twice a
+/// Float's digits, which settles all but the numbers that lie almost halfway
+/// between two Floats, and for those exactly, on the number written out in
+/// full as decimal digits.
 
 fn decimal_byte(b: Bytes, i: Int) -> Int = match b.get(i) {
   Some(c) => c

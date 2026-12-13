@@ -1,27 +1,27 @@
-// std/db: a SQL database (SPEC §13.6).
-//
-//   import "std/db"
-//
-//   struct Customer derives FromJson { id: Int, email: PII[String], plan: String }
-//
-//   let pool = db.open(settings.database_url)?
-//   let found: Option[Customer] = pool.maybe(t"select id, email, plan from customers where id = ${id}")?
-//   let page: Array[Customer] = pool.rows(t"select id, email, plan from customers order by id limit ${n}")?
-//   let total: Int = pool.one(t"select count(*) from customers")?
-//   let changed = pool.run(t"update customers set plan = ${plan} where id = ${id}")?
-//
-// SQL is written as a template, `t"..."`, and only so: what is in a `${...}`
-// is sent beside the statement as a parameter, never in its text, so a value
-// cannot be read as SQL. Text is not SQL: `pool.rows("select ...")` does not
-// compile.
-//
-// A row is read as a type by the names of its columns, as JSON is by its
-// fields (`derives FromJson`), and a row of one column as that column's
-// value (`Int`, `String`).
-//
-// It is one way to call any SQL database, as Go's `database/sql` is: the
-// SQL is the database's own. The driver is in the host; Postgres is the
-// first.
+/// std/db: a SQL database (SPEC §13.6).
+///
+///   import "std/db"
+///
+///   struct Customer derives FromJson { id: Int, email: PII[String], plan: String }
+///
+///   let pool = db.open(settings.database_url)?
+///   let found: Option[Customer] = pool.maybe(t"select id, email, plan from customers where id = ${id}")?
+///   let page: Array[Customer] = pool.rows(t"select id, email, plan from customers order by id limit ${n}")?
+///   let total: Int = pool.one(t"select count(*) from customers")?
+///   let changed = pool.run(t"update customers set plan = ${plan} where id = ${id}")?
+///
+/// SQL is written as a template, `t"..."`, and only so: what is in a `${...}`
+/// is sent beside the statement as a parameter, never in its text, so a value
+/// cannot be read as SQL. Text is not SQL: `pool.rows("select ...")` does not
+/// compile.
+///
+/// A row is read as a type by the names of its columns, as JSON is by its
+/// fields (`derives FromJson`), and a row of one column as that column's
+/// value (`Int`, `String`).
+///
+/// It is one way to call any SQL database, as Go's `database/sql` is: the
+/// SQL is the database's own. The driver is in the host; Postgres is the
+/// first.
 
 import "std/base64"
 import "std/json"
@@ -29,14 +29,14 @@ import "std/uuid"
 
 // ------------------------------------------------------------------- SQL
 
-// A statement, or a part of one: SQL with its parameters beside it. It is
-// made by a template (`t"select ..."`), and one goes in another's `${...}`.
+/// A statement, or a part of one: SQL with its parameters beside it. It is
+/// made by a template (`t"select ..."`), and one goes in another's `${...}`.
 pub opaque struct Sql {
   pieces: Array[String]
   parts: Array[Part]
 }
 
-// What a `${...}` of SQL holds.
+/// What a `${...}` of SQL holds.
 pub opaque struct Part {
   kind: Kind
 }
@@ -50,7 +50,7 @@ enum Kind {
   Piece(Sql)
 }
 
-// A parameter's value, as a driver is given it.
+/// A parameter's value, as a driver is given it.
 pub enum Param {
   Null
   Bool(Bool)
@@ -62,8 +62,8 @@ pub enum Param {
 }
 
 impl Sql {
-  // The statement's text as the database is sent it, with `$1`, `$2` where
-  // its parameters are. It holds no value, so it may be printed and kept.
+  /// The statement's text as the database is sent it, with `$1`, `$2` where
+  /// its parameters are. It holds no value, so it may be printed and kept.
   pub fn text(self) -> String = statement(self).text
 }
 
@@ -145,9 +145,9 @@ impl Hole[Part] for Sql {
   fn hole(self) -> Part = Part { kind: Piece(self) }
 }
 
-// The name of a table or a column that is not known until the program
-// runs: `t"select ${db.ident(column)} from t"`. It is written in quotes, so
-// it is a name whatever it holds.
+/// The name of a table or a column that is not known until the program
+/// runs: `t"select ${db.ident(column)} from t"`. It is written in quotes, so
+/// it is a name whatever it holds.
 pub opaque struct Ident {
   name: String
 }
@@ -158,14 +158,14 @@ impl Hole[Part] for Ident {
   fn hole(self) -> Part = Part { kind: Name(self.name) }
 }
 
-// The parts with `between` between them, as one: many rows for an `insert`,
-//
-//   let rows = customers.map(fn(c: New) -> db.Sql { t"(${c.email}, ${c.plan})" })
-//   pool.run(t"insert into customers (email, plan) values ${db.join(rows, between: t", ")}")
-//
-// or the conditions of a `where` that are there or not (`t" and "`). Each
-// part keeps its own parameters. No part is no SQL: the caller says what a
-// statement is then.
+/// The parts with `between` between them, as one: many rows for an `insert`,
+///
+///   let rows = customers.map(fn(c: New) -> db.Sql { t"(${c.email}, ${c.plan})" })
+///   pool.run(t"insert into customers (email, plan) values ${db.join(rows, between: t", ")}")
+///
+/// or the conditions of a `where` that are there or not (`t" and "`). Each
+/// part keeps its own parameters. No part is no SQL: the caller says what a
+/// statement is then.
 pub fn join(parts: Array[Sql], *, between: Sql) -> Sql {
   var pieces: Array[String] = [""]
   var holes: Array[Part] = []
@@ -182,23 +182,23 @@ pub fn join(parts: Array[Sql], *, between: Sql) -> Sql {
   Sql { pieces: pieces, parts: holes }
 }
 
-// The conditions that are there, all of which must hold: `(a) and (b)`. A
-// condition that is no SQL (`t""`) is not there, which is how a filter is
-// left out, and with none there it is `true`:
-//
-//   let of_plan: db.Sql = match plan {
-//     Some(p) => t"plan = ${p}"
-//     None => t""
-//   }
-//   t"select id from customers where ${db.all_of([of_plan, t"active"])}"
-//
-// `ayu check --db` checks each condition where the list is written out, and
-// refuses an `update` or a `delete` whose `where` is only this with every
-// condition one that may be left out: that is every row.
+/// The conditions that are there, all of which must hold: `(a) and (b)`. A
+/// condition that is no SQL (`t""`) is not there, which is how a filter is
+/// left out, and with none there it is `true`:
+///
+///   let of_plan: db.Sql = match plan {
+///     Some(p) => t"plan = ${p}"
+///     None => t""
+///   }
+///   t"select id from customers where ${db.all_of([of_plan, t"active"])}"
+///
+/// `ayu check --db` checks each condition where the list is written out, and
+/// refuses an `update` or a `delete` whose `where` is only this with every
+/// condition one that may be left out: that is every row.
 pub fn all_of(conditions: Array[Sql]) -> Sql = conditions_of(conditions, t" and ", t"true")
 
-// The conditions that are there, one of which must hold: `(a) or (b)`. With
-// none there it is `false`.
+/// The conditions that are there, one of which must hold: `(a) or (b)`. With
+/// none there it is `false`.
 pub fn any_of(conditions: Array[Sql]) -> Sql = conditions_of(conditions, t" or ", t"false")
 
 fn conditions_of(conditions: Array[Sql], between: Sql, none: Sql) -> Sql {
@@ -211,54 +211,54 @@ fn conditions_of(conditions: Array[Sql], between: Sql, none: Sql) -> Sql {
   if there.is_empty() { none } else { t"(${join(there, between: between)})" }
 }
 
-// The rows of an `insert`, each made by `row`: `(a, b), (c, d)`. With no
-// rows there is no SQL to write, so it is `None`, and what happens then is
-// what the program says:
-//
-//   match db.values(customers, fn(c: New) -> db.Sql { t"(${c.email}, ${c.plan})" }) {
-//     Some(rows) => pool.run(t"insert into customers (email, plan) values ${rows}")
-//     None => Ok(0)
-//   }
-//
-// `ayu check --db` checks the statement with one row: more rows are more of
-// the same.
+/// The rows of an `insert`, each made by `row`: `(a, b), (c, d)`. With no
+/// rows there is no SQL to write, so it is `None`, and what happens then is
+/// what the program says:
+///
+///   match db.values(customers, fn(c: New) -> db.Sql { t"(${c.email}, ${c.plan})" }) {
+///     Some(rows) => pool.run(t"insert into customers (email, plan) values ${rows}")
+///     None => Ok(0)
+///   }
+///
+/// `ayu check --db` checks the statement with one row: more rows are more of
+/// the same.
 pub fn values[R](rows: Array[R], row: fn(R) -> Sql) -> Option[Sql] {
   let made = rows.map(row)
   if made.is_empty() { None } else { Some(join(made, between: t", ")) }
 }
 
-// What an `update` sets, of the assignments that are there: `a = $1, b = $2`.
-// One that is no SQL (`t""`) is not there, which is how a field that was not
-// given is left as it is. With none there it is `None`, as for `values`.
-//
-//   let name: db.Sql = match change.name {
-//     Some(n) => t"name = ${n}"
-//     None => t""
-//   }
-//   match db.set([name, plan]) {
-//     Some(changes) => pool.run(t"update customers set ${changes} where id = ${id}")
-//     None => Ok(0)
-//   }
+/// What an `update` sets, of the assignments that are there: `a = $1, b = $2`.
+/// One that is no SQL (`t""`) is not there, which is how a field that was not
+/// given is left as it is. With none there it is `None`, as for `values`.
+///
+///   let name: db.Sql = match change.name {
+///     Some(n) => t"name = ${n}"
+///     None => t""
+///   }
+///   match db.set([name, plan]) {
+///     Some(changes) => pool.run(t"update customers set ${changes} where id = ${id}")
+///     None => Ok(0)
+///   }
 pub fn set(assignments: Array[Sql]) -> Option[Sql] {
   let there = assignments.filter(fn(a: Sql) -> Bool { a.text() != "" })
   if there.is_empty() { None } else { Some(join(there, between: t", ")) }
 }
 
-// `text` as a `like` pattern that matches only itself: its `%`, `_` and
-// `\` are written so that they stand for themselves. A search for what a
-// user typed is `where name like ${db.like_exact(typed) + "%"}`; without
-// it, a `%` typed in is a pattern, which finds rows it should not and can
-// make the database read every row.
+/// `text` as a `like` pattern that matches only itself: its `%`, `_` and
+/// `\` are written so that they stand for themselves. A search for what a
+/// user typed is `where name like ${db.like_exact(typed) + "%"}`; without
+/// it, a `%` typed in is a pattern, which finds rows it should not and can
+/// make the database read every row.
 pub fn like_exact(text: String) -> String = text.split("\\").join("\\\\").split("%").join("\\%").split("_").join("\\_")
 
-// SQL from text, as it is: nothing in it is a parameter. It is the one way
-// around the template, for SQL that is made elsewhere (a migration's file);
-// text that a request gave must not come here.
+/// SQL from text, as it is: nothing in it is a parameter. It is the one way
+/// around the template, for SQL that is made elsewhere (a migration's file);
+/// text that a request gave must not come here.
 pub fn unsafe_sql(text: String) -> Sql = Sql { pieces: [text], parts: [] }
 
-// A statement as a driver sends it: its text, with what the database
-// writes where a parameter is (`$1`, `$2` for Postgres), and the
-// parameters in that order.
+/// A statement as a driver sends it: its text, with what the database
+/// writes where a parameter is (`$1`, `$2` for Postgres), and the
+/// parameters in that order.
 pub struct Statement {
   text: String
   params: Array[Param]
@@ -281,10 +281,10 @@ fn sendable(s: Statement) -> Result[Statement, Error] {
 
 fn statement(q: Sql) -> Statement = statement_as(q, numbered, in_quotes)
 
-// `q` as a driver sends it. `placeholder` writes what stands for the
-// parameter of a number, from 1 (`$1` for Postgres, `?` for MySQL), and
-// `name` writes a name (`db.ident`) as the database quotes one. A value is
-// never in the text: it is in `params`.
+/// `q` as a driver sends it. `placeholder` writes what stands for the
+/// parameter of a number, from 1 (`$1` for Postgres, `?` for MySQL), and
+/// `name` writes a name (`db.ident`) as the database quotes one. A value is
+/// never in the text: it is in `params`.
 pub fn statement_as(q: Sql, placeholder: fn(Int) -> String, name: fn(String) -> String) -> Statement {
   let d = written(q, Draft { text: [], params: [], count: 0 }, placeholder, name)
   Statement { text: d.text.join(""), params: d.params }
@@ -384,7 +384,7 @@ fn byte_at(b: Bytes, i: Int) -> Int where 0 <= result && result <= 255
 
 // ---------------------------------------------------------------- errors
 
-// Why a statement failed.
+/// Why a statement failed.
 pub enum Error derives Eq {
   // A value that must be the only one is there already: the constraint.
   Unique(String)
@@ -510,7 +510,7 @@ fn said(v: json.Value, name: String) -> String {
 
 // ------------------------------------------------------------ connecting
 
-// How a pool is opened: `db.pool(url).max_connections(4).open()`.
+/// How a pool is opened: `db.pool(url).max_connections(4).open()`.
 pub opaque struct Options {
   driver: Driver
   url: Secret[String]
@@ -522,53 +522,53 @@ pub opaque struct Options {
   trust: String
 }
 
-// A pool to open, for the database at `url` (`postgres://user:password@host:5432/name`).
-// The URL holds a password, so it is a `Secret`: `std/config` reads one as a
-// field of that type.
+/// A pool to open, for the database at `url` (`postgres://user:password@host:5432/name`).
+/// The URL holds a password, so it is a `Secret`: `std/config` reads one as a
+/// field of that type.
 pub fn pool(url: Secret[String]) -> Options = pool_with(host(), url)
 
-// A pool to open with a driver that is not the host's: a package's own, for
-// another database (`db.pool_with(mysql.driver(), url)`). What `url` is, is
-// the driver's to read.
+/// A pool to open with a driver that is not the host's: a package's own, for
+/// another database (`db.pool_with(mysql.driver(), url)`). What `url` is, is
+/// the driver's to read.
 pub fn pool_with(driver: Driver, url: Secret[String]) -> Options = Options { driver: driver, url: url, connections: 10, connect_ms: 5000, statement_ms: 30000, rows: 10000, trust: "" }
 
-// A pool for the database at `url`, as `db.pool(url).open()`.
+/// A pool for the database at `url`, as `db.pool(url).open()`.
 pub fn open(url: Secret[String]) -> Result[Pool, Error] with Db = pool(url).open()
 
-// Whether the database at `url` answers, for a readiness check
-// (`@health(ready)`), which has no pool of the program's to ask: it connects,
-// runs `select 1` and closes. Connecting and the statement have 500 ms each,
-// as `db.pool(url).connect_timeout(Duration.ms(500)).statement_timeout(Duration.ms(500)).ping()`.
+/// Whether the database at `url` answers, for a readiness check
+/// (`@health(ready)`), which has no pool of the program's to ask: it connects,
+/// runs `select 1` and closes. Connecting and the statement have 500 ms each,
+/// as `db.pool(url).connect_timeout(Duration.ms(500)).statement_timeout(Duration.ms(500)).ping()`.
 pub fn ping(url: Secret[String]) -> Result[(), Error] with Db = pool(url).connect_timeout(Duration.ms(500)).statement_timeout(Duration.ms(500)).ping()
 
 impl Options {
-  // How many connections the pool may hold at once: 10.
+  /// How many connections the pool may hold at once: 10.
   pub fn max_connections(self, n: Int where n > 0) -> Options
     = Options { driver: self.driver, url: self.url, connections: n, connect_ms: self.connect_ms, statement_ms: self.statement_ms, rows: self.rows, trust: self.trust }
 
-  // How long connecting may take: 5 seconds. At least a millisecond.
+  /// How long connecting may take: 5 seconds. At least a millisecond.
   pub fn connect_timeout(self, d: Duration where d.as_ms() > 0) -> Options
     = Options { driver: self.driver, url: self.url, connections: self.connections, connect_ms: d.as_ms(), statement_ms: self.statement_ms, rows: self.rows, trust: self.trust }
 
-  // How long a statement may take: 30 seconds. There is no statement
-  // without a limit. At least a millisecond.
+  /// How long a statement may take: 30 seconds. There is no statement
+  /// without a limit. At least a millisecond.
   pub fn statement_timeout(self, d: Duration where d.as_ms() > 0) -> Options
     = Options { driver: self.driver, url: self.url, connections: self.connections, connect_ms: self.connect_ms, statement_ms: d.as_ms(), rows: self.rows, trust: self.trust }
 
-  // How many rows a statement may give: 10000. More is an error, not a
-  // program out of memory.
+  /// How many rows a statement may give: 10000. More is an error, not a
+  /// program out of memory.
   pub fn max_rows(self, n: Int where n > 0) -> Options
     = Options { driver: self.driver, url: self.url, connections: self.connections, connect_ms: self.connect_ms, statement_ms: self.statement_ms, rows: n, trust: self.trust }
 
-  // For a connection inside TLS (SPEC §6.1, `sslmode`): trusts the
-  // certificate authorities in `pem` (PEM certificates) instead of the
-  // public ones the runner carries, for a database whose certificate a
-  // private authority issued (a cloud's own, or a test's). Given again, it
-  // trusts those too.
+  /// For a connection inside TLS (SPEC §6.1, `sslmode`): trusts the
+  /// certificate authorities in `pem` (PEM certificates) instead of the
+  /// public ones the runner carries, for a database whose certificate a
+  /// private authority issued (a cloud's own, or a test's). Given again, it
+  /// trusts those too.
   pub fn trust(self, pem: String) -> Options = Options { driver: self.driver, url: self.url, connections: self.connections, connect_ms: self.connect_ms, statement_ms: self.statement_ms, rows: self.rows, trust: self.trust + pem + "\n" }
 
-  // Whether the database answers: one connection, opened, asked `select 1`
-  // and closed, within the options' timeouts.
+  /// Whether the database answers: one connection, opened, asked `select 1`
+  /// and closed, within the options' timeouts.
   pub fn ping(self) -> Result[(), Error] with Db {
     let pool = self.max_connections(1).open()?
     let answered = pool.run(t"select 1")
@@ -579,7 +579,7 @@ impl Options {
     }
   }
 
-  // Opens the pool. It connects once, so a wrong URL or password fails here.
+  /// Opens the pool. It connects once, so a wrong URL or password fails here.
   pub fn open(self) -> Result[Pool, Error] with Db {
     let to = (self.driver.open)(self.url, Settings { max_connections: self.connections, connect_timeout: Duration.ms(self.connect_ms), statement_timeout: Duration.ms(self.statement_ms), max_rows: self.rows, trust: self.trust })?
     Ok(Pool { to: to })
@@ -603,7 +603,7 @@ impl Options {
 // - It keeps to the settings: no more connections, time or rows than they
 //   say.
 
-// What `db.pool(url)`'s options say, for the driver to keep to.
+/// What `db.pool(url)`'s options say, for the driver to keep to.
 pub struct Settings {
   max_connections: Int
   connect_timeout: Duration
@@ -614,14 +614,14 @@ pub struct Settings {
   trust: String
 }
 
-// A driver: how connections to a database are opened.
+/// A driver: how connections to a database are opened.
 pub struct Driver {
   // Opens connections to the database at the URL, connecting once, so that
   // a wrong URL or password fails here.
   open: fn(Secret[String], Settings) -> Result[Connections, Error] with Db
 }
 
-// A driver's connections to one database: what a `Pool` is made of.
+/// A driver's connections to one database: what a `Pool` is made of.
 pub struct Connections {
   // The rows of a statement, as JSON.
   query: fn(Sql) -> Result[String, Error] with Db
@@ -633,7 +633,7 @@ pub struct Connections {
   close: fn() -> Result[(), Error] with Db
 }
 
-// A driver's transaction: what a `Tx` is made of.
+/// A driver's transaction: what a `Tx` is made of.
 pub struct Transaction {
   query: fn(Sql) -> Result[String, Error] with Db
   exec: fn(Sql) -> Result[Int, Error] with Db
@@ -688,31 +688,31 @@ fn host_query(handle: Int, q: Sql) -> Result[String, Error] with Db {
   if got < 0 { Err(failed(db_take(-1 - got))) } else { Ok(db_take(got)) }
 }
 
-// Connections to a database. A statement takes one and gives it back.
+/// Connections to a database. A statement takes one and gives it back.
 pub opaque struct Pool {
   to: Connections
 }
 
-// A transaction: statements that take effect together or not at all.
+/// A transaction: statements that take effect together or not at all.
 pub opaque struct Tx {
   of: Transaction
 }
 
 impl Pool {
-  // The one row of `q`. No row and more than one are errors.
+  /// The one row of `q`. No row and more than one are errors.
   pub fn one[T: json.FromJson](self, q: Sql) -> Result[T, Error] with Db = only(read_rows((self.to.query)(q)?)?)
 
-  // The row of `q`, or `None` if there is none. More than one is an error.
+  /// The row of `q`, or `None` if there is none. More than one is an error.
   pub fn maybe[T: json.FromJson](self, q: Sql) -> Result[Option[T], Error] with Db = at_most_one(read_rows((self.to.query)(q)?)?)
 
-  // The rows of `q`.
+  /// The rows of `q`.
   pub fn rows[T: json.FromJson](self, q: Sql) -> Result[Array[T], Error] with Db = read_rows((self.to.query)(q)?)
 
-  // Runs `q`, and says how many rows it changed.
+  /// Runs `q`, and says how many rows it changed.
   pub fn run(self, q: Sql) -> Result[Int, Error] with Db = (self.to.exec)(q)
 
-  // Runs `body` in a transaction: what it does takes effect if it gives
-  // `Ok`, and none of it if it gives `Err`.
+  /// Runs `body` in a transaction: what it does takes effect if it gives
+  /// `Ok`, and none of it if it gives `Err`.
   pub fn transaction[T, e](self, body: fn(Tx) -> Result[T, Error] with e) -> Result[T, Error] with Db, e {
     let of = (self.to.begin)()?
     match body(Tx { of: of }) {
@@ -727,12 +727,12 @@ impl Pool {
     }
   }
 
-  // Closes the pool's connections. A statement on it afterwards is `Closed`.
+  /// Closes the pool's connections. A statement on it afterwards is `Closed`.
   pub fn close(self) -> Result[(), Error] with Db = (self.to.close)()
 }
 
 impl Tx {
-  // As a pool's, in the transaction.
+  /// As a pool's, in the transaction.
   pub fn one[T: json.FromJson](self, q: Sql) -> Result[T, Error] with Db = only(read_rows((self.of.query)(q)?)?)
 
   pub fn maybe[T: json.FromJson](self, q: Sql) -> Result[Option[T], Error] with Db = at_most_one(read_rows((self.of.query)(q)?)?)
@@ -744,8 +744,8 @@ impl Tx {
 
 // ------------------------------------------------------------ statements
 
-// The driver's rows, a JSON array of objects by column name, as `T`s. It is
-// pure: a test gives it rows as text.
+/// The driver's rows, a JSON array of objects by column name, as `T`s. It is
+/// pure: a test gives it rows as text.
 pub fn read_rows[T: json.FromJson](text: String) -> Result[Array[T], Error] {
   let rows = match json.parse(text) {
     Ok(json.Array(rows)) => rows

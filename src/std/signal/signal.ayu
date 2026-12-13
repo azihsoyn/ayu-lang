@@ -1,21 +1,21 @@
-// std/signal: signals a program takes itself (SPEC §8.2).
-//
-//   import "std/signal"
-//
-//   let hups = signal.listen([signal.Hup])?
-//   loop {
-//     let _ = hups.next()?          // waits for SIGHUP; Err("cancelled") on shutdown
-//     reload()
-//   }
-//
-//   signal.cancel_on_stop()          // ^C cancels every task, which then clean up
-//   let t = spawn work()
-//   t.join()?
-//
-// A program that says nothing stops at the first ^C. One that takes a
-// signal gets it from `next()` instead; if it comes again before `next()`
-// took the last one, the program stops at once, so ^C always gets through.
-// A recording keeps each signal `next()` took, and a replay gives it back.
+/// std/signal: signals a program takes itself (SPEC §8.2).
+///
+///   import "std/signal"
+///
+///   let hups = signal.listen([signal.Hup])?
+///   loop {
+///     let _ = hups.next()?          // waits for SIGHUP; Err("cancelled") on shutdown
+///     reload()
+///   }
+///
+///   signal.cancel_on_stop()          // ^C cancels every task, which then clean up
+///   let t = spawn work()
+///   t.join()?
+///
+/// A program that says nothing stops at the first ^C. One that takes a
+/// signal gets it from `next()` instead; if it comes again before `next()`
+/// took the last one, the program stops at once, so ^C always gets through.
+/// A recording keeps each signal `next()` took, and a replay gives it back.
 
 pub enum Signal derives Eq {
   Hup
@@ -40,13 +40,13 @@ impl Show for Signal {
   }
 }
 
-// The signals `listen` took, waiting until `next()` takes them.
+/// The signals `listen` took, waiting until `next()` takes them.
 pub opaque struct Signals {
   id: Int
 }
 
-// Takes the signals in `list` from now on: they no longer do what they do
-// by default, but wait for `next()`.
+/// Takes the signals in `list` from now on: they no longer do what they do
+/// by default, but wait for `next()`.
 pub fn listen(list: Array[Signal]) -> Result[Signals, String] with Signal {
   if list.len() == 0 {
     return Err("signal.listen: no signal to take; name one, as signal.listen([signal.Hup])")
@@ -56,18 +56,18 @@ pub fn listen(list: Array[Signal]) -> Result[Signals, String] with Signal {
   Ok(Signals { id: signal_listen(mask) })
 }
 
-// From the first SIGINT, SIGTERM, SIGHUP or SIGQUIT that is not taken, every
-// task is cancelled instead of the program stopping at once: its waits give
-// `Err("cancelled")`, and it ends with 128 + the signal's number. It
-// cancels tasks, as the end of a grace period does: run the work in one
-// (`let t = spawn work()`, then `t.join()`); `main`'s own waits go on.
+/// From the first SIGINT, SIGTERM, SIGHUP or SIGQUIT that is not taken, every
+/// task is cancelled instead of the program stopping at once: its waits give
+/// `Err("cancelled")`, and it ends with 128 + the signal's number. It
+/// cancels tasks, as the end of a grace period does: run the work in one
+/// (`let t = spawn work()`, then `t.join()`); `main`'s own waits go on.
 pub fn cancel_on_stop() with Signal {
   let _ = signal_cancel_on_stop(0)
 }
 
 impl Signals {
-  // The next signal, the oldest first; `Err("cancelled")` when the task is
-  // cancelled.
+  /// The next signal, the oldest first; `Err("cancelled")` when the task is
+  /// cancelled.
   pub fn next(self) -> Result[Signal, String] with Signal {
     let n = signal_next(self.id)
     if n == -1 {
@@ -79,7 +79,7 @@ impl Signals {
     }
   }
 
-  // Gives its signals back to what they do by default.
+  /// Gives its signals back to what they do by default.
   pub fn close(self) with Signal {
     let _ = signal_close(self.id)
   }

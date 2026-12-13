@@ -1,5 +1,5 @@
-// Double-double numbers (hi + lo, about 106 bits) scale a Float by a power of
-// ten with no rounding that could change a printed digit.
+/// Double-double numbers (hi + lo, about 106 bits) scale a Float by a power of
+/// ten with no rounding that could change a printed digit.
 struct DoubleDouble { hi: Float, lo: Float }
 
 // a * b exactly, as hi + lo (Dekker's product with Veltkamp's split).

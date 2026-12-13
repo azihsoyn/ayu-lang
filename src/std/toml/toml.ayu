@@ -1,25 +1,25 @@
-// std/toml: reading TOML (SPEC §13.6).
-//
-//   import "std/toml"
-//
-//   let settings: Settings = toml.read(text)?      // the type says what to read
-//   let v: json.Value = toml.parse(text)?          // or the value, as it is
-//
-// TOML is read as the value `std/json` reads JSON as: a table is an object,
-// with its keys in the order they were written, and an array is an array. A
-// type is read from it as from JSON, so `derives FromJson` is what reads a
-// type from TOML too, and an error says where the value did not fit
-// (`db.pool: expected an Int`).
-//
-// It is TOML 1.1: an inline table may be written on several lines, with
-// comments and a comma after its last key; `\e` and `\xHH` are escapes; and
-// a time may leave out its seconds. A date or a time is read as the text it
-// is written as (`1979-05-27T07:32:00Z`), with `:00` where the seconds
-// were left out: a `String` field takes it, and a `Time` one an offset
-// date and time written with a `T`.
-//
-// Text that is not TOML is reported with its line and column, and not with
-// what is written there: settings may hold a secret.
+/// std/toml: reading TOML (SPEC §13.6).
+///
+///   import "std/toml"
+///
+///   let settings: Settings = toml.read(text)?      // the type says what to read
+///   let v: json.Value = toml.parse(text)?          // or the value, as it is
+///
+/// TOML is read as the value `std/json` reads JSON as: a table is an object,
+/// with its keys in the order they were written, and an array is an array. A
+/// type is read from it as from JSON, so `derives FromJson` is what reads a
+/// type from TOML too, and an error says where the value did not fit
+/// (`db.pool: expected an Int`).
+///
+/// It is TOML 1.1: an inline table may be written on several lines, with
+/// comments and a comma after its last key; `\e` and `\xHH` are escapes; and
+/// a time may leave out its seconds. A date or a time is read as the text it
+/// is written as (`1979-05-27T07:32:00Z`), with `:00` where the seconds
+/// were left out: a `String` field takes it, and a `Time` one an offset
+/// date and time written with a `T`.
+///
+/// Text that is not TOML is reported with its line and column, and not with
+/// what is written there: settings may hold a secret.
 
 import "std/json"
 
@@ -27,19 +27,19 @@ import "std/json"
 // names (`a.b.c`) being a table in a table.
 fn max_depth() -> Int = 200
 
-// Reads TOML text as a `T`.
+/// Reads TOML text as a `T`.
 pub fn read[T: json.FromJson](source: String) -> Result[T, json.Error] {
   let v = parse(source)?
   json.from(v)
 }
 
-// `x` as TOML, which `read` reads back as `x`. A struct is a table: its
-// fields that are values first (`key = value`), then each field that is a
-// struct under its header (`[database]`), and each list of structs as an
-// array of tables (`[[authors]]`). TOML is a table at the top and has no
-// null, so it is an error for a value that is not a struct, and for a
-// `None` in a list; a field that is `None` is left out, which reads back as
-// `None`.
+/// `x` as TOML, which `read` reads back as `x`. A struct is a table: its
+/// fields that are values first (`key = value`), then each field that is a
+/// struct under its header (`[database]`), and each list of structs as an
+/// array of tables (`[[authors]]`). TOML is a table at the top and has no
+/// null, so it is an error for a value that is not a struct, and for a
+/// `None` in a list; a field that is `None` is left out, which reads back as
+/// `None`.
 pub fn write[T: json.ToJson](x: T) -> Result[String, json.Error] = match x.to_json() {
   json.Object(fields) => Ok(table_text(fields, Nil, "", [])?.join(""))
   _ => Err(json.Error { path: "", message: "TOML is a table at the top: a struct is written, and this is not one", found: None })
@@ -162,7 +162,7 @@ fn quoted_text(s: String) -> String {
   out.push(34).decode_utf8().unwrap_or("\"\"")
 }
 
-// Reads TOML text as a `json.Value`: the object its top table is.
+/// Reads TOML text as a `json.Value`: the object its top table is.
 pub fn parse(source: String) -> Result[json.Value, json.Error] {
   let b = source.to_bytes()
   var doc = no_table()

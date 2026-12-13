@@ -1,39 +1,39 @@
-// std/auth: JSON Web Tokens signed with RS256 or ES256 (RFC 7519, RFC 7515,
-// RFC 7518), checked, made with RS256, and the keys that check them (JWKS,
-// RFC 7517; SPEC §13.6).
-//
-//   import "std/auth"
-//
-//   let keys = auth.fetch_keys("https://example.com/.well-known/jwks.json")?
-//   let rules = auth.rules(issuer: "https://example.com", audience: "my-app")
-//   let claims: Claims = auth.verify(token, keys, rules)?
-//
-// A token is three parts in base64url: a header, the claims, and the
-// signature of the first two. `verify` checks, in this order, and stops at
-// the first that fails:
-//
-// - **the header**: `alg` is `RS256` or `ES256`, and nothing else is.
-//   `none`, and `HS256` with the public key as its secret (the confusion of
-//   algorithms that let tokens be forged where a library took the header's
-//   word), are errors. A header with `crit` is one too, as RFC 7515 §4.1.11 asks of a
-//   reader that knows no extension;
-// - **the key**: the one whose `kid` the header names; with no `kid`, the
-//   only key there is. Its type decides the algorithm: an RSA key checks
-//   RS256 and an EC P-256 key ES256, and a header that names the other is
-//   an error, so the header never chooses how its own signature is checked;
-// - **the signature**, with that key (std/rsa, or ECDSA over P-256 with
-//   SHA-256, the signature `r` and `s` of 32 bytes each as JWS writes it);
-// - **the times**: `exp` is required and in the future; `nbf` and `iat`, if
-//   there, are not; each with `leeway` for clocks that differ;
-// - **who it is from and for**: `iss` is the rules' issuer, and `aud` (one
-//   name or a list) holds its audience;
-// - **the claims**, read as the program's type `C` (std/json).
-//
-// The JSON of the header and the claims is read strictly: a name twice is an
-// error, so two readers cannot take two values of one claim.
-//
-// An error says what is wrong, never what the token holds: the token is a
-// credential, and its claims may be personal data.
+/// std/auth: JSON Web Tokens signed with RS256 or ES256 (RFC 7519, RFC 7515,
+/// RFC 7518), checked, made with RS256, and the keys that check them (JWKS,
+/// RFC 7517; SPEC §13.6).
+///
+///   import "std/auth"
+///
+///   let keys = auth.fetch_keys("https://example.com/.well-known/jwks.json")?
+///   let rules = auth.rules(issuer: "https://example.com", audience: "my-app")
+///   let claims: Claims = auth.verify(token, keys, rules)?
+///
+/// A token is three parts in base64url: a header, the claims, and the
+/// signature of the first two. `verify` checks, in this order, and stops at
+/// the first that fails:
+///
+/// - **the header**: `alg` is `RS256` or `ES256`, and nothing else is.
+///   `none`, and `HS256` with the public key as its secret (the confusion of
+///   algorithms that let tokens be forged where a library took the header's
+///   word), are errors. A header with `crit` is one too, as RFC 7515 §4.1.11 asks of a
+///   reader that knows no extension;
+/// - **the key**: the one whose `kid` the header names; with no `kid`, the
+///   only key there is. Its type decides the algorithm: an RSA key checks
+///   RS256 and an EC P-256 key ES256, and a header that names the other is
+///   an error, so the header never chooses how its own signature is checked;
+/// - **the signature**, with that key (std/rsa, or ECDSA over P-256 with
+///   SHA-256, the signature `r` and `s` of 32 bytes each as JWS writes it);
+/// - **the times**: `exp` is required and in the future; `nbf` and `iat`, if
+///   there, are not; each with `leeway` for clocks that differ;
+/// - **who it is from and for**: `iss` is the rules' issuer, and `aud` (one
+///   name or a list) holds its audience;
+/// - **the claims**, read as the program's type `C` (std/json).
+///
+/// The JSON of the header and the claims is read strictly: a name twice is an
+/// error, so two readers cannot take two values of one claim.
+///
+/// An error says what is wrong, never what the token holds: the token is a
+/// credential, and its claims may be personal data.
 
 import "std/base64"
 import "std/der"
@@ -41,14 +41,14 @@ import "std/http"
 import "std/json"
 import "std/rsa"
 
-// Why a token was not taken, or keys not read.
+/// Why a token was not taken, or keys not read.
 pub struct Error derives Eq {
   kind: Kind
   message: String
 }
 
-// What was wrong, for a program that answers each differently (an expired
-// token asks the client to sign in again; a bad signature does not).
+/// What was wrong, for a program that answers each differently (an expired
+/// token asks the client to sign in again; a bad signature does not).
 pub enum Kind derives Eq, Show {
   // Not three parts of base64url, or a part that is not JSON.
   Malformed
@@ -79,7 +79,7 @@ impl Show for Error {
 
 fn fail[T](kind: Kind, message: String) -> Result[T, Error] = Err(Error { kind: kind, message: message })
 
-// What a token must say: who issued it, and whom it is for.
+/// What a token must say: who issued it, and whom it is for.
 pub struct Rules derives Eq, Show {
   issuer: String
   audience: String
@@ -87,7 +87,7 @@ pub struct Rules derives Eq, Show {
   leeway: Duration
 }
 
-// Rules with a leeway of a minute.
+/// Rules with a leeway of a minute.
 pub fn rules(*, issuer: String, audience: String) -> Rules =
   Rules { issuer: issuer, audience: audience, leeway: Duration.s(60) }
 
@@ -106,7 +106,7 @@ fn algorithm(key: Key) -> String = match key {
   P256(_) => "ES256"
 }
 
-// Public keys by their ids (`kid`), and until when they may be kept.
+/// Public keys by their ids (`kid`), and until when they may be kept.
 pub opaque struct Keys derives Eq {
   keys: Array[(String, Key)]
   // From the answer's `Cache-Control: max-age`, when it was fetched.
@@ -114,17 +114,17 @@ pub opaque struct Keys derives Eq {
 }
 
 impl Keys {
-  // How many keys there are.
+  /// How many keys there are.
   pub fn len(self) -> Int = self.keys.len()
 
-  // Whether they may still be used at `now`: until the time their answer's
-  // `max-age` gave, or always, for keys that were not fetched.
+  /// Whether they may still be used at `now`: until the time their answer's
+  /// `max-age` gave, or always, for keys that were not fetched.
   pub fn fresh(self, now: Time) -> Bool = match self.expires {
     Some(t) => now.as_unix_ns() < t.as_unix_ns()
     None => true
   }
 
-  // The key with `kid`; with no `kid`, the only key.
+  /// The key with `kid`; with no `kid`, the only key.
   fn find(self, kid: Option[String]) -> Option[Key] = match kid {
     Some(id) => {
       for (k, key) in self.keys {
@@ -138,11 +138,11 @@ impl Keys {
   }
 }
 
-// One RSA key, with its id (or "" for a token with no `kid`).
+/// One RSA key, with its id (or "" for a token with no `kid`).
 pub fn key(kid: String, key: rsa.PublicKey) -> Keys = Keys { keys: [(kid, Rsa(key))], expires: None }
 
-// One EC P-256 key for ES256, with its id (or ""), from PEM: a `PUBLIC
-// KEY` (SubjectPublicKeyInfo), as `openssl ec -pubout` writes it.
+/// One EC P-256 key for ES256, with its id (or ""), from PEM: a `PUBLIC
+/// KEY` (SubjectPublicKeyInfo), as `openssl ec -pubout` writes it.
 pub fn ec_key(kid: String, pem: String) -> Result[Keys, Error] {
   let blocks = der.pem(pem).map_err(fn(e: der.Error) -> Error { Error { kind: Keys, message: "an EC key that is not PEM: ${e}" } })?
   if blocks.len() != 1 || blocks.at(0).label != "PUBLIC KEY" {
@@ -177,8 +177,8 @@ fn p256_jwk(x: String, y: String) -> Result[Key, Error] {
 }
 
 impl Keys {
-  // These keys, to be fetched again after `t` (for keys a program fetches
-  // in its own way, for `with_keys_from`).
+  /// These keys, to be fetched again after `t` (for keys a program fetches
+  /// in its own way, for `with_keys_from`).
   pub fn until(self, t: Time) -> Keys = Keys { keys: self.keys, expires: Some(t) }
 }
 
@@ -200,11 +200,11 @@ struct Jwks derives Json {
   keys: Array[Jwk]
 }
 
-// The keys of a JWK Set (RFC 7517 §5), as an issuer publishes them at its
-// `jwks_uri`: RSA keys for RS256 and EC keys of P-256 for ES256. Keys of
-// another type (`OKP`) or curve, for encryption, or for another algorithm
-// are passed over; a key of these that does not read is an error, as is a
-// set with no key to use.
+/// The keys of a JWK Set (RFC 7517 §5), as an issuer publishes them at its
+/// `jwks_uri`: RSA keys for RS256 and EC keys of P-256 for ES256. Keys of
+/// another type (`OKP`) or curve, for encryption, or for another algorithm
+/// are passed over; a key of these that does not read is an error, as is a
+/// set with no key to use.
 pub fn jwks(text: String) -> Result[Keys, Error] {
   let set: Jwks = json.read(text).map_err(fn(e: json.Error) -> Error { Error { kind: Keys, message: "a JWK Set that is not one: ${e}" } })?
   var out: Array[(String, Key)] = []
@@ -233,9 +233,9 @@ pub fn jwks(text: String) -> Result[Keys, Error] {
   Ok(Keys { keys: out, expires: None })
 }
 
-// The keys of an object of ids and certificates in PEM, as Google publishes
-// them for Firebase's ID tokens and session cookies. The certificates are
-// read for their keys; they are not checked.
+/// The keys of an object of ids and certificates in PEM, as Google publishes
+/// them for Firebase's ID tokens and session cookies. The certificates are
+/// read for their keys; they are not checked.
 pub fn certificates(text: String) -> Result[Keys, Error] {
   let fields = match json.parse(text) {
     Ok(json.Object(fields)) => fields
@@ -256,11 +256,11 @@ pub fn certificates(text: String) -> Result[Keys, Error] {
   Ok(Keys { keys: out, expires: None })
 }
 
-// The keys at `url`, a JWK Set or an object of certificates, fetched now.
-// They are fresh for the `max-age` of the answer's `Cache-Control`, and
-// for no time if it has none: fetch them again when `keys.fresh(now)` is
-// false. Only over https: whoever could change the keys on their way could
-// sign any token. Keys from elsewhere come through `with_keys_from`.
+/// The keys at `url`, a JWK Set or an object of certificates, fetched now.
+/// They are fresh for the `max-age` of the answer's `Cache-Control`, and
+/// for no time if it has none: fetch them again when `keys.fresh(now)` is
+/// false. Only over https: whoever could change the keys on their way could
+/// sign any token. Keys from elsewhere come through `with_keys_from`.
 pub fn fetch_keys(url: String) -> Result[Keys, Error] with Net, Clock {
   if !url.to_lower().starts_with("https://") {
     return fail(Keys, "the keys are fetched only over https, as whoever could change them on their way could sign any token")
@@ -310,9 +310,9 @@ test "max-age is read, and kept to a day" {
 
 // ------------------------------------------------------------ holding keys
 
-// Keys held for a server's requests, and fetched again when they are stale:
-// see `with_keys`. A value to pass to the handlers; each asks the task that
-// holds the keys for them.
+/// Keys held for a server's requests, and fetched again when they are stale:
+/// see `with_keys`. A value to pass to the handlers; each asks the task that
+/// holds the keys for them.
 pub opaque struct KeyCache {
   asks: Chan[Ask]
 }
@@ -326,7 +326,7 @@ enum Ask {
 }
 
 impl KeyCache {
-  // The keys, fresh.
+  /// The keys, fresh.
   pub fn keys(self) -> Result[Keys, Error] with Spawn = self.ask(fn(reply: Chan[Result[Keys, Error]]) -> Ask { Get(reply) })
 
   fn ask(self, make: fn(Chan[Result[Keys, Error]]) -> Ask) -> Result[Keys, Error] with Spawn {
@@ -341,10 +341,10 @@ impl KeyCache {
     }
   }
 
-  // As `auth.verify`, with these keys. A token whose `kid` is not among
-  // them has the keys fetched again (at most once a minute, so tokens with
-  // made-up ids do not make each request fetch), as an issuer that starts
-  // signing with a new key publishes it first.
+  /// As `auth.verify`, with these keys. A token whose `kid` is not among
+  /// them has the keys fetched again (at most once a minute, so tokens with
+  /// made-up ids do not make each request fetch), as an issuer that starts
+  /// signing with a new key publishes it first.
   pub fn verify[C: json.FromJson](self, token: String, rules: Rules) -> Result[C, Error] with Clock, Spawn {
     let keys = self.keys()?
     let first: Result[C, Error] = verify(token, keys, rules)
@@ -360,21 +360,21 @@ impl KeyCache {
   }
 }
 
-// Runs `body` with the keys at `url` held: fetched when first asked for,
-// and again once their `max-age` has passed. A server's `main` starts with
-// it, and its handlers check tokens with `cache.verify(token, rules)`:
-//
-//   auth.with_keys(url, fn(cache: auth.KeyCache) -> Result[(), String] with Net, Spawn, Clock {
-//     http.serve(8080, fn(req: http.Request) -> http.Response with Spawn, Clock { ... })
-//   })
-//
-// A fetch that fails is the error of each request that asks for ten
-// seconds, then the next request fetches again: keys that are stale are
-// not used, and a failing issuer is not asked on every request.
+/// Runs `body` with the keys at `url` held: fetched when first asked for,
+/// and again once their `max-age` has passed. A server's `main` starts with
+/// it, and its handlers check tokens with `cache.verify(token, rules)`:
+///
+///   auth.with_keys(url, fn(cache: auth.KeyCache) -> Result[(), String] with Net, Spawn, Clock {
+///     http.serve(8080, fn(req: http.Request) -> http.Response with Spawn, Clock { ... })
+///   })
+///
+/// A fetch that fails is the error of each request that asks for ten
+/// seconds, then the next request fetches again: keys that are stale are
+/// not used, and a failing issuer is not asked on every request.
 pub fn with_keys[T, e](url: String, body: fn(KeyCache) -> T with e) -> T with Net, Clock, Spawn, e =
   with_keys_from(fn() -> Result[Keys, Error] with Net, Clock { fetch_keys(url) }, body)
 
-// As `with_keys`, with the keys from `fetch` (a file, a test's keys).
+/// As `with_keys`, with the keys from `fetch` (a file, a test's keys).
 pub fn with_keys_from[T, e, f](fetch: fn() -> Result[Keys, Error] with f, body: fn(KeyCache) -> T with e) -> T with Clock, Spawn, e, f {
   let asks = chan(0)
   let holder = spawn hold(asks, fetch)
@@ -424,12 +424,12 @@ fn hold[f](asks: Chan[Ask], fetch: fn() -> Result[Keys, Error] with f) with Cloc
 
 // -------------------------------------------------------------- checking
 
-// The claims of `token`, checked against `keys` and `rules` at the time it
-// is now (see the top of this file for what is checked).
+/// The claims of `token`, checked against `keys` and `rules` at the time it
+/// is now (see the top of this file for what is checked).
 pub fn verify[C: json.FromJson](token: String, keys: Keys, rules: Rules) -> Result[C, Error] with Clock =
   verify_at(token, keys, rules, Time.now())
 
-// As `verify`, at the time `now`.
+/// As `verify`, at the time `now`.
 pub fn verify_at[C: json.FromJson](token: String, keys: Keys, rules: Rules, now: Time) -> Result[C, Error] {
   let parts = token.split(".")
   if parts.len() != 3 {
@@ -531,9 +531,9 @@ fn time(fields: Array[(String, json.Value)], name: String) -> Result[Option[Int]
 
 // ---------------------------------------------------------------- signing
 
-// A token of `claims`, signed with `key` (RS256), its header naming `kid`
-// if there is one. The claims are the caller's: `exp`, `iat`, `iss` and
-// `aud` are written as they are given.
+/// A token of `claims`, signed with `key` (RS256), its header naming `kid`
+/// if there is one. The claims are the caller's: `exp`, `iat`, `iss` and
+/// `aud` are written as they are given.
 pub fn sign[C: json.ToJson](claims: C, key: rsa.PrivateKey, kid: Option[String]) -> Result[String, Error] {
   let header = match kid {
     Some(k) => json.Object([("alg", json.String("RS256")), ("typ", json.String("JWT")), ("kid", json.String(k))])

@@ -135,7 +135,7 @@ pub fn cli_page() -> Page {
             .unwrap_or(0);
         let text: Vec<&str> = lines.iter().map(|l| &l[indent.min(l.len())..]).collect();
         out += &format!("## ayu {name}\n\n");
-        out += &format!("```\n{}\n```\n\n", text.join("\n"));
+        out += &format!("```text\n{}\n```\n\n", text.join("\n"));
     }
     let rest = after.join("\n");
     if !rest.trim().is_empty() {
@@ -302,14 +302,29 @@ fn entry(out: &mut String, undocumented: &mut Vec<String>, item: &str, v: &Value
 fn prose(doc: &str) -> String {
     let mut out = String::new();
     let mut in_code = false;
+    // Inside a fence written in the comment: its lines are copied as they
+    // are, info string and all (```ayu run, then ```output).
+    let mut fenced = false;
     // Blank lines, held until the next line says whether they are in code.
     let mut blank = 0;
     for line in doc.lines() {
+        if fenced || line.starts_with("```") {
+            if line.starts_with("```") {
+                fenced = !fenced && line.len() > 3;
+            }
+            out += &"\n".repeat(std::mem::take(&mut blank));
+            out += line;
+            out += "\n";
+            continue;
+        }
         if line.trim().is_empty() {
             blank += 1;
             continue;
         }
-        let indented = line.starts_with("  ");
+        // An indented line right after prose (no blank line between) goes on
+        // with it, like a list item's second line; code starts after a blank.
+        let continues = !in_code && blank == 0 && !out.is_empty() && !out.ends_with("```\n");
+        let indented = line.starts_with("  ") && !continues;
         if in_code && !indented {
             out += "```\n";
             in_code = false;
@@ -317,10 +332,19 @@ fn prose(doc: &str) -> String {
         out += &"\n".repeat(blank);
         blank = 0;
         if indented && !in_code {
-            out += "```ayu\n";
+            // An indented example is an excerpt: tests/docs.rs lexes it. A
+            // whole program goes in a fence, ```ayu or ```ayu run, and is
+            // compiled or run.
+            out += "```ayu fragment\n";
             in_code = true;
         }
-        out += if in_code { &line[2..] } else { line };
+        out += if in_code {
+            &line[2..]
+        } else if continues {
+            line.trim_start()
+        } else {
+            line
+        };
         out += "\n";
     }
     if in_code {
@@ -339,8 +363,9 @@ fn tidy(out: &str) -> String {
     text
 }
 
+/// A declaration, without its body: tests/docs.rs lexes it.
 fn code(text: &str) -> String {
-    format!("```ayu\n{text}\n```\n\n")
+    format!("```ayu fragment\n{text}\n```\n\n")
 }
 
 fn ticked(words: &[&str]) -> String {
@@ -370,8 +395,29 @@ mod tests {
     fn indented_lines_are_code() {
         assert_eq!(
             prose("Reads it:\n\n  let x = f()\n  g(x)\n\nThen more."),
-            "Reads it:\n\n```ayu\nlet x = f()\ng(x)\n```\n\nThen more.\n"
+            "Reads it:\n\n```ayu fragment\nlet x = f()\ng(x)\n```\n\nThen more.\n"
         );
-        assert_eq!(prose("End:\n  f()"), "End:\n```ayu\nf()\n```\n");
+        assert_eq!(
+            prose("End:\n\n  f()"),
+            "End:\n\n```ayu fragment\nf()\n```\n"
+        );
+    }
+
+    #[test]
+    fn a_list_item_goes_on() {
+        assert_eq!(
+            prose("- one, and\n  more of it;\n- two"),
+            "- one, and\nmore of it;\n- two\n"
+        );
+    }
+
+    #[test]
+    fn fences_are_kept() {
+        let doc =
+            "A program:\n\n```ayu run\nfn main() {\n\n  print(1)\n}\n```\n```output\n1\n```\nDone.";
+        assert_eq!(
+            prose(doc),
+            "A program:\n\n```ayu run\nfn main() {\n\n  print(1)\n}\n```\n```output\n1\n```\nDone.\n"
+        );
     }
 }

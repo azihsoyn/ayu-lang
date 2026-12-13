@@ -188,19 +188,21 @@ fn texts(e: Element, out: Array[String]) -> Array[String] {
 
 /// A path to elements, in the part of XPath that Python's ElementTree reads:
 ///
-///   item          the elements it holds named `item`, in any namespace
-///   {uri}item     ... in the namespace `uri`; `{}item` in none, `{uri}*` any name in it
-///   *             every element it holds
-///   .             the element itself
-///   ..            the element around it (none above where `query` began)
-///   a/b           each `b` in each `a`
-///   .//b          each `b` anywhere under it; `a//b` anywhere under each `a`
-///   b[@id]        ... with the attribute `id` (in no namespace; `@{uri}id` in one)
-///   b[@id='3']    ... whose `id` is "3"; `!=` for one that is not, `"3"` as well as `'3'`
-///   b[c]          ... holding a `c`
-///   b[c='x']      ... holding a `c` whose text is "x" (`!=` for not)
-///   b[.='x']      ... whose text is "x" (`!=` for not)
-///   b[2]          ... the second `b` in each element (counted from 1); `[last()]`, `[last()-1]`
+/// ```text
+/// item          the elements it holds named `item`, in any namespace
+/// {uri}item     ... in the namespace `uri`; `{}item` in none, `{uri}*` any name in it
+/// *             every element it holds
+/// .             the element itself
+/// ..            the element around it (none above where `query` began)
+/// a/b           each `b` in each `a`
+/// .//b          each `b` anywhere under it; `a//b` anywhere under each `a`
+/// b[@id]        ... with the attribute `id` (in no namespace; `@{uri}id` in one)
+/// b[@id='3']    ... whose `id` is "3"; `!=` for one that is not, `"3"` as well as `'3'`
+/// b[c]          ... holding a `c`
+/// b[c='x']      ... holding a `c` whose text is "x" (`!=` for not)
+/// b[.='x']      ... whose text is "x" (`!=` for not)
+/// b[2]          ... the second `b` in each element (counted from 1); `[last()]`, `[last()-1]`
+/// ```
 ///
 /// A path starts at the element `query` is called on, so one that begins
 /// with `/` is an error: `.//b` is `b` anywhere. A text compared with is all

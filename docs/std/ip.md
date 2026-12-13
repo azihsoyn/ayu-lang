@@ -4,7 +4,7 @@
 
 std/ip: IP addresses and ranges of them, as values (SPEC §13.6).
 
-```ayu
+```ayu fragment
 import "std/ip"
 
 let a = ip.parse("203.0.113.7")?           // an ip.Addr, IPv4 or IPv6
@@ -39,7 +39,7 @@ its text. So are a `Prefix` and a `Set`'s items.
 
 ### Addr
 
-```ayu
+```ayu fragment
 pub opaque struct Addr derives Eq, Hash
 ```
 
@@ -48,7 +48,7 @@ An address: 128 bits, the first 64 in `hi`. An IPv4 address is held as
 
 ### Prefix
 
-```ayu
+```ayu fragment
 pub opaque struct Prefix derives Eq, Hash
 ```
 
@@ -57,7 +57,7 @@ A range of addresses: an address whose bits after the first `bits` are
 
 ### Set
 
-```ayu
+```ayu fragment
 pub opaque struct Set derives Eq
 ```
 
@@ -65,7 +65,7 @@ Ranges and addresses, as a list of those a program allows or refuses.
 
 ### Error
 
-```ayu
+```ayu fragment
 pub struct Error derives Eq {
   message: String
 }
@@ -90,7 +90,7 @@ Why text is not an address or a range.
 
 ### parse
 
-```ayu
+```ayu fragment
 fn ip.parse(text: String) -> Result[ip.Addr, ip.Error]
 ```
 
@@ -98,7 +98,7 @@ The address `text` is, or why it is not one.
 
 ### prefix
 
-```ayu
+```ayu fragment
 fn ip.prefix(text: String) -> Result[ip.Prefix, ip.Error]
 ```
 
@@ -109,7 +109,7 @@ the wrong length, and either is a list that does not say what was meant.
 
 ### set
 
-```ayu
+```ayu fragment
 fn ip.set(items: Array[String]) -> Result[ip.Set, ip.Error]
 ```
 
@@ -118,7 +118,7 @@ the first that is neither, with its place in the list.
 
 ### Addr.is_v4
 
-```ayu
+```ayu fragment
 fn ip.Addr.is_v4(self: ip.Addr) -> Bool
 ```
 
@@ -126,7 +126,7 @@ Whether it is IPv4 (`::ffff:a.b.c.d` included).
 
 ### Addr.as_prefix
 
-```ayu
+```ayu fragment
 fn ip.Addr.as_prefix(self: ip.Addr) -> ip.Prefix
 ```
 
@@ -134,7 +134,7 @@ The range of it alone: `/32` or `/128`.
 
 ### Addr.is_loopback
 
-```ayu
+```ayu fragment
 fn ip.Addr.is_loopback(self: ip.Addr) -> Bool
 ```
 
@@ -142,7 +142,7 @@ fn ip.Addr.is_loopback(self: ip.Addr) -> Bool
 
 ### Addr.is_private
 
-```ayu
+```ayu fragment
 fn ip.Addr.is_private(self: ip.Addr) -> Bool
 ```
 
@@ -151,7 +151,7 @@ Addresses for a network of one's own: `10.0.0.0/8`, `172.16.0.0/12`,
 
 ### Addr.is_link_local
 
-```ayu
+```ayu fragment
 fn ip.Addr.is_link_local(self: ip.Addr) -> Bool
 ```
 
@@ -159,7 +159,7 @@ fn ip.Addr.is_link_local(self: ip.Addr) -> Bool
 
 ### Addr.is_unspecified
 
-```ayu
+```ayu fragment
 fn ip.Addr.is_unspecified(self: ip.Addr) -> Bool
 ```
 
@@ -167,7 +167,7 @@ fn ip.Addr.is_unspecified(self: ip.Addr) -> Bool
 
 ### Prefix.addr
 
-```ayu
+```ayu fragment
 fn ip.Prefix.addr(self: ip.Prefix) -> ip.Addr
 ```
 
@@ -175,7 +175,7 @@ Its first address.
 
 ### Prefix.bits
 
-```ayu
+```ayu fragment
 fn ip.Prefix.bits(self: ip.Prefix) -> Int
 ```
 
@@ -184,7 +184,7 @@ How many of the first bits are the range's: 0 to 32 for IPv4, 0 to
 
 ### Prefix.full_bits
 
-```ayu
+```ayu fragment
 fn ip.Prefix.full_bits(self: ip.Prefix) -> Int
 ```
 
@@ -192,7 +192,7 @@ Of the 128 bits that an IPv4 address is held in.
 
 ### Prefix.contains
 
-```ayu
+```ayu fragment
 fn ip.Prefix.contains(self: ip.Prefix, a: ip.Addr) -> Bool
 ```
 
@@ -201,7 +201,7 @@ IPv6 range no IPv4 one (`::ffff:0:0/96` written as IPv6 is IPv4).
 
 ### Set.contains
 
-```ayu
+```ayu fragment
 fn ip.Set.contains(self: ip.Set, a: ip.Addr) -> Bool
 ```
 
@@ -209,7 +209,7 @@ Whether `a` is in one of its ranges.
 
 ### Set.prefixes
 
-```ayu
+```ayu fragment
 fn ip.Set.prefixes(self: ip.Set) -> Array[ip.Prefix]
 ```
 

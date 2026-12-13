@@ -5,7 +5,7 @@
 std/zip: the files of a zip archive, read and written (PKWARE's
 APPNOTE; SPEC §13.6).
 
-```ayu
+```ayu fragment
 import "std/zip"
 
 zip.read(data, limit: 104857600)                  // Result[Array[zip.File], zip.Error]
@@ -48,7 +48,7 @@ it holds: a name in an upload is someone's text.
 
 ### File
 
-```ayu
+```ayu fragment
 pub struct File derives Eq {
   name: String
   bytes: Bytes
@@ -60,7 +60,7 @@ what it holds.
 
 ### Error
 
-```ayu
+```ayu fragment
 pub enum Error derives Eq {
   // It is not a zip: there is no end of a zip's directory at its end.
   NotZip
@@ -78,7 +78,7 @@ Why bytes are not read as a zip, or files are not written as one.
 
 ### Writer
 
-```ayu
+```ayu fragment
 pub opaque struct Writer
 ```
 
@@ -106,7 +106,7 @@ written: past 4 GiB, or of 65,535 files, is `Refused`.
 
 ### read
 
-```ayu
+```ayu fragment
 fn zip.read(data: Bytes, *, limit: Int) -> Result[Array[zip.File], zip.Error] requires limit >= 0
 ```
 
@@ -117,7 +117,7 @@ The files of the zip `data`, in the order of its directory: at most
 
 ### write
 
-```ayu
+```ayu fragment
 fn zip.write(files: Array[(String, Bytes)]) -> Result[Bytes, zip.Error]
 ```
 
@@ -127,13 +127,13 @@ is there by the files in it.
 
 ### writer
 
-```ayu
+```ayu fragment
 fn zip.writer() -> zip.Writer
 ```
 
 ### Writer.file
 
-```ayu
+```ayu fragment
 fn zip.Writer.file(self: zip.Writer, name: String) -> Result[(zip.Writer, Bytes), zip.Error]
 ```
 
@@ -142,7 +142,7 @@ with `/` between its parts.
 
 ### Writer.write
 
-```ayu
+```ayu fragment
 fn zip.Writer.write(self: zip.Writer, data: Bytes) -> Result[(zip.Writer, Bytes), zip.Error]
 ```
 
@@ -150,7 +150,7 @@ Adds `data` to what the file begun holds.
 
 ### Writer.finish
 
-```ayu
+```ayu fragment
 fn zip.Writer.finish(self: zip.Writer) -> Result[Bytes, zip.Error]
 ```
 
@@ -158,7 +158,7 @@ Ends the last file, and writes the directory and its end.
 
 ### Writer.within
 
-```ayu
+```ayu fragment
 fn zip.Writer.within(self: zip.Writer) -> Result[(), zip.Error]
 ```
 
@@ -166,7 +166,7 @@ An error if the zip has come to 4 GiB, or the file to as much.
 
 ### Writer.end_file
 
-```ayu
+```ayu fragment
 fn zip.Writer.end_file(self: zip.Writer) -> Result[(zip.Writer, Bytes), zip.Error]
 ```
 

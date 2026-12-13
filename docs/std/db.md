@@ -4,7 +4,7 @@
 
 std/db: a SQL database (SPEC §13.6).
 
-```ayu
+```ayu fragment
 import "std/db"
 
 struct Customer derives FromJson { id: Int, email: PII[String], plan: String }
@@ -33,7 +33,7 @@ first.
 
 ### Sql
 
-```ayu
+```ayu fragment
 pub opaque struct Sql
 ```
 
@@ -42,7 +42,7 @@ made by a template (`t"select ..."`), and one goes in another's `${...}`.
 
 ### Part
 
-```ayu
+```ayu fragment
 pub opaque struct Part
 ```
 
@@ -50,7 +50,7 @@ What a `${...}` of SQL holds.
 
 ### Param
 
-```ayu
+```ayu fragment
 pub enum Param {
   Null
   Bool(Bool)
@@ -66,7 +66,7 @@ A parameter's value, as a driver is given it.
 
 ### Ident
 
-```ayu
+```ayu fragment
 pub opaque struct Ident
 ```
 
@@ -76,7 +76,7 @@ it is a name whatever it holds.
 
 ### Statement
 
-```ayu
+```ayu fragment
 pub struct Statement {
   text: String
   params: Array[Param]
@@ -89,7 +89,7 @@ parameters in that order.
 
 ### Error
 
-```ayu
+```ayu fragment
 pub enum Error derives Eq {
   // A value that must be the only one is there already: the constraint.
   Unique(String)
@@ -127,7 +127,7 @@ Why a statement failed.
 
 ### Options
 
-```ayu
+```ayu fragment
 pub opaque struct Options
 ```
 
@@ -135,7 +135,7 @@ How a pool is opened: `db.pool(url).max_connections(4).open()`.
 
 ### Settings
 
-```ayu
+```ayu fragment
 pub struct Settings {
   max_connections: Int
   connect_timeout: Duration
@@ -151,7 +151,7 @@ What `db.pool(url)`'s options say, for the driver to keep to.
 
 ### Driver
 
-```ayu
+```ayu fragment
 pub struct Driver {
   // Opens connections to the database at the URL, connecting once, so that
   // a wrong URL or password fails here.
@@ -163,7 +163,7 @@ A driver: how connections to a database are opened.
 
 ### Connections
 
-```ayu
+```ayu fragment
 pub struct Connections {
   // The rows of a statement, as JSON.
   query: fn(Sql) -> Result[String, Error] with Db
@@ -180,7 +180,7 @@ A driver's connections to one database: what a `Pool` is made of.
 
 ### Transaction
 
-```ayu
+```ayu fragment
 pub struct Transaction {
   query: fn(Sql) -> Result[String, Error] with Db
   exec: fn(Sql) -> Result[Int, Error] with Db
@@ -193,7 +193,7 @@ A driver's transaction: what a `Tx` is made of.
 
 ### Pool
 
-```ayu
+```ayu fragment
 pub opaque struct Pool
 ```
 
@@ -201,7 +201,7 @@ Connections to a database. A statement takes one and gives it back.
 
 ### Tx
 
-```ayu
+```ayu fragment
 pub opaque struct Tx
 ```
 
@@ -230,7 +230,7 @@ A transaction: statements that take effect together or not at all.
 
 ### Sql.text
 
-```ayu
+```ayu fragment
 fn db.Sql.text(self: db.Sql) -> String
 ```
 
@@ -239,19 +239,19 @@ its parameters are. It holds no value, so it may be printed and kept.
 
 ### ident
 
-```ayu
+```ayu fragment
 fn db.ident(name: String) -> db.Ident
 ```
 
 ### join
 
-```ayu
+```ayu fragment
 fn db.join(parts: Array[db.Sql], *, between: db.Sql) -> db.Sql
 ```
 
 The parts with `between` between them, as one: many rows for an `insert`,
 
-```ayu
+```ayu fragment
 let rows = customers.map(fn(c: New) -> db.Sql { t"(${c.email}, ${c.plan})" })
 pool.run(t"insert into customers (email, plan) values ${db.join(rows, between: t", ")}")
 ```
@@ -262,7 +262,7 @@ statement is then.
 
 ### all_of
 
-```ayu
+```ayu fragment
 fn db.all_of(conditions: Array[db.Sql]) -> db.Sql
 ```
 
@@ -270,7 +270,7 @@ The conditions that are there, all of which must hold: `(a) and (b)`. A
 condition that is no SQL (`t""`) is not there, which is how a filter is
 left out, and with none there it is `true`:
 
-```ayu
+```ayu fragment
 let of_plan: db.Sql = match plan {
   Some(p) => t"plan = ${p}"
   None => t""
@@ -284,7 +284,7 @@ condition one that may be left out: that is every row.
 
 ### any_of
 
-```ayu
+```ayu fragment
 fn db.any_of(conditions: Array[db.Sql]) -> db.Sql
 ```
 
@@ -293,7 +293,7 @@ none there it is `false`.
 
 ### values
 
-```ayu
+```ayu fragment
 fn db.values[R](rows: Array[R], row: fn(R) -> db.Sql) -> Option[db.Sql]
 ```
 
@@ -301,7 +301,7 @@ The rows of an `insert`, each made by `row`: `(a, b), (c, d)`. With no
 rows there is no SQL to write, so it is `None`, and what happens then is
 what the program says:
 
-```ayu
+```ayu fragment
 match db.values(customers, fn(c: New) -> db.Sql { t"(${c.email}, ${c.plan})" }) {
   Some(rows) => pool.run(t"insert into customers (email, plan) values ${rows}")
   None => Ok(0)
@@ -313,7 +313,7 @@ the same.
 
 ### set
 
-```ayu
+```ayu fragment
 fn db.set(assignments: Array[db.Sql]) -> Option[db.Sql]
 ```
 
@@ -321,7 +321,7 @@ What an `update` sets, of the assignments that are there: `a = $1, b = $2`.
 One that is no SQL (`t""`) is not there, which is how a field that was not
 given is left as it is. With none there it is `None`, as for `values`.
 
-```ayu
+```ayu fragment
 let name: db.Sql = match change.name {
   Some(n) => t"name = ${n}"
   None => t""
@@ -334,7 +334,7 @@ match db.set([name, plan]) {
 
 ### like_exact
 
-```ayu
+```ayu fragment
 fn db.like_exact(text: String) -> String
 ```
 
@@ -346,7 +346,7 @@ make the database read every row.
 
 ### unsafe_sql
 
-```ayu
+```ayu fragment
 fn db.unsafe_sql(text: String) -> db.Sql
 ```
 
@@ -356,7 +356,7 @@ text that a request gave must not come here.
 
 ### statement_as
 
-```ayu
+```ayu fragment
 fn db.statement_as(q: db.Sql, placeholder: fn(Int) -> String, name: fn(String) -> String) -> db.Statement
 ```
 
@@ -367,7 +367,7 @@ never in the text: it is in `params`.
 
 ### pool
 
-```ayu
+```ayu fragment
 fn db.pool(url: Secret[String]) -> db.Options
 ```
 
@@ -377,7 +377,7 @@ field of that type.
 
 ### pool_with
 
-```ayu
+```ayu fragment
 fn db.pool_with(driver: db.Driver, url: Secret[String]) -> db.Options
 ```
 
@@ -387,7 +387,7 @@ the driver's to read.
 
 ### open
 
-```ayu
+```ayu fragment
 fn db.open(url: Secret[String]) -> Result[db.Pool, db.Error] with Db
 ```
 
@@ -397,7 +397,7 @@ A pool for the database at `url`, as `db.pool(url).open()`.
 
 ### ping
 
-```ayu
+```ayu fragment
 fn db.ping(url: Secret[String]) -> Result[(), db.Error] with Db
 ```
 
@@ -410,7 +410,7 @@ as `db.pool(url).connect_timeout(Duration.ms(500)).statement_timeout(Duration.ms
 
 ### Options.max_connections
 
-```ayu
+```ayu fragment
 fn db.Options.max_connections(self: db.Options, n: Int) -> db.Options requires n > 0
 ```
 
@@ -420,7 +420,7 @@ How many connections the pool may hold at once: 10.
 
 ### Options.connect_timeout
 
-```ayu
+```ayu fragment
 fn db.Options.connect_timeout(self: db.Options, d: Duration) -> db.Options requires d.as_ms() > 0
 ```
 
@@ -430,7 +430,7 @@ How long connecting may take: 5 seconds. At least a millisecond.
 
 ### Options.statement_timeout
 
-```ayu
+```ayu fragment
 fn db.Options.statement_timeout(self: db.Options, d: Duration) -> db.Options requires d.as_ms() > 0
 ```
 
@@ -441,7 +441,7 @@ without a limit. At least a millisecond.
 
 ### Options.max_rows
 
-```ayu
+```ayu fragment
 fn db.Options.max_rows(self: db.Options, n: Int) -> db.Options requires n > 0
 ```
 
@@ -452,7 +452,7 @@ program out of memory.
 
 ### Options.trust
 
-```ayu
+```ayu fragment
 fn db.Options.trust(self: db.Options, pem: String) -> db.Options
 ```
 
@@ -464,7 +464,7 @@ trusts those too.
 
 ### Options.ping
 
-```ayu
+```ayu fragment
 fn db.Options.ping(self: db.Options) -> Result[(), db.Error] with Db
 ```
 
@@ -475,7 +475,7 @@ and closed, within the options' timeouts.
 
 ### Options.open
 
-```ayu
+```ayu fragment
 fn db.Options.open(self: db.Options) -> Result[db.Pool, db.Error] with Db
 ```
 
@@ -485,7 +485,7 @@ Opens the pool. It connects once, so a wrong URL or password fails here.
 
 ### Pool.one
 
-```ayu
+```ayu fragment
 fn db.Pool.one[T: json.FromJson](self: db.Pool, q: db.Sql) -> Result[T, db.Error] with Db
 ```
 
@@ -495,7 +495,7 @@ The one row of `q`. No row and more than one are errors.
 
 ### Pool.maybe
 
-```ayu
+```ayu fragment
 fn db.Pool.maybe[T: json.FromJson](self: db.Pool, q: db.Sql) -> Result[Option[T], db.Error] with Db
 ```
 
@@ -505,7 +505,7 @@ The row of `q`, or `None` if there is none. More than one is an error.
 
 ### Pool.rows
 
-```ayu
+```ayu fragment
 fn db.Pool.rows[T: json.FromJson](self: db.Pool, q: db.Sql) -> Result[Array[T], db.Error] with Db
 ```
 
@@ -515,7 +515,7 @@ The rows of `q`.
 
 ### Pool.run
 
-```ayu
+```ayu fragment
 fn db.Pool.run(self: db.Pool, q: db.Sql) -> Result[Int, db.Error] with Db
 ```
 
@@ -525,7 +525,7 @@ Runs `q`, and says how many rows it changed.
 
 ### Pool.transaction
 
-```ayu
+```ayu fragment
 fn db.Pool.transaction[T](self: db.Pool, body: fn(db.Tx) -> Result[T, db.Error] with e) -> Result[T, db.Error] with Db, e
 ```
 
@@ -536,7 +536,7 @@ Runs `body` in a transaction: what it does takes effect if it gives
 
 ### Pool.close
 
-```ayu
+```ayu fragment
 fn db.Pool.close(self: db.Pool) -> Result[(), db.Error] with Db
 ```
 
@@ -546,7 +546,7 @@ Closes the pool's connections. A statement on it afterwards is `Closed`.
 
 ### Tx.one
 
-```ayu
+```ayu fragment
 fn db.Tx.one[T: json.FromJson](self: db.Tx, q: db.Sql) -> Result[T, db.Error] with Db
 ```
 
@@ -556,7 +556,7 @@ As a pool's, in the transaction.
 
 ### Tx.maybe
 
-```ayu
+```ayu fragment
 fn db.Tx.maybe[T: json.FromJson](self: db.Tx, q: db.Sql) -> Result[Option[T], db.Error] with Db
 ```
 
@@ -564,7 +564,7 @@ Needs `Db`.
 
 ### Tx.rows
 
-```ayu
+```ayu fragment
 fn db.Tx.rows[T: json.FromJson](self: db.Tx, q: db.Sql) -> Result[Array[T], db.Error] with Db
 ```
 
@@ -572,7 +572,7 @@ Needs `Db`.
 
 ### Tx.run
 
-```ayu
+```ayu fragment
 fn db.Tx.run(self: db.Tx, q: db.Sql) -> Result[Int, db.Error] with Db
 ```
 
@@ -580,7 +580,7 @@ Needs `Db`.
 
 ### read_rows
 
-```ayu
+```ayu fragment
 fn db.read_rows[T: json.FromJson](text: String) -> Result[Array[T], db.Error]
 ```
 

@@ -5,7 +5,7 @@
 std/der: ASN.1 values in DER, the encoding of keys and certificates
 (X.690), and the PEM text they travel in (RFC 7468; SPEC §13.6).
 
-```ayu
+```ayu fragment
 import "std/der"
 
 let blocks = der.pem(text)?            // the `-----BEGIN ...-----` blocks
@@ -41,7 +41,7 @@ there: the bytes may be a private key. For the same reason a `Value` and a
 
 ### Error
 
-```ayu
+```ayu fragment
 pub struct Error derives Eq {
   // The byte of the input the error is at, from 0.
   at: Int
@@ -53,7 +53,7 @@ Why bytes are not DER, or text not PEM.
 
 ### Tag
 
-```ayu
+```ayu fragment
 pub struct Tag derives Eq, Show {
   // 0 universal, 1 application, 2 context-specific (`[0]`), 3 private.
   class: Int
@@ -67,7 +67,7 @@ The class and number of a tag that `Value` has no case of its own for.
 
 ### Value
 
-```ayu
+```ayu fragment
 pub enum Value derives Eq {
   Boolean(Bool)
   // Two's complement, big-endian, in as few bytes as it takes.
@@ -101,7 +101,7 @@ An ASN.1 value.
 
 ### Block
 
-```ayu
+```ayu fragment
 pub struct Block derives Eq {
   label: String
   bytes: Bytes
@@ -119,7 +119,7 @@ the bytes of its base64.
 
 ### read
 
-```ayu
+```ayu fragment
 fn der.read(data: Bytes) -> Result[der.Value, der.Error]
 ```
 
@@ -127,7 +127,7 @@ The one value `data` holds, with nothing after it.
 
 ### read_all
 
-```ayu
+```ayu fragment
 fn der.read_all(data: Bytes) -> Result[Array[der.Value], der.Error]
 ```
 
@@ -136,7 +136,7 @@ constructed `Tagged` value, or none).
 
 ### write
 
-```ayu
+```ayu fragment
 fn der.write(value: der.Value) -> Bytes
 ```
 
@@ -146,7 +146,7 @@ make one in the fewest bytes.
 
 ### integer_unsigned
 
-```ayu
+```ayu fragment
 fn der.integer_unsigned(magnitude: Bytes) -> der.Value
 ```
 
@@ -156,7 +156,7 @@ front where the first bit is set, so that it is not negative.
 
 ### integer
 
-```ayu
+```ayu fragment
 fn der.integer(n: Int) -> der.Value
 ```
 
@@ -164,7 +164,7 @@ An INTEGER of `n`.
 
 ### small
 
-```ayu
+```ayu fragment
 fn der.small(value: der.Value) -> Option[Int]
 ```
 
@@ -172,7 +172,7 @@ An `Integer`'s value as an `Int`, when it fits in one.
 
 ### pem
 
-```ayu
+```ayu fragment
 fn der.pem(text: String) -> Result[Array[der.Block], der.Error]
 ```
 
@@ -185,7 +185,7 @@ errors.
 
 ### to_pem
 
-```ayu
+```ayu fragment
 fn der.to_pem(label: String, bytes: Bytes) -> String
 ```
 

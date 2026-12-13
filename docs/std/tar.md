@@ -5,7 +5,7 @@
 std/tar: the files of a tar archive, read and written (POSIX.1-2001's
 ustar and pax formats; SPEC §13.6).
 
-```ayu
+```ayu fragment
 import "std/tar"
 
 tar.read(data)                                    // Result[Array[tar.File], tar.Error]
@@ -44,7 +44,7 @@ it holds: a name in an upload is someone's text.
 
 ### File
 
-```ayu
+```ayu fragment
 pub struct File derives Eq {
   name: String
   bytes: Bytes
@@ -56,7 +56,7 @@ what it holds.
 
 ### Error
 
-```ayu
+```ayu fragment
 pub enum Error derives Eq {
   // It is not a tar: its first block is not a header.
   NotTar
@@ -79,7 +79,7 @@ Why bytes are not read as a tar, or files are not written as one.
 
 ### read
 
-```ayu
+```ayu fragment
 fn tar.read(data: Bytes) -> Result[Array[tar.File], tar.Error]
 ```
 
@@ -87,7 +87,7 @@ The files of the tar `data`, in their order.
 
 ### write
 
-```ayu
+```ayu fragment
 fn tar.write(files: Array[(String, Bytes)]) -> Result[Bytes, tar.Error]
 ```
 

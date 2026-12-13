@@ -4,7 +4,7 @@
 
 std/toml: reading TOML (SPEC §13.6).
 
-```ayu
+```ayu fragment
 import "std/toml"
 
 let settings: Settings = toml.read(text)?      // the type says what to read
@@ -31,7 +31,7 @@ what is written there: settings may hold a secret.
 
 ### read
 
-```ayu
+```ayu fragment
 fn toml.read[T: json.FromJson](source: String) -> Result[T, json.Error]
 ```
 
@@ -39,7 +39,7 @@ Reads TOML text as a `T`.
 
 ### write
 
-```ayu
+```ayu fragment
 fn toml.write[T: json.ToJson](x: T) -> Result[String, json.Error]
 ```
 
@@ -53,7 +53,7 @@ null, so it is an error for a value that is not a struct, and for a
 
 ### parse
 
-```ayu
+```ayu fragment
 fn toml.parse(source: String) -> Result[json.Value, json.Error]
 ```
 

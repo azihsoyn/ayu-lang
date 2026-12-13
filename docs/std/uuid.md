@@ -4,7 +4,7 @@
 
 std/uuid: UUIDs, as RFC 9562 writes them (SPEC §13.6).
 
-```ayu
+```ayu fragment
 import "std/uuid"
 
 let id = uuid.parse("0190163d-8694-739b-aea5-966c26f8ad91")?
@@ -42,7 +42,7 @@ it was about.
 
 ### Uuid
 
-```ayu
+```ayu fragment
 pub opaque struct Uuid derives Eq, Hash
 ```
 
@@ -50,7 +50,7 @@ The 128 bits, the first 64 in `hi`.
 
 ### Error
 
-```ayu
+```ayu fragment
 pub struct Error derives Eq {
   message: String
 }
@@ -70,7 +70,7 @@ Why text is not a UUID.
 
 ### parse
 
-```ayu
+```ayu fragment
 fn uuid.parse(text: String) -> Result[uuid.Uuid, uuid.Error]
 ```
 
@@ -78,7 +78,7 @@ The UUID that `text` is, or why it is not one.
 
 ### nil
 
-```ayu
+```ayu fragment
 fn uuid.nil() -> uuid.Uuid
 ```
 
@@ -87,7 +87,7 @@ this: it is for a system that writes it.
 
 ### max
 
-```ayu
+```ayu fragment
 fn uuid.max() -> uuid.Uuid
 ```
 
@@ -95,7 +95,7 @@ The max UUID: every bit 1, after every other in order.
 
 ### v4
 
-```ayu
+```ayu fragment
 fn uuid.v4() -> uuid.Uuid with Random
 ```
 
@@ -105,7 +105,7 @@ A version 4 UUID: 122 random bits.
 
 ### v7
 
-```ayu
+```ayu fragment
 fn uuid.v7() -> uuid.Uuid with Clock, Random
 ```
 
@@ -119,7 +119,7 @@ v7 that a process makes is after the ones it made before, from any task.
 
 ### from_bytes
 
-```ayu
+```ayu fragment
 fn uuid.from_bytes(b: Bytes) -> Option[uuid.Uuid]
 ```
 
@@ -127,7 +127,7 @@ The UUID of 16 bytes, in order. `None` for another length.
 
 ### Uuid.version
 
-```ayu
+```ayu fragment
 fn uuid.Uuid.version(self: uuid.Uuid) -> Option[Int]
 ```
 
@@ -138,7 +138,7 @@ told by `==`.
 
 ### Uuid.time
 
-```ayu
+```ayu fragment
 fn uuid.Uuid.time(self: uuid.Uuid) -> Option[Time]
 ```
 
@@ -148,7 +148,7 @@ When a v7 was made: its first 48 bits, in milliseconds since 1970.
 
 ### Uuid.to_bytes
 
-```ayu
+```ayu fragment
 fn uuid.Uuid.to_bytes(self: uuid.Uuid) -> Bytes
 ```
 

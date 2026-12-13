@@ -5,7 +5,7 @@
 std/config: a program's settings, read from the environment as a type
 (SPEC §13.6).
 
-```ayu
+```ayu fragment
 import "std/config"
 import "std/json"
 
@@ -43,7 +43,7 @@ a test gives `config.from` the variables it wants.
 
 ### read
 
-```ayu
+```ayu fragment
 fn config.read[T: json.FromJson]() -> Result[T, json.Error] with Env
 ```
 
@@ -53,7 +53,7 @@ The environment as a `T`.
 
 ### read_prefixed
 
-```ayu
+```ayu fragment
 fn config.read_prefixed[T: json.FromJson](prefix: String) -> Result[T, json.Error] with Env
 ```
 
@@ -66,7 +66,7 @@ variable too, which it cannot among all of the environment's.
 
 ### from
 
-```ayu
+```ayu fragment
 fn config.from[T: json.FromJson](vars: Array[(String, String)]) -> Result[T, json.Error]
 ```
 
@@ -75,7 +75,7 @@ environment's.
 
 ### from_prefixed
 
-```ayu
+```ayu fragment
 fn config.from_prefixed[T: json.FromJson](vars: Array[(String, String)], *, prefix: String) -> Result[T, json.Error]
 ```
 
@@ -83,7 +83,7 @@ As `from`, of the variables whose names start with `prefix`.
 
 ### load
 
-```ayu
+```ayu fragment
 fn config.load[T: json.FromJson](path: String) -> Result[T, json.Error] with Fs, Env
 ```
 
@@ -96,7 +96,7 @@ what is secret). The file's format is its name's ending: `.json`, `.toml`, or `.
 
 ### load_prefixed
 
-```ayu
+```ayu fragment
 fn config.load_prefixed[T: json.FromJson](path: String, *, prefix: String) -> Result[T, json.Error] with Fs, Env
 ```
 
@@ -106,7 +106,7 @@ As `load`, of the variables whose names start with `prefix`.
 
 ### from_file
 
-```ayu
+```ayu fragment
 fn config.from_file[T: json.FromJson](name: String, *, text: String, vars: Array[(String, String)]) -> Result[T, json.Error]
 ```
 
@@ -115,7 +115,7 @@ What `load` does with the file's text and the environment's variables:
 
 ### from_file_prefixed
 
-```ayu
+```ayu fragment
 fn config.from_file_prefixed[T: json.FromJson](name: String, *, text: String, vars: Array[(String, String)], prefix: String) -> Result[T, json.Error]
 ```
 

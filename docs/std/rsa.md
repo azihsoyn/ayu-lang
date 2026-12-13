@@ -5,7 +5,7 @@
 std/rsa: RSA signatures with SHA-256 (PKCS#1 v1.5, RFC 8017: JWT's
 RS256), and the keys they are made and checked with (SPEC §13.6).
 
-```ayu
+```ayu fragment
 import "std/rsa"
 
 let key = rsa.public_key(pem)?          // a certificate, or a public key
@@ -30,7 +30,7 @@ An error says what is wrong with a key, never what is written in it.
 
 ### Error
 
-```ayu
+```ayu fragment
 pub struct Error derives Eq {
   message: String
 }
@@ -40,7 +40,7 @@ Why a key was not read, or a signature not made.
 
 ### PublicKey
 
-```ayu
+```ayu fragment
 pub opaque struct PublicKey derives Eq
 ```
 
@@ -48,7 +48,7 @@ An RSA public key: PKCS#1's RSAPublicKey, in DER.
 
 ### PrivateKey
 
-```ayu
+```ayu fragment
 pub opaque struct PrivateKey
 ```
 
@@ -62,7 +62,7 @@ An RSA private key: PKCS#8's PrivateKeyInfo, in DER, a secret.
 
 ### PublicKey.bits
 
-```ayu
+```ayu fragment
 fn rsa.PublicKey.bits(self: rsa.PublicKey) -> Int
 ```
 
@@ -70,13 +70,13 @@ The size of the modulus.
 
 ### PrivateKey.bits
 
-```ayu
+```ayu fragment
 fn rsa.PrivateKey.bits(self: rsa.PrivateKey) -> Int
 ```
 
 ### public_key
 
-```ayu
+```ayu fragment
 fn rsa.public_key(text: String) -> Result[rsa.PublicKey, rsa.Error]
 ```
 
@@ -86,7 +86,7 @@ subject's key; the certificate is not checked), a `PUBLIC KEY`
 
 ### public_key_der
 
-```ayu
+```ayu fragment
 fn rsa.public_key_der(bytes: Bytes) -> Result[rsa.PublicKey, rsa.Error]
 ```
 
@@ -94,7 +94,7 @@ A public key in DER: a SubjectPublicKeyInfo, as `PUBLIC KEY` holds.
 
 ### public_key_jwk
 
-```ayu
+```ayu fragment
 fn rsa.public_key_jwk(n: String, e: String) -> Result[rsa.PublicKey, rsa.Error]
 ```
 
@@ -103,7 +103,7 @@ padding, with no zero byte in front.
 
 ### private_key
 
-```ayu
+```ayu fragment
 fn rsa.private_key(text: Secret[String]) -> Result[rsa.PrivateKey, rsa.Error]
 ```
 
@@ -114,7 +114,7 @@ errors: decrypt it first.
 
 ### verify_sha256
 
-```ayu
+```ayu fragment
 fn rsa.verify_sha256(key: rsa.PublicKey, message: Bytes, signature: Bytes) -> Bool
 ```
 
@@ -122,7 +122,7 @@ Whether `signature` is `key`'s RS256 signature of `message`.
 
 ### sign_sha256
 
-```ayu
+```ayu fragment
 fn rsa.sign_sha256(key: rsa.PrivateKey, message: Bytes) -> Result[Bytes, rsa.Error]
 ```
 

@@ -84,7 +84,7 @@ left out). A function here is compiled only if the program uses it.
 
 #### abs
 
-```ayu
+```ayu fragment
 fn abs(self) -> Int
 ```
 
@@ -93,7 +93,7 @@ distance does not fit.
 
 #### checked_add
 
-```ayu
+```ayu fragment
 fn checked_add(self, b: Int) -> Option[Int]
 ```
 
@@ -102,19 +102,19 @@ fn checked_add(self, b: Int) -> Option[Int]
 
 #### checked_sub
 
-```ayu
+```ayu fragment
 fn checked_sub(self, b: Int) -> Option[Int]
 ```
 
 #### checked_mul
 
-```ayu
+```ayu fragment
 fn checked_mul(self, b: Int) -> Option[Int]
 ```
 
 #### to_char
 
-```ayu
+```ayu fragment
 fn to_char(self) -> Option[Char]
 ```
 
@@ -123,7 +123,7 @@ value (0 to 0x10FFFF, outside the surrogates 0xD800 to 0xDFFF).
 
 #### to_string
 
-```ayu
+```ayu fragment
 fn to_string(self) -> String
 ```
 
@@ -159,19 +159,19 @@ fn to_string(self) -> String
 
 #### to_radians
 
-```ayu
+```ayu fragment
 fn to_radians(self) -> Float
 ```
 
 #### to_degrees
 
-```ayu
+```ayu fragment
 fn to_degrees(self) -> Float
 ```
 
 #### round
 
-```ayu
+```ayu fragment
 fn round(self) -> Float
 ```
 
@@ -179,7 +179,7 @@ Rounds half away from zero: 2.5 -> 3.0, -2.5 -> -3.0.
 
 #### sin
 
-```ayu
+```ayu fragment
 fn sin(self) -> Float
 ```
 
@@ -187,7 +187,7 @@ The sine of `x` radians.
 
 #### cos
 
-```ayu
+```ayu fragment
 fn cos(self) -> Float
 ```
 
@@ -195,7 +195,7 @@ The cosine of `x` radians.
 
 #### tan
 
-```ayu
+```ayu fragment
 fn tan(self) -> Float
 ```
 
@@ -203,7 +203,7 @@ The tangent of `x` radians.
 
 #### asin
 
-```ayu
+```ayu fragment
 fn asin(self) -> Float
 ```
 
@@ -211,7 +211,7 @@ The arcsine of `x`, in radians: NaN outside [-1, 1].
 
 #### acos
 
-```ayu
+```ayu fragment
 fn acos(self) -> Float
 ```
 
@@ -219,7 +219,7 @@ The arccosine of `x`, in radians: NaN outside [-1, 1].
 
 #### atan
 
-```ayu
+```ayu fragment
 fn atan(self) -> Float
 ```
 
@@ -227,7 +227,7 @@ The arctangent of `x`, in radians.
 
 #### atan2
 
-```ayu
+```ayu fragment
 fn atan2(self, x: Float) -> Float
 ```
 
@@ -236,7 +236,7 @@ The angle of the point (x, y) from the x axis, in radians in [-pi, pi]:
 
 #### exp
 
-```ayu
+```ayu fragment
 fn exp(self) -> Float
 ```
 
@@ -244,7 +244,7 @@ e to the power `x`.
 
 #### ln
 
-```ayu
+```ayu fragment
 fn ln(self) -> Float
 ```
 
@@ -252,7 +252,7 @@ The natural logarithm of `x`: -inf at 0, NaN below.
 
 #### log10
 
-```ayu
+```ayu fragment
 fn log10(self) -> Float
 ```
 
@@ -260,7 +260,7 @@ The base-10 logarithm of `x`: -inf at 0, NaN below.
 
 #### log2
 
-```ayu
+```ayu fragment
 fn log2(self) -> Float
 ```
 
@@ -268,7 +268,7 @@ The base-2 logarithm of `x`: -inf at 0, NaN below.
 
 #### pow
 
-```ayu
+```ayu fragment
 fn pow(self, y: Float) -> Float
 ```
 
@@ -277,7 +277,7 @@ fn pow(self, y: Float) -> Float
 
 #### rem
 
-```ayu
+```ayu fragment
 fn rem(self, y: Float) -> Float
 ```
 
@@ -286,7 +286,7 @@ math.Mod: `(-7.0).rem(2.0)` is -1.0, and `x.rem(0.0)` is NaN.
 
 #### to_string
 
-```ayu
+```ayu fragment
 fn to_string(self) -> String
 ```
 
@@ -326,7 +326,7 @@ exponent (`2.0`, `1.5e20`), so it reads back as a Float.
 
 #### round
 
-```ayu
+```ayu fragment
 fn round(self) -> Float32
 ```
 
@@ -334,13 +334,13 @@ Half away from zero, as `Float`'s: what it gives for a Float32 is one.
 
 #### halves
 
-```ayu
+```ayu fragment
 fn halves(self) -> Float32Sides
 ```
 
 #### to_string
 
-```ayu
+```ayu fragment
 fn to_string(self) -> String
 ```
 
@@ -356,7 +356,7 @@ carried as, `0.10000000149011612`.
 
 #### is_digit
 
-```ayu
+```ayu fragment
 fn is_digit(self) -> Bool
 ```
 
@@ -364,19 +364,19 @@ ASCII classification; other characters answer false.
 
 #### is_alpha
 
-```ayu
+```ayu fragment
 fn is_alpha(self) -> Bool
 ```
 
 #### is_whitespace
 
-```ayu
+```ayu fragment
 fn is_whitespace(self) -> Bool
 ```
 
 #### to_upper
 
-```ayu
+```ayu fragment
 fn to_upper(self) -> Char
 ```
 
@@ -384,13 +384,13 @@ ASCII case mapping; other characters are unchanged.
 
 #### to_lower
 
-```ayu
+```ayu fragment
 fn to_lower(self) -> Char
 ```
 
 #### to_string
 
-```ayu
+```ayu fragment
 fn to_string(self) -> String
 ```
 
@@ -398,7 +398,7 @@ fn to_string(self) -> String
 
 #### to_string
 
-```ayu
+```ayu fragment
 fn to_string(self) -> String
 ```
 
@@ -442,7 +442,7 @@ fn to_string(self) -> String
 
 #### split
 
-```ayu
+```ayu fragment
 fn split(self, sep: String) -> Array[String]
 ```
 
@@ -451,7 +451,7 @@ The parts of `s` between occurrences of `sep`: "a,b,,c" gives "a", "b",
 
 #### replace
 
-```ayu
+```ayu fragment
 fn replace(self, from: String, to: String) -> String
 ```
 
@@ -461,7 +461,7 @@ occurs nowhere, as with `split`.
 
 #### split_once
 
-```ayu
+```ayu fragment
 fn split_once(self, sep: String) -> Option[(String, String)]
 ```
 
@@ -470,7 +470,7 @@ where `sep` is not in `s`. "k=v=w" at "=" gives "k" and "v=w".
 
 #### repeat
 
-```ayu
+```ayu fragment
 fn repeat(self, n: Int) -> String
 ```
 
@@ -480,7 +480,7 @@ as many steps as `n` has bits.
 
 #### to_upper
 
-```ayu
+```ayu fragment
 fn to_upper(self) -> String
 ```
 
@@ -490,13 +490,13 @@ stays UTF-8.
 
 #### to_lower
 
-```ayu
+```ayu fragment
 fn to_lower(self) -> String
 ```
 
 #### lines
 
-```ayu
+```ayu fragment
 fn lines(self) -> Array[String]
 ```
 
@@ -506,7 +506,7 @@ break ends a line rather than starting one: "a\nb\n" gives "a" and "b",
 
 #### chars
 
-```ayu
+```ayu fragment
 fn chars(self) -> Array[Char]
 ```
 
@@ -514,7 +514,7 @@ The characters of `s`, decoded from UTF-8.
 
 #### to_float
 
-```ayu
+```ayu fragment
 fn to_float(self) -> Option[Float]
 ```
 
@@ -526,7 +526,7 @@ Float it is infinity, below the least above zero, zero.
 
 #### to_float32
 
-```ayu
+```ayu fragment
 fn to_float32(self) -> Option[Float32]
 ```
 
@@ -541,7 +541,7 @@ compared with the Float on its digits written out in full.
 
 #### to_string
 
-```ayu
+```ayu fragment
 fn to_string(self) -> String
 ```
 
@@ -569,7 +569,7 @@ fn to_string(self) -> String
 
 #### get
 
-```ayu
+```ayu fragment
 fn get[T](self, i: Int) -> Option[T]
 ```
 
@@ -577,31 +577,31 @@ The element at `i`, or `None` outside the array.
 
 #### last
 
-```ayu
+```ayu fragment
 fn last[T](self) -> Option[T]
 ```
 
 #### is_empty
 
-```ayu
+```ayu fragment
 fn is_empty[T](self) -> Bool
 ```
 
 #### map
 
-```ayu
+```ayu fragment
 fn map[T, U](self, f: fn(T) -> U with e) -> Array[U] with e
 ```
 
 #### fold
 
-```ayu
+```ayu fragment
 fn fold[T, A](self, init: A, f: fn(A, T) -> A with e) -> A with e
 ```
 
 #### filter
 
-```ayu
+```ayu fragment
 fn filter[T](self, keep: fn(T) -> Bool with e) -> Array[T] with e
 ```
 
@@ -609,7 +609,7 @@ The elements `keep` is true of, in order.
 
 #### take
 
-```ayu
+```ayu fragment
 fn take[T](self, n: Int) -> Array[T]
 ```
 
@@ -618,7 +618,7 @@ when `n` is 0 or less.
 
 #### sum_by
 
-```ayu
+```ayu fragment
 fn sum_by[T](self, groups: Int, key: fn(T) -> Int with e, value: fn(T) -> Int with e) -> Array[Int] with e
 ```
 
@@ -628,7 +628,7 @@ element. An element whose key is outside `0..groups` counts in none.
 
 #### reverse
 
-```ayu
+```ayu fragment
 fn reverse[T](self) -> Array[T]
 ```
 
@@ -636,7 +636,7 @@ The elements from the last to the first.
 
 #### sort
 
-```ayu
+```ayu fragment
 fn sort[T: Ord](self) -> Array[T]
 ```
 
@@ -645,7 +645,7 @@ elements keep their order.
 
 #### sort_by
 
-```ayu
+```ayu fragment
 fn sort_by[T](self, cmp: fn(T, T) -> Int with e) -> Array[T] with e
 ```
 
@@ -656,7 +656,7 @@ is called O(n log n) times.
 
 #### zip
 
-```ayu
+```ayu fragment
 fn zip[T, U](self, b: Array[U]) -> Array[(T, U)]
 ```
 
@@ -664,7 +664,7 @@ Pairs of the elements at the same place, as many as the shorter has.
 
 #### enumerate
 
-```ayu
+```ayu fragment
 fn enumerate[T](self) -> Array[(Int, T)]
 ```
 
@@ -672,7 +672,7 @@ Each element with its index, from 0.
 
 #### find
 
-```ayu
+```ayu fragment
 fn find[T](self, f: fn(T) -> Bool with e) -> Option[T] with e
 ```
 
@@ -680,7 +680,7 @@ The first element `f` is true of.
 
 #### all
 
-```ayu
+```ayu fragment
 fn all[T](self, f: fn(T) -> Bool with e) -> Bool with e
 ```
 
@@ -690,7 +690,7 @@ range for every element.
 
 #### any
 
-```ayu
+```ayu fragment
 fn any[T](self, f: fn(T) -> Bool with e) -> Bool with e
 ```
 
@@ -698,13 +698,13 @@ Whether `f` is true of some element (false of an empty array).
 
 #### contains
 
-```ayu
+```ayu fragment
 fn contains[T: Eq](self, x: T) -> Bool
 ```
 
 #### join
 
-```ayu
+```ayu fragment
 fn join(self, sep: String) -> String
 ```
 
@@ -713,7 +713,7 @@ the result (see `list_join`).
 
 #### to_list
 
-```ayu
+```ayu fragment
 fn to_list[T](self) -> List[T]
 ```
 
@@ -741,7 +741,7 @@ fn to_list[T](self) -> List[T]
 
 #### get
 
-```ayu
+```ayu fragment
 fn get(self, i: Int) -> Option[Int]
 ```
 
@@ -749,13 +749,13 @@ The byte at `i`, or `None` outside.
 
 #### is_empty
 
-```ayu
+```ayu fragment
 fn is_empty(self) -> Bool
 ```
 
 #### subbytes
 
-```ayu
+```ayu fragment
 fn subbytes(self, from: Int, to: Int) -> Bytes
 ```
 
@@ -764,7 +764,7 @@ a string is.
 
 #### concat
 
-```ayu
+```ayu fragment
 fn concat(self, other: Bytes) -> Bytes
 ```
 
@@ -772,19 +772,19 @@ These bytes, then `other`'s.
 
 #### fold
 
-```ayu
+```ayu fragment
 fn fold[A](self, init: A, f: fn(A, Int) -> A with e) -> A with e
 ```
 
 #### to_list
 
-```ayu
+```ayu fragment
 fn to_list(self) -> List[Int]
 ```
 
 #### preview
 
-```ayu
+```ayu fragment
 fn preview(self, n: Int) -> String
 ```
 
@@ -794,7 +794,7 @@ quotes, where no byte's escape can write it.
 
 #### decode_utf8
 
-```ayu
+```ayu fragment
 fn decode_utf8(self) -> Option[String]
 ```
 
@@ -806,19 +806,19 @@ it needs, a surrogate, or a code point beyond U+10FFFF.
 
 #### len
 
-```ayu
+```ayu fragment
 fn len[T](self) -> Int
 ```
 
 #### reverse
 
-```ayu
+```ayu fragment
 fn reverse[T](self) -> List[T]
 ```
 
 #### get
 
-```ayu
+```ayu fragment
 fn get[T](self, i: Int) -> Option[T]
 ```
 
@@ -826,7 +826,7 @@ The element at index `i` (from 0), if there is one.
 
 #### map
 
-```ayu
+```ayu fragment
 fn map[T, U](self, f: fn(T) -> U with e) -> List[U] with e
 ```
 
@@ -834,7 +834,7 @@ fn map[T, U](self, f: fn(T) -> U with e) -> List[U] with e
 
 #### append
 
-```ayu
+```ayu fragment
 fn append[T](self, x: T) -> List[T]
 ```
 
@@ -842,13 +842,13 @@ fn append[T](self, x: T) -> List[T]
 
 #### filter
 
-```ayu
+```ayu fragment
 fn filter[T](self, keep: fn(T) -> Bool with e) -> List[T] with e
 ```
 
 #### zip
 
-```ayu
+```ayu fragment
 fn zip[T, U](self, ys: List[U]) -> List[(T, U)]
 ```
 
@@ -857,7 +857,7 @@ shorter list has.
 
 #### enumerate
 
-```ayu
+```ayu fragment
 fn enumerate[T](self) -> List[(Int, T)]
 ```
 
@@ -865,13 +865,13 @@ Each element with its index: `["a", "b"]` gives `[(0, a), (1, b)]`.
 
 #### fold
 
-```ayu
+```ayu fragment
 fn fold[T, A](self, init: A, f: fn(A, T) -> A with e) -> A with e
 ```
 
 #### to_array
 
-```ayu
+```ayu fragment
 fn to_array[T](self) -> Array[T]
 ```
 
@@ -879,7 +879,7 @@ fn to_array[T](self) -> Array[T]
 
 #### all
 
-```ayu
+```ayu fragment
 fn all[T](self, f: fn(T) -> Bool with e) -> Bool with e
 ```
 
@@ -888,7 +888,7 @@ Whether `f` is true of every element (true of an empty list).
 
 #### any
 
-```ayu
+```ayu fragment
 fn any[T](self, f: fn(T) -> Bool with e) -> Bool with e
 ```
 
@@ -896,13 +896,13 @@ Whether `f` is true of some element (false of an empty list).
 
 #### find
 
-```ayu
+```ayu fragment
 fn find[T](self, f: fn(T) -> Bool with e) -> Option[T] with e
 ```
 
 #### contains
 
-```ayu
+```ayu fragment
 fn contains[T: Eq](self, x: T) -> Bool
 ```
 
@@ -910,7 +910,7 @@ Whether some element equals `x`.
 
 #### join
 
-```ayu
+```ayu fragment
 fn join(self, sep: String) -> String
 ```
 
@@ -922,19 +922,19 @@ with room to spare), so joining takes time in proportion to the result.
 
 #### is_some
 
-```ayu
+```ayu fragment
 fn is_some[T](self) -> Bool
 ```
 
 #### is_none
 
-```ayu
+```ayu fragment
 fn is_none[T](self) -> Bool
 ```
 
 #### unwrap_or
 
-```ayu
+```ayu fragment
 fn unwrap_or[T](self, default: T) -> T
 ```
 
@@ -942,13 +942,13 @@ The value, or `default` for `None`.
 
 #### map
 
-```ayu
+```ayu fragment
 fn map[T, U](self, f: fn(T) -> U with e) -> Option[U] with e
 ```
 
 #### and_then
 
-```ayu
+```ayu fragment
 fn and_then[T, U](self, f: fn(T) -> Option[U] with e) -> Option[U] with e
 ```
 
@@ -956,7 +956,7 @@ What `f` gives for the value, which may be `None` itself; `None` stays.
 
 #### or
 
-```ayu
+```ayu fragment
 fn or[T](self, other: Option[T]) -> Option[T]
 ```
 
@@ -964,7 +964,7 @@ This Option if it is `Some`, else `other`.
 
 #### unwrap_or_else
 
-```ayu
+```ayu fragment
 fn unwrap_or_else[T](self, f: fn() -> T with e) -> T with e
 ```
 
@@ -972,7 +972,7 @@ The value, or what `f` gives for `None`: `f` runs only then.
 
 #### ok_or
 
-```ayu
+```ayu fragment
 fn ok_or[T, E](self, e: E) -> Result[T, E]
 ```
 
@@ -986,19 +986,19 @@ fn ok_or[T, E](self, e: E) -> Result[T, E]
 
 #### is_ok
 
-```ayu
+```ayu fragment
 fn is_ok[T, E](self) -> Bool
 ```
 
 #### is_err
 
-```ayu
+```ayu fragment
 fn is_err[T, E](self) -> Bool
 ```
 
 #### ok
 
-```ayu
+```ayu fragment
 fn ok[T, E](self) -> Option[T]
 ```
 
@@ -1006,7 +1006,7 @@ The value of `Ok`, as an Option.
 
 #### err
 
-```ayu
+```ayu fragment
 fn err[T, E](self) -> Option[E]
 ```
 
@@ -1014,7 +1014,7 @@ The error of `Err`, as an Option.
 
 #### unwrap_or
 
-```ayu
+```ayu fragment
 fn unwrap_or[T, E](self, default: T) -> T
 ```
 
@@ -1022,13 +1022,13 @@ The value, or `default` for an error.
 
 #### map
 
-```ayu
+```ayu fragment
 fn map[T, U, E](self, f: fn(T) -> U with e) -> Result[U, E] with e
 ```
 
 #### and_then
 
-```ayu
+```ayu fragment
 fn and_then[T, U, E](self, f: fn(T) -> Result[U, E] with e) -> Result[U, E] with e
 ```
 
@@ -1037,7 +1037,7 @@ stays, with its provenance (SPEC §5).
 
 #### unwrap_or_else
 
-```ayu
+```ayu fragment
 fn unwrap_or_else[T, E](self, f: fn(E) -> T with e) -> T with e
 ```
 
@@ -1045,7 +1045,7 @@ The value, or what `f` gives for the error: `f` runs only then.
 
 #### map_err
 
-```ayu
+```ayu fragment
 fn map_err[T, E, F](self, f: fn(E) -> F with e) -> Result[T, F] with e
 ```
 
@@ -1128,7 +1128,7 @@ the `?`s it passed and its notes are those of the error it came from.
 
 ### Step
 
-```ayu
+```ayu fragment
 pub enum Step[S]
 ```
 
@@ -1137,7 +1137,7 @@ or stop with it.
 
 ### FileVersion
 
-```ayu
+```ayu fragment
 pub opaque struct FileVersion derives Eq { stamp: String }
 ```
 
@@ -1147,85 +1147,85 @@ identity (device and inode), as `file_size` saw them. A fold and
 
 ### Range
 
-```ayu
+```ayu fragment
 pub struct Range derives Eq { start: Int, end: Int }
 ```
 
 #### x.len
 
-```ayu
+```ayu fragment
 fn len(self) -> Int
 ```
 
 #### x.is_empty
 
-```ayu
+```ayu fragment
 fn is_empty(self) -> Bool
 ```
 
 #### x.contains
 
-```ayu
+```ayu fragment
 fn contains(self, n: Int) -> Bool
 ```
 
 #### x.to_list
 
-```ayu
+```ayu fragment
 fn to_list(self) -> List[Int]
 ```
 
 ### Secret
 
-```ayu
+```ayu fragment
 pub struct Secret[T] { hidden: T }
 ```
 
 #### Secret.new
 
-```ayu
+```ayu fragment
 fn new(value: T) -> Secret[T]
 ```
 
 #### x.expose
 
-```ayu
+```ayu fragment
 fn expose(self) -> T
 ```
 
 #### x.to_bytes
 
-```ayu
+```ayu fragment
 fn to_bytes(self) -> Secret[Bytes]
 ```
 
 ### PII
 
-```ayu
+```ayu fragment
 pub struct PII[T] { hidden: T }
 ```
 
 #### PII.new
 
-```ayu
+```ayu fragment
 fn new(value: T) -> PII[T]
 ```
 
 #### x.expose
 
-```ayu
+```ayu fragment
 fn expose(self) -> T
 ```
 
 ### LogValue
 
-```ayu
+```ayu fragment
 pub struct LogValue { text: String, json: String }
 ```
 
 ### LogMessage
 
-```ayu
+```ayu fragment
 pub struct LogMessage { template: String, text: String, attrs: String }
 ```
 
@@ -1234,7 +1234,7 @@ shown, and the attributes as the members of a JSON object.
 
 ### Tracing
 
-```ayu
+```ayu fragment
 pub struct Tracing { on: Bool, ratio: Float, exporting: Bool }
 ```
 
@@ -1244,37 +1244,37 @@ run exports spans at all (`--trace`, `--profile`, an OTLP endpoint).
 
 ### ErrorStep
 
-```ayu
+```ayu fragment
 pub enum ErrorStep
 ```
 
 ### Map
 
-```ayu
+```ayu fragment
 pub struct Map[K, V]
 ```
 
 #### Map.new
 
-```ayu
+```ayu fragment
 fn new() -> Map[K, V] =
 ```
 
 #### x.len
 
-```ayu
+```ayu fragment
 fn len(self) -> Int
 ```
 
 #### x.is_empty
 
-```ayu
+```ayu fragment
 fn is_empty(self) -> Bool
 ```
 
 #### x.get
 
-```ayu
+```ayu fragment
 fn get(self, key: K) -> Option[V]
 ```
 
@@ -1282,19 +1282,19 @@ The value for `key`, if it has one.
 
 #### x.get_or
 
-```ayu
+```ayu fragment
 fn get_or(self, key: K, default: V) -> V
 ```
 
 #### x.contains
 
-```ayu
+```ayu fragment
 fn contains(self, key: K) -> Bool =
 ```
 
 #### x.insert
 
-```ayu
+```ayu fragment
 fn insert(self, key: K, value: V) -> Map[K, V]
 ```
 
@@ -1302,7 +1302,7 @@ The map with `key` set to `value`, in place of any value it had.
 
 #### x.remove
 
-```ayu
+```ayu fragment
 fn remove(self, key: K) -> Map[K, V]
 ```
 
@@ -1310,7 +1310,7 @@ The map without `key`.
 
 #### x.keys
 
-```ayu
+```ayu fragment
 fn keys(self) -> Array[K]
 ```
 
@@ -1318,7 +1318,7 @@ The keys, in order.
 
 #### x.values
 
-```ayu
+```ayu fragment
 fn values(self) -> Array[V]
 ```
 
@@ -1326,7 +1326,7 @@ The values, in the order of their keys.
 
 #### x.entries
 
-```ayu
+```ayu fragment
 fn entries(self) -> Array[(K, V)]
 ```
 
@@ -1334,7 +1334,7 @@ The keys with their values, in key order.
 
 #### x.update
 
-```ayu
+```ayu fragment
 fn update[e](self, key: K, f: fn(Option[V]) -> V with e) -> Map[K, V] with e
 ```
 
@@ -1347,7 +1347,7 @@ empty slot), or the map is one entry shorter when it has no other.
 
 #### Map.from_list
 
-```ayu
+```ayu fragment
 fn from_list(pairs: List[(K, V)]) -> Map[K, V] =
 ```
 
@@ -1355,7 +1355,7 @@ The map of the pairs; a later pair's value wins over an earlier one's.
 
 #### x.fold
 
-```ayu
+```ayu fragment
 fn fold[A, e](self, init: A, f: fn(A, K, V) -> A with e) -> A with e
 ```
 
@@ -1363,43 +1363,43 @@ fn fold[A, e](self, init: A, f: fn(A, K, V) -> A with e) -> A with e
 
 ### Slice
 
-```ayu
+```ayu fragment
 pub struct Slice[T]
 ```
 
 #### x.len
 
-```ayu
+```ayu fragment
 fn len(self) -> Int
 ```
 
 #### x.is_empty
 
-```ayu
+```ayu fragment
 fn is_empty(self) -> Bool
 ```
 
 #### x.at
 
-```ayu
+```ayu fragment
 fn at(self, index: Int) -> T
 ```
 
 #### x.get
 
-```ayu
+```ayu fragment
 fn get(self, i: Int) -> Option[T] =
 ```
 
 #### x.last
 
-```ayu
+```ayu fragment
 fn last(self) -> Option[T]
 ```
 
 #### x.slice
 
-```ayu
+```ayu fragment
 fn slice(self, from: Int, to: Int) -> Slice[T]
 ```
 
@@ -1407,85 +1407,85 @@ The elements from `from` up to `to` of this slice: no copy either.
 
 #### x.to_array
 
-```ayu
+```ayu fragment
 fn to_array(self) -> Array[T]
 ```
 
 #### x.map
 
-```ayu
+```ayu fragment
 fn map[U, e](self, f: fn(T) -> U with e) -> Array[U] with e
 ```
 
 #### x.filter
 
-```ayu
+```ayu fragment
 fn filter[e](self, keep: fn(T) -> Bool with e) -> Array[T] with e
 ```
 
 #### x.reverse
 
-```ayu
+```ayu fragment
 fn reverse(self) -> Array[T]
 ```
 
 #### x.fold
 
-```ayu
+```ayu fragment
 fn fold[A, e](self, init: A, f: fn(A, T) -> A with e) -> A with e
 ```
 
 #### x.all
 
-```ayu
+```ayu fragment
 fn all[e](self, f: fn(T) -> Bool with e) -> Bool with e
 ```
 
 #### x.any
 
-```ayu
+```ayu fragment
 fn any[e](self, f: fn(T) -> Bool with e) -> Bool with e
 ```
 
 #### x.find
 
-```ayu
+```ayu fragment
 fn find[e](self, f: fn(T) -> Bool with e) -> Option[T] with e
 ```
 
 #### x.contains
 
-```ayu
+```ayu fragment
 fn contains(self, x: T) -> Bool
 ```
 
 ### SortedMap
 
-```ayu
+```ayu fragment
 pub struct SortedMap[K, V] { tree: SortedTree[K, V], size: Int }
 ```
 
 #### SortedMap.new
 
-```ayu
+```ayu fragment
 fn new() -> SortedMap[K, V]
 ```
 
 #### x.len
 
-```ayu
+```ayu fragment
 fn len(self) -> Int
 ```
 
 #### x.is_empty
 
-```ayu
+```ayu fragment
 fn is_empty(self) -> Bool
 ```
 
 #### x.get
 
-```ayu
+```ayu fragment
 fn get(self, key: K) -> Option[V]
 ```
 
@@ -1493,7 +1493,7 @@ The value for `key`, if it has one.
 
 #### x.get_or
 
-```ayu
+```ayu fragment
 fn get_or(self, key: K, default: V) -> V
 ```
 
@@ -1501,13 +1501,13 @@ The value for `key`, or `default` if it has none.
 
 #### x.contains
 
-```ayu
+```ayu fragment
 fn contains(self, key: K) -> Bool
 ```
 
 #### x.insert
 
-```ayu
+```ayu fragment
 fn insert(self, key: K, value: V) -> SortedMap[K, V]
 ```
 
@@ -1515,7 +1515,7 @@ The map with `key` set to `value`, in place of any value it had.
 
 #### x.remove
 
-```ayu
+```ayu fragment
 fn remove(self, key: K) -> SortedMap[K, V] =
 ```
 
@@ -1523,7 +1523,7 @@ The map without `key`.
 
 #### x.keys
 
-```ayu
+```ayu fragment
 fn keys(self) -> Array[K]
 ```
 
@@ -1531,7 +1531,7 @@ The keys, in order.
 
 #### x.values
 
-```ayu
+```ayu fragment
 fn values(self) -> Array[V]
 ```
 
@@ -1539,7 +1539,7 @@ The values, in the order of their keys.
 
 #### x.entries
 
-```ayu
+```ayu fragment
 fn entries(self) -> Array[(K, V)]
 ```
 
@@ -1547,7 +1547,7 @@ The keys with their values, in key order.
 
 #### x.update
 
-```ayu
+```ayu fragment
 fn update[e](self, key: K, f: fn(Option[V]) -> V with e) -> SortedMap[K, V] with e =
 ```
 
@@ -1555,7 +1555,7 @@ The map with `key` set to `f` of the value it had, if any.
 
 #### SortedMap.from_list
 
-```ayu
+```ayu fragment
 fn from_list(pairs: List[(K, V)]) -> SortedMap[K, V] =
 ```
 
@@ -1563,7 +1563,7 @@ The map of the pairs; a later pair's value wins over an earlier one's.
 
 #### x.fold
 
-```ayu
+```ayu fragment
 fn fold[A, e](self, init: A, f: fn(A, K, V) -> A with e) -> A with e
 ```
 
@@ -1571,13 +1571,13 @@ fn fold[A, e](self, init: A, f: fn(A, K, V) -> A with e) -> A with e
 
 ### BigInt
 
-```ayu
+```ayu fragment
 pub struct BigInt { negative: Bool, limbs: Array[Int] }
 ```
 
 #### BigInt.from
 
-```ayu
+```ayu fragment
 fn from(n: Int) -> BigInt
 ```
 
@@ -1586,7 +1586,7 @@ fn from(n: Int) -> BigInt
 
 #### BigInt.parse
 
-```ayu
+```ayu fragment
 fn parse(s: String) -> Option[BigInt]
 ```
 
@@ -1595,13 +1595,13 @@ not even spaces: `None` otherwise.
 
 #### x.is_zero
 
-```ayu
+```ayu fragment
 fn is_zero(self) -> Bool
 ```
 
 #### x.sign
 
-```ayu
+```ayu fragment
 fn sign(self) -> Int
 ```
 
@@ -1609,13 +1609,13 @@ fn sign(self) -> Int
 
 #### x.abs
 
-```ayu
+```ayu fragment
 fn abs(self) -> BigInt
 ```
 
 #### x.div
 
-```ayu
+```ayu fragment
 fn div(self, other: BigInt where !other.is_zero()) -> BigInt
 ```
 
@@ -1624,7 +1624,7 @@ fails.
 
 #### x.rem
 
-```ayu
+```ayu fragment
 fn rem(self, other: BigInt where !other.is_zero()) -> BigInt
 ```
 
@@ -1632,7 +1632,7 @@ The remainder of `div`: it has the sign of `self`, as `Int`'s `%` has.
 
 #### x.div_rem
 
-```ayu
+```ayu fragment
 fn div_rem(self, other: BigInt where !other.is_zero()) -> (BigInt, BigInt)
 ```
 
@@ -1640,7 +1640,7 @@ Both at once: `(self.div(other), self.rem(other))`.
 
 #### x.div_euclid
 
-```ayu
+```ayu fragment
 fn div_euclid(self, other: BigInt where !other.is_zero()) -> BigInt
 ```
 
@@ -1649,7 +1649,7 @@ The quotient whose remainder is never negative: -7 by 2 is -4, and
 
 #### x.rem_euclid
 
-```ayu
+```ayu fragment
 fn rem_euclid(self, other: BigInt where !other.is_zero()) -> BigInt
 ```
 
@@ -1657,7 +1657,7 @@ The remainder of `div_euclid`: from 0 to `|other| - 1`.
 
 #### x.pow
 
-```ayu
+```ayu fragment
 fn pow(self, e: Int where e >= 0) -> BigInt
 ```
 
@@ -1665,7 +1665,7 @@ fn pow(self, e: Int where e >= 0) -> BigInt
 
 #### x.to_int
 
-```ayu
+```ayu fragment
 fn to_int(self) -> Option[Int]
 ```
 
@@ -1673,13 +1673,13 @@ The value as an Int, or `None` outside Int's range.
 
 ### Decimal
 
-```ayu
+```ayu fragment
 pub struct Decimal { coefficient: BigInt, scale: Int }
 ```
 
 #### Decimal.from
 
-```ayu
+```ayu fragment
 fn from(n: Int) -> Decimal
 ```
 
@@ -1687,7 +1687,7 @@ fn from(n: Int) -> Decimal
 
 #### Decimal.new
 
-```ayu
+```ayu fragment
 fn new(coefficient: BigInt, *, scale: Int where scale >= 0) -> Decimal
 ```
 
@@ -1695,7 +1695,7 @@ fn new(coefficient: BigInt, *, scale: Int where scale >= 0) -> Decimal
 
 #### Decimal.parse
 
-```ayu
+```ayu fragment
 fn parse(s: String) -> Option[Decimal]
 ```
 
@@ -1707,7 +1707,7 @@ anything else (`.5`, `5.`, ` 5`, `NaN`).
 
 #### x.scale
 
-```ayu
+```ayu fragment
 fn scale(self) -> Int
 ```
 
@@ -1715,7 +1715,7 @@ The number of digits after the point.
 
 #### x.coefficient
 
-```ayu
+```ayu fragment
 fn coefficient(self) -> BigInt
 ```
 
@@ -1723,13 +1723,13 @@ The value without its point: 1230 for 12.30.
 
 #### x.is_zero
 
-```ayu
+```ayu fragment
 fn is_zero(self) -> Bool
 ```
 
 #### x.sign
 
-```ayu
+```ayu fragment
 fn sign(self) -> Int
 ```
 
@@ -1737,13 +1737,13 @@ fn sign(self) -> Int
 
 #### x.abs
 
-```ayu
+```ayu fragment
 fn abs(self) -> Decimal
 ```
 
 #### x.round
 
-```ayu
+```ayu fragment
 fn round(self, *, scale: Int where scale >= 0, round: Rounding) -> Decimal
 ```
 
@@ -1753,7 +1753,7 @@ is 2.34 for 2.345.
 
 #### x.rescale
 
-```ayu
+```ayu fragment
 fn rescale(self, *, scale: Int where scale >= 0) -> Option[Decimal]
 ```
 
@@ -1763,7 +1763,7 @@ would drop a digit that is not 0: 1.50 to scale 1 is 1.5, to scale 0 is
 
 #### x.normalized
 
-```ayu
+```ayu fragment
 fn normalized(self) -> Decimal
 ```
 
@@ -1772,7 +1772,7 @@ The same value with no zero at the end of its fraction: 1.500 -> 1.5,
 
 #### x.div
 
-```ayu
+```ayu fragment
 fn div(self, other: Decimal, *, scale: Int, round: Rounding) -> Decimal
 ```
 
@@ -1784,7 +1784,7 @@ so the scale and the rounding are always said. Dividing by zero fails.
 
 #### x.same_representation
 
-```ayu
+```ayu fragment
 fn same_representation(self, other: Decimal) -> Bool =
 ```
 
@@ -1793,7 +1793,7 @@ The same coefficient and scale, so that the two also show the same:
 
 ### Rounding
 
-```ayu
+```ayu fragment
 pub enum Rounding
 ```
 
@@ -1803,7 +1803,7 @@ wants for itself (`Up`, `Floor`).
 
 ### Growth
 
-```ayu
+```ayu fragment
 pub enum Growth
 ```
 
@@ -1813,55 +1813,55 @@ name a program wants for itself (`Linear`, `Constant`).
 
 ### Duration
 
-```ayu
+```ayu fragment
 pub opaque newtype Duration
 ```
 
 #### Duration.ns
 
-```ayu
+```ayu fragment
 fn ns(n: Int) -> Duration
 ```
 
 #### Duration.us
 
-```ayu
+```ayu fragment
 fn us(n: Int) -> Duration
 ```
 
 #### Duration.ms
 
-```ayu
+```ayu fragment
 fn ms(n: Int) -> Duration
 ```
 
 #### Duration.s
 
-```ayu
+```ayu fragment
 fn s(n: Int) -> Duration
 ```
 
 #### Duration.min
 
-```ayu
+```ayu fragment
 fn min(n: Int) -> Duration
 ```
 
 #### Duration.h
 
-```ayu
+```ayu fragment
 fn h(n: Int) -> Duration
 ```
 
 #### Duration.zero
 
-```ayu
+```ayu fragment
 fn zero() -> Duration
 ```
 
 #### x.as_ns
 
-```ayu
+```ayu fragment
 fn as_ns(self) -> Int
 ```
 
@@ -1869,49 +1869,49 @@ How many whole units, rounded toward zero.
 
 #### x.as_us
 
-```ayu
+```ayu fragment
 fn as_us(self) -> Int
 ```
 
 #### x.as_ms
 
-```ayu
+```ayu fragment
 fn as_ms(self) -> Int
 ```
 
 #### x.as_s
 
-```ayu
+```ayu fragment
 fn as_s(self) -> Int
 ```
 
 #### x.as_s_float
 
-```ayu
+```ayu fragment
 fn as_s_float(self) -> Float
 ```
 
 #### x.times
 
-```ayu
+```ayu fragment
 fn times(self, n: Int) -> Duration
 ```
 
 #### x.div
 
-```ayu
+```ayu fragment
 fn div(self, n: Int where n != 0) -> Duration
 ```
 
 #### x.abs
 
-```ayu
+```ayu fragment
 fn abs(self) -> Duration
 ```
 
 #### x.truncate
 
-```ayu
+```ayu fragment
 fn truncate(self, m: Duration) -> Duration =
 ```
 
@@ -1920,13 +1920,13 @@ multiple of `m`; as it is when `m` is not positive.
 
 #### x.round
 
-```ayu
+```ayu fragment
 fn round(self, m: Duration) -> Duration
 ```
 
 #### Duration.parse
 
-```ayu
+```ayu fragment
 fn parse(text: String) -> Result[Duration, String]
 ```
 
@@ -1936,55 +1936,55 @@ sign, then numbers each with a unit (`ns`, `us` or `µs`, `ms`, `s`, `m`,
 
 ### Instant
 
-```ayu
+```ayu fragment
 pub opaque newtype Instant
 ```
 
 #### Instant.now
 
-```ayu
+```ayu fragment
 fn now() -> Instant with Clock
 ```
 
 #### x.since
 
-```ayu
+```ayu fragment
 fn since(self, earlier: Instant) -> Duration
 ```
 
 #### x.elapsed
 
-```ayu
+```ayu fragment
 fn elapsed(self) -> Duration with Clock
 ```
 
 #### x.add
 
-```ayu
+```ayu fragment
 fn add(self, d: Duration) -> Instant
 ```
 
 #### x.sub
 
-```ayu
+```ayu fragment
 fn sub(self, d: Duration) -> Instant
 ```
 
 ### Time
 
-```ayu
+```ayu fragment
 pub opaque newtype Time
 ```
 
 #### Time.now
 
-```ayu
+```ayu fragment
 fn now() -> Time with Clock
 ```
 
 #### Time.now_unique
 
-```ayu
+```ayu fragment
 fn now_unique() -> Time with Clock
 ```
 
@@ -1995,7 +1995,7 @@ made, such as a UUID v7; not for timing.
 
 #### Time.unix
 
-```ayu
+```ayu fragment
 fn unix(s: Int where s >= -9223372036 && s <= 9223372035) -> Time
 ```
 
@@ -2003,19 +2003,19 @@ A Time is from 1677-09-21 to 2262-04-11.
 
 #### Time.unix_ms
 
-```ayu
+```ayu fragment
 fn unix_ms(ms: Int where ms >= -9223372036854 && ms <= 9223372036854) -> Time
 ```
 
 #### Time.unix_ns
 
-```ayu
+```ayu fragment
 fn unix_ns(ns: Int) -> Time
 ```
 
 #### x.as_unix
 
-```ayu
+```ayu fragment
 fn as_unix(self) -> Int
 ```
 
@@ -2023,37 +2023,37 @@ Seconds since 1970-01-01T00:00:00Z, rounded down.
 
 #### x.as_unix_ms
 
-```ayu
+```ayu fragment
 fn as_unix_ms(self) -> Int
 ```
 
 #### x.as_unix_ns
 
-```ayu
+```ayu fragment
 fn as_unix_ns(self) -> Int
 ```
 
 #### x.since
 
-```ayu
+```ayu fragment
 fn since(self, earlier: Time) -> Duration
 ```
 
 #### x.add
 
-```ayu
+```ayu fragment
 fn add(self, d: Duration) -> Time
 ```
 
 #### x.sub
 
-```ayu
+```ayu fragment
 fn sub(self, d: Duration) -> Time
 ```
 
 #### x.to_rfc3339
 
-```ayu
+```ayu fragment
 fn to_rfc3339(self) -> String
 ```
 
@@ -2062,7 +2062,7 @@ RFC 3339 in UTC, with as many digits of the second as it needs:
 
 #### Time.parse_rfc3339
 
-```ayu
+```ayu fragment
 fn parse_rfc3339(text: String) -> Result[Time, String]
 ```
 
@@ -2070,7 +2070,7 @@ An RFC 3339 time: `2026-01-01T09:00:00+09:00`, `2026-01-01T00:00:00.25Z`.
 
 #### Time.date
 
-```ayu
+```ayu fragment
 fn date(year: Int where year >= 1678 && year <= 2261, month: Int, day: Int) -> Time
 ```
 
@@ -2080,7 +2080,7 @@ becoming another, as Go's `time.Date` would make it March 2.
 
 #### x.year
 
-```ayu
+```ayu fragment
 fn year(self) -> Int
 ```
 
@@ -2090,49 +2090,49 @@ The parts of the time in UTC: `t.year()`, `t.month()` (1 to 12),
 
 #### x.month
 
-```ayu
+```ayu fragment
 fn month(self) -> Int
 ```
 
 #### x.day
 
-```ayu
+```ayu fragment
 fn day(self) -> Int
 ```
 
 #### x.hour
 
-```ayu
+```ayu fragment
 fn hour(self) -> Int
 ```
 
 #### x.minute
 
-```ayu
+```ayu fragment
 fn minute(self) -> Int
 ```
 
 #### x.second
 
-```ayu
+```ayu fragment
 fn second(self) -> Int
 ```
 
 #### x.nanosecond
 
-```ayu
+```ayu fragment
 fn nanosecond(self) -> Int
 ```
 
 #### x.year_day
 
-```ayu
+```ayu fragment
 fn year_day(self) -> Int
 ```
 
 #### x.weekday
 
-```ayu
+```ayu fragment
 fn weekday(self) -> Weekday
 ```
 
@@ -2140,7 +2140,7 @@ fn weekday(self) -> Weekday
 
 #### x.add_months
 
-```ayu
+```ayu fragment
 fn add_months(self, n: Int) -> Time
 ```
 
@@ -2150,13 +2150,13 @@ PostgreSQL, Temporal and java.time have it.
 
 #### x.add_years
 
-```ayu
+```ayu fragment
 fn add_years(self, n: Int) -> Time
 ```
 
 #### x.truncate
 
-```ayu
+```ayu fragment
 fn truncate(self, d: Duration) -> Time =
 ```
 
@@ -2166,13 +2166,13 @@ day. As it is when `d` is not positive.
 
 #### x.round
 
-```ayu
+```ayu fragment
 fn round(self, d: Duration) -> Time
 ```
 
 #### x.utc_date
 
-```ayu
+```ayu fragment
 fn utc_date(self) -> Date
 ```
 
@@ -2180,7 +2180,7 @@ The day it is in UTC.
 
 #### x.utc_date_time
 
-```ayu
+```ayu fragment
 fn utc_date_time(self) -> DateTime
 ```
 
@@ -2188,7 +2188,7 @@ What a clock in UTC reads.
 
 ### Weekday
 
-```ayu
+```ayu fragment
 pub enum Weekday derives Eq, Hash, Show
 ```
 
@@ -2198,7 +2198,7 @@ sort by `iso_number()`.
 
 #### x.iso_number
 
-```ayu
+```ayu fragment
 fn iso_number(self) -> Int
 ```
 
@@ -2207,7 +2207,7 @@ Monday is 1 and Sunday 7, as ISO 8601, java.time and PostgreSQL's
 
 ### Arbitrary
 
-```ayu
+```ayu fragment
 pub trait Arbitrary
 ```
 
@@ -2215,13 +2215,13 @@ A type whose values a `for` test can be given.
 
 ### Date
 
-```ayu
+```ayu fragment
 pub opaque newtype Date
 ```
 
 #### Date.of
 
-```ayu
+```ayu fragment
 fn of(year: Int where year >= 1 && year <= 9999, month: Int, day: Int) -> Date
 ```
 
@@ -2230,7 +2230,7 @@ rather than becoming another, as `Time.date` does.
 
 #### Date.parse
 
-```ayu
+```ayu fragment
 fn parse(text: String) -> Result[Date, String]
 ```
 
@@ -2238,25 +2238,25 @@ fn parse(text: String) -> Result[Date, String]
 
 #### x.year
 
-```ayu
+```ayu fragment
 fn year(self) -> Int
 ```
 
 #### x.month
 
-```ayu
+```ayu fragment
 fn month(self) -> Int
 ```
 
 #### x.day
 
-```ayu
+```ayu fragment
 fn day(self) -> Int
 ```
 
 #### x.year_day
 
-```ayu
+```ayu fragment
 fn year_day(self) -> Int
 ```
 
@@ -2264,13 +2264,13 @@ fn year_day(self) -> Int
 
 #### x.weekday
 
-```ayu
+```ayu fragment
 fn weekday(self) -> Weekday
 ```
 
 #### x.add_days
 
-```ayu
+```ayu fragment
 fn add_days(self, n: Int) -> Date
 ```
 
@@ -2278,7 +2278,7 @@ fn add_days(self, n: Int) -> Date
 
 #### x.add_months
 
-```ayu
+```ayu fragment
 fn add_months(self, n: Int) -> Date
 ```
 
@@ -2287,13 +2287,13 @@ is 2026-02-28, as `Time.add_months` has it.
 
 #### x.add_years
 
-```ayu
+```ayu fragment
 fn add_years(self, n: Int) -> Date
 ```
 
 #### x.days_until
 
-```ayu
+```ayu fragment
 fn days_until(self, other: Date) -> Int
 ```
 
@@ -2301,7 +2301,7 @@ How many days on `other` is: negative when it is before.
 
 #### x.at
 
-```ayu
+```ayu fragment
 fn at(self, hour: Int, minute: Int) -> DateTime
 ```
 
@@ -2309,7 +2309,7 @@ The time of day on this date: `d.at(9, 30)`.
 
 #### x.start_utc
 
-```ayu
+```ayu fragment
 fn start_utc(self) -> Time
 ```
 
@@ -2317,13 +2317,13 @@ Midnight UTC at its start.
 
 ### DateTime
 
-```ayu
+```ayu fragment
 pub opaque newtype DateTime
 ```
 
 #### DateTime.parse
 
-```ayu
+```ayu fragment
 fn parse(text: String) -> Result[DateTime, String]
 ```
 
@@ -2332,61 +2332,61 @@ fn parse(text: String) -> Result[DateTime, String]
 
 #### x.date
 
-```ayu
+```ayu fragment
 fn date(self) -> Date
 ```
 
 #### x.year
 
-```ayu
+```ayu fragment
 fn year(self) -> Int
 ```
 
 #### x.month
 
-```ayu
+```ayu fragment
 fn month(self) -> Int
 ```
 
 #### x.day
 
-```ayu
+```ayu fragment
 fn day(self) -> Int
 ```
 
 #### x.hour
 
-```ayu
+```ayu fragment
 fn hour(self) -> Int
 ```
 
 #### x.minute
 
-```ayu
+```ayu fragment
 fn minute(self) -> Int
 ```
 
 #### x.second
 
-```ayu
+```ayu fragment
 fn second(self) -> Int
 ```
 
 #### x.nanosecond
 
-```ayu
+```ayu fragment
 fn nanosecond(self) -> Int
 ```
 
 #### x.weekday
 
-```ayu
+```ayu fragment
 fn weekday(self) -> Weekday
 ```
 
 #### x.add
 
-```ayu
+```ayu fragment
 fn add(self, d: Duration) -> DateTime
 ```
 
@@ -2394,19 +2394,19 @@ On the wall clock, in no zone: a day is always 24 hours.
 
 #### x.sub
 
-```ayu
+```ayu fragment
 fn sub(self, d: Duration) -> DateTime
 ```
 
 #### x.since
 
-```ayu
+```ayu fragment
 fn since(self, earlier: DateTime) -> Duration
 ```
 
 #### x.add_months
 
-```ayu
+```ayu fragment
 fn add_months(self, n: Int) -> DateTime
 ```
 
@@ -2414,13 +2414,13 @@ The time of day kept; a day the month does not have becomes its last.
 
 #### x.add_years
 
-```ayu
+```ayu fragment
 fn add_years(self, n: Int) -> DateTime
 ```
 
 #### x.in_utc
 
-```ayu
+```ayu fragment
 fn in_utc(self) -> Time
 ```
 
@@ -2428,13 +2428,13 @@ The moment a clock in UTC reads this.
 
 ### Zone
 
-```ayu
+```ayu fragment
 pub opaque struct Zone
 ```
 
 #### Zone.named
 
-```ayu
+```ayu fragment
 fn named(name: String) -> Zone
 ```
 
@@ -2444,7 +2444,7 @@ literal (the compiler checks it, and carries that zone alone):
 
 #### Zone.find
 
-```ayu
+```ayu fragment
 fn find(name: String) -> Option[Zone] =
 ```
 
@@ -2454,13 +2454,13 @@ calls it carries every zone, about 100 kB.
 
 #### Zone.utc
 
-```ayu
+```ayu fragment
 fn utc() -> Zone
 ```
 
 #### Zone.local
 
-```ayu
+```ayu fragment
 fn local() -> Result[Zone, String] with Env, Fs
 ```
 
@@ -2474,7 +2474,7 @@ carries every zone (`Zone.find`).
 
 #### Zone.offset
 
-```ayu
+```ayu fragment
 fn offset(d: Duration) -> Zone
 ```
 
@@ -2482,7 +2482,7 @@ One offset all year: `Zone.offset(Duration.h(9))`, named `+09:00`.
 
 #### x.name
 
-```ayu
+```ayu fragment
 fn name(self) -> String
 ```
 
@@ -2490,7 +2490,7 @@ fn name(self) -> String
 
 #### x.offset_at
 
-```ayu
+```ayu fragment
 fn offset_at(self, t: Time) -> Duration
 ```
 
@@ -2498,7 +2498,7 @@ How far its clocks are ahead of UTC at `t`.
 
 #### x.at
 
-```ayu
+```ayu fragment
 fn at(self, t: Time) -> Zoned
 ```
 
@@ -2506,7 +2506,7 @@ fn at(self, t: Time) -> Zoned
 
 #### x.time_of
 
-```ayu
+```ayu fragment
 fn time_of(self, dt: DateTime) -> Time
 ```
 
@@ -2518,7 +2518,7 @@ back from 02:00 to 01:00) is the earlier. As Temporal's "compatible";
 
 #### x.resolve
 
-```ayu
+```ayu fragment
 fn resolve(self, dt: DateTime) -> Local
 ```
 
@@ -2526,7 +2526,7 @@ Whether its clocks read `dt` once, never or twice.
 
 #### x.start_of
 
-```ayu
+```ayu fragment
 fn start_of(self, d: Date) -> Time
 ```
 
@@ -2535,7 +2535,7 @@ skips it (some zones' days have started at 01:00).
 
 ### Local
 
-```ayu
+```ayu fragment
 pub enum Local derives Eq, Show
 ```
 
@@ -2546,7 +2546,7 @@ with both moments, earlier first.
 
 ### Zoned
 
-```ayu
+```ayu fragment
 pub opaque struct Zoned
 ```
 
@@ -2557,25 +2557,25 @@ one of them: sort by `time()`.
 
 #### x.time
 
-```ayu
+```ayu fragment
 fn time(self) -> Time
 ```
 
 #### x.zone
 
-```ayu
+```ayu fragment
 fn zone(self) -> Zone
 ```
 
 #### x.offset
 
-```ayu
+```ayu fragment
 fn offset(self) -> Duration
 ```
 
 #### x.date_time
 
-```ayu
+```ayu fragment
 fn date_time(self) -> DateTime
 ```
 
@@ -2583,61 +2583,61 @@ What its clocks read.
 
 #### x.date
 
-```ayu
+```ayu fragment
 fn date(self) -> Date
 ```
 
 #### x.year
 
-```ayu
+```ayu fragment
 fn year(self) -> Int
 ```
 
 #### x.month
 
-```ayu
+```ayu fragment
 fn month(self) -> Int
 ```
 
 #### x.day
 
-```ayu
+```ayu fragment
 fn day(self) -> Int
 ```
 
 #### x.hour
 
-```ayu
+```ayu fragment
 fn hour(self) -> Int
 ```
 
 #### x.minute
 
-```ayu
+```ayu fragment
 fn minute(self) -> Int
 ```
 
 #### x.second
 
-```ayu
+```ayu fragment
 fn second(self) -> Int
 ```
 
 #### x.nanosecond
 
-```ayu
+```ayu fragment
 fn nanosecond(self) -> Int
 ```
 
 #### x.weekday
 
-```ayu
+```ayu fragment
 fn weekday(self) -> Weekday
 ```
 
 #### x.add
 
-```ayu
+```ayu fragment
 fn add(self, d: Duration) -> Zoned
 ```
 
@@ -2645,7 +2645,7 @@ A length of time later: the clocks may say more or less.
 
 #### x.add_days
 
-```ayu
+```ayu fragment
 fn add_days(self, n: Int) -> Zoned
 ```
 
@@ -2654,13 +2654,13 @@ The same reading of the clocks `n` days (months) on, read as
 
 #### x.add_months
 
-```ayu
+```ayu fragment
 fn add_months(self, n: Int) -> Zoned
 ```
 
 #### Zoned.parse
 
-```ayu
+```ayu fragment
 fn parse(text: String) -> Result[Zoned, String]
 ```
 
@@ -2672,7 +2672,7 @@ program that calls it carries every zone (`Zone.find`).
 
 ### filled_array
 
-```ayu
+```ayu fragment
 fn filled_array[T](n: Int, x: T) -> Array[T] ensures result.len() == if n > 0 { n } else { 0 }
 ```
 
@@ -2680,7 +2680,7 @@ fn filled_array[T](n: Int, x: T) -> Array[T] ensures result.len() == if n > 0 { 
 
 ### filled_bytes
 
-```ayu
+```ayu fragment
 fn filled_bytes(n: Int, x: Int) -> Bytes requires 0 <= x && x <= 255 ensures result.len() == if n > 0 { n } else { 0 }
 ```
 
@@ -2688,7 +2688,7 @@ fn filled_bytes(n: Int, x: Int) -> Bytes requires 0 <= x && x <= 255 ensures res
 
 ### read_file
 
-```ayu
+```ayu fragment
 fn read_file(path: String) -> Result[String, String] with Fs
 ```
 
@@ -2696,7 +2696,7 @@ The contents of the file at `path`, which must be UTF-8 text.
 
 ### write_file
 
-```ayu
+```ayu fragment
 fn write_file(path: String, text: String) -> Result[(), String] with Fs
 ```
 
@@ -2704,7 +2704,7 @@ Writes `text` to the file at `path`, replacing what it held.
 
 ### read_dir
 
-```ayu
+```ayu fragment
 fn read_dir(path: String) -> Result[Array[String], String] with Fs
 ```
 
@@ -2713,7 +2713,7 @@ by their bytes.
 
 ### file_size
 
-```ayu
+```ayu fragment
 fn file_size(path: String) -> Result[(Int, FileVersion), String] with Fs
 ```
 
@@ -2721,7 +2721,7 @@ The size of the file at `path`, in bytes, and its version.
 
 ### fold_chunks
 
-```ayu
+```ayu fragment
 fn fold_chunks[S](path: String, init: S, f: fn(S, Bytes) -> Step[S] with e) -> Result[S, String] with Fs, e
 ```
 
@@ -2734,7 +2734,7 @@ errors.
 
 ### fold_range
 
-```ayu
+```ayu fragment
 fn fold_range[S](path: String, init: S, f: fn(S, Bytes) -> Step[S] with e, *, from: Int, len: Int) -> Result[S, String] with Fs, e requires 0 <= from && 0 <= len
 ```
 
@@ -2742,7 +2742,7 @@ fn fold_range[S](path: String, init: S, f: fn(S, Bytes) -> Step[S] with e, *, fr
 
 ### read_range
 
-```ayu
+```ayu fragment
 fn read_range(path: String, from: Int, len: Int, *, version: FileVersion) -> Result[Bytes, String] with Fs requires 0 <= from && 0 <= len
 ```
 
@@ -2751,7 +2751,7 @@ The `len` bytes from `from` of the file at `path`, if it is still
 
 ### write_chunks
 
-```ayu
+```ayu fragment
 fn write_chunks[S](path: String, init: S, next: fn(S) -> Option[(Bytes, S)] with e) -> Result[(), String] with Fs, e
 ```
 
@@ -2763,7 +2763,7 @@ the old file, and no new one.
 
 ### http_fold_body
 
-```ayu
+```ayu fragment
 fn http_fold_body[S](request: Bytes, limit: Int, init: S, f: fn(S, Bytes) -> Step[S] with e) -> Result[(Bytes, S), Bytes] with Net, e
 ```
 
@@ -2775,7 +2775,7 @@ head, and the handle 0, and `f` is not called.
 
 ### http_send_unfold
 
-```ayu
+```ayu fragment
 fn http_send_unfold[S](request: Bytes, init: S, next: fn(S) -> Option[(Bytes, S)] with e) -> Result[Bytes, Bytes] with Net, e
 ```
 
@@ -2784,7 +2784,7 @@ Sends `request` with the body `next` gives, a chunk at a time until
 
 ### args
 
-```ayu
+```ayu fragment
 fn args() -> Array[String] with Env
 ```
 
@@ -2792,7 +2792,7 @@ The program's arguments: `ayu run prog.ayu -- a b` gives `["a", "b"]`.
 
 ### env_var
 
-```ayu
+```ayu fragment
 fn env_var(name: String) -> Option[String] with Env
 ```
 
@@ -2800,7 +2800,7 @@ The environment variable `name`, if it is set.
 
 ### env_vars
 
-```ayu
+```ayu fragment
 fn env_vars() -> Array[(String, String)] with Env
 ```
 
@@ -2809,7 +2809,7 @@ name or value is not UTF-8 text is left out.
 
 ### peer_address
 
-```ayu
+```ayu fragment
 fn peer_address(conn: Conn) -> Option[(String, Int)] with Net
 ```
 
@@ -2821,7 +2821,7 @@ that). None once the connection is closed.
 
 ### read_line
 
-```ayu
+```ayu fragment
 fn read_line() -> Option[String] with Stdio
 ```
 
@@ -2831,7 +2831,7 @@ U+FFFD. Under `ayu test` there is no input: None.
 
 ### read_input
 
-```ayu
+```ayu fragment
 fn read_input() -> String with Stdio
 ```
 
@@ -2839,7 +2839,7 @@ The rest of standard input, as text; "" at its end.
 
 ### stdin_is_terminal
 
-```ayu
+```ayu fragment
 fn stdin_is_terminal() -> Bool with Stdio
 ```
 
@@ -2848,19 +2848,19 @@ file or a pipe: whether to color, or to ask. Under `ayu test`, false.
 
 ### stdout_is_terminal
 
-```ayu
+```ayu fragment
 fn stdout_is_terminal() -> Bool with Stdio
 ```
 
 ### stderr_is_terminal
 
-```ayu
+```ayu fragment
 fn stderr_is_terminal() -> Bool with Stdio
 ```
 
 ### random_int
 
-```ayu
+```ayu fragment
 fn random_int(lo: Int, hi: Int) -> Int with Random requires lo < hi
 ```
 
@@ -2868,7 +2868,7 @@ A random Int from `lo` up to, but not including, `hi`.
 
 ### random_float
 
-```ayu
+```ayu fragment
 fn random_float() -> Float with Random
 ```
 
@@ -2876,7 +2876,7 @@ A random Float from 0 up to, but not including, 1.
 
 ### random_bytes
 
-```ayu
+```ayu fragment
 fn random_bytes(n: Int) -> Bytes with Random requires n >= 0 ensures result.len() == n
 ```
 
@@ -2886,7 +2886,7 @@ recording keeps them, and in a test the seed fixes them.
 
 ### rsa_sign_sha256
 
-```ayu
+```ayu fragment
 fn rsa_sign_sha256(private_key: Secret[Bytes], message: Bytes) -> Result[Bytes, String]
 ```
 
@@ -2898,7 +2898,7 @@ stays out of recordings, traces and the error. Its pair is
 
 ### secure_bytes
 
-```ayu
+```ayu fragment
 fn secure_bytes(n: Int) -> Secret[Bytes] with Random requires n >= 0
 ```
 
@@ -2908,7 +2908,7 @@ replay stops where they were drawn and asks for them.
 
 ### log_debug
 
-```ayu
+```ayu fragment
 fn log_debug(message: LogMessage)
 ```
 
@@ -2921,25 +2921,25 @@ that called it (one call out).
 
 ### log_info
 
-```ayu
+```ayu fragment
 fn log_info(message: LogMessage)
 ```
 
 ### log_warn
 
-```ayu
+```ayu fragment
 fn log_warn(message: LogMessage)
 ```
 
 ### log_error
 
-```ayu
+```ayu fragment
 fn log_error(message: LogMessage)
 ```
 
 ### set_tracing
 
-```ayu
+```ayu fragment
 fn set_tracing(on: Bool) with Log
 ```
 
@@ -2950,7 +2950,7 @@ computes changes.
 
 ### set_trace_sampling
 
-```ayu
+```ayu fragment
 fn set_trace_sampling(*, ratio: Float) -> Result[(), String] with Log
 ```
 
@@ -2959,13 +2959,13 @@ is made when a trace starts, so a trace is kept whole or not at all.
 
 ### tracing
 
-```ayu
+```ayu fragment
 fn tracing() -> Tracing with Log
 ```
 
 ### assert_scales
 
-```ayu
+```ayu fragment
 fn assert_scales[T, U](growth: Growth, *, from: Int, make: fn(Int) -> T with e, run: fn(T) -> U with e) with e
 ```
 
@@ -2977,7 +2977,7 @@ third with what was added from the first to the second.
 
 ### decimal_value
 
-```ayu
+```ayu fragment
 fn decimal_value(b: Bytes, digits_from: Int, mantissa: Int, kept: Int, dropped: Int, more: Bool, fraction: Int, exponent: Int) -> Float
 ```
 
@@ -2989,7 +2989,7 @@ past the largest Float.
 
 ### decimal_wide_scaled
 
-```ayu
+```ayu fragment
 fn decimal_wide_scaled(w: DecimalWide, e: Int) -> DecimalWide
 ```
 
@@ -2998,7 +2998,7 @@ ten that is a Float exactly.
 
 ### decimal_settled
 
-```ayu
+```ayu fragment
 fn decimal_settled(m: Int, e: Int) -> Float
 ```
 
@@ -3007,7 +3007,7 @@ where twice a Float's digits do not settle it: that is for `nearest`.
 
 ### decimal_digit
 
-```ayu
+```ayu fragment
 fn decimal_digit(d: Bytes, i: Int) -> Int ensures 0 <= result && result <= 9
 ```
 
@@ -3016,7 +3016,7 @@ A digit of `d`, which holds digits (0 to 9), or 0 past its end.
 
 ### decimal_compare
 
-```ayu
+```ayu fragment
 fn decimal_compare(a: DecimalDigits, b: DecimalDigits) -> Int
 ```
 
@@ -3024,7 +3024,7 @@ fn decimal_compare(a: DecimalDigits, b: DecimalDigits) -> Int
 
 ### decimal_parts
 
-```ayu
+```ayu fragment
 fn decimal_parts(a: Float) -> DecimalParts ensures -1074 <= result.q && result.q < 1056 ensures -9007199254740992 < result.m && result.m < 9007199254740992
 ```
 
@@ -3033,7 +3033,7 @@ Float apart and put it together without rounding.
 
 ### decimal_half_up
 
-```ayu
+```ayu fragment
 fn decimal_half_up(p: DecimalParts) -> DecimalDigits requires -1074 <= p.q && p.q < 1056 requires -9007199254740992 < p.m && p.m < 9007199254740992
 ```
 
@@ -3042,13 +3042,13 @@ between the two are nearer to `p` than to any other Float.
 
 ### decimal_half_down
 
-```ayu
+```ayu fragment
 fn decimal_half_down(p: DecimalParts) -> DecimalDigits requires -1074 <= p.q && p.q < 1056 requires -9007199254740992 < p.m && p.m < 9007199254740992
 ```
 
 ### decimal_in_full
 
-```ayu
+```ayu fragment
 fn decimal_in_full(m: Int, q: Int) -> DecimalDigits requires -1100 <= q && q < 1100 ensures result.point <= result.digits.len() ensures result.point >= -1100
 ```
 
@@ -3057,7 +3057,7 @@ point moved: 2^q = 5^-q / 10^-q. The number is kept nine digits to an Int.
 
 ### gen_run_once
 
-```ayu
+```ayu fragment
 fn gen_run_once()
 ```
 
@@ -3067,7 +3067,7 @@ not shrunk.
 
 ### gen_input
 
-```ayu
+```ayu fragment
 fn gen_input[T: Arbitrary](name: String) -> T
 ```
 
@@ -3075,7 +3075,7 @@ What the compiler binds each input of a `for` test to.
 
 ### gen_sized_array
 
-```ayu
+```ayu fragment
 fn gen_sized_array[T: Arbitrary](n: Int) -> Array[T]
 ```
 
@@ -3083,12 +3083,12 @@ Inputs of a size, for `cost`: `n` elements or characters.
 
 ### gen_sized_list
 
-```ayu
+```ayu fragment
 fn gen_sized_list[T: Arbitrary](n: Int) -> List[T]
 ```
 
 ### gen_sized_string
 
-```ayu
+```ayu fragment
 fn gen_sized_string(n: Int) -> String
 ```

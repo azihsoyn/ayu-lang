@@ -4,7 +4,7 @@
 
 std/base64: bytes as text, and back (RFC 4648; SPEC §13.6).
 
-```ayu
+```ayu fragment
 import "std/base64"
 
 base64.encode(data)             // "Zm9vYg==": `+` and `/`, padded with `=`
@@ -33,7 +33,7 @@ how long a call takes may tell something of what is read.
 
 ### Error
 
-```ayu
+```ayu fragment
 pub struct Error derives Eq {
   // The byte of the text the error is at, from 0.
   at: Int
@@ -51,7 +51,7 @@ Why a text is not base64.
 
 ### encode
 
-```ayu
+```ayu fragment
 fn base64.encode(data: Bytes) -> String
 ```
 
@@ -60,7 +60,7 @@ fn base64.encode(data: Bytes) -> String
 
 ### decode
 
-```ayu
+```ayu fragment
 fn base64.decode(text: String) -> Result[Bytes, base64.Error]
 ```
 
@@ -68,7 +68,7 @@ The bytes `text` is the base64 of, as `encode` writes it.
 
 ### encode_url
 
-```ayu
+```ayu fragment
 fn base64.encode_url(data: Bytes) -> String
 ```
 
@@ -77,7 +77,7 @@ where `encode` writes `+` and `/`, and no padding, as in a JWT.
 
 ### decode_url
 
-```ayu
+```ayu fragment
 fn base64.decode_url(text: String) -> Result[Bytes, base64.Error]
 ```
 

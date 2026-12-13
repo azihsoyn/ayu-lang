@@ -761,7 +761,7 @@ fn as_written(signature: &str) -> String {
 /// The doc comment (`///`) written right above line `line` (counted from
 /// 1), and above the attributes on the lines before it: its text without the
 /// slashes. A `//` comment is a note on the code, not part of its docs.
-fn comment_above(lines: &[&str], line: usize) -> String {
+pub(crate) fn comment_above(lines: &[&str], line: usize) -> String {
     let mut above = line.saturating_sub(1);
     while above > 0 && lines[above - 1].trim_start().starts_with('@') {
         above -= 1;

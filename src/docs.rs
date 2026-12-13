@@ -1,7 +1,7 @@
 //! `ayu docs`: the reference of the standard packages, written from their
 //! code. What a package does is said once, in the `///` comments on its
 //! public items and at the top of its first file; this makes the Markdown
-//! of `docs/std/` from them and from the declarations themselves, and
+//! of `docs/` from them and from the declarations themselves, and
 //! `tests/std_docs.rs` checks that what is committed there is what it makes.
 
 use crate::json::Value;
@@ -18,6 +18,17 @@ pub struct Page {
 /// The reference of every standard package, in the compiler's order.
 pub fn std_pages() -> Result<Vec<Page>, String> {
     crate::package::std_paths().map(page).collect()
+}
+
+/// Every page `ayu docs` writes, with its path under `docs/`: the
+/// prelude's and each standard package's (`std/http.md`).
+pub fn pages() -> Result<Vec<Page>, String> {
+    let mut all = vec![prelude_page()?];
+    for mut p in std_pages()? {
+        p.file = format!("std/{}", p.file);
+        all.push(p);
+    }
+    Ok(all)
 }
 
 /// The reference of the standard package `path` (`std/http`).
@@ -74,12 +85,152 @@ pub fn page(path: &str) -> Result<Page, String> {
     }
     Ok(Page {
         file: format!("{}.md", name.replace('/', "-")),
-        markdown: out.trim_end().to_string() + "\n",
+        markdown: tidy(&out),
         undocumented: undocumented
             .into_iter()
             .map(|i| format!("{path}.{i}"))
             .collect(),
     })
+}
+
+/// The prelude's reference (`docs/prelude.md`): what every program has
+/// without an import. The methods of the built-in types, the prelude's
+/// types with their methods, and its other `pub` functions, each with its
+/// `///` comment.
+pub fn prelude_page() -> Result<Page, String> {
+    use crate::ast::{Item, TypeExpr};
+    let program = crate::check("pub fn main() {}").map_err(|e| e.message)?;
+    let tokens = crate::lexer::lex(crate::PRELUDE).map_err(|e| e.message)?;
+    let items = crate::parser::parse(tokens, crate::PRELUDE)
+        .map_err(|e| e.message)?
+        .items;
+    let lines: Vec<&str> = crate::PRELUDE.lines().collect();
+    let doc = |line: usize| crate::mcp::comment_above(&lines, line);
+    // A function's or a method's comment, by its name in the prelude
+    // (`string_split`, `Map.get`).
+    let docs: std::collections::HashMap<&str, String> = items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Fn(f) => Some((f.name.as_str(), doc(f.span.line))),
+            _ => None,
+        })
+        .collect();
+    let mut undocumented = Vec::new();
+    let mut out = String::from(
+        "<!-- Made by `ayu docs` from src/prelude; edit the `///` comments there. -->\n\n# The prelude\n\n",
+    );
+    let intro: Vec<&str> = lines
+        .iter()
+        .take_while(|l| l.starts_with("///"))
+        .map(|l| uncomment(l))
+        .collect();
+    if !intro.is_empty() {
+        out += &prose(&intro.join("\n"));
+        out += "\n";
+    }
+    out += "## Built-in types\n\n";
+    for (on, methods) in &program.builtin_methods {
+        out += &format!("### {on:?}\n\n");
+        for m in methods {
+            out += &format!("#### {}\n\n", m.name);
+            match &m.signature {
+                Some(sig) => out += &code(sig),
+                None => out += &format!("`{}`, built into the compiler.\n\n", m.call),
+            }
+            let key = on.prefix().map(|p| format!("{p}_{}", m.name));
+            let text = key
+                .as_deref()
+                .and_then(|k| docs.get(k))
+                .filter(|d| !d.is_empty());
+            match text {
+                Some(d) => out += &prose(d),
+                // The compiler's own are described where it lists them.
+                None if m.signature.is_none() || m.name == "to_string" => {}
+                None => undocumented.push(format!("{on:?}.{}", m.name)),
+            }
+            out += "\n";
+        }
+    }
+    out += "## Types\n\n";
+    for item in &items {
+        let (name, span, public) = match item {
+            Item::Struct(s) => (&s.name, s.span, s.public),
+            Item::Enum(e) => (&e.name, e.span, e.public),
+            Item::Trait(t) => (&t.name, t.span, t.public),
+            Item::Capability(c) => (&c.name, c.span, c.public),
+            _ => continue,
+        };
+        if !public {
+            continue;
+        }
+        out += &format!("### {name}\n\n");
+        out += &code(&header(&lines, span.line));
+        match doc(span.line) {
+            d if d.is_empty() => undocumented.push(name.clone()),
+            d => out += &prose(&d),
+        }
+        out += "\n";
+        // Its methods, and the functions called on the type (`Duration.ms`).
+        for f in items.iter().filter_map(|i| match i {
+            Item::Fn(f) => Some(f),
+            _ => None,
+        }) {
+            let Some(owner) = &f.owner else { continue };
+            let of_it = matches!(&owner.self_ty, TypeExpr::Named(n, _, _) if n == name);
+            if !of_it || owner.trait_name.is_some() {
+                continue;
+            }
+            let called = if owner.has_self {
+                format!("x.{}", owner.method)
+            } else {
+                format!("{name}.{}", owner.method)
+            };
+            out += &format!("#### {called}\n\n");
+            out += &code(&header(&lines, f.span.line));
+            match docs.get(f.name.as_str()).filter(|d| !d.is_empty()) {
+                Some(d) => out += &prose(d),
+                None => undocumented.push(format!("{name}.{}", owner.method)),
+            }
+            out += "\n";
+        }
+    }
+    out += "## Functions\n\n";
+    for f in &program.prelude_functions {
+        out += &format!("### {}\n\n", f.name);
+        out += &code(&f.signature);
+        match docs.get(f.name.as_str()).filter(|d| !d.is_empty()) {
+            Some(d) => out += &prose(d),
+            None => undocumented.push(f.name.clone()),
+        }
+        out += "\n";
+    }
+    Ok(Page {
+        file: "prelude.md".into(),
+        markdown: tidy(&out),
+        undocumented,
+    })
+}
+
+/// A declaration's first lines as written, up to its body: those its
+/// parentheses span, without the `{` or `=` that starts the body.
+fn header(lines: &[&str], line: usize) -> String {
+    let mut out = Vec::new();
+    let mut depth = 0i32;
+    for l in lines.iter().skip(line.saturating_sub(1)) {
+        depth += l.matches('(').count() as i32 - l.matches(')').count() as i32;
+        out.push(l.trim());
+        if depth <= 0 {
+            break;
+        }
+    }
+    let text = out.join(" ").replace("( ", "(").replace(" )", ")");
+    let text = text.split(" = ").next().unwrap_or(&text);
+    text.trim_end_matches('{').trim_end().to_string()
+}
+
+fn uncomment(line: &str) -> &str {
+    let text = line.trim_start().trim_start_matches('/');
+    text.strip_prefix(' ').unwrap_or(text)
 }
 
 /// An item's comment, or a note that it has none.
@@ -121,6 +272,16 @@ fn prose(doc: &str) -> String {
         out += "```\n";
     }
     out
+}
+
+/// The page's end, and no more than one blank line in a row: an item
+/// without a comment leaves one where its text would be.
+fn tidy(out: &str) -> String {
+    let mut text = out.trim_end().to_string() + "\n";
+    while text.contains("\n\n\n") {
+        text = text.replace("\n\n\n", "\n\n");
+    }
+    text
 }
 
 fn code(text: &str) -> String {

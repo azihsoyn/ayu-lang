@@ -104,9 +104,10 @@ usage:
   ayu lsp                                       (a language server on stdio: diagnostics,
                                                  definitions, references, hover and symbols
                                                  for an editor or an agent)
-  ayu docs [-o <dir>] [--check]                (the standard packages' reference, made from
-                                                 their `///` comments, as <dir>/<package>.md
-                                                 (docs/std); --check: say which differ)
+  ayu docs [-o <dir>] [--check]                (the reference of the prelude and the standard
+                                                 packages, made from their `///` comments, as
+                                                 <dir>/prelude.md and <dir>/std/<package>.md
+                                                 (docs); --check: say which differ)
   ayu mcp                                       (a Model Context Protocol server on stdio:
                                                  check, verify, coverage, diff, compat, test,
                                                  lint, caps, why, endpoints, symbols,
@@ -1036,7 +1037,7 @@ fn real_main() -> Result<()> {
                     .get(i + 2)
                     .ok_or_else(|| anyhow::anyhow!("{USAGE}"))?
                     .clone(),
-                None => "docs/std".to_string(),
+                None => "docs".to_string(),
             };
             if let Some(f) = args[1..]
                 .iter()
@@ -1044,17 +1045,18 @@ fn real_main() -> Result<()> {
             {
                 bail!("unexpected {f}\n{USAGE}");
             }
-            let pages = ayu::docs::std_pages().map_err(|e| anyhow::anyhow!(e))?;
+            let pages = ayu::docs::pages().map_err(|e| anyhow::anyhow!(e))?;
             let mut stale = Vec::new();
             for page in &pages {
                 let path = Path::new(&dir).join(&page.file);
+                let parent = path.parent().unwrap_or(Path::new(&dir));
                 if std::fs::read_to_string(&path).ok().as_deref() == Some(page.markdown.as_str()) {
                     continue;
                 }
                 if check {
                     stale.push(path.display().to_string());
                 } else {
-                    std::fs::create_dir_all(&dir)?;
+                    std::fs::create_dir_all(parent)?;
                     std::fs::write(&path, &page.markdown)?;
                 }
             }

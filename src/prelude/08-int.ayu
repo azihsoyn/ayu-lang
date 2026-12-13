@@ -1,11 +1,11 @@
-/// -------------------------------------------------------------------- Int
+// -------------------------------------------------------------------- Int
 
-// The distance from zero. Fails for the smallest Int, as `-n` does: its
-// distance does not fit.
+/// The distance from zero. Fails for the smallest Int, as `-n` does: its
+/// distance does not fit.
 pub fn int_abs(n: Int) -> Int = if n < 0 { -n } else { n }
 
-// `+`, `-` and `*` fail when the result does not fit in an Int. These give
-// `None` instead (and `wrapping_add` and the like wrap around on purpose).
+/// `+`, `-` and `*` fail when the result does not fit in an Int. These give
+/// `None` instead (and `wrapping_add` and the like wrap around on purpose).
 pub fn int_checked_add(a: Int, b: Int) -> Option[Int]
   ensures match result {
     Some(r) => r == a + b,

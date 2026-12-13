@@ -1,12 +1,12 @@
-/// Arrays. `Array[T]` is built in: the compiler implements `len()`, `push(x)`,
-/// `pop()` (an empty array stays empty), and `at(i)` and `set(i, x)`, which
-/// check the index against a `requires` of their own. Here only, `raw_get(i)`, `raw_set(i, x)`, `raw_push(x)` and
-/// `raw_pop()` are the primitives the methods below are built from (an index
-/// out of range traps). An array is a value like any other:
-/// `set`, `push` and `pop` give a new array, but when the caller holds the
-/// only reference to the old one, they change it in place instead of copying.
+// Arrays. `Array[T]` is built in: the compiler implements `len()`, `push(x)`,
+// `pop()` (an empty array stays empty), and `at(i)` and `set(i, x)`, which
+// check the index against a `requires` of their own. Here only, `raw_get(i)`, `raw_set(i, x)`, `raw_push(x)` and
+// `raw_pop()` are the primitives the methods below are built from (an index
+// out of range traps). An array is a value like any other:
+// `set`, `push` and `pop` give a new array, but when the caller holds the
+// only reference to the old one, they change it in place instead of copying.
 
-// The element at `i`, or `None` outside the array.
+/// The element at `i`, or `None` outside the array.
 pub fn array_get[T](a: Array[T], i: Int) -> Option[T]
   ensures match result {
     Some(_) => 0 <= i && i < a.len(),
@@ -18,7 +18,7 @@ pub fn array_last[T](a: Array[T]) -> Option[T] = a.get(a.len() - 1)
 
 pub fn array_is_empty[T](a: Array[T]) -> Bool = a.len() == 0
 
-// `Array.filled(n, x)`: `n` copies of `x`.
+/// `Array.filled(n, x)`: `n` copies of `x`.
 pub fn filled_array[T](n: Int, x: T) -> Array[T]
   ensures result.len() == if n > 0 { n } else { 0 }
 {
@@ -48,7 +48,7 @@ pub fn array_fold[T, A, e](a: Array[T], init: A, f: fn(A, T) -> A with e) -> A w
   acc
 }
 
-// The elements `keep` is true of, in order.
+/// The elements `keep` is true of, in order.
 pub fn array_filter[T, e](a: Array[T], keep: fn(T) -> Bool with e) -> Array[T] with e
   ensures result.len() <= a.len()
 {
@@ -64,8 +64,8 @@ pub fn array_filter[T, e](a: Array[T], keep: fn(T) -> Bool with e) -> Array[T] w
   out
 }
 
-// The first `n` elements, in order: all of them when there are fewer, none
-// when `n` is 0 or less.
+/// The first `n` elements, in order: all of them when there are fewer, none
+/// when `n` is 0 or less.
 pub fn array_take[T](a: Array[T], n: Int) -> Array[T]
   ensures result.len() <= a.len()
 {
@@ -79,9 +79,9 @@ pub fn array_take[T](a: Array[T], n: Int) -> Array[T]
   out
 }
 
-// For each group `0..groups`, the sum of `value` over the elements `key`
-// puts in it, in one pass: `key` and `value` are called once for each
-// element. An element whose key is outside `0..groups` counts in none.
+/// For each group `0..groups`, the sum of `value` over the elements `key`
+/// puts in it, in one pass: `key` and `value` are called once for each
+/// element. An element whose key is outside `0..groups` counts in none.
 pub fn array_sum_by[T, e](a: Array[T], groups: Int, key: fn(T) -> Int with e, value: fn(T) -> Int with e) -> Array[Int] with e
   ensures result.len() == if groups > 0 { groups } else { 0 }
 {
@@ -99,7 +99,7 @@ pub fn array_sum_by[T, e](a: Array[T], groups: Int, key: fn(T) -> Int with e, va
   out
 }
 
-// The elements from the last to the first.
+/// The elements from the last to the first.
 pub fn array_reverse[T](a: Array[T]) -> Array[T]
   ensures result.len() == a.len()
 {
@@ -112,16 +112,16 @@ pub fn array_reverse[T](a: Array[T]) -> Array[T]
   out
 }
 
-// The elements in order, by `compare` (the `Ord` trait). Stable: equal
-// elements keep their order.
+/// The elements in order, by `compare` (the `Ord` trait). Stable: equal
+/// elements keep their order.
 pub fn array_sort[T: Ord](a: Array[T]) -> Array[T]
   ensures result.len() == a.len()
   = a.sort_by(fn(x: T, y: T) -> Int { x.compare(y) })
 
-// The elements in the order `cmp` gives: negative when its first argument
-// goes first, 0 when either may, positive when the second goes first, as
-// `compare` does. Stable, by merging runs of 1, 2, 4, ... elements: `cmp`
-// is called O(n log n) times.
+/// The elements in the order `cmp` gives: negative when its first argument
+/// goes first, 0 when either may, positive when the second goes first, as
+/// `compare` does. Stable, by merging runs of 1, 2, 4, ... elements: `cmp`
+/// is called O(n log n) times.
 pub fn array_sort_by[T, e](a: Array[T], cmp: fn(T, T) -> Int with e) -> Array[T] with e
   ensures result.len() == a.len()
 {
@@ -160,7 +160,7 @@ pub fn array_sort_by[T, e](a: Array[T], cmp: fn(T, T) -> Int with e) -> Array[T]
   from
 }
 
-// Pairs of the elements at the same place, as many as the shorter has.
+/// Pairs of the elements at the same place, as many as the shorter has.
 pub fn array_zip[T, U](a: Array[T], b: Array[U]) -> Array[(T, U)]
   ensures result.len() == if a.len() < b.len() { a.len() } else { b.len() }
 {
@@ -174,7 +174,7 @@ pub fn array_zip[T, U](a: Array[T], b: Array[U]) -> Array[(T, U)]
   out
 }
 
-// Each element with its index, from 0.
+/// Each element with its index, from 0.
 pub fn array_enumerate[T](a: Array[T]) -> Array[(Int, T)]
   ensures result.len() == a.len()
 {
@@ -187,7 +187,7 @@ pub fn array_enumerate[T](a: Array[T]) -> Array[(Int, T)]
   out
 }
 
-// The first element `f` is true of.
+/// The first element `f` is true of.
 pub fn array_find[T, e](a: Array[T], f: fn(T) -> Bool with e) -> Option[T] with e {
   var i = 0
   while i < a.len() {
@@ -200,9 +200,9 @@ pub fn array_find[T, e](a: Array[T], f: fn(T) -> Bool with e) -> Option[T] with 
   None
 }
 
-// Whether `f` is true of every element (true of an empty array). In a
-// contract, `a.all(fn(x) { lo <= x && x <= hi })` gives the verifier a
-// range for every element.
+/// Whether `f` is true of every element (true of an empty array). In a
+/// contract, `a.all(fn(x) { lo <= x && x <= hi })` gives the verifier a
+/// range for every element.
 pub fn array_all[T, e](a: Array[T], f: fn(T) -> Bool with e) -> Bool with e {
   var i = 0
   while i < a.len() {
@@ -214,7 +214,7 @@ pub fn array_all[T, e](a: Array[T], f: fn(T) -> Bool with e) -> Bool with e {
   true
 }
 
-// Whether `f` is true of some element (false of an empty array).
+/// Whether `f` is true of some element (false of an empty array).
 pub fn array_any[T, e](a: Array[T], f: fn(T) -> Bool with e) -> Bool with e {
   var i = 0
   while i < a.len() {
@@ -237,8 +237,8 @@ pub fn array_contains[T: Eq](a: Array[T], x: T) -> Bool {
   false
 }
 
-// The strings of `a`, with `sep` between them, in time in proportion to
-// the result (see `list_join`).
+/// The strings of `a`, with `sep` between them, in time in proportion to
+/// the result (see `list_join`).
 pub fn array_join(a: Array[String], sep: String) -> String {
   var out = ""
   var i = 0

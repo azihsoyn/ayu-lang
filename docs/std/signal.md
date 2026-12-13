@@ -40,7 +40,6 @@ pub enum Signal derives Eq {
 }
 ```
 
-
 ### Signals
 
 ```ayu

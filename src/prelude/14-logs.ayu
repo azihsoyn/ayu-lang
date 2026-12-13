@@ -1,17 +1,17 @@
-/// ------------------------------------------------------------------- logs
-///
-/// `log_info(t"user ${user.id} signed in from ${ip}")` writes one line of
-/// JSON (SPEC §12.7, structured logs). The literal's text is the message's
-/// template, the same at every call, so logs group by it; each hole is an
-/// attribute, named after its expression when that is a variable or a field
-/// of one (`user.id`, `ip`), else `arg0`, `arg1`, ... by its place. The host
-/// adds the time, the level and the trace's ids, and filters by level.
-///
-/// A hole becomes a `LogValue`: what it shows as in the message, and as JSON.
-/// A `Secret` has no `Hole[LogValue]`, so logging one is a type error; a
-/// `PII` is `***`. A type of the program's own becomes one through a value
-/// that has it: `impl Hole[LogValue] for UserId { fn hole(self) -> LogValue
-/// = self.id.hole() }`.
+// ------------------------------------------------------------------- logs
+//
+// `log_info(t"user ${user.id} signed in from ${ip}")` writes one line of
+// JSON (SPEC §12.7, structured logs). The literal's text is the message's
+// template, the same at every call, so logs group by it; each hole is an
+// attribute, named after its expression when that is a variable or a field
+// of one (`user.id`, `ip`), else `arg0`, `arg1`, ... by its place. The host
+// adds the time, the level and the trace's ids, and filters by level.
+//
+// A hole becomes a `LogValue`: what it shows as in the message, and as JSON.
+// A `Secret` has no `Hole[LogValue]`, so logging one is a type error; a
+// `PII` is `***`. A type of the program's own becomes one through a value
+// that has it: `impl Hole[LogValue] for UserId { fn hole(self) -> LogValue
+// = self.id.hole() }`.
 
 pub struct LogValue { text: String, json: String }
 
@@ -108,12 +108,12 @@ impl[T: Hole[LogValue], E: Hole[LogValue]] Hole[LogValue] for Result[T, E] {
   }
 }
 
-// Writes a log line at each level. Any function may log, a library's as well as a pure one: the line is
-// written only in a call of a function that says `Log`, at its level or
-// above (`with Log[Warn]` writes warnings and errors), and nowhere else
-// (SPEC §6.1). The host may hold back more (`AYU_LOG_LEVEL`).
-// Each calls `log_write` itself: the host names the span of the function
-// that called it (one call out).
+/// Writes a log line at each level. Any function may log, a library's as well as a pure one: the line is
+/// written only in a call of a function that says `Log`, at its level or
+/// above (`with Log[Warn]` writes warnings and errors), and nowhere else
+/// (SPEC §6.1). The host may hold back more (`AYU_LOG_LEVEL`).
+/// Each calls `log_write` itself: the host names the span of the function
+/// that called it (one call out).
 pub fn log_debug(message: LogMessage) =
   if log_level() <= 0 { log_write(0, message.template, message.text, message.attrs) }
 pub fn log_info(message: LogMessage) =
@@ -133,14 +133,14 @@ pub fn log_error(message: LogMessage) =
 /// run exports spans at all (`--trace`, `--profile`, an OTLP endpoint).
 pub struct Tracing { on: Bool, ratio: Float, exporting: Bool }
 
-// Turns tracing on or off, for every thread of the run. Off, a trace point
-// costs a load and a branch, and the spans open end now; on, the next span
-// with none open around it starts a new trace. No value the program
-// computes changes.
+/// Turns tracing on or off, for every thread of the run. Off, a trace point
+/// costs a load and a branch, and the spans open end now; on, the next span
+/// with none open around it starts a new trace. No value the program
+/// computes changes.
 pub fn set_tracing(on: Bool) with Log = trace_enable(on)
 
-// Keeps `ratio` (0 to 1) of the traces that start from now on. The decision
-// is made when a trace starts, so a trace is kept whole or not at all.
+/// Keeps `ratio` (0 to 1) of the traces that start from now on. The decision
+/// is made when a trace starts, so a trace is kept whole or not at all.
 pub fn set_trace_sampling(*, ratio: Float) -> Result[(), String] with Log {
   if ratio >= 0.0 && ratio <= 1.0 {
     trace_sample(ratio)

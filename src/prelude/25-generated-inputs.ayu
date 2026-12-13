@@ -1,4 +1,4 @@
-/// ------------------------------------------------------- generated inputs
+// ------------------------------------------------------- generated inputs
 
 // The inputs of a `for` test (SPEC §12.2), made from their types. Each is
 // made of choices the host gives, from 0 up; the host makes a failing input
@@ -34,7 +34,7 @@ pub trait Arbitrary {
   fn written(self) -> String
 }
 
-// What the compiler binds each input of a `for` test to.
+/// What the compiler binds each input of a `for` test to.
 pub fn gen_input[T: Arbitrary](name: String) -> T {
   let x = T.arbitrary()
   if gen_showing() {
@@ -174,7 +174,7 @@ fn gen_array[T: Arbitrary]() -> Array[T] {
   a
 }
 
-// Inputs of a size, for `cost`: `n` elements or characters.
+/// Inputs of a size, for `cost`: `n` elements or characters.
 pub fn gen_sized_array[T: Arbitrary](n: Int) -> Array[T] {
   var a: Array[T] = Array.with_capacity(n)
   while a.len() < n {

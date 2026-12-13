@@ -1,14 +1,14 @@
-/// ------------------------------------------------------------------- zone
-///
-/// `Zone`, the rules of a place's clocks: an IANA zone (`Asia/Tokyo`) or one
-/// offset from UTC all year (`+09:00`). `Zoned`, a `Time` with its `Zone`.
-///
-/// The zones come from the IANA database the compiler bundles
-/// (`src/tzdata`), never from the host's, so a program says the same on
-/// every machine and in a replay. The compiler writes into the program only
-/// the zones it can use (`tz_data()`): each `Zone.named("Asia/Tokyo")`, whose
-/// name must be a literal that the database has; all of them if it can call
-/// `Zone.find`, whose name is known only when it runs.
+// ------------------------------------------------------------------- zone
+//
+// `Zone`, the rules of a place's clocks: an IANA zone (`Asia/Tokyo`) or one
+// offset from UTC all year (`+09:00`). `Zoned`, a `Time` with its `Zone`.
+//
+// The zones come from the IANA database the compiler bundles
+// (`src/tzdata`), never from the host's, so a program says the same on
+// every machine and in a replay. The compiler writes into the program only
+// the zones it can use (`tz_data()`): each `Zone.named("Asia/Tokyo")`, whose
+// name must be a literal that the database has; all of them if it can call
+// `Zone.find`, whose name is known only when it runs.
 
 pub opaque struct Zone {
   name: String

@@ -1,15 +1,15 @@
-/// ---------------------------------------------------------------- BigInt
-///
-/// `BigInt`: an integer of any size. `BigInt.from(n)`, `BigInt.parse(s)`;
-/// `+`, `-`, `*` and unary `-` (the traits above), `div` and `rem` (toward
-/// zero), `div_euclid` and `rem_euclid`, `==`, `<` (`Eq`, `Ord`) and `Show`.
-///
-/// The magnitude is in base 10^9, its least significant limb first, with no
-/// zero limb at the top (zero has no limbs, and is never negative). A product
-/// of two limbs is below 10^18, so it fits an Int with room for a carry, and
-/// no step relies on wrapping around; the decimal text is the limbs side by
-/// side. The functions behind the methods are `big_*` (on BigInts) and
-/// `mag_*` (on magnitudes), and the prelude calls them, never the operators.
+// ---------------------------------------------------------------- BigInt
+//
+// `BigInt`: an integer of any size. `BigInt.from(n)`, `BigInt.parse(s)`;
+// `+`, `-`, `*` and unary `-` (the traits above), `div` and `rem` (toward
+// zero), `div_euclid` and `rem_euclid`, `==`, `<` (`Eq`, `Ord`) and `Show`.
+//
+// The magnitude is in base 10^9, its least significant limb first, with no
+// zero limb at the top (zero has no limbs, and is never negative). A product
+// of two limbs is below 10^18, so it fits an Int with room for a carry, and
+// no step relies on wrapping around; the decimal text is the limbs side by
+// side. The functions behind the methods are `big_*` (on BigInts) and
+// `mag_*` (on magnitudes), and the prelude calls them, never the operators.
 
 pub struct BigInt { negative: Bool, limbs: Array[Int] }
 

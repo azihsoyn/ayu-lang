@@ -49,9 +49,9 @@ CI runs these three, with warnings as errors.
   that need std/gzip's proved checks left out (`tests/gzip_cost.rs`, two in
   `tests/std_proofs.rs`) skip while its file is stale.
 - What a public declaration of `src/std` or `src/prelude` does is written in a `///`
-  comment right above it (`//` is a note on the code, and is not shown). `docs/std/` is
-  made from those comments by `ayu docs`; after changing one, run it and commit the
-  result (`tests/std_docs.rs` checks both, and that undocumented declarations only get
+  comment right above it (`//` is a note on the code, and is not shown). `docs/std/` and
+  `docs/prelude.md` are made from those comments by `ayu docs`; after changing one, run
+  it and commit the result (`tests/std_docs.rs` checks both, and that undocumented declarations only get
   fewer).
 - The repository's Ayu code is linted by `cargo test --test lint`: the standard packages
   (`ayu lint std/yaml`, SPEC §12.3; a file of `src/std` cannot be linted on its own),

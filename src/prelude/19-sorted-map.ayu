@@ -1,11 +1,11 @@
-/// -------------------------------------------------------------- SortedMap
-///
-/// `SortedMap[K, V]`: a `Map` that is a tree (an AVL tree), for keys of an
-/// ordered type. Lookups, inserts and removals take O(log n) steps however
-/// the map is held: a map that something else holds too shares all of its
-/// tree but the path to the key, where a `Map` is copied whole. So it is the
-/// one to keep older versions of, and to change a map inside a map without
-/// `update`. Walks go in key order.
+// -------------------------------------------------------------- SortedMap
+//
+// `SortedMap[K, V]`: a `Map` that is a tree (an AVL tree), for keys of an
+// ordered type. Lookups, inserts and removals take O(log n) steps however
+// the map is held: a map that something else holds too shares all of its
+// tree but the path to the key, where a `Map` is copied whole. So it is the
+// one to keep older versions of, and to change a map inside a map without
+// `update`. Walks go in key order.
 
 pub struct SortedMap[K, V] { tree: SortedTree[K, V], size: Int }
 

@@ -33,20 +33,26 @@ pub const RESERVED: [&str; 8] = [
 /// `as` in an import, `derives` after a type, `pick` and `omit` in a type
 /// made from another, `self` as a method's receiver. A test holds the list
 /// to the words the parser compares names with.
-pub const CONTEXTUAL: [&str; 12] = [
+pub const CONTEXTUAL: [&str; 14] = [
     "as",
     "cost",
     "derives",
     "experimental",
     "key",
+    "linear",
     "measure",
     "omit",
+    "opaque",
     "partial",
     "pick",
     "private",
     "same",
     "self",
 ];
+
+/// The words before `struct` or `enum` that say what kind of type it is
+/// (`opaque struct`, `linear struct`), in the order they are written.
+pub const TYPE_MODIFIERS: [&str; 2] = ["opaque", "linear"];
 /// The value a select arm receives, when its `let` takes it apart.
 const SELECT_VALUE: &str = " select value ";
 /// `linear struct` and `linear enum` are kept as this attribute, which no
@@ -1372,7 +1378,7 @@ impl Parser<'_> {
         let public = self.peek() == &Tok::Pub;
         let mut i = public as usize;
         let mut mods = Vec::new();
-        for (word, attr) in [("opaque", OPAQUE_ATTR), ("linear", LINEAR_ATTR)] {
+        for (word, attr) in TYPE_MODIFIERS.into_iter().zip([OPAQUE_ATTR, LINEAR_ATTR]) {
             if matches!(self.peek_at(i), Tok::Lower(w) if w == word) {
                 mods.push(attr);
                 i += 1;

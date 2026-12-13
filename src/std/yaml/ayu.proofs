@@ -1,7 +1,7 @@
 # The checks of std/yaml that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "91ecf6a66d02715e"
+hash = "e24764e2b2351c31"
 prelude = [
   "Array.eq",
   "Int.to_string",

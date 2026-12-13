@@ -10,7 +10,8 @@
 //! - what may be written where the cursor is (`complete`);
 //! - a name changed everywhere it is used (`rename`);
 //! - a file formatted as `ayu fmt` would;
-//! - the signature of the call being written (`signature`).
+//! - the signature of the call being written (`signature`);
+//! - what each name is, for colours (`semantic`).
 //!
 //! A file open in the editor is checked as the editor holds it, saved or
 //! not (`crate::sources`); the other files of its program as they are on
@@ -19,6 +20,7 @@
 
 mod complete;
 mod rename;
+mod semantic;
 mod signature;
 
 use std::collections::HashSet;
@@ -231,6 +233,7 @@ impl Server {
             "textDocument/rename" => answer(self.rename(&params)),
             "textDocument/formatting" => answer(formatting(&params)),
             "textDocument/signatureHelp" => reply(self.signature_help(&params)),
+            "textDocument/semanticTokens/full" => reply(self.semantic_tokens(&params)),
             _ => match id {
                 // A request this server does not answer; a notification is ignored.
                 Some(id) => vec![
@@ -400,6 +403,17 @@ impl Server {
                 .map(|(rank, c)| c.to_value(rank))
                 .collect(),
         )
+    }
+
+    /// What each name of the file is.
+    fn semantic_tokens(&mut self, params: &Value) -> Value {
+        let Some(path) = document(params) else {
+            return Value::Null;
+        };
+        let source = crate::sources::read(&path).unwrap_or_default();
+        let typed = self.typed(&path);
+        let file = typed.and_then(|a| a.file_index(&path));
+        semantic::tokens(typed, file, &source)
     }
 
     /// The signature of the call being written at the position.
@@ -1219,6 +1233,13 @@ fn capabilities() -> Value {
                 ("documentSymbolProvider", Value::Bool(true)),
                 ("workspaceSymbolProvider", Value::Bool(true)),
                 ("documentFormattingProvider", Value::Bool(true)),
+                (
+                    "semanticTokensProvider",
+                    obj(vec![
+                        ("legend", semantic::legend()),
+                        ("full", Value::Bool(true)),
+                    ]),
+                ),
                 (
                     "signatureHelpProvider",
                     obj(vec![(
@@ -2484,5 +2505,100 @@ pub fn main() with Stdio {
             ask(&mut server, "textDocument/signatureHelp", &file, 12, 5),
             Value::Null
         );
+    }
+
+    #[test]
+    fn semantic_tokens_tell_names_apart_by_what_they_are() {
+        let dir = Scratch::new("semantic");
+        let good = "import \"std/http\"
+
+enum Shape {
+  Dot,
+}
+
+struct P {
+  x: Int,
+}
+
+fn grow(p: P, by: Int) -> P with Stdio {
+  let bigger = p.x + by
+  print(bigger)
+  P { x: bigger }
+}
+
+pub fn main() with Stdio {
+  let s = Dot
+  print(grow(P { x: 1 }, http.empty(200).status).x)
+}
+";
+        let file = dir.write("main.ayu", good);
+        let mut server = Server::default();
+        send(&mut server, &with_text("textDocument/didOpen", &file, good));
+        let message = obj(vec![
+            ("jsonrpc", text("2.0")),
+            ("id", num(1)),
+            ("method", text("textDocument/semanticTokens/full")),
+            (
+                "params",
+                obj(vec![(
+                    "textDocument",
+                    obj(vec![("uri", text(&uri_of(&file)))]),
+                )]),
+            ),
+        ]);
+        let reply = crate::json::parse(&server.handle(&message.render())[0]).unwrap();
+        let Some(Value::Arr(data)) = reply.get("result").unwrap().get("data") else {
+            panic!("{reply:?}");
+        };
+        let n: Vec<usize> = data
+            .iter()
+            .map(|v| match v {
+                Value::Num(n) => *n as usize,
+                _ => panic!(),
+            })
+            .collect();
+        let lines: Vec<&str> = good.lines().collect();
+        let types = [
+            "namespace",
+            "type",
+            "enumMember",
+            "interface",
+            "function",
+            "method",
+            "property",
+            "parameter",
+            "variable",
+        ];
+        let (mut line, mut col) = (0, 0);
+        let mut found = Vec::new();
+        for t in n.chunks(5) {
+            if t[0] > 0 {
+                (line, col) = (line + t[0], t[1]);
+            } else {
+                col += t[1];
+            }
+            let word: String = lines[line].chars().skip(col).take(t[2]).collect();
+            let declared = if t[4] == 1 { "*" } else { "" };
+            found.push(format!("{word}:{}{declared}", types[t[3]]));
+        }
+        let found = found.join(" ");
+        for expected in [
+            "Shape:type",
+            "Dot:enumMember",
+            "grow:function*",
+            "p:parameter",
+            "P:type",
+            "by:parameter",
+            "Stdio:interface",
+            "bigger:variable*",
+            "x:property",
+            "print:function",
+            "http:namespace",
+            "empty:function",
+            "status:property",
+            "s:variable*",
+        ] {
+            assert!(found.contains(expected), "{expected} in {found}");
+        }
     }
 }

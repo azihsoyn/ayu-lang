@@ -8538,121 +8538,31 @@ as TOML. It is pure. How it is used, which TOML it reads, and what it writes:
 - **TOML has no null**, so `toml.write` leaves a `None` field out and makes a `None` in
   a list an error, rather than write a value that reads back as another.
 
-**`std/yaml`** reads YAML, as the value `std/json` reads JSON as. It is pure.
+**`std/yaml`** reads YAML, as the value `std/json` reads JSON as, and writes a value
+as YAML. It is pure. How it is used, which YAML it reads, and what it writes:
+[docs/std/yaml.md](docs/std/yaml.md).
 
-```ayu
-import "std/json"
-import "std/yaml"
-
-struct Settings derives FromJson { port: Int }
-
-fn load(text: String) -> Result[(Settings, json.Value), json.Error] {
-  let settings: Settings = yaml.read(text)?   // the type asked for says what to read
-  let v: json.Value = yaml.parse(text)?       // or the value, as it is
-  Ok((settings, v))
-}
-```
-
-- **The type says what a value written without quotes is.** `version: 1.10` is the
-  text `1.10` for a `String` field and a number for a `Float`; `country: NO` is text.
-  A value in quotes is text, whatever the field (`port: "8080"` is an error for an
-  `Int`). `yes`, `no`, `on` and `off` (YAML 1.1's words, as `Yes` and `YES` too) are
-  a `Bool` where the field is one, and text anywhere else: `country: NO` is `"NO"`
-  for a `String` and `enabled: NO` is `false` for a `Bool`. (`y` and `n` are not.)
-  - Without a type (`yaml.parse`, or a field that is a `json.Value`), a value is what
-    YAML 1.2's core schema says: `1.10` is the number 1.1, `0x1f` is 31, `~` and
-    nothing are null, and `yes` is text.
-  - How: the text is read as that value, with what else each value without quotes
-    may be kept beside it (`yaml.document(text)`): the text that was written, for a
-    number, `true` and `false`; the `Bool`, for `yes` and the like. Where the type
-    refuses a value, it is given the other (`yaml.read_document(d, read)`).
-- **What it reads** is the YAML that settings are written in: mappings and sequences
-  in blocks and between brackets (`[a, b]`, `{a: 1}`), strings in both quotes and
-  without, over lines or not, `|` and `>` blocks with `-`, `+` and an indent,
-  comments, one document with `---` and `...` or without.
-- **A value with a name is written once**: `&name` before a value names it, and
-  `*name` is that value again, for the settings several services share.
-
-  ```text
-  defaults: &defaults
-    image: api
-    replicas: 2
-  web: *defaults
-  worker:
-    <<: *defaults        # the fields of defaults that worker does not write itself
-    replicas: 5
-  ```
-
-  - A name written again is the later value from there on. An alias names an anchor
-    written before it, so a value cannot hold itself.
-  - **`<<`** (the merge key, YAML 1.1's, which every reader of settings has) takes a
-    mapping, or a sequence of them, and gives the mapping it is in their fields that
-    it does not write itself; of several, the first that has the field. Written in
-    quotes (`"<<"`) it is a key like any other.
-  - The type says what a value is where it is read again, too: `version: 1.10` under
-    an anchor is the text `1.10` for each `String` field an alias puts it in.
-  - **A document is read in time in proportion to its length**: a mapping of many
-    keys, a string of many lines and a merge of many fields do not take time in the
-    square of them.
-  - **Aliases cannot make a value larger than the text allows.** An alias is read as
-    the value again, and ten aliases to a value of ten aliases, twelve times over, is
-    a million million values in a few lines (the "billion laughs"). What a document's
-    aliases stand for is counted in bytes of the YAML they name, and more than
-    4,000,000 is an error where it is passed, before anything that large is made.
-    (Go's yaml.v3 refuses by the ratio of aliased to written nodes; PyYAML and
-    Psych's safe loaders do not expand, as their values are shared.) Many aliases to
-    one large value are stopped by the same count.
-  - **The limit on nesting (200 levels) is on the value**, not on what is written:
-    aliases that each add a level to the one before are refused at the level that
-    passes it, so what reads the value does not overflow its stack.
-  - `examples/yaml.ayu` tests what anchors have done to other readers: a value that
-    holds itself, the two ways to a value too large, nesting made of aliases, what a
-    merge key may replace, and one value read as two types.
-  - Not read: an anchor before a key (`&a key: value` names the key, not the
-    mapping; the error says where to write it) and an alias as a key.
-- **What it does not read is an error, never read as something else**: tags (`!!str`),
-  as a tag is how a file makes the reader build what the file chooses;
-  keys that are not text (`? [a, b]`); a second document; directives. A key written
-  twice in a mapping and a tab that indents are errors too.
+- **The type says what a value written without quotes is**: `country: NO` is text for a
+  `String` and `false` for a `Bool`, and `version: 1.10` is `1.10` for a `String`. A
+  file means what the program reading it expects, not what YAML 1.1 or 1.2 guesses.
+- **Aliases cannot make a value larger than the text allows** (the "billion laughs":
+  ten aliases to a value of ten aliases, twelve times over, is a million million
+  values in a few lines). What they stand for is counted, and the count stops it before
+  anything that large is made; nesting is limited in the value, not in what is
+  written. (Go's yaml.v3 refuses by the ratio of aliased to written nodes; PyYAML and
+  Psych's safe loaders do not expand, as their values are shared.) A document is read
+  in time in proportion to its length.
+- **What it does not read is an error, never read as something else**: above all tags
+  (`!!str`), as a tag is how a file makes the reader build what the file chooses.
+- **A text is written in quotes unless every reader takes it as that text**: the reader
+  here lets the type decide; what is written must not depend on that, since PyYAML or
+  Psych may read it.
+- Text that is not YAML is reported with its line and column, and never with what is
+  written there.
 - Other languages: PyYAML and Ruby's Psych read YAML 1.1, where `NO` is false and
   `1.10` is 1.1, and both changed their `load` to refuse tags after code was run
   through them; Go's yaml.v3 and Rust's serde let the type being read decide, as
   here; StrictYAML reads a part of YAML and refuses the rest, as here.
-- Text that is not YAML is reported with its line and column, and never with what is
-  written there.
-- **`yaml.write(x)` writes a value as YAML** that reads back as that value, for any
-  type with `ToJson`: a struct is a mapping with its fields in their order, a list a
-  sequence of `- ` items under its key, and a list of values that are each on one line,
-  in a list, a row (`- [1, 2]`).
-
-  ```yaml
-  name: reel
-  version: "1.10"
-  regions:
-    - tokyo
-    - osaka north
-  owner: null
-  database:
-    host: db.internal
-    port: 5432
-  ```
-
-  - **A text is in quotes unless every reader takes it as that text.** As it is:
-    letters first, then letters, digits, `_`, `.`, `/`, `-` and single spaces
-    between them, and no word that some reader takes for a Bool or for nothing. So
-    `NO`, `on`, `y`, `1.10`, `007`, `1:30`, `2026-12-06`, `null`, `~` and the empty
-    text are in quotes, in a value and in a key, and so is what is YAML itself
-    (`a: b`, `- a`, `#a`, `*a`, `---`). The reader here lets the type decide; what
-    is written must not depend on that, since PyYAML or Psych may read it.
-  - In quotes a text is written as JSON writes it, which YAML reads: a line's end is
-    `\n`, and a text of several lines is one line of the file.
-  - `None` is `null`, an empty list `[]` and an empty mapping `{}`; a NaN and the
-    infinities are `.nan`, `.inf` and `-.inf`. A `Secret` is not written (it has no
-    `ToJson`, §4), and a `BigInt` or `Decimal` is its digits in quotes.
-  - Not written: comments, anchors and aliases (a value that is in two places is
-    written twice), blocks (`|`), and what was read is not written back as it was.
-  - `examples/yaml.ayu` tests what writing YAML has done to other readers: each of
-    those texts as a value, as a key and as an item, written and read back.
 
 **`std/xml`** reads XML 1.0 with namespaces as a tree, and writes a tree as XML. It is
 pure.

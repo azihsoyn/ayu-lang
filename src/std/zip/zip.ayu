@@ -659,6 +659,7 @@ pub opaque struct Writer {
   folders: Map[String, Int]
 }
 
+/// A `Writer` with nothing written yet: begin its first file with `file(name)`.
 pub fn writer() -> Writer = Writer {
   at: 0,
   name: None,

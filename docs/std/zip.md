@@ -234,6 +234,8 @@ is there by the files in it.
 fn zip.writer() -> zip.Writer
 ```
 
+A `Writer` with nothing written yet: begin its first file with `file(name)`.
+
 ### Writer.file
 
 ```ayu fragment

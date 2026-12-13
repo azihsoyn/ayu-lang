@@ -17,6 +17,7 @@ use crate::types::{Ty, TyKind, Types};
 use std::collections::{HashMap, HashSet};
 
 mod methods;
+pub use methods::{MethodInfo, Receiver};
 mod provenance;
 pub use provenance::is_helper as provenance_helper;
 
@@ -1160,6 +1161,58 @@ pub struct TProgram {
     /// Sorted, without repeats (a generic function's instances name the
     /// same ones).
     pub fields: Vec<FieldUse>,
+    /// The public methods of each built-in type that has some.
+    pub builtin_methods: Vec<(Receiver, Vec<MethodInfo>)>,
+    /// The prelude's `List`, when it has methods (`methods_of`).
+    pub list_adt: Option<usize>,
+    /// The methods of the program's types, by the index in `adts` of the
+    /// type their `self` is: those of its own `impl`s and of trait impls.
+    pub adt_methods: Vec<(usize, MethodInfo)>,
+}
+
+impl TProgram {
+    /// The methods a value of type `ty` has, as `x.` would offer them: a
+    /// built-in type's (the same the error for a missing method lists), or
+    /// those of the `impl`s for a struct or an enum. None for a type
+    /// parameter: what its bounds give is not tracked here.
+    pub fn methods_of(&self, ty: Ty) -> Vec<&MethodInfo> {
+        let builtin = |on: Receiver| {
+            self.builtin_methods
+                .iter()
+                .filter(move |(r, _)| *r == on)
+                .flat_map(|(_, ms)| ms)
+                .collect()
+        };
+        let on = match ty {
+            Types::INT => Receiver::Int,
+            Types::FLOAT => Receiver::Float,
+            Types::FLOAT32 => Receiver::Float32,
+            Types::CHAR => Receiver::Char,
+            Types::BOOL => Receiver::Bool,
+            Types::STRING => Receiver::String,
+            Types::LISTENER => Receiver::Listener,
+            Types::CONN => Receiver::Conn,
+            _ => match self.types.kind(ty) {
+                TyKind::Adt(a, _) if *a == ARRAY => Receiver::Array,
+                TyKind::Adt(a, _) if *a == BYTES => Receiver::Bytes,
+                TyKind::Adt(a, _) if *a == TASK => Receiver::Task,
+                TyKind::Adt(a, _) if *a == CHAN => Receiver::Chan,
+                TyKind::Adt(a, _) if *a == OPTION => Receiver::Option,
+                TyKind::Adt(a, _) if *a == RESULT => Receiver::Result,
+                TyKind::Adt(a, _) if Some(*a) == self.list_adt => Receiver::List,
+                TyKind::Adt(a, _) => {
+                    return self
+                        .adt_methods
+                        .iter()
+                        .filter(|(of, _)| of == a)
+                        .map(|(_, m)| m)
+                        .collect();
+                }
+                _ => return Vec::new(),
+            },
+        };
+        builtin(on)
+    }
 }
 
 /// A place that names field `field` of the struct `adts[adt]`.
@@ -3514,6 +3567,56 @@ pub fn check_versioned(
             effects: sig.effects,
         })
         .collect();
+    let builtin_methods = methods::RECEIVERS
+        .iter()
+        .map(|&on| (on, methods::method_list(&g, &types, on)))
+        .filter(|(_, ms)| !ms.is_empty())
+        .collect();
+    let renamed = format!("{}List", crate::PRELUDE_PREFIX);
+    let list_adt = g
+        .adts
+        .iter()
+        .position(|a| a.name == renamed)
+        .or_else(|| g.adts.iter().position(|a| a.name == "List"))
+        .filter(|_| {
+            g.sigs
+                .iter()
+                .any(|sig| sig.decl.prelude && sig.decl.name.starts_with("list_"))
+        });
+    let adt_methods = g
+        .sigs
+        .iter()
+        .filter(|sig| sig.of_trait.is_none() && !sig.decl.prelude)
+        .filter_map(|sig| {
+            let owner = sig.decl.owner.as_ref().filter(|o| o.has_self)?;
+            let TyKind::Adt(a, _) = types.kind(*sig.params.first()?) else {
+                return None;
+            };
+            let name = &owner.method;
+            let params: Vec<String> = sig
+                .decl
+                .params
+                .iter()
+                .skip(1)
+                .map(|p| {
+                    if p.labelled {
+                        format!("{}: ...", p.name)
+                    } else {
+                        p.name.clone()
+                    }
+                })
+                .collect();
+            Some((
+                *a,
+                MethodInfo {
+                    name: name.clone(),
+                    call: format!("{name}({})", params.join(", ")),
+                    signature: Some(method_text(&types, &g.adts, &g.traits, sig, name)),
+                    effects: sig.effects,
+                },
+            ))
+        })
+        .collect();
     erase_newtypes(&g.newtypes, &mut types, &mut g.adts, &mut funcs);
     let mut fields = std::mem::take(&mut sites.fields);
     fields.sort_by_key(|f| (f.at.file, f.at.line, f.at.col, f.adt, f.field));
@@ -3528,6 +3631,9 @@ pub fn check_versioned(
         provenance,
         versions: g.versions,
         fields,
+        builtin_methods,
+        list_adt,
+        adt_methods,
     })
 }
 
@@ -3785,6 +3891,30 @@ fn check_health(g: &Globals, types: &mut Types) -> Result<(), CompileError> {
 }
 
 fn signature_text(types: &Types, adts: &[AdtDef], traits: &[TraitDef], sig: &FnSig) -> String {
+    written(types, adts, traits, sig, None)
+}
+
+/// A prelude function's signature as the method `name` it is: `fn
+/// split(self, sep: String) -> Array[String]`.
+fn method_text(
+    types: &Types,
+    adts: &[AdtDef],
+    traits: &[TraitDef],
+    sig: &FnSig,
+    name: &str,
+) -> String {
+    written(types, adts, traits, sig, Some(name))
+}
+
+/// A signature as written, or, given a method's name, as that method's,
+/// whose first parameter is `self`.
+fn written(
+    types: &Types,
+    adts: &[AdtDef],
+    traits: &[TraitDef],
+    sig: &FnSig,
+    method: Option<&str>,
+) -> String {
     let d = sig.decl;
     let generics = if d.generics.is_empty() {
         String::new()
@@ -3811,17 +3941,31 @@ fn signature_text(types: &Types, adts: &[AdtDef], traits: &[TraitDef], sig: &FnS
         .params
         .iter()
         .zip(&sig.params)
-        .map(|(p, t)| format!("{}: {}", p.name, show(types, adts, &d.generics, *t)))
+        .enumerate()
+        .map(|(i, (p, t))| {
+            if i == 0 && method.is_some() {
+                "self".to_string()
+            } else {
+                format!("{}: {}", p.name, show(types, adts, &d.generics, *t))
+            }
+        })
         .collect();
     let params = with_star(&d.params, params);
-    let mut text = format!("fn {}{generics}({})", d.name, params.join(", "));
+    let name = method.unwrap_or(&d.name);
+    let mut text = format!("fn {name}{generics}({})", params.join(", "));
     if sig.ret != Types::UNIT {
         text += &format!(" -> {}", show(types, adts, &d.generics, sig.ret));
     }
     if !sig.effects.is_empty() {
         text += &format!(" with {}", sig.effects);
     }
-    for c in &d.contracts {
+    // A method's clauses name its first parameter, which it writes `self`.
+    let contracts = if method.is_some() {
+        &[][..]
+    } else {
+        &d.contracts[..]
+    };
+    for c in contracts {
         let kw = match c.kind {
             ContractKind::Requires => "requires",
             ContractKind::Ensures => "ensures",

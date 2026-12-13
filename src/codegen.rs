@@ -239,7 +239,7 @@ const ARR_MAX: i64 = 1 << 28;
 /// String layout: `[0] len (bytes) | [4..] UTF-8 bytes`.
 const STR_LEN: u32 = 0;
 const STR_BYTES: u32 = 4;
-const STR_HELPERS: [&str; 19] = [
+const STR_HELPERS: [&str; 21] = [
     "ayu.str_concat",
     "ayu.str_eq",
     "ayu.int_to_str",
@@ -259,6 +259,8 @@ const STR_HELPERS: [&str; 19] = [
     "ayu.str_split",
     "ayu.str_append_short",
     "ayu.str_find_borrowed",
+    "ayu.str_room",
+    "ayu.int_len",
 ];
 const STR_CONCAT: u32 = 0;
 /// `ayu.str_find` that drops neither string (see [`StrOp::Find`]'s reads).
@@ -271,6 +273,11 @@ const STR_EQ: u32 = 1;
 const INT_TO_STR: u32 = 2;
 const STR_APPEND_INT: u32 = 14;
 const STR_APPEND_SHORT: u32 = 17;
+/// `ayu.str_room(n)`: an empty string with room for `n` bytes (see
+/// [`Ctx::sized_parts`]).
+const STR_ROOM: u32 = 19;
+/// `ayu.int_len(n)`: the bytes `n` takes written out.
+const INT_LEN: u32 = 20;
 
 /// The helper index of a [`StrOp`], after the first three helpers.
 fn str_op_index(op: StrOp) -> u32 {
@@ -1499,12 +1506,15 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
                 &[Types::STRING, Types::STRING, Types::INT, Types::BOOL],
                 Types::STRING,
             ),
-            // find_borrowed
+            // find_borrowed (str_room and int_len follow it)
             add_type(
                 &mut types,
                 &[Types::STRING, Types::STRING, Types::INT],
                 Types::INT,
             ),
+            // str_room (a byte count, as an i32), int_len
+            add_type(&mut types, &[Types::BOOL], Types::STRING),
+            add_type(&mut types, &[Types::INT], Types::BOOL),
         ];
         let drop_str = rc.as_ref().map(|r| r.drop_index(Types::STRING));
         let slice = str_base + str_op_index(StrOp::Slice);
@@ -1528,6 +1538,8 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             str_split_function(alloc_index, drop_str),
             str_append_short_function(str_base + STR_CONCAT, rc.is_some(), threaded),
             str_find_function(None),
+            str_room_function(alloc_index),
+            int_len_function(),
         ];
         for (ty, body) in tys.into_iter().zip(bodies.iter()) {
             functions.function(ty);
@@ -7150,8 +7162,18 @@ impl Ctx<'_> {
                 s.end();
             }
             TExprKind::Binary(BinOp::Add, l, r) if l.ty == Types::STRING => {
-                self.expr(s, l);
-                self.append(s, r);
+                match self.sized_parts(e) {
+                    Some(parts) => {
+                        self.room_for(s, &parts);
+                        for p in parts {
+                            self.append(s, p);
+                        }
+                    }
+                    None => {
+                        self.expr(s, l);
+                        self.append(s, r);
+                    }
+                }
             }
             TExprKind::Binary(op @ (BinOp::Eq | BinOp::Ne), l, r) if l.ty == Types::STRING => {
                 // `str_eq` only reads. A side that is a variable, a field of
@@ -8928,6 +8950,91 @@ impl Ctx<'_> {
                 self.append_parts(s, r);
             }
             _ => self.append(s, e),
+        }
+    }
+
+    /// The parts of `e`, a string made with `+` (an interpolation is one) of
+    /// three parts or more, if the length of each can be read before it is
+    /// added: a literal, a variable or a field of one, or such an `Int`
+    /// written out. They are then added to one string made with room for
+    /// them all (see [`Ctx::room_for`]), each where it goes, where each `+`
+    /// would make a string of its own: `"${a} ${b} ${id}"` makes one, not
+    /// four. Reading a variable twice changes nothing, so the parts are
+    /// still evaluated once each, in order.
+    fn sized_parts<'e>(&self, e: &'e TExpr) -> Option<Vec<&'e TExpr>> {
+        if self.rc.is_none() || self.why.is_some() {
+            return None;
+        }
+        fn flatten<'e>(e: &'e TExpr, out: &mut Vec<&'e TExpr>) {
+            match &e.kind {
+                TExprKind::Binary(BinOp::Add, l, r) if l.ty == Types::STRING => {
+                    flatten(l, out);
+                    flatten(r, out);
+                }
+                _ => out.push(e),
+            }
+        }
+        let mut parts = Vec::new();
+        flatten(e, &mut parts);
+        let sized = |p: &TExpr| match &p.kind {
+            TExprKind::Str(_) => true,
+            TExprKind::ToStr(x) if x.ty == Types::INT => {
+                matches!(x.kind, TExprKind::Int(_)) || peekable(x)
+            }
+            _ => p.ty == Types::STRING && peekable(p),
+        };
+        (parts.len() >= 3 && parts.iter().all(|p| sized(p))).then_some(parts)
+    }
+
+    /// An empty string with room for `parts` (see [`Ctx::sized_parts`]): the
+    /// sum of their lengths, read where they are, and seven bytes more where
+    /// a short literal is added with a store of eight.
+    fn room_for(&self, s: &mut InstructionSink<'_>, parts: &[&TExpr]) {
+        let literal: usize = parts
+            .iter()
+            .map(|p| match &p.kind {
+                TExprKind::Str(t) => t.len(),
+                TExprKind::ToStr(x) => match x.kind {
+                    TExprKind::Int(n) => n.to_string().len(),
+                    _ => 0,
+                },
+                _ => 0,
+            })
+            .sum();
+        let short = parts
+            .iter()
+            .any(|p| matches!(&p.kind, TExprKind::Str(t) if (1..=8).contains(&t.len())));
+        s.i32_const((literal + if short { 7 } else { 0 }) as i32);
+        for p in parts {
+            match &p.kind {
+                TExprKind::Str(_) => {}
+                TExprKind::ToStr(x) => {
+                    if !matches!(x.kind, TExprKind::Int(_)) {
+                        self.peek(s, x);
+                        s.call(self.str_base + INT_LEN).i32_add();
+                    }
+                }
+                _ => {
+                    self.peek(s, p);
+                    s.i32_load(mem(STR_LEN, 2)).i32_add();
+                }
+            }
+        }
+        s.call(self.str_base + STR_ROOM);
+    }
+
+    /// Pushes the value of `e`, a variable or a field of one (see
+    /// [`peekable`]), without taking a reference to it or moving it.
+    fn peek(&self, s: &mut InstructionSink<'_>, e: &TExpr) {
+        match &e.kind {
+            TExprKind::Local(w) | TExprKind::Move(w) => {
+                s.local_get(self.local(*w));
+            }
+            TExprKind::Load { obj, offset, .. } => {
+                self.peek(s, obj);
+                self.load(s, e.ty, *offset);
+            }
+            _ => unreachable!("peekable"),
         }
     }
 
@@ -11881,6 +11988,66 @@ fn str_parse_function(value: bool, drop_str: Option<u32>) -> Function {
 }
 
 /// `ayu.int_to_str(n) -> string`: decimal digits, with `-` if negative.
+/// A variable, or a field of one: read again without effect (see
+/// [`Ctx::peek`]).
+fn peekable(e: &TExpr) -> bool {
+    match &e.kind {
+        TExprKind::Local(_) | TExprKind::Move(_) => true,
+        TExprKind::Load { obj, .. } => peekable(obj),
+        _ => false,
+    }
+}
+
+/// `ayu.str_room(n) -> string`: an empty string with room for `n` bytes, which
+/// appends then fill in place (see [`Ctx::sized_parts`]).
+fn str_room_function(alloc: u32) -> Function {
+    let ([n], mut l) = Locals::params();
+    let result = l.i32();
+    let mut f = l.function();
+    let mut s = f.instructions();
+    s.local_get(n)
+        .i32_const(STR_BYTES as i32)
+        .i32_add()
+        .call(alloc)
+        .local_tee(result)
+        .i32_const(0)
+        .i32_store(mem(STR_LEN, 2));
+    s.local_get(result).end();
+    f
+}
+
+/// `ayu.int_len(n) -> i32`: the bytes `n` takes written out, as
+/// [`int_to_str_function`] writes it: its digits, and a sign if negative.
+fn int_len_function() -> Function {
+    let ([n], mut l) = Locals::params();
+    let rest = l.i64(); // the magnitude, unsigned, divided down
+    let len = l.i32();
+    let mut f = l.function();
+    let mut s = f.instructions();
+    s.i64_const(0)
+        .local_get(n)
+        .i64_sub()
+        .local_get(n)
+        .local_get(n)
+        .i64_const(0)
+        .i64_lt_s()
+        .select()
+        .local_set(rest);
+    s.local_get(n)
+        .i64_const(0)
+        .i64_lt_s()
+        .i32_const(1)
+        .i32_add()
+        .local_set(len);
+    s.block(BlockType::Empty).loop_(BlockType::Empty);
+    s.local_get(rest).i64_const(10).i64_lt_u().br_if(1);
+    s.local_get(rest).i64_const(10).i64_div_u().local_set(rest);
+    s.local_get(len).i32_const(1).i32_add().local_set(len);
+    s.br(0).end().end();
+    s.local_get(len).end();
+    f
+}
+
 fn int_to_str_function(alloc: u32) -> Function {
     let ([n], mut l) = Locals::params();
     let magnitude = l.i64(); // unsigned

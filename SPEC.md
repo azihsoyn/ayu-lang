@@ -6592,7 +6592,10 @@ front end, so it reports the same errors as `check` and the same findings as `li
 - **Symbols** of a file and of the program: functions, methods, tests, structs, enums
   and their variants, traits and capabilities.
 
-A file is read as it is on disk: what an editor has not saved yet is not seen.
+A file open in the editor is checked as the editor holds it, saved or not, and the other
+files of its program as they are on disk. Changes that come while a check runs are
+checked once, at the last of them; when the editor closes a file, the disk's text counts
+again.
 
 Not yet:
 
@@ -6603,7 +6606,6 @@ Not yet:
 - the type of any expression on hover *(later)*
 - typed holes (§7.3): hovering `?name` shows the expected type, the allowed effects and
   the bindings in scope, and a code action asks `fill` to fill it in *(later)*
-- text an editor has not saved *(later)*
 
 **In Vim and Neovim.** `editors/vim` gives `.ayu` files their filetype, colours and
 indentation, and Neovim (0.11 and later) the server with `vim.lsp.enable('ayu')`; Vim
@@ -12244,8 +12246,9 @@ shows what makes the language different. The features are then deepened afterwar
    effects.
 11. **Interop stage 2.** Relocatable objects, linking with `wasm-ld`, and `bindgen`.
 12. **Language server.** `ayu lsp` (§12.6).
-    - done: diagnostics, definitions, references, hover, symbols; a Claude Code plugin
-    - remaining: quick fixes, rename, formatting, completion, unsaved text
+    - done: diagnostics (of unsaved text too), definitions, references, hover, symbols;
+      a Claude Code plugin
+    - remaining: quick fixes, rename, formatting, completion
 13. **The browser**:
      - done: a JS host for the imports, `ayu build --target web` (§10.4); `ayu build --exe`,
        one executable for servers and containers (§12.9);

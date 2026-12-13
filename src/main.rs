@@ -1026,7 +1026,7 @@ fn real_main() -> Result<()> {
                 bail!("{USAGE}");
             }
             let stdin = std::io::stdin();
-            ayu::lsp::serve(stdin.lock(), std::io::stdout())?;
+            ayu::lsp::serve(std::io::BufReader::new(stdin), std::io::stdout())?;
             Ok(())
         }
         Some("docs") => {

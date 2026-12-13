@@ -40,8 +40,9 @@ module.exports = grammar({
         $._punctuation,
       ),
 
-    // The words the lexer keeps. Those that are words only in their place
-    // (`import`, `test`, `impl`, ...) are identifiers here.
+    // The reserved words (SPEC §3): the keywords and the words that start an
+    // item. Those that are words only in their place (`as`, `derives`, ...)
+    // are identifiers here.
     _keyword: (_) =>
       choice(
         "fn",
@@ -68,6 +69,14 @@ module.exports = grammar({
         "select",
         "struct",
         "enum",
+        "trait",
+        "impl",
+        "newtype",
+        "capability",
+        "extern",
+        "import",
+        "test",
+        "bench",
       ),
 
     boolean: (_) => choice("true", "false"),

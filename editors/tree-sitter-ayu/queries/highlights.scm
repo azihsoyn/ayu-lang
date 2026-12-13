@@ -21,7 +21,8 @@
 [
   "fn" "pub" "let" "var" "if" "else" "match" "while" "for" "in" "return"
   "break" "continue" "with" "requires" "ensures" "invariant" "decreases"
-  "where" "spawn" "school" "select" "struct" "enum"
+  "where" "spawn" "school" "select" "struct" "enum" "trait" "impl" "newtype"
+  "capability" "extern" "import" "test" "bench"
 ] @keyword
 
 (operator) @operator
@@ -33,13 +34,9 @@
 ("fn" . (identifier) @function . (brackets))
 
 ; Words that are keywords only in their place.
-((identifier) @keyword . (string)
-  (#any-of? @keyword "import" "test"))
 ((string) . (identifier) @keyword
   (#eq? @keyword "as"))
 ((identifier) @keyword . [(type_identifier) (brackets)]
-  (#any-of? @keyword "impl" "trait" "capability" "derives" "newtype" "type" "extern"))
-((identifier) @keyword . "fn"
-  (#eq? @keyword "extern"))
+  (#any-of? @keyword "derives" "type"))
 ((identifier) @variable.builtin
   (#eq? @variable.builtin "self"))

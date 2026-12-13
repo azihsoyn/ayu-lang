@@ -7,7 +7,7 @@ The grammar reads a file as the lexer does: tokens, with what is between bracket
 It does not know declarations and expressions, so a file that does not compile yet is
 still coloured, and syntax added to the language needs no change here unless it adds a
 keyword or a kind of literal. What a name is (a function, a word that is a keyword only
-in its place, such as `import` or `impl`) is told by its neighbours, in
+in its place, such as `as` or `derives`) is told by its neighbours, in
 [queries/highlights.scm](queries/highlights.scm), where a node gets one capture at most.
 
 ## Using it
@@ -41,6 +41,6 @@ tree-sitter generate
 cargo test
 ```
 
-A keyword added to `src/lexer.rs` is added to `_keyword` in `grammar.js` and to the list
-in `queries/highlights.scm`. The crate is not a member of the compiler's workspace:
-`cargo test` at the repository's root does not build it.
+A reserved word (SPEC §3) added to the language is added to `_keyword` in `grammar.js`
+and to the list in `queries/highlights.scm`. The crate is not a member of the compiler's
+workspace: `cargo test` at the repository's root does not build it.

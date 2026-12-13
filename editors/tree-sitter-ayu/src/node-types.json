@@ -569,7 +569,15 @@
     "named": false
   },
   {
+    "type": "bench",
+    "named": false
+  },
+  {
     "type": "break",
+    "named": false
+  },
+  {
+    "type": "capability",
     "named": false
   },
   {
@@ -611,6 +619,10 @@
     "named": true
   },
   {
+    "type": "extern",
+    "named": false
+  },
+  {
     "type": "false",
     "named": false
   },
@@ -639,6 +651,14 @@
     "named": false
   },
   {
+    "type": "impl",
+    "named": false
+  },
+  {
+    "type": "import",
+    "named": false
+  },
+  {
     "type": "in",
     "named": false
   },
@@ -656,6 +676,10 @@
   },
   {
     "type": "match",
+    "named": false
+  },
+  {
+    "type": "newtype",
     "named": false
   },
   {
@@ -688,6 +712,14 @@
   },
   {
     "type": "t\"",
+    "named": false
+  },
+  {
+    "type": "test",
+    "named": false
+  },
+  {
+    "type": "trait",
     "named": false
   },
   {

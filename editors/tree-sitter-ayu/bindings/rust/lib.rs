@@ -95,10 +95,10 @@ mod tests {
     }
 
     #[test]
-    fn a_word_is_a_keyword_only_in_its_place() {
+    fn a_reserved_word_is_a_keyword_and_as_only_in_its_place() {
         assert_eq!(
             colours(
-                "import \"std/http\" as web\ntest \"adds\" { let test = 1 }\nimpl Show for P {}"
+                "import \"std/http\" as web\ntest \"adds\" { let as = 1 }\nimpl Show for P {}"
             ),
             [
                 "import:keyword",

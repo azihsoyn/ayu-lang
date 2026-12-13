@@ -6605,7 +6605,8 @@ front end, so it reports the same errors as `check` and the same findings as `li
   `s.split`), the public functions and types of the package imported as `x`, or the
   variants and associated functions of the type `X`; after `with`, the capabilities;
   elsewhere the locals declared above, nearest first, the program's functions and types,
-  and the keywords. A function that
+  the prelude's functions (`read_line`, `log_info`) and those the compiler builds in
+  (`print`, `assert`), and the keywords. A function that
   needs a capability the enclosing function does not have is not offered: it could not
   be called there.
 - **Rename**: every place find references gives, changed at once, and only if the program
@@ -6636,7 +6637,6 @@ again.
 
 Not yet:
 
-- completion of the prelude's functions (`print`) *(later)*
 - the type of any expression on hover *(later)*
 - typed holes (§7.3): hovering `?name` shows the expected type, the allowed effects and
   the bindings in scope, and a code action asks `fill` to fill it in *(later)*
@@ -12293,7 +12293,7 @@ shows what makes the language different. The features are then deepened afterwar
     - done: diagnostics (of unsaved text too), definitions, references, hover, symbols,
       completion, rename, formatting, signature help, semantic tokens, inlay hints, quick
       fixes; a Claude Code plugin
-    - remaining: completion of the prelude's functions
+    - remaining: the type of any expression on hover, typed holes (§12.6)
 13. **The browser**:
      - done: a JS host for the imports, `ayu build --target web` (§10.4); `ayu build --exe`,
        one executable for servers and containers (§12.9);

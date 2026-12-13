@@ -50,7 +50,20 @@ pub(super) fn help(
     let find = |wanted: &dyn Fn(&SigInfo) -> bool| program.signatures.iter().find(|s| wanted(s));
     let signature = |s: &SigInfo| s.signature.clone();
     let (label, on_value) = if receiver.is_empty() {
-        (find(&|s| s.name == name).map(signature)?, false)
+        let prelude = || program.prelude_functions.iter().find(|s| s.name == name);
+        // One the compiler builds in has its call for a signature:
+        // `assert_eq(got, want)`.
+        let built_in = || {
+            crate::typeck::builtin_functions()
+                .into_iter()
+                .find(|f| f.name == name)
+                .map(|f| f.call)
+        };
+        let label = find(&|s| s.name == name)
+            .or_else(prelude)
+            .map(signature)
+            .or_else(built_in)?;
+        (label, false)
     } else if let Some((_, path)) = imports(source).into_iter().find(|(a, _)| a == receiver) {
         let full = format!("{path}.{name}");
         (find(&|s| s.name == full).map(signature)?, false)

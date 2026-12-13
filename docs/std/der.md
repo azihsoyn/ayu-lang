@@ -3,39 +3,78 @@
 # std/der
 
 std/der: ASN.1 values in DER, the encoding of keys and certificates
-(X.690), and the PEM text they travel in (RFC 7468; SPEC §13.6).
+(X.690), and the PEM text they travel in (RFC 7468; SPEC §13.6). It is
+pure. It is what a public key is read out of, a certificate's or a
+JWK's, before a signature is checked with it.
 
-```ayu fragment
+```ayu run
 import "std/der"
 
-let blocks = der.pem(text)?            // the `-----BEGIN ...-----` blocks
-let value = der.read(blocks.at(0).bytes)?
-match value {
-  der.Sequence(items) => ...
-  _ => ...
+pub fn main() with Stdio {
+  // An RSA public key as PKCS#1 writes it: a SEQUENCE of the modulus and the exponent.
+  let key = der.write(der.Sequence([der.integer(3233), der.integer(17)]))
+  let text = der.to_pem("RSA PUBLIC KEY", key)
+  print(text)
+  match der.pem(text) {
+    Ok(blocks) => match der.read(blocks.at(0).bytes) {
+      Ok(der.Sequence(parts)) => print("n ${der.small(parts.at(0))}, e ${der.small(parts.at(1))}")
+      Ok(_) => print("not a SEQUENCE")
+      Err(e) => print("${e}")
+    }
+    Err(e) => print("${e}")
+  }
 }
-der.write(der.Sequence([der.integer_unsigned(n), der.integer_unsigned(e)]))
 ```
 
-It is pure.
+```output
+-----BEGIN RSA PUBLIC KEY-----
+MAcCAgyhAgER
+-----END RSA PUBLIC KEY-----
+
+n Some(3233), e Some(17)
+```
+
+`der.read(bytes)` is the one value in the bytes, with nothing after it,
+as a `der.Value`: `Boolean`, `Integer` (its two's complement bytes),
+`BitString`, `OctetString`, `Null`, `Oid` (dotted,
+`1.2.840.113549.1.1.1`), `Text` (the string types that hold text),
+`Time` (UTCTime and GeneralizedTime as written), `Sequence`, `Set`,
+`Tagged` (`[0]` and the other classes, with their content's bytes, which
+`der.read_all` reads for an EXPLICIT tag) and `Other`. `der.write(value)`
+writes one, a SET's elements in DER's order. `der.integer(n)`,
+`der.integer_unsigned(bytes)` (a modulus, a JWK's `n`) and
+`der.small(value)` go between integers and `Integer`.
 
 **DER only, read one way.** BER writes one value many ways: a length in
 more bytes than it needs, a length left open and closed by two zero
 bytes, an integer with zeros in front, a string cut into pieces, a
-boolean as any byte but 0. DER keeps one of each, and `read` refuses the
-others, so the bytes a signature covers are the bytes read: a reader that
-takes both lets two encodings of one key, or of one certificate, pass as
-one (the forged signatures of CVE-2006-4339 and BERserk hid their garbage
-in such slack).
+boolean as any byte but 0, a SET in any order. DER keeps one of each, and
+`read` refuses the others, so the bytes a signature covers are the bytes
+read: a reader that takes both lets two encodings of one key, or of one
+certificate, pass as one (the forged signatures of CVE-2006-4339 and
+BERserk hid their garbage in such slack).
 
 **What it reads is bounded.** A length past the end of the bytes is an
 error before anything is made of it, a length takes at most 4 bytes, and
 values nest at most 32 deep, so no input makes it run out of memory or of
 stack.
 
+`der.pem(text)` is the blocks of a PEM text, each a label and its bytes;
+text between blocks is passed over. A block with headers (`Proc-Type:
+4,ENCRYPTED`, the old form of an encrypted key), an END line with another
+label, and one with no END line are errors. `der.to_pem(label, bytes)`
+writes one.
+
 An error says at which byte the value is wrong, and not what is written
 there: the bytes may be a private key. For the same reason a `Value` and a
 `Block` have no `Show`: a key read from PEM is not printed by mistake.
+
+`std/rsa` checks a signature with the key, and makes one. A certificate
+is read, not checked: whether to trust it is another question.
+
+`examples/der.ayu` reads a certificate made by OpenSSL and writes it back
+to the same bytes, and tests each of BER's other ways of writing a value,
+the bounds, and PEM.
 
 ## Types
 

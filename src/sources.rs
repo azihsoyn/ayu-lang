@@ -19,7 +19,7 @@ pub fn read(path: &Path) -> std::io::Result<String> {
 }
 
 /// The text an editor holds for `path`, if it holds the file.
-fn held(path: &Path) -> Option<String> {
+pub fn held(path: &Path) -> Option<String> {
     let held = HELD.lock().unwrap_or_else(|e| e.into_inner());
     let files = held.as_ref().filter(|f| !f.is_empty())?;
     files.get(&key(path)).cloned()

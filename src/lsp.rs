@@ -7,7 +7,8 @@
 //! - where a name is defined, and where it is used;
 //! - what a function's signature is, with its capabilities and contracts;
 //! - the items of a file, and of the program it belongs to;
-//! - what may be written where the cursor is (`complete`).
+//! - what may be written where the cursor is (`complete`);
+//! - a name changed everywhere it is used (`rename`).
 //!
 //! A file open in the editor is checked as the editor holds it, saved or
 //! not (`crate::sources`); the other files of its program as they are on
@@ -15,6 +16,7 @@
 //! last of them.
 
 mod complete;
+mod rename;
 
 use std::collections::HashSet;
 use std::io::{BufRead, Write};
@@ -167,6 +169,28 @@ impl Server {
                 None => Vec::new(),
             }
         };
+        // A result, or a request that failed with a message for the person.
+        let answer = |result: Result<Value, String>| -> Vec<String> {
+            match (result, id) {
+                (Ok(v), _) => reply(v),
+                (Err(message), Some(id)) => vec![
+                    obj(vec![
+                        ("jsonrpc", text("2.0")),
+                        ("id", id.clone()),
+                        (
+                            "error",
+                            obj(vec![
+                                // RequestFailed
+                                ("code", Value::Num(-32803.0)),
+                                ("message", text(&message)),
+                            ]),
+                        ),
+                    ])
+                    .render(),
+                ],
+                (Err(_), None) => Vec::new(),
+            }
+        };
         match method {
             "initialize" => reply(capabilities()),
             "shutdown" => reply(Value::Null),
@@ -200,6 +224,8 @@ impl Server {
             "textDocument/documentSymbol" => reply(self.document_symbols(&params)),
             "workspace/symbol" => reply(self.workspace_symbols(&params)),
             "textDocument/completion" => reply(self.completion(&params)),
+            "textDocument/prepareRename" => answer(self.prepare_rename(&params)),
+            "textDocument/rename" => answer(self.rename(&params)),
             _ => match id {
                 // A request this server does not answer; a notification is ignored.
                 Some(id) => vec![
@@ -396,11 +422,31 @@ impl Server {
             .get("context")
             .and_then(|c| c.get("includeDeclaration"))
             .is_none_or(|v| matches!(v, Value::Bool(true)));
+        let spans = self.places(&path, line, col, declared).1;
         let analysis = self.analysis(&path);
-        let Some((_, word)) = word_at(&path, line, col) else {
-            return Value::Arr(Vec::new());
+        Value::Arr(
+            spans
+                .into_iter()
+                .filter_map(|s| analysis.location(s))
+                .collect(),
+        )
+    }
+
+    /// The name at a position, and the places of what it stands for: the
+    /// declarations first (if `declared`), then the uses in the order of
+    /// the source.
+    fn places(
+        &mut self,
+        path: &Path,
+        line: usize,
+        col: usize,
+        declared: bool,
+    ) -> (String, Vec<Span>) {
+        let analysis = self.analysis(path);
+        let Some((_, word)) = word_at(path, line, col) else {
+            return (String::new(), Vec::new());
         };
-        let definitions = analysis.definitions(&path, line, col);
+        let definitions = analysis.definitions(path, line, col);
         let mut spans: Vec<Span> = Vec::new();
         for d in &definitions {
             let at = analysis.name_in(*d, &word);
@@ -435,13 +481,103 @@ impl Server {
             .collect();
         spans.sort_by_key(|s| (!declarations.contains(s), s.file, s.line, s.col));
         let mut seen = HashSet::new();
-        Value::Arr(
-            spans
-                .into_iter()
-                .filter(|s| seen.insert((s.file, s.line, s.col)))
-                .filter_map(|s| analysis.location(s))
-                .collect(),
-        )
+        spans.retain(|s| seen.insert((s.file, s.line, s.col)));
+        (word, spans)
+    }
+
+    /// Where the name at the position is, if it can be renamed.
+    fn prepare_rename(&mut self, params: &Value) -> Result<Value, String> {
+        let (path, line, col) = position(params).ok_or("no position")?;
+        let (word, _) = self.renamable(&path, line, col)?;
+        let (start, _) = word_at(&path, line, col).ok_or("no name here")?;
+        Ok(rename::prepared(&path, line, start, &word))
+    }
+
+    /// The name at a position and its places, if all of them may change: the
+    /// program checks, and each place is in a file of its own (not one of a
+    /// standard package, which is inside the compiler).
+    fn renamable(
+        &mut self,
+        path: &Path,
+        line: usize,
+        col: usize,
+    ) -> Result<(String, Vec<Span>), String> {
+        if let Err(e) = &self.analysis(path).program {
+            return Err(if e.message.is_empty() {
+                "this file is not checked by itself".to_string()
+            } else {
+                "the program has an error: rename once it checks".to_string()
+            });
+        }
+        let (word, spans) = self.places(path, line, col, true);
+        // A keyword is not a name.
+        if word.is_empty() || rename::refuse_name(&word, &word).is_some() {
+            return Err("there is no name here to rename".to_string());
+        }
+        let analysis = self.analysis(path);
+        // A name with no place in a file of the program's own (`print`).
+        if spans.is_empty() || spans.iter().any(|s| analysis.location(*s).is_none()) {
+            return Err(format!(
+                "'{word}' is declared inside the compiler (the prelude or a standard package)"
+            ));
+        }
+        Ok((word, spans))
+    }
+
+    /// Every place of the name at the position, changed to `newName`, if
+    /// the program still checks with the change.
+    fn rename(&mut self, params: &Value) -> Result<Value, String> {
+        let (path, line, col) = position(params).ok_or("no position")?;
+        let new = params
+            .get("newName")
+            .and_then(Value::as_str)
+            .ok_or("no new name")?
+            .to_string();
+        let (old, spans) = self.renamable(&path, line, col)?;
+        if let Some(why) = rename::refuse_name(&old, &new) {
+            return Err(why);
+        }
+        let analysis = self.analysis(&path);
+        let field = analysis
+            .definitions(&path, line, col)
+            .iter()
+            .any(|d| analysis.field_owner(*d).is_some());
+        let mut changes = Vec::new();
+        for span in &spans {
+            let file = analysis.file(*span).ok_or("no file")?.clone();
+            let new = rename::written(&file, span.line, span.col, &old, &new, field);
+            changes.push(rename::Change {
+                file,
+                line: span.line,
+                col: span.col,
+                new,
+            });
+        }
+        // The program as it would be, checked before anything changes.
+        let target = analysis.target.clone();
+        let texts = rename::applied(&changes, &old);
+        let before: Vec<(PathBuf, Option<String>)> = texts
+            .iter()
+            .map(|(f, _)| (f.clone(), crate::sources::held(f)))
+            .collect();
+        for (f, t) in &texts {
+            crate::sources::hold(f, t.clone());
+        }
+        let mut files = Vec::new();
+        let checked = crate::check_path(&target, crate::Mode::Test, &mut files);
+        for (f, held) in before {
+            match held {
+                Some(t) => crate::sources::hold(&f, t),
+                None => crate::sources::release(&f),
+            }
+        }
+        if let Err(e) = checked {
+            return Err(format!(
+                "renaming '{old}' to '{new}' would leave an error: {}",
+                e.message
+            ));
+        }
+        Ok(rename::workspace_edit(&changes, &old))
     }
 
     /// What the name at the position is: a function's signature, with its
@@ -1067,6 +1203,10 @@ fn capabilities() -> Value {
                 ("documentSymbolProvider", Value::Bool(true)),
                 ("workspaceSymbolProvider", Value::Bool(true)),
                 (
+                    "renameProvider",
+                    obj(vec![("prepareProvider", Value::Bool(true))]),
+                ),
+                (
                     "completionProvider",
                     obj(vec![("triggerCharacters", Value::Arr(vec![text(".")]))]),
                 ),
@@ -1460,7 +1600,7 @@ mod tests {
         let input = [
             frame(request(1, "initialize")),
             frame(open),
-            frame(request(2, "textDocument/rename")),
+            frame(request(2, "workspace/executeCommand")),
             frame(request(3, "shutdown")),
             frame(obj(vec![
                 ("jsonrpc", text("2.0")),
@@ -2011,5 +2151,137 @@ pub fn main() with Stdio {
             caps.contains(&"Net".to_string()) && caps.contains(&"Fs".to_string()),
             "{caps:?}"
         );
+    }
+
+    /// What renaming the name at a position to `new` does: each file's
+    /// text after it, or why it is refused.
+    fn renamed(
+        server: &mut Server,
+        path: &Path,
+        line: usize,
+        col: usize,
+        new: &str,
+    ) -> Result<String, String> {
+        let message = obj(vec![
+            ("jsonrpc", text("2.0")),
+            ("id", num(1)),
+            ("method", text("textDocument/rename")),
+            (
+                "params",
+                obj(vec![
+                    ("textDocument", obj(vec![("uri", text(&uri_of(path)))])),
+                    (
+                        "position",
+                        obj(vec![("line", num(line - 1)), ("character", num(col - 1))]),
+                    ),
+                    ("newName", text(new)),
+                ]),
+            ),
+        ]);
+        let reply = crate::json::parse(&server.handle(&message.render())[0]).unwrap();
+        if let Some(e) = reply.get("error") {
+            return Err(e.get("message").unwrap().as_str().unwrap().to_string());
+        }
+        let Some(Value::Obj(changes)) = reply.get("result").unwrap().get("changes") else {
+            panic!("{reply:?}");
+        };
+        // Applied as an editor would: from the end of the file.
+        let (uri, Value::Arr(edits)) = &changes[0] else {
+            panic!("{changes:?}");
+        };
+        assert_eq!(changes.len(), 1, "{changes:?}");
+        let file = path_of(uri).unwrap();
+        let mut lines: Vec<String> = crate::sources::read(&file)
+            .unwrap()
+            .lines()
+            .map(str::to_string)
+            .collect();
+        let mut edits: Vec<(usize, usize, usize, String)> = edits
+            .iter()
+            .map(|e| {
+                let range = e.get("range").unwrap();
+                let (start, end) = (range.get("start").unwrap(), range.get("end").unwrap());
+                (
+                    number(start, "line"),
+                    number(start, "character"),
+                    number(end, "character"),
+                    e.get("newText").unwrap().as_str().unwrap().to_string(),
+                )
+            })
+            .collect();
+        edits.sort_by_key(|e| std::cmp::Reverse((e.0, e.1)));
+        for (line, from, to, new) in edits {
+            lines[line].replace_range(from..to, &new);
+        }
+        Ok(lines.join("\n"))
+    }
+
+    #[test]
+    fn a_rename_changes_every_place_and_keeps_the_program_checking() {
+        let dir = Scratch::new("rename");
+        let source = "struct P {
+  x: Int,
+}
+
+fn first(P { x }: P) -> Int = x
+
+fn twice(n: Int) -> Int {
+  let doubled = n + n
+  doubled
+}
+
+pub fn main() with Stdio {
+  let p = P { x: 1 }
+  print(twice(first(p)) + p.x)
+}
+";
+        let file = dir.write("main.ayu", source);
+        let mut server = Server::default();
+        notify(&mut server, "textDocument/didOpen", &file);
+        // A function: its declaration and its calls.
+        let out = renamed(&mut server, &file, 7, 4, "double").unwrap();
+        assert!(
+            out.contains("fn double(n: Int)") && out.contains("print(double(first(p))"),
+            "{out}"
+        );
+        // A local.
+        let out = renamed(&mut server, &file, 9, 3, "sum").unwrap();
+        assert!(out.contains("let sum = n + n\n  sum\n"), "{out}");
+        // A field: a pattern that names it alone keeps its variable.
+        let out = renamed(&mut server, &file, 2, 3, "left").unwrap();
+        assert!(out.contains("  left: Int,"), "{out}");
+        assert!(
+            out.contains("fn first(P { left: x }: P) -> Int = x"),
+            "{out}"
+        );
+        assert!(
+            out.contains("P { left: 1 }") && out.contains("p.left)"),
+            "{out}"
+        );
+        // The variable of that pattern: the field stays.
+        let out = renamed(&mut server, &file, 5, 31, "y").unwrap();
+        assert!(out.contains("fn first(P { x: y }: P) -> Int = y"), "{out}");
+        // A type.
+        let out = renamed(&mut server, &file, 1, 8, "Point").unwrap();
+        assert!(
+            out.contains("struct Point {") && out.contains("p = Point { x: 1 }"),
+            "{out}"
+        );
+        // Refused: not a name, a reserved word, another kind of name, a
+        // name that clashes, and what is inside the compiler.
+        let refused = |server: &mut Server, line, col, new| {
+            renamed(server, &file, line, col, new).unwrap_err()
+        };
+        assert!(refused(&mut server, 7, 4, "two words").contains("not a name"));
+        assert!(refused(&mut server, 7, 4, "impl").contains("reserved"));
+        assert!(refused(&mut server, 7, 4, "Twice").contains("lower-case"));
+        assert!(refused(&mut server, 7, 4, "myFunc").contains("snake_case"));
+        let clash = refused(&mut server, 7, 4, "first");
+        assert!(clash.contains("would leave an error"), "{clash}");
+        assert!(refused(&mut server, 8, 3, "var").contains("no name here"));
+        let inside = refused(&mut server, 14, 3, "say");
+        assert!(inside.contains("inside the compiler"), "{inside}");
+        // Nothing was changed by asking: the file still reads as it was.
+        assert_eq!(crate::sources::read(&file).unwrap(), source);
     }
 }

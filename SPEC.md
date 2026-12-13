@@ -6598,6 +6598,13 @@ front end, so it reports the same errors as `check` and the same findings as `li
   nearest first, the program's functions and types, and the keywords. A function that
   needs a capability the enclosing function does not have is not offered: it could not
   be called there.
+- **Rename**: every place find references gives, changed at once, and only if the program
+  checks before and after: a new name that clashes with another is refused, with the
+  error it would cause. The new name must be a name of the same kind (§3: a lower-case
+  first letter for a function or a variable, an upper-case one for a type or a variant),
+  and not a reserved word. A field written alone in braces (`P { x }`) names a field and
+  a variable at once, so renaming one keeps the other (`P { left: x }`). A name declared
+  inside the compiler (`print`, a standard package's) is not renamed.
 
 A file open in the editor is checked as the editor holds it, saved or not, and the other
 files of its program as they are on disk. Changes that come while a check runs are
@@ -6606,8 +6613,8 @@ again.
 
 Not yet:
 
-- quick fixes taken from the `fixes` of `lint --json` (§12), rename, and formatting via
-  `fmt` *(later)*
+- quick fixes taken from the `fixes` of `lint --json` (§12), and formatting via `fmt`
+  *(later)*
 - completion of the methods of built-in types (`s.split`) and of the prelude's
   functions *(later)*
 - the type of any expression on hover *(later)*
@@ -12254,8 +12261,8 @@ shows what makes the language different. The features are then deepened afterwar
 11. **Interop stage 2.** Relocatable objects, linking with `wasm-ld`, and `bindgen`.
 12. **Language server.** `ayu lsp` (§12.6).
     - done: diagnostics (of unsaved text too), definitions, references, hover, symbols,
-      completion; a Claude Code plugin
-    - remaining: quick fixes, rename, formatting, completion of built-in methods
+      completion, rename; a Claude Code plugin
+    - remaining: quick fixes, formatting, completion of built-in methods
 13. **The browser**:
      - done: a JS host for the imports, `ayu build --target web` (§10.4); `ayu build --exe`,
        one executable for servers and containers (§12.9);

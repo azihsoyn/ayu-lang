@@ -9124,115 +9124,24 @@ RS256 (RFC 7519, RFC 7515, RFC 7518). It reads the keys that check them: a JWK S
 (RFC 7517), an EC key in PEM, or an object of certificates by id, which Google
 publishes for Firebase. Checking is pure; fetching keys needs
 `Net` and `Clock`. It is the token half of authentication (§16, "Authentication and
-authorization"). Who acts, and what they may do, are not built yet.
+authorization"). Who acts, and what they may do, are not built yet. How it is used,
+the checks in their order, the keys and the cache: [docs/std/auth.md](docs/std/auth.md).
 
-```ayu
-import "std/auth"
-import "std/json"
-
-struct Claims derives Json {
-  sub: String
-}
-
-fn user(token: String, keys: auth.Keys) -> Result[String, auth.Error] with Clock {
-  let rules = auth.rules(issuer: "https://issuer.example", audience: "my-app")
-  let claims: Claims = auth.verify(token, keys, rules)?
-  Ok(claims.sub)
-}
-
-fn keys() -> Result[auth.Keys, auth.Error] with Net, Clock =
-  auth.fetch_keys("https://issuer.example/.well-known/jwks.json")
-```
-
-- `auth.verify(token, keys, rules)` gives the claims as the program's type, or an
-  `auth.Error`. The error's `kind` says which check failed (`Expired`, `Signature`,
-  `Audience`, ...), and its text says what is wrong, never what the token holds.
-- `auth.verify_at(token, keys, rules, now)` is the same check at a given time, and is
-  pure.
-- `auth.rules(issuer:, audience:)` gives a leeway of a minute for clocks that differ.
-- The checks run in this order, and the first that fails is the error:
-  - **the header**: `alg` is `RS256` or `ES256`, and nothing else is accepted. `none` is refused,
-    and so is `HS256` with the public key as its secret, the algorithm confusion that
-    let tokens be forged where a library took the header's word. A `crit` header is
-    refused too, as RFC 7515 asks of a reader that knows no extension.
-  - **the key**: the one whose `kid` the header names. With no `kid`, it is the only key
-    there is. **The key decides the algorithm**: an RSA key checks RS256 and an EC key of
-    P-256 checks ES256. A header that names the other is an `Algorithm` error, so the
-    header never chooses how its own signature is checked.
-  - **the signature**: RS256 with `std/rsa`; ES256 as ECDSA over P-256 with SHA-256, the
-    signature being `r` and `s` of 32 bytes each, as JWS writes it (a DER signature does
-    not check).
-  - **the times**: `exp` is required and in the future. `nbf` and `iat`, if present, are
-    in the past.
-  - **the issuer and audience**: `iss` is the issuer, and `aud` (one name or a list)
-    holds the audience.
-  - **the claims**, read with `std/json`.
-- The JSON of the header and of the claims is read strictly. A name written twice is an
-  error, so two readers cannot take two values of one claim.
-- `auth.jwks(text)` reads a JWK Set's keys for signing: RSA keys, and EC keys of P-256
-  (`crv: "P-256"`, `x` and `y` of 32 bytes each). Keys of other curves and types (`OKP`)
-  and keys for encryption are passed over. `auth.ec_key(kid, pem)` reads one EC key of
-  P-256 from a `PUBLIC KEY` in PEM, and `auth.key(kid, key)` takes one RSA key.
-  `auth.certificates(text)` reads the RSA keys of certificates by id, which are not
-  checked.
-- `auth.fetch_keys(url)` reads either form, from an `https://` URL only: whoever could
-  change the keys on their way could sign any token, so any other URL is a `Keys` error.
-  Keys from elsewhere come through `auth.with_keys_from` (below). The keys are fresh for
-  the answer's `Cache-Control: max-age`, a day at most (a longer one would keep a key the
-  issuer has replaced), and `keys.fresh(now)` says when to fetch them again.
-- **A server holds its keys** with `auth.with_keys(url, body)`. It runs `body` with an
-  `auth.KeyCache`, which a task behind it fills. The handlers check tokens with
-  `cache.verify(token, rules)`:
-
-  ```ayu
-  import "std/auth"
-  import "std/http"
-  import "std/json"
-
-  struct Claims derives Json {
-    sub: String
-  }
-
-  pub fn main() with Net, Clock, Spawn, Stdio {
-    let rules = auth.rules(issuer: "https://issuer.example", audience: "my-app")
-    let served = auth.with_keys("https://issuer.example/jwks.json", fn(cache: auth.KeyCache) -> Result[(), String] with Net, Clock, Spawn {
-      http.serve(8080, fn(req: http.Request) -> http.Response with Clock, Spawn {
-        let claims: Result[Claims, auth.Error] = cache.verify(req.header("authorization").unwrap_or(""), rules)
-        match claims {
-          Ok(c) => http.text(200, "hello, ${c.sub}")
-          Err(e) => http.text(401, "${e}")
-        }
-      })
-    })
-    print("${served}")
-  }
-  ```
-
-  How the task behaves:
-  - It fetches the keys when they are first asked for, and again once their `max-age`
-    has passed. Stale keys are never used.
-  - A fetch that fails is the answer to every request for ten seconds. The next request
-    after that fetches again, so a failing issuer is not asked on every request.
-  - A token whose `kid` is not among the keys has them fetched again, at most once a
-    minute, so tokens with made-up ids cannot make each request fetch.
-  - `auth.with_keys_from(fetch, body)` does the same with keys from elsewhere, such as a
-    file or a test's keys. `keys.until(t)` sets when keys like that go stale.
-- `auth.sign(claims, private_key, kid)` makes a token, signed with RS256. A service
-  account uses one to ask for an access token (RFC 7523). Signing with ES256 is not
-  built *(later)*.
-- `examples/auth.ayu` tests the following:
-  - a token made by Node checks, and so does one signed here;
-  - `none`, HS256 with the public key as its secret, and `crit` are refused;
-  - a changed token, and an unknown `kid`, are refused;
-  - expiry is checked at the edges of the leeway;
-  - issuer and audience are checked;
-  - a claim written twice is refused;
-  - a JWK Set and Google's certificates are read;
-  - an ES256 token checks with its key from PEM or a JWK Set, and RFC 7515's ES256
-    example checks; a key of the other type than the header's `alg` is refused, and so
-    is a changed or DER signature;
-  - held keys are fetched once while fresh, and again when stale, after a failure
-    (ten seconds later) and for an unknown `kid` (once a minute).
+- **The header never chooses how its own signature is checked.** `alg` is `RS256` or
+  `ES256`: `none`, and `HS256` with the public key as its secret (the algorithm
+  confusion that let tokens be forged where a library took the header's word), are
+  refused, and so is `crit`, as RFC 7515 asks of a reader that knows no extension. The
+  key decides the algorithm: an RSA key checks RS256, an EC key of P-256 ES256.
+- **`exp` is required.** The JSON of the header and the claims is read strictly: a name
+  written twice is an error, so two readers cannot take two values of one claim.
+- **An error says which check failed, never what the token holds**: the token is a
+  credential, and its claims may be personal data.
+- **Keys come over `https://` only**: whoever could change them on their way could sign
+  any token. They are fresh for the answer's `max-age`, a day at most, and stale keys
+  are never used. Held keys are fetched again at most every ten seconds after a
+  failure, and once a minute for an unknown `kid`, so neither a failing issuer nor
+  made-up ids make each request fetch.
+- Signing with ES256 is not built *(later)*.
 
 **`std/sjis`** is text in Shift_JIS, as Excel in Japan writes and reads a CSV file and
 as many older systems there still send it. It is pure. How it is used, which Shift_JIS

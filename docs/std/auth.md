@@ -4,15 +4,33 @@
 
 std/auth: JSON Web Tokens signed with RS256 or ES256 (RFC 7519, RFC 7515,
 RFC 7518), checked, made with RS256, and the keys that check them (JWKS,
-RFC 7517; SPEC §13.6).
+RFC 7517; SPEC §13.6). Checking is pure; fetching keys needs `Net` and
+`Clock`.
 
-```ayu fragment
+```ayu
 import "std/auth"
+import "std/json"
 
-let keys = auth.fetch_keys("https://example.com/.well-known/jwks.json")?
-let rules = auth.rules(issuer: "https://example.com", audience: "my-app")
-let claims: Claims = auth.verify(token, keys, rules)?
+struct Claims derives Json {
+  sub: String
+}
+
+fn user(token: String, keys: auth.Keys) -> Result[String, auth.Error] with Clock {
+  let rules = auth.rules(issuer: "https://issuer.example", audience: "my-app")
+  let claims: Claims = auth.verify(token, keys, rules)?
+  Ok(claims.sub)
+}
+
+fn keys() -> Result[auth.Keys, auth.Error] with Net, Clock =
+  auth.fetch_keys("https://issuer.example/.well-known/jwks.json")
 ```
+
+`auth.verify(token, keys, rules)` gives the claims as the program's
+type, or an `auth.Error`, whose `kind` says which check failed
+(`Expired`, `Signature`, `Audience`, ...). `auth.verify_at(token, keys,
+rules, now)` is the same check at a given time, and is pure.
+`auth.rules(issuer:, audience:)` gives a leeway of a minute for clocks
+that differ.
 
 A token is three parts in base64url: a header, the claims, and the
 signature of the first two. `verify` checks, in this order, and stops at
@@ -40,6 +58,70 @@ error, so two readers cannot take two values of one claim.
 
 An error says what is wrong, never what the token holds: the token is a
 credential, and its claims may be personal data.
+
+**Keys.** `auth.jwks(text)` reads a JWK Set's keys for signing: RSA keys,
+and EC keys of P-256 (`crv: "P-256"`, `x` and `y` of 32 bytes each). Keys
+of other curves and types (`OKP`) and keys for encryption are passed
+over. `auth.ec_key(kid, pem)` reads one EC key of P-256 from a `PUBLIC
+KEY` in PEM, and `auth.key(kid, key)` takes one RSA key.
+`auth.certificates(text)` reads the RSA keys of certificates by id, as
+Google publishes them for Firebase; the certificates are not checked.
+
+`auth.fetch_keys(url)` reads either form, from an `https://` URL only:
+whoever could change the keys on their way could sign any token, so any
+other URL is a `Keys` error. The keys are fresh for the answer's
+`Cache-Control: max-age`, a day at most (a longer one would keep a key
+the issuer has replaced), and `keys.fresh(now)` says when to fetch them
+again.
+
+**A server holds its keys** with `auth.with_keys(url, body)`. It runs
+`body` with an `auth.KeyCache`, which a task behind it fills. The
+handlers check tokens with `cache.verify(token, rules)`:
+
+```ayu
+import "std/auth"
+import "std/http"
+import "std/json"
+
+struct Claims derives Json {
+  sub: String
+}
+
+pub fn main() with Net, Clock, Spawn, Stdio {
+  let rules = auth.rules(issuer: "https://issuer.example", audience: "my-app")
+  let served = auth.with_keys("https://issuer.example/jwks.json", fn(cache: auth.KeyCache) -> Result[(), String] with Net, Clock, Spawn {
+    http.serve(8080, fn(req: http.Request) -> http.Response with Clock, Spawn {
+      let claims: Result[Claims, auth.Error] = cache.verify(req.header("authorization").unwrap_or(""), rules)
+      match claims {
+        Ok(c) => http.text(200, "hello, ${c.sub}")
+        Err(e) => http.text(401, "${e}")
+      }
+    })
+  })
+  print("${served}")
+}
+```
+
+The task fetches the keys when they are first asked for, and again once
+their `max-age` has passed; stale keys are never used. A fetch that fails
+is the answer to every request for ten seconds, and the next request
+after that fetches again, so a failing issuer is not asked on every
+request. A token whose `kid` is not among the keys has them fetched
+again, at most once a minute, so tokens with made-up ids cannot make each
+request fetch. `auth.with_keys_from(fetch, body)` does the same with keys
+from elsewhere, such as a file or a test's keys; `keys.until(t)` sets
+when keys like that go stale.
+
+`auth.sign(claims, private_key, kid)` makes a token, signed with RS256. A
+service account uses one to ask for an access token (RFC 7523). Signing
+with ES256 is not built (*later*).
+
+`examples/auth.ayu` tests that a token made by Node checks, and so does
+one signed here; that `none`, HS256 with the public key as its secret,
+`crit`, a changed token, an unknown `kid`, a claim written twice, and a
+key of the other type than the header's `alg` are refused; expiry at the
+edges of the leeway, issuer and audience; a JWK Set and Google's
+certificates; RFC 7515's ES256 example; and when held keys are fetched.
 
 ## Types
 

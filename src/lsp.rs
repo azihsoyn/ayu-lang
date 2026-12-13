@@ -2370,4 +2370,27 @@ pub fn main() with Stdio {
         let message = refused.get("error").unwrap().get("message").unwrap();
         assert!(message.as_str().unwrap().contains("line 2"), "{message:?}");
     }
+
+    #[test]
+    fn completion_offers_the_methods_of_built_in_types() {
+        let dir = Scratch::new("complete-built-in");
+        let good = "pub fn main() with Stdio {
+  let word = \"a,b\"
+  let n = 3
+  print(word.len() + n)
+}
+";
+        let file = dir.write("main.ayu", good);
+        let mut server = Server::default();
+        send(&mut server, &with_text("textDocument/didOpen", &file, good));
+        let editing = good.replacen("  print(", "  word.sp\n  n.\n  print(", 1);
+        send(
+            &mut server,
+            &with_text("textDocument/didChange", &file, &editing),
+        );
+        assert_eq!(offered(&mut server, &file, 4, 10), ["split", "split_once"]);
+        let int = offered(&mut server, &file, 5, 5);
+        assert!(int.contains(&"to_float".to_string()), "{int:?}");
+        assert!(!int.contains(&"split".to_string()), "{int:?}");
+    }
 }

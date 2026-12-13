@@ -1047,6 +1047,38 @@ pub struct MethodInfo {
     pub effects: Effects,
 }
 
+/// The functions the compiler builds in that a program calls itself, as a
+/// call writes them, with the capability each needs (`None` for one it
+/// checks by hand: `assert` and `assert_eq` need none, `cancelled` and
+/// `chan` are a task's). The other builtins are the host's, called beneath
+/// the prelude and the standard packages (`fs_read` beneath `read_file`).
+const PROGRAM_BUILTINS: [(&str, &str, Option<Effect>); 9] = [
+    ("print", "print(text)", Some(Effect::Stdio)),
+    ("eprint", "eprint(text)", Some(Effect::Stdio)),
+    ("assert", "assert(cond)", None),
+    ("assert_eq", "assert_eq(got, want)", None),
+    ("chan", "chan(capacity)", None),
+    ("cancelled", "cancelled()", None),
+    ("sleep", "sleep(d)", Some(Effect::Clock)),
+    ("listen", "listen(port)", Some(Effect::Net)),
+    ("listen_on", "listen_on(host, port)", Some(Effect::Net)),
+];
+
+/// The functions the compiler builds in that a program calls (`print`,
+/// `assert`, `chan`), for an editor's completion: each as `methods_of`
+/// gives a method the compiler builds in, with no signature.
+pub fn builtin_functions() -> Vec<MethodInfo> {
+    PROGRAM_BUILTINS
+        .iter()
+        .map(|&(name, call, effect)| MethodInfo {
+            name: name.to_string(),
+            call: call.to_string(),
+            signature: None,
+            effects: effect.map_or(Effects::NONE, Effects::one),
+        })
+        .collect()
+}
+
 /// Every built-in type with methods.
 pub(super) const RECEIVERS: [Receiver; 15] = [
     R::Int,

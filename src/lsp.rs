@@ -743,6 +743,9 @@ impl Server {
             return Err(why);
         }
         let analysis = self.analysis(&path);
+        let Ok(program) = &analysis.program else {
+            return Err("the program has an error: rename once it checks".to_string());
+        };
         let field = analysis
             .definitions(&path, line, col)
             .iter()
@@ -750,7 +753,8 @@ impl Server {
         let mut changes = Vec::new();
         for span in &spans {
             let file = analysis.file(*span).ok_or("no file")?.clone();
-            let new = rename::written(&file, span.line, span.col, &old, &new, field);
+            let at_field = program.fields.iter().any(|f| f.at == *span);
+            let new = rename::written(&file, span.line, span.col, &old, &new, field, at_field);
             changes.push(rename::Change {
                 file,
                 line: span.line,
@@ -1114,8 +1118,11 @@ impl Analysis {
                         found.push(self.name_in(e.span, last_part(&g.name)));
                     }
                 }
+                // A closure's capture is a use at the closure (`fn(t) {
+                // t.id == id }`), not where the name is written: only a
+                // span where the name stands is a place of it.
                 TExprKind::Local(ix) | TExprKind::Move(ix) | TExprKind::SetLocal(ix, _)
-                    if local == Some(*ix as usize) =>
+                    if local == Some(*ix as usize) && self.name_in(e.span, name) == e.span =>
                 {
                     found.push(e.span);
                 }
@@ -3032,6 +3039,236 @@ pub fn main() with Stdio {
         assert!(
             missing.is_empty(),
             "vim does not colour the types {missing:?}"
+        );
+    }
+
+    /// The Ayu files of the repository an editor may open: the examples,
+    /// the tour and the tools under `x/`, each with its text.
+    fn repository_files() -> Vec<PathBuf> {
+        fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                return;
+            };
+            let mut entries: Vec<PathBuf> =
+                entries.filter_map(|e| e.ok().map(|e| e.path())).collect();
+            entries.sort();
+            for path in entries {
+                if path.is_dir() {
+                    walk(&path, out);
+                } else if path.extension().is_some_and(|x| x == "ayu") {
+                    out.push(path);
+                }
+            }
+        }
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut out = Vec::new();
+        for dir in ["examples", "tour", "x"] {
+            walk(&root.join(dir), &mut out);
+        }
+        out
+    }
+
+    /// Every Ayu file of the repository, as an editor would use the server
+    /// on it: what each answer points at must be in the file, and must be
+    /// what it says. A change to the syntax that the server reads by its
+    /// text (a call being written, a name after `.`) shows here first.
+    #[test]
+    fn the_server_answers_soundly_on_every_ayu_file_of_the_repository() {
+        let files = repository_files();
+        assert!(files.len() > 50, "{}", files.len());
+        let mut checked = 0;
+        for file in &files {
+            let source = std::fs::read_to_string(file).unwrap();
+            let lines: Vec<Vec<char>> = source.lines().map(|l| l.chars().collect()).collect();
+            let mut server = Server::default();
+            send(
+                &mut server,
+                &with_text("textDocument/didOpen", file, &source),
+            );
+            if server.analysis(file).program.is_err() {
+                continue;
+            }
+            checked += 1;
+            let what = |m: &str| {
+                let message = obj(vec![
+                    ("jsonrpc", text("2.0")),
+                    ("id", num(1)),
+                    ("method", text(m)),
+                    (
+                        "params",
+                        obj(vec![(
+                            "textDocument",
+                            obj(vec![("uri", text(&uri_of(file)))]),
+                        )]),
+                    ),
+                ]);
+                message.render()
+            };
+            let at = |line: usize, units: usize| -> Option<usize> {
+                // A protocol position as a character index of its line.
+                let chars = lines.get(line)?;
+                let mut seen = 0;
+                for (i, c) in chars.iter().enumerate() {
+                    if seen == units {
+                        return Some(i);
+                    }
+                    seen += c.len_utf16();
+                }
+                (seen == units).then_some(chars.len())
+            };
+            let name = file.display();
+            // Semantic tokens: each is a whole name of its line.
+            let reply =
+                crate::json::parse(&server.handle(&what("textDocument/semanticTokens/full"))[0])
+                    .unwrap();
+            let Some(Value::Arr(data)) = reply.get("result").and_then(|r| r.get("data")) else {
+                panic!("{name}: {reply:?}");
+            };
+            let n: Vec<usize> = data
+                .iter()
+                .map(|v| match v {
+                    Value::Num(n) => *n as usize,
+                    _ => panic!(),
+                })
+                .collect();
+            let (mut line, mut col) = (0, 0);
+            for t in n.chunks(5) {
+                if t[0] > 0 {
+                    (line, col) = (line + t[0], t[1]);
+                } else {
+                    col += t[1];
+                }
+                let start =
+                    at(line, col).unwrap_or_else(|| panic!("{name}:{}: past the line", line + 1));
+                let end = at(line, col + t[2])
+                    .unwrap_or_else(|| panic!("{name}:{}: past the line", line + 1));
+                let word: String = lines[line][start..end].iter().collect();
+                assert!(
+                    !word.is_empty()
+                        && word.chars().all(is_word)
+                        && !lines[line].get(end).is_some_and(|c| is_word(*c)),
+                    "{name}:{}:{}: token {word:?}",
+                    line + 1,
+                    start + 1
+                );
+            }
+            // Inlay hints: each just after a name, and of a type.
+            let reply =
+                crate::json::parse(&server.handle(&what("textDocument/inlayHint"))[0]).unwrap();
+            let Some(Value::Arr(hints)) = reply.get("result") else {
+                panic!("{name}: {reply:?}");
+            };
+            for h in hints {
+                let p = h.get("position").unwrap();
+                let (line, units) = (number(p, "line"), number(p, "character"));
+                let end =
+                    at(line, units).unwrap_or_else(|| panic!("{name}:{}: past the line", line + 1));
+                assert!(
+                    end > 0 && is_word(lines[line][end - 1]),
+                    "{name}:{}:{}: a hint not after a name",
+                    line + 1,
+                    end + 1
+                );
+                let label = h.get("label").unwrap().as_str().unwrap();
+                assert!(
+                    label.starts_with(": ") && label.len() > 2,
+                    "{name}: {label}"
+                );
+            }
+            // Completion after each `.`, and signature help after each `(`:
+            // answers, never a failure.
+            for (l, chars) in lines.iter().enumerate() {
+                for (c, ch) in chars.iter().enumerate() {
+                    if *ch == '.' || *ch == '(' {
+                        let method = if *ch == '.' {
+                            "textDocument/completion"
+                        } else {
+                            "textDocument/signatureHelp"
+                        };
+                        let units: usize = chars[..=c].iter().map(|c| c.len_utf16()).sum();
+                        let reply = ask(&mut server, method, file, l + 1, units + 1);
+                        assert!(
+                            !matches!(reply, Value::Str(_)),
+                            "{name}:{}: {reply:?}",
+                            l + 1
+                        );
+                    }
+                }
+            }
+        }
+        assert!(checked > 40, "only {checked} files checked");
+    }
+
+    /// Renaming locals in the tour, whose lessons are small: the server
+    /// offers it, the text it gives still checks, and its places are the
+    /// old name's.
+    #[test]
+    fn renaming_a_local_in_each_lesson_keeps_it_checking() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tour");
+        let mut lessons: Vec<PathBuf> = std::fs::read_dir(&root)
+            .unwrap()
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.extension().is_some_and(|x| x == "ayu"))
+            .collect();
+        lessons.sort();
+        let mut renamed_any = 0;
+        for file in &lessons {
+            let source = std::fs::read_to_string(file).unwrap();
+            let mut server = Server::default();
+            send(
+                &mut server,
+                &with_text("textDocument/didOpen", file, &source),
+            );
+            // The first `let` of the lesson that names a plain variable.
+            let Some((l, c)) = source.lines().enumerate().find_map(|(l, line)| {
+                let at = line.find("let ")?;
+                let rest = &line[at + 4..];
+                let name: String = rest.chars().take_while(|c| is_word(*c)).collect();
+                (!name.is_empty() && name != "_" && name.starts_with(|c: char| c.is_lowercase()))
+                    .then(|| (l + 1, line[..at + 4].chars().count() + 1))
+            }) else {
+                continue;
+            };
+            match renamed(&mut server, file, l, c, "renamed_by_test") {
+                Ok(out) => {
+                    renamed_any += 1;
+                    assert!(out.contains("renamed_by_test"), "{}", file.display());
+                    // The text the server gave checks.
+                    let dir = Scratch::new("tour-rename");
+                    let copy = dir.write("main.ayu", &out);
+                    let mut files = Vec::new();
+                    crate::check_path(&copy, crate::Mode::Test, &mut files)
+                        .unwrap_or_else(|e| panic!("{}: {}", file.display(), e.message));
+                }
+                // Only for a reason it gives: a lesson that does not check
+                // by itself, or a name it cannot change.
+                Err(why) => assert!(
+                    why.contains("does not check")
+                        || why.contains("has an error")
+                        || why.contains("not checked")
+                        || why.contains("inside the compiler"),
+                    "{}: {why}",
+                    file.display()
+                ),
+            }
+        }
+        assert!(renamed_any > 10, "only {renamed_any} lessons renamed");
+    }
+
+    /// Two places that are no field shorthand however they look: `${x}` in
+    /// a string, and a closure that captures the name (the type checker
+    /// puts the capture at the closure).
+    #[test]
+    fn rename_leaves_interpolation_and_captures_whole() {
+        let dir = Scratch::new("rename-captures");
+        let good = "pub fn main() with Stdio {\n  let x = 7\n  let near = [1, 7].filter(fn(n: Int) -> Bool { n == x })\n  print(\"${x} ${near.len()}\")\n}\n";
+        let file = dir.write("main.ayu", good);
+        let mut server = Server::default();
+        send(&mut server, &with_text("textDocument/didOpen", &file, good));
+        let out = renamed(&mut server, &file, 2, 7, "seven").unwrap();
+        assert_eq!(
+            out,
+            "pub fn main() with Stdio {\n  let seven = 7\n  let near = [1, 7].filter(fn(n: Int) -> Bool { n == seven })\n  print(\"${seven} ${near.len()}\")\n}"
         );
     }
 }

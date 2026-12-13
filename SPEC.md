@@ -6623,6 +6623,9 @@ front end, so it reports the same errors as `check` and the same findings as `li
   local, a field or a method, a function, a package, a type, a variant or a capability,
   and where a name is declared. A grammar sees only how the text looks; these come from
   the last analysis that checked.
+- **Inlay hints**: `: Type` after a variable whose type the source does not write (a
+  `let` without one, a closure's parameter, a name a pattern binds), while the file
+  checks.
 
 A file open in the editor is checked as the editor holds it, saved or not, and the other
 files of its program as they are on disk. Changes that come while a check runs are
@@ -12287,8 +12290,8 @@ shows what makes the language different. The features are then deepened afterwar
 11. **Interop stage 2.** Relocatable objects, linking with `wasm-ld`, and `bindgen`.
 12. **Language server.** `ayu lsp` (§12.6).
     - done: diagnostics (of unsaved text too), definitions, references, hover, symbols,
-      completion, rename, formatting, signature help, semantic tokens; a Claude Code
-      plugin
+      completion, rename, formatting, signature help, semantic tokens, inlay hints; a
+      Claude Code plugin
     - remaining: quick fixes, completion of the prelude's functions
 13. **The browser**:
      - done: a JS host for the imports, `ayu build --target web` (§10.4); `ayu build --exe`,

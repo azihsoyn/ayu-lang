@@ -1,12 +1,12 @@
 /// The prelude: part of every program, unless the program defines one of its
 /// names itself (then the program's definitions are used, and the prelude is
 /// left out). A function here is compiled only if the program uses it.
-///
-/// `xs.len()` on a List calls `list_len(xs)`, and `s.split(sep)` on a String
-/// calls `string_split(s, sep)`: methods of built-in types are the prelude
-/// functions named `<type>_<method>` (see `src/typeck/methods.rs`), so a
-/// helper that is not a method must not start with `list_`, `string_`,
-/// `int_`, `float_`, `char_`, `array_`, `bytes_`, `option_` or `result_`.
+
+// `xs.len()` on a List calls `list_len(xs)`, and `s.split(sep)` on a String
+// calls `string_split(s, sep)`: methods of built-in types are the prelude
+// functions named `<type>_<method>` (see `src/typeck/methods.rs`), so a
+// helper that is not a method must not start with `list_`, `string_`,
+// `int_`, `float_`, `char_`, `array_`, `bytes_`, `option_` or `result_`.
 
 enum List[T] {
   Nil
@@ -50,7 +50,7 @@ pub fn list_reverse[T](xs: List[T]) -> List[T]
   out
 }
 
-// The element at index `i` (from 0), if there is one.
+/// The element at index `i` (from 0), if there is one.
 pub fn list_get[T](xs: List[T], i: Int) -> Option[T]
   ensures match result {
     Some(_) => 0 <= i && i < xs.len(),
@@ -78,7 +78,7 @@ pub fn list_get[T](xs: List[T], i: Int) -> Option[T]
   found
 }
 
-// `with e`: `map` needs what `f` needs, so `f` may print, spawn, ...
+/// `with e`: `map` needs what `f` needs, so `f` may print, spawn, ...
 pub fn list_map[T, U, e](xs: List[T], f: fn(T) -> U with e) -> List[U] with e
   ensures result.len() == xs.len()
 {
@@ -97,7 +97,7 @@ pub fn list_map[T, U, e](xs: List[T], f: fn(T) -> U with e) -> List[U] with e
   list_reverse(out)
 }
 
-// `xs` with `x` added at the end.
+/// `xs` with `x` added at the end.
 pub fn list_append[T](xs: List[T], x: T) -> List[T]
   ensures result.len() == xs.len() + 1
   = list_reverse(Cons(x, list_reverse(xs)))
@@ -122,8 +122,8 @@ pub fn list_filter[T, e](xs: List[T], keep: fn(T) -> Bool with e) -> List[T] wit
   list_reverse(out)
 }
 
-// Pairs of the elements of `xs` and `ys` at the same index, as many as the
-// shorter list has.
+/// Pairs of the elements of `xs` and `ys` at the same index, as many as the
+/// shorter list has.
 pub fn list_zip[T, U](xs: List[T], ys: List[U]) -> List[(T, U)]
   ensures result.len() == if xs.len() < ys.len() { xs.len() } else { ys.len() }
 {
@@ -144,7 +144,7 @@ pub fn list_zip[T, U](xs: List[T], ys: List[U]) -> List[(T, U)]
   list_reverse(out)
 }
 
-// Each element with its index: `["a", "b"]` gives `[(0, a), (1, b)]`.
+/// Each element with its index: `["a", "b"]` gives `[(0, a), (1, b)]`.
 pub fn list_enumerate[T](xs: List[T]) -> List[(Int, T)]
   ensures result.len() == xs.len()
 {
@@ -181,7 +181,7 @@ pub fn list_fold[T, A, e](xs: List[T], init: A, f: fn(A, T) -> A with e) -> A wi
   acc
 }
 
-// `xs` as an `Array`, which reads any element in constant time.
+/// `xs` as an `Array`, which reads any element in constant time.
 pub fn list_to_array[T](xs: List[T]) -> Array[T]
   ensures result.len() == xs.len()
 {

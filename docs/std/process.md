@@ -96,7 +96,6 @@ What `run` writes to its standard input.
 fn process.Output.success(self: process.Output) -> Bool
 ```
 
-
 ### Output.stdout_text
 
 ```ayu
@@ -110,7 +109,6 @@ What it wrote, as text; `None` if that is not UTF-8.
 ```ayu
 fn process.Output.stderr_text(self: process.Output) -> Option[String]
 ```
-
 
 ### run
 

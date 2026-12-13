@@ -38,7 +38,7 @@ pub enum Receiver {
 
 impl Receiver {
     /// The prefix of its methods in the prelude, if it has any there.
-    fn prefix(self) -> Option<&'static str> {
+    pub fn prefix(self) -> Option<&'static str> {
         Some(match self {
             Receiver::Int => "int",
             Receiver::Float => "float",

@@ -1,4 +1,4 @@
-/// ------------------------------------------------------------------ Float
+// ------------------------------------------------------------------ Float
 
 impl Float {
   fn pi() -> Float = 3.141592653589793
@@ -8,7 +8,7 @@ impl Float {
 pub fn float_to_radians(x: Float) -> Float = x * (3.141592653589793 / 180.0)
 pub fn float_to_degrees(x: Float) -> Float = x * (180.0 / 3.141592653589793)
 
-// Rounds half away from zero: 2.5 -> 3.0, -2.5 -> -3.0.
+/// Rounds half away from zero: 2.5 -> 3.0, -2.5 -> -3.0.
 pub fn float_round(x: Float) -> Float {
   let t = x.trunc()
   if (x - t).abs() >= 0.5 {
@@ -18,5 +18,5 @@ pub fn float_round(x: Float) -> Float {
   }
 }
 
-// Half away from zero, as `Float`'s: what it gives for a Float32 is one.
+/// Half away from zero, as `Float`'s: what it gives for a Float32 is one.
 pub fn float32_round(x: Float32) -> Float32 = x.to_float().round().to_float32()

@@ -1,15 +1,15 @@
-/// ------------------------------------------------------------------- date
-///
-/// `Date`, a day of the proleptic Gregorian calendar, and `DateTime`, a date
-/// and a time of day: what a wall calendar and a wall clock say, in no zone.
-/// A birthday or a PostgreSQL `date` is a Date; 09:00 on a day, before it is
-/// known where, is a DateTime. A moment is a `Time`: a DateTime becomes one
-/// in a zone, and a Time is read as one in a zone.
-///
-/// A Date counts days since 1970-01-01, from year 1 to 9999; a DateTime
-/// counts nanoseconds since 1970-01-01T00:00:00 on the wall clock, from 1678
-/// to 2261 as a Time does. Both are opaque: `Date.of(2026, 12, 31)`,
-/// `d.at(9, 0)`.
+// ------------------------------------------------------------------- date
+//
+// `Date`, a day of the proleptic Gregorian calendar, and `DateTime`, a date
+// and a time of day: what a wall calendar and a wall clock say, in no zone.
+// A birthday or a PostgreSQL `date` is a Date; 09:00 on a day, before it is
+// known where, is a DateTime. A moment is a `Time`: a DateTime becomes one
+// in a zone, and a Time is read as one in a zone.
+//
+// A Date counts days since 1970-01-01, from year 1 to 9999; a DateTime
+// counts nanoseconds since 1970-01-01T00:00:00 on the wall clock, from 1678
+// to 2261 as a Time does. Both are opaque: `Date.of(2026, 12, 31)`,
+// `d.at(9, 0)`.
 
 pub opaque newtype Date = Int derives Eq, Ord, Hash
 

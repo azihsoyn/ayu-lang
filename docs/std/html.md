@@ -36,7 +36,6 @@ pub enum Html[M] {
 }
 ```
 
-
 ### Attr
 
 ```ayu
@@ -61,7 +60,6 @@ pub enum Attr[M] {
   Key(String)
 }
 ```
-
 
 ### File
 
@@ -100,7 +98,6 @@ pub struct App[S, M] {
   keeper: Option[Keeper[S]]
 }
 ```
-
 
 ### Keeper
 
@@ -431,13 +428,11 @@ JavaScript might send is not tried.
 fn html.el[M](tag: String, attrs: Array[html.Attr[M]], children: Array[html.Html[M]]) -> html.Html[M]
 ```
 
-
 ### text
 
 ```ayu
 fn html.text[M](s: String) -> html.Html[M]
 ```
-
 
 ### div
 
@@ -445,13 +440,11 @@ fn html.text[M](s: String) -> html.Html[M]
 fn html.div[M](attrs: Array[html.Attr[M]], children: Array[html.Html[M]]) -> html.Html[M]
 ```
 
-
 ### span
 
 ```ayu
 fn html.span[M](attrs: Array[html.Attr[M]], children: Array[html.Html[M]]) -> html.Html[M]
 ```
-
 
 ### p
 
@@ -459,13 +452,11 @@ fn html.span[M](attrs: Array[html.Attr[M]], children: Array[html.Html[M]]) -> ht
 fn html.p[M](attrs: Array[html.Attr[M]], children: Array[html.Html[M]]) -> html.Html[M]
 ```
 
-
 ### h1
 
 ```ayu
 fn html.h1[M](attrs: Array[html.Attr[M]], children: Array[html.Html[M]]) -> html.Html[M]
 ```
-
 
 ### h2
 
@@ -473,13 +464,11 @@ fn html.h1[M](attrs: Array[html.Attr[M]], children: Array[html.Html[M]]) -> html
 fn html.h2[M](attrs: Array[html.Attr[M]], children: Array[html.Html[M]]) -> html.Html[M]
 ```
 
-
 ### ul
 
 ```ayu
 fn html.ul[M](attrs: Array[html.Attr[M]], children: Array[html.Html[M]]) -> html.Html[M]
 ```
-
 
 ### li
 
@@ -487,13 +476,11 @@ fn html.ul[M](attrs: Array[html.Attr[M]], children: Array[html.Html[M]]) -> html
 fn html.li[M](attrs: Array[html.Attr[M]], children: Array[html.Html[M]]) -> html.Html[M]
 ```
 
-
 ### button
 
 ```ayu
 fn html.button[M](attrs: Array[html.Attr[M]], children: Array[html.Html[M]]) -> html.Html[M]
 ```
-
 
 ### label
 
@@ -501,13 +488,11 @@ fn html.button[M](attrs: Array[html.Attr[M]], children: Array[html.Html[M]]) -> 
 fn html.label[M](attrs: Array[html.Attr[M]], children: Array[html.Html[M]]) -> html.Html[M]
 ```
 
-
 ### input
 
 ```ayu
 fn html.input[M](attrs: Array[html.Attr[M]]) -> html.Html[M]
 ```
-
 
 ### attr
 
@@ -515,13 +500,11 @@ fn html.input[M](attrs: Array[html.Attr[M]]) -> html.Html[M]
 fn html.attr[M](name: String, value: String) -> html.Attr[M]
 ```
 
-
 ### class
 
 ```ayu
 fn html.class[M](name: String) -> html.Attr[M]
 ```
-
 
 ### id
 
@@ -529,13 +512,11 @@ fn html.class[M](name: String) -> html.Attr[M]
 fn html.id[M](name: String) -> html.Attr[M]
 ```
 
-
 ### value
 
 ```ayu
 fn html.value[M](v: String) -> html.Attr[M]
 ```
-
 
 ### placeholder
 
@@ -543,13 +524,11 @@ fn html.value[M](v: String) -> html.Attr[M]
 fn html.placeholder[M](v: String) -> html.Attr[M]
 ```
 
-
 ### on
 
 ```ayu
 fn html.on[M](event: String, msg: M) -> html.Attr[M]
 ```
-
 
 ### on_click
 
@@ -557,13 +536,11 @@ fn html.on[M](event: String, msg: M) -> html.Attr[M]
 fn html.on_click[M](msg: M) -> html.Attr[M]
 ```
 
-
 ### on_input
 
 ```ayu
 fn html.on_input[M](make: fn(String) -> M) -> html.Attr[M]
 ```
-
 
 ### on_check
 

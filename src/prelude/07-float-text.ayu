@@ -1,5 +1,5 @@
-/// Double-double numbers (hi + lo, about 106 bits) scale a Float by a power of
-/// ten with no rounding that could change a printed digit.
+// Double-double numbers (hi + lo, about 106 bits) scale a Float by a power of
+// ten with no rounding that could change a printed digit.
 struct DoubleDouble { hi: Float, lo: Float }
 
 // a * b exactly, as hi + lo (Dekker's product with Veltkamp's split).
@@ -87,14 +87,14 @@ fn fmt_zeros(n: Int) -> String {
   s
 }
 
-// Text for a Float: 15 significant digits with trailing zeros dropped, as
-// Lua's `%.14g` does, so `0.1 + 0.2` shows as `0.3`. Always has a point or an
-// exponent (`2.0`, `1.5e20`), so it reads back as a Float.
+/// Text for a Float: 15 significant digits with trailing zeros dropped, as
+/// Lua's `%.14g` does, so `0.1 + 0.2` shows as `0.3`. Always has a point or an
+/// exponent (`2.0`, `1.5e20`), so it reads back as a Float.
 pub fn float_to_string(x: Float) -> String = fmt_float(x, 15)
 
-// Text for a Float32: the fewest digits that read back as the same Float32
-// (nine always do), so `0.1` shows as `0.1` and not as the Float it is
-// carried as, `0.10000000149011612`.
+/// Text for a Float32: the fewest digits that read back as the same Float32
+/// (nine always do), so `0.1` shows as `0.1` and not as the Float it is
+/// carried as, `0.10000000149011612`.
 pub fn float32_to_string(x: Float32) -> String {
   let wide = x.to_float()
   var digits = 1

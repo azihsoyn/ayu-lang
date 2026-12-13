@@ -817,7 +817,6 @@ As `cookie`, of a value that is a secret (a session's token).
 fn http.Cookie.name(self: http.Cookie) -> String
 ```
 
-
 ### Cookie.max_age
 
 ```ayu
@@ -968,13 +967,11 @@ dropped: `http.delete("/todos/:id").no_content()`.
 fn http.get[Req: http.Sent, Res: json.ToJson](path: String) -> http.Endpoint[Req, Res]
 ```
 
-
 ### post
 
 ```ayu
 fn http.post[Req: http.Sent, Res: json.ToJson](path: String) -> http.Endpoint[Req, Res]
 ```
-
 
 ### put
 
@@ -982,20 +979,17 @@ fn http.post[Req: http.Sent, Res: json.ToJson](path: String) -> http.Endpoint[Re
 fn http.put[Req: http.Sent, Res: json.ToJson](path: String) -> http.Endpoint[Req, Res]
 ```
 
-
 ### patch
 
 ```ayu
 fn http.patch[Req: http.Sent, Res: json.ToJson](path: String) -> http.Endpoint[Req, Res]
 ```
 
-
 ### delete
 
 ```ayu
 fn http.delete[Req: http.Sent, Res: json.ToJson](path: String) -> http.Endpoint[Req, Res]
 ```
-
 
 ### Endpoint.call
 
@@ -1012,13 +1006,11 @@ the server, written the other way round.
 fn http.error(status: Int, message: String) -> http.Error
 ```
 
-
 ### router
 
 ```ayu
 fn http.router(req: http.Request) -> http.Router
 ```
-
 
 ### Router.handle
 
@@ -1055,7 +1047,6 @@ otherwise the router to go on with.
 ```ayu
 fn http.Router.answered(self: http.Router, res: http.Response) -> http.Router
 ```
-
 
 ### wrap
 
@@ -1244,7 +1235,6 @@ fn http.Routes.get(self: http.Routes[e], path: String, handle: fn(http.Request) 
 
 Requires `is_route_path(path)`.
 
-
 ### Routes.post
 
 ```ayu
@@ -1252,7 +1242,6 @@ fn http.Routes.post(self: http.Routes[e], path: String, handle: fn(http.Request)
 ```
 
 Requires `is_route_path(path)`.
-
 
 ### Routes.put
 
@@ -1262,7 +1251,6 @@ fn http.Routes.put(self: http.Routes[e], path: String, handle: fn(http.Request) 
 
 Requires `is_route_path(path)`.
 
-
 ### Routes.patch
 
 ```ayu
@@ -1271,7 +1259,6 @@ fn http.Routes.patch(self: http.Routes[e], path: String, handle: fn(http.Request
 
 Requires `is_route_path(path)`.
 
-
 ### Routes.delete
 
 ```ayu
@@ -1279,7 +1266,6 @@ fn http.Routes.delete(self: http.Routes[e], path: String, handle: fn(http.Reques
 ```
 
 Requires `is_route_path(path)`.
-
 
 ### Routes.handle
 
@@ -1462,7 +1448,6 @@ many is answered 503 and closed, without a task of its own.
 ```ayu
 fn http.Server.limited(self: http.Server, limits: http.Limits) -> http.Server
 ```
-
 
 ### Server.tls
 
@@ -1670,7 +1655,6 @@ so there one that is cut cannot be told from a whole one.
 ```ayu
 fn http.events[Req: http.Sent, Ev: json.ToJson](path: String) -> http.Events[Req, Ev]
 ```
-
 
 ### Events.pattern
 

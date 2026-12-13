@@ -245,7 +245,6 @@ fn auth.KeyCache.ask(self: auth.KeyCache, make: fn(Chan[Result[auth.Keys, auth.E
 
 Needs `Spawn`.
 
-
 ### KeyCache.verify
 
 ```ayu

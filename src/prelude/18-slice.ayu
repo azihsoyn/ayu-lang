@@ -1,11 +1,11 @@
-/// ------------------------------------------------------------------ Slice
-///
-/// `Slice[T]`: a part of an array, from one index up to another, that is
-/// not copied: it holds the array. It is a value like any other, and read
-/// only: `map`, `filter`, `reverse` and `to_array` give an `Array`. While a
-/// slice is held its array has one reference more, so a change to the array
-/// copies it (the slice keeps what it had), and a small slice of a large
-/// array keeps the whole array: `to_array()` lets go of it.
+// ------------------------------------------------------------------ Slice
+//
+// `Slice[T]`: a part of an array, from one index up to another, that is
+// not copied: it holds the array. It is a value like any other, and read
+// only: `map`, `filter`, `reverse` and `to_array` give an `Array`. While a
+// slice is held its array has one reference more, so a change to the array
+// copies it (the slice keeps what it had), and a small slice of a large
+// array keeps the whole array: `to_array()` lets go of it.
 
 pub struct Slice[T] {
   of: Array[T],

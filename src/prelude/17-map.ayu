@@ -1,20 +1,20 @@
-/// -------------------------------------------------------------------- Map
-///
-/// `Map[K, V]`: keys, each with a value. It is a value like any other:
-/// `m.insert(k, v)` returns a new map and leaves `m` as it was; a map that
-/// nothing else holds is changed in place, as an `Array` is.
-///
-/// It is a hash table: the entries are side by side in `keys`, `vals` and
-/// `hashes`, in no order that means anything, and `index` (a power of two
-/// long, `mask` one less) has for a hash the place of its entry plus one, or
-/// 0, found by looking from the hash's slot onward. A slot also keeps the
-/// top half of its entry's hash, above the place (`map_slot`), so a search
-/// passes the entries of other hashes without reading them. So a lookup, an insert
-/// and a removal take a constant number of steps on average. What a program
-/// sees depends on the keys and values alone, never on the hashes or on the
-/// order they were put in: walks (`keys`, `entries`, `fold`, `for`, `Show`)
-/// go in key order, sorting the entries first unless they are already in
-/// order (`ordered`), as they are when the keys were inserted ascending.
+// -------------------------------------------------------------------- Map
+//
+// `Map[K, V]`: keys, each with a value. It is a value like any other:
+// `m.insert(k, v)` returns a new map and leaves `m` as it was; a map that
+// nothing else holds is changed in place, as an `Array` is.
+//
+// It is a hash table: the entries are side by side in `keys`, `vals` and
+// `hashes`, in no order that means anything, and `index` (a power of two
+// long, `mask` one less) has for a hash the place of its entry plus one, or
+// 0, found by looking from the hash's slot onward. A slot also keeps the
+// top half of its entry's hash, above the place (`map_slot`), so a search
+// passes the entries of other hashes without reading them. So a lookup, an insert
+// and a removal take a constant number of steps on average. What a program
+// sees depends on the keys and values alone, never on the hashes or on the
+// order they were put in: walks (`keys`, `entries`, `fold`, `for`, `Show`)
+// go in key order, sorting the entries first unless they are already in
+// order (`ordered`), as they are when the keys were inserted ascending.
 
 pub struct Map[K, V] {
   index: Array[Int],

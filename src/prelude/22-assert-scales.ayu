@@ -1,4 +1,4 @@
-/// ---------------------------------------------------------- assert_scales
+// ---------------------------------------------------------- assert_scales
 
 /// How the work of a call may grow with the size of its input, for
 /// `assert_scales`. Each name starts with `Grows` so that it does not take a

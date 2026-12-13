@@ -12,7 +12,8 @@
 //! - a file formatted as `ayu fmt` would;
 //! - the signature of the call being written (`signature`);
 //! - what each name is, for colours (`semantic`);
-//! - the types of variables the source does not write (inlay hints).
+//! - the types of variables the source does not write (inlay hints);
+//! - the linter's fixes, as quick fixes (code actions).
 //!
 //! A file open in the editor is checked as the editor holds it, saved or
 //! not (`crate::sources`); the other files of its program as they are on
@@ -148,6 +149,9 @@ struct Server {
     good: Option<Analysis>,
     /// The files diagnostics were last sent for, to clear them later.
     reported: HashSet<PathBuf>,
+    /// The linter's findings the last diagnostics gave, and the generation
+    /// of the text they are of: their fixes are offered while it is current.
+    findings: (u64, Vec<crate::lint::Finding>),
 }
 
 impl Server {
@@ -236,6 +240,7 @@ impl Server {
             "textDocument/signatureHelp" => reply(self.signature_help(&params)),
             "textDocument/semanticTokens/full" => reply(self.semantic_tokens(&params)),
             "textDocument/inlayHint" => reply(self.inlay_hints(&params)),
+            "textDocument/codeAction" => reply(self.code_actions(&params)),
             _ => match id {
                 // A request this server does not answer; a notification is ignored.
                 Some(id) => vec![
@@ -299,8 +304,10 @@ impl Server {
     /// `publishDiagnostics` for `path`, and for the file an error is in if
     /// it is another: the compiler's error, or the linter's findings.
     fn diagnose(&mut self, path: &Path) -> Vec<String> {
+        let generation = self.generation;
         let analysis = self.analysis(path);
         let mut found: Vec<(PathBuf, Value)> = Vec::new();
+        let mut findings = Vec::new();
         match &analysis.program {
             // A file that is not checked.
             Err(e) if e.message.is_empty() => {}
@@ -317,7 +324,8 @@ impl Server {
                 ));
             }
             Ok(_) => {
-                for f in crate::lint::lint(&analysis.target).unwrap_or_default() {
+                findings = crate::lint::lint(&analysis.target).unwrap_or_default();
+                for f in &findings {
                     let severity = match f.level {
                         crate::lint::Level::Deny => 1,
                         _ => 2,
@@ -336,6 +344,7 @@ impl Server {
                 }
             }
         }
+        self.findings = (generation, findings);
         // Every file that has findings, the file asked about, and those
         // that had findings before and have none now.
         let mut files: Vec<PathBuf> = vec![same(path)];
@@ -492,6 +501,83 @@ impl Server {
             }
         }
         Value::Arr(hints)
+    }
+
+    /// The fixes of the linter's findings on the lines of the range, each a
+    /// quick fix: what it does, and its edits. Only of the text the findings
+    /// were made of: an edit is placed by bytes, which a later change moves.
+    fn code_actions(&mut self, params: &Value) -> Value {
+        let Some(path) = document(params) else {
+            return Value::Null;
+        };
+        let line_of = |key: &str| {
+            params
+                .get("range")
+                .and_then(|r| r.get(key))
+                .and_then(|p| p.get("line"))
+                .and_then(|n| match n {
+                    Value::Num(n) => Some(*n as usize + 1),
+                    _ => None,
+                })
+        };
+        let (from, to) = (
+            line_of("start").unwrap_or(1),
+            line_of("end").unwrap_or(usize::MAX),
+        );
+        let (made, findings) = &self.findings;
+        if *made != self.generation {
+            return Value::Arr(Vec::new());
+        }
+        let wanted = same(&path);
+        let mut actions = Vec::new();
+        for f in findings {
+            let Some((what, edits)) = &f.fix else {
+                continue;
+            };
+            if same(&f.file) != wanted || f.span.line < from || f.span.line > to {
+                continue;
+            }
+            let mut changes: Vec<(String, Value)> = Vec::new();
+            for e in edits {
+                let source = crate::sources::read(&e.file).unwrap_or_default();
+                let edit = obj(vec![
+                    (
+                        "range",
+                        obj(vec![
+                            ("start", point_at(&source, e.start)),
+                            ("end", point_at(&source, e.end)),
+                        ]),
+                    ),
+                    ("newText", text(&e.text)),
+                ]);
+                let uri = uri_of(&e.file);
+                match changes.iter_mut().find(|(u, _)| *u == uri) {
+                    Some((_, Value::Arr(list))) => list.push(edit),
+                    _ => changes.push((uri, Value::Arr(vec![edit]))),
+                }
+            }
+            actions.push(obj(vec![
+                ("title", text(what)),
+                ("kind", text("quickfix")),
+                ("isPreferred", Value::Bool(true)),
+                (
+                    "diagnostics",
+                    Value::Arr(vec![diagnostic(
+                        &f.file,
+                        f.span,
+                        match f.level {
+                            crate::lint::Level::Deny => 1,
+                            _ => 2,
+                        },
+                        "ayu lint",
+                        Some(f.rule.code),
+                        &f.message,
+                    )]),
+                ),
+                ("edit", obj(vec![("changes", Value::Obj(changes))])),
+            ]));
+        }
+        Value::Arr(actions)
     }
 
     /// What each name of the file is.
@@ -1324,6 +1410,13 @@ fn capabilities() -> Value {
                 ("documentFormattingProvider", Value::Bool(true)),
                 ("inlayHintProvider", Value::Bool(true)),
                 (
+                    "codeActionProvider",
+                    obj(vec![(
+                        "codeActionKinds",
+                        Value::Arr(vec![text("quickfix")]),
+                    )]),
+                ),
+                (
                     "semanticTokensProvider",
                     obj(vec![
                         ("legend", semantic::legend()),
@@ -1416,6 +1509,22 @@ fn formatting(params: &Value) -> Result<Value, String> {
         ),
         ("newText", text(&formatted)),
     ])]))
+}
+
+/// The protocol's position of byte `at` of `source`: its line, and the
+/// UTF-16 units before it on the line.
+fn point_at(source: &str, at: usize) -> Value {
+    let mut at = at.min(source.len());
+    while !source.is_char_boundary(at) {
+        at -= 1;
+    }
+    let before = &source[..at];
+    let line = before.matches('\n').count();
+    let start = before.rfind('\n').map_or(0, |i| i + 1);
+    obj(vec![
+        ("line", num(line)),
+        ("character", num(before[start..].encode_utf16().count())),
+    ])
 }
 
 /// The text a notification gives for its file: all of it when it is
@@ -2739,5 +2848,54 @@ pub fn main() with Stdio {
             ["2:8: Int", "4:12: Array[Int]", "4:34: String"],
             "{found:?}"
         );
+    }
+
+    #[test]
+    fn a_lint_fix_is_a_quick_fix_while_its_text_is_current() {
+        let dir = Scratch::new("actions");
+        let good = "pub fn main() with Stdio {\n  var n = 3\n  print(n)\n}\n";
+        let file = dir.write("main.ayu", good);
+        let mut server = Server::default();
+        let opened = send(&mut server, &with_text("textDocument/didOpen", &file, good));
+        assert!(published(&opened, &file).unwrap().len() == 1, "{opened:?}");
+        let actions = |server: &mut Server| {
+            let message = obj(vec![
+                ("jsonrpc", text("2.0")),
+                ("id", num(1)),
+                ("method", text("textDocument/codeAction")),
+                (
+                    "params",
+                    obj(vec![
+                        ("textDocument", obj(vec![("uri", text(&uri_of(&file)))])),
+                        (
+                            "range",
+                            obj(vec![
+                                ("start", obj(vec![("line", num(1)), ("character", num(0))])),
+                                ("end", obj(vec![("line", num(1)), ("character", num(5))])),
+                            ]),
+                        ),
+                    ]),
+                ),
+            ]);
+            let reply = crate::json::parse(&server.handle(&message.render())[0]).unwrap();
+            match reply.get("result") {
+                Some(Value::Arr(list)) => list.clone(),
+                other => panic!("{other:?}"),
+            }
+        };
+        let found = actions(&mut server);
+        assert_eq!(found.len(), 1, "{found:?}");
+        let rendered = found[0].render();
+        // `var` becomes `let`: the edit replaces the word on line 2.
+        assert!(rendered.contains("\"kind\":\"quickfix\""), "{rendered}");
+        assert!(rendered.contains("\"newText\":\"let\""), "{rendered}");
+        assert!(
+            rendered.contains("\"start\":{\"line\":1,\"character\":2}"),
+            "{rendered}"
+        );
+        // Once the text changes, the bytes no longer match: no fix until
+        // the next diagnostics.
+        server.generation += 1;
+        assert!(actions(&mut server).is_empty());
     }
 }

@@ -6626,6 +6626,8 @@ front end, so it reports the same errors as `check` and the same findings as `li
 - **Inlay hints**: `: Type` after a variable whose type the source does not write (a
   `let` without one, a closure's parameter, a name a pattern binds), while the file
   checks.
+- **Quick fixes**: the fixes of the linter's findings (those `lint --fix` applies, §12.3)
+  as code actions on their lines, while the text they were found in is current.
 
 A file open in the editor is checked as the editor holds it, saved or not, and the other
 files of its program as they are on disk. Changes that come while a check runs are
@@ -6634,7 +6636,6 @@ again.
 
 Not yet:
 
-- quick fixes taken from the `fixes` of `lint --json` (§12) *(later)*
 - completion of the prelude's functions (`print`) *(later)*
 - the type of any expression on hover *(later)*
 - typed holes (§7.3): hovering `?name` shows the expected type, the allowed effects and
@@ -12290,9 +12291,9 @@ shows what makes the language different. The features are then deepened afterwar
 11. **Interop stage 2.** Relocatable objects, linking with `wasm-ld`, and `bindgen`.
 12. **Language server.** `ayu lsp` (§12.6).
     - done: diagnostics (of unsaved text too), definitions, references, hover, symbols,
-      completion, rename, formatting, signature help, semantic tokens, inlay hints; a
-      Claude Code plugin
-    - remaining: quick fixes, completion of the prelude's functions
+      completion, rename, formatting, signature help, semantic tokens, inlay hints, quick
+      fixes; a Claude Code plugin
+    - remaining: completion of the prelude's functions
 13. **The browser**:
      - done: a JS host for the imports, `ayu build --target web` (§10.4); `ayu build --exe`,
        one executable for servers and containers (§12.9);

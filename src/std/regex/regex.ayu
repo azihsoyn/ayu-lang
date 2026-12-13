@@ -1,43 +1,78 @@
 /// std/regex: regular expressions, matched in time linear in the text
-/// (SPEC §13.6).
+/// (SPEC §13.6). It is pure, and written in Ayu.
 ///
-///   import "std/regex"
+/// ```ayu run
+/// import "std/regex"
 ///
-///   let date = regex.compile("(?<year>\\d{4})-(?<month>\\d{2})")?
-///   date.is_whole("2026-12")                  // true: all of it matches
-///   date.is_match("due 2026-12, or later")    // true: some of it does
-///   date.captures("2026-12").map(fn(c: regex.Captures) -> Option[String] { c.get("year") })
+/// pub fn main() with Stdio {
+///   match regex.compile("(?<year>\\d{4})-(?<month>\\d{2})") {
+///     Ok(date) => {
+///       print("${date.is_whole("2026-12")} ${date.is_whole("2026-12!")} ${date.is_match("due 2026-12")}")
+///       for c in date.captures_all("from 2026-12 to 2027-03") {
+///         print("${c.get("year")} ${c.get("month")} at ${c.matched().start}")
+///       }
+///       print(date.replace_all("2026-12", "$1"))
+///     }
+///     Err(e) => print("${e}")
+///   }
+///   match regex.compile("(\\w+) \\1") {
+///     Ok(_) => print("compiled")
+///     Err(e) => print("${e}")
+///   }
+/// }
+/// ```
+///
+/// ```output
+/// true false true
+/// Some("2026") Some("12") at 5
+/// Some("2027") Some("03") at 16
+/// $1
+/// the pattern is not one std/regex reads, at its byte 6: a back-reference, which cannot be matched in time linear in the text (SPEC §16)
+/// ```
+///
+/// `regex.compile(pattern)` is a `Result[Regex, regex.Error]`, and of a
+/// `Regex`: `is_match(s)` (some of `s` matches), `is_whole(s)` (all of it
+/// does: what a check of input asks), `find(s) -> Option[Match]`,
+/// `find_all(s)`, `captures(s) -> Option[Captures]`, `captures_all(s)`,
+/// `replace_all(s, replacement)`, `replace_all_by(s, f)`, `split(s)` and
+/// `groups()`. A `Match` is `start`, `end` (bytes of the UTF-8, as
+/// `substring` takes them; a match never starts or ends inside a character)
+/// and `text`; a `Captures` gives `at(i)` (0 is the whole match), `get(name)`
+/// and `matched()`.
 ///
 /// **It never takes longer than the text is long.** Every way the pattern
 /// could match goes forward at once, a character at a time (a Pike VM, as
 /// RE2, Go and Rust do), so the time is at most the text's length times the
-/// pattern's size, whatever the text. Where a match is, two DFAs made when
-/// the pattern is compiled find, a look in a table for each character
-/// (`Dfas`), and only where the bytes every match starts with are
-/// (`prefix`). A pattern matched by trying one way and
-/// going back to try another (JavaScript, Python, Java) can take years on a
-/// few dozen characters someone chose (`(a+)+$` against `aaaa...a!`): a
-/// server that matches what it is sent is stopped by one request (ReDoS).
-/// So a back-reference (`\1`), which no engine matches in linear time (it
-/// makes matching NP-hard), is an error (SPEC §16). A look ahead or behind
-/// (`(?=`, `(?!`, `(?<=`, `(?<!`) can be matched in linear time, but
-/// not by a Pike VM alone: it is an error too, for now (*later*).
+/// pattern's size, whatever the text. A pattern matched by trying one way
+/// and going back to try another (JavaScript, Python, Java, .NET) can take
+/// years on a few dozen characters someone chose (`(a+)+$` against
+/// `aaaa...a!`): a server that matches what it is sent is stopped by one
+/// request (ReDoS). So a back-reference (`\1`), which no engine matches in
+/// linear time (it makes matching NP-hard), is an error (SPEC §16). A look
+/// ahead or behind (`(?=`, `(?!`, `(?<=`, `(?<!`) can be matched in linear
+/// time (Barrière and Pit-Claudel, PLDI 2024), but not by a Pike VM alone: it
+/// is an error too, for now (*later*).
 ///
 /// **What is read, and what is not.** The syntax is what Go and Rust share:
 /// `.`, `[a-z]`, `[^...]`, `*`, `+`, `?`, `{n}`, `{n,}`, `{n,m}` (at most
 /// 1000), each with a `?` after it to take as little as it can, `|`, `( )`,
-/// `(?: )`, `(?<name> )`, `^`, `$`, `\b`, `\B`, `\A`, `\z`, the flags `(?i)`,
-/// `(?m)` and `(?s)` (and `(?i: )`), and the escapes `\d`, `\w`, `\s` (ASCII
-/// only, and their capitals), `\n`, `\t`, `\r`, `\f`, `\v`, `\a`, `\x41`,
-/// `\x{1F41F}` and a backslash before any ASCII punctuation. What another
-/// engine reads another way is an error, not a guess: a `{` that does not
-/// start a repetition (write `\{`), a `[` inside a class (write `\[`), a
-/// repetition of a repetition (`a**`), an escape of a letter that means
-/// nothing.
+/// `(?: )`, `(?<name> )` (and `(?P<name> )`), `^`, `$`, `\b`, `\B`, `\A`,
+/// `\z`, the flags `(?i)`, `(?m)` and `(?s)` (and `(?i: )`, `(?-i)`), and
+/// the escapes `\d`, `\w`, `\s` (ASCII only, and their capitals), `\n`,
+/// `\t`, `\r`, `\f`, `\v`, `\a`, `\x41`, `\x{1F41F}` and a backslash before
+/// any ASCII punctuation. What another engine reads another way is an
+/// error, not a guess: a `{` that does not start a repetition (write `\{`),
+/// a `[` inside a class (write `\[`), a repetition of a repetition
+/// (`a**`), an escape of a letter that means nothing.
+///
+/// **What it matches is Go's.** A match is the one that starts first, and
+/// then the one the pattern says first (leftmost-first: `a|ab` finds `a` in
+/// "ab"); a group repeated keeps its last turn; `x*` is compiled as Go and
+/// Rust compile it, so which turn a group keeps is theirs.
 ///
 /// **`$` is the end of the text**, not the end of a last line: `^\d+$` does
 /// not match "123\n", as it does in Python and Perl. With `(?m)`, `^` and `$`
-/// match at the lines' ends too.
+/// match at line breaks too, and `(?s)` makes `.` match a line break.
 ///
 /// **`\d` is 0 to 9.** `\d`, `\w` and `\s` are ASCII, as in Go: a check of
 /// digits does not let `１２３` (full-width) through, as it would where `\d`
@@ -45,19 +80,36 @@
 /// other letters match as they are written (*later*: Unicode's case folding,
 /// and its classes, `\p{L}`).
 ///
-/// **A match is where it starts first, and then what the pattern says
-/// first** (leftmost-first, as Perl, Go and Rust): `a|ab` finds `a` in "ab".
-/// Where it is, is in bytes of the text's UTF-8, as `substring` takes them;
-/// a match never starts or ends inside a character.
-///
 /// **A `Regex` is a value.** It keeps nothing between calls (JavaScript's
 /// `lastIndex` makes the same call give two answers), so it can be shared
 /// between tasks as it is.
 ///
-/// **What replaces a match is the text given**: `replace_all(s, replacement)`
-/// puts `replacement` in as it is, `$` and all, so text that came from
-/// someone else cannot name a group (`$1`, `$&`); `replace_all_by` takes a function of the
-/// match, for a replacement made of its groups.
+/// **What replaces a match is the text given**: `replace_all(s,
+/// replacement)` puts `replacement` in as it is, `$` and all, so text that
+/// came from someone else cannot name a group (`$1`, `$&`); `replace_all_by`
+/// takes a function of the match, for a replacement made of its groups.
+/// `find_all`, `replace_all` and `split` pass over a match of nothing right
+/// where a match ended, as Go and Rust do; `split` keeps every piece, the
+/// empty ones at the end too (Java drops them).
+///
+/// **Limits**: a pattern of more than 100,000 steps (`(?:a{1000}){1000}`) is
+/// `TooLarge`, and groups more than 1000 deep are an error. `Error`'s text
+/// says where in the pattern, never the pattern or a text. A pattern written
+/// in the program is checked before it runs: `ayu lint` reports one that
+/// `regex.compile` refuses (`regex_pattern`).
+///
+/// **Where a match is, two DFAs find** (`Dfas`), made when the pattern is
+/// compiled, as RE2 and Rust find it: one reads forward to where the first
+/// match ends, the other back from there to where it starts, a look in a
+/// table for each character. The program runs only for the groups, from
+/// where the match starts. An assertion (`^`, `$`, `\b`) asks what is on
+/// both sides of where it is: a state knows the side it came from, and the
+/// next character tells the other. A pattern whose DFAs would have more than
+/// 1000 states is matched by the program alone; it is linear either way, and
+/// the matches are the same. And a match is looked for only where its first
+/// bytes are (`prefix`): the bytes every match starts with (`fish` of
+/// `fish\d+`, `鮎の` of `鮎の(\w+)`) are found as bytes are, and matching
+/// starts there.
 
 /// Why a pattern is not compiled. Its text says where in the pattern, never
 /// what the pattern or a text matched against it is.

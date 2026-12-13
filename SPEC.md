@@ -9076,95 +9076,30 @@ with it. How it is used, and the values it reads and writes:
 - A certificate is read, not checked: whether to trust it is another question.
 
 **`std/regex`** is regular expressions, matched in time linear in the text. It is pure,
-and written in Ayu.
+and written in Ayu. How it is used, the syntax it reads and what it matches:
+[docs/std/regex.md](docs/std/regex.md).
 
-```ayu run
-import "std/regex"
-
-pub fn main() with Stdio {
-  match regex.compile("(?<year>\\d{4})-(?<month>\\d{2})") {
-    Ok(date) => {
-      print("${date.is_whole("2026-12")} ${date.is_whole("2026-12!")} ${date.is_match("due 2026-12")}")
-      for c in date.captures_all("from 2026-12 to 2027-03") {
-        print("${c.get("year")} ${c.get("month")} at ${c.matched().start}")
-      }
-      print(date.replace_all("2026-12", "$1"))
-    }
-    Err(e) => print("${e}")
-  }
-  match regex.compile("(\\w+) \\1") {
-    Ok(_) => print("compiled")
-    Err(e) => print("${e}")
-  }
-}
-```
-
-```output
-true false true
-Some("2026") Some("12") at 5
-Some("2027") Some("03") at 16
-$1
-the pattern is not one std/regex reads, at its byte 6: a back-reference, which cannot be matched in time linear in the text (SPEC §16)
-```
-
-- **`regex.compile(pattern) -> Result[Regex, regex.Error]`**, and of a `Regex`:
-  `is_match(s)` (some of `s` matches), `is_whole(s)` (all of it does: what a check of
-  input asks), `find(s) -> Option[Match]`, `find_all(s)`, `captures(s) ->
-  Option[Captures]`, `captures_all(s)`, `replace_all(s, replacement)`,
-  `replace_all_by(s, f)`, `split(s)` and `groups()`. A `Match` is `start`, `end` (bytes
-  of the UTF-8, as `substring` takes them) and `text`; a `Captures` gives `at(i)` (0 is
-  the whole match), `get(name)` and `matched()`.
 - **Linear in the text, whatever the pattern and the text.** Every way the pattern could
-  match goes forward at once, a character at a time (a Pike VM, as RE2, Go and Rust
-  do): the time is at most the text's length times the pattern's size. An engine that
-  tries one way and goes back to try another (JavaScript, Python, Java, .NET by default)
-  can take years on `(a+)+$` and forty `a`s and a `!`, so a server that matches what
-  it is sent is stopped by one request (ReDoS). A back-reference (`\1`) makes
-  matching NP-hard, so no engine matches it in linear time: it is an error (§16,
-  "Decided against"). A look ahead or behind (`(?=`, `(?!`, `(?<=`, `(?<!`) can be
+  match goes forward at once (a Pike VM, as RE2, Go and Rust do). An engine that tries
+  one way and goes back to try another (JavaScript, Python, Java, .NET by default) can
+  take years on `(a+)+$` and forty `a`s and a `!`, so a server that matches what it
+  is sent is stopped by one request (ReDoS). A back-reference (`\1`) makes matching
+  NP-hard, so it is an error (§16, "Decided against"). A look ahead or behind can be
   matched in linear time (Barrière and Pit-Claudel, PLDI 2024), but needs more than a
-  Pike VM; Go and Rust do not read it, and it is an error here too, for now (*later*).
-- **The syntax is what Go and Rust share**: `.`, classes (`[a-z]`, `[^...]`), `*`, `+`,
-  `?`, `{n}`, `{n,}`, `{n,m}` (up to 1000), each lazy with a `?` after it, `|`, `( )`,
-  `(?: )`, `(?<name> )` (and `(?P<name> )`), `^`, `$`, `\b`, `\B`, `\A`, `\z`, the flags `(?i)`,
-  `(?m)`, `(?s)` (and `(?i: )`, `(?-i)`), `\d`, `\w`, `\s` and their capitals, `\n`, `\t`,
-  `\r`, `\f`, `\v`, `\a`, `\x41`, `\x{1F41F}`, and a backslash before ASCII punctuation.
-  What engines read in two ways is an error instead of one of them: a `{` that starts no
-  repetition (write `\{`), a `[` in a class (`\[`), a repetition of a repetition (`a**`),
-  an escape of a letter that means nothing.
-- **What it matches is Go's.** A match is the one that starts first, and then the one
-  the pattern says first (leftmost-first: `a|ab` finds `a` in `ab`); a group repeated
-  keeps its last turn; `x*` is compiled as Go and Rust compile it, so that which turn a
-  group keeps is theirs.
-- **`$` is the end of the text**: `^\d+$` does not match `"123\n"` (it does in Python
-  and Perl). `(?m)` makes `^` and `$` match at line breaks too, and `(?s)` makes `.`
-  match a line break.
-- **`\d` is `[0-9]`**, and `\w` and `\s` are ASCII, as in Go: a check of digits does not
-  let full-width `１２３` through. `(?i)` makes ASCII letters match either case, and other
-  letters only as written. *(later)*: Unicode's classes (`\p{L}`) and case folding.
-- **A `Regex` keeps nothing between calls** (JavaScript's `lastIndex` makes the same
-  call answer two ways), so it is shared as any value is.
-- **`replace_all(s, replacement)` puts the replacement in as it is**, `$` and all, so text
-  from someone else cannot name a group (`$1`, `$&`); `replace_all_by(s, f)` makes each
-  replacement of the match's groups. `find_all`, `replace_all` and `split` pass over a
-  match of nothing right where a match ended, as Go and Rust do; `split` keeps every
-  piece, the empty ones at the end too (Java drops them).
-- **Limits**: a pattern of more than 100,000 steps (`(?:a{1000}){1000}`) is `TooLarge`,
-  and groups more than 1000 deep are an error. `Error`'s text says where in the pattern,
-  never the pattern or a text.
-- **A pattern written in the program is checked before it runs**: `ayu lint` reports one
-  that `regex.compile` refuses (`regex_pattern`, §12.3).
-- **Where a match is, two DFAs find**, made when the pattern is compiled, as RE2 and
-  Rust find it: one reads forward to where the first match ends, the other back from
-  there to where it starts, a look in a table for each character. The program runs
-  only for the groups, from where the match starts. An assertion (`^`, `$`, `\b`) asks
-  what is on both sides of where it is: a state knows the side it came from (the edge
-  of the text, a line feed, a character of `\w`, another), and the next character
-  tells the other. A pattern whose DFAs would have more than 1000 states is matched by
-  the program alone; it is linear either way, and the matches are the same.
-- **A match is looked for only where its first bytes are**: the bytes every match
-  starts with (`fish` of `fish\d+`, `鮎の` of `鮎の(\w+)`) are found as bytes are,
-  and matching starts there.
+  Pike VM; it is an error too, for now (*later*).
+- **What engines read in two ways is an error instead of one of them**: a `{` that
+  starts no repetition, a `[` in a class, a repetition of a repetition (`a**`), an
+  escape of a letter that means nothing. The syntax is what Go and Rust share, and what
+  it matches is Go's (leftmost-first).
+- **`$` is the end of the text** (`^\d+$` does not match `"123\n"`, as it does in
+  Python and Perl), and **`\d` is `[0-9]`**: a check of digits does not let
+  full-width `１２３` through.
+- **A `Regex` keeps nothing between calls** (JavaScript's `lastIndex`), so it is
+  shared as any value is. **`replace_all` puts the replacement in as it is**, `$` and
+  all, so text from someone else cannot name a group.
+- An error says where in the pattern, never the pattern or a text. `ayu lint` reports
+  a pattern written in the program that `regex.compile` refuses (`regex_pattern`,
+  §12.3).
 - *(later)*: a look ahead or behind matched in linear time, and a pattern refused by
   the compiler itself.
 

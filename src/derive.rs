@@ -494,6 +494,23 @@ fn struct_impls(s: &StructDecl, packages: &Packages) -> Result<Vec<Item>, Compil
                     .zip(&keys)
                     .map(|(f, k)| format!("(\"{k}\", json.field_shape(fn(x: {ty}) {{ x.{f} }}))"))
                     .collect();
+                // The same object written straight after `out`, a field
+                // left out when `None` only when it is null.
+                let put: Vec<String> = fields
+                    .iter()
+                    .zip(&keys)
+                    .map(|(f, k)| {
+                        if omitted.contains(&format!("\"{k}\"")) {
+                            format!("    o = json.put_unless_null(o, \"{k}\", json.value(self.{f}), depth)\n")
+                        } else {
+                            format!("    o = json.put_field(o, \"{k}\", self.{f}, depth)\n")
+                        }
+                    })
+                    .collect();
+                let object = format!(
+                    "{object}\n  fn write_json(self, out: Bytes, depth: Int) -> Bytes {{\n    var o = json.open_write(out)\n{}    json.close_write(o, depth)\n  }}",
+                    put.concat()
+                );
                 let fields_shape = format!(
                     "json.Fields(fn() -> Array[(String, json.Shape)] {{ {} }})",
                     if shapes.is_empty() {

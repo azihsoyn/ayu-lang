@@ -573,6 +573,17 @@ fn struct_json(d: StructDecl, keys: List[String], strict: Bool, omitted: List[St
   } else {
     "json.Object(json.omit_nulls([${written.join(", ")}], [${omitted.join(", ")}]))"
   }
+  // The same object written straight after `out`, a field left out when
+  // `None` only when it is null.
+  let put = d.fields.zip(keys).map(fn(p: (Field, String)) -> String {
+    let (f, k) = p
+    if omitted.any(fn(o: String) -> Bool { o == "\"${k}\"" }) {
+      "    o = json.put_unless_null(o, \"${k}\", json.value(self.${f.name}), depth)\n"
+    } else {
+      "    o = json.put_field(o, \"${k}\", self.${f.name}, depth)\n"
+    }
+  })
+  let object = "${object}\n  fn write_json(self, out: Bytes, depth: Int) -> Bytes {\n    var o = json.open_write(out)\n${put.join("")}    json.close_write(o, depth)\n  }"
   // What the type is made of, for what reads it from something that is not
   // JSON: each field's name, and the shape of its type (which the function
   // that reads the field names).

@@ -81,13 +81,41 @@ impl Show for Value {
 // ---------------------------------------------------------------- writing
 
 /// `x` as JSON text, without spaces.
-pub fn write[T: ToJson](x: T) -> String = text(x.to_json())
+pub fn write[T: ToJson](x: T) -> String = finish(x.write_json(Bytes.new(), -1))
 
 /// As `write`, as bytes, to send or to store.
-pub fn write_bytes[T: ToJson](x: T) -> Bytes = emit(Bytes.new(), x.to_json(), -1)
+pub fn write_bytes[T: ToJson](x: T) -> Bytes = x.write_json(Bytes.new(), -1)
 
 /// `x` as JSON text for people: one item per line, indented by two spaces.
-pub fn pretty[T: ToJson](x: T) -> String = finish(emit(Bytes.new(), x.to_json(), 0))
+pub fn pretty[T: ToJson](x: T) -> String = finish(x.write_json(Bytes.new(), 0))
+
+// (Whether a field comes first is whether the object holds only its `{`:
+// what is written before a field never ends in one.)
+/// What the `write_json` that `derives` writes for a struct is made of: an
+/// object is opened, each field is written with its key, and it is closed,
+/// as `emit` writes an `Object`. Public for it, not for programs.
+pub fn open_write(out: Bytes) -> Bytes = out.push(123)
+
+/// A field of the object `open_write` began, and its key.
+pub fn put_field[T: ToJson](out: Bytes, key: String, x: T, depth: Int) -> Bytes =
+  x.write_json(put_key(out, key, depth), inner(depth))
+
+/// A field left out when it is null.
+pub fn put_unless_null(out: Bytes, key: String, v: Value, depth: Int) -> Bytes = match v {
+  Null => out
+  other => emit(put_key(out, key, depth), other, inner(depth))
+}
+
+/// The end of the object `open_write` began.
+pub fn close_write(out: Bytes, depth: Int) -> Bytes =
+  if opened(out) { out.push(125) } else { line(out, depth).push(125) }
+
+fn opened(out: Bytes) -> Bool = byte(out, out.len() - 1) == 123
+
+fn put_key(out: Bytes, key: String, depth: Int) -> Bytes {
+  let o = put_quoted(line(if opened(out) { out } else { out.push(44) }, inner(depth)), key).push(58)
+  if depth < 0 { o } else { o.push(32) }
+}
 
 fn text(v: Value) -> String = finish(emit(Bytes.new(), v, -1))
 
@@ -962,6 +990,13 @@ fn reads_as(shown: String, x: Float) -> Bool = match number(shown.to_bytes(), 0)
 pub trait ToJson {
   fn to_json(self) -> Value
 
+  /// The value's JSON written after `out`, as `to_json` then written would
+  /// be, without a `Value` in between. `depth` is how far in it is, for the
+  /// indentation, or -1 to write without spaces. `derives` writes it for a
+  /// struct, and the numbers, strings, arrays and `Option`s of `std/json`
+  /// have their own; other types write `to_json`.
+  fn write_json(self, out: Bytes, depth: Int) -> Bytes = emit(out, self.to_json(), depth)
+
   /// The value as bytes sent as they are, not as JSON, where a type is that:
   /// `Bytes` is, as an endpoint's answer (std/http, SPEC §10.6). Every other
   /// type is `None`, and goes as JSON.
@@ -1574,6 +1609,7 @@ impl Value {
 
 impl ToJson for Value {
   fn to_json(self) -> Value = self
+  fn write_json(self, out: Bytes, depth: Int) -> Bytes = emit(out, self, depth)
 }
 
 impl FromJson for Value {
@@ -1594,6 +1630,7 @@ impl FromJson for () {
 
 impl ToJson for Bool {
   fn to_json(self) -> Value = Bool(self)
+  fn write_json(self, out: Bytes, depth: Int) -> Bytes = put(out, if self { "true" } else { "false" })
 }
 
 impl FromJson for Bool {
@@ -1611,6 +1648,7 @@ impl FromJson for Bool {
 
 impl ToJson for Int {
   fn to_json(self) -> Value = Int(self)
+  fn write_json(self, out: Bytes, depth: Int) -> Bytes = put(out, "${self}")
 }
 
 impl FromJson for Int {
@@ -1631,6 +1669,7 @@ impl FromJson for Int {
 // A number: one written as an Int is read as a Float too.
 impl ToJson for Float {
   fn to_json(self) -> Value = Float(self)
+  fn write_json(self, out: Bytes, depth: Int) -> Bytes = put(out, float_text(self))
 }
 
 impl FromJson for Float {
@@ -1677,6 +1716,7 @@ impl FromJson for Float32 {
 
 impl ToJson for String {
   fn to_json(self) -> Value = String(self)
+  fn write_json(self, out: Bytes, depth: Int) -> Bytes = put_quoted(out, self)
 }
 
 // Bytes in JSON are a string of their base64 (RFC 4648 §4, with padding), as
@@ -2047,6 +2087,19 @@ fn upper(c: Int) -> Int = if c >= 97 && c <= 122 { c - 32 } else { c }
 
 impl[T: ToJson] ToJson for Array[T] {
   fn to_json(self) -> Value = Array(self.map(fn(x: T) -> Value { x.to_json() }))
+
+  fn write_json(self, out: Bytes, depth: Int) -> Bytes {
+    if self.is_empty() {
+      return put(out, "[]")
+    }
+    var o = out.push(91)
+    var first = true
+    for x in self {
+      o = x.write_json(line(if first { o } else { o.push(44) }, inner(depth)), inner(depth))
+      first = false
+    }
+    line(o, depth).push(93)
+  }
 }
 
 impl[T: FromJson] FromJson for Array[T] {
@@ -2131,6 +2184,11 @@ impl[T: ToJson] ToJson for Option[T] {
   fn to_json(self) -> Value = match self {
     Some(x) => x.to_json()
     None => Null
+  }
+
+  fn write_json(self, out: Bytes, depth: Int) -> Bytes = match self {
+    Some(x) => x.write_json(out, depth)
+    None => put(out, "null")
   }
 }
 

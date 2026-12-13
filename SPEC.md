@@ -6609,6 +6609,7 @@ front end, so it reports the same errors as `check` and the same findings as `li
   and not a reserved word. A field written alone in braces (`P { x }`) names a field and
   a variable at once, so renaming one keeps the other (`P { left: x }`). A name declared
   inside the compiler (`print`, a standard package's) is not renamed.
+- **Formatting**: the file as `ayu fmt` (§12) would write it, unsaved text included.
 
 A file open in the editor is checked as the editor holds it, saved or not, and the other
 files of its program as they are on disk. Changes that come while a check runs are
@@ -6617,8 +6618,7 @@ again.
 
 Not yet:
 
-- quick fixes taken from the `fixes` of `lint --json` (§12), and formatting via `fmt`
-  *(later)*
+- quick fixes taken from the `fixes` of `lint --json` (§12) *(later)*
 - completion of the methods of built-in types (`s.split`) and of the prelude's
   functions *(later)*
 - the type of any expression on hover *(later)*
@@ -8314,6 +8314,16 @@ impl json.FromJson for Todo {
   error are the same either way. The functions the derived `read_json` calls
   (`json.open_object`, `json.field_name`, `json.field_value`, ...) are public for it,
   not for programs.
+- **Written straight into bytes.** `ToJson` also has `write_json(self, out: Bytes, depth:
+  Int) -> Bytes`: the value's JSON written after `out` without a `Value` in between,
+  `depth` deep for `json.pretty`'s indentation, or -1 without spaces. `derives Json`
+  writes it for a struct, and `Bool`, `Int`, `Float`, `String`, `Value`, `Array[T]` and
+  `Option[T]` have it; for any other type, and an impl written by hand, it writes
+  `to_json`. `json.write`, `json.write_bytes` and `json.pretty` use it, and what they
+  write is the same either way, byte for byte (`tests/e2e_types.rs`). An endpoint that
+  answers 20 users took 78 µs of CPU a request, and 62 µs written this way. The
+  functions the derived `write_json` calls (`json.open_write`, `json.put_field`, ...)
+  are public for it, not for programs.
 - **Through the traits**, writing for any `T: ToJson` and reading for any `T: FromJson`:
   - `json.write(x)` is text without spaces, and `json.pretty(x)` text indented for people.
   - `json.read(text) -> Result[T, Error]` parses and reads. The `T` is the type the result
@@ -12265,8 +12275,8 @@ shows what makes the language different. The features are then deepened afterwar
 11. **Interop stage 2.** Relocatable objects, linking with `wasm-ld`, and `bindgen`.
 12. **Language server.** `ayu lsp` (§12.6).
     - done: diagnostics (of unsaved text too), definitions, references, hover, symbols,
-      completion, rename; a Claude Code plugin
-    - remaining: quick fixes, formatting, completion of built-in methods
+      completion, rename, formatting; a Claude Code plugin
+    - remaining: quick fixes, completion of built-in methods
 13. **The browser**:
      - done: a JS host for the imports, `ayu build --target web` (§10.4); `ayu build --exe`,
        one executable for servers and containers (§12.9);

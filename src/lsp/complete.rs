@@ -5,9 +5,9 @@
 //! types and the locals of the function the cursor is in. What is typed
 //! before the cursor says which of them fit:
 //!
-//! - after `x.`, the fields and methods of `x`'s type, or the functions of
-//!   the package imported as `x`, or the variants and associated functions
-//!   of the type `X`;
+//! - after `x.`, the fields and methods of `x`'s type (a built-in type's
+//!   too: `s.split`), or the functions of the package imported as `x`, or
+//!   the variants and associated functions of the type `X`;
 //! - after `with`, the capabilities;
 //! - elsewhere, the locals declared above, the program's functions and
 //!   types, and the keywords.
@@ -327,7 +327,13 @@ fn members(
             }
         }
     }
-    methods(program, here, &type_name, true, out);
+    // Its methods: a built-in type's, or those of the `impl`s for it.
+    for m in program.methods_of(ty) {
+        if callable(program, here, m.effects) {
+            let detail = m.signature.as_deref().unwrap_or(&m.call);
+            out.push(Candidate::new(&m.name, METHOD, detail));
+        }
+    }
 }
 
 /// The methods of the type named `type_name` written in an `impl`: those

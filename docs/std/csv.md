@@ -32,14 +32,15 @@ pub fn main() with Stdio {
     Err(e) => print("${e}")
   }
   let typed = Customer { name: "=HYPERLINK(\"http://evil.example\")", seats: -5, note: None }
-  print(csv.write([typed], bom: false).unwrap_or("").split("\r\n").join(" | "))
+  print(csv.write([typed], bom: false).unwrap_or("").replace("\r\n", "\n"))
 }
 ```
 ```output
 Ada: 36
 Lovelace, Inc.: 2
 line 2, field 2: seats: expected an Int, found a String
-name,seats,note | "'=HYPERLINK(""http://evil.example"")",-5, | 
+name,seats,note
+"'=HYPERLINK(""http://evil.example"")",-5,
 ```
 
 ### Reading

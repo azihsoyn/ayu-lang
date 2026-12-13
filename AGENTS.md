@@ -50,7 +50,8 @@ CI runs these three, with warnings as errors.
   `tests/std_proofs.rs`) skip while its file is stale.
 - What a public declaration of `src/std` or `src/prelude` does is written in a `///`
   comment right above it (`//` is a note on the code, and is not shown). `docs/std/` and
-  `docs/prelude.md` are made from those comments by `ayu docs`; after changing one, run
+  `docs/prelude.md` are made from those comments by `ayu docs` (and `docs/cli.md` from
+  `ayu --help`, `src/cli.rs`); after changing one, run
   it and commit the result (`tests/std_docs.rs` checks both, and that undocumented declarations only get
   fewer).
 - The repository's Ayu code is linted by `cargo test --test lint`: the standard packages

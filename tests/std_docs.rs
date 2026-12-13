@@ -22,6 +22,7 @@ fn the_reference_is_made_from_the_code() {
         .map(|e| format!("std/{}", e.unwrap().file_name().to_string_lossy()))
         .collect();
     files.push("prelude.md".into());
+    files.push("cli.md".into());
     files.sort();
     let mut made: Vec<String> = pages.iter().map(|p| p.file.clone()).collect();
     made.sort();
@@ -36,7 +37,7 @@ fn the_reference_is_made_from_the_code() {
     for (prelude, most) in [(false, UNDOCUMENTED_STD), (true, UNDOCUMENTED_PRELUDE)] {
         let undocumented: Vec<&String> = pages
             .iter()
-            .filter(|p| (p.file == "prelude.md") == prelude)
+            .filter(|p| p.file != "cli.md" && (p.file == "prelude.md") == prelude)
             .flat_map(|p| &p.undocumented)
             .collect();
         assert!(

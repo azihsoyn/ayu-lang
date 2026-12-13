@@ -15,6 +15,7 @@ pub mod admin;
 pub mod ast;
 pub mod budget;
 pub mod caps;
+pub mod cli;
 pub mod coalesce;
 pub mod codegen;
 pub mod compat;

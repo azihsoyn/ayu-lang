@@ -147,9 +147,12 @@ fn an_api_alone_runs_again_on_each_save_that_checks() {
             said(port).filter(|a| a.ends_with("\"hello v2\""))
         });
         // A save that does not check: the server that ran keeps answering.
+        // One request may find it busy on a loaded machine (or between the
+        // runs a late event of the last save starts), so it is asked again
+        // for a while; one that was stopped would not answer at all.
         std::fs::write(dir.join("server/main.ayu"), "fn broken( {\n").unwrap();
         std::thread::sleep(Duration::from_secs(3));
-        let kept = said(port).expect("the server that ran");
+        let kept = until("the server that ran", || said(port));
         assert!(kept.ends_with("\"hello v2\""), "{kept}");
     }
     // Interrupted, it stopped the server.

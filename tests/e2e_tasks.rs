@@ -1571,15 +1571,18 @@ fn greent_runs_threaded_programs() {
     std::fs::write(
         &sleepy,
         "fn nap(i: Int) -> Int with Clock {\n  let _ = sleep(Duration.ms(300))\n  i\n}\n\
-         pub fn main() with Stdio, Clock, Spawn {\n  let a = spawn nap(1)\n  let b = spawn nap(2)\n  let c = spawn nap(3)\n  let d = spawn nap(4)\n  let e = spawn nap(5)\n  \
-         print(match (a.join(), b.join(), c.join(), d.join(), e.join()) {\n    (Ok(a), Ok(b), Ok(c), Ok(d), Ok(e)) => a + b + c + d + e\n    _ => 0\n  })\n}\n",
+         pub fn main() with Stdio, Clock, Spawn {\n  let started = Instant.now()\n  let a = spawn nap(1)\n  let b = spawn nap(2)\n  let c = spawn nap(3)\n  let d = spawn nap(4)\n  let e = spawn nap(5)\n  \
+         let sum = match (a.join(), b.join(), c.join(), d.join(), e.join()) {\n    (Ok(a), Ok(b), Ok(c), Ok(d), Ok(e)) => a + b + c + d + e\n    _ => 0\n  }\n  \
+         print(\"${sum} ${started.elapsed().as_ms()}\")\n}\n",
     )
     .unwrap();
-    let started = std::time::Instant::now();
+    // The program times its own naps, so the time it takes to compile does
+    // not count: one after another they would take 1500 ms.
     let (ok, out, err) = run(&sleepy, &[("AYU_WORKERS", "1")]);
-    let took = started.elapsed();
-    assert!(ok && out == "15\n", "{out}{err}");
-    assert!(took < std::time::Duration::from_millis(1300), "{took:?}");
+    let took = out
+        .strip_prefix("15 ")
+        .and_then(|ms| ms.trim_end().parse::<u64>().ok());
+    assert!(ok && took.is_some_and(|ms| ms < 1200), "{out}{err}");
     let (ok, _, err) = run(&sleepy, &[("AYU_WORKERS", "none")]);
     assert!(!ok && err.contains("AYU_WORKERS"), "{err}");
     let _ = std::fs::remove_dir_all(&dir);

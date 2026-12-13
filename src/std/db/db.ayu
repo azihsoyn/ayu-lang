@@ -1,27 +1,312 @@
-/// std/db: a SQL database (SPEC §13.6).
+/// std/db: a SQL database: statements written as templates, rows read as
+/// types (SPEC §13.6). It needs `Db`.
 ///
-///   import "std/db"
+/// ```ayu fragment
+/// import "std/db"
 ///
-///   struct Customer derives FromJson { id: Int, email: PII[String], plan: String }
+/// struct Customer derives FromJson { id: Int, email: PII[String], plan: String }
 ///
-///   let pool = db.open(settings.database_url)?
-///   let found: Option[Customer] = pool.maybe(t"select id, email, plan from customers where id = ${id}")?
-///   let page: Array[Customer] = pool.rows(t"select id, email, plan from customers order by id limit ${n}")?
-///   let total: Int = pool.one(t"select count(*) from customers")?
-///   let changed = pool.run(t"update customers set plan = ${plan} where id = ${id}")?
+/// let pool = db.open(settings.database_url)?                    // a Secret[String]
+/// let found: Option[Customer] = pool.maybe(t"select id, email, plan from customers where id = ${id}")?
+/// let page: Array[Customer] = pool.rows(t"select id, email, plan from customers order by id limit ${n}")?
+/// let total: Int = pool.one(t"select count(*) from customers")?
+/// let changed = pool.run(t"update customers set plan = ${plan} where id = ${id}")?
+/// ```
 ///
-/// SQL is written as a template, `t"..."`, and only so: what is in a `${...}`
-/// is sent beside the statement as a parameter, never in its text, so a value
-/// cannot be read as SQL. Text is not SQL: `pool.rows("select ...")` does not
-/// compile.
+/// - **SQL is a template, and only a template** (`t"..."`, §4): a `db.Sql`. What is in a
+/// `${...}` is sent beside the statement as a parameter and is never in its text, so a
+/// value cannot be read as SQL. Text is not SQL: `pool.rows("select ...")` does not
+/// compile, and neither does putting a `db.Sql` together by hand.
+/// - A hole takes an `Int`, `Float`, `Bool`, `String` or `Bytes`; an `Option` of one
+/// (`None` is null); an `Array` or a `List` of one, which is one parameter, an array
+/// (`where id = any(${ids})`); a `PII` of one, stored as what it is. A `Secret` is
+/// not a parameter until `expose()` says so, and the error says that.
+/// - **SQL goes in SQL**: a hole takes a `db.Sql`, so a statement with a part that is
+/// there or not is written without joining text.
+/// `let only: db.Sql = if active { t" and active" } else { t"" }`, then
+/// `t"select ... where tenant = ${tenant}${only}"`.
+/// - **`db.join(parts, between: sql)`** is the parts as one, each with its own parameters,
+/// with one text between them. (Slonik's `sql.join`.) No part is no SQL. It is the
+/// general tool, which `ayu check --db` does not follow; the functions below are
+/// for what a program builds most, and are checked.
+/// - **`db.values(rows, row)`** is the rows of an `insert`, each made by the function
+/// `row`: `($1, $2), ($3, $4)`. **`db.set(assignments)`** is what an `update` sets,
+/// of the assignments that are there (`t""` is not), which is how a field that was
+/// not given is left as it is: `plan = $1, note = $2`. Both give an
+/// `Option[db.Sql]`: with no rows, or no assignment, there is no SQL to write
+/// (`values` and `set` take at least one), so it is `None` and the program says what
+/// happens then.
 ///
-/// A row is read as a type by the names of its columns, as JSON is by its
-/// fields (`derives FromJson`), and a row of one column as that column's
-/// value (`Int`, `String`).
+/// ```text
+/// match db.values(customers, fn(c: New) -> db.Sql { t"(${c.email}, ${c.plan})" }) {
+///   Some(rows) => pool.run(t"insert into customers (email, plan) values ${rows}")
+///   None => Ok(0)
+/// }
+/// ```
 ///
-/// It is one way to call any SQL database, as Go's `database/sql` is: the
-/// SQL is the database's own. The driver is in the host; Postgres is the
-/// first.
+/// - *Why an `Option`.* Other libraries take one of three ways with no rows: not
+/// sending the statement and giving 0 (Django's `bulk_create`, Ecto's
+/// `insert_all`, Prisma's `createMany`), an error when it is called (Rails'
+/// `insert_all`, GORM, Drizzle), or sending SQL that does not parse (sqlx's
+/// `push_values`, Kysely). The first does something the statement does not say,
+/// and the others are found when the program runs. Here it is in the type, so
+/// the case is written, and what is in `Some` is always SQL that can be sent.
+/// - *The types they take are derived* (§4, derived structs) from the one a row is
+/// read as, so the table's columns are written once (`examples/db.ayu`):
+///
+/// ```ayu fragment
+/// struct Customer derives FromJson { id: Int, email: PII[String], plan: String }
+/// struct New = Customer omit(id)                 // what an insert takes
+/// struct Patch = Customer omit(id) partial       // a change: each field there or not
+/// struct Card = Customer pick(id, plan) derives FromJson  // what a list reads
+/// // the row of a join: `select o.id, o.total, c.id as customer_id, c.email from ...`
+/// struct Line = Order pick(id, total) + Customer pick(id as customer_id, email) derives FromJson
+///
+/// fn row(New { email, plan }: New) -> db.Sql = t"(${email}, ${plan})"
+///
+/// fn changes(patch: Patch) -> Option[db.Sql] {
+///   let Patch { email, plan } = patch
+///   let of_plan: db.Sql = match plan {
+///     Some(p) => t"plan = ${p}"
+///     None => t""
+///   }
+///   let of_email: db.Sql = match email {
+///     Some(e) => t"email = ${e}"
+///     None => t""
+///   }
+///   db.set([of_plan, of_email])
+/// }
+/// ```
+///
+/// A column added to `Customer` is a field of `New` and of `Patch`. The statements
+/// are still the program's: nothing writes `insert` or `set` from a struct's
+/// fields. What keeps them in step is the struct pattern (§5), which names every
+/// field: with a `note` added to `Customer`, `row` and `changes` do not compile
+/// (`this pattern for 'Patch' does not name its field 'note'`) until each puts it in its SQL, or
+/// says `note: _`. A function that reads `patch.plan` in place of the pattern
+/// compiles without the new field; `ayu lint` then reports a field that nothing
+/// reads at all (`unread_field`, §12.3).
+/// - **`db.all_of(conditions)`** and **`db.any_of(conditions)`** are the conditions of
+/// a `where` that are there or not: `(a) and (b)`, `(a) or (b)`. A condition that is
+/// no SQL (`t""`) is not there, which is how a search leaves a filter out; with none
+/// there, `all_of` is `true` and `any_of` is `false`. Each condition is in its own
+/// parentheses, so an `or` inside one stays inside.
+///
+/// ```ayu fragment
+/// fn search(plan: Option[String], only_active: Bool) -> db.Sql {
+///   let of_plan: db.Sql = match plan {
+///     Some(p) => t"plan = ${p}"
+///     None => t""
+///   }
+///   let active: db.Sql = if only_active { t"active" } else { t"" }
+///   t"select id, plan from customers where ${db.all_of([of_plan, active])}"
+/// }
+/// ```
+///
+/// They are the query builder for a `where`, and what they build is proved by
+/// `ayu check --db` (below), which `db.join` over a list is not.
+/// - **What a user typed is not a pattern**: `db.like_exact(text)` is `text` with its
+/// `%`, `_` and `\` written to stand for themselves, so
+/// `where name like ${db.like_exact(typed) + "%"}` finds what starts with what was
+/// typed. A parameter cannot be read as SQL, but in a `like` it is still a pattern:
+/// a `%` typed in matches every row. (Rails' `sanitize_sql_like`.)
+/// - A statement has at most 65535 parameters (the protocol counts them in 16 bits):
+/// one with more is an error before it is sent, which says to send the rows in
+/// several statements. Making a statement takes time in proportion to its length.
+/// - **A name that is not known until the program runs** is `db.ident(name)`: it is
+/// written in quotes, so it is a name whatever it holds.
+/// - `q.text()` is the statement as the database is sent it (`... where id = $1`). It
+/// holds no value, so it may be printed and kept.
+/// - `db.unsafe_sql(text)` is the one way around the template, for SQL that is made
+/// elsewhere, such as a migration's file. `ayu lint` reports each call of it (`unsafe_sql`, §12.3).
+/// - **What is wanted back chooses the function**, not the kind of statement:
+/// `insert ... returning id` is read with `one`.
+///
+/// | | gives | no row | more than one |
+/// | --- | --- | --- | --- |
+/// | `pool.one(q)` | `T` | `Err(db.NoRow)` | `Err(db.ManyRows)` |
+/// | `pool.maybe(q)` | `Option[T]` | `None` | `Err(db.ManyRows)` |
+/// | `pool.rows(q)` | `Array[T]` | an empty array | all of them |
+/// | `pool.run(q)` | how many rows it changed | `0` | (rows it returns are dropped) |
+///
+/// - **A row is read as a type by the names of its columns**, as JSON is by its fields:
+/// `derives FromJson` is what reads a row, a column that the type does not have is
+/// left, and one that it has and the row does not is an error.
+/// - A type that is not a struct reads a row of one column as that column's value:
+/// `let id: Int = pool.one(t"insert ... returning id")?`. Which a type is, its shape
+/// says (`json.shape_of`): a struct whose `FromJson` is written by hand reads one
+/// column.
+/// - Columns come as the driver gives them (§6.1): `uuid`, `numeric`, dates and times
+/// are text, `json` and `jsonb` nested JSON, arrays arrays.
+/// - **`pool.transaction(fn(tx: db.Tx) -> Result[T, db.Error] { ... })`** runs the
+/// function in a transaction: what it does takes effect if it gives `Ok`, and none of
+/// it if it gives `Err`. `tx` has `one`, `maybe`, `rows` and `run`, as a pool does.
+/// None of it takes effect either if the task fails or is cancelled half way: the
+/// host rolls back a transaction its task leaves open (§6.1). In a cancelled task a
+/// statement gives `Cancelled`, and one running when the cancellation comes is
+/// stopped.
+/// - **`db.Error`** is an enum to match on: `Unique(constraint)`,
+/// `ForeignKey(constraint)`, `NotNull(message)`, `Check(constraint)`, `Conflict` (a
+/// serialization failure or a deadlock: the same statements may pass when run again),
+/// `Timeout`, `Cancelled`, `TooManyRows`, `NoRow`, `ManyRows`, `Closed`, `Connect(message)`,
+/// `Row(json.Error)` (a row is not what the type reads) and `Other(code, message)`.
+/// - **An error does not say what a row or a parameter held.** The database's detail
+/// (`Key (email)=(...) already exists`) is left out; a row that does not fit says
+/// where and not what (`row[1].email: expected a String`); the message of a value
+/// that does not fit is kept without the value, in the error itself and not only
+/// where it is shown: what follows a colon and what is in quotes are left out of
+/// the errors of data (class 22), so `invalid input syntax for type integer: "x"` is
+/// `invalid input syntax for type integer (22P02)`, and `value "9999999999" is out
+/// of range for type integer` is `value is out of range for type integer (22003)`.
+/// - **Limits are on from the start**: `db.open(url)` is
+/// `db.pool(url).open()`, with `.max_connections(10)`, `.connect_timeout(Duration.s(5))`,
+/// `.statement_timeout(Duration.s(30))` and `.max_rows(10000)` to change them, each to more
+/// than 0, and a time to a millisecond or more (a contract: there is no pool without limits). More rows
+/// than that is `TooManyRows`, not a program out of memory. The URL is a
+/// `Secret[String]`, as `std/config` reads one. A database on another machine is
+/// connected to inside TLS, verified, unless the URL says `sslmode=disable`;
+/// `.trust(pem)` names the authorities that issued its certificate when they are not
+/// public ones (§6.1, `sslmode`).
+/// - **A pool does not wait without end, or fail a statement for a connection that was
+/// closed.** When every connection is in use, a call waits for one for as long as the
+/// connect timeout and is then `Connect("no connection of the pool came free in 5000 ms:
+/// all 10 are in use")`: a task that holds every connection and asks for one more (a
+/// statement on the pool inside `pool.transaction`, with a pool of one) would wait for
+/// itself. A connection that the server closed while it lay idle (a failover, a restart,
+/// a proxy's idle timeout) is found when the next statement is prepared on it, which
+/// runs nothing: it is dropped and the statement goes to another connection, so no call
+/// fails for it. A statement that may have run is never run again, since it could change
+/// the rows twice: if the connection is lost while it runs, or in a transaction, the call
+/// is `Connect`, and the connection is not used again.
+/// - **`db.ping(url)` says whether the database answers**: it connects, runs `select 1`
+/// and closes, with 500 ms for connecting and 500 ms for the statement, and gives
+/// `Result[(), db.Error]`. It is for a readiness check (`@health(ready)`, §12.9), which
+/// takes nothing and so cannot ask the program's pool:
+///
+/// ```ayu fragment
+/// @health(ready)
+/// fn ready() -> Result[(), String] with Db, Env {
+///   let settings: Settings = config.read().map_err(fn(e: json.Error) -> String { "${e}" })?
+///   db.ping(settings.database_url).map_err(fn(e: db.Error) -> String { "${e}" })
+/// }
+/// ```
+///
+/// `db.pool(url).connect_timeout(Duration.ms(200)).ping()` is the same with the pool's own limits.
+/// It opens a connection each time, so it says that the database is reachable and takes
+/// the password, not that the program's pool has a connection free; the pool is asked
+/// when a readiness check can be given it (§12.9, *later*). An error is as any other of
+/// `std/db`, and does not say the URL.
+/// - **One way to call any SQL database**, as Go's `database/sql` and Rust's sqlx are:
+/// the SQL is the database's own, and nothing translates it. What connects it to a
+/// database is a driver (below): the host has one, for Postgres, which `db.pool(url)`
+/// uses.
+/// - **Drivers.** A driver is a value, `db.Driver`, that a package gives, and a pool is
+/// opened with it by `db.pool_with(driver, url)`: the same `Pool` and `Tx`, the same
+/// statements, the same errors. `db.pool(url)` is `db.pool_with` with the host's.
+/// - **What a driver is**: `Driver { open }`, a function from the URL (a `Secret`) and
+/// the pool's `db.Settings` (`max_connections`, `connect_timeout` and
+/// `statement_timeout` as `Duration`s, `max_rows`, `trust`) to its `db.Connections`: the functions
+/// `query` (the rows, as JSON text: an array of objects by column name), `exec` (how
+/// many rows changed), `begin` (a `db.Transaction`: `query`, `exec`, `commit`,
+/// `rollback`) and `close`. The functions hold what the driver knows (its
+/// connections), so nothing of a driver is kept by a number. The pool of connections
+/// is the driver's: `std/db` asks for a statement to be run and does not say on which
+/// connection. *(later)* A pool written in Ayu that a driver of single connections
+/// is given.
+/// - **How a statement is written is the driver's**: `db.statement_as(q, placeholder,
+/// name)` gives a `db.Statement`, the text and the parameters (`db.Param`) in order,
+/// writing each parameter as `placeholder` says for its number (`$1` for Postgres,
+/// `?` for MySQL) and each `db.ident` as `name` says (`"a"`, or `` `a` ``). A
+/// parameter's value is in `params` and never in the text, whichever driver writes
+/// it.
+/// - **What a driver keeps to**, which `std/db` cannot check for it: values go beside
+/// the statement; an error (a `db.Error`, which the driver makes) does not say what a
+/// row or a parameter held, nor the URL; a statement that may have run is not run
+/// again; no more connections, time or rows than the settings say.
+/// - The host's driver is the one `ayu check --db` asks (§12): a statement for another
+/// driver is not checked before the program runs. Its reading of Postgres's error
+/// codes and its limit of 65535 parameters are its own, not `std/db`'s.
+/// - *(later)* A driver written in Ayu for a real database: it needs to connect out
+/// (`Net`), which Ayu code cannot do yet, and to offer `Db` for what it does with
+/// `Net`. Until then a driver's functions are written `with Db`, and one that calls
+/// nothing of the host's is for a test:
+///
+/// ```ayu run
+/// import "std/db"
+/// import "std/json"
+///
+/// // A driver for a database that is not there: every query gives one row,
+/// // the statement as this driver would send it.
+/// fn mark(_n: Int) -> String = "?"
+///
+/// fn backticks(name: String) -> String = "`" + name.split("`").join("``") + "`"
+///
+/// fn echo(q: db.Sql) -> Result[String, db.Error] with Db {
+///   let s = db.statement_as(q, mark, backticks)
+///   Ok("[{\"text\":${json.write(s.text)},\"params\":${s.params.len()}}]")
+/// }
+///
+/// fn count(q: db.Sql) -> Result[Int, db.Error] with Db = Ok(db.statement_as(q, mark, backticks).params.len())
+///
+/// fn done() -> Result[(), db.Error] with Db = Ok(())
+///
+/// fn begin() -> Result[db.Transaction, db.Error] with Db = Ok(db.Transaction { query: echo, exec: count, commit: done, rollback: done })
+///
+/// fn open(_url: Secret[String], s: db.Settings) -> Result[db.Connections, db.Error] with Db {
+///   if s.max_connections > 4 {
+///     return Err(db.Connect("this driver has 4 connections"))
+///   }
+///   Ok(db.Connections { query: echo, exec: count, begin: begin, close: done })
+/// }
+///
+/// struct Sent derives FromJson { text: String, params: Int }
+///
+/// fn go(url: Secret[String]) -> Result[(), db.Error] with Db, Stdio {
+///   let pool = db.pool_with(db.Driver { open: open }, url).max_connections(2).open()?
+///   let sent: Sent = pool.one(t"select ${db.ident("na`me")} from t where id = ${7} and plan = ${"pro"}")?
+///   print("${sent.text} / ${sent.params}")
+///   let changed = pool.transaction(fn(tx: db.Tx) -> Result[Int, db.Error] { tx.run(t"update t set a = ${1}, b = ${2}") })?
+///   print("${changed}")
+///   pool.close()
+/// }
+///
+/// @allow(secret_in_source)
+/// pub fn main() with Db, Stdio {
+///   let url = Secret.new("fake://nowhere")
+///   match go(url) {
+///     Ok(_) => print("ok")
+///     Err(e) => print("${e}")
+///   }
+///   match db.pool_with(db.Driver { open: open }, url).open() {
+///     Ok(_) => print("opened")
+///     Err(e) => print("${e}")
+///   }
+/// }
+/// ```
+///
+/// ```output
+/// select `na``me` from t where id = ? and plan = ? / 2
+/// 2
+/// ok
+/// the database could not be reached: this driver has 4 connections
+/// ```
+///
+/// - There is no context to pass, as Go has: cancelling and deadlines belong to the task
+/// (§8.2), as in Kotlin and Swift.
+/// - Other languages, for how SQL is written: a tag on a template in TypeScript
+/// (postgres.js, Slonik, which takes no text at all), a template that is its own type
+/// in Python 3.14 (`t"..."`), string interpolation that is not a string in C# (EF Core,
+/// after its method that took both was misused) and Scala (doobie). For what is
+/// wanted back: sqlx's `fetch_one` / `fetch_optional` / `fetch_all` / `execute` and
+///
+/// - **Not yet**: `begin` and `commit` apart from one function (a
+/// `db.Tx` is passed to other functions as it is; a transaction that outlives the
+/// function that began it would be a linear value (§4), which a statement cannot yet
+/// borrow, so each would have to give it back); rows read one at a time; client
+/// certificates for TLS; other databases.
+///
+/// `ayu check <program> --db` checks the statements against a database
+/// before the program runs (SPEC §13.6).
 
 import "std/base64"
 import "std/json"

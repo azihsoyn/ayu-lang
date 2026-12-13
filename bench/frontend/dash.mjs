@@ -33,7 +33,8 @@ for (const impl of impls) {
     await send("Page.navigate", { url: `${base}/${impl}/index.html?t=${Date.now()}` });
     for (let i = 0; i < 400; i++) { if (await ev(`document.readyState === "complete" && !!document.querySelector("#load")`)) break; await sleep(10); }
     await sleep(100);
-    const loadMs = await ev(`(() => { const t = performance.now(); document.querySelector("#load").click(); document.body.offsetHeight; return performance.now() - t; })()`);
+    // (After a microtask, where Svelte applies what changed, as for the other steps.)
+    const loadMs = await ev(`(async () => { const t = performance.now(); document.querySelector("#load").click(); await Promise.resolve(); document.body.offsetHeight; return performance.now() - t; })()`);
     if (k === 0) console.error(`${impl}: load ${loadMs.toFixed(1)} ms`);
     await sleep(50);
     for (let s = 0; s < steps.length; s++) {

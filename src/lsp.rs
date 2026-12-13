@@ -8,7 +8,8 @@
 //! - what a function's signature is, with its capabilities and contracts;
 //! - the items of a file, and of the program it belongs to;
 //! - what may be written where the cursor is (`complete`);
-//! - a name changed everywhere it is used (`rename`).
+//! - a name changed everywhere it is used (`rename`);
+//! - a file formatted as `ayu fmt` would.
 //!
 //! A file open in the editor is checked as the editor holds it, saved or
 //! not (`crate::sources`); the other files of its program as they are on
@@ -226,6 +227,7 @@ impl Server {
             "textDocument/completion" => reply(self.completion(&params)),
             "textDocument/prepareRename" => answer(self.prepare_rename(&params)),
             "textDocument/rename" => answer(self.rename(&params)),
+            "textDocument/formatting" => answer(formatting(&params)),
             _ => match id {
                 // A request this server does not answer; a notification is ignored.
                 Some(id) => vec![
@@ -1202,6 +1204,7 @@ fn capabilities() -> Value {
                 ("hoverProvider", Value::Bool(true)),
                 ("documentSymbolProvider", Value::Bool(true)),
                 ("workspaceSymbolProvider", Value::Bool(true)),
+                ("documentFormattingProvider", Value::Bool(true)),
                 (
                     "renameProvider",
                     obj(vec![("prepareProvider", Value::Bool(true))]),
@@ -1258,6 +1261,29 @@ fn on_disk(path: &Path) -> bool {
 
 fn is_word(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
+}
+
+/// The file formatted as `ayu fmt` would: one edit for the whole text,
+/// or none when it is formatted already.
+fn formatting(params: &Value) -> Result<Value, String> {
+    let path = document(params).ok_or("no document")?;
+    let source = crate::sources::read(&path).map_err(|e| e.to_string())?;
+    let formatted = crate::fmt::format(&source)
+        .map_err(|e| format!("not formatted: line {}: {}", e.span.line, e.message))?;
+    if formatted == source {
+        return Ok(Value::Arr(Vec::new()));
+    }
+    // To the end: past the last line, so a missing final newline is
+    // replaced too.
+    let lines = source.split('\n').count();
+    let point = |line: usize| obj(vec![("line", num(line)), ("character", num(0))]);
+    Ok(Value::Arr(vec![obj(vec![
+        (
+            "range",
+            obj(vec![("start", point(0)), ("end", point(lines))]),
+        ),
+        ("newText", text(&formatted)),
+    ])]))
 }
 
 /// The text a notification gives for its file: all of it when it is
@@ -2283,5 +2309,65 @@ pub fn main() with Stdio {
         assert!(inside.contains("inside the compiler"), "{inside}");
         // Nothing was changed by asking: the file still reads as it was.
         assert_eq!(crate::sources::read(&file).unwrap(), source);
+    }
+
+    #[test]
+    fn formatting_is_ayu_fmt_and_says_nothing_when_formatted() {
+        let dir = Scratch::new("format");
+        let file = dir.write("main.ayu", "pub fn main() with Stdio {\n  print(1)\n}\n");
+        let mut server = Server::default();
+        let messy = "pub fn main()   with Stdio {\nprint( 1 )\n}";
+        send(
+            &mut server,
+            &with_text("textDocument/didOpen", &file, messy),
+        );
+        let ask_format = |server: &mut Server| {
+            let message = obj(vec![
+                ("jsonrpc", text("2.0")),
+                ("id", num(1)),
+                ("method", text("textDocument/formatting")),
+                (
+                    "params",
+                    obj(vec![(
+                        "textDocument",
+                        obj(vec![("uri", text(&uri_of(&file)))]),
+                    )]),
+                ),
+            ]);
+            crate::json::parse(&server.handle(&message.render())[0]).unwrap()
+        };
+        let reply = ask_format(&mut server);
+        let Some(Value::Arr(edits)) = reply.get("result") else {
+            panic!("{reply:?}");
+        };
+        let edit = &edits[0];
+        assert_eq!(
+            edit.get("newText").and_then(Value::as_str),
+            Some(crate::fmt::format(messy).unwrap().as_str())
+        );
+        let end = edit.get("range").unwrap().get("end").unwrap();
+        assert_eq!(number(end, "line"), 3);
+        // Formatted already: no edit.
+        let good = crate::fmt::format(messy).unwrap();
+        send(
+            &mut server,
+            &with_text("textDocument/didChange", &file, &good),
+        );
+        assert_eq!(
+            ask_format(&mut server).get("result"),
+            Some(&Value::Arr(Vec::new()))
+        );
+        // What does not lex is not formatted, and says where.
+        send(
+            &mut server,
+            &with_text(
+                "textDocument/didChange",
+                &file,
+                "pub fn main() {\n  print(\"abc\n}\n",
+            ),
+        );
+        let refused = ask_format(&mut server);
+        let message = refused.get("error").unwrap().get("message").unwrap();
+        assert!(message.as_str().unwrap().contains("line 2"), "{message:?}");
     }
 }

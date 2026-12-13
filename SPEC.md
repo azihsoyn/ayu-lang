@@ -6605,6 +6605,7 @@ front end, so it reports the same errors as `check` and the same findings as `li
   and not a reserved word. A field written alone in braces (`P { x }`) names a field and
   a variable at once, so renaming one keeps the other (`P { left: x }`). A name declared
   inside the compiler (`print`, a standard package's) is not renamed.
+- **Formatting**: the file as `ayu fmt` (§12) would write it, unsaved text included.
 
 A file open in the editor is checked as the editor holds it, saved or not, and the other
 files of its program as they are on disk. Changes that come while a check runs are
@@ -6613,8 +6614,7 @@ again.
 
 Not yet:
 
-- quick fixes taken from the `fixes` of `lint --json` (§12), and formatting via `fmt`
-  *(later)*
+- quick fixes taken from the `fixes` of `lint --json` (§12) *(later)*
 - completion of the methods of built-in types (`s.split`) and of the prelude's
   functions *(later)*
 - the type of any expression on hover *(later)*
@@ -12261,8 +12261,8 @@ shows what makes the language different. The features are then deepened afterwar
 11. **Interop stage 2.** Relocatable objects, linking with `wasm-ld`, and `bindgen`.
 12. **Language server.** `ayu lsp` (§12.6).
     - done: diagnostics (of unsaved text too), definitions, references, hover, symbols,
-      completion, rename; a Claude Code plugin
-    - remaining: quick fixes, formatting, completion of built-in methods
+      completion, rename, formatting; a Claude Code plugin
+    - remaining: quick fixes, completion of built-in methods
 13. **The browser**:
      - done: a JS host for the imports, `ayu build --target web` (§10.4); `ayu build --exe`,
        one executable for servers and containers (§12.9);

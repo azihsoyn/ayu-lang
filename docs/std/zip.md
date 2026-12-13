@@ -2,47 +2,150 @@
 
 # std/zip
 
-std/zip: the files of a zip archive, read and written (PKWARE's
-APPNOTE; SPEC §13.6).
+std/zip: the files of a zip archive, read and written (PKWARE's APPNOTE;
+SPEC §13.6), for an export of several files as one download and an upload
+of many at once. It is pure, and written in Ayu; its DEFLATE is std/gzip's.
 
-```ayu fragment
+```ayu run
 import "std/zip"
 
-zip.read(data, limit: 104857600)                  // Result[Array[zip.File], zip.Error]
-zip.write([("users.csv", a), ("orders.csv", b)])  // Result[Bytes, zip.Error]
+pub fn main() with Stdio {
+  let files = [("customers.csv", "name,seats\r\nAda,36\r\n".to_bytes()), ("notes/readme.txt", "hello".to_bytes())]
+  match zip.write(files) {
+    Ok(archive) => {
+      match zip.read(archive, limit: 1048576) {
+        Ok(read) => {
+          for f in read {
+            print("${f.name}: ${f.bytes.len()} bytes")
+          }
+        }
+        Err(e) => print("${e}")
+      }
+      print("${zip.read(archive, limit: 10)}")
+    }
+    Err(e) => print("${e}")
+  }
+  print("${zip.write([("../etc/passwd", Bytes.new())])}")
+}
+```
+```output
+customers.csv: 20 bytes
+notes/readme.txt: 5 bytes
+Err(the zip stands for more than 10 bytes)
+Err(refused: the name of file 1 has a part that is . or ..)
 ```
 
-It is pure, and written in Ayu; its DEFLATE is std/gzip's.
+### Reading
 
-**`limit` is not optional.** A few kilobytes of zip can stand for
-gigabytes (a "zip bomb"), so a program that reads a zip from someone else
-says the most all its files may be together: more is `TooLarge`, found
-before the file that would pass it is unpacked. Files that share their
-bytes (the bomb that is a zip of overlapping files) are `Damaged`.
+`zip.read(data, limit: n) -> Result[Array[zip.File], zip.Error]` is the
+files of the archive, in the order of its directory; a `zip.File` is a
+`name` (a path with `/` between its parts) and its `bytes`. A folder is
+there by the files in it, and is not given.
 
-**A file's name stays in the folder it is unpacked in.** A name from the
-root (`/etc/passwd`), with a part that is `..` or `.`, with a backslash,
-a colon (a drive or a stream on Windows) or a control character, and a
-file whose name is that of another file or of a folder, are refused: a
-program that writes each file under a folder by its name writes it there
-and nowhere else. A folder is not given as a file, and a symbolic link is
-refused, not read as a file.
+- **`limit` is not optional**: the most all the files may be together is
+said, and more is `TooLarge(limit)`, found before the file that would pass
+it is unpacked. Entries that share their bytes (the bomb that is a zip of
+overlapping files) are `Damaged`.
+- **A name stays in the folder it is unpacked in**: a name from the root,
+with a part that is `..`, `.` or empty, with a backslash, a colon (a drive,
+or a stream on Windows) or a control character, the same name twice, a
+file and a folder of one name, and a file in what is a file, are
+`Refused`. A symbolic link is refused, not read as a file.
+- **A zip is read one way.** What the directory at the end says of an entry
+and what its own header says must agree, and its size and CRC-32 must be
+those of what it holds. The directory is just before its end, so an
+archive with bytes before it (a self-extracting program) is `Damaged`. An
+encrypted entry, a method other than DEFLATE or none, and an archive in
+parts are `Refused`. Zip64 (past 4 GiB, or 65,535 entries) is read, and so
+is a zip written as it was made (sizes after each entry).
+- A name that is not UTF-8 is `Refused` (a zip made on Japanese Windows may
+hold its names in Shift_JIS, unmarked).
 
-**A zip is read one way.** What its directory (at the end) says of a file
-and what the file's own header says must agree, as must its size and
-checksum: an archive two readers would read differently is an error. An
-encrypted file, a method other than DEFLATE or none, an archive in parts,
-and a name that is not UTF-8 (a zip of Japanese Windows may hold names in
-Shift_JIS) are refused. Zip64, for an archive past 4 GiB or of 65,535
-files, is read.
+### Writing
 
-**The same files are always the same zip.** Names are written as UTF-8,
-every file has the same time (the format's first day, 1980-01-01), and
-each is DEFLATE where that is smaller and as it is where not. Zip64 is not
-written: past 4 GiB, or of 65,535 files, is an error.
+`zip.write(files) -> Result[Bytes, zip.Error]` writes each `(name, bytes)`
+in that order, a name refused as `read` refuses it (and one that ends with
+`/`). **The same files are always the same zip**: names as UTF-8 (flag 11),
+every file at the format's first time (1980-01-01), as a file of mode 0644,
+and DEFLATE where that is smaller, the bytes as they are where not. Zip64
+is not written: past 4 GiB, or of 65,535 files, is `Refused`.
 
-An error says which file by its number (from 1), never its name or what
-it holds: a name in an upload is someone's text.
+**A piece at a time**, for an export that is not whole in memory:
+`zip.writer()` is a `zip.Writer`. `w.file(name)` ends the file before, if
+any, and begins one; `w.write(data)` adds to what it holds; `w.finish()`
+ends the last and writes the directory. Each gives the bytes of the zip
+that are ready (`Result[(zip.Writer, Bytes), zip.Error]`, and
+`Result[Bytes, zip.Error]` from `finish`), to send (`out.stream`, std/http)
+or write (`write_chunks`, SPEC §6.1) in order.
+
+- A name is refused as `write` refuses it, when its file is begun. `write`
+before any `file` is `Refused`.
+- Every file is DEFLATE (`gzip.deflater()`), with its CRC-32 and sizes after
+it (flag 3), since they are known only at its end. The same names and bytes
+are the same zip, however they come in pieces; it is not what `zip.write`
+writes, which chooses for each file whether it is smaller stored.
+- It holds DEFLATE's window and block (some 200 KiB), and some 50 bytes and
+the name of each file for the directory: 106 MB of CSV rows, made a
+thousand at a time and written by `write_chunks`, took 1.6 s in 51 MB of
+memory for the whole process.
+- A zip or a file that comes to 4 GiB, or a file begun past 65,534, is
+`Refused` when it does.
+
+An export streamed from a server:
+
+```ayu
+import "std/http"
+import "std/zip"
+import "std/csv"
+
+fn app(req: http.Request) -> http.Response = http.text(200, "hello\n")
+
+// Where the export is: the writer, the next row, and bytes not sent yet.
+struct At {
+  w: zip.Writer
+  row: Int
+  ready: Bytes
+}
+
+fn page(at: Option[At]) -> http.Piece[Option[At]] = match at {
+  None => http.End
+  Some(a) => if a.row >= 1000 {
+    match a.w.finish() {
+      Ok(rest) => http.More(a.ready.concat(rest), None)
+      Err(e) => http.Fail(e.to_string())
+    }
+  } else {
+    match a.w.write(csv.record(["${a.row}", "a customer"]).to_bytes()) {
+      Ok((w, b)) => http.More(a.ready.concat(b), Some(At { w: w, row: a.row + 1, ready: Bytes.new() }))
+      Err(e) => http.Fail(e.to_string())
+    }
+  }
+}
+
+fn export(req: http.Request, body: http.Incoming) -> http.Response with Net {
+  let out = body.reply()
+  match zip.writer().file("customers.csv") {
+    Ok((w, head)) => {
+      let start = Some(At { w: w, row: 0, ready: head })
+      out.stream(http.empty(200).with_header("Content-Type", "application/zip"), start, page, within: Duration.s(300))
+    }
+    Err(e) => out.send(http.text(500, "${e}\n"))
+  }
+}
+
+pub fn main() with Net, Spawn {
+  let _ = http.server().run_streaming(app, ["GET /export"], export)
+}
+```
+
+`zip.Error` is `NotZip`, `Damaged(what)`, `TooLarge(limit)` or
+`Refused(why)`. It names an entry by its number from 1, never by its name,
+and never has what it holds: a name in an upload is someone's text.
+
+`examples/zip.ayu` tests each of the above. Zips written by Info-ZIP's
+`zip` (stored, DEFLATE, zip64, written as made, with folders) and by
+macOS's `ditto` read the same as `unzip -v` lists them, and what is written
+is unpacked by `unzip` and `ditto` to the files given.
 
 ## Types
 

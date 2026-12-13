@@ -94,7 +94,8 @@ down even when it is convenient.
 - **Single-file spec.** This document is one file, so that a model can search it as a
   whole (`ayu mcp`'s `docs` tool, §12.10). It is too long to read in one sitting, or to
   fit in every context window: the table of contents and the section numbers are the way
-  in, and an agent usually reads the sections it needs.
+  in, and an agent usually reads the sections it needs. How a standard package is used is
+  said in its own reference (`docs/std/`), which the `docs` tool searches as well.
 
 ## 3. Lexical structure
 
@@ -7706,7 +7707,7 @@ transport), with the protocol versions 2024-11-05, 2025-03-26 and 2025-06-18.
 | `symbols` | `path` | each function: signature, capabilities, `requires` and `ensures`, where it is declared |
 | `package` | `path`, `name` | a standard package's public API (`std/http`), or with `name` the part whose names have those letters (`cookie`): its types as declared (an opaque one by its name), the traits implemented, and each public function and method with its signature, capabilities, contracts and the comment above it; without a path, the standard packages. Their source is built into `ayu`, so there is no file to read |
 | `methods` | `type` | the methods of a built-in type (`String`, `Array[Int]`, `Conn`, ...) |
-| `docs` | `query` | the sections of this specification that mention the query's words, best first; without one, the list of sections |
+| `docs` | `query` | the sections of this specification and of the standard packages' references (`docs/std/`, made from the source built into `ayu`) that mention the query's words, best first; without one, the list of sections and of the packages |
 | `fmt` | `source` | the source, formatted |
 
 - **Always current.** The specification is compiled into `ayu`, and `methods` asks the
@@ -8538,307 +8539,57 @@ as TOML. It is pure. How it is used, which TOML it reads, and what it writes:
 - **TOML has no null**, so `toml.write` leaves a `None` field out and makes a `None` in
   a list an error, rather than write a value that reads back as another.
 
-**`std/yaml`** reads YAML, as the value `std/json` reads JSON as. It is pure.
+**`std/yaml`** reads YAML, as the value `std/json` reads JSON as, and writes a value
+as YAML. It is pure. How it is used, which YAML it reads, and what it writes:
+[docs/std/yaml.md](docs/std/yaml.md).
 
-```ayu
-import "std/json"
-import "std/yaml"
-
-struct Settings derives FromJson { port: Int }
-
-fn load(text: String) -> Result[(Settings, json.Value), json.Error] {
-  let settings: Settings = yaml.read(text)?   // the type asked for says what to read
-  let v: json.Value = yaml.parse(text)?       // or the value, as it is
-  Ok((settings, v))
-}
-```
-
-- **The type says what a value written without quotes is.** `version: 1.10` is the
-  text `1.10` for a `String` field and a number for a `Float`; `country: NO` is text.
-  A value in quotes is text, whatever the field (`port: "8080"` is an error for an
-  `Int`). `yes`, `no`, `on` and `off` (YAML 1.1's words, as `Yes` and `YES` too) are
-  a `Bool` where the field is one, and text anywhere else: `country: NO` is `"NO"`
-  for a `String` and `enabled: NO` is `false` for a `Bool`. (`y` and `n` are not.)
-  - Without a type (`yaml.parse`, or a field that is a `json.Value`), a value is what
-    YAML 1.2's core schema says: `1.10` is the number 1.1, `0x1f` is 31, `~` and
-    nothing are null, and `yes` is text.
-  - How: the text is read as that value, with what else each value without quotes
-    may be kept beside it (`yaml.document(text)`): the text that was written, for a
-    number, `true` and `false`; the `Bool`, for `yes` and the like. Where the type
-    refuses a value, it is given the other (`yaml.read_document(d, read)`).
-- **What it reads** is the YAML that settings are written in: mappings and sequences
-  in blocks and between brackets (`[a, b]`, `{a: 1}`), strings in both quotes and
-  without, over lines or not, `|` and `>` blocks with `-`, `+` and an indent,
-  comments, one document with `---` and `...` or without.
-- **A value with a name is written once**: `&name` before a value names it, and
-  `*name` is that value again, for the settings several services share.
-
-  ```text
-  defaults: &defaults
-    image: api
-    replicas: 2
-  web: *defaults
-  worker:
-    <<: *defaults        # the fields of defaults that worker does not write itself
-    replicas: 5
-  ```
-
-  - A name written again is the later value from there on. An alias names an anchor
-    written before it, so a value cannot hold itself.
-  - **`<<`** (the merge key, YAML 1.1's, which every reader of settings has) takes a
-    mapping, or a sequence of them, and gives the mapping it is in their fields that
-    it does not write itself; of several, the first that has the field. Written in
-    quotes (`"<<"`) it is a key like any other.
-  - The type says what a value is where it is read again, too: `version: 1.10` under
-    an anchor is the text `1.10` for each `String` field an alias puts it in.
-  - **A document is read in time in proportion to its length**: a mapping of many
-    keys, a string of many lines and a merge of many fields do not take time in the
-    square of them.
-  - **Aliases cannot make a value larger than the text allows.** An alias is read as
-    the value again, and ten aliases to a value of ten aliases, twelve times over, is
-    a million million values in a few lines (the "billion laughs"). What a document's
-    aliases stand for is counted in bytes of the YAML they name, and more than
-    4,000,000 is an error where it is passed, before anything that large is made.
-    (Go's yaml.v3 refuses by the ratio of aliased to written nodes; PyYAML and
-    Psych's safe loaders do not expand, as their values are shared.) Many aliases to
-    one large value are stopped by the same count.
-  - **The limit on nesting (200 levels) is on the value**, not on what is written:
-    aliases that each add a level to the one before are refused at the level that
-    passes it, so what reads the value does not overflow its stack.
-  - `examples/yaml.ayu` tests what anchors have done to other readers: a value that
-    holds itself, the two ways to a value too large, nesting made of aliases, what a
-    merge key may replace, and one value read as two types.
-  - Not read: an anchor before a key (`&a key: value` names the key, not the
-    mapping; the error says where to write it) and an alias as a key.
-- **What it does not read is an error, never read as something else**: tags (`!!str`),
-  as a tag is how a file makes the reader build what the file chooses;
-  keys that are not text (`? [a, b]`); a second document; directives. A key written
-  twice in a mapping and a tab that indents are errors too.
+- **The type says what a value written without quotes is**: `country: NO` is text for a
+  `String` and `false` for a `Bool`, and `version: 1.10` is `1.10` for a `String`. A
+  file means what the program reading it expects, not what YAML 1.1 or 1.2 guesses.
+- **Aliases cannot make a value larger than the text allows** (the "billion laughs":
+  ten aliases to a value of ten aliases, twelve times over, is a million million
+  values in a few lines). What they stand for is counted, and the count stops it before
+  anything that large is made; nesting is limited in the value, not in what is
+  written. (Go's yaml.v3 refuses by the ratio of aliased to written nodes; PyYAML and
+  Psych's safe loaders do not expand, as their values are shared.) A document is read
+  in time in proportion to its length.
+- **What it does not read is an error, never read as something else**: above all tags
+  (`!!str`), as a tag is how a file makes the reader build what the file chooses.
+- **A text is written in quotes unless every reader takes it as that text**: the reader
+  here lets the type decide; what is written must not depend on that, since PyYAML or
+  Psych may read it.
+- Text that is not YAML is reported with its line and column, and never with what is
+  written there.
 - Other languages: PyYAML and Ruby's Psych read YAML 1.1, where `NO` is false and
   `1.10` is 1.1, and both changed their `load` to refuse tags after code was run
   through them; Go's yaml.v3 and Rust's serde let the type being read decide, as
   here; StrictYAML reads a part of YAML and refuses the rest, as here.
-- Text that is not YAML is reported with its line and column, and never with what is
-  written there.
-- **`yaml.write(x)` writes a value as YAML** that reads back as that value, for any
-  type with `ToJson`: a struct is a mapping with its fields in their order, a list a
-  sequence of `- ` items under its key, and a list of values that are each on one line,
-  in a list, a row (`- [1, 2]`).
 
-  ```yaml
-  name: reel
-  version: "1.10"
-  regions:
-    - tokyo
-    - osaka north
-  owner: null
-  database:
-    host: db.internal
-    port: 5432
-  ```
-
-  - **A text is in quotes unless every reader takes it as that text.** As it is:
-    letters first, then letters, digits, `_`, `.`, `/`, `-` and single spaces
-    between them, and no word that some reader takes for a Bool or for nothing. So
-    `NO`, `on`, `y`, `1.10`, `007`, `1:30`, `2026-12-06`, `null`, `~` and the empty
-    text are in quotes, in a value and in a key, and so is what is YAML itself
-    (`a: b`, `- a`, `#a`, `*a`, `---`). The reader here lets the type decide; what
-    is written must not depend on that, since PyYAML or Psych may read it.
-  - In quotes a text is written as JSON writes it, which YAML reads: a line's end is
-    `\n`, and a text of several lines is one line of the file.
-  - `None` is `null`, an empty list `[]` and an empty mapping `{}`; a NaN and the
-    infinities are `.nan`, `.inf` and `-.inf`. A `Secret` is not written (it has no
-    `ToJson`, §4), and a `BigInt` or `Decimal` is its digits in quotes.
-  - Not written: comments, anchors and aliases (a value that is in two places is
-    written twice), blocks (`|`), and what was read is not written back as it was.
-  - `examples/yaml.ayu` tests what writing YAML has done to other readers: each of
-    those texts as a value, as a key and as an item, written and read back.
-
-**`std/xml`** reads XML 1.0 with namespaces as a tree, and writes a tree as XML. It is
-pure.
-
-```ayu
-import "std/xml"
-
-fn titles(text: String) -> Result[Array[String], xml.Error] {
-  let feed = xml.parse(text)?
-  Ok(feed.find_all("item").map(fn(e: xml.Element) -> String { e.text() }))
-}
-
-fn paragraph() -> String = xml.write(xml.element("p").with_attr("id", "1").with_text("a < b"))
-```
+**`std/xml`** reads XML 1.0 with namespaces as a tree, and writes a tree as XML; reads
+it a part at a time; finds elements by a path; and writes and reads a type as XML by
+`derives Xml`. It is pure. How it is used, and what it reads, refuses and writes:
+[docs/std/xml.md](docs/std/xml.md).
 
 - **What is read is a tree**, as Python's `ElementTree` and .NET's `XDocument` read
-  it. `xml.parse(text)` gives the document's `Element`: its `name`, the `prefix` it
-  was written with, its `attrs` in the order written, and its `children`. Each child
-  is a `Node`: `Element`, `Text`, `Comment` or `Instruction(target, data)`. A CDATA
-  section is text, joined to the text beside it. The declaration, a document type,
-  and comments and instructions outside the element are checked and not kept.
-- **A name is its namespace and its local part** (`xml.Name { space, local }`), as
-  the prefixes in scope declare them. An attribute written without a prefix is in no
-  namespace, whatever the default namespace is, as Namespaces in XML 1.0 says.
-  - `e.attr("id")` is the value of an attribute without a prefix, and
-    `e.attr_in(space, local)` names its namespace.
-  - `e.find("item")` and `e.find_all("item")` are the elements it holds of that local
-    name, in any namespace, and `find_in` and `find_all_in` name the namespace too.
-  - `e.elements()` is the elements it holds, and `e.text()` all the text in it, its
-    elements' too (`<p>a <b>b</b></p>` is `"a b"`).
+  it, and **a name is its namespace and its local part**, as Namespaces in XML 1.0
+  says, so a document is read the same whatever prefixes it was written with.
 - **No DTD is read**, from the text or from anywhere else, and no entity is expanded
-  but XML's five (`&amp;`, `&lt;`, `&gt;`, `&quot;`, `&apos;`) and character
-  references (`&#x41;`). A document type is read past (`<!DOCTYPE html>`, or one that
-  names a DTD it does not read). One with declarations in it (`<!DOCTYPE a [ ... ]>`)
-  is an error, as is any other entity. So reading XML cannot read a file or ask a
-  server for one (XXE), and cannot grow without end through entities in entities
-  ("billion laughs"), whatever the text holds.
-- What XML 1.0 refuses is refused: a tag that does not close, an attribute written
-  twice (or twice under two prefixes of one namespace), `<` in a value, `]]>` in
-  text, `--` in a comment, a prefix not declared, a character XML does not allow,
-  written or as a reference. Line ends are read as `\n`, and in a value tabs and line
-  ends are read as spaces (as XML 1.0 normalizes attribute values). Only XML 1.0 in UTF-8 is read: an
-  `encoding` in the declaration other than UTF-8 is an error.
-- **What a document can cost is bounded.** Elements nest at most 256 deep, as
-  libxml2's default limit: deeper is an error, not a stack that runs out. A document
-  is read in time in proportion to its length, however many attributes an element has
-  (`tests/data/scales/std.ayu`).
+  but XML's own. So reading XML cannot read a file or ask a server for one (XXE), and
+  cannot grow without end through entities in entities ("billion laughs"), whatever
+  the text holds.
+- **What a document can cost is bounded**: nesting at most 256 deep (libxml2's
+  default), and time in proportion to its length; a path through n elements takes
+  time in n log n.
 - Text that is not XML is reported with its line and column, and never with what is
   written there: a document may hold a secret.
-- **`xml.write(e)` writes an element as XML** that `parse` reads back as it, and
-  `xml.document(e)` adds the declaration before it and a line end after it.
-  - `&`, `<` and `>` are written as references; in a value `"`, tabs and line ends
-    too, so that they read back as they were. A character XML does not allow is
-    written as U+FFFD.
-  - A prefix that is not declared where it is used is declared on the element, and
-    an attribute in a namespace that has no prefix is given one (`ns1`). So a tree
-    built with `xml.element_in(space, prefix, local)` writes as it should, and a tree
-    read and written is the same text, its prefixes the same.
-  - `--` cannot be in a comment, nor `?>` in an instruction: a space is written
-    between their characters.
-- An `Element` shows as the XML `write` gives.
-- **XML read a part at a time**, as Go's `xml.Decoder` and Java's StAX read it, for a
-  document larger than is held at once. `xml.reader()` gives a `Reader`, and
-  `r.feed(chunk)` the reader after the part and the `Event`s that ended in it:
-  `Start(element)` (its name, prefix and attributes, no children), `End(name)`, and
-  `Content(node)` for text, a comment or an instruction. `r.finish()` gives the rest.
-  `xml.events(text)` gives the events of a whole text, and `parse` is built on them, so
-  the two read the same and refuse the same, at the same line and column.
-  - A part may end anywhere: in a tag, a reference, a line end (`\r` then `\n`) or a
-    character. Bytes that are not UTF-8 are an error at their line and column.
-  - A tag, comment, instruction or document type is held until it ends, up to 1 MiB
-    (`r.max_markup_bytes(n)`): a longer one is an error. Text and CDATA are given at
-    the next markup and are not held to the limit.
-  - `examples/xml.ayu` feeds each of its texts, XML or not, 1, 2, 3, 7, 64 and 4096
-    bytes at a time, and checks that the events, or the error, are those of the text
-    read whole.
-- **Elements found by a path**, in the part of XPath that Python's `ElementTree`
-  reads. `xml.path(text)` reads a path, or gives an `Error` at its column, and
-  `e.query(p)` gives the elements it leads to from `e`, in the order they are
-  written, each once; `e.query_first(p)` the first.
-  - Steps: `item` (in any namespace, as `find`), `{uri}item`, `{}item` (in none),
-    `{uri}*`, `*`, `.`, `..`, `a/b`, and `a//b` for `b` anywhere under `a`
-    (`.//b` under `e`). A path starts at `e`: one that begins with `/` is an error.
-  - Predicates: `[@id]`, `[@id='3']`, `[@id!='3']` (an element that has `id`),
-    `[c]`, `[c='x']`, `[.='x']`, and positions `[2]`, `[last()]`, `[last()-1]`,
-    counted in each element. A text compared with is all of an element's text, as
-    `text` gives it. A prefix (`x:item`) is an error: no prefixes are declared in a
-    path, so a namespace is written as its URI.
-  - Each element is walked once however many ways lead to it (`.//a//b`), so a
-    path through n elements takes time in n log n (`tests/data/scales/std.ayu`).
-
-  ```ayu run
-  import "std/xml"
-
-  pub fn main() with Stdio {
-    let shop = "<shop><item id=\"1\">Pen</item><item id=\"3\">Ink</item></shop>"
-    match (xml.parse(shop), xml.path(".//item[@id='3']")) {
-      (Ok(e), Ok(p)) => print(e.query(p).map(fn(i: xml.Element) -> String { i.text() }).join(", "))
-      _ => print("not read")
-    }
-  }
-  ```
-
-  ```output
-  Ink
-  ```
-- **A struct or enum written and read as XML by `derives Xml`** (or `ToXml`, `FromXml`), as Go's
-  `encoding/xml`, .NET's `XmlSerializer` and Java's JAXB do. `xml.encode(x)` writes a
-  value, `xml.decode(text)` reads one, and `xml.to_element` and `xml.from_element` do
-  the same with a tree.
-  - A field is an element the struct's element holds, of the field's name; `Option[...]`
-    may be missing, and `Array[...]` is each element of that name, in order.
-    `@xml(attr)` makes a field an attribute, and `@xml(text)` the text the element
-    holds. `@xml(name: "...")` gives another name, and `@xml(space: "uri")` a
-    namespace.
-  - The struct's element is of the struct's name, or its `@xml(name: ...)`, in its
-    `@xml(space: ...)`. Its fields' elements are in that namespace too when written,
-    and read by their local name in any namespace, as `find` reads them.
-  - `String`, `Int`, `Float` and `Bool` are text (`true`, `false`, `1` or `0` read
-    as a `Bool`); a number or a `Bool` is read without the spaces around it. Another
-    type implements `ToXml` and `FromXml`, or derives them.
-  - An element or attribute the type does not have is read past, unless the type says
-    `@xml(strict)`, as `@json(strict)`.
-  - An error in what the text holds names where by the elements' names
-    (`<part>: attribute code: expected an Int`), and never quotes the value.
-  - A field that is an attribute or the text is one value, not an `Array`, and a struct
-    has one field of text at most:
-
-    ```ayu error an attribute is one value: 'tags' is an Array
-    import "std/xml"
-
-    struct Item derives Xml {
-      @xml(attr) tags: Array[String]
-    }
-    ```
-  - **An enum none of whose constructors holds a value** is text, the constructor's name
-    (`<size>Small</size>`, or an attribute `size="Small"`), as JSON's `"Small"`. It is
-    read without the spaces around it, and another name is an error that lists them:
-    `expected Small or Large`.
-  - **Any other enum** holds one element, named for the constructor, as XML Schema's
-    `choice` and JAXB do: `<shape><Dot/></shape>`, `<shape><Circle>1.5</Circle></shape>`
-    for one value, and `<shape><Label><text>a</text><size>3</size></Label></shape>` for
-    named values, each an element as a struct's field is. An element that is no
-    constructor's is read past, unless the enum says `@xml(strict)`, which also refuses
-    a second constructor's element and, in one with named values, an element it does
-    not have. None is an error that lists them: `expected an element <Dot>, <Circle> or
-    <Label>`.
-  - `@xml(name: "...")` before a constructor gives it another name, and `@xml(space:
-    "uri")` a namespace. A newtype that derives `Xml` is the value it wraps.
-  - A constructor that holds several values without names is an error, as its XML would
-    not say which is which:
-
-    ```ayu error holds 2 values without names
-    import "std/xml"
-
-    enum Shape derives Xml { Dot, Rect(Float, Float) }
-    ```
-
-  ```ayu run
-  import "std/xml"
-
-  @xml(name: "item")
-  struct Item derives Xml {
-    @xml(attr) id: Int
-    name: String
-    tags: Array[String]
-  }
-
-  pub fn main() with Stdio {
-    print(xml.encode(Item { id: 3, name: "Pen", tags: ["blue", "fine"] }))
-    let back: Result[Item, xml.Error] = xml.decode("<item id=\"4\"><name>Ink</name></item>")
-    match back {
-      Ok(i) => print("${i.id} ${i.name} ${i.tags.len()}")
-      Err(why) => print("not read: ${why}")
-    }
-  }
-  ```
-
-  ```output
-  <item id="3"><name>Pen</name><tags>blue</tags><tags>fine</tags></item>
-  4 Ink 0
-  ```
-- Not read, on purpose: DTDs and entities (above), XML 1.1, encodings other than
-  UTF-8, XSLT and XML Schema, and XML signatures (XML-DSig), whose checking is where
-  libraries have let forged SAML through. SAML goes through an identity provider or
-  a library made for it.
+- A part at a time, the events and errors are those of the text read whole, as Go's
+  `xml.Decoder` and Java's StAX read it; `derives Xml` is as Go's `encoding/xml`,
+  .NET's `XmlSerializer` and Java's JAXB do, and an enum is an element named for its
+  constructor, as XML Schema's `choice`.
+- Not read, on purpose: DTDs and entities, XML 1.1, encodings other than UTF-8, XSLT
+  and XML Schema, and XML signatures (XML-DSig), whose checking is where libraries have
+  let forged SAML through. SAML goes through an identity provider or a library made
+  for it.
 
 **`std/base64`** writes bytes as text and reads them back (RFC 4648). It is pure. How it
 is used, and what it reads and refuses: [docs/std/base64.md](docs/std/base64.md).
@@ -8880,141 +8631,26 @@ it is used, whole and a piece at a time, and what it reads and refuses:
 
 **`std/zip`** reads the files of a zip archive, and writes them (PKWARE's APPNOTE),
 for an export of several files as one download and an upload of many at once. It is
-pure, and written in Ayu; its DEFLATE is `std/gzip`'s.
+pure, and written in Ayu; its DEFLATE is `std/gzip`'s. How it is used, whole and a
+piece at a time, and what it reads, refuses and writes: [docs/std/zip.md](docs/std/zip.md).
 
-```ayu run
-import "std/zip"
-
-pub fn main() with Stdio {
-  let files = [("customers.csv", "name,seats\r\nAda,36\r\n".to_bytes()), ("notes/readme.txt", "hello".to_bytes())]
-  match zip.write(files) {
-    Ok(archive) => {
-      match zip.read(archive, limit: 1048576) {
-        Ok(read) => {
-          for f in read {
-            print("${f.name}: ${f.bytes.len()} bytes")
-          }
-        }
-        Err(e) => print("${e}")
-      }
-      print("${zip.read(archive, limit: 10)}")
-    }
-    Err(e) => print("${e}")
-  }
-  print("${zip.write([("../etc/passwd", Bytes.new())])}")
-}
-```
-
-```output
-customers.csv: 20 bytes
-notes/readme.txt: 5 bytes
-Err(the zip stands for more than 10 bytes)
-Err(refused: the name of file 1 has a part that is . or ..)
-```
-
-- `zip.read(data, limit: n) -> Result[Array[zip.File], zip.Error]` is the files of the
-  archive, in the order of its directory; a `zip.File` is a `name` (a path with `/`
-  between its parts) and its `bytes`. A folder is there by the files in it, and is not
-  given.
 - **`limit` is not optional**: a few kilobytes of zip can stand for gigabytes, so the
-  most all the files may be together is said, and more is `TooLarge(limit)`, found
-  before the file that would pass it is unpacked. Entries that share their bytes (the
-  bomb that is a zip of overlapping files) are `Damaged`.
+  most all the files may be together is said, and it is found before the file that
+  would pass it is unpacked.
 - **A name stays in the folder it is unpacked in** (the "zip slip" of a name such as
-  `../../etc/passwd`): a name from the root, with a part that is `..`, `.` or empty,
-  with a backslash, a colon (a drive, or a stream on Windows) or a control character,
-  the same name twice, a file and a folder of one name, and a file in what is a file,
-  are `Refused`. A symbolic link is refused, not read as a file.
-- **A zip is read one way.** What the directory at the end says of an entry and what
-  its own header says must agree, and its size and CRC-32 must be those of what it
-  holds: an archive that two readers would read differently is an error. The directory
-  is just before its end, so an archive with bytes before it (a self-extracting program)
-  is `Damaged`. An encrypted entry, a method other than DEFLATE or none, and an archive
-  in parts are `Refused`. Zip64 (past 4 GiB, or 65,535 entries) is read, and so is a
-  zip written as it was made (sizes after each entry).
-- **A name that is not UTF-8 is `Refused`.** A zip made on Japanese Windows may hold
-  its names in Shift_JIS, unmarked: reading them so is *(later)*, when a program that
-  does not use `std/sjis` no longer carries it.
-- `zip.write(files) -> Result[Bytes, zip.Error]` writes each `(name, bytes)` in that
-  order, a name refused as `read` refuses it (and one that ends with `/`). **The same
-  files are always the same zip**: names as UTF-8 (flag 11), every file at the format's
-  first time (1980-01-01), as a file of mode 0644, and DEFLATE where that is smaller,
-  the bytes as they are where not. Zip64 is not written: past 4 GiB, or of 65,535
-  files, is `Refused`.
-- **A zip written a piece at a time**, for an export that is not whole in memory:
-  `zip.writer()` is a `zip.Writer`. `w.file(name)` ends the file before, if any, and
-  begins one; `w.write(data)` adds to what it holds; `w.finish()` ends the last and
-  writes the directory. Each gives the bytes of the zip that are ready
-  (`Result[(zip.Writer, Bytes), zip.Error]`, and `Result[Bytes, zip.Error]` from
-  `finish`), to send (`out.stream`, `std/http`) or write (`write_chunks`, §6.1) in
-  order.
-  - A name is refused as `write` refuses it, when its file is begun: the same name
-    twice, a file in what is a file, a file where a folder is. `write` before any
-    `file` is `Refused`.
-  - Every file is DEFLATE (`gzip.deflater()`, DEFLATE a piece at a time), with its
-    CRC-32 and sizes after it (flag 3), since they are known only at its end. **The
-    same names and bytes are the same zip, however they come in pieces**; it is not
-    what `zip.write` writes, which chooses for each file whether it is smaller stored.
-  - It holds DEFLATE's window and block (some 200 KiB), and some 50 bytes and the name
-    of each file for the directory: 106 MB of CSV rows, made a thousand at a time and
-    written by `write_chunks`, took 1.6 s in 51 MB of memory for the whole process.
-  - Zip64 is not written *(later)*: a zip or a file that comes to 4 GiB, or a file
-    begun past 65,534, is `Refused` when it does.
-
-  ```ayu
-  import "std/http"
-  import "std/zip"
-  import "std/csv"
-
-  fn app(req: http.Request) -> http.Response = http.text(200, "hello\n")
-
-  // Where the export is: the writer, the next row, and bytes not sent yet.
-  struct At {
-    w: zip.Writer
-    row: Int
-    ready: Bytes
-  }
-
-  fn page(at: Option[At]) -> http.Piece[Option[At]] = match at {
-    None => http.End
-    Some(a) => if a.row >= 1000 {
-      match a.w.finish() {
-        Ok(rest) => http.More(a.ready.concat(rest), None)
-        Err(e) => http.Fail(e.to_string())
-      }
-    } else {
-      match a.w.write(csv.record(["${a.row}", "a customer"]).to_bytes()) {
-        Ok((w, b)) => http.More(a.ready.concat(b), Some(At { w: w, row: a.row + 1, ready: Bytes.new() }))
-        Err(e) => http.Fail(e.to_string())
-      }
-    }
-  }
-
-  fn export(req: http.Request, body: http.Incoming) -> http.Response with Net {
-    let out = body.reply()
-    match zip.writer().file("customers.csv") {
-      Ok((w, head)) => {
-        let start = Some(At { w: w, row: 0, ready: head })
-        out.stream(http.empty(200).with_header("Content-Type", "application/zip"), start, page, within: Duration.s(300))
-      }
-      Err(e) => out.send(http.text(500, "${e}\n"))
-    }
-  }
-
-  pub fn main() with Net, Spawn {
-    let _ = http.server().run_streaming(app, ["GET /export"], export)
-  }
-  ```
-- `zip.Error` is `NotZip`, `Damaged(what)`, `TooLarge(limit)` or `Refused(why)`. It
-  names an entry by its number from 1, never by its name, and never has what it holds:
-  a name in an upload is someone's text.
+  `../../etc/passwd`), and a link is refused, not read as a file.
+- **A zip is read one way**: an archive that two readers would read differently is an
+  error.
+- **The same files are always the same zip**, whole, and the same names and bytes the
+  same zip however they come in pieces.
+- **A name that is not UTF-8 is refused.** Reading a Japanese Windows zip's Shift_JIS
+  names is *(later)*, when a program that does not use `std/sjis` no longer carries
+  it; so is writing Zip64.
+- An error names an entry by its number, never by its name: a name in an upload is
+  someone's text.
 - Other languages: Go's `archive/zip` and Python's `zipfile` give the names as they
   are, and leave a name such as `../x` to the program that writes the files (Go 1.20
   added an error for it, under a setting); neither has a limit on what a zip stands for.
-- `examples/zip.ayu` tests each of the above. Zips written by Info-ZIP's `zip` (stored,
-  DEFLATE, zip64, written as made, with folders) and by macOS's `ditto` read the same
-  as `unzip -v` lists them, and what is written is unpacked by `unzip` and `ditto` to
-  the files given.
 
 **`std/tar`** reads the files of a tar archive, and writes them (POSIX.1-2001's ustar
 and pax formats), for a backup or a release as one file and an upload of many at once.

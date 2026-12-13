@@ -2189,3 +2189,96 @@ pub fn main() with Stdio {
     );
     assert_eq!(out[28], "Ok([Some(1.0), None, Some(2.5), Some(0.0)])");
 }
+
+#[test]
+fn json_written_straight_is_written_through_a_value() {
+    // `json.write` and `json.pretty` write a type that derives `Json`
+    // straight into bytes (`write_json`), without a `Value` in between:
+    // what they write is what writing its `Value` writes.
+    let src = r##"
+import "std/json"
+
+struct Tag derives Json {
+  name: String
+  weight: Float
+}
+
+struct Box[T] derives Json {
+  held: T
+  @json(name: "all of them")
+  many: Array[T]
+}
+
+@json(omit_none)
+struct Item derives Json {
+  id: Int
+  label: String
+  on: Bool
+  tags: Array[Tag]
+  note: Option[String]
+  nested: Option[Item]
+  counts: Map[String, Int]
+  raw: json.Value
+  boxed: Box[Option[Int]]
+  maybe: Option[Option[Int]]
+}
+
+struct Kept derives Json {
+  note: Option[String]
+  @json(omit_none)
+  gone: Option[Int]
+}
+
+struct Empty derives Json {}
+
+fn same[T: json.ToJson](x: T) -> String {
+  let a = json.write(x)
+  let b = json.write(json.value(x))
+  let c = json.pretty(x)
+  let d = json.pretty(json.value(x))
+  if a != b { "DIFFERENT: ${a} / ${b}" } else if c != d { "DIFFERENT: ${c} / ${d}" } else { a }
+}
+
+pub fn main() with Stdio {
+  let plain = Item {
+    id: -3, label: "a\"b\\c\n\t\u{1}é", on: true, tags: [], note: None, nested: None,
+    counts: Map.new(), raw: json.Null, boxed: Box { held: None, many: [] }, maybe: None,
+  }
+  let full = Item {
+    id: 1, label: "", on: false,
+    tags: [Tag { name: "x", weight: 0.1 }, Tag { name: "y", weight: 0.0 / 0.0 }],
+    note: Some("n"), nested: Some(plain),
+    counts: Map.new().insert("b", 2).insert("a", 1),
+    raw: json.Array([json.Object([]), json.Int(7)]),
+    boxed: Box { held: Some(4), many: [None, Some(5)] }, maybe: Some(None),
+  }
+  print(same(plain))
+  print(same(full))
+  print(same([full, plain]))
+  print(same(Kept { note: None, gone: None }))
+  print(same(Kept { note: Some("k"), gone: Some(1) }))
+  print(same(Empty {}))
+  print(same([Empty {}, Empty {}]))
+  print(same(Some(Box { held: Empty {}, many: [Empty {}] })))
+  let none: Option[Empty] = None
+  print(same(none))
+}
+"##;
+    let out = lines(src);
+    assert!(
+        out.iter().all(|l| !l.starts_with("DIFFERENT")),
+        "{}",
+        out.join("\n")
+    );
+    assert_eq!(out.len(), 9, "{}", out.join("\n"));
+    assert_eq!(
+        out[0],
+        r#"{"id":-3,"label":"a\"b\\c\n\t\u0001é","on":true,"tags":[],"counts":{},"raw":null,"boxed":{"held":null,"all of them":[]}}"#
+    );
+    assert!(out[1].contains(r#""weight":null"#), "{}", out[1]);
+    // `Some(None)` is null, so it is left out as `None` is.
+    assert!(!out[1].contains("maybe"), "{}", out[1]);
+    assert_eq!(out[3], r#"{"note":null}"#);
+    assert_eq!(out[5], "{}");
+    assert_eq!(out[8], "null");
+}

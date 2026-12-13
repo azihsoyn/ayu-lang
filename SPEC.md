@@ -9777,47 +9777,21 @@ not a URL: the URL has a user before its host (`user@host`): what proves who cal
   against a base (RFC 3986 §5).
 - `examples/url.ayu` tests each of the above.
 
-**`std/uuid`** is UUIDs as RFC 9562 writes them. Reading and writing them is pure.
+**`std/uuid`** is UUIDs as RFC 9562 writes them. Reading and writing them is pure. How it
+is used, how a UUID is read and written, and how one is made:
+[docs/std/uuid.md](docs/std/uuid.md).
 
-```ayu
-import "std/json"
-import "std/uuid"
-
-struct Order derives Json { id: uuid.Uuid }
-
-fn when(text: String) -> Result[Option[Time], uuid.Error] {
-  let id = uuid.parse(text)?   // "0190163d-8694-739b-aea5-966c26f8ad91"
-  Ok(id.time())                // Some(2024-06-14T10:14:09.3Z): a v7 says when it was made
-}
-```
-
-- **A UUID is read one way**: 36 characters, hex digits in groups of 8, 4, 4, 4 and 12
-  with a `-` between, in either case, and written in lower case. Without the dashes, in
-  braces or after `urn:uuid:` is an error, as Go's and Rust's readers take them: text that
-  is one UUID in several spellings is text a check and a lookup can see as two. An
-  error says what is wrong and where (`not a UUID: expected '-' at character 9`), not
-  what was written.
-- A UUID of any version is read. `id.version()` is `Some(1)` to `Some(8)` for one laid
-  out as the RFC says (its variant `10`), and `None` for another, such as `uuid.nil()`
-  (every bit 0) and `uuid.max()` (every bit 1), which `==` tells. `id.time()` is when a
-  v7 was made, from its first 48 bits.
-- **A `Uuid` is a value**: `==`, an order by its bytes (so v7s are in the order they
-  were made, as a `uuid` column orders them in Postgres), a key of a `Map`, a field of a
-  struct that `derives Json` (as its text), and a parameter of `std/db`, a `uuid` column
-  being read back as a `Uuid` field. `id.to_bytes()` and `uuid.from_bytes(b)` are its 16
-  bytes.
-- **`uuid.v4()` and `uuid.v7()` make one** (`with Random`, and `v7` `with Clock`), from
-  `random_bytes` (§6.1): the system's secure random bytes, which a recording keeps and
-  `ayu test` draws from its seed, so a test gets the same UUIDs each time. A v4 is 122
-  random bits. A v7 is the milliseconds since 1970, then the rest of the millisecond in
-  20 bits (RFC 9562's method 3), then 54 random bits. Its time is `Time.now_unique()`
-  (§4), which no two readings in a process share: **every v7 a process makes is after
-  the ones it made before**, from any task, as PostgreSQL 18's `uuidv7()` keeps them in
-  order in one connection. A UUID is not a secret; a token is `secure_bytes`.
-- Not made: the other versions (v1, v3, v5, v6, v8),
-  which v4 and v7 do the work of; ULID, which is no standard (a package, under `x/`).
-- `examples/uuid.ayu` tests each of the above; its readings, versions, bytes, order and
-  times are those of Go's `google/uuid` on 3,500 UUIDs.
+- **A UUID is read one way**: without the dashes, in braces or after `urn:uuid:` is an
+  error, though Go's and Rust's readers take them: text that is one UUID in several
+  spellings is text a check and a lookup can see as two. An error does not say what was
+  written.
+- **Every v7 a process makes is after the ones it made before**, from any task, as
+  PostgreSQL 18's `uuidv7()` keeps them in order in one connection: its time is
+  `Time.now_unique()` (§4). Its random bits come from `random_bytes` (§6.1), so a
+  recording keeps them and `ayu test` draws them from its seed. A UUID is not a secret;
+  a token is `secure_bytes`.
+- Not made: the other versions (v1, v3, v5, v6, v8), which v4 and v7 do the work of;
+  ULID, which is no standard (a package, under `x/`).
 
 **`std/ip`** is IP addresses and ranges of them, as values. It is pure.
 

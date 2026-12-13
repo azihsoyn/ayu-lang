@@ -2,33 +2,206 @@
 
 # std/xml
 
-std/xml: reading and writing XML (SPEC §13.6).
+std/xml: reading and writing XML 1.0 with namespaces (SPEC §13.6). It is
+pure.
 
-```ayu fragment
+```ayu
 import "std/xml"
 
-let feed = xml.parse(text)?                    // the document's element
-let titles = feed.find_all("item").map(fn(e: xml.Element) -> String { e.text() })
-let out = xml.write(xml.element("p").with_attr("id", "1").with_text("hi"))
-let (r, events) = xml.reader().feed(chunk)?    // or a part at a time
+fn titles(text: String) -> Result[Array[String], xml.Error] {
+  let feed = xml.parse(text)?
+  Ok(feed.find_all("item").map(fn(e: xml.Element) -> String { e.text() }))
+}
+
+fn paragraph() -> String = xml.write(xml.element("p").with_attr("id", "1").with_text("a < b"))
 ```
 
-XML 1.0 with namespaces, in UTF-8. What is read is a tree: an `Element`
-has a name, attributes and children, each child an element, text, a
-comment or a processing instruction. A name is its namespace's URI and
-its local part, as the prefix it was written with declares them; the
-prefix is kept too, so that writing a tree gives back the same names.
+**What is read is a tree**, as Python's `ElementTree` and .NET's `XDocument` read
+it. `xml.parse(text)` gives the document's `Element`: its `name`, the `prefix` it
+was written with, its `attrs` in the order written, and its `children`. Each child
+is a `Node`: `Element`, `Text`, `Comment` or `Instruction(target, data)`. A CDATA
+section is text, joined to the text beside it. The declaration, a document type,
+and comments and instructions outside the element are checked and not kept.
 
-A document type is read past and not used: no DTD is read, from the text
-or from elsewhere, and so no entity is expanded but the five XML defines
-(`&amp;`, `&lt;`, `&gt;`, `&quot;`, `&apos;`) and character references
-(`&#x41;`). A document type with declarations in it (`<!DOCTYPE a [ ...
-]>`) is an error, as is an entity of another name: so reading XML cannot
-read a file (XXE) or grow without end (entities in entities), whatever
-the text holds.
+**A name is its namespace and its local part** (`xml.Name { space, local }`), as
+the prefixes in scope declare them. An attribute written without a prefix is in no
+namespace, whatever the default namespace is, as Namespaces in XML 1.0 says.
 
-Text that is not XML is reported with its line and column, and not with
-what is written there: a document may hold a secret.
+- `e.attr("id")` is the value of an attribute without a prefix, and
+`e.attr_in(space, local)` names its namespace.
+- `e.find("item")` and `e.find_all("item")` are the elements it holds of that local
+name, in any namespace, and `find_in` and `find_all_in` name the namespace too.
+- `e.elements()` is the elements it holds, and `e.text()` all the text in it, its
+elements' too (`<p>a <b>b</b></p>` is `"a b"`).
+
+**No DTD is read**, from the text or from anywhere else, and no entity is expanded
+but XML's five (`&amp;`, `&lt;`, `&gt;`, `&quot;`, `&apos;`) and character
+references (`&#x41;`). A document type is read past (`<!DOCTYPE html>`, or one that
+names a DTD it does not read). One with declarations in it (`<!DOCTYPE a [ ... ]>`)
+is an error, as is any other entity. So reading XML cannot read a file or ask a
+server for one (XXE), and cannot grow without end through entities in entities
+("billion laughs"), whatever the text holds.
+
+What XML 1.0 refuses is refused: a tag that does not close, an attribute written
+twice (or twice under two prefixes of one namespace), `<` in a value, `]]>` in
+text, `--` in a comment, a prefix not declared, a character XML does not allow,
+written or as a reference. Line ends are read as `\n`, and in a value tabs and line
+ends are read as spaces (as XML 1.0 normalizes attribute values). Only XML 1.0 in UTF-8 is read: an
+`encoding` in the declaration other than UTF-8 is an error.
+
+**What a document can cost is bounded.** Elements nest at most 256 deep, as
+libxml2's default limit: deeper is an error, not a stack that runs out. A document
+is read in time in proportion to its length, however many attributes an element has
+(`tests/data/scales/std.ayu`).
+
+Text that is not XML is reported with its line and column, and never with what is
+written there: a document may hold a secret.
+
+**`xml.write(e)` writes an element as XML** that `parse` reads back as it, and
+`xml.document(e)` adds the declaration before it and a line end after it.
+
+- `&`, `<` and `>` are written as references; in a value `"`, tabs and line ends
+too, so that they read back as they were. A character XML does not allow is
+written as U+FFFD.
+- A prefix that is not declared where it is used is declared on the element, and
+an attribute in a namespace that has no prefix is given one (`ns1`). So a tree
+built with `xml.element_in(space, prefix, local)` writes as it should, and a tree
+read and written is the same text, its prefixes the same.
+- `--` cannot be in a comment, nor `?>` in an instruction: a space is written
+between their characters.
+
+An `Element` shows as the XML `write` gives.
+
+**XML read a part at a time**, as Go's `xml.Decoder` and Java's StAX read it, for a
+document larger than is held at once. `xml.reader()` gives a `Reader`, and
+`r.feed(chunk)` the reader after the part and the `Event`s that ended in it:
+`Start(element)` (its name, prefix and attributes, no children), `End(name)`, and
+`Content(node)` for text, a comment or an instruction. `r.finish()` gives the rest.
+`xml.events(text)` gives the events of a whole text, and `parse` is built on them, so
+the two read the same and refuse the same, at the same line and column.
+
+- A part may end anywhere: in a tag, a reference, a line end (`\r` then `\n`) or a
+character. Bytes that are not UTF-8 are an error at their line and column.
+- A tag, comment, instruction or document type is held until it ends, up to 1 MiB
+(`r.max_markup_bytes(n)`): a longer one is an error. Text and CDATA are given at
+the next markup and are not held to the limit.
+- `examples/xml.ayu` feeds each of its texts, XML or not, 1, 2, 3, 7, 64 and 4096
+bytes at a time, and checks that the events, or the error, are those of the text
+read whole.
+
+**Elements found by a path**, in the part of XPath that Python's `ElementTree`
+reads. `xml.path(text)` reads a path, or gives an `Error` at its column, and
+`e.query(p)` gives the elements it leads to from `e`, in the order they are
+written, each once; `e.query_first(p)` the first.
+
+- Steps: `item` (in any namespace, as `find`), `{uri}item`, `{}item` (in none),
+`{uri}*`, `*`, `.`, `..`, `a/b`, and `a//b` for `b` anywhere under `a`
+(`.//b` under `e`). A path starts at `e`: one that begins with `/` is an error.
+- Predicates: `[@id]`, `[@id='3']`, `[@id!='3']` (an element that has `id`),
+`[c]`, `[c='x']`, `[.='x']`, and positions `[2]`, `[last()]`, `[last()-1]`,
+counted in each element. A text compared with is all of an element's text, as
+`text` gives it. A prefix (`x:item`) is an error: no prefixes are declared in a
+path, so a namespace is written as its URI.
+- Each element is walked once however many ways lead to it (`.//a//b`), so a
+path through n elements takes time in n log n (`tests/data/scales/std.ayu`).
+
+```ayu run
+import "std/xml"
+
+pub fn main() with Stdio {
+  let shop = "<shop><item id=\"1\">Pen</item><item id=\"3\">Ink</item></shop>"
+  match (xml.parse(shop), xml.path(".//item[@id='3']")) {
+    (Ok(e), Ok(p)) => print(e.query(p).map(fn(i: xml.Element) -> String { i.text() }).join(", "))
+    _ => print("not read")
+  }
+}
+```
+```output
+Ink
+```
+
+**A struct or enum written and read as XML by `derives Xml`** (or `ToXml`, `FromXml`), as Go's
+`encoding/xml`, .NET's `XmlSerializer` and Java's JAXB do. `xml.encode(x)` writes a
+value, `xml.decode(text)` reads one, and `xml.to_element` and `xml.from_element` do
+the same with a tree.
+
+- A field is an element the struct's element holds, of the field's name; `Option[...]`
+may be missing, and `Array[...]` is each element of that name, in order.
+`@xml(attr)` makes a field an attribute, and `@xml(text)` the text the element
+holds. `@xml(name: "...")` gives another name, and `@xml(space: "uri")` a
+namespace.
+- The struct's element is of the struct's name, or its `@xml(name: ...)`, in its
+`@xml(space: ...)`. Its fields' elements are in that namespace too when written,
+and read by their local name in any namespace, as `find` reads them.
+- `String`, `Int`, `Float` and `Bool` are text (`true`, `false`, `1` or `0` read
+as a `Bool`); a number or a `Bool` is read without the spaces around it. Another
+type implements `ToXml` and `FromXml`, or derives them.
+- An element or attribute the type does not have is read past, unless the type says
+`@xml(strict)`, as `@json(strict)`.
+- An error in what the text holds names where by the elements' names
+(`<part>: attribute code: expected an Int`), and never quotes the value.
+- A field that is an attribute or the text is one value, not an `Array`, and a struct
+has one field of text at most:
+
+```ayu error an attribute is one value: 'tags' is an Array
+import "std/xml"
+
+struct Item derives Xml {
+  @xml(attr) tags: Array[String]
+}
+```
+
+- **An enum none of whose constructors holds a value** is text, the constructor's name
+(`<size>Small</size>`, or an attribute `size="Small"`), as JSON's `"Small"`. It is
+read without the spaces around it, and another name is an error that lists them:
+`expected Small or Large`.
+- **Any other enum** holds one element, named for the constructor, as XML Schema's
+`choice` and JAXB do: `<shape><Dot/></shape>`, `<shape><Circle>1.5</Circle></shape>`
+for one value, and `<shape><Label><text>a</text><size>3</size></Label></shape>` for
+named values, each an element as a struct's field is. An element that is no
+constructor's is read past, unless the enum says `@xml(strict)`, which also refuses
+a second constructor's element and, in one with named values, an element it does
+not have. None is an error that lists them: `expected an element <Dot>, <Circle> or
+<Label>`.
+- `@xml(name: "...")` before a constructor gives it another name, and `@xml(space:
+"uri")` a namespace. A newtype that derives `Xml` is the value it wraps.
+- A constructor that holds several values without names is an error, as its XML would
+not say which is which:
+
+```ayu error holds 2 values without names
+import "std/xml"
+
+enum Shape derives Xml { Dot, Rect(Float, Float) }
+```
+
+```ayu run
+import "std/xml"
+
+@xml(name: "item")
+struct Item derives Xml {
+  @xml(attr) id: Int
+  name: String
+  tags: Array[String]
+}
+
+pub fn main() with Stdio {
+  print(xml.encode(Item { id: 3, name: "Pen", tags: ["blue", "fine"] }))
+  let back: Result[Item, xml.Error] = xml.decode("<item id=\"4\"><name>Ink</name></item>")
+  match back {
+    Ok(i) => print("${i.id} ${i.name} ${i.tags.len()}")
+    Err(why) => print("not read: ${why}")
+  }
+}
+```
+```output
+<item id="3"><name>Pen</name><tags>blue</tags><tags>fine</tags></item>
+4 Ink 0
+```
+
+Not read, on purpose: DTDs and entities (above), XML 1.1, encodings other
+than UTF-8, XSLT and XML Schema, and XML signatures (XML-DSig).
+
+`examples/xml.ayu` tests each of the above.
 
 ## Types
 

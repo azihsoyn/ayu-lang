@@ -6616,6 +6616,9 @@ front end, so it reports the same errors as `check` and the same findings as `li
   a variable at once, so renaming one keeps the other (`P { left: x }`). A name declared
   inside the compiler (`print`, a standard package's) is not renamed.
 - **Formatting**: the file as `ayu fmt` (§12) would write it, unsaved text included.
+- **Signature help**: inside a call, the signature of the function, the method or the
+  package's function called, with the argument being written marked (a method's `self`
+  is not one).
 
 A file open in the editor is checked as the editor holds it, saved or not, and the other
 files of its program as they are on disk. Changes that come while a check runs are
@@ -12280,7 +12283,7 @@ shows what makes the language different. The features are then deepened afterwar
 11. **Interop stage 2.** Relocatable objects, linking with `wasm-ld`, and `bindgen`.
 12. **Language server.** `ayu lsp` (§12.6).
     - done: diagnostics (of unsaved text too), definitions, references, hover, symbols,
-      completion, rename, formatting; a Claude Code plugin
+      completion, rename, formatting, signature help; a Claude Code plugin
     - remaining: quick fixes, completion of the prelude's functions
 13. **The browser**:
      - done: a JS host for the imports, `ayu build --target web` (§10.4); `ayu build --exe`,

@@ -5,7 +5,7 @@
 std/regex: regular expressions, matched in time linear in the text
 (SPEC §13.6).
 
-```ayu
+```ayu fragment
 import "std/regex"
 
 let date = regex.compile("(?<year>\\d{4})-(?<month>\\d{2})")?
@@ -69,7 +69,7 @@ match, for a replacement made of its groups.
 
 ### Error
 
-```ayu
+```ayu fragment
 pub enum Error derives Eq {
   // The pattern is not written as std/regex reads it: the byte of the
   // pattern where it is not, and why.
@@ -85,7 +85,7 @@ what the pattern or a text matched against it is.
 
 ### Regex
 
-```ayu
+```ayu fragment
 pub opaque struct Regex
 ```
 
@@ -93,7 +93,7 @@ A compiled pattern: `regex.compile(pattern)`.
 
 ### Match
 
-```ayu
+```ayu fragment
 pub struct Match derives Eq, Show {
   start: Int
   end: Int
@@ -105,7 +105,7 @@ Where a match is in the text, in bytes, and what it is.
 
 ### Captures
 
-```ayu
+```ayu fragment
 pub opaque struct Captures
 ```
 
@@ -119,7 +119,7 @@ What a match's groups matched: `c.at(1)`, `c.get("year")`.
 
 ### most_steps
 
-```ayu
+```ayu fragment
 fn regex.most_steps() -> Int
 ```
 
@@ -127,7 +127,7 @@ The most steps a pattern's program may have.
 
 ### compile
 
-```ayu
+```ayu fragment
 fn regex.compile(pattern: String) -> Result[regex.Regex, regex.Error]
 ```
 
@@ -135,7 +135,7 @@ fn regex.compile(pattern: String) -> Result[regex.Regex, regex.Error]
 
 ### Regex.is_match
 
-```ayu
+```ayu fragment
 fn regex.Regex.is_match(self: regex.Regex, s: String) -> Bool
 ```
 
@@ -143,7 +143,7 @@ Whether some of `s` matches.
 
 ### Regex.is_whole
 
-```ayu
+```ayu fragment
 fn regex.Regex.is_whole(self: regex.Regex, s: String) -> Bool
 ```
 
@@ -152,7 +152,7 @@ what someone typed asks (`\d+` is in "abc123", and is not all of it).
 
 ### Regex.find
 
-```ayu
+```ayu fragment
 fn regex.Regex.find(self: regex.Regex, s: String) -> Option[regex.Match]
 ```
 
@@ -160,7 +160,7 @@ The first match in `s`.
 
 ### Regex.find_all
 
-```ayu
+```ayu fragment
 fn regex.Regex.find_all(self: regex.Regex, s: String) -> Array[regex.Match]
 ```
 
@@ -170,7 +170,7 @@ Rust do: `a*` finds "" and "aaa" in "baaa".
 
 ### Regex.captures
 
-```ayu
+```ayu fragment
 fn regex.Regex.captures(self: regex.Regex, s: String) -> Option[regex.Captures]
 ```
 
@@ -178,7 +178,7 @@ The groups of the first match in `s`.
 
 ### Regex.captures_all
 
-```ayu
+```ayu fragment
 fn regex.Regex.captures_all(self: regex.Regex, s: String) -> Array[regex.Captures]
 ```
 
@@ -186,7 +186,7 @@ The groups of each match in `s`, as `find_all` finds them.
 
 ### Regex.replace_all
 
-```ayu
+```ayu fragment
 fn regex.Regex.replace_all(self: regex.Regex, s: String, replacement: String) -> String
 ```
 
@@ -195,7 +195,7 @@ it is a `$`.
 
 ### Regex.replace_all_by
 
-```ayu
+```ayu fragment
 fn regex.Regex.replace_all_by(self: regex.Regex, s: String, f: fn(regex.Captures) -> String with e) -> String with e
 ```
 
@@ -205,7 +205,7 @@ Needs `e`.
 
 ### Regex.split
 
-```ayu
+```ayu fragment
 fn regex.Regex.split(self: regex.Regex, s: String) -> Array[String]
 ```
 
@@ -215,7 +215,7 @@ an empty one kept wherever it is (`,` splits "a,b," into "a", "b" and
 
 ### Regex.groups
 
-```ayu
+```ayu fragment
 fn regex.Regex.groups(self: regex.Regex) -> Int
 ```
 
@@ -223,7 +223,7 @@ How many groups the pattern has, the whole match not counted.
 
 ### Captures.at
 
-```ayu
+```ayu fragment
 fn regex.Captures.at(self: regex.Captures, i: Int) -> Option[String] requires 0 <= i && 2 * i < self.slots.len()
 ```
 
@@ -234,7 +234,7 @@ part in the match (`(a)|b` matching "b").
 
 ### Captures.get
 
-```ayu
+```ayu fragment
 fn regex.Captures.get(self: regex.Captures, name: String) -> Option[String] requires name != "" && self.names.contains(name)
 ```
 
@@ -245,7 +245,7 @@ name the pattern does not have is a mistake, not a `None`.
 
 ### Captures.matched
 
-```ayu
+```ayu fragment
 fn regex.Captures.matched(self: regex.Captures) -> regex.Match
 ```
 

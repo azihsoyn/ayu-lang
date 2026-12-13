@@ -4,7 +4,7 @@
 
 std/xml: reading and writing XML (SPEC §13.6).
 
-```ayu
+```ayu fragment
 import "std/xml"
 
 let feed = xml.parse(text)?                    // the document's element
@@ -34,7 +34,7 @@ what is written there: a document may hold a secret.
 
 ### Error
 
-```ayu
+```ayu fragment
 pub struct Error derives Eq {
   line: Int
   column: Int
@@ -47,7 +47,7 @@ there is no place, as for a value read from a tree), and what is wrong.
 
 ### Name
 
-```ayu
+```ayu fragment
 pub struct Name derives Eq, Show {
   space: String
   local: String
@@ -60,7 +60,7 @@ A name: the URI of its namespace ("" for none) and its local part. An
 
 ### Attr
 
-```ayu
+```ayu fragment
 pub struct Attr derives Eq, Show {
   name: Name
   prefix: String
@@ -73,7 +73,7 @@ and its value, with references replaced.
 
 ### Node
 
-```ayu
+```ayu fragment
 pub enum Node derives Eq, Show {
   Element(Element)
   // Text, with references replaced; a CDATA section is text too, joined to
@@ -89,7 +89,7 @@ What an element holds.
 
 ### Element
 
-```ayu
+```ayu fragment
 pub struct Element derives Eq {
   name: Name
   prefix: String
@@ -104,13 +104,13 @@ what it holds.
 
 ### Path
 
-```ayu
+```ayu fragment
 pub opaque struct Path derives Eq, Show
 ```
 
 A path to elements, in the part of XPath that Python's ElementTree reads:
 
-```ayu
+```text
 item          the elements it holds named `item`, in any namespace
 {uri}item     ... in the namespace `uri`; `{}item` in none, `{uri}*` any name in it
 *             every element it holds
@@ -133,7 +133,7 @@ one after another: `b[@id][1]` is the first `b` with an `id`.
 
 ### Event
 
-```ayu
+```ayu fragment
 pub enum Event derives Eq, Show {
   // An element's start: its name, prefix and attributes. Its `children` are
   // empty: they are the events up to its `End`.
@@ -151,7 +151,7 @@ What a `Reader` gives, in the order it is in the text.
 
 ### Reader
 
-```ayu
+```ayu fragment
 pub opaque struct Reader
 ```
 
@@ -159,7 +159,7 @@ Reads XML a part at a time, as it arrives: from a file, or from a request
 that is larger than is held at once. `feed` gives the events each part
 ends, and `finish` those after the last.
 
-```ayu
+```ayu fragment
 var r = xml.reader()
 let (r2, events) = r.feed(chunk)?
 ```
@@ -171,7 +171,7 @@ Text and CDATA are held only until the next markup, however long.
 
 ### ToXml
 
-```ayu
+```ayu fragment
 pub trait ToXml {
   fn to_xml(self, e: Element) -> Element
 
@@ -185,7 +185,7 @@ A value written as XML: what it adds to the element it is, its
 attributes and what it holds. `derives Xml` (or `ToXml`) writes it for a
 struct, as each field says (SPEC §13.6):
 
-```ayu
+```ayu fragment
 @xml(name: "item")
 struct Item derives Xml {
   @xml(attr) id: Int        // an attribute
@@ -199,7 +199,7 @@ let text = xml.encode(item)
 
 ### FromXml
 
-```ayu
+```ayu fragment
 pub trait FromXml {
   fn from_xml(e: Element) -> Result[Self, Error]
 }
@@ -226,7 +226,7 @@ not have is read past, unless the type says `@xml(strict)`.
 
 ### element
 
-```ayu
+```ayu fragment
 fn xml.element(local: String) -> xml.Element
 ```
 
@@ -234,7 +234,7 @@ An element of this local name, in no namespace, empty.
 
 ### element_in
 
-```ayu
+```ayu fragment
 fn xml.element_in(space: String, prefix: String, local: String) -> xml.Element
 ```
 
@@ -243,7 +243,7 @@ default namespace). `write` declares the prefix where it is not already.
 
 ### Element.attr
 
-```ayu
+```ayu fragment
 fn xml.Element.attr(self: xml.Element, local: String) -> Option[String]
 ```
 
@@ -252,7 +252,7 @@ attributes written without a prefix.
 
 ### Element.attr_in
 
-```ayu
+```ayu fragment
 fn xml.Element.attr_in(self: xml.Element, space: String, local: String) -> Option[String]
 ```
 
@@ -260,7 +260,7 @@ The value of the attribute of this namespace and local name.
 
 ### Element.with_attr
 
-```ayu
+```ayu fragment
 fn xml.Element.with_attr(self: xml.Element, local: String, value: String) -> xml.Element
 ```
 
@@ -269,7 +269,7 @@ The element with the attribute `local` (in no namespace) set to
 
 ### Element.with_child
 
-```ayu
+```ayu fragment
 fn xml.Element.with_child(self: xml.Element, child: xml.Element) -> xml.Element
 ```
 
@@ -277,7 +277,7 @@ The element with `child` after what it holds.
 
 ### Element.with_text
 
-```ayu
+```ayu fragment
 fn xml.Element.with_text(self: xml.Element, text: String) -> xml.Element
 ```
 
@@ -285,7 +285,7 @@ The element with `text` after what it holds.
 
 ### Element.elements
 
-```ayu
+```ayu fragment
 fn xml.Element.elements(self: xml.Element) -> Array[xml.Element]
 ```
 
@@ -293,7 +293,7 @@ The elements it holds, in order.
 
 ### Element.find
 
-```ayu
+```ayu fragment
 fn xml.Element.find(self: xml.Element, local: String) -> Option[xml.Element]
 ```
 
@@ -302,7 +302,7 @@ The first element it holds of this local name, in any namespace.
 
 ### Element.find_all
 
-```ayu
+```ayu fragment
 fn xml.Element.find_all(self: xml.Element, local: String) -> Array[xml.Element]
 ```
 
@@ -310,7 +310,7 @@ The elements it holds of this local name, in any namespace.
 
 ### Element.find_in
 
-```ayu
+```ayu fragment
 fn xml.Element.find_in(self: xml.Element, space: String, local: String) -> Option[xml.Element]
 ```
 
@@ -318,7 +318,7 @@ The first element it holds of this namespace and local name.
 
 ### Element.find_all_in
 
-```ayu
+```ayu fragment
 fn xml.Element.find_all_in(self: xml.Element, space: String, local: String) -> Array[xml.Element]
 ```
 
@@ -326,7 +326,7 @@ The elements it holds of this namespace and local name.
 
 ### Element.text
 
-```ayu
+```ayu fragment
 fn xml.Element.text(self: xml.Element) -> String
 ```
 
@@ -335,7 +335,7 @@ is "a b". Comments and instructions are not text.
 
 ### Element.query
 
-```ayu
+```ayu fragment
 fn xml.Element.query(self: xml.Element, path: xml.Path) -> Array[xml.Element]
 ```
 
@@ -344,7 +344,7 @@ they are written, each once.
 
 ### Element.query_first
 
-```ayu
+```ayu fragment
 fn xml.Element.query_first(self: xml.Element, path: xml.Path) -> Option[xml.Element]
 ```
 
@@ -352,21 +352,21 @@ The first element `path` leads to from this one, if any.
 
 ### path
 
-```ayu
+```ayu fragment
 fn xml.path(text: String) -> Result[xml.Path, xml.Error]
 ```
 
 Reads a path (above). An error says where in the path it is wrong: line
 1, and the column.
 
-```ayu
+```ayu fragment
 let p = xml.path(".//item[@id='3']")?
 let found = feed.query(p)
 ```
 
 ### parse
 
-```ayu
+```ayu fragment
 fn xml.parse(source: String) -> Result[xml.Element, xml.Error]
 ```
 
@@ -376,7 +376,7 @@ checked and not kept.
 
 ### events
 
-```ayu
+```ayu fragment
 fn xml.events(source: String) -> Result[Array[xml.Event], xml.Error]
 ```
 
@@ -385,7 +385,7 @@ start and end, and the text, comments and instructions between.
 
 ### reader
 
-```ayu
+```ayu fragment
 fn xml.reader() -> xml.Reader
 ```
 
@@ -393,7 +393,7 @@ A reader, with markup of 1 MiB at most.
 
 ### Reader.max_markup_bytes
 
-```ayu
+```ayu fragment
 fn xml.Reader.max_markup_bytes(self: xml.Reader, n: Int) -> xml.Reader requires n > 0
 ```
 
@@ -404,7 +404,7 @@ bytes.
 
 ### Reader.feed
 
-```ayu
+```ayu fragment
 fn xml.Reader.feed(self: xml.Reader, chunk: Bytes) -> Result[(xml.Reader, Array[xml.Event]), xml.Error]
 ```
 
@@ -413,7 +413,7 @@ end anywhere: in a tag, in a reference, in a character.
 
 ### Reader.finish
 
-```ayu
+```ayu fragment
 fn xml.Reader.finish(self: xml.Reader) -> Result[Array[xml.Event], xml.Error]
 ```
 
@@ -422,7 +422,7 @@ element does is an error.
 
 ### write
 
-```ayu
+```ayu fragment
 fn xml.write(e: xml.Element) -> String
 ```
 
@@ -432,7 +432,7 @@ in a namespace written without a prefix is given one (`ns1`, ...).
 
 ### document
 
-```ayu
+```ayu fragment
 fn xml.document(e: xml.Element) -> String
 ```
 
@@ -440,7 +440,7 @@ The element as an XML document: a declaration, it, and a line end.
 
 ### to_element
 
-```ayu
+```ayu fragment
 fn xml.to_element[T: xml.ToXml](x: T) -> xml.Element
 ```
 
@@ -448,7 +448,7 @@ A value as an element: of its type's name (`xml_name`).
 
 ### from_element
 
-```ayu
+```ayu fragment
 fn xml.from_element[T: xml.FromXml](e: xml.Element) -> Result[T, xml.Error]
 ```
 
@@ -456,7 +456,7 @@ A value from an element, whatever the element's name.
 
 ### encode
 
-```ayu
+```ayu fragment
 fn xml.encode[T: xml.ToXml](x: T) -> String
 ```
 
@@ -464,7 +464,7 @@ A value as XML text: `write(to_element(x))`.
 
 ### decode
 
-```ayu
+```ayu fragment
 fn xml.decode[T: xml.FromXml](text: String) -> Result[T, xml.Error]
 ```
 
@@ -474,7 +474,7 @@ missing, a number that is not one) says where by the elements' names.
 
 ### child_value
 
-```ayu
+```ayu fragment
 fn xml.child_value[T: xml.FromXml](e: xml.Element, space: String, local: String) -> Result[T, xml.Error]
 ```
 
@@ -482,7 +482,7 @@ The element `e` holds of this name, read as a `T`: an error if there is none.
 
 ### maybe_child_value
 
-```ayu
+```ayu fragment
 fn xml.maybe_child_value[T: xml.FromXml](e: xml.Element, space: String, local: String) -> Result[Option[T], xml.Error]
 ```
 
@@ -490,7 +490,7 @@ The element `e` holds of this name, read as a `T`, or `None` if there is none.
 
 ### child_values
 
-```ayu
+```ayu fragment
 fn xml.child_values[T: xml.FromXml](e: xml.Element, space: String, local: String) -> Result[Array[T], xml.Error]
 ```
 
@@ -498,7 +498,7 @@ Each element `e` holds of this name, read as a `T`, in order.
 
 ### attr_value
 
-```ayu
+```ayu fragment
 fn xml.attr_value[T: xml.FromXml](e: xml.Element, space: String, local: String) -> Result[T, xml.Error]
 ```
 
@@ -507,7 +507,7 @@ an error if there is none.
 
 ### maybe_attr_value
 
-```ayu
+```ayu fragment
 fn xml.maybe_attr_value[T: xml.FromXml](e: xml.Element, space: String, local: String) -> Result[Option[T], xml.Error]
 ```
 
@@ -515,7 +515,7 @@ The attribute of this name read as a `T`, or `None` if there is none.
 
 ### text_value
 
-```ayu
+```ayu fragment
 fn xml.text_value[T: xml.FromXml](e: xml.Element) -> Result[T, xml.Error]
 ```
 
@@ -523,7 +523,7 @@ The text `e` holds itself, read as a `T`.
 
 ### with_child_value
 
-```ayu
+```ayu fragment
 fn xml.with_child_value[T: xml.ToXml](e: xml.Element, space: String, local: String, x: T) -> xml.Element
 ```
 
@@ -532,7 +532,7 @@ An element in no namespace is in the namespace of `e`.
 
 ### with_maybe_child_value
 
-```ayu
+```ayu fragment
 fn xml.with_maybe_child_value[T: xml.ToXml](e: xml.Element, space: String, local: String, x: Option[T]) -> xml.Element
 ```
 
@@ -540,7 +540,7 @@ fn xml.with_maybe_child_value[T: xml.ToXml](e: xml.Element, space: String, local
 
 ### with_child_values
 
-```ayu
+```ayu fragment
 fn xml.with_child_values[T: xml.ToXml](e: xml.Element, space: String, local: String, xs: Array[T]) -> xml.Element
 ```
 
@@ -548,7 +548,7 @@ fn xml.with_child_values[T: xml.ToXml](e: xml.Element, space: String, local: Str
 
 ### new_child
 
-```ayu
+```ayu fragment
 fn xml.new_child(e: xml.Element, space: String, local: String) -> xml.Element
 ```
 
@@ -557,7 +557,7 @@ the namespace of `e`, with its prefix.
 
 ### with_attr_value
 
-```ayu
+```ayu fragment
 fn xml.with_attr_value[T: xml.ToXml](e: xml.Element, space: String, local: String, x: T) -> xml.Element
 ```
 
@@ -565,7 +565,7 @@ fn xml.with_attr_value[T: xml.ToXml](e: xml.Element, space: String, local: Strin
 
 ### with_text_value
 
-```ayu
+```ayu fragment
 fn xml.with_text_value[T: xml.ToXml](e: xml.Element, x: T) -> xml.Element
 ```
 
@@ -573,7 +573,7 @@ fn xml.with_text_value[T: xml.ToXml](e: xml.Element, x: T) -> xml.Element
 
 ### only_known
 
-```ayu
+```ayu fragment
 fn xml.only_known(e: xml.Element, attrs: Array[xml.Name], children: Array[xml.Name]) -> Result[(), xml.Error]
 ```
 
@@ -582,7 +582,7 @@ declaration) or holds an element that is not one of these names.
 
 ### text_choice
 
-```ayu
+```ayu fragment
 fn xml.text_choice(e: xml.Element, names: Array[String]) -> Result[Int, xml.Error]
 ```
 
@@ -591,7 +591,7 @@ the text `e` holds is, without the spaces around it.
 
 ### choice
 
-```ayu
+```ayu fragment
 fn xml.choice(e: xml.Element, names: Array[xml.Name], strict: Bool) -> Result[(Int, xml.Element), xml.Error]
 ```
 
@@ -601,7 +601,7 @@ constructor's, is an error; without, they are read past.
 
 ### within
 
-```ayu
+```ayu fragment
 fn xml.within[T](c: xml.Element, read: fn() -> Result[T, xml.Error]) -> Result[T, xml.Error]
 ```
 

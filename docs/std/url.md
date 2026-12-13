@@ -4,7 +4,7 @@
 
 std/url: a URL made from parts, and read into them (RFC 3986; SPEC §13.6).
 
-```ayu
+```ayu fragment
 import "std/url"
 
 let u = url.from(t"${base}/users/${id}/posts?tag=${tag}&limit=${n}")?
@@ -36,7 +36,7 @@ hold a token.
 
 ### Error
 
-```ayu
+```ayu fragment
 pub struct Error derives Eq {
   message: String
 }
@@ -46,7 +46,7 @@ Why text is not a URL, or a template does not make one.
 
 ### Url
 
-```ayu
+```ayu fragment
 pub opaque struct Url derives Eq
 ```
 
@@ -54,7 +54,7 @@ A URL: `scheme://host[:port][/path][?query][#fragment]`.
 
 ### Draft
 
-```ayu
+```ayu fragment
 pub opaque struct Draft
 ```
 
@@ -62,7 +62,7 @@ A URL as a template writes it, before it is checked: `url.from` takes one.
 
 ### Part
 
-```ayu
+```ayu fragment
 pub opaque struct Part
 ```
 
@@ -81,7 +81,7 @@ What a `${...}` of a URL holds.
 
 ### Url.text
 
-```ayu
+```ayu fragment
 fn url.Url.text(self: url.Url) -> String
 ```
 
@@ -89,7 +89,7 @@ The URL as text.
 
 ### Url.scheme
 
-```ayu
+```ayu fragment
 fn url.Url.scheme(self: url.Url) -> String
 ```
 
@@ -97,7 +97,7 @@ fn url.Url.scheme(self: url.Url) -> String
 
 ### Url.host
 
-```ayu
+```ayu fragment
 fn url.Url.host(self: url.Url) -> String
 ```
 
@@ -105,7 +105,7 @@ fn url.Url.host(self: url.Url) -> String
 
 ### Url.port
 
-```ayu
+```ayu fragment
 fn url.Url.port(self: url.Url) -> Option[Int]
 ```
 
@@ -113,7 +113,7 @@ The port, if the URL writes one.
 
 ### Url.path
 
-```ayu
+```ayu fragment
 fn url.Url.path(self: url.Url) -> String
 ```
 
@@ -121,7 +121,7 @@ fn url.Url.path(self: url.Url) -> String
 
 ### Url.query
 
-```ayu
+```ayu fragment
 fn url.Url.query(self: url.Url) -> String
 ```
 
@@ -129,7 +129,7 @@ fn url.Url.query(self: url.Url) -> String
 
 ### Url.origin
 
-```ayu
+```ayu fragment
 fn url.Url.origin(self: url.Url) -> String
 ```
 
@@ -138,7 +138,7 @@ for there.
 
 ### Url.same_origin
 
-```ayu
+```ayu fragment
 fn url.Url.same_origin(self: url.Url, other: url.Url) -> Bool
 ```
 
@@ -146,7 +146,7 @@ Whether `other` goes to the same scheme, host and port.
 
 ### Url.query_value
 
-```ayu
+```ayu fragment
 fn url.Url.query_value(self: url.Url, name: String) -> Option[String]
 ```
 
@@ -155,7 +155,7 @@ if the name is not there.
 
 ### Url.with_query
 
-```ayu
+```ayu fragment
 fn url.Url.with_query(self: url.Url, name: String, value: String) -> url.Url
 ```
 
@@ -163,7 +163,7 @@ The URL with `name=value` after what its query has.
 
 ### from
 
-```ayu
+```ayu fragment
 fn url.from(draft: url.Draft) -> Result[url.Url, url.Error]
 ```
 
@@ -176,7 +176,7 @@ query or a fragment; or if what is written is not a URL (`parse`).
 
 ### encode
 
-```ayu
+```ayu fragment
 fn url.encode(text: String) -> String
 ```
 
@@ -185,7 +185,7 @@ written as `%XX`: one segment of a path, or one name or value of a query.
 
 ### decode
 
-```ayu
+```ayu fragment
 fn url.decode(text: String, plus: Bool) -> Option[String]
 ```
 
@@ -195,7 +195,7 @@ are not UTF-8.
 
 ### parse
 
-```ayu
+```ayu fragment
 fn url.parse(text: String) -> Result[url.Url, url.Error]
 ```
 

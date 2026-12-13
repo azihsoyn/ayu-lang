@@ -4,7 +4,7 @@
 
 std/json: reading and writing JSON (SPEC §13.6).
 
-```ayu
+```ayu fragment
 import "std/json"
 
 let text = json.write(todos)                   // any value whose type has ToJson
@@ -15,7 +15,7 @@ A type is written by implementing `ToJson`, what it is as a JSON value,
 and read by implementing `FromJson`, how it is read from one. `derives
 Json` writes both from the type's fields; by hand they are:
 
-```ayu
+```ayu fragment
 struct Todo { id: Int, text: String, done: Bool }
 
 impl json.ToJson for Todo {
@@ -46,7 +46,7 @@ is an `Int`, and any other a `Float`. A `Float` reads both.
 
 ### Value
 
-```ayu
+```ayu fragment
 pub enum Value derives Eq {
   Null
   Bool(Bool)
@@ -62,7 +62,7 @@ A JSON value. An object keeps its fields in the order they were written.
 
 ### Error
 
-```ayu
+```ayu fragment
 pub struct Error derives Eq {
   path: String
   message: String
@@ -77,7 +77,7 @@ Why text or a value could not be read. `path` says where in the value
 
 ### ToJson
 
-```ayu
+```ayu fragment
 pub trait ToJson {
   fn to_json(self) -> Value
 
@@ -100,7 +100,7 @@ through `json.write` and `json.value`.
 
 ### FromJson
 
-```ayu
+```ayu fragment
 pub trait FromJson {
   fn from_json(v: Value) -> Result[Self, Error]
 
@@ -140,7 +140,7 @@ both; `derives ToJson` and `derives FromJson` are each.
 
 ### Got
 
-```ayu
+```ayu fragment
 pub struct Got[T] {
   value: T
   next: Int
@@ -151,7 +151,7 @@ What `read_json` read, and the index after it.
 
 ### Shape
 
-```ayu
+```ayu fragment
 pub enum Shape {
   // One value, or what the type does not say.
   Plain
@@ -185,7 +185,7 @@ What the JSON of a type is made of, as far as its type says.
 
 ### UnixSeconds
 
-```ayu
+```ayu fragment
 pub newtype UnixSeconds = Time derives Eq, Ord, Hash, Show
 ```
 
@@ -196,7 +196,7 @@ written is rounded down to the second.
 
 ### UnixMillis
 
-```ayu
+```ayu fragment
 pub newtype UnixMillis = Time derives Eq, Ord, Hash, Show
 ```
 
@@ -262,7 +262,7 @@ rounded down to the millisecond.
 
 ### write
 
-```ayu
+```ayu fragment
 fn json.write[T: json.ToJson](x: T) -> String
 ```
 
@@ -270,7 +270,7 @@ fn json.write[T: json.ToJson](x: T) -> String
 
 ### write_bytes
 
-```ayu
+```ayu fragment
 fn json.write_bytes[T: json.ToJson](x: T) -> Bytes
 ```
 
@@ -278,7 +278,7 @@ As `write`, as bytes, to send or to store.
 
 ### pretty
 
-```ayu
+```ayu fragment
 fn json.pretty[T: json.ToJson](x: T) -> String
 ```
 
@@ -286,7 +286,7 @@ fn json.pretty[T: json.ToJson](x: T) -> String
 
 ### open_write
 
-```ayu
+```ayu fragment
 fn json.open_write(out: Bytes) -> Bytes
 ```
 
@@ -296,7 +296,7 @@ as `emit` writes an `Object`. Public for it, not for programs.
 
 ### put_field
 
-```ayu
+```ayu fragment
 fn json.put_field[T: json.ToJson](out: Bytes, key: String, x: T, depth: Int) -> Bytes
 ```
 
@@ -304,7 +304,7 @@ A field of the object `open_write` began, and its key.
 
 ### put_unless_null
 
-```ayu
+```ayu fragment
 fn json.put_unless_null(out: Bytes, key: String, v: json.Value, depth: Int) -> Bytes
 ```
 
@@ -312,7 +312,7 @@ A field left out when it is null.
 
 ### close_write
 
-```ayu
+```ayu fragment
 fn json.close_write(out: Bytes, depth: Int) -> Bytes
 ```
 
@@ -320,7 +320,7 @@ The end of the object `open_write` began.
 
 ### parse
 
-```ayu
+```ayu fragment
 fn json.parse(source: String) -> Result[json.Value, json.Error]
 ```
 
@@ -328,7 +328,7 @@ Reads JSON text as a `Value`. The whole text must be one value.
 
 ### parse_bytes
 
-```ayu
+```ayu fragment
 fn json.parse_bytes(b: Bytes) -> Result[json.Value, json.Error]
 ```
 
@@ -337,7 +337,7 @@ network. Bytes that are not UTF-8 are an error.
 
 ### unread
 
-```ayu
+```ayu fragment
 fn json.unread[S, T](get: fn(S) -> T) -> Option[T]
 ```
 
@@ -345,7 +345,7 @@ A field not read yet, of the type `get` gives.
 
 ### open_object
 
-```ayu
+```ayu fragment
 fn json.open_object(b: Bytes, at: Int, depth: Int) -> Option[Int]
 ```
 
@@ -353,7 +353,7 @@ The index after the `{` of an object at `at`, and its spaces.
 
 ### empty_object
 
-```ayu
+```ayu fragment
 fn json.empty_object(b: Bytes, i: Int) -> Bool
 ```
 
@@ -361,7 +361,7 @@ Whether the object ends at `i`, at once after its `{`.
 
 ### field_name
 
-```ayu
+```ayu fragment
 fn json.field_name(b: Bytes, i: Int) -> Option[json.Got[String]]
 ```
 
@@ -369,7 +369,7 @@ A field's name at `i`, and the index of its value.
 
 ### field_value
 
-```ayu
+```ayu fragment
 fn json.field_value[T: json.FromJson](now: Option[T], b: Bytes, i: Int, depth: Int) -> Option[json.Got[T]]
 ```
 
@@ -378,7 +378,7 @@ before (a name twice) or cannot be.
 
 ### other_field
 
-```ayu
+```ayu fragment
 fn json.other_field(others: Array[String], name: String, b: Bytes, i: Int, depth: Int) -> Option[Int]
 ```
 
@@ -387,7 +387,7 @@ index after it. `None` if the name was among `others` (twice).
 
 ### after_field
 
-```ayu
+```ayu fragment
 fn json.after_field(b: Bytes, i: Int) -> Option[Int]
 ```
 
@@ -396,7 +396,7 @@ the object ends, minus the index after its `}` and one.
 
 ### none_if_unread
 
-```ayu
+```ayu fragment
 fn json.none_if_unread[T](x: Option[Option[T]]) -> Option[T]
 ```
 
@@ -404,7 +404,7 @@ A field of an `Option` type that was not there: `None`.
 
 ### bare
 
-```ayu
+```ayu fragment
 fn json.bare(shape: json.Shape) -> json.Shape
 ```
 
@@ -413,7 +413,7 @@ is made of.
 
 ### shape_of
 
-```ayu
+```ayu fragment
 fn json.shape_of[T: json.FromJson](witness: fn(T)) -> json.Shape
 ```
 
@@ -422,7 +422,7 @@ is not called; its parameter says which type is meant.
 
 ### field_shape
 
-```ayu
+```ayu fragment
 fn json.field_shape[S, T: json.FromJson](get: fn(S) -> T) -> json.Shape
 ```
 
@@ -431,7 +431,7 @@ the type of a field so, `json.field_shape(fn(x: Todo) { x.id })`.
 
 ### held_shape
 
-```ayu
+```ayu fragment
 fn json.held_shape[S, T: json.FromJson](get: fn(S) -> Option[T]) -> json.Shape
 ```
 
@@ -441,7 +441,7 @@ what an enum's variant holds so, `json.held_shape(fn(x: Shape) { match x
 
 ### read
 
-```ayu
+```ayu fragment
 fn json.read[T: json.FromJson](source: String) -> Result[T, json.Error]
 ```
 
@@ -449,7 +449,7 @@ Reads text as a `T`: `let todos: Array[Todo] = json.read(text)?`.
 
 ### read_partial
 
-```ayu
+```ayu fragment
 fn json.read_partial[T: json.FromJson](source: String) -> Option[T]
 ```
 
@@ -465,7 +465,7 @@ more comes. When the text is all there, `read` says whether it is a `T`.
 
 ### read_bytes
 
-```ayu
+```ayu fragment
 fn json.read_bytes[T: json.FromJson](b: Bytes) -> Result[T, json.Error]
 ```
 
@@ -473,7 +473,7 @@ As `read`, for text that is still bytes.
 
 ### error
 
-```ayu
+```ayu fragment
 fn json.error[T](message: String) -> Result[T, json.Error]
 ```
 
@@ -483,7 +483,7 @@ start")`. Where the value is, `field` and the readers of lists and maps add.
 
 ### other_name
 
-```ayu
+```ayu fragment
 fn json.other_name[T](names: String, *, name: String) -> Result[T, json.Error]
 ```
 
@@ -493,7 +493,7 @@ kept apart, as a value that does not fit is.
 
 ### inside
 
-```ayu
+```ayu fragment
 fn json.inside[T](name: String, r: Result[T, json.Error]) -> Result[T, json.Error]
 ```
 
@@ -503,7 +503,7 @@ where an error is: for a field that is read in steps, as
 
 ### value
 
-```ayu
+```ayu fragment
 fn json.value[T: json.ToJson](x: T) -> json.Value
 ```
 
@@ -511,7 +511,7 @@ fn json.value[T: json.ToJson](x: T) -> json.Value
 
 ### omit_nulls
 
-```ayu
+```ayu fragment
 fn json.omit_nulls(fields: Array[(String, json.Value)], names: Array[String]) -> Array[(String, json.Value)]
 ```
 
@@ -520,7 +520,7 @@ type that leaves a `None` out (`@json(omit_none)`) writes.
 
 ### from
 
-```ayu
+```ayu fragment
 fn json.from[T: json.FromJson](v: json.Value) -> Result[T, json.Error]
 ```
 
@@ -528,7 +528,7 @@ Reads a JSON value as a `T`.
 
 ### Value.get
 
-```ayu
+```ayu fragment
 fn json.Value.get(self: json.Value, name: String) -> Option[json.Value]
 ```
 
@@ -536,7 +536,7 @@ The field `name` of an object, if it has one.
 
 ### Value.item
 
-```ayu
+```ayu fragment
 fn json.Value.item(self: json.Value, i: Int) -> Option[json.Value]
 ```
 
@@ -544,7 +544,7 @@ The item at `i` of an array, if it has one.
 
 ### Value.field
 
-```ayu
+```ayu fragment
 fn json.Value.field[T: json.FromJson](self: json.Value, name: String) -> Result[T, json.Error]
 ```
 
@@ -552,7 +552,7 @@ The field `name` of an object, read as a `T`. A missing field is an error.
 
 ### Value.maybe
 
-```ayu
+```ayu fragment
 fn json.Value.maybe[T: json.FromJson](self: json.Value, name: String) -> Result[Option[T], json.Error]
 ```
 
@@ -560,7 +560,7 @@ As `field`, for a field that may be missing or null: `None`.
 
 ### Value.nth
 
-```ayu
+```ayu fragment
 fn json.Value.nth[T: json.FromJson](self: json.Value, i: Int) -> Result[T, json.Error]
 ```
 
@@ -568,7 +568,7 @@ The item at `i` of an array, read as a `T`. A missing item is an error.
 
 ### Value.tuple
 
-```ayu
+```ayu fragment
 fn json.Value.tuple(self: json.Value, n: Int) -> Result[json.Value, json.Error]
 ```
 
@@ -577,7 +577,7 @@ item by item with `nth` is checked for its length first.
 
 ### Value.only
 
-```ayu
+```ayu fragment
 fn json.Value.only(self: json.Value, names: Array[String], *, of: String) -> Result[json.Value, json.Error]
 ```
 
@@ -587,7 +587,7 @@ it reads its own. `of` is the type's name, for the error.
 
 ### from_texts
 
-```ayu
+```ayu fragment
 fn json.from_texts[T: json.FromJson](names: Array[(String, Array[String])]) -> Result[T, json.Error]
 ```
 
@@ -603,7 +603,7 @@ of one; several are a list. A type that is not an object's (`()`, or an
 
 ### from_texts_split
 
-```ayu
+```ayu fragment
 fn json.from_texts_split[T: json.FromJson](names: Array[(String, Array[String])], *, separator: String) -> Result[T, json.Error]
 ```
 
@@ -615,7 +615,7 @@ name, so `std/config` reads it so.)
 
 ### from_texts_placed
 
-```ayu
+```ayu fragment
 fn json.from_texts_placed[T: json.FromJson](names: Array[(Array[String], Array[String])], objects: Array[Array[String]], separator: String) -> Result[T, json.Error]
 ```
 
@@ -627,7 +627,7 @@ place's, as in JSON.
 
 ### from_texts_over
 
-```ayu
+```ayu fragment
 fn json.from_texts_over[T: json.FromJson](base: json.Value, names: Array[(Array[String], Array[String])], objects: Array[Array[String]], separator: String) -> Result[T, json.Error]
 ```
 
@@ -638,7 +638,7 @@ read so (`std/config`).
 
 ### path_field
 
-```ayu
+```ayu fragment
 fn json.path_field(path: String, name: String) -> String
 ```
 
@@ -648,7 +648,7 @@ is with it.
 
 ### path_item
 
-```ayu
+```ayu fragment
 fn json.path_item(path: String, index: Int) -> String
 ```
 

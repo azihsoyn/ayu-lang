@@ -4,7 +4,7 @@
 
 std/http: an HTTP/1.1 server, and a client (SPEC §13.6).
 
-```ayu
+```ayu fragment
 import "std/http"
 
 fn app(req: http.Request) -> http.Response {
@@ -38,7 +38,7 @@ A `Client` calls another server, with `Net` alone: `http.fetch(url)`, or
 
 ### Request
 
-```ayu
+```ayu fragment
 pub struct Request {
   method: String
   path: String
@@ -62,7 +62,7 @@ A request. `path` is as it was sent, without the query: `/todos/3`.
 
 ### Response
 
-```ayu
+```ayu fragment
 pub struct Response {
   status: Int
   headers: Array[(String, String)]
@@ -80,7 +80,7 @@ last one of a connection.
 
 ### Route
 
-```ayu
+```ayu fragment
 pub struct Route {
   // The pattern that matched, or "" if none did.
   pattern: String
@@ -95,7 +95,7 @@ Which of a list of patterns a request matched: see `Request.route`.
 
 ### SameSite
 
-```ayu
+```ayu fragment
 pub enum SameSite derives Eq, Show {
   // With requests this site makes, and when a link on another site is
   // followed here; not with what another site's page sends by itself (a
@@ -113,7 +113,7 @@ Where a cookie is sent from (`SameSite`).
 
 ### Cookie
 
-```ayu
+```ayu fragment
 pub opaque struct Cookie
 ```
 
@@ -121,14 +121,14 @@ A cookie to set. It has no `Show`: its value is often what signs a user in.
 
 ### Endpoint
 
-```ayu
+```ayu fragment
 pub opaque struct Endpoint[Req, Res]
 ```
 
 An endpoint: a method and a path, with the type of what is sent to it and
 of what comes back. It is a value that the server and what calls it share:
 
-```ayu
+```ayu fragment
 pub fn add_todo() -> http.Endpoint[http.Body[NewTodo], Todo] = http.post("/todos")
 ```
 
@@ -136,7 +136,7 @@ pub fn add_todo() -> http.Endpoint[http.Body[NewTodo], Todo] = http.post("/todos
 `:name` parts, `http.Query[T]` the query, `http.Body[T]` the body as JSON,
 and `()` nothing. A tuple of them is each of them:
 
-```ayu
+```ayu fragment
 pub fn rename_todo() -> http.Endpoint[(http.Path[TodoAt], http.Body[NewTodo]), Todo] =
   http.put("/todos/:id")
 ```
@@ -144,13 +144,13 @@ pub fn rename_todo() -> http.Endpoint[(http.Path[TodoAt], http.Body[NewTodo]), T
 Each has one constructor, of its name, so a handler's parameter takes out
 what was read:
 
-```ayu
+```ayu fragment
 fn one(http.Path(at): http.Path[TodoAt]) -> Result[Todo, http.Error] = find(at.id)
 ```
 
 ### Path
 
-```ayu
+```ayu fragment
 pub enum Path[T] {
   Path(T)
 }
@@ -162,7 +162,7 @@ part is read as what its field takes, as a query's value is.
 
 ### Query
 
-```ayu
+```ayu fragment
 pub enum Query[T] {
   Query(T)
 }
@@ -172,7 +172,7 @@ The query, each name a field of `T`: as `Request.query_as` reads it.
 
 ### Body
 
-```ayu
+```ayu fragment
 pub enum Body[T] {
   Body(T)
 }
@@ -182,7 +182,7 @@ The body, read as JSON. No body at all is `null`, which an `Option` reads.
 
 ### Sent
 
-```ayu
+```ayu fragment
 pub trait Sent {
   fn read(req: Request, at: Route) -> Result[Self, Error]
 }
@@ -194,7 +194,7 @@ that is read from a header, say.
 
 ### Call
 
-```ayu
+```ayu fragment
 pub struct Call derives Eq {
   method: String
   url: String
@@ -209,7 +209,7 @@ never its query or body, which may hold what is not for a log.
 
 ### Asked
 
-```ayu
+```ayu fragment
 pub trait Asked {
   fn ask(self, call: Call) -> Call
 }
@@ -220,7 +220,7 @@ which puts into a request what `Sent` reads out of it.
 
 ### Error
 
-```ayu
+```ayu fragment
 pub struct Error derives Eq, Show {
   status: Int
   message: String
@@ -233,14 +233,14 @@ It is sent as RFC 9457 has it: `{"title": "Not Found", "status": 404,
 
 ### Router
 
-```ayu
+```ayu fragment
 pub opaque struct Router
 ```
 
 A request on its way through the endpoints of a server: each `handle`
 answers it if it is that endpoint's, and `response` is the answer.
 
-```ayu
+```ayu fragment
 fn app(req: http.Request) -> http.Response with Fs =
   http.router(req)
     .handle(api.list_todos(), list)
@@ -252,7 +252,7 @@ The capabilities of `app` are those of the handlers, and no more.
 
 ### Cors
 
-```ayu
+```ayu fragment
 pub opaque struct Cors
 ```
 
@@ -260,7 +260,7 @@ Which origins may read, and what they may send.
 
 ### Routes
 
-```ayu
+```ayu fragment
 pub opaque struct Routes[e]
 ```
 
@@ -269,14 +269,14 @@ thing more.
 
 ### Server
 
-```ayu
+```ayu fragment
 pub opaque struct Server
 ```
 
 How a server is set up: what it listens on, and when it stops. Each method
 gives the server with one thing changed, and `run` starts it:
 
-```ayu
+```ayu fragment
 http.server().on("0.0.0.0", port: 8080).run(app)
 ```
 
@@ -284,7 +284,7 @@ What is not said is the careful choice: only this machine reaches it.
 
 ### Incoming
 
-```ayu
+```ayu fragment
 pub opaque linear struct Incoming
 ```
 
@@ -295,7 +295,7 @@ keeps it for after the response.
 
 ### Outgoing
 
-```ayu
+```ayu fragment
 pub opaque linear struct Outgoing
 ```
 
@@ -305,7 +305,7 @@ sending a response in pieces (`stream`) or whole (`send`).
 
 ### Piece
 
-```ayu
+```ayu fragment
 pub enum Piece[S] {
   // These bytes, and the state to go on with.
   More(Bytes, S)
@@ -322,7 +322,7 @@ What the function of a response in pieces says next.
 
 ### BodyError
 
-```ayu
+```ayu fragment
 pub enum BodyError derives Eq {
   // It is larger than the `limit`.
   BodyTooLarge
@@ -337,7 +337,7 @@ Why a body was not read to its end.
 
 ### Events
 
-```ayu
+```ayu fragment
 pub opaque struct Events[Req, Ev]
 ```
 
@@ -346,7 +346,7 @@ connection lasts: server-sent events (`text/event-stream`), as a page
 listens to them with `html.events` (SPEC §10.6, "Events from the
 server"). Like an `Endpoint`, a value the server and the page share:
 
-```ayu
+```ayu fragment
 pub fn changes() -> http.Events[(), Change] = http.events("/todos/changes")
 ```
 
@@ -356,7 +356,7 @@ be sent. Each event is an `Ev`, sent as JSON.
 
 ### Pushed
 
-```ayu
+```ayu fragment
 pub enum Pushed[Ev, S] {
   // Send this event, and go on with the state.
   Push(Ev, S)
@@ -373,7 +373,7 @@ What the function of an event stream says next.
 
 ### Part
 
-```ayu
+```ayu fragment
 pub enum Part derives Eq, Show {
   // A field's name and its text.
   Field(String, String)
@@ -389,7 +389,7 @@ text whole, a file in pieces between its start and its end.
 
 ### FileStart
 
-```ayu
+```ayu fragment
 pub struct FileStart derives Eq, Show {
   field: String
   // Without its directories (`../../etc/passwd` is `passwd`), without
@@ -407,7 +407,7 @@ sent, and the type that the sender said it is.
 
 ### File
 
-```ayu
+```ayu fragment
 pub struct File derives Eq {
   // As `FileStart.file_name`: a name to show.
   file_name: String
@@ -422,7 +422,7 @@ reads (`avatar: http.File`).
 
 ### Client
 
-```ayu
+```ayu fragment
 pub opaque struct Client
 ```
 
@@ -432,7 +432,7 @@ body of at most 10 MiB, and no redirect followed.
 
 ### ClientError
 
-```ayu
+```ayu fragment
 pub enum ClientError derives Eq {
   // The request is not one the client sends: a URL or a header that is not
   // as the RFCs write it, which is refused, never repaired.
@@ -494,7 +494,7 @@ URL (its query may hold a token), a header's value or a body.
 
 ### text
 
-```ayu
+```ayu fragment
 fn http.text(status: Int, body: String) -> http.Response
 ```
 
@@ -502,7 +502,7 @@ A response with a body of plain text.
 
 ### html
 
-```ayu
+```ayu fragment
 fn http.html(status: Int, body: String) -> http.Response
 ```
 
@@ -510,7 +510,7 @@ A response with a body of HTML.
 
 ### json
 
-```ayu
+```ayu fragment
 fn http.json[T: json.ToJson](status: Int, x: T) -> http.Response
 ```
 
@@ -518,7 +518,7 @@ A response whose body is `x` as JSON.
 
 ### bytes
 
-```ayu
+```ayu fragment
 fn http.bytes(status: Int, content_type: String, body: Bytes) -> http.Response
 ```
 
@@ -527,7 +527,7 @@ A response whose body is those bytes, of that type: `http.bytes(200,
 
 ### empty
 
-```ayu
+```ayu fragment
 fn http.empty(status: Int) -> http.Response
 ```
 
@@ -535,7 +535,7 @@ A response without a body: `http.empty(204)`.
 
 ### Response.with_header
 
-```ayu
+```ayu fragment
 fn http.Response.with_header(self: http.Response, name: String, value: String) -> http.Response
 ```
 
@@ -543,7 +543,7 @@ The response with one more header, as `Request.with_header`.
 
 ### Response.as_is
 
-```ayu
+```ayu fragment
 fn http.Response.as_is(self: http.Response) -> http.Response
 ```
 
@@ -554,7 +554,7 @@ may take the body for the next response. `ayu lint` reports each use.
 
 ### Response.gzipped
 
-```ayu
+```ayu fragment
 fn http.Response.gzipped(self: http.Response, req: http.Request) -> http.Response
 ```
 
@@ -574,7 +574,7 @@ nothing compresses every response of a server.
 
 ### Response.text
 
-```ayu
+```ayu fragment
 fn http.Response.text(self: http.Response) -> Option[String]
 ```
 
@@ -582,7 +582,7 @@ The body as text, if it is UTF-8: what a test compares.
 
 ### Response.header
 
-```ayu
+```ayu fragment
 fn http.Response.header(self: http.Response, name: String) -> Option[String]
 ```
 
@@ -591,7 +591,7 @@ client reads of a response.
 
 ### Response.json
 
-```ayu
+```ayu fragment
 fn http.Response.json[T: json.FromJson](self: http.Response) -> Result[T, json.Error]
 ```
 
@@ -600,7 +600,7 @@ client reads of a response.
 
 ### request
 
-```ayu
+```ayu fragment
 fn http.request(method: String, target: String) -> http.Request
 ```
 
@@ -608,7 +608,7 @@ A request as a test makes it: `http.request("GET", "/todos?done=true")`.
 
 ### Request.with_body
 
-```ayu
+```ayu fragment
 fn http.Request.with_body(self: http.Request, body: String) -> http.Request
 ```
 
@@ -616,7 +616,7 @@ The request with a body of text, for a test.
 
 ### Request.with_bytes
 
-```ayu
+```ayu fragment
 fn http.Request.with_bytes(self: http.Request, body: Bytes) -> http.Request
 ```
 
@@ -624,7 +624,7 @@ The request with a body of bytes.
 
 ### Request.text
 
-```ayu
+```ayu fragment
 fn http.Request.text(self: http.Request) -> Option[String]
 ```
 
@@ -632,7 +632,7 @@ The body as text, if it is UTF-8.
 
 ### Request.with_json
 
-```ayu
+```ayu fragment
 fn http.Request.with_json[T: json.ToJson](self: http.Request, x: T) -> http.Request
 ```
 
@@ -641,7 +641,7 @@ sends an endpoint that takes a `Body`.
 
 ### Request.with_json_text
 
-```ayu
+```ayu fragment
 fn http.Request.with_json_text(self: http.Request, body: String) -> http.Request
 ```
 
@@ -650,7 +650,7 @@ sends to see a body that does not fit refused.
 
 ### Request.with_header
 
-```ayu
+```ayu fragment
 fn http.Request.with_header(self: http.Request, name: String, value: String) -> http.Request
 ```
 
@@ -658,7 +658,7 @@ The request with one more header, for a test.
 
 ### Request.with_peer
 
-```ayu
+```ayu fragment
 fn http.Request.with_peer(self: http.Request, peer: ip.Addr) -> http.Request
 ```
 
@@ -666,7 +666,7 @@ The request from `peer`, for a test.
 
 ### Request.client_ip
 
-```ayu
+```ayu fragment
 fn http.Request.client_ip(self: http.Request, *, proxies: ip.Set) -> Option[ip.Addr]
 ```
 
@@ -697,7 +697,7 @@ and one that passes a client's on would let the client name itself
 
 ### Request.param
 
-```ayu
+```ayu fragment
 fn http.Request.param(self: http.Request, name: String) -> String
 ```
 
@@ -706,7 +706,7 @@ answers it: "" for a name its route does not have.
 
 ### Request.header
 
-```ayu
+```ayu fragment
 fn http.Request.header(self: http.Request, name: String) -> Option[String]
 ```
 
@@ -714,7 +714,7 @@ The first header of that name, whatever its letters' case.
 
 ### Request.query_value
 
-```ayu
+```ayu fragment
 fn http.Request.query_value(self: http.Request, name: String) -> Option[String]
 ```
 
@@ -723,7 +723,7 @@ The first value of that name in the query, decoded: for `?q=a+b%21`,
 
 ### Request.json
 
-```ayu
+```ayu fragment
 fn http.Request.json[T: json.FromJson](self: http.Request) -> Result[T, json.Error]
 ```
 
@@ -731,7 +731,7 @@ The body read as JSON: `let new: NewTodo = req.json()?`.
 
 ### Request.multipart
 
-```ayu
+```ayu fragment
 fn http.Request.multipart[T: json.FromJson](self: http.Request) -> Result[T, json.Error]
 ```
 
@@ -743,7 +743,7 @@ fields are read as `query_as` reads a query's names, and a file as a
 
 ### Request.query_as
 
-```ayu
+```ayu fragment
 fn http.Request.query_as[T: json.FromJson](self: http.Request) -> Result[T, json.Error]
 ```
 
@@ -757,7 +757,7 @@ field that is missing: an `Option` reads it as `None`.
 
 ### Request.route
 
-```ayu
+```ayu fragment
 fn http.Request.route(self: http.Request, patterns: Array[String]) -> http.Route
 ```
 
@@ -765,7 +765,7 @@ The first of `patterns` that the request matches. A pattern is a method
 and a path, `"GET /todos/:id"`: a part that starts with `:` stands for
 any one part of the path, and `Route.param` gives what it stood for.
 
-```ayu
+```ayu fragment
 let at = req.route(["GET /todos", "GET /todos/:id"])
 match at.pattern {
   "GET /todos" => list()
@@ -776,7 +776,7 @@ match at.pattern {
 
 ### Route.param
 
-```ayu
+```ayu fragment
 fn http.Route.param(self: http.Route, name: String) -> String
 ```
 
@@ -784,7 +784,7 @@ What `:name` stood for in the path, decoded; "" if the pattern has none.
 
 ### Route.unmatched
 
-```ayu
+```ayu fragment
 fn http.Route.unmatched(self: http.Route) -> http.Response
 ```
 
@@ -793,7 +793,7 @@ methods there are if the path is one of the patterns'.
 
 ### cookie
 
-```ayu
+```ayu fragment
 fn http.cookie(name: String, value: String) -> Result[http.Cookie, String]
 ```
 
@@ -805,7 +805,7 @@ outside ASCII. What may hold any text goes in as `base64.encode_url`.
 
 ### secret_cookie
 
-```ayu
+```ayu fragment
 fn http.secret_cookie(name: String, value: Secret[String]) -> Result[http.Cookie, String]
 ```
 
@@ -813,13 +813,13 @@ As `cookie`, of a value that is a secret (a session's token).
 
 ### Cookie.name
 
-```ayu
+```ayu fragment
 fn http.Cookie.name(self: http.Cookie) -> String
 ```
 
 ### Cookie.max_age
 
-```ayu
+```ayu fragment
 fn http.Cookie.max_age(self: http.Cookie, d: Duration) -> http.Cookie requires d.as_ms() >= 1000 && d.as_ms() <= 34560000000
 ```
 
@@ -830,7 +830,7 @@ most 400 days, which is as long as browsers keep one.
 
 ### Cookie.same_site
 
-```ayu
+```ayu fragment
 fn http.Cookie.same_site(self: http.Cookie, s: http.SameSite) -> http.Cookie requires s != CrossSite || self.secure
 ```
 
@@ -841,7 +841,7 @@ is `Secure`, as browsers take no other.
 
 ### Cookie.path
 
-```ayu
+```ayu fragment
 fn http.Cookie.path(self: http.Cookie, path: String) -> http.Cookie requires is_cookie_path(path) && (path == "/" || !self.name.starts_with("__Host-"))
 ```
 
@@ -854,7 +854,7 @@ whose path is `/`.
 
 ### Cookie.domain
 
-```ayu
+```ayu fragment
 fn http.Cookie.domain(self: http.Cookie, domain: String) -> http.Cookie requires is_cookie_domain(domain) && !self.name.starts_with("__Host-")
 ```
 
@@ -866,7 +866,7 @@ then read it, and set one of its name. Not for a `__Host-` cookie.
 
 ### Cookie.readable_by_scripts
 
-```ayu
+```ayu fragment
 fn http.Cookie.readable_by_scripts(self: http.Cookie) -> http.Cookie
 ```
 
@@ -876,7 +876,7 @@ the page would then read.
 
 ### Cookie.over_http
 
-```ayu
+```ayu fragment
 fn http.Cookie.over_http(self: http.Cookie) -> http.Cookie requires !self.name.starts_with("__Host-") && !self.name.starts_with("__Secure-") && self.same_site != CrossSite
 ```
 
@@ -889,7 +889,7 @@ developer's machine without TLS, in a browser that does not take
 
 ### Cookie.expired
 
-```ayu
+```ayu fragment
 fn http.Cookie.expired(self: http.Cookie) -> http.Cookie
 ```
 
@@ -899,7 +899,7 @@ replace), with no value, and gone at once.
 
 ### Cookie.header
 
-```ayu
+```ayu fragment
 fn http.Cookie.header(self: http.Cookie) -> String
 ```
 
@@ -907,7 +907,7 @@ The value of its `Set-Cookie` header.
 
 ### Response.with_cookie
 
-```ayu
+```ayu fragment
 fn http.Response.with_cookie(self: http.Response, cookie: http.Cookie) -> http.Response
 ```
 
@@ -915,7 +915,7 @@ The response, setting `cookie` (one `Set-Cookie` header a cookie).
 
 ### Request.cookie
 
-```ayu
+```ayu fragment
 fn http.Request.cookie(self: http.Request, name: String) -> Option[String]
 ```
 
@@ -925,7 +925,7 @@ can be told to be the one this server set (see "cookies" above).
 
 ### Request.secret_cookie
 
-```ayu
+```ayu fragment
 fn http.Request.secret_cookie(self: http.Request, name: String) -> Option[Secret[String]]
 ```
 
@@ -933,7 +933,7 @@ As `cookie`, of a value that is a secret (a session's token).
 
 ### Request.cookies
 
-```ayu
+```ayu fragment
 fn http.Request.cookies(self: http.Request, name: String) -> Array[String]
 ```
 
@@ -941,7 +941,7 @@ Every value the request carries for the cookie `name`, in order.
 
 ### Endpoint.status
 
-```ayu
+```ayu fragment
 fn http.Endpoint.status[Req, Res](self: http.Endpoint[Req, Res], status: Int) -> http.Endpoint[Req, Res] requires 200 <= status && status < 300 && status != 204 && status != 205
 ```
 
@@ -953,7 +953,7 @@ body: not 204 nor 205, which have none (`no_content`).
 
 ### Endpoint.no_content
 
-```ayu
+```ayu fragment
 fn http.Endpoint.no_content[Req](self: http.Endpoint[Req, ()]) -> http.Endpoint[Req, ()]
 ```
 
@@ -963,37 +963,37 @@ dropped: `http.delete("/todos/:id").no_content()`.
 
 ### get
 
-```ayu
+```ayu fragment
 fn http.get[Req: http.Sent, Res: json.ToJson](path: String) -> http.Endpoint[Req, Res]
 ```
 
 ### post
 
-```ayu
+```ayu fragment
 fn http.post[Req: http.Sent, Res: json.ToJson](path: String) -> http.Endpoint[Req, Res]
 ```
 
 ### put
 
-```ayu
+```ayu fragment
 fn http.put[Req: http.Sent, Res: json.ToJson](path: String) -> http.Endpoint[Req, Res]
 ```
 
 ### patch
 
-```ayu
+```ayu fragment
 fn http.patch[Req: http.Sent, Res: json.ToJson](path: String) -> http.Endpoint[Req, Res]
 ```
 
 ### delete
 
-```ayu
+```ayu fragment
 fn http.delete[Req: http.Sent, Res: json.ToJson](path: String) -> http.Endpoint[Req, Res]
 ```
 
 ### Endpoint.call
 
-```ayu
+```ayu fragment
 fn http.Endpoint.call[Req: http.Asked, Res](self: http.Endpoint[Req, Res], req: Req) -> http.Call
 ```
 
@@ -1002,19 +1002,19 @@ the server, written the other way round.
 
 ### error
 
-```ayu
+```ayu fragment
 fn http.error(status: Int, message: String) -> http.Error
 ```
 
 ### router
 
-```ayu
+```ayu fragment
 fn http.router(req: http.Request) -> http.Router
 ```
 
 ### Router.handle
 
-```ayu
+```ayu fragment
 fn http.Router.handle[Req: http.Sent, Res: json.ToJson](self: http.Router, to: http.Endpoint[Req, Res], f: fn(Req) -> Result[Res, http.Error] with e) -> http.Router with e
 ```
 
@@ -1026,7 +1026,7 @@ does not read is a 422 that says where.
 
 ### Router.response
 
-```ayu
+```ayu fragment
 fn http.Router.response(self: http.Router) -> http.Response
 ```
 
@@ -1035,7 +1035,7 @@ are if the path is an endpoint's under another method.
 
 ### Router.at
 
-```ayu
+```ayu fragment
 fn http.Router.at(self: http.Router, method: String, path: String) -> Result[http.Route, http.Router]
 ```
 
@@ -1044,13 +1044,13 @@ otherwise the router to go on with.
 
 ### Router.answered
 
-```ayu
+```ayu fragment
 fn http.Router.answered(self: http.Router, res: http.Response) -> http.Router
 ```
 
 ### wrap
 
-```ayu
+```ayu fragment
 fn http.wrap(handle: fn(http.Request) -> http.Response with e, around: Array[fn(http.Request, fn(http.Request) -> http.Response with e) -> http.Response with e]) -> fn(http.Request) -> http.Response with e
 ```
 
@@ -1058,7 +1058,7 @@ fn http.wrap(handle: fn(http.Request) -> http.Response with e, around: Array[fn(
 
 ### under
 
-```ayu
+```ayu fragment
 fn http.under(prefix: String, middleware: fn(http.Request, fn(http.Request) -> http.Response with e) -> http.Response with e) -> fn(http.Request, fn(http.Request) -> http.Response with e) -> http.Response with e requires prefix == "/" || (prefix.starts_with("/") && !prefix.ends_with("/"))
 ```
 
@@ -1070,7 +1070,7 @@ in one, or `/` itself, which is every request.
 
 ### wrap_failure
 
-```ayu
+```ayu fragment
 fn http.wrap_failure(on_failure: fn(http.Request, String) -> http.Response with e, around: Array[fn(http.Request, fn(http.Request) -> http.Response with e) -> http.Response with e]) -> fn(http.Request, String) -> http.Response with e
 ```
 
@@ -1081,13 +1081,13 @@ without which a browser shows the page a failure of its own in place of
 the 500) is missing from that one unless the failure's answer is wrapped
 as the handler is:
 
-```ayu
+```ayu fragment
 http.server().run_with(http.wrap(app, around), http.wrap_failure(on_failure, around))
 ```
 
 ### cors
 
-```ayu
+```ayu fragment
 fn http.cors(origins: Array[String]) -> Result[http.Cors, String]
 ```
 
@@ -1104,7 +1104,7 @@ below say otherwise.
 
 ### cors_any
 
-```ayu
+```ayu fragment
 fn http.cors_any() -> http.Cors
 ```
 
@@ -1113,7 +1113,7 @@ what is public anyway. As `cors` otherwise.
 
 ### Cors.methods
 
-```ayu
+```ayu fragment
 fn http.Cors.methods(self: http.Cors, methods: Array[String]) -> http.Cors requires methods.all(is_token)
 ```
 
@@ -1123,7 +1123,7 @@ The methods a page may send, in place of the six.
 
 ### Cors.headers
 
-```ayu
+```ayu fragment
 fn http.Cors.headers(self: http.Cors, names: Array[String]) -> http.Cors requires names.all(is_token)
 ```
 
@@ -1134,7 +1134,7 @@ The request headers a page may set, in place of `Content-Type` and
 
 ### Cors.expose
 
-```ayu
+```ayu fragment
 fn http.Cors.expose(self: http.Cors, names: Array[String]) -> http.Cors requires names.all(is_token)
 ```
 
@@ -1145,7 +1145,7 @@ always may (`Content-Type`, `Content-Length` and such).
 
 ### Cors.credentials
 
-```ayu
+```ayu fragment
 fn http.Cors.credentials(self: http.Cors) -> http.Cors requires !self.any
 ```
 
@@ -1157,7 +1157,7 @@ with `cors_any`.
 
 ### Cors.max_age
 
-```ayu
+```ayu fragment
 fn http.Cors.max_age(self: http.Cors, d: Duration) -> http.Cors requires d.as_s() >= 0 && d.as_s() <= 86400
 ```
 
@@ -1168,7 +1168,7 @@ keep it two hours or a day at most).
 
 ### Cors.allows
 
-```ayu
+```ayu fragment
 fn http.Cors.allows(self: http.Cors, origin: String) -> Bool
 ```
 
@@ -1176,7 +1176,7 @@ Whether the pages of `origin` may read.
 
 ### Cors.apply
 
-```ayu
+```ayu fragment
 fn http.Cors.apply(self: http.Cors, req: http.Request, next: fn(http.Request) -> http.Response with e) -> http.Response with e
 ```
 
@@ -1186,13 +1186,13 @@ What answers `req`: a preflight is answered here, and another request
 by `next`, with the headers that let the origin's page read it if the
 origin is allowed. It is a middleware's body:
 
-```ayu
+```ayu fragment
 fn cors(req: Request, next: fn(Request) -> Response with Db) -> Response with Db = policy.apply(req, next)
 ```
 
 ### Cors.allowed
 
-```ayu
+```ayu fragment
 fn http.Cors.allowed(self: http.Cors, res: http.Response, origin: String) -> http.Response
 ```
 
@@ -1200,7 +1200,7 @@ The response, readable by the pages of `origin`.
 
 ### Cors.varied
 
-```ayu
+```ayu fragment
 fn http.Cors.varied(self: http.Cors, res: http.Response) -> http.Response
 ```
 
@@ -1209,7 +1209,7 @@ it does not when every origin gets the same.
 
 ### routes
 
-```ayu
+```ayu fragment
 fn http.routes() -> http.Routes[e]
 ```
 
@@ -1217,7 +1217,7 @@ No routes yet.
 
 ### Routes.on
 
-```ayu
+```ayu fragment
 fn http.Routes.on(self: http.Routes[e], method: String, path: String, handle: fn(http.Request) -> http.Response with e) -> http.Routes[e] requires is_token(method) && is_route_path(path)
 ```
 
@@ -1229,7 +1229,7 @@ handler reads with `req.param("name")`.
 
 ### Routes.get
 
-```ayu
+```ayu fragment
 fn http.Routes.get(self: http.Routes[e], path: String, handle: fn(http.Request) -> http.Response with e) -> http.Routes[e] requires is_route_path(path)
 ```
 
@@ -1237,7 +1237,7 @@ Requires `is_route_path(path)`.
 
 ### Routes.post
 
-```ayu
+```ayu fragment
 fn http.Routes.post(self: http.Routes[e], path: String, handle: fn(http.Request) -> http.Response with e) -> http.Routes[e] requires is_route_path(path)
 ```
 
@@ -1245,7 +1245,7 @@ Requires `is_route_path(path)`.
 
 ### Routes.put
 
-```ayu
+```ayu fragment
 fn http.Routes.put(self: http.Routes[e], path: String, handle: fn(http.Request) -> http.Response with e) -> http.Routes[e] requires is_route_path(path)
 ```
 
@@ -1253,7 +1253,7 @@ Requires `is_route_path(path)`.
 
 ### Routes.patch
 
-```ayu
+```ayu fragment
 fn http.Routes.patch(self: http.Routes[e], path: String, handle: fn(http.Request) -> http.Response with e) -> http.Routes[e] requires is_route_path(path)
 ```
 
@@ -1261,7 +1261,7 @@ Requires `is_route_path(path)`.
 
 ### Routes.delete
 
-```ayu
+```ayu fragment
 fn http.Routes.delete(self: http.Routes[e], path: String, handle: fn(http.Request) -> http.Response with e) -> http.Routes[e] requires is_route_path(path)
 ```
 
@@ -1269,7 +1269,7 @@ Requires `is_route_path(path)`.
 
 ### Routes.handle
 
-```ayu
+```ayu fragment
 fn http.Routes.handle[Req: http.Sent, Res: json.ToJson](self: http.Routes[e], to: http.Endpoint[Req, Res], f: fn(Req) -> Result[Res, http.Error] with e) -> http.Routes[e] requires is_token(to.method) && is_route_path(to.path)
 ```
 
@@ -1280,7 +1280,7 @@ as `Req`, and what `f` gives is written as JSON.
 
 ### Routes.use
 
-```ayu
+```ayu fragment
 fn http.Routes.use(self: http.Routes[e], middleware: fn(http.Request, fn(http.Request) -> http.Response with e) -> http.Response with e) -> http.Routes[e]
 ```
 
@@ -1289,7 +1289,7 @@ request that none of them takes. Of two, the first is the outermost.
 
 ### Routes.under
 
-```ayu
+```ayu fragment
 fn http.Routes.under(self: http.Routes[e], prefix: String, inner: http.Routes[e]) -> http.Routes[e] requires is_route_path(prefix) && !prefix.ends_with("/")
 ```
 
@@ -1301,7 +1301,7 @@ A prefix is a path that does not end in `/`.
 
 ### Routes.handler
 
-```ayu
+```ayu fragment
 fn http.Routes.handler(self: http.Routes[e]) -> Result[fn(http.Request) -> http.Response with e, String]
 ```
 
@@ -1311,7 +1311,7 @@ filled in, inside the middlewares. An error if two routes are one
 
 ### parse
 
-```ayu
+```ayu fragment
 fn http.parse(source: String) -> Result[http.Request, http.Response]
 ```
 
@@ -1320,7 +1320,7 @@ response that says why it is not one (400).
 
 ### render
 
-```ayu
+```ayu fragment
 fn http.render(res: http.Response) -> Bytes
 ```
 
@@ -1332,7 +1332,7 @@ response, whatever the length says. (`as_is` says otherwise.)
 
 ### serve
 
-```ayu
+```ayu fragment
 fn http.serve(port: Int, handle: fn(http.Request) -> http.Response with e) -> Result[(), String] with Net, Spawn, e
 ```
 
@@ -1350,7 +1350,7 @@ a 500, and the server goes on. `run_with` says what else to do then.
 
 ### server
 
-```ayu
+```ayu fragment
 fn http.server() -> http.Server
 ```
 
@@ -1361,7 +1361,7 @@ sends slowly.
 
 ### Server.on
 
-```ayu
+```ayu fragment
 fn http.Server.on(self: http.Server, host: String, *, port: Int) -> http.Server
 ```
 
@@ -1370,7 +1370,7 @@ it has, which is what a container needs to be reached from outside.
 
 ### Server.stop_after
 
-```ayu
+```ayu fragment
 fn http.Server.stop_after(self: http.Server, connections: Int) -> http.Server requires connections > 0
 ```
 
@@ -1380,7 +1380,7 @@ Stopping once that many connections were taken: for a test.
 
 ### Server.head_timeout
 
-```ayu
+```ayu fragment
 fn http.Server.head_timeout(self: http.Server, d: Duration) -> http.Server requires d.as_ms() > 0
 ```
 
@@ -1391,7 +1391,7 @@ one that takes longer is answered 408 and closed.
 
 ### Server.body_timeout
 
-```ayu
+```ayu fragment
 fn http.Server.body_timeout(self: http.Server, d: Duration) -> http.Server requires d.as_ms() > 0
 ```
 
@@ -1402,7 +1402,7 @@ that takes longer is answered 408 and closed.
 
 ### Server.write_timeout
 
-```ayu
+```ayu fragment
 fn http.Server.write_timeout(self: http.Server, d: Duration) -> http.Server requires d.as_ms() > 0
 ```
 
@@ -1413,7 +1413,7 @@ does not read is closed then.
 
 ### Server.idle_timeout
 
-```ayu
+```ayu fragment
 fn http.Server.idle_timeout(self: http.Server, d: Duration) -> http.Server requires d.as_ms() > 0
 ```
 
@@ -1424,7 +1424,7 @@ it is closed then.
 
 ### Server.keep_alive
 
-```ayu
+```ayu fragment
 fn http.Server.keep_alive(self: http.Server, kept: Bool) -> http.Server
 ```
 
@@ -1434,7 +1434,7 @@ response).
 
 ### Server.max_connections
 
-```ayu
+```ayu fragment
 fn http.Server.max_connections(self: http.Server, connections: Int) -> http.Server requires connections > 0
 ```
 
@@ -1445,13 +1445,13 @@ many is answered 503 and closed, without a task of its own.
 
 ### Server.limited
 
-```ayu
+```ayu fragment
 fn http.Server.limited(self: http.Server, limits: http.Limits) -> http.Server
 ```
 
 ### Server.tls
 
-```ayu
+```ayu fragment
 fn http.Server.tls(self: http.Server, chain: String, key: Secret[String]) -> http.Server
 ```
 
@@ -1463,13 +1463,13 @@ A chain or key that does not read, or a key that does not fit the
 certificate, is `run`'s error before any connection is served, and the
 error never quotes the key.
 
-```ayu
+```ayu fragment
 http.server().on("0.0.0.0", port: 8443).tls(chain, key).run(app)
 ```
 
 ### Server.run
 
-```ayu
+```ayu fragment
 fn http.Server.run(self: http.Server, handle: fn(http.Request) -> http.Response with e) -> Result[(), String] with Net, Spawn, e
 ```
 
@@ -1479,7 +1479,7 @@ Serves, as `http.serve` does.
 
 ### Server.run_with
 
-```ayu
+```ayu fragment
 fn http.Server.run_with(self: http.Server, handle: fn(http.Request) -> http.Response with e, on_failure: fn(http.Request, String) -> http.Response with e) -> Result[(), String] with Net, Spawn, e
 ```
 
@@ -1492,7 +1492,7 @@ names the program's lines, so it does not belong in the response.
 
 ### Server.run_streaming
 
-```ayu
+```ayu fragment
 fn http.Server.run_streaming(self: http.Server, handle: fn(http.Request) -> http.Response with e, streams: Array[String], stream: fn(http.Request, http.Incoming) -> http.Response with Net, e) -> Result[(), String] with Net, Spawn, e
 ```
 
@@ -1504,7 +1504,7 @@ As `run`, where the requests that match one of `streams` (patterns as
 in pieces (`Incoming.fold`). Every other request is `handle`'s, read whole
 as with `run`.
 
-```ayu
+```ayu fragment
 fn import_csv(req: http.Request, body: http.Incoming) -> http.Response with Net { ... }
 http.server().run_streaming(app, ["POST /imports"], import)
 ```
@@ -1515,7 +1515,7 @@ the handler read the body to its end.
 
 ### Server.run_streaming_with
 
-```ayu
+```ayu fragment
 fn http.Server.run_streaming_with(self: http.Server, handle: fn(http.Request) -> http.Response with e, on_failure: fn(http.Request, String) -> http.Response with e, streams: Array[String], stream: fn(http.Request, http.Incoming) -> http.Response with Net, e) -> Result[(), String] with Net, Spawn, e
 ```
 
@@ -1526,7 +1526,7 @@ As `run_streaming`, with what to answer when a handler fails (as
 
 ### BodyError.response
 
-```ayu
+```ayu fragment
 fn http.BodyError.response(self: http.BodyError) -> http.Response
 ```
 
@@ -1534,7 +1534,7 @@ The response that says so: 413, 408 or 400.
 
 ### incoming_of
 
-```ayu
+```ayu fragment
 fn http.incoming_of(bytes: Bytes) -> http.Incoming
 ```
 
@@ -1543,7 +1543,7 @@ piece.
 
 ### incoming_in
 
-```ayu
+```ayu fragment
 fn http.incoming_in(pieces: Array[Bytes]) -> http.Incoming
 ```
 
@@ -1553,7 +1553,7 @@ end anywhere).
 
 ### Incoming.fold
 
-```ayu
+```ayu fragment
 fn http.Incoming.fold[S](self: http.Incoming, init: S, f: fn(S, Bytes) -> Step[S] with e, *, limit: Int, within: Duration) -> Result[S, http.BodyError] with Net, e requires limit > 0 && within.as_ms() > 0
 ```
 
@@ -1573,7 +1573,7 @@ After a `Stop`, or an error, the rest is not read.
 
 ### Incoming.fold_to_reply
 
-```ayu
+```ayu fragment
 fn http.Incoming.fold_to_reply[S](self: http.Incoming, init: S, f: fn(S, Bytes) -> Step[S] with e, *, limit: Int, within: Duration) -> (Result[S, http.BodyError], http.Outgoing) with Net, e requires limit > 0 && within.as_ms() > 0
 ```
 
@@ -1586,7 +1586,7 @@ the body and answers in pieces (`Outgoing.stream`).
 
 ### Incoming.reply
 
-```ayu
+```ayu fragment
 fn http.Incoming.reply(self: http.Incoming) -> http.Outgoing
 ```
 
@@ -1595,7 +1595,7 @@ handler that answers in pieces.
 
 ### Incoming.refuse
 
-```ayu
+```ayu fragment
 fn http.Incoming.refuse(self: http.Incoming, res: http.Response) -> http.Response
 ```
 
@@ -1604,7 +1604,7 @@ Answers without reading the body: `res`, as it is. One who asked first
 
 ### Outgoing.gzipped
 
-```ayu
+```ayu fragment
 fn http.Outgoing.gzipped(self: http.Outgoing, req: http.Request) -> http.Outgoing
 ```
 
@@ -1617,7 +1617,7 @@ or an event of a stream is not held back for the ones after it.
 
 ### Outgoing.send
 
-```ayu
+```ayu fragment
 fn http.Outgoing.send(self: http.Outgoing, res: http.Response) -> http.Response
 ```
 
@@ -1626,7 +1626,7 @@ in pieces (an error it knows before the first piece).
 
 ### Outgoing.stream
 
-```ayu
+```ayu fragment
 fn http.Outgoing.stream[S](self: http.Outgoing, given: http.Response, init: S, next: fn(S) -> http.Piece[S] with e, *, within: Duration) -> http.Response with Net, e requires within.as_ms() > 0
 ```
 
@@ -1652,13 +1652,13 @@ so there one that is cut cannot be told from a whole one.
 
 ### events
 
-```ayu
+```ayu fragment
 fn http.events[Req: http.Sent, Ev: json.ToJson](path: String) -> http.Events[Req, Ev]
 ```
 
 ### Events.pattern
 
-```ayu
+```ayu fragment
 fn http.Events.pattern[Req, Ev](self: http.Events[Req, Ev]) -> String
 ```
 
@@ -1667,7 +1667,7 @@ The pattern of its requests, for `run_streaming`'s list:
 
 ### Events.url
 
-```ayu
+```ayu fragment
 fn http.Events.url[Req: http.Asked, Ev](self: http.Events[Req, Ev], req: Req) -> String
 ```
 
@@ -1676,7 +1676,7 @@ parts and its query filled in.
 
 ### Events.serve
 
-```ayu
+```ayu fragment
 fn http.Events.serve[Req: http.Sent, Ev: json.ToJson, S](self: http.Events[Req, Ev], req: http.Request, body: http.Incoming, open: fn(Req) -> Result[S, http.Error] with e, next: fn(S) -> http.Pushed[Ev, S] with e, *, within: Duration) -> http.Response with Net, e requires within.as_ms() > 0
 ```
 
@@ -1691,7 +1691,7 @@ asks for pieces; it may wait (on a channel, say) until there is one.
 Each is sent as it is given. `within` is the time the stream may last,
 after which the connection is closed and the browser connects again.
 
-```ayu
+```ayu fragment
 fn changes(req: http.Request, body: http.Incoming) -> http.Response with Net, Spawn =
   api.changes().serve(req, body, fn(nothing: ()) -> Result[Int, http.Error] { Ok(0) }, next, within: Duration.s(300))
 ```
@@ -1701,7 +1701,7 @@ whose `Req` does not read 422, as `Router.handle` answers them.
 
 ### Incoming.fold_multipart
 
-```ayu
+```ayu fragment
 fn http.Incoming.fold_multipart[S](self: http.Incoming, req: http.Request, init: S, f: fn(S, http.Part) -> Step[S] with e, *, limit: Int, within: Duration, parts: Int) -> Result[S, http.BodyError] with Net, e requires limit > 0 && within.as_ms() > 0 && parts > 0
 ```
 
@@ -1723,7 +1723,7 @@ A body that is not a form, or that ends before its last boundary, is
 
 ### client
 
-```ayu
+```ayu fragment
 fn http.client() -> http.Client
 ```
 
@@ -1731,7 +1731,7 @@ A client with the careful settings.
 
 ### fetch
 
-```ayu
+```ayu fragment
 fn http.fetch(url: String) -> Result[http.Response, http.ClientError] with Net
 ```
 
@@ -1741,7 +1741,7 @@ GET `url`, with the careful settings: `http.client().get(url)`.
 
 ### Client.timeout
 
-```ayu
+```ayu fragment
 fn http.Client.timeout(self: http.Client, d: Duration) -> http.Client requires d.as_ms() > 0
 ```
 
@@ -1753,7 +1753,7 @@ if not said. There is no call without a limit. At least a millisecond.
 
 ### Client.max_body
 
-```ayu
+```ayu fragment
 fn http.Client.max_body(self: http.Client, bytes: Int) -> http.Client requires bytes > 0 && bytes <= 1073741824
 ```
 
@@ -1764,7 +1764,7 @@ The largest body of a response that is read: a larger one is
 
 ### Client.max_redirects
 
-```ayu
+```ayu fragment
 fn http.Client.max_redirects(self: http.Client, n: Int) -> http.Client requires n >= 0 && n <= 20
 ```
 
@@ -1775,7 +1775,7 @@ said, so that a redirect is the response; at most 20.
 
 ### Client.public_only
 
-```ayu
+```ayu fragment
 fn http.Client.public_only(self: http.Client) -> http.Client
 ```
 
@@ -1787,7 +1787,7 @@ resolved, and at each redirect.
 
 ### Client.keep_alive
 
-```ayu
+```ayu fragment
 fn http.Client.keep_alive(self: http.Client, on: Bool) -> http.Client
 ```
 
@@ -1804,7 +1804,7 @@ been acted on.
 
 ### Client.secret_header
 
-```ayu
+```ayu fragment
 fn http.Client.secret_header(self: http.Client, name: String, value: Secret[String]) -> http.Client
 ```
 
@@ -1817,7 +1817,7 @@ in the request, the call is `Invalid`.
 
 ### Client.bearer
 
-```ayu
+```ayu fragment
 fn http.Client.bearer(self: http.Client, token: Secret[String]) -> http.Client
 ```
 
@@ -1825,7 +1825,7 @@ fn http.Client.bearer(self: http.Client, token: Secret[String]) -> http.Client
 
 ### Client.basic_auth
 
-```ayu
+```ayu fragment
 fn http.Client.basic_auth(self: http.Client, user: String, password: Secret[String]) -> http.Client requires user.find(":").is_none()
 ```
 
@@ -1836,7 +1836,7 @@ cannot hold a colon.
 
 ### Client.trust
 
-```ayu
+```ayu fragment
 fn http.Client.trust(self: http.Client, pem: String) -> http.Client
 ```
 
@@ -1849,7 +1849,7 @@ has no TLS, and this changes nothing of it. Nothing turns verifying off.
 
 ### Client.client_cert
 
-```ayu
+```ayu fragment
 fn http.Client.client_cert(self: http.Client, cert: String, key: Secret[String]) -> http.Client
 ```
 
@@ -1861,7 +1861,7 @@ empty or unreadable certificate or key makes each `https://` call
 
 ### Client.get
 
-```ayu
+```ayu fragment
 fn http.Client.get(self: http.Client, url: String) -> Result[http.Response, http.ClientError] with Net
 ```
 
@@ -1871,7 +1871,7 @@ GET `url`: `self.send(http.request("GET", url))`.
 
 ### Client.send
 
-```ayu
+```ayu fragment
 fn http.Client.send(self: http.Client, req: http.Request) -> Result[http.Response, http.ClientError] with Net
 ```
 
@@ -1891,7 +1891,7 @@ stand for gigabytes are `TooLarge`. A request that says
 
 ### Client.send_fold
 
-```ayu
+```ayu fragment
 fn http.Client.send_fold[S](self: http.Client, req: http.Request, init: S, f: fn(S, Bytes) -> Step[S] with e, *, limit: Int) -> Result[(http.Response, S), http.ClientError] with Net, e requires limit > 0
 ```
 
@@ -1920,7 +1920,7 @@ unasked (its `Content-Encoding` says so).
 
 ### Client.get_fold
 
-```ayu
+```ayu fragment
 fn http.Client.get_fold[S](self: http.Client, url: String, init: S, f: fn(S, Bytes) -> Step[S] with e, *, limit: Int) -> Result[(http.Response, S), http.ClientError] with Net, e requires limit > 0
 ```
 
@@ -1933,7 +1933,7 @@ http.request("GET", url), init, f, limit: limit)`.
 
 ### Client.send_unfold
 
-```ayu
+```ayu fragment
 fn http.Client.send_unfold[S](self: http.Client, req: http.Request, init: S, next: fn(S) -> Option[(Bytes, S)] with e) -> Result[http.Response, http.ClientError] with Net, e
 ```
 
@@ -1946,7 +1946,7 @@ that is never whole. A redirect is the response, whatever
 
 ### Client.get_range
 
-```ayu
+```ayu fragment
 fn http.Client.get_range(self: http.Client, url: String, *, from: Int, len: Int) -> Result[http.Response, http.ClientError] with Net requires from >= 0 && len > 0
 ```
 

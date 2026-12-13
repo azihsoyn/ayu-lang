@@ -5,7 +5,7 @@
 std/csv: rows of text with commas between, read and written (RFC 4180;
 SPEC §13.6).
 
-```ayu
+```ayu fragment
 import "std/csv"
 
 let people: Array[Person] = csv.read(text)?     // by the names of the first row
@@ -37,7 +37,7 @@ put a `'` before such text; a number is written as it is.
 
 ### Error
 
-```ayu
+```ayu fragment
 pub struct Error derives Eq {
   // The line the row begins on, from 1; 0 for the file itself (it is not
   // there, it changed while it was read).
@@ -52,7 +52,7 @@ Why text is not CSV, or a row is not what a type reads.
 
 ### Reader
 
-```ayu
+```ayu fragment
 pub opaque struct Reader
 ```
 
@@ -67,7 +67,7 @@ piece and `finish` after the last.
 
 ### reader
 
-```ayu
+```ayu fragment
 fn csv.reader() -> csv.Reader
 ```
 
@@ -75,7 +75,7 @@ A reader of fields with commas between, each of 1 MiB at most.
 
 ### Reader.separator
 
-```ayu
+```ayu fragment
 fn csv.Reader.separator(self: csv.Reader, sep: String) -> csv.Reader requires sep.len() == 1 && sep != "\"" && sep != "\r" && sep != "\n"
 ```
 
@@ -86,7 +86,7 @@ that is not a quote or a line end.
 
 ### Reader.max_field_bytes
 
-```ayu
+```ayu fragment
 fn csv.Reader.max_field_bytes(self: csv.Reader, n: Int) -> csv.Reader requires n > 0
 ```
 
@@ -97,7 +97,7 @@ a program out of memory. 1 MiB if not said.
 
 ### Reader.feed
 
-```ayu
+```ayu fragment
 fn csv.Reader.feed(self: csv.Reader, chunk: Bytes) -> Result[(csv.Reader, Array[Array[String]]), csv.Error]
 ```
 
@@ -106,7 +106,7 @@ end anywhere: in a field, between a quote and its pair, in a character.
 
 ### Reader.finish
 
-```ayu
+```ayu fragment
 fn csv.Reader.finish(self: csv.Reader) -> Result[Array[Array[String]], csv.Error]
 ```
 
@@ -115,7 +115,7 @@ still open is an error.
 
 ### parse
 
-```ayu
+```ayu fragment
 fn csv.parse(text: String) -> Result[Array[Array[String]], csv.Error]
 ```
 
@@ -123,7 +123,7 @@ Every row of `text`, the first one too, as its fields.
 
 ### Reader.finish_with
 
-```ayu
+```ayu fragment
 fn csv.Reader.finish_with(self: csv.Reader, data: Bytes) -> Result[Array[Array[String]], csv.Error]
 ```
 
@@ -131,7 +131,7 @@ The rows of `data`, which is all there is.
 
 ### read
 
-```ayu
+```ayu fragment
 fn csv.read[T: json.FromJson](text: String) -> Result[Array[T], csv.Error]
 ```
 
@@ -142,7 +142,7 @@ takes an `Option` (and the empty text where it takes text).
 
 ### header
 
-```ayu
+```ayu fragment
 fn csv.header(names: Array[String]) -> Result[(), csv.Error]
 ```
 
@@ -151,7 +151,7 @@ one of the two fields would not be read.
 
 ### row_as
 
-```ayu
+```ayu fragment
 fn csv.row_as[T: json.FromJson](names: Array[String], row: Array[String], *, line: Int) -> Result[T, csv.Error]
 ```
 
@@ -160,7 +160,7 @@ for an error.
 
 ### Reader.fold_file_rows
 
-```ayu
+```ayu fragment
 fn csv.Reader.fold_file_rows[S](self: csv.Reader, path: String, init: S, f: fn(S, Array[String]) -> Step[S] with e) -> Result[S, csv.Error] with Fs, e
 ```
 
@@ -174,7 +174,7 @@ read, whatever the file's size.
 
 ### Reader.fold_file
 
-```ayu
+```ayu fragment
 fn csv.Reader.fold_file[T: json.FromJson, S](self: csv.Reader, path: String, init: S, f: fn(S, T) -> Step[S] with e) -> Result[S, csv.Error] with Fs, e
 ```
 
@@ -187,7 +187,7 @@ is done.
 
 ### fold_file
 
-```ayu
+```ayu fragment
 fn csv.fold_file[T: json.FromJson, S](path: String, init: S, f: fn(S, T) -> Step[S] with e) -> Result[S, csv.Error] with Fs, e
 ```
 
@@ -197,7 +197,7 @@ Needs `Fs` and `e`.
 
 ### fold_file_rows
 
-```ayu
+```ayu fragment
 fn csv.fold_file_rows[S](path: String, init: S, f: fn(S, Array[String]) -> Step[S] with e) -> Result[S, csv.Error] with Fs, e
 ```
 
@@ -207,7 +207,7 @@ Needs `Fs` and `e`.
 
 ### record
 
-```ayu
+```ayu fragment
 fn csv.record(fields: Array[String]) -> String
 ```
 
@@ -218,7 +218,7 @@ tab or a CR) has a `'` put before it.
 
 ### record_as_is
 
-```ayu
+```ayu fragment
 fn csv.record_as_is(fields: Array[String]) -> String
 ```
 
@@ -227,7 +227,7 @@ formula, and for one that is known to be a number.
 
 ### write
 
-```ayu
+```ayu fragment
 fn csv.write[T: json.ToJson](rows: Array[T], *, bom: Bool) -> Result[String, csv.Error]
 ```
 
@@ -244,7 +244,7 @@ program reads.
 
 ### first_row
 
-```ayu
+```ayu fragment
 fn csv.first_row(names: Array[String], *, bom: Bool) -> Result[String, csv.Error]
 ```
 

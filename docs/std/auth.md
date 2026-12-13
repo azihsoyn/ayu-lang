@@ -6,7 +6,7 @@ std/auth: JSON Web Tokens signed with RS256 or ES256 (RFC 7519, RFC 7515,
 RFC 7518), checked, made with RS256, and the keys that check them (JWKS,
 RFC 7517; SPEC §13.6).
 
-```ayu
+```ayu fragment
 import "std/auth"
 
 let keys = auth.fetch_keys("https://example.com/.well-known/jwks.json")?
@@ -19,30 +19,20 @@ signature of the first two. `verify` checks, in this order, and stops at
 the first that fails:
 
 - **the header**: `alg` is `RS256` or `ES256`, and nothing else is.
-```ayu
 `none`, and `HS256` with the public key as its secret (the confusion of
 algorithms that let tokens be forged where a library took the header's
 word), are errors. A header with `crit` is one too, as RFC 7515 §4.1.11 asks of a
 reader that knows no extension;
-```
 - **the key**: the one whose `kid` the header names; with no `kid`, the
-```ayu
 only key there is. Its type decides the algorithm: an RSA key checks
 RS256 and an EC P-256 key ES256, and a header that names the other is
 an error, so the header never chooses how its own signature is checked;
-```
 - **the signature**, with that key (std/rsa, or ECDSA over P-256 with
-```ayu
 SHA-256, the signature `r` and `s` of 32 bytes each as JWS writes it);
-```
 - **the times**: `exp` is required and in the future; `nbf` and `iat`, if
-```ayu
 there, are not; each with `leeway` for clocks that differ;
-```
 - **who it is from and for**: `iss` is the rules' issuer, and `aud` (one
-```ayu
 name or a list) holds its audience;
-```
 - **the claims**, read as the program's type `C` (std/json).
 
 The JSON of the header and the claims is read strictly: a name twice is an
@@ -55,7 +45,7 @@ credential, and its claims may be personal data.
 
 ### Error
 
-```ayu
+```ayu fragment
 pub struct Error derives Eq {
   kind: Kind
   message: String
@@ -66,7 +56,7 @@ Why a token was not taken, or keys not read.
 
 ### Kind
 
-```ayu
+```ayu fragment
 pub enum Kind derives Eq, Show {
   // Not three parts of base64url, or a part that is not JSON.
   Malformed
@@ -97,7 +87,7 @@ token asks the client to sign in again; a bad signature does not).
 
 ### Rules
 
-```ayu
+```ayu fragment
 pub struct Rules derives Eq, Show {
   issuer: String
   audience: String
@@ -110,7 +100,7 @@ What a token must say: who issued it, and whom it is for.
 
 ### Keys
 
-```ayu
+```ayu fragment
 pub opaque struct Keys derives Eq
 ```
 
@@ -118,7 +108,7 @@ Public keys by their ids (`kid`), and until when they may be kept.
 
 ### KeyCache
 
-```ayu
+```ayu fragment
 pub opaque struct KeyCache
 ```
 
@@ -134,7 +124,7 @@ holds the keys for them.
 
 ### rules
 
-```ayu
+```ayu fragment
 fn auth.rules(*, issuer: String, audience: String) -> auth.Rules
 ```
 
@@ -142,7 +132,7 @@ Rules with a leeway of a minute.
 
 ### Keys.len
 
-```ayu
+```ayu fragment
 fn auth.Keys.len(self: auth.Keys) -> Int
 ```
 
@@ -150,7 +140,7 @@ How many keys there are.
 
 ### Keys.fresh
 
-```ayu
+```ayu fragment
 fn auth.Keys.fresh(self: auth.Keys, now: Time) -> Bool
 ```
 
@@ -159,7 +149,7 @@ Whether they may still be used at `now`: until the time their answer's
 
 ### Keys.find
 
-```ayu
+```ayu fragment
 fn auth.Keys.find(self: auth.Keys, kid: Option[String]) -> Option[auth.Key]
 ```
 
@@ -167,7 +157,7 @@ The key with `kid`; with no `kid`, the only key.
 
 ### key
 
-```ayu
+```ayu fragment
 fn auth.key(kid: String, key: rsa.PublicKey) -> auth.Keys
 ```
 
@@ -175,7 +165,7 @@ One RSA key, with its id (or "" for a token with no `kid`).
 
 ### ec_key
 
-```ayu
+```ayu fragment
 fn auth.ec_key(kid: String, pem: String) -> Result[auth.Keys, auth.Error]
 ```
 
@@ -184,7 +174,7 @@ KEY` (SubjectPublicKeyInfo), as `openssl ec -pubout` writes it.
 
 ### Keys.until
 
-```ayu
+```ayu fragment
 fn auth.Keys.until(self: auth.Keys, t: Time) -> auth.Keys
 ```
 
@@ -193,7 +183,7 @@ in its own way, for `with_keys_from`).
 
 ### jwks
 
-```ayu
+```ayu fragment
 fn auth.jwks(text: String) -> Result[auth.Keys, auth.Error]
 ```
 
@@ -205,7 +195,7 @@ set with no key to use.
 
 ### certificates
 
-```ayu
+```ayu fragment
 fn auth.certificates(text: String) -> Result[auth.Keys, auth.Error]
 ```
 
@@ -215,7 +205,7 @@ read for their keys; they are not checked.
 
 ### fetch_keys
 
-```ayu
+```ayu fragment
 fn auth.fetch_keys(url: String) -> Result[auth.Keys, auth.Error] with Net, Clock
 ```
 
@@ -229,7 +219,7 @@ sign any token. Keys from elsewhere come through `with_keys_from`.
 
 ### KeyCache.keys
 
-```ayu
+```ayu fragment
 fn auth.KeyCache.keys(self: auth.KeyCache) -> Result[auth.Keys, auth.Error] with Spawn
 ```
 
@@ -239,7 +229,7 @@ The keys, fresh.
 
 ### KeyCache.ask
 
-```ayu
+```ayu fragment
 fn auth.KeyCache.ask(self: auth.KeyCache, make: fn(Chan[Result[auth.Keys, auth.Error]]) -> auth.Ask) -> Result[auth.Keys, auth.Error] with Spawn
 ```
 
@@ -247,7 +237,7 @@ Needs `Spawn`.
 
 ### KeyCache.verify
 
-```ayu
+```ayu fragment
 fn auth.KeyCache.verify[C: json.FromJson](self: auth.KeyCache, token: String, rules: auth.Rules) -> Result[C, auth.Error] with Clock, Spawn
 ```
 
@@ -260,7 +250,7 @@ signing with a new key publishes it first.
 
 ### with_keys
 
-```ayu
+```ayu fragment
 fn auth.with_keys[T](url: String, body: fn(auth.KeyCache) -> T with e) -> T with Net, Clock, Spawn, e
 ```
 
@@ -270,7 +260,7 @@ Runs `body` with the keys at `url` held: fetched when first asked for,
 and again once their `max-age` has passed. A server's `main` starts with
 it, and its handlers check tokens with `cache.verify(token, rules)`:
 
-```ayu
+```ayu fragment
 auth.with_keys(url, fn(cache: auth.KeyCache) -> Result[(), String] with Net, Spawn, Clock {
   http.serve(8080, fn(req: http.Request) -> http.Response with Spawn, Clock { ... })
 })
@@ -282,7 +272,7 @@ not used, and a failing issuer is not asked on every request.
 
 ### with_keys_from
 
-```ayu
+```ayu fragment
 fn auth.with_keys_from[T](fetch: fn() -> Result[auth.Keys, auth.Error] with e2, body: fn(auth.KeyCache) -> T with e) -> T with Clock, Spawn, e, e2
 ```
 
@@ -292,7 +282,7 @@ As `with_keys`, with the keys from `fetch` (a file, a test's keys).
 
 ### verify
 
-```ayu
+```ayu fragment
 fn auth.verify[C: json.FromJson](token: String, keys: auth.Keys, rules: auth.Rules) -> Result[C, auth.Error] with Clock
 ```
 
@@ -303,7 +293,7 @@ is now (see the top of this file for what is checked).
 
 ### verify_at
 
-```ayu
+```ayu fragment
 fn auth.verify_at[C: json.FromJson](token: String, keys: auth.Keys, rules: auth.Rules, now: Time) -> Result[C, auth.Error]
 ```
 
@@ -311,7 +301,7 @@ As `verify`, at the time `now`.
 
 ### sign
 
-```ayu
+```ayu fragment
 fn auth.sign[C: json.ToJson](claims: C, key: rsa.PrivateKey, kid: Option[String]) -> Result[String, auth.Error]
 ```
 

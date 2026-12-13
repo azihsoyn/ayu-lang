@@ -4,7 +4,7 @@
 
 std/yaml: reading YAML (SPEC §13.6).
 
-```ayu
+```ayu fragment
 import "std/yaml"
 
 let settings: Settings = yaml.read(text)?      // the type says what to read
@@ -35,7 +35,7 @@ what is written there: settings may hold a secret.
 
 ### Document
 
-```ayu
+```ayu fragment
 pub opaque struct Document
 ```
 
@@ -46,7 +46,7 @@ each value written without quotes may be.
 
 ### read
 
-```ayu
+```ayu fragment
 fn yaml.read[T: json.FromJson](source: String) -> Result[T, json.Error]
 ```
 
@@ -54,7 +54,7 @@ Reads YAML text as a `T`.
 
 ### write
 
-```ayu
+```ayu fragment
 fn yaml.write[T: json.ToJson](x: T) -> String
 ```
 
@@ -65,7 +65,7 @@ its key, and a text that a reader could take for something else (`no`,
 
 ### parse
 
-```ayu
+```ayu fragment
 fn yaml.parse(source: String) -> Result[json.Value, json.Error]
 ```
 
@@ -74,7 +74,7 @@ what YAML 1.2 says it is.
 
 ### read_document
 
-```ayu
+```ayu fragment
 fn yaml.read_document[T](d: yaml.Document, read: fn(json.Value) -> Result[T, json.Error]) -> Result[T, json.Error]
 ```
 
@@ -86,7 +86,7 @@ the text that was written instead, and where it refuses the text `yes`,
 
 ### document
 
-```ayu
+```ayu fragment
 fn yaml.document(source: String) -> Result[yaml.Document, json.Error]
 ```
 

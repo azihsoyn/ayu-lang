@@ -1,7 +1,8 @@
 //! The documents are checked like code, so that what they say cannot drift
 //! from what the compiler does (AGENTS.md, "Status claims"):
 //!
-//! - every code block in SPEC.md, README.md, AGENTS.md and docs/ has a language, and
+//! - every code block in SPEC.md, README.md, AGENTS.md and docs/ (the reference
+//!   `ayu docs` makes included) has a language, and
 //!   an Ayu block compiles, runs, fails or is marked as an excerpt or a plan,
 //!   as its info string says (`site/gen/src/markdown.rs` lists the tags);
 //! - the commands and flags of `ayu`'s usage text and the tools of `ayu mcp`
@@ -150,7 +151,7 @@ fn check_block(doc: &str, block: &Block, next: Option<&Block>, problems: &mut Ve
                 ));
                 return false;
             };
-            let name = format!("{}-{}", doc.replace('.', "_"), block.line);
+            let name = format!("{}-{}", doc.replace(['.', '/'], "_"), block.line);
             let out = Command::new(env!("CARGO_BIN_EXE_ayu"))
                 .arg("run")
                 .arg(scratch(&name, &block.body, &features))
@@ -176,11 +177,26 @@ fn check_block(doc: &str, block: &Block, next: Option<&Block>, problems: &mut Ve
     false
 }
 
+/// The documents, and the reference `ayu docs` makes in docs/ (the
+/// command line's, the prelude's and the standard packages').
+fn documents() -> Vec<String> {
+    let mut all: Vec<String> = DOCUMENTS.iter().map(|d| d.to_string()).collect();
+    all.push("docs/cli.md".into());
+    all.push("docs/prelude.md".into());
+    let mut std: Vec<String> = std::fs::read_dir("docs/std")
+        .unwrap()
+        .map(|e| format!("docs/std/{}", e.unwrap().file_name().to_string_lossy()))
+        .collect();
+    std.sort();
+    all.extend(std);
+    all
+}
+
 #[test]
 fn code_blocks_are_checked() {
     let mut problems = Vec::new();
     let mut counts: BTreeMap<String, usize> = BTreeMap::new();
-    for doc in DOCUMENTS {
+    for doc in &documents() {
         let blocks = code_blocks(&read(doc));
         let mut skip = false;
         for (i, block) in blocks.iter().enumerate() {

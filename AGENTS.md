@@ -53,7 +53,10 @@ CI runs these three, with warnings as errors.
   `docs/prelude.md` are made from those comments by `ayu docs` (and `docs/cli.md` from
   `ayu --help`, `src/cli.rs`); after changing one, run
   it and commit the result (`tests/std_docs.rs` checks both, and that undocumented declarations only get
-  fewer).
+  fewer). In a `///` comment, lines indented two spaces are an excerpt (they must
+  lex); a whole example goes in a code fence tagged `ayu` (it compiles) or
+  `ayu run`, followed by one tagged `output` (it runs and prints that), and
+  `tests/docs.rs` checks the generated pages' blocks like SPEC's.
 - The repository's Ayu code is linted by `cargo test --test lint`: the standard packages
   (`ayu lint std/yaml`, SPEC §12.3; a file of `src/std` cannot be linted on its own),
   `examples/`, `tour/`, `selfhost/` and `x/`. Its findings must be those

@@ -4,7 +4,7 @@
 
 std/html: web pages in the style of Elm (SPEC §10.4).
 
-```ayu
+```ayu fragment
 import "std/html"
 
 pub fn main() -> html.App[Model, Msg] with Dom = html.app(init(), update, view)
@@ -29,7 +29,7 @@ document is updated to match it, changing only what differs.
 
 ### Html
 
-```ayu
+```ayu fragment
 pub enum Html[M] {
   Element(String, Array[Attr[M]], Array[Html[M]])
   Text(String)
@@ -38,7 +38,7 @@ pub enum Html[M] {
 
 ### Attr
 
-```ayu
+```ayu fragment
 pub enum Attr[M] {
   // An attribute or property, such as `class` or `value`.
   Prop(String, String)
@@ -63,7 +63,7 @@ pub enum Attr[M] {
 
 ### File
 
-```ayu
+```ayu fragment
 pub struct File derives Eq, Show {
   name: String
   mime: String
@@ -76,7 +76,7 @@ A file the user picked: its name, its type as the browser says it
 
 ### App
 
-```ayu
+```ayu fragment
 pub struct App[S, M] {
   state: S
   page: Html[M]
@@ -101,7 +101,7 @@ pub struct App[S, M] {
 
 ### Keeper
 
-```ayu
+```ayu fragment
 pub struct Keeper[S] {
   write: fn(S) -> String
   read: fn(String) -> Option[S]
@@ -112,7 +112,7 @@ A state written as JSON, and read back if it still reads.
 
 ### Cmd
 
-```ayu
+```ayu fragment
 pub opaque enum Cmd[M]
 ```
 
@@ -125,7 +125,7 @@ them as values: `assert_eq(cmds, [html.after(3000, Hide)])`.
 
 ### Sub
 
-```ayu
+```ayu fragment
 pub opaque enum Sub[M]
 ```
 
@@ -139,7 +139,7 @@ the first said.
 
 ### Screen
 
-```ayu
+```ayu fragment
 pub struct Screen {
   html: String
   steps: Array[String]
@@ -152,7 +152,7 @@ the start to reach it, as `click button "add"` or `type "milk" into input
 
 ### Pressed
 
-```ayu
+```ayu fragment
 pub struct Pressed[M] {
   key: String
   msg: M
@@ -165,7 +165,7 @@ A key and the message it sends, for markup's `onkeydown`:
 
 ### Nodes
 
-```ayu
+```ayu fragment
 pub trait Nodes[M] {
   fn to_nodes(self) -> Array[Html[M]]
 }
@@ -176,7 +176,7 @@ array of elements.
 
 ### AttrValue
 
-```ayu
+```ayu fragment
 pub trait AttrValue {
   fn attr_text(self) -> Option[String]
 }
@@ -187,7 +187,7 @@ or an `Option[String]`, absent when `None`.
 
 ### KeyValue
 
-```ayu
+```ayu fragment
 pub trait KeyValue {
   fn key_text(self) -> String
 }
@@ -216,7 +216,7 @@ What a `$for`'s `key` may be: text or an `Int`.
 
 ### after
 
-```ayu
+```ayu fragment
 fn html.after[M](ms: Int, msg: M) -> html.Cmd[M] requires ms >= 0
 ```
 
@@ -226,7 +226,7 @@ A command that sends `msg` to `update` once `ms` milliseconds have passed.
 
 ### to_js
 
-```ayu
+```ayu fragment
 fn html.to_js[M, Out: json.ToJson](value: Out) -> html.Cmd[M]
 ```
 
@@ -235,7 +235,7 @@ A command that hands `value` to the page's JavaScript, as JSON: its
 
 ### download
 
-```ayu
+```ayu fragment
 fn html.download[M](name: String, mime: String, bytes: Bytes) -> html.Cmd[M]
 ```
 
@@ -245,7 +245,7 @@ The bytes go to the browser as they are, without text or base64.
 
 ### call
 
-```ayu
+```ayu fragment
 fn html.call[M, Req: http.Asked, Res: json.FromJson](endpoint: http.Endpoint[Req, Res], req: Req, reply: fn(Result[Res, http.Error]) -> M) -> html.Cmd[M]
 ```
 
@@ -253,7 +253,7 @@ A command that calls `endpoint` of the page's own server with `req`
 (SPEC §10.6), and sends what `reply` makes of the answer: `Ok` with what
 came back, or `Err` with why not. The network failing is status 0.
 
-```ayu
+```ayu fragment
 Add => (m, [html.call(api.add_todo(), http.Body(NewTodo { text: m.draft }), Added)])
 ```
 
@@ -262,7 +262,7 @@ are, and they come as they are: no JSON, no base64.
 
 ### every
 
-```ayu
+```ayu fragment
 fn html.every[M](ms: Int, msg: M) -> html.Sub[M] requires ms > 0
 ```
 
@@ -272,7 +272,7 @@ Requires `ms > 0`.
 
 ### page_key
 
-```ayu
+```ayu fragment
 fn html.page_key[M](key: String, msg: M) -> html.Sub[M]
 ```
 
@@ -281,7 +281,7 @@ pressed anywhere on the page.
 
 ### window_size
 
-```ayu
+```ayu fragment
 fn html.window_size[M](resized: fn(Int, Int) -> M) -> html.Sub[M]
 ```
 
@@ -292,7 +292,7 @@ in, and after each change. `html.window_size(Resized)` with a
 
 ### events
 
-```ayu
+```ayu fragment
 fn html.events[M, Req: http.Asked, Ev: json.FromJson](endpoint: http.Events[Req, Ev], req: Req, got: fn(Ev) -> M) -> html.Sub[M]
 ```
 
@@ -302,13 +302,13 @@ connects when the state starts listening, connects again if the
 connection drops, and closes it when the state stops. An event that does
 not read as an `Ev` is dropped.
 
-```ayu
+```ayu fragment
 fn subs(m: Model) -> Array[html.Sub[Msg]] = [html.events(api.changes(), (), Changed)]
 ```
 
 ### app
 
-```ayu
+```ayu fragment
 fn html.app[S, M](state: S, update: fn(S, M) -> S, view: fn(S) -> html.Html[M]) -> html.App[S, M] with Dom
 ```
 
@@ -318,7 +318,7 @@ Starts a page with `state`, and shows it.
 
 ### program
 
-```ayu
+```ayu fragment
 fn html.program[S, M](init: (S, Array[html.Cmd[M]]), update: fn(S, M) -> (S, Array[html.Cmd[M]]), view: fn(S) -> html.Html[M]) -> html.App[S, M] with Dom
 ```
 
@@ -332,7 +332,7 @@ listens to) and `js` (what it hears from the page's JavaScript), as in
 
 ### App.subs
 
-```ayu
+```ayu fragment
 fn html.App.subs[S, M](self: html.App[S, M], listens: fn(S) -> Array[html.Sub[M]]) -> html.App[S, M] with Dom
 ```
 
@@ -343,7 +343,7 @@ The app, listening in each state to what `listens` says (SPEC §10.4,
 
 ### App.js
 
-```ayu
+```ayu fragment
 fn html.App.js[S, M, In: json.FromJson](self: html.App[S, M], from_js: fn(In) -> M) -> html.App[S, M]
 ```
 
@@ -355,7 +355,7 @@ say to the JavaScript is a command, `to_js`.
 
 ### App.keep_on_reload
 
-```ayu
+```ayu fragment
 fn html.App.keep_on_reload[S: json.ToJson + json.FromJson, M](self: html.App[S, M]) -> html.App[S, M]
 ```
 
@@ -368,7 +368,7 @@ does nothing.
 
 ### dispatch
 
-```ayu
+```ayu fragment
 fn html.dispatch[S, M](app: html.App[S, M], handler: Int) -> html.App[S, M] with Dom
 ```
 
@@ -385,7 +385,7 @@ bytes the host holds, which `dom_take` takes.
 
 ### state
 
-```ayu
+```ayu fragment
 fn html.state[S, M](app: html.App[S, M]) -> S
 ```
 
@@ -393,7 +393,7 @@ The current state, for tests.
 
 ### page
 
-```ayu
+```ayu fragment
 fn html.page[S, M](app: html.App[S, M]) -> html.Html[M]
 ```
 
@@ -401,7 +401,7 @@ The current page, for tests.
 
 ### screens
 
-```ayu
+```ayu fragment
 fn html.screens[S, M](state: S, update: fn(S, M) -> S, view: fn(S) -> html.Html[M], texts: Array[String], depth: Int) -> Array[html.Screen]
 ```
 
@@ -413,7 +413,7 @@ are pure, so this is what the app does, not what a test happened to try
 
 ### screens_cmds
 
-```ayu
+```ayu fragment
 fn html.screens_cmds[S, M](init: (S, Array[html.Cmd[M]]), update: fn(S, M) -> (S, Array[html.Cmd[M]]), view: fn(S) -> html.Html[M], subs: Option[fn(S) -> Array[html.Sub[M]]], texts: Array[String], depth: Int) -> Array[html.Screen]
 ```
 
@@ -424,127 +424,127 @@ JavaScript might send is not tried.
 
 ### el
 
-```ayu
+```ayu fragment
 fn html.el[M](tag: String, attrs: Array[html.Attr[M]], children: Array[html.Html[M]]) -> html.Html[M]
 ```
 
 ### text
 
-```ayu
+```ayu fragment
 fn html.text[M](s: String) -> html.Html[M]
 ```
 
 ### div
 
-```ayu
+```ayu fragment
 fn html.div[M](attrs: Array[html.Attr[M]], children: Array[html.Html[M]]) -> html.Html[M]
 ```
 
 ### span
 
-```ayu
+```ayu fragment
 fn html.span[M](attrs: Array[html.Attr[M]], children: Array[html.Html[M]]) -> html.Html[M]
 ```
 
 ### p
 
-```ayu
+```ayu fragment
 fn html.p[M](attrs: Array[html.Attr[M]], children: Array[html.Html[M]]) -> html.Html[M]
 ```
 
 ### h1
 
-```ayu
+```ayu fragment
 fn html.h1[M](attrs: Array[html.Attr[M]], children: Array[html.Html[M]]) -> html.Html[M]
 ```
 
 ### h2
 
-```ayu
+```ayu fragment
 fn html.h2[M](attrs: Array[html.Attr[M]], children: Array[html.Html[M]]) -> html.Html[M]
 ```
 
 ### ul
 
-```ayu
+```ayu fragment
 fn html.ul[M](attrs: Array[html.Attr[M]], children: Array[html.Html[M]]) -> html.Html[M]
 ```
 
 ### li
 
-```ayu
+```ayu fragment
 fn html.li[M](attrs: Array[html.Attr[M]], children: Array[html.Html[M]]) -> html.Html[M]
 ```
 
 ### button
 
-```ayu
+```ayu fragment
 fn html.button[M](attrs: Array[html.Attr[M]], children: Array[html.Html[M]]) -> html.Html[M]
 ```
 
 ### label
 
-```ayu
+```ayu fragment
 fn html.label[M](attrs: Array[html.Attr[M]], children: Array[html.Html[M]]) -> html.Html[M]
 ```
 
 ### input
 
-```ayu
+```ayu fragment
 fn html.input[M](attrs: Array[html.Attr[M]]) -> html.Html[M]
 ```
 
 ### attr
 
-```ayu
+```ayu fragment
 fn html.attr[M](name: String, value: String) -> html.Attr[M]
 ```
 
 ### class
 
-```ayu
+```ayu fragment
 fn html.class[M](name: String) -> html.Attr[M]
 ```
 
 ### id
 
-```ayu
+```ayu fragment
 fn html.id[M](name: String) -> html.Attr[M]
 ```
 
 ### value
 
-```ayu
+```ayu fragment
 fn html.value[M](v: String) -> html.Attr[M]
 ```
 
 ### placeholder
 
-```ayu
+```ayu fragment
 fn html.placeholder[M](v: String) -> html.Attr[M]
 ```
 
 ### on
 
-```ayu
+```ayu fragment
 fn html.on[M](event: String, msg: M) -> html.Attr[M]
 ```
 
 ### on_click
 
-```ayu
+```ayu fragment
 fn html.on_click[M](msg: M) -> html.Attr[M]
 ```
 
 ### on_input
 
-```ayu
+```ayu fragment
 fn html.on_input[M](make: fn(String) -> M) -> html.Attr[M]
 ```
 
 ### on_check
 
-```ayu
+```ayu fragment
 fn html.on_check[M](make: fn(Bool) -> M) -> html.Attr[M]
 ```
 
@@ -553,7 +553,7 @@ it is checked and `Toggled(false)` when it is not.
 
 ### on_file
 
-```ayu
+```ayu fragment
 fn html.on_file[M](make: fn(html.File) -> M) -> html.Attr[M]
 ```
 
@@ -562,7 +562,7 @@ The message made of each file picked in a file input, in order: markup's
 
 ### on_key
 
-```ayu
+```ayu fragment
 fn html.on_key[M](key: String, msg: M) -> html.Attr[M]
 ```
 
@@ -572,7 +572,7 @@ have one for each key.
 
 ### key
 
-```ayu
+```ayu fragment
 fn html.key[M](key: String, msg: M) -> html.Pressed[M]
 ```
 
@@ -580,7 +580,7 @@ fn html.key[M](key: String, msg: M) -> html.Pressed[M]
 
 ### on_keydown
 
-```ayu
+```ayu fragment
 fn html.on_keydown[M](p: html.Pressed[M]) -> html.Attr[M]
 ```
 
@@ -588,7 +588,7 @@ What markup's `onkeydown=${p}` is read into: `on_key` of what `p` says.
 
 ### nodes
 
-```ayu
+```ayu fragment
 fn html.nodes[M, H: html.Nodes[M]](x: H) -> Array[html.Html[M]]
 ```
 
@@ -596,7 +596,7 @@ A hole in content.
 
 ### attr_of
 
-```ayu
+```ayu fragment
 fn html.attr_of[M, V: html.AttrValue](name: String, v: V) -> Option[html.Attr[M]]
 ```
 
@@ -604,7 +604,7 @@ An attribute whose value is a hole: absent for `false` and `None`.
 
 ### element
 
-```ayu
+```ayu fragment
 fn html.element[M](tag: String, attrs: Array[Option[html.Attr[M]]], parts: Array[Array[html.Html[M]]]) -> html.Html[M]
 ```
 
@@ -613,7 +613,7 @@ parts of its content.
 
 ### children
 
-```ayu
+```ayu fragment
 fn html.children[M](parts: Array[Array[html.Html[M]]]) -> Array[html.Html[M]]
 ```
 
@@ -621,7 +621,7 @@ The parts of a body, one after another.
 
 ### each
 
-```ayu
+```ayu fragment
 fn html.each[T, M](xs: Array[T], body: fn(T) -> Array[html.Html[M]]) -> Array[html.Html[M]]
 ```
 
@@ -629,7 +629,7 @@ fn html.each[T, M](xs: Array[T], body: fn(T) -> Array[html.Html[M]]) -> Array[ht
 
 ### keyed
 
-```ayu
+```ayu fragment
 fn html.keyed[M, K: html.KeyValue](k: K, nodes: Array[html.Html[M]]) -> Array[html.Html[M]]
 ```
 
@@ -638,7 +638,7 @@ by `k` (and, after the first, by their place in the body as well).
 
 ### render
 
-```ayu
+```ayu fragment
 fn html.render[M](h: html.Html[M]) -> String
 ```
 

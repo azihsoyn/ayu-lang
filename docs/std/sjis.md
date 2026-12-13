@@ -5,7 +5,7 @@
 std/sjis: text in Shift_JIS, as Excel in Japan writes and reads a CSV
 file, and as many older systems there still send it (SPEC §13.6).
 
-```ayu
+```ayu fragment
 import "std/sjis"
 
 sjis.encode("売上,①")       // Ok(the bytes), to be opened by Excel
@@ -35,7 +35,7 @@ Only a program that imports it has its tables: some 80 KB of its module.
 
 ### Error
 
-```ayu
+```ayu fragment
 pub enum Error derives Eq {
   // The bytes at this place (from 0) are not Shift_JIS.
   Undecodable(Int)
@@ -55,7 +55,7 @@ Why a text is not Shift_JIS, or has no Shift_JIS.
 
 ### encode
 
-```ayu
+```ayu fragment
 fn sjis.encode(s: String) -> Result[Bytes, sjis.Error]
 ```
 
@@ -63,7 +63,7 @@ The text `s` in Shift_JIS.
 
 ### encode_replacing
 
-```ayu
+```ayu fragment
 fn sjis.encode_replacing(s: String, replacing: Map[String, String]) -> Result[Bytes, sjis.Error]
 ```
 
@@ -74,7 +74,7 @@ error as in `encode`.
 
 ### look_alikes
 
-```ayu
+```ayu fragment
 fn sjis.look_alikes() -> Map[String, String]
 ```
 
@@ -88,7 +88,7 @@ one Windows has.
 
 ### decode
 
-```ayu
+```ayu fragment
 fn sjis.decode(b: Bytes) -> Result[String, sjis.Error]
 ```
 

@@ -4,7 +4,7 @@
 
 std/process: running other programs (SPEC §6.1, §12.5).
 
-```ayu
+```ayu fragment
 import "std/process"
 
 let out = process.run(process.Command.new("git", ["log", "--oneline"]))?
@@ -30,7 +30,7 @@ that is cancelled ends the child (SIGTERM, then SIGKILL) and gets
 
 ### Command
 
-```ayu
+```ayu fragment
 pub struct Command {
   program: String
   args: Array[String]
@@ -44,7 +44,7 @@ A program to run, with its arguments: `Command.new("git", ["status"])`.
 
 ### Output
 
-```ayu
+```ayu fragment
 pub struct Output {
   // The exit code, or 128 and the signal that ended it.
   status: Int
@@ -59,7 +59,7 @@ What a program that `run` ran ended with.
 
 ### Command.new
 
-```ayu
+```ayu fragment
 fn process.Command.new(program: String, args: Array[String]) -> process.Command
 ```
 
@@ -68,7 +68,7 @@ fn process.Command.new(program: String, args: Array[String]) -> process.Command
 
 ### Command.env
 
-```ayu
+```ayu fragment
 fn process.Command.env(self: process.Command, key: String, value: String) -> process.Command
 ```
 
@@ -76,7 +76,7 @@ The variable `key` set to `value` in the child's environment.
 
 ### Command.dir
 
-```ayu
+```ayu fragment
 fn process.Command.dir(self: process.Command, dir: String) -> process.Command
 ```
 
@@ -84,7 +84,7 @@ Runs it in `dir` (which `[fs]`, if the program has it, must allow).
 
 ### Command.stdin
 
-```ayu
+```ayu fragment
 fn process.Command.stdin(self: process.Command, input: Bytes) -> process.Command
 ```
 
@@ -92,13 +92,13 @@ What `run` writes to its standard input.
 
 ### Output.success
 
-```ayu
+```ayu fragment
 fn process.Output.success(self: process.Output) -> Bool
 ```
 
 ### Output.stdout_text
 
-```ayu
+```ayu fragment
 fn process.Output.stdout_text(self: process.Output) -> Option[String]
 ```
 
@@ -106,13 +106,13 @@ What it wrote, as text; `None` if that is not UTF-8.
 
 ### Output.stderr_text
 
-```ayu
+```ayu fragment
 fn process.Output.stderr_text(self: process.Output) -> Option[String]
 ```
 
 ### run
 
-```ayu
+```ayu fragment
 fn process.run(cmd: process.Command) -> Result[process.Output, String] with Process
 ```
 
@@ -122,7 +122,7 @@ Runs `cmd` and waits for it, with its output captured.
 
 ### status
 
-```ayu
+```ayu fragment
 fn process.status(cmd: process.Command) -> Result[Int, String] with Process
 ```
 

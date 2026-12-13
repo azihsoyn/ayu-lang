@@ -5,7 +5,7 @@
 std/gzip: writing gzip, and reading what gzip wrote (RFC 1952, and
 DEFLATE, RFC 1951; SPEC §13.6).
 
-```ayu
+```ayu fragment
 import "std/gzip"
 
 gzip.compress(data)                      // Bytes
@@ -49,7 +49,7 @@ at all.
 
 ### Error
 
-```ayu
+```ayu fragment
 pub enum Error derives Eq {
   // It does not start as gzip does.
   NotGzip
@@ -71,7 +71,7 @@ Why bytes are not read as gzip. Its text never has the data in it.
 
 ### Reader
 
-```ayu
+```ayu fragment
 pub opaque struct Reader
 ```
 
@@ -83,7 +83,7 @@ whatever the size of the whole.
 
 ### Writer
 
-```ayu
+```ayu fragment
 pub opaque struct Writer
 ```
 
@@ -107,7 +107,7 @@ what is written does not depend on where the pieces end.
 
 ### decompress
 
-```ayu
+```ayu fragment
 fn gzip.decompress(data: Bytes, *, limit: Int) -> Result[Bytes, gzip.Error] requires limit >= 0
 ```
 
@@ -119,7 +119,7 @@ all of it at once.)
 
 ### inflate
 
-```ayu
+```ayu fragment
 fn gzip.inflate(data: Bytes, *, limit: Int) -> Result[Bytes, gzip.Error] requires limit >= 0
 ```
 
@@ -133,7 +133,7 @@ stands for. Bytes after the last block are an error.
 
 ### deflate
 
-```ayu
+```ayu fragment
 fn gzip.deflate(data: Bytes) -> Bytes
 ```
 
@@ -142,7 +142,7 @@ and the checksum, for `inflate` and every reader of RFC 1951.
 
 ### deflater
 
-```ayu
+```ayu fragment
 fn gzip.deflater() -> gzip.Writer
 ```
 
@@ -152,7 +152,7 @@ writes is what `deflate` writes for all of them together.
 
 ### crc32
 
-```ayu
+```ayu fragment
 fn gzip.crc32(data: Bytes) -> Int
 ```
 
@@ -160,7 +160,7 @@ The CRC-32 of `data`, as gzip, zip and PNG check what they hold with.
 
 ### reader
 
-```ayu
+```ayu fragment
 fn gzip.reader(*, limit: Int) -> gzip.Reader requires limit >= 0
 ```
 
@@ -171,7 +171,7 @@ together: more is `TooLarge`.
 
 ### Reader.feed
 
-```ayu
+```ayu fragment
 fn gzip.Reader.feed(self: gzip.Reader, chunk: Bytes) -> Result[(gzip.Reader, Bytes), gzip.Error]
 ```
 
@@ -183,7 +183,7 @@ only when all of it has been read.
 
 ### Reader.finish
 
-```ayu
+```ayu fragment
 fn gzip.Reader.finish(self: gzip.Reader) -> Result[Bytes, gzip.Error]
 ```
 
@@ -192,7 +192,7 @@ left to give (nothing, when every piece was fed).
 
 ### fold_file
 
-```ayu
+```ayu fragment
 fn gzip.fold_file[S](path: String, init: S, f: fn(S, Bytes) -> Step[S] with e, *, limit: Int) -> Result[S, gzip.Error] with Fs, e requires limit >= 0
 ```
 
@@ -209,7 +209,7 @@ file's size. As `feed`, a member's checksum is checked at its end, after
 
 ### compress
 
-```ayu
+```ayu fragment
 fn gzip.compress(data: Bytes) -> Bytes
 ```
 
@@ -219,7 +219,7 @@ data: the header has no time, name or system in it.
 
 ### writer
 
-```ayu
+```ayu fragment
 fn gzip.writer() -> gzip.Writer
 ```
 
@@ -229,7 +229,7 @@ for all of them together.
 
 ### Writer.write
 
-```ayu
+```ayu fragment
 fn gzip.Writer.write(self: gzip.Writer, data: Bytes) -> (gzip.Writer, Bytes)
 ```
 
@@ -239,7 +239,7 @@ comes, and a block is written when it is whole.
 
 ### Writer.flush
 
-```ayu
+```ayu fragment
 fn gzip.Writer.flush(self: gzip.Writer) -> (gzip.Writer, Bytes)
 ```
 
@@ -251,7 +251,7 @@ and a copy goes on reaching back past it.
 
 ### Writer.finish
 
-```ayu
+```ayu fragment
 fn gzip.Writer.finish(self: gzip.Writer) -> Bytes
 ```
 
@@ -259,7 +259,7 @@ The rest of the gzip: the last block, its checksum and its length.
 
 ### Writer.crc32
 
-```ayu
+```ayu fragment
 fn gzip.Writer.crc32(self: gzip.Writer) -> Int
 ```
 
@@ -267,7 +267,7 @@ The CRC-32 of all the data written so far, as `crc32` gives it.
 
 ### write_file
 
-```ayu
+```ayu fragment
 fn gzip.write_file[S](path: String, init: S, next: fn(S) -> Option[(Bytes, S)] with e) -> Result[(), String] with Fs, e
 ```
 

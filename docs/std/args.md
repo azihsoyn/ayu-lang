@@ -4,7 +4,7 @@
 
 std/args: a program's command-line arguments, read as a type (SPEC §13.6).
 
-```ayu
+```ayu fragment
 import "std/args"
 
 struct Upload derives Args {
@@ -46,7 +46,7 @@ arguments it wants.
 
 ### Args
 
-```ayu
+```ayu fragment
 pub trait Args {
   fn parse_args(list: Array[String], program: String) -> Parsed[Self]
 }
@@ -58,7 +58,7 @@ command's is the program's and its own (`tool upload`).
 
 ### Command
 
-```ayu
+```ayu fragment
 pub struct Command {
   name: String
   about: String
@@ -70,7 +70,7 @@ A program's options and positional arguments, in the order of its fields.
 
 ### Opt
 
-```ayu
+```ayu fragment
 pub struct Opt {
   field: String
   name: String
@@ -86,7 +86,7 @@ line (without `--`), a letter (`-j`) or "", its help, and how it is given.
 
 ### Kind
 
-```ayu
+```ayu fragment
 pub enum Kind derives Eq {
   // A `Bool`: there or not, with no value.
   Flag
@@ -101,7 +101,7 @@ pub enum Kind derives Eq {
 
 ### Value
 
-```ayu
+```ayu fragment
 pub trait Value {
   fn from_arg(text: String) -> Result[Self, String]
 }
@@ -113,7 +113,7 @@ integer"), never the argument.
 
 ### Found
 
-```ayu
+```ayu fragment
 pub opaque struct Found
 ```
 
@@ -121,7 +121,7 @@ What was found for each field: the arguments given for it, in order.
 
 ### Parsed
 
-```ayu
+```ayu fragment
 pub enum Parsed[T] {
   Run(T)
   Help(String)
@@ -134,7 +134,7 @@ they are wrong.
 
 ### Sub
 
-```ayu
+```ayu fragment
 pub struct Sub {
   name: String
   help: String
@@ -145,7 +145,7 @@ A command of an enum that derives `Args`: its name and its help.
 
 ### Choice
 
-```ayu
+```ayu fragment
 pub enum Choice {
   Chose(Int, Array[String])
   Stop(String, Bool)
@@ -165,7 +165,7 @@ help (`true`) or why the arguments are wrong (`false`).
 
 ### Found.flag
 
-```ayu
+```ayu fragment
 fn args.Found.flag(self: args.Found, field: String) -> Bool
 ```
 
@@ -173,7 +173,7 @@ Whether the flag `field` was given.
 
 ### Found.one
 
-```ayu
+```ayu fragment
 fn args.Found.one[T: args.Value](self: args.Found, field: String) -> Result[T, String]
 ```
 
@@ -181,7 +181,7 @@ The value of `field`, which was given once.
 
 ### Found.maybe
 
-```ayu
+```ayu fragment
 fn args.Found.maybe[T: args.Value](self: args.Found, field: String) -> Result[Option[T], String]
 ```
 
@@ -189,7 +189,7 @@ The value of `field`, if it was given.
 
 ### Found.many
 
-```ayu
+```ayu fragment
 fn args.Found.many[T: args.Value](self: args.Found, field: String) -> Result[Array[T], String]
 ```
 
@@ -197,13 +197,13 @@ Every value of `field`, in the order they were given.
 
 ### Found.name_of
 
-```ayu
+```ayu fragment
 fn args.Found.name_of(self: args.Found, field: String) -> String
 ```
 
 ### parse
 
-```ayu
+```ayu fragment
 fn args.parse[T: args.Args](list: Array[String]) -> args.Parsed[T]
 ```
 
@@ -211,7 +211,7 @@ The arguments `list` (`args()`, without the program's name) as a `T`.
 
 ### parse_as
 
-```ayu
+```ayu fragment
 fn args.parse_as[T: args.Args](list: Array[String], *, program: String) -> args.Parsed[T]
 ```
 
@@ -220,7 +220,7 @@ As `parse`, with the program named `program` in the help: what the
 
 ### parse_struct
 
-```ayu
+```ayu fragment
 fn args.parse_struct[T](list: Array[String], program: String, c: args.Command, made: fn(args.Found) -> Result[T, String]) -> args.Parsed[T]
 ```
 
@@ -230,7 +230,7 @@ was found.
 
 ### parse_commanded
 
-```ayu
+```ayu fragment
 fn args.parse_commanded[T, C: args.Args](list: Array[String], program: String, c: args.Command, made: fn(args.Found, C) -> Result[T, String]) -> args.Parsed[T]
 ```
 
@@ -243,7 +243,7 @@ commands; after it, the command's.
 
 ### choose
 
-```ayu
+```ayu fragment
 fn args.choose(list: Array[String], program: String, about: String, subs: Array[args.Sub]) -> args.Choice
 ```
 
@@ -252,7 +252,7 @@ What `derives Args` writes for an enum: which of `subs` the first of
 
 ### alone
 
-```ayu
+```ayu fragment
 fn args.alone[T](rest: Array[String], program: String, about: String) -> Option[args.Parsed[T]]
 ```
 
@@ -262,7 +262,7 @@ help or why that is wrong.
 
 ### run
 
-```ayu
+```ayu fragment
 fn args.run[T: args.Args](f: fn(T) -> Result[(), String] with e) -> Int with Stdio, Env, e
 ```
 

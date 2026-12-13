@@ -4,7 +4,7 @@
 
 std/signal: signals a program takes itself (SPEC §8.2).
 
-```ayu
+```ayu fragment
 import "std/signal"
 
 let hups = signal.listen([signal.Hup])?
@@ -27,7 +27,7 @@ A recording keeps each signal `next()` took, and a replay gives it back.
 
 ### Signal
 
-```ayu
+```ayu fragment
 pub enum Signal derives Eq {
   Hup
   Int
@@ -42,7 +42,7 @@ pub enum Signal derives Eq {
 
 ### Signals
 
-```ayu
+```ayu fragment
 pub opaque struct Signals
 ```
 
@@ -56,7 +56,7 @@ The signals `listen` took, waiting until `next()` takes them.
 
 ### listen
 
-```ayu
+```ayu fragment
 fn signal.listen(list: Array[signal.Signal]) -> Result[signal.Signals, String] with Signal
 ```
 
@@ -67,7 +67,7 @@ by default, but wait for `next()`.
 
 ### cancel_on_stop
 
-```ayu
+```ayu fragment
 fn signal.cancel_on_stop() with Signal
 ```
 
@@ -81,7 +81,7 @@ cancels tasks, as the end of a grace period does: run the work in one
 
 ### Signals.next
 
-```ayu
+```ayu fragment
 fn signal.Signals.next(self: signal.Signals) -> Result[signal.Signal, String] with Signal
 ```
 
@@ -92,7 +92,7 @@ cancelled.
 
 ### Signals.close
 
-```ayu
+```ayu fragment
 fn signal.Signals.close(self: signal.Signals) with Signal
 ```
 

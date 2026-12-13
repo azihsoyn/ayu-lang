@@ -5,7 +5,7 @@
 std/hash: SHA-256, and HMAC-SHA-256 to sign a message with a key
 (FIPS 180-4, RFC 2104; SPEC §13.6).
 
-```ayu
+```ayu fragment
 import "std/hash"
 
 hash.hex(hash.sha256(data))                 // "ba7816bf...", 64 digits
@@ -34,7 +34,7 @@ made at random.
 
 ### Hmac
 
-```ayu
+```ayu fragment
 pub opaque struct Hmac
 ```
 
@@ -45,7 +45,7 @@ a message that comes with it came from one, as it is.
 
 ### sha256
 
-```ayu
+```ayu fragment
 fn hash.sha256(data: Bytes) -> Bytes
 ```
 
@@ -53,7 +53,7 @@ The SHA-256 of `data`: 32 bytes.
 
 ### hex
 
-```ayu
+```ayu fragment
 fn hash.hex(data: Bytes) -> String
 ```
 
@@ -61,7 +61,7 @@ fn hash.hex(data: Bytes) -> String
 
 ### from_hex
 
-```ayu
+```ayu fragment
 fn hash.from_hex(text: String) -> Option[Bytes]
 ```
 
@@ -70,7 +70,7 @@ not two hex digits for every byte.
 
 ### hmac_sha256
 
-```ayu
+```ayu fragment
 fn hash.hmac_sha256(key: Secret[Bytes], message: Bytes) -> hash.Hmac
 ```
 
@@ -78,7 +78,7 @@ The HMAC-SHA-256 of `message` with `key`: 32 bytes.
 
 ### Hmac.same
 
-```ayu
+```ayu fragment
 fn hash.Hmac.same(self: hash.Hmac, signature: Bytes) -> Bool
 ```
 
@@ -86,7 +86,7 @@ Whether `signature` is this, looking at every byte.
 
 ### Hmac.bytes
 
-```ayu
+```ayu fragment
 fn hash.Hmac.bytes(self: hash.Hmac) -> Bytes
 ```
 
@@ -94,7 +94,7 @@ Its 32 bytes, to send with the message.
 
 ### Hmac.hex
 
-```ayu
+```ayu fragment
 fn hash.Hmac.hex(self: hash.Hmac) -> String
 ```
 
@@ -102,7 +102,7 @@ Its bytes as 64 hex digits, to send with the message.
 
 ### same
 
-```ayu
+```ayu fragment
 fn hash.same(a: Bytes, b: Bytes) -> Bool
 ```
 

@@ -4,7 +4,7 @@
 
 ## ayu build
 
-```
+```text
 ayu build <program> [-o <out.wasm>] [--no-trace] [--verify]
                                               (--verify: leave out the contract checks
                                                that `ayu check --verify` proves)
@@ -19,7 +19,7 @@ ayu build <program> --exe [-o <file>] [--runner <ayu-runner or ayu binary>] [--d
 
 ## ayu run
 
-```
+```text
 ayu run <program> [function] [int args...] [--trace[=file]] [--profile[=file]] [--perf-map] [--verify]
                                               (function defaults to `main`)
         [--debug | --release]                 (debug by default: a failed assert_eq and a log
@@ -31,7 +31,7 @@ ayu run <program> [function] [int args...] [--trace[=file]] [--profile[=file]] [
 
 ## ayu replay
 
-```
+```text
 ayu replay <file.ayurec> [--trace[=file]] [--profile[=file]]
                                               (replay a recorded run, without the network)
 ayu replay <file.ayurec> --list [--json]     (the recorded calls a counterfactual replay
@@ -47,7 +47,7 @@ ayu replay <file.ayurec> [--override <selector>=<value>]... [--inject <selector>
 
 ## ayu dev
 
-```
+```text
 ayu dev [<server>] [--page <page>] [--port N] [--to <host:port>]
                                               (run the server again on each save that checks;
                                                with a page, serve it on 127.0.0.1:N (3000),
@@ -57,7 +57,7 @@ ayu dev [<server>] [--page <page>] [--port N] [--to <host:port>]
 
 ## ayu why
 
-```
+```text
 ayu why <file.ayurec> <file.ayu>:<line> <variable> [--nth N] [--depth D] [--json]
         [--program <program>]                 (why the variable bound on that line had its
                                                value in the recorded run: the bindings,
@@ -69,7 +69,7 @@ ayu why <file.ayurec> <program> --output N [--depth D] [--json]
 
 ## ayu test
 
-```
+```text
 ayu test <program> [--json] [--seed N] [--explore N] [filter]
         [--systematic [--preemptions K]] [--schedule S] [--max-work N] [--debug | --release]
                                               (run the program's `test` blocks;
@@ -82,7 +82,7 @@ ayu test <program> [--json] [--seed N] [--explore N] [filter]
 
 ## ayu bench
 
-```
+```text
 ayu bench <program> [--json] [--time MS] [--samples N] [filter]
         [--save DIR | --compare DIR]          (measure the program's `bench` blocks: the
                                                time, objects and bytes of one run of each
@@ -94,7 +94,7 @@ ayu bench <program> [--json] [--time MS] [--samples N] [filter]
 
 ## ayu check
 
-```
+```text
 ayu check <program> [--json] [--verify] [--coverage] [--db [<url>]]
                                               (type-check, and report typed holes;
                                                --verify proves contracts with Z3;
@@ -107,7 +107,7 @@ ayu check <program> [--json] [--verify] [--coverage] [--db [<url>]]
 
 ## ayu diff
 
-```
+```text
 ayu diff <old-rev> [<new-rev>] [<program>] [--json] [--all]
                                               (how each function's behavior changed since a
                                                git revision, proved with Z3; the new version
@@ -116,7 +116,7 @@ ayu diff <old-rev> [<new-rev>] [<program>] [--json] [--all]
 
 ## ayu compat
 
-```
+```text
 ayu compat [<old-rev> [<new-rev>]] [<program>] [--as vX.Y.Z] [--strict] [--json]
                                               (whether the public API still serves callers
                                                of the old version: each change compatible,
@@ -128,7 +128,7 @@ ayu compat [<old-rev> [<new-rev>]] [<program>] [--as vX.Y.Z] [--strict] [--json]
 
 ## ayu caps
 
-```
+```text
 ayu caps <program> [--json]                   (capabilities of every function, which way
                                                its connections go, and the peers [net]
                                                and the directories [fs] in ayu.toml
@@ -137,13 +137,13 @@ ayu caps <program> [--json]                   (capabilities of every function, w
 
 ## ayu endpoints
 
-```
+```text
 ayu endpoints <program>                       (its typed endpoints and their types, as JSON)
 ```
 
 ## ayu screens
 
-```
+```text
 ayu screens <program> [--depth N] [--text S]... [-o <dir>]
                                               (the pages a web app reaches from its start,
                                                using every handler on each page up to N
@@ -154,7 +154,7 @@ ayu screens <program> [--depth N] [--text S]... [-o <dir>]
 
 ## ayu lint
 
-```
+```text
 ayu lint [--fix] [--json] [program]          (built-in lint rules; --fix applies their
                                                fixes; the program defaults to `.`; a
                                                standard package by its import path, as
@@ -163,7 +163,7 @@ ayu lint [--fix] [--json] [program]          (built-in lint rules; --fix applies
 
 ## ayu fill
 
-```
+```text
 ayu fill <program> [--tries N]                (have a model fill in the holes until the
                                                code compiles and its contracts are proved;
                                                runs $AYU_FILL_CMD, e.g. `claude -p`, with
@@ -172,7 +172,7 @@ ayu fill <program> [--tries N]                (have a model fill in the holes un
 
 ## ayu fmt
 
-```
+```text
 ayu fmt [--check] [path...]                   (format .ayu files in place; directories
                                                recursively, `.` by default; --check only
                                                lists the files that would change)
@@ -180,7 +180,7 @@ ayu fmt [--check] [path...]                   (format .ayu files in place; direc
 
 ## ayu lsp
 
-```
+```text
 ayu lsp                                       (a language server on stdio: diagnostics,
                                                definitions, references, hover and symbols
                                                for an editor or an agent)
@@ -188,7 +188,7 @@ ayu lsp                                       (a language server on stdio: diagn
 
 ## ayu docs
 
-```
+```text
 ayu docs [-o <dir>] [--check]                (the reference: this help as <dir>/cli.md, and
                                                the prelude and the standard packages, made
                                                from their `///` comments, as <dir>/prelude.md
@@ -198,7 +198,7 @@ ayu docs [-o <dir>] [--check]                (the reference: this help as <dir>/
 
 ## ayu mcp
 
-```
+```text
 ayu mcp                                       (a Model Context Protocol server on stdio:
                                                check, verify, coverage, diff, compat, test,
                                                lint, caps, why, endpoints, symbols,
@@ -208,14 +208,14 @@ ayu mcp                                       (a Model Context Protocol server o
 
 ## ayu get
 
-```
+```text
 ayu get [host/owner/repo[@vX.Y.Z]]...         (add or update dependencies in ayu.toml,
                                                fetch them, and write ayu.lock)
 ```
 
 ## ayu version
 
-```
+```text
 ayu version [--changes | --experimental]      (the compiler's version and the language
                                                versions it compiles; --changes lists the
                                                changes gated by language version,

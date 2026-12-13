@@ -11,7 +11,8 @@
 //! - a name changed everywhere it is used (`rename`);
 //! - a file formatted as `ayu fmt` would;
 //! - the signature of the call being written (`signature`);
-//! - what each name is, for colours (`semantic`).
+//! - what each name is, for colours (`semantic`);
+//! - the types of variables the source does not write (inlay hints).
 //!
 //! A file open in the editor is checked as the editor holds it, saved or
 //! not (`crate::sources`); the other files of its program as they are on
@@ -234,6 +235,7 @@ impl Server {
             "textDocument/formatting" => answer(formatting(&params)),
             "textDocument/signatureHelp" => reply(self.signature_help(&params)),
             "textDocument/semanticTokens/full" => reply(self.semantic_tokens(&params)),
+            "textDocument/inlayHint" => reply(self.inlay_hints(&params)),
             _ => match id {
                 // A request this server does not answer; a notification is ignored.
                 Some(id) => vec![
@@ -403,6 +405,93 @@ impl Server {
                 .map(|(rank, c)| c.to_value(rank))
                 .collect(),
         )
+    }
+
+    /// `: Type` after each variable of the range whose type the source does
+    /// not write: a `let` or `var` without one, a closure's parameter, a
+    /// name bound by a pattern. Only of the text that checks: what is being
+    /// written has no types yet, and an older text's places would be wrong.
+    fn inlay_hints(&mut self, params: &Value) -> Value {
+        let Some(path) = document(params) else {
+            return Value::Null;
+        };
+        let lines = |key: &str| {
+            params
+                .get("range")
+                .and_then(|r| r.get(key))
+                .and_then(|p| p.get("line"))
+                .and_then(|n| match n {
+                    Value::Num(n) => Some(*n as usize + 1),
+                    _ => None,
+                })
+        };
+        let (from, to) = (
+            lines("start").unwrap_or(1),
+            lines("end").unwrap_or(usize::MAX),
+        );
+        let analysis = self.analysis(&path);
+        let (Ok(program), Some(file)) = (&analysis.program, analysis.file_index(&path)) else {
+            return Value::Arr(Vec::new());
+        };
+        let source = crate::sources::read(&path).unwrap_or_default();
+        let source: Vec<Vec<char>> = source.lines().map(|l| l.chars().collect()).collect();
+        let mut seen = HashSet::new();
+        let mut hints = Vec::new();
+        for f in program
+            .funcs
+            .iter()
+            .filter(|f| !f.prelude && f.span.file == file)
+        {
+            for (name, at, _) in &f.local_names {
+                let Some(name) = name else { continue };
+                if at.file != file
+                    || at.line < from
+                    || at.line > to
+                    || name.starts_with(['$', '_'])
+                    || !seen.insert((at.line, at.col))
+                {
+                    continue;
+                }
+                let Some(line) = source.get(at.line - 1) else {
+                    continue;
+                };
+                // The name is at the place, or after it (a `let` is placed at
+                // its keyword), and no type is written after it.
+                let width = name.chars().count();
+                let word: Vec<char> = name.chars().collect();
+                let Some(start) = (at.col.saturating_sub(1)..line.len()).find(|&i| {
+                    line.get(i..i + width) == Some(&word[..])
+                        && (i == 0 || !is_word(line[i - 1]))
+                        && line.get(i + width).is_none_or(|c| !is_word(*c))
+                }) else {
+                    continue;
+                };
+                let end = start + width;
+                if line[end..].iter().find(|c| !c.is_whitespace()) == Some(&':') {
+                    continue;
+                }
+                let Some(typed) = analysis.local_type(*at) else {
+                    continue;
+                };
+                let Some((_, ty)) = typed.split_once(": ") else {
+                    continue;
+                };
+                let character: usize = line[..end].iter().map(|c| c.len_utf16()).sum();
+                hints.push(obj(vec![
+                    (
+                        "position",
+                        obj(vec![
+                            ("line", num(at.line - 1)),
+                            ("character", num(character)),
+                        ]),
+                    ),
+                    ("label", text(&format!(": {ty}"))),
+                    // A type.
+                    ("kind", num(1)),
+                ]));
+            }
+        }
+        Value::Arr(hints)
     }
 
     /// What each name of the file is.
@@ -1233,6 +1322,7 @@ fn capabilities() -> Value {
                 ("documentSymbolProvider", Value::Bool(true)),
                 ("workspaceSymbolProvider", Value::Bool(true)),
                 ("documentFormattingProvider", Value::Bool(true)),
+                ("inlayHintProvider", Value::Bool(true)),
                 (
                     "semanticTokensProvider",
                     obj(vec![
@@ -2600,5 +2690,54 @@ pub fn main() with Stdio {
         ] {
             assert!(found.contains(expected), "{expected} in {found}");
         }
+    }
+
+    #[test]
+    fn inlay_hints_give_the_types_the_source_does_not_write() {
+        let dir = Scratch::new("inlay");
+        let good = "pub fn main() with Stdio {
+  let n = 3
+  let named: Int = 4
+  let words = [\"a\", \"b\"].map(fn(w) { w.len() })
+  print(n + named + words.len())
+}
+";
+        let file = dir.write("main.ayu", good);
+        let mut server = Server::default();
+        send(&mut server, &with_text("textDocument/didOpen", &file, good));
+        let message = obj(vec![
+            ("jsonrpc", text("2.0")),
+            ("id", num(1)),
+            ("method", text("textDocument/inlayHint")),
+            (
+                "params",
+                obj(vec![(
+                    "textDocument",
+                    obj(vec![("uri", text(&uri_of(&file)))]),
+                )]),
+            ),
+        ]);
+        let reply = crate::json::parse(&server.handle(&message.render())[0]).unwrap();
+        let Some(Value::Arr(hints)) = reply.get("result") else {
+            panic!("{reply:?}");
+        };
+        let found: Vec<String> = hints
+            .iter()
+            .map(|h| {
+                let at = h.get("position").unwrap();
+                format!(
+                    "{}:{}{}",
+                    number(at, "line") + 1,
+                    number(at, "character") + 1,
+                    h.get("label").unwrap().as_str().unwrap()
+                )
+            })
+            .collect();
+        // `named` writes its type; the closure's `w` gets one.
+        assert_eq!(
+            found,
+            ["2:8: Int", "4:12: Array[Int]", "4:34: String"],
+            "{found:?}"
+        );
     }
 }

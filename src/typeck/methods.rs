@@ -16,8 +16,9 @@
 use super::*;
 
 /// A built-in type that has methods.
+/// A built-in type that has methods.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Receiver {
+pub enum Receiver {
     Int,
     Float,
     Float32,
@@ -609,40 +610,10 @@ impl<'g, 'a> FnChecker<'g, 'a> {
 
     /// What a type has, for an error: `len(), find(s) and to_string()`.
     fn methods_of(&self, on: Receiver) -> String {
-        let mut has: Vec<String> = METHODS
-            .iter()
-            .filter(|m| m.on == on && m.access == Access::Public)
-            .map(|m| m.shown.to_string())
+        let has: Vec<String> = method_list(self.g, self.types, on)
+            .into_iter()
+            .map(|m| m.call)
             .collect();
-        if let Some(prefix) = on.prefix() {
-            let prefix = format!("{prefix}_");
-            for sig in &self.g.sigs {
-                let Some(name) = sig.decl.name.strip_prefix(&prefix) else {
-                    continue;
-                };
-                if !sig.decl.prelude || name == "to_string" {
-                    continue;
-                }
-                // As a call writes them: `round(scale: ..., round: ...)`.
-                let params: Vec<String> = sig
-                    .decl
-                    .params
-                    .iter()
-                    .skip(1)
-                    .map(|p| {
-                        if p.labelled {
-                            format!("{}: ...", p.name)
-                        } else {
-                            p.name.clone()
-                        }
-                    })
-                    .collect();
-                has.push(format!("{name}({})", params.join(", ")));
-            }
-        }
-        if on.primitive() {
-            has.push("to_string()".into());
-        }
         match has.split_last() {
             Some((last, [])) => last.clone(),
             Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
@@ -1060,4 +1031,99 @@ mod tests {
             assert!(m.shown.is_empty() || m.shown.ends_with(')'), "{}", m.shown);
         }
     }
+}
+
+/// A method that values of a type have: for `ayu lsp`'s completion, the
+/// prelude's reference, and the error that lists a type's methods.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MethodInfo {
+    pub name: String,
+    /// As a call writes it: `split(sep)`, `round(scale: ..., round: ...)`.
+    pub call: String,
+    /// The whole signature, with `self` first: `fn split(self, sep: String)
+    /// -> Array[String]`. `None` for a method the compiler builds in, whose
+    /// types it checks by hand.
+    pub signature: Option<String>,
+    pub effects: Effects,
+}
+
+/// Every built-in type with methods.
+pub(super) const RECEIVERS: [Receiver; 15] = [
+    R::Int,
+    R::Float,
+    R::Float32,
+    R::Char,
+    R::Bool,
+    R::String,
+    R::Array,
+    R::Bytes,
+    R::List,
+    R::Option,
+    R::Result,
+    R::Listener,
+    R::Conn,
+    R::Task,
+    R::Chan,
+];
+
+/// The public methods of the built-in type `on`, in the order the error
+/// lists them: the compiler's own, the prelude's `<prefix>_<name>`
+/// functions, and `to_string` for a primitive.
+pub(super) fn method_list(g: &Globals, types: &Types, on: Receiver) -> Vec<MethodInfo> {
+    let mut has: Vec<MethodInfo> = METHODS
+        .iter()
+        .filter(|m| m.on == on && m.access == Access::Public)
+        .map(|m| MethodInfo {
+            name: m.name.to_string(),
+            call: m.shown.to_string(),
+            signature: None,
+            effects: match m.op {
+                Op::Net => Effects::one(crate::effects::Effect::Net),
+                Op::Join | Op::TryJoin | Op::Cancel | Op::Chan => {
+                    Effects::one(crate::effects::Effect::Spawn)
+                }
+                _ => Effects::NONE,
+            },
+        })
+        .collect();
+    if let Some(prefix) = on.prefix() {
+        let prefix = format!("{prefix}_");
+        for sig in &g.sigs {
+            let Some(name) = sig.decl.name.strip_prefix(&prefix) else {
+                continue;
+            };
+            if !sig.decl.prelude || name == "to_string" {
+                continue;
+            }
+            // As a call writes them: `round(scale: ..., round: ...)`.
+            let params: Vec<String> = sig
+                .decl
+                .params
+                .iter()
+                .skip(1)
+                .map(|p| {
+                    if p.labelled {
+                        format!("{}: ...", p.name)
+                    } else {
+                        p.name.clone()
+                    }
+                })
+                .collect();
+            has.push(MethodInfo {
+                name: name.to_string(),
+                call: format!("{name}({})", params.join(", ")),
+                signature: Some(method_text(types, &g.adts, &g.traits, sig, name)),
+                effects: sig.effects,
+            });
+        }
+    }
+    if on.primitive() {
+        has.push(MethodInfo {
+            name: "to_string".into(),
+            call: "to_string()".into(),
+            signature: Some("fn to_string(self) -> String".into()),
+            effects: Effects::NONE,
+        });
+    }
+    has
 }

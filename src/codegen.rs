@@ -329,7 +329,7 @@ const PRUNE_EVERY: i32 = 16;
 /// The `ayu.fail` exception tag, in modules with threads.
 const FAIL_TAG: u32 = 0;
 /// Helper functions that follow `ayu.alloc` in modules with threads.
-const HELPERS: [&str; 9] = [
+const HELPERS: [&str; 11] = [
     "ayu.task_wait",
     "ayu.school_end",
     "ayu.school_prune",
@@ -339,6 +339,8 @@ const HELPERS: [&str; 9] = [
     "ayu.cancel",
     "ayu.task_join",
     "ayu.fail",
+    "ayu.alloc_slow",
+    "ayu.free_slow",
 ];
 const TASK_WAIT: u32 = 0;
 const SCHOOL_END: u32 = 1;
@@ -349,6 +351,8 @@ const CANCELLED: u32 = 5;
 const CANCEL: u32 = 6;
 const TASK_JOIN: u32 = 7;
 const FAIL: u32 = 8;
+const ALLOC_SLOW: u32 = 9;
+const FREE_SLOW: u32 = 10;
 /// The global that holds the running thread's task, in modules with
 /// threads: after the trace switch, if there is one. Exported as `ayu_task`
 /// for the host, whose `sleep` ends early in a cancelled task.
@@ -1411,7 +1415,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
     let alloc_ty = types.func(vec![ValType::I32], vec![ValType::I32]);
     functions.function(alloc_ty);
     codes.function(&if threaded {
-        shared_alloc_function(alloc_index, strings.heap_start, bench)
+        alloc_fast_function(alloc_index + 1 + ALLOC_SLOW, bench)
     } else {
         alloc_function(bench)
     });
@@ -1423,6 +1427,8 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             add_type(&mut types, &[Types::BOOL, Types::BOOL], Types::BOOL),
             add_type(&mut types, &[Types::BOOL], Types::BOOL),
             add_type(&mut types, &[], Types::BOOL),
+            add_type(&mut types, &[Types::BOOL], Types::UNIT),
+            add_type(&mut types, &[Types::BOOL], Types::BOOL),
             add_type(&mut types, &[Types::BOOL], Types::UNIT),
             add_type(&mut types, &[Types::BOOL], Types::BOOL),
             add_type(&mut types, &[Types::BOOL], Types::UNIT),
@@ -1452,6 +1458,16 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             cancel_function(sched, waits),
             task_join_function(sched, waits, me, cancelled, decide, fail),
             fail_function(),
+            shared_alloc_function(alloc_index, strings.heap_start, None),
+            match &rc {
+                Some(rc) => shared_free_function(alloc_index, rc.free_index()),
+                // Nothing is freed: a body that is never called.
+                None => {
+                    let mut f = Function::new([]);
+                    f.instructions().unreachable().end();
+                    f
+                }
+            },
         ];
         for (ty, body) in tys.into_iter().zip(bodies.iter()) {
             functions.function(ty);
@@ -1539,7 +1555,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         let dup = add_type(&mut types, &[Types::BOOL], Types::BOOL);
         functions.function(ptr);
         codes.function(&if threaded {
-            shared_free_function(alloc_index, rc.free_index())
+            free_fast_function(alloc_index + 1 + FREE_SLOW)
         } else {
             free_function()
         });
@@ -2078,6 +2094,68 @@ impl Locals {
 /// Bump allocator for modules with threads: the offset lives in shared memory
 /// and is advanced atomically. Racing threads may both grow memory; that only
 /// wastes a page.
+/// `ayu.alloc` in a module with threads: what is most often done, an
+/// object popped off the task's cache, in a function of its own, which saves
+/// few registers; anything else is `ayu.alloc_slow` ([`shared_alloc_function`]),
+/// which does it all again. (One function for both saved and restored ten
+/// registers at every call: allocating took 14% of a program that reads JSON.)
+fn alloc_fast_function(slow: u32, bench: Option<BenchGen>) -> Function {
+    let ([size], mut l) = Locals::params();
+    let cell = l.i32();
+    let object = l.i32();
+    let mut f = l.function();
+    let mut s = f.instructions();
+    // size = max(8, (size + 7) & ~7)
+    s.local_get(size)
+        .i32_const(7)
+        .i32_add()
+        .i32_const(-8)
+        .i32_and()
+        .local_tee(size)
+        .i32_const(8)
+        .local_get(size)
+        .i32_const(8)
+        .i32_gt_u()
+        .select()
+        .local_set(size);
+    if let Some(b) = bench {
+        b.count(&mut s, size);
+    }
+    s.local_get(size).i32_const(SMALL_MAX).i32_le_u();
+    s.if_(BlockType::Empty);
+    s.global_get(CACHE).local_tee(cell);
+    s.if_(BlockType::Empty);
+    s.local_get(cell)
+        .local_get(size)
+        .i32_const(1)
+        .i32_shl()
+        .i32_add()
+        .local_tee(cell)
+        .i32_load(mem(0, 2))
+        .local_tee(object);
+    s.if_(BlockType::Empty);
+    s.local_get(cell)
+        .local_get(object)
+        .i32_load(mem(0, 2))
+        .i32_store(mem(0, 2));
+    s.local_get(cell)
+        .local_get(cell)
+        .i32_load(mem(CACHE_COUNT, 2))
+        .i32_const(1)
+        .i32_sub()
+        .i32_store(mem(CACHE_COUNT, 2));
+    set_count(&mut s, object, &|s| {
+        s.i32_const(1);
+    });
+    s.local_get(object).return_();
+    s.end();
+    s.end();
+    s.end();
+    s.local_get(size).call(slow);
+    s.end();
+    f
+}
+
 fn shared_alloc_function(alloc: u32, heap_start: i32, bench: Option<BenchGen>) -> Function {
     let ([size], mut l) = Locals::params();
     let object = l.i32();
@@ -4170,6 +4248,57 @@ fn free_listed(s: &mut InstructionSink<'_>, paged: bool, object: u32, list: u32,
 /// the spare, giving the spare it had to the shared list. The thread that is
 /// not a task does the same, with the cache it gets here if it has none yet
 /// (`alloc` and `free` are the allocator and this function).
+/// `ayu.free` in a module with threads: an object pushed on the task's
+/// cache while its list is short of a batch, in a function of its own (see
+/// [`alloc_fast_function`]); anything else is `ayu.free_slow`
+/// ([`shared_free_function`]).
+fn free_fast_function(slow: u32) -> Function {
+    let ([object], mut l) = Locals::params();
+    let size = l.i32();
+    let cell = l.i32();
+    let count = l.i32();
+    let mut f = l.function();
+    let mut s = f.instructions();
+    s.local_get(object)
+        .i32_const(HEADER as i32)
+        .i32_sub()
+        .i32_load(mem(HDR_SIZE, 2))
+        .local_tee(size)
+        .i32_const(SMALL_MAX)
+        .i32_le_u();
+    s.if_(BlockType::Empty);
+    s.global_get(CACHE).local_tee(cell);
+    s.if_(BlockType::Empty);
+    s.local_get(cell)
+        .local_get(size)
+        .i32_const(1)
+        .i32_shl()
+        .i32_add()
+        .local_tee(cell)
+        .i32_load(mem(CACHE_COUNT, 2))
+        .i32_const(1)
+        .i32_add()
+        .local_tee(count);
+    batch(&mut s, cell);
+    s.i32_lt_u();
+    s.if_(BlockType::Empty);
+    s.local_get(object)
+        .local_get(cell)
+        .i32_load(mem(0, 2))
+        .i32_store(mem(0, 2));
+    s.local_get(cell).local_get(object).i32_store(mem(0, 2));
+    s.local_get(cell)
+        .local_get(count)
+        .i32_store(mem(CACHE_COUNT, 2));
+    s.return_();
+    s.end();
+    s.end();
+    s.end();
+    s.local_get(object).call(slow);
+    s.end();
+    f
+}
+
 fn shared_free_function(alloc: u32, free: u32) -> Function {
     let ([object], mut l) = Locals::params();
     let size = l.i32();

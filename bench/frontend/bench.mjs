@@ -9,7 +9,7 @@ const RUNS = Number(process.env.RUNS ?? 10);
 const chrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 const prof = mkdtempSync(join(process.env.TMPDIR || tmpdir(), "bench-"));
 const port = 9400 + Math.floor(Math.random() * 400);
-const proc = spawn(chrome, ["--headless=new", `--remote-debugging-port=${port}`, `--user-data-dir=${prof}`, "--no-first-run", "about:blank"], { stdio: "ignore" });
+const proc = spawn(chrome, ["--headless=new", "--disable-extensions", `--remote-debugging-port=${port}`, `--user-data-dir=${prof}`, "--no-first-run", "about:blank"], { stdio: "ignore" });
 let targets;
 for (let i = 0; i < 50; i++) {
   try { targets = await (await fetch(`http://127.0.0.1:${port}/json`)).json(); break; } catch { await new Promise(r => setTimeout(r, 200)); }

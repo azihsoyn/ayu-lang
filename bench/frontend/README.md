@@ -15,6 +15,10 @@ python3 -m http.server 8790 -d bench/frontend/out &
 RUNS=15 node bench/frontend/bench.mjs http://127.0.0.1:8790 vanilla rows derived
 ```
 
+Every script runs Chrome with `--disable-extensions`: an extension installed for every
+profile (a password manager's) walked the DOM after each change, which cost Ayu's pages
+15 ms a swap of 10,000 rows and vanilla's 4.
+
 `bench.mjs` loads each page afresh in headless Chrome for every run, does the setup
 clicks, and times the measured click to the next paint (`PAINT=1`) or to the layout
 after it; it prints the medians and their ratios to the first implementation. Time to

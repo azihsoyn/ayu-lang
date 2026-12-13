@@ -9305,16 +9305,8 @@ is used, how a UUID is read and written, and how one is made:
 - Not made: the other versions (v1, v3, v5, v6, v8), which v4 and v7 do the work of;
   ULID, which is no standard (a package, under `x/`).
 
-**`std/ip`** is IP addresses and ranges of them, as values. It is pure.
-
-```ayu
-import "std/ip"
-
-fn allowed(list: Array[String], peer: String) -> Result[Bool, ip.Error] {
-  let set = ip.set(list)?    // ["203.0.113.0/24", "2001:db8::/32", "198.51.100.9"]
-  Ok(set.contains(ip.parse(peer)?))
-}
-```
+**`std/ip`** is IP addresses and ranges of them, as values. It is pure. How it is
+used, and what it reads and writes: [docs/std/ip.md](docs/std/ip.md).
 
 - **An address is read one way.** IPv4 is four numbers from 0 to 255 and none with a 0
   before it: `010.0.0.1` is an error, since some readers take it as octal and others as
@@ -9324,11 +9316,6 @@ fn allowed(list: Array[String], peer: String) -> Result[Bool, ip.Error] {
 - **An IPv4 address is one value however it is written**: `::ffff:1.2.3.4`, as a
   listener for both gives an IPv4 peer, is `1.2.3.4`, and an IPv4 range contains it.
   Go's `netip` keeps them apart, so a list of IPv4 ranges does not refuse the other form.
-- `ip.prefix("10.0.0.0/8")` is a range; one with bits set after its length
-  (`10.0.0.1/8`) is an error that says the range meant. `ip.set(items)` is a list of
-  ranges and addresses, and reads from JSON as one (`allowed: ip.Set` in settings).
-  `a.is_private()`, `is_loopback()`, `is_link_local()`, `is_unspecified()`.
-- An `Addr` and a `Prefix` are ordered, keys of a `Map`, and JSON as their text.
 - **A request knows who sent it**: `req.peer` is the address at the other end of the
   connection, as the socket says (`peer_address`, §6.1), so a client cannot make it up;
   an IPv4 peer of a listener for both is IPv4. `req.client_ip(proxies: lb)` is the
@@ -9362,9 +9349,6 @@ fn allowed(list: Array[String], peer: String) -> Result[Bool, ip.Error] {
     - A rate limit keyed by the address treats `None` as one key of its own, or
       refuses, never as no limit.
   - `Forwarded` (RFC 7239) is not read (§16, "Decided against").
-- `examples/ip.ayu` tests each of the above. On 4,000 addresses it reads and writes
-  what Go's `netip` does (after `Unmap`), and on 5,400 ranges and addresses it says
-  what `Prefix.Contains` says.
 
 **`std/csv`** reads and writes rows of text with commas between (RFC 4180). It is
 pure, but for its folds over a file. How it is used, as a type and a piece at a time,

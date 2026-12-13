@@ -17,7 +17,7 @@ use crate::types::{Ty, TyKind, Types};
 use std::collections::{HashMap, HashSet};
 
 mod methods;
-pub use methods::{MethodInfo, Receiver};
+pub use methods::{MethodInfo, Receiver, builtin_functions};
 mod provenance;
 pub use provenance::is_helper as provenance_helper;
 

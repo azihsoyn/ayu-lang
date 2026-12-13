@@ -74,3 +74,20 @@ fn a_struct_has_its_impls_methods() {
     // `P.origin()` is not called on a value.
     assert!(!shown.iter().any(|m| m.0 == "origin"), "{shown:?}");
 }
+
+/// The functions the compiler builds in that a program calls are builtins
+/// by name, and a program calls each as it is listed.
+#[test]
+fn the_builtin_functions_are_builtins() {
+    let names = ayu::typeck::builtin_names();
+    let listed = ayu::typeck::builtin_functions();
+    assert!(listed.iter().any(|f| f.name == "print"));
+    for f in &listed {
+        assert!(
+            names.contains(&f.name.as_str()),
+            "{} is not a builtin",
+            f.name
+        );
+        assert!(f.call.starts_with(&format!("{}(", f.name)), "{}", f.call);
+    }
+}

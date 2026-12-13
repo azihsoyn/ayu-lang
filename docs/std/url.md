@@ -2,35 +2,113 @@
 
 # std/url
 
-std/url: a URL made from parts, and read into them (RFC 3986; SPEC §13.6).
+std/url: a URL made from parts, and read into them (RFC 3986; SPEC
+§13.6). It is pure.
 
-```ayu fragment
+```ayu run
 import "std/url"
 
-let u = url.from(t"${base}/users/${id}/posts?tag=${tag}&limit=${n}")?
-u.text()                        // "https://api.example.com/v1/users/7/posts?tag=a%26b&limit=10"
-let given = url.parse(text)?    // or why the text is not a URL
-given.host()                    // "api.example.com"
+fn show(r: Result[url.Url, url.Error]) -> String = match r {
+  Ok(u) => u.text()
+  Err(e) => "not a URL: ${e}"
+}
+
+fn file(api: url.Url, name: String) -> Result[url.Url, url.Error] = url.from(t"${api}/files/${name}?as=${"a&b"}")
+
+pub fn main() with Stdio {
+  match url.parse("https://API.example.com/v1/") {
+    Ok(api) => {
+      print(show(file(api, "report 2026.pdf")))
+      print(show(file(api, "../../admin")))
+      print(show(file(api, "..")))
+      print(api.host())
+    }
+    Err(e) => print("${e}")
+  }
+  print(show(url.parse("https://bank.example@evil.example/login")))
+}
 ```
 
-It is pure.
+```output
+https://api.example.com/v1/files/report%202026.pdf?as=a%26b
+https://api.example.com/v1/files/..%2F..%2Fadmin?as=a%26b
+not a URL: a value in the path is empty, `.` or `..`: it would be a segment that is not there, or one that goes up
+api.example.com
+not a URL: the URL has a user before its host (`user@host`): what proves who calls is given as a header, and a host after an `@` is how a URL is made to look like another's
+```
 
-**A value is written for where it stands.** In `url.from`, what is in a
-`${...}` is one segment of the path, or one value of the query: its `/`,
-`?`, `&`, `=`, `#`, `%` and spaces are written as `%XX`, so a value cannot
-add a segment, a parameter or a fragment, or end the path. A URL made by
-joining text has whatever the text has. The first `${...}` may be a `Url`,
-the base the rest is added to; where the URL goes (its scheme, its host,
-its port) is never text from a `${...}`.
+**A value is written for where it stands.** `url.from(t"...")` makes a
+`Url` from a template, as std/db makes a statement from one: what is in a
+`${...}` (a `String`, an `Int`, a `Bool`) is one segment of the path, or
+one name or value of the query or the fragment, and every byte of it that
+is not a letter, a digit or one of `-._~` is written as `%XX`. So a value
+cannot add a segment (`/`), a parameter (`&`, `=`), a query or a fragment
+(`?`, `#`), or be read as an escape (`%`).
 
-**A URL is read one way.** `parse` reads what the RFC writes and nothing
-else: a URL with a user and a password before the host (`https://a@b/`),
-a `\`, a space, a control character or a letter outside ASCII is an
-error, as is a `%` that is not `%XX`. Two readers that take such a URL
-differently are how a check made on one host lets a call go to another.
+- A value in the path is a segment that is there: one that is empty, `.`
+or `..` is an error, as a server reads those as no segment or as the
+directory above.
+- Where a URL goes is not a value: a `${...}` where the scheme, the host or
+the port is written is an error. The first `${...}` may be a `Url`, the
+base the rest is added to (with or without its last `/`); a base with a
+query or a fragment, or one that is not first, is an error.
+- What the template writes is then read by `url.parse`, so `from` gives
+nothing that `parse` refuses.
+
+**A URL is read one way.** `url.parse(text)` reads
+`scheme://host[:port][/path][?query][#fragment]` as the RFC writes it, and
+refuses what readers take differently:
+
+- a user before the host (`https://bank.example@evil.example/`);
+- a `\`, which is a `/` to a browser and a letter to others;
+- a space, a tab, a line end or any other control character, anywhere,
+which some readers take out;
+- a letter outside ASCII (it is written as `%XX`; a host name, in its
+`xn--` form);
+- a `%` that is not `%XX`, and a character a path, a query or a fragment
+does not hold (`"`, `<`, `{`, a second `#`);
+- no scheme, no `//`, no host; a host with a character that is not a
+letter, a digit, `-` or `.` (so no `_`), unless it is an IPv6 address in
+`[...]` as RFC 4291 writes one (eight groups, `::` once, the last two may
+be an IPv4 address; no zone, `%25eth0`); a port that is not 1 to 65535;
+- a host with an empty label: a leading or trailing `.` (`bank.example.`,
+`bank.example.:80`, `.bank.example`), `a..b`, `.` and `..`;
+- an IPv4 address in another form than four decimal parts. A host (not in
+`[...]`) whose last label is all digits, or starts with `0x` or `0X`, must
+be exactly four parts of one to three digits, each 0 to 255, with no
+leading zero unless the part is `0`: `2130706433`, `0x7f.1`, `0177.0.0.1`,
+`127.1`, `127.0.0.01`, `1.2.3.4.5`, `256.0.0.1`, `example.123` and
+`a.0x1` are refused. `1password.example`, `a.1b`, `a.0a`, `10.example` and
+`0.0.0.0` are read.
+
+The scheme and the host are given in lower case. Nothing is repaired, and
+a path's `.` and `..` are kept as they are written: `parse` says what a
+URL is, not what a server will make of it. std/http's client reads a URL
+the same way (SPEC §13.6 says how that is checked), calls only `http` and
+`https`, and refuses a fragment, which it never sends.
+
+**What a `Url` gives**: `text()`, `scheme()`, `host()`, `port()` (`None`
+if it writes none), `path()` and `query()` (as they are written, their
+`%XX` not read), `origin()` (`https://api.example.com:8443`) and
+`same_origin(other)`, `query_value(name)` (the first value of that name,
+its `%XX` and `+` read) and `with_query(name, value)` (the URL with
+`name=value` after what its query has). A `Url` is opaque: one is made by
+`from` or `parse` only, so holding one says it was read.
+
+`host()` is the text as written, in lower case, not an address: comparing
+it is for allowing a known name (`u.host() == "api.example.com"`), not for
+refusing addresses, which is the job of `[net]` (SPEC §12.5) and of the
+client's `public_only()`.
+
+`url.encode(text)` is what `from` writes for a value, and
+`url.decode(text, plus)` reads `%XX` back, and `+` as a space if `plus` (a
+query written by a form); it is `None` for a `%` that is not `%XX`, or
+bytes that are not UTF-8. A space is written `%20`, never `+`.
 
 An error says what is wrong, and not what is written there: a URL may
 hold a token.
+
+`examples/url.ayu` tests each of the above.
 
 ## Types
 

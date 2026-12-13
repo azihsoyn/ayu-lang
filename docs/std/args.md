@@ -2,45 +2,166 @@
 
 # std/args
 
-std/args: a program's command-line arguments, read as a type (SPEC §13.6).
+std/args: a program's command-line arguments, read as a type, as
+std/config reads its environment (SPEC §13.6).
 
-```ayu fragment
+```ayu run
 import "std/args"
 
+@arg(name: "upload", about: "Sends files to a bucket.")
 struct Upload derives Args {
   @arg(positional, help: "the files to send")
   files: Array[String]
   @arg(help: "the bucket they go to")
-  bucket: String            // --bucket NAME, which must be given
-  dry_run: Bool             // --dry-run, a flag
+  bucket: String
+  dry_run: Bool
   @arg(short: "j")
-  jobs: Option[Int]         // --jobs 4, or -j 4, or not at all
-  tag: Array[String]        // --tag a --tag b
+  jobs: Option[Int]
+  tag: Array[String]
 }
 
-pub fn main() -> Int with Env, Stdio = args.run(upload)
+fn shown(list: Array[String]) -> String {
+  let p: args.Parsed[Upload] = args.parse(list)
+  match p {
+    args.Run(u) => "${u.files} to ${u.bucket}, dry run ${u.dry_run}, jobs ${u.jobs}, tags ${u.tag}"
+    args.Help(text) => text
+    args.Wrong(why) => "wrong: ${why}"
+  }
+}
+
+pub fn main() with Stdio {
+  print(shown(["a.csv", "b.csv", "--bucket", "exports", "-j", "4", "--tag=x", "--tag", "y"]))
+  print(shown(["a.csv", "--jobs", "four", "--bucket", "exports"]))
+  print(shown(["a.csv", "--bucket", "exports", "--dry-rn"]))
+  print(shown(["a.csv"]))
+  print(shown(["--help"]))
+}
 ```
 
-A field is the option of its name, with `-` for `_`. Its type says how it
-is given: a `Bool` is a flag, with no value; an `Option` may be left out;
-an `Array` may be given again and again; any other must be given once.
-`--name value` and `--name=value` are the same, and after `--` every
-argument is positional. Short letters may be written together, as getopt
-reads them: `-xvf a.tar`, and `-j4` where `j` takes a value.
+```output
+["a.csv", "b.csv"] to exports, dry run false, jobs Some(4), tags ["x", "y"]
+wrong: --jobs takes an integer
+wrong: --dry-rn is not an option; did you mean --dry-run?
+wrong: --bucket is required
+Sends files to a bucket.
 
-Options of the whole program come before its command (`tool -v upload`):
-a field `@arg(command)`, of an enum that derives `Args`, beside them.
+Usage: upload [OPTIONS] [<FILES>...]
 
-`--help` (and `-h`) is the help, made from the declaration: `run` writes it
-and the program ends with 0. An argument that is wrong is written to
-standard error and the program ends with 2, as getopt's and clap's do; a
-function that returns `Err(why)` ends it with 1.
+Arguments:
+  [<FILES>...]  the files to send
+
+Options:
+      --bucket <BUCKET>  the bucket they go to (required)
+      --dry-run
+  -j, --jobs <JOBS>
+      --tag <TAG>        (may be given again)
+  -h, --help             this help
+```
+
+**A field is an option** of its name with `-` for `_` (`dry_run` is
+`--dry-run`), and its type says how it is given: a `Bool` is a flag, with
+no value; an `Option` may be left out; an `Array` may be given again, or
+not at all; any other is required, once. A value is `--name value` or
+`--name=value`, or with a short letter `-j 4`, `-j=4` or `-j4`; one that
+begins with `--` is not taken as a value, and after `--` every argument is
+positional. Short letters may be written together, as getopt reads them:
+`-xvf a.tar` is `-x -v -f a.tar`, and where a letter takes a value the
+rest of the word is it (`-xfa.tar`). A field's type, or its items',
+implements `args.Value`: `String`, `Int` and `Float` do, and a program's
+own type may.
+
+**`@arg(...)`** says what the type cannot: before a field, `positional`
+(in order: those given once, then one that may be left out, then one
+`Array` that takes the rest), `short: "j"`, `help: "..."` and `command`
+(below); before the struct, `name` (the program's name in the help; the
+struct's in kebab case without it) and `about`. An `@arg` that says
+anything else, a short letter twice or `h`, a field named `help`, and a
+`Bool` that is positional are errors at compile time.
+
+**`args.run(f)` is `main`'s exit status**: `pub fn main() -> Int with Env,
+Stdio = args.run(upload)`. The help (`--help`, `-h`) is written to standard
+output and is 0; a wrong argument is written to standard error with where
+the help is, and is 2, as getopt's and clap's are; `f` returning
+`Err(why)` writes `why` to standard error and is 1. `args.parse(list)` is
+pure: it gives `Run(t)`, `Help(text)` or `Wrong(why)`, for a test or a
+program that answers otherwise.
 
 **An error never has a value in it**, only the option's name: an argument
-may be a token (`--token ...`) that does not belong in a log.
+may be a token (`--token ...`) that does not belong in a log. An unknown
+option names the nearest one.
 
-Making the type from the arguments is pure: a test gives `args.parse` the
-arguments it wants.
+**Commands**, as `git commit` and `git push` are: an enum that derives
+`Args` is a program of commands, each constructor one by its name in kebab
+case, holding a value of a type that derives `Args` (its own options) or
+none (`tool version`). The first argument chooses the command, and the
+rest are the command's: `tool --help` lists the commands with each
+constructor's `@arg(help: "...")`, and `tool upload --help` is the
+command's own help, under the name `tool upload`. A command that holds
+another enum that derives `Args` has commands of its own.
+
+```ayu
+import "std/args"
+
+struct Upload derives Args {
+  @arg(positional)
+  files: Array[String]
+  bucket: String
+}
+
+@arg(name: "tool", about: "Moves files.")
+enum Tool derives Args {
+  @arg(help: "sends files to a bucket")
+  Upload(Upload)
+  Version
+}
+
+pub fn main() -> Int with Env, Stdio = args.run(run)
+
+fn run(t: Tool) -> Result[(), String] with Stdio {
+  match t {
+    Upload(u) => print("${u.files.len()} files to ${u.bucket}")
+    Version => print("tool 1.0")
+  }
+  Ok(())
+}
+```
+
+**Options of the whole program** come before its command, as `git -C dir
+status` and `docker --host h ps` take them: a struct that derives `Args`
+with a field `@arg(command)`, of an enum of commands, beside its options.
+The first argument that is not an option (nor an option's value), or the
+one after `--`, is the command, and the rest are the command's: `tool -v
+--config c.toml upload a.csv`. `tool --help` lists the program's options
+and its commands; `tool upload --help` is the command's. An option of the
+program written after the command is an error that says where it goes
+(`--config is an option of tool, and comes before the command: tool
+--config ...`). Such a struct has no positional arguments, and one field
+of commands.
+
+```ayu
+import "std/args"
+
+struct Upload derives Args {
+  @arg(positional)
+  files: Array[String]
+}
+
+enum Command derives Args {
+  Upload(Upload)
+  Version
+}
+
+@arg(name: "tool")
+struct Tool derives Args {
+  @arg(short: "v", help: "says more")
+  verbose: Bool
+  config: Option[String]
+  @arg(command)
+  command: Command
+}
+```
+
+`examples/args.ayu` tests each of the above.
 
 ## Types
 

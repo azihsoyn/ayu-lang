@@ -29,9 +29,18 @@ fn the_parser_s_words_are_listed() {
         .chain(ayu::parser::CONTEXTUAL.iter())
         .map(|w| w.to_string())
         .collect();
+    // A word compared through a variable (`w == word`) comes from a list,
+    // and the only one is `TYPE_MODIFIERS`.
+    let source = std::fs::read_to_string("src/parser.rs").unwrap();
     assert_eq!(
-        parser_words(),
-        listed,
+        source.matches("w == word").count(),
+        1,
+        "a word compared through a variable"
+    );
+    let mut found = parser_words();
+    found.extend(ayu::parser::TYPE_MODIFIERS.iter().map(|w| w.to_string()));
+    assert_eq!(
+        found, listed,
         "parser::RESERVED and parser::CONTEXTUAL should be the words src/parser.rs compares names with"
     );
 }

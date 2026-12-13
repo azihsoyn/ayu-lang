@@ -5,7 +5,9 @@ impl Float {
   fn e() -> Float = 2.718281828459045
 }
 
+/// The angle in degrees `x`, in radians.
 pub fn float_to_radians(x: Float) -> Float = x * (3.141592653589793 / 180.0)
+/// The angle in radians `x`, in degrees.
 pub fn float_to_degrees(x: Float) -> Float = x * (180.0 / 3.141592653589793)
 
 /// Rounds half away from zero: 2.5 -> 3.0, -2.5 -> -3.0.

@@ -16,6 +16,11 @@
 // go in key order, sorting the entries first unless they are already in
 // order (`ordered`), as they are when the keys were inserted ascending.
 
+/// Keys, each with a value: a hash table. It is a value like any other:
+/// `m.insert(k, v)` returns a new map and leaves `m` as it was; a map that
+/// nothing else holds is changed in place, as an `Array` is. A lookup, an
+/// insert and a removal take a constant number of steps on average. Walks
+/// (`keys`, `entries`, `fold`, `for`, `Show`) go in key order.
 pub struct Map[K, V] {
   index: Array[Int],
   hashes: Array[Int],
@@ -26,11 +31,14 @@ pub struct Map[K, V] {
 }
 
 impl[K: Hash + Eq + Ord, V] Map[K, V] {
+  /// A map with no keys.
   fn new() -> Map[K, V] =
     Map { index: Array.filled(8, 0), hashes: Array.new(), keys: Array.new(), vals: Array.new(), mask: 7, ordered: true }
 
+  /// How many keys it has.
   fn len(self) -> Int = self.keys.len()
 
+  /// Whether it has no keys.
   fn is_empty(self) -> Bool = self.keys.len() == 0
 
   /// The value for `key`, if it has one.
@@ -39,11 +47,13 @@ impl[K: Hash + Eq + Ord, V] Map[K, V] {
     if at < 0 { None } else { Some(self.vals.raw_get(at)) }
   }
 
+  /// The value for `key`, or `default` if it has none.
   fn get_or(self, key: K, default: V) -> V {
     let at = map_find(self, key, key.hash(hash_seed()))
     if at < 0 { default } else { self.vals.raw_get(at) }
   }
 
+  /// Whether it has a value for `key`.
   fn contains(self, key: K) -> Bool =
     map_find(self, key, key.hash(hash_seed())) >= 0
 

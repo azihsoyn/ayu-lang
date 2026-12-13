@@ -106,11 +106,15 @@ fn checked_add(self, b: Int) -> Option[Int]
 fn checked_sub(self, b: Int) -> Option[Int]
 ```
 
+`a - b`, or `None` where it would overflow.
+
 #### checked_mul
 
 ```ayu fragment
 fn checked_mul(self, b: Int) -> Option[Int]
 ```
+
+`a * b`, or `None` where it would overflow.
 
 #### to_char
 
@@ -163,11 +167,15 @@ fn to_string(self) -> String
 fn to_radians(self) -> Float
 ```
 
+The angle in degrees `x`, in radians.
+
 #### to_degrees
 
 ```ayu fragment
 fn to_degrees(self) -> Float
 ```
+
+The angle in radians `x`, in degrees.
 
 #### round
 
@@ -338,6 +346,9 @@ Half away from zero, as `Float`'s: what it gives for a Float32 is one.
 fn halves(self) -> Float32Sides
 ```
 
+For std's reading of numbers: the two Float32s that `a`, a Float above
+zero exactly halfway between them, lies between; `a` twice otherwise.
+
 #### to_string
 
 ```ayu fragment
@@ -368,11 +379,15 @@ ASCII classification; other characters answer false.
 fn is_alpha(self) -> Bool
 ```
 
+Whether it is an ASCII letter, `a` to `z` or `A` to `Z`.
+
 #### is_whitespace
 
 ```ayu fragment
 fn is_whitespace(self) -> Bool
 ```
+
+Whether it is a space, a tab, `\n` or `\r`.
 
 #### to_upper
 
@@ -387,6 +402,8 @@ ASCII case mapping; other characters are unchanged.
 ```ayu fragment
 fn to_lower(self) -> Char
 ```
+
+ASCII case mapping; other characters are unchanged.
 
 #### to_string
 
@@ -494,6 +511,9 @@ stays UTF-8.
 fn to_lower(self) -> String
 ```
 
+The text with ASCII letters in lower case; other characters are
+unchanged, so the length is the same.
+
 #### lines
 
 ```ayu fragment
@@ -581,11 +601,15 @@ The element at `i`, or `None` outside the array.
 fn last[T](self) -> Option[T]
 ```
 
+The last element, or `None` for an empty array.
+
 #### is_empty
 
 ```ayu fragment
 fn is_empty[T](self) -> Bool
 ```
+
+Whether it has no elements.
 
 #### map
 
@@ -593,11 +617,15 @@ fn is_empty[T](self) -> Bool
 fn map[T, U](self, f: fn(T) -> U with e) -> Array[U] with e
 ```
 
+`f` of each element, in order.
+
 #### fold
 
 ```ayu fragment
 fn fold[T, A](self, init: A, f: fn(A, T) -> A with e) -> A with e
 ```
+
+`f` applied to `init` and each element in turn, from the first.
 
 #### filter
 
@@ -702,6 +730,8 @@ Whether `f` is true of some element (false of an empty array).
 fn contains[T: Eq](self, x: T) -> Bool
 ```
 
+Whether an element is `== x`.
+
 #### join
 
 ```ayu fragment
@@ -716,6 +746,8 @@ the result (see `list_join`).
 ```ayu fragment
 fn to_list[T](self) -> List[T]
 ```
+
+The elements as a `List`, in the same order.
 
 ### Bytes
 
@@ -753,6 +785,8 @@ The byte at `i`, or `None` outside.
 fn is_empty(self) -> Bool
 ```
 
+Whether it has no bytes.
+
 #### subbytes
 
 ```ayu fragment
@@ -776,11 +810,15 @@ These bytes, then `other`'s.
 fn fold[A](self, init: A, f: fn(A, Int) -> A with e) -> A with e
 ```
 
+`f` applied to `init` and each byte (0 to 255) in turn, from the first.
+
 #### to_list
 
 ```ayu fragment
 fn to_list(self) -> List[Int]
 ```
+
+The bytes as a `List` of Ints, 0 to 255.
 
 #### preview
 
@@ -810,11 +848,15 @@ it needs, a surrogate, or a code point beyond U+10FFFF.
 fn len[T](self) -> Int
 ```
 
+How many elements it has. It walks the list.
+
 #### reverse
 
 ```ayu fragment
 fn reverse[T](self) -> List[T]
 ```
+
+The elements in the opposite order.
 
 #### get
 
@@ -846,6 +888,8 @@ fn append[T](self, x: T) -> List[T]
 fn filter[T](self, keep: fn(T) -> Bool with e) -> List[T] with e
 ```
 
+The elements for which `keep` is true, in order.
+
 #### zip
 
 ```ayu fragment
@@ -868,6 +912,8 @@ Each element with its index: `["a", "b"]` gives `[(0, a), (1, b)]`.
 ```ayu fragment
 fn fold[T, A](self, init: A, f: fn(A, T) -> A with e) -> A with e
 ```
+
+`f` applied to `init` and each element in turn, from the first.
 
 #### to_array
 
@@ -900,6 +946,8 @@ Whether `f` is true of some element (false of an empty list).
 fn find[T](self, f: fn(T) -> Bool with e) -> Option[T] with e
 ```
 
+The first element for which `f` is true, if any.
+
 #### contains
 
 ```ayu fragment
@@ -926,11 +974,15 @@ with room to spare), so joining takes time in proportion to the result.
 fn is_some[T](self) -> Bool
 ```
 
+Whether it is `Some`.
+
 #### is_none
 
 ```ayu fragment
 fn is_none[T](self) -> Bool
 ```
+
+Whether it is `None`.
 
 #### unwrap_or
 
@@ -945,6 +997,8 @@ The value, or `default` for `None`.
 ```ayu fragment
 fn map[T, U](self, f: fn(T) -> U with e) -> Option[U] with e
 ```
+
+`Some(f(x))` for `Some(x)`; `None` stays `None`.
 
 #### and_then
 
@@ -990,11 +1044,15 @@ fn ok_or[T, E](self, e: E) -> Result[T, E]
 fn is_ok[T, E](self) -> Bool
 ```
 
+Whether it is `Ok`.
+
 #### is_err
 
 ```ayu fragment
 fn is_err[T, E](self) -> Bool
 ```
+
+Whether it is `Err`.
 
 #### ok
 
@@ -1025,6 +1083,8 @@ The value, or `default` for an error.
 ```ayu fragment
 fn map[T, U, E](self, f: fn(T) -> U with e) -> Result[U, E] with e
 ```
+
+`Ok(f(x))` for `Ok(x)`; an `Err` stays as it is.
 
 #### and_then
 
@@ -1151,11 +1211,16 @@ identity (device and inode), as `file_size` saw them. A fold and
 pub struct Range derives Eq { start: Int, end: Int }
 ```
 
+`a..b`: the Ints from `a` up to, but not including, `b`; `a..=b`
+includes `b`. `for i in 0..n` counts without building anything.
+
 #### x.len
 
 ```ayu fragment
 fn len(self) -> Int
 ```
+
+How many Ints it has: 0 when `end` is not after `start`.
 
 #### x.is_empty
 
@@ -1163,11 +1228,15 @@ fn len(self) -> Int
 fn is_empty(self) -> Bool
 ```
 
+Whether it has no Ints.
+
 #### x.contains
 
 ```ayu fragment
 fn contains(self, n: Int) -> Bool
 ```
+
+Whether `start <= n < end`.
 
 #### x.to_list
 
@@ -1175,11 +1244,18 @@ fn contains(self, n: Int) -> Bool
 fn to_list(self) -> List[Int]
 ```
 
+Its Ints as a `List`, in order.
+
 ### Secret
 
 ```ayu fragment
 pub struct Secret[T] { hidden: T }
 ```
+
+A value that must not be shown. It has no `Show` and no `Json`, so
+printing it, putting it in a string or a response, or deriving `Show` for
+a type that holds it is a type error. `expose()` takes the value out
+where it is needed, which a review can find.
 
 #### Secret.new
 
@@ -1187,11 +1263,15 @@ pub struct Secret[T] { hidden: T }
 fn new(value: T) -> Secret[T]
 ```
 
+`value`, kept from being shown.
+
 #### x.expose
 
 ```ayu fragment
 fn expose(self) -> T
 ```
+
+The value, taken out where it is needed.
 
 #### x.to_bytes
 
@@ -1199,11 +1279,18 @@ fn expose(self) -> T
 fn to_bytes(self) -> Secret[Bytes]
 ```
 
+A key read as text and used as bytes, still a Secret.
+
 ### PII
 
 ```ayu fragment
 pub struct PII[T] { hidden: T }
 ```
+
+Personal data (a name, an email, an address). Unlike a `Secret` it goes
+back to its owner and into a store, so std/json reads and writes it as
+`T`; but it shows as `***`, so a log never holds it, and a struct with a
+`PII` field keeps `derives Show`. `expose()` takes the value out.
 
 #### PII.new
 
@@ -1211,17 +1298,27 @@ pub struct PII[T] { hidden: T }
 fn new(value: T) -> PII[T]
 ```
 
+`value`, shown as `***`.
+
 #### x.expose
 
 ```ayu fragment
 fn expose(self) -> T
 ```
 
+The value, taken out where it is needed.
+
 ### LogValue
 
 ```ayu fragment
 pub struct LogValue { text: String, json: String }
 ```
+
+What a hole of a log message (`log_info(t"... ${x}")`) becomes: how it
+shows in the message, and its JSON. A type of the program's own becomes
+one through a value that has it: `impl Hole[LogValue] for UserId { fn
+hole(self) -> LogValue = self.id.hole() }`. A `Secret` has none, so
+logging one is a type error.
 
 ### LogMessage
 
@@ -1248,11 +1345,20 @@ run exports spans at all (`--trace`, `--profile`, an OTLP endpoint).
 pub enum ErrorStep
 ```
 
+A step of an error's provenance (SPEC §5), as a log line shows it: where
+it was made or passed on by a `?`, or a note added with `.note(t"...")`.
+
 ### Map
 
 ```ayu fragment
 pub struct Map[K, V]
 ```
+
+Keys, each with a value: a hash table. It is a value like any other:
+`m.insert(k, v)` returns a new map and leaves `m` as it was; a map that
+nothing else holds is changed in place, as an `Array` is. A lookup, an
+insert and a removal take a constant number of steps on average. Walks
+(`keys`, `entries`, `fold`, `for`, `Show`) go in key order.
 
 #### Map.new
 
@@ -1260,17 +1366,23 @@ pub struct Map[K, V]
 fn new() -> Map[K, V] =
 ```
 
+A map with no keys.
+
 #### x.len
 
 ```ayu fragment
 fn len(self) -> Int
 ```
 
+How many keys it has.
+
 #### x.is_empty
 
 ```ayu fragment
 fn is_empty(self) -> Bool
 ```
+
+Whether it has no keys.
 
 #### x.get
 
@@ -1286,11 +1398,15 @@ The value for `key`, if it has one.
 fn get_or(self, key: K, default: V) -> V
 ```
 
+The value for `key`, or `default` if it has none.
+
 #### x.contains
 
 ```ayu fragment
 fn contains(self, key: K) -> Bool =
 ```
+
+Whether it has a value for `key`.
 
 #### x.insert
 
@@ -1367,11 +1483,18 @@ fn fold[A, e](self, init: A, f: fn(A, K, V) -> A with e) -> A with e
 pub struct Slice[T]
 ```
 
+A part of an array, from one index up to another, that is not copied:
+it holds the array. It is read only: `map`, `filter`, `reverse` and
+`to_array` give an `Array`. A small slice of a large array keeps the whole
+array: `to_array()` lets go of it.
+
 #### x.len
 
 ```ayu fragment
 fn len(self) -> Int
 ```
+
+How many elements it has.
 
 #### x.is_empty
 
@@ -1379,11 +1502,15 @@ fn len(self) -> Int
 fn is_empty(self) -> Bool
 ```
 
+Whether it has no elements.
+
 #### x.at
 
 ```ayu fragment
 fn at(self, index: Int) -> T
 ```
+
+The element at `index`, which must be in the slice.
 
 #### x.get
 
@@ -1391,11 +1518,15 @@ fn at(self, index: Int) -> T
 fn get(self, i: Int) -> Option[T] =
 ```
 
+The element at `i`, or `None` outside the slice.
+
 #### x.last
 
 ```ayu fragment
 fn last(self) -> Option[T]
 ```
+
+The last element, or `None` for an empty slice.
 
 #### x.slice
 
@@ -1411,11 +1542,15 @@ The elements from `from` up to `to` of this slice: no copy either.
 fn to_array(self) -> Array[T]
 ```
 
+Its elements, copied into an `Array` of their own.
+
 #### x.map
 
 ```ayu fragment
 fn map[U, e](self, f: fn(T) -> U with e) -> Array[U] with e
 ```
+
+`f` of each element, in order, as an `Array`.
 
 #### x.filter
 
@@ -1423,11 +1558,15 @@ fn map[U, e](self, f: fn(T) -> U with e) -> Array[U] with e
 fn filter[e](self, keep: fn(T) -> Bool with e) -> Array[T] with e
 ```
 
+The elements for which `keep` is true, in order, as an `Array`.
+
 #### x.reverse
 
 ```ayu fragment
 fn reverse(self) -> Array[T]
 ```
+
+The elements in the opposite order, as an `Array`.
 
 #### x.fold
 
@@ -1435,11 +1574,15 @@ fn reverse(self) -> Array[T]
 fn fold[A, e](self, init: A, f: fn(A, T) -> A with e) -> A with e
 ```
 
+`f` applied to `init` and each element in turn, from the first.
+
 #### x.all
 
 ```ayu fragment
 fn all[e](self, f: fn(T) -> Bool with e) -> Bool with e
 ```
+
+Whether `f` is true of every element (true for none).
 
 #### x.any
 
@@ -1447,11 +1590,15 @@ fn all[e](self, f: fn(T) -> Bool with e) -> Bool with e
 fn any[e](self, f: fn(T) -> Bool with e) -> Bool with e
 ```
 
+Whether `f` is true of some element.
+
 #### x.find
 
 ```ayu fragment
 fn find[e](self, f: fn(T) -> Bool with e) -> Option[T] with e
 ```
+
+The first element for which `f` is true, if any.
 
 #### x.contains
 
@@ -1459,11 +1606,18 @@ fn find[e](self, f: fn(T) -> Bool with e) -> Option[T] with e
 fn contains(self, x: T) -> Bool
 ```
 
+Whether an element is `== x`.
+
 ### SortedMap
 
 ```ayu fragment
 pub struct SortedMap[K, V] { tree: SortedTree[K, V], size: Int }
 ```
+
+A map that is a tree (an AVL tree), for keys of an ordered type. Lookups,
+inserts and removals take O(log n) steps however the map is held: a map
+that something else holds too shares all of its tree but the path to the
+key, where a `Map` is copied whole. Walks go in key order.
 
 #### SortedMap.new
 
@@ -1471,17 +1625,23 @@ pub struct SortedMap[K, V] { tree: SortedTree[K, V], size: Int }
 fn new() -> SortedMap[K, V]
 ```
 
+A map with no keys.
+
 #### x.len
 
 ```ayu fragment
 fn len(self) -> Int
 ```
 
+How many keys it has.
+
 #### x.is_empty
 
 ```ayu fragment
 fn is_empty(self) -> Bool
 ```
+
+Whether it has no keys.
 
 #### x.get
 
@@ -1504,6 +1664,8 @@ The value for `key`, or `default` if it has none.
 ```ayu fragment
 fn contains(self, key: K) -> Bool
 ```
+
+Whether it has a value for `key`.
 
 #### x.insert
 
@@ -1575,6 +1737,10 @@ fn fold[A, e](self, init: A, f: fn(A, K, V) -> A with e) -> A with e
 pub struct BigInt { negative: Bool, limbs: Array[Int] }
 ```
 
+An integer of any size: `BigInt.from(n)`, `BigInt.parse(s)`; `+`, `-`,
+`*` and unary `-`, `div` and `rem` (toward zero), `div_euclid` and
+`rem_euclid`, `==`, `<` and `Show`.
+
 #### BigInt.from
 
 ```ayu fragment
@@ -1599,6 +1765,8 @@ not even spaces: `None` otherwise.
 fn is_zero(self) -> Bool
 ```
 
+Whether it is 0.
+
 #### x.sign
 
 ```ayu fragment
@@ -1612,6 +1780,8 @@ fn sign(self) -> Int
 ```ayu fragment
 fn abs(self) -> BigInt
 ```
+
+Its absolute value.
 
 #### x.div
 
@@ -1677,6 +1847,11 @@ The value as an Int, or `None` outside Int's range.
 pub struct Decimal { coefficient: BigInt, scale: Int }
 ```
 
+An exact decimal number: `12.30` is 1230 with scale 2. Nothing rounds
+unless asked to: `+`, `-` and `*` are exact, and `div`, `round` and
+`rescale` take the scale wanted and, where digits would go, a `Rounding`.
+`==` and `<` compare values, so `1.0 == 1.00`; `Show` keeps the scale.
+
 #### Decimal.from
 
 ```ayu fragment
@@ -1727,6 +1902,8 @@ The value without its point: 1230 for 12.30.
 fn is_zero(self) -> Bool
 ```
 
+Whether it is 0, at any scale.
+
 #### x.sign
 
 ```ayu fragment
@@ -1740,6 +1917,8 @@ fn sign(self) -> Int
 ```ayu fragment
 fn abs(self) -> Decimal
 ```
+
+Its absolute value, at the same scale.
 
 #### x.round
 
@@ -1817,11 +1996,16 @@ name a program wants for itself (`Linear`, `Constant`).
 pub opaque newtype Duration
 ```
 
+A length of time, in nanoseconds, which may be negative:
+`Duration.ms(250)`, `d.as_s()`, `a.add(b)`.
+
 #### Duration.ns
 
 ```ayu fragment
 fn ns(n: Int) -> Duration
 ```
+
+`n` nanoseconds.
 
 #### Duration.us
 
@@ -1829,11 +2013,15 @@ fn ns(n: Int) -> Duration
 fn us(n: Int) -> Duration
 ```
 
+`n` microseconds.
+
 #### Duration.ms
 
 ```ayu fragment
 fn ms(n: Int) -> Duration
 ```
+
+`n` milliseconds.
 
 #### Duration.s
 
@@ -1841,11 +2029,15 @@ fn ms(n: Int) -> Duration
 fn s(n: Int) -> Duration
 ```
 
+`n` seconds.
+
 #### Duration.min
 
 ```ayu fragment
 fn min(n: Int) -> Duration
 ```
+
+`n` minutes.
 
 #### Duration.h
 
@@ -1853,11 +2045,15 @@ fn min(n: Int) -> Duration
 fn h(n: Int) -> Duration
 ```
 
+`n` hours.
+
 #### Duration.zero
 
 ```ayu fragment
 fn zero() -> Duration
 ```
+
+No time at all.
 
 #### x.as_ns
 
@@ -1873,11 +2069,15 @@ How many whole units, rounded toward zero.
 fn as_us(self) -> Int
 ```
 
+How many whole microseconds, rounded toward zero.
+
 #### x.as_ms
 
 ```ayu fragment
 fn as_ms(self) -> Int
 ```
+
+How many whole milliseconds, rounded toward zero.
 
 #### x.as_s
 
@@ -1885,11 +2085,15 @@ fn as_ms(self) -> Int
 fn as_s(self) -> Int
 ```
 
+How many whole seconds, rounded toward zero.
+
 #### x.as_s_float
 
 ```ayu fragment
 fn as_s_float(self) -> Float
 ```
+
+How many seconds, with the fraction.
 
 #### x.times
 
@@ -1897,17 +2101,23 @@ fn as_s_float(self) -> Float
 fn times(self, n: Int) -> Duration
 ```
 
+`n` times as long.
+
 #### x.div
 
 ```ayu fragment
 fn div(self, n: Int where n != 0) -> Duration
 ```
 
+A `n`th as long, rounded toward zero.
+
 #### x.abs
 
 ```ayu fragment
 fn abs(self) -> Duration
 ```
+
+As long, but not negative.
 
 #### x.truncate
 
@@ -1923,6 +2133,9 @@ multiple of `m`; as it is when `m` is not positive.
 ```ayu fragment
 fn round(self, m: Duration) -> Duration
 ```
+
+Rounded to the nearest multiple of `m` (halves away from zero); as it
+is when `m` is not positive.
 
 #### Duration.parse
 
@@ -1940,11 +2153,17 @@ sign, then numbers each with a unit (`ns`, `us` or `µs`, `ms`, `s`, `m`,
 pub opaque newtype Instant
 ```
 
+A reading of the monotonic clock, to measure how long something took:
+`let t = Instant.now()`, then `t.elapsed()`. It says nothing of the date
+(that is a `Time`), and never goes back.
+
 #### Instant.now
 
 ```ayu fragment
 fn now() -> Instant with Clock
 ```
+
+The monotonic clock now.
 
 #### x.since
 
@@ -1952,11 +2171,15 @@ fn now() -> Instant with Clock
 fn since(self, earlier: Instant) -> Duration
 ```
 
+How long after `earlier` it is.
+
 #### x.elapsed
 
 ```ayu fragment
 fn elapsed(self) -> Duration with Clock
 ```
+
+How long ago it was.
 
 #### x.add
 
@@ -1964,11 +2187,15 @@ fn elapsed(self) -> Duration with Clock
 fn add(self, d: Duration) -> Instant
 ```
 
+`d` later.
+
 #### x.sub
 
 ```ayu fragment
 fn sub(self, d: Duration) -> Instant
 ```
+
+`d` earlier.
 
 ### Time
 
@@ -1976,11 +2203,18 @@ fn sub(self, d: Duration) -> Instant
 pub opaque newtype Time
 ```
 
+A moment, as nanoseconds since 1970-01-01T00:00:00Z: from the wall clock
+(`Time.now()`), a date (`Time.date(2026, 12, 13)`) or Unix time. Its
+parts (`t.year()`, `t.hour()`, ...) are in UTC; in a place's clocks they
+are a `Zoned`'s.
+
 #### Time.now
 
 ```ayu fragment
 fn now() -> Time with Clock
 ```
+
+The wall clock now.
 
 #### Time.now_unique
 
@@ -2007,11 +2241,15 @@ A Time is from 1677-09-21 to 2262-04-11.
 fn unix_ms(ms: Int where ms >= -9223372036854 && ms <= 9223372036854) -> Time
 ```
 
+The moment `ms` milliseconds after 1970-01-01T00:00:00Z.
+
 #### Time.unix_ns
 
 ```ayu fragment
 fn unix_ns(ns: Int) -> Time
 ```
+
+The moment `ns` nanoseconds after 1970-01-01T00:00:00Z.
 
 #### x.as_unix
 
@@ -2027,11 +2265,15 @@ Seconds since 1970-01-01T00:00:00Z, rounded down.
 fn as_unix_ms(self) -> Int
 ```
 
+Milliseconds since 1970-01-01T00:00:00Z, rounded down.
+
 #### x.as_unix_ns
 
 ```ayu fragment
 fn as_unix_ns(self) -> Int
 ```
+
+Nanoseconds since 1970-01-01T00:00:00Z.
 
 #### x.since
 
@@ -2039,17 +2281,23 @@ fn as_unix_ns(self) -> Int
 fn since(self, earlier: Time) -> Duration
 ```
 
+How long after `earlier` it is (negative when it is before).
+
 #### x.add
 
 ```ayu fragment
 fn add(self, d: Duration) -> Time
 ```
 
+`d` later.
+
 #### x.sub
 
 ```ayu fragment
 fn sub(self, d: Duration) -> Time
 ```
+
+`d` earlier.
 
 #### x.to_rfc3339
 
@@ -2094,11 +2342,15 @@ The parts of the time in UTC: `t.year()`, `t.month()` (1 to 12),
 fn month(self) -> Int
 ```
 
+The month in UTC, 1 to 12.
+
 #### x.day
 
 ```ayu fragment
 fn day(self) -> Int
 ```
+
+The day of the month in UTC, 1 to 31.
 
 #### x.hour
 
@@ -2106,11 +2358,15 @@ fn day(self) -> Int
 fn hour(self) -> Int
 ```
 
+The hour in UTC, 0 to 23.
+
 #### x.minute
 
 ```ayu fragment
 fn minute(self) -> Int
 ```
+
+The minute, 0 to 59.
 
 #### x.second
 
@@ -2118,17 +2374,23 @@ fn minute(self) -> Int
 fn second(self) -> Int
 ```
 
+The second, 0 to 59.
+
 #### x.nanosecond
 
 ```ayu fragment
 fn nanosecond(self) -> Int
 ```
 
+The nanoseconds past the second.
+
 #### x.year_day
 
 ```ayu fragment
 fn year_day(self) -> Int
 ```
+
+The day of the year in UTC, 1 to 366.
 
 #### x.weekday
 
@@ -2154,6 +2416,8 @@ PostgreSQL, Temporal and java.time have it.
 fn add_years(self, n: Int) -> Time
 ```
 
+`n` years on in UTC (`add_months(n * 12)`).
+
 #### x.truncate
 
 ```ayu fragment
@@ -2169,6 +2433,9 @@ day. As it is when `d` is not positive.
 ```ayu fragment
 fn round(self, d: Duration) -> Time
 ```
+
+Rounded to the nearest multiple of `d` since 1970-01-01T00:00:00Z
+(halves up).
 
 #### x.utc_date
 
@@ -2219,6 +2486,9 @@ A type whose values a `for` test can be given.
 pub opaque newtype Date
 ```
 
+A day of the calendar, in no zone: `Date.of(2026, 12, 13)`, years 1 to
+9999. Its order is the calendar's.
+
 #### Date.of
 
 ```ayu fragment
@@ -2242,17 +2512,23 @@ fn parse(text: String) -> Result[Date, String]
 fn year(self) -> Int
 ```
 
+The year.
+
 #### x.month
 
 ```ayu fragment
 fn month(self) -> Int
 ```
 
+The month, 1 to 12.
+
 #### x.day
 
 ```ayu fragment
 fn day(self) -> Int
 ```
+
+The day of the month, 1 to 31.
 
 #### x.year_day
 
@@ -2267,6 +2543,8 @@ fn year_day(self) -> Int
 ```ayu fragment
 fn weekday(self) -> Weekday
 ```
+
+The day of the week.
 
 #### x.add_days
 
@@ -2290,6 +2568,9 @@ is 2026-02-28, as `Time.add_months` has it.
 ```ayu fragment
 fn add_years(self, n: Int) -> Date
 ```
+
+`n` years on (`add_months(n * 12)`): February 29 in a year without one
+becomes the 28th.
 
 #### x.days_until
 
@@ -2321,6 +2602,10 @@ Midnight UTC at its start.
 pub opaque newtype DateTime
 ```
 
+A date and a time of day as a wall clock shows them, in no zone:
+`2026-12-31T09:00:00`. In a place, it is a `Zone`'s to say which moment
+it is (`zone.time_of(dt)`).
+
 #### DateTime.parse
 
 ```ayu fragment
@@ -2336,11 +2621,15 @@ fn parse(text: String) -> Result[DateTime, String]
 fn date(self) -> Date
 ```
 
+Its date.
+
 #### x.year
 
 ```ayu fragment
 fn year(self) -> Int
 ```
+
+The year.
 
 #### x.month
 
@@ -2348,11 +2637,15 @@ fn year(self) -> Int
 fn month(self) -> Int
 ```
 
+The month, 1 to 12.
+
 #### x.day
 
 ```ayu fragment
 fn day(self) -> Int
 ```
+
+The day of the month, 1 to 31.
 
 #### x.hour
 
@@ -2360,11 +2653,15 @@ fn day(self) -> Int
 fn hour(self) -> Int
 ```
 
+The hour, 0 to 23.
+
 #### x.minute
 
 ```ayu fragment
 fn minute(self) -> Int
 ```
+
+The minute, 0 to 59.
 
 #### x.second
 
@@ -2372,17 +2669,23 @@ fn minute(self) -> Int
 fn second(self) -> Int
 ```
 
+The second, 0 to 59.
+
 #### x.nanosecond
 
 ```ayu fragment
 fn nanosecond(self) -> Int
 ```
 
+The nanoseconds past the second.
+
 #### x.weekday
 
 ```ayu fragment
 fn weekday(self) -> Weekday
 ```
+
+The day of the week.
 
 #### x.add
 
@@ -2398,11 +2701,15 @@ On the wall clock, in no zone: a day is always 24 hours.
 fn sub(self, d: Duration) -> DateTime
 ```
 
+`d` earlier on the wall clock, in no zone: a day is always 24 hours.
+
 #### x.since
 
 ```ayu fragment
 fn since(self, earlier: DateTime) -> Duration
 ```
+
+How long after `earlier` it is on the wall clock.
 
 #### x.add_months
 
@@ -2418,6 +2725,8 @@ The time of day kept; a day the month does not have becomes its last.
 fn add_years(self, n: Int) -> DateTime
 ```
 
+`n` years on (`add_months(n * 12)`).
+
 #### x.in_utc
 
 ```ayu fragment
@@ -2431,6 +2740,11 @@ The moment a clock in UTC reads this.
 ```ayu fragment
 pub opaque struct Zone
 ```
+
+The rules of a place's clocks: an IANA zone (`Zone.named("Asia/Tokyo")`)
+or one offset from UTC all year. The zones come from the IANA database the
+compiler bundles, never from the host's, so a program says the same on
+every machine and in a replay.
 
 #### Zone.named
 
@@ -2457,6 +2771,8 @@ calls it carries every zone, about 100 kB.
 ```ayu fragment
 fn utc() -> Zone
 ```
+
+UTC: an offset of 0 all year.
 
 #### Zone.local
 
@@ -2561,17 +2877,23 @@ one of them: sort by `time()`.
 fn time(self) -> Time
 ```
 
+The moment.
+
 #### x.zone
 
 ```ayu fragment
 fn zone(self) -> Zone
 ```
 
+Its zone.
+
 #### x.offset
 
 ```ayu fragment
 fn offset(self) -> Duration
 ```
+
+The zone's offset from UTC at that moment.
 
 #### x.date_time
 
@@ -2587,11 +2909,15 @@ What its clocks read.
 fn date(self) -> Date
 ```
 
+The date its clocks show.
+
 #### x.year
 
 ```ayu fragment
 fn year(self) -> Int
 ```
+
+The year its clocks show.
 
 #### x.month
 
@@ -2599,11 +2925,15 @@ fn year(self) -> Int
 fn month(self) -> Int
 ```
 
+The month its clocks show, 1 to 12.
+
 #### x.day
 
 ```ayu fragment
 fn day(self) -> Int
 ```
+
+The day of the month its clocks show, 1 to 31.
 
 #### x.hour
 
@@ -2611,11 +2941,15 @@ fn day(self) -> Int
 fn hour(self) -> Int
 ```
 
+The hour its clocks show, 0 to 23.
+
 #### x.minute
 
 ```ayu fragment
 fn minute(self) -> Int
 ```
+
+The minute its clocks show, 0 to 59.
 
 #### x.second
 
@@ -2623,17 +2957,23 @@ fn minute(self) -> Int
 fn second(self) -> Int
 ```
 
+The second its clocks show, 0 to 59.
+
 #### x.nanosecond
 
 ```ayu fragment
 fn nanosecond(self) -> Int
 ```
 
+The nanoseconds past the second.
+
 #### x.weekday
 
 ```ayu fragment
 fn weekday(self) -> Weekday
 ```
+
+The day of the week its clocks show.
 
 #### x.add
 
@@ -2657,6 +2997,10 @@ The same reading of the clocks `n` days (months) on, read as
 ```ayu fragment
 fn add_months(self, n: Int) -> Zoned
 ```
+
+`n` months on by its clocks, the time of day kept: a day the month does
+not have becomes its last, and a time the clocks skip or show twice is
+read as the zone reads it (`time_of`).
 
 #### Zoned.parse
 
@@ -2852,11 +3196,16 @@ file or a pipe: whether to color, or to ask. Under `ayu test`, false.
 fn stdout_is_terminal() -> Bool with Stdio
 ```
 
+Whether standard output is a terminal (not a file or a pipe), to decide
+whether to color what is written.
+
 ### stderr_is_terminal
 
 ```ayu fragment
 fn stderr_is_terminal() -> Bool with Stdio
 ```
+
+Whether standard error is a terminal (not a file or a pipe).
 
 ### random_int
 
@@ -2925,17 +3274,25 @@ that called it (one call out).
 fn log_info(message: LogMessage)
 ```
 
+Writes `message` as a log line at the info level (SPEC §12.7):
+`log_info(t"user ${user.id} signed in")`. The literal is the line's
+template, and each hole an attribute.
+
 ### log_warn
 
 ```ayu fragment
 fn log_warn(message: LogMessage)
 ```
 
+Writes `message` as a log line at the warn level (see `log_info`).
+
 ### log_error
 
 ```ayu fragment
 fn log_error(message: LogMessage)
 ```
+
+Writes `message` as a log line at the error level (see `log_info`).
 
 ### set_tracing
 
@@ -2962,6 +3319,9 @@ is made when a trace starts, so a trace is kept whole or not at all.
 ```ayu fragment
 fn tracing() -> Tracing with Log
 ```
+
+Whether the program's trace is on, the ratio of traces kept, and whether
+they are exported (SPEC §12.7).
 
 ### assert_scales
 
@@ -3046,6 +3406,9 @@ between the two are nearer to `p` than to any other Float.
 fn decimal_half_down(p: DecimalParts) -> DecimalDigits requires -1074 <= p.q && p.q < 1056 requires -9007199254740992 < p.m && p.m < 9007199254740992
 ```
 
+For std's reading of numbers: the shortest decimal digits that read back
+to the Float `p` at the boundary below it.
+
 ### decimal_in_full
 
 ```ayu fragment
@@ -3087,8 +3450,12 @@ Inputs of a size, for `cost`: `n` elements or characters.
 fn gen_sized_list[T: Arbitrary](n: Int) -> List[T]
 ```
 
+For `for` tests (SPEC §12.2): a generated List of `n` values.
+
 ### gen_sized_string
 
 ```ayu fragment
 fn gen_sized_string(n: Int) -> String
 ```
+
+For `for` tests (SPEC §12.2): a generated String of `n` characters.

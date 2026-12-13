@@ -183,11 +183,13 @@ pub fn gen_sized_array[T: Arbitrary](n: Int) -> Array[T] {
   a
 }
 
+/// For `for` tests (SPEC §12.2): a generated List of `n` values.
 pub fn gen_sized_list[T: Arbitrary](n: Int) -> List[T] {
   let a: Array[T] = gen_sized_array(n)
   a.to_list()
 }
 
+/// For `for` tests (SPEC §12.2): a generated String of `n` characters.
 pub fn gen_sized_string(n: Int) -> String {
   let a: Array[Char] = gen_sized_array(n)
   var s = ""

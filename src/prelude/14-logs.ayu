@@ -13,6 +13,11 @@
 // that has it: `impl Hole[LogValue] for UserId { fn hole(self) -> LogValue
 // = self.id.hole() }`.
 
+/// What a hole of a log message (`log_info(t"... ${x}")`) becomes: how it
+/// shows in the message, and its JSON. A type of the program's own becomes
+/// one through a value that has it: `impl Hole[LogValue] for UserId { fn
+/// hole(self) -> LogValue = self.id.hole() }`. A `Secret` has none, so
+/// logging one is a type error.
 pub struct LogValue { text: String, json: String }
 
 /// A log message: its template (`user {user.id} signed in`), the message as
@@ -116,10 +121,15 @@ impl[T: Hole[LogValue], E: Hole[LogValue]] Hole[LogValue] for Result[T, E] {
 /// that called it (one call out).
 pub fn log_debug(message: LogMessage) =
   if log_level() <= 0 { log_write(0, message.template, message.text, message.attrs) }
+/// Writes `message` as a log line at the info level (SPEC §12.7):
+/// `log_info(t"user ${user.id} signed in")`. The literal is the line's
+/// template, and each hole an attribute.
 pub fn log_info(message: LogMessage) =
   if log_level() <= 1 { log_write(1, message.template, message.text, message.attrs) }
+/// Writes `message` as a log line at the warn level (see `log_info`).
 pub fn log_warn(message: LogMessage) =
   if log_level() <= 2 { log_write(2, message.template, message.text, message.attrs) }
+/// Writes `message` as a log line at the error level (see `log_info`).
 pub fn log_error(message: LogMessage) =
   if log_level() <= 3 { log_write(3, message.template, message.text, message.attrs) }
 
@@ -150,6 +160,8 @@ pub fn set_trace_sampling(*, ratio: Float) -> Result[(), String] with Log {
   }
 }
 
+/// Whether the program's trace is on, the ratio of traces kept, and whether
+/// they are exported (SPEC §12.7).
 pub fn tracing() -> Tracing with Log {
   let flags = trace_flags()
   Tracing { on: flags.bit_and(1) == 1, ratio: trace_ratio(), exporting: flags.bit_and(2) == 2 }

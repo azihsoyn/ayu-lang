@@ -13,6 +13,7 @@ pub fn bytes_get(b: Bytes, i: Int) -> Option[Int]
   }
   = if i >= 0 && i < b.len() { Some(b.raw_get(i)) } else { None }
 
+/// Whether it has no bytes.
 pub fn bytes_is_empty(b: Bytes) -> Bool = b.len() == 0
 
 /// `Bytes.filled(n, x)`: `n` copies of the byte `x` (which must be one).
@@ -41,6 +42,7 @@ pub fn bytes_concat(b: Bytes, other: Bytes) -> Bytes
   b.raw_append(other, 0, n)
 }
 
+/// `f` applied to `init` and each byte (0 to 255) in turn, from the first.
 pub fn bytes_fold[A, e](b: Bytes, init: A, f: fn(A, Int) -> A with e) -> A with e {
   var acc = init
   var i = 0
@@ -51,6 +53,7 @@ pub fn bytes_fold[A, e](b: Bytes, init: A, f: fn(A, Int) -> A with e) -> A with 
   acc
 }
 
+/// The bytes as a `List` of Ints, 0 to 255.
 pub fn bytes_to_list(b: Bytes) -> List[Int]
   ensures result.len() == b.len()
 {
@@ -186,6 +189,7 @@ pub fn list_any[T, e](xs: List[T], f: fn(T) -> Bool with e) -> Bool with e {
   false
 }
 
+/// The first element for which `f` is true, if any.
 pub fn list_find[T, e](xs: List[T], f: fn(T) -> Bool with e) -> Option[T] with e {
   var rest = xs
   while true {

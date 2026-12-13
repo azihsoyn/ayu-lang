@@ -14,8 +14,10 @@ pub fn array_get[T](a: Array[T], i: Int) -> Option[T]
   }
   = if i >= 0 && i < a.len() { Some(a.raw_get(i)) } else { None }
 
+/// The last element, or `None` for an empty array.
 pub fn array_last[T](a: Array[T]) -> Option[T] = a.get(a.len() - 1)
 
+/// Whether it has no elements.
 pub fn array_is_empty[T](a: Array[T]) -> Bool = a.len() == 0
 
 /// `Array.filled(n, x)`: `n` copies of `x`.
@@ -26,6 +28,7 @@ pub fn filled_array[T](n: Int, x: T) -> Array[T]
   out.raw_fill(n, x)
 }
 
+/// `f` of each element, in order.
 pub fn array_map[T, U, e](a: Array[T], f: fn(T) -> U with e) -> Array[U] with e
   ensures result.len() == a.len()
 {
@@ -38,6 +41,7 @@ pub fn array_map[T, U, e](a: Array[T], f: fn(T) -> U with e) -> Array[U] with e
   out
 }
 
+/// `f` applied to `init` and each element in turn, from the first.
 pub fn array_fold[T, A, e](a: Array[T], init: A, f: fn(A, T) -> A with e) -> A with e {
   var acc = init
   var i = 0
@@ -226,6 +230,7 @@ pub fn array_any[T, e](a: Array[T], f: fn(T) -> Bool with e) -> Bool with e {
   false
 }
 
+/// Whether an element is `== x`.
 pub fn array_contains[T: Eq](a: Array[T], x: T) -> Bool {
   var i = 0
   while i < a.len() {
@@ -252,6 +257,7 @@ pub fn array_join(a: Array[String], sep: String) -> String {
   out
 }
 
+/// The elements as a `List`, in the same order.
 pub fn array_to_list[T](a: Array[T]) -> List[T]
   ensures result.len() == a.len()
 {

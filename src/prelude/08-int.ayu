@@ -19,6 +19,7 @@ pub fn int_checked_add(a: Int, b: Int) -> Option[Int]
   }
 }
 
+/// `a - b`, or `None` where it would overflow.
 pub fn int_checked_sub(a: Int, b: Int) -> Option[Int]
   ensures match result {
     Some(r) => r == a - b,
@@ -32,6 +33,7 @@ pub fn int_checked_sub(a: Int, b: Int) -> Option[Int]
   }
 }
 
+/// `a * b`, or `None` where it would overflow.
 pub fn int_checked_mul(a: Int, b: Int) -> Option[Int]
   ensures match result {
     Some(r) => r == a * b,

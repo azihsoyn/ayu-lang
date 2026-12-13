@@ -16,6 +16,7 @@ enum List[T] {
 // The functions walk lists with loops rather than recursion, so that long
 // lists do not overflow the stack.
 
+/// How many elements it has. It walks the list.
 pub fn list_len[T](xs: List[T]) -> Int {
   var n = 0
   var rest = xs
@@ -32,6 +33,7 @@ pub fn list_len[T](xs: List[T]) -> Int {
   n
 }
 
+/// The elements in the opposite order.
 pub fn list_reverse[T](xs: List[T]) -> List[T]
   ensures result.len() == xs.len()
 {
@@ -102,6 +104,7 @@ pub fn list_append[T](xs: List[T], x: T) -> List[T]
   ensures result.len() == xs.len() + 1
   = list_reverse(Cons(x, list_reverse(xs)))
 
+/// The elements for which `keep` is true, in order.
 pub fn list_filter[T, e](xs: List[T], keep: fn(T) -> Bool with e) -> List[T] with e
   ensures result.len() <= xs.len()
 {
@@ -165,6 +168,7 @@ pub fn list_enumerate[T](xs: List[T]) -> List[(Int, T)]
   list_reverse(out)
 }
 
+/// `f` applied to `init` and each element in turn, from the first.
 pub fn list_fold[T, A, e](xs: List[T], init: A, f: fn(A, T) -> A with e) -> A with e {
   var acc = init
   var rest = xs

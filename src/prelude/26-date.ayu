@@ -11,6 +11,8 @@
 // to 2261 as a Time does. Both are opaque: `Date.of(2026, 12, 31)`,
 // `d.at(9, 0)`.
 
+/// A day of the calendar, in no zone: `Date.of(2026, 12, 13)`, years 1 to
+/// 9999. Its order is the calendar's.
 pub opaque newtype Date = Int derives Eq, Ord, Hash
 
 impl Date {
@@ -37,20 +39,24 @@ impl Date {
     Ok(Date(time_days_from_civil(year, month, day)))
   }
 
+  /// The year.
   fn year(self) -> Int {
     let (y, _, _) = time_civil_from_days(self.0)
     y
   }
+  /// The month, 1 to 12.
   fn month(self) -> Int {
     let (_, m, _) = time_civil_from_days(self.0)
     m
   }
+  /// The day of the month, 1 to 31.
   fn day(self) -> Int {
     let (_, _, d) = time_civil_from_days(self.0)
     d
   }
   /// 1 to 366.
   fn year_day(self) -> Int = self.0 - time_days_from_civil(self.year(), 1, 1) + 1
+  /// The day of the week.
   fn weekday(self) -> Weekday = date_weekday(self.0)
 
   /// `n` days on (or back), within years 1 to 9999.
@@ -67,6 +73,8 @@ impl Date {
     let last = time_days_in_month(year, month)
     Date(time_days_from_civil(year, month, if d > last { last } else { d }))
   }
+  /// `n` years on (`add_months(n * 12)`): February 29 in a year without one
+  /// becomes the 28th.
   fn add_years(self, n: Int) -> Date = self.add_months(n * 12)
   /// How many days on `other` is: negative when it is before.
   fn days_until(self, other: Date) -> Int = other.0 - self.0
@@ -107,6 +115,9 @@ fn date_weekday(days: Int) -> Weekday = match time_floor_mod(days + 3, 7) {
   _ => Sunday
 }
 
+/// A date and a time of day as a wall clock shows them, in no zone:
+/// `2026-12-31T09:00:00`. In a place, it is a `Zone`'s to say which moment
+/// it is (`zone.time_of(dt)`).
 pub opaque newtype DateTime = Int derives Eq, Ord, Hash
 
 impl DateTime {
@@ -156,25 +167,37 @@ impl DateTime {
     Ok(DateTime(date.0 * 86400000000000 + ((hour * 60 + minute) * 60 + second) * 1000000000 + nanos))
   }
 
+  /// Its date.
   fn date(self) -> Date = Date(time_floor_div(self.0, 86400000000000))
+  /// The year.
   fn year(self) -> Int = self.date().year()
+  /// The month, 1 to 12.
   fn month(self) -> Int = self.date().month()
+  /// The day of the month, 1 to 31.
   fn day(self) -> Int = self.date().day()
+  /// The hour, 0 to 23.
   fn hour(self) -> Int = time_floor_mod(self.0, 86400000000000) / 3600000000000
+  /// The minute, 0 to 59.
   fn minute(self) -> Int = time_floor_mod(self.0, 86400000000000) / 60000000000 % 60
+  /// The second, 0 to 59.
   fn second(self) -> Int = time_floor_mod(self.0, 86400000000000) / 1000000000 % 60
+  /// The nanoseconds past the second.
   fn nanosecond(self) -> Int = time_floor_mod(self.0, 86400000000000) % 1000000000
+  /// The day of the week.
   fn weekday(self) -> Weekday = self.date().weekday()
 
   /// On the wall clock, in no zone: a day is always 24 hours.
   fn add(self, d: Duration) -> DateTime = DateTime(self.0 + d.0)
+  /// `d` earlier on the wall clock, in no zone: a day is always 24 hours.
   fn sub(self, d: Duration) -> DateTime = DateTime(self.0 - d.0)
+  /// How long after `earlier` it is on the wall clock.
   fn since(self, earlier: DateTime) -> Duration = Duration(self.0 - earlier.0)
   /// The time of day kept; a day the month does not have becomes its last.
   fn add_months(self, n: Int) -> DateTime {
     let day = self.date().add_months(n)
     DateTime(day.0 * 86400000000000 + time_floor_mod(self.0, 86400000000000))
   }
+  /// `n` years on (`add_months(n * 12)`).
   fn add_years(self, n: Int) -> DateTime = self.add_months(n * 12)
   /// The moment a clock in UTC reads this.
   fn in_utc(self) -> Time = Time(self.0)

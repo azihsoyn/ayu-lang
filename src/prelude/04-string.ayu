@@ -82,6 +82,8 @@ pub fn string_to_upper(s: String) -> String
   s.raw_case(97)
 }
 
+/// The text with ASCII letters in lower case; other characters are
+/// unchanged, so the length is the same.
 pub fn string_to_lower(s: String) -> String
   ensures result.len() == s.len()
 {

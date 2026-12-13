@@ -11,6 +11,9 @@
 // side. The functions behind the methods are `big_*` (on BigInts) and
 // `mag_*` (on magnitudes), and the prelude calls them, never the operators.
 
+/// An integer of any size: `BigInt.from(n)`, `BigInt.parse(s)`; `+`, `-`,
+/// `*` and unary `-`, `div` and `rem` (toward zero), `div_euclid` and
+/// `rem_euclid`, `==`, `<` and `Show`.
 pub struct BigInt { negative: Bool, limbs: Array[Int] }
 
 impl BigInt {
@@ -24,11 +27,13 @@ impl BigInt {
   /// not even spaces: `None` otherwise.
   fn parse(s: String) -> Option[BigInt] = big_parse(s)
 
+  /// Whether it is 0.
   fn is_zero(self) -> Bool = self.limbs.len() == 0
 
   /// -1, 0 or 1.
   fn sign(self) -> Int = if self.limbs.len() == 0 { 0 } else if self.negative { -1 } else { 1 }
 
+  /// Its absolute value.
   fn abs(self) -> BigInt = BigInt { negative: false, limbs: self.limbs }
 
   /// The quotient, rounded toward zero, as `Int`'s `/` is. Dividing by zero

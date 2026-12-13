@@ -9,6 +9,10 @@
 // `==` and `<` compare values, so `1.0 == 1.00`; `same_representation` also
 // compares the scales, which `Show` keeps (`1.0` and `1.00`).
 
+/// An exact decimal number: `12.30` is 1230 with scale 2. Nothing rounds
+/// unless asked to: `+`, `-` and `*` are exact, and `div`, `round` and
+/// `rescale` take the scale wanted and, where digits would go, a `Rounding`.
+/// `==` and `<` compare values, so `1.0 == 1.00`; `Show` keeps the scale.
 pub struct Decimal { coefficient: BigInt, scale: Int }
 
 /// How a digit that is dropped rounds what is kept: Java's `RoundingMode`.
@@ -55,11 +59,13 @@ impl Decimal {
   /// The value without its point: 1230 for 12.30.
   fn coefficient(self) -> BigInt = self.coefficient
 
+  /// Whether it is 0, at any scale.
   fn is_zero(self) -> Bool = self.coefficient.is_zero()
 
   /// -1, 0 or 1.
   fn sign(self) -> Int = self.coefficient.sign()
 
+  /// Its absolute value, at the same scale.
   fn abs(self) -> Decimal = Decimal { coefficient: self.coefficient.abs(), scale: self.scale }
 
   /// The same value with `scale` digits after the point, rounded by

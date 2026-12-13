@@ -309,6 +309,63 @@ point or an exponent, so that it is read as a `Float` and not as an `Int`.
 Reading and writing take time in proportion to the text. Nothing recurses on the length
 of an array or an object, only on how deep they nest.
 
+**Reading what is not JSON.** `json.from_texts(names) -> Result[T, json.Error]` reads
+names, each with one text or more (`Array[(String, Array[String])]`), as a `T`: an
+object with a field for each name. A query and the parts of a path (`std/http`), the
+environment (`std/config`) and the rows of a CSV file (`std/csv`) are read with it.
+
+```ayu
+import "std/json"
+
+struct Search derives Json { q: String, page: Option[Int], tags: Array[String] }
+
+// `?q=fish&tags=ayu,river` is `[("q", ["fish"]), ("tags", ["ayu,river"])]`.
+fn search(query: Array[(String, Array[String])]) -> Result[Search, json.Error] =
+  json.from_texts_split(query, separator: ",")
+```
+
+- A text does not say whether `10` is a number or text, and the type does: each is
+read in the forms it may have, in turn, until the type takes one. One text is a
+number, or `true` or `false`, if it is written as one; or text; or a list of one.
+Several are a list.
+- A name that is not given is a field that is missing, which an `Option` reads as
+`None`. A type that is not a struct or a map (`()`, an `Option` of one) reads `null`,
+whatever the names.
+- `json.from_texts_split(names, separator: ",")` also reads one text as the items of
+a list, for a field that takes one: `a, b` is two, and an empty text is none. A field
+that takes text reads the same text as it is. The environment has one text for a
+name, so `std/config` reads it so; a query repeats the name (`?id=1&id=2`), and does
+not.
+- `json.from_texts_placed(names, objects, ",")` takes a name as a place in the
+object: `["db", "url"]` is the field `url` of the object in the field `db`. `objects`
+are the places that are objects whether or not a name is in them, so that what is
+missing in one is said by its own path (`db.url`).
+- `json.from_texts_over(base, names, objects, ",")` reads the names into the object
+`base` is: a name in place of what `base` has there, and the rest of `base` as it is.
+- The error for a name is that of the form that was read furthest:
+`ids[0]: expected an Int, found a String`, not `ids: expected an array`.
+
+**What a type is made of**, for what reads it from something that is not JSON, is
+`json.shape_of(fn(x: Settings) -> () {})`, a `json.Shape`: `Plain`, `Items(shape)`,
+`Maybe(shape)`, `Hidden(shape)` (a `Secret` of it), `Fields(fn() -> Array[(String,
+Shape)])` (a function, so that a type that holds itself can say so), `Text`, `Whole`,
+`Number` and `Truth` (a `String`, an `Int`, a `Float`, a `Bool`), `Choice(names)` (an
+enum without values), `Tagged(variants)` (an enum with them: each name, and what it
+holds, if anything), or `Named(name, shape)`, a struct or enum without type
+parameters, by its name (`json.bare` takes the name off). It is `FromJson`'s second
+method, `shape`, which `derives` writes for a struct and an enum and which is `Plain`
+where it is not written; the function given to `shape_of` is not called, and only
+names the type. `std/config` tells by it which variable is which field: `DB_URL` is
+the field `db_url`, or the field `url` of the struct in `db`.
+
+```ayu
+import "std/json"
+
+struct Settings derives Json { port: Int, hosts: Array[String] }
+
+fn settings_shape() -> json.Shape = json.bare(json.shape_of(fn(x: Settings) -> () {}))
+```
+
 `examples/json.ayu` tests what JSON has done to other readers, and does not here: a
 name written twice or in another case, a value taken for one of another type (`"1"`
 for 1), an id past 2^53 rounded, `NaN` and `1e400`, half a surrogate pair and bytes

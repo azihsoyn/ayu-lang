@@ -52,7 +52,9 @@ pub(super) struct Change {
 
 /// What `new` writes at a place of `old` in `file`. A field written alone
 /// in braces (`P { x }`) names a field and a variable at once: renaming one
-/// keeps the other, `P { y: x }` or `P { x: y }`.
+/// keeps the other, `P { y: x }` or `P { x: y }`. `at_field` says the
+/// type checker found a field named at the place; without it the place is
+/// no field (`${x}` in a string, `f(a, x)`), however it looks.
 pub(super) fn written(
     file: &Path,
     line: usize,
@@ -60,7 +62,11 @@ pub(super) fn written(
     old: &str,
     new: &str,
     field: bool,
+    at_field: bool,
 ) -> String {
+    if !at_field {
+        return new.to_string();
+    }
     let source = crate::sources::read(file).unwrap_or_default();
     let chars: Vec<char> = source
         .lines()

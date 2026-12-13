@@ -8,11 +8,11 @@ syntax keyword ayuRepeat while for in break continue
 syntax keyword ayuStatement return
 syntax keyword ayuConcurrency spawn school select
 syntax keyword ayuContract requires ensures invariant decreases where
-syntax keyword ayuKeyword fn let var struct enum newtype trait impl capability derives type with import as test bench
+syntax keyword ayuKeyword fn let var struct enum newtype trait impl capability derives with import as test bench
 syntax keyword ayuStorage pub extern opaque linear
 syntax keyword ayuBoolean true false
 syntax keyword ayuSelf self
-syntax keyword ayuBuiltinType Int Float Bool String Char Bytes Unit List Array Map Range Chan Task Option Result Self
+syntax keyword ayuBuiltinType Int Float Float32 Char Bool String Array Bytes Option Result Task Chan Listener Conn List Map Range Self
 
 " A name that starts with an upper-case letter is a type, a trait or a
 " constructor: Ayu requires it.

@@ -50,6 +50,8 @@ across many repositories; when Ayu gets there, this grammar is the one to propos
 
 ## Keeping it in step with the language
 
-The keyword list follows `src/lexer.rs` and the words the parser treats specially (`import`,
-`as`, `test`, `trait`, `impl`, `derives`, `self`). A few words from SPEC.md that the compiler
-does not accept yet (`type`, `extern`, and `0x`/`0b` integers) are highlighted already.
+The keywords are the compiler's own lists: `lexer::KEYWORDS`, `parser::RESERVED` and, for
+words with a meaning in their place (`as`, `derives`, `self`), `parser::CONTEXTUAL`. A
+test in `src/lsp.rs` (`the_editors_know_the_compiler_s_words`) holds this grammar, Vim's and
+tree-sitter's to them, so a word the language gains or drops fails CI until the editors
+follow.

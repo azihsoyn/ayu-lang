@@ -115,7 +115,7 @@
           }
         },
         {
-          "match": "\\b(struct|enum|trait|newtype|capability|type)\\s+([A-Z][A-Za-z0-9_]*)",
+          "match": "\\b(struct|enum|trait|newtype|capability)\\s+([A-Z][A-Za-z0-9_]*)",
           "captures": {
             "1": { "name": "keyword.other.$1.ayu" },
             "2": { "name": "entity.name.type.ayu" }
@@ -180,7 +180,7 @@
         },
         {
           "name": "keyword.other.ayu",
-          "match": "\\b(fn|let|var|struct|enum|newtype|trait|impl|capability|import|test|bench|derives|type)\\b"
+          "match": "\\b(fn|let|var|struct|enum|newtype|trait|impl|capability|import|test|bench|derives)\\b"
         }
       ]
     },

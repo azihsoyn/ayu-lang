@@ -31,45 +31,6 @@ const ENUM_MEMBER: usize = 20;
 const STRUCT: usize = 22;
 const INTERFACE: usize = 8;
 
-/// The words a statement or an item may start with, and the others the
-/// lexer keeps (SPEC §3).
-const KEYWORDS: &[&str] = &[
-    "fn",
-    "pub",
-    "let",
-    "var",
-    "if",
-    "else",
-    "match",
-    "while",
-    "for",
-    "in",
-    "break",
-    "continue",
-    "return",
-    "with",
-    "requires",
-    "ensures",
-    "invariant",
-    "decreases",
-    "where",
-    "spawn",
-    "school",
-    "select",
-    "struct",
-    "enum",
-    "true",
-    "false",
-    "trait",
-    "impl",
-    "newtype",
-    "capability",
-    "extern",
-    "import",
-    "test",
-    "bench",
-];
-
 /// One thing that may be written.
 pub(super) struct Candidate {
     label: String,
@@ -154,7 +115,12 @@ pub(super) fn candidates(
         for alias in imports(source) {
             out.push(Candidate::new(alias.0, MODULE, alias.1));
         }
-        for k in KEYWORDS {
+        // The compiler's own lists (SPEC §3): the keywords the lexer
+        // keeps, then the words that start an item.
+        let words = crate::lexer::KEYWORDS
+            .iter()
+            .chain(crate::parser::RESERVED.iter());
+        for k in words {
             out.push(Candidate::new(*k, KEYWORD, ""));
         }
     }

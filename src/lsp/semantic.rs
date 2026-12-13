@@ -34,12 +34,6 @@ const PROPERTY: usize = 6;
 const PARAMETER: usize = 7;
 const VARIABLE: usize = 8;
 
-/// The types the compiler has without a declaration.
-const BUILT_IN: &[&str] = &[
-    "Int", "Float", "Float32", "Bool", "String", "Char", "Bytes", "Unit", "List", "Array", "Map",
-    "Range", "Chan", "Task", "Option", "Result", "Self",
-];
-
 /// The modifiers: `declaration` where a name is declared.
 const MODIFIERS: &[&str] = &["declaration"];
 
@@ -81,7 +75,7 @@ pub(super) fn tokens(typed: Option<&Analysis>, file: Option<u32>, source: &str) 
         .iter()
         .flat_map(|p| &p.adts)
         .map(|a| last_part(&a.name))
-        .chain(BUILT_IN.iter().copied())
+        .chain(crate::typeck::BUILT_IN_TYPES.iter().copied())
         .collect();
     let packages: HashSet<String> = imports(source).into_iter().map(|(a, _)| a).collect();
     // Where each line starts, in bytes.

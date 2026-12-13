@@ -189,3 +189,100 @@ fn a_copy_written_again_while_the_first_is_live_does_not() {
     );
     assert_eq!(locals_after(&wasm), 2);
 }
+
+/// How many `if`s the module's function has after the pass; the module is
+/// valid.
+fn ifs_after(wasm: &[u8]) -> usize {
+    let out = ayu::coalesce::coalesce_locals(wasm);
+    wasmparser::Validator::new()
+        .validate_all(&out)
+        .expect("a valid module");
+    for p in wasmparser::Parser::new(0).parse_all(&out) {
+        if let wasmparser::Payload::CodeSectionEntry(body) = p.unwrap() {
+            return body
+                .get_operators_reader()
+                .unwrap()
+                .into_iter()
+                .filter(|o| matches!(o, Ok(wasmparser::Operator::If { .. })))
+                .count();
+        }
+    }
+    panic!("no function")
+}
+
+/// `if (local x) { drop(x) }`, the test the code makes before it drops
+/// what a local owns.
+fn drop_if_held(x: u32) -> [I<'static>; 5] {
+    [
+        I::LocalGet(x),
+        I::If(BlockType::Empty),
+        I::LocalGet(x),
+        I::Drop,
+        I::End,
+    ]
+}
+
+#[test]
+fn a_test_of_a_local_never_written_is_left_out() {
+    // b = 5; [drop a if held]; [drop b if held]; b + 0
+    let mut body = vec![I::I32Const(5), I::LocalSet(1)];
+    body.extend(drop_if_held(0));
+    body.extend(drop_if_held(1));
+    body.extend([I::LocalGet(1), I::End]);
+    assert_eq!(ifs_after(&module(2, &body)), 1);
+}
+
+#[test]
+fn a_test_of_a_local_zeroed_on_every_way_is_left_out() {
+    // a = 7; if (a) { a = 0 } else { a = 0 }; [drop a if held]; 1
+    let mut body = vec![
+        I::I32Const(7),
+        I::LocalSet(0),
+        I::LocalGet(0),
+        I::If(BlockType::Empty),
+        I::I32Const(0),
+        I::LocalSet(0),
+        I::Else,
+        I::LocalGet(1),
+        I::LocalSet(0),
+        I::End,
+    ];
+    body.extend(drop_if_held(0));
+    body.extend([I::I32Const(1), I::End]);
+    assert_eq!(ifs_after(&module(2, &body)), 1);
+}
+
+#[test]
+fn a_test_of_a_local_written_on_one_way_stays() {
+    // a = 1; if (a) { b = 3 }; [drop b if held]; 1
+    let mut body = vec![
+        I::I32Const(1),
+        I::LocalSet(0),
+        I::LocalGet(0),
+        I::If(BlockType::Empty),
+        I::I32Const(3),
+        I::LocalSet(1),
+        I::End,
+    ];
+    body.extend(drop_if_held(1));
+    body.extend([I::I32Const(1), I::End]);
+    assert_eq!(ifs_after(&module(2, &body)), 2);
+}
+
+#[test]
+fn a_test_in_a_loop_that_writes_the_local_later_stays() {
+    // loop { [drop a if held]; a = 9; br_if 0 (b) }; 1
+    // The first time round `a` is zero, but not when the loop comes back.
+    let mut body = vec![I::Loop(BlockType::Empty)];
+    body.extend(drop_if_held(0));
+    body.extend([
+        I::I32Const(9),
+        I::LocalSet(0),
+        I::LocalGet(1),
+        I::BrIf(0),
+        I::End,
+        I::I32Const(1),
+        I::End,
+    ]);
+    assert_eq!(ifs_after(&module(2, &body)), 1);
+}

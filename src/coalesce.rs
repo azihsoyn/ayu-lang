@@ -16,6 +16,12 @@
 //! same for each local that shares it, so that needs nothing more. A
 //! function with exception handling (where a branch may come from any call)
 //! is left as it is, as is one too large to work out cheaply.
+//!
+//! First, the tests the code makes before it drops what a local owns
+//! (`local.get x; if ... end`) are left out where the local holds zero for
+//! certain, worked out over the same control flow: a function drops all it
+//! may own at each `return`, and on most ways there most of its locals have
+//! not been written yet, or were moved from and zeroed.
 
 use wasm_encoder::reencode::{Reencode, RoundtripReencoder};
 use wasmparser::{FunctionBody, Operator, Parser, Payload, ValType};
@@ -122,121 +128,17 @@ fn coalesce(body: &FunctionBody<'_>, params: usize) -> Option<wasm_encoder::Func
         return None;
     }
     let local = |i: u32| (i as usize).checked_sub(params);
-    // The control frames open at each instruction: where each starts, and
-    // whether it is a loop; and where each `if`, `else` and block ends.
-    let mut steps: Vec<Step> = Vec::with_capacity(len);
-    let mut frames: Vec<(usize, bool)> = vec![(usize::MAX, false)];
-    let mut ends: Vec<usize> = vec![usize::MAX; len];
-    let mut elses: Vec<usize> = vec![usize::MAX; len];
-    {
-        let mut open: Vec<usize> = Vec::new();
-        for (i, op) in ops.iter().enumerate() {
-            match op {
-                Operator::Block { .. } | Operator::Loop { .. } | Operator::If { .. } => {
-                    open.push(i)
-                }
-                Operator::Else => elses[*open.last()?] = i,
-                Operator::End => {
-                    if let Some(s) = open.pop() {
-                        ends[s] = i;
-                    }
-                }
-                _ => {}
+    let steps = {
+        let (steps, ends, elses) = flow(&ops, params)?;
+        match known_empty_left_out(&ops, &steps, &ends, &elses, params, n) {
+            Some(kept) => {
+                ops = kept;
+                flow(&ops, params)?.0
             }
+            None => steps,
         }
-    }
-    // Where a branch to the frame `depth` out goes: the start of a loop,
-    // the end of anything else (the function's: nowhere).
-    let target = |frames: &Vec<(usize, bool)>, depth: u32| -> Option<Option<usize>> {
-        let (start, is_loop) = *frames.get(frames.len().checked_sub(1 + depth as usize)?)?;
-        if start == usize::MAX {
-            return Some(None);
-        }
-        Some(Some(if is_loop { start + 1 } else { ends[start] }))
     };
-    for (i, op) in ops.iter().enumerate() {
-        let mut next = Vec::new();
-        let (mut uses, mut defs, mut copy_of) = (None, None, None);
-        let fall = if i + 1 < len { Some(i + 1) } else { None };
-        match op {
-            Operator::LocalGet { local_index } => {
-                uses = local(*local_index);
-                next.extend(fall);
-            }
-            Operator::LocalSet { local_index } | Operator::LocalTee { local_index } => {
-                defs = local(*local_index);
-                if let Some(Operator::LocalGet { local_index: from }) =
-                    i.checked_sub(1).map(|p| &ops[p])
-                {
-                    copy_of = local(*from);
-                }
-                next.extend(fall);
-            }
-            Operator::Block { .. } => {
-                frames.push((i, false));
-                next.extend(fall);
-            }
-            Operator::Loop { .. } => {
-                frames.push((i, true));
-                next.extend(fall);
-            }
-            Operator::If { .. } => {
-                frames.push((i, false));
-                next.extend(fall);
-                // Not taken: the `else` branch, or past the end.
-                next.push(if elses[i] != usize::MAX {
-                    elses[i] + 1
-                } else {
-                    ends[i]
-                });
-            }
-            Operator::Else => {
-                // The end of the `then` branch: past the end of the `if`.
-                let (start, _) = *frames.last()?;
-                next.push(ends.get(start).copied().filter(|e| *e != usize::MAX)?);
-            }
-            Operator::End => {
-                frames.pop();
-                next.extend(fall);
-            }
-            Operator::Br { relative_depth } => next.extend(target(&frames, *relative_depth)?),
-            Operator::BrIf { relative_depth } => {
-                next.extend(fall);
-                next.extend(target(&frames, *relative_depth)?);
-            }
-            Operator::BrTable { targets } => {
-                for d in targets.targets() {
-                    next.extend(target(&frames, d.ok()?)?);
-                }
-                next.extend(target(&frames, targets.default())?);
-            }
-            Operator::Return
-            | Operator::Unreachable
-            | Operator::Throw { .. }
-            | Operator::ReturnCall { .. }
-            | Operator::ReturnCallIndirect { .. }
-            | Operator::ReturnCallRef { .. } => {}
-            // Exception handling, and branches on references: left as is.
-            Operator::TryTable { .. }
-            | Operator::Try { .. }
-            | Operator::Catch { .. }
-            | Operator::CatchAll
-            | Operator::Delegate { .. }
-            | Operator::Rethrow { .. }
-            | Operator::ThrowRef
-            | Operator::BrOnNull { .. }
-            | Operator::BrOnNonNull { .. }
-            | Operator::BrOnCast { .. }
-            | Operator::BrOnCastFail { .. } => return None,
-            _ => next.extend(fall),
-        }
-        steps.push(Step {
-            uses,
-            defs,
-            copy_of,
-            next,
-        });
-    }
+    let len = ops.len();
     // Liveness, backwards until nothing changes: what is live before each
     // instruction.
     let words = n.div_ceil(64);
@@ -404,6 +306,221 @@ fn coalesce(body: &FunctionBody<'_>, params: usize) -> Option<wasm_encoder::Func
         f.instruction(&RoundtripReencoder.instruction(op).ok()?);
     }
     Some(f)
+}
+
+/// Where control goes after each instruction of `ops`, what it reads and
+/// writes; and where each `if` and block ends (`usize::MAX` for none) and
+/// each `if`'s `else` is.
+#[allow(clippy::type_complexity)]
+fn flow(ops: &[Operator<'_>], params: usize) -> Option<(Vec<Step>, Vec<usize>, Vec<usize>)> {
+    let len = ops.len();
+    let local = |i: u32| (i as usize).checked_sub(params);
+    // The control frames open at each instruction: where each starts, and
+    // whether it is a loop; and where each `if`, `else` and block ends.
+    let mut steps: Vec<Step> = Vec::with_capacity(len);
+    let mut frames: Vec<(usize, bool)> = vec![(usize::MAX, false)];
+    let mut ends: Vec<usize> = vec![usize::MAX; len];
+    let mut elses: Vec<usize> = vec![usize::MAX; len];
+    {
+        let mut open: Vec<usize> = Vec::new();
+        for (i, op) in ops.iter().enumerate() {
+            match op {
+                Operator::Block { .. } | Operator::Loop { .. } | Operator::If { .. } => {
+                    open.push(i)
+                }
+                Operator::Else => elses[*open.last()?] = i,
+                Operator::End => {
+                    if let Some(s) = open.pop() {
+                        ends[s] = i;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    // Where a branch to the frame `depth` out goes: the start of a loop,
+    // the end of anything else (the function's: nowhere).
+    let target = |frames: &Vec<(usize, bool)>, depth: u32| -> Option<Option<usize>> {
+        let (start, is_loop) = *frames.get(frames.len().checked_sub(1 + depth as usize)?)?;
+        if start == usize::MAX {
+            return Some(None);
+        }
+        Some(Some(if is_loop { start + 1 } else { ends[start] }))
+    };
+    for (i, op) in ops.iter().enumerate() {
+        let mut next = Vec::new();
+        let (mut uses, mut defs, mut copy_of) = (None, None, None);
+        let fall = if i + 1 < len { Some(i + 1) } else { None };
+        match op {
+            Operator::LocalGet { local_index } => {
+                uses = local(*local_index);
+                next.extend(fall);
+            }
+            Operator::LocalSet { local_index } | Operator::LocalTee { local_index } => {
+                defs = local(*local_index);
+                if let Some(Operator::LocalGet { local_index: from }) =
+                    i.checked_sub(1).map(|p| &ops[p])
+                {
+                    copy_of = local(*from);
+                }
+                next.extend(fall);
+            }
+            Operator::Block { .. } => {
+                frames.push((i, false));
+                next.extend(fall);
+            }
+            Operator::Loop { .. } => {
+                frames.push((i, true));
+                next.extend(fall);
+            }
+            Operator::If { .. } => {
+                frames.push((i, false));
+                next.extend(fall);
+                // Not taken: the `else` branch, or past the end.
+                next.push(if elses[i] != usize::MAX {
+                    elses[i] + 1
+                } else {
+                    ends[i]
+                });
+            }
+            Operator::Else => {
+                // The end of the `then` branch: past the end of the `if`.
+                let (start, _) = *frames.last()?;
+                next.push(ends.get(start).copied().filter(|e| *e != usize::MAX)?);
+            }
+            Operator::End => {
+                frames.pop();
+                next.extend(fall);
+            }
+            Operator::Br { relative_depth } => next.extend(target(&frames, *relative_depth)?),
+            Operator::BrIf { relative_depth } => {
+                next.extend(fall);
+                next.extend(target(&frames, *relative_depth)?);
+            }
+            Operator::BrTable { targets } => {
+                for d in targets.targets() {
+                    next.extend(target(&frames, d.ok()?)?);
+                }
+                next.extend(target(&frames, targets.default())?);
+            }
+            Operator::Return
+            | Operator::Unreachable
+            | Operator::Throw { .. }
+            | Operator::ReturnCall { .. }
+            | Operator::ReturnCallIndirect { .. }
+            | Operator::ReturnCallRef { .. } => {}
+            // Exception handling, and branches on references: left as is.
+            Operator::TryTable { .. }
+            | Operator::Try { .. }
+            | Operator::Catch { .. }
+            | Operator::CatchAll
+            | Operator::Delegate { .. }
+            | Operator::Rethrow { .. }
+            | Operator::ThrowRef
+            | Operator::BrOnNull { .. }
+            | Operator::BrOnNonNull { .. }
+            | Operator::BrOnCast { .. }
+            | Operator::BrOnCastFail { .. } => return None,
+            _ => next.extend(fall),
+        }
+        steps.push(Step {
+            uses,
+            defs,
+            copy_of,
+            next,
+        });
+    }
+    Some((steps, ends, elses))
+}
+
+/// `ops` without each `if` (with no `else`) on a local that holds zero there
+/// for certain: the test the code makes before it drops what a local owns,
+/// where on every way there the local has not been written, or was moved
+/// from (and zeroed). `None` if there is none.
+fn known_empty_left_out<'a>(
+    ops: &[Operator<'a>],
+    steps: &[Step],
+    ends: &[usize],
+    elses: &[usize],
+    params: usize,
+    n: usize,
+) -> Option<Vec<Operator<'a>>> {
+    let len = ops.len();
+    let words = n.div_ceil(64);
+    let local = |i: u32| (i as usize).checked_sub(params);
+    let bit = |set: &[u64], x: usize| set[x / 64] >> (x % 64) & 1 == 1;
+    // The locals that hold zero for certain before each instruction, forward
+    // until nothing changes: every local starts at zero, and where ways meet
+    // a local is zero if it is on each.
+    let mut zero = vec![u64::MAX; len * words];
+    let mut out = vec![0u64; words];
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for i in 0..len {
+            out.copy_from_slice(&zero[i * words..(i + 1) * words]);
+            if let Some(d) = steps[i].defs {
+                // What is written: a zero, or a local that holds one. (The
+                // instruction before a write is the only way to it.)
+                let zeroed = match i.checked_sub(1).map(|p| &ops[p]) {
+                    Some(Operator::I32Const { value: 0 } | Operator::I64Const { value: 0 }) => true,
+                    Some(Operator::LocalGet { local_index }) => {
+                        local(*local_index).is_some_and(|y| bit(&out, y))
+                    }
+                    _ => false,
+                };
+                if zeroed {
+                    out[d / 64] |= 1 << (d % 64);
+                } else {
+                    out[d / 64] &= !(1 << (d % 64));
+                }
+            }
+            for &s in &steps[i].next {
+                for w in 0..words {
+                    let was = zero[s * words + w];
+                    if was & out[w] != was {
+                        zero[s * words + w] = was & out[w];
+                        changed = true;
+                    }
+                }
+            }
+        }
+    }
+    let mut left_out = vec![false; len];
+    let mut any = false;
+    let mut i = 0;
+    while i + 1 < len {
+        if let (
+            Operator::LocalGet { local_index },
+            Operator::If {
+                blockty: wasmparser::BlockType::Empty,
+            },
+        ) = (&ops[i], &ops[i + 1])
+            && elses[i + 1] == usize::MAX
+            && let Some(x) = local(*local_index)
+            && bit(&zero[i * words..(i + 1) * words], x)
+        {
+            let end = ends[i + 1];
+            if end == usize::MAX {
+                return None;
+            }
+            left_out[i..=end].fill(true);
+            any = true;
+            i = end + 1;
+            continue;
+        }
+        i += 1;
+    }
+    if !any {
+        return None;
+    }
+    Some(
+        ops.iter()
+            .zip(left_out)
+            .filter(|(_, out)| !out)
+            .map(|(op, _)| op.clone())
+            .collect(),
+    )
 }
 
 fn val_type_order(t: ValType) -> u8 {

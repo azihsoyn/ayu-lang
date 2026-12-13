@@ -8218,45 +8218,18 @@ into a response. `derives Json` is both.
   an id of twenty digits is sent as text, and never read as its neighbour.
 - Reading and writing take time in proportion to the text, and nothing recurses on the
   length of an array or an object, only on how deep they nest.
+- **A derived type is read and written straight to text**, and any other type through a
+  `Value`, which is the easy thing to write by hand: the result is the same either way,
+  which `tests/e2e_types.rs` checks, so a program never chooses between them.
+- **What is not JSON is read through the same traits** (`json.from_texts`): a query, the
+  parts of a path and the environment are names with texts, and the type, not the
+  text, says whether `10` is a number. So `std/http`, `std/config` and `std/csv` read
+  with the rules and errors of `std/json`.
 
 **The plan from here** *(planned)*.
 
 - **More that a type can say with `@json`**, as it is needed: what a field can say, for
   the named values of a constructor, which are written on one line today.
-- **Speed.** `to_json` and `from_json` go through a `Value`, which is the easy thing to
-  write by hand and not the fastest to run. The trait can later gain functions that write
-  straight to text and read straight from it, with defaults that go through the `Value`:
-  a derived impl overrides them, and an impl written by hand keeps working unchanged.
-  `json.write` and `json.read` are the only calls most programs make, so they get faster
-  without a change to the programs.
-  - What those functions write to and read from is then part of the trait: it is to be
-    one `opaque` type (§13.1), settled with them, so that its insides stay `std/json`'s.
-  - Two ways to read must refuse the same texts, so they come with a test that runs both
-    over the same inputs and compares.
-- **`json.from_texts(names) -> Result[T, json.Error]`** reads what is not JSON as a
-  type: names, each with one text or more (`Array[(String, Array[String])]`), as an
-  object with a field for each name. A query, the parts of a path (`std/http`) and the
-  environment (`std/config`) are read with it.
-  - A text does not say whether `10` is a number or text, and the type does: each is
-    read in the forms it may have, in turn, until the type takes one. One text is a
-    number, or `true` or `false`, if it is written as one; or text; or a list of
-    one. Several are a list.
-  - A name that is not given is a field that is missing, which an `Option` reads as
-    `None`. A type that is not a struct or a map (`()`, an `Option` of one) reads
-    `null`, whatever the names.
-  - `json.from_texts_split(names, separator: ",")` also reads one text as the items of a list,
-    for a field that takes one: `a, b` is two, and an empty text is none. A field that
-    takes text reads the same text as it is. The environment has one text for a name,
-    so `std/config` reads it so; a query repeats the name (`?id=1&id=2`), and does not.
-  - `json.from_texts_placed(names, objects, ",")` takes a name as a place in the object:
-    `["db", "url"]` is the field `url` of the object in the field `db`. `objects` are
-    the places that are objects whether or not a name is in them, so that what is
-    missing in one is said by its own path (`db.url`).
-  - `json.from_texts_over(base, names, objects, ",")` reads the names into the object
-    `base` is: a name in place of what `base` has there, and the rest of `base` as it
-    is.
-  - The error for a name is that of the form that was read furthest:
-    `ids[0]: expected an Int, found a String`, not `ids: expected an array`.
 
 **`std/toml`** reads TOML, as the value `std/json` reads JSON as, and writes a struct
 as TOML. It is pure. How it is used, which TOML it reads, and what it writes:
@@ -8677,16 +8650,6 @@ type. How it is used, and how each variable is read:
 - **The environment over a file** (`config.load`): the file holds what is the same
   everywhere, and the environment what differs and what is secret. It is the order of
   Spring Boot, .NET's configuration, Rust's figment and config, and pydantic-settings.
-- **What a type is made of** is `json.shape_of(fn(x: Settings) -> () {})`, a
-  `json.Shape`: `Plain`, `Items(shape)`, `Maybe(shape)`, `Hidden(shape)` (a `Secret` of
-  it), `Fields(fn() -> Array[(String, Shape)])` (a function, so that a type that holds
-  itself can say so), `Text`, `Whole`, `Number` and `Truth` (a `String`, an `Int`, a
-  `Float`, a `Bool`), `Choice(names)` (an enum without values), `Tagged(variants)` (an
-  enum with them: each name, and what it holds, if anything), or `Named(name, shape)`,
-  a struct or enum without type parameters, by its name (`json.bare` takes the name
-  off). It is `FromJson`'s second method, `shape`, which `derives` writes for a struct
-  and an enum and which is `Plain` where it is not written; the function given to
-  `shape_of` is not called, and only names the type.
 
 **`std/args`** reads a program's command-line arguments as a type, as `std/config`
 reads its environment. How it is used, the options, the commands and the help:

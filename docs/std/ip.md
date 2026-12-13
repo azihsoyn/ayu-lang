@@ -2,28 +2,33 @@
 
 # std/ip
 
-std/ip: IP addresses and ranges of them, as values (SPEC §13.6).
+std/ip: IP addresses and ranges of them, as values (SPEC §13.6). It is
+pure.
 
-```ayu fragment
+```ayu
 import "std/ip"
 
-let a = ip.parse("203.0.113.7")?           // an ip.Addr, IPv4 or IPv6
-let office = ip.prefix("203.0.113.0/24")?  // an ip.Prefix
-office.contains(a)                         // true
-let allowed = ip.set(["203.0.113.0/24", "2001:db8::/32", "198.51.100.9"])?
-allowed.contains(a)                        // true
+fn allowed(list: Array[String], peer: String) -> Result[Bool, ip.Error] {
+  let set = ip.set(list)?    // ["203.0.113.0/24", "2001:db8::/32", "198.51.100.9"]
+  Ok(set.contains(ip.parse(peer)?))
+}
 ```
 
-It is pure.
+`ip.parse(text)` is an `ip.Addr`, IPv4 or IPv6. `ip.prefix("10.0.0.0/8")`
+is a range, an `ip.Prefix`; one with bits set after its length
+(`10.0.0.1/8`) is an error that says the range meant. `ip.set(items)` is
+a list of ranges and addresses, and reads from JSON as one (`allowed:
+ip.Set` in settings). Each has `contains`. Of an address:
+`a.is_private()`, `is_loopback()`, `is_link_local()`, `is_unspecified()`.
 
 **An address is read one way.** IPv4 is four numbers from 0 to 255 with
 a `.` between them, and none with a 0 before it: `010.0.0.1` is an
 error, since some readers take it as octal (8.0.0.1) and others as
 decimal, which is how a check on one let a request through to another
-(Go's `net.ParseIP` before 1.17). `1.2.3`, `0x7f.0.0.1` and a number
-alone are errors too. IPv6 is as RFC 4291 writes it, in either case,
-with one `::` at most, and an IPv4 address at its end if it is one; a
-zone (`fe80::1%eth0`) is an error.
+(Go's `net.ParseIP` before 1.17). `1.2.3`, `127.1`, `0x7f.0.0.1` and a
+number alone are errors too. IPv6 is as RFC 4291 writes it, in either
+case, with one `::` at most, and an IPv4 address at its end if it is one;
+a zone (`fe80::1%eth0`) is an error.
 
 **An IPv4 address is one value however it is written**: `::ffff:1.2.3.4`
 (as a listener for IPv4 and IPv6 gives an IPv4 peer) is `1.2.3.4`, so a
@@ -34,6 +39,13 @@ An `Addr` is written as RFC 5952 says (`2001:db8::1`, in lower case, the
 longest run of zeros as `::`), ordered (IPv4 before IPv6, then by its
 bits), a key of a `Map`, and a field of a struct that `derives Json`, as
 its text. So are a `Prefix` and a `Set`'s items.
+
+Who sent a request, `req.peer` and `req.client_ip(proxies: lb)`, is
+std/http's, made of these values (SPEC §13.6).
+
+`examples/ip.ayu` tests each of the above. On 4,000 addresses it reads
+and writes what Go's `netip` does (after `Unmap`), and on 5,400 ranges
+and addresses it says what `Prefix.Contains` says.
 
 ## Types
 

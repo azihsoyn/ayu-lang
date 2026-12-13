@@ -9032,30 +9032,9 @@ It is pure, and written in Ayu. How it is used, and what it reads, refuses and w
   someone's text.
 
 **`std/hash`** is SHA-256 (FIPS 180-4), and HMAC-SHA-256 (RFC 2104) to sign a
-message with a key. It is pure.
+message with a key. It is pure. How it is used, and what each function does:
+[docs/std/hash.md](docs/std/hash.md).
 
-```ayu
-import "std/hash"
-
-fn etag(body: Bytes) -> String = hash.hex(hash.sha256(body))   // 64 hex digits
-
-// A message as a service sends it to a program it shares a key with: the body, and
-// the signature of the body as hex digits. Is it from the service?
-fn from_the_service(key: Secret[Bytes], body: Bytes, signature: String) -> Bool =
-  match hash.from_hex(signature) {
-    Some(given) => hash.hmac_sha256(key, body).same(given)
-    None => false
-  }
-```
-
-- `hash.sha256(data)` is the 32 bytes of the hash. `hash.hex(bytes)` writes bytes as
-  hex digits in lower case, and `hash.from_hex(text)` reads them, in either case, as
-  `Option[Bytes]`: `None` for anything but two hex digits for every byte.
-- `hash.hmac_sha256(key, message)` is an `Hmac`. The key is a `Secret[Bytes]` (§4),
-  so it is not printed or logged; a key that is read as text, as `std/config` reads
-  one, is `key.to_bytes()`, which is a secret still. `mac.bytes()` and `mac.hex()` are what is sent
-  with a message, and `mac.same(signature)` says whether a signature that came is
-  this one.
 - **A signature is not compared with `==`.** `==` stops at the first byte that
   differs, so how long it takes tells how much of a guess is right, and a signature
   is found a byte at a time. Elsewhere the result is bytes, and the function that
@@ -9068,24 +9047,15 @@ fn from_the_service(key: Secret[Bytes], body: Bytes, signature: String) -> Bool 
     hash.hmac_sha256(key, body) == sent
   ```
 
-  `hash.same(a, b)` is the same comparison for two `Bytes`, for a token that is
-  compared with one that came. Bytes of another length are not the same, and nor is
-  nothing: a comparison of the bytes that both have takes an empty signature, or
-  the first byte of one.
-- What `same` promises is how it is written: it looks at every byte of its first
-  value, and no step depends on what a byte is. What the machine that runs it does
-  is not in its hands. `mac.bytes() == signature` can be written, and is the
-  comparison this is here to avoid: `ayu lint` reports it (`timing_compare`, §12.3).
-- **A key may be empty**, as RFC 2104 has it, and then anyone can sign. One that is
-  written so is reported by `ayu lint` (`empty_key`), and `std/config` does not
-  read a `Secret` that is set to nothing.
+  `mac.same(signature)` and `hash.same(a, b)` look at every byte, and `ayu lint`
+  reports `mac.bytes() == signature` (`timing_compare`, §12.3).
+- **The key is a `Secret[Bytes]`** (§4), so it is not printed or logged. One written
+  empty is reported by `ayu lint` (`empty_key`).
 - **Not for a password.** SHA-256 is fast, which a password's hash must not be: one
-  that is stolen is guessed a billion times a second. Hashing passwords,
-  encryption and keys made at random are not written in Ayu: they are for the
-  runtime *(later)*. Signatures with a public key are `std/rsa`'s. MD5 and SHA-1 are not here, as they are
-  broken.
-- `examples/hash.ayu` tests the examples of FIPS 180-4, every case of RFC 4231, and
-  the lengths around a block, where the padding changes.
+  that is stolen is guessed a billion times a second. Hashing passwords, encryption
+  and keys made at random are not written in Ayu: they are for the runtime *(later)*.
+  Signatures with a public key are `std/rsa`'s. MD5 and SHA-1 are not here, as they
+  are broken.
 
 **`std/der`** reads and writes ASN.1 values in DER (X.690), the encoding of keys and
 certificates, and the PEM text they travel in (RFC 7468). It is pure. It is what a

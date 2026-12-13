@@ -2900,6 +2900,14 @@ fn show_trait(
     format!("{name}[{}]", args.join(", "))
 }
 
+/// The types the compiler has without a declaration, in the prelude or
+/// anywhere else: a program cannot declare one of these names. (The
+/// prelude's types, `List`, `Map`, `Duration`, are declared there.)
+pub const BUILT_IN_TYPES: [&str; 14] = [
+    "Int", "Float", "Float32", "Char", "Bool", "String", "Array", "Bytes", "Option", "Result",
+    "Task", "Chan", "Listener", "Conn",
+];
+
 /// The program's declarations: its types, constructors, functions' signatures,
 /// traits, and which types implement them.
 fn declare<'a>(program: &'a Program, types: &mut Types) -> Result<Globals<'a>, CompileError> {
@@ -3061,20 +3069,7 @@ fn declare<'a>(program: &'a Program, types: &mut Types) -> Result<Globals<'a>, C
             }
             Item::Fn(_) | Item::Impl(_) | Item::Capability(_) => continue,
         };
-        if matches!(
-            name.as_str(),
-            "Int"
-                | "Bool"
-                | "String"
-                | "Task"
-                | "Chan"
-                | "Option"
-                | "Result"
-                | "Listener"
-                | "Conn"
-                | "Array"
-                | "Bytes"
-        ) {
+        if BUILT_IN_TYPES.contains(&name.as_str()) {
             let builtin = match name.as_str() {
                 "Option" => " (`enum Option[T] { None, Some(T) }`)",
                 "Result" => " (`enum Result[T, E] { Ok(T), Err(E) }`)",

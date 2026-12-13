@@ -94,7 +94,8 @@ down even when it is convenient.
 - **Single-file spec.** This document is one file, so that a model can search it as a
   whole (`ayu mcp`'s `docs` tool, §12.10). It is too long to read in one sitting, or to
   fit in every context window: the table of contents and the section numbers are the way
-  in, and an agent usually reads the sections it needs.
+  in, and an agent usually reads the sections it needs. How a standard package is used is
+  said in its own reference (`docs/std/`), which the `docs` tool searches as well.
 
 ## 3. Lexical structure
 
@@ -7706,7 +7707,7 @@ transport), with the protocol versions 2024-11-05, 2025-03-26 and 2025-06-18.
 | `symbols` | `path` | each function: signature, capabilities, `requires` and `ensures`, where it is declared |
 | `package` | `path`, `name` | a standard package's public API (`std/http`), or with `name` the part whose names have those letters (`cookie`): its types as declared (an opaque one by its name), the traits implemented, and each public function and method with its signature, capabilities, contracts and the comment above it; without a path, the standard packages. Their source is built into `ayu`, so there is no file to read |
 | `methods` | `type` | the methods of a built-in type (`String`, `Array[Int]`, `Conn`, ...) |
-| `docs` | `query` | the sections of this specification that mention the query's words, best first; without one, the list of sections |
+| `docs` | `query` | the sections of this specification and of the standard packages' references (`docs/std/`, made from the source built into `ayu`) that mention the query's words, best first; without one, the list of sections and of the packages |
 | `fmt` | `source` | the source, formatted |
 
 - **Always current.** The specification is compiled into `ayu`, and `methods` asks the

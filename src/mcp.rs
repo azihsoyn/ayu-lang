@@ -13,8 +13,9 @@
 //!   into `ayu`: types, functions, contracts and the comments above them.
 //! - `methods`: what a built-in type has, from the same source as the
 //!   compiler's errors.
-//! - `docs`: the sections of SPEC.md that match a query. The specification
-//!   is compiled into `ayu`, so the answer always describes this version.
+//! - `docs`: the sections of SPEC.md and of the standard packages'
+//!   references (`docs/std/`) that match a query. Both come from what is
+//!   compiled into `ayu`, so the answer always describes this version.
 //! - `fmt`: source text, formatted.
 
 use crate::json::{Value, quote};
@@ -279,7 +280,7 @@ const TOOLS: &[Tool] = &[
     ),
     (
         "docs",
-        "Search the Ayu specification (the version of this `ayu`) and return the matching sections. Without a query, list the sections.",
+        "Search the Ayu specification and the standard packages' references (both of the version of this `ayu`) and return the matching sections. Without a query, list the specification's sections and the packages.",
         &[(
             "query",
             "Words to look for, such as `try_join` or `school failure`",
@@ -816,10 +817,13 @@ fn methods(ty: &str) -> Result<String, String> {
     }
 }
 
-/// The sections of the specification that mention the most of the query's
-/// words, best first; without a query, every section's heading.
+/// The sections of the specification and of the standard packages'
+/// references (`ayu docs`, `docs/std/`) that mention the most of the
+/// query's words, best first; without a query, the specification's headings
+/// and the packages' names.
 fn docs(query: &str) -> String {
-    let sections = sections(SPEC);
+    let mut sections = sections(SPEC);
+    let packages = std_sections();
     let words: Vec<String> = query
         .split_whitespace()
         .map(|w| w.trim_matches('`').to_lowercase())
@@ -829,9 +833,16 @@ fn docs(query: &str) -> String {
         return sections
             .iter()
             .map(|(h, _)| h.as_str())
+            .chain(
+                packages
+                    .iter()
+                    .map(|(h, _)| h.as_str())
+                    .filter(|h| !h.contains(':')),
+            )
             .collect::<Vec<_>>()
             .join("\n");
     }
+    sections.extend(packages.iter().cloned());
     let mut scored: Vec<(usize, usize, &(String, String))> = sections
         .iter()
         .enumerate()
@@ -844,7 +855,9 @@ fn docs(query: &str) -> String {
         .collect();
     scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
     if scored.is_empty() {
-        return format!("nothing in the specification mentions '{query}'");
+        return format!(
+            "nothing in the specification or the standard packages' references mentions '{query}'"
+        );
     }
     scored
         .iter()
@@ -863,6 +876,40 @@ fn docs(query: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n\n---\n\n")
+}
+
+/// The references of the standard packages, made from the source built into
+/// this `ayu` as `ayu docs` makes them, split at their headings: `std/http`
+/// for what is above the first one (how the package is used), and
+/// `std/http: Request` for an item. Made once; empty if they cannot be made.
+fn std_sections() -> &'static [(String, String)] {
+    static SECTIONS: std::sync::OnceLock<Vec<(String, String)>> = std::sync::OnceLock::new();
+    SECTIONS.get_or_init(|| {
+        let mut out: Vec<(String, String)> = Vec::new();
+        for page in crate::docs::std_pages().unwrap_or_default() {
+            let mut fence = false;
+            let mut package = String::new();
+            for line in page.markdown.lines() {
+                if line.starts_with("```") {
+                    fence = !fence;
+                }
+                if !fence && line.starts_with('#') {
+                    let heading = line.trim_start_matches('#').trim();
+                    if line.starts_with("# ") {
+                        package = heading.to_string();
+                        out.push((package.clone(), String::new()));
+                    } else {
+                        out.push((format!("{package}: {heading}"), String::new()));
+                    }
+                }
+                if let Some((_, body)) = out.last_mut() {
+                    body.push_str(line);
+                    body.push('\n');
+                }
+            }
+        }
+        out
+    })
 }
 
 /// The specification split at `##` and `###` headings: (heading, text).
@@ -1033,6 +1080,13 @@ mod tests {
             headings.lines().any(|l| l == "12.9 Executables"),
             "{headings}"
         );
+        // The standard packages' references are searched too: how a package
+        // is used is said at the top of its source, not in the specification.
+        assert!(headings.lines().any(|l| l == "std/uuid"), "{headings}");
+        let package = text(&call("docs", r#"{"query":"Uuid.time"}"#));
+        assert!(package.starts_with("### Uuid.time"), "{package}");
+        let usage = text(&call("docs", r#"{"query":"uuid.v7 RFC 9562"}"#));
+        assert!(usage.starts_with("# std/uuid"), "{usage}");
         let formatted = text(&call("fmt", r#"{"source":"fn f(x:Int)->Int=x+1"}"#));
         assert_eq!(formatted, "fn f(x: Int) -> Int = x + 1\n");
         let missing = call("methods", "{}");

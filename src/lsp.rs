@@ -8,8 +8,10 @@
 //! - what a function's signature is, with its capabilities and contracts;
 //! - the items of a file, and of the program it belongs to.
 //!
-//! A file is checked as it is on disk: what an editor has not saved yet is
-//! not seen (the loader reads files, and packages around them).
+//! A file open in the editor is checked as the editor holds it, saved or
+//! not (`crate::sources`); the other files of its program as they are on
+//! disk. Changes that come faster than a check are checked once, at the
+//! last of them.
 
 use std::collections::HashSet;
 use std::io::{BufRead, Write};
@@ -21,9 +23,43 @@ use crate::json::Value;
 use crate::typeck::{Callee, TExpr, TExprKind, TProgram, for_each_child_ref};
 
 /// Serves requests from `input` until it ends or the client says `exit`.
-pub fn serve(mut input: impl BufRead, mut output: impl Write) -> std::io::Result<()> {
+///
+/// Messages are read on a thread of their own, so that changes which come
+/// while a check runs wait together, and only the last is checked.
+pub fn serve(
+    mut input: impl BufRead + Send + 'static,
+    mut output: impl Write,
+) -> std::io::Result<()> {
+    let (sent, received) = std::sync::mpsc::channel::<std::io::Result<String>>();
+    std::thread::spawn(move || {
+        loop {
+            let message = match read_message(&mut input) {
+                Ok(Some(m)) => Ok(m),
+                Ok(None) => break,
+                Err(e) => Err(e),
+            };
+            let failed = message.is_err();
+            if sent.send(message).is_err() || failed {
+                break;
+            }
+        }
+    });
     let mut server = Server::default();
-    while let Some(message) = read_message(&mut input)? {
+    let mut waiting = std::collections::VecDeque::new();
+    loop {
+        if waiting.is_empty() {
+            match received.recv() {
+                Ok(m) => waiting.push_back(m?),
+                Err(_) => break,
+            }
+        }
+        while let Ok(m) = received.try_recv() {
+            waiting.push_back(m?);
+        }
+        let message = waiting.pop_front().expect("one is waiting");
+        if superseded(&message, waiting.front()) {
+            continue;
+        }
         for reply in server.handle(&message) {
             write!(output, "Content-Length: {}\r\n\r\n{reply}", reply.len())?;
             output.flush()?;
@@ -134,12 +170,24 @@ impl Server {
             }
             "textDocument/didOpen" | "textDocument/didChange" | "textDocument/didSave" => {
                 self.generation += 1;
+                let Some(path) = document(&params) else {
+                    return Vec::new();
+                };
+                if let Some(text) = held_text(method, &params) {
+                    crate::sources::hold(&path, text);
+                }
+                self.diagnose(&path)
+            }
+            "textDocument/didClose" => {
+                self.generation += 1;
                 match document(&params) {
-                    Some(path) => self.diagnose(&path),
+                    Some(path) => {
+                        crate::sources::release(&path);
+                        self.diagnose(&path)
+                    }
                     None => Vec::new(),
                 }
             }
-            "textDocument/didClose" => Vec::new(),
             "textDocument/definition" => reply(self.definition(&params)),
             "textDocument/references" => reply(self.references(&params)),
             "textDocument/hover" => reply(self.hover(&params)),
@@ -455,10 +503,7 @@ impl Analysis {
     /// declaration's span is its first word (`pub`, `fn`), a method call's
     /// its dot. `span` itself when the name is not there.
     fn name_in(&self, span: Span, name: &str) -> Span {
-        let Some(source) = self
-            .file(span)
-            .and_then(|f| std::fs::read_to_string(f).ok())
-        else {
+        let Some(source) = self.file(span).and_then(|f| crate::sources::read(f).ok()) else {
             return span;
         };
         let chars: Vec<char> = source
@@ -528,7 +573,7 @@ impl Analysis {
                 col: start,
                 file,
             };
-            let text: Vec<char> = std::fs::read_to_string(path)
+            let text: Vec<char> = crate::sources::read(path)
                 .unwrap_or_default()
                 .lines()
                 .nth(line - 1)
@@ -702,7 +747,7 @@ impl Analysis {
     fn words(&self, word: &str) -> Vec<Span> {
         let mut found = Vec::new();
         for (index, file) in self.files.iter().enumerate() {
-            let Ok(source) = std::fs::read_to_string(file) else {
+            let Ok(source) = crate::sources::read(file) else {
                 continue;
             };
             for (n, line) in source.lines().enumerate() {
@@ -735,7 +780,7 @@ impl Analysis {
     fn describe(&self, span: Span) -> String {
         let source = self
             .file(span)
-            .and_then(|f| std::fs::read_to_string(f).ok())
+            .and_then(|f| crate::sources::read(f).ok())
             .unwrap_or_default();
         let lines: Vec<&str> = source.lines().collect();
         let at = span.line.saturating_sub(1);
@@ -969,10 +1014,9 @@ fn capabilities() -> Value {
                     "textDocumentSync",
                     obj(vec![
                         ("openClose", Value::Bool(true)),
-                        // The whole text on a change: it is the file on disk
-                        // that is checked.
+                        // The whole text on a change.
                         ("change", Value::Num(1.0)),
-                        ("save", Value::Bool(true)),
+                        ("save", obj(vec![("includeText", Value::Bool(true))])),
                     ]),
                 ),
                 ("definitionProvider", Value::Bool(true)),
@@ -1030,6 +1074,40 @@ fn is_word(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
+/// The text a notification gives for its file: all of it when it is
+/// opened, the last change's (each is the whole text), or what was saved.
+fn held_text(method: &str, params: &Value) -> Option<String> {
+    let text = match method {
+        "textDocument/didChange" => params
+            .get("contentChanges")
+            .and_then(|c| match c {
+                Value::Arr(changes) => changes.last(),
+                _ => None,
+            })?
+            .get("text")?,
+        "textDocument/didOpen" => params.get("textDocument")?.get("text")?,
+        _ => params.get("text")?,
+    };
+    text.as_str().map(str::to_string)
+}
+
+/// Whether `next` makes `message` needless: both give the whole text of
+/// one file, and `next` is the later.
+fn superseded(message: &str, next: Option<&String>) -> bool {
+    let changed = |m: &str| {
+        let v = crate::json::parse(m).ok()?;
+        (v.get("method")?.as_str()? == "textDocument/didChange")
+            .then(|| document(v.get("params")?))
+            .flatten()
+    };
+    // A cheap look first: most messages are not changes.
+    let Some(next) = next.filter(|n| n.contains("didChange") && message.contains("didChange"))
+    else {
+        return false;
+    };
+    matches!((changed(message), changed(next)), (Some(a), Some(b)) if a == b)
+}
+
 /// The file a request's `textDocument` names.
 fn document(params: &Value) -> Option<PathBuf> {
     let uri = params.get("textDocument")?.get("uri")?.as_str()?;
@@ -1048,7 +1126,7 @@ fn position(params: &Value) -> Option<(PathBuf, usize, usize)> {
     let line = number("line")?;
     let units = number("character")?;
     // The protocol counts UTF-16 code units: the compiler, characters.
-    let source = std::fs::read_to_string(&path).ok()?;
+    let source = crate::sources::read(&path).ok()?;
     let text = source.lines().nth(line).unwrap_or_default();
     let mut col = 0;
     let mut seen = 0;
@@ -1064,7 +1142,7 @@ fn position(params: &Value) -> Option<(PathBuf, usize, usize)> {
 
 /// The word at a position of a file, and the column it starts at.
 fn word_at(path: &Path, line: usize, col: usize) -> Option<(usize, String)> {
-    let source = std::fs::read_to_string(path).ok()?;
+    let source = crate::sources::read(path).ok()?;
     let chars: Vec<char> = source.lines().nth(line.checked_sub(1)?)?.chars().collect();
     let mut at = col.checked_sub(1)?.min(chars.len());
     // Just after a word counts as on it.
@@ -1089,7 +1167,7 @@ fn word_at(path: &Path, line: usize, col: usize) -> Option<(usize, String)> {
 /// from 0, UTF-16 code units. One character when there is no word there.
 fn range_of(file: &Path, span: Span) -> Value {
     let line = span.line.saturating_sub(1);
-    let source = std::fs::read_to_string(file).unwrap_or_default();
+    let source = crate::sources::read(file).unwrap_or_default();
     let chars: Vec<char> = source
         .lines()
         .nth(line)
@@ -1347,7 +1425,7 @@ mod tests {
         ]
         .concat();
         let mut output = Vec::new();
-        serve(input.as_bytes(), &mut output).unwrap();
+        serve(std::io::Cursor::new(input.into_bytes()), &mut output).unwrap();
         let mut rest = &output[..];
         let mut replies = Vec::new();
         while !rest.is_empty() {
@@ -1684,5 +1762,128 @@ pub fn main() with Stdio {
         dir.write("app/ayu.toml", "[package]\nname = \"app\"\n");
         let inner = dir.write("app/api/api.ayu", "pub fn f() -> Int = 1\n");
         assert_eq!(program_of(&inner), Some(dir.0.join("app/api")));
+    }
+
+    /// A notification that gives `path`'s whole text, as an editor sends it.
+    fn with_text(method: &str, path: &Path, text: &str) -> Value {
+        let document = obj(vec![("uri", super::text(&uri_of(path)))]);
+        let params = match method {
+            "textDocument/didChange" => obj(vec![
+                ("textDocument", document),
+                (
+                    "contentChanges",
+                    Value::Arr(vec![obj(vec![("text", super::text(text))])]),
+                ),
+            ]),
+            _ => {
+                let Value::Obj(mut members) = document else {
+                    unreachable!()
+                };
+                members.push(("text".to_string(), super::text(text)));
+                obj(vec![("textDocument", Value::Obj(members))])
+            }
+        };
+        obj(vec![
+            ("jsonrpc", super::text("2.0")),
+            ("method", super::text(method)),
+            ("params", params),
+        ])
+    }
+
+    fn send(server: &mut Server, message: &Value) -> Vec<Value> {
+        server
+            .handle(&message.render())
+            .iter()
+            .map(|m| crate::json::parse(m).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn what_the_editor_holds_is_checked_before_it_is_saved() {
+        let dir = Scratch::new("unsaved");
+        let file = dir.write(
+            "main.ayu",
+            "pub fn main() with Stdio {\n  print(1 + true)\n}\n",
+        );
+        // Not on disk: a function, used on the fifth line.
+        let good =
+            "fn two() -> Int = 2\n\npub fn main() with Stdio {\n  print(1)\n  print(two())\n}\n";
+        let mut server = Server::default();
+        // Opened with text that differs from the disk's: the text counts.
+        let opened = send(&mut server, &with_text("textDocument/didOpen", &file, good));
+        assert_eq!(published(&opened, &file).unwrap(), Vec::<String>::new());
+        // Where a name is defined is found in the held text too.
+        let two = ask(&mut server, "textDocument/definition", &file, 5, 10);
+        assert_eq!(places(&two), ["main.ayu:1:4-7"]);
+        // A change, not saved, that breaks the fourth line.
+        let broken = good.replace("print(1)", "print(2 + \"a\")");
+        let changed = send(
+            &mut server,
+            &with_text("textDocument/didChange", &file, &broken),
+        );
+        let found = published(&changed, &file).unwrap();
+        assert!(found.len() == 1 && found[0].starts_with("4:"), "{found:?}");
+        // Closed without saving: the disk's text counts again.
+        let closed = send(&mut server, &with_text("textDocument/didClose", &file, ""));
+        let found = published(&closed, &file).unwrap();
+        assert!(found.len() == 1 && found[0].starts_with("2:"), "{found:?}");
+    }
+
+    #[test]
+    fn a_change_is_left_unchecked_when_the_next_message_is_a_later_one() {
+        let one = Path::new("/a/one.ayu");
+        let two = Path::new("/a/two.ayu");
+        let change = |p: &Path| with_text("textDocument/didChange", p, "x").render();
+        let open = with_text("textDocument/didOpen", one, "x").render();
+        assert!(superseded(&change(one), Some(&change(one))));
+        // Another file's change, an open, or nothing after it: it is checked.
+        assert!(!superseded(&change(one), Some(&change(two))));
+        assert!(!superseded(&change(one), Some(&open)));
+        assert!(!superseded(&open, Some(&change(one))));
+        assert!(!superseded(&change(one), None));
+    }
+
+    #[test]
+    fn changes_that_wait_together_end_with_the_last() {
+        let dir = Scratch::new("coalesce");
+        let file = dir.write("main.ayu", "pub fn main() with Stdio {\n  print(1)\n}\n");
+        let frame = |v: Value| {
+            let s = v.render();
+            format!("Content-Length: {}\r\n\r\n{s}", s.len())
+        };
+        let input = [
+            frame(with_text(
+                "textDocument/didOpen",
+                &file,
+                "pub fn main() with Stdio {\n  print(1)\n}\n",
+            )),
+            frame(with_text(
+                "textDocument/didChange",
+                &file,
+                "pub fn main() with Stdio {\n  print(1 + true)\n}\n",
+            )),
+            frame(with_text(
+                "textDocument/didChange",
+                &file,
+                "pub fn main() with Stdio {\n  print(1 + 2)\n}\n",
+            )),
+            frame(with_text(
+                "textDocument/didChange",
+                &file,
+                "pub fn main() with Stdio {\n\n  print(1 + \"a\")\n}\n",
+            )),
+        ]
+        .concat();
+        let mut output = Vec::new();
+        serve(std::io::Cursor::new(input.into_bytes()), &mut output).unwrap();
+        let output = String::from_utf8(output).unwrap();
+        // However many were checked, the last diagnostics are the last
+        // change's: its error is on the third line.
+        assert!(
+            output.matches("publishDiagnostics").count() <= 4,
+            "{output}"
+        );
+        let last = output.rsplit("Content-Length").next().unwrap();
+        assert!(last.contains("\"line\":2"), "{last}");
     }
 }

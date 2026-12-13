@@ -231,7 +231,7 @@ pub fn lint(path: &Path) -> Result<Vec<Finding>, String> {
         }
         None => {
             for i in main_files(path, &files) {
-                let text = std::fs::read_to_string(&files[i])
+                let text = crate::sources::read(&files[i])
                     .map_err(|e| format!("{}: {e}", files[i].display()))?;
                 sources.insert(i, text);
             }

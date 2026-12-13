@@ -68,6 +68,7 @@ pub mod runtime;
 pub mod sched;
 pub mod screens;
 pub mod semconv;
+pub mod sources;
 pub mod std_proofs;
 #[cfg(feature = "run")]
 pub mod tls;

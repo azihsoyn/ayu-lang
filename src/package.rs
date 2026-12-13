@@ -590,7 +590,7 @@ fn read_all(files: &[PathBuf], at: Span) -> Result<Vec<(PathBuf, String)>, Compi
     files
         .iter()
         .map(|f| {
-            std::fs::read_to_string(f)
+            crate::sources::read(f)
                 .map(|t| (f.clone(), t))
                 .map_err(|e| CompileError::new(at, format!("cannot read {}: {e}", f.display())))
         })

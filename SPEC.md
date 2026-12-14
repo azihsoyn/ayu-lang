@@ -6597,7 +6597,10 @@ front end, so it reports the same errors as `check` and the same findings as `li
   above the declaration. Where no name is, an expression is shown by its type: an
   operator (`+` is `Int`), a literal, a field, a method of a built-in type
   (`xs.map(f)` is `Array[String]`); a call of a generic function adds what this call
-  gives (``This call gives `Int`.``). A function of a
+  gives (``This call gives `Int`.``). A typed hole (`?name`, §7.3) says what fills it, as
+  `ayu check` does: the type of its value, the capabilities its code may use, the
+  variables in scope, the function's `requires` and `ensures`, and the functions it may
+  call. A function of a
   standard package shows its signature (its source is inside the compiler, so there is
   no file to go to). A variable of a generic function has a type for each use of the
   function, so none is shown. Inside a closure, its parameters and its own variables are
@@ -6641,8 +6644,7 @@ again.
 
 Not yet:
 
-- typed holes (§7.3): hovering `?name` shows the expected type, the allowed effects and
-  the bindings in scope, and a code action asks `fill` to fill it in *(later)*
+- a code action on a typed hole that asks `ayu fill` (§7.3) to fill it in *(later)*
 
 **In Vim and Neovim.** `editors/vim` gives `.ayu` files their filetype, colours and
 indentation, and Neovim (0.11 and later) the server with `vim.lsp.enable('ayu')`; Vim
@@ -9199,8 +9201,9 @@ shows what makes the language different. The features are then deepened afterwar
 12. **Language server.** `ayu lsp` (§12.6).
     - done: diagnostics (of unsaved text too), definitions, references, hover, symbols,
       completion, rename, formatting, signature help, semantic tokens, inlay hints, quick
-      fixes; a Claude Code plugin
-    - remaining: the type of any expression on hover, typed holes (§12.6)
+      fixes; the type of an expression and what a typed hole needs on hover; a Claude
+      Code plugin
+    - remaining: a code action that fills a typed hole (§12.6)
 13. **The browser**:
      - done: a JS host for the imports, `ayu build --target web` (§10.4); `ayu build --exe`,
        one executable for servers and containers (§12.9);

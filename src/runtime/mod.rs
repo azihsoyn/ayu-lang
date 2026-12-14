@@ -65,6 +65,7 @@ mod benching;
 #[cfg(feature = "runner")]
 mod cache;
 mod cancel;
+pub mod cases;
 mod crypto;
 mod db;
 mod dom;
@@ -213,6 +214,8 @@ pub struct Host {
     scale: scale::Scaling,
     /// The choices of a `for` test's inputs (see [`inputs`]).
     pub inputs: inputs::Generated,
+    /// A run of a case: what it has done (see [`cases`]).
+    pub case: Option<cases::Run>,
     /// The instructions the thread that made the call ran, when the
     /// runner counts them ([`Runner::for_tests`]).
     pub work: Option<u64>,
@@ -436,6 +439,9 @@ pub struct RunOptions {
     /// The choices a `for` test's inputs are made of (see [`inputs`]); `None`
     /// outside `ayu test`, where making one stops the program.
     pub choices: Option<Arc<inputs::Choices>>,
+    /// A run of a case (SPEC §12.2): the place of its test among the tests
+    /// with cases, which `run case` calls the body of.
+    pub case: Option<u32>,
     /// The most instructions a thread may run (`ayu test --max-work`), in a
     /// runner that counts them ([`Runner::for_tests`]); `None` for no limit.
     pub max_work: Option<u64>,
@@ -672,7 +678,7 @@ struct Core {
     linker: Linker<Host>,
     /// The module, for what [`explain`] reads from it: its sites. Code compiled
     /// ahead of time comes with a module of those custom sections alone.
-    wasm: Vec<u8>,
+    wasm: Arc<[u8]>,
     /// The module's shared memory import, if it uses threads (wasi-threads).
     shared_memory: Option<MemoryType>,
     /// The module imports `ayu:sched`: a test build whose threads run under
@@ -1007,6 +1013,9 @@ impl Runner {
         if sched {
             sched::link(&mut linker)?;
         }
+        if module.imports().any(|i| i.module() == cases::MODULE) {
+            cases::link(&mut linker)?;
+        }
         if module
             .imports()
             .any(|i| i.module() == crate::codegen::REPLAY_MODULE)
@@ -1033,7 +1042,7 @@ impl Runner {
                 engine,
                 module,
                 linker,
-                wasm,
+                wasm: wasm.into(),
                 shared_memory,
                 sched,
                 peers,
@@ -1095,6 +1104,11 @@ impl Runner {
         scale::fill(&mut store, options.max_work);
         store.data_mut().scale.skip = options.skip_scales;
         store.data_mut().inputs = inputs::Generated::new(options.choices.clone());
+        store.data_mut().case = options.case.map(|test| cases::Run {
+            wasm: core.wasm.clone(),
+            test,
+            ..cases::Run::default()
+        });
         let threads = match &core.shared_memory {
             None => None,
             Some(ty) => {

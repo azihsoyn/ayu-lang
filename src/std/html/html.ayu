@@ -22,11 +22,16 @@
 import "std/http"
 import "std/json"
 
+/// What a page shows: an element, with its tag, attributes and children, or
+/// text. `M` is the message its events send. Text is escaped wherever it is
+/// written, so a value never becomes markup.
 pub enum Html[M] {
   Element(String, Array[Attr[M]], Array[Html[M]])
   Text(String)
 }
 
+/// An element's attribute (`Prop`), or what one of its events sends
+/// (`On`, `OnInput`, `OnCheck`, `OnKey`, `OnFile`), or its `Key` in a list.
 pub enum Attr[M] {
   // An attribute or property, such as `class` or `value`.
   Prop(String, String)
@@ -56,6 +61,9 @@ pub struct File derives Eq, Show {
   bytes: Bytes
 }
 
+/// An app that runs in the browser: its state `S`, what it shows of it, and
+/// how a message `M` changes it. `program` makes one; it is what `main`
+/// returns with `Dom`.
 pub struct App[S, M] {
   state: S
   page: Html[M]
@@ -789,31 +797,55 @@ fn accessible_name[M](h: Html[M]) -> String = match h {
 
 // ------------------------------------------------------------ elements
 
+/// The element `tag` (`el("section", [], kids)`), for a tag that has no
+/// function of its own.
 pub fn el[M](tag: String, attrs: Array[Attr[M]], children: Array[Html[M]]) -> Html[M] =
   Element(tag, attrs, children)
 
+/// Text, shown as it is: `<` is written as `&lt;`, never read as a tag.
 pub fn text[M](s: String) -> Html[M] = Text(s)
 
+/// A `<div>` with these attributes and children.
 pub fn div[M](attrs: Array[Attr[M]], children: Array[Html[M]]) -> Html[M] = Element("div", attrs, children)
+/// A `<span>` with these attributes and children.
 pub fn span[M](attrs: Array[Attr[M]], children: Array[Html[M]]) -> Html[M] = Element("span", attrs, children)
+/// A `<p>` with these attributes and children.
 pub fn p[M](attrs: Array[Attr[M]], children: Array[Html[M]]) -> Html[M] = Element("p", attrs, children)
+/// A `<h1>` with these attributes and children.
 pub fn h1[M](attrs: Array[Attr[M]], children: Array[Html[M]]) -> Html[M] = Element("h1", attrs, children)
+/// A `<h2>` with these attributes and children.
 pub fn h2[M](attrs: Array[Attr[M]], children: Array[Html[M]]) -> Html[M] = Element("h2", attrs, children)
+/// A `<ul>` with these attributes and children.
 pub fn ul[M](attrs: Array[Attr[M]], children: Array[Html[M]]) -> Html[M] = Element("ul", attrs, children)
+/// A `<li>` with these attributes and children.
 pub fn li[M](attrs: Array[Attr[M]], children: Array[Html[M]]) -> Html[M] = Element("li", attrs, children)
+/// A `<button>` with these attributes and children.
 pub fn button[M](attrs: Array[Attr[M]], children: Array[Html[M]]) -> Html[M] = Element("button", attrs, children)
+/// A `<label>` with these attributes and children.
 pub fn label[M](attrs: Array[Attr[M]], children: Array[Html[M]]) -> Html[M] = Element("label", attrs, children)
+/// An `<input>`, which has no children.
 pub fn input[M](attrs: Array[Attr[M]]) -> Html[M] = Element("input", attrs, [])
 
 // ------------------------------------------------------------ attributes
 
+/// The attribute `name` with `value` (`attr("type", "email")`). The value
+/// is escaped when written.
 pub fn attr[M](name: String, value: String) -> Attr[M] = Prop(name, value)
+/// The `class` attribute: one class name, or several separated by spaces.
 pub fn class[M](name: String) -> Attr[M] = Prop("class", name)
+/// The `id` attribute.
 pub fn id[M](name: String) -> Attr[M] = Prop("id", name)
+/// The `value` attribute, an input's text.
 pub fn value[M](v: String) -> Attr[M] = Prop("value", v)
+/// The `placeholder` attribute: what an empty input shows.
 pub fn placeholder[M](v: String) -> Attr[M] = Prop("placeholder", v)
+/// The message the element sends on the event `event` (`"click"`,
+/// `"submit"`).
 pub fn on[M](event: String, msg: M) -> Attr[M] = On(event, msg)
+/// The message the element sends when it is clicked.
 pub fn on_click[M](msg: M) -> Attr[M] = On("click", msg)
+/// The message the input sends each time its text changes, made from the
+/// new text.
 pub fn on_input[M](make: fn(String) -> M) -> Attr[M] = OnInput(make)
 
 /// A checkbox's change: `html.on_check(Toggled)` sends `Toggled(true)` when

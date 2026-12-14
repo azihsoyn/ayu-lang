@@ -85,6 +85,7 @@ pub opaque struct PrivateKey {
 }
 
 impl PrivateKey {
+  /// The size of the modulus.
   pub fn bits(self) -> Int = self.bits
 }
 

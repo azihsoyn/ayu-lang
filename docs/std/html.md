@@ -36,6 +36,10 @@ pub enum Html[M] {
 }
 ```
 
+What a page shows: an element, with its tag, attributes and children, or
+text. `M` is the message its events send. Text is escaped wherever it is
+written, so a value never becomes markup.
+
 ### Attr
 
 ```ayu fragment
@@ -60,6 +64,9 @@ pub enum Attr[M] {
   Key(String)
 }
 ```
+
+An element's attribute (`Prop`), or what one of its events sends
+(`On`, `OnInput`, `OnCheck`, `OnKey`, `OnFile`), or its `Key` in a list.
 
 ### File
 
@@ -98,6 +105,10 @@ pub struct App[S, M] {
   keeper: Option[Keeper[S]]
 }
 ```
+
+An app that runs in the browser: its state `S`, what it shows of it, and
+how a message `M` changes it. `program` makes one; it is what `main`
+returns with `Dom`.
 
 ### Keeper
 
@@ -428,11 +439,16 @@ JavaScript might send is not tried.
 fn html.el[M](tag: String, attrs: Array[html.Attr[M]], children: Array[html.Html[M]]) -> html.Html[M]
 ```
 
+The element `tag` (`el("section", [], kids)`), for a tag that has no
+function of its own.
+
 ### text
 
 ```ayu fragment
 fn html.text[M](s: String) -> html.Html[M]
 ```
+
+Text, shown as it is: `<` is written as `&lt;`, never read as a tag.
 
 ### div
 
@@ -440,11 +456,15 @@ fn html.text[M](s: String) -> html.Html[M]
 fn html.div[M](attrs: Array[html.Attr[M]], children: Array[html.Html[M]]) -> html.Html[M]
 ```
 
+A `<div>` with these attributes and children.
+
 ### span
 
 ```ayu fragment
 fn html.span[M](attrs: Array[html.Attr[M]], children: Array[html.Html[M]]) -> html.Html[M]
 ```
+
+A `<span>` with these attributes and children.
 
 ### p
 
@@ -452,11 +472,15 @@ fn html.span[M](attrs: Array[html.Attr[M]], children: Array[html.Html[M]]) -> ht
 fn html.p[M](attrs: Array[html.Attr[M]], children: Array[html.Html[M]]) -> html.Html[M]
 ```
 
+A `<p>` with these attributes and children.
+
 ### h1
 
 ```ayu fragment
 fn html.h1[M](attrs: Array[html.Attr[M]], children: Array[html.Html[M]]) -> html.Html[M]
 ```
+
+A `<h1>` with these attributes and children.
 
 ### h2
 
@@ -464,11 +488,15 @@ fn html.h1[M](attrs: Array[html.Attr[M]], children: Array[html.Html[M]]) -> html
 fn html.h2[M](attrs: Array[html.Attr[M]], children: Array[html.Html[M]]) -> html.Html[M]
 ```
 
+A `<h2>` with these attributes and children.
+
 ### ul
 
 ```ayu fragment
 fn html.ul[M](attrs: Array[html.Attr[M]], children: Array[html.Html[M]]) -> html.Html[M]
 ```
+
+A `<ul>` with these attributes and children.
 
 ### li
 
@@ -476,11 +504,15 @@ fn html.ul[M](attrs: Array[html.Attr[M]], children: Array[html.Html[M]]) -> html
 fn html.li[M](attrs: Array[html.Attr[M]], children: Array[html.Html[M]]) -> html.Html[M]
 ```
 
+A `<li>` with these attributes and children.
+
 ### button
 
 ```ayu fragment
 fn html.button[M](attrs: Array[html.Attr[M]], children: Array[html.Html[M]]) -> html.Html[M]
 ```
+
+A `<button>` with these attributes and children.
 
 ### label
 
@@ -488,11 +520,15 @@ fn html.button[M](attrs: Array[html.Attr[M]], children: Array[html.Html[M]]) -> 
 fn html.label[M](attrs: Array[html.Attr[M]], children: Array[html.Html[M]]) -> html.Html[M]
 ```
 
+A `<label>` with these attributes and children.
+
 ### input
 
 ```ayu fragment
 fn html.input[M](attrs: Array[html.Attr[M]]) -> html.Html[M]
 ```
+
+An `<input>`, which has no children.
 
 ### attr
 
@@ -500,11 +536,16 @@ fn html.input[M](attrs: Array[html.Attr[M]]) -> html.Html[M]
 fn html.attr[M](name: String, value: String) -> html.Attr[M]
 ```
 
+The attribute `name` with `value` (`attr("type", "email")`). The value
+is escaped when written.
+
 ### class
 
 ```ayu fragment
 fn html.class[M](name: String) -> html.Attr[M]
 ```
+
+The `class` attribute: one class name, or several separated by spaces.
 
 ### id
 
@@ -512,11 +553,15 @@ fn html.class[M](name: String) -> html.Attr[M]
 fn html.id[M](name: String) -> html.Attr[M]
 ```
 
+The `id` attribute.
+
 ### value
 
 ```ayu fragment
 fn html.value[M](v: String) -> html.Attr[M]
 ```
+
+The `value` attribute, an input's text.
 
 ### placeholder
 
@@ -524,11 +569,16 @@ fn html.value[M](v: String) -> html.Attr[M]
 fn html.placeholder[M](v: String) -> html.Attr[M]
 ```
 
+The `placeholder` attribute: what an empty input shows.
+
 ### on
 
 ```ayu fragment
 fn html.on[M](event: String, msg: M) -> html.Attr[M]
 ```
+
+The message the element sends on the event `event` (`"click"`,
+`"submit"`).
 
 ### on_click
 
@@ -536,11 +586,16 @@ fn html.on[M](event: String, msg: M) -> html.Attr[M]
 fn html.on_click[M](msg: M) -> html.Attr[M]
 ```
 
+The message the element sends when it is clicked.
+
 ### on_input
 
 ```ayu fragment
 fn html.on_input[M](make: fn(String) -> M) -> html.Attr[M]
 ```
+
+The message the input sends each time its text changes, made from the
+new text.
 
 ### on_check
 

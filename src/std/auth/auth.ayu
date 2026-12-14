@@ -413,6 +413,9 @@ impl KeyCache {
   /// The keys, fresh.
   pub fn keys(self) -> Result[Keys, Error] with Spawn = self.ask(fn(reply: Chan[Result[Keys, Error]]) -> Ask { Get(reply) })
 
+  /// Asks the task that holds the keys: sends it the request `make` makes
+  /// of a reply channel, and waits for the answer. An error once
+  /// `with_keys` has ended.
   fn ask(self, make: fn(Chan[Result[Keys, Error]]) -> Ask) -> Result[Keys, Error] with Spawn {
     let reply = chan(1)
     let gone = Error { kind: Keys, message: "the keys are no longer held: `with_keys` has ended" }

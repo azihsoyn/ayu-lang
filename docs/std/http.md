@@ -2072,6 +2072,8 @@ As `cookie`, of a value that is a secret (a session's token).
 fn http.Cookie.name(self: http.Cookie) -> String
 ```
 
+The cookie's name.
+
 ### Cookie.max_age
 
 ```ayu fragment
@@ -2222,11 +2224,17 @@ dropped: `http.delete("/todos/:id").no_content()`.
 fn http.get[Req: http.Sent, Res: json.ToJson](path: String) -> http.Endpoint[Req, Res]
 ```
 
+The `GET` endpoint at `path` (`/todos/:id`), which reads a `Req` and gives
+a `Res` as JSON, with the status 200 unless `status` says otherwise.
+
 ### post
 
 ```ayu fragment
 fn http.post[Req: http.Sent, Res: json.ToJson](path: String) -> http.Endpoint[Req, Res]
 ```
+
+The `POST` endpoint at `path` (`/todos/:id`), which reads a `Req` and gives
+a `Res` as JSON, with the status 200 unless `status` says otherwise.
 
 ### put
 
@@ -2234,17 +2242,26 @@ fn http.post[Req: http.Sent, Res: json.ToJson](path: String) -> http.Endpoint[Re
 fn http.put[Req: http.Sent, Res: json.ToJson](path: String) -> http.Endpoint[Req, Res]
 ```
 
+The `PUT` endpoint at `path` (`/todos/:id`), which reads a `Req` and gives
+a `Res` as JSON, with the status 200 unless `status` says otherwise.
+
 ### patch
 
 ```ayu fragment
 fn http.patch[Req: http.Sent, Res: json.ToJson](path: String) -> http.Endpoint[Req, Res]
 ```
 
+The `PATCH` endpoint at `path` (`/todos/:id`), which reads a `Req` and gives
+a `Res` as JSON, with the status 200 unless `status` says otherwise.
+
 ### delete
 
 ```ayu fragment
 fn http.delete[Req: http.Sent, Res: json.ToJson](path: String) -> http.Endpoint[Req, Res]
 ```
+
+The `DELETE` endpoint at `path` (`/todos/:id`), which reads a `Req` and gives
+a `Res` as JSON, with the status 200 unless `status` says otherwise.
 
 ### Endpoint.call
 
@@ -2261,11 +2278,17 @@ the server, written the other way round.
 fn http.error(status: Int, message: String) -> http.Error
 ```
 
+A handler's failure: the status (`404`) and words for the one who asked
+(`"there is no todo 9"`), which are sent to them, so they say nothing
+that is not theirs to know.
+
 ### router
 
 ```ayu fragment
 fn http.router(req: http.Request) -> http.Router
 ```
+
+A router for `req`, which no endpoint has answered yet.
 
 ### Router.handle
 
@@ -2302,6 +2325,8 @@ otherwise the router to go on with.
 ```ayu fragment
 fn http.Router.answered(self: http.Router, res: http.Response) -> http.Router
 ```
+
+The router with `res` as its answer: an endpoint matched.
 
 ### wrap
 
@@ -2490,6 +2515,8 @@ fn http.Routes.get(self: http.Routes[e], path: String, handle: fn(http.Request) 
 
 Requires `is_route_path(path)`.
 
+`handle` answers `GET` requests for `path`, as `on("GET", path, handle)`.
+
 ### Routes.post
 
 ```ayu fragment
@@ -2497,6 +2524,8 @@ fn http.Routes.post(self: http.Routes[e], path: String, handle: fn(http.Request)
 ```
 
 Requires `is_route_path(path)`.
+
+`handle` answers `POST` requests for `path`, as `on("POST", path, handle)`.
 
 ### Routes.put
 
@@ -2506,6 +2535,8 @@ fn http.Routes.put(self: http.Routes[e], path: String, handle: fn(http.Request) 
 
 Requires `is_route_path(path)`.
 
+`handle` answers `PUT` requests for `path`, as `on("PUT", path, handle)`.
+
 ### Routes.patch
 
 ```ayu fragment
@@ -2514,6 +2545,8 @@ fn http.Routes.patch(self: http.Routes[e], path: String, handle: fn(http.Request
 
 Requires `is_route_path(path)`.
 
+`handle` answers `PATCH` requests for `path`, as `on("PATCH", path, handle)`.
+
 ### Routes.delete
 
 ```ayu fragment
@@ -2521,6 +2554,8 @@ fn http.Routes.delete(self: http.Routes[e], path: String, handle: fn(http.Reques
 ```
 
 Requires `is_route_path(path)`.
+
+`handle` answers `DELETE` requests for `path`, as `on("DELETE", path, handle)`.
 
 ### Routes.handle
 
@@ -2703,6 +2738,8 @@ many is answered 503 and closed, without a task of its own.
 ```ayu fragment
 fn http.Server.limited(self: http.Server, limits: http.Limits) -> http.Server
 ```
+
+The server with `limits` in place of its own.
 
 ### Server.tls
 
@@ -2910,6 +2947,8 @@ so there one that is cut cannot be told from a whole one.
 ```ayu fragment
 fn http.events[Req: http.Sent, Ev: json.ToJson](path: String) -> http.Events[Req, Ev]
 ```
+
+The event stream at `path` (`/todos/changes`), as `Events` says.
 
 ### Events.pattern
 

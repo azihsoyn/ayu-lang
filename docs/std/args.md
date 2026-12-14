@@ -220,6 +220,8 @@ pub enum Kind derives Eq {
 }
 ```
 
+How many times an option is given, as its field's type says.
+
 ### Value
 
 ```ayu fragment
@@ -321,6 +323,9 @@ Every value of `field`, in the order they were given.
 ```ayu fragment
 fn args.Found.name_of(self: args.Found, field: String) -> String
 ```
+
+The option that `field` is read from, as the command line writes it
+(`--dry-run`), for an error; the field's name if it has none.
 
 ### parse
 

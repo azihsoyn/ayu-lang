@@ -280,7 +280,8 @@ fn real_main() -> Result<()> {
             }
             // The mode is the host's, not the module's: a `.wasm` has none. A
             // page built for debugging keeps its functions' names, which only
-            // a browser's stack traces show.
+            // a browser's stack traces show, and counts what each message
+            // costs a derived page.
             if debug.is_some() && !exe && !web {
                 bail!(
                     "--debug and --release go with --exe or --target web: the mode is the runner's, and a module runs in either\n{USAGE}"
@@ -325,6 +326,9 @@ fn real_main() -> Result<()> {
                     ..options
                 });
             }
+            // A page built for debugging also says what each message cost
+            // its derived lets (the experimental feature `updates`).
+            ayu::updates::count_costs(web && debug == Some(true));
             let mut built = compile_file_each(input, &builds, verify)?.into_iter();
             let wasm = built.next().expect("the first build");
             let untraced = built.next();

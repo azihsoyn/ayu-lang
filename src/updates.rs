@@ -49,6 +49,22 @@ pub fn last_lean() -> bool {
     LEAN.swap(false, std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Whether pages are built to count what each message costs (`ayu build
+/// --target web --debug`): see [`count_costs`].
+static COUNT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Builds derived pages that say, for each message, what their lets did:
+/// for each operation of `updates.json`'s `ops`, whether it followed its
+/// list's changes and over how many elements, or worked out whole. The page
+/// hands it to `ayu.js` with the message's operations.
+pub fn count_costs(on: bool) {
+    COUNT.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn counting() -> bool {
+    COUNT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Adds the derived page to the app `main` returns, if it can.
 pub fn add(items: &mut Vec<Item>) {
     let derived = match derive(items, true) {
@@ -1707,12 +1723,15 @@ struct Facts {
     lets: Vec<String>,
     page_whole: Vec<String>,
     messages: Vec<String>,
+    /// The operations the lets are worked out by, in the order a page
+    /// built to count costs names them (see [`count_costs`]).
+    ops: Vec<String>,
 }
 
 impl Facts {
     fn json(&self) -> String {
         format!(
-            "{{\n  \"derived\": true,\n  \"lets_follow\": {},\n  \"why_not\": {},\n  \"lets\": [\n    {}\n  ],\n  \"page_reads_whole\": [{}],\n  \"messages\": [\n    {}\n  ]\n}}\n",
+            "{{\n  \"derived\": true,\n  \"lets_follow\": {},\n  \"why_not\": {},\n  \"lets\": [\n    {}\n  ],\n  \"page_reads_whole\": [{}],\n  \"messages\": [\n    {}\n  ],\n  \"ops\": [{}]\n}}\n",
             self.derived,
             self.why
                 .as_deref()
@@ -1723,7 +1742,12 @@ impl Facts {
                 .map(|n| json_str(n))
                 .collect::<Vec<_>>()
                 .join(", "),
-            self.messages.join(",\n    ")
+            self.messages.join(",\n    "),
+            self.ops
+                .iter()
+                .map(|n| json_str(n))
+                .collect::<Vec<_>>()
+                .join(", ")
         )
     }
 }
@@ -2452,8 +2476,58 @@ impl Gen {
 
     /// `ayu_env_make`, the environment of a state, and `ayu_env_step`, the next from
     /// the last and what changed.
-    fn inc_fns(&self, plan: &IncPlan, env_ty: &str) -> String {
+    ///
+    /// When counting costs ([`count_costs`]), the step also gives what it
+    /// did, three numbers for each operation it went through: the
+    /// operation's place in the names returned with it (`updates.json`'s
+    /// `ops`), how (0: its list's changes followed, 1: worked out whole, 2:
+    /// worked out again from what is followed), and over how many elements;
+    /// or, when it worked everything out again, -1, why (1: a field the lets
+    /// read changed, 2: a list was made anew, 3: a sorted list could not
+    /// follow, 4: a filter's places could not), and the lists' lengths.
+    fn inc_fns(&self, plan: &IncPlan, env_ty: &str) -> (String, Vec<String>) {
         let (st, sty) = (&self.state, &self.state_type);
+        let count = counting();
+        let lens: Vec<String> = plan
+            .sources
+            .iter()
+            .map(|f| format!("{st}.{}.len()", self.fields[*f].0))
+            .collect();
+        let lens = if lens.is_empty() {
+            "0".to_string()
+        } else {
+            lens.join(" + ")
+        };
+        // Working everything out again, and why.
+        let again = |why: u8| {
+            if count {
+                format!("return (ayu_env_make({st}), [-1, {why}, {lens}])")
+            } else {
+                format!("return ayu_env_make({st})")
+            }
+        };
+        let mut ops: Vec<String> = plan
+            .sources
+            .iter()
+            .map(|f| self.fields[*f].0.clone())
+            .collect();
+        // What an operation did, as the step notes it.
+        let noted = |ops: &mut Vec<String>, name: &str, how: u8, n: String| {
+            let id = match name.strip_prefix("ayu_w_") {
+                Some(l) => format!("{l}.whole"),
+                None => shown_names(name, "."),
+            };
+            ops.push(id);
+            if count {
+                format!(
+                    "ayu_k = ayu_k.push({}).push({how}).push({n})\n ",
+                    ops.len() - 1
+                )
+            } else {
+                String::new()
+            }
+        };
+        let size = |d: String| format!("{d}.came.len() + {d}.gone.len()");
         let (_, pat) = self.env(&[]);
         let field = |i: usize| self.fields[i].0.clone();
         let list = |s: &Src| s.list(st);
@@ -2481,7 +2555,8 @@ impl Gen {
                             "let (ayu_pl_{name}, ayu_fw_{name}) = html.pos_make({st}.{f}, ayu_hole({pred}))\n let ayu_h_{name}: Array[Int] = [4]\n "
                         ));
                         step.push_str(&format!(
-                            "let (ayu_pl_{name}, ayu_fw_{name}, ayu_h_{name}) = match html.pos_step(ayu_o_ayu_pl_{name}, ayu_o_ayu_fw_{name}, ayu_o_state.{f}, {st}.{f}, ayu_changed.bit_and({bit}) != 0, ayu_hints, {at}, ayu_hole({pred})) {{\n Some(ayu_r) => ayu_r\n None => return ayu_env_make({st})\n }}\n "
+                            "let (ayu_pl_{name}, ayu_fw_{name}, ayu_h_{name}) = match html.pos_step(ayu_o_ayu_pl_{name}, ayu_o_ayu_fw_{name}, ayu_o_state.{f}, {st}.{f}, ayu_changed.bit_and({bit}) != 0, ayu_hints, {at}, ayu_hole({pred})) {{\n Some(ayu_r) => ayu_r\n None => {again}\n }}\n ",
+                            again = again(4)
                         ));
                     }
                 }
@@ -2535,8 +2610,9 @@ impl Gen {
                         l = list(src)
                     ));
                     step.push_str(&format!(
-                        "let (ayu_sorted_{name}, {name}) = match html.d_top(ayu_o_ayu_sorted_{name}, ayu_o_{name}, {}, ayu_hole({cmp}), ayu_hole({k})) {{\n Some(ayu_s) => ayu_s\n None => return ayu_env_make({st})\n }}\n ",
-                        src.delta()
+                        "let (ayu_sorted_{name}, {name}) = match html.d_top(ayu_o_ayu_sorted_{name}, ayu_o_{name}, {}, ayu_hole({cmp}), ayu_hole({k})) {{\n Some(ayu_s) => ayu_s\n None => {}\n }}\n ",
+                        src.delta(),
+                        again(3)
                     ));
                 }
                 LetKind::Sum {
@@ -2571,8 +2647,9 @@ impl Gen {
                         l = list(src)
                     ));
                     step.push_str(&format!(
-                        "let (ayu_sorted_{name}, ayu_t_{name}) = match html.d_top(ayu_o_ayu_sorted_{name}, ayu_o_ayu_t_{name}, {}, {cmp}, 1) {{\n Some(ayu_s) => ayu_s\n None => return ayu_env_make({st})\n }}\n {value}",
-                        src.delta()
+                        "let (ayu_sorted_{name}, ayu_t_{name}) = match html.d_top(ayu_o_ayu_sorted_{name}, ayu_o_ayu_t_{name}, {}, {cmp}, 1) {{\n Some(ayu_s) => ayu_s\n None => {}\n }}\n {value}",
+                        src.delta(),
+                        again(3)
                     ));
                 }
                 LetKind::Other { hole } => {
@@ -2580,6 +2657,21 @@ impl Gen {
                     step.push_str(&format!("let {name} = ayu_hole({hole})\n "));
                 }
             }
+            let note = match k {
+                LetKind::Filter { src, .. }
+                | LetKind::Map { src, .. }
+                | LetKind::Any { src, .. }
+                | LetKind::SumBy { src, .. }
+                | LetKind::TopK { src, .. }
+                | LetKind::Sum { src, .. }
+                | LetKind::Extreme { src, .. } => noted(&mut ops, name, 0, size(src.delta())),
+                // A followed list made whole, for what reads it so.
+                LetKind::Other { .. } if name.starts_with("ayu_w_") => {
+                    noted(&mut ops, name, 1, format!("{name}.len()"))
+                }
+                LetKind::Other { .. } => noted(&mut ops, name, 2, "0".into()),
+            };
+            step.push_str(&note);
         }
         // The last environment, with the parts the step reads.
         let kept: Vec<String> = plan
@@ -2614,15 +2706,34 @@ impl Gen {
         for (k, f) in plan.sources.iter().enumerate() {
             let name = field(*f);
             diffs.push_str(&format!(
-                "let ayu_d_{name} = if ayu_changed.bit_and({bit}) == 0 {{ html.d_same({st}.{name}) }} else {{ html.d_hinted(ayu_o_state.{name}, {st}.{name}, ayu_hints, {k}) }}\n if ayu_d_{name}.whole {{\n return ayu_env_make({st})\n }}\n ",
+                "let ayu_d_{name} = if ayu_changed.bit_and({bit}) == 0 {{ html.d_same({st}.{name}) }} else {{ html.d_hinted(ayu_o_state.{name}, {st}.{name}, ayu_hints, {k}) }}\n if ayu_d_{name}.whole {{\n {}\n }}\n ",
+                again(2),
                 bit = 1u64 << f
             ));
+            // (The lists come first among the operations.)
+            if count {
+                diffs.push_str(&format!(
+                    "ayu_k = ayu_k.push({k}).push(0).push({})\n ",
+                    size(format!("ayu_d_{name}"))
+                ));
+            }
         }
-        format!(
+        let (out_ty, start, end) = if count {
+            (
+                format!("({env_ty}, Array[Int])"),
+                "var ayu_k: Array[Int] = []\n ",
+                format!("({pat}, ayu_k)"),
+            )
+        } else {
+            (env_ty.to_string(), "", pat.clone())
+        };
+        let fns = format!(
             "fn ayu_env_make({st}: {sty}) -> {env_ty} {{\n {make}{pat}\n}}\n\
-             fn ayu_env_step(ayu_old: {env_ty}, {st}: {sty}, ayu_changed: Int, ayu_hints: Array[Array[Int]]) -> {env_ty} {{\n let {old} = ayu_old\n if ayu_changed.bit_and({params}) != 0 {{\n return ayu_env_make({st})\n }}\n {diffs}{step}{pat}\n}}\n",
+             fn ayu_env_step(ayu_old: {env_ty}, {st}: {sty}, ayu_changed: Int, ayu_hints: Array[Array[Int]]) -> {out_ty} {{\n let {old} = ayu_old\n {start}if ayu_changed.bit_and({params}) != 0 {{\n {}\n }}\n {diffs}{step}{end}\n}}\n",
+            again(1),
             params = plan.params
-        )
+        );
+        (fns, ops)
     }
 }
 
@@ -3268,12 +3379,13 @@ fn derive(
     // With the lets in the environment, the page is worked out from it: the
     // lets once for each state.
     let mut inc_fns = String::new();
+    let mut ops = Vec::new();
     let (env_ty, make) = match &g.let_types {
         Some(_) if inc.is_some() => {
             let p = inc.as_ref().expect("a plan");
             let (ty, _) = g.env(&[]);
             let ty = ty.ok_or("an environment of no type")?;
-            inc_fns = g.inc_fns(p, &ty);
+            (inc_fns, ops) = g.inc_fns(p, &ty);
             (ty, Some(String::new()))
         }
         Some(_) if !g.lets.is_empty() => {
@@ -3423,6 +3535,7 @@ fn derive(
                 ));
             }
             facts.page_whole = p.page_whole.clone();
+            facts.ops = ops.clone();
             facts.derived = true;
             report.push(format!(
                 "view's lets {} follow {} by its changes",
@@ -3556,6 +3669,11 @@ fn derive(
         ));
     }
     let derive = match &make {
+        // A page that counts costs hands them on with the message's
+        // operations.
+        Some(_) if inc.is_some() && counting() => format!(
+            "ayu_app.derived_inc(ayu_env_make, fn(ayu_o: {env_ty}, ayu_s: {state_type}, ayu_c: Int, ayu_h: Array[Array[Int]]) -> {env_ty} with Dom {{\n let (ayu_e, ayu_k) = ayu_env_step(ayu_o, ayu_s, ayu_c, ayu_h)\n html.g_costs(ayu_k)\n ayu_e\n }}, Some(ayu_update_h), ayu_derived_view(), ayu_changes)"
+        ),
         Some(_) if inc.is_some() => {
             "ayu_app.derived_inc(ayu_env_make, ayu_env_step, Some(ayu_update_h), ayu_derived_view(), ayu_changes)".to_string()
         }

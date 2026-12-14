@@ -2333,7 +2333,7 @@ fn read_iso_duration(s: String) -> Option[Duration] {
   let n = b.len()
   var i = 0
   var neg = false
-  if b.at(0) == 45 || b.at(0) == 43 {
+  if n > 0 && (b.at(0) == 45 || b.at(0) == 43) {
     neg = b.at(0) == 45
     i = 1
   }
@@ -2346,7 +2346,9 @@ fn read_iso_duration(s: String) -> Option[Duration] {
   var timed = false
   var parts = 0
   var total = 0
-  while i < n {
+  while i < n
+    invariant 0 <= next && next <= 5
+  {
     let c = upper(b.at(i))
     if c == 84 {
       if timed || i + 1 == n {
@@ -2374,7 +2376,12 @@ fn read_iso_duration(s: String) -> Option[Duration] {
     if b.at(i) == 46 || b.at(i) == 44 {
       i = i + 1
       let first = i
-      while i < n && b.at(i) >= 48 && b.at(i) <= 57 {
+      // `scale` is a power of ten, which the bound below does not say:
+      // it is 10^10 at most, one step past where digits stop counting.
+      while i < n && b.at(i) >= 48 && b.at(i) <= 57
+        invariant first <= i && i <= n
+        invariant 0 <= frac && frac < scale && 1 <= scale && scale <= 10000000000
+      {
         if scale < 1000000000 {
           frac = frac * 10 + b.at(i) - 48
           scale = scale * 10

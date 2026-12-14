@@ -8,7 +8,7 @@ in Neovim, the language server `ayu lsp` (SPEC §12.6). That server gives:
   not, and the linter's fixes as code actions;
 - go to definition and find references;
 - hover, with a function's signature, capabilities and contracts, and the type of an
-  expression (an operator, a literal, a call);
+  expression (an operator, a literal, a call), and what a typed hole (`?name`) needs;
 - the symbols of a file;
 - completion, which offers only what the enclosing function's capabilities allow;
 - rename, refused when the program would not check after it;

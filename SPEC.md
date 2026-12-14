@@ -5866,7 +5866,7 @@ command and flag there has a row, and a row that `ayu` does not have yet says *(
 | `ayu diff <old-rev> [<new-rev>] [--json] [--all]` | How each function's behavior changed, proved with Z3 (§7.1) |
 | `ayu compat [<old-rev> [<new-rev>]] [--as vX.Y.Z] [--strict] [--json]` | Whether the public API still serves callers of the old version, and the semver bump it needs (§7.1) |
 | `ayu fmt [--check]` | Canonical formatter (§12.1) |
-| `ayu test [--json] [--seed S] [--explore N] [--systematic [--preemptions K]] [--schedule P] [--max-work N] [--debug \| --release]` | Run tests (§12.2, §8.5); a debug run unless `--release` (§12.12) |
+| `ayu test [path...] [--name S] [-j N] [--json] [--seed S] [--explore N] [--systematic [--preemptions K]] [--schedule P] [--max-work N] [--debug \| --release]` | Run tests (§12.2, §8.5): of the programs and packages under the paths, or the project; `N` packages at once; a debug run unless `--release` (§12.12) |
 | `ayu test --affected` *(later)* | Run only the tests a change can affect (§13.4) |
 | `ayu bench [--json] [--time MS] [--samples N] [--save DIR] [--compare DIR]` | Measure the `bench` blocks: the time, objects and bytes of one run of each `measure`; `--save` keeps the module and `--compare` measures it in turn with the one built now (§12.11) |
 | `ayu lint [--fix] [--json]` | Run the built-in lint rules (§12.3); `ayu lint std/yaml` lints a standard package |
@@ -5982,9 +5982,28 @@ test "reads config" with Fs {          // tests declare their capabilities too
 
 - **Implemented:** `test "name" [with Caps] { ... }`, `assert(cond)` and
   `assert_eq(left, right)` for any type with `Eq` (showing both sides on a failure when
-  the type has `Show`), and `ayu test <program> [--json] [filter]` on a file or a
-  package. A normal build leaves tests out entirely. Under `ayu test` each one is exported
+  the type has `Show`), and `ayu test [path...] [--name S] [-j N] [--json]` (below). A normal build leaves tests out entirely. Under `ayu test` each one is exported
   as `test:<name>` and runs in a fresh instance. A test body must not produce a value.
+- **What runs, and how many at once (implemented).**
+  - A path is a program (a `.ayu` file) or a directory, which is walked. In a project
+    (an `ayu.toml` there or above), each directory with `.ayu` files is a package. It is
+    tested on its own: its own tests, not those of the packages it imports. Outside a
+    project, each file is a program, as `ayu run file.ayu` takes it. With no path,
+    `ayu test` walks the project it is in.
+  - The walk passes over hidden directories, `target` and `node_modules`, and over a
+    package with no `test` block, without compiling it.
+  - `--name S` keeps the tests whose name has `S` (a case's name is `test / case`). A
+    package none of whose tests match is not shown.
+  - `-j N` workers compile and run packages at once: unless said, the machine's cores,
+    at most 8. Each compile holds its own memory under the command's cap
+    (`AYU_MAX_MEMORY_MB`). Every run is a fresh instance with its own clock and random
+    stream, so running them side by side changes no result.
+  - Results print in the order of the walk, each package's together, then a total. With
+    `--json`, each line says which program or package it is from (`"in"`).
+  - *(later)*
+    - Running a package's tests, cases and inputs side by side too.
+    - A file and line (`x_test.ayu:42`) for the test there.
+    - Keeping the results of tests whose code did not change.
 - Assertions fail like contracts (§7.1), through a site, with no import needed.
   `assert_eq` also stores both sides in the exported globals `ayu_fail_left` and
   `ayu_fail_right`. A failure therefore reads

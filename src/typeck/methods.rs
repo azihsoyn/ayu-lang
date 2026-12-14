@@ -445,7 +445,7 @@ const METHODS: &[Method] = &[
     m(R::Bytes, "set", "set(i, b)", Op::Array("set")),
     m(R::Bytes, "push", "push(b)", Op::Array("push")),
     m(R::Bytes, "pop", "pop()", Op::Array("pop")),
-    private(R::Bytes, "raw_get", Access::Prelude, Op::Array("?get")),
+    private(R::Bytes, "raw_get", Access::Std, Op::Array("?get")),
     private(R::Bytes, "raw_set", Access::Prelude, Op::Array("?set")),
     private(R::Bytes, "raw_push", Access::Prelude, Op::Array("?push")),
     private(R::Bytes, "raw_pop", Access::Prelude, Op::Array("?pop")),

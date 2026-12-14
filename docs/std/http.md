@@ -2154,14 +2154,6 @@ The cookie that takes this one back: of the same name, path and domain
 (a browser keeps a cookie that another path's or domain's would
 replace), with no value, and gone at once.
 
-### Cookie.header
-
-```ayu fragment
-fn http.Cookie.header(self: http.Cookie) -> String
-```
-
-The value of its `Set-Cookie` header.
-
 ### Response.with_cookie
 
 ```ayu fragment
@@ -2311,23 +2303,6 @@ fn http.Router.response(self: http.Router) -> http.Response
 The answer: what a handler gave, or 404, or 405 with the methods there
 are if the path is an endpoint's under another method.
 
-### Router.at
-
-```ayu fragment
-fn http.Router.at(self: http.Router, method: String, path: String) -> Result[http.Route, http.Router]
-```
-
-The route if the request is that endpoint's and is not answered yet;
-otherwise the router to go on with.
-
-### Router.answered
-
-```ayu fragment
-fn http.Router.answered(self: http.Router, res: http.Response) -> http.Router
-```
-
-The router with `res` as its answer: an endpoint matched.
-
 ### wrap
 
 ```ayu fragment
@@ -2469,23 +2444,6 @@ origin is allowed. It is a middleware's body:
 ```ayu fragment
 fn cors(req: Request, next: fn(Request) -> Response with Db) -> Response with Db = policy.apply(req, next)
 ```
-
-### Cors.allowed
-
-```ayu fragment
-fn http.Cors.allowed(self: http.Cors, res: http.Response, origin: String) -> http.Response
-```
-
-The response, readable by the pages of `origin`.
-
-### Cors.varied
-
-```ayu fragment
-fn http.Cors.varied(self: http.Cors, res: http.Response) -> http.Response
-```
-
-The response, saying that it depends on the request's origin, which
-it does not when every origin gets the same.
 
 ### routes
 
@@ -2732,14 +2690,6 @@ Requires `connections > 0`.
 
 How many connections it has at one time: one that comes when it has that
 many is answered 503 and closed, without a task of its own.
-
-### Server.limited
-
-```ayu fragment
-fn http.Server.limited(self: http.Server, limits: http.Limits) -> http.Server
-```
-
-The server with `limits` in place of its own.
 
 ### Server.tls
 

@@ -84,6 +84,14 @@ pub(super) fn candidates(
     let here = program
         .zip(file)
         .and_then(|(p, file)| enclosing(p, file, line));
+    // The package the file is of, to offer its own methods that are not
+    // `pub`: the enclosing function's, or any of the file's outside one.
+    let home: Option<String> = program.zip(file).and_then(|(p, file)| {
+        here.map(|f| &p.funcs[f])
+            .or_else(|| p.funcs.iter().find(|f| f.span.file == file))
+            .filter(|f| !f.prelude)
+            .map(|f| f.package.clone())
+    });
     let mut out = Vec::new();
     if let Some(receiver) = lead.strip_suffix('.') {
         let receiver: String = receiver
@@ -98,7 +106,15 @@ pub(super) fn candidates(
             return Vec::new();
         }
         if let Some(program) = program {
-            members(program, here, source, &receiver, line, &mut out);
+            members(
+                program,
+                here,
+                home.as_deref(),
+                source,
+                &receiver,
+                line,
+                &mut out,
+            );
         }
     } else if lead.trim_end().ends_with("with") || lead.trim_end().ends_with(',') && in_with(&lead)
     {
@@ -177,6 +193,16 @@ fn callable(program: &TProgram, here: Option<usize>, needs: Effects) -> bool {
     }
 }
 
+/// Whether code of package `home` may call a method that only `hidden`'s
+/// package may (SPEC §13.1): one that is not `pub` is offered in its own
+/// package alone.
+fn visible(home: Option<&str>, hidden: &Option<String>) -> bool {
+    match hidden {
+        None => true,
+        Some(package) => home == Some(package.as_str()),
+    }
+}
+
 /// The parameters and locals of function `f` declared above `line`, the
 /// nearest first.
 fn locals(program: &TProgram, f: usize, line: usize, out: &mut Vec<Candidate>) {
@@ -244,9 +270,11 @@ fn items(program: &TProgram, here: Option<usize>, out: &mut Vec<Candidate>) {
 }
 
 /// What may follow `receiver.`.
+#[allow(clippy::too_many_arguments)]
 fn members(
     program: &TProgram,
     here: Option<usize>,
+    home: Option<&str>,
     source: &str,
     receiver: &str,
     line: usize,
@@ -285,7 +313,7 @@ fn members(
                 }
             }
         }
-        methods(program, here, receiver, false, out);
+        methods(program, here, home, receiver, false, out);
         return;
     }
     // A value: the fields and methods of its type.
@@ -307,7 +335,7 @@ fn members(
     }
     // Its methods: a built-in type's, or those of the `impl`s for it.
     for m in program.methods_of(ty) {
-        if callable(program, here, m.effects) {
+        if callable(program, here, m.effects) && visible(home, &m.hidden) {
             let detail = m.signature.as_deref().unwrap_or(&m.call);
             out.push(Candidate::new(&m.name, METHOD, detail));
         }
@@ -319,6 +347,7 @@ fn members(
 fn methods(
     program: &TProgram,
     here: Option<usize>,
+    home: Option<&str>,
     type_name: &str,
     on_value: bool,
     out: &mut Vec<Candidate>,
@@ -329,7 +358,11 @@ fn methods(
         let Some((ty, method)) = name.split_once('.') else {
             continue;
         };
-        if ty != type_name || method.contains(' ') || !callable(program, here, sig.effects) {
+        if ty != type_name
+            || method.contains(' ')
+            || !callable(program, here, sig.effects)
+            || !visible(home, &sig.hidden)
+        {
             continue;
         }
         let takes_self = sig.signature.contains("(self");

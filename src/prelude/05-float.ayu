@@ -1,8 +1,8 @@
 // ------------------------------------------------------------------ Float
 
 impl Float {
-  fn pi() -> Float = 3.141592653589793
-  fn e() -> Float = 2.718281828459045
+  pub fn pi() -> Float = 3.141592653589793
+  pub fn e() -> Float = 2.718281828459045
 }
 
 /// The angle in degrees `x`, in radians.

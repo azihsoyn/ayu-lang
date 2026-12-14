@@ -542,6 +542,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
     ) -> Result<TExpr, CompileError> {
         let oty = self.known(obj.ty, span)?;
         if let Some(fi) = self.find_method(oty, method) {
+            self.check_method_visible(fi, span)?;
             return self.call_method(fi, obj, method, args, span);
         }
         let Some(on) = self.receiver(oty) else {
@@ -606,6 +607,44 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             span,
             format!("type {n} has no method '{method}'; it has {has}"),
         )
+    }
+
+    /// A method of a type's own `impl` block is its package's unless it is
+    /// `pub`, as a function is (SPEC §13.1); a trait's methods are as public as
+    /// the trait. The prelude is a package of its own here.
+    pub(super) fn method_hidden(&self, fi: usize) -> bool {
+        let d = self.g.sigs[fi].decl;
+        if hidden_to(d).is_none() {
+            return false;
+        }
+        if d.prelude || self.decl.prelude {
+            d.prelude != self.decl.prelude
+        } else {
+            d.package != self.decl.package
+        }
+    }
+
+    /// The error for calling a method of another package that is not `pub`.
+    pub(super) fn check_method_visible(&self, fi: usize, span: Span) -> Result<(), CompileError> {
+        if !self.method_hidden(fi) {
+            return Ok(());
+        }
+        let d = self.g.sigs[fi].decl;
+        let o = d.owner.as_ref().expect("a method");
+        let whose = if d.prelude {
+            "the prelude".to_string()
+        } else if d.package.is_empty() {
+            "the main package".to_string()
+        } else {
+            format!("the package {:?}", d.package)
+        };
+        Err(CompileError::new(
+            span,
+            format!(
+                "'{}' is not `pub` in {whose}, so only its own code calls it",
+                o.method
+            ),
+        ))
     }
 
     /// What a type has, for an error: `len(), find(s) and to_string()`.
@@ -1038,6 +1077,10 @@ mod tests {
 #[derive(Debug, Clone, PartialEq)]
 pub struct MethodInfo {
     pub name: String,
+    /// The package that alone may call it ("prelude", or its path, "" for
+    /// the main package), for a method of a type's own `impl` that is not
+    /// `pub`; None when any code may.
+    pub hidden: Option<String>,
     /// As a call writes it: `split(sep)`, `round(scale: ..., round: ...)`.
     pub call: String,
     /// The whole signature, with `self` first: `fn split(self, sep: String)
@@ -1074,6 +1117,7 @@ pub fn builtin_functions() -> Vec<MethodInfo> {
             name: name.to_string(),
             call: call.to_string(),
             signature: None,
+            hidden: None,
             effects: effect.map_or(Effects::NONE, Effects::one),
         })
         .collect()
@@ -1109,6 +1153,7 @@ pub(super) fn method_list(g: &Globals, types: &Types, on: Receiver) -> Vec<Metho
             name: m.name.to_string(),
             call: m.shown.to_string(),
             signature: None,
+            hidden: None,
             effects: match m.op {
                 Op::Net => Effects::one(crate::effects::Effect::Net),
                 Op::Join | Op::TryJoin | Op::Cancel | Op::Chan => {
@@ -1145,6 +1190,7 @@ pub(super) fn method_list(g: &Globals, types: &Types, on: Receiver) -> Vec<Metho
                 name: name.to_string(),
                 call: format!("{name}({})", params.join(", ")),
                 signature: Some(method_text(types, &g.adts, &g.traits, sig, name)),
+                hidden: None,
                 effects: sig.effects,
             });
         }
@@ -1154,8 +1200,25 @@ pub(super) fn method_list(g: &Globals, types: &Types, on: Receiver) -> Vec<Metho
             name: "to_string".into(),
             call: "to_string()".into(),
             signature: Some("fn to_string(self) -> String".into()),
+            hidden: None,
             effects: Effects::NONE,
         });
     }
     has
+}
+
+/// Who alone may call the function `decl` declares: for a method or an
+/// associated function of a type's own `impl` that is not `pub`, its package
+/// ("prelude" for the prelude's, "" for the main package's); None for any
+/// other, which any code that sees it may call (SPEC §13.1). A trait's
+/// methods are as public as the trait.
+pub(crate) fn hidden_to(decl: &FnDecl) -> Option<String> {
+    let o = decl.owner.as_ref().filter(|o| o.trait_name.is_none())?;
+    if o.public {
+        None
+    } else if decl.prelude {
+        Some("prelude".to_string())
+    } else {
+        Some(decl.package.clone())
+    }
 }

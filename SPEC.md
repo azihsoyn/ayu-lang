@@ -5852,7 +5852,7 @@ command and flag there has a row, and a row that `ayu` does not have yet says *(
 
 | Command | Purpose |
 | --- | --- |
-| `ayu build [-o <out>] [--no-trace] [--verify]` | Compile to `.wasm`; `--verify` leaves out the checks `ayu check --verify` proves (§7.1); `--target web` writes a page (§10.4), without its functions' names unless `--debug`; `--exe` makes one executable, with `--runner` choosing the `ayu` it carries (§12.9), which runs in release mode unless `--debug` (`--release` says so; §12.12); `--obj` emits a relocatable object *(stage 2)* |
+| `ayu build [-o <out>] [--no-trace] [--verify]` | Compile to `.wasm`; `--verify` leaves out the checks `ayu check --verify` proves (§7.1); `--target web` writes a page (§10.4), without its functions' names unless `--debug`, which also makes a derived page count what each message costs (§13.9, `updates`); `--exe` makes one executable, with `--runner` choosing the `ayu` it carries (§12.9), which runs in release mode unless `--debug` (`--release` says so; §12.12); `--obj` emits a relocatable object *(stage 2)* |
 | `ayu run [--trace[=file]] [--profile[=file]] [--perf-map] [--verify] [--debug \| --release]` | Build and run with the bundled runner, optionally traced (§12.7); a debug run unless `--release` (§12.12) |
 | `ayu run --record[=file.ayurec]` | Record the run, to replay it exactly (§12.8) |
 | `ayu dev [<server>] [--page <page>] [--port N] [--to <host:port>]` | Run the server again on each save that checks; with a page, serve it and pass the rest on to the server, reloading the page after each rebuild (§10.6) |
@@ -6615,7 +6615,7 @@ front end, so it reports the same errors as `check` and the same findings as `li
   the prelude's functions (`read_line`, `log_info`) and those the compiler builds in
   (`print`, `assert`), and the keywords. A function that
   needs a capability the enclosing function does not have is not offered: it could not
-  be called there.
+  be called there. Nor is a method of another package that is not `pub` (§13.1).
 - **Rename**: every place find references gives, changed at once, and only if the program
   checks before and after: a new name that clashes with another is refused, with the
   error it would cause. The new name must be a name of the same kind (§3: a lower-case
@@ -7959,8 +7959,13 @@ Implemented (`src/package.rs`):
 - Items of another package are written `name.item`: `geometry.area(s)`, `geometry.Shape`,
   `geometry.Circle(1.0)`, `geometry.Named { ... }`, and in patterns `geometry.Rect(w, h)`
   and `geometry.Named { ... }`.
-- `pub` marks functions, structs and enums. A public enum's constructors and a public
-  struct's fields are public with it, unless the type hides them:
+- `pub` marks functions, structs and enums, and the methods and associated functions of
+  a type's own `impl` block: `pub fn area(self) -> Float` is for other packages, a plain
+  `fn` is the package's own, and calling it from elsewhere is an error that says so. A
+  trait's methods are as public as the trait, so an `impl Trait for Type` marks none. The
+  prelude is a package like the others here: its methods for programs are `pub`. A
+  public enum's constructors and a public struct's fields are public with it, unless the
+  type hides them:
   - `pub opaque struct Admin { id: Int }` and `pub opaque enum Role { ... }`: outside the
     package the type is a name and its methods. Another package cannot build one, read
     its fields, take it apart with a struct pattern or name its constructors, in an
@@ -9048,6 +9053,19 @@ features = ["markup"]
   - `markup`: elements written in Ayu code, `<p>${x}</p>`, read into calls of `std/html`
     (§10.4). Its error is at the first element of a file that writes one. A file may turn
     it on for itself.
+  - `updates`: a web build of an app of `html.program` or `html.app` whose `view` is
+    markup (§10.4) gets, worked out from `update` and `view`, each element's own code to
+    make it and to patch it with only what a message changed, in place of drawing the
+    page and comparing it. A `let` of `view` that filters, maps, sums, sorts and takes, or
+    calls a function of the program whose loop does one of those, follows its list by the
+    changes. The build says what it followed and why not, and writes it as
+    `updates.json`; an app of a shape it does not know runs as it would without it.
+    `updates.json` names the operations the lets are worked out by (`ops`: `rows`,
+    `hits`, `sums.count`, ...); a page built with `--debug` says, for each message, what
+    each of them did (followed its list's changes, and over how many elements, or worked
+    out whole) and how many operations changed the page, which `ayu.js` keeps on the
+    page's element as `__ayuCosts`. A test can so check that a change costs only the
+    change.
 - **How one ends.** It becomes stable in a release, and from then on naming it in
   `[experimental]` does nothing but warn that it is no longer needed. Or it is removed,
   and naming it is the error for a name the compiler does not know, saying it was

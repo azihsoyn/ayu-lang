@@ -429,13 +429,14 @@ fn dump_attr(a: &Attribute) -> String {
 
 fn dump_owner(o: &Owner) -> String {
     format!(
-        "(owner{} {} {} {} {} {})",
+        "(owner{} {} {} {} {} {} {})",
         at(o.impl_span),
         dump_ty(&o.self_ty),
         opt(o.trait_name.as_ref(), name),
         o.method,
         o.has_self,
-        o.required
+        o.required,
+        o.public
     )
 }
 

@@ -19,13 +19,13 @@ pub struct Slice[T] {
 
 impl[T] Array[T] {
   /// All of the array.
-  fn as_slice(self) -> Slice[T]
+  pub fn as_slice(self) -> Slice[T]
     ensures result.len() == self.len()
     = Slice { of: self, from: 0, count: self.len() }
 
   /// The elements from `from` up to `to`. The indexes are checked, not
   /// clamped: a part that is not there is a mistake.
-  fn slice(self, from: Int, to: Int) -> Slice[T]
+  pub fn slice(self, from: Int, to: Int) -> Slice[T]
     requires 0 <= from && from <= to && to <= self.len()
     ensures result.len() == to - from
     = Slice { of: self, from: from, count: to - from }
@@ -33,31 +33,31 @@ impl[T] Array[T] {
 
 impl[T] Slice[T] {
   /// How many elements it has.
-  fn len(self) -> Int = self.count
+  pub fn len(self) -> Int = self.count
 
   /// Whether it has no elements.
-  fn is_empty(self) -> Bool = self.count == 0
+  pub fn is_empty(self) -> Bool = self.count == 0
 
   /// The element at `index`, which must be in the slice.
-  fn at(self, index: Int) -> T
+  pub fn at(self, index: Int) -> T
     requires 0 <= index && index < self.len()
     = self.of.raw_get(self.from + index)
 
   /// The element at `i`, or `None` outside the slice.
-  fn get(self, i: Int) -> Option[T] =
+  pub fn get(self, i: Int) -> Option[T] =
     if i >= 0 && i < self.count { Some(self.of.raw_get(self.from + i)) } else { None }
 
   /// The last element, or `None` for an empty slice.
-  fn last(self) -> Option[T] = self.get(self.count - 1)
+  pub fn last(self) -> Option[T] = self.get(self.count - 1)
 
   /// The elements from `from` up to `to` of this slice: no copy either.
-  fn slice(self, from: Int, to: Int) -> Slice[T]
+  pub fn slice(self, from: Int, to: Int) -> Slice[T]
     requires 0 <= from && from <= to && to <= self.len()
     ensures result.len() == to - from
     = Slice { of: self.of, from: self.from + from, count: to - from }
 
   /// Its elements, copied into an `Array` of their own.
-  fn to_array(self) -> Array[T]
+  pub fn to_array(self) -> Array[T]
     ensures result.len() == self.len()
   {
     var out: Array[T] = Array.with_capacity(self.count)
@@ -70,7 +70,7 @@ impl[T] Slice[T] {
   }
 
   /// `f` of each element, in order, as an `Array`.
-  fn map[U, e](self, f: fn(T) -> U with e) -> Array[U] with e
+  pub fn map[U, e](self, f: fn(T) -> U with e) -> Array[U] with e
     ensures result.len() == self.len()
   {
     var out: Array[U] = Array.with_capacity(self.count)
@@ -83,7 +83,7 @@ impl[T] Slice[T] {
   }
 
   /// The elements for which `keep` is true, in order, as an `Array`.
-  fn filter[e](self, keep: fn(T) -> Bool with e) -> Array[T] with e
+  pub fn filter[e](self, keep: fn(T) -> Bool with e) -> Array[T] with e
     ensures result.len() <= self.len()
   {
     var out: Array[T] = Array.new()
@@ -99,7 +99,7 @@ impl[T] Slice[T] {
   }
 
   /// The elements in the opposite order, as an `Array`.
-  fn reverse(self) -> Array[T]
+  pub fn reverse(self) -> Array[T]
     ensures result.len() == self.len()
   {
     var out: Array[T] = Array.with_capacity(self.count)
@@ -112,7 +112,7 @@ impl[T] Slice[T] {
   }
 
   /// `f` applied to `init` and each element in turn, from the first.
-  fn fold[A, e](self, init: A, f: fn(A, T) -> A with e) -> A with e {
+  pub fn fold[A, e](self, init: A, f: fn(A, T) -> A with e) -> A with e {
     var acc = init
     var i = 0
     while i < self.count {
@@ -123,7 +123,7 @@ impl[T] Slice[T] {
   }
 
   /// Whether `f` is true of every element (true for none).
-  fn all[e](self, f: fn(T) -> Bool with e) -> Bool with e {
+  pub fn all[e](self, f: fn(T) -> Bool with e) -> Bool with e {
     var i = 0
     while i < self.count {
       if !f(self.of.raw_get(self.from + i)) {
@@ -135,7 +135,7 @@ impl[T] Slice[T] {
   }
 
   /// Whether `f` is true of some element.
-  fn any[e](self, f: fn(T) -> Bool with e) -> Bool with e {
+  pub fn any[e](self, f: fn(T) -> Bool with e) -> Bool with e {
     var i = 0
     while i < self.count {
       if f(self.of.raw_get(self.from + i)) {
@@ -147,7 +147,7 @@ impl[T] Slice[T] {
   }
 
   /// The first element for which `f` is true, if any.
-  fn find[e](self, f: fn(T) -> Bool with e) -> Option[T] with e {
+  pub fn find[e](self, f: fn(T) -> Bool with e) -> Option[T] with e {
     var i = 0
     while i < self.count {
       let x = self.of.raw_get(self.from + i)
@@ -162,7 +162,7 @@ impl[T] Slice[T] {
 
 impl[T: Eq] Slice[T] {
   /// Whether an element is `== x`.
-  fn contains(self, x: T) -> Bool {
+  pub fn contains(self, x: T) -> Bool {
     var i = 0
     while i < self.count {
       if self.of.raw_get(self.from + i) == x {

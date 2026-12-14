@@ -1287,6 +1287,9 @@ pub struct SigInfo {
     pub name: String,
     pub signature: String,
     pub effects: Effects,
+    /// For a method or an associated function: the package that alone may
+    /// call it, as [`MethodInfo::hidden`] says.
+    pub hidden: Option<String>,
 }
 
 /// Compile the prelude's `ensures` as run-time checks instead of trusting
@@ -3564,6 +3567,7 @@ pub fn check_versioned(
             name: g.fn_name(i),
             signature: signature_text(&types, &g.adts, &g.traits, sig),
             effects: sig.effects,
+            hidden: methods::hidden_to(sig.decl),
         })
         .collect();
     let builtin_methods = methods::RECEIVERS
@@ -3612,6 +3616,7 @@ pub fn check_versioned(
                     call: format!("{name}({})", params.join(", ")),
                     signature: Some(method_text(&types, &g.adts, &g.traits, sig, name)),
                     effects: sig.effects,
+                    hidden: methods::hidden_to(sig.decl),
                 },
             ))
         })
@@ -3639,6 +3644,7 @@ pub fn check_versioned(
             name: g.fn_name(i),
             signature: signature_text(&types, &g.adts, &g.traits, sig),
             effects: sig.effects,
+            hidden: methods::hidden_to(sig.decl),
         })
         .collect();
     erase_newtypes(&g.newtypes, &mut types, &mut g.adts, &mut funcs);
@@ -8591,6 +8597,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     && none.is_empty()
                     && let Some((fi, on)) = self.assoc_fn(type_name, method) =>
             {
+                self.check_method_visible(fi, span)?;
                 if self.is_from_template(fi) && !self.in_template_impl() {
                     return self.err(
                         span,

@@ -1,7 +1,7 @@
 # The checks of std/zip that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "1b8ffed1e93f1579"
+hash = "3e4185dbde02f7ba"
 prelude = [
   "Bytes.eq",
   "Int.compare",

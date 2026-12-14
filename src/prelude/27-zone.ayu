@@ -36,7 +36,7 @@ impl Zone {
   /// The zone the database has under `name`, which must be written as a
   /// literal (the compiler checks it, and carries that zone alone):
   /// `Zone.named("Asia/Tokyo")`.
-  fn named(name: String) -> Zone = match zone_lookup(name) {
+  pub fn named(name: String) -> Zone = match zone_lookup(name) {
     Some(z) => z
     // The compiler made sure the program carries it.
     None => Zone.utc()
@@ -45,11 +45,11 @@ impl Zone {
   /// The zone named `name` when the program runs: an IANA name
   /// (`"Europe/Paris"`), `"UTC"`, or an offset (`"+05:30"`). A program that
   /// calls it carries every zone, about 100 kB.
-  fn find(name: String) -> Option[Zone] =
+  pub fn find(name: String) -> Option[Zone] =
     if name.starts_with("+") || name.starts_with("-") { zone_parse_offset(name) } else { zone_lookup(name) }
 
   /// UTC: an offset of 0 all year.
-  fn utc() -> Zone = zone_fixed("UTC", 0)
+  pub fn utc() -> Zone = zone_fixed("UTC", 0)
 
   /// The host's zone: the environment variable `TZ` (`Asia/Tokyo`,
   /// `:Asia/Tokyo`, a path into a `zoneinfo` directory, or empty for UTC),
@@ -58,7 +58,7 @@ impl Zone {
   /// program shows can be traced to its source; the line is written in a
   /// call of a function that says `Log` (SPEC §6.1). A program that calls it
   /// carries every zone (`Zone.find`).
-  fn local() -> Result[Zone, String] with Env, Fs {
+  pub fn local() -> Result[Zone, String] with Env, Fs {
     let (zone, source) = match env_var("TZ") {
       Some(tz) => (zone_tz_name(tz), "TZ=${tz}")
       None => {
@@ -88,33 +88,33 @@ impl Zone {
   }
 
   /// One offset all year: `Zone.offset(Duration.h(9))`, named `+09:00`.
-  fn offset(d: Duration) -> Zone
+  pub fn offset(d: Duration) -> Zone
     requires d.0 % 1000000000 == 0
     requires d.0 > -86400000000000 && d.0 < 86400000000000
     = zone_fixed(zone_offset_text(d.0 / 1000000000), d.0 / 1000000000)
 
   /// `Asia/Tokyo`, `UTC` or `+09:00`.
-  fn name(self) -> String = self.name
+  pub fn name(self) -> String = self.name
 
   /// How far its clocks are ahead of UTC at `t`.
-  fn offset_at(self, t: Time) -> Duration = Duration.s(zone_offset(self, time_floor_div(t.0, 1000000000)))
+  pub fn offset_at(self, t: Time) -> Duration = Duration.s(zone_offset(self, time_floor_div(t.0, 1000000000)))
 
   /// `t` on its clocks.
-  fn at(self, t: Time) -> Zoned = Zoned { time: t, zone: self }
+  pub fn at(self, t: Time) -> Zoned = Zoned { time: t, zone: self }
 
   /// The moment its clocks read `dt`. A reading the clocks skip (02:30 when
   /// they go from 02:00 to 03:00) is read with the offset before the change,
   /// so it is an hour later (03:30); one they show twice (01:30 when they go
   /// back from 02:00 to 01:00) is the earlier. As Temporal's "compatible";
   /// `resolve` tells the cases apart.
-  fn time_of(self, dt: DateTime) -> Time = match self.resolve(dt) {
+  pub fn time_of(self, dt: DateTime) -> Time = match self.resolve(dt) {
     Exact(t) => t
     Skipped(_, later) => later
     Repeated(earlier, _) => earlier
   }
 
   /// Whether its clocks read `dt` once, never or twice.
-  fn resolve(self, dt: DateTime) -> Local {
+  pub fn resolve(self, dt: DateTime) -> Local {
     let local = time_floor_div(dt.0, 1000000000)
     let nanos = dt.0 - local * 1000000000
     // The offsets a day before and a day after: a zone changes at most
@@ -144,7 +144,7 @@ impl Zone {
 
   /// The first moment of `d` there: midnight, or the end of a change that
   /// skips it (some zones' days have started at 01:00).
-  fn start_of(self, d: Date) -> Time = self.time_of(d.at(0, 0))
+  pub fn start_of(self, d: Date) -> Time = self.time_of(d.at(0, 0))
 }
 
 impl Eq for Zone { fn eq(self, other: Zone) -> Bool = self.name == other.name }
@@ -172,37 +172,37 @@ pub opaque struct Zoned {
 
 impl Zoned {
   /// The moment.
-  fn time(self) -> Time = self.time
+  pub fn time(self) -> Time = self.time
   /// Its zone.
-  fn zone(self) -> Zone = self.zone
+  pub fn zone(self) -> Zone = self.zone
   /// The zone's offset from UTC at that moment.
-  fn offset(self) -> Duration = self.zone.offset_at(self.time)
+  pub fn offset(self) -> Duration = self.zone.offset_at(self.time)
   /// What its clocks read.
-  fn date_time(self) -> DateTime = DateTime(self.time.0 + self.offset().0)
+  pub fn date_time(self) -> DateTime = DateTime(self.time.0 + self.offset().0)
   /// The date its clocks show.
-  fn date(self) -> Date = self.date_time().date()
+  pub fn date(self) -> Date = self.date_time().date()
   /// The year its clocks show.
-  fn year(self) -> Int = self.date_time().year()
+  pub fn year(self) -> Int = self.date_time().year()
   /// The month its clocks show, 1 to 12.
-  fn month(self) -> Int = self.date_time().month()
+  pub fn month(self) -> Int = self.date_time().month()
   /// The day of the month its clocks show, 1 to 31.
-  fn day(self) -> Int = self.date_time().day()
+  pub fn day(self) -> Int = self.date_time().day()
   /// The hour its clocks show, 0 to 23.
-  fn hour(self) -> Int = self.date_time().hour()
+  pub fn hour(self) -> Int = self.date_time().hour()
   /// The minute its clocks show, 0 to 59.
-  fn minute(self) -> Int = self.date_time().minute()
+  pub fn minute(self) -> Int = self.date_time().minute()
   /// The second its clocks show, 0 to 59.
-  fn second(self) -> Int = self.date_time().second()
+  pub fn second(self) -> Int = self.date_time().second()
   /// The nanoseconds past the second.
-  fn nanosecond(self) -> Int = self.date_time().nanosecond()
+  pub fn nanosecond(self) -> Int = self.date_time().nanosecond()
   /// The day of the week its clocks show.
-  fn weekday(self) -> Weekday = self.date_time().weekday()
+  pub fn weekday(self) -> Weekday = self.date_time().weekday()
 
   /// A length of time later: the clocks may say more or less.
-  fn add(self, d: Duration) -> Zoned = Zoned { time: self.time.add(d), zone: self.zone }
+  pub fn add(self, d: Duration) -> Zoned = Zoned { time: self.time.add(d), zone: self.zone }
   /// The same reading of the clocks `n` days (months) on, read as
   /// `time_of` reads it: a day of 23 or 25 hours keeps the time of day.
-  fn add_days(self, n: Int) -> Zoned {
+  pub fn add_days(self, n: Int) -> Zoned {
     let dt = self.date_time()
     let moved = DateTime(dt.0 + n * 86400000000000)
     self.zone.at(self.zone.time_of(moved))
@@ -210,12 +210,12 @@ impl Zoned {
   /// `n` months on by its clocks, the time of day kept: a day the month does
   /// not have becomes its last, and a time the clocks skip or show twice is
   /// read as the zone reads it (`time_of`).
-  fn add_months(self, n: Int) -> Zoned = self.zone.at(self.zone.time_of(self.date_time().add_months(n)))
+  pub fn add_months(self, n: Int) -> Zoned = self.zone.at(self.zone.time_of(self.date_time().add_months(n)))
 
   /// RFC 9557: `2026-12-11T18:00:00+09:00[Asia/Tokyo]`. An offset that
   /// disagrees with the zone at that moment is refused, as Temporal does. A
   /// program that calls it carries every zone (`Zone.find`).
-  fn parse(text: String) -> Result[Zoned, String] {
+  pub fn parse(text: String) -> Result[Zoned, String] {
     let bad = Err("not a zoned time (such as \"2026-12-11T18:00:00+09:00[Asia/Tokyo]\"): \"${text}\"")
     let open = match text.find("[") {
       Some(i) => i

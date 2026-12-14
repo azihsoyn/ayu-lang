@@ -1,0 +1,7 @@
+[package]
+name = "rows"
+version = "0.1.0"
+ayu = "0.1"
+
+[experimental]
+features = ["markup"]

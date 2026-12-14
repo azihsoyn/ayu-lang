@@ -194,14 +194,6 @@ fn ip.Prefix.bits(self: ip.Prefix) -> Int
 How many of the first bits are the range's: 0 to 32 for IPv4, 0 to
 128 for IPv6.
 
-### Prefix.full_bits
-
-```ayu fragment
-fn ip.Prefix.full_bits(self: ip.Prefix) -> Int
-```
-
-Of the 128 bits that an IPv4 address is held in.
-
 ### Prefix.contains
 
 ```ayu fragment

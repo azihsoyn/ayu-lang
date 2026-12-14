@@ -280,7 +280,8 @@ fn real_main() -> Result<()> {
             }
             // The mode is the host's, not the module's: a `.wasm` has none. A
             // page built for debugging keeps its functions' names, which only
-            // a browser's stack traces show.
+            // a browser's stack traces show, and counts what each message
+            // costs a derived page.
             if debug.is_some() && !exe && !web {
                 bail!(
                     "--debug and --release go with --exe or --target web: the mode is the runner's, and a module runs in either\n{USAGE}"
@@ -325,6 +326,9 @@ fn real_main() -> Result<()> {
                     ..options
                 });
             }
+            // A page built for debugging also says what each message cost
+            // its derived lets (the experimental feature `updates`).
+            ayu::updates::count_costs(web && debug == Some(true));
             let mut built = compile_file_each(input, &builds, verify)?.into_iter();
             let wasm = built.next().expect("the first build");
             let untraced = built.next();
@@ -338,8 +342,14 @@ fn real_main() -> Result<()> {
                 } else {
                     ayu::web::without_names(&wasm)
                 };
-                ayu::web::write(&output, &name, &wasm)
+                ayu::web::write(&output, &name, &wasm, ayu::updates::last_lean())
                     .with_context(|| format!("writing {}", output.display()))?;
+                // What the compiler worked out of the page's updates
+                // (the experimental feature `updates`), for tests and agents.
+                if let Some(report) = ayu::updates::last_report() {
+                    std::fs::write(output.join("updates.json"), report)
+                        .with_context(|| format!("writing {}/updates.json", output.display()))?;
+                }
                 eprintln!(
                     "web: {}/index.html runs `main`; serve the directory (e.g. `python3 -m http.server -d {}`) and open it",
                     output.display(),

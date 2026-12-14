@@ -1217,7 +1217,7 @@ includes `b`. `for i in 0..n` counts without building anything.
 #### x.len
 
 ```ayu fragment
-fn len(self) -> Int
+pub fn len(self) -> Int
 ```
 
 How many Ints it has: 0 when `end` is not after `start`.
@@ -1225,7 +1225,7 @@ How many Ints it has: 0 when `end` is not after `start`.
 #### x.is_empty
 
 ```ayu fragment
-fn is_empty(self) -> Bool
+pub fn is_empty(self) -> Bool
 ```
 
 Whether it has no Ints.
@@ -1233,7 +1233,7 @@ Whether it has no Ints.
 #### x.contains
 
 ```ayu fragment
-fn contains(self, n: Int) -> Bool
+pub fn contains(self, n: Int) -> Bool
 ```
 
 Whether `start <= n < end`.
@@ -1241,7 +1241,7 @@ Whether `start <= n < end`.
 #### x.to_list
 
 ```ayu fragment
-fn to_list(self) -> List[Int]
+pub fn to_list(self) -> List[Int]
 ```
 
 Its Ints as a `List`, in order.
@@ -1260,7 +1260,7 @@ where it is needed, which a review can find.
 #### Secret.new
 
 ```ayu fragment
-fn new(value: T) -> Secret[T]
+pub fn new(value: T) -> Secret[T]
 ```
 
 `value`, kept from being shown.
@@ -1268,7 +1268,7 @@ fn new(value: T) -> Secret[T]
 #### x.expose
 
 ```ayu fragment
-fn expose(self) -> T
+pub fn expose(self) -> T
 ```
 
 The value, taken out where it is needed.
@@ -1276,7 +1276,7 @@ The value, taken out where it is needed.
 #### x.to_bytes
 
 ```ayu fragment
-fn to_bytes(self) -> Secret[Bytes]
+pub fn to_bytes(self) -> Secret[Bytes]
 ```
 
 A key read as text and used as bytes, still a Secret.
@@ -1295,7 +1295,7 @@ back to its owner and into a store, so std/json reads and writes it as
 #### PII.new
 
 ```ayu fragment
-fn new(value: T) -> PII[T]
+pub fn new(value: T) -> PII[T]
 ```
 
 `value`, shown as `***`.
@@ -1303,7 +1303,7 @@ fn new(value: T) -> PII[T]
 #### x.expose
 
 ```ayu fragment
-fn expose(self) -> T
+pub fn expose(self) -> T
 ```
 
 The value, taken out where it is needed.
@@ -1363,7 +1363,7 @@ insert and a removal take a constant number of steps on average. Walks
 #### Map.new
 
 ```ayu fragment
-fn new() -> Map[K, V] =
+pub fn new() -> Map[K, V] =
 ```
 
 A map with no keys.
@@ -1371,7 +1371,7 @@ A map with no keys.
 #### x.len
 
 ```ayu fragment
-fn len(self) -> Int
+pub fn len(self) -> Int
 ```
 
 How many keys it has.
@@ -1379,7 +1379,7 @@ How many keys it has.
 #### x.is_empty
 
 ```ayu fragment
-fn is_empty(self) -> Bool
+pub fn is_empty(self) -> Bool
 ```
 
 Whether it has no keys.
@@ -1387,7 +1387,7 @@ Whether it has no keys.
 #### x.get
 
 ```ayu fragment
-fn get(self, key: K) -> Option[V]
+pub fn get(self, key: K) -> Option[V]
 ```
 
 The value for `key`, if it has one.
@@ -1395,7 +1395,7 @@ The value for `key`, if it has one.
 #### x.get_or
 
 ```ayu fragment
-fn get_or(self, key: K, default: V) -> V
+pub fn get_or(self, key: K, default: V) -> V
 ```
 
 The value for `key`, or `default` if it has none.
@@ -1403,7 +1403,7 @@ The value for `key`, or `default` if it has none.
 #### x.contains
 
 ```ayu fragment
-fn contains(self, key: K) -> Bool =
+pub fn contains(self, key: K) -> Bool =
 ```
 
 Whether it has a value for `key`.
@@ -1411,7 +1411,7 @@ Whether it has a value for `key`.
 #### x.insert
 
 ```ayu fragment
-fn insert(self, key: K, value: V) -> Map[K, V]
+pub fn insert(self, key: K, value: V) -> Map[K, V]
 ```
 
 The map with `key` set to `value`, in place of any value it had.
@@ -1419,7 +1419,7 @@ The map with `key` set to `value`, in place of any value it had.
 #### x.remove
 
 ```ayu fragment
-fn remove(self, key: K) -> Map[K, V]
+pub fn remove(self, key: K) -> Map[K, V]
 ```
 
 The map without `key`.
@@ -1427,7 +1427,7 @@ The map without `key`.
 #### x.keys
 
 ```ayu fragment
-fn keys(self) -> Array[K]
+pub fn keys(self) -> Array[K]
 ```
 
 The keys, in order.
@@ -1435,7 +1435,7 @@ The keys, in order.
 #### x.values
 
 ```ayu fragment
-fn values(self) -> Array[V]
+pub fn values(self) -> Array[V]
 ```
 
 The values, in the order of their keys.
@@ -1443,7 +1443,7 @@ The values, in the order of their keys.
 #### x.entries
 
 ```ayu fragment
-fn entries(self) -> Array[(K, V)]
+pub fn entries(self) -> Array[(K, V)]
 ```
 
 The keys with their values, in key order.
@@ -1451,7 +1451,7 @@ The keys with their values, in key order.
 #### x.update
 
 ```ayu fragment
-fn update[e](self, key: K, f: fn(Option[V]) -> V with e) -> Map[K, V] with e
+pub fn update[e](self, key: K, f: fn(Option[V]) -> V with e) -> Map[K, V] with e
 ```
 
 The map with `key` set to `f` of the value it had, if any: one hash
@@ -1464,7 +1464,7 @@ empty slot), or the map is one entry shorter when it has no other.
 #### Map.from_list
 
 ```ayu fragment
-fn from_list(pairs: List[(K, V)]) -> Map[K, V] =
+pub fn from_list(pairs: List[(K, V)]) -> Map[K, V] =
 ```
 
 The map of the pairs; a later pair's value wins over an earlier one's.
@@ -1472,7 +1472,7 @@ The map of the pairs; a later pair's value wins over an earlier one's.
 #### x.fold
 
 ```ayu fragment
-fn fold[A, e](self, init: A, f: fn(A, K, V) -> A with e) -> A with e
+pub fn fold[A, e](self, init: A, f: fn(A, K, V) -> A with e) -> A with e
 ```
 
 `f(...f(f(init, k1, v1), k2, v2)..., kn, vn)`, in key order.
@@ -1491,7 +1491,7 @@ array: `to_array()` lets go of it.
 #### x.len
 
 ```ayu fragment
-fn len(self) -> Int
+pub fn len(self) -> Int
 ```
 
 How many elements it has.
@@ -1499,7 +1499,7 @@ How many elements it has.
 #### x.is_empty
 
 ```ayu fragment
-fn is_empty(self) -> Bool
+pub fn is_empty(self) -> Bool
 ```
 
 Whether it has no elements.
@@ -1507,7 +1507,7 @@ Whether it has no elements.
 #### x.at
 
 ```ayu fragment
-fn at(self, index: Int) -> T
+pub fn at(self, index: Int) -> T
 ```
 
 The element at `index`, which must be in the slice.
@@ -1515,7 +1515,7 @@ The element at `index`, which must be in the slice.
 #### x.get
 
 ```ayu fragment
-fn get(self, i: Int) -> Option[T] =
+pub fn get(self, i: Int) -> Option[T] =
 ```
 
 The element at `i`, or `None` outside the slice.
@@ -1523,7 +1523,7 @@ The element at `i`, or `None` outside the slice.
 #### x.last
 
 ```ayu fragment
-fn last(self) -> Option[T]
+pub fn last(self) -> Option[T]
 ```
 
 The last element, or `None` for an empty slice.
@@ -1531,7 +1531,7 @@ The last element, or `None` for an empty slice.
 #### x.slice
 
 ```ayu fragment
-fn slice(self, from: Int, to: Int) -> Slice[T]
+pub fn slice(self, from: Int, to: Int) -> Slice[T]
 ```
 
 The elements from `from` up to `to` of this slice: no copy either.
@@ -1539,7 +1539,7 @@ The elements from `from` up to `to` of this slice: no copy either.
 #### x.to_array
 
 ```ayu fragment
-fn to_array(self) -> Array[T]
+pub fn to_array(self) -> Array[T]
 ```
 
 Its elements, copied into an `Array` of their own.
@@ -1547,7 +1547,7 @@ Its elements, copied into an `Array` of their own.
 #### x.map
 
 ```ayu fragment
-fn map[U, e](self, f: fn(T) -> U with e) -> Array[U] with e
+pub fn map[U, e](self, f: fn(T) -> U with e) -> Array[U] with e
 ```
 
 `f` of each element, in order, as an `Array`.
@@ -1555,7 +1555,7 @@ fn map[U, e](self, f: fn(T) -> U with e) -> Array[U] with e
 #### x.filter
 
 ```ayu fragment
-fn filter[e](self, keep: fn(T) -> Bool with e) -> Array[T] with e
+pub fn filter[e](self, keep: fn(T) -> Bool with e) -> Array[T] with e
 ```
 
 The elements for which `keep` is true, in order, as an `Array`.
@@ -1563,7 +1563,7 @@ The elements for which `keep` is true, in order, as an `Array`.
 #### x.reverse
 
 ```ayu fragment
-fn reverse(self) -> Array[T]
+pub fn reverse(self) -> Array[T]
 ```
 
 The elements in the opposite order, as an `Array`.
@@ -1571,7 +1571,7 @@ The elements in the opposite order, as an `Array`.
 #### x.fold
 
 ```ayu fragment
-fn fold[A, e](self, init: A, f: fn(A, T) -> A with e) -> A with e
+pub fn fold[A, e](self, init: A, f: fn(A, T) -> A with e) -> A with e
 ```
 
 `f` applied to `init` and each element in turn, from the first.
@@ -1579,7 +1579,7 @@ fn fold[A, e](self, init: A, f: fn(A, T) -> A with e) -> A with e
 #### x.all
 
 ```ayu fragment
-fn all[e](self, f: fn(T) -> Bool with e) -> Bool with e
+pub fn all[e](self, f: fn(T) -> Bool with e) -> Bool with e
 ```
 
 Whether `f` is true of every element (true for none).
@@ -1587,7 +1587,7 @@ Whether `f` is true of every element (true for none).
 #### x.any
 
 ```ayu fragment
-fn any[e](self, f: fn(T) -> Bool with e) -> Bool with e
+pub fn any[e](self, f: fn(T) -> Bool with e) -> Bool with e
 ```
 
 Whether `f` is true of some element.
@@ -1595,7 +1595,7 @@ Whether `f` is true of some element.
 #### x.find
 
 ```ayu fragment
-fn find[e](self, f: fn(T) -> Bool with e) -> Option[T] with e
+pub fn find[e](self, f: fn(T) -> Bool with e) -> Option[T] with e
 ```
 
 The first element for which `f` is true, if any.
@@ -1603,7 +1603,7 @@ The first element for which `f` is true, if any.
 #### x.contains
 
 ```ayu fragment
-fn contains(self, x: T) -> Bool
+pub fn contains(self, x: T) -> Bool
 ```
 
 Whether an element is `== x`.
@@ -1622,7 +1622,7 @@ key, where a `Map` is copied whole. Walks go in key order.
 #### SortedMap.new
 
 ```ayu fragment
-fn new() -> SortedMap[K, V]
+pub fn new() -> SortedMap[K, V]
 ```
 
 A map with no keys.
@@ -1630,7 +1630,7 @@ A map with no keys.
 #### x.len
 
 ```ayu fragment
-fn len(self) -> Int
+pub fn len(self) -> Int
 ```
 
 How many keys it has.
@@ -1638,7 +1638,7 @@ How many keys it has.
 #### x.is_empty
 
 ```ayu fragment
-fn is_empty(self) -> Bool
+pub fn is_empty(self) -> Bool
 ```
 
 Whether it has no keys.
@@ -1646,7 +1646,7 @@ Whether it has no keys.
 #### x.get
 
 ```ayu fragment
-fn get(self, key: K) -> Option[V]
+pub fn get(self, key: K) -> Option[V]
 ```
 
 The value for `key`, if it has one.
@@ -1654,7 +1654,7 @@ The value for `key`, if it has one.
 #### x.get_or
 
 ```ayu fragment
-fn get_or(self, key: K, default: V) -> V
+pub fn get_or(self, key: K, default: V) -> V
 ```
 
 The value for `key`, or `default` if it has none.
@@ -1662,7 +1662,7 @@ The value for `key`, or `default` if it has none.
 #### x.contains
 
 ```ayu fragment
-fn contains(self, key: K) -> Bool
+pub fn contains(self, key: K) -> Bool
 ```
 
 Whether it has a value for `key`.
@@ -1670,7 +1670,7 @@ Whether it has a value for `key`.
 #### x.insert
 
 ```ayu fragment
-fn insert(self, key: K, value: V) -> SortedMap[K, V]
+pub fn insert(self, key: K, value: V) -> SortedMap[K, V]
 ```
 
 The map with `key` set to `value`, in place of any value it had.
@@ -1678,7 +1678,7 @@ The map with `key` set to `value`, in place of any value it had.
 #### x.remove
 
 ```ayu fragment
-fn remove(self, key: K) -> SortedMap[K, V] =
+pub fn remove(self, key: K) -> SortedMap[K, V] =
 ```
 
 The map without `key`.
@@ -1686,7 +1686,7 @@ The map without `key`.
 #### x.keys
 
 ```ayu fragment
-fn keys(self) -> Array[K]
+pub fn keys(self) -> Array[K]
 ```
 
 The keys, in order.
@@ -1694,7 +1694,7 @@ The keys, in order.
 #### x.values
 
 ```ayu fragment
-fn values(self) -> Array[V]
+pub fn values(self) -> Array[V]
 ```
 
 The values, in the order of their keys.
@@ -1702,7 +1702,7 @@ The values, in the order of their keys.
 #### x.entries
 
 ```ayu fragment
-fn entries(self) -> Array[(K, V)]
+pub fn entries(self) -> Array[(K, V)]
 ```
 
 The keys with their values, in key order.
@@ -1710,7 +1710,7 @@ The keys with their values, in key order.
 #### x.update
 
 ```ayu fragment
-fn update[e](self, key: K, f: fn(Option[V]) -> V with e) -> SortedMap[K, V] with e =
+pub fn update[e](self, key: K, f: fn(Option[V]) -> V with e) -> SortedMap[K, V] with e =
 ```
 
 The map with `key` set to `f` of the value it had, if any.
@@ -1718,7 +1718,7 @@ The map with `key` set to `f` of the value it had, if any.
 #### SortedMap.from_list
 
 ```ayu fragment
-fn from_list(pairs: List[(K, V)]) -> SortedMap[K, V] =
+pub fn from_list(pairs: List[(K, V)]) -> SortedMap[K, V] =
 ```
 
 The map of the pairs; a later pair's value wins over an earlier one's.
@@ -1726,7 +1726,7 @@ The map of the pairs; a later pair's value wins over an earlier one's.
 #### x.fold
 
 ```ayu fragment
-fn fold[A, e](self, init: A, f: fn(A, K, V) -> A with e) -> A with e
+pub fn fold[A, e](self, init: A, f: fn(A, K, V) -> A with e) -> A with e
 ```
 
 `f(...f(f(init, k1, v1), k2, v2)..., kn, vn)`, in key order.
@@ -1744,7 +1744,7 @@ An integer of any size: `BigInt.from(n)`, `BigInt.parse(s)`; `+`, `-`,
 #### BigInt.from
 
 ```ayu fragment
-fn from(n: Int) -> BigInt
+pub fn from(n: Int) -> BigInt
 ```
 
 `n` as a BigInt. (The `ensures` lets `ayu check --verify` prove that
@@ -1753,7 +1753,7 @@ fn from(n: Int) -> BigInt
 #### BigInt.parse
 
 ```ayu fragment
-fn parse(s: String) -> Option[BigInt]
+pub fn parse(s: String) -> Option[BigInt]
 ```
 
 Decimal digits with an optional sign: `-123`, `+7`, `007`. Nothing else,
@@ -1762,7 +1762,7 @@ not even spaces: `None` otherwise.
 #### x.is_zero
 
 ```ayu fragment
-fn is_zero(self) -> Bool
+pub fn is_zero(self) -> Bool
 ```
 
 Whether it is 0.
@@ -1770,7 +1770,7 @@ Whether it is 0.
 #### x.sign
 
 ```ayu fragment
-fn sign(self) -> Int
+pub fn sign(self) -> Int
 ```
 
 -1, 0 or 1.
@@ -1778,7 +1778,7 @@ fn sign(self) -> Int
 #### x.abs
 
 ```ayu fragment
-fn abs(self) -> BigInt
+pub fn abs(self) -> BigInt
 ```
 
 Its absolute value.
@@ -1786,7 +1786,7 @@ Its absolute value.
 #### x.div
 
 ```ayu fragment
-fn div(self, other: BigInt where !other.is_zero()) -> BigInt
+pub fn div(self, other: BigInt where !other.is_zero()) -> BigInt
 ```
 
 The quotient, rounded toward zero, as `Int`'s `/` is. Dividing by zero
@@ -1795,7 +1795,7 @@ fails.
 #### x.rem
 
 ```ayu fragment
-fn rem(self, other: BigInt where !other.is_zero()) -> BigInt
+pub fn rem(self, other: BigInt where !other.is_zero()) -> BigInt
 ```
 
 The remainder of `div`: it has the sign of `self`, as `Int`'s `%` has.
@@ -1803,7 +1803,7 @@ The remainder of `div`: it has the sign of `self`, as `Int`'s `%` has.
 #### x.div_rem
 
 ```ayu fragment
-fn div_rem(self, other: BigInt where !other.is_zero()) -> (BigInt, BigInt)
+pub fn div_rem(self, other: BigInt where !other.is_zero()) -> (BigInt, BigInt)
 ```
 
 Both at once: `(self.div(other), self.rem(other))`.
@@ -1811,7 +1811,7 @@ Both at once: `(self.div(other), self.rem(other))`.
 #### x.div_euclid
 
 ```ayu fragment
-fn div_euclid(self, other: BigInt where !other.is_zero()) -> BigInt
+pub fn div_euclid(self, other: BigInt where !other.is_zero()) -> BigInt
 ```
 
 The quotient whose remainder is never negative: -7 by 2 is -4, and
@@ -1820,7 +1820,7 @@ The quotient whose remainder is never negative: -7 by 2 is -4, and
 #### x.rem_euclid
 
 ```ayu fragment
-fn rem_euclid(self, other: BigInt where !other.is_zero()) -> BigInt
+pub fn rem_euclid(self, other: BigInt where !other.is_zero()) -> BigInt
 ```
 
 The remainder of `div_euclid`: from 0 to `|other| - 1`.
@@ -1828,7 +1828,7 @@ The remainder of `div_euclid`: from 0 to `|other| - 1`.
 #### x.pow
 
 ```ayu fragment
-fn pow(self, e: Int where e >= 0) -> BigInt
+pub fn pow(self, e: Int where e >= 0) -> BigInt
 ```
 
 `self` to the power `e`, by squaring: `BigInt.from(2).pow(100)`.
@@ -1836,7 +1836,7 @@ fn pow(self, e: Int where e >= 0) -> BigInt
 #### x.to_int
 
 ```ayu fragment
-fn to_int(self) -> Option[Int]
+pub fn to_int(self) -> Option[Int]
 ```
 
 The value as an Int, or `None` outside Int's range.
@@ -1855,7 +1855,7 @@ unless asked to: `+`, `-` and `*` are exact, and `div`, `round` and
 #### Decimal.from
 
 ```ayu fragment
-fn from(n: Int) -> Decimal
+pub fn from(n: Int) -> Decimal
 ```
 
 `n`, with scale 0.
@@ -1863,7 +1863,7 @@ fn from(n: Int) -> Decimal
 #### Decimal.new
 
 ```ayu fragment
-fn new(coefficient: BigInt, *, scale: Int where scale >= 0) -> Decimal
+pub fn new(coefficient: BigInt, *, scale: Int where scale >= 0) -> Decimal
 ```
 
 `coefficient * 10^-scale`: `Decimal.new(BigInt.from(1230), scale: 2)` is 12.30.
@@ -1871,7 +1871,7 @@ fn new(coefficient: BigInt, *, scale: Int where scale >= 0) -> Decimal
 #### Decimal.parse
 
 ```ayu fragment
-fn parse(s: String) -> Option[Decimal]
+pub fn parse(s: String) -> Option[Decimal]
 ```
 
 Decimal text: an optional sign, digits, and a point with digits after it
@@ -1883,7 +1883,7 @@ anything else (`.5`, `5.`, ` 5`, `NaN`).
 #### x.scale
 
 ```ayu fragment
-fn scale(self) -> Int
+pub fn scale(self) -> Int
 ```
 
 The number of digits after the point.
@@ -1891,7 +1891,7 @@ The number of digits after the point.
 #### x.coefficient
 
 ```ayu fragment
-fn coefficient(self) -> BigInt
+pub fn coefficient(self) -> BigInt
 ```
 
 The value without its point: 1230 for 12.30.
@@ -1899,7 +1899,7 @@ The value without its point: 1230 for 12.30.
 #### x.is_zero
 
 ```ayu fragment
-fn is_zero(self) -> Bool
+pub fn is_zero(self) -> Bool
 ```
 
 Whether it is 0, at any scale.
@@ -1907,7 +1907,7 @@ Whether it is 0, at any scale.
 #### x.sign
 
 ```ayu fragment
-fn sign(self) -> Int
+pub fn sign(self) -> Int
 ```
 
 -1, 0 or 1.
@@ -1915,7 +1915,7 @@ fn sign(self) -> Int
 #### x.abs
 
 ```ayu fragment
-fn abs(self) -> Decimal
+pub fn abs(self) -> Decimal
 ```
 
 Its absolute value, at the same scale.
@@ -1923,7 +1923,7 @@ Its absolute value, at the same scale.
 #### x.round
 
 ```ayu fragment
-fn round(self, *, scale: Int where scale >= 0, round: Rounding) -> Decimal
+pub fn round(self, *, scale: Int where scale >= 0, round: Rounding) -> Decimal
 ```
 
 The same value with `scale` digits after the point, rounded by
@@ -1933,7 +1933,7 @@ is 2.34 for 2.345.
 #### x.rescale
 
 ```ayu fragment
-fn rescale(self, *, scale: Int where scale >= 0) -> Option[Decimal]
+pub fn rescale(self, *, scale: Int where scale >= 0) -> Option[Decimal]
 ```
 
 The same value with `scale` digits after the point, or `None` if that
@@ -1943,7 +1943,7 @@ would drop a digit that is not 0: 1.50 to scale 1 is 1.5, to scale 0 is
 #### x.normalized
 
 ```ayu fragment
-fn normalized(self) -> Decimal
+pub fn normalized(self) -> Decimal
 ```
 
 The same value with no zero at the end of its fraction: 1.500 -> 1.5,
@@ -1952,7 +1952,7 @@ The same value with no zero at the end of its fraction: 1.500 -> 1.5,
 #### x.div
 
 ```ayu fragment
-fn div(self, other: Decimal, *, scale: Int, round: Rounding) -> Decimal
+pub fn div(self, other: Decimal, *, scale: Int, round: Rounding) -> Decimal
 ```
 
 `self / other` with `scale` digits after the point, rounded by `round`:
@@ -1964,7 +1964,7 @@ so the scale and the rounding are always said. Dividing by zero fails.
 #### x.same_representation
 
 ```ayu fragment
-fn same_representation(self, other: Decimal) -> Bool =
+pub fn same_representation(self, other: Decimal) -> Bool =
 ```
 
 The same coefficient and scale, so that the two also show the same:
@@ -2002,7 +2002,7 @@ A length of time, in nanoseconds, which may be negative:
 #### Duration.ns
 
 ```ayu fragment
-fn ns(n: Int) -> Duration
+pub fn ns(n: Int) -> Duration
 ```
 
 `n` nanoseconds.
@@ -2010,7 +2010,7 @@ fn ns(n: Int) -> Duration
 #### Duration.us
 
 ```ayu fragment
-fn us(n: Int) -> Duration
+pub fn us(n: Int) -> Duration
 ```
 
 `n` microseconds.
@@ -2018,7 +2018,7 @@ fn us(n: Int) -> Duration
 #### Duration.ms
 
 ```ayu fragment
-fn ms(n: Int) -> Duration
+pub fn ms(n: Int) -> Duration
 ```
 
 `n` milliseconds.
@@ -2026,7 +2026,7 @@ fn ms(n: Int) -> Duration
 #### Duration.s
 
 ```ayu fragment
-fn s(n: Int) -> Duration
+pub fn s(n: Int) -> Duration
 ```
 
 `n` seconds.
@@ -2034,7 +2034,7 @@ fn s(n: Int) -> Duration
 #### Duration.min
 
 ```ayu fragment
-fn min(n: Int) -> Duration
+pub fn min(n: Int) -> Duration
 ```
 
 `n` minutes.
@@ -2042,7 +2042,7 @@ fn min(n: Int) -> Duration
 #### Duration.h
 
 ```ayu fragment
-fn h(n: Int) -> Duration
+pub fn h(n: Int) -> Duration
 ```
 
 `n` hours.
@@ -2050,7 +2050,7 @@ fn h(n: Int) -> Duration
 #### Duration.zero
 
 ```ayu fragment
-fn zero() -> Duration
+pub fn zero() -> Duration
 ```
 
 No time at all.
@@ -2058,7 +2058,7 @@ No time at all.
 #### x.as_ns
 
 ```ayu fragment
-fn as_ns(self) -> Int
+pub fn as_ns(self) -> Int
 ```
 
 How many whole units, rounded toward zero.
@@ -2066,7 +2066,7 @@ How many whole units, rounded toward zero.
 #### x.as_us
 
 ```ayu fragment
-fn as_us(self) -> Int
+pub fn as_us(self) -> Int
 ```
 
 How many whole microseconds, rounded toward zero.
@@ -2074,7 +2074,7 @@ How many whole microseconds, rounded toward zero.
 #### x.as_ms
 
 ```ayu fragment
-fn as_ms(self) -> Int
+pub fn as_ms(self) -> Int
 ```
 
 How many whole milliseconds, rounded toward zero.
@@ -2082,7 +2082,7 @@ How many whole milliseconds, rounded toward zero.
 #### x.as_s
 
 ```ayu fragment
-fn as_s(self) -> Int
+pub fn as_s(self) -> Int
 ```
 
 How many whole seconds, rounded toward zero.
@@ -2090,7 +2090,7 @@ How many whole seconds, rounded toward zero.
 #### x.as_s_float
 
 ```ayu fragment
-fn as_s_float(self) -> Float
+pub fn as_s_float(self) -> Float
 ```
 
 How many seconds, with the fraction.
@@ -2098,7 +2098,7 @@ How many seconds, with the fraction.
 #### x.times
 
 ```ayu fragment
-fn times(self, n: Int) -> Duration
+pub fn times(self, n: Int) -> Duration
 ```
 
 `n` times as long.
@@ -2106,7 +2106,7 @@ fn times(self, n: Int) -> Duration
 #### x.div
 
 ```ayu fragment
-fn div(self, n: Int where n != 0) -> Duration
+pub fn div(self, n: Int where n != 0) -> Duration
 ```
 
 A `n`th as long, rounded toward zero.
@@ -2114,7 +2114,7 @@ A `n`th as long, rounded toward zero.
 #### x.abs
 
 ```ayu fragment
-fn abs(self) -> Duration
+pub fn abs(self) -> Duration
 ```
 
 As long, but not negative.
@@ -2122,7 +2122,7 @@ As long, but not negative.
 #### x.truncate
 
 ```ayu fragment
-fn truncate(self, m: Duration) -> Duration =
+pub fn truncate(self, m: Duration) -> Duration =
 ```
 
 Rounded toward zero, or to the nearest (halves away from zero), to a
@@ -2131,7 +2131,7 @@ multiple of `m`; as it is when `m` is not positive.
 #### x.round
 
 ```ayu fragment
-fn round(self, m: Duration) -> Duration
+pub fn round(self, m: Duration) -> Duration
 ```
 
 Rounded to the nearest multiple of `m` (halves away from zero); as it
@@ -2140,7 +2140,7 @@ is when `m` is not positive.
 #### Duration.parse
 
 ```ayu fragment
-fn parse(text: String) -> Result[Duration, String]
+pub fn parse(text: String) -> Result[Duration, String]
 ```
 
 As Go's `time.ParseDuration` reads one: `300ms`, `-1.5h`, `2h45m`, a
@@ -2160,7 +2160,7 @@ A reading of the monotonic clock, to measure how long something took:
 #### Instant.now
 
 ```ayu fragment
-fn now() -> Instant with Clock
+pub fn now() -> Instant with Clock
 ```
 
 The monotonic clock now.
@@ -2168,7 +2168,7 @@ The monotonic clock now.
 #### x.since
 
 ```ayu fragment
-fn since(self, earlier: Instant) -> Duration
+pub fn since(self, earlier: Instant) -> Duration
 ```
 
 How long after `earlier` it is.
@@ -2176,7 +2176,7 @@ How long after `earlier` it is.
 #### x.elapsed
 
 ```ayu fragment
-fn elapsed(self) -> Duration with Clock
+pub fn elapsed(self) -> Duration with Clock
 ```
 
 How long ago it was.
@@ -2184,7 +2184,7 @@ How long ago it was.
 #### x.add
 
 ```ayu fragment
-fn add(self, d: Duration) -> Instant
+pub fn add(self, d: Duration) -> Instant
 ```
 
 `d` later.
@@ -2192,7 +2192,7 @@ fn add(self, d: Duration) -> Instant
 #### x.sub
 
 ```ayu fragment
-fn sub(self, d: Duration) -> Instant
+pub fn sub(self, d: Duration) -> Instant
 ```
 
 `d` earlier.
@@ -2211,7 +2211,7 @@ are a `Zoned`'s.
 #### Time.now
 
 ```ayu fragment
-fn now() -> Time with Clock
+pub fn now() -> Time with Clock
 ```
 
 The wall clock now.
@@ -2219,7 +2219,7 @@ The wall clock now.
 #### Time.now_unique
 
 ```ayu fragment
-fn now_unique() -> Time with Clock
+pub fn now_unique() -> Time with Clock
 ```
 
 The time, but after every Time this gave before in the process, from
@@ -2230,7 +2230,7 @@ made, such as a UUID v7; not for timing.
 #### Time.unix
 
 ```ayu fragment
-fn unix(s: Int where s >= -9223372036 && s <= 9223372035) -> Time
+pub fn unix(s: Int where s >= -9223372036 && s <= 9223372035) -> Time
 ```
 
 A Time is from 1677-09-21 to 2262-04-11.
@@ -2238,7 +2238,7 @@ A Time is from 1677-09-21 to 2262-04-11.
 #### Time.unix_ms
 
 ```ayu fragment
-fn unix_ms(ms: Int where ms >= -9223372036854 && ms <= 9223372036854) -> Time
+pub fn unix_ms(ms: Int where ms >= -9223372036854 && ms <= 9223372036854) -> Time
 ```
 
 The moment `ms` milliseconds after 1970-01-01T00:00:00Z.
@@ -2246,7 +2246,7 @@ The moment `ms` milliseconds after 1970-01-01T00:00:00Z.
 #### Time.unix_ns
 
 ```ayu fragment
-fn unix_ns(ns: Int) -> Time
+pub fn unix_ns(ns: Int) -> Time
 ```
 
 The moment `ns` nanoseconds after 1970-01-01T00:00:00Z.
@@ -2254,7 +2254,7 @@ The moment `ns` nanoseconds after 1970-01-01T00:00:00Z.
 #### x.as_unix
 
 ```ayu fragment
-fn as_unix(self) -> Int
+pub fn as_unix(self) -> Int
 ```
 
 Seconds since 1970-01-01T00:00:00Z, rounded down.
@@ -2262,7 +2262,7 @@ Seconds since 1970-01-01T00:00:00Z, rounded down.
 #### x.as_unix_ms
 
 ```ayu fragment
-fn as_unix_ms(self) -> Int
+pub fn as_unix_ms(self) -> Int
 ```
 
 Milliseconds since 1970-01-01T00:00:00Z, rounded down.
@@ -2270,7 +2270,7 @@ Milliseconds since 1970-01-01T00:00:00Z, rounded down.
 #### x.as_unix_ns
 
 ```ayu fragment
-fn as_unix_ns(self) -> Int
+pub fn as_unix_ns(self) -> Int
 ```
 
 Nanoseconds since 1970-01-01T00:00:00Z.
@@ -2278,7 +2278,7 @@ Nanoseconds since 1970-01-01T00:00:00Z.
 #### x.since
 
 ```ayu fragment
-fn since(self, earlier: Time) -> Duration
+pub fn since(self, earlier: Time) -> Duration
 ```
 
 How long after `earlier` it is (negative when it is before).
@@ -2286,7 +2286,7 @@ How long after `earlier` it is (negative when it is before).
 #### x.add
 
 ```ayu fragment
-fn add(self, d: Duration) -> Time
+pub fn add(self, d: Duration) -> Time
 ```
 
 `d` later.
@@ -2294,7 +2294,7 @@ fn add(self, d: Duration) -> Time
 #### x.sub
 
 ```ayu fragment
-fn sub(self, d: Duration) -> Time
+pub fn sub(self, d: Duration) -> Time
 ```
 
 `d` earlier.
@@ -2302,7 +2302,7 @@ fn sub(self, d: Duration) -> Time
 #### x.to_rfc3339
 
 ```ayu fragment
-fn to_rfc3339(self) -> String
+pub fn to_rfc3339(self) -> String
 ```
 
 RFC 3339 in UTC, with as many digits of the second as it needs:
@@ -2311,7 +2311,7 @@ RFC 3339 in UTC, with as many digits of the second as it needs:
 #### Time.parse_rfc3339
 
 ```ayu fragment
-fn parse_rfc3339(text: String) -> Result[Time, String]
+pub fn parse_rfc3339(text: String) -> Result[Time, String]
 ```
 
 An RFC 3339 time: `2026-01-01T09:00:00+09:00`, `2026-01-01T00:00:00.25Z`.
@@ -2319,7 +2319,7 @@ An RFC 3339 time: `2026-01-01T09:00:00+09:00`, `2026-01-01T00:00:00.25Z`.
 #### Time.date
 
 ```ayu fragment
-fn date(year: Int where year >= 1678 && year <= 2261, month: Int, day: Int) -> Time
+pub fn date(year: Int where year >= 1678 && year <= 2261, month: Int, day: Int) -> Time
 ```
 
 Midnight UTC at the start of a day of the Gregorian calendar. A day that
@@ -2329,7 +2329,7 @@ becoming another, as Go's `time.Date` would make it March 2.
 #### x.year
 
 ```ayu fragment
-fn year(self) -> Int
+pub fn year(self) -> Int
 ```
 
 The parts of the time in UTC: `t.year()`, `t.month()` (1 to 12),
@@ -2339,7 +2339,7 @@ The parts of the time in UTC: `t.year()`, `t.month()` (1 to 12),
 #### x.month
 
 ```ayu fragment
-fn month(self) -> Int
+pub fn month(self) -> Int
 ```
 
 The month in UTC, 1 to 12.
@@ -2347,7 +2347,7 @@ The month in UTC, 1 to 12.
 #### x.day
 
 ```ayu fragment
-fn day(self) -> Int
+pub fn day(self) -> Int
 ```
 
 The day of the month in UTC, 1 to 31.
@@ -2355,7 +2355,7 @@ The day of the month in UTC, 1 to 31.
 #### x.hour
 
 ```ayu fragment
-fn hour(self) -> Int
+pub fn hour(self) -> Int
 ```
 
 The hour in UTC, 0 to 23.
@@ -2363,7 +2363,7 @@ The hour in UTC, 0 to 23.
 #### x.minute
 
 ```ayu fragment
-fn minute(self) -> Int
+pub fn minute(self) -> Int
 ```
 
 The minute, 0 to 59.
@@ -2371,7 +2371,7 @@ The minute, 0 to 59.
 #### x.second
 
 ```ayu fragment
-fn second(self) -> Int
+pub fn second(self) -> Int
 ```
 
 The second, 0 to 59.
@@ -2379,7 +2379,7 @@ The second, 0 to 59.
 #### x.nanosecond
 
 ```ayu fragment
-fn nanosecond(self) -> Int
+pub fn nanosecond(self) -> Int
 ```
 
 The nanoseconds past the second.
@@ -2387,7 +2387,7 @@ The nanoseconds past the second.
 #### x.year_day
 
 ```ayu fragment
-fn year_day(self) -> Int
+pub fn year_day(self) -> Int
 ```
 
 The day of the year in UTC, 1 to 366.
@@ -2395,7 +2395,7 @@ The day of the year in UTC, 1 to 366.
 #### x.weekday
 
 ```ayu fragment
-fn weekday(self) -> Weekday
+pub fn weekday(self) -> Weekday
 ```
 
 1970-01-01 was a Thursday.
@@ -2403,7 +2403,7 @@ fn weekday(self) -> Weekday
 #### x.add_months
 
 ```ayu fragment
-fn add_months(self, n: Int) -> Time
+pub fn add_months(self, n: Int) -> Time
 ```
 
 The same time of day, `n` months on (or back). A day the month does not
@@ -2413,7 +2413,7 @@ PostgreSQL, Temporal and java.time have it.
 #### x.add_years
 
 ```ayu fragment
-fn add_years(self, n: Int) -> Time
+pub fn add_years(self, n: Int) -> Time
 ```
 
 `n` years on in UTC (`add_months(n * 12)`).
@@ -2421,7 +2421,7 @@ fn add_years(self, n: Int) -> Time
 #### x.truncate
 
 ```ayu fragment
-fn truncate(self, d: Duration) -> Time =
+pub fn truncate(self, d: Duration) -> Time =
 ```
 
 Rounded down, or to the nearest (halves up), to a multiple of `d` since
@@ -2431,7 +2431,7 @@ day. As it is when `d` is not positive.
 #### x.round
 
 ```ayu fragment
-fn round(self, d: Duration) -> Time
+pub fn round(self, d: Duration) -> Time
 ```
 
 Rounded to the nearest multiple of `d` since 1970-01-01T00:00:00Z
@@ -2440,7 +2440,7 @@ Rounded to the nearest multiple of `d` since 1970-01-01T00:00:00Z
 #### x.utc_date
 
 ```ayu fragment
-fn utc_date(self) -> Date
+pub fn utc_date(self) -> Date
 ```
 
 The day it is in UTC.
@@ -2448,7 +2448,7 @@ The day it is in UTC.
 #### x.utc_date_time
 
 ```ayu fragment
-fn utc_date_time(self) -> DateTime
+pub fn utc_date_time(self) -> DateTime
 ```
 
 What a clock in UTC reads.
@@ -2466,7 +2466,7 @@ sort by `iso_number()`.
 #### x.iso_number
 
 ```ayu fragment
-fn iso_number(self) -> Int
+pub fn iso_number(self) -> Int
 ```
 
 Monday is 1 and Sunday 7, as ISO 8601, java.time and PostgreSQL's
@@ -2492,7 +2492,7 @@ A day of the calendar, in no zone: `Date.of(2026, 12, 13)`, years 1 to
 #### Date.of
 
 ```ayu fragment
-fn of(year: Int where year >= 1 && year <= 9999, month: Int, day: Int) -> Date
+pub fn of(year: Int where year >= 1 && year <= 9999, month: Int, day: Int) -> Date
 ```
 
 A day that does not exist (`Date.of(2026, 2, 30)`) fails the contract
@@ -2501,7 +2501,7 @@ rather than becoming another, as `Time.date` does.
 #### Date.parse
 
 ```ayu fragment
-fn parse(text: String) -> Result[Date, String]
+pub fn parse(text: String) -> Result[Date, String]
 ```
 
 `2026-12-31`: four digits of the year, two of the month and the day.
@@ -2509,7 +2509,7 @@ fn parse(text: String) -> Result[Date, String]
 #### x.year
 
 ```ayu fragment
-fn year(self) -> Int
+pub fn year(self) -> Int
 ```
 
 The year.
@@ -2517,7 +2517,7 @@ The year.
 #### x.month
 
 ```ayu fragment
-fn month(self) -> Int
+pub fn month(self) -> Int
 ```
 
 The month, 1 to 12.
@@ -2525,7 +2525,7 @@ The month, 1 to 12.
 #### x.day
 
 ```ayu fragment
-fn day(self) -> Int
+pub fn day(self) -> Int
 ```
 
 The day of the month, 1 to 31.
@@ -2533,7 +2533,7 @@ The day of the month, 1 to 31.
 #### x.year_day
 
 ```ayu fragment
-fn year_day(self) -> Int
+pub fn year_day(self) -> Int
 ```
 
 1 to 366.
@@ -2541,7 +2541,7 @@ fn year_day(self) -> Int
 #### x.weekday
 
 ```ayu fragment
-fn weekday(self) -> Weekday
+pub fn weekday(self) -> Weekday
 ```
 
 The day of the week.
@@ -2549,7 +2549,7 @@ The day of the week.
 #### x.add_days
 
 ```ayu fragment
-fn add_days(self, n: Int) -> Date
+pub fn add_days(self, n: Int) -> Date
 ```
 
 `n` days on (or back), within years 1 to 9999.
@@ -2557,7 +2557,7 @@ fn add_days(self, n: Int) -> Date
 #### x.add_months
 
 ```ayu fragment
-fn add_months(self, n: Int) -> Date
+pub fn add_months(self, n: Int) -> Date
 ```
 
 A day the month does not have becomes its last: 2026-01-31 plus a month
@@ -2566,7 +2566,7 @@ is 2026-02-28, as `Time.add_months` has it.
 #### x.add_years
 
 ```ayu fragment
-fn add_years(self, n: Int) -> Date
+pub fn add_years(self, n: Int) -> Date
 ```
 
 `n` years on (`add_months(n * 12)`): February 29 in a year without one
@@ -2575,7 +2575,7 @@ becomes the 28th.
 #### x.days_until
 
 ```ayu fragment
-fn days_until(self, other: Date) -> Int
+pub fn days_until(self, other: Date) -> Int
 ```
 
 How many days on `other` is: negative when it is before.
@@ -2583,7 +2583,7 @@ How many days on `other` is: negative when it is before.
 #### x.at
 
 ```ayu fragment
-fn at(self, hour: Int, minute: Int) -> DateTime
+pub fn at(self, hour: Int, minute: Int) -> DateTime
 ```
 
 The time of day on this date: `d.at(9, 30)`.
@@ -2591,7 +2591,7 @@ The time of day on this date: `d.at(9, 30)`.
 #### x.start_utc
 
 ```ayu fragment
-fn start_utc(self) -> Time
+pub fn start_utc(self) -> Time
 ```
 
 Midnight UTC at its start.
@@ -2609,7 +2609,7 @@ it is (`zone.time_of(dt)`).
 #### DateTime.parse
 
 ```ayu fragment
-fn parse(text: String) -> Result[DateTime, String]
+pub fn parse(text: String) -> Result[DateTime, String]
 ```
 
 `2026-12-31T09:00:00`, with any digits of the second. An offset or a
@@ -2618,7 +2618,7 @@ fn parse(text: String) -> Result[DateTime, String]
 #### x.date
 
 ```ayu fragment
-fn date(self) -> Date
+pub fn date(self) -> Date
 ```
 
 Its date.
@@ -2626,7 +2626,7 @@ Its date.
 #### x.year
 
 ```ayu fragment
-fn year(self) -> Int
+pub fn year(self) -> Int
 ```
 
 The year.
@@ -2634,7 +2634,7 @@ The year.
 #### x.month
 
 ```ayu fragment
-fn month(self) -> Int
+pub fn month(self) -> Int
 ```
 
 The month, 1 to 12.
@@ -2642,7 +2642,7 @@ The month, 1 to 12.
 #### x.day
 
 ```ayu fragment
-fn day(self) -> Int
+pub fn day(self) -> Int
 ```
 
 The day of the month, 1 to 31.
@@ -2650,7 +2650,7 @@ The day of the month, 1 to 31.
 #### x.hour
 
 ```ayu fragment
-fn hour(self) -> Int
+pub fn hour(self) -> Int
 ```
 
 The hour, 0 to 23.
@@ -2658,7 +2658,7 @@ The hour, 0 to 23.
 #### x.minute
 
 ```ayu fragment
-fn minute(self) -> Int
+pub fn minute(self) -> Int
 ```
 
 The minute, 0 to 59.
@@ -2666,7 +2666,7 @@ The minute, 0 to 59.
 #### x.second
 
 ```ayu fragment
-fn second(self) -> Int
+pub fn second(self) -> Int
 ```
 
 The second, 0 to 59.
@@ -2674,7 +2674,7 @@ The second, 0 to 59.
 #### x.nanosecond
 
 ```ayu fragment
-fn nanosecond(self) -> Int
+pub fn nanosecond(self) -> Int
 ```
 
 The nanoseconds past the second.
@@ -2682,7 +2682,7 @@ The nanoseconds past the second.
 #### x.weekday
 
 ```ayu fragment
-fn weekday(self) -> Weekday
+pub fn weekday(self) -> Weekday
 ```
 
 The day of the week.
@@ -2690,7 +2690,7 @@ The day of the week.
 #### x.add
 
 ```ayu fragment
-fn add(self, d: Duration) -> DateTime
+pub fn add(self, d: Duration) -> DateTime
 ```
 
 On the wall clock, in no zone: a day is always 24 hours.
@@ -2698,7 +2698,7 @@ On the wall clock, in no zone: a day is always 24 hours.
 #### x.sub
 
 ```ayu fragment
-fn sub(self, d: Duration) -> DateTime
+pub fn sub(self, d: Duration) -> DateTime
 ```
 
 `d` earlier on the wall clock, in no zone: a day is always 24 hours.
@@ -2706,7 +2706,7 @@ fn sub(self, d: Duration) -> DateTime
 #### x.since
 
 ```ayu fragment
-fn since(self, earlier: DateTime) -> Duration
+pub fn since(self, earlier: DateTime) -> Duration
 ```
 
 How long after `earlier` it is on the wall clock.
@@ -2714,7 +2714,7 @@ How long after `earlier` it is on the wall clock.
 #### x.add_months
 
 ```ayu fragment
-fn add_months(self, n: Int) -> DateTime
+pub fn add_months(self, n: Int) -> DateTime
 ```
 
 The time of day kept; a day the month does not have becomes its last.
@@ -2722,7 +2722,7 @@ The time of day kept; a day the month does not have becomes its last.
 #### x.add_years
 
 ```ayu fragment
-fn add_years(self, n: Int) -> DateTime
+pub fn add_years(self, n: Int) -> DateTime
 ```
 
 `n` years on (`add_months(n * 12)`).
@@ -2730,7 +2730,7 @@ fn add_years(self, n: Int) -> DateTime
 #### x.in_utc
 
 ```ayu fragment
-fn in_utc(self) -> Time
+pub fn in_utc(self) -> Time
 ```
 
 The moment a clock in UTC reads this.
@@ -2749,7 +2749,7 @@ every machine and in a replay.
 #### Zone.named
 
 ```ayu fragment
-fn named(name: String) -> Zone
+pub fn named(name: String) -> Zone
 ```
 
 The zone the database has under `name`, which must be written as a
@@ -2759,7 +2759,7 @@ literal (the compiler checks it, and carries that zone alone):
 #### Zone.find
 
 ```ayu fragment
-fn find(name: String) -> Option[Zone] =
+pub fn find(name: String) -> Option[Zone] =
 ```
 
 The zone named `name` when the program runs: an IANA name
@@ -2769,7 +2769,7 @@ calls it carries every zone, about 100 kB.
 #### Zone.utc
 
 ```ayu fragment
-fn utc() -> Zone
+pub fn utc() -> Zone
 ```
 
 UTC: an offset of 0 all year.
@@ -2777,7 +2777,7 @@ UTC: an offset of 0 all year.
 #### Zone.local
 
 ```ayu fragment
-fn local() -> Result[Zone, String] with Env, Fs
+pub fn local() -> Result[Zone, String] with Env, Fs
 ```
 
 The host's zone: the environment variable `TZ` (`Asia/Tokyo`,
@@ -2791,7 +2791,7 @@ carries every zone (`Zone.find`).
 #### Zone.offset
 
 ```ayu fragment
-fn offset(d: Duration) -> Zone
+pub fn offset(d: Duration) -> Zone
 ```
 
 One offset all year: `Zone.offset(Duration.h(9))`, named `+09:00`.
@@ -2799,7 +2799,7 @@ One offset all year: `Zone.offset(Duration.h(9))`, named `+09:00`.
 #### x.name
 
 ```ayu fragment
-fn name(self) -> String
+pub fn name(self) -> String
 ```
 
 `Asia/Tokyo`, `UTC` or `+09:00`.
@@ -2807,7 +2807,7 @@ fn name(self) -> String
 #### x.offset_at
 
 ```ayu fragment
-fn offset_at(self, t: Time) -> Duration
+pub fn offset_at(self, t: Time) -> Duration
 ```
 
 How far its clocks are ahead of UTC at `t`.
@@ -2815,7 +2815,7 @@ How far its clocks are ahead of UTC at `t`.
 #### x.at
 
 ```ayu fragment
-fn at(self, t: Time) -> Zoned
+pub fn at(self, t: Time) -> Zoned
 ```
 
 `t` on its clocks.
@@ -2823,7 +2823,7 @@ fn at(self, t: Time) -> Zoned
 #### x.time_of
 
 ```ayu fragment
-fn time_of(self, dt: DateTime) -> Time
+pub fn time_of(self, dt: DateTime) -> Time
 ```
 
 The moment its clocks read `dt`. A reading the clocks skip (02:30 when
@@ -2835,7 +2835,7 @@ back from 02:00 to 01:00) is the earlier. As Temporal's "compatible";
 #### x.resolve
 
 ```ayu fragment
-fn resolve(self, dt: DateTime) -> Local
+pub fn resolve(self, dt: DateTime) -> Local
 ```
 
 Whether its clocks read `dt` once, never or twice.
@@ -2843,7 +2843,7 @@ Whether its clocks read `dt` once, never or twice.
 #### x.start_of
 
 ```ayu fragment
-fn start_of(self, d: Date) -> Time
+pub fn start_of(self, d: Date) -> Time
 ```
 
 The first moment of `d` there: midnight, or the end of a change that
@@ -2874,7 +2874,7 @@ one of them: sort by `time()`.
 #### x.time
 
 ```ayu fragment
-fn time(self) -> Time
+pub fn time(self) -> Time
 ```
 
 The moment.
@@ -2882,7 +2882,7 @@ The moment.
 #### x.zone
 
 ```ayu fragment
-fn zone(self) -> Zone
+pub fn zone(self) -> Zone
 ```
 
 Its zone.
@@ -2890,7 +2890,7 @@ Its zone.
 #### x.offset
 
 ```ayu fragment
-fn offset(self) -> Duration
+pub fn offset(self) -> Duration
 ```
 
 The zone's offset from UTC at that moment.
@@ -2898,7 +2898,7 @@ The zone's offset from UTC at that moment.
 #### x.date_time
 
 ```ayu fragment
-fn date_time(self) -> DateTime
+pub fn date_time(self) -> DateTime
 ```
 
 What its clocks read.
@@ -2906,7 +2906,7 @@ What its clocks read.
 #### x.date
 
 ```ayu fragment
-fn date(self) -> Date
+pub fn date(self) -> Date
 ```
 
 The date its clocks show.
@@ -2914,7 +2914,7 @@ The date its clocks show.
 #### x.year
 
 ```ayu fragment
-fn year(self) -> Int
+pub fn year(self) -> Int
 ```
 
 The year its clocks show.
@@ -2922,7 +2922,7 @@ The year its clocks show.
 #### x.month
 
 ```ayu fragment
-fn month(self) -> Int
+pub fn month(self) -> Int
 ```
 
 The month its clocks show, 1 to 12.
@@ -2930,7 +2930,7 @@ The month its clocks show, 1 to 12.
 #### x.day
 
 ```ayu fragment
-fn day(self) -> Int
+pub fn day(self) -> Int
 ```
 
 The day of the month its clocks show, 1 to 31.
@@ -2938,7 +2938,7 @@ The day of the month its clocks show, 1 to 31.
 #### x.hour
 
 ```ayu fragment
-fn hour(self) -> Int
+pub fn hour(self) -> Int
 ```
 
 The hour its clocks show, 0 to 23.
@@ -2946,7 +2946,7 @@ The hour its clocks show, 0 to 23.
 #### x.minute
 
 ```ayu fragment
-fn minute(self) -> Int
+pub fn minute(self) -> Int
 ```
 
 The minute its clocks show, 0 to 59.
@@ -2954,7 +2954,7 @@ The minute its clocks show, 0 to 59.
 #### x.second
 
 ```ayu fragment
-fn second(self) -> Int
+pub fn second(self) -> Int
 ```
 
 The second its clocks show, 0 to 59.
@@ -2962,7 +2962,7 @@ The second its clocks show, 0 to 59.
 #### x.nanosecond
 
 ```ayu fragment
-fn nanosecond(self) -> Int
+pub fn nanosecond(self) -> Int
 ```
 
 The nanoseconds past the second.
@@ -2970,7 +2970,7 @@ The nanoseconds past the second.
 #### x.weekday
 
 ```ayu fragment
-fn weekday(self) -> Weekday
+pub fn weekday(self) -> Weekday
 ```
 
 The day of the week its clocks show.
@@ -2978,7 +2978,7 @@ The day of the week its clocks show.
 #### x.add
 
 ```ayu fragment
-fn add(self, d: Duration) -> Zoned
+pub fn add(self, d: Duration) -> Zoned
 ```
 
 A length of time later: the clocks may say more or less.
@@ -2986,7 +2986,7 @@ A length of time later: the clocks may say more or less.
 #### x.add_days
 
 ```ayu fragment
-fn add_days(self, n: Int) -> Zoned
+pub fn add_days(self, n: Int) -> Zoned
 ```
 
 The same reading of the clocks `n` days (months) on, read as
@@ -2995,7 +2995,7 @@ The same reading of the clocks `n` days (months) on, read as
 #### x.add_months
 
 ```ayu fragment
-fn add_months(self, n: Int) -> Zoned
+pub fn add_months(self, n: Int) -> Zoned
 ```
 
 `n` months on by its clocks, the time of day kept: a day the month does
@@ -3005,7 +3005,7 @@ read as the zone reads it (`time_of`).
 #### Zoned.parse
 
 ```ayu fragment
-fn parse(text: String) -> Result[Zoned, String]
+pub fn parse(text: String) -> Result[Zoned, String]
 ```
 
 RFC 9557: `2026-12-11T18:00:00+09:00[Asia/Tokyo]`. An offset that

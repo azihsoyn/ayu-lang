@@ -18,12 +18,12 @@ pub opaque newtype Date = Int derives Eq, Ord, Hash
 impl Date {
   /// A day that does not exist (`Date.of(2026, 2, 30)`) fails the contract
   /// rather than becoming another, as `Time.date` does.
-  fn of(year: Int where year >= 1 && year <= 9999, month: Int, day: Int) -> Date
+  pub fn of(year: Int where year >= 1 && year <= 9999, month: Int, day: Int) -> Date
     requires month >= 1 && month <= 12 && day >= 1 && day <= time_days_in_month(year, month)
     = Date(time_days_from_civil(year, month, day))
 
   /// `2026-12-31`: four digits of the year, two of the month and the day.
-  fn parse(text: String) -> Result[Date, String] {
+  pub fn parse(text: String) -> Result[Date, String] {
     if text.len() != 10 || text.byte_at(4) != 45 || text.byte_at(7) != 45 {
       return Err("not a date (such as \"2026-12-31\"): \"${text}\"")
     }
@@ -40,32 +40,32 @@ impl Date {
   }
 
   /// The year.
-  fn year(self) -> Int {
+  pub fn year(self) -> Int {
     let (y, _, _) = time_civil_from_days(self.0)
     y
   }
   /// The month, 1 to 12.
-  fn month(self) -> Int {
+  pub fn month(self) -> Int {
     let (_, m, _) = time_civil_from_days(self.0)
     m
   }
   /// The day of the month, 1 to 31.
-  fn day(self) -> Int {
+  pub fn day(self) -> Int {
     let (_, _, d) = time_civil_from_days(self.0)
     d
   }
   /// 1 to 366.
-  fn year_day(self) -> Int = self.0 - time_days_from_civil(self.year(), 1, 1) + 1
+  pub fn year_day(self) -> Int = self.0 - time_days_from_civil(self.year(), 1, 1) + 1
   /// The day of the week.
-  fn weekday(self) -> Weekday = date_weekday(self.0)
+  pub fn weekday(self) -> Weekday = date_weekday(self.0)
 
   /// `n` days on (or back), within years 1 to 9999.
-  fn add_days(self, n: Int) -> Date
+  pub fn add_days(self, n: Int) -> Date
     requires self.0 + n >= -719162 && self.0 + n <= 2932896
     = Date(self.0 + n)
   /// A day the month does not have becomes its last: 2026-01-31 plus a month
   /// is 2026-02-28, as `Time.add_months` has it.
-  fn add_months(self, n: Int) -> Date {
+  pub fn add_months(self, n: Int) -> Date {
     let (y, m, d) = time_civil_from_days(self.0)
     let total = y * 12 + (m - 1) + n
     let year = time_floor_div(total, 12)
@@ -75,26 +75,26 @@ impl Date {
   }
   /// `n` years on (`add_months(n * 12)`): February 29 in a year without one
   /// becomes the 28th.
-  fn add_years(self, n: Int) -> Date = self.add_months(n * 12)
+  pub fn add_years(self, n: Int) -> Date = self.add_months(n * 12)
   /// How many days on `other` is: negative when it is before.
-  fn days_until(self, other: Date) -> Int = other.0 - self.0
+  pub fn days_until(self, other: Date) -> Int = other.0 - self.0
 
   /// The time of day on this date: `d.at(9, 30)`.
-  fn at(self, hour: Int, minute: Int) -> DateTime
+  pub fn at(self, hour: Int, minute: Int) -> DateTime
     requires hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59
     requires self.0 >= -106751 && self.0 <= 106750
     = DateTime(self.0 * 86400000000000 + (hour * 60 + minute) * 60000000000)
   /// Midnight UTC at its start.
-  fn start_utc(self) -> Time
+  pub fn start_utc(self) -> Time
     requires self.0 >= -106751 && self.0 <= 106750
     = Time(self.0 * 86400000000000)
 }
 
 impl Time {
   /// The day it is in UTC.
-  fn utc_date(self) -> Date = Date(time_days(self))
+  pub fn utc_date(self) -> Date = Date(time_days(self))
   /// What a clock in UTC reads.
-  fn utc_date_time(self) -> DateTime = DateTime(self.0)
+  pub fn utc_date_time(self) -> DateTime = DateTime(self.0)
 }
 
 impl Show for Date {
@@ -123,7 +123,7 @@ pub opaque newtype DateTime = Int derives Eq, Ord, Hash
 impl DateTime {
   /// `2026-12-31T09:00:00`, with any digits of the second. An offset or a
   /// `Z` is refused: with one, it is a `Time` (`Time.parse_rfc3339`).
-  fn parse(text: String) -> Result[DateTime, String] {
+  pub fn parse(text: String) -> Result[DateTime, String] {
     let n = text.len()
     let bad = Err("not a date and time (such as \"2026-12-31T09:00:00\"): \"${text}\"")
     if n < 19 || text.byte_at(10) != 84 || text.byte_at(13) != 58 || text.byte_at(16) != 58 {
@@ -168,39 +168,39 @@ impl DateTime {
   }
 
   /// Its date.
-  fn date(self) -> Date = Date(time_floor_div(self.0, 86400000000000))
+  pub fn date(self) -> Date = Date(time_floor_div(self.0, 86400000000000))
   /// The year.
-  fn year(self) -> Int = self.date().year()
+  pub fn year(self) -> Int = self.date().year()
   /// The month, 1 to 12.
-  fn month(self) -> Int = self.date().month()
+  pub fn month(self) -> Int = self.date().month()
   /// The day of the month, 1 to 31.
-  fn day(self) -> Int = self.date().day()
+  pub fn day(self) -> Int = self.date().day()
   /// The hour, 0 to 23.
-  fn hour(self) -> Int = time_floor_mod(self.0, 86400000000000) / 3600000000000
+  pub fn hour(self) -> Int = time_floor_mod(self.0, 86400000000000) / 3600000000000
   /// The minute, 0 to 59.
-  fn minute(self) -> Int = time_floor_mod(self.0, 86400000000000) / 60000000000 % 60
+  pub fn minute(self) -> Int = time_floor_mod(self.0, 86400000000000) / 60000000000 % 60
   /// The second, 0 to 59.
-  fn second(self) -> Int = time_floor_mod(self.0, 86400000000000) / 1000000000 % 60
+  pub fn second(self) -> Int = time_floor_mod(self.0, 86400000000000) / 1000000000 % 60
   /// The nanoseconds past the second.
-  fn nanosecond(self) -> Int = time_floor_mod(self.0, 86400000000000) % 1000000000
+  pub fn nanosecond(self) -> Int = time_floor_mod(self.0, 86400000000000) % 1000000000
   /// The day of the week.
-  fn weekday(self) -> Weekday = self.date().weekday()
+  pub fn weekday(self) -> Weekday = self.date().weekday()
 
   /// On the wall clock, in no zone: a day is always 24 hours.
-  fn add(self, d: Duration) -> DateTime = DateTime(self.0 + d.0)
+  pub fn add(self, d: Duration) -> DateTime = DateTime(self.0 + d.0)
   /// `d` earlier on the wall clock, in no zone: a day is always 24 hours.
-  fn sub(self, d: Duration) -> DateTime = DateTime(self.0 - d.0)
+  pub fn sub(self, d: Duration) -> DateTime = DateTime(self.0 - d.0)
   /// How long after `earlier` it is on the wall clock.
-  fn since(self, earlier: DateTime) -> Duration = Duration(self.0 - earlier.0)
+  pub fn since(self, earlier: DateTime) -> Duration = Duration(self.0 - earlier.0)
   /// The time of day kept; a day the month does not have becomes its last.
-  fn add_months(self, n: Int) -> DateTime {
+  pub fn add_months(self, n: Int) -> DateTime {
     let day = self.date().add_months(n)
     DateTime(day.0 * 86400000000000 + time_floor_mod(self.0, 86400000000000))
   }
   /// `n` years on (`add_months(n * 12)`).
-  fn add_years(self, n: Int) -> DateTime = self.add_months(n * 12)
+  pub fn add_years(self, n: Int) -> DateTime = self.add_months(n * 12)
   /// The moment a clock in UTC reads this.
-  fn in_utc(self) -> Time = Time(self.0)
+  pub fn in_utc(self) -> Time = Time(self.0)
 }
 
 // `2026-12-31T09:00:00`, with as many digits of the second as it needs.

@@ -269,6 +269,14 @@ const fetch = async (url, init) => {
   return next();
 };
 const answer = (status, text) => () => ({ status, text: async () => text });
+// As a browser answers JSON: a success's body is taken as its bytes.
+const json = (status, text) => () => ({
+  status,
+  ok: status >= 200 && status < 300,
+  headers: { get: (n) => (n.toLowerCase() === "content-type" ? "application/json" : null) },
+  arrayBuffer: async () => new TextEncoder().encode(text).buffer,
+  text: async () => text,
+});
 const app = await start(readFileSync(new URL("./calls.wasm", import.meta.url)), null, { fetch });
 const span = () => app.html().match(/<span>(.*)<\/span>/s)[1];
 const lines = [];
@@ -308,6 +316,24 @@ next = answer(200, '"AP8H"');
 app.dispatch(3);
 await wait(20);
 lines.push(span());
+// The same, as JSON sent as bytes: a body, no content, a problem, and
+// bytes in base64.
+next = json(201, '{\n  "id": 1,\n  "text": "milk\\nand eggs"\n}');
+app.dispatch(0);
+await wait(20);
+lines.push(span());
+next = json(204, "");
+app.dispatch(1);
+await wait(20);
+lines.push(span());
+next = json(422, '{"title":"Unprocessable Content","status":422,"detail":"text: expected a String"}');
+app.dispatch(0);
+await wait(20);
+lines.push(span());
+next = json(200, '"AP8H"');
+app.dispatch(3);
+await wait(20);
+lines.push(span());
 console.log(asked.join("\n"));
 console.log(lines.join("\n"));
 "#,
@@ -327,11 +353,19 @@ console.log(lines.join("\n"));
             r#"POST /todos application/json {"text":"milk\nand eggs"}"#,
             "GET /report - -",
             "GET /report - -",
+            r#"POST /todos application/json {"text":"milk\nand eggs"}"#,
+            "DELETE /todos/1 - -",
+            r#"POST /todos application/json {"text":"milk\nand eggs"}"#,
+            "GET /report - -",
             "1 added 1",
             "0 removed",
             "0 422: text: expected a String",
             "0 0: network down",
             "0 70000 bytes, the last 9",
+            "0 3 bytes, the last 7",
+            "1 added 1",
+            "0 removed",
+            "0 422: text: expected a String",
             "0 3 bytes, the last 7",
         ],
         "{}",

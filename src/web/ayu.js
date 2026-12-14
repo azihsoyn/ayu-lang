@@ -240,7 +240,10 @@ export async function start(source, mount, options = {}) {
   // failed) and its body, a line each, the body last and whole. A body sent
   // as bytes (`application/octet-stream`: an endpoint that answers `Bytes`)
   // is handed back as they are, as handler -7: the number, the status and
-  // how many bytes there are, which the module takes (`dom_take`).
+  // how many bytes there are, which the module takes (`dom_take`). A
+  // success's body of JSON comes the same way, as handler -8: as its bytes,
+  // which the module reads as they are, so that it is never made a string
+  // here and encoded again there.
   const call = (text) => {
     const line = text.indexOf("\n");
     const head = line < 0 ? text : text.slice(0, line);
@@ -260,17 +263,26 @@ export async function start(source, mount, options = {}) {
     Promise.resolve()
       .then(() => fetchFn(url, init))
       .then(
-        (res) =>
-          /^application\/octet-stream\b/i.test(res.headers?.get?.("Content-Type") ?? "") && res.ok
+        (res) => {
+          const type = res.headers?.get?.("Content-Type") ?? "";
+          const handler = !res.ok || !res.arrayBuffer
+            ? 0
+            : /^application\/octet-stream\b/i.test(type)
+              ? -7
+              : /^application\/json\b/i.test(type)
+                ? -8
+                : 0;
+          return handler
             ? res.arrayBuffer().then((b) => {
                 view.bytes = new Uint8Array(b);
                 try {
-                  view.dispatch(-7, `${id}\n${res.status}\n${view.bytes.length}`);
+                  view.dispatch(handler, `${id}\n${res.status}\n${view.bytes.length}`);
                 } finally {
                   view.bytes = new Uint8Array(0);
                 }
               })
-            : res.text().then((said) => answer(res.status, said)),
+            : res.text().then((said) => answer(res.status, said));
+        },
         (e) => answer(0, String(e?.message ?? e)),
       );
   };

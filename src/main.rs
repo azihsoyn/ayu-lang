@@ -644,7 +644,9 @@ fn real_main() -> Result<()> {
             let mut json = false;
             let mut options = ayu::runtime::TestOptions::default();
             let mut debug = None;
-            let mut rest = Vec::new();
+            let mut rest: Vec<PathBuf> = Vec::new();
+            let mut name = String::new();
+            let mut jobs = None;
             let mut it = args[1..].iter();
             while let Some(a) = it.next() {
                 let mut number = |flag: &str| -> Result<u64> {
@@ -674,81 +676,82 @@ fn real_main() -> Result<()> {
                             format!("--schedule needs numbers joined by dots, such as 0.1.2, not {key}")
                         })?);
                     }
-                    _ => rest.push(a.as_str()),
+                    "--name" => {
+                        name = it
+                            .next()
+                            .context("--name needs a test's name, or part of it")?
+                            .clone()
+                    }
+                    "-j" | "--jobs" => jobs = Some(number("-j")?.clamp(1, 256) as usize),
+                    _ if a.starts_with('-') => bail!("{USAGE}"),
+                    _ => rest.push(PathBuf::from(a)),
                 }
             }
-            let (input, filter) = match rest.as_slice() {
-                [input] => (*input, ""),
-                [input, filter] => (*input, *filter),
-                _ => bail!("{USAGE}"),
-            };
             options.debug = debug.unwrap_or_else(|| ayu::runtime::debug_from_env(true));
-            let program = load_to_compile(input, ayu::Mode::Test)?;
-            let results = ayu::runtime::run_tests_with(
-                &ayu::generate_tests(&program),
-                filter,
-                options.clone(),
-            );
-            let failed = results.iter().filter(|r| r.failure.is_some()).count();
-            if json {
-                for r in &results {
-                    println!("{}", r.to_json());
-                }
+            // With no path, the whole project: where ayu.toml is, above here.
+            let paths = if rest.is_empty() {
+                let here = std::env::current_dir()?;
+                let root = ayu::package::project_root(&here);
+                vec![if root == here {
+                    PathBuf::from(".")
+                } else {
+                    root
+                }]
             } else {
-                for r in &results {
-                    let ms = r.elapsed.as_secs_f64() * 1000.0;
-                    let schedules = match (r.complete, options.preemptions) {
-                        (Some(true), Some(k)) => format!(
-                            ", all {} schedule(s) with at most {k} preemption(s)",
-                            r.schedules
-                        ),
-                        (Some(false), _) => format!(
-                            ", stopped after {} schedules: more remain (raise the limit with --explore N)",
-                            r.schedules
-                        ),
-                        _ if r.schedules > 1 => format!(", {} schedules", r.schedules),
-                        _ => String::new(),
-                    };
-                    let schedules = match &r.generated {
-                        Some(g) => format!("{schedules}, {} input(s)", g.runs),
-                        None => schedules,
-                    };
-                    match &r.failure {
-                        None => println!("ok    {} ({ms:.1}ms{schedules})", r.name),
-                        Some(msg) => {
-                            println!("FAIL  {} ({ms:.1}ms{schedules})", r.name);
-                            println!("      {msg}");
-                            if let Some(g) = &r.generated {
-                                println!("      for {}", g.inputs.join(", "));
-                            }
-                            if let Some(path) = &r.schedule {
-                                println!(
-                                    "      schedule {path}: `ayu test {input} --schedule {path}` replays it"
-                                );
-                            }
-                            if let Some(seed) = r.seed {
-                                println!(
-                                    "      schedule seed {seed}: `ayu test {input} --seed {seed}` replays it"
-                                );
-                            }
-                            if !r.output.is_empty() {
-                                let out: Vec<String> =
-                                    r.output.iter().map(|v| v.to_string()).collect();
-                                println!("      printed: {}", out.join(" "));
-                            }
+                rest
+            };
+            let units = ayu::testplan::units(&paths).map_err(|e| anyhow::anyhow!(e))?;
+            if units.is_empty() {
+                let shown: Vec<String> = paths.iter().map(|p| p.display().to_string()).collect();
+                println!("{}: no tests", shown.join(" "));
+                return Ok(());
+            }
+            let jobs = jobs.unwrap_or_else(ayu::testplan::default_jobs);
+            let (mut passed, mut failed, mut broken, mut shown) = (0, 0, 0, 0);
+            ayu::testplan::run_ordered(
+                &units,
+                jobs,
+                |unit| {
+                    let input = unit.display().to_string();
+                    let program = load_to_compile(&input, ayu::Mode::Test)?;
+                    let wasm = ayu::generate_tests(&program);
+                    Ok::<_, anyhow::Error>(ayu::runtime::run_tests_with(
+                        &wasm,
+                        &name,
+                        options.clone(),
+                    ))
+                },
+                |i, outcome| {
+                    let input = units[i].display().to_string();
+                    match outcome {
+                        // With --name, a package none of whose tests match is
+                        // left out.
+                        Ok(results) if results.is_empty() && !name.is_empty() => {}
+                        Ok(results) => {
+                            shown += 1;
+                            let f = print_test_results(&input, &results, &options, json);
+                            failed += f;
+                            passed += results.len() - f;
+                        }
+                        Err(e) => {
+                            broken += 1;
+                            shown += 1;
+                            eprintln!("error: {e:#}");
                         }
                     }
-                }
-                if results.is_empty() {
-                    println!("{input}: no tests");
+                },
+            );
+            if shown == 0 && !json {
+                println!("no test is named like `{name}`");
+            } else if shown > 1 && !json {
+                let broken = if broken > 0 {
+                    format!(", {broken} did not compile")
                 } else {
-                    println!(
-                        "{input}: {} passed, {failed} failed",
-                        results.len() - failed
-                    );
-                }
+                    String::new()
+                };
+                println!("{shown} packages: {passed} passed, {failed} failed{broken}");
             }
-            if failed > 0 {
+            if failed > 0 || broken > 0 {
                 ayu::runtime::finish_compile_cache();
                 std::process::exit(1);
             }
@@ -1732,6 +1735,77 @@ fn load(input: &str, mode: ayu::Mode) -> Result<ayu::typeck::TProgram> {
     let mut files = Vec::new();
     ayu::check_path(Path::new(input), mode, &mut files)
         .map_err(|e| anyhow::anyhow!("{}", ayu::package::describe(&files, &e)))
+}
+
+/// Prints what `ayu test` found in one program or package, and returns
+/// how many of its tests failed.
+fn print_test_results(
+    input: &str,
+    results: &[ayu::runtime::TestResult],
+    options: &ayu::runtime::TestOptions,
+    json: bool,
+) -> usize {
+    let failed = results.iter().filter(|r| r.failure.is_some()).count();
+    if json {
+        // Each line says which program or package it is from.
+        let from = format!("{{\"in\":{},", ayu::json::quote(input));
+        for r in results {
+            println!("{from}{}", &r.to_json()[1..]);
+        }
+    } else {
+        for r in results {
+            let ms = r.elapsed.as_secs_f64() * 1000.0;
+            let schedules = match (r.complete, options.preemptions) {
+                (Some(true), Some(k)) => format!(
+                    ", all {} schedule(s) with at most {k} preemption(s)",
+                    r.schedules
+                ),
+                (Some(false), _) => format!(
+                    ", stopped after {} schedules: more remain (raise the limit with --explore N)",
+                    r.schedules
+                ),
+                _ if r.schedules > 1 => format!(", {} schedules", r.schedules),
+                _ => String::new(),
+            };
+            let schedules = match &r.generated {
+                Some(g) => format!("{schedules}, {} input(s)", g.runs),
+                None => schedules,
+            };
+            match &r.failure {
+                None => println!("ok    {} ({ms:.1}ms{schedules})", r.name),
+                Some(msg) => {
+                    println!("FAIL  {} ({ms:.1}ms{schedules})", r.name);
+                    println!("      {msg}");
+                    if let Some(g) = &r.generated {
+                        println!("      for {}", g.inputs.join(", "));
+                    }
+                    if let Some(path) = &r.schedule {
+                        println!(
+                            "      schedule {path}: `ayu test {input} --schedule {path}` replays it"
+                        );
+                    }
+                    if let Some(seed) = r.seed {
+                        println!(
+                            "      schedule seed {seed}: `ayu test {input} --seed {seed}` replays it"
+                        );
+                    }
+                    if !r.output.is_empty() {
+                        let out: Vec<String> = r.output.iter().map(|v| v.to_string()).collect();
+                        println!("      printed: {}", out.join(" "));
+                    }
+                }
+            }
+        }
+        if results.is_empty() {
+            println!("{input}: no tests");
+        } else {
+            println!(
+                "{input}: {} passed, {failed} failed",
+                results.len() - failed
+            );
+        }
+    }
+    failed
 }
 
 /// [`load`] for a program about to be compiled: the checks of the standard

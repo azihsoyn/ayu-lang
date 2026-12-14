@@ -305,10 +305,12 @@ fn check_program_with(
         },
         _ => true,
     });
+    no_test_in_production(&program)?;
     if mode == Mode::Test {
         add_same_as_tests(&mut program);
         add_cost_tests(&mut program);
     }
+    lower_cases(&mut program)?;
     lower_for_tests(&mut program);
     // The file names an error's provenance shows (SPEC §5): `config.ayu:12`.
     let names: Vec<String> = files
@@ -603,6 +605,206 @@ fn add_cost_tests(program: &mut ast::Program) {
         }));
     }
     program.items.extend(tests);
+}
+
+/// `Test` is a test's and its helpers' (SPEC §12.2): `main` and a function
+/// the program exports do not take it, so nothing that runs in production
+/// does.
+fn no_test_in_production(program: &ast::Program) -> Result<(), CompileError> {
+    for item in &program.items {
+        let ast::Item::Fn(f) = item else { continue };
+        if f.test.is_some() || f.owner.is_some() || !f.package.is_empty() || f.prelude {
+            continue;
+        }
+        if !(f.public || f.name == "main") {
+            continue;
+        }
+        if let Some((_, span)) = f.effects.iter().find(|(e, _)| e == "Test") {
+            return Err(CompileError::new(
+                *span,
+                format!(
+                    "'{}' runs in production, so it does not take `Test`: only a test and the functions it calls do",
+                    f.name
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The name of the function a test's case is (see [`lower_cases`]), as a
+/// failure in it names it.
+pub fn case_body_name(test: &str, case: &str) -> String {
+    format!("case {case:?} of test {test:?}")
+}
+
+/// Makes each test with cases (SPEC §12.2) a test for each case, named
+/// `test / case`, whose body is the test's `each case` block, in which
+/// `run case(v)` calls a function that is the case: `case_body_name`,
+/// taking `v` as the case's parameter, with the case's `for` inputs made
+/// as a test's are. A case that takes no value gets none, and `v` is still
+/// worked out.
+pub fn lower_cases(program: &mut ast::Program) -> Result<(), CompileError> {
+    use ast::{Expr, ExprKind, Stmt};
+    let mut out = Vec::new();
+    for item in std::mem::take(&mut program.items) {
+        let ast::Item::Fn(f) = item else {
+            out.push(item);
+            continue;
+        };
+        if f.cases.is_empty() {
+            out.push(ast::Item::Fn(f));
+            continue;
+        }
+        let test = f.test.clone().unwrap_or_default();
+        let ExprKind::Block(each) = &f.body.kind else {
+            unreachable!("a test's `each case` is a block")
+        };
+        check_run_case_places(each)?;
+        for case in &f.cases {
+            let body_name = case_body_name(&test, &case.name);
+            // The case, a function of its value.
+            let mut stmts: Vec<Stmt> = case
+                .inputs
+                .iter()
+                .map(|p| Stmt::Let {
+                    value: Expr {
+                        kind: ExprKind::Call(
+                            "gen_input".into(),
+                            vec![Expr {
+                                kind: ExprKind::Str(p.name.clone()),
+                                span: p.span,
+                            }],
+                        ),
+                        span: p.span,
+                    },
+                    name: p.name.clone(),
+                    mutable: false,
+                    ty: Some(p.ty.clone()),
+                    span: p.span,
+                })
+                .collect();
+            stmts.extend(case.body.stmts.iter().cloned());
+            let body = ast::Block {
+                stmts,
+                tail: case.body.tail.clone(),
+                span: case.body.span,
+            };
+            out.push(ast::Item::Fn(ast::FnDecl {
+                name: body_name.clone(),
+                params: case.param.iter().cloned().collect(),
+                ret: None,
+                test: None,
+                cases: Vec::new(),
+                public: false,
+                body: Expr {
+                    span: body.span,
+                    kind: ExprKind::Block(body),
+                },
+                span: case.span,
+                ..f.clone()
+            }));
+            // The test of the case: `each case`, running it.
+            let mut each = each.clone();
+            let mut bad = None;
+            let mut call = |e: &mut Expr| {
+                let ExprKind::RunCase(value) = &mut e.kind else {
+                    return;
+                };
+                let value = value.take();
+                let at = |kind| Expr { kind, span: e.span };
+                e.kind = match (value, &case.param) {
+                    (Some(v), Some(_)) => ExprKind::Call(body_name.clone(), vec![*v]),
+                    (Some(v), None) => ExprKind::Block(ast::Block {
+                        stmts: vec![Stmt::Let {
+                            name: "_".into(),
+                            mutable: false,
+                            ty: None,
+                            value: *v,
+                            span: e.span,
+                        }],
+                        tail: Some(Box::new(at(ExprKind::Call(body_name.clone(), Vec::new())))),
+                        span: e.span,
+                    }),
+                    (None, None) => ExprKind::Call(body_name.clone(), Vec::new()),
+                    (None, Some(p)) => {
+                        bad.get_or_insert(CompileError::new(
+                            e.span,
+                            format!(
+                                "case {:?} takes a value ({}), and `run case()` gives none",
+                                case.name, p.name
+                            ),
+                        ));
+                        ExprKind::Unit
+                    }
+                };
+            };
+            for st in &mut each.stmts {
+                match st {
+                    Stmt::Let { value, .. } => value.walk_mut(&mut call),
+                    Stmt::Expr(e) => e.walk_mut(&mut call),
+                }
+            }
+            if let Some(t) = &mut each.tail {
+                t.walk_mut(&mut call);
+            }
+            if let Some(e) = bad {
+                return Err(e);
+            }
+            let name = format!("{test} / {}", case.name);
+            out.push(ast::Item::Fn(ast::FnDecl {
+                name: format!("test {name:?}"),
+                test: Some(name),
+                cases: Vec::new(),
+                params: Vec::new(),
+                body: Expr {
+                    span: each.span,
+                    kind: ExprKind::Block(each),
+                },
+                ..f.clone()
+            }));
+        }
+    }
+    program.items = out;
+    Ok(())
+}
+
+/// `run case` runs one case, once: it is not in a loop or a function value.
+fn check_run_case_places(each: &ast::Block) -> Result<(), CompileError> {
+    use ast::{ExprKind, Stmt};
+    let mut each = each.clone();
+    let mut bad: Option<CompileError> = None;
+    let mut look = |e: &mut ast::Expr| {
+        let inner = match &mut e.kind {
+            ExprKind::While(..)
+            | ExprKind::For(..)
+            | ExprKind::Lambda { .. }
+            | ExprKind::Spawn(..) => e,
+            _ => return,
+        };
+        let mut found = None;
+        inner.walk_mut(&mut |x: &mut ast::Expr| {
+            if matches!(x.kind, ExprKind::RunCase(_)) {
+                found.get_or_insert(x.span);
+            }
+        });
+        if let Some(at) = found {
+            bad.get_or_insert(CompileError::new(
+                at,
+                "`run case` runs the case once, so it is not in a loop or a function value",
+            ));
+        }
+    };
+    for st in &mut each.stmts {
+        match st {
+            Stmt::Let { value, .. } => value.walk_mut(&mut look),
+            Stmt::Expr(e) => e.walk_mut(&mut look),
+        }
+    }
+    if let Some(t) = &mut each.tail {
+        t.walk_mut(&mut look);
+    }
+    bad.map_or(Ok(()), Err)
 }
 
 /// Makes each `for` test's inputs (SPEC §12.2) the first lines of its body:

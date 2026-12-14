@@ -3470,3 +3470,50 @@ fn gen_sized_string(n: Int) -> String
 ```
 
 For `for` tests (SPEC §12.2): a generated String of `n` characters.
+
+### set_env
+
+```ayu fragment
+fn set_env(name: String, value: String) with Test
+```
+
+Makes the environment variable `name` read as `value` for the rest of
+this run: `env_var` gives it, and the programs the run starts see it.
+
+### start_at
+
+```ayu fragment
+fn start_at(t: Time) with Test
+```
+
+Starts this run's clock at `t`: `Time.now()` gives it from here, and a
+sleep moves it on.
+
+### test_id
+
+```ayu fragment
+fn test_id() -> String with Test
+```
+
+A name no other run has, of this test or another: for a database or a
+folder of the run's own.
+
+### case_failed
+
+```ayu fragment
+fn case_failed() -> Bool with Test
+```
+
+In a test's `each case`, after `run case`: whether the case failed.
+(Before it, `false`.)
+
+### test_once
+
+```ayu fragment
+fn test_once(key: String, f: fn() with e) with Test, e
+```
+
+Runs `f` once in all the runs of `ayu test`, the first time a run asks
+for `key`: a run that asks while it is being done waits for it, and one
+that asks after skips it. For setup that takes long and that each run
+then uses, such as a database to copy.

@@ -2270,6 +2270,7 @@ Built-in effects:
 | `Log` | Structured logs, and turning the program's tracing on and off (§12.7) | `ayu:log` functions |
 | `Signal` | Receiving signals: SIGHUP to reload, or ^C to clean up (§8.2, "Signals and graceful shutdown") | `ayu:signal` functions |
 | `Process` | Running other programs, the ones `[process]` lists (§12.5) | `ayu:process` functions |
+| `Test` | What only a test does to its run: the environment it sees, where its clock starts, setup done once (§12.2). `main` and an exported function do not take it. What `test_once` sets up is shared by every test of the `ayu test` run, whichever reaches it first, so it is outside the guarantee that a test runs the same every time: keep it to setup whose result does not depend on who runs it (a template database) | `ayu:test` functions |
 | `Panic` | `panic`, and any trapping operation the verifier cannot rule out | (none) |
 | `Diverge` | Loops or recursion the verifier cannot prove terminate | (none) |
 
@@ -2551,7 +2552,7 @@ Rules:
     host and return its length, so that the guest allocates exactly as much
     (`fs_take(n)`). Every result is recorded by `ayu run --record` (§12.8).
 - **Current status.** The capability effects (`Stdio`, `Fs`, `Net`, `Clock`, `Random`,
-  `Env`, `Spawn`, `Ffi`, `Dom`, `Db`, `Log`, `Process`, `Signal`) are checked. `Panic` and `Diverge` are reserved. They will be
+  `Env`, `Spawn`, `Ffi`, `Dom`, `Db`, `Log`, `Process`, `Signal`, `Test`) are checked. `Panic` and `Diverge` are reserved. They will be
   tracked once the verifier can rule out traps and non-termination (roadmap step 10). Until
   then, "pure" means "uses no capabilities".
 - **Proofs.** Only pure functions, meaning functions with no `with` clause, may be used in
@@ -2592,17 +2593,16 @@ their names (`'read' is a builtin function`), though a method may. The names, wh
 accept arg_count assert assert_eq cancelled chan close conn_mark conn_peer conn_unmark
 crypto_take db_begin db_close db_commit db_exec db_open db_query db_rollback db_take
 dom_attr dom_close dom_commit dom_emit dom_give dom_on dom_open dom_take dom_text
-dom_value
-ecdsa_p256_verify_sha256 env_arg env_list
-env_lookup env_take eprint error failed file_exists fs_append fs_chunk fs_commit fs_create
-fs_list fs_local_zone fs_range fs_read fs_stat fs_take fs_take_bytes fs_write hash_seed
-http_begin
-http_chunk http_close http_finish http_open http_range http_send http_take http_write
-is_open listen listen_on log_level log_write monotonic_ns now_ns port print process_run process_take
-random_bits read read_bytes rsa_sign rsa_verify_sha256 secure_bits set_deadline
-signal_cancel_on_stop signal_close signal_listen signal_next sleep stdin_read stdin_take
-stdio_is_terminal tls_accept trace_enable trace_flags trace_ratio trace_sample
-tz_data unique_now_ns write write_bytes
+dom_value ecdsa_p256_verify_sha256 env_arg env_list env_lookup env_take eprint error
+failed file_exists fs_append fs_chunk fs_commit fs_create fs_list fs_local_zone fs_range
+fs_read fs_stat fs_take fs_take_bytes fs_write hash_seed http_begin http_chunk http_close
+http_finish http_open http_range http_send http_take http_write is_open listen listen_on
+log_level log_write monotonic_ns now_ns port print process_run process_take random_bits
+read read_bytes rsa_sign rsa_verify_sha256 secure_bits set_deadline signal_cancel_on_stop
+signal_close signal_listen signal_next sleep stdin_read stdin_take stdio_is_terminal
+test_case_failed test_id_len test_once_begin test_once_end test_set_env test_start_at
+test_take tls_accept trace_enable trace_flags trace_ratio trace_sample tz_data
+unique_now_ns write write_bytes
 ```
 
 ## 7. Contracts and proofs

@@ -56,7 +56,7 @@ fn or_none(s: &str) -> &str {
 
 /// User functions the code in the hole may call: those whose capabilities the
 /// enclosing function declares.
-fn callable<'p>(program: &'p TProgram, h: &HoleInfo) -> impl Iterator<Item = &'p SigInfo> {
+pub fn callable<'p>(program: &'p TProgram, h: &HoleInfo) -> impl Iterator<Item = &'p SigInfo> {
     let effects = h.effects;
     program
         .signatures

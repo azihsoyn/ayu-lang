@@ -796,6 +796,10 @@ impl Server {
             return Value::Null;
         };
         let analysis = self.analysis(&path);
+        // A hole says what may fill it, as `ayu check` does.
+        if let Some(said) = analysis.hole(&path, line, col) {
+            return markdown(&said);
+        }
         let mut shown: Vec<String> = Vec::new();
         for span in analysis.definitions(&path, line, col) {
             let said = analysis.describe(span);
@@ -816,13 +820,7 @@ impl Server {
         if shown.is_empty() {
             return Value::Null;
         }
-        obj(vec![(
-            "contents",
-            obj(vec![
-                ("kind", text("markdown")),
-                ("value", text(&shown.join("\n\n---\n\n"))),
-            ]),
-        )])
+        markdown(&shown.join("\n\n---\n\n"))
     }
 
     fn document_symbols(&mut self, params: &Value) -> Value {
@@ -1266,6 +1264,64 @@ impl Analysis {
     /// rather than the joining. `None`
     /// when there is none, or when the instances of a generic function give
     /// it different types.
+    /// What the hole `?name` at the place needs (SPEC §7.3), as `ayu check`
+    /// reports it: the type of its value, the capabilities its code may use,
+    /// the variables in scope, the enclosing function's contracts, and the
+    /// functions it may call.
+    fn hole(&self, path: &Path, line: usize, col: usize) -> Option<String> {
+        let (Ok(program), Some(file)) = (&self.program, self.file_index(path)) else {
+            return None;
+        };
+        // The span is at `?`; just after the name counts as on it.
+        let h = program.holes.iter().find(|h| {
+            h.span.file == file
+                && h.span.line == line
+                && (h.span.col..=h.span.col + 1 + h.name.chars().count()).contains(&col)
+        })?;
+        let code = |xs: Vec<String>| {
+            xs.iter()
+                .map(|x| format!("`{x}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let caps = if h.effects.is_empty() {
+            "none (pure)".to_string()
+        } else {
+            code(h.effects.iter().map(|e| e.name().to_string()).collect())
+        };
+        let scope = code(
+            h.bindings
+                .iter()
+                .map(|(n, t, var)| {
+                    if *var {
+                        format!("var {n}: {t}")
+                    } else {
+                        format!("{n}: {t}")
+                    }
+                })
+                .collect(),
+        );
+        let mut list = vec![
+            format!("- capabilities: {caps}"),
+            format!(
+                "- in scope: {}",
+                if scope.is_empty() { "nothing" } else { &scope }
+            ),
+        ];
+        list.extend(h.requires.iter().map(|r| format!("- requires: `{r}`")));
+        list.extend(h.ensures.iter().map(|e| format!("- ensures: `{e}`")));
+        list.extend(
+            crate::holes::callable(program, h).map(|s| format!("- can call: `{}`", s.signature)),
+        );
+        Some(format!(
+            "```ayu\n?{}: {}\n```\n\nA hole in `{}`, still to be written.\n\n{}",
+            h.name,
+            h.expected,
+            h.func,
+            list.join("\n")
+        ))
+    }
+
     fn expression_type(&self, path: &Path, line: usize, col: usize) -> Option<(bool, String)> {
         let (Ok(program), Some(file)) = (&self.program, self.file_index(path)) else {
             return None;
@@ -1672,6 +1728,14 @@ fn position(params: &Value) -> Option<(PathBuf, usize, usize)> {
 }
 
 /// The word at a position of a file, and the column it starts at.
+/// A hover's reply: `value`, as Markdown.
+fn markdown(value: &str) -> Value {
+    obj(vec![(
+        "contents",
+        obj(vec![("kind", text("markdown")), ("value", text(value))]),
+    )])
+}
+
 fn word_at(path: &Path, line: usize, col: usize) -> Option<(usize, String)> {
     let source = crate::sources::read(path).ok()?;
     let chars: Vec<char> = source.lines().nth(line.checked_sub(1)?)?.chars().collect();
@@ -2286,6 +2350,64 @@ pub fn main() with Stdio {
             said.contains("`n: Int`") && !said.contains("```ayu\nInt"),
             "{said}"
         );
+    }
+
+    #[test]
+    fn hover_on_a_hole_says_what_fills_it() {
+        let dir = Scratch::new("hover-holes");
+        let good = "fn twice(n: Int) -> Int = n * 2
+
+fn half(n: Int) -> Int
+  requires n >= 0
+  ensures result <= n
+{
+  var k = n
+  k = k - 1
+  ?half_of
+}
+
+fn greet(name: String) with Stdio {
+  print(?greeting)
+}
+
+pub fn main() with Stdio {
+  print(half(4))
+  greet(\"a\")
+}
+";
+        let file = dir.write("main.ayu", good);
+        let mut server = Server::default();
+        send(&mut server, &with_text("textDocument/didOpen", &file, good));
+        let lines: Vec<&str> = good.lines().collect();
+        let mut hover = |line: usize, find: &str, past: usize| {
+            let at = lines[line - 1].find(find).unwrap() + past + 1;
+            hover_text(&ask(&mut server, "textDocument/hover", &file, line, at))
+        };
+        // On `?`, on the name, and just after it.
+        let said = hover(9, "?half_of", 0);
+        for past in [3, 8] {
+            assert_eq!(hover(9, "?half_of", past), said);
+        }
+        assert!(said.starts_with("```ayu\n?half_of: Int\n```"), "{said}");
+        assert!(said.contains("A hole in `half`"), "{said}");
+        assert!(said.contains("- capabilities: none (pure)"), "{said}");
+        assert!(
+            said.contains("- in scope: `n: Int`, `var k: Int`"),
+            "{said}"
+        );
+        assert!(said.contains("- requires: `n >= 0`"), "{said}");
+        assert!(said.contains("- ensures: `result <= n`"), "{said}");
+        assert!(
+            said.contains("- can call: `fn twice(n: Int) -> Int`"),
+            "{said}"
+        );
+        // A function with a capability: its hole may use it, and call what
+        // needs it.
+        let said = hover(13, "?greeting", 1);
+        assert!(said.starts_with("```ayu\n?greeting: "), "{said}");
+        assert!(said.contains("- capabilities: `Stdio`"), "{said}");
+        assert!(said.contains("- in scope: `name: String`"), "{said}");
+        assert!(said.contains("fn greet(name: String) with Stdio"), "{said}");
     }
 
     #[test]

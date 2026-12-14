@@ -285,7 +285,7 @@ pub struct Derived[S, M] {
   live: Live[S, M]
   // `update`, also saying what each message did to the lists the page
   // follows (see `d_hinted`), when the compiler made one.
-  hinted: Option[fn(S, M) -> ((S, Array[Cmd[M]]), Array[Array[Int]])]
+  hinted: Option[fn(S, M) -> ((S, Array[Cmd[M]]), (Array[Array[Int]], S))]
   changes: fn(M) -> Int
   // What the page keeps between messages.
   kept: Memo
@@ -300,7 +300,9 @@ bits each message may change.
 ```ayu fragment
 pub struct Live[S, M] {
   draw: fn(S, Memo) -> (Live[S, M], Memo) with Dom
-  patch: fn(S, Int, Array[Array[Int]], Memo) -> (Live[S, M], Memo) with Dom
+  // The new state, what changed, what `update` did to the lists and gave
+  // of the old ones (see `d_hinted`).
+  patch: fn(S, Int, Array[Array[Int]], S, Memo) -> (Live[S, M], Memo) with Dom
   message: fn(String, Array[String], String, String, Memo) -> Option[M]
 }
 ```
@@ -1187,6 +1189,24 @@ fn html.h_sets(t: Array[Int]) -> Array[Int]
 
 A list's hint as `update` set it: what it did to the list.
 
+### h_gone
+
+```ayu fragment
+fn html.h_gone[T](_list: Array[T]) -> Array[T]
+```
+
+What `update` gives of a list before it sets any of it: nothing yet.
+
+### h_gone_at
+
+```ayu fragment
+fn html.h_gone_at[T](gone: Array[T], list: Array[T], i: Int) -> Array[T]
+```
+
+What `update` gives of a list, `gone`, with what its place `i` holds
+before it is set (nothing where there is no such place, which makes the
+list worked out whole).
+
 ### program_derived
 
 ```ayu fragment
@@ -1225,7 +1245,7 @@ changes (`ayu.toml`'s experimental `updates` adds it).
 ### App.derived_inc
 
 ```ayu fragment
-fn html.App.derived_inc[S, M, E](self: html.App[S, M], make: fn(S) -> E, step: fn(E, S, Int, Array[Array[Int]]) -> E with Dom, hinted: Option[fn(S, M) -> ((S, Array[html.Cmd[M]]), Array[Array[Int]])], root: html.Part[E, M], changes: fn(M) -> Int) -> html.App[S, M] with Dom
+fn html.App.derived_inc[S, M, E](self: html.App[S, M], make: fn(S) -> E, step: fn(E, S, Int, Array[Array[Int]], S) -> E with Dom, hinted: Option[fn(S, M) -> ((S, Array[html.Cmd[M]]), (Array[Array[Int]], S))], root: html.Part[E, M], changes: fn(M) -> Int) -> html.App[S, M] with Dom
 ```
 
 Needs `Dom`.
@@ -1236,7 +1256,7 @@ lets of `view` following a list by its changes).
 ### App.hinted_by
 
 ```ayu fragment
-fn html.App.hinted_by[S, M](self: html.App[S, M], hinted: fn(S, M) -> ((S, Array[html.Cmd[M]]), Array[Array[Int]])) -> html.App[S, M]
+fn html.App.hinted_by[S, M](self: html.App[S, M], hinted: fn(S, M) -> ((S, Array[html.Cmd[M]]), (Array[Array[Int]], S))) -> html.App[S, M]
 ```
 
 The app, with `update` also saying what each message did to the lists
@@ -1264,13 +1284,15 @@ The elements between the longest common start and end of `old` and `new`.
 ### d_hinted
 
 ```ayu fragment
-fn html.d_hinted[T: Eq](old: Array[T], new: Array[T], hints: Array[Array[Int]], at: Int) -> html.Delta[T]
+fn html.d_hinted[T: Eq](given: Array[T], new: Array[T], hints: Array[Array[Int]], at: Int) -> html.Delta[T]
 ```
 
-The change from `old` to `new`, from what `update` said it did to the
-list `at` of `hints`: `[0]` kept it, `[1, i, j, ...]` set elements `i`,
-`j` ..., `[2]` pushed one, `[4]` made it anew; or found by `d_diff`
-where it said nothing it knows.
+The change to a list, now `new`, from what `update` said it did to the
+list `at` of `hints` and gave of the old one (`given`, see
+`ayu_update_h`): `[0]` kept it; `[1, i, j, ...]` set elements `i`, `j`
+..., `given` holding what each held before; `[2]` pushed one; `[4]` made
+it anew; anything else, `given` is the old list, and the change is found
+by `d_diff`.
 
 ### d_same
 
@@ -1407,7 +1429,7 @@ Needs `e`.
 ### pos_step
 
 ```ayu fragment
-fn html.pos_step[T](kept: Array[T], flags: html.Flags, old: Array[T], new: Array[T], changed: Bool, hints: Array[Array[Int]], at: Int, keep: fn(T) -> Bool with e) -> Option[(Array[T], html.Flags, Array[Int])] with e
+fn html.pos_step[T](kept: Array[T], flags: html.Flags, new: Array[T], changed: Bool, hints: Array[Array[Int]], at: Int, keep: fn(T) -> Bool with e) -> Option[(Array[T], html.Flags, Array[Int])] with e
 ```
 
 Needs `e`.

@@ -457,6 +457,7 @@ fn add_same_as_tests(program: &mut ast::Program) {
             effects: Vec::new(),
             contracts: Vec::new(),
             test: Some(name),
+            cases: Vec::new(),
             body: at(ExprKind::Block(ast::Block {
                 stmts,
                 tail: None,
@@ -592,6 +593,7 @@ fn add_cost_tests(program: &mut ast::Program) {
             effects: Vec::new(),
             contracts: Vec::new(),
             test: Some(name),
+            cases: Vec::new(),
             body: at(ExprKind::Block(ast::Block {
                 stmts,
                 tail: None,

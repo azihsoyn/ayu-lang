@@ -25,6 +25,8 @@ struct Cx {
   packages: Map[String, String]
   // How many productions that nest are open: at most `max_nesting()`.
   depth: Int
+  // Inside a test's `each case`, where `run case` is written.
+  in_each: Bool
 }
 
 // The most elements a tuple may have.
@@ -55,7 +57,7 @@ fn deeper(c: Cx, i: Int) -> Result[Cx, ParseError] =
   if c.depth == max_nesting() {
     fail(span(c, i), too_deep())
   } else {
-    Ok(Cx { ts: c.ts, src: c.src, packages: c.packages, depth: c.depth + 1 })
+    Ok(Cx { ts: c.ts, src: c.src, packages: c.packages, depth: c.depth + 1, in_each: c.in_each })
   }
 
 // How many expressions deep `e` is, 1 for one with none inside; blocks and
@@ -76,6 +78,7 @@ fn height(e: Expr) -> Int = 1 + match e.kind {
   EWhile(cond, contracts, body) => height(cond).max(contracts.fold(0, fn(h: Int, k: Contract) -> Int { h.max(height(k.expr)) })).max(block_height(body)),
   EFor(_, iter, body) => height(iter).max(block_height(body)),
   EReturn(v) => maybe_height(v),
+  ERunCase(v) => maybe_height(v),
   EAssign(_, x) => height(x),
   ETry(x) => height(x),
   ESelect(arms, default, cancelled) => arms.fold(maybe_height(default), fn(h: Int, a: SelectArm) -> Int { h.max(height(a.chan).max(height(a.body))) }).max(maybe_height(cancelled)),
@@ -473,7 +476,7 @@ pub fn parse(src: String) -> Result[Program, ParseError] {
 
 // The tokens of `src`, which `derive.ayu` gives other spans.
 fn parse_tokens(ts: Array[lexer.Token], src: String) -> Result[Program, ParseError] {
-  var c = Cx { ts: ts, src: src, packages: Map.new(), depth: 0 }
+  var c = Cx { ts: ts, src: src, packages: Map.new(), depth: 0, in_each: false }
   var i = skip_semis(c, 0)
   // `@experimental(markup, ...)`, before the imports.
   var experimental: Array[(String, Span)] = Array.new()
@@ -496,7 +499,7 @@ fn parse_tokens(ts: Array[lexer.Token], src: String) -> Result[Program, ParseErr
   var imports: Array[Import] = Array.new()
   while word(c, i, "import") {
     let (imp, j) = import_decl(c, i)?
-    c = Cx { ts: c.ts, src: c.src, packages: c.packages.insert(imp.alias, imp.path), depth: 0 }
+    c = Cx { ts: c.ts, src: c.src, packages: c.packages.insert(imp.alias, imp.path), depth: 0, in_each: false }
     imports = imports.push(imp)
     i = skip_semis(c, j)
   }
@@ -528,7 +531,7 @@ fn parse_tokens(ts: Array[lexer.Token], src: String) -> Result[Program, ParseErr
 // `name.` stands for the package at `path` whatever the file's own imports
 // call it.
 fn parse_written(ts: Array[lexer.Token], src: String, name: String, path: String) -> Result[Program, ParseError] {
-  let c = Cx { ts: ts, src: src, packages: Map.new().insert(name, path), depth: 0 }
+  let c = Cx { ts: ts, src: src, packages: Map.new().insert(name, path), depth: 0, in_each: false }
   var i = skip_semis(c, 0)
   var items: Array[Item] = Array.new()
   while !at_eof(c, i) {
@@ -885,6 +888,7 @@ fn with_attrs(f: FnDecl, attrs: List[Attribute]) -> FnDecl = FnDecl {
   effects: f.effects,
   contracts: f.contracts,
   test_name: f.test_name,
+  cases: f.cases,
   attrs: attrs,
   body: f.body,
   span: f.span,
@@ -941,7 +945,15 @@ fn test_decl(c: Cx, i: Int, kind: String) -> Result[(FnDecl, Int), ParseError] {
     effects = caps
     j = k
   }
-  let (b, k) = block(c, j)?
+  let (b, cases, k) = if kind == "test" && at_cases(c, j) {
+    if params.len() > 0 {
+      return fail(params.at(0).span, "a test with cases takes its inputs on a case: `case \"...\" for x: T { ... }`")
+    }
+    test_cases(c, j)?
+  } else {
+    let (b, k) = block(c, j)?
+    (b, Nil, k)
+  }
   let f = FnDecl {
     name: "${kind} ${quote(name)}",
     generics: Nil,
@@ -955,11 +967,112 @@ fn test_decl(c: Cx, i: Int, kind: String) -> Result[(FnDecl, Int), ParseError] {
     effects: effects.to_list(),
     contracts: Nil,
     test_name: Some(name),
+    cases: cases,
     attrs: Nil,
     body: Expr { kind: EBlock(b), span: b.span },
     span: s,
   }
   Ok((f, k))
+}
+
+// Whether a test's `{` at `i` opens cases: `each case { ... }` or `case "...`.
+fn at_cases(c: Cx, i: Int) -> Bool {
+  if !punct(c, i, "{") {
+    return false
+  }
+  let j = skip_semis(c, i + 1)
+  word(c, j, "each") && word(c, j + 1, "case") || word(c, j, "case") && is_text(c, j + 1)
+}
+
+// How many times `run case` is said between `i` and `end`.
+fn run_cases(c: Cx, i: Int, end: Int) -> Int {
+  var n = 0
+  var j = i
+  while j < end {
+    if word(c, j, "run") && word(c, j + 1, "case") && punct(c, j + 2, "(") {
+      n = n + 1
+    }
+    j = j + 1
+  }
+  n
+}
+
+// A test's `{ [each case { ... }] case "..." ... }`: its `each case` block
+// (`{ run case() }` where it writes none), its cases, and the position
+// after its `}`.
+fn test_cases(c: Cx, i: Int) -> Result[(Block, List[CaseDecl], Int), ParseError] {
+  let open = span(c, i)
+  var j = skip_semis(c, i + 1)
+  var each: Option[Block] = None
+  if word(c, j, "each") {
+    let at = span(c, j)
+    let inside = Cx { ts: c.ts, src: c.src, packages: c.packages, depth: c.depth, in_each: true }
+    let (b, k) = block(inside, j + 2)?
+    let runs = run_cases(c, j + 2, k)
+    if runs != 1 {
+      return fail(at, if runs == 0 {
+        "`each case` says `run case` once, where a case runs; it says none"
+      } else {
+        "`each case` says `run case` once, where a case runs; it says it more than once"
+      })
+    }
+    each = Some(b)
+    j = skip_semis(c, k)
+  }
+  var cases: Array[CaseDecl] = Array.new()
+  while !punct(c, j, "}") {
+    if word(c, j, "case") && is_text(c, j + 1) {
+      let s = span(c, j)
+      let name = match tok(c, j + 1) {
+        lexer.Text(n) => n,
+        _ => "",
+      }
+      if cases.any(fn(k: CaseDecl) -> Bool { k.name == name }) {
+        return fail(s, "the test has a case named ${quote(name)} before this one")
+      }
+      j = j + 2
+      var param: Option[Param] = None
+      if punct(c, j, "(") {
+        let (pname, k) = binding(c, j + 1, "the name of the value `run case` gives")?
+        let k2 = expect(c, k, ":", "':'")?
+        let (t, k3) = ty(c, k2)?
+        let k4 = expect(c, k3, ")", "')'")?
+        param = Some(Param { name: pname, ty: t, span: span(c, j + 1), labelled: false })
+        j = k4
+      }
+      var inputs: Array[Param] = Array.new()
+      if kw(c, j, "for") {
+        j = j + 1
+        while true {
+          let (pname, k) = binding(c, j, "the name of an input")?
+          let k2 = expect(c, k, ":", "':'")?
+          let (t, k3) = ty(c, k2)?
+          inputs = inputs.push(Param { name: pname, ty: t, span: span(c, j), labelled: false })
+          j = k3
+          if !punct(c, j, ",") {
+            break
+          }
+          j = j + 1
+        }
+      }
+      let (body, k) = block(c, j)?
+      cases = cases.push(CaseDecl { name: name, param: param, inputs: inputs.to_list(), body: body, span: s })
+      j = k
+    } else if word(c, j, "each") && word(c, j + 1, "case") {
+      return fail(span(c, j), if cases.is_empty() { "a test has one `each case`" } else { "`each case` comes first in a test, before its cases" })
+    } else {
+      return unexpected(c, j, "`case \"name\" { ... }`: a test with cases holds only `each case` and its cases")
+    }
+    j = skip_semis(c, j)
+  }
+  if cases.is_empty() {
+    return fail(open, "a test with `each case` has at least one `case \"...\" { ... }`")
+  }
+  let b = match each {
+    Some(b) => b,
+    None => Block { stmts: [SExpr(Expr { kind: ERunCase(None), span: open })].to_list(), tail: None, span: open },
+  }
+  Ok((b, cases.to_list(), j + 1))
 }
 
 // `[T: Show + Eq, U, e]`: type parameters with the traits they must
@@ -1226,6 +1339,7 @@ fn fn_decl(c: Cx, i: Int, self_ty: Option[TypeExpr], in_trait: Bool, module: Opt
     effects: effects.to_list(),
     contracts: contracts.to_list(),
     test_name: None,
+    cases: Nil,
     attrs: Nil,
     body: body,
     span: s,
@@ -1468,6 +1582,7 @@ fn invariant_fn(d: StructDecl) -> List[Item] {
     effects: Nil,
     contracts: contracts,
     test_name: None,
+    cases: Nil,
     attrs: Nil,
     body: Expr { kind: EUnit, span: d.span },
     span: d.span,
@@ -1701,6 +1816,7 @@ fn method(f: FnDecl, owner: Owner, name: String, generics: List[String], bounds:
     effects: f.effects,
     contracts: f.contracts,
     test_name: f.test_name,
+    cases: f.cases,
     attrs: f.attrs,
     body: f.body,
     span: f.span,
@@ -2308,6 +2424,19 @@ fn primary(c: Cx, i: Int, ns: Bool) -> Result[(Expr, Int), ParseError] {
     lexer.Lower(name) if name == "measure" && !ns && punct(c, i + 1, "{") => {
       let (b, j) = block(c, i + 1)?
       done(EMeasure(Expr { kind: EBlock(b), span: b.span }), j)
+    },
+    // `run case(v)`, in a test's `each case`.
+    lexer.Lower(name) if name == "run" && word(c, i + 1, "case") && punct(c, i + 2, "(") => {
+      if !c.in_each {
+        return fail(span(c, i), "`run case` is written only in a test's `each case`")
+      }
+      if punct(c, i + 3, ")") {
+        done(ERunCase(None), i + 4)
+      } else {
+        let (value, j) = expr(c, i + 3, false)?
+        let k = expect(c, j, ")", "')'")?
+        done(ERunCase(Some(value)), k)
+      }
     },
     lexer.Lower(name) => {
       let (kind, j) = match package_prefix(c, i) {

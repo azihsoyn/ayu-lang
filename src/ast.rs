@@ -310,6 +310,10 @@ pub struct FnDecl {
     /// For `bench "name" { ... }` too: the function's own name says which
     /// (see [`FnDecl::is_bench`]), and `ayu bench` compiles those.
     pub test: Option<String>,
+    /// For a test with cases, its `case` blocks, in order; its body is then
+    /// its `each case` block, which runs one of them where it says `run
+    /// case` (and is `{ run case() }` where the test writes none).
+    pub cases: Vec<CaseDecl>,
     /// Defined in the prelude: compiled only if used, and not listed for holes.
     pub prelude: bool,
     /// `@allow(rule, ...)`, the lint rules it turns off.
@@ -365,6 +369,18 @@ pub struct Contract {
     /// the number of parameters the condition may refer to. A `where` clause
     /// sees only its own parameter and the ones before it.
     pub visible_params: Option<usize>,
+}
+
+/// `case "name" [(b: T)] [for x: T, ...] { ... }` in a test: what the test's
+/// `each case` runs where it says `run case`. `param` takes the value `run
+/// case` gives; `inputs` are generated, as a test's `for` inputs are.
+#[derive(Debug, Clone)]
+pub struct CaseDecl {
+    pub name: String,
+    pub param: Option<Param>,
+    pub inputs: Vec<Param>,
+    pub body: Block,
+    pub span: Span,
 }
 
 #[derive(Debug, Clone)]
@@ -489,6 +505,9 @@ pub enum ExprKind {
     /// every element: a name, `_` or a tuple of those.
     For(Pattern, Box<Expr>, Block),
     Return(Option<Box<Expr>>),
+    /// `run case(v)` or `run case()`, once in a test's `each case`: runs one
+    /// of its cases, with the value.
+    RunCase(Option<Box<Expr>>),
     /// `break`: leaves the innermost loop.
     Break,
     /// `continue`: goes on with the next round of the innermost loop.
@@ -613,7 +632,8 @@ impl Expr {
             | ExprKind::Break
             | ExprKind::Continue
             | ExprKind::Str(_)
-            | ExprKind::Return(None) => {}
+            | ExprKind::Return(None)
+            | ExprKind::RunCase(None) => {}
             ExprKind::Ctor(_, args)
             | ExprKind::List(args)
             | ExprKind::Call(_, args)
@@ -628,6 +648,7 @@ impl Expr {
             | ExprKind::School(x, None)
             | ExprKind::Measure(x)
             | ExprKind::Return(Some(x))
+            | ExprKind::RunCase(Some(x))
             | ExprKind::Labelled(_, x)
             | ExprKind::Lambda { body: x, .. } => x.walk_mut(f),
             ExprKind::Apply(x, args) | ExprKind::Method(x, _, args) => {

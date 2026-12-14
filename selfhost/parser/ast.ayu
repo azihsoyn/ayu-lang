@@ -240,9 +240,21 @@ pub struct FnDecl {
   contracts: List[Contract]
   // For `test "name" { ... }`: the test's name.
   test_name: Option[String]
+  // For a test with cases, its `case` blocks; its body is then its `each
+  // case` block (`{ run case() }` where it writes none).
+  cases: List[CaseDecl]
   // `@allow(rule, ...)`, the lint rules it turns off.
   attrs: List[Attribute]
   body: Expr
+  span: Span
+}
+
+// `case "name" [(b: T)] [for x: T, ...] { ... }` in a test.
+pub struct CaseDecl {
+  name: String
+  param: Option[Param]
+  inputs: List[Param]
+  body: Block
   span: Span
 }
 
@@ -342,6 +354,8 @@ pub enum ExprKind {
   EWhile(Expr, List[Contract], Block)
   EFor(Pattern, Expr, Block)
   EReturn(Option[Expr])
+  // `run case(v)`, once in a test's `each case`.
+  ERunCase(Option[Expr])
   EBreak
   EContinue
   EAssign(String, Expr)

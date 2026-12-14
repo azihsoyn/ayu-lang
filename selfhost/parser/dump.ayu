@@ -119,9 +119,17 @@ fn dump_fn(f: FnDecl) -> String {
     "(${p.name}${at(p.span)} ${dump_ty(p.ty)}${labelled})"
   })
   let header = "${f.name} ${opt(f.owner, dump_owner)} ${f.public} ${list(f.generics, plain)} ${bounds} ${list(f.effect_params, plain)} ${params}"
-  let rest = "${opt(f.ret, dump_ty)} ${list(f.effects, name)} ${list(f.contracts, dump_contract)} ${opt(f.test_name, text)} ${list(f.attrs, dump_attr)}"
+  let rest = "${opt(f.ret, dump_ty)} ${list(f.effects, name)} ${list(f.contracts, dump_contract)} ${opt(f.test_name, text)} ${list(f.cases, dump_case)} ${list(f.attrs, dump_attr)}"
   "(fn${at(f.span)} ${header} ${rest} ${dump_expr(f.body)})"
 }
+
+fn dump_param(p: Param) -> String {
+  let labelled = if p.labelled { " labelled" } else { "" }
+  "(${p.name}${at(p.span)} ${dump_ty(p.ty)}${labelled})"
+}
+
+fn dump_case(c: CaseDecl) -> String =
+  "(case${at(c.span)} ${text(c.name)} ${opt(c.param, dump_param)} ${list(c.inputs, dump_param)} ${dump_block(c.body)})"
 
 fn dump_contract(c: Contract) -> String =
   "(${c.kind}${at(c.span)} ${text(c.text)} ${dump_expr(c.expr)} ${opt(c.visible, fn(n: Int) -> String { "${n}" })})"
@@ -203,6 +211,7 @@ fn dump_expr(e: Expr) -> String {
     EWhile(cond, contracts, body) => "(while${a} ${dump_expr(cond)} ${list(contracts, dump_contract)} ${dump_block(body)})",
     EFor(p, iter, body) => "(for${a} ${dump_pattern(p)} ${dump_expr(iter)} ${dump_block(body)})",
     EReturn(x) => "(return${a} ${opt(x, dump_expr)})",
+    ERunCase(x) => "(run_case${a} ${opt(x, dump_expr)})",
     EBreak => "(break${a})",
     EContinue => "(continue${a})",
     EAssign(x, value) => "(assign${a} ${x} ${dump_expr(value)})",

@@ -513,7 +513,7 @@ fn dump_fn(f: &FnDecl) -> String {
         format!("({}{} {}{labelled})", p.name, at(p.span), dump_ty(&p.ty))
     });
     format!(
-        "(fn{} {} {} {} {} {} {} {} {} {} {} {} {} {})",
+        "(fn{} {} {} {} {} {} {} {} {} {} {} {} {} {} {})",
         at(f.span),
         f.name,
         opt(f.owner.as_ref(), dump_owner),
@@ -526,8 +526,25 @@ fn dump_fn(f: &FnDecl) -> String {
         list(&f.effects, name),
         list(&f.contracts, dump_contract),
         opt(f.test.as_ref(), |t| text(t)),
+        list(&f.cases, dump_case),
         list(&f.attrs, dump_attr),
         dump_expr(&f.body),
+    )
+}
+
+fn dump_param(p: &Param) -> String {
+    let labelled = if p.labelled { " labelled" } else { "" };
+    format!("({}{} {}{labelled})", p.name, at(p.span), dump_ty(&p.ty))
+}
+
+fn dump_case(c: &CaseDecl) -> String {
+    format!(
+        "(case{} {} {} {} {})",
+        at(c.span),
+        text(&c.name),
+        opt(c.param.as_ref(), dump_param),
+        list(&c.inputs, dump_param),
+        dump_block(&c.body),
     )
 }
 
@@ -710,6 +727,7 @@ fn dump_expr(e: &Expr) -> String {
             dump_block(body)
         ),
         ExprKind::Return(x) => format!("(return{a} {})", opt(x.as_deref(), dump_expr)),
+        ExprKind::RunCase(x) => format!("(run_case{a} {})", opt(x.as_deref(), dump_expr)),
         ExprKind::Break => format!("(break{a})"),
         ExprKind::Continue => format!("(continue{a})"),
         ExprKind::Assign(x, value) => format!("(assign{a} {x} {})", dump_expr(value)),
@@ -813,6 +831,17 @@ fn parser_agrees_on_edge_cases() {
         "struct A[e] = B omit(x)",
         "bench \"b\" for x: Int {}",
         "test \"t\" for x {}",
+        // a test's cases
+        "test \"t\" with Db {\n  each case {\n    let (a, b) = (1, 2)\n    run case(P { a })\n    g(b)\n  }\n  case \"one\" (p: P) { assert(p.a == 1) }\n\n  case \"two\" for x: Int, y: String { h(x) }\n}\ntest \"u\" {\n  case \"only\" {}\n}",
+        "fn f() {\n  run case(1)\n}",
+        "fn f(run: Int, case: Int, each: Int) = run + case + each",
+        "test \"t\" {\n  each case { g() }\n  case \"a\" {}\n}",
+        "test \"t\" {\n  each case {\n    run case()\n    run case()\n  }\n  case \"a\" {}\n}",
+        "test \"t\" {\n  case \"a\" {}\n  case \"a\" {}\n}",
+        "test \"t\" {\n  case \"a\" {}\n  each case { run case() }\n}",
+        "test \"t\" {\n  each case { run case() }\n}",
+        "test \"t\" {\n  case \"a\" {}\n  g()\n}",
+        "test \"t\" for x: Int {\n  case \"a\" {}\n}",
         "test \"t\" for x: Int, {}",
         // an operator on the right of `|>`
         "fn f() = 3 |> double == 6",

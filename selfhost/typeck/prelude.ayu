@@ -330,6 +330,7 @@ fn children(e: parser.Expr) -> List[parser.Expr] = match e.kind {
   parser.EWhile(c, contracts, b) => cat(Cons(c, contracts.map(fn(k: parser.Contract) -> parser.Expr { k.expr })), block_exprs(b)),
   parser.EFor(_, c, b) => Cons(c, block_exprs(b)),
   parser.EReturn(x) => opt_list(x),
+  parser.ERunCase(x) => opt_list(x),
   parser.ESelect(arms, default, cancelled) => {
     let parts = arms.fold(Nil, fn(acc: List[parser.Expr], arm: parser.SelectArm) -> List[parser.Expr] {
       cat(acc, [arm.chan, arm.body].to_list())
@@ -452,6 +453,7 @@ fn rename_fn(f: parser.FnDecl, to: Map[String, String]) -> parser.FnDecl {
     effects: f.effects,
     contracts: f.contracts.map(fn(c: parser.Contract) -> parser.Contract { rename_contract(c, to) }),
     test_name: f.test_name,
+    cases: f.cases,
     attrs: f.attrs,
     body: rename_expr(f.body, to),
     span: f.span,
@@ -542,6 +544,7 @@ fn rename_expr(e: parser.Expr, to: Map[String, String]) -> parser.Expr {
     ),
     parser.EFor(p, c, b) => parser.EFor(rename_pattern(p, to), x(c), block(b)),
     parser.EReturn(v) => parser.EReturn(v.map(x)),
+    parser.ERunCase(v) => parser.ERunCase(v.map(x)),
     parser.EAssign(n, v) => parser.EAssign(n, x(v)),
     parser.ETry(a) => parser.ETry(x(a)),
     parser.ELabelled(l, a) => parser.ELabelled(l, x(a)),

@@ -303,7 +303,7 @@ pub(crate) fn walk(e: &Expr, f: &mut dyn FnMut(&Expr)) {
             walk(c, f);
             block(b, f);
         }
-        ExprKind::Return(x) => {
+        ExprKind::Return(x) | ExprKind::RunCase(x) => {
             if let Some(x) = x {
                 walk(x, f);
             }

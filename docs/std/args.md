@@ -318,15 +318,6 @@ fn args.Found.many[T: args.Value](self: args.Found, field: String) -> Result[Arr
 
 Every value of `field`, in the order they were given.
 
-### Found.name_of
-
-```ayu fragment
-fn args.Found.name_of(self: args.Found, field: String) -> String
-```
-
-The option that `field` is read from, as the command line writes it
-(`--dry-run`), for an error; the field's name if it has none.
-
 ### parse
 
 ```ayu fragment

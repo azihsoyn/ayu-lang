@@ -32,33 +32,33 @@ pub struct Map[K, V] {
 
 impl[K: Hash + Eq + Ord, V] Map[K, V] {
   /// A map with no keys.
-  fn new() -> Map[K, V] =
+  pub fn new() -> Map[K, V] =
     Map { index: Array.filled(8, 0), hashes: Array.new(), keys: Array.new(), vals: Array.new(), mask: 7, ordered: true }
 
   /// How many keys it has.
-  fn len(self) -> Int = self.keys.len()
+  pub fn len(self) -> Int = self.keys.len()
 
   /// Whether it has no keys.
-  fn is_empty(self) -> Bool = self.keys.len() == 0
+  pub fn is_empty(self) -> Bool = self.keys.len() == 0
 
   /// The value for `key`, if it has one.
-  fn get(self, key: K) -> Option[V] {
+  pub fn get(self, key: K) -> Option[V] {
     let at = map_find(self, key, key.hash(hash_seed()))
     if at < 0 { None } else { Some(self.vals.raw_get(at)) }
   }
 
   /// The value for `key`, or `default` if it has none.
-  fn get_or(self, key: K, default: V) -> V {
+  pub fn get_or(self, key: K, default: V) -> V {
     let at = map_find(self, key, key.hash(hash_seed()))
     if at < 0 { default } else { self.vals.raw_get(at) }
   }
 
   /// Whether it has a value for `key`.
-  fn contains(self, key: K) -> Bool =
+  pub fn contains(self, key: K) -> Bool =
     map_find(self, key, key.hash(hash_seed())) >= 0
 
   /// The map with `key` set to `value`, in place of any value it had.
-  fn insert(self, key: K, value: V) -> Map[K, V] {
+  pub fn insert(self, key: K, value: V) -> Map[K, V] {
     let h = key.hash(hash_seed())
     // Variables that are assigned again, so that the map is owned and its
     // arrays move out of it: one that nothing else holds is changed in
@@ -97,7 +97,7 @@ impl[K: Hash + Eq + Ord, V] Map[K, V] {
   }
 
   /// The map without `key`.
-  fn remove(self, key: K) -> Map[K, V] {
+  pub fn remove(self, key: K) -> Map[K, V] {
     let h = key.hash(hash_seed())
     var index = self.index
     var hashes = self.hashes
@@ -159,7 +159,7 @@ impl[K: Hash + Eq + Ord, V] Map[K, V] {
   }
 
   /// The keys, in order.
-  fn keys(self) -> Array[K]
+  pub fn keys(self) -> Array[K]
     ensures result.len() == self.len()
   {
     let order = map_order(self.keys, self.ordered)
@@ -173,7 +173,7 @@ impl[K: Hash + Eq + Ord, V] Map[K, V] {
   }
 
   /// The values, in the order of their keys.
-  fn values(self) -> Array[V]
+  pub fn values(self) -> Array[V]
     ensures result.len() == self.len()
   {
     let order = map_order(self.keys, self.ordered)
@@ -187,7 +187,7 @@ impl[K: Hash + Eq + Ord, V] Map[K, V] {
   }
 
   /// The keys with their values, in key order.
-  fn entries(self) -> Array[(K, V)]
+  pub fn entries(self) -> Array[(K, V)]
     ensures result.len() == self.len()
   {
     let order = map_order(self.keys, self.ordered)
@@ -207,7 +207,7 @@ impl[K: Hash + Eq + Ord, V] Map[K, V] {
   /// it (an `insert` into a map in this map, a `push`) happens in place. Its
   /// place holds another of the map's values meanwhile (an array has no
   /// empty slot), or the map is one entry shorter when it has no other.
-  fn update[e](self, key: K, f: fn(Option[V]) -> V with e) -> Map[K, V] with e {
+  pub fn update[e](self, key: K, f: fn(Option[V]) -> V with e) -> Map[K, V] with e {
     let h = key.hash(hash_seed())
     var index = self.index
     var hashes = self.hashes
@@ -254,11 +254,11 @@ impl[K: Hash + Eq + Ord, V] Map[K, V] {
   }
 
   /// The map of the pairs; a later pair's value wins over an earlier one's.
-  fn from_list(pairs: List[(K, V)]) -> Map[K, V] =
+  pub fn from_list(pairs: List[(K, V)]) -> Map[K, V] =
     pairs.fold(Map.new(), fn(m: Map[K, V], p: (K, V)) -> Map[K, V] { m.insert(p.0, p.1) })
 
   /// `f(...f(f(init, k1, v1), k2, v2)..., kn, vn)`, in key order.
-  fn fold[A, e](self, init: A, f: fn(A, K, V) -> A with e) -> A with e {
+  pub fn fold[A, e](self, init: A, f: fn(A, K, V) -> A with e) -> A with e {
     let order = map_order(self.keys, self.ordered)
     var acc = init
     var i = 0

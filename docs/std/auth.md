@@ -229,14 +229,6 @@ fn auth.Keys.fresh(self: auth.Keys, now: Time) -> Bool
 Whether they may still be used at `now`: until the time their answer's
 `max-age` gave, or always, for keys that were not fetched.
 
-### Keys.find
-
-```ayu fragment
-fn auth.Keys.find(self: auth.Keys, kid: Option[String]) -> Option[auth.Key]
-```
-
-The key with `kid`; with no `kid`, the only key.
-
 ### key
 
 ```ayu fragment
@@ -308,18 +300,6 @@ fn auth.KeyCache.keys(self: auth.KeyCache) -> Result[auth.Keys, auth.Error] with
 Needs `Spawn`.
 
 The keys, fresh.
-
-### KeyCache.ask
-
-```ayu fragment
-fn auth.KeyCache.ask(self: auth.KeyCache, make: fn(Chan[Result[auth.Keys, auth.Error]]) -> auth.Ask) -> Result[auth.Keys, auth.Error] with Spawn
-```
-
-Needs `Spawn`.
-
-Asks the task that holds the keys: sends it the request `make` makes
-of a reply channel, and waits for the answer. An error once
-`with_keys` has ended.
 
 ### KeyCache.verify
 

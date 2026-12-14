@@ -107,6 +107,10 @@ pub struct Owner {
     pub required: bool,
     /// The first statement of its `impl` block: methods of one block share it.
     pub impl_span: Span,
+    /// Written `pub fn` in a type's own `impl` block: for other packages
+    /// to call (SPEC §13.1). Never for a trait's methods, which are as
+    /// public as the trait.
+    pub public: bool,
 }
 
 #[derive(Debug, Clone)]

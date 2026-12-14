@@ -215,6 +215,9 @@ pub struct Owner {
   required: Bool
   // Where its `impl` block (or trait) starts.
   impl_span: Span
+  // Written `pub fn` in a type's own `impl` block: for other packages to
+  // call. Never for a trait's methods, which are as public as the trait.
+  public: Bool
 }
 
 pub struct FnDecl {

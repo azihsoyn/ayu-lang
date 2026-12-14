@@ -1121,12 +1121,14 @@ impl Parser<'_> {
                 has_self,
                 required: false,
                 impl_span,
+                public: f.public && trait_ref.is_none(),
             });
             f.name = format!("{type_name}.{}", f.name);
             f.generics.splice(0..0, generics.iter().cloned());
             f.bounds.splice(0..0, bounds.iter().cloned());
             f.effect_params.splice(0..0, effects.iter().cloned());
-            // Visibility comes from the type: a method is wherever its type is.
+            // A method's `pub` is on its owner: `public` on a function means
+            // more (a module export, its name in the package's table).
             f.public = false;
             methods.push(Item::Fn(f));
             self.skip_separators()?;
@@ -1175,6 +1177,7 @@ impl Parser<'_> {
                 has_self,
                 required,
                 impl_span: span,
+                public: false,
             });
             f.name = format!("{name}.{}", f.name);
             f.generics.splice(

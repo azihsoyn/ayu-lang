@@ -7959,8 +7959,13 @@ Implemented (`src/package.rs`):
 - Items of another package are written `name.item`: `geometry.area(s)`, `geometry.Shape`,
   `geometry.Circle(1.0)`, `geometry.Named { ... }`, and in patterns `geometry.Rect(w, h)`
   and `geometry.Named { ... }`.
-- `pub` marks functions, structs and enums. A public enum's constructors and a public
-  struct's fields are public with it, unless the type hides them:
+- `pub` marks functions, structs and enums, and the methods and associated functions of
+  a type's own `impl` block: `pub fn area(self) -> Float` is for other packages, a plain
+  `fn` is the package's own, and calling it from elsewhere is an error that says so. A
+  trait's methods are as public as the trait, so an `impl Trait for Type` marks none. The
+  prelude is a package like the others here: its methods for programs are `pub`. A
+  public enum's constructors and a public struct's fields are public with it, unless the
+  type hides them:
   - `pub opaque struct Admin { id: Int }` and `pub opaque enum Role { ... }`: outside the
     package the type is a name and its methods. Another package cannot build one, read
     its fields, take it apart with a struct pattern or name its constructors, in an

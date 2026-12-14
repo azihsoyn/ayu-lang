@@ -641,12 +641,13 @@ pub(crate) fn package(path: Option<&str>, only: Option<&str>) -> Result<String, 
             _ => None,
         })
         .collect();
-    // A method has no `pub` of its own: it is public where its type is.
+    // A method of a public type's own impl is public when it is `pub`.
     // Those of a trait's impl are in `impls`.
     let is_public = |f: &crate::ast::FnDecl| match &f.owner {
         None => f.public,
         Some(o) => {
             o.trait_name.is_none()
+                && o.public
                 && plain(&f.name)
                     .rsplit_once('.')
                     .is_some_and(|(ty, _)| public_types.iter().any(|t| t == ty))

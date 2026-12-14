@@ -8591,6 +8591,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     && none.is_empty()
                     && let Some((fi, on)) = self.assoc_fn(type_name, method) =>
             {
+                self.check_method_visible(fi, span)?;
                 if self.is_from_template(fi) && !self.in_template_impl() {
                     return self.err(
                         span,

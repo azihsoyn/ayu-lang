@@ -542,6 +542,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
     ) -> Result<TExpr, CompileError> {
         let oty = self.known(obj.ty, span)?;
         if let Some(fi) = self.find_method(oty, method) {
+            self.check_method_visible(fi, span)?;
             return self.call_method(fi, obj, method, args, span);
         }
         let Some(on) = self.receiver(oty) else {
@@ -606,6 +607,45 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             span,
             format!("type {n} has no method '{method}'; it has {has}"),
         )
+    }
+
+    /// A method of a type's own `impl` block is its package's unless it is
+    /// `pub`, as a function is (SPEC §13.1); a trait's methods are as public as
+    /// the trait. The prelude is a package of its own here.
+    pub(super) fn method_hidden(&self, fi: usize) -> bool {
+        let d = self.g.sigs[fi].decl;
+        let Some(o) = d.owner.as_ref().filter(|o| o.trait_name.is_none()) else {
+            return false;
+        };
+        let elsewhere = if d.prelude || self.decl.prelude {
+            d.prelude != self.decl.prelude
+        } else {
+            d.package != self.decl.package
+        };
+        !o.public && elsewhere
+    }
+
+    /// The error for calling a method of another package that is not `pub`.
+    pub(super) fn check_method_visible(&self, fi: usize, span: Span) -> Result<(), CompileError> {
+        if !self.method_hidden(fi) {
+            return Ok(());
+        }
+        let d = self.g.sigs[fi].decl;
+        let o = d.owner.as_ref().expect("a method");
+        let whose = if d.prelude {
+            "the prelude".to_string()
+        } else if d.package.is_empty() {
+            "the main package".to_string()
+        } else {
+            format!("the package {:?}", d.package)
+        };
+        Err(CompileError::new(
+            span,
+            format!(
+                "'{}' is not `pub` in {whose}, so only its own code calls it",
+                o.method
+            ),
+        ))
     }
 
     /// What a type has, for an error: `len(), find(s) and to_string()`.

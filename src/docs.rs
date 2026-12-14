@@ -232,7 +232,7 @@ pub fn prelude_page() -> Result<Page, String> {
         }) {
             let Some(owner) = &f.owner else { continue };
             let of_it = matches!(&owner.self_ty, TypeExpr::Named(n, _, _) if n == name);
-            if !of_it || owner.trait_name.is_some() {
+            if !of_it || owner.trait_name.is_some() || !owner.public {
                 continue;
             }
             let called = if owner.has_self {

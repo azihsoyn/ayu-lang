@@ -1,7 +1,7 @@
 # The checks of std/auth that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "fa419e093db5a8a6"
+hash = "cbdea8126ab4c306"
 prelude = [
   "Array.eq",
   "Bytes.eq",

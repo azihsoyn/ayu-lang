@@ -124,7 +124,9 @@ pub fn read(data: Bytes) -> Result[Array[File], Error] {
   var ext = nothing_extended()
   var p = 0
   var k = 1
-  while p < n {
+  while p < n
+    invariant 0 <= p && p <= n && n == data.len() && p % 512 == 0 && n % 512 == 0 && 1 <= k && k <= p + 1
+  {
     if zeros(data, p, p + 512) {
       if ext.pending {
         return Err(Damaged("the extended header of entry ${k} has no entry after it"))
@@ -149,7 +151,7 @@ pub fn read(data: Bytes) -> Result[Array[File], Error] {
       }
     }
     let start = p + 512
-    if size > n - start {
+    if size < 0 || size > n - start {
       return Err(Damaged("entry ${k} runs past the end"))
     }
     let body = data.subbytes(start, start + size)
@@ -237,9 +239,13 @@ fn apart(out: Array[File], named: Array[(String, Bool)]) -> Result[Array[File], 
   }
 
 // Whether the bytes of `d` from `from` to `to` are all zero.
-fn zeros(d: Bytes, from: Int, to: Int) -> Bool {
+fn zeros(d: Bytes, from: Int, to: Int) -> Bool
+  requires 0 <= from && from <= to && to <= d.len()
+{
   var i = from
-  while i < to {
+  while i < to
+    invariant from <= i && i <= to
+  {
     if d.at(i) != 0 {
       return false
     }
@@ -251,11 +257,15 @@ fn zeros(d: Bytes, from: Int, to: Int) -> Bool {
 // Whether the header at `p` has the checksum it says: the sum of its bytes
 // with the checksum's own eight as spaces, as most write it, or with bytes
 // over 127 as negative, as some old ones did.
-fn checksum_is_its_own(d: Bytes, p: Int) -> Bool {
+fn checksum_is_its_own(d: Bytes, p: Int) -> Bool
+  requires 0 <= p && p <= d.len() - 512
+{
   var unsigned = 0
   var signed = 0
   var i = 0
-  while i < 512 {
+  while i < 512
+    invariant 0 <= i && i <= 512 && 0 <= unsigned && unsigned <= 255 * i && -128 * i <= signed && signed <= 127 * i
+  {
     let b = if i >= 148 && i < 156 { 32 } else { d.at(p + i) }
     unsigned = unsigned + b
     signed = signed + (if b > 127 { b - 256 } else { b })
@@ -269,7 +279,9 @@ fn checksum_is_its_own(d: Bytes, p: Int) -> Bool {
 
 // Which header the one at `p` is: 1 POSIX's ustar (`ustar` NUL `00`), 2
 // GNU's (`ustar  ` NUL), 3 one from before either (no magic), 0 another.
-fn format_of(d: Bytes, p: Int) -> Int {
+fn format_of(d: Bytes, p: Int) -> Int
+  requires 0 <= p && p <= d.len() - 512
+{
   let magic = d.subbytes(p + 257, p + 265)
   if magic.subbytes(0, 6) == "ustar".to_bytes().push(0) {
     1
@@ -284,7 +296,9 @@ fn format_of(d: Bytes, p: Int) -> Int {
 
 // The name a header writes: ustar's prefix, `/` and name, where it has a
 // prefix; else the name alone (GNU's header keeps other things there).
-fn header_name(d: Bytes, p: Int, format: Int) -> Bytes {
+fn header_name(d: Bytes, p: Int, format: Int) -> Bytes
+  requires 0 <= p && p <= d.len() - 512
+{
   let name = c_string(d, p, p + 100)
   if format != 1 {
     return name
@@ -294,9 +308,13 @@ fn header_name(d: Bytes, p: Int, format: Int) -> Bytes {
 }
 
 // The bytes of `d` from `from` up to the first NUL, or to `to`.
-fn c_string(d: Bytes, from: Int, to: Int) -> Bytes {
+fn c_string(d: Bytes, from: Int, to: Int) -> Bytes
+  requires 0 <= from && from <= to && to <= d.len()
+{
   var i = from
-  while i < to && d.at(i) != 0 {
+  while i < to && d.at(i) != 0
+    invariant from <= i && i <= to
+  {
     i = i + 1
   }
   d.subbytes(from, i)
@@ -323,7 +341,9 @@ fn without_dots(name: String) -> String {
 // bytes after it as one number, the highest first (GNU's, for a size past
 // 8 GiB). All NULs are 0. `None` if it is none of these, negative, or 2^52
 // or more.
-fn number(d: Bytes, at: Int, len: Int) -> Option[Int] {
+fn number(d: Bytes, at: Int, len: Int) -> Option[Int]
+  requires 0 <= at && 1 <= len && len <= 12 && at <= d.len() - len
+{
   let first = d.at(at)
   if first >= 128 {
     if first != 128 {
@@ -331,7 +351,9 @@ fn number(d: Bytes, at: Int, len: Int) -> Option[Int] {
     }
     var v = 0
     var i = 1
-    while i < len {
+    while i < len
+      invariant 1 <= i && i <= len && 0 <= v && v < 4503599627370496
+    {
       if v >= 17592186044416 {
         return None
       }
@@ -341,12 +363,16 @@ fn number(d: Bytes, at: Int, len: Int) -> Option[Int] {
     return Some(v)
   }
   var i = 0
-  while i < len && d.at(at + i) == 32 {
+  while i < len && d.at(at + i) == 32
+    invariant 0 <= i && i <= len
+  {
     i = i + 1
   }
   var v = 0
   var digits = 0
-  while i < len && d.at(at + i) >= 48 && d.at(at + i) <= 55 {
+  while i < len && d.at(at + i) >= 48 && d.at(at + i) <= 55
+    invariant 0 <= i && i <= len && 0 <= v && v < 4503599627370496 && 0 <= digits && digits <= i
+  {
     if v >= 562949953421312 {
       return None
     }
@@ -354,7 +380,9 @@ fn number(d: Bytes, at: Int, len: Int) -> Option[Int] {
     digits = digits + 1
     i = i + 1
   }
-  while i < len {
+  while i < len
+    invariant 0 <= i && i <= len
+  {
     let c = d.at(at + i)
     if c != 0 && c != 32 {
       return None
@@ -425,7 +453,9 @@ fn decimal(s: String) -> Option[Int] {
   }
   var v = 0
   var i = 0
-  while i < b.len() {
+  while i < b.len()
+    invariant 0 <= i && i <= b.len() && b.len() <= 15 && 0 <= v && v < 1.shift_left(4 * i)
+  {
     let c = b.at(i)
     if c < 48 || c > 57 {
       return None
@@ -598,7 +628,9 @@ fn pax_record(key: String, value: String) -> Bytes {
 }
 
 // A ustar header of a file of `size` bytes, of the type `flag`.
-fn header(name: Bytes, prefix: Bytes, flag: Int, size: Int) -> Bytes {
+fn header(name: Bytes, prefix: Bytes, flag: Int, size: Int) -> Bytes
+  requires 0 <= flag && flag <= 255 && 0 <= size
+{
   var h = to(name, 100)
   h = h.concat(octal(420, 8))
   h = h.concat(octal(0, 8))
@@ -614,28 +646,40 @@ fn header(name: Bytes, prefix: Bytes, flag: Int, size: Int) -> Bytes {
   h = h.concat(to(prefix, 155)).concat(Bytes.filled(12, 0))
   var sum = 0
   var i = 0
-  while i < 512 {
+  while i < 512
+    invariant 0 <= i && i <= 512 && h.len() == 512 && 0 <= sum && sum <= 255 * i
+  {
     sum = sum + h.at(i)
     i = i + 1
   }
   let check = octal(sum, 7).push(32)
   var j = 0
-  while j < 8 {
+  while j < 8
+    invariant 0 <= j && j <= 8 && h.len() == 512 && check.len() == 8
+  {
     h = h.set(148 + j, check.at(j))
     j = j + 1
   }
   h
 }
 
-// `b` and NULs after it, to `n` bytes (`b` is no longer).
-fn to(b: Bytes, n: Int) -> Bytes = b.concat(Bytes.filled(n - b.len(), 0))
+// `b` and NULs after it, to `n` bytes. (`b` is no longer: `split_name`
+// sees to it. Were it longer, it would be cut.)
+fn to(b: Bytes, n: Int where 0 <= n) -> Bytes
+  ensures result.len() == n
+  = if b.len() >= n { b.subbytes(0, n) } else { b.concat(Bytes.filled(n - b.len(), 0)) }
 
 // `v` in `width - 1` octal digits, with leading zeros, and a NUL.
-fn octal(v: Int, width: Int) -> Bytes {
+fn octal(v: Int, width: Int) -> Bytes
+  ensures result.len() == width
+  requires 0 <= v && 2 <= width && width <= 12
+{
   var digits = Bytes.filled(width - 1, 48)
   var x = v
   var i = width - 2
-  while i >= 0 {
+  while i >= 0
+    invariant -1 <= i && i <= width - 2 && digits.len() == width - 1 && 0 <= x
+  {
     digits = digits.set(i, 48 + x % 8)
     x = x / 8
     i = i - 1

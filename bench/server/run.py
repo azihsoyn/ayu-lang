@@ -11,8 +11,8 @@ request of `CHECKS` must get the same status and body from all three, so they
 do the same work. Then `oha` (https://github.com/hatoo/oha) sends each
 workload for `--seconds` over `--connections` connections that are kept
 alive, and the table has the requests a second, the median and 99th
-percentile latency, and the most memory the server held (its resident set,
-sampled every 50 ms). `oha` runs on the same machine, so it takes cores too.
+percentile latency, and the most memory the server held (its peak resident
+set, as the system counts it when the server ends). `oha` runs on the same machine, so it takes cores too.
 """
 
 import argparse
@@ -24,7 +24,6 @@ import socket
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 import urllib.request
 
@@ -116,24 +115,22 @@ class Server:
                 time.sleep(0.05)
         else:
             sys.exit(f"{cmd[0]} did not start")
-        self.peak = 0
-        self.sampling = False
-
-    def rss_kb(self):
-        out = subprocess.run(["ps", "-o", "rss=", "-p", str(self.proc.pid)], capture_output=True, text=True).stdout
-        return int(out.strip() or 0)
-
-    def sample(self):
-        while self.sampling:
-            self.peak = max(self.peak, self.rss_kb())
-            time.sleep(0.05)
 
     def stop(self):
+        """Ends the server, and gives the most memory it held, in KiB."""
         self.proc.terminate()
-        try:
-            self.proc.wait(timeout=30)
-        except subprocess.TimeoutExpired:
-            self.proc.kill()
+        deadline = time.monotonic() + 30
+        while True:
+            pid, status, usage = os.wait4(self.proc.pid, os.WNOHANG)
+            if pid:
+                self.proc.returncode = status
+                break
+            if time.monotonic() > deadline:
+                self.proc.kill()
+                deadline = float("inf")
+            time.sleep(0.05)
+        # The peak resident set: in bytes on macOS, in KiB on Linux.
+        return usage.ru_maxrss // 1024 if sys.platform == "darwin" else usage.ru_maxrss
 
 
 def load(port, method, path, body, seconds, connections):
@@ -182,17 +179,11 @@ def main():
         for name, cmd in servers.items():
             s = Server(cmd, args.cores)
             try:
-                s.sampling = True
-                sampler = threading.Thread(target=s.sample)
-                sampler.start()
                 for w in WORKLOADS:
                     print(f"{name}: {w[0]}", file=sys.stderr)
                     rows[(w[0], name)] = load(s.port, *w[1:], args.seconds, args.connections)
-                s.sampling = False
-                sampler.join()
-                rows[("memory", name)] = s.peak
             finally:
-                s.stop()
+                rows[("memory", name)] = s.stop()
     names = list(servers)
     print(f"{args.cores} cores, {args.connections} connections, {args.seconds} s a workload:\n")
     print("| workload | " + " | ".join(names) + " |")

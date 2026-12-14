@@ -41,31 +41,33 @@ servers here are near what it can send.
 
 ## Results
 
-Measured on 2026-12-12 on an arm64 laptop (Apple M-series, 18 cores, busy with other
-work: load 5 to 13), 10 seconds a workload:
+Measured on 2026-12-14 on an arm64 laptop (Apple M-series, 18 cores, busy with other
+work: load 5 to 12), 10 seconds a workload. A second run gave the same within 1%.
 
 | workload | ayu | go | rust |
 | --- | ---: | ---: | ---: |
-| `health` | 60.6k/s, p50 0.99 ms, p99 2.50 ms | 145.9k/s, p50 0.43 ms, p99 0.78 ms | 154.8k/s, p50 0.41 ms, p99 0.51 ms |
-| `user` | 58.9k/s, p50 1.02 ms, p99 2.52 ms | 143.5k/s, p50 0.43 ms, p99 0.86 ms | 151.6k/s, p50 0.42 ms, p99 0.53 ms |
-| `page` | 36.3k/s, p50 1.60 ms, p99 5.19 ms | 40.3k/s, p50 0.50 ms, p99 7.90 ms | 146.5k/s, p50 0.43 ms, p99 0.55 ms |
-| `order` | 51.3k/s, p50 1.19 ms, p99 2.59 ms | 135.9k/s, p50 0.44 ms, p99 1.14 ms | 146.5k/s, p50 0.43 ms, p99 0.54 ms |
-| most memory | 93 MB | 22 MB | 7 MB |
+| `health` | 133.4k/s, p50 0.46 ms, p99 1.05 ms | 145.7k/s, p50 0.43 ms, p99 0.78 ms | 154.3k/s, p50 0.41 ms, p99 0.53 ms |
+| `user` | 126.9k/s, p50 0.46 ms, p99 1.26 ms | 142.7k/s, p50 0.44 ms, p99 0.84 ms | 152.3k/s, p50 0.42 ms, p99 0.52 ms |
+| `page` | 64.8k/s, p50 0.89 ms, p99 2.48 ms | 41.7k/s, p50 0.50 ms, p99 7.54 ms | 148.1k/s, p50 0.43 ms, p99 0.54 ms |
+| `order` | 109.5k/s, p50 0.53 ms, p99 1.47 ms | 137.0k/s, p50 0.44 ms, p99 1.11 ms | 145.5k/s, p50 0.44 ms, p99 0.55 ms |
+| most memory | 91 MB | 22 MB | 7 MB |
 
 What it shows:
 
-- **A request costs Ayu 2.4 times what it costs Go.** `health`, which does no work,
-  answers 60k requests a second against Go's 146k. That cost is in the server and not
-  in the handler: reading the request, routing, the middleware, writing the response,
-  and how connections are run. Which of these takes it is not profiled yet. Every
-  route pays it, so it is the first thing to make faster.
-- **JSON is where Go falls behind.** On `page`, a 2 KB array of records, Ayu is close
-  to Go (36k and 40k a second), and its 99th percentile is lower. Rust's serde is 4
-  times faster than both.
-- **Memory.** Ayu held 93 MB at most (61 MB in a run of 3 seconds a workload), Go 22 MB,
-  Rust 7 MB. Built without an `ayu-runner` next to `ayu`, the executable carries the
-  whole compiler (SPEC §12.9). And tasks keep memory they freed, to allocate it again.
-  How much of the 93 MB is which is not measured yet.
+- **A request costs Ayu about 1.1 times what it costs Go.** `health`, which does no
+  work, answers 133k requests a second against Go's 146k. It was 60k against 146k on
+  2026-12-12, when the first table was made: since then the cost in the server
+  (reading the request, routing, the middleware, writing the response, and running a
+  task for each request) was cut by more than half. Its 99th percentile is still above
+  Go's and Rust's.
+- **On JSON, Ayu is ahead of Go.** On `page`, a 2 KB array of records, Ayu answers 65k
+  requests a second against Go's 42k, with a 99th percentile a third of Go's. Rust's
+  serde is still more than twice as fast. On `order`, which reads JSON as a type and
+  checks it, Ayu is at 80% of Go.
+- **Memory.** Ayu held 91 MB at most, Go 22 MB, Rust 7 MB (the peak resident set,
+  as the system counts it). Built without an `ayu-runner` next to `ayu`, the executable
+  carries the whole compiler (SPEC §12.9). And tasks keep memory they freed, to
+  allocate it again. How much of the 91 MB is which is not measured yet.
 
 None of these is from the computation the other benchmarks measure. They are why this
 one exists. A change made for speed is measured here too, so that a gain in a loop is

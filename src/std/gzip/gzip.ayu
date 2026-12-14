@@ -1566,120 +1566,206 @@ fn block(data: Bytes, from: Int, to: Int, symbols: Array[Int], lit_seen: Array[I
 // `counts` times each: the shortest whole code for them (Huffman's), with no
 // length over `limit`. A symbol that is not seen has no code (0), but two
 // symbols always have one, as a reader may ask.
-fn code_lengths(counts: Array[Int], count: Int, limit: Int) -> Array[Int] {
+fn code_lengths(counts: Array[Int], count: Int, limit: Int) -> Array[Int]
+  requires 2 <= count && count <= 512 && 1 <= limit && limit <= 15
+{
   // The symbols that are seen, the least seen first: `times * 512 + symbol`.
   var keys: Array[Int] = []
   var s = 0
   while s < count {
-    if counts.at(s) > 0 {
-      keys = keys.push(counts.at(s) * 512 + s)
+    let c = seen(counts, s)
+    if c > 0 {
+      keys = keys.push(c * 512 + s)
     }
     s = s + 1
   }
   s = 0
-  while keys.len() < 2 {
-    if counts.at(s) == 0 {
+  while keys.len() < 2 && s < count {
+    if seen(counts, s) == 0 {
       keys = keys.push(512 + s)
     }
     s = s + 1
   }
   keys = keys.sort()
   let n = keys.len()
-  // The depth of each in Huffman's tree, worked out in place (Moffat and
-  // Katajainen): the weights of the nodes, then their parents, then depths.
-  var a = keys.map(fn(k: Int) -> Int { k.shift_right(9) })
-  a = a.set(0, a.at(0) + a.at(1))
+  // There are 2 to `count` of them: at least two symbols are counted.
+  if n < 2 || n > count {
+    return Array.filled(count, 0)
+  }
+  // The weights of the leaves, in that order.
+  var w: Array[Int] = []
+  var i = 0
+  while i < n
+    invariant w.len() == i && 0 <= i && i <= n
+    invariant w.all(fn(x: Int) -> Bool { 0 <= x && x <= 1099511627777 })
+  {
+    let k = keys.at(i).shift_right(9)
+    w = w.push(if k < 0 { 0 } else if k > 1099511627777 { 1099511627777 } else { k })
+    i = i + 1
+  }
+  // Huffman's tree, as Moffat and Katajainen build it: node `next` joins
+  // the two lightest of the leaves not yet joined (in `w`'s order) and of
+  // the nodes made before it, which are joined in the order they are made.
+  // `node` holds the nodes' weights, and `parent` which node joined each.
+  // A weight is at most the sum of all, under 2^49: the cap is not reached.
+  let cap = 1152921504606846976
+  var node = Array.filled(n - 1, 0)
+  var parent = Array.filled(n - 1, 0)
+  node = node.set(0, w.at(0) + w.at(1))
   var root = 0
   var leaf = 2
   var next = 1
-  while next < n - 1 {
-    if leaf >= n || a.at(root) < a.at(leaf) {
-      a = a.set(next, a.at(root))
-      a = a.set(root, next)
+  while next < n - 1
+    invariant 0 <= root && root < next && next <= n - 1 && 2 <= leaf && leaf <= n
+    invariant root + leaf == 2 * next
+    invariant w.len() == n && n <= 512
+    invariant node.len() == n - 1 && parent.len() == n - 1
+    invariant node.all(fn(x: Int) -> Bool { 0 <= x && x <= cap })
+    invariant parent.all(fn(p: Int) -> Bool { 0 <= p && p < n - 1 })
+  {
+    var made = 0
+    if leaf >= n || node.at(root) < w.at(leaf) {
+      made = node.at(root)
+      parent = parent.set(root, next)
       root = root + 1
     } else {
-      a = a.set(next, a.at(leaf))
+      made = w.at(leaf)
       leaf = leaf + 1
     }
-    if leaf >= n || root < next && a.at(root) < a.at(leaf) {
-      a = a.set(next, a.at(next) + a.at(root))
-      a = a.set(root, next)
+    if leaf >= n || root < next && node.at(root) < w.at(leaf) {
+      made = made + node.at(root)
+      parent = parent.set(root, next)
       root = root + 1
     } else {
-      a = a.set(next, a.at(next) + a.at(leaf))
+      made = made + w.at(leaf)
       leaf = leaf + 1
     }
+    node = node.set(next, if made > cap { cap } else { made })
     next = next + 1
   }
-  a = a.set(n - 2, 0)
-  next = n - 3
-  while next >= 0 {
-    a = a.set(next, a.at(a.at(next)) + 1)
-    next = next - 1
+  // The depth of each node: the last made is the tree's root, at 0, and a
+  // node's parent was made after it. No node is `n` deep.
+  var deep = Array.filled(n - 1, 0)
+  var k = n - 3
+  while k >= 0
+    invariant -1 <= k && k <= n - 3 && deep.len() == n - 1 && parent.len() == n - 1
+    invariant parent.all(fn(p: Int) -> Bool { 0 <= p && p < n - 1 })
+    invariant deep.all(fn(d: Int) -> Bool { 0 <= d && d <= n })
+  {
+    let above = deep.at(parent.at(k))
+    deep = deep.set(k, if above >= n { n } else { above + 1 })
+    k = k - 1
   }
+  // The depth of each leaf, from the last (the most seen, the shallowest)
+  // back: at each depth, the places the nodes one above it make that the
+  // nodes at it do not take are leaves'. The tree is at most `n` deep, and
+  // has `n` leaves: the bounds on `depth` and `at` are not reached.
+  var leaf_depth = Array.filled(n, 0)
   var open = 1
   var used = 0
   var depth = 0
-  root = n - 2
-  next = n - 1
-  while open > 0 {
-    while root >= 0 && a.at(root) == depth {
+  var node_at = n - 2
+  var at = n - 1
+  while open > 0 && depth <= n
+    invariant -1 <= node_at && node_at <= n - 2 && -1 <= at && at <= n - 1
+    invariant 0 <= depth && depth <= n + 1 && 0 <= open && open <= 2 * n
+    invariant deep.len() == n - 1 && leaf_depth.len() == n
+    invariant leaf_depth.all(fn(d: Int) -> Bool { 0 <= d && d <= n })
+  {
+    used = 0
+    while node_at >= 0 && deep.at(node_at) == depth
+      invariant -1 <= node_at && node_at <= n - 2 && 0 <= used && used <= n - 2 - node_at
+    {
       used = used + 1
-      root = root - 1
+      node_at = node_at - 1
     }
-    while open > used {
-      a = a.set(next, depth)
-      next = next - 1
+    while open > used && at >= 0
+      invariant -1 <= at && at <= n - 1 && 0 <= open && open <= 2 * n
+      invariant leaf_depth.len() == n
+      invariant leaf_depth.all(fn(d: Int) -> Bool { 0 <= d && d <= n })
+    {
+      leaf_depth = leaf_depth.set(at, depth)
+      at = at - 1
       open = open - 1
     }
     open = 2 * used
     depth = depth + 1
-    used = 0
   }
   // How many codes there are of each length, with those over the limit at
   // it; then, while that is more codes than the limit has room for, one of
   // the longest is taken and a shorter one is made two longer ones.
   var of_length = Array.filled(limit + 1, 0)
   var i = 0
-  while i < n {
-    let l = if a.at(i) > limit { limit } else { a.at(i) }
-    of_length = of_length.set(l, of_length.at(l) + 1)
+  while i < n
+    invariant 0 <= i && i <= n && of_length.len() == limit + 1 && leaf_depth.len() == n
+    invariant leaf_depth.all(fn(d: Int) -> Bool { 0 <= d && d <= n })
+    invariant of_length.all(fn(c: Int) -> Bool { 0 <= c && c <= n })
+  {
+    let l = if leaf_depth.at(i) > limit { limit } else { leaf_depth.at(i) }
+    of_length = of_length.set(l, at_most(of_length.at(l) + 1, n))
     i = i + 1
   }
+  // There are `n` codes, so no length has more: `at_most` changes nothing.
   var room = 0
   var l = 1
-  while l <= limit {
+  while l <= limit
+    invariant 1 <= l && l <= limit + 1 && of_length.len() == limit + 1
+    invariant of_length.all(fn(c: Int) -> Bool { 0 <= c && c <= n })
+    invariant 0 <= room && room <= l * 16777216
+  {
     room = room + of_length.at(l).shift_left(limit - l)
     l = l + 1
   }
-  while room > 1.shift_left(limit) {
+  while room > 1.shift_left(limit) && of_length.at(limit) > 0
+    invariant 0 <= room && of_length.len() == limit + 1
+    invariant of_length.all(fn(c: Int) -> Bool { 0 <= c && c <= n })
+  {
     of_length = of_length.set(limit, of_length.at(limit) - 1)
     l = limit - 1
     while l > 0 {
       if of_length.at(l) > 0 {
         of_length = of_length.set(l, of_length.at(l) - 1)
-        of_length = of_length.set(l + 1, of_length.at(l + 1) + 2)
+        of_length = of_length.set(l + 1, at_most(of_length.at(l + 1) + 2, n))
         break
       }
       l = l - 1
     }
     room = room - 1
   }
-  // The most seen have the shortest.
+  // The most seen have the shortest. The lengths are for `n` codes, and
+  // each key's symbol is under `count`: the bounds are not reached.
   var lengths = Array.filled(count, 0)
   var j = n
   l = 1
-  while l <= limit {
+  while l <= limit
+    invariant 1 <= l && l <= limit + 1 && 0 <= j && j <= n && keys.len() == n
+    invariant lengths.len() == count && of_length.len() == limit + 1
+  {
     var k = of_length.at(l)
-    while k > 0 {
+    while k > 0 && j > 0
+      invariant 0 <= j && j <= n && lengths.len() == count
+    {
       j = j - 1
-      lengths = lengths.set(keys.at(j).bit_and(511), l)
+      let symbol = keys.at(j).bit_and(511)
+      if symbol < count {
+        lengths = lengths.set(symbol, l)
+      }
       k = k - 1
     }
     l = l + 1
   }
   lengths
 }
+
+fn at_most(x: Int, most: Int) -> Int = if x > most { most } else { x }
+
+// How many times symbol `s` is seen: 0 past the counts, and at most 2^40 (a
+// block is far shorter), so that its key does not overflow.
+fn seen(counts: Array[Int], s: Int) -> Int where 0 <= result && result <= 1099511627776
+  = match counts.get(s) {
+    Some(c) => if c < 0 { 0 } else { at_most(c, 1099511627776) }
+    None => 0
+  }
 
 // The codes of the lengths `lengths`, numbered as `codes` numbers them, each
 // backwards: as its bits go into the bytes.

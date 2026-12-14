@@ -1,0 +1,14 @@
+9:3: proved: ensures result >= -1 && result < b.len() (find)
+14:9: proved: 'at' requires 0 <= index < len() (find)
+25:3: proved: ensures result >= 0 && result <= n (count_odd)
+30:5: proved: invariant 0 <= odd && odd <= i: on entry (count_odd)
+30:5: proved: invariant 0 <= odd && odd <= i: kept by each pass (count_odd)
+31:5: proved: decreases n - i: at least 0 (count_odd)
+31:5: proved: decreases n - i: goes down (count_odd)
+47:5: proved: decreases n - i: at least 0 (stuck)
+47:5: might fail: decreases n - i: goes down (stuck), e.g. when n = 4
+60:3: might fail: ensures result == n (early), e.g. when n = 6
+74:3: proved: ensures result == n (rows)
+79:5: proved: invariant done == r: on entry (rows)
+79:5: proved: invariant done == r: kept by each pass (rows)
+proved: 12 operation(s) do not overflow

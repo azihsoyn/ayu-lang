@@ -108,8 +108,10 @@ proved: 'push' requires 0 <= byte <= 255 (std/json:put_digits)
 proved: 'std/json:quoted' requires 1 <= start && start <= b.len() (std/json.field_name)
 proved: 'set' requires 0 <= index < len() (std/json:without_last)
 proved: 'set' requires 0 <= index < len() (std/json:without_last)
-not checked: 'set' requires 0 <= index < len() (std/json:close_partial): the verifier does not handle `break` and `continue` yet
-not checked: 'set' requires 0 <= index < len() (std/json:close_partial): the verifier does not handle `break` and `continue` yet
+proved: 'set' requires 0 <= index < len() (std/json:close_partial)
+proved: 'set' requires 0 <= index < len() (std/json:close_partial)
+proved: 'push' requires 0 <= byte <= 255 (std/json:close_partial)
+proved: 'push' requires 0 <= byte <= 255 (std/json:close_partial)
 proved: 'std/json:quoted' requires 1 <= start && start <= b.len() (std/json:String.read_json)
 proved: 'Time.unix' requires s >= -9223372036 && s <= 9223372035 (std/json:UnixSeconds.from_json)
 proved: 'Time.unix_ms' requires ms >= -9223372036854 && ms <= 9223372036854 (std/json:UnixMillis.from_json)
@@ -117,22 +119,28 @@ proved: 'at' requires 0 <= index < len() (std/json:is_iso_duration)
 proved: 'at' requires 0 <= index < len() (std/json:is_iso_duration)
 proved: 'at' requires 0 <= index < len() (std/json:is_iso_duration)
 proved: 'at' requires 0 <= index < len() (std/json:is_iso_duration)
-not checked: 'at' requires 0 <= index < len() (std/json:read_iso_duration): the verifier does not handle `break` and `continue` yet
-not checked: 'at' requires 0 <= index < len() (std/json:read_iso_duration): the verifier does not handle `break` and `continue` yet
-not checked: 'at' requires 0 <= index < len() (std/json:read_iso_duration): the verifier does not handle `break` and `continue` yet
-not checked: 'at' requires 0 <= index < len() (std/json:read_iso_duration): the verifier does not handle `break` and `continue` yet
-not checked: 'at' requires 0 <= index < len() (std/json:read_iso_duration): the verifier does not handle `break` and `continue` yet
-not checked: 'at' requires 0 <= index < len() (std/json:read_iso_duration): the verifier does not handle `break` and `continue` yet
-not checked: 'at' requires 0 <= index < len() (std/json:read_iso_duration): the verifier does not handle `break` and `continue` yet
-not checked: 'at' requires 0 <= index < len() (std/json:read_iso_duration): the verifier does not handle `break` and `continue` yet
-not checked: 'at' requires 0 <= index < len() (std/json:read_iso_duration): the verifier does not handle `break` and `continue` yet
-not checked: 'at' requires 0 <= index < len() (std/json:read_iso_duration): the verifier does not handle `break` and `continue` yet
-not checked: 'at' requires 0 <= index < len() (std/json:read_iso_duration): the verifier does not handle `break` and `continue` yet
-not checked: 'at' requires 0 <= index < len() (std/json:read_iso_duration): the verifier does not handle `break` and `continue` yet
-not checked: 'at' requires 0 <= index < len() (std/json:read_iso_duration): the verifier does not handle `break` and `continue` yet
-not checked: 'at' requires 0 <= index < len() (std/json:read_iso_duration): the verifier does not handle `break` and `continue` yet
-not checked: 'at' requires 0 <= index < len() (std/json:read_iso_duration): the verifier does not handle `break` and `continue` yet
-not checked: 'at' requires 0 <= index < len() (std/json:read_iso_duration): the verifier does not handle `break` and `continue` yet
+proved: 'at' requires 0 <= index < len() (std/json:read_iso_duration)
+proved: 'at' requires 0 <= index < len() (std/json:read_iso_duration)
+proved: 'at' requires 0 <= index < len() (std/json:read_iso_duration)
+proved: invariant 0 <= next && next <= 5: on entry (std/json:read_iso_duration)
+proved: invariant 0 <= next && next <= 5: kept by each pass (std/json:read_iso_duration)
+proved: 'at' requires 0 <= index < len() (std/json:read_iso_duration)
+proved: 'at' requires 0 <= index < len() (std/json:read_iso_duration)
+proved: 'at' requires 0 <= index < len() (std/json:read_iso_duration)
+proved: 'at' requires 0 <= index < len() (std/json:read_iso_duration)
+proved: 'at' requires 0 <= index < len() (std/json:read_iso_duration)
+proved: 'at' requires 0 <= index < len() (std/json:read_iso_duration)
+proved: 'at' requires 0 <= index < len() (std/json:read_iso_duration)
+proved: 'at' requires 0 <= index < len() (std/json:read_iso_duration)
+proved: invariant first <= i && i <= n: on entry (std/json:read_iso_duration)
+proved: invariant first <= i && i <= n: kept by each pass (std/json:read_iso_duration)
+proved: invariant 0 <= frac && frac < scale && 1 <= scale && scale <= 10000000000: on entry (std/json:read_iso_duration)
+proved: invariant 0 <= frac && frac < scale && 1 <= scale && scale <= 10000000000: kept by each pass (std/json:read_iso_duration)
+proved: 'at' requires 0 <= index < len() (std/json:read_iso_duration)
+proved: 'at' requires 0 <= index < len() (std/json:read_iso_duration)
+proved: 'at' requires 0 <= index < len() (std/json:read_iso_duration)
+proved: 'at' requires 0 <= index < len() (std/json:read_iso_duration)
+proved: 'at' requires 0 <= index < len() (std/json:read_iso_duration)
 proved: 'at' requires 0 <= index < len() (std/json:forms)
 proved: 'at' requires 0 <= index < len() (std/json:forms)
 proved: 'at' requires 0 <= index < len() (std/json:forms)
@@ -198,4 +206,4 @@ proved: 'push' requires 0 <= byte <= 255 (std/base64:decoded)
 proved: invariant 0 <= i: on entry (std/base64:check)
 proved: invariant 0 <= i: kept by each pass (std/base64:check)
 proved: 'at' requires 0 <= index < len() (std/base64:check)
-proved: 134 operation(s) do not overflow
+proved: 179 operation(s) do not overflow

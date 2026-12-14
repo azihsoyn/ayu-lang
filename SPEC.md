@@ -6615,7 +6615,7 @@ front end, so it reports the same errors as `check` and the same findings as `li
   the prelude's functions (`read_line`, `log_info`) and those the compiler builds in
   (`print`, `assert`), and the keywords. A function that
   needs a capability the enclosing function does not have is not offered: it could not
-  be called there.
+  be called there. Nor is a method of another package that is not `pub` (§13.1).
 - **Rename**: every place find references gives, changed at once, and only if the program
   checks before and after: a new name that clashes with another is refused, with the
   error it would cause. The new name must be a name of the same kind (§3: a lower-case

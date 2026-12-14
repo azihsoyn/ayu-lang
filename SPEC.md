@@ -449,7 +449,10 @@ grow doubles its capacity, so `push` is amortized constant time.
   `fold(init, f)`, `reverse()`, `zip(b)`, `enumerate()`, `find(f) -> Option[T]`,
   `all(f)`, `any(f)`, `contains(x)` (when `T` is `Eq`), `join(sep)` (on `Array[String]`) and `to_list()`:
   what a `List` has under the same names, with the same results. Arrays alone have
-  `take(n)`, the first `n` elements (all when there are fewer, none for `n <= 0`), and
+  `take(n)`, the first `n` elements (all when there are fewer, none for `n <= 0`),
+  `window(from, n)`, the `n` elements from `from` on (the part a page shows,
+  `hits.window(m.offset, 50)`; as many as there are, none from past the end, a negative
+  `from` counting from 0), and
   `sum_by(groups, key, value) -> Array[Int]`: for each group `0..groups`, the sum of
   `value(x)` over the elements whose `key(x)` is that group, in one pass that calls each
   function once per element in order (a key outside the groups counts in none; a count is
@@ -1664,7 +1667,9 @@ print("${password}")                  // error: a Secret is never shown, printed
   and a setting from the environment (`std/config`) are secrets from the start, and the
   type that holds them derives `FromJson`.
 - `Secret.new(v)` makes one and `s.expose()` gives the value back: the places a secret
-  leaves its wrapper are explicit, and a review or `grep` finds them.
+  leaves its wrapper are explicit, and a review or `grep` finds them. They are the only
+  ways in and out: `Secret` and `PII` are `pub opaque` (§13.1), so outside the prelude no
+  field of one is read and no literal makes one.
 - `s.to_bytes()` turns a `Secret[String]` into a `Secret[Bytes]` (its UTF-8) without
   leaving the wrapper, so a key read as text (`std/config`) is used as bytes (`std/hash`)
   with no `expose()` where nothing leaves. There is no general `map`: a function given
@@ -9080,7 +9085,10 @@ features = ["markup"]
     make it and to patch it with only what a message changed, in place of drawing the
     page and comparing it. A `let` of `view` that filters, maps, sums, sorts and takes, or
     calls a function of the program whose loop does one of those, follows its list by the
-    changes. The build says what it followed and why not, and writes it as
+    changes. A sorted list's `window(from, n)` (a page of it) keeps the list sorted, and
+    a message that changes only what `from` and `n` read takes the window again from
+    it, without sorting: the cost of a page is its rows and the list's runs of 64, not
+    the list. The build says what it followed and why not, and writes it as
     `updates.json`; an app of a shape it does not know runs as it would without it.
     `updates.json` names the operations the lets are worked out by (`ops`: `rows`,
     `hits`, `sums.count`, ...); a page built with `--debug` says, for each message, what

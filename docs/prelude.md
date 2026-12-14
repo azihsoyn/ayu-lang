@@ -644,6 +644,17 @@ fn take[T](self, n: Int) -> Array[T]
 The first `n` elements, in order: all of them when there are fewer, none
 when `n` is 0 or less.
 
+#### window
+
+```ayu fragment
+fn window[T](self, from: Int, n: Int) -> Array[T]
+```
+
+The `n` elements from `from` on, in order: the part of the list a page
+shows (`hits.window(m.offset, 50)`, the 50 rows from `m.offset`). As
+many as there are: fewer near the end, none from past it or when `n` is 0
+or less; a `from` below 0 counts from 0.
+
 #### sum_by
 
 ```ayu fragment
@@ -1249,7 +1260,7 @@ Its Ints as a `List`, in order.
 ### Secret
 
 ```ayu fragment
-pub struct Secret[T] { hidden: T }
+pub opaque struct Secret[T] { hidden: T }
 ```
 
 A value that must not be shown. It has no `Show` and no `Json`, so
@@ -1284,7 +1295,7 @@ A key read as text and used as bytes, still a Secret.
 ### PII
 
 ```ayu fragment
-pub struct PII[T] { hidden: T }
+pub opaque struct PII[T] { hidden: T }
 ```
 
 Personal data (a name, an email, an address). Unlike a `Secret` it goes

@@ -146,3 +146,41 @@ fn outside_a_project_each_file_in_a_directory_is_a_program() {
     assert!(ok, "{out}{err}");
     assert!(out.contains("no test is named like"), "{out}{err}");
 }
+
+/// The tests of one package run side by side, and a test with threads that
+/// fails stops its own threads only: the others, running at that moment on
+/// the same compiled module, go on and pass.
+#[test]
+fn a_package_s_tests_run_side_by_side_and_one_failing_stops_only_itself() {
+    let dir = std::env::temp_dir().join(format!("ayu-test-within-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut text = String::from(
+        "fn fib(n: Int) -> Int = if n < 2 { n } else { fib(n - 1) + fib(n - 2) }\n\n\
+         fn fails(n: Int) -> Int { assert(n < 0)\n  n }\n",
+    );
+    for i in 0..6 {
+        text.push_str(&format!(
+            "\ntest \"busy {i}\" with Spawn {{\n  let t = spawn fib(22)\n  assert_eq(t.join(), Ok(17711))\n}}\n\
+             \ntest \"fails {i}\" with Spawn {{\n  let t = spawn fails({i})\n  assert(t.join().is_ok())\n}}\n"
+        ));
+    }
+    let file = dir.join("within_test.ayu");
+    std::fs::write(&file, text).unwrap();
+    let file = file.to_str().unwrap();
+    let (_, serial, _) = ayu_cli(&["test", file, "-j", "1"]);
+    for _ in 0..3 {
+        let (ok, out, err) = ayu_cli(&["test", file, "-j", "8"]);
+        assert!(!ok);
+        assert!(out.ends_with("6 passed, 6 failed\n"), "{out}{err}");
+        assert!(!out.contains("interrupt"), "{out}");
+        let lines = |s: &str| -> Vec<String> {
+            s.lines()
+                .filter(|l| l.starts_with("ok") || l.starts_with("FAIL"))
+                .map(|l| l.split(" (").next().unwrap().to_string())
+                .collect()
+        };
+        assert_eq!(lines(&out), lines(&serial));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -122,6 +122,94 @@ pub struct TestOptions {
     pub max_work: u64,
     /// A debug run, as `ayu test` is unless `--release` (SPEC §12.12).
     pub debug: bool,
+    /// How many tests may run at once, shared with whatever else runs in
+    /// this `ayu test`; `None` runs them one after another.
+    pub jobs: Option<Arc<Jobs>>,
+}
+
+/// A count of what may run at once, shared by everything one `ayu test`
+/// runs: its packages' compiling and their tests.
+#[derive(Debug)]
+pub struct Jobs {
+    limit: usize,
+    free: std::sync::Mutex<usize>,
+    freed: std::sync::Condvar,
+}
+
+/// A place taken in [`Jobs`], given back when dropped.
+pub struct Job<'a>(&'a Jobs);
+
+impl Jobs {
+    pub fn new(limit: usize) -> Jobs {
+        let limit = limit.max(1);
+        Jobs {
+            limit,
+            free: std::sync::Mutex::new(limit),
+            freed: std::sync::Condvar::new(),
+        }
+    }
+
+    /// How many may run at once.
+    pub fn limit(&self) -> usize {
+        self.limit
+    }
+
+    /// Waits for a place.
+    pub fn take(&self) -> Job<'_> {
+        let mut free = self.free.lock().unwrap_or_else(|e| e.into_inner());
+        while *free == 0 {
+            free = self.freed.wait(free).unwrap_or_else(|e| e.into_inner());
+        }
+        *free -= 1;
+        Job(self)
+    }
+}
+
+impl Drop for Job<'_> {
+    fn drop(&mut self) {
+        *self.0.free.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+        self.0.freed.notify_one();
+    }
+}
+
+/// `f` of each item, in their order, as many at once as `jobs` lets.
+fn in_parallel<T: Sync, R: Send>(
+    items: &[T],
+    jobs: Option<&Jobs>,
+    f: impl Fn(&T) -> R + Sync,
+) -> Vec<R> {
+    let Some(jobs) = jobs.filter(|j| j.limit() > 1 && items.len() > 1) else {
+        return items
+            .iter()
+            .map(|i| {
+                let _job = jobs.map(Jobs::take);
+                f(i)
+            })
+            .collect();
+    };
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let done: std::sync::Mutex<Vec<Option<R>>> =
+        std::sync::Mutex::new(items.iter().map(|_| None).collect());
+    std::thread::scope(|scope| {
+        for _ in 0..jobs.limit().min(items.len()) {
+            scope.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(item) = items.get(i) else { break };
+                    let r = {
+                        let _job = jobs.take();
+                        f(item)
+                    };
+                    done.lock().unwrap_or_else(|e| e.into_inner())[i] = Some(r);
+                }
+            });
+        }
+    });
+    done.into_inner()
+        .unwrap_or_else(|e| e.into_inner())
+        .into_iter()
+        .map(|r| r.expect("every test ran"))
+        .collect()
 }
 
 impl Default for TestOptions {
@@ -133,6 +221,7 @@ impl Default for TestOptions {
             schedule: None,
             max_work: super::scale::MAX_WORK,
             debug: true,
+            jobs: None,
         }
     }
 }
@@ -185,86 +274,89 @@ pub fn run_tests_with(wasm: &[u8], filter: &str, options: TestOptions) -> Vec<Te
     let cases = super::cases::cases(wasm)
         .into_iter()
         .map(|c| (c.path(), c.export(), Some(c.test)));
-    plain
+    let tests: Vec<(String, String, Option<u32>)> = plain
         .chain(cases)
         .filter(|(n, _, _)| n.contains(filter))
-        .map(|(name, export, case)| {
-            let start = std::time::Instant::now();
-            let mut failure = None;
-            let mut output = Vec::new();
-            let mut work = None;
-            if scheduled && (options.preemptions.is_some() || options.schedule.is_some()) {
-                return run_systematic(runner.as_ref().ok(), name, &export, case, &options, start);
-            }
-            let mut failed_seed = None;
-            let mut generated = None;
-            for seed in options.seed..options.seed.saturating_add(seeds) {
+        .collect();
+    // Each run is an instance of its own, so the tests of a package run side
+    // by side, as many as `-j` lets with the other packages' (SPEC §12.2).
+    in_parallel(&tests, options.jobs.as_deref(), |(name, export, case)| {
+        let (name, export, case) = (name.clone(), export.as_str(), *case);
+        let start = std::time::Instant::now();
+        let mut failure = None;
+        let mut output = Vec::new();
+        let mut work = None;
+        if scheduled && (options.preemptions.is_some() || options.schedule.is_some()) {
+            return run_systematic(runner.as_ref().ok(), name, export, case, &options, start);
+        }
+        let mut failed_seed = None;
+        let mut generated = None;
+        for seed in options.seed..options.seed.saturating_add(seeds) {
+            let run = RunOptions {
+                seed: Some(seed),
+                virtual_time: true,
+                // `assert_scales` measures on the first schedule only.
+                skip_scales: seed != options.seed,
+                max_work: Some(options.max_work),
+                debug: options.debug,
+                // Fixed by the schedule seed, so the run reproduces.
+                hash_seed: Some(super::test_hash_seed(seed)),
+                case,
+                ..RunOptions::default()
+            };
+            let once = |choices: Choices| {
                 let run = RunOptions {
-                    seed: Some(seed),
-                    virtual_time: true,
-                    // `assert_scales` measures on the first schedule only.
-                    skip_scales: seed != options.seed,
-                    max_work: Some(options.max_work),
-                    debug: options.debug,
-                    // Fixed by the schedule seed, so the run reproduces.
-                    hash_seed: Some(super::test_hash_seed(seed)),
-                    case,
-                    ..RunOptions::default()
+                    choices: Some(Arc::new(choices)),
+                    ..run.clone()
                 };
-                let once = |choices: Choices| {
-                    let run = RunOptions {
-                        choices: Some(Arc::new(choices)),
-                        ..run.clone()
-                    };
-                    let result = match &runner {
-                        Ok(r) => call(r, &export, run),
-                        Err(e) => Err(anyhow!("{e}")),
-                    };
-                    match result {
-                        Ok((_, host)) => Run {
-                            failure: None,
-                            output: host.output,
-                            work: host.work,
-                            made: host.inputs,
-                        },
-                        Err(e) => match e.downcast::<Failure>() {
-                            Ok(f) => Run {
-                                failure: Some(f.message),
-                                output: f.host.output,
-                                work: f.host.work,
-                                made: f.host.inputs,
-                            },
-                            Err(e) => Run {
-                                failure: Some(e.to_string()),
-                                output: Vec::new(),
-                                work: None,
-                                made: Default::default(),
-                            },
-                        },
-                    }
+                let result = match &runner {
+                    Ok(r) => call(r, export, run),
+                    Err(e) => Err(anyhow!("{e}")),
                 };
-                let (r, g) = generate(once, seed);
-                (failure, output, work) = (r.failure, r.output, r.work);
-                generated = g;
-                if failure.is_some() {
-                    failed_seed = scheduled.then_some(seed);
-                    break;
+                match result {
+                    Ok((_, host)) => Run {
+                        failure: None,
+                        output: host.output,
+                        work: host.work,
+                        made: host.inputs,
+                    },
+                    Err(e) => match e.downcast::<Failure>() {
+                        Ok(f) => Run {
+                            failure: Some(f.message),
+                            output: f.host.output,
+                            work: f.host.work,
+                            made: f.host.inputs,
+                        },
+                        Err(e) => Run {
+                            failure: Some(e.to_string()),
+                            output: Vec::new(),
+                            work: None,
+                            made: Default::default(),
+                        },
+                    },
                 }
+            };
+            let (r, g) = generate(once, seed);
+            (failure, output, work) = (r.failure, r.output, r.work);
+            generated = g;
+            if failure.is_some() {
+                failed_seed = scheduled.then_some(seed);
+                break;
             }
-            TestResult {
-                name,
-                failure,
-                output,
-                elapsed: start.elapsed(),
-                seed: failed_seed,
-                schedule: None,
-                schedules: failed_seed.map_or(seeds, |s| s - options.seed + 1),
-                complete: None,
-                work,
-                generated,
-            }
-        })
-        .collect()
+        }
+        TestResult {
+            name,
+            failure,
+            output,
+            elapsed: start.elapsed(),
+            seed: failed_seed,
+            schedule: None,
+            schedules: failed_seed.map_or(seeds, |s| s - options.seed + 1),
+            complete: None,
+            work,
+            generated,
+        }
+    })
 }
 
 /// How many inputs a `for` test is run with.

@@ -112,7 +112,8 @@ pub use ready::{call_ready_check, enable_ready_checks, has_ready_check};
 pub use shutdown::{begin_shutdown, handle_signals, shutting_down, stopped_status};
 #[cfg(feature = "runner")]
 pub use testing::{
-    Generated, SYSTEMATIC_LIMIT, TestOptions, TestResult, run_tests, run_tests_with, test_names,
+    Generated, Jobs, SYSTEMATIC_LIMIT, TestOptions, TestResult, run_tests, run_tests_with,
+    test_names,
 };
 
 use failure::explain;
@@ -1133,8 +1134,8 @@ impl Runner {
                     .define(&store, "env", "memory", memory.clone())
                     .map_err(|e| anyhow!("{e}"))?;
                 shutdown::keep_memory(&memory);
-                store.set_epoch_deadline(1);
-                store.epoch_deadline_trap();
+                let stopping = Arc::new(AtomicBool::new(false));
+                threads::interrupt_on_stop(&mut store, stopping.clone());
                 Some(Arc::new(Threads {
                     core: core.clone(),
                     linker,
@@ -1143,7 +1144,7 @@ impl Runner {
                     failure: Mutex::new(None),
                     memory: memory.clone(),
                     traps: Mutex::new(Vec::new()),
-                    stopping: AtomicBool::new(false),
+                    stopping,
                     handles: Mutex::new(Vec::new()),
                     next_tid: AtomicI32::new(1),
                     recordings: Mutex::new(Vec::new()),

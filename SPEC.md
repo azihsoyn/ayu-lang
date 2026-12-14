@@ -5996,14 +5996,16 @@ test "reads config" with Fs {          // tests declare their capabilities too
     package with no `test` block, without compiling it.
   - `--name S` keeps the tests whose name has `S` (a case's name is `test / case`). A
     package none of whose tests match is not shown.
-  - `-j N` workers compile and run packages at once: unless said, the machine's cores,
-    at most 8. Each compile holds its own memory under the command's cap
-    (`AYU_MAX_MEMORY_MB`). Every run is a fresh instance with its own clock and random
-    stream, so running them side by side changes no result.
+  - `-j N` is how many things run at once, packages' compiles and tests together: unless
+    said, the machine's cores, at most 8. A package's tests and cases run side by side too,
+    as many as the limit leaves. Each compile holds its own memory under the command's cap
+    (`AYU_MAX_MEMORY_MB`). Every run is a fresh instance with its own clock, random
+    stream and variables (`set_env`), and a run that stops stops its own threads only,
+    so running them side by side changes no result.
   - Results print in the order of the walk, each package's together, then a total. With
     `--json`, each line says which program or package it is from (`"in"`).
   - *(later)*
-    - Running a package's tests, cases and inputs side by side too.
+    - Running a `for` test's inputs, and the schedules of `--explore`, side by side.
     - A file and line (`x_test.ayu:42`) for the test there.
     - Keeping the results of tests whose code did not change.
 - Assertions fail like contracts (§7.1), through a site, with no import needed.

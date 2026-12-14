@@ -100,8 +100,7 @@ pub fn call_ready_check() -> Option<Result<(), String>> {
     );
     super::scale::fill(&mut store, threads.max_work);
     // The end of the run interrupts it, as it does a task.
-    store.set_epoch_deadline(1);
-    store.epoch_deadline_trap();
+    super::threads::interrupt_on_stop(&mut store, threads.stopping.clone());
     let result = (|| {
         let instance = threads
             .linker

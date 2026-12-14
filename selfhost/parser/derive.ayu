@@ -538,17 +538,17 @@ fn json_direct(d: StructDecl, keys: List[String], strict: Bool, t: String) -> St
   let others = if strict { "" } else { "    var others: Array[String] = []\n" }
   let tests = d.fields.zip(keys).map(fn(p: (Field, String)) -> String {
     let (f, k) = p
-    "if k.value == \"${k}\" {\n        let g = json.field_value(f_${f.name}, b, k.next, depth + 1)?\n        f_${f.name} = Some(g.value)\n        i = json.after_field(b, g.next)?\n      } else "
+    "if json.key_is(b, i, k.value, \"${k}\") {\n        let g = json.field_value(f_${f.name}, b, k.next, depth + 1)?\n        f_${f.name} = Some(g.value)\n        i = json.after_field(b, g.next)?\n      } else "
   })
   let rest = if strict {
     "{\n        return None\n      }\n"
   } else {
-    "{\n        let next = json.other_field(others, k.value, b, k.next, depth + 1)?\n        others = others.push(k.value)\n        i = json.after_field(b, next)?\n      }\n"
+    "{\n        let n = json.field_name(b, i)?\n        let next = json.other_field(others, n.value, b, n.next, depth + 1)?\n        others = others.push(n.value)\n        i = json.after_field(b, next)?\n      }\n"
   }
   let made = d.fields.map(fn(f: Field) -> String {
     if optional(f.ty) { "${f.name}: json.none_if_unread(f_${f.name})" } else { "${f.name}: f_${f.name}?" }
   })
-  "\n  fn read_json(b: Bytes, at: Int, depth: Int) -> Option[json.Got[${t}]] {\n    var i = json.open_object(b, at, depth)?\n${slots.join("")}${others}    if json.empty_object(b, i) {\n      i = -(i + 2)\n    }\n    while i >= 0 {\n      let k = json.field_name(b, i)?\n      ${tests.join("")}${rest}    }\n    Some(json.Got { value: ${d.name} { ${made.join(", ")} }, next: -i - 1 })\n  }"
+  "\n  fn read_json(b: Bytes, at: Int, depth: Int) -> Option[json.Got[${t}]] {\n    var i = json.open_object(b, at, depth)?\n${slots.join("")}${others}    if json.empty_object(b, i) {\n      i = -(i + 2)\n    }\n    while i >= 0 {\n      let k = json.field_key(b, i)?\n      ${tests.join("")}${rest}    }\n    Some(json.Got { value: ${d.name} { ${made.join(", ")} }, next: -i - 1 })\n  }"
 }
 
 // `to_json` and `from_json` for a struct: an object with the fields' names

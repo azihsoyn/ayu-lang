@@ -47,12 +47,15 @@ usage:
                                                 (the same, for the N-th line it printed)
   ayu test <program> [--json] [--seed N] [--explore N] [filter]
           [--systematic [--preemptions K]] [--schedule S] [--max-work N] [--debug | --release]
+          [--keep-db]
                                                 (run the program's `test` blocks;
                                                  --systematic runs every thread schedule
                                                  with at most K preemptions, 2 by default;
                                                  a thread that runs more than N
                                                  instructions fails, 50,000,000,000 by
-                                                 default)
+                                                 default; a test with Db gets databases
+                                                 that [test.db] in ayu.toml makes, and
+                                                 --keep-db keeps those of a failed run)
   ayu bench <program> [--json] [--time MS] [--samples N] [filter]
           [--save DIR | --compare DIR]          (measure the program's `bench` blocks: the
                                                  time, objects and bytes of one run of each

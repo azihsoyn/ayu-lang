@@ -5865,7 +5865,7 @@ command and flag there has a row, and a row that `ayu` does not have yet says *(
 | `ayu diff <old-rev> [<new-rev>] [--json] [--all]` | How each function's behavior changed, proved with Z3 (§7.1) |
 | `ayu compat [<old-rev> [<new-rev>]] [--as vX.Y.Z] [--strict] [--json]` | Whether the public API still serves callers of the old version, and the semver bump it needs (§7.1) |
 | `ayu fmt [--check]` | Canonical formatter (§12.1) |
-| `ayu test [--json] [--seed S] [--explore N] [--systematic [--preemptions K]] [--schedule P] [--max-work N] [--debug \| --release]` | Run tests (§12.2, §8.5); a debug run unless `--release` (§12.12) |
+| `ayu test [--json] [--seed S] [--explore N] [--systematic [--preemptions K]] [--schedule P] [--max-work N] [--debug \| --release] [--keep-db]` | Run tests (§12.2, §8.5); a debug run unless `--release` (§12.12); a test with `Db` gets databases of its own, and `--keep-db` keeps those of a failed run (§12.2) |
 | `ayu test --affected` *(later)* | Run only the tests a change can affect (§13.4) |
 | `ayu bench [--json] [--time MS] [--samples N] [--save DIR] [--compare DIR]` | Measure the `bench` blocks: the time, objects and bytes of one run of each `measure`; `--save` keeps the module and `--compare` measures it in turn with the one built now (§12.11) |
 | `ayu lint [--fix] [--json]` | Run the built-in lint rules (§12.3); `ayu lint std/yaml` lints a standard package |
@@ -6104,6 +6104,80 @@ test "reads config" with Fs {          // tests declare their capabilities too
     a line and column yet: it names the test.
   - It is a measurement, not a contract: §16 leaves `complexity` contracts out, since
     they cannot be proved.
+- **Databases of its own (implemented).** A test is best run against the database the
+  program uses, not a stand-in. So each run of a test that has `Db` gets databases of
+  its own: a seed, an input of a `for` test and a schedule are runs. What a database is,
+  and which schema and data it starts with, are the application's, so the project's own
+  commands make them. `ayu test` only runs those commands and passes the URLs on. It
+  knows no database, and any one `std/db` has a driver for is tested the same way.
+
+  ```toml
+  [test.db]
+  setup = ["db/test.sh", "setup"]   # once, before the tests: the migrations, a template
+  make = ["db/test.sh", "make"]     # for each run: makes a database, prints its URL
+  drop = ["db/test.sh", "drop"]     # for each run, once it ended
+  ```
+
+  - `make` prints the database's URL as its last line, and the test finds it in
+    `DATABASE_URL`, where the program's settings read it (`std/config`, §13.6). The
+    program reaches the database by the same code as in production, and what it commits
+    is committed, so transactions, other connections and other tasks behave as they do
+    there.
+  - A program with several databases writes a table for each, with the variable it is
+    given in:
+
+    ```toml
+    [test.db.main]
+    var = "DATABASE_URL"
+    make = ["db/test.sh", "make"]
+
+    [test.db.audit]
+    var = "AUDIT_DATABASE_URL"
+    make = ["db/audit.sh"]
+    drop = ["db/audit.sh", "drop"]
+    ```
+
+    `[test.db]` is the one table of a program with one database, and its `var` is
+    `DATABASE_URL`. Two tables may not give the same variable. Each run gets one of
+    every database. If one cannot be made, those made before it are dropped and the run
+    fails.
+  - A command is a program and its arguments, run in the project's directory without a
+    shell. A relative path is the project's, and a bare name is found on the `PATH`.
+    Each is given:
+    - `AYU_TEST_DB`, the table's name (`db`, `main`, `audit`);
+    - `AYU_TEST_NAME`, the test's name;
+    - `AYU_TEST_ID`, a name no other run has (`ayu_test_<pid>_<n>`), to name what it
+      makes.
+
+    `drop` is also given the URL, in the table's variable. `setup` and `drop` are
+    optional. A database whose run failed is kept with `ayu test --keep-db`, and `ayu
+    test` names the run's id.
+  - Making a database per run is what lets tests run at once, and fail, without one
+    changing what another sees. How fast that is depends on the commands. With Postgres,
+    a copy of a template that `setup` made, as Go's pgtestdb does, takes tens of
+    milliseconds:
+
+    ```sh
+    #!/bin/sh
+    # db/test.sh: a copy of a template for each run. $ADMIN_URL reaches the
+    # server's postgres database; the template is made once from db/migrations.
+    set -e
+    case "$1" in
+      setup) psql "$ADMIN_URL" -qc "drop database if exists app_template" -c "create database app_template"
+             for f in db/migrations/*.sql; do psql "${ADMIN_URL%/*}/app_template" -q -v ON_ERROR_STOP=1 -f "$f"; done ;;
+      make)  psql "$ADMIN_URL" -qc "create database $AYU_TEST_ID template app_template"
+             echo "${ADMIN_URL%/*}/$AYU_TEST_ID" ;;
+      drop)  psql "$ADMIN_URL" -qc "drop database $AYU_TEST_ID with (force)" ;;
+    esac
+    ```
+
+  - A URL holds a password, so none is in an error or a message. A command that fails
+    is named with its exit status (`[test.db] make (db/test.sh) failed: exit status:
+    1`), and what it says on its standard error goes to the terminal as it is. That
+    fails the run. A `drop` that fails does not fail the run: it is said, and the
+    database is left.
+  - A test without `Db` gets none of this, and sees the process's variables.
+  - *(later)* `ayu test` starting the database server itself, in a container.
 - **A test that loops forever is stopped (implemented).** Each thread of a test may run
   `--max-work N` instructions, 50,000,000,000 unless said (`ayu test --max-work N`), and
   one that runs more is stopped, and fails the test: `the test did more than

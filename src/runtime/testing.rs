@@ -3,7 +3,7 @@
 //! systematically along every schedule within a preemption bound).
 
 use super::inputs::Choices;
-use super::{Failure, RunOptions, Runner, Value};
+use super::{Failure, Host, RunOptions, Runner, Value};
 use anyhow::anyhow;
 use std::sync::Arc;
 
@@ -122,6 +122,63 @@ pub struct TestOptions {
     pub max_work: u64,
     /// A debug run, as `ayu test` is unless `--release` (SPEC §12.12).
     pub debug: bool,
+    /// What each run of a test that has `Db` is given (`[test.db]`,
+    /// SPEC §12.2): the names of those tests, and what makes the run's
+    /// database.
+    pub prepare: Option<(Arc<std::collections::HashSet<String>>, Prepare)>,
+}
+
+/// What a run of a test is given before it starts, and what ends it.
+pub struct Fixture {
+    /// Variables the run sees over the process's.
+    pub env: Vec<(String, String)>,
+    /// Called once the run has ended, with whether it failed.
+    pub done: Option<Box<dyn FnOnce(bool) + Send>>,
+}
+
+/// Makes the [`Fixture`] of a run of the test it is given the name of; an
+/// error fails the run.
+#[derive(Clone)]
+pub struct Prepare(pub Arc<MakeFixture>);
+
+/// What [`Prepare`] holds: the [`Fixture`] of a run of the named test.
+pub type MakeFixture = dyn Fn(&str) -> Result<Fixture, String> + Send + Sync;
+
+impl std::fmt::Debug for Prepare {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Prepare")
+    }
+}
+
+/// Runs `export`, the test `name`, with what [`TestOptions::prepare`]
+/// gives it, and ends that when the run ends.
+fn call_test(
+    runner: &Runner,
+    name: &str,
+    export: &str,
+    mut run: RunOptions,
+    options: &TestOptions,
+) -> anyhow::Result<(Option<i64>, Host)> {
+    let fixture = match &options.prepare {
+        Some((tests, prepare)) if tests.contains(name) => Some((prepare.0)(name).map_err(|e| {
+            anyhow!(Failure {
+                message: e,
+                host: Host::default(),
+            })
+        })?),
+        _ => None,
+    };
+    if let Some(f) = &fixture {
+        run.env = Some(Arc::new(f.env.clone()));
+    }
+    let result = runner.call(export, &[], run);
+    if let Some(Fixture {
+        done: Some(done), ..
+    }) = fixture
+    {
+        done(result.is_err());
+    }
+    result
 }
 
 impl Default for TestOptions {
@@ -133,6 +190,7 @@ impl Default for TestOptions {
             schedule: None,
             max_work: super::scale::MAX_WORK,
             debug: true,
+            prepare: None,
         }
     }
 }
@@ -179,7 +237,7 @@ pub fn run_tests_with(wasm: &[u8], filter: &str, options: TestOptions) -> Vec<Te
                         ..run.clone()
                     };
                     let result = match &runner {
-                        Ok(r) => r.call(&export, &[], run),
+                        Ok(r) => call_test(r, &name, &export, run, &options),
                         Err(e) => Err(anyhow!("{e}")),
                     };
                     match result {
@@ -391,7 +449,7 @@ fn run_systematic(
             hash_seed: Some(super::test_hash_seed(options.seed)),
             ..RunOptions::default()
         };
-        let (failure, output) = match runner.call(export, &[], run) {
+        let (failure, output) = match call_test(runner, &name, export, run, options) {
             Ok((_, host)) => (None, host.output),
             Err(e) => match e.downcast::<Failure>() {
                 Ok(f) => (Some(f.message), f.host.output),

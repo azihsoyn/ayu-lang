@@ -73,6 +73,8 @@ pub mod semconv;
 pub mod sources;
 pub mod std_proofs;
 #[cfg(feature = "run")]
+pub mod testdb;
+#[cfg(feature = "run")]
 pub mod tls;
 #[cfg(feature = "run")]
 pub mod trace;

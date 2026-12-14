@@ -134,6 +134,7 @@ pub(super) struct Run {
     /// held them itself would count a reference to each as it started and
     /// ended, and the workers would pass those counts between their cores.
     pub(super) args: Arc<Vec<String>>,
+    pub(super) env: Option<Arc<Vec<(String, String)>>>,
     pub(super) listening: Option<super::Listening>,
 }
 
@@ -458,6 +459,7 @@ fn run_program(
         fs,
         procs,
         args: options.args.clone(),
+        env: options.env.clone(),
         listening: options.listening.clone(),
         ..Run::default()
     });

@@ -644,6 +644,7 @@ fn real_main() -> Result<()> {
             let mut json = false;
             let mut options = ayu::runtime::TestOptions::default();
             let mut debug = None;
+            let mut keep_db = false;
             let mut rest = Vec::new();
             let mut it = args[1..].iter();
             while let Some(a) = it.next() {
@@ -658,6 +659,7 @@ fn real_main() -> Result<()> {
                     "--json" => json = true,
                     "--debug" => debug = Some(true),
                     "--release" => debug = Some(false),
+                    "--keep-db" => keep_db = true,
                     "--seed" => options.seed = number("--seed")?,
                     "--explore" => options.explore = number("--explore")?.max(1),
                     "--max-work" => options.max_work = number("--max-work")?.max(1),
@@ -684,6 +686,37 @@ fn real_main() -> Result<()> {
             };
             options.debug = debug.unwrap_or_else(|| ayu::runtime::debug_from_env(true));
             let program = load_to_compile(input, ayu::Mode::Test)?;
+            // A test that has `Db` gets a database of its own, as
+            // `[test.db]` says (SPEC §12.2).
+            let db_tests: std::collections::HashSet<String> = program
+                .funcs
+                .iter()
+                .filter(|f| !f.bench && f.effects.contains(ayu::effects::Effect::Db))
+                .filter_map(|f| f.test.clone())
+                .collect();
+            let mut maker = None;
+            if !db_tests.is_empty() {
+                let path = std::path::Path::new(input);
+                let dir = if path.is_dir() {
+                    path
+                } else {
+                    path.parent().unwrap_or(std::path::Path::new("."))
+                };
+                let root = ayu::package::project_root(dir);
+                let toml = std::fs::read_to_string(root.join("ayu.toml")).unwrap_or_default();
+                let dbs = ayu::testdb::read(&toml).map_err(|e| anyhow::anyhow!("ayu.toml: {e}"))?;
+                if !dbs.is_empty() {
+                    let m = std::sync::Arc::new(
+                        ayu::testdb::Maker::new(&dbs, &root, keep_db)
+                            .map_err(|e| anyhow::anyhow!("{e}"))?,
+                    );
+                    options.prepare = Some((
+                        std::sync::Arc::new(db_tests),
+                        ayu::testdb::prepare(m.clone()),
+                    ));
+                    maker = Some(m);
+                }
+            }
             let results = ayu::runtime::run_tests_with(
                 &ayu::generate_tests(&program),
                 filter,
@@ -737,6 +770,11 @@ fn real_main() -> Result<()> {
                                 println!("      printed: {}", out.join(" "));
                             }
                         }
+                    }
+                }
+                if let Some(m) = &maker {
+                    for (test, db) in m.kept.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+                        println!("      kept the databases {db} of test '{test}' (--keep-db)");
                     }
                 }
                 if results.is_empty() {
@@ -1290,6 +1328,7 @@ fn real_main() -> Result<()> {
                 path: None,
                 replay: replay.clone(),
                 args: std::sync::Arc::new(program_args),
+                env: None,
                 listening: None,
                 why: None,
                 virtual_time: false,

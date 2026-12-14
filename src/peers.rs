@@ -471,11 +471,17 @@ pub(crate) type Lists = Vec<(usize, &'static str, String)>;
 /// each, its line, which of `keys` it is, and its value as written (a list
 /// may span lines). `[net]` and `[fs]` are read with it. A key not in
 /// `keys`, a key given twice and a table given twice are errors.
-pub(crate) fn table_lists(
+pub(crate) fn table_lists<const N: usize>(
     toml: &str,
     name: &str,
-    keys: [&'static str; 2],
+    keys: [&'static str; N],
 ) -> Result<Option<Lists>, String> {
+    // `listen` and `connect`; `setup`, `make` and `drop`.
+    let named = match keys.split_last() {
+        Some((last, [])) => last.to_string(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+        None => String::new(),
+    };
     let mut found: Option<Lists> = None;
     let mut section = String::new();
     let mut lines = toml.lines().enumerate();
@@ -500,19 +506,13 @@ pub(crate) fn table_lists(
         if section != name {
             continue;
         }
-        let [a, b] = keys;
         let Some((key, value)) = line.split_once('=') else {
-            return Err(format!(
-                "line {}: expected `{a} = [...]` or `{b} = [...]`",
-                n + 1
-            ));
+            let each: Vec<String> = keys.iter().map(|k| format!("`{k} = [...]`")).collect();
+            return Err(format!("line {}: expected {}", n + 1, each.join(" or ")));
         };
         let key = key.trim();
         let Some(key) = keys.into_iter().find(|k| *k == key) else {
-            return Err(format!(
-                "line {}: [{name}] has {a} and {b}, not {key:?}",
-                n + 1
-            ));
+            return Err(format!("line {}: [{name}] has {named}, not {key:?}", n + 1));
         };
         // The list, up to its closing bracket.
         let mut value = value.trim().to_string();

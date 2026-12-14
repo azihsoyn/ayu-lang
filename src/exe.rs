@@ -600,6 +600,7 @@ fn run_payload(kind: Kind, payload: &[u8], debug: bool) -> anyhow::Result<()> {
         path: None,
         replay: None,
         args: std::sync::Arc::new(std::env::args().skip(1).collect()),
+        env: None,
         listening: None,
         why: None,
         virtual_time: false,

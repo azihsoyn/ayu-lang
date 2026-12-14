@@ -213,12 +213,17 @@ pub(super) fn link<T: Data>(linker: &mut Linker<T>) -> Result<()> {
             "ayu:env",
             "list",
             |mut caller: Caller<'_, T>| -> wasmtime::Result<i64> {
+                let over: Vec<(String, String)> =
+                    caller.data_mut().host().env().unwrap_or_default().to_vec();
                 leaving_call(&mut caller, "env.list", nothing, || {
                     // Only what is UTF-8 text, as `String`s are; sorted, so
-                    // the order is the same on every host.
+                    // the order is the same on every host. A test's own
+                    // variables are over the process's.
                     let mut vars: Vec<(String, String)> = std::env::vars_os()
                         .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
+                        .filter(|(k, _)| !over.iter().any(|(o, _)| o == k))
                         .collect();
+                    vars.extend(over.iter().cloned());
                     vars.sort();
                     let text: Vec<String> = vars.into_iter().flat_map(|(k, v)| [k, v]).collect();
                     left(Ok(text.join("\0").into_bytes()))
@@ -232,11 +237,17 @@ pub(super) fn link<T: Data>(linker: &mut Linker<T>) -> Result<()> {
             "lookup",
             |mut caller: Caller<'_, T>, name: i32| -> wasmtime::Result<i64> {
                 let name = string_arg(&mut caller, name);
+                let over = caller
+                    .data_mut()
+                    .host()
+                    .env()
+                    .and_then(|e| e.iter().find(|(k, _)| *k == name))
+                    .map(|(_, v)| v.clone());
                 leaving_call(
                     &mut caller,
                     "env.lookup",
                     || Asked::new(&[Arg::Text(&name)]),
-                    || match std::env::var(&name) {
+                    || match over.clone().map(Ok).unwrap_or_else(|| std::env::var(&name)) {
                         Ok(v) => left(Ok(v.into_bytes())),
                         Err(_) => value(-1),
                     },

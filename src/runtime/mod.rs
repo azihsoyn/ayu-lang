@@ -111,7 +111,8 @@ pub use ready::{call_ready_check, enable_ready_checks, has_ready_check};
 pub use shutdown::{begin_shutdown, handle_signals, shutting_down, stopped_status};
 #[cfg(feature = "runner")]
 pub use testing::{
-    Generated, SYSTEMATIC_LIMIT, TestOptions, TestResult, run_tests, run_tests_with, test_names,
+    Fixture, Generated, Prepare, SYSTEMATIC_LIMIT, TestOptions, TestResult, run_tests,
+    run_tests_with, test_names,
 };
 
 use failure::explain;
@@ -196,6 +197,8 @@ pub struct Host {
     chans_made: u32,
     /// The program's arguments, for `Env`.
     args: Arc<Vec<String>>,
+    /// Variables over the process's (see [`RunOptions::env`]).
+    env: Option<Arc<Vec<(String, String)>>>,
     /// Told each port the program listens on (see [`RunOptions::listening`]).
     listening: Option<Listening>,
     /// The string the last `Env` or `Fs` call left for `take` (see
@@ -260,6 +263,14 @@ impl Host {
         match &self.greent {
             Some(g) => &g.args,
             None => &self.args,
+        }
+    }
+
+    /// Variables the run sees over the process's (see [`RunOptions::env`]).
+    fn env(&self) -> Option<&[(String, String)]> {
+        match &self.greent {
+            Some(g) => g.env.as_deref().map(Vec::as_slice),
+            None => self.env.as_deref().map(Vec::as_slice),
         }
     }
 
@@ -419,6 +430,9 @@ pub struct RunOptions {
     pub replay: Option<Arc<Replay>>,
     /// The program's arguments, which `args()` returns.
     pub args: Arc<Vec<String>>,
+    /// Variables the run sees in its environment over the process's: a
+    /// test's `DATABASE_URL` (SPEC §12.2).
+    pub env: Option<Arc<Vec<(String, String)>>>,
     /// Told the port of each listener the program opens, as it opens it:
     /// how whoever runs it learns the port of a `listen(0)`, the one way to
     /// listen on a port that nothing else can take first. Not in a replay.
@@ -1074,6 +1088,7 @@ impl Runner {
                 trace: options.trace.then(Recording::start),
                 replay: options.replay.clone(),
                 args: options.args.clone(),
+                env: options.env.clone(),
                 listening: options.listening.clone(),
                 why: options.why.clone(),
                 bench: Measured {
@@ -1125,6 +1140,7 @@ impl Runner {
                     }),
                     replay: options.replay.clone(),
                     args: options.args.clone(),
+                    env: options.env.clone(),
                     listening: options.listening.clone(),
                     why: options.why.clone(),
                     max_work: options.max_work,

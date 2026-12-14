@@ -2125,6 +2125,11 @@ pub fn main() with Stdio {
     "{\"id\": 1, \"label\": \"a\", \"score\": 2, \"on\": true, \"tags\": []} x",
     "{\"id\": 1, \"label\": \"a\", \"score\": 2, \"on\": true, \"tags\": [], \"other\": [1,]}",
     "{\"id\": 1 \"label\": \"a\"}",
+    // Names with escapes, cut short, or not ASCII: compared as their text.
+    "{\"\\u0069d\": 1, \"label\": \"a\", \"score\": 2, \"on\": true, \"tags\": []}",
+    "{\"i\": 1, \"idd\": 2, \"id\": 3, \"label\": \"a\", \"score\": 2, \"on\": true, \"tags\": []}",
+    "{\"id\": 1, \"label\": \"a\", \"score\": 2, \"on\": true, \"tags\": [], \"é\": 1, \"\\u00e9\": 2}",
+    "{\"id\": 1, \"lab\\u0065l\": \"a\", \"label\": \"b\", \"score\": 2, \"on\": true, \"tags\": []}",
     "[1]",
     "",
   ]
@@ -2132,7 +2137,7 @@ pub fn main() with Stdio {
     let r: Result[Item, json.Error] = json.read(t)
     print(same(t, r))
   }
-  for t in ["{\"x\": 1, \"y\": 2}", "{\"y\": 2, \"x\": 1}", "{\"x\": 1, \"y\": 2, \"z\": 3}", "{\"x\": 1}"] {
+  for t in ["{\"\\u0078\": 1, \"y\": 2}", "{\"xx\": 1, \"y\": 2}", "{\"x\": 1, \"y\": 2}", "{\"y\": 2, \"x\": 1}", "{\"x\": 1, \"y\": 2, \"z\": 3}", "{\"x\": 1}"] {
     let r: Result[Point, json.Error] = json.read(t)
     print(same(t, r))
   }
@@ -2160,7 +2165,7 @@ pub fn main() with Stdio {
         "{}",
         out.join("\n")
     );
-    assert_eq!(out.len(), 29, "{}", out.join("\n"));
+    assert_eq!(out.len(), 35, "{}", out.join("\n"));
     assert!(
         out[0].starts_with(
             "Ok(Item { id: 1, label: \"a\", score: 2.0, on: true, tags: [Tag { name: \"x\" }]"
@@ -2173,21 +2178,35 @@ pub fn main() with Stdio {
     assert_eq!(out[4], "Err(tags: the field is missing)");
     assert!(out[5].contains("twice"), "{}", out[5]);
     assert!(out[6].contains("twice"), "{}", out[6]);
+    assert!(out[16].starts_with("Ok(Item { id: 1,"), "{}", out[16]);
+    assert!(out[17].starts_with("Ok(Item { id: 3,"), "{}", out[17]);
+    assert!(
+        out[18].contains("\"é\" is in this object twice"),
+        "{}",
+        out[18]
+    );
+    assert!(
+        out[19].contains("\"label\" is in this object twice"),
+        "{}",
+        out[19]
+    );
     assert_eq!(
         out[11],
         "Err(tags[0].name: expected a String, found an Int)"
     );
-    assert_eq!(out[18], "Ok(Point { x: 1, y: 2 })");
-    assert_eq!(out[19], "Ok(Point { x: 1, y: 2 })");
-    assert_eq!(out[20], "Err(z: not a field of Point)");
-    assert_eq!(out[22], "Ok(Empty)");
-    assert_eq!(out[24], "Ok(Empty)");
+    assert_eq!(out[24], "Ok(Point { x: 1, y: 2 })");
+    assert_eq!(out[22], "Ok(Point { x: 1, y: 2 })");
+    assert_eq!(out[23], "Err(xx: not a field of Point)");
+    assert_eq!(out[25], "Ok(Point { x: 1, y: 2 })");
+    assert_eq!(out[26], "Err(z: not a field of Point)");
+    assert_eq!(out[28], "Ok(Empty)");
+    assert_eq!(out[30], "Ok(Empty)");
     assert!(
-        out[27].contains("nested deeper than 200 levels"),
+        out[33].contains("nested deeper than 200 levels"),
         "{}",
-        out[27]
+        out[33]
     );
-    assert_eq!(out[28], "Ok([Some(1.0), None, Some(2.5), Some(0.0)])");
+    assert_eq!(out[34], "Ok([Some(1.0), None, Some(2.5), Some(0.0)])");
 }
 
 #[test]

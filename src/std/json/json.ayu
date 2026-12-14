@@ -1422,6 +1422,49 @@ pub fn field_name(b: Bytes, i: Int) -> Option[Got[String]] {
   }
 }
 
+/// A field's name at `i`, without making it into text: how far it goes (the
+/// index of its closing quote; -1 if it has an escape) and the index of its
+/// value. `key_is` says which it is.
+pub fn field_key(b: Bytes, i: Int) -> Option[Got[Int]] {
+  if byte(b, i) != 34 {
+    return None
+  }
+  let end = b.raw_scan(i + 1, 34, 92, 32, 256)
+  if byte(b, end) != 34 {
+    return match field_name(b, i) {
+      Some(n) => Some(Got { value: -1, next: n.next })
+      None => None
+    }
+  }
+  let j = skip(b, end + 1)
+  if byte(b, j) != 58 {
+    return None
+  }
+  Some(Got { value: end, next: skip(b, j + 1) })
+}
+
+/// Whether the name `field_key` found at `i`, ending at `end`, is `name`: its
+/// bytes compared as they are, or, with an escape, its text.
+pub fn key_is(b: Bytes, i: Int, end: Int, name: String) -> Bool {
+  if end < 0 {
+    return match field_name(b, i) {
+      Some(n) => n.value == name
+      None => false
+    }
+  }
+  if end - i - 1 != name.len() {
+    return false
+  }
+  var j = 0
+  while j < name.len() {
+    if byte(b, i + 1 + j) != name.byte_at(j) {
+      return false
+    }
+    j = j + 1
+  }
+  true
+}
+
 /// A field's value as a `T`, given what it is now: `None` if it was read
 /// before (a name twice) or cannot be.
 pub fn field_value[T: FromJson](now: Option[T], b: Bytes, i: Int, depth: Int) -> Option[Got[T]] = match now {

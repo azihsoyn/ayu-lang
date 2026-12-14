@@ -69,17 +69,17 @@ fn json_direct(s: &StructDecl, keys: &[String], strict: bool, ty: &str) -> Strin
     if !strict {
         out += "    var others: Array[String] = []\n";
     }
-    out += "    if json.empty_object(b, i) {\n      i = -(i + 2)\n    }\n    while i >= 0 {\n      let k = json.field_name(b, i)?\n      ";
+    out += "    if json.empty_object(b, i) {\n      i = -(i + 2)\n    }\n    while i >= 0 {\n      let k = json.field_key(b, i)?\n      ";
     for (f, k) in s.fields.iter().zip(keys) {
         out += &format!(
-            "if k.value == \"{k}\" {{\n        let g = json.field_value(f_{0}, b, k.next, depth + 1)?\n        f_{0} = Some(g.value)\n        i = json.after_field(b, g.next)?\n      }} else ",
+            "if json.key_is(b, i, k.value, \"{k}\") {{\n        let g = json.field_value(f_{0}, b, k.next, depth + 1)?\n        f_{0} = Some(g.value)\n        i = json.after_field(b, g.next)?\n      }} else ",
             f.name
         );
     }
     out += if strict {
         "{\n        return None\n      }\n"
     } else {
-        "{\n        let next = json.other_field(others, k.value, b, k.next, depth + 1)?\n        others = others.push(k.value)\n        i = json.after_field(b, next)?\n      }\n"
+        "{\n        let n = json.field_name(b, i)?\n        let next = json.other_field(others, n.value, b, n.next, depth + 1)?\n        others = others.push(n.value)\n        i = json.after_field(b, next)?\n      }\n"
     };
     let made: Vec<String> = s
         .fields

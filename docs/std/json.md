@@ -697,6 +697,25 @@ fn json.field_name(b: Bytes, i: Int) -> Option[json.Got[String]]
 
 A field's name at `i`, and the index of its value.
 
+### field_key
+
+```ayu fragment
+fn json.field_key(b: Bytes, i: Int) -> Option[json.Got[Int]]
+```
+
+A field's name at `i`, without making it into text: how far it goes (the
+index of its closing quote; -1 if it has an escape) and the index of its
+value. `key_is` says which it is.
+
+### key_is
+
+```ayu fragment
+fn json.key_is(b: Bytes, i: Int, end: Int, name: String) -> Bool
+```
+
+Whether the name `field_key` found at `i`, ending at `end`, is `name`: its
+bytes compared as they are, or, with an escape, its text.
+
 ### field_value
 
 ```ayu fragment

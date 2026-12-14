@@ -1,7 +1,7 @@
 # The checks of std/json that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "27ceb5ba5d3b2d6d"
+hash = "0e5ad7f6152d966f"
 prelude = [
   "Array.eq",
   "BigInt.abs",

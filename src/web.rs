@@ -11,6 +11,34 @@ use std::path::Path;
 /// The JavaScript runtime.
 pub const RUNTIME: &str = include_str!("web/ayu.js");
 
+/// The runtime as pages load it, minified (`tools/minify-runtime` writes
+/// it from [`RUNTIME`]; its first line says from which, see [`made_from`]).
+pub const RUNTIME_MIN: &str = include_str!("web/ayu.min.js");
+
+/// The same, of the [`lean`] runtime.
+pub const RUNTIME_LEAN_MIN: &str = include_str!("web/ayu.lean.min.js");
+
+/// The first line of a minified runtime: a hash (64-bit FNV-1a) of the
+/// `ayu.js` it was made from, so that one left behind by a change is seen.
+pub fn made_from(src: &str) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in src.bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("// Made by tools/minify-runtime from ayu.js {h:016x}: do not edit.")
+}
+
+/// A minified runtime as a page loads it: its code, or, if it was made from
+/// another `ayu.js` than this compiler's (one changed and not minified
+/// again), the runtime with its comments left out ([`shipped`]).
+fn minified(min: &str, src: &str) -> String {
+    match min.split_once('\n') {
+        Some((head, code)) if head == made_from(RUNTIME) => code.to_string(),
+        _ => shipped(src),
+    }
+}
+
 /// The import modules a page supplies. (`ayu:scale` is there so that a test
 /// that calls `assert_scales` is skipped, saying why: a page counts no
 /// instructions.)
@@ -94,11 +122,18 @@ fn check_imports(wasm: &[u8], scheduled: bool) -> Result<(), String> {
 }
 
 /// Writes a web build of `wasm` to `dir`: `<name>.wasm`, `ayu.js` and an
-/// `index.html` that runs `main`.
-pub fn write(dir: &Path, name: &str, wasm: &[u8]) -> std::io::Result<()> {
+/// `index.html` that runs `main`. With `lean` (an app whose page the
+/// compiler derived, that gives no commands and listens to nothing), the
+/// runtime is without what such an app never asks for (see [`lean`]).
+pub fn write(dir: &Path, name: &str, wasm: &[u8], lean_app: bool) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
     std::fs::write(dir.join(format!("{name}.wasm")), wasm)?;
-    std::fs::write(dir.join("ayu.js"), shipped(RUNTIME))?;
+    let runtime = if lean_app {
+        minified(RUNTIME_LEAN_MIN, &lean(RUNTIME))
+    } else {
+        minified(RUNTIME_MIN, RUNTIME)
+    };
+    std::fs::write(dir.join("ayu.js"), runtime)?;
     std::fs::write(dir.join("index.html"), page(name, is_app(wasm)))?;
     Ok(())
 }
@@ -125,6 +160,27 @@ pub fn without_names(wasm: &[u8]) -> Vec<u8> {
         }
     }
     out.finish()
+}
+
+/// The runtime without the lines between `// ayu:full {` and
+/// `// ayu:full }`: drawing a page from `view` (a derived page is drawn by
+/// operations), commands (timers, calls, downloads, what goes to
+/// JavaScript), what the app listens to, and a state kept over a reload.
+pub fn lean(src: &str) -> String {
+    let mut out = String::with_capacity(src.len());
+    let mut cut = 0;
+    for line in src.lines() {
+        match line.trim() {
+            "// ayu:full {" => cut += 1,
+            "// ayu:full }" => cut -= 1,
+            _ if cut == 0 => {
+                out.push_str(line);
+                out.push('\n');
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 /// The runtime as a page loads it: without its comments, blank lines and

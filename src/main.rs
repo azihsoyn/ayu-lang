@@ -338,8 +338,14 @@ fn real_main() -> Result<()> {
                 } else {
                     ayu::web::without_names(&wasm)
                 };
-                ayu::web::write(&output, &name, &wasm)
+                ayu::web::write(&output, &name, &wasm, ayu::updates::last_lean())
                     .with_context(|| format!("writing {}", output.display()))?;
+                // What the compiler worked out of the page's updates
+                // (the experimental feature `updates`), for tests and agents.
+                if let Some(report) = ayu::updates::last_report() {
+                    std::fs::write(output.join("updates.json"), report)
+                        .with_context(|| format!("writing {}/updates.json", output.display()))?;
+                }
                 eprintln!(
                     "web: {}/index.html runs `main`; serve the directory (e.g. `python3 -m http.server -d {}`) and open it",
                     output.display(),

@@ -103,6 +103,8 @@ pub struct App[S, M] {
   // How the state is written out and read back across a reload, for an app
   // that keeps it (`keep_on_reload`).
   keeper: Option[Keeper[S]]
+  // (An experiment.) The page as parts the compiler derived, when it did.
+  derived: Option[Derived[S, M]]
 }
 ```
 
@@ -185,6 +187,17 @@ pub trait Nodes[M] {
 What a `${...}` in content may hold: text, a number, an element, or an
 array of elements.
 
+### MaybeText
+
+```ayu fragment
+pub trait MaybeText {
+  fn to_text(self) -> Option[String]
+}
+```
+
+The text a `${...}` in content is, when it is one text: what a derived
+page draws as a text node of a shape.
+
 ### AttrValue
 
 ```ayu fragment
@@ -206,12 +219,153 @@ pub trait KeyValue {
 
 What a `$for`'s `key` may be: text or an `Int`.
 
+### Part
+
+```ayu fragment
+pub struct Part[E, M] {
+  reads: Int
+  // Its number in the template, the last segment of its address ("" for a
+  // loop, which has no element of its own).
+  site: String
+  // Draws the part, as `show` does. `at`: its address so far; `key`, the
+  // key of the loop's element it is the body of, or "". It returns what the
+  // page keeps (`Kept`), with its loops'.
+  create: fn(E, String, String, Memo) -> Memo with Dom
+  // Writes what changed between two environments, as operations. `changed`:
+  // the bits that may differ; `parent`: the address of the element it is in.
+  patch: fn(E, E, Int, String, String, Memo) -> Memo with Dom
+  // The message of `event` at the address `segs` (the rest of it, from
+  // `at`), with what the event says (an input's value, a key's name).
+  message: fn(E, String, Array[String], String, String, Memo) -> Option[M]
+  // When the part is an element whose shape does not change (fixed tags,
+  // text and attributes that are values, no loops): its shape as HTML with
+  // markers for what is worked out, and those values, each after a \u{0},
+  // in the markers' order. A loop of such elements sends each as the shape
+  // and its values, and ayu.js copies the shape: "" for any other part.
+  template: String
+  values: fn(E) -> String
+}
+```
+
+A part of the page, in an environment `E`: the state, and the element of
+each loop the part is in, `((state, a), b)`.
+
+### Kept
+
+```ayu fragment
+pub struct Kept {
+  keys: Array[String]
+  at: Map[String, Int]
+  looked: Int
+}
+```
+
+What a keyed loop keeps between messages, by its address: its elements'
+keys in order, and, from the second time elements are looked up by key
+without the list changing, where each key is (empty until then: looking
+through the keys once costs less than making it). Both are made again
+when the list changes.
+
+### Memo
+
+```ayu fragment
+pub struct Memo {
+  kept: Map[String, Kept]
+  hints: Array[Array[Int]]
+}
+```
+
+What a derived page keeps between messages: what its loops kept, and,
+for the time of one message, what `update` said it did to the lists.
+
+### Derived
+
+```ayu fragment
+pub struct Derived[S, M] {
+  live: Live[S, M]
+  // `update`, also saying what each message did to the lists the page
+  // follows (see `d_hinted`), when the compiler made one.
+  hinted: Option[fn(S, M) -> ((S, Array[Cmd[M]]), Array[Array[Int]])]
+  changes: fn(M) -> Int
+  // What the page keeps between messages.
+  kept: Memo
+}
+```
+
+What the compiler made of `view` and `update`: the page as parts, and the
+bits each message may change.
+
+### Live
+
+```ayu fragment
+pub struct Live[S, M] {
+  draw: fn(S, Memo) -> (Live[S, M], Memo) with Dom
+  patch: fn(S, Int, Array[Array[Int]], Memo) -> (Live[S, M], Memo) with Dom
+  message: fn(String, Array[String], String, String, Memo) -> Option[M]
+}
+```
+
+The page as it is shown, holding the environment it was drawn from (the
+state and what `view`'s lets worked out from it), so that a message works
+out only the new one, and an event's message is found without any.
+
+### Delta
+
+```ayu fragment
+pub struct Delta[T] {
+  gone: Array[T]
+  came: Array[T]
+  whole: Bool
+}
+```
+
+(An experiment.) What changed in a list between two states, as the
+elements that left and those that came (a multiset: their order is not
+kept), so that what `view` works out from the list follows it without
+going through the list again. `whole`: too much changed, work it all out.
+
+### Sorted
+
+```ayu fragment
+pub struct Sorted[T] {
+  runs: Array[Array[T]]
+  // The list not sorted yet: it is sorted the first time a change needs
+  // it (a page that only shows the first `k` needs no more than those).
+  pending: Option[Array[T]]
+  // While it is pending, the changes made to it since (see `d_top`).
+  gone: Array[T]
+  came: Array[T]
+}
+```
+
+(An experiment.) A sorted list kept as runs of at most 128 elements, so
+that a change copies one run and the list of runs, not every element
+(which the last environment still holds).
+
+### Flags
+
+```ayu fragment
+pub struct Flags {
+  on: Array[Bool]
+  tree: Array[Int]
+}
+```
+
+Which elements of a list a filter keeps, with how many it keeps before
+each place (a Fenwick tree: `tree[i]` counts those in `(i - low(i), i]`,
+counting from 1), so that a change at a place of the list is found in
+the filtered list in O(log n).
+
 ## Traits implemented
 
 - `impl[M: Eq] Eq for Cmd[M]`
 - `impl[M: Show] Show for Cmd[M]`
 - `impl[M: Eq] Eq for Sub[M]`
 - `impl[M: Show] Show for Sub[M]`
+- `impl[M] MaybeText for Html[M]`
+- `impl[M] MaybeText for Array[Html[M]]`
+- `impl MaybeText for String`
+- `impl MaybeText for Int`
 - `impl[M] Nodes[M] for Html[M]`
 - `impl[M] Nodes[M] for Array[Html[M]]`
 - `impl[M] Nodes[M] for String`
@@ -376,6 +530,31 @@ it the app starts in that state if it still reads as an `S` (the type
 may have changed with the code; then it starts as `init` says). A form
 stays filled in while the code under it changes. Outside `ayu dev` it
 does nothing.
+
+### dispatch_derived
+
+```ayu fragment
+fn html.dispatch_derived[S, M](app: html.App[S, M], handler: Int) -> html.App[S, M] with Dom
+```
+
+Needs `Dom`.
+
+(An experiment.) `dispatch` for a derived page (see `program_derived`),
+whose events come as -6: no handler is looked for in `app.page`, which is
+not drawn.
+
+### dispatch_lean
+
+```ayu fragment
+fn html.dispatch_lean[S, M](app: html.App[S, M], handler: Int) -> html.App[S, M] with Dom
+```
+
+Needs `Dom`.
+
+(An experiment.) `dispatch_derived` for an app that gives no commands,
+listens to nothing, hears nothing from JavaScript and keeps no state over
+a reload (the compiler sees that it does not): only its page's events
+come, and a message only changes the page.
 
 ### dispatch
 
@@ -633,6 +812,14 @@ fn html.key[M](key: String, msg: M) -> html.Pressed[M]
 
 `key` (as the browser names it) pressed in the element sends `msg`.
 
+### pressed
+
+```ayu fragment
+fn html.pressed[M](p: html.Pressed[M], key: String) -> Option[M]
+```
+
+(An experiment.) `p`'s message, if `key` is its key.
+
 ### on_keydown
 
 ```ayu fragment
@@ -648,6 +835,14 @@ fn html.nodes[M, H: html.Nodes[M]](x: H) -> Array[html.Html[M]]
 ```
 
 A hole in content.
+
+### text_of
+
+```ayu fragment
+fn html.text_of[H: html.MaybeText](x: H) -> Option[String]
+```
+
+A hole in content, as text when it is one.
 
 ### attr_of
 
@@ -700,3 +895,513 @@ fn html.render[M](h: html.Html[M]) -> String
 `h` as HTML text: text and attribute values escaped, events left out, and
 elements that have no content written without a closing tag. A page whose
 root is `<html>` starts with `<!DOCTYPE html>`.
+
+### key_of
+
+```ayu fragment
+fn html.key_of[K: html.KeyValue](k: K) -> String
+```
+
+The text of a `$for`'s key.
+
+### g_open
+
+```ayu fragment
+fn html.g_open(tag: String, at: String, site: String, addressed: Bool, key: String) -> String with Dom
+```
+
+Needs `Dom`.
+
+Opens an element of a derived page: its address, `at` and its site,
+and its key when it is a loop's element. Returns the address.
+
+### g_attr
+
+```ayu fragment
+fn html.g_attr[M](v: Option[html.Attr[M]], addr: String) with Dom
+```
+
+Needs `Dom`.
+
+Writes an attribute worked out, of the element at `addr`.
+
+### g_attr_patch
+
+```ayu fragment
+fn html.g_attr_patch[M](a: Option[html.Attr[M]], b: Option[html.Attr[M]], addr: String) with Dom
+```
+
+Needs `Dom`.
+
+Writes what changed of an attribute worked out.
+
+### g_nodes
+
+```ayu fragment
+fn html.g_nodes[M](nodes: Array[html.Html[M]]) with Dom
+```
+
+Needs `Dom`.
+
+Draws a hole's nodes.
+
+### g_str
+
+```ayu fragment
+fn html.g_str[H: html.MaybeText](x: H) -> String
+```
+
+A hole that is always text, as text.
+
+### g_set_text
+
+```ayu fragment
+fn html.g_set_text[H: html.MaybeText + Eq](a: H, b: H, at: String, site: String, i: Int) with Dom
+```
+
+Needs `Dom`.
+
+Sets child `i` of the element `site` under `at` to `b`'s text, if it is
+not `a`'s: a hole that is always text, compared before it is made text.
+
+### g_hole_patch
+
+```ayu fragment
+fn html.g_hole_patch[M](a: Array[html.Html[M]], b: Array[html.Html[M]], addr: String, i: Int) -> Bool with Dom
+```
+
+Needs `Dom`.
+
+Writes the new text of child `i` of `addr`, if both are one text;
+otherwise says the element is to be drawn again.
+
+### g_text_patch
+
+```ayu fragment
+fn html.g_text_patch(a: Option[String], b: Option[String], addr: String, i: Int) -> Bool with Dom
+```
+
+Needs `Dom`.
+
+The same for a text worked out.
+
+### g_replace
+
+```ayu fragment
+fn html.g_replace(addr: String, at: String, memo: html.Memo) -> html.Memo with Dom
+```
+
+Needs `Dom`.
+
+Opens the op that draws the element at `addr` again, and forgets what
+the loops in it kept. The element's create follows, then `dom_close`.
+
+### g_reopen
+
+```ayu fragment
+fn html.g_reopen(addr: String, _at: String, memo: html.Memo) -> html.Memo with Dom
+```
+
+Needs `Dom`.
+
+`g_replace`, on a page whose loops keep nothing (all written out).
+
+### g_key
+
+```ayu fragment
+fn html.g_key(at: String) -> String
+```
+
+The key of the loop element an address `at` is in, "" outside loops.
+
+### g_value
+
+```ayu fragment
+fn html.g_value[M](v: Option[html.Attr[M]]) -> String
+```
+
+An attribute's value in a shape's values.
+
+### g_text_value
+
+```ayu fragment
+fn html.g_text_value(t: Option[String]) -> Option[String]
+```
+
+A text's in a shape's values: None when it is not one text.
+
+### g_here
+
+```ayu fragment
+fn html.g_here(segs: Array[String], site: String) -> Bool
+```
+
+Whether an event's address is the element `site`'s.
+
+### g_from
+
+```ayu fragment
+fn html.g_from(old: Array[String], new: Array[String]) -> Array[Int]
+```
+
+Where each of the keys `new` was among `old`, -1 for one that was not:
+those alike at the start and at the end are paired without looking.
+
+### g_keys
+
+```ayu fragment
+fn html.g_keys(parent: String, keys: Array[String]) with Dom
+```
+
+Needs `Dom`.
+
+Opens the op that makes a loop's elements those of `keys`, in order;
+the new ones follow it, then `dom_close`.
+
+### g_rest
+
+```ayu fragment
+fn html.g_rest(segs: Array[String], n: Int) -> Array[String]
+```
+
+The segments of an address after the first `n`.
+
+### g_hint
+
+```ayu fragment
+fn html.g_hint(memo: html.Memo, at: Int) -> Array[Int]
+```
+
+What `update` said it did to the list numbered `at` (see `hint_of`).
+
+### g_sets
+
+```ayu fragment
+fn html.g_sets(h: Array[Int], n: Int) -> Array[Int]
+```
+
+The places a hint of sets names, each once; [] when one is outside `n`.
+
+### g_places
+
+```ayu fragment
+fn html.g_places(parent: String, from: Array[Int], n0: Int) -> Bool with Dom
+```
+
+Needs `Dom`.
+
+Writes how a loop's elements trade places, when the list keeps its
+length and at most 32 move, none coming or going (op `places`); says
+whether it did, or the op `keys` is needed.
+
+### g_moved
+
+```ayu fragment
+fn html.g_moved(from: Array[Int], n0: Int) -> Bool
+```
+
+Whether a loop's elements are not where they were, as `from` says.
+
+### g_order
+
+```ayu fragment
+fn html.g_order(parent: String, from: Array[Int], n0: Int, keys: Array[String]) -> Bool with Dom
+```
+
+Needs `Dom`.
+
+Opens the op that orders a loop's elements as `from` says (see
+`g_from`), if one is needed and it takes the new elements, which follow
+it, then `dom_close`: `splice` when the others keep their order, `keys`
+otherwise. Elements that only trade places are moved by `g_places`.
+
+### g_join
+
+```ayu fragment
+fn html.g_join(at: String, more: String) -> String
+```
+
+The address of a loop's element.
+
+### g_row
+
+```ayu fragment
+fn html.g_row[E, M](batch: Array[String], body: html.Part[E, M], ex: E, at: String, k: String, memo: html.Memo) -> (Array[String], html.Memo) with Dom
+```
+
+Needs `Dom`.
+
+Adds a loop's element to `batch` when it has a shape (its values, after
+its address and key), or draws it.
+
+### g_flush
+
+```ayu fragment
+fn html.g_flush(batch: Array[String], template: String) with Dom
+```
+
+Needs `Dom`.
+
+Writes the elements of `batch` (see `g_row`).
+
+### d_each
+
+```ayu fragment
+fn html.d_each[E, T, M](site: Int, hint_at: Int, list_reads: Int, items: Int, item: Int, equal: Option[fn(T, T) -> Bool], join_bits: Int, touched: Option[fn(E, E, T) -> Bool], join_key: Option[fn(E) -> String], let_hint: Option[fn(E) -> Array[Int]], list: fn(E) -> Array[T], key_of_item: Option[fn((E, T)) -> String], body: html.Part[(E, T), M]) -> html.Part[E, M]
+```
+
+`$for x in list key k { body }`, the only content of its element:
+`list_reads`, what the list reads; `items`, the bit saying its elements
+may have changed (not only which there are); `item`, the bit of its
+element; `equal`, for a type with `Eq`, whether an element is as it was;
+`touched`, for the fields `join_bits` the body reads as `x == state.field`,
+whether an element's `x` is the field's old or new value; `join_key`, when
+that `x` is the loop's key, the key the field's value makes, so the
+elements are found by what the loop keeps.
+
+### h_none
+
+```ayu fragment
+fn html.h_none() -> Array[Int]
+```
+
+A list's hint before it is set (see `ayu_update_h`): nothing set yet.
+
+### h_sets
+
+```ayu fragment
+fn html.h_sets(t: Array[Int]) -> Array[Int]
+```
+
+A list's hint as `update` set it: what it did to the list.
+
+### program_derived
+
+```ayu fragment
+fn html.program_derived[S, M](init: (S, Array[html.Cmd[M]]), update: fn(S, M) -> (S, Array[html.Cmd[M]]), derive: fn(html.App[S, M]) -> html.App[S, M] with Dom) -> html.App[S, M] with Dom
+```
+
+Needs `Dom`.
+
+(An experiment.) `program` for an app whose page `derive` makes (what
+`updates` makes of `html.program(init, update, view)`): the page is drawn
+once, by `derive`, and `view` is not called, so it need not be in the
+module.
+
+### program_derived_lean
+
+```ayu fragment
+fn html.program_derived_lean[S, M](init: (S, Array[html.Cmd[M]]), update: fn(S, M) -> (S, Array[html.Cmd[M]]), derive: fn(html.App[S, M]) -> html.App[S, M] with Dom) -> html.App[S, M] with Dom
+```
+
+Needs `Dom`.
+
+(An experiment.) `program_derived` for an app that gives no commands
+(see `dispatch_lean`).
+
+### App.derived
+
+```ayu fragment
+fn html.App.derived[S, M](self: html.App[S, M], root: html.Part[S, M], changes: fn(M) -> Int) -> html.App[S, M] with Dom
+```
+
+Needs `Dom`.
+
+(An experiment.) The app, updating the page from what each message
+changes (`ayu.toml`'s experimental `updates` adds it).
+
+### App.derived_inc
+
+```ayu fragment
+fn html.App.derived_inc[S, M, E](self: html.App[S, M], make: fn(S) -> E, step: fn(E, S, Int, Array[Array[Int]]) -> E, hinted: Option[fn(S, M) -> ((S, Array[html.Cmd[M]]), Array[Array[Int]])], root: html.Part[E, M], changes: fn(M) -> Int) -> html.App[S, M] with Dom
+```
+
+Needs `Dom`.
+
+The same, with the environment's next worked out from its last (the
+lets of `view` following a list by its changes).
+
+### App.hinted_by
+
+```ayu fragment
+fn html.App.hinted_by[S, M](self: html.App[S, M], hinted: fn(S, M) -> ((S, Array[html.Cmd[M]]), Array[Array[Int]])) -> html.App[S, M]
+```
+
+The app, with `update` also saying what each message did to the lists
+the page's loops go through.
+
+### App.derived_env
+
+```ayu fragment
+fn html.App.derived_env[S, M, E](self: html.App[S, M], make: fn(S) -> E, root: html.Part[E, M], changes: fn(M) -> Int) -> html.App[S, M] with Dom
+```
+
+Needs `Dom`.
+
+The same, of a page drawn from an environment `make` works out from the
+state (with `view`'s lets), once for each state.
+
+### d_diff
+
+```ayu fragment
+fn html.d_diff[T: Eq](old: Array[T], new: Array[T]) -> html.Delta[T]
+```
+
+The elements between the longest common start and end of `old` and `new`.
+
+### d_hinted
+
+```ayu fragment
+fn html.d_hinted[T: Eq](old: Array[T], new: Array[T], hints: Array[Array[Int]], at: Int) -> html.Delta[T]
+```
+
+The change from `old` to `new`, from what `update` said it did to the
+list `at` of `hints`: `[0]` kept it, `[1, i, j, ...]` set elements `i`,
+`j` ..., `[2]` pushed one, `[4]` made it anew; or found by `d_diff`
+where it said nothing it knows.
+
+### d_same
+
+```ayu fragment
+fn html.d_same[T](list: Array[T]) -> html.Delta[T]
+```
+
+No change, to a list like `list`.
+
+### d_filter
+
+```ayu fragment
+fn html.d_filter[T](d: html.Delta[T], keep: fn(T) -> Bool with e) -> html.Delta[T] with e
+```
+
+Needs `e`.
+
+`filter(keep)` of a list, as a change to it.
+
+### d_map
+
+```ayu fragment
+fn html.d_map[T, U](d: html.Delta[T], f: fn(T) -> U with e) -> html.Delta[U] with e
+```
+
+Needs `e`.
+
+`map(f)` of a list, as a change to it.
+
+### sum_of
+
+```ayu fragment
+fn html.sum_of[T](list: Array[T], h: fn(T) -> Int with e) -> Int with e
+```
+
+Needs `e`.
+
+`sum_by(groups, key, value)` of a list, from what it was before a change.
+The sum of `h` over `list`.
+
+### d_sum
+
+```ayu fragment
+fn html.d_sum[T](d: html.Delta[T], h: fn(T) -> Int with e) -> Int with e
+```
+
+Needs `e`.
+
+How a change moves a sum of `h`: `h` of what came, less `h` of what went.
+
+### d_sum_by
+
+```ayu fragment
+fn html.d_sum_by[T](sums: Array[Int], d: html.Delta[T], key: fn(T) -> Int with e, value: fn(T) -> Int with e) -> Array[Int] with e
+```
+
+Needs `e`.
+
+How a change moves the sums of `value` by `key`: each key's sum, with
+what came added and what went taken away.
+
+### s_lazy
+
+```ayu fragment
+fn html.s_lazy[T](list: Array[T]) -> html.Sorted[T]
+```
+
+`list`, to be sorted when a change first needs it.
+
+### top_k
+
+```ayu fragment
+fn html.top_k[T](list: Array[T], k: Int, cmp: fn(T, T) -> Int with e) -> Array[T] with e
+```
+
+Needs `e`.
+
+The first `k` of `list` by `cmp`, as `list.sort_by(cmp).take(k)` gives
+them (equal ones in the order of the list), going through it once.
+
+### s_from
+
+```ayu fragment
+fn html.s_from[T](sorted: Array[T]) -> html.Sorted[T]
+```
+
+`sorted`, already in order, as runs of 64.
+
+### d_top
+
+```ayu fragment
+fn html.d_top[T: Eq](s: html.Sorted[T], top: Array[T], d: html.Delta[T], cmp: fn(T, T) -> Int with e, k: Int) -> Option[(html.Sorted[T], Array[T])] with e
+```
+
+Needs `e`.
+
+The first `k` elements.
+The sorted list `s` after the change `d`, and its first `k`, from `top`
+its first `k` before. Where the list is not sorted yet and every element
+that came or left goes after the last of `top` (not equal to it), the
+first `k` stay and the list is not sorted: the change is kept for when
+it is. None where only the list knows the order (see `d_sorted`).
+
+### s_take
+
+```ayu fragment
+fn html.s_take[T](s: html.Sorted[T], k: Int) -> Array[T]
+```
+
+The first `k` of a sorted list kept as runs, in order.
+
+### d_sorted
+
+```ayu fragment
+fn html.d_sorted[T: Eq](s: html.Sorted[T], d: html.Delta[T], cmp: fn(T, T) -> Int with e) -> Option[html.Sorted[T]] with e
+```
+
+Needs `e`.
+
+`sort_by(cmp)` of a list, from what it was before a change, as runs;
+`None` when an element comes in equal by `cmp` to one there, whose order
+only the list knows (sort_by keeps equal ones in the list's order).
+
+### pos_make
+
+```ayu fragment
+fn html.pos_make[T](list: Array[T], keep: fn(T) -> Bool with e) -> (Array[T], html.Flags) with e
+```
+
+Needs `e`.
+
+`list.filter(keep)`, kept with which elements it keeps.
+
+### pos_step
+
+```ayu fragment
+fn html.pos_step[T](kept: Array[T], flags: html.Flags, old: Array[T], new: Array[T], changed: Bool, hints: Array[Array[Int]], at: Int, keep: fn(T) -> Bool with e) -> Option[(Array[T], html.Flags, Array[Int])] with e
+```
+
+Needs `e`.
+
+The filtered list after what `update` said it did to the list (the hint
+`at`), and what that did to the filtered list, by place: `[0]` nothing,
+`[1, p, ...]` set places `p` ..., `[5, op, p, op, p, ...]` in order,
+each op 0 to set place `p`, 1 to put an element in at `p`, 2 to take
+the one at `p` out. None when it must be worked out whole.

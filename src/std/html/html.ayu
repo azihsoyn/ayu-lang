@@ -2287,6 +2287,7 @@ fn hint_of(kept: Memo, at: Int) -> Array[Int] {
 /// A list's hint before it is set (see `ayu_update_h`): nothing set yet.
 pub fn h_none() -> Array[Int] = [1]
 
+/// A list's hint as `update` set it: what it did to the list.
 pub fn h_sets(t: Array[Int]) -> Array[Int] = t
 
 // Draws the whole page from `state` in place of what is shown.
@@ -2463,6 +2464,8 @@ pub fn sum_of[T, e](list: Array[T], h: fn(T) -> Int with e) -> Int with e {
 /// How a change moves a sum of `h`: `h` of what came, less `h` of what went.
 pub fn d_sum[T, e](d: Delta[T], h: fn(T) -> Int with e) -> Int with e = sum_of(d.came, h) - sum_of(d.gone, h)
 
+/// How a change moves the sums of `value` by `key`: each key's sum, with
+/// what came added and what went taken away.
 pub fn d_sum_by[T, e](sums: Array[Int], d: Delta[T], key: fn(T) -> Int with e, value: fn(T) -> Int with e) -> Array[Int] with e {
   var out = sums
   for x in d.gone {
@@ -2597,6 +2600,7 @@ pub fn d_top[T: Eq, e](s: Sorted[T], top: Array[T], d: Delta[T], cmp: fn(T, T) -
   }
 }
 
+/// The first `k` of a sorted list kept as runs, in order.
 pub fn s_take[T](s: Sorted[T], k: Int) -> Array[T] {
   var out: Array[T] = []
   for run in s.runs {

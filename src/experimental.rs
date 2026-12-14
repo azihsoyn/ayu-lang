@@ -341,7 +341,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(
             e,
-            "ayu.toml: 'plugin-slots' is not an experimental feature; the compiler knows otel-development, markup"
+            "ayu.toml: 'plugin-slots' is not an experimental feature; the compiler knows otel-development, markup, updates"
         );
         let e = turned_on("[experimental]\nfeatures = \"x\"\n", "ayu.toml").unwrap_err();
         assert!(e.contains("is a list of names"), "{e}");

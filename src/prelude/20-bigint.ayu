@@ -19,63 +19,63 @@ pub struct BigInt { negative: Bool, limbs: Array[Int] }
 impl BigInt {
   /// `n` as a BigInt. (The `ensures` lets `ayu check --verify` prove that
   /// `x.div(BigInt.from(2))` divides by something other than zero.)
-  fn from(n: Int) -> BigInt
+  pub fn from(n: Int) -> BigInt
     ensures result.is_zero() == (n == 0)
     = BigInt { negative: n < 0, limbs: mag_of_int(n) }
 
   /// Decimal digits with an optional sign: `-123`, `+7`, `007`. Nothing else,
   /// not even spaces: `None` otherwise.
-  fn parse(s: String) -> Option[BigInt] = big_parse(s)
+  pub fn parse(s: String) -> Option[BigInt] = big_parse(s)
 
   /// Whether it is 0.
-  fn is_zero(self) -> Bool = self.limbs.len() == 0
+  pub fn is_zero(self) -> Bool = self.limbs.len() == 0
 
   /// -1, 0 or 1.
-  fn sign(self) -> Int = if self.limbs.len() == 0 { 0 } else if self.negative { -1 } else { 1 }
+  pub fn sign(self) -> Int = if self.limbs.len() == 0 { 0 } else if self.negative { -1 } else { 1 }
 
   /// Its absolute value.
-  fn abs(self) -> BigInt = BigInt { negative: false, limbs: self.limbs }
+  pub fn abs(self) -> BigInt = BigInt { negative: false, limbs: self.limbs }
 
   /// The quotient, rounded toward zero, as `Int`'s `/` is. Dividing by zero
   /// fails.
-  fn div(self, other: BigInt where !other.is_zero()) -> BigInt
+  pub fn div(self, other: BigInt where !other.is_zero()) -> BigInt
   {
     let (q, _) = big_div_rem(self, other)
     q
   }
 
   /// The remainder of `div`: it has the sign of `self`, as `Int`'s `%` has.
-  fn rem(self, other: BigInt where !other.is_zero()) -> BigInt
+  pub fn rem(self, other: BigInt where !other.is_zero()) -> BigInt
   {
     let (_, r) = big_div_rem(self, other)
     r
   }
 
   /// Both at once: `(self.div(other), self.rem(other))`.
-  fn div_rem(self, other: BigInt where !other.is_zero()) -> (BigInt, BigInt)
+  pub fn div_rem(self, other: BigInt where !other.is_zero()) -> (BigInt, BigInt)
     = big_div_rem(self, other)
 
   /// The quotient whose remainder is never negative: -7 by 2 is -4, and
   /// -7 `rem_euclid` 2 is 1.
-  fn div_euclid(self, other: BigInt where !other.is_zero()) -> BigInt
+  pub fn div_euclid(self, other: BigInt where !other.is_zero()) -> BigInt
   {
     let (q, _) = big_div_rem_euclid(self, other)
     q
   }
 
   /// The remainder of `div_euclid`: from 0 to `|other| - 1`.
-  fn rem_euclid(self, other: BigInt where !other.is_zero()) -> BigInt
+  pub fn rem_euclid(self, other: BigInt where !other.is_zero()) -> BigInt
   {
     let (_, r) = big_div_rem_euclid(self, other)
     r
   }
 
   /// `self` to the power `e`, by squaring: `BigInt.from(2).pow(100)`.
-  fn pow(self, e: Int where e >= 0) -> BigInt
+  pub fn pow(self, e: Int where e >= 0) -> BigInt
     = big_pow(self, e)
 
   /// The value as an Int, or `None` outside Int's range.
-  fn to_int(self) -> Option[Int] = big_to_int(self)
+  pub fn to_int(self) -> Option[Int] = big_to_int(self)
 }
 
 impl Add for BigInt { fn add(self, other: BigInt) -> BigInt = big_add(self, other) }

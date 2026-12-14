@@ -70,7 +70,10 @@ fn package_errors_name_the_problem() {
     write("ayu.toml", "");
     write(
         "lib/lib.ayu",
-        "pub fn shown() -> Int = hidden()\nfn hidden() -> Int = 1\nenum Secret { S }\n",
+        "pub fn shown() -> Int = hidden()\nfn hidden() -> Int = 1\nenum Secret { S }\n\
+         pub struct Box { n: Int }\n\
+         impl Box {\n  pub fn new(n: Int) -> Box = Box { n: n }\n  pub fn get(self) -> Int = self.twice() / 2\n  \
+         fn twice(self) -> Int = self.n * 2\n  fn make() -> Box = Box { n: 0 }\n}\n",
     );
     write("a/a.ayu", "import \"b\"\npub fn fa() -> Int = 1\n");
     write("b/b.ayu", "import \"a\"\npub fn fb() -> Int = 1\n");
@@ -85,6 +88,17 @@ fn package_errors_name_the_problem() {
     assert!(e.ends_with("main.ayu:2:24: unknown function 'lib.hidden' ('hidden' is not `pub` in the package \"lib\")"), "{e}");
     let e = err("import \"lib\"\nfn f() -> Int = match lib.S { _ => 0 }");
     assert!(e.contains("'S' is not `pub`"), "{e}");
+    // A method of a type's own impl is the package's unless it is `pub`.
+    let e = err("import \"lib\"\npub fn main() -> Int = lib.Box.new(3).twice()");
+    assert!(
+        e.ends_with("main.ayu:2:38: 'twice' is not `pub` in the package \"lib\", so only its own code calls it"),
+        "{e}"
+    );
+    let e = err("import \"lib\"\npub fn main() -> Int = lib.Box.make().get()");
+    assert!(
+        e.contains("'make' is not `pub` in the package \"lib\""),
+        "{e}"
+    );
     let e = err("import \"lib\"\npub fn main() -> Int = shown()");
     assert!(e.contains("unknown function 'shown'"), "{e}");
     let e = err("import \"a\"\npub fn main() -> Int = a.fa()");
@@ -110,12 +124,12 @@ fn package_errors_name_the_problem() {
     // Fine: a program that uses only what is public.
     write(
         "main.ayu",
-        "import \"lib\"\npub fn main() -> Int = lib.shown()",
+        "import \"lib\"\npub fn main() -> Int = lib.shown() + lib.Box.new(3).get()",
     );
     let program = load(&root.join("main.ayu"), ayu::Mode::Build).unwrap();
     assert_eq!(
         run(&ayu::generate(&program), "main", &[], false).unwrap().0,
-        Some(1)
+        Some(4)
     );
     let _ = std::fs::remove_dir_all(&root);
     // A program given as text has no directory to import from.

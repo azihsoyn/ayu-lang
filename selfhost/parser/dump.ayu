@@ -110,7 +110,7 @@ fn dump_enum(d: EnumDecl) -> String {
 }
 
 fn dump_owner(o: Owner) -> String =
-  "(owner${at(o.impl_span)} ${dump_ty(o.self_ty)} ${opt(o.trait_name, name)} ${o.method} ${o.has_self} ${o.required})"
+  "(owner${at(o.impl_span)} ${dump_ty(o.self_ty)} ${opt(o.trait_name, name)} ${o.method} ${o.has_self} ${o.required} ${o.public})"
 
 fn dump_fn(f: FnDecl) -> String {
   let bounds = list(f.bounds, fn(b: List[TraitRef]) -> String { list(b, dump_trait_ref) })

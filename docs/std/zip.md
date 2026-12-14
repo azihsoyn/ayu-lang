@@ -260,21 +260,3 @@ fn zip.Writer.finish(self: zip.Writer) -> Result[Bytes, zip.Error]
 ```
 
 Ends the last file, and writes the directory and its end.
-
-### Writer.within
-
-```ayu fragment
-fn zip.Writer.within(self: zip.Writer) -> Result[(), zip.Error]
-```
-
-An error if the zip has come to 4 GiB, or the file to as much.
-
-### Writer.end_file
-
-```ayu fragment
-fn zip.Writer.end_file(self: zip.Writer) -> Result[(zip.Writer, Bytes), zip.Error]
-```
-
-The writer with no file begun, and the bytes that end the one that was:
-the rest of its DEFLATE, then its CRC-32 and sizes. Its entry goes into
-the directory.

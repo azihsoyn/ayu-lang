@@ -556,7 +556,7 @@ pub struct Sq { side: Float }
 
 impl Area for Sq { fn area(self) -> Float = self.side * self.side }
 impl Show for Sq { fn to_string(self) -> String = "Sq(${self.side})" }
-impl Sq { fn unit() -> Sq = Sq { side: 1.0 } }
+impl Sq { pub fn unit() -> Sq = Sq { side: 1.0 } }
 
 struct Hidden { x: Int }
 pub fn total[T: Area](xs: List[T]) -> Float = xs.fold(0.0, fn(a: Float, s: T) -> Float { a + s.area() })

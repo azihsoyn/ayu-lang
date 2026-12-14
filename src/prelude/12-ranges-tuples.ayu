@@ -52,16 +52,16 @@ impl Show for Bytes {
 
 impl Range {
   /// How many Ints it has: 0 when `end` is not after `start`.
-  fn len(self) -> Int = if self.end > self.start { self.end - self.start } else { 0 }
+  pub fn len(self) -> Int = if self.end > self.start { self.end - self.start } else { 0 }
 
   /// Whether it has no Ints.
-  fn is_empty(self) -> Bool = self.end <= self.start
+  pub fn is_empty(self) -> Bool = self.end <= self.start
 
   /// Whether `start <= n < end`.
-  fn contains(self, n: Int) -> Bool = n >= self.start && n < self.end
+  pub fn contains(self, n: Int) -> Bool = n >= self.start && n < self.end
 
   /// Its Ints as a `List`, in order.
-  fn to_list(self) -> List[Int] {
+  pub fn to_list(self) -> List[Int] {
     var out: List[Int] = Nil
     var i = self.end - 1
     while i >= self.start {

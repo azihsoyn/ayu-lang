@@ -1692,7 +1692,8 @@ fn method(f: FnDecl, owner: Owner, name: String, generics: List[String], bounds:
     bounds: concat(bounds, f.bounds),
     owner: Some(owner),
     effect_params: concat(effects, f.effect_params),
-    // A method is wherever its type is.
+    // A method's `pub` is on its owner: `public` on a function means more
+    // (a module export, its name in the package's table).
     public: false,
     package: f.package,
     params: f.params,
@@ -1742,6 +1743,7 @@ fn trait_decl(c: Cx, i: Int, public: Bool) -> Result[(TraitDecl, Int), ParseErro
       has_self: has_self(f),
       required: required,
       impl_span: s,
+      public: false,
     }
     let unbounded = generics.map(fn(_g: String) -> List[TraitRef] { Nil })
     methods = methods.push(method(f, owner, "${name}.${f.name}", Cons("Self", generics), Cons([bound].to_list(), unbounded), Nil))
@@ -1790,6 +1792,7 @@ fn impl_decl(c: Cx, i: Int) -> Result[(List[Item], Int), ParseError] {
       has_self: has_self(f),
       required: false,
       impl_span: s,
+      public: f.public && trait_ref.is_none(),
     }
     items = items.push(FnItem(method(f, owner, "${type_name}.${f.name}", generics, bounds, effects)))
     j = skip_separators(c, k)?

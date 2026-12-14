@@ -216,6 +216,11 @@ pub struct Host {
     pub inputs: inputs::Generated,
     /// A run of a case: what it has done (see [`cases`]).
     pub case: Option<cases::Run>,
+    /// What a test's run changed of what it sees (`set_env`, `start_at`),
+    /// shared by its threads; `None` outside `ayu test`.
+    test_run: Option<Arc<cases::TestRun>>,
+    /// The `test_once` keys this thread began and has not ended.
+    once_held: Vec<String>,
     /// The instructions the thread that made the call ran, when the
     /// runner counts them ([`Runner::for_tests`]).
     pub work: Option<u64>,
@@ -245,6 +250,11 @@ pub struct Host {
 }
 
 impl Host {
+    /// What `set_env` and `start_at` changed for this test's run.
+    fn test_run(&self) -> Option<&Arc<cases::TestRun>> {
+        self.test_run.as_ref()
+    }
+
     /// The programs it may run: `None` without `[process]`, when it runs
     /// none.
     fn procs(&self) -> Option<Arc<crate::procs::Procs>> {
@@ -1076,6 +1086,9 @@ impl Runner {
     ) -> Result<(Option<i64>, Host)> {
         let core = &self.core;
         let fs = fs_limits(core.fs.as_deref(), options.replay.as_ref())?;
+        let test_run = options
+            .virtual_time
+            .then(|| Arc::new(cases::TestRun::default()));
         let mut store = Store::new(
             &core.engine,
             Host {
@@ -1090,6 +1103,7 @@ impl Runner {
                     ..Measured::default()
                 },
                 virtual_clock: options.virtual_time.then(Default::default),
+                test_run: test_run.clone(),
                 test_random: options.virtual_time.then(|| {
                     Arc::new(std::sync::atomic::AtomicU64::new(test_random_seed(
                         options.seed.unwrap_or(1),
@@ -1139,6 +1153,7 @@ impl Runner {
                     }),
                     replay: options.replay.clone(),
                     args: options.args.clone(),
+                    test_run: test_run.clone(),
                     listening: options.listening.clone(),
                     why: options.why.clone(),
                     max_work: options.max_work,
@@ -1184,6 +1199,8 @@ impl Runner {
             .collect();
         let mut outputs: Vec<Val> = ty.results().map(|_| Val::I64(0)).collect();
         let result = func.call(&mut store, &inputs, &mut outputs);
+        // A `test_once` the run began and did not end is the next run's.
+        cases::release(store.data_mut());
         // The main task has ended: a transaction it left open rolls back.
         crate::db::end_task(store.data().task.0);
         fs::end_task(store.data().task.0);

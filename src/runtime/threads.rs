@@ -15,6 +15,8 @@ use wasmtime::{Caller, Linker, SharedMemory, Store, Val};
 
 /// State shared by the threads of one call.
 pub(super) struct Threads {
+    /// What `set_env` and `start_at` changed for the test's run.
+    pub(super) test_run: Option<Arc<super::cases::TestRun>>,
     pub(super) core: Arc<Core>,
     /// The program's `[fs]`, made canonical as the run started.
     pub(super) fs: Option<Arc<super::FsResolved>>,
@@ -67,6 +69,7 @@ impl Threads {
                 tid: tid as u32,
                 replay: self.replay.clone(),
                 args: self.args.clone(),
+                test_run: self.test_run.clone(),
                 listening: self.listening.clone(),
                 why: self.why.clone(),
                 name,

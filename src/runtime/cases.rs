@@ -14,10 +14,19 @@
 //! instance with its locals as they were. `case_failed()` tells the
 //! teardown. The values are borrowed: `each case` owns them and drops them
 //! after.
+//!
+//! The `Test` capability's other helpers are `ayu:test` imports too.
+//! `set_env` and `start_at` change what this run sees: its variables, and
+//! its virtual clock. `id` names something unique to the run.
+//! `once_begin` / `once_end` run a piece of setup once in the whole
+//! `ayu test`.
 
 use super::Host;
 use anyhow::{Result, anyhow};
 use greent_wasmtime::wasmtime;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, LazyLock, Mutex};
 use wasmtime::{Caller, Linker, Val};
 
 /// The import module of `run case` and the `Test` capability's helpers.
@@ -113,7 +122,174 @@ pub(super) fn link(linker: &mut Linker<Host>) -> Result<()> {
             )
         })
         .map_err(e)?;
-    Ok(())
+    linker
+        .func_wrap(
+            MODULE,
+            "set_env",
+            |mut caller: Caller<'_, Host>, name: i32, value: i32| -> wasmtime::Result<i64> {
+                let name = super::memory::string_arg(&mut caller, name);
+                let value = super::memory::string_arg(&mut caller, value);
+                let run = test_run(&caller)?;
+                run.env
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push((name, value));
+                Ok(0)
+            },
+        )
+        .map_err(e)?;
+    linker
+        .func_wrap(
+            MODULE,
+            "start_at",
+            |mut caller: Caller<'_, Host>, ns: i64| -> wasmtime::Result<i64> {
+                let run = test_run(&caller)?;
+                // The clock reads the epoch plus what sleeps moved it: from
+                // here on it reads `ns` plus what sleeps move it.
+                let moved = super::sys::virtual_offset(&mut caller).unwrap_or(0);
+                run.epoch.store(ns.saturating_sub(moved), Ordering::SeqCst);
+                Ok(0)
+            },
+        )
+        .map_err(e)?;
+    linker
+        .func_wrap(
+            MODULE,
+            "id",
+            |mut caller: Caller<'_, Host>| -> wasmtime::Result<i64> {
+                test_run(&caller)?;
+                let n = IDS.fetch_add(1, Ordering::Relaxed);
+                let id = format!("t{}_{n}", std::process::id());
+                let len = id.len() as i64;
+                caller.data_mut().pending = id.into_bytes();
+                Ok(len)
+            },
+        )
+        .map_err(e)?;
+    linker
+        .func_wrap(
+            MODULE,
+            "once_begin",
+            |mut caller: Caller<'_, Host>, key: i32| -> wasmtime::Result<i32> {
+                test_run(&caller)?;
+                let key = super::memory::string_arg(&mut caller, key);
+                if caller.data().once_held.contains(&key) {
+                    return Err(wasmtime::Error::msg(format!(
+                        "test_once(\"{key}\") was called again inside itself"
+                    )));
+                }
+                let (keys, cond) = &*ONCE;
+                let mut keys = keys.lock().unwrap_or_else(|e| e.into_inner());
+                loop {
+                    match keys.get(&key) {
+                        Some(true) => return Ok(0),
+                        // Another run is doing it: wait for it to end.
+                        Some(false) => keys = cond.wait(keys).unwrap_or_else(|e| e.into_inner()),
+                        None => {
+                            keys.insert(key.clone(), false);
+                            drop(keys);
+                            caller.data_mut().once_held.push(key);
+                            return Ok(1);
+                        }
+                    }
+                }
+            },
+        )
+        .map_err(e)?;
+    linker
+        .func_wrap(
+            MODULE,
+            "once_end",
+            |mut caller: Caller<'_, Host>, key: i32| -> wasmtime::Result<i64> {
+                let key = super::memory::string_arg(&mut caller, key);
+                caller.data_mut().once_held.retain(|k| *k != key);
+                let (keys, cond) = &*ONCE;
+                keys.lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(key, true);
+                cond.notify_all();
+                Ok(0)
+            },
+        )
+        .map_err(e)?;
+    super::memory::link_take(linker, MODULE)
+}
+
+/// What a test's run changed of what it sees, shared by its threads.
+#[derive(Debug)]
+pub struct TestRun {
+    /// Where the virtual clock started: `VIRTUAL_EPOCH_NS`, or what
+    /// `start_at` made it.
+    epoch: AtomicI64,
+    /// Variables over the process's, from `set_env`, in the order set.
+    env: Mutex<Vec<(String, String)>>,
+}
+
+impl Default for TestRun {
+    fn default() -> Self {
+        TestRun {
+            epoch: AtomicI64::new(super::VIRTUAL_EPOCH_NS),
+            env: Mutex::default(),
+        }
+    }
+}
+
+impl TestRun {
+    /// Where the run's virtual clock started, in nanoseconds since 1970.
+    pub(super) fn epoch(&self) -> i64 {
+        self.epoch.load(Ordering::SeqCst)
+    }
+
+    /// The variable `name`, if the run set it.
+    pub(super) fn var(&self, name: &str) -> Option<String> {
+        let env = self.env.lock().unwrap_or_else(|e| e.into_inner());
+        env.iter()
+            .rev()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.clone())
+    }
+
+    /// The variables the run set, the last value of each name.
+    pub(super) fn vars(&self) -> Vec<(String, String)> {
+        let env = self.env.lock().unwrap_or_else(|e| e.into_inner());
+        let mut out: Vec<(String, String)> = Vec::new();
+        for (k, v) in env.iter() {
+            match out.iter_mut().find(|(n, _)| n == k) {
+                Some(slot) => slot.1 = v.clone(),
+                None => out.push((k.clone(), v.clone())),
+            }
+        }
+        out
+    }
+}
+
+/// What `id` counts: its names are unique in the process, and fit for a
+/// database's name (lowercase letters, digits and `_`).
+static IDS: AtomicU64 = AtomicU64::new(0);
+
+/// What `once_begin` knows of each key: being run (`false`), or done.
+static ONCE: LazyLock<(Mutex<HashMap<String, bool>>, Condvar)> = LazyLock::new(Default::default);
+
+/// Forgets the keys a run began and did not end (it failed in between), so
+/// that the next run to ask runs them.
+pub(super) fn release(host: &mut Host) {
+    if host.once_held.is_empty() {
+        return;
+    }
+    let (keys, cond) = &*ONCE;
+    let mut keys = keys.lock().unwrap_or_else(|e| e.into_inner());
+    for k in host.once_held.drain(..) {
+        keys.remove(&k);
+    }
+    cond.notify_all();
+}
+
+fn test_run(caller: &Caller<'_, Host>) -> wasmtime::Result<Arc<TestRun>> {
+    caller
+        .data()
+        .test_run
+        .clone()
+        .ok_or_else(|| wasmtime::Error::msg("the `Test` capability is only for `ayu test`"))
 }
 
 fn run_case(caller: &mut Caller<'_, Host>, j: i32, cell: i32, input: i32) -> wasmtime::Result<()> {
@@ -302,5 +478,148 @@ mod tests {
     fn a_filter_matches_the_path() {
         let results = run("t / its body fails");
         assert_eq!(results.len(), 2);
+    }
+
+    /// A module of plain tests that use the `Test` helpers. Its strings
+    /// are objects (`[len: u32][bytes]`) at fixed places.
+    fn helpers() -> Vec<u8> {
+        use wasm_encoder::{BlockType, ConstExpr, DataSection, MemorySection, MemoryType};
+        const KEY: (i32, &str) = (0, "cases-tests-once-key");
+        const NAME: (i32, &str) = (64, "AYU_CASES_TEST_VAR");
+        const VALUE: (i32, &str) = (128, "xyz");
+        const START: i64 = 1_000_000_000_000_000_000;
+        let mut types = TypeSection::new();
+        types.ty().function([ValType::I32; 2], [ValType::I64]); // 0: set_env
+        types.ty().function([ValType::I64], [ValType::I64]); // 1: start_at
+        types.ty().function([ValType::I32], [ValType::I32]); // 2: once_begin
+        types.ty().function([ValType::I32], [ValType::I64]); // 3: once_end, lookup
+        types.ty().function([], [ValType::I64]); // 4: id, now
+        types.ty().function([], []); // 5: a test
+        let mut imports = ImportSection::new();
+        imports.import(super::MODULE, "set_env", EntityType::Function(0)); // 0
+        imports.import(super::MODULE, "start_at", EntityType::Function(1)); // 1
+        imports.import(super::MODULE, "once_begin", EntityType::Function(2)); // 2
+        imports.import(super::MODULE, "once_end", EntityType::Function(3)); // 3
+        imports.import(super::MODULE, "id", EntityType::Function(4)); // 4
+        imports.import("ayu:clock", "now", EntityType::Function(4)); // 5
+        imports.import("ayu:env", "lookup", EntityType::Function(3)); // 6
+        let mut memories = MemorySection::new();
+        memories.memory(MemoryType {
+            minimum: 1,
+            maximum: None,
+            memory64: false,
+            shared: false,
+            page_size_log2: None,
+        });
+        let mut data = DataSection::new();
+        for (at, text) in [KEY, NAME, VALUE] {
+            let mut bytes = (text.len() as u32).to_le_bytes().to_vec();
+            bytes.extend(text.as_bytes());
+            data.active(0, &ConstExpr::i32_const(at), bytes);
+        }
+        // Each test traps unless what it checks holds; `fail` traps at its end.
+        let fail_unless = |s: &mut wasm_encoder::InstructionSink<'_>| {
+            s.i32_eqz().if_(BlockType::Empty).unreachable().end();
+        };
+        type Body = Box<dyn Fn(&mut wasm_encoder::InstructionSink<'_>)>;
+        let tests: Vec<(&str, Body)> = vec![
+            (
+                "start_at sets the clock",
+                Box::new(move |s| {
+                    s.i64_const(START).call(1).drop();
+                    s.call(5).i64_const(START).i64_eq();
+                    fail_unless(s);
+                }),
+            ),
+            (
+                "set_env is seen by env_var",
+                Box::new(move |s| {
+                    s.i32_const(NAME.0).i32_const(VALUE.0).call(0).drop();
+                    s.i32_const(NAME.0).call(6).i64_const(3).i64_eq();
+                    fail_unless(s);
+                }),
+            ),
+            (
+                "another run does not see it",
+                Box::new(move |s| {
+                    s.i32_const(NAME.0).call(6).i64_const(-1).i64_eq();
+                    fail_unless(s);
+                }),
+            ),
+            (
+                "an id is a name",
+                Box::new(move |s| {
+                    s.call(4).i64_const(3).i64_ge_s();
+                    fail_unless(s);
+                }),
+            ),
+            (
+                "once: the first run fails before it ends",
+                Box::new(move |s| {
+                    s.i32_const(KEY.0).call(2).i32_const(1).i32_eq();
+                    fail_unless(s);
+                    s.unreachable();
+                }),
+            ),
+            (
+                "once: so the next run does it",
+                Box::new(move |s| {
+                    s.i32_const(KEY.0).call(2).i32_const(1).i32_eq();
+                    fail_unless(s);
+                    s.i32_const(KEY.0).call(3).drop();
+                }),
+            ),
+            (
+                "once: and then it is done",
+                Box::new(move |s| {
+                    s.i32_const(KEY.0).call(2).i32_eqz();
+                    fail_unless(s);
+                }),
+            ),
+        ];
+        let mut funcs = FunctionSection::new();
+        let mut exports = ExportSection::new();
+        let mut code = CodeSection::new();
+        exports.export("memory", ExportKind::Memory, 0);
+        for (k, (name, body)) in tests.iter().enumerate() {
+            funcs.function(5);
+            exports.export(&format!("test:{name}"), ExportKind::Func, 7 + k as u32);
+            let mut f = Function::new([]);
+            let mut s = f.instructions();
+            body(&mut s);
+            s.end();
+            code.function(&f);
+        }
+        let mut m = Module::new();
+        m.section(&types)
+            .section(&imports)
+            .section(&funcs)
+            .section(&memories)
+            .section(&exports)
+            .section(&code)
+            .section(&data);
+        m.finish()
+    }
+
+    #[test]
+    fn the_test_helpers_change_only_the_run_that_calls_them() {
+        let results = run_tests_with(&helpers(), "", TestOptions::default());
+        let got: Vec<(&str, bool)> = results
+            .iter()
+            .map(|r| (r.name.as_str(), r.failure.is_none()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("start_at sets the clock", true),
+                ("set_env is seen by env_var", true),
+                ("another run does not see it", true),
+                ("an id is a name", true),
+                ("once: the first run fails before it ends", false),
+                ("once: so the next run does it", true),
+                ("once: and then it is done", true),
+            ],
+            "{results:#?}"
+        );
     }
 }

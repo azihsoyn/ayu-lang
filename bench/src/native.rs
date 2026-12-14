@@ -815,3 +815,59 @@ pub fn routes() -> i64 {
     }
     sum
 }
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Order {
+    id: i64,
+    customer: String,
+    status: i64,
+    amount: i64,
+    day: i64,
+}
+
+fn orders(n: i64) -> Vec<Order> {
+    let words: Vec<&str> = "pretty large big small tall short long handsome plain quaint clean \
+         elegant easy angry crazy helpful mushy odd unsightly adorable table chair house desk car \
+         pony cookie burger pizza mouse"
+        .split_whitespace()
+        .collect();
+    let mut x: i64 = black_box(42);
+    (0..n)
+        .map(|i| {
+            x = (x * 1_103_515_245 + 12345) % 2_147_483_648;
+            let (a, b) = (words[(x % 30) as usize], words[(x / 30 % 30) as usize]);
+            Order {
+                id: i,
+                customer: format!("{a} {b}"),
+                status: x % 4,
+                amount: 100 + x % 99900,
+                day: x % 365,
+            }
+        })
+        .collect()
+}
+
+pub fn json_read() -> i64 {
+    let text = serde_json::to_string(&orders(black_box(10_000))).unwrap();
+    let mut total = 0;
+    for _ in 0..10 {
+        match serde_json::from_str::<Vec<Order>>(black_box(&text)) {
+            Ok(all) => {
+                for o in all {
+                    total += o.amount + o.day + o.customer.len() as i64;
+                }
+            }
+            Err(_) => total -= 1,
+        }
+    }
+    total
+}
+
+pub fn json_write() -> i64 {
+    let all = orders(black_box(10_000));
+    let mut total = 0;
+    for _ in 0..10 {
+        total += serde_json::to_string(black_box(&all)).unwrap().len() as i64;
+    }
+    total
+}

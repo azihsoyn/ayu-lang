@@ -55,6 +55,8 @@ const BENCHES: &[Bench] = &[
     bench!(results),
     bench!(sha256),
     bench!(csvcheck),
+    bench!(json_read),
+    bench!(json_write),
     bench!(topk),
     bench!(routes),
 ];

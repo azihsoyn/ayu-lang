@@ -1,0 +1,38 @@
+// Writing JSON from a derived type: 10,000 orders (about 700 KB, the shape
+// of bench/frontend's orders page) written 10 times with `json.write`, the
+// lengths added up.
+import "std/json"
+
+struct Order derives Json {
+  id: Int
+  customer: String
+  status: Int
+  amount: Int
+  day: Int
+}
+
+pub fn orders(n: Int) -> Array[Order] {
+  let words = ["pretty", "large", "big", "small", "tall", "short", "long", "handsome", "plain", "quaint", "clean", "elegant", "easy", "angry", "crazy", "helpful", "mushy", "odd", "unsightly", "adorable", "table", "chair", "house", "desk", "car", "pony", "cookie", "burger", "pizza", "mouse"]
+  var out: Array[Order] = Array.new()
+  var x = 42
+  var i = 0
+  while i < n {
+    x = (x * 1103515245 + 12345) % 2147483648
+    let a = words.get(x % 30).unwrap_or("")
+    let b = words.get(x / 30 % 30).unwrap_or("")
+    out = out.push(Order { id: i, customer: "${a} ${b}", status: x % 4, amount: 100 + x % 99900, day: x % 365 })
+    i = i + 1
+  }
+  out
+}
+
+pub fn main() -> Int {
+  let all = orders(10000)
+  var total = 0
+  var round = 0
+  while round < 10 {
+    total = total + json.write(all).len()
+    round = round + 1
+  }
+  total
+}

@@ -126,6 +126,8 @@ slower.
 | `words` | words built, joined, split again and counted in a `Map` with `String` keys | text and a map together, as a program that reads input does |
 | `results` | `?` through three layers of functions that return a `Result`, an `Err` once in a thousand | a `Result` is returned as its tag and fields, with no cell (SPEC §9), as Rust returns it in registers; the three functions are expanded in place where they are called (SPEC §12.7), as Rust's compiler expands them; what is left is the divisions and the checked arithmetic. The `Ok` path of `?` is the same code with error provenance as without (SPEC §5) |
 | `sha256` | `std/hash`'s SHA-256, written in Ayu, of a megabyte four times (the buffer is built first, a byte at a time) | bit operations on 32-bit words kept in the 64-bit `Int`, against the same rounds on `u32` in Rust with no instructions of the processor's own for SHA: each sum wraps and is masked back to 32 bits, a rotation is two shifts of the word doubled into both halves, and each word of the input is four reads of `Bytes` |
+| `json_read` | `std/json` reading 10,000 orders (about 730 KB, the shape of [frontend/](frontend)'s orders page) into a struct that derives `Json`, 10 times | against `serde_json` into a struct that derives `Deserialize`; `other/` has it in Go (`encoding/json`) and JavaScript (`JSON.parse` on Node), which makes plain objects of the text |
+| `json_write` | the same orders written with `json.write`, 10 times | against `serde_json::to_string`, `json.Marshal` and `JSON.stringify` |
 
 Trace points cost even when they are off (`fib` takes 180 ms with them), so `ayu run`
 leaves them out unless it traces; `ayu build` keeps them, and `--trace` measures that.
@@ -178,10 +180,11 @@ the 2 ns its runs spread over.
 ## Other languages
 
 [other/](other) has the same programs in Go ([other/go](other/go)) and MoonBit
-([other/moonbit](other/moonbit)), and a script that runs them all and checks that every one returns Ayu's number:
+([other/moonbit](other/moonbit)), the json ones in JavaScript too ([other/node](other/node), run by
+Node: they are what V8's `JSON.parse` and `JSON.stringify` are measured by), and a script that runs them all and checks that every one returns Ayu's number:
 
 ```sh
-python3 bench/other/compare.py              # uses `go`, `moon` and `wasmtime`; one that is missing is left out
+python3 bench/other/compare.py              # uses `go`, `moon`, `node` and `wasmtime`; one that is missing is left out
 python3 bench/other/compare.py --runs 15 maps words
 ```
 

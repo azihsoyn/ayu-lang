@@ -948,6 +948,18 @@ struct Cx<'p> {
     /// When the function's time is up ([`budget`]): goals still
     /// to be solved then are not checked.
     deadline: Option<std::time::Instant>,
+    /// The `break`s and `continue`s of each loop being read, innermost
+    /// last ([`Cx::while_loop`]).
+    jumps: Vec<Jumps>,
+}
+
+/// Where a loop's passes leave it: the path of each `break` and `continue`
+/// (a name of its own, which is also among the [`Val::returns`] so that what
+/// follows it in the pass is not taken on that path), with the locals there.
+#[derive(Default)]
+struct Jumps {
+    breaks: Vec<(String, HashMap<u32, String>)>,
+    continues: Vec<(String, HashMap<u32, String>)>,
 }
 
 /// The most expressions a callee's body may have for its calls to be read
@@ -1182,6 +1194,7 @@ impl<'p> Cx<'p> {
             sliced: false,
             infer: false,
             deadline: None,
+            jumps: Vec::new(),
         }
     }
 
@@ -2064,6 +2077,26 @@ impl<'p> Cx<'p> {
                 let term = self.merge(branches);
                 Ok(Val { term, returns })
             }
+            K::Break | K::Continue => {
+                if self.jumps.is_empty() {
+                    return Err("`break` and `continue` outside a loop".into());
+                }
+                // A name of its own, so that the loop tells its jumps
+                // apart from the returns among `returns`.
+                let p = self.declare("Bool");
+                self.facts.push(format!("(= {p} {pc})"));
+                let at = (p.clone(), self.env.clone());
+                let frame = self.jumps.last_mut().expect("in a loop");
+                if matches!(e.kind, K::Break) {
+                    frame.breaks.push(at);
+                } else {
+                    frame.continues.push(at);
+                }
+                Ok(Val {
+                    term: None,
+                    returns: vec![(p, None)],
+                })
+            }
             K::Return(v) => {
                 let (term, mut returns) = match v {
                     Some(x) => {
@@ -2372,13 +2405,6 @@ impl<'p> Cx<'p> {
             measure = Some((site, &**m));
             body = tail;
         }
-        let mut jumps = false;
-        each(body, &mut |e| {
-            jumps |= matches!(e.kind, K::Break | K::Continue)
-        });
-        if jumps {
-            return Err("`break` and `continue`".into());
-        }
         // On entry.
         for (site, inv) in &invariants {
             let t = self.clause(inv, pc)?;
@@ -2448,8 +2474,51 @@ impl<'p> Cx<'p> {
             );
             before = Some((site, c));
         }
-        let bv = self.expr(body, &inside)?;
-        let end = after(&inside, &bv.returns);
+        self.jumps.push(Jumps::default());
+        let bv = self.expr(body, &inside);
+        let frame = self.jumps.pop().expect("pushed above");
+        let bv = bv?;
+        // The pass goes on past its end and each `continue`, with the
+        // locals of each; it leaves the loop at each `break`.
+        let jumped: BTreeSet<&String> = frame
+            .breaks
+            .iter()
+            .chain(&frame.continues)
+            .map(|(p, _)| p)
+            .collect();
+        let fallthrough = after(&inside, &bv.returns);
+        let returns: Vec<_> = bv
+            .returns
+            .iter()
+            .filter(|(p, _)| !jumped.contains(p))
+            .cloned()
+            .collect();
+        let end = if frame.continues.is_empty() {
+            fallthrough
+        } else {
+            let mut ends = vec![fallthrough.clone()];
+            let mut branches: Vec<Branch> = frame
+                .continues
+                .iter()
+                .map(|(p, env)| {
+                    ends.push(p.clone());
+                    Branch {
+                        cond: p.clone(),
+                        env: env.clone(),
+                        term: None,
+                        ends: false,
+                    }
+                })
+                .collect();
+            branches.push(Branch {
+                cond: fallthrough,
+                env: std::mem::take(&mut self.env),
+                term: None,
+                ends: false,
+            });
+            self.merge(branches);
+            format!("(or {})", ends.join(" "))
+        };
         self.inferred(guarded, &end);
         for (site, inv) in &invariants {
             let t = self.clause(inv, &end)?;
@@ -2473,12 +2542,39 @@ impl<'p> Cx<'p> {
                 format!("(< {t} {m0})"),
             );
         }
-        // After the loop.
+        // After the loop: the condition was false at the head of a pass,
+        // or a `break` left it, with the locals it had there.
         self.env = head;
-        self.assumptions.push(format!("(=> {pc} (not {ct}))"));
+        if frame.breaks.is_empty() {
+            self.assumptions.push(format!("(=> {pc} (not {ct}))"));
+        } else {
+            let mut exits = vec![format!("(not {ct})")];
+            let mut branches: Vec<Branch> = frame
+                .breaks
+                .iter()
+                .map(|(p, env)| {
+                    exits.push(p.clone());
+                    Branch {
+                        cond: p.clone(),
+                        env: env.clone(),
+                        term: None,
+                        ends: false,
+                    }
+                })
+                .collect();
+            branches.push(Branch {
+                cond: format!("(not {ct})"),
+                env: std::mem::take(&mut self.env),
+                term: None,
+                ends: false,
+            });
+            self.merge(branches);
+            self.assumptions
+                .push(format!("(=> {pc} (or {}))", exits.join(" ")));
+        }
         Ok(Val {
             term: None,
-            returns: bv.returns,
+            returns,
         })
     }
 

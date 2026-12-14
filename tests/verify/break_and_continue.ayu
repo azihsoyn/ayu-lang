@@ -1,0 +1,92 @@
+// `break` and `continue`: a pass ends at its end or at a `continue`, and
+// each must keep the loop's invariants and bring its measure down; past the
+// loop, the condition was false at the head of a pass or a `break` left it,
+// with the locals it had there.
+
+// The first index of `x`, or -1: past the loop, `i` is where `break` left
+// it or `b.len()`.
+fn find(b: Bytes, x: Int) -> Int
+  ensures result >= -1 && result < b.len()
+{
+  var i = 0
+  var at = -1
+  while i < b.len() {
+    if b.at(i) == x {
+      at = i
+      break
+    }
+    i = i + 1
+  }
+  at
+}
+
+// A `continue` is a pass's end too: the measure must go down on it.
+fn count_odd(n: Int where n >= 0) -> Int
+  ensures result >= 0 && result <= n
+{
+  var i = 0
+  var odd = 0
+  while i < n
+    invariant 0 <= odd && odd <= i
+    decreases n - i
+  {
+    i = i + 1
+    if i % 2 == 0 {
+      continue
+    }
+    odd = odd + 1
+  }
+  odd
+}
+
+// A `continue` that does not bring the measure down is found.
+fn stuck(n: Int where n >= 0) -> Int
+{
+  var i = 0
+  while i < n
+    decreases n - i
+  {
+    if i == 3 {
+      continue
+    }
+    i = i + 1
+  }
+  i
+}
+
+// A `break` does not keep what the condition being false would say: past
+// this loop `i` may be below `n`.
+fn early(n: Int where n >= 0) -> Int
+  ensures result == n
+{
+  var i = 0
+  while i < n {
+    if i == 5 {
+      break
+    }
+    i = i + 1
+  }
+  i
+}
+
+// The inner loop's `break` leaves the inner loop only.
+fn rows(n: Int where n >= 0 && n <= 1000) -> Int
+  ensures result == n
+{
+  var r = 0
+  var done = 0
+  while r < n
+    invariant done == r
+  {
+    var c = 0
+    while c < 10 {
+      if c == 2 {
+        break
+      }
+      c = c + 1
+    }
+    r = r + 1
+    done = done + 1
+  }
+  done
+}

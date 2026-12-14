@@ -58,6 +58,10 @@ pub const OTEL_DEVELOPMENT: &str = "otel-development";
 /// `std/html` (SPEC §10.4).
 pub const MARKUP: &str = "markup";
 
+/// `updates` (an experiment): an app's page updated from what each message
+/// changes, worked out by the compiler from `update` and `view`.
+pub const UPDATES: &str = "updates";
+
 /// Every experimental feature, the ended ones included, oldest first.
 pub const FEATURES: &[Feature] = &[
     Feature {
@@ -75,6 +79,14 @@ pub const FEATURES: &[Feature] = &[
         since: "0.1.0",
         state: State::Experimental,
         in_a_file: true,
+    },
+    Feature {
+        name: UPDATES,
+        covers: "an app's page updated from what each message changes, as the compiler \
+                 works it out from `update` and `view` (an experiment, SPEC §10.4)",
+        since: "0.1.0",
+        state: State::Experimental,
+        in_a_file: false,
     },
 ];
 
@@ -329,7 +341,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(
             e,
-            "ayu.toml: 'plugin-slots' is not an experimental feature; the compiler knows otel-development, markup"
+            "ayu.toml: 'plugin-slots' is not an experimental feature; the compiler knows otel-development, markup, updates"
         );
         let e = turned_on("[experimental]\nfeatures = \"x\"\n", "ayu.toml").unwrap_err();
         assert!(e.contains("is a list of names"), "{e}");

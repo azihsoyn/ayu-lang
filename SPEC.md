@@ -9053,6 +9053,13 @@ features = ["markup"]
   - `markup`: elements written in Ayu code, `<p>${x}</p>`, read into calls of `std/html`
     (§10.4). Its error is at the first element of a file that writes one. A file may turn
     it on for itself.
+  - `updates`: a web build of an app of `html.program` or `html.app` whose `view` is
+    markup (§10.4) gets, worked out from `update` and `view`, each element's own code to
+    make it and to patch it with only what a message changed, in place of drawing the
+    page and comparing it. A `let` of `view` that filters, maps, sums, sorts and takes, or
+    calls a function of the program whose loop does one of those, follows its list by the
+    changes. The build says what it followed and why not, and writes it as
+    `updates.json`; an app of a shape it does not know runs as it would without it.
 - **How one ends.** It becomes stable in a release, and from then on naming it in
   `[experimental]` does nothing but warn that it is no longer needed. Or it is removed,
   and naming it is the error for a name the compiler does not know, saying it was

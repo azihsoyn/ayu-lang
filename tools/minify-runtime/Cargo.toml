@@ -1,0 +1,18 @@
+[package]
+name = "ayu-minify-runtime"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Writes src/web/ayu.min.js and src/web/ayu.lean.min.js, the web runtime as pages load it, from src/web/ayu.js"
+
+[dependencies]
+# oxc's parser, minifier and printer (MIT), their version pinned by
+# Cargo.lock. Here, not in the compiler: the compiler includes what this
+# writes, and builds without them.
+oxc_allocator = "0.162.0"
+oxc_codegen = "0.162.0"
+oxc_minifier = "0.162.0"
+oxc_parser = "0.162.0"
+oxc_span = "0.162.0"
+# The compiler, for the runtime and what a lean page leaves out of it.
+ayu-lang = { path = "../.." }

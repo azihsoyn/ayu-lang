@@ -37,7 +37,7 @@ jobs:
       - name: Clippy
         run: |
           cargo clippy --all-targets --locked
-          cargo clippy --all-targets --locked -p ayu-bench -p ayu-tzdata -p ayu-site-gen
+          cargo clippy --all-targets --locked -p ayu-bench -p ayu-tzdata -p ayu-minify-runtime -p ayu-site-gen
       - name: Playground (site/playground)
         # The compiler without its runner, built for WebAssembly. A failure here
         # usually means a module outside `runtime`, `sched`, `replay` and `trace`
@@ -193,6 +193,8 @@ jobs:
         run: cargo test --locked -p ayu-bench
       - name: The bundled time zones (tools/tzdata)
         run: cargo test --locked --release -p ayu-tzdata
+      - name: The minified web runtime (tools/minify-runtime)
+        run: cargo test --locked --release -p ayu-minify-runtime
       - name: Site generator (site/gen)
         run: |
           cargo test --locked -p ayu-site-gen

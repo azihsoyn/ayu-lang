@@ -1452,12 +1452,13 @@ pub fn key_is(b: Bytes, i: Int, end: Int, name: String) -> Bool {
       None => false
     }
   }
-  if end - i - 1 != name.len() {
+  if end - i - 1 != name.len() || end > b.len() {
     return false
   }
+  // Read without a call: `field_key` found the name's quotes within `b`.
   var j = 0
   while j < name.len() {
-    if byte(b, i + 1 + j) != name.byte_at(j) {
+    if b.raw_get(i + 1 + j) != name.byte_at(j) {
       return false
     }
     j = j + 1

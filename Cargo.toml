@@ -66,13 +66,13 @@ mimalloc = { version = "0.1", default-features = false, optional = true }
 # everything else too, so the binary has one Wasmtime. greent is not
 # published, so it is pinned to a commit. The `runner` feature adds profiling
 # (perf maps).
-greent-wasmtime = { git = "https://github.com/azihsoyn/greent-wasmtime", rev = "b8a5a3b23105f26b8be798e45a5e64ea213a1935", default-features = false, optional = true }
+greent-wasmtime = { git = "https://github.com/azihsoyn/greent-wasmtime", rev = "e1d847b50c7217bb1c6272b0857a5da267547044", default-features = false, optional = true }
 # Not used directly: it gives Wasmtime's Cranelift both the x86-64 and the
 # arm64 backend, so that `ayu build --exe` compiles for a runner of the other
 # architecture, for Wasmtime and for greent (`Program::precompile_for`). It is
 # the one in greent's patched Wasmtime. greent's `cross` feature would do the
 # same with every backend Cranelift has, which `ayu` does not need.
-cranelift-codegen = { git = "https://github.com/azihsoyn/greent-wasmtime", rev = "b8a5a3b23105f26b8be798e45a5e64ea213a1935", optional = true, default-features = false, features = [
+cranelift-codegen = { git = "https://github.com/azihsoyn/greent-wasmtime", rev = "e1d847b50c7217bb1c6272b0857a5da267547044", optional = true, default-features = false, features = [
     "x86",
     "arm64",
 ] }
@@ -132,6 +132,4 @@ opt-level = 2
 wasm-encoder = { git = "https://github.com/azihsoyn/greent-wasmtime-vendor", rev = "418621807687e4cb8f3b085b22fa12040b6137ad" }
 wasmparser = { git = "https://github.com/azihsoyn/greent-wasmtime-vendor", rev = "418621807687e4cb8f3b085b22fa12040b6137ad" }
 wasmprinter = { git = "https://github.com/azihsoyn/greent-wasmtime-vendor", rev = "418621807687e4cb8f3b085b22fa12040b6137ad" }
-# greent's build script compiles a .wat with it.
-wast = { git = "https://github.com/azihsoyn/greent-wasmtime-vendor", rev = "418621807687e4cb8f3b085b22fa12040b6137ad" }
 wit-component = { git = "https://github.com/azihsoyn/greent-wasmtime-vendor", rev = "418621807687e4cb8f3b085b22fa12040b6137ad" }

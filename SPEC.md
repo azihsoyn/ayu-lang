@@ -6594,7 +6594,10 @@ front end, so it reports the same errors as `check` and the same findings as `li
   (`with Net`) and its `requires` and `ensures`; a type's declaration; the line that
   declares a variable, and the type the checker gave it (`xs: Array[Int]`), which the
   source seldom writes; a field with its struct (`Q.x: Int`); and the comment written
-  above the declaration. A function of a
+  above the declaration. Where no name is, an expression is shown by its type: an
+  operator (`+` is `Int`), a literal, a field, a method of a built-in type
+  (`xs.map(f)` is `Array[String]`); a call of a generic function adds what this call
+  gives (``This call gives `Int`.``). A function of a
   standard package shows its signature (its source is inside the compiler, so there is
   no file to go to). A variable of a generic function has a type for each use of the
   function, so none is shown. Inside a closure, its parameters and its own variables are
@@ -6638,7 +6641,6 @@ again.
 
 Not yet:
 
-- the type of any expression on hover *(later)*
 - typed holes (§7.3): hovering `?name` shows the expected type, the allowed effects and
   the bindings in scope, and a code action asks `fill` to fill it in *(later)*
 

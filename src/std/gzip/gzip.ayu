@@ -1702,10 +1702,12 @@ fn code_lengths(counts: Array[Int], count: Int, limit: Int) -> Array[Int]
     invariant of_length.all(fn(c: Int) -> Bool { 0 <= c && c <= n })
   {
     let l = if leaf_depth.at(i) > limit { limit } else { leaf_depth.at(i) }
-    of_length = of_length.set(l, at_most(of_length.at(l) + 1, n))
+    let had = of_length.at(l)
+    of_length = of_length.set(l, if had >= n { n } else { had + 1 })
     i = i + 1
   }
-  // There are `n` codes, so no length has more: `at_most` changes nothing.
+  // There are `n` codes, so no length has more: the caps at `n` change
+  // nothing.
   var room = 0
   var l = 1
   while l <= limit
@@ -1725,7 +1727,8 @@ fn code_lengths(counts: Array[Int], count: Int, limit: Int) -> Array[Int]
     while l > 0 {
       if of_length.at(l) > 0 {
         of_length = of_length.set(l, of_length.at(l) - 1)
-        of_length = of_length.set(l + 1, at_most(of_length.at(l + 1) + 2, n))
+        let had = of_length.at(l + 1)
+        of_length = of_length.set(l + 1, if had >= n - 1 { n } else { had + 2 })
         break
       }
       l = l - 1
@@ -1757,13 +1760,11 @@ fn code_lengths(counts: Array[Int], count: Int, limit: Int) -> Array[Int]
   lengths
 }
 
-fn at_most(x: Int, most: Int) -> Int = if x > most { most } else { x }
-
 // How many times symbol `s` is seen: 0 past the counts, and at most 2^40 (a
 // block is far shorter), so that its key does not overflow.
 fn seen(counts: Array[Int], s: Int) -> Int where 0 <= result && result <= 1099511627776
   = match counts.get(s) {
-    Some(c) => if c < 0 { 0 } else { at_most(c, 1099511627776) }
+    Some(c) => if c < 0 { 0 } else if c > 1099511627776 { 1099511627776 } else { c }
     None => 0
   }
 

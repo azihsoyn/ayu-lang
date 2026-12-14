@@ -482,7 +482,15 @@ pub struct Options {
     /// call to `ayu.dup`, not written out where it is. For pages, which are
     /// downloaded before they run and whose engine inlines a call so small.
     pub compact: bool,
+    /// Count the elements copied because an array to change was shared, in
+    /// the exported global `ayu_copied`. For pages built to count what a
+    /// message costs (`ayu build --target web --debug`).
+    pub count_copies: bool,
 }
+
+/// The global a module built with [`Options::count_copies`] exports: how
+/// many elements were copied because an array to change was shared.
+pub const COPIED_EXPORT: &str = "ayu_copied";
 
 impl Default for Options {
     fn default() -> Self {
@@ -492,6 +500,7 @@ impl Default for Options {
             record: false,
             why: false,
             compact: false,
+            count_copies: false,
         }
     }
 }
@@ -821,6 +830,15 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
                 + u32::from(debug.is_some())
                 + u32::from(hash_seed.is_some())
         });
+    // The count of elements copied, after that, in a module that counts them.
+    let copies_global = options.count_copies.then(|| {
+        task_global(options.trace)
+            + if threaded { 2 } else { 0 }
+            + if bench.is_some() { 3 } else { 0 }
+            + u32::from(debug.is_some())
+            + u32::from(hash_seed.is_some())
+            + u32::from(log_global.is_some())
+    });
     // `extern` functions (§10.1): one import each, called from the
     // function in place of a body.
     let mut extern_imports: HashMap<usize, u32> = HashMap::new();
@@ -1601,7 +1619,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
                 Types::BOOL,
             );
             functions.function(own);
-            codes.function(&array_own_function(rc, threaded));
+            codes.function(&array_own_function(rc, threaded, copies_global));
             functions.function(add_type(
                 &mut types,
                 &[
@@ -1868,6 +1886,17 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             },
             &ConstExpr::i32_const(LOG_NONE),
         );
+    }
+    if let Some(g) = copies_global {
+        globals.global(
+            GlobalType {
+                val_type: ValType::I32,
+                mutable: true,
+                shared: false,
+            },
+            &ConstExpr::i32_const(0),
+        );
+        exports.export(COPIED_EXPORT, ExportKind::Global, g);
     }
     exports.export("ayu_fail", ExportKind::Global, FAIL_SITE);
     exports.export("ayu_fail_left", ExportKind::Global, FAIL_VALUES[0]);
@@ -3859,11 +3888,13 @@ fn array_alloc_function(alloc_index: u32) -> Function {
 /// the array and returns one to an array with the same elements that the
 /// caller owns alone, with room for `capacity` elements. That is the array
 /// itself when it is uniquely owned and has the room (an update in place);
-/// otherwise a copy, with the capacity doubled if it must grow. A uniquely
+/// otherwise a copy, with the capacity doubled if it must grow (when the
+/// array was shared, its elements are counted in the global `copied`, if
+/// there is one). A uniquely
 /// owned array is freed after its elements move to the copy; a shared one
 /// keeps them, so each gets a reference more (when `managed`, the elements
 /// are reference counted).
-fn array_own_function(rc: &RcPlan, atomic: bool) -> Function {
+fn array_own_function(rc: &RcPlan, atomic: bool, copied: Option<u32>) -> Function {
     let ([array, capacity, managed, shift], mut l) = Locals::params();
     let copy = l.i32();
     let unique = l.i32();
@@ -3960,6 +3991,9 @@ fn array_own_function(rc: &RcPlan, atomic: bool) -> Function {
     // The elements moved: free the old array without dropping them.
     s.local_get(array).call(rc.free_index());
     s.else_();
+    if let Some(g) = copied {
+        s.global_get(g).local_get(len).i32_add().global_set(g);
+    }
     s.local_get(managed).if_(BlockType::Empty);
     each(&mut s, copy, &|s| {
         s.local_get(elem).call(rc.dup_index()).drop();

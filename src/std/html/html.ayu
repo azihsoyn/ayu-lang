@@ -454,19 +454,7 @@ pub fn dispatch_derived[S, M](app: App[S, M], handler: Int) -> App[S, M] with Do
     }
     return match number.to_int() {
       Some(n) => match app.waiting.find(fn(w: (Int, fn(String, Option[Bytes]) -> M)) -> Bool { w.0 == n }) {
-        Some((_, make)) => step(App {
-          state: app.state,
-          page: app.page,
-          update: app.update,
-          view: app.view,
-          from_js: app.from_js,
-          waiting: app.waiting.filter(fn(w: (Int, fn(String, Option[Bytes]) -> M)) -> Bool { w.0 != n }),
-          next_id: app.next_id,
-          listens_to: app.listens_to,
-          listening: app.listening,
-          keeper: app.keeper,
-          derived: app.derived,
-        }, make(rest, raw))
+        Some((_, make)) => step(unwaited(app, n), make(rest, raw))
         None => app
       }
       None => app
@@ -554,25 +542,42 @@ pub fn dispatch_lean[S, M](app: App[S, M], handler: Int) -> App[S, M] with Dom {
   if handler != -6 {
     return app
   }
-  match app.derived {
-    Some(d) => match derived_event(d) {
-      Some(msg) => {
-        let update = app.update
-        let ((state, _), hints) = match d.hinted {
-          Some(h) => h(app.state, msg)
-          None => (update(app.state, msg), [])
+  let msg = match app.derived {
+    Some(d) => derived_event(d)
+    None => None
+  }
+  match msg {
+    Some(msg) => {
+      // The app gives up its state, so that `update` holds its only
+      // reference and changes its lists in place.
+      let App { state, page, update, view, from_js, waiting, next_id, listens_to, listening, keeper, derived } = app
+      match derived {
+        Some(d) => {
+          let ((state, _), (hints, given)) = updated(d, update, state, msg)
+          let changes = d.changes
+          let fix = d.live.patch
+          op_open("begin", "")
+          dom_close()
+          let (live, kept) = fix(state, changes(msg), hints, given, d.kept)
+          dom_commit()
+          App { state: state, page: page, update: update, view: view, from_js: from_js, waiting: waiting, next_id: next_id, listens_to: listens_to, listening: listening, keeper: keeper, derived: Some(Derived { live: live, hinted: d.hinted, changes: d.changes, kept: kept }) }
         }
-        let changes = d.changes
-        let fix = d.live.patch
-        op_open("begin", "")
-        dom_close()
-        let (live, kept) = fix(state, changes(msg), hints, d.kept)
-        dom_commit()
-        App { state: state, page: app.page, update: update, view: app.view, from_js: app.from_js, waiting: app.waiting, next_id: app.next_id, listens_to: app.listens_to, listening: app.listening, keeper: app.keeper, derived: Some(Derived { live: live, hinted: d.hinted, changes: d.changes, kept: kept }) }
+        None => App { state: state, page: page, update: update, view: view, from_js: from_js, waiting: waiting, next_id: next_id, listens_to: listens_to, listening: listening, keeper: keeper, derived: None }
       }
-      None => app
     }
     None => app
+  }
+}
+
+// `update` of a derived page on `state`, which the caller gives up: the new
+// state and commands, what it did to each list the page follows, and what it
+// gave of the old lists (see `d_hinted`).
+fn updated[S, M](d: Derived[S, M], update: fn(S, M) -> (S, Array[Cmd[M]]), state: S, msg: M) -> ((S, Array[Cmd[M]]), (Array[Array[Int]], S)) = match d.hinted {
+  Some(h) => h(state, msg)
+  // Said nothing: the old state is given whole.
+  None => {
+    let old = state
+    (update(state, msg), ([], old))
   }
 }
 
@@ -616,26 +621,34 @@ pub fn state[S, M](app: App[S, M]) -> S = app.state
 /// The current page, for tests.
 pub fn page[S, M](app: App[S, M]) -> Html[M] = app.page
 
+// `app` no longer waiting for `n`, which came. (Taken apart, so that the
+// state keeps one holder.)
+fn unwaited[S, M](app: App[S, M], n: Int) -> App[S, M] {
+  let App { state, page, update, view, from_js, waiting, next_id, listens_to, listening, keeper, derived } = app
+  App { state: state, page: page, update: update, view: view, from_js: from_js, waiting: waiting.filter(fn(w: (Int, fn(String, Option[Bytes]) -> M)) -> Bool { w.0 != n }), next_id: next_id, listens_to: listens_to, listening: listening, keeper: keeper, derived: derived }
+}
+
 fn step[S, M](app: App[S, M], msg: M) -> App[S, M] with Dom {
-  let update = app.update
-  let view = app.view
-  let ((state, cmds), hints) = match app.derived {
-    Some(d) => match d.hinted {
-      Some(h) => h(app.state, msg)
-      None => (update(app.state, msg), [])
+  // The app gives up its state, so that `update` holds its only reference
+  // and changes its lists in place.
+  let App { state, page, update, view, from_js, waiting, next_id, listens_to, listening, keeper, derived } = app
+  let ((state, cmds), (hints, given)) = match derived {
+    Some(d) => updated(d, update, state, msg)
+    None => {
+      let r = update(state, msg)
+      (r, ([], r.0))
     }
-    None => (update(app.state, msg), [])
   }
-  let (page, derived) = match app.derived {
+  let (page, derived) = match derived {
     // (An experiment.) Only what the message changed, as operations.
     Some(d) => {
       let changes = d.changes
       let fix = d.live.patch
       op_open("begin", "")
       dom_close()
-      let (live, kept) = fix(state, changes(msg), hints, d.kept)
+      let (live, kept) = fix(state, changes(msg), hints, given, d.kept)
       dom_commit()
-      (app.page, Some(Derived { live: live, hinted: d.hinted, changes: d.changes, kept: kept }))
+      (page, Some(Derived { live: live, hinted: d.hinted, changes: d.changes, kept: kept }))
     }
     None => {
       let page = view(state)
@@ -643,7 +656,7 @@ fn step[S, M](app: App[S, M], msg: M) -> App[S, M] with Dom {
       (page, None)
     }
   }
-  listen(perform(App { state: state, page: page, update: update, view: view, from_js: app.from_js, waiting: app.waiting, next_id: app.next_id, listens_to: app.listens_to, listening: app.listening, keeper: app.keeper, derived: derived }, cmds))
+  listen(perform(App { state: state, page: page, update: update, view: view, from_js: from_js, waiting: waiting, next_id: next_id, listens_to: listens_to, listening: listening, keeper: keeper, derived: derived }, cmds))
 }
 
 fn show[M](page: Html[M]) with Dom {
@@ -2226,7 +2239,7 @@ pub struct Derived[S, M] {
   live: Live[S, M]
   // `update`, also saying what each message did to the lists the page
   // follows (see `d_hinted`), when the compiler made one.
-  hinted: Option[fn(S, M) -> ((S, Array[Cmd[M]]), Array[Array[Int]])]
+  hinted: Option[fn(S, M) -> ((S, Array[Cmd[M]]), (Array[Array[Int]], S))]
   changes: fn(M) -> Int
   // What the page keeps between messages.
   kept: Memo
@@ -2237,7 +2250,9 @@ pub struct Derived[S, M] {
 /// out only the new one, and an event's message is found without any.
 pub struct Live[S, M] {
   draw: fn(S, Memo) -> (Live[S, M], Memo) with Dom
-  patch: fn(S, Int, Array[Array[Int]], Memo) -> (Live[S, M], Memo) with Dom
+  // The new state, what changed, what `update` did to the lists and gave
+  // of the old ones (see `d_hinted`).
+  patch: fn(S, Int, Array[Array[Int]], S, Memo) -> (Live[S, M], Memo) with Dom
   message: fn(String, Array[String], String, String, Memo) -> Option[M]
 }
 
@@ -2252,7 +2267,7 @@ fn live_of[S, E, M](make: fn(S) -> E, part: Part[E, M], e: E) -> Live[S, M] {
       let e1 = make(s)
       (live_of(make, part, e1), create(e1, "", "", kept))
     },
-    patch: fn(s: S, changed: Int, hints: Array[Array[Int]], kept: Memo) -> (Live[S, M], Memo) with Dom {
+    patch: fn(s: S, changed: Int, hints: Array[Array[Int]], _given: S, kept: Memo) -> (Live[S, M], Memo) with Dom {
       let e1 = make(s)
       (live_of(make, part, e1), unhint(fix(e, e1, changed, "", "", hint(kept, hints)), hints))
     },
@@ -2262,7 +2277,7 @@ fn live_of[S, E, M](make: fn(S) -> E, part: Part[E, M], e: E) -> Live[S, M] {
 
 // `live_of`, with the next environment worked out from the last one and
 // what the message changed (`step`), not from the state alone.
-fn live_inc[S, E, M](make: fn(S) -> E, step: fn(E, S, Int, Array[Array[Int]]) -> E with Dom, part: Part[E, M], e: E) -> Live[S, M] {
+fn live_inc[S, E, M](make: fn(S) -> E, step: fn(E, S, Int, Array[Array[Int]], S) -> E with Dom, part: Part[E, M], e: E) -> Live[S, M] {
   let create = part.create
   let fix = part.patch
   let ask = part.message
@@ -2271,8 +2286,8 @@ fn live_inc[S, E, M](make: fn(S) -> E, step: fn(E, S, Int, Array[Array[Int]]) ->
       let e1 = make(s)
       (live_inc(make, step, part, e1), create(e1, "", "", kept))
     },
-    patch: fn(s: S, changed: Int, hints: Array[Array[Int]], kept: Memo) -> (Live[S, M], Memo) with Dom {
-      let e1 = step(e, s, changed, hints)
+    patch: fn(s: S, changed: Int, hints: Array[Array[Int]], given: S, kept: Memo) -> (Live[S, M], Memo) with Dom {
+      let e1 = step(e, s, changed, hints, given)
       (live_inc(make, step, part, e1), unhint(fix(e, e1, changed, "", "", hint(kept, hints)), hints))
     },
     message: fn(event: String, segs: Array[String], said: String, extra: String, kept: Memo) -> Option[M] { ask(e, event, segs, said, extra, kept) },
@@ -2298,6 +2313,17 @@ pub fn h_none() -> Array[Int] = [1]
 
 /// A list's hint as `update` set it: what it did to the list.
 pub fn h_sets(t: Array[Int]) -> Array[Int] = t
+
+/// What `update` gives of a list before it sets any of it: nothing yet.
+pub fn h_gone[T](_list: Array[T]) -> Array[T] = []
+
+/// What `update` gives of a list, `gone`, with what its place `i` holds
+/// before it is set (nothing where there is no such place, which makes the
+/// list worked out whole).
+pub fn h_gone_at[T](gone: Array[T], list: Array[T], i: Int) -> Array[T] = match list.get(i) {
+  Some(x) => gone.push(x)
+  None => gone
+}
 
 // Draws the whole page from `state` in place of what is shown.
 fn reset_with[S, M](d: Derived[S, M], state: S) -> Derived[S, M] with Dom {
@@ -2340,14 +2366,14 @@ impl[S, M] App[S, M] {
 
   /// The same, with the environment's next worked out from its last (the
   /// lets of `view` following a list by its changes).
-  pub fn derived_inc[E](self, make: fn(S) -> E, step: fn(E, S, Int, Array[Array[Int]]) -> E with Dom, hinted: Option[fn(S, M) -> ((S, Array[Cmd[M]]), Array[Array[Int]])], root: Part[E, M], changes: fn(M) -> Int) -> App[S, M] with Dom {
+  pub fn derived_inc[E](self, make: fn(S) -> E, step: fn(E, S, Int, Array[Array[Int]], S) -> E with Dom, hinted: Option[fn(S, M) -> ((S, Array[Cmd[M]]), (Array[Array[Int]], S))], root: Part[E, M], changes: fn(M) -> Int) -> App[S, M] with Dom {
     let d = reset_with(Derived { live: live_inc(make, step, root, make(self.state)), hinted: hinted, changes: changes, kept: no_memo() }, self.state)
     App { state: self.state, page: self.page, update: self.update, view: self.view, from_js: self.from_js, waiting: self.waiting, next_id: self.next_id, listens_to: self.listens_to, listening: self.listening, keeper: self.keeper, derived: Some(d) }
   }
 
   /// The app, with `update` also saying what each message did to the lists
   /// the page's loops go through.
-  pub fn hinted_by(self, hinted: fn(S, M) -> ((S, Array[Cmd[M]]), Array[Array[Int]])) -> App[S, M] {
+  pub fn hinted_by(self, hinted: fn(S, M) -> ((S, Array[Cmd[M]]), (Array[Array[Int]], S))) -> App[S, M] {
     let derived = match self.derived {
       Some(d) => Some(Derived { live: d.live, hinted: Some(hinted), changes: d.changes, kept: d.kept })
       None => None
@@ -2399,34 +2425,56 @@ pub fn d_diff[T: Eq](old: Array[T], new: Array[T]) -> Delta[T] {
   Delta { gone: gone, came: came, whole: false }
 }
 
-/// The change from `old` to `new`, from what `update` said it did to the
-/// list `at` of `hints`: `[0]` kept it, `[1, i, j, ...]` set elements `i`,
-/// `j` ..., `[2]` pushed one, `[4]` made it anew; or found by `d_diff`
-/// where it said nothing it knows.
-pub fn d_hinted[T: Eq](old: Array[T], new: Array[T], hints: Array[Array[Int]], at: Int) -> Delta[T] {
+/// The change to a list, now `new`, from what `update` said it did to the
+/// list `at` of `hints` and gave of the old one (`given`, see
+/// `ayu_update_h`): `[0]` kept it; `[1, i, j, ...]` set elements `i`, `j`
+/// ..., `given` holding what each held before; `[2]` pushed one; `[4]` made
+/// it anew; anything else, `given` is the old list, and the change is found
+/// by `d_diff`.
+pub fn d_hinted[T: Eq](given: Array[T], new: Array[T], hints: Array[Array[Int]], at: Int) -> Delta[T] {
   let h = hints.get(at).unwrap_or([3])
   let code = h.get(0).unwrap_or(3)
-  if code == 0 && old.len() == new.len() {
+  if code == 0 {
     Delta { gone: [], came: [], whole: false }
-  } else if code == 1 && old.len() == new.len() && h.len() - 1 <= old.len() / 4 + 64 {
-    let set = set_places(h, old.len())
-    if set.len() == 0 && h.len() > 1 {
-      return d_diff(old, new)
+  } else if code == 1 {
+    let set = set_firsts(h, new.len())
+    if given.len() != h.len() - 1 || set.len() > new.len() / 4 + 64 || (set.len() == 0 && h.len() > 1) {
+      return Delta { gone: [], came: [], whole: true }
     }
     var gone: Array[T] = []
     var came: Array[T] = []
-    for i in set {
-      gone = gone.push(old.at(i))
-      came = came.push(new.at(i))
+    for k in set {
+      gone = gone.push(given.at(k))
+      came = came.push(new.at(h.at(k + 1)))
     }
     Delta { gone: gone, came: came, whole: false }
-  } else if code == 2 && new.len() == old.len() + 1 {
-    Delta { gone: [], came: [new.at(old.len())], whole: false }
-  } else if code == 4 {
+  } else if code == 2 && new.len() > 0 {
+    Delta { gone: [], came: [new.at(new.len() - 1)], whole: false }
+  } else if code == 4 || code == 1 || code == 2 {
     Delta { gone: [], came: [], whole: true }
   } else {
-    d_diff(old, new)
+    d_diff(given, new)
   }
+}
+
+// Where in a hint `[1, i, j, ...]` each place it set is first, counted from
+// `i`'s 0; none if one is not in a list of `n`.
+fn set_firsts(h: Array[Int], n: Int) -> Array[Int] {
+  var seen: Map[Int, Bool] = Map.new()
+  var out: Array[Int] = []
+  var k = 1
+  while k < h.len() {
+    let i = h.at(k)
+    if i < 0 || i >= n {
+      return []
+    }
+    if !seen.contains(i) {
+      seen = seen.insert(i, true)
+      out = out.push(k - 1)
+    }
+    k = k + 1
+  }
+  out
 }
 
 // The places a hint `[1, i, j, ...]` set, each once; none if one is not in
@@ -2869,15 +2917,15 @@ pub fn pos_make[T, e](list: Array[T], keep: fn(T) -> Bool with e) -> (Array[T], 
 /// `[1, p, ...]` set places `p` ..., `[5, op, p, op, p, ...]` in order,
 /// each op 0 to set place `p`, 1 to put an element in at `p`, 2 to take
 /// the one at `p` out. None when it must be worked out whole.
-pub fn pos_step[T, e](kept: Array[T], flags: Flags, old: Array[T], new: Array[T], changed: Bool, hints: Array[Array[Int]], at: Int, keep: fn(T) -> Bool with e) -> Option[(Array[T], Flags, Array[Int])] with e {
+pub fn pos_step[T, e](kept: Array[T], flags: Flags, new: Array[T], changed: Bool, hints: Array[Array[Int]], at: Int, keep: fn(T) -> Bool with e) -> Option[(Array[T], Flags, Array[Int])] with e {
   if !changed {
     return Some((kept, flags, [0]))
   }
   let h = hints.get(at).unwrap_or([3])
   let code = h.get(0).unwrap_or(3)
-  if code == 0 && old.len() == new.len() {
+  if code == 0 && flags.on.len() == new.len() {
     Some((kept, flags, [0]))
-  } else if code == 1 && old.len() == new.len() && h.len() - 1 <= old.len() / 4 + 64 && flags.on.len() == new.len() {
+  } else if code == 1 && h.len() - 1 <= new.len() / 4 + 64 && flags.on.len() == new.len() {
     let set = set_places(h, new.len())
     if set.len() == 0 && h.len() > 1 {
       return None
@@ -2922,8 +2970,8 @@ pub fn pos_step[T, e](kept: Array[T], flags: Flags, old: Array[T], new: Array[T]
       all
     }
     Some((list, f, hint))
-  } else if code == 2 && new.len() == old.len() + 1 && flags.on.len() == old.len() {
-    let x = new.at(old.len())
+  } else if code == 2 && new.len() > 0 && flags.on.len() == new.len() - 1 {
+    let x = new.at(new.len() - 1)
     let b = keep(x)
     let f = flags_push(flags, b)
     if b {

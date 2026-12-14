@@ -250,6 +250,10 @@ struct Gen {
     /// The lists of the state `update` says what it did to (see
     /// [`hinted`]): those the lets follow, and those a `$for` goes through.
     hint_lists: Vec<usize>,
+    /// The followed lists the page reads only through the lets: the
+    /// environment keeps the state without them, so that `update` holds the
+    /// only reference to each and changes it in place.
+    strip: Vec<usize>,
     /// The filter lets a `$for` goes through, kept as lists with their
     /// places (`IncPlan::positional`), and the holes of those loops' lists.
     positional: Vec<String>,
@@ -1726,12 +1730,15 @@ struct Facts {
     /// The operations the lets are worked out by, in the order a page
     /// built to count costs names them (see [`count_costs`]).
     ops: Vec<String>,
+    /// The followed lists the page keeps a reference to, which `update`
+    /// copies to change.
+    copied: Vec<String>,
 }
 
 impl Facts {
     fn json(&self) -> String {
         format!(
-            "{{\n  \"derived\": true,\n  \"lets_follow\": {},\n  \"why_not\": {},\n  \"lets\": [\n    {}\n  ],\n  \"page_reads_whole\": [{}],\n  \"messages\": [\n    {}\n  ],\n  \"ops\": [{}]\n}}\n",
+            "{{\n  \"derived\": true,\n  \"lets_follow\": {},\n  \"why_not\": {},\n  \"lets\": [\n    {}\n  ],\n  \"page_reads_whole\": [{}],\n  \"messages\": [\n    {}\n  ],\n  \"ops\": [{}],\n  \"update_copies\": [{}]\n}}\n",
             self.derived,
             self.why
                 .as_deref()
@@ -1744,6 +1751,11 @@ impl Facts {
                 .join(", "),
             self.messages.join(",\n    "),
             self.ops
+                .iter()
+                .map(|n| json_str(n))
+                .collect::<Vec<_>>()
+                .join(", "),
+            self.copied
                 .iter()
                 .map(|n| json_str(n))
                 .collect::<Vec<_>>()
@@ -2555,7 +2567,7 @@ impl Gen {
                             "let (ayu_pl_{name}, ayu_fw_{name}) = html.pos_make({st}.{f}, ayu_hole({pred}))\n let ayu_h_{name}: Array[Int] = [4]\n "
                         ));
                         step.push_str(&format!(
-                            "let (ayu_pl_{name}, ayu_fw_{name}, ayu_h_{name}) = match html.pos_step(ayu_o_ayu_pl_{name}, ayu_o_ayu_fw_{name}, ayu_o_state.{f}, {st}.{f}, ayu_changed.bit_and({bit}) != 0, ayu_hints, {at}, ayu_hole({pred})) {{\n Some(ayu_r) => ayu_r\n None => {again}\n }}\n ",
+                            "let (ayu_pl_{name}, ayu_fw_{name}, ayu_h_{name}) = match html.pos_step(ayu_o_ayu_pl_{name}, ayu_o_ayu_fw_{name}, {st}.{f}, ayu_changed.bit_and({bit}) != 0, ayu_hints, {at}, ayu_hole({pred})) {{\n Some(ayu_r) => ayu_r\n None => {again}\n }}\n ",
                             again = again(4)
                         ));
                     }
@@ -2693,7 +2705,7 @@ impl Gen {
                 LetKind::Other { .. } => vec![],
             })
             .collect();
-        let mut olds = vec!["ayu_o_state".to_string()];
+        let mut olds = vec!["_".to_string()];
         for (n, _) in &plan.slots {
             olds.push(if kept.contains(n) {
                 format!("ayu_o_{n}")
@@ -2706,7 +2718,7 @@ impl Gen {
         for (k, f) in plan.sources.iter().enumerate() {
             let name = field(*f);
             diffs.push_str(&format!(
-                "let ayu_d_{name} = if ayu_changed.bit_and({bit}) == 0 {{ html.d_same({st}.{name}) }} else {{ html.d_hinted(ayu_o_state.{name}, {st}.{name}, ayu_hints, {k}) }}\n if ayu_d_{name}.whole {{\n {}\n }}\n ",
+                "let ayu_d_{name} = if ayu_changed.bit_and({bit}) == 0 {{ html.d_same({st}.{name}) }} else {{ html.d_hinted(ayu_given.{name}, {st}.{name}, ayu_hints, {k}) }}\n if ayu_d_{name}.whole {{\n {}\n }}\n ",
                 again(2),
                 bit = 1u64 << f
             ));
@@ -2718,6 +2730,25 @@ impl Gen {
                 ));
             }
         }
+        // The state as the environment keeps it: without the lists the page
+        // reads only through the lets.
+        let strip = if self.strip.is_empty() {
+            String::new()
+        } else {
+            let fs: Vec<String> = self
+                .fields
+                .iter()
+                .enumerate()
+                .map(|(i, (n, _))| {
+                    if self.strip.contains(&i) {
+                        format!("{n}: []")
+                    } else {
+                        format!("{n}: {st}.{n}")
+                    }
+                })
+                .collect();
+            format!("let {st} = {sty} {{ {} }}\n ", fs.join(", "))
+        };
         let (out_ty, start, end) = if count {
             (
                 format!("({env_ty}, Array[Int])"),
@@ -2728,8 +2759,8 @@ impl Gen {
             (env_ty.to_string(), "", pat.clone())
         };
         let fns = format!(
-            "fn ayu_env_make({st}: {sty}) -> {env_ty} {{\n {make}{pat}\n}}\n\
-             fn ayu_env_step(ayu_old: {env_ty}, {st}: {sty}, ayu_changed: Int, ayu_hints: Array[Array[Int]]) -> {out_ty} {{\n let {old} = ayu_old\n {start}if ayu_changed.bit_and({params}) != 0 {{\n {}\n }}\n {diffs}{step}{end}\n}}\n",
+            "fn ayu_env_make({st}: {sty}) -> {env_ty} {{\n {make}{strip}{pat}\n}}\n\
+             fn ayu_env_step(ayu_old: {env_ty}, {st}: {sty}, ayu_changed: Int, ayu_hints: Array[Array[Int]], ayu_given: {sty}) -> {out_ty} {{\n let {old} = ayu_old\n {start}if ayu_changed.bit_and({params}) != 0 {{\n {}\n }}\n {diffs}{step}{strip}{end}\n}}\n",
             again(1),
             params = plan.params
         );
@@ -2772,6 +2803,19 @@ fn mentions_field(e: &Expr, state: &str, field: &str) -> bool {
         _ => children(e)
             .into_iter()
             .any(|c| mentions_field(c, state, field)),
+    }
+}
+
+/// Whether `e` reads the field `field` of `state`, or the state whole.
+fn reads_field(e: &Expr, state: &str, field: &str) -> bool {
+    match &e.kind {
+        ExprKind::Field(of, f) if matches!(&plain(of).kind, ExprKind::Var(x) if x == state) => {
+            f == field
+        }
+        ExprKind::Var(x) => x == state,
+        _ => children(e)
+            .into_iter()
+            .any(|c| reads_field(c, state, field)),
     }
 }
 
@@ -2947,6 +2991,7 @@ fn note_sets(e: &mut Expr, x: &str, n: &mut usize) {
         let i = format!("ayu_h{n}");
         *n += 1;
         let t = format!("ayu_t_{x}");
+        let tg = format!("ayu_tg_{x}");
         let mut set = plain(v).clone();
         if let ExprKind::Method(_, _, a) = &mut set.kind {
             a[0] = at(ExprKind::Var(i.clone()));
@@ -2966,7 +3011,19 @@ fn note_sets(e: &mut Expr, x: &str, n: &mut usize) {
                     Box::new(at(ExprKind::Method(
                         Box::new(at(ExprKind::Var(t))),
                         "push".into(),
-                        vec![at(ExprKind::Var(i))],
+                        vec![at(ExprKind::Var(i.clone()))],
+                    ))),
+                ))),
+                // What the place held, before it is set.
+                Stmt::Expr(at(ExprKind::Assign(
+                    tg.clone(),
+                    Box::new(at(ExprKind::Call(
+                        "std/html.h_gone_at".into(),
+                        vec![
+                            at(ExprKind::Var(tg)),
+                            at(ExprKind::Var(x.to_string())),
+                            at(ExprKind::Var(i)),
+                        ],
                     ))),
                 ))),
             ],
@@ -2986,14 +3043,28 @@ fn note_sets(e: &mut Expr, x: &str, n: &mut usize) {
 /// `i`, `j` ... (`state.list.set(i, x).set(j, y)`, or a variable started
 /// as the list and only assigned sets, in a loop or not), `[2]` pushed one,
 /// `[3]` anything else, `[4]` made it anew.
-fn hinted(e: &Expr, state: &str, lists: &[String], bare: bool, n: &mut usize) -> Expr {
-    hinted_in(e, state, lists, bare, &[], n)
+///
+/// Beside it too, what it gave of the old lists, as a state (`d_hinted`):
+/// for a list it set, what each element set held before; for one it did
+/// anything else to, the old list; for the others nothing. The fields not
+/// followed are the new state's. So no old list is kept where `update`
+/// changes one in place. (`fields` are the state's, when it is a struct.)
+fn hinted(
+    e: &Expr,
+    state: &str,
+    lists: &[String],
+    fields: &[String],
+    bare: bool,
+    n: &mut usize,
+) -> Expr {
+    hinted_in(e, state, lists, fields, bare, &[], n)
 }
 
 fn hinted_in(
     e: &Expr,
     state: &str,
     lists: &[String],
+    fields: &[String],
     bare: bool,
     tracked: &[(String, String)],
     n: &mut usize,
@@ -3005,6 +3076,14 @@ fn hinted_in(
         span,
     };
     let code = |c: i64| at(ExprKind::List(vec![int(c)]));
+    let var = |x: &str| at(ExprKind::Var(x.to_string()));
+    let let_ = |name: &str, value: Expr| Stmt::Let {
+        name: name.to_string(),
+        mutable: false,
+        ty: None,
+        value,
+        span,
+    };
     let unknown = |e: Expr| {
         let codes = lists.iter().map(|_| code(3)).collect();
         // (A state alone, with no commands.)
@@ -3016,10 +3095,21 @@ fn hinted_in(
         } else {
             e
         };
-        at(ExprKind::Ctor(
-            "Tuple2".into(),
-            vec![e, at(ExprKind::List(codes))],
-        ))
+        // The old state, given whole.
+        at(ExprKind::Block(crate::ast::Block {
+            stmts: vec![let_("ayu_gv", var(state))],
+            tail: Some(Box::new(at(ExprKind::Ctor(
+                "Tuple2".into(),
+                vec![
+                    e,
+                    at(ExprKind::Ctor(
+                        "Tuple2".into(),
+                        vec![at(ExprKind::List(codes)), var("ayu_gv")],
+                    )),
+                ],
+            )))),
+            span,
+        }))
     };
     match &plain(e).kind {
         ExprKind::Block(b) => {
@@ -3051,6 +3141,13 @@ fn hinted_in(
                         value: at(ExprKind::Call("std/html.h_none".into(), vec![])),
                         span,
                     });
+                    stmts.push(Stmt::Let {
+                        name: format!("ayu_tg_{name}"),
+                        mutable: true,
+                        ty: None,
+                        value: at(ExprKind::Call("std/html.h_gone".into(), vec![var(&name)])),
+                        span,
+                    });
                 }
             }
             let mut all: Vec<(String, String)> = tracked.to_vec();
@@ -3061,7 +3158,9 @@ fn hinted_in(
             }
             at(ExprKind::Block(crate::ast::Block {
                 stmts,
-                tail: Some(Box::new(hinted_in(&tail, state, lists, bare, &all, n))),
+                tail: Some(Box::new(hinted_in(
+                    &tail, state, lists, fields, bare, &all, n,
+                ))),
                 span: b.span,
             }))
         }
@@ -3071,13 +3170,17 @@ fn hinted_in(
             };
             let then = crate::ast::Block {
                 stmts: then.stmts.clone(),
-                tail: Some(Box::new(hinted_in(t, state, lists, bare, tracked, n))),
+                tail: Some(Box::new(hinted_in(
+                    t, state, lists, fields, bare, tracked, n,
+                ))),
                 span: then.span,
             };
             at(ExprKind::If(
                 c.clone(),
                 then,
-                Some(Box::new(hinted_in(o, state, lists, bare, tracked, n))),
+                Some(Box::new(hinted_in(
+                    o, state, lists, fields, bare, tracked, n,
+                ))),
             ))
         }
         ExprKind::Match(on, arms) => at(ExprKind::Match(
@@ -3086,7 +3189,7 @@ fn hinted_in(
                 .map(|a| crate::ast::Arm {
                     pat: a.pat.clone(),
                     guard: a.guard.clone(),
-                    body: hinted_in(&a.body, state, lists, bare, tracked, n),
+                    body: hinted_in(&a.body, state, lists, fields, bare, tracked, n),
                     span: a.span,
                 })
                 .collect(),
@@ -3097,12 +3200,25 @@ fn hinted_in(
                 "Tuple2".into(),
                 vec![e.clone(), at(ExprKind::List(vec![]))],
             ));
-            hinted_in(&tuple, state, lists, false, tracked, n)
+            hinted_in(&tuple, state, lists, fields, false, tracked, n)
         }
         ExprKind::Ctor(t, xs) if t == "Tuple2" && xs.len() == 2 && !bare => {
             let mut new_state = plain(&xs[0]).clone();
             let mut stmts = Vec::new();
             let mut codes = Vec::new();
+            // What it gave of each old list, and the old lists given whole,
+            // taken before the new state is made.
+            let mut given: Vec<(String, Expr)> = Vec::new();
+            let mut olds = Vec::new();
+            let none = || at(ExprKind::List(vec![]));
+            let old_list = |f: &str, olds: &mut Vec<Stmt>| {
+                let name = format!("ayu_go_{f}");
+                olds.push(let_(
+                    &name,
+                    at(ExprKind::Field(Box::new(var(state)), f.to_string())),
+                ));
+                var(&name)
+            };
             let is_list = |v: &Expr, f: &str| {
                 matches!(&plain(v).kind, ExprKind::Field(of, g)
                     if g == f && matches!(&plain(of).kind, ExprKind::Var(x) if x == state))
@@ -3115,10 +3231,12 @@ fn hinted_in(
                     for f in lists {
                         let Some((_, v, _)) = fs.iter_mut().find(|(name, _, _)| name == f) else {
                             codes.push(code(3));
+                            given.push((f.clone(), old_list(f, &mut olds)));
                             continue;
                         };
                         if is_list(v, f) {
                             codes.push(code(0));
+                            given.push((f.clone(), none()));
                             continue;
                         }
                         if let ExprKind::Var(x) = &plain(v).kind
@@ -3128,6 +3246,7 @@ fn hinted_in(
                                 "std/html.h_sets".into(),
                                 vec![at(ExprKind::Var(format!("ayu_t_{x}")))],
                             )));
+                            given.push((f.clone(), var(&format!("ayu_tg_{x}"))));
                             continue;
                         }
                         let fresh = !mentions_field(v, state, f);
@@ -3155,16 +3274,21 @@ fn hinted_in(
                                 indices.push(name);
                                 cur = recv;
                             }
-                            // Innermost first, as they run.
+                            // Innermost first, as they run; then what each
+                            // place held, before any is set.
+                            let list = || at(ExprKind::Field(Box::new(var(state)), f.clone()));
+                            let mut gone =
+                                at(ExprKind::Call("std/html.h_gone".into(), vec![list()]));
                             for (name, value) in found.into_iter().rev() {
-                                stmts.push(Stmt::Let {
-                                    name,
-                                    mutable: false,
-                                    ty: None,
-                                    value,
-                                    span,
-                                });
+                                gone = at(ExprKind::Call(
+                                    "std/html.h_gone_at".into(),
+                                    vec![gone, list(), var(&name)],
+                                ));
+                                stmts.push(let_(&name, value));
                             }
+                            let name = format!("ayu_gl_{f}");
+                            stmts.push(let_(&name, gone));
+                            given.push((f.clone(), var(&name)));
                             let mut list = vec![int(1)];
                             list.extend(indices.into_iter().rev().map(|i| at(ExprKind::Var(i))));
                             codes.push(at(ExprKind::List(list)));
@@ -3175,27 +3299,61 @@ fn hinted_in(
                                 if m == "push" && args.len() == 1 && is_list(recv, f) =>
                             {
                                 codes.push(code(2));
+                                given.push((f.clone(), none()));
                             }
                             // Made with no reference to the list: all of it is new.
-                            _ if fresh => codes.push(code(4)),
-                            _ => codes.push(code(3)),
+                            _ if fresh => {
+                                codes.push(code(4));
+                                given.push((f.clone(), none()));
+                            }
+                            _ => {
+                                codes.push(code(3));
+                                given.push((f.clone(), old_list(f, &mut olds)));
+                            }
                         }
                     }
                 }
                 _ => return unknown(e.clone()),
             }
+            // What it gave, as a state: the new one's other fields. (A state
+            // kept unchanged gives itself; one not a struct, the old whole.)
+            let gave = match &new_state.kind {
+                ExprKind::StructLit(name, _) if !fields.is_empty() => at(ExprKind::StructLit(
+                    name.clone(),
+                    fields
+                        .iter()
+                        .map(|g| {
+                            let v = match given.iter().find(|(f, _)| f == g) {
+                                Some((_, v)) => v.clone(),
+                                None => at(ExprKind::Field(Box::new(var("ayu_ns")), g.clone())),
+                            };
+                            (g.clone(), v, span)
+                        })
+                        .collect(),
+                )),
+                ExprKind::StructLit(..) => {
+                    olds.push(let_("ayu_gv", var(state)));
+                    var("ayu_gv")
+                }
+                _ => var("ayu_ns"),
+            };
+            olds.extend(stmts);
+            olds.push(let_("ayu_ns", new_state));
             let value = at(ExprKind::Ctor(
                 "Tuple2".into(),
                 vec![
                     at(ExprKind::Ctor(
                         "Tuple2".into(),
-                        vec![new_state, xs[1].clone()],
+                        vec![var("ayu_ns"), xs[1].clone()],
                     )),
-                    at(ExprKind::List(codes)),
+                    at(ExprKind::Ctor(
+                        "Tuple2".into(),
+                        vec![at(ExprKind::List(codes)), gave],
+                    )),
                 ],
             ));
             at(ExprKind::Block(crate::ast::Block {
-                stmts,
+                stmts: olds,
                 tail: Some(Box::new(value)),
                 span,
             }))
@@ -3300,6 +3458,7 @@ fn derive(
         env_slots: None,
         inc_why: None,
         hint_lists: Vec::new(),
+        strip: Vec::new(),
         positional: Vec::new(),
         pos_holes: Vec::new(),
         html_fns,
@@ -3375,6 +3534,24 @@ fn derive(
     let root = g.element(&markup, &[])?;
     if let Some(p) = &mut inc {
         g.rewrite_counts(p)?;
+        // (A state that is a struct, so that one without them can be made.)
+        if g.fields.iter().all(|(n, _)| !n.is_empty()) {
+            let page = match &plain(&view.body).kind {
+                ExprKind::Block(b) => b.tail.as_deref(),
+                _ => Some(&view.body),
+            };
+            g.strip = p
+                .sources
+                .iter()
+                .copied()
+                // (Nor through a list the page reads whole, which it works out
+                // where it reads it, from the state.)
+                .filter(|f| {
+                    p.page_whole.is_empty()
+                        && page.is_some_and(|e| !reads_field(e, &g.state, &g.fields[*f].0))
+                })
+                .collect();
+        }
     }
     // With the lets in the environment, the page is worked out from it: the
     // lets once for each state.
@@ -3428,6 +3605,7 @@ fn derive(
         env_slots: None,
         inc_why: None,
         hint_lists: Vec::new(),
+        strip: Vec::new(),
         positional: Vec::new(),
         pos_holes: Vec::new(),
         html_fns: Vec::new(),
@@ -3556,6 +3734,13 @@ fn derive(
                     "the page reads `{n}` as a whole list: it is worked out whole, O(n), where it is read, for every message that changes what it reads"
                 ));
             }
+            for f in p.sources.iter().filter(|f| !g.strip.contains(f)) {
+                let n = &g.fields[*f].0;
+                facts.copied.push(n.clone());
+                report.push(format!(
+                    "the page reads `{n}` itself, so it keeps a reference to it: `update` copies it, O(n), to change it; where the page reads it only through the lets, `update` changes it in place"
+                ));
+            }
             for (a, m) in arms.iter().zip(&masks) {
                 let label = arm_label(&a.pat);
                 let line = if m & p.params != 0 {
@@ -3659,10 +3844,22 @@ fn derive(
             .map(|f| g.fields[*f].0.clone())
             .collect();
         let mut n = 0;
-        let body = hinted(&update.body, &ustate.name, &lists, !commands, &mut n);
+        let fields: Vec<String> = if g.fields.iter().all(|(f, _)| !f.is_empty()) {
+            g.fields.iter().map(|(f, _)| f.clone()).collect()
+        } else {
+            Vec::new()
+        };
+        let body = hinted(
+            &update.body,
+            &ustate.name,
+            &lists,
+            &fields,
+            !commands,
+            &mut n,
+        );
         g.holes.push(body);
         inc_fns.push_str(&format!(
-            "fn ayu_update_h({}: {state_type}, {}: {msg_type}) -> (({state_type}, Array[html.Cmd[{msg_type}]]), Array[Array[Int]]) = ayu_hole({})\n",
+            "fn ayu_update_h({}: {state_type}, {}: {msg_type}) -> (({state_type}, Array[html.Cmd[{msg_type}]]), (Array[Array[Int]], {state_type})) = ayu_hole({})\n",
             ustate.name,
             umsg.name,
             g.holes.len() - 1
@@ -3672,7 +3869,7 @@ fn derive(
         // A page that counts costs hands them on with the message's
         // operations.
         Some(_) if inc.is_some() && counting() => format!(
-            "ayu_app.derived_inc(ayu_env_make, fn(ayu_o: {env_ty}, ayu_s: {state_type}, ayu_c: Int, ayu_h: Array[Array[Int]]) -> {env_ty} with Dom {{\n let (ayu_e, ayu_k) = ayu_env_step(ayu_o, ayu_s, ayu_c, ayu_h)\n html.g_costs(ayu_k)\n ayu_e\n }}, Some(ayu_update_h), ayu_derived_view(), ayu_changes)"
+            "ayu_app.derived_inc(ayu_env_make, fn(ayu_o: {env_ty}, ayu_s: {state_type}, ayu_c: Int, ayu_h: Array[Array[Int]], ayu_g: {state_type}) -> {env_ty} with Dom {{\n let (ayu_e, ayu_k) = ayu_env_step(ayu_o, ayu_s, ayu_c, ayu_h, ayu_g)\n html.g_costs(ayu_k)\n ayu_e\n }}, Some(ayu_update_h), ayu_derived_view(), ayu_changes)"
         ),
         Some(_) if inc.is_some() => {
             "ayu_app.derived_inc(ayu_env_make, ayu_env_step, Some(ayu_update_h), ayu_derived_view(), ayu_changes)".to_string()

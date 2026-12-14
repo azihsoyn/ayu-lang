@@ -356,6 +356,8 @@ export async function load(
   const host = hostImports(print, view, eprint);
   const { module, instance } = await instantiate(source, host.imports);
   host.memory = instance.exports.memory;
+  // A page built with `--debug` counts the elements it copies.
+  if (view && instance.exports.ayu_copied) view.copied = instance.exports.ayu_copied;
   setDebug(instance, debug);
   setHashSeed(instance, hashSeed);
   return { module, instance };
@@ -921,9 +923,11 @@ function applyOps(mount, ops, view) {
     const { do: what, at: where } = op.attrs;
     // A page built with `--debug` says what each message cost its lets
     // (`html.g_costs`): kept on the page, with how many of the message's
-    // operations change it.
+    // operations change it and how many elements it copied.
     if (what === "costs") {
-      view.counted = { costs: op.attrs.v === "" ? [] : op.attrs.v.split(" ").map(Number), dom: 0 };
+      const copied = view.copied?.value ?? 0;
+      view.counted = { costs: op.attrs.v === "" ? [] : op.attrs.v.split(" ").map(Number), dom: 0, copied: copied - (view.copiedSeen ?? 0) };
+      view.copiedSeen = copied;
       (mount.__ayuCosts ??= []).push(view.counted);
       continue;
     }

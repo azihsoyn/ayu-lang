@@ -828,11 +828,11 @@ for (const step of process.argv.slice(2)) {
   const [id, text] = step.split("=");
   const n = find(page, id);
   if (text !== undefined) { n.value = text; n.fire("input"); } else n.fire("click");
-  const r = page.__ayuCosts?.at(-1) ?? { costs: [], dom: 0 };
+  const r = page.__ayuCosts?.at(-1) ?? { costs: [], dom: 0, copied: 0 };
   const k = r.costs;
   const said = [];
   for (let i = 0; i < k.length; i += 3) said.push(k[i] < 0 ? `all ${k[i + 1]} ${k[i + 2]}` : `${ops[k[i]]} ${["follows", "whole", "again"][k[i + 1]]} ${k[i + 2]}`);
-  console.log(`${step}: dom ${r.dom}; ${said.join("; ")}`);
+  console.log(`${step}: dom ${r.dom}; copied ${r.copied}; ${said.join("; ")}`);
 }
 "#;
 
@@ -884,9 +884,16 @@ fn costs(label: &str, src: &str, steps: &[&str]) -> Vec<String> {
 
 /// Whether each step's line says only operations over at most `most`
 /// elements, none worked out whole: what one row's change may cost.
+/// How many elements a step that `COSTS` printed copied.
+fn copied(line: &str) -> usize {
+    let at = line.find("; copied ").unwrap() + "; copied ".len();
+    line[at..].split(';').next().unwrap().parse().unwrap()
+}
+
 fn bounded(lines: &[String], most: usize) -> Result<(), String> {
     for line in lines {
-        let (_, ops) = line.split_once("; ").unwrap_or((line, ""));
+        let (_, rest) = line.split_once("; ").unwrap_or((line, ""));
+        let (_, ops) = rest.split_once("; ").unwrap_or((rest, ""));
         for op in ops.split("; ").filter(|o| !o.is_empty()) {
             let words: Vec<&str> = op.split(' ').collect();
             let n: usize = words.last().unwrap().parse().unwrap();
@@ -919,7 +926,35 @@ fn a_rows_change_costs_the_dashboard_only_the_change() {
     // new, and one DOM operation or two change the page.
     let changes: Vec<String> = [1, 2, 3, 5, 6].iter().map(|&i| said[i].clone()).collect();
     bounded(&changes, 2).unwrap();
-    assert!(said[1].starts_with("edit: dom 1; rows follows 2; hits follows 2; sums.count follows 2; sums.sum follows 2; sums again 0; best follows 2"), "{}", said[1]);
+    // Nor are the rows copied to change them: only the small lists the
+    // lets keep are (a sum for each category, a run of the sorted list),
+    // but for the first change that reaches the 100 largest, which sorts
+    // what matches (kept unsorted until a change needs it), once.
+    let big: Vec<&String> = changes.iter().filter(|l| copied(l) > 64).collect();
+    assert!(big.len() <= 1, "{big:?}");
+    assert!(said[1].starts_with("edit: dom 1; copied "), "{}", said[1]);
+    assert!(said[1].ends_with("; rows follows 2; hits follows 2; sums.count follows 2; sums.sum follows 2; sums again 0; best follows 2"), "{}", said[1]);
+    // Loading copies nothing: the rows are made by pushes on a list held
+    // once.
+    assert!(
+        said[0].starts_with("load: dom 22; copied 0;"),
+        "{}",
+        said[0]
+    );
+
+    // The same page reading the rows itself, not only through the lets:
+    // it keeps a reference to them, so `update` copies them to set one,
+    // which the build says and the costs show.
+    let reads = src.replace(
+        r#"<p id="count">${hits.len()} match</p>"#,
+        r#"<p id="count">${hits.len()} match of ${m.rows.len()}</p>"#,
+    );
+    assert_ne!(reads, src);
+    let r = report("dash-reads", &reads);
+    assert!(r.contains("the page reads `rows` itself, so it keeps a reference to it: `update` copies it, O(n), to change it"), "{r}");
+    assert!(reported_json().contains(r#""update_copies": ["rows"]"#));
+    let said = costs("dash-reads", &reads, &["load", "edit"]);
+    assert!(copied(&said[1]) >= 2000, "{}", said[1]);
 
     // The same page with a loop the compiler does not read as a sum: the
     // page is the same (a test above drives it), but an edit now works out

@@ -9063,9 +9063,13 @@ features = ["markup"]
     `updates.json` names the operations the lets are worked out by (`ops`: `rows`,
     `hits`, `sums.count`, ...); a page built with `--debug` says, for each message, what
     each of them did (followed its list's changes, and over how many elements, or worked
-    out whole) and how many operations changed the page, which `ayu.js` keeps on the
-    page's element as `__ayuCosts`. A test can so check that a change costs only the
-    change.
+    out whole), how many operations changed the page and how many elements were copied
+    because a list to change was shared, which `ayu.js` keeps on the page's element as
+    `__ayuCosts`. A test can so check that a change costs only the change.
+    `update` gets the state as its only holder: what the lets need of the old lists
+    (the elements a `set` replaced), it gives beside the new state, so a list the page
+    reads only through the lets is changed in place. One the page reads itself stays
+    held by the page and is copied to change, which the build says (`update_copies`).
 - **How one ends.** It becomes stable in a release, and from then on naming it in
   `[experimental]` does nothing but warn that it is no longer needed. Or it is removed,
   and naming it is the error for a name the compiler does not know, saying it was

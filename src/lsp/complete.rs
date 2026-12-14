@@ -177,6 +177,19 @@ fn callable(program: &TProgram, here: Option<usize>, needs: Effects) -> bool {
     }
 }
 
+/// Whether code in function `here` may call a method that only `hidden`'s
+/// package may (SPEC §13.1): one that is not `pub` is offered in its own
+/// package alone.
+fn visible(program: &TProgram, here: Option<usize>, hidden: &Option<String>) -> bool {
+    match hidden {
+        None => true,
+        Some(package) => here.is_some_and(|f| {
+            let f = &program.funcs[f];
+            !f.prelude && f.package == *package
+        }),
+    }
+}
+
 /// The parameters and locals of function `f` declared above `line`, the
 /// nearest first.
 fn locals(program: &TProgram, f: usize, line: usize, out: &mut Vec<Candidate>) {
@@ -307,7 +320,7 @@ fn members(
     }
     // Its methods: a built-in type's, or those of the `impl`s for it.
     for m in program.methods_of(ty) {
-        if callable(program, here, m.effects) {
+        if callable(program, here, m.effects) && visible(program, here, &m.hidden) {
             let detail = m.signature.as_deref().unwrap_or(&m.call);
             out.push(Candidate::new(&m.name, METHOD, detail));
         }
@@ -329,7 +342,11 @@ fn methods(
         let Some((ty, method)) = name.split_once('.') else {
             continue;
         };
-        if ty != type_name || method.contains(' ') || !callable(program, here, sig.effects) {
+        if ty != type_name
+            || method.contains(' ')
+            || !callable(program, here, sig.effects)
+            || !visible(program, here, &sig.hidden)
+        {
             continue;
         }
         let takes_self = sig.signature.contains("(self");

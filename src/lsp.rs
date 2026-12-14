@@ -2859,6 +2859,52 @@ pub fn main() with Stdio {
     }
 
     #[test]
+    fn completion_offers_another_package_s_methods_only_if_pub() {
+        // `Prefix.full_bits` is std/ip's own; `bits` is `pub`. A method of
+        // the program's own type is offered whether `pub` or not.
+        let dir = Scratch::new("complete-pub-methods");
+        let good = "import \"std/ip\"
+
+struct Box { n: Int }
+
+impl Box {
+  fn inner(self) -> Int = self.n
+  fn make() -> Box = Box { n: 1 }
+  pub fn shown(self) -> Int = self.n
+}
+
+fn width(p: ip.Prefix) -> Int {
+  p.bits()
+}
+
+pub fn main() with Stdio {
+  let b = Box.make()
+  print(b.inner())
+}
+";
+        let file = dir.write("main.ayu", good);
+        let mut server = Server::default();
+        send(&mut server, &with_text("textDocument/didOpen", &file, good));
+        let editing = good.replacen("  p.bits()", "  p.\n  p.bits()", 1).replacen(
+            "  print(",
+            "  b.\n  Box.\n  print(",
+            1,
+        );
+        send(
+            &mut server,
+            &with_text("textDocument/didChange", &file, &editing),
+        );
+        let prefix = offered(&mut server, &file, 12, 5);
+        assert!(prefix.contains(&"bits".to_string()), "{prefix:?}");
+        assert!(!prefix.contains(&"full_bits".to_string()), "{prefix:?}");
+        let own = offered(&mut server, &file, 18, 5);
+        assert!(own.contains(&"inner".to_string()), "{own:?}");
+        assert!(own.contains(&"shown".to_string()), "{own:?}");
+        let assoc = offered(&mut server, &file, 19, 7);
+        assert!(assoc.contains(&"make".to_string()), "{assoc:?}");
+    }
+
+    #[test]
     fn completion_offers_the_methods_of_built_in_types() {
         let dir = Scratch::new("complete-built-in");
         let good = "pub fn main() with Stdio {

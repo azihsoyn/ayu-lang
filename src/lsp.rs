@@ -2885,11 +2885,10 @@ pub fn main() with Stdio {
         let file = dir.write("main.ayu", good);
         let mut server = Server::default();
         send(&mut server, &with_text("textDocument/didOpen", &file, good));
-        let editing = good.replacen("  p.bits()", "  p.\n  p.bits()", 1).replacen(
-            "  print(",
-            "  b.\n  Box.\n  print(",
-            1,
-        );
+        let editing = good
+            .replacen("  p.bits()", "  p.\n  p.bits()", 1)
+            .replacen("  print(", "  b.\n  Box.\n  print(", 1)
+            .replacen("\n\nstruct Box", "\nBox.\nstruct Box", 1);
         send(
             &mut server,
             &with_text("textDocument/didChange", &file, &editing),
@@ -2902,6 +2901,9 @@ pub fn main() with Stdio {
         assert!(own.contains(&"shown".to_string()), "{own:?}");
         let assoc = offered(&mut server, &file, 19, 7);
         assert!(assoc.contains(&"make".to_string()), "{assoc:?}");
+        // Above every function, the file's package is still its own.
+        let outside = offered(&mut server, &file, 2, 5);
+        assert!(outside.contains(&"make".to_string()), "{outside:?}");
     }
 
     #[test]

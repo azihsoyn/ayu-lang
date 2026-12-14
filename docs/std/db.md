@@ -526,6 +526,8 @@ its parameters are. It holds no value, so it may be printed and kept.
 fn db.ident(name: String) -> db.Ident
 ```
 
+`name` as the name of a table or a column, as `Ident` says.
+
 ### join
 
 ```ayu fragment
@@ -845,6 +847,8 @@ fn db.Tx.maybe[T: json.FromJson](self: db.Tx, q: db.Sql) -> Result[Option[T], db
 
 Needs `Db`.
 
+As a pool's, in the transaction.
+
 ### Tx.rows
 
 ```ayu fragment
@@ -853,6 +857,8 @@ fn db.Tx.rows[T: json.FromJson](self: db.Tx, q: db.Sql) -> Result[Array[T], db.E
 
 Needs `Db`.
 
+As a pool's, in the transaction.
+
 ### Tx.run
 
 ```ayu fragment
@@ -860,6 +866,8 @@ fn db.Tx.run(self: db.Tx, q: db.Sql) -> Result[Int, db.Error] with Db
 ```
 
 Needs `Db`.
+
+As a pool's, in the transaction.
 
 ### read_rows
 

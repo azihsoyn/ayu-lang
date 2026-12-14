@@ -1779,6 +1779,7 @@ fn is_cookie_domain(s: String) -> Bool {
 fn is_cookie_path(s: String) -> Bool = s.starts_with("/") && !s.contains(";") && !has_control(s)
 
 impl Cookie {
+  /// The cookie's name.
   pub fn name(self) -> String = self.name
 
   /// How long the browser keeps it (`Max-Age`): at least a second, and at
@@ -1936,14 +1937,24 @@ impl[Req] Endpoint[Req, ()] {
   pub fn no_content(self) -> Endpoint[Req, ()] = Endpoint { method: self.method, path: self.path, status: 204 }
 }
 
+/// The `GET` endpoint at `path` (`/todos/:id`), which reads a `Req` and gives
+/// a `Res` as JSON, with the status 200 unless `status` says otherwise.
 pub fn get[Req: Sent, Res: json.ToJson](path: String) -> Endpoint[Req, Res] = Endpoint { method: "GET", path: path, status: 200 }
 
+/// The `POST` endpoint at `path` (`/todos/:id`), which reads a `Req` and gives
+/// a `Res` as JSON, with the status 200 unless `status` says otherwise.
 pub fn post[Req: Sent, Res: json.ToJson](path: String) -> Endpoint[Req, Res] = Endpoint { method: "POST", path: path, status: 200 }
 
+/// The `PUT` endpoint at `path` (`/todos/:id`), which reads a `Req` and gives
+/// a `Res` as JSON, with the status 200 unless `status` says otherwise.
 pub fn put[Req: Sent, Res: json.ToJson](path: String) -> Endpoint[Req, Res] = Endpoint { method: "PUT", path: path, status: 200 }
 
+/// The `PATCH` endpoint at `path` (`/todos/:id`), which reads a `Req` and gives
+/// a `Res` as JSON, with the status 200 unless `status` says otherwise.
 pub fn patch[Req: Sent, Res: json.ToJson](path: String) -> Endpoint[Req, Res] = Endpoint { method: "PATCH", path: path, status: 200 }
 
+/// The `DELETE` endpoint at `path` (`/todos/:id`), which reads a `Req` and gives
+/// a `Res` as JSON, with the status 200 unless `status` says otherwise.
 pub fn delete[Req: Sent, Res: json.ToJson](path: String) -> Endpoint[Req, Res] = Endpoint { method: "DELETE", path: path, status: 200 }
 
 /// The `:name` parts of an endpoint's path, each the field of that name:
@@ -2156,6 +2167,9 @@ pub struct Error derives Eq, Show {
   message: String
 }
 
+/// A handler's failure: the status (`404`) and words for the one who asked
+/// (`"there is no todo 9"`), which are sent to them, so they say nothing
+/// that is not theirs to know.
 pub fn error(status: Int, message: String) -> Error = Error { status: status, message: message }
 
 /// A request on its way through the endpoints of a server: each `handle`
@@ -2175,6 +2189,7 @@ pub opaque struct Router {
   allowed: Array[String]
 }
 
+/// A router for `req`, which no endpoint has answered yet.
 pub fn router(req: Request) -> Router = Router { req: req, answer: None, allowed: [] }
 
 impl Router {
@@ -2219,6 +2234,7 @@ impl Router {
     }
   }
 
+  /// The router with `res` as its answer: an endpoint matched.
   fn answered(self, res: Response) -> Router = Router { req: self.req, answer: Some(res), allowed: [] }
 }
 
@@ -2812,18 +2828,23 @@ impl[e] Routes[e] {
     requires is_token(method) && is_route_path(path)
     = Routes { entries: self.entries.push((method, path, handle)), around: self.around, scopes: self.scopes }
 
+  /// `handle` answers `GET` requests for `path`, as `on("GET", path, handle)`.
   pub fn get(self, path: String where is_route_path(path), handle: fn(Request) -> Response with e) -> Routes[e]
     = self.on("GET", path, handle)
 
+  /// `handle` answers `POST` requests for `path`, as `on("POST", path, handle)`.
   pub fn post(self, path: String where is_route_path(path), handle: fn(Request) -> Response with e) -> Routes[e]
     = self.on("POST", path, handle)
 
+  /// `handle` answers `PUT` requests for `path`, as `on("PUT", path, handle)`.
   pub fn put(self, path: String where is_route_path(path), handle: fn(Request) -> Response with e) -> Routes[e]
     = self.on("PUT", path, handle)
 
+  /// `handle` answers `PATCH` requests for `path`, as `on("PATCH", path, handle)`.
   pub fn patch(self, path: String where is_route_path(path), handle: fn(Request) -> Response with e) -> Routes[e]
     = self.on("PATCH", path, handle)
 
+  /// `handle` answers `DELETE` requests for `path`, as `on("DELETE", path, handle)`.
   pub fn delete(self, path: String where is_route_path(path), handle: fn(Request) -> Response with e) -> Routes[e]
     = self.on("DELETE", path, handle)
 
@@ -3297,6 +3318,7 @@ impl Server {
   pub fn max_connections(self, connections: Int where connections > 0) -> Server
     = self.limited(Limits { connections: connections, head_ms: self.limits.head_ms, body_ms: self.limits.body_ms, write_ms: self.limits.write_ms, idle_ms: self.limits.idle_ms, keep_alive: self.limits.keep_alive })
 
+  /// The server with `limits` in place of its own.
   fn limited(self, limits: Limits) -> Server = Server { host: self.host, port: self.port, stop_after: self.stop_after, limits: limits, tls: self.tls }
 
   /// Inside TLS: `https://`. Each connection is accepted with `chain` (PEM
@@ -4207,6 +4229,7 @@ pub opaque struct Events[Req, Ev] {
   path: String
 }
 
+/// The event stream at `path` (`/todos/changes`), as `Events` says.
 pub fn events[Req: Sent, Ev: json.ToJson](path: String) -> Events[Req, Ev] = Events { path: path }
 
 /// What the function of an event stream says next.

@@ -57,9 +57,11 @@ pub struct Output {
 }
 
 impl Output {
+  /// Whether it exited with the status 0.
   pub fn success(self) -> Bool = self.status == 0
   /// What it wrote, as text; `None` if that is not UTF-8.
   pub fn stdout_text(self) -> Option[String] = self.stdout.decode_utf8()
+  /// What it wrote to its standard error, as text; `None` if that is not UTF-8.
   pub fn stderr_text(self) -> Option[String] = self.stderr.decode_utf8()
 }
 

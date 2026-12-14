@@ -184,6 +184,7 @@ pub struct Opt {
   positional: Bool
 }
 
+/// How many times an option is given, as its field's type says.
 pub enum Kind derives Eq {
   // A `Bool`: there or not, with no value.
   Flag
@@ -264,6 +265,8 @@ impl Found {
     Ok(out)
   }
 
+  /// The option that `field` is read from, as the command line writes it
+  /// (`--dry-run`), for an error; the field's name if it has none.
   fn name_of(self, field: String) -> String = match self.shown.get(field) {
     Some(s) => s
     None => field

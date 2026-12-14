@@ -437,6 +437,7 @@ pub opaque struct Ident {
   name: String
 }
 
+/// `name` as the name of a table or a column, as `Ident` says.
 pub fn ident(name: String) -> Ident = Ident { name: name }
 
 impl Hole[Part] for Ident {
@@ -1020,10 +1021,13 @@ impl Tx {
   /// As a pool's, in the transaction.
   pub fn one[T: json.FromJson](self, q: Sql) -> Result[T, Error] with Db = only(read_rows((self.of.query)(q)?)?)
 
+  /// As a pool's, in the transaction.
   pub fn maybe[T: json.FromJson](self, q: Sql) -> Result[Option[T], Error] with Db = at_most_one(read_rows((self.of.query)(q)?)?)
 
+  /// As a pool's, in the transaction.
   pub fn rows[T: json.FromJson](self, q: Sql) -> Result[Array[T], Error] with Db = read_rows((self.of.query)(q)?)
 
+  /// As a pool's, in the transaction.
   pub fn run(self, q: Sql) -> Result[Int, Error] with Db = (self.of.exec)(q)
 }
 

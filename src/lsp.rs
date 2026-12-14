@@ -803,6 +803,16 @@ impl Server {
                 shown.push(said);
             }
         }
+        // What a name stands for is said above; the expression there, by its
+        // type: an operator, a literal, a field, or the value of a call (of
+        // a generic function, with its type parameters filled in).
+        if let Some((call, ty)) = analysis.expression_type(&path, line, col) {
+            if shown.is_empty() {
+                shown.push(format!("```ayu\n{ty}\n```"));
+            } else if call && !shown.iter().any(|s| s.contains(&format!("-> {ty}"))) {
+                shown.push(format!("This call gives `{ty}`."));
+            }
+        }
         if shown.is_empty() {
             return Value::Null;
         }
@@ -1247,6 +1257,67 @@ impl Analysis {
 
     /// `name: Type` of the local declared at `span`, where the span declares
     /// one name and every instance of its function gives it the same type.
+    /// The type of the expression at a position, and whether it is a call:
+    /// the one that starts at the character there, at the word there, or
+    /// at the dot before that word (a field or a method call starts at its
+    /// dot, an operation at its operator). Not a variable's use, which its
+    /// name describes, nor what the compiler adds around a call; the
+    /// innermost of the others, so the operation an interpolation joins
+    /// rather than the joining. `None`
+    /// when there is none, or when the instances of a generic function give
+    /// it different types.
+    fn expression_type(&self, path: &Path, line: usize, col: usize) -> Option<(bool, String)> {
+        let (Ok(program), Some(file)) = (&self.program, self.file_index(path)) else {
+            return None;
+        };
+        let mut places = vec![col];
+        if let Some((start, _)) = word_at(path, line, col) {
+            places.push(start);
+            let source = crate::sources::read(path).ok()?;
+            let text: Vec<char> = source.lines().nth(line - 1)?.chars().collect();
+            if start >= 2 && text.get(start - 2) == Some(&'.') {
+                places.push(start - 1);
+            }
+        }
+        let mut found: Vec<(bool, String)> = Vec::new();
+        for place in places {
+            for f in program
+                .funcs
+                .iter()
+                .filter(|f| !f.prelude && f.span.file == file)
+            {
+                let mut inner: Option<&TExpr> = None;
+                let mut block: Option<&TExpr> = None;
+                each_of(f, &mut |e| {
+                    if e.span.file != file || e.span.line != line || e.span.col != place {
+                        return;
+                    }
+                    match &e.kind {
+                        TExprKind::Local(_) | TExprKind::Move(_) | TExprKind::SetLocal(..) => {}
+                        TExprKind::Block(..) => {
+                            block.get_or_insert(e);
+                        }
+                        _ => inner = Some(e),
+                    }
+                });
+                if let Some(e) = inner.or(block) {
+                    let call = matches!(e.kind, TExprKind::Call(..));
+                    let it = (call, program.show_ty(e.ty));
+                    if !found.contains(&it) {
+                        found.push(it);
+                    }
+                }
+            }
+            if !found.is_empty() {
+                break;
+            }
+        }
+        match found.len() {
+            1 => found.pop(),
+            _ => None,
+        }
+    }
+
     fn local_type(&self, span: Span) -> Option<String> {
         let program = self.program.as_ref().ok()?;
         let mut said: Vec<String> = Vec::new();
@@ -2171,6 +2242,49 @@ pub fn main() with Stdio {
         assert_eq!(
             ask(&mut server, "textDocument/hover", &main, 5, 1),
             Value::Null
+        );
+    }
+
+    #[test]
+    fn hover_gives_the_type_of_an_expression() {
+        let dir = Scratch::new("hover-types");
+        let good = "struct P { x: Int, name: String }
+
+fn pick[T](a: T, b: T) -> T = a
+
+pub fn main() with Stdio {
+  let p = P { x: 1, name: \"q\" }
+  let n = [1, 2].len() + p.x * 2
+  let words = [\"a\", \"b\"].map(fn(w) { w.len() })
+  print(\"${n > 3} ${words.len()} ${p.name} ${pick(1, 2)}\")
+}
+";
+        let file = dir.write("main.ayu", good);
+        let mut server = Server::default();
+        send(&mut server, &with_text("textDocument/didOpen", &file, good));
+        let lines: Vec<&str> = good.lines().collect();
+        let mut hover = |line: usize, find: &str, past: usize| {
+            let at = lines[line - 1].find(find).unwrap() + past;
+            let at = lines[line - 1][..at].encode_utf16().count() + 1;
+            hover_text(&ask(&mut server, "textDocument/hover", &file, line, at))
+        };
+        // An operator, a literal and a field are no name: their type is said.
+        assert_eq!(hover(7, "+", 0), "```ayu\nInt\n```");
+        assert_eq!(hover(9, ">", 0), "```ayu\nBool\n```");
+        assert_eq!(hover(6, "\"q\"", 0), "```ayu\nString\n```");
+        assert_eq!(hover(7, "* 2", 2), "```ayu\nInt\n```");
+        assert!(hover(9, "p.name", 3).contains("String"));
+        // A method of a built-in type gives its type with what it holds.
+        assert_eq!(hover(8, "map", 1), "```ayu\nArray[Int]\n```");
+        // A call of a generic function says what it gives here.
+        let said = hover(9, "pick", 1);
+        assert!(said.contains("fn pick[T](a: T, b: T) -> T"), "{said}");
+        assert!(said.contains("This call gives `Int`."), "{said}");
+        // A variable is still said by its name, once.
+        let said = hover(7, "n =", 0);
+        assert!(
+            said.contains("`n: Int`") && !said.contains("```ayu\nInt"),
+            "{said}"
         );
     }
 

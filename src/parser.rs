@@ -1576,18 +1576,15 @@ impl Parser<'_> {
         })
     }
 
-    /// `run case(v)` or `run case()`, in a test's `each case`. (Out of
-    /// `primary`, whose frame each element of a long list adds to the stack.)
+    /// `case(v)` or `case()` after `run`, in a test's `each case`.
     #[inline(never)]
     fn run_case(&mut self) -> PResult<ExprKind> {
-        let span = self.span();
         if !self.in_each {
             return Err(CompileError::new(
-                span,
+                self.tokens[self.pos - 1].span,
                 "`run case` is written only in a test's `each case`",
             ));
         }
-        self.bump();
         self.bump();
         self.bump();
         let value = if self.peek() == &Tok::RParen {
@@ -2728,6 +2725,15 @@ impl Parser<'_> {
 
     /// After a function or variable name: a call, or the name as a value.
     fn call_or_var(&mut self, name: String) -> PResult<ExprKind> {
+        // `run case(v)`, in a test's `each case`. (Here, not in `primary`,
+        // whose frame each element of a long list adds to the stack.)
+        let w = name.as_str();
+        if w == "run"
+            && matches!(self.peek(), Tok::Lower(w) if w == "case")
+            && self.peek_at(1) == &Tok::LParen
+        {
+            return self.run_case();
+        }
         Ok(if self.peek() == &Tok::LParen {
             ExprKind::Call(name, self.args()?)
         } else {
@@ -2913,14 +2919,6 @@ impl Parser<'_> {
                     span: body_span,
                 };
                 ExprKind::Measure(Box::new(body))
-            }
-            // `run case(v)`, in a test's `each case`.
-            Tok::Lower(w)
-                if w == "run"
-                    && matches!(self.peek_at(1), Tok::Lower(w) if w == "case")
-                    && self.peek_at(2) == &Tok::LParen =>
-            {
-                self.run_case()?
             }
             Tok::Lower(name) => {
                 self.bump();

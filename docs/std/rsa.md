@@ -107,6 +107,8 @@ The size of the modulus.
 fn rsa.PrivateKey.bits(self: rsa.PrivateKey) -> Int
 ```
 
+The size of the modulus.
+
 ### public_key
 
 ```ayu fragment

@@ -17,6 +17,8 @@
 /// took the last one, the program stops at once, so ^C always gets through.
 /// A recording keeps each signal `next()` took, and a replay gives it back.
 
+/// A signal the program can take, by its name without `SIG`: `Int` is
+/// `SIGINT`, the ^C of a terminal.
 pub enum Signal derives Eq {
   Hup
   Int

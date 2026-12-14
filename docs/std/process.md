@@ -96,6 +96,8 @@ What `run` writes to its standard input.
 fn process.Output.success(self: process.Output) -> Bool
 ```
 
+Whether it exited with the status 0.
+
 ### Output.stdout_text
 
 ```ayu fragment
@@ -109,6 +111,8 @@ What it wrote, as text; `None` if that is not UTF-8.
 ```ayu fragment
 fn process.Output.stderr_text(self: process.Output) -> Option[String]
 ```
+
+What it wrote to its standard error, as text; `None` if that is not UTF-8.
 
 ### run
 

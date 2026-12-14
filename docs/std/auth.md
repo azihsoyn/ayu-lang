@@ -317,6 +317,10 @@ fn auth.KeyCache.ask(self: auth.KeyCache, make: fn(Chan[Result[auth.Keys, auth.E
 
 Needs `Spawn`.
 
+Asks the task that holds the keys: sends it the request `make` makes
+of a reply channel, and waits for the answer. An error once
+`with_keys` has ended.
+
 ### KeyCache.verify
 
 ```ayu fragment

@@ -40,6 +40,9 @@ pub enum Signal derives Eq {
 }
 ```
 
+A signal the program can take, by its name without `SIG`: `Int` is
+`SIGINT`, the ^C of a terminal.
+
 ### Signals
 
 ```ayu fragment

@@ -263,6 +263,39 @@ linear memory and counts references. The `wasmtime` command, `--runs 15`:
   `words` are ahead of Go and MoonBit here, and `lists` level with Rust). `strings` is level with Rust's here and
   ahead of Go's, where natively Go is 1.6x ahead: that distance is the engine's.
 
+### Other languages' Wasm on greent
+
+`ayu run` and Ayu's executables run a program with tasks on
+[greent](https://github.com/azihsoyn/greent-wasmtime), a patched Wasmtime that
+schedules wasi-threads as green threads. [engines.py](engines.py) checks greent
+as a WASI runtime for Wasm other compilers made, beside the `wasmtime` command:
+
+```sh
+GREENT=path/to/greent python3 bench/engines.py
+```
+
+It runs bench/other's Rust, Go and MoonBit modules, and every Go and Rust program
+of the Benchmarks Game whose problem is in [game/](game/README.md), built as
+`run.py` builds them for wasm32-wasip1, on both. It fails unless the two print
+the same bytes and both succeed or both fail. The Rust programs without crates
+are built again for wasm32-wasip1-threads: only greent runs those (the
+`wasmtime` command no longer has wasi-threads), and they are checked against the
+Benchmarks Game's output.
+
+On 2026-12-15 (greent at the commit Ayu pins, `wasmtime` 51.0.1), all 48 agreed
+(6 of them fail on both, the same way: those checked start threads, which
+wasm32-wasip1 has not), and
+the 13 threaded Rust programs printed the expected output on greent. A program
+that fails exits with 134 on `wasmtime` and with 1 on greent, the only
+difference seen.
+
+Their speed, timed once the same day (arm64 laptop, medians of 5; not a check):
+for bench/other's programs, greent took 0.64 to 1.07 times the time of the
+`wasmtime` command, mostly less (`fib` 0.79x in Rust and 0.64x in MoonBit), except
+three of Go's (`maps` 1.19x, `words` 1.20x, `strings` 1.12x). Whole runs of the
+Benchmarks Game's programs were level, except short Go runs: greent starts a Go
+module (2.7 MB) in 56 ms against 21 ms, which shows in runs of 0.2 s.
+
 ## Batch jobs
 
 `csvcheck` and `topk` are the yardstick for an experiment, not yet built: automatic

@@ -29,6 +29,37 @@ pub(super) fn explain(
     failed_site(wasm, site, values, &mut read).unwrap_or_else(|| explain_trap(e))
 }
 
+/// [`explain`] inside a host function: why a call it made (a case body,
+/// SPEC §12.2) failed.
+pub(super) fn explain_caller(
+    caller: &mut wasmtime::Caller<'_, Host>,
+    e: &wasmtime::Error,
+) -> String {
+    if let Some(m) = super::scale::out_of_work(e, caller.data()) {
+        return format!("the test {m}");
+    }
+    let mut global = |name: &str| {
+        caller
+            .get_export(name)
+            .and_then(|x| x.into_global())
+            .map(|g| g.get(&mut *caller))
+    };
+    let site = global("ayu_fail").and_then(|v| v.i32()).unwrap_or(0);
+    let values = [
+        global("ayu_fail_left").and_then(|v| v.i64()).unwrap_or(0),
+        global("ayu_fail_right").and_then(|v| v.i64()).unwrap_or(0),
+    ];
+    let wasm = caller
+        .data()
+        .case
+        .as_ref()
+        .map(|c| c.wasm.clone())
+        .unwrap_or_default();
+    let memory = caller.get_export("memory");
+    let mut read = |v: i64| read_string(&mut *caller, memory.clone(), v);
+    failed_site(&wasm, site, values, &mut read).unwrap_or_else(|| explain_trap(e))
+}
+
 /// [`explain`] from what greent gives after a trap: the instance's exported
 /// globals, read as it trapped, and the run's shared memory.
 pub(super) fn explain_globals(

@@ -1764,46 +1764,89 @@ pub fn main() with Spawn, Stdio {
 /// A task that waits on a clock or the network first gives back what its
 /// cache kept for being busy (up to 64 KB of each size), so that memory goes
 /// with the tasks that run, not with those that wait: a server's connections
-/// spend most of their time waiting for the next request. Each task here
-/// frees enough objects of one size to grow its batches, then sleeps while
-/// the others do the same.
+/// spend most of their time waiting for the next request (`bench/server`'s
+/// most memory went from 91 MB to 28 MB). How much memory a run ends with
+/// depends on how many tasks the machine runs at once, so this checks the
+/// code instead: each call of `sleep` comes right after `ayu.give_back`, and
+/// a program without tasks has neither the helper nor the call.
 #[test]
 fn waiting_tasks_give_back_what_they_kept() {
-    let src = r#"
-enum L { Nil, Cons(Int, L) }
-fn build(n: Int, acc: L) -> L = if n == 0 { acc } else { build(n - 1, Cons(n, acc)) }
-fn total(l: L, acc: Int) -> Int = match l { Nil => acc, Cons(x, rest) => total(rest, acc + x) }
-fn busy() -> Int {
-  var sum = 0
-  var i = 0
-  while i < 200 { sum = sum + total(build(500, Nil), 0); i = i + 1 }
-  sum
+    use wasmparser::{Name, NameSectionReader, Operator, Parser, Payload, TypeRef};
+    let calls_before_sleep = |w: &[u8]| -> (Vec<Option<u32>>, Option<u32>) {
+        let (mut sleep, mut give_back, mut funcs) = (None, None, 0u32);
+        let mut before = Vec::new();
+        for payload in Parser::new(0).parse_all(w) {
+            match payload.unwrap() {
+                Payload::ImportSection(r) => {
+                    for i in r.into_imports() {
+                        let i = i.unwrap();
+                        if let TypeRef::Func(_) = i.ty {
+                            if i.name == "sleep" {
+                                sleep = Some(funcs);
+                            }
+                            funcs += 1;
+                        }
+                    }
+                }
+                Payload::CodeSectionEntry(body) => {
+                    let mut last = None;
+                    for op in body.get_operators_reader().unwrap() {
+                        match op.unwrap() {
+                            Operator::Call { function_index } => {
+                                if Some(function_index) == sleep {
+                                    before.push(last);
+                                }
+                                last = Some(function_index);
+                            }
+                            _ => last = None,
+                        }
+                    }
+                }
+                Payload::CustomSection(c) if c.name() == "name" => {
+                    let r = NameSectionReader::new(wasmparser::BinaryReader::new(
+                        c.data(),
+                        c.data_offset(),
+                    ));
+                    for n in r {
+                        if let Name::Function(map) = n.unwrap() {
+                            for naming in map {
+                                let naming = naming.unwrap();
+                                if naming.name == "ayu.give_back" {
+                                    give_back = Some(naming.index);
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        (before, give_back)
+    };
+    let tasks = r#"
+fn nap(ms: Int) -> Int with Clock {
+  let _ = sleep(Duration.ms(ms))
+  ms
 }
-fn worker() -> Int with Clock {
-  let a = busy()
-  let _ = sleep(Duration.ms(50))
-  a + busy()
-}
-pub fn waiters(n: Int) -> Int with Spawn, Clock {
-  var tasks = []
-  var i = 0
-  while i < n { tasks = tasks.push(spawn worker()); i = i + 1 }
-  tasks.fold(0, fn(acc: Int, t: Task[Int]) -> Int { acc + t.join().unwrap_or(0) })
+pub fn main() with Spawn, Clock, Stdio {
+  let t = spawn nap(1)
+  print(nap(2) + t.join().unwrap_or(0))
 }
 "#;
-    let wasm = wasm(src);
-    let pages = |n: i64| {
-        let (result, host) = run(&wasm, "waiters", &[n], false).unwrap();
-        assert_eq!(result, Some(n * 400 * 500 * 501 / 2));
-        host.memory_pages
-    };
-    let few = pages(4);
-    let many = pages(64);
-    // 4 tasks end with 4 pages and 64 with about 27: what the tasks that
-    // run at once hold, and the chunks of new memory they took. Without the
-    // giving back, 64 end with about 52.
+    let (before, give_back) = calls_before_sleep(&wasm(tasks));
+    assert!(give_back.is_some(), "no ayu.give_back");
+    assert!(!before.is_empty(), "no call of sleep");
     assert!(
-        many <= few + 36,
-        "4 tasks end with {few} pages, 64 with {many}"
+        before.iter().all(|b| *b == give_back),
+        "{before:?}, ayu.give_back is {give_back:?}"
+    );
+    let alone = calls_before_sleep(&wasm(&tasks.replace("Spawn, ", "").replace(
+        "  let t = spawn nap(1)\n  print(nap(2) + t.join().unwrap_or(0))",
+        "  print(nap(2))",
+    )));
+    assert_eq!(alone.1, None, "ayu.give_back in a program without tasks");
+    assert!(
+        !alone.0.is_empty(),
+        "no call of sleep in a program without tasks"
     );
 }

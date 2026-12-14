@@ -1298,6 +1298,7 @@ fn real_main() -> Result<()> {
                 virtual_time: false,
                 skip_scales: false,
                 choices: None,
+                case: None,
                 max_work: None,
                 debug,
                 hash_seed,

@@ -1,23 +1,33 @@
 # The checks of std/html that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "9b6ce969c700e3e2"
+hash = "2ff8179352512c16"
 prelude = [
   "Array.eq",
   "Bytes.eq",
   "Bytes.to_string",
   "Char.to_string",
+  "Int.compare",
+  "Int.hash",
   "Int.to_string",
   "Map.contains",
+  "Map.get",
   "Map.insert",
+  "Map.keys",
   "Map.len",
   "Map.new",
+  "Map.remove",
+  "Option.eq",
   "String.compare",
+  "String.eq",
   "String.hash",
   "String.shown",
   "Tuple2.eq",
   "array_contains",
+  "array_get",
   "array_is_empty",
+  "array_join",
+  "array_last",
   "bytes_concat",
   "bytes_decode_utf8",
   "bytes_get",
@@ -59,16 +69,23 @@ prelude = [
   "fmt_float",
   "fmt_scale",
   "fmt_zeros",
+  "hash_mix",
   "hidden_char",
   "map_find",
   "map_index",
+  "map_order",
   "map_place",
   "map_same",
   "map_slot",
+  "option_unwrap_or",
   "result_is_err",
   "result_is_ok",
   "shown_bytes",
   "shown_text",
   "string_chars",
+  "string_split",
+  "string_split_once",
 ]
-proved = []
+proved = [
+  { fn = "std/html:set_places", kind = "overflow", nth = 0, check = "+" },
+]

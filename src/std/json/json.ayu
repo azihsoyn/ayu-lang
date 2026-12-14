@@ -2034,12 +2034,30 @@ impl FromJson for Int {
     other => expected("an Int", other)
   }
   fn shape(of: Option[Int]) -> Shape = Whole
-  fn read_json(b: Bytes, at: Int, depth: Int) -> Option[Got[Int]] = match number(b, at) {
-    Ok(p) => match p.value {
-      Int(n) => Some(Got { value: n, next: p.next })
-      _ => None
+  fn read_json(b: Bytes, at: Int, depth: Int) -> Option[Got[Int]] {
+    // Up to 17 digits without a fraction or an exponent, as `number` reads
+    // them first, but without a `Value`; anything else as `number` reads it.
+    let negative = byte(b, at) == 45
+    let first = if negative { at + 1 } else { at }
+    var i = first
+    var n = 0
+    var c = byte(b, i)
+    while c >= 48 && c <= 57 && i - first < 18 {
+      n = n * 10 + (c - 48)
+      i = i + 1
+      c = byte(b, i)
     }
-    Err(_) => None
+    let digits = i - first
+    if digits > 0 && digits < 18 && c != 46 && c != 101 && c != 69 && (digits == 1 || byte(b, first) != 48) {
+      return Some(Got { value: if negative { -n } else { n }, next: i })
+    }
+    match number(b, at) {
+      Ok(p) => match p.value {
+        Int(n) => Some(Got { value: n, next: p.next })
+        _ => None
+      }
+      Err(_) => None
+    }
   }
 }
 

@@ -1006,6 +1006,18 @@ Needs `Dom`.
 
 `g_replace`, on a page whose loops keep nothing (all written out).
 
+### g_costs
+
+```ayu fragment
+fn html.g_costs(k: Array[Int]) with Dom
+```
+
+Needs `Dom`.
+
+What one message cost the lets of a page built to count it (`ayu build
+--target web --debug`): three numbers for each operation the step went
+through, which `ayu.js` keeps with the message's operations.
+
 ### g_key
 
 ```ayu fragment
@@ -1213,7 +1225,7 @@ changes (`ayu.toml`'s experimental `updates` adds it).
 ### App.derived_inc
 
 ```ayu fragment
-fn html.App.derived_inc[S, M, E](self: html.App[S, M], make: fn(S) -> E, step: fn(E, S, Int, Array[Array[Int]]) -> E, hinted: Option[fn(S, M) -> ((S, Array[html.Cmd[M]]), Array[Array[Int]])], root: html.Part[E, M], changes: fn(M) -> Int) -> html.App[S, M] with Dom
+fn html.App.derived_inc[S, M, E](self: html.App[S, M], make: fn(S) -> E, step: fn(E, S, Int, Array[Array[Int]]) -> E with Dom, hinted: Option[fn(S, M) -> ((S, Array[html.Cmd[M]]), Array[Array[Int]])], root: html.Part[E, M], changes: fn(M) -> Int) -> html.App[S, M] with Dom
 ```
 
 Needs `Dom`.

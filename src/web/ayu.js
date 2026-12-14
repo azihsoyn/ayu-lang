@@ -919,6 +919,16 @@ function applyOps(mount, ops, view) {
   mount.__ayuAddresses = at;
   for (const op of ops) {
     const { do: what, at: where } = op.attrs;
+    // A page built with `--debug` says what each message cost its lets
+    // (`html.g_costs`): kept on the page, with how many of the message's
+    // operations change it.
+    if (what === "costs") {
+      view.counted = { costs: op.attrs.v === "" ? [] : op.attrs.v.split(" ").map(Number), dom: 0 };
+      (mount.__ayuCosts ??= []).push(view.counted);
+      continue;
+    }
+    if (what === "begin") view.counted = null;
+    else if (view.counted) view.counted.dom++;
     const node = op.target ?? addressed(view, where);
     switch (what) {
       case "begin":

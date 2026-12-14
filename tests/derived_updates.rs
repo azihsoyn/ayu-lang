@@ -811,6 +811,131 @@ fn the_dashboard_bench_derived_is_the_page_view_draws() {
     commutes("dash", &src);
 }
 
+/// Drives a page built with `--debug` (in `page/`) by clicks on the
+/// elements of these ids (`#q=text` types the text in `q`), and prints, for
+/// each, what the message cost: the DOM operations, then each operation of
+/// `updates.json`'s `ops` as `name how n`, or `all why n` when everything was
+/// worked out again.
+const COSTS: &str = r#"
+import { start } from "./page/ayu.js";
+import { readFileSync } from "node:fs";
+STUB
+const page = new Node_("main");
+await start(readFileSync(new URL("./page/app.wasm", import.meta.url)), page);
+const ops = JSON.parse(readFileSync(new URL("./page/updates.json", import.meta.url), "utf8")).ops;
+const find = (n, id) => n.attrs?.id === id ? n : n.childNodes.map((c) => find(c, id)).find(Boolean);
+for (const step of process.argv.slice(2)) {
+  const [id, text] = step.split("=");
+  const n = find(page, id);
+  if (text !== undefined) { n.value = text; n.fire("input"); } else n.fire("click");
+  const r = page.__ayuCosts?.at(-1) ?? { costs: [], dom: 0 };
+  const k = r.costs;
+  const said = [];
+  for (let i = 0; i < k.length; i += 3) said.push(k[i] < 0 ? `all ${k[i + 1]} ${k[i + 2]}` : `${ops[k[i]]} ${["follows", "whole", "again"][k[i + 1]]} ${k[i + 2]}`);
+  console.log(`${step}: dom ${r.dom}; ${said.join("; ")}`);
+}
+"#;
+
+/// What each step of `steps` cost the page of `src`, built with `--debug`,
+/// as `COSTS` prints it: one line for each step.
+fn costs(label: &str, src: &str, steps: &[&str]) -> Vec<String> {
+    let dir = std::env::temp_dir().join(format!("ayu-costs-{label}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("ayu.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nayu = \"0.1\"\n\n[standards]\notel = \"1.45\"\n\n[experimental]\nfeatures = [\"markup\", \"updates\"]\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("app.ayu"), src).unwrap();
+    let page = dir.join("page");
+    let (ok, _, err) = ayu_cli(&[
+        "build",
+        dir.join("app.ayu").to_str().unwrap(),
+        "--target",
+        "web",
+        "--debug",
+        "-o",
+        page.to_str().unwrap(),
+    ]);
+    assert!(ok, "{err}");
+    // The stand-in for the DOM that `DRIVE` uses.
+    let from = DRIVE.find("// A stand-in for the DOM").unwrap();
+    let to = DRIVE.find("const plain = new Node_").unwrap();
+    std::fs::write(
+        dir.join("costs.mjs"),
+        COSTS.replace("STUB", &DRIVE[from..to]),
+    )
+    .unwrap();
+    let out = std::process::Command::new("node")
+        .arg(dir.join("costs.mjs"))
+        .args(steps)
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(
+        out.status.success(),
+        "{said}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    said.lines().map(String::from).collect()
+}
+
+/// Whether each step's line says only operations over at most `most`
+/// elements, none worked out whole: what one row's change may cost.
+fn bounded(lines: &[String], most: usize) -> Result<(), String> {
+    for line in lines {
+        let (_, ops) = line.split_once("; ").unwrap_or((line, ""));
+        for op in ops.split("; ").filter(|o| !o.is_empty()) {
+            let words: Vec<&str> = op.split(' ').collect();
+            let n: usize = words.last().unwrap().parse().unwrap();
+            if words[0] == "all" || words[1] == "whole" || n > most {
+                return Err(format!("{line}: `{op}` is more than a change's cost"));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_rows_change_costs_the_dashboard_only_the_change() {
+    if std::process::Command::new("node")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        eprintln!("node is not installed: not running the web app");
+        return;
+    }
+    let src = include_str!("../bench/frontend/dash/dash.ayu").replace("load(100000)", "load(2000)");
+    let steps = ["load", "edit", "edit", "add", "q=an", "edit", "add"];
+    let said = costs("dash", &src, &steps);
+    assert_eq!(said.len(), steps.len(), "{said:?}");
+    // Loading and a query work everything out again, and say why.
+    assert!(said[0].contains("; all 2 2000"), "{}", said[0]);
+    assert!(said[4].contains("; all 1 2001"), "{}", said[4]);
+    // A row edited or added: each operation goes over that row, old and
+    // new, and one DOM operation or two change the page.
+    let changes: Vec<String> = [1, 2, 3, 5, 6].iter().map(|&i| said[i].clone()).collect();
+    bounded(&changes, 2).unwrap();
+    assert!(said[1].starts_with("edit: dom 1; rows follows 2; hits follows 2; sums.count follows 2; sums.sum follows 2; sums again 0; best follows 2"), "{}", said[1]);
+
+    // The same page with a loop the compiler does not read as a sum: the
+    // page is the same (a test above drives it), but an edit now works out
+    // the whole list of hits, which the costs show.
+    let loop_ = "    count = count.set(r.cat, count.at(r.cat) + 1)";
+    assert!(src.contains(loop_));
+    let unread = src.replace(
+        loop_,
+        "    if r.value >= 0 {\n      count = count.set(r.cat, count.at(r.cat) + 1)\n    }",
+    );
+    let said = costs("dash-unread", &unread, &["load", "edit"]);
+    let err = bounded(&said[1..], 2).unwrap_err();
+    assert!(err.contains("`hits.whole whole 2000`"), "{err}");
+    commutes("dash-unread", &unread.replace("load(2000)", "load(500)"));
+}
+
 /// A counter of `std/html`'s `program`, whose update, `main` or a helper
 /// may give commands or listen: `update` is what `Up` does, `main` what
 /// follows `html.program(..)`, and `extra` more functions of the program.

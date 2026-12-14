@@ -1,0 +1,148 @@
+//! `ayu test [path...] [--name S] [-j N]` (SPEC §12.2): what it walks, how
+//! it names, and that running packages side by side changes no result.
+mod common;
+use common::*;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// A project of three packages: two pass, one fails; and a package with no
+/// tests, which is not compiled (it does not type-check).
+fn project(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("ayu-test-paths-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for (file, text) in [
+        ("ayu.toml", "[package]\nname = \"shop\"\nayu = \"0.1\"\n"),
+        (
+            "main.ayu",
+            "import \"billing\"\n\npub fn main() {}\n\ntest \"main adds\" { assert(billing.fee(2) == 20) }\n",
+        ),
+        (
+            "billing/billing.ayu",
+            "pub fn fee(n: Int) -> Int = n * 10\n",
+        ),
+        (
+            "billing/billing_test.ayu",
+            "test \"a fee\" { assert(fee(1) == 10) }\n\ntest \"a wrong fee\" { assert_eq(fee(1), 11) }\n",
+        ),
+        ("orders/orders.ayu", "pub fn count() -> Int = 3\n"),
+        (
+            "orders/orders_test.ayu",
+            "test \"a count\" { assert(count() == 3) }\n",
+        ),
+        ("broken/broken.ayu", "pub fn f() -> Int = \"no\"\n"),
+    ] {
+        let p = dir.join(file);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+    dir
+}
+
+fn ayu_in(dir: &Path, args: &[&str]) -> (bool, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_ayu"))
+        .current_dir(dir)
+        .args(args)
+        .env("AYU_NO_CACHE", "1")
+        .output()
+        .unwrap();
+    let text =
+        String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+    (out.status.success(), text)
+}
+
+#[test]
+fn with_no_path_the_whole_project_is_tested_package_by_package() {
+    let dir = project("all");
+    let (ok, out) = ayu_in(&dir, &["test"]);
+    assert!(!ok, "{out}");
+    // Each package's lines together, in the order of the walk, whichever
+    // finished first; then the total.
+    let totals: Vec<&str> = out.lines().filter(|l| l.ends_with(" failed")).collect();
+    assert_eq!(
+        totals,
+        [
+            ".: 1 passed, 0 failed",
+            "billing: 1 passed, 1 failed",
+            "orders: 1 passed, 0 failed",
+            "3 packages: 3 passed, 1 failed",
+        ],
+        "{out}"
+    );
+    assert!(out.contains("FAIL  a wrong fee"), "{out}");
+    // The package without tests was not compiled: it does not type-check.
+    assert!(!out.contains("broken"), "{out}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn one_worker_and_many_give_the_same_results() {
+    let dir = project("jobs");
+    let (_, one) = ayu_in(&dir, &["test", "-j", "1"]);
+    let (_, many) = ayu_in(&dir, &["test", "-j", "8"]);
+    let strip = |s: &str| -> String {
+        s.lines()
+            .map(|l| l.split(" (").next().unwrap_or(l).to_string())
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    assert_eq!(strip(&one), strip(&many));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn name_keeps_the_tests_that_match_and_hides_the_rest() {
+    let dir = project("name");
+    let (ok, out) = ayu_in(&dir, &["test", "--name", "a fee"]);
+    assert!(ok, "{out}");
+    assert!(out.contains("ok    a fee"), "{out}");
+    assert!(!out.contains("orders"), "{out}");
+    assert!(!out.contains("a wrong fee"), "{out}");
+    let (ok, out) = ayu_in(&dir, &["test", "--name", "nothing like this"]);
+    assert!(ok, "{out}");
+    assert!(
+        out.contains("no test is named like `nothing like this`"),
+        "{out}"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn paths_name_packages_and_files_and_json_says_where_each_is_from() {
+    let dir = project("paths");
+    let (ok, out) = ayu_in(&dir, &["test", "orders", "main.ayu", "--json"]);
+    assert!(ok, "{out}");
+    let froms: Vec<&str> = out
+        .lines()
+        .map(|l| {
+            l.split("\"in\":\"")
+                .nth(1)
+                .unwrap()
+                .split('"')
+                .next()
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(froms, ["orders", "main.ayu"]);
+    // A package that does not compile is an error, and the others still run.
+    std::fs::write(
+        dir.join("broken/broken_test.ayu"),
+        "test \"f\" { assert(f() == 1) }\n",
+    )
+    .unwrap();
+    let (ok, out) = ayu_in(&dir, &["test", "broken", "orders"]);
+    assert!(!ok, "{out}");
+    assert!(out.contains("orders: 1 passed"), "{out}");
+    assert!(out.contains("did not compile"), "{out}");
+    let (ok, out) = ayu_in(&dir, &["test", "nowhere"]);
+    assert!(!ok);
+    assert!(out.contains("nowhere: no such file or directory"), "{out}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn outside_a_project_each_file_in_a_directory_is_a_program() {
+    // The tour's lessons are programs side by side, not one package.
+    let (ok, out, err) = ayu_cli(&["test", "tour", "--name", "zzz-none"]);
+    assert!(ok, "{out}{err}");
+    assert!(out.contains("no test is named like"), "{out}{err}");
+}

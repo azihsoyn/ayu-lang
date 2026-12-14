@@ -501,7 +501,7 @@ fn renamed(attrs: &[Attribute]) -> Vec<Attribute> {
         .collect()
 }
 
-/// `impl NewUser { fn from(source: User) -> NewUser = NewUser { ... } }`:
+/// `impl NewUser { pub fn from(source: User) -> NewUser = NewUser { ... } }`:
 /// copies the fields of `s` from a value of each struct it is derived from,
 /// `sources`, as `origins` says, in `Some` where `partial` made the field an
 /// `Option`. With one source the parameter is `source`; with several,
@@ -541,7 +541,7 @@ fn narrowing(
         .map(|i| format!("{}: Self", param(i)))
         .collect();
     let src = format!(
-        "impl{params} {ty} {{\n  fn from({}) -> Self = {} {{ {} }}\n}}\n",
+        "impl{params} {ty} {{\n  pub fn from({}) -> Self = {} {{ {} }}\n}}\n",
         taken.join(", "),
         s.name,
         values.join(", ")

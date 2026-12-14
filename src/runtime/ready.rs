@@ -92,6 +92,7 @@ pub fn call_ready_check() -> Option<Result<(), String>> {
             threads: Some(threads.clone()),
             tid: tid as u32,
             args: threads.args.clone(),
+            test_run: threads.test_run.clone(),
             listening: threads.listening.clone(),
             name: "ready".into(),
             ..Host::default()

@@ -1570,10 +1570,14 @@ fn code_lengths(counts: Array[Int], count: Int, limit: Int) -> Array[Int]
   requires 2 <= count && count <= 512 && 1 <= limit && limit <= 15
 {
   // The symbols that are seen, the least seen first: `times * 512 + symbol`.
+  // A count past `counts` is 0, and one is at most 2^40 (a block is far
+  // shorter), so that a key does not overflow.
+  let given = if count < counts.len() { count } else { counts.len() }
   var keys: Array[Int] = []
   var s = 0
-  while s < count {
-    let c = seen(counts, s)
+  while s < given {
+    let seen = counts.at(s)
+    let c = if seen > 1099511627776 { 1099511627776 } else { seen }
     if c > 0 {
       keys = keys.push(c * 512 + s)
     }
@@ -1581,7 +1585,7 @@ fn code_lengths(counts: Array[Int], count: Int, limit: Int) -> Array[Int]
   }
   s = 0
   while keys.len() < 2 && s < count {
-    if seen(counts, s) == 0 {
+    if s >= given || counts.at(s) == 0 {
       keys = keys.push(512 + s)
     }
     s = s + 1
@@ -1593,14 +1597,14 @@ fn code_lengths(counts: Array[Int], count: Int, limit: Int) -> Array[Int]
     return Array.filled(count, 0)
   }
   // The weights of the leaves, in that order.
-  var w: Array[Int] = []
+  var w = Array.filled(n, 0)
   var i = 0
   while i < n
-    invariant w.len() == i && 0 <= i && i <= n
+    invariant w.len() == n && 0 <= i && i <= n
     invariant w.all(fn(x: Int) -> Bool { 0 <= x && x <= 1099511627777 })
   {
     let k = keys.at(i).shift_right(9)
-    w = w.push(if k < 0 { 0 } else if k > 1099511627777 { 1099511627777 } else { k })
+    w = w.set(i, if k < 0 { 0 } else if k > 1099511627777 { 1099511627777 } else { k })
     i = i + 1
   }
   // Huffman's tree, as Moffat and Katajainen build it: node `next` joins
@@ -1759,14 +1763,6 @@ fn code_lengths(counts: Array[Int], count: Int, limit: Int) -> Array[Int]
   }
   lengths
 }
-
-// How many times symbol `s` is seen: 0 past the counts, and at most 2^40 (a
-// block is far shorter), so that its key does not overflow.
-fn seen(counts: Array[Int], s: Int) -> Int where 0 <= result && result <= 1099511627776
-  = match counts.get(s) {
-    Some(c) => if c < 0 { 0 } else if c > 1099511627776 { 1099511627776 } else { c }
-    None => 0
-  }
 
 // The codes of the lengths `lengths`, numbered as `codes` numbers them, each
 // backwards: as its bits go into the bytes.

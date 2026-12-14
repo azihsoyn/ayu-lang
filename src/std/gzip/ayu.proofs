@@ -1,7 +1,7 @@
 # The checks of std/gzip that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "c501fffc20bb07c6"
+hash = "a4916128d01accd5"
 prelude = [
   "Int.compare",
   "array_all",
@@ -57,7 +57,7 @@ proved = [
   { fn = "std/gzip:code_lengths", kind = "invariant", nth = 1, check = "parent.all(fn(p: Int) -> Bool { 0 <= p && p < n - 1 })" },
   { fn = "std/gzip:code_lengths", kind = "invariant", nth = 0, check = "root + leaf == 2 * next" },
   { fn = "std/gzip:code_lengths", kind = "invariant", nth = 0, check = "w.all(fn(x: Int) -> Bool { 0 <= x && x <= 1099511627777 })" },
-  { fn = "std/gzip:code_lengths", kind = "invariant", nth = 0, check = "w.len() == i && 0 <= i && i <= n" },
+  { fn = "std/gzip:code_lengths", kind = "invariant", nth = 0, check = "w.len() == n && 0 <= i && i <= n" },
   { fn = "std/gzip:code_lengths", kind = "invariant", nth = 0, check = "w.len() == n && n <= 512" },
   { fn = "std/gzip:code_lengths", kind = "overflow", nth = 0, check = "*" },
   { fn = "std/gzip:code_lengths", kind = "overflow", nth = 1, check = "*" },
@@ -215,7 +215,6 @@ proved = [
   { fn = "std/gzip:le32", kind = "overflow", nth = 0, check = "-" },
   { fn = "std/gzip:length_bits", kind = "ensures", nth = 0, check = "result.len() == 29 && result.all(fn(x: Int) -> Bool { 0 <= x && x <= 5 })" },
   { fn = "std/gzip:length_from", kind = "ensures", nth = 0, check = "result.len() == 29 && result.all(fn(x: Int) -> Bool { 3 <= x && x <= 258 })" },
-  { fn = "std/gzip:seen", kind = "ensures", nth = 0, check = "0 <= result && result <= 1099511627776" },
   { fn = "std/gzip:writing", kind = "invariant", nth = 0, check = "0 <= d && d <= 32896 && stop <= 32768 && near.len() == 256 && far.len() == 256" },
   { fn = "std/gzip:writing", kind = "invariant", nth = 0, check = "0 <= l && length_symbol.len() == 259" },
   { fn = "std/gzip:writing", kind = "invariant", nth = 0, check = "0 <= s && length_symbol.len() == 259" },

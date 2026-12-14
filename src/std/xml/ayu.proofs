@@ -1,7 +1,7 @@
 # The checks of std/xml that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "c3a31c805d3ddd4e"
+hash = "f8fa9c7cd1ab12e2"
 prelude = [
   "Array.eq",
   "Array.slice",

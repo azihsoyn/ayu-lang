@@ -2668,6 +2668,29 @@ pub fn d_top[T: Eq, e](s: Sorted[T], top: Array[T], d: Delta[T], cmp: fn(T, T) -
   }
 }
 
+/// The `n` elements from `from` on of a sorted list kept as runs, in order,
+/// as `window` gives them: the runs before `from` are passed by their
+/// lengths, so this costs the number of runs and `n`.
+pub fn s_window[T](s: Sorted[T], from: Int, n: Int) -> Array[T] {
+  var out: Array[T] = []
+  var at = 0
+  let start = if from < 0 { 0 } else { from }
+  for run in s.runs {
+    if out.len() >= n {
+      return out
+    }
+    if at + run.len() > start {
+      var i = if start > at { start - at } else { 0 }
+      while i < run.len() && out.len() < n {
+        out = out.push(run.at(i))
+        i = i + 1
+      }
+    }
+    at = at + run.len()
+  }
+  out
+}
+
 /// The first `k` of a sorted list kept as runs, in order.
 pub fn s_take[T](s: Sorted[T], k: Int) -> Array[T] {
   var out: Array[T] = []

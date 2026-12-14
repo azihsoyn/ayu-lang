@@ -644,6 +644,17 @@ fn take[T](self, n: Int) -> Array[T]
 The first `n` elements, in order: all of them when there are fewer, none
 when `n` is 0 or less.
 
+#### window
+
+```ayu fragment
+fn window[T](self, from: Int, n: Int) -> Array[T]
+```
+
+The `n` elements from `from` on, in order: the part of the list a page
+shows (`hits.window(m.offset, 50)`, the 50 rows from `m.offset`). As
+many as there are: fewer near the end, none from past it or when `n` is 0
+or less; a `from` below 0 counts from 0.
+
 #### sum_by
 
 ```ayu fragment

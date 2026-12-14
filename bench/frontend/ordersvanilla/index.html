@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>orders: vanilla</title></head>
+<body><main><div>
+<button id="load">Load orders</button>
+<button id="refresh">Refresh</button>
+<input id="q">
+<button id="all">All</button>
+<button id="s0">New 0</button>
+<button id="s1">Paid 0</button>
+<button id="s2">Shipped 0</button>
+<button id="s3">Cancelled 0</button>
+<button id="ship">Ship an order</button>
+<p id="count">0 orders, 0 in all</p>
+<table id="list"><tbody></tbody></table>
+</div></main>
+<script>
+// The same page as orders.ayu, written by hand: one pass over the orders
+// for each change that counts, sums and keeps the 50 latest in a sorted
+// buffer, and table rows reused with their text nodes.
+const labels = ["new", "paid", "shipped", "cancelled"];
+const names = ["New", "Paid", "Shipped", "Cancelled"];
+let orders = [], query = "", status = -1, ships = 0;
+const $ = (s) => document.querySelector(s);
+const tbody = $("#list tbody");
+const later = (a, b) => (a.day !== b.day ? a.day > b.day : a.id < b.id);
+function show() {
+  const per = [0, 0, 0, 0];
+  let count = 0, total = 0;
+  const top = [];
+  for (const o of orders) {
+    per[o.status]++;
+    if ((status >= 0 && o.status !== status) || !o.customer.includes(query)) continue;
+    count++; total += o.amount;
+    if (top.length < 50 || later(o, top[top.length - 1])) {
+      let i = top.length < 50 ? top.length : 49;
+      while (i > 0 && later(o, top[i - 1])) { top[i] = top[i - 1]; i--; }
+      top[i] = o;
+    }
+  }
+  for (let s = 0; s < 4; s++) $("#s" + s).firstChild.data = names[s] + " " + per[s];
+  $("#count").firstChild.data = count + " orders, " + total + " in all";
+  while (tbody.children.length > top.length) tbody.lastChild.remove();
+  while (tbody.children.length < top.length) {
+    const tr = document.createElement("tr");
+    for (let k = 0; k < 5; k++) tr.appendChild(document.createElement("td")).appendChild(document.createTextNode(""));
+    tbody.appendChild(tr);
+  }
+  top.forEach((o, i) => {
+    const tds = tbody.children[i].children;
+    const v = [o.id, o.customer, labels[o.status], o.amount, o.day];
+    for (let k = 0; k < 5; k++) { const t = tds[k].firstChild; const s = String(v[k]); if (t.data !== s) t.data = s; }
+  });
+}
+const load = async (v) => { orders = await (await fetch(`/data/orders-${v}.json`)).json(); ships = 0; show(); };
+$("#load").onclick = () => load(1);
+$("#refresh").onclick = () => load(2);
+$("#q").oninput = (e) => { query = e.target.value; show(); };
+$("#all").onclick = () => { status = -1; show(); };
+for (let s = 0; s < 4; s++) $("#s" + s).onclick = () => { status = s; show(); };
+$("#ship").onclick = () => {
+  if (!orders.length) return;
+  const i = (ships * 7919) % orders.length; ships++;
+  orders[i] = { ...orders[i], status: 2 }; show();
+};
+</script>
+</body></html>

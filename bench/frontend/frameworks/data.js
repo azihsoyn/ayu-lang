@@ -23,3 +23,7 @@ export function load(count) {
   return rows;
 }
 export const byValue = (a, b) => a.value !== b.value ? b.value - a.value : a.id - b.id;
+// The orders pages' helpers (see ../orders/orders.ayu).
+export const label = (s) => ["new", "paid", "shipped", "cancelled"][s];
+export const byDay = (a, b) => (a.day !== b.day ? b.day - a.day : a.id - b.id);
+export const fetchOrders = async (v) => (await fetch(`/data/orders-${v}.json`)).json();

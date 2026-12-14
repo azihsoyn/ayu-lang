@@ -1,0 +1,93 @@
+// A page as a business app has them, fed over HTTP: 10,000 orders fetched
+// as JSON, searched by customer, filtered by status, with the count of each
+// status, the total of what matches and the 50 latest of it. Written as one
+// would, with no regard for the cost.
+import "std/html"
+import "std/http"
+import "std/json"
+
+struct Order derives Eq, Show, Json {
+  id: Int
+  customer: String
+  status: Int
+  amount: Int
+  day: Int
+}
+
+struct Model derives Eq, Show {
+  orders: Array[Order]
+  query: String
+  // The status shown, or -1 for all.
+  status: Int
+  ships: Int
+}
+
+enum Msg derives Eq, Show {
+  Load
+  Refresh
+  Loaded(Array[Order])
+  Failed
+  Query(String)
+  Only(Int)
+  Ship
+}
+
+fn first() -> http.Endpoint[(), Array[Order]] = http.get("/data/orders-1.json")
+
+// The same orders a while later.
+fn second() -> http.Endpoint[(), Array[Order]] = http.get("/data/orders-2.json")
+
+fn got(r: Result[Array[Order], http.Error]) -> Msg = match r {
+  Ok(orders) => Loaded(orders)
+  Err(_) => Failed
+}
+
+fn update(m: Model, msg: Msg) -> (Model, Array[html.Cmd[Msg]]) = match msg {
+  Load => (m, [html.call(first(), (), got)])
+  Refresh => (m, [html.call(second(), (), got)])
+  Loaded(orders) => (Model { orders: orders, query: m.query, status: m.status, ships: 0 }, [])
+  Failed => (m, [])
+  Query(q) => (Model { orders: m.orders, query: q, status: m.status, ships: m.ships }, [])
+  Only(s) => (Model { orders: m.orders, query: m.query, status: s, ships: m.ships }, [])
+  // An order is shipped: the next one of a fixed stride.
+  Ship => if m.orders.len() == 0 {
+    (m, [])
+  } else {
+    let i = (m.ships * 7919) % m.orders.len()
+    let o = m.orders.at(i)
+    (Model { orders: m.orders.set(i, Order { id: o.id, customer: o.customer, status: 2, amount: o.amount, day: o.day }), query: m.query, status: m.status, ships: m.ships + 1 }, [])
+  }
+}
+
+fn label(status: Int) -> String = match status {
+  0 => "new"
+  1 => "paid"
+  2 => "shipped"
+  _ => "cancelled"
+}
+
+fn view(m: Model) -> html.Html[Msg] {
+  let hits: Array[Order] = m.orders.filter(fn(o: Order) -> Bool { (m.status < 0 || o.status == m.status) && o.customer.contains(m.query) })
+  let per: Array[Int] = m.orders.sum_by(4, fn(o: Order) -> Int { o.status }, fn(o: Order) -> Int { 1 })
+  let total: Int = hits.fold(0, fn(a: Int, o: Order) -> Int { a + o.amount })
+  let latest: Array[Order] = hits.sort_by(fn(a: Order, b: Order) -> Int { if a.day != b.day { b.day - a.day } else { a.id - b.id } }).take(50)
+  <div>
+    <button id="load" onclick=${Load}>Load orders</button>
+    <button id="refresh" onclick=${Refresh}>Refresh</button>
+    <input id="q" oninput=${Query} />
+    <button id="all" onclick=${Only(-1)}>All</button>
+    <button id="s0" onclick=${Only(0)}>New ${per.at(0)}</button>
+    <button id="s1" onclick=${Only(1)}>Paid ${per.at(1)}</button>
+    <button id="s2" onclick=${Only(2)}>Shipped ${per.at(2)}</button>
+    <button id="s3" onclick=${Only(3)}>Cancelled ${per.at(3)}</button>
+    <button id="ship" onclick=${Ship}>Ship an order</button>
+    <p id="count">${hits.len()} orders, ${total} in all</p>
+    <table id="list"><tbody>
+        $for o in latest key "${o.id}" {
+          <tr><td>${o.id}</td><td>${o.customer}</td><td>${label(o.status)}</td><td>${o.amount}</td><td>${o.day}</td></tr>
+        }
+      </tbody></table>
+  </div>
+}
+
+pub fn main() -> html.App[Model, Msg] with Dom = html.program((Model { orders: [], query: "", status: -1, ships: 0 }, []), update, view)

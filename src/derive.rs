@@ -71,9 +71,12 @@ fn json_direct(s: &StructDecl, keys: &[String], strict: bool, ty: &str) -> Strin
     }
     out += "    if json.empty_object(b, i) {\n      i = -(i + 2)\n    }\n    while i >= 0 {\n      let k = json.field_key(b, i)?\n      ";
     for (f, k) in s.fields.iter().zip(keys) {
+        // A name of another length is passed over without a call; one with
+        // an escape (`k.value` -1) is compared as text.
         out += &format!(
-            "if json.key_is(b, i, k.value, \"{k}\") {{\n        let g = json.field_value(f_{0}, b, k.next, depth + 1)?\n        f_{0} = Some(g.value)\n        i = json.after_field(b, g.next)?\n      }} else ",
-            f.name
+            "if (k.value - i == {end} || k.value < 0) && json.key_is(b, i, k.value, \"{k}\") {{\n        let g = json.field_value(f_{0}, b, k.next, depth + 1)?\n        f_{0} = Some(g.value)\n        i = json.after_field(b, g.next)?\n      }} else ",
+            f.name,
+            end = k.len() + 1
         );
     }
     out += if strict {

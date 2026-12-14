@@ -2157,6 +2157,13 @@ pub fn main() with Stdio {
   print(r.substring(0, 60))
   let ok: Result[Array[Option[Float]], json.Error] = json.read("[1, null, 2.5, -0]")
   print("${ok}")
+  // Ints read straight at their first digits, and every other way they are
+  // written: leading zeros, 17, 18 and 19 digits, past an Int, a fraction, an
+  // exponent, a sign alone.
+  for t in ["0", "-0", "7", "-12", "012", "-012", "12345678901234567", "-12345678901234567", "123456789012345678", "9223372036854775807", "-9223372036854775808", "9223372036854775808", "1.0", "1e2", "1E2", "-", "--1", "5x", " 5 ", "[1]"] {
+    let r: Result[Int, json.Error] = json.read(t)
+    print(same(t, r))
+  }
 }
 "##;
     let out = lines(src);
@@ -2165,7 +2172,21 @@ pub fn main() with Stdio {
         "{}",
         out.join("\n")
     );
-    assert_eq!(out.len(), 35, "{}", out.join("\n"));
+    assert_eq!(out.len(), 55, "{}", out.join("\n"));
+    assert_eq!(
+        out[35..44],
+        [
+            "Ok(0)",
+            "Ok(0)",
+            "Ok(7)",
+            "Ok(-12)",
+            "Err(1:1: a number cannot start with 0)",
+            "Err(1:2: a number cannot start with 0)",
+            "Ok(12345678901234567)",
+            "Ok(-12345678901234567)",
+            "Ok(123456789012345678)",
+        ]
+    );
     assert!(
         out[0].starts_with(
             "Ok(Item { id: 1, label: \"a\", score: 2.0, on: true, tags: [Tag { name: \"x\" }]"

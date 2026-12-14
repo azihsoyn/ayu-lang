@@ -363,7 +363,9 @@ fn call(name: &str, args: &Value) -> Result<String, String> {
             if let Some(k) = arg("preemptions") {
                 a.extend(["--systematic", "--preemptions", k]);
             }
-            a.extend(arg("filter"));
+            if let Some(name) = arg("filter") {
+                a.extend(["--name", name]);
+            }
             command(&a)
         }
         "lint" => command(&["lint", "--json", path()?]),

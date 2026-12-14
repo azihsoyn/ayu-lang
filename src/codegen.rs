@@ -336,7 +336,7 @@ const PRUNE_EVERY: i32 = 16;
 /// The `ayu.fail` exception tag, in modules with threads.
 const FAIL_TAG: u32 = 0;
 /// Helper functions that follow `ayu.alloc` in modules with threads.
-const HELPERS: [&str; 11] = [
+const HELPERS: [&str; 12] = [
     "ayu.task_wait",
     "ayu.school_end",
     "ayu.school_prune",
@@ -348,6 +348,7 @@ const HELPERS: [&str; 11] = [
     "ayu.fail",
     "ayu.alloc_slow",
     "ayu.free_slow",
+    "ayu.give_back",
 ];
 const TASK_WAIT: u32 = 0;
 const SCHOOL_END: u32 = 1;
@@ -360,6 +361,12 @@ const TASK_JOIN: u32 = 7;
 const FAIL: u32 = 8;
 const ALLOC_SLOW: u32 = 9;
 const FREE_SLOW: u32 = 10;
+/// Gives back what the running task's cache kept because it was busy (see
+/// [`give_back`]): called before the task waits on the network or a clock.
+/// Memory then goes with the tasks that run, not with those that wait: in
+/// `bench/server`, 64 connections each held up to 64 KB of each size it
+/// used between requests (91 MB at most, 37 MB with this).
+const GIVE_BACK: u32 = 11;
 /// The global that holds the running thread's task, in modules with
 /// threads: after the trace switch, if there is one. Exported as `ayu_task`
 /// for the host, whose `sleep` ends early in a cancelled task.
@@ -1457,6 +1464,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             add_type(&mut types, &[Types::BOOL], Types::UNIT),
             add_type(&mut types, &[Types::BOOL], Types::BOOL),
             add_type(&mut types, &[Types::BOOL], Types::UNIT),
+            add_type(&mut types, &[], Types::UNIT),
         ];
         // Schools hold a reference to each task in their list.
         let task_drop = rc.as_ref().and_then(|r| r.task_drop_index());
@@ -1493,6 +1501,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
                     f
                 }
             },
+            give_back_function(),
         ];
         for (ty, body) in tys.into_iter().zip(bodies.iter()) {
             functions.function(ty);
@@ -3316,9 +3325,12 @@ fn enter_cache(s: &mut InstructionSink<'_>, alloc: u32, cache: u32, head: u32) {
 /// its chunk to the list of large objects, and the next task starts again at
 /// [`FIRST_CHUNK`]. Tasks end a moment after they say they have, so a task
 /// that starts then takes a new cache: without this, every such cache kept
-/// up to 64 KB of each size and a chunk. Locals `cell`, `object` and `size`
-/// are scratch.
-fn give_back(s: &mut InstructionSink<'_>, cell: u32, object: u32, size: u32) {
+/// up to 64 KB of each size and a chunk. With `chunk` false, the batches
+/// only: before a task waits (see [`GIVE_BACK`]), when it keeps its chunk to
+/// go on with (the chunk's rest given away at each wait took more memory, in
+/// `bench/server`, than it saved). Locals `cell`, `object` and `size` are
+/// scratch.
+fn give_back(s: &mut InstructionSink<'_>, cell: u32, object: u32, size: u32, chunk: bool) {
     // The sizes, if one has grown: `cell` from the cache's 16 bytes for 8 to
     // those for SMALL_MAX.
     s.global_get(CACHE).i32_load(mem(CACHE_GROWN, 2));
@@ -3365,6 +3377,9 @@ fn give_back(s: &mut InstructionSink<'_>, cell: u32, object: u32, size: u32) {
         .br_if(0);
     s.end();
     s.end();
+    if !chunk {
+        return;
+    }
     // The rest of the chunk, if the task took more than its first.
     s.global_get(CACHE)
         .i32_load(mem(CACHE_CHUNK_SIZE, 2))
@@ -3418,6 +3433,20 @@ fn give_back(s: &mut InstructionSink<'_>, cell: u32, object: u32, size: u32) {
             .i32_store(mem(CACHE_CHUNK_SIZE, 2));
     }
     s.end();
+}
+
+/// [`GIVE_BACK`]: [`give_back`] in a thread that has a cache.
+fn give_back_function() -> Function {
+    let ([], mut l) = Locals::params();
+    let (cell, object, size) = (l.i32(), l.i32(), l.i32());
+    let mut f = l.function();
+    let mut s = f.instructions();
+    s.global_get(CACHE);
+    s.if_(BlockType::Empty);
+    give_back(&mut s, cell, object, size, false);
+    s.end();
+    s.end();
+    f
 }
 
 /// At the end of a thread: leaves its cache, with the freed objects in it,
@@ -5010,7 +5039,7 @@ impl Ctx<'_> {
         emit_notify(&mut s, self.sched, TASK_STATE);
         s.drop();
         self.drop_task_ref(&mut s, task);
-        give_back(&mut s, cell, object, size);
+        give_back(&mut s, cell, object, size, true);
         leave_cache(&mut s, cache, head);
         s.return_();
         s.end(); // try_table
@@ -5036,7 +5065,7 @@ impl Ctx<'_> {
         emit_notify(&mut s, self.sched, TASK_STATE);
         s.drop();
         self.drop_task_ref(&mut s, task);
-        give_back(&mut s, cell, object, size);
+        give_back(&mut s, cell, object, size, true);
         leave_cache(&mut s, cache, head);
         s.end();
         f
@@ -6986,8 +7015,11 @@ impl Ctx<'_> {
                     .local_get(text)
                     .i32_const(STR_BYTES as i32)
                     .i32_add()
-                    .i32_const(READ_CAP as i32)
-                    .call(self.func_index(Callee::Builtin(Builtin::Read)))
+                    .i32_const(READ_CAP as i32);
+                if self.threaded {
+                    s.call(self.helper(GIVE_BACK));
+                }
+                s.call(self.func_index(Callee::Builtin(Builtin::Read)))
                     .i32_store(mem(STR_LEN, 2));
                 s.local_get(text);
             }
@@ -7009,8 +7041,11 @@ impl Ctx<'_> {
                     .local_get(bytes)
                     .i32_const(ARR_SLOTS as i32)
                     .i32_add()
-                    .i32_const(READ_CAP as i32)
-                    .call(self.func_index(Callee::Builtin(Builtin::ReadBytes)))
+                    .i32_const(READ_CAP as i32);
+                if self.threaded {
+                    s.call(self.helper(GIVE_BACK));
+                }
+                s.call(self.func_index(Callee::Builtin(Builtin::ReadBytes)))
                     .i32_store(mem(ARR_LEN, 2));
                 s.local_get(bytes);
             }
@@ -7384,6 +7419,9 @@ impl Ctx<'_> {
             }
             TExprKind::Str(text) => {
                 s.i32_const(self.strings.addr(text) as i32);
+            }
+            TExprKind::MakeClosure { func, captures, .. } if captures.is_empty() => {
+                s.i32_const(self.strings.closures[func] as i32);
             }
             TExprKind::MakeClosure {
                 func,
@@ -9326,6 +9364,9 @@ impl Ctx<'_> {
         {
             self.why_out(s, a, e.span);
         }
+        if self.threaded && matches!(callee, Callee::Builtin(b) if b.parks()) {
+            s.call(self.helper(GIVE_BACK));
+        }
         s.call(self.call_target(callee, args));
         for (i, ty) in after {
             s.local_get(self.local(i));
@@ -10884,6 +10925,10 @@ struct Strings {
     /// struct without fields: one static object each, whatever the type, as
     /// such a value is only its tag. So building one allocates nothing.
     nullary: HashMap<Option<i32>, u32>,
+    /// Closures without captured values, by function: one static object
+    /// each, as such a value is only its function. So making one allocates
+    /// nothing, and dropping it frees nothing.
+    closures: HashMap<usize, u32>,
     /// The tables of the matches that are one (see [`ValueTable`]), by the
     /// address of the `match`.
     tables: HashMap<usize, u32>,
@@ -10916,11 +10961,13 @@ impl Strings {
             }
             crate::typeck::for_each_child_ref(e, &mut |c| tables(c, out));
         }
+        let mut bare: std::collections::BTreeSet<usize> = Default::default();
         fn walk(
             e: &TExpr,
             texts: &mut Vec<String>,
             used: &mut bool,
             tags: &mut std::collections::BTreeSet<Option<i32>>,
+            bare: &mut std::collections::BTreeSet<usize>,
         ) {
             if e.ty == Types::STRING {
                 *used = true;
@@ -10948,13 +10995,16 @@ impl Strings {
                 TExprKind::List { nil, .. } => {
                     tags.insert(Some(*nil));
                 }
+                TExprKind::MakeClosure { func, captures, .. } if captures.is_empty() => {
+                    bare.insert(*func);
+                }
                 TExprKind::ToStr(x) if x.ty == Types::BOOL => {
                     texts.push("true".into());
                     texts.push("false".into());
                 }
                 _ => {}
             }
-            crate::typeck::for_each_child_ref(e, &mut |c| walk(c, texts, used, tags));
+            crate::typeck::for_each_child_ref(e, &mut |c| walk(c, texts, used, tags, bare));
         }
         // Only the functions compiled: a function nothing calls has a body
         // that is never run, and its texts would only make the module larger.
@@ -10976,10 +11026,10 @@ impl Strings {
                     tags.insert(Some(tag as i32));
                 }
             }
-            walk(&f.body, &mut texts, &mut used, &mut tags);
+            walk(&f.body, &mut texts, &mut used, &mut tags, &mut bare);
             tables(&f.body, &mut matches);
             for (_, c) in f.requires.iter().chain(&f.ensures) {
-                walk(c, &mut texts, &mut used, &mut tags);
+                walk(c, &mut texts, &mut used, &mut tags, &mut bare);
             }
         }
         // `try_join` describes failures with the texts of their sites.
@@ -11032,6 +11082,26 @@ impl Strings {
             nullary.insert(tag, STATIC_START + data.len() as u32);
             data.extend_from_slice(&(tag.unwrap_or(0) as i64).to_le_bytes());
         }
+        // A closure's object is its function's table slot and, with
+        // reference counting, the slot of the function that drops what it
+        // captured (here nothing: a static object is never dropped).
+        let first_closure = program
+            .funcs
+            .iter()
+            .position(|f| f.closure)
+            .unwrap_or(program.funcs.len());
+        let count = program.funcs.len() - first_closure;
+        let mut closures = HashMap::new();
+        for func in bare {
+            data.extend_from_slice(&CLOSURE_ENV.to_le_bytes());
+            data.extend_from_slice(&(-1i32).to_le_bytes());
+            closures.insert(func, STATIC_START + data.len() as u32);
+            data.extend_from_slice(&((func - first_closure) as u32).to_le_bytes());
+            data.extend_from_slice(&((count + func - first_closure) as u32).to_le_bytes());
+            while data.len() % 8 != 0 {
+                data.push(0);
+            }
+        }
         let failures = failure_texts.as_ref().map(|list| {
             let table = STATIC_START + data.len() as u32;
             for t in list {
@@ -11078,6 +11148,7 @@ impl Strings {
             used,
             addrs,
             nullary,
+            closures,
             data,
             heap_start,
             failures,

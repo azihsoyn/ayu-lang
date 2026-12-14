@@ -1077,6 +1077,26 @@ fn secrets_are_never_shown() {
         "import \"std/json\"\nstruct Settings derives Json { password: Secret[String] }\n",
     );
     assert!(e.contains(hint), "{e}");
+    // The value inside is the prelude's: no field reads it and no literal
+    // makes one, so `expose()` is the only way out (and a review finds it).
+    for (src, ty) in [
+        (
+            "pub fn main() with Stdio {\n  print(Secret.new(\"k\").hidden)\n}\n",
+            "Secret[String]",
+        ),
+        (
+            "pub fn main() with Stdio {\n  print(PII.new(\"k\").hidden)\n}\n",
+            "PII[String]",
+        ),
+    ] {
+        let e = compile_err(src);
+        assert!(
+            e.contains(&format!("'{ty}' is opaque, so its fields are hidden")),
+            "{e}"
+        );
+    }
+    let e = compile_err("pub fn main() {\n  let s = Secret { hidden: 1 }\n}\n");
+    assert!(e.contains("opaque"), "{e}");
 }
 
 /// A `Secret[String]` becomes a `Secret[Bytes]` without leaving its wrapper,

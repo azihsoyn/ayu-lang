@@ -1408,7 +1408,9 @@ html.Part {{ reads: ayu_reads, site: \"\", create: ayu_create, patch: ayu_patch,
             }
             ExprKind::Method(recv, m, _) => match m.as_str() {
                 "enumerate" => Some(format!("(Int, {})", self.item_type(recv)?)),
-                "filter" | "reverse" | "sort" | "sort_by" | "take" | "skip" => self.item_type(recv),
+                "filter" | "reverse" | "sort" | "sort_by" | "take" | "skip" | "window" => {
+                    self.item_type(recv)
+                }
                 _ => None,
             },
             ExprKind::Var(v) => self
@@ -1554,6 +1556,15 @@ enum LetKind {
         cmp: usize,
         k: usize,
     },
+    /// `sort_by(cmp).window(from, n)`: the sorted list kept as runs, from
+    /// which the window is taken again where the list changes or where a
+    /// message changes `from` or `n` only.
+    Window {
+        src: Src,
+        cmp: usize,
+        from: usize,
+        n: usize,
+    },
     /// `any(p)` (`all` false) or `all(p)`, kept as how many elements
     /// match (do not match, for `all`).
     Any {
@@ -1615,6 +1626,9 @@ struct IncPlan {
     /// The fields the closures read: a message that changes one works
     /// everything out again.
     params: u64,
+    /// The fields a window's `from` and `n` read: a message that changes
+    /// one takes the window again from the sorted list.
+    windows: u64,
     /// The lists followed, by field.
     sources: Vec<usize>,
     filters: Vec<String>,
@@ -2022,6 +2036,7 @@ impl Gen {
             kinds: Vec::new(),
             slots: Vec::new(),
             params: 0,
+            windows: 0,
             sources: Vec::new(),
             filters: Vec::new(),
             defs: Vec::new(),
@@ -2180,6 +2195,50 @@ impl Gen {
                                 src,
                                 key: self.holes.len() - 2,
                                 value: self.holes.len() - 1,
+                            })
+                        }
+                        Err(why) => {
+                            self.inc_why = Some(format!("`{name}`: {why}"));
+                            None
+                        }
+                    }
+                }
+                ExprKind::Method(inner, m, args)
+                    if m == "window"
+                        && args.len() == 2
+                        && matches!(&plain(inner).kind, ExprKind::Method(_, s, a) if s == "sort_by" && a.len() == 1) =>
+                {
+                    let ExprKind::Method(recv, _, cargs) = &plain(inner).kind else {
+                        unreachable!("sort_by")
+                    };
+                    match self.follow(recv, &mut plan, &mut items) {
+                        Ok((_, item))
+                            if !self.eq_types.contains(&item)
+                                && !["Int", "String", "Bool", "Float"].contains(&item.as_str()) =>
+                        {
+                            self.inc_why = Some(format!(
+                                "`{name}`: `{item}` does not derive Eq, which sorting by changes needs"
+                            ));
+                            None
+                        }
+                        Ok((src, item)) => {
+                            // The order works everything out again where it
+                            // changes; the window only takes itself again.
+                            plan.params |= self.reads(&cargs[0], &[]);
+                            plan.windows |= self.reads(&args[0], &[]) | self.reads(&args[1], &[]);
+                            self.holes.push(cargs[0].clone());
+                            self.holes.push(args[0].clone());
+                            self.holes.push(args[1].clone());
+                            plan.slots.push((
+                                format!("ayu_sorted_{name}"),
+                                format!("html.Sorted[{item}]"),
+                            ));
+                            plan.slots.push((name.clone(), t.clone()));
+                            Some(LetKind::Window {
+                                src,
+                                cmp: self.holes.len() - 3,
+                                from: self.holes.len() - 2,
+                                n: self.holes.len() - 1,
                             })
                         }
                         Err(why) => {
@@ -2446,7 +2505,8 @@ impl Gen {
                 _ => None,
             },
             ExprKind::Method(recv, m, _)
-                if ["filter", "sort_by", "sort", "take", "reverse"].contains(&m.as_str()) =>
+                if ["filter", "sort_by", "sort", "take", "window", "reverse"]
+                    .contains(&m.as_str()) =>
             {
                 Some(format!("Array[{}]", self.item_type(recv)?))
             }
@@ -2627,6 +2687,20 @@ impl Gen {
                         again(3)
                     ));
                 }
+                LetKind::Window { src, cmp, from, n } => {
+                    make.push_str(&format!(
+                        "let ayu_sorted_{name} = html.s_from({l}.sort_by(ayu_hole({cmp})))\n let {name} = html.s_window(ayu_sorted_{name}, ayu_hole({from}), ayu_hole({n}))\n ",
+                        l = list(src)
+                    ));
+                    // Taken again only where the list changed or a message
+                    // changed what the window reads.
+                    step.push_str(&format!(
+                        "let ayu_sorted_{name} = match html.d_sorted(ayu_o_ayu_sorted_{name}, {d}, ayu_hole({cmp})) {{\n Some(ayu_s) => ayu_s\n None => {}\n }}\n let {name} = if {d}.gone.len() + {d}.came.len() == 0 && ayu_changed.bit_and({bits}) == 0 {{ ayu_o_{name} }} else {{ html.s_window(ayu_sorted_{name}, ayu_hole({from}), ayu_hole({n})) }}\n ",
+                        again(3),
+                        d = src.delta(),
+                        bits = plan.windows
+                    ));
+                }
                 LetKind::Sum {
                     src,
                     init,
@@ -2675,6 +2749,7 @@ impl Gen {
                 | LetKind::Any { src, .. }
                 | LetKind::SumBy { src, .. }
                 | LetKind::TopK { src, .. }
+                | LetKind::Window { src, .. }
                 | LetKind::Sum { src, .. }
                 | LetKind::Extreme { src, .. } => noted(&mut ops, name, 0, size(src.delta())),
                 // A followed list made whole, for what reads it so.
@@ -2699,7 +2774,9 @@ impl Gen {
                 | LetKind::Sum { .. } => {
                     vec![n.clone()]
                 }
-                LetKind::TopK { .. } => vec![format!("ayu_sorted_{n}"), n.clone()],
+                LetKind::TopK { .. } | LetKind::Window { .. } => {
+                    vec![format!("ayu_sorted_{n}"), n.clone()]
+                }
                 LetKind::Extreme { .. } => vec![format!("ayu_sorted_{n}"), format!("ayu_t_{n}")],
                 LetKind::Any { .. } => vec![format!("ayu_c_{n}")],
                 LetKind::Other { .. } => vec![],
@@ -3666,6 +3743,7 @@ fn derive(
                         if *max { "max" } else { "min" }
                     )),
                     LetKind::TopK { .. } => Some(format!("`{n}` (sort_by, take)")),
+                    LetKind::Window { .. } => Some(format!("`{n}` (sort_by, window)")),
                     LetKind::Any { all, .. } => Some(format!(
                         "`{n}` ({}, kept as a count)",
                         if *all { "all" } else { "any" }
@@ -3688,6 +3766,7 @@ fn derive(
                     LetKind::Extreme { max: true, .. } => "fold, a max",
                     LetKind::Extreme { .. } => "fold, a min",
                     LetKind::TopK { .. } => "sort_by, take",
+                    LetKind::Window { .. } => "sort_by, window",
                     LetKind::Any { all: true, .. } => "all",
                     LetKind::Any { .. } => "any",
                     LetKind::Other { .. } => {
@@ -3726,7 +3805,7 @@ fn derive(
             ));
             for (n, why) in &p.whole {
                 report.push(format!(
-                    "`{n}` is worked out whole, O(n), for every message: {why}; `filter`, `map`, `sum_by`, `sort_by(c).take(k)`, `any`, `all` and `len()` of it follow its changes"
+                    "`{n}` is worked out whole, O(n), for every message: {why}; `filter`, `map`, `sum_by`, `sort_by(c).take(k)`, `sort_by(c).window(from, n)`, `any`, `all` and `len()` of it follow its changes"
                 ));
             }
             for n in &p.page_whole {
@@ -3759,7 +3838,7 @@ fn derive(
                 } else {
                     let kinds = hint_kinds(&a.body, &ustate.name, &lists, !commands);
                     let mut lists_json = Vec::new();
-                    let parts: Vec<String> = lists
+                    let mut parts: Vec<String> = lists
                         .iter()
                         .zip(&p.sources)
                         .zip(kinds)
@@ -3788,6 +3867,12 @@ fn derive(
                             }
                         })
                         .collect();
+                    if m & p.windows != 0 {
+                        parts.push(format!(
+                            "changes {}, which a window reads: it is taken again from the sorted list (O(runs + n))",
+                            names(m & p.windows)
+                        ));
+                    }
                     // The lets worked out whole are, for this message too.
                     let whole: Vec<String> = p.whole.iter().map(|(n, _)| n.clone()).collect();
                     facts.messages.push(format!(

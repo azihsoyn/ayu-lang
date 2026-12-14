@@ -602,6 +602,16 @@ impl Builtin {
         )
     }
 
+    /// Whether the task that calls the builtin may wait in it for long (for a
+    /// connection, or a clock), so that its cache gives back first what it
+    /// kept for being busy. `read` and `read_bytes` do too.
+    pub fn parks(self) -> bool {
+        matches!(
+            self,
+            Builtin::Accept | Builtin::TlsAccept | Builtin::ClockSleep
+        )
+    }
+
     /// Whether the builtin makes a `Bytes` the host left: `http_take(n)`.
     pub fn takes_bytes(self) -> bool {
         matches!(

@@ -450,7 +450,10 @@ grow doubles its capacity, so `push` is amortized constant time.
   `fold(init, f)`, `reverse()`, `zip(b)`, `enumerate()`, `find(f) -> Option[T]`,
   `all(f)`, `any(f)`, `contains(x)` (when `T` is `Eq`), `join(sep)` (on `Array[String]`) and `to_list()`:
   what a `List` has under the same names, with the same results. Arrays alone have
-  `take(n)`, the first `n` elements (all when there are fewer, none for `n <= 0`), and
+  `take(n)`, the first `n` elements (all when there are fewer, none for `n <= 0`),
+  `window(from, n)`, the `n` elements from `from` on (the part a page shows,
+  `hits.window(m.offset, 50)`; as many as there are, none from past the end, a negative
+  `from` counting from 0), and
   `sum_by(groups, key, value) -> Array[Int]`: for each group `0..groups`, the sum of
   `value(x)` over the elements whose `key(x)` is that group, in one pass that calls each
   function once per element in order (a key outside the groups counts in none; a count is
@@ -1665,7 +1668,9 @@ print("${password}")                  // error: a Secret is never shown, printed
   and a setting from the environment (`std/config`) are secrets from the start, and the
   type that holds them derives `FromJson`.
 - `Secret.new(v)` makes one and `s.expose()` gives the value back: the places a secret
-  leaves its wrapper are explicit, and a review or `grep` finds them.
+  leaves its wrapper are explicit, and a review or `grep` finds them. They are the only
+  ways in and out: `Secret` and `PII` are `pub opaque` (§13.1), so outside the prelude no
+  field of one is read and no literal makes one.
 - `s.to_bytes()` turns a `Secret[String]` into a `Secret[Bytes]` (its UTF-8) without
   leaving the wrapper, so a key read as text (`std/config`) is used as bytes (`std/hash`)
   with no `expose()` where nothing leaves. There is no general `map`: a function given
@@ -1963,7 +1968,8 @@ fn tour(n: Int, shape: Shape, xs: List[Int]) -> Float with Stdio {
     or are inferred from the body. A closure is a heap object `[0] table index | [8..]
     captured values`. Its body is a Wasm function taking the object first, called with
     `call_indirect` through a function table. `[4]` holds the table slot of a function
-    that drops the captured values.
+    that drops the captured values. A closure that captures nothing is one static object
+    in the data segment, as a string literal is: making it allocates nothing.
   - **A closure that is known where it is passed is called by name** (implemented). In
     `xs.map(fn(x) { x * 3 })` the closure's body is known where `map` is called. The
     prelude's `map` calls its `f` through the table, so it is compiled once more for
@@ -4849,7 +4855,9 @@ lists is better than a capability's name: the endpoints themselves.
   (`dom_value`), so that is the one place a recording of a page has to keep. An answer
   of `Bytes` (`application/octet-stream`) is handed back as handler `-7` instead, with
   how many bytes there are, and `dom_take(n)` copies them in: a recording keeps those
-  too.
+  too. A success's body of JSON (`application/json`) comes the same way, as handler
+  `-8`, and is read from its bytes: it is never made a JavaScript string only to be
+  encoded again.
 - What `Req` holds is written into the request by the trait `http.Asked`, the
   counterpart of `Sent`: `http.Path[T]` fills the path's `:name` parts, `http.Query[T]`
   the query (a `None` left out), `http.Body[T]` the body as JSON, each part
@@ -5866,7 +5874,7 @@ command and flag there has a row, and a row that `ayu` does not have yet says *(
 | `ayu diff <old-rev> [<new-rev>] [--json] [--all]` | How each function's behavior changed, proved with Z3 (§7.1) |
 | `ayu compat [<old-rev> [<new-rev>]] [--as vX.Y.Z] [--strict] [--json]` | Whether the public API still serves callers of the old version, and the semver bump it needs (§7.1) |
 | `ayu fmt [--check]` | Canonical formatter (§12.1) |
-| `ayu test [--json] [--seed S] [--explore N] [--systematic [--preemptions K]] [--schedule P] [--max-work N] [--debug \| --release]` | Run tests (§12.2, §8.5); a debug run unless `--release` (§12.12) |
+| `ayu test [path...] [--name S] [-j N] [--json] [--seed S] [--explore N] [--systematic [--preemptions K]] [--schedule P] [--max-work N] [--debug \| --release]` | Run tests (§12.2, §8.5): of the programs and packages under the paths, or the project; `N` packages at once; a debug run unless `--release` (§12.12) |
 | `ayu test --affected` *(later)* | Run only the tests a change can affect (§13.4) |
 | `ayu bench [--json] [--time MS] [--samples N] [--save DIR] [--compare DIR]` | Measure the `bench` blocks: the time, objects and bytes of one run of each `measure`; `--save` keeps the module and `--compare` measures it in turn with the one built now (§12.11) |
 | `ayu lint [--fix] [--json]` | Run the built-in lint rules (§12.3); `ayu lint std/yaml` lints a standard package |
@@ -5982,9 +5990,28 @@ test "reads config" with Fs {          // tests declare their capabilities too
 
 - **Implemented:** `test "name" [with Caps] { ... }`, `assert(cond)` and
   `assert_eq(left, right)` for any type with `Eq` (showing both sides on a failure when
-  the type has `Show`), and `ayu test <program> [--json] [filter]` on a file or a
-  package. A normal build leaves tests out entirely. Under `ayu test` each one is exported
+  the type has `Show`), and `ayu test [path...] [--name S] [-j N] [--json]` (below). A normal build leaves tests out entirely. Under `ayu test` each one is exported
   as `test:<name>` and runs in a fresh instance. A test body must not produce a value.
+- **What runs, and how many at once (implemented).**
+  - A path is a program (a `.ayu` file) or a directory, which is walked. In a project
+    (an `ayu.toml` there or above), each directory with `.ayu` files is a package. It is
+    tested on its own: its own tests, not those of the packages it imports. Outside a
+    project, each file is a program, as `ayu run file.ayu` takes it. With no path,
+    `ayu test` walks the project it is in.
+  - The walk passes over hidden directories, `target` and `node_modules`, and over a
+    package with no `test` block, without compiling it.
+  - `--name S` keeps the tests whose name has `S` (a case's name is `test / case`). A
+    package none of whose tests match is not shown.
+  - `-j N` workers compile and run packages at once: unless said, the machine's cores,
+    at most 8. Each compile holds its own memory under the command's cap
+    (`AYU_MAX_MEMORY_MB`). Every run is a fresh instance with its own clock and random
+    stream, so running them side by side changes no result.
+  - Results print in the order of the walk, each package's together, then a total. With
+    `--json`, each line says which program or package it is from (`"in"`).
+  - *(later)*
+    - Running a package's tests, cases and inputs side by side too.
+    - A file and line (`x_test.ayu:42`) for the test there.
+    - Keeping the results of tests whose code did not change.
 - Assertions fail like contracts (§7.1), through a site, with no import needed.
   `assert_eq` also stores both sides in the exported globals `ayu_fail_left` and
   `ayu_fail_right`. A failure therefore reads
@@ -9059,7 +9086,10 @@ features = ["markup"]
     make it and to patch it with only what a message changed, in place of drawing the
     page and comparing it. A `let` of `view` that filters, maps, sums, sorts and takes, or
     calls a function of the program whose loop does one of those, follows its list by the
-    changes. The build says what it followed and why not, and writes it as
+    changes. A sorted list's `window(from, n)` (a page of it) keeps the list sorted, and
+    a message that changes only what `from` and `n` read takes the window again from
+    it, without sorting: the cost of a page is its rows and the list's runs of 64, not
+    the list. The build says what it followed and why not, and writes it as
     `updates.json`; an app of a shape it does not know runs as it would without it.
     `updates.json` names the operations the lets are worked out by (`ops`: `rows`,
     `hits`, `sums.count`, ...); a page built with `--debug` says, for each message, what

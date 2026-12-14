@@ -83,6 +83,25 @@ pub fn array_take[T](a: Array[T], n: Int) -> Array[T]
   out
 }
 
+/// The `n` elements from `from` on, in order: the part of the list a page
+/// shows (`hits.window(m.offset, 50)`, the 50 rows from `m.offset`). As
+/// many as there are: fewer near the end, none from past it or when `n` is 0
+/// or less; a `from` below 0 counts from 0.
+pub fn array_window[T](a: Array[T], from: Int, n: Int) -> Array[T]
+  ensures result.len() <= a.len()
+{
+  let start = if from < 0 { 0 } else if from > a.len() { a.len() } else { from }
+  let room = a.len() - start
+  let k = if n < room { n } else { room }
+  var out: Array[T] = Array.with_capacity(if k > 0 { k } else { 0 })
+  var i = 0
+  while i < k {
+    out = out.raw_push(a.raw_get(start + i))
+    i = i + 1
+  }
+  out
+}
+
 /// For each group `0..groups`, the sum of `value` over the elements `key`
 /// puts in it, in one pass: `key` and `value` are called once for each
 /// element. An element whose key is outside `0..groups` counts in none.

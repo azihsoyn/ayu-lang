@@ -45,9 +45,13 @@ usage:
                                                  tree; the last binding unless --nth)
   ayu why <file.ayurec> <program> --output N [--depth D] [--json]
                                                 (the same, for the N-th line it printed)
-  ayu test <program> [--json] [--seed N] [--explore N] [filter]
+  ayu test [path...] [--name S] [-j N] [--json] [--seed N] [--explore N]
           [--systematic [--preemptions K]] [--schedule S] [--max-work N] [--debug | --release]
-                                                (run the program's `test` blocks;
+                                                (run the `test` blocks of the programs
+                                                 and packages under the paths, the
+                                                 project with none, N at once (the
+                                                 cores, at most 8); --name keeps the
+                                                 tests whose name has S;
                                                  --systematic runs every thread schedule
                                                  with at most K preemptions, 2 by default;
                                                  a thread that runs more than N

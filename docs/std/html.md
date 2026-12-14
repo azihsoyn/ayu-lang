@@ -94,7 +94,7 @@ pub struct App[S, M] {
   // What the app waits for, a timer or an answer, each with its number and
   // what makes the message from what comes back. A number is never used
   // again, and an entry goes once it is answered.
-  waiting: Array[(Int, fn(String, Option[Bytes]) -> M)]
+  waiting: Array[(Int, fn(Int, Came) -> M)]
   // The number of the next thing waited for.
   next_id: Int
   // What the app listens to in a state, and what it listens to now.
@@ -573,7 +573,8 @@ number of a timer that ran out, or of a call with `\n`, its status, `\n`
 and the body; -3 what it listens to, as `listen` told the host; -4 a state
 kept across a reload, and -5 asks for the state to keep. -7 is a call
 whose body came as bytes: its number, `\n`, its status, `\n`, and how many
-bytes the host holds, which `dom_take` takes.
+bytes the host holds, which `dom_take` takes. -8 is the same for a body of
+JSON, handed over as its bytes so that it is not made a string first.
 
 ### state
 
@@ -1395,6 +1396,16 @@ its first `k` before. Where the list is not sorted yet and every element
 that came or left goes after the last of `top` (not equal to it), the
 first `k` stay and the list is not sorted: the change is kept for when
 it is. None where only the list knows the order (see `d_sorted`).
+
+### s_window
+
+```ayu fragment
+fn html.s_window[T](s: html.Sorted[T], from: Int, n: Int) -> Array[T]
+```
+
+The `n` elements from `from` on of a sorted list kept as runs, in order,
+as `window` gives them: the runs before `from` are passed by their
+lengths, so this costs the number of runs and `n`.
 
 ### s_take
 

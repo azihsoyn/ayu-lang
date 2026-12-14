@@ -538,7 +538,9 @@ fn json_direct(d: StructDecl, keys: List[String], strict: Bool, t: String) -> St
   let others = if strict { "" } else { "    var others: Array[String] = []\n" }
   let tests = d.fields.zip(keys).map(fn(p: (Field, String)) -> String {
     let (f, k) = p
-    "if json.key_is(b, i, k.value, \"${k}\") {\n        let g = json.field_value(f_${f.name}, b, k.next, depth + 1)?\n        f_${f.name} = Some(g.value)\n        i = json.after_field(b, g.next)?\n      } else "
+    // A name of another length is passed over without a call; one with an
+    // escape (`k.value` -1) is compared as text.
+    "if (k.value - i == ${k.len() + 1} || k.value < 0) && json.key_is(b, i, k.value, \"${k}\") {\n        let g = json.field_value(f_${f.name}, b, k.next, depth + 1)?\n        f_${f.name} = Some(g.value)\n        i = json.after_field(b, g.next)?\n      } else "
   })
   let rest = if strict {
     "{\n        return None\n      }\n"

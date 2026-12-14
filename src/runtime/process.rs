@@ -37,7 +37,16 @@ pub(super) fn link<T: Data>(linker: &mut Linker<T>) -> Result<()> {
                 let procs = caller.data_mut().host().procs();
                 let dirs = super::fs_for(&mut caller);
                 let interrupt = Interrupt::of(&mut caller);
-                let request = Request::parse(&bytes);
+                // A test's `set_env` reaches what it starts, under what the
+                // request itself sets.
+                let set = caller.data_mut().host().test_run().map(|r| r.vars());
+                let request = Request::parse(&bytes).map(|mut r| {
+                    let own = std::mem::take(&mut r.env);
+                    r.env = set.unwrap_or_default();
+                    r.env.retain(|(k, _)| !own.iter().any(|(n, _)| n == k));
+                    r.env.extend(own);
+                    r
+                });
                 blocking_leaving_call(
                     &mut caller,
                     "process.run",

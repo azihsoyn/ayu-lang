@@ -16,6 +16,20 @@ use wasmtime::{Caller, Linker};
 
 /// The virtual clock, in nanoseconds, if the run's time is virtual: the
 /// deterministic scheduler's, or that of a test run without threads.
+/// How far sleeps have moved a virtual clock, in nanoseconds.
+pub(super) fn virtual_offset<T: Data>(caller: &mut Caller<'_, T>) -> Option<i64> {
+    virtual_ns(caller).map(|ns| i64::try_from(ns).unwrap_or(i64::MAX))
+}
+
+/// Where a virtual clock starts: the epoch, or what `start_at` made it.
+fn epoch_of<T: Data>(caller: &mut Caller<'_, T>) -> i64 {
+    caller
+        .data_mut()
+        .host()
+        .test_run()
+        .map_or(super::VIRTUAL_EPOCH_NS, |r| r.epoch())
+}
+
 fn virtual_ns<T: Data>(caller: &mut Caller<'_, T>) -> Option<u64> {
     if let Some((sched, _)) = sched_of(caller) {
         return Some(sched.now());
@@ -34,11 +48,12 @@ pub(super) fn link<T: Data>(linker: &mut Linker<T>) -> Result<()> {
             "now",
             move |mut caller: Caller<'_, T>| -> wasmtime::Result<i64> {
                 let virtual_ns = virtual_ns(&mut caller);
+                let epoch = epoch_of(&mut caller);
                 let o = host_call(&mut caller, "clock.now", nothing, || {
                     // Nanoseconds since 1970, which is what a `Time` holds.
                     if let Some(ns) = virtual_ns {
                         let ns = i64::try_from(ns).unwrap_or(i64::MAX);
-                        return value(super::VIRTUAL_EPOCH_NS.saturating_add(ns));
+                        return value(epoch.saturating_add(ns));
                     }
                     let now = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
@@ -213,12 +228,18 @@ pub(super) fn link<T: Data>(linker: &mut Linker<T>) -> Result<()> {
             "ayu:env",
             "list",
             |mut caller: Caller<'_, T>| -> wasmtime::Result<i64> {
+                let set = caller.data_mut().host().test_run().map(|r| r.vars());
                 leaving_call(&mut caller, "env.list", nothing, || {
                     // Only what is UTF-8 text, as `String`s are; sorted, so
                     // the order is the same on every host.
                     let mut vars: Vec<(String, String)> = std::env::vars_os()
                         .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
                         .collect();
+                    // A test's `set_env` over the process's.
+                    for (k, v) in set.unwrap_or_default() {
+                        vars.retain(|(n, _)| *n != k);
+                        vars.push((k, v));
+                    }
                     vars.sort();
                     let text: Vec<String> = vars.into_iter().flat_map(|(k, v)| [k, v]).collect();
                     left(Ok(text.join("\0").into_bytes()))
@@ -232,11 +253,16 @@ pub(super) fn link<T: Data>(linker: &mut Linker<T>) -> Result<()> {
             "lookup",
             |mut caller: Caller<'_, T>, name: i32| -> wasmtime::Result<i64> {
                 let name = string_arg(&mut caller, name);
+                let set = caller
+                    .data_mut()
+                    .host()
+                    .test_run()
+                    .and_then(|r| r.var(&name));
                 leaving_call(
                     &mut caller,
                     "env.lookup",
                     || Asked::new(&[Arg::Text(&name)]),
-                    || match std::env::var(&name) {
+                    || match set.map(Ok).unwrap_or_else(|| std::env::var(&name)) {
                         Ok(v) => left(Ok(v.into_bytes())),
                         Err(_) => value(-1),
                     },
@@ -253,8 +279,9 @@ pub(super) fn link<T: Data>(linker: &mut Linker<T>) -> Result<()> {
 /// deterministic scheduler or its host, so a test does not see another's.
 fn unique_now<T: Data>(caller: &mut Caller<'_, T>) -> i64 {
     let virtual_ns = virtual_ns(caller);
+    let epoch = epoch_of(caller);
     let reading = match virtual_ns {
-        Some(ns) => super::VIRTUAL_EPOCH_NS.saturating_add(i64::try_from(ns).unwrap_or(i64::MAX)),
+        Some(ns) => epoch.saturating_add(i64::try_from(ns).unwrap_or(i64::MAX)),
         None => {
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)

@@ -137,6 +137,37 @@ impl Default for TestOptions {
     }
 }
 
+/// Calls a test, or a case of one (SPEC §12.2). A case fails if its body
+/// failed, or if `each case` failed around it; the message says which.
+fn call(
+    runner: &Runner,
+    export: &str,
+    run: RunOptions,
+) -> anyhow::Result<(Option<i64>, super::Host)> {
+    let result = runner.call(export, &[], run);
+    let (around, mut host) = match result {
+        Ok((v, host)) if host.case.is_none() => return Ok((v, host)),
+        Ok((_, host)) => (None, host),
+        Err(e) => match e.downcast::<Failure>() {
+            Ok(f) if f.host.case.is_some() => (Some(f.message), f.host),
+            Ok(f) => return Err(f.into()),
+            Err(e) => return Err(e),
+        },
+    };
+    let case = host.case.take().unwrap_or_default();
+    let message = match (case.reached, case.failure, around) {
+        (true, None, None) => return Ok((None, host)),
+        (true, Some(body), None) => body,
+        (true, Some(body), Some(after)) => {
+            format!("{body}\n      and after `run case`, `each case` failed too: {after}")
+        }
+        (true, None, Some(after)) => format!("after `run case`, `each case` failed: {after}"),
+        (false, _, Some(before)) => format!("`each case` failed before `run case`: {before}"),
+        (false, _, None) => "`each case` ended without reaching `run case`".to_string(),
+    };
+    Err(Failure { message, host }.into())
+}
+
 /// The most schedules a systematic run tries unless `--explore` says.
 pub const SYSTEMATIC_LIMIT: u64 = 10_000;
 
@@ -147,17 +178,23 @@ pub fn run_tests_with(wasm: &[u8], filter: &str, options: TestOptions) -> Vec<Te
     let runner = Runner::for_tests(wasm);
     let scheduled = runner.as_ref().is_ok_and(|r| r.core.sched);
     let seeds = if scheduled { options.explore } else { 1 };
-    test_names(wasm)
+    let plain = test_names(wasm).into_iter().map(|name| {
+        let export = format!("{}{name}", crate::codegen::TEST_PREFIX);
+        (name, export, None)
+    });
+    let cases = super::cases::cases(wasm)
         .into_iter()
-        .filter(|n| n.contains(filter))
-        .map(|name| {
+        .map(|c| (c.path(), c.export(), Some(c.test)));
+    plain
+        .chain(cases)
+        .filter(|(n, _, _)| n.contains(filter))
+        .map(|(name, export, case)| {
             let start = std::time::Instant::now();
-            let export = format!("{}{name}", crate::codegen::TEST_PREFIX);
             let mut failure = None;
             let mut output = Vec::new();
             let mut work = None;
             if scheduled && (options.preemptions.is_some() || options.schedule.is_some()) {
-                return run_systematic(runner.as_ref().ok(), name, &export, &options, start);
+                return run_systematic(runner.as_ref().ok(), name, &export, case, &options, start);
             }
             let mut failed_seed = None;
             let mut generated = None;
@@ -171,6 +208,7 @@ pub fn run_tests_with(wasm: &[u8], filter: &str, options: TestOptions) -> Vec<Te
                     debug: options.debug,
                     // Fixed by the schedule seed, so the run reproduces.
                     hash_seed: Some(super::test_hash_seed(seed)),
+                    case,
                     ..RunOptions::default()
                 };
                 let once = |choices: Choices| {
@@ -179,7 +217,7 @@ pub fn run_tests_with(wasm: &[u8], filter: &str, options: TestOptions) -> Vec<Te
                         ..run.clone()
                     };
                     let result = match &runner {
-                        Ok(r) => r.call(&export, &[], run),
+                        Ok(r) => call(r, &export, run),
                         Err(e) => Err(anyhow!("{e}")),
                     };
                     match result {
@@ -369,6 +407,7 @@ fn run_systematic(
     runner: Option<&Runner>,
     name: String,
     export: &str,
+    case: Option<u32>,
     options: &TestOptions,
     start: std::time::Instant,
 ) -> TestResult {
@@ -389,9 +428,10 @@ fn run_systematic(
             debug: options.debug,
             // A schedule has no seed: `--seed`'s (1 by default).
             hash_seed: Some(super::test_hash_seed(options.seed)),
+            case,
             ..RunOptions::default()
         };
-        let (failure, output) = match runner.call(export, &[], run) {
+        let (failure, output) = match call(runner, export, run) {
             Ok((_, host)) => (None, host.output),
             Err(e) => match e.downcast::<Failure>() {
                 Ok(f) => (Some(f.message), f.host.output),

@@ -1760,3 +1760,93 @@ pub fn main() with Spawn, Stdio {
         assert_eq!(out, ["0"]);
     }
 }
+
+/// A task that waits on a clock or the network first gives back what its
+/// cache kept for being busy (up to 64 KB of each size), so that memory goes
+/// with the tasks that run, not with those that wait: a server's connections
+/// spend most of their time waiting for the next request (`bench/server`'s
+/// most memory went from 91 MB to 28 MB). How much memory a run ends with
+/// depends on how many tasks the machine runs at once, so this checks the
+/// code instead: each call of `sleep` comes right after `ayu.give_back`, and
+/// a program without tasks has neither the helper nor the call.
+#[test]
+fn waiting_tasks_give_back_what_they_kept() {
+    use wasmparser::{Name, NameSectionReader, Operator, Parser, Payload, TypeRef};
+    let calls_before_sleep = |w: &[u8]| -> (Vec<Option<u32>>, Option<u32>) {
+        let (mut sleep, mut give_back, mut funcs) = (None, None, 0u32);
+        let mut before = Vec::new();
+        for payload in Parser::new(0).parse_all(w) {
+            match payload.unwrap() {
+                Payload::ImportSection(r) => {
+                    for i in r.into_imports() {
+                        let i = i.unwrap();
+                        if let TypeRef::Func(_) = i.ty {
+                            if i.name == "sleep" {
+                                sleep = Some(funcs);
+                            }
+                            funcs += 1;
+                        }
+                    }
+                }
+                Payload::CodeSectionEntry(body) => {
+                    let mut last = None;
+                    for op in body.get_operators_reader().unwrap() {
+                        match op.unwrap() {
+                            Operator::Call { function_index } => {
+                                if Some(function_index) == sleep {
+                                    before.push(last);
+                                }
+                                last = Some(function_index);
+                            }
+                            _ => last = None,
+                        }
+                    }
+                }
+                Payload::CustomSection(c) if c.name() == "name" => {
+                    let r = NameSectionReader::new(wasmparser::BinaryReader::new(
+                        c.data(),
+                        c.data_offset(),
+                    ));
+                    for n in r {
+                        if let Name::Function(map) = n.unwrap() {
+                            for naming in map {
+                                let naming = naming.unwrap();
+                                if naming.name == "ayu.give_back" {
+                                    give_back = Some(naming.index);
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        (before, give_back)
+    };
+    let tasks = r#"
+fn nap(ms: Int) -> Int with Clock {
+  let _ = sleep(Duration.ms(ms))
+  ms
+}
+pub fn main() with Spawn, Clock, Stdio {
+  let t = spawn nap(1)
+  print(nap(2) + t.join().unwrap_or(0))
+}
+"#;
+    let (before, give_back) = calls_before_sleep(&wasm(tasks));
+    assert!(give_back.is_some(), "no ayu.give_back");
+    assert!(!before.is_empty(), "no call of sleep");
+    assert!(
+        before.iter().all(|b| *b == give_back),
+        "{before:?}, ayu.give_back is {give_back:?}"
+    );
+    let alone = calls_before_sleep(&wasm(&tasks.replace("Spawn, ", "").replace(
+        "  let t = spawn nap(1)\n  print(nap(2) + t.join().unwrap_or(0))",
+        "  print(nap(2))",
+    )));
+    assert_eq!(alone.1, None, "ayu.give_back in a program without tasks");
+    assert!(
+        !alone.0.is_empty(),
+        "no call of sleep in a program without tasks"
+    );
+}

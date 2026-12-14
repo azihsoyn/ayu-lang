@@ -65,6 +65,7 @@ mod benching;
 #[cfg(feature = "runner")]
 mod cache;
 mod cancel;
+pub mod cases;
 mod crypto;
 mod db;
 mod dom;
@@ -213,6 +214,13 @@ pub struct Host {
     scale: scale::Scaling,
     /// The choices of a `for` test's inputs (see [`inputs`]).
     pub inputs: inputs::Generated,
+    /// A run of a case: what it has done (see [`cases`]).
+    pub case: Option<cases::Run>,
+    /// What a test's run changed of what it sees (`set_env`, `start_at`),
+    /// shared by its threads; `None` outside `ayu test`.
+    test_run: Option<Arc<cases::TestRun>>,
+    /// The `test_once` keys this thread began and has not ended.
+    once_held: Vec<String>,
     /// The instructions the thread that made the call ran, when the
     /// runner counts them ([`Runner::for_tests`]).
     pub work: Option<u64>,
@@ -242,6 +250,11 @@ pub struct Host {
 }
 
 impl Host {
+    /// What `set_env` and `start_at` changed for this test's run.
+    fn test_run(&self) -> Option<&Arc<cases::TestRun>> {
+        self.test_run.as_ref()
+    }
+
     /// The programs it may run: `None` without `[process]`, when it runs
     /// none.
     fn procs(&self) -> Option<Arc<crate::procs::Procs>> {
@@ -436,6 +449,9 @@ pub struct RunOptions {
     /// The choices a `for` test's inputs are made of (see [`inputs`]); `None`
     /// outside `ayu test`, where making one stops the program.
     pub choices: Option<Arc<inputs::Choices>>,
+    /// A run of a case (SPEC §12.2): the place of its test among the tests
+    /// with cases, which `run case` calls the body of.
+    pub case: Option<u32>,
     /// The most instructions a thread may run (`ayu test --max-work`), in a
     /// runner that counts them ([`Runner::for_tests`]); `None` for no limit.
     pub max_work: Option<u64>,
@@ -672,7 +688,7 @@ struct Core {
     linker: Linker<Host>,
     /// The module, for what [`explain`] reads from it: its sites. Code compiled
     /// ahead of time comes with a module of those custom sections alone.
-    wasm: Vec<u8>,
+    wasm: Arc<[u8]>,
     /// The module's shared memory import, if it uses threads (wasi-threads).
     shared_memory: Option<MemoryType>,
     /// The module imports `ayu:sched`: a test build whose threads run under
@@ -1007,6 +1023,9 @@ impl Runner {
         if sched {
             sched::link(&mut linker)?;
         }
+        if module.imports().any(|i| i.module() == cases::MODULE) {
+            cases::link(&mut linker)?;
+        }
         if module
             .imports()
             .any(|i| i.module() == crate::codegen::REPLAY_MODULE)
@@ -1033,7 +1052,7 @@ impl Runner {
                 engine,
                 module,
                 linker,
-                wasm,
+                wasm: wasm.into(),
                 shared_memory,
                 sched,
                 peers,
@@ -1067,6 +1086,9 @@ impl Runner {
     ) -> Result<(Option<i64>, Host)> {
         let core = &self.core;
         let fs = fs_limits(core.fs.as_deref(), options.replay.as_ref())?;
+        let test_run = options
+            .virtual_time
+            .then(|| Arc::new(cases::TestRun::default()));
         let mut store = Store::new(
             &core.engine,
             Host {
@@ -1081,6 +1103,7 @@ impl Runner {
                     ..Measured::default()
                 },
                 virtual_clock: options.virtual_time.then(Default::default),
+                test_run: test_run.clone(),
                 test_random: options.virtual_time.then(|| {
                     Arc::new(std::sync::atomic::AtomicU64::new(test_random_seed(
                         options.seed.unwrap_or(1),
@@ -1095,6 +1118,11 @@ impl Runner {
         scale::fill(&mut store, options.max_work);
         store.data_mut().scale.skip = options.skip_scales;
         store.data_mut().inputs = inputs::Generated::new(options.choices.clone());
+        store.data_mut().case = options.case.map(|test| cases::Run {
+            wasm: core.wasm.clone(),
+            test,
+            ..cases::Run::default()
+        });
         let threads = match &core.shared_memory {
             None => None,
             Some(ty) => {
@@ -1125,6 +1153,7 @@ impl Runner {
                     }),
                     replay: options.replay.clone(),
                     args: options.args.clone(),
+                    test_run: test_run.clone(),
                     listening: options.listening.clone(),
                     why: options.why.clone(),
                     max_work: options.max_work,
@@ -1170,6 +1199,8 @@ impl Runner {
             .collect();
         let mut outputs: Vec<Val> = ty.results().map(|_| Val::I64(0)).collect();
         let result = func.call(&mut store, &inputs, &mut outputs);
+        // A `test_once` the run began and did not end is the next run's.
+        cases::release(store.data_mut());
         // The main task has ended: a transaction it left open rolls back.
         crate::db::end_task(store.data().task.0);
         fs::end_task(store.data().task.0);

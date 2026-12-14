@@ -95,8 +95,9 @@ The benchmarks above time computation. An application spends its time reading
 requests, routing, and reading and writing JSON, so [server/](server/README.md) puts
 one JSON API server, in Ayu, Go and Rust, under load. It first showed that a request
 cost Ayu 2.4 times what it costs Go, whatever the handler does. That is down to about
-1.1 times (2026-12-14), and on JSON Ayu is ahead of Go; memory (91 MB against Go's 22)
-is what is furthest behind. A change for speed is measured there too, so that a gain
+1.1 times (2026-12-14), and on JSON Ayu is ahead of Go. Its memory was 91 MB against
+Go's 22, and is 28 MB against 23 since tasks give back what they keep for being busy
+before they wait. A change for speed is measured there too, so that a gain
 in a loop is not a loss for a server.
 
 ## A check in CI that nothing got slower *(planned)*

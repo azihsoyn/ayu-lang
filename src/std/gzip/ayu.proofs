@@ -1,7 +1,7 @@
 # The checks of std/gzip that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "a4916128d01accd5"
+hash = "bc3f05d793f94e6b"
 prelude = [
   "Int.compare",
   "array_all",
@@ -20,6 +20,7 @@ prelude = [
   "option_unwrap_or",
 ]
 proved = [
+  { fn = "std/gzip.inflate", kind = "requires", nth = 0, check = "limit >= 0" },
   { fn = "std/gzip.reader", kind = "requires", nth = 0, check = "limit >= 0" },
   { fn = "std/gzip:backwards", kind = "ensures", nth = 0, check = "0 <= result && result < 1.shift_left(n)" },
   { fn = "std/gzip:backwards", kind = "invariant", nth = 0, check = "0 <= k && k <= n && 0 <= out && out < 1.shift_left(k)" },

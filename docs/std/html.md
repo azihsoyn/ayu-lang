@@ -1397,6 +1397,16 @@ that came or left goes after the last of `top` (not equal to it), the
 first `k` stay and the list is not sorted: the change is kept for when
 it is. None where only the list knows the order (see `d_sorted`).
 
+### s_window
+
+```ayu fragment
+fn html.s_window[T](s: html.Sorted[T], from: Int, n: Int) -> Array[T]
+```
+
+The `n` elements from `from` on of a sorted list kept as runs, in order,
+as `window` gives them: the runs before `from` are passed by their
+lengths, so this costs the number of runs and `n`.
+
 ### s_take
 
 ```ayu fragment

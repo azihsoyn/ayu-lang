@@ -536,6 +536,60 @@ fn lets_of_more_shapes_follow_changes_and_are_the_page_view_draws() {
     commutes("shapes", &src);
 }
 
+/// `dash_shapes` with windows of sorted lists, as pages have them: one of
+/// the state's list and one of a filter, whose start a message changes
+/// alone (`Shift`) or with a row (`Edit`), and which may start below 0 or
+/// past the end.
+fn dash_windows() -> String {
+    dash_shapes()
+        .replace(
+            "  let high = values.filter(fn(v: Int) -> Bool { v > 8000 }).len()\n",
+            "  let high = values.filter(fn(v: Int) -> Bool { v > 8000 }).len()\n  let paged: Array[Row] = m.rows.sort_by(by_value).window(m.edits % 13 * 5, 5)\n  let found: Array[Row] = hits.sort_by(by_value).window(m.edits % 7 - 2, 4)\n",
+        )
+        .replace(
+            r#"<p id="high">${high} high, ${values.len()} values</p>"#,
+            r#"<p id="high">${high} high, ${values.len()} values</p>
+    <button id="shift" onclick=${Shift}>Shift</button>
+    <p id="paged">
+      $for r in paged key "${r.id}" {
+        <i>${r.id} ${r.value}</i>
+      }
+    </p>
+    <p id="found">
+      $for r in found {
+        <i>${r.id}</i>
+      }
+    </p>"#,
+        )
+        .replace("  Drop\n}", "  Drop\n  Shift\n}")
+        .replace(
+            "  Drop => {",
+            "  Shift => (Model { rows: m.rows, query: m.query, edits: m.edits + 1 }, [])\n  Drop => {",
+        )
+}
+
+#[test]
+fn a_window_of_a_sorted_list_follows_its_changes_and_its_start() {
+    let src = dash_windows();
+    let r = report("windows", &src);
+    for line in [
+        "`paged` (sort_by, window)",
+        "`found` (sort_by, window)",
+        "`best` (sort_by, take)",
+        "Shift: changes `edits`, which a window reads: it is taken again from the sorted list (O(runs + n))",
+    ] {
+        assert!(r.contains(line), "{line}\nnot in\n{r}");
+    }
+    let json = reported_json();
+    for part in [
+        r#"{"name": "paged", "worked_out": "by its changes", "as": "sort_by, window"}"#,
+        r#"{"name": "found", "worked_out": "by its changes", "as": "sort_by, window"}"#,
+    ] {
+        assert!(json.contains(part), "{part}\nnot in\n{json}");
+    }
+    commutes("windows", &src);
+}
+
 /// `dash_shapes` with a let that folds a followed list, and a part of the
 /// page that goes over one: those are worked out whole, and the others
 /// still follow.

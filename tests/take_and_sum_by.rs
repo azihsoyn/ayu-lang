@@ -1,4 +1,4 @@
-//! `Array.take(n)` and `Array.sum_by(groups, key, value)` (SPEC §4).
+//! `Array.take(n)`, `Array.window(from, n)` and `Array.sum_by(groups, key, value)` (SPEC §4).
 
 use ayu::{compile, runtime::run};
 
@@ -43,6 +43,48 @@ pub fn main() with Stdio {
             "[]",
             r#"["x", "y", "z"]"#,
             r#"["x", "w"]"#
+        ]
+    );
+}
+
+#[test]
+fn window_gives_the_n_from_a_place() {
+    let src = r#"
+pub fn main() with Stdio {
+  let a = [10, 11, 12, 13, 14]
+  print("${a.window(1, 2)}")
+  print("${a.window(0, 5)}")
+  // Fewer near the end, none past it.
+  print("${a.window(3, 10)}")
+  print("${a.window(5, 2)}")
+  print("${a.window(99, 2)}")
+  // A start below 0 counts from 0; no elements for n <= 0.
+  print("${a.window(-2, 3)}")
+  print("${a.window(1, 0)}")
+  print("${a.window(1, -1)}")
+  let e: Array[Int] = Array.new()
+  print("${e.window(0, 2)}")
+  // The array a window is taken from is left as it was.
+  let b = ["x", "y", "z"]
+  let mid = b.window(1, 1)
+  print("${b}")
+  print("${mid.push("w")}")
+}
+"#;
+    assert_eq!(
+        lines(src),
+        [
+            "[11, 12]",
+            "[10, 11, 12, 13, 14]",
+            "[13, 14]",
+            "[]",
+            "[]",
+            "[10, 11, 12]",
+            "[]",
+            "[]",
+            "[]",
+            r#"["x", "y", "z"]"#,
+            r#"["y", "w"]"#
         ]
     );
 }

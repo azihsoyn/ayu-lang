@@ -124,7 +124,17 @@ pub fn main_serve(port: Int) -> Int with Net, Clock = serve(port).unwrap_or(-1)
     // Silent past the deadline, then sends once it is cleared.
     std::thread::sleep(std::time::Duration::from_millis(400));
     client.write_all(b"late").unwrap();
+    // If the deadline never fired, the first read took "late" and the second
+    // waits for more: closing the client ends it, so the test fails instead
+    // of hanging.
+    let started = std::time::Instant::now();
+    while !server.is_finished() && started.elapsed() < std::time::Duration::from_secs(30) {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let hung = !server.is_finished();
+    let _ = client.shutdown(std::net::Shutdown::Both);
     let (result, _) = server.join().unwrap().unwrap();
+    assert!(!hung, "the server was still reading after 30 s: {result:?}");
     assert_eq!(result, Some(111));
 }
 

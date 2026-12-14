@@ -4849,7 +4849,9 @@ lists is better than a capability's name: the endpoints themselves.
   (`dom_value`), so that is the one place a recording of a page has to keep. An answer
   of `Bytes` (`application/octet-stream`) is handed back as handler `-7` instead, with
   how many bytes there are, and `dom_take(n)` copies them in: a recording keeps those
-  too.
+  too. A success's body of JSON (`application/json`) comes the same way, as handler
+  `-8`, and is read from its bytes: it is never made a JavaScript string only to be
+  encoded again.
 - What `Req` holds is written into the request by the trait `http.Asked`, the
   counterpart of `Sent`: `http.Path[T]` fills the path's `:name` parts, `http.Query[T]`
   the query (a `None` left out), `http.Body[T]` the body as JSON, each part

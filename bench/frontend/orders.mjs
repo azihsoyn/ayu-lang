@@ -5,7 +5,7 @@
 // changed: for a fetch, until the page shows what came. Checks that every
 // implementation shows the same page after each step.
 import { spawn } from "node:child_process";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 const [base, ...impls] = process.argv.slice(2);
@@ -34,7 +34,16 @@ for (const impl of impls) {
     await send("Page.navigate", { url: `${base}/${impl}/index.html?t=${Date.now()}` });
     for (let i = 0; i < 400; i++) { if (await ev(`document.readyState === "complete" && !!document.querySelector("#load")`)) break; await sleep(10); }
     await sleep(100);
+    // With PROFILE=<file>, a CPU profile of the fetches of the first
+    // implementation's last run, with the browser's code cache warm.
+    const profiled = process.env.PROFILE && impl === impls[0] && k === RUNS - 1;
+    if (profiled) {
+      await send("Profiler.enable");
+      await send("Profiler.setSamplingInterval", { interval: 50 });
+    }
     for (let s = 0; s < steps.length; s++) {
+      const fetching = profiled && steps[s].startsWith("fetch ");
+      if (fetching) await send("Profiler.start");
       const [total, shown] = await ev(`(async () => {
         const step = ${JSON.stringify(steps[s])};
         const count = document.querySelector("#count");
@@ -61,6 +70,10 @@ for (const impl of impls) {
         const t2 = performance.now();
         return [t2 - t0, [...document.querySelectorAll("#s0, #s1, #s2, #s3, #count, #list tr:nth-child(-n+3) td, #list tr:last-child td")].map(x => x.textContent).join(",") + "|" + document.querySelectorAll("#list tr").length];
       })()`);
+      if (fetching) {
+        const { result } = await send("Profiler.stop");
+        writeFileSync(`${process.env.PROFILE}.${s}.cpuprofile`, JSON.stringify(result.profile));
+      }
       results[impl][s].push(total);
       if (k === 0) (pages[s] ??= {})[impl] = shown;
       await sleep(20);
@@ -74,4 +87,11 @@ for (const s of Object.keys(pages)) {
 }
 console.log(["step", ...impls].join("\t"));
 for (let s = 0; s < steps.length; s++) console.log([JSON.stringify(steps[s]), ...impls.map(i => median(results[i][s]).toFixed(1))].join("\t"));
+// With EACH=1, each run's time of the fetches too, in the order they ran:
+// whether a later visit is faster (the browser's cache of compiled code).
+if (process.env.EACH) {
+  for (let s = 0; s < steps.length; s++) {
+    if (steps[s].startsWith("fetch ")) for (const i of impls) console.log([JSON.stringify(steps[s]), i, ...results[i][s].map(t => t.toFixed(1))].join("\t"));
+  }
+}
 proc.kill(); process.exit(0);

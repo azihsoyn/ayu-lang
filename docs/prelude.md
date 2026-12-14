@@ -1249,7 +1249,7 @@ Its Ints as a `List`, in order.
 ### Secret
 
 ```ayu fragment
-pub struct Secret[T] { hidden: T }
+pub opaque struct Secret[T] { hidden: T }
 ```
 
 A value that must not be shown. It has no `Show` and no `Json`, so
@@ -1284,7 +1284,7 @@ A key read as text and used as bytes, still a Secret.
 ### PII
 
 ```ayu fragment
-pub struct PII[T] { hidden: T }
+pub opaque struct PII[T] { hidden: T }
 ```
 
 Personal data (a name, an email, an address). Unlike a `Secret` it goes

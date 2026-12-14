@@ -1664,7 +1664,9 @@ print("${password}")                  // error: a Secret is never shown, printed
   and a setting from the environment (`std/config`) are secrets from the start, and the
   type that holds them derives `FromJson`.
 - `Secret.new(v)` makes one and `s.expose()` gives the value back: the places a secret
-  leaves its wrapper are explicit, and a review or `grep` finds them.
+  leaves its wrapper are explicit, and a review or `grep` finds them. They are the only
+  ways in and out: `Secret` and `PII` are `pub opaque` (§13.1), so outside the prelude no
+  field of one is read and no literal makes one.
 - `s.to_bytes()` turns a `Secret[String]` into a `Secret[Bytes]` (its UTF-8) without
   leaving the wrapper, so a key read as text (`std/config`) is used as bytes (`std/hash`)
   with no `expose()` where nothing leaves. There is no general `map`: a function given

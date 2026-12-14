@@ -525,6 +525,7 @@ fn with_sources(f: parser.FnDecl, sources: List[parser.TypeExpr]) -> parser.FnDe
     effects: f.effects,
     contracts: f.contracts,
     test_name: f.test_name,
+    cases: f.cases,
     attrs: f.attrs,
     body: f.body,
     span: f.span,

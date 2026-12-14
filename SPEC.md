@@ -190,7 +190,8 @@ down even when it is convenient.
     `extern`, `import`, `test` and `bench`.
 
   The words the grammar reads in one place only (`as`, `derives`, `pick`, `omit`,
-  `partial`, `cost`, `same`, `t` before a `"`) are names everywhere else.
+  `partial`, `cost`, `same`, `t` before a `"`, and `each case`, `run case` and
+  `case` in a test) are names everywhere else.
 - Literals:
   - integers: `42`, `1_000`; *(later)* `0xff`, `0b1010`
   - floats: `3.14`, `1e9`

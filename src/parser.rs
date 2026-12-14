@@ -33,10 +33,12 @@ pub const RESERVED: [&str; 8] = [
 /// `as` in an import, `derives` after a type, `pick` and `omit` in a type
 /// made from another, `self` as a method's receiver. A test holds the list
 /// to the words the parser compares names with.
-pub const CONTEXTUAL: [&str; 14] = [
+pub const CONTEXTUAL: [&str; 17] = [
     "as",
+    "case",
     "cost",
     "derives",
+    "each",
     "experimental",
     "key",
     "linear",
@@ -46,6 +48,7 @@ pub const CONTEXTUAL: [&str; 14] = [
     "partial",
     "pick",
     "private",
+    "run",
     "same",
     "self",
 ];
@@ -148,7 +151,7 @@ fn height(e: &Expr) -> usize {
             .max(all(contracts.iter().map(|k| &k.expr)))
             .max(block(body)),
         ExprKind::For(_, iter, body) => height(iter).max(block(body)),
-        ExprKind::Return(v) => all(v.as_deref()),
+        ExprKind::Return(v) | ExprKind::RunCase(v) => all(v.as_deref()),
         ExprKind::Select {
             arms,
             default,
@@ -220,6 +223,7 @@ pub fn parse_written(tokens: Vec<Token>, src: &str, name: &str, path: &str) -> P
         pos: 0,
         no_struct: false,
         depth: 0,
+        in_each: false,
         packages: HashMap::from([(name.to_string(), path.to_string())]),
         // Code the compiler writes is its own version's.
         lang: crate::lang_version::CURRENT,
@@ -259,6 +263,7 @@ pub fn parse_versioned(
         pos: 0,
         no_struct: false,
         depth: 0,
+        in_each: false,
         packages: HashMap::new(),
         lang,
     };
@@ -343,6 +348,7 @@ fn invariant_fn(s: &StructDecl) -> Option<Item> {
         effects: Vec::new(),
         contracts,
         test: None,
+        cases: Vec::new(),
         prelude: false,
         attrs: Vec::new(),
         package: String::new(),
@@ -465,6 +471,8 @@ struct Parser<'s> {
     /// `self.lang.has(&lang_version::SOME_CHANGE)`.
     #[allow(dead_code)]
     lang: crate::lang_version::LangVersion,
+    /// Set while parsing a test's `each case`, where `run case` is written.
+    in_each: bool,
 }
 
 impl Parser<'_> {
@@ -1533,7 +1541,17 @@ impl Parser<'_> {
                 }
             }
         }
-        let block = self.block()?;
+        let (block, cases) = if kind == "test" && self.at_cases() {
+            if let Some(p) = params.first() {
+                return Err(CompileError::new(
+                    p.span,
+                    "a test with cases takes its inputs on a case: `case \"...\" for x: T { ... }`",
+                ));
+            }
+            self.cases()?
+        } else {
+            (self.block()?, Vec::new())
+        };
         Ok(FnDecl {
             prelude: false,
             attrs: Vec::new(),
@@ -1549,12 +1567,158 @@ impl Parser<'_> {
             effects,
             contracts: Vec::new(),
             test: Some(name),
+            cases,
             body: Expr {
                 span: block.span,
                 kind: ExprKind::Block(block),
             },
             span,
         })
+    }
+
+    /// Whether a test's `{` opens cases: `each case { ... }` or `case "...`.
+    fn at_cases(&self) -> bool {
+        self.peek() == &Tok::LBrace && {
+            let mut i = 1;
+            while self.peek_at(i) == &Tok::Semi {
+                i += 1;
+            }
+            match (self.peek_at(i), self.peek_at(i + 1)) {
+                (Tok::Lower(e), Tok::Lower(c)) => e == "each" && c == "case",
+                (Tok::Lower(w), Tok::Str(_)) => w == "case",
+                _ => false,
+            }
+        }
+    }
+
+    /// A test's `{ [each case { ... }] case "..." ... }`: its `each case`
+    /// block (`{ run case() }` where it writes none) and its cases. The
+    /// block says `run case` once.
+    fn cases(&mut self) -> PResult<(Block, Vec<CaseDecl>)> {
+        let open = self.expect(Tok::LBrace, "'{'")?;
+        self.skip_semis();
+        let mut each = None;
+        if matches!(self.peek(), Tok::Lower(w) if w == "each") {
+            let at = self.bump().span;
+            self.bump(); // `case`, checked by `at_cases`
+            self.in_each = true;
+            let block = self.block();
+            self.in_each = false;
+            let mut block = block?;
+            let mut runs = 0;
+            let mut count = |e: &mut Expr| {
+                if matches!(e.kind, ExprKind::RunCase(_)) {
+                    runs += 1;
+                }
+            };
+            for st in &mut block.stmts {
+                match st {
+                    Stmt::Let { value, .. } => value.walk_mut(&mut count),
+                    Stmt::Expr(e) => e.walk_mut(&mut count),
+                }
+            }
+            if let Some(t) = &mut block.tail {
+                t.walk_mut(&mut count);
+            }
+            if runs != 1 {
+                return Err(CompileError::new(
+                    at,
+                    if runs == 0 {
+                        "`each case` says `run case` once, where a case runs; it says none"
+                    } else {
+                        "`each case` says `run case` once, where a case runs; it says it more than once"
+                    },
+                ));
+            }
+            each = Some(block);
+            self.skip_semis();
+        }
+        let mut cases: Vec<CaseDecl> = Vec::new();
+        while self.peek() != &Tok::RBrace {
+            match (self.peek().clone(), self.peek_at(1).clone()) {
+                (Tok::Lower(w), Tok::Str(name)) if w == "case" => {
+                    let span = self.bump().span;
+                    self.bump();
+                    if cases.iter().any(|k| k.name == name) {
+                        return Err(CompileError::new(
+                            span,
+                            format!("the test has a case named {name:?} before this one"),
+                        ));
+                    }
+                    let param = if self.eat(&Tok::LParen) {
+                        let (pname, pspan) = self.binding("the name of the value `run case` gives")?;
+                        self.expect(Tok::Colon, "':'")?;
+                        let ty = self.ty()?;
+                        self.expect(Tok::RParen, "')'")?;
+                        Some(Param {
+                            name: pname,
+                            ty,
+                            span: pspan,
+                            labelled: false,
+                        })
+                    } else {
+                        None
+                    };
+                    let mut inputs = Vec::new();
+                    if self.eat(&Tok::For) {
+                        loop {
+                            let (pname, pspan) = self.binding("the name of an input")?;
+                            self.expect(Tok::Colon, "':'")?;
+                            let ty = self.ty()?;
+                            inputs.push(Param {
+                                name: pname,
+                                ty,
+                                span: pspan,
+                                labelled: false,
+                            });
+                            if !self.eat(&Tok::Comma) {
+                                break;
+                            }
+                        }
+                    }
+                    let body = self.block()?;
+                    cases.push(CaseDecl {
+                        name,
+                        param,
+                        inputs,
+                        body,
+                        span,
+                    });
+                }
+                (Tok::Lower(e), Tok::Lower(c)) if e == "each" && c == "case" => {
+                    return Err(CompileError::new(
+                        self.span(),
+                        if cases.is_empty() {
+                            "a test has one `each case`"
+                        } else {
+                            "`each case` comes first in a test, before its cases"
+                        },
+                    ));
+                }
+                _ => {
+                    return Err(self.unexpected(
+                        "`case \"name\" { ... }`: a test with cases holds only `each case` and its cases",
+                    ));
+                }
+            }
+            self.skip_semis();
+        }
+        self.bump();
+        if cases.is_empty() {
+            return Err(CompileError::new(
+                open,
+                "a test with `each case` has at least one `case \"...\" { ... }`",
+            ));
+        }
+        let each = each.unwrap_or_else(|| Block {
+            stmts: vec![Stmt::Expr(Expr {
+                kind: ExprKind::RunCase(None),
+                span: open,
+            })],
+            tail: None,
+            span: open,
+        });
+        Ok((each, cases))
     }
 
     /// `derives Eq, Show`, after a type's name and parameters.
@@ -2138,6 +2302,7 @@ impl Parser<'_> {
             effects,
             contracts,
             test: None,
+            cases: Vec::new(),
             body,
             span,
         })
@@ -2724,6 +2889,29 @@ impl Parser<'_> {
                     span: body_span,
                 };
                 ExprKind::Measure(Box::new(body))
+            }
+            // `run case(v)`, in a test's `each case`.
+            Tok::Lower(w)
+                if w == "run"
+                    && matches!(self.peek_at(1), Tok::Lower(w) if w == "case")
+                    && self.peek_at(2) == &Tok::LParen =>
+            {
+                if !self.in_each {
+                    return Err(CompileError::new(
+                        span,
+                        "`run case` is written only in a test's `each case`",
+                    ));
+                }
+                self.bump();
+                self.bump();
+                self.bump();
+                let value = if self.peek() == &Tok::RParen {
+                    None
+                } else {
+                    Some(Box::new(self.expr()?))
+                };
+                self.expect(Tok::RParen, "')'")?;
+                ExprKind::RunCase(value)
             }
             Tok::Lower(name) => {
                 self.bump();

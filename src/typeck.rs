@@ -9244,6 +9244,12 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 };
                 (kind, Types::NEVER)
             }
+            ExprKind::RunCase(_) => {
+                return Err(CompileError::new(
+                    span,
+                    "a test's cases (`each case`, `run case`, `case`) are read, but not compiled yet",
+                ));
+            }
             ExprKind::Return(_) if self.in_contract => {
                 return self.err(span, "`return` is not allowed in contracts");
             }

@@ -4164,7 +4164,7 @@ fn children(e: &Expr) -> Vec<&Expr> {
             v.extend(block_exprs(b));
             v
         }
-        K::Return(x) => x.as_deref().into_iter().collect(),
+        K::Return(x) | K::RunCase(x) => x.as_deref().into_iter().collect(),
         K::Select {
             arms,
             default,
@@ -4231,7 +4231,7 @@ fn children_mut(e: &mut Expr) -> Vec<&mut Expr> {
             v.extend(block_exprs_mut(b));
             v
         }
-        K::Return(x) => x.as_deref_mut().into_iter().collect(),
+        K::Return(x) | K::RunCase(x) => x.as_deref_mut().into_iter().collect(),
         K::Select {
             arms,
             default,

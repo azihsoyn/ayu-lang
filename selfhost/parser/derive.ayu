@@ -34,7 +34,7 @@ fn with_field_type(item: Item, fields: List[Field]) -> Item = match item {
           FnItem(FnDecl {
             name: f.name, generics: f.generics, bounds: f.bounds, owner: f.owner, effect_params: f.effect_params,
             public: f.public, package: f.package, params: params, ret: f.ret, effects: f.effects,
-            contracts: f.contracts, test_name: f.test_name, attrs: f.attrs, body: f.body, span: f.span,
+            contracts: f.contracts, test_name: f.test_name, cases: f.cases, attrs: f.attrs, body: f.body, span: f.span,
           })
         }
         None => item

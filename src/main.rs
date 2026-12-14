@@ -5,6 +5,11 @@ use std::process::ExitCode;
 
 use ayu::cli::USAGE;
 
+/// The allocator of the host and the compiler (the program's own memory is
+/// Wasm's): see Cargo.toml.
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 /// `ayu build --exe`: the runner with the program appended (`src/exe.rs`).
 ///
 /// The program is compiled ahead of time for the runner's target, which the

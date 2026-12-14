@@ -24,7 +24,7 @@ runner = ["run", "greent-wasmtime/compiler", "greent-wasmtime/perf-map", "dep:cr
 # Running code compiled ahead of time: the host (`runtime`, `db`, `admin`,
 # ...) and Wasmtime. `ayu-runner` is built with this alone (SPEC §12.9):
 #   cargo build --profile runner --no-default-features --features ayu-runner --bin ayu-runner
-run = ["dep:greent-wasmtime", "dep:getrandom", "dep:signal-hook", "dep:postgres", "dep:libc", "dep:rustls", "dep:webpki-roots", "dep:tokio-rustls", "dep:tokio", "dep:aws-lc-rs"]
+run = ["dep:greent-wasmtime", "dep:mimalloc", "dep:getrandom", "dep:signal-hook", "dep:postgres", "dep:libc", "dep:rustls", "dep:webpki-roots", "dep:tokio-rustls", "dep:tokio", "dep:aws-lc-rs"]
 # The `ayu-runner` binary.
 ayu-runner = ["run"]
 
@@ -57,6 +57,9 @@ sha2 = "0.10.9"
 signal-hook = { version = "0.3.18", optional = true }
 wasm-encoder = { version = "0.263.0", features = ["wasmparser"] }
 wasmparser = "0.263.0"
+# The allocator of `ayu` and `ayu-runner` (and so of every executable):
+# macOS's own malloc reads the clock in each free, which a spawn pays twice.
+mimalloc = { version = "0.1", default-features = false, optional = true }
 # The runner: greent (SPEC §8.4), which runs the tasks of `ayu run` and of
 # executables as green threads on a few threads of the operating system, and
 # the patched Wasmtime it is built on. Ayu uses that Wasmtime, as `greent_wasmtime::wasmtime`, for

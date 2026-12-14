@@ -1760,3 +1760,50 @@ pub fn main() with Spawn, Stdio {
         assert_eq!(out, ["0"]);
     }
 }
+
+/// A task that waits on a clock or the network first gives back what its
+/// cache kept for being busy (up to 64 KB of each size), so that memory goes
+/// with the tasks that run, not with those that wait: a server's connections
+/// spend most of their time waiting for the next request. Each task here
+/// frees enough objects of one size to grow its batches, then sleeps while
+/// the others do the same.
+#[test]
+fn waiting_tasks_give_back_what_they_kept() {
+    let src = r#"
+enum L { Nil, Cons(Int, L) }
+fn build(n: Int, acc: L) -> L = if n == 0 { acc } else { build(n - 1, Cons(n, acc)) }
+fn total(l: L, acc: Int) -> Int = match l { Nil => acc, Cons(x, rest) => total(rest, acc + x) }
+fn busy() -> Int {
+  var sum = 0
+  var i = 0
+  while i < 200 { sum = sum + total(build(500, Nil), 0); i = i + 1 }
+  sum
+}
+fn worker() -> Int with Clock {
+  let a = busy()
+  let _ = sleep(Duration.ms(50))
+  a + busy()
+}
+pub fn waiters(n: Int) -> Int with Spawn, Clock {
+  var tasks = []
+  var i = 0
+  while i < n { tasks = tasks.push(spawn worker()); i = i + 1 }
+  tasks.fold(0, fn(acc: Int, t: Task[Int]) -> Int { acc + t.join().unwrap_or(0) })
+}
+"#;
+    let wasm = wasm(src);
+    let pages = |n: i64| {
+        let (result, host) = run(&wasm, "waiters", &[n], false).unwrap();
+        assert_eq!(result, Some(n * 400 * 500 * 501 / 2));
+        host.memory_pages
+    };
+    let few = pages(4);
+    let many = pages(64);
+    // 4 tasks end with 4 pages and 64 with about 27: what the tasks that
+    // run at once hold, and the chunks of new memory they took. Without the
+    // giving back, 64 end with about 52.
+    assert!(
+        many <= few + 36,
+        "4 tasks end with {few} pages, 64 with {many}"
+    );
+}

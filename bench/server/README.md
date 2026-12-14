@@ -42,7 +42,8 @@ servers here are near what it can send.
 ## Results
 
 Measured on 2026-12-14 on an arm64 laptop (Apple M-series, 18 cores, busy with other
-work: load 5 to 12), 10 seconds a workload. A second run gave the same within 1%.
+work: load 5 to 12), 10 seconds a workload. A second run gave the same within 1%. The
+last row was measured again the same day, after the change that made it 91 MB.
 
 | workload | ayu | go | rust |
 | --- | ---: | ---: | ---: |
@@ -50,7 +51,7 @@ work: load 5 to 12), 10 seconds a workload. A second run gave the same within 1%
 | `user` | 126.9k/s, p50 0.46 ms, p99 1.26 ms | 142.7k/s, p50 0.44 ms, p99 0.84 ms | 152.3k/s, p50 0.42 ms, p99 0.52 ms |
 | `page` | 64.8k/s, p50 0.89 ms, p99 2.48 ms | 41.7k/s, p50 0.50 ms, p99 7.54 ms | 148.1k/s, p50 0.43 ms, p99 0.54 ms |
 | `order` | 109.5k/s, p50 0.53 ms, p99 1.47 ms | 137.0k/s, p50 0.44 ms, p99 1.11 ms | 145.5k/s, p50 0.44 ms, p99 0.55 ms |
-| most memory | 91 MB | 22 MB | 7 MB |
+| most memory | 28 MB | 23 MB | 6 MB |
 
 What it shows:
 
@@ -64,10 +65,12 @@ What it shows:
   requests a second against Go's 42k, with a 99th percentile a third of Go's. Rust's
   serde is still more than twice as fast. On `order`, which reads JSON as a type and
   checks it, Ayu is at 80% of Go.
-- **Memory.** Ayu held 91 MB at most, Go 22 MB, Rust 7 MB (the peak resident set,
-  as the system counts it). Built without an `ayu-runner` next to `ayu`, the executable
-  carries the whole compiler (SPEC §12.9). And tasks keep memory they freed, to
-  allocate it again. How much of the 91 MB is which is not measured yet.
+- **Memory.** Ayu held 28 MB at most, Go 23 MB, Rust 6 MB (the peak resident set,
+  as the system counts it). It was 91 MB. Started, the server holds 8 MB, and nearly
+  all that load added was the program's Wasm memory: each task kept up to 64 KB of
+  each size of object it had freed, to allocate it again, and each of the 64
+  connections' tasks kept that while it waited for the next request. A task now gives
+  it back before it waits on the network or a clock.
 
 None of these is from the computation the other benchmarks measure. They are why this
 one exists. A change made for speed is measured here too, so that a gain in a loop is

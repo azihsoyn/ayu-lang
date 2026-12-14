@@ -1576,6 +1576,29 @@ impl Parser<'_> {
         })
     }
 
+    /// `run case(v)` or `run case()`, in a test's `each case`. (Out of
+    /// `primary`, whose frame each element of a long list adds to the stack.)
+    #[inline(never)]
+    fn run_case(&mut self) -> PResult<ExprKind> {
+        let span = self.span();
+        if !self.in_each {
+            return Err(CompileError::new(
+                span,
+                "`run case` is written only in a test's `each case`",
+            ));
+        }
+        self.bump();
+        self.bump();
+        self.bump();
+        let value = if self.peek() == &Tok::RParen {
+            None
+        } else {
+            Some(Box::new(self.expr()?))
+        };
+        self.expect(Tok::RParen, "')'")?;
+        Ok(ExprKind::RunCase(value))
+    }
+
     /// Whether a test's `{` opens cases: `each case { ... }` or `case "...`.
     fn at_cases(&self) -> bool {
         self.peek() == &Tok::LBrace && {
@@ -1646,7 +1669,8 @@ impl Parser<'_> {
                         ));
                     }
                     let param = if self.eat(&Tok::LParen) {
-                        let (pname, pspan) = self.binding("the name of the value `run case` gives")?;
+                        let (pname, pspan) =
+                            self.binding("the name of the value `run case` gives")?;
                         self.expect(Tok::Colon, "':'")?;
                         let ty = self.ty()?;
                         self.expect(Tok::RParen, "')'")?;
@@ -2896,22 +2920,7 @@ impl Parser<'_> {
                     && matches!(self.peek_at(1), Tok::Lower(w) if w == "case")
                     && self.peek_at(2) == &Tok::LParen =>
             {
-                if !self.in_each {
-                    return Err(CompileError::new(
-                        span,
-                        "`run case` is written only in a test's `each case`",
-                    ));
-                }
-                self.bump();
-                self.bump();
-                self.bump();
-                let value = if self.peek() == &Tok::RParen {
-                    None
-                } else {
-                    Some(Box::new(self.expr()?))
-                };
-                self.expect(Tok::RParen, "')'")?;
-                ExprKind::RunCase(value)
+                self.run_case()?
             }
             Tok::Lower(name) => {
                 self.bump();

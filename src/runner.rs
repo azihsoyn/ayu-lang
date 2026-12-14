@@ -7,6 +7,11 @@
 
 use std::process::ExitCode;
 
+/// The allocator of the host and the compiler (the program's own memory is
+/// Wasm's): see Cargo.toml.
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 fn main() -> ExitCode {
     if let Some(result) = ayu::exe::run_embedded() {
         return match result {

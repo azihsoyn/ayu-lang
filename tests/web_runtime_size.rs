@@ -24,3 +24,23 @@ fn a_template_literal_over_lines_is_kept_as_it_is() {
         "let x = 1; // why\n"
     );
 }
+
+// A page loads the runtime minified, as `tools/minify-runtime` wrote it from
+// `web/ayu.js`: after a change to that, it is written again.
+#[test]
+fn the_minified_runtimes_are_made_from_this_runtime() {
+    let head = ayu::web::made_from(ayu::web::RUNTIME);
+    for (name, min) in [
+        ("ayu.min.js", ayu::web::RUNTIME_MIN),
+        ("ayu.lean.min.js", ayu::web::RUNTIME_LEAN_MIN),
+    ] {
+        assert!(
+            min.lines().next() == Some(head.as_str()),
+            "src/web/{name} was made from another ayu.js: run `cargo run -p ayu-minify-runtime`"
+        );
+        assert!(
+            min.len() * 2 < ayu::web::RUNTIME.len(),
+            "src/web/{name} is not minified"
+        );
+    }
+}

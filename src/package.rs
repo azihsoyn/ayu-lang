@@ -292,6 +292,9 @@ impl Loader<'_> {
             items.extend(program.items);
         }
         if path.is_empty() {
+            if features.has(experimental::UPDATES) {
+                crate::updates::add(&mut items);
+            }
             add_app_dispatch(&mut items);
             add_main_status(&mut items);
         } else {
@@ -534,7 +537,22 @@ fn add_app_dispatch(items: &mut Vec<Item>) {
     let Some(Item::Fn(mut f)) = program.items.pop() else {
         unreachable!("one function")
     };
-    f.body = rename_call(f.body, "dispatch", "std/html.dispatch");
+    // A page the compiler derived (`updates`) is not drawn from `view`:
+    // no handler is looked for in it.
+    let derived = items
+        .iter()
+        .any(|i| matches!(i, Item::Fn(g) if g.name == "ayu_derived_view"));
+    let lean = items
+        .iter()
+        .any(|i| matches!(i, Item::Fn(g) if g.name == "ayu_derived_lean"));
+    let to = if lean {
+        "std/html.dispatch_lean"
+    } else if derived {
+        "std/html.dispatch_derived"
+    } else {
+        "std/html.dispatch"
+    };
+    f.body = rename_call(f.body, "dispatch", to);
     f.params[0].ty = ret.clone();
     f.ret = Some(ret);
     items.push(Item::Fn(f));

@@ -7385,6 +7385,9 @@ impl Ctx<'_> {
             TExprKind::Str(text) => {
                 s.i32_const(self.strings.addr(text) as i32);
             }
+            TExprKind::MakeClosure { func, captures, .. } if captures.is_empty() => {
+                s.i32_const(self.strings.closures[func] as i32);
+            }
             TExprKind::MakeClosure {
                 func,
                 captures,
@@ -10884,6 +10887,10 @@ struct Strings {
     /// struct without fields: one static object each, whatever the type, as
     /// such a value is only its tag. So building one allocates nothing.
     nullary: HashMap<Option<i32>, u32>,
+    /// Closures without captured values, by function: one static object
+    /// each, as such a value is only its function. So making one allocates
+    /// nothing, and dropping it frees nothing.
+    closures: HashMap<usize, u32>,
     /// The tables of the matches that are one (see [`ValueTable`]), by the
     /// address of the `match`.
     tables: HashMap<usize, u32>,
@@ -10916,11 +10923,13 @@ impl Strings {
             }
             crate::typeck::for_each_child_ref(e, &mut |c| tables(c, out));
         }
+        let mut bare: std::collections::BTreeSet<usize> = Default::default();
         fn walk(
             e: &TExpr,
             texts: &mut Vec<String>,
             used: &mut bool,
             tags: &mut std::collections::BTreeSet<Option<i32>>,
+            bare: &mut std::collections::BTreeSet<usize>,
         ) {
             if e.ty == Types::STRING {
                 *used = true;
@@ -10948,13 +10957,16 @@ impl Strings {
                 TExprKind::List { nil, .. } => {
                     tags.insert(Some(*nil));
                 }
+                TExprKind::MakeClosure { func, captures, .. } if captures.is_empty() => {
+                    bare.insert(*func);
+                }
                 TExprKind::ToStr(x) if x.ty == Types::BOOL => {
                     texts.push("true".into());
                     texts.push("false".into());
                 }
                 _ => {}
             }
-            crate::typeck::for_each_child_ref(e, &mut |c| walk(c, texts, used, tags));
+            crate::typeck::for_each_child_ref(e, &mut |c| walk(c, texts, used, tags, bare));
         }
         // Only the functions compiled: a function nothing calls has a body
         // that is never run, and its texts would only make the module larger.
@@ -10976,10 +10988,10 @@ impl Strings {
                     tags.insert(Some(tag as i32));
                 }
             }
-            walk(&f.body, &mut texts, &mut used, &mut tags);
+            walk(&f.body, &mut texts, &mut used, &mut tags, &mut bare);
             tables(&f.body, &mut matches);
             for (_, c) in f.requires.iter().chain(&f.ensures) {
-                walk(c, &mut texts, &mut used, &mut tags);
+                walk(c, &mut texts, &mut used, &mut tags, &mut bare);
             }
         }
         // `try_join` describes failures with the texts of their sites.
@@ -11032,6 +11044,26 @@ impl Strings {
             nullary.insert(tag, STATIC_START + data.len() as u32);
             data.extend_from_slice(&(tag.unwrap_or(0) as i64).to_le_bytes());
         }
+        // A closure's object is its function's table slot and, with
+        // reference counting, the slot of the function that drops what it
+        // captured (here nothing: a static object is never dropped).
+        let first_closure = program
+            .funcs
+            .iter()
+            .position(|f| f.closure)
+            .unwrap_or(program.funcs.len());
+        let count = program.funcs.len() - first_closure;
+        let mut closures = HashMap::new();
+        for func in bare {
+            data.extend_from_slice(&CLOSURE_ENV.to_le_bytes());
+            data.extend_from_slice(&(-1i32).to_le_bytes());
+            closures.insert(func, STATIC_START + data.len() as u32);
+            data.extend_from_slice(&((func - first_closure) as u32).to_le_bytes());
+            data.extend_from_slice(&((count + func - first_closure) as u32).to_le_bytes());
+            while data.len() % 8 != 0 {
+                data.push(0);
+            }
+        }
         let failures = failure_texts.as_ref().map(|list| {
             let table = STATIC_START + data.len() as u32;
             for t in list {
@@ -11078,6 +11110,7 @@ impl Strings {
             used,
             addrs,
             nullary,
+            closures,
             data,
             heap_start,
             failures,

@@ -1962,7 +1962,8 @@ fn tour(n: Int, shape: Shape, xs: List[Int]) -> Float with Stdio {
     or are inferred from the body. A closure is a heap object `[0] table index | [8..]
     captured values`. Its body is a Wasm function taking the object first, called with
     `call_indirect` through a function table. `[4]` holds the table slot of a function
-    that drops the captured values.
+    that drops the captured values. A closure that captures nothing is one static object
+    in the data segment, as a string literal is: making it allocates nothing.
   - **A closure that is known where it is passed is called by name** (implemented). In
     `xs.map(fn(x) { x * 3 })` the closure's body is known where `map` is called. The
     prelude's `map` calls its `f` through the table, so it is compiled once more for

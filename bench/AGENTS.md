@@ -162,15 +162,18 @@ that comes next. The numbers are from an arm64 laptop, with other work running o
 | `json_read` (orders into a derived struct) | 18.9 ms | 11.0 ms | 11.3 ms |
 | `json_write` | 14.7 ms | 6.1 ms | 7.8 ms |
 | `json_twitter` (into `json.Value`) | 71.5 ms | 30.8 ms | 33.4 ms |
-| `json_canada` (almost all floats) | 198.0 ms | 37.2 ms | 47.0 ms |
+| `json_canada` (almost all floats) | 96.4 ms | 33.6 ms | 47.0 ms |
 
 On greent, `serde_json` built for Wasm reads in about 1.15x its native time, and writes
 in about 1.6x. Most of Ayu's gap in reading is Ayu's own code.
 
 These come next, in order:
 
-1. **Numbers with a fraction:** `canada.json` is 5x. A fast float conversion, the
-   Eisel–Lemire kind that V8 and serde use, is the likely fix.
+1. **The tree of values:** `canada.json` went from 5x to 2.9x with the Eisel–Lemire
+   conversion (#936) and reading on from the point (#937). At about 60 ns a number, most
+   of what is left is building the `json.Value` tree (an `Array` per point), not the
+   conversion. The 128-bit product could also be one `i64.mul_wide_u` on greent, though
+   browsers do not have it yet.
 2. **Expanding small functions with loops** (`skip`), and allocating less for each field
    of a derived reader.
 3. **Writing**, where Wasm costs more than for reading.

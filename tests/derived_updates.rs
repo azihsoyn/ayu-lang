@@ -544,7 +544,7 @@ fn dash_windows() -> String {
     dash_shapes()
         .replace(
             "  let high = values.filter(fn(v: Int) -> Bool { v > 8000 }).len()\n",
-            "  let high = values.filter(fn(v: Int) -> Bool { v > 8000 }).len()\n  let paged: Array[Row] = m.rows.sort_by(by_value).window(m.edits % 13 * 5, 5)\n  let found: Array[Row] = hits.sort_by(by_value).window(m.edits % 7 - 2, 4)\n",
+            "  let high = values.filter(fn(v: Int) -> Bool { v > 8000 }).len()\n  let paged: Array[Row] = m.rows.sort_by(by_value).window(m.edits % 13 * 5, 5)\n  let found: Array[Row] = hits.sort_by(by_value).window(m.edits % 7 - 2, 4)\n  let near: Array[Row] = hits.window(m.edits % 9 - 1, 4)\n  let head: Array[Row] = m.rows.window(m.edits % 5, 2)\n",
         )
         .replace(
             r#"<p id="high">${high} high, ${values.len()} values</p>"#,
@@ -557,6 +557,16 @@ fn dash_windows() -> String {
     </p>
     <p id="found">
       $for r in found {
+        <i>${r.id}</i>
+      }
+    </p>
+    <p id="near">
+      $for r in near key "${r.id}" {
+        <i>${r.id} ${r.value}</i>
+      }
+    </p>
+    <p id="head">
+      $for r in head {
         <i>${r.id}</i>
       }
     </p>"#,
@@ -575,8 +585,9 @@ fn a_window_of_a_sorted_list_follows_its_changes_and_its_start() {
     for line in [
         "`paged` (sort_by, window)",
         "`found` (sort_by, window)",
+        "`near` (window of `hits`, taken from it kept with its places)",
         "`best` (sort_by, take)",
-        "Shift: changes `edits`, which a window reads: it is taken again from the sorted list (O(runs + n))",
+        "Shift: changes `edits`, which a window reads: it is taken again from the list kept, not worked out (O(rows shown + runs))",
     ] {
         assert!(r.contains(line), "{line}\nnot in\n{r}");
     }
@@ -584,9 +595,12 @@ fn a_window_of_a_sorted_list_follows_its_changes_and_its_start() {
     for part in [
         r#"{"name": "paged", "worked_out": "by its changes", "as": "sort_by, window"}"#,
         r#"{"name": "found", "worked_out": "by its changes", "as": "sort_by, window"}"#,
+        r#"{"name": "near", "worked_out": "by its changes", "as": "filter, window"}"#,
     ] {
         assert!(json.contains(part), "{part}\nnot in\n{json}");
     }
+    // A window of the state's list reads only what it gives.
+    assert!(!r.contains("`head` is worked out whole"), "{r}");
     commutes("windows", &src);
 }
 
@@ -738,7 +752,7 @@ fn a_filter_a_for_goes_through_is_followed_by_place() {
     let src = dash_places();
     let r = report("places", &src);
     for line in [
-        "`cheap` (filter, kept with its places, which its `$for` follows)",
+        "`cheap` (filter, kept with its places, which a `$for` or a window reads)",
         "`big` (filter, kept as its count)",
         "Edit: `rows` followed by set(i) (O(change))",
         "Bump: `rows` followed by set(i) (O(change))",

@@ -712,6 +712,7 @@ fn real_main() -> Result<()> {
             ));
             let options = ayu::runtime::TestOptions {
                 jobs: Some(shared.clone()),
+                kept: ayu::testcache::passes(&options).map(std::sync::Arc::new),
                 ..options
             };
             let (mut passed, mut failed, mut broken, mut shown) = (0, 0, 0, 0);
@@ -1806,6 +1807,7 @@ fn print_test_results(
                 None => schedules,
             };
             match &r.failure {
+                None if r.kept => println!("ok    {} (passed before{schedules})", r.name),
                 None => println!("ok    {} ({ms:.1}ms{schedules})", r.name),
                 Some(msg) => {
                     println!("FAIL  {} ({ms:.1}ms{schedules})", r.name);

@@ -463,7 +463,9 @@ grow doubles its capacity, so `push` is amortized constant time.
 - Ordering: `sort()` by `compare` (when `T` is `Ord`), and `sort_by(cmp)` by a function
   that, as `compare` does, gives a negative `Int` when its first argument goes first, 0
   when either may, and a positive one when the second does. Both are stable (equal
-  elements keep their order) merge sorts, and give a new array as `push` does.
+  elements keep their order) merge sorts that start from the runs already in order (a
+  sorted array costs n - 1 comparisons, O(n log n) at most), and give a new array as
+  `push` does.
 - The compiler implements `len`, `push`, `pop`, `at` and `set`; the index check of `at`
   and `set` is inline and fails with a `requires` site of its own (`'at' requires 0 <=
   index < len()`). Four more primitives that only the prelude can call (`raw_get`, `raw_set`, `raw_push`,
@@ -6019,12 +6021,25 @@ test "reads config" with Fs {          // tests declare their capabilities too
     so running them side by side changes no result.
   - A package whose sources did not change since the last `ayu test` is not compiled
     again: its module is kept (§13.3, "The test modules").
+  - A test that passed, printed nothing, and whose code did not change is not run again: it
+    shows as `ok    name (passed before)`, and `"kept": true` in `--json`.
+    - Its code is what its compiled function can reach: the functions it calls and those
+      they call, numbered in the order a walk from the test meets them, so code elsewhere
+      that moves or changes leaves it as it was; with them, all of the module's data,
+      globals, tables and memories. The result is kept with the compiler that ran it and
+      the options it ran with (`--seed`, `--explore`, `--systematic`, `--schedule`,
+      `--max-work`, `--release`).
+    - A test runs on virtual time, with a random stream and a schedule fixed by its seed,
+      so the same code gives the same result. One that can reach the world outside runs
+      every time: files, the network, a database, the environment, processes, signals,
+      the `Test` capability (`test_once` and `test_id` are shared between runs), and
+      `assert_scales`, which measures.
+    - A failure is never kept. The passes are kept in `$AYU_HOME/cache/passes`, the newest
+      50,000; `AYU_NO_CACHE` runs every test.
   - Results print in the order of the walk, each package's together, then a total. With
     `--json`, each line says which program or package it is from (`"in"`).
   - *(later)*
     - Running a `for` test's inputs, and the schedules of `--explore`, side by side.
-    - Keeping the result of each test whose code did not change, not only its package's
-      compiled module (§13.3).
 - Assertions fail like contracts (§7.1), through a site, with no import needed.
   `assert_eq` also stores both sides in the exported globals `ayu_fail_left` and
   `ayu_fail_right`. A failure therefore reads

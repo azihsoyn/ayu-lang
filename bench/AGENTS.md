@@ -22,12 +22,10 @@ of course, so comparing with more languages is not a goal in itself.
 
 - **Performance changes to the compiler and the runtime, small or large.** Start them
   without asking, but measure each one, and make one change per pull request.
-- **Merging your own pull request** when all of these hold:
-  - it is rebased on `origin/main`, fetched right before;
-  - the tests it touches pass locally;
-  - CI is green;
-  - the list of files is read (`gh pr diff N --name-only`) and holds only the change;
-  - `main` gained nothing since that the change depends on.
+- **Merging your own pull request,** under the rules of the repository's AGENTS.md
+  ("Before a pull request is merged"): read the list of files, and merge only what CI
+  ran. A performance change also states its numbers in the pull request, measured as
+  below, and the tests it touches pass locally.
 - **When in doubt, leave the pull request open** and go on to the next improvement. This
   covers a gain within the noise, a change of behaviour, or something no test holds.
 
@@ -123,10 +121,9 @@ thread, its `main` runs in one instance.
 
 ## Working beside other agents
 
-- **Keep the machine's load low.** Ayu work once crashed the laptop by running out of
-  memory.
-  - `cargo` with `-j 4`, and tests with `--test-threads=2`.
-  - One heavy command at a time, and no fan-out of sub-agents.
+- **Keep the machine's load low,** as the repository's AGENTS.md says. Ayu work once
+  crashed the laptop by running out of memory. A benchmark is a heavy command too, and so
+  is a fan-out of sub-agents.
 - **Before timing, or running Z3,** tell the agents working on the same machine, and tell
   them when you are done, so that their builds do not land in your numbers.
 - **Never `git reset --soft origin/main`** (the repository's AGENTS.md says why). Never a

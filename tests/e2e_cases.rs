@@ -170,3 +170,38 @@ fn main_cannot_take_the_test_capability() {
     let err = compile_err("pub fn main() with Test { set_env(\"A\", \"b\") }");
     assert!(err.contains("Test"), "{err}");
 }
+
+/// What follows `run case` runs when the case fails, with `each case`'s
+/// values as they were, and `case_failed()` tells it (SPEC §12.2).
+#[test]
+fn the_teardown_runs_after_a_failing_case() {
+    let d = dir("teardown");
+    std::fs::write(
+        d.join("t_test.ayu"),
+        r#"
+test "rows" with Stdio, Test {
+  each case {
+    let table = "rows_" + test_id()
+    run case(2)
+    if case_failed() {
+      print("dropped ${table.len() > 5} after a failure")
+    } else {
+      print("dropped")
+    }
+  }
+  case "two" (n: Int) { assert_eq(n, 2) }
+  case "three" (n: Int) { assert_eq(n, 3) }
+}
+"#,
+    )
+    .unwrap();
+    let (ok, out) = test_in(&d, &["t_test.ayu"], &[]);
+    assert!(!ok, "{out}");
+    assert!(out.contains("ok    rows / two"), "{out}");
+    assert!(out.contains("FAIL  rows / three"), "{out}");
+    assert!(
+        out.contains("printed: dropped true after a failure"),
+        "{out}"
+    );
+    let _ = std::fs::remove_dir_all(&d);
+}

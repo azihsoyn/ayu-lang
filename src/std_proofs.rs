@@ -22,7 +22,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
-use crate::typeck::{Callee, TExprKind, TProgram};
+use crate::typeck::{ArrayOp, Callee, TExprKind, TProgram};
 
 /// A check: function, kind, text, and which of the function's checks of
 /// that kind and text it is.
@@ -461,13 +461,18 @@ pub fn unplaced(files: &[(&str, String)]) -> Vec<String> {
     out
 }
 
+/// Which checks a list can name. A change to that (a kind of check the
+/// list did not hold before) changes this, so that every file is stale and
+/// is written again with them.
+const LIST_FORMAT: &str = "2: the index of `at` and `set`";
+
 /// What a package's proofs rest on, hashed: its files, those of the
-/// standard packages it imports (and theirs), and the parts of the prelude
-/// in `reached` (see [`prelude_hash`]).
+/// standard packages it imports (and theirs), the parts of the prelude in
+/// `reached` (see [`prelude_hash`]), and [`LIST_FORMAT`].
 pub fn source_hash(package: &str, reached: &[String]) -> Option<u64> {
     let mut seen = vec![package.to_string()];
     let mut i = 0;
-    let mut h = prelude_hash(reached, 0xcbf2_9ce4_8422_2325);
+    let mut h = prelude_hash(reached, fnv(LIST_FORMAT.as_bytes(), 0xcbf2_9ce4_8422_2325));
     while i < seen.len() {
         let files = crate::package::std_files(&seen[i])?;
         h = fnv(seen[i].as_bytes(), h);
@@ -575,24 +580,36 @@ fn keys(prog: &TProgram) -> HashMap<u32, (String, Key)> {
         .iter()
         .map(|f| (f.name.as_str(), f.package.as_str()))
         .collect();
+    // The site of an `at` or a `set` names the method; its check belongs to
+    // the function the call is in. A site is made once, in one body; were a
+    // body ever copied into two functions, the first in `prog.funcs` would
+    // name it, which is the same in every build.
+    let mut within: HashMap<u32, &str> = HashMap::new();
+    for f in &prog.funcs {
+        crate::verify::each_expr(&f.body, &mut |e| {
+            if let TExprKind::ArrayOp(ArrayOp::Get(site) | ArrayOp::Set(site), _, _) = &e.kind
+                && *site != 0
+            {
+                within.entry(*site).or_insert(f.name.as_str());
+            }
+        });
+    }
     let mut count: HashMap<(String, String, String), usize> = HashMap::new();
     let mut out = HashMap::new();
     for (i, site) in prog.sites.iter().enumerate() {
-        let Some(pkg) = package
-            .get(site.func.as_str())
-            .filter(|p| p.starts_with("std/"))
-        else {
+        let id = i as u32 + 1;
+        let (func, text) = match within.get(&id) {
+            Some(f) => (f.to_string(), format!("'{}' {}", site.func, site.text)),
+            None => (site.func.clone(), site.text.clone()),
+        };
+        let Some(pkg) = package.get(func.as_str()).filter(|p| p.starts_with("std/")) else {
             continue;
         };
         let kind = kind_name(&site.kind);
-        let text = site.text.clone();
         let n = count
-            .entry((site.func.clone(), kind.clone(), text.clone()))
+            .entry((func.clone(), kind.clone(), text.clone()))
             .or_insert(0);
-        out.insert(
-            i as u32 + 1,
-            (pkg.to_string(), (site.func.clone(), kind, text, *n)),
-        );
+        out.insert(id, (pkg.to_string(), (func, kind, text, *n)));
         *n += 1;
     }
     out

@@ -1091,6 +1091,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         dup_scratch: None,
         arith: &arith,
         ranges: &ranges,
+        proved_bounds: &program.proved_bounds,
         threaded,
         school: None,
         scratch: 0,
@@ -4573,6 +4574,8 @@ struct Ctx<'a> {
     arith: &'a HashMap<(SiteKind, u32, usize, usize), u32>,
     /// The `Int` operations proved not to fail, which have no check.
     ranges: &'a Ranges,
+    /// The sites of `at` and `set` the verifier proved in bounds.
+    proved_bounds: &'a std::collections::HashSet<u32>,
     /// Index in `funcs` of the first closure body; table slots count from it.
     first_closure: usize,
     /// The functions compiled again for a closure they are called with
@@ -6796,7 +6799,10 @@ impl Ctx<'_> {
     /// Whether `e`, a read of an array, is in bounds without a check: the
     /// loop around made sure of it, or the range analysis proved it.
     fn is_inside(&self, e: &TExpr) -> bool {
-        self.inside[..self.inside_n].contains(&(e as *const TExpr)) || self.ranges.in_bounds(e)
+        self.inside[..self.inside_n].contains(&(e as *const TExpr))
+            || self.ranges.in_bounds(e)
+            || matches!(&e.kind, TExprKind::ArrayOp(ArrayOp::Get(site) | ArrayOp::Set(site), _, _)
+                if self.proved_bounds.contains(site))
     }
 
     fn array_bounds(

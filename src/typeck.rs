@@ -1241,6 +1241,9 @@ pub struct TProgram {
     /// The prelude's `pub` functions that are not a built-in type's methods
     /// (`read_file`, `log_info`), for its reference.
     pub prelude_functions: Vec<SigInfo>,
+    /// The sites of `at` and `set` whose index the verifier proved in
+    /// bounds: their reads and writes have no check (`verify::erase_sites`).
+    pub proved_bounds: std::collections::HashSet<u32>,
 }
 
 impl TProgram {
@@ -3749,6 +3752,7 @@ pub fn check_versioned(
         list_adt,
         adt_methods,
         prelude_functions,
+        proved_bounds: Default::default(),
     })
 }
 

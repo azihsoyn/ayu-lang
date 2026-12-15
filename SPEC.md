@@ -9249,14 +9249,19 @@ proved = [
   - `hash`: 16 hex digits, the 64-bit FNV-1a of what the proofs rest on: the package's
     files (names and text), those of the packages it imports and theirs, and the parts of
     the prelude named in `prelude`, with the declarations of the prelude's types, traits
-    and capabilities. The prelude's comments never count.
+    and capabilities. The prelude's comments never count. The hash also takes in the
+    version of the list's format, which the compiler changes when a list can name a kind of
+    check it could not before, so that every file is written again.
   - `prelude`: the prelude functions the package's functions reach through the typed
     program's calls, the compiler's own included.
   - `proved`: each check proved. `fn` is the function as the compiler names it
     (`std/gzip.reader`, and `std/gzip:backwards` for a private one), `kind` the check's
     kind (`requires`, `ensures`, `invariant`, `overflow`, `shift`, ...), `check` its text
     (the clause, the operator of an overflow, the method of a shift), and `nth` which of
-    the function's checks of that kind and text it is, from 0. No line or column: the
+    the function's checks of that kind and text it is, from 0. The index of an `at` or a
+    `set` is a `requires` of the function it is in, named by the method:
+    `check = "'at' 0 <= index < len()"`. Proved, it is read or written without a
+    comparison. No line or column: the
     file does not depend on the program it was worked out in.
 - **What it does.** A build leaves out the checks listed for a package whose hash is that
   of its sources, as `ayu build --verify` would (a `requires` only where every caller is

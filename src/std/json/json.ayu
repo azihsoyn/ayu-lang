@@ -1044,15 +1044,19 @@ fn any_number(b: Bytes, start: Int) -> Result[Parsed, Error] {
   let least = -9223372036854775807 - 1
   var exact = 0
   var fits = true
-  while is_digit(byte(b, i)) {
+  let digits_from = if negative { start + 1 } else { start }
+  while is_digit(byte(b, i))
+    invariant digits_from <= i && i <= b.len()
+  {
     let d = byte(b, i) - 48
     if fits && exact >= (least + d) / 10 {
       exact = exact * 10 - d
     } else {
       fits = false
     }
-    // (A zero before the first digit that counts is not one of the 18.)
-    if kept < 18 {
+    // (A zero before the first digit that counts is not one of the 18.
+    // Fewer than 18 digits are below 10^17: said, so that it is proved.)
+    if kept < 18 && mantissa < 100000000000000000 {
       mantissa = mantissa * 10 + d
       if mantissa > 0 {
         kept = kept + 1
@@ -1065,15 +1069,16 @@ fn any_number(b: Bytes, start: Int) -> Result[Parsed, Error] {
   var whole = fits && (negative || exact != least)
   var fraction = 0
   var more = false
-  let digits_from = if negative { start + 1 } else { start }
   if byte(b, i) == 46 {
     whole = false
     i = i + 1
     if !is_digit(byte(b, i)) {
       return syntax(b, i, "expected a digit after '.'")
     }
-    while is_digit(byte(b, i)) {
-      if kept < 18 {
+    while is_digit(byte(b, i))
+      invariant digits_from <= i && i <= b.len()
+    {
+      if kept < 18 && mantissa < 100000000000000000 {
         mantissa = mantissa * 10 + (byte(b, i) - 48)
         if mantissa > 0 {
           kept = kept + 1
@@ -1096,7 +1101,9 @@ fn any_number(b: Bytes, start: Int) -> Result[Parsed, Error] {
     if !is_digit(byte(b, i)) {
       return syntax(b, i, "expected a digit in the exponent")
     }
-    while is_digit(byte(b, i)) {
+    while is_digit(byte(b, i))
+      invariant digits_from <= i && i <= b.len()
+    {
       // (Past this, the number is 0 or out of range whatever follows:
       // the digits before it would have to be as many to bring it back.)
       if exponent < 1000000000 {

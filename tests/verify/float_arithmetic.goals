@@ -1,0 +1,4 @@
+8:25: proved: 'at' requires 0 <= index < len() (scaled)
+8:43: might fail: 'at' requires 0 <= index < len() (scaled), e.g. when xs = [0], i = 0
+12:3: proved: ensures result >= 0 (halves)
+proved: 1 operation(s) do not overflow

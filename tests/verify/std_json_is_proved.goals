@@ -56,6 +56,7 @@ proved: ensures result == (c >= 48 && c <= 57) (std/json:is_digit)
 proved: 'std/json:quoted' requires 1 <= start && start <= b.len() (std/json:element)
 proved: 'std/json:quoted' requires 1 <= start && start <= b.len() (std/json:object)
 proved: 'at' requires 0 <= index < len() (std/json:named)
+proved: 'bytes_decode_utf8_range' requires 0 <= from && from <= to && to <= b.len() (std/json:quoted)
 proved: 'std/json:escaped' requires 1 <= start && start <= from && from <= b.len() (std/json:quoted)
 proved: invariant from <= i && i <= b.len(): on entry (std/json:escaped)
 proved: invariant from <= i && i <= b.len(): kept by each pass (std/json:escaped)
@@ -222,4 +223,4 @@ proved: 'push' requires 0 <= byte <= 255 (std/base64:decoded)
 proved: invariant 0 <= i: on entry (std/base64:check)
 proved: invariant 0 <= i: kept by each pass (std/base64:check)
 proved: 'at' requires 0 <= index < len() (std/base64:check)
-proved: 208 operation(s) do not overflow
+proved: 209 operation(s) do not overflow

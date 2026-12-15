@@ -6434,6 +6434,70 @@ impl Ctx<'_> {
                 s.local_get(tb);
                 self.drop_value(s, args[0].ty);
             }
+            // Bytes `from` to `to`, copied into a new string as they are.
+            // A variable is read without a reference.
+            ArrayOp::RawStringRange => {
+                let (tb, tf, tt, ts) = (
+                    self.local(tmps[0]),
+                    self.local(tmps[1]),
+                    self.local(tmps[2]),
+                    self.local(tmps[3]),
+                );
+                let owned = !self.lent(&args[0]);
+                if owned {
+                    self.expr(s, &args[0]);
+                } else {
+                    self.lend(s, &args[0]);
+                }
+                s.local_set(tb);
+                self.expr(s, &args[1]);
+                s.local_set(tf);
+                self.expr(s, &args[2]);
+                s.local_set(tt);
+                // Unsigned, so a negative index is past the end too.
+                s.local_get(tf).local_get(tt).i64_gt_u();
+                s.local_get(tt)
+                    .local_get(tb)
+                    .i32_load(mem(ARR_LEN, 2))
+                    .i64_extend_i32_u()
+                    .i64_gt_u()
+                    .i32_or()
+                    .if_(BlockType::Empty)
+                    .unreachable()
+                    .end();
+                s.local_get(tt)
+                    .local_get(tf)
+                    .i64_sub()
+                    .i32_wrap_i64()
+                    .i32_const(STR_BYTES as i32)
+                    .i32_add()
+                    .call(self.alloc_index)
+                    .local_tee(ts)
+                    .local_get(tt)
+                    .local_get(tf)
+                    .i64_sub()
+                    .i32_wrap_i64()
+                    .i32_store(mem(STR_LEN, 2));
+                s.local_get(ts)
+                    .i32_const(STR_BYTES as i32)
+                    .i32_add()
+                    .local_get(tb)
+                    .i32_const(ARR_SLOTS as i32)
+                    .i32_add()
+                    .local_get(tf)
+                    .i32_wrap_i64()
+                    .i32_add()
+                    .local_get(tt)
+                    .local_get(tf)
+                    .i64_sub()
+                    .i32_wrap_i64()
+                    .memory_copy(0, 0);
+                if owned {
+                    s.local_get(tb);
+                    self.drop_value(s, args[0].ty);
+                }
+                s.local_get(ts);
+            }
             // The bytes, copied into a new string as they are.
             ArrayOp::RawString => {
                 let (tb, ts) = (self.local(tmps[0]), self.local(tmps[1]));

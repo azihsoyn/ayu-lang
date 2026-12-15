@@ -851,6 +851,28 @@ The text these bytes encode, or `None` if they are not UTF-8: a byte that
 cannot start a character, a character cut short, one encoded longer than
 it needs, a surrogate, or a code point beyond U+10FFFF.
 
+#### decode_utf8_range
+
+```ayu fragment
+fn decode_utf8_range(self, from: Int, to: Int) -> Option[String]
+```
+
+The text bytes `from` to `to` (not included) encode, or `None` if they
+are not UTF-8, as `decode_utf8` says: `b.subbytes(from, to).decode_utf8()`
+without copying the bytes twice.
+
+```ayu run
+pub fn main() with Stdio {
+  let b = "say \"hé\"".to_bytes()
+  print("${b.decode_utf8_range(5, 8)}")
+  print("${b.decode_utf8_range(6, 7)}")
+}
+```
+```output
+Some("hé")
+None
+```
+
 ### List
 
 #### len

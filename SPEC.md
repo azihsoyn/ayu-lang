@@ -535,6 +535,9 @@ place in the same way, and the elements are `Int`s from 0 to 255.
 - Text: `b.decode_utf8() -> Option[String]` is `None` unless the bytes are UTF-8 (no
   byte that cannot start a character, no character cut short or encoded longer than it
   needs, no surrogate, nothing beyond U+10FFFF), so a `String` stays valid UTF-8.
+  `b.decode_utf8_range(from, to)` (`requires 0 <= from && from <= to && to <= b.len()`)
+  is `b.subbytes(from, to).decode_utf8()` without copying the bytes twice: a reader
+  takes a string out of a larger buffer with it, as `std/json` does.
   A run of ASCII is passed 16 bytes at a time: `raw_scan(from, x, y, lo, hi)`, which
   only the prelude and the standard packages can call (it is safe with any arguments,
   and kept out of programs so that it is no part of the language; `std/json` finds the

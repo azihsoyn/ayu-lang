@@ -60,3 +60,23 @@ mkdir -p bench/frontend/out/ordersvanilla && cp bench/frontend/ordersvanilla/ind
 python3 -m http.server 8790 -d bench/frontend/out &
 RUNS=5 node bench/frontend/orders.mjs http://127.0.0.1:8790 ordersvanilla orders react-orders solid-orders svelte-orders
 ```
+
+## Pages: the orders 50 at a time
+
+`pages/pages.ayu` is the orders page as a list in pages: the orders that match, latest
+first, 50 at a time with Next and Previous (`hits.sort_by(by_day).window(m.offset, 50)`).
+`frameworks/{react,solid,svelte}-pages` are the same page, as each is written: the
+sorted list memoized, and the page a `slice` of it. A real app with this many orders
+would ask the server for one page; this one keeps them all in the page to see whether
+a step costs the rows it shows or the orders. So it runs at 10,000 orders, and again
+with the data made for 100,000:
+
+```sh
+(cd bench/frontend/pages && ayu build pages.ayu --target web -o ../out/pages)
+(cd bench/frontend/frameworks && npx vite build) && cp -R bench/frontend/frameworks/dist/* bench/frontend/out/
+python3 -m http.server 8790 -d bench/frontend/out &
+STEPS=pages RUNS=5 node bench/frontend/orders.mjs http://127.0.0.1:8790 pages react-pages solid-pages svelte-pages
+node bench/frontend/orders/data.mjs bench/frontend/out/data 100000
+STEPS=pages RUNS=5 node bench/frontend/orders.mjs http://127.0.0.1:8790 pages react-pages solid-pages svelte-pages
+node bench/frontend/orders/data.mjs bench/frontend/out/data
+```

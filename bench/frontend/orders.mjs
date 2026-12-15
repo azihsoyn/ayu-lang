@@ -25,7 +25,11 @@ const ev = async (expr) => { const r = await send("Runtime.evaluate", { expressi
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 await send("Page.enable");
 // Each step: a click (`#id`), a fetch (`fetch #id`), or typing a query.
-const steps = ["fetch #load", "a", "an", "ang", "an", "a", "", "#s0", "#s1", "#s2", "#s3", "#all", "an", ...Array(5).fill("#ship"), "", "fetch #refresh", ...Array(3).fill("#ship")];
+// With STEPS=pages, those of the pages in pages (../pages): turning pages,
+// with ships, filters and a fetch between them.
+const steps = process.env.STEPS === "pages"
+  ? ["fetch #load", "#next", "#next", "#next", "#prev", ...Array(5).fill("#ship"), "#s2", "#next", "#next", "an", "#next", "", "#all", "#next", "fetch #refresh", "#next", ...Array(3).fill("#ship"), "#prev"]
+  : ["fetch #load", "a", "an", "ang", "an", "a", "", "#s0", "#s1", "#s2", "#s3", "#all", "an", ...Array(5).fill("#ship"), "", "fetch #refresh", ...Array(3).fill("#ship")];
 const median = xs => { const s = [...xs].sort((a, b) => a - b); return s[s.length >> 1]; };
 const results = {}; const pages = {};
 for (const impl of impls) {

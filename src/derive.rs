@@ -69,6 +69,7 @@ fn json_direct(s: &StructDecl, keys: &[String], strict: bool, ty: &str) -> Strin
     if !strict {
         out += "    var others: Array[String] = []\n";
     }
+    out += &json_in_order(s, keys);
     out += "    if json.empty_object(b, i) {\n      i = -(i + 2)\n    }\n    while i >= 0 {\n      let k = json.field_key(b, i)?\n      ";
     for (f, k) in s.fields.iter().zip(keys) {
         // A name of another length is passed over without a call; one with
@@ -97,6 +98,52 @@ fn json_direct(s: &StructDecl, keys: &[String], strict: bool, ty: &str) -> Strin
         .collect();
     out += &format!(
         "    }}\n    Some(json.Got {{ value: {} {{ {} }}, next: -i - 1 }})\n  }}",
+        s.name,
+        made.join(", ")
+    );
+    out
+}
+
+/// The part of `read_json` that reads the object as `write_json` writes it:
+/// every field once, in order, each name as it is written, and nothing else.
+/// That is what most text a program reads is, so it is tried first, as V8's
+/// `JSON.parse` tries the names of the object before: the names are compared
+/// byte by byte where they are expected, and each value goes straight into a
+/// variable, with no `Option` for it. Anything else (a name elsewhere, an
+/// escape, one missing or another one) gives nothing here and is read by the
+/// loop after it, which reads any order. A struct with no fields, or a name
+/// that would have to be escaped, has no such part.
+fn json_in_order(s: &StructDecl, keys: &[String]) -> String {
+    if s.fields.is_empty()
+        || keys
+            .iter()
+            .any(|k| k.bytes().any(|c| c == b'"' || c == b'\\' || c < 0x20))
+    {
+        return String::new();
+    }
+    let made: Vec<String> = s
+        .fields
+        .iter()
+        .enumerate()
+        .map(|(n, f)| format!("{}: g_{n}.value", f.name))
+        .collect();
+    // One pass of a loop, left by `break` where the object is not so: flat,
+    // so that a struct of many fields does not nest as deep.
+    let mut out = String::from("    while true {\n");
+    for (n, (f, k)) in s.fields.iter().zip(keys).enumerate() {
+        let at = if n == 0 {
+            format!("json.key_at(b, i, \"{k}\")")
+        } else {
+            format!("json.next_key_at(b, g_{}.next, \"{k}\")", n - 1)
+        };
+        out += &format!(
+            "      let k_{n} = {at}\n      if k_{n} < 0 {{\n        break\n      }}\n      let g_{n} = match json.field_value(f_{0}, b, k_{n}, depth + 1) {{\n        Some(g) => g\n        None => break\n      }}\n",
+            f.name
+        );
+    }
+    out += &format!(
+        "      let end = json.object_end(b, g_{}.next)\n      if end >= 0 {{\n        return Some(json.Got {{ value: {} {{ {} }}, next: end }})\n      }}\n      break\n    }}\n",
+        s.fields.len() - 1,
         s.name,
         made.join(", ")
     );

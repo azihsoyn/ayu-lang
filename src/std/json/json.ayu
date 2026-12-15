@@ -1541,6 +1541,46 @@ pub fn after_field(b: Bytes, i: Int) -> Option[Int] {
   }
 }
 
+/// For the fields `derives` reads in order: the index of the value of the
+/// field at `i` if its name is `name`, as it is written there without an
+/// escape, and -1 otherwise.
+pub fn key_at(b: Bytes, i: Int, name: String) -> Int {
+  let n = name.len()
+  if byte(b, i) != 34 || byte(b, i + n + 1) != 34 {
+    return -1
+  }
+  // Read without a call: both quotes are within `b`.
+  var j = 0
+  while j < n {
+    if b.raw_get(i + 1 + j) != name.byte_at(j) {
+      return -1
+    }
+    j = j + 1
+  }
+  let c = skip(b, i + n + 2)
+  if byte(b, c) != 58 {
+    return -1
+  }
+  skip(b, c + 1)
+}
+
+/// After a field's value at `i`: the index of the next field's value, if a
+/// `,` and the name `name` follow (as `key_at` reads it), and -1 otherwise.
+pub fn next_key_at(b: Bytes, i: Int, name: String) -> Int {
+  let j = skip(b, i)
+  if byte(b, j) != 44 {
+    return -1
+  }
+  key_at(b, skip(b, j + 1), name)
+}
+
+/// After the last field's value at `i`: the index after the object's `}`,
+/// and -1 if it does not end there.
+pub fn object_end(b: Bytes, i: Int) -> Int {
+  let j = skip(b, i)
+  if byte(b, j) == 125 { j + 1 } else { -1 }
+}
+
 /// A field of an `Option` type that was not there: `None`.
 pub fn none_if_unread[T](x: Option[Option[T]]) -> Option[T] = match x {
   Some(v) => v

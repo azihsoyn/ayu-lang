@@ -6014,11 +6014,14 @@ test "reads config" with Fs {          // tests declare their capabilities too
     (`AYU_MAX_MEMORY_MB`). Every run is a fresh instance with its own clock, random
     stream and variables (`set_env`), and a run that stops stops its own threads only,
     so running them side by side changes no result.
+  - A package whose sources did not change since the last `ayu test` is not compiled
+    again: its module is kept (§13.3, "The test modules").
   - Results print in the order of the walk, each package's together, then a total. With
     `--json`, each line says which program or package it is from (`"in"`).
   - *(later)*
     - Running a `for` test's inputs, and the schedules of `--explore`, side by side.
-    - Keeping the results of tests whose code did not change.
+    - Keeping the result of each test whose code did not change, not only its package's
+      compiled module (§13.3).
 - Assertions fail like contracts (§7.1), through a site, with no import needed.
   `assert_eq` also stores both sides in the exported globals `ayu_fail_left` and
   `ayu_fail_right`. A failure therefore reads
@@ -8233,6 +8236,15 @@ Implemented so far:
   - An entry is written in the background while the program runs.
   - The oldest entries go once the cache passes 512 MB. `AYU_NO_CACHE` turns the cache off.
   - For a large program, this is most of the start-up time of a repeated run.
+- **The test modules** `ayu test` compiles are kept in `$AYU_HOME/cache/tests`, one per
+  package, so a package whose sources did not change is not type-checked or compiled
+  again (§12.2).
+  - An entry holds what its module was made from: the SHA-256 of each source file the
+    compiler read (the package's and those of the packages it imports), the `.ayu` files
+    of their directories (so a file added to a package counts), and the project's
+    `ayu.toml` and `ayu.lock`, or that there were none. It is used only if all of them are
+    as they were, and only by the compiler that made it.
+  - The oldest entries go once they pass 256 MB. `AYU_NO_CACHE` turns this cache off too.
 - **`AYU_TIMINGS=1`** prints how long each phase took: load and parse, type check,
   perceus, codegen and Wasm compile.
 

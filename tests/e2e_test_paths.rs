@@ -215,3 +215,74 @@ fn a_file_or_a_line_picks_tests_in_their_package() {
     assert!(out.contains("billing_test.ayu:9: no test there"), "{out}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A package whose sources did not change is not compiled again, and one
+/// whose sources, package or project did is (SPEC §12.2).
+#[test]
+fn an_unchanged_package_is_not_compiled_again() {
+    let dir = project("kept");
+    let home = dir.join(".home");
+    let run = |args: &[&str]| -> (bool, String) {
+        let out = Command::new(env!("CARGO_BIN_EXE_ayu"))
+            .current_dir(&dir)
+            .args(args)
+            .env("AYU_HOME", &home)
+            .env("AYU_TIMINGS", "1")
+            .env_remove("AYU_NO_CACHE")
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned()
+            + &String::from_utf8_lossy(&out.stderr);
+        (out.status.success(), text)
+    };
+    let compiles = |out: &str| out.matches("timing: type check").count();
+    let (_, first) = run(&["test", "orders"]);
+    assert_eq!(compiles(&first), 1, "{first}");
+    assert!(first.contains("orders: 1 passed, 0 failed"), "{first}");
+    let (ok, again) = run(&["test", "orders"]);
+    assert!(ok, "{again}");
+    assert_eq!(compiles(&again), 0, "{again}");
+    assert!(again.contains("orders: 1 passed, 0 failed"), "{again}");
+    // A change to a file of it is compiled, and its result is the new one.
+    std::fs::write(dir.join("orders/orders.ayu"), "pub fn count() -> Int = 4\n").unwrap();
+    let (ok, changed) = run(&["test", "orders"]);
+    assert!(!ok);
+    assert_eq!(compiles(&changed), 1, "{changed}");
+    assert!(changed.contains("orders: 0 passed, 1 failed"), "{changed}");
+    // A file added to the package counts, even one nothing reads yet.
+    std::fs::write(dir.join("orders/more.ayu"), "fn more() -> Int = 1\n").unwrap();
+    let (_, added) = run(&["test", "orders"]);
+    assert_eq!(compiles(&added), 1, "{added}");
+    // So does the project's ayu.toml.
+    let (_, same) = run(&["test", "orders"]);
+    assert_eq!(compiles(&same), 0, "{same}");
+    let toml = std::fs::read_to_string(dir.join("ayu.toml")).unwrap();
+    std::fs::write(dir.join("ayu.toml"), toml + "\n").unwrap();
+    let (_, toml_changed) = run(&["test", "orders"]);
+    assert_eq!(compiles(&toml_changed), 1, "{toml_changed}");
+    // A change to a package it imports is one to it: main.ayu imports
+    // billing.
+    let (_, root) = run(&["test", "main.ayu"]);
+    assert_eq!(compiles(&root), 1, "{root}");
+    let (_, root) = run(&["test", "main.ayu"]);
+    assert_eq!(compiles(&root), 0, "{root}");
+    std::fs::write(
+        dir.join("billing/billing.ayu"),
+        "pub fn fee(n: Int) -> Int = n * 11\n",
+    )
+    .unwrap();
+    let (ok, root) = run(&["test", "main.ayu"]);
+    assert!(!ok);
+    assert_eq!(compiles(&root), 1, "{root}");
+    // AYU_NO_CACHE compiles every time.
+    let out = Command::new(env!("CARGO_BIN_EXE_ayu"))
+        .current_dir(&dir)
+        .args(["test", "orders"])
+        .env("AYU_HOME", &home)
+        .env("AYU_TIMINGS", "1")
+        .env("AYU_NO_CACHE", "1")
+        .output()
+        .unwrap();
+    assert_eq!(compiles(&String::from_utf8_lossy(&out.stderr)), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}

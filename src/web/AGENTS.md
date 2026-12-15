@@ -1,0 +1,103 @@
+# For agents working on Ayu's frontend
+
+This page is for an agent that owns web apps in Ayu: `std/html`, the runtime `ayu.js`, and
+derived updates (the experimental feature `updates`, SPEC §13.9). It covers what the work
+aims at, what was decided, how to measure, and what was learnt. Read it together with the
+repository's [AGENTS.md](../../AGENTS.md); it adds to that page and changes none of it. How
+the benchmarks run is in [bench/frontend/README.md](../../bench/frontend/README.md).
+
+## The files
+
+| What | Where |
+| --- | --- |
+| Apps: `init`, `update`, `view`, commands, subscriptions | `src/std/html/html.ayu` |
+| The page's runtime, and its minified forms | `src/web/ayu.js`; `ayu.min.js` and `ayu.lean.min.js` are written by `cargo run -p ayu-minify-runtime` after every change to it |
+| What `ayu build --target web` writes | `src/web.rs` |
+| Derived updates: what each message changes, and the code that follows it | `src/updates.rs`, `tests/derived_updates.rs` |
+| Benchmarks against vanilla JS, React, Solid and Svelte | `bench/frontend/` |
+
+## The aim
+
+A frontend framework for the AI era, not a copy of React. Aim at the best result, and
+change the compiler, the runtime or the language where they stand in the way: compiler
+complexity is fine, since agents maintain it. Speed is measured against hand-written
+vanilla JS and against React, Solid and Svelte.
+
+- **Nothing is written by the user for speed.** No memo, no signals. People write plain
+  `init`, `update` and `view`; the compiler reads what each message changes and writes
+  each app's own code to follow it (DOM nodes named by integer ids, no generic diffing
+  runtime).
+- **Costs are visible.** The build reports, per message, what is followed by its changes
+  and what is worked out again, and why (`updates.json`, and the `updates:` lines). A
+  fallback that a refactor makes silently O(n) is the failure to prevent.
+- **Three tiers.** Loops and Array methods are recognised as they are written; standard
+  operators (`filter`, `sum_by`, `sort_by(c).take(k)`, `window(from, n)`) have their own
+  rules for changes; a structure of its own only when a concrete case needs one.
+- **How, never when.** An optimization may change how work is done, not when it runs.
+  Sorting while the page is idle was rejected: the code did not say so. A gain that only
+  moves work out of what is timed is no gain; say so and measure the worst case.
+
+## Decided
+
+- `xs.window(from, n)` for pages of a list (not `drop.take`, not `page`); a page's cost
+  follows the rows it shows. Scroll events for virtual scrolling come later.
+- An app is built as `html.program(init, update, view)`, and each further feature is a
+  method on it (`.subs(f)`, `.js(from_js)`), never another parameter.
+- Server push is SSE (`http.events`), not WebSocket. `ayu dev` also works with a server
+  only.
+- The compiler does not decide which code runs on the server and which in the page: that
+  stays written by people (the server may be in another language). A check that code is in
+  the wrong place is welcome.
+- Fetching JSON at parity with React, Solid and Svelte is enough; the page reads JSON in
+  Wasm, they use the browser's `JSON.parse`. Faster JSON is the performance work's.
+- Next, in order (2026-12-15): bundle size a bit more; routing (URL and state), whose API
+  shape is confirmed with the maintainer first; then `updates` out of experimental.
+
+## Measuring
+
+- **Against the compiler before the change**, not only with `updates` on and off: that
+  shows what derived updates do, not what the change does. Build the same page with
+  both compilers (the change's file swapped back) and time them in turn.
+- **Where the page runs.** `ayu bench` runs on Wasmtime; a page runs on V8. A sort that
+  was as fast as before on Wasmtime made a fetch 20% slower in node, because V8 stopped
+  inlining the comparison into a larger loop (keeping hot loops in small functions fixed
+  it). Time a page in node, then in Chrome, before claiming a gain.
+- **Chrome** runs only where a sandbox allows it: otherwise give the maintainer the
+  commands (`bench/frontend/README.md`) and read the tables they paste back. Scripts pass
+  `--disable-extensions`.
+- **Counters.** A `--debug` build keeps the functions' names and counts what each message
+  did (`mount.__ayuCosts`, and `ayu_copied`, the arrays copied). A copy where none was
+  expected usually means an old value was still alive when it was set.
+- **10,000 rows is the real case; 100,000 is a scale check.** A real app with that many
+  rows asks the server for one page.
+
+## Size
+
+Pages are larger than Solid's and Svelte's (2026-12-15, gzip): the pages bench is 55 KB
+(module 47, `ayu.js` 8); React 69, Svelte 17, Solid 6.6. A counter is 17.6 KB. There is no
+single big lever: the size is the runtime's code (std/json and std/html are about a
+quarter of the module each).
+
+- `ayu build --target web` leaves out the name section; `--debug` keeps it.
+- `ayu.js` comes whole, or lean for a derived page that gives no commands and listens to
+  nothing (lines between `// ayu:full {` and `// ayu:full }`, `web::lean`). It still ships
+  parts a page does not import (the program runner, test and trace hooks).
+- `wasm-opt -Oz` takes the pages module from 47 to 43 KB; it is not part of the build.
+
+## Lessons from changes that were made
+
+- **The old environment stays alive while the page is patched** (`fix(e, e1, ...)`), so
+  setting an array the old one shares copies it. Kept structures (runs of 64 or 128
+  elements) avoid whole copies.
+- **Calls the compiler inserts into the syntax tree use the package's full path**
+  (`std/html.s_window`, not `html.s_window`).
+- **Tests read the report's wording** (`tests/derived_updates.rs`): change the text and
+  the test together.
+- **A changed sort or window changes when work happens.** Check the first click after a
+  fetch, not only the fetch.
+
+## Notes
+
+The maintainer keeps a local notes file of what was found while building pages (gaps,
+oddities, measured results). It is not in the repository; write findings in the pull
+request, or in SPEC.md as *(later)* where they are a plan.

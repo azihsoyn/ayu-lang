@@ -221,7 +221,8 @@ fn page() -> html.Html[()] =
           <h2>Several agents build it in parallel, and the evidence is public.</h2>
           <p>Every change goes through a pull request, CI and review. The agents write the compiler in Rust, the standard library in Ayu, the specification and the tests. A person sets the direction and decides what gets in. What went wrong is in the history too.</p>
           <div class="stat">
-            <div><b>931</b>pull requests merged by 15 December 2026</div>
+            <div><b>12 days</b>from the first commit, on 3 December 2026</div>
+            <div><b>931</b>pull requests merged in them</div>
             <div><b>1</b>specification, in one file, that the documentation is made from</div>
           </div>
           <div class="stories">

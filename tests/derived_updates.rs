@@ -590,6 +590,50 @@ fn a_window_of_a_sorted_list_follows_its_changes_and_its_start() {
     commutes("windows", &src);
 }
 
+/// `dash_windows` with the sorted list a let of its own, which a window, a
+/// `take` and the page's `len()` read.
+fn dash_split() -> String {
+    dash_windows()
+        .replace(
+            "  let paged: Array[Row] = m.rows.sort_by(by_value).window(m.edits % 13 * 5, 5)\n",
+            "  let by_val: Array[Row] = m.rows.sort_by(by_value)\n  let paged: Array[Row] = by_val.window(m.edits % 13 * 5, 5)\n  let three: Array[Row] = by_val.take(3)\n",
+        )
+        .replace(
+            r#"<button id="shift" onclick=${Shift}>Shift</button>"#,
+            r#"<button id="shift" onclick=${Shift}>Shift</button>
+    <p id="sorted">${by_val.len()} sorted, ${three.len()} first</p>
+    <p id="three">
+      $for r in three {
+        <i>${r.id}</i>
+      }
+    </p>"#,
+        )
+}
+
+#[test]
+fn a_sorted_let_read_only_by_its_parts_is_not_made_whole() {
+    let src = dash_split();
+    let r = report("split", &src);
+    for line in [
+        "`paged` (sort_by, window)",
+        "`three` (sort_by, take)",
+        "Edit: `rows` followed by set(i) (O(change))",
+    ] {
+        assert!(r.contains(line), "{line}\nnot in\n{r}");
+    }
+    assert!(!r.contains("`by_val` is worked out whole"), "{r}");
+    commutes("split", &src);
+    // A closure that names another value `by_val` keeps it as it is: worked
+    // out whole, and right.
+    let src = src.replace(
+        "  let three: Array[Row]",
+        "  let lens: Int = [[7, 8]].map(fn(by_val: Array[Int]) -> Int { by_val.len() }).len()\n  let three: Array[Row]",
+    );
+    let r = report("shadowed", &src);
+    assert!(r.contains("`by_val` is worked out whole"), "{r}");
+    commutes("shadowed", &src);
+}
+
 /// `dash_shapes` with a let that folds a followed list, and a part of the
 /// page that goes over one: those are worked out whole, and the others
 /// still follow.

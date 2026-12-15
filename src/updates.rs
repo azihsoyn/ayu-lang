@@ -1987,6 +1987,41 @@ fn shape(e: &Expr) -> String {
     }
 }
 
+/// The lists of the state (`m.rows`) that `e` reads as whole lists: other
+/// than by `len()`, `at(i)`, `get(i)`, `last()` and `is_empty()`.
+fn whole_state_lists(e: &Expr, state: &str, lists: &[String], out: &mut Vec<String>) {
+    let list_of = |x: &Expr| match &plain(x).kind {
+        ExprKind::Field(of, f)
+            if matches!(&plain(of).kind, ExprKind::Var(v) if v == state) && lists.contains(f) =>
+        {
+            Some(f.clone())
+        }
+        _ => None,
+    };
+    match &e.kind {
+        ExprKind::Method(recv, m, _)
+            if list_of(recv).is_some()
+                && ["len", "at", "get", "last", "is_empty"].contains(&m.as_str()) =>
+        {
+            for c in children(e).into_iter().skip(1) {
+                whole_state_lists(c, state, lists, out);
+            }
+        }
+        _ => match list_of(e) {
+            Some(f) => {
+                if !out.contains(&f) {
+                    out.push(f);
+                }
+            }
+            None => {
+                for c in children(e) {
+                    whole_state_lists(c, state, lists, out);
+                }
+            }
+        },
+    }
+}
+
 /// The lets that a `$for` of `e` goes through as they are: `$for x in n`.
 fn for_lists(e: &Expr, out: &mut Vec<String>) {
     if let ExprKind::Call(c, xs) = &e.kind
@@ -2296,6 +2331,26 @@ impl Gen {
                     // for every message; the others still follow.
                     let read = whole_uses(&v, &plan.filters);
                     let hole = if read.is_empty() {
+                        // One that reads a list of the state as a whole
+                        // list is too, which the report says.
+                        let lists = self.whole_fields(&v);
+                        if !lists.is_empty() {
+                            plan.whole.push((
+                                name.clone(),
+                                format!(
+                                    "{} {} as a whole list{}",
+                                    shape(&v),
+                                    lists
+                                        .iter()
+                                        .map(|r| format!("`{r}`"))
+                                        .collect::<Vec<_>>()
+                                        .join(", "),
+                                    self.inc_why
+                                        .clone()
+                                        .map_or(String::new(), |w| format!(" ({w})"))
+                                ),
+                            ));
+                        }
                         *h
                     } else {
                         plan.whole.push((
@@ -2516,6 +2571,19 @@ impl Gen {
 
     /// The page's holes, with each filter's `len()` read from its count;
     /// why not, where one uses the filter otherwise.
+    /// The state's lists that `e` reads whole.
+    fn whole_fields(&self, e: &Expr) -> Vec<String> {
+        let lists: Vec<String> = self
+            .fields
+            .iter()
+            .filter(|(_, t)| matches!(t, TypeExpr::Named(a, _, _) if a == "Array"))
+            .map(|(n, _)| n.clone())
+            .collect();
+        let mut out = Vec::new();
+        whole_state_lists(e, &self.state, &lists, &mut out);
+        out
+    }
+
     fn rewrite_counts(&mut self, plan: &mut IncPlan) -> Result<(), String> {
         let own: Vec<usize> = self.lets.iter().map(|(_, h, _)| *h).collect();
         for (i, h) in self.holes.iter_mut().enumerate() {
@@ -3544,6 +3612,7 @@ fn derive(
         nested: false,
     };
     // `view`: `let`s, then the markup.
+    let view_tail: Option<Expr>;
     let markup = match &view.body.kind {
         ExprKind::Block(b) => {
             // A let that calls a loop of the program is read through it.
@@ -3569,6 +3638,9 @@ fn derive(
                     }
                 }
             }
+            let mut tail = b.tail.as_deref().ok_or("view ends without markup")?.clone();
+            fold_sorted(&mut view_lets, &mut tail);
+            view_tail = Some(tail);
             for (name, ty, value) in &view_lets {
                 let (name, ty, value) = (name, ty, value);
                 let written = ty
@@ -3596,9 +3668,12 @@ fn derive(
                 g.holes.push(value.clone());
                 g.lets.push((name.clone(), g.holes.len() - 1, reads));
             }
-            plain(b.tail.as_deref().ok_or("view ends without markup")?)
+            plain(view_tail.as_ref().expect("the tail"))
         }
-        _ => &view.body,
+        _ => {
+            view_tail = None;
+            &view.body
+        }
     };
     let markup =
         as_markup(markup).ok_or("a page that is neither markup nor std/html's functions")?;
@@ -3613,10 +3688,8 @@ fn derive(
         g.rewrite_counts(p)?;
         // (A state that is a struct, so that one without them can be made.)
         if g.fields.iter().all(|(n, _)| !n.is_empty()) {
-            let page = match &plain(&view.body).kind {
-                ExprKind::Block(b) => b.tail.as_deref(),
-                _ => Some(&view.body),
-            };
+            // (The page as the lets were put in it.)
+            let page = Some(view_tail.as_ref().unwrap_or(&view.body));
             g.strip = p
                 .sources
                 .iter()
@@ -4337,6 +4410,103 @@ fn children_mut(e: &mut Expr) -> Vec<&mut Expr> {
             v
         }
     }
+}
+
+/// A let of `view` that sorts a list (`let sorted = hits.sort_by(c)`),
+/// which the other lets and the page read only by `take`, `window` and
+/// `len()`, is put where it is read (`hits.sort_by(c).window(from, n)`,
+/// `hits.len()`), so that those follow the list's changes: the sorted list
+/// itself is never made whole.
+fn fold_sorted(lets: &mut Vec<(String, Option<TypeExpr>, Expr)>, tail: &mut Expr) {
+    let mut i = 0;
+    while i < lets.len() {
+        let (name, _, value) = &lets[i];
+        let sorted = match &plain(value).kind {
+            ExprKind::Method(recv, m, args) if m == "sort_by" && args.len() == 1 => {
+                Some(((**recv).clone(), value.clone()))
+            }
+            _ => None,
+        };
+        let Some((list, sorted)) = sorted else {
+            i += 1;
+            continue;
+        };
+        let name = name.clone();
+        // Every read of it, and those by the three methods.
+        let (mut all, mut by) = (0, 0);
+        let mut count = |e: &Expr| {
+            let mut e = e.clone();
+            e.walk_mut(&mut |x: &mut Expr| match &x.kind {
+                ExprKind::Var(v) if *v == name => all += 1,
+                ExprKind::Method(recv, m, args)
+                    if matches!(&plain(recv).kind, ExprKind::Var(v) if *v == name)
+                        && ((m == "take" && args.len() == 1)
+                            || (m == "window" && args.len() == 2)
+                            || (m == "len" && args.is_empty())) =>
+                {
+                    by += 1
+                }
+                _ => {}
+            });
+        };
+        for (_, _, v) in &lets[i + 1..] {
+            count(v);
+        }
+        count(tail);
+        // (Not where a closure, a block, a loop or an arm names another
+        // value so.)
+        let shadowed =
+            lets[i + 1..].iter().any(|(_, _, v)| rebinds(v, &name)) || rebinds(tail, &name);
+        if all == 0 || all != by || shadowed {
+            i += 1;
+            continue;
+        }
+        let put = |e: &mut Expr| {
+            e.walk_mut(&mut |x: &mut Expr| {
+                if let ExprKind::Method(recv, m, _) = &mut x.kind
+                    && matches!(&plain(recv).kind, ExprKind::Var(v) if *v == name)
+                {
+                    **recv = if m == "len" {
+                        list.clone()
+                    } else {
+                        sorted.clone()
+                    };
+                }
+            });
+        };
+        for (_, _, v) in &mut lets[i + 1..] {
+            put(v);
+        }
+        put(tail);
+        lets.remove(i);
+    }
+}
+
+/// Whether `e` binds `name` anew somewhere: a closure's parameter, a let of
+/// a block, a loop's or an arm's pattern.
+fn rebinds(e: &Expr, name: &str) -> bool {
+    let bound = format!("Bind({name:?})");
+    let mut found = false;
+    let mut e = e.clone();
+    let lets = |b: &Block| {
+        b.stmts
+            .iter()
+            .any(|s| matches!(s, Stmt::Let { name: n, .. } if n == name))
+    };
+    e.walk_mut(&mut |x: &mut Expr| match &x.kind {
+        ExprKind::Lambda { params, .. } if params.iter().any(|(p, ..)| p == name) => found = true,
+        ExprKind::Block(b) | ExprKind::If(_, b, _) | ExprKind::While(_, _, b) if lets(b) => {
+            found = true
+        }
+        ExprKind::For(pat, _, b) if lets(b) || format!("{pat:?}").contains(&bound) => found = true,
+        ExprKind::Match(_, arms)
+            if arms.iter().any(|a| format!("{:?}", a.pat).contains(&bound)) =>
+        {
+            found = true
+        }
+        _ => {}
+    });
+    found
 }
 
 // ---- Loops read as operators ----

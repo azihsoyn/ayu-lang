@@ -652,8 +652,10 @@ fn byte(b: Bytes, i: Int) -> Int where -1 <= result && result <= 255
   = if 0 <= i && i < b.len() { b.at(i) } else { -1 }
 
 fn skip(b: Bytes, from: Int) -> Int {
+  // Each byte read where it is, without a call: this runs between all tokens.
+  let n = b.len()
   var i = from
-  while is_space(byte(b, i)) {
+  while 0 <= i && i < n && is_space(b.at(i)) {
     i = i + 1
   }
   i
@@ -1545,11 +1547,13 @@ pub fn after_field(b: Bytes, i: Int) -> Option[Int] {
 /// field at `i` if its name is `name`, as it is written there without an
 /// escape, and -1 otherwise.
 pub fn key_at(b: Bytes, i: Int, name: String) -> Int {
+  // Read without a call for each byte: the quotes are checked within `b`
+  // first, and the name between them.
+  let len = b.len()
   let n = name.len()
-  if byte(b, i) != 34 || byte(b, i + n + 1) != 34 {
+  if i < 0 || i >= len || n >= len - i - 1 || b.at(i) != 34 || b.at(i + n + 1) != 34 {
     return -1
   }
-  // Read without a call: both quotes are within `b`.
   var j = 0
   while j < n {
     if b.raw_get(i + 1 + j) != name.byte_at(j) {
@@ -1558,7 +1562,7 @@ pub fn key_at(b: Bytes, i: Int, name: String) -> Int {
     j = j + 1
   }
   let c = skip(b, i + n + 2)
-  if byte(b, c) != 58 {
+  if c < 0 || c >= len || b.at(c) != 58 {
     return -1
   }
   skip(b, c + 1)
@@ -1568,7 +1572,7 @@ pub fn key_at(b: Bytes, i: Int, name: String) -> Int {
 /// `,` and the name `name` follow (as `key_at` reads it), and -1 otherwise.
 pub fn next_key_at(b: Bytes, i: Int, name: String) -> Int {
   let j = skip(b, i)
-  if byte(b, j) != 44 {
+  if j < 0 || j >= b.len() || b.at(j) != 44 {
     return -1
   }
   key_at(b, skip(b, j + 1), name)
@@ -1578,7 +1582,7 @@ pub fn next_key_at(b: Bytes, i: Int, name: String) -> Int {
 /// and -1 if it does not end there.
 pub fn object_end(b: Bytes, i: Int) -> Int {
   let j = skip(b, i)
-  if byte(b, j) == 125 { j + 1 } else { -1 }
+  if 0 <= j && j < b.len() && b.at(j) == 125 { j + 1 } else { -1 }
 }
 
 /// A field of an `Option` type that was not there: `None`.
@@ -2118,15 +2122,22 @@ impl FromJson for Int {
   fn read_json(b: Bytes, at: Int, depth: Int) -> Option[Got[Int]] {
     // Up to 17 digits without a fraction or an exponent, as `number` reads
     // them first, but without a `Value`; anything else as `number` reads it.
-    let negative = byte(b, at) == 45
+    // The digits read where they are, without a call for each.
+    let len = b.len()
+    if at < 0 || at >= len {
+      return None
+    }
+    let negative = b.at(at) == 45
     let first = if negative { at + 1 } else { at }
     var i = first
     var n = 0
-    var c = byte(b, i)
-    while c >= 48 && c <= 57 && i - first < 18 {
+    var c = if i < len { b.at(i) } else { -1 }
+    // (`n` below 10^17 holds while fewer than 18 digits are read: it says
+    // so to the verifier, that `n * 10 + 9` stays an Int.)
+    while c >= 48 && c <= 57 && i - first < 18 && n < 100000000000000000 {
       n = n * 10 + (c - 48)
       i = i + 1
-      c = byte(b, i)
+      c = if i < len { b.at(i) } else { -1 }
     }
     let digits = i - first
     if digits > 0 && digits < 18 && c != 46 && c != 101 && c != 69 && (digits == 1 || byte(b, first) != 48) {

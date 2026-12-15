@@ -4352,6 +4352,23 @@ pub fn erase_sites(prog: &mut TProgram, erased: &dyn Fn(&u32) -> bool) -> (usize
     for f in &mut prog.funcs {
         erase_overflow(&mut f.body, &mut unchecked);
     }
+    // The index of an `at` or a `set`: code generation reads and writes
+    // the slot without its check.
+    let mut bounds = BTreeSet::new();
+    for f in &prog.funcs {
+        each(&f.body, &mut |e| {
+            if let TExprKind::ArrayOp(ArrayOp::Get(site) | ArrayOp::Set(site), _, _) = &e.kind
+                && *site != 0
+            {
+                all.insert(*site);
+                if erased(site) {
+                    gone.insert(*site);
+                    bounds.insert(*site);
+                }
+            }
+        });
+    }
+    prog.proved_bounds.extend(bounds);
     (gone.len(), all.len(), overflow.len())
 }
 

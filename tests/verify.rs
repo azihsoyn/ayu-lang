@@ -216,6 +216,23 @@ pub fn exported(x: Int) -> Int
     assert!(err.contains("precondition failed"), "{err}");
 }
 
+/// The index of an `at` that the verifier proves in bounds is read without
+/// its check; one it cannot prove keeps it.
+#[test]
+fn proved_indexes_are_read_without_a_check() {
+    if !has_z3() {
+        return;
+    }
+    let src = "pub fn first(b: Bytes) -> Int = if b.len() > 0 { b.at(0) } else { -1 }
+pub fn any(b: Bytes, i: Int) -> Int = b.at(i)
+";
+    let mut prog = ayu::check(src).unwrap();
+    let goals = verify(&prog).unwrap();
+    let (erased, all, _) = ayu::verify::erase_proved(&mut prog, &goals);
+    assert_eq!((erased, all), (1, 2));
+    assert_eq!(prog.proved_bounds.len(), 1);
+}
+
 /// `ayu check --coverage`: which contracts decide their function's result.
 #[test]
 fn coverage_finds_contracts_that_leave_the_result_open() {

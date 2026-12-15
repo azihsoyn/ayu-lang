@@ -649,15 +649,22 @@ fn real_main() -> Result<()> {
             let mut jobs = None;
             // `--affected [<rev>]`: `Some(None)` without a revision.
             let mut affected: Option<Option<String>> = None;
+            // `--mutate [--in-diff [<rev>]]`.
+            let mut mutate = false;
+            let mut in_diff: Option<Option<String>> = None;
             let mut it = args[1..].iter().peekable();
             while let Some(a) = it.next() {
-                if a == "--affected" {
+                if a == "--affected" || a == "--in-diff" {
                     // What follows is the revision if git knows it and it is
                     // not a path.
                     let rev = it
                         .next_if(|r| !r.starts_with('-') && !Path::new(r).exists() && is_commit(r))
                         .cloned();
-                    affected = Some(rev);
+                    if a == "--affected" {
+                        affected = Some(rev);
+                    } else {
+                        in_diff = Some(rev);
+                    }
                     continue;
                 }
                 let mut number = |flag: &str| -> Result<u64> {
@@ -669,6 +676,7 @@ fn real_main() -> Result<()> {
                 };
                 match a.as_str() {
                     "--json" => json = true,
+                    "--mutate" => mutate = true,
                     "--debug" => debug = Some(true),
                     "--release" => debug = Some(false),
                     "--seed" => options.seed = number("--seed")?,
@@ -726,6 +734,22 @@ fn real_main() -> Result<()> {
                 kept: ayu::testcache::passes(&options).map(std::sync::Arc::new),
                 ..options
             };
+            if in_diff.is_some() && !mutate {
+                bail!("--in-diff goes with --mutate: it picks the mutants of the lines changed");
+            }
+            if mutate {
+                if affected.is_some() || !name.is_empty() {
+                    bail!(
+                        "--mutate runs every test that reaches a mutant: it takes no --affected or --name"
+                    );
+                }
+                let rev = match in_diff {
+                    Some(Some(r)) => Some(r),
+                    Some(None) => Some(default_base()?),
+                    None => None,
+                };
+                return mutate_tests(&units, &options, json, rev.as_deref());
+            }
             // With --affected, the other version, to compare each test with.
             let before = match &affected {
                 Some(rev) => {
@@ -2054,6 +2078,198 @@ fn is_commit(rev: &str) -> bool {
         .is_ok_and(|o| o.status.success())
 }
 
+/// `ayu test --mutate`: each mutant of the packages' code (`src/mutate.rs`)
+/// built in turn, with the tests it reaches run on it. With `in_diff`, only
+/// the mutants on lines changed since that revision. It reports; the tests
+/// failing on the code as it is is the only failure.
+fn mutate_tests(
+    units: &[ayu::testplan::Unit],
+    options: &ayu::runtime::TestOptions,
+    json: bool,
+    in_diff: Option<&str>,
+) -> Result<()> {
+    use ayu::mutate::Outcome;
+    let mut totals = [0usize; 4];
+    let mut found = Vec::new();
+    let mut broken = false;
+    for unit in units {
+        let input = unit.path.display().to_string();
+        let mut files = Vec::new();
+        let program = match ayu::check_path_with(&unit.path, ayu::Mode::Test, &mut files, |p| {
+            ayu::std_proofs::apply(p);
+        }) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("error: {}", ayu::package::describe(&files, &e));
+                broken = true;
+                continue;
+            }
+        };
+        let wasm = ayu::generate_tests(&program);
+        let base = ayu::runtime::run_tests_with(
+            &wasm,
+            "",
+            ayu::runtime::TestOptions {
+                only: unit.only.clone(),
+                kept: None,
+                ..options.clone()
+            },
+        );
+        if let Some(r) = base.iter().find(|r| r.failure.is_some()) {
+            eprintln!(
+                "error: {input}: `{}` fails on the code as it is; mutants are tried on passing tests",
+                r.name
+            );
+            broken = true;
+            continue;
+        }
+        // A mutant that loops is cut off at ten times the most work a test
+        // did.
+        let most = base.iter().filter_map(|r| r.work).max().unwrap_or(0);
+        let options = ayu::runtime::TestOptions {
+            max_work: most.saturating_mul(10).clamp(1_000_000, options.max_work),
+            ..options.clone()
+        };
+        let before: std::collections::HashMap<String, Option<[u8; 32]>> =
+            ayu::runtime::fingerprints(&wasm).into_iter().collect();
+        for file in ayu::mutate::own_files(&unit.path, &files) {
+            let lines = match in_diff {
+                Some(rev) => Some(changed_lines(rev, &file)?),
+                None => None,
+            };
+            for m in ayu::mutate::of_file(&file) {
+                if lines.as_ref().is_some_and(|l| !l.contains(&m.line)) {
+                    continue;
+                }
+                let outcome = ayu::mutate::try_one(&unit.path, &file, &m, &before, &options);
+                let i = match &outcome {
+                    Outcome::Killed(_) => 0,
+                    Outcome::Survived(_) => 1,
+                    Outcome::Unreached => 2,
+                    Outcome::NotBuilt => 3,
+                };
+                totals[i] += 1;
+                if matches!(outcome, Outcome::Survived(_) | Outcome::Unreached) {
+                    found.push((file.clone(), m, outcome));
+                }
+            }
+        }
+    }
+    let change = |m: &ayu::mutate::Mutant| {
+        if m.to.is_empty() {
+            format!("`{}` left out", m.from)
+        } else {
+            format!("`{}` as `{}`", m.from, m.to)
+        }
+    };
+    if json {
+        let items: Vec<String> = found
+            .iter()
+            .map(|(file, m, outcome)| {
+                let (status, tests) = match outcome {
+                    Outcome::Survived(t) => ("survived", t.clone()),
+                    _ => ("unreached", Vec::new()),
+                };
+                let tests: Vec<String> = tests.iter().map(|t| ayu::json::quote(t)).collect();
+                format!(
+                    "{{\"file\":{},\"line\":{},\"col\":{},\"function\":{},\"from\":{},\"to\":{},\"status\":\"{status}\",\"tests\":[{}]}}",
+                    ayu::json::quote(&file.display().to_string()),
+                    m.line,
+                    m.col,
+                    ayu::json::quote(&m.function),
+                    ayu::json::quote(m.from),
+                    ayu::json::quote(m.to),
+                    tests.join(",")
+                )
+            })
+            .collect();
+        println!(
+            "{{\"killed\":{},\"survived\":{},\"unreached\":{},\"not_built\":{},\"mutants\":[{}]}}",
+            totals[0],
+            totals[1],
+            totals[2],
+            totals[3],
+            items.join(",")
+        );
+    } else {
+        for (file, m, outcome) in &found {
+            let what = match outcome {
+                Outcome::Survived(tests) if tests.len() <= 3 => {
+                    format!("no test failed (ran {})", tests.join(", "))
+                }
+                Outcome::Survived(tests) => format!("no test failed ({} ran)", tests.len()),
+                _ => "no test reaches it".to_string(),
+            };
+            println!(
+                "{}:{}:{}: in {}: {}: {what}",
+                file.display(),
+                m.line,
+                m.col,
+                m.function,
+                change(m)
+            );
+        }
+        let tried = totals[0] + totals[1];
+        let score = (totals[0] * 100)
+            .checked_div(tried)
+            .map(|p| format!(" ({p}% caught)"))
+            .unwrap_or_default();
+        println!(
+            "{} mutants: {} caught, {} not caught, {} reached by no test, {} did not compile{score}",
+            totals.iter().sum::<usize>(),
+            totals[0],
+            totals[1],
+            totals[2],
+            totals[3]
+        );
+    }
+    if broken {
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
+/// The lines of `file` that differ from revision `rev`'s, by number.
+fn changed_lines(rev: &str, file: &Path) -> Result<std::collections::HashSet<usize>> {
+    let out = std::process::Command::new("git")
+        .args(["diff", "--no-ext-diff", "--unified=0", rev, "--"])
+        .arg(file)
+        .output()
+        .context("running git")?;
+    if !out.status.success() {
+        bail!("--in-diff compares with a git revision, and git could not");
+    }
+    let mut lines = std::collections::HashSet::new();
+    // A file git does not track is new: all of it.
+    let tracked = std::process::Command::new("git")
+        .args(["ls-files", "--error-unmatch", "--"])
+        .arg(file)
+        .output()
+        .is_ok_and(|o| o.status.success());
+    if !tracked {
+        let n = ayu::sources::read(file)
+            .map(|t| t.lines().count())
+            .unwrap_or(0);
+        return Ok((1..=n).collect());
+    }
+    for hunk in String::from_utf8_lossy(&out.stdout).lines() {
+        // `@@ -a,b +c,d @@`: lines c to c + d - 1 are the new ones.
+        let Some(new) = hunk
+            .strip_prefix("@@ ")
+            .and_then(|h| h.split(' ').nth(1))
+            .and_then(|n| n.strip_prefix('+'))
+        else {
+            continue;
+        };
+        let (start, count) = match new.split_once(',') {
+            Some((s, c)) => (s.parse().unwrap_or(0), c.parse().unwrap_or(0)),
+            None => (new.parse().unwrap_or(0), 1),
+        };
+        lines.extend(start..start + count);
+    }
+    Ok(lines)
+}
+
 /// What `ayu test --affected` compares with when given no revision: where
 /// this branch left `origin/main` (or `main`).
 fn default_base() -> Result<String> {
@@ -2066,7 +2282,7 @@ fn default_base() -> Result<String> {
             return Ok(String::from_utf8_lossy(&out.stdout).trim().to_string());
         }
     }
-    bail!("--affected needs a revision to compare with: neither origin/main nor main is there")
+    bail!("a revision to compare with is needed: neither origin/main nor main is there")
 }
 
 /// The version `ayu test --affected` compares with.

@@ -5884,7 +5884,7 @@ command and flag there has a row, and a row that `ayu` does not have yet says *(
 | `ayu diff <old-rev> [<new-rev>] [--json] [--all]` | How each function's behavior changed, proved with Z3 (§7.1) |
 | `ayu compat [<old-rev> [<new-rev>]] [--as vX.Y.Z] [--strict] [--json]` | Whether the public API still serves callers of the old version, and the semver bump it needs (§7.1) |
 | `ayu fmt [--check]` | Canonical formatter (§12.1) |
-| `ayu test [path[:line]...] [--name S] [--affected [<rev>]] [-j N] [--json] [--seed S] [--explore N] [--systematic [--preemptions K]] [--schedule P] [--max-work N] [--debug \| --release]` | Run tests (§12.2, §8.5): of the programs and packages under the paths, or the project; `N` at once, packages and their tests; a debug run unless `--release` (§12.12) |
+| `ayu test [path[:line]...] [--name S] [--affected [<rev>]] [-j N] [--json] [--seed S] [--explore N] [--systematic [--preemptions K]] [--schedule P] [--max-work N] [--debug \| --release] [--mutate [--in-diff [<rev>]]]` | Run tests (§12.2, §8.5): of the programs and packages under the paths, or the project; `N` at once, packages and their tests; a debug run unless `--release` (§12.12) |
 | `ayu test --affected [<rev>]` | Run only the tests whose code differs from `<rev>`'s, and the new ones (§12.2) |
 | `ayu bench [--json] [--time MS] [--samples N] [--save DIR] [--compare DIR]` | Measure the `bench` blocks: the time, objects and bytes of one run of each `measure`; `--save` keeps the module and `--compare` measures it in turn with the one built now (§12.11) |
 | `ayu lint [--fix] [--json]` | Run the built-in lint rules (§12.3); `ayu lint std/yaml` lints a standard package |
@@ -6051,6 +6051,32 @@ test "reads config" with Fs {          // tests declare their capabilities too
     - The other version is compiled by this compiler, so a change to the compiler, to std
       or to the prelude is not seen; a package that does not compile there runs every
       test.
+  - `--mutate` measures the tests rather than the code: it writes one operator of the
+    code at a time another way (a mutant) and says which mutants no test notices, each
+    where the tests miss a case. A mutant is `<` as `<=` (and `<=` as `<`, `>` and `>=`
+    alike), `==` as `!=` and back, `+` as `-` and back, `*` as `/` and back, `%` as `*`,
+    `&&` as `||` and back, `true` as `false` and back, or `!x` as `x`, in a function of
+    the files under the paths, the project's packages among them: not in a test, a
+    benchmark or a contract, nor in the standard packages.
+    - Each mutant is built in turn, and the tests whose fingerprint (above) it changes
+      run; the others cannot notice it. A test that fails catches the mutant; a test that
+      runs more than ten times the instructions any test ran without mutants (and at least
+      a million) fails, so a
+      mutant that loops is caught too.
+    - What is shown: each mutant no test caught, as
+      `` prices.ayu:1:42: in fee: `>=` as `>`: no test failed (ran fees) ``, and each no test
+      reaches (`no test reaches it`: no test calls the function, or the mutant compiles
+      to the same code), then the counts, with those that do not compile (`-` between two
+      strings) apart: `6 mutants: 3 caught, 1 not caught, 1 reached by no test, 1 did not
+      compile (75% caught)`. With `--json`, one object of the counts and the mutants.
+    - The tests must pass on the code as it is: a failing one is an error, and the
+      only one that fails the command; mutants not caught are reported, not failed, so a pull request's CI can
+      show them without stopping.
+    - `--in-diff [<rev>]` tries only the mutants on the lines that differ from `<rev>`'s
+      (as `--affected` reads it), and those of files git does not track yet.
+    - *(later)* Mutants built together into one module, switched at run time, so a package
+      is compiled once; and those `--prove` shows to do the same as the code (Z3)
+      left out.
   - Results print in the order of the walk, each package's together, then a total. With
     `--json`, each line says which program or package it is from (`"in"`).
   - *(later)*

@@ -54,6 +54,7 @@ pub mod log;
 pub mod lsp;
 pub mod mcp;
 pub mod module;
+pub mod mutate;
 pub mod owners;
 pub mod package;
 pub mod parser;

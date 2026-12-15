@@ -39,10 +39,12 @@ struct Func {
     /// Its body (or its import's name) and type, without the functions it
     /// calls.
     own: [u8; 32],
+    /// Its type, as written.
+    ty: String,
     /// The functions it calls or names, in order.
     calls: Vec<u32>,
-    /// Whether it calls through a table.
-    indirect: bool,
+    /// The types of the functions it calls through a table or a reference.
+    indirect: Vec<String>,
     /// For an import that a kept test may not reach: false.
     steady: bool,
 }
@@ -52,8 +54,11 @@ pub struct Fingerprints {
     funcs: Vec<Func>,
     exports: HashMap<String, u32>,
     /// The functions of element segments: what a call through a table may
-    /// reach.
+    /// reach, if it is of their type.
     table: Vec<u32>,
+    /// Whether a type is declared a subtype of another: then a call through
+    /// a table may reach a function of another type, and so any.
+    subtypes: bool,
     start: Option<u32>,
     /// The module's data, globals, tables and memories.
     shared: [u8; 32],
@@ -72,6 +77,7 @@ impl Fingerprints {
     /// Reads `wasm`; `None` if it cannot be read, and then no test is kept.
     pub fn new(wasm: &[u8]) -> Option<Fingerprints> {
         let mut types: Vec<String> = Vec::new();
+        let mut subtypes = false;
         let mut funcs: Vec<Func> = Vec::new();
         let mut defined_types: Vec<u32> = Vec::new();
         let mut exports = HashMap::new();
@@ -85,6 +91,7 @@ impl Fingerprints {
                 Payload::TypeSection(r) => {
                     for group in r {
                         for t in group.ok()?.into_types() {
+                            subtypes |= !t.supertype_idxs.is_empty();
                             types.push(format!("{:?}", t.composite_type));
                         }
                     }
@@ -101,8 +108,9 @@ impl Fingerprints {
                                     import.name.as_bytes(),
                                     ty.as_bytes(),
                                 ]),
+                                ty: ty.clone(),
                                 calls: Vec::new(),
-                                indirect: false,
+                                indirect: Vec::new(),
                                 steady: steady(import.module, import.name),
                             });
                         } else {
@@ -176,6 +184,7 @@ impl Fingerprints {
             funcs,
             exports,
             table,
+            subtypes,
             start,
             shared: shared.finalize().into(),
         })
@@ -188,7 +197,7 @@ impl Fingerprints {
             h.update(format!("{:?};", local.ok()?));
         }
         let mut calls = Vec::new();
-        let mut indirect = false;
+        let mut indirect = Vec::new();
         let type_of = |i: u32| types.get(i as usize).map_or("?", String::as_str);
         for op in body.get_operators_reader().ok()? {
             let op = op.ok()?;
@@ -210,21 +219,21 @@ impl Fingerprints {
                     type_index,
                     table_index,
                 } => {
-                    indirect = true;
+                    indirect.push(type_of(*type_index).to_string());
                     format!("call_indirect {table_index} {}", type_of(*type_index))
                 }
                 Operator::ReturnCallIndirect {
                     type_index,
                     table_index,
                 } => {
-                    indirect = true;
+                    indirect.push(type_of(*type_index).to_string());
                     format!(
                         "return_call_indirect {table_index} {}",
                         type_of(*type_index)
                     )
                 }
                 Operator::CallRef { type_index } | Operator::ReturnCallRef { type_index } => {
-                    indirect = true;
+                    indirect.push(type_of(*type_index).to_string());
                     format!("call_ref {}", type_of(*type_index))
                 }
                 Operator::Block {
@@ -243,6 +252,7 @@ impl Fingerprints {
         }
         Some(Func {
             own: h.finalize().into(),
+            ty: ty.to_string(),
             calls,
             indirect,
             steady: true,
@@ -276,17 +286,29 @@ impl Fingerprints {
             visit(f, &mut order);
         }
         // Breadth first, in order: a function's number is where the walk
-        // first meets it. A call through a table may reach any function an
-        // element segment puts there.
-        let (mut at, mut indirect, mut tabled) = (0, false, false);
+        // first meets it. A call through a table may reach the functions of
+        // its type that an element segment puts there.
+        let mut at = 0;
+        let mut called: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        let mut tabled = vec![false; self.table.len()];
         loop {
             if at == order.len() {
-                if !indirect || tabled {
-                    break;
+                let mut more = false;
+                for (k, f) in self.table.iter().enumerate() {
+                    let ty = self.funcs.get(*f as usize)?.ty.as_str();
+                    let reached = if self.subtypes {
+                        !called.is_empty()
+                    } else {
+                        called.contains(ty)
+                    };
+                    if reached && !tabled[k] {
+                        tabled[k] = true;
+                        visit(*f, &mut order);
+                        more = true;
+                    }
                 }
-                tabled = true;
-                for f in &self.table {
-                    visit(*f, &mut order);
+                if !more {
+                    break;
                 }
                 continue;
             }
@@ -294,7 +316,7 @@ impl Fingerprints {
             if !f.steady {
                 return None;
             }
-            indirect |= f.indirect;
+            called.extend(f.indirect.iter().map(String::as_str));
             for c in &f.calls {
                 visit(*c, &mut order);
             }
@@ -315,8 +337,8 @@ impl Fingerprints {
             }
             h.update(b"/");
         }
-        if tabled {
-            for f in &self.table {
+        for (k, f) in self.table.iter().enumerate() {
+            if tabled[k] {
                 h.update(number[f].to_le_bytes());
             }
         }
@@ -422,5 +444,79 @@ impl Kept {
         if std::fs::write(&tmp, text).is_ok() && std::fs::rename(&tmp, &path).is_err() {
             let _ = std::fs::remove_file(&tmp);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Fingerprints;
+    use wasm_encoder::{
+        CodeSection, ConstExpr, ElementSection, Elements, ExportKind, ExportSection, Function,
+        FunctionSection, Module, RefType, TableSection, TableType, TypeSection, ValType,
+    };
+
+    /// A module of two functions in a table, one of each type, and two
+    /// tests each calling through the table at one type. `one` is what the
+    /// second function adds.
+    fn module(one: i32) -> Vec<u8> {
+        let mut types = TypeSection::new();
+        types.ty().function([], [ValType::I32]);
+        types.ty().function([ValType::I32], [ValType::I32]);
+        let mut funcs = FunctionSection::new();
+        for t in [0, 1, 0, 0] {
+            funcs.function(t);
+        }
+        let mut tables = TableSection::new();
+        tables.table(TableType {
+            element_type: RefType::FUNCREF,
+            table64: false,
+            minimum: 2,
+            maximum: Some(2),
+            shared: false,
+        });
+        let mut exports = ExportSection::new();
+        exports.export("a", ExportKind::Func, 2);
+        exports.export("b", ExportKind::Func, 3);
+        let mut elements = ElementSection::new();
+        elements.active(
+            Some(0),
+            &ConstExpr::i32_const(0),
+            Elements::Functions([0u32, 1].as_slice().into()),
+        );
+        let mut code = CodeSection::new();
+        let mut f = Function::new([]);
+        f.instructions().i32_const(1).end();
+        code.function(&f);
+        let mut f = Function::new([]);
+        f.instructions().local_get(0).i32_const(one).i32_add().end();
+        code.function(&f);
+        // `a` calls a function of no parameters through the table.
+        let mut f = Function::new([]);
+        f.instructions().i32_const(0).call_indirect(0, 0).end();
+        code.function(&f);
+        // `b` one of one.
+        let mut f = Function::new([]);
+        f.instructions()
+            .i32_const(7)
+            .i32_const(1)
+            .call_indirect(0, 1)
+            .end();
+        code.function(&f);
+        let mut m = Module::new();
+        m.section(&types)
+            .section(&funcs)
+            .section(&tables)
+            .section(&exports)
+            .section(&elements)
+            .section(&code);
+        m.finish()
+    }
+
+    #[test]
+    fn a_call_through_a_table_reaches_the_functions_of_its_type() {
+        let before = Fingerprints::new(&module(1)).unwrap();
+        let after = Fingerprints::new(&module(2)).unwrap();
+        assert_eq!(before.of(&["a"]), after.of(&["a"]));
+        assert_ne!(before.of(&["b"]), after.of(&["b"]));
     }
 }

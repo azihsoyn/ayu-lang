@@ -72,7 +72,7 @@ ayu why <file.ayurec> <program> --output N [--depth D] [--json]
 ```text
 ayu test [path[:line]...] [--name S] [--affected [REV]] [-j N] [--json] [--seed N]
         [--explore N] [--systematic [--preemptions K]] [--schedule S] [--max-work N]
-        [--debug | --release]
+        [--debug | --release] [--mutate [--in-diff [REV]]]
                                               (run the `test` blocks of the programs
                                                and packages under the paths, the
                                                project with none; file:line, the test
@@ -81,7 +81,10 @@ ayu test [path[:line]...] [--name S] [--affected [REV]] [-j N] [--json] [--seed 
                                                tests whose name has S; --affected
                                                those whose code differs from REV's,
                                                where the branch left origin/main
-                                               by default;
+                                               by default; --mutate writes each
+                                               operator of their code another way and
+                                               says which no test notices (--in-diff:
+                                               on the lines changed since REV);
                                                --systematic runs every thread schedule
                                                with at most K preemptions, 2 by default;
                                                a thread that runs more than N

@@ -125,6 +125,9 @@ pub struct TestOptions {
     /// How many tests may run at once, shared with whatever else runs in
     /// this `ayu test`; `None` runs them one after another.
     pub jobs: Option<Arc<Jobs>>,
+    /// The tests to run, by name (a case's is `test / case`): those a path
+    /// with a file or a line picked (`ayu test x_test.ayu:42`); `None`: all.
+    pub only: Option<Vec<String>>,
 }
 
 /// A count of what may run at once, shared by everything one `ayu test`
@@ -222,6 +225,7 @@ impl Default for TestOptions {
             max_work: super::scale::MAX_WORK,
             debug: true,
             jobs: None,
+            only: None,
         }
     }
 }
@@ -277,6 +281,7 @@ pub fn run_tests_with(wasm: &[u8], filter: &str, options: TestOptions) -> Vec<Te
     let tests: Vec<(String, String, Option<u32>)> = plain
         .chain(cases)
         .filter(|(n, _, _)| n.contains(filter))
+        .filter(|(n, _, _)| options.only.as_ref().is_none_or(|o| o.contains(n)))
         .collect();
     // Each run is an instance of its own, so the tests of a package run side
     // by side, as many as `-j` lets with the other packages' (SPEC §12.2).

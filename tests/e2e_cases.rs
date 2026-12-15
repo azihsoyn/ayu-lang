@@ -81,10 +81,18 @@ fn each_case_runs_around_every_case_and_reports_it_by_its_path() {
             assert!(out.contains(line), "{line}\n{out}");
         }
     }
-    // A case by name.
+    // A case by name, and by a line of its own.
     let (ok, out) = test_in(&d, &["fees_test.ayu", "--name", "fees / an id"], &[]);
     assert!(ok, "{out}");
     assert!(out.contains("1 passed, 0 failed"), "{out}");
+    let line = FEES
+        .lines()
+        .position(|l| l.contains("case \"a wrong fee\""))
+        .unwrap()
+        + 1;
+    let (ok, out) = test_in(&d, &[&format!("fees_test.ayu:{line}")], &[]);
+    assert!(!ok);
+    assert!(out.contains("0 passed, 1 failed"), "{out}");
     let _ = std::fs::remove_dir_all(&d);
 }
 

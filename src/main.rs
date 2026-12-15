@@ -719,7 +719,7 @@ fn real_main() -> Result<()> {
                 &units,
                 shared.limit(),
                 |unit| {
-                    let input = unit.display().to_string();
+                    let input = unit.path.display().to_string();
                     let wasm = {
                         let _job = shared.take();
                         ayu::generate_tests(&load_to_compile(&input, ayu::Mode::Test)?)
@@ -727,11 +727,14 @@ fn real_main() -> Result<()> {
                     Ok::<_, anyhow::Error>(ayu::runtime::run_tests_with(
                         &wasm,
                         &name,
-                        options.clone(),
+                        ayu::runtime::TestOptions {
+                            only: unit.only.clone(),
+                            ..options.clone()
+                        },
                     ))
                 },
                 |i, outcome| {
-                    let input = units[i].display().to_string();
+                    let input = units[i].path.display().to_string();
                     match outcome {
                         // With --name, a package none of whose tests match is
                         // left out.

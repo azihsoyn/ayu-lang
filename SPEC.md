@@ -6126,7 +6126,8 @@ test "reads config" with Fs {          // tests declare their capabilities too
   - The case's parameter says its type, which is any type and the same for every case of
     the test; a case may take nothing, and then `each case` writes `run case()`. A case
     sees only what it is given, not the rest of `each case`, so it reads on its own. A
-    struct, whose fields have names, reads better than a tuple.
+    struct, whose fields have names, reads better than a tuple, and `ayu lint` says so
+    (`tuple_case`, §12.3).
   - `each case` runs `run case` exactly once. If it ends without it, or fails before it,
     the case fails and says so.
   - What follows `run case` runs even when the case fails, in the same run, with
@@ -6344,6 +6345,7 @@ test "reads config" with Fs {          // tests declare their capabilities too
   | L0015 | `sjis_encode` | a call of `sjis.encode` (`std/sjis`, §13.6), which fails on a character that Shift_JIS does not have, `〜` as a Mac types it among them: text that people typed is written with `sjis.encode_replacing(s, sjis.look_alikes())`, which says what to write in its place. Where the error is meant, `@allow(sjis_encode)` says so | |
   | L0016 | `bytes_in_text` | a `Bytes` that is a hole of a string (`"cache/${key}"`), where the string is not given straight to `print` or `eprint`, shown by a failed `assert_eq`, or made in a `Show`: the hole is the shown form, `b"..."` (§4), which looks enough like text to pass for it in a path, a header, a key or what is hashed. Take the text with `b.decode_utf8()`, hex digits with `hash.hex(b)`, or a short view for a log with `b.preview(n)`; `b.to_string()` written out asks for the shown form and is not reported. A `Bytes` inside another value (`"${[b]}"`, a struct with one) is shown by that value's `Show` and is not seen | |
   | L0017 | `unused_value` | a statement that is only a value: a literal, a variable, or an operator on them. Usually the second line of an expression meant to go on, as `let x = 10` then `  - 3`: a line that starts with an operator other than `|>`, `.`, `&&` or `||` is a statement of its own (§3). End the line before with the operator | |
+  | L0018 | `tuple_case` | a test's `case` that takes a tuple (`case "x" (p: (String, Int))`): the case reads on its own, away from the `each case` that made the value, and `p.0`, `p.1` do not say what they are. Give it a struct, whose fields do (§12.2) | |
 
   All warn by default. A name starting with `_` is never unused. Stubs whose body has a
   hole, methods (whose signature a trait may fix), tests, exported functions and code the

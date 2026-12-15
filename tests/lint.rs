@@ -605,6 +605,35 @@ fn unused_value() {
     );
 }
 
+/// A test's `case` that takes a tuple: each case is reported at its
+/// parameter; one that takes a struct, or nothing, is not.
+#[test]
+fn a_case_that_takes_a_tuple() {
+    let dir = project(
+        "tuple-case",
+        "struct Region { name: String, fee: Int }\n\n\
+         test \"pairs\" {\n  each case {\n    run case((\"JP\", 100))\n  }\n  \
+         case \"one\" (p: (String, Int)) {\n    assert_eq(p.1, 100)\n  }\n  \
+         case \"two\" (p: (String, Int)) {\n    assert_eq(p.0, \"JP\")\n  }\n}\n\n\
+         test \"named\" {\n  each case {\n    run case(Region { name: \"JP\", fee: 100 })\n  }\n  \
+         case \"one\" (r: Region) {\n    assert_eq(r.fee, 100)\n    assert_eq(r.name, \"JP\")\n  }\n}\n\n\
+         @allow(tuple_case)\n\
+         test \"allowed\" {\n  each case {\n    run case((1, 2))\n  }\n  \
+         case \"one\" (p: (Int, Int)) {\n    assert_eq(p.0, 1)\n  }\n}\n",
+        None,
+    );
+    let findings = lint::lint(&dir).unwrap();
+    let got: Vec<_> = findings
+        .iter()
+        .map(|f| (f.span.line, f.span.col, f.rule.name))
+        .collect();
+    assert_eq!(got, [(7, 15, "tuple_case"), (10, 15, "tuple_case")]);
+    assert_eq!(
+        findings[0].message,
+        "case \"one\" takes a tuple, `(String, Int)`, whose parts have no names: give it a struct, whose fields say what each value is"
+    );
+}
+
 /// A `Secret` made of text that the program has in it.
 #[test]
 fn a_secret_written_in_the_program() {

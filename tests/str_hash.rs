@@ -7,6 +7,10 @@ mod common;
 const SRC: &str = r#"
 fn text(b: Bytes) -> String = b.raw_string()
 
+// A program cannot make a `HashState` or read one, so the test takes this
+// function as the prelude's too.
+fn keyed(s: String, key: Int) -> Int = s.hash(HashState(key)).0
+
 // The hash of the `n` bytes that start `seed`, `seed + 1`, ... (kept below
 // 128, which is text), under `key`.
 pub fn hashed(key: Int, seed: Int, n: Int) -> Int {
@@ -16,7 +20,7 @@ pub fn hashed(key: Int, seed: Int, n: Int) -> Int {
     b = b.push((seed + k * 7) % 128)
     k = k + 1
   }
-  text(b).hash(key)
+  keyed(text(b), key)
 }
 
 // Of a string that is held elsewhere, and of a new one each time.
@@ -26,7 +30,7 @@ pub fn held(n: Int) -> Int {
   var sum = 0
   var k = 0
   while k < n {
-    sum = sum.bit_xor(s.hash(key + k)).bit_xor((s + k.to_string()).hash(key))
+    sum = sum.bit_xor(keyed(s, key + k)).bit_xor(keyed(s + k.to_string(), key))
     k = k + 1
   }
   sum.bit_xor(s.len())
@@ -74,7 +78,7 @@ fn sip13(k0: u64, k1: u64, data: &[u8]) -> u64 {
 }
 
 fn module(trace: bool) -> Vec<u8> {
-    let typed = ayu::check_with_prelude_fns(SRC, ayu::Mode::Build, &["text"])
+    let typed = ayu::check_with_prelude_fns(SRC, ayu::Mode::Build, &["text", "keyed"])
         .unwrap_or_else(|e| panic!("compile error: {e}"));
     let wasm = ayu::generate_with(
         &typed,

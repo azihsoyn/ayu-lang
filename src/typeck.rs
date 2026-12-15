@@ -236,6 +236,21 @@ pub enum Builtin {
     EnvList,
     /// `env_take(n)`: the string the last `Env` call left, of length `n`.
     EnvTake,
+    /// `test_set_env(name, value)`: the variable as this run sees it.
+    TestSetEnv,
+    /// `test_start_at(ns)`: where this run's clock starts.
+    TestStartAt,
+    /// `test_id()`: the length of a name no other run has.
+    TestId,
+    /// `test_take(n)`: the string the last `Test` call left.
+    TestTake,
+    /// `test_case_failed()`: whether the case `run case` ran failed.
+    TestCaseFailed,
+    /// `test_once_begin(key)`: whether this run does what `key` names; the
+    /// others wait until it has, and then skip it.
+    TestOnceBegin,
+    /// `test_once_end(key)`: what `key` names is done.
+    TestOnceEnd,
     /// `fs_read(path)`: the file's length, or `-1 - length` of an error message.
     FsRead,
     /// `fs_write(path, text)`: 0, or `-1 - length` of an error message.
@@ -373,7 +388,7 @@ pub const ERROR_CAP: u32 = 512;
 pub const READ_CAP: u32 = 4096;
 
 impl Builtin {
-    pub const ALL: [Builtin; 92] = [
+    pub const ALL: [Builtin; 99] = [
         Builtin::Print,
         Builtin::PrintStr,
         Builtin::Eprint,
@@ -427,6 +442,13 @@ impl Builtin {
         Builtin::EnvLookup,
         Builtin::EnvList,
         Builtin::EnvTake,
+        Builtin::TestSetEnv,
+        Builtin::TestStartAt,
+        Builtin::TestId,
+        Builtin::TestTake,
+        Builtin::TestCaseFailed,
+        Builtin::TestOnceBegin,
+        Builtin::TestOnceEnd,
         Builtin::FsRead,
         Builtin::FsWrite,
         Builtin::FsExists,
@@ -523,7 +545,13 @@ impl Builtin {
             Builtin::EnvArg => "arg",
             Builtin::EnvLookup => "lookup",
             Builtin::EnvList => "list",
-            Builtin::EnvTake | Builtin::FsTake | Builtin::DbTake => "take",
+            Builtin::EnvTake | Builtin::FsTake | Builtin::DbTake | Builtin::TestTake => "take",
+            Builtin::TestSetEnv => "set_env",
+            Builtin::TestStartAt => "start_at",
+            Builtin::TestId => "id",
+            Builtin::TestCaseFailed => "case_failed",
+            Builtin::TestOnceBegin => "once_begin",
+            Builtin::TestOnceEnd => "once_end",
             Builtin::DbOpen => "open",
             Builtin::DbQuery => "query",
             Builtin::DbExec => "exec",
@@ -598,7 +626,11 @@ impl Builtin {
     pub fn takes(self) -> bool {
         matches!(
             self,
-            Builtin::EnvTake | Builtin::FsTake | Builtin::DbTake | Builtin::StdinTake
+            Builtin::EnvTake
+                | Builtin::FsTake
+                | Builtin::DbTake
+                | Builtin::StdinTake
+                | Builtin::TestTake
         )
     }
 
@@ -637,6 +669,7 @@ impl Builtin {
                     | Effect::Log
                     | Effect::Process
                     | Effect::Signal
+                    | Effect::Test
             )
         ) || matches!(
             self,
@@ -713,7 +746,8 @@ impl Builtin {
             | Builtin::HttpTake
             | Builtin::FsTakeBytes
             | Builtin::CryptoTake
-            | Builtin::DomTake => (vec![Types::BOOL, Types::BOOL], Types::UNIT),
+            | Builtin::DomTake
+            | Builtin::TestTake => (vec![Types::BOOL, Types::BOOL], Types::UNIT),
             _ => (self.params(), self.ret()),
         }
     }
@@ -746,6 +780,13 @@ impl Builtin {
             Builtin::EnvLookup => "env_lookup",
             Builtin::EnvList => "env_list",
             Builtin::EnvTake => "env_take",
+            Builtin::TestSetEnv => "test_set_env",
+            Builtin::TestStartAt => "test_start_at",
+            Builtin::TestId => "test_id_len",
+            Builtin::TestTake => "test_take",
+            Builtin::TestCaseFailed => "test_case_failed",
+            Builtin::TestOnceBegin => "test_once_begin",
+            Builtin::TestOnceEnd => "test_once_end",
             Builtin::FsRead => "fs_read",
             Builtin::FsWrite => "fs_write",
             Builtin::FsExists => "file_exists",
@@ -827,9 +868,14 @@ impl Builtin {
             | Builtin::ClockPassed
             | Builtin::EnvArg
             | Builtin::EnvTake
-            | Builtin::FsTake => {
+            | Builtin::FsTake
+            | Builtin::TestStartAt
+            | Builtin::TestTake => {
                 vec![Types::INT]
             }
+            Builtin::TestId | Builtin::TestCaseFailed => Vec::new(),
+            Builtin::TestSetEnv => vec![Types::STRING, Types::STRING],
+            Builtin::TestOnceBegin | Builtin::TestOnceEnd => vec![Types::STRING],
             Builtin::EnvLookup | Builtin::FsRead | Builtin::FsExists | Builtin::FsList => {
                 vec![Types::STRING]
             }
@@ -906,11 +952,17 @@ impl Builtin {
             | Builtin::FsRead
             | Builtin::FsWrite
             | Builtin::FsList
-            | Builtin::FsLocalZone => Types::INT,
-            Builtin::FsExists => Types::BOOL,
-            Builtin::EnvTake | Builtin::FsTake | Builtin::DbTake | Builtin::StdinTake => {
-                Types::STRING
-            }
+            | Builtin::FsLocalZone
+            | Builtin::TestSetEnv
+            | Builtin::TestStartAt
+            | Builtin::TestId
+            | Builtin::TestOnceEnd => Types::INT,
+            Builtin::FsExists | Builtin::TestCaseFailed | Builtin::TestOnceBegin => Types::BOOL,
+            Builtin::EnvTake
+            | Builtin::FsTake
+            | Builtin::DbTake
+            | Builtin::StdinTake
+            | Builtin::TestTake => Types::STRING,
             Builtin::StdinRead
             | Builtin::ProcessRun
             | Builtin::SignalListen
@@ -1004,6 +1056,13 @@ impl Builtin {
             | Builtin::EnvLookup
             | Builtin::EnvList
             | Builtin::EnvTake => Effect::Env,
+            Builtin::TestSetEnv
+            | Builtin::TestStartAt
+            | Builtin::TestId
+            | Builtin::TestTake
+            | Builtin::TestCaseFailed
+            | Builtin::TestOnceBegin
+            | Builtin::TestOnceEnd => Effect::Test,
             Builtin::FsRead
             | Builtin::FsWrite
             | Builtin::FsExists
@@ -8812,6 +8871,15 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                             ),
                         );
                     }
+                    if b.effect() == Some(Effect::Test) && !self.decl.prelude {
+                        return self.err(
+                            span,
+                            format!(
+                                "'{}' is the prelude's; call set_env, start_at, test_id, case_failed or test_once",
+                                b.source_name()
+                            ),
+                        );
+                    }
                     // The clock is read through `Time.now()` and `Instant.now()`.
                     if matches!(
                         b,
@@ -9254,10 +9322,11 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 };
                 (kind, Types::NEVER)
             }
+            // `lower_cases` has made each a call of the case.
             ExprKind::RunCase(_) => {
                 return Err(CompileError::new(
                     span,
-                    "a test's cases (`each case`, `run case`, `case`) are read, but not compiled yet",
+                    "`run case` is written only in a test's `each case`",
                 ));
             }
             ExprKind::Return(_) if self.in_contract => {

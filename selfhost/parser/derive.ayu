@@ -91,7 +91,7 @@ fn struct_impls(d: StructDecl, packages: Map[String, String]) -> Result[List[Ite
     } else if trait_name == "Hash" {
       // Each field into the state, in order.
       let mixed = fields.fold("state", fn(h: String, f: String) -> String { "self.${f}.hash(${h})" })
-      "fn hash(self, state: Int) -> Int = ${mixed}"
+      "fn hash(self, state: HashState) -> HashState = ${mixed}"
     } else {
       let shown = fields.map(fn(f: String) -> String { "${f}: \${self.${f}.shown()}" })
       let shown_text = if shown.len() == 0 {
@@ -218,7 +218,7 @@ fn derive_enum(d: EnumDecl, packages: Map[String, String]) -> Result[List[Item],
         let mixed = numbered("a", n).fold("${i}.hash(state)", fn(h: String, x: String) -> String { "${x}.hash(${h})" })
         "    ${variant_pattern(d, name, n, "a")} => ${mixed}\n"
       }).join("")
-      "fn hash(self, state: Int) -> Int = match self {\n${arms}  }"
+      "fn hash(self, state: HashState) -> HashState = match self {\n${arms}  }"
     } else {
       let arms = variants.map(fn(v: (String, Int)) -> String {
         let (name, n) = v

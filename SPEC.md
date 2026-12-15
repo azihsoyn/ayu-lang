@@ -1473,7 +1473,7 @@ pub fn main() with Stdio {
   key. So it is the map to keep older versions of, and to change a map inside a map
   without `update`; a `Map` is several times faster where neither is needed
   (`bench/README.md`).
-- **`Hash`** is `fn hash(self, state: Int) -> Int`: `state` with the value mixed in. Equal
+- **`Hash`** is `fn hash(self, state: HashState) -> HashState`: `state` with the value mixed in. Equal
   values give the same result from the same `state`. `derives Hash` folds the fields in,
   in order (and which variant, for an enum); an `impl` written by hand does the same
   with the `hash` of each part. The hash of a `String` (its bytes) and of an `Int`, `Char`
@@ -1498,12 +1498,12 @@ collide and turn every lookup into a walk through the table. `Map` is its only r
   of it anywhere else is an error (`'hash_seed' is the prelude's: a Map reads it to place
   its keys, and nothing a program computes may depend on it`). So what is proved, tested,
   compared or recorded holds whatever the seed (§1, the first aim).
-- **An `impl Hash` treats `state` as opaque.** `Hash` is
-  `fn hash(self, state: Int) -> Int`, a fold over the value's parts that `Map` starts
-  from the seed. An `impl` passes `state` on, through the `hash` of each part, and never
-  tests it, compares it, or drops it for a value of its own: a hash that ignores `state`
-  collides the same way under every seed, and one that looks at it computes something
-  that depends on the seed.
+- **An `impl Hash` cannot look at `state`.** `Hash` is
+  `fn hash(self, state: HashState) -> HashState`, a fold over the value's parts that `Map`
+  starts from the seed. `HashState` is the prelude's `opaque newtype`: outside the prelude
+  nothing reads one, compares one or makes one, so an `impl` can only pass `state` on,
+  through the `hash` of each part (or give it back as it came). The type checker holds
+  it to that: `state.0 % 2` is an error, not something that depends on the seed.
 - **Work can vary with it.** Which keys collide depends on the seed, and so does how many
   instructions a lookup takes: a count of work (`--max-work`, `assert_scales`, §12.2) may
   come out a little differently from one run to the next. Not under `ayu test`, where the
@@ -2270,6 +2270,7 @@ Built-in effects:
 | `Log` | Structured logs, and turning the program's tracing on and off (§12.7) | `ayu:log` functions |
 | `Signal` | Receiving signals: SIGHUP to reload, or ^C to clean up (§8.2, "Signals and graceful shutdown") | `ayu:signal` functions |
 | `Process` | Running other programs, the ones `[process]` lists (§12.5) | `ayu:process` functions |
+| `Test` | What only a test does to its run: the environment it sees, where its clock starts, setup done once (§12.2). `main` and an exported function do not take it. What `test_once` sets up is shared by every test of the `ayu test` run, whichever reaches it first, so it is outside the guarantee that a test runs the same every time: keep it to setup whose result does not depend on who runs it (a template database) | `ayu:test` functions |
 | `Panic` | `panic`, and any trapping operation the verifier cannot rule out | (none) |
 | `Diverge` | Loops or recursion the verifier cannot prove terminate | (none) |
 
@@ -2551,7 +2552,7 @@ Rules:
     host and return its length, so that the guest allocates exactly as much
     (`fs_take(n)`). Every result is recorded by `ayu run --record` (§12.8).
 - **Current status.** The capability effects (`Stdio`, `Fs`, `Net`, `Clock`, `Random`,
-  `Env`, `Spawn`, `Ffi`, `Dom`, `Db`, `Log`, `Process`, `Signal`) are checked. `Panic` and `Diverge` are reserved. They will be
+  `Env`, `Spawn`, `Ffi`, `Dom`, `Db`, `Log`, `Process`, `Signal`, `Test`) are checked. `Panic` and `Diverge` are reserved. They will be
   tracked once the verifier can rule out traps and non-termination (roadmap step 10). Until
   then, "pure" means "uses no capabilities".
 - **Proofs.** Only pure functions, meaning functions with no `with` clause, may be used in
@@ -2592,17 +2593,16 @@ their names (`'read' is a builtin function`), though a method may. The names, wh
 accept arg_count assert assert_eq cancelled chan close conn_mark conn_peer conn_unmark
 crypto_take db_begin db_close db_commit db_exec db_open db_query db_rollback db_take
 dom_attr dom_close dom_commit dom_emit dom_give dom_on dom_open dom_take dom_text
-dom_value
-ecdsa_p256_verify_sha256 env_arg env_list
-env_lookup env_take eprint error failed file_exists fs_append fs_chunk fs_commit fs_create
-fs_list fs_local_zone fs_range fs_read fs_stat fs_take fs_take_bytes fs_write hash_seed
-http_begin
-http_chunk http_close http_finish http_open http_range http_send http_take http_write
-is_open listen listen_on log_level log_write monotonic_ns now_ns port print process_run process_take
-random_bits read read_bytes rsa_sign rsa_verify_sha256 secure_bits set_deadline
-signal_cancel_on_stop signal_close signal_listen signal_next sleep stdin_read stdin_take
-stdio_is_terminal tls_accept trace_enable trace_flags trace_ratio trace_sample
-tz_data unique_now_ns write write_bytes
+dom_value ecdsa_p256_verify_sha256 env_arg env_list env_lookup env_take eprint error
+failed file_exists fs_append fs_chunk fs_commit fs_create fs_list fs_local_zone fs_range
+fs_read fs_stat fs_take fs_take_bytes fs_write hash_seed http_begin http_chunk http_close
+http_finish http_open http_range http_send http_take http_write is_open listen listen_on
+log_level log_write monotonic_ns now_ns port print process_run process_take random_bits
+read read_bytes rsa_sign rsa_verify_sha256 secure_bits set_deadline signal_cancel_on_stop
+signal_close signal_listen signal_next sleep stdin_read stdin_take stdio_is_terminal
+test_case_failed test_id_len test_once_begin test_once_end test_set_env test_start_at
+test_take tls_accept trace_enable trace_flags trace_ratio trace_sample tz_data
+unique_now_ns write write_bytes
 ```
 
 ## 7. Contracts and proofs
@@ -9091,17 +9091,21 @@ features = ["markup"]
   - `updates`: a web build of an app of `html.program` or `html.app` whose `view` is
     markup (§10.4) gets, worked out from `update` and `view`, each element's own code to
     make it and to patch it with only what a message changed, in place of drawing the
-    page and comparing it. A `let` of `view` that filters, maps, sums, sorts and takes, or
-    calls a function of the program whose loop does one of those, follows its list by the
-    changes. A sorted list's `window(from, n)` (a page of it) keeps the list sorted, and
-    a message that changes only what `from` and `n` read takes the window again from
+    page and comparing it. A `let` of `view` that filters, maps, sums, sorts and takes,
+    or calls a function of the program whose loop does one of those, follows its list by
+    the changes. A sorted list's `window(from, n)` (a page of it) keeps the list sorted,
+    and a message that changes only what `from` and `n` read takes the window again from
     it, without sorting: the cost of a page is its rows and the list's runs of 64, not
-    the list. A let that only sorts (`let sorted = hits.sort_by(c)`), which the other lets
-    and the page read only by `take`, `window` and `len()`, is put where it is read, so
-    those follow too and the sorted list is never made whole. A let it cannot follow
-    that reads a list (of the state or a let that follows) as a whole list is worked
-    out whole, O(n), for every message, and the build names it with what it reads. The build says what it followed and why not, and writes it as
-    `updates.json`; an app of a shape it does not know runs as it would without it.
+    the list. A filter's `window(from, n)` keeps the filter with its places (as for a
+    `$for` that goes through it, a change at a place of the list found in it in O(log
+    n)), and takes the window from what it keeps for each message. A let that only sorts
+    (`let sorted = hits.sort_by(c)`), which the other lets and the page read only by
+    `take`, `window` and `len()`, is put where it is read, so those follow too and the
+    sorted list is never made whole. A let it cannot follow that reads a list (of the
+    state or a let that follows) as a whole list is worked out whole, O(n), for every
+    message, and the build names it with what it reads. The build says what it followed
+    and why not, and writes it as `updates.json`; an app of a shape it does not know
+    runs as it would without it.
     `updates.json` names the operations the lets are worked out by (`ops`: `rows`,
     `hits`, `sums.count`, ...); a page built with `--debug` says, for each message, what
     each of them did (followed its list's changes, and over how many elements, or worked

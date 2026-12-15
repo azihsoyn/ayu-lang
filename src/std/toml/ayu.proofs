@@ -1,7 +1,7 @@
 # The checks of std/toml that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "2aa9bd410137a1f7"
+hash = "2089b391a59880b9"
 prelude = [
   "Array.eq",
   "Int.to_string",
@@ -23,6 +23,7 @@ prelude = [
   "array_to_list",
   "bytes_concat",
   "bytes_decode_utf8",
+  "bytes_decode_utf8_range",
   "bytes_get",
   "bytes_subbytes",
   "dd_div",

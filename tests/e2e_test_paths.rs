@@ -122,7 +122,8 @@ fn paths_name_packages_and_files_and_json_says_where_each_is_from() {
                 .unwrap()
         })
         .collect();
-    assert_eq!(froms, ["orders", "main.ayu"]);
+    // main.ayu is the project's root package, kept to the file's tests.
+    assert_eq!(froms, ["orders", "."]);
     // A package that does not compile is an error, and the others still run.
     std::fs::write(
         dir.join("broken/broken_test.ayu"),
@@ -182,5 +183,35 @@ fn a_package_s_tests_run_side_by_side_and_one_failing_stops_only_itself() {
         };
         assert_eq!(lines(&out), lines(&serial));
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A file in a project is its package, keeping the file's tests (so it sees
+/// the rest of its package); `file:line` keeps the test written there.
+#[test]
+fn a_file_or_a_line_picks_tests_in_their_package() {
+    let dir = project("lines");
+    let (ok, out) = ayu_in(&dir, &["test", "billing/billing_test.ayu"]);
+    assert!(!ok);
+    assert!(out.contains("ok    a fee"), "{out}");
+    assert!(out.contains("FAIL  a wrong fee"), "{out}");
+    assert!(out.contains("billing: 1 passed, 1 failed"), "{out}");
+    let (ok, out) = ayu_in(&dir, &["test", "billing/billing_test.ayu:1"]);
+    assert!(ok, "{out}");
+    assert!(out.contains("billing: 1 passed, 0 failed"), "{out}");
+    assert!(!out.contains("a wrong fee"), "{out}");
+    let (ok, out) = ayu_in(&dir, &["test", "billing/billing_test.ayu:3", "orders"]);
+    assert!(!ok);
+    assert!(out.contains("billing: 0 passed, 1 failed"), "{out}");
+    assert!(out.contains("2 packages: 1 passed, 1 failed"), "{out}");
+    let (ok, out) = ayu_in(&dir, &["test", "main.ayu:3"]);
+    assert!(!ok);
+    assert!(
+        out.contains("main.ayu:3: no test there; the file's tests start at lines 5"),
+        "{out}"
+    );
+    let (ok, out) = ayu_in(&dir, &["test", "billing/billing_test.ayu:9"]);
+    assert!(!ok);
+    assert!(out.contains("billing_test.ayu:9: no test there"), "{out}");
     let _ = std::fs::remove_dir_all(&dir);
 }

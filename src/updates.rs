@@ -1949,8 +1949,9 @@ fn uses_any(e: &Expr, fns: &[&str], ctors: &[&str], methods: &[&str]) -> bool {
         .any(|c| uses_any(c, fns, ctors, methods))
 }
 
-/// Whether the app gives no commands, listens to nothing, hears nothing
-/// from JavaScript and keeps no state over a reload: then its events are
+/// Whether the app gives no commands, listens to nothing (its address
+/// included), hears nothing from JavaScript and keeps no state over a
+/// reload: then its events are
 /// only its page's (`html.dispatch_lean`).
 fn lean_app(items: &[Item]) -> bool {
     let fns = [
@@ -1962,6 +1963,8 @@ fn lean_app(items: &[Item]) -> bool {
         "std/html.page_key",
         "std/html.window_size",
         "std/html.events",
+        "std/html.go",
+        "std/html.replace",
     ];
     let ctors = [
         "After",
@@ -1972,8 +1975,10 @@ fn lean_app(items: &[Item]) -> bool {
         "PageKey",
         "WindowSize",
         "FromServer",
+        "Go",
+        "Address",
     ];
-    let methods = ["subs", "js", "keep_on_reload"];
+    let methods = ["subs", "js", "keep_on_reload", "url"];
     !items.iter().any(|i| match i {
         Item::Fn(f) => !f.name.starts_with("std/") && uses_any(&f.body, &fns, &ctors, &methods),
         _ => false,

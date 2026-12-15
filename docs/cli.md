@@ -70,14 +70,18 @@ ayu why <file.ayurec> <program> --output N [--depth D] [--json]
 ## ayu test
 
 ```text
-ayu test [path[:line]...] [--name S] [-j N] [--json] [--seed N] [--explore N]
-        [--systematic [--preemptions K]] [--schedule S] [--max-work N] [--debug | --release]
+ayu test [path[:line]...] [--name S] [--affected [REV]] [-j N] [--json] [--seed N]
+        [--explore N] [--systematic [--preemptions K]] [--schedule S] [--max-work N]
+        [--debug | --release]
                                               (run the `test` blocks of the programs
                                                and packages under the paths, the
                                                project with none; file:line, the test
                                                written there; N at once (the
                                                cores, at most 8); --name keeps the
-                                               tests whose name has S;
+                                               tests whose name has S; --affected
+                                               those whose code differs from REV's,
+                                               where the branch left origin/main
+                                               by default;
                                                --systematic runs every thread schedule
                                                with at most K preemptions, 2 by default;
                                                a thread that runs more than N

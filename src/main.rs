@@ -647,8 +647,19 @@ fn real_main() -> Result<()> {
             let mut rest: Vec<PathBuf> = Vec::new();
             let mut name = String::new();
             let mut jobs = None;
-            let mut it = args[1..].iter();
+            // `--affected [<rev>]`: `Some(None)` without a revision.
+            let mut affected: Option<Option<String>> = None;
+            let mut it = args[1..].iter().peekable();
             while let Some(a) = it.next() {
+                if a == "--affected" {
+                    // What follows is the revision if git knows it and it is
+                    // not a path.
+                    let rev = it
+                        .next_if(|r| !r.starts_with('-') && !Path::new(r).exists() && is_commit(r))
+                        .cloned();
+                    affected = Some(rev);
+                    continue;
+                }
                 let mut number = |flag: &str| -> Result<u64> {
                     let v = it
                         .next()
@@ -715,6 +726,18 @@ fn real_main() -> Result<()> {
                 kept: ayu::testcache::passes(&options).map(std::sync::Arc::new),
                 ..options
             };
+            // With --affected, the other version, to compare each test with.
+            let before = match &affected {
+                Some(rev) => {
+                    let rev = match rev {
+                        Some(r) => r.clone(),
+                        None => default_base()?,
+                    };
+                    Some(Before::extract(&rev)?)
+                }
+                None => None,
+            };
+            let mut unaffected = 0;
             let (mut passed, mut failed, mut broken, mut shown) = (0, 0, 0, 0);
             ayu::testplan::run_ordered(
                 &units,
@@ -747,22 +770,52 @@ fn real_main() -> Result<()> {
                             wasm
                         }
                     };
-                    Ok::<_, anyhow::Error>(ayu::runtime::run_tests_with(
+                    // With --affected, only the tests whose code differs from
+                    // the other version's, and those it did not have.
+                    let mut only = unit.only.clone();
+                    let mut left_out = 0;
+                    if let Some(before) = &before {
+                        let same = {
+                            let _job = shared.take();
+                            before.same_tests(&unit.path, &wasm)
+                        };
+                        let all = ayu::runtime::fingerprints(&wasm);
+                        let picked: Vec<String> = all
+                            .into_iter()
+                            .map(|(n, _)| n)
+                            .filter(|n| only.as_ref().is_none_or(|o| o.contains(n)))
+                            .filter(|n| n.contains(&name))
+                            .collect();
+                        let run: Vec<String> = picked
+                            .iter()
+                            .filter(|n| !same.contains(*n))
+                            .cloned()
+                            .collect();
+                        left_out = picked.len() - run.len();
+                        only = Some(run);
+                    }
+                    let results = ayu::runtime::run_tests_with(
                         &wasm,
                         &name,
                         ayu::runtime::TestOptions {
-                            only: unit.only.clone(),
+                            only,
                             ..options.clone()
                         },
-                    ))
+                    );
+                    Ok::<_, anyhow::Error>((results, left_out))
                 },
                 |i, outcome| {
                     let input = units[i].path.display().to_string();
                     match outcome {
-                        // With --name, a package none of whose tests match is
-                        // left out.
-                        Ok(results) if results.is_empty() && !name.is_empty() => {}
-                        Ok(results) => {
+                        // With --name or --affected, a package none of whose
+                        // tests is picked is left out.
+                        Ok((results, left_out))
+                            if results.is_empty() && (!name.is_empty() || before.is_some()) =>
+                        {
+                            unaffected += left_out;
+                        }
+                        Ok((results, left_out)) => {
+                            unaffected += left_out;
                             shown += 1;
                             let f = print_test_results(&input, &results, &options, json);
                             failed += f;
@@ -776,7 +829,17 @@ fn real_main() -> Result<()> {
                     }
                 },
             );
-            if shown == 0 && !json {
+            if let Some(before) = &before
+                && !json
+            {
+                println!(
+                    "{unaffected} test(s) left out: their code is as it was at {}",
+                    before.rev
+                );
+            }
+            if shown == 0 && !json && before.is_some() {
+                println!("no test is affected by the changes");
+            } else if shown == 0 && !json {
                 println!("no test is named like `{name}`");
             } else if shown > 1 && !json {
                 let broken = if broken > 0 {
@@ -1976,6 +2039,96 @@ fn report_goals(files: &[PathBuf], goals: &[ayu::verify::Goal]) -> usize {
         println!("proved: {overflow} operation(s) do not overflow");
     }
     failed
+}
+
+/// Whether git knows `rev` as a commit of the repository here.
+fn is_commit(rev: &str) -> bool {
+    std::process::Command::new("git")
+        .args([
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("{rev}^{{commit}}"),
+        ])
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+/// What `ayu test --affected` compares with when given no revision: where
+/// this branch left `origin/main` (or `main`).
+fn default_base() -> Result<String> {
+    for main in ["origin/main", "main"] {
+        let out = std::process::Command::new("git")
+            .args(["merge-base", "HEAD", main])
+            .output()
+            .context("running git")?;
+        if out.status.success() {
+            return Ok(String::from_utf8_lossy(&out.stdout).trim().to_string());
+        }
+    }
+    bail!("--affected needs a revision to compare with: neither origin/main nor main is there")
+}
+
+/// The version `ayu test --affected` compares with.
+struct Before {
+    tree: GitTree,
+    /// The repository's root here.
+    root: PathBuf,
+    rev: String,
+}
+
+impl Before {
+    fn extract(rev: &str) -> Result<Before> {
+        let out = std::process::Command::new("git")
+            .args(["rev-parse", "--show-toplevel"])
+            .output()
+            .context("running git")?;
+        if !out.status.success() {
+            bail!("--affected compares with a git revision, and this is not in a git repository");
+        }
+        let root = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+        let root = root.canonicalize().unwrap_or(root);
+        Ok(Before {
+            tree: GitTree::extract(rev)?,
+            root,
+            rev: rev.to_string(),
+        })
+    }
+
+    /// The tests of `path` whose code is the same in this version as in
+    /// `wasm`, by name: none if the package was not there or did not
+    /// compile, and never one that can reach the world outside.
+    fn same_tests(&self, path: &Path, wasm: &[u8]) -> std::collections::HashSet<String> {
+        let mut same = std::collections::HashSet::new();
+        let Some(rel) = path
+            .canonicalize()
+            .ok()
+            .and_then(|p| p.strip_prefix(&self.root).ok().map(Path::to_path_buf))
+        else {
+            return same;
+        };
+        let old = self.tree.dir.join(rel);
+        if !old.exists() {
+            return same;
+        }
+        let mut files = Vec::new();
+        let Ok(program) = ayu::check_path_with(&old, ayu::Mode::Test, &mut files, |p| {
+            ayu::std_proofs::apply(p);
+        }) else {
+            return same;
+        };
+        let then: std::collections::HashMap<String, [u8; 32]> =
+            ayu::runtime::fingerprints(&ayu::generate_tests(&program))
+                .into_iter()
+                .filter_map(|(n, fp)| Some((n, fp?)))
+                .collect();
+        for (n, fp) in ayu::runtime::fingerprints(wasm) {
+            if fp.is_some() && then.get(&n) == fp.as_ref() {
+                same.insert(n);
+            }
+        }
+        same
+    }
 }
 
 /// A git revision's tree, extracted into a temporary directory, which is

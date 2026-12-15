@@ -1000,14 +1000,17 @@ fn a_map_is_a_hash_table_that_shows_only_its_keys_and_values() {
 /// implementation.
 #[test]
 fn a_hash_is_siphash_1_3() {
+    // A program cannot make a `HashState` or read one, so `keyed` is taken
+    // as the prelude's (`ayu::check_with_prelude_fns`).
     let src = r#"
+fn keyed[T: Hash](x: T, k: Int) -> Int = x.hash(HashState(k)).0
 pub fn main() with Stdio {
   let k = 81985529216486895
   for s in ["", "a", "apple", "12345678", "a longer word than eight bytes"].to_list() {
-    print(s.hash(k))
+    print(keyed(s, k))
   }
-  print(42.hash(k))
-  print((0 - 7).hash(k))
+  print(keyed(42, k))
+  print(keyed(0 - 7, k))
 }
 "#;
     fn sip13(k0: u64, k1: u64, data: &[u8]) -> u64 {
@@ -1066,7 +1069,12 @@ pub fn main() with Stdio {
     // The reference's own answer for one of them, so that both are not
     // wrong the same way.
     assert_eq!(want[2], "-1950434183565828309");
-    assert_eq!(lines(src), want);
+    let typed = ayu::check_with_prelude_fns(src, ayu::Mode::Build, &["keyed"])
+        .unwrap_or_else(|e| panic!("compile error: {e}"));
+    let wasm = ayu::generate_with(&typed, ayu::codegen::Options::default());
+    let (_, host) = run(&wasm, "main", &[], false).unwrap();
+    let got: Vec<String> = host.output.iter().map(|v| v.to_string()).collect();
+    assert_eq!(got, want);
 }
 
 /// An `Array` has what a `List` has under the same names, and each gives

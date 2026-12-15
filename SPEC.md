@@ -1473,7 +1473,7 @@ pub fn main() with Stdio {
   key. So it is the map to keep older versions of, and to change a map inside a map
   without `update`; a `Map` is several times faster where neither is needed
   (`bench/README.md`).
-- **`Hash`** is `fn hash(self, state: Int) -> Int`: `state` with the value mixed in. Equal
+- **`Hash`** is `fn hash(self, state: HashState) -> HashState`: `state` with the value mixed in. Equal
   values give the same result from the same `state`. `derives Hash` folds the fields in,
   in order (and which variant, for an enum); an `impl` written by hand does the same
   with the `hash` of each part. The hash of a `String` (its bytes) and of an `Int`, `Char`
@@ -1498,12 +1498,12 @@ collide and turn every lookup into a walk through the table. `Map` is its only r
   of it anywhere else is an error (`'hash_seed' is the prelude's: a Map reads it to place
   its keys, and nothing a program computes may depend on it`). So what is proved, tested,
   compared or recorded holds whatever the seed (§1, the first aim).
-- **An `impl Hash` treats `state` as opaque.** `Hash` is
-  `fn hash(self, state: Int) -> Int`, a fold over the value's parts that `Map` starts
-  from the seed. An `impl` passes `state` on, through the `hash` of each part, and never
-  tests it, compares it, or drops it for a value of its own: a hash that ignores `state`
-  collides the same way under every seed, and one that looks at it computes something
-  that depends on the seed.
+- **An `impl Hash` cannot look at `state`.** `Hash` is
+  `fn hash(self, state: HashState) -> HashState`, a fold over the value's parts that `Map`
+  starts from the seed. `HashState` is the prelude's `opaque newtype`: outside the prelude
+  nothing reads one, compares one or makes one, so an `impl` can only pass `state` on,
+  through the `hash` of each part (or give it back as it came). The type checker holds
+  it to that: `state.0 % 2` is an error, not something that depends on the seed.
 - **Work can vary with it.** Which keys collide depends on the seed, and so does how many
   instructions a lookup takes: a count of work (`--max-work`, `assert_scales`, §12.2) may
   come out a little differently from one run to the next. Not under `ayu test`, where the

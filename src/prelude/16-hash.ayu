@@ -10,8 +10,14 @@
 // Bernstein), keyed by `state` and `state ^ 0x9e3779b97f4a7c15`: a hash
 // made for this, whose output says nothing of the key.
 
+/// What a value's `hash` mixes its parts into, starting from the run's seed.
+/// It is opaque: an impl passes it on, through the `hash` of each part, and
+/// cannot read it, compare it or make one, so nothing a program computes
+/// depends on the seed.
+pub opaque newtype HashState = Int
+
 trait Hash {
-  fn hash(self, state: Int) -> Int
+  fn hash(self, state: HashState) -> HashState
 }
 
 // SipHash-1-3 of one 64-bit word `x` under the key `state`: one round for
@@ -79,14 +85,15 @@ fn hash_mix(state: Int, x: Int) -> Int {
   a4.bit_xor(b4).bit_xor(c4).bit_xor(d4)
 }
 
-impl Hash for Int { fn hash(self, state: Int) -> Int = hash_mix(state, self) }
-impl Hash for Char { fn hash(self, state: Int) -> Int = hash_mix(state, self.to_int()) }
-impl Hash for Bool { fn hash(self, state: Int) -> Int = hash_mix(state, if self { 1 } else { 0 }) }
+impl Hash for Int { fn hash(self, state: HashState) -> HashState = HashState(hash_mix(state.0, self)) }
+impl Hash for Char { fn hash(self, state: HashState) -> HashState = HashState(hash_mix(state.0, self.to_int())) }
+impl Hash for Bool { fn hash(self, state: HashState) -> HashState = HashState(hash_mix(state.0, if self { 1 } else { 0 })) }
 
 // SipHash-1-3 of the bytes under the key `state`: a round for each eight
 // bytes, one for the rest with the length in its top byte, three to finish.
 impl Hash for String {
-  fn hash(self, state: Int) -> Int {
+  fn hash(self, key: HashState) -> HashState {
+    let state = key.0
     let n = self.len()
     var v0 = state.bit_xor(8317987319222330741)
     var v1 = state.bit_xor(-7046029254386353131).bit_xor(7237128888997146477)
@@ -152,35 +159,35 @@ impl Hash for String {
       v2 = v2.shift_left(32).bit_or(v2.shift_right_unsigned(32))
       round = round + 1
     }
-    v0.bit_xor(v1).bit_xor(v2).bit_xor(v3)
+    HashState(v0.bit_xor(v1).bit_xor(v2).bit_xor(v3))
   }
 }
 
 impl[T: Hash] Hash for Option[T] {
-  fn hash(self, state: Int) -> Int = match self {
-    Some(x) => x.hash(hash_mix(state, 1))
-    None => hash_mix(state, 0)
+  fn hash(self, state: HashState) -> HashState = match self {
+    Some(x) => x.hash(HashState(hash_mix(state.0, 1)))
+    None => HashState(hash_mix(state.0, 0))
   }
 }
 
 impl[T: Hash] Hash for List[T] {
-  fn hash(self, state: Int) -> Int {
+  fn hash(self, state: HashState) -> HashState {
     var h = state
     var n = 0
     for x in self {
       h = x.hash(h)
       n = n + 1
     }
-    hash_mix(h, n)
+    HashState(hash_mix(h.0, n))
   }
 }
 
 impl[T: Hash] Hash for Array[T] {
-  fn hash(self, state: Int) -> Int {
+  fn hash(self, state: HashState) -> HashState {
     var h = state
     for x in self {
       h = x.hash(h)
     }
-    hash_mix(h, self.len())
+    HashState(hash_mix(h.0, self.len()))
   }
 }

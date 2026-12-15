@@ -43,23 +43,23 @@ impl[K: Hash + Eq + Ord, V] Map[K, V] {
 
   /// The value for `key`, if it has one.
   pub fn get(self, key: K) -> Option[V] {
-    let at = map_find(self, key, key.hash(hash_seed()))
+    let at = map_find(self, key, key.hash(HashState(hash_seed())).0)
     if at < 0 { None } else { Some(self.vals.raw_get(at)) }
   }
 
   /// The value for `key`, or `default` if it has none.
   pub fn get_or(self, key: K, default: V) -> V {
-    let at = map_find(self, key, key.hash(hash_seed()))
+    let at = map_find(self, key, key.hash(HashState(hash_seed())).0)
     if at < 0 { default } else { self.vals.raw_get(at) }
   }
 
   /// Whether it has a value for `key`.
   pub fn contains(self, key: K) -> Bool =
-    map_find(self, key, key.hash(hash_seed())) >= 0
+    map_find(self, key, key.hash(HashState(hash_seed())).0) >= 0
 
   /// The map with `key` set to `value`, in place of any value it had.
   pub fn insert(self, key: K, value: V) -> Map[K, V] {
-    let h = key.hash(hash_seed())
+    let h = key.hash(HashState(hash_seed())).0
     // Variables that are assigned again, so that the map is owned and its
     // arrays move out of it: one that nothing else holds is changed in
     // place.
@@ -98,7 +98,7 @@ impl[K: Hash + Eq + Ord, V] Map[K, V] {
 
   /// The map without `key`.
   pub fn remove(self, key: K) -> Map[K, V] {
-    let h = key.hash(hash_seed())
+    let h = key.hash(HashState(hash_seed())).0
     var index = self.index
     var hashes = self.hashes
     var keys = self.keys
@@ -208,7 +208,7 @@ impl[K: Hash + Eq + Ord, V] Map[K, V] {
   /// place holds another of the map's values meanwhile (an array has no
   /// empty slot), or the map is one entry shorter when it has no other.
   pub fn update[e](self, key: K, f: fn(Option[V]) -> V with e) -> Map[K, V] with e {
-    let h = key.hash(hash_seed())
+    let h = key.hash(HashState(hash_seed())).0
     var index = self.index
     var hashes = self.hashes
     var keys = self.keys

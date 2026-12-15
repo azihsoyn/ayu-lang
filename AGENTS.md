@@ -114,6 +114,23 @@ one is a question for the maintainer, not a judgement call.
   one issue per finding, labelled `spec-audit` and a severity. Contradictions in the
   design matter most. Fix a finding in its own pull request, and close the issue when it
   merges.
+- **Pre-alpha.** Breaking programs written for today's Ayu is fine; the pull request says
+  what breaks.
+- **Syntax is judged by reading.** AI writes most Ayu and people review it, so of two
+  forms the one a person understands at a glance wins, before how easy it is to type.
+- **Designs are compared across languages.** For a library or language choice, look at
+  what several languages do (Go, Rust, TypeScript, Haskell, Swift...) and recommend one,
+  never "Go does it" alone.
+- **`std` holds what an application would write itself:** data and formats, not what a
+  managed service or the deployment does (job queues, cron, rate limits, delivering
+  mail). When Go and Rust both keep something out of their standard library, that counts
+  against it.
+- **Tests that other languages' failures do not happen.** A new feature gets tests for
+  the known failures of the same feature elsewhere (CVEs, well-known traps), each named so
+  the failure is recognisable.
+- **Sources are credited where they are used.** Data, tables or algorithms taken from
+  elsewhere say where from and under what terms, in the README and in a comment in the
+  code that uses them.
 
 ## Keeping the work moving
 

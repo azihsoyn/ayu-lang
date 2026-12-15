@@ -9089,7 +9089,11 @@ features = ["markup"]
     changes. A sorted list's `window(from, n)` (a page of it) keeps the list sorted, and
     a message that changes only what `from` and `n` read takes the window again from
     it, without sorting: the cost of a page is its rows and the list's runs of 64, not
-    the list. The build says what it followed and why not, and writes it as
+    the list. A let that only sorts (`let sorted = hits.sort_by(c)`), which the other lets
+    and the page read only by `take`, `window` and `len()`, is put where it is read, so
+    those follow too and the sorted list is never made whole. A let it cannot follow
+    that reads a list (of the state or a let that follows) as a whole list is worked
+    out whole, O(n), for every message, and the build names it with what it reads. The build says what it followed and why not, and writes it as
     `updates.json`; an app of a shape it does not know runs as it would without it.
     `updates.json` names the operations the lets are worked out by (`ops`: `rows`,
     `hits`, `sums.count`, ...); a page built with `--debug` says, for each message, what

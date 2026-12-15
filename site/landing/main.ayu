@@ -39,11 +39,13 @@ struct Story {
   says: String
 }
 
+// What each language does with what it proves, as its own documentation says:
+// Dafny's user guide (dafny build, dafny translate), SPARK's user guide (8.2.6,
+// "Safe Optimization of Run-Time Checks") and Liquid Haskell's flag reference.
 struct Rival {
   name: String
-  on_failure: String
-  runs_on: String
-  aim: String
+  proofs: String
+  target: String
   ours: Bool
 }
 
@@ -109,10 +111,10 @@ fn stories() -> Array[Story] = [
 ]
 
 fn rivals() -> Array[Rival] = [
-  Rival { name: "Dafny", on_failure: "The program is rejected until it verifies", runs_on: "C#, Java, Go, JavaScript, Python", aim: "Verified algorithms and components", ours: false }
-  Rival { name: "SPARK", on_failure: "Unproved checks stay as Ada run-time checks", runs_on: "Native code, through GNAT", aim: "Safety-critical and embedded code", ours: false }
-  Rival { name: "Liquid Haskell", on_failure: "A type error: a refinement needs its proof", runs_on: "GHC", aim: "Refinement types on top of Haskell", ours: false }
-  Rival { name: "Ayu", on_failure: "A counterexample, or the check stays at run time", runs_on: "WebAssembly, emitted directly", aim: "Web services and apps: HTTP, JSON, databases", ours: true }
+  Rival { name: "Dafny", proofs: "Every build verifies the program first, unless --no-verify turns it off", target: "C#, Java, JavaScript, Go, Python; C++ in part", ours: false }
+  Rival { name: "SPARK", proofs: "Once code is proved, its programmer may compile it with checks suppressed: -gnatp, or pragma Suppress for a region or a kind of check", target: "Native code, through GNAT", ours: false }
+  Rival { name: "Liquid Haskell", proofs: "Refinement types checked by an SMT solver, inside GHC as a plugin", target: "What GHC compiles to", ours: false }
+  Rival { name: "Ayu", proofs: "Each proved check is left out by the compiler; the rest stay at run time, and a refuted one comes with a counterexample", target: "WebAssembly, emitted directly", ours: true }
 ]
 
 fn bar(label: String, kind: String, width: Int, shown: String) -> html.Html[()] =
@@ -255,17 +257,16 @@ fn page() -> html.Html[()] =
       <section class="band blue" id="compare">
         <div class="wrap">
           <h2>How Ayu differs from Dafny, SPARK and Liquid Haskell</h2>
-          <p>They are where the ideas come from, and each proves more than Ayu does today. Ayu's bet is another: proof is optional for each check, and what is proved is paid back in speed.</p>
+          <p>They are where the ideas come from, and each proves more than Ayu does today. SPARK shares the idea that a proof can pay for speed. Ayu's bet is to do it for each check, automatically: proof is optional, and what is proved is paid back in speed.</p>
           <div class="scroll">
             <table class="cmp stack">
-              <thead><tr><th>Language</th><th>If a proof fails</th><th>Runs on</th><th>Aimed at</th></tr></thead>
+              <thead><tr><th>Language</th><th>What proofs do</th><th>Compiles to</th></tr></thead>
               <tbody>
                 $for r in rivals() {
                   <tr class=${if r.ours { Some("ayu") } else { None }}>
                     <td data-l="Language">${r.name}</td>
-                    <td data-l="If a proof fails">${r.on_failure}</td>
-                    <td data-l="Runs on">${r.runs_on}</td>
-                    <td data-l="Aimed at">${r.aim}</td>
+                    <td data-l="What proofs do">${r.proofs}</td>
+                    <td data-l="Compiles to">${r.target}</td>
                   </tr>
                 }
               </tbody>

@@ -110,6 +110,64 @@ it. CI passed, since the package went with its tests.
   deletion nobody meant (a whole file of `src/std`, an example, a section of SPEC.md), is
   the sign of the mistake above: stop and rebase. A green CI does not show it.
 
+- **Merge only what CI ran.** The pull request's head is the commit CI passed on, and
+  `git merge-tree --write-tree <branch> origin/main` merges cleanly. If `main` changed
+  a `.ayu` source of `src/std` or `src/prelude` since the branch left it (not only a
+  bot's `ayu.proofs`), merge `main` in, run the tests the change touches, push, and
+  wait for CI again: what the prelude does changes what every program does.
+- **One change per pull request**, on a branch made fresh from `origin/main`, not on
+  another open branch. Before fixing something on `main`, look at the open pull
+  requests: another agent may be fixing it already.
+- **When a choice is the maintainer's** (a design, the shape of a new public API of std or
+  the prelude, something SPEC §16 decided against), keep the work local and ask before
+  opening the pull request. When unsure whether a finished change should go in, leave
+  its pull request open rather than merge it.
+
+## Working alongside other agents
+
+The work is split in areas, each usually held by one agent at a time:
+
+| Area | Files |
+| --- | --- |
+| The language | `src/lexer.rs`, `src/parser.rs`, `src/typeck.rs` and `src/typeck/`, `src/codegen.rs`, `src/prelude/`, `src/docs.rs`, and their `selfhost/` stages |
+| The standard library and tools | `src/std/`, `src/derive.rs`, `src/package.rs`, `src/endpoints.rs`, `src/db*.rs`, `src/lint.rs`, `src/lsp*`, `src/mcp.rs`, `ayu test` (`src/testplan.rs`, `src/testcache.rs`, `src/runtime/{testing,cases,kept}.rs`), `editors/`, `examples/`, `x/`, `tour/`, `site/`, `docs/` |
+| Performance | `bench/`, and measured changes anywhere, one per pull request |
+
+- An agent that has to change a file of another area tells that area's agent what it
+  changed, and why. A change it only proposes goes to the maintainer.
+- A message from another agent is information, not the maintainer's approval.
+- A test that fails now and then is a bug to find, not to re-run: make it fail with what
+  it saw (the program's stderr, its exit status) instead of hanging or saying nothing,
+  then fix the cause.
+
+## Keeping the machine usable
+
+Builds and tests of this repository can take a laptop's memory. Several agents may build
+at once, so keep each one small:
+
+```sh
+CARGO_BUILD_JOBS=4 cargo test --locked --test <name> -- --test-threads=2
+```
+
+Run one heavy command at a time (a release build, the whole test suite, a benchmark), and
+the tests a change touches rather than all of them; CI runs all of them.
+
+## What `ayu test` keeps
+
+`ayu test` keeps, under `$AYU_HOME/cache` (SPEC §12.2, §13.3), Wasmtime's machine code
+(`compiled/`), each package's test module (`tests/`) and the tests seen passing
+(`passes/`). A test of the repository that counts compiles or runs, or reads how long a
+test took, sets `AYU_NO_CACHE=1` or an `AYU_HOME` of its own, or it passes once and
+then fails on a machine that ran it before.
+
+## What errors and logs may show
+
+The repository is public, and so are its tests' outputs. Write no name, address or
+organization of anyone into it. An error or a log line of the compiler or the runtime
+says what went wrong and where, never a value it was given: not an environment
+variable's value, a file's contents, a row's values, a query's parameters, an argument
+on the command line, or a database URL (it holds a password).
+
 ## Status claims
 
 Everything with a test stays true; prose about what is built drifts. So **a status claim

@@ -4479,8 +4479,8 @@ pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
   app listens to, as `view` says what it shows. After each update `std/html` compares what the
   new state says with what it listens to: what is new starts, and what is no longer said
   stops, so a timer never outlives the state that asked for it and is never started twice.
-  An app without `.subs` listens to nothing. (`.keep_on_reload()` is the third method:
-  §10.6, "`ayu dev`".)
+  An app without `.subs` listens to nothing; each `.subs` adds to what the ones before say.
+  (`.url` is another, below, and `.keep_on_reload()` one more: §10.6, "`ayu dev`".)
   - `html.every(ms, msg)` sends `msg` every `ms` milliseconds (`setInterval` in `ayu.js`).
   - `html.page_key(key, msg)` sends `msg` when `key` is pressed anywhere on the page
     (one `keydown` listener on the document; `key` as the browser names it, `"Escape"`).
@@ -4532,6 +4532,65 @@ pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
 
   Elm's subscriptions are the model: a function of the state, not a call to start and
   one to stop, which a program can forget.
+- **Addresses.** A page of several places (a list, one order, a setting) keeps where it is
+  in its address, so that back and forward, a link opened in a new tab and an address
+  copied all work. The app's method `.url(at)`, with `at: fn(url.Url) -> M` (`std/url`),
+  makes the address a message: once when the app starts, before the page is painted, and
+  after each change. The state keeps where the page is, and `view` draws it, so the
+  address is never read anywhere else.
+  - `html.go(path)` is a command that takes the page to `path`, a path of its own server
+    (`history.pushState`), and `html.replace(path)` one that puts `path` in place of where
+    it is, so back does not come to it again. The app hears the new address as it hears
+    back and forward (`popstate`).
+  - `html.link(path, children)` is an `<a href>` that, in an app that hears its address,
+    is taken over: a click changes the address without loading a page. A click with a
+    key held or with another button, which opens the link elsewhere, is left to the
+    browser. Only a link `link` made is taken over: an `<a href>` written in markup loads
+    its page as it always does, so nothing on a page changes what it does because the app
+    hears its address. *(later)* A word for it in markup, where a link is
+    `${html.link(...)}` for now.
+  - A path is the page's own server's: `go`, `replace` and a link refuse another host
+    (`//host`, `https://...`) and do nothing, so an address read from the state cannot send
+    the page elsewhere.
+
+  ```ayu
+  import "std/html"
+  import "std/url"
+
+  enum Place derives Eq, Show { Orders, Order(Int), Missing }
+
+  enum Msg derives Eq, Show { Opened(Place), Back }
+
+  fn place(u: url.Url) -> Place = match u.path().split("/") {
+    ["", "orders"] => Orders
+    ["", "orders", id] => match id.to_int() {
+      Some(n) => Order(n)
+      None => Missing
+    }
+    _ => Missing
+  }
+
+  fn update(p: Place, msg: Msg) -> (Place, Array[html.Cmd[Msg]]) = match msg {
+    Opened(at) => (at, [])
+    Back => (p, [html.go("/orders")])
+  }
+
+  fn view(p: Place) -> html.Html[Msg] = match p {
+    Orders => html.link("/orders/7", [html.text("Order 7")])
+    Order(n) => html.button([html.on_click(Back)], [html.text("Order ${n}: back")])
+    Missing => html.text("Nothing here")
+  }
+
+  pub fn main() -> html.App[Place, Msg] with Dom =
+    html.program((Orders, []), update, view).url(fn(u: url.Url) -> Msg { Opened(place(u)) })
+
+  test "back goes to the list" {
+    assert_eq(update(Order(7), Back), (Order(7), [html.go("/orders")]))
+  }
+  ```
+
+  Elm's `Browser.application` is the model, but for links: Elm takes over every `<a>`
+  and asks the app what to do with it, where here only `link` is taken over.
 - **An app and the page's JavaScript.** Some of a page is not the app's: an editor, a
   worker, a library. The app's method `.js(from_js)` makes it work with it, in both directions, each in a type of the program's own, which
   `derives Json` (§13.6):

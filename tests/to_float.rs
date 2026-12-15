@@ -126,3 +126,123 @@ pub fn main() with Stdio {
         ]
     );
 }
+
+/// The prelude keeps every 14th of the 128-bit powers of five that Eisel
+/// and Lemire's algorithm reads, and makes the rest from them
+/// (`decimal_five`, private to the prelude, so its functions are copied
+/// out of the source here): each of the 651 is the one fast_float's script
+/// (`script/table_generation.py`) writes, worked out here in full.
+#[test]
+fn powers_of_five_are_fast_floats() {
+    let prelude = include_str!("../src/prelude/24-reading-numbers.ayu");
+    let mut src = String::new();
+    for name in [
+        "decimal_ult",
+        "decimal_mul_high_32",
+        "decimal_five",
+        "decimal_five_base_hi",
+        "decimal_five_base_lo",
+        "decimal_five_off",
+        "decimal_five_small",
+    ] {
+        let from = prelude
+            .find(&format!("\nfn {name}("))
+            .unwrap_or_else(|| panic!("the prelude has no `{name}`"));
+        let to = from + prelude[from..].find("\n}\n").unwrap() + 3;
+        src.push_str(&prelude[from..to]);
+    }
+    let mut src = src.replace("decimal_", "copied_");
+    src.push_str(
+        "pub fn main() with Stdio {\n  for k in 0..651 {\n    print(copied_five(k, true))\n    print(copied_five(k, false))\n  }\n}\n",
+    );
+    let got = lines(&src);
+    assert_eq!(got.len(), 2 * 651);
+    for k in 0..651usize {
+        let want = fast_float_power(k as i64 - 342);
+        let hi = (want >> 64) as u64 as i64;
+        let lo = want as u64 as i64;
+        assert_eq!(
+            (got[2 * k].as_str(), got[2 * k + 1].as_str()),
+            (hi.to_string().as_str(), lo.to_string().as_str()),
+            "5^{}",
+            k as i64 - 342
+        );
+    }
+}
+
+/// fast_float's 128 bits of 5^q: 5^q's first 128 bits from q = 0 on;
+/// below, 2^b / 5^-q plus one (for a b that puts its first bit at 127, or
+/// past it and then cut to 128 bits).
+fn fast_float_power(q: i64) -> u128 {
+    // A number as 32-bit limbs, the lowest first.
+    type Big = Vec<u32>;
+    fn bits(a: &Big) -> u32 {
+        let top = a.iter().rposition(|&l| l != 0).unwrap();
+        top as u32 * 32 + (32 - a[top].leading_zeros())
+    }
+    fn times(a: &mut Big, m: u32) {
+        let mut carry = 0u64;
+        for l in a.iter_mut() {
+            let p = u64::from(*l) * u64::from(m) + carry;
+            *l = p as u32;
+            carry = p >> 32;
+        }
+        if carry > 0 {
+            a.push(carry as u32);
+        }
+    }
+    fn bit(a: &Big, i: u32) -> bool {
+        a.get((i / 32) as usize)
+            .is_some_and(|l| l >> (i % 32) & 1 == 1)
+    }
+    // The 128 bits of `a` from its bit `from` up.
+    fn bits_from(a: &Big, from: i64) -> u128 {
+        (0..128).fold(0u128, |v, i| {
+            let at = from + i;
+            v | (u128::from(at >= 0 && bit(a, at as u32)) << i)
+        })
+    }
+    let mut five: Big = vec![1];
+    for _ in 0..q.unsigned_abs() {
+        times(&mut five, 5);
+    }
+    let z = i64::from(bits(&five));
+    if q >= 0 {
+        return bits_from(&five, z - 128);
+    }
+    let b = if q >= -27 { z + 127 } else { 2 * z + 128 };
+    // 2^b / 5^-q, a bit at a time from the top.
+    let mut quotient: Big = vec![0; b as usize / 32 + 2];
+    let mut rest: Big = vec![0; five.len() + 1];
+    for i in (0..=b).rev() {
+        // rest = 2 * rest + (the bit of 2^b at i)
+        let mut carry = u32::from(i == b);
+        for l in rest.iter_mut() {
+            let next = *l >> 31;
+            *l = *l << 1 | carry;
+            carry = next;
+        }
+        let at_least = (0..rest.len()).rev().find_map(|j| {
+            let f = five.get(j).copied().unwrap_or(0);
+            (rest[j] != f).then_some(rest[j] > f)
+        });
+        if at_least.unwrap_or(true) {
+            let mut borrow = 0i64;
+            for (j, l) in rest.iter_mut().enumerate() {
+                let d = i64::from(*l) - i64::from(five.get(j).copied().unwrap_or(0)) - borrow;
+                *l = d.rem_euclid(1 << 32) as u32;
+                borrow = i64::from(d < 0);
+            }
+            quotient[(i / 32) as usize] |= 1 << (i % 32);
+        }
+    }
+    // Plus one, then cut to 128 bits.
+    for l in quotient.iter_mut() {
+        *l = l.wrapping_add(1);
+        if *l != 0 {
+            break;
+        }
+    }
+    let n = i64::from(bits(&quotient));
+    bits_from(&quotient, (n - 128).max(0))
+}

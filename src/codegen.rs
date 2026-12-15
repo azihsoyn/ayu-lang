@@ -7288,8 +7288,26 @@ impl Ctx<'_> {
                 if !self.unboxed[*g] && self.inline_slots.contains_key(&(e as *const TExpr)) =>
             {
                 let base = self.inline_slots[&(e as *const TExpr)];
-                for a in args {
-                    self.expr(s, a);
+                // A lent parameter gets the variable's value without a
+                // reference, as in a call (see [`Ctx::call_into`]); one
+                // read for the last time is dropped after the body.
+                let lent = crate::perceus::borrowed_params(
+                    Callee::Func(*g),
+                    self.borrowed_params,
+                    self.types,
+                );
+                let mut after = Vec::new();
+                for (k, a) in args.iter().enumerate() {
+                    match a.kind {
+                        TExprKind::Local(i) if lent.get(k) == Some(&true) => {
+                            s.local_get(self.local(i));
+                        }
+                        TExprKind::Move(i) if lent.get(k) == Some(&true) => {
+                            s.local_get(self.local(i));
+                            after.push((i, a.ty));
+                        }
+                        _ => self.expr(s, a),
+                    }
                 }
                 for k in (0..args.len() as u32).rev() {
                     s.local_set(base + k);
@@ -7306,7 +7324,7 @@ impl Ctx<'_> {
                     params: &callee.params,
                     locals: &callee.locals,
                     owners: &[],
-                    borrowed: &[],
+                    borrowed: &callee.borrowed,
                     reuse: None,
                     reuse_locals: &[],
                     school: None,
@@ -7323,6 +7341,11 @@ impl Ctx<'_> {
                 body.expr(s, &callee.body);
                 s.end();
                 self.labels.close(1);
+                for (i, ty) in after {
+                    s.local_get(self.local(i));
+                    self.drop_value(s, ty);
+                    s.i32_const(0).local_set(self.local(i));
+                }
             }
             TExprKind::Call(callee, args) => {
                 self.call(s, e, *callee, args);
@@ -13057,8 +13080,24 @@ fn inlinable(f: &TFunc, me: usize, results: bool) -> bool {
     // numbers (and `()`, a statement's value): no string, constructor or
     // `match`. Nor a call of the function itself: expanded into itself, a
     // recursive one (`fib`) only grows, and ran 12% slower.
-    fn numbers(e: &TExpr, me: usize, size: &mut u32) -> bool {
+    //
+    // A parameter that is lent (`lent`, an array or `Bytes` the function
+    // only reads) may be read there too, by its length or an element of
+    // numbers (`b.at(i)`), or passed to a call: the call is given the
+    // caller's value without a reference, and reading it needs none.
+    fn numbers(e: &TExpr, me: usize, lent: &dyn Fn(u32) -> bool, size: &mut u32) -> bool {
         *size += 1;
+        let read = |x: &TExpr| matches!(x.kind, TExprKind::Local(p) if lent(p));
+        match &e.kind {
+            TExprKind::ArrayOp(ArrayOp::Len | ArrayOp::Get(_), xs, _) if read(&xs[0]) => {
+                return [Types::INT, Types::FLOAT, Types::BOOL].contains(&e.ty)
+                    && xs[1..].iter().all(|x| numbers(x, me, lent, size));
+            }
+            TExprKind::Call(Callee::Func(g), xs) if *g != me && xs.iter().any(read) => {
+                return xs.iter().all(|x| read(x) || numbers(x, me, lent, size));
+            }
+            _ => {}
+        }
         let number = [
             Types::INT,
             Types::FLOAT,
@@ -13091,7 +13130,7 @@ fn inlinable(f: &TFunc, me: usize, results: bool) -> bool {
             && !matches!(e.kind, TExprKind::Call(Callee::Func(g), _) if g == me);
         let mut all = ok;
         if ok {
-            for_each_child_ref(e, &mut |c| all &= numbers(c, me, size));
+            for_each_child_ref(e, &mut |c| all &= numbers(c, me, lent, size));
         }
         all
     }
@@ -13115,18 +13154,25 @@ fn inlinable(f: &TFunc, me: usize, results: bool) -> bool {
     // A body of statements of numbers that returns a number, with early
     // `return`s: `let x = digit(a); if x < 0 { return -1 }; x * 10 + y`.
     // Its variables are numbers too, so nothing in it holds a reference.
+    // A parameter the function only reads, so its callers lend it.
+    let params_n = f.params.len();
+    let lent = |k: u32| (k as usize) < params_n && f.borrowed.get(k as usize) == Some(&true);
     let mut statements = 0;
     if !results
         && !f.closure
         && !f.export
         && f.import.is_none()
         && f.test.is_none()
-        && f.result_local.is_none()
+        // (A function whose `ensures` were all proved keeps the variable
+        // that held its result for them, unused.)
         && f.requires.is_empty()
         && f.ensures.is_empty()
         && scalar(f.ret)
-        && f.params.iter().chain(&f.locals).all(|t| scalar(*t))
-        && numbers(&f.body, me, &mut statements)
+        && f.params.iter().enumerate().all(|(k, t)| scalar(*t) || lent(k as u32))
+        // Other variables hold no value of their own: those of numbers
+        // are read as numbers, and the others are where an element read
+        // keeps its lent array (`b.at(i)`), with no reference.
+        && numbers(&f.body, me, &lent, &mut statements)
         && statements <= INLINE_BODY
     {
         return true;

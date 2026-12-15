@@ -73,6 +73,8 @@ pub mod semconv;
 pub mod sources;
 pub mod std_proofs;
 #[cfg(feature = "runner")]
+pub mod testcache;
+#[cfg(feature = "runner")]
 pub mod testplan;
 #[cfg(feature = "run")]
 pub mod tls;

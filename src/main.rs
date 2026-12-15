@@ -719,19 +719,44 @@ fn real_main() -> Result<()> {
                 &units,
                 shared.limit(),
                 |unit| {
-                    let input = unit.display().to_string();
-                    let wasm = {
-                        let _job = shared.take();
-                        ayu::generate_tests(&load_to_compile(&input, ayu::Mode::Test)?)
+                    let kept = ayu::testcache::dir();
+                    let wasm = match kept
+                        .as_deref()
+                        .and_then(|d| ayu::testcache::get(d, &unit.path))
+                    {
+                        Some(wasm) => wasm,
+                        None => {
+                            let _job = shared.take();
+                            let mut files = Vec::new();
+                            let program = ayu::check_path_with(
+                                &unit.path,
+                                ayu::Mode::Test,
+                                &mut files,
+                                |p| {
+                                    ayu::std_proofs::apply(p);
+                                },
+                            )
+                            .map_err(|e| {
+                                anyhow::anyhow!("{}", ayu::package::describe(&files, &e))
+                            })?;
+                            let wasm = ayu::generate_tests(&program);
+                            if let Some(d) = &kept {
+                                ayu::testcache::put(d, &unit.path, &files, &wasm);
+                            }
+                            wasm
+                        }
                     };
                     Ok::<_, anyhow::Error>(ayu::runtime::run_tests_with(
                         &wasm,
                         &name,
-                        options.clone(),
+                        ayu::runtime::TestOptions {
+                            only: unit.only.clone(),
+                            ..options.clone()
+                        },
                     ))
                 },
                 |i, outcome| {
-                    let input = units[i].display().to_string();
+                    let input = units[i].path.display().to_string();
                     match outcome {
                         // With --name, a package none of whose tests match is
                         // left out.

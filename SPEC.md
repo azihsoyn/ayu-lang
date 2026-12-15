@@ -5874,7 +5874,7 @@ command and flag there has a row, and a row that `ayu` does not have yet says *(
 | `ayu diff <old-rev> [<new-rev>] [--json] [--all]` | How each function's behavior changed, proved with Z3 (§7.1) |
 | `ayu compat [<old-rev> [<new-rev>]] [--as vX.Y.Z] [--strict] [--json]` | Whether the public API still serves callers of the old version, and the semver bump it needs (§7.1) |
 | `ayu fmt [--check]` | Canonical formatter (§12.1) |
-| `ayu test [path...] [--name S] [-j N] [--json] [--seed S] [--explore N] [--systematic [--preemptions K]] [--schedule P] [--max-work N] [--debug \| --release]` | Run tests (§12.2, §8.5): of the programs and packages under the paths, or the project; `N` packages at once; a debug run unless `--release` (§12.12) |
+| `ayu test [path[:line]...] [--name S] [-j N] [--json] [--seed S] [--explore N] [--systematic [--preemptions K]] [--schedule P] [--max-work N] [--debug \| --release]` | Run tests (§12.2, §8.5): of the programs and packages under the paths, or the project; `N` at once, packages and their tests; a debug run unless `--release` (§12.12) |
 | `ayu test --affected` *(later)* | Run only the tests a change can affect (§13.4) |
 | `ayu bench [--json] [--time MS] [--samples N] [--save DIR] [--compare DIR]` | Measure the `bench` blocks: the time, objects and bytes of one run of each `measure`; `--save` keeps the module and `--compare` measures it in turn with the one built now (§12.11) |
 | `ayu lint [--fix] [--json]` | Run the built-in lint rules (§12.3); `ayu lint std/yaml` lints a standard package |
@@ -5990,7 +5990,7 @@ test "reads config" with Fs {          // tests declare their capabilities too
 
 - **Implemented:** `test "name" [with Caps] { ... }`, `assert(cond)` and
   `assert_eq(left, right)` for any type with `Eq` (showing both sides on a failure when
-  the type has `Show`), and `ayu test [path...] [--name S] [-j N] [--json]` (below). A normal build leaves tests out entirely. Under `ayu test` each one is exported
+  the type has `Show`), and `ayu test [path[:line]...] [--name S] [-j N] [--json]` (below). A normal build leaves tests out entirely. Under `ayu test` each one is exported
   as `test:<name>` and runs in a fresh instance. A test body must not produce a value.
 - **What runs, and how many at once (implemented).**
   - A path is a program (a `.ayu` file) or a directory, which is walked. In a project
@@ -5998,6 +5998,12 @@ test "reads config" with Fs {          // tests declare their capabilities too
     tested on its own: its own tests, not those of the packages it imports. Outside a
     project, each file is a program, as `ayu run file.ayu` takes it. With no path,
     `ayu test` walks the project it is in.
+  - A file in a project is its package, keeping the tests written in that file, so
+    `ayu test billing/invoice_test.ayu` sees the rest of `billing`. `file.ayu:42` keeps
+    the test written at line 42: the lines from its `test` to the next item. In a test
+    with cases, a line in a `case` keeps that case, and any other line of the test keeps
+    them all. A line where no test is written is an error that says where the file's
+    tests start.
   - The walk passes over hidden directories, `target` and `node_modules`, and over a
     package with no `test` block, without compiling it.
   - `--name S` keeps the tests whose name has `S` (a case's name is `test / case`). A
@@ -6008,12 +6014,14 @@ test "reads config" with Fs {          // tests declare their capabilities too
     (`AYU_MAX_MEMORY_MB`). Every run is a fresh instance with its own clock, random
     stream and variables (`set_env`), and a run that stops stops its own threads only,
     so running them side by side changes no result.
+  - A package whose sources did not change since the last `ayu test` is not compiled
+    again: its module is kept (§13.3, "The test modules").
   - Results print in the order of the walk, each package's together, then a total. With
     `--json`, each line says which program or package it is from (`"in"`).
   - *(later)*
     - Running a `for` test's inputs, and the schedules of `--explore`, side by side.
-    - A file and line (`x_test.ayu:42`) for the test there.
-    - Keeping the results of tests whose code did not change.
+    - Keeping the result of each test whose code did not change, not only its package's
+      compiled module (§13.3).
 - Assertions fail like contracts (§7.1), through a site, with no import needed.
   `assert_eq` also stores both sides in the exported globals `ayu_fail_left` and
   `ayu_fail_right`. A failure therefore reads
@@ -6026,6 +6034,65 @@ test "reads config" with Fs {          // tests declare their capabilities too
 - Tests that use `Spawn` run under the deterministic scheduler and support `--explore`,
   `--systematic`, `--seed` and `--schedule` (§8.5). `Clock` and `Random` are recorded and
   can be replayed.
+- **Cases: one setup, several tests (implemented).** A test that writes `each case { ... }`
+  followed by `case "name" (x: T) { ... }` blocks runs `each case` once for every case,
+  each time in a fresh run. `run case(v)` hands the case its value, once, and what follows
+  it is the teardown:
+
+  ```ayu
+  struct Billing { region: String, opened: Time }
+
+  fn fee(region: String) -> Int with Env = match env_var("FEE_" + region) {
+    Some(v) => v.to_int().unwrap_or(0)
+    None => 0
+  }
+
+  test "fees" with Env, Clock, Test {
+    each case {
+      set_env("FEE_JP", "100")
+      start_at(Time.parse_rfc3339("2026-01-31T23:59:00Z").unwrap_or(Time.now()))
+      run case(Billing { region: "JP", opened: Time.now() })
+    }
+    case "a region with a fee" (b: Billing) {
+      assert_eq(fee(b.region), 100)
+    }
+    case "a region without one" (b: Billing) {
+      assert_eq(fee("US"), 0)
+    }
+  }
+  ```
+
+  - A case is reported, and `--name` matches it, as `test / case` (`fees / a region with
+    a fee`). `ayu test file.ayu:42` with a line in a `case` runs that case.
+  - The case's parameter says its type, which is any type and the same for every case of
+    the test; a case may take nothing, and then `each case` writes `run case()`. A case
+    sees only what it is given, not the rest of `each case`, so it reads on its own. A
+    struct, whose fields have names, reads better than a tuple.
+  - `each case` runs `run case` exactly once. If it ends without it, or fails before it,
+    the case fails and says so.
+  - *(later)* What follows `run case` runs even when the case fails, in the same run, with
+    `each case`'s values as they were, so a database it made is dropped; `case_failed()`
+    tells it. Until the compiler makes a case's body a function of its own, a failing case
+    ends its run where it fails.
+  - There are no `beforeEach` and `afterEach` hooks, no setup in `ayu.toml`, and no
+    test re-run once per section as Catch2 does (§16, "Decided against"): what runs
+    around a case is written in the test, in the order it runs.
+- **The `Test` capability (implemented).** What only a test does to its own run (§6.1).
+  `main` and an exported function cannot take it, so a program in production never calls
+  these:
+  - `set_env(name, value)`: `env_var` gives `value` for the rest of the run, and the
+    programs the run starts see it. It is the run's own: tests running side by side do not
+    see each other's, and the process's environment does not change.
+  - `start_at(t)`: the run's virtual clock reads `t` from here on, and a sleep moves it.
+  - `test_id()`: a name no other run of this `ayu test` has, `t<pid>_<n>`, of lowercase
+    letters, digits and `_`, for a database or a folder of the run's own.
+  - `test_once(key, f)`: runs `f` the first time a run of this `ayu test` asks for `key`,
+    across all its packages. A run that asks while `f` is running waits for it, and one
+    that asks after skips it. If `f` fails, the next run to ask runs it. What it sets up
+    is shared by every test, whichever reaches it first, so it is outside the guarantee
+    that a test runs the same every time: keep it to setup whose result does not depend on
+    who runs it, such as a template database each run copies.
+  - `case_failed()`: in `each case`, after `run case`, whether the case failed.
 - **Generated inputs (implemented).** `test "name" for x: T, ...` takes inputs, which
   `ayu test` makes from their types and runs the test with, 100 of them:
 
@@ -8169,6 +8236,15 @@ Implemented so far:
   - An entry is written in the background while the program runs.
   - The oldest entries go once the cache passes 512 MB. `AYU_NO_CACHE` turns the cache off.
   - For a large program, this is most of the start-up time of a repeated run.
+- **The test modules** `ayu test` compiles are kept in `$AYU_HOME/cache/tests`, one per
+  package, so a package whose sources did not change is not type-checked or compiled
+  again (§12.2).
+  - An entry holds what its module was made from: the SHA-256 of each source file the
+    compiler read (the package's and those of the packages it imports), the `.ayu` files
+    of their directories (so a file added to a package counts), and the project's
+    `ayu.toml` and `ayu.lock`, or that there were none. It is used only if all of them are
+    as they were, and only by the compiler that made it.
+  - The oldest entries go once they pass 256 MB. `AYU_NO_CACHE` turns this cache off too.
 - **`AYU_TIMINGS=1`** prints how long each phase took: load and parse, type check,
   perceus, codegen and Wasm compile.
 
@@ -9093,7 +9169,9 @@ features = ["markup"]
     it, without sorting: the cost of a page is its rows and the list's runs of 64, not
     the list. A filter's `window(from, n)` keeps the filter with its places (as for a
     `$for` that goes through it, a change at a place of the list found in it in O(log
-    n)), and takes the window from what it keeps for each message. A let that only sorts
+    n)), and takes the window from what it keeps for each message; where only windows
+    read the filter, it is kept in runs of 64, so that a change copies one run and the
+    list of runs, not the filter, which the last environment still holds. A let that only sorts
     (`let sorted = hits.sort_by(c)`), which the other lets and the page read only by
     `take`, `window` and `len()`, is put where it is read, so those follow too and the
     sorted list is never made whole. A let it cannot follow that reads a list (of the
@@ -9784,6 +9862,14 @@ an experimental flag first (§13.9).
   holes without one.
 - Accuracy types for floating point and automatic differentiation: far from what Ayu is
   for (services and their data).
+- Test hooks (`beforeEach` and `afterEach`, an `around` that wraps every test, pytest's
+  fixtures found by parameter name), a test re-run once for each of its sections (Catch2),
+  and setup written in `ayu.toml` (a database to make for the tests): each puts what runs
+  around a test somewhere else than the test, so a reader goes back and forth to know what
+  a case starts from. A test's `each case` (§12.2) says it, above its cases, in the
+  order it runs. Making a test database is not a feature of `std/db` either: a helper
+  that creates and drops databases is one mistake away from dropping a real one, so a
+  test writes it with `test_id()`, in plain sight.
 - Bitwise operators (`&`, `|`, `^`, `<<`, `>>`): bit operations on `Int` are methods
   (`bit_and`, `shift_left`, ..., §4), keeping the operator set small and `|` for patterns
   and `|>`.

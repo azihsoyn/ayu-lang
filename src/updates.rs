@@ -1651,6 +1651,9 @@ struct IncPlan {
     /// did to the list is found in them by place (the let, its element,
     /// the field, the hint of the field).
     positional: Vec<(String, String, String, usize)>,
+    /// The filters kept with their places that only windows read: kept as
+    /// runs (`html.Sorted`), which a change copies one run of.
+    pos_runs: Vec<String>,
 }
 
 /// The names of `names` that `e` uses other than as `name.len()`, in order.
@@ -2081,6 +2084,7 @@ impl Gen {
             slots: Vec::new(),
             params: 0,
             windows: 0,
+            pos_runs: Vec::new(),
             sources: Vec::new(),
             filters: Vec::new(),
             defs: Vec::new(),
@@ -2457,8 +2461,40 @@ impl Gen {
         // The filters of a list of the state that a `$for` goes through.
         let mut looped = Vec::new();
         for_lists(markup, &mut looped);
-        for n in looped {
-            self.positional(&mut plan, &items, &n);
+        for n in &looped {
+            self.positional(&mut plan, &items, n);
+        }
+        // Those only windows read are kept as runs, and their windows taken
+        // from those.
+        let runs: Vec<(String, String)> = plan
+            .positional
+            .iter()
+            .filter(|(n, ..)| !looped.contains(n))
+            .map(|(n, item, ..)| (n.clone(), item.clone()))
+            .collect();
+        for (n, item) in runs {
+            let slot = format!("ayu_pl_{n}");
+            if let Some(s) = plan.slots.iter_mut().find(|(k, _)| *k == slot) {
+                s.1 = format!("html.Sorted[{item}]");
+            }
+            for (_, k) in &plan.kinds {
+                if let LetKind::Places { list, hole } = k
+                    && *list == n
+                    && let ExprKind::Method(_, _, args) = &self.holes[*hole].kind
+                {
+                    let span = self.holes[*hole].span;
+                    let mut call = vec![Expr {
+                        kind: ExprKind::Var(slot.clone()),
+                        span,
+                    }];
+                    call.extend(args.iter().cloned());
+                    self.holes[*hole] = Expr {
+                        kind: ExprKind::Call("std/html.s_window".into(), call),
+                        span,
+                    };
+                }
+            }
+            plan.pos_runs.push(n);
         }
         follows.then_some(plan)
     }
@@ -2738,11 +2774,16 @@ impl Gen {
                                 .iter()
                                 .position(|(x, _)| x == f)
                                 .expect("a field");
+                        let runs = if plan.pos_runs.contains(name) {
+                            "_runs"
+                        } else {
+                            ""
+                        };
                         make.push_str(&format!(
-                            "let (ayu_pl_{name}, ayu_fw_{name}) = html.pos_make({st}.{f}, ayu_hole({pred}))\n let ayu_h_{name}: Array[Int] = [4]\n "
+                            "let (ayu_pl_{name}, ayu_fw_{name}) = html.pos_make{runs}({st}.{f}, ayu_hole({pred}))\n let ayu_h_{name}: Array[Int] = [4]\n "
                         ));
                         step.push_str(&format!(
-                            "let (ayu_pl_{name}, ayu_fw_{name}, ayu_h_{name}) = match html.pos_step(ayu_o_ayu_pl_{name}, ayu_o_ayu_fw_{name}, {st}.{f}, ayu_changed.bit_and({bit}) != 0, ayu_hints, {at}, ayu_hole({pred})) {{\n Some(ayu_r) => ayu_r\n None => {again}\n }}\n ",
+                            "let (ayu_pl_{name}, ayu_fw_{name}, ayu_h_{name}) = match html.pos_step{runs}(ayu_o_ayu_pl_{name}, ayu_o_ayu_fw_{name}, {st}.{f}, ayu_changed.bit_and({bit}) != 0, ayu_hints, {at}, ayu_hole({pred})) {{\n Some(ayu_r) => ayu_r\n None => {again}\n }}\n ",
                             again = again(4)
                         ));
                     }
@@ -3852,6 +3893,9 @@ fn derive(
                 .kinds
                 .iter()
                 .filter_map(|(n, k)| match k {
+                    LetKind::Filter { .. } if p.pos_runs.contains(n) => Some(format!(
+                        "`{n}` (filter, kept with its places in runs of 64, which only windows read)"
+                    )),
                     LetKind::Filter { .. } if p.positional.iter().any(|(k, ..)| k == n) => {
                         Some(format!(
                             "`{n}` (filter, kept with its places, which a `$for` or a window reads)"
@@ -3882,6 +3926,9 @@ fn derive(
                     continue;
                 }
                 let shape = match k {
+                    LetKind::Filter { .. } if p.pos_runs.contains(n) => {
+                        "filter, kept with its places in runs"
+                    }
                     LetKind::Filter { .. } if p.positional.iter().any(|(k, ..)| k == n) => {
                         "filter, kept with its places"
                     }

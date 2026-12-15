@@ -586,6 +586,7 @@ fn a_window_of_a_sorted_list_follows_its_changes_and_its_start() {
         "`paged` (sort_by, window)",
         "`found` (sort_by, window)",
         "`near` (window of `hits`, taken from it kept with its places)",
+        "`hits` (filter, kept with its places in runs of 64, which only windows read)",
         "`best` (sort_by, take)",
         "Shift: changes `edits`, which a window reads: it is taken again from the list kept, not worked out (O(rows shown + runs))",
     ] {
@@ -712,7 +713,7 @@ fn dash_places() -> String {
     dash_shapes()
         .replace(
             "  let high = values.filter(fn(v: Int) -> Bool { v > 8000 }).len()\n",
-            "  let high = values.filter(fn(v: Int) -> Bool { v > 8000 }).len()\n  let cheap = m.rows.filter(fn(r: Row) -> Bool { r.value < 3000 })\n",
+            "  let high = values.filter(fn(v: Int) -> Bool { v > 8000 }).len()\n  let cheap = m.rows.filter(fn(r: Row) -> Bool { r.value < 3000 })\n  let cheap_page: Array[Row] = cheap.window(m.edits % 6, 3)\n",
         )
         .replace(
             r#"<p id="high">${high} high, ${values.len()} values</p>"#,
@@ -725,6 +726,11 @@ fn dash_places() -> String {
     <p id="cheap-plain">
       $for r in cheap {
         <i>${r.value}</i>
+      }
+    </p>
+    <p id="cheap-page">
+      $for r in cheap_page {
+        <i>${r.id}</i>
       }
     </p>"#,
         )
@@ -753,6 +759,7 @@ fn a_filter_a_for_goes_through_is_followed_by_place() {
     let r = report("places", &src);
     for line in [
         "`cheap` (filter, kept with its places, which a `$for` or a window reads)",
+        "`cheap_page` (window of `cheap`, taken from it kept with its places)",
         "`big` (filter, kept as its count)",
         "Edit: `rows` followed by set(i) (O(change))",
         "Bump: `rows` followed by set(i) (O(change))",
@@ -1415,4 +1422,20 @@ fn a_build_says_which_messages_the_lets_follow() {
     let r = report("dash", DASH);
     let line = "view's lets `hits` (filter, kept as its count), `sums`'s `count` (sum_by), `sums`'s `sum` (sum_by), `best` (sort_by, take) follow `rows` by its changes";
     assert!(r.contains(line), "{line}\nnot in\n{r}");
+}
+
+#[test]
+fn the_pages_bench_turns_pages_without_sorting_again() {
+    // The page bench/frontend's `pages` measures: a page turn takes the
+    // window from the sorted list, and a ship follows the list.
+    let r = report("pages", include_str!("../bench/frontend/pages/pages.ayu"));
+    for line in [
+        "`latest` (sort_by, window)",
+        "Next: changes `offset`, which a window reads",
+        "Prev: changes `offset`, which a window reads",
+        "Ship: `orders` followed by set(i) (O(change))",
+    ] {
+        assert!(r.contains(line), "{line}\nnot in\n{r}");
+    }
+    assert!(!r.contains("worked out whole, O(n)"), "{r}");
 }

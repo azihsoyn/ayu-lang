@@ -743,6 +743,34 @@ fn json.after_field(b: Bytes, i: Int) -> Option[Int]
 After a field's value at `i`: the index of the next field's name, or, if
 the object ends, minus the index after its `}` and one.
 
+### key_at
+
+```ayu fragment
+fn json.key_at(b: Bytes, i: Int, name: String) -> Int
+```
+
+For the fields `derives` reads in order: the index of the value of the
+field at `i` if its name is `name`, as it is written there without an
+escape, and -1 otherwise.
+
+### next_key_at
+
+```ayu fragment
+fn json.next_key_at(b: Bytes, i: Int, name: String) -> Int
+```
+
+After a field's value at `i`: the index of the next field's value, if a
+`,` and the name `name` follow (as `key_at` reads it), and -1 otherwise.
+
+### object_end
+
+```ayu fragment
+fn json.object_end(b: Bytes, i: Int) -> Int
+```
+
+After the last field's value at `i`: the index after the object's `}`,
+and -1 if it does not end there.
+
 ### none_if_unread
 
 ```ayu fragment

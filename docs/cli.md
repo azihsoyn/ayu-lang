@@ -70,11 +70,12 @@ ayu why <file.ayurec> <program> --output N [--depth D] [--json]
 ## ayu test
 
 ```text
-ayu test [path...] [--name S] [-j N] [--json] [--seed N] [--explore N]
+ayu test [path[:line]...] [--name S] [-j N] [--json] [--seed N] [--explore N]
         [--systematic [--preemptions K]] [--schedule S] [--max-work N] [--debug | --release]
                                               (run the `test` blocks of the programs
                                                and packages under the paths, the
-                                               project with none, N at once (the
+                                               project with none; file:line, the test
+                                               written there; N at once (the
                                                cores, at most 8); --name keeps the
                                                tests whose name has S;
                                                --systematic runs every thread schedule

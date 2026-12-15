@@ -61,7 +61,7 @@ fn measures() -> Array[Measure] = [
   }
   Measure {
     title: "Reading canada.json into a JSON value",
-    source: <p class="src">Median of 9 runs on an arm64 laptop, <a href="${repo()}/pull/943">PR #943</a></p>,
+    source: <p class="src">Median of 9 runs on an arm64 laptop under a load of about 5 to 7, <a href="${repo()}/pull/943">PR #943</a></p>,
     // In tenths of a millisecond.
     all: 927,
     proved: 618,
@@ -106,7 +106,7 @@ fn stories() -> Array[Story] = [
   Story {
     pr: 945,
     title: "Proved, but never used",
-    says: "Bounds checks on arrays were proved, but the proofs never reached the list the code generator reads, so the checks stayed in the code. Now a proved index of at and set is read without its check.",
+    says: "The verifier proved array indexes in bounds, but the step that removes proved checks had no case for them, so every one stayed in the code. Nothing was unsafe; it was just slower than it had earned.",
   }
 ]
 
@@ -143,7 +143,7 @@ fn hero_code() -> html.Html[()] =
     <pre><span class="k">fn</span> discount(total: <span class="t">Int</span>, percent: <span class="t">Int</span>) -> <span class="t">Int</span>
   <span class="k">requires</span> <span class="n">0</span> &lt;= total &amp;&amp; <span class="n">0</span> &lt;= percent &amp;&amp; percent &lt;= <span class="n">100</span>
   <span class="k">ensures</span> result >= <span class="n">0</span> &amp;&amp; result &lt;= total
-= total - total * percent / <span class="n">100</span>
+  = total - total * percent / <span class="n">100</span>
 
 <span class="c">// Logs only where the signature says `Log`;</span>
 <span class="c">// the email prints as *** because it is PII.</span>
@@ -170,7 +170,6 @@ fn page() -> html.Html[()] =
       <link rel="stylesheet" href="landing/style.css" />
     </head>
     <body>
-      <div class="draft">Draft for review: not published. Numbers link to where they come from.</div>
       <nav>
         <img src="landing/ayu-mark-dark.svg" alt="" />
         <b>Ayu</b>
@@ -201,8 +200,8 @@ fn page() -> html.Html[()] =
           <div>
             <span class="pill">Proofs make it faster</span>
             <h2>A proved check costs nothing at run time.</h2>
-            <p>Array indexes, integer overflow, contracts: Ayu checks all of them. The verifier tries to prove each check. A proved check is left out of the compiled code, and one it cannot prove stays as a run-time check. So proving more never makes a program less safe, only faster.</p>
-            <p>The standard library ships its proofs (<code>ayu.proofs</code>), made by CI with a pinned Z3, so a program that uses it gets the faster code without running the solver.</p>
+            <p>Array indexes, integer overflow, contracts: Ayu checks all of them. The verifier tries to prove each check. A proved check is left out of the compiled code, and one it cannot prove stays as a run-time check. So, as long as the verifier is right, proving more never makes a program less safe, only faster.</p>
+            <p><code>ayu build --verify</code> proves your program and leaves out its proved checks. The standard library ships its proofs (<code>ayu.proofs</code>), made by CI with a pinned Z3, so every program gets std's proved checks left out, without running the solver.</p>
             <div class="how">
               <div><b>Proved</b><p>Left out of the Wasm.</p></div>
               <div><b>Refuted</b><p>You get a counterexample.</p></div>
@@ -225,7 +224,7 @@ fn page() -> html.Html[()] =
           <div class="stat">
             <div><b>12 days</b>from the first commit, on 3 December 2026</div>
             <div><b>931</b>pull requests merged in them</div>
-            <div><b>1</b>specification, in one file, that the documentation is made from</div>
+            <div><b>1</b>specification, in one file; the site is generated from it and from the code's doc comments, never written by hand</div>
           </div>
           <div class="stories">
             $for s in stories() {
@@ -282,6 +281,7 @@ fn page() -> html.Html[()] =
             <li><b>Stable.</b> It is a pre-alpha research language. Nothing should run in production on it.</li>
             <li><b>Settled in its syntax.</b> The syntax is provisional and can change between commits.</li>
             <li><b>A prover of everything.</b> It proves what Z3 decides in time, and loops need invariants. A goal it cannot decide stays as a run-time check, and is not claimed.</li>
+            <li><b>Free of the risk it takes.</b> Leaving out proved checks trusts the verifier: a bug in it could remove a check that was needed.</li>
             <li><b>As fast as Rust everywhere.</b> <a href="${repo()}/tree/main/bench">bench/</a> compares each program with the same algorithm in Rust; the milestone is within about 1.5x.</li>
             <li><b>The other Ayu.</b> A different language named Ayu compiles to Luau. This one is the verified language for WebAssembly.</li>
           </ul>

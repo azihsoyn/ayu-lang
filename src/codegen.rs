@@ -850,11 +850,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
     // case, which reads `v` from a global of its Wasm type, after the others.
     let case_run = live_funcs().any(|f| runs_a_case(&f.body)).then(|| {
         let ty = add_type(&mut types, &[Types::BOOL; 3], Types::UNIT);
-        imports.import(
-            crate::runtime::cases::MODULE,
-            "run_case",
-            EntityType::Function(ty),
-        );
+        imports.import(CASES_MODULE, "run_case", EntityType::Function(ty));
         import_count
     });
     if case_run.is_some() {
@@ -2055,7 +2051,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         .collect();
     if !cases.is_empty() {
         module.section(&CustomSection {
-            name: crate::runtime::cases::SECTION.into(),
+            name: CASES_SECTION.into(),
             data: cases.into_bytes().into(),
         });
     }
@@ -2125,6 +2121,10 @@ pub fn quoted(func: &str) -> String {
 }
 
 pub const SITES_SECTION: &str = "ayu:sites";
+/// The import module of `run case` and of the `Test` capability's helpers.
+pub const CASES_MODULE: &str = "ayu:test";
+/// The custom section that lists a test's cases (see `runtime::cases`).
+pub const CASES_SECTION: &str = "ayu:cases";
 /// Test blocks are exported as `test:<name>` when compiling for `ayu test`.
 pub const TEST_PREFIX: &str = "test:";
 

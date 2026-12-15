@@ -685,7 +685,7 @@ pub fn lower_cases(program: &mut ast::Program) -> Result<(), CompileError> {
             let mut stmts: Vec<Stmt> = case
                 .param
                 .iter()
-                .map(|p| made(p, ExprKind::CaseValue(p.ty.clone())))
+                .map(|p| made(p, ExprKind::CaseValue(Box::new(p.ty.clone()))))
                 .collect();
             stmts.extend(case.inputs.iter().map(|p| {
                 made(
@@ -742,7 +742,7 @@ pub fn lower_cases(program: &mut ast::Program) -> Result<(), CompileError> {
                 e.kind = ExprKind::CaseRun {
                     case: j as u32,
                     value,
-                    param: case.param.as_ref().map(|p| p.ty.clone()),
+                    param: case.param.as_ref().map(|p| Box::new(p.ty.clone())),
                 };
             };
             for st in &mut each.stmts {

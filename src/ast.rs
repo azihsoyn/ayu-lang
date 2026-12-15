@@ -535,10 +535,10 @@ pub enum ExprKind {
     CaseRun {
         case: u32,
         value: Option<Box<Expr>>,
-        param: Option<TypeExpr>,
+        param: Option<Box<TypeExpr>>,
     },
     /// In a case's body, the value `run case(v)` gave, of the type.
-    CaseValue(TypeExpr),
+    CaseValue(Box<TypeExpr>),
     /// `break`: leaves the innermost loop.
     Break,
     /// `continue`: goes on with the next round of the innermost loop.

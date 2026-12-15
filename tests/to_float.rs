@@ -60,6 +60,21 @@ fn to_float_rounds_as_rust_does() {
         cases.push(format!("{f:.16e}"));
         cases.push(format!("{f:.24e}"));
     }
+    // Up to 18 digits times 10^q, q from -345 to 310: the 18 digits a
+    // mantissa holds, which Eisel and Lemire's algorithm reads.
+    while cases.len() < 700 {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        let digits = 1 + (x % 18) as u32;
+        let m = (x >> 8) % 10u64.pow(digits);
+        let q = ((x >> 40) % 656) as i64 - 345;
+        let s = format!("{m}e{q}");
+        let f: f64 = s.parse().unwrap();
+        if m > 0 && f.is_finite() && f != 0.0 {
+            cases.push(s);
+        }
+    }
     let mut src = String::from("pub fn main() with Stdio {\n");
     for s in &cases {
         // The literal, a Float even without a point.

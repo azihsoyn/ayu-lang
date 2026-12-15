@@ -1,7 +1,7 @@
 # The checks of std/yaml that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "4cf981daafde74b6"
+hash = "12c6ec70f24e79e3"
 prelude = [
   "Array.eq",
   "Int.to_string",
@@ -35,14 +35,20 @@ prelude = [
   "decimal_compare",
   "decimal_digit",
   "decimal_eisel_lemire",
+  "decimal_five",
+  "decimal_five_base_hi",
+  "decimal_five_base_lo",
   "decimal_five_hi",
   "decimal_five_lo",
+  "decimal_five_off",
+  "decimal_five_small",
   "decimal_float_of",
   "decimal_half_down",
   "decimal_half_up",
   "decimal_in_full",
   "decimal_is_digit",
   "decimal_mul_high",
+  "decimal_mul_high_32",
   "decimal_nearest",
   "decimal_of",
   "decimal_parts",

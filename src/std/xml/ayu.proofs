@@ -1,7 +1,7 @@
 # The checks of std/xml that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "24f320626c343366"
+hash = "d34a6486fcc37b41"
 prelude = [
   "Array.eq",
   "Array.slice",
@@ -51,14 +51,20 @@ prelude = [
   "decimal_compare",
   "decimal_digit",
   "decimal_eisel_lemire",
+  "decimal_five",
+  "decimal_five_base_hi",
+  "decimal_five_base_lo",
   "decimal_five_hi",
   "decimal_five_lo",
+  "decimal_five_off",
+  "decimal_five_small",
   "decimal_float_of",
   "decimal_half_down",
   "decimal_half_up",
   "decimal_in_full",
   "decimal_is_digit",
   "decimal_mul_high",
+  "decimal_mul_high_32",
   "decimal_nearest",
   "decimal_of",
   "decimal_parts",

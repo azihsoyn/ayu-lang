@@ -387,7 +387,7 @@ fn affected_runs_only_the_tests_a_change_reaches() {
         "test \"a count\" { assert(count() == 3) }\n\ntest \"a total\" { assert(total(2) == 4) }\n",
     )
     .unwrap();
-    git(&["init", "-q"]);
+    git(&["init", "-q", "-b", "main"]);
     git(&["add", "-A"]);
     git(&["commit", "-q", "-m", "first"]);
     let run = |args: &[&str]| -> String {

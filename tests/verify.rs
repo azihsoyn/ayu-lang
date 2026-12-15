@@ -233,6 +233,23 @@ pub fn any(b: Bytes, i: Int) -> Int = b.at(i)
     assert_eq!(prog.proved_bounds.len(), 1);
 }
 
+/// An `at` in a function that a caller's guard makes safe is still checked:
+/// the function is verified on its own, where `i` can be anything, and what
+/// one caller knows says nothing of the others.
+#[test]
+fn an_index_safe_for_one_caller_keeps_its_check() {
+    if !has_z3() {
+        return;
+    }
+    let src = "fn get(b: Bytes, i: Int) -> Int = b.at(i)
+pub fn careful(b: Bytes, i: Int) -> Int = if 0 <= i && i < b.len() { get(b, i) } else { -1 }
+";
+    let mut prog = ayu::check(src).unwrap();
+    let goals = verify(&prog).unwrap();
+    ayu::verify::erase_proved(&mut prog, &goals);
+    assert!(prog.proved_bounds.is_empty(), "{:?}", prog.proved_bounds);
+}
+
 /// `ayu check --coverage`: which contracts decide their function's result.
 #[test]
 fn coverage_finds_contracts_that_leave_the_result_open() {

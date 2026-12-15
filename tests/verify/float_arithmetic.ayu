@@ -1,0 +1,17 @@
+// Float arithmetic is not followed: its results are some Float. The
+// function's other goals are still checked, and nothing is proved of the
+// Floats.
+fn scaled(xs: Array[Int], i: Int, k: Float) -> Int
+  requires 0 <= i && i < xs.len()
+{
+  let x = k * k
+  if -x + 1.0 > 0.5 { xs.at(i) } else { xs.at(i + 1) }
+}
+
+fn halves(x: Float) -> Int
+  ensures result >= 0
+{
+  if x / 2.0 > 1.0 { 1 } else { 0 }
+}
+
+pub fn main() {}

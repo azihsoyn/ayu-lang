@@ -110,12 +110,15 @@ fn sixty_four_elements_in_a_test_thread() {
 }
 
 /// The parser keeps a long list flat: it reads one on a small stack, and
-/// so does every stage after it, which walk what it makes.
+/// so does every stage after it, which walk what it makes. (Small for
+/// 100,000 elements: a debug build on x86-64 takes about 250 KiB to parse
+/// any program, a list of ten as much as this one, so 1 MiB leaves room for
+/// that and none for a frame per element.)
 #[test]
 fn a_long_list_parses_on_a_small_stack() {
     let src = program(&list(100_000, |i| i.to_string()), "Int", "x");
     std::thread::Builder::new()
-        .stack_size(256 << 10)
+        .stack_size(1 << 20)
         .spawn(move || {
             let tokens = ayu::lexer::lex(&src).unwrap();
             ayu::parser::parse(tokens, &src).unwrap();

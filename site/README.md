@@ -99,11 +99,15 @@ and shows what it should. It needs Node 25 or later
 
 ## The landing page
 
-`landing/main.ayu` is the landing page, written in Ayu: markup (SPEC §10.4) drawn once
-into static HTML with `html.render`, with no Wasm and no script. `site/landing/build.sh`
-writes it, with `landing/style.css` and the logos, to `site/landing/out` (not committed).
-Its numbers link to where they come from, and `ayu check --verify site/landing/main.ayu`
-proves that each bar stays between 0 and 100%. It is not part of the book yet *(planned)*.
+The site's root, `index.html`, is the landing page, written in Ayu:
+`landing/main.ayu` draws it in markup (SPEC §10.4) and writes it once as static HTML with
+`html.render`, with no Wasm and no script. `site/build.sh` writes it over the book's
+`index.html` once mdBook is done, with `landing/style.css` and the logos under
+`book/landing/`; the book's first page is `introduction.html`, and every other page keeps
+its path. `site/build.sh serve` serves the book alone. `site/landing/build.sh` by itself
+writes the page to `site/landing/out` (not committed). Its numbers link to where they come
+from, and `ayu check --verify site/landing/main.ayu` proves that each bar stays between 0
+and 100%.
 
 ## Publishing
 

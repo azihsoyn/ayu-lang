@@ -1,5 +1,6 @@
-// Ayu's landing page, written in Ayu: `site/landing/build.sh` writes it to
-// site/landing/out, beside style.css and the logos. The page is static: markup
+// Ayu's landing page, written in Ayu: the site's index.html, which
+// `site/build.sh` writes over the book's (`site/landing/build.sh` alone writes
+// it to site/landing/out), with style.css and the logos under landing/. The page is static: markup
 // (SPEC §10.4) drawn once with `html.render`, no Wasm and no script.
 // `ayu check --verify main.ayu` proves that every bar is between 0 and 100%.
 @experimental(markup)
@@ -164,21 +165,21 @@ fn page() -> html.Html[()] =
       <link rel="preconnect" href="https://fonts.googleapis.com" />
       <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin="" />
       <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@600;700;800&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;600&display=swap" />
-      <link rel="stylesheet" href="style.css" />
+      <link rel="stylesheet" href="landing/style.css" />
     </head>
     <body>
       <div class="draft">Draft for review: not published. Numbers link to where they come from.</div>
       <nav>
-        <img src="ayu-mark-dark.svg" alt="" />
+        <img src="landing/ayu-mark-dark.svg" alt="" />
         <b>Ayu</b>
         <a class="x" href="${tour()}">Tour</a>
         <a class="x" href="${site()}playground.html">Playground</a>
-        <a class="x" href="${site()}language.html">Language</a>
+        <a class="x" href="${site()}introduction.html">Docs</a>
         <a href="${repo()}">GitHub</a>
       </nav>
 
       <header class="band hero">
-        <img class="fish" src="ayu-mark-dark.svg" alt="" />
+        <img class="fish" src="landing/ayu-mark-dark.svg" alt="" />
         <div class="wrap">
           <div>
             <h1>A language that proves its own code, and gets faster for it.</h1>
@@ -309,7 +310,7 @@ $ cargo run -- run examples/fib.ayu</pre>
 
       <footer>
         <div class="wrap">
-          <img src="ayu-dark.svg" alt="Ayu" />
+          <img src="landing/ayu-dark.svg" alt="Ayu" />
           <span>鮎, the sweetfish: its kanji holds 魚, fish, and 占, divination.</span>
           <span>MIT or Apache-2.0.</span>
         </div>

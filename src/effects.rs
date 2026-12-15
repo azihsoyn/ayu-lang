@@ -29,10 +29,14 @@ pub enum Effect {
     Process,
     /// Taking signals: SIGHUP to reload, ^C to clean up (`std/signal`).
     Signal,
+    /// What only a test does to the run it is in: its environment, where
+    /// its clock starts, and setup done once (`set_env`, `start_at`,
+    /// `test_once`). `main` and an exported function do not take it.
+    Test,
 }
 
 impl Effect {
-    pub const ALL: [Effect; 13] = [
+    pub const ALL: [Effect; 14] = [
         Effect::Stdio,
         Effect::Fs,
         Effect::Net,
@@ -46,6 +50,7 @@ impl Effect {
         Effect::Log,
         Effect::Process,
         Effect::Signal,
+        Effect::Test,
     ];
 
     pub fn name(self) -> &'static str {
@@ -63,6 +68,7 @@ impl Effect {
             Effect::Log => "Log",
             Effect::Process => "Process",
             Effect::Signal => "Signal",
+            Effect::Test => "Test",
         }
     }
 
@@ -82,6 +88,7 @@ impl Effect {
             Effect::Log => "ayu:log",
             Effect::Process => "ayu:process",
             Effect::Signal => "ayu:signal",
+            Effect::Test => "ayu:test",
         }
     }
 

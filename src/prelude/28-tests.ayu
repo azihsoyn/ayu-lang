@@ -1,0 +1,36 @@
+// ----------------------------------------------------------------- Test
+//
+// What a test does to the run it is in. `Test` is a test's and its
+// helpers': `main` and an exported function do not take it, so nothing a
+// program runs in production calls these.
+
+/// Makes the environment variable `name` read as `value` for the rest of
+/// this run: `env_var` gives it, and the programs the run starts see it.
+pub fn set_env(name: String, value: String) with Test {
+  let _ = test_set_env(name, value)
+}
+
+/// Starts this run's clock at `t`: `Time.now()` gives it from here, and a
+/// sleep moves it on.
+pub fn start_at(t: Time) with Test {
+  let _ = test_start_at(t.as_unix_ns())
+}
+
+/// A name no other run has, of this test or another: for a database or a
+/// folder of the run's own.
+pub fn test_id() -> String with Test = test_take(test_id_len())
+
+/// In a test's `each case`, after `run case`: whether the case failed.
+/// (Before it, `false`.)
+pub fn case_failed() -> Bool with Test = test_case_failed()
+
+/// Runs `f` once in all the runs of `ayu test`, the first time a run asks
+/// for `key`: a run that asks while it is being done waits for it, and one
+/// that asks after skips it. For setup that takes long and that each run
+/// then uses, such as a database to copy.
+pub fn test_once[e](key: String, f: fn() -> () with e) with Test, e {
+  if test_once_begin(key) {
+    f()
+    let _ = test_once_end(key)
+  }
+}

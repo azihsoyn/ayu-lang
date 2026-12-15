@@ -410,6 +410,42 @@ A command that hands the browser `bytes` to save as a file named `name`,
 of type `mime` (`"text/csv"`): a file the page made, such as a report.
 The bytes go to the browser as they are, without text or base64.
 
+### go
+
+```ayu fragment
+fn html.go[M](path: String) -> html.Cmd[M]
+```
+
+A command that takes the page to `path`, a path of its own server
+(`"/orders/7"`), as a `link` does: the address changes and the browser's
+back goes to where it was, without loading a page. An app that hears its
+address (`url`) hears the new one. A path that is not the page's own
+server's (another host, `//host`) is refused.
+
+### replace
+
+```ayu fragment
+fn html.replace[M](path: String) -> html.Cmd[M]
+```
+
+`go`, but in place of where the page is: back does not come here again.
+For an address that only says the same place another way (a search
+typed into the address).
+
+### link
+
+```ayu fragment
+fn html.link[M](path: String, children: Array[html.Html[M]]) -> html.Html[M]
+```
+
+A link to `path`, a path of the page's own server, that in an app that
+hears its address (`url`) changes the address without loading a page,
+and that the app then hears. It is an `<a href>`, so it can be opened in
+a new tab and its address read and copied; a click with a key held (to
+open it elsewhere) is left to the browser. Only a link made by `link` is
+taken over: an `<a href>` written in markup loads the page as it always
+does.
+
 ### call
 
 ```ayu fragment
@@ -507,6 +543,23 @@ Needs `Dom`.
 
 The app, listening in each state to what `listens` says (SPEC §10.4,
 "Subscriptions"): `html.every(1000, Tick)`, `html.page_key("Escape", Stop)`.
+
+### App.url
+
+```ayu fragment
+fn html.App.url[S, M](self: html.App[S, M], at: fn(url.Url) -> M) -> html.App[S, M] with Dom
+```
+
+Needs `Dom`.
+
+The app, hearing the page's address as the message `at` makes of it
+(SPEC §10.4, "Addresses"): once when it starts, and after each change,
+whether back or forward, a `link` or a `go` or `replace` command. The
+state keeps where the page is, and `view` draws it.
+
+```ayu fragment
+html.program(init, update, view).url(fn(u: url.Url) -> Msg { Opened(u.path()) })
+```
 
 ### App.js
 

@@ -183,6 +183,10 @@ export async function start(source, mount, options = {}) {
         ({ call, listen, unlisten })[kind](text);
         continue;
       }
+      if (kind === "go" || kind === "replace") {
+        go(text, kind === "replace");
+        continue;
+      }
       if (kind === "kept") {
         view.kept = text;
         continue;
@@ -194,13 +198,27 @@ export async function start(source, mount, options = {}) {
   };
   // ayu:full {
   // What the app listens to (`html.every`, `html.page_key`,
-  // `html.window_size`, `html.events`), by what it is: "every <ms>", "key
-  // <key>", "size" or "events <url>". Each starts when the app first says it
+  // `html.window_size`, `html.events`, and the page's address for
+  // `.url`), by what it is: "every <ms>", "key <key>", "size", "events
+  // <url>" or "url". Each starts when the app first says it
   // and stops when it no longer does; it hands back what it is as handler -3
   // ("size <width> <height>" for the window's size, said once at the start
   // and after each change; "events <url>", a line break and the data, for
-  // each event from the server).
+  // each event from the server; "url <address>" for the page's address,
+  // said once at the start and after each change).
   const listening = new Map();
+  const win = () => mount?.ownerDocument?.defaultView ?? globalThis.window;
+  const address = () => {
+    if (listening.has("url")) view.dispatch(-3, `url ${win().location.href}`);
+  };
+  // A path of the page's own server, put in the page's address (`html.go`,
+  // `html.replace`, a click on an `html.link`) without loading a page.
+  const go = (path, instead) => {
+    const w = win();
+    if (!ownPath(path) || !w?.history) return;
+    w.history[instead ? "replaceState" : "pushState"](null, "", path);
+    address();
+  };
   const keys = new Set();
   let onKey = null;
   const listen = (what) => {
@@ -233,6 +251,31 @@ export async function start(source, mount, options = {}) {
         clearTimeout(first);
         win.removeEventListener("resize", said);
       });
+    } else if (what === "url") {
+      const w = win();
+      if (!w?.addEventListener) return;
+      // A click on a link `html.link` made, without a key held or another
+      // button (which open it elsewhere), stays on the page.
+      const click = (e) => {
+        const a = e.target?.closest?.("a[data-ayu-go]");
+        if (!a || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+        const path = a.getAttribute("href") ?? "";
+        if (!ownPath(path)) return;
+        e.preventDefault();
+        go(path, false);
+      };
+      w.addEventListener("popstate", address);
+      w.document?.addEventListener("click", click);
+      // Where the page is as it starts, once what asked is handled and
+      // before the page is painted.
+      let first = true;
+      queueMicrotask(() => first && address());
+      listening.set(what, () => {
+        first = false;
+        w.removeEventListener("popstate", address);
+        w.document?.removeEventListener("click", click);
+      });
+      return;
     } else if (kind === "events") {
       // Only the page's own server, as for a call. The browser connects
       // again by itself when the connection drops.

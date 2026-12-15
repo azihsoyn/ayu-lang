@@ -11,7 +11,7 @@
 //! is of a shape it does not know, it leaves the app as it is.
 
 use crate::ast::{
-    BinOp, Block, Expr, ExprKind, FnDecl, Item, Pattern, PatternKind, Stmt, TypeExpr,
+    BinOp, Block, Expr, ExprKind, FnDecl, Item, Pattern, PatternKind, Stmt, TypeExpr, UnOp,
 };
 use crate::error::Span;
 use crate::{lexer, parser};
@@ -178,16 +178,35 @@ fn literal(s: &str) -> bool {
         .any(|c| matches!(c, '$' | '\\' | '"') || c.is_control())
 }
 
+/// `t` as the program writes it: a standard package's type by the name its
+/// import gives it (`std/html.Html` is `html.Html`). `None` for a type the
+/// program cannot name (a package's private one).
 fn type_text(t: &TypeExpr) -> Option<String> {
     match t {
-        TypeExpr::Named(n, args, _) if !n.contains('/') && !n.contains(':') => {
+        TypeExpr::Named(n, args, _) if !n.contains(':') => {
+            let n = match n.strip_prefix("std/") {
+                Some(rest) => rest.rsplit_once('/').map_or(rest, |(_, last)| last),
+                None if n.contains('/') => return None,
+                None => n,
+            };
             if args.is_empty() {
-                Some(n.clone())
+                Some(n.to_string())
             } else {
                 let args: Option<Vec<String>> = args.iter().map(type_text).collect();
                 Some(format!("{n}[{}]", args?.join(", ")))
             }
         }
+        _ => None,
+    }
+}
+
+/// The type `text` writes (the inverse of [`type_text`]).
+fn type_expr(text: &str) -> Option<TypeExpr> {
+    let src = format!("fn ayu_t(x: {text}) {{}}");
+    let tokens = lexer::lex(&src).ok()?;
+    let program = parser::parse(tokens, &src).ok()?;
+    match program.items.into_iter().next()? {
+        Item::Fn(f) => f.params.into_iter().next().map(|p| p.ty),
         _ => None,
     }
 }
@@ -230,11 +249,18 @@ struct Gen {
     text_fields: Vec<(String, String)>,
     holes: Vec<Expr>,
     sites: usize,
-    /// The program's structs that derive `Eq`: a loop over one skips the
-    /// elements equal to what they were.
+    /// The types that compare (the built-in ones, and the program's structs
+    /// and enums that derive `Eq`): a loop over one skips the elements equal
+    /// to what they were.
     eq_types: Vec<String>,
+    /// The program's structs, with each field's type as the program writes
+    /// it: what a function given to `map` gives is read from its body.
+    struct_fields: Vec<(String, Vec<(String, String)>)>,
     /// `view`'s `let`s before its markup: name, hole, what it reads.
     lets: Vec<(String, usize, u64)>,
+    /// The type written on each of those `let`s, as the program writes it,
+    /// which a `let` worked out again where it is read keeps.
+    let_written: Vec<Option<String>>,
     /// The element type of each of those `let`s that is a list, as far as
     /// its annotation or its value says.
     let_items: Vec<(String, String)>,
@@ -355,7 +381,10 @@ impl Gen {
         for (i, (name, h, _)) in self.lets.iter().enumerate() {
             // (In the environment already, when the lets are.)
             if used.contains(&i) && self.let_types.is_none() {
-                out.push_str(&format!("let {name} = ayu_hole({h})\n "));
+                match self.let_written.get(i).cloned().flatten() {
+                    Some(t) => out.push_str(&format!("let {name}: {t} = ayu_hole({h})\n ")),
+                    None => out.push_str(&format!("let {name} = ayu_hole({h})\n ")),
+                }
             }
         }
         out.push_str(&format!("ayu_hole({n})"));
@@ -1406,8 +1435,9 @@ html.Part {{ reads: ayu_reads, site: \"\", create: ayu_create, patch: ayu_patch,
                     _ => None,
                 }
             }
-            ExprKind::Method(recv, m, _) => match m.as_str() {
+            ExprKind::Method(recv, m, args) => match m.as_str() {
                 "enumerate" => Some(format!("(Int, {})", self.item_type(recv)?)),
+                "map" if args.len() == 1 => self.map_item(recv, &args[0]),
                 "filter" | "reverse" | "sort" | "sort_by" | "take" | "skip" | "window" => {
                     self.item_type(recv)
                 }
@@ -2144,7 +2174,8 @@ impl Gen {
                     match self.follow_map(recv, &args[0], &mut plan, &mut items) {
                         Ok((src, f, item)) => {
                             items.push((name.clone(), item));
-                            plan.defs.push((name.clone(), v.clone()));
+                            plan.defs
+                                .push((name.clone(), self.typed_map(recv, f, v.span)));
                             plan.filters.push(name.clone());
                             plan.slots.push((name.clone(), "Int".into()));
                             Some(LetKind::Map { src, f })
@@ -2574,7 +2605,8 @@ impl Gen {
             ExprKind::Method(recv, m, args) if m == "map" && args.len() == 1 => {
                 let (src, f, item) = self.follow_map(recv, &args[0], plan, items)?;
                 let name = format!("ayu_l{}", plan.kinds.len() + plan.slots.len());
-                plan.defs.push((name.clone(), plain(e).clone()));
+                plan.defs
+                    .push((name.clone(), self.typed_map(recv, f, e.span)));
                 items.push((name.clone(), item.clone()));
                 plan.filters.push(name.clone());
                 plan.slots.push((name.clone(), "Int".into()));
@@ -2608,8 +2640,31 @@ impl Gen {
         }
     }
 
+    /// What `list.map(f)` makes of each element: the type `f` says it
+    /// returns (`fn(r: Row) -> Int { ... }`), or, without one, what its body
+    /// gives, where the body's form says (see [`Gen::body_type`]).
+    fn map_item(&self, list: &Expr, f: &Expr) -> Option<String> {
+        match &plain(f).kind {
+            ExprKind::Lambda { ret: Some(t), .. } => type_text(t),
+            ExprKind::Lambda {
+                params,
+                body,
+                ret: None,
+                ..
+            } if params.len() == 1 => {
+                let (name, ty, _) = &params[0];
+                let ty = match ty {
+                    Some(t) => type_text(t)?,
+                    None => self.item_type(list)?,
+                };
+                self.body_type(body, &[(name.clone(), ty)])
+            }
+            _ => None,
+        }
+    }
+
     /// `list.map(f)` of a followed list: the list, `f` as a hole, and what
-    /// it makes, which `f` must say (`fn(r: Row) -> Int { ... }`).
+    /// it makes (see [`Gen::map_item`]).
     fn follow_map(
         &mut self,
         list: &Expr,
@@ -2617,13 +2672,37 @@ impl Gen {
         plan: &mut IncPlan,
         items: &mut Vec<(String, String)>,
     ) -> Result<(Src, usize, String), String> {
-        let ExprKind::Lambda { ret: Some(ret), .. } = &plain(f).kind else {
-            return Err("a map whose function does not say what it makes".into());
-        };
-        let item = type_text(ret).ok_or("a map to a type of an unknown shape")?;
+        let item = self
+            .map_item(list, f)
+            .ok_or("a map whose function does not say what it makes (write its return type)")?;
         let (src, _) = self.follow(list, plan, items)?;
-        let f = self.follow_pred(f, plan);
+        // The function goes into the derived code alone, where nothing else
+        // says its types: they are written on it.
+        let mut typed = plain(f).clone();
+        if let ExprKind::Lambda { params, ret, .. } = &mut typed.kind {
+            if let [(_, ty @ None, _)] = params.as_mut_slice() {
+                *ty = self.item_type(list).as_deref().and_then(type_expr);
+            }
+            if ret.is_none() {
+                *ret = type_expr(&item);
+            }
+        }
+        let f = self.follow_pred(&typed, plan);
         Ok((src, f, item))
+    }
+
+    /// `list.map(f)` with `f` the function of hole `f`, as
+    /// [`Gen::follow_map`] wrote its types on it: what a let that is worked
+    /// out whole where it is read is worked out as.
+    fn typed_map(&self, list: &Expr, f: usize, span: Span) -> Expr {
+        Expr {
+            kind: ExprKind::Method(
+                Box::new(list.clone()),
+                "map".into(),
+                vec![self.holes[f].clone()],
+            ),
+            span,
+        }
     }
 
     /// A predicate of a followed list, as a hole; a message that changes
@@ -2643,16 +2722,60 @@ impl Gen {
                 Some("Bool".into())
             }
             ExprKind::Method(_, m, _) if m == "sum_by" => Some("Array[Int]".into()),
-            ExprKind::Method(_, m, a) if m == "map" && a.len() == 1 => match &plain(&a[0]).kind {
-                ExprKind::Lambda { ret: Some(t), .. } => Some(format!("Array[{}]", type_text(t)?)),
-                _ => None,
-            },
+            ExprKind::Method(recv, m, a) if m == "map" && a.len() == 1 => {
+                Some(format!("Array[{}]", self.map_item(recv, &a[0])?))
+            }
             ExprKind::Method(recv, m, _)
                 if ["filter", "sort_by", "sort", "take", "window", "reverse"]
                     .contains(&m.as_str()) =>
             {
                 Some(format!("Array[{}]", self.item_type(recv)?))
             }
+            _ => None,
+        }
+    }
+
+    /// The type of `e`, where its form says: a literal, text, a comparison,
+    /// arithmetic, a struct, a field of one, a tuple, or `len()`. `names`
+    /// are the names in scope with their types.
+    fn body_type(&self, e: &Expr, names: &[(String, String)]) -> Option<String> {
+        match &plain(e).kind {
+            ExprKind::Int(_) => Some("Int".into()),
+            ExprKind::Float(_) => Some("Float".into()),
+            ExprKind::Bool(_) => Some("Bool".into()),
+            ExprKind::Str(_) | ExprKind::Template(_) => Some("String".into()),
+            ExprKind::Var(v) => names
+                .iter()
+                .rev()
+                .find(|(n, _)| n == v)
+                .map(|(_, t)| t.clone()),
+            ExprKind::Unary(UnOp::Not, _) => Some("Bool".into()),
+            ExprKind::Unary(UnOp::Neg, x) => self.body_type(x, names),
+            ExprKind::Binary(op, l, r) => match op {
+                BinOp::Eq
+                | BinOp::Ne
+                | BinOp::Lt
+                | BinOp::Le
+                | BinOp::Gt
+                | BinOp::Ge
+                | BinOp::And
+                | BinOp::Or => Some("Bool".into()),
+                _ => self
+                    .body_type(l, names)
+                    .or_else(|| self.body_type(r, names)),
+            },
+            ExprKind::StructLit(name, _) if !name.contains('/') => Some(name.clone()),
+            ExprKind::Field(of, f) => {
+                let of = self.body_type(of, names)?;
+                let (_, fields) = self.struct_fields.iter().find(|(n, _)| *n == of)?;
+                fields.iter().find(|(n, _)| n == f).map(|(_, t)| t.clone())
+            }
+            ExprKind::Ctor(t, xs) if t.starts_with("Tuple") => {
+                let parts: Option<Vec<String>> =
+                    xs.iter().map(|x| self.body_type(x, names)).collect();
+                Some(format!("({})", parts?.join(", ")))
+            }
+            ExprKind::Method(_, m, a) if m == "len" && a.is_empty() => Some("Int".into()),
             _ => None,
         }
     }
@@ -3680,18 +3803,40 @@ fn derive(
             .collect(),
         holes: Vec::new(),
         sites: 0,
-        eq_types: items
+        struct_fields: items
             .iter()
             .filter_map(|i| match i {
+                Item::Struct(s) if s.generics.is_empty() => Some((
+                    s.name.clone(),
+                    s.fields
+                        .iter()
+                        .filter_map(|f| Some((f.name.clone(), type_text(&f.ty)?)))
+                        .collect(),
+                )),
+                _ => None,
+            })
+            .collect(),
+        // The types that compare: the built-in ones, and the program's
+        // structs and enums that derive `Eq`.
+        eq_types: ["Int", "Float", "Bool", "Char", "String"]
+            .into_iter()
+            .map(String::from)
+            .chain(items.iter().filter_map(|i| match i {
                 Item::Struct(s)
                     if s.generics.is_empty() && s.derives.iter().any(|(d, _)| d == "Eq") =>
                 {
                     Some(s.name.clone())
                 }
+                Item::Enum(e)
+                    if e.generics.is_empty() && e.derives.iter().any(|(d, _)| d == "Eq") =>
+                {
+                    Some(e.name.clone())
+                }
                 _ => None,
-            })
+            }))
             .collect(),
         lets: Vec::new(),
+        let_written: Vec::new(),
         let_items: Vec::new(),
         let_types: None,
         env_slots: None,
@@ -3761,6 +3906,7 @@ fn derive(
                 let reads = g.reads(value, &[]);
                 g.holes.push(value.clone());
                 g.lets.push((name.clone(), g.holes.len() - 1, reads));
+                g.let_written.push(ty.as_ref().and_then(type_text));
             }
             plain(view_tail.as_ref().expect("the tail"))
         }
@@ -3843,7 +3989,9 @@ fn derive(
         holes: Vec::new(),
         sites: 0,
         eq_types: Vec::new(),
+        struct_fields: Vec::new(),
         lets: Vec::new(),
+        let_written: Vec::new(),
         let_items: Vec::new(),
         let_types: None,
         env_slots: None,

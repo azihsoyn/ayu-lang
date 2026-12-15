@@ -70,6 +70,7 @@ cargo run --release -p ayu-bench -- --json      # for tools
 cargo run --release -p ayu-bench -- --trace     # built with trace points, as `ayu build` does
 cargo run --release -p ayu-bench -- --compare DIR  # against modules saved with --save DIR (below)
 cargo test -p ayu-bench                         # the programs agree with their Rust versions
+bench/data/fetch.sh                             # the JSON files of the json_value benchmarks (below)
 ```
 
 ## What is measured
@@ -128,6 +129,36 @@ slower.
 | `sha256` | `std/hash`'s SHA-256, written in Ayu, of a megabyte four times (the buffer is built first, a byte at a time) | bit operations on 32-bit words kept in the 64-bit `Int`, against the same rounds on `u32` in Rust with no instructions of the processor's own for SHA: each sum wraps and is masked back to 32 bits, a rotation is two shifts of the word doubled into both halves, and each word of the input is four reads of `Bytes` |
 | `json_read` | `std/json` reading 10,000 orders (about 730 KB, the shape of [frontend/](frontend)'s orders page) into a struct that derives `Json`, 10 times | against `serde_json` into a struct that derives `Deserialize`; `other/` has it in Go (`encoding/json`) and JavaScript (`JSON.parse` on Node), which makes plain objects of the text |
 | `json_write` | the same orders written with `json.write`, 10 times | against `serde_json::to_string`, `json.Marshal` and `JSON.stringify` |
+| `json_twitter`, `json_citm`, `json_canada`, `json_github` | [json_value.ayu](programs/json_value.ayu): one of the JSON files below read with `json.parse` into a `json.Value` (a tree of any JSON), 20 MB's worth of times over, each tree counted: one for each value, and the bytes of each string and key | against `serde_json::Value`, `encoding/json` into `any`, and `JSON.parse`. These are the files other JSON libraries are measured with, and unlike the orders, they nest, mix numbers with fractions, and hold text that is not ASCII |
+
+### JSON files
+
+The `json_value` benchmarks read the files that [nativejson-benchmark](https://github.com/miloyip/nativejson-benchmark),
+[serde-rs/json-benchmark](https://github.com/serde-rs/json-benchmark) and
+[simdjson](https://github.com/simdjson/simdjson) measure their parsers with. They are not in
+this repository, since their text is other people's: [data/fetch.sh](data/fetch.sh) fetches
+each from a pinned commit and checks its SHA-256, and the runner leaves out a benchmark
+whose file is not there (unless it is named).
+
+| file | size | from | what it is |
+| --- | ---: | --- | --- |
+| `twitter.json` | 617 KB | nativejson-benchmark (MIT) | tweets found searching for "一", with their users: nesting, many keys, text in Chinese and Japanese, `\u` escapes |
+| `citm_catalog.json` | 1.7 MB | nativejson-benchmark, from [json-parsers-benchmark](https://github.com/RichardHightower/json-parsers-benchmark) | a catalogue of events and seats, indented: objects keyed by numbers, many integers |
+| `canada.json` | 2.2 MB | nativejson-benchmark, from [json_benchmark](https://github.com/mloskot/json_benchmark) | Canada's border in GeoJSON: almost all numbers with fractions |
+| `github_events.json` | 64 KB | [simdjson-data](https://github.com/simdjson/simdjson-data) | events of GitHub's public API: URLs, dates, `null`s and booleans |
+
+On the arm64 laptop, `compare.py --runs 9`, with other work on the machine (load about 7,
+so take each number as within a tenth):
+
+| benchmark | ayu | rust (`serde_json`) | go (`encoding/json`) | node (`JSON.parse`) |
+| --- | ---: | ---: | ---: | ---: |
+| `json_twitter` | 71.5 ms | 30.8 ms | 112.7 ms | 33.4 ms |
+| `json_citm` | 56.6 ms | 28.0 ms | 105.7 ms | 23.4 ms |
+| `json_canada` | 198.0 ms | 37.2 ms | 137.4 ms | 47.0 ms |
+| `json_github` | 52.0 ms | 26.5 ms | 92.3 ms | 28.4 ms |
+
+Ayu is about 2x Rust and V8 on the text-heavy files, and 5x on `canada.json`: reading a
+number with a fraction is the slow part of `std/json` today.
 
 Trace points cost even when they are off (`fib` takes 180 ms with them), so `ayu run`
 leaves them out unless it traces; `ayu build` keeps them, and `--trace` measures that.

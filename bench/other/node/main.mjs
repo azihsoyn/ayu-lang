@@ -1,8 +1,12 @@
 // The json benchmarks in JavaScript, with JSON.parse and JSON.stringify: the
 // same orders and results as ../../programs/json_read.ayu and
-// json_write.ayu. Prints `name result ms` for each, the median of the runs.
+// json_write.ayu, and the files of ../../data read and counted as
+// ../../programs/json_value.ayu does (a file not fetched is left out).
+// Prints `name result ms` for each, the median of the runs.
 //
 //	node main.mjs [--runs N] [name...]
+import { readFileSync } from "node:fs";
+
 const words = ["pretty", "large", "big", "small", "tall", "short", "long", "handsome", "plain", "quaint", "clean", "elegant", "easy", "angry", "crazy", "helpful", "mushy", "odd", "unsightly", "adorable", "table", "chair", "house", "desk", "car", "pony", "cookie", "burger", "pizza", "mouse"];
 
 function orders(n) {
@@ -36,7 +40,39 @@ function json_write() {
   return total;
 }
 
+function count(v) {
+  if (typeof v === "string") return 1 + Buffer.byteLength(v, "utf8");
+  if (Array.isArray(v)) {
+    let n = 1;
+    for (const x of v) n += count(x);
+    return n;
+  }
+  if (v !== null && typeof v === "object") {
+    let n = 1;
+    for (const k in v) n += Buffer.byteLength(k, "utf8") + count(v[k]);
+    return n;
+  }
+  return 1;
+}
+
+function json_value(text) {
+  const rounds = Math.floor(20000000 / Buffer.byteLength(text, "utf8")) + 1;
+  let total = 0;
+  for (let r = 0; r < rounds; r++) total += count(JSON.parse(text));
+  return total;
+}
+
 const benches = { json_read, json_write };
+const files = { json_twitter: "twitter.json", json_citm: "citm_catalog.json", json_canada: "canada.json", json_github: "github_events.json" };
+for (const [name, file] of Object.entries(files)) {
+  let text;
+  try {
+    text = readFileSync(new URL(`../../data/${file}`, import.meta.url), "utf8");
+  } catch {
+    continue;
+  }
+  benches[name] = () => json_value(text);
+}
 let runs = 5;
 const only = [];
 const args = process.argv.slice(2);

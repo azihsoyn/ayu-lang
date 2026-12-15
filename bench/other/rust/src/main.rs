@@ -20,6 +20,8 @@ const BENCHES: &[(&str, fn() -> i64)] = &[
     ("strings", native::strings),
     ("words", native::words),
     ("results", native::results),
+    ("json_read", native::json_read),
+    ("json_write", native::json_write),
 ];
 
 fn main() {

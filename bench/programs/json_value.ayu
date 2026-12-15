@@ -1,0 +1,43 @@
+// Reading a JSON file into `json.Value` (a tree of any JSON), as
+// nativejson-benchmark's "Parse" does: twitter.json, citm_catalog.json,
+// canada.json and github_events.json (bench/data/fetch.sh fetches them; see
+// bench/README.md). Read 20 MB's worth of times over, and each time the
+// tree counted: one for each value, and the bytes of each string and key.
+import "std/json"
+
+// The runner puts the file's text here.
+fn input() -> String = ""
+
+fn count(v: json.Value) -> Int = match v {
+  json.String(s) => 1 + s.len(),
+  json.Array(xs) => {
+    var n = 1
+    for x in xs {
+      n = n + count(x)
+    }
+    n
+  }
+  json.Object(fields) => {
+    var n = 1
+    for f in fields {
+      n = n + f.0.len() + count(f.1)
+    }
+    n
+  }
+  _ => 1,
+}
+
+pub fn main() -> Int {
+  let text = input()
+  let rounds = if text.len() > 0 { 20000000 / text.len() + 1 } else { 1 }
+  var total = 0
+  var round = 0
+  while round < rounds {
+    match json.parse(text) {
+      Ok(v) => total = total + count(v)
+      Err(_) => total = total - 1
+    }
+    round = round + 1
+  }
+  total
+}

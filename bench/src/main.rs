@@ -29,7 +29,15 @@ use ayu::runtime::{RunOptions, Runner};
 struct Bench {
     name: &'static str,
     source: &'static str,
-    native: fn() -> i64,
+    native: Native,
+    /// A file of `data/` the program reads (`fetch.sh` fetches it).
+    file: Option<&'static str>,
+}
+
+enum Native {
+    Plain(fn() -> i64),
+    /// Given the text of the benchmark's file.
+    File(fn(&str) -> i64),
 }
 
 macro_rules! bench {
@@ -37,7 +45,20 @@ macro_rules! bench {
         Bench {
             name: stringify!($name),
             source: include_str!(concat!("../programs/", stringify!($name), ".ayu")),
-            native: native::$name,
+            native: Native::Plain(native::$name),
+            file: None,
+        }
+    };
+}
+
+/// `json_value.ayu` over one of the files `data/fetch.sh` fetches.
+macro_rules! json_file {
+    ($name:literal, $file:literal) => {
+        Bench {
+            name: $name,
+            source: include_str!("../programs/json_value.ayu"),
+            native: Native::File(native::json_value),
+            file: Some($file),
         }
     };
 }
@@ -59,7 +80,72 @@ const BENCHES: &[Bench] = &[
     bench!(json_write),
     bench!(topk),
     bench!(routes),
+    json_file!("json_twitter", "twitter.json"),
+    json_file!("json_citm", "citm_catalog.json"),
+    json_file!("json_canada", "canada.json"),
+    json_file!("json_github", "github_events.json"),
 ];
+
+/// The line of a program that reads a file which the runner fills in.
+const INPUT: &str = "fn input() -> String = \"\"";
+
+/// The path of a benchmark's file, and whether it has been fetched.
+fn data_file(b: &Bench) -> Option<(std::path::PathBuf, bool)> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("data")
+        .join(b.file?);
+    let there = path.is_file();
+    Some((path, there))
+}
+
+/// The program `b` runs, and the text of its file (empty without one): the
+/// text goes into the program as the string `input()` returns.
+fn load(b: &Bench) -> Result<(String, String), String> {
+    let Some((path, there)) = data_file(b) else {
+        return Ok((b.source.to_string(), String::new()));
+    };
+    if !there {
+        return Err(format!(
+            "{}: {} is not there; bench/data/fetch.sh fetches it",
+            b.name,
+            path.display()
+        ));
+    }
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if !b.source.contains(INPUT) {
+        return Err(format!("{}: the program has no `{INPUT}`", b.name));
+    }
+    let source = b.source.replacen(
+        INPUT,
+        &format!("fn input() -> String = \"{}\"", literal(&text)),
+        1,
+    );
+    Ok((source, text))
+}
+
+/// `text` as the inside of an Ayu string literal (SPEC §3).
+fn literal(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + text.len() / 8);
+    for c in text.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '$' => out.push_str("\\$"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{{{:x}}}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Whether `b` runs here: a benchmark of a file not fetched is left out
+/// unless it was named.
+fn runs_here(b: &Bench, named: bool) -> bool {
+    named || data_file(b).is_none_or(|(_, there)| there)
+}
 
 struct Measured {
     name: &'static str,
@@ -73,8 +159,9 @@ struct Measured {
 /// Compiles and runs `b`, `runs` times each way. Fails if the Ayu program
 /// and the Rust version disagree.
 fn measure(b: &Bench, runs: usize, trace: bool) -> Result<Measured, String> {
+    let (source, text) = load(b)?;
     let start = Instant::now();
-    let typed = ayu::check(b.source).map_err(|e| format!("{}: {e}", b.name))?;
+    let typed = ayu::check(&source).map_err(|e| format!("{}: {e}", b.name))?;
     let wasm = ayu::generate_with(
         &typed,
         ayu::codegen::Options {
@@ -96,7 +183,12 @@ fn measure(b: &Bench, runs: usize, trace: bool) -> Result<Measured, String> {
         result = value;
     });
     let mut expected = 0;
-    let native = median(runs, || expected = (b.native)());
+    let native = median(runs, || {
+        expected = match b.native {
+            Native::Plain(f) => f(),
+            Native::File(f) => f(&text),
+        }
+    });
     let result = result.ok_or_else(|| format!("{}: main returned nothing", b.name))?;
     if result != expected {
         return Err(format!(
@@ -116,7 +208,8 @@ fn measure(b: &Bench, runs: usize, trace: bool) -> Result<Measured, String> {
 
 /// Builds `b` as `measure` does.
 fn build(b: &Bench, trace: bool) -> Result<Vec<u8>, String> {
-    let typed = ayu::check(b.source).map_err(|e| format!("{}: {e}", b.name))?;
+    let (source, _) = load(b)?;
+    let typed = ayu::check(&source).map_err(|e| format!("{}: {e}", b.name))?;
     Ok(ayu::generate_with(
         &typed,
         ayu::codegen::Options {
@@ -190,7 +283,7 @@ fn compare(b: &Bench, dir: &std::path::Path, runs: usize, trace: bool) -> Result
 fn print_compared(c: &Compared, first: bool) {
     if first {
         println!(
-            "{:<10} {:>10} {:>10} {:>8}   {:>8} {:>8}",
+            "{:<12} {:>10} {:>10} {:>8}   {:>8} {:>8}",
             "benchmark", "before", "after", "change", "bytes", "change"
         );
     }
@@ -203,7 +296,7 @@ fn print_compared(c: &Compared, first: bool) {
         ""
     };
     println!(
-        "{:<10} {:>7.1} ms {:>7.1} ms {:>+7.1}%   {:>8} {:>+8}{}",
+        "{:<12} {:>7.1} ms {:>7.1} ms {:>+7.1}%   {:>8} {:>+8}{}",
         c.name,
         ms(c.before.0),
         ms(c.after.0),
@@ -268,7 +361,19 @@ fn main() {
         BENCHES
             .iter()
             .filter(|b| only.is_empty() || only.iter().any(|n| n == b.name))
+            .filter(|b| runs_here(b, !only.is_empty()))
     };
+    let missing: Vec<&str> = BENCHES
+        .iter()
+        .filter(|b| only.is_empty() && !runs_here(b, false))
+        .map(|b| b.name)
+        .collect();
+    if !missing.is_empty() {
+        eprintln!(
+            "note: {} left out: their files are not fetched (bench/data/fetch.sh)",
+            missing.join(", ")
+        );
+    }
     let fail = |e: String| -> ! {
         eprintln!("error: {e}");
         std::process::exit(1);
@@ -293,10 +398,7 @@ fn main() {
         return;
     }
     let mut results = Vec::new();
-    for b in BENCHES {
-        if !only.is_empty() && !only.iter().any(|n| n == b.name) {
-            continue;
-        }
+    for b in chosen() {
         match measure(b, runs, trace) {
             Ok(m) => {
                 if !json {
@@ -335,12 +437,12 @@ fn main() {
 fn print_row(m: &Measured, first: bool) {
     if first {
         println!(
-            "{:<10} {:>10} {:>10} {:>10} {:>10}  ayu next to rust",
+            "{:<12} {:>10} {:>10} {:>10} {:>10}  ayu next to rust",
             "benchmark", "compile", "wasmtime", "ayu run", "rust"
         );
     }
     println!(
-        "{:<10} {:>7.1} ms {:>7.1} ms {:>7.1} ms {:>7.1} ms  {}",
+        "{:<12} {:>7.1} ms {:>7.1} ms {:>7.1} ms {:>7.1} ms  {}",
         m.name,
         ms(m.compile),
         ms(m.jit),
@@ -374,7 +476,8 @@ mod tests {
     /// Every program compiles, runs, and agrees with its Rust version.
     #[test]
     fn programs_agree_with_rust() {
-        for b in super::BENCHES {
+        // (A benchmark of a file is checked where the file is fetched.)
+        for b in super::BENCHES.iter().filter(|b| super::runs_here(b, false)) {
             super::measure(b, 1, true).unwrap();
         }
     }

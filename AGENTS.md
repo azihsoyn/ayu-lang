@@ -81,6 +81,69 @@ CI runs these three, with warnings as errors.
   with `Locals` (`let ([text, from], mut l) = Locals::params(); let len = l.i32();`), never
   by number, so adding a parameter or a local cannot shift the others.
 
+## Direction and standing decisions
+
+These are the maintainer's decisions. They are not repeated in SPEC.md, or are
+easy to miss there. Follow them without asking again. A change that goes against
+one is a question for the maintainer, not a judgement call.
+
+- **Two aims, research first.** SPEC §1's aims are knowing what a program will do before
+  it runs, and speed in the class of Go and Rust. Performance is never traded away "as a
+  means". Ayu is a research language, a proving ground in the way Cyclone was for Rust's
+  ownership, so an original experiment comes before ecosystem breadth. New language
+  features are proposed to the maintainer first. Unattended work (overnight, while the
+  maintainer is away) is performance, infrastructure and robustness, not new features.
+- **Proofs.** Everyday verification stays in Ayu: contracts, checked by Z3 without help.
+  What Z3 cannot prove is to be exported to Lean (pure functions and contracts become Lean
+  definitions and theorems). Ayu does not grow tactics or dependent types of its own.
+- **Concurrency runtime.** The compiler emits plain wasi-threads: an imported shared memory,
+  atomics, `wasi.thread-spawn` and an exported `wasi_thread_start`. M:N scheduling belongs
+  to the host ([greent](https://github.com/azihsoyn/greent-wasmtime)), so there are no
+  scheduler imports or async transforms in the compiler, and no Wasm GC, since its
+  references cannot be shared across threads.
+- **Logging (SPEC §6.1).** `log_*` can be called anywhere. A log line is emitted only
+  inside a call from a function that says `Log`, and `Log[Level]` sets a threshold. A
+  nested scope only narrows what is emitted.
+- **Tracing controls.** Turning OpenTelemetry on or off, or changing its sampling, at
+  run time is an explicit std API that the program calls. The runtime never adds it to
+  the admin port or any other endpoint on its own: that would be a security hole.
+- **Docs come from code.** The facts about a public item live in its `///` comment, and
+  the generated pages are committed (see above). Prose in SPEC.md keeps only what has no
+  code to sit on: rationale, what was decided against, plans and open questions.
+- **Spec audit.** A weekly scheduled agent audits SPEC.md against the code. It opens
+  one issue per finding, labelled `spec-audit` and a severity. Contradictions in the
+  design matter most. Fix a finding in its own pull request, and close the issue when it
+  merges.
+
+## Keeping the work moving
+
+How the work is split between agents, and the limits of a shared machine, are under
+"Working alongside other agents" and "Keeping the machine usable" below. This adds what
+keeps it moving without the maintainer:
+
+- **Merge your own pull request, squashed,** when CI is green and nothing in it needs the
+  maintainer's judgement. Then go on to the next piece of work without waiting to be
+  told. Merge with `gh pr merge --squash --match-head-commit <sha>`, after the checks
+  of "Before a pull request is merged" below. Besides the prelude and `src/std`, the
+  same goes for any file you also changed, or code that yours calls: if `main` changed
+  it since CI ran, bring `main` in (`gh pr update-branch`) and wait for CI again.
+- **Announce heavy runs** (Z3 over many packages, the whole test suite, a benchmark) to
+  the other agents on the machine, and say when they are done. While one of them is
+  timing a benchmark, hold your builds: its numbers must not carry your load.
+- **Run the Ayu-level steps of CI locally too**, not only `cargo test`. These are the
+  examples' tests, `ayu test selfhost/*/`, `ayu test x/*/main.ayu`, and `ayu run` /
+  `ayu test` on `tour/*.ayu` (see `.github/workflows/ci.yml`). `tests/e2e_db.rs` needs
+  Postgres and runs only in CI.
+- **A standard package's tests** run one file at a time
+  (`ayu test src/std/<name>/<name>.ayu`, as `tests/std_tests.rs` does). Given the
+  directory, `ayu test` treats it as a program, and names such as `read` clash with
+  the builtins.
+- **Clean up after yourself.** Remove build directories you no longer need, since the
+  disk fills up. Never wait on `pgrep -f <pattern>` in a loop: the pattern matches the
+  waiting command itself.
+- **Talking to the maintainer.** The repository is written in English. The maintainer
+  reads replies, reports and questions best in Japanese.
+
 ## Before a pull request is merged
 
 Several agents work on this repository at once, and `main` moves while a branch is open.

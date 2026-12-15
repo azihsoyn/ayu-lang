@@ -161,7 +161,10 @@ struct Measured {
 fn measure(b: &Bench, runs: usize, trace: bool) -> Result<Measured, String> {
     let (source, text) = load(b)?;
     let start = Instant::now();
-    let typed = ayu::check(&source).map_err(|e| format!("{}: {e}", b.name))?;
+    // As `ayu build` and `ayu run` compile it: without the checks of the
+    // standard packages that their proofs leave out.
+    let typed =
+        ayu::check_to_compile(&source, ayu::Mode::Build).map_err(|e| format!("{}: {e}", b.name))?;
     let wasm = ayu::generate_with(
         &typed,
         ayu::codegen::Options {
@@ -209,7 +212,10 @@ fn measure(b: &Bench, runs: usize, trace: bool) -> Result<Measured, String> {
 /// Builds `b` as `measure` does.
 fn build(b: &Bench, trace: bool) -> Result<Vec<u8>, String> {
     let (source, _) = load(b)?;
-    let typed = ayu::check(&source).map_err(|e| format!("{}: {e}", b.name))?;
+    // As `ayu build` and `ayu run` compile it: without the checks of the
+    // standard packages that their proofs leave out.
+    let typed =
+        ayu::check_to_compile(&source, ayu::Mode::Build).map_err(|e| format!("{}: {e}", b.name))?;
     Ok(ayu::generate_with(
         &typed,
         ayu::codegen::Options {

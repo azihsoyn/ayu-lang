@@ -4336,7 +4336,7 @@ fn children(e: &Expr) -> Vec<&Expr> {
     use ExprKind as K;
     match &e.kind {
         K::Int(_) | K::Float(_) | K::Char(_) | K::Bool(_) | K::Unit | K::Var(_) => vec![],
-        K::Break | K::Continue | K::Hole(_) | K::Str(_) => vec![],
+        K::Break | K::Continue | K::Hole(_) | K::CaseValue(_) | K::Str(_) => vec![],
         K::Ctor(_, xs) | K::List(xs) | K::Call(_, xs) | K::Spawn(_, xs) | K::Template(xs) => {
             xs.iter().collect()
         }
@@ -4376,7 +4376,9 @@ fn children(e: &Expr) -> Vec<&Expr> {
             v.extend(block_exprs(b));
             v
         }
-        K::Return(x) | K::RunCase(x) => x.as_deref().into_iter().collect(),
+        K::Return(x) | K::RunCase(x) | K::CaseRun { value: x, .. } => {
+            x.as_deref().into_iter().collect()
+        }
         K::Select {
             arms,
             default,
@@ -4403,7 +4405,7 @@ fn children_mut(e: &mut Expr) -> Vec<&mut Expr> {
     use ExprKind as K;
     match &mut e.kind {
         K::Int(_) | K::Float(_) | K::Char(_) | K::Bool(_) | K::Unit | K::Var(_) => vec![],
-        K::Break | K::Continue | K::Hole(_) | K::Str(_) => vec![],
+        K::Break | K::Continue | K::Hole(_) | K::CaseValue(_) | K::Str(_) => vec![],
         K::Ctor(_, xs) | K::List(xs) | K::Call(_, xs) | K::Spawn(_, xs) | K::Template(xs) => {
             xs.iter_mut().collect()
         }
@@ -4443,7 +4445,9 @@ fn children_mut(e: &mut Expr) -> Vec<&mut Expr> {
             v.extend(block_exprs_mut(b));
             v
         }
-        K::Return(x) | K::RunCase(x) => x.as_deref_mut().into_iter().collect(),
+        K::Return(x) | K::RunCase(x) | K::CaseRun { value: x, .. } => {
+            x.as_deref_mut().into_iter().collect()
+        }
         K::Select {
             arms,
             default,

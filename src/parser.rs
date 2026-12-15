@@ -122,6 +122,7 @@ fn height(e: &Expr) -> usize {
         | ExprKind::Unit
         | ExprKind::Var(_)
         | ExprKind::Hole(_)
+        | ExprKind::CaseValue(_)
         | ExprKind::Break
         | ExprKind::Continue
         | ExprKind::Str(_) => 0,
@@ -151,7 +152,9 @@ fn height(e: &Expr) -> usize {
             .max(all(contracts.iter().map(|k| &k.expr)))
             .max(block(body)),
         ExprKind::For(_, iter, body) => height(iter).max(block(body)),
-        ExprKind::Return(v) | ExprKind::RunCase(v) => all(v.as_deref()),
+        ExprKind::Return(v) | ExprKind::RunCase(v) | ExprKind::CaseRun { value: v, .. } => {
+            all(v.as_deref())
+        }
         ExprKind::Select {
             arms,
             default,
@@ -349,6 +352,7 @@ fn invariant_fn(s: &StructDecl) -> Option<Item> {
         contracts,
         test: None,
         cases: Vec::new(),
+        case_of: None,
         prelude: false,
         attrs: Vec::new(),
         package: String::new(),
@@ -1568,6 +1572,7 @@ impl Parser<'_> {
             contracts: Vec::new(),
             test: Some(name),
             cases,
+            case_of: None,
             body: Expr {
                 span: block.span,
                 kind: ExprKind::Block(block),
@@ -2324,6 +2329,7 @@ impl Parser<'_> {
             contracts,
             test: None,
             cases: Vec::new(),
+            case_of: None,
             body,
             span,
         })

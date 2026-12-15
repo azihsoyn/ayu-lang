@@ -1423,3 +1423,19 @@ fn a_build_says_which_messages_the_lets_follow() {
     let line = "view's lets `hits` (filter, kept as its count), `sums`'s `count` (sum_by), `sums`'s `sum` (sum_by), `best` (sort_by, take) follow `rows` by its changes";
     assert!(r.contains(line), "{line}\nnot in\n{r}");
 }
+
+#[test]
+fn the_pages_bench_turns_pages_without_sorting_again() {
+    // The page bench/frontend's `pages` measures: a page turn takes the
+    // window from the sorted list, and a ship follows the list.
+    let r = report("pages", include_str!("../bench/frontend/pages/pages.ayu"));
+    for line in [
+        "`latest` (sort_by, window)",
+        "Next: changes `offset`, which a window reads",
+        "Prev: changes `offset`, which a window reads",
+        "Ship: `orders` followed by set(i) (O(change))",
+    ] {
+        assert!(r.contains(line), "{line}\nnot in\n{r}");
+    }
+    assert!(!r.contains("worked out whole, O(n)"), "{r}");
+}

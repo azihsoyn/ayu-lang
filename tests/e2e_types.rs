@@ -2322,3 +2322,37 @@ pub fn main() with Stdio {
     assert_eq!(out[5], "{}");
     assert_eq!(out[8], "null");
 }
+
+// std/json writes an Int's digits and a short text into its bytes itself,
+// and copies a long text that needs no escape whole: each way gives what
+// the text says, the ends of Int and every escape included.
+#[test]
+fn json_writes_numbers_and_text_each_way() {
+    let src = r##"
+import "std/json"
+
+struct T derives Json {
+  a: Int
+  s: String
+}
+
+pub fn main() with Stdio {
+  let long = "a text longer than thirty-two bytes, with no escape in it"
+  print(json.write([
+    T { a: 0, s: "" },
+    T { a: -9223372036854775807 - 1, s: "q\"\\\n\r\t\u{1}\u{1f}é" },
+    T { a: 9223372036854775807, s: long },
+    T { a: -10, s: "${long} \"and\" one" },
+    T { a: 1000000, s: "x" },
+  ]))
+  print(json.write(json.Int(-7)))
+}
+"##;
+    assert_eq!(
+        lines(src),
+        vec![
+            r#"[{"a":0,"s":""},{"a":-9223372036854775808,"s":"q\"\\\n\r\t\u0001\u001fé"},{"a":9223372036854775807,"s":"a text longer than thirty-two bytes, with no escape in it"},{"a":-10,"s":"a text longer than thirty-two bytes, with no escape in it \"and\" one"},{"a":1000000,"s":"x"}]"#,
+            "-7",
+        ]
+    );
+}

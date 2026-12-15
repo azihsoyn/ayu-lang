@@ -2946,74 +2946,153 @@ pub fn pos_make[T, e](list: Array[T], keep: fn(T) -> Bool with e) -> (Array[T], 
   (out, flags_of(on))
 }
 
+// What a change to the list does to a filter of it: with the flags after
+// it, the operations in order, three numbers each (0 to set place `p` of
+// the filter, 1 to put an element in at `p`, 2 to take the one at `p` out;
+// `p`; the element's place in the list), and whether they only set. None
+// when it must be worked out whole.
+fn pos_ops[T, e](flags: Flags, new: Array[T], changed: Bool, hints: Array[Array[Int]], at: Int, keep: fn(T) -> Bool with e) -> Option[(Flags, Array[Int], Bool)] with e {
+  if !changed {
+    return Some((flags, [], true))
+  }
+  let h = hints.get(at).unwrap_or([3])
+  let code = h.get(0).unwrap_or(3)
+  if code == 0 && flags.on.len() == new.len() {
+    Some((flags, [], true))
+  } else if code == 1 && h.len() - 1 <= new.len() / 4 + 64 && flags.on.len() == new.len() {
+    let set = set_places(h, new.len())
+    if set.len() == 0 && h.len() > 1 {
+      return None
+    }
+    var f = flags
+    var ops: Array[Int] = []
+    var only_sets = true
+    for i in set {
+      let (a, b) = (f.on.at(i), keep(new.at(i)))
+      let p = flags_before(f, i)
+      if a && b {
+        ops = ops.push(0).push(p).push(i)
+      } else if b {
+        ops = ops.push(1).push(p).push(i)
+        only_sets = false
+      } else if a {
+        ops = ops.push(2).push(p).push(i)
+        only_sets = false
+      }
+      f = flags_set(f, i, b)
+    }
+    Some((f, ops, only_sets))
+  } else if code == 2 && new.len() > 0 && flags.on.len() == new.len() - 1 {
+    let i = new.len() - 1
+    let b = keep(new.at(i))
+    let p = flags_before(flags, i)
+    let f = flags_push(flags, b)
+    if b {
+      Some((f, [1, p, i], false))
+    } else {
+      Some((f, [], true))
+    }
+  } else {
+    None
+  }
+}
+
+// What the operations did to the filter, by place, as `pos_step` says.
+fn pos_hint(ops: Array[Int], only_sets: Bool) -> Array[Int] {
+  if ops.len() == 0 {
+    return [0]
+  }
+  var out: Array[Int] = if only_sets { [1] } else { [5] }
+  var k = 0
+  while k + 1 < ops.len() {
+    if !only_sets {
+      out = out.push(ops.at(k))
+    }
+    out = out.push(ops.at(k + 1))
+    k = k + 3
+  }
+  out
+}
+
 /// The filtered list after what `update` said it did to the list (the hint
 /// `at`), and what that did to the filtered list, by place: `[0]` nothing,
 /// `[1, p, ...]` set places `p` ..., `[5, op, p, op, p, ...]` in order,
 /// each op 0 to set place `p`, 1 to put an element in at `p`, 2 to take
 /// the one at `p` out. None when it must be worked out whole.
 pub fn pos_step[T, e](kept: Array[T], flags: Flags, new: Array[T], changed: Bool, hints: Array[Array[Int]], at: Int, keep: fn(T) -> Bool with e) -> Option[(Array[T], Flags, Array[Int])] with e {
-  if !changed {
-    return Some((kept, flags, [0]))
+  match pos_ops(flags, new, changed, hints, at, keep) {
+    Some((f, ops, only_sets)) => {
+      var list = kept
+      var k = 0
+      while k + 2 < ops.len() {
+        let (op, p, x) = (ops.at(k), ops.at(k + 1), new.at(ops.at(k + 2)))
+        list = if op == 0 { list.set(p, x) } else if op == 1 { insert_at(list, p, x) } else { remove_at(list, p) }
+        k = k + 3
+      }
+      Some((list, f, pos_hint(ops, only_sets)))
+    }
+    None => None
   }
-  let h = hints.get(at).unwrap_or([3])
-  let code = h.get(0).unwrap_or(3)
-  if code == 0 && flags.on.len() == new.len() {
-    Some((kept, flags, [0]))
-  } else if code == 1 && h.len() - 1 <= new.len() / 4 + 64 && flags.on.len() == new.len() {
-    let set = set_places(h, new.len())
-    if set.len() == 0 && h.len() > 1 {
-      return None
-    }
-    var list = kept
-    var f = flags
-    var ops: Array[Int] = []
-    var only_sets = true
-    for i in set {
-      let x = new.at(i)
-      let (a, b) = (f.on.at(i), keep(x))
-      let p = flags_before(f, i)
-      if a && b {
-        list = list.set(p, x)
-        ops = ops.push(0).push(p)
-      } else if b {
-        list = insert_at(list, p, x)
-        ops = ops.push(1).push(p)
-        only_sets = false
-      } else if a {
-        list = remove_at(list, p)
-        ops = ops.push(2).push(p)
-        only_sets = false
+}
+
+/// `pos_make` for a filter only a window reads, kept as runs (see
+/// `Sorted`), so that a change copies one run and the list of runs, not
+/// the filter (which the last environment still holds).
+pub fn pos_make_runs[T, e](list: Array[T], keep: fn(T) -> Bool with e) -> (Sorted[T], Flags) with e {
+  let (out, f) = pos_make(list, keep)
+  (s_from(out), f)
+}
+
+/// `pos_step` for a filter kept as runs.
+pub fn pos_step_runs[T, e](kept: Sorted[T], flags: Flags, new: Array[T], changed: Bool, hints: Array[Array[Int]], at: Int, keep: fn(T) -> Bool with e) -> Option[(Sorted[T], Flags, Array[Int])] with e {
+  match pos_ops(flags, new, changed, hints, at, keep) {
+    Some((f, ops, only_sets)) => {
+      var runs = kept.runs
+      var k = 0
+      while k + 2 < ops.len() {
+        runs = runs_at(runs, ops.at(k), ops.at(k + 1), new.at(ops.at(k + 2)))
+        k = k + 3
       }
-      f = flags_set(f, i, b)
+      Some((Sorted { runs: runs, pending: None, gone: [], came: [] }, f, pos_hint(ops, only_sets)))
     }
-    let hint = if ops.len() == 0 {
-      [0]
-    } else if only_sets {
-      var places: Array[Int] = [1]
-      var k = 1
-      while k < ops.len() {
-        places = places.push(ops.at(k))
-        k = k + 2
-      }
-      places
-    } else {
-      var all: Array[Int] = [5]
-      for v in ops {
-        all = all.push(v)
-      }
-      all
+    None => None
+  }
+}
+
+// `runs` with place `p` (counted over all of them) set to `x` (op 0), `x`
+// put in at `p` (op 1), or the element at `p` taken out (op 2).
+fn runs_at[T](runs: Array[Array[T]], op: Int, p: Int, x: T) -> Array[Array[T]] {
+  if runs.len() == 0 {
+    return if op == 1 { [[x]] } else { runs }
+  }
+  // The run that holds place `p` (the last, for a place at the end).
+  var r = 0
+  var before = 0
+  while r + 1 < runs.len() && before + runs.at(r).len() <= p {
+    before = before + runs.at(r).len()
+    r = r + 1
+  }
+  let run = runs.at(r)
+  let i = p - before
+  if op == 0 {
+    return if i < run.len() { runs.set(r, run.set(i, x)) } else { runs }
+  }
+  if op == 2 {
+    if i >= run.len() {
+      return runs
     }
-    Some((list, f, hint))
-  } else if code == 2 && new.len() > 0 && flags.on.len() == new.len() - 1 {
-    let x = new.at(new.len() - 1)
-    let b = keep(x)
-    let f = flags_push(flags, b)
-    if b {
-      Some((kept.push(x), f, [5, 1, kept.len()]))
-    } else {
-      Some((kept, f, [0]))
+    let out = remove_at(run, i)
+    return if out.len() == 0 { cut(runs, r) } else { runs.set(r, out) }
+  }
+  let out = insert_at(run, if i > run.len() { run.len() } else { i }, x)
+  if out.len() > 128 {
+    var a: Array[T] = []
+    var b: Array[T] = []
+    for k in 0..out.len() {
+      if k < 64 { a = a.push(out.at(k)) } else { b = b.push(out.at(k)) }
     }
+    paste(runs.set(r, a), r + 1, b)
   } else {
-    None
+    runs.set(r, out)
   }
 }

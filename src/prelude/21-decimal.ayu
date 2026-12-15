@@ -122,7 +122,7 @@ impl Neg for Decimal {
 impl Eq for Decimal { fn eq(self, other: Decimal) -> Bool = dec_compare(self, other) == 0 }
 // Of the shortest way to write the value, as `1.0 == 1.00`.
 impl Hash for Decimal {
-  fn hash(self, state: Int) -> Int {
+  fn hash(self, state: HashState) -> HashState {
     let d = dec_normalized(self)
     d.scale.hash(d.coefficient.hash(state))
   }

@@ -4,7 +4,6 @@
 //! different above, the same above and different below, or negative), a map
 //! holds what was put in it.
 mod common;
-use common::wasm_no_trace;
 
 fn call(wasm: &[u8], name: &str, args: &[i64]) -> i64 {
     ayu::runtime::run(wasm, name, args, false)
@@ -20,23 +19,29 @@ struct Key { id: Int, kind: Int }
 impl Eq for Key { fn eq(self, other: Key) -> Bool = self.id == other.id }
 impl Ord for Key { fn compare(self, other: Key) -> Int = self.id - other.id }
 impl Hash for Key {
-  fn hash(self, state: Int) -> Int =
-    if self.kind == 0 {
+  fn hash(self, state: HashState) -> HashState = chosen(self, state)
+}
+
+// A program cannot make a `HashState`, so the test takes this function as
+// the prelude's (`ayu::check_with_prelude_fns`).
+fn chosen(key: Key, state: HashState) -> HashState =
+  HashState(
+    if key.kind == 0 {
       // Every key the same hash.
       42
-    } else if self.kind == 1 {
+    } else if key.kind == 1 {
       // The same slot for all, and tops that differ.
-      self.id * 4294967296 + 5
-    } else if self.kind == 2 {
+      key.id * 4294967296 + 5
+    } else if key.kind == 2 {
       // The same top for all, and slots that differ.
-      7 * 4294967296 + self.id
-    } else if self.kind == 3 {
+      7 * 4294967296 + key.id
+    } else if key.kind == 3 {
       // Negative, and four keys to a hash.
-      0 - (self.id / 4) * 1000003 * 4294967296 - self.id / 4
+      0 - (key.id / 4) * 1000003 * 4294967296 - key.id / 4
     } else {
-      self.id.hash(state)
+      key.id.hash(state).0
     }
-}
+  )
 
 fn draw(state: Int) -> Int = (state * 1103515245 + 12345) % 2147483648
 
@@ -107,7 +112,14 @@ pub fn steps(seed: Int, n: Int, keys: Int, kind: Int) -> Int {
 
 #[test]
 fn a_map_holds_what_was_put_in_it_whatever_the_hashes() {
-    let wasm = wasm_no_trace(SRC);
+    let typed = ayu::check_with_prelude_fns(SRC, ayu::Mode::Build, &["chosen"]).unwrap();
+    let wasm = ayu::generate_with(
+        &typed,
+        ayu::codegen::Options {
+            trace: false,
+            ..Default::default()
+        },
+    );
     for kind in 0..5 {
         for (seed, keys) in [(1, 3), (22, 40), (333, 500)] {
             assert_eq!(

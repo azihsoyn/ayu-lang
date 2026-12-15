@@ -84,7 +84,7 @@ impl Mul for BigInt { fn mul(self, other: BigInt) -> BigInt = big_mul(self, othe
 impl Neg for BigInt { fn neg(self) -> BigInt = big_neg(self) }
 impl Eq for BigInt { fn eq(self, other: BigInt) -> Bool = big_compare(self, other) == 0 }
 impl Hash for BigInt {
-  fn hash(self, state: Int) -> Int = self.limbs.hash(self.negative.hash(state))
+  fn hash(self, state: HashState) -> HashState = self.limbs.hash(self.negative.hash(state))
 }
 impl Ord for BigInt { fn compare(self, other: BigInt) -> Int = big_compare(self, other) }
 impl Show for BigInt { fn to_string(self) -> String = big_to_string(self) }

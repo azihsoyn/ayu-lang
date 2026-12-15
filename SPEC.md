@@ -1473,7 +1473,7 @@ pub fn main() with Stdio {
   key. So it is the map to keep older versions of, and to change a map inside a map
   without `update`; a `Map` is several times faster where neither is needed
   (`bench/README.md`).
-- **`Hash`** is `fn hash(self, state: Int) -> Int`: `state` with the value mixed in. Equal
+- **`Hash`** is `fn hash(self, state: HashState) -> HashState`: `state` with the value mixed in. Equal
   values give the same result from the same `state`. `derives Hash` folds the fields in,
   in order (and which variant, for an enum); an `impl` written by hand does the same
   with the `hash` of each part. The hash of a `String` (its bytes) and of an `Int`, `Char`
@@ -1498,12 +1498,12 @@ collide and turn every lookup into a walk through the table. `Map` is its only r
   of it anywhere else is an error (`'hash_seed' is the prelude's: a Map reads it to place
   its keys, and nothing a program computes may depend on it`). So what is proved, tested,
   compared or recorded holds whatever the seed (§1, the first aim).
-- **An `impl Hash` treats `state` as opaque.** `Hash` is
-  `fn hash(self, state: Int) -> Int`, a fold over the value's parts that `Map` starts
-  from the seed. An `impl` passes `state` on, through the `hash` of each part, and never
-  tests it, compares it, or drops it for a value of its own: a hash that ignores `state`
-  collides the same way under every seed, and one that looks at it computes something
-  that depends on the seed.
+- **An `impl Hash` cannot look at `state`.** `Hash` is
+  `fn hash(self, state: HashState) -> HashState`, a fold over the value's parts that `Map`
+  starts from the seed. `HashState` is the prelude's `opaque newtype`: outside the prelude
+  nothing reads one, compares one or makes one, so an `impl` can only pass `state` on,
+  through the `hash` of each part (or give it back as it came). The type checker holds
+  it to that: `state.0 % 2` is an error, not something that depends on the seed.
 - **Work can vary with it.** Which keys collide depends on the seed, and so does how many
   instructions a lookup takes: a count of work (`--max-work`, `assert_scales`, §12.2) may
   come out a little differently from one run to the next. Not under `ayu test`, where the
@@ -6002,14 +6002,16 @@ test "reads config" with Fs {          // tests declare their capabilities too
     package with no `test` block, without compiling it.
   - `--name S` keeps the tests whose name has `S` (a case's name is `test / case`). A
     package none of whose tests match is not shown.
-  - `-j N` workers compile and run packages at once: unless said, the machine's cores,
-    at most 8. Each compile holds its own memory under the command's cap
-    (`AYU_MAX_MEMORY_MB`). Every run is a fresh instance with its own clock and random
-    stream, so running them side by side changes no result.
+  - `-j N` is how many things run at once, packages' compiles and tests together: unless
+    said, the machine's cores, at most 8. A package's tests and cases run side by side too,
+    as many as the limit leaves. Each compile holds its own memory under the command's cap
+    (`AYU_MAX_MEMORY_MB`). Every run is a fresh instance with its own clock, random
+    stream and variables (`set_env`), and a run that stops stops its own threads only,
+    so running them side by side changes no result.
   - Results print in the order of the walk, each package's together, then a total. With
     `--json`, each line says which program or package it is from (`"in"`).
   - *(later)*
-    - Running a package's tests, cases and inputs side by side too.
+    - Running a `for` test's inputs, and the schedules of `--explore`, side by side.
     - A file and line (`x_test.ayu:42`) for the test there.
     - Keeping the results of tests whose code did not change.
 - Assertions fail like contracts (§7.1), through a site, with no import needed.
@@ -9089,7 +9091,11 @@ features = ["markup"]
     changes. A sorted list's `window(from, n)` (a page of it) keeps the list sorted, and
     a message that changes only what `from` and `n` read takes the window again from
     it, without sorting: the cost of a page is its rows and the list's runs of 64, not
-    the list. The build says what it followed and why not, and writes it as
+    the list. A let that only sorts (`let sorted = hits.sort_by(c)`), which the other lets
+    and the page read only by `take`, `window` and `len()`, is put where it is read, so
+    those follow too and the sorted list is never made whole. A let it cannot follow
+    that reads a list (of the state or a let that follows) as a whole list is worked
+    out whole, O(n), for every message, and the build names it with what it reads. The build says what it followed and why not, and writes it as
     `updates.json`; an app of a shape it does not know runs as it would without it.
     `updates.json` names the operations the lets are worked out by (`ops`: `rows`,
     `hits`, `sums.count`, ...); a page built with `--debug` says, for each message, what

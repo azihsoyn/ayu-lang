@@ -32,7 +32,7 @@ pub(super) struct Threads {
     /// [`codegen::TRAP_SITE`], which names no site of the program.
     pub(super) traps: Mutex<Vec<String>>,
     /// Set when the run is ending: no new threads start.
-    pub(super) stopping: AtomicBool,
+    pub(super) stopping: Arc<AtomicBool>,
     pub(super) handles: Mutex<Vec<JoinHandle<()>>>,
     pub(super) next_tid: AtomicI32,
     /// Trace recordings of the threads that have ended.
@@ -94,8 +94,7 @@ impl Threads {
 
     /// Returns why the task failed, if it did, for its trace.
     fn run_in(&self, mut store: &mut Store<Host>, tid: i32, arg: i32) -> Option<String> {
-        store.set_epoch_deadline(1);
-        store.epoch_deadline_trap();
+        interrupt_on_stop(store, self.stopping.clone());
         // `stop` sets the flag before it advances the epoch. If the deadline
         // above was computed after that advance, the flag is already visible
         // here; otherwise the advance will interrupt this thread.
@@ -318,4 +317,19 @@ pub(super) fn fail_task(memory: &SharedMemory, task: i32, wake: impl FnOnce(u64)
     let addr = u64::try_from(i64::from(task) + i64::from(TASK_STATE)).unwrap_or(0);
     wake(addr);
     true
+}
+
+/// Interrupts a store of this run when the run stops. The engine, and so its
+/// epoch, is shared by every run of the module: the tests of a package run
+/// side by side, and another run's stop advances the epoch too. Only this
+/// run's flag says to trap; otherwise the store goes on to the next epoch.
+pub(super) fn interrupt_on_stop(store: &mut Store<Host>, stopping: Arc<AtomicBool>) {
+    store.set_epoch_deadline(1);
+    store.epoch_deadline_callback(move |_| {
+        if stopping.load(Ordering::SeqCst) {
+            Err(wasmtime::Trap::Interrupt.into())
+        } else {
+            Ok(wasmtime::UpdateDeadline::Continue(1))
+        }
+    });
 }

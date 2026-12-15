@@ -595,7 +595,7 @@ fn struct_impls(s: &StructDecl, packages: &Packages) -> Result<Vec<Item>, Compil
                 let mixed = fields
                     .iter()
                     .fold("state".to_string(), |h, f| format!("self.{f}.hash({h})"));
-                format!("fn hash(self, state: Int) -> Int = {mixed}")
+                format!("fn hash(self, state: HashState) -> HashState = {mixed}")
             }
             _ => {
                 let shown: Vec<String> = fields
@@ -720,7 +720,7 @@ pub fn for_enum(e: &EnumDecl, packages: &Packages) -> Result<Vec<Item>, CompileE
                         (0..n).fold(format!("{i}.hash(state)"), |h, k| format!("a{k}.hash({h})"));
                     arms += &format!("    {} => {mixed}\n", pattern(v, n, "a"));
                 }
-                format!("fn hash(self, state: Int) -> Int = match self {{\n{arms}  }}")
+                format!("fn hash(self, state: HashState) -> HashState = match self {{\n{arms}  }}")
             }
             _ => {
                 let mut arms = String::new();

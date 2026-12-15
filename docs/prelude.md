@@ -1359,6 +1359,17 @@ pub enum ErrorStep
 A step of an error's provenance (SPEC §5), as a log line shows it: where
 it was made or passed on by a `?`, or a note added with `.note(t"...")`.
 
+### HashState
+
+```ayu fragment
+pub opaque newtype HashState
+```
+
+What a value's `hash` mixes its parts into, starting from the run's seed.
+It is opaque: an impl passes it on, through the `hash` of each part, and
+cannot read it, compare it or make one, so nothing a program computes
+depends on the seed.
+
 ### Map
 
 ```ayu fragment

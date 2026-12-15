@@ -445,3 +445,33 @@ fn a_replay_has_the_recorded_seed() {
     assert!(ok, "{out}\n{err}");
     assert!(err.contains("the run matched the recording"), "{err}");
 }
+
+/// An `impl Hash` gets the state as a `HashState`, which it can only pass
+/// on: it cannot read it, so nothing a program computes depends on the seed
+/// (spec audit #889).
+#[test]
+fn an_impl_hash_cannot_look_at_the_state() {
+    for body in [
+        "if state.0 % 2 == 0 { self.v.hash(state) } else { state }",
+        "HashState(self.v)",
+    ] {
+        let src = format!(
+            "struct K derives Eq, Ord {{ v: Int }}\nimpl Hash for K {{\n  fn hash(self, state: HashState) -> HashState = {body}\n}}\npub fn main() -> Int = Map.new().insert(K {{ v: 1 }}, 1).len()\n"
+        );
+        let e = ayu::check(&src).map(|_| ()).unwrap_err().to_string();
+        assert!(
+            e.contains("opaque") && e.contains("\"prelude\""),
+            "{body}: {e}"
+        );
+    }
+    let e = ayu::check(
+        "struct K derives Eq, Ord { v: Int }\nimpl Hash for K {\n  fn hash(self, state: Int) -> Int = state\n}\n",
+    )
+    .map(|_| ())
+    .unwrap_err()
+    .to_string();
+    assert!(
+        e.contains("expected `fn hash(self, HashState) -> HashState`"),
+        "{e}"
+    );
+}

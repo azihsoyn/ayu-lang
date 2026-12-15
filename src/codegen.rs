@@ -493,6 +493,11 @@ pub struct Options {
     /// the exported global `ayu_copied`. For pages built to count what a
     /// message costs (`ayu build --target web --debug`).
     pub count_copies: bool,
+    /// For a host without the case runner (the playground): each of a
+    /// test's cases is a plain test (`test:test / case`), whose `run case`
+    /// calls the case. A case that fails then fails its test there and
+    /// then, so what follows `run case` does not run.
+    pub plain_cases: bool,
 }
 
 /// The global a module built with [`Options::count_copies`] exports: how
@@ -508,6 +513,7 @@ impl Default for Options {
             why: false,
             compact: false,
             count_copies: false,
+            plain_cases: false,
         }
     }
 }
@@ -848,14 +854,25 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
     });
     // A test's cases (SPEC §12.2): `run case(v)` asks the host to run the
     // case, which reads `v` from a global of its Wasm type, after the others.
-    let case_run = live_funcs().any(|f| runs_a_case(&f.body)).then(|| {
-        let ty = add_type(&mut types, &[Types::BOOL; 3], Types::UNIT);
-        imports.import(CASES_MODULE, "run_case", EntityType::Function(ty));
-        import_count
-    });
+    let case_run =
+        (!options.plain_cases && live_funcs().any(|f| runs_a_case(&f.body))).then(|| {
+            let ty = add_type(&mut types, &[Types::BOOL; 3], Types::UNIT);
+            imports.import(CASES_MODULE, "run_case", EntityType::Function(ty));
+            import_count
+        });
     if case_run.is_some() {
         import_count += 1;
     }
+    // With `plain_cases`, `run case` calls the case's function itself.
+    let case_bodies: HashMap<(u32, u32), u32> = program
+        .funcs
+        .iter()
+        .enumerate()
+        .filter_map(|(i, f)| {
+            let c = f.case_of.as_ref().filter(|c| c.body)?;
+            Some(((c.test, c.case), i as u32))
+        })
+        .collect();
     let case_cells = CaseCells::new(
         tys,
         live_funcs(),
@@ -1083,7 +1100,10 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         bench,
         debug,
         hash_seed,
-        case_run,
+        case_run: match case_run {
+            Some(i) => CaseRun::Host(i),
+            None => CaseRun::Direct(&case_bodies),
+        },
         case_cells: &case_cells,
         log_global,
         log_scope: None,
@@ -1184,14 +1204,18 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         if f.ready {
             exports.export(READY_EXPORT, ExportKind::Func, import_count + i as u32);
         }
-        if let Some(c) = &f.case_of {
+        if let Some(c) = f.case_of.as_ref().filter(|_| !options.plain_cases) {
             let kind = if c.body { "body" } else { "case" };
             exports.export(
                 &format!("{kind}:{}:{}", c.test, c.case),
                 ExportKind::Func,
                 import_count + i as u32,
             );
-        } else if let Some(test) = &f.test {
+        } else if let Some(test) = f
+            .test
+            .as_ref()
+            .filter(|_| f.case_of.as_ref().is_none_or(|c| !c.body))
+        {
             let prefix = if f.bench { BENCH_PREFIX } else { TEST_PREFIX };
             exports.export(
                 &format!("{prefix}{test}"),
@@ -2035,6 +2059,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         });
     }
     let cases: String = live_funcs()
+        .filter(|_| !options.plain_cases)
         .filter_map(|f| f.case_of.as_ref().filter(|c| !c.body))
         .map(|c| {
             let name = |s: &str| s.replace(['\t', '\n', '\r'], " ");
@@ -4603,8 +4628,9 @@ struct Ctx<'a> {
     debug: Option<u32>,
     /// The global `ayu_hash_seed`, in a module that reads it.
     hash_seed: Option<u32>,
-    /// The import `ayu:test.run_case`, in a module with a test's cases.
-    case_run: Option<u32>,
+    /// What `run case` calls: the import `ayu:test.run_case`, or with
+    /// [`Options::plain_cases`] the cases themselves, by their place.
+    case_run: CaseRun<'a>,
     /// Where `run case(v)` keeps `v` while the case runs, by its Wasm type:
     /// a global each (see [`CaseCells`]).
     case_cells: &'a CaseCells,
@@ -7008,7 +7034,7 @@ impl Ctx<'_> {
         match &e.kind {
             // The value is kept in its global while the host runs the case,
             // which borrows it; then it is dropped.
-            TExprKind::CaseRun { case, value } => {
+            TExprKind::CaseRun { test, case, value } => {
                 let cell = value
                     .as_ref()
                     .and_then(|v| self.case_cells.of(self.types, v.ty).map(|g| (g, v.ty)));
@@ -7025,13 +7051,17 @@ impl Ctx<'_> {
                         }
                     }
                 }
-                let run = self
-                    .case_run
-                    .expect("a module that runs a case imports run_case");
-                s.i32_const(*case as i32)
-                    .i32_const(0)
-                    .i32_const(0)
-                    .call(run);
+                match self.case_run {
+                    CaseRun::Host(run) => {
+                        s.i32_const(*case as i32)
+                            .i32_const(0)
+                            .i32_const(0)
+                            .call(run);
+                    }
+                    CaseRun::Direct(bodies) => {
+                        s.call(self.import_count + bodies[&(*test, *case)]);
+                    }
+                }
                 if let Some((g, ty)) = cell
                     && self.managed(ty)
                 {
@@ -10923,6 +10953,15 @@ fn runs_a_case(e: &TExpr) -> bool {
     let mut found = matches!(e.kind, TExprKind::CaseRun { .. });
     crate::typeck::for_each_child_ref(e, &mut |c| found = found || runs_a_case(c));
     found
+}
+
+/// What `run case` calls (see [`Options::plain_cases`]).
+#[derive(Clone, Copy)]
+enum CaseRun<'a> {
+    /// The import `ayu:test.run_case`.
+    Host(u32),
+    /// The case's function, by (test, case): its place in the program's.
+    Direct(&'a HashMap<(u32, u32), u32>),
 }
 
 /// The globals that hold the value of `run case(v)` while the case runs:

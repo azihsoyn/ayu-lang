@@ -711,7 +711,7 @@ pub fn lower_cases(program: &mut ast::Program) -> Result<(), CompileError> {
                 ret: None,
                 test: None,
                 cases: Vec::new(),
-                case_of: Some(of.clone()),
+                case_of: Some(Box::new(of.clone())),
                 public: false,
                 body: Expr {
                     span: body.span,
@@ -740,6 +740,7 @@ pub fn lower_cases(program: &mut ast::Program) -> Result<(), CompileError> {
                     ));
                 }
                 e.kind = ExprKind::CaseRun {
+                    test: tests,
                     case: j as u32,
                     value,
                     param: case.param.as_ref().map(|p| Box::new(p.ty.clone())),
@@ -762,7 +763,7 @@ pub fn lower_cases(program: &mut ast::Program) -> Result<(), CompileError> {
                 name: format!("test {name:?}"),
                 test: Some(name),
                 cases: Vec::new(),
-                case_of: Some(ast::CaseOf { body: false, ..of }),
+                case_of: Some(Box::new(ast::CaseOf { body: false, ..of })),
                 params: Vec::new(),
                 body: Expr {
                     span: each.span,

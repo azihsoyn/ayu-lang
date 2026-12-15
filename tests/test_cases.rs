@@ -220,3 +220,32 @@ fn each_case_and_its_case_are_exports_the_cases_section_lists() {
         )
     );
 }
+
+/// Where there is no case runner (the playground), each case is a plain
+/// test that calls the case.
+#[test]
+fn plain_cases_are_tests_that_call_the_case() {
+    let typed = ayu::check_mode(BILLING, ayu::Mode::Test).unwrap();
+    let wasm = ayu::codegen::generate(
+        &typed,
+        ayu::codegen::Options {
+            plain_cases: true,
+            ..ayu::codegen::Options::default()
+        },
+    );
+    wasmparser::validate(&wasm).expect("generated module must validate");
+    let results = run_tests(&wasm, "");
+    let names: Vec<&str> = results.iter().map(|r| r.name.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "invoices / one",
+            "invoices / inputs",
+            "invoices / takes nothing",
+            "grouped / a"
+        ]
+    );
+    assert_eq!(results[0].output, [10, 1, 21]);
+    assert!(results[0].failure.is_none(), "{:?}", results[0].failure);
+    assert!(results[2].failure.is_some());
+}

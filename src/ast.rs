@@ -316,7 +316,7 @@ pub struct FnDecl {
     pub cases: Vec<CaseDecl>,
     /// What `crate::lower_cases` made of a test's case: its `each case`, or
     /// the case itself.
-    pub case_of: Option<CaseOf>,
+    pub case_of: Option<Box<CaseOf>>,
     /// Defined in the prelude: compiled only if used, and not listed for holes.
     pub prelude: bool,
     /// `@allow(rule, ...)`, the lint rules it turns off.
@@ -533,6 +533,7 @@ pub enum ExprKind {
     /// test of its own: the host runs case `case`'s body (`body:i:j`) with
     /// `v`, of type `param`, and goes on whether it fails or not.
     CaseRun {
+        test: u32,
         case: u32,
         value: Option<Box<Expr>>,
         param: Option<Box<TypeExpr>>,

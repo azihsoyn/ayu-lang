@@ -1447,7 +1447,7 @@ pub struct TFunc {
     /// The name of a `test` block, or of a `bench` block.
     pub test: Option<String>,
     /// A test's case, or its `each case` around it (see `crate::lower_cases`).
-    pub case_of: Option<crate::ast::CaseOf>,
+    pub case_of: Option<Box<crate::ast::CaseOf>>,
     /// A `bench` block: exported for `ayu bench`, which times its `measure`.
     pub bench: bool,
     /// Where the function is declared.
@@ -1681,6 +1681,7 @@ pub enum TExprKind {
     /// host runs case `case`'s body with `value`, which the test keeps, and
     /// goes on whether the body fails or not.
     CaseRun {
+        test: u32,
         case: u32,
         value: Option<Box<TExpr>>,
     },
@@ -9337,7 +9338,12 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 };
                 (kind, Types::NEVER)
             }
-            ExprKind::CaseRun { case, value, param } => {
+            ExprKind::CaseRun {
+                test,
+                case,
+                value,
+                param,
+            } => {
                 let value = match (value, param) {
                     (Some(v), Some(p)) => {
                         let want = self.resolve(p)?;
@@ -9348,7 +9354,14 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     (Some(v), None) => Some(Box::new(self.expr(v)?)),
                     (None, _) => None,
                 };
-                (TExprKind::CaseRun { case: *case, value }, Types::UNIT)
+                (
+                    TExprKind::CaseRun {
+                        test: *test,
+                        case: *case,
+                        value,
+                    },
+                    Types::UNIT,
+                )
             }
             ExprKind::CaseValue(t) => (TExprKind::CaseValue, self.resolve(t)?),
             // `lower_cases` has made each a `CaseRun`.

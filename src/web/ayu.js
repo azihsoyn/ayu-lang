@@ -74,6 +74,8 @@ const decoder = new TextDecoder();
  * Runs `entry` (default `main`) of the module at `source`: a URL, a
  * `Response`, or the module's bytes. Integer arguments are passed as
  * BigInts. Returns the function's result, if it has one (an Int is a BigInt).
+ * `sites` is the URL of the module's `ayu:sites`, for a module without
+ * them (a page's: see `explained`), fetched with `fetch`.
  */
 export async function run(source, options = {}) {
   const {
@@ -83,6 +85,8 @@ export async function run(source, options = {}) {
     eprint = console.error,
     debug = false,
     hashSeed = randomHashSeed(),
+    sites,
+    fetch: fetchFn,
   } = options;
   const { module, instance } = await load(source, print, null, eprint, debug, hashSeed);
   const fn = instance.exports[entry];
@@ -92,7 +96,7 @@ export async function run(source, options = {}) {
   try {
     return fn(...args.map((a) => BigInt(a)));
   } catch (e) {
-    const failure = explain(module, instance);
+    const failure = await explained(module, instance, sites, fetchFn);
     if (failure) {
       throw new AyuFailure(failure);
     }
@@ -110,7 +114,7 @@ export async function run(source, options = {}) {
  * `app.pick(handler, files)` hands a file input's handler the files picked
  * (each with `name`, `type` and `arrayBuffer()`), as the page does; and
  * `onDownload(name, type, bytes)` gets a file the app hands the browser to
- * save (`html.download`), saved by default.
+ * save (`html.download`), saved by default. `sites` is as for `run`.
  */
 export async function start(source, mount, options = {}) {
   const {
@@ -124,6 +128,7 @@ export async function start(source, mount, options = {}) {
     fetch: fetchFn = (...a) => globalThis.fetch(...a),
     EventSource: Source = globalThis.EventSource,
     kept,
+    sites,
   } = options;
   const view = { mount, tree: [], value: "", bytes: new Uint8Array(0), emitted: [] };
   const { module, instance } = await load(source, print, view, eprint);
@@ -138,6 +143,13 @@ export async function start(source, mount, options = {}) {
       const failure = explain(module, instance);
       throw failure ? new AyuFailure(failure) : e;
     }
+  };
+  // A failure as `onFailure` gets it: explained with the sites fetched,
+  // for a module without them. (The app is gone once it fails, so what
+  // explains it stays as it was.)
+  const told = async (e) => {
+    if (!(e instanceof AyuFailure) || sites === undefined || hasSites(module)) return e;
+    return new AyuFailure((await explained(module, instance, sites, fetchFn)) ?? e.message);
   };
   // What the app asked for while it ran, handed on once it is done, so
   // that `onEmit` may send the app a message; then what it refused.
@@ -287,7 +299,12 @@ export async function start(source, mount, options = {}) {
       );
   };
   // ayu:full }
-  let handle = guard(() => main());
+  let handle;
+  try {
+    handle = guard(() => main());
+  } catch (e) {
+    throw await told(e);
+  }
   const app = {
     get tree() {
       return view.tree;
@@ -328,7 +345,7 @@ export async function start(source, mount, options = {}) {
     try {
       app.dispatch(handler, value);
     } catch (e) {
-      onFailure(e);
+      told(e).then(onFailure);
     }
   };
   // The files picked in a file input (`onfile`), each read whole and handed
@@ -348,7 +365,13 @@ export async function start(source, mount, options = {}) {
   app.pick = view.pick;
   // A state kept across a reload (`ayu dev`): handler -4 goes on from it, if
   // the app keeps its state and the text still reads as its type.
-  if (typeof kept === "string") app.dispatch(-4, kept);
+  if (typeof kept === "string") {
+    try {
+      app.dispatch(-4, kept);
+    } catch (e) {
+      throw await told(e);
+    }
+  }
   return app;
 }
 
@@ -1321,17 +1344,41 @@ function readString(memory, ptr) {
   return decoder.decode(memory.buffer instanceof ArrayBuffer ? bytes : bytes.slice());
 }
 
-/** The message for the failed site the module recorded, if any. */
-export function explain(module, instance) {
+/** Whether the module has its `ayu:sites`. */
+const hasSites = (module) => WebAssembly.Module.customSections(module, "ayu:sites").length > 0;
+
+/**
+ * `explain`, for a module that may be without its `ayu:sites`: a page's
+ * module leaves them out, since they only explain a failure, and they are
+ * fetched from `sites`, a URL, when there is one to explain.
+ */
+async function explained(module, instance, sites, fetchFn = (...a) => globalThis.fetch(...a)) {
+  if (sites === undefined || hasSites(module) || !(instance.exports.ayu_fail?.value > 0)) {
+    return explain(module, instance);
+  }
+  try {
+    const res = await fetchFn(sites);
+    return explain(module, instance, res.ok ? await res.text() : undefined);
+  } catch {
+    return explain(module, instance);
+  }
+}
+
+/**
+ * The message for the failed site the module recorded, if any, from its
+ * `ayu:sites`, or from `sites`, their text, if given.
+ */
+export function explain(module, instance, sites) {
   const id = instance.exports.ayu_fail?.value ?? 0;
   if (id <= 0) {
     return null;
   }
-  const section = WebAssembly.Module.customSections(module, "ayu:sites")[0];
-  if (!section) {
+  const section = sites ?? WebAssembly.Module.customSections(module, "ayu:sites")[0];
+  if (section === undefined) {
     return `failed at site ${id}`;
   }
-  const line = decoder.decode(section).split("\n")[id - 1];
+  const lines = typeof section === "string" ? section : decoder.decode(section);
+  const line = lines.split("\n")[id - 1];
   if (!line) {
     return `failed at site ${id}`;
   }

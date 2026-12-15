@@ -4335,11 +4335,13 @@ pub fn four(n: Int) -> Int with Ffi
 runtime `ayu.js`, and an `index.html` that runs `main` and shows what it prints. The module
 is the same one the command line runs; `ayu.js` supplies its host imports.
 
-- `run(source, { entry, args, print })` loads a module from a URL, a `Response` or its
-  bytes and calls an exported function. Ints are BigInts.
+- `run(source, { entry, args, print, sites })` loads a module from a URL, a `Response` or
+  its bytes and calls an exported function. Ints are BigInts.
 - Its failures are thrown as `AyuFailure`, with the message the command-line runner
-  prints. The message is read from the module's `ayu:sites` section, so the page needs
-  nothing else.
+  prints. The message is read from the module's `ayu:sites` section. A page's module is
+  without it: the build writes it to a file of its own, `<name>.sites`, which `index.html`
+  passes as `sites` and which is fetched only when there is a failure to explain (it is
+  about a twentieth of a page that reads JSON, compressed).
 - What a page can do is checked when it is built. It supplies `Stdio` (printing), `Log`
   (each line printed as JSON, from `info` up) and `Dom`. A program that uses another
   capability is rejected, with the capability named (`ayu caps` shows which functions use
@@ -4414,9 +4416,12 @@ pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
 - **Updates in place.** The `App` is owned and passed along, never shared, so the state
   reaches `update` uniquely owned. A state that `update` rebuilds with the same shape
   reuses its memory (§9).
-- `ayu.js` exports `start(source, element, { print, onFailure, onEmit })`. Without an
+- `ayu.js` exports `start(source, element, { print, onFailure, onEmit, sites })`. Without an
   element (`null`), it keeps only the description, so `app.dispatch(handler, value)` and
-  `app.html()` can drive and inspect an app under Node.
+  `app.html()` can drive and inspect an app under Node. A failure while it starts, and
+  one `onFailure` gets, is explained with `sites` fetched as for `run`; one that
+  `app.dispatch` throws says only which site failed when the module is without its
+  sites.
 - **Commands.** `update` stays pure, yet an app has more to do than draw: wait, ask the
   page's JavaScript, call its server. So `update` may return, with the next state, what
   is to happen, as values: `html.program(init, update, view)` takes an `update` that

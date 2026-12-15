@@ -499,8 +499,10 @@ import { readFileSync } from "node:fs";
 const lines = [];
 const wasm = readFileSync(new URL("./app.wasm", import.meta.url));
 lines.push(`=> ${await run(wasm, { print: (t) => lines.push(t) })}`);
+// The module's sites are in app.sites, fetched to explain the failure.
+const fetch = async (url) => new Response(readFileSync(new URL(url, import.meta.url)));
 try {
-  await run(wasm, { entry: "bad" });
+  await run(wasm, { entry: "bad", sites: "./app.sites", fetch });
 } catch (e) {
   lines.push(`${e.name}: ${e.message}`);
 }

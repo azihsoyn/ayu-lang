@@ -75,7 +75,10 @@ impl Ca {
     }
 }
 
-/// `pem` as an Ayu string literal.
+/// `pem` as an Ayu string literal. A test puts it in a program in place of
+/// a word such as `@KEY@`: `@` is not in base64, so a PEM text never holds
+/// one, and the next word replaced is never found inside it (a bare `KEY`
+/// was, now and then, in a random certificate).
 pub fn literal(pem: &str) -> String {
     format!("\"{}\"", pem.replace('\n', "\\n"))
 }

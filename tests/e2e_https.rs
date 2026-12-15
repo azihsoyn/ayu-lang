@@ -102,14 +102,14 @@ fn app(req: http.Request) -> http.Response {
 }
 
 pub fn main() -> Result[(), String] with Net, Spawn, Stdio =
-  http.server().on("127.0.0.1", port: 0).stop_after(STOP).tls(CHAIN, Secret.new(KEY)).run(app)
+  http.server().on("127.0.0.1", port: 0).stop_after(@STOP@).tls(@CHAIN@, Secret.new(@KEY@)).run(app)
 "#;
 
 fn server_src(leaf: &tls_util::Leaf, key: &str, stop: usize) -> String {
     SERVER
-        .replace("CHAIN", &literal(&leaf.cert))
-        .replace("KEY", &literal(key))
-        .replace("STOP", &stop.to_string())
+        .replace("@CHAIN@", &literal(&leaf.cert))
+        .replace("@KEY@", &literal(key))
+        .replace("@STOP@", &stop.to_string())
 }
 
 #[test]
@@ -135,14 +135,14 @@ fn std_https_client_reaches_std_https_server() {
 import "std/http"
 
 pub fn main() with Net, Stdio {
-  match http.client().trust(CA).get("https://localhost:PORT/hello") {
+  match http.client().trust(@CA@).get("https://localhost:@PORT@/hello") {
     Ok(res) => print("${res.status} ${res.text().unwrap_or("")}")
     Err(e) => print("failed: ${e}")
   }
 }
 "#
-    .replace("CA", &literal(&ca.pem()))
-    .replace("PORT", &port.to_string());
+    .replace("@CA@", &literal(&ca.pem()))
+    .replace("@PORT@", &port.to_string());
     let file = dir().join("client.ayu");
     std::fs::write(&file, src).unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_ayu"))

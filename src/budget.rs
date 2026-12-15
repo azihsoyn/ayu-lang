@@ -249,6 +249,7 @@ pub(crate) fn walk(e: &Expr, f: &mut dyn FnMut(&Expr)) {
         | ExprKind::Unit
         | ExprKind::Var(_)
         | ExprKind::Hole(_)
+        | ExprKind::CaseValue(_)
         | ExprKind::Break
         | ExprKind::Continue
         | ExprKind::Str(_) => {}
@@ -303,7 +304,7 @@ pub(crate) fn walk(e: &Expr, f: &mut dyn FnMut(&Expr)) {
             walk(c, f);
             block(b, f);
         }
-        ExprKind::Return(x) | ExprKind::RunCase(x) => {
+        ExprKind::Return(x) | ExprKind::RunCase(x) | ExprKind::CaseRun { value: x, .. } => {
             if let Some(x) = x {
                 walk(x, f);
             }

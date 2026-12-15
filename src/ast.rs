@@ -314,6 +314,9 @@ pub struct FnDecl {
     /// its `each case` block, which runs one of them where it says `run
     /// case` (and is `{ run case() }` where the test writes none).
     pub cases: Vec<CaseDecl>,
+    /// What `crate::lower_cases` made of a test's case: its `each case`, or
+    /// the case itself.
+    pub case_of: Option<Box<CaseOf>>,
     /// Defined in the prelude: compiled only if used, and not listed for holes.
     pub prelude: bool,
     /// `@allow(rule, ...)`, the lint rules it turns off.
@@ -369,6 +372,24 @@ pub struct Contract {
     /// the number of parameters the condition may refer to. A `where` clause
     /// sees only its own parameter and the ones before it.
     pub visible_params: Option<usize>,
+}
+
+/// What `crate::lower_cases` made a function of: a test's case, or its
+/// `each case` around that case.
+#[derive(Debug, Clone)]
+pub struct CaseOf {
+    /// The test's place among the tests with cases.
+    pub test: u32,
+    /// The case's place in its test.
+    pub case: u32,
+    pub test_name: String,
+    pub case_name: String,
+    /// The case takes a value.
+    pub takes_value: bool,
+    /// The case has `for` inputs.
+    pub has_for: bool,
+    /// The case itself (`body:i:j`), not its `each case` (`case:i:j`).
+    pub body: bool,
 }
 
 /// `case "name" [(b: T)] [for x: T, ...] { ... }` in a test: what the test's
@@ -508,6 +529,17 @@ pub enum ExprKind {
     /// `run case(v)` or `run case()`, once in a test's `each case`: runs one
     /// of its cases, with the value.
     RunCase(Option<Box<Expr>>),
+    /// What `run case(v)` becomes once `lower_cases` has made each case a
+    /// test of its own: the host runs case `case`'s body (`body:i:j`) with
+    /// `v`, of type `param`, and goes on whether it fails or not.
+    CaseRun {
+        test: u32,
+        case: u32,
+        value: Option<Box<Expr>>,
+        param: Option<Box<TypeExpr>>,
+    },
+    /// In a case's body, the value `run case(v)` gave, of the type.
+    CaseValue(Box<TypeExpr>),
     /// `break`: leaves the innermost loop.
     Break,
     /// `continue`: goes on with the next round of the innermost loop.
@@ -633,7 +665,9 @@ impl Expr {
             | ExprKind::Continue
             | ExprKind::Str(_)
             | ExprKind::Return(None)
-            | ExprKind::RunCase(None) => {}
+            | ExprKind::RunCase(None)
+            | ExprKind::CaseRun { value: None, .. }
+            | ExprKind::CaseValue(_) => {}
             ExprKind::Ctor(_, args)
             | ExprKind::List(args)
             | ExprKind::Call(_, args)
@@ -649,6 +683,7 @@ impl Expr {
             | ExprKind::Measure(x)
             | ExprKind::Return(Some(x))
             | ExprKind::RunCase(Some(x))
+            | ExprKind::CaseRun { value: Some(x), .. }
             | ExprKind::Labelled(_, x)
             | ExprKind::Lambda { body: x, .. } => x.walk_mut(f),
             ExprKind::Apply(x, args) | ExprKind::Method(x, _, args) => {

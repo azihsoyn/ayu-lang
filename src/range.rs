@@ -875,6 +875,13 @@ impl<'p> Analysis<'p> {
                 *st = State::dead();
                 TOP
             }
+            TExprKind::CaseRun { value, .. } => {
+                if let Some(v) = value {
+                    self.expr(v, st);
+                }
+                TOP
+            }
+            TExprKind::CaseValue => TOP,
             TExprKind::Assert {
                 site: _,
                 cond,
@@ -1640,6 +1647,8 @@ fn untracked(f: &TFunc) -> HashSet<u32> {
             | TExprKind::If(..)
             | TExprKind::While(..)
             | TExprKind::Return(_)
+            | TExprKind::CaseRun { .. }
+            | TExprKind::CaseValue
             | TExprKind::Break
             | TExprKind::Continue
             | TExprKind::Hole(_)

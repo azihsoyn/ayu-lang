@@ -30,10 +30,10 @@ use std::sync::{Arc, Condvar, LazyLock, Mutex};
 use wasmtime::{Caller, Linker, Val};
 
 /// The import module of `run case` and the `Test` capability's helpers.
-pub const MODULE: &str = "ayu:test";
+pub const MODULE: &str = crate::codegen::CASES_MODULE;
 
 /// The custom section that lists the cases.
-pub const SECTION: &str = "ayu:cases";
+pub const SECTION: &str = crate::codegen::CASES_SECTION;
 
 /// What a test's run has at most after its body ran out of work: enough
 /// for a teardown, which drops a database or closes a file.

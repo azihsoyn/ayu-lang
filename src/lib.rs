@@ -462,6 +462,7 @@ fn add_same_as_tests(program: &mut ast::Program) {
             contracts: Vec::new(),
             test: Some(name),
             cases: Vec::new(),
+            case_of: None,
             body: at(ExprKind::Block(ast::Block {
                 stmts,
                 tail: None,
@@ -598,6 +599,7 @@ fn add_cost_tests(program: &mut ast::Program) {
             contracts: Vec::new(),
             test: Some(name),
             cases: Vec::new(),
+            case_of: None,
             body: at(ExprKind::Block(ast::Block {
                 stmts,
                 tail: None,
@@ -641,14 +643,15 @@ pub fn case_body_name(test: &str, case: &str) -> String {
 }
 
 /// Makes each test with cases (SPEC §12.2) a test for each case, named
-/// `test / case`, whose body is the test's `each case` block, in which
-/// `run case(v)` calls a function that is the case: `case_body_name`,
-/// taking `v` as the case's parameter, with the case's `for` inputs made
-/// as a test's are. A case that takes no value gets none, and `v` is still
-/// worked out.
+/// `test / case`, whose body is the test's `each case` block, and the case
+/// a function of its own (`case_body_name`), with its `for` inputs made as
+/// a test's are. `run case(v)` becomes a `CaseRun`: the host runs the case
+/// with `v`, which the case's parameter reads (`CaseValue`) and `each case`
+/// keeps. A case that takes no value gets none, and `v` is still worked out.
 pub fn lower_cases(program: &mut ast::Program) -> Result<(), CompileError> {
     use ast::{Expr, ExprKind, Stmt};
     let mut out = Vec::new();
+    let mut tests = 0;
     for item in std::mem::take(&mut program.items) {
         let ast::Item::Fn(f) = item else {
             out.push(item);
@@ -663,29 +666,41 @@ pub fn lower_cases(program: &mut ast::Program) -> Result<(), CompileError> {
             unreachable!("a test's `each case` is a block")
         };
         check_run_case_places(each)?;
-        for case in &f.cases {
-            let body_name = case_body_name(&test, &case.name);
-            // The case, a function of its value.
+        for (j, case) in f.cases.iter().enumerate() {
+            let of = ast::CaseOf {
+                test: tests,
+                case: j as u32,
+                test_name: test.clone(),
+                case_name: case.name.clone(),
+                takes_value: case.param.is_some(),
+                has_for: !case.inputs.is_empty(),
+                body: true,
+            };
+            // The case: its value, its inputs, then what it says.
+            let made = |p: &ast::Param, kind| Stmt::Let {
+                value: Expr { kind, span: p.span },
+                name: p.name.clone(),
+                mutable: false,
+                ty: Some(p.ty.clone()),
+                span: p.span,
+            };
             let mut stmts: Vec<Stmt> = case
-                .inputs
+                .param
                 .iter()
-                .map(|p| Stmt::Let {
-                    value: Expr {
-                        kind: ExprKind::Call(
-                            "gen_input".into(),
-                            vec![Expr {
-                                kind: ExprKind::Str(p.name.clone()),
-                                span: p.span,
-                            }],
-                        ),
-                        span: p.span,
-                    },
-                    name: p.name.clone(),
-                    mutable: false,
-                    ty: Some(p.ty.clone()),
-                    span: p.span,
-                })
+                .map(|p| made(p, ExprKind::CaseValue(Box::new(p.ty.clone()))))
                 .collect();
+            stmts.extend(case.inputs.iter().map(|p| {
+                made(
+                    p,
+                    ExprKind::Call(
+                        "gen_input".into(),
+                        vec![Expr {
+                            kind: ExprKind::Str(p.name.clone()),
+                            span: p.span,
+                        }],
+                    ),
+                )
+            }));
             stmts.extend(case.body.stmts.iter().cloned());
             let body = ast::Block {
                 stmts,
@@ -693,11 +708,12 @@ pub fn lower_cases(program: &mut ast::Program) -> Result<(), CompileError> {
                 span: case.body.span,
             };
             out.push(ast::Item::Fn(ast::FnDecl {
-                name: body_name.clone(),
-                params: case.param.iter().cloned().collect(),
+                name: case_body_name(&test, &case.name),
+                params: Vec::new(),
                 ret: None,
                 test: None,
                 cases: Vec::new(),
+                case_of: Some(Box::new(of.clone())),
                 public: false,
                 body: Expr {
                     span: body.span,
@@ -709,46 +725,37 @@ pub fn lower_cases(program: &mut ast::Program) -> Result<(), CompileError> {
             // The test of the case: `each case`, running it.
             let mut each = each.clone();
             let mut bad = None;
-            let mut call = |e: &mut Expr| {
+            let mut run = |e: &mut Expr| {
                 let ExprKind::RunCase(value) = &mut e.kind else {
                     return;
                 };
                 let value = value.take();
-                let at = |kind| Expr { kind, span: e.span };
-                e.kind = match (value, &case.param) {
-                    (Some(v), Some(_)) => ExprKind::Call(body_name.clone(), vec![*v]),
-                    (Some(v), None) => ExprKind::Block(ast::Block {
-                        stmts: vec![Stmt::Let {
-                            name: "_".into(),
-                            mutable: false,
-                            ty: None,
-                            value: *v,
-                            span: e.span,
-                        }],
-                        tail: Some(Box::new(at(ExprKind::Call(body_name.clone(), Vec::new())))),
-                        span: e.span,
-                    }),
-                    (None, None) => ExprKind::Call(body_name.clone(), Vec::new()),
-                    (None, Some(p)) => {
-                        bad.get_or_insert(CompileError::new(
-                            e.span,
-                            format!(
-                                "case {:?} takes a value ({}), and `run case()` gives none",
-                                case.name, p.name
-                            ),
-                        ));
-                        ExprKind::Unit
-                    }
+                if value.is_none()
+                    && let Some(p) = &case.param
+                {
+                    bad.get_or_insert(CompileError::new(
+                        e.span,
+                        format!(
+                            "case {:?} takes a value ({}), and `run case()` gives none",
+                            case.name, p.name
+                        ),
+                    ));
+                }
+                e.kind = ExprKind::CaseRun {
+                    test: tests,
+                    case: j as u32,
+                    value,
+                    param: case.param.as_ref().map(|p| Box::new(p.ty.clone())),
                 };
             };
             for st in &mut each.stmts {
                 match st {
-                    Stmt::Let { value, .. } => value.walk_mut(&mut call),
-                    Stmt::Expr(e) => e.walk_mut(&mut call),
+                    Stmt::Let { value, .. } => value.walk_mut(&mut run),
+                    Stmt::Expr(e) => e.walk_mut(&mut run),
                 }
             }
             if let Some(t) = &mut each.tail {
-                t.walk_mut(&mut call);
+                t.walk_mut(&mut run);
             }
             if let Some(e) = bad {
                 return Err(e);
@@ -758,6 +765,7 @@ pub fn lower_cases(program: &mut ast::Program) -> Result<(), CompileError> {
                 name: format!("test {name:?}"),
                 test: Some(name),
                 cases: Vec::new(),
+                case_of: Some(Box::new(ast::CaseOf { body: false, ..of })),
                 params: Vec::new(),
                 body: Expr {
                     span: each.span,
@@ -766,6 +774,7 @@ pub fn lower_cases(program: &mut ast::Program) -> Result<(), CompileError> {
                 ..f.clone()
             }));
         }
+        tests += 1;
     }
     program.items = out;
     Ok(())

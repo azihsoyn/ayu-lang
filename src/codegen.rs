@@ -493,6 +493,11 @@ pub struct Options {
     /// the exported global `ayu_copied`. For pages built to count what a
     /// message costs (`ayu build --target web --debug`).
     pub count_copies: bool,
+    /// For a host without the case runner (the playground): each of a
+    /// test's cases is a plain test (`test:test / case`), whose `run case`
+    /// calls the case. A case that fails then fails its test there and
+    /// then, so what follows `run case` does not run.
+    pub plain_cases: bool,
 }
 
 /// The global a module built with [`Options::count_copies`] exports: how
@@ -508,6 +513,7 @@ impl Default for Options {
             why: false,
             compact: false,
             count_copies: false,
+            plain_cases: false,
         }
     }
 }
@@ -846,6 +852,38 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             + u32::from(hash_seed.is_some())
             + u32::from(log_global.is_some())
     });
+    // A test's cases (SPEC §12.2): `run case(v)` asks the host to run the
+    // case, which reads `v` from a global of its Wasm type, after the others.
+    let case_run =
+        (!options.plain_cases && live_funcs().any(|f| runs_a_case(&f.body))).then(|| {
+            let ty = add_type(&mut types, &[Types::BOOL; 3], Types::UNIT);
+            imports.import(CASES_MODULE, "run_case", EntityType::Function(ty));
+            import_count
+        });
+    if case_run.is_some() {
+        import_count += 1;
+    }
+    // With `plain_cases`, `run case` calls the case's function itself.
+    let case_bodies: HashMap<(u32, u32), u32> = program
+        .funcs
+        .iter()
+        .enumerate()
+        .filter_map(|(i, f)| {
+            let c = f.case_of.as_ref().filter(|c| c.body)?;
+            Some(((c.test, c.case), i as u32))
+        })
+        .collect();
+    let case_cells = CaseCells::new(
+        tys,
+        live_funcs(),
+        task_global(options.trace)
+            + if threaded { 2 } else { 0 }
+            + if bench.is_some() { 3 } else { 0 }
+            + u32::from(debug.is_some())
+            + u32::from(hash_seed.is_some())
+            + u32::from(log_global.is_some())
+            + u32::from(copies_global.is_some()),
+    );
     // `extern` functions (§10.1): one import each, called from the
     // function in place of a body.
     let mut extern_imports: HashMap<usize, u32> = HashMap::new();
@@ -1062,6 +1100,11 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         bench,
         debug,
         hash_seed,
+        case_run: match case_run {
+            Some(i) => CaseRun::Host(i),
+            None => CaseRun::Direct(&case_bodies),
+        },
+        case_cells: &case_cells,
         log_global,
         log_scope: None,
         types: &program.types,
@@ -1161,7 +1204,18 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         if f.ready {
             exports.export(READY_EXPORT, ExportKind::Func, import_count + i as u32);
         }
-        if let Some(test) = &f.test {
+        if let Some(c) = f.case_of.as_ref().filter(|_| !options.plain_cases) {
+            let kind = if c.body { "body" } else { "case" };
+            exports.export(
+                &format!("{kind}:{}:{}", c.test, c.case),
+                ExportKind::Func,
+                import_count + i as u32,
+            );
+        } else if let Some(test) = f
+            .test
+            .as_ref()
+            .filter(|_| f.case_of.as_ref().is_none_or(|c| !c.body))
+        {
             let prefix = if f.bench { BENCH_PREFIX } else { TEST_PREFIX };
             exports.export(
                 &format!("{prefix}{test}"),
@@ -1907,6 +1961,21 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         );
         exports.export(COPIED_EXPORT, ExportKind::Global, g);
     }
+    for (v, _) in &case_cells.0 {
+        globals.global(
+            GlobalType {
+                val_type: *v,
+                mutable: true,
+                shared: false,
+            },
+            &match v {
+                ValType::I64 => ConstExpr::i64_const(0),
+                ValType::F32 => ConstExpr::f32_const(0.0.into()),
+                ValType::F64 => ConstExpr::f64_const(0.0.into()),
+                _ => ConstExpr::i32_const(0),
+            },
+        );
+    }
     exports.export("ayu_fail", ExportKind::Global, FAIL_SITE);
     exports.export("ayu_fail_left", ExportKind::Global, FAIL_VALUES[0]);
     exports.export("ayu_fail_right", ExportKind::Global, FAIL_VALUES[1]);
@@ -1989,6 +2058,28 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             data: sites_data(&sites, &idle).into_bytes().into(),
         });
     }
+    let cases: String = live_funcs()
+        .filter(|_| !options.plain_cases)
+        .filter_map(|f| f.case_of.as_ref().filter(|c| !c.body))
+        .map(|c| {
+            let name = |s: &str| s.replace(['\t', '\n', '\r'], " ");
+            format!(
+                "{}\t{}\t{}\t{}\t{}\t{}\n",
+                c.test,
+                c.case,
+                name(&c.test_name),
+                name(&c.case_name),
+                u8::from(c.takes_value),
+                u8::from(c.has_for)
+            )
+        })
+        .collect();
+    if !cases.is_empty() {
+        module.section(&CustomSection {
+            name: CASES_SECTION.into(),
+            data: cases.into_bytes().into(),
+        });
+    }
     if let Some(why) = &why_gen {
         module.section(&CustomSection {
             name: crate::why::SECTION.into(),
@@ -2055,6 +2146,10 @@ pub fn quoted(func: &str) -> String {
 }
 
 pub const SITES_SECTION: &str = "ayu:sites";
+/// The import module of `run case` and of the `Test` capability's helpers.
+pub const CASES_MODULE: &str = "ayu:test";
+/// The custom section that lists a test's cases (see `runtime::cases`).
+pub const CASES_SECTION: &str = "ayu:cases";
 /// Test blocks are exported as `test:<name>` when compiling for `ayu test`.
 pub const TEST_PREFIX: &str = "test:";
 
@@ -2294,7 +2389,7 @@ pub fn reachable(program: &TProgram) -> Vec<bool> {
     let mut work: Vec<usize> = (0..program.funcs.len())
         .filter(|&i| {
             let f = &program.funcs[i];
-            f.export || f.ready || f.test.is_some()
+            f.export || f.ready || f.test.is_some() || f.case_of.is_some()
         })
         .collect();
     for &i in &work {
@@ -4533,6 +4628,12 @@ struct Ctx<'a> {
     debug: Option<u32>,
     /// The global `ayu_hash_seed`, in a module that reads it.
     hash_seed: Option<u32>,
+    /// What `run case` calls: the import `ayu:test.run_case`, or with
+    /// [`Options::plain_cases`] the cases themselves, by their place.
+    case_run: CaseRun<'a>,
+    /// Where `run case(v)` keeps `v` while the case runs, by its Wasm type:
+    /// a global each (see [`CaseCells`]).
+    case_cells: &'a CaseCells,
     /// The task's log level (`log_level()`), in a module that logs.
     log_global: Option<u32>,
     /// In a function that says `Log`: the local that keeps its caller's
@@ -6995,6 +7096,50 @@ impl Ctx<'_> {
 
     fn expr_inner(&self, s: &mut InstructionSink<'_>, e: &TExpr) {
         match &e.kind {
+            // The value is kept in its global while the host runs the case,
+            // which borrows it; then it is dropped.
+            TExprKind::CaseRun { test, case, value } => {
+                let cell = value
+                    .as_ref()
+                    .and_then(|v| self.case_cells.of(self.types, v.ty).map(|g| (g, v.ty)));
+                if let Some(v) = value {
+                    self.expr(s, v);
+                    match cell {
+                        Some((g, _)) => {
+                            s.global_set(g);
+                        }
+                        None => {
+                            if val_type(self.types, v.ty).is_some() {
+                                self.drop_value(s, v.ty);
+                            }
+                        }
+                    }
+                }
+                match self.case_run {
+                    CaseRun::Host(run) => {
+                        s.i32_const(*case as i32)
+                            .i32_const(0)
+                            .i32_const(0)
+                            .call(run);
+                    }
+                    CaseRun::Direct(bodies) => {
+                        s.call(self.import_count + bodies[&(*test, *case)]);
+                    }
+                }
+                if let Some((g, ty)) = cell
+                    && self.managed(ty)
+                {
+                    s.global_get(g);
+                    self.drop_value(s, ty);
+                }
+            }
+            // The case's own reference to the value `run case` keeps.
+            TExprKind::CaseValue => {
+                if let Some(g) = self.case_cells.of(self.types, e.ty) {
+                    s.global_get(g);
+                    self.dup(s, e.ty);
+                }
+            }
             TExprKind::Bench(op, args) => self.bench_op(s, *op, args),
             TExprKind::Int(n) => {
                 s.i64_const(*n);
@@ -10822,6 +10967,7 @@ fn uses_builtin(e: &TExpr, b: Builtin) -> bool {
         | TExprKind::HashSeed
         | TExprKind::LogLevel
         | TExprKind::TzData
+        | TExprKind::CaseValue
         | TExprKind::Hole(_) => false,
         TExprKind::SetLocal(_, x)
         | TExprKind::Unary(_, x)
@@ -10854,6 +11000,7 @@ fn uses_builtin(e: &TExpr, b: Builtin) -> bool {
                 })
         }
         TExprKind::Return(v) => v.as_ref().is_some_and(|x| uses_builtin(x, b)),
+        TExprKind::CaseRun { value, .. } => value.as_ref().is_some_and(|x| uses_builtin(x, b)),
         TExprKind::Assert { cond, values, .. } => uses_builtin(cond, b) || any(values),
         TExprKind::Spawn { args, .. } => any(args),
         TExprKind::Join { task, .. } | TExprKind::Cancel { task, .. } => uses_builtin(task, b),
@@ -10886,6 +11033,52 @@ fn reads_debug(e: &TExpr) -> bool {
     let mut found = matches!(e.kind, TExprKind::DebugOutput);
     crate::typeck::for_each_child_ref(e, &mut |c| found = found || reads_debug(c));
     found
+}
+
+/// Whether `e` says `run case`.
+fn runs_a_case(e: &TExpr) -> bool {
+    let mut found = matches!(e.kind, TExprKind::CaseRun { .. });
+    crate::typeck::for_each_child_ref(e, &mut |c| found = found || runs_a_case(c));
+    found
+}
+
+/// What `run case` calls (see [`Options::plain_cases`]).
+#[derive(Clone, Copy)]
+enum CaseRun<'a> {
+    /// The import `ayu:test.run_case`.
+    Host(u32),
+    /// The case's function, by (test, case): its place in the program's.
+    Direct(&'a HashMap<(u32, u32), u32>),
+}
+
+/// The globals that hold the value of `run case(v)` while the case runs:
+/// one for each Wasm type a case's value has, and its index.
+#[derive(Default)]
+struct CaseCells(Vec<(ValType, u32)>);
+
+impl CaseCells {
+    fn new<'f>(types: &Types, funcs: impl Iterator<Item = &'f TFunc>, first: u32) -> Self {
+        fn walk(types: &Types, e: &TExpr, out: &mut Vec<ValType>) {
+            if let TExprKind::CaseValue = e.kind
+                && let Some(v) = val_type(types, e.ty)
+                && !out.contains(&v)
+            {
+                out.push(v);
+            }
+            crate::typeck::for_each_child_ref(e, &mut |c| walk(types, c, out));
+        }
+        let mut found = Vec::new();
+        for f in funcs {
+            walk(types, &f.body, &mut found);
+        }
+        Self(found.into_iter().zip(first..).collect())
+    }
+
+    /// The global for a value of type `ty`, if it has a Wasm type.
+    fn of(&self, types: &Types, ty: Ty) -> Option<u32> {
+        let v = val_type(types, ty)?;
+        self.0.iter().find(|(w, _)| *w == v).map(|(_, g)| *g)
+    }
 }
 
 /// Whether `f` reads the task's log level (`log_level()`).

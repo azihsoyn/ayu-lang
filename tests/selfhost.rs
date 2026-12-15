@@ -728,6 +728,8 @@ fn dump_expr(e: &Expr) -> String {
         ),
         ExprKind::Return(x) => format!("(return{a} {})", opt(x.as_deref(), dump_expr)),
         ExprKind::RunCase(x) => format!("(run_case{a} {})", opt(x.as_deref(), dump_expr)),
+        // Made after parsing, by `lower_cases`.
+        ExprKind::CaseRun { .. } | ExprKind::CaseValue(_) => unreachable!("not parsed"),
         ExprKind::Break => format!("(break{a})"),
         ExprKind::Continue => format!("(continue{a})"),
         ExprKind::Assign(x, value) => format!("(assign{a} {x} {})", dump_expr(value)),

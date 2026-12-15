@@ -513,6 +513,7 @@ fn children(e: &TExpr) -> Vec<&TExpr> {
         | K::Break
         | K::Continue
         | K::Hole(_)
+        | K::CaseValue
         | K::Cancelled(_)
         | K::DebugOutput
         | K::HashSeed
@@ -556,7 +557,7 @@ fn children(e: &TExpr) -> Vec<&TExpr> {
         K::Match { scrut, arms, .. } => std::iter::once(&**scrut)
             .chain(arms.iter().flat_map(|a| a.guard.iter().chain([&a.body])))
             .collect(),
-        K::Return(v) => v.as_deref().into_iter().collect(),
+        K::Return(v) | K::CaseRun { value: v, .. } => v.as_deref().into_iter().collect(),
         K::CallClosure { callee, args, .. } => std::iter::once(&**callee).chain(args).collect(),
         K::Select {
             arms,

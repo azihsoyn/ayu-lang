@@ -1446,6 +1446,8 @@ pub struct TFunc {
     pub result_local: Option<u32>,
     /// The name of a `test` block, or of a `bench` block.
     pub test: Option<String>,
+    /// A test's case, or its `each case` around it (see `crate::lower_cases`).
+    pub case_of: Option<Box<crate::ast::CaseOf>>,
     /// A `bench` block: exported for `ayu bench`, which times its `measure`.
     pub bench: bool,
     /// Where the function is declared.
@@ -1678,6 +1680,16 @@ pub enum TExprKind {
     Continue,
     /// An unfinished part of the program. Traps with the given site id if reached.
     Hole(u32),
+    /// `run case(v)` in a test's `each case` (see `crate::lower_cases`): the
+    /// host runs case `case`'s body with `value`, which the test keeps, and
+    /// goes on whether the body fails or not.
+    CaseRun {
+        test: u32,
+        case: u32,
+        value: Option<Box<TExpr>>,
+    },
+    /// In a case's body, the value its `run case` gave.
+    CaseValue,
     /// `spawn f(args)`: stores the arguments in a new task object (held in
     /// local `tmp` while it is filled in) and starts a thread that calls `f`.
     /// Its value is the task.
@@ -4132,6 +4144,7 @@ pub fn for_each_child(e: &mut TExpr, f: &mut dyn FnMut(&mut TExpr)) {
         | TExprKind::HashSeed
         | TExprKind::LogLevel
         | TExprKind::TzData
+        | TExprKind::CaseValue
         | TExprKind::Hole(_) => {}
         TExprKind::SetLocal(_, x)
         | TExprKind::Unary(_, x)
@@ -4173,7 +4186,7 @@ pub fn for_each_child(e: &mut TExpr, f: &mut dyn FnMut(&mut TExpr)) {
                 f(&mut a.body);
             }
         }
-        TExprKind::Return(v) => {
+        TExprKind::Return(v) | TExprKind::CaseRun { value: v, .. } => {
             if let Some(v) = v {
                 f(v);
             }
@@ -4259,6 +4272,7 @@ pub fn for_each_child_ref<'a>(e: &'a TExpr, f: &mut dyn FnMut(&'a TExpr)) {
         | TExprKind::HashSeed
         | TExprKind::LogLevel
         | TExprKind::TzData
+        | TExprKind::CaseValue
         | TExprKind::Hole(_) => {}
         TExprKind::SetLocal(_, x)
         | TExprKind::Unary(_, x)
@@ -4300,7 +4314,7 @@ pub fn for_each_child_ref<'a>(e: &'a TExpr, f: &mut dyn FnMut(&'a TExpr)) {
                 f(&a.body);
             }
         }
-        TExprKind::Return(v) => {
+        TExprKind::Return(v) | TExprKind::CaseRun { value: v, .. } => {
             if let Some(v) = v {
                 f(v);
             }
@@ -4940,6 +4954,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 same: Vec::new(),
                 result_local: None,
                 test: None,
+                case_of: None,
                 bench: false,
                 span: c.span,
                 closure: true,
@@ -5076,6 +5091,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             same,
             result_local,
             test: self.decl.test.clone(),
+            case_of: self.decl.case_of.clone(),
             bench: self.decl.is_bench(),
             span: self.decl.span,
             closure: false,
@@ -9328,7 +9344,33 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 };
                 (kind, Types::NEVER)
             }
-            // `lower_cases` has made each a call of the case.
+            ExprKind::CaseRun {
+                test,
+                case,
+                value,
+                param,
+            } => {
+                let value = match (value, param) {
+                    (Some(v), Some(p)) => {
+                        let want = self.resolve(p)?;
+                        let v = self.expr_with(v, Some(want))?;
+                        self.expect(want, &v, v.span)?;
+                        Some(Box::new(v))
+                    }
+                    (Some(v), None) => Some(Box::new(self.expr(v)?)),
+                    (None, _) => None,
+                };
+                (
+                    TExprKind::CaseRun {
+                        test: *test,
+                        case: *case,
+                        value,
+                    },
+                    Types::UNIT,
+                )
+            }
+            ExprKind::CaseValue(t) => (TExprKind::CaseValue, self.resolve(t)?),
+            // `lower_cases` has made each a `CaseRun`.
             ExprKind::RunCase(_) => {
                 return Err(CompileError::new(
                     span,

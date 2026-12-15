@@ -65,6 +65,8 @@ fn build(source: &str, mode: ayu::Mode) -> Result<Vec<u8>, String> {
             // Pages do not trace yet.
             trace: false,
             sched: true,
+            // The page runs plain tests: each case is one.
+            plain_cases: true,
             ..ayu::codegen::Options::default()
         },
     );

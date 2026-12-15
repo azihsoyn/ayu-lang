@@ -304,8 +304,9 @@ fn page() -> html.Html[()] =
             <div class="bar"><i></i><i></i><i></i><span>terminal</span></div>
             <pre>$ git clone https://github.com/azihsoyn/ayu-lang
 $ cd ayu-lang
-$ cargo run -- check --verify examples/contracts.ayu
-$ cargo run -- run examples/fib.ayu</pre>
+$ cargo run -- run examples/fib.ayu
+$ export AYU_SMT="$(tools/z3/install.sh)/z3"
+$ cargo run -- check --verify examples/contracts.ayu</pre>
           </div>
         </div>
       </section>

@@ -563,6 +563,12 @@ fn with_client<T>(
 /// Runs `f`, a statement on `c`, and stops the statement on the server if
 /// the task is cancelled meanwhile (SPEC §8.2): the call then fails with
 /// kind `cancelled`. A thread beside it watches, as `f` blocks.
+///
+/// The server ignores a cancellation that comes before the statement it is
+/// meant for has started, so one sent while `f` is still sending the
+/// statement would be lost, and the statement would run to its end (seen
+/// in CI, under load, as a `pg_sleep(10)` that took 10 s). The watcher
+/// therefore sends it again every [`CANCEL_AGAIN`] until `f` returns.
 fn watched<T>(
     c: &mut Client,
     tls: &Option<MakeTls>,
@@ -574,26 +580,32 @@ fn watched<T>(
     let Some(cancelled) = cancelled else {
         return f(c);
     };
+    // Cancelled before it starts: it does not start.
+    if cancelled() {
+        return Err(DbError::cancelled());
+    }
     let token = c.cancel_token();
     let fired = AtomicBool::new(false);
     let (done, finished) = channel::<()>();
     let (fired_at, token) = (&fired, &token);
     let r = std::thread::scope(|s| {
         s.spawn(move || {
+            let mut sent: Option<std::time::Instant> = None;
             while let Err(RecvTimeoutError::Timeout) =
                 finished.recv_timeout(Duration::from_millis(10))
             {
-                if cancelled() {
+                if cancelled() && sent.is_none_or(|t| t.elapsed() >= CANCEL_AGAIN) {
                     fired_at.store(true, Ordering::SeqCst);
                     // The statement then fails with code 57014. A
-                    // cancellation that comes after it ended is ignored by
-                    // the server, which is waiting for a statement.
+                    // cancellation that comes before it started, or after
+                    // it ended, is ignored by the server, which is waiting
+                    // for a statement; so it is sent until `f` returns.
                     // On a connection of its own, made as the pool's are.
                     let _ = match tls {
                         Some(tls) => token.cancel_query(tls.clone()),
                         None => token.cancel_query(NoTls),
                     };
-                    break;
+                    sent = Some(std::time::Instant::now());
                 }
             }
         });
@@ -606,6 +618,9 @@ fn watched<T>(
         r => r,
     }
 }
+
+/// How long [`watched`] waits before it sends a cancellation again.
+const CANCEL_AGAIN: Duration = Duration::from_millis(200);
 
 /// `db_query(handle, sql, params)`: the rows as JSON.
 pub fn query(h: i64, sql: &str, params: &str, cancelled: Cancelled) -> DbResult<String> {

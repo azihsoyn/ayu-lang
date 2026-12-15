@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Runs the benchmarks in Ayu, Rust, Go and MoonBit and prints two tables.
+"""Runs the benchmarks in Ayu, Rust, Go and MoonBit (and the json ones in
+JavaScript, on Node) and prints two tables.
 
     python3 bench/other/compare.py [--runs N] [name...]
 
@@ -133,6 +134,8 @@ def main():
         for target in ["wasm-gc", "native"]:
             cmd = ["moon", "run", "--release", "--target", target, ".", "--", *args]
             columns.append((f"moonbit {target}", lines(cmd, HERE / "moonbit")))
+    if shutil.which("node"):
+        columns.append(("node", lines(["node", "main.mjs", *args], HERE / "node")))
     agree = table(ayu, columns)
     agree = by_hand(ayu, go) and agree
 

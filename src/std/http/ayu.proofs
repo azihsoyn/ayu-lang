@@ -1,7 +1,7 @@
 # The checks of std/http that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "9d51afcfb11d671f"
+hash = "69ccf088db775271"
 prelude = [
   "Array.eq",
   "Bytes.eq",
@@ -116,13 +116,20 @@ prelude = [
 proved = [
   { fn = "std/http.wrap", kind = "overflow", nth = 0, check = "-" },
   { fn = "std/http.wrap", kind = "overflow", nth = 1, check = "-" },
+  { fn = "std/http.wrap", kind = "requires", nth = 0, check = "'at' 0 <= index < len()" },
+  { fn = "std/http:Request.cookie", kind = "requires", nth = 0, check = "'at' 0 <= index < len()" },
   { fn = "std/http:byte", kind = "ensures", nth = 0, check = "(0 <= i && i < b.len()) == (result >= 0)" },
   { fn = "std/http:byte", kind = "ensures", nth = 0, check = "-1 <= result && result <= 255" },
+  { fn = "std/http:byte", kind = "requires", nth = 0, check = "'at' 0 <= index < len()" },
   { fn = "std/http:hex_of", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/http:hex_of", kind = "overflow", nth = 1, check = "+" },
   { fn = "std/http:hex_of", kind = "overflow", nth = 0, check = "-" },
   { fn = "std/http:hex_of", kind = "overflow", nth = 1, check = "-" },
+  { fn = "std/http:hex_of", kind = "requires", nth = 0, check = "'at' 0 <= index < len()" },
   { fn = "std/http:is_under", kind = "overflow", nth = 0, check = "+" },
+  { fn = "std/http:is_under", kind = "requires", nth = 0, check = "'at' 0 <= index < len()" },
+  { fn = "std/http:is_under", kind = "requires", nth = 1, check = "'at' 0 <= index < len()" },
   { fn = "std/http:names_of", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/http:names_of", kind = "overflow", nth = 1, check = "+" },
+  { fn = "std/http:names_of", kind = "requires", nth = 0, check = "'set' 0 <= index < len()" },
 ]

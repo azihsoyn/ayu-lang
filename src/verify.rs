@@ -2020,6 +2020,14 @@ impl<'p> Cx<'p> {
             }
             K::Unary(op, x) => {
                 let v = self.expr(x, pc)?;
+                if x.ty == Types::FLOAT || x.ty == Types::FLOAT32 {
+                    // Not followed, as in [`Cx::binary`].
+                    let term = self.sort(x.ty).map(|s| self.new_const(&s));
+                    return Ok(Val {
+                        term,
+                        returns: v.returns,
+                    });
+                }
                 let t = self.need(v.term, x)?;
                 let term = match op {
                     UnOp::Neg if x.ty == Types::INT => {
@@ -3227,6 +3235,21 @@ impl<'p> Cx<'p> {
         pc: &str,
     ) -> Result<Val, Unsupported> {
         let lv = self.expr(l, pc)?;
+        if l.ty == Types::FLOAT || l.ty == Types::FLOAT32 {
+            // Floats are not followed: the result is some value of its
+            // type, which proves nothing about it and holds back nothing
+            // else in the function. Both sides still run.
+            let pc_r = after(pc, &lv.returns);
+            let rv = self.expr(r, &pc_r)?;
+            let mut returns = lv.returns;
+            returns.extend(rv.returns);
+            let ty = match op {
+                BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem => l.ty,
+                _ => Types::BOOL,
+            };
+            let term = self.sort(ty).map(|s| self.new_const(&s));
+            return Ok(Val { term, returns });
+        }
         let lt = self.need(lv.term, l)?;
         let pc_r = after(pc, &lv.returns);
         // `&&` and `||` evaluate their right side only sometimes.

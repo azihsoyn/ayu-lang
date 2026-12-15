@@ -286,3 +286,71 @@ fn an_unchanged_package_is_not_compiled_again() {
     assert_eq!(compiles(&String::from_utf8_lossy(&out.stderr)), 1);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A test that passed and whose code did not change is not run again; one
+/// whose code did, or that reaches the world outside, is (SPEC §12.2).
+#[test]
+fn a_test_whose_code_did_not_change_is_not_run_again() {
+    let dir = project("passes");
+    let home = dir.join(".home");
+    let file = dir.join("orders/orders_test.ayu");
+    let run = || -> String {
+        let out = Command::new(env!("CARGO_BIN_EXE_ayu"))
+            .current_dir(&dir)
+            .args(["test", "orders"])
+            .env("AYU_HOME", &home)
+            .env_remove("AYU_NO_CACHE")
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr)
+    };
+    let kept = |out: &str, name: &str| out.contains(&format!("ok    {name} (passed before)"));
+    std::fs::write(
+        dir.join("orders/orders.ayu"),
+        "pub fn count() -> Int = 3\n\npub fn total(n: Int) -> Int = n * 2\n",
+    )
+    .unwrap();
+    std::fs::write(
+        &file,
+        "test \"a count\" { assert(count() == 3) }\n\n\
+         test \"a total\" { assert(total(2) == 4) }\n\n\
+         test \"a home\" with Env { assert(env_var(\"HOME\").is_some() || true) }\n",
+    )
+    .unwrap();
+    let first = run();
+    assert!(
+        !kept(&first, "a count") && !kept(&first, "a total"),
+        "{first}"
+    );
+    let again = run();
+    assert!(
+        kept(&again, "a count") && kept(&again, "a total"),
+        "{again}"
+    );
+    // One that can read the environment runs each time.
+    assert!(
+        again.contains("ok    a home (") && !kept(&again, "a home"),
+        "{again}"
+    );
+    // A change to what one test calls runs that test, not the other.
+    std::fs::write(
+        dir.join("orders/orders.ayu"),
+        "pub fn count() -> Int = 3\n\npub fn total(n: Int) -> Int = n + n\n",
+    )
+    .unwrap();
+    let changed = run();
+    assert!(kept(&changed, "a count"), "{changed}");
+    assert!(
+        changed.contains("ok    a total (") && !kept(&changed, "a total"),
+        "{changed}"
+    );
+    // A failure is never kept: it fails again.
+    std::fs::write(
+        dir.join("orders/orders.ayu"),
+        "pub fn count() -> Int = 3\n\npub fn total(n: Int) -> Int = n + 1\n",
+    )
+    .unwrap();
+    assert!(run().contains("FAIL  a total"));
+    assert!(run().contains("FAIL  a total"));
+    let _ = std::fs::remove_dir_all(&dir);
+}

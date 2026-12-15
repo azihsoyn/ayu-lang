@@ -31,6 +31,9 @@ pub struct TestResult {
     /// For a `for` test: how many inputs it ran, and for a failure, the
     /// smallest inputs found that fail, each as `xs = [1, 2]`.
     pub generated: Option<Generated>,
+    /// Whether it did not run: it passed before with the same code
+    /// (`runtime/kept.rs`).
+    pub kept: bool,
 }
 
 /// What a `for` test was given (see [`TestResult::generated`]).
@@ -49,6 +52,9 @@ impl TestResult {
             Some(m) => format!(",\"message\":{}", crate::json::quote(m)),
             None => String::new(),
         };
+        if r.kept {
+            failure.push_str(",\"kept\":true");
+        }
         if let Some(seed) = r.seed {
             failure.push_str(&format!(",\"seed\":{seed}"));
         }
@@ -128,6 +134,9 @@ pub struct TestOptions {
     /// The tests to run, by name (a case's is `test / case`): those a path
     /// with a file or a line picked (`ayu test x_test.ayu:42`); `None`: all.
     pub only: Option<Vec<String>>,
+    /// Where the tests seen passing are kept, so that one whose code did not
+    /// change does not run again; `None`: every test runs.
+    pub kept: Option<Arc<super::kept::Kept>>,
 }
 
 /// A count of what may run at once, shared by everything one `ayu test`
@@ -226,6 +235,7 @@ impl Default for TestOptions {
             debug: true,
             jobs: None,
             only: None,
+            kept: None,
         }
     }
 }
@@ -285,14 +295,77 @@ pub fn run_tests_with(wasm: &[u8], filter: &str, options: TestOptions) -> Vec<Te
         .collect();
     // Each run is an instance of its own, so the tests of a package run side
     // by side, as many as `-j` lets with the other packages' (SPEC §12.2).
+    let prints = options
+        .kept
+        .as_ref()
+        .and_then(|_| super::kept::Fingerprints::new(wasm));
     in_parallel(&tests, options.jobs.as_deref(), |(name, export, case)| {
-        let (name, export, case) = (name.clone(), export.as_str(), *case);
+        // A case runs its test's `each case`, which calls its body.
+        let body = export.replacen("case:", "body:", 1);
+        let roots: Vec<&str> = if case.is_some() {
+            vec![export.as_str(), body.as_str()]
+        } else {
+            vec![export.as_str()]
+        };
+        let kept = options.kept.as_deref();
+        let fingerprint = prints.as_ref().and_then(|p| p.of(&roots));
+        if let (Some(kept), Some(fp)) = (kept, &fingerprint)
+            && let Some(pass) = kept.get(name, fp)
+        {
+            return TestResult {
+                name: name.clone(),
+                failure: None,
+                output: Vec::new(),
+                elapsed: std::time::Duration::ZERO,
+                seed: None,
+                schedule: None,
+                schedules: pass.schedules,
+                complete: pass.complete,
+                work: None,
+                generated: pass.runs.map(|runs| Generated {
+                    runs,
+                    inputs: Vec::new(),
+                }),
+                kept: true,
+            };
+        }
+        let result = run_one(&runner, scheduled, seeds, name, export, *case, &options);
+        // A pass that printed nothing is kept; one that printed would not
+        // show what it printed.
+        if let (Some(kept), Some(fp)) = (kept, &fingerprint)
+            && result.failure.is_none()
+            && result.output.is_empty()
+            && result.complete != Some(false)
+        {
+            let pass = super::kept::Pass {
+                schedules: result.schedules,
+                complete: result.complete,
+                runs: result.generated.as_ref().map(|g| g.runs),
+            };
+            kept.put(name, fp, pass);
+        }
+        result
+    })
+}
+
+/// Runs one test, or one case, as [`run_tests_with`] says.
+fn run_one(
+    runner: &anyhow::Result<Runner>,
+    scheduled: bool,
+    seeds: u64,
+    name: &str,
+    export: &str,
+    case: Option<u32>,
+    options: &TestOptions,
+) -> TestResult {
+    {
+        let name = name.to_string();
         let start = std::time::Instant::now();
         let mut failure = None;
         let mut output = Vec::new();
         let mut work = None;
         if scheduled && (options.preemptions.is_some() || options.schedule.is_some()) {
-            return run_systematic(runner.as_ref().ok(), name, export, case, &options, start);
+            return run_systematic(runner.as_ref().ok(), name, export, case, options, start);
         }
         let mut failed_seed = None;
         let mut generated = None;
@@ -314,7 +387,7 @@ pub fn run_tests_with(wasm: &[u8], filter: &str, options: TestOptions) -> Vec<Te
                     choices: Some(Arc::new(choices)),
                     ..run.clone()
                 };
-                let result = match &runner {
+                let result = match runner {
                     Ok(r) => call(r, export, run),
                     Err(e) => Err(anyhow!("{e}")),
                 };
@@ -360,8 +433,9 @@ pub fn run_tests_with(wasm: &[u8], filter: &str, options: TestOptions) -> Vec<Te
             complete: None,
             work,
             generated,
+            kept: false,
         }
-    })
+    }
 }
 
 /// How many inputs a `for` test is run with.
@@ -548,6 +622,7 @@ fn run_systematic(
         complete,
         work: None,
         generated: None,
+        kept: false,
     };
     if let Some(prefix) = &options.schedule {
         let (path, failure, output) = run_one(prefix.clone(), true);

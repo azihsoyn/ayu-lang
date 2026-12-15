@@ -10,7 +10,7 @@
 A functional, verification-oriented programming language that compiles to WebAssembly, with
 Go-style concurrency on Wasm threads.
 
-**[azihsoyn.github.io/ayu-lang](https://azihsoyn.github.io/ayu-lang/)**: the documentation, a tour
+**[ayu-lang.org](https://ayu-lang.org/)**: the documentation, a tour
 of the language, and a playground that runs Ayu in the browser.
 
 Built for enterprise SaaS: API contracts, settings, secrets and personal data are types, so
@@ -25,6 +25,32 @@ like code that may only touch what its declared capabilities allow.
 
 The compiler is written in Rust and emits Wasm binaries directly (no LLVM, no WAT step).
 The syntax is provisional.
+
+## Install
+
+Ayu has no releases yet: it is built from source, with a recent stable Rust (`rustup update`).
+
+```sh
+git clone https://github.com/azihsoyn/ayu-lang && cd ayu-lang
+cargo install --locked --path .
+ayu run examples/fib.ayu
+```
+
+`ayu check --verify` needs [Z3](https://github.com/Z3Prover/z3), as the `z3` command or
+at the path in `AYU_SMT`. Any recent Z3 works. `tools/z3/install.sh` installs the version
+the standard library's proofs are made with (macOS and Linux), checked against its
+SHA-256:
+
+```sh
+export AYU_SMT="$(tools/z3/install.sh)/z3"
+ayu check --verify examples/contracts.ayu
+```
+
+It proves the example's contracts but one, and shows the input that breaks it:
+`might trap: '*' overflows (fact), e.g. when n = 4611686018427387904`.
+
+The [playground](https://ayu-lang.org/) runs Ayu in the browser, with
+nothing to install.
 
 ## Example
 
@@ -72,9 +98,9 @@ top how to run it.
 
 ## Language
 
-[The language at a glance](https://azihsoyn.github.io/ayu-lang/language.html)
+[The language at a glance](https://ayu-lang.org/language.html)
 ([docs/language.md](docs/language.md)) lists what Ayu has today, feature by feature, and
-what it does not have yet. The [tour](https://azihsoyn.github.io/ayu-lang/) teaches it a
+what it does not have yet. The [tour](https://ayu-lang.org/) teaches it a
 lesson at a time, and [SPEC.md](SPEC.md) is the full specification.
 
 ## How it works
@@ -85,7 +111,7 @@ The compiler is written in Rust and emits Wasm directly:
 source ─▶ lexer ─▶ parser ─▶ typeck ─▶ codegen ─▶ .wasm
 ```
 
-[How the compiler works](https://azihsoyn.github.io/ayu-lang/internals.html)
+[How the compiler works](https://ayu-lang.org/internals.html)
 ([docs/internals.md](docs/internals.md)) says what each part of `src/` does.
 
 ## Performance

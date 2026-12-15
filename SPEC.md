@@ -9093,7 +9093,9 @@ features = ["markup"]
     it, without sorting: the cost of a page is its rows and the list's runs of 64, not
     the list. A filter's `window(from, n)` keeps the filter with its places (as for a
     `$for` that goes through it, a change at a place of the list found in it in O(log
-    n)), and takes the window from what it keeps for each message. A let that only sorts
+    n)), and takes the window from what it keeps for each message; where only windows
+    read the filter, it is kept in runs of 64, so that a change copies one run and the
+    list of runs, not the filter, which the last environment still holds. A let that only sorts
     (`let sorted = hits.sort_by(c)`), which the other lets and the page read only by
     `take`, `window` and `len()`, is put where it is read, so those follow too and the
     sorted list is never made whole. A let it cannot follow that reads a list (of the

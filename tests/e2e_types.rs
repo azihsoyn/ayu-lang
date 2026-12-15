@@ -2068,6 +2068,45 @@ pub fn main() with Stdio {
 }
 
 #[test]
+fn json_parse_numbers_with_a_point() {
+    // A number with a point and no exponent is read on from the point while
+    // its digits fit an Int; the rest, and the mistakes, the long way.
+    let src = r##"
+import "std/json"
+
+fn show(t: String) -> String = match json.parse(t) {
+  Ok(v) => json.write(v)
+  Err(e) => "error: ${e.message}"
+}
+
+pub fn main() with Stdio {
+  for t in ["-65.613616999999977", "0.000123", "-0.0", "0.0", "1.", "1.e5", "01.5", "0.12345678901234567890123", "123456789012345678.5", "12345678901234567.25", "1.5e2", "-.5", "2.5x", "[0.5,-1.25]"] {
+    print(show(t))
+  }
+}
+"##;
+    assert_eq!(
+        lines(src),
+        [
+            "-65.61361699999998",
+            "0.000123",
+            "-0.0",
+            "0.0",
+            "error: 1:3: expected a digit after '.'",
+            "error: 1:3: expected a digit after '.'",
+            "error: 1:1: a number cannot start with 0",
+            "0.12345678901234568",
+            "1.2345678901234568e17",
+            "1.2345678901234568e16",
+            "150.0",
+            "error: 1:2: expected a digit",
+            "error: 1:4: unexpected text after the value",
+            "[0.5,-1.25]",
+        ]
+    );
+}
+
+#[test]
 fn json_read_straight_is_read_through_a_value() {
     // `json.read` reads a type that derives `Json` straight from the text,
     // and gives up to `parse` and `from_json` on anything else: what it

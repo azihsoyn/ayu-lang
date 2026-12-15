@@ -987,10 +987,41 @@ fn number(b: Bytes, start: Int) -> Result[Parsed, Error] {
     c = byte(b, i)
   }
   let digits = i - first
-  if digits == 0 || digits == 18 || c == 46 || c == 101 || c == 69 || (digits > 1 && byte(b, first) == 48) {
+  if digits == 0 || digits == 18 || c == 101 || c == 69 || (digits > 1 && byte(b, first) == 48) {
     return any_number(b, start)
   }
+  if c == 46 {
+    return fraction(b, start, i, n, digits, negative)
+  }
   Ok(Parsed { value: Int(if negative { -n } else { n }), next: i })
+}
+
+// A number with a point at `point`, after `digits` digits that make `n`:
+// read on from there while all its digits fit one Int, and without an
+// exponent (`-65.613616999999977`). Any other is `any_number`'s.
+fn fraction(b: Bytes, start: Int, point: Int, n: Int, digits: Int, negative: Bool) -> Result[Parsed, Error] {
+  var m = n
+  // (A zero before the first digit that counts is not one of the 18.)
+  var kept = if n == 0 { 0 } else { digits }
+  var i = point + 1
+  var c = byte(b, i)
+  if c < 48 || c > 57 {
+    return any_number(b, start)
+  }
+  while c >= 48 && c <= 57 && kept < 18 {
+    m = m * 10 + (c - 48)
+    if m > 0 {
+      kept = kept + 1
+    }
+    i = i + 1
+    c = byte(b, i)
+  }
+  if (c >= 48 && c <= 57) || c == 101 || c == 69 {
+    return any_number(b, start)
+  }
+  let first = if negative { start + 1 } else { start }
+  let x = decimal_value(b, first, m, kept, 0, false, i - point - 1, 0)
+  Ok(Parsed { value: Float(if negative { -x } else { x }), next: i })
 }
 
 fn any_number(b: Bytes, start: Int) -> Result[Parsed, Error] {

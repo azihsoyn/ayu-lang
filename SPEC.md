@@ -6088,10 +6088,11 @@ test "reads config" with Fs {          // tests declare their capabilities too
     struct, whose fields have names, reads better than a tuple.
   - `each case` runs `run case` exactly once. If it ends without it, or fails before it,
     the case fails and says so.
-  - *(later)* What follows `run case` runs even when the case fails, in the same run, with
+  - What follows `run case` runs even when the case fails, in the same run, with
     `each case`'s values as they were, so a database it made is dropped; `case_failed()`
-    tells it. Until the compiler makes a case's body a function of its own, a failing case
-    ends its run where it fails.
+    tells it. The site's playground, which runs tests in the browser, has no case runner:
+    there a failing case ends its run where it fails, and what follows `run case` does not
+    run.
   - There are no `beforeEach` and `afterEach` hooks, no setup in `ayu.toml`, and no
     test re-run once per section as Catch2 does (§16, "Decided against"): what runs
     around a case is written in the test, in the order it runs.

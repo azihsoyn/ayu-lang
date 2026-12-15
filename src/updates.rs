@@ -1589,6 +1589,13 @@ enum LetKind {
         init: usize,
         max: bool,
     },
+    /// `hits.window(from, n)` of a filter of a list of the state: the
+    /// filter is kept with its places (as for a `$for`), and the window is
+    /// taken from what it keeps, for every message.
+    Places {
+        list: String,
+        hole: usize,
+    },
     Other {
         hole: usize,
     },
@@ -1988,7 +1995,8 @@ fn shape(e: &Expr) -> String {
 }
 
 /// The lists of the state (`m.rows`) that `e` reads as whole lists: other
-/// than by `len()`, `at(i)`, `get(i)`, `last()` and `is_empty()`.
+/// than by `len()`, `at(i)`, `get(i)`, `last()`, `is_empty()`, `take(k)`
+/// and `window(from, n)`, which read only what they give.
 fn whole_state_lists(e: &Expr, state: &str, lists: &[String], out: &mut Vec<String>) {
     let list_of = |x: &Expr| match &plain(x).kind {
         ExprKind::Field(of, f)
@@ -2001,7 +2009,8 @@ fn whole_state_lists(e: &Expr, state: &str, lists: &[String], out: &mut Vec<Stri
     match &e.kind {
         ExprKind::Method(recv, m, _)
             if list_of(recv).is_some()
-                && ["len", "at", "get", "last", "is_empty"].contains(&m.as_str()) =>
+                && ["len", "at", "get", "last", "is_empty", "take", "window"]
+                    .contains(&m.as_str()) =>
         {
             for c in children(e).into_iter().skip(1) {
                 whole_state_lists(c, state, lists, out);
@@ -2282,6 +2291,33 @@ impl Gen {
                         }
                     }
                 }
+                ExprKind::Method(recv, m, args)
+                    if m == "window"
+                        && args.len() == 2
+                        && matches!(&plain(recv).kind, ExprKind::Var(f) if plan.filters.contains(f)) =>
+                {
+                    let ExprKind::Var(f) = &plain(recv).kind else {
+                        unreachable!("a filter")
+                    };
+                    if self.positional(&mut plan, &items, f) {
+                        plan.windows |= self.reads(&args[0], &[]) | self.reads(&args[1], &[]);
+                        let mut e = v.clone();
+                        if let ExprKind::Method(r, ..) = &mut e.kind {
+                            **r = Expr {
+                                kind: ExprKind::Var(format!("ayu_pl_{f}")),
+                                span: r.span,
+                            };
+                        }
+                        self.holes.push(e);
+                        plan.slots.push((name.clone(), t.clone()));
+                        Some(LetKind::Places {
+                            list: f.clone(),
+                            hole: self.holes.len() - 1,
+                        })
+                    } else {
+                        None
+                    }
+                }
                 ExprKind::Method(inner, m, args)
                     if m == "take"
                         && args.len() == 1
@@ -2422,35 +2458,46 @@ impl Gen {
         let mut looped = Vec::new();
         for_lists(markup, &mut looped);
         for n in looped {
-            let Some((
-                _,
-                LetKind::Filter {
-                    src: Src::Field(f), ..
-                },
-            )) = plan.kinds.iter().find(|(k, _)| *k == n)
-            else {
-                continue;
-            };
-            let (Some(item), Some(at)) = (
-                items.iter().find(|(k, _)| *k == n).map(|(_, t)| t.clone()),
-                self.fields
-                    .iter()
-                    .position(|(x, _)| x == f)
-                    .and_then(|i| plan.sources.iter().position(|s| *s == i)),
-            ) else {
-                continue;
-            };
-            if !plan.filters.contains(&n) || plan.positional.iter().any(|(k, ..)| *k == n) {
-                continue;
-            }
-            plan.slots
-                .push((format!("ayu_pl_{n}"), format!("Array[{item}]")));
-            plan.slots
-                .push((format!("ayu_fw_{n}"), "html.Flags".into()));
-            plan.slots.push((format!("ayu_h_{n}"), "Array[Int]".into()));
-            plan.positional.push((n, item, f.clone(), at));
+            self.positional(&mut plan, &items, &n);
         }
         follows.then_some(plan)
+    }
+
+    /// Keeps the filter `n` of a list of the state with its places; whether
+    /// it is (or already was).
+    fn positional(&self, plan: &mut IncPlan, items: &[(String, String)], n: &str) -> bool {
+        if plan.positional.iter().any(|(k, ..)| k == n) {
+            return true;
+        }
+        let Some((
+            _,
+            LetKind::Filter {
+                src: Src::Field(f), ..
+            },
+        )) = plan.kinds.iter().find(|(k, _)| k == n)
+        else {
+            return false;
+        };
+        let (Some(item), Some(at)) = (
+            items.iter().find(|(k, _)| k == n).map(|(_, t)| t.clone()),
+            self.fields
+                .iter()
+                .position(|(x, _)| x == f)
+                .and_then(|i| plan.sources.iter().position(|s| *s == i)),
+        ) else {
+            return false;
+        };
+        if !plan.filters.iter().any(|k| k == n) {
+            return false;
+        }
+        let f = f.clone();
+        plan.slots
+            .push((format!("ayu_pl_{n}"), format!("Array[{item}]")));
+        plan.slots
+            .push((format!("ayu_fw_{n}"), "html.Flags".into()));
+        plan.slots.push((format!("ayu_h_{n}"), "Array[Int]".into()));
+        plan.positional.push((n.to_string(), item, f, at));
+        true
     }
 
     /// The list `e` as one the lets follow, and its element type: a list of
@@ -2806,7 +2853,7 @@ impl Gen {
                         again(3)
                     ));
                 }
-                LetKind::Other { hole } => {
+                LetKind::Other { hole } | LetKind::Places { hole, .. } => {
                     make.push_str(&format!("let {name} = ayu_hole({hole})\n "));
                     step.push_str(&format!("let {name} = ayu_hole({hole})\n "));
                 }
@@ -2824,6 +2871,7 @@ impl Gen {
                 LetKind::Other { .. } if name.starts_with("ayu_w_") => {
                     noted(&mut ops, name, 1, format!("{name}.len()"))
                 }
+                LetKind::Places { .. } => noted(&mut ops, name, 0, format!("{name}.len()")),
                 LetKind::Other { .. } => noted(&mut ops, name, 2, "0".into()),
             };
             step.push_str(&note);
@@ -2847,7 +2895,7 @@ impl Gen {
                 }
                 LetKind::Extreme { .. } => vec![format!("ayu_sorted_{n}"), format!("ayu_t_{n}")],
                 LetKind::Any { .. } => vec![format!("ayu_c_{n}")],
-                LetKind::Other { .. } => vec![],
+                LetKind::Places { .. } | LetKind::Other { .. } => vec![],
             })
             .collect();
         let mut olds = vec!["_".to_string()];
@@ -3804,9 +3852,11 @@ fn derive(
                 .kinds
                 .iter()
                 .filter_map(|(n, k)| match k {
-                    LetKind::Filter { .. } if p.positional.iter().any(|(k, ..)| k == n) => Some(
-                        format!("`{n}` (filter, kept with its places, which its `$for` follows)"),
-                    ),
+                    LetKind::Filter { .. } if p.positional.iter().any(|(k, ..)| k == n) => {
+                        Some(format!(
+                            "`{n}` (filter, kept with its places, which a `$for` or a window reads)"
+                        ))
+                    }
                     LetKind::Filter { .. } => Some(format!("`{n}` (filter, kept as its count)")),
                     LetKind::Map { .. } => Some(format!("`{n}` (map, kept as its count)")),
                     LetKind::SumBy { .. } => Some(format!("`{n}` (sum_by)")),
@@ -3817,6 +3867,9 @@ fn derive(
                     )),
                     LetKind::TopK { .. } => Some(format!("`{n}` (sort_by, take)")),
                     LetKind::Window { .. } => Some(format!("`{n}` (sort_by, window)")),
+                    LetKind::Places { list, .. } => Some(format!(
+                        "`{n}` (window of `{list}`, taken from it kept with its places)"
+                    )),
                     LetKind::Any { all, .. } => Some(format!(
                         "`{n}` ({}, kept as a count)",
                         if *all { "all" } else { "any" }
@@ -3840,6 +3893,7 @@ fn derive(
                     LetKind::Extreme { .. } => "fold, a min",
                     LetKind::TopK { .. } => "sort_by, take",
                     LetKind::Window { .. } => "sort_by, window",
+                    LetKind::Places { .. } => "filter, window",
                     LetKind::Any { all: true, .. } => "all",
                     LetKind::Any { .. } => "any",
                     LetKind::Other { .. } => {
@@ -3942,7 +3996,7 @@ fn derive(
                         .collect();
                     if m & p.windows != 0 {
                         parts.push(format!(
-                            "changes {}, which a window reads: it is taken again from the sorted list (O(runs + n))",
+                            "changes {}, which a window reads: it is taken again from the list kept, not worked out (O(rows shown + runs))",
                             names(m & p.windows)
                         ));
                     }

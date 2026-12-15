@@ -1,7 +1,7 @@
 # The checks of std/html that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "238d94009ccf5b6d"
+hash = "79dc0f3f438ea64f"
 prelude = [
   "Array.eq",
   "Bytes.eq",
@@ -96,5 +96,7 @@ prelude = [
 proved = [
   { fn = "std/html:set_firsts", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/html:set_firsts", kind = "overflow", nth = 0, check = "-" },
+  { fn = "std/html:set_firsts", kind = "requires", nth = 0, check = "'at' 0 <= index < len()" },
   { fn = "std/html:set_places", kind = "overflow", nth = 0, check = "+" },
+  { fn = "std/html:set_places", kind = "requires", nth = 0, check = "'at' 0 <= index < len()" },
 ]

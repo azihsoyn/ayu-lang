@@ -1,7 +1,7 @@
 # The checks of std/sjis that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "145bdc577b9eda04"
+hash = "96858474b40f1502"
 prelude = [
   "Map.get",
   "Map.insert",
@@ -34,6 +34,8 @@ proved = [
   { fn = "std/sjis.decode", kind = "overflow", nth = 1, check = "-" },
   { fn = "std/sjis.decode", kind = "overflow", nth = 2, check = "-" },
   { fn = "std/sjis.decode", kind = "overflow", nth = 3, check = "-" },
+  { fn = "std/sjis.decode", kind = "requires", nth = 0, check = "'at' 0 <= index < len()" },
+  { fn = "std/sjis.decode", kind = "requires", nth = 1, check = "'at' 0 <= index < len()" },
   { fn = "std/sjis:encoded", kind = "invariant", nth = 0, check = "0 <= i && i <= n && n == text.len() && 1 <= line && line <= i + 1 && 1 <= column && column <= i + 1" },
   { fn = "std/sjis:encoded", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/sjis:encoded", kind = "overflow", nth = 1, check = "+" },
@@ -43,6 +45,7 @@ proved = [
   { fn = "std/sjis:encoded", kind = "overflow", nth = 5, check = "+" },
   { fn = "std/sjis:encoded", kind = "overflow", nth = 0, check = "-" },
   { fn = "std/sjis:encoded", kind = "overflow", nth = 1, check = "-" },
+  { fn = "std/sjis:encoded", kind = "requires", nth = 0, check = "'at' 0 <= index < len()" },
   { fn = "std/sjis:hex_at", kind = "ensures", nth = 0, check = "0 <= result && result <= 65535" },
   { fn = "std/sjis:hex_at", kind = "invariant", nth = 0, check = "4 * i <= k && k <= stop && stop == 4 * i + 4 && stop <= table.len() && 0 <= n && n <= 65535" },
   { fn = "std/sjis:hex_at", kind = "overflow", nth = 0, check = "*" },
@@ -55,6 +58,7 @@ proved = [
   { fn = "std/sjis:hex_at", kind = "overflow", nth = 3, check = "+" },
   { fn = "std/sjis:hex_at", kind = "overflow", nth = 0, check = "-" },
   { fn = "std/sjis:hex_at", kind = "overflow", nth = 1, check = "-" },
+  { fn = "std/sjis:hex_at", kind = "requires", nth = 0, check = "'at' 0 <= index < len()" },
   { fn = "std/sjis:put_pointer", kind = "requires", nth = 0, check = "0 <= at && at < 11280" },
   { fn = "std/sjis:put_utf8", kind = "requires", nth = 0, check = "0 <= c && c <= 65535" },
   { fn = "std/sjis:utf8_at", kind = "ensures", nth = 0, check = "0 <= result.0 && result.0 < 16777216 && 1 <= result.1 && result.1 <= b.len() - i" },
@@ -73,6 +77,8 @@ proved = [
   { fn = "std/sjis:utf8_at", kind = "overflow", nth = 2, check = "-" },
   { fn = "std/sjis:utf8_at", kind = "overflow", nth = 3, check = "-" },
   { fn = "std/sjis:utf8_at", kind = "overflow", nth = 4, check = "-" },
+  { fn = "std/sjis:utf8_at", kind = "requires", nth = 0, check = "'at' 0 <= index < len()" },
+  { fn = "std/sjis:utf8_at", kind = "requires", nth = 1, check = "'at' 0 <= index < len()" },
   { fn = "std/sjis:utf8_at", kind = "requires", nth = 0, check = "0 <= i && i < b.len()" },
   { fn = "std/sjis:utf8_at", kind = "shift", nth = 0, check = "shift_left" },
 ]

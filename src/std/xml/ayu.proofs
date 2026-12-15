@@ -1,7 +1,7 @@
 # The checks of std/xml that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "f3169a314055fa48"
+hash = "24f320626c343366"
 prelude = [
   "Array.eq",
   "Array.slice",
@@ -105,6 +105,8 @@ prelude = [
 ]
 proved = [
   { fn = "std/xml:Element.with_attr", kind = "overflow", nth = 0, check = "+" },
+  { fn = "std/xml:Element.with_attr", kind = "requires", nth = 0, check = "'at' 0 <= index < len()" },
+  { fn = "std/xml:Element.with_attr", kind = "requires", nth = 0, check = "'set' 0 <= index < len()" },
   { fn = "std/xml:escaped", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/xml:escaped", kind = "overflow", nth = 1, check = "+" },
   { fn = "std/xml:escaped", kind = "overflow", nth = 2, check = "+" },
@@ -112,6 +114,7 @@ proved = [
   { fn = "std/xml:escaped", kind = "overflow", nth = 4, check = "+" },
   { fn = "std/xml:listed", kind = "overflow", nth = 0, check = "-" },
   { fn = "std/xml:listed", kind = "overflow", nth = 1, check = "-" },
+  { fn = "std/xml:listed", kind = "requires", nth = 0, check = "'at' 0 <= index < len()" },
   { fn = "std/xml:value", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/xml:value", kind = "overflow", nth = 1, check = "+" },
   { fn = "std/xml:value", kind = "overflow", nth = 2, check = "+" },

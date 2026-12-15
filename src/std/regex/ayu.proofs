@@ -1,7 +1,7 @@
 # The checks of std/regex that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "c063e1f3788e7d88"
+hash = "4d36cfa5aa52143a"
 prelude = [
   "Int.to_string",
   "Map.get",
@@ -33,15 +33,23 @@ prelude = [
   "shown_text",
 ]
 proved = [
+  { fn = "std/regex:alternatives", kind = "requires", nth = 0, check = "'at' 0 <= index < len()" },
   { fn = "std/regex:class_in", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/regex:class_in", kind = "overflow", nth = 0, check = "-" },
+  { fn = "std/regex:class_in", kind = "requires", nth = 0, check = "'at' 0 <= index < len()" },
   { fn = "std/regex:has", kind = "overflow", nth = 0, check = "*" },
   { fn = "std/regex:has", kind = "overflow", nth = 1, check = "*" },
   { fn = "std/regex:has", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/regex:has", kind = "overflow", nth = 1, check = "+" },
   { fn = "std/regex:has", kind = "overflow", nth = 2, check = "+" },
+  { fn = "std/regex:has", kind = "requires", nth = 0, check = "'at' 0 <= index < len()" },
+  { fn = "std/regex:has", kind = "requires", nth = 1, check = "'at' 0 <= index < len()" },
   { fn = "std/regex:prefix", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/regex:prefix", kind = "overflow", nth = 1, check = "+" },
   { fn = "std/regex:prefix", kind = "overflow", nth = 2, check = "+" },
   { fn = "std/regex:prefix", kind = "overflow", nth = 3, check = "+" },
+  { fn = "std/regex:prefix", kind = "requires", nth = 0, check = "'at' 0 <= index < len()" },
+  { fn = "std/regex:prefix", kind = "requires", nth = 1, check = "'at' 0 <= index < len()" },
+  { fn = "std/regex:prefix", kind = "requires", nth = 2, check = "'at' 0 <= index < len()" },
+  { fn = "std/regex:sequence", kind = "requires", nth = 0, check = "'at' 0 <= index < len()" },
 ]

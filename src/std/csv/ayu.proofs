@@ -1,7 +1,7 @@
 # The checks of std/csv that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "5e3ebd8307683621"
+hash = "89f0faa2a3336b6f"
 prelude = [
   "Map.contains",
   "Map.insert",
@@ -61,6 +61,7 @@ prelude = [
   "string_split",
 ]
 proved = [
+  { fn = "std/csv:Reader.separator", kind = "requires", nth = 0, check = "'at' 0 <= index < len()" },
   { fn = "std/csv:advance", kind = "invariant", nth = 0, check = "0 <= i && i <= n + 1" },
   { fn = "std/csv:advance", kind = "invariant", nth = 0, check = "now < 4611686018427387904 + i && count < 4611686018427387904 + i" },
   { fn = "std/csv:advance", kind = "overflow", nth = 0, check = "+" },
@@ -78,6 +79,14 @@ proved = [
   { fn = "std/csv:advance", kind = "overflow", nth = 12, check = "+" },
   { fn = "std/csv:advance", kind = "overflow", nth = 13, check = "+" },
   { fn = "std/csv:advance", kind = "overflow", nth = 0, check = "-" },
+  { fn = "std/csv:advance", kind = "requires", nth = 0, check = "'at' 0 <= index < len()" },
+  { fn = "std/csv:advance", kind = "requires", nth = 1, check = "'at' 0 <= index < len()" },
+  { fn = "std/csv:advance", kind = "requires", nth = 2, check = "'at' 0 <= index < len()" },
+  { fn = "std/csv:advance", kind = "requires", nth = 3, check = "'at' 0 <= index < len()" },
+  { fn = "std/csv:advance", kind = "requires", nth = 4, check = "'at' 0 <= index < len()" },
+  { fn = "std/csv:advance", kind = "requires", nth = 5, check = "'at' 0 <= index < len()" },
   { fn = "std/csv:cell", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/csv:cell", kind = "overflow", nth = 0, check = "-" },
+  { fn = "std/csv:cell", kind = "requires", nth = 0, check = "'at' 0 <= index < len()" },
+  { fn = "std/csv:cell", kind = "requires", nth = 1, check = "'at' 0 <= index < len()" },
 ]

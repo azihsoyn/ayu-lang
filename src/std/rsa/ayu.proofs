@@ -1,7 +1,7 @@
 # The checks of std/rsa that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "f9e07a34d142d275"
+hash = "e345679b72ab245b"
 prelude = [
   "Array.eq",
   "Bytes.eq",
@@ -32,4 +32,14 @@ prelude = [
 ]
 proved = [
   { fn = "std/rsa:certificate_key", kind = "overflow", nth = 0, check = "+" },
+  { fn = "std/rsa:certificate_key", kind = "requires", nth = 0, check = "'at' 0 <= index < len()" },
+  { fn = "std/rsa:check_algorithm", kind = "requires", nth = 0, check = "'at' 0 <= index < len()" },
+  { fn = "std/rsa:pkcs1_key", kind = "requires", nth = 0, check = "'at' 0 <= index < len()" },
+  { fn = "std/rsa:pkcs1_key", kind = "requires", nth = 1, check = "'at' 0 <= index < len()" },
+  { fn = "std/rsa:pkcs1_private_bits", kind = "requires", nth = 0, check = "'at' 0 <= index < len()" },
+  { fn = "std/rsa:pkcs1_private_bits", kind = "requires", nth = 1, check = "'at' 0 <= index < len()" },
+  { fn = "std/rsa:pkcs8_key", kind = "requires", nth = 0, check = "'at' 0 <= index < len()" },
+  { fn = "std/rsa:pkcs8_key", kind = "requires", nth = 1, check = "'at' 0 <= index < len()" },
+  { fn = "std/rsa:spki_of", kind = "requires", nth = 0, check = "'at' 0 <= index < len()" },
+  { fn = "std/rsa:spki_of", kind = "requires", nth = 1, check = "'at' 0 <= index < len()" },
 ]

@@ -1,7 +1,7 @@
 # The checks of std/zip that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "d7c37806eec21969"
+hash = "99bed990a57b376f"
 prelude = [
   "Bytes.eq",
   "Int.compare",
@@ -46,6 +46,15 @@ prelude = [
   "string_split",
 ]
 proved = [
+  { fn = "std/zip:Writer.end_file", kind = "overflow", nth = 0, check = "+" },
+  { fn = "std/zip:Writer.end_file", kind = "overflow", nth = 1, check = "+" },
+  { fn = "std/zip:Writer.file", kind = "overflow", nth = 0, check = "+" },
+  { fn = "std/zip:Writer.file", kind = "overflow", nth = 1, check = "+" },
+  { fn = "std/zip:Writer.file", kind = "overflow", nth = 2, check = "+" },
+  { fn = "std/zip:Writer.file", kind = "overflow", nth = 0, check = "-" },
+  { fn = "std/zip:Writer.write", kind = "overflow", nth = 0, check = "+" },
+  { fn = "std/zip:Writer.write", kind = "overflow", nth = 1, check = "+" },
+  { fn = "std/zip:Writer.write", kind = "overflow", nth = 2, check = "+" },
   { fn = "std/zip:clash", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/zip:clash", kind = "overflow", nth = 1, check = "+" },
   { fn = "std/zip:clash", kind = "overflow", nth = 2, check = "+" },
@@ -164,6 +173,15 @@ proved = [
   { fn = "std/zip:invariant Entry", kind = "requires", nth = 0, check = "at < 4503599627370496" },
   { fn = "std/zip:invariant Entry", kind = "requires", nth = 0, check = "packed < 4503599627370496" },
   { fn = "std/zip:invariant Entry", kind = "requires", nth = 0, check = "size < 4503599627370496" },
+  { fn = "std/zip:invariant Writer", kind = "requires", nth = 0, check = "0 <= count" },
+  { fn = "std/zip:invariant Writer", kind = "requires", nth = 0, check = "0 <= header_at" },
+  { fn = "std/zip:invariant Writer", kind = "requires", nth = 0, check = "0 <= packed" },
+  { fn = "std/zip:invariant Writer", kind = "requires", nth = 0, check = "0 <= size" },
+  { fn = "std/zip:invariant Writer", kind = "requires", nth = 0, check = "at < 4294967295" },
+  { fn = "std/zip:invariant Writer", kind = "requires", nth = 0, check = "count < 65535" },
+  { fn = "std/zip:invariant Writer", kind = "requires", nth = 0, check = "header_at <= at" },
+  { fn = "std/zip:invariant Writer", kind = "requires", nth = 0, check = "packed <= at" },
+  { fn = "std/zip:invariant Writer", kind = "requires", nth = 0, check = "size < 4294967295" },
   { fn = "std/zip:placed", kind = "overflow", nth = 0, check = "-" },
   { fn = "std/zip:u16", kind = "ensures", nth = 0, check = "0 <= result && result <= 65535" },
   { fn = "std/zip:u16", kind = "overflow", nth = 0, check = "*" },

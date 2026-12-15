@@ -84,7 +84,7 @@ pub fn main() -> Result[(), String] with Net, Stdio {
   let l = listen(0)?
   var served = 0
   while served < 2 {
-    let c = l.accept_tls(CHAIN, Secret.new(KEY))?
+    let c = l.accept_tls(@CHAIN@, Secret.new(@KEY@))?
     let got = c.read()?
     // More than TLS holds at once (64 KiB), in one write.
     if got == "big" {
@@ -104,8 +104,8 @@ fn a_program_serves_connections_inside_tls() {
     let ca = Ca::new("Ayu test authority");
     let leaf = ca.server(&["localhost"]);
     let src = ECHO
-        .replace("CHAIN", &literal(&leaf.cert))
-        .replace("KEY", &literal(&leaf.key));
+        .replace("@CHAIN@", &literal(&leaf.cert))
+        .replace("@KEY@", &literal(&leaf.key));
     let (mut child, port) = serve(&src, "echo");
     let config = client(&ca);
     // Two connections, one after the other: the configuration is reused.
@@ -125,7 +125,7 @@ fn a_client_that_does_not_trust_the_server_gets_nothing() {
     let src = r#"
 pub fn main() -> Result[(), String] with Net, Stdio {
   let l = listen(0)?
-  let c = l.accept_tls(CHAIN, Secret.new(KEY))?
+  let c = l.accept_tls(@CHAIN@, Secret.new(@KEY@))?
   match c.read() {
     Ok(_) => print("read"),
     Err(e) => print("failed: " + e),
@@ -133,8 +133,8 @@ pub fn main() -> Result[(), String] with Net, Stdio {
   Ok(())
 }
 "#
-    .replace("CHAIN", &literal(&leaf.cert))
-    .replace("KEY", &literal(&leaf.key));
+    .replace("@CHAIN@", &literal(&leaf.cert))
+    .replace("@KEY@", &literal(&leaf.key));
     let (child, port) = serve(&src, "untrusted");
     assert!(talk(client(&other), port, "hello").is_err());
     let out = child.wait_with_output().unwrap();
@@ -151,15 +151,15 @@ fn a_key_that_does_not_fit_is_an_error_that_quotes_no_key() {
     let src = r#"
 pub fn main() -> Result[(), String] with Net, Stdio {
   let l = listen(0)?
-  match l.accept_tls(CHAIN, Secret.new(KEY)) {
+  match l.accept_tls(@CHAIN@, Secret.new(@KEY@)) {
     Ok(_) => print("accepted"),
     Err(e) => print(e),
   }
   Ok(())
 }
 "#
-    .replace("CHAIN", &literal(&leaf.cert))
-    .replace("KEY", &literal(&wrong.key));
+    .replace("@CHAIN@", &literal(&leaf.cert))
+    .replace("@KEY@", &literal(&wrong.key));
     let (child, _) = serve(&src, "wrong_key");
     let out = child.wait_with_output().unwrap();
     let text = String::from_utf8_lossy(&out.stdout);

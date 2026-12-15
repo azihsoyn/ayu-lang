@@ -1,7 +1,7 @@
 # The checks of std/args that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "8bc655e661c773ca"
+hash = "3d915f6485c06b39"
 prelude = [
   "Char.to_string",
   "Map.contains",
@@ -24,14 +24,20 @@ prelude = [
   "decimal_compare",
   "decimal_digit",
   "decimal_eisel_lemire",
+  "decimal_five",
+  "decimal_five_base_hi",
+  "decimal_five_base_lo",
   "decimal_five_hi",
   "decimal_five_lo",
+  "decimal_five_off",
+  "decimal_five_small",
   "decimal_float_of",
   "decimal_half_down",
   "decimal_half_up",
   "decimal_in_full",
   "decimal_is_digit",
   "decimal_mul_high",
+  "decimal_mul_high_32",
   "decimal_nearest",
   "decimal_of",
   "decimal_parts",

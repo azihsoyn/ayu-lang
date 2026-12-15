@@ -15,6 +15,27 @@
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
+/// Where the tests seen passing are kept (`runtime/kept.rs`), for a run
+/// with these options; `None` with `AYU_NO_CACHE`.
+pub fn passes(options: &crate::runtime::TestOptions) -> Option<crate::runtime::kept::Kept> {
+    let dir = dir()?.with_file_name("passes");
+    // What else a run depends on: how `ayu test` runs it, and the range
+    // checks the code was made with.
+    let how = format!(
+        "seed {} explore {} preemptions {:?} schedule {:?} max_work {} debug {} ranges {:?}",
+        options.seed,
+        options.explore,
+        options.preemptions,
+        options.schedule,
+        options.max_work,
+        options.debug,
+        std::env::var_os("AYU_NO_RANGE"),
+    );
+    let kept = crate::runtime::kept::Kept::new(dir, &compiler(), &how);
+    kept.prune();
+    Some(kept)
+}
+
 /// Where kept modules are, or `None` when they are not kept (`AYU_NO_CACHE`).
 pub fn dir() -> Option<PathBuf> {
     if std::env::var_os("AYU_NO_CACHE").is_some() {
@@ -38,7 +59,7 @@ fn sha(bytes: &[u8]) -> String {
 
 /// The compiler that makes the modules: a module another one made is not
 /// used, as std, the prelude and code generation may differ.
-fn compiler() -> String {
+pub fn compiler() -> String {
     let exe = std::env::current_exe()
         .ok()
         .and_then(|p| std::fs::metadata(p).ok());

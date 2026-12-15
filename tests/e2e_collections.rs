@@ -1647,7 +1647,7 @@ fn method_errors_list_every_method() {
         ),
         (
             "\"a\".to_bytes().foo()",
-            "pop(), get(i), is_empty(), subbytes(from, to), concat(other), fold(init, f), to_list(), preview(n) and decode_utf8()",
+            "pop(), get(i), is_empty(), subbytes(from, to), concat(other), fold(init, f), to_list(), preview(n), decode_utf8() and decode_utf8_range(from, to)",
         ),
         (
             "[1].to_list().foo()",

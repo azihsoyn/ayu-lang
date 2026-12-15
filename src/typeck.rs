@@ -1519,6 +1519,9 @@ pub enum ArrayOp {
     /// `(b: Bytes) -> String`, its bytes as they are: the prelude checks
     /// that they are UTF-8 first (`decode_utf8`).
     RawString,
+    /// `raw_string_range(from, to)` on `Bytes`: those bytes, copied into a
+    /// new string as they are; it traps unless `0 <= from <= to <= len()`.
+    RawStringRange,
     /// `(b: Bytes, from, x, y, lo, hi) -> Int`: the index of the first byte
     /// at or after `from` that is `x` or `y`, or below `lo`, or `hi` or
     /// above; the length where there is none. For the prelude, whose
@@ -7738,6 +7741,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             "push" | "?push" => ArrayOp::Push(0),
             "pop" | "?pop" => ArrayOp::Pop,
             "string" if bytes => ArrayOp::RawString,
+            "string_range" if bytes => ArrayOp::RawStringRange,
             "scan" if bytes => ArrayOp::Scan,
             "append" if bytes => ArrayOp::Append,
             "fill" => ArrayOp::Fill,
@@ -7750,6 +7754,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             ArrayOp::Push(_) => (vec![elem], ty),
             ArrayOp::Pop => (vec![], ty),
             ArrayOp::RawString => (vec![], Types::STRING),
+            ArrayOp::RawStringRange => (vec![Types::INT, Types::INT], Types::STRING),
             ArrayOp::Scan => (vec![Types::INT; 5], Types::INT),
             ArrayOp::Append => (vec![ty, Types::INT, Types::INT], ty),
             ArrayOp::Fill => (vec![Types::INT, elem], ty),
@@ -7763,6 +7768,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             ArrayOp::Set(_) => vec![ty, Types::INT, elem],
             ArrayOp::Push(_) => vec![ty, elem],
             ArrayOp::RawString => vec![ty, Types::STRING],
+            ArrayOp::RawStringRange => vec![ty, Types::INT, Types::INT, Types::STRING],
             ArrayOp::Append => vec![ty, ty, Types::INT, Types::INT],
             ArrayOp::Fill => vec![ty, Types::INT, elem],
             ArrayOp::Pop | ArrayOp::New | ArrayOp::FromString | ArrayOp::Scan => vec![ty],

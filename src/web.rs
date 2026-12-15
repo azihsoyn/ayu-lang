@@ -124,17 +124,26 @@ fn check_imports(wasm: &[u8], scheduled: bool) -> Result<(), String> {
 /// Writes a web build of `wasm` to `dir`: `<name>.wasm`, `ayu.js` and an
 /// `index.html` that runs `main`. With `lean` (an app whose page the
 /// compiler derived, that gives no commands and listens to nothing), the
-/// runtime is without what such an app never asks for (see [`lean`]).
+/// runtime is without what such an app never asks for (see [`lean`]). The
+/// module's `ayu:sites` goes in a file of its own, `<name>.sites`, which
+/// the page fetches only to explain a failure.
 pub fn write(dir: &Path, name: &str, wasm: &[u8], lean_app: bool) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
-    std::fs::write(dir.join(format!("{name}.wasm")), wasm)?;
+    let (wasm, sites) = without_section(wasm, crate::codegen::SITES_SECTION);
+    std::fs::write(dir.join(format!("{name}.wasm")), &wasm)?;
+    if let Some(sites) = &sites {
+        std::fs::write(dir.join(format!("{name}.sites")), sites)?;
+    }
     let runtime = if lean_app {
         minified(RUNTIME_LEAN_MIN, &lean(RUNTIME))
     } else {
         minified(RUNTIME_MIN, RUNTIME)
     };
     std::fs::write(dir.join("ayu.js"), runtime)?;
-    std::fs::write(dir.join("index.html"), page(name, is_app(wasm)))?;
+    std::fs::write(
+        dir.join("index.html"),
+        page(name, is_app(&wasm), sites.is_some()),
+    )?;
     Ok(())
 }
 
@@ -142,14 +151,22 @@ pub fn write(dir: &Path, name: &str, wasm: &[u8], lean_app: bool) -> std::io::Re
 /// browser's stack traces show (a failure's message is read from
 /// `ayu:sites`); `wasm` itself if it cannot be read.
 pub fn without_names(wasm: &[u8]) -> Vec<u8> {
+    without_section(wasm, "name").0
+}
+
+/// `wasm` without the custom section `name`, and that section's contents,
+/// if it has one; `wasm` itself if it cannot be read.
+pub fn without_section(wasm: &[u8], name: &str) -> (Vec<u8>, Option<Vec<u8>>) {
     let mut out = wasm_encoder::Module::new();
+    let mut taken = None;
     for payload in wasmparser::Parser::new(0).parse_all(wasm) {
         let Ok(payload) = payload else {
-            return wasm.to_vec();
+            return (wasm.to_vec(), None);
         };
         if let wasmparser::Payload::CustomSection(c) = &payload
-            && c.name() == "name"
+            && c.name() == name
         {
+            taken = Some(c.data().to_vec());
             continue;
         }
         if let Some((id, range)) = payload.as_section() {
@@ -159,7 +176,7 @@ pub fn without_names(wasm: &[u8]) -> Vec<u8> {
             });
         }
     }
-    out.finish()
+    (out.finish(), taken)
 }
 
 /// The runtime without the lines between `// ayu:full {` and
@@ -236,8 +253,13 @@ pub fn is_app(wasm: &[u8]) -> bool {
         })
 }
 
-fn page(name: &str, app: bool) -> String {
+fn page(name: &str, app: bool, sites: bool) -> String {
     let title = name.replace(['<', '>', '&', '"'], "");
+    let sites = if sites {
+        format!("\"./{title}.sites\"")
+    } else {
+        "undefined".to_string()
+    };
     format!(
         r#"<!DOCTYPE html>
 <html lang="en">
@@ -264,6 +286,8 @@ fn page(name: &str, app: bool) -> String {
     out.append(line);
   }};
   const source = "./{title}.wasm";
+  // What explains a failure, fetched only when there is one.
+  const sites = {sites};
   const print = (text) => show(text);
   const fail = (e) => show(`error: ${{e.message}}`, "failure");
   try {{
@@ -271,10 +295,10 @@ fn page(name: &str, app: bool) -> String {
       // `ayuDev` is set by `ayu dev`'s entry alone: the state kept across
       // a reload, and what to tell it once the app has started.
       const dev = globalThis.ayuDev;
-      const app = await start(source, document.getElementById("app"), {{ print, onFailure: fail, kept: dev?.kept }});
+      const app = await start(source, document.getElementById("app"), {{ print, sites, onFailure: fail, kept: dev?.kept }});
       dev?.started(app);
     }} else {{
-      const result = await run(source, {{ print }});
+      const result = await run(source, {{ print, sites }});
       if (result !== undefined) show(`=> ${{result}}`);
     }}
   }} catch (e) {{

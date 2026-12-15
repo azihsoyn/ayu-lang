@@ -311,6 +311,11 @@ fn verify_where(prog: &TProgram, keep: &dyn Fn(usize) -> bool) -> Result<Vec<Goa
                     });
                     any
                 };
+                // A goal refuted without the invariants the second pass
+                // looks for may hold: when it cannot look, or does not find
+                // them in time, the goal is unchecked, not refuted, so that
+                // the answer does not hang on the machine's load.
+                let mut looked = !loops;
                 if loops
                     && std::time::Instant::now() < deadline
                     && found.iter().any(|(_, o)| *o != Outcome::Proved)
@@ -333,6 +338,18 @@ fn verify_where(prog: &TProgram, keep: &dyn Fn(usize) -> bool) -> Result<Vec<Goa
                                     *outcome = again.solve(&solver, g)?;
                                 }
                             }
+                            looked = !again.lost;
+                        }
+                    }
+                } else if loops {
+                    looked = found.iter().all(|(_, o)| *o == Outcome::Proved);
+                }
+                if !looked {
+                    for (_, outcome) in &mut found {
+                        if matches!(outcome, Outcome::Refuted(_)) {
+                            *outcome = Outcome::Unchecked(
+                                "a loop's invariants could not be worked out in time".into(),
+                            );
                         }
                     }
                 }
@@ -945,6 +962,10 @@ struct Cx<'p> {
     /// Look for loop invariants ([`Cx::candidates`]): only in a second
     /// pass over a function that has goals the first did not prove.
     infer: bool,
+    /// A question of [`Cx::inferred`] was not answered in time, so the
+    /// invariants it would have found are missing: what is refuted without
+    /// them may hold.
+    lost: bool,
     /// When the function's time is up ([`budget`]): goals still
     /// to be solved then are not checked.
     deadline: Option<std::time::Instant>,
@@ -987,6 +1008,17 @@ fn budget() -> std::time::Duration {
 }
 /// The longest term or path condition the verifier builds ([`Cx::expr`]).
 const MAX_TERM_BYTES: usize = 4 << 20;
+
+/// [`INFER_TIMEOUT_MS`], or `AYU_VERIFY_INFER_MS` milliseconds (at least
+/// 1: Z3 reads 0 as no limit). A loaded machine answers slower: the
+/// tests set it low to see that a question not answered in time leaves a
+/// goal unchecked, never refuted.
+fn infer_timeout_ms() -> u32 {
+    std::env::var("AYU_VERIFY_INFER_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .map_or(INFER_TIMEOUT_MS, |ms: u32| ms.max(1))
+}
 
 /// A candidate loop invariant ([`Cx::candidates`]).
 enum Candidate<'e> {
@@ -1193,6 +1225,7 @@ impl<'p> Cx<'p> {
             timeout_ms: 5000,
             sliced: false,
             infer: false,
+            lost: false,
             deadline: None,
             jumps: Vec::new(),
         }
@@ -2833,7 +2866,10 @@ impl<'p> Cx<'p> {
                     live.retain(|_| !b.next().unwrap_or(true));
                 }
                 Some(_) => break,
-                None => live.clear(),
+                None => {
+                    live.clear();
+                    self.lost = true;
+                }
             }
         }
         for (g, _) in live {
@@ -2863,7 +2899,7 @@ impl<'p> Cx<'p> {
             goal: format!("(and {})", names.join(" ")),
             assumed: self.assumptions.len(),
         };
-        let saved = std::mem::replace(&mut self.timeout_ms, INFER_TIMEOUT_MS);
+        let saved = std::mem::replace(&mut self.timeout_ms, infer_timeout_ms());
         self.sliced = true;
         let solver = self.solver.clone();
         let out = self.run_solver(&solver, &g, &names);

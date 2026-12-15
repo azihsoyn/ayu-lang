@@ -354,3 +354,90 @@ fn a_test_whose_code_did_not_change_is_not_run_again() {
     assert!(run().contains("FAIL  a total"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `ayu test --affected <rev>` runs the tests whose code differs from the
+/// revision's, and the new ones, and leaves out the rest (SPEC §12.2).
+#[test]
+fn affected_runs_only_the_tests_a_change_reaches() {
+    let dir = project("affected");
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(&dir)
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@example.com")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@example.com")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    std::fs::remove_dir_all(dir.join("broken")).unwrap();
+    std::fs::write(
+        dir.join("orders/orders.ayu"),
+        "pub fn count() -> Int = 3\n\npub fn total(n: Int) -> Int = n * 2\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("orders/orders_test.ayu"),
+        "test \"a count\" { assert(count() == 3) }\n\ntest \"a total\" { assert(total(2) == 4) }\n",
+    )
+    .unwrap();
+    git(&["init", "-q", "-b", "main"]);
+    git(&["add", "-A"]);
+    git(&["commit", "-q", "-m", "first"]);
+    let run = |args: &[&str]| -> String {
+        let out = Command::new(env!("CARGO_BIN_EXE_ayu"))
+            .current_dir(&dir)
+            .arg("test")
+            .args(args)
+            .env("AYU_NO_CACHE", "1")
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr)
+    };
+    // Nothing changed: nothing runs.
+    let none = run(&["--affected", "HEAD"]);
+    assert!(
+        none.contains("no test is affected by the changes"),
+        "{none}"
+    );
+    assert!(!none.contains("ok    "), "{none}");
+    // A change to what one test calls runs that test only.
+    std::fs::write(
+        dir.join("orders/orders.ayu"),
+        "pub fn count() -> Int = 3\n\npub fn total(n: Int) -> Int = n + n\n",
+    )
+    .unwrap();
+    let some = run(&["--affected", "HEAD"]);
+    assert!(some.contains("ok    a total"), "{some}");
+    assert!(!some.contains("a count"), "{some}");
+    assert!(
+        !some.contains("main adds") && !some.contains("a fee"),
+        "{some}"
+    );
+    assert!(
+        some.contains("left out: their code is as it was at HEAD"),
+        "{some}"
+    );
+    // A path that is not a revision is a path.
+    let path = run(&["--affected", "orders"]);
+    assert!(
+        path.contains("ok    a total") && !path.contains("a fee"),
+        "{path}"
+    );
+    // A new test runs.
+    std::fs::write(
+        dir.join("orders/more_test.ayu"),
+        "test \"a new one\" { assert(count() == 3) }\n",
+    )
+    .unwrap();
+    let new = run(&["--affected", "HEAD"]);
+    assert!(new.contains("ok    a new one"), "{new}");
+    assert!(!new.contains("a fee"), "{new}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -5879,8 +5879,8 @@ command and flag there has a row, and a row that `ayu` does not have yet says *(
 | `ayu diff <old-rev> [<new-rev>] [--json] [--all]` | How each function's behavior changed, proved with Z3 (§7.1) |
 | `ayu compat [<old-rev> [<new-rev>]] [--as vX.Y.Z] [--strict] [--json]` | Whether the public API still serves callers of the old version, and the semver bump it needs (§7.1) |
 | `ayu fmt [--check]` | Canonical formatter (§12.1) |
-| `ayu test [path[:line]...] [--name S] [-j N] [--json] [--seed S] [--explore N] [--systematic [--preemptions K]] [--schedule P] [--max-work N] [--debug \| --release]` | Run tests (§12.2, §8.5): of the programs and packages under the paths, or the project; `N` at once, packages and their tests; a debug run unless `--release` (§12.12) |
-| `ayu test --affected` *(later)* | Run only the tests a change can affect (§13.4) |
+| `ayu test [path[:line]...] [--name S] [--affected [<rev>]] [-j N] [--json] [--seed S] [--explore N] [--systematic [--preemptions K]] [--schedule P] [--max-work N] [--debug \| --release]` | Run tests (§12.2, §8.5): of the programs and packages under the paths, or the project; `N` at once, packages and their tests; a debug run unless `--release` (§12.12) |
+| `ayu test --affected [<rev>]` | Run only the tests whose code differs from `<rev>`'s, and the new ones (§12.2) |
 | `ayu bench [--json] [--time MS] [--samples N] [--save DIR] [--compare DIR]` | Measure the `bench` blocks: the time, objects and bytes of one run of each `measure`; `--save` keeps the module and `--compare` measures it in turn with the one built now (§12.11) |
 | `ayu lint [--fix] [--json]` | Run the built-in lint rules (§12.3); `ayu lint std/yaml` lints a standard package |
 | `ayu fill [--tries N]` | Fill in typed holes with a model (`$AYU_FILL_CMD`) until the code compiles and its contracts are proved (§7.3) |
@@ -6036,6 +6036,16 @@ test "reads config" with Fs {          // tests declare their capabilities too
       `assert_scales`, which measures.
     - A failure is never kept. The passes are kept in `$AYU_HOME/cache/passes`, the newest
       50,000; `AYU_NO_CACHE` runs every test.
+  - `--affected [<rev>]` runs only the tests a change can affect, for a machine that has
+    not run them before (CI): it compiles each package as it is at `<rev>` too, and runs a
+    test whose fingerprint (above) differs from its own there, a test that was not there,
+    and one that can reach the world outside. Without `<rev>`, it compares with where the
+    branch left `origin/main` (or `main`); a word after `--affected` is the revision if git
+    knows it and it is not a path. The rest are counted:
+    `3 test(s) left out: their code is as it was at <rev>`.
+    - The other version is compiled by this compiler, so a change to the compiler, to std
+      or to the prelude is not seen; a package that does not compile there runs every
+      test.
   - Results print in the order of the walk, each package's together, then a total. With
     `--json`, each line says which program or package it is from (`"in"`).
   - *(later)*
@@ -8277,7 +8287,7 @@ Implemented so far:
 ### 13.4 Impact analysis *(later)*
 
 The query graph is exposed as a tool, so humans and AI agents can ask what a change touches.
-None of these commands exists yet; `ayu diff` and `ayu compat` (§7.1) answer the related
+None of these commands exists yet but `ayu test --affected`; `ayu diff` and `ayu compat` (§7.1) answer the related
 question of what a change does to behavior and to the public API.
 
 | Command | Answers |
@@ -8285,7 +8295,7 @@ question of what a change does to behavior and to the public API.
 | `ayu deps [pkg]` | The package graph, or the item-level graph of one package |
 | `ayu deps --path <a> <b>` | One shortest dependency path from item or package `a` to `b` (`ayu why` is the debugger, §12.8) |
 | `ayu impact [<rev>]` | What the working-tree changes (or changes since `<rev>`) affect |
-| `ayu test --affected [<rev>]` | Runs only the tests that the changes can affect |
+| `ayu test --affected [<rev>]` | Runs only the tests that the changes can affect (implemented, §12.2) |
 
 `ayu impact` classifies each changed item:
 
@@ -9340,7 +9350,7 @@ shows what makes the language different. The features are then deepened afterwar
    - done: `import "github.com/..."`, `ayu get`, `ayu.toml` / `ayu.lock` and MVS
    - done: capability budgets for dependencies (§13.2)
    - remaining: the query-based compiler with a content-addressed cache (§13.3)
-   - remaining: `ayu deps` (with `--path`), `ayu impact` and `ayu test --affected`
+   - remaining: `ayu deps` (with `--path`) and `ayu impact`
      (§13.4), `ayu mod verify` and `vendor` (§13.2)
 8. **Interop stage 1.** `extern` / `@export` and the ABI-safe types (`extern fn` over
    scalars, with its contract checked at the boundary, is done; `@export` and the other

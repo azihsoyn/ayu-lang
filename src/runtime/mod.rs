@@ -114,8 +114,8 @@ pub use ready::{call_ready_check, enable_ready_checks, has_ready_check};
 pub use shutdown::{begin_shutdown, handle_signals, shutting_down, stopped_status};
 #[cfg(feature = "runner")]
 pub use testing::{
-    Generated, Jobs, SYSTEMATIC_LIMIT, TestOptions, TestResult, run_tests, run_tests_with,
-    test_names,
+    Generated, Jobs, SYSTEMATIC_LIMIT, TestOptions, TestResult, fingerprints, run_tests,
+    run_tests_with, test_names,
 };
 
 use failure::explain;

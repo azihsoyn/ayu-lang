@@ -281,15 +281,8 @@ pub fn run_tests_with(wasm: &[u8], filter: &str, options: TestOptions) -> Vec<Te
     let runner = Runner::for_tests(wasm);
     let scheduled = runner.as_ref().is_ok_and(|r| r.core.sched);
     let seeds = if scheduled { options.explore } else { 1 };
-    let plain = test_names(wasm).into_iter().map(|name| {
-        let export = format!("{}{name}", crate::codegen::TEST_PREFIX);
-        (name, export, None)
-    });
-    let cases = super::cases::cases(wasm)
+    let tests: Vec<(String, String, Option<u32>)> = all_tests(wasm)
         .into_iter()
-        .map(|c| (c.path(), c.export(), Some(c.test)));
-    let tests: Vec<(String, String, Option<u32>)> = plain
-        .chain(cases)
         .filter(|(n, _, _)| n.contains(filter))
         .filter(|(n, _, _)| options.only.as_ref().is_none_or(|o| o.contains(n)))
         .collect();
@@ -300,15 +293,10 @@ pub fn run_tests_with(wasm: &[u8], filter: &str, options: TestOptions) -> Vec<Te
         .as_ref()
         .and_then(|_| super::kept::Fingerprints::new(wasm));
     in_parallel(&tests, options.jobs.as_deref(), |(name, export, case)| {
-        // A case runs its test's `each case`, which calls its body.
-        let body = export.replacen("case:", "body:", 1);
-        let roots: Vec<&str> = if case.is_some() {
-            vec![export.as_str(), body.as_str()]
-        } else {
-            vec![export.as_str()]
-        };
         let kept = options.kept.as_deref();
-        let fingerprint = prints.as_ref().and_then(|p| p.of(&roots));
+        let fingerprint = prints
+            .as_ref()
+            .and_then(|p| fingerprint_of(p, export, *case));
         if let (Some(kept), Some(fp)) = (kept, &fingerprint)
             && let Some(pass) = kept.get(name, fp)
         {
@@ -346,6 +334,52 @@ pub fn run_tests_with(wasm: &[u8], filter: &str, options: TestOptions) -> Vec<Te
         }
         result
     })
+}
+
+/// Every test of a module, and every case, in the order they run: its
+/// name, its export, and for a case, its test's place among those with
+/// cases.
+fn all_tests(wasm: &[u8]) -> Vec<(String, String, Option<u32>)> {
+    let plain = test_names(wasm).into_iter().map(|name| {
+        let export = format!("{}{name}", crate::codegen::TEST_PREFIX);
+        (name, export, None)
+    });
+    let cases = super::cases::cases(wasm)
+        .into_iter()
+        .map(|c| (c.path(), c.export(), Some(c.test)));
+    plain.chain(cases).collect()
+}
+
+/// The fingerprint of a test (`runtime/kept.rs`): `None` if it can reach
+/// the world outside.
+fn fingerprint_of(
+    prints: &super::kept::Fingerprints,
+    export: &str,
+    case: Option<u32>,
+) -> Option<[u8; 32]> {
+    // A case runs its test's `each case`, which calls its body.
+    let body = export.replacen("case:", "body:", 1);
+    if case.is_some() {
+        prints.of(&[export, &body])
+    } else {
+        prints.of(&[export])
+    }
+}
+
+/// Each test of a module by name, with its fingerprint: what
+/// `ayu test --affected` compares between two versions. `None` for one that
+/// can reach the world outside, which always runs.
+pub fn fingerprints(wasm: &[u8]) -> Vec<(String, Option<[u8; 32]>)> {
+    let prints = super::kept::Fingerprints::new(wasm);
+    all_tests(wasm)
+        .into_iter()
+        .map(|(name, export, case)| {
+            let fp = prints
+                .as_ref()
+                .and_then(|p| fingerprint_of(p, &export, case));
+            (name, fp)
+        })
+        .collect()
 }
 
 /// Runs one test, or one case, as [`run_tests_with`] says.

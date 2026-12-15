@@ -97,6 +97,14 @@ that errors, failed contracts, holes and deadlocks are reported, and that the ba
 and shows what it should. It needs Node 25 or later
 (for JavaScript Promise Integration).
 
+## The landing page
+
+`landing/main.ayu` is the landing page, written in Ayu: markup (SPEC §10.4) drawn once
+into static HTML with `html.render`, with no Wasm and no script. `site/landing/build.sh`
+writes it, with `landing/style.css` and the logos, to `site/landing/out` (not committed).
+Its numbers link to where they come from, and `ayu check --verify site/landing/main.ayu`
+proves that each bar stays between 0 and 100%. It is not part of the book yet *(planned)*.
+
 ## Publishing
 
 `.github/workflows/site.yml` builds the site for every pull request, and publishes it to
@@ -115,6 +123,7 @@ It needs one setting, once: in the repository's settings, Pages, set the source 
 | `theme/ayu-highlight.js` | Highlighting for Ayu code blocks. mdBook's highlight.js does not know Ayu. Its keywords come from `gen/`. |
 | `playground/` | The compiler as a WebAssembly module (`ayu-playground`), its loader and the worker. |
 | `controls/` | The bar under each editor, an Ayu app. |
+| `landing/` | The landing page, an Ayu program that writes it, and its stylesheet. |
 | `theme/playground.js`, `theme/playground.css` | The editor, and what the bar asks for. |
 | `theme/ayu.css` | The logo follows the light or dark theme; wide tables scroll. |
 

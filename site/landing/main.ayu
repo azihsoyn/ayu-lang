@@ -1,0 +1,326 @@
+// Ayu's landing page, written in Ayu: the site's index.html, which
+// `site/build.sh` writes over the book's (`site/landing/build.sh` alone writes
+// it to site/landing/out), with style.css and the logos under landing/. The page is static: markup
+// (SPEC §10.4) drawn once with `html.render`, no Wasm and no script.
+// `ayu check --verify main.ayu` proves that every bar is between 0 and 100%.
+@experimental(markup)
+import "std/html"
+
+fn repo() -> String = "https://github.com/azihsoyn/ayu-lang"
+fn site() -> String = "https://ayu-lang.org/"
+
+// The tour's first lesson.
+fn tour() -> String = site() + "tour/01-hello.html"
+
+// A bar's length, in percent of the longest one.
+fn percent(part: Int, whole: Int) -> Int where 0 <= result && result <= 100
+  requires 0 < whole && whole <= 1000000000 && 0 <= part && part <= whole
+  = part * 100 / whole
+
+// A measurement with every check, and with the proved ones left out. Each
+// number is in the unit its comment names.
+struct Measure {
+  title: String
+  source: html.Html[()]
+  all: Int
+  proved: Int
+  all_text: String
+  proved_text: String
+}
+
+struct Feature {
+  name: String
+  says: html.Html[()]
+}
+
+struct Story {
+  pr: Int
+  title: String
+  says: String
+}
+
+// What each language does with what it proves, as its own documentation says:
+// Dafny's user guide (dafny build, dafny translate), SPARK's user guide (8.2.6,
+// "Safe Optimization of Run-Time Checks") and Liquid Haskell's flag reference.
+struct Rival {
+  name: String
+  proofs: String
+  target: String
+  ours: Bool
+}
+
+fn measures() -> Array[Measure] = [
+  Measure {
+    title: "Inflating a thousand small gzip entries",
+    source: <p class="src">Instructions counted in <a href="${repo()}/blob/main/tests/gzip_cost.rs">tests/gzip_cost.rs</a></p>,
+    // In tens of millions of instructions.
+    all: 320,
+    proved: 27,
+    all_text: "about 3.2 billion",
+    proved_text: "0.27 billion",
+  }
+  Measure {
+    title: "Reading canada.json into a JSON value",
+    source: <p class="src">Median of 9 runs on an arm64 laptop under a load of about 5 to 7, <a href="${repo()}/pull/943">PR #943</a></p>,
+    // In tenths of a millisecond.
+    all: 927,
+    proved: 618,
+    all_text: "92.7 ms",
+    proved_text: "61.8 ms",
+  }
+]
+
+fn features() -> Array[Feature] = [
+  Feature {
+    name: "Capabilities",
+    says: <p>A function says what it may touch (<code>with Log</code>, <code>Net</code>, ...). <code>ayu caps</code> lists them, and the Wasm module imports only those.</p>,
+  }
+  Feature {
+    name: "PII and Secret types",
+    says: <p>Personal data and secrets are types. They print as <code>***</code> in a log line, so what reaches the log is known when it compiles.</p>,
+  }
+  Feature {
+    name: "Deterministic concurrency tests",
+    says: <p><code>ayu test --explore 100</code> runs threads in 100 reproducible schedules. Go-style <code>spawn</code> and channels, with no async.</p>,
+  }
+  Feature {
+    name: "Typed holes",
+    says: <p>Write <code>?name</code> for unfinished code. It still compiles, and <code>ayu fill</code> has a model fill it until the contracts are proved.</p>,
+  }
+  Feature {
+    name: "Proved refactors",
+    says: <p><code>ayu diff HEAD</code> proves that a change to a pure function keeps its behavior, or shows an input where it does not.</p>,
+  }
+  Feature {
+    name: "Record and replay",
+    says: <p>A run can be recorded and replayed exactly, and traced with OpenTelemetry without changing its source.</p>,
+  }
+]
+
+fn stories() -> Array[Story] = [
+  Story {
+    pr: 932,
+    title: "The verifier was wrong under load",
+    says: "In CI, a busy machine made the solver time out while it looked for loop invariants. Goals that hold were reported with counterexamples that cannot happen. Now a refutation made without its invariants is reported as not checked.",
+  }
+  Story {
+    pr: 945,
+    title: "Proved, but never used",
+    says: "The verifier proved array indexes in bounds, but the step that removes proved checks had no case for them, so every one stayed in the code. Nothing was unsafe; it was just slower than it had earned.",
+  }
+]
+
+fn rivals() -> Array[Rival] = [
+  Rival { name: "Dafny", proofs: "Every build verifies the program first, unless --no-verify turns it off", target: "C#, Java, JavaScript, Go, Python; C++ in part", ours: false }
+  Rival { name: "SPARK", proofs: "Once code is proved, its programmer may compile it with checks suppressed: -gnatp, or pragma Suppress for a region or a kind of check", target: "Native code, through GNAT", ours: false }
+  Rival { name: "Liquid Haskell", proofs: "Refinement types checked by an SMT solver, inside GHC as a plugin", target: "What GHC compiles to", ours: false }
+  Rival { name: "Ayu", proofs: "Each proved check is left out by the compiler; the rest stay at run time, and a refuted one comes with a counterexample", target: "WebAssembly, emitted directly", ours: true }
+]
+
+fn bar(label: String, kind: String, width: Int, shown: String) -> html.Html[()] =
+  <div class="row">
+    <span>${label}</span>
+    <div class="track">
+      <div class="fill ${kind}" style="width:${width}%">$if width >= 30 { ${shown} }</div>
+      $if width < 30 { <b class="after">${shown}</b> }
+    </div>
+  </div>
+
+fn measure(m: Measure where 0 < m.all && m.all <= 1000000000 && 0 <= m.proved && m.proved <= m.all) -> html.Html[()]
+  =
+    <div class="metric">
+      <h3>${m.title}</h3>
+      ${m.source}
+      ${bar("Every check", "all", percent(m.all, m.all), m.all_text)}
+      ${bar("Proved ones left out", "pr", percent(m.proved, m.all), m.proved_text)}
+    </div>
+
+// The function the page shows, and what `ayu check --verify` says of it
+// without the upper bound on `total` (README's example).
+fn hero_code() -> html.Html[()] =
+  <div class="term" aria-label="An Ayu function with a contract, and the counterexample the verifier finds">
+    <div class="bar"><i></i><i></i><i></i><span>shop.ayu</span></div>
+    <pre><span class="k">fn</span> discount(total: <span class="t">Int</span>, percent: <span class="t">Int</span>) -> <span class="t">Int</span>
+  <span class="k">requires</span> <span class="n">0</span> &lt;= total &amp;&amp; <span class="n">0</span> &lt;= percent &amp;&amp; percent &lt;= <span class="n">100</span>
+  <span class="k">ensures</span> result >= <span class="n">0</span> &amp;&amp; result &lt;= total
+  = total - total * percent / <span class="n">100</span>
+
+<span class="c">// Logs only where the signature says `Log`;</span>
+<span class="c">// the email prints as *** because it is PII.</span>
+<span class="k">fn</span> checkout(user: User, total: <span class="t">Int</span>) -> <span class="t">Int</span> <span class="k">with</span> Log {
+  <span class="k">let</span> paid = discount(total, <span class="n">10</span>)
+  log_info(<span class="s">t"user &#36;{user.id} (&#36;{user.email}) paid &#36;{paid}"</span>)
+  paid
+}</pre>
+    <pre class="out">$ ayu check --verify shop.ayu
+<span class="err">might trap: '*' overflows (discount),</span>
+  e.g. when <span class="hl">total = 232229573001455395</span>, <span class="hl">percent = 47</span></pre>
+  </div>
+
+fn page() -> html.Html[()] =
+  <html lang="en">
+    <head>
+      <meta charset="utf-8" />
+      <meta name="viewport" content="width=device-width, initial-scale=1" />
+      <title>Ayu: a verified language for WebAssembly</title>
+      <meta name="description" content="Ayu proves its programs' contracts with Z3, shows the input that breaks one, and leaves every proved check out of the compiled WebAssembly." />
+      <link rel="preconnect" href="https://fonts.googleapis.com" />
+      <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin="" />
+      <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@600;700;800&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;600&display=swap" />
+      <link rel="stylesheet" href="landing/style.css" />
+    </head>
+    <body>
+      <nav>
+        <img src="landing/ayu-mark-dark.svg" alt="" />
+        <b>Ayu</b>
+        <a class="x" href="${tour()}">Tour</a>
+        <a class="x" href="${site()}playground.html">Playground</a>
+        <a class="x" href="${site()}introduction.html">Docs</a>
+        <a href="${repo()}">GitHub</a>
+      </nav>
+
+      <header class="band hero">
+        <img class="fish" src="landing/ayu-mark-dark.svg" alt="" />
+        <div class="wrap">
+          <div>
+            <h1>A language that proves its own code, and gets faster for it.</h1>
+            <p class="lede"><strong>Ayu, a verified language for WebAssembly.</strong> Contracts are proved by Z3 before the program runs. When one can fail, Ayu shows the input that breaks it. Every check it proves is left out of the compiled code. Every one it cannot prove stays in.</p>
+            <div class="btns">
+              <a class="btn p" href="${tour()}">Take the tour</a>
+              <a class="btn s" href="${repo()}">Read the code</a>
+            </div>
+            <p class="note">A pre-alpha research language, built by AI agents and reviewed by a person.</p>
+          </div>
+          ${hero_code()}
+        </div>
+      </header>
+
+      <section class="band cream" id="faster">
+        <div class="wrap split">
+          <div>
+            <span class="pill">Proofs make it faster</span>
+            <h2>A proved check costs nothing at run time.</h2>
+            <p>Array indexes, integer overflow, contracts: Ayu checks all of them. The verifier tries to prove each check. A proved check is left out of the compiled code, and one it cannot prove stays as a run-time check. So, as long as the verifier is right, proving more never makes a program less safe, only faster.</p>
+            <p><code>ayu build --verify</code> proves your program and leaves out its proved checks. The standard library ships its proofs (<code>ayu.proofs</code>), made by CI with a pinned Z3, so every program gets std's proved checks left out, without running the solver.</p>
+            <div class="how">
+              <div><b>Proved</b><p>Left out of the Wasm.</p></div>
+              <div><b>Refuted</b><p>You get a counterexample.</p></div>
+              <div><b>Not proved</b><p>Stays as a run-time check.</p></div>
+            </div>
+          </div>
+          <div class="bars">
+            $for m in measures() {
+              ${measure(m)}
+            }
+          </div>
+        </div>
+      </section>
+
+      <section class="band agents" id="agents">
+        <div class="wrap">
+          <span class="pill">Built by AI agents</span>
+          <h2>Several agents build it in parallel, and the evidence is public.</h2>
+          <p>Every change goes through a pull request, CI and review. The agents write the compiler in Rust, the standard library in Ayu, the specification and the tests. A person sets the direction and decides what gets in. What went wrong is in the history too.</p>
+          <div class="stat">
+            <div><b>12 days</b>from the first commit, on 3 December 2026</div>
+            <div><b>931</b>pull requests merged in them</div>
+            <div><b>1</b>specification, in one file; the site is generated from it and from the code's doc comments, never written by hand</div>
+          </div>
+          <div class="stories">
+            $for s in stories() {
+              <div class="story">
+                <a class="pr" href="${repo()}/pull/${s.pr}">#${s.pr}</a>
+                <h3>${s.title}</h3>
+                <p>${s.says}</p>
+              </div>
+            }
+          </div>
+        </div>
+      </section>
+
+      <section class="band" id="more">
+        <div class="wrap">
+          <h2>Know what a program will do before it runs.</h2>
+          <p class="lede">Proofs are one way. Each of these is another.</p>
+          <div class="feats">
+            $for f in features() {
+              <div>
+                <h3>${f.name}</h3>
+                ${f.says}
+              </div>
+            }
+          </div>
+        </div>
+      </section>
+
+      <section class="band blue" id="compare">
+        <div class="wrap">
+          <h2>How Ayu differs from Dafny, SPARK and Liquid Haskell</h2>
+          <p>They are where the ideas come from, and each proves more than Ayu does today. SPARK shares the idea that a proof can pay for speed. Ayu's bet is to do it for each check, automatically: proof is optional, and what is proved is paid back in speed.</p>
+          <div class="scroll">
+            <table class="cmp stack">
+              <thead><tr><th>Language</th><th>What proofs do</th><th>Compiles to</th></tr></thead>
+              <tbody>
+                $for r in rivals() {
+                  <tr class=${if r.ours { Some("ayu") } else { None }}>
+                    <td data-l="Language">${r.name}</td>
+                    <td data-l="What proofs do">${r.proofs}</td>
+                    <td data-l="Compiles to">${r.target}</td>
+                  </tr>
+                }
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <section class="band honest" id="status">
+        <div class="wrap">
+          <h2>What Ayu is not, yet</h2>
+          <ul>
+            <li><b>Stable.</b> It is a pre-alpha research language. Nothing should run in production on it.</li>
+            <li><b>Settled in its syntax.</b> The syntax is provisional and can change between commits.</li>
+            <li><b>A prover of everything.</b> It proves what Z3 decides in time, and loops need invariants. A goal it cannot decide stays as a run-time check, and is not claimed.</li>
+            <li><b>Free of the risk it takes.</b> Leaving out proved checks trusts the verifier: a bug in it could remove a check that was needed.</li>
+            <li><b>As fast as Rust everywhere.</b> <a href="${repo()}/tree/main/bench">bench/</a> compares each program with the same algorithm in Rust; the milestone is within about 1.5x.</li>
+            <li><b>The other Ayu.</b> A different language named Ayu compiles to Luau. This one is the verified language for WebAssembly.</li>
+          </ul>
+        </div>
+      </section>
+
+      <section class="band start" id="start">
+        <div class="wrap">
+          <div>
+            <h2>Try it in the browser, or build it.</h2>
+            <p class="lede">The tour runs each lesson in a playground in your browser. To build the compiler, you need Rust.</p>
+            <div class="btns">
+              <a class="btn p" href="${tour()}">Open the tour</a>
+              <a class="btn s" href="${site()}playground.html">Open the playground</a>
+              <a class="btn s" href="${repo()}/tree/main/examples">Browse the examples</a>
+            </div>
+            <p class="self">This page is written in Ayu, as markup drawn once into HTML, and <code>ayu check --verify</code> proves that each of its bars is between 0 and 100%.</p>
+          </div>
+          <div class="term">
+            <div class="bar"><i></i><i></i><i></i><span>terminal</span></div>
+            <pre>$ git clone https://github.com/azihsoyn/ayu-lang
+$ cd ayu-lang
+$ cargo run -- run examples/fib.ayu
+$ export AYU_SMT="$(tools/z3/install.sh)/z3"
+$ cargo run -- check --verify examples/contracts.ayu</pre>
+          </div>
+        </div>
+      </section>
+
+      <footer>
+        <div class="wrap">
+          <img src="landing/ayu-dark.svg" alt="Ayu" />
+          <span>鮎, the sweetfish: its kanji holds 魚, fish, and 占, divination.</span>
+          <span>MIT or Apache-2.0.</span>
+        </div>
+      </footer>
+    </body>
+  </html>
+
+pub fn main() with Stdio {
+  print(html.render(page()))
+}

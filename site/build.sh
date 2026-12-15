@@ -1,8 +1,10 @@
 #!/bin/sh
 # Generates the book's sources from the repository, then runs mdBook.
 #
-#   site/build.sh          build the site into site/book
+#   site/build.sh          build the site into site/book, with the landing page
+#                          (site/landing) as its index.html
 #   site/build.sh serve    build, serve on http://localhost:3000 and open it
+#                          (the book only: its index.html is the introduction)
 set -e
 cd "$(dirname "$0")"
 # The compiler as a WebAssembly module, for the playground
@@ -22,5 +24,8 @@ command=${1:-build}
 [ $# -gt 0 ] && shift
 case "$command" in
   serve) exec mdbook serve . --open "$@" ;;
+  build)
+    mdbook build . "$@"
+    landing/build.sh book ;;
   *) exec mdbook "$command" . "$@" ;;
 esac

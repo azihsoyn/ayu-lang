@@ -4,7 +4,7 @@
 //!
 //! | Pages | Made from |
 //! | --- | --- |
-//! | `index.md`, `language.md`, `internals.md` | `README.md` |
+//! | `introduction.md`, `language.md`, `internals.md` | `README.md` |
 //! | `spec/*.md`, one per section and subsection | `SPEC.md` |
 //! | `tour/*.md`, one per lesson | `tour/`: a lesson's leading comment is its text |
 //! | `examples/*.md`, one per program | `examples/` |
@@ -197,8 +197,10 @@ impl Site {
             index.push_str("\n\n## Example\n\n");
             index.push_str(example);
         }
-        self.write("index.md", &map_prose(&index, prose))?;
-        let mut summary = vec!["[Introduction](index.md)".to_string()];
+        // Not index.md: the site's root is the landing page (site/landing),
+        // written over the book's index.html once mdBook is done.
+        self.write("introduction.md", &map_prose(&index, prose))?;
+        let mut summary = vec!["[Introduction](introduction.md)".to_string()];
 
         for (name, file, title) in [
             (

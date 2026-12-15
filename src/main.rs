@@ -706,15 +706,24 @@ fn real_main() -> Result<()> {
                 println!("{}: no tests", shown.join(" "));
                 return Ok(());
             }
-            let jobs = jobs.unwrap_or_else(ayu::testplan::default_jobs);
+            // One limit for the packages' compiling and all their tests.
+            let shared = std::sync::Arc::new(ayu::runtime::Jobs::new(
+                jobs.unwrap_or_else(ayu::testplan::default_jobs),
+            ));
+            let options = ayu::runtime::TestOptions {
+                jobs: Some(shared.clone()),
+                ..options
+            };
             let (mut passed, mut failed, mut broken, mut shown) = (0, 0, 0, 0);
             ayu::testplan::run_ordered(
                 &units,
-                jobs,
+                shared.limit(),
                 |unit| {
                     let input = unit.display().to_string();
-                    let program = load_to_compile(&input, ayu::Mode::Test)?;
-                    let wasm = ayu::generate_tests(&program);
+                    let wasm = {
+                        let _job = shared.take();
+                        ayu::generate_tests(&load_to_compile(&input, ayu::Mode::Test)?)
+                    };
                     Ok::<_, anyhow::Error>(ayu::runtime::run_tests_with(
                         &wasm,
                         &name,

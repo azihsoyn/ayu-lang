@@ -450,6 +450,12 @@ const METHODS: &[Method] = &[
     private(R::Bytes, "raw_push", Access::Prelude, Op::Array("?push")),
     private(R::Bytes, "raw_pop", Access::Prelude, Op::Array("?pop")),
     private(R::Bytes, "raw_string", Access::Prelude, Op::Array("string")),
+    private(
+        R::Bytes,
+        "raw_string_range",
+        Access::Std,
+        Op::Array("string_range"),
+    ),
     private(R::Bytes, "raw_scan", Access::Std, Op::Array("scan")),
     private(R::Bytes, "raw_append", Access::Prelude, Op::Array("append")),
     private(R::Bytes, "raw_fill", Access::Prelude, Op::Array("fill")),

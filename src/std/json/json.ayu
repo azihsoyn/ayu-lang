@@ -812,10 +812,19 @@ fn quoted(b: Bytes, start: Int) -> Result[Text, Error]
   // Without escapes, the text is the bytes as they are: `i` is at the
   // first quote, backslash or control character, or at the end, found 16
   // bytes at a time.
-  let i = b.raw_scan(start, 34, 92, 32, 256)
+  // First as far as a byte that is not ASCII: a string of ASCII to its
+  // quote is copied as it is, with nothing to check.
+  let a = b.raw_scan(start, 34, 92, 32, 128)
+  if byte(b, a) == 34 {
+    return Ok(Text { text: b.raw_string_range(start, a), next: a + 1 })
+  }
+  let i = if byte(b, a) >= 128 { b.raw_scan(a, 34, 92, 32, 256) } else { a }
   let c = byte(b, i)
   if c == 34 {
-    return utf8(b, start, b.subbytes(start, i), i + 1)
+    return match b.decode_utf8_range(start, i) {
+      Some(s) => Ok(Text { text: s, next: i + 1 })
+      None => syntax(b, start, "the string is not UTF-8")
+    }
   }
   if c == 92 {
     return escaped(b, start, i)

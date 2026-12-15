@@ -1459,6 +1459,13 @@ impl<'p> Cx<'p> {
                 self.facts.push(format!("(= {} {len})", byte_len(&s)));
                 s
             }
+            ArrayOp::RawStringRange => {
+                let s = self.new_const(STRING);
+                let (from, to) = (value(1), value(2));
+                self.facts
+                    .push(format!("(= {} (- {to} {from}))", byte_len(&s)));
+                s
+            }
             ArrayOp::Pop => {
                 let b = self.define(
                     &sort,

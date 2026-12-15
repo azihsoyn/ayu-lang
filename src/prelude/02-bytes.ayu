@@ -154,6 +154,69 @@ pub fn bytes_decode_utf8(b: Bytes) -> Option[String] {
   Some(b.raw_string())
 }
 
+/// The text bytes `from` to `to` (not included) encode, or `None` if they
+/// are not UTF-8, as `decode_utf8` says: `b.subbytes(from, to).decode_utf8()`
+/// without copying the bytes twice.
+///
+/// ```ayu run
+/// pub fn main() with Stdio {
+///   let b = "say \"hé\"".to_bytes()
+///   print("${b.decode_utf8_range(5, 8)}")
+///   print("${b.decode_utf8_range(6, 7)}")
+/// }
+/// ```
+/// ```output
+/// Some("hé")
+/// None
+/// ```
+pub fn bytes_decode_utf8_range(b: Bytes, from: Int, to: Int) -> Option[String]
+  requires 0 <= from && from <= to && to <= b.len()
+{
+  var i = from
+  while i < to {
+    let c = b.raw_get(i)
+    if c < 128 {
+      i = i + 1
+      continue
+    }
+    var more = 0
+    var cp = c
+    var least = 0
+    if c >= 194 && c <= 223 {
+      more = 1
+      cp = c - 192
+      least = 128
+    } else if c >= 224 && c <= 239 {
+      more = 2
+      cp = c - 224
+      least = 2048
+    } else if c >= 240 && c <= 244 {
+      more = 3
+      cp = c - 240
+      least = 65536
+    } else {
+      return None
+    }
+    if i + more >= to {
+      return None
+    }
+    var k = 1
+    while k <= more {
+      let d = b.raw_get(i + k)
+      if d < 128 || d > 191 {
+        return None
+      }
+      cp = cp * 64 + (d - 128)
+      k = k + 1
+    }
+    if cp < least || (cp >= 55296 && cp <= 57343) || cp > 1114111 {
+      return None
+    }
+    i = i + 1 + more
+  }
+  Some(b.raw_string_range(from, to))
+}
+
 /// The first element for which `f` is true, or `None`.
 /// Whether `f` is true of every element (true of an empty list).
 pub fn list_all[T, e](xs: List[T], f: fn(T) -> Bool with e) -> Bool with e {

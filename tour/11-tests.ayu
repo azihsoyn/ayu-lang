@@ -13,6 +13,12 @@
 // `4n` and `16n`, so the test fails the same way on every machine when a
 // change makes `run` grow faster, and never because a machine was busy.
 // Only `ayu test` counts instructions: a page skips that test.
+//
+// When several tests need the same setup, write it once, in `each case`,
+// and the tests as its `case`s. `each case` runs again for every case, in a
+// fresh run, and hands the case what it set up with `run case(...)`. A case
+// says the type it takes, and sees nothing else of `each case`. Each case is
+// reported as `test / case`.
 
 fn fib(n: Int where n >= 0) -> Int =
   if n < 2 { n } else { fib(n - 1) + fib(n - 2) }
@@ -36,6 +42,23 @@ test "the tenth" {
 test "each is the sum of the two before" {
   for n in 2..20 {
     assert_eq(fib(n), fib(n - 1) + fib(n - 2))
+  }
+}
+
+struct Table { first: Array[Int] }
+
+test "fib agrees with a table" {
+  each case {
+    let t = Table { first: fibs(20).to_array() }
+    run case(t)
+  }
+  case "at ten" (t: Table) {
+    assert_eq(t.first.get(10), Some(55))
+  }
+  case "everywhere" (t: Table) {
+    for n in 0..20 {
+      assert_eq(t.first.get(n), Some(fib(n)))
+    }
   }
 }
 

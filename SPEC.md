@@ -6026,6 +6026,65 @@ test "reads config" with Fs {          // tests declare their capabilities too
 - Tests that use `Spawn` run under the deterministic scheduler and support `--explore`,
   `--systematic`, `--seed` and `--schedule` (§8.5). `Clock` and `Random` are recorded and
   can be replayed.
+- **Cases: one setup, several tests (implemented).** A test that writes `each case { ... }`
+  followed by `case "name" (x: T) { ... }` blocks runs `each case` once for every case,
+  each time in a fresh run. `run case(v)` hands the case its value, once, and what follows
+  it is the teardown:
+
+  ```ayu
+  struct Billing { region: String, opened: Time }
+
+  fn fee(region: String) -> Int with Env = match env_var("FEE_" + region) {
+    Some(v) => v.to_int().unwrap_or(0)
+    None => 0
+  }
+
+  test "fees" with Env, Clock, Test {
+    each case {
+      set_env("FEE_JP", "100")
+      start_at(Time.parse_rfc3339("2026-01-31T23:59:00Z").unwrap_or(Time.now()))
+      run case(Billing { region: "JP", opened: Time.now() })
+    }
+    case "a region with a fee" (b: Billing) {
+      assert_eq(fee(b.region), 100)
+    }
+    case "a region without one" (b: Billing) {
+      assert_eq(fee("US"), 0)
+    }
+  }
+  ```
+
+  - A case is reported, and `--name` matches it, as `test / case` (`fees / a region with
+    a fee`).
+  - The case's parameter says its type, which is any type and the same for every case of
+    the test; a case may take nothing, and then `each case` writes `run case()`. A case
+    sees only what it is given, not the rest of `each case`, so it reads on its own. A
+    struct, whose fields have names, reads better than a tuple.
+  - `each case` runs `run case` exactly once. If it ends without it, or fails before it,
+    the case fails and says so.
+  - *(later)* What follows `run case` runs even when the case fails, in the same run, with
+    `each case`'s values as they were, so a database it made is dropped; `case_failed()`
+    tells it. Until the compiler makes a case's body a function of its own, a failing case
+    ends its run where it fails.
+  - There are no `beforeEach` and `afterEach` hooks, no setup in `ayu.toml`, and no
+    test re-run once per section as Catch2 does (§16, "Decided against"): what runs
+    around a case is written in the test, in the order it runs.
+- **The `Test` capability (implemented).** What only a test does to its own run (§6.1).
+  `main` and an exported function cannot take it, so a program in production never calls
+  these:
+  - `set_env(name, value)`: `env_var` gives `value` for the rest of the run, and the
+    programs the run starts see it. It is the run's own: tests running side by side do not
+    see each other's, and the process's environment does not change.
+  - `start_at(t)`: the run's virtual clock reads `t` from here on, and a sleep moves it.
+  - `test_id()`: a name no other run of this `ayu test` has, `t<pid>_<n>`, of lowercase
+    letters, digits and `_`, for a database or a folder of the run's own.
+  - `test_once(key, f)`: runs `f` the first time a run of this `ayu test` asks for `key`,
+    across all its packages. A run that asks while `f` is running waits for it, and one
+    that asks after skips it. If `f` fails, the next run to ask runs it. What it sets up
+    is shared by every test, whichever reaches it first, so it is outside the guarantee
+    that a test runs the same every time: keep it to setup whose result does not depend on
+    who runs it, such as a template database each run copies.
+  - `case_failed()`: in `each case`, after `run case`, whether the case failed.
 - **Generated inputs (implemented).** `test "name" for x: T, ...` takes inputs, which
   `ayu test` makes from their types and runs the test with, 100 of them:
 
@@ -9093,7 +9152,9 @@ features = ["markup"]
     it, without sorting: the cost of a page is its rows and the list's runs of 64, not
     the list. A filter's `window(from, n)` keeps the filter with its places (as for a
     `$for` that goes through it, a change at a place of the list found in it in O(log
-    n)), and takes the window from what it keeps for each message. A let that only sorts
+    n)), and takes the window from what it keeps for each message; where only windows
+    read the filter, it is kept in runs of 64, so that a change copies one run and the
+    list of runs, not the filter, which the last environment still holds. A let that only sorts
     (`let sorted = hits.sort_by(c)`), which the other lets and the page read only by
     `take`, `window` and `len()`, is put where it is read, so those follow too and the
     sorted list is never made whole. A let it cannot follow that reads a list (of the
@@ -9784,6 +9845,14 @@ an experimental flag first (§13.9).
   holes without one.
 - Accuracy types for floating point and automatic differentiation: far from what Ayu is
   for (services and their data).
+- Test hooks (`beforeEach` and `afterEach`, an `around` that wraps every test, pytest's
+  fixtures found by parameter name), a test re-run once for each of its sections (Catch2),
+  and setup written in `ayu.toml` (a database to make for the tests): each puts what runs
+  around a test somewhere else than the test, so a reader goes back and forth to know what
+  a case starts from. A test's `each case` (§12.2) says it, above its cases, in the
+  order it runs. Making a test database is not a feature of `std/db` either: a helper
+  that creates and drops databases is one mistake away from dropping a real one, so a
+  test writes it with `test_id()`, in plain sight.
 - Bitwise operators (`&`, `|`, `^`, `<<`, `>>`): bit operations on `Int` are methods
   (`bit_and`, `shift_left`, ..., §4), keeping the operator set small and `|` for patterns
   and `|>`.

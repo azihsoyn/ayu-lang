@@ -465,7 +465,7 @@ fn finish(out: Bytes) -> String = match out.decode_utf8() {
 fn emit(out: Bytes, v: Value, depth: Int) -> Bytes = match v {
   Null => put(out, "null")
   Bool(b) => put(out, if b { "true" } else { "false" })
-  Int(n) => put(out, "${n}")
+  Int(n) => put_int(out, n)
   Float(x) => put(out, float_text(x))
   String(s) => put_quoted(out, s)
   Array(items) if items.is_empty() => put(out, "[]")
@@ -505,7 +505,39 @@ fn line(out: Bytes, depth: Int) -> Bytes {
   o
 }
 
-fn put(out: Bytes, s: String) -> Bytes = out.concat(s.to_bytes())
+// A short text is written a byte at a time: making its bytes first would
+// allocate for each, which is most of what writing a small value costs.
+fn put(out: Bytes, s: String) -> Bytes {
+  let n = s.len()
+  if n > 32 {
+    return out.concat(s.to_bytes())
+  }
+  var o = out
+  var i = 0
+  while i < n
+    invariant 0 <= i
+  {
+    o = o.push(s.byte_at(i))
+    i = i + 1
+  }
+  o
+}
+
+// `n` in decimal, its digits written straight into `out`, with no text made
+// for them. (Worked on as a negative number, which every Int has.)
+fn put_int(out: Bytes, n: Int) -> Bytes {
+  let m = if n < 0 { n } else { -n }
+  var o = if n < 0 { out.push(45) } else { out }
+  var p = 1
+  while m / p <= -10 {
+    p = p * 10
+  }
+  while p > 0 {
+    o = o.push(48 - m / p % 10)
+    p = p / 10
+  }
+  o
+}
 
 // JSON has no NaN and no infinity: they are written as null, as JavaScript
 // does. Any other Float is written so that it is read back the same: as it
@@ -524,13 +556,21 @@ fn float_text(x: Float) -> String {
 // The text between quotes, escaping what JSON requires: the quote, the
 // backslash and the characters below U+0020.
 fn put_quoted(out: Bytes, s: String) -> Bytes {
-  let b = s.to_bytes()
+  let n = s.len()
+  // A long text that needs no escape is copied whole, found so 16 bytes at
+  // a time; a short one is written a byte at a time, as `put` does.
+  if n > 32 {
+    let b = s.to_bytes()
+    if b.raw_scan(0, 34, 92, 32, 256) >= n {
+      return out.push(34).concat(b).push(34)
+    }
+  }
   var o = out.push(34)
   var i = 0
-  while i < b.len()
+  while i < n
     invariant 0 <= i
   {
-    let c = byte(b, i)
+    let c = s.byte_at(i)
     if c == 34 || c == 92 {
       o = o.push(92).push(c)
     } else if c >= 32 {
@@ -1501,6 +1541,46 @@ pub fn after_field(b: Bytes, i: Int) -> Option[Int] {
   }
 }
 
+/// For the fields `derives` reads in order: the index of the value of the
+/// field at `i` if its name is `name`, as it is written there without an
+/// escape, and -1 otherwise.
+pub fn key_at(b: Bytes, i: Int, name: String) -> Int {
+  let n = name.len()
+  if byte(b, i) != 34 || byte(b, i + n + 1) != 34 {
+    return -1
+  }
+  // Read without a call: both quotes are within `b`.
+  var j = 0
+  while j < n {
+    if b.raw_get(i + 1 + j) != name.byte_at(j) {
+      return -1
+    }
+    j = j + 1
+  }
+  let c = skip(b, i + n + 2)
+  if byte(b, c) != 58 {
+    return -1
+  }
+  skip(b, c + 1)
+}
+
+/// After a field's value at `i`: the index of the next field's value, if a
+/// `,` and the name `name` follow (as `key_at` reads it), and -1 otherwise.
+pub fn next_key_at(b: Bytes, i: Int, name: String) -> Int {
+  let j = skip(b, i)
+  if byte(b, j) != 44 {
+    return -1
+  }
+  key_at(b, skip(b, j + 1), name)
+}
+
+/// After the last field's value at `i`: the index after the object's `}`,
+/// and -1 if it does not end there.
+pub fn object_end(b: Bytes, i: Int) -> Int {
+  let j = skip(b, i)
+  if byte(b, j) == 125 { j + 1 } else { -1 }
+}
+
 /// A field of an `Option` type that was not there: `None`.
 pub fn none_if_unread[T](x: Option[Option[T]]) -> Option[T] = match x {
   Some(v) => v
@@ -2026,7 +2106,7 @@ impl FromJson for Bool {
 
 impl ToJson for Int {
   fn to_json(self) -> Value = Int(self)
-  fn write_json(self, out: Bytes, depth: Int) -> Bytes = put(out, "${self}")
+  fn write_json(self, out: Bytes, depth: Int) -> Bytes = put_int(out, self)
 }
 
 impl FromJson for Int {

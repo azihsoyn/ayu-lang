@@ -1450,3 +1450,25 @@ The filtered list after what `update` said it did to the list (the hint
 `[1, p, ...]` set places `p` ..., `[5, op, p, op, p, ...]` in order,
 each op 0 to set place `p`, 1 to put an element in at `p`, 2 to take
 the one at `p` out. None when it must be worked out whole.
+
+### pos_make_runs
+
+```ayu fragment
+fn html.pos_make_runs[T](list: Array[T], keep: fn(T) -> Bool with e) -> (html.Sorted[T], html.Flags) with e
+```
+
+Needs `e`.
+
+`pos_make` for a filter only a window reads, kept as runs (see
+`Sorted`), so that a change copies one run and the list of runs, not
+the filter (which the last environment still holds).
+
+### pos_step_runs
+
+```ayu fragment
+fn html.pos_step_runs[T](kept: html.Sorted[T], flags: html.Flags, new: Array[T], changed: Bool, hints: Array[Array[Int]], at: Int, keep: fn(T) -> Bool with e) -> Option[(html.Sorted[T], html.Flags, Array[Int])] with e
+```
+
+Needs `e`.
+
+`pos_step` for a filter kept as runs.

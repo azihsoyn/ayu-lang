@@ -9,9 +9,13 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 
-# Not a member of the repository's workspace: it has no dependencies, and
-# the workspace's do not build for Wasm.
+# Not a member of the repository's workspace, whose dependencies do not
+# build for Wasm. serde and serde_json are those of json_read and json_write.
 [workspace]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 
 [profile.release]
 opt-level = 3

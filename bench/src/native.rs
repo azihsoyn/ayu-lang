@@ -871,3 +871,34 @@ pub fn json_write() -> i64 {
     }
     total
 }
+
+/// `json_value`: the file read into a `serde_json::Value` 20 MB's worth of
+/// times over, each time counted as the Ayu program counts it.
+pub fn json_value(text: &str) -> i64 {
+    fn count(v: &serde_json::Value) -> i64 {
+        match v {
+            serde_json::Value::String(s) => 1 + s.len() as i64,
+            serde_json::Value::Array(xs) => 1 + xs.iter().map(count).sum::<i64>(),
+            serde_json::Value::Object(fields) => {
+                1 + fields
+                    .iter()
+                    .map(|(k, x)| k.len() as i64 + count(x))
+                    .sum::<i64>()
+            }
+            _ => 1,
+        }
+    }
+    let rounds = if text.is_empty() {
+        1
+    } else {
+        20_000_000 / text.len() as i64 + 1
+    };
+    let mut total = 0;
+    for _ in 0..rounds {
+        match serde_json::from_str::<serde_json::Value>(black_box(text)) {
+            Ok(v) => total += count(&v),
+            Err(_) => total -= 1,
+        }
+    }
+    total
+}

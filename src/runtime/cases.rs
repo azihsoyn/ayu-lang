@@ -4,12 +4,13 @@
 //! The compiler makes, for case `j` of the `i`th test with cases:
 //! - `case:<i>:<j>`, which runs `each case` as written, and which the runner
 //!   calls, once per run of the case;
-//! - `body:<i>:<j>`, `(cell: i32, input: i32) -> ()`, the case itself;
+//! - `body:<i>:<j>`, the case itself, a function of no parameters: the
+//!   value of `run case(v)` is in module globals while it runs;
 //! - a line `<i>\t<j>\t<test>\t<case>\t<takes value>\t<has for>` in the
 //!   `ayu:cases` custom section.
 //!
-//! `run case(v)` is the import `ayu:test` `run_case(j, cell, input)`. It
-//! calls the body; if the body fails, it records why and returns all the
+//! `run case(v)` stores the value and calls the import `ayu:test`
+//! `run_case(j, cell, input)` (the last two are 0). It calls the body; if the body fails, it records why and returns all the
 //! same, so that what follows `run case` (the teardown) runs, in the same
 //! instance with its locals as they were. `case_failed()` tells the
 //! teardown. The values are borrowed: `each case` owns them and drops them

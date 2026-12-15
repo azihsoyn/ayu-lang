@@ -463,7 +463,9 @@ grow doubles its capacity, so `push` is amortized constant time.
 - Ordering: `sort()` by `compare` (when `T` is `Ord`), and `sort_by(cmp)` by a function
   that, as `compare` does, gives a negative `Int` when its first argument goes first, 0
   when either may, and a positive one when the second does. Both are stable (equal
-  elements keep their order) merge sorts, and give a new array as `push` does.
+  elements keep their order) merge sorts that start from the runs already in order (a
+  sorted array costs n - 1 comparisons, O(n log n) at most), and give a new array as
+  `push` does.
 - The compiler implements `len`, `push`, `pop`, `at` and `set`; the index check of `at`
   and `set` is inline and fails with a `requires` site of its own (`'at' requires 0 <=
   index < len()`). Four more primitives that only the prelude can call (`raw_get`, `raw_set`, `raw_push`,

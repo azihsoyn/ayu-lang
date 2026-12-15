@@ -690,8 +690,9 @@ fn sort_by[T](self, cmp: fn(T, T) -> Int with e) -> Array[T] with e
 
 The elements in the order `cmp` gives: negative when its first argument
 goes first, 0 when either may, positive when the second goes first, as
-`compare` does. Stable, by merging runs of 1, 2, 4, ... elements: `cmp`
-is called O(n log n) times.
+`compare` does. Stable. It finds the runs already in order (a falling one
+is turned round) and merges them, so `cmp` is called n - 1 times for a
+list already sorted, and O(n log n) times at most.
 
 #### zip
 

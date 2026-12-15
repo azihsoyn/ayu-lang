@@ -102,3 +102,70 @@ fn sort_agrees_with_rust() {
     }
     assert_eq!(got.len(), cases.len());
 }
+
+// The sort finds runs already in order: a sorted list costs n - 1
+// comparisons, a falling one is turned round keeping equal elements in
+// order, and any mix of runs (short, long, rising, falling, equal keys)
+// gives what a plain stable merge sort gives.
+#[test]
+fn sort_by_uses_the_runs_already_in_order() {
+    let src = r#"
+struct P derives Eq { key: Int, at: Int }
+
+fn by_key(a: P, b: P) -> Int = a.key.compare(b.key)
+
+// A plain stable insertion sort, the reference.
+fn reference(a: Array[P]) -> Array[P] {
+  var out: Array[P] = []
+  for x in a {
+    var i = out.len()
+    out = out.push(x)
+    while i > 0 && by_key(out.at(i - 1), x) > 0 {
+      out = out.set(i, out.at(i - 1))
+      i = i - 1
+    }
+    out = out.set(i, x)
+  }
+  out
+}
+
+fn mixed(n: Int, seed: Int) -> Array[P] {
+  var out: Array[P] = []
+  var s = seed
+  var key = 0
+  var step = 1
+  for at in 0..n {
+    s = (s * 1103515245 + 12345) % 2147483648
+    if s % 37 == 0 { step = 0 - step }
+    if s % 211 == 0 { key = (s / 65536) % 50 }
+    key = key + if s % 3 == 0 { 0 } else { step }
+    out = out.push(P { key: key, at: at })
+  }
+  out
+}
+
+pub fn main() with Stdio {
+  var s: Array[P] = []
+  for i in 0..1000 { s = s.push(P { key: i / 3, at: i }) }
+  // Each comparison prints a line.
+  let got = s.sort_by(fn(a: P, b: P) -> Int with Stdio {
+    print("c")
+    by_key(a, b)
+  })
+  print("${got == s}")
+  let falling = s.reverse()
+  print("${falling.sort_by(by_key) == reference(falling)}")
+  var same = true
+  for seed in 1..40 {
+    let xs = mixed(seed * 37, seed)
+    if xs.sort_by(by_key) != reference(xs) { same = false }
+  }
+  print("${same}")
+}
+"#;
+    let out = lines(src);
+    let calls = out.iter().filter(|l| *l == "c").count();
+    let rest: Vec<&String> = out.iter().filter(|l| *l != "c").collect();
+    assert_eq!(calls, 999);
+    assert_eq!(rest, ["true", "true", "true"]);
+}

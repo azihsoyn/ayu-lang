@@ -20,20 +20,16 @@ of course, so comparing with more languages is not a goal in itself.
 
 ## What can be done without asking
 
+The repository's AGENTS.md ("Direction and standing decisions", "Keeping the work
+moving", "Before a pull request is merged") says what an agent may do on its own and
+how it merges. For performance work, it adds:
+
 - **Performance changes to the compiler and the runtime, small or large.** Start them
-  without asking, but measure each one, and make one change per pull request.
-- **Merging your own pull request,** under the rules of the repository's AGENTS.md
-  ("Before a pull request is merged"): read the list of files, and merge only what CI
-  ran. A performance change also states its numbers in the pull request, measured as
-  below, and the tests it touches pass locally.
+  without asking, but measure each one, and make one change per pull request. The pull
+  request states its numbers, measured as below.
 - **When in doubt, leave the pull request open** and go on to the next improvement. This
   covers a gain within the noise, a change of behaviour, or something no test holds.
-
-What needs the user's go-ahead first:
-
-- A change to the language, or a new public API in the prelude or `std` (its name and
-  shape). Describe it, and wait for a clear yes; a tentative preference is not one.
-- Anything decided against in SPEC §16. Also these, decided against for speed:
+- **Decided against for speed,** beside SPEC §16:
   - moving values in `send` and `recv` (no gain was measured, and it changed where a
     school throws);
   - generated code that the user would have to place by hand.
@@ -121,16 +117,13 @@ thread, its `main` runs in one instance.
 
 ## Working beside other agents
 
-- **Keep the machine's load low,** as the repository's AGENTS.md says. Ayu work once
-  crashed the laptop by running out of memory. A benchmark is a heavy command too, and so
-  is a fan-out of sub-agents.
-- **Before timing, or running Z3,** tell the agents working on the same machine, and tell
-  them when you are done, so that their builds do not land in your numbers.
-- **Never `git reset --soft origin/main`** (the repository's AGENTS.md says why). Never a
-  bare `git stash` either, since the stash is shared by every worktree: set work aside
-  with a WIP commit.
-- **List the open pull requests before fixing something on `main`,** since another agent
-  may already have.
+The repository's AGENTS.md covers the shared machine and announcing heavy runs. Two
+more things:
+
+- **A fan-out of sub-agents is a heavy run too.** Ayu work once crashed the laptop by
+  running out of memory.
+- **Never a bare `git stash`,** since the stash is shared by every worktree: set work
+  aside with a WIP commit.
 
 ## Lessons from changes that were made
 

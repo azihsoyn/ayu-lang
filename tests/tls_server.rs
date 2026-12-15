@@ -25,11 +25,26 @@ fn serve(src: &str, name: &str) -> (std::process::Child, u16) {
         .unwrap();
     // The host says where it listens on standard error.
     let mut lines = BufReader::new(child.stderr.take().unwrap()).lines();
+    let mut before = Vec::new();
     let port = loop {
-        let line = lines.next().expect("the program printed nothing").unwrap();
+        let Some(line) = lines.next() else {
+            // It ended without listening: say what it printed and how it
+            // ended, which a bare "printed nothing" hid.
+            let status = child.wait();
+            let mut out = String::new();
+            if let Some(mut o) = child.stdout.take() {
+                let _ = o.read_to_string(&mut out);
+            }
+            panic!(
+                "{name}.ayu ended before it listened ({status:?})\nstderr:\n{}\nstdout:\n{out}",
+                before.join("\n")
+            );
+        };
+        let line = line.unwrap();
         if let Some(rest) = line.strip_prefix("listening on 127.0.0.1:") {
             break rest.split(' ').next().unwrap().parse().unwrap();
         }
+        before.push(line);
     };
     (child, port)
 }

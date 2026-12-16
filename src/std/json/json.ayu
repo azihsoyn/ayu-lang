@@ -975,17 +975,25 @@ fn push_utf8(out: Bytes, c: Int where 0 <= c && c <= 1114111) -> Bytes
 // A number: `-`? digits (`.` digits)? ((`e` | `E`) (`+` | `-`)? digits)?
 // Most are whole and short: up to 18 digits always fit an `Int`, so those
 // are read here without the checks `any_number` makes on each digit.
-fn number(b: Bytes, start: Int) -> Result[Parsed, Error] {
+fn number(b: Bytes, start: Int) -> Result[Parsed, Error]
+  requires 0 <= start && start < b.len()
+{
   let negative = byte(b, start) == 45
   let first = if negative { start + 1 } else { start }
   var i = first
   var n = 0
-  var c = byte(b, i)
-  while c >= 48 && c <= 57 && i - first < 18 {
-    n = n * 10 + (c - 48)
+  // (Fewer than 18 digits are below 10^17: said, so that it is proved.)
+  while i - first < 18 && n < 100000000000000000
+    invariant first <= i && i <= b.len() && 0 <= n
+  {
+    let d = byte(b, i) - 48
+    if d < 0 || d > 9 {
+      break
+    }
+    n = n * 10 + d
     i = i + 1
-    c = byte(b, i)
   }
+  let c = byte(b, i)
   let digits = i - first
   if digits == 0 || digits == 18 || c == 101 || c == 69 || (digits > 1 && byte(b, first) == 48) {
     return any_number(b, start)
@@ -999,24 +1007,32 @@ fn number(b: Bytes, start: Int) -> Result[Parsed, Error] {
 // A number with a point at `point`, after `digits` digits that make `n`:
 // read on from there while all its digits fit one Int, and without an
 // exponent (`-65.613616999999977`). Any other is `any_number`'s.
-fn fraction(b: Bytes, start: Int, point: Int, n: Int, digits: Int, negative: Bool) -> Result[Parsed, Error] {
+fn fraction(b: Bytes, start: Int, point: Int, n: Int, digits: Int, negative: Bool) -> Result[Parsed, Error]
+  requires 0 <= start && start <= point && point < b.len() && 0 <= n && 0 <= digits && digits < 18
+{
   var m = n
   // (A zero before the first digit that counts is not one of the 18.)
   var kept = if n == 0 { 0 } else { digits }
   var i = point + 1
-  var c = byte(b, i)
-  if c < 48 || c > 57 {
+  if !is_digit(byte(b, i)) {
     return any_number(b, start)
   }
-  while c >= 48 && c <= 57 && kept < 18 {
-    m = m * 10 + (c - 48)
+  // (Fewer than 18 digits are below 10^17: said, so that it is proved.)
+  while kept < 18 && m < 100000000000000000
+    invariant point < i && i <= b.len() && 0 <= m && 0 <= kept
+  {
+    let d = byte(b, i) - 48
+    if d < 0 || d > 9 {
+      break
+    }
+    m = m * 10 + d
     if m > 0 {
       kept = kept + 1
     }
     i = i + 1
-    c = byte(b, i)
   }
-  if (c >= 48 && c <= 57) || c == 101 || c == 69 {
+  let c = byte(b, i)
+  if is_digit(c) || c == 101 || c == 69 {
     return any_number(b, start)
   }
   let first = if negative { start + 1 } else { start }
@@ -1401,9 +1417,15 @@ fn put_digits(out: Bytes, d: Bytes, from: Int, to: Int) -> Bytes {
 }
 
 // True if the text, a number, is read as `x`.
-fn reads_as(shown: String, x: Float) -> Bool = match number(shown.to_bytes(), 0) {
-  Ok(p) => p.value == Float(x)
-  Err(_) => false
+fn reads_as(shown: String, x: Float) -> Bool {
+  let b = shown.to_bytes()
+  if b.len() == 0 {
+    return false
+  }
+  match number(b, 0) {
+    Ok(p) => p.value == Float(x)
+    Err(_) => false
+  }
 }
 
 // ----------------------------------------------------------------- values

@@ -4773,8 +4773,11 @@ pub fn main() with Stdio {
   message and comparing the page with the last: the same page, to tell whether a page
   that looks wrong is the compiled updates' fault. `ayu test` and `ayu run` have no page
   to update. Compiled updates change the elements themselves, so a page started without
-  one (`start(source, null)` of `ayu.js`, as a test under Node does) keeps no description
-  of itself: one built with `--vdom` keeps it, as `app.tree` and `app.html()`. It was the experimental
+  one (`start(source, null)` of `ayu.js`, as a test under Node does) is drawn into a
+  stand-in for them, `dom.js`, which the build writes beside `ayu.js` and which a browser
+  never loads: `app.tree` and `app.html()` describe the page as `view` would, and
+  `app.dispatch(n, value)` sends the event that is n-th on the page, in the order of
+  the page, as `view` numbers them. It was the experimental
   feature `updates` (§13.9) until 0.1.0.
   A `let` of `view` that filters, maps, sums, sorts and takes,
   or calls a function of the program whose loop does one of those, follows its list by

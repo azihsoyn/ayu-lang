@@ -13,4 +13,4 @@ esac
 mkdir -p "$out"
 (cd "$root" && cargo run --quiet -- run site/landing/main.ayu) > "$out/index.html"
 mkdir -p "$out/landing"
-cp "$here/style.css" "$root/assets/logo/ayu-mark.svg" "$root/assets/logo/ayu-mark-dark.svg" "$root/assets/logo/ayu-dark.svg" "$out/landing/"
+cp "$here/style.css" "$here/card.png" "$root/assets/logo/ayu-mark.svg" "$root/assets/logo/ayu-mark-dark.svg" "$root/assets/logo/ayu-dark.svg" "$out/landing/"

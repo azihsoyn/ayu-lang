@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<!-- The picture a link to the site shows (og:image), 1200 by 630. card.png is
+     a screenshot of this page at that size; see site/README.md. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Ayu card</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@700;800&family=Inter:wght@500;600&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+  html, body { margin: 0; }
+  body {
+    width: 1200px; height: 630px; overflow: hidden; box-sizing: border-box;
+    padding: 56px 72px;
+    background: linear-gradient(180deg, #051a33, #082545 70%);
+    color: #EEF2F5; font-family: Inter, sans-serif;
+    display: flex; flex-direction: column; justify-content: space-between;
+  }
+  .top { display: flex; align-items: center; justify-content: space-between; }
+  .top img { height: 104px; }
+  .pill { font: 600 22px Inter, sans-serif; color: #082545; background: #FCCB1E;
+          border-radius: 999px; padding: 6px 20px; }
+  h1 { font: 800 60px/1.08 "Inter Tight", sans-serif; color: #F6F4E8; margin: 0 0 18px; }
+  p { font: 500 28px/1.35 Inter, sans-serif; color: #a9bcd0; margin: 0; }
+  .term { font: 400 20px/1.6 "JetBrains Mono", monospace; font-variant-ligatures: none; margin-top: 28px; background: #051a33;
+          border: 1px solid #1d3d63; border-radius: 12px; padding: 16px 22px; }
+  .ok { color: #8fd18f; } .bad { color: #ff8a7a; }
+  .foot { display: flex; justify-content: space-between; font: 600 24px Inter, sans-serif; color: #4F8FCC; }
+</style>
+</head>
+<body>
+  <div class="top">
+    <img src="../../assets/logo/ayu-dark.svg" alt="Ayu">
+    <span class="pill">pre-alpha</span>
+  </div>
+  <div>
+    <h1>A verified language for WebAssembly</h1>
+    <p>Z3 proves its checks. The proved ones are left out of the compiled code; the rest stay at run time.</p>
+    <div class="term"><span class="ok">proved:</span> ensures result &gt;= 0 &amp;&amp; result &lt;= total<br><span class="bad">might trap:</span> `*` overflows, e.g. when total = 232229573001455395, percent = 47</div>
+  </div>
+  <div class="foot"><span>ayu-lang.org</span><span>Built by AI agents</span></div>
+</body>
+</html>

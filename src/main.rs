@@ -596,7 +596,8 @@ fn real_main() -> Result<()> {
                     "--save keeps this module and --compare measures against a saved one: give one of them"
                 );
             }
-            let wasm = ayu::generate_benches(&load_to_compile(input, ayu::Mode::Bench)?);
+            let typed = load_to_compile(input, ayu::Mode::Bench)?;
+            let wasm = ayu::generate_benches(&typed);
             if ayu::runtime::bench_names(&wasm).is_empty() {
                 bail!("{input} has no `bench \"name\" {{ ... }}` block");
             }
@@ -626,9 +627,15 @@ fn real_main() -> Result<()> {
                 ..options
             };
             let results = ayu::runtime::run_benches(&wasm, before.as_deref(), filter, options)?;
-            // With an OTLP endpoint, the results go out as metrics (SPEC §12.11).
+            // With an OTLP endpoint, the results go out as metrics, and one
+            // more round of each bench, with trace points, as a trace
+            // (SPEC §12.11).
             if let Some(url) = ayu::trace::otlp_metrics_endpoint() {
                 export_bench_metrics(&url, Path::new(input), &results);
+            }
+            if let Some(url) = ayu::trace::otlp_endpoint() {
+                let traced = ayu::generate(&typed);
+                export_bench_trace(&url, Path::new(input), &traced, &results, options.hash_seed);
             }
             if json {
                 for r in &results {
@@ -2105,15 +2112,8 @@ fn is_commit(rev: &str) -> bool {
 /// is said, and does not fail the command; it does not show the endpoint,
 /// which may hold a password.
 fn export_bench_metrics(url: &str, program: &Path, results: &[ayu::runtime::BenchResult]) {
-    let service = std::env::var("OTEL_SERVICE_NAME")
-        .ok()
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| {
-            program
-                .file_stem()
-                .map_or("ayu".into(), |s| s.to_string_lossy().into_owned())
-        });
-    let otel = ayu::semconv::of_program(program).map_or_else(|_| Default::default(), |(o, _)| o);
+    let service = bench_service(program);
+    let otel = bench_otel(program);
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos() as u64);
@@ -2123,6 +2123,54 @@ fn export_bench_metrics(url: &str, program: &Path, results: &[ayu::runtime::Benc
             "warning: the benches' metrics could not be sent to the OTLP endpoint (OTEL_EXPORTER_OTLP_ENDPOINT)"
         );
     }
+}
+
+/// Sends one traced round of each bench that ran (`ayu::runtime::trace_benches`)
+/// to the OTLP traces endpoint `url`. A failure to send is said, without
+/// the endpoint, and does not fail the command.
+fn export_bench_trace(
+    url: &str,
+    program: &Path,
+    traced: &[u8],
+    results: &[ayu::runtime::BenchResult],
+    seed: Option<u64>,
+) {
+    let runs = match ayu::runtime::trace_benches(traced, results, seed) {
+        Ok(runs) if !runs.is_empty() => runs,
+        _ => return,
+    };
+    let trace_seed =
+        std::hash::BuildHasher::hash_one(&std::collections::hash_map::RandomState::new(), 0u8);
+    let body = ayu::trace::otlp_bench_json(
+        &bench_service(program),
+        &program.display().to_string(),
+        &runs,
+        trace_seed,
+        bench_otel(program),
+    );
+    if ayu::trace::export_otlp(url, &body).is_err() {
+        eprintln!(
+            "warning: the benches' traced round could not be sent to the OTLP endpoint (OTEL_EXPORTER_OTLP_ENDPOINT)"
+        );
+    }
+}
+
+/// The service a bench export is `OTEL_SERVICE_NAME`, or the program's
+/// file name.
+fn bench_service(program: &Path) -> String {
+    std::env::var("OTEL_SERVICE_NAME")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| {
+            program
+                .file_stem()
+                .map_or("ayu".into(), |s| s.to_string_lossy().into_owned())
+        })
+}
+
+/// The conventions of the program's `ayu.toml`, as a build of it writes.
+fn bench_otel(program: &Path) -> ayu::semconv::Otel {
+    ayu::semconv::of_program(program).map_or_else(|_| Default::default(), |(o, _)| o)
 }
 
 /// Sends what the tests of the package at `path` did to the OTLP endpoint

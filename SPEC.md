@@ -7151,7 +7151,7 @@ of OpenTelemetry, but never changes what an exporting program sends without bein
   writes 1.26; `ayu test` reads the project's `ayu.toml` itself, as a build would. The
   names for tests (`test.suite.name`, `test.suite.run.status`, `test.case.name`,
   `test.case.result.status`) are in development, and written only with
-  `otel-development`. Ayu's own `ayu.bench.name` is on `ayu bench`'s metrics
+  `otel-development`. Ayu's own `ayu.bench.name` is on `ayu bench`'s metrics and trace
   (§12.11). The snapshots are `tests/data/otlp/*.json`. The Chrome trace of
   `--trace` is not OpenTelemetry's and keeps its argument names.
 - Not done: renaming at run time by reading a schema file, and
@@ -8113,8 +8113,15 @@ sum a list    15.36 µs    2.6%          1          8        390063        14611
   point for each bench that ran, named by its `ayu.bench.name`: Ayu's own names, since
   OpenTelemetry's conventions have none for benchmarks (§12.7). What `--compare`
   measured before, and a bench that failed, are not sent. An endpoint that cannot be
-  reached is a warning that does not name it. *(later)* One more round with trace
-  points, sent as a trace, to show where the time goes.
+  reached is a warning that does not name it.
+- **A traced round.** With a traces endpoint as well (`OTEL_EXPORTER_OTLP_ENDPOINT`, or
+  `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`), each bench that ran runs once more, after the
+  measuring, in a build of the benches with trace points (§12.7), and what its code did
+  goes out as a trace, to show where the time goes: a root span `ayu bench <program>`,
+  a span for each bench, named by it and by its `ayu.bench.name`, and the calls under
+  that. The measured rounds are never traced, since trace points would be measured too.
+  The call is the whole bench, so what it does before its `measure` is in the trace,
+  and one round of the body.
 - *(later)* Benches in test files (§12.2), a history of results (`ayu bench --history`),
   and a bench per input size (`bench "sort" for n in [10, 100, 1000]`).
 

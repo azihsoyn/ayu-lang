@@ -2888,8 +2888,11 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
     prelude's array functions (`map`, `get`, `filled`, ...) are calls with trusted
     contracts, like the list functions. `Bytes` is an array of `Int`s that are bytes:
     an element read is one, `set` and `push` get a goal that the value is, and
-    `s.to_bytes().len() == s.len()`. The index checks stay in the code even when
-    proved: they cost little, and they keep memory safe whatever the proof assumed.
+    `s.to_bytes().len() == s.len()`. An index check that is proved is left out where
+    the build leaves out proved checks (the standard packages' always, a program's under
+    `--verify`, below), as any other; one not proved stays. Without it a wrong proof
+    could read another object's memory, but never memory outside the module's: Wasm
+    bounds every access to its linear memory.
   - **The prelude's contracts.** The list functions state what they do to lengths
     (`xs.map(f).len() == xs.len()`, `xs.filter(f).len() <= xs.len()`, `xs.get(i)` is
     `Some` exactly when `0 <= i < xs.len()`, `s.split(sep).len() >= 1`, ...). These

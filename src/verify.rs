@@ -1489,6 +1489,11 @@ impl<'p> Cx<'p> {
                 let n = value(1);
                 mk(format!("(ite (> {n} 0) {n} 0)"), any)
             }
+            // Eight bytes; which is not modelled.
+            ArrayOp::Word => {
+                self.approx = true;
+                self.new_const(INT)
+            }
             // Where the scan stops: not before where it starts, nor past
             // the end.
             ArrayOp::Scan | ArrayOp::SkipSpace => {

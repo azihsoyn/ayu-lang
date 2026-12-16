@@ -6649,6 +6649,45 @@ impl Ctx<'_> {
                     self.drop_value(s, args[0].ty);
                 }
             }
+            // Eight bytes from `i`, after a check that they are all within
+            // the bytes. A variable is read without a reference.
+            ArrayOp::Word => {
+                let (tb, ti) = (self.local(tmps[0]), self.local(tmps[1]));
+                let owned = !self.lent(&args[0]);
+                if owned {
+                    self.expr(s, &args[0]);
+                } else {
+                    self.lend(s, &args[0]);
+                }
+                s.local_set(tb);
+                self.expr(s, &args[1]);
+                s.local_set(ti);
+                // i > len or i + 8 > len, unsigned: a negative i is past
+                // the end too.
+                s.local_get(ti)
+                    .local_get(tb)
+                    .i32_load(mem(ARR_LEN, 2))
+                    .i64_extend_i32_u()
+                    .i64_gt_u();
+                s.local_get(ti)
+                    .i64_const(8)
+                    .i64_add()
+                    .local_get(tb)
+                    .i32_load(mem(ARR_LEN, 2))
+                    .i64_extend_i32_u()
+                    .i64_gt_u()
+                    .i32_or();
+                s.if_(BlockType::Empty).unreachable().end();
+                s.local_get(tb)
+                    .local_get(ti)
+                    .i32_wrap_i64()
+                    .i32_add()
+                    .i64_load(mem(ARR_SLOTS, 0));
+                if owned {
+                    s.local_get(tb);
+                    self.drop_value(s, args[0].ty);
+                }
+            }
             // Bytes `from` to `to`, copied into a new string as they are.
             // A variable is read without a reference.
             ArrayOp::RawStringRange => {

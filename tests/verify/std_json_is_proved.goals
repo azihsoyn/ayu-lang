@@ -260,4 +260,4 @@ proved: 'push' requires 0 <= byte <= 255 (std/base64:decoded)
 proved: invariant 0 <= i: on entry (std/base64:check)
 proved: invariant 0 <= i: kept by each pass (std/base64:check)
 proved: 'at' requires 0 <= index < len() (std/base64:check)
-proved: 282 operation(s) do not overflow
+proved: 288 operation(s) do not overflow

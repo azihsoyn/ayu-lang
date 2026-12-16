@@ -612,7 +612,8 @@ fn demote(e: &TExpr, mine: &mut [bool], cx: &Demote) {
             | ArrayOp::Get(_)
             | ArrayOp::RawStringRange
             | ArrayOp::Scan
-            | ArrayOp::SkipSpace,
+            | ArrayOp::SkipSpace
+            | ArrayOp::Word,
             xs,
             _,
         ) if var(&xs[0]).is_some() => {
@@ -1161,7 +1162,8 @@ impl Pass<'_> {
                 | ArrayOp::Get(_)
                 | ArrayOp::RawStringRange
                 | ArrayOp::Scan
-                | ArrayOp::SkipSpace,
+                | ArrayOp::SkipSpace
+                | ArrayOp::Word,
                 xs,
                 _,
             ) if matches!(xs[0].kind, TExprKind::Local(_)) => {

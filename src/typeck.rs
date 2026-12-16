@@ -688,6 +688,7 @@ impl Builtin {
             Builtin::HttpTake
                 | Builtin::FsTakeBytes
                 | Builtin::ProcessTake
+                | Builtin::TermTake
                 | Builtin::CryptoTake
                 | Builtin::DomTake
         )
@@ -11115,6 +11116,31 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     }
                     _ => format!("{}(..)", variant.name),
                 }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod builtin_tests {
+    use super::{Builtin, Types};
+
+    /// A builtin imported as `take(buffer, length)` is called through the
+    /// path that makes the buffer first: `takes` for a string, `takes_bytes`
+    /// for `Bytes`. `term_take` was missing from it, and a module calling it
+    /// did not validate.
+    #[test]
+    fn every_take_import_goes_through_the_take_path() {
+        for b in Builtin::ALL {
+            let (params, ret) = b.import_sig();
+            if params == [Types::BOOL, Types::BOOL] && ret == Types::UNIT {
+                assert!(b.takes() || b.takes_bytes(), "{}", b.source_name());
+                let made = if b.takes() {
+                    Types::STRING
+                } else {
+                    Types::BYTES
+                };
+                assert_eq!(b.ret(), made, "{}", b.source_name());
             }
         }
     }

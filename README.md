@@ -7,8 +7,12 @@
 
 # Ayu
 
-A functional, verification-oriented programming language that compiles to WebAssembly, with
-Go-style concurrency on Wasm threads.
+A functional, verification-oriented programming language that compiles to WebAssembly.
+Its checks (contracts, overflow, array bounds) go to Z3 before the program runs: one that
+can fail comes with the input that breaks it, and one that is not proved stays at run time.
+A proved check is left out of the compiled code: always in the standard library, and in
+yours with `--verify`. Tasks and channels are Go-style; `ayu run` and executables run
+them as green threads on [greent](https://github.com/azihsoyn/greent-wasmtime).
 
 **[ayu-lang.org](https://ayu-lang.org/)**: the documentation, a tour
 of the language, and a playground that runs Ayu in the browser.
@@ -24,7 +28,9 @@ checking capabilities and exploring thread interleavings. Ayu are also fiercely 
 like code that may only touch what its declared capabilities allow.
 
 The compiler is written in Rust and emits Wasm binaries directly (no LLVM, no WAT step).
-The syntax is provisional.
+The syntax is provisional: Ayu is pre-alpha. It is written by AI agents, through pull
+requests, CI and review; [an article on the site](https://ayu-lang.org/blog/introducing-ayu.html)
+says why and how.
 
 ## Install
 
@@ -136,6 +142,13 @@ results         2.5 ms     1.2 ms    2.0x slower    `?` through small functions
 Allocating is faster than Rust and linked lists are level. Text, maps, arrays and calls
 are within 1.5x; the rest are within 2x. The milestone is every program within about
 1.5x of Rust: [bench/ROADMAP.md](bench/ROADMAP.md) says where each stands and why.
+
+Against Go ([bench/README.md](bench/README.md)'s table), channels are level: unbuffered `pingpong` takes 2.6 ms in both, and a
+`pipeline` of four workers 9.5 ms against 9.4 ms. Starting a task is about 3x behind
+(10,000 tasks, 8.1 ms against 2.7 ms). Tasks are green threads that `ayu run` schedules on
+[greent](https://github.com/azihsoyn/greent-wasmtime), a runtime on Wasmtime that runs
+wasi-threads M:N, so a task that waits on a channel or on blocking I/O parks only itself, not
+a thread of the operating system.
 [bench/README.md](bench/README.md) has all the programs, Go next to them, what each
 column measures, and how to compare two versions of the compiler.
 
@@ -149,7 +162,7 @@ cargo test -p ayu-bench   # the benchmarks agree with their Rust versions
 ## Design
 
 The target design lives in [SPEC.md](SPEC.md): an expression-based, functional language with ADTs and
-pattern matching, Go-style `spawn`/channels compiled to wasi-threads (M:N scheduling is left to the host),
+pattern matching, Go-style `spawn`/channels compiled to wasi-threads (run M:N by `ayu run` on greent, or 1:1 on another wasi-threads host),
 reference-counted shared memory, SMT-checked contracts, and C/Rust interop. The code in `src/` implements
 much of it: SPEC §14, the roadmap, says what is done and what remains, and a section or a
 sentence marked *(later)* or *(planned)* is not built yet. [ROADMAP.md](ROADMAP.md) is the

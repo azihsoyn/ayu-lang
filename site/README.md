@@ -118,7 +118,9 @@ changing the page, take the screenshot again and commit both.
 Last, `ayu-site-gen pages book` finishes the built site. Every page gets its address
 (`rel="canonical"`); a page of the book also gets a description of its own, its first
 paragraph, in place of the book's, and the card tags the landing page has; mdBook's
-`print.html` and `toc.html`, which repeat the others, are kept out of search (`noindex`).
+`print.html` and `toc.html`, which repeat the others, are kept out of search (`noindex`). The
+landing page also gets schema.org data (JSON-LD): Ayu's source code, its site, its
+repository and its licenses.
 It then writes `sitemap.xml`, every page but those two and `404.html`, and a `robots.txt`
 that names it.
 

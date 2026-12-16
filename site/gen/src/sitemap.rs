@@ -16,13 +16,14 @@ pub fn build(site: &Path) -> io::Result<()> {
     let mut pages = Vec::new();
     collect(site, site, &mut pages)?;
     for page in &pages {
-        if page == "404.html" {
-            continue;
-        }
         let path = site.join(page);
         let html = fs::read_to_string(&path)?;
-        let indexed = !LEFT_OUT.contains(&page.as_str());
-        fs::write(&path, crate::head::fill(&html, page, indexed))?;
+        let html = if page == "404.html" {
+            crate::head::retitle(&html)
+        } else {
+            crate::head::fill(&html, page, !LEFT_OUT.contains(&page.as_str()))
+        };
+        fs::write(&path, html)?;
     }
     pages.retain(|p| !LEFT_OUT.contains(&p.as_str()));
     pages.sort();

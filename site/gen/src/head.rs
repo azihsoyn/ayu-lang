@@ -22,6 +22,7 @@ pub fn fill(html: &str, page: &str, indexed: bool) -> String {
     }
     let mut html = html.to_string();
     if !html.contains(r#"property="og:title""#) {
+        html = retitle(&html);
         let title = unescape(
             between(&html, "<title>", "</title>")
                 .unwrap_or("Ayu")
@@ -51,6 +52,23 @@ pub fn fill(html: &str, page: &str, indexed: bool) -> String {
         ));
     }
     insert(&html, &tags)
+}
+
+/// The page with mdBook's "<page> - Ayu" title as "<page> - Ayu lang": "Ayu"
+/// alone also names a colour theme and another language, and "Ayu lang" is
+/// what a search finds.
+pub fn retitle(html: &str) -> String {
+    let Some(title) = between(html, "<title>", "</title>") else {
+        return html.to_string();
+    };
+    match title.trim().strip_suffix(" - Ayu") {
+        Some(page) => html.replacen(
+            &format!("<title>{title}</title>"),
+            &format!("<title>{page} - Ayu lang</title>"),
+            1,
+        ),
+        None => html.to_string(),
+    }
 }
 
 /// The longest a description is: what a search result shows.
@@ -194,7 +212,8 @@ what it promises.</p>
         for tag in [
             format!(r#"<meta name="description" content="{says}">"#),
             r#"<link rel="canonical" href="https://ayu-lang.org/tour/09-contracts.html">"#.into(),
-            r#"<meta property="og:title" content="9. Contracts - Ayu">"#.into(),
+            r#"<meta property="og:title" content="9. Contracts - Ayu lang">"#.into(),
+            "<title>9. Contracts - Ayu lang</title>".into(),
             format!(r#"<meta property="og:description" content="{says}">"#),
             r#"<meta property="og:image" content="https://ayu-lang.org/landing/card.png">"#.into(),
             r#"<meta name="twitter:card" content="summary_large_image">"#.into(),

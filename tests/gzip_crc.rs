@@ -27,9 +27,9 @@ pub fn main() with Stdio {
   let (w, _) = gzip.writer().write(data.subbytes(0, 1))
   let (w2, _) = w.write(data.subbytes(1, 4097))
   let (w3, _) = w2.write(data.subbytes(4097, data.len()))
-  print(w3.crc32() == gzip.crc32(data))
+  print("${w3.crc32() == gzip.crc32(data)}")
   // And what is read back is checked against it.
-  print(gzip.decompress(gzip.compress(data), limit: 100000) == Ok(data))
+  print("${gzip.decompress(gzip.compress(data), limit: 100000) == Ok(data)}")
 }
 "#;
 

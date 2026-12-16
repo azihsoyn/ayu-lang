@@ -815,7 +815,7 @@ fn step(r: Reader, data: Bytes, out: Bytes, s: Inflating, from: Int) -> Result[(
     // (No checksum: what holds the data says what it is.)
     Ok((out, going_on(s, s.pos, s.buf, s.have, s.mark, between())))
   } else if phase == before_any() || phase == between() {
-    Ok((out, member_head(r, data, out, s)?))
+    Ok((out, member_head(data, out, s)?))
   } else if phase == at_end() {
     Ok((out, member_end(r, data, out, s)?))
   } else if phase == in_plain() {
@@ -829,7 +829,7 @@ fn step(r: Reader, data: Bytes, out: Bytes, s: Inflating, from: Int) -> Result[(
 
 // The header of a member, at a whole byte (`buf` and `have` are 0), or the
 // end of the data.
-fn member_head(r: Reader, data: Bytes, out: Bytes, s: Inflating) -> Result[Inflating, Error]
+fn member_head(data: Bytes, out: Bytes, s: Inflating) -> Result[Inflating, Error]
   requires s.pos <= data.len() && s.crc_at <= out.len() && s.member_start <= out.len()
   ensures match result {
     Ok(t) => t.pos <= data.len() && t.crc_at <= out.len() && (t.member_start == s.member_start || t.member_start == out.len()),

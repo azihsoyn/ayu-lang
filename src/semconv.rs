@@ -80,10 +80,11 @@ pub enum Name {
     TestSuiteRunStatus,
     TestCaseName,
     TestCaseResultStatus,
+    BenchName,
 }
 
 /// Every name, for the tests and the audit.
-pub const NAMES: [Name; 15] = [
+pub const NAMES: [Name; 16] = [
     Name::ServiceName,
     Name::CodeFunction,
     Name::CodeFile,
@@ -99,6 +100,7 @@ pub const NAMES: [Name; 15] = [
     Name::TestSuiteRunStatus,
     Name::TestCaseName,
     Name::TestCaseResultStatus,
+    Name::BenchName,
 ];
 
 impl Name {
@@ -124,6 +126,8 @@ impl Name {
             (ServerPort, _) => "server.port",
             (UrlScheme, _) => "url.scheme",
             (ErrorType, _) => "error.type",
+            // Ayu's own (SPEC §12.7): what the conventions do not name.
+            (BenchName, _) => "ayu.bench.name",
             (TestSuiteName | TestSuiteRunStatus | TestCaseName | TestCaseResultStatus, _) => {
                 return None;
             }

@@ -7140,7 +7140,8 @@ of OpenTelemetry, but never changes what an exporting program sends without bein
   writes 1.26; `ayu test` reads the project's `ayu.toml` itself, as a build would. The
   names for tests (`test.suite.name`, `test.suite.run.status`, `test.case.name`,
   `test.case.result.status`) are in development, and written only with
-  `otel-development`. The snapshots are `tests/data/otlp/*.json`. The Chrome trace of
+  `otel-development`. Ayu's own `ayu.bench.name` is on `ayu bench`'s metrics
+  (§12.11). The snapshots are `tests/data/otlp/*.json`. The Chrome trace of
   `--trace` is not OpenTelemetry's and keeps its argument names.
 - Not done: renaming at run time by reading a schema file, and
   `OTEL_SEMCONV_STABILITY_OPT_IN`: an environment variable would let what a program sends
@@ -8083,6 +8084,17 @@ sum a list    15.36 µs    2.6%          1          8        14611
   the instance, which is one per thread; a task adds its own to two words of the shared
   memory when it ends. The imports are not a capability: like trace points (§12.7), they
   only observe.
+- **Metrics.** With the standard OpenTelemetry variables (`OTEL_EXPORTER_OTLP_ENDPOINT`,
+  or `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT`, and `OTEL_SERVICE_NAME`, by default the
+  program's file name), `ayu bench` sends what it measured over OTLP when it is done, so
+  that a CI's dashboard keeps the history. Each of `ayu.bench.duration` (`ns`),
+  `ayu.bench.objects`, `ayu.bench.bytes` and `ayu.bench.spread` is a gauge with a
+  point for each bench that ran, named by its `ayu.bench.name`: Ayu's own names, since
+  OpenTelemetry's conventions have none for benchmarks (§12.7). What `--compare`
+  measured before, and a bench that failed, are not sent. An endpoint that cannot be
+  reached is a warning that does not name it. *(later)* The instructions one round
+  runs, which do not change with the machine's load, and one more round with trace
+  points, sent as a trace, to show where the time goes.
 - *(later)* Benches in test files (§12.2), a history of results (`ayu bench --history`),
   and a bench per input size (`bench "sort" for n in [10, 100, 1000]`).
 

@@ -1058,6 +1058,21 @@ pub fn otlp_endpoint() -> Option<String> {
     Some(format!("{}/v1/traces", base.trim_end_matches('/')))
 }
 
+/// The OTLP metrics endpoint from the standard environment variables, if
+/// any: `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT`, or `/v1/metrics` under
+/// `OTEL_EXPORTER_OTLP_ENDPOINT`.
+pub fn otlp_metrics_endpoint() -> Option<String> {
+    if let Ok(url) = std::env::var("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT")
+        && !url.is_empty()
+    {
+        return Some(url);
+    }
+    let base = std::env::var("OTEL_EXPORTER_OTLP_ENDPOINT")
+        .ok()
+        .filter(|u| !u.is_empty())?;
+    Some(format!("{}/v1/metrics", base.trim_end_matches('/')))
+}
+
 /// Sends an OTLP/JSON payload with HTTP POST. Only plain `http://` is supported,
 /// which is what a local collector listens on (port 4318 by default).
 pub fn export_otlp(url: &str, body: &str) -> Result<()> {

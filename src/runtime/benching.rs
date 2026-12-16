@@ -306,3 +306,90 @@ impl BenchResult {
         )
     }
 }
+
+/// The metrics an export sends for each bench, with their units: one gauge
+/// each, of one run of its `measure` (SPEC §12.11).
+pub const METRICS: [(&str, &str, &str); 4] = [
+    (
+        "ayu.bench.duration",
+        "ns",
+        "The time one run of the bench's measure takes: the median sample",
+    ),
+    (
+        "ayu.bench.objects",
+        "{object}",
+        "The objects one run of the bench's measure allocates",
+    ),
+    (
+        "ayu.bench.bytes",
+        "By",
+        "The bytes one run of the bench's measure allocates",
+    ),
+    (
+        "ayu.bench.spread",
+        "1",
+        "Half the range of the middle half of the samples, over the median",
+    ),
+];
+
+/// The benches measured now, as OTLP/JSON metrics (SPEC §12.11): for each of
+/// [`METRICS`], a gauge with a point for each bench that ran, at
+/// `time_unix_nanos`, named by its `ayu.bench.name`. What a bench measured
+/// before (`--compare`) is not sent, and neither is a bench that failed.
+pub fn otlp_metrics_json(
+    results: &[BenchResult],
+    service: &str,
+    time_unix_nanos: u64,
+    otel: crate::semconv::Otel,
+) -> String {
+    use crate::json::quote;
+    use crate::semconv::Name;
+    let attr = |name: Name, v: &str| -> String {
+        otel.keys(name)
+            .into_iter()
+            .map(|k| {
+                format!(
+                    "{{\"key\":{},\"value\":{{\"stringValue\":{}}}}}",
+                    quote(k),
+                    quote(v)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    let ran: Vec<(&str, &Sample)> = results
+        .iter()
+        .filter_map(|r| Some((r.name.as_str(), r.now.as_ref().ok()?)))
+        .collect();
+    let metrics: Vec<String> = METRICS
+        .iter()
+        .enumerate()
+        .map(|(i, (name, unit, description))| {
+            let points: Vec<String> = ran
+                .iter()
+                .map(|(bench, s)| {
+                    let value = [s.ns, s.objects, s.bytes, s.spread][i];
+                    format!(
+                        "{{\"attributes\":[{}],\"timeUnixNano\":\"{time_unix_nanos}\",\"asDouble\":{}}}",
+                        attr(Name::BenchName, bench),
+                        if value.is_finite() { value } else { 0.0 }
+                    )
+                })
+                .collect();
+            format!(
+                "{{\"name\":{},\"unit\":{},\"description\":{},\"gauge\":{{\"dataPoints\":[{}]}}}}",
+                quote(name),
+                quote(unit),
+                quote(description),
+                points.join(",")
+            )
+        })
+        .collect();
+    format!(
+        "{{\"resourceMetrics\":[{{\"resource\":{{\"attributes\":[{}]}},\"scopeMetrics\":[{{\"scope\":{{\"name\":\"ayu\",\"version\":\"{}\"}},\"metrics\":[{}],\"schemaUrl\":{schema}}}],\"schemaUrl\":{schema}}}]}}",
+        attr(Name::ServiceName, service),
+        env!("CARGO_PKG_VERSION"),
+        metrics.join(","),
+        schema = quote(&otel.version.schema_url()),
+    )
+}

@@ -40,8 +40,11 @@ fn fish() -> Model = Model { names: ["ayu 鮎", "iwana 岩魚", "yamame 山女�
 
 pub fn main() -> Result[(), String] with Stdio, Spawn {
   let on_event = fn(e: term.Event) -> Msg { Got(e) }
-  let last = term.app(fish(), on_event, update, view).run()?
-  print("chose ${last.names.at(last.at)}")
+  match term.app(fish(), on_event, update, view).run() {
+    Ok(last) => print("chose ${last.names.at(last.at)}")
+    // Not in a terminal, as when CI runs the examples: say so, and end.
+    Err(why) => print(why)
+  }
   Ok(())
 }
 

@@ -8023,8 +8023,8 @@ bench "sum a list" {
 
 ```console
 $ ayu bench sum.ayu
-bench             time       ±    objects      bytes       rounds
-sum a list    15.36 µs    2.6%          1          8        14611
+bench             time       ±    objects      bytes  instructions       rounds
+sum a list    15.36 µs    2.6%          1          8        390063        14611
 ```
 
 (The one object is the function value given to `fold`, made each round.)
@@ -8065,16 +8065,24 @@ sum a list    15.36 µs    2.6%          1          8        14611
   - A module with a task anywhere counts references atomically (§9). Benches are built
     as one module, so if one bench of a program spawns, the others are measured as the
     program with tasks would run them.
+- **Instructions** are the WebAssembly instructions one round runs, counted with
+  Wasmtime's fuel as `assert_scales` counts them (§12.2). They do not change with the
+  machine or with how busy it is, so a change in them is the code's, which makes them
+  the number for a CI to watch where times are noisy. Fuel slows the code, so they are
+  counted after the timing, with the module compiled again for an engine that counts:
+  one round and three, and half the difference, which leaves out the preparation. In a
+  program with tasks, only the thread that runs `measure` is counted. `-` is a bench
+  whose instructions could not be counted.
 - **Comparing.** `ayu bench prog.ayu --save DIR` also writes the module it measured to
   `DIR/bench.wasm`. After a change, `ayu bench prog.ayu --compare DIR` measures that
   module and the one built now in turn, sample by sample, so that whatever else the
   machine is doing falls on both:
 
   ```text
-  bench            before       after   change          objects              bytes
-  sum a list     15.36 µs     9.02 µs   -41.3%           1 -> 0             8 -> 0
-  build a list    1.58 µs     1.60 µs    +1.2%              100               2400  within the samples' spread
-  parse           3.10 µs     2.95 µs    -4.8%         12 -> 9         304 -> 232
+  bench            before       after   change          objects              bytes               instructions
+  sum a list     15.36 µs     9.02 µs   -41.3%           1 -> 0             8 -> 0          390063 -> 230045
+  build a list    1.58 µs     1.60 µs    +1.2%              100               2400                      9214  within the samples' spread
+  parse           3.10 µs     2.95 µs    -4.8%         12 -> 9         304 -> 232              4120 -> 3871
   ```
 
   A row says `the same module` when the change did not reach what the compiler
@@ -8085,7 +8093,8 @@ sum a list    15.36 µs    2.6%          1          8        14611
   program.
 - `ayu bench <program> [filter]` runs the benches whose names contain the filter.
   `--json` prints one object per bench: `name`, and `now` (and `before`, when comparing)
-  with `ns`, `objects`, `bytes`, `rounds` and `spread`, or `error`. A bench that fails
+  with `ns`, `objects`, `bytes`, `rounds`, `spread` and `instructions` (when counted),
+  or `error`. A bench that fails
   (an assertion, a contract) is reported with its failure, and the command exits with 1.
 - **How it is compiled.** `measure { body }` is a loop between two imports, `ayu:bench`
   `start() -> i64`, which returns the rounds, and `stop(objects, bytes, word)`. The host
@@ -8099,12 +8108,12 @@ sum a list    15.36 µs    2.6%          1          8        14611
   or `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT`, and `OTEL_SERVICE_NAME`, by default the
   program's file name), `ayu bench` sends what it measured over OTLP when it is done, so
   that a CI's dashboard keeps the history. Each of `ayu.bench.duration` (`ns`),
-  `ayu.bench.objects`, `ayu.bench.bytes` and `ayu.bench.spread` is a gauge with a
+  `ayu.bench.objects`, `ayu.bench.bytes`, `ayu.bench.spread` and
+  `ayu.bench.instructions` is a gauge with a
   point for each bench that ran, named by its `ayu.bench.name`: Ayu's own names, since
   OpenTelemetry's conventions have none for benchmarks (§12.7). What `--compare`
   measured before, and a bench that failed, are not sent. An endpoint that cannot be
-  reached is a warning that does not name it. *(later)* The instructions one round
-  runs, which do not change with the machine's load, and one more round with trace
+  reached is a warning that does not name it. *(later)* One more round with trace
   points, sent as a trace, to show where the time goes.
 - *(later)* Benches in test files (§12.2), a history of results (`ayu bench --history`),
   and a bench per input size (`bench "sort" for n in [10, 100, 1000]`).

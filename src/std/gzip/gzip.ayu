@@ -821,9 +821,8 @@ fn going_on(s: Inflating, pos: Int, buf: Int, have: Int, mark: Int, phase: Int) 
   = in_block(s, pos, buf, have, mark, s.last, s.lit, s.dist, s.left, phase, true)
 
 // `s` with the bits and the block's changed, the member's the same.
-fn in_block(s: Inflating, pos: Int, buf: Int, have: Int, mark: Int, last: Bool, lit: Codes, dist: Codes, left: Int, phase: Int, going: Bool) -> Inflating
+fn in_block(s: Inflating, pos: Int, buf: Int, have: Int, mark: Int, last: Bool, lit: Codes, dist: Codes, left: Int where 0 <= left && left <= 65535, phase: Int, going: Bool) -> Inflating
   requires 0 <= pos && pos <= 4294967296 && 0 <= have && have <= 56 && have <= pos * 8 && 0 <= mark && mark <= pos * 8
-  requires 0 <= left && left <= 65535
   ensures result.pos == pos && result.member_start == s.member_start && result.crc_at == s.crc_at
   = Inflating { pos: pos, buf: buf, have: have, mark: mark, phase: phase, last: last, lit: lit, dist: dist, left: left, member_start: s.member_start, crc: s.crc, crc_at: s.crc_at, going: going }
 

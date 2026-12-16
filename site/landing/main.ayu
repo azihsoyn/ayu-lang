@@ -153,7 +153,7 @@ fn hero_code() -> html.Html[()] =
   paid
 }</pre>
     <pre class="out">$ ayu check --verify shop.ayu
-<span class="err">might trap: '*' overflows (discount),</span>
+<span class="err">might trap: `*` overflows (discount),</span>
   e.g. when <span class="hl">total = 232229573001455395</span>, <span class="hl">percent = 47</span></pre>
   </div>
 

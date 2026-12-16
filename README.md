@@ -47,9 +47,9 @@ ayu check --verify examples/contracts.ayu
 ```
 
 It proves the example's contracts but one, and shows the input that breaks it:
-`might trap: '*' overflows (fact), e.g. when n = 4611686018427387904`.
+`` might trap: `*` overflows (fact), e.g. when n = 4611686018427387904 ``.
 
-The [playground](https://ayu-lang.org/) runs Ayu in the browser, with
+The [playground](https://ayu-lang.org/playground.html) runs Ayu in the browser, with
 nothing to install.
 
 ## Example
@@ -84,7 +84,7 @@ $ ayu test shop.ayu --explore 100  # tests, with threads in 100 deterministic sc
 ```
 
 Without the upper bound on `total`, `ayu check --verify` finds the input that breaks it:
-`might trap: '*' overflows (discount), e.g. when total = 232229573001455395, percent = 47`.
+`` might trap: `*` overflows (discount), e.g. when total = 232229573001455395, percent = 47 ``.
 
 Unfinished code can be a typed hole (`?name`): the program still compiles, `ayu check`
 says what the hole needs, and `ayu fill` has a model fill it until the contracts are
@@ -100,7 +100,7 @@ top how to run it.
 
 [The language at a glance](https://ayu-lang.org/language.html)
 ([docs/language.md](docs/language.md)) lists what Ayu has today, feature by feature, and
-what it does not have yet. The [tour](https://ayu-lang.org/) teaches it a
+what it does not have yet. The [tour](https://ayu-lang.org/tour/01-hello.html) teaches it a
 lesson at a time, and [SPEC.md](SPEC.md) is the full specification.
 
 ## How it works

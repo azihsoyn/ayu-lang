@@ -3,6 +3,7 @@
 //! page of the book, which mdBook gives the book's own description, a
 //! description of its own and the card tags the landing page and the articles
 //! already have. mdBook's pages that repeat the others are kept out of search.
+//! The landing page also says what Ayu is in schema.org's terms (JSON-LD).
 
 /// The page `page` (its path in the site), with its tags.
 pub fn fill(html: &str, page: &str, indexed: bool) -> String {
@@ -51,7 +52,55 @@ pub fn fill(html: &str, page: &str, indexed: bool) -> String {
             site = crate::SITE,
         ));
     }
+    if page == "index.html" && !html.contains("application/ld+json") {
+        let description = meta_description(&html).unwrap_or_default();
+        tags.push_str(&linked_data(&description));
+    }
     insert(&html, &tags)
+}
+
+/// What the landing page describes, for a search engine: the language's source
+/// code, where it is, and its licenses (Cargo.toml's `MIT OR Apache-2.0`).
+fn linked_data(description: &str) -> String {
+    let fields = [
+        ("@context", "\"https://schema.org\"".to_string()),
+        ("@type", "\"SoftwareSourceCode\"".to_string()),
+        ("name", "\"Ayu\"".to_string()),
+        ("alternateName", "\"Ayu lang\"".to_string()),
+        ("description", json(description)),
+        ("url", json(crate::SITE)),
+        ("codeRepository", json(crate::REPO)),
+        ("runtimePlatform", "\"WebAssembly\"".to_string()),
+        (
+            "license",
+            "[\"https://opensource.org/licenses/MIT\", \"https://opensource.org/licenses/Apache-2.0\"]"
+                .to_string(),
+        ),
+    ];
+    let body: Vec<String> = fields
+        .iter()
+        .map(|(key, value)| format!("  \"{key}\": {value}"))
+        .collect();
+    format!(
+        "<script type=\"application/ld+json\">\n{{\n{}\n}}\n</script>\n",
+        body.join(",\n")
+    )
+}
+
+/// A JSON string. `<` is written `\u003c`, so the text cannot close the script.
+fn json(text: &str) -> String {
+    let mut out = String::from("\"");
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '<' => out.push_str("\\u003c"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
 
 /// The page with mdBook's "<page> - Ayu" title as "<page> - Ayu lang": "Ayu"
@@ -231,6 +280,22 @@ what it promises.</p>
         assert!(html.contains(r#"<link rel="canonical" href="https://ayu-lang.org/blog/">"#));
         assert!(html.contains(r#"content="B""#));
         assert_eq!(html.matches("og:title").count(), 1);
+    }
+
+    #[test]
+    fn the_landing_page_says_what_ayu_is() {
+        let page = r#"<head><meta property="og:title" content="A"><meta name="description" content="Proves &quot;x&quot; &lt;/script&gt;"></head>"#;
+        let html = fill(page, "index.html", true);
+        assert!(html.contains(r#"<script type="application/ld+json">"#));
+        assert!(html.contains(r#""@type": "SoftwareSourceCode""#));
+        assert!(html.contains(r#""codeRepository": "https://github.com/azihsoyn/ayu-lang""#));
+        assert!(html.contains(r#""description": "Proves \"x\" \u003c/script>""#));
+        assert_eq!(html.matches("</script>").count(), 1);
+        assert!(!fill(page, "blog/index.html", true).contains("ld+json"));
+        assert_eq!(
+            fill(&html, "index.html", true).matches("ld+json").count(),
+            1
+        );
     }
 
     #[test]

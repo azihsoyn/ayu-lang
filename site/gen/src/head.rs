@@ -22,25 +22,12 @@ pub fn fill(html: &str, page: &str, indexed: bool) -> String {
     }
     let mut html = html.to_string();
     if !html.contains(r#"property="og:title""#) {
+        html = retitle(&html);
         let title = unescape(
             between(&html, "<title>", "</title>")
                 .unwrap_or("Ayu")
                 .trim(),
         );
-        // mdBook ends each title with the book's, "Ayu", which also names a
-        // colour theme and another language: "Ayu lang" is what a search finds.
-        let title = match title.strip_suffix(" - Ayu") {
-            Some(page) => {
-                let named = format!("{page} - Ayu lang");
-                html = html.replacen(
-                    &format!("<title>{}</title>", escape(&title)),
-                    &format!("<title>{}</title>", escape(&named)),
-                    1,
-                );
-                named
-            }
-            None => title,
-        };
         let own = first_paragraph(&html)
             .or_else(|| first_comment(&html))
             .or_else(|| first_item(&html));
@@ -65,6 +52,23 @@ pub fn fill(html: &str, page: &str, indexed: bool) -> String {
         ));
     }
     insert(&html, &tags)
+}
+
+/// The page with mdBook's "<page> - Ayu" title as "<page> - Ayu lang": "Ayu"
+/// alone also names a colour theme and another language, and "Ayu lang" is
+/// what a search finds.
+pub fn retitle(html: &str) -> String {
+    let Some(title) = between(html, "<title>", "</title>") else {
+        return html.to_string();
+    };
+    match title.trim().strip_suffix(" - Ayu") {
+        Some(page) => html.replacen(
+            &format!("<title>{title}</title>"),
+            &format!("<title>{page} - Ayu lang</title>"),
+            1,
+        ),
+        None => html.to_string(),
+    }
 }
 
 /// The longest a description is: what a search result shows.

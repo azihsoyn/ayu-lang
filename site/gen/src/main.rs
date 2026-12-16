@@ -20,9 +20,12 @@
 //!
 //! `ayu-site-gen blog <out>` writes the articles of `site/blog` into `<out>`
 //! instead (`blog.rs`): pages outside the book, which `site/build.sh` makes after it.
+//! `ayu-site-gen sitemap <site>` then writes `sitemap.xml` and `robots.txt` into
+//! the built site, from the pages in it (`sitemap.rs`).
 
 mod blog;
 mod markdown;
+mod sitemap;
 
 use markdown::*;
 use std::collections::BTreeMap;
@@ -102,6 +105,11 @@ fn main() -> io::Result<()> {
             &fs::read_to_string(root.join("src/parser.rs"))?,
         );
         return blog::build(&site_dir.join("blog"), Path::new(out), &words);
+    }
+    if let [command, site] = &args[..]
+        && command == "sitemap"
+    {
+        return sitemap::build(Path::new(site));
     }
     let out = site_dir.join("src");
     if out.exists() {

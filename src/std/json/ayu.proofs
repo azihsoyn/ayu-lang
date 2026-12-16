@@ -1,7 +1,7 @@
 # The checks of std/json that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "25458ca5d5eced5f"
+hash = "fd46aaff75706293"
 prelude = [
   "Array.eq",
   "BigInt.abs",
@@ -486,12 +486,13 @@ proved = [
   { fn = "std/json:shortest_in_full", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/json:simple_escape", kind = "ensures", nth = 0, check = "-1 <= result && result <= 127" },
   { fn = "std/json:simple_escape", kind = "ensures", nth = 0, check = "result < 0 || e >= 0" },
-  { fn = "std/json:skip", kind = "overflow", nth = 0, check = "+" },
-  { fn = "std/json:skip", kind = "overflow", nth = 1, check = "+" },
-  { fn = "std/json:skip", kind = "overflow", nth = 2, check = "+" },
-  { fn = "std/json:skip", kind = "overflow", nth = 3, check = "+" },
   { fn = "std/json:skip", kind = "requires", nth = 0, check = "'at' 0 <= index < len()" },
-  { fn = "std/json:skip", kind = "requires", nth = 1, check = "'at' 0 <= index < len()" },
+  { fn = "std/json:skip_run", kind = "overflow", nth = 0, check = "+" },
+  { fn = "std/json:skip_run", kind = "overflow", nth = 1, check = "+" },
+  { fn = "std/json:skip_run", kind = "overflow", nth = 2, check = "+" },
+  { fn = "std/json:skip_run", kind = "overflow", nth = 3, check = "+" },
+  { fn = "std/json:skip_run", kind = "requires", nth = 0, check = "'at' 0 <= index < len()" },
+  { fn = "std/json:skip_run", kind = "requires", nth = 1, check = "'at' 0 <= index < len()" },
   { fn = "std/json:slot_of", kind = "ensures", nth = 0, check = "0 <= result && result < size" },
   { fn = "std/json:slot_of", kind = "overflow", nth = 0, check = "%" },
   { fn = "std/json:slot_of", kind = "requires", nth = 0, check = "size > 0" },

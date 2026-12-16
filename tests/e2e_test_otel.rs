@@ -96,6 +96,18 @@ test \"small numbers only\" for n: Int {
 }
 ";
 
+/// Every attribute's value and every span's name in an OTLP body.
+fn values(body: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for key in ["\"stringValue\":\"", "\"intValue\":\"", "\"name\":\""] {
+        for (i, m) in body.match_indices(key) {
+            let rest = &body[i + m.len()..];
+            out.push(rest[..rest.find('"').unwrap()].to_string());
+        }
+    }
+    out
+}
+
 /// How many times `needle` is in `hay`.
 fn count(hay: &str, needle: &str) -> usize {
     hay.matches(needle).count()
@@ -138,11 +150,19 @@ fn the_tests_are_one_trace_and_a_failure_shows_no_values() {
     assert!(body.contains("\"name\":\"double\""), "{body}");
     // A failure is a status, and the call it stopped in; not the values an
     // assertion compared, nor the inputs that made it fail.
+    // (Ids and times are random digits, so the values are looked at, not
+    // the whole body.)
     assert!(body.contains("\"status\":{\"code\":2}"), "{body}");
-    assert!(!body.contains("4242"), "{body}");
-    assert!(!body.contains("42,"), "{body}");
-    assert!(!body.contains("n = "), "{body}");
-    assert!(!body.contains("assert"), "{body}");
+    assert!(!body.contains("\"message\""), "{body}");
+    let values = values(body);
+    // (The package's name is the directory's, which holds the process id.)
+    for v in values.iter().filter(|v| **v != suite) {
+        assert!(
+            !v.contains("4242") && !v.contains("n = ") && !v.contains("assert"),
+            "{v} in {body}"
+        );
+    }
+    assert!(values.iter().any(|v| v == "double"), "{values:?}");
     // `test.*` is still in development in OpenTelemetry: written only
     // with `otel-development`.
     assert!(!body.contains("test.case.name"), "{body}");

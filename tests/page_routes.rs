@@ -100,7 +100,7 @@ fn the_fields_are_named_and_of_types_an_address_holds() {
     );
     says(
         "enum P derives Route {\n  @route(\"/a\")\n  A(xs: Array[Int])\n}",
-        "'xs' is not in the path, so it is read from the query",
+        "'xs' is not in the path, so it is read from the query (an Int, a Bool or a String, or an Option of one), or is a table that derives Route",
     );
 }
 
@@ -145,5 +145,43 @@ fn route_is_for_an_enum_that_derives_it() {
         e.to_string()
             .contains("to derive it, add `import \"std/url\"`"),
         "{e}"
+    );
+}
+
+/// A constructor's field of another table's type, which takes the rest of
+/// the path.
+const TABLE: &str = "enum Sub derives Route {\n  @route(\"/\")\n  Top\n  @route(\"/x\")\n  X\n}\n";
+
+#[test]
+fn a_table_in_a_field_takes_the_rest_of_the_path() {
+    let ok = format!(
+        "import \"std/url\"\n\n{TABLE}\nenum P derives Route {{\n  @route(\"/a\")\n  A(sub: Sub)\n  @route(\"/a/x\")\n  AX\n  @route(\"/b/:id\")\n  B(id: Int, sub: Sub)\n  @route(\"/:c\")\n  C(c: String, sub: Sub)\n}}\n"
+    );
+    if let Err(e) = ayu::check(&ok) {
+        panic!("{e}");
+    }
+    says(
+        &format!("{TABLE}enum P derives Route {{\n  @route(\"/a\")\n  A(one: Sub, two: Sub)\n}}"),
+        "'one' and 'two' would both take the rest of the path: a page holds one table",
+    );
+    says(
+        &format!("{TABLE}enum P derives Route {{\n  @route(\"/a\")\n  A(sub: Sub, q: String)\n}}"),
+        "'sub' takes the rest of the path and its query, so 'q' cannot be read from the query",
+    );
+    // At `/`, a table that holds itself would read the same path forever.
+    says(
+        "enum P derives Route {\n  @route(\"/\")\n  Again(page: P)\n}",
+        "'page' takes the rest of the path, so its page is under a segment of its own",
+    );
+    says(
+        &format!(
+            "{TABLE}enum P derives Route {{\n  @route(\"/a\")\n  A(sub: Sub)\n  @route(\"/a\")\n  B(sub: Sub)\n}}"
+        ),
+        "'A' (`/a`) and 'B' (`/a`) both take the rest of the path after `/a`",
+    );
+    // A field of a type that is no table.
+    says(
+        "struct S { x: Int }\nenum P derives Route {\n  @route(\"/a\")\n  A(s: S)\n}",
+        "type S does not implement trait 'std/url.Route'",
     );
 }

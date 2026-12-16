@@ -2882,9 +2882,10 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
   - `AYU_SMT_DUMP=1` prints each SMT-LIB script sent to the solver.
   - The proved overflow goals are counted, not listed. A function gets them only when it
     has another goal (an `ensures`, an `assert`, an `invariant`, a callee's `requires`, an
-    index of `at` or `set`), so plain arithmetic with nothing to prove adds no lines; a
-    function of the standard library gets them always, since each one proved is a check
-    left out of every program (§13.10).
+    index of `at` or `set`), so plain arithmetic with nothing to prove adds no lines. The
+    standard packages' proofs (§13.10) are the exception: there every function gets them,
+    since each one proved is a check left out of every program, and one not proved only
+    stays in.
   - `ayu build --verify` and `ayu run --verify` verify the program and leave out the
     run-time checks that are proved, and say how many of how many:
     - every `ensures`, `assert` / `assert_eq`, `invariant` and `decreases` of a function

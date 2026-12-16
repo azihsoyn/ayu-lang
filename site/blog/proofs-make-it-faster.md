@@ -4,7 +4,8 @@
 
 **A check the compiler can prove is a check the program does not have to
 run.** Ayu proves its checks with Z3 and leaves the proved ones out of the
-compiled WebAssembly. In its standard library, inflating gzip data takes about
+compiled WebAssembly: always for its standard library, and for your code with
+`--verify`. In its standard library, inflating gzip data takes about
 12 times fewer instructions that way: 3.2 billion with every check, 0.27
 billion without the proved ones. What it cannot prove stays as a run-time
 check, so, as long as the verifier is right, proving more never makes a
@@ -78,7 +79,7 @@ Two measurements from the repository:
   removes that cost. (`tests/gzip_cost.rs`)
 - **JSON.** Reading `canada.json` into a JSON value takes 92.7 ms with every
   check kept, and 61.8 ms with std's proved checks left out, which is how
-  `ayu run` builds it (median of 9 runs on an arm64 laptop under a load of
+  `ayu run` and `ayu build` build it (median of 9 runs on an arm64 laptop under a load of
   about 5 to 7, PR #943).
 
 Ayu's other aim is speed: the speed of native code, from WebAssembly. It is

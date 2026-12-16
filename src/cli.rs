@@ -47,7 +47,7 @@ usage:
                                                 (the same, for the N-th line it printed)
   ayu test [path[:line]...] [--name S] [--affected [REV]] [-j N] [--json] [--seed N]
           [--explore N] [--systematic [--preemptions K]] [--schedule S] [--max-work N]
-          [--debug | --release] [--mutate [--in-diff [REV]]]
+          [--debug | --release] [--mutate [--in-diff [REV]]] [--trace[=file]]
                                                 (run the `test` blocks of the programs
                                                  and packages under the paths, the
                                                  project with none; file:line, the test
@@ -64,7 +64,9 @@ usage:
                                                  with at most K preemptions, 2 by default;
                                                  a thread that runs more than N
                                                  instructions fails, 50,000,000,000 by
-                                                 default)
+                                                 default; --trace writes what each test's
+                                                 first run and failing run did, for
+                                                 Perfetto, to trace.json by default)
   ayu bench <program> [--json] [--time MS] [--samples N] [filter]
           [--save DIR | --compare DIR]          (measure the program's `bench` blocks: the
                                                  time, objects and bytes of one run of each

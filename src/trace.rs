@@ -540,7 +540,57 @@ fn noted(out: &mut [Span], base: usize, rec: &Recording) {
 /// The Chrome trace event format, which Perfetto and `chrome://tracing` open.
 /// Each thread is a track, and an arrow leads from a span to each task it spawned.
 pub fn chrome_json(spans: &[Span], file: &str) -> String {
-    let mut out = String::from("{\"displayTimeUnit\":\"ms\",\"traceEvents\":[");
+    let events = chrome_events(1, spans, file, 0);
+    format!(
+        "{{\"displayTimeUnit\":\"ms\",\"traceEvents\":[{}]}}\n",
+        events.join(",")
+    )
+}
+
+/// The traced runs of tests (`ayu test --trace`, SPEC §12.2) in the Chrome
+/// trace event format: each run is a process of its own, named by the
+/// test, and they are placed by when they ran. Each run comes with its
+/// package's path. A failed run's span says where it failed, as the
+/// OTLP export does, not with what values.
+pub fn chrome_tests_json(runs: &[(String, TestRun)]) -> String {
+    let start = runs
+        .iter()
+        .map(|(_, r)| r.start_unix_nanos)
+        .min()
+        .unwrap_or(0);
+    let mut events = Vec::new();
+    for (i, (file, run)) in runs.iter().enumerate() {
+        let pid = i + 1;
+        let name = if run.failed {
+            format!("{} (failed)", run.name)
+        } else {
+            run.name.clone()
+        };
+        events.push(format!(
+            "{{\"name\":\"process_name\",\"ph\":\"M\",\"pid\":{pid},\"args\":{{\"name\":{}}}}}",
+            quote(&name)
+        ));
+        events.push(format!(
+            "{{\"name\":\"process_sort_index\",\"ph\":\"M\",\"pid\":{pid},\"args\":{{\"sort_index\":{pid}}}}}"
+        ));
+        events.extend(chrome_events(
+            pid,
+            &run.spans,
+            file,
+            run.start_unix_nanos - start,
+        ));
+    }
+    format!(
+        "{{\"displayTimeUnit\":\"ms\",\"traceEvents\":[{}]}}\n",
+        events.join(",")
+    )
+}
+
+/// The events of one process: its threads' names, the arrows to the tasks
+/// spawned, and the spans, `offset` nanoseconds later than they started.
+fn chrome_events(pid: usize, spans: &[Span], file: &str, offset: u64) -> Vec<String> {
+    let at = |t: u64| (t + offset) as f64 / 1000.0;
+    let mut out = Vec::new();
     let mut tids: Vec<u32> = spans.iter().map(|s| s.tid).collect();
     tids.sort_unstable();
     tids.dedup();
@@ -550,38 +600,30 @@ pub fn chrome_json(spans: &[Span], file: &str) -> String {
         } else {
             format!("task {tid}")
         };
-        write!(
-            out,
-            "{{\"name\":\"thread_name\",\"ph\":\"M\",\"pid\":1,\"tid\":{tid},\"args\":{{\"name\":{}}}}},",
+        out.push(format!(
+            "{{\"name\":\"thread_name\",\"ph\":\"M\",\"pid\":{pid},\"tid\":{tid},\"args\":{{\"name\":{}}}}}",
             quote(&name)
-        )
-        .unwrap();
+        ));
     }
     for (i, s) in spans.iter().enumerate() {
         if let Some(p) = s.parent
             && spans[p].tid != s.tid
         {
-            write!(
-                out,
-                "{{\"name\":\"spawn\",\"cat\":\"spawn\",\"ph\":\"s\",\"id\":{i},\"pid\":1,\"tid\":{},\"ts\":{:.3}}},{{\"name\":\"spawn\",\"cat\":\"spawn\",\"ph\":\"f\",\"bp\":\"e\",\"id\":{i},\"pid\":1,\"tid\":{},\"ts\":{:.3}}},",
+            out.push(format!(
+                "{{\"name\":\"spawn\",\"cat\":\"spawn\",\"ph\":\"s\",\"id\":{i},\"pid\":{pid},\"tid\":{},\"ts\":{:.3}}},{{\"name\":\"spawn\",\"cat\":\"spawn\",\"ph\":\"f\",\"bp\":\"e\",\"id\":{i},\"pid\":{pid},\"tid\":{},\"ts\":{:.3}}}",
                 spans[p].tid,
-                s.start as f64 / 1000.0,
+                at(s.start),
                 s.tid,
-                s.start as f64 / 1000.0,
-            )
-            .unwrap();
+                at(s.start),
+            ));
         }
     }
-    for (i, s) in spans.iter().enumerate() {
-        if i > 0 {
-            out.push(',');
-        }
-        write!(
-            out,
-            "{{\"name\":{},\"ph\":\"X\",\"pid\":1,\"tid\":{},\"ts\":{:.3},\"dur\":{:.3},\"args\":{{{}:{},{}:{},\"code.column\":{}{}}}}}",
+    for s in spans {
+        out.push(format!(
+            "{{\"name\":{},\"ph\":\"X\",\"pid\":{pid},\"tid\":{},\"ts\":{:.3},\"dur\":{:.3},\"args\":{{{}:{},{}:{},\"code.column\":{}{}}}}}",
             quote(&s.name),
             s.tid,
-            s.start as f64 / 1000.0,
+            at(s.start),
             (s.end - s.start) as f64 / 1000.0,
             // The Chrome trace is not OpenTelemetry's; its arguments keep
             // the names they had.
@@ -601,10 +643,8 @@ pub fn chrome_json(spans: &[Span], file: &str) -> String {
                         })
                         .collect()
                 })
-        )
-        .unwrap();
+        ));
     }
-    out.push_str("]}\n");
     out
 }
 

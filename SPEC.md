@@ -6015,7 +6015,8 @@ command and flag there has a row, and a row that `ayu` does not have yet says *(
 | `ayu diff <old-rev> [<new-rev>] [--json] [--all]` | How each function's behavior changed, proved with Z3 (§7.1) |
 | `ayu compat [<old-rev> [<new-rev>]] [--as vX.Y.Z] [--strict] [--json]` | Whether the public API still serves callers of the old version, and the semver bump it needs (§7.1) |
 | `ayu fmt [--check]` | Canonical formatter (§12.1) |
-| `ayu test [path[:line]...] [--name S] [--affected [<rev>]] [-j N] [--json] [--seed S] [--explore N] [--systematic [--preemptions K]] [--schedule P] [--max-work N] [--debug \| --release] [--mutate [--in-diff [<rev>]]]` | Run tests (§12.2, §8.5): of the programs and packages under the paths, or the project; `N` at once, packages and their tests; a debug run unless `--release` (§12.12) |
+| `ayu test [path[:line]...] [--name S] [--affected [<rev>]] [-j N] [--json] [--seed S] [--explore N] [--systematic [--preemptions K]] [--schedule P] [--max-work N] [--debug \| --release] [--mutate [--in-diff [<rev>]]] [--trace[=<file>]]` | Run tests (§12.2, §8.5): of the programs and packages under the paths, or the project; `N` at once, packages and their tests; a debug run unless `--release` (§12.12) |
+| `ayu test --trace[=<file>]` | Write what the tests' runs did, for Perfetto (§12.7) |
 | `ayu test --affected [<rev>]` | Run only the tests whose code differs from `<rev>`'s, and the new ones (§12.2) |
 | `ayu bench [--json] [--time MS] [--samples N] [--save DIR] [--compare DIR]` | Measure the `bench` blocks: the time, objects and bytes of one run of each `measure`; `--save` keeps the module and `--compare` measures it in turn with the one built now (§12.11) |
 | `ayu lint [--fix] [--json]` | Run the built-in lint rules (§12.3); `ayu lint std/yaml` lints a standard package |
@@ -7111,7 +7112,12 @@ same trace.
 
   Not yet: hints for recordings (`ayu replay`, which has the module but not the
   source), and for traces exported over OTLP.
-- *(later)* `ayu test --trace` records one trace per test.
+- `ayu test --trace[=<file>]` writes the runs that an export sends (above) to a file in
+  the Chrome trace event format, `trace.json` unless named, as `ayu run --trace` does:
+  each run of a test is a process of its own in Perfetto, named by the test (`(failed)`
+  after a failed one), placed by when it ran, with its threads as tracks. A failed run
+  shows where it failed, not with what values. Every test runs with it, the ones kept as
+  passed (§12.2) too, so that the file has them all.
 - *(later)* Metrics: allocated bytes, reference count traffic, contract checks per site, and
   time spent parked.
 
@@ -9507,7 +9513,7 @@ shows what makes the language different. The features are then deepened afterwar
      off and sampling it (`set_tracing`, `OTEL_TRACES_SAMPLER`)
    - done: following OpenTelemetry's versions (§12.7: the `schemaUrl`, one table of
      names, snapshots of exports; §13.8: `[standards] otel` in `ayu.toml`)
-   - remaining: `trace "name" { ... }` blocks, `ayu test --trace`, metrics, OTLP over
+   - remaining: `trace "name" { ... }` blocks, metrics, OTLP over
      https / protobuf, exporting a long run's spans while it runs, and skipping trace
      points in tiny leaf functions
 6. **Threads.**

@@ -311,3 +311,41 @@ fn the_tests_export_is_a_snapshot() {
         );
     }
 }
+
+/// `ayu test --trace=<file>` writes the same runs for Perfetto: a process
+/// for each, named by its test.
+#[test]
+fn trace_writes_each_run_as_a_process_for_perfetto() {
+    let dir = project("file", &[("main.ayu", TESTS)]);
+    let out = Command::new(env!("CARGO_BIN_EXE_ayu"))
+        .current_dir(&dir)
+        .args(["test", "--trace=runs.json"])
+        .env("AYU_NO_CACHE", "1")
+        .env_remove("OTEL_EXPORTER_OTLP_ENDPOINT")
+        .env_remove("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT")
+        .output()
+        .unwrap();
+    let text =
+        String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{text}");
+    assert!(text.contains("written to runs.json"), "{text}");
+    let file = std::fs::read_to_string(dir.join("runs.json")).unwrap();
+    let named = |name: &str| count(&file, &format!("\"args\":{{\"name\":\"{name}\"}}"));
+    // Four tests, and the failing run of the `for` test that failed.
+    assert_eq!(count(&file, "\"name\":\"process_name\""), 5, "{file}");
+    assert_eq!(named("doubles"), 1, "{file}");
+    assert_eq!(named("secret sum (failed)"), 1, "{file}");
+    assert_eq!(named("any number doubles"), 1, "{file}");
+    // A `for` test's first run, and its failing one.
+    assert_eq!(named("small numbers only"), 1, "{file}");
+    assert_eq!(named("small numbers only (failed)"), 1, "{file}");
+    // What the code did: `double`, called by the tests.
+    assert!(file.contains("\"name\":\"double\",\"ph\":\"X\""), "{file}");
+    // A failure says where, never with what values.
+    assert!(count(&file, "\"error\":") > 0, "{file}");
+    assert_eq!(
+        count(&file, "\"error\":"),
+        count(&file, "\"error\":\"the test failed in this call\""),
+        "{file}"
+    );
+}

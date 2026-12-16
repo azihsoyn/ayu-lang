@@ -72,7 +72,7 @@ ayu why <file.ayurec> <program> --output N [--depth D] [--json]
 ```text
 ayu test [path[:line]...] [--name S] [--affected [REV]] [-j N] [--json] [--seed N]
         [--explore N] [--systematic [--preemptions K]] [--schedule S] [--max-work N]
-        [--debug | --release] [--mutate [--in-diff [REV]]]
+        [--debug | --release] [--mutate [--in-diff [REV]]] [--trace[=file]]
                                               (run the `test` blocks of the programs
                                                and packages under the paths, the
                                                project with none; file:line, the test
@@ -89,7 +89,9 @@ ayu test [path[:line]...] [--name S] [--affected [REV]] [-j N] [--json] [--seed 
                                                with at most K preemptions, 2 by default;
                                                a thread that runs more than N
                                                instructions fails, 50,000,000,000 by
-                                               default)
+                                               default; --trace writes what each test's
+                                               first run and failing run did, for
+                                               Perfetto, to trace.json by default)
 ```
 
 ## ayu bench

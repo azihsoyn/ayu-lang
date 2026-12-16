@@ -670,6 +670,8 @@ fn real_main() -> Result<()> {
             // `--mutate [--in-diff [<rev>]]`.
             let mut mutate = false;
             let mut in_diff: Option<Option<String>> = None;
+            // `--trace[=<file>]`: the traced runs, for Perfetto.
+            let mut trace_file: Option<String> = None;
             let mut it = args[1..].iter().peekable();
             while let Some(a) = it.next() {
                 if a == "--affected" || a == "--in-diff" {
@@ -695,6 +697,10 @@ fn real_main() -> Result<()> {
                 match a.as_str() {
                     "--json" => json = true,
                     "--mutate" => mutate = true,
+                    "--trace" => trace_file = Some("trace.json".to_string()),
+                    _ if a.starts_with("--trace=") => {
+                        trace_file = Some(a["--trace=".len()..].to_string())
+                    }
                     "--debug" => debug = Some(true),
                     "--release" => debug = Some(false),
                     "--seed" => options.seed = number("--seed")?,
@@ -754,12 +760,19 @@ fn real_main() -> Result<()> {
                 &std::collections::hash_map::RandomState::new(),
                 "ayu test",
             );
+            // A test kept as passed is not run, and so not traced: with
+            // --trace, every test runs.
+            let kept = match &trace_file {
+                Some(_) => None,
+                None => ayu::testcache::passes(&options).map(std::sync::Arc::new),
+            };
             let options = ayu::runtime::TestOptions {
                 jobs: Some(shared.clone()),
-                kept: ayu::testcache::passes(&options).map(std::sync::Arc::new),
-                trace: otlp.is_some(),
+                kept,
+                trace: otlp.is_some() || trace_file.is_some(),
                 ..options
             };
+            let traced: std::sync::Mutex<Vec<(String, ayu::trace::TestRun)>> = Default::default();
             if in_diff.is_some() && !mutate {
                 bail!("--in-diff goes with --mutate: it picks the mutants of the lines changed");
             }
@@ -855,6 +868,14 @@ fn real_main() -> Result<()> {
                     if let Some(url) = &otlp {
                         export_test_traces(url, &unit.path, &results, trace_seed);
                     }
+                    if trace_file.is_some() {
+                        let file = unit.path.display().to_string();
+                        traced.lock().unwrap().extend(
+                            results
+                                .iter()
+                                .flat_map(|r| r.traces.iter().map(|t| (file.clone(), t.clone()))),
+                        );
+                    }
                     Ok::<_, anyhow::Error>((results, left_out))
                 },
                 |i, outcome| {
@@ -901,6 +922,16 @@ fn real_main() -> Result<()> {
                     String::new()
                 };
                 println!("{shown} packages: {passed} passed, {failed} failed{broken}");
+            }
+            if let Some(file) = &trace_file {
+                let mut runs = traced.into_inner().unwrap();
+                runs.sort_by_key(|(_, r)| r.start_unix_nanos);
+                std::fs::write(file, ayu::trace::chrome_tests_json(&runs))
+                    .with_context(|| format!("writing {file}"))?;
+                eprintln!(
+                    "trace: {} runs of tests written to {file} (open it at https://ui.perfetto.dev)",
+                    runs.len()
+                );
             }
             if failed > 0 || broken > 0 {
                 ayu::runtime::finish_compile_cache();

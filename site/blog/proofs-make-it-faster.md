@@ -28,12 +28,14 @@ people can trust code they did not read line by line. Ayu is its own test case:
 agents wrote it, through pull requests that I decided on.
 
 And it is meant for the code most of that will be: business applications. Its
-standard library has an HTTP server and client, JSON, Postgres (with
+standard library has an HTTP server and client, JSON, Postgres (the one
+database so far, with
 `ayu check --db` checking each statement against the database without running
 it), settings read from the environment into a typed struct, and JSON Web
 Tokens. What such an application must not get wrong is in the types: a `Secret`
-cannot be printed or put in a response, personal data prints as `***` in a log
-line, a transaction that is never committed is a compile error, and a function
+cannot be printed, logged or written as JSON, personal data prints as `***` in a log
+line, a type can be made linear, used exactly once, so that a transaction
+left neither committed nor rolled back is a compile error, and a function
 that may reach across tenants can be made to say so in its signature. Proof
 tools usually live apart from code like this; Ayu puts them in it.
 

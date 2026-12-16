@@ -2898,6 +2898,9 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
     - a `requires` that every call proves, in such functions, unless the function is
       exported (the host may pass anything) or called from code the verifier does not
       check (closures)
+    - the index checks of `at` and `set` that are proved, in such functions: the slot
+      is read or written without the comparison. They are counted with the contract
+      checks, since an index is a `requires` of the method
     - the overflow checks of `+`, `-`, `*` and unary `-` that are proved, in such
       functions: the operator becomes its `wrapping_` form, the same where nothing
       overflows. They are counted apart: `verify: 2 of 4 contract check(s) and 1 overflow

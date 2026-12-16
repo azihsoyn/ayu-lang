@@ -10,10 +10,9 @@
 A functional, verification-oriented programming language that compiles to WebAssembly.
 Its checks (contracts, overflow, array bounds) go to Z3 before the program runs: one that
 can fail comes with the input that breaks it, and one that is not proved stays at run time.
-A proved check is left out of the compiled code: every kind in the standard library, and
-contracts and overflow in yours with `--verify`. Tasks and channels are Go-style; `ayu run`
-and executables run them as green threads on
-[greent](https://github.com/azihsoyn/greent-wasmtime).
+A proved check is left out of the compiled code: always in the standard library, and in
+yours with `--verify`. Tasks and channels are Go-style; `ayu run` and executables run
+them as green threads on [greent](https://github.com/azihsoyn/greent-wasmtime).
 
 **[ayu-lang.org](https://ayu-lang.org/)**: the documentation, a tour
 of the language, and a playground that runs Ayu in the browser.

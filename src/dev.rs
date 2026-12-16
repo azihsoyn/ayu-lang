@@ -288,7 +288,7 @@ fn entry(mut conn: TcpStream, dir: &Path, to: &str, listeners: &Mutex<Vec<TcpStr
         .and_then(|()| conn.write_all(&body));
         return;
     }
-    pass_on(conn, &head, &early, to);
+    pass_on(conn, &head, &early, to, dir);
 }
 
 /// The page's file at `path`, with its type: `/` is its `index.html`, with
@@ -311,11 +311,61 @@ fn page_file(dir: &Path, path: &str) -> Option<(Vec<u8>, &'static str)> {
     };
     let body = std::fs::read(&file).ok()?;
     if name == "index.html" {
-        let text =
-            String::from_utf8_lossy(&body).replace("</body>", &format!("{RELOADER}\n</body>"));
-        return Some((text.into_bytes(), kind));
+        return Some((with_reloader(&body), kind));
     }
     Some((body, kind))
+}
+
+/// A page's `index.html` with the reloader added.
+fn with_reloader(page: &[u8]) -> Vec<u8> {
+    String::from_utf8_lossy(page)
+        .replace("</body>", &format!("{RELOADER}\n</body>"))
+        .into_bytes()
+}
+
+/// Whether the head of an answer says a page: 200, in HTML.
+fn is_html_answer(head: &str) -> bool {
+    let mut lines = head.split("\r\n");
+    let ok = lines
+        .next()
+        .is_some_and(|l| l.split(' ').nth(1) == Some("200"));
+    ok && lines.any(|l| {
+        let l = l.to_ascii_lowercase();
+        l.starts_with("content-type:") && l.contains("text/html")
+    })
+}
+
+/// The answer the server gave for a page address (std/http's `pages`), with
+/// the page this entry built in place of the one the server read when it
+/// started, which may be older; `None` if the body is no page built by Ayu
+/// (it loads `./ayu.js`), or nothing was built.
+fn fresh_page(head: &str, body: &[u8], dir: &Path) -> Option<Vec<u8>> {
+    if !String::from_utf8_lossy(body).contains("\"./ayu.js\"") {
+        return None;
+    }
+    let built = std::fs::read(dir.join("index.html")).ok()?;
+    let page = with_reloader(&built);
+    let page = String::from_utf8_lossy(&page);
+    let page = if page.contains("<base") {
+        page.into_owned()
+    } else {
+        page.replacen("<head>", "<head>\n<base href=\"/\">", 1)
+    };
+    let lines: Vec<&str> = head
+        .split("\r\n")
+        .filter(|l| {
+            let l = l.to_ascii_lowercase();
+            !l.starts_with("content-length:") && !l.starts_with("transfer-encoding:")
+        })
+        .collect();
+    let mut out = format!(
+        "{}\r\nContent-Length: {}\r\n\r\n",
+        lines.join("\r\n"),
+        page.len()
+    )
+    .into_bytes();
+    out.extend_from_slice(page.as_bytes());
+    Some(out)
 }
 
 /// Reads a request's head: it, and what came after it in the same read.
@@ -338,7 +388,7 @@ fn read_head(conn: &mut TcpStream) -> Option<(String, Vec<u8>)> {
 
 /// Passes a request on to the server and its answer back, as one
 /// connection each.
-fn pass_on(mut conn: TcpStream, head: &str, early: &[u8], to: &str) {
+fn pass_on(mut conn: TcpStream, head: &str, early: &[u8], to: &str, dir: &Path) {
     let Ok(mut up) = TcpStream::connect(to) else {
         let text =
             format!("the server at {to} is not answering: it may be starting, or not build\n");
@@ -371,6 +421,37 @@ fn pass_on(mut conn: TcpStream, head: &str, early: &[u8], to: &str) {
         });
     }
     let mut buf = [0u8; 16 * 1024];
+    // The answer's head: a page's body is read whole (the server closes the
+    // connection after it), any other answer passed on as it comes, so
+    // that an event stream flows.
+    let mut got = Vec::new();
+    let split = loop {
+        if let Some(at) = got.windows(4).position(|w| w == b"\r\n\r\n") {
+            break Some(at);
+        }
+        match up.read(&mut buf) {
+            Ok(0) | Err(_) => break None,
+            Ok(n) => got.extend_from_slice(&buf[..n]),
+        }
+    };
+    if let Some(at) = split {
+        let answer_head = String::from_utf8_lossy(&got[..at]).into_owned();
+        if is_html_answer(&answer_head) {
+            let mut body = got[at + 4..].to_vec();
+            let _ = up.read_to_end(&mut body);
+            let _ = match fresh_page(&answer_head, &body, dir) {
+                Some(page) => conn.write_all(&page),
+                None => conn
+                    .write_all(&got[..at + 4])
+                    .and_then(|()| conn.write_all(&body)),
+            };
+            let _ = conn.shutdown(Shutdown::Both);
+            return;
+        }
+    }
+    if conn.write_all(&got).is_err() {
+        return;
+    }
     loop {
         match up.read(&mut buf) {
             Ok(0) | Err(_) => break,

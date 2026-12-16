@@ -2799,6 +2799,12 @@ impl Cors {
 //   around the routes written after them.)
 // - A path whose method has no route is 405 with `Allow`, not 404, and a
 //   HEAD is answered by the GET's handler, the server leaving the body out.
+// - The page of a web app is at the addresses its own table of pages says
+//   (`pages`, from a std/url `Route`), and nowhere else: an address that is
+//   no page is 404. (A server that answers every unknown path with the
+//   page, as `try_files` or a "/* /index.html 200" rewrite does, answers
+//   200 to a mistyped address, which a crawler or a monitor takes for a
+//   page.)
 
 /// Routes whose handlers need `e`. Each method gives the routes with one
 /// thing more.
@@ -2810,10 +2816,15 @@ pub opaque struct Routes[e] {
   // Each `Routes` under this one: its path, and the middlewares around a
   // request under that path, the outermost first.
   scopes: Array[(String, Array[fn(Request, fn(Request) -> Response with e) -> Response with e])]
+  // Whether an address is a page of the web app, and the page's HTML; and
+  // whether a `Routes` under this one was given its pages, which only the
+  // outermost may be.
+  pages: Option[(fn(urls.Url) -> Bool, Bytes)]
+  pages_under: Bool
 }
 
 /// No routes yet.
-pub fn routes[e]() -> Routes[e] = Routes { entries: [], around: [], scopes: [] }
+pub fn routes[e]() -> Routes[e] = Routes { entries: [], around: [], scopes: [], pages: None, pages_under: false }
 
 // Whether `path` is a route's: from `/`, with no query, and no `:` that
 // names nothing.
@@ -2826,7 +2837,7 @@ impl[e] Routes[e] {
   /// handler reads with `req.param("name")`.
   pub fn on(self, method: String, path: String, handle: fn(Request) -> Response with e) -> Routes[e]
     requires is_token(method) && is_route_path(path)
-    = Routes { entries: self.entries.push((method, path, handle)), around: self.around, scopes: self.scopes }
+    = Routes { entries: self.entries.push((method, path, handle)), around: self.around, scopes: self.scopes, pages: self.pages, pages_under: self.pages_under }
 
   /// `handle` answers `GET` requests for `path`, as `on("GET", path, handle)`.
   pub fn get(self, path: String where is_route_path(path), handle: fn(Request) -> Response with e) -> Routes[e]
@@ -2856,7 +2867,26 @@ impl[e] Routes[e] {
   /// `middleware` around every route of these, and around the answer to a
   /// request that none of them takes. Of two, the first is the outermost.
   pub fn use(self, middleware: fn(Request, fn(Request) -> Response with e) -> Response with e) -> Routes[e] =
-    Routes { entries: self.entries, around: self.around.push(middleware), scopes: self.scopes }
+    Routes { entries: self.entries, around: self.around.push(middleware), scopes: self.scopes, pages: self.pages, pages_under: self.pages_under }
+
+  /// The web app's page, `page` (its `index.html`, read when the server
+  /// starts), at each address that `parse` reads as one of its pages: a
+  /// table that derives std/url's `Route` gives it, as `Page.parse`. So a page
+  /// opened from a link, a bookmark or a reload is there, and an address
+  /// that is no page is 404, as the app itself says. A route of these comes
+  /// first; the page answers GET and HEAD, with `Cache-Control: no-cache`,
+  /// so that a new build is seen. Given to the outermost `Routes`.
+  ///
+  /// The page's own files are read from the root, as its addresses are:
+  /// a page without a `<base>` gets `<base href="/">` in its `<head>`, so
+  /// that its `./ayu.js` at `/todos/7` is `/ayu.js`, not `/todos/ayu.js`.
+  ///
+  ///   fn page_of(u: url.Url) -> Option[Page] = Page.parse(u)
+  ///   http.routes().get("/api/todos/:id", show).pages(page_of, index)
+  pub fn pages[P](self, parse: fn(urls.Url) -> Option[P], page: String) -> Routes[e] {
+    let is_page = fn(u: urls.Url) -> Bool { parse(u).is_some() }
+    Routes { entries: self.entries, around: self.around, scopes: self.scopes, pages: Some((is_page, from_root(page).to_bytes())), pages_under: self.pages_under }
+  }
 
   /// The routes of `inner` under `prefix`, inside its middlewares: its
   /// `/users/:id` is `/api/users/:id` under `/api`, and its `/` is `/api`.
@@ -2875,13 +2905,16 @@ impl[e] Routes[e] {
       }
       scopes = scopes.push((prefix + path, both))
     }
-    Routes { entries: entries, around: self.around, scopes: scopes }
+    Routes { entries: entries, around: self.around, scopes: scopes, pages: self.pages, pages_under: self.pages_under || inner.pages_under || inner.pages.is_some() }
   }
 
   /// What answers a request: the handler of its route with `req.param`
   /// filled in, inside the middlewares. An error if two routes are one
   /// (see "routes" above), which says both.
   pub fn handler(self) -> Result[(fn(Request) -> Response with e), String] {
+    if self.pages_under {
+      return Err("`pages` is given to the outermost routes: the pages' addresses are the whole path")
+    }
     var nodes = [route_node()]
     var handlers: Array[fn(Request) -> Response with e] = []
     var patterns: Array[String] = []
@@ -2937,6 +2970,7 @@ impl[e] Routes[e] {
       scopes = scopes.push((prefix.split("/"), scoped))
     }
     let under = scopes
+    let pages = self.pages
     Ok(fn(req: Request) -> Response with e {
       let parts = req.path.split("/")
       let at = route_walk(tree, 0, parts, 1)
@@ -2965,11 +2999,18 @@ impl[e] Routes[e] {
         }
       }
       let allowed = if at >= 0 { route_methods(tree.at(at).ends) } else { [] }
-      let unmatched = fn(_req: Request) -> Response {
-        if allowed.is_empty() {
-          failure_of(error(404, "not found"))
-        } else {
-          failure_of(error(405, "method not allowed")).with_header("Allow", allowed.join(", "))
+      let unmatched = fn(r: Request) -> Response {
+        let page = match pages {
+          Some((is_page, html)) if allowed.is_empty() && (r.method == "GET" || r.method == "HEAD") && page_at(r, is_page) => Some(html)
+          _ => None
+        }
+        match page {
+          Some(html) => bytes(200, "text/html; charset=utf-8", html).with_header("Cache-Control", "no-cache")
+          None => if allowed.is_empty() {
+            failure_of(error(404, "not found"))
+          } else {
+            failure_of(error(405, "method not allowed")).with_header("Allow", allowed.join(", "))
+          }
         }
       }
       let answer = wrap(wrap(unmatched, inner), around)
@@ -2977,6 +3018,24 @@ impl[e] Routes[e] {
     })
   }
 }
+
+// `page` with `<base href="/">` at the start of its `<head>`, unless it
+// says a base of its own.
+fn from_root(page: String) -> String = if page.contains("<base") {
+  page
+} else {
+  match page.find("<head>") {
+    Some(at) => page.substring(0, at + 6) + "\n<base href=\"/\">" + page.substring(at + 6, page.len())
+    None => "<base href=\"/\">\n" + page
+  }
+}
+
+// Whether the address `req` asks for is a page, as `is_page` reads it.
+fn page_at(req: Request, is_page: fn(urls.Url) -> Bool) -> Bool =
+  match urls.parse("http://localhost${req.path}${if req.query == "" { "" } else { "?" + req.query }}") {
+    Ok(u) => is_page(u)
+    Err(_) => false
+  }
 
 // A place in the tree of the routes' paths: what follows each part that
 // is written out, what follows a `:name` (or -1), and the routes that end

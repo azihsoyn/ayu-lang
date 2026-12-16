@@ -40,7 +40,7 @@ Run one with `ayu run examples/<name>` (or `cargo run -- run ...` from a checkou
 | [pieces.ayu](pieces.ayu) | Files in pieces (SPEC §6.1): a file of any size is read with a fold and written with an unfold, a chunk at a time, and never held whole. |
 | [primes.ayu](primes.ayu) | Prints every prime below 50. |
 | [regex.ayu](regex.ayu) | std/regex: regular expressions, matched in time linear in the text. |
-| [routes.ayu](routes.ayu) | Routes with std/http: a server's handlers by method and path, built once, with middleware for all of them or for those under a path. |
+| [routes.ayu](routes.ayu) | Routes with std/http: a server's handlers by method and path, built once, with middleware for all of them or for those under a path; and a web app's page at the addresses its own table of pages has. |
 | [rsa.ayu](rsa.ayu) | std/rsa: RS256 signatures, checked and made, and the keys they take. |
 | [server.ayu](server.ayu) | A server with std/http: one function from a request to a response. |
 | [shapes.ayu](shapes.ayu) | Structs, enums and pattern matching. |

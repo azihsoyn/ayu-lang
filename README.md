@@ -64,7 +64,7 @@ struct User { id: Int, email: PII[String] }
 fn discount(total: Int, percent: Int) -> Int
   requires 0 <= total && total <= 1000000000000 && 0 <= percent && percent <= 100
   ensures result >= 0 && result <= total
-= total - total * percent / 100
+  = total - total * percent / 100
 
 // Logs are written only under a function that says `Log`; the email is `***` in the line.
 fn checkout(user: User, total: Int) -> Int with Log

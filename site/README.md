@@ -115,8 +115,12 @@ at that size, taken in a browser (a `file:` page may be refused: serve the repos
 example with `python3 -m http.server`, and open `site/landing/card.html` there). After
 changing the page, take the screenshot again and commit both.
 
-Last, `ayu-site-gen sitemap book` writes `sitemap.xml`, every page of the built site but
-mdBook's `print.html`, `toc.html` and `404.html`, and a `robots.txt` that names it.
+Last, `ayu-site-gen pages book` finishes the built site. Every page gets its address
+(`rel="canonical"`); a page of the book also gets a description of its own, its first
+paragraph, in place of the book's, and the card tags the landing page has; mdBook's
+`print.html` and `toc.html`, which repeat the others, are kept out of search (`noindex`).
+It then writes `sitemap.xml`, every page but those two and `404.html`, and a `robots.txt`
+that names it.
 
 ## Articles
 

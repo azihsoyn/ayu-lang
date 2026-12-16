@@ -20,10 +20,11 @@
 //!
 //! `ayu-site-gen blog <out>` writes the articles of `site/blog` into `<out>`
 //! instead (`blog.rs`): pages outside the book, which `site/build.sh` makes after it.
-//! `ayu-site-gen sitemap <site>` then writes `sitemap.xml` and `robots.txt` into
-//! the built site, from the pages in it (`sitemap.rs`).
+//! `ayu-site-gen pages <site>` then finishes the built site from the pages in it:
+//! their head tags (`head.rs`), `sitemap.xml` and `robots.txt` (`sitemap.rs`).
 
 mod blog;
+mod head;
 mod markdown;
 mod sitemap;
 
@@ -107,7 +108,7 @@ fn main() -> io::Result<()> {
         return blog::build(&site_dir.join("blog"), Path::new(out), &words);
     }
     if let [command, site] = &args[..]
-        && command == "sitemap"
+        && command == "pages"
     {
         return sitemap::build(Path::new(site));
     }

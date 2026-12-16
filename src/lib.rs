@@ -1345,9 +1345,10 @@ pub fn generate(typed: &typeck::TProgram) -> Vec<u8> {
 /// Emits the WebAssembly module for a checked program.
 pub fn generate_with(typed: &typeck::TProgram, options: codegen::Options) -> Vec<u8> {
     let wasm = on_compiler_stack(|| phase("codegen", || codegen::generate(typed, options)));
-    debug_assert!(
-        wasmparser::validate(&wasm).is_ok(),
-        "generated module failed validation"
-    );
+    // In every build, not only a debug one: an invalid module would
+    // otherwise fail later, where it is loaded, far from its cause.
+    if let Err(e) = phase("validate", || wasmparser::validate(&wasm)) {
+        panic!("internal error: the compiler produced an invalid module (a bug in Ayu): {e}");
+    }
     wasm
 }

@@ -233,6 +233,10 @@ pub enum Builtin {
     /// `term_size()`: the terminal's columns * 65536 + rows, or `-1`
     /// without one. std/term's.
     TermSize,
+    /// `term_write(text)`: writes `text` to standard output as it is, with
+    /// no line break, and flushes; 0, or `-1` on an error or without a
+    /// terminal. std/term's.
+    TermWrite,
     /// `unique_now_ns()`: the time, after every reading it gave before in
     /// the process (SPEC §6.1). The prelude's: `Time.now_unique()`.
     ClockUnique,
@@ -409,7 +413,7 @@ pub const ERROR_CAP: u32 = 512;
 pub const READ_CAP: u32 = 4096;
 
 impl Builtin {
-    pub const ALL: [Builtin; 104] = [
+    pub const ALL: [Builtin; 105] = [
         Builtin::Print,
         Builtin::PrintStr,
         Builtin::Eprint,
@@ -426,6 +430,7 @@ impl Builtin {
         Builtin::TermRead,
         Builtin::TermTake,
         Builtin::TermSize,
+        Builtin::TermWrite,
         Builtin::Listen,
         Builtin::ListenOn,
         Builtin::ReadBytes,
@@ -535,6 +540,7 @@ impl Builtin {
             Builtin::TermRead => "term_read",
             Builtin::TermTake => "term_take",
             Builtin::TermSize => "term_size",
+            Builtin::TermWrite => "term_write",
             Builtin::Listen => "listen",
             Builtin::Accept => "accept",
             Builtin::TlsAccept => "tls_accept",
@@ -708,6 +714,7 @@ impl Builtin {
                 | Builtin::EcdsaVerify
                 | Builtin::RsaSign
                 | Builtin::Crc32Update
+                | Builtin::TermWrite
                 | Builtin::WriteBytes
                 | Builtin::ListenOn
                 | Builtin::HttpSend
@@ -855,6 +862,7 @@ impl Builtin {
             Builtin::TermRead => "term_read",
             Builtin::TermTake => "term_take",
             Builtin::TermSize => "term_size",
+            Builtin::TermWrite => "term_write",
             b => b.name(),
         }
     }
@@ -866,6 +874,7 @@ impl Builtin {
             Builtin::StdinRead | Builtin::StdinTake | Builtin::IsTerminal => vec![Types::INT],
             Builtin::TermRaw | Builtin::TermRead | Builtin::TermTake => vec![Types::INT],
             Builtin::TermSize => Vec::new(),
+            Builtin::TermWrite => vec![Types::STRING],
             Builtin::ProcessRun => vec![Types::BYTES],
             Builtin::ProcessTake => vec![Types::INT],
             Builtin::SignalListen
@@ -1010,7 +1019,9 @@ impl Builtin {
             | Builtin::SignalClose
             | Builtin::SignalCancelOnStop => Types::INT,
             Builtin::ProcessTake | Builtin::TermTake => Types::BYTES,
-            Builtin::TermRaw | Builtin::TermRead | Builtin::TermSize => Types::INT,
+            Builtin::TermRaw | Builtin::TermRead | Builtin::TermSize | Builtin::TermWrite => {
+                Types::INT
+            }
             Builtin::IsTerminal => Types::BOOL,
             Builtin::DbOpen
             | Builtin::DbQuery
@@ -1076,7 +1087,8 @@ impl Builtin {
             | Builtin::TermRaw
             | Builtin::TermRead
             | Builtin::TermTake
-            | Builtin::TermSize => Effect::Stdio,
+            | Builtin::TermSize
+            | Builtin::TermWrite => Effect::Stdio,
             Builtin::ProcessRun | Builtin::ProcessTake => Effect::Process,
             Builtin::SignalListen
             | Builtin::SignalNext
@@ -9034,6 +9046,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                             | Builtin::TermRead
                             | Builtin::TermTake
                             | Builtin::TermSize
+                            | Builtin::TermWrite
                     ) && !self.decl.prelude
                         && !self.decl.package.starts_with("std/")
                     {

@@ -33,6 +33,7 @@ fn the_term_builtins_are_stdio_imports() {
             pair("ayu:stdio", "term_read"),
             pair("ayu:stdio", "term_take"),
             pair("ayu:stdio", "term_size"),
+            pair("ayu:stdio", "term_write"),
         ]
     );
 }

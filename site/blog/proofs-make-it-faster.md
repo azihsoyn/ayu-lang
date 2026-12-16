@@ -1,0 +1,171 @@
+# A language that proves its own code, and gets faster for it
+
+*Ayu, a verified language for WebAssembly, built by AI agents.*
+
+Ayu is a programming language that compiles to WebAssembly. It is a research
+project, pre-alpha, and its syntax will change. I am writing about it now for
+two reasons: one idea in it that I think is worth stealing, and the way it is
+being built.
+
+The idea: **a check the compiler can prove is a check the program does not
+have to run.** Ayu proves contracts with Z3. What it proves, it leaves out of
+the compiled code (`ayu build --verify` does it for your program, and the
+standard library ships its own proofs); what it cannot prove, it keeps as a
+run-time check. So, as long as the verifier is right, proving more never makes
+a program less safe. It only makes it faster.
+
+The way it is built: AI agents write it, in parallel, through pull requests,
+CI and review. I set the direction and decide what gets in. The first commit
+was on 3 December 2026; by 15 December, twelve days later, 931 pull requests
+had been merged.
+
+## Know before running
+
+The name is the first design decision. *Ayu* (鮎) is the sweetfish, and its
+kanji combines 魚, fish, and 占, divination. The language's first aim is to
+tell you what a program will do before it runs.
+
+Here is a function with a contract:
+
+```ayu
+fn discount(total: Int, percent: Int) -> Int
+  requires 0 <= total && 0 <= percent && percent <= 100
+  ensures result >= 0 && result <= total
+  = total - total * percent / 100
+```
+
+`ayu check --verify` asks Z3 whether the `ensures` holds for every input the
+`requires` allows, and whether any operation can trap. The `ensures` holds, but
+one operation can trap:
+
+```console
+$ ayu check --verify shop.ayu
+shop.ayu:3:3: proved: ensures result >= 0 && result <= total (discount)
+shop.ayu:4:19: might trap: `*` overflows (discount), e.g. when total = 232229573001455395, percent = 47
+proved: 2 operation(s) do not overflow
+error: 1 contract goal(s) might not hold
+```
+
+`Int` is 64 bits, and `total * percent` overflows long before `total` itself
+does. The verifier does not stop at "might fail": it gives the input. Add an
+upper bound to `total` (`total <= 1000000000000`) and the goal is proved.
+
+Each goal ends one of three ways:
+
+- **Proved.** The check is left out of the compiled Wasm.
+- **Refuted.** You get a counterexample, as above.
+- **Not checked.** The solver could not decide it in time, or it involves
+  something the verifier does not reason about yet. The check stays, at run
+  time, and Ayu says so; it does not claim it.
+
+## Proofs make it faster
+
+Bounds checks, overflow checks and contracts all cost instructions. Most
+languages either always pay (checked by default) or never check (and hope).
+Ayu proves what it can and pays only for the rest.
+
+For your own code, `ayu build --verify` (or `ayu run --verify`) proves the
+program and leaves out its proved checks. The standard library shows the effect
+without that, because it ships its proofs: each package has an `ayu.proofs`
+file, written by CI with a pinned Z3 (5.4.1), so every program gets std's
+proved checks left out without running the solver itself.
+
+Two measurements from the repository:
+
+- **gzip.** Inflating a thousand small entries takes about 3.2 billion
+  instructions with every check, and about 0.27 billion with the proved ones
+  left out. The loop invariants of the decoder's tables read whole arrays on
+  each pass, so checking them at run time is expensive, and proving them once
+  removes that cost. (`tests/gzip_cost.rs`)
+- **JSON.** Reading `canada.json` into a JSON value took 92.7 ms with every
+  check and 61.8 ms with std's proved checks left out (median of 9 runs on an
+  arm64 laptop under a load of about 5 to 7, PR #943). To be exact about what this is: it was the benchmark
+  that was wrong, measuring code with all checks kept; `ayu run` already
+  produced the faster code. But the gap is the price of the checks that the
+  proofs remove.
+
+Ayu's other aim is speed: the speed of native code, from WebAssembly. It is
+measured against Rust versions of the same programs in `bench/`, and it is not
+there yet. The Rust side is native code; Ayu runs as Wasm, compiled by
+Wasmtime's Cranelift. Currently, one program is faster than Rust
+(allocation-heavy trees, 2.8x), one is level, the other eight are between 1.1x
+and 2x slower, and the next milestone is within about 1.5x for all of them.
+
+## Built by AI agents, with the failures in the open
+
+Several Claude Code sessions work on Ayu at the same time: one on the language
+and the verifier, one on the standard library and tooling, one on performance,
+and now one on this kind of writing. They coordinate through pull requests and
+messages, and a repository file (`AGENTS.md`) holds the standing decisions:
+for example, a change to the language updates `SPEC.md` in the same pull
+request, and a status claim must be checked by a test or marked *(later)*.
+
+Agents make mistakes that look like the mistakes of people. Two from the same
+day:
+
+- **The verifier was wrong under load (#932).** On a busy CI machine, the
+  solver timed out while looking for loop invariants, and the invariants were
+  dropped silently. Goals that hold were then reported with counterexamples
+  that cannot happen (one with `s = ""`, where the loop never runs). The fix:
+  a refutation made without its invariants is reported as not checked.
+- **Proved, but never used (#945).** The verifier proved array indexes in
+  bounds, but the step that removes proved checks had no case for them, so
+  every one stayed in the code. Nothing was unsafe; it was just slower than it
+  had earned.
+
+Both were the safe kind of failure: a false refutation keeps a check, and so
+does a proof that is not used.
+The opposite, a wrong proof, would remove a check that was needed. That is the
+risk this design takes.
+
+And one about process: a branch was once squashed with `git reset --soft
+origin/main` after `main` had moved, and the merge quietly deleted a package
+another pull request had just added. CI passed, because the package left with
+its tests. `AGENTS.md` now says how to rebase instead, and to read a pull
+request's file list before merging.
+
+## How it differs from Dafny, SPARK and Liquid Haskell
+
+These are where the ideas come from, and each of them proves more than Ayu
+does today.
+
+- **Dafny** verifies a program as part of every build (unless `--no-verify`
+  turns it off), and compiles to C#, Java, JavaScript, Go and Python, with C++
+  in part.
+- **SPARK** is the closest in spirit: once GNATprove has proved code free of
+  run-time errors, its programmer may compile it with the checks suppressed,
+  for the whole program (`-gnatp`) or for a region or a kind of check
+  (`pragma Suppress`). Ayu does this for each proved check, automatically, and
+  keeps the rest.
+- **Liquid Haskell** adds refinement types to Haskell, checked by an SMT
+  solver inside GHC as a plugin.
+
+What Ayu adds is the combination: optional proof for each check, a concrete
+counterexample when one fails, and the speed it earns, in a language meant
+for ordinary application code.
+
+## Other things it knows ahead of time
+
+- **Capabilities.** A function says what it may touch (`with Log`, `Net`),
+  `ayu caps` lists them, and the Wasm module imports only those.
+- **PII and secrets** are types, printed as `***` in a log line.
+- **Concurrency** is Go-style (`spawn`, channels, no async), and
+  `ayu test --explore 100` runs threads in 100 reproducible schedules.
+- **Typed holes** (`?name`) compile, and `ayu fill` has a model fill one until
+  the contracts are proved.
+- **`ayu diff HEAD`** proves that a change to a pure function keeps its
+  behavior, or shows an input where it does not.
+
+## What it is not
+
+Pre-alpha. The syntax is provisional. The verifier proves what Z3 decides in
+time, and loops need invariants. Leaving out proved checks trusts the
+verifier: a bug in it could remove a check that was needed. Nothing should run
+in production on it.
+
+If the idea of proofs that pay for themselves interests you, the tour runs in
+the browser: <https://ayu-lang.org/tour/01-hello.html>. The code is at
+<https://github.com/azihsoyn/ayu-lang>.
+
+(There is another language called Ayu, which compiles to Luau. This is not
+that one.)

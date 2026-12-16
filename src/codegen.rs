@@ -1697,6 +1697,8 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
                 Types::INT,
             ));
             codes.function(&bytes_scan_function());
+            functions.function(add_type(&mut types, &[Types::BOOL, Types::INT], Types::INT));
+            codes.function(&bytes_skip_space_function());
         }
     }
     for (ty, body, _) in &inner_bodies {
@@ -1806,6 +1808,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             name("ayu.array_alloc");
             name("ayu.array_own");
             name("ayu.bytes_scan");
+            name("ayu.bytes_skip_space");
         }
     }
     for (_, _, n) in &inner_bodies {
@@ -3963,6 +3966,96 @@ fn bytes_scan_function() -> Function {
         .local_get(hi)
         .i64_ge_s()
         .br_if(1);
+    s.local_get(i).i32_const(1).i32_add().local_set(i);
+    s.br(0).end().end();
+    s.local_get(i).i64_extend_i32_u();
+    s.end();
+    f
+}
+
+/// The bytes that JSON and most text formats take as space between tokens:
+/// a space, a tab, a line feed and a carriage return.
+const SPACE_BYTES: [i32; 4] = [32, 9, 10, 13];
+
+/// `ayu.bytes_skip_space(bytes, from) -> index`: the first byte at or after
+/// `from` that is not one of [`SPACE_BYTES`]; the length where there is none
+/// (and for a `from` past the end; a negative one starts at 0). Sixteen bytes
+/// at a time, as `ayu.bytes_scan` goes, then the last ones one at a time.
+fn bytes_skip_space_function() -> Function {
+    let ([bytes, from], mut l) = Locals::params();
+    let i = l.i32();
+    let len = l.i32();
+    let c = l.i32();
+    let bits = l.i32();
+    let spaces = SPACE_BYTES.map(|_| l.add(ValType::V128));
+    let mut f = l.function();
+    let mut s = f.instructions();
+    s.local_get(bytes).i32_load(mem(ARR_LEN, 2)).local_set(len);
+    s.local_get(from).i64_const(0).i64_lt_s();
+    s.if_(BlockType::Empty);
+    s.i64_const(0).local_set(from);
+    s.end();
+    s.local_get(from)
+        .local_get(len)
+        .i64_extend_i32_u()
+        .i64_ge_s();
+    s.if_(BlockType::Empty);
+    s.local_get(len).i64_extend_i32_u().return_();
+    s.end();
+    s.local_get(from).i32_wrap_i64().local_set(i);
+    for (v, byte) in spaces.iter().zip(SPACE_BYTES) {
+        s.i32_const(byte).i8x16_splat().local_set(*v);
+    }
+    s.block(BlockType::Empty).loop_(BlockType::Empty);
+    s.local_get(i)
+        .i32_const(16)
+        .i32_add()
+        .local_get(len)
+        .i32_gt_u()
+        .br_if(1);
+    // A lane is set where its byte is a space; the first unset one is the
+    // byte found.
+    for (n, v) in spaces.iter().enumerate() {
+        s.local_get(bytes)
+            .local_get(i)
+            .i32_add()
+            .v128_load(mem(ARR_SLOTS, 0))
+            .local_get(*v)
+            .i8x16_eq();
+        if n > 0 {
+            s.v128_or();
+        }
+    }
+    s.i8x16_bitmask()
+        .i32_const(0xffff)
+        .i32_xor()
+        .local_tee(bits);
+    s.if_(BlockType::Empty);
+    s.local_get(i)
+        .local_get(bits)
+        .i32_ctz()
+        .i32_add()
+        .i64_extend_i32_u()
+        .return_();
+    s.end();
+    s.local_get(i).i32_const(16).i32_add().local_set(i);
+    s.br(0).end().end();
+    // The bytes that are left, one at a time.
+    s.block(BlockType::Empty).loop_(BlockType::Empty);
+    s.local_get(i).local_get(len).i32_ge_u().br_if(1);
+    s.local_get(bytes)
+        .local_get(i)
+        .i32_add()
+        .i32_load8_u(mem(ARR_SLOTS, 0))
+        .local_set(c);
+    // Not a space: found.
+    for (n, byte) in SPACE_BYTES.into_iter().enumerate() {
+        s.local_get(c).i32_const(byte).i32_eq();
+        if n > 0 {
+            s.i32_or();
+        }
+    }
+    s.i32_eqz().br_if(1);
     s.local_get(i).i32_const(1).i32_add().local_set(i);
     s.br(0).end().end();
     s.local_get(i).i64_extend_i32_u();
@@ -6526,17 +6619,26 @@ impl Ctx<'_> {
                     .i32_store(mem(ARR_LEN, 2));
                 s.local_get(ta);
             }
-            ArrayOp::Scan => {
+            // A variable is read without a reference.
+            ArrayOp::Scan | ArrayOp::SkipSpace => {
                 let tb = self.local(tmps[0]);
-                self.expr(s, &args[0]);
+                let owned = !self.lent(&args[0]);
+                if owned {
+                    self.expr(s, &args[0]);
+                } else {
+                    self.lend(s, &args[0]);
+                }
                 s.local_set(tb);
                 s.local_get(tb);
                 for a in &args[1..] {
                     self.expr(s, a);
                 }
-                s.call(rc.array_own_index() + 1);
-                s.local_get(tb);
-                self.drop_value(s, args[0].ty);
+                let helper = if matches!(op, ArrayOp::Scan) { 1 } else { 2 };
+                s.call(rc.array_own_index() + helper);
+                if owned {
+                    s.local_get(tb);
+                    self.drop_value(s, args[0].ty);
+                }
             }
             // Bytes `from` to `to`, copied into a new string as they are.
             // A variable is read without a reference.
@@ -14510,7 +14612,7 @@ impl RcPlan {
         2 + self.order.len() as u32
             + self.tasks as u32
             + self.closures as u32
-            + 3 * self.arrays as u32
+            + 4 * self.arrays as u32
     }
 
     /// Index of `ayu.array_alloc(capacity: i64, shift: i32) -> array`.

@@ -601,10 +601,17 @@ fn demote(e: &TExpr, mine: &mut [bool], cx: &Demote) {
                 }
             }
         }
-        // An array's length and elements are read without a reference.
-        TExprKind::ArrayOp(ArrayOp::Len | ArrayOp::Get(_) | ArrayOp::RawStringRange, xs, _)
-            if var(&xs[0]).is_some() =>
-        {
+        // An array's length and elements are read without a reference, and
+        // so are bytes scanned.
+        TExprKind::ArrayOp(
+            ArrayOp::Len
+            | ArrayOp::Get(_)
+            | ArrayOp::RawStringRange
+            | ArrayOp::Scan
+            | ArrayOp::SkipSpace,
+            xs,
+            _,
+        ) if var(&xs[0]).is_some() => {
             for x in &xs[1..] {
                 demote(x, mine, cx);
             }
@@ -1128,10 +1135,17 @@ impl Pass<'_> {
                 }
                 live
             }
-            // `len()` and `get(i)` read a variable without a reference.
-            TExprKind::ArrayOp(ArrayOp::Len | ArrayOp::Get(_) | ArrayOp::RawStringRange, xs, _)
-                if matches!(xs[0].kind, TExprKind::Local(_)) =>
-            {
+            // `len()`, `get(i)` and a scan read a variable without a
+            // reference.
+            TExprKind::ArrayOp(
+                ArrayOp::Len
+                | ArrayOp::Get(_)
+                | ArrayOp::RawStringRange
+                | ArrayOp::Scan
+                | ArrayOp::SkipSpace,
+                xs,
+                _,
+            ) if matches!(xs[0].kind, TExprKind::Local(_)) => {
                 // The array is read after the index: it stays alive while
                 // the index is computed (`a.get(f(a))` must not move `a`).
                 let a = var(&xs[0]).expect("a variable");

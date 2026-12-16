@@ -1532,6 +1532,9 @@ pub enum ArrayOp {
     /// JSON string would look for a quote, a backslash or a control
     /// character the same way): the module looks at 16 bytes at a time.
     Scan,
+    /// `raw_skip_space(from)`: the first byte at or after `from` that is not
+    /// a space, a tab, a line feed or a carriage return.
+    SkipSpace,
     /// `(b: Bytes, other: Bytes, from, to) -> Bytes`: `b` with the bytes of
     /// `other` from `from` up to `to` after its own, copied at once. It
     /// traps unless `0 <= from <= to <= other.len()`: the prelude's
@@ -7747,6 +7750,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             "string" if bytes => ArrayOp::RawString,
             "string_range" if bytes => ArrayOp::RawStringRange,
             "scan" if bytes => ArrayOp::Scan,
+            "skip_space" if bytes => ArrayOp::SkipSpace,
             "append" if bytes => ArrayOp::Append,
             "fill" => ArrayOp::Fill,
             _ => unreachable!("not an array primitive: {primitive}"),
@@ -7760,6 +7764,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             ArrayOp::RawString => (vec![], Types::STRING),
             ArrayOp::RawStringRange => (vec![Types::INT, Types::INT], Types::STRING),
             ArrayOp::Scan => (vec![Types::INT; 5], Types::INT),
+            ArrayOp::SkipSpace => (vec![Types::INT], Types::INT),
             ArrayOp::Append => (vec![ty, Types::INT, Types::INT], ty),
             ArrayOp::Fill => (vec![Types::INT, elem], ty),
             ArrayOp::New | ArrayOp::FromString => unreachable!("not a method"),
@@ -7775,7 +7780,11 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             ArrayOp::RawStringRange => vec![ty, Types::INT, Types::INT, Types::STRING],
             ArrayOp::Append => vec![ty, ty, Types::INT, Types::INT],
             ArrayOp::Fill => vec![ty, Types::INT, elem],
-            ArrayOp::Pop | ArrayOp::New | ArrayOp::FromString | ArrayOp::Scan => vec![ty],
+            ArrayOp::Pop
+            | ArrayOp::New
+            | ArrayOp::FromString
+            | ArrayOp::Scan
+            | ArrayOp::SkipSpace => vec![ty],
         };
         let tmps = tmp_types
             .into_iter()

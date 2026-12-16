@@ -53,10 +53,10 @@ fn measures() -> Array[Measure] = [
     title: "Inflating a thousand small gzip entries",
     source: <p class="src">Instructions counted in <a href="${repo()}/blob/main/tests/gzip_cost.rs">tests/gzip_cost.rs</a></p>,
     // In tens of millions of instructions.
-    all: 320,
-    proved: 27,
-    all_text: "about 3.2 billion",
-    proved_text: "0.27 billion",
+    all: 270,
+    proved: 25,
+    all_text: "about 2.7 billion",
+    proved_text: "0.25 billion",
   }
   Measure {
     title: "Reading canada.json into a JSON value",

@@ -3021,6 +3021,10 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
     capabilities), and `contract changed`, with the comparison of the bodies under both
     versions' `requires`. Functions with capabilities are not compared: their behavior is
     the effects they perform, for a replay against a recording *(later)*.
+  - Log lines are not compared. Any function may log (§6.1, `Log`), a pure one too, and
+    what it logs is not part of what it returns: adding, removing or changing a
+    `log_info` in a pure function leaves it `same`, as adding a note to an error does
+    (§5). A function whose signature says `Log` has a capability, so it is not compared.
   - Only what changed is printed, then a count; `--all` prints every function, and `--json`
     gives a list of `{"function", "change", ...}` with `arguments`, `old` and `new` for
     `different`. The old version is read with `git archive`.

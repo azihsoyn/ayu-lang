@@ -201,6 +201,10 @@ pub fn crc32(data: Bytes) -> Int = crc_of(crc_table(), data, 0, data.len())
 // Where the DEFLATE data of the member at `pos` starts: after its header.
 fn header(data: Bytes, pos: Int, crcs: Array[Int]) -> Result[Int, Error]
   requires 0 <= pos && pos <= data.len()
+  ensures match result {
+    Ok(i) => pos <= i && i <= data.len(),
+    Err(_) => true,
+  }
 {
   let n = data.len()
   if pos + 2 <= n && (data.at(pos) != 31 || data.at(pos + 1) != 139) || pos + 1 == n && data.at(pos) != 31 {
@@ -335,7 +339,11 @@ struct Fixed {
   length_bits: Array[Int]
   dist_from: Array[Int]
   dist_bits: Array[Int]
-}
+} where length_from.len() == 29 && length_bits.len() == 29 && dist_from.len() == 30 && dist_bits.len() == 30
+  && length_from.all(fn(x: Int) -> Bool { 3 <= x && x <= 258 })
+  && length_bits.all(fn(x: Int) -> Bool { 0 <= x && x <= 5 })
+  && dist_from.all(fn(x: Int) -> Bool { 1 <= x && x <= 24577 })
+  && dist_bits.all(fn(x: Int) -> Bool { 0 <= x && x <= 13 })
 
 fn fixed() -> Fixed {
   var lengths = Array.filled(320, 8)
@@ -621,7 +629,8 @@ pub opaque struct Reader {
   // (Made once.)
   crcs: Array[Int]
   fixed: Fixed
-}
+} where 0 <= limit && 0 <= total && total <= limit && 0 <= bit && bit <= 7 && (bit == 0 || held.len() > 0)
+  && 0 <= left && left <= 65535 && 0 <= member && member <= total && window.len() <= 32768
 
 fn before_any() -> Int = 0
 
@@ -718,30 +727,23 @@ struct Folding[S] {
 // it fills once. `mark` is where the reader is, in bits from the start of
 // `data`, before what it has begun and not finished: where the next piece
 // goes on from.
+//
+// Each phase is a function of its own, given the bytes written so far and
+// where the read is ([`Inflating`]); the symbols of a block are read in one
+// loop, without a call for each.
 fn read(r: Reader, chunk: Bytes) -> Result[(Reader, Bytes), Error] {
   let data = if r.held.is_empty() { chunk } else { r.held.concat(chunk) }
   let n = data.len()
-  let f = r.fixed
-  let crcs = r.crcs
   // What is given is `out` after `from`; the window is before it.
   let from = r.window.len()
   var out = r.window
-  let room = r.limit - r.total
-  // Where in `out` the member began (before it, when it began in a piece
-  // before), and how far its CRC-32 has been worked out.
-  var member_start = from - r.member
-  var crc = r.crc
-  var crc_at = from
-  var phase = r.phase
-  var last = r.last
-  var lit = r.lit
-  var dist = r.dist
-  var left = r.left
   var pos = 0
   var buf = 0
   var have = 0
   if r.bit > 0 {
-    while have <= 48 && pos < n {
+    while have <= 48 && pos < n
+      invariant 0 <= pos && pos <= n && have == pos * 8
+    {
       buf = buf.bit_or(data.at(pos).shift_left(have))
       pos = pos + 1
       have = have + 8
@@ -749,236 +751,351 @@ fn read(r: Reader, chunk: Bytes) -> Result[(Reader, Bytes), Error] {
     buf = buf.shift_right(r.bit)
     have = have - r.bit
   }
-  var mark = r.bit
-  var going = true
-  while going {
-    if r.raw && phase == between() {
-      if pos < n {
-        return Err(Damaged("bytes after the end of the DEFLATE data"))
-      }
-      mark = pos * 8
-      going = false
-    } else if r.raw && phase == at_end() {
-      // (No checksum: what holds the data says what it is.)
-      phase = between()
-    } else if phase == before_any() || phase == between() {
-      // (At a whole byte: `buf` and `have` are 0.)
-      if pos >= n {
-        mark = pos * 8
-        going = false
-      } else if data.at(pos) != 31 || pos + 1 < n && data.at(pos + 1) != 139 {
-        return Err(if phase == before_any() { NotGzip } else { Damaged("what follows a member is not gzip") })
-      } else {
-        match header(data, pos, crcs) {
-          Ok(body) => {
-            pos = body
-            phase = at_block()
-            member_start = out.len()
-            crc = 4294967295
-            crc_at = out.len()
-          }
-          Err(Truncated) => {
-            mark = pos * 8
-            going = false
-          }
-          Err(why) => return Err(why)
-        }
-      }
-    } else if phase == at_end() {
-      if pos + 8 > n {
-        mark = pos * 8
-        going = false
-      } else {
-        crc = crc_update(crcs, crc, out, crc_at, out.len())
-        crc_at = out.len()
-        if le32(data, pos) != crc.bit_xor(4294967295) || le32(data, pos + 4) != (out.len() - member_start).bit_and(4294967295) {
-          return Err(Checksum)
-        }
-        pos = pos + 8
-        phase = between()
-      }
-    } else if phase == in_plain() {
-      let count = if n - pos < left { n - pos } else { left }
-      if out.len() - from + count > room {
-        return Err(TooLarge(r.limit))
-      }
-      let stop = pos + count
-      while pos < stop {
-        out = out.push(data.at(pos))
-        pos = pos + 1
-      }
-      left = left - count
-      if left > 0 {
-        mark = pos * 8
-        going = false
-      } else {
-        phase = if last { at_end() } else { at_block() }
-      }
-    } else if phase == at_block() {
-      mark = pos * 8 - have
-      while have <= 48 && pos < n {
-        buf = buf.bit_or(data.at(pos).shift_left(have))
-        pos = pos + 1
-        have = have + 8
-      }
-      if have < 3 {
-        going = false
-      } else {
-        last = buf.bit_and(1) == 1
-        let kind = buf.shift_right(1).bit_and(3)
-        buf = buf.shift_right(3)
-        have = have - 3
-        if kind == 3 {
-          return Err(Damaged("a block of a kind there is not"))
-        }
-        if kind == 0 {
-          // Bytes as they are, from the next whole byte: their count in two
-          // bytes, and the same with every bit turned.
-          pos = pos - have / 8
-          buf = 0
-          have = 0
-          if pos + 4 > n {
-            going = false
-          } else {
-            let count = data.at(pos) + data.at(pos + 1) * 256
-            if count + data.at(pos + 2) + data.at(pos + 3) * 256 != 65535 {
-              return Err(Damaged("the two counts of a block of plain bytes do not agree"))
-            }
-            pos = pos + 4
-            left = count
-            phase = in_plain()
-          }
-        } else if kind == 1 {
-          lit = f.lit
-          dist = f.dist
-          phase = in_codes()
-        } else {
-          match block_codes(data, pos, buf, have) {
-            Ok(own) => {
-              lit = own.lit
-              dist = own.dist
-              pos = own.pos
-              buf = own.buf
-              have = own.have
-              phase = in_codes()
-            }
-            Err(Truncated) => going = false
-            Err(why) => return Err(why)
-          }
-        }
-      }
-    } else {
-      // The symbols of a block, to its end or to the end of the data.
-      let lit_table = lit.table
-      let lit_mask = 1.shift_left(lit.bits) - 1
-      let dist_table = dist.table
-      let dist_mask = 1.shift_left(dist.bits) - 1
-      var more = true
-      while more {
-        mark = pos * 8 - have
-        while have <= 48 && pos < n {
-          buf = buf.bit_or(data.at(pos).shift_left(have))
-          pos = pos + 1
-          have = have + 8
-        }
-        let found = lit_table.at(buf.bit_and(lit_mask))
-        let bits = found.bit_and(15)
-        // (Fewer than 15 bits are left only at the end of the data.)
-        if bits > have || bits == 0 && have < 15 {
-          more = false
-          going = false
-        } else if bits == 0 {
-          return Err(Damaged("bits that are no code of their block"))
-        } else {
-          let symbol = found.shift_right(4)
-          if symbol < 256 {
-            if out.len() - from >= room {
-              return Err(TooLarge(r.limit))
-            }
-            out = out.push(symbol)
-            buf = buf.shift_right(bits)
-            have = have - bits
-          } else if symbol == 256 {
-            buf = buf.shift_right(bits)
-            have = have - bits
-            more = false
-            if last {
-              // The checksum is at the next whole byte.
-              pos = pos - have / 8
-              buf = 0
-              have = 0
-              phase = at_end()
-            } else {
-              phase = at_block()
-            }
-          } else {
-            // A copy of `length` bytes from `back` bytes before the end. Its
-            // bits are all looked at before any is taken.
-            if symbol > 285 {
-              return Err(Damaged("a length there is not"))
-            }
-            let more_bits = f.length_bits.at(symbol - 257)
-            let far = dist_table.at(buf.shift_right(bits + more_bits).bit_and(dist_mask))
-            let far_bits = far.bit_and(15)
-            let place = far.shift_right(4)
-            let further = if far_bits == 0 || place > 29 { 0 } else { f.dist_bits.at(place) }
-            let used = bits + more_bits + far_bits + further
-            if used > have || far_bits == 0 && have - bits - more_bits < 15 {
-              more = false
-              going = false
-            } else {
-              if far_bits == 0 {
-                return Err(Damaged("bits that are no code of their block"))
-              }
-              if place > 29 {
-                return Err(Damaged("a distance there is not"))
-              }
-              let length = f.length_from.at(symbol - 257) + buf.shift_right(bits).bit_and(1.shift_left(more_bits) - 1)
-              let back = f.dist_from.at(place) + buf.shift_right(bits + more_bits + far_bits).bit_and(1.shift_left(further) - 1)
-              buf = buf.shift_right(used)
-              have = have - used
-              if back > out.len() - member_start {
-                return Err(Damaged("a copy from before the start of the data"))
-              }
-              if out.len() - from + length > room {
-                return Err(TooLarge(r.limit))
-              }
-              // (A byte at a time: a copy may run into what it writes,
-              // which is how a run of one byte is written.)
-              var at = out.len() - back
-              let stop = at + length
-              while at < stop {
-                out = out.push(out.at(at))
-                at = at + 1
-              }
-            }
-          }
-        }
-      }
-    }
+  // Where in `out` the member began (before it, when it began in a piece
+  // before), and how far its CRC-32 has been worked out.
+  var s = Inflating { pos: pos, buf: buf, have: have, mark: r.bit, phase: r.phase, last: r.last, lit: r.lit, dist: r.dist, left: r.left, member_start: from - r.member, crc: r.crc, crc_at: from, going: true }
+  while s.going
+    invariant s.pos <= n && from <= out.len() && s.crc_at <= out.len() && s.member_start <= out.len()
+    invariant out.len() - from <= r.limit - r.total && from - r.total <= s.member_start
+  {
+    let (o, t) = step(r, data, out, s, from)?
+    out = o
+    s = t
   }
-  crc = crc_update(crcs, crc, out, crc_at, out.len())
+  let crc = crc_update(r.crcs, s.crc, out, s.crc_at, out.len())
   let size = out.len()
   let given = if from == 0 { out } else { out.subbytes(from, size) }
   let window = if size > 32768 { out.subbytes(size - 32768, size) } else { out }
   let next = Reader {
     limit: r.limit,
     raw: r.raw,
-    held: data.subbytes(mark / 8, n),
-    bit: mark % 8,
-    phase: phase,
-    last: last,
-    lit: lit,
-    dist: dist,
-    left: left,
+    held: data.subbytes(s.mark / 8, n),
+    bit: s.mark % 8,
+    phase: s.phase,
+    last: s.last,
+    lit: s.lit,
+    dist: s.dist,
+    left: s.left,
     window: window,
-    member: size - member_start,
-    total: r.total + size - from,
+    member: size - s.member_start,
+    total: r.total + (size - from),
     crc: crc,
-    crcs: crcs,
-    fixed: f,
+    crcs: r.crcs,
+    fixed: r.fixed,
   }
   Ok((next, given))
+}
+
+// Where a read is between its phases: in the data (`pos`, `buf`, `have`,
+// `mark`, as [`read`] says), of the block (its phase, whether it is the
+// member's last, its codes, of plain bytes how many are left), of the member
+// (where in `out` it began, its CRC-32 so far and up to where), and whether
+// the read goes on.
+struct Inflating {
+  pos: Int
+  buf: Int
+  have: Int
+  mark: Int
+  phase: Int
+  last: Bool
+  lit: Codes
+  dist: Codes
+  left: Int
+  member_start: Int
+  crc: Int
+  crc_at: Int
+  going: Bool
+} where 0 <= pos && pos <= 4294967296 && 0 <= have && have <= 56 && have <= pos * 8
+  && 0 <= mark && mark <= pos * 8 && 0 <= left && left <= 65535 && 0 <= crc_at
+
+// `s` with the read paused at `mark`, where the next piece goes on from.
+fn paused(s: Inflating, pos: Int, buf: Int, have: Int, mark: Int) -> Inflating
+  requires 0 <= pos && pos <= 4294967296 && 0 <= have && have <= 56 && have <= pos * 8 && 0 <= mark && mark <= pos * 8
+  ensures result.pos == pos && result.member_start == s.member_start && result.crc_at == s.crc_at
+  = in_block(s, pos, buf, have, mark, s.last, s.lit, s.dist, s.left, s.phase, false)
+
+// `s` going on in `phase`, the block's and the member's the same.
+fn going_on(s: Inflating, pos: Int, buf: Int, have: Int, mark: Int, phase: Int) -> Inflating
+  requires 0 <= pos && pos <= 4294967296 && 0 <= have && have <= 56 && have <= pos * 8 && 0 <= mark && mark <= pos * 8
+  ensures result.pos == pos && result.member_start == s.member_start && result.crc_at == s.crc_at
+  = in_block(s, pos, buf, have, mark, s.last, s.lit, s.dist, s.left, phase, true)
+
+// `s` with the bits and the block's changed, the member's the same.
+fn in_block(s: Inflating, pos: Int, buf: Int, have: Int, mark: Int, last: Bool, lit: Codes, dist: Codes, left: Int, phase: Int, going: Bool) -> Inflating
+  requires 0 <= pos && pos <= 4294967296 && 0 <= have && have <= 56 && have <= pos * 8 && 0 <= mark && mark <= pos * 8
+  requires 0 <= left && left <= 65535
+  ensures result.pos == pos && result.member_start == s.member_start && result.crc_at == s.crc_at
+  = Inflating { pos: pos, buf: buf, have: have, mark: mark, phase: phase, last: last, lit: lit, dist: dist, left: left, member_start: s.member_start, crc: s.crc, crc_at: s.crc_at, going: going }
+
+// `s` going on in `phase` at the byte `pos` with the member's changed.
+fn in_member(s: Inflating, pos: Int, phase: Int, member_start: Int, crc: Int, crc_at: Int) -> Inflating
+  requires s.pos <= pos && pos <= 4294967296 && 0 <= crc_at
+  ensures result.pos == pos && result.member_start == member_start && result.crc_at == crc_at
+  = Inflating { pos: pos, buf: s.buf, have: s.have, mark: s.mark, phase: phase, last: s.last, lit: s.lit, dist: s.dist, left: s.left, member_start: member_start, crc: crc, crc_at: crc_at, going: true }
+
+// One phase of a read: what `out` is after it, and where the read is.
+fn step(r: Reader, data: Bytes, out: Bytes, s: Inflating, from: Int) -> Result[(Bytes, Inflating), Error]
+  requires s.pos <= data.len() && 0 <= from && from <= out.len() && s.crc_at <= out.len() && s.member_start <= out.len()
+  requires out.len() - from <= r.limit - r.total && from - r.total <= s.member_start
+  ensures match result {
+    Ok((o, t)) => t.pos <= data.len() && from <= o.len() && t.crc_at <= o.len() && t.member_start <= o.len() && o.len() - from <= r.limit - r.total && from - r.total <= t.member_start,
+    Err(_) => true,
+  }
+{
+  let phase = s.phase
+  if r.raw && phase == between() {
+    if s.pos < data.len() {
+      return Err(Damaged("bytes after the end of the DEFLATE data"))
+    }
+    Ok((out, paused(s, s.pos, s.buf, s.have, s.pos * 8)))
+  } else if r.raw && phase == at_end() {
+    // (No checksum: what holds the data says what it is.)
+    Ok((out, going_on(s, s.pos, s.buf, s.have, s.mark, between())))
+  } else if phase == before_any() || phase == between() {
+    Ok((out, member_head(r, data, out, s)?))
+  } else if phase == at_end() {
+    Ok((out, member_end(r, data, out, s)?))
+  } else if phase == in_plain() {
+    plain(r, data, out, s, from)
+  } else if phase == at_block() {
+    Ok((out, block_head(r, data, s)?))
+  } else {
+    symbols(r, data, out, s, from)
+  }
+}
+
+// The header of a member, at a whole byte (`buf` and `have` are 0), or the
+// end of the data.
+fn member_head(r: Reader, data: Bytes, out: Bytes, s: Inflating) -> Result[Inflating, Error]
+  requires s.pos <= data.len() && s.crc_at <= out.len() && s.member_start <= out.len()
+  ensures match result {
+    Ok(t) => t.pos <= data.len() && t.crc_at <= out.len() && (t.member_start == s.member_start || t.member_start == out.len()),
+    Err(_) => true,
+  }
+{
+  let pos = s.pos
+  let n = data.len()
+  if pos >= n {
+    return Ok(paused(s, pos, s.buf, s.have, pos * 8))
+  }
+  if data.at(pos) != 31 || pos + 1 < n && data.at(pos + 1) != 139 {
+    return Err(if s.phase == before_any() { NotGzip } else { Damaged("what follows a member is not gzip") })
+  }
+  match header(data, pos, r.crcs) {
+    Ok(body) => Ok(in_member(s, body, at_block(), out.len(), 4294967295, out.len()))
+    Err(Truncated) => Ok(paused(s, pos, s.buf, s.have, pos * 8))
+    Err(why) => Err(why)
+  }
+}
+
+// The checksum and length at a member's end.
+fn member_end(r: Reader, data: Bytes, out: Bytes, s: Inflating) -> Result[Inflating, Error]
+  requires s.pos <= data.len() && s.crc_at <= out.len() && s.member_start <= out.len()
+  requires out.len() - r.limit <= s.member_start
+  ensures match result {
+    Ok(t) => t.pos <= data.len() && t.crc_at <= out.len() && (t.member_start == s.member_start || t.member_start == out.len()),
+    Err(_) => true,
+  }
+{
+  let pos = s.pos
+  if pos + 8 > data.len() {
+    return Ok(paused(s, pos, s.buf, s.have, pos * 8))
+  }
+  let crc = crc_update(r.crcs, s.crc, out, s.crc_at, out.len())
+  if le32(data, pos) != crc.bit_xor(4294967295) || le32(data, pos + 4) != (out.len() - s.member_start).bit_and(4294967295) {
+    return Err(Checksum)
+  }
+  Ok(in_member(s, pos + 8, between(), s.member_start, crc, out.len()))
+}
+
+// Bytes of a block of plain bytes, as many as there are of them here.
+fn plain(r: Reader, data: Bytes, out: Bytes, s: Inflating, from: Int) -> Result[(Bytes, Inflating), Error]
+  requires s.pos <= data.len() && 0 <= from && from <= out.len() && s.crc_at <= out.len() && s.member_start <= out.len()
+  requires out.len() - from <= r.limit - r.total && from - r.total <= s.member_start
+  ensures match result {
+    Ok((o, t)) => t.pos <= data.len() && from <= o.len() && t.crc_at <= o.len() && t.member_start <= o.len() && o.len() - from <= r.limit - r.total && from - r.total <= t.member_start,
+    Err(_) => true,
+  }
+{
+  var pos = s.pos
+  var o = out
+  let n = data.len()
+  let count = if n - pos < s.left { n - pos } else { s.left }
+  if o.len() - from + count > r.limit - r.total {
+    return Err(TooLarge(r.limit))
+  }
+  let stop = pos + count
+  while pos < stop
+    invariant s.pos <= pos && pos <= stop && stop <= n && from <= o.len() && s.crc_at <= o.len() && s.member_start <= o.len()
+    invariant o.len() - from + (stop - pos) <= r.limit - r.total && from - r.total <= s.member_start
+  {
+    o = o.push(data.at(pos))
+    pos = pos + 1
+  }
+  let left = s.left - count
+  if left > 0 {
+    Ok((o, in_block(s, pos, s.buf, s.have, pos * 8, s.last, s.lit, s.dist, left, s.phase, false)))
+  } else {
+    Ok((o, in_block(s, pos, s.buf, s.have, s.mark, s.last, s.lit, s.dist, left, if s.last { at_end() } else { at_block() }, true)))
+  }
+}
+
+// A block's first bits: whether it is the last, its kind, and the codes or
+// the count of bytes that follow.
+fn block_head(r: Reader, data: Bytes, s: Inflating) -> Result[Inflating, Error]
+  requires s.pos <= data.len()
+  ensures match result {
+    Ok(t) => t.pos <= data.len() && t.crc_at == s.crc_at && t.member_start == s.member_start,
+    Err(_) => true,
+  }
+{
+  let n = data.len()
+  var pos = s.pos
+  var buf = s.buf
+  var have = s.have
+  let mark = pos * 8 - have
+  while have <= 48 && pos < n {
+    buf = buf.bit_or(data.at(pos).shift_left(have))
+    pos = pos + 1
+    have = have + 8
+  }
+  if have < 3 {
+    return Ok(paused(s, pos, buf, have, mark))
+  }
+  let last = buf.bit_and(1) == 1
+  let kind = buf.shift_right(1).bit_and(3)
+  buf = buf.shift_right(3)
+  have = have - 3
+  if kind == 3 {
+    return Err(Damaged("a block of a kind there is not"))
+  }
+  if kind == 0 {
+    // Bytes as they are, from the next whole byte: their count in two
+    // bytes, and the same with every bit turned.
+    pos = pos - have / 8
+    if pos + 4 > n {
+      return Ok(in_block(s, pos, 0, 0, mark, last, s.lit, s.dist, s.left, s.phase, false))
+    }
+    let count = data.at(pos) + data.at(pos + 1) * 256
+    if count + data.at(pos + 2) + data.at(pos + 3) * 256 != 65535 {
+      return Err(Damaged("the two counts of a block of plain bytes do not agree"))
+    }
+    return Ok(in_block(s, pos + 4, 0, 0, mark, last, s.lit, s.dist, count, in_plain(), true))
+  }
+  if kind == 1 {
+    return Ok(in_block(s, pos, buf, have, mark, last, r.fixed.lit, r.fixed.dist, s.left, in_codes(), true))
+  }
+  match block_codes(data, pos, buf, have) {
+    Ok(own) => Ok(in_block(s, own.pos, own.buf, own.have, mark, last, own.lit, own.dist, s.left, in_codes(), true))
+    Err(Truncated) => Ok(in_block(s, pos, buf, have, mark, last, s.lit, s.dist, s.left, s.phase, false))
+    Err(why) => Err(why)
+  }
+}
+
+// The symbols of a block, to its end or to the end of the data: one loop,
+// without a call for each symbol.
+fn symbols(r: Reader, data: Bytes, out: Bytes, s: Inflating, from: Int) -> Result[(Bytes, Inflating), Error]
+  requires s.pos <= data.len() && 0 <= from && from <= out.len() && s.crc_at <= out.len() && s.member_start <= out.len()
+  requires out.len() - from <= r.limit - r.total && from - r.total <= s.member_start
+  ensures match result {
+    Ok((o, t)) => t.pos <= data.len() && from <= o.len() && t.crc_at <= o.len() && t.member_start <= o.len() && o.len() - from <= r.limit - r.total && from - r.total <= t.member_start,
+    Err(_) => true,
+  }
+{
+  let f = r.fixed
+  let n = data.len()
+  let room = r.limit - r.total
+  let member_start = s.member_start
+  let last = s.last
+  var o = out
+  var pos = s.pos
+  var buf = s.buf
+  var have = s.have
+  var mark = s.mark
+  let lit_table = s.lit.table
+  let lit_mask = 1.shift_left(s.lit.bits) - 1
+  let dist_table = s.dist.table
+  let dist_mask = 1.shift_left(s.dist.bits) - 1
+  while true
+    invariant pos <= n && 0 <= have && have <= 56 && have <= pos * 8 && 0 <= mark && mark <= pos * 8
+    invariant from <= o.len() && s.crc_at <= o.len() && member_start <= o.len() && o.len() - from <= room
+  {
+    mark = pos * 8 - have
+    while have <= 48 && pos < n {
+      buf = buf.bit_or(data.at(pos).shift_left(have))
+      pos = pos + 1
+      have = have + 8
+    }
+    let found = lit_table.at(buf.bit_and(lit_mask))
+    let bits = found.bit_and(15)
+    // (Fewer than 15 bits are left only at the end of the data.)
+    if bits > have || bits == 0 && have < 15 {
+      return Ok((o, paused(s, pos, buf, have, mark)))
+    }
+    if bits == 0 {
+      return Err(Damaged("bits that are no code of their block"))
+    }
+    let symbol = found.shift_right(4)
+    if symbol < 256 {
+      if o.len() - from >= room {
+        return Err(TooLarge(r.limit))
+      }
+      o = o.push(symbol)
+      buf = buf.shift_right(bits)
+      have = have - bits
+    } else if symbol == 256 {
+      buf = buf.shift_right(bits)
+      have = have - bits
+      if last {
+        // The checksum is at the next whole byte.
+        return Ok((o, going_on(s, pos - have / 8, 0, 0, mark, at_end())))
+      }
+      return Ok((o, going_on(s, pos, buf, have, mark, at_block())))
+    } else {
+      // A copy of `length` bytes from `back` bytes before the end. Its
+      // bits are all looked at before any is taken.
+      if symbol > 285 {
+        return Err(Damaged("a length there is not"))
+      }
+      let more_bits = f.length_bits.at(symbol - 257)
+      let far = dist_table.at(buf.shift_right(bits + more_bits).bit_and(dist_mask))
+      let far_bits = far.bit_and(15)
+      let place = far.shift_right(4)
+      let further = if far_bits == 0 || place > 29 { 0 } else { f.dist_bits.at(place) }
+      let used = bits + more_bits + far_bits + further
+      if used > have || far_bits == 0 && have - bits - more_bits < 15 {
+        return Ok((o, paused(s, pos, buf, have, mark)))
+      }
+      if far_bits == 0 {
+        return Err(Damaged("bits that are no code of their block"))
+      }
+      if place > 29 {
+        return Err(Damaged("a distance there is not"))
+      }
+      let length = f.length_from.at(symbol - 257) + buf.shift_right(bits).bit_and(1.shift_left(more_bits) - 1)
+      let back = f.dist_from.at(place) + buf.shift_right(bits + more_bits + far_bits).bit_and(1.shift_left(further) - 1)
+      buf = buf.shift_right(used)
+      have = have - used
+      if back > o.len() - member_start {
+        return Err(Damaged("a copy from before the start of the data"))
+      }
+      if o.len() - from + length > room {
+        return Err(TooLarge(r.limit))
+      }
+      // (A byte at a time: a copy may run into what it writes, which is
+      // how a run of one byte is written.)
+      var at = o.len() - back
+      let stop = at + length
+      while at < stop
+        invariant at <= stop && from <= o.len() && s.crc_at <= o.len() && member_start <= o.len()
+        invariant o.len() - from + (stop - at) <= room
+      {
+        o = o.push(o.at(at))
+        at = at + 1
+      }
+    }
+  }
+  Ok((o, s))
 }
 
 // ----------------------------------------------------------------- writing

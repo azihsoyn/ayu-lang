@@ -115,6 +115,9 @@ at that size, taken in a browser (a `file:` page may be refused: serve the repos
 example with `python3 -m http.server`, and open `site/landing/card.html` there). After
 changing the page, take the screenshot again and commit both.
 
+Last, `ayu-site-gen sitemap book` writes `sitemap.xml`, every page of the built site but
+mdBook's `print.html`, `toc.html` and `404.html`, and a `robots.txt` that names it.
+
 ## Articles
 
 An article is a Markdown file in `blog/`, and its file name is its address:

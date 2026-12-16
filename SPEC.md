@@ -1239,6 +1239,8 @@ fn total[T: Score](xs: List[T]) -> Int = xs.fold(0, fn(n: Int, x: T) -> Int { n 
   derives ...`) writes the impls from the fields:
   - `Json`, both traits of `std/json`, and `ToJson` and `FromJson`, each of them: see
     §13.6. `Xml`, `ToXml` and `FromXml` are `std/xml`'s in the same way.
+  - `Route`, `std/url`'s, for an enum each of whose constructors is a page of a site at
+    the path its `@route` gives: see §10.4, "Routes".
   - `Eq`: equal when the variants are the same and every field is equal.
   - `Ord`: by the variants' order, then field by field, lexicographically.
   - `Hash` (for a `Map`'s keys, above): which variant, then every field, in order.
@@ -1387,7 +1389,8 @@ enum Status derives Json {
 - An argument of the attributes implemented so far is a lowercase word (`strict`,
   `unused_variable`) or a word with a value (`name: "created_at"`). A value is a literal:
   a string, an integer, a float, `true` or `false`. Arguments are separated by commas, and
-  there is at least one. The planned attributes below need more: a string alone
+  there is at least one. `@route` takes a string alone, its path
+  (`@route("/todos/:id")`). The planned attributes below need more: a string alone
   (`@export("add")`) and a type name (`@plugin(api.SearchEngine)`), so the grammar of
   arguments will grow with them.
 - The attributes are a fixed set, each with the places it may stand and the arguments it
@@ -1401,6 +1404,7 @@ enum Status derives Json {
   | `@json(...)` | implemented | a type that derives `Json`, its fields and constructors | how it is read and written (§13.6) |
   | `@xml(...)` | implemented | a type that derives `Xml`, and its fields and constructors | how it is read and written as XML (`std/xml`, §13.6): on the type `name`, `space` and `strict`, on a field `attr`, `text`, `name` and `space`, on a constructor `name` and `space` |
   | `@arg(...)` | implemented | a field of a type that derives `Args` | how it is read from the command line (§13.6) |
+  | `@route("/path/:field")` | implemented | a constructor of an enum that derives `Route` | the path of that page (§10.4, "Routes") |
   | `@experimental(feature, ...)` | implemented | the top of a file, before its imports | turns on, for that file alone, experimental features that are syntax (§13.9) |
   | `@export("name")` | *(planned)* | a function | export it from the Wasm module under that name (§10.1) |
   | `@export_c("name")` | *(stage 2)* | a function | make it callable from C or Rust (§10.2) |
@@ -4566,40 +4570,66 @@ pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
   import "std/html"
   import "std/url"
 
-  enum Place derives Eq, Show { Orders, Order(Int), Missing }
-
-  enum Msg derives Eq, Show { Opened(Place), Back }
-
-  fn place(u: url.Url) -> Place = match u.path().split("/") {
-    ["", "orders"] => Orders
-    ["", "orders", id] => match id.to_int() {
-      Some(n) => Order(n)
-      None => Missing
-    }
-    _ => Missing
+  enum Place derives Eq, Show, Route {
+    @route("/orders")
+    Orders
+    @route("/orders/:id")
+    Order(id: Int)
   }
 
-  fn update(p: Place, msg: Msg) -> (Place, Array[html.Cmd[Msg]]) = match msg {
+  enum Msg derives Eq, Show { Opened(Option[Place]), Back }
+
+  fn update(p: Option[Place], msg: Msg) -> (Option[Place], Array[html.Cmd[Msg]]) = match msg {
     Opened(at) => (at, [])
-    Back => (p, [html.go("/orders")])
+    Back => (p, [html.go(Orders.href())])
   }
 
-  fn view(p: Place) -> html.Html[Msg] = match p {
-    Orders => html.link("/orders/7", [html.text("Order 7")])
-    Order(n) => html.button([html.on_click(Back)], [html.text("Order ${n}: back")])
-    Missing => html.text("Nothing here")
+  fn view(p: Option[Place]) -> html.Html[Msg] = match p {
+    Some(Orders) => html.link(Order(id: 7).href(), [html.text("Order 7")])
+    Some(Order(id)) => html.button([html.on_click(Back)], [html.text("Order ${id}: back")])
+    None => html.text("Nothing here")
   }
 
-  pub fn main() -> html.App[Place, Msg] with Dom =
-    html.program((Orders, []), update, view).url(fn(u: url.Url) -> Msg { Opened(place(u)) })
+  pub fn main() -> html.App[Option[Place], Msg] with Dom =
+    html.program((Some(Orders), []), update, view).url(fn(u: url.Url) -> Msg { Opened(Place.parse(u)) })
 
   test "back goes to the list" {
-    assert_eq(update(Order(7), Back), (Order(7), [html.go("/orders")]))
+    assert_eq(update(Some(Order(id: 7)), Back), (Some(Order(id: 7)), [html.go("/orders")]))
   }
   ```
 
   Elm's `Browser.application` is the model, but for links: Elm takes over every `<a>`
   and asks the app what to do with it, where here only `link` is taken over.
+- **Routes.** The places of a site are a type: an enum that `derives Route` (`std/url`),
+  each constructor a page at the path its `@route` gives. `Place.parse(u)` is the page at
+  an address, `None` where there is none, and `p.href()` is a page's address. Both are
+  made from the one declaration, so a link and the page it opens cannot disagree, and
+  `match` on the page says which one `view` does not draw.
+  - A path is fixed segments and parameters, `@route("/users/:name/todos/:id")`. A
+    parameter is read into the constructor's field of its name, an `Int` or a `String`; an
+    `Int` is written one way (no `+`, no leading `0`), so an address is one page. A field
+    that is not in the path is read from the query: an `Int`, a `Bool` or a `String`, and
+    an `Option` of one may be missing (`/search?q=milk&page=2`). An address whose value is
+    not of its field's type is no page.
+  - Each value is decoded once, after the path is split at its `/`, so `%2F` is part of a
+    value and never a separator; a segment that is empty, `.` or `..` is no page. One `/` at
+    the end is passed over. `href` writes each value as `url.encode` does, so it starts
+    with one `/` and stays on the site.
+  - Which page is tried first does not depend on the order written: at the first segment
+    where one route has a fixed segment and another a parameter, the fixed one comes first
+    (`/todos/new` before `/todos/:id`). Two routes that can be at one address with nothing
+    to choose between them (`/todos/:id` with an `Int` and `/todos/:slug` with a `String`
+    both read `/todos/0`) are an error where the enum is declared.
+  - `parse` compares segments one by one, with no regular expression and no table built
+    when the program runs.
+  - *(later)* A field whose type derives `Route` takes the rest of the path, so that tables
+    nest; and a server that serves the page at each of its addresses from the same enum.
+
+  React Router, SvelteKit and Hono write a route as a path with `:id` (or `[id]`) and
+  hand its parameters over as strings, and their links are strings written apart from the
+  routes (React Router and SvelteKit added typed helpers for links later). Rust's yew writes the table as an enum with
+  `#[at("/todos/:id")]`, as here; Elm and Swift's swift-url-routing combine parsers. Here
+  the table is a type the compiler checks for pages that overlap.
 - **An app and the page's JavaScript.** Some of a page is not the app's: an editor, a
   worker, a library. The app's method `.js(from_js)` makes it work with it, in both directions, each in a type of the program's own, which
   `derives Json` (§13.6):

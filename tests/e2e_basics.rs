@@ -610,7 +610,7 @@ fn attributes_are_checked_where_they_stand() {
     for (src, want) in [
         (
             "@deny(x)\nfn f() {}",
-            "1:1: unknown attribute '@deny'; the attributes are @allow, @arg, @health, @json and @xml",
+            "1:1: unknown attribute '@deny'; the attributes are @allow, @arg, @health, @json, @route and @xml",
         ),
         (
             "@xml(strict)\nfn f() {}",

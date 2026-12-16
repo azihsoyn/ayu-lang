@@ -288,6 +288,163 @@ fn after_authority(piece: String, first: Bool) -> Bool = if first {
 
 fn without_last_slash(text: String) -> String = if text.ends_with("/") { text.substring(0, text.len() - 1) } else { text }
 
+// ---------------------------------------------------------------- routes
+
+/// A type whose values are the pages of a site, each at an address of its
+/// own: `derives Route` writes it from the `@route("/todos/:id")` on each
+/// constructor (SPEC §10.4, "Routes"). The two directions are made from one
+/// declaration, so a link and the page it opens cannot disagree:
+/// `Page.parse(u)` is `Some(p)` for the address `p.href()` of every page `p`.
+///
+/// ```ayu run
+/// import "std/url"
+///
+/// enum Page derives Eq, Show, Route {
+///   @route("/")
+///   Home
+///   @route("/todos/new")
+///   New
+///   @route("/todos/:id")
+///   Todo(id: Int)
+///   @route("/users/:name/todos")
+///   UserTodos(name: String)
+///   @route("/search")
+///   Search(q: String, page: Option[Int])
+/// }
+///
+/// fn at(path: String) -> String = match url.parse("https://example.com${path}") {
+///   Ok(u) => match Page.parse(u) {
+///     Some(p) => "${p}"
+///     None => "no page"
+///   }
+///   Err(_) => "not a URL"
+/// }
+///
+/// pub fn main() with Stdio {
+///   print(Todo(id: 3).href())
+///   print(UserTodos(name: "Ada Lovelace").href())
+///   print(Search(q: "milk & eggs", page: Some(2)).href())
+///   print(at("/"))
+///   print(at("/todos/new"))
+///   print(at("/todos/42/"))
+///   print(at("/todos/forty-two"))
+///   print(at("/users/a%2Fb/todos"))
+///   print(at("/search?q=milk"))
+///   print(at("/search"))
+/// }
+/// ```
+///
+/// ```output
+/// /todos/3
+/// /users/Ada%20Lovelace/todos
+/// /search?q=milk%20%26%20eggs&page=2
+/// Home
+/// New
+/// Todo(42)
+/// no page
+/// UserTodos("a/b")
+/// Search("milk", None)
+/// no page
+/// ```
+pub trait Route {
+  /// The page at `u` (its path, and its query), or `None` if no page is
+  /// there.
+  fn parse(u: Url) -> Option[Self]
+
+  /// The page's address: its path, then its query if it has one
+  /// (`/search?q=milk`), each value written as `%XX` where it is not a
+  /// letter, a digit or one of `-._~`.
+  fn href(self) -> String
+}
+
+/// The segments of `u`'s path, each with its `%XX` read: `[]` for `/` (or
+/// no path), `["todos", "3"]` for `/todos/3` or `/todos/3/`. `None` if a
+/// segment is empty (`//`), `.` or `..`, or is not `%XX` and UTF-8, as no
+/// page is there. (For `derives Route`.)
+pub fn route_segments(u: Url) -> Option[Array[String]] {
+  let parts = u.path.split("/")
+  // The `/` it starts with, and one it ends with.
+  let from = if parts.len() > 0 && parts.at(0) == "" { 1 } else { 0 }
+  let to = if parts.len() > from && parts.at(parts.len() - 1) == "" { parts.len() - 1 } else { parts.len() }
+  var out: Array[String] = []
+  var i = from
+  while i < to {
+    let s = decode(parts.at(i), false)?
+    i = i + 1
+    if s == "" || s == "." || s == ".." {
+      return None
+    }
+    out = out.push(s)
+  }
+  Some(out)
+}
+
+/// The `Int` a segment or a query value writes, in the one way `href`
+/// writes it: digits with no leading `0` (but `0` itself), after a `-` for
+/// one below zero. `None` for any other text, and for one too large. (For
+/// `derives Route`.)
+pub fn route_int(text: String) -> Option[Int] {
+  let b = text.to_bytes()
+  let n = b.len()
+  let minus = n > 0 && b.at(0) == 45
+  let from = if minus { 1 } else { 0 }
+  // Nothing after the sign, a leading zero, `-0`, or more digits than an
+  // Int holds.
+  if n == from || (b.at(from) == 48 && (n > from + 1 || minus)) || n - from > 19 {
+    return None
+  }
+  // Kept at zero or below, as the smallest Int has no twin above zero.
+  var value = 0
+  var i = from
+  while i < n {
+    let c = b.at(i)
+    if !digit(c) {
+      return None
+    }
+    let d = c - 48
+    if value < (-9223372036854775807 - 1 + d) / 10 {
+      return None
+    }
+    value = value * 10 - d
+    i = i + 1
+  }
+  if minus {
+    Some(value)
+  } else if value == -9223372036854775807 - 1 {
+    None
+  } else {
+    Some(-value)
+  }
+}
+
+/// The `Bool` a query value writes: `true` or `false`. (For `derives
+/// Route`.)
+pub fn route_bool(text: String) -> Option[Bool] = if text == "true" { Some(true) } else if text == "false" { Some(false) } else { None }
+
+/// The `Int` of the query's `name`: `Some(None)` if it is not there, and
+/// `None` if what is there is not an `Int` (`route_int`). (For `derives
+/// Route`.)
+pub fn route_value_int(u: Url, name: String) -> Option[Option[Int]] = match u.query_value(name) {
+  Some(text) => match route_int(text) {
+    Some(i) => Some(Some(i))
+    None => None
+  }
+  None => Some(None)
+}
+
+/// The `Bool` of the query's `name`: `Some(None)` if it is not there, and
+/// `None` if what is there is not `true` or `false`. (For `derives Route`.)
+pub fn route_value_bool(u: Url, name: String) -> Option[Option[Bool]] = match u.query_value(name) {
+  Some(text) => match route_bool(text) {
+    Some(b) => Some(Some(b))
+    None => None
+  }
+  None => Some(None)
+}
+
+/// `href` with `name=value` after its query. (For `derives Route`.)
+pub fn route_query(href: String, name: String, value: String) -> String = href + (if href.contains("?") { "&" } else { "?" }) + encode(name) + "=" + encode(value)
+
 // --------------------------------------------------------------- %XX
 
 /// `text` with every byte that is not a letter, a digit or one of `-._~`

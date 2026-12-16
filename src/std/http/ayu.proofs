@@ -1,7 +1,7 @@
 # The checks of std/http that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "3e3fb41178329000"
+hash = "fc869c2faff71706"
 prelude = [
   "Array.eq",
   "Bytes.eq",
@@ -159,6 +159,8 @@ proved = [
   { fn = "std/http:encoded", kind = "overflow", nth = 1, check = "+" },
   { fn = "std/http:encoded", kind = "overflow", nth = 2, check = "+" },
   { fn = "std/http:forwarded_for", kind = "overflow", nth = 0, check = "+" },
+  { fn = "std/http:from_root", kind = "overflow", nth = 0, check = "+" },
+  { fn = "std/http:from_root", kind = "overflow", nth = 1, check = "+" },
   { fn = "std/http:has_control", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/http:hex", kind = "overflow", nth = 0, check = "-" },
   { fn = "std/http:hex", kind = "overflow", nth = 1, check = "-" },

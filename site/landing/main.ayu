@@ -3,7 +3,6 @@
 // it to site/landing/out), with style.css and the logos under landing/. The page is static: markup
 // (SPEC §10.4) drawn once with `html.render`, no Wasm and no script.
 // `ayu check --verify main.ayu` proves that every bar is between 0 and 100%.
-@experimental(markup)
 import "std/html"
 
 fn repo() -> String = "https://github.com/azihsoyn/ayu-lang"

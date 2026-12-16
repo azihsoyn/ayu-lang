@@ -53,7 +53,6 @@ pub fn load_versioned(
         },
         module_versions: HashMap::new(),
         module_features: Vec::new(),
-        features: features.clone(),
         text: false,
         done: HashSet::new(),
         stack: Vec::new(),
@@ -130,8 +129,6 @@ pub fn load_text_into(src: &str, files: &mut Vec<PathBuf>) -> Result<Program, Co
         versions: Versions::default(),
         module_versions: HashMap::new(),
         module_features: Vec::new(),
-        // A program given as text has no ayu.toml to turn features on.
-        features: experimental::Enabled::default(),
         text: true,
         done: HashSet::new(),
         stack: Vec::new(),
@@ -219,8 +216,6 @@ struct Loader<'a> {
     /// The experimental features each module turns on, by its path, which
     /// the project must turn on too (SPEC §13.9).
     module_features: Vec<(String, experimental::Enabled)>,
-    /// The experimental features the project turns on.
-    features: experimental::Enabled,
     /// The program was given as text: only standard packages can be imported.
     text: bool,
     /// Packages already loaded, by import path.
@@ -246,27 +241,10 @@ impl Loader<'_> {
         }
         self.stack.push(path.to_string());
         let mut items = Vec::new();
-        // What this package's own manifest turns on: the project's for its
-        // packages, a module's for its; the standard packages use none.
-        let features = if path.starts_with("std/") {
-            experimental::Enabled::default()
-        } else if module.is_empty() {
-            self.features.clone()
-        } else {
-            self.module_features
-                .iter()
-                .find(|(m, _)| m == module)
-                .map(|(_, f)| f.clone())
-                .unwrap_or_default()
-        };
         for (source, text) in sources {
             let file = self.files.len() as u32;
             self.files.push(source.clone());
             let tokens = lexer::lex_file(text, file)?;
-            let markup = tokens
-                .iter()
-                .find(|t| matches!(t.tok, lexer::Tok::MarkupOpen(_)))
-                .map(|t| t.span);
             let program = parser::parse_versioned(tokens, text, module, lang)?;
             if !module.is_empty()
                 && let Some((_, at)) = program.experimental.first()
@@ -276,23 +254,14 @@ impl Loader<'_> {
                     "a module turns on experimental features in its ayu.toml, which the project that builds it names too; `@experimental(...)` is for a project's own files".to_string(),
                 ));
             }
-            let in_file = experimental::in_a_file(&program.experimental)?;
-            if let Some(at) = markup
-                && !features.has(experimental::MARKUP)
-                && !in_file.has(experimental::MARKUP)
-            {
-                return Err(CompileError::new(
-                    at,
-                    experimental::not_turned_on(experimental::MARKUP),
-                ));
-            }
+            experimental::in_a_file(&program.experimental)?;
             for import in &program.imports {
                 self.import(&import.path, module, import.span)?;
             }
             items.extend(program.items);
         }
         if path.is_empty() {
-            if features.has(experimental::UPDATES) {
+            if crate::updates::deriving_pages() {
                 crate::updates::add(&mut items);
             }
             add_app_dispatch(&mut items);

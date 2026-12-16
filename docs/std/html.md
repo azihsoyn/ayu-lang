@@ -103,7 +103,7 @@ pub struct App[S, M] {
   // How the state is written out and read back across a reload, for an app
   // that keeps it (`keep_on_reload`).
   keeper: Option[Keeper[S]]
-  // (An experiment.) The page as parts the compiler derived, when it did.
+  // The page as parts the compiler derived, when it did.
   derived: Option[Derived[S, M]]
 }
 ```
@@ -321,7 +321,7 @@ pub struct Delta[T] {
 }
 ```
 
-(An experiment.) What changed in a list between two states, as the
+What changed in a list between two states, as the
 elements that left and those that came (a multiset: their order is not
 kept), so that what `view` works out from the list follows it without
 going through the list again. `whole`: too much changed, work it all out.
@@ -340,7 +340,7 @@ pub struct Sorted[T] {
 }
 ```
 
-(An experiment.) A sorted list kept as runs of at most 128 elements, so
+A sorted list kept as runs of at most 128 elements, so
 that a change copies one run and the list of runs, not every element
 (which the last environment still holds).
 
@@ -594,7 +594,7 @@ fn html.dispatch_derived[S, M](app: html.App[S, M], handler: Int) -> html.App[S,
 
 Needs `Dom`.
 
-(An experiment.) `dispatch` for a derived page (see `program_derived`),
+`dispatch` for a derived page (see `program_derived`),
 whose events come as -6: no handler is looked for in `app.page`, which is
 not drawn.
 
@@ -606,7 +606,7 @@ fn html.dispatch_lean[S, M](app: html.App[S, M], handler: Int) -> html.App[S, M]
 
 Needs `Dom`.
 
-(An experiment.) `dispatch_derived` for an app that gives no commands,
+`dispatch_derived` for an app that gives no commands,
 listens to nothing, hears nothing from JavaScript and keeps no state over
 a reload (the compiler sees that it does not): only its page's events
 come, and a message only changes the page.
@@ -874,7 +874,7 @@ fn html.key[M](key: String, msg: M) -> html.Pressed[M]
 fn html.pressed[M](p: html.Pressed[M], key: String) -> Option[M]
 ```
 
-(An experiment.) `p`'s message, if `key` is its key.
+`p`'s message, if `key` is its key.
 
 ### on_keydown
 
@@ -1269,7 +1269,7 @@ fn html.program_derived[S, M](init: (S, Array[html.Cmd[M]]), update: fn(S, M) ->
 
 Needs `Dom`.
 
-(An experiment.) `program` for an app whose page `derive` makes (what
+`program` for an app whose page `derive` makes (what
 `updates` makes of `html.program(init, update, view)`): the page is drawn
 once, by `derive`, and `view` is not called, so it need not be in the
 module.
@@ -1282,7 +1282,7 @@ fn html.program_derived_lean[S, M](init: (S, Array[html.Cmd[M]]), update: fn(S, 
 
 Needs `Dom`.
 
-(An experiment.) `program_derived` for an app that gives no commands
+`program_derived` for an app that gives no commands
 (see `dispatch_lean`).
 
 ### App.derived
@@ -1293,7 +1293,7 @@ fn html.App.derived[S, M](self: html.App[S, M], root: html.Part[S, M], changes: 
 
 Needs `Dom`.
 
-(An experiment.) The app, updating the page from what each message
+The app, updating the page from what each message
 changes (`ayu.toml`'s experimental `updates` adds it).
 
 ### App.derived_inc

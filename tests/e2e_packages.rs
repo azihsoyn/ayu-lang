@@ -626,6 +626,9 @@ fn web_apps_draw_pages_and_handle_events() {
         "examples/todo",
         "--target",
         "web",
+        // (Driven without a DOM: the page as `view` draws it, SPEC §10.4.
+        // tests/derived_updates.rs drives the compiled page on a stand-in DOM.)
+        "--vdom",
         "-o",
         out.to_str().unwrap(),
     ]);
@@ -868,6 +871,8 @@ test "it runs, then hears back" with Dom {
         js_app.to_str().unwrap(),
         "--target",
         "web",
+        // (Driven without a DOM: the page as `view` draws it, SPEC §10.4.)
+        "--vdom",
         "-o",
         js_out.to_str().unwrap(),
     ]);

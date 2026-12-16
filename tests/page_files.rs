@@ -52,7 +52,7 @@ fn files_come_in_and_go_out_as_they_are() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
         dir.join("ayu.toml"),
-        "[package]\nname = \"files\"\nversion = \"0.1.0\"\nayu = \"0.1\"\n\n[experimental]\nfeatures = [\"markup\"]\n",
+        "[package]\nname = \"files\"\nversion = \"0.1.0\"\nayu = \"0.1\"\n",
     )
     .unwrap();
     let app = dir.join("files.ayu");

@@ -261,6 +261,7 @@ fn real_main() -> Result<()> {
             let mut exe = false;
             let mut runner = None;
             let mut debug = None;
+            let mut updates = true;
             for f in flags {
                 if let Some(path) = f.strip_prefix("--runner=") {
                     runner = Some(PathBuf::from(path));
@@ -274,11 +275,15 @@ fn real_main() -> Result<()> {
                     "--target=web" => web = true,
                     "--target=wasi" => web = false,
                     "--verify" => verify = true,
+                    "--vdom" => updates = false,
                     _ => bail!("unknown flag {f}\n{USAGE}"),
                 }
             }
             if web && exe {
                 bail!("--exe and --target web do not go together\n{USAGE}");
+            }
+            if !updates && !web {
+                bail!("--vdom goes with --target web\n{USAGE}");
             }
             if runner.is_some() && !exe {
                 bail!("--runner goes with --exe\n{USAGE}");
@@ -333,8 +338,10 @@ fn real_main() -> Result<()> {
                     ..options
                 });
             }
-            // A page built for debugging also says what each message cost
-            // its derived lets (the experimental feature `updates`).
+            // A page's updates are worked out from `update` and `view`
+            // (SPEC §10.4), unless `--vdom`; one built for debugging
+            // also says what each message cost its derived lets.
+            ayu::updates::derive_pages(web && updates);
             ayu::updates::count_costs(web && debug == Some(true));
             let mut built = compile_file_each(input, &builds, verify)?.into_iter();
             let wasm = built.next().expect("the first build");
@@ -352,7 +359,7 @@ fn real_main() -> Result<()> {
                 ayu::web::write(&output, &name, &wasm, ayu::updates::last_lean())
                     .with_context(|| format!("writing {}", output.display()))?;
                 // What the compiler worked out of the page's updates
-                // (the experimental feature `updates`), for tests and agents.
+                // (SPEC §10.4), for tests and agents.
                 if let Some(report) = ayu::updates::last_report() {
                     std::fs::write(output.join("updates.json"), report)
                         .with_context(|| format!("writing {}/updates.json", output.display()))?;

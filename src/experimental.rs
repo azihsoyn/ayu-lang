@@ -54,12 +54,12 @@ pub struct Feature {
 /// under a version that leaves them out (`thread.id` under 1.45, §12.7).
 pub const OTEL_DEVELOPMENT: &str = "otel-development";
 
-/// `markup`: elements written in Ayu code, `<p>${x}</p>`, read into calls of
-/// `std/html` (SPEC §10.4).
+/// `markup`, stable: elements written in Ayu code, `<p>${x}</p>`, read into
+/// calls of `std/html` (SPEC §10.4).
 pub const MARKUP: &str = "markup";
 
-/// `updates` (an experiment): an app's page updated from what each message
-/// changes, worked out by the compiler from `update` and `view`.
+/// `updates`, stable: an app's page updated from what each message changes,
+/// worked out by the compiler from `update` and `view` (SPEC §10.4).
 pub const UPDATES: &str = "updates";
 
 /// Every experimental feature, the ended ones included, oldest first.
@@ -77,30 +77,22 @@ pub const FEATURES: &[Feature] = &[
         covers: "syntax: markup in Ayu code, `<p>${x}</p>` with `$if`, `$for` and `$match`, \
                  read into calls of std/html (SPEC §10.4)",
         since: "0.1.0",
-        state: State::Experimental,
+        state: State::Stable { since: "0.1.0" },
         in_a_file: true,
     },
     Feature {
         name: UPDATES,
         covers: "an app's page updated from what each message changes, as the compiler \
-                 works it out from `update` and `view` (an experiment, SPEC §10.4)",
+                 works it out from `update` and `view` (SPEC §10.4)",
         since: "0.1.0",
-        state: State::Experimental,
+        state: State::Stable { since: "0.1.0" },
         in_a_file: false,
     },
 ];
 
-/// The error for using `feature` where it is not turned on, at the first
-/// place it is used.
-pub fn not_turned_on(feature: &str) -> String {
-    format!(
-        "'{feature}' is experimental; add it to [experimental] features in ayu.toml, or write `@experimental({feature})` at the top of this file"
-    )
-}
-
 /// The features a file turns on for itself with `@experimental(...)`,
-/// checked: each is one the compiler knows, still experimental, and one a
-/// file may turn on.
+/// checked: each is one the compiler knows, not removed, and one a file may
+/// turn on. One that became stable is warned about, once per process.
 pub fn in_a_file(
     names: &[(String, crate::error::Span)],
 ) -> Result<Enabled, crate::error::CompileError> {
@@ -115,11 +107,9 @@ pub fn in_a_file(
                 ));
             }
             Some(f) => match f.state {
-                State::Stable { since } => {
-                    return err(format!(
-                        "'{name}' is stable since {since}; take out `@experimental({name})`"
-                    ));
-                }
+                State::Stable { since } => warn_once(format!(
+                    "'{name}' is stable since {since}; take out `@experimental({name})`"
+                )),
                 State::Removed { since, why } => {
                     return err(format!(
                         "the experimental feature '{name}' was removed in {since}: {why}"
@@ -139,6 +129,16 @@ pub fn in_a_file(
         }
     }
     Ok(Enabled(on))
+}
+
+/// Prints `warning` unless this process printed it before.
+fn warn_once(warning: String) {
+    static WARNED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    let mut warned = WARNED.lock().unwrap_or_else(|e| e.into_inner());
+    if !warned.contains(&warning) {
+        eprintln!("warning: {warning}");
+        warned.push(warning);
+    }
 }
 
 /// The feature named `name`, if the compiler knows it.
@@ -341,7 +341,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(
             e,
-            "ayu.toml: 'plugin-slots' is not an experimental feature; the compiler knows otel-development, markup, updates"
+            "ayu.toml: 'plugin-slots' is not an experimental feature; the compiler knows otel-development"
         );
         let e = turned_on("[experimental]\nfeatures = \"x\"\n", "ayu.toml").unwrap_err();
         assert!(e.contains("is a list of names"), "{e}");

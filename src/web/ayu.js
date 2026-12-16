@@ -513,7 +513,7 @@ export function hostImports(print = console.log, view = null, eprint = console.e
     }
     return readString(host.memory, ptr);
   };
-  // (An experiment.) The shapes of list elements, by where their text is.
+  // The shapes of list elements, by where their text is.
   const shapes = new Map();
   // The page being described: a stack of open elements.
   let stack = [{ children: [] }];
@@ -528,20 +528,20 @@ export function hostImports(print = console.log, view = null, eprint = console.e
       open: (tag) => {
         const t = str(tag);
         const parent = top();
-        // (An experiment.) An element of a list that has a shape: the shape,
+        // An element of a list that has a shape: the shape,
         // copied, and its values (see `rowOf`).
         if (t === "ayu:row" || t === "ayu:rows") {
           stack.push({ tag: t, row: true, tpl: null, values: "" });
           return;
         }
-        // (An experiment.) A text operation in one attribute (`text_op`).
+        // A text operation in one attribute (`text_op`).
         if (t === "ayu:t") {
           const op = { tag: "ayu:op", attrs: { do: "text" }, events: {}, children: [], packed: true };
           parent.children.push(op);
           stack.push(op);
           return;
         }
-        // (An experiment.) What an operation of a derived page draws is
+        // What an operation of a derived page draws is
         // made as elements at once: nothing compares it with a description.
         if (view?.mount && (parent.real || (parent.tag === "ayu:op" && t !== "ayu:op"))) {
           const node = document.createElement(t);
@@ -590,7 +590,7 @@ export function hostImports(print = console.log, view = null, eprint = console.e
         }
         // `ayu:key` is no attribute's name: it is the element's key.
         if (n === "ayu:key") top().key = str(value);
-        // (An experiment.) A derived page's address of an element, and its
+        // A derived page's address of an element, and its
         // events, sent back with the address.
         else if (n === "ayu:at") top().at = str(value);
         else if (n.startsWith("ayu:on:")) top().events[n.slice(7)] = "@";
@@ -634,7 +634,7 @@ export function hostImports(print = console.log, view = null, eprint = console.e
         const tree = stack[0].children;
         stack = [{ children: [] }];
         if (view) {
-          // (An experiment.) A derived page sends what changed, as operations.
+          // A derived page sends what changed, as operations.
           if (tree[0]?.tag === "ayu:op") {
             if (view.mount) applyOps(view.mount, tree, view);
             return;
@@ -846,7 +846,7 @@ function inOrder(from) {
 }
 
 /**
- * (An experiment.) A list element's shape: HTML whose markers say what is
+ * A list element's shape: HTML whose markers say what is
  * worked out. `ayu-at` is an element's site (its address is the row's and
  * the site), `ayu-on` the kinds of event it has, `ayu-aN` an attribute
  * worked out, and a comment a text worked out. Returns the element to copy
@@ -927,7 +927,7 @@ function shapeOf(html) {
 }
 
 /**
- * (An experiment.) The element at address `a`: noted when it was made, or
+ * The element at address `a`: noted when it was made, or
  * in a list element made from a shape, found from the element's address
  * and the shape (only the element itself is noted).
  */
@@ -990,7 +990,7 @@ export function shapeEvents(n) {
 }
 
 /**
- * (An experiment.) Applies the operations of a derived page: each names the
+ * Applies the operations of a derived page: each names the
  * element it changes by its address (`ayu:at`).
  */
 function applyOps(mount, ops, view) {
@@ -1236,7 +1236,7 @@ function setAttr(node, name, value, old) {
 }
 
 /**
- * (An experiment.) A derived page's events: the element notes their kinds,
+ * A derived page's events: the element notes their kinds,
  * and one listener on the page for each kind sends the event of the nearest
  * element that has it, with that element's address.
  */

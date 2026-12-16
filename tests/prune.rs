@@ -127,10 +127,7 @@ fn a_page_keeps_few_of_the_functions_it_does_not_compile() {
     // A function the program never calls is written as a body of
     // `unreachable` that keeps the indices (914 of them in this page): only
     // those its table names stay.
-    let src = format!(
-        "@experimental(markup)\n{}",
-        std::fs::read_to_string("examples/todo/main.ayu").unwrap()
-    );
+    let src = std::fs::read_to_string("examples/todo/main.ayu").unwrap();
     let wasm = ayu::compile(&src).unwrap();
     let mut stubs = 0;
     for p in Parser::new(0).parse_all(&wasm) {

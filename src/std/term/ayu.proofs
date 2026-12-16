@@ -1,0 +1,6 @@
+# The checks of std/term that the verifier proves, which every build leaves out (SPEC §13.10).
+# Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
+solver = "Z3 5.4.1"
+hash = "0000000000000000"
+prelude = []
+proved = []

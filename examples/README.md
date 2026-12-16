@@ -47,6 +47,7 @@ Run one with `ayu run examples/<name>` (or `cargo run -- run ...` from a checkou
 | [sjis.ayu](sjis.ayu) | Text in Shift_JIS, as Excel in Japan opens a CSV file (`std/sjis`). |
 | [spawn.ayu](spawn.ayu) | Threads: `spawn f(x)` runs the call on a new thread and returns a Task. |
 | [tar.ayu](tar.ayu) | std/tar: a backup of a few files as a .tar.gz, and an upload of one read back, with the limit gzip's. |
+| [term.ayu](term.ayu) | std/term: a list to move through with the arrow keys, in the whole terminal; q quits. |
 | [todo](todo/) | A to-do list for the web: `ayu build examples/todo --target web`, then serve examples/todo-web/ and open it. |
 | [toml.ayu](toml.ayu) | std/toml: TOML read as a type, the same way JSON is. |
 | [tracing.ayu](tracing.ayu) | Turning tracing on and off while a service runs, from a route of its own. |

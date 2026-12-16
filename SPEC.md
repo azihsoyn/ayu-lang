@@ -8381,7 +8381,7 @@ Implemented (`src/package.rs`):
     every field is hidden already.
 - A plain name means the package's own item if it has one, and otherwise the prelude's.
 - **Standard packages** are built into the compiler and imported by `std/...` paths:
-  `std/args`, `std/auth`, `std/base64`, `std/config`, `std/csv`, `std/db`, `std/der`, `std/gzip`, `std/hash`, `std/html` (§10.4), `std/http`, `std/ip`, `std/json`, `std/process`, `std/regex`, `std/rsa`, `std/signal`, `std/sjis`, `std/tar`, `std/toml`, `std/url`, `std/uuid`, `std/xml`, `std/yaml` and
+  `std/args`, `std/auth`, `std/base64`, `std/config`, `std/csv`, `std/db`, `std/der`, `std/gzip`, `std/hash`, `std/html` (§10.4), `std/http`, `std/ip`, `std/json`, `std/process`, `std/regex`, `std/rsa`, `std/signal`, `std/sjis`, `std/tar`, `std/term`, `std/toml`, `std/url`, `std/uuid`, `std/xml`, `std/yaml` and
   `std/zip` (§13.6). So a project's own directory `std` cannot be imported. An unknown `std/` path is an error that lists the
   standard packages.
 - `ayu run|test|check|build|caps` take a file or a directory:
@@ -8790,6 +8790,31 @@ It is pure, and written in Ayu. How it is used, and what it reads, refuses and w
   owners or modes from the machine), so a release built twice is the same bytes.
 - An error names an entry by its number, never by its name: a name in an upload is
   someone's text.
+
+**`std/term`** is a program that takes the whole terminal: a dashboard, a viewer, a
+picker. It is written as `std/html`'s apps are (§10.4): a state, `update` changing it
+with each message, and `view` drawing it, here on a `Screen` of cells. How it is used,
+and the keys it reads: [docs/std/term.md](docs/std/term.md).
+
+- **What the program draws is a value.** `view` returns the whole `Screen` each time,
+  and `changes` compares it with the last one and writes only the cells that differ, in
+  one synchronized update (mode 2026), so nothing flickers and a test reads the screen
+  with `lines()` and `cell(x, y)`, without a terminal.
+- **The terminal is left as it was**, however the program ends: the host saves its
+  settings before it makes the keys raw and puts them back at exit, with the cursor,
+  the main screen and the keyboard modes.
+- **The host does little**: raw keys on or off, a read that waits at most so long, and
+  the size. Reading the keys (the kitty keyboard protocol's first level, the older
+  escapes, pasted text) and drawing are written in Ayu, so they are the same on each
+  platform, and tested as functions of text.
+- **Wide characters take two cells** and combining marks none, by Unicode's East Asian
+  Width, so Japanese text lines up.
+- Under `ayu test`, `run` says the program is not in a terminal; the parts it is made
+  of are tested on their own.
+- Mouse, images and widgets such as tables and lists are *(later)*: `Event` and
+  `Screen` are where they go.
+- Other languages: Rust's ratatui and Go's Bubble Tea draw the same way, a whole frame
+  compared with the last; Bubble Tea's model, update and view are `std/term`'s.
 
 **`std/hash`** is SHA-256 (FIPS 180-4), and HMAC-SHA-256 (RFC 2104) to sign a
 message with a key. It is pure. How it is used, and what each function does:

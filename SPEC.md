@@ -1957,6 +1957,42 @@ fn tour(n: Int, shape: Shape, xs: List[Int]) -> Float with Stdio {
     the fields are named). A generic one takes its types from the function type expected
     there, or from its uses; with neither, the compiler asks for an annotation. A
     constructor without fields is still a value.
+  - So can a type's function or method, written `Type.name`: `Page.parse` is
+    `fn(u) { Page.parse(u) }`, and `String.trim` is `fn(s: String) { s.trim() }`, the
+    value it is called on being the first argument (as in Rust, `str::trim`, and Go's
+    method expressions, `T.Method`). Swift's `String.trimmed` is curried, a function of
+    the string that gives a function of the rest, and TypeScript's `obj.method` loses
+    `this` when passed; here a method is a plain function of its receiver and its
+    arguments. A value with its receiver bound, `s.trim` without the call, is not one:
+    it would read as the call. The closure is the one written out, so it is compiled as
+    that one is and costs what it costs (below, "A closure that is known where it is
+    passed"). How many arguments it takes is its declaration's; where that is not known
+    (a method the compiler implements, of a type parameter), or a type of its own has
+    parameters (`Array.len`), it takes them from the function type expected there, and
+    without one the compiler asks for an annotation.
+
+    ```ayu run
+    struct Point {
+      x: Int
+      y: Int
+    }
+
+    impl Point {
+      fn new(x: Int, y: Int) -> Point = Point { x: x, y: y }
+      fn sum(self) -> Int = self.x + self.y
+    }
+
+    pub fn main() with Stdio {
+      let points = [1, 2, 3].map(fn(i: Int) -> Point { Point.new(i, i * 10) })
+      print(points.map(Point.sum).map(Int.to_string).join(" "))
+      print([" a", "b "].map(String.trim).join(","))
+    }
+    ```
+
+    ```output
+    11 22 33
+    a,b
+    ```
 
     ```ayu run
     enum Msg derives Show {
@@ -4655,11 +4691,10 @@ pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
   - `parse` compares segments one by one, with no regular expression and no table built
     when the program runs.
   - A server serves the page at each of its addresses from the same enum, and 404 at
-    any other: `http.routes().get("/api/todos/:id", show).pages(page_of, index)`, where
-    `page_of` is `Page.parse` and `index` the built `index.html`, read when the server
-    starts. Where every unknown path is answered with the page (`try_files`, a
-    "/* /index.html 200" rewrite), a mistyped address is a 200 that a crawler or a
-    monitor takes for a page.
+    any other: `http.routes().get("/api/todos/:id", show).pages(Page.parse, index)`, where
+    `index` is the built `index.html`, read when the server starts. Where every unknown
+    path is answered with the page (`try_files`, a "/* /index.html 200" rewrite), a
+    mistyped address is a 200 that a crawler or a monitor takes for a page.
 
   React Router, SvelteKit and Hono write a route as a path with `:id` (or `[id]`) and
   hand its parameters over as strings, and their links are strings written apart from the

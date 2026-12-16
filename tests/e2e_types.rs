@@ -2021,7 +2021,7 @@ fn json_parse_numbers_words_and_fields() {
     // What `json.parse` reads at the edges of its short ways: whole numbers
     // up to 18 digits and past them, a leading zero, `-0`; `true`, `false`
     // and `null` cut short; a field named twice among few fields and among
-    // many (past 8, where a map takes over the check).
+    // many (past 8, where a table takes over the check).
     let src = r##"
 import "std/json"
 
@@ -2065,6 +2065,67 @@ pub fn main() with Stdio {
             "error: 1:63: the field \"i\" is in this object twice",
         ]
     );
+}
+
+#[test]
+fn json_fields_named_twice_among_names_that_hash_alike() {
+    // Past 8 fields, std/json finds a name it has seen in a table by a hash
+    // of the name's length and three of its bytes, which is not keyed. Here
+    // every name has the same hash (`a?m?z`: one length, and the same
+    // first, middle and last bytes), so each search walks past all the
+    // others; past 32 of them it gives up and the names go into a `Map`.
+    // Objects of 1 to 48 fields read whole, and with any of their names
+    // written again at the end, or again with an escape (`\u0061` for
+    // `a`), are refused.
+    let src = r##"
+import "std/json"
+
+fn name(k: Int) -> String {
+  let digits = "abcdefghijklmnopqrstuvwxyz0123456789"
+  let x = digits.substring(k % 36, k % 36 + 1)
+  let y = digits.substring(k / 36, k / 36 + 1)
+  "a${x}m${y}z"
+}
+
+fn object(n: Int, again: String) -> String {
+  var t = "{"
+  var k = 0
+  while k < n {
+    t = t + (if k > 0 { "," } else { "" }) + "\"" + name(k) + "\":" + "${k}"
+    k = k + 1
+  }
+  t + again + "}"
+}
+
+pub fn main() -> Int {
+  var wrong = 0
+  var n = 1
+  while n <= 48 {
+    if json.parse(object(n, "")).is_err() { wrong = wrong + 1 }
+    if json.parse(object(n, ",\"amzzz\":0")).is_err() { wrong = wrong + 1 }
+    var j = 0
+    while j < n {
+      let twice = ",\"" + name(j) + "\":0"
+      let escaped = ",\"\\u0061" + name(j).substring(1, 5) + "\":0"
+      for again in [twice, escaped] {
+        match json.parse(object(n, again)) {
+          Ok(_) => wrong = wrong + 1
+          Err(e) => if !e.message.contains("\"" + name(j) + "\" is in this object twice") { wrong = wrong + 1 }
+        }
+      }
+      j = j + 1
+    }
+    n = n + 1
+  }
+  wrong
+}
+"##;
+    let typed = ayu::check(src).unwrap_or_else(|e| panic!("compile error: {e}"));
+    let wasm = ayu::generate_with(&typed, ayu::codegen::Options::default());
+    let got = ayu::runtime::run(&wasm, "main", &[], false)
+        .unwrap_or_else(|e| panic!("{e:#}"))
+        .0;
+    assert_eq!(got, Some(0));
 }
 
 #[test]

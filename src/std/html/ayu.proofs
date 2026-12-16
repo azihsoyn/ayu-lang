@@ -100,6 +100,17 @@ prelude = [
   "string_split_once",
 ]
 proved = [
+  { fn = "std/html.g_moved", kind = "overflow", nth = 0, check = "+" },
+  { fn = "std/html.g_moved", kind = "overflow", nth = 1, check = "+" },
+  { fn = "std/html.g_places", kind = "overflow", nth = 0, check = "+" },
+  { fn = "std/html.g_places", kind = "overflow", nth = 1, check = "+" },
+  { fn = "std/html:forget_kept", kind = "overflow", nth = 0, check = "+" },
+  { fn = "std/html:forget_kept", kind = "overflow", nth = 1, check = "+" },
+  { fn = "std/html:kept_at", kind = "overflow", nth = 0, check = "+" },
+  { fn = "std/html:kept_at", kind = "overflow", nth = 1, check = "+" },
+  { fn = "std/html:place_of", kind = "overflow", nth = 0, check = "+" },
+  { fn = "std/html:place_of", kind = "overflow", nth = 1, check = "+" },
+  { fn = "std/html:rest_of", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/html:set_firsts", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/html:set_firsts", kind = "overflow", nth = 0, check = "-" },
   { fn = "std/html:set_firsts", kind = "requires", nth = 0, check = "'at' 0 <= index < len()" },

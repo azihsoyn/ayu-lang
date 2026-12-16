@@ -46,6 +46,10 @@ prelude = [
   "string_split",
 ]
 proved = [
+  { fn = "std/zip.write", kind = "overflow", nth = 0, check = "+" },
+  { fn = "std/zip.write", kind = "overflow", nth = 1, check = "+" },
+  { fn = "std/zip.write", kind = "overflow", nth = 2, check = "+" },
+  { fn = "std/zip.write", kind = "overflow", nth = 3, check = "+" },
   { fn = "std/zip:Writer.end_file", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/zip:Writer.end_file", kind = "overflow", nth = 1, check = "+" },
   { fn = "std/zip:Writer.file", kind = "overflow", nth = 0, check = "+" },
@@ -54,6 +58,7 @@ proved = [
   { fn = "std/zip:Writer.file", kind = "overflow", nth = 0, check = "-" },
   { fn = "std/zip:Writer.file", kind = "requires", nth = 0, check = "'at' 0 <= index < len()" },
   { fn = "std/zip:Writer.file", kind = "requires", nth = 1, check = "'at' 0 <= index < len()" },
+  { fn = "std/zip:Writer.finish", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/zip:Writer.write", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/zip:Writer.write", kind = "overflow", nth = 1, check = "+" },
   { fn = "std/zip:Writer.write", kind = "overflow", nth = 2, check = "+" },
@@ -188,6 +193,9 @@ proved = [
   { fn = "std/zip:invariant Writer", kind = "requires", nth = 0, check = "header_at <= at" },
   { fn = "std/zip:invariant Writer", kind = "requires", nth = 0, check = "packed <= at" },
   { fn = "std/zip:invariant Writer", kind = "requires", nth = 0, check = "size < 4294967295" },
+  { fn = "std/zip:le", kind = "overflow", nth = 0, check = "+" },
+  { fn = "std/zip:names_apart", kind = "overflow", nth = 0, check = "+" },
+  { fn = "std/zip:names_apart", kind = "overflow", nth = 1, check = "+" },
   { fn = "std/zip:placed", kind = "overflow", nth = 0, check = "-" },
   { fn = "std/zip:u16", kind = "ensures", nth = 0, check = "0 <= result && result <= 65535" },
   { fn = "std/zip:u16", kind = "overflow", nth = 0, check = "*" },

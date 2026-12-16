@@ -287,6 +287,8 @@ proved = [
   { fn = "std/gzip:invariant Fixed", kind = "requires", nth = 0, check = "length_bits.len() == 29" },
   { fn = "std/gzip:invariant Fixed", kind = "requires", nth = 0, check = "length_from.all(fn(x: Int) -> Bool { 3 <= x && x <= 258 })" },
   { fn = "std/gzip:invariant Fixed", kind = "requires", nth = 0, check = "length_from.len() == 29" },
+  { fn = "std/gzip:invariant Inflating", kind = "overflow", nth = 0, check = "*" },
+  { fn = "std/gzip:invariant Inflating", kind = "overflow", nth = 1, check = "*" },
   { fn = "std/gzip:invariant Inflating", kind = "requires", nth = 0, check = "0 <= crc_at" },
   { fn = "std/gzip:invariant Inflating", kind = "requires", nth = 0, check = "0 <= have" },
   { fn = "std/gzip:invariant Inflating", kind = "requires", nth = 0, check = "0 <= left" },

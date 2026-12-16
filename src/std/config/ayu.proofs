@@ -85,4 +85,11 @@ prelude = [
   "sorted_insert",
   "sorted_node",
 ]
-proved = []
+proved = [
+  { fn = "std/config:cased", kind = "overflow", nth = 0, check = "+" },
+  { fn = "std/config:cased", kind = "overflow", nth = 1, check = "+" },
+  { fn = "std/config:cased", kind = "overflow", nth = 0, check = "-" },
+  { fn = "std/config:empty_secret", kind = "overflow", nth = 0, check = "+" },
+  { fn = "std/config:of_variable", kind = "overflow", nth = 0, check = "+" },
+  { fn = "std/config:places", kind = "overflow", nth = 0, check = "+" },
+]

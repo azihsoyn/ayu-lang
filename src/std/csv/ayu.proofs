@@ -67,6 +67,8 @@ prelude = [
   "string_split",
 ]
 proved = [
+  { fn = "std/csv.header", kind = "overflow", nth = 0, check = "+" },
+  { fn = "std/csv.header", kind = "overflow", nth = 1, check = "+" },
   { fn = "std/csv:Reader.separator", kind = "requires", nth = 0, check = "'at' 0 <= index < len()" },
   { fn = "std/csv:advance", kind = "invariant", nth = 0, check = "0 <= i && i <= n + 1" },
   { fn = "std/csv:advance", kind = "invariant", nth = 0, check = "now < 4611686018427387904 + i && count < 4611686018427387904 + i" },
@@ -95,4 +97,6 @@ proved = [
   { fn = "std/csv:cell", kind = "overflow", nth = 0, check = "-" },
   { fn = "std/csv:cell", kind = "requires", nth = 0, check = "'at' 0 <= index < len()" },
   { fn = "std/csv:cell", kind = "requires", nth = 1, check = "'at' 0 <= index < len()" },
+  { fn = "std/csv:place", kind = "overflow", nth = 0, check = "+" },
+  { fn = "std/csv:place", kind = "overflow", nth = 1, check = "+" },
 ]

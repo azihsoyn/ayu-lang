@@ -26,4 +26,11 @@ prelude = [
   "string_chars",
   "string_split",
 ]
-proved = []
+proved = [
+  { fn = "std/der.integer_unsigned", kind = "overflow", nth = 0, check = "+" },
+  { fn = "std/der.integer_unsigned", kind = "overflow", nth = 0, check = "-" },
+  { fn = "std/der.small", kind = "overflow", nth = 0, check = "+" },
+  { fn = "std/der.to_pem", kind = "overflow", nth = 0, check = "+" },
+  { fn = "std/der.to_pem", kind = "overflow", nth = 1, check = "+" },
+  { fn = "std/der:joined", kind = "overflow", nth = 0, check = "+" },
+]

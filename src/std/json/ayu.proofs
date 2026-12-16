@@ -1,7 +1,7 @@
 # The checks of std/json that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "3f1dd1186fbb95b6"
+hash = "4efe07e7db7c6537"
 prelude = [
   "Array.eq",
   "BigInt.abs",
@@ -303,11 +303,16 @@ proved = [
   { fn = "std/json:forms", kind = "requires", nth = 2, check = "'at' 0 <= index < len()" },
   { fn = "std/json:fraction", kind = "invariant", nth = 0, check = "point < i && i <= b.len() && 0 <= m && 0 <= kept" },
   { fn = "std/json:fraction", kind = "overflow", nth = 0, check = "*" },
+  { fn = "std/json:fraction", kind = "overflow", nth = 1, check = "*" },
   { fn = "std/json:fraction", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/json:fraction", kind = "overflow", nth = 1, check = "+" },
   { fn = "std/json:fraction", kind = "overflow", nth = 2, check = "+" },
   { fn = "std/json:fraction", kind = "overflow", nth = 3, check = "+" },
   { fn = "std/json:fraction", kind = "overflow", nth = 4, check = "+" },
+  { fn = "std/json:fraction", kind = "overflow", nth = 5, check = "+" },
+  { fn = "std/json:fraction", kind = "overflow", nth = 6, check = "+" },
+  { fn = "std/json:fraction", kind = "overflow", nth = 7, check = "+" },
+  { fn = "std/json:fraction", kind = "overflow", nth = 8, check = "+" },
   { fn = "std/json:fraction", kind = "overflow", nth = 0, check = "-" },
   { fn = "std/json:fraction", kind = "overflow", nth = 1, check = "-" },
   { fn = "std/json:fraction", kind = "overflow", nth = 2, check = "-" },

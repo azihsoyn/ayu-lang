@@ -1,0 +1,128 @@
+// A site's pages as a type (std/url, `derives Route`): each constructor is
+// a page, at the path its `@route` gives. `Page.parse(u)` reads an address
+// into a page, and `p.href()` writes a page's address, so a link cannot go
+// to a page that is not there. A web app hears its address with
+// `.url(fn(u: url.Url) -> Msg { Opened(Page.parse(u)) })` (std/html).
+//
+//   ayu run examples/pages.ayu
+//   ayu test examples/pages.ayu
+
+import "std/url"
+
+enum Page derives Eq, Show, Route {
+  @route("/")
+  Home
+  @route("/todos/new")
+  New
+  @route("/todos/:id")
+  Todo(id: Int)
+  @route("/users/:name/todos")
+  UserTodos(name: String)
+  @route("/users/:name/todos/:id")
+  UserTodo(name: String, id: Int)
+  @route("/search")
+  Search(q: String, page: Option[Int], done: Option[Bool])
+}
+
+// The page at `path` on the site, or `None`.
+fn at(path: String) -> Option[Page] = match url.parse("https://todo.example${path}") {
+  Ok(u) => Page.parse(u)
+  Err(_) => None
+}
+
+pub fn main() with Stdio {
+  for p in [Home, New, Todo(id: 7), UserTodos(name: "Ada"), Search(q: "milk", page: Some(2), done: None)] {
+    print("${p.href()} is ${at(p.href())}")
+  }
+}
+
+test "every page is at the address it writes" {
+  let pages = [
+    Home, New, Todo(id: 0), Todo(id: 42), Todo(id: -3), Todo(id: 9223372036854775807), Todo(id: -9223372036854775807 - 1)
+    UserTodos(name: "Ada Lovelace"), UserTodos(name: "a/b?c#d&e=f"), UserTodos(name: "ü 東京"), UserTodos(name: "new")
+    UserTodo(name: "x", id: 1), Search(q: "", page: None, done: None), Search(q: "a+b c&d", page: Some(-1), done: Some(false))
+  ]
+  for p in pages {
+    assert_eq(at(p.href()), Some(p))
+  }
+}
+
+test "a fixed segment comes before a parameter, whatever the order written" {
+  assert_eq(at("/todos/new"), Some(New))
+  assert_eq(at("/todos/12"), Some(Todo(id: 12)))
+  assert_eq(at("/users/new/todos"), Some(UserTodos(name: "new")))
+}
+
+test "one address is one page: an Int is written one way" {
+  assert_eq(at("/todos/007"), None)
+  assert_eq(at("/todos/+7"), None)
+  assert_eq(at("/todos/-0"), None)
+  assert_eq(at("/todos/7.0"), None)
+  assert_eq(at("/todos/"), None)
+  // Past what an Int holds is no page, not a page of another number.
+  assert_eq(at("/todos/9223372036854775808"), None)
+  assert_eq(at("/todos/-9223372036854775809"), None)
+  assert_eq(at("/search?q=a&page=02"), None)
+}
+
+test "one `/` at the end is the same page" {
+  assert_eq(at("/todos/3/"), Some(Todo(id: 3)))
+  assert_eq(at(""), Some(Home))
+  assert_eq(at("/"), Some(Home))
+}
+
+// A router that decodes the path before splitting it reads `%2F` as a `/`,
+// and a value can then reach another route (path traversal).
+test "an escaped slash is part of a value, never a separator" {
+  assert_eq(at("/users/a%2Fb/todos"), Some(UserTodos(name: "a/b")))
+  assert_eq(at("/users/a%2Fb%2Ftodos/todos"), Some(UserTodos(name: "a/b/todos")))
+  assert_eq(at("/users/..%2F..%2Fadmin/todos"), Some(UserTodos(name: "../../admin")))
+}
+
+// A router that decodes a value twice turns `%252F` into `/`, which the
+// first check let through (double decoding): a value is decoded once.
+test "a value is decoded once" {
+  assert_eq(at("/users/a%252Fb/todos"), Some(UserTodos(name: "a%2Fb")))
+  assert_eq(at("/search?q=%2525"), Some(Search(q: "%25", page: None, done: None)))
+}
+
+test "an empty, `.` or `..` segment is no page" {
+  assert_eq(at("//todos/3"), None)
+  assert_eq(at("/todos//3"), None)
+  assert_eq(at("/users/./todos"), None)
+  assert_eq(at("/users/../todos"), None)
+  assert_eq(at("/users/%2E%2E/todos"), None)
+  assert_eq(at("/users/%/todos"), None)
+}
+
+// An address that starts `//` is another site's to a browser (an open
+// redirect): `href` starts with one `/`, and a value cannot add another.
+test "an address written for a page stays on the site" {
+  assert_eq(UserTodos(name: "/evil.example").href(), "/users/%2Fevil.example/todos")
+  assert_eq(UserTodos(name: "//evil.example").href().starts_with("//"), false)
+  assert_eq(Search(q: "//evil.example", page: None, done: None).href(), "/search?q=%2F%2Fevil.example")
+}
+
+test "the query: an Option may be missing, a wrong value is no page" {
+  assert_eq(at("/search?q=milk"), Some(Search(q: "milk", page: None, done: None)))
+  assert_eq(at("/search?done=true&q=a+b&page=3&other=x"), Some(Search(q: "a b", page: Some(3), done: Some(true))))
+  assert_eq(at("/search"), None)
+  assert_eq(at("/search?q=milk&page=two"), None)
+  assert_eq(at("/search?q=milk&done=yes"), None)
+  // The first value of a name is the one read.
+  assert_eq(at("/search?q=a&q=b"), Some(Search(q: "a", page: None, done: None)))
+}
+
+// Routers that match with regular expressions have taken exponential
+// time on a long path (path-to-regexp, CVE-2024-45296): this is compared
+// segment by segment.
+test "a long address is read in one pass" {
+  var path = ""
+  var i = 0
+  while i < 2000 {
+    path = path + "/-a"
+    i = i + 1
+  }
+  assert_eq(at(path), None)
+  assert_eq(at("/users/${"a".repeat(10000)}/todos/1"), Some(UserTodo(name: "a".repeat(10000), id: 1)))
+}

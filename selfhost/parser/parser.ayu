@@ -619,10 +619,29 @@ fn attributes(c: Cx, i: Int) -> Result[(List[Attribute], Int), ParseError] {
     if name == "experimental" {
       return fail(s, "`@experimental(...)` goes at the top of a file, before its imports")
     }
-    if name != "allow" && name != "arg" && name != "health" && name != "json" && name != "xml" {
-      return fail(s, "unknown attribute '@${name}'; the attributes are @allow, @arg, @health, @json and @xml")
+    if name != "allow" && name != "arg" && name != "health" && name != "json" && name != "route" && name != "xml" {
+      return fail(s, "unknown attribute '@${name}'; the attributes are @allow, @arg, @health, @json, @route and @xml")
     }
     j = expect(c, k0, "(", "'('")?
+    // `@route("/todos/:id")`: the path, its one argument.
+    let path = if name == "route" {
+      match tok(c, j) {
+        lexer.Text(t) => Some(t),
+        _ => None,
+      }
+    } else {
+      None
+    }
+    match path {
+      Some(t) => {
+        let at = span(c, j)
+        j = expect(c, j + 1, ")", "')': `@route` takes the path alone")?
+        out = out.push(Attribute { name: name, args: [AttrArg { name: "path", value: Some(AStr(t)), span: at }].to_list(), span: s })
+        j = skip_semis(c, j)
+        continue
+      }
+      None => {},
+    }
     var args: Array[AttrArg] = Array.new()
     while true {
       let arg_span = span(c, j)
@@ -695,7 +714,7 @@ fn check_places(attrs: List[Attribute], place: Place) -> Result[(), ParseError] 
   for a in attrs {
     let ok = match place {
       PFunction => a.name == "allow" || a.name == "health",
-      PType(_, json, xml) => a.name == linear_attr() || a.name == opaque_attr() || a.name == "arg" || a.name == "json" && json || a.name == "xml" && xml,
+      PType(_, json, xml) => a.name == linear_attr() || a.name == opaque_attr() || a.name == "arg" || a.name == "route" || a.name == "json" && json || a.name == "xml" && xml,
       PElsewhere => false,
     }
     if !ok {
@@ -705,6 +724,8 @@ fn check_places(attrs: List[Attribute], place: Place) -> Result[(), ParseError] 
         fail(a.span, "`@health` goes before a function")
       } else if a.name == "arg" {
         fail(a.span, "`@arg` goes before a field of a type that derives Args")
+      } else if a.name == "route" {
+        fail(a.span, "`@route` goes before a constructor of an enum that derives Route")
       } else if a.name == "xml" {
         match place {
           PType(name, _, _) => fail(a.span, "`@xml` is read by `derives Xml`, which '${name}' does not have"),

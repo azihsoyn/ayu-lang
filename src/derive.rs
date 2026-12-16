@@ -15,9 +15,9 @@ use crate::error::{CompileError, Span};
 use std::collections::HashMap;
 
 /// The traits that can be derived.
-pub const DERIVABLE: [&str; 12] = [
+pub const DERIVABLE: [&str; 13] = [
     "Eq", "Ord", "Hash", "Show", "Json", "FromJson", "ToJson", "Xml", "FromXml", "ToXml", "Args",
-    "With",
+    "Route", "With",
 ];
 
 /// What `std/json` derives: `Json` is both of the others, which are its
@@ -468,6 +468,16 @@ pub fn for_struct(s: &StructDecl, packages: &Packages) -> Result<Vec<Item>, Comp
 /// The impls a struct's `derives` clause asks for, `With`'s parameters
 /// without their types.
 fn struct_impls(s: &StructDecl, packages: &Packages) -> Result<Vec<Item>, CompileError> {
+    if let Some((_, at)) = s.derives.iter().find(|(n, _)| n == "Route") {
+        return Err(CompileError::new(
+            *at,
+            "`Route` is derived for an enum, each of whose constructors is a page".to_string(),
+        ));
+    }
+    no_route(&s.attrs)?;
+    for f in &s.fields {
+        no_route(&f.attrs)?;
+    }
     let fields: Vec<&str> = s.fields.iter().map(|f| f.name.as_str()).collect();
     let command = args_command(s)?;
     // The fields' names in the JSON, as the text of string literals.
@@ -669,6 +679,7 @@ pub fn for_enum(e: &EnumDecl, packages: &Packages) -> Result<Vec<Item>, CompileE
         ));
     }
     let command = args_enum(e)?;
+    let route = route_enum(e)?;
     // Each variant with its fields' count.
     let variants: Vec<(&Variant, usize)> = e.variants.iter().map(|v| (v, v.fields.len())).collect();
     let pattern = |v: &Variant, n: usize, prefix: &str| {
@@ -706,6 +717,7 @@ pub fn for_enum(e: &EnumDecl, packages: &Packages) -> Result<Vec<Item>, CompileE
         packages,
         |name, ty| match name {
             "Args" => command.clone().unwrap_or_default(),
+            "Route" => route.clone().unwrap_or_default(),
             "Json" if newtype => newtype_json(&e.variants[0].name, ty),
             "Json" => enum_json(e, &names, ty, strict) + &enum_shape(e, &names, ty),
             "Xml" => xml.replace("{TYPE}", ty),
@@ -1012,7 +1024,7 @@ pub fn check_clause(derives: &[(String, Span)], packages: &Packages) -> Result<(
             return Err(CompileError::new(
                 *span,
                 format!(
-                    "cannot derive '{name}'; what can be derived is Eq, Ord, Hash, Show, Json, FromJson, ToJson, Xml, FromXml, ToXml, Args and With"
+                    "cannot derive '{name}'; what can be derived is Eq, Ord, Hash, Show, Json, FromJson, ToJson, Xml, FromXml, ToXml, Args, Route and With"
                 ),
             ));
         }
@@ -1034,6 +1046,12 @@ pub fn check_clause(derives: &[(String, Span)], packages: &Packages) -> Result<(
             return Err(CompileError::new(
                 *span,
                 "`Args` is the trait of the standard package: to derive it, add `import \"std/args\"`".to_string(),
+            ));
+        }
+        if name == "Route" && !packages.values().any(|path| path == URL.1) {
+            return Err(CompileError::new(
+                *span,
+                "`Route` is the trait of the standard package: to derive it, add `import \"std/url\"`".to_string(),
             ));
         }
         if json && !packages.values().any(|path| path == JSON.1) {
@@ -1099,6 +1117,8 @@ fn expand(
                 .collect()
         } else if name == "Args" {
             vec![(format!("{}.Args", ARGS.0), method(name, &ty))]
+        } else if name == "Route" {
+            vec![(format!("{}.Route", URL.0), method(name, &ty))]
         } else {
             vec![(name.clone(), method(name, &ty))]
         };
@@ -1129,6 +1149,8 @@ fn expand(
                 crate::parser::parse_written(tokens, &src, XML.0, XML.1)
             } else if name.starts_with(ARGS.0) {
                 crate::parser::parse_written(tokens, &src, ARGS.0, ARGS.1)
+            } else if name.starts_with(URL.0) {
+                crate::parser::parse_written(tokens, &src, URL.0, URL.1)
             } else {
                 crate::parser::parse(tokens, &src)
             }
@@ -1968,4 +1990,389 @@ fn ctor(v: &Variant, values: &[String]) -> String {
         })
         .collect();
     format!("{}({})", v.name, args.join(", "))
+}
+
+// ---------------------------------------------------------------- routes
+
+/// The package of the `Route` trait, and the name the derived impl has for it.
+const URL: (&str, &str) = ("url", "std/url");
+
+/// What a segment of a route's path is.
+#[derive(Clone, PartialEq)]
+enum Seg {
+    /// Written as it is: `todos`.
+    Fixed(String),
+    /// `:id`, read into the field: whether it is an `Int` (else a `String`).
+    Param(String, bool),
+}
+
+/// A constructor of a type that derives `Route`: its path's segments.
+struct RouteOf<'a> {
+    variant: &'a Variant,
+    path: String,
+    segs: Vec<Seg>,
+}
+
+/// An error if `attrs` has a `@route`: it is for a constructor of an enum
+/// that derives `Route`.
+fn no_route(attrs: &[Attribute]) -> Result<(), CompileError> {
+    match attrs.iter().find(|a| a.name == "route") {
+        Some(a) => Err(CompileError::new(
+            a.span,
+            "`@route` is for a constructor of an enum that derives Route".to_string(),
+        )),
+        None => Ok(()),
+    }
+}
+
+/// Whether `text` is an `Int` as a route writes one (`url.route_int`):
+/// digits with no leading `0`, after a `-` for one below zero.
+fn route_int(text: &str) -> bool {
+    let digits = text.strip_prefix('-').unwrap_or(text);
+    !digits.is_empty()
+        && digits.bytes().all(|b| b.is_ascii_digit())
+        && (digits == "0" && digits.len() == text.len() || !digits.starts_with('0'))
+        && text.parse::<i64>().is_ok()
+}
+
+/// Whether a segment of one route and one of another can be the same text.
+fn segs_meet(a: &Seg, b: &Seg) -> bool {
+    match (a, b) {
+        (Seg::Fixed(x), Seg::Fixed(y)) => x == y,
+        (Seg::Fixed(x), Seg::Param(_, int)) | (Seg::Param(_, int), Seg::Fixed(x)) => {
+            !int || route_int(x)
+        }
+        (Seg::Param(..), Seg::Param(..)) => true,
+    }
+}
+
+/// The order routes are tried in: at the first segment where one is fixed
+/// and the other a parameter, the fixed one first.
+fn route_order(a: &[Seg], b: &[Seg]) -> std::cmp::Ordering {
+    for (x, y) in a.iter().zip(b) {
+        match (x, y) {
+            (Seg::Fixed(_), Seg::Param(..)) => return std::cmp::Ordering::Less,
+            (Seg::Param(..), Seg::Fixed(_)) => return std::cmp::Ordering::Greater,
+            _ => {}
+        }
+    }
+    a.len().cmp(&b.len())
+}
+
+/// The segments of a route's path, `"/todos/:id"`, each parameter's field
+/// found in `v`.
+fn route_segs(path: &str, v: &Variant, at: Span) -> Result<Vec<Seg>, CompileError> {
+    let fail = |m: String| Err(CompileError::new(at, m));
+    let Some(rest) = path.strip_prefix('/') else {
+        return fail(format!("a route's path starts with `/`: `/{path}`"));
+    };
+    if rest.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut segs = Vec::new();
+    for part in rest.split('/') {
+        if part.is_empty() {
+            return fail(
+                "a route's path has no empty segment (`//`), and no `/` at its end".to_string(),
+            );
+        }
+        if let Some(name) = part.strip_prefix(':') {
+            let Some((_, ty)) = v.fields.iter().find(|(n, _)| n.as_deref() == Some(name)) else {
+                return fail(format!(
+                    "`:{name}` is read into a field of '{}' of that name, which it does not have",
+                    v.name
+                ));
+            };
+            if segs
+                .iter()
+                .any(|s| matches!(s, Seg::Param(n, _) if n == name))
+            {
+                return fail(format!("`:{name}` is in the path twice"));
+            }
+            let int = match ty {
+                TypeExpr::Named(n, args, _) if args.is_empty() && n == "Int" => true,
+                TypeExpr::Named(n, args, _) if args.is_empty() && n == "String" => false,
+                _ => {
+                    return fail(format!(
+                        "`:{name}` is a segment of the path: its field is an Int or a String"
+                    ));
+                }
+            };
+            segs.push(Seg::Param(name.to_string(), int));
+        } else if part == "." || part == ".." {
+            return fail("a route's path has no `.` or `..` segment".to_string());
+        } else if !part
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-._~".contains(&b))
+        {
+            return fail(format!(
+                "`{part}`: a fixed segment of a route is letters, digits and `-._~`"
+            ));
+        } else {
+            segs.push(Seg::Fixed(part.to_string()));
+        }
+    }
+    Ok(segs)
+}
+
+/// How a field that is not in the path is read from the query: `int`,
+/// `bool` or `string`, and whether it may be missing (`Option`).
+fn query_kind(ty: &TypeExpr) -> Option<(&'static str, bool)> {
+    let plain = |t: &TypeExpr| match t {
+        TypeExpr::Named(n, args, _) if args.is_empty() => match n.as_str() {
+            "Int" => Some("int"),
+            "Bool" => Some("bool"),
+            "String" => Some("string"),
+            _ => None,
+        },
+        _ => None,
+    };
+    match ty {
+        TypeExpr::Named(n, args, _) if n == "Option" && args.len() == 1 => {
+            plain(&args[0]).map(|k| (k, true))
+        }
+        _ => plain(ty).map(|k| (k, false)),
+    }
+}
+
+/// The methods of `Route` for an enum that derives it; `None` for one that
+/// does not, which may have no `@route`.
+fn route_enum(e: &EnumDecl) -> Result<Option<String>, CompileError> {
+    let Some((_, span)) = e.derives.iter().find(|(n, _)| n == "Route") else {
+        no_route(&e.attrs)?;
+        for v in &e.variants {
+            no_route(&v.attrs)?;
+        }
+        return Ok(None);
+    };
+    no_route(&e.attrs)?;
+    if !e.generics.is_empty() {
+        return Err(CompileError::new(
+            *span,
+            "`Route` is derived for an enum without type parameters".to_string(),
+        ));
+    }
+    let mut routes: Vec<RouteOf> = Vec::new();
+    for v in &e.variants {
+        let mut path = None;
+        for a in v.attrs.iter().filter(|a| a.name == "route") {
+            if path.is_some() {
+                return Err(CompileError::new(
+                    a.span,
+                    format!("'{}' has one `@route`", v.name),
+                ));
+            }
+            path = match a.args.as_slice() {
+                [
+                    AttrArg {
+                        name,
+                        value: Some(AttrValue::Str(p)),
+                        ..
+                    },
+                ] if name == "path" => Some((p.clone(), a.span)),
+                _ => {
+                    return Err(CompileError::new(
+                        a.span,
+                        "`@route` takes the path: `@route(\"/todos/:id\")`".to_string(),
+                    ));
+                }
+            };
+        }
+        let Some((path, at)) = path else {
+            return Err(CompileError::new(
+                v.span,
+                format!(
+                    "'{}' has no `@route`: each page of a Route is at a path, as `@route(\"/todos/:id\")` before it",
+                    v.name
+                ),
+            ));
+        };
+        if let Some((_, _)) = v.fields.iter().find(|(n, _)| n.is_none()) {
+            return Err(CompileError::new(
+                v.span,
+                format!(
+                    "the fields of '{}' are named, as its path and query name them: `{}(id: Int)`",
+                    v.name, v.name
+                ),
+            ));
+        }
+        let segs = route_segs(&path, v, at)?;
+        for (name, ty) in &v.fields {
+            let name = name.as_deref().unwrap_or_default();
+            let in_path = segs
+                .iter()
+                .any(|s| matches!(s, Seg::Param(n, _) if n == name));
+            if !in_path && query_kind(ty).is_none() {
+                return Err(CompileError::new(
+                    v.span,
+                    format!(
+                        "'{name}' is not in the path, so it is read from the query: an Int, a Bool or a String, or an Option of one"
+                    ),
+                ));
+            }
+        }
+        routes.push(RouteOf {
+            variant: v,
+            path,
+            segs,
+        });
+    }
+    // Two routes at one address, with nothing to choose between them.
+    for (i, a) in routes.iter().enumerate() {
+        for b in &routes[..i] {
+            if a.segs.len() == b.segs.len()
+                && a.segs.iter().zip(&b.segs).all(|(x, y)| segs_meet(x, y))
+                && route_order(&a.segs, &b.segs) == std::cmp::Ordering::Equal
+            {
+                let example: Vec<String> = a
+                    .segs
+                    .iter()
+                    .zip(&b.segs)
+                    .map(|(x, y)| match (x, y) {
+                        (Seg::Fixed(t), _) | (_, Seg::Fixed(t)) => t.clone(),
+                        (Seg::Param(_, true), _) | (_, Seg::Param(_, true)) => "0".to_string(),
+                        _ => "x".to_string(),
+                    })
+                    .collect();
+                return Err(CompileError::new(
+                    a.variant.span,
+                    format!(
+                        "'{}' (`{}`) and '{}' (`{}`) are both the page at `/{}`: give one a fixed segment where the other has a parameter, or a path of its own",
+                        b.variant.name,
+                        b.path,
+                        a.variant.name,
+                        a.path,
+                        example.join("/")
+                    ),
+                ));
+            }
+        }
+    }
+    let ty = &e.name;
+    let mut order: Vec<&RouteOf> = routes.iter().collect();
+    order.sort_by(|a, b| route_order(&a.segs, &b.segs));
+    let mut parse = String::new();
+    for r in &order {
+        let v = r.variant;
+        let mut test = vec![format!("n == {}", r.segs.len())];
+        for (i, s) in r.segs.iter().enumerate() {
+            if let Seg::Fixed(t) = s {
+                test.push(format!("s.at({i}) == \"{t}\""));
+            }
+        }
+        // Each field's value, and the reads that may find none, outermost
+        // first: `(what is read, the pattern its value is in)`.
+        let mut values = Vec::new();
+        let mut reads: Vec<(String, String)> = Vec::new();
+        for (name, ty) in &v.fields {
+            let name = name.as_deref().unwrap_or_default();
+            let var = format!("p_{name}");
+            if let Some(i) = r
+                .segs
+                .iter()
+                .position(|s| matches!(s, Seg::Param(n, _) if n == name))
+            {
+                if let Seg::Param(_, true) = r.segs[i] {
+                    reads.push((format!("url.route_int(s.at({i}))"), format!("Some({var})")));
+                    values.push(var);
+                } else {
+                    values.push(format!("s.at({i})"));
+                }
+                continue;
+            }
+            let (kind, optional) = query_kind(ty).unwrap_or(("string", true));
+            match (kind, optional) {
+                ("string", true) => values.push(format!("u.query_value(\"{name}\")")),
+                ("string", false) => {
+                    reads.push((format!("u.query_value(\"{name}\")"), format!("Some({var})")));
+                    values.push(var);
+                }
+                (k, true) => {
+                    reads.push((
+                        format!("url.route_value_{k}(u, \"{name}\")"),
+                        format!("Some({var})"),
+                    ));
+                    values.push(var);
+                }
+                (k, false) => {
+                    reads.push((
+                        format!("url.route_value_{k}(u, \"{name}\")"),
+                        format!("Some(Some({var}))"),
+                    ));
+                    values.push(var);
+                }
+            }
+        }
+        let mut body = format!("return Some({})", ctor(v, &values));
+        for (what, pattern) in reads.iter().rev() {
+            body = format!("match {what} {{\n{pattern} => {{\n{body}\n}}\n_ => {{}}\n}}");
+        }
+        parse += &format!("if {} {{\n{body}\n}}\n", test.join(" && "));
+    }
+    let mut href = String::new();
+    for r in &routes {
+        let v = r.variant;
+        let vars: Vec<String> = v
+            .fields
+            .iter()
+            .map(|(n, _)| format!("p_{}", n.as_deref().unwrap_or_default()))
+            .collect();
+        // The text written as it is, in one literal between the values
+        // encoded: `"/users/" + url.encode(p_name) + "/todos"`.
+        let mut pieces: Vec<String> = Vec::new();
+        let mut text = String::new();
+        for s in &r.segs {
+            match s {
+                Seg::Fixed(t) => text += &format!("/{t}"),
+                Seg::Param(n, true) => text += &format!("/${{p_{n}}}"),
+                Seg::Param(n, false) => {
+                    pieces.push(format!("\"{text}/\""));
+                    pieces.push(format!("url.encode(p_{n})"));
+                    text.clear();
+                }
+            }
+        }
+        if !text.is_empty() || pieces.is_empty() {
+            pieces.push(format!("\"{}\"", if text.is_empty() { "/" } else { &text }));
+        }
+        let path = pieces.join(" + ");
+        let mut query = String::new();
+        for (name, ty) in &v.fields {
+            let name = name.as_deref().unwrap_or_default();
+            if r.segs
+                .iter()
+                .any(|s| matches!(s, Seg::Param(n, _) if n == name))
+            {
+                continue;
+            }
+            let (kind, optional) = query_kind(ty).unwrap_or(("string", true));
+            let text = |x: &str| {
+                if kind == "string" {
+                    x.to_string()
+                } else {
+                    format!("\"${{{x}}}\"")
+                }
+            };
+            query += &if optional {
+                format!(
+                    "match p_{name} {{\nSome(x) => {{\nh = url.route_query(h, \"{name}\", {})\n}}\nNone => {{}}\n}}\n",
+                    text("x")
+                )
+            } else {
+                format!(
+                    "h = url.route_query(h, \"{name}\", {})\n",
+                    text(&format!("p_{name}"))
+                )
+            };
+        }
+        let arm = if query.is_empty() {
+            path
+        } else {
+            format!("{{\nvar h = {path}\n{query}h\n}}")
+        };
+        href += &format!("{} => {arm}\n", ctor(v, &vars));
+    }
+    Ok(Some(format!(
+        "fn parse(u: url.Url) -> Option[{ty}] {{\nlet s = url.route_segments(u)?\nlet n = s.len()\n{parse}None\n}}\nfn href(self) -> String = match self {{\n{href}}}"
+    )))
 }

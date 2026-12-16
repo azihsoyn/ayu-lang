@@ -1,0 +1,56 @@
+// Pages
+//
+// A web app of several pages keeps where it is in its address, so that
+// back, forward and a link opened in a new tab all work. The pages are a
+// type: an enum that `derives Route` (`std/url`), each constructor a page at
+// the path its `@route` gives.
+//
+// `Page.parse(u)` is the page at an address (`None` where there is none),
+// and `p.href()` is a page's address. Both come from the one declaration,
+// so a link cannot point at a page that is not there. A `:name` in the
+// path is read into the field of that name; a field the path does not
+// name comes from the query, and an `Option` one may be missing.
+//
+// It does not matter in which order the routes are written: `/todos/new`
+// is tried before `/todos/:id`, as a fixed segment comes before a
+// parameter. Two routes that could be one address are an error.
+//
+// An app hears its address with
+// `.url(fn(u: url.Url) -> Msg { Opened(Page.parse(u)) })`, and goes to a
+// page with `html.link(p.href(), ...)` or the command `html.go(p.href())`.
+//
+// Add a page `@route("/todos/:id/edit")` for editing a to-do, and print
+// its address.
+
+import "std/url"
+
+enum Page derives Eq, Show, Route {
+  @route("/")
+  Home
+  @route("/todos/:id")
+  Todo(id: Int)
+  @route("/todos/new")
+  New
+  @route("/search")
+  Search(q: String, page: Option[Int])
+}
+
+fn at(path: String) -> Option[Page] = match url.parse("https://todo.example${path}") {
+  Ok(u) => Page.parse(u)
+  Err(_) => None
+}
+
+pub fn main() with Stdio {
+  print(Todo(id: 7).href())
+  print(Search(q: "milk & eggs", page: Some(2)).href())
+  print("${at("/todos/new")}")
+  print("${at("/todos/42")}")
+  print("${at("/todos/forty-two")}")
+  print("${at("/search?q=milk")}")
+}
+
+test "every page is at the address it writes" {
+  for p in [Home, Todo(id: 7), New, Search(q: "a/b?c", page: None)] {
+    assert_eq(at(p.href()), Some(p))
+  }
+}

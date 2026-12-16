@@ -48,6 +48,14 @@ fn with_field_type(item: Item, fields: List[Field]) -> Item = match item {
 // The impls a struct's `derives` clause asks for, `With`'s parameters
 // without their types.
 fn struct_impls(d: StructDecl, packages: Map[String, String]) -> Result[List[Item], ParseError] {
+  match d.derives.find(fn(n: Name) -> Bool { n.text == "Route" }) {
+    Some(n) => return fail(n.span, "`Route` is derived for an enum, each of whose constructors is a page")
+    None => {}
+  }
+  no_route(d.attrs)?
+  for f in d.fields {
+    no_route(f.attrs)?
+  }
   let fields = d.fields.map(fn(f: Field) -> String { f.name })
   let command = args_command(d)?
   // The fields' names in the JSON, as the text of string literals.
@@ -146,6 +154,7 @@ fn derive_enum(d: EnumDecl, packages: Map[String, String]) -> Result[List[Item],
     None => {}
   }
   let command = args_enum(d)?
+  let route = route_enum(d)?
   // Each variant with its fields' count.
   let variants = d.variants.map(fn(v: Variant) -> (String, Int) { (v.name, v.fields.len()) })
   let several = variants.len() > 1
@@ -157,6 +166,8 @@ fn derive_enum(d: EnumDecl, packages: Map[String, String]) -> Result[List[Item],
   derive_expand(d.name, d.generics, d.derives, packages, fn(trait_name: String, t: String) -> String {
     if trait_name == "Args" {
       command
+    } else if trait_name == "Route" {
+      route
     } else if trait_name == "Json" && is_newtype {
       newtype_json(d.variants.get(0).map(fn(v: Variant) -> String { v.name }).unwrap_or(d.name), t)
     } else if trait_name == "Json" {
@@ -853,7 +864,7 @@ fn literal(s: String) -> String {
 }
 
 // The derivable traits.
-fn derivable(name: String) -> Bool = name == "Eq" || name == "Ord" || name == "Hash" || name == "Show" || of_json(name) || of_xml(name) || name == "Args" || name == "With"
+fn derivable(name: String) -> Bool = name == "Eq" || name == "Ord" || name == "Hash" || name == "Show" || of_json(name) || of_xml(name) || name == "Args" || name == "Route" || name == "With"
 
 // What `std/json` derives: `Json` is both of the others, which are its traits.
 fn of_json(name: String) -> Bool = name == "Json" || name == "ToJson" || name == "FromJson"
@@ -882,7 +893,7 @@ fn check_clause(derived: List[Name], packages: Map[String, String]) -> Result[()
   for d in derived {
     let name = d.text
     if !derivable(name) {
-      return fail(d.span, "cannot derive '${name}'; what can be derived is Eq, Ord, Hash, Show, Json, FromJson, ToJson, Xml, FromXml, ToXml, Args and With")
+      return fail(d.span, "cannot derive '${name}'; what can be derived is Eq, Ord, Hash, Show, Json, FromJson, ToJson, Xml, FromXml, ToXml, Args, Route and With")
     }
     let json = of_json(name)
     let xml = of_xml(name)
@@ -896,6 +907,9 @@ fn check_clause(derived: List[Name], packages: Map[String, String]) -> Result[()
     seen = seen.push(name)
     if name == "Args" && packages.values().filter(fn(path: String) -> Bool { path == "std/args" }).len() == 0 {
       return fail(d.span, "`Args` is the trait of the standard package: to derive it, add `import \"std/args\"`")
+    }
+    if name == "Route" && packages.values().filter(fn(path: String) -> Bool { path == "std/url" }).len() == 0 {
+      return fail(d.span, "`Route` is the trait of the standard package: to derive it, add `import \"std/url\"`")
     }
     if json && packages.values().filter(fn(path: String) -> Bool { path == "std/json" }).len() == 0 {
       return fail(d.span, "`${name}` is the trait of the standard package: to derive it, add `import \"std/json\"`")
@@ -933,6 +947,8 @@ fn derive_expand(
       wanted.map(fn(w: String) -> (String, String) { ("xml.${w}", xml_half(both, w)) })
     } else if name == "Args" {
       [("args.Args", write(name, t))].to_list()
+    } else if name == "Route" {
+      [("url.Route", write(name, t))].to_list()
     } else {
       [(name, write(name, t))].to_list()
     }
@@ -960,6 +976,8 @@ fn derive_expand(
         parse_written(moved, src, "xml", "std/xml")
       } else if name == "Args" {
         parse_written(moved, src, "args", "std/args")
+      } else if name == "Route" {
+        parse_written(moved, src, "url", "std/url")
       } else {
         parse_tokens(moved, src)
       }
@@ -1492,4 +1510,323 @@ fn args_enum(d: EnumDecl) -> Result[String, ParseError] {
     i = i + 1
   }
   Ok("fn parse_args(list: Array[String], program: String) -> args.Parsed[${t}] {\n    let name = if program == \"\" { \"${literal(name)}\" } else { program }\n    match args.choose(list, name, \"${literal(about)}\", [${subs.join(", ")}]) {\n    ${arms.join("\n    ")}\n    args.Chose(_, _) => args.Wrong(\"\")\n    args.Stop(text, true) => args.Help(text)\n    args.Stop(text, false) => args.Wrong(text)\n  }\n}")
+}
+
+// ---------------------------------------------------------------- routes
+
+// A segment of a route's path: written as it is (`todos`), or `:id`, read
+// into the field, an `Int` or a `String`.
+enum Seg {
+  Fixed(String)
+  Param(String, Bool)
+}
+
+// A constructor of an enum that derives `Route`, with its path's segments.
+struct RouteOf {
+  variant: Variant
+  path: String
+  segs: Array[Seg]
+}
+
+// An error if `attrs` has a `@route`: it is for a constructor of an enum
+// that derives `Route`.
+fn no_route(attrs: List[Attribute]) -> Result[(), ParseError] = match attrs.find(fn(a: Attribute) -> Bool { a.name == "route" }) {
+  Some(a) => fail(a.span, "`@route` is for a constructor of an enum that derives Route")
+  None => Ok(())
+}
+
+// Whether `text` is an `Int` as a route writes one: digits with no leading
+// `0`, after a `-` for one below zero.
+fn route_int_text(text: String) -> Bool {
+  let digits = if text.starts_with("-") { text.substring(1, text.len()) } else { text }
+  if digits == "" || !all_bytes(digits, fn(b: Int) -> Bool { b >= 48 && b <= 57 }) {
+    return false
+  }
+  let canonical = if digits == "0" { digits.len() == text.len() } else { !digits.starts_with("0") }
+  canonical && text.to_int().is_some()
+}
+
+// Whether every byte of `text` is `ok`.
+fn all_bytes(text: String, ok: fn(Int) -> Bool) -> Bool {
+  let b = text.to_bytes()
+  var k = 0
+  while k < b.len() {
+    if !ok(b.at(k)) {
+      return false
+    }
+    k = k + 1
+  }
+  true
+}
+
+// Whether a segment of one route and one of another can be the same text.
+fn segs_meet(a: Seg, b: Seg) -> Bool = match (a, b) {
+  (Fixed(x), Fixed(y)) => x == y
+  (Fixed(x), Param(_, int)) => !int || route_int_text(x)
+  (Param(_, int), Fixed(x)) => !int || route_int_text(x)
+  (Param(_, _), Param(_, _)) => true
+}
+
+// The order routes are tried in: at the first segment where one is fixed
+// and the other a parameter, the fixed one first.
+fn route_order(a: Array[Seg], b: Array[Seg]) -> Int {
+  var i = 0
+  while i < a.len() && i < b.len() {
+    match (a.at(i), b.at(i)) {
+      (Fixed(_), Param(_, _)) => return -1
+      (Param(_, _), Fixed(_)) => return 1
+      _ => {}
+    }
+    i = i + 1
+  }
+  a.len() - b.len()
+}
+
+fn is_param(s: Seg, name: String) -> Bool = match s {
+  Param(n, _) => n == name
+  Fixed(_) => false
+}
+
+// The segments of a route's path, `"/todos/:id"`, each parameter's field
+// found in `v`.
+fn route_segs(path: String, v: Variant, at: Span) -> Result[Array[Seg], ParseError] {
+  if !path.starts_with("/") {
+    return fail(at, "a route's path starts with `/`: `/${path}`")
+  }
+  let rest = path.substring(1, path.len())
+  var segs: Array[Seg] = Array.new()
+  if rest == "" {
+    return Ok(segs)
+  }
+  for part in rest.split("/") {
+    if part == "" {
+      return fail(at, "a route's path has no empty segment (`//`), and no `/` at its end")
+    }
+    if part.starts_with(":") {
+      let name = part.substring(1, part.len())
+      let field = v.fields.find(fn(f: (Option[String], TypeExpr)) -> Bool { f.0 == Some(name) })
+      let ty = match field {
+        Some(f) => f.1
+        None => return fail(at, "`:${name}` is read into a field of '${v.name}' of that name, which it does not have")
+      }
+      if segs.any(fn(s: Seg) -> Bool { is_param(s, name) }) {
+        return fail(at, "`:${name}` is in the path twice")
+      }
+      let int = match ty {
+        TNamed(n, Nil, _) if n == "Int" => true
+        TNamed(n, Nil, _) if n == "String" => false
+        _ => return fail(at, "`:${name}` is a segment of the path: its field is an Int or a String")
+      }
+      segs = segs.push(Param(name, int))
+    } else if part == "." || part == ".." {
+      return fail(at, "a route's path has no `.` or `..` segment")
+    } else if !all_bytes(part, fn(b: Int) -> Bool { b >= 48 && b <= 57 || b >= 65 && b <= 90 || b >= 97 && b <= 122 || b == 45 || b == 46 || b == 95 || b == 126 }) {
+      return fail(at, "`${part}`: a fixed segment of a route is letters, digits and `-._~`")
+    } else {
+      segs = segs.push(Fixed(part))
+    }
+  }
+  Ok(segs)
+}
+
+// How a field that is not in the path is read from the query: `int`,
+// `bool` or `string`, and whether it may be missing (`Option`); "" for a
+// type the query does not hold.
+fn query_kind(t: TypeExpr) -> (String, Bool) {
+  let plain = fn(x: TypeExpr) -> String {
+    match x {
+      TNamed(n, Nil, _) if n == "Int" => "int"
+      TNamed(n, Nil, _) if n == "Bool" => "bool"
+      TNamed(n, Nil, _) if n == "String" => "string"
+      _ => ""
+    }
+  }
+  match t {
+    TNamed(n, Cons(arg, Nil), _) if n == "Option" => (plain(arg), true)
+    _ => (plain(t), false)
+  }
+}
+
+fn field_name(f: (Option[String], TypeExpr)) -> String = f.0.unwrap_or("")
+
+// The methods of `Route` for an enum that derives it; "" for one that does
+// not, which may have no `@route`.
+fn route_enum(d: EnumDecl) -> Result[String, ParseError] {
+  let at = match d.derives.find(fn(n: Name) -> Bool { n.text == "Route" }) {
+    None => {
+      no_route(d.attrs)?
+      for v in d.variants {
+        no_route(v.attrs)?
+      }
+      return Ok("")
+    }
+    Some(n) => n.span
+  }
+  no_route(d.attrs)?
+  if d.generics != Nil {
+    return fail(at, "`Route` is derived for an enum without type parameters")
+  }
+  var routes: Array[RouteOf] = Array.new()
+  for v in d.variants {
+    var path: Option[(String, Span)] = None
+    for a in v.attrs.filter(fn(a: Attribute) -> Bool { a.name == "route" }) {
+      if path.is_some() {
+        return fail(a.span, "'${v.name}' has one `@route`")
+      }
+      path = match a.args {
+        Cons(arg, Nil) if arg.name == "path" => match arg.value {
+          Some(AStr(p)) => Some((p, a.span))
+          _ => return fail(a.span, "`@route` takes the path: `@route(\"/todos/:id\")`")
+        }
+        _ => return fail(a.span, "`@route` takes the path: `@route(\"/todos/:id\")`")
+      }
+    }
+    let (p, p_at) = match path {
+      Some(x) => x
+      None => return fail(v.span, "'${v.name}' has no `@route`: each page of a Route is at a path, as `@route(\"/todos/:id\")` before it")
+    }
+    if v.fields.any(fn(f: (Option[String], TypeExpr)) -> Bool { f.0.is_none() }) {
+      return fail(v.span, "the fields of '${v.name}' are named, as its path and query name them: `${v.name}(id: Int)`")
+    }
+    let segs = route_segs(p, v, p_at)?
+    for f in v.fields {
+      let name = field_name(f)
+      if !segs.any(fn(s: Seg) -> Bool { is_param(s, name) }) && query_kind(f.1).0 == "" {
+        return fail(v.span, "'${name}' is not in the path, so it is read from the query: an Int, a Bool or a String, or an Option of one")
+      }
+    }
+    routes = routes.push(RouteOf { variant: v, path: p, segs: segs })
+  }
+  // Two routes at one address, with nothing to choose between them.
+  var i = 0
+  while i < routes.len() {
+    let a = routes.at(i)
+    var k = 0
+    while k < i {
+      let b = routes.at(k)
+      var meet = a.segs.len() == b.segs.len()
+      var j = 0
+      while meet && j < a.segs.len() {
+        meet = segs_meet(a.segs.at(j), b.segs.at(j))
+        j = j + 1
+      }
+      if meet && route_order(a.segs, b.segs) == 0 {
+        var example: Array[String] = Array.new()
+        j = 0
+        while j < a.segs.len() {
+          example = example.push(match (a.segs.at(j), b.segs.at(j)) {
+            (Fixed(t), _) => t
+            (_, Fixed(t)) => t
+            (Param(_, true), _) => "0"
+            (_, Param(_, true)) => "0"
+            _ => "x"
+          })
+          j = j + 1
+        }
+        return fail(a.variant.span, "'${b.variant.name}' (`${b.path}`) and '${a.variant.name}' (`${a.path}`) are both the page at `/${example.join("/")}`: give one a fixed segment where the other has a parameter, or a path of its own")
+      }
+      k = k + 1
+    }
+    i = i + 1
+  }
+  let t = d.name
+  let order = routes.sort_by(fn(a: RouteOf, b: RouteOf) -> Int { route_order(a.segs, b.segs) })
+  var parse = ""
+  for r in order {
+    let v = r.variant
+    var checks: Array[String] = ["n == ${r.segs.len()}"]
+    var j = 0
+    while j < r.segs.len() {
+      match r.segs.at(j) {
+        Fixed(f) => checks = checks.push("s.at(${j}) == \"${f}\"")
+        Param(_, _) => {}
+      }
+      j = j + 1
+    }
+    // Each field's value, and the reads that may find none, outermost first.
+    var values: Array[String] = Array.new()
+    var reads: Array[(String, String)] = Array.new()
+    for f in v.fields {
+      let name = field_name(f)
+      let var_name = "p_${name}"
+      var place = -1
+      j = 0
+      while j < r.segs.len() {
+        if is_param(r.segs.at(j), name) {
+          place = j
+        }
+        j = j + 1
+      }
+      if place >= 0 {
+        match r.segs.at(place) {
+          Param(_, true) => {
+            reads = reads.push(("url.route_int(s.at(${place}))", "Some(${var_name})"))
+            values = values.push(var_name)
+          }
+          _ => values = values.push("s.at(${place})")
+        }
+      } else {
+        let (kind, optional) = query_kind(f.1)
+        if kind == "string" && optional {
+          values = values.push("u.query_value(\"${name}\")")
+        } else if kind == "string" {
+          reads = reads.push(("u.query_value(\"${name}\")", "Some(${var_name})"))
+          values = values.push(var_name)
+        } else if optional {
+          reads = reads.push(("url.route_value_${kind}(u, \"${name}\")", "Some(${var_name})"))
+          values = values.push(var_name)
+        } else {
+          reads = reads.push(("url.route_value_${kind}(u, \"${name}\")", "Some(Some(${var_name}))"))
+          values = values.push(var_name)
+        }
+      }
+    }
+    var body = "return Some(${ctor_text(v, values.to_list())})"
+    var m = reads.len() - 1
+    while m >= 0 {
+      let (what, pattern) = reads.at(m)
+      body = "match ${what} {\n${pattern} => {\n${body}\n}\n_ => {}\n}"
+      m = m - 1
+    }
+    parse = parse + "if ${checks.join(" && ")} {\n${body}\n}\n"
+  }
+  var href = ""
+  for r in routes {
+    let v = r.variant
+    let vars = v.fields.map(fn(f: (Option[String], TypeExpr)) -> String { "p_${field_name(f)}" })
+    // The text written as it is, in one literal between the values encoded.
+    var pieces: Array[String] = Array.new()
+    var text = ""
+    for s in r.segs {
+      match s {
+        Fixed(f) => text = text + "/${f}"
+        Param(n, true) => text = text + "/\${p_${n}}"
+        Param(n, false) => {
+          pieces = pieces.push("\"${text}/\"")
+          pieces = pieces.push("url.encode(p_${n})")
+          text = ""
+        }
+      }
+    }
+    if text != "" || pieces.len() == 0 {
+      pieces = pieces.push("\"${if text == "" { "/" } else { text }}\"")
+    }
+    let p = pieces.join(" + ")
+    var query = ""
+    for f in v.fields {
+      let name = field_name(f)
+      if !r.segs.any(fn(s: Seg) -> Bool { is_param(s, name) }) {
+        let (kind, optional) = query_kind(f.1)
+        let shown = fn(x: String) -> String { if kind == "string" { x } else { "\"\${${x}}\"" } }
+        query = query + if optional {
+          "match p_${name} {\nSome(x) => {\nh = url.route_query(h, \"${name}\", ${shown("x")})\n}\nNone => {}\n}\n"
+        } else {
+          "h = url.route_query(h, \"${name}\", ${shown("p_${name}")})\n"
+        }
+      }
+    }
+    let arm = if query == "" { p } else { "{\nvar h = ${p}\n${query}h\n}" }
+    href = href + "${ctor_text(v, vars)} => ${arm}\n"
+  }
+  Ok("fn parse(u: url.Url) -> Option[${t}] {\nlet s = url.route_segments(u)?\nlet n = s.len()\n${parse}None\n}\nfn href(self) -> String = match self {\n${href}}")
 }

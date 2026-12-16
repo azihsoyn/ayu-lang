@@ -146,6 +146,78 @@ pub opaque struct Part
 
 What a `${...}` of a URL holds.
 
+### Route
+
+```ayu fragment
+pub trait Route {
+  /// The page at `u` (its path, and its query), or `None` if no page is
+  /// there.
+  fn parse(u: Url) -> Option[Self]
+
+  /// The page's address: its path, then its query if it has one
+  /// (`/search?q=milk`), each value written as `%XX` where it is not a
+  /// letter, a digit or one of `-._~`.
+  fn href(self) -> String
+}
+```
+
+A type whose values are the pages of a site, each at an address of its
+own: `derives Route` writes it from the `@route("/todos/:id")` on each
+constructor (SPEC §10.4, "Routes"). The two directions are made from one
+declaration, so a link and the page it opens cannot disagree:
+`Page.parse(u)` is `Some(p)` for the address `p.href()` of every page `p`.
+
+```ayu run
+import "std/url"
+
+enum Page derives Eq, Show, Route {
+  @route("/")
+  Home
+  @route("/todos/new")
+  New
+  @route("/todos/:id")
+  Todo(id: Int)
+  @route("/users/:name/todos")
+  UserTodos(name: String)
+  @route("/search")
+  Search(q: String, page: Option[Int])
+}
+
+fn at(path: String) -> String = match url.parse("https://example.com${path}") {
+  Ok(u) => match Page.parse(u) {
+    Some(p) => "${p}"
+    None => "no page"
+  }
+  Err(_) => "not a URL"
+}
+
+pub fn main() with Stdio {
+  print(Todo(id: 3).href())
+  print(UserTodos(name: "Ada Lovelace").href())
+  print(Search(q: "milk & eggs", page: Some(2)).href())
+  print(at("/"))
+  print(at("/todos/new"))
+  print(at("/todos/42/"))
+  print(at("/todos/forty-two"))
+  print(at("/users/a%2Fb/todos"))
+  print(at("/search?q=milk"))
+  print(at("/search"))
+}
+```
+
+```output
+/todos/3
+/users/Ada%20Lovelace/todos
+/search?q=milk%20%26%20eggs&page=2
+Home
+New
+Todo(42)
+no page
+UserTodos("a/b")
+Search("milk", None)
+no page
+```
+
 ## Traits implemented
 
 - `impl Show for Error`
@@ -251,6 +323,64 @@ of `-._~`. It is an error if a value stands where the scheme, the host or
 the port is; if a value in the path is empty, `.` or `..` (a segment that
 is not there, or that goes up); if a base is not the first thing, or has a
 query or a fragment; or if what is written is not a URL (`parse`).
+
+### route_segments
+
+```ayu fragment
+fn url.route_segments(u: url.Url) -> Option[Array[String]]
+```
+
+The segments of `u`'s path, each with its `%XX` read: `[]` for `/` (or
+no path), `["todos", "3"]` for `/todos/3` or `/todos/3/`. `None` if a
+segment is empty (`//`), `.` or `..`, or is not `%XX` and UTF-8, as no
+page is there. (For `derives Route`.)
+
+### route_int
+
+```ayu fragment
+fn url.route_int(text: String) -> Option[Int]
+```
+
+The `Int` a segment or a query value writes, in the one way `href`
+writes it: digits with no leading `0` (but `0` itself), after a `-` for
+one below zero. `None` for any other text, and for one too large. (For
+`derives Route`.)
+
+### route_bool
+
+```ayu fragment
+fn url.route_bool(text: String) -> Option[Bool]
+```
+
+The `Bool` a query value writes: `true` or `false`. (For `derives
+Route`.)
+
+### route_value_int
+
+```ayu fragment
+fn url.route_value_int(u: url.Url, name: String) -> Option[Option[Int]]
+```
+
+The `Int` of the query's `name`: `Some(None)` if it is not there, and
+`None` if what is there is not an `Int` (`route_int`). (For `derives
+Route`.)
+
+### route_value_bool
+
+```ayu fragment
+fn url.route_value_bool(u: url.Url, name: String) -> Option[Option[Bool]]
+```
+
+The `Bool` of the query's `name`: `Some(None)` if it is not there, and
+`None` if what is there is not `true` or `false`. (For `derives Route`.)
+
+### route_query
+
+```ayu fragment
+fn url.route_query(href: String, name: String, value: String) -> String
+```
+
+`href` with `name=value` after its query. (For `derives Route`.)
 
 ### encode
 

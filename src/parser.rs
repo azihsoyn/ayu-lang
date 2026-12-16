@@ -365,7 +365,7 @@ fn invariant_fn(s: &StructDecl) -> Option<Item> {
 }
 
 /// The attributes there are (SPEC §4, attributes).
-const ATTRIBUTES: [&str; 5] = ["allow", "arg", "health", "json", "xml"];
+const ATTRIBUTES: [&str; 6] = ["allow", "arg", "health", "json", "route", "xml"];
 
 /// Where attributes stand, for checking that they may.
 enum Place<'a> {
@@ -404,6 +404,8 @@ fn check_places(attrs: &[Attribute], place: Place) -> PResult<()> {
             // What it says, and whether the type derives `Args`, `derives
             // Args` checks (`src/derive.rs`).
             ("arg", Place::Type(..)) => {}
+            // And `derives Route`, `@route`.
+            ("route", Place::Type(..)) => {}
             (n, Place::Type(..)) if n == LINEAR_ATTR || n == OPAQUE_ATTR || n == NEWTYPE_ATTR => {}
             ("allow", _) => {
                 return Err(CompileError::new(a.span, "`@allow` goes before a function"));
@@ -418,6 +420,12 @@ fn check_places(attrs: &[Attribute], place: Place) -> PResult<()> {
                 return Err(CompileError::new(
                     a.span,
                     "`@arg` goes before a field of a type that derives Args",
+                ));
+            }
+            ("route", _) => {
+                return Err(CompileError::new(
+                    a.span,
+                    "`@route` goes before a constructor of an enum that derives Route",
                 ));
             }
             ("json", Place::Type(name, _)) => {
@@ -1279,12 +1287,30 @@ impl Parser<'_> {
                 return Err(CompileError::new(
                     span,
                     format!(
-                        "unknown attribute '@{name}'; the attributes are @allow, @arg, @health, @json and @xml"
+                        "unknown attribute '@{name}'; the attributes are @allow, @arg, @health, @json, @route and @xml"
                     ),
                 ));
             }
             self.expect(Tok::LParen, "'('")?;
             let mut args: Vec<AttrArg> = Vec::new();
+            // `@route("/todos/:id")`: the path, its one argument.
+            if name == "route"
+                && let Tok::Str(path) = self.peek().clone()
+            {
+                let at = self.bump().span;
+                self.expect(Tok::RParen, "')': `@route` takes the path alone")?;
+                out.push(Attribute {
+                    name,
+                    args: vec![AttrArg {
+                        name: "path".to_string(),
+                        value: Some(AttrValue::Str(path)),
+                        span: at,
+                    }],
+                    span,
+                });
+                self.skip_semis();
+                continue;
+            }
             loop {
                 let (arg, arg_span) = self.lower("an argument name")?;
                 let value = if self.eat(&Tok::Colon) {

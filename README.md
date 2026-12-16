@@ -9,9 +9,10 @@
 
 A functional, verification-oriented programming language that compiles to WebAssembly.
 Its checks (contracts, overflow, array bounds) go to Z3 before the program runs: one that
-can fail comes with the input that breaks it, one that is proved is left out of the
-compiled code (always in the standard library, and in yours with `--verify`), and the rest
-stay at run time. Tasks and channels are Go-style, and run as green threads on
+can fail comes with the input that breaks it, and one that is not proved stays at run time.
+A proved check is left out of the compiled code: every kind in the standard library, and
+contracts and overflow in yours with `--verify`. Tasks and channels are Go-style; `ayu run`
+and executables run them as green threads on
 [greent](https://github.com/azihsoyn/greent-wasmtime).
 
 **[ayu-lang.org](https://ayu-lang.org/)**: the documentation, a tour
@@ -143,11 +144,12 @@ Allocating is faster than Rust and linked lists are level. Text, maps, arrays an
 are within 1.5x; the rest are within 2x. The milestone is every program within about
 1.5x of Rust: [bench/ROADMAP.md](bench/ROADMAP.md) says where each stands and why.
 
-Against Go, channels are level: unbuffered `pingpong` takes 2.6 ms in both, and a
+Against Go ([bench/README.md](bench/README.md)'s table), channels are level: unbuffered `pingpong` takes 2.6 ms in both, and a
 `pipeline` of four workers 9.5 ms against 9.4 ms. Starting a task is about 3x behind
 (10,000 tasks, 8.1 ms against 2.7 ms). Tasks are green threads that `ayu run` schedules on
 [greent](https://github.com/azihsoyn/greent-wasmtime), a runtime on Wasmtime that runs
-wasi-threads M:N, so a task that waits on a channel parks only itself.
+wasi-threads M:N, so a task that waits on a channel or on blocking I/O parks only itself, not
+a thread of the operating system.
 [bench/README.md](bench/README.md) has all the programs, Go next to them, what each
 column measures, and how to compare two versions of the compiler.
 

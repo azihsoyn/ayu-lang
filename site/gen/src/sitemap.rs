@@ -70,6 +70,8 @@ fn escape(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
 }
 
 #[cfg(test)]
@@ -104,6 +106,7 @@ mod tests {
             ]
         );
         assert!(robots().contains("Sitemap: https://ayu-lang.org/sitemap.xml"));
+        assert!(sitemap(&["a&b'c\".html".to_string()]).contains("a&amp;b&apos;c&quot;.html"));
     }
 
     #[test]

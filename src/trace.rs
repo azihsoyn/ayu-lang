@@ -882,7 +882,8 @@ pub fn otlp_json(
     )
 }
 
-/// One traced run of a test or a case, for [`otlp_test_json`].
+/// One traced run of a test or a case, for [`otlp_test_json`], or of a
+/// bench, for [`otlp_bench_json`].
 #[derive(Debug, Clone)]
 pub struct TestRun {
     /// The test's name; a case's is `test / case`.
@@ -911,6 +912,61 @@ pub const TEST_FAILED: &str = "the test failed in this call";
 pub fn otlp_test_json(
     service: &str,
     suite: &str,
+    runs: &[TestRun],
+    seed: u64,
+    otel: Otel,
+) -> String {
+    let any_failed = runs.iter().any(|r| r.failed);
+    let suite_status = if any_failed { "failure" } else { "success" };
+    otlp_runs_json(
+        service,
+        suite,
+        vec![
+            (Name::TestSuiteName, Attr::Str(suite.to_string())),
+            (Name::TestSuiteRunStatus, Attr::Str(suite_status.into())),
+        ],
+        &|run| {
+            let status = if run.failed { "fail" } else { "pass" };
+            vec![
+                (Name::TestCaseName, Attr::Str(run.name.clone())),
+                (Name::TestCaseResultStatus, Attr::Str(status.into())),
+            ]
+        },
+        runs,
+        seed,
+        otel,
+    )
+}
+
+/// The traced round of each bench as OTLP/JSON (SPEC §12.11), as
+/// `service`'s: one trace, whose root span is `ayu bench` of `program`,
+/// with a span for each bench, named by its `ayu.bench.name`, and what its
+/// code did under that. The trace's id comes from `seed`.
+pub fn otlp_bench_json(
+    service: &str,
+    program: &str,
+    runs: &[TestRun],
+    seed: u64,
+    otel: Otel,
+) -> String {
+    otlp_runs_json(
+        service,
+        &format!("ayu bench {program}"),
+        Vec::new(),
+        &|run| vec![(Name::BenchName, Attr::Str(run.name.clone()))],
+        runs,
+        seed,
+        otel,
+    )
+}
+
+/// Runs as one trace: a root span named `root`, a span for each run
+/// under it, and what the run's code did under that.
+fn otlp_runs_json(
+    service: &str,
+    root: &str,
+    root_attrs: Vec<(Name, Attr)>,
+    run_attrs: &dyn Fn(&TestRun) -> Vec<(Name, Attr)>,
     runs: &[TestRun],
     seed: u64,
     otel: Otel,
@@ -956,7 +1012,6 @@ pub fn otlp_test_json(
     let mut out = Vec::new();
     for run in runs {
         let run_id = new_id();
-        let status = if run.failed { "fail" } else { "pass" };
         out.push(span(
             &run_id,
             Some(&suite_id),
@@ -964,11 +1019,7 @@ pub fn otlp_test_json(
             1,
             run.start_unix_nanos,
             run.end_unix_nanos,
-            [
-                attr(Name::TestCaseName, &Attr::Str(run.name.clone())),
-                attr(Name::TestCaseResultStatus, &Attr::Str(status.into())),
-            ]
-            .concat(),
+            run_attrs(run).iter().map(|(k, v)| attr(*k, v)).collect(),
             failed(run.failed),
         ));
         let ids: Vec<String> = run.spans.iter().map(|_| new_id()).collect();
@@ -1003,21 +1054,16 @@ pub fn otlp_test_json(
     let start = runs.iter().map(|r| r.start_unix_nanos).min().unwrap_or(0);
     let end = runs.iter().map(|r| r.end_unix_nanos).max().unwrap_or(start);
     let any_failed = runs.iter().any(|r| r.failed);
-    let suite_status = if any_failed { "failure" } else { "success" };
     out.insert(
         0,
         span(
             &suite_id,
             None,
-            suite,
+            root,
             1,
             start,
             end,
-            [
-                attr(Name::TestSuiteName, &Attr::Str(suite.to_string())),
-                attr(Name::TestSuiteRunStatus, &Attr::Str(suite_status.into())),
-            ]
-            .concat(),
+            root_attrs.iter().map(|(k, v)| attr(*k, v)).collect(),
             failed(any_failed),
         ),
     );

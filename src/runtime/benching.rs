@@ -103,6 +103,43 @@ fn instructions(runner: &Runner, name: &str, seed: Option<u64>) -> Option<f64> {
     Some(three.saturating_sub(one) as f64 / 2.0)
 }
 
+/// One more round of each bench that ran, in `traced`, the benches built
+/// with trace points (SPEC §12.11): what its code did, to show where the
+/// time goes. The call is the whole bench, so what it does before its
+/// `measure` is there too. A bench that fails here is left out.
+pub fn trace_benches(
+    traced: &[u8],
+    results: &[BenchResult],
+    seed: Option<u64>,
+) -> Result<Vec<crate::trace::TestRun>> {
+    let runner = Runner::new(traced)?;
+    let sites = super::sites(traced);
+    let mut runs = Vec::new();
+    for r in results.iter().filter(|r| r.now.is_ok()) {
+        let export = format!("{}{}", crate::codegen::BENCH_PREFIX, r.name);
+        let options = RunOptions {
+            hash_seed: seed,
+            trace: true,
+            ..RunOptions::default()
+        };
+        let Ok((_, host)) = runner.call_rounds(&export, &[], options, 1) else {
+            continue;
+        };
+        let Some(rec) = host.trace.as_ref() else {
+            continue;
+        };
+        let end = rec.now();
+        runs.push(crate::trace::TestRun {
+            name: r.name.clone(),
+            spans: crate::trace::all_spans(rec, &sites, end, None),
+            start_unix_nanos: rec.start_unix_nanos,
+            end_unix_nanos: rec.start_unix_nanos + end,
+            failed: false,
+        });
+    }
+    Ok(runs)
+}
+
 /// Finds how many rounds take `goal`, as Go's `testing` does: from one
 /// round, each run's time says how many the next one tries.
 fn calibrate(

@@ -1,8 +1,8 @@
-# Where the checks go: how Ayu leaves proved checks out of WebAssembly
+# How Ayu leaves proved checks out of WebAssembly
 
 Ayu checks every contract, overflow and array index at run time, and leaves out the ones Z3 proves. Here is what that does to a binary search, down to the WebAssembly.
 
-## Every check, every time
+## What Ayu checks at run time
 
 An Ayu program checks a lot while it runs:
 
@@ -50,7 +50,7 @@ pub fn main() with Stdio {
 3 -1
 ```
 
-`(lo + hi) / 2` is the line with a famous bug. In 2006, Joshua Bloch wrote that the binary search he had written for the JDK computed it in 32-bit `int`. On an array of more than about a billion elements, the sum overflowed to a negative number, and the bug had been there for nine years or so. In Ayu, `Int` is 64-bit, an array has at most 2^28 elements, and an overflow would stop the program rather than give a negative index.
+`(lo + hi) / 2` is a well-known place for an overflow. With 32-bit integers, `lo + hi` overflows on an array of about a billion elements or more, and many binary searches were written that way (see ["Nearly All Binary Searches and Mergesorts are Broken"](https://research.google/blog/extra-extra-read-all-about-it-nearly-all-binary-searches-and-mergesorts-are-broken/), Google Research blog, 2006). In Ayu, `Int` is 64-bit, an array has at most 2^28 elements, and an overflow would stop the program rather than give a negative index.
 
 ## Proving it
 
@@ -193,7 +193,7 @@ Built as an executable (`ayu build --exe --release`) on an Apple Silicon Mac, it
 
 Most of that is the loop's `invariant` and `decreases`, which a plain build checks on every pass. Without those two lines, the plain build took 0.34 seconds and the `--verify` build 0.30, the difference being the index check and the `ensures`. So the clauses you write to help the prover cost time at run time, until it proves them. This is a small program on one machine, so take the numbers as a sign, not a benchmark.
 
-## The standard library: proved once, left out of every build
+## The standard library
 
 Your own code loses its proved checks only with `--verify`, which needs Z3. The standard library loses them in every build, with no solver at all.
 

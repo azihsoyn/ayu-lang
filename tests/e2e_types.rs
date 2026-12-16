@@ -2168,6 +2168,60 @@ pub fn main() with Stdio {
 }
 
 #[test]
+fn json_numbers_read_eight_digits_at_a_time_as_one_at_a_time() {
+    // After the point, std/json reads 8 digits at once while they all count.
+    // Fractions of every length up to 20 after whole parts of 1 to 3
+    // digits read as `to_float` reads them; and with a byte just outside
+    // the digits (`/` is one below `0`, `:` one above `9`) or a letter at
+    // every place after the point, the text is refused, as it must be.
+    let src = r##"
+import "std/json"
+
+fn digits(seed: Int, n: Int) -> String {
+  var t = ""
+  var x = seed
+  var k = 0
+  while k < n {
+    x = (x * 1103515245 + 12345) % 2147483648
+    t = t + "${x / 65536 % 10}"
+    k = k + 1
+  }
+  t
+}
+
+pub fn main() -> Int {
+  var wrong = 0
+  var whole = 1
+  while whole <= 3 {
+    var n = 1
+    while n <= 20 {
+      let t = digits(whole * 100 + n, whole) + "." + digits(n, n)
+      let first = if t.starts_with("0") { "7" + t.substring(1, t.len()) } else { t }
+      match json.parse(first) {
+        Ok(json.Float(x)) => if Some(x) != first.to_float() { wrong = wrong + 1 }
+        _ => wrong = wrong + 1
+      }
+      // A wrong byte at every place after the point.
+      let point = first.find(".").unwrap_or(0)
+      var at = point + 1
+      while at < first.len() {
+        for c in ["/", ":", "a"] {
+          let bad = first.substring(0, at) + c + first.substring(at + 1, first.len())
+          if json.parse(bad).is_ok() { wrong = wrong + 1 }
+        }
+        at = at + 1
+      }
+      n = n + 1
+    }
+    whole = whole + 1
+  }
+  wrong
+}
+"##;
+    assert_eq!(call(src, "main", &[]), Some(0));
+}
+
+#[test]
 fn json_read_straight_is_read_through_a_value() {
     // `json.read` reads a type that derives `Json` straight from the text,
     // and gives up to `parse` and `from_json` on anything else: what it

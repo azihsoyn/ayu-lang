@@ -294,6 +294,27 @@ pub fn main() -> Int = "abc".to_bytes().raw_scan(0, 98, 98, 0, 256)
     let err = err.to_string();
     assert!(err.contains("type Bytes has no method 'raw_scan'"), "{err}");
     assert!(!err.contains("raw_scan("), "the error lists it: {err}");
+    // Nor the other private methods of `Bytes` that std calls.
+    for (call, name) in [
+        ("raw_word(0)", "raw_word"),
+        ("raw_skip_space(0)", "raw_skip_space"),
+        ("raw_append_str(\"x\", 0, 1)", "raw_append_str"),
+    ] {
+        let src = format!("pub fn main() -> Int = \"abc\".to_bytes().{call}.len()\n");
+        let src = if name == "raw_append_str" {
+            src
+        } else {
+            src.replace(".len()", "")
+        };
+        let Err(err) = ayu::check(&src) else {
+            panic!("a program calls {name}")
+        };
+        let err = err.to_string();
+        assert!(
+            err.contains(&format!("type Bytes has no method '{name}'")),
+            "{err}"
+        );
+    }
 }
 
 /// A JSON string of every length around 16 and its multiples, plain, with an
@@ -511,4 +532,84 @@ pub fn check() -> Int {
     let typed = ayu::check(src).unwrap_or_else(|e| panic!("compile error: {e}"));
     let wasm = ayu::generate_with(&typed, ayu::codegen::Options::default());
     assert_eq!(call(&wasm, "check", &[]), 0);
+}
+
+const WORD: &str = r#"
+fn word(b: Bytes, i: Int) -> Int = b.raw_word(i)
+
+// The bytes 0, 1, ... n - 1, each times 37 and some, so that no two are alike.
+fn bytes(n: Int) -> Bytes {
+  var b = Bytes.new()
+  var k = 0
+  while k < n {
+    b = b.push((k * 37 + 11) % 256)
+    k = k + 1
+  }
+  b
+}
+
+// The 8 bytes from `i`, the first lowest, read one at a time.
+fn slow(b: Bytes, i: Int) -> Int {
+  var w = 0
+  var k = 7
+  while k >= 0 {
+    w = w.shift_left(8).bit_or(b.at(i + k))
+    k = k - 1
+  }
+  w
+}
+
+// For bytes of each length up to 40 and each `i` the word fits at: how many
+// reads differ from the bytes read one at a time.
+pub fn compare() -> Int {
+  var differ = 0
+  var n = 8
+  while n <= 40 {
+    let b = bytes(n)
+    var i = 0
+    while i + 8 <= n {
+      if word(b, i) != slow(b, i) {
+        differ = differ + 1
+      }
+      i = i + 1
+    }
+    n = n + 1
+  }
+  differ
+}
+
+pub fn at(n: Int, i: Int) -> Int = word(bytes(n), i)
+"#;
+
+/// `raw_word` reads the 8 bytes a loop over single bytes reads, at every
+/// place they fit; and it traps where any of them is past the end, or the
+/// place is before the start, as `at` does, never reading the memory after
+/// the bytes (a buffer over-read, the way of Heartbleed).
+#[test]
+fn a_word_is_eight_bytes_read_at_once_and_never_past_the_end() {
+    let src = WORD.to_string();
+    let typed = ayu::check_with_prelude_fns(&src, ayu::Mode::Build, &["word"])
+        .unwrap_or_else(|e| panic!("compile error: {e}"));
+    let wasm = ayu::generate_with(&typed, ayu::codegen::Options::default());
+    assert_eq!(call(&wasm, "compare", &[]), 0);
+    for (n, i) in [(8, 0), (9, 1), (16, 8)] {
+        ayu::runtime::run(&wasm, "at", &[n, i], false)
+            .unwrap_or_else(|e| panic!("{n} bytes from {i}: {e:#}"));
+    }
+    for (n, i) in [
+        (0, 0),
+        (7, 0),
+        (8, 1),
+        (16, 9),
+        (16, -1),
+        (16, -8),
+        (16, i64::MIN),
+        (16, i64::MAX),
+        (16, i64::MAX - 3),
+    ] {
+        assert!(
+            ayu::runtime::run(&wasm, "at", &[n, i], false).is_err(),
+            "{n} bytes from {i} should trap"
+        );
+    }
 }

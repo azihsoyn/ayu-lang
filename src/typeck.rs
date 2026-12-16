@@ -1548,6 +1548,10 @@ pub enum ArrayOp {
     /// `raw_skip_space(from)`: the first byte at or after `from` that is not
     /// a space, a tab, a line feed or a carriage return.
     SkipSpace,
+    /// `(b: Bytes, i) -> Int`: the 8 bytes from `i`, the first lowest, read
+    /// at once. It traps unless `0 <= i` and `i + 8 <= b.len()` (std/json
+    /// reads 8 digits at a time with it).
+    Word,
     /// `(b: Bytes, other: Bytes, from, to) -> Bytes`: `b` with the bytes of
     /// `other` from `from` up to `to` after its own, copied at once. It
     /// traps unless `0 <= from <= to <= other.len()`: the prelude's
@@ -7767,6 +7771,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             "string_range" if bytes => ArrayOp::RawStringRange,
             "scan" if bytes => ArrayOp::Scan,
             "skip_space" if bytes => ArrayOp::SkipSpace,
+            "word" if bytes => ArrayOp::Word,
             "append" if bytes => ArrayOp::Append,
             "append_str" if bytes => ArrayOp::AppendStr,
             "fill" => ArrayOp::Fill,
@@ -7782,6 +7787,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             ArrayOp::RawStringRange => (vec![Types::INT, Types::INT], Types::STRING),
             ArrayOp::Scan => (vec![Types::INT; 5], Types::INT),
             ArrayOp::SkipSpace => (vec![Types::INT], Types::INT),
+            ArrayOp::Word => (vec![Types::INT], Types::INT),
             ArrayOp::Append => (vec![ty, Types::INT, Types::INT], ty),
             ArrayOp::AppendStr => (vec![Types::STRING, Types::INT, Types::INT], ty),
             ArrayOp::Fill => (vec![Types::INT, elem], ty),
@@ -7804,6 +7810,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             | ArrayOp::FromString
             | ArrayOp::Scan
             | ArrayOp::SkipSpace => vec![ty],
+            ArrayOp::Word => vec![ty, Types::INT],
         };
         let tmps = tmp_types
             .into_iter()

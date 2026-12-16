@@ -1193,6 +1193,25 @@ fn fraction(b: Bytes, start: Int, point: Int, n: Int, digits: Int, negative: Boo
   if !is_digit(byte(b, i)) {
     return any_number(b, start)
   }
+  // Eight digits at once, where they all count and there is room for them
+  // (`-65.613616999999977` reads `61361699` so), as fast_float (Lemire, MIT,
+  // Apache 2.0 or Boost) and simdjson read them: a byte below `0` or above
+  // `9` sets a bit of the test, and each pair of digits, then each pair of
+  // those, is added up in the same word. (Written here, not called: a call
+  // for it cost more than the digits it saves.)
+  if m > 0 && m < 1000000000 && i + 8 <= b.len() {
+    let w = b.raw_word(i)
+    let high = -1085102592571150096
+    if w.bit_and(high).bit_or(w.wrapping_add(434041037028460038).bit_and(high).shift_right_unsigned(4)) == 3689348814741910323 {
+      let d = w.wrapping_sub(3472328296227680304)
+      let pairs = d.wrapping_mul(10).wrapping_add(d.shift_right_unsigned(8))
+      let mask = 1095216660735
+      let v = pairs.bit_and(mask).wrapping_mul(4294967296000100).wrapping_add(pairs.shift_right_unsigned(16).bit_and(mask).wrapping_mul(42949672960001)).shift_right_unsigned(32)
+      m = m * 100000000 + v
+      kept = kept + 8
+      i = i + 8
+    }
+  }
   // (Fewer than 18 digits are below 10^17: said, so that it is proved.)
   while kept < 18 && m < 100000000000000000
     invariant point < i && i <= b.len() && 0 <= m && 0 <= kept

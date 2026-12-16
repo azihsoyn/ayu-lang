@@ -17,7 +17,11 @@
 //!
 //! It also writes `site/theme/ayu-keywords.js`, the words to highlight in Ayu
 //! code, from `src/lexer.rs` and `src/parser.rs`.
+//!
+//! `ayu-site-gen blog <out>` writes the articles of `site/blog` into `<out>`
+//! instead (`blog.rs`): pages outside the book, which `site/build.sh` makes after it.
 
+mod blog;
 mod markdown;
 
 use markdown::*;
@@ -87,6 +91,12 @@ fn main() -> io::Result<()> {
         .parent()
         .expect("site/ is inside the repository")
         .to_path_buf();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let [command, out] = &args[..]
+        && command == "blog"
+    {
+        return blog::build(&site_dir.join("blog"), Path::new(out));
+    }
     let out = site_dir.join("src");
     if out.exists() {
         fs::remove_dir_all(&out)?;

@@ -109,6 +109,18 @@ writes the page to `site/landing/out` (not committed). Its numbers link to where
 from, and `ayu check --verify site/landing/main.ayu` proves that each bar stays between 0
 and 100%.
 
+## Articles
+
+An article is a Markdown file in `blog/`, and its file name is its address:
+`blog/<slug>.md` is served at `/blog/<slug>.html`. HN and X link to them, so a slug never
+changes once an article is out. The Markdown is the source, as `tour/`'s programs are; the
+page is generated. `site/build.sh` runs `ayu-site-gen blog book/blog` after the landing
+page: it renders each article with pulldown-cmark into a page of its own, outside the book's
+sidebar, with the landing page's stylesheet and `blog/style.css` and no script, and lists
+them in `book/blog/index.html`. An article's first heading is its title and its first
+paragraph its description. Its code blocks follow the same rules as SPEC's, and
+`tests/docs.rs` checks them.
+
 ## Publishing
 
 `.github/workflows/site.yml` builds the site for every pull request, and publishes it to
@@ -122,12 +134,13 @@ It needs one setting, once: in the repository's settings, Pages, set the source 
 
 | File | What it is |
 | --- | --- |
-| `gen/` | A Rust program (`ayu-site-gen`, no dependencies) that writes `src/` (not committed) from the repository. |
+| `gen/` | A Rust program (`ayu-site-gen`) that writes `src/` (not committed) from the repository, and the articles' pages. Its one dependency, pulldown-cmark, renders the articles. |
 | `book.toml` | mdBook's configuration. |
 | `theme/ayu-highlight.js` | Highlighting for Ayu code blocks. mdBook's highlight.js does not know Ayu. Its keywords come from `gen/`. |
 | `playground/` | The compiler as a WebAssembly module (`ayu-playground`), its loader and the worker. |
 | `controls/` | The bar under each editor, an Ayu app. |
 | `landing/` | The landing page, an Ayu program that writes it, and its stylesheet. |
+| `blog/` | The articles, one Markdown file each, and their stylesheet. |
 | `theme/playground.js`, `theme/playground.css` | The editor, and what the bar asks for. |
 | `theme/ayu.css` | The logo follows the light or dark theme; wide tables scroll. |
 

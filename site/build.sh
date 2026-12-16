@@ -2,7 +2,8 @@
 # Generates the book's sources from the repository, then runs mdBook.
 #
 #   site/build.sh          build the site into site/book, with the landing page
-#                          (site/landing) as its index.html
+#                          (site/landing) as its index.html and the articles
+#                          (site/blog) in book/blog
 #   site/build.sh serve    build, serve on http://localhost:3000 and open it
 #                          (the book only: its index.html is the introduction)
 set -e
@@ -26,6 +27,7 @@ case "$command" in
   serve) exec mdbook serve . --open "$@" ;;
   build)
     mdbook build . "$@"
-    landing/build.sh book ;;
+    landing/build.sh book
+    cargo run --quiet --locked -p ayu-site-gen -- blog book/blog ;;
   *) exec mdbook "$command" . "$@" ;;
 esac

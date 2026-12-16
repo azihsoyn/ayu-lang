@@ -1,0 +1,23 @@
+/* The articles (site/gen/src/blog.rs), over the landing page's stylesheet. */
+nav a.home{display:flex;align-items:center;gap:20px;margin-inline-end:auto;padding:0}
+nav a.home b{margin:0}
+.post article{max-width:72ch;margin:0 auto;font-size:17px;line-height:1.7}
+.post h1{max-width:none;margin-bottom:.4em}
+.post h1+p{font-size:19px;color:var(--mute)}
+.post h2{font-size:clamp(24px,3vw,32px);max-width:none;margin:2em 0 .6em}
+.post h3{margin:1.6em 0 .5em}
+.post p,.post li{color:var(--ink)}
+.post ul,.post ol{padding-inline-start:1.3em;margin:0 0 1em}
+.post li{margin-bottom:.4em}
+.post strong{color:var(--cream)}
+.post :not(pre)>code{font-size:.88em;color:var(--yellow);background:#ffffff10;border-radius:4px;padding:.1em .3em}
+.post pre{background:#031326;border:1px solid var(--line);border-radius:12px;padding:16px 18px;margin:0 0 1.2em;font-size:14px;line-height:1.6}
+.post pre code{color:var(--ink)}
+.post pre code.language-console,.post pre code.language-text{color:var(--mute)}
+.post blockquote{margin:0 0 1em;padding-inline-start:1em;border-inline-start:3px solid var(--sky);color:var(--mute)}
+.post table{border-collapse:collapse;margin:0 0 1.2em;font-size:15px}
+.post th,.post td{text-align:start;padding:8px 12px;border-bottom:1px solid var(--line)}
+.posts{list-style:none;padding:0}
+.posts li{margin-bottom:1.6em}
+.posts a{font-family:"Inter Tight",Inter,sans-serif;font-size:22px;font-weight:600}
+.posts p{color:var(--mute);margin:.3em 0 0}

@@ -2554,8 +2554,7 @@ a page without a `<base>` gets `<base href="/">` in its `<head>`, so
 that its `./ayu.js` at `/todos/7` is `/ayu.js`, not `/todos/ayu.js`.
 
 ```ayu fragment
-fn page_of(u: url.Url) -> Option[Page] = Page.parse(u)
-http.routes().get("/api/todos/:id", show).pages(page_of, index)
+http.routes().get("/api/todos/:id", show).pages(Page.parse, index)
 ```
 
 ### Routes.under

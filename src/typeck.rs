@@ -9290,6 +9290,9 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 let fields = values.into_iter().map(Option::unwrap).collect();
                 return self.checked(adt, ty, fields, span);
             }
+            ExprKind::Field(obj, fname) if let Some(t) = self.type_named(obj) => {
+                return self.method_value(&t, fname, None, span);
+            }
             ExprKind::Field(obj, fname) => {
                 let obj = self.expr(obj)?;
                 let oty = self.known(obj.ty, span)?;
@@ -9778,6 +9781,9 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 body,
             } => self.lambda(params, ret.as_ref(), effects, body, expected, e.span),
             ExprKind::Var(name) => self.var_expr(name, expected, e.span),
+            ExprKind::Field(obj, name) if let Some(t) = self.type_named(obj) => {
+                self.method_value(&t, name, expected, e.span)
+            }
             ExprKind::Call(..) => {
                 self.call_expected = expected;
                 self.expr(e)
@@ -9844,6 +9850,197 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             span,
         };
         self.lambda(&params, None, &[], &body, expected, span)
+    }
+
+    /// The type `e` names, where it is written as a value (`Page` in
+    /// `Page.parse`): one of the program's types, a builtin one, or a type
+    /// parameter, and not a constant of the same name (a constructor
+    /// without fields, whose value it would be). A newtype's constructor,
+    /// `Meters(n)`, is named as its type is, and is no value to read from.
+    fn type_named(&self, e: &Expr) -> Option<String> {
+        let ExprKind::Ctor(t, none) = &e.kind else {
+            return None;
+        };
+        let builtin = matches!(
+            t.as_str(),
+            "Int" | "Float" | "Float32" | "Char" | "Bool" | "String"
+        );
+        (none.is_empty()
+            && self.ctor_arity(t).is_none_or(|n| n > 0)
+            && (builtin
+                || self.decl.generics.contains(t)
+                || find(&self.g.type_names, &self.decl.package, t).is_some()))
+        .then(|| t.clone())
+    }
+
+    /// `Type.name` as a value, as a closure that calls it (SPEC §4.7): of a
+    /// function without `self`, `fn(a, b) { Type.name(a, b) }`; of a
+    /// method, `fn(s: Type, a) { s.name(a) }`, its value the first
+    /// argument. So it is compiled as that closure is, and costs what it
+    /// costs. How many arguments it takes is its declaration's, or, for a
+    /// method the compiler implements, the function type it is given as.
+    fn method_value(
+        &mut self,
+        t: &str,
+        name: &str,
+        expected: Option<Ty>,
+        span: Span,
+    ) -> Result<TExpr, CompileError> {
+        let var = |n: String| Expr {
+            kind: ExprKind::Var(n),
+            span,
+        };
+        let arg = |(i, labelled): (usize, Option<&String>)| {
+            let v = var(format!("${i}"));
+            match labelled {
+                Some(l) => Expr {
+                    kind: ExprKind::Labelled(l.clone(), Box::new(v)),
+                    span,
+                },
+                None => v,
+            }
+        };
+        let labels = |fi: usize, g: &Globals| -> Vec<Option<String>> {
+            g.sigs[fi]
+                .decl
+                .params
+                .iter()
+                .map(|d| d.labelled.then(|| d.name.clone()))
+                .collect()
+        };
+        let on = Expr {
+            kind: ExprKind::Ctor(t.to_string(), Vec::new()),
+            span,
+        };
+        if let Some((fi, _)) = self.assoc_fn(t, name) {
+            let labels = labels(fi, self.g);
+            let params: Vec<(String, Option<TypeExpr>, Span)> = (0..labels.len())
+                .map(|i| (format!("${i}"), None, span))
+                .collect();
+            let call = Expr {
+                kind: ExprKind::Method(
+                    Box::new(on),
+                    name.to_string(),
+                    labels
+                        .iter()
+                        .enumerate()
+                        .map(|(i, l)| arg((i, l.as_ref())))
+                        .collect(),
+                ),
+                span,
+            };
+            return self.lambda(&params, None, &[], &call, expected, span);
+        }
+        // A method: its value is the first argument, of the type named. A
+        // type with parameters of its own (`Array`) takes them from the
+        // function type it is given as.
+        let generic = find(&self.g.type_names, &self.decl.package, t)
+            .is_some_and(|&a| !self.g.adts[a].params.is_empty());
+        let head = match t {
+            "Int" => Some(Head::Int),
+            "Float" => Some(Head::Float),
+            "Float32" => Some(Head::Float32),
+            "Char" => Some(Head::Char),
+            "Bool" => Some(Head::Bool),
+            "String" => Some(Head::Str),
+            _ => find(&self.g.type_names, &self.decl.package, t).map(|&a| Head::Adt(a)),
+        };
+        let declared = head
+            .and_then(|h| self.g.methods.get(&(h, name.to_string())))
+            .map(|m| m.pick())
+            .filter(|&fi| {
+                self.g.sigs[fi]
+                    .decl
+                    .owner
+                    .as_ref()
+                    .is_some_and(|o| o.has_self)
+            });
+        let given = expected
+            .map(|x| self.shallow(x))
+            .and_then(|x| match self.types.kind(x) {
+                TyKind::Fn(ps, _, _) if !ps.is_empty() => Some(ps.len()),
+                _ => None,
+            });
+        // A method the compiler builds in, or the prelude's for a builtin
+        // type (`String.trim`): its arguments as a call writes them,
+        // `round(scale: ..., round: ...)`.
+        let receiver = match t {
+            "Int" => Some(methods::Receiver::Int),
+            "Float" => Some(methods::Receiver::Float),
+            "Float32" => Some(methods::Receiver::Float32),
+            "Char" => Some(methods::Receiver::Char),
+            "Bool" => Some(methods::Receiver::Bool),
+            "String" => Some(methods::Receiver::String),
+            "Array" => Some(methods::Receiver::Array),
+            "Bytes" => Some(methods::Receiver::Bytes),
+            "List" => Some(methods::Receiver::List),
+            "Option" => Some(methods::Receiver::Option),
+            "Result" => Some(methods::Receiver::Result),
+            _ => None,
+        };
+        let built = receiver.and_then(|on| {
+            let m = methods::method_list(self.g, self.types, on)
+                .into_iter()
+                .find(|m| m.name == name)?;
+            let inside = m.call.split_once('(')?.1.strip_suffix(')')?.to_string();
+            let mut labels = vec![None];
+            if !inside.is_empty() {
+                for part in inside.split(", ") {
+                    labels.push(part.split_once(": ").map(|(l, _)| l.to_string()));
+                }
+            }
+            Some(labels)
+        });
+        let labels = match (declared, built) {
+            (Some(fi), _) => labels(fi, self.g),
+            (None, Some(labels)) => labels,
+            (None, None) if receiver.is_none() && !self.decl.generics.iter().any(|g| g == t) => {
+                return self.err(
+                    span,
+                    format!("type {t} has no method or function '{name}'; methods are defined in `impl {t} {{ ... }}`"),
+                );
+            }
+            (None, None) => match given {
+                Some(n) => vec![None; n],
+                None => {
+                    return self.err(
+                        span,
+                        format!("'{t}.{name}' is a value here, and how many arguments it takes is not known: say the function type it is, as in `let f: fn({t}) -> R = {t}.{name}`"),
+                    );
+                }
+            },
+        };
+        let count = labels.len();
+        if generic && given.is_none() {
+            return self.err(
+                span,
+                format!("'{t}.{name}' is a value here, and the type arguments of {t} are not known: say the function type it is, as in `let f: fn({t}[Int]) -> R = {t}.{name}`"),
+            );
+        }
+        let first = (!generic).then(|| TypeExpr::Named(t.to_string(), Vec::new(), span));
+        let params: Vec<(String, Option<TypeExpr>, Span)> = (0..count)
+            .map(|i| {
+                (
+                    format!("${i}"),
+                    if i == 0 { first.clone() } else { None },
+                    span,
+                )
+            })
+            .collect();
+        let call = Expr {
+            kind: ExprKind::Method(
+                Box::new(var("$0".to_string())),
+                name.to_string(),
+                labels
+                    .iter()
+                    .enumerate()
+                    .skip(1)
+                    .map(|(i, l)| arg((i, l.as_ref())))
+                    .collect(),
+            ),
+            span,
+        };
+        self.lambda(&params, None, &[], &call, expected, span)
     }
 
     /// A variable, or a function used as a value: `fn(a, b) { name(a, b) }`.

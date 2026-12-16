@@ -46,5 +46,8 @@ fn the_crc_of_gzip_is_computed_by_the_host() {
 #[test]
 fn only_the_standard_packages_call_crc32_update() {
     let e = check_err("pub fn main() -> Int = crc32_update(0, Bytes.new(), 0, 0)");
-    assert!(e.contains("'crc32_update' is the standard packages'"), "{e}");
+    assert!(
+        e.contains("'crc32_update' is the standard packages'"),
+        "{e}"
+    );
 }

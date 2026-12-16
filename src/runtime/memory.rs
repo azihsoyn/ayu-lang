@@ -66,7 +66,10 @@ pub(super) fn with_object<R>(
             // immutable once built: the thread passing it finished writing
             // it before the call, and no thread writes it during the call.
             let bytes = unsafe {
-                std::slice::from_raw_parts(data.as_ptr().add(ptr + start).cast::<u8>(), end - ptr - start)
+                std::slice::from_raw_parts(
+                    data.as_ptr().add(ptr + start).cast::<u8>(),
+                    end - ptr - start,
+                )
             };
             Some(f(bytes))
         }

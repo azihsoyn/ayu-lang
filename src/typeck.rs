@@ -8991,7 +8991,10 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                         && !self.decl.prelude
                         && !self.decl.package.starts_with("std/")
                     {
-                        return self.err(span, "'crc32_update' is the standard packages'; call std/gzip's crc32(data)");
+                        return self.err(
+                            span,
+                            "'crc32_update' is the standard packages'; call std/gzip's crc32(data)",
+                        );
                     }
                     if b == Builtin::RandomSecure && !self.decl.prelude {
                         return self.err(

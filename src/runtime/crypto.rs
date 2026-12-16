@@ -143,6 +143,22 @@ pub(crate) fn sign(key: &[u8], message: &[u8]) -> Result<Vec<u8>, String> {
     Ok(sig)
 }
 
+/// `c`, a CRC-32 before its last step (inverted, as std/gzip keeps it),
+/// after `bytes[from..to]`, each end clamped to the bytes there are: what
+/// std/gzip's loop over a table gives, with the processor's CRC instructions
+/// where it has them (crc32fast picks them at run time).
+pub(crate) fn crc32_update(c: i64, bytes: &[u8], from: i64, to: i64) -> i64 {
+    let len = bytes.len() as i64;
+    let from = from.clamp(0, len) as usize;
+    let to = to.clamp(0, len) as usize;
+    if from >= to {
+        return c;
+    }
+    let mut h = crc32fast::Hasher::new_with_initial(!(c as u32));
+    h.update(&bytes[from..to]);
+    i64::from(!h.finalize())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -168,20 +184,4 @@ mod tests {
         let err = sign(b"\x30\x03secret", b"hello").unwrap_err();
         assert!(!err.contains("secret"), "{err}");
     }
-}
-
-/// `c`, a CRC-32 before its last step (inverted, as std/gzip keeps it),
-/// after `bytes[from..to]`, each end clamped to the bytes there are: what
-/// std/gzip's loop over a table gives, with the processor's CRC instructions
-/// where it has them (crc32fast picks them at run time).
-pub(crate) fn crc32_update(c: i64, bytes: &[u8], from: i64, to: i64) -> i64 {
-    let len = bytes.len() as i64;
-    let from = from.clamp(0, len) as usize;
-    let to = to.clamp(0, len) as usize;
-    if from >= to {
-        return c;
-    }
-    let mut h = crc32fast::Hasher::new_with_initial(!(c as u32));
-    h.update(&bytes[from..to]);
-    i64::from(!h.finalize())
 }

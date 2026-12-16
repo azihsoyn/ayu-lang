@@ -18,6 +18,8 @@
 //! | L0014 | regex_pattern     | a pattern written in the program that `regex.compile` refuses |      |
 //! | L0015 | sjis_encode       | `sjis.encode`, which a Mac's `〜` makes fail, without a map of what to write in its place | |
 //! | L0016 | bytes_in_text     | a `Bytes` put in a string (`"${b}"`) that is not printed: its shown form `b"..."`, not its text | |
+//! | L0017 | unused_value      | a statement that is only a value              |                     |
+//! | L0018 | tuple_case        | a test's `case` that takes a tuple, whose parts have no names | |
 //!
 //! The last two read performance from the code: capabilities show which
 //! calls reach the network, and types show which operations walk a whole
@@ -129,7 +131,11 @@ pub const UNUSED_VALUE: Rule = Rule {
     code: "L0017",
     name: "unused_value",
 };
-pub const RULES: [Rule; 17] = [
+pub const TUPLE_CASE: Rule = Rule {
+    code: "L0018",
+    name: "tuple_case",
+};
+pub const RULES: [Rule; 18] = [
     UNUSED_VARIABLE,
     UNUSED_PARAMETER,
     UNUSED_FUNCTION,
@@ -147,6 +153,7 @@ pub const RULES: [Rule; 17] = [
     SJIS_ENCODE,
     BYTES_IN_TEXT,
     UNUSED_VALUE,
+    TUPLE_CASE,
 ];
 
 /// A text edit: replace bytes `start..end` of `file` with `text`.
@@ -274,6 +281,7 @@ pub fn lint(path: &Path) -> Result<Vec<Finding>, String> {
         cx.sjis_encodes(f, &mut out);
         cx.bytes_in_text(f, &mut out);
         cx.unused_values(f, &mut out);
+        cx.tuple_case(f, &mut out);
         if f.closure {
             continue;
         }
@@ -978,6 +986,37 @@ impl Cx<'_> {
             {
                 let message = "`sjis.encode` fails on a character that Shift_JIS does not have, `〜` as a Mac types it among them: say what to write in its place with `sjis.encode_replacing(s, sjis.look_alikes())`, or `@allow(sjis_encode)` where the error is meant".to_string();
                 out.extend(self.finding(f, SJIS_ENCODE, e.span, message, None));
+            }
+        });
+    }
+
+    /// `tuple_case`: a test's `case` whose parameter is a tuple (`case "x"
+    /// (p: (Int, String))`). The case reads on its own, away from the `each
+    /// case` that made the value, so what each part is should be in its
+    /// name: a struct's fields have one, `p.0` and `p.1` do not. Reported at
+    /// the parameter, once for each case: what `crate::lower_cases` made of
+    /// the case reads it as `CaseValue`.
+    fn tuple_case(&self, f: &TFunc, out: &mut Vec<Finding>) {
+        let Some(of) = f.case_of.as_deref() else {
+            return;
+        };
+        if !of.body {
+            return;
+        }
+        each(&f.body, &mut |e| {
+            if let TExprKind::CaseValue = e.kind
+                && let TyKind::Adt(adt, _) = self.prog.types.kind(e.ty)
+                && self.prog.adts[*adt]
+                    .name
+                    .strip_prefix("Tuple")
+                    .is_some_and(|n| n.parse::<usize>().is_ok())
+            {
+                let message = format!(
+                    "case \"{}\" takes a tuple, `{}`, whose parts have no names: give it a struct, whose fields say what each value is",
+                    of.case_name,
+                    self.prog.show_ty(e.ty)
+                );
+                out.extend(self.finding(f, TUPLE_CASE, e.span, message, None));
             }
         });
     }

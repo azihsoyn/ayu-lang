@@ -88,9 +88,12 @@ fn waited(start: Instant) -> String with Clock {{
 fn sleeper(pool: Int) -> String with Db = take(db_query(pool, "select pg_sleep(10)", ""))
 
 // Leaves its transaction open: `?` returns once the task is cancelled.
-fn inserter(pool: Int, gate: Chan[Int]) -> Result[Int, String] with Db, Spawn {{
+// It says when its row is in, so that it is cancelled waiting on `gate`
+// and not before (on a slow machine, 300 ms may not see it there).
+fn inserter(pool: Int, inserted: Chan[Int], gate: Chan[Int]) -> Result[Int, String] with Db, Spawn {{
   let tx = handle(db_begin(pool))?
   let _ = handle(db_exec(tx, "insert into ayu_cancel_raw values (1)", ""))?
+  inserted.send(1)?
   let v = gate.recv()?
   let _ = handle(db_commit(tx))?
   Ok(v)
@@ -106,9 +109,10 @@ pub fn main() -> Result[(), String] with Db, Spawn, Clock, Stdio {{
   t.cancel()
   print(t.join().unwrap_or("?"))
   print(waited(start))
+  let inserted: Chan[Int] = chan(1)
   let gate: Chan[Int] = chan(0)
-  let u = spawn inserter(pool, gate)
-  let _ = sleep(Duration.ms(300))
+  let u = spawn inserter(pool, inserted, gate)
+  let _ = inserted.recv()
   u.cancel()
   print(match u.join() {{ Ok(Ok(_)) => "committed", Ok(Err(why)) => why, Err(why) => why }})
   print(take(db_query(pool, "select count(*) as n from ayu_cancel_raw", "")))

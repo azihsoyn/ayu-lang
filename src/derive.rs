@@ -2010,11 +2010,14 @@ enum Seg {
     Param(String, bool),
 }
 
-/// A constructor of a type that derives `Route`: its path's segments.
+/// A constructor of a type that derives `Route`: its path's segments, and
+/// the field of a table of its own that takes the rest of the path, with
+/// that table's type as it is written.
 struct RouteOf<'a> {
     variant: &'a Variant,
     path: String,
     segs: Vec<Seg>,
+    rest: Option<(String, String)>,
 }
 
 /// An error if `attrs` has a `@route`: it is for a constructor of an enum
@@ -2051,16 +2054,24 @@ fn segs_meet(a: &Seg, b: &Seg) -> bool {
 }
 
 /// The order routes are tried in: at the first segment where one is fixed
-/// and the other a parameter, the fixed one first.
-fn route_order(a: &[Seg], b: &[Seg]) -> std::cmp::Ordering {
-    for (x, y) in a.iter().zip(b) {
+/// and the other a parameter, the fixed one first; and a table that takes
+/// the rest of the path after any route that says more there.
+fn route_order(a: &RouteOf, b: &RouteOf) -> std::cmp::Ordering {
+    use std::cmp::Ordering::{Greater, Less};
+    for (x, y) in a.segs.iter().zip(&b.segs) {
         match (x, y) {
-            (Seg::Fixed(_), Seg::Param(..)) => return std::cmp::Ordering::Less,
-            (Seg::Param(..), Seg::Fixed(_)) => return std::cmp::Ordering::Greater,
+            (Seg::Fixed(_), Seg::Param(..)) => return Less,
+            (Seg::Param(..), Seg::Fixed(_)) => return Greater,
             _ => {}
         }
     }
-    a.len().cmp(&b.len())
+    match (a.rest.is_some(), b.rest.is_some()) {
+        (false, false) => a.segs.len().cmp(&b.segs.len()),
+        (true, true) => b.segs.len().cmp(&a.segs.len()),
+        (true, false) if a.segs.len() <= b.segs.len() => Greater,
+        (false, true) if b.segs.len() <= a.segs.len() => Less,
+        _ => a.segs.len().cmp(&b.segs.len()),
+    }
 }
 
 /// The segments of a route's path, `"/todos/:id"`, each parameter's field
@@ -2201,32 +2212,80 @@ fn route_enum(e: &EnumDecl) -> Result<Option<String>, CompileError> {
             ));
         }
         let segs = route_segs(&path, v, at)?;
+        // A field of another table's type takes the rest of the path.
+        let mut rest: Option<(String, String)> = None;
+        let mut queried: Option<&str> = None;
         for (name, ty) in &v.fields {
             let name = name.as_deref().unwrap_or_default();
             let in_path = segs
                 .iter()
                 .any(|s| matches!(s, Seg::Param(n, _) if n == name));
-            if !in_path && query_kind(ty).is_none() {
-                return Err(CompileError::new(
-                    v.span,
-                    format!(
-                        "'{name}' is not in the path, so it is read from the query: an Int, a Bool or a String, or an Option of one"
-                    ),
-                ));
+            if in_path {
+                continue;
             }
+            if query_kind(ty).is_some() {
+                queried = Some(name);
+                continue;
+            }
+            let table = match ty {
+                TypeExpr::Named(n, args, _) if n != "Option" && n != "Array" => {
+                    written_type(ty, v.span).ok().filter(|_| args.is_empty())
+                }
+                _ => None,
+            };
+            match (table, &rest) {
+                (Some(t), None) => rest = Some((name.to_string(), t)),
+                (Some(_), Some((other, _))) => {
+                    return Err(CompileError::new(
+                        v.span,
+                        format!(
+                            "'{other}' and '{name}' would both take the rest of the path: a page holds one table"
+                        ),
+                    ));
+                }
+                (None, _) => {
+                    return Err(CompileError::new(
+                        v.span,
+                        format!(
+                            "'{name}' is not in the path, so it is read from the query (an Int, a Bool or a String, or an Option of one), or is a table that derives Route and takes the rest of the path"
+                        ),
+                    ));
+                }
+            }
+        }
+        if let (Some((table, _)), true) = (&rest, segs.is_empty()) {
+            return Err(CompileError::new(
+                at,
+                format!(
+                    "'{table}' takes the rest of the path, so its page is under a segment of its own: `@route(\"/admin\")`, not `/`"
+                ),
+            ));
+        }
+        if let (Some((table, _)), Some(q)) = (&rest, queried) {
+            return Err(CompileError::new(
+                v.span,
+                format!(
+                    "'{table}' takes the rest of the path and its query, so '{q}' cannot be read from the query: put it in the path, or in the table"
+                ),
+            ));
         }
         routes.push(RouteOf {
             variant: v,
             path,
             segs,
+            rest,
         });
     }
     // Two routes at one address, with nothing to choose between them.
     for (i, a) in routes.iter().enumerate() {
         for b in &routes[..i] {
+            // (A table that takes the rest of the path comes after a route
+            // that says more, and one of a longer path before one of a
+            // shorter: only two of the same length can tie.)
             if a.segs.len() == b.segs.len()
+                && a.rest.is_some() == b.rest.is_some()
                 && a.segs.iter().zip(&b.segs).all(|(x, y)| segs_meet(x, y))
-                && route_order(&a.segs, &b.segs) == std::cmp::Ordering::Equal
+                && route_order(a, b) == std::cmp::Ordering::Equal
             {
                 let example: Vec<String> = a
                     .segs
@@ -2238,10 +2297,15 @@ fn route_enum(e: &EnumDecl) -> Result<Option<String>, CompileError> {
                         _ => "x".to_string(),
                     })
                     .collect();
+                let what = if a.rest.is_some() {
+                    "both take the rest of the path after"
+                } else {
+                    "are both the page at"
+                };
                 return Err(CompileError::new(
                     a.variant.span,
                     format!(
-                        "'{}' (`{}`) and '{}' (`{}`) are both the page at `/{}`: give one a fixed segment where the other has a parameter, or a path of its own",
+                        "'{}' (`{}`) and '{}' (`{}`) {what} `/{}`: give one a fixed segment where the other has a parameter, or a path of its own",
                         b.variant.name,
                         b.path,
                         a.variant.name,
@@ -2254,20 +2318,26 @@ fn route_enum(e: &EnumDecl) -> Result<Option<String>, CompileError> {
     }
     let ty = &e.name;
     let mut order: Vec<&RouteOf> = routes.iter().collect();
-    order.sort_by(|a, b| route_order(&a.segs, &b.segs));
+    order.sort_by(|a, b| route_order(a, b));
     let mut parse = String::new();
     for r in &order {
         let v = r.variant;
-        let mut test = vec![format!("n == {}", r.segs.len())];
+        let k = r.segs.len();
+        let mut test = vec![if r.rest.is_some() {
+            format!("n >= {k}")
+        } else {
+            format!("n == {k}")
+        }];
         for (i, s) in r.segs.iter().enumerate() {
             if let Seg::Fixed(t) = s {
-                test.push(format!("s.at({i}) == \"{t}\""));
+                test.push(format!("s.at(from + {i}) == \"{t}\""));
             }
         }
         // Each field's value, and the reads that may find none, outermost
         // first: `(what is read, the pattern its value is in)`.
         let mut values = Vec::new();
         let mut reads: Vec<(String, String)> = Vec::new();
+        let mut nested = String::new();
         for (name, ty) in &v.fields {
             let name = name.as_deref().unwrap_or_default();
             let var = format!("p_{name}");
@@ -2277,11 +2347,22 @@ fn route_enum(e: &EnumDecl) -> Result<Option<String>, CompileError> {
                 .position(|s| matches!(s, Seg::Param(n, _) if n == name))
             {
                 if let Seg::Param(_, true) = r.segs[i] {
-                    reads.push((format!("url.route_int(s.at({i}))"), format!("Some({var})")));
+                    reads.push((
+                        format!("url.route_int(s.at(from + {i}))"),
+                        format!("Some({var})"),
+                    ));
                     values.push(var);
                 } else {
-                    values.push(format!("s.at({i})"));
+                    values.push(format!("s.at(from + {i})"));
                 }
+                continue;
+            }
+            if let Some((_, t)) = r.rest.as_ref().filter(|(f, _)| f == name) {
+                // (Its type written, as `route_nested` is told by it.)
+                nested =
+                    format!("let r_{name}: Option[{t}] = url.route_nested(s, from + {k}, u)\n");
+                reads.push((format!("r_{name}"), format!("Some({var})")));
+                values.push(var);
                 continue;
             }
             let (kind, optional) = query_kind(ty).unwrap_or(("string", true));
@@ -2311,7 +2392,7 @@ fn route_enum(e: &EnumDecl) -> Result<Option<String>, CompileError> {
         for (what, pattern) in reads.iter().rev() {
             body = format!("match {what} {{\n{pattern} => {{\n{body}\n}}\n_ => {{}}\n}}");
         }
-        parse += &format!("if {} {{\n{body}\n}}\n", test.join(" && "));
+        parse += &format!("if {} {{\n{nested}{body}\n}}\n", test.join(" && "));
     }
     let mut href = String::new();
     for r in &routes {
@@ -2339,13 +2420,17 @@ fn route_enum(e: &EnumDecl) -> Result<Option<String>, CompileError> {
         if !text.is_empty() || pieces.is_empty() {
             pieces.push(format!("\"{}\"", if text.is_empty() { "/" } else { &text }));
         }
-        let path = pieces.join(" + ");
+        let mut path = pieces.join(" + ");
+        if let Some((name, _)) = &r.rest {
+            path = format!("url.route_nest({path}, p_{name}.href())");
+        }
         let mut query = String::new();
         for (name, ty) in &v.fields {
             let name = name.as_deref().unwrap_or_default();
             if r.segs
                 .iter()
                 .any(|s| matches!(s, Seg::Param(n, _) if n == name))
+                || r.rest.as_ref().is_some_and(|(f, _)| f == name)
             {
                 continue;
             }
@@ -2377,6 +2462,6 @@ fn route_enum(e: &EnumDecl) -> Result<Option<String>, CompileError> {
         href += &format!("{} => {arm}\n", ctor(v, &vars));
     }
     Ok(Some(format!(
-        "fn parse(u: url.Url) -> Option[{ty}] {{\nlet s = url.route_segments(u)?\nlet n = s.len()\n{parse}None\n}}\nfn href(self) -> String = match self {{\n{href}}}"
+        "fn parse_at(s: Array[String], from: Int, u: url.Url) -> Option[{ty}] {{\nlet n = s.len() - from\n{parse}None\n}}\nfn href(self) -> String = match self {{\n{href}}}"
     )))
 }

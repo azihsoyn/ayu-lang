@@ -1530,6 +1530,9 @@ struct RouteOf {
   variant: Variant
   path: String
   segs: Array[Seg]
+  // The field of a table of its own that takes the rest of the path, and
+  // that table's type as it is written; ("", "") for none.
+  rest: (String, String)
 }
 
 // An error if `attrs` has a `@route`: it is for a constructor of an enum
@@ -1572,18 +1575,31 @@ fn segs_meet(a: Seg, b: Seg) -> Bool = match (a, b) {
 }
 
 // The order routes are tried in: at the first segment where one is fixed
-// and the other a parameter, the fixed one first.
-fn route_order(a: Array[Seg], b: Array[Seg]) -> Int {
+// and the other a parameter, the fixed one first; and a table that takes
+// the rest of the path after any route that says more there.
+fn route_order(a: RouteOf, b: RouteOf) -> Int {
   var i = 0
-  while i < a.len() && i < b.len() {
-    match (a.at(i), b.at(i)) {
+  while i < a.segs.len() && i < b.segs.len() {
+    match (a.segs.at(i), b.segs.at(i)) {
       (Fixed(_), Param(_, _)) => return -1
       (Param(_, _), Fixed(_)) => return 1
       _ => {}
     }
     i = i + 1
   }
-  a.len() - b.len()
+  let a_rest = a.rest.0 != ""
+  let b_rest = b.rest.0 != ""
+  if !a_rest && !b_rest {
+    a.segs.len() - b.segs.len()
+  } else if a_rest && b_rest {
+    b.segs.len() - a.segs.len()
+  } else if a_rest && a.segs.len() <= b.segs.len() {
+    1
+  } else if b_rest && b.segs.len() <= a.segs.len() {
+    -1
+  } else {
+    a.segs.len() - b.segs.len()
+  }
 }
 
 fn is_param(s: Seg, name: String) -> Bool = match s {
@@ -1693,13 +1709,36 @@ fn route_enum(d: EnumDecl) -> Result[String, ParseError] {
       return fail(v.span, "the fields of '${v.name}' are named, as its path and query name them: `${v.name}(id: Int)`")
     }
     let segs = route_segs(p, v, p_at)?
+    // A field of another table's type takes the rest of the path.
+    var rest = ("", "")
+    var queried = ""
     for f in v.fields {
       let name = field_name(f)
-      if !segs.any(fn(s: Seg) -> Bool { is_param(s, name) }) && query_kind(f.1).0 == "" {
-        return fail(v.span, "'${name}' is not in the path, so it is read from the query: an Int, a Bool or a String, or an Option of one")
+      if !segs.any(fn(s: Seg) -> Bool { is_param(s, name) }) {
+        if query_kind(f.1).0 != "" {
+          queried = name
+        } else {
+          let table = match f.1 {
+            TNamed(n, Nil, _) if n != "Option" && n != "Array" => n
+            _ => ""
+          }
+          if table == "" {
+            return fail(v.span, "'${name}' is not in the path, so it is read from the query (an Int, a Bool or a String, or an Option of one), or is a table that derives Route and takes the rest of the path")
+          }
+          if rest.0 != "" {
+            return fail(v.span, "'${rest.0}' and '${name}' would both take the rest of the path: a page holds one table")
+          }
+          rest = (name, table)
+        }
       }
     }
-    routes = routes.push(RouteOf { variant: v, path: p, segs: segs })
+    if rest.0 != "" && segs.len() == 0 {
+      return fail(p_at, "'${rest.0}' takes the rest of the path, so its page is under a segment of its own: `@route(\"/admin\")`, not `/`")
+    }
+    if rest.0 != "" && queried != "" {
+      return fail(v.span, "'${rest.0}' takes the rest of the path and its query, so '${queried}' cannot be read from the query: put it in the path, or in the table")
+    }
+    routes = routes.push(RouteOf { variant: v, path: p, segs: segs, rest: rest })
   }
   // Two routes at one address, with nothing to choose between them.
   var i = 0
@@ -1708,13 +1747,16 @@ fn route_enum(d: EnumDecl) -> Result[String, ParseError] {
     var k = 0
     while k < i {
       let b = routes.at(k)
-      var meet = a.segs.len() == b.segs.len()
+      // (A table that takes the rest of the path comes after a route that
+      // says more, and one of a longer path before one of a shorter: only
+      // two of the same length can tie.)
+      var meet = a.segs.len() == b.segs.len() && (a.rest.0 != "") == (b.rest.0 != "")
       var j = 0
       while meet && j < a.segs.len() {
         meet = segs_meet(a.segs.at(j), b.segs.at(j))
         j = j + 1
       }
-      if meet && route_order(a.segs, b.segs) == 0 {
+      if meet && route_order(a, b) == 0 {
         var example: Array[String] = Array.new()
         j = 0
         while j < a.segs.len() {
@@ -1727,22 +1769,24 @@ fn route_enum(d: EnumDecl) -> Result[String, ParseError] {
           })
           j = j + 1
         }
-        return fail(a.variant.span, "'${b.variant.name}' (`${b.path}`) and '${a.variant.name}' (`${a.path}`) are both the page at `/${example.join("/")}`: give one a fixed segment where the other has a parameter, or a path of its own")
+        let what = if a.rest.0 != "" { "both take the rest of the path after" } else { "are both the page at" }
+        return fail(a.variant.span, "'${b.variant.name}' (`${b.path}`) and '${a.variant.name}' (`${a.path}`) ${what} `/${example.join("/")}`: give one a fixed segment where the other has a parameter, or a path of its own")
       }
       k = k + 1
     }
     i = i + 1
   }
   let t = d.name
-  let order = routes.sort_by(fn(a: RouteOf, b: RouteOf) -> Int { route_order(a.segs, b.segs) })
+  let order = routes.sort_by(route_order)
   var parse = ""
   for r in order {
     let v = r.variant
-    var checks: Array[String] = ["n == ${r.segs.len()}"]
+    let k = r.segs.len()
+    var checks: Array[String] = [if r.rest.0 != "" { "n >= ${k}" } else { "n == ${k}" }]
     var j = 0
     while j < r.segs.len() {
       match r.segs.at(j) {
-        Fixed(f) => checks = checks.push("s.at(${j}) == \"${f}\"")
+        Fixed(f) => checks = checks.push("s.at(from + ${j}) == \"${f}\"")
         Param(_, _) => {}
       }
       j = j + 1
@@ -1750,6 +1794,7 @@ fn route_enum(d: EnumDecl) -> Result[String, ParseError] {
     // Each field's value, and the reads that may find none, outermost first.
     var values: Array[String] = Array.new()
     var reads: Array[(String, String)] = Array.new()
+    var nested = ""
     for f in v.fields {
       let name = field_name(f)
       let var_name = "p_${name}"
@@ -1764,11 +1809,16 @@ fn route_enum(d: EnumDecl) -> Result[String, ParseError] {
       if place >= 0 {
         match r.segs.at(place) {
           Param(_, true) => {
-            reads = reads.push(("url.route_int(s.at(${place}))", "Some(${var_name})"))
+            reads = reads.push(("url.route_int(s.at(from + ${place}))", "Some(${var_name})"))
             values = values.push(var_name)
           }
-          _ => values = values.push("s.at(${place})")
+          _ => values = values.push("s.at(from + ${place})")
         }
+      } else if r.rest.0 == name {
+        // (Its type written, as `route_nested` is told by it.)
+        nested = "let r_${name}: Option[${r.rest.1}] = url.route_nested(s, from + ${k}, u)\n"
+        reads = reads.push(("r_${name}", "Some(${var_name})"))
+        values = values.push(var_name)
       } else {
         let (kind, optional) = query_kind(f.1)
         if kind == "string" && optional {
@@ -1792,7 +1842,7 @@ fn route_enum(d: EnumDecl) -> Result[String, ParseError] {
       body = "match ${what} {\n${pattern} => {\n${body}\n}\n_ => {}\n}"
       m = m - 1
     }
-    parse = parse + "if ${checks.join(" && ")} {\n${body}\n}\n"
+    parse = parse + "if ${checks.join(" && ")} {\n${nested}${body}\n}\n"
   }
   var href = ""
   for r in routes {
@@ -1815,11 +1865,12 @@ fn route_enum(d: EnumDecl) -> Result[String, ParseError] {
     if text != "" || pieces.len() == 0 {
       pieces = pieces.push("\"${if text == "" { "/" } else { text }}\"")
     }
-    let p = pieces.join(" + ")
+    let joined = pieces.join(" + ")
+    let p = if r.rest.0 != "" { "url.route_nest(${joined}, p_${r.rest.0}.href())" } else { joined }
     var query = ""
     for f in v.fields {
       let name = field_name(f)
-      if !r.segs.any(fn(s: Seg) -> Bool { is_param(s, name) }) {
+      if !r.segs.any(fn(s: Seg) -> Bool { is_param(s, name) }) && r.rest.0 != name {
         let (kind, optional) = query_kind(f.1)
         let shown = fn(x: String) -> String { if kind == "string" { x } else { "\"\${${x}}\"" } }
         query = query + if optional {
@@ -1832,5 +1883,5 @@ fn route_enum(d: EnumDecl) -> Result[String, ParseError] {
     let arm = if query == "" { p } else { "{\nvar h = ${p}\n${query}h\n}" }
     href = href + "${ctor_text(v, vars)} => ${arm}\n"
   }
-  Ok("fn parse(u: url.Url) -> Option[${t}] {\nlet s = url.route_segments(u)?\nlet n = s.len()\n${parse}None\n}\nfn href(self) -> String = match self {\n${href}}")
+  Ok("fn parse_at(s: Array[String], from: Int, u: url.Url) -> Option[${t}] {\nlet n = s.len() - from\n${parse}None\n}\nfn href(self) -> String = match self {\n${href}}")
 }

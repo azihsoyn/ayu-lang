@@ -4634,10 +4634,17 @@ pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
     (`/todos/new` before `/todos/:id`). Two routes that can be at one address with nothing
     to choose between them (`/todos/:id` with an `Int` and `/todos/:slug` with a `String`
     both read `/todos/0`) are an error where the enum is declared.
+  - A field whose type is another table (an enum that derives `Route`) takes the rest of
+    the path and its query, so that tables nest: `@route("/admin") Admin(page: AdminPage)`
+    is the pages of `AdminPage` under `/admin`, and `Admin(page: Dashboard).href()` is
+    `/admin` where `Dashboard` is at `/`. A route that says more there comes first, so
+    `/todos/:id` reads `/todos/7` before a table at `/todos` sees it, and an outer
+    `/admin/help` comes before `/admin`'s own pages. A page holds one table, and
+    nothing of its own from the query; and a table is under a segment of its own (not
+    at `/`), so that reading a path always goes forward.
   - `parse` compares segments one by one, with no regular expression and no table built
     when the program runs.
-  - *(later)* A field whose type derives `Route` takes the rest of the path, so that tables
-    nest; and a server that serves the page at each of its addresses from the same enum.
+  - *(later)* A server that serves the page at each of its addresses from the same enum.
 
   React Router, SvelteKit and Hono write a route as a path with `:id` (or `[id]`) and
   hand its parameters over as strings, and their links are strings written apart from the

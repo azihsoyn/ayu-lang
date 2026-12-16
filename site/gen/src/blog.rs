@@ -7,7 +7,9 @@
 //! An article's first heading is its title, and its first paragraph says what it
 //! is about (the page's description). Its code blocks name their language the
 //! way the rest of the site's do (`site_language`), and `tests/docs.rs` checks
-//! them as it checks SPEC's.
+//! them as it checks SPEC's. Ayu code is highlighted here, when the page is
+//! made, with the compiler's keywords (the book's pages do it in the browser,
+//! `theme/ayu-highlight.js`, and these pages have no script).
 
 use crate::markdown::site_language;
 use pulldown_cmark::{CodeBlockKind, CowStr, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
@@ -25,7 +27,7 @@ pub struct Article {
 
 /// Writes every article of `source` (`site/blog`), the list of them and the
 /// articles' stylesheet into `out`.
-pub fn build(source: &Path, out: &Path) -> io::Result<()> {
+pub fn build(source: &Path, out: &Path, keywords: &[String]) -> io::Result<()> {
     fs::create_dir_all(out)?;
     let mut articles = Vec::new();
     for entry in crate::sorted_entries(source)? {
@@ -39,7 +41,7 @@ pub fn build(source: &Path, out: &Path) -> io::Result<()> {
                 entry.display()
             )));
         }
-        let article = render(&slug, &fs::read_to_string(&entry)?);
+        let article = render(&slug, &fs::read_to_string(&entry)?, keywords);
         fs::write(out.join(format!("{slug}.html")), page(&article))?;
         articles.push(article);
     }
@@ -55,7 +57,7 @@ fn is_slug(s: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
-pub fn render(slug: &str, markdown: &str) -> Article {
+pub fn render(slug: &str, markdown: &str, keywords: &[String]) -> Article {
     let mut title = String::new();
     let mut description = String::new();
     let (mut in_title, mut in_first_paragraph, mut seen_paragraph) = (false, false, false);
@@ -93,13 +95,129 @@ pub fn render(slug: &str, markdown: &str) -> Article {
         })
         .collect();
     let mut body = String::new();
-    pulldown_cmark::html::push_html(&mut body, events.into_iter());
+    pulldown_cmark::html::push_html(&mut body, highlight_blocks(events, keywords).into_iter());
     Article {
         slug: slug.to_string(),
         title,
         description,
         body,
     }
+}
+
+/// Each Ayu code block, as one piece of HTML with its words highlighted.
+fn highlight_blocks<'a>(events: Vec<Event<'a>>, keywords: &[String]) -> Vec<Event<'a>> {
+    let mut out = Vec::new();
+    let mut code: Option<String> = None;
+    for event in events {
+        match (&mut code, event) {
+            (None, Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info))))
+                if &*info == "ayu" =>
+            {
+                code = Some(String::new())
+            }
+            (Some(text), Event::Text(t)) => text.push_str(&t),
+            (Some(text), Event::End(TagEnd::CodeBlock)) => {
+                let html = format!(
+                    "<pre><code class=\"language-ayu\">{}</code></pre>\n",
+                    highlight_ayu(text, keywords)
+                );
+                out.push(Event::Html(CowStr::from(html)));
+                code = None;
+            }
+            (_, event) => out.push(event),
+        }
+    }
+    out
+}
+
+/// Ayu code as HTML, with the classes the landing page colors: `k` a keyword,
+/// `t` a type (a name that starts with a capital), `s` a string or a character,
+/// `n` a number or `true`/`false`, `c` a comment, `f` the name a `fn` declares and
+/// `h` a typed hole (`?name`). Text in `${...}` stays in its string's color.
+pub fn highlight_ayu(code: &str, keywords: &[String]) -> String {
+    let cs: Vec<char> = code.chars().collect();
+    let is_ident = |c: char| c.is_alphanumeric() || c == '_';
+    let mut out = String::new();
+    let span = |out: &mut String, class: &str, text: &[char]| {
+        let text: String = text.iter().collect();
+        out.push_str(&format!("<span class=\"{class}\">{}</span>", escape(&text)));
+    };
+    let (mut i, mut after_fn) = (0, false);
+    while i < cs.len() {
+        let c = cs[i];
+        let next = cs.get(i + 1).copied();
+        let after_ident = i > 0 && is_ident(cs[i - 1]);
+        let start = i;
+        if c == '/' && next == Some('/') {
+            while i < cs.len() && cs[i] != '\n' {
+                i += 1;
+            }
+            span(&mut out, "c", &cs[start..i]);
+        } else if c == '"' || (c == 't' && next == Some('"') && !after_ident) {
+            i += if c == 't' { 2 } else { 1 };
+            while i < cs.len() && cs[i] != '"' && cs[i] != '\n' {
+                i += if cs[i] == '\\' { 2 } else { 1 };
+            }
+            i = (i + 1).min(cs.len());
+            span(&mut out, "s", &cs[start..i]);
+        } else if c == '\'' {
+            // A character, `'a'`, `'\n'` or `'\u{1F41F}'`; a quote alone is text.
+            let close = (i + 2..cs.len().min(i + 12)).find(|&j| cs[j] == '\'');
+            match close {
+                Some(j) if j == i + 2 || cs[i + 1] == '\\' => {
+                    i = j + 1;
+                    span(&mut out, "s", &cs[start..i]);
+                }
+                _ => {
+                    out.push_str(&escape("'"));
+                    i += 1;
+                }
+            }
+        } else if c.is_ascii_digit() && !after_ident {
+            while i < cs.len()
+                && (is_ident(cs[i])
+                    || (cs[i] == '.' && cs.get(i + 1).is_some_and(|d| d.is_ascii_digit())))
+            {
+                i += 1;
+            }
+            span(&mut out, "n", &cs[start..i]);
+        } else if c == '?' && next.is_some_and(|n| n.is_ascii_lowercase() || n == '_') {
+            i += 1;
+            while i < cs.len() && is_ident(cs[i]) {
+                i += 1;
+            }
+            span(&mut out, "h", &cs[start..i]);
+        } else if c.is_alphabetic() || c == '_' {
+            while i < cs.len() && is_ident(cs[i]) {
+                i += 1;
+            }
+            let word: String = cs[start..i].iter().collect();
+            let class = if word == "true" || word == "false" {
+                Some("n")
+            } else if keywords.contains(&word) {
+                Some("k")
+            } else if after_fn {
+                Some("f")
+            } else if c.is_uppercase() {
+                Some("t")
+            } else {
+                None
+            };
+            match class {
+                Some(class) => span(&mut out, class, &cs[start..i]),
+                None => out.push_str(&escape(&word)),
+            }
+            after_fn = word == "fn";
+            continue;
+        } else {
+            out.push_str(&escape(&c.to_string()));
+            i += 1;
+        }
+        if !c.is_whitespace() {
+            after_fn = false;
+        }
+    }
+    out
 }
 
 fn escape(text: &str) -> String {
@@ -189,6 +307,7 @@ mod tests {
         let a = render(
             "a",
             "# Proofs `pay`\n\n*Ayu, for\nWasm.*\n\n## More\n\nNot this.",
+            &[],
         );
         assert_eq!(a.title, "Proofs pay");
         assert_eq!(a.description, "Ayu, for Wasm.");
@@ -200,6 +319,7 @@ mod tests {
         let a = render(
             "a",
             "```ayu run\npub fn main() with Stdio {}\n```\n```output\n1\n```\n```console\n$ ayu\n```",
+            &[],
         );
         assert!(a.body.contains("<pre><code class=\"language-ayu\">"));
         assert!(a.body.contains("<pre><code class=\"language-text\">"));
@@ -208,9 +328,48 @@ mod tests {
 
     #[test]
     fn text_is_escaped() {
-        let a = render("a", "# A & \"c\" < d\n\n`x < y`");
+        let a = render("a", "# A & \"c\" < d\n\n`x < y`", &[]);
         assert!(a.body.contains("<code>x &lt; y</code>"));
         assert!(page(&a).contains("<title>A &amp; &quot;c&quot; &lt; d · Ayu</title>"));
+    }
+
+    fn words() -> Vec<String> {
+        ["fn", "let", "requires", "ensures", "with", "true"]
+            .map(String::from)
+            .to_vec()
+    }
+
+    #[test]
+    fn ayu_code_is_highlighted_when_the_page_is_made() {
+        let a = render(
+            "a",
+            "```ayu\nfn f(x: Int) -> Int\n  requires x < 10\n  = x\n```",
+            &words(),
+        );
+        assert!(a.body.contains(
+            "<pre><code class=\"language-ayu\"><span class=\"k\">fn</span> <span class=\"f\">f</span>(x: <span class=\"t\">Int</span>)"
+        ));
+        assert!(a.body.contains("x &lt; <span class=\"n\">10</span>"));
+        // Other code is left to the page as it is.
+        let b = render("b", "```console\n$ ayu run x.ayu\n```", &words());
+        assert!(
+            b.body
+                .contains("<code class=\"language-console\">$ ayu run x.ayu")
+        );
+    }
+
+    #[test]
+    fn strings_comments_characters_and_holes() {
+        let html = highlight_ayu(
+            "let s = t\"a ${b} \\\" c\" // let \"x\"\nlet c = '\\n'\nlet h = ?todo\nlet ok = true\nlet v = x2",
+            &words(),
+        );
+        assert!(html.contains("<span class=\"s\">t&quot;a ${b} \\&quot; c&quot;</span>"));
+        assert!(html.contains("<span class=\"c\">// let &quot;x&quot;</span>"));
+        assert!(html.contains("<span class=\"s\">'\\n'</span>"));
+        assert!(html.contains("<span class=\"h\">?todo</span>"));
+        assert!(html.contains("<span class=\"n\">true</span>"));
+        assert!(html.ends_with("v = x2"));
     }
 
     #[test]

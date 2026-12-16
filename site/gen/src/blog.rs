@@ -228,8 +228,9 @@ fn escape(text: &str) -> String {
 }
 
 /// The page around an article or the list: the landing page's fonts,
-/// stylesheet, bar and footer.
-fn frame(title: &str, description: &str, main: &str) -> String {
+/// stylesheet, bar and footer, and the tags of the card a link to it shows
+/// (`path` is where it is served, under the site).
+fn frame(title: &str, description: &str, path: &str, main: &str) -> String {
     format!(
         r#"<!DOCTYPE html>
 <html lang="en">
@@ -238,6 +239,15 @@ fn frame(title: &str, description: &str, main: &str) -> String {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{title}</title>
 <meta name="description" content="{description}">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Ayu">
+<meta property="og:title" content="{title}">
+<meta property="og:description" content="{description}">
+<meta property="og:url" content="{site}{path}">
+<meta property="og:image" content="{site}landing/card.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin="">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@600;700;800&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;600&display=swap">
@@ -269,6 +279,7 @@ fn frame(title: &str, description: &str, main: &str) -> String {
 "#,
         title = escape(title),
         description = escape(description),
+        site = crate::SITE,
         repo = crate::REPO,
     )
 }
@@ -277,6 +288,7 @@ fn page(article: &Article) -> String {
     frame(
         &format!("{} · Ayu", article.title),
         &article.description,
+        &format!("blog/{}.html", article.slug),
         &format!("<article>\n{}</article>", article.body),
     )
 }
@@ -296,6 +308,7 @@ fn index(articles: &[Article]) -> String {
     frame(
         "Articles · Ayu",
         "Articles about Ayu, a verified language for WebAssembly.",
+        "blog/",
         &format!("<article>\n<h1>Articles</h1>\n<ul class=\"posts\">\n{items}</ul>\n</article>"),
     )
 }
@@ -314,6 +327,21 @@ mod tests {
         assert_eq!(a.title, "Proofs pay");
         assert_eq!(a.description, "Ayu, for Wasm.");
         assert!(a.body.contains("<h1>Proofs <code>pay</code></h1>"));
+    }
+
+    #[test]
+    fn a_link_to_a_page_shows_a_card() {
+        let html = page(&render("proofs-pay", "# Proofs pay\n\nFor Wasm.", &[]));
+        for tag in [
+            r#"<meta property="og:title" content="Proofs pay · Ayu">"#,
+            r#"<meta property="og:description" content="For Wasm.">"#,
+            r#"<meta property="og:url" content="https://ayu-lang.org/blog/proofs-pay.html">"#,
+            r#"<meta property="og:image" content="https://ayu-lang.org/landing/card.png">"#,
+            r#"<meta name="twitter:card" content="summary_large_image">"#,
+        ] {
+            assert!(html.contains(tag), "{tag}");
+        }
+        assert!(index(&[]).contains(r#"content="https://ayu-lang.org/blog/""#));
     }
 
     #[test]

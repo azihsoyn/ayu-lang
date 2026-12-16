@@ -63,10 +63,14 @@ fn collector() -> (String, Requests) {
 }
 
 const BENCHES: &str = "\
+fn total(xs: List[Int]) -> Int {
+  xs.fold(0, fn(a: Int, x: Int) -> Int { a + x })
+}
+
 bench \"sum a list\" {
   let xs = (0..100).to_list()
   measure {
-    xs.fold(0, fn(a: Int, x: Int) -> Int { a + x })
+    total(xs)
   }
 }
 
@@ -95,6 +99,7 @@ fn each_bench_is_a_point_of_each_metric() {
         .args(["bench", "sums.ayu", "--time", "1", "--samples", "1"])
         .env("OTEL_EXPORTER_OTLP_ENDPOINT", &url)
         .env_remove("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT")
+        .env_remove("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT")
         .env_remove("OTEL_SERVICE_NAME")
         .output()
         .unwrap();
@@ -103,9 +108,27 @@ fn each_bench_is_a_point_of_each_metric() {
     assert!(out.status.success(), "{text}");
     assert!(!text.contains("OTLP"), "{text}");
     let got = got.lock().unwrap().clone();
-    assert_eq!(got.len(), 1, "{got:?}");
-    let (line, body) = &got[0];
-    assert_eq!(line, "POST /v1/metrics HTTP/1.1");
+    // The metrics, and a trace of one more round of each bench.
+    assert_eq!(got.len(), 2, "{got:?}");
+    let sent = |path: &str| {
+        got.iter()
+            .find(|(line, _)| *line == format!("POST {path} HTTP/1.1"))
+            .map(|(_, body)| body.clone())
+            .unwrap_or_else(|| panic!("nothing sent to {path}: {got:?}"))
+    };
+    let spans = sent("/v1/traces");
+    for bench in ["sum a list", "nothing"] {
+        let named = format!("\"name\":\"{bench}\",\"kind\":1,");
+        assert_eq!(spans.matches(&named).count(), 1, "{spans}");
+    }
+    assert!(spans.contains("\"name\":\"ayu bench sums.ayu\""), "{spans}");
+    assert!(
+        spans.contains("{\"key\":\"ayu.bench.name\",\"value\":{\"stringValue\":\"sum a list\"}}"),
+        "{spans}"
+    );
+    // What the bench's code called, under its span.
+    assert!(spans.contains("\"name\":\"total\""), "{spans}");
+    let body = &sent("/v1/metrics");
     assert!(
         body.contains("{\"key\":\"service.name\",\"value\":{\"stringValue\":\"sums\"}}"),
         "{body}"
@@ -115,6 +138,7 @@ fn each_bench_is_a_point_of_each_metric() {
         "ayu.bench.objects",
         "ayu.bench.bytes",
         "ayu.bench.spread",
+        "ayu.bench.instructions",
     ] {
         assert_eq!(
             body.matches(&format!("\"name\":\"{metric}\"")).count(),
@@ -122,14 +146,14 @@ fn each_bench_is_a_point_of_each_metric() {
             "{body}"
         );
     }
-    // Four metrics, a point for each bench in each.
+    // Five metrics, a point for each bench in each.
     let point = |bench: &str| {
         format!(
             "{{\"attributes\":[{{\"key\":\"ayu.bench.name\",\"value\":{{\"stringValue\":\"{bench}\"}}}}]"
         )
     };
-    assert_eq!(body.matches(&point("sum a list")).count(), 4, "{body}");
-    assert_eq!(body.matches(&point("nothing")).count(), 4, "{body}");
+    assert_eq!(body.matches(&point("sum a list")).count(), 5, "{body}");
+    assert_eq!(body.matches(&point("nothing")).count(), 5, "{body}");
 }
 
 /// What an export of benches sends (SPEC §12.7, "Exports are snapshots").
@@ -147,6 +171,7 @@ fn the_benches_export_is_a_snapshot() {
                 objects: 1.0,
                 bytes: 8.0,
                 spread: 0.026,
+                instructions: Some(1204.0),
             }),
             before: None,
         },
@@ -176,4 +201,37 @@ fn the_benches_export_is_a_snapshot() {
     );
     // A bench that failed sends nothing, not its failure either.
     assert!(!got.contains("broken") && !got.contains("assertion"));
+}
+
+/// What the trace of the benches' traced round sends (SPEC §12.7,
+/// "Exports are snapshots"). `AYU_UPDATE_SNAPSHOTS=1` writes it again.
+#[test]
+fn the_benches_trace_is_a_snapshot() {
+    use ayu::semconv::{Otel, Version};
+    use ayu::trace::TestRun;
+    let runs = [TestRun {
+        name: "sum a list".into(),
+        spans: Vec::new(),
+        start_unix_nanos: 1_000_000_000,
+        end_unix_nanos: 1_000_002_000,
+        failed: false,
+    }];
+    let otel = Otel {
+        version: Version::V1_45,
+        also: None,
+        development: false,
+    };
+    let got = ayu::trace::otlp_bench_json("svc", "sums.ayu", &runs, 7, otel)
+        .replace(env!("CARGO_PKG_VERSION"), "<ayu version>")
+        + "\n";
+    let path = "tests/data/otlp/bench-trace-1.45.json";
+    if std::env::var_os("AYU_UPDATE_SNAPSHOTS").is_some() {
+        std::fs::write(path, &got).unwrap();
+    }
+    let want = std::fs::read_to_string(path)
+        .unwrap_or_else(|_| panic!("{path} is missing; run with AYU_UPDATE_SNAPSHOTS=1"));
+    assert_eq!(
+        got, want,
+        "{path} differs; if the change is meant, run with AYU_UPDATE_SNAPSHOTS=1 and review it"
+    );
 }

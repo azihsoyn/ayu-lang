@@ -675,8 +675,8 @@ fn demote(e: &TExpr, mine: &mut [bool], cx: &Demote) {
 }
 
 /// Makes the arguments of calls that pass borrowed parameters variables
-/// which nothing assigns before the call: when one is not, every argument is
-/// first stored in a new variable, in order.
+/// which nothing assigns before the call: when one is not, every argument
+/// but such a variable is first stored in a new variable, in order.
 struct Hoist<'a> {
     params: &'a [Vec<bool>],
     types: &'a Types,
@@ -742,9 +742,20 @@ impl Hoist<'_> {
         if simple {
             return;
         }
+        // A variable that no argument assigns has the same value at the
+        // call as at its place, so it stays: stored in a new variable it
+        // would be shared, and what the callee changes in place copied
+        // (`in_table(table, fields, name.text)` copied `table` at each pass).
+        let stays: Vec<bool> = args
+            .iter()
+            .map(|a| var(a).is_some_and(|x| !assigned(x)))
+            .collect();
         let span = e.span;
         let mut stmts = Vec::new();
         for (k, a) in args.iter_mut().enumerate() {
+            if stays[k] {
+                continue;
+            }
             let t = (self.new_local)(a.ty);
             self.made.push(t);
             if borrowed.get(k) == Some(&true) && borrowed_source(a, self.mine) {

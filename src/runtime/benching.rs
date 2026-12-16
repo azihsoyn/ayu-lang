@@ -57,6 +57,11 @@ pub struct Sample {
     /// Half the range of the middle half of the samples, over the median:
     /// a difference below it says nothing.
     pub spread: f64,
+    /// The instructions one run of the body runs, counted with fuel after
+    /// the timing: the same on every machine, however busy, so a change
+    /// in it is the code's. Of the thread that calls `measure`; `None` if
+    /// it could not be counted.
+    pub instructions: Option<f64>,
 }
 
 /// A bench's result: in the module built now, and in the one compared with.
@@ -79,6 +84,60 @@ fn once(runner: &Runner, name: &str, rounds: i64, seed: Option<u64>) -> Result<M
         .call_rounds(&export, &[], options, rounds)
         .map_err(|e| format!("{e}"))?;
     Ok(host.bench)
+}
+
+/// The instructions one round of the bench runs, on a runner that counts
+/// them: one round and three are run, and half the difference leaves out
+/// what the bench does before its `measure`.
+fn instructions(runner: &Runner, name: &str, seed: Option<u64>) -> Option<f64> {
+    let export = format!("{}{name}", crate::codegen::BENCH_PREFIX);
+    let work = |rounds| {
+        let options = RunOptions {
+            hash_seed: seed,
+            ..RunOptions::default()
+        };
+        let (_, host) = runner.call_rounds(&export, &[], options, rounds).ok()?;
+        host.work
+    };
+    let (one, three) = (work(1)?, work(3)?);
+    Some(three.saturating_sub(one) as f64 / 2.0)
+}
+
+/// One more round of each bench that ran, in `traced`, the benches built
+/// with trace points (SPEC §12.11): what its code did, to show where the
+/// time goes. The call is the whole bench, so what it does before its
+/// `measure` is there too. A bench that fails here is left out.
+pub fn trace_benches(
+    traced: &[u8],
+    results: &[BenchResult],
+    seed: Option<u64>,
+) -> Result<Vec<crate::trace::TestRun>> {
+    let runner = Runner::new(traced)?;
+    let sites = super::sites(traced);
+    let mut runs = Vec::new();
+    for r in results.iter().filter(|r| r.now.is_ok()) {
+        let export = format!("{}{}", crate::codegen::BENCH_PREFIX, r.name);
+        let options = RunOptions {
+            hash_seed: seed,
+            trace: true,
+            ..RunOptions::default()
+        };
+        let Ok((_, host)) = runner.call_rounds(&export, &[], options, 1) else {
+            continue;
+        };
+        let Some(rec) = host.trace.as_ref() else {
+            continue;
+        };
+        let end = rec.now();
+        runs.push(crate::trace::TestRun {
+            name: r.name.clone(),
+            spans: crate::trace::all_spans(rec, &sites, end, None),
+            start_unix_nanos: rec.start_unix_nanos,
+            end_unix_nanos: rec.start_unix_nanos + end,
+            failed: false,
+        });
+    }
+    Ok(runs)
 }
 
 /// Finds how many rounds take `goal`, as Go's `testing` does: from one
@@ -122,6 +181,7 @@ fn summarize(rounds: i64, mut samples: Vec<Measured>) -> Sample {
         objects: mid.objects as f64 / rounds as f64,
         bytes: mid.bytes as f64 / rounds as f64,
         spread: quartiles / 2.0 / per(mid).max(1e-9),
+        instructions: None,
     }
 }
 
@@ -171,7 +231,42 @@ pub fn run_benches(
             },
         });
     }
+    // Counted once the timing is done, so that compiling the module again
+    // for an engine with fuel takes nothing from it.
+    count(&mut out, wasm, |r| r.now.as_mut().ok(), options.hash_seed)?;
+    if let Some(before) = before {
+        count(
+            &mut out,
+            before,
+            |r| match &mut r.before {
+                Some(Ok(s)) => Some(s),
+                _ => None,
+            },
+            options.hash_seed,
+        )?;
+    }
     Ok(out)
+}
+
+/// Fills in the instructions of the samples `of` picks, with a runner of
+/// `wasm` that counts them.
+fn count(
+    results: &mut [BenchResult],
+    wasm: &[u8],
+    of: impl Fn(&mut BenchResult) -> Option<&mut Sample>,
+    seed: Option<u64>,
+) -> Result<()> {
+    if results.iter_mut().all(|r| of(r).is_none()) {
+        return Ok(());
+    }
+    let runner = Runner::for_tests(wasm)?;
+    for r in results.iter_mut() {
+        let name = r.name.clone();
+        if let Some(s) = of(r) {
+            s.instructions = instructions(&runner, &name, seed);
+        }
+    }
+    Ok(())
 }
 
 /// A time for a person: `12.3 ns`, `4.56 µs`, `7.8 ms`.
@@ -193,6 +288,11 @@ fn count_text(x: f64) -> String {
     }
 }
 
+/// Instructions for the table: whole, or `-` where they were not counted.
+fn instructions_text(x: Option<f64>) -> String {
+    x.map_or("-".into(), count_text)
+}
+
 /// The table `ayu bench` prints. `same` says the module compared with is
 /// byte for byte the one built now.
 pub fn report(results: &[BenchResult], compared: bool, same: bool) -> String {
@@ -206,22 +306,24 @@ pub fn report(results: &[BenchResult], compared: bool, same: bool) -> String {
     let pad = |name: &str| format!("{name}{}", " ".repeat(width - name.chars().count()));
     if compared {
         out += &format!(
-            "{}  {:>10}  {:>10}  {:>7}  {:>15}  {:>17}\n",
+            "{}  {:>10}  {:>10}  {:>7}  {:>15}  {:>17}  {:>25}\n",
             pad("bench"),
             "before",
             "after",
             "change",
             "objects",
-            "bytes"
+            "bytes",
+            "instructions"
         );
     } else {
         out += &format!(
-            "{}  {:>10}  {:>6}  {:>9}  {:>9}  {:>11}\n",
+            "{}  {:>10}  {:>6}  {:>9}  {:>9}  {:>12}  {:>11}\n",
             pad("bench"),
             "time",
             "±",
             "objects",
             "bytes",
+            "instructions",
             "rounds"
         );
     }
@@ -235,25 +337,27 @@ pub fn report(results: &[BenchResult], compared: bool, same: bool) -> String {
         };
         if !compared {
             out += &format!(
-                "{}  {:>10}  {:>5.1}%  {:>9}  {:>9}  {:>11}\n",
+                "{}  {:>10}  {:>5.1}%  {:>9}  {:>9}  {:>12}  {:>11}\n",
                 pad(&r.name),
                 time_text(a.ns),
                 a.spread * 100.0,
                 count_text(a.objects),
                 count_text(a.bytes),
+                instructions_text(a.instructions),
                 a.rounds
             );
             continue;
         }
         let Some(Ok(b)) = &r.before else {
             out += &format!(
-                "{}  {:>10}  {:>10}  {:>7}  {:>15}  {:>17}  not in the saved module\n",
+                "{}  {:>10}  {:>10}  {:>7}  {:>15}  {:>17}  {:>25}  not in the saved module\n",
                 pad(&r.name),
                 "",
                 time_text(a.ns),
                 "",
                 count_text(a.objects),
-                count_text(a.bytes)
+                count_text(a.bytes),
+                instructions_text(a.instructions)
             );
             continue;
         };
@@ -265,6 +369,15 @@ pub fn report(results: &[BenchResult], compared: bool, same: bool) -> String {
                 format!("{} -> {}", count_text(x), count_text(y))
             }
         };
+        let instructions = if a.instructions == b.instructions {
+            instructions_text(a.instructions)
+        } else {
+            format!(
+                "{} -> {}",
+                instructions_text(b.instructions),
+                instructions_text(a.instructions)
+            )
+        };
         let note = if same {
             "  the same module"
         } else if change.abs() <= a.spread.max(b.spread) {
@@ -273,13 +386,14 @@ pub fn report(results: &[BenchResult], compared: bool, same: bool) -> String {
             ""
         };
         out += &format!(
-            "{}  {:>10}  {:>10}  {:>+6.1}%  {:>15}  {:>17}{note}\n",
+            "{}  {:>10}  {:>10}  {:>+6.1}%  {:>15}  {:>17}  {:>25}{note}\n",
             pad(&r.name),
             time_text(b.ns),
             time_text(a.ns),
             change * 100.0,
             arrow(b.objects, a.objects),
-            arrow(b.bytes, a.bytes)
+            arrow(b.bytes, a.bytes),
+            instructions
         );
     }
     out
@@ -290,8 +404,14 @@ impl BenchResult {
     pub fn to_json(&self) -> String {
         let sample = |s: &Result<Sample, String>| match s {
             Ok(s) => format!(
-                "{{\"ns\":{:.3},\"objects\":{:.3},\"bytes\":{:.3},\"rounds\":{},\"spread\":{:.4}}}",
-                s.ns, s.objects, s.bytes, s.rounds, s.spread
+                "{{\"ns\":{:.3},\"objects\":{:.3},\"bytes\":{:.3},\"rounds\":{},\"spread\":{:.4}{}}}",
+                s.ns,
+                s.objects,
+                s.bytes,
+                s.rounds,
+                s.spread,
+                s.instructions
+                    .map_or(String::new(), |i| format!(",\"instructions\":{i:.1}"))
             ),
             Err(e) => format!("{{\"error\":{}}}", crate::json::quote(e)),
         };
@@ -309,7 +429,7 @@ impl BenchResult {
 
 /// The metrics an export sends for each bench, with their units: one gauge
 /// each, of one run of its `measure` (SPEC §12.11).
-pub const METRICS: [(&str, &str, &str); 4] = [
+pub const METRICS: [(&str, &str, &str); 5] = [
     (
         "ayu.bench.duration",
         "ns",
@@ -329,6 +449,11 @@ pub const METRICS: [(&str, &str, &str); 4] = [
         "ayu.bench.spread",
         "1",
         "Half the range of the middle half of the samples, over the median",
+    ),
+    (
+        "ayu.bench.instructions",
+        "{instruction}",
+        "The instructions one run of the bench's measure runs: the same on every machine",
     ),
 ];
 
@@ -367,13 +492,15 @@ pub fn otlp_metrics_json(
         .map(|(i, (name, unit, description))| {
             let points: Vec<String> = ran
                 .iter()
-                .map(|(bench, s)| {
-                    let value = [s.ns, s.objects, s.bytes, s.spread][i];
-                    format!(
+                .filter_map(|(bench, s)| {
+                    // A bench whose instructions were not counted has no
+                    // point of them.
+                    let value = [Some(s.ns), Some(s.objects), Some(s.bytes), Some(s.spread), s.instructions][i]?;
+                    Some(format!(
                         "{{\"attributes\":[{}],\"timeUnixNano\":\"{time_unix_nanos}\",\"asDouble\":{}}}",
                         attr(Name::BenchName, bench),
                         if value.is_finite() { value } else { 0.0 }
-                    )
+                    ))
                 })
                 .collect();
             format!(

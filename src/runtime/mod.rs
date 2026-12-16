@@ -99,7 +99,7 @@ pub use bench::Measured;
 #[cfg(feature = "runner")]
 pub use benching::{
     BenchOptions, BenchResult, Sample, bench_names, otlp_metrics_json as bench_metrics_json,
-    report as bench_report, run_benches, time_text,
+    report as bench_report, run_benches, time_text, trace_benches,
 };
 #[cfg(feature = "runner")]
 pub use cache::{enable_compile_cache, finish_compile_cache};

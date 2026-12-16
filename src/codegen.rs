@@ -6619,7 +6619,8 @@ impl Ctx<'_> {
                     .i32_store(mem(ARR_LEN, 2));
                 s.local_get(ta);
             }
-            // A variable is read without a reference.
+            // The bytes scanned: a variable is lent, and anything else is
+            // owned and dropped after.
             ArrayOp::Scan | ArrayOp::SkipSpace => {
                 let tb = self.local(tmps[0]);
                 let owned = !self.lent(&args[0]);

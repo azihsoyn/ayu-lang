@@ -562,6 +562,10 @@ fn struct_impls(s: &StructDecl, packages: &Packages) -> Result<Vec<Item>, Compil
                     .map(|(f, k)| {
                         if omitted.contains(&format!("\"{k}\"")) {
                             format!("    o = json.put_unless_null(o, \"{k}\", json.value(self.{f}), depth)\n")
+                        } else if !k.contains('\\') {
+                            // A key that needs no escape, written with its
+                            // quotes and colon as one text.
+                            format!("    o = json.put_named(o, \"\\\"{k}\\\":\", self.{f}, depth)\n")
                         } else {
                             format!("    o = json.put_field(o, \"{k}\", self.{f}, depth)\n")
                         }

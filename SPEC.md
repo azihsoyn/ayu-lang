@@ -555,6 +555,9 @@ place in the same way, and the elements are `Int`s from 0 to 255.
   like for the space between tokens: the index of the first byte at or after `from`
   that is not a space, a tab, a line feed or a carriage return, 16 bytes at a time
   (`std/json` passes indentation with it). Both read the bytes without a reference.
+  `raw_append_str(s, from, to)`, also private to the standard library, appends the
+  bytes of a string's range with one copy, as the prelude's `raw_append` does from
+  bytes (`std/json` writes text that needs no escape with it).
 - Layout: `[0] len | [4] capacity | [8..] bytes`, after the object header of §9.
 
 **`Char` implemented:** a Unicode scalar value (an `i32`). Literals `'a'`, `'鮎'`,

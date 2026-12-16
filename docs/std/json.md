@@ -632,6 +632,16 @@ fn json.put_field[T: json.ToJson](out: Bytes, key: String, x: T, depth: Int) -> 
 
 A field of the object `open_write` began, and its key.
 
+### put_named
+
+```ayu fragment
+fn json.put_named[T: json.ToJson](out: Bytes, quoted: String, x: T, depth: Int) -> Bytes
+```
+
+A field of the object `open_write` began, after its key written as JSON
+with its quotes and colon (`"id":`), which `derives` gives for a key that
+needs no escape.
+
 ### put_unless_null
 
 ```ayu fragment

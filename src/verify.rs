@@ -1474,9 +1474,9 @@ impl<'p> Cx<'p> {
                 let any = self.declare(&format!("(Array Int {elem_sort})"));
                 mk(byte_len(&a), any)
             }
-            // As many bytes more as the range holds; which bytes is not
-            // modelled.
-            ArrayOp::Append => {
+            // As many bytes more as the range holds (of `other`, bytes or,
+            // for `AppendStr`, a string); which bytes is not modelled.
+            ArrayOp::Append | ArrayOp::AppendStr => {
                 self.approx = true;
                 let any = self.declare(&format!("(Array Int {elem_sort})"));
                 mk(format!("(+ {len} (- {} {}))", value(3), value(2)), any)

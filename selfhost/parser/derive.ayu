@@ -617,6 +617,10 @@ fn struct_json(d: StructDecl, keys: List[String], strict: Bool, omitted: List[St
     let (f, k) = p
     if omitted.any(fn(o: String) -> Bool { o == "\"${k}\"" }) {
       "    o = json.put_unless_null(o, \"${k}\", json.value(self.${f.name}), depth)\n"
+    } else if !k.contains("\\") {
+      // A key that needs no escape, written with its quotes and colon as
+      // one text.
+      "    o = json.put_named(o, \"\\\"${k}\\\":\", self.${f.name}, depth)\n"
     } else {
       "    o = json.put_field(o, \"${k}\", self.${f.name}, depth)\n"
     }

@@ -9,6 +9,7 @@ src/std/toml/toml.ayu: L0007 quadratic_loop: `len()` on a List walks all of it, 
 src/std/toml/toml.ayu: L0007 quadratic_loop: `len()` on a List walks all of it, on every iteration; compute it once before the loop, or use an Array
 src/std/toml/toml.ayu: L0007 quadratic_loop: `len()` on a List walks all of it, on every iteration; compute it once before the loop, or use an Array
 src/std/toml/toml.ayu: L0007 quadratic_loop: `len()` on a List walks all of it, on every iteration; compute it once before the loop, or use an Array
+src/std/xml/xml.ayu: L0007 quadratic_loop: `contains` walks 'seen', which this loop makes longer, so the loop takes quadratic time; keep what is looked for in a Map beside it (`seen.get(key)`)
 src/std/yaml/yaml.ayu: L0007 quadratic_loop: `append` copies the whole List, so appending in a loop takes quadratic time; add to the front with `Cons` and `reverse()` once at the end, or `push` to an Array
 src/std/yaml/yaml.ayu: L0007 quadratic_loop: `len()` on a List walks all of it, on every iteration; compute it once before the loop, or use an Array
 src/std/yaml/yaml.ayu: L0007 quadratic_loop: `len()` on a List walks all of it, on every iteration; compute it once before the loop, or use an Array

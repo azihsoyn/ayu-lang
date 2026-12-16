@@ -1,7 +1,7 @@
 # The checks of std/json that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "170577f79d063f11"
+hash = "3502aa4ec5cf8a4f"
 prelude = [
   "Array.eq",
   "BigInt.abs",
@@ -274,6 +274,17 @@ proved = [
   { fn = "std/json:forms", kind = "requires", nth = 0, check = "'at' 0 <= index < len()" },
   { fn = "std/json:forms", kind = "requires", nth = 1, check = "'at' 0 <= index < len()" },
   { fn = "std/json:forms", kind = "requires", nth = 2, check = "'at' 0 <= index < len()" },
+  { fn = "std/json:fraction", kind = "invariant", nth = 0, check = "point < i && i <= b.len() && 0 <= m && 0 <= kept" },
+  { fn = "std/json:fraction", kind = "overflow", nth = 0, check = "*" },
+  { fn = "std/json:fraction", kind = "overflow", nth = 0, check = "+" },
+  { fn = "std/json:fraction", kind = "overflow", nth = 1, check = "+" },
+  { fn = "std/json:fraction", kind = "overflow", nth = 2, check = "+" },
+  { fn = "std/json:fraction", kind = "overflow", nth = 3, check = "+" },
+  { fn = "std/json:fraction", kind = "overflow", nth = 4, check = "+" },
+  { fn = "std/json:fraction", kind = "overflow", nth = 0, check = "-" },
+  { fn = "std/json:fraction", kind = "overflow", nth = 1, check = "-" },
+  { fn = "std/json:fraction", kind = "overflow", nth = 2, check = "-" },
+  { fn = "std/json:fraction", kind = "requires", nth = 0, check = "0 <= start && start <= point && point < b.len() && 0 <= n && 0 <= digits && digits < 18" },
   { fn = "std/json:hex4", kind = "ensures", nth = 0, check = "-1 <= result && result <= 65535" },
   { fn = "std/json:hex4", kind = "ensures", nth = 0, check = "result < 0 || i + 4 <= b.len()" },
   { fn = "std/json:hex4", kind = "overflow", nth = 0, check = "*" },
@@ -303,6 +314,15 @@ proved = [
   { fn = "std/json:is_iso_duration", kind = "requires", nth = 3, check = "'at' 0 <= index < len()" },
   { fn = "std/json:named", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/json:named", kind = "requires", nth = 0, check = "'at' 0 <= index < len()" },
+  { fn = "std/json:number", kind = "invariant", nth = 0, check = "first <= i && i <= b.len() && 0 <= n" },
+  { fn = "std/json:number", kind = "overflow", nth = 0, check = "*" },
+  { fn = "std/json:number", kind = "overflow", nth = 0, check = "+" },
+  { fn = "std/json:number", kind = "overflow", nth = 1, check = "+" },
+  { fn = "std/json:number", kind = "overflow", nth = 2, check = "+" },
+  { fn = "std/json:number", kind = "overflow", nth = 0, check = "-" },
+  { fn = "std/json:number", kind = "overflow", nth = 1, check = "-" },
+  { fn = "std/json:number", kind = "overflow", nth = 2, check = "-" },
+  { fn = "std/json:number", kind = "overflow", nth = 3, check = "-" },
   { fn = "std/json:object", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/json:object", kind = "overflow", nth = 1, check = "+" },
   { fn = "std/json:object", kind = "overflow", nth = 2, check = "+" },

@@ -2881,8 +2881,7 @@ impl[e] Routes[e] {
   /// a page without a `<base>` gets `<base href="/">` in its `<head>`, so
   /// that its `./ayu.js` at `/todos/7` is `/ayu.js`, not `/todos/ayu.js`.
   ///
-  ///   fn page_of(u: url.Url) -> Option[Page] = Page.parse(u)
-  ///   http.routes().get("/api/todos/:id", show).pages(page_of, index)
+  ///   http.routes().get("/api/todos/:id", show).pages(Page.parse, index)
   pub fn pages[P](self, parse: fn(urls.Url) -> Option[P], page: String) -> Routes[e] {
     let is_page = fn(u: urls.Url) -> Bool { parse(u).is_some() }
     Routes { entries: self.entries, around: self.around, scopes: self.scopes, pages: Some((is_page, from_root(page).to_bytes())), pages_under: self.pages_under }

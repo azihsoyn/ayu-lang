@@ -347,15 +347,13 @@ enum Page derives Route {{
   Todo(id: Int)
 }}
 
-fn page_of(u: url.Url) -> Option[Page] = Page.parse(u)
-
 fn hi(nothing: ()) -> Result[String, http.Error] = Ok("hello")
 
 // What a build wrote before: it loads `./ayu.js`, as each does.
 fn old() -> String = "<html><head></head><body>old<script type=\"module\">import {{ start }} from \"./ayu.js\";</script></body></html>"
 
 pub fn main() with Net, Spawn {{
-  match http.routes().handle(api.hello(), hi).pages(page_of, old()).handler() {{
+  match http.routes().handle(api.hello(), hi).pages(Page.parse, old()).handler() {{
     Ok(app) => {{
       let _ = http.server().on("127.0.0.1", port: {port}).run(app)
     }}

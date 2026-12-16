@@ -236,4 +236,5 @@ ayu version [--changes | --experimental]      (the compiler's version and the la
                                                --experimental the experimental features)
 ```
 
-<program> is a .ayu file, or a directory: its .ayu files form one package.
+The program a command takes is a .ayu file, or a directory: its .ayu files form one
+package.

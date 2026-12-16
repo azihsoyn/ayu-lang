@@ -1,11 +1,10 @@
 # The checks of std/gzip that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "9ac16d672a1793f1"
+hash = "4dee61cf74519a56"
 prelude = [
   "Int.compare",
   "array_all",
-  "array_get",
   "array_is_empty",
   "array_sort",
   "array_sort.fn1",
@@ -211,11 +210,6 @@ proved = [
   { fn = "std/gzip:codes", kind = "shift", nth = 0, check = "shift_left" },
   { fn = "std/gzip:codes", kind = "shift", nth = 1, check = "shift_left" },
   { fn = "std/gzip:codes", kind = "shift", nth = 2, check = "shift_left" },
-  { fn = "std/gzip:crc_table", kind = "ensures", nth = 0, check = "result.len() == 256" },
-  { fn = "std/gzip:crc_table", kind = "invariant", nth = 0, check = "0 <= b && table.len() == 256" },
-  { fn = "std/gzip:crc_table", kind = "overflow", nth = 0, check = "+" },
-  { fn = "std/gzip:crc_table", kind = "overflow", nth = 1, check = "+" },
-  { fn = "std/gzip:crc_table", kind = "requires", nth = 0, check = "'set' 0 <= index < len()" },
   { fn = "std/gzip:dist_bits", kind = "ensures", nth = 0, check = "result.len() == 30 && result.all(fn(x: Int) -> Bool { 0 <= x && x <= 13 })" },
   { fn = "std/gzip:dist_from", kind = "ensures", nth = 0, check = "result.len() == 30 && result.all(fn(x: Int) -> Bool { 1 <= x && x <= 24577 })" },
   { fn = "std/gzip:fixed", kind = "invariant", nth = 0, check = "144 <= i && i <= 256 && lengths.len() == 320" },

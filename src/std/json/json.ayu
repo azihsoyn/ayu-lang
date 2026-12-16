@@ -749,6 +749,9 @@ fn object(b: Bytes, start: Int, depth: Int) -> Result[Parsed, Error] {
     return Ok(Parsed { value: Object([]), next: i + 1 })
   }
   var fields: Array[(String, Value)] = []
+  // Past 8 fields, where each field is (see `with_field`); and where the
+  // table is crowded, a map of the names instead.
+  var table: Array[Int] = []
   var seen: Option[Map[String, Bool]] = None
   while true {
     if byte(b, i) != 34 {
@@ -757,28 +760,29 @@ fn object(b: Bytes, start: Int, depth: Int) -> Result[Parsed, Error] {
     let name = quoted(b, i + 1)?
     // Which of two fields with one name is meant? Programs disagree, so
     // neither is taken. Most objects have a few fields, which are compared
-    // with the name; past 8, a map keeps the check from growing with the
+    // with the name; past 8, a table keeps the check from growing with the
     // square of their number.
-    let twice = match seen {
-      Some(m) => m.contains(name.text)
-      None => named(fields, name.text)
+    var twice = false
+    match seen {
+      Some(m) => twice = m.contains(name.text)
+      None => {
+        // (Each argument a variable: given one that is not, the call
+        // would keep `table` in a variable of its own until the next field,
+        // and `with_field` would copy it.)
+        let text = name.text
+        let found = in_table(table, fields, text)
+        if found < 0 {
+          let m = names_of(fields)
+          twice = m.contains(name.text)
+          seen = Some(m)
+          table = []
+        } else {
+          twice = found > 0
+        }
+      }
     }
     if twice {
       return syntax(b, i, "the field \"${name.text}\" is in this object twice")
-    }
-    if fields.len() >= 8 {
-      var names: Map[String, Bool] = match seen {
-        Some(m) => m
-        None => Map.new()
-      }
-      // (Let go here, so that the map is changed in place, not copied.)
-      seen = None
-      if names.len() == 0 {
-        for f in fields {
-          names = names.insert(f.0, true)
-        }
-      }
-      seen = Some(names.insert(name.text, true))
     }
     i = skip(b, name.next)
     if byte(b, i) != 58 {
@@ -786,6 +790,21 @@ fn object(b: Bytes, start: Int, depth: Int) -> Result[Parsed, Error] {
     }
     let p = element(b, skip(b, i + 1), depth)?
     fields = fields.push((name.text, p.value))
+    if fields.len() > 8 {
+      match seen {
+        Some(m) => {
+          // (Let go here, so that the map is changed in place, not copied.)
+          seen = None
+          seen = Some(m.insert(name.text, true))
+        }
+        None => {
+          table = with_field(table, fields)
+          if table.len() == 0 {
+            seen = Some(names_of(fields))
+          }
+        }
+      }
+    }
     i = skip(b, p.next)
     let c = byte(b, i)
     if c == 125 {
@@ -797,6 +816,105 @@ fn object(b: Bytes, start: Int, depth: Int) -> Result[Parsed, Error] {
     i = skip(b, i + 1)
   }
   syntax(b, i, "expected '}'")
+}
+
+// A table of an object's fields by name: each slot is 0, or 1 + the index
+// of a field whose name's `name_hash` leads there (the slots after it taken
+// in turn). It is at most half full, so a search ends at an empty slot.
+// (A `Map[String, Bool]` took a tenth of reading twitter.json, most of it
+// hashing and copying names.) The hash is not keyed, so names can be chosen
+// to collide: a search that goes past `max_probes` slots gives up, and the
+// object's names go into a map, whose hash is keyed by the run's seed.
+fn with_field(table: Array[Int], fields: Array[(String, Value)]) -> Array[Int] {
+  let n = fields.len()
+  if table.len() >= 2 * n && n > 0 {
+    return put_slot(table, fields, n - 1)
+  }
+  var t = Array.filled(if table.len() == 0 { 32 } else { 2 * table.len() }, 0)
+  var j = 0
+  while j < n {
+    t = put_slot(t, fields, j)
+    if t.len() == 0 {
+      return t
+    }
+    j = j + 1
+  }
+  t
+}
+
+// How many slots a search looks at before it gives up.
+fn max_probes() -> Int = 32
+
+// The table with field `j` in it; empty if its slot is too far.
+fn put_slot(t: Array[Int], fields: Array[(String, Value)], j: Int) -> Array[Int] {
+  let size = t.len()
+  if size == 0 || j < 0 || j >= fields.len() {
+    return t
+  }
+  var k = slot_of(fields.at(j).0, size)
+  var probes = 0
+  while t.at(k) != 0
+    invariant 0 <= k && k < size && 0 <= probes
+  {
+    if probes >= max_probes() {
+      return []
+    }
+    k = (k + 1) % size
+    probes = probes + 1
+  }
+  t.set(k, j + 1)
+}
+
+// 1 if one of the fields has the name, 0 if none has, and -1 if the
+// search of the table gave up. Without a table, the fields are looked
+// through in turn.
+fn in_table(table: Array[Int], fields: Array[(String, Value)], name: String) -> Int {
+  let size = table.len()
+  if size == 0 {
+    return if named(fields, name) { 1 } else { 0 }
+  }
+  var k = slot_of(name, size)
+  var probes = 0
+  while probes <= max_probes()
+    invariant 0 <= k && k < size && 0 <= probes
+  {
+    let at = table.at(k)
+    if at <= 0 || at > fields.len() {
+      return 0
+    }
+    if fields.at(at - 1).0 == name {
+      return 1
+    }
+    k = (k + 1) % size
+    probes = probes + 1
+  }
+  -1
+}
+
+// The names of the fields, in a map.
+fn names_of(fields: Array[(String, Value)]) -> Map[String, Bool] {
+  var m: Map[String, Bool] = Map.new()
+  for f in fields {
+    m = m.insert(f.0, true)
+  }
+  m
+}
+
+// Where a search for the name starts in a table of `size` slots.
+fn slot_of(name: String, size: Int) -> Int
+  requires size > 0
+  ensures 0 <= result && result < size
+{
+  let h = name_hash(name)
+  if h >= 0 { h % size } else { 0 }
+}
+
+// A hash of a name cheap to work out: its length and three of its bytes.
+// Names that share it are told apart by comparing them, and names chosen
+// to share it make a search give up (see `with_field`).
+fn name_hash(s: String) -> Int {
+  let n = s.len()
+  (n % 4096) * 31 + s.byte_at(0) * 961 + s.byte_at(n / 2) * 29791 + s.byte_at(n - 1) * 923521
 }
 
 // Whether one of the fields has the name.

@@ -274,7 +274,11 @@ pub fn borrow(prog: &mut TProgram) {
                         count[*i as usize] = count[*i as usize].saturating_add(1);
                     }
                     TExprKind::ArrayOp(
-                        ArrayOp::Set(_) | ArrayOp::Push(_) | ArrayOp::Pop | ArrayOp::Append,
+                        ArrayOp::Set(_)
+                        | ArrayOp::Push(_)
+                        | ArrayOp::Pop
+                        | ArrayOp::Append
+                        | ArrayOp::AppendStr,
                         xs,
                         _,
                     ) => {
@@ -655,7 +659,11 @@ fn demote(e: &TExpr, mine: &mut [bool], cx: &Demote) {
         // So can an array that `set`, `push` or `pop` is given, or bytes
         // to add to.
         TExprKind::ArrayOp(
-            ArrayOp::Set(_) | ArrayOp::Push(_) | ArrayOp::Pop | ArrayOp::Append,
+            ArrayOp::Set(_)
+            | ArrayOp::Push(_)
+            | ArrayOp::Pop
+            | ArrayOp::Append
+            | ArrayOp::AppendStr,
             xs,
             _,
         ) => {

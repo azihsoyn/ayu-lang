@@ -434,6 +434,14 @@ pub fn open_write(out: Bytes) -> Bytes = out.push(123)
 pub fn put_field[T: ToJson](out: Bytes, key: String, x: T, depth: Int) -> Bytes =
   x.write_json(put_key(out, key, depth), inner(depth))
 
+/// A field of the object `open_write` began, after its key written as JSON
+/// with its quotes and colon (`"id":`), which `derives` gives for a key that
+/// needs no escape.
+pub fn put_named[T: ToJson](out: Bytes, quoted: String, x: T, depth: Int) -> Bytes {
+  let o = line(if opened(out) { out } else { out.push(44) }, inner(depth)).raw_append_str(quoted, 0, quoted.len())
+  x.write_json(if depth < 0 { o } else { o.push(32) }, inner(depth))
+}
+
 /// A field left out when it is null.
 pub fn put_unless_null(out: Bytes, key: String, v: Value, depth: Int) -> Bytes = match v {
   Null => out
@@ -528,6 +536,31 @@ fn put(out: Bytes, s: String) -> Bytes {
 fn put_int(out: Bytes, n: Int) -> Bytes {
   let m = if n < 0 { n } else { -n }
   var o = if n < 0 { out.push(45) } else { out }
+  // Up to 8 digits, as most are: found from the last, by the constant 10,
+  // into the bytes of `w`, the first digit lowest; then written in order.
+  if m > -100000000 {
+    var q = m
+    var w = 0
+    var k = 0
+    while k < 8 && q < 0
+      invariant 0 <= k && k <= 8
+    {
+      // (At most 8 bytes, so it never wraps; written so, as the verifier
+      // does not count the passes.)
+      w = w.wrapping_mul(256).wrapping_add(48 - q % 10)
+      q = q / 10
+      k = k + 1
+    }
+    if k == 0 {
+      return o.push(48)
+    }
+    while k > 0 {
+      o = o.push(w.bit_and(255))
+      w = w.shift_right_unsigned(8)
+      k = k - 1
+    }
+    return o
+  }
   var p = 1
   while m / p <= -10 {
     p = p * 10
@@ -558,15 +591,26 @@ fn float_text(x: Float) -> String {
 fn put_quoted(out: Bytes, s: String) -> Bytes {
   let n = s.len()
   // A long text that needs no escape is copied whole, found so 16 bytes at
-  // a time; a short one is written a byte at a time, as `put` does.
+  // a time.
   if n > 32 {
     let b = s.to_bytes()
     if b.raw_scan(0, 34, 92, 32, 256) >= n {
       return out.push(34).concat(b).push(34)
     }
   }
-  var o = out.push(34)
-  var i = 0
+  // A short one is read first: one that needs no escape (most names and
+  // words) is copied at once.
+  var k = 0
+  while k < n && plain_byte(s.byte_at(k))
+    invariant 0 <= k && k <= n
+  {
+    k = k + 1
+  }
+  if k >= n {
+    return out.push(34).raw_append_str(s, 0, n).push(34)
+  }
+  var o = out.push(34).raw_append_str(s, 0, k)
+  var i = k
   while i < n
     invariant 0 <= i
   {
@@ -588,6 +632,9 @@ fn put_quoted(out: Bytes, s: String) -> Bytes {
   }
   o.push(34)
 }
+
+// Whether the byte is written as it is between quotes.
+fn plain_byte(c: Int) -> Bool = c >= 32 && c != 34 && c != 92
 
 // The byte of the hexadecimal digit for `n`.
 fn hex_digit(n: Int where 0 <= n && n < 16) -> Int where 48 <= result && result <= 102

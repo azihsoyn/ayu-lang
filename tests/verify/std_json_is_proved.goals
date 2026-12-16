@@ -52,6 +52,7 @@ proved: ensures -1 <= result && result <= 255 (std/json:byte)
 proved: ensures (0 <= i && i < b.len()) == (result >= 0) (std/json:byte)
 proved: 'at' requires 0 <= index < len() (std/json:byte)
 proved: 'at' requires 0 <= index < len() (std/json:skip)
+proved: 'at' requires 0 <= index < len() (std/json:skip)
 proved: ensures result == (c >= 48 && c <= 57) (std/json:is_digit)
 proved: 'std/json:quoted' requires 1 <= start && start <= b.len() (std/json:element)
 proved: 'std/json:number' requires 0 <= start && start < b.len() (std/json:element)
@@ -238,4 +239,4 @@ proved: 'push' requires 0 <= byte <= 255 (std/base64:decoded)
 proved: invariant 0 <= i: on entry (std/base64:check)
 proved: invariant 0 <= i: kept by each pass (std/base64:check)
 proved: 'at' requires 0 <= index < len() (std/base64:check)
-proved: 257 operation(s) do not overflow
+proved: 260 operation(s) do not overflow

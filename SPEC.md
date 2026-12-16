@@ -551,7 +551,10 @@ place in the same way, and the elements are `Int`s from 0 to 255.
   instruction of Wasm's 128-bit vectors, which Wasmtime and the browsers have; the
   last bytes, fewer than 16, go one at a time. It never reads past the end, and gives
   what a loop over single bytes gives (`tests/bytes_scan.rs`). A megabyte of ASCII is
-  checked in 0.07 ms where the loop in Ayu took 1.3 ms.
+  checked in 0.07 ms where the loop in Ayu took 1.3 ms. `raw_skip_space(from)` is its
+  like for the space between tokens: the index of the first byte at or after `from`
+  that is not a space, a tab, a line feed or a carriage return, 16 bytes at a time
+  (`std/json` passes indentation with it). Both read the bytes without a reference.
 - Layout: `[0] len | [4] capacity | [8..] bytes`, after the object header of §9.
 
 **`Char` implemented:** a Unicode scalar value (an `i32`). Literals `'a'`, `'鮎'`,
@@ -2880,7 +2883,12 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
     checks instead (`AYU_CHECK_PRELUDE=1`, in CI), on each function's edge cases. A closure
     is a value the verifier can pass along (to `map`, say) but not call.
   - `AYU_SMT_DUMP=1` prints each SMT-LIB script sent to the solver.
-  - The proved overflow goals are counted, not listed.
+  - The proved overflow goals are counted, not listed. A function gets them only when it
+    has another goal (an `ensures`, an `assert`, an `invariant`, a callee's `requires`, an
+    index of `at` or `set`), so plain arithmetic with nothing to prove adds no lines. The
+    standard packages' proofs (§13.10) are the exception: there every function gets them,
+    since each one proved is a check left out of every program, and one not proved only
+    stays in.
   - `ayu build --verify` and `ayu run --verify` verify the program and leave out the
     run-time checks that are proved, and say how many of how many:
     - every `ensures`, `assert` / `assert_eq`, `invariant` and `decreases` of a function
@@ -4765,8 +4773,11 @@ pub fn main() with Stdio {
   message and comparing the page with the last: the same page, to tell whether a page
   that looks wrong is the compiled updates' fault. `ayu test` and `ayu run` have no page
   to update. Compiled updates change the elements themselves, so a page started without
-  one (`start(source, null)` of `ayu.js`, as a test under Node does) keeps no description
-  of itself: one built with `--vdom` keeps it, as `app.tree` and `app.html()`. It was the experimental
+  one (`start(source, null)` of `ayu.js`, as a test under Node does) is drawn into a
+  stand-in for them, `dom.js`, which the build writes beside `ayu.js` and which a browser
+  never loads: `app.tree` and `app.html()` describe the page as `view` would, and
+  `app.dispatch(n, value)` sends the event that is n-th on the page, in the order of
+  the page, as `view` numbers them. It was the experimental
   feature `updates` (§13.9) until 0.1.0.
   A `let` of `view` that filters, maps, sums, sorts and takes,
   or calls a function of the program whose loop does one of those, follows its list by

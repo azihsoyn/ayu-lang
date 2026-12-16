@@ -6,7 +6,7 @@
 run.** Ayu proves its checks with Z3 and leaves the proved ones out of the
 compiled WebAssembly: always for its standard library, and for your code with
 `--verify`. In its standard library, inflating gzip data takes about
-12 times fewer instructions that way: 3.2 billion with every check, 0.27
+11 times fewer instructions that way: 2.7 billion with every check, 0.25
 billion without the proved ones. What it cannot prove stays as a run-time
 check, so, as long as the verifier is right, proving more never makes a
 program less safe. It only makes it faster.
@@ -93,8 +93,8 @@ proved checks left out without running the solver itself.
 
 Two measurements from the repository:
 
-- **gzip.** Inflating a thousand small entries takes about 3.2 billion
-  instructions with every check, and about 0.27 billion with the proved ones
+- **gzip.** Inflating a thousand small entries takes about 2.7 billion
+  instructions with every check, and about 0.25 billion with the proved ones
   left out. The loop invariants of the decoder's tables read whole arrays on
   each pass, so checking them at run time is expensive, and proving them once
   removes that cost. (`tests/gzip_cost.rs`)

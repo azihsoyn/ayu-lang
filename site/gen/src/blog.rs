@@ -241,6 +241,7 @@ fn frame(title: &str, description: &str, main: &str) -> String {
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin="">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@600;700;800&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;600&display=swap">
+<link rel="icon" href="../landing/ayu-mark.svg">
 <link rel="stylesheet" href="../landing/style.css">
 <link rel="stylesheet" href="style.css">
 </head>
@@ -250,6 +251,7 @@ fn frame(title: &str, description: &str, main: &str) -> String {
 <a class="x" href="../tour/01-hello.html">Tour</a>
 <a class="x" href="../playground.html">Playground</a>
 <a class="x" href="../introduction.html">Docs</a>
+<a class="x" href="./">Blog</a>
 <a href="{repo}">GitHub</a>
 </nav>
 <main class="band post">

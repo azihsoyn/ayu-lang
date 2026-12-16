@@ -34,6 +34,7 @@ proved = [
   { fn = "std/rsa:certificate_key", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/rsa:certificate_key", kind = "requires", nth = 0, check = "'at' 0 <= index < len()" },
   { fn = "std/rsa:check_algorithm", kind = "requires", nth = 0, check = "'at' 0 <= index < len()" },
+  { fn = "std/rsa:check_numbers", kind = "overflow", nth = 0, check = "-" },
   { fn = "std/rsa:pkcs1_key", kind = "requires", nth = 0, check = "'at' 0 <= index < len()" },
   { fn = "std/rsa:pkcs1_key", kind = "requires", nth = 1, check = "'at' 0 <= index < len()" },
   { fn = "std/rsa:pkcs1_private_bits", kind = "requires", nth = 0, check = "'at' 0 <= index < len()" },

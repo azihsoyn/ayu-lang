@@ -1,7 +1,7 @@
 # The checks of std/config that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "219a8fcb9df340b2"
+hash = "cf23dc790fd6c09d"
 prelude = [
   "Int.eq",
   "List.eq",
@@ -85,4 +85,11 @@ prelude = [
   "sorted_insert",
   "sorted_node",
 ]
-proved = []
+proved = [
+  { fn = "std/config:cased", kind = "overflow", nth = 0, check = "+" },
+  { fn = "std/config:cased", kind = "overflow", nth = 1, check = "+" },
+  { fn = "std/config:cased", kind = "overflow", nth = 0, check = "-" },
+  { fn = "std/config:empty_secret", kind = "overflow", nth = 0, check = "+" },
+  { fn = "std/config:of_variable", kind = "overflow", nth = 0, check = "+" },
+  { fn = "std/config:places", kind = "overflow", nth = 0, check = "+" },
+]

@@ -1,7 +1,7 @@
 # The checks of std/ip that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "2857fc3277a2f72f"
+hash = "e578b84cd4cfa37a"
 prelude = [
   "Array.eq",
   "Bool.hash",
@@ -22,4 +22,28 @@ prelude = [
   "option_unwrap_or",
   "result_map",
 ]
-proved = []
+proved = [
+  { fn = "std/ip.prefix", kind = "overflow", nth = 0, check = "+" },
+  { fn = "std/ip.prefix", kind = "overflow", nth = 0, check = "-" },
+  { fn = "std/ip.set", kind = "overflow", nth = 0, check = "+" },
+  { fn = "std/ip.set", kind = "overflow", nth = 1, check = "+" },
+  { fn = "std/ip:Addr.to_string", kind = "overflow", nth = 0, check = "*" },
+  { fn = "std/ip:Addr.to_string", kind = "overflow", nth = 1, check = "*" },
+  { fn = "std/ip:Addr.to_string", kind = "overflow", nth = 0, check = "+" },
+  { fn = "std/ip:Addr.to_string", kind = "overflow", nth = 1, check = "+" },
+  { fn = "std/ip:Addr.to_string", kind = "overflow", nth = 2, check = "+" },
+  { fn = "std/ip:Addr.to_string", kind = "overflow", nth = 3, check = "+" },
+  { fn = "std/ip:Addr.to_string", kind = "overflow", nth = 4, check = "+" },
+  { fn = "std/ip:Addr.to_string", kind = "overflow", nth = 5, check = "+" },
+  { fn = "std/ip:Addr.to_string", kind = "overflow", nth = 0, check = "-" },
+  { fn = "std/ip:Addr.to_string", kind = "overflow", nth = 1, check = "-" },
+  { fn = "std/ip:Addr.to_string", kind = "overflow", nth = 2, check = "-" },
+  { fn = "std/ip:Addr.to_string", kind = "overflow", nth = 3, check = "-" },
+  { fn = "std/ip:Addr.to_string", kind = "shift", nth = 0, check = "shift_right_unsigned" },
+  { fn = "std/ip:Addr.to_string", kind = "shift", nth = 1, check = "shift_right_unsigned" },
+  { fn = "std/ip:Set.from_json", kind = "overflow", nth = 0, check = "+" },
+  { fn = "std/ip:hex", kind = "overflow", nth = 0, check = "+" },
+  { fn = "std/ip:hex_digit", kind = "overflow", nth = 0, check = "-" },
+  { fn = "std/ip:hex_digit", kind = "overflow", nth = 1, check = "-" },
+  { fn = "std/ip:hex_digit", kind = "overflow", nth = 2, check = "-" },
+]

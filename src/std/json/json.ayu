@@ -652,10 +652,16 @@ fn byte(b: Bytes, i: Int) -> Int where -1 <= result && result <= 255
   = if 0 <= i && i < b.len() { b.at(i) } else { -1 }
 
 fn skip(b: Bytes, from: Int) -> Int {
-  // Each byte read where it is, without a call: this runs between all tokens.
+  // This runs between all tokens. Most runs are none or one byte (`: `,
+  // `,\n`), read here; a longer one (a line's indent) is passed 16 bytes at
+  // a time. (The loop also keeps `skip` from being expanded in a reader's
+  // code, whose expansions would leave none for larger callees.)
   let n = b.len()
   var i = from
   while 0 <= i && i < n && is_space(b.at(i)) {
+    if i + 1 < n && is_space(b.at(i + 1)) {
+      return b.raw_skip_space(i + 2)
+    }
     i = i + 1
   }
   i

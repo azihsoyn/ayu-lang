@@ -80,7 +80,9 @@ fn a_checkbox_and_keys_send_their_messages() {
         app.to_str().unwrap(),
         "--target",
         "web",
-        // (Driven without a DOM: the page as `view` draws it, SPEC §10.4.)
+        // (The listeners of a page drawn by `view`, on elements of the test's
+        // own, whose events do not bubble: a page whose updates are compiled
+        // listens on the page instead.)
         "--vdom",
         "-o",
         out.to_str().unwrap(),

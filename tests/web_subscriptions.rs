@@ -96,8 +96,6 @@ fn subscriptions_start_and_stop_in_the_page() {
         app.to_str().unwrap(),
         "--target",
         "web",
-        // (Driven without a DOM: the page as `view` draws it, SPEC §10.4.)
-        "--vdom",
         "-o",
         out.to_str().unwrap(),
     ]);
@@ -234,8 +232,6 @@ fn the_windows_size_is_heard_at_the_start_and_on_each_change() {
         app.to_str().unwrap(),
         "--target",
         "web",
-        // (Driven without a DOM: the page as `view` draws it, SPEC §10.4.)
-        "--vdom",
         "-o",
         out.to_str().unwrap(),
     ]);

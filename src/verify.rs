@@ -183,7 +183,7 @@ impl Goal {
 /// Checks the goals of every function of the program that has any (the
 /// prelude's aside).
 pub fn verify(prog: &TProgram) -> Result<Vec<Goal>, String> {
-    verify_where(prog, &|_| true)
+    verify_where(prog, &|_| true, false)
 }
 
 /// How many functions of each package [`verify_program`] left out.
@@ -197,7 +197,7 @@ pub type Unreached = Vec<(String, usize)>;
 /// the goals, how many functions of each package were left out.
 pub fn verify_program(prog: &TProgram) -> Result<(Vec<Goal>, Unreached), String> {
     let reached = reached(prog);
-    let goals = verify_where(prog, &|fi| reached[fi])?;
+    let goals = verify_where(prog, &|fi| reached[fi], false)?;
     let mut left: Vec<(String, usize)> = Vec::new();
     for (fi, f) in prog.funcs.iter().enumerate() {
         if reached[fi] || f.closure || f.prelude || f.test.is_some() {
@@ -212,9 +212,11 @@ pub fn verify_program(prog: &TProgram) -> Result<(Vec<Goal>, Unreached), String>
 }
 
 /// The goals of the standard packages' functions in `prog`, for
-/// [`crate::std_proofs`].
+/// [`crate::std_proofs`]. Every function gets overflow goals here, even
+/// one with nothing else to prove: each proved is a check left out of
+/// every program, and one not proved only stays in, as it was.
 pub fn verify_std(prog: &TProgram) -> Result<Vec<Goal>, String> {
-    verify_where(prog, &|fi| prog.funcs[fi].package.starts_with("std/"))
+    verify_where(prog, &|fi| prog.funcs[fi].package.starts_with("std/"), true)
 }
 
 /// Whether code of `package` is the program's own: its main package or
@@ -264,7 +266,11 @@ fn reached(prog: &TProgram) -> Vec<bool> {
 }
 
 /// The goals of the functions `keep` takes.
-fn verify_where(prog: &TProgram, keep: &dyn Fn(usize) -> bool) -> Result<Vec<Goal>, String> {
+fn verify_where(
+    prog: &TProgram,
+    keep: &dyn Fn(usize) -> bool,
+    all_overflow: bool,
+) -> Result<Vec<Goal>, String> {
     let solver = std::env::var("AYU_SMT").unwrap_or_else(|_| "z3".to_string());
     let mut goals = Vec::new();
     // Field types of generic structs and enums are substituted, which may
@@ -275,6 +281,7 @@ fn verify_where(prog: &TProgram, keep: &dyn Fn(usize) -> bool) -> Result<Vec<Goa
             continue;
         }
         let mut cx = Cx::new(prog, fi, &types);
+        cx.all_overflow = all_overflow;
         if f.import.is_some() {
             // The host's code is not Ayu: its `ensures` are checked at run
             // time, and callers assume them (§10.1).
@@ -321,6 +328,7 @@ fn verify_where(prog: &TProgram, keep: &dyn Fn(usize) -> bool) -> Result<Vec<Goa
                     && found.iter().any(|(_, o)| *o != Outcome::Proved)
                 {
                     let mut again = Cx::new(prog, fi, &types);
+                    again.all_overflow = all_overflow;
                     again.infer = true;
                     again.deadline = Some(deadline);
                     if again.function().is_ok() {
@@ -926,6 +934,9 @@ struct Cx<'p> {
     /// Arithmetic gets goals that it does not overflow: in functions with
     /// something to prove, outside the callees' contracts.
     overflow: bool,
+    /// Every function gets overflow goals, even one with nothing else to
+    /// prove ([`verify_std`]).
+    all_overflow: bool,
     /// The uninterpreted sorts that stand for the types not modeled.
     opaque: RefCell<BTreeSet<String>>,
     /// The sorts of arrays of `Int` whose elements have a range: each has
@@ -1213,6 +1224,7 @@ impl<'p> Cx<'p> {
             goals: Vec::new(),
             in_contract: false,
             overflow: false,
+            all_overflow: false,
             opaque: RefCell::new(BTreeSet::new()),
             ranged: RefCell::new(BTreeSet::new()),
             in_invariant: false,
@@ -1479,7 +1491,7 @@ impl<'p> Cx<'p> {
             }
             // Where the scan stops: not before where it starts, nor past
             // the end.
-            ArrayOp::Scan => {
+            ArrayOp::Scan | ArrayOp::SkipSpace => {
                 let (r, from) = (self.new_const(INT), value(1));
                 self.facts.push(format!("(and (<= 0 {r}) (<= {r} {len}))"));
                 self.facts.push(format!(
@@ -1820,7 +1832,10 @@ impl<'p> Cx<'p> {
                 self.env.insert(i as u32, n);
             }
         }
-        self.overflow = !self.goal_sites().is_empty();
+        // A function with nothing else to prove gets no overflow goals: its
+        // arithmetic would only add "might trap" lines. Writing the standard
+        // packages' proofs is the exception ([`verify_std`]).
+        self.overflow = self.all_overflow || !self.goal_sites().is_empty();
         // The function's own `requires` hold on entry.
         self.in_contract = true;
         for (_, c) in &f.requires {

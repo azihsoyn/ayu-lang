@@ -18,6 +18,11 @@ pub const RUNTIME_MIN: &str = include_str!("web/ayu.min.js");
 /// The same, of the [`lean`] runtime.
 pub const RUNTIME_LEAN_MIN: &str = include_str!("web/ayu.lean.min.js");
 
+/// A stand-in for the DOM, which the runtime loads only when an app is
+/// started without an element where there is no DOM (a test under Node):
+/// a page whose updates are compiled draws into it (SPEC §10.4).
+pub const STAND_IN_DOM: &str = include_str!("web/dom.js");
+
 /// The first line of a minified runtime: a hash (64-bit FNV-1a) of the
 /// `ayu.js` it was made from, so that one left behind by a change is seen.
 pub fn made_from(src: &str) -> String {
@@ -122,7 +127,8 @@ fn check_imports(wasm: &[u8], scheduled: bool) -> Result<(), String> {
 }
 
 /// Writes a web build of `wasm` to `dir`: `<name>.wasm`, `ayu.js` and an
-/// `index.html` that runs `main`. With `lean` (an app whose page the
+/// `index.html` that runs `main`, and `dom.js`, which a browser never loads
+/// (see [`STAND_IN_DOM`]). With `lean` (an app whose page the
 /// compiler derived, that gives no commands and listens to nothing), the
 /// runtime is without what such an app never asks for (see [`lean`]). The
 /// module's `ayu:sites` goes in a file of its own, `<name>.sites`, which
@@ -140,6 +146,7 @@ pub fn write(dir: &Path, name: &str, wasm: &[u8], lean_app: bool) -> std::io::Re
         minified(RUNTIME_MIN, RUNTIME)
     };
     std::fs::write(dir.join("ayu.js"), runtime)?;
+    std::fs::write(dir.join("dom.js"), STAND_IN_DOM)?;
     std::fs::write(
         dir.join("index.html"),
         page(name, is_app(&wasm), sites.is_some()),

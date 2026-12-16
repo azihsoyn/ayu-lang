@@ -18,6 +18,25 @@ It is pre-alpha, and its syntax will change. But you can try it in the browser
 now: [the tour](https://ayu-lang.org/tour/01-hello.html), and
 [the code on GitHub](https://github.com/azihsoyn/ayu-lang).
 
+## Why: code nobody read line by line
+
+More and more code is written by AI agents, and people review it instead of
+writing it. A review is easier when the program says more about itself than its
+text does: what it may touch, where it can fail, what a change changed. That is
+Ayu's first aim: to tell you what a program will do before it runs, so that
+people can trust code they did not read line by line. Ayu is its own test case:
+agents wrote it, through pull requests that I decided on.
+
+And it is meant for the code most of that will be: business applications. Its
+standard library has an HTTP server and client, JSON, Postgres (with
+`ayu check --db` checking each statement against the database without running
+it), settings read from the environment into a typed struct, and JSON Web
+Tokens. What such an application must not get wrong is in the types: a `Secret`
+cannot be printed or put in a response, personal data prints as `***` in a log
+line, a transaction that is never committed is a compile error, and a function
+that may reach across tenants can be made to say so in its signature. Proof
+tools usually live apart from code like this; Ayu puts them in it.
+
 ## Know before running
 
 The name is the first design decision. *Ayu* (鮎) is the sweetfish, and its
@@ -145,17 +164,29 @@ What Ayu adds is the combination: optional proof for each check, a concrete
 counterexample when one fails, and the speed it earns, in a language meant
 for ordinary application code.
 
-## Other things it knows ahead of time
+## Made for agents to write and people to review
 
+- **A familiar surface.** The syntax looks like Rust, Go and MoonBit, because
+  models and people write familiar syntax correctly. There are no macros and
+  no implicit conversions, and `ayu fmt` has no options: one obvious way.
 - **Capabilities.** A function says what it may touch (`with Log`, `Net`),
   `ayu caps` lists them, and the Wasm module imports only those.
-- **PII and secrets** are types, printed as `***` in a log line.
-- **Concurrency** is Go-style (`spawn`, channels, no async), and
-  `ayu test --explore 100` runs threads in 100 reproducible schedules.
 - **Typed holes** (`?name`) compile, and `ayu fill` has a model fill one until
   the contracts are proved.
 - **`ayu diff HEAD`** proves that a change to a pure function keeps its
   behavior, or shows an input where it does not.
+- **Concurrency** is Go-style (`spawn`, channels, no async), and
+  `ayu test --explore 100` runs threads in 100 reproducible schedules.
+- **Tracing without code.** The compiler places a trace point at every
+  function and every `spawn`, so any program can be traced without changing its
+  source: `ayu run --trace` writes a trace to open in Perfetto, and the standard
+  OpenTelemetry variables (`OTEL_EXPORTER_OTLP_ENDPOINT`, ...) send its spans to
+  a collector, following a request into the tasks it spawns. Argument values
+  are not recorded, so a trace does not leak data. A run can also be recorded
+  and replayed exactly (`ayu replay`).
+- **Tools for agents.** `ayu check --json` gives errors with their spans, and
+  `ayu mcp` serves checking, proving, testing, `diff` and `caps` to an agent.
+  The specification is one file, so an agent can search it as a whole.
 
 ## What it is not
 

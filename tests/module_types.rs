@@ -47,11 +47,7 @@ pub fn main() with Stdio {
 
 #[test]
 fn a_page_has_far_fewer_types_than_functions() {
-    // (Its `ayu.toml` turns `markup` on; here the file does.)
-    let src = format!(
-        "@experimental(markup)\n{}",
-        std::fs::read_to_string("examples/todo/main.ayu").unwrap()
-    );
+    let src = std::fs::read_to_string("examples/todo/main.ayu").unwrap();
     let wasm = ayu::compile(&src).unwrap();
     let functions = wasmparser::Parser::new(0)
         .parse_all(&wasm)

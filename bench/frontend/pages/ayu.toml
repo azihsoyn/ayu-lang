@@ -5,6 +5,3 @@ ayu = "0.1"
 
 [standards]
 otel = "1.45"
-
-[experimental]
-features = ["markup", "updates"]

@@ -1,4 +1,4 @@
-//! Derived updates (an experiment, the experimental feature `updates`).
+//! Derived updates: compiled updates of a page (SPEC §10.4, "Compiled updates").
 //!
 //! For an app made by `html.program(init, update, view)` or `html.app(...)`
 //! whose `view` is markup, the compiler works out from the source which
@@ -47,6 +47,22 @@ static LEAN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(
 /// forgets it.
 pub fn last_lean() -> bool {
     LEAN.swap(false, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Whether the program being built is a page, whose updates are derived
+/// (`ayu build --target web` without `--vdom`): see [`derive_pages`].
+static PAGES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Builds the next programs as pages, deriving their updates from `update`
+/// and `view` where `main` makes an app; or not, for any other build (a
+/// test or a run has no page to draw).
+pub fn derive_pages(on: bool) {
+    PAGES.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether the program being built is a page whose updates are derived.
+pub fn deriving_pages() -> bool {
+    PAGES.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Whether pages are built to count what each message costs (`ayu build

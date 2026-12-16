@@ -80,6 +80,8 @@ fn a_checkbox_and_keys_send_their_messages() {
         app.to_str().unwrap(),
         "--target",
         "web",
+        // (Driven without a DOM: the page as `view` draws it, SPEC §10.4.)
+        "--vdom",
         "-o",
         out.to_str().unwrap(),
     ]);

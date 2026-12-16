@@ -1,5 +1,6 @@
-//! `@experimental(markup)` at the top of a file turns markup on for that
-//! file alone, without an `ayu.toml` (SPEC §13.9, §10.4).
+//! `@experimental(...)` at the top of a file turns features that are syntax
+//! on for that file alone, without an `ayu.toml` (SPEC §13.9). `markup` was
+//! one until it became stable: naming it now only warns.
 
 use std::path::Path;
 use std::process::Command;
@@ -13,32 +14,42 @@ fn err_of(src: &str) -> String {
     }
 }
 
-#[test]
-fn a_file_turns_markup_on_for_itself() {
-    let dir = std::env::temp_dir().join(format!("ayu-markup-file-{}", std::process::id()));
+/// Runs a file as `ayu run` does: (success, stdout, stderr).
+fn run_file(name: &str, src: &str) -> (bool, String, String) {
+    let dir = std::env::temp_dir().join(format!("ayu-markup-file-{}-{name}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let on = dir.join("on.ayu");
-    std::fs::write(&on, format!("@experimental(markup)\n\n{PAGE}")).unwrap();
+    let file = dir.join(format!("{name}.ayu"));
+    std::fs::write(&file, src).unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_ayu"))
-        .args(["run", on.to_str().unwrap()])
+        .args(["run", file.to_str().unwrap()])
         .env("AYU_NO_CACHE", "1")
         .output()
         .unwrap();
-    assert!(
+    let _ = std::fs::remove_dir_all(&dir);
+    (
         out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert_eq!(String::from_utf8_lossy(&out.stdout), "<p>3</p>\n");
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
 
+#[test]
+fn markup_is_stable_and_naming_it_only_warns() {
+    let (ok, out, err) = run_file("plain", PAGE);
+    assert!(ok, "{err}");
+    assert_eq!(out, "<p>3</p>\n");
+    assert!(!err.contains("warning"), "{err}");
+
+    let (ok, out, err) = run_file("named", &format!("@experimental(markup)\n\n{PAGE}"));
+    assert!(ok, "{err}");
+    assert_eq!(out, "<p>3</p>\n");
+    assert!(
+        err.contains("warning: 'markup' is stable since 0.1.0; take out `@experimental(markup)`"),
+        "{err}"
+    );
     // A program given as text, as the playground's.
     assert!(ayu::check(&format!("@experimental(markup)\n{PAGE}")).is_ok());
-    // Without it, the error says both ways.
-    let e = err_of(PAGE);
-    assert!(
-        e.contains("add it to [experimental] features in ayu.toml, or write `@experimental(markup)` at the top of this file"),
-        "{e}"
-    );
+    assert!(ayu::check(PAGE).is_ok());
 }
 
 #[test]
@@ -47,10 +58,6 @@ fn what_a_file_may_turn_on_is_checked() {
         (
             "@experimental(nope)",
             "'nope' is not an experimental feature",
-        ),
-        (
-            "@experimental(markup, markup)",
-            "'markup' is turned on twice",
         ),
         (
             "@experimental(otel)",

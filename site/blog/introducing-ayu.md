@@ -1,3 +1,6 @@
+---
+date: 2026-12-16
+---
 # A language that proves its own code, and gets faster for it
 
 *Ayu, a verified language for WebAssembly, built by AI agents.*

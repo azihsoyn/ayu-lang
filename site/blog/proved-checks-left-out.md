@@ -1,3 +1,6 @@
+---
+date: 2026-12-17
+---
 # How Ayu leaves proved checks out of WebAssembly
 
 Ayu checks every contract, overflow and array index at run time, and leaves out the ones Z3 proves. Here is what that does to a binary search, down to the WebAssembly.

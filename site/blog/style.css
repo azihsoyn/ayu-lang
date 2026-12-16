@@ -23,3 +23,6 @@ nav a.home b{margin:0}
 .posts p{color:var(--mute);margin:.3em 0 0}
 .post pre .f{color:#ffd88a}
 .post pre .h{color:var(--yellow);font-style:italic}
+.post .date{font-size:14px;color:var(--mute);margin:0 0 .6em}
+.posts time{display:block;font-size:14px;color:var(--mute)}
+.post .feed{font-size:15px}

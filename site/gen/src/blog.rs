@@ -250,6 +250,7 @@ fn frame(title: &str, description: &str, main: &str) -> String {
 <a class="x" href="../tour/01-hello.html">Tour</a>
 <a class="x" href="../playground.html">Playground</a>
 <a class="x" href="../introduction.html">Docs</a>
+<a class="x" href="./">Blog</a>
 <a href="{repo}">GitHub</a>
 </nav>
 <main class="band post">

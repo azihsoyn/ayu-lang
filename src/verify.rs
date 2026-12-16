@@ -1820,7 +1820,11 @@ impl<'p> Cx<'p> {
                 self.env.insert(i as u32, n);
             }
         }
-        self.overflow = !self.goal_sites().is_empty();
+        // A program's function with nothing else to prove gets no overflow
+        // goals: its arithmetic would only add "might trap" lines. The
+        // standard library's are all proved where they can be, since each
+        // proof is a check left out of every program (§13.10).
+        self.overflow = f.package.starts_with("std/") || !self.goal_sites().is_empty();
         // The function's own `requires` hold on entry.
         self.in_contract = true;
         for (_, c) in &f.requires {

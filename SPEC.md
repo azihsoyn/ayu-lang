@@ -2880,7 +2880,11 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
     checks instead (`AYU_CHECK_PRELUDE=1`, in CI), on each function's edge cases. A closure
     is a value the verifier can pass along (to `map`, say) but not call.
   - `AYU_SMT_DUMP=1` prints each SMT-LIB script sent to the solver.
-  - The proved overflow goals are counted, not listed.
+  - The proved overflow goals are counted, not listed. A function gets them only when it
+    has another goal (an `ensures`, an `assert`, an `invariant`, a callee's `requires`, an
+    index of `at` or `set`), so plain arithmetic with nothing to prove adds no lines; a
+    function of the standard library gets them always, since each one proved is a check
+    left out of every program (§13.10).
   - `ayu build --verify` and `ayu run --verify` verify the program and leave out the
     run-time checks that are proved, and say how many of how many:
     - every `ensures`, `assert` / `assert_eq`, `invariant` and `decreases` of a function

@@ -117,10 +117,14 @@ prelude = [
   "time_fraction",
 ]
 proved = [
+  { fn = "std/auth.certificates", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/auth.ec_key", kind = "requires", nth = 0, check = "'at' 0 <= index < len()" },
   { fn = "std/auth.ec_key", kind = "requires", nth = 1, check = "'at' 0 <= index < len()" },
   { fn = "std/auth.ec_key", kind = "requires", nth = 2, check = "'at' 0 <= index < len()" },
   { fn = "std/auth.ec_key", kind = "requires", nth = 3, check = "'at' 0 <= index < len()" },
+  { fn = "std/auth.jwks", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/auth:Keys.find", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/auth:Keys.find", kind = "requires", nth = 0, check = "'at' 0 <= index < len()" },
+  { fn = "std/auth:field", kind = "overflow", nth = 0, check = "+" },
+  { fn = "std/auth:max_age", kind = "overflow", nth = 0, check = "+" },
 ]

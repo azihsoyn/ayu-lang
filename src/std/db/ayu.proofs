@@ -92,8 +92,12 @@ prelude = [
   "string_split",
 ]
 proved = [
+  { fn = "std/db.join", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/db:Options.connect_timeout", kind = "requires", nth = 0, check = "d.as_ms() > 0" },
   { fn = "std/db:Options.max_connections", kind = "requires", nth = 0, check = "n > 0" },
   { fn = "std/db:Options.statement_timeout", kind = "requires", nth = 0, check = "d.as_ms() > 0" },
   { fn = "std/db:byte_at", kind = "ensures", nth = 0, check = "0 <= result && result <= 255" },
+  { fn = "std/db:conditions_of", kind = "overflow", nth = 0, check = "+" },
+  { fn = "std/db:hex", kind = "overflow", nth = 0, check = "+" },
+  { fn = "std/db:unsaid", kind = "overflow", nth = 0, check = "+" },
 ]

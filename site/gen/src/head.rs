@@ -27,6 +27,20 @@ pub fn fill(html: &str, page: &str, indexed: bool) -> String {
                 .unwrap_or("Ayu")
                 .trim(),
         );
+        // mdBook ends each title with the book's, "Ayu", which also names a
+        // colour theme and another language: "Ayu lang" is what a search finds.
+        let title = match title.strip_suffix(" - Ayu") {
+            Some(page) => {
+                let named = format!("{page} - Ayu lang");
+                html = html.replacen(
+                    &format!("<title>{}</title>", escape(&title)),
+                    &format!("<title>{}</title>", escape(&named)),
+                    1,
+                );
+                named
+            }
+            None => title,
+        };
         let own = first_paragraph(&html)
             .or_else(|| first_comment(&html))
             .or_else(|| first_item(&html));
@@ -194,7 +208,8 @@ what it promises.</p>
         for tag in [
             format!(r#"<meta name="description" content="{says}">"#),
             r#"<link rel="canonical" href="https://ayu-lang.org/tour/09-contracts.html">"#.into(),
-            r#"<meta property="og:title" content="9. Contracts - Ayu">"#.into(),
+            r#"<meta property="og:title" content="9. Contracts - Ayu lang">"#.into(),
+            "<title>9. Contracts - Ayu lang</title>".into(),
             format!(r#"<meta property="og:description" content="{says}">"#),
             r#"<meta property="og:image" content="https://ayu-lang.org/landing/card.png">"#.into(),
             r#"<meta name="twitter:card" content="summary_large_image">"#.into(),

@@ -286,7 +286,7 @@ fn frame(title: &str, description: &str, path: &str, main: &str) -> String {
 
 fn page(article: &Article) -> String {
     frame(
-        &format!("{} · Ayu", article.title),
+        &format!("{} · Ayu lang", article.title),
         &article.description,
         &format!("blog/{}.html", article.slug),
         &format!("<article>\n{}</article>", article.body),
@@ -306,7 +306,7 @@ fn index(articles: &[Article]) -> String {
         })
         .collect();
     frame(
-        "Articles · Ayu",
+        "Articles · Ayu lang",
         "Articles about Ayu, a verified language for WebAssembly.",
         "blog/",
         &format!("<article>\n<h1>Articles</h1>\n<ul class=\"posts\">\n{items}</ul>\n</article>"),
@@ -333,7 +333,7 @@ mod tests {
     fn a_link_to_a_page_shows_a_card() {
         let html = page(&render("proofs-pay", "# Proofs pay\n\nFor Wasm.", &[]));
         for tag in [
-            r#"<meta property="og:title" content="Proofs pay · Ayu">"#,
+            r#"<meta property="og:title" content="Proofs pay · Ayu lang">"#,
             r#"<meta property="og:description" content="For Wasm.">"#,
             r#"<meta property="og:url" content="https://ayu-lang.org/blog/proofs-pay.html">"#,
             r#"<meta property="og:image" content="https://ayu-lang.org/landing/card.png">"#,
@@ -360,7 +360,7 @@ mod tests {
     fn text_is_escaped() {
         let a = render("a", "# A & \"c\" < d\n\n`x < y`", &[]);
         assert!(a.body.contains("<code>x &lt; y</code>"));
-        assert!(page(&a).contains("<title>A &amp; &quot;c&quot; &lt; d · Ayu</title>"));
+        assert!(page(&a).contains("<title>A &amp; &quot;c&quot; &lt; d · Ayu lang</title>"));
     }
 
     fn words() -> Vec<String> {

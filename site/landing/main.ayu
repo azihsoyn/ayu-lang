@@ -175,6 +175,7 @@ fn page() -> html.Html[()] =
         <a class="x" href="${tour()}">Tour</a>
         <a class="x" href="${site()}playground.html">Playground</a>
         <a class="x" href="${site()}introduction.html">Docs</a>
+        <a class="x" href="${site()}blog/">Blog</a>
         <a href="${repo()}">GitHub</a>
       </nav>
 

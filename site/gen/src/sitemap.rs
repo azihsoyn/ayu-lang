@@ -1,6 +1,6 @@
-//! `sitemap.xml` and `robots.txt` for the built site: every page a search
-//! engine should find, made from the HTML files in it once everything is
-//! written (the book, the landing page and the articles).
+//! The last step of a build, once everything is written (the book, the landing
+//! page and the articles): each page's head tags (`head.rs`), and
+//! `sitemap.xml` and `robots.txt`, every page a search engine should find.
 
 use std::fs;
 use std::io;
@@ -10,10 +10,20 @@ use std::path::Path;
 /// its table of contents and the page for a missing address.
 const LEFT_OUT: [&str; 3] = ["print.html", "toc.html", "404.html"];
 
-/// Writes `sitemap.xml` and `robots.txt` into `site`, the built site.
+/// Fills each page's head in `site`, the built site, and writes `sitemap.xml` and
+/// `robots.txt` into it.
 pub fn build(site: &Path) -> io::Result<()> {
     let mut pages = Vec::new();
     collect(site, site, &mut pages)?;
+    for page in &pages {
+        if page == "404.html" {
+            continue;
+        }
+        let path = site.join(page);
+        let html = fs::read_to_string(&path)?;
+        let indexed = !LEFT_OUT.contains(&page.as_str());
+        fs::write(&path, crate::head::fill(&html, page, indexed))?;
+    }
     pages.retain(|p| !LEFT_OUT.contains(&p.as_str()));
     pages.sort();
     fs::write(site.join("sitemap.xml"), sitemap(&pages))?;
@@ -42,7 +52,7 @@ fn collect(site: &Path, dir: &Path, pages: &mut Vec<String>) -> io::Result<()> {
 }
 
 /// Where a page is served: a folder's `index.html` is the folder.
-fn address(page: &str) -> String {
+pub fn address(page: &str) -> String {
     let path = page.strip_suffix("index.html").unwrap_or(page);
     format!("{}{path}", crate::SITE)
 }

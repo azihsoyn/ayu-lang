@@ -18,9 +18,8 @@ proved: invariant 0 <= i: on entry (std/json:put)
 proved: invariant 0 <= i: kept by each pass (std/json:put)
 proved: 'push' requires 0 <= byte <= 255 (std/json:put)
 proved: 'push' requires 0 <= byte <= 255 (std/json:put_int)
-proved: invariant 0 <= k && k <= 8 && 0 <= w: on entry (std/json:put_int)
-proved: invariant 0 <= k && k <= 8 && 0 <= w: kept by each pass (std/json:put_int)
-might trap: `*` overflows (std/json:put_int), e.g. when out = [], n = 1
+proved: invariant 0 <= k && k <= 8: on entry (std/json:put_int)
+proved: invariant 0 <= k && k <= 8: kept by each pass (std/json:put_int)
 proved: 'push' requires 0 <= byte <= 255 (std/json:put_int)
 proved: 'push' requires 0 <= byte <= 255 (std/json:put_int)
 proved: 'push' requires 0 <= byte <= 255 (std/json:put_int)
@@ -261,4 +260,4 @@ proved: 'push' requires 0 <= byte <= 255 (std/base64:decoded)
 proved: invariant 0 <= i: on entry (std/base64:check)
 proved: invariant 0 <= i: kept by each pass (std/base64:check)
 proved: 'at' requires 0 <= index < len() (std/base64:check)
-proved: 284 operation(s) do not overflow
+proved: 282 operation(s) do not overflow

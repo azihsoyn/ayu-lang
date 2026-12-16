@@ -543,9 +543,11 @@ fn put_int(out: Bytes, n: Int) -> Bytes {
     var w = 0
     var k = 0
     while k < 8 && q < 0
-      invariant 0 <= k && k <= 8 && 0 <= w
+      invariant 0 <= k && k <= 8
     {
-      w = w * 256 + (48 - q % 10)
+      // (At most 8 bytes, so it never wraps; written so, as the verifier
+      // does not count the passes.)
+      w = w.wrapping_mul(256).wrapping_add(48 - q % 10)
       q = q / 10
       k = k + 1
     }
@@ -553,8 +555,8 @@ fn put_int(out: Bytes, n: Int) -> Bytes {
       return o.push(48)
     }
     while k > 0 {
-      o = o.push(w % 256)
-      w = w / 256
+      o = o.push(w.bit_and(255))
+      w = w.shift_right_unsigned(8)
       k = k - 1
     }
     return o

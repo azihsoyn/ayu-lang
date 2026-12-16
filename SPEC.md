@@ -2496,6 +2496,14 @@ Rules:
     it; anything else is `false`. In a browser there is neither: a signature does not
     verify, and signing fails. `rsa_sign` and `crypto_take` beneath them are the
     prelude's.
+  - CRC-32, which needs no capability either: `crc32_update(c, data, from, to) -> Int`
+    is `c`, a CRC-32 before its last step (inverted), after the bytes of `data` from
+    `from` up to `to`, each clamped to the bytes there are. It is the standard
+    packages' (std/gzip's `crc32` and its reader and writer are built on it). The host
+    computes it (`ayu:crypto`) with the processor's CRC instructions where it has them
+    (ARMv8 CRC32 or PMULL, x86 PCLMULQDQ): in Wasm, a loop over a table took half of
+    what reading a gzip member takes. `ayu.js` computes it in JavaScript, and a host
+    without it does not provide the import, as for any `ayu:crypto` function.
   - `Db`: a database through a driver in the host, Postgres first, under `std/db`
     (§13.6). The builtins beneath it, which `std/db` wraps:
     - `db_open(url, options)` gives a pool's handle and connects once, so a wrong URL or
@@ -2606,7 +2614,7 @@ their names (`'read' is a builtin function`), though a method may. The names, wh
 
 ```text
 accept arg_count assert assert_eq cancelled chan close conn_mark conn_peer conn_unmark
-crypto_take db_begin db_close db_commit db_exec db_open db_query db_rollback db_take
+crc32_update crypto_take db_begin db_close db_commit db_exec db_open db_query db_rollback db_take
 dom_attr dom_close dom_commit dom_emit dom_give dom_on dom_open dom_take dom_text
 dom_value ecdsa_p256_verify_sha256 env_arg env_list env_lookup env_take eprint error
 failed file_exists fs_append fs_chunk fs_commit fs_create fs_list fs_local_zone fs_range

@@ -901,8 +901,7 @@ fn names_of(fields: Array[(String, Value)]) -> Map[String, Bool] {
 }
 
 // Where a search for the name starts in a table of `size` slots.
-fn slot_of(name: String, size: Int) -> Int
-  requires size > 0
+fn slot_of(name: String, size: Int where size > 0) -> Int
   ensures 0 <= result && result < size
 {
   let h = name_hash(name)

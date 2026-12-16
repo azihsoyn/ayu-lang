@@ -1,4 +1,4 @@
-// Derived updates (an experiment, the experimental feature `updates`): an app
+// Derived updates (SPEC §10.4, "Compiled updates"): an app
 // whose page is updated from what each message changes shows, after every
 // event, the page its `view` draws. The same source is built with and without
 // the feature, the same random clicks go to both, and the pages are compared
@@ -963,7 +963,7 @@ fn costs(label: &str, src: &str, steps: &[&str]) -> Vec<String> {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
         dir.join("ayu.toml"),
-        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nayu = \"0.1\"\n\n[standards]\notel = \"1.45\"\n\n[experimental]\nfeatures = [\"markup\", \"updates\"]\n",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nayu = \"0.1\"\n\n[standards]\notel = \"1.45\"\n",
     )
     .unwrap();
     std::fs::write(dir.join("app.ayu"), src).unwrap();
@@ -1130,7 +1130,7 @@ fn runtime_written(label: &str, src: &str) -> String {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
         dir.join("ayu.toml"),
-        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nayu = \"0.1\"\n\n[standards]\notel = \"1.45\"\n\n[experimental]\nfeatures = [\"markup\", \"updates\"]\n",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nayu = \"0.1\"\n\n[standards]\notel = \"1.45\"\n",
     )
     .unwrap();
     std::fs::write(dir.join("app.ayu"), src).unwrap();
@@ -1206,30 +1206,22 @@ fn commutes(label: &str, app_src: &str) {
     }
     let dir = std::env::temp_dir().join(format!("ayu-derived-{label}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    for (name, features) in [
-        ("plain", r#"["markup"]"#),
-        ("derived", r#"["markup", "updates"]"#),
-    ] {
+    // The page as `view` draws it (`--vdom`), and with its compiled updates.
+    for (name, flags) in [("plain", &["--vdom"][..]), ("derived", &[][..])] {
         let src = dir.join("src").join(name);
         std::fs::create_dir_all(&src).unwrap();
         std::fs::write(
             src.join("ayu.toml"),
-            format!(
-                "[package]\nname = \"app\"\nversion = \"0.1.0\"\nayu = \"0.1\"\n\n[standards]\notel = \"1.45\"\n\n[experimental]\nfeatures = {features}\n"
-            ),
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nayu = \"0.1\"\n\n[standards]\notel = \"1.45\"\n",
         )
         .unwrap();
         let app = src.join("app.ayu");
         std::fs::write(&app, app_src).unwrap();
         let out = dir.join(name);
-        let (ok, _, err) = ayu_cli(&[
-            "build",
-            app.to_str().unwrap(),
-            "--target",
-            "web",
-            "-o",
-            out.to_str().unwrap(),
-        ]);
+        let mut args = vec!["build", app.to_str().unwrap(), "--target", "web"];
+        args.extend_from_slice(flags);
+        args.extend(["-o", out.to_str().unwrap()]);
+        let (ok, _, err) = ayu_cli(&args);
         assert!(ok, "{err}");
     }
     std::fs::write(dir.join("drive.mjs"), DRIVE).unwrap();
@@ -1381,7 +1373,7 @@ fn report(label: &str, src: &str) -> String {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
         dir.join("ayu.toml"),
-        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nayu = \"0.1\"\n\n[standards]\notel = \"1.45\"\n\n[experimental]\nfeatures = [\"markup\", \"updates\"]\n",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nayu = \"0.1\"\n\n[standards]\notel = \"1.45\"\n",
     )
     .unwrap();
     std::fs::write(dir.join("app.ayu"), src).unwrap();

@@ -17,7 +17,11 @@
 //!
 //! It also writes `site/theme/ayu-keywords.js`, the words to highlight in Ayu
 //! code, from `src/lexer.rs` and `src/parser.rs`.
+//!
+//! `ayu-site-gen blog <out>` writes the articles of `site/blog` into `<out>`
+//! instead (`blog.rs`): pages outside the book, which `site/build.sh` makes after it.
 
+mod blog;
 mod markdown;
 
 use markdown::*;
@@ -87,6 +91,16 @@ fn main() -> io::Result<()> {
         .parent()
         .expect("site/ is inside the repository")
         .to_path_buf();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let [command, out] = &args[..]
+        && command == "blog"
+    {
+        let words = keywords(
+            &fs::read_to_string(root.join("src/lexer.rs"))?,
+            &fs::read_to_string(root.join("src/parser.rs"))?,
+        );
+        return blog::build(&site_dir.join("blog"), Path::new(out), &words);
+    }
     let out = site_dir.join("src");
     if out.exists() {
         fs::remove_dir_all(&out)?;
@@ -734,8 +748,9 @@ fn json_string(text: &str) -> String {
 }
 
 /// The language's keywords, in the order the compiler lists them: the words
-/// the lexer makes tokens of (`"fn" => Tok::Fn`), then the ones the parser
-/// gives a meaning by their place (`w == "import"`).
+/// the lexer makes tokens of (its `KEYWORD_TOKENS`, `("fn", Tok::Fn)`), then
+/// the parser's (`RESERVED`, the items' words, and `CONTEXTUAL`, the words
+/// that are names elsewhere).
 fn keywords(lexer: &str, parser: &str) -> Vec<String> {
     let is_word = |w: &str| !w.is_empty() && w.chars().all(|c| c.is_ascii_lowercase());
     let mut words: Vec<String> = Vec::new();
@@ -747,21 +762,35 @@ fn keywords(lexer: &str, parser: &str) -> Vec<String> {
     for line in lexer.lines() {
         if let Some((word, _)) = line
             .trim_start()
-            .strip_prefix('"')
-            .and_then(|rest| rest.split_once("\" => Tok::"))
+            .strip_prefix("(\"")
+            .and_then(|rest| rest.split_once("\", Tok::"))
         {
             add(word);
         }
     }
-    let test = "w == \"";
-    let mut rest = parser;
-    while let Some(at) = rest.find(test) {
-        rest = &rest[at + test.len()..];
-        // `w` is the whole name, not the end of another.
-        let whole = !parser[..parser.len() - rest.len() - test.len()]
-            .ends_with(|c: char| c.is_alphanumeric() || c == '_');
-        if let (true, Some(end)) = (whole, rest.find('"')) {
-            add(&rest[..end]);
+    // The strings listed in `pub const RESERVED` and `pub const CONTEXTUAL`.
+    let mut in_list = false;
+    for line in parser.lines() {
+        let mut line = line.trim();
+        if line.starts_with("pub const RESERVED") || line.starts_with("pub const CONTEXTUAL") {
+            in_list = true;
+            line = line.split_once('=').map_or("", |(_, list)| list);
+        }
+        if !in_list {
+            continue;
+        }
+        if let Some((list, _)) = line.split_once("];") {
+            line = list;
+            in_list = false;
+        }
+        for word in line.split([',', '[']) {
+            if let Some(word) = word
+                .trim()
+                .strip_prefix('"')
+                .and_then(|w| w.strip_suffix('"'))
+            {
+                add(word);
+            }
         }
     }
     words
@@ -883,9 +912,24 @@ mod tests {
 
     #[test]
     fn keywords_come_from_the_lexer_and_the_parser() {
-        let lexer = "match word {\n    \"fn\" => Tok::Fn,\n    \"true\" => Tok::True,\n    \"_\" => Tok::Underscore,\n    w => Tok::Lower(w),\n}";
-        let parser = "Tok::Lower(w) if w == \"import\" => {}\nif w == \"import\" {}\nif now == \"never\" {}\nif w == \"fn\" {}";
-        assert_eq!(keywords(lexer, parser), ["fn", "true", "import"]);
+        let lexer = "const KEYWORD_TOKENS: [(&str, Tok); 3] = [\n    (\"fn\", Tok::Fn),\n    (\"true\", Tok::True),\n    (\"_\", Tok::Underscore),\n];\nmatch t { (\"x\", y) => {} }";
+        let parser = "pub const RESERVED: [&str; 2] = [\n    \"import\",\n    \"fn\",\n];\nif w == \"never\" {}\npub const CONTEXTUAL: [&str; 1] = [\"as\"];\nconst OTHER: [&str; 1] = [\n    \"no\",\n];";
+        assert_eq!(keywords(lexer, parser), ["fn", "true", "import", "as"]);
+    }
+
+    #[test]
+    fn the_compiler_s_own_keywords_are_found() {
+        // If the lexer or the parser lists its words another way, this fails
+        // instead of the site's highlighting going quietly blank.
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let read = |path: &str| fs::read_to_string(root.join(path)).unwrap();
+        let words = keywords(&read("src/lexer.rs"), &read("src/parser.rs"));
+        for word in ["fn", "let", "requires", "true", "import", "derives"] {
+            assert!(
+                words.iter().any(|w| w == word),
+                "{word} is not among {words:?}"
+            );
+        }
     }
 
     #[test]

@@ -1,15 +1,17 @@
-# Frontend benchmark (an experiment)
+# Frontend benchmark
 
 The operations of [js-framework-benchmark](https://github.com/krausest/js-framework-benchmark)
 (keyed), as one Ayu app built two ways, and by hand in plain JavaScript:
 
-- `rows/`: the app as it is written today, a `$for` over the rows.
-- `derived/`: the same source as `rows/`, built with the experimental feature `updates`:
-  the compiler works out from `update` and `view` what each message changes.
+- `rows/`: the app built with `--vdom`: each message draws the page with `view` and
+  compares it with the last, as React and Elm do.
+- `derived/`: the same source as `rows/`, built as a page is by default: the compiler
+  works out from `update` and `view` what each message changes (SPEC §10.4).
 - `vanilla/`: plain DOM operations, the floor.
 
 ```sh
-for d in rows derived; do (cd bench/frontend/$d && ayu build rows.ayu --target web -o ../out/$d); done
+(cd bench/frontend/rows && ayu build rows.ayu --target web --vdom -o ../out/rows)
+(cd bench/frontend/derived && ayu build rows.ayu --target web -o ../out/derived)
 mkdir -p bench/frontend/out/vanilla && cp bench/frontend/vanilla/index.html bench/frontend/out/vanilla/
 python3 -m http.server 8790 -d bench/frontend/out &
 RUNS=15 node bench/frontend/bench.mjs http://127.0.0.1:8790 vanilla rows derived

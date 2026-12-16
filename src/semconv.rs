@@ -76,10 +76,14 @@ pub enum Name {
     ServerPort,
     UrlScheme,
     ErrorType,
+    TestSuiteName,
+    TestSuiteRunStatus,
+    TestCaseName,
+    TestCaseResultStatus,
 }
 
 /// Every name, for the tests and the audit.
-pub const NAMES: [Name; 11] = [
+pub const NAMES: [Name; 15] = [
     Name::ServiceName,
     Name::CodeFunction,
     Name::CodeFile,
@@ -91,6 +95,10 @@ pub const NAMES: [Name; 11] = [
     Name::ServerPort,
     Name::UrlScheme,
     Name::ErrorType,
+    Name::TestSuiteName,
+    Name::TestSuiteRunStatus,
+    Name::TestCaseName,
+    Name::TestCaseResultStatus,
 ];
 
 impl Name {
@@ -116,6 +124,9 @@ impl Name {
             (ServerPort, _) => "server.port",
             (UrlScheme, _) => "url.scheme",
             (ErrorType, _) => "error.type",
+            (TestSuiteName | TestSuiteRunStatus | TestCaseName | TestCaseResultStatus, _) => {
+                return None;
+            }
         })
     }
 
@@ -124,6 +135,10 @@ impl Name {
     pub fn development_key(self) -> Option<&'static str> {
         match self {
             Name::ThreadId => Some("thread.id"),
+            Name::TestSuiteName => Some("test.suite.name"),
+            Name::TestSuiteRunStatus => Some("test.suite.run.status"),
+            Name::TestCaseName => Some("test.case.name"),
+            Name::TestCaseResultStatus => Some("test.case.result.status"),
             _ => None,
         }
     }
@@ -131,7 +146,11 @@ impl Name {
     /// How settled the name is in the newest version Ayu writes.
     pub fn stability(self) -> Stability {
         match self {
-            Name::ThreadId => Stability::Development,
+            Name::ThreadId
+            | Name::TestSuiteName
+            | Name::TestSuiteRunStatus
+            | Name::TestCaseName
+            | Name::TestCaseResultStatus => Stability::Development,
             _ => Stability::Stable,
         }
     }

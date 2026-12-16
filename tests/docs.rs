@@ -1,8 +1,9 @@
 //! The documents are checked like code, so that what they say cannot drift
 //! from what the compiler does (AGENTS.md, "Status claims"):
 //!
-//! - every code block in SPEC.md, README.md, AGENTS.md and docs/ (the reference
-//!   `ayu docs` makes included) has a language, and
+//! - every code block in SPEC.md, README.md, AGENTS.md, docs/ (the reference
+//!   `ayu docs` makes included) and the site's articles (site/blog) has a
+//!   language, and
 //!   an Ayu block compiles, runs, fails or is marked as an excerpt or a plan,
 //!   as its info string says (`site/gen/src/markdown.rs` lists the tags);
 //! - the commands and flags of `ayu`'s usage text and the tools of `ayu mcp`
@@ -189,6 +190,19 @@ fn documents() -> Vec<String> {
         .collect();
     std.sort();
     all.extend(std);
+    all.extend(articles());
+    all
+}
+
+/// The site's articles, `site/blog/*.md` (site/README.md).
+fn articles() -> Vec<String> {
+    let mut all: Vec<String> = std::fs::read_dir("site/blog")
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.ends_with(".md"))
+        .map(|name| format!("site/blog/{name}"))
+        .collect();
+    all.sort();
     all
 }
 
@@ -547,8 +561,9 @@ fn section_references_exist() {
     let (_, pages) = split_spec(&read("SPEC.md"));
     let sections: BTreeSet<&str> = pages.iter().map(|p| p.number.as_str()).collect();
     let mut problems = Vec::new();
-    for doc in DOCUMENTS {
-        for (line, number) in references(&read(doc)) {
+    let docs = DOCUMENTS.iter().map(|d| d.to_string()).chain(articles());
+    for doc in docs {
+        for (line, number) in references(&read(&doc)) {
             if !sections.contains(number.as_str()) {
                 problems.push(format!(
                     "{doc}:{line}: §{number} is not a section of SPEC.md"

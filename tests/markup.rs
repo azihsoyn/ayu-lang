@@ -1,5 +1,4 @@
-//! Markup in Ayu code (SPEC §10.4, a prototype, the experimental feature
-//! `markup`): `<p>${x}</p>` read into calls of `std/html`. The programs are strings here, not files under
+//! Markup in Ayu code (SPEC §10.4): `<p>${x}</p>` read into calls of `std/html`. The programs are strings here, not files under
 //! `tests/`, because the selfhost lexer does not read markup yet.
 
 use std::path::PathBuf;
@@ -13,7 +12,7 @@ fn run(name: &str, src: &str) -> (bool, String, String) {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
         dir.join("ayu.toml"),
-        "[package]\nname = \"markup\"\nversion = \"0.1.0\"\nayu = \"0.1\"\n\n[experimental]\nfeatures = [\"markup\"]\n",
+        "[package]\nname = \"markup\"\nversion = \"0.1.0\"\nayu = \"0.1\"\n",
     )
     .unwrap();
     let file: PathBuf = dir.join(format!("{name}.ayu"));
@@ -372,12 +371,12 @@ fn type_errors_point_at_the_markup() {
 }
 
 #[test]
-fn markup_is_turned_on_in_ayu_toml() {
-    // Without `markup` in [experimental] features, the first element is
-    // the error, wherever the program is.
-    let dir = std::env::temp_dir().join(format!("ayu-markup-off-{}", std::process::id()));
+fn markup_needs_nothing_turned_on() {
+    // Markup is stable (SPEC §13.9): a file without an ayu.toml, and a
+    // program given as text, write it.
+    let dir = std::env::temp_dir().join(format!("ayu-markup-on-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let file = dir.join("off.ayu");
+    let file = dir.join("on.ayu");
     std::fs::write(
         &file,
         "import \"std/html\"\n\nfn f() -> html.Html[()] =\n  <p>a</p>\n\npub fn main() {}\n",
@@ -387,20 +386,13 @@ fn markup_is_turned_on_in_ayu_toml() {
         .args(["check", file.to_str().unwrap()])
         .output()
         .unwrap();
-    let err = String::from_utf8_lossy(&out.stderr);
-    assert!(!out.status.success());
     assert!(
-        err.contains(
-            "off.ayu:4:3: 'markup' is experimental; add it to [experimental] features in ayu.toml"
-        ),
-        "{err}"
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
     );
-    // A program given as text has no ayu.toml to turn it on.
-    let Err(e) = ayu::check("import \"std/html\"\nfn f() -> html.Html[()] = <p>a</p>\n") else {
-        panic!("markup given as text compiled");
-    };
-    let e = e.to_string();
-    assert!(e.contains("'markup' is experimental"), "{e}");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(ayu::check("import \"std/html\"\nfn f() -> html.Html[()] = <p>a</p>\n").is_ok());
 }
 
 #[test]

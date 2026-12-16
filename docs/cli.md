@@ -8,7 +8,7 @@
 ayu build <program> [-o <out.wasm>] [--no-trace] [--verify]
                                               (--verify: leave out the contract checks
                                                that `ayu check --verify` proves)
-ayu build <program> --target web [-o <dir>] [--debug]  (a page: <dir>/index.html, ayu.js, the module; --debug keeps the functions' names)
+ayu build <program> --target web [-o <dir>] [--debug] [--vdom]  (a page: <dir>/index.html, ayu.js, the module; --debug keeps the functions' names; --vdom draws each message's page with view and compares it with the last, in place of the updates compiled from update and view)
 ayu build <program> --exe [-o <file>] [--runner <ayu-runner or ayu binary>] [--debug | --release]
                                               (one executable that runs `main`, compiled ahead
                                                of time for the runner's platform; the runner

@@ -1,7 +1,7 @@
 # For agents working on Ayu's frontend
 
 This page is for an agent that owns web apps in Ayu: `std/html`, the runtime `ayu.js`, and
-derived updates (the experimental feature `updates`, SPEC §13.9). It covers what the work
+derived updates (SPEC §10.4, "Compiled updates"). It covers what the work
 aims at, what was decided, how to measure, and what was learnt. Read it together with the
 repository's [AGENTS.md](../../AGENTS.md); it adds to that page and changes none of it. How
 the benchmarks run is in [bench/frontend/README.md](../../bench/frontend/README.md).

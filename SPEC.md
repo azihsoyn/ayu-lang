@@ -4671,22 +4671,12 @@ pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
   `SharedArrayBuffer` and cross-origin isolation. Tracing to the browser's performance
   timeline is also not done yet.
 
-**Markup (a prototype, experimental).** A view can be written in the shape of HTML, as
-an expression. Ayu goes inside with `$`, as `${...}` does in a string: a value is `${...}`,
-and Ayu's own `if`, `for` and `match` are `$if`, `$for` and `$match`, whose bodies are
-markup. It is the experimental feature `markup` (§13.9): a package that writes it turns it
-on in its `ayu.toml`, or a file turns it on for itself with `@experimental(markup)` at its
-top, before its imports; without either the first element is an error, `'markup' is
-experimental; add it to [experimental] features in ayu.toml, or write
-`@experimental(markup)` at the top of this file`. A program given as text (the
-playground) uses the line.
+**Markup.** A view can be written in the shape of HTML, as an expression. Ayu goes inside
+with `$`, as `${...}` does in a string: a value is `${...}`, and Ayu's own `if`, `for` and
+`match` are `$if`, `$for` and `$match`, whose bodies are markup. It was the experimental
+feature `markup` (§13.9) until 0.1.0; naming it now only warns.
 
-```toml
-[experimental]
-features = ["markup"]
-```
-
-```ayu run experimental=markup
+```ayu run
 import "std/html"
 
 struct Item {
@@ -4772,7 +4762,44 @@ pub fn main() with Stdio {
   `String` or an `Int` (`html.keyed`): the first as `7`, the next ones as `7#1`, `7#2`.
   `ayu.js` matches a list's children by key when the page changes (above). A key of
   another type is an error at the key.
-- Not yet: static parts are not kept apart from holes (each `view` builds the whole tree).
+- **Compiled updates.** A page (`ayu build --target web`, and `ayu dev`) of an app of
+  `html.program` or `html.app` whose `view` is markup does not run `view` for each
+  message: the compiler works out, from `update` and `view`, each element's own code to
+  make it and to patch it with only what a message changed. `ayu build --target web
+  --vdom` builds the page as React and Elm draw one instead, by running `view` for each
+  message and comparing the page with the last: the same page, to tell whether a page
+  that looks wrong is the compiled updates' fault. `ayu test` and `ayu run` have no page
+  to update. Compiled updates change the elements themselves, so a page started without
+  one (`start(source, null)` of `ayu.js`, as a test under Node does) keeps no description
+  of itself: one built with `--vdom` keeps it, as `app.tree` and `app.html()`. It was the experimental
+  feature `updates` (§13.9) until 0.1.0.
+  A `let` of `view` that filters, maps, sums, sorts and takes,
+  or calls a function of the program whose loop does one of those, follows its list by
+  the changes. A sorted list's `window(from, n)` (a page of it) keeps the list sorted,
+  and a message that changes only what `from` and `n` read takes the window again from
+  it, without sorting: the cost of a page is its rows and the list's runs of 64, not
+  the list. A filter's `window(from, n)` keeps the filter with its places (as for a
+  `$for` that goes through it, a change at a place of the list found in it in O(log
+  n)), and takes the window from what it keeps for each message; where only windows
+  read the filter, it is kept in runs of 64, so that a change copies one run and the
+  list of runs, not the filter, which the last environment still holds. A let that only sorts
+  (`let sorted = hits.sort_by(c)`), which the other lets and the page read only by
+  `take`, `window` and `len()`, is put where it is read, so those follow too and the
+  sorted list is never made whole. A let it cannot follow that reads a list (of the
+  state or a let that follows) as a whole list is worked out whole, O(n), for every
+  message, and the build names it with what it reads. The build says what it followed
+  and why not, and writes it as `updates.json`; an app of a shape it does not know
+  runs as it would without it.
+  `updates.json` names the operations the lets are worked out by (`ops`: `rows`,
+  `hits`, `sums.count`, ...); a page built with `--debug` says, for each message, what
+  each of them did (followed its list's changes, and over how many elements, or worked
+  out whole), how many operations changed the page and how many elements were copied
+  because a list to change was shared, which `ayu.js` keeps on the page's element as
+  `__ayuCosts`. A test can so check that a change costs only the change.
+  `update` gets the state as its only holder: what the lets need of the old lists
+  (the elements a `set` replaced), it gives beside the new state, so a list the page
+  reads only through the lets is changed in place. One the page reads itself stays
+  held by the page and is copied to change, which the build says (`update_copies`).
 
 ### 10.5 Component model *(later)*
 
@@ -5935,7 +5962,7 @@ command and flag there has a row, and a row that `ayu` does not have yet says *(
 
 | Command | Purpose |
 | --- | --- |
-| `ayu build [-o <out>] [--no-trace] [--verify]` | Compile to `.wasm`; `--verify` leaves out the checks `ayu check --verify` proves (§7.1); `--target web` writes a page (§10.4), without its functions' names unless `--debug`, which also makes a derived page count what each message costs (§13.9, `updates`); `--exe` makes one executable, with `--runner` choosing the `ayu` it carries (§12.9), which runs in release mode unless `--debug` (`--release` says so; §12.12); `--obj` emits a relocatable object *(stage 2)* |
+| `ayu build [-o <out>] [--no-trace] [--verify]` | Compile to `.wasm`; `--verify` leaves out the checks `ayu check --verify` proves (§7.1); `--target web` writes a page (§10.4), without its functions' names unless `--debug`, which also makes a page with compiled updates count what each message costs, and with `--vdom` draws it by running `view` for each message (§10.4, "Compiled updates"); `--exe` makes one executable, with `--runner` choosing the `ayu` it carries (§12.9), which runs in release mode unless `--debug` (`--release` says so; §12.12); `--obj` emits a relocatable object *(stage 2)* |
 | `ayu run [--trace[=file]] [--profile[=file]] [--perf-map] [--verify] [--debug \| --release]` | Build and run with the bundled runner, optionally traced (§12.7); a debug run unless `--release` (§12.12) |
 | `ayu run --record[=file.ayurec]` | Record the run, to replay it exactly (§12.8) |
 | `ayu dev [<server>] [--page <page>] [--port N] [--to <host:port>]` | Run the server again on each save that checks; with a page, serve it and pass the rest on to the server, reloading the page after each rebuild (§10.6) |
@@ -7005,6 +7032,25 @@ same trace.
   `OTEL_TRACES_SAMPLER` sets the share of traces kept at the start: `always_off` none,
   `traceidratio` (or `parentbased_traceidratio`) `OTEL_TRACES_SAMPLER_ARG` of them, and
   anything else all. *(later)* Exporting a long run's spans while it runs, in batches.
+- `ayu test` exports too, with the same variables: each package's tests are one trace,
+  whose root span is the package (`test.suite`), with a span for each run of a test or a
+  case under it, named by the test, and what its code did under that. The spans are timed
+  by the real clock, not the test's virtual one, and the trace's id is new for every
+  `ayu test`, so CI's runs never share one. A `for` test sends its first run and, if it
+  fails, the run with the smallest failing inputs, not the hundred in between; under the
+  deterministic scheduler, the first seed's and the failing seed's. A test that did not
+  run (§12.2, kept) sends nothing, and neither does a systematic run (`--systematic`,
+  `--schedule`).
+  - **A failure is a status and a place.** The test's span, and the call the test
+    stopped in, have the error status, with no message: what a failed `assert_eq` says
+    holds the values it compared, and the inputs that made a `for` test fail are data,
+    which a collector outside does not get. The test's output is not sent either.
+  - OpenTelemetry's attributes for tests (`test.suite.name`, `test.suite.run.status`,
+    `test.case.name`, `test.case.result.status`, the run's own result) are still in
+    development, so they are written only with `otel-development`; the spans' names say
+    the same without them.
+  - An endpoint that cannot be reached is a warning that does not name it (its URL may
+    hold a password), and the tests' result stands.
 - `--profile` aggregates spans into time per function. It prints the slowest call paths
   and writes a flame graph (folded stacks, which most profilers import).
 - **Performance hints.** After the profile, `ayu run --profile` lints the program and
@@ -7096,7 +7142,10 @@ of OpenTelemetry, but never changes what an exporting program sends without bein
   `code.file.path`, `code.line.number`; `thread.id` only with `[experimental] features =
   ["otel-development"]`, §13.9). The build puts the program's version in the module as the section
   `ayu:standards`, which `ayu run`, an executable and a replay read; a module without it
-  writes 1.26. The snapshots are `tests/data/otlp/*.json`. The Chrome trace of
+  writes 1.26; `ayu test` reads the project's `ayu.toml` itself, as a build would. The
+  names for tests (`test.suite.name`, `test.suite.run.status`, `test.case.name`,
+  `test.case.result.status`) are in development, and written only with
+  `otel-development`. The snapshots are `tests/data/otlp/*.json`. The Chrome trace of
   `--trace` is not OpenTelemetry's and keeps its argument names.
 - Not done: renaming at run time by reading a schema file, and
   `OTEL_SEMCONV_STABILITY_OPT_IN`: an environment variable would let what a program sends
@@ -9248,16 +9297,15 @@ build says so.
 ```toml
 # ayu.toml
 [experimental]
-features = ["markup"]
+features = ["otel-development"]
 ```
 
 - **Using one without turning it on is a compile error**, at the first place it is used,
-  that names it and says what to add: `'markup' is experimental; add it to
-  [experimental] features in ayu.toml, or write `@experimental(markup)` at the top of
-  this file`. A name the compiler does not know is an error
-  too, and says which names it knows.
+  that names it and says what to add (to `[experimental] features` in `ayu.toml`, or,
+  for syntax, `@experimental(name)` at the top of the file). A name the compiler does
+  not know is an error too, and says which names it knows.
 - **A file can turn on syntax for itself** (implemented), with a line at its top, before
-  its imports: `@experimental(markup)`. It covers that file alone, so a program of one
+  its imports: `@experimental(name)`. It covers that file alone, so a program of one
   file, or one given as text (the playground, the tour), can use it without an
   `ayu.toml`. Only a feature that is syntax may be turned on so; one that reaches the
   whole program (names it exports) is turned on in `ayu.toml`. A dependency's files may
@@ -9282,41 +9330,11 @@ features = ["markup"]
 - **The features.**
   - `otel-development`: an export writes the OpenTelemetry names still in development
     under a version that leaves them out (§12.7): `thread.id` under `otel = "1.45"`.
-  - `markup`: elements written in Ayu code, `<p>${x}</p>`, read into calls of `std/html`
-    (§10.4). Its error is at the first element of a file that writes one. A file may turn
-    it on for itself.
-  - `updates`: a web build of an app of `html.program` or `html.app` whose `view` is
-    markup (§10.4) gets, worked out from `update` and `view`, each element's own code to
-    make it and to patch it with only what a message changed, in place of drawing the
-    page and comparing it. A `let` of `view` that filters, maps, sums, sorts and takes,
-    or calls a function of the program whose loop does one of those, follows its list by
-    the changes. A sorted list's `window(from, n)` (a page of it) keeps the list sorted,
-    and a message that changes only what `from` and `n` read takes the window again from
-    it, without sorting: the cost of a page is its rows and the list's runs of 64, not
-    the list. A filter's `window(from, n)` keeps the filter with its places (as for a
-    `$for` that goes through it, a change at a place of the list found in it in O(log
-    n)), and takes the window from what it keeps for each message; where only windows
-    read the filter, it is kept in runs of 64, so that a change copies one run and the
-    list of runs, not the filter, which the last environment still holds. A let that only sorts
-    (`let sorted = hits.sort_by(c)`), which the other lets and the page read only by
-    `take`, `window` and `len()`, is put where it is read, so those follow too and the
-    sorted list is never made whole. A let it cannot follow that reads a list (of the
-    state or a let that follows) as a whole list is worked out whole, O(n), for every
-    message, and the build names it with what it reads. The build says what it followed
-    and why not, and writes it as `updates.json`; an app of a shape it does not know
-    runs as it would without it.
-    `updates.json` names the operations the lets are worked out by (`ops`: `rows`,
-    `hits`, `sums.count`, ...); a page built with `--debug` says, for each message, what
-    each of them did (followed its list's changes, and over how many elements, or worked
-    out whole), how many operations changed the page and how many elements were copied
-    because a list to change was shared, which `ayu.js` keeps on the page's element as
-    `__ayuCosts`. A test can so check that a change costs only the change.
-    `update` gets the state as its only holder: what the lets need of the old lists
-    (the elements a `set` replaced), it gives beside the new state, so a list the page
-    reads only through the lets is changed in place. One the page reads itself stays
-    held by the page and is copied to change, which the build says (`update_copies`).
+  - Ended: `markup` (§10.4) and `updates` (§10.4, "Compiled updates") became stable in
+    0.1.0.
 - **How one ends.** It becomes stable in a release, and from then on naming it in
-  `[experimental]` does nothing but warn that it is no longer needed. Or it is removed,
+  `[experimental]` or `@experimental(...)` does nothing but warn that it is no longer
+  needed. Or it is removed,
   and naming it is the error for a name the compiler does not know, saying it was
   removed and why.
 - *(later)* `ayu caps` and `ayu check` list the experimental features a program uses,

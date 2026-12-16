@@ -268,7 +268,15 @@ pub fn main() -> html.App[Form, Msg] with Dom = html.program((Form {{ {field}: "
         std::fs::write(&file, src).unwrap();
         let out = dir.join(name);
         let built = Command::new(env!("CARGO_BIN_EXE_ayu"))
-            .args(["build", file.to_str().unwrap(), "--target", "web", "-o"])
+            // (Driven without a DOM: the page as `view` draws it, SPEC §10.4.)
+            .args([
+                "build",
+                file.to_str().unwrap(),
+                "--target",
+                "web",
+                "--vdom",
+                "-o",
+            ])
             .arg(&out)
             .output()
             .unwrap();

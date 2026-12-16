@@ -5,3 +5,6 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 publish = false
 description = "Generates the documentation site's sources from the repository"
+
+[dependencies]
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }

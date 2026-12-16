@@ -84,7 +84,7 @@ pub struct App[S, M] {
   // How the state is written out and read back across a reload, for an app
   // that keeps it (`keep_on_reload`).
   keeper: Option[Keeper[S]]
-  // (An experiment.) The page as parts the compiler derived, when it did.
+  // The page as parts the compiler derived, when it did.
   derived: Option[Derived[S, M]]
 }
 
@@ -497,7 +497,7 @@ fn perform[S, M](app: App[S, M], cmds: Array[Cmd[M]]) -> App[S, M] with Dom {
   App { state: app.state, page: app.page, update: app.update, view: app.view, from_js: app.from_js, waiting: waiting, next_id: next, listens_to: app.listens_to, listening: app.listening, keeper: app.keeper, derived: app.derived }
 }
 
-/// (An experiment.) `dispatch` for a derived page (see `program_derived`),
+/// `dispatch` for a derived page (see `program_derived`),
 /// whose events come as -6: no handler is looked for in `app.page`, which is
 /// not drawn.
 pub fn dispatch_derived[S, M](app: App[S, M], handler: Int) -> App[S, M] with Dom {
@@ -570,7 +570,7 @@ pub fn dispatch_derived[S, M](app: App[S, M], handler: Int) -> App[S, M] with Do
     }
     return app
   }
-  // -6 (an experiment): an event of a derived page, `event\naddress`.
+  // -6: an event of a derived page, `event\naddress`.
   if handler == -6 {
     return match app.derived {
       Some(d) => match derived_event(d) {
@@ -608,7 +608,7 @@ fn derived_event[S, M](d: Derived[S, M]) -> Option[M] with Dom {
   }
 }
 
-/// (An experiment.) `dispatch_derived` for an app that gives no commands,
+/// `dispatch_derived` for an app that gives no commands,
 /// listens to nothing, hears nothing from JavaScript and keeps no state over
 /// a reload (the compiler sees that it does not): only its page's events
 /// come, and a message only changes the page.
@@ -715,7 +715,7 @@ fn step[S, M](app: App[S, M], msg: M) -> App[S, M] with Dom {
     }
   }
   let (page, derived) = match derived {
-    // (An experiment.) Only what the message changed, as operations.
+    // Only what the message changed, as operations.
     Some(d) => {
       let changes = d.changes
       let fix = d.live.patch
@@ -1057,7 +1057,7 @@ pub struct Pressed[M] {
 /// `key` (as the browser names it) pressed in the element sends `msg`.
 pub fn key[M](key: String, msg: M) -> Pressed[M] = Pressed { key: key, msg: msg }
 
-/// (An experiment.) `p`'s message, if `key` is its key.
+/// `p`'s message, if `key` is its key.
 pub fn pressed[M](p: Pressed[M], key: String) -> Option[M] = if p.key == key { Some(p.msg) } else { None }
 
 /// What markup's `onkeydown=${p}` is read into: `on_key` of what `p` says.
@@ -1277,7 +1277,7 @@ fn escape(s: String) -> String {
   out
 }
 
-// ------------------------------------------------------------ derived updates (an experiment)
+// ------------------------------------------------------------ derived updates
 //
 // What the compiler makes of an app's `view` when the experimental feature
 // `updates` is on: the page as parts, each knowing which fields of the state
@@ -2412,7 +2412,7 @@ fn reset_with[S, M](d: Derived[S, M], state: S) -> Derived[S, M] with Dom {
   Derived { live: live, hinted: d.hinted, changes: d.changes, kept: kept }
 }
 
-/// (An experiment.) `program` for an app whose page `derive` makes (what
+/// `program` for an app whose page `derive` makes (what
 /// `updates` makes of `html.program(init, update, view)`): the page is drawn
 /// once, by `derive`, and `view` is not called, so it need not be in the
 /// module.
@@ -2425,7 +2425,7 @@ pub fn program_derived[S, M](init: (S, Array[Cmd[M]]), update: fn(S, M) -> (S, A
   derive(perform(App { state: state, page: Text(""), update: update, view: nothing, from_js: deaf, waiting: [], next_id: 0, listens_to: fn(_: S) -> Array[Sub[M]] { [] }, listening: [], keeper: None, derived: None }, first))
 }
 
-/// (An experiment.) `program_derived` for an app that gives no commands
+/// `program_derived` for an app that gives no commands
 /// (see `dispatch_lean`).
 pub fn program_derived_lean[S, M](init: (S, Array[Cmd[M]]), update: fn(S, M) -> (S, Array[Cmd[M]]), derive: fn(App[S, M]) -> App[S, M] with Dom) -> App[S, M] with Dom {
   let (state, _) = init
@@ -2435,7 +2435,7 @@ pub fn program_derived_lean[S, M](init: (S, Array[Cmd[M]]), update: fn(S, M) -> 
 }
 
 impl[S, M] App[S, M] {
-  /// (An experiment.) The app, updating the page from what each message
+  /// The app, updating the page from what each message
   /// changes (`ayu.toml`'s experimental `updates` adds it).
   pub fn derived(self, root: Part[S, M], changes: fn(M) -> Int) -> App[S, M] with Dom {
     self.derived_env(fn(s: S) -> S { s }, root, changes)
@@ -2466,7 +2466,7 @@ impl[S, M] App[S, M] {
   }
 }
 
-/// (An experiment.) What changed in a list between two states, as the
+/// What changed in a list between two states, as the
 /// elements that left and those that came (a multiset: their order is not
 /// kept), so that what `view` works out from the list follows it without
 /// going through the list again. `whole`: too much changed, work it all out.
@@ -2633,7 +2633,7 @@ fn d_place[T, e](sorted: Array[T], x: T, cmp: fn(T, T) -> Int with e) -> Int wit
   lo
 }
 
-/// (An experiment.) A sorted list kept as runs of at most 128 elements, so
+/// A sorted list kept as runs of at most 128 elements, so
 /// that a change copies one run and the list of runs, not every element
 /// (which the last environment still holds).
 pub struct Sorted[T] {

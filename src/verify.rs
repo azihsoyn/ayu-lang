@@ -1479,7 +1479,7 @@ impl<'p> Cx<'p> {
             }
             // Where the scan stops: not before where it starts, nor past
             // the end.
-            ArrayOp::Scan => {
+            ArrayOp::Scan | ArrayOp::SkipSpace => {
                 let (r, from) = (self.new_const(INT), value(1));
                 self.facts.push(format!("(and (<= 0 {r}) (<= {r} {len}))"));
                 self.facts.push(format!(

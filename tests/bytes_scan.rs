@@ -2,11 +2,12 @@
 //! bytes at a time (SPEC §9): it finds what a loop over single bytes finds,
 //! for every start, every length around 16 and its multiples, and every
 //! bound, a byte can tell apart or not. And `decode_utf8`, which uses it,
-//! accepts what Rust's `str::from_utf8` accepts.
+//! accepts what Rust's `str::from_utf8` accepts. `Bytes.raw_skip_space`,
+//! std/json's way past the space between tokens, does the same for spaces.
 
 /// The module of `src`, whose `scan` may call what only the prelude may.
 fn compile(src: &str) -> Vec<u8> {
-    let typed = ayu::check_with_prelude_fns(src, ayu::Mode::Build, &["scan"])
+    let typed = ayu::check_with_prelude_fns(src, ayu::Mode::Build, &["scan", "skip"])
         .unwrap_or_else(|e| panic!("compile error: {e}"));
     ayu::generate_with(&typed, ayu::codegen::Options::default())
 }
@@ -342,6 +343,163 @@ pub fn check() -> Int {
           Ok(s) => wrong = wrong + 1
           Err(e) => if !e.to_string().contains("control character") { wrong = wrong + 1 }
         }
+      }
+      at = at + 1
+    }
+    len = len + 1
+  }
+  wrong
+}
+"#;
+    let typed = ayu::check(src).unwrap_or_else(|e| panic!("compile error: {e}"));
+    let wasm = ayu::generate_with(&typed, ayu::codegen::Options::default());
+    assert_eq!(call(&wasm, "check", &[]), 0);
+}
+
+const SKIP: &str = r#"
+fn skip(b: Bytes, from: Int) -> Int = b.raw_skip_space(from)
+
+fn is_space(c: Int) -> Bool = c == 32 || c == 9 || c == 10 || c == 13
+
+// What `skip` is to give, a byte at a time.
+fn slow(b: Bytes, from: Int) -> Int {
+  var i = if from < 0 { 0 } else { from }
+  while i < b.len() && is_space(b.at(i)) {
+    i = i + 1
+  }
+  if i > b.len() { b.len() } else { i }
+}
+
+fn draw(state: Int) -> Int = (state * 1103515245 + 12345) % 2147483648
+
+// The bytes the arrays are made of: mostly the four spaces, and those that
+// are near them or taken for space elsewhere (vertical tab, form feed, NUL,
+// 0xA0 of a no-break space, 0x85 of a next line).
+fn pick(r: Int) -> Int = match r % 16 {
+  0 | 1 | 2 => 32
+  3 | 4 => 10
+  5 | 6 => 9
+  7 | 8 => 13
+  9 => 11
+  10 => 12
+  11 => 0
+  12 => 160
+  13 => 133
+  14 => 33
+  _ => 123
+}
+
+// Arrays of every length to 80, made of spaces with one other byte at a
+// place the generator picks (or none), skipped from every start: how many
+// skips differ from the loop.
+pub fn compare(seed: Int, rounds: Int) -> Int {
+  var state = seed
+  var differ = 0
+  var round = 0
+  while round < rounds {
+    state = draw(state)
+    let len = (state / 65536) % 81
+    state = draw(state)
+    let at = (state / 65536) % (len + 1)
+    state = draw(state)
+    let other = pick(state / 65536)
+    var b = Bytes.new()
+    var k = 0
+    while k < len {
+      state = draw(state)
+      // Spaces only, but for the one byte.
+      let c = pick(state / 65536 % 9)
+      b = b.push(if k == at { other } else { c })
+      k = k + 1
+    }
+    var from = -2
+    while from <= len + 2 {
+      if skip(b, from) != slow(b, from) {
+        differ = differ + 1
+      }
+      from = from + 1
+    }
+    round = round + 1
+  }
+  differ
+}
+
+// Arrays of every length to 80 with bytes of every kind anywhere.
+pub fn mixed(seed: Int, rounds: Int) -> Int {
+  var state = seed
+  var differ = 0
+  var round = 0
+  while round < rounds {
+    state = draw(state)
+    let len = (state / 65536) % 81
+    var b = Bytes.new()
+    var k = 0
+    while k < len {
+      state = draw(state)
+      b = b.push(pick(state / 65536))
+      k = k + 1
+    }
+    var from = 0
+    while from <= len {
+      if skip(b, from) != slow(b, from) {
+        differ = differ + 1
+      }
+      from = from + 1
+    }
+    round = round + 1
+  }
+  differ
+}
+"#;
+
+#[test]
+fn spaces_are_skipped_sixteen_at_a_time_as_one_at_a_time() {
+    let wasm = compile(SKIP);
+    for seed in [5, 321, 65537] {
+        assert_eq!(call(&wasm, "compare", &[seed, 2000]), 0, "seed {seed}");
+        assert_eq!(call(&wasm, "mixed", &[seed, 2000]), 0, "seed {seed}");
+    }
+}
+
+/// Only a space, a tab, a line feed and a carriage return are JSON's
+/// whitespace (RFC 8259, §2). Parsers have taken a vertical tab, a form feed
+/// or a no-break space for it too (Python's `json` before 2.7 and several
+/// JavaScript ones did); std/json refuses each of them at every place in an
+/// indent of every length to 40, where the 16 at a time and the one at a
+/// time meet, and reads the indent without them.
+#[test]
+fn json_space_is_only_the_four_bytes_at_every_place() {
+    let src = r#"
+import "std/json"
+
+fn text(len: Int, at: Int, other: Int) -> String {
+  var b = Bytes.new().push(91).push(49).push(44)
+  var k = 0
+  while k < len {
+    if k == at && other == 160 {
+      // A no-break space, as UTF-8.
+      b = b.push(194).push(160)
+    } else {
+      b = b.push(if k == at { other } else { if k % 5 == 0 { 10 } else { 32 } })
+    }
+    k = k + 1
+  }
+  b.push(50).push(93).decode_utf8().unwrap_or("[")
+}
+
+// 0 if every text reads as it should, or how many do not.
+pub fn check() -> Int {
+  var wrong = 0
+  var len = 0
+  while len <= 40 {
+    match json.parse(text(len, -1, 32)) {
+      Ok(v) => if json.write(v) != "[1,2]" { wrong = wrong + 1 }
+      Err(e) => wrong = wrong + 1
+    }
+    var at = 0
+    while at < len {
+      for other in [11, 12, 0, 160] {
+        if json.parse(text(len, at, other)).is_ok() { wrong = wrong + 1 }
       }
       at = at + 1
     }

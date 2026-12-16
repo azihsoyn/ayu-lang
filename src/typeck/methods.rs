@@ -457,6 +457,12 @@ const METHODS: &[Method] = &[
         Op::Array("string_range"),
     ),
     private(R::Bytes, "raw_scan", Access::Std, Op::Array("scan")),
+    private(
+        R::Bytes,
+        "raw_skip_space",
+        Access::Std,
+        Op::Array("skip_space"),
+    ),
     private(R::Bytes, "raw_append", Access::Prelude, Op::Array("append")),
     private(R::Bytes, "raw_fill", Access::Prelude, Op::Array("fill")),
     private(R::Bytes, "?get", Access::Compiler, Op::Array("?get")),

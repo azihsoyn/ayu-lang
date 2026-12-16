@@ -249,3 +249,40 @@ fn measure_belongs_once_and_directly_in_a_bench() {
     // `measure` is still a name where a block cannot start one.
     assert!(ayu::check("fn f(measure: Bool) -> Int { if measure { 1 } else { 2 } }").is_ok());
 }
+
+/// The instructions a round runs are counted, the same on every run: unlike
+/// the time, they do not change with how busy the machine is.
+#[test]
+fn the_instructions_of_a_round_are_counted_the_same_each_time() {
+    let wasm = ayu::compile_benches(PROGRAM).unwrap();
+    let count = |src: &[u8]| -> Vec<f64> {
+        run_benches(src, None, "", quick())
+            .unwrap()
+            .iter()
+            .map(|r| r.now.as_ref().unwrap().instructions.expect("counted"))
+            .collect()
+    };
+    let first = count(&wasm);
+    assert_eq!(first, count(&wasm));
+    let [build, sum, add, _] = first[..] else {
+        panic!("{first:?}")
+    };
+    // `sum` walks the 10,000 cells built before its `measure`, which are
+    // not counted; `build` makes 100.
+    assert!(sum > 20.0 * build, "{first:?}");
+    assert!(add < build, "{first:?}");
+    // Building twice the cells runs about twice the instructions.
+    let old =
+        ayu::compile_benches(&PROGRAM.replace("measure { build(100) }", "measure { build(200) }"))
+            .unwrap();
+    let results = run_benches(&wasm, Some(&old), "build", quick()).unwrap();
+    let (now, before) = (
+        results[0].now.as_ref().unwrap(),
+        results[0].before.as_ref().unwrap().as_ref().unwrap(),
+    );
+    let ratio = before.instructions.unwrap() / now.instructions.unwrap();
+    assert!((1.8..2.2).contains(&ratio), "{before:?} {now:?}");
+    let table = ayu::runtime::bench_report(&results, true, false);
+    assert!(table.contains(" -> "), "{table}");
+    assert!(results[0].to_json().contains("\"instructions\":"));
+}

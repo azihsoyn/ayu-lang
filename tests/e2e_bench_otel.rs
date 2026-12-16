@@ -115,6 +115,7 @@ fn each_bench_is_a_point_of_each_metric() {
         "ayu.bench.objects",
         "ayu.bench.bytes",
         "ayu.bench.spread",
+        "ayu.bench.instructions",
     ] {
         assert_eq!(
             body.matches(&format!("\"name\":\"{metric}\"")).count(),
@@ -122,14 +123,14 @@ fn each_bench_is_a_point_of_each_metric() {
             "{body}"
         );
     }
-    // Four metrics, a point for each bench in each.
+    // Five metrics, a point for each bench in each.
     let point = |bench: &str| {
         format!(
             "{{\"attributes\":[{{\"key\":\"ayu.bench.name\",\"value\":{{\"stringValue\":\"{bench}\"}}}}]"
         )
     };
-    assert_eq!(body.matches(&point("sum a list")).count(), 4, "{body}");
-    assert_eq!(body.matches(&point("nothing")).count(), 4, "{body}");
+    assert_eq!(body.matches(&point("sum a list")).count(), 5, "{body}");
+    assert_eq!(body.matches(&point("nothing")).count(), 5, "{body}");
 }
 
 /// What an export of benches sends (SPEC §12.7, "Exports are snapshots").
@@ -147,6 +148,7 @@ fn the_benches_export_is_a_snapshot() {
                 objects: 1.0,
                 bytes: 8.0,
                 spread: 0.026,
+                instructions: Some(1204.0),
             }),
             before: None,
         },

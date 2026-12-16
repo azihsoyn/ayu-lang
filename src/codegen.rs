@@ -975,7 +975,8 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
                 && !f.ready
                 && f.import.is_none()
                 && f.test.is_none()
-                && f.result_local.is_none()
+                // A `result` that only the prelude's trusted `ensures` read
+                // (`array_get`'s) is not compiled, so it does not keep the cell.
                 && f.ensures.is_empty()
                 && !spawn_targets.contains(&i)
                 && !(threaded && has_school(tys, &f.body))

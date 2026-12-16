@@ -250,6 +250,37 @@ fn measure_belongs_once_and_directly_in_a_bench() {
     assert!(ayu::check("fn f(measure: Bool) -> Int { if measure { 1 } else { 2 } }").is_ok());
 }
 
+/// `Array.get` returns its `Option` without a cell, as any function returning
+/// one does: its `ensures` is the prelude's, trusted and not compiled, so it
+/// does not keep the cell (std/gzip's crc32 made one for each byte).
+#[test]
+fn a_match_on_get_allocates_nothing() {
+    let results = measured(
+        r#"
+fn total(t: Array[Int], n: Int) -> Int {
+  var s = 0
+  var i = 0
+  while i < n {
+    s = s + match t.get(i % 300) {
+      Some(e) => e
+      None => 1
+    }
+    i = i + 1
+  }
+  s
+}
+
+bench "get" {
+  let t = Array.filled(256, 3)
+  measure { total(t, 1000) }
+}
+"#,
+        None,
+    );
+    let r = results[0].now.as_ref().expect("measured");
+    assert_eq!((r.objects, r.bytes), (0.0, 0.0), "{r:?}");
+}
+
 /// The instructions a round runs are counted, the same on every run: unlike
 /// the time, they do not change with how busy the machine is.
 #[test]

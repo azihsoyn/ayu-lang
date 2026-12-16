@@ -91,3 +91,30 @@ fn rows(n: Int) -> Int {
   let d = written(Query { pieces: pieces, parts: parts.reverse() }, Draft { text: Bytes.new(), params: Nil, count: 0 })
   d.text.len() + d.params.len()
 }
+
+test "an array passed beside a field, then changed in place" {
+  assert_scales(GrowsLinear, from: 1000, make: fn(n: Int) -> Int { n }, run: slots)
+}
+
+// The shape of std/json's `object` before #969: a call that borrows the
+// array and a field (`in_table(table, fields, name.text)`) stored every
+// argument in a new variable when one was not a variable, so the array was
+// shared until the next pass, and `set` copied it each time.
+struct Name {
+  text: String
+}
+
+fn slot_of(table: Array[Int], text: String, i: Int) -> Int =
+  if table.len() == 0 { 0 } else { (i + text.len()) % table.len() }
+
+fn put(table: Array[Int], at: Int) -> Array[Int] = table.set(at, at)
+
+fn slots(n: Int) -> Int {
+  var table = Array.filled(n, 0)
+  let name = Name { text: "key" }
+  for i in 0..n {
+    let at = slot_of(table, name.text, i)
+    table = put(table, at)
+  }
+  table.len()
+}

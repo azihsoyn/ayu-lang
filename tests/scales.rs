@@ -31,11 +31,12 @@ fn the_standard_packages_scale() {
 
 /// A field read out of a struct that is not read again moves out of it, so
 /// adding to it in a loop is linear: the shape of std/db's `written` before
-/// #269, and the same in three lines.
+/// #269, and the same in three lines. And an array passed beside a field
+/// stays unshared, so changing it after is linear (std/json's `object`).
 #[test]
 fn fields_that_move_out_scale() {
     let results = tests_of("tests/data/scales/fields.ayu");
-    assert_eq!(results.len(), 2);
+    assert_eq!(results.len(), 3);
     for r in &results {
         assert!(r.failure.is_none(), "{}: {}", r.name, failure(r));
     }

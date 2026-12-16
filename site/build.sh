@@ -3,7 +3,8 @@
 #
 #   site/build.sh          build the site into site/book, with the landing page
 #                          (site/landing) as its index.html and the articles
-#                          (site/blog) in book/blog
+#                          (site/blog) in book/blog, and a sitemap.xml and
+#                          robots.txt of all of it
 #   site/build.sh serve    build, serve on http://localhost:3000 and open it
 #                          (the book only: its index.html is the introduction)
 set -e
@@ -28,6 +29,7 @@ case "$command" in
   build)
     mdbook build . "$@"
     landing/build.sh book
-    cargo run --quiet --locked -p ayu-site-gen -- blog book/blog ;;
+    cargo run --quiet --locked -p ayu-site-gen -- blog book/blog
+    cargo run --quiet --locked -p ayu-site-gen -- sitemap book ;;
   *) exec mdbook "$command" . "$@" ;;
 esac

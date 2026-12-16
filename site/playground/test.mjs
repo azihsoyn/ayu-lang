@@ -15,7 +15,7 @@ const built = fileURLToPath(new URL("../src/playground/", import.meta.url));
 // The page loads these as modules; so does Node, from a directory that says so.
 const dir = mkdtempSync(join(tmpdir(), "ayu-playground-"));
 writeFileSync(join(dir, "package.json"), '{"type":"module"}');
-for (const name of ["ayu.js", "compiler.js", "runner.js", "threads.js"]) {
+for (const name of ["ayu.js", "dom.js", "compiler.js", "runner.js", "threads.js"]) {
   copyFileSync(join(built, name), join(dir, name));
 }
 const { loadCompiler } = await import(pathToFileURL(join(dir, "compiler.js")));

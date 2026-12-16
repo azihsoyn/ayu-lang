@@ -626,9 +626,6 @@ fn web_apps_draw_pages_and_handle_events() {
         "examples/todo",
         "--target",
         "web",
-        // (Driven without a DOM: the page as `view` draws it, SPEC §10.4.
-        // tests/derived_updates.rs drives the compiled page on a stand-in DOM.)
-        "--vdom",
         "-o",
         out.to_str().unwrap(),
     ]);
@@ -698,11 +695,14 @@ console.log(lines.join("\n"));
         lines[2]
     );
     // Keyed children (`$for ... key t.id`) keep their nodes when the list
-    // changes order: drawn by ayu.js on a small stand-in for the DOM.
+    // changes order: drawn by ayu.js on a small stand-in for the DOM. (The
+    // whole runtime: a page whose updates are compiled gets one without
+    // `draw`.)
+    std::fs::write(out.join("ayu-full.js"), ayu::web::RUNTIME).unwrap();
     std::fs::write(
         out.join("keys.mjs"),
         r#"
-import { draw } from "./ayu.js";
+import { draw } from "./ayu-full.js";
 class Node_ {
   constructor(tag, text) { this.tag = tag; this.data = text; this.childNodes = []; this.parentNode = null; }
   appendChild(c) { return this.insertBefore(c, null); }
@@ -871,8 +871,6 @@ test "it runs, then hears back" with Dom {
         js_app.to_str().unwrap(),
         "--target",
         "web",
-        // (Driven without a DOM: the page as `view` draws it, SPEC §10.4.)
-        "--vdom",
         "-o",
         js_out.to_str().unwrap(),
     ]);

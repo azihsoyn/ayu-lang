@@ -95,8 +95,6 @@ fn timers_run_out_in_the_page() {
         app.to_str().unwrap(),
         "--target",
         "web",
-        // (Driven without a DOM: the page as `view` draws it, SPEC §10.4.)
-        "--vdom",
         "-o",
         out.to_str().unwrap(),
     ]);
@@ -251,8 +249,6 @@ fn calls_reach_the_server_and_answers_come_back() {
         app.to_str().unwrap(),
         "--target",
         "web",
-        // (Driven without a DOM: the page as `view` draws it, SPEC §10.4.)
-        "--vdom",
         "-o",
         out.to_str().unwrap(),
     ]);

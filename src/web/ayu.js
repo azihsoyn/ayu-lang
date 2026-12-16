@@ -107,7 +107,8 @@ export async function run(source, options = {}) {
 /**
  * Starts the web app at `source`: calls its `main`, which draws the first
  * page into `mount` (an element; or `null`, to keep only the description of
- * the page, as `app.tree`). Returns the running app: `app.dispatch(handler,
+ * the page, as `app.tree`, which a page whose updates are compiled keeps
+ * in a stand-in for the DOM, dom.js, beside this file). Returns the running app: `app.dispatch(handler,
  * value)` handles an event as the page does, `app.send(message)` hands the
  * app what the JavaScript has to say, and `app.html()` describes the page
  * as HTML text. `onEmit(message, app)` gets what the app asks for.
@@ -116,6 +117,12 @@ export async function run(source, options = {}) {
  * `onDownload(name, type, bytes)` gets a file the app hands the browser to
  * save (`html.download`), saved by default. `sites` is as for `run`.
  */
+/**
+ * What a page's elements are made with: the document, or the stand-in of an
+ * app started without an element (dom.js, see `start`).
+ */
+const docOf = (view) => view?.doc ?? globalThis.document;
+
 export async function start(source, mount, options = {}) {
   const {
     print = console.log,
@@ -131,6 +138,14 @@ export async function start(source, mount, options = {}) {
     sites,
   } = options;
   const view = { mount, tree: [], value: "", bytes: new Uint8Array(0), emitted: [] };
+  // Started without an element (a test under Node): a page whose updates
+  // are compiled changes its elements, so it is drawn into a stand-in for
+  // them (dom.js, beside this file), made when it draws its first. A page
+  // drawn by `view` is described as before.
+  if (!mount) {
+    view.standIn = await import("./dom.js").catch(() => null);
+    view.doc = view.standIn?.document;
+  }
   const { module, instance } = await load(source, print, view, eprint);
   const { main, ayu_dispatch } = instance.exports;
   if (typeof ayu_dispatch !== "function") {
@@ -349,10 +364,12 @@ export async function start(source, mount, options = {}) {
     throw await told(e);
   }
   const app = {
+    // (A page drawn into the stand-in is described from it, its events
+    // numbered in order, as `view` numbers them.)
     get tree() {
-      return view.tree;
+      return view.standIn && view.mount ? view.standIn.describe(view.mount, shapeEvents).tree : view.tree;
     },
-    html: () => view.tree.map(toHtml).join(""),
+    html: () => app.tree.map(toHtml).join(""),
     /**
      * The state as JSON, for an app given `.keep_on_reload()`, or `null`:
      * what `ayu dev` keeps across a reload and hands back as `kept`.
@@ -365,6 +382,14 @@ export async function start(source, mount, options = {}) {
     dispatch(handler, value = "") {
       if (handle === null) {
         return;
+      }
+      // An event of a page drawn into the stand-in: the element's, as the
+      // page's listener sends it.
+      if (handler >= 0 && view.standIn && view.mount) {
+        const [n, kind] = view.standIn.describe(view.mount, shapeEvents).events[handler] ?? [];
+        if (!n) return;
+        value = `${kind}\n${n.__ayuAt ?? shapeEvents(n).at}\n${value}`;
+        handler = -6;
       }
       view.value = value;
       const current = handle;
@@ -543,8 +568,11 @@ export function hostImports(print = console.log, view = null, eprint = console.e
         }
         // What an operation of a derived page draws is
         // made as elements at once: nothing compares it with a description.
-        if (view?.mount && (parent.real || (parent.tag === "ayu:op" && t !== "ayu:op"))) {
-          const node = document.createElement(t);
+        if (
+          (parent.real || (parent.tag === "ayu:op" && t !== "ayu:op")) &&
+          (view?.mount || (view?.standIn && (view.mount = view.standIn.mount())))
+        ) {
+          const node = docOf(view).createElement(t);
           const el = { tag: t, real: node, events: {}, value: undefined, children: [] };
           if (parent.real) parent.real.appendChild(node);
           else parent.children.push(el);
@@ -572,7 +600,7 @@ export function hostImports(print = console.log, view = null, eprint = console.e
           // A shape is the same string each time: read and made once.
           if (n === "tpl") {
             let tpl = shapes.get(value);
-            if (tpl === undefined) shapes.set(value, (tpl = shapeOf(str(value))));
+            if (tpl === undefined) shapes.set(value, (tpl = shapeOf(str(value), docOf(view))));
             top().tpl = tpl;
           } else top().values = str(value);
           return;
@@ -606,7 +634,7 @@ export function hostImports(print = console.log, view = null, eprint = console.e
       },
       text: (ptr) => {
         const real = top().real;
-        if (real) real.appendChild(document.createTextNode(str(ptr)));
+        if (real) real.appendChild(docOf(view).createTextNode(str(ptr)));
         else top().children.push({ text: str(ptr) });
       },
       close: () => {
@@ -852,7 +880,7 @@ function inOrder(from) {
  * worked out, and a comment a text worked out. Returns the element to copy
  * and its slots, in the order of the values.
  */
-function shapeOf(html) {
+function shapeOf(html, doc) {
   // The shape is HTML that a derived page's `template` holds, so a few lines
   // read it: elements, attributes in double quotes, the markers, and text.
   const slots = [];
@@ -862,7 +890,7 @@ function shapeOf(html) {
     i++;
     let j = i;
     while (html[i] !== " " && html[i] !== ">") i++;
-    const node = document.createElement(html.slice(j, i));
+    const node = doc.createElement(html.slice(j, i));
     while (html[i] === " ") {
       i++;
       j = i;
@@ -888,14 +916,14 @@ function shapeOf(html) {
     let k = 0;
     while (!html.startsWith("</", i)) {
       if (html.startsWith("<!--t-->", i)) {
-        node.appendChild(document.createTextNode(""));
+        node.appendChild(doc.createTextNode(""));
         slots.push({ kind: "text", path: path.concat([k]) });
         i += 8;
       } else if (html[i] === "<") node.appendChild(element(path.concat([k])));
       else {
         j = i;
         i = html.indexOf("<", i);
-        node.appendChild(document.createTextNode(plain(html.slice(j, i))));
+        node.appendChild(doc.createTextNode(plain(html.slice(j, i))));
       }
       k++;
     }
@@ -1088,7 +1116,7 @@ function applyOps(mount, ops, view) {
         // (The nodes at the new places, taken before anything moves.)
         const there = [];
         for (let i = 0; i < p.length; i += 2) there.push(kids[p[i]]);
-        const marks = there.map((t) => node.insertBefore(document.createTextNode(""), t));
+        const marks = there.map((t) => node.insertBefore(docOf(view).createTextNode(""), t));
         for (let i = 0; i < p.length; i += 2) node.insertBefore(was.get(p[i + 1]), marks[i >> 1]);
         for (const m of marks) node.removeChild(m);
         break;
@@ -1199,9 +1227,9 @@ function patch(parent, node, old, now, view) {
 
 function create(n, view) {
   if (n.text !== undefined) {
-    return document.createTextNode(n.text);
+    return docOf(view).createTextNode(n.text);
   }
-  const node = document.createElement(n.tag);
+  const node = docOf(view).createElement(n.tag);
   if (n.at !== undefined) {
     node.__ayuAt = n.at;
     (view.at ??= new Map()).set(n.at, node);

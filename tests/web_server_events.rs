@@ -107,8 +107,6 @@ fn a_page_hears_the_servers_events_while_its_state_listens() {
         app.to_str().unwrap(),
         "--target",
         "web",
-        // (Driven without a DOM: the page as `view` draws it, SPEC §10.4.)
-        "--vdom",
         "-o",
         out.to_str().unwrap(),
     ]);

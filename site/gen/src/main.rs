@@ -466,10 +466,11 @@ impl Site {
     fn playground(&mut self, site_dir: &Path) -> io::Result<()> {
         let dir = self.out.join("playground");
         fs::create_dir_all(&dir)?;
-        fs::copy(
-            self.root.join("src").join("web").join("ayu.js"),
-            dir.join("ayu.js"),
-        )?;
+        // The runtime, and the stand-in for the DOM it loads for an app
+        // started without an element (the playground's tests).
+        for name in ["ayu.js", "dom.js"] {
+            fs::copy(self.root.join("src").join("web").join(name), dir.join(name))?;
+        }
         for name in ["compiler.js", "runner.js", "threads.js", "worker.js"] {
             fs::copy(site_dir.join("playground").join(name), dir.join(name))?;
         }

@@ -2535,6 +2535,29 @@ fn http.Routes.use(self: http.Routes[e], middleware: fn(http.Request, fn(http.Re
 `middleware` around every route of these, and around the answer to a
 request that none of them takes. Of two, the first is the outermost.
 
+### Routes.pages
+
+```ayu fragment
+fn http.Routes.pages[P](self: http.Routes[e], parse: fn(url.Url) -> Option[P], page: String) -> http.Routes[e]
+```
+
+The web app's page, `page` (its `index.html`, read when the server
+starts), at each address that `parse` reads as one of its pages: a
+table that derives std/url's `Route` gives it, as `Page.parse`. So a page
+opened from a link, a bookmark or a reload is there, and an address
+that is no page is 404, as the app itself says. A route of these comes
+first; the page answers GET and HEAD, with `Cache-Control: no-cache`,
+so that a new build is seen. Given to the outermost `Routes`.
+
+The page's own files are read from the root, as its addresses are:
+a page without a `<base>` gets `<base href="/">` in its `<head>`, so
+that its `./ayu.js` at `/todos/7` is `/ayu.js`, not `/todos/ayu.js`.
+
+```ayu fragment
+fn page_of(u: url.Url) -> Option[Page] = Page.parse(u)
+http.routes().get("/api/todos/:id", show).pages(page_of, index)
+```
+
 ### Routes.under
 
 ```ayu fragment

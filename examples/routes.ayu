@@ -1,5 +1,6 @@
 // Routes with std/http: a server's handlers by method and path, built
-// once, with middleware for all of them or for those under a path.
+// once, with middleware for all of them or for those under a path; and a
+// web app's page at the addresses its own table of pages has.
 //
 //   ayu run examples/routes.ayu     then, in another terminal:
 //   curl -i localhost:8080/api/users/7 -H 'Authorization: Bearer ayu'
@@ -7,6 +8,7 @@
 
 import "std/http"
 import "std/json"
+import "std/url"
 
 struct User derives Json, Eq, Show {
   id: Int
@@ -219,4 +221,52 @@ test "a path that is not a route's is refused where it is written" with Spawn {
       Err(why) => assert(why.contains("requires"))
     }
   }
+}
+
+// The pages of the web app this server serves, as the app reads its
+// address (std/url, `derives Route`).
+enum Page derives Eq, Show, Route {
+  @route("/")
+  Home
+  @route("/todos/:id")
+  Todo(id: Int)
+  @route("/search")
+  Search(q: String)
+}
+
+fn page_of(u: url.Url) -> Option[Page] = Page.parse(u)
+
+fn with_pages() -> http.Routes = http.routes().get("/api/todos/:id", says("a to-do")).pages(page_of, "<p>the app</p>")
+
+// A server that answers every unknown path with the page (`try_files`, a
+// "/* /index.html 200" rewrite) answers 200 to a mistyped address.
+test "the page is at its own addresses, and an address that is no page is 404" {
+  for path in ["/", "/todos/7", "/todos/7/", "/search?q=milk"] {
+    let res = answer(with_pages(), get(path))
+    assert_eq("${path} ${res.status} ${res.text().unwrap_or("")}", "${path} 200 <base href=\"/\">\n<p>the app</p>")
+    assert_eq(res.header("Content-Type"), Some("text/html; charset=utf-8"))
+    assert_eq(res.header("Cache-Control"), Some("no-cache"))
+  }
+  for path in ["/todo/7", "/todos/seven", "/todos/07", "/search", "/api/nothing", "/todos//7"] {
+    assert_eq("${path} ${answer(with_pages(), get(path)).status}", "${path} 404")
+  }
+  // The page's own files are read from the root.
+  let built = http.routes().pages(page_of, "<html><head><title>t</title></head></html>")
+  assert_eq(asked(built, get("/todos/7")), "200 <html><head>\n<base href=\"/\"><title>t</title></head></html>")
+  let based = http.routes().pages(page_of, "<head><base href=\"/app/\"></head>")
+  assert_eq(asked(based, get("/")), "200 <head><base href=\"/app/\"></head>")
+  // A route comes first, and the page is for GET and HEAD.
+  assert_eq(asked(with_pages(), get("/api/todos/1")), "200 a to-do")
+  assert_eq(answer(with_pages(), http.request("HEAD", "/todos/7")).status, 200)
+  assert_eq(answer(with_pages(), http.request("POST", "/todos/7")).status, 404)
+  // A path with a route of another method is still 405.
+  let both = http.routes().post("/todos/:id", says("saved")).pages(page_of, "page")
+  assert_eq(answer(both, get("/todos/7")).status, 405)
+}
+
+test "the page is answered inside the middlewares, and given to the outermost routes" {
+  let routes = http.routes().use(named("all")).pages(page_of, "page")
+  assert_eq(asked(routes, get("/todos/7")), "200 all(<base href=\"/\">\npage)")
+  let under = http.routes().under("/app", http.routes().pages(page_of, "page"))
+  assert_eq(asked(under, get("/app")), "not routes: `pages` is given to the outermost routes: the pages' addresses are the whole path")
 }

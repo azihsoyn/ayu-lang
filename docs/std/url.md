@@ -150,14 +150,22 @@ What a `${...}` of a URL holds.
 
 ```ayu fragment
 pub trait Route {
-  /// The page at `u` (its path, and its query), or `None` if no page is
-  /// there.
-  fn parse(u: Url) -> Option[Self]
+  /// The page at the path `segments` has from `from` on (with the query of
+  /// `u`), or `None`: what a table that holds this one in a field reads it
+  /// with. (Written by `derives Route`.)
+  fn parse_at(segments: Array[String], from: Int, u: Url) -> Option[Self]
 
   /// The page's address: its path, then its query if it has one
   /// (`/search?q=milk`), each value written as `%XX` where it is not a
   /// letter, a digit or one of `-._~`.
   fn href(self) -> String
+
+  /// The page at `u` (its path, and its query), or `None` if no page is
+  /// there.
+  fn parse(u: Url) -> Option[Self] = match route_segments(u) {
+    Some(s) => Self.parse_at(s, 0, u)
+    None => None
+  }
 }
 ```
 
@@ -166,6 +174,8 @@ own: `derives Route` writes it from the `@route("/todos/:id")` on each
 constructor (SPEC §10.4, "Routes"). The two directions are made from one
 declaration, so a link and the page it opens cannot disagree:
 `Page.parse(u)` is `Some(p)` for the address `p.href()` of every page `p`.
+A field whose type is another table takes the rest of the path
+(`@route("/admin") Admin(page: AdminPage)`), so that tables nest.
 
 ```ayu run
 import "std/url"
@@ -323,6 +333,26 @@ of `-._~`. It is an error if a value stands where the scheme, the host or
 the port is; if a value in the path is empty, `.` or `..` (a segment that
 is not there, or that goes up); if a base is not the first thing, or has a
 query or a fragment; or if what is written is not a URL (`parse`).
+
+### route_nested
+
+```ayu fragment
+fn url.route_nested[T: url.Route](segments: Array[String], from: Int, u: url.Url) -> Option[T]
+```
+
+The page of a table held in a field, at what is left of the path from
+`from` on. (For `derives Route`.)
+
+### route_nest
+
+```ayu fragment
+fn url.route_nest(prefix: String, href: String) -> String
+```
+
+The address of a page of a table held in a field, `href`, after the
+path `prefix` of the page that holds it: `/admin` and `/users` make
+`/admin/users`, and `/admin` and `/` make `/admin`. (For `derives
+Route`.)
 
 ### route_segments
 

@@ -4,6 +4,10 @@
 // to a page that is not there. A web app hears its address with
 // `.url(fn(u: url.Url) -> Msg { Opened(Page.parse(u)) })` (std/html).
 //
+// A field whose type is another table takes the rest of the path: the
+// pages under `/admin` are a table of their own, and so are a list's
+// filters under `/todos`.
+//
 //   ayu run examples/pages.ayu
 //   ayu test examples/pages.ayu
 
@@ -22,6 +26,32 @@ enum Page derives Eq, Show, Route {
   UserTodo(name: String, id: Int)
   @route("/search")
   Search(q: String, page: Option[Int], done: Option[Bool])
+  @route("/todos")
+  Listed(filter: Filter)
+  @route("/admin")
+  Admin(page: AdminPage)
+  @route("/admin/help")
+  Help
+  @route("/orgs/:org")
+  Org(org: String, page: AdminPage)
+}
+
+// Which of the to-dos a list shows: `/todos/active`, `/todos/done`.
+enum Filter derives Eq, Show, Route {
+  @route("/active")
+  Active
+  @route("/done")
+  Done
+}
+
+// The pages under `/admin`, written from where they start.
+enum AdminPage derives Eq, Show, Route {
+  @route("/")
+  Dashboard
+  @route("/users/:id")
+  User(id: Int)
+  @route("/audit")
+  Audit(since: Option[Int])
 }
 
 // The page at `path` on the site, or `None`.
@@ -41,6 +71,8 @@ test "every page is at the address it writes" {
     Home, New, Todo(id: 0), Todo(id: 42), Todo(id: -3), Todo(id: 9223372036854775807), Todo(id: -9223372036854775807 - 1)
     UserTodos(name: "Ada Lovelace"), UserTodos(name: "a/b?c#d&e=f"), UserTodos(name: "ü 東京"), UserTodos(name: "new")
     UserTodo(name: "x", id: 1), Search(q: "", page: None, done: None), Search(q: "a+b c&d", page: Some(-1), done: Some(false))
+    Listed(filter: Active), Listed(filter: Done), Admin(page: Dashboard), Admin(page: User(id: 3)), Admin(page: Audit(since: Some(5)))
+    Admin(page: Audit(since: None)), Help, Org(org: "a b", page: Dashboard), Org(org: "x", page: Audit(since: Some(1)))
   ]
   for p in pages {
     assert_eq(at(p.href()), Some(p))
@@ -125,4 +157,26 @@ test "a long address is read in one pass" {
   }
   assert_eq(at(path), None)
   assert_eq(at("/users/${"a".repeat(10000)}/todos/1"), Some(UserTodo(name: "a".repeat(10000), id: 1)))
+}
+
+test "a table in a field takes the rest of the path" {
+  assert_eq(Admin(page: Dashboard).href(), "/admin")
+  assert_eq(Admin(page: User(id: 3)).href(), "/admin/users/3")
+  assert_eq(Admin(page: Audit(since: Some(5))).href(), "/admin/audit?since=5")
+  assert_eq(Org(org: "a b", page: Dashboard).href(), "/orgs/a%20b")
+  assert_eq(at("/admin/"), Some(Admin(page: Dashboard)))
+  assert_eq(at("/admin/users/3"), Some(Admin(page: User(id: 3))))
+  assert_eq(at("/admin/nothing"), None)
+  assert_eq(at("/admin/audit?since=x"), None)
+}
+
+test "a route that says more comes before a table that takes the rest" {
+  // `/todos/:id` reads a number; what is not one goes on to the filters.
+  assert_eq(at("/todos/7"), Some(Todo(id: 7)))
+  assert_eq(at("/todos/active"), Some(Listed(filter: Active)))
+  assert_eq(at("/todos/new"), Some(New))
+  assert_eq(at("/todos/other"), None)
+  assert_eq(at("/todos"), None)
+  // `/admin/help` is the outer table's, before `/admin`'s own.
+  assert_eq(at("/admin/help"), Some(Help))
 }

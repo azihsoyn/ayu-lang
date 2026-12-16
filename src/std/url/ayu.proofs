@@ -1,7 +1,7 @@
 # The checks of std/url that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "227afb9f22d851e9"
+hash = "35b0cea8f2f39a09"
 prelude = [
   "Int.eq",
   "Option.eq",
@@ -33,6 +33,12 @@ proved = [
   { fn = "std/url.from", kind = "overflow", nth = 1, check = "+" },
   { fn = "std/url.parse", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/url.parse", kind = "overflow", nth = 1, check = "+" },
+  { fn = "std/url.route_segments", kind = "overflow", nth = 0, check = "+" },
+  { fn = "std/url.route_segments", kind = "overflow", nth = 0, check = "-" },
+  { fn = "std/url.route_segments", kind = "overflow", nth = 1, check = "-" },
+  { fn = "std/url.route_segments", kind = "requires", nth = 0, check = "'at' 0 <= index < len()" },
+  { fn = "std/url.route_segments", kind = "requires", nth = 1, check = "'at' 0 <= index < len()" },
+  { fn = "std/url.route_segments", kind = "requires", nth = 2, check = "'at' 0 <= index < len()" },
   { fn = "std/url:Url.query_value", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/url:Url.query_value", kind = "overflow", nth = 1, check = "+" },
   { fn = "std/url:after_authority", kind = "overflow", nth = 0, check = "+" },

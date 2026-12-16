@@ -1,7 +1,7 @@
 # The checks of std/json that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "fd46aaff75706293"
+hash = "3f1dd1186fbb95b6"
 prelude = [
   "Array.eq",
   "BigInt.abs",
@@ -389,13 +389,19 @@ proved = [
   { fn = "std/json:put", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/json:put_digits", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/json:put_digits", kind = "overflow", nth = 1, check = "+" },
+  { fn = "std/json:put_int", kind = "invariant", nth = 0, check = "0 <= k && k <= 8" },
   { fn = "std/json:put_int", kind = "overflow", nth = 0, check = "*" },
+  { fn = "std/json:put_int", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/json:put_int", kind = "overflow", nth = 0, check = "-" },
   { fn = "std/json:put_int", kind = "overflow", nth = 1, check = "-" },
+  { fn = "std/json:put_int", kind = "overflow", nth = 2, check = "-" },
+  { fn = "std/json:put_int", kind = "overflow", nth = 3, check = "-" },
   { fn = "std/json:put_int", kind = "overflow", nth = 0, check = "/" },
   { fn = "std/json:put_int", kind = "overflow", nth = 1, check = "/" },
   { fn = "std/json:put_quoted", kind = "invariant", nth = 0, check = "0 <= i" },
+  { fn = "std/json:put_quoted", kind = "invariant", nth = 0, check = "0 <= k && k <= n" },
   { fn = "std/json:put_quoted", kind = "overflow", nth = 0, check = "+" },
+  { fn = "std/json:put_quoted", kind = "overflow", nth = 1, check = "+" },
   { fn = "std/json:put_slot", kind = "invariant", nth = 0, check = "0 <= k && k < size && 0 <= probes" },
   { fn = "std/json:put_slot", kind = "overflow", nth = 0, check = "%" },
   { fn = "std/json:put_slot", kind = "overflow", nth = 0, check = "+" },

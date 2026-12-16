@@ -1997,10 +1997,13 @@ fn tour(n: Int, shape: Shape, xs: List[Int]) -> Float with Stdio {
     code a frame is, §12.5). With trace points (`ayu build`) every function is compiled
     once too, so its spans are its own. In that copy, a closure whose body is small
     and only computes with numbers (arithmetic, comparisons and `if` over its
-    parameters and the numbers it captured, as `fn(x) { x * 3 + r }`) is not called at
-    all: its body stands where the call was, as if the loop had been written out
-    (a `map`, a `filter` and a `fold` over a million numbers take 11 ms, 6 and 8,
-    where they took 14, 10 and 9). What fails in it, an overflow or a division by
+    parameters and the numbers it captured, as `fn(x) { x * 3 + r }`, and calls of
+    functions as small) is not called at all: its body stands where the call was, as if
+    the loop had been written out (a `map`, a `filter` and a `fold` over a million
+    numbers take 11 ms, 6 and 8, where they took 14, 10 and 9). A function used as a
+    value is such a closure (`xs.map(triple)` is `xs.map(fn(x) { triple(x) })`), so
+    naming one costs nothing over writing its body, where it took half as long again
+    before. What fails in it, an overflow or a division by
     zero, is reported at the closure as before. And a `map` from an `Array[Float]` to
     an `Array[Float]` whose closure is arithmetic of Floats alone (`+ - * /`, unary
     `-`, `sqrt`, `abs`, `floor`, `ceil`, `trunc`, over the element, constants and
@@ -2888,8 +2891,11 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
     prelude's array functions (`map`, `get`, `filled`, ...) are calls with trusted
     contracts, like the list functions. `Bytes` is an array of `Int`s that are bytes:
     an element read is one, `set` and `push` get a goal that the value is, and
-    `s.to_bytes().len() == s.len()`. The index checks stay in the code even when
-    proved: they cost little, and they keep memory safe whatever the proof assumed.
+    `s.to_bytes().len() == s.len()`. An index check that is proved is left out where
+    the build leaves out proved checks (the standard packages' always, a program's under
+    `--verify`, below), as any other; one not proved stays. Without it a wrong proof
+    could read another object's memory, but never memory outside the module's: Wasm
+    bounds every access to its linear memory.
   - **The prelude's contracts.** The list functions state what they do to lengths
     (`xs.map(f).len() == xs.len()`, `xs.filter(f).len() <= xs.len()`, `xs.get(i)` is
     `Some` exactly when `0 <= i < xs.len()`, `s.split(sep).len() >= 1`, ...). These
@@ -3021,6 +3027,10 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
     capabilities), and `contract changed`, with the comparison of the bodies under both
     versions' `requires`. Functions with capabilities are not compared: their behavior is
     the effects they perform, for a replay against a recording *(later)*.
+  - Log lines are not compared. Any function may log (§6.1, `Log`), a pure one too, and
+    what it logs is not part of what it returns: adding, removing or changing a
+    `log_info` in a pure function leaves it `same`, as adding a note to an error does
+    (§5). A function whose signature says `Log` has a capability, so it is not compared.
   - Only what changed is printed, then a count; `--all` prints every function, and `--json`
     gives a list of `{"function", "change", ...}` with `arguments`, `old` and `new` for
     `different`. The old version is read with `git archive`.
@@ -4644,7 +4654,12 @@ pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
     at `/`), so that reading a path always goes forward.
   - `parse` compares segments one by one, with no regular expression and no table built
     when the program runs.
-  - *(later)* A server that serves the page at each of its addresses from the same enum.
+  - A server serves the page at each of its addresses from the same enum, and 404 at
+    any other: `http.routes().get("/api/todos/:id", show).pages(page_of, index)`, where
+    `page_of` is `Page.parse` and `index` the built `index.html`, read when the server
+    starts. Where every unknown path is answered with the page (`try_files`, a
+    "/* /index.html 200" rewrite), a mistyped address is a 200 that a crawler or a
+    monitor takes for a page.
 
   React Router, SvelteKit and Hono write a route as a path with `:id` (or `[id]`) and
   hand its parameters over as strings, and their links are strings written apart from the
@@ -5127,7 +5142,11 @@ What it gives beyond types that agree:
   on a dev entry (`--port`, 3000), which passes every other request on to the server
   (`--to`, `127.0.0.1:8080`), so the page calls its API on its own host as it will in
   production; after each rebuild, once the server listens again, it tells the page to
-  reload (server-sent events). What runs is given on the command line, never read from
+  reload (server-sent events). A page's own address (`/todos/7`) is the server's to
+  answer, as in production (`pages` of std/http's `Routes`): the entry passes it on, and
+  where the server answers with a page built by Ayu, puts the page it built in its place,
+  so that the page is the latest whatever the server read when it started, and an
+  address that is no page is the server's 404. What runs is given on the command line, never read from
   `ayu.toml`, so `ayu build` and `ayu dev` do what they say: a project lays out its
   server, its page and the package both import (`api/`) in directories of its choosing.
   **A reload keeps the state** of an app given `.keep_on_reload()` (its state's type

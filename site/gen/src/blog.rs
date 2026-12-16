@@ -10,6 +10,20 @@
 //! them as it checks SPEC's. Ayu code is highlighted here, when the page is
 //! made, with the compiler's keywords (the book's pages do it in the browser,
 //! `theme/ayu-highlight.js`, and these pages have no script).
+//!
+//! An article starts with the day it came out, in a metadata block:
+//!
+//! ```text
+//! ---
+//! date: 2026-12-17
+//! ---
+//! ```
+//!
+//! The date is shown above the title and given to search engines
+//! (`article:published_time` and schema.org's `BlogPosting`), the list puts the
+//! newest first, and `blog/feed.xml` is an Atom feed of them. An article with a
+//! card of its own, `<slug>.png` beside it (1200x630, made from `card.html`),
+//! shows it in a link to it; one without shows the landing page's.
 
 use crate::markdown::site_language;
 use pulldown_cmark::{CodeBlockKind, CowStr, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
@@ -21,8 +35,12 @@ pub struct Article {
     pub slug: String,
     pub title: String,
     pub description: String,
+    /// The day it came out, `YYYY-MM-DD`.
+    pub date: String,
     /// The article as HTML, its title included.
     pub body: String,
+    /// Whether it has a card of its own (`<slug>.png`).
+    pub card: bool,
 }
 
 /// Writes every article of `source` (`site/blog`), the list of them and the
@@ -41,14 +59,84 @@ pub fn build(source: &Path, out: &Path, keywords: &[String]) -> io::Result<()> {
                 entry.display()
             )));
         }
-        let article = render(&slug, &fs::read_to_string(&entry)?, keywords);
+        let mut article = render(&slug, &fs::read_to_string(&entry)?, keywords);
+        if !is_date(&article.date) {
+            return Err(io::Error::other(format!(
+                "{}: an article starts with the day it came out: `---`, `date: YYYY-MM-DD`, `---`",
+                entry.display()
+            )));
+        }
+        let card = source.join(format!("{slug}.png"));
+        if card.exists() {
+            fs::copy(&card, out.join(format!("{slug}.png")))?;
+            article.card = true;
+        }
         fs::write(out.join(format!("{slug}.html")), page(&article))?;
         articles.push(article);
     }
+    newest_first(&mut articles);
     fs::write(out.join("index.html"), index(&articles))?;
+    fs::write(out.join("feed.xml"), feed(&articles))?;
     fs::copy(source.join("style.css"), out.join("style.css"))?;
     println!("blog: {} article(s)", articles.len());
     Ok(())
+}
+
+/// The newest first; articles of the same day by their address.
+fn newest_first(articles: &mut [Article]) {
+    articles.sort_by(|a, b| b.date.cmp(&a.date).then(a.slug.cmp(&b.slug)));
+}
+
+fn is_date(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 10
+        && b.iter().enumerate().all(|(i, c)| match i {
+            4 | 7 => *c == b'-',
+            _ => c.is_ascii_digit(),
+        })
+        && (1..=12).contains(&s[5..7].parse::<u32>().unwrap_or(0))
+        && (1..=31).contains(&s[8..10].parse::<u32>().unwrap_or(0))
+}
+
+/// `2026-12-17` as `17 December 2026`.
+fn long_date(date: &str) -> String {
+    const MONTHS: [&str; 12] = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ];
+    if !is_date(date) {
+        return date.to_string();
+    }
+    let month = date[5..7].parse::<usize>().unwrap_or(1);
+    let day = date[8..10].parse::<u32>().unwrap_or(1);
+    format!("{day} {} {}", MONTHS[month - 1], &date[..4])
+}
+
+/// The article's metadata block, `---` lines around `key: value` lines, and
+/// the Markdown after it.
+fn metadata(markdown: &str) -> (Vec<(String, String)>, &str) {
+    let Some(rest) = markdown.strip_prefix("---\n") else {
+        return (Vec::new(), markdown);
+    };
+    let Some(end) = rest.find("\n---\n") else {
+        return (Vec::new(), markdown);
+    };
+    let fields = rest[..end]
+        .lines()
+        .filter_map(|line| line.split_once(':'))
+        .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
+        .collect();
+    (fields, &rest[end + 5..])
 }
 
 fn is_slug(s: &str) -> bool {
@@ -58,6 +146,12 @@ fn is_slug(s: &str) -> bool {
 }
 
 pub fn render(slug: &str, markdown: &str, keywords: &[String]) -> Article {
+    let (fields, markdown) = metadata(markdown);
+    let date = fields
+        .into_iter()
+        .find(|(k, _)| k == "date")
+        .map(|(_, v)| v)
+        .unwrap_or_default();
     let mut title = String::new();
     let mut description = String::new();
     let (mut in_title, mut in_first_paragraph, mut seen_paragraph) = (false, false, false);
@@ -100,7 +194,9 @@ pub fn render(slug: &str, markdown: &str, keywords: &[String]) -> Article {
         slug: slug.to_string(),
         title,
         description,
+        date,
         body,
+        card: false,
     }
 }
 
@@ -229,8 +325,16 @@ fn escape(text: &str) -> String {
 
 /// The page around an article or the list: the landing page's fonts,
 /// stylesheet, bar and footer, and the tags of the card a link to it shows
-/// (`path` is where it is served, under the site).
-fn frame(title: &str, description: &str, path: &str, main: &str) -> String {
+/// (`path` is where it is served, under the site, `image` its card's address,
+/// and `head` more tags for the article's own).
+fn frame(
+    title: &str,
+    description: &str,
+    path: &str,
+    image: &str,
+    head: &str,
+    main: &str,
+) -> String {
     format!(
         r#"<!DOCTYPE html>
 <html lang="en">
@@ -244,7 +348,7 @@ fn frame(title: &str, description: &str, path: &str, main: &str) -> String {
 <meta property="og:title" content="{title}">
 <meta property="og:description" content="{description}">
 <meta property="og:url" content="{site}{path}">
-<meta property="og:image" content="{site}landing/card.png">
+<meta property="og:image" content="{image}">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta name="twitter:card" content="summary_large_image">
@@ -254,7 +358,8 @@ fn frame(title: &str, description: &str, path: &str, main: &str) -> String {
 <link rel="icon" href="../landing/ayu-mark.svg">
 <link rel="stylesheet" href="../landing/style.css">
 <link rel="stylesheet" href="style.css">
-</head>
+<link rel="alternate" type="application/atom+xml" title="Ayu lang blog" href="{site}blog/feed.xml">
+{head}</head>
 <body>
 <nav>
 <a class="home" href="../"><img src="../landing/ayu-mark-dark.svg" alt=""><b>Ayu</b></a>
@@ -279,17 +384,76 @@ fn frame(title: &str, description: &str, path: &str, main: &str) -> String {
 "#,
         title = escape(title),
         description = escape(description),
+        image = escape(image),
         site = crate::SITE,
         repo = crate::REPO,
     )
 }
 
+/// Where an article's card is.
+fn image(article: &Article) -> String {
+    if article.card {
+        format!("{}blog/{}.png", crate::SITE, article.slug)
+    } else {
+        format!("{}landing/card.png", crate::SITE)
+    }
+}
+
 fn page(article: &Article) -> String {
+    let url = format!("{}blog/{}.html", crate::SITE, article.slug);
+    let json = crate::head::json;
+    let linked = format!(
+        "<script type=\"application/ld+json\">\n{{\n  \"@context\": \"https://schema.org\",\n  \"@type\": \"BlogPosting\",\n  \"headline\": {},\n  \"description\": {},\n  \"datePublished\": {},\n  \"url\": {},\n  \"image\": {},\n  \"isPartOf\": {{\"@type\": \"WebSite\", \"name\": \"Ayu lang\", \"url\": {}}}\n}}\n</script>\n",
+        json(&article.title),
+        json(&article.description),
+        json(&article.date),
+        json(&url),
+        json(&image(article)),
+        json(crate::SITE),
+    );
+    let head = format!(
+        "<meta property=\"article:published_time\" content=\"{}\">\n{linked}",
+        escape(&article.date)
+    );
     frame(
         &format!("{} · Ayu lang", article.title),
         &article.description,
         &format!("blog/{}.html", article.slug),
-        &format!("<article>\n{}</article>", article.body),
+        &image(article),
+        &head,
+        &format!(
+            "<article>\n<p class=\"date\"><time datetime=\"{}\">{}</time></p>\n{}</article>",
+            escape(&article.date),
+            long_date(&article.date),
+            article.body
+        ),
+    )
+}
+
+/// An Atom feed of the articles, the newest first. Its `updated` is the newest
+/// article's day, so that building the site again does not change it.
+fn feed(articles: &[Article]) -> String {
+    let x = crate::sitemap::escape;
+    let site = crate::SITE;
+    let updated = articles.first().map_or("2026-12-16", |a| a.date.as_str());
+    let entries: String = articles
+        .iter()
+        .map(|a| {
+            let url = format!("{site}blog/{}.html", a.slug);
+            format!(
+                "<entry>\n<title>{}</title>\n<link href=\"{}\"/>\n<id>{}</id>\n<published>{}T00:00:00Z</published>\n<updated>{}T00:00:00Z</updated>\n<summary>{}</summary>\n</entry>\n",
+                x(&a.title),
+                x(&url),
+                x(&url),
+                a.date,
+                a.date,
+                x(&a.description)
+            )
+        })
+        .collect();
+    format!(
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<feed xmlns=\"http://www.w3.org/2005/Atom\">\n<title>Ayu lang blog</title>\n<link href=\"{blog}\"/>\n<link rel=\"self\" href=\"{blog}feed.xml\"/>\n<id>{blog}</id>\n<updated>{updated}T00:00:00Z</updated>\n<author><name>Ayu</name></author>\n{entries}</feed>\n",
+        blog = x(&format!("{site}blog/"))
     )
 }
 
@@ -298,7 +462,9 @@ fn index(articles: &[Article]) -> String {
         .iter()
         .map(|a| {
             format!(
-                "<li><a href=\"{}.html\">{}</a><p>{}</p></li>\n",
+                "<li><time datetime=\"{}\">{}</time><a href=\"{}.html\">{}</a><p>{}</p></li>\n",
+                escape(&a.date),
+                long_date(&a.date),
                 a.slug,
                 escape(&a.title),
                 escape(&a.description)
@@ -309,7 +475,11 @@ fn index(articles: &[Article]) -> String {
         "Articles · Ayu lang",
         "Articles about Ayu, a verified language for WebAssembly.",
         "blog/",
-        &format!("<article>\n<h1>Articles</h1>\n<ul class=\"posts\">\n{items}</ul>\n</article>"),
+        &format!("{}landing/card.png", crate::SITE),
+        "",
+        &format!(
+            "<article>\n<h1>Articles</h1>\n<p class=\"feed\"><a href=\"feed.xml\">Feed</a> (Atom)</p>\n<ul class=\"posts\">\n{items}</ul>\n</article>"
+        ),
     )
 }
 
@@ -400,6 +570,65 @@ mod tests {
         assert!(html.contains("<span class=\"h\">?todo</span>"));
         assert!(html.contains("<span class=\"n\">true</span>"));
         assert!(html.ends_with("v = x2"));
+    }
+
+    const DATED: &str = "---\ndate: 2026-12-17\n---\n# Proofs & pay\n\nFor a < b.";
+
+    #[test]
+    fn an_article_starts_with_its_date() {
+        let a = render("a", DATED, &[]);
+        assert_eq!(a.date, "2026-12-17");
+        assert_eq!(a.title, "Proofs & pay");
+        assert!(!a.body.contains("date:"));
+        let html = page(&a);
+        assert!(html.contains(
+            r#"<p class="date"><time datetime="2026-12-17">17 December 2026</time></p>"#
+        ));
+        assert!(html.contains(r#"<meta property="article:published_time" content="2026-12-17">"#));
+        assert!(html.contains(r#""@type": "BlogPosting""#));
+        assert!(html.contains(r#""headline": "Proofs & pay""#));
+        assert!(html.contains(r#""description": "For a \u003c b.""#));
+        assert!(html.contains(r#"<link rel="alternate" type="application/atom+xml""#));
+        assert_eq!(render("b", "# B\n\nNo date.", &[]).date, "");
+        assert!(is_date("2026-12-17"));
+        for wrong in ["", "2026-13-01", "2026-12-32", "2026/12/17", "26-12-17"] {
+            assert!(!is_date(wrong), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn the_newest_comes_first_and_the_feed_says_so() {
+        let mut articles = vec![
+            render("old", "---\ndate: 2026-12-16\n---\n# Old\n\nFirst.", &[]),
+            render("new", DATED, &[]),
+        ];
+        newest_first(&mut articles);
+        assert_eq!(articles[0].slug, "new");
+        let list = index(&articles);
+        assert!(list.find("new.html").unwrap() < list.find("old.html").unwrap());
+        assert!(list.contains("16 December 2026"));
+        let xml = feed(&articles);
+        assert!(xml.contains("<updated>2026-12-17T00:00:00Z</updated>\n<author>"));
+        assert!(xml.contains("<id>https://ayu-lang.org/blog/new.html</id>"));
+        assert!(xml.contains("<title>Proofs &amp; pay</title>"));
+        assert!(xml.contains("<summary>For a &lt; b.</summary>"));
+        assert!(xml.contains("<published>2026-12-16T00:00:00Z</published>"));
+    }
+
+    #[test]
+    fn an_article_with_a_card_of_its_own_shows_it() {
+        let mut a = render("a", DATED, &[]);
+        assert!(page(&a).contains(
+            r#"<meta property="og:image" content="https://ayu-lang.org/landing/card.png">"#
+        ));
+        a.card = true;
+        let html = page(&a);
+        assert!(
+            html.contains(
+                r#"<meta property="og:image" content="https://ayu-lang.org/blog/a.png">"#
+            )
+        );
+        assert!(html.contains(r#""image": "https://ayu-lang.org/blog/a.png""#));
     }
 
     #[test]

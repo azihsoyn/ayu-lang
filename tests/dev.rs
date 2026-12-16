@@ -329,3 +329,86 @@ console.log(lines.join("\n"));
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A server that answers a page's addresses with a page it read when it
+/// started (std/http's `pages`), here an older one.
+fn write_server_with_pages(dir: &Path, port: u16) {
+    std::fs::write(
+        dir.join("server/main.ayu"),
+        format!(
+            r#"import "std/http"
+import "std/url"
+import "api"
+
+enum Page derives Route {{
+  @route("/")
+  Home
+  @route("/todos/:id")
+  Todo(id: Int)
+}}
+
+fn page_of(u: url.Url) -> Option[Page] = Page.parse(u)
+
+fn hi(nothing: ()) -> Result[String, http.Error] = Ok("hello")
+
+// What a build wrote before: it loads `./ayu.js`, as each does.
+fn old() -> String = "<html><head></head><body>old<script type=\"module\">import {{ start }} from \"./ayu.js\";</script></body></html>"
+
+pub fn main() with Net, Spawn {{
+  match http.routes().handle(api.hello(), hi).pages(page_of, old()).handler() {{
+    Ok(app) => {{
+      let _ = http.server().on("127.0.0.1", port: {port}).run(app)
+    }}
+    Err(_) => {{}}
+  }}
+}}
+"#
+        ),
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_page_address_is_the_page_built_now_and_any_other_is_the_servers_404() {
+    let (entry, port) = (free_port(), free_port());
+    let dir = project("pages", port);
+    write_server_with_pages(&dir, port);
+    let to = format!("127.0.0.1:{port}");
+    let entry_port = entry.to_string();
+    let _dev = Dev::start(
+        &dir,
+        &[
+            "server/main.ayu",
+            "--page",
+            "page/main.ayu",
+            "--port",
+            &entry_port,
+            "--to",
+            &to,
+        ],
+    );
+    let page = until("a page's address", || {
+        get(entry, "/todos/7").filter(|a| a.starts_with("HTTP/1.1 200"))
+    });
+    // The page this entry built, with what reloads it, its files read from
+    // the root; not the one the server read when it started.
+    assert!(!page.contains("old"), "{page}");
+    assert!(
+        page.contains("new EventSource(\"/__ayu/reload\")"),
+        "{page}"
+    );
+    assert!(page.contains("<base href=\"/\">"), "{page}");
+    assert!(page.contains("main.wasm"), "{page}");
+    let length = page
+        .lines()
+        .find_map(|l| l.strip_prefix("Content-Length: "))
+        .and_then(|n| n.trim().parse::<usize>().ok())
+        .expect("a length");
+    assert_eq!(length, page.split_once("\r\n\r\n").unwrap().1.len());
+    // An address that is no page is the server's 404, and the API is the API.
+    let none = get(entry, "/todo/7").unwrap();
+    assert!(none.starts_with("HTTP/1.1 404"), "{none}");
+    assert!(get(entry, "/api/hello").unwrap().ends_with("\"hello\""));
+    drop(_dev);
+    let _ = std::fs::remove_dir_all(&dir);
+}

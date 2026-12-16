@@ -175,8 +175,9 @@ pub fn divides(by: Int) -> Int {
     );
 }
 
-/// Closures that are not small (one that captures a string, one that calls,
-/// one that builds a value) are called as before, next to small ones.
+/// Closures that are not small (one that captures a string, one that builds
+/// a value) are called as before, next to small ones; one that calls a
+/// function of numbers is expanded with it.
 #[test]
 fn other_closures_are_still_called() {
     let src = r#"
@@ -202,4 +203,74 @@ pub fn main() with Stdio {
         lines(src),
         ["n1,n2,n3,n4", "60", "4", "50", "50", "10", "2"]
     );
+}
+
+/// A function used as a value is the closure `fn(x) { triple(x) }`: given
+/// to `map`, it is expanded in place as `fn(x) { x * 3 }` is, so naming a
+/// function costs nothing over writing its body (it took half as long
+/// again before).
+#[test]
+fn a_function_used_as_a_value_is_expanded_as_its_body_would_be() {
+    let src = r#"
+fn triple(x: Int) -> Int = x * 3
+
+fn bigger(a: Int, x: Int) -> Int = if x > a { x } else { a }
+
+pub fn named(n: Int) -> Int {
+  var xs: Array[Int] = []
+  for i in 0..n {
+    xs = xs.push(i)
+  }
+  xs.map(triple).fold(0, bigger)
+}
+
+pub fn written(n: Int) -> Int {
+  var xs: Array[Int] = []
+  for i in 0..n {
+    xs = xs.push(i)
+  }
+  xs.map(fn(x: Int) -> Int { x * 3 }).fold(0, fn(a: Int, x: Int) -> Int { if x > a { x } else { a } })
+}
+"#;
+    for n in [0, 1, 7, 1000] {
+        assert_eq!(call(src, "named", &[n]), call(src, "written", &[n]), "{n}");
+    }
+    let module = wasm_no_trace(src);
+    for k in 1..=2 {
+        assert_eq!(calls_of(&module, &format!("named.fn{k}")), 0, "named.fn{k}");
+    }
+}
+
+/// What fails in a function used as a value fails at its own line, as it
+/// did when it was called.
+#[test]
+fn a_failure_in_a_function_used_as_a_value_is_reported_at_the_function() {
+    let src = r#"
+fn triple(x: Int) -> Int = x * 3
+
+pub fn tripled(x: Int) -> Int = [1, x].map(triple).fold(0, fn(a: Int, y: Int) -> Int { a + y })
+"#;
+    assert_eq!(call(src, "tripled", &[5]), Some(18));
+    let overflow = run_err(src, "tripled", &[i64::MAX]);
+    assert!(
+        overflow.contains("overflow") && overflow.contains("2:"),
+        "{overflow}"
+    );
+}
+
+/// A function used as a value that does more than numbers (here, builds a
+/// string) is still called, and gives what it gave.
+#[test]
+fn a_function_that_is_not_small_is_still_called() {
+    let src = r#"
+fn label(x: Int) -> String = "n${x}"
+
+fn triple(x: Int) -> Int = x * 3
+
+pub fn main() with Stdio {
+  print([1, 2].map(label).join(","))
+  print([1, 2].map(triple).fold(0, fn(a: Int, x: Int) -> Int { a + x }))
+}
+"#;
+    assert_eq!(lines(src), ["n1,n2", "9"]);
 }

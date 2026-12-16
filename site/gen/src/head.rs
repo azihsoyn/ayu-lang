@@ -88,7 +88,7 @@ fn linked_data(description: &str) -> String {
 }
 
 /// A JSON string. `<` is written `\u003c`, so the text cannot close the script.
-fn json(text: &str) -> String {
+pub fn json(text: &str) -> String {
     let mut out = String::from("\"");
     for c in text.chars() {
         match c {

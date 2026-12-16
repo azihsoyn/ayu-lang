@@ -136,6 +136,25 @@ them in `book/blog/index.html`. An article's first heading is its title and its 
 paragraph its description. Its code blocks follow the same rules as SPEC's, and
 `tests/docs.rs` checks them.
 
+An article starts with the day it came out, and the build stops without one:
+
+```text
+---
+date: 2026-12-17
+---
+```
+
+The page shows the date above the title and gives it to search engines
+(`article:published_time` and schema.org's `BlogPosting`). The list puts the newest
+article first, and `book/blog/feed.xml` is an Atom feed of them; its `updated` is the
+newest article's day, so building the site again does not change it.
+
+An article can have a card of its own, `blog/<slug>.png`, which a link to it shows
+instead of the landing page's. Make it from `blog/card.html`, which is not served: serve
+the repository on localhost, open
+`site/blog/card.html?title=<title>&line=<one line>&date=<17 December 2026>` at 1200 by
+630, and save a screenshot as `blog/<slug>.png`.
+
 ## Publishing
 
 `.github/workflows/site.yml` builds the site for every pull request, and publishes it to

@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<!-- The picture a link to an article shows (og:image), 1200 by 630: open
+     card.html?title=...&line=...&date=... and save a screenshot of it at that size
+     as <slug>.png beside the article; see site/README.md. It is not served.
+     Its look is the landing page's card (site/landing/card.html), and its fonts are
+     the landing page's, from Google Fonts: Inter, Inter Tight and JetBrains Mono,
+     all under the SIL Open Font License 1.1, which does not cover pictures drawn
+     with them. The logo is assets/logo/ayu-dark.svg. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Ayu article card</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@700;800&family=Inter:wght@500;600&display=swap">
+<style>
+  html, body { margin: 0; }
+  body {
+    width: 1200px; height: 630px; overflow: hidden; box-sizing: border-box;
+    padding: 56px 72px;
+    background: linear-gradient(180deg, #051a33, #082545 70%);
+    color: #EEF2F5; font-family: Inter, sans-serif;
+    display: flex; flex-direction: column; justify-content: space-between;
+  }
+  .top { display: flex; align-items: center; justify-content: space-between; }
+  .top img { height: 104px; }
+  .pill { font: 600 22px Inter, sans-serif; color: #082545; background: #FCCB1E;
+          border-radius: 999px; padding: 6px 20px; }
+  h1 { font: 800 68px/1.08 "Inter Tight", sans-serif; color: #F6F4E8; margin: 0 0 22px; }
+  p { font: 500 30px/1.35 Inter, sans-serif; color: #a9bcd0; margin: 0; }
+  .foot { display: flex; justify-content: space-between; font: 600 24px Inter, sans-serif; color: #4F8FCC; }
+</style>
+</head>
+<body>
+  <div class="top">
+    <img src="../../assets/logo/ayu-dark.svg" alt="Ayu">
+    <span class="pill">Blog</span>
+  </div>
+  <div>
+    <h1 id="title"></h1>
+    <p id="line"></p>
+  </div>
+  <div class="foot"><span>ayu-lang.org/blog</span><span id="date"></span></div>
+  <script>
+    const q = new URLSearchParams(location.search);
+    for (const id of ["title", "line", "date"]) {
+      document.getElementById(id).textContent = q.get(id) || "";
+    }
+  </script>
+</body>
+</html>

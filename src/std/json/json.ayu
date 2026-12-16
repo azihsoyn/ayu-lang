@@ -615,8 +615,8 @@ pub fn parse(source: String) -> Result[Value, Error] = parse_bytes(source.to_byt
 /// As `parse`, for text that is still bytes, as it comes from a file or the
 /// network. Bytes that are not UTF-8 are an error.
 pub fn parse_bytes(b: Bytes) -> Result[Value, Error] {
-  let p = element(b, skip(b, 0), 0)?
-  let end = skip(b, p.next)
+  let p = element(b, skip_run(b, 0), 0)?
+  let end = skip_run(b, p.next)
   if end < b.len() {
     return syntax(b, end, "unexpected text after the value")
   }
@@ -651,11 +651,17 @@ fn byte(b: Bytes, i: Int) -> Int where -1 <= result && result <= 255
   ensures (0 <= i && i < b.len()) == (result >= 0)
   = if 0 <= i && i < b.len() { b.at(i) } else { -1 }
 
-fn skip(b: Bytes, from: Int) -> Int {
-  // This runs between all tokens. Most runs are none or one byte (`: `,
-  // `,\n`), read here; a longer one (a line's indent) is passed 16 bytes at
-  // a time. (The loop also keeps `skip` from being expanded in a reader's
-  // code, whose expansions would leave none for larger callees.)
+// Past the spaces from `from`, for the readers that types derive: between
+// their tokens there is most often no space, so this looks at one byte
+// where it is called, and calls `skip_run` for more.
+fn skip(b: Bytes, from: Int) -> Int =
+  if 0 <= from && from < b.len() && is_space(b.at(from)) { skip_run(b, from) } else { from }
+
+// Past the spaces from `from`. Most runs are none or one byte (`: `,
+// `,\n`), read here; a longer one (a line's indent) is passed 16 bytes at
+// a time. The reader of a `Value` calls this itself: there, `skip`'s
+// expansions would leave none for larger callees, and it was slower.
+fn skip_run(b: Bytes, from: Int) -> Int {
   let n = b.len()
   var i = from
   while 0 <= i && i < n && is_space(b.at(i)) {
@@ -721,7 +727,7 @@ fn element_word(b: Bytes, i: Int) -> Int {
 
 // The items of an array, after its `[`.
 fn array(b: Bytes, start: Int, depth: Int) -> Result[Parsed, Error] {
-  var i = skip(b, start)
+  var i = skip_run(b, start)
   if byte(b, i) == 93 {
     return Ok(Parsed { value: Array([]), next: i + 1 })
   }
@@ -729,7 +735,7 @@ fn array(b: Bytes, start: Int, depth: Int) -> Result[Parsed, Error] {
   while true {
     let p = element(b, i, depth)?
     items = items.push(p.value)
-    i = skip(b, p.next)
+    i = skip_run(b, p.next)
     let c = byte(b, i)
     if c == 93 {
       return Ok(Parsed { value: Array(items), next: i + 1 })
@@ -737,14 +743,14 @@ fn array(b: Bytes, start: Int, depth: Int) -> Result[Parsed, Error] {
     if c != 44 {
       return syntax(b, i, "expected ',' or ']'")
     }
-    i = skip(b, i + 1)
+    i = skip_run(b, i + 1)
   }
   syntax(b, i, "expected ']'")
 }
 
 // The fields of an object, after its `{`.
 fn object(b: Bytes, start: Int, depth: Int) -> Result[Parsed, Error] {
-  var i = skip(b, start)
+  var i = skip_run(b, start)
   if byte(b, i) == 125 {
     return Ok(Parsed { value: Object([]), next: i + 1 })
   }
@@ -784,11 +790,11 @@ fn object(b: Bytes, start: Int, depth: Int) -> Result[Parsed, Error] {
     if twice {
       return syntax(b, i, "the field \"${name.text}\" is in this object twice")
     }
-    i = skip(b, name.next)
+    i = skip_run(b, name.next)
     if byte(b, i) != 58 {
       return syntax(b, i, "expected ':' after the field name")
     }
-    let p = element(b, skip(b, i + 1), depth)?
+    let p = element(b, skip_run(b, i + 1), depth)?
     fields = fields.push((name.text, p.value))
     if fields.len() > 8 {
       match seen {
@@ -805,7 +811,7 @@ fn object(b: Bytes, start: Int, depth: Int) -> Result[Parsed, Error] {
         }
       }
     }
-    i = skip(b, p.next)
+    i = skip_run(b, p.next)
     let c = byte(b, i)
     if c == 125 {
       return Ok(Parsed { value: Object(fields), next: i + 1 })
@@ -813,7 +819,7 @@ fn object(b: Bytes, start: Int, depth: Int) -> Result[Parsed, Error] {
     if c != 44 {
       return syntax(b, i, "expected ',' or '}'")
     }
-    i = skip(b, i + 1)
+    i = skip_run(b, i + 1)
   }
   syntax(b, i, "expected '}'")
 }

@@ -8,6 +8,10 @@ import "std/html"
 fn repo() -> String = "https://github.com/azihsoyn/ayu-lang"
 fn site() -> String = "https://ayu-lang.org/"
 
+// What the page says it is, to a search engine and to a link card.
+fn description() -> String =
+  "Ayu proves its programs' contracts with Z3, shows the input that breaks one, and leaves every proved check out of the compiled WebAssembly."
+
 // The tour's first lesson.
 fn tour() -> String = site() + "tour/01-hello.html"
 
@@ -162,7 +166,16 @@ fn page() -> html.Html[()] =
       <meta charset="utf-8" />
       <meta name="viewport" content="width=device-width, initial-scale=1" />
       <title>Ayu: a verified language for WebAssembly</title>
-      <meta name="description" content="Ayu proves its programs' contracts with Z3, shows the input that breaks one, and leaves every proved check out of the compiled WebAssembly." />
+      <meta name="description" content="${description()}" />
+      <meta property="og:type" content="website" />
+      <meta property="og:site_name" content="Ayu" />
+      <meta property="og:title" content="Ayu: a verified language for WebAssembly" />
+      <meta property="og:description" content="${description()}" />
+      <meta property="og:url" content="${site()}" />
+      <meta property="og:image" content="${site()}landing/card.png" />
+      <meta property="og:image:width" content="1200" />
+      <meta property="og:image:height" content="630" />
+      <meta name="twitter:card" content="summary_large_image" />
       <link rel="preconnect" href="https://fonts.googleapis.com" />
       <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin="" />
       <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@600;700;800&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;600&display=swap" />

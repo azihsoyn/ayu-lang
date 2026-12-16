@@ -31,6 +31,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 const REPO: &str = "https://github.com/azihsoyn/ayu-lang";
+/// Where the site is served: a link card (og:image, og:url) needs a whole URL.
+const SITE: &str = "https://ayu-lang.org/";
 
 const LOGO: &str = r#"<p align="center">
   <img class="logo logo-light" src="assets/ayu.svg" width="440" alt="Ayu logo: a sweetfish leaping over brushed waves, with the word ayu">

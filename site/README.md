@@ -109,6 +109,12 @@ writes the page to `site/landing/out` (not committed). Its numbers link to where
 from, and `ayu check --verify site/landing/main.ayu` proves that each bar stays between 0
 and 100%.
 
+A link to the landing page or to an article shows a card: their `og:` and `twitter:` tags
+name `landing/card.png`, a 1200 by 630 picture. It is a screenshot of `landing/card.html`
+at that size, taken in a browser (a `file:` page may be refused: serve the repository, for
+example with `python3 -m http.server`, and open `site/landing/card.html` there). After
+changing the page, take the screenshot again and commit both.
+
 ## Articles
 
 An article is a Markdown file in `blog/`, and its file name is its address:
@@ -139,7 +145,7 @@ It needs one setting, once: in the repository's settings, Pages, set the source 
 | `theme/ayu-highlight.js` | Highlighting for Ayu code blocks. mdBook's highlight.js does not know Ayu. Its keywords come from `gen/`. |
 | `playground/` | The compiler as a WebAssembly module (`ayu-playground`), its loader and the worker. |
 | `controls/` | The bar under each editor, an Ayu app. |
-| `landing/` | The landing page, an Ayu program that writes it, and its stylesheet. |
+| `landing/` | The landing page, an Ayu program that writes it, its stylesheet, and the picture a link to the site shows (`card.png`, made from `card.html`). |
 | `blog/` | The articles, one Markdown file each, and their stylesheet. |
 | `theme/playground.js`, `theme/playground.css` | The editor, and what the bar asks for. |
 | `theme/ayu.css` | The logo follows the light or dark theme; wide tables scroll. |

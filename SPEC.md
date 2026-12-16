@@ -1997,10 +1997,13 @@ fn tour(n: Int, shape: Shape, xs: List[Int]) -> Float with Stdio {
     code a frame is, §12.5). With trace points (`ayu build`) every function is compiled
     once too, so its spans are its own. In that copy, a closure whose body is small
     and only computes with numbers (arithmetic, comparisons and `if` over its
-    parameters and the numbers it captured, as `fn(x) { x * 3 + r }`) is not called at
-    all: its body stands where the call was, as if the loop had been written out
-    (a `map`, a `filter` and a `fold` over a million numbers take 11 ms, 6 and 8,
-    where they took 14, 10 and 9). What fails in it, an overflow or a division by
+    parameters and the numbers it captured, as `fn(x) { x * 3 + r }`, and calls of
+    functions as small) is not called at all: its body stands where the call was, as if
+    the loop had been written out (a `map`, a `filter` and a `fold` over a million
+    numbers take 11 ms, 6 and 8, where they took 14, 10 and 9). A function used as a
+    value is such a closure (`xs.map(triple)` is `xs.map(fn(x) { triple(x) })`), so
+    naming one costs nothing over writing its body, where it took half as long again
+    before. What fails in it, an overflow or a division by
     zero, is reported at the closure as before. And a `map` from an `Array[Float]` to
     an `Array[Float]` whose closure is arithmetic of Floats alone (`+ - * /`, unary
     `-`, `sqrt`, `abs`, `floor`, `ceil`, `trunc`, over the element, constants and

@@ -729,9 +729,17 @@ fn real_main() -> Result<()> {
             let shared = std::sync::Arc::new(ayu::runtime::Jobs::new(
                 jobs.unwrap_or_else(ayu::testplan::default_jobs),
             ));
+            // With an OTLP endpoint, each package's tests are sent as a
+            // trace (SPEC §12.7).
+            let otlp = ayu::trace::otlp_endpoint();
+            let trace_seed = std::hash::BuildHasher::hash_one(
+                &std::collections::hash_map::RandomState::new(),
+                "ayu test",
+            );
             let options = ayu::runtime::TestOptions {
                 jobs: Some(shared.clone()),
                 kept: ayu::testcache::passes(&options).map(std::sync::Arc::new),
+                trace: otlp.is_some(),
                 ..options
             };
             if in_diff.is_some() && !mutate {
@@ -826,6 +834,9 @@ fn real_main() -> Result<()> {
                             ..options.clone()
                         },
                     );
+                    if let Some(url) = &otlp {
+                        export_test_traces(url, &unit.path, &results, trace_seed);
+                    }
                     Ok::<_, anyhow::Error>((results, left_out))
                 },
                 |i, outcome| {
@@ -2076,6 +2087,46 @@ fn is_commit(rev: &str) -> bool {
         ])
         .output()
         .is_ok_and(|o| o.status.success())
+}
+
+/// Sends what the tests of the package at `path` did to the OTLP endpoint
+/// `url`, as one trace (`ayu::trace::otlp_test_json`), if any test ran.
+/// A failure to send is said, and does not fail the tests; it does not
+/// show the endpoint, which may hold a password.
+fn export_test_traces(url: &str, path: &Path, results: &[ayu::runtime::TestResult], seed: u64) {
+    let runs: Vec<ayu::trace::TestRun> = results
+        .iter()
+        .flat_map(|r| r.traces.iter().cloned())
+        .collect();
+    if runs.is_empty() {
+        return;
+    }
+    // The package as `ayu test` names it; the directory it is run in by
+    // the directory's name.
+    let suite = match path.display().to_string() {
+        s if s == "." || s.is_empty() => std::fs::canonicalize(path)
+            .ok()
+            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .unwrap_or(s),
+        s => s,
+    };
+    // Each package is a trace of its own.
+    let seed = std::hash::BuildHasher::hash_one(
+        &std::hash::BuildHasherDefault::<std::collections::hash_map::DefaultHasher>::default(),
+        (seed, &suite),
+    );
+    let service = std::env::var("OTEL_SERVICE_NAME")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "ayu test".to_string());
+    // What the project's `ayu.toml` names, as a build of it writes.
+    let otel = ayu::semconv::of_program(path).map_or_else(|_| Default::default(), |(o, _)| o);
+    let body = ayu::trace::otlp_test_json(&service, &suite, &runs, seed, otel);
+    if ayu::trace::export_otlp(url, &body).is_err() {
+        eprintln!(
+            "warning: {suite}: the tests' spans could not be sent to the OTLP endpoint (OTEL_EXPORTER_OTLP_ENDPOINT)"
+        );
+    }
 }
 
 /// `ayu test --mutate`: each mutant of the packages' code (`src/mutate.rs`)

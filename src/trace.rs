@@ -882,6 +882,154 @@ pub fn otlp_json(
     )
 }
 
+/// One traced run of a test or a case, for [`otlp_test_json`].
+#[derive(Debug, Clone)]
+pub struct TestRun {
+    /// The test's name; a case's is `test / case`.
+    pub name: String,
+    /// What its code did, from [`all_spans`]. A failure marks the call it
+    /// stopped in, never with the failure's text.
+    pub spans: Vec<Span>,
+    /// When it started and ended, on the wall clock.
+    pub start_unix_nanos: u64,
+    pub end_unix_nanos: u64,
+    pub failed: bool,
+}
+
+/// What a failed test's span says: that it failed and where, not the
+/// failure's text, which may hold the values an `assert_eq` compared.
+pub const TEST_FAILED: &str = "the test failed in this call";
+
+/// The traced runs of one package's tests as OTLP/JSON (SPEC §12.7), as
+/// `service`'s: one
+/// trace, whose root span is the suite (named `suite`, the package), with
+/// a span for each run of a test under it and what the run's code did
+/// under that. The trace's id comes from `seed`, which is drawn for each
+/// `ayu test`, so two runs of the same tests are two traces. Only `status`
+/// says that a test failed; the `test.*` attributes, still in development
+/// in OpenTelemetry, are written with `otel-development`.
+pub fn otlp_test_json(
+    service: &str,
+    suite: &str,
+    runs: &[TestRun],
+    seed: u64,
+    otel: Otel,
+) -> String {
+    let attr = |name: Name, v: &Attr| -> String {
+        otel.keys(name)
+            .into_iter()
+            .map(|k| match v {
+                Attr::Str(t) => format!(",{}", attr_str(k, t)),
+                Attr::Int(n) => format!(",{}", attr_int(k, *n)),
+            })
+            .collect()
+    };
+    let trace = trace_id(seed);
+    let mut next = 0;
+    let mut new_id = || {
+        next += 1;
+        span_id(seed, 0, next)
+    };
+    let failed = |yes: bool| {
+        if yes {
+            ",\"status\":{\"code\":2}".to_string()
+        } else {
+            String::new()
+        }
+    };
+    let span = |id: &str,
+                parent: Option<&str>,
+                name: &str,
+                kind: u8,
+                start: u64,
+                end: u64,
+                attrs: String,
+                status: String| {
+        let parent = parent.map_or(String::new(), |p| format!(",\"parentSpanId\":\"{p}\""));
+        format!(
+            "{{\"traceId\":\"{trace}\",\"spanId\":\"{id}\"{parent},\"name\":{},\"kind\":{kind},\"startTimeUnixNano\":\"{start}\",\"endTimeUnixNano\":\"{end}\",\"attributes\":[{}]{status}}}",
+            quote(name),
+            attrs.trim_start_matches(','),
+        )
+    };
+    let suite_id = new_id();
+    let mut out = Vec::new();
+    for run in runs {
+        let run_id = new_id();
+        let status = if run.failed { "fail" } else { "pass" };
+        out.push(span(
+            &run_id,
+            Some(&suite_id),
+            &run.name,
+            1,
+            run.start_unix_nanos,
+            run.end_unix_nanos,
+            [
+                attr(Name::TestCaseName, &Attr::Str(run.name.clone())),
+                attr(Name::TestCaseResultStatus, &Attr::Str(status.into())),
+            ]
+            .concat(),
+            failed(run.failed),
+        ));
+        let ids: Vec<String> = run.spans.iter().map(|_| new_id()).collect();
+        for (i, s) in run.spans.iter().enumerate() {
+            let parent = s.parent.map_or(&run_id, |p| &ids[p]);
+            let (name, kind, extra) = match &s.client {
+                Some(c) => {
+                    let attrs: String = c.attrs.iter().map(|(k, v)| attr(*k, v)).collect();
+                    (c.name.as_str(), 3, attrs)
+                }
+                None => (s.name.as_str(), 1, String::new()),
+            };
+            let error = s.error.is_some() || s.client.as_ref().is_some_and(|c| c.error.is_some());
+            out.push(span(
+                &ids[i],
+                Some(parent),
+                name,
+                kind,
+                run.start_unix_nanos + s.start,
+                run.start_unix_nanos + s.end,
+                [
+                    attr(Name::CodeFunction, &Attr::Str(s.name.clone())),
+                    attr(Name::CodeLine, &Attr::Int(s.line as i64)),
+                    attr(Name::ThreadId, &Attr::Int(s.tid as i64)),
+                    extra,
+                ]
+                .concat(),
+                failed(error),
+            ));
+        }
+    }
+    let start = runs.iter().map(|r| r.start_unix_nanos).min().unwrap_or(0);
+    let end = runs.iter().map(|r| r.end_unix_nanos).max().unwrap_or(start);
+    let any_failed = runs.iter().any(|r| r.failed);
+    let suite_status = if any_failed { "failure" } else { "success" };
+    out.insert(
+        0,
+        span(
+            &suite_id,
+            None,
+            suite,
+            1,
+            start,
+            end,
+            [
+                attr(Name::TestSuiteName, &Attr::Str(suite.to_string())),
+                attr(Name::TestSuiteRunStatus, &Attr::Str(suite_status.into())),
+            ]
+            .concat(),
+            failed(any_failed),
+        ),
+    );
+    format!(
+        "{{\"resourceSpans\":[{{\"resource\":{{\"attributes\":[{}]}},\"scopeSpans\":[{{\"scope\":{{\"name\":\"ayu\",\"version\":\"{}\"}},\"spans\":[{}],\"schemaUrl\":{schema}}}],\"schemaUrl\":{schema}}}]}}",
+        attr(Name::ServiceName, &Attr::Str(service.to_string())).trim_start_matches(','),
+        env!("CARGO_PKG_VERSION"),
+        out.join(","),
+        schema = quote(&otel.version.schema_url()),
+    )
+}
+
 fn attr_str(key: &str, v: &str) -> String {
     format!(
         "{{\"key\":{},\"value\":{{\"stringValue\":{}}}}}",

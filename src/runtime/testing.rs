@@ -34,6 +34,11 @@ pub struct TestResult {
     /// Whether it did not run: it passed before with the same code
     /// (`runtime/kept.rs`).
     pub kept: bool,
+    /// With [`TestOptions::trace`], what its runs did: the run, or for a
+    /// `for` test, the first run and the one with the smallest failing
+    /// inputs; under the deterministic scheduler, those of the first seed
+    /// and of the one that failed.
+    pub traces: Vec<crate::trace::TestRun>,
 }
 
 /// What a `for` test was given (see [`TestResult::generated`]).
@@ -137,6 +142,10 @@ pub struct TestOptions {
     /// Where the tests seen passing are kept, so that one whose code did not
     /// change does not run again; `None`: every test runs.
     pub kept: Option<Arc<super::kept::Kept>>,
+    /// Record what the tests' code does, for OpenTelemetry (SPEC §12.7):
+    /// see [`TestResult::traces`]. A systematic run (`--systematic`,
+    /// `--schedule`) records none.
+    pub trace: bool,
 }
 
 /// A count of what may run at once, shared by everything one `ayu test`
@@ -236,6 +245,7 @@ impl Default for TestOptions {
             jobs: None,
             only: None,
             kept: None,
+            trace: false,
         }
     }
 }
@@ -288,6 +298,11 @@ pub fn run_tests_with(wasm: &[u8], filter: &str, options: TestOptions) -> Vec<Te
         .collect();
     // Each run is an instance of its own, so the tests of a package run side
     // by side, as many as `-j` lets with the other packages' (SPEC §12.2).
+    let sites = if options.trace {
+        super::sites(wasm)
+    } else {
+        Vec::new()
+    };
     let prints = options
         .kept
         .as_ref()
@@ -315,9 +330,12 @@ pub fn run_tests_with(wasm: &[u8], filter: &str, options: TestOptions) -> Vec<Te
                     inputs: Vec::new(),
                 }),
                 kept: true,
+                traces: Vec::new(),
             };
         }
-        let result = run_one(&runner, scheduled, seeds, name, export, *case, &options);
+        let result = run_one(
+            &runner, scheduled, seeds, name, export, *case, &options, &sites,
+        );
         // A pass that printed nothing is kept; one that printed would not
         // show what it printed.
         if let (Some(kept), Some(fp)) = (kept, &fingerprint)
@@ -383,6 +401,7 @@ pub fn fingerprints(wasm: &[u8]) -> Vec<(String, Option<[u8; 32]>)> {
 }
 
 /// Runs one test, or one case, as [`run_tests_with`] says.
+#[allow(clippy::too_many_arguments)]
 fn run_one(
     runner: &anyhow::Result<Runner>,
     scheduled: bool,
@@ -391,6 +410,7 @@ fn run_one(
     export: &str,
     case: Option<u32>,
     options: &TestOptions,
+    sites: &[super::SiteRecord],
 ) -> TestResult {
     {
         let name = name.to_string();
@@ -403,6 +423,7 @@ fn run_one(
         }
         let mut failed_seed = None;
         let mut generated = None;
+        let mut traces = Vec::new();
         for seed in options.seed..options.seed.saturating_add(seeds) {
             let run = RunOptions {
                 seed: Some(seed),
@@ -416,10 +437,16 @@ fn run_one(
                 case,
                 ..RunOptions::default()
             };
-            let once = |choices: Choices| {
+            let once = |choices: Choices, traced: bool| {
                 let run = RunOptions {
                     choices: Some(Arc::new(choices)),
+                    trace: traced && options.trace,
                     ..run.clone()
+                };
+                let trace = |host: &super::Host, failed: bool| {
+                    host.trace
+                        .as_ref()
+                        .map(|rec| test_run(&name, rec, sites, failed))
                 };
                 let result = match runner {
                     Ok(r) => call(r, export, run),
@@ -427,6 +454,7 @@ fn run_one(
                 };
                 match result {
                     Ok((_, host)) => Run {
+                        trace: trace(&host, false),
                         failure: None,
                         output: host.output,
                         work: host.work,
@@ -434,12 +462,14 @@ fn run_one(
                     },
                     Err(e) => match e.downcast::<Failure>() {
                         Ok(f) => Run {
+                            trace: trace(&f.host, true),
                             failure: Some(f.message),
                             output: f.host.output,
                             work: f.host.work,
                             made: f.host.inputs,
                         },
                         Err(e) => Run {
+                            trace: None,
                             failure: Some(e.to_string()),
                             output: Vec::new(),
                             work: None,
@@ -448,9 +478,12 @@ fn run_one(
                     },
                 }
             };
-            let (r, g) = generate(once, seed);
+            let (r, g, t) = generate(once, seed);
             (failure, output, work) = (r.failure, r.output, r.work);
             generated = g;
+            if seed == options.seed || failure.is_some() {
+                traces.extend(t);
+            }
             if failure.is_some() {
                 failed_seed = scheduled.then_some(seed);
                 break;
@@ -468,7 +501,34 @@ fn run_one(
             work,
             generated,
             kept: false,
+            traces,
         }
+    }
+}
+
+/// What a run recorded, as [`crate::trace::otlp_test_json`] sends it: a
+/// failure marks the call it stopped in with [`crate::trace::TEST_FAILED`],
+/// not with its message.
+fn test_run(
+    name: &str,
+    rec: &crate::trace::Recording,
+    sites: &[super::SiteRecord],
+    failed: bool,
+) -> crate::trace::TestRun {
+    let end = rec.now();
+    let failure = failed.then_some(crate::trace::TEST_FAILED);
+    let mut spans = crate::trace::all_spans(rec, sites, end, failure);
+    for s in &mut spans {
+        if s.error.is_some() {
+            s.error = Some(crate::trace::TEST_FAILED.to_string());
+        }
+    }
+    crate::trace::TestRun {
+        name: name.to_string(),
+        spans,
+        start_unix_nanos: rec.start_unix_nanos,
+        end_unix_nanos: rec.start_unix_nanos + end,
+        failed,
     }
 }
 
@@ -480,6 +540,8 @@ const SHRINK_RUNS: u32 = 2000;
 
 /// One run of a test.
 struct Run {
+    /// What it did, if it was traced.
+    trace: Option<crate::trace::TestRun>,
     failure: Option<String>,
     output: Vec<Value>,
     work: Option<u64>,
@@ -489,39 +551,47 @@ struct Run {
 /// Runs a test, and if it is a `for` test, whose run made choices, runs it
 /// with [`RUNS`] inputs in all, made from seeds that the schedule seed
 /// fixes, until one fails. A failing one is made as small as it can be
-/// ([`shrink`]), and run once more to show its inputs.
-fn generate(once: impl Fn(Choices) -> Run, seed: u64) -> (Run, Option<Generated>) {
+/// ([`shrink`]), and run once more to show its inputs. The first run and
+/// that last one are traced (`once`'s `true`), and their traces come back
+/// with the run.
+fn generate(
+    once: impl Fn(Choices, bool) -> Run,
+    seed: u64,
+) -> (Run, Option<Generated>, Vec<crate::trace::TestRun>) {
     let made = |i: u64| Choices {
         prefix: Vec::new(),
         seed: Some(super::mix64(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ i)),
         show: false,
     };
-    let mut r = once(made(0));
+    let mut r = once(made(0), true);
+    let traces: Vec<_> = r.trace.take().into_iter().collect();
     if r.made.made.is_empty() || r.made.once {
-        return (r, None);
+        return (r, None, traces);
     }
     let mut runs = 1;
     while r.failure.is_none() && runs < RUNS {
-        r = once(made(runs));
+        r = once(made(runs), false);
         runs += 1;
     }
     if r.failure.is_none() {
-        return (
-            r,
-            Some(Generated {
-                runs,
-                inputs: Vec::new(),
-            }),
-        );
+        let g = Generated {
+            runs,
+            inputs: Vec::new(),
+        };
+        return (r, Some(g), traces);
     }
-    let smallest = shrink(&once, r.made.made);
-    let r = once(Choices {
-        prefix: smallest,
-        seed: None,
-        show: true,
-    });
+    let smallest = shrink(&|c| once(c, false), r.made.made);
+    let mut r = once(
+        Choices {
+            prefix: smallest,
+            seed: None,
+            show: true,
+        },
+        true,
+    );
+    let traces = traces.into_iter().chain(r.trace.take()).collect();
     let inputs = r.made.inputs.clone();
-    (r, Some(Generated { runs, inputs }))
+    (r, Some(Generated { runs, inputs }), traces)
 }
 
 /// Makes the choices of a failing run fewer and smaller while the run still
@@ -657,6 +727,7 @@ fn run_systematic(
         work: None,
         generated: None,
         kept: false,
+        traces: Vec::new(),
     };
     if let Some(prefix) = &options.schedule {
         let (path, failure, output) = run_one(prefix.clone(), true);

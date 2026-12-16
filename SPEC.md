@@ -7000,6 +7000,25 @@ same trace.
   `OTEL_TRACES_SAMPLER` sets the share of traces kept at the start: `always_off` none,
   `traceidratio` (or `parentbased_traceidratio`) `OTEL_TRACES_SAMPLER_ARG` of them, and
   anything else all. *(later)* Exporting a long run's spans while it runs, in batches.
+- `ayu test` exports too, with the same variables: each package's tests are one trace,
+  whose root span is the package (`test.suite`), with a span for each run of a test or a
+  case under it, named by the test, and what its code did under that. The spans are timed
+  by the real clock, not the test's virtual one, and the trace's id is new for every
+  `ayu test`, so CI's runs never share one. A `for` test sends its first run and, if it
+  fails, the run with the smallest failing inputs, not the hundred in between; under the
+  deterministic scheduler, the first seed's and the failing seed's. A test that did not
+  run (§12.2, kept) sends nothing, and neither does a systematic run (`--systematic`,
+  `--schedule`).
+  - **A failure is a status and a place.** The test's span, and the call the test
+    stopped in, have the error status, with no message: what a failed `assert_eq` says
+    holds the values it compared, and the inputs that made a `for` test fail are data,
+    which a collector outside does not get. The test's output is not sent either.
+  - OpenTelemetry's attributes for tests (`test.suite.name`, `test.suite.run.status`,
+    `test.case.name`, `test.case.result.status`, the run's own result) are still in
+    development, so they are written only with `otel-development`; the spans' names say
+    the same without them.
+  - An endpoint that cannot be reached is a warning that does not name it (its URL may
+    hold a password), and the tests' result stands.
 - `--profile` aggregates spans into time per function. It prints the slowest call paths
   and writes a flame graph (folded stacks, which most profilers import).
 - **Performance hints.** After the profile, `ayu run --profile` lints the program and
@@ -7091,7 +7110,10 @@ of OpenTelemetry, but never changes what an exporting program sends without bein
   `code.file.path`, `code.line.number`; `thread.id` only with `[experimental] features =
   ["otel-development"]`, §13.9). The build puts the program's version in the module as the section
   `ayu:standards`, which `ayu run`, an executable and a replay read; a module without it
-  writes 1.26. The snapshots are `tests/data/otlp/*.json`. The Chrome trace of
+  writes 1.26; `ayu test` reads the project's `ayu.toml` itself, as a build would. The
+  names for tests (`test.suite.name`, `test.suite.run.status`, `test.case.name`,
+  `test.case.result.status`) are in development, and written only with
+  `otel-development`. The snapshots are `tests/data/otlp/*.json`. The Chrome trace of
   `--trace` is not OpenTelemetry's and keeps its argument names.
 - Not done: renaming at run time by reading a schema file, and
   `OTEL_SEMCONV_STABILITY_OPT_IN`: an environment variable would let what a program sends

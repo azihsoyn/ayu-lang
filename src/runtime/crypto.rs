@@ -5,7 +5,7 @@
 //! recording, a trace or an error message.
 
 use super::Data;
-use super::memory::{read_object, write_bytes};
+use super::memory::{read_object, with_object, write_bytes};
 use anyhow::{Result, anyhow};
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{self, RsaKeyPair, UnparsedPublicKey};
@@ -60,6 +60,19 @@ pub(super) fn link<T: Data>(linker: &mut Linker<T>) -> Result<()> {
                 };
                 let signed = sign(&key, &message);
                 left(&mut caller, signed)
+            },
+        )
+        .map_err(e)?;
+    linker
+        .func_wrap(
+            m,
+            "crc32_update",
+            |mut caller: Caller<'_, T>, c: i64, data: i32, from: i64, to: i64| -> i64 {
+                let memory = caller.get_export("memory");
+                with_object(&mut caller, memory, data as u32 as i64, 8, |bytes| {
+                    crc32_update(c, bytes, from, to)
+                })
+                .unwrap_or(c)
             },
         )
         .map_err(e)?;
@@ -128,6 +141,22 @@ pub(crate) fn sign(key: &[u8], message: &[u8]) -> Result<Vec<u8>, String> {
     )
     .map_err(|_| "the message could not be signed".to_string())?;
     Ok(sig)
+}
+
+/// `c`, a CRC-32 before its last step (inverted, as std/gzip keeps it),
+/// after `bytes[from..to]`, each end clamped to the bytes there are: what
+/// std/gzip's loop over a table gives, with the processor's CRC instructions
+/// where it has them (crc32fast picks them at run time).
+pub(crate) fn crc32_update(c: i64, bytes: &[u8], from: i64, to: i64) -> i64 {
+    let len = bytes.len() as i64;
+    let from = from.clamp(0, len) as usize;
+    let to = to.clamp(0, len) as usize;
+    if from >= to {
+        return c;
+    }
+    let mut h = crc32fast::Hasher::new_with_initial(!(c as u32));
+    h.update(&bytes[from..to]);
+    i64::from(!h.finalize())
 }
 
 #[cfg(test)]

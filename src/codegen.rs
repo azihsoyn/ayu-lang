@@ -6482,7 +6482,14 @@ impl Ctx<'_> {
             }
             // The range of `other`, checked, copied after the bytes of an
             // array this owns alone and that has the room.
-            ArrayOp::Append => {
+            // (From a string, its length and bytes are where a string
+            // keeps them.)
+            ArrayOp::Append | ArrayOp::AppendStr => {
+                let (len_at, bytes_at) = if matches!(op, ArrayOp::AppendStr) {
+                    (STR_LEN, STR_BYTES)
+                } else {
+                    (ARR_LEN, ARR_SLOTS)
+                };
                 let (ta, tb, from, to) = (
                     self.local(tmps[0]),
                     self.local(tmps[1]),
@@ -6501,7 +6508,7 @@ impl Ctx<'_> {
                 // negative one is larger than any length.
                 s.local_get(to)
                     .local_get(tb)
-                    .i32_load(mem(ARR_LEN, 2))
+                    .i32_load(mem(len_at, 2))
                     .i64_extend_i32_u()
                     .i64_gt_u();
                 s.local_get(from).local_get(to).i64_gt_u().i32_or();
@@ -6529,7 +6536,7 @@ impl Ctx<'_> {
                     .local_get(from)
                     .i32_wrap_i64()
                     .i32_add()
-                    .i32_const(ARR_SLOTS as i32)
+                    .i32_const(bytes_at as i32)
                     .i32_add();
                 s.local_get(to).local_get(from).i64_sub().i32_wrap_i64();
                 s.memory_copy(0, 0);

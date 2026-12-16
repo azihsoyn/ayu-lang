@@ -38,6 +38,52 @@ pub(super) fn read_object(
     Some(bytes)
 }
 
+/// `f` of the bytes of the object at `ptr`, as [`read_object`] finds them,
+/// without copying them: for a pure function of a large `Bytes`
+/// (`crc32_update`).
+pub(super) fn with_object<R>(
+    caller: &mut impl wasmtime::AsContextMut,
+    memory: Option<wasmtime::Extern>,
+    ptr: i64,
+    start: usize,
+    f: impl FnOnce(&[u8]) -> R,
+) -> Option<R> {
+    let ptr = usize::try_from(ptr).ok()?;
+    match memory? {
+        wasmtime::Extern::Memory(m) => {
+            let data = m.data(&*caller);
+            let len = u32::from_le_bytes(data.get(ptr..ptr + 4)?.try_into().ok()?) as usize;
+            let end = (ptr + start).checked_add(len)?;
+            Some(f(data.get(ptr + start..end)?))
+        }
+        wasmtime::Extern::SharedMemory(m) => {
+            let data = m.data();
+            let end = ptr.checked_add(start)?.checked_add(read_len(data, ptr)?)?;
+            if end > data.len() {
+                return None;
+            }
+            // SAFETY: the range is in the memory, and an object's bytes are
+            // immutable once built: the thread passing it finished writing
+            // it before the call, and no thread writes it during the call.
+            let bytes = unsafe {
+                std::slice::from_raw_parts(
+                    data.as_ptr().add(ptr + start).cast::<u8>(),
+                    end - ptr - start,
+                )
+            };
+            Some(f(bytes))
+        }
+        _ => None,
+    }
+}
+
+/// The length at `[0]` of the object at `ptr` in a shared memory.
+fn read_len(data: &[std::cell::UnsafeCell<u8>], ptr: usize) -> Option<usize> {
+    // SAFETY: as in `shared_object`.
+    let cell = |i: usize| data.get(i).map(|c| unsafe { *c.get() });
+    Some(u32::from_le_bytes([cell(ptr)?, cell(ptr + 1)?, cell(ptr + 2)?, cell(ptr + 3)?]) as usize)
+}
+
 /// [`read_object`] in a shared memory.
 fn shared_object(m: &wasmtime::SharedMemory, ptr: usize, start: usize) -> Option<Vec<u8>> {
     let data = m.data();

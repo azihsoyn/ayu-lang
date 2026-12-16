@@ -378,6 +378,12 @@ pub enum Builtin {
     RsaSign,
     /// `crypto_take(n)`: the bytes `rsa_sign` left (prelude only).
     CryptoTake,
+    /// `crc32_update(c, data, from, to)`: `c`, a CRC-32 as it is before its
+    /// last step (inverted), after the bytes of `data` from `from` up to `to`
+    /// (each clamped to the bytes there are). The host computes it with the
+    /// processor's CRC instructions where it has them. Pure (`ayu:crypto`);
+    /// the prelude's and the standard packages' (std/gzip, std/zip).
+    Crc32Update,
 }
 
 /// The room first made for an error message from the host; a longer one
@@ -388,7 +394,7 @@ pub const ERROR_CAP: u32 = 512;
 pub const READ_CAP: u32 = 4096;
 
 impl Builtin {
-    pub const ALL: [Builtin; 99] = [
+    pub const ALL: [Builtin; 100] = [
         Builtin::Print,
         Builtin::PrintStr,
         Builtin::Eprint,
@@ -488,6 +494,7 @@ impl Builtin {
         Builtin::EcdsaVerify,
         Builtin::RsaSign,
         Builtin::CryptoTake,
+        Builtin::Crc32Update,
     ];
 
     /// The name of the Wasm import.
@@ -589,6 +596,7 @@ impl Builtin {
             Builtin::EcdsaVerify => "ecdsa_p256_verify_sha256",
             Builtin::RsaSign => "rsa_sign",
             Builtin::CryptoTake => "crypto_take",
+            Builtin::Crc32Update => "crc32_update",
         }
     }
 
@@ -676,6 +684,7 @@ impl Builtin {
             Builtin::RsaVerify
                 | Builtin::EcdsaVerify
                 | Builtin::RsaSign
+                | Builtin::Crc32Update
                 | Builtin::WriteBytes
                 | Builtin::ListenOn
                 | Builtin::HttpSend
@@ -896,6 +905,7 @@ impl Builtin {
                 vec![Types::BYTES, Types::BYTES, Types::BYTES]
             }
             Builtin::RsaSign => vec![Types::BYTES, Types::BYTES],
+            Builtin::Crc32Update => vec![Types::INT, Types::BYTES, Types::INT, Types::INT],
             Builtin::CryptoTake | Builtin::DomTake => vec![Types::INT],
             Builtin::HttpTake | Builtin::HttpChunk | Builtin::HttpClose | Builtin::HttpFinish => {
                 vec![Types::INT]
@@ -989,7 +999,8 @@ impl Builtin {
             | Builtin::HttpBegin
             | Builtin::HttpWrite
             | Builtin::HttpFinish
-            | Builtin::RsaSign => Types::INT,
+            | Builtin::RsaSign
+            | Builtin::Crc32Update => Types::INT,
             Builtin::RsaVerify | Builtin::EcdsaVerify => Types::BOOL,
             Builtin::HttpTake | Builtin::FsTakeBytes | Builtin::CryptoTake | Builtin::DomTake => {
                 Types::BYTES
@@ -1009,9 +1020,11 @@ impl Builtin {
     /// alone, so it needs no capability and a recording leaves it out.
     pub fn effect(self) -> Option<Effect> {
         match self {
-            Builtin::RsaVerify | Builtin::EcdsaVerify | Builtin::RsaSign | Builtin::CryptoTake => {
-                None
-            }
+            Builtin::RsaVerify
+            | Builtin::EcdsaVerify
+            | Builtin::RsaSign
+            | Builtin::CryptoTake
+            | Builtin::Crc32Update => None,
             _ => Some(self.capability()),
         }
     }
@@ -1541,6 +1554,9 @@ pub enum ArrayOp {
     /// `subbytes` and `concat`, which give it a range they have checked,
     /// are built on it.
     Append,
+    /// `(b: Bytes, s: String, from, to) -> Bytes`: as `Append`, with the
+    /// bytes of a string (std/json writes a field's key with it).
+    AppendStr,
     /// `(a, n, x) -> array`: `a`, which must be held by nothing else and
     /// have room for `n`, with `n` copies of `x` as its elements (none for
     /// an `n` below 0). The prelude's `filled` gives it a new array; it
@@ -7752,6 +7768,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             "scan" if bytes => ArrayOp::Scan,
             "skip_space" if bytes => ArrayOp::SkipSpace,
             "append" if bytes => ArrayOp::Append,
+            "append_str" if bytes => ArrayOp::AppendStr,
             "fill" => ArrayOp::Fill,
             _ => unreachable!("not an array primitive: {primitive}"),
         };
@@ -7766,6 +7783,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             ArrayOp::Scan => (vec![Types::INT; 5], Types::INT),
             ArrayOp::SkipSpace => (vec![Types::INT], Types::INT),
             ArrayOp::Append => (vec![ty, Types::INT, Types::INT], ty),
+            ArrayOp::AppendStr => (vec![Types::STRING, Types::INT, Types::INT], ty),
             ArrayOp::Fill => (vec![Types::INT, elem], ty),
             ArrayOp::New | ArrayOp::FromString => unreachable!("not a method"),
         };
@@ -7779,6 +7797,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             ArrayOp::RawString => vec![ty, Types::STRING],
             ArrayOp::RawStringRange => vec![ty, Types::INT, Types::INT, Types::STRING],
             ArrayOp::Append => vec![ty, ty, Types::INT, Types::INT],
+            ArrayOp::AppendStr => vec![ty, Types::STRING, Types::INT, Types::INT],
             ArrayOp::Fill => vec![ty, Types::INT, elem],
             ArrayOp::Pop
             | ArrayOp::New
@@ -8972,6 +8991,15 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                         return self.err(
                             span,
                             "'rsa_sign' is the prelude's; call rsa_sign_sha256(key, message), which takes the key as a Secret[Bytes]",
+                        );
+                    }
+                    if b == Builtin::Crc32Update
+                        && !self.decl.prelude
+                        && !self.decl.package.starts_with("std/")
+                    {
+                        return self.err(
+                            span,
+                            "'crc32_update' is the standard packages'; call std/gzip's crc32(data)",
                         );
                     }
                     if b == Builtin::RandomSecure && !self.decl.prelude {

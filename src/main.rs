@@ -626,6 +626,10 @@ fn real_main() -> Result<()> {
                 ..options
             };
             let results = ayu::runtime::run_benches(&wasm, before.as_deref(), filter, options)?;
+            // With an OTLP endpoint, the results go out as metrics (SPEC §12.11).
+            if let Some(url) = ayu::trace::otlp_metrics_endpoint() {
+                export_bench_metrics(&url, Path::new(input), &results);
+            }
             if json {
                 for r in &results {
                     println!("{}", r.to_json());
@@ -2094,6 +2098,31 @@ fn is_commit(rev: &str) -> bool {
         ])
         .output()
         .is_ok_and(|o| o.status.success())
+}
+
+/// Sends what the benches of `program` measured to the OTLP metrics
+/// endpoint `url` (`ayu::runtime::bench_metrics_json`). A failure to send
+/// is said, and does not fail the command; it does not show the endpoint,
+/// which may hold a password.
+fn export_bench_metrics(url: &str, program: &Path, results: &[ayu::runtime::BenchResult]) {
+    let service = std::env::var("OTEL_SERVICE_NAME")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| {
+            program
+                .file_stem()
+                .map_or("ayu".into(), |s| s.to_string_lossy().into_owned())
+        });
+    let otel = ayu::semconv::of_program(program).map_or_else(|_| Default::default(), |(o, _)| o);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos() as u64);
+    let body = ayu::runtime::bench_metrics_json(results, &service, now, otel);
+    if ayu::trace::export_otlp(url, &body).is_err() {
+        eprintln!(
+            "warning: the benches' metrics could not be sent to the OTLP endpoint (OTEL_EXPORTER_OTLP_ENDPOINT)"
+        );
+    }
 }
 
 /// Sends what the tests of the package at `path` did to the OTLP endpoint

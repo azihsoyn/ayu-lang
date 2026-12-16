@@ -98,7 +98,8 @@ mod tracing;
 pub use bench::Measured;
 #[cfg(feature = "runner")]
 pub use benching::{
-    BenchOptions, BenchResult, Sample, bench_names, report as bench_report, run_benches, time_text,
+    BenchOptions, BenchResult, Sample, bench_names, otlp_metrics_json as bench_metrics_json,
+    report as bench_report, run_benches, time_text,
 };
 #[cfg(feature = "runner")]
 pub use cache::{enable_compile_cache, finish_compile_cache};

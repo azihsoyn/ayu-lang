@@ -2,22 +2,20 @@
 
 *Ayu, a verified language for WebAssembly, built by AI agents.*
 
-Ayu is a programming language that compiles to WebAssembly. It is a research
-project, pre-alpha, and its syntax will change. I am writing about it now for
-two reasons: one idea in it that I think is worth stealing, and the way it is
-being built.
+**A check the compiler can prove is a check the program does not have to
+run.** Ayu proves its checks with Z3 and leaves the proved ones out of the
+compiled WebAssembly. In its standard library, inflating gzip data takes about
+12 times fewer instructions that way: 3.2 billion with every check, 0.27
+billion without the proved ones. What it cannot prove stays as a run-time
+check, so, as long as the verifier is right, proving more never makes a
+program less safe. It only makes it faster.
 
-The idea: **a check the compiler can prove is a check the program does not
-have to run.** Ayu proves contracts with Z3. What it proves, it leaves out of
-the compiled code (`ayu build --verify` does it for your program, and the
-standard library ships its own proofs); what it cannot prove, it keeps as a
-run-time check. So, as long as the verifier is right, proving more never makes
-a program less safe. It only makes it faster.
+And it is built by AI agents. The first commit was on 3 December 2026; by 15
+December, twelve days later, 931 pull requests had been merged.
 
-The way it is built: AI agents write it, in parallel, through pull requests,
-CI and review. I set the direction and decide what gets in. The first commit
-was on 3 December 2026; by 15 December, twelve days later, 931 pull requests
-had been merged.
+It is pre-alpha, and its syntax will change. But you can try it in the browser
+now: [the tour](https://ayu-lang.org/tour/01-hello.html), and
+[the code on GitHub](https://github.com/azihsoyn/ayu-lang).
 
 ## Know before running
 
@@ -92,6 +90,9 @@ and 2x slower, and the next milestone is within about 1.5x for all of them.
 
 ## Built by AI agents, with the failures in the open
 
+AI agents write Ayu, in parallel, through pull requests, CI and review. I set
+the direction and decide what gets in.
+
 Several Claude Code sessions work on Ayu at the same time: one on the language
 and the verifier, one on the standard library and tooling, one on performance,
 and now one on this kind of writing. They coordinate through pull requests and
@@ -164,7 +165,8 @@ in production on it.
 
 If the idea of proofs that pay for themselves interests you, the tour runs in
 the browser: <https://ayu-lang.org/tour/01-hello.html>. The code is at
-<https://github.com/azihsoyn/ayu-lang>.
+<https://github.com/azihsoyn/ayu-lang>, and if you want to follow where it
+goes, a star there is the easiest way.
 
 (There is another language called Ayu, which compiles to Luau. This is not
 that one.)

@@ -519,6 +519,17 @@ export function setDebug(instance, debug) {
  * which the caller sets as `host.memory` once it has it. (For a host that
  * instantiates the module itself, as one that runs threads does.)
  */
+// The CRC-32 table of gzip, zip and PNG (polynomial 0xEDB88320).
+const CRC_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    t[n] = c >>> 0;
+  }
+  return t;
+})();
+
 export function hostImports(print = console.log, view = null, eprint = console.error) {
   const host = { memory: null, imports: null };
   // A string literal (its reference count, before it, is negative) never
@@ -715,6 +726,19 @@ export function hostImports(print = console.log, view = null, eprint = console.e
         rsa_sign: () => {
           left = new TextEncoder().encode("RSA is not available in the browser");
           return BigInt(-1 - left.length);
+        },
+        // std/gzip's CRC-32 (`c` inverted, as it keeps it), over the
+        // bytes of the `Bytes` at `data` from `from` up to `to`.
+        crc32_update: (c, data, from, to) => {
+          const view = new DataView(host.memory.buffer);
+          const len = view.getUint32(data, true);
+          const bytes = new Uint8Array(host.memory.buffer, data + 8, len);
+          const end = Math.min(Number(to), len);
+          let sum = Number(BigInt.asUintN(32, c)) >>> 0;
+          for (let i = Math.max(Number(from), 0); i < end; i++) {
+            sum = CRC_TABLE[(sum ^ bytes[i]) & 255] ^ (sum >>> 8);
+          }
+          return BigInt(sum >>> 0);
         },
         crypto_take: (buf, n) => {
           new Uint8Array(host.memory.buffer, buf, Math.min(n, left.length)).set(

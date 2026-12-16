@@ -1439,3 +1439,57 @@ fn the_pages_bench_turns_pages_without_sorting_again() {
     }
     assert!(!r.contains("worked out whole, O(n)"), "{r}");
 }
+
+/// Lets the build once lost or could not type: one whose type its value
+/// does not decide (`html.text` leaves the message type open), and a map
+/// whose function does not write what it returns.
+const LET_TYPES: &str = r#"import "std/html"
+
+struct Model derives Eq, Show {
+  n: Int
+  names: Array[String]
+}
+
+enum Msg derives Eq, Show {
+  Add
+  Short
+}
+
+fn update(m: Model, msg: Msg) -> Model = match msg {
+  Add => Model { n: m.n + 1, names: m.names.push("name ${m.n}") }
+  Short => Model { n: m.n + 1, names: m.names.push("") }
+}
+
+fn view(m: Model) -> html.Html[Msg] {
+  let hello: html.Html[Msg] = html.text("hello")
+  let named = m.names.filter(fn(s: String) -> Bool { s.len() > 0 })
+  let sizes = m.names.map(fn(s) { s.len() * 2 })
+  <div>
+    <p>${hello} ${named.len()}</p>
+    <ul>
+      $for s in sizes {
+        <li>${s}</li>
+      }
+    </ul>
+    <button onclick=${Add}>Add</button>
+    <button onclick=${Short}>Short</button>
+  </div>
+}
+
+pub fn main() -> html.App[Model, Msg] with Dom = html.app(Model { n: 0, names: [] }, update, view)
+"#;
+
+/// A let keeps the type written on it, a list of strings follows its
+/// changes (a built-in type compares, as a struct that derives Eq does),
+/// and so does a map whose function's body says what it makes.
+#[test]
+fn lets_keep_their_types_and_follow_without_written_ones() {
+    let r = report("lettypes", LET_TYPES);
+    for line in [
+        "updates: view's lets `named` (filter, kept as its count), `sizes` (map, kept as its count) follow `names` by its changes",
+        "updates: Add: `names` followed by push (O(change))",
+    ] {
+        assert!(r.contains(line), "{line}\nnot in\n{r}");
+    }
+    commutes("lettypes", LET_TYPES);
+}

@@ -234,9 +234,7 @@ enum Page derives Eq, Show, Route {
   Search(q: String)
 }
 
-fn page_of(u: url.Url) -> Option[Page] = Page.parse(u)
-
-fn with_pages() -> http.Routes = http.routes().get("/api/todos/:id", says("a to-do")).pages(page_of, "<p>the app</p>")
+fn with_pages() -> http.Routes = http.routes().get("/api/todos/:id", says("a to-do")).pages(Page.parse, "<p>the app</p>")
 
 // A server that answers every unknown path with the page (`try_files`, a
 // "/* /index.html 200" rewrite) answers 200 to a mistyped address.
@@ -251,22 +249,22 @@ test "the page is at its own addresses, and an address that is no page is 404" {
     assert_eq("${path} ${answer(with_pages(), get(path)).status}", "${path} 404")
   }
   // The page's own files are read from the root.
-  let built = http.routes().pages(page_of, "<html><head><title>t</title></head></html>")
+  let built = http.routes().pages(Page.parse, "<html><head><title>t</title></head></html>")
   assert_eq(asked(built, get("/todos/7")), "200 <html><head>\n<base href=\"/\"><title>t</title></head></html>")
-  let based = http.routes().pages(page_of, "<head><base href=\"/app/\"></head>")
+  let based = http.routes().pages(Page.parse, "<head><base href=\"/app/\"></head>")
   assert_eq(asked(based, get("/")), "200 <head><base href=\"/app/\"></head>")
   // A route comes first, and the page is for GET and HEAD.
   assert_eq(asked(with_pages(), get("/api/todos/1")), "200 a to-do")
   assert_eq(answer(with_pages(), http.request("HEAD", "/todos/7")).status, 200)
   assert_eq(answer(with_pages(), http.request("POST", "/todos/7")).status, 404)
   // A path with a route of another method is still 405.
-  let both = http.routes().post("/todos/:id", says("saved")).pages(page_of, "page")
+  let both = http.routes().post("/todos/:id", says("saved")).pages(Page.parse, "page")
   assert_eq(answer(both, get("/todos/7")).status, 405)
 }
 
 test "the page is answered inside the middlewares, and given to the outermost routes" {
-  let routes = http.routes().use(named("all")).pages(page_of, "page")
+  let routes = http.routes().use(named("all")).pages(Page.parse, "page")
   assert_eq(asked(routes, get("/todos/7")), "200 all(<base href=\"/\">\npage)")
-  let under = http.routes().under("/app", http.routes().pages(page_of, "page"))
+  let under = http.routes().under("/app", http.routes().pages(Page.parse, "page"))
   assert_eq(asked(under, get("/app")), "not routes: `pages` is given to the outermost routes: the pages' addresses are the whole path")
 }

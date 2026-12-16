@@ -36,7 +36,8 @@ fn discount(total: Int, percent: Int) -> Int
 
 `ayu check --verify` asks Z3 whether the `ensures` holds for every input the
 `requires` allows, and whether any operation can trap. The `ensures` holds, but
-one operation can trap:
+one operation can trap (run on 16 December 2026 with Z3 5.4.1, the version Ayu
+pins; another version may find another counterexample):
 
 ```console
 $ ayu check --verify shop.ayu
@@ -77,12 +78,10 @@ Two measurements from the repository:
   left out. The loop invariants of the decoder's tables read whole arrays on
   each pass, so checking them at run time is expensive, and proving them once
   removes that cost. (`tests/gzip_cost.rs`)
-- **JSON.** Reading `canada.json` into a JSON value took 92.7 ms with every
-  check and 61.8 ms with std's proved checks left out (median of 9 runs on an
-  arm64 laptop under a load of about 5 to 7, PR #943). To be exact about what this is: it was the benchmark
-  that was wrong, measuring code with all checks kept; `ayu run` already
-  produced the faster code. But the gap is the price of the checks that the
-  proofs remove.
+- **JSON.** Reading `canada.json` into a JSON value takes 92.7 ms with every
+  check kept, and 61.8 ms with std's proved checks left out, which is how
+  `ayu run` builds it (median of 9 runs on an arm64 laptop under a load of
+  about 5 to 7, PR #943).
 
 Ayu's other aim is speed: the speed of native code, from WebAssembly. It is
 measured against Rust versions of the same programs in `bench/`, and it is not

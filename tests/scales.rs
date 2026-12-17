@@ -33,10 +33,12 @@ fn the_standard_packages_scale() {
 /// adding to it in a loop is linear: the shape of std/db's `written` before
 /// #269, and the same in three lines. And an array passed beside a field
 /// stays unshared, so changing it after is linear (std/json's `object`).
+/// And a part a `match` binds only to look at holds no reference, so the
+/// value can be updated in place after.
 #[test]
 fn fields_that_move_out_scale() {
     let results = tests_of("tests/data/scales/fields.ayu");
-    assert_eq!(results.len(), 3);
+    assert_eq!(results.len(), 4);
     for r in &results {
         assert!(r.failure.is_none(), "{}: {}", r.name, failure(r));
     }

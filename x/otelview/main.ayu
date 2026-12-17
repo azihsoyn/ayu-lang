@@ -1,0 +1,331 @@
+// otelview: the runs of `ayu test` and `ayu bench`, sent over OTLP/HTTP
+// (JSON), in the terminal, with nothing else to set up.
+//
+//   ayu run x/otelview                      # listens on 127.0.0.1:4318
+//   OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318 ayu test
+//
+// It listens on this machine alone, and keeps what it is sent in memory.
+import "std/args"
+import "std/http"
+import "std/term"
+
+import "otelview"
+
+@arg(name: "otelview", about: "Shows the runs of ayu test and ayu bench sent to it over OTLP/HTTP (JSON).")
+struct Options derives Args {
+  @arg(help: "the port of 127.0.0.1 to listen on (4318, OTLP/HTTP's)")
+  port: Option[Int]
+}
+
+pub fn main() -> Int with Env, Stdio, Net, Spawn = args.run(show)
+
+fn show(o: Options) -> Result[(), String] with Stdio, Net, Spawn {
+  let port = o.port.unwrap_or(4318)
+  if port < 1 || port > 65535 {
+    return Err("--port is from 1 to 65535")
+  }
+  let inbox: Chan[Result[otelview.Got, String]] = chan(16)
+  let server = spawn serve(inbox, port)
+  let on_key = fn(e: term.Event) -> otelview.Msg { otelview.Pressed(e) }
+  let on_request = fn(r: Result[otelview.Got, String]) -> otelview.Msg { otelview.Received(r) }
+  let shown = term.app(otelview.start(port), on_key, otelview.update, otelview.draw).from(inbox, on_request).run()
+  server.cancel()
+  let _ = server.join()
+  match shown {
+    Ok(_) => Ok(())
+    Err(why) => Err(why)
+  }
+}
+
+// Listens on 127.0.0.1:`port`, and passes what each request says into
+// `inbox`; why it cannot listen goes there too, to be shown.
+fn serve(inbox: Chan[Result[otelview.Got, String]], port: Int) -> Result[(), String] with Net, Spawn {
+  let handle = fn(req: http.Request) -> http.Response with Spawn { answer(inbox, req) }
+  // A trace has a span for each call, so its body can be far over the 1 MiB
+  // a request is read whole within: OTLP's paths read theirs in pieces.
+  let large = fn(req: http.Request, body: http.Incoming) -> http.Response with Net, Spawn { taken(inbox, req, body) }
+  match http.server().on("127.0.0.1", port: port).run_streaming(handle, ["POST /v1/traces", "POST /v1/metrics"], large) {
+    Ok(_) => Ok(())
+    Err(why) => {
+      inbox.send(Err("cannot listen on 127.0.0.1:${port}: ${why}"))?
+      Err(why)
+    }
+  }
+}
+
+fn answer(inbox: Chan[Result[otelview.Got, String]], req: http.Request) -> http.Response with Spawn {
+  let got = read_request(req)
+  match got {
+    Some(r) => {
+      let ok = match r {
+        Ok(_) => true
+        Err(_) => false
+      }
+      match inbox.send(r) {
+        Ok(_) => if ok { http.text(200, "{}") } else { http.text(400, "not OTLP JSON") }
+        Err(_) => http.empty(503)
+      }
+    }
+    None => http.empty(404)
+  }
+}
+
+// The most a request's body may be: a trace of 256 MiB is over a million
+// spans.
+fn limit() -> Int = 268435456
+
+fn taken(inbox: Chan[Result[otelview.Got, String]], req: http.Request, body: http.Incoming) -> http.Response with Net, Spawn {
+  let add = fn(all: Bytes, piece: Bytes) -> Step[Bytes] { Continue(all.concat(piece)) }
+  match body.fold(Bytes.new(), add, limit: limit(), within: Duration.s(60)) {
+    Ok(bytes) => answer(inbox, req.with_bytes(bytes))
+    Err(why) => why.response()
+  }
+}
+
+// What a request to OTLP/HTTP's paths says; `None` for another request.
+fn read_request(req: http.Request) -> Option[Result[otelview.Got, String]] {
+  if req.method != "POST" {
+    return None
+  }
+  let body = match req.text() {
+    Some(t) => t
+    None => return Some(Err("a request that is not UTF-8"))
+  }
+  match req.path {
+    "/v1/traces" => Some(otelview.read_traces(body).map(fn(runs: Array[otelview.Run]) -> otelview.Got { otelview.Spans(runs) }))
+    "/v1/metrics" => Some(otelview.read_metrics(body).map(fn(run: otelview.Run) -> otelview.Got { otelview.Measured(run) }))
+    _ => None
+  }
+}
+
+// A span of OTLP's JSON, as ayu sends it.
+fn span_json(id: String, parent: String, name: String, start: Int, end: Int, failed: Bool) -> String {
+  let p = if parent == "" { "" } else { "\"parentSpanId\":\"${parent}\"," }
+  let status = if failed { ",\"status\":{\"code\":2}" } else { "" }
+  "{\"traceId\":\"t\",\"spanId\":\"${id}\",${p}\"name\":\"${name}\",\"kind\":1,\"startTimeUnixNano\":\"${start}\",\"endTimeUnixNano\":\"${end}\",\"attributes\":[]${status}}"
+}
+
+fn traces_json(service: String, spans: Array[String]) -> String =
+  "{\"resourceSpans\":[{\"resource\":{\"attributes\":[{\"key\":\"service.name\",\"value\":{\"stringValue\":\"${service}\"}}]},\"scopeSpans\":[{\"scope\":{\"name\":\"ayu\"},\"spans\":[${spans.join(",")}]}]}]}"
+
+// `ayu test` of a package `shop`: `doubles` passes, `sums` fails in `sum`.
+fn suite() -> String = traces_json("svc", [
+  span_json("root", "", "shop", 1000, 3000, true)
+  span_json("a", "root", "doubles", 1000, 1600, false)
+  span_json("a1", "a", "test:doubles", 1000, 1500, false)
+  span_json("b", "root", "sums", 2000, 3000, true)
+  span_json("b1", "b", "test:sums", 2000, 2900, true)
+  span_json("b2", "b1", "sum", 2100, 2800, true)
+])
+
+fn gauge(name: String, of: String, v: Float) -> String =
+  "{\"name\":\"${name}\",\"gauge\":{\"dataPoints\":[{\"attributes\":[{\"key\":\"ayu.bench.name\",\"value\":{\"stringValue\":\"${of}\"}}],\"timeUnixNano\":\"5\",\"asDouble\":${v}}]}}"
+
+// What `ayu bench` measures of `sum a list`, taking `ns` a run.
+fn metrics(ns: Float) -> String {
+  let ms = [
+    gauge("ayu.bench.duration", "sum a list", ns)
+    gauge("ayu.bench.objects", "sum a list", 1.0)
+    gauge("ayu.bench.bytes", "sum a list", 8.0)
+    gauge("ayu.bench.spread", "sum a list", 0.02)
+    gauge("ayu.bench.instructions", "sum a list", 1204.0)
+  ]
+  "{\"resourceMetrics\":[{\"resource\":{\"attributes\":[{\"key\":\"service.name\",\"value\":{\"stringValue\":\"svc\"}}]},\"scopeMetrics\":[{\"scope\":{\"name\":\"ayu\"},\"metrics\":[${ms.join(",")}]}]}]}"
+}
+
+fn bench_round() -> String = traces_json("svc", [
+  span_json("r", "", "ayu bench sums.ayu", 10, 20, false)
+  span_json("s", "r", "sum a list", 10, 20, false)
+])
+
+fn got(r: Result[otelview.Got, String]) -> otelview.Got = match r {
+  Ok(g) => g
+  Err(why) => {
+    assert_eq(why, "")
+    otelview.Spans([])
+  }
+}
+
+fn traces(body: String) -> otelview.Got = got(otelview.read_traces(body).map(fn(rs: Array[otelview.Run]) -> otelview.Got { otelview.Spans(rs) }))
+
+fn measured_of(body: String) -> otelview.Got = got(otelview.read_metrics(body).map(fn(r: otelview.Run) -> otelview.Got { otelview.Measured(r) }))
+
+fn with_runs(gots: Array[otelview.Got]) -> otelview.View {
+  var v = otelview.start(4318)
+  for g in gots {
+    v = kept(otelview.update(v, otelview.Received(Ok(g))))
+  }
+  v
+}
+
+fn kept(s: term.Step[otelview.View]) -> otelview.View = match s {
+  term.Keep(v) => v
+  term.Quit => {
+    assert(false)
+    otelview.start(0)
+  }
+}
+
+fn press(v: otelview.View, k: term.Key) -> otelview.View = kept(otelview.update(v, otelview.Pressed(term.Key(k))))
+
+test "a suite's tests are the spans under its root, failed by their status" {
+  match otelview.read_traces(suite()) {
+    Ok(runs) => {
+      assert_eq(runs.len(), 1)
+      let r = runs.at(0)
+      assert_eq(r.kind, otelview.Tests)
+      assert_eq(r.service, "svc")
+      assert_eq(r.title, "shop")
+      assert_eq(r.cases, [
+        otelview.Case { name: "doubles", failed: false, ns: 600, span: "a" }
+        otelview.Case { name: "sums", failed: true, ns: 1000, span: "b" }
+      ])
+      assert_eq(r.spans.len(), 6)
+    }
+    Err(why) => assert_eq(why, "")
+  }
+  // What is not OTLP says so.
+  match otelview.read_traces("[1]") {
+    Ok(_) => assert(false)
+    Err(why) => assert(why.starts_with("not OTLP traces"))
+  }
+}
+
+test "a bench's metrics and its traced round are one run" {
+  let v = with_runs([measured_of(metrics(150.0)), traces(bench_round())])
+  assert_eq(v.store.runs.len(), 1)
+  let r = v.store.runs.at(0)
+  assert_eq(r.kind, otelview.Benches)
+  assert_eq(r.title, "ayu bench sums.ayu")
+  assert_eq(r.spans.len(), 2)
+  assert_eq(r.benches, [otelview.Bench { name: "sum a list", ns: 150.0, instructions: Some(1204.0), objects: 1.0, bytes: 8.0, spread: 0.02 }])
+}
+
+test "a bench is compared with the run of the same service before it" {
+  let v = with_runs([measured_of(metrics(100.0)), traces(bench_round()), measured_of(metrics(110.0))])
+  let b = v.store.runs.at(1).benches.at(0)
+  match otelview.change(v.store, 1, b) {
+    Some(x) => assert((x - 0.1).abs() < 0.000001)
+    None => assert(false)
+  }
+  assert_eq(otelview.change(v.store, 0, v.store.runs.at(0).benches.at(0)), None)
+  assert_eq(otelview.signed(otelview.change(v.store, 1, b)), "+10.0%")
+  // Slower by more than the spread: the table shows it.
+  let lines = otelview.draw(press(v, term.Enter), term.screen(100, 6)).lines()
+  assert(lines.at(2).contains("+10.0%"))
+  assert(lines.at(2).contains("110 ns"))
+  assert(lines.at(2).contains("1204"))
+  // The colored change is written over the plain one, not beside it.
+  assert(!lines.at(2).contains("%."))
+}
+
+test "the waterfall is the test's spans, by depth and start" {
+  match otelview.read_traces(suite()) {
+    Ok(runs) => {
+      let w = otelview.waterfall(runs.at(0), "b")
+      assert_eq(w.map(fn(d: (Int, otelview.Span)) -> String { "${d.0} ${d.1.name}" }), ["0 sums", "1 test:sums", "2 sum"])
+      assert_eq(otelview.waterfall(runs.at(0), "nope"), [])
+    }
+    Err(why) => assert_eq(why, "")
+  }
+}
+
+test "keys move, filter, find and open; the failed come first" {
+  let v = with_runs([traces(suite())])
+  let on_rows = press(v, term.Enter)
+  assert_eq(on_rows.focus, otelview.OnRows)
+  match otelview.chosen_run(on_rows) {
+    Some((_, run)) => {
+      assert_eq(otelview.cases_of(on_rows, run).map(fn(c: otelview.Case) -> String { c.name }), ["sums", "doubles"])
+      let failed = press(on_rows, term.Char("f"))
+      assert_eq(otelview.cases_of(failed, run).map(fn(c: otelview.Case) -> String { c.name }), ["sums"])
+      var found = press(on_rows, term.Char("/"))
+      assert(found.finding)
+      found = press(press(press(found, term.Char("d")), term.Char("o")), term.Enter)
+      assert(!found.finding)
+      assert_eq(otelview.cases_of(found, run).map(fn(c: otelview.Case) -> String { c.name }), ["doubles"])
+    }
+    None => assert(false)
+  }
+  // Down stops at the last; Enter opens its waterfall, Esc closes it.
+  let last = press(press(press(on_rows, term.Down), term.Down), term.Down)
+  assert_eq(last.row, 1)
+  let open = press(last, term.Enter)
+  assert_eq(open.open, Some("a"))
+  assert_eq(press(open, term.Esc).open, None)
+  match otelview.update(v, otelview.Pressed(term.Key(term.Char("q")))) {
+    term.Quit => {}
+    term.Keep(_) => assert(false)
+  }
+}
+
+test "a new run is followed when the newest is chosen, and kept otherwise" {
+  let v = with_runs([traces(suite()), traces(suite())])
+  assert_eq(v.run, 0)
+  let older = press(v, term.Down)
+  assert_eq(older.run, 1)
+  let after = kept(otelview.update(older, otelview.Received(Ok(traces(suite())))))
+  assert_eq(after.run, 2)
+  let note = kept(otelview.update(v, otelview.Received(Err("not OTLP traces"))))
+  assert_eq(note.note, "not OTLP traces")
+}
+
+test "what is drawn: the runs, the tests with their times, a waterfall" {
+  let empty = otelview.draw(otelview.start(4318), term.screen(80, 8)).lines()
+  assert(empty.at(4).contains("OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318 ayu test"))
+  let v = press(with_runs([traces(suite())]), term.Enter)
+  let lines = otelview.draw(v, term.screen(60, 5)).lines()
+  assert(lines.at(0).starts_with("otelview  127.0.0.1:4318  1 runs"))
+  assert(lines.at(1).contains("shop"))
+  assert(lines.at(1).contains("✗ 1/2"))
+  assert(lines.at(1).contains("✗ sums"))
+  assert(lines.at(1).ends_with("1.0 µs"))
+  assert(lines.at(2).contains("✓ doubles"))
+  let w = otelview.draw(press(v, term.Enter), term.screen(70, 6)).lines()
+  assert(w.at(1).contains("sums"))
+  assert(w.at(3).contains("    sum"))
+  assert(w.at(3).contains("█"))
+}
+
+test "a narrow table leaves columns out, the bench's name kept" {
+  let names = fn(w: Int) -> Array[String] { otelview.columns_for(w).map(fn(c: (String, Int, Int)) -> String { c.0 }) }
+  assert_eq(names(100), ["time", "±", "instructions", "objects", "bytes", "spread"])
+  assert_eq(names(60), ["time", "±", "instructions", "spread"])
+  assert_eq(names(51), ["time", "±", "instructions"])
+  assert_eq(names(30), ["time"])
+  assert_eq(names(10), [])
+  let v = with_runs([measured_of(metrics(6.44))])
+  let lines = otelview.draw(press(v, term.Enter), term.screen(70, 4)).lines()
+  assert(lines.at(2).contains("sum a list"))
+  assert(lines.at(2).contains("6.4 ns"))
+}
+
+test "durations and changes as people read them" {
+  assert_eq(otelview.duration_of(6.44), "6.4 ns")
+  assert_eq(otelview.duration_of(14540.0), "14.5 µs")
+  assert_eq(otelview.duration(153), "153 ns")
+  assert_eq(otelview.duration(1500), "1.5 µs")
+  assert_eq(otelview.duration(12049999), "12.0 ms")
+  assert_eq(otelview.duration(2300000000), "2.3 s")
+  assert_eq(otelview.signed(Some(-0.004)), "-0.4%")
+  assert_eq(otelview.signed(Some(0.0)), "0.0%")
+  assert_eq(otelview.signed(None), "")
+}
+
+test "the server takes OTLP's two paths, and nothing else" with Spawn {
+  let inbox: Chan[Result[otelview.Got, String]] = chan(4)
+  let ok = answer(inbox, http.request("POST", "/v1/traces").with_body(suite()))
+  assert_eq(ok.status, 200)
+  let bad = answer(inbox, http.request("POST", "/v1/metrics").with_body("{"))
+  assert_eq(bad.status, 400)
+  assert_eq(answer(inbox, http.request("GET", "/v1/traces")).status, 404)
+  assert_eq(answer(inbox, http.request("POST", "/other")).status, 404)
+  match inbox.recv() {
+    Ok(Ok(otelview.Spans(runs))) => assert_eq(runs.len(), 1)
+    _ => assert(false)
+  }
+  match inbox.recv() {
+    Ok(Err(why)) => assert(why.starts_with("not OTLP metrics"))
+    _ => assert(false)
+  }
+}

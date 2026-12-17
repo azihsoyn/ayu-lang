@@ -1,15 +1,13 @@
 # The checks of std/html that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "0d556f97aa91729f"
+hash = "4ca3129e2ed1a62e"
 prelude = [
-  "Array.eq",
   "Bytes.eq",
   "Bytes.to_string",
   "Char.to_string",
   "Int.compare",
   "Int.hash",
-  "Int.to_string",
   "Map.contains",
   "Map.get",
   "Map.insert",
@@ -22,10 +20,8 @@ prelude = [
   "String.eq",
   "String.hash",
   "String.shown",
-  "Tuple2.eq",
   "array_contains",
   "array_get",
-  "array_is_empty",
   "array_join",
   "array_last",
   "array_map",
@@ -34,9 +30,6 @@ prelude = [
   "bytes_decode_utf8_range",
   "bytes_get",
   "bytes_subbytes",
-  "dd_div",
-  "dd_mul",
-  "dd_two_prod",
   "decimal_after",
   "decimal_before",
   "decimal_byte",
@@ -77,11 +70,6 @@ prelude = [
   "error_made",
   "error_passed",
   "filled_array",
-  "float_to_string",
-  "fmt_digits",
-  "fmt_float",
-  "fmt_scale",
-  "fmt_zeros",
   "hash_mix",
   "hidden_char",
   "map_find",

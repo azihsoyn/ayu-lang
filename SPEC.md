@@ -2360,6 +2360,23 @@ Rules:
     ask). A recording keeps what was read and what they answered. Under `ayu test` there
     is no input and no terminal, so a test never waits on a person. The builtins beneath
     them, `stdin_read`, `stdin_take` and `stdio_is_terminal`, are the prelude's.
+    A full-screen program reads keys as they are pressed, through `std/term` and the
+    builtins beneath it, which only the standard packages call:
+    - `term_raw(on) -> Int` puts standard input in raw mode (1: no echo, no line
+      buffering) or back as it was (0). It is 0, or `-1` without a terminal. The host
+      puts the terminal back as it was when the program ends, however it ends: `main`
+      returning, a trap, `SIGINT` or `SIGTERM`.
+    - `term_read(timeout_ms) -> Int` waits up to `timeout_ms` for standard input and
+      reads what there is (up to 4 KB), left for `term_take(n) -> Bytes`. It is how many
+      bytes, 0 if none came in time, and `-1` at the end of input or without a terminal.
+      A task waiting in it parks only itself.
+    - `term_size() -> Int` is the terminal's columns * 65536 + rows, or `-1` without one.
+    - `term_write(text) -> Int` writes `text` to standard output as it is, with no line
+      break, and flushes: a frame drawn at once. It is 0, or `-1` on an error.
+
+    A recording keeps what they read and answered, as for standard input. Under
+    `ayu test` there is no terminal: `term_raw`, `term_read` and `term_size` are `-1`, and
+    `term_write` writes nothing and is `-1`.
 - **Exit status.** What `main` returns is the program's exit status, under `ayu run` and
   in an executable: nothing is 0; an `Int` is the status, from 0 to 255 (another is an
   error); and a `Result[(), String]` is 0 for `Ok`, and for `Err(why)` writes `why` to
@@ -2664,7 +2681,7 @@ http_finish http_open http_range http_send http_take http_write is_open listen l
 log_level log_write monotonic_ns now_ns port print process_run process_take random_bits
 read read_bytes rsa_sign rsa_verify_sha256 secure_bits set_deadline signal_cancel_on_stop
 signal_close signal_listen signal_next sleep stdin_read stdin_take stdio_is_terminal
-test_case_failed test_id_len test_once_begin test_once_end test_set_env test_start_at
+term_raw term_read term_size term_take term_write test_case_failed test_id_len test_once_begin test_once_end test_set_env test_start_at
 test_take tls_accept trace_enable trace_flags trace_ratio trace_sample tz_data
 unique_now_ns write write_bytes
 ```
@@ -8401,7 +8418,7 @@ Implemented (`src/package.rs`):
     every field is hidden already.
 - A plain name means the package's own item if it has one, and otherwise the prelude's.
 - **Standard packages** are built into the compiler and imported by `std/...` paths:
-  `std/args`, `std/auth`, `std/base64`, `std/config`, `std/csv`, `std/db`, `std/der`, `std/gzip`, `std/hash`, `std/html` (§10.4), `std/http`, `std/ip`, `std/json`, `std/process`, `std/regex`, `std/rsa`, `std/signal`, `std/sjis`, `std/tar`, `std/toml`, `std/url`, `std/uuid`, `std/xml`, `std/yaml` and
+  `std/args`, `std/auth`, `std/base64`, `std/config`, `std/csv`, `std/db`, `std/der`, `std/gzip`, `std/hash`, `std/html` (§10.4), `std/http`, `std/ip`, `std/json`, `std/process`, `std/regex`, `std/rsa`, `std/signal`, `std/sjis`, `std/tar`, `std/term`, `std/toml`, `std/url`, `std/uuid`, `std/xml`, `std/yaml` and
   `std/zip` (§13.6). So a project's own directory `std` cannot be imported. An unknown `std/` path is an error that lists the
   standard packages.
 - `ayu run|test|check|build|caps` take a file or a directory:
@@ -8810,6 +8827,31 @@ It is pure, and written in Ayu. How it is used, and what it reads, refuses and w
   owners or modes from the machine), so a release built twice is the same bytes.
 - An error names an entry by its number, never by its name: a name in an upload is
   someone's text.
+
+**`std/term`** is a program that takes the whole terminal: a dashboard, a viewer, a
+picker. It is written as `std/html`'s apps are (§10.4): a state, `update` changing it
+with each message, and `view` drawing it, here on a `Screen` of cells. How it is used,
+and the keys it reads: [docs/std/term.md](docs/std/term.md).
+
+- **What the program draws is a value.** `view` returns the whole `Screen` each time,
+  and `changes` compares it with the last one and writes only the cells that differ, in
+  one synchronized update (mode 2026), so nothing flickers and a test reads the screen
+  with `lines()` and `cell(x, y)`, without a terminal.
+- **The terminal is left as it was**, however the program ends: the host saves its
+  settings before it makes the keys raw and puts them back at exit, with the cursor,
+  the main screen and the keyboard modes.
+- **The host does little**: raw keys on or off, a read that waits at most so long, and
+  the size. Reading the keys (the kitty keyboard protocol's first level, the older
+  escapes, pasted text) and drawing are written in Ayu, so they are the same on each
+  platform, and tested as functions of text.
+- **Wide characters take two cells** and combining marks none, by Unicode's East Asian
+  Width, so Japanese text lines up.
+- Under `ayu test`, `run` says the program is not in a terminal; the parts it is made
+  of are tested on their own.
+- Mouse, images and widgets such as tables and lists are *(later)*: `Event` and
+  `Screen` are where they go.
+- Other languages: Rust's ratatui and Go's Bubble Tea draw the same way, a whole frame
+  compared with the last; Bubble Tea's model, update and view are `std/term`'s.
 
 **`std/hash`** is SHA-256 (FIPS 180-4), and HMAC-SHA-256 (RFC 2104) to sign a
 message with a key. It is pure. How it is used, and what each function does:

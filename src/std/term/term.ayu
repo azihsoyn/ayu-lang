@@ -1,0 +1,798 @@
+/// std/term: a program that takes the whole terminal, as a viewer or an
+/// editor does (SPEC §13.6).
+///
+/// What is on the screen is a value: `view` draws all of it from the
+/// program's state each time, and std/term writes only the cells that
+/// changed. All of it is pure but `App.run`: a `Screen`, the `Rect`s that
+/// divide it, `Style`s, the bytes that change a terminal from one screen to
+/// the next (`changes`), and the keys read from what a terminal sends
+/// (`Keys`). `app(state, on_event, update, view).run()` puts them together
+/// in a terminal, as `examples/term.ayu` does.
+///
+/// ```ayu
+/// import "std/term"
+///
+/// fn view(names: Array[String], s: term.Screen) -> term.Screen {
+///   let parts = s.rect().split_rows([1, -1])
+///   let s = s.text(parts.at(0), "names", term.plain().bold())
+///   names.enumerate().fold(s, fn(s: term.Screen, n: (Int, String)) -> term.Screen {
+///     s.text(parts.at(1).row(n.0), n.1, term.plain())
+///   })
+/// }
+/// ```
+///
+/// A cell holds one character, and the characters that combine with it. A
+/// wide one, as most of Chinese, Japanese and Korean and many emoji are,
+/// takes two cells: the second holds "".
+
+/// A color of the terminal.
+pub enum Color derives Eq {
+  // The terminal's own.
+  Default
+  // One of the 16 every terminal has: 0 to 7, and their bright ones 8 to 15.
+  Basic(Int)
+  // One of the 256 of most terminals.
+  Indexed(Int)
+  // Red, green and blue, 0 to 255: on a terminal without them, the nearest
+  // of the 256.
+  Rgb(Int, Int, Int)
+}
+
+/// How a cell is drawn.
+pub struct Style derives Eq {
+  fg: Color
+  bg: Color
+  bold: Bool
+  dim: Bool
+  underline: Bool
+  reverse: Bool
+}
+
+/// The terminal's own style: its colors, nothing bold.
+pub fn plain() -> Style =
+  Style { fg: Default, bg: Default, bold: false, dim: false, underline: false, reverse: false }
+
+impl Style {
+  /// This style, bold.
+  pub fn bold(self) -> Style =
+    Style { fg: self.fg, bg: self.bg, bold: true, dim: self.dim, underline: self.underline, reverse: self.reverse }
+
+  /// This style, faint.
+  pub fn dim(self) -> Style =
+    Style { fg: self.fg, bg: self.bg, bold: self.bold, dim: true, underline: self.underline, reverse: self.reverse }
+
+  /// This style, underlined.
+  pub fn underline(self) -> Style =
+    Style { fg: self.fg, bg: self.bg, bold: self.bold, dim: self.dim, underline: true, reverse: self.reverse }
+
+  /// This style with the colors swapped, as a selected line is drawn.
+  pub fn reverse(self) -> Style =
+    Style { fg: self.fg, bg: self.bg, bold: self.bold, dim: self.dim, underline: self.underline, reverse: true }
+
+  /// This style, with `c` for the text.
+  pub fn fg(self, c: Color) -> Style =
+    Style { fg: c, bg: self.bg, bold: self.bold, dim: self.dim, underline: self.underline, reverse: self.reverse }
+
+  /// This style, with `c` behind the text.
+  pub fn bg(self, c: Color) -> Style =
+    Style { fg: self.fg, bg: c, bold: self.bold, dim: self.dim, underline: self.underline, reverse: self.reverse }
+}
+
+/// A rectangle of cells: `x` and `y` from the top left, 0 and 0, and its
+/// width and height.
+pub struct Rect derives Eq {
+  x: Int
+  y: Int
+  w: Int
+  h: Int
+}
+
+impl Rect {
+  /// The rectangle cut into rows of these heights, from the top: a height
+  /// of `n` is `n` rows, and a negative one, `-n`, is `n` shares of what
+  /// the others leave. `split_rows([1, -1, 1])` is a title, a body and a
+  /// status line. Heights that do not fit are cut, from the last.
+  pub fn split_rows(self, sizes: Array[Int]) -> Array[Rect] {
+    let hs = shares(self.h, sizes)
+    var out: Array[Rect] = Array.new()
+    var y = self.y
+    for h in hs {
+      out = out.push(Rect { x: self.x, y: y, w: self.w, h: h })
+      y = y + h
+    }
+    out
+  }
+
+  /// The rectangle cut into columns of these widths, from the left, as
+  /// `split_rows` cuts rows.
+  pub fn split_cols(self, sizes: Array[Int]) -> Array[Rect] {
+    let ws = shares(self.w, sizes)
+    var out: Array[Rect] = Array.new()
+    var x = self.x
+    for w in ws {
+      out = out.push(Rect { x: x, y: self.y, w: w, h: self.h })
+      x = x + w
+    }
+    out
+  }
+
+  /// The rectangle with `n` cells taken off each side.
+  pub fn inset(self, n: Int) -> Rect =
+    Rect { x: self.x + n, y: self.y + n, w: max(0, self.w - 2 * n), h: max(0, self.h - 2 * n) }
+
+  /// Its row `i`, from 0: a rectangle one high, of no height past its last.
+  pub fn row(self, i: Int) -> Rect =
+    if i < 0 || i >= self.h {
+      Rect { x: self.x, y: self.y + self.h, w: self.w, h: 0 }
+    } else {
+      Rect { x: self.x, y: self.y + i, w: self.w, h: 1 }
+    }
+}
+
+fn max(a: Int, b: Int) -> Int = if a > b { a } else { b }
+
+fn min(a: Int, b: Int) -> Int = if a < b { a } else { b }
+
+// `total` cut as `split_rows` says.
+fn shares(total: Int, sizes: Array[Int]) -> Array[Int] {
+  var fixed = 0
+  var weight = 0
+  for s in sizes {
+    if s >= 0 { fixed = fixed + s } else { weight = weight - s }
+  }
+  let rest = max(0, total - fixed)
+  var out: Array[Int] = Array.new()
+  var left = total
+  var given = 0
+  var seen = 0
+  for s in sizes {
+    var n = 0
+    if s >= 0 {
+      n = s
+    } else {
+      seen = seen - s
+      // Each share rounded down, and the last of them takes what is left,
+      // so the shares fill the rest exactly.
+      let upto = if seen == weight { rest } else { rest * seen / weight }
+      n = upto - given
+      given = upto
+    }
+    n = max(0, min(n, left))
+    left = left - n
+    out = out.push(n)
+  }
+  out
+}
+
+/// The cells of a terminal, and what is in them.
+pub opaque struct Screen derives Eq {
+  cols: Int
+  rows: Int
+  cells: Array[String]
+  styles: Array[Style]
+}
+
+/// A screen of `cols` by `rows` empty cells.
+pub fn screen(cols: Int, rows: Int) -> Screen {
+  let n = max(0, cols) * max(0, rows)
+  Screen { cols: max(0, cols), rows: max(0, rows), cells: Array.filled(n, " "), styles: Array.filled(n, plain()) }
+}
+
+impl Screen {
+  /// How many columns it has.
+  pub fn cols(self) -> Int = self.cols
+
+  /// How many rows it has.
+  pub fn rows(self) -> Int = self.rows
+
+  /// All of it, as a rectangle.
+  pub fn rect(self) -> Rect = Rect { x: 0, y: 0, w: self.cols, h: self.rows }
+
+  /// `text` written into `r`, from its top left, in `style`: a line of the
+  /// text for each row, cut where it does not fit. A tab is a space, and
+  /// other control characters are left out.
+  pub fn text(self, r: Rect, text: String, style: Style) -> Screen {
+    let r = self.clip(r)
+    var s = self
+    var y = 0
+    for line in text.split("\n") {
+      if y >= r.h { return s }
+      var x = 0
+      var cells = s.cells
+      var styles = s.styles
+      var last = -1
+      for c in line.chars() {
+        let code = c.to_int()
+        let w = if code == 9 { 1 } else { width(code) }
+        let shown = if code == 9 { " " } else { c.to_string() }
+        if w == 0 {
+          // A character that combines joins the one before it.
+          if code >= 32 && code != 127 && last >= 0 {
+            cells = cells.set(last, cells.at(last) + shown)
+          }
+        } else if x + w <= r.w {
+          let at = (r.y + y) * self.cols + r.x + x
+          cells = cells.set(at, shown)
+          styles = styles.set(at, style)
+          if w == 2 {
+            cells = cells.set(at + 1, "")
+            styles = styles.set(at + 1, style)
+          }
+          last = at
+          x = x + w
+        } else {
+          x = r.w
+        }
+      }
+      s = Screen { cols: s.cols, rows: s.rows, cells: cells, styles: styles }
+      y = y + 1
+    }
+    s
+  }
+
+  /// Every cell of `r` holding `c`, a character one cell wide, in `style`.
+  pub fn fill(self, r: Rect, c: String, style: Style) -> Screen {
+    let r = self.clip(r)
+    var cells = self.cells
+    var styles = self.styles
+    for y in r.y..r.y + r.h {
+      for x in r.x..r.x + r.w {
+        cells = cells.set(y * self.cols + x, c)
+        styles = styles.set(y * self.cols + x, style)
+      }
+    }
+    Screen { cols: self.cols, rows: self.rows, cells: cells, styles: styles }
+  }
+
+  /// Its rows as text, without the styles: for a test to read.
+  pub fn lines(self) -> Array[String] {
+    var out: Array[String] = Array.new()
+    for y in 0..self.rows {
+      var line = ""
+      for x in 0..self.cols {
+        line = line + self.cells.at(y * self.cols + x)
+      }
+      out = out.push(line)
+    }
+    out
+  }
+
+  /// The text of the cell at `x`, `y`, and its style.
+  pub fn cell(self, x: Int, y: Int) -> Option[(String, Style)] =
+    if x < 0 || y < 0 || x >= self.cols || y >= self.rows {
+      None
+    } else {
+      Some((self.cells.at(y * self.cols + x), self.styles.at(y * self.cols + x)))
+    }
+
+  // The part of `r` on the screen.
+  fn clip(self, r: Rect) -> Rect {
+    let x = max(0, r.x)
+    let y = max(0, r.y)
+    let right = min(self.cols, r.x + r.w)
+    let bottom = min(self.rows, r.y + r.h)
+    Rect { x: min(x, self.cols), y: min(y, self.rows), w: max(0, right - x), h: max(0, bottom - y) }
+  }
+}
+
+/// How many cells the character with code point `code` takes: 2 for the
+/// wide ones of East Asian scripts and for emoji, 0 for one that combines
+/// with the character before it and for a control character, and 1 for
+/// the rest.
+pub fn width(code: Int) -> Int =
+  if code < 32 || code == 127 || code >= 128 && code < 160 {
+    0
+  } else if code < 768 {
+    1
+  } else if code < 880 || code >= 6832 && code < 6912 || code >= 7616 && code < 7680 || code >= 8203 && code < 8208 || code >= 8400 && code < 8448 || code >= 65024 && code < 65040 || code >= 65056 && code < 65072 || code >= 917760 && code < 918000 {
+    0
+  } else if code >= 4352 && code < 4448 || code >= 11904 && code < 42192 && code != 12351 || code >= 44032 && code < 55204 || code >= 63744 && code < 64256 || code >= 65040 && code < 65050 || code >= 65072 && code < 65136 || code >= 65280 && code < 65377 || code >= 65504 && code < 65511 || code >= 126976 && code < 129792 || code >= 131072 && code < 262142 {
+    2
+  } else {
+    1
+  }
+
+/// How many colors a terminal shows.
+pub enum Depth derives Eq {
+  // 16.
+  Basic16
+  // 256.
+  Palette
+  // Red, green and blue each from 0 to 255.
+  TrueColor
+}
+
+fn esc() -> String = "\u{1b}"
+
+/// The bytes that change a terminal showing `before` into `now`: all of it
+/// when there is nothing before or its size differs, and otherwise the
+/// cells that changed, between the escapes of synchronized output, so the
+/// terminal never shows a screen half drawn. A short stretch of cells that
+/// did not change is written again rather than skipped with a move of the
+/// cursor, which would be longer.
+pub fn changes(before: Option[Screen], now: Screen, depth: Depth) -> String {
+  let whole = match before {
+    Some(b) => b.cols != now.cols || b.rows != now.rows
+    None => true
+  }
+  var out = esc() + "[?2026h" + esc() + "[?25l"
+  if whole { out = out + esc() + "[0m" + esc() + "[2J" }
+  var current = plain()
+  out = out + esc() + "[0m"
+  for y in 0..now.rows {
+    var x = 0
+    while x < now.cols {
+      if !whole && same(before, now, y * now.cols + x) {
+        x = x + 1
+      } else {
+        // A run of cells to write, which goes on over short stretches
+        // that did not change.
+        var end = x
+        var unchanged = 0
+        var k = x
+        while k < now.cols && unchanged <= 4 {
+          if whole || !same(before, now, y * now.cols + k) {
+            end = k + 1
+            unchanged = 0
+          } else {
+            unchanged = unchanged + 1
+          }
+          k = k + 1
+        }
+        // A run never starts on the second cell of a wide character.
+        var start = x
+        if start > 0 && now.cells.at(y * now.cols + start) == "" { start = start - 1 }
+        out = out + esc() + "[${y + 1};${start + 1}H"
+        for i in start..end {
+          let at = y * now.cols + i
+          let st = now.styles.at(at)
+          if st != current {
+            out = out + sgr(st, depth)
+            current = st
+          }
+          out = out + now.cells.at(at)
+        }
+        x = end
+      }
+    }
+  }
+  out + esc() + "[0m" + esc() + "[?2026l"
+}
+
+// Whether the cell at `at` is as it was.
+fn same(before: Option[Screen], now: Screen, at: Int) -> Bool = match before {
+  Some(b) => b.cells.at(at) == now.cells.at(at) && b.styles.at(at) == now.styles.at(at)
+  None => false
+}
+
+// The escape that sets `s`, from no style.
+fn sgr(s: Style, depth: Depth) -> String {
+  var codes = ["0"]
+  if s.bold { codes = codes.push("1") }
+  if s.dim { codes = codes.push("2") }
+  if s.underline { codes = codes.push("4") }
+  if s.reverse { codes = codes.push("7") }
+  codes = color(codes, s.fg, 30, depth)
+  codes = color(codes, s.bg, 40, depth)
+  esc() + "[" + codes.join(";") + "m"
+}
+
+// `codes` with those of `c`, for the text (`base` 30) or behind it (40).
+fn color(codes: Array[String], c: Color, base: Int, depth: Depth) -> Array[String] = match c {
+  Default => codes
+  Basic(n) => if n < 8 { codes.push("${base + n}") } else { codes.push("${base + 60 + n % 8}") }
+  Indexed(n) => match depth {
+    Basic16 => codes.push("${base + n % 8}")
+    _ => codes.push("${base + 8};5;${n}")
+  }
+  Rgb(r, g, b) => match depth {
+    TrueColor => codes.push("${base + 8};2;${r};${g};${b}")
+    Palette => codes.push("${base + 8};5;${cube(r, g, b)}")
+    Basic16 => codes.push("${base + cube(r, g, b) % 8}")
+  }
+}
+
+// The nearest of the 6 by 6 by 6 colors of the 256.
+fn cube(r: Int, g: Int, b: Int) -> Int = 16 + 36 * level(r) + 6 * level(g) + level(b)
+
+fn level(v: Int) -> Int = if v < 48 { 0 } else if v < 115 { 1 } else { (v - 35) / 40 }
+
+/// A key, or a paste.
+pub enum Key derives Eq {
+  // A character typed, as text.
+  Char(String)
+  // A character typed with Ctrl: `Ctrl("c")`.
+  Ctrl(String)
+  // A character typed with Alt (or Esc before it): `Alt("x")`.
+  Alt(String)
+  Enter
+  Esc
+  Tab
+  BackTab
+  Backspace
+  Delete
+  Insert
+  Up
+  Down
+  Left
+  Right
+  Home
+  End
+  PageUp
+  PageDown
+  // F1 to F12.
+  F(Int)
+  // Text pasted, as one: its line breaks are not Enter.
+  Paste(String)
+}
+
+impl Show for Key {
+  fn to_string(self) -> String = match self {
+    Char(t) => t
+    Ctrl(t) => "Ctrl+" + t
+    Alt(t) => "Alt+" + t
+    Enter => "Enter"
+    Esc => "Esc"
+    Tab => "Tab"
+    BackTab => "Shift+Tab"
+    Backspace => "Backspace"
+    Delete => "Delete"
+    Insert => "Insert"
+    Up => "Up"
+    Down => "Down"
+    Left => "Left"
+    Right => "Right"
+    Home => "Home"
+    End => "End"
+    PageUp => "PageUp"
+    PageDown => "PageDown"
+    F(n) => "F${n}"
+    Paste(t) => "a paste of ${t.len()} bytes"
+  }
+}
+
+/// What a terminal has sent and is not yet keys: an escape cut between two
+/// reads waits here for the rest.
+pub opaque struct Keys {
+  held: String
+}
+
+/// Nothing read yet.
+pub fn keys() -> Keys = Keys { held: "" }
+
+impl Keys {
+  /// The keys in what came before and `text`, and what is left waiting: an
+  /// Esc alone may begin an escape, and stays until `flush`, which a
+  /// reader calls when nothing more comes for a moment (25 ms).
+  pub fn read(self, text: String) -> (Array[Key], Keys) {
+    let s = self.held + text
+    var out: Array[Key] = Array.new()
+    var i = 0
+    let n = s.len()
+    while i < n {
+      match one(s, i) {
+        Some((key, next)) => {
+          match key {
+            Some(k) => out = out.push(k)
+            None => ()
+          }
+          i = next
+        }
+        None => return (out, Keys { held: s.substring(i, n) })
+      }
+    }
+    (out, Keys { held: "" })
+  }
+
+  /// What is held, as keys: an Esc alone is the Esc key.
+  pub fn flush(self) -> (Array[Key], Keys) =
+    if self.held == "" {
+      (Array.new(), self)
+    } else if self.held == esc() {
+      ([Esc], keys())
+    } else {
+      // An escape that never ended is dropped: its bytes are not text.
+      (Array.new(), keys())
+    }
+
+  /// Whether anything is held, for which a reader waits a moment.
+  pub fn holding(self) -> Bool = self.held != ""
+}
+
+fn paste_start() -> String = "\u{1b}[200~"
+fn paste_end() -> String = "\u{1b}[201~"
+
+// The key at byte `i` of `s` and where the next begins; `Some((None, next))`
+// for bytes that are no key, and None when `s` ends inside one.
+fn one(s: String, i: Int) -> Option[(Option[Key], Int)] {
+  let n = s.len()
+  let b = s.byte_at(i)
+  if b != 27 {
+    return Some(plain_key(s, i))
+  }
+  if i + 1 >= n { return None }
+  let rest = s.substring(i, n)
+  if rest.starts_with(paste_start()) {
+    return match rest.find(paste_end()) {
+      Some(e) => Some((Some(Paste(rest.substring(paste_start().len(), e))), i + e + paste_end().len()))
+      None => None
+    }
+  }
+  let c = s.byte_at(i + 1)
+  if c == 91 {
+    // CSI: parameters and intermediates, up to a final byte, @ to ~.
+    var j = i + 2
+    while j < n && (s.byte_at(j) < 64 || s.byte_at(j) > 126) { j = j + 1 }
+    if j >= n { return None }
+    return Some((csi(s.substring(i + 2, j), s.byte_at(j)), j + 1))
+  }
+  if c == 79 {
+    // SS3: one more byte.
+    if i + 2 >= n { return None }
+    let k = match s.byte_at(i + 2) {
+      65 => Some(Up)
+      66 => Some(Down)
+      67 => Some(Right)
+      68 => Some(Left)
+      72 => Some(Home)
+      70 => Some(End)
+      80 => Some(F(1))
+      81 => Some(F(2))
+      82 => Some(F(3))
+      83 => Some(F(4))
+      _ => None
+    }
+    return Some((k, i + 3))
+  }
+  if c == 27 { return Some((Some(Esc), i + 1)) }
+  // Esc and then a key: the key with Alt.
+  let (k, next) = plain_key(s, i + 1)
+  let alt = match k {
+    Some(Char(t)) => Some(Alt(t))
+    other => other
+  }
+  Some((alt, next))
+}
+
+// The key of a byte that does not begin an escape, and of a whole UTF-8
+// character.
+fn plain_key(s: String, i: Int) -> (Option[Key], Int) {
+  let b = s.byte_at(i)
+  if b == 13 || b == 10 { return (Some(Enter), i + 1) }
+  if b == 9 { return (Some(Tab), i + 1) }
+  if b == 127 || b == 8 { return (Some(Backspace), i + 1) }
+  if b == 0 { return (Some(Ctrl(" ")), i + 1) }
+  if b < 27 { return (Some(Ctrl(letter(b + 96))), i + 1) }
+  if b < 32 { return (None, i + 1) }
+  let len = if b < 128 { 1 } else if b >= 240 { 4 } else if b >= 224 { 3 } else if b >= 192 { 2 } else { 1 }
+  let end = min(s.len(), i + len)
+  (Some(Char(s.substring(i, end))), end)
+}
+
+// The key of `CSI params final`.
+fn csi(params: String, last: Int) -> Option[Key] {
+  let first = match params.split(";").at(0).to_int() {
+    Some(v) => v
+    None => 1
+  }
+  match last {
+    65 => Some(Up)
+    66 => Some(Down)
+    67 => Some(Right)
+    68 => Some(Left)
+    72 => Some(Home)
+    70 => Some(End)
+    90 => Some(BackTab)
+    80 => Some(F(1))
+    81 => Some(F(2))
+    83 => Some(F(4))
+    // The kitty keyboard protocol's `CSI code ; mods u`.
+    117 => code_key(first, modifiers(params))
+    126 => match first {
+      1 => Some(Home)
+      2 => Some(Insert)
+      3 => Some(Delete)
+      4 => Some(End)
+      5 => Some(PageUp)
+      6 => Some(PageDown)
+      7 => Some(Home)
+      8 => Some(End)
+      11 => Some(F(1))
+      12 => Some(F(2))
+      13 => Some(F(3))
+      14 => Some(F(4))
+      15 => Some(F(5))
+      17 => Some(F(6))
+      18 => Some(F(7))
+      19 => Some(F(8))
+      20 => Some(F(9))
+      21 => Some(F(10))
+      23 => Some(F(11))
+      24 => Some(F(12))
+      _ => None
+    }
+    _ => None
+  }
+}
+
+// The modifiers of `code ; mods`, less 1 as the protocol counts them: 1
+// Shift, 2 Alt, 4 Ctrl.
+fn modifiers(params: String) -> Int {
+  let parts = params.split(";")
+  if parts.len() < 2 { return 0 }
+  match parts.at(1).split(":").at(0).to_int() {
+    Some(m) => max(0, m - 1)
+    None => 0
+  }
+}
+
+// The key of the kitty protocol's code point `code`.
+fn code_key(code: Int, mods: Int) -> Option[Key] {
+  let k = match code {
+    13 => Enter
+    9 => Tab
+    27 => Esc
+    127 => Backspace
+    _ => match code.to_char() {
+      Some(c) => Char(c.to_string())
+      None => return None
+    }
+  }
+  match k {
+    Char(t) => if mods.bit_and(4) != 0 {
+      Some(Ctrl(t))
+    } else if mods.bit_and(2) != 0 {
+      Some(Alt(t))
+    } else {
+      Some(Char(t))
+    }
+    other => Some(other)
+  }
+}
+
+/// What happened at the terminal.
+pub enum Event derives Eq {
+  // A key pressed, or text pasted.
+  Key(Key)
+  // The terminal's new size: its columns and rows.
+  Resize(Int, Int)
+}
+
+/// What `update` says: go on with this state, or stop.
+pub enum Step[S] {
+  Keep(S)
+  Quit
+}
+
+/// Go on, with `s`.
+pub fn keep[S](s: S) -> Step[S] = Keep(s)
+
+/// Stop: `run` puts the terminal back and returns the last state.
+pub fn quit[S]() -> Step[S] = Quit
+
+/// A program that takes the whole terminal: its state, what an event at
+/// the terminal is to it, how a message changes the state, and the screen
+/// of a state.
+pub opaque struct App[S, M] {
+  state: S
+  on_event: fn(Event) -> M
+  update: fn(S, M) -> Step[S]
+  view: fn(S, Screen) -> Screen
+  sources: Array[fn() -> Result[M, String] with Spawn]
+  colors: Depth
+}
+
+/// A program of `state`, which `update` changes with each message, and
+/// `view` draws: `on_event` makes a message of a key or a new size.
+pub fn app[S, M](state: S, on_event: fn(Event) -> M, update: fn(S, M) -> Step[S], view: fn(S, Screen) -> Screen) -> App[S, M] =
+  App { state: state, on_event: on_event, update: update, view: view, sources: Array.new(), colors: Palette }
+
+impl[S, M] App[S, M] {
+  /// The program, also taking what comes on `ch` as messages: data a task
+  /// receives, for one, as the terminal waits for keys.
+  pub fn from[A](self, ch: Chan[A], f: fn(A) -> M) -> App[S, M] {
+    let next = fn() -> Result[M, String] with Spawn {
+      let a = ch.recv()?
+      Ok(f(a))
+    }
+    App { state: self.state, on_event: self.on_event, update: self.update, view: self.view, sources: self.sources.push(next), colors: self.colors }
+  }
+
+  /// The program, drawing colors as deep as `d`: 256 (`Palette`) unless
+  /// given. `TrueColor` where the terminal shows 24-bit color (its
+  /// `COLORTERM` is `truecolor`), `Basic16` where it shows only 16.
+  pub fn depth(self, d: Depth) -> App[S, M] =
+    App { state: self.state, on_event: self.on_event, update: self.update, view: self.view, sources: self.sources, colors: d }
+
+  /// Runs the program in the terminal until `update` says `quit()`: the
+  /// keys raw, on a screen of its own, which it leaves as it was when it
+  /// ends, however it ends. The last state, or why it could not run: not
+  /// in a terminal, under `ayu test` for one.
+  pub fn run(self) -> Result[S, String] with Stdio, Spawn {
+    let size = term_size()
+    if size < 0 || term_raw(1) < 0 {
+      return Err("term: standard input is not a terminal")
+    }
+    let _ = term_write(entering())
+    let inbox: Chan[M] = chan(64)
+    let reader = spawn read_events(inbox, self.on_event, size)
+    var tasks = [reader]
+    for s in self.sources {
+      tasks = tasks.push(spawn forward(inbox, s))
+    }
+    let view = self.view
+    let update = self.update
+    var state = self.state
+    var shown: Option[Screen] = None
+    let depth = self.colors
+    var going = true
+    while going {
+      let size = term_size()
+      let now = view(state, screen(size / 65536, size % 65536))
+      let _ = term_write(changes(shown, now, depth))
+      shown = Some(now)
+      match inbox.recv() {
+        Ok(m) => match update(state, m) {
+          Keep(s) => state = s
+          Quit => going = false
+        }
+        Err(_) => going = false
+      }
+    }
+    // The tasks stop at their next wait, the reader within one read, and the
+    // terminal is put back only then, so no key is read after it.
+    for t in tasks { t.cancel() }
+    for t in tasks { let _ = t.join() }
+    let _ = term_write(leaving())
+    let _ = term_raw(0)
+    Ok(state)
+  }
+}
+
+// The main screen kept, the cursor hidden, pasted text marked, and the
+// keys as the kitty keyboard protocol's first level sends them; and back.
+fn entering() -> String = "\u{1b}[?1049h\u{1b}[?25l\u{1b}[?2004h\u{1b}[>1u\u{1b}[H\u{1b}[2J"
+fn leaving() -> String = "\u{1b}[0m\u{1b}[<u\u{1b}[?2004l\u{1b}[?25h\u{1b}[?1049l"
+
+// Reads keys and the terminal's size into `inbox`, until it is closed.
+fn read_events[M](inbox: Chan[M], on_event: fn(Event) -> M, size: Int) -> Result[(), String] with Stdio, Spawn {
+  var ks = keys()
+  var last = size
+  // A read is not a wait that cancelling ends: the loop asks each time.
+  while !cancelled() {
+    // An Esc alone waits 25 ms for what may follow it.
+    let n = term_read(if ks.holding() { 25 } else { 100 })
+    if n < 0 { return Ok(()) }
+    let (got, rest) = if n == 0 { ks.flush() } else { ks.read(text_of(term_take(n))) }
+    ks = rest
+    for k in got { inbox.send(on_event(Key(k)))? }
+    let now = term_size()
+    if now != last && now > 0 {
+      last = now
+      inbox.send(on_event(Resize(now / 65536, now % 65536)))?
+    }
+  }
+  Ok(())
+}
+
+// Passes what `next` gives into `inbox`, until either ends.
+fn forward[M](inbox: Chan[M], next: fn() -> Result[M, String] with Spawn) -> Result[(), String] with Spawn {
+  while true {
+    let m = next()?
+    inbox.send(m)?
+  }
+  Ok(())
+}
+
+// The text of bytes read: what is not UTF-8, as a key cut between two
+// reads could be, is left out.
+fn text_of(b: Bytes) -> String = match b.decode_utf8() {
+  Some(t) => t
+  None => ""
+}
+
+// The character with code point `code`, as text.
+fn letter(code: Int) -> String = match code.to_char() {
+  Some(c) => c.to_string()
+  None => ""
+}

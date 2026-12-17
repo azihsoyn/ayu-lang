@@ -90,6 +90,7 @@ mod shutdown;
 mod signal;
 mod stdio;
 mod sys;
+mod term;
 #[cfg(feature = "runner")]
 mod testing;
 mod threads;
@@ -1002,6 +1003,7 @@ impl Runner {
         let mut linker = Linker::<Host>::new(&engine);
         // The imports every module may use.
         stdio::link(&mut linker)?;
+        term::link(&mut linker)?;
         process::link(&mut linker)?;
         signal::link(&mut linker)?;
         net::link(&mut linker)?;

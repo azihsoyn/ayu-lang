@@ -215,6 +215,7 @@ impl Embedder for Ayu {
         type G = greent_wasmtime::Host;
         let linked = (|| -> Result<()> {
             super::stdio::link::<G>(linker)?;
+            super::term::link::<G>(linker)?;
             super::process::link::<G>(linker)?;
             super::signal::link::<G>(linker)?;
             super::net::link::<G>(linker)?;

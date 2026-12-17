@@ -129,7 +129,7 @@ struct Loader {
 }
 
 // The standard packages, in `src/std/<name>/<name>.ayu` (read from the repository root).
-fn standard() -> List[String] = ["std/args", "std/auth", "std/base64", "std/config", "std/csv", "std/db", "std/der", "std/gzip", "std/hash", "std/html", "std/http", "std/ip", "std/json", "std/process", "std/regex", "std/rsa", "std/signal", "std/sjis", "std/tar", "std/toml", "std/url", "std/uuid", "std/xml", "std/yaml", "std/zip"].to_list()
+fn standard() -> List[String] = ["std/args", "std/auth", "std/base64", "std/config", "std/csv", "std/db", "std/der", "std/gzip", "std/hash", "std/html", "std/http", "std/ip", "std/json", "std/process", "std/regex", "std/rsa", "std/signal", "std/sjis", "std/tar", "std/term", "std/toml", "std/url", "std/uuid", "std/xml", "std/yaml", "std/zip"].to_list()
 
 // Loads the program at `path`: a `.ayu` file, or a directory whose `.ayu`
 // files form the main package.
@@ -163,7 +163,7 @@ fn package(l: Loader, path: String, sources: List[(String, String)]) -> Result[L
     }
   }
   let own = if path == "" {
-    add_app_dispatch(items.to_list())
+    add_main_status(add_app_dispatch(items.to_list()))
   } else {
     // Tests run only for the package being tested.
     items.to_list().filter(fn(it: parser.Item) -> Bool {
@@ -375,6 +375,54 @@ fn add_app_dispatch(items: List[parser.Item]) -> List[parser.Item] {
     span: f.span,
   }
   items.append(parser.FnItem(dispatch))
+}
+
+// For a `main` that returns `Result[(), String]`, the function a run calls
+// in its place (SPEC §6.1, "Exit status"): the error on standard error, and
+// the status 1. As `add_main_status` in src/package.rs.
+fn add_main_status(items: List[parser.Item]) -> List[parser.Item] {
+  var effects: Option[List[parser.Name]] = None
+  for it in items {
+    match it {
+      parser.FnItem(f) => if effects.is_none() && f.name == "main" && no_params(f.params) && f.test_name.is_none() && returns_status(f.ret) {
+        effects = Some(f.effects)
+      },
+      _ => {},
+    }
+  }
+  let names = match effects {
+    Some(es) => es,
+    None => return items,
+  }
+  var caps = "Stdio"
+  for e in names {
+    if e.text != "Stdio" {
+      caps = caps + ", " + e.text
+    }
+  }
+  let src = "pub fn ayu_main_status() -> Int with " + caps + " = match main() {\n  Ok(_) => 0\n  Err(e) => {\n    eprint(e)\n    1\n  }\n}\n"
+  match parser.parse(src) {
+    Ok(p) => match p.items {
+      Cons(f, _) => items.append(f),
+      Nil => items,
+    },
+    Err(_) => items,
+  }
+}
+
+// Whether a function takes nothing.
+fn no_params(ps: List[parser.Param]) -> Bool = match ps {
+  Nil => true,
+  _ => false,
+}
+
+// Whether `t` is `Result[(), String]`.
+fn returns_status(t: Option[parser.TypeExpr]) -> Bool = match t {
+  Some(parser.TNamed(n, args, _)) => n == "Result" && match args {
+    Cons(parser.TUnit(_), Cons(parser.TNamed(s, Nil, _), Nil)) => s == "String",
+    _ => false,
+  },
+  _ => false,
 }
 
 test "paths split and join as Rust's Path does" {

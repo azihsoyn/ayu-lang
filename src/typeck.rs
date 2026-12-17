@@ -218,6 +218,25 @@ pub enum Builtin {
     /// `stdio_is_terminal(fd)`: whether standard input (0), output (1) or error
     /// (2) is a terminal. The prelude's: `stdout_is_terminal()`, ...
     IsTerminal,
+    /// `term_raw(on)`: standard input in raw mode (1: no echo, no line
+    /// buffering) or as it was (0); 0, or `-1` without a terminal. The host
+    /// puts it back as it was when the program ends, however it ends.
+    /// std/term's.
+    TermRaw,
+    /// `term_read(timeout_ms)`: waits up to `timeout_ms` for standard
+    /// input, and reads what there is of it (up to 4 KB), left for
+    /// `term_take`: how many bytes, 0 if none came in time, `-1` at its end
+    /// or without a terminal. std/term's.
+    TermRead,
+    /// `term_take(n)`: the `Bytes` `term_read` left. std/term's.
+    TermTake,
+    /// `term_size()`: the terminal's columns * 65536 + rows, or `-1`
+    /// without one. std/term's.
+    TermSize,
+    /// `term_write(text)`: writes `text` to standard output as it is, with
+    /// no line break, and flushes; 0, or `-1` on an error or without a
+    /// terminal. std/term's.
+    TermWrite,
     /// `unique_now_ns()`: the time, after every reading it gave before in
     /// the process (SPEC §6.1). The prelude's: `Time.now_unique()`.
     ClockUnique,
@@ -394,7 +413,7 @@ pub const ERROR_CAP: u32 = 512;
 pub const READ_CAP: u32 = 4096;
 
 impl Builtin {
-    pub const ALL: [Builtin; 100] = [
+    pub const ALL: [Builtin; 105] = [
         Builtin::Print,
         Builtin::PrintStr,
         Builtin::Eprint,
@@ -407,6 +426,11 @@ impl Builtin {
         Builtin::SignalClose,
         Builtin::SignalCancelOnStop,
         Builtin::IsTerminal,
+        Builtin::TermRaw,
+        Builtin::TermRead,
+        Builtin::TermTake,
+        Builtin::TermSize,
+        Builtin::TermWrite,
         Builtin::Listen,
         Builtin::ListenOn,
         Builtin::ReadBytes,
@@ -512,6 +536,11 @@ impl Builtin {
             Builtin::ProcessTake => "take",
             Builtin::StdinTake => "take",
             Builtin::IsTerminal => "is_terminal",
+            Builtin::TermRaw => "term_raw",
+            Builtin::TermRead => "term_read",
+            Builtin::TermTake => "term_take",
+            Builtin::TermSize => "term_size",
+            Builtin::TermWrite => "term_write",
             Builtin::Listen => "listen",
             Builtin::Accept => "accept",
             Builtin::TlsAccept => "tls_accept",
@@ -648,7 +677,7 @@ impl Builtin {
     pub fn parks(self) -> bool {
         matches!(
             self,
-            Builtin::Accept | Builtin::TlsAccept | Builtin::ClockSleep
+            Builtin::Accept | Builtin::TlsAccept | Builtin::ClockSleep | Builtin::TermRead
         )
     }
 
@@ -659,6 +688,7 @@ impl Builtin {
             Builtin::HttpTake
                 | Builtin::FsTakeBytes
                 | Builtin::ProcessTake
+                | Builtin::TermTake
                 | Builtin::CryptoTake
                 | Builtin::DomTake
         )
@@ -685,6 +715,7 @@ impl Builtin {
                 | Builtin::EcdsaVerify
                 | Builtin::RsaSign
                 | Builtin::Crc32Update
+                | Builtin::TermWrite
                 | Builtin::WriteBytes
                 | Builtin::ListenOn
                 | Builtin::HttpSend
@@ -752,6 +783,7 @@ impl Builtin {
             | Builtin::DbTake
             | Builtin::StdinTake
             | Builtin::ProcessTake
+            | Builtin::TermTake
             | Builtin::HttpTake
             | Builtin::FsTakeBytes
             | Builtin::CryptoTake
@@ -827,6 +859,11 @@ impl Builtin {
             Builtin::SignalCancelOnStop => "signal_cancel_on_stop",
             Builtin::ProcessTake => "process_take",
             Builtin::IsTerminal => "stdio_is_terminal",
+            Builtin::TermRaw => "term_raw",
+            Builtin::TermRead => "term_read",
+            Builtin::TermTake => "term_take",
+            Builtin::TermSize => "term_size",
+            Builtin::TermWrite => "term_write",
             b => b.name(),
         }
     }
@@ -836,6 +873,9 @@ impl Builtin {
             Builtin::Print => vec![Types::INT],
             Builtin::PrintStr | Builtin::Eprint => vec![Types::STRING],
             Builtin::StdinRead | Builtin::StdinTake | Builtin::IsTerminal => vec![Types::INT],
+            Builtin::TermRaw | Builtin::TermRead | Builtin::TermTake => vec![Types::INT],
+            Builtin::TermSize => Vec::new(),
+            Builtin::TermWrite => vec![Types::STRING],
             Builtin::ProcessRun => vec![Types::BYTES],
             Builtin::ProcessTake => vec![Types::INT],
             Builtin::SignalListen
@@ -979,7 +1019,10 @@ impl Builtin {
             | Builtin::SignalNext
             | Builtin::SignalClose
             | Builtin::SignalCancelOnStop => Types::INT,
-            Builtin::ProcessTake => Types::BYTES,
+            Builtin::ProcessTake | Builtin::TermTake => Types::BYTES,
+            Builtin::TermRaw | Builtin::TermRead | Builtin::TermSize | Builtin::TermWrite => {
+                Types::INT
+            }
             Builtin::IsTerminal => Types::BOOL,
             Builtin::DbOpen
             | Builtin::DbQuery
@@ -1041,7 +1084,12 @@ impl Builtin {
             | Builtin::Eprint
             | Builtin::StdinRead
             | Builtin::StdinTake
-            | Builtin::IsTerminal => Effect::Stdio,
+            | Builtin::IsTerminal
+            | Builtin::TermRaw
+            | Builtin::TermRead
+            | Builtin::TermTake
+            | Builtin::TermSize
+            | Builtin::TermWrite => Effect::Stdio,
             Builtin::ProcessRun | Builtin::ProcessTake => Effect::Process,
             Builtin::SignalListen
             | Builtin::SignalNext
@@ -9000,6 +9048,24 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                             "'rsa_sign' is the prelude's; call rsa_sign_sha256(key, message), which takes the key as a Secret[Bytes]",
                         );
                     }
+                    if matches!(
+                        b,
+                        Builtin::TermRaw
+                            | Builtin::TermRead
+                            | Builtin::TermTake
+                            | Builtin::TermSize
+                            | Builtin::TermWrite
+                    ) && !self.decl.prelude
+                        && !self.decl.package.starts_with("std/")
+                    {
+                        return self.err(
+                            span,
+                            format!(
+                                "'{}' is the standard packages'; use std/term",
+                                b.source_name()
+                            ),
+                        );
+                    }
                     if b == Builtin::Crc32Update
                         && !self.decl.prelude
                         && !self.decl.package.starts_with("std/")
@@ -11254,6 +11320,31 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     }
                     _ => format!("{}(..)", variant.name),
                 }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod builtin_tests {
+    use super::{Builtin, Types};
+
+    /// A builtin imported as `take(buffer, length)` is called through the
+    /// path that makes the buffer first: `takes` for a string, `takes_bytes`
+    /// for `Bytes`. `term_take` was missing from it, and a module calling it
+    /// did not validate.
+    #[test]
+    fn every_take_import_goes_through_the_take_path() {
+        for b in Builtin::ALL {
+            let (params, ret) = b.import_sig();
+            if params == [Types::BOOL, Types::BOOL] && ret == Types::UNIT {
+                assert!(b.takes() || b.takes_bytes(), "{}", b.source_name());
+                let made = if b.takes() {
+                    Types::STRING
+                } else {
+                    Types::BYTES
+                };
+                assert_eq!(b.ret(), made, "{}", b.source_name());
             }
         }
     }

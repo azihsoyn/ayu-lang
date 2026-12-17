@@ -460,6 +460,7 @@ const STD: &[StdPackage] = &[
     std_package!("signal"),
     std_package!("sjis"),
     std_package!("tar"),
+    std_package!("term"),
     std_package!("toml"),
     std_package!("url"),
     std_package!("uuid"),

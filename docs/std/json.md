@@ -260,9 +260,9 @@ error of a strict type named `of`: what `@json(strict)` reads first.
 `message`, and shows as `todos[0].tags[1]: expected a String, found an Int`: the
 kind of what was found, not the value. A value that is read is someone's data, and
 an error is logged, sent to a client and kept; a field that nobody marked `PII` may
-hold a name. The value is kept apart, in `found` (as JSON, and the start of a long
-text; nothing for an array, an object, or a field of a `Secret` or a `PII`), and
-`e.detailed()` writes the error with it, `...: expected a String, found an Int: 2`,
+hold a name. The value is kept apart, in `found` (a `Value`, with the start of a
+long text; nothing for an array, an object, or a field of a `Secret` or a `PII`),
+and `e.detailed()` writes the error with it as JSON, `...: expected a String, found an Int: 2`,
 where the program asks: at a developer's terminal, not in a log that is kept.
 `std/http`'s answers, `std/config` and `std/db` never say it. `json.Error` has
 `Detailed`, so a debug run (`ayu run`, `ayu test`; §12.12) writes the value for a
@@ -396,9 +396,12 @@ A JSON value. An object keeps its fields in the order they were written.
 pub struct Error derives Eq {
   path: String
   message: String
-  // The value that did not fit, as JSON, where it is one value and not a
-  // field of a `Secret` or a `PII`. It is not in what the error shows.
-  found: Option[String]
+  // The value that did not fit, where it is one value and not a field of a
+  // `Secret` or a `PII`: not an array or an object, and a String cut to 40
+  // characters. It is not in what the error shows. It is kept as a value and
+  // written only by `detailed`, so a program that never asks for that has no
+  // writer of JSON for it.
+  found: Option[Value]
 }
 ```
 

@@ -409,7 +409,7 @@ test "an error does not say what was found, unless it is asked to" {
   assert(!"${e}".contains("Ayu"))
   assert(!"${read}".contains("Ayu"))
   // It is kept apart, and written where the program asks.
-  assert_eq(e.found, Some("\"Ayu Kawa\""))
+  assert_eq(e.found, Some(json.String("Ayu Kawa")))
   assert_eq(e.detailed(), "id: expected an Int, found a String: \"Ayu Kawa\"")
   // A long text is its start, and a list or an object is not kept.
   let long: Result[Int, json.Error] = json.read("\"${["0123456789", "0123456789", "0123456789", "0123456789", "0123456789"].join("")}\"")

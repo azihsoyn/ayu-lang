@@ -647,14 +647,20 @@ fn mem(offset: u32, align: u32) -> MemArg {
 
 pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
     let ranges = std::env::var_os("AYU_NO_RANGE").is_none_or(|v| v != "1");
-    emit(program, options, ranges)
+    match crate::dead_arms::removed(program) {
+        Some(pruned) => emit(&pruned, options, ranges),
+        None => emit(program, options, ranges),
+    }
 }
 
 /// Like [`generate`], with every overflow and division check the range
 /// analysis would leave out (as `AYU_NO_RANGE=1` does): for the tests that
 /// compare the two.
 pub fn generate_without_ranges(program: &TProgram, options: Options) -> Vec<u8> {
-    emit(program, options, false)
+    match crate::dead_arms::removed(program) {
+        Some(pruned) => emit(&pruned, options, false),
+        None => emit(program, options, false),
+    }
 }
 
 fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
@@ -8505,6 +8511,9 @@ impl Ctx<'_> {
             }
             TExprKind::Match { .. } => self.match_expr(s, e, None, false),
             TExprKind::Hole(site) => self.fail(s, *site),
+            TExprKind::Unreachable => {
+                s.unreachable();
+            }
             TExprKind::Spawn { callee, args, tmp } => {
                 let tmp = self.local(*tmp);
                 let Callee::Func(fi) = callee else {
@@ -11124,6 +11133,7 @@ fn uses_builtin(e: &TExpr, b: Builtin) -> bool {
         | TExprKind::LogLevel
         | TExprKind::TzData
         | TExprKind::CaseValue
+        | TExprKind::Unreachable
         | TExprKind::Hole(_) => false,
         TExprKind::SetLocal(_, x)
         | TExprKind::Unary(_, x)

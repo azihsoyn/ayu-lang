@@ -513,6 +513,7 @@ fn children(e: &TExpr) -> Vec<&TExpr> {
         | K::Break
         | K::Continue
         | K::Hole(_)
+        | K::Unreachable
         | K::CaseValue
         | K::Cancelled(_)
         | K::DebugOutput

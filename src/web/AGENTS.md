@@ -83,6 +83,14 @@ quarter of the module each).
   nothing (lines between `// ayu:full {` and `// ayu:full }`, `web::lean`). It still ships
   parts a page does not import (the program runner, test and trace hooks).
 - `wasm-opt -Oz` takes the pages module from 47 to 43 KB; it is not part of the build.
+- An arm of a `match` on a standard package's variant that the program never builds is
+  left out with what only it called (`src/dead_arms.rs`): a page that does not listen to
+  its address has no `std/url` parser. 2026-12-17, gzip: the pages module 49.2 KB to
+  45.7, a counter 7.5 to 7.3.
+- Where the bytes went then (pages module, 196 KB of code before gzip): the derived view
+  and update 30 KB, drop functions 20 KB (109 of them), std/json 44 KB (`Order.read_json`
+  alone 9 KB, its fast path for fields in order), std/html 42 KB. Functions that are the
+  same byte for byte are 1.4% of it, and gzip finds most of that already.
 
 ## Lessons from changes that were made
 

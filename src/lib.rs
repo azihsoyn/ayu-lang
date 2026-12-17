@@ -26,6 +26,7 @@ pub mod counterfactual;
 pub mod db;
 #[cfg(feature = "runner")]
 pub mod dbcheck;
+pub mod dead_arms;
 pub mod derive;
 pub mod derived;
 #[cfg(feature = "run")]

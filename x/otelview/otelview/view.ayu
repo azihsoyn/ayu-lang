@@ -8,7 +8,7 @@ pub enum Focus derives Eq, Show {
   OnRows
 }
 
-pub struct View derives Eq {
+pub struct View derives Eq, With {
   store: Store
   // The run chosen, counted from the newest.
   run: Int
@@ -47,11 +47,11 @@ fn received(v: View, got: Got) -> View {
   // The run chosen stays the one chosen, unless it is the newest: then the
   // newest is followed.
   let run = if v.run > 0 { v.run + st.runs.len() - before } else { 0 }
-  View { store: st, run: run, row: v.row, focus: v.focus, open: v.open, failed_only: v.failed_only, find: v.find, finding: v.finding, port: v.port, note: "" }
+  v.with_store(st).with_run(run).with_note("")
 }
 
 fn noted(v: View, why: String) -> View =
-  View { store: v.store, run: v.run, row: v.row, focus: v.focus, open: v.open, failed_only: v.failed_only, find: v.find, finding: v.finding, port: v.port, note: why }
+  v.with_note(why)
 
 fn pressed(v: View, k: term.Key) -> term.Step[View] = match k {
   term.Char("q") => term.quit()
@@ -62,8 +62,8 @@ fn pressed(v: View, k: term.Key) -> term.Step[View] = match k {
   term.BackTab => term.keep(focused(v, if v.focus == OnRuns { OnRows } else { OnRuns }))
   term.Enter => term.keep(entered(v))
   term.Esc => term.keep(if v.open != None { opened(v, None) } else { focused(v, OnRuns) })
-  term.Char("f") => term.keep(View { store: v.store, run: v.run, row: 0, focus: v.focus, open: None, failed_only: !v.failed_only, find: v.find, finding: false, port: v.port, note: v.note })
-  term.Char("/") => term.keep(View { store: v.store, run: v.run, row: 0, focus: OnRows, open: None, failed_only: v.failed_only, find: "", finding: true, port: v.port, note: v.note })
+  term.Char("f") => term.keep(v.with_row(0).with_open(None).with_failed_only(!v.failed_only).with_finding(false))
+  term.Char("/") => term.keep(v.with_row(0).with_focus(OnRows).with_open(None).with_find("").with_finding(true))
   _ => term.keep(v)
 }
 
@@ -81,7 +81,7 @@ fn typed(v: View, k: term.Key) -> View {
     term.Esc => false
     _ => true
   }
-  View { store: v.store, run: v.run, row: 0, focus: v.focus, open: None, failed_only: v.failed_only, find: find, finding: finding, port: v.port, note: v.note }
+  v.with_row(0).with_open(None).with_find(find).with_finding(finding)
 }
 
 fn drop_last(s: String) -> String {
@@ -101,10 +101,10 @@ fn moved(v: View, by: Int) -> View {
   }
   if v.focus == OnRuns {
     let run = clamp(v.run + by, v.store.runs.len())
-    View { store: v.store, run: run, row: 0, focus: v.focus, open: None, failed_only: v.failed_only, find: v.find, finding: false, port: v.port, note: v.note }
+    v.with_run(run).with_row(0).with_open(None).with_finding(false)
   } else {
     let row = clamp(v.row + by, count(v))
-    View { store: v.store, run: v.run, row: row, focus: v.focus, open: None, failed_only: v.failed_only, find: v.find, finding: false, port: v.port, note: v.note }
+    v.with_row(row).with_open(None).with_finding(false)
   }
 }
 
@@ -112,10 +112,10 @@ fn moved(v: View, by: Int) -> View {
 fn clamp(i: Int, n: Int) -> Int = if i >= n { n - 1 } else { if i < 0 { 0 } else { i } }
 
 fn focused(v: View, f: Focus) -> View =
-  View { store: v.store, run: v.run, row: v.row, focus: f, open: None, failed_only: v.failed_only, find: v.find, finding: false, port: v.port, note: v.note }
+  v.with_focus(f).with_open(None).with_finding(false)
 
 fn opened(v: View, open: Option[String]) -> View =
-  View { store: v.store, run: v.run, row: v.row, focus: v.focus, open: open, failed_only: v.failed_only, find: v.find, finding: false, port: v.port, note: v.note }
+  v.with_open(open).with_finding(false)
 
 fn entered(v: View) -> View {
   if v.focus == OnRuns {

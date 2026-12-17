@@ -5890,6 +5890,18 @@ impl<'g, 'a> FnChecker<'g, 'a> {
     /// `inner?`, as `{ let t = inner; match t { Ok(v) => v, Err(e) => return Err(e) } }`
     /// (or with `Some` / `None`). The match is checked like one in the source.
     fn try_expr(&mut self, inner: &Expr, span: Span) -> Result<TExpr, CompileError> {
+        self.try_then(inner, span, None)
+    }
+
+    /// `inner?`, and with `then`, an arm whose pattern takes apart what
+    /// `?` gives: `match inner { Ok(pattern) => body, Err(?e) => return
+    /// Err(?e) }`, the `?` and the `match` in one.
+    fn try_then(
+        &mut self,
+        inner: &Expr,
+        span: Span,
+        then: Option<&Arm>,
+    ) -> Result<TExpr, CompileError> {
         let value = self.expr(inner)?;
         let ty = self.known(value.ty, span)?;
         let ret = self.shallow(self.cur.ret);
@@ -5936,12 +5948,13 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         let ex = |kind| Expr { kind, span };
         let pat = |kind| Pattern { kind, span };
         let var = |n: &str| ex(ExprKind::Var(n.to_string()));
+        let (got, body) = match then {
+            Some(arm) => (arm.pat.clone(), arm.body.clone()),
+            None => (pat(PatternKind::Bind("?v".into())), var("?v")),
+        };
         let (ok, bad) = if adt == RESULT {
             (
-                pat(PatternKind::Ctor(
-                    "Ok".into(),
-                    vec![pat(PatternKind::Bind("?v".into()))],
-                )),
+                pat(PatternKind::Ctor("Ok".into(), vec![got])),
                 (
                     pat(PatternKind::Ctor(
                         "Err".into(),
@@ -5952,10 +5965,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             )
         } else {
             (
-                pat(PatternKind::Ctor(
-                    "Some".into(),
-                    vec![pat(PatternKind::Bind("?v".into()))],
-                )),
+                pat(PatternKind::Ctor("Some".into(), vec![got])),
                 (
                     pat(PatternKind::Ctor("None".into(), Vec::new())),
                     ex(ExprKind::Ctor("None".into(), Vec::new())),
@@ -5966,7 +5976,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             Arm {
                 pat: ok,
                 guard: None,
-                body: var("?v"),
+                body,
                 span,
             },
             Arm {
@@ -9601,6 +9611,21 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     }
                 };
                 (TExprKind::Return(value), Types::NEVER)
+            }
+            // `let S { a, b } = f(x)?`, which is `match f(x)? { S { a, b }
+            // => ... }`: the struct pattern goes into `?`'s own `Ok` arm, so
+            // that a struct returned as its fields is never made (see
+            // `codegen::unboxed_layout`).
+            ExprKind::Match(scrut, arms)
+                if let ExprKind::Try(inner) = &scrut.kind
+                    && let [arm] = &arms[..]
+                    && arm.guard.is_none()
+                    && matches!(&arm.pat.kind, PatternKind::Struct(_, fields)
+                    if fields.iter().all(|(_, p, _)| {
+                        matches!(p.kind, PatternKind::Bind(_) | PatternKind::Wild)
+                    })) =>
+            {
+                return self.try_then(inner, scrut.span, Some(arm));
             }
             ExprKind::Match(scrut, arms) => return self.match_expr(scrut, arms, span),
         };

@@ -1297,10 +1297,12 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         // Three scratch i64s after it, for the operands and the result of
         // Int arithmetic that is checked.
         locals.push((3, ValType::I64));
-        // A value without its cell: its tag and a cell, and two fields.
+        // A value without its cell: its tag and a cell, and two fields
+        // (`UB_SLOTS`), then the address of a struct returned as its fields.
         let ub = wasm_params as u32 + locals.iter().map(|(n, _)| n).sum::<u32>();
         locals.push((2, ValType::I32));
-        locals.push((2, ValType::I64));
+        locals.push((UB_SLOTS as u32, ValType::I64));
+        locals.push((1, ValType::I32));
         // The arguments of each call that is expanded in place.
         let next = wasm_params as u32 + locals.iter().map(|(n, _)| n).sum::<u32>();
         let mut inline_slots = HashMap::new();
@@ -9924,9 +9926,12 @@ impl Ctx<'_> {
     fn unboxed_callee(&self, e: &TExpr) -> bool {
         match &e.kind {
             TExprKind::Call(Callee::Func(g), _) => self.unboxed[*g],
+            // (A struct in it stays one: a channel's value is not taken
+            // apart.)
             TExprKind::Send { .. } | TExprKind::Recv { .. } => {
                 self.chan_ub
-                    && unboxed_variants(self.types, self.adts, self.provenance, e.ty).is_some()
+                    && unboxed_layout(self.types, self.adts, self.provenance, e.ty)
+                        .is_some_and(|l| l.iter().flatten().all(|f| matches!(f, UbField::One(_))))
             }
             _ => false,
         }
@@ -10000,9 +10005,78 @@ impl Ctx<'_> {
             .expect("a type that is returned without its cell")
     }
 
+    /// [`Self::variants`], with which slots are a struct's fields.
+    fn layout(&self, ty: Ty) -> Vec<Vec<UbField>> {
+        unboxed_layout(self.types, self.adts, self.provenance, ty)
+            .expect("a type that is returned without its cell")
+    }
+
     /// The local that holds field `k` of a value without its cell.
     fn field_local(&self, k: usize) -> u32 {
         self.ub + 2 + k as u32
+    }
+
+    /// The local that holds the address of a struct returned as its fields
+    /// while it is made or taken apart.
+    fn inner_local(&self) -> u32 {
+        self.ub + 2 + UB_SLOTS as u32
+    }
+
+    /// With the struct of type `ty` in [`Self::inner_local`], owned: its
+    /// fields `fields` in the field locals from `first`, each with a
+    /// reference of its own, and the struct let go. When nothing else holds
+    /// it, the fields' references move out and its memory is freed.
+    fn explode(&self, s: &mut InstructionSink<'_>, ty: Ty, fields: &[Ty], first: usize) {
+        let inner = self.inner_local();
+        for (k, f) in fields.iter().enumerate() {
+            s.local_get(inner);
+            self.load(s, *f, SLOT * k as u32);
+            self.widen(s, *f);
+            s.local_set(self.field_local(first + k));
+        }
+        if !fields.iter().any(|f| self.managed(*f)) {
+            s.local_get(inner);
+            self.drop_value(s, ty);
+            return;
+        }
+        let rc = self.rc.expect("reference counting");
+        s.local_get(inner).i32_const(HEADER as i32).i32_sub();
+        if rc.atomic {
+            s.i32_atomic_load(mem(HDR_RC, 2));
+        } else {
+            s.i32_load(mem(HDR_RC, 2));
+        }
+        s.i32_const(1).i32_eq();
+        s.if_(BlockType::Empty);
+        s.local_get(inner).call(rc.free_index());
+        s.else_();
+        for (k, f) in fields.iter().enumerate() {
+            if self.managed(*f) {
+                s.local_get(self.field_local(first + k));
+                self.narrow(s, *f);
+                self.dup(s, *f);
+                s.drop();
+            }
+        }
+        s.local_get(inner);
+        self.drop_value(s, ty);
+        s.end();
+    }
+
+    /// A new struct of type `fields` whose fields are the field locals from
+    /// `first`, whose references it takes: its address on the stack. (Its
+    /// fields were a struct's, so a `where` on it holds: no check is made.)
+    fn build_struct(&self, s: &mut InstructionSink<'_>, fields: &[Ty], first: usize) {
+        let inner = self.inner_local();
+        self.alloc(s, SLOT * fields.len() as u32, inner);
+        s.local_set(inner);
+        for k in 0..fields.len() {
+            // All eight bytes of the field, whatever its type.
+            s.local_get(inner)
+                .local_get(self.field_local(first + k))
+                .i64_store(mem(SLOT * k as u32, 3));
+        }
+        s.local_get(inner);
     }
 
     /// The value of type `ty` on the stack, if it has one, as the i64 it is
@@ -10045,12 +10119,12 @@ impl Ctx<'_> {
     }
 
     /// Code for the variant whose tag is in the tag local: there are two.
-    fn by_tag(
+    fn by_tag<T>(
         &self,
         s: &mut InstructionSink<'_>,
         ty: BlockType,
-        variants: &[Vec<Ty>],
-        mut code: impl FnMut(&mut InstructionSink<'_>, i32, &[Ty]),
+        variants: &[Vec<T>],
+        mut code: impl FnMut(&mut InstructionSink<'_>, i32, &[T]),
     ) {
         s.local_get(self.ub).if_(ty);
         code(s, 1, &variants[1]);
@@ -10062,8 +10136,12 @@ impl Ctx<'_> {
     /// With a tag and the fields on the stack, as a call returned them: the
     /// cell that holds them, as any other code reads the value.
     fn box_unboxed(&self, s: &mut InstructionSink<'_>, ty: Ty) {
-        let variants = self.variants(ty);
-        let slots = variants.iter().map(Vec::len).max().unwrap_or(0);
+        let layout = self.layout(ty);
+        let slots = layout
+            .iter()
+            .map(|v| v.iter().map(|f| f.slots().len()).sum::<usize>())
+            .max()
+            .unwrap_or(0);
         for k in (0..slots).rev() {
             s.local_set(self.field_local(k));
         }
@@ -10072,20 +10150,37 @@ impl Ctx<'_> {
         self.by_tag(
             s,
             BlockType::Result(ValType::I32),
-            &variants,
+            &layout,
             |s, tag, fields| {
                 if fields.is_empty() {
                     s.i32_const(self.strings.nullary[&Some(tag)] as i32);
                     return;
                 }
+                // A struct returned as its fields is made again first (only
+                // the first field can be one: `unboxed_layout`).
+                if let Some(UbField::Struct(_, fs)) = fields.first() {
+                    self.build_struct(s, fs, 0);
+                    s.drop();
+                }
                 self.alloc(s, ENUM_HEADER + SLOT * fields.len() as u32, cell);
                 s.local_set(cell);
                 s.local_get(cell).i32_const(tag).i32_store(mem(0, 2));
-                for k in 0..fields.len() {
-                    // All eight bytes of the field, whatever its type.
-                    s.local_get(cell)
-                        .local_get(self.field_local(k))
-                        .i64_store(mem(ENUM_HEADER + SLOT * k as u32, 3));
+                let mut slot = 0;
+                for (k, f) in fields.iter().enumerate() {
+                    s.local_get(cell);
+                    match f {
+                        UbField::Struct(_, fs) => {
+                            s.local_get(self.inner_local())
+                                .i32_store(mem(ENUM_HEADER + SLOT * k as u32, 2));
+                            slot += fs.len();
+                        }
+                        // All eight bytes of the field, whatever its type.
+                        UbField::One(_) => {
+                            s.local_get(self.field_local(slot))
+                                .i64_store(mem(ENUM_HEADER + SLOT * k as u32, 3));
+                            slot += 1;
+                        }
+                    }
                 }
                 s.local_get(cell);
             },
@@ -10097,27 +10192,44 @@ impl Ctx<'_> {
     /// references to them if it had the only reference to the cell.
     fn unbox(&self, s: &mut InstructionSink<'_>, ty: Ty) {
         let rc = self.rc.expect("reference counting");
-        let variants = self.variants(ty);
-        let slots = variants.iter().map(Vec::len).max().unwrap_or(0);
-        let (tag, cell) = (self.ub, self.ub + 1);
+        let layout = self.layout(ty);
+        let slots = self.variants(ty).iter().map(Vec::len).max().unwrap_or(0);
+        let (tag, cell, inner) = (self.ub, self.ub + 1, self.inner_local());
         s.local_set(cell);
         s.local_get(cell).i32_load(mem(0, 2)).local_set(tag);
-        self.by_tag(s, BlockType::Empty, &variants, |s, _, fields| {
-            for k in 0..slots {
-                match fields.get(k) {
-                    Some(f) if self.vt(*f).is_some() => {
-                        s.local_get(cell);
-                        self.load(s, *f, ENUM_HEADER + SLOT * k as u32);
-                        self.widen(s, *f);
+        // What the cell holds: each field in its slot, and a struct that is
+        // returned as its fields in `inner` (its slots are filled below).
+        self.by_tag(s, BlockType::Empty, &layout, |s, _, fields| {
+            let mut slot = 0;
+            for (k, f) in fields.iter().enumerate() {
+                let at = ENUM_HEADER + SLOT * k as u32;
+                match f {
+                    UbField::One(t) => {
+                        if self.vt(*t).is_some() {
+                            s.local_get(cell);
+                            self.load(s, *t, at);
+                            self.widen(s, *t);
+                        } else {
+                            s.i64_const(0);
+                        }
+                        s.local_set(self.field_local(slot));
+                        slot += 1;
                     }
-                    _ => {
-                        s.i64_const(0);
+                    UbField::Struct(_, fs) => {
+                        s.local_get(cell).i32_load(mem(at, 2)).local_set(inner);
+                        slot += fs.len();
                     }
                 }
-                s.local_set(self.field_local(k));
+            }
+            for k in slot..slots {
+                s.i64_const(0).local_set(self.field_local(k));
             }
         });
-        if variants.iter().flatten().any(|f| self.managed(*f)) {
+        let managed = |f: &UbField| match f {
+            UbField::One(t) => self.managed(*t),
+            UbField::Struct(..) => true,
+        };
+        if layout.iter().flatten().any(managed) {
             s.local_get(cell).i32_const(HEADER as i32).i32_sub();
             if rc.atomic {
                 s.i32_atomic_load(mem(HDR_RC, 2));
@@ -10128,13 +10240,25 @@ impl Ctx<'_> {
             s.if_(BlockType::Empty);
             s.local_get(cell).call(rc.free_index());
             s.else_();
-            self.by_tag(s, BlockType::Empty, &variants, |s, _, fields| {
-                for (k, f) in fields.iter().enumerate() {
-                    if self.managed(*f) {
-                        s.local_get(self.field_local(k));
-                        self.narrow(s, *f);
-                        self.dup(s, *f);
-                        s.drop();
+            self.by_tag(s, BlockType::Empty, &layout, |s, _, fields| {
+                let mut slot = 0;
+                for f in fields {
+                    match f {
+                        UbField::One(t) => {
+                            if self.managed(*t) {
+                                s.local_get(self.field_local(slot));
+                                self.narrow(s, *t);
+                                self.dup(s, *t);
+                                s.drop();
+                            }
+                            slot += 1;
+                        }
+                        UbField::Struct(t, fs) => {
+                            s.local_get(inner);
+                            self.dup(s, *t);
+                            s.drop();
+                            slot += fs.len();
+                        }
                     }
                 }
             });
@@ -10144,6 +10268,18 @@ impl Ctx<'_> {
         } else {
             s.local_get(cell);
             self.drop_value(s, ty);
+        }
+        // The struct, now owned here, taken apart into its slots.
+        if layout
+            .iter()
+            .flatten()
+            .any(|f| matches!(f, UbField::Struct(..)))
+        {
+            self.by_tag(s, BlockType::Empty, &layout, |s, _, fields| {
+                if let Some(UbField::Struct(t, fs)) = fields.first() {
+                    self.explode(s, *t, fs, 0);
+                }
+            });
         }
         s.local_get(tag);
         for k in 0..slots {
@@ -10184,17 +10320,46 @@ impl Ctx<'_> {
                             .and_then(|arms| arms.get(*tag as usize).copied())
                             .filter(|depth| *depth != 0);
                         let slots = self.variants(self.ret).iter().map(Vec::len).max();
+                        let layout = self.layout(self.ret);
                         s.i32_const(*tag);
-                        for k in 0..slots.unwrap_or(0) {
-                            match fields.get(k) {
-                                Some(f) => {
+                        let mut slot = 0;
+                        for (f, at) in fields.iter().zip(&layout[*tag as usize]) {
+                            match (at, &f.kind) {
+                                (UbField::One(_), _) => {
                                     self.expr(s, f);
                                     self.widen(s, f.ty);
+                                    slot += 1;
                                 }
-                                None => {
-                                    s.i64_const(0);
+                                // `Some(Got { value: v, next: n })`: `v`
+                                // and `n`, and no struct is made.
+                                (
+                                    UbField::Struct(..),
+                                    TExprKind::Alloc {
+                                        tag: None,
+                                        fields: inner,
+                                        ..
+                                    },
+                                ) => {
+                                    for x in inner {
+                                        self.expr(s, x);
+                                        self.widen(s, x.ty);
+                                    }
+                                    slot += inner.len();
+                                }
+                                // Any other struct: taken apart.
+                                (UbField::Struct(t, fs), _) => {
+                                    self.expr(s, f);
+                                    s.local_set(self.inner_local());
+                                    self.explode(s, *t, fs, slot);
+                                    for k in 0..fs.len() {
+                                        s.local_get(self.field_local(slot + k));
+                                    }
+                                    slot += fs.len();
                                 }
                             }
+                        }
+                        for _ in slot..slots.unwrap_or(0) {
+                            s.i64_const(0);
                         }
                     }
                     _ if self.unboxed_callee(e) => self.unboxed_value(s, e),
@@ -10235,21 +10400,36 @@ impl Ctx<'_> {
 
     /// Whether a `match` with these arms can take a value without its cell
     /// apart: each arm is a variant with its fields bound or ignored, or `_`.
-    fn unboxed_arms(&self, arms: &[TArm]) -> bool {
+    /// A struct returned as its fields ([`unboxed_layout`]) may be taken
+    /// apart too, one level: `Ok(Parsed { value, next })`.
+    fn unboxed_arms(&self, arms: &[TArm], ty: Ty) -> bool {
+        let simple = |p: &TPat, ty: Ty| match p {
+            TPat::Wild => true,
+            TPat::Bind(l) => !self.managed(ty) || self.owners.get(*l as usize) == Some(&true),
+            _ => false,
+        };
+        let Some(layout) = unboxed_layout(self.types, self.adts, self.provenance, ty) else {
+            return false;
+        };
         arms.iter().all(|a| {
             a.guard.is_none()
                 && a.restore.is_none()
                 && match &a.pat {
                     TPat::Wild => true,
                     TPat::Ctor {
-                        tag: Some(_),
+                        tag: Some(tag),
                         fields,
-                    } => fields.iter().all(|(p, ty)| match p {
-                        TPat::Wild => true,
-                        TPat::Bind(l) => {
-                            !self.managed(*ty) || self.owners.get(*l as usize) == Some(&true)
+                    } => fields.iter().enumerate().all(|(k, (p, ty))| {
+                        match (p, layout.get(*tag as usize).and_then(|v| v.get(k))) {
+                            (
+                                TPat::Ctor {
+                                    tag: None,
+                                    fields: inner,
+                                },
+                                Some(UbField::Struct(..)),
+                            ) => inner.iter().all(|(p, ty)| simple(p, *ty)),
+                            _ => simple(p, *ty),
                         }
-                        _ => false,
                     }),
                     _ => false,
                 }
@@ -10293,7 +10473,7 @@ impl Ctx<'_> {
         if !moved
             || self.borrowed.get(*var as usize) == Some(&true)
             || !self.unboxed_callee(call)
-            || !self.unboxed_arms(arms)
+            || !self.unboxed_arms(arms, call.ty)
         {
             return None;
         }
@@ -10328,7 +10508,7 @@ impl Ctx<'_> {
                     }
                 }
                 TExprKind::Match { scrut, arms, .. }
-                    if ctx.unboxed_callee(scrut) && ctx.unboxed_arms(arms) =>
+                    if ctx.unboxed_callee(scrut) && ctx.unboxed_arms(arms, scrut.ty) =>
                 {
                     matches.insert(e as *const TExpr);
                 }
@@ -10399,6 +10579,7 @@ impl Ctx<'_> {
         body: &dyn Fn(&Ctx<'_>, &mut InstructionSink<'_>, &TExpr),
     ) {
         let variants = self.variants(call.ty);
+        let layout = self.layout(call.ty);
         let slots = variants.iter().map(Vec::len).max().unwrap_or(0);
         let release = |s: &mut InstructionSink<'_>, k: usize, ty: Ty| {
             if self.managed(ty) {
@@ -10474,17 +10655,52 @@ impl Ctx<'_> {
                     if !threaded {
                         s.local_get(self.ub).i32_const(*tag).i32_ne().br_if(0);
                     }
-                    for (k, ty) in variants[*tag as usize].iter().enumerate() {
-                        match fields.get(k) {
-                            Some((TPat::Bind(l), _)) => {
-                                if self.vt(*ty).is_some() {
+                    let bind =
+                        |s: &mut InstructionSink<'_>, k: usize, ty: Ty, p: Option<&TPat>| match p {
+                            Some(TPat::Bind(l)) => {
+                                if self.vt(ty).is_some() {
                                     s.local_get(self.field_local(k));
-                                    self.narrow(s, *ty);
+                                    self.narrow(s, ty);
                                     self.release_local(s, *l);
                                     s.local_set(self.local(*l));
                                 }
                             }
-                            _ => release(s, k, *ty),
+                            _ => release(s, k, ty),
+                        };
+                    let mut slot = 0;
+                    for (k, f) in layout[*tag as usize].iter().enumerate() {
+                        let p = fields.get(k).map(|(p, _)| p);
+                        match (f, p) {
+                            (UbField::One(ty), _) => {
+                                bind(s, slot, *ty, p);
+                                slot += 1;
+                            }
+                            // `Ok(Parsed { value, next })`: each slot.
+                            (
+                                UbField::Struct(_, fs),
+                                Some(TPat::Ctor {
+                                    tag: None,
+                                    fields: inner,
+                                }),
+                            ) => {
+                                for (i, ty) in fs.iter().enumerate() {
+                                    bind(s, slot + i, *ty, inner.get(i).map(|(p, _)| p));
+                                }
+                                slot += fs.len();
+                            }
+                            // `Ok(p)`: the struct, made again.
+                            (UbField::Struct(_, fs), Some(TPat::Bind(l))) => {
+                                self.build_struct(s, fs, slot);
+                                self.release_local(s, *l);
+                                s.local_set(self.local(*l));
+                                slot += fs.len();
+                            }
+                            (UbField::Struct(_, fs), _) => {
+                                for (i, ty) in fs.iter().enumerate() {
+                                    release(s, slot + i, *ty);
+                                }
+                                slot += fs.len();
+                            }
                         }
                     }
                 }
@@ -10533,7 +10749,7 @@ impl Ctx<'_> {
             }
         };
         let call = call.or_else(|| {
-            (self.unboxed_callee(scrut) && self.unboxed_arms(arms)).then_some(&**scrut)
+            (self.unboxed_callee(scrut) && self.unboxed_arms(arms, scrut.ty)).then_some(&**scrut)
         });
         if let Some(call) = call {
             return self.match_unboxed(s, e, call, arms, &body);
@@ -15103,6 +15319,50 @@ fn unboxed_variants(
     provenance: Option<Ty>,
     ty: Ty,
 ) -> Option<Vec<Vec<Ty>>> {
+    let layout = unboxed_layout(types, adts, provenance, ty)?;
+    Some(
+        layout
+            .iter()
+            .map(|fields| fields.iter().flat_map(UbField::slots).collect())
+            .collect(),
+    )
+}
+
+/// The most fields a value without its cell has: the Wasm locals that hold
+/// them, and the block types of [`Ctx::ub_blocks`], are for this many.
+const UB_SLOTS: usize = 2;
+
+/// A field of a variant of a value returned without its cell (see
+/// [`unboxed_layout`]).
+#[derive(Clone, PartialEq, Debug)]
+enum UbField {
+    /// The field, as one slot.
+    One(Ty),
+    /// A struct of this type, as its fields, one slot each: `Ok(Parsed {
+    /// value, next })` is returned as the tag and the two, never in memory.
+    Struct(Ty, Vec<Ty>),
+}
+
+impl UbField {
+    /// The types of the slots it takes.
+    fn slots(&self) -> Vec<Ty> {
+        match self {
+            UbField::One(t) => vec![*t],
+            UbField::Struct(_, fs) => fs.clone(),
+        }
+    }
+}
+
+/// [`unboxed_variants`], with what each field is: a small struct is
+/// returned as its fields, where they fit in [`UB_SLOTS`] with what else
+/// the variant has. (A struct a `where` holds of is rebuilt from such
+/// fields without the check: they were a valid one's.)
+fn unboxed_layout(
+    types: &Types,
+    adts: &[AdtDef],
+    provenance: Option<Ty>,
+    ty: Ty,
+) -> Option<Vec<Vec<UbField>>> {
     let TyKind::Adt(a, args) = types.kind(ty) else {
         return None;
     };
@@ -15127,9 +15387,38 @@ fn unboxed_variants(
         {
             fields.push(steps);
         }
-        out.push(fields);
+        let others = fields.len().saturating_sub(1);
+        let mut layout: Vec<UbField> = fields.iter().map(|t| UbField::One(*t)).collect();
+        if let Some(first) = fields.first()
+            && let Some(inner) = small_struct(types, adts, *first)
+            && inner.len() + others <= UB_SLOTS
+        {
+            layout[0] = UbField::Struct(*first, inner);
+        }
+        out.push(layout);
     }
     (out.len() == 2).then_some(out)
+}
+
+/// The field types of `ty`, if it is a struct of one to [`UB_SLOTS`]
+/// fields, each a Wasm value, that can be returned as its fields.
+fn small_struct(types: &Types, adts: &[AdtDef], ty: Ty) -> Option<Vec<Ty>> {
+    let TyKind::Adt(a, args) = types.kind(ty) else {
+        return None;
+    };
+    let AdtKind::Struct { fields } = &adts[*a].kind else {
+        return None;
+    };
+    if fields.is_empty() || fields.len() > UB_SLOTS {
+        return None;
+    }
+    let tys = fields
+        .iter()
+        .map(|(_, t)| types.find_subst(*t, args))
+        .collect::<Option<Vec<_>>>()?;
+    tys.iter()
+        .all(|t| val_type(types, *t).is_some())
+        .then_some(tys)
 }
 
 /// The field types of a struct (one entry, no tag) or of each enum variant

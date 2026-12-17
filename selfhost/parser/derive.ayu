@@ -550,18 +550,18 @@ fn json_direct(d: StructDecl, keys: List[String], strict: Bool, t: String) -> St
   let tests = d.fields.zip(keys).map(fn(p: (Field, String)) -> String {
     let (f, k) = p
     // A name of another length is passed over without a call; one with an
-    // escape (`k.value` -1) is compared as text.
-    "if (k.value - i == ${k.len() + 1} || k.value < 0) && json.key_is(b, i, k.value, \"${k}\") {\n        let g = json.field_value(f_${f.name}, b, k.next, depth + 1)?\n        f_${f.name} = Some(g.value)\n        i = json.after_field(b, g.next)?\n      } else "
+    // escape (`k` -1) is compared as text.
+    "if (k - i == ${k.len() + 1} || k < 0) && json.key_is(b, i, k, \"${k}\") {\n        let json.Got { value: v, next: v_end } = json.field_value(f_${f.name}, b, k_end, depth + 1)?\n        f_${f.name} = Some(v)\n        i = json.after_field(b, v_end)?\n      } else "
   })
   let rest = if strict {
     "{\n        return None\n      }\n"
   } else {
-    "{\n        let n = json.field_name(b, i)?\n        let next = json.other_field(others, n.value, b, n.next, depth + 1)?\n        others = others.push(n.value)\n        i = json.after_field(b, next)?\n      }\n"
+    "{\n        let json.Got { value: n, next: n_end } = json.field_name(b, i)?\n        let next = json.other_field(others, n, b, n_end, depth + 1)?\n        others = others.push(n)\n        i = json.after_field(b, next)?\n      }\n"
   }
   let made = d.fields.map(fn(f: Field) -> String {
     if optional(f.ty) { "${f.name}: json.none_if_unread(f_${f.name})" } else { "${f.name}: f_${f.name}?" }
   })
-  "\n  fn read_json(b: Bytes, at: Int, depth: Int) -> Option[json.Got[${t}]] {\n    var i = json.open_object(b, at, depth)?\n${slots.join("")}${others}${json_in_order(d, keys)}    if json.empty_object(b, i) {\n      i = -(i + 2)\n    }\n    while i >= 0 {\n      let k = json.field_key(b, i)?\n      ${tests.join("")}${rest}    }\n    Some(json.Got { value: ${d.name} { ${made.join(", ")} }, next: -i - 1 })\n  }"
+  "\n  fn read_json(b: Bytes, at: Int, depth: Int) -> Option[json.Got[${t}]] {\n    var i = json.open_object(b, at, depth)?\n${slots.join("")}${others}${json_in_order(d, keys)}    if json.empty_object(b, i) {\n      i = -(i + 2)\n    }\n    while i >= 0 {\n      let json.Got { value: k, next: k_end } = json.field_key(b, i)?\n      ${tests.join("")}${rest}    }\n    Some(json.Got { value: ${d.name} { ${made.join(", ")} }, next: -i - 1 })\n  }"
 }
 
 // The part of `read_json` that reads the object as `write_json` writes it:
@@ -577,16 +577,19 @@ fn json_in_order(d: StructDecl, keys: List[String]) -> String {
   if d.fields.len() == 0 || keys.any(fn(k: String) -> Bool { k.contains("\"") || k.contains("\\") || has_control(k) }) {
     return ""
   }
-  let made = d.fields.enumerate().map(fn(e: (Int, Field)) -> String { "${e.1.name}: g_${e.0}.value" })
-  // One pass of a loop, left by `break` where the object is not so: flat,
-  // so that a struct of many fields does not nest as deep.
+  let made = d.fields.enumerate().map(fn(e: (Int, Field)) -> String { "${e.1.name}: g_${e.0}" })
+  // One pass of a loop, left by `break` where the object is not so. Each
+  // field's value is taken apart where it is read, `g_<n>` and `e_<n>` (the
+  // index after it), in a `match` around the fields after it: so no `Got` is
+  // made.
   let steps = d.fields.zip(keys).enumerate().map(fn(e: (Int, (Field, String))) -> String {
     let (m, p) = e
     let (f, k) = p
-    let at = if m == 0 { "json.key_at(b, i, \"${k}\")" } else { "json.next_key_at(b, g_${m - 1}.next, \"${k}\")" }
-    "      let k_${m} = ${at}\n      if k_${m} < 0 {\n        break\n      }\n      let g_${m} = match json.field_value(f_${f.name}, b, k_${m}, depth + 1) {\n        Some(g) => g\n        None => break\n      }\n"
+    let at = if m == 0 { "json.key_at(b, i, \"${k}\")" } else { "json.next_key_at(b, e_${m - 1}, \"${k}\")" }
+    "      let k_${m} = ${at}\n      if k_${m} < 0 {\n        break\n      }\n      match json.field_value(f_${f.name}, b, k_${m}, depth + 1) {\n        Some(json.Got { value: g_${m}, next: e_${m} }) => {\n"
   })
-  "    while true {\n${steps.join("")}      let end = json.object_end(b, g_${d.fields.len() - 1}.next)\n      if end >= 0 {\n        return Some(json.Got { value: ${d.name} { ${made.join(", ")} }, next: end })\n      }\n      break\n    }\n"
+  let closes = d.fields.map(fn(f: Field) -> String { "        }\n        None => break\n      }\n" })
+  "    while true {\n${steps.join("")}      let end = json.object_end(b, e_${d.fields.len() - 1})\n      if end >= 0 {\n        return Some(json.Got { value: ${d.name} { ${made.join(", ")} }, next: end })\n      }\n      break\n${closes.join("")}    }\n"
 }
 
 // `to_json` and `from_json` for a struct: an object with the fields' names

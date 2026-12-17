@@ -70,12 +70,14 @@ fn json_direct(s: &StructDecl, keys: &[String], strict: bool, ty: &str) -> Strin
         out += "    var others: Array[String] = []\n";
     }
     out += &json_in_order(s, keys);
-    out += "    if json.empty_object(b, i) {\n      i = -(i + 2)\n    }\n    while i >= 0 {\n      let k = json.field_key(b, i)?\n      ";
+    // Each `Got` is taken apart where it is read, and so never made: what
+    // `read_json` returns is its two fields (see SPEC §9).
+    out += "    if json.empty_object(b, i) {\n      i = -(i + 2)\n    }\n    while i >= 0 {\n      let json.Got { value: k, next: k_end } = json.field_key(b, i)?\n      ";
     for (f, k) in s.fields.iter().zip(keys) {
         // A name of another length is passed over without a call; one with
-        // an escape (`k.value` -1) is compared as text.
+        // an escape (`k` -1) is compared as text.
         out += &format!(
-            "if (k.value - i == {end} || k.value < 0) && json.key_is(b, i, k.value, \"{k}\") {{\n        let g = json.field_value(f_{0}, b, k.next, depth + 1)?\n        f_{0} = Some(g.value)\n        i = json.after_field(b, g.next)?\n      }} else ",
+            "if (k - i == {end} || k < 0) && json.key_is(b, i, k, \"{k}\") {{\n        let json.Got {{ value: v, next: v_end }} = json.field_value(f_{0}, b, k_end, depth + 1)?\n        f_{0} = Some(v)\n        i = json.after_field(b, v_end)?\n      }} else ",
             f.name,
             end = k.len() + 1
         );
@@ -83,7 +85,7 @@ fn json_direct(s: &StructDecl, keys: &[String], strict: bool, ty: &str) -> Strin
     out += if strict {
         "{\n        return None\n      }\n"
     } else {
-        "{\n        let n = json.field_name(b, i)?\n        let next = json.other_field(others, n.value, b, n.next, depth + 1)?\n        others = others.push(n.value)\n        i = json.after_field(b, next)?\n      }\n"
+        "{\n        let json.Got { value: n, next: n_end } = json.field_name(b, i)?\n        let next = json.other_field(others, n, b, n_end, depth + 1)?\n        others = others.push(n)\n        i = json.after_field(b, next)?\n      }\n"
     };
     let made: Vec<String> = s
         .fields
@@ -125,28 +127,34 @@ fn json_in_order(s: &StructDecl, keys: &[String]) -> String {
         .fields
         .iter()
         .enumerate()
-        .map(|(n, f)| format!("{}: g_{n}.value", f.name))
+        .map(|(n, f)| format!("{}: g_{n}", f.name))
         .collect();
-    // One pass of a loop, left by `break` where the object is not so: flat,
-    // so that a struct of many fields does not nest as deep.
+    // One pass of a loop, left by `break` where the object is not so. Each
+    // field's value is taken apart where it is read, `g_<n>` and `e_<n>` (the
+    // index after it), in a `match` around the fields after it: so no `Got`
+    // is made.
     let mut out = String::from("    while true {\n");
     for (n, (f, k)) in s.fields.iter().zip(keys).enumerate() {
         let at = if n == 0 {
             format!("json.key_at(b, i, \"{k}\")")
         } else {
-            format!("json.next_key_at(b, g_{}.next, \"{k}\")", n - 1)
+            format!("json.next_key_at(b, e_{}, \"{k}\")", n - 1)
         };
         out += &format!(
-            "      let k_{n} = {at}\n      if k_{n} < 0 {{\n        break\n      }}\n      let g_{n} = match json.field_value(f_{0}, b, k_{n}, depth + 1) {{\n        Some(g) => g\n        None => break\n      }}\n",
+            "      let k_{n} = {at}\n      if k_{n} < 0 {{\n        break\n      }}\n      match json.field_value(f_{0}, b, k_{n}, depth + 1) {{\n        Some(json.Got {{ value: g_{n}, next: e_{n} }}) => {{\n",
             f.name
         );
     }
     out += &format!(
-        "      let end = json.object_end(b, g_{}.next)\n      if end >= 0 {{\n        return Some(json.Got {{ value: {} {{ {} }}, next: end }})\n      }}\n      break\n    }}\n",
+        "      let end = json.object_end(b, e_{})\n      if end >= 0 {{\n        return Some(json.Got {{ value: {} {{ {} }}, next: end }})\n      }}\n      break\n",
         s.fields.len() - 1,
         s.name,
         made.join(", ")
     );
+    for _ in &s.fields {
+        out += "        }\n        None => break\n      }\n";
+    }
+    out += "    }\n";
     out
 }
 

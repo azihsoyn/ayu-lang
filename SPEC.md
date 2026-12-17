@@ -4138,7 +4138,14 @@ Ordinary builds do not include the shim and pay nothing for it.
     function a `spawn` starts, one with an `ensures` (not the prelude's trusted ones, which
     are not compiled: `xs.get(i)` returns without a cell). Under `ayu why`, all do. A
     channel's `send` and `recv` give their `Result` the same way: `ch.recv()?` and
-    `match ch.recv() { ... }` allocate nothing for an `Ok`.
+    `match ch.recv() { ... }` allocate nothing for an `Ok`. A struct of one or two
+    fields in it (of `Ok`, `Err` with no more than one beside its provenance, or `Some`)
+    is returned as its fields: `Some(Got { value: x, next: i })` at the end of a
+    function makes no `Got` either, and a caller that takes it apart with a struct
+    pattern (`Some(Got { value, next }) => ...`, or `let Got { value, next } = f(x)?`,
+    which is `?`'s own `match`) never has one. A caller that binds it whole makes it
+    then. So `std/json` reads a value with no object but the value
+    (`tests/struct_returned_as_fields.rs`).
   - **A matched variable that only some arms read again** moves into the `match`. In the
     usual loop over a list, `match rest { Cons(x, tail) => { ...; rest = tail }, Nil =>
     going = false }`, the `Cons` arm assigns `rest` before anything reads it, but the

@@ -455,8 +455,8 @@ pub trait FromJson {
   /// must not read what `from_json` refuses. `depth` is how deep `at` is.
   /// `derives` writes it for a struct; for other types it reads a `Value`.
   fn read_json(b: Bytes, at: Int, depth: Int) -> Option[Got[Self]] = match element(b, at, depth) {
-    Ok(p) => match Self.from_json(p.value) {
-      Ok(x) => Some(Got { value: x, next: p.next })
+    Ok(Parsed { value: v, next: end }) => match Self.from_json(v) {
+      Ok(x) => Some(Got { value: x, next: end })
       Err(_) => None
     }
     Err(_) => None

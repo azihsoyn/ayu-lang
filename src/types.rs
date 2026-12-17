@@ -152,6 +152,27 @@ impl Types {
         }
     }
 
+    /// [`Types::subst`] without interning: the type, if it is interned
+    /// already (the type checker interns the field types of the structs a
+    /// program uses), or `None`. For code generation, which has the types
+    /// only to read.
+    pub fn find_subst(&self, ty: Ty, args: &[Ty]) -> Option<Ty> {
+        match self.kind(ty) {
+            TyKind::Param(i) => args.get(*i as usize).copied(),
+            TyKind::Adt(a, xs) => {
+                let xs = xs
+                    .iter()
+                    .map(|x| self.find_subst(*x, args))
+                    .collect::<Option<Vec<_>>>()?;
+                self.ids.get(&TyKind::Adt(*a, xs)).copied()
+            }
+            // A function type may carry a capability variable, which
+            // `subst` replaces: not looked for here.
+            TyKind::Fn(..) | TyKind::Eff(_) => None,
+            _ => Some(ty),
+        }
+    }
+
     /// How deeply type constructors are nested in `ty` (`Int` is 0, `List[Int]` is 1).
     pub fn depth(&self, ty: Ty) -> usize {
         match self.kind(ty) {

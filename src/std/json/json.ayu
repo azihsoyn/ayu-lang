@@ -665,12 +665,12 @@ pub fn parse(source: String) -> Result[Value, Error] = parse_bytes(source.to_byt
 /// As `parse`, for text that is still bytes, as it comes from a file or the
 /// network. Bytes that are not UTF-8 are an error.
 pub fn parse_bytes(b: Bytes) -> Result[Value, Error] {
-  let p = element(b, skip_run(b, 0), 0)?
-  let end = skip_run(b, p.next)
+  let Parsed { value: v, next: at } = element(b, skip_run(b, 0), 0)?
+  let end = skip_run(b, at)
   if end < b.len() {
     return syntax(b, end, "unexpected text after the value")
   }
-  Ok(p.value)
+  Ok(v)
 }
 
 // An error in the text at byte `at`, with its line and column.
@@ -783,9 +783,11 @@ fn array(b: Bytes, start: Int, depth: Int) -> Result[Parsed, Error] {
   }
   var items: Array[Value] = []
   while true {
-    let p = element(b, i, depth)?
-    items = items.push(p.value)
-    i = skip_run(b, p.next)
+    // (Taken apart where it is read: a `Parsed` is never made, `element`
+    // returning its two fields.)
+    let Parsed { value: v, next: at } = element(b, i, depth)?
+    items = items.push(v)
+    i = skip_run(b, at)
     let c = byte(b, i)
     if c == 93 {
       return Ok(Parsed { value: Array(items), next: i + 1 })
@@ -844,8 +846,8 @@ fn object(b: Bytes, start: Int, depth: Int) -> Result[Parsed, Error] {
     if byte(b, i) != 58 {
       return syntax(b, i, "expected ':' after the field name")
     }
-    let p = element(b, skip_run(b, i + 1), depth)?
-    fields = fields.push((name.text, p.value))
+    let Parsed { value: v, next: at } = element(b, skip_run(b, i + 1), depth)?
+    fields = fields.push((name.text, v))
     if fields.len() > 8 {
       match seen {
         Some(m) => {
@@ -861,7 +863,7 @@ fn object(b: Bytes, start: Int, depth: Int) -> Result[Parsed, Error] {
         }
       }
     }
-    i = skip_run(b, p.next)
+    i = skip_run(b, at)
     let c = byte(b, i)
     if c == 125 {
       return Ok(Parsed { value: Object(fields), next: i + 1 })
@@ -1673,8 +1675,8 @@ pub trait FromJson {
   /// must not read what `from_json` refuses. `depth` is how deep `at` is.
   /// `derives` writes it for a struct; for other types it reads a `Value`.
   fn read_json(b: Bytes, at: Int, depth: Int) -> Option[Got[Self]] = match element(b, at, depth) {
-    Ok(p) => match Self.from_json(p.value) {
-      Ok(x) => Some(Got { value: x, next: p.next })
+    Ok(Parsed { value: v, next: end }) => match Self.from_json(v) {
+      Ok(x) => Some(Got { value: x, next: end })
       Err(_) => None
     }
     Err(_) => None
@@ -1691,8 +1693,8 @@ pub struct Got[T] {
 // gives the error.
 fn read_text[T: FromJson](b: Bytes) -> Result[T, Error] {
   match T.read_json(b, skip(b, 0), 0) {
-    Some(g) => if skip(b, g.next) == b.len() {
-      return Ok(g.value)
+    Some(Got { value: v, next: at }) => if skip(b, at) == b.len() {
+      return Ok(v)
     }
     None => {}
   }
@@ -1791,7 +1793,7 @@ pub fn other_field(others: Array[String], name: String, b: Bytes, i: Int, depth:
     }
   }
   match element(b, i, depth) {
-    Ok(p) => Some(p.next)
+    Ok(Parsed { value: _, next: at }) => Some(at)
     Err(_) => None
   }
 }
@@ -2414,8 +2416,8 @@ impl FromJson for Int {
       return Some(Got { value: if negative { -n } else { n }, next: i })
     }
     match number(b, at) {
-      Ok(p) => match p.value {
-        Int(n) => Some(Got { value: n, next: p.next })
+      Ok(Parsed { value: v, next: end }) => match v {
+        Int(n) => Some(Got { value: n, next: end })
         _ => None
       }
       Err(_) => None
@@ -2437,9 +2439,9 @@ impl FromJson for Float {
   }
   fn shape(of: Option[Float]) -> Shape = Number
   fn read_json(b: Bytes, at: Int, depth: Int) -> Option[Got[Float]] = match number(b, at) {
-    Ok(p) => match p.value {
-      Float(x) => Some(Got { value: x, next: p.next })
-      Int(n) => Some(Got { value: n.to_float(), next: p.next })
+    Ok(Parsed { value: v, next: end }) => match v {
+      Float(x) => Some(Got { value: x, next: end })
+      Int(n) => Some(Got { value: n.to_float(), next: end })
       _ => None
     }
     Err(_) => None
@@ -2882,9 +2884,9 @@ impl[T: FromJson] FromJson for Array[T] {
       return Some(Got { value: items, next: i + 1 })
     }
     while true {
-      let g = T.read_json(b, i, depth + 1)?
-      items = items.push(g.value)
-      i = skip(b, g.next)
+      let Got { value: v, next: at } = T.read_json(b, i, depth + 1)?
+      items = items.push(v)
+      i = skip(b, at)
       let c = byte(b, i)
       if c == 93 {
         return Some(Got { value: items, next: i + 1 })
@@ -2970,7 +2972,7 @@ impl[T: FromJson] FromJson for Option[T] {
       Some(Got { value: None, next: at + 4 })
     } else {
       match T.read_json(b, at, depth) {
-        Some(g) => Some(Got { value: Some(g.value), next: g.next })
+        Some(Got { value: v, next: end }) => Some(Got { value: Some(v), next: end })
         None => None
       }
     }

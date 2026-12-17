@@ -72,6 +72,9 @@ pub struct Goal {
     pub site: Option<u32>,
     pub span: Span,
     pub outcome: Outcome,
+    /// A counterexample that may rest on a call the verifier reads only by
+    /// its contract: it may not break the goal when run.
+    pub guessed: bool,
 }
 
 impl Goal {
@@ -101,6 +104,11 @@ impl Goal {
                     values.iter().map(|(n, v)| format!("{n} = {v}")).collect();
                 let with = if values.is_empty() {
                     String::new()
+                } else if self.guessed {
+                    format!(
+                        "; a case found with calls the verifier reads only by their contracts, which may not be real: when {}",
+                        values.join(", ")
+                    )
                 } else {
                     format!(", e.g. when {}", values.join(", "))
                 };
@@ -161,7 +169,11 @@ impl Goal {
                     .collect();
                 (
                     "might_fail",
-                    format!(",\"counterexample\":[{}]", vs.join(",")),
+                    format!(
+                        ",\"counterexample\":[{}],\"exact\":{}",
+                        vs.join(","),
+                        !self.guessed
+                    ),
                 )
             }
             Outcome::Unchecked(why) => ("unchecked", format!(",\"reason\":{}", quote(why))),
@@ -295,6 +307,7 @@ fn verify_where(
                     outcome: Outcome::Unchecked(
                         "an `extern` function: the host computes the result, so this is checked at run time".to_string(),
                     ),
+                    guessed: false,
                 });
             }
             continue;
@@ -304,8 +317,10 @@ fn verify_where(
         match cx.function() {
             Ok(()) => {
                 let mut found = Vec::new();
+                let mut guessed = Vec::new();
                 for g in std::mem::take(&mut cx.goals) {
                     let outcome = cx.solve(&solver, &g)?;
+                    guessed.push(cx.guessed.get());
                     found.push((g, outcome));
                 }
                 // Loops whose invariants were not written may have some the
@@ -341,9 +356,12 @@ fn verify_where(
                                 .zip(&found)
                                 .all(|(a, (b, _))| a.site == b.site && a.what == b.what)
                         {
-                            for (g, (_, outcome)) in second.iter().zip(found.iter_mut()) {
+                            for ((g, (_, outcome)), guessed) in
+                                second.iter().zip(found.iter_mut()).zip(guessed.iter_mut())
+                            {
                                 if *outcome != Outcome::Proved {
                                     *outcome = again.solve(&solver, g)?;
+                                    *guessed = again.guessed.get();
                                 }
                             }
                             looked = !again.lost;
@@ -361,13 +379,14 @@ fn verify_where(
                         }
                     }
                 }
-                for (g, outcome) in found {
+                for ((g, outcome), guessed) in found.into_iter().zip(guessed) {
                     goals.push(Goal {
                         func: f.name.clone(),
                         overflow: g.what.ends_with("does not overflow"),
                         site: g.site,
                         what: g.what,
                         span: g.span,
+                        guessed: guessed && matches!(outcome, Outcome::Refuted(_)),
                         outcome,
                     });
                 }
@@ -384,6 +403,7 @@ fn verify_where(
                         outcome: Outcome::Unchecked(format!(
                             "the verifier does not handle {why} yet"
                         )),
+                        guessed: false,
                     });
                 }
             }
@@ -957,6 +977,10 @@ struct Cx<'p> {
     /// (past a loop, say), so a model of the script may be one the program
     /// cannot reach.
     approx: bool,
+    /// Whether the last counterexample [`Self::run_solver`] found may rest
+    /// on a call the verifier does not compute: an uninterpreted callee in
+    /// the facts the solver was given, whose result it may pick freely.
+    guessed: std::cell::Cell<bool>,
     /// The bit-vector declared for each `Int` term a bit operation took,
     /// so that the same value is the same bits.
     bits: HashMap<String, String>,
@@ -1231,6 +1255,7 @@ impl<'p> Cx<'p> {
             prefix: "",
             ufs_per_version: false,
             approx: false,
+            guessed: std::cell::Cell::new(false),
             bits: HashMap::new(),
             inlining: Vec::new(),
             solver: std::env::var("AYU_SMT").unwrap_or_else(|_| "z3".to_string()),
@@ -3384,6 +3409,24 @@ impl<'p> Cx<'p> {
                 returns,
             });
         }
+        // `compare`, `min` and `max` of two `Int`s: what they return, not an
+        // unknown value (a counterexample would otherwise pick any).
+        if callee.prelude
+            && callee.params == [Types::INT, Types::INT]
+            && callee.ret == Types::INT
+            && let [Some(a), Some(b)] = &terms[..]
+            && let Some(term) = match name.rsplit('.').next() {
+                Some("compare") => Some(format!("(ite (< {a} {b}) (- 1) (ite (> {a} {b}) 1 0))")),
+                Some("min") => Some(format!("(ite (<= {a} {b}) {a} {b})")),
+                Some("max") => Some(format!("(ite (>= {a} {b}) {a} {b})")),
+                _ => None,
+            }
+        {
+            return Ok(Val {
+                term: Some(term),
+                returns,
+            });
+        }
         // `a.all(fn(x) { lo <= x && x <= hi })` on an array of `Int`s: that
         // its range is within those bounds.
         if callee.prelude
@@ -3793,11 +3836,15 @@ impl<'p> Cx<'p> {
         } else {
             vec![true; all.len()]
         };
+        let mut used = format!("{} {}", g.path, g.goal);
         for (fact, keep) in all.iter().zip(keep) {
             if keep {
                 script += &format!("(assert {fact})\n");
+                used += fact;
             }
         }
+        self.guessed
+            .set(self.ufs.values().any(|n| used.contains(n.as_str())));
         script += &format!("(assert (not (=> {} {})))\n(check-sat)\n", g.path, g.goal);
         let params: Vec<(String, String)> = self
             .f

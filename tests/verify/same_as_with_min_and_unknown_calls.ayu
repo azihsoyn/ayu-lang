@@ -1,0 +1,44 @@
+// `min` and `max` of two `Int`s are computed, so a counterexample to
+// `same as` is a real one.
+fn shipping(subtotal: Int, remote: Bool) -> Int
+  requires 0 <= subtotal && subtotal <= 100000000
+{
+  let base = if subtotal >= 5000 { 0 } else { 500 }
+  if remote { base + 300 } else { base }
+}
+
+fn shipping_off_by_one(subtotal: Int, remote: Bool) -> Int
+  requires 0 <= subtotal && subtotal <= 100000000
+  same as shipping
+{
+  let r = if remote { 1 } else { 0 }
+  500 * (1 - (subtotal / 5001).min(1)) + 300 * r
+}
+
+fn shipping_fast(subtotal: Int, remote: Bool) -> Int
+  requires 0 <= subtotal && subtotal <= 100000000
+  same as shipping
+{
+  let r = if remote { 1 } else { 0 }
+  500 * (1 - (subtotal / 5000).min(1)) + 300 * r
+}
+
+fn capped(x: Int) -> Int
+  requires 0 <= x && x <= 1000
+  ensures 0 <= result && result <= 10
+= x.max(0).min(10)
+
+// A call read only by its contract (`count` has a loop, so it is not read
+// through): the case the solver finds may not be real, and says so.
+fn count(n: Int) -> Int {
+  var i = 0
+  while i < n {
+    i = i + 1
+  }
+  i
+}
+
+fn counted(n: Int) -> Int
+  requires 0 <= n && n <= 100
+  ensures result == n
+= count(n)

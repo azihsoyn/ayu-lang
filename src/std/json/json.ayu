@@ -738,8 +738,8 @@ fn element(b: Bytes, i: Int, depth: Int) -> Result[Parsed, Error] {
     return if c == 123 { object(b, i + 1, depth + 1) } else { array(b, i + 1, depth + 1) }
   }
   if c == 34 {
-    let s = quoted(b, i + 1)?
-    return Ok(Parsed { value: String(s.text), next: s.next })
+    let Text { text: s, next: end } = quoted(b, i + 1)?
+    return Ok(Parsed { value: String(s), next: end })
   }
   if c == 45 || is_digit(c) {
     return number(b, i)
@@ -1722,12 +1722,12 @@ pub fn field_name(b: Bytes, i: Int) -> Option[Got[String]] {
     return None
   }
   match quoted(b, i + 1) {
-    Ok(t) => {
-      let j = skip(b, t.next)
+    Ok(Text { text: t, next: end }) => {
+      let j = skip(b, end)
       if byte(b, j) != 58 {
         return None
       }
-      Some(Got { value: t.text, next: skip(b, j + 1) })
+      Some(Got { value: t, next: skip(b, j + 1) })
     }
     Err(_) => None
   }
@@ -2509,7 +2509,7 @@ impl FromJson for String {
       None
     } else {
       match quoted(b, at + 1) {
-        Ok(t) => Some(Got { value: t.text, next: t.next })
+        Ok(Text { text: t, next: end }) => Some(Got { value: t, next: end })
         Err(_) => None
       }
     }

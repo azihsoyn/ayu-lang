@@ -119,7 +119,7 @@ fn bytes_cut_and_joined_are_those_of_a_loop() {
 }
 
 /// The primitive checks its range itself: memory stays safe whatever the
-/// prelude gives it.
+/// prelude gives it, and the failure names the clause.
 #[test]
 fn a_range_outside_the_bytes_traps() {
     let wasm = compile(SRC);
@@ -129,6 +129,10 @@ fn a_range_outside_the_bytes_traps() {
         let err = ayu::runtime::run(&wasm, "bad", &[from, to], false)
             .err()
             .unwrap_or_else(|| panic!("{from}..{to} is appended"));
-        assert!(format!("{err:#}").contains("unreachable"), "{err:#}");
+        let err = format!("{err:#}");
+        assert!(
+            err.contains("'raw_append' requires 0 <= from <= to <= other.len()"),
+            "{err}"
+        );
     }
 }

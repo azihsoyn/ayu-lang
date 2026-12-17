@@ -349,3 +349,41 @@ fn trace_writes_each_run_as_a_process_for_perfetto() {
         "{file}"
     );
 }
+
+/// A test kept as passed runs again when there is somewhere to send it, so a
+/// viewer of the export sees every test, not only the ones that changed.
+#[test]
+fn tests_kept_as_passed_run_again_with_an_endpoint() {
+    let dir = project(
+        "kept",
+        &[
+            ("ayu.toml", "[package]\nname = \"kept\"\nayu = \"0.1\"\n"),
+            ("main.ayu", "test \"adds\" {\n  assert_eq(1 + 1, 2)\n}\n"),
+        ],
+    );
+    let home = dir.join("home");
+    let run = |endpoint: Option<&str>| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_ayu"));
+        cmd.current_dir(&dir)
+            .args(["test", "main.ayu"])
+            .env("AYU_HOME", &home)
+            .env_remove("AYU_NO_CACHE")
+            .env_remove("OTEL_EXPORTER_OTLP_ENDPOINT")
+            .env_remove("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT");
+        if let Some(url) = endpoint {
+            cmd.env("OTEL_EXPORTER_OTLP_ENDPOINT", url);
+        }
+        let out = cmd.output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    run(None);
+    // Without an endpoint, the second run keeps the pass.
+    assert!(run(None).contains("passed before"));
+    let (url, bodies) = collector();
+    let out = run(Some(&url));
+    assert!(!out.contains("passed before"), "{out}");
+    let bodies = bodies.lock().unwrap().clone();
+    assert_eq!(bodies.len(), 1, "{bodies:?}");
+    assert_eq!(count(&bodies[0], "\"name\":\"adds\""), 1, "{}", bodies[0]);
+}

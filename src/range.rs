@@ -696,6 +696,7 @@ impl<'p> Analysis<'p> {
             | TExprKind::Str(_)
             | TExprKind::Cancelled(_)
             | TExprKind::DebugOutput
+            | TExprKind::Mutant(_)
             | TExprKind::HashSeed
             | TExprKind::LogLevel
             | TExprKind::TzData => TOP,
@@ -1660,6 +1661,7 @@ fn untracked(f: &TFunc) -> HashSet<u32> {
             | TExprKind::TaskFailure(_)
             | TExprKind::Cancelled(_)
             | TExprKind::DebugOutput
+            | TExprKind::Mutant(_)
             | TExprKind::HashSeed
             | TExprKind::LogLevel
             | TExprKind::TzData

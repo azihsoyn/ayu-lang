@@ -426,6 +426,14 @@ const TRACE_ON: u32 = 4;
 /// (`TExprKind::DebugOutput`): 0, release, until the host sets it to 1 for a
 /// debug run (SPEC §12.12). Only the hash seed's global comes after it.
 pub const DEBUG_EXPORT: &str = "ayu_debug";
+
+/// The global the host sets to the mutation site `ayu test --mutate` runs
+/// (`-1`: none), in a module with sites (`TExprKind::Mutant`).
+pub const MUTANT_ACTIVE_EXPORT: &str = "ayu_mutant_active";
+
+/// The globals of reached mutation sites, `ayu_mutant_reached_0` on: bit
+/// `k % 64` of the `k / 64`th says that site `k` ran.
+pub const MUTANT_REACHED_EXPORT: &str = "ayu_mutant_reached_";
 /// The global a module exports when its code reads the run's hash seed
 /// (`hash_seed()`, `TExprKind::HashSeed`, which only the prelude calls):
 /// an i64 that the host sets to the same value in every instance of a run,
@@ -890,6 +898,27 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             + u32::from(log_global.is_some())
             + u32::from(copies_global.is_some()),
     );
+    // `ayu test --mutate` (`?mutant(k)`): the active site, then one global
+    // of reached bits per 64 sites, after every other global.
+    let mutant_sites = live_funcs()
+        .flat_map(|f| {
+            let mut ks = Vec::new();
+            mutant_sites(&f.body, &mut ks);
+            ks
+        })
+        .max()
+        .map(|k| k + 1);
+    let mutants = mutant_sites.map(|_| {
+        let active = task_global(options.trace)
+            + if threaded { 2 } else { 0 }
+            + if bench.is_some() { 3 } else { 0 }
+            + u32::from(debug.is_some())
+            + u32::from(hash_seed.is_some())
+            + u32::from(log_global.is_some())
+            + u32::from(copies_global.is_some())
+            + case_cells.0.len() as u32;
+        (active, active + 1)
+    });
     // `extern` functions (§10.1): one import each, called from the
     // function in place of a body.
     let mut extern_imports: HashMap<usize, u32> = HashMap::new();
@@ -1108,6 +1137,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         bench,
         debug,
         hash_seed,
+        mutants,
         case_run: match case_run {
             Some(i) => CaseRun::Host(i),
             None => CaseRun::Direct(&case_bodies),
@@ -1986,6 +2016,32 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
                 _ => ConstExpr::i32_const(0),
             },
         );
+    }
+    if let (Some(n), Some((active, reached))) = (mutant_sites, mutants) {
+        globals.global(
+            GlobalType {
+                val_type: ValType::I64,
+                mutable: true,
+                shared: false,
+            },
+            &ConstExpr::i64_const(-1),
+        );
+        exports.export(MUTANT_ACTIVE_EXPORT, ExportKind::Global, active);
+        for i in 0..n.div_ceil(64) {
+            globals.global(
+                GlobalType {
+                    val_type: ValType::I64,
+                    mutable: true,
+                    shared: false,
+                },
+                &ConstExpr::i64_const(0),
+            );
+            exports.export(
+                &format!("{MUTANT_REACHED_EXPORT}{i}"),
+                ExportKind::Global,
+                reached + i,
+            );
+        }
     }
     exports.export("ayu_fail", ExportKind::Global, FAIL_SITE);
     exports.export("ayu_fail_left", ExportKind::Global, FAIL_VALUES[0]);
@@ -4731,6 +4787,9 @@ struct Ctx<'a> {
     debug: Option<u32>,
     /// The global `ayu_hash_seed`, in a module that reads it.
     hash_seed: Option<u32>,
+    /// The globals of `ayu test --mutate`, in a module with mutation
+    /// sites: the active site's, and the first of the reached bits'.
+    mutants: Option<(u32, u32)>,
     /// What `run case` calls: the import `ayu:test.run_case`, or with
     /// [`Options::plain_cases`] the cases themselves, by their place.
     case_run: CaseRun<'a>,
@@ -9126,6 +9185,17 @@ impl Ctx<'_> {
             TExprKind::DebugOutput => {
                 s.global_get(self.debug.expect("the module has the debug switch"));
             }
+            // Marks the site reached, then compares it with the mutant the
+            // host runs.
+            TExprKind::Mutant(k) => {
+                let (active, reached) = self.mutants.expect("the module has mutation sites");
+                let bits = reached + k / 64;
+                s.global_get(bits)
+                    .i64_const(1i64 << (k % 64))
+                    .i64_or()
+                    .global_set(bits);
+                s.global_get(active).i64_const(i64::from(*k)).i64_eq();
+            }
             TExprKind::HashSeed => {
                 s.global_get(self.hash_seed.expect("the module has the hash seed"));
             }
@@ -11149,6 +11219,7 @@ fn uses_builtin(e: &TExpr, b: Builtin) -> bool {
         | TExprKind::Continue
         | TExprKind::Cancelled(_)
         | TExprKind::DebugOutput
+        | TExprKind::Mutant(_)
         | TExprKind::HashSeed
         | TExprKind::LogLevel
         | TExprKind::TzData
@@ -11215,6 +11286,14 @@ fn uses_builtin(e: &TExpr, b: Builtin) -> bool {
 }
 
 /// Whether `e` reads the debug switch.
+/// The mutation sites in `e` (`?mutant(k)`).
+fn mutant_sites(e: &TExpr, out: &mut Vec<u32>) {
+    if let TExprKind::Mutant(k) = e.kind {
+        out.push(k);
+    }
+    crate::typeck::for_each_child_ref(e, &mut |c| mutant_sites(c, out));
+}
+
 fn reads_debug(e: &TExpr) -> bool {
     let mut found = matches!(e.kind, TExprKind::DebugOutput);
     crate::typeck::for_each_child_ref(e, &mut |c| found = found || reads_debug(c));

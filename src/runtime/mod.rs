@@ -542,6 +542,28 @@ impl Switches {
     }
 }
 
+/// Makes site `k` the mutant an instance runs (`ayu test --mutate`), in a
+/// module with mutation sites; `None` runs none. Set it before the code
+/// runs, in every instance of the run.
+pub fn set_mutant(instance: &wasmtime::Instance, store: &mut Store<Host>, k: Option<u32>) {
+    if let Some(g) = instance.get_global(&mut *store, crate::codegen::MUTANT_ACTIVE_EXPORT) {
+        let _ = g.set(&mut *store, Val::I64(k.map_or(-1, i64::from)));
+    }
+}
+
+/// The mutation sites an instance has run (`ayu test --mutate`): site `k`
+/// is bit `k % 64` of element `k / 64`. Empty for a module without sites.
+pub fn mutants_reached(instance: &wasmtime::Instance, store: &mut Store<Host>) -> Vec<u64> {
+    let mut out = Vec::new();
+    while let Some(g) = instance.get_global(
+        &mut *store,
+        &format!("{}{}", crate::codegen::MUTANT_REACHED_EXPORT, out.len()),
+    ) {
+        out.push(g.get(&mut *store).i64().unwrap_or(0) as u64);
+    }
+    out
+}
+
 /// Sets an instance's switches ([`Switches`]), those its module has.
 pub(crate) fn set_switches(
     instance: &wasmtime::Instance,

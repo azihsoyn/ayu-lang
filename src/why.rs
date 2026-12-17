@@ -517,6 +517,7 @@ fn children(e: &TExpr) -> Vec<&TExpr> {
         | K::CaseValue
         | K::Cancelled(_)
         | K::DebugOutput
+        | K::Mutant(_)
         | K::HashSeed
         | K::LogLevel
         | K::TzData => Vec::new(),

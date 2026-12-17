@@ -48,6 +48,9 @@ pub(super) struct Threads {
     /// What to set in each thread's instance: the debug switch and the hash
     /// seed (see [`super::Switches`]).
     pub(super) switches: super::Switches,
+    /// The mutation sites the threads reached (see
+    /// [`super::Host::mutants_reached`]).
+    pub(super) mutants_reached: Mutex<Vec<u64>>,
 }
 
 impl std::fmt::Debug for Threads {
@@ -124,6 +127,13 @@ impl Threads {
         let result = instance
             .get_typed_func::<(i32, i32), ()>(&mut store, "wasi_thread_start")
             .and_then(|start| start.call(&mut store, (tid, arg)));
+        if self.core.mutants {
+            let mut reached = self
+                .mutants_reached
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            super::add_reached(&instance, store, &mut reached);
+        }
         match result {
             Ok(()) => {
                 // A failure caught by `wasi_thread_start` left its site in `ayu_fail`.

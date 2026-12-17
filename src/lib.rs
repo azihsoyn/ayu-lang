@@ -1338,6 +1338,25 @@ pub fn check_edited(
     })
 }
 
+/// [`check_path_with`] with `edit` applied to the loaded syntax tree
+/// before type checking, given the files it was read from (indexed by
+/// [`error::Span::file`]): how `ayu test --mutate` writes its `?mutant(k)`
+/// sites into a package.
+pub fn check_path_planted(
+    path: &std::path::Path,
+    mode: Mode,
+    files: &mut Vec<std::path::PathBuf>,
+    edit: impl FnOnce(&mut ast::Program, &[std::path::PathBuf]) + Send,
+    before: impl FnOnce(&mut typeck::TProgram) + Send,
+) -> Result<typeck::TProgram, CompileError> {
+    on_compiler_stack(|| {
+        let (mut program, versions) =
+            phase("load and parse", || package::load_versioned(path, files))?;
+        edit(&mut program, files);
+        check_program_with(program, mode, files, versions, before)
+    })
+}
+
 /// Generates a module for `ayu bench`: without trace points, which would
 /// be measured too.
 pub fn generate_benches(typed: &typeck::TProgram) -> Vec<u8> {

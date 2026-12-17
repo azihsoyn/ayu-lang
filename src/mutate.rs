@@ -2,8 +2,9 @@
 //! program's code, each of which a good test should notice. A mutant is one
 //! operator of one function written another way (`<` as `<=`, `+` as `-`,
 //! `&&` as `||`, `true` as `false`, `!x` as `x`); the command builds the
-//! program with it in place of the file's text and runs the tests that reach
-//! the function. A mutant no test fails on is code the tests do not check.
+//! program once with every mutant in it behind a switch ([`plant`]), and runs
+//! each with the tests that reach its code ([`try_all`]). A mutant no test
+//! fails on is code the tests do not check.
 
 use crate::ast::{BinOp, Expr, ExprKind, Item, UnOp};
 use crate::error::Span;
@@ -154,6 +155,168 @@ fn mutant(src: &str, tokens: &[Token], e: &Expr) -> Option<Mutant> {
     }
 }
 
+/// The operator a mutant of `op` writes ([`swapped`], as an operator).
+fn swapped_op(op: BinOp) -> BinOp {
+    match op {
+        BinOp::Lt => BinOp::Le,
+        BinOp::Le => BinOp::Lt,
+        BinOp::Gt => BinOp::Ge,
+        BinOp::Ge => BinOp::Gt,
+        BinOp::Eq => BinOp::Ne,
+        BinOp::Ne => BinOp::Eq,
+        BinOp::Add => BinOp::Sub,
+        BinOp::Sub => BinOp::Add,
+        BinOp::Mul => BinOp::Div,
+        BinOp::Div => BinOp::Mul,
+        BinOp::Rem => BinOp::Mul,
+        BinOp::And => BinOp::Or,
+        BinOp::Or => BinOp::And,
+    }
+}
+
+/// One mutant written into the program as a site: `?mutant(k)` chooses it
+/// at run time (mutant schemata), so one build tries them all.
+#[derive(Debug, Clone)]
+pub struct Site {
+    pub file: PathBuf,
+    pub mutant: Mutant,
+    /// Where the expression it changes is, which a type error names.
+    pub span: Span,
+}
+
+/// Writes each mutant of the functions in `own` (files of `files`, by
+/// index) into `program` as a site, numbered in the order of the result,
+/// less those at the spans in `skip` (whose mutant did not type-check).
+/// Each operand is evaluated once, as written: `a < b` becomes
+/// `{ let l = a; let r = b; if ?mutant(k) { l <= r } else { l < r } }`,
+/// `a && b` becomes `{ let l = a; if l == !?mutant(k) { b } else { l } }`
+/// (so `b` is still only evaluated when the operator would), `!x` becomes
+/// `x == ?mutant(k)` and `true` becomes `!?mutant(k)`.
+pub fn plant(
+    program: &mut crate::ast::Program,
+    files: &[PathBuf],
+    own: &[PathBuf],
+    skip: &HashSet<Span>,
+) -> Vec<Site> {
+    let mut sites = Vec::new();
+    for (fi, file) in files.iter().enumerate() {
+        if !own.contains(file) {
+            continue;
+        }
+        let Ok(src) = crate::sources::read(file) else {
+            continue;
+        };
+        let Ok(tokens) = crate::lexer::lex(&src) else {
+            continue;
+        };
+        let fi = fi as u32;
+        for item in &mut program.items {
+            let Item::Fn(f) = item else { continue };
+            if f.test.is_some() || f.prelude || f.span.file != fi {
+                continue;
+            }
+            let mut contracts = HashSet::new();
+            crate::budget::walk(&f.body, &mut |e| {
+                if let ExprKind::While(_, ks, _) = &e.kind {
+                    for k in ks {
+                        crate::budget::walk(&k.expr, &mut |x| {
+                            contracts.insert(at(x.span));
+                        });
+                    }
+                }
+            });
+            // As written in the file: a package qualifies its names (`otelview:clamp`).
+            let name = f.name.rsplit(':').next().unwrap_or(&f.name).to_string();
+            let mut planted = HashSet::new();
+            f.body.walk_mut(&mut |e| {
+                if e.span.file != fi || contracts.contains(&at(e.span)) || skip.contains(&e.span) {
+                    return;
+                }
+                let Some(m) = mutant(&src, &tokens, e) else {
+                    return;
+                };
+                if !planted.insert(m.start) {
+                    return;
+                }
+                let k = sites.len();
+                sites.push(Site {
+                    file: file.clone(),
+                    mutant: Mutant {
+                        function: name.clone(),
+                        ..m
+                    },
+                    span: e.span,
+                });
+                *e = schema(std::mem::replace(e, unit(e.span)), k as i64);
+            });
+        }
+    }
+    sites
+}
+
+fn unit(span: Span) -> Expr {
+    Expr {
+        kind: ExprKind::Unit,
+        span,
+    }
+}
+
+/// `e` with its mutant chosen by `?mutant(k)` (see [`plant`]).
+fn schema(e: Expr, k: i64) -> Expr {
+    use crate::ast::{Block, Stmt};
+    let span = e.span;
+    let ex = |kind| Expr { kind, span };
+    let chosen = || ex(ExprKind::Call("?mutant".into(), vec![ex(ExprKind::Int(k))]));
+    let var = |n: &str| ex(ExprKind::Var(n.into()));
+    let bind = |name: &str, value: Expr| Stmt::Let {
+        name: name.into(),
+        mutable: false,
+        ty: None,
+        value,
+        span,
+    };
+    let block = |stmts: Vec<Stmt>, tail: Expr| Block {
+        stmts,
+        tail: Some(Box::new(tail)),
+        span,
+    };
+    let (l, r) = (format!("?mutant_l{k}"), format!("?mutant_r{k}"));
+    match e.kind {
+        ExprKind::Binary(op @ (BinOp::And | BinOp::Or), a, b) => {
+            // `&&`: `b` when `a` is true, else `a`; `||` the other way.
+            let want = ex(ExprKind::Unary(UnOp::Not, Box::new(chosen())));
+            let want = if op == BinOp::And { want } else { chosen() };
+            let test = ex(ExprKind::Binary(
+                BinOp::Eq,
+                Box::new(var(&l)),
+                Box::new(want),
+            ));
+            let pick = ex(ExprKind::If(
+                Box::new(test),
+                block(Vec::new(), *b),
+                Some(Box::new(var(&l))),
+            ));
+            ex(ExprKind::Block(block(vec![bind(&l, *a)], pick)))
+        }
+        ExprKind::Binary(op, a, b) => {
+            let with = |o| ex(ExprKind::Binary(o, Box::new(var(&l)), Box::new(var(&r))));
+            let pick = ex(ExprKind::If(
+                Box::new(chosen()),
+                block(Vec::new(), with(swapped_op(op))),
+                Some(Box::new(with(op))),
+            ));
+            ex(ExprKind::Block(block(
+                vec![bind(&l, *a), bind(&r, *b)],
+                pick,
+            )))
+        }
+        ExprKind::Unary(UnOp::Not, x) => ex(ExprKind::Binary(BinOp::Eq, x, Box::new(chosen()))),
+        ExprKind::Bool(true) => ex(ExprKind::Unary(UnOp::Not, Box::new(chosen()))),
+        ExprKind::Bool(false) => chosen(),
+        kind => Expr { kind, span },
+    }
+}
+
 /// The files whose code is mutated when the program or package at `path`
 /// is tested: those under it (`files` is all a build read, the standard
 /// packages too), the project's own packages among them, less test files.
@@ -174,21 +337,6 @@ pub fn own_files(path: &Path, files: &[PathBuf]) -> Vec<PathBuf> {
         .collect()
 }
 
-/// The mutants of the file at `path`, as it reads now. None if it does not
-/// parse (it was built, so a file of a later language version).
-pub fn of_file(path: &Path) -> Vec<Mutant> {
-    let Ok(src) = crate::sources::read(path) else {
-        return Vec::new();
-    };
-    let Ok(tokens) = crate::lexer::lex(&src) else {
-        return Vec::new();
-    };
-    match crate::parser::parse(tokens.clone(), &src) {
-        Ok(program) => mutants(&src, &tokens, &program.items),
-        Err(_) => Vec::new(),
-    }
-}
-
 /// What became of a mutant.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
@@ -196,62 +344,122 @@ pub enum Outcome {
     Killed(String),
     /// Every test it reaches passed.
     Survived(Vec<String>),
-    /// No test's code changed: it builds to the same functions, or no test
-    /// reaches it.
+    /// No test reaches its code.
     Unreached,
     /// It did not compile (`-` between two strings, say).
     NotBuilt,
 }
 
-/// Builds the package at `path` with `mutant` in `file`, and runs the tests
-/// whose code it changed, each cut off at `max_work` instructions. `before`
-/// is each test's fingerprint without it.
+/// Why `ayu test --mutate` could not try a package's mutants.
+#[derive(Debug)]
+pub enum Broken {
+    /// It does not compile (with its sites in it), as the error says.
+    NotBuilt(crate::error::CompileError, Vec<PathBuf>),
+    /// This test fails on the code as it is.
+    Failing(String),
+}
+
+/// Builds the package at `path` once with every mutant of its own files
+/// in it as a site ([`plant`]), runs its tests (`only`, or all) on the code
+/// as written to see which sites each reaches, then each site's mutant with
+/// the tests that reach it, each cut off at ten times the most work a test
+/// did. `wanted` picks the sites tried (`--in-diff`). A site whose mutant
+/// does not type-check is left out and the package built again without it.
 #[cfg(feature = "runner")]
-pub fn try_one(
+pub fn try_all(
     path: &Path,
-    file: &Path,
-    mutant: &Mutant,
-    before: &std::collections::HashMap<String, Option<[u8; 32]>>,
+    only: Option<Vec<String>>,
     options: &crate::runtime::TestOptions,
-) -> Outcome {
-    let Ok(src) = crate::sources::read(file) else {
-        return Outcome::NotBuilt;
-    };
-    let held = crate::sources::held(file);
-    crate::sources::hold(file, mutant.apply(&src));
-    let mut files = Vec::new();
-    let built = crate::check_path_with(path, crate::Mode::Test, &mut files, |p| {
-        crate::std_proofs::apply(p);
-    });
-    match held {
-        Some(text) => crate::sources::hold(file, text),
-        None => crate::sources::release(file),
-    }
-    let Ok(program) = built else {
-        return Outcome::NotBuilt;
+    wanted: impl Fn(&Site) -> bool,
+) -> Result<Vec<(Site, Outcome)>, Broken> {
+    let mut skip = HashSet::new();
+    let mut out = Vec::new();
+    let (program, sites) = loop {
+        let mut sites = Vec::new();
+        let mut files = Vec::new();
+        let built = crate::check_path_planted(
+            path,
+            crate::Mode::Test,
+            &mut files,
+            |p, read| {
+                let own = own_files(path, read);
+                sites = plant(p, read, &own, &skip);
+            },
+            |p| {
+                crate::std_proofs::apply(p);
+            },
+        );
+        match built {
+            Ok(program) => break (program, sites),
+            // A mutant that does not type-check (`-` between two strings,
+            // say): the error is at its site.
+            Err(e) => match sites.iter().find(|s| s.span == e.span) {
+                Some(s) if skip.insert(s.span) => {
+                    if wanted(s) {
+                        out.push((s.clone(), Outcome::NotBuilt));
+                    }
+                }
+                _ => return Err(Broken::NotBuilt(e, files)),
+            },
+        }
     };
     let wasm = crate::generate_tests(&program);
-    let reached: Vec<String> = crate::runtime::fingerprints(&wasm)
-        .into_iter()
-        .filter(|(name, print)| print.is_none() || before.get(name) != Some(print))
-        .map(|(name, _)| name)
-        .collect();
-    if reached.is_empty() {
-        return Outcome::Unreached;
-    }
-    let results = crate::runtime::run_tests_with(
+    let runner = crate::runtime::Runner::for_tests(&wasm);
+    let base = crate::runtime::run_tests_on(
+        &runner,
         &wasm,
         "",
         crate::runtime::TestOptions {
-            only: Some(reached.clone()),
+            only: only.clone(),
             kept: None,
+            mutant: None,
             ..options.clone()
         },
     );
-    match results.iter().find(|r| r.failure.is_some()) {
-        Some(r) => Outcome::Killed(r.name.clone()),
-        None => Outcome::Survived(reached),
+    if let Some(r) = base.iter().find(|r| r.failure.is_some()) {
+        return Err(Broken::Failing(r.name.clone()));
     }
+    let most = base.iter().filter_map(|r| r.work).max().unwrap_or(0);
+    let options = crate::runtime::TestOptions {
+        max_work: most.saturating_mul(10).clamp(1_000_000, options.max_work),
+        kept: None,
+        ..options.clone()
+    };
+    for (k, site) in sites.into_iter().enumerate() {
+        if !wanted(&site) {
+            continue;
+        }
+        let reaching: Vec<String> = base
+            .iter()
+            .filter(|r| {
+                r.reached
+                    .get(k / 64)
+                    .is_some_and(|bits| bits >> (k % 64) & 1 == 1)
+            })
+            .map(|r| r.name.clone())
+            .collect();
+        if reaching.is_empty() {
+            out.push((site, Outcome::Unreached));
+            continue;
+        }
+        let results = crate::runtime::run_tests_on(
+            &runner,
+            &wasm,
+            "",
+            crate::runtime::TestOptions {
+                only: Some(reaching.clone()),
+                mutant: Some(k as u32),
+                ..options.clone()
+            },
+        );
+        let outcome = match results.iter().find(|r| r.failure.is_some()) {
+            Some(r) => Outcome::Killed(r.name.clone()),
+            None => Outcome::Survived(reaching),
+        };
+        out.push((site, outcome));
+    }
+    out.sort_by(|(a, _), (b, _)| (&a.file, a.mutant.start).cmp(&(&b.file, b.mutant.start)));
+    Ok(out)
 }
 
 #[cfg(test)]

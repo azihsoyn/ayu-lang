@@ -121,6 +121,8 @@ pub use testing::{
 };
 
 use failure::explain;
+#[cfg(feature = "runner")]
+pub(crate) use testing::run_tests_on;
 use threads::Threads;
 
 /// How many frames a trap's call path may record. Capturing happens only on a
@@ -186,6 +188,9 @@ pub struct Host {
     pub echo: bool,
     /// Trace events, when tracing was requested.
     pub trace: Option<Recording>,
+    /// The mutation sites the run reached (`ayu test --mutate`), in every
+    /// instance: site `k` is bit `k % 64` of element `k / 64`.
+    pub mutants_reached: Vec<u64>,
     /// Shared with the other threads of a run, in modules with threads.
     threads: Option<Arc<Threads>>,
     /// This thread: 0 for the one that made the call.
@@ -478,6 +483,9 @@ pub struct RunOptions {
     /// thread of the operating system for each task (see `greent::fits`).
     /// `ayu run` sets it ([`greent_selected`]).
     pub greent: bool,
+    /// The mutation site the run makes active (`ayu test --mutate`), in a
+    /// module with sites; `None` runs the code as written.
+    pub mutant: Option<u32>,
 }
 
 impl RunOptions {
@@ -517,6 +525,8 @@ pub struct Switches {
     pub debug: bool,
     /// The run's hash seed (see [`RunOptions::hash_seed`]).
     pub hash_seed: Option<u64>,
+    /// The active mutation site (see [`RunOptions::mutant`]).
+    pub mutant: Option<u32>,
 }
 
 impl Switches {
@@ -524,13 +534,14 @@ impl Switches {
         Switches {
             debug: options.debug,
             hash_seed: options.hash_seed,
+            mutant: options.mutant,
         }
     }
 
     /// The globals to set, by name: the debug switch (SPEC §12.12) for a
-    /// debug run, and the hash seed (SPEC §4, "The hash seed"). A module
-    /// has each only if its code reads it; one that has neither is set
-    /// nothing.
+    /// debug run, the hash seed (SPEC §4, "The hash seed"), and the active
+    /// mutation site. A module has each only if its code reads it; one
+    /// that has none is set nothing.
     pub fn globals(self) -> impl Iterator<Item = (&'static str, Val)> {
         let debug = self
             .debug
@@ -538,7 +549,31 @@ impl Switches {
         let seed = self
             .hash_seed
             .map(|s| (crate::codegen::HASH_SEED_EXPORT, Val::I64(s as i64)));
-        debug.into_iter().chain(seed)
+        let mutant = self
+            .mutant
+            .map(|k| (crate::codegen::MUTANT_ACTIVE_EXPORT, Val::I64(i64::from(k))));
+        debug.into_iter().chain(seed).chain(mutant)
+    }
+}
+
+/// Adds the mutation sites `instance` reached to `into` (see
+/// [`Host::mutants_reached`]).
+pub(crate) fn add_reached<T>(
+    instance: &wasmtime::Instance,
+    store: &mut Store<T>,
+    into: &mut Vec<u64>,
+) {
+    let mut i = 0;
+    while let Some(g) = instance.get_global(
+        &mut *store,
+        &format!("{}{i}", crate::codegen::MUTANT_REACHED_EXPORT),
+    ) {
+        let bits = g.get(&mut *store).i64().unwrap_or(0) as u64;
+        if into.len() <= i {
+            into.resize(i + 1, 0);
+        }
+        into[i] |= bits;
+        i += 1;
     }
 }
 
@@ -728,6 +763,9 @@ struct Core {
     fs: Option<Arc<crate::dirs::FsLimits>>,
     /// The program's `[process]`, which its module carries.
     procs: Option<Arc<crate::procs::Procs>>,
+    /// The module has mutation sites (`ayu test --mutate`): what each run
+    /// reached is read from it.
+    mutants: bool,
 }
 
 /// The directories of `[fs]` as a run holds them: the program's and each
@@ -1075,6 +1113,9 @@ impl Runner {
         let procs = crate::procs::Procs::of_module(&wasm)
             .map_err(|e| anyhow!("{e}"))?
             .map(Arc::new);
+        let mutants = module
+            .exports()
+            .any(|e| e.name() == crate::codegen::MUTANT_ACTIVE_EXPORT);
         Ok(Runner {
             core: Arc::new(Core {
                 engine,
@@ -1086,6 +1127,7 @@ impl Runner {
                 peers,
                 fs,
                 procs,
+                mutants,
             }),
         })
     }
@@ -1186,6 +1228,7 @@ impl Runner {
                     why: options.why.clone(),
                     max_work: options.max_work,
                     switches: Switches::of(&options),
+                    mutants_reached: Mutex::new(Vec::new()),
                     fs,
                 }))
             }
@@ -1227,6 +1270,11 @@ impl Runner {
             .collect();
         let mut outputs: Vec<Val> = ty.results().map(|_| Val::I64(0)).collect();
         let result = func.call(&mut store, &inputs, &mut outputs);
+        if core.mutants {
+            let mut reached = std::mem::take(&mut store.data_mut().mutants_reached);
+            add_reached(&instance, &mut store, &mut reached);
+            store.data_mut().mutants_reached = reached;
+        }
         // A `test_once` the run began and did not end is the next run's.
         cases::release(store.data_mut());
         // The main task has ended: a transaction it left open rolls back.
@@ -1248,6 +1296,13 @@ impl Runner {
                 t.failure.lock().unwrap().take();
             }
             store.data_mut().output = std::mem::take(&mut *t.output.lock().unwrap());
+            for (i, bits) in t.mutants_reached.lock().unwrap().iter().enumerate() {
+                let reached = &mut store.data_mut().mutants_reached;
+                if reached.len() <= i {
+                    reached.resize(i + 1, 0);
+                }
+                reached[i] |= bits;
+            }
             if let Some(rec) = &mut store.data_mut().trace {
                 rec.threads = std::mem::take(&mut *t.recordings.lock().unwrap());
             }

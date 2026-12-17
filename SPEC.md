@@ -6327,15 +6327,18 @@ test "reads config" with Fs {          // tests declare their capabilities too
     `&&` as `||` and back, `true` as `false` and back, or `!x` as `x`, in a function of
     the files under the paths, the project's packages among them: not in a test, a
     benchmark or a contract, nor in the standard packages.
-    - Each mutant is built in turn, and the tests whose fingerprint (above) it changes
-      run; the others cannot notice it. A test that fails catches the mutant; a test that
+    - The mutants are built into the code together, each behind a switch that is off
+      unless a run turns it on, so the package is compiled once (mutant schemata). The
+      tests run once with every switch off, which records the mutants whose code each
+      test runs; then each mutant runs with those tests, and the others cannot notice
+      it. A test that fails catches the mutant; a test that
       runs more than ten times the instructions any test ran without mutants (and at least
       a million) fails, so a
       mutant that loops is caught too.
     - What is shown: each mutant no test caught, as
       `` prices.ayu:1:42: in fee: `>=` as `>`: no test failed (ran fees) ``, and each no test
-      reaches (`no test reaches it`: no test calls the function, or the mutant compiles
-      to the same code), then the counts, with those that do not compile (`-` between two
+      reaches (`no test reaches it`: no test runs that code, such as a function no test
+      calls or the right side of a `||` whose left side is always true), then the counts, with those that do not compile (`-` between two
       strings) apart: `6 mutants: 3 caught, 1 not caught, 1 reached by no test, 1 did not
       compile (75% caught)`. With `--json`, one object of the counts and the mutants.
     - The tests must pass on the code as it is: a failing one is an error, and the
@@ -6343,9 +6346,7 @@ test "reads config" with Fs {          // tests declare their capabilities too
       show them without stopping.
     - `--in-diff [<rev>]` tries only the mutants on the lines that differ from `<rev>`'s
       (as `--affected` reads it), and those of files git does not track yet.
-    - *(later)* Mutants built together into one module, switched at run time, so a package
-      is compiled once; and those `--prove` shows to do the same as the code (Z3)
-      left out.
+    - *(later)* Mutants that `--prove` shows to do the same as the code (Z3) left out.
   - Results print in the order of the walk, each package's together, then a total. With
     `--json`, each line says which program or package it is from (`"in"`).
   - *(later)*

@@ -1488,6 +1488,7 @@ fn real_main() -> Result<()> {
                 // A module with threads runs on greent (SPEC §8.4), unless
                 // AYU_RUNTIME=threads, or the run records or traces.
                 greent: ayu::runtime::greent_selected()?,
+                mutant: None,
             };
             if perf_map {
                 eprintln!(
@@ -2245,8 +2246,8 @@ fn export_test_traces(url: &str, path: &Path, results: &[ayu::runtime::TestResul
     }
 }
 
-/// `ayu test --mutate`: each mutant of the packages' code (`src/mutate.rs`)
-/// built in turn, with the tests it reaches run on it. With `in_diff`, only
+/// `ayu test --mutate`: the mutants of the packages' code (`src/mutate.rs`),
+/// all built into one program, each tried with the tests it reaches. With `in_diff`, only
 /// the mutants on lines changed since that revision. It reports; the tests
 /// failing on the code as it is is the only failure.
 fn mutate_tests(
@@ -2261,64 +2262,51 @@ fn mutate_tests(
     let mut broken = false;
     for unit in units {
         let input = unit.path.display().to_string();
-        let mut files = Vec::new();
-        let program = match ayu::check_path_with(&unit.path, ayu::Mode::Test, &mut files, |p| {
-            ayu::std_proofs::apply(p);
-        }) {
-            Ok(p) => p,
-            Err(e) => {
+        // The changed lines of each file, read once.
+        let mut lines: std::collections::HashMap<
+            std::path::PathBuf,
+            std::collections::HashSet<usize>,
+        > = std::collections::HashMap::new();
+        if let Some(rev) = in_diff {
+            let mut files = Vec::new();
+            if ayu::check_path(&unit.path, ayu::Mode::Test, &mut files).is_ok() {
+                for file in ayu::mutate::own_files(&unit.path, &files) {
+                    let changed = changed_lines(rev, &file)?;
+                    lines.insert(file, changed.into_iter().collect());
+                }
+            }
+        }
+        let wanted = |s: &ayu::mutate::Site| {
+            in_diff.is_none()
+                || lines
+                    .get(&s.file)
+                    .is_some_and(|l| l.contains(&s.mutant.line))
+        };
+        let tried = match ayu::mutate::try_all(&unit.path, unit.only.clone(), options, wanted) {
+            Ok(tried) => tried,
+            Err(ayu::mutate::Broken::NotBuilt(e, files)) => {
                 eprintln!("error: {}", ayu::package::describe(&files, &e));
                 broken = true;
                 continue;
             }
+            Err(ayu::mutate::Broken::Failing(name)) => {
+                eprintln!(
+                    "error: {input}: `{name}` fails on the code as it is; mutants are tried on passing tests"
+                );
+                broken = true;
+                continue;
+            }
         };
-        let wasm = ayu::generate_tests(&program);
-        let base = ayu::runtime::run_tests_with(
-            &wasm,
-            "",
-            ayu::runtime::TestOptions {
-                only: unit.only.clone(),
-                kept: None,
-                ..options.clone()
-            },
-        );
-        if let Some(r) = base.iter().find(|r| r.failure.is_some()) {
-            eprintln!(
-                "error: {input}: `{}` fails on the code as it is; mutants are tried on passing tests",
-                r.name
-            );
-            broken = true;
-            continue;
-        }
-        // A mutant that loops is cut off at ten times the most work a test
-        // did.
-        let most = base.iter().filter_map(|r| r.work).max().unwrap_or(0);
-        let options = ayu::runtime::TestOptions {
-            max_work: most.saturating_mul(10).clamp(1_000_000, options.max_work),
-            ..options.clone()
-        };
-        let before: std::collections::HashMap<String, Option<[u8; 32]>> =
-            ayu::runtime::fingerprints(&wasm).into_iter().collect();
-        for file in ayu::mutate::own_files(&unit.path, &files) {
-            let lines = match in_diff {
-                Some(rev) => Some(changed_lines(rev, &file)?),
-                None => None,
+        for (site, outcome) in tried {
+            let i = match &outcome {
+                Outcome::Killed(_) => 0,
+                Outcome::Survived(_) => 1,
+                Outcome::Unreached => 2,
+                Outcome::NotBuilt => 3,
             };
-            for m in ayu::mutate::of_file(&file) {
-                if lines.as_ref().is_some_and(|l| !l.contains(&m.line)) {
-                    continue;
-                }
-                let outcome = ayu::mutate::try_one(&unit.path, &file, &m, &before, &options);
-                let i = match &outcome {
-                    Outcome::Killed(_) => 0,
-                    Outcome::Survived(_) => 1,
-                    Outcome::Unreached => 2,
-                    Outcome::NotBuilt => 3,
-                };
-                totals[i] += 1;
-                if matches!(outcome, Outcome::Survived(_) | Outcome::Unreached) {
-                    found.push((file.clone(), m, outcome));
-                }
+            totals[i] += 1;
+            if matches!(outcome, Outcome::Survived(_) | Outcome::Unreached) {
+                found.push((site.file, site.mutant, outcome));
             }
         }
     }

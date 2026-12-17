@@ -283,7 +283,7 @@ pub fn spans_drawn(s: term.Screen, r: term.Rect, spans: Array[(Int, Span)]) -> t
 // The table's columns after the bench's name, in the order they show, with
 // their widths and the rank in which a narrow screen leaves them out (the
 // highest first).
-fn bench_columns() -> Array[(String, Int, Int)] = [
+const bench_columns: Array[(String, Int, Int)] = [
   ("time", 10, 0)
   ("±", 8, 1)
   ("instructions", 13, 2)
@@ -297,7 +297,7 @@ pub fn columns_for(w: Int) -> Array[(String, Int, Int)] {
   var rank = 5
   while rank >= 0 {
     let most = rank
-    let kept = bench_columns().filter(fn(c: (String, Int, Int)) -> Bool { c.2 <= most })
+    let kept = bench_columns.filter(fn(c: (String, Int, Int)) -> Bool { c.2 <= most })
     if w - kept.fold(0, fn(n: Int, c: (String, Int, Int)) -> Int { n + c.1 }) >= 20 {
       return kept
     }

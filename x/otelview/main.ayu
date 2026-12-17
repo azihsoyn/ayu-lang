@@ -72,11 +72,11 @@ fn answer(inbox: Chan[Result[otelview.Got, String]], req: http.Request) -> http.
 
 // The most a request's body may be: a trace of 256 MiB is over a million
 // spans.
-fn limit() -> Int = 268435456
+const limit: Int = 256 * 1024 * 1024
 
 fn taken(inbox: Chan[Result[otelview.Got, String]], req: http.Request, body: http.Incoming) -> http.Response with Net, Spawn {
   let add = fn(all: Bytes, piece: Bytes) -> Step[Bytes] { Continue(all.concat(piece)) }
-  match body.fold(Bytes.new(), add, limit: limit(), within: Duration.s(60)) {
+  match body.fold(Bytes.new(), add, limit: limit, within: Duration.s(60)) {
     Ok(bytes) => answer(inbox, req.with_bytes(bytes))
     Err(why) => why.response()
   }

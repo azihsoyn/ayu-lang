@@ -1550,6 +1550,10 @@ pub struct TemplateInfo {
     pub span: Span,
 }
 
+/// The mutation sites one module of `ayu test --mutate` can hold: one
+/// exported `i64` global of reached bits per 64.
+pub const MAX_MUTANTS: u32 = 1 << 16;
+
 #[derive(Debug, Clone)]
 pub struct TExpr {
     pub kind: TExprKind,
@@ -1893,6 +1897,12 @@ pub enum TExprKind {
     /// function that says `Log` (SPEC §6.1). A task's own, which `spawn`
     /// passes on.
     LogLevel,
+    /// `?mutant(k)`, which only `ayu test --mutate` writes into a program
+    /// (`k` an `Int` literal, the mutation site): whether site `k` is the
+    /// mutant the host runs, the exported global `ayu_mutant_active`. It
+    /// also marks site `k` as reached, in the exported globals
+    /// `ayu_mutant_reached_<n>` (bit `k % 64` of the `k / 64`th).
+    Mutant(u32),
     /// `tz_data()` (prelude only): the time zones the program carries, in
     /// `src/tzdata/zones.bin`'s form, which the compiler writes into the
     /// module (`crate::tzdata`).
@@ -4221,6 +4231,7 @@ pub fn for_each_child(e: &mut TExpr, f: &mut dyn FnMut(&mut TExpr)) {
         | TExprKind::Continue
         | TExprKind::Cancelled(_)
         | TExprKind::DebugOutput
+        | TExprKind::Mutant(_)
         | TExprKind::HashSeed
         | TExprKind::LogLevel
         | TExprKind::TzData
@@ -4350,6 +4361,7 @@ pub fn for_each_child_ref<'a>(e: &'a TExpr, f: &mut dyn FnMut(&'a TExpr)) {
         | TExprKind::Continue
         | TExprKind::Cancelled(_)
         | TExprKind::DebugOutput
+        | TExprKind::Mutant(_)
         | TExprKind::HashSeed
         | TExprKind::LogLevel
         | TExprKind::TzData
@@ -9145,6 +9157,23 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     }
                     self.args(name, &[], args, span)?;
                     (TExprKind::HashSeed, Types::INT)
+                } else if name == "?mutant" {
+                    // Written only by `ayu test --mutate`, which builds the
+                    // call; a program cannot spell the name.
+                    let args = self.args(name, &[Types::INT], args, span)?;
+                    let site = match args[0].kind {
+                        TExprKind::Int(k) if (0..MAX_MUTANTS as i64).contains(&k) => k as u32,
+                        _ => {
+                            return self.err(
+                                span,
+                                format!(
+                                    "'?mutant' takes a site from 0 to {}, written as a literal",
+                                    MAX_MUTANTS - 1
+                                ),
+                            );
+                        }
+                    };
+                    (TExprKind::Mutant(site), Types::BOOL)
                 } else if name == "tz_data" {
                     if !self.decl.prelude {
                         return self.err(

@@ -1315,6 +1315,29 @@ pub fn check_with_before(
     })
 }
 
+/// [`check_mode`] of a program given as text, with `edit` applied to its
+/// syntax tree before type checking: how `ayu test --mutate` writes its
+/// `?mutant(k)` sites, which a program cannot spell.
+pub fn check_edited(
+    src: &str,
+    mode: Mode,
+    edit: impl FnOnce(&mut ast::Program) + Send,
+) -> Result<typeck::TProgram, CompileError> {
+    on_compiler_stack(|| {
+        let tokens = lexer::lex(src)?;
+        let mut program = parser::parse(tokens, src)?;
+        if program.imports.is_empty() {
+            edit(&mut program);
+            derived::resolve(&mut program.items)?;
+            return check_program(program, mode, &[], Default::default());
+        }
+        let mut files = Vec::new();
+        let mut program = package::load_text_into(src, &mut files)?;
+        edit(&mut program);
+        check_program(program, mode, &files, Default::default())
+    })
+}
+
 /// Generates a module for `ayu bench`: without trace points, which would
 /// be measured too.
 pub fn generate_benches(typed: &typeck::TProgram) -> Vec<u8> {

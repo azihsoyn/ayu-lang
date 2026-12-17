@@ -10758,7 +10758,7 @@ impl Ctx<'_> {
         // match does not own it (see `owners`).
         match scrut.kind {
             TExprKind::Local(w) | TExprKind::Move(w)
-                if crate::perceus::borrows_scrutinee(scrut, arms, self.borrowed) =>
+                if crate::perceus::borrows_scrutinee(scrut, *local, arms, self.borrowed) =>
             {
                 s.local_get(self.local(w));
             }
@@ -14847,7 +14847,8 @@ pub(crate) fn owners(f: &TFunc) -> Vec<bool> {
             TExprKind::Match {
                 scrut, local, arms, ..
             } => {
-                owners[*local as usize] = !crate::perceus::borrows_scrutinee(scrut, arms, borrowed);
+                owners[*local as usize] =
+                    !crate::perceus::borrows_scrutinee(scrut, *local, arms, borrowed);
                 arms.iter().for_each(|a| pat(&a.pat, owners));
             }
             _ => {}

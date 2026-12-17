@@ -118,6 +118,7 @@ pub fn optimize(prog: &mut TProgram) {
             }
         }
         let owners = owners(f);
+        let borrowed = f.borrowed.clone();
         let candidates: Vec<bool> = (0..owners.len())
             .map(|i| {
                 let ty = if i < f.params.len() {
@@ -155,6 +156,7 @@ pub fn optimize(prog: &mut TProgram) {
             parts: &parts,
             temps_only: Default::default(),
             exit: &exit,
+            borrowed: &borrowed,
             params: &params,
             types,
             loops: Default::default(),
@@ -220,14 +222,20 @@ pub fn borrow(prog: &mut TProgram) {
             if let Some(r) = f.result_local {
                 filled[r as usize] = true;
             }
+            // The temporaries of matches that may lend their scrutinee
+            // (see [`lends_parts`]).
+            let mut lending = vec![false; count];
             for e in contracts_and_body(f) {
                 each(e, &mut |e| match &e.kind {
                     TExprKind::SetLocal(i, _) => assigned[*i as usize] = true,
                     TExprKind::ForChan { var: i, .. } => filled[*i as usize] = true,
-                    TExprKind::Match { arms, .. } => {
+                    TExprKind::Match {
+                        scrut, local, arms, ..
+                    } => {
                         for a in arms {
                             binds(&a.pat, &mut |l| bound[l as usize] = true);
                         }
+                        lending[*local as usize] = may_lend(scrut, arms, types);
                     }
                     _ => {}
                 });
@@ -244,6 +252,9 @@ pub fn borrow(prog: &mut TProgram) {
                     // A closure's body borrows the closure from the start
                     // (see below), so what it captured, read out of it
                     // into variables, can be borrowed too.
+                    if lending[i] {
+                        return true;
+                    }
                     let kind = if i == 0 && f.closure {
                         true
                     } else if i < f.params.len() {
@@ -412,6 +423,16 @@ fn binds(p: &TPat, f: &mut dyn FnMut(u32)) {
     }
 }
 
+/// The variables `p` binds, each with its type; `ty` is the type of what
+/// `p` matches.
+fn binds_typed(p: &TPat, ty: crate::types::Ty, f: &mut dyn FnMut(u32, crate::types::Ty)) {
+    match p {
+        TPat::Bind(l) => f(*l, ty),
+        TPat::Ctor { fields, .. } => fields.iter().for_each(|(p, t)| binds_typed(p, *t, f)),
+        _ => {}
+    }
+}
+
 /// The local `e` reads, if it is a variable.
 fn var(e: &TExpr) -> Option<u32> {
     match e.kind {
@@ -420,11 +441,69 @@ fn var(e: &TExpr) -> Option<u32> {
     }
 }
 
-/// Whether a `match` on `scrut` borrows it: the scrutinee is a borrowed
-/// local, and no arm needs to own it to reuse its memory.
-pub fn borrows_scrutinee(scrut: &TExpr, arms: &[crate::typeck::TArm], borrowed: &[bool]) -> bool {
-    var(scrut).is_some_and(|w| borrowed.get(w as usize) == Some(&true))
-        && arms.iter().all(|a| reuse_size(a).is_none())
+/// Whether a `match` on `scrut` borrows it: no arm needs to own it to reuse
+/// its memory, and the scrutinee is a borrowed local, or a variable the
+/// match lends (its temporary `local` is marked borrowed; see [`may_lend`]).
+pub fn borrows_scrutinee(
+    scrut: &TExpr,
+    local: u32,
+    arms: &[crate::typeck::TArm],
+    borrowed: &[bool],
+) -> bool {
+    let is = |i: u32| borrowed.get(i as usize) == Some(&true);
+    arms.iter().all(|a| reuse_size(a).is_none())
+        && (var(scrut).is_some_and(is) || matches!(scrut.kind, TExprKind::Local(_)) && is(local))
+}
+
+/// Whether a `match` on a variable the function owns may lend it: bind its
+/// parts without references of their own, as a borrowed scrutinee's are.
+/// The variable holds them for as long as an arm runs when no arm assigns
+/// it or binds it again, and some part it binds is counted. `demote` then
+/// keeps the lending only if every part bound is only looked at, and no arm
+/// keeps a borrowed value in a variable, which could outlive the arm.
+///
+/// Without it, a part bound only to be looked at (`Some(m) =>
+/// m.contains(k)`) holds a reference until it is bound again or the
+/// function returns, and a later update of the same value
+/// (`m.insert(k, v)`) copies it instead of changing it in place.
+fn may_lend(scrut: &TExpr, arms: &[crate::typeck::TArm], types: &Types) -> bool {
+    let TExprKind::Local(w) = scrut.kind else {
+        return false;
+    };
+    let mut counted = false;
+    for a in arms {
+        binds_typed(&a.pat, scrut.ty, &mut |_, ty| counted |= managed(types, ty));
+    }
+    counted
+        && arms.iter().all(|a| {
+            reuse_size(a).is_none() && a.guard.iter().chain([&a.body]).all(|e| !lets_go(e, w))
+        })
+}
+
+/// Whether `e` assigns variable `w` or binds it again.
+fn lets_go(e: &TExpr, w: u32) -> bool {
+    let mut found = false;
+    each(e, &mut |e| match &e.kind {
+        TExprKind::SetLocal(i, _) | TExprKind::ForChan { var: i, .. } => found |= *i == w,
+        TExprKind::Match { arms, .. } => {
+            for a in arms {
+                binds(&a.pat, &mut |l| found |= l == w);
+            }
+        }
+        _ => {}
+    });
+    found
+}
+
+/// Whether `e` keeps a borrowed value in a borrowed variable.
+fn keeps_borrowed(e: &TExpr, borrowed: &[bool]) -> bool {
+    let mut found = false;
+    each(e, &mut |e| {
+        if let TExprKind::SetLocal(i, v) = &e.kind {
+            found |= borrowed.get(*i as usize) == Some(&true) && borrowed_source(v, borrowed);
+        }
+    });
+    found
 }
 
 /// Whether `e` can be assigned to a borrowed variable: it reads a borrowed
@@ -621,19 +700,49 @@ fn demote(e: &TExpr, mine: &mut [bool], cx: &Demote) {
                 demote(x, mine, cx);
             }
         }
-        TExprKind::Match { scrut, arms, .. } => {
-            if !borrows_scrutinee(scrut, arms, mine) {
+        TExprKind::Match {
+            scrut, local, arms, ..
+        } => {
+            let local = *local as usize;
+            // A borrowed scrutinee needs no lending.
+            if var(scrut).is_some_and(|w| mine[w as usize]) {
+                mine[local] = false;
+            }
+            let owned = |mine: &mut [bool]| {
                 demote(scrut, mine, cx);
                 // The scrutinee is owned, and so are the parts bound.
                 for a in arms {
                     binds(&a.pat, &mut |l| mine[l as usize] = false);
                 }
+            };
+            if !borrows_scrutinee(scrut, local as u32, arms, mine) {
+                owned(mine);
             }
             for a in arms {
                 if let Some(g) = &a.guard {
                     demote(g, mine, cx);
                 }
                 demote(&a.body, mine, cx);
+            }
+            // A match that lends its scrutinee only lets its arms look at
+            // the parts (see [`may_lend`]).
+            if mine[local] {
+                let mut looked_at = true;
+                for a in arms {
+                    binds_typed(&a.pat, scrut.ty, &mut |l, ty| {
+                        looked_at &= !managed(cx.types, ty) || mine[l as usize];
+                    });
+                }
+                let kept = arms.iter().any(|a| {
+                    a.guard
+                        .iter()
+                        .chain([&a.body])
+                        .any(|e| keeps_borrowed(e, mine))
+                });
+                if !looked_at || kept {
+                    mine[local] = false;
+                    owned(mine);
+                }
             }
         }
         TExprKind::Call(Callee::Func(g), args) => {
@@ -1050,6 +1159,9 @@ struct Pass<'a> {
     temps_only: std::cell::Cell<bool>,
     /// What is live when the function returns.
     exit: &'a Live,
+    /// The function's borrowed locals: among them, the temporaries of the
+    /// matches that lend their scrutinee (see [`may_lend`]).
+    borrowed: &'a [bool],
     /// Which parameters of each function are borrowed.
     params: &'a [Vec<bool>],
     types: &'a Types,
@@ -1311,6 +1423,14 @@ impl Pass<'_> {
                 }
                 entry.reverse();
                 next.remove(local);
+                // A match that lends its scrutinee reads it without taking
+                // its reference: the variable keeps it.
+                if let TExprKind::Local(v) = scrut.kind
+                    && borrows_scrutinee(scrut, *local, arms, self.borrowed)
+                {
+                    next.insert(v);
+                    return next;
+                }
                 // A variable matched on that only some arms read again (in
                 // a loop, `match rest { Cons(x, t) => rest = t, Nil => ... }`)
                 // moves into the match, so that the others own the scrutinee

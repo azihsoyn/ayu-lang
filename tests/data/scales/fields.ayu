@@ -118,3 +118,33 @@ fn slots(n: Int) -> Int {
   }
   table.len()
 }
+
+// A part a `match` binds only to look at is lent, not counted: before,
+// `m` held a reference until it was bound again, and the insert after
+// copied the whole map, round after round.
+fn looked_then_inserted(n: Int) -> Int {
+  var seen: Option[Map[String, Bool]] = Some(Map.new())
+  var dup = 0
+  for i in 0..n {
+    let name = "k${i}"
+    match seen {
+      Some(m) => if m.contains(name) { dup = dup + 1 }
+      None => {}
+    }
+    match seen {
+      Some(m) => {
+        seen = None
+        seen = Some(m.insert(name, true))
+      }
+      None => {}
+    }
+  }
+  match seen {
+    Some(m) => m.len() + dup
+    None => 0
+  }
+}
+
+test "a part looked at, then the whole updated" {
+  assert_scales(GrowsLinear, from: 1000, make: fn(n: Int) -> Int { n }, run: looked_then_inserted)
+}

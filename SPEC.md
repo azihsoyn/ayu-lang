@@ -2861,6 +2861,12 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
     it for a caller to know `-1 <= byte(b, i) <= 255`. Calls into another package are
     seen through its contracts only: they are what it promises, and its bodies may
     change. `ayu diff` and contract compatibility keep to the contracts too.
+    `compare`, `min` and `max` of two `Int`s are computed, not called.
+  - A counterexample that uses a call read only by its contract may not break the goal
+    when run: the solver may pick a result the callee never returns. It is shown so:
+    `might fail: ensures result > 0 (f); a case found with calls the verifier reads only
+    by their contracts, which may not be real: when x = 1`, and in JSON with `"exact":
+    false`. The goal still might fail.
   - `Int` is a mathematical integer: an operation whose result does not fit in 64 bits
     fails, so wherever the program goes on, the two agree. (Bit-vectors would model 64-bit
     arithmetic directly, but Z3 gives up on their multiplication: `s == i * (i + 1) / 2`
@@ -3020,7 +3026,8 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
     "goals": [
       {"function": "abs", "kind": "overflow", "callee": null, "clause": "-", "part": null,
        "line": 3, "col": 14, "outcome": "might_fail",
-       "counterexample": [{"name": "x", "value": "-9223372036854775808"}]},
+       "counterexample": [{"name": "x", "value": "-9223372036854775808"}],
+       "exact": true},
       {"function": "neg", "kind": "ensures", "callee": null, "clause": "result <= 0",
        "part": null, "line": 5, "col": 3, "outcome": "unchecked",
        "reason": "the verifier does not handle holes yet"}, ...]

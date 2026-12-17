@@ -42,12 +42,12 @@ fn report(src: &str) -> String {
 }
 
 /// Whether a line of a `.goals` file matches one of the report. A line
-/// that ends `e.g. when ...` matches any counterexample: where the solver
+/// that ends `when ...` matches any counterexample: where the solver
 /// may pick a different one (its version decides), the file says only that
 /// the goal fails.
 fn matches(want: &str, got: &str) -> bool {
     match want.strip_suffix(" ...") {
-        Some(prefix) if prefix.ends_with("e.g. when") => got.starts_with(prefix),
+        Some(prefix) if prefix.ends_with(" when") => got.starts_with(prefix),
         _ => want == got,
     }
 }
@@ -120,6 +120,7 @@ fn goal_parts() {
         site: None,
         span: Default::default(),
         outcome: Outcome::Proved,
+        guessed: false,
     };
     assert_eq!(
         goal("ensures result >= 0").parts(),
@@ -170,7 +171,7 @@ fn neg(x: Int) -> Int
         "{json}"
     );
     assert!(
-        json.contains(r#"{"function":"abs","kind":"overflow","callee":null,"clause":"-","part":null,"line":3,"col":14,"outcome":"might_fail","counterexample":[{"name":"x","value":"-9223372036854775808"}]}"#),
+        json.contains(r#"{"function":"abs","kind":"overflow","callee":null,"clause":"-","part":null,"line":3,"col":14,"outcome":"might_fail","counterexample":[{"name":"x","value":"-9223372036854775808"}],"exact":true}"#),
         "{json}"
     );
     assert!(

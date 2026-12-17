@@ -1,0 +1,5 @@
+12:3: might fail: same as 'shipping' (shipping_off_by_one), e.g. when subtotal = 5000, remote = false
+20:3: proved: same as 'shipping' (shipping_fast)
+28:3: proved: ensures 0 <= result && result <= 10 (capped)
+43:3: might fail: ensures result == n (counted); a case found with calls the verifier reads only by their contracts, which may not be real: when n = 0
+proved: 10 operation(s) do not overflow

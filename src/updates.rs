@@ -314,6 +314,24 @@ struct Gen {
 
 /// An element written out (see [`Gen::write_out`]): what it holds, with
 /// the expressions of its values, in the environment's names.
+/// An event an element listens to.
+struct Event {
+    name: String,
+    body: String,
+    sure: bool,
+}
+
+impl Event {
+    /// An event whose `body` always makes a message.
+    fn sure(name: &str, body: String) -> Event {
+        Event {
+            name: name.to_string(),
+            body,
+            sure: true,
+        }
+    }
+}
+
 struct El {
     site: usize,
     tag: String,
@@ -321,7 +339,9 @@ struct El {
     statics: Vec<(String, String)>,
     /// An event's name, and the expression of its message (`ayu_value`
     /// is what the event says).
-    events: Vec<(String, String)>,
+    /// Each event's name, and what makes its message from `ayu_value`: the
+    /// message itself if `sure`, or an `Option` of one.
+    events: Vec<Event>,
     /// What each attribute worked out reads, and its expression.
     attrs: Vec<(u64, String)>,
     children: Vec<Child>,
@@ -538,7 +558,7 @@ impl Gen {
         let m = self.msg_type.clone();
         let mut addressed = std::mem::take(&mut self.body_next);
         let mut raw_statics: Vec<(String, String)> = Vec::new();
-        let mut raw_events: Vec<(String, String)> = Vec::new();
+        let mut raw_events: Vec<Event> = Vec::new();
         let mut raw_attrs: Vec<(u64, String)> = Vec::new();
         let mut raw_children: Vec<Child> = Vec::new();
         for a in attrs {
@@ -582,25 +602,25 @@ impl Gen {
                                 msg,
                             ] if literal(ev) => {
                                 let h = self.hole(msg);
-                                Some((ev.clone(), format!("Some({h})")))
+                                Some(Event::sure(ev, h))
                             }
                             _ => return Err("an event of a name worked out".into()),
                         },
                         ExprKind::Ctor(c, args) if c == "std/html.OnInput" && args.len() == 1 => {
                             let h = self.hole(&args[0]);
-                            Some((
-                                "input".to_string(),
+                            Some(Event::sure(
+                                "input",
                                 format!(
-                                    "let ayu_env_make = {{\n {h}\n }}\n Some(ayu_env_make(ayu_value))"
+                                    "let ayu_env_make = {{\n {h}\n }}\n ayu_env_make(ayu_value)"
                                 ),
                             ))
                         }
                         ExprKind::Ctor(c, args) if c == "std/html.OnCheck" && args.len() == 1 => {
                             let h = self.hole(&args[0]);
-                            Some((
-                                "change".to_string(),
+                            Some(Event::sure(
+                                "change",
                                 format!(
-                                    "let ayu_env_make = {{\n {h}\n }}\n Some(ayu_env_make(ayu_value == \"true\"))"
+                                    "let ayu_env_make = {{\n {h}\n }}\n ayu_env_make(ayu_value == \"true\")"
                                 ),
                             ))
                         }
@@ -608,10 +628,11 @@ impl Gen {
                             if c == "std/html.on_keydown" && args.len() == 1 =>
                         {
                             let h = self.hole(&args[0]);
-                            Some((
-                                "keydown".to_string(),
-                                format!("html.pressed({{\n {h}\n }}, ayu_value)"),
-                            ))
+                            Some(Event {
+                                name: "keydown".to_string(),
+                                body: format!("html.pressed({{\n {h}\n }}, ayu_value)"),
+                                sure: false,
+                            })
                         }
                         ExprKind::Ctor(c, _) if c == "std/html.Prop" => None,
                         _ => return Err("an attribute of an unknown shape".into()),
@@ -620,9 +641,9 @@ impl Gen {
                 ExprKind::Call(c, _) if c == "std/html.attr_of" => None,
                 _ => return Err("an attribute of an unknown shape".into()),
             };
-            if let Some((ev, body)) = event {
+            if let Some(ev) = event {
                 addressed = true;
-                raw_events.push((ev, body));
+                raw_events.push(ev);
                 continue;
             }
             let reads = self.reads(a, loops);
@@ -858,8 +879,8 @@ impl Gen {
             for (n, v) in &el.statics {
                 *out += &format!("dom_attr({n:?}, {v:?})\n");
             }
-            for (ev, _) in &el.events {
-                *out += &format!("dom_attr(\"ayu:on:{ev}\", \"\")\n");
+            for Event { name, .. } in &el.events {
+                *out += &format!("dom_attr(\"ayu:on:{name}\", \"\")\n");
             }
             for (_, x) in &el.attrs {
                 *out += &format!("html.g_attr({{\n{x}\n}}, {a})\n");
@@ -1060,10 +1081,18 @@ impl Gen {
         fn message(el: &El, out: &mut String) {
             if !el.events.is_empty() {
                 *out += &format!("if html.g_here(segs, \"{}\") {{\n", el.site);
-                for (ev, body) in &el.events {
-                    *out += &format!(
-                        "if event == {ev:?} {{\nmatch {{\nlet ayu_value = said\n{body}\n}} {{\nSome(ayu_m) => return Some(ayu_m)\nNone => {{}}\n}}\n}}\n"
-                    );
+                for Event { name, body, sure } in &el.events {
+                    // A message that is always made is returned as it is,
+                    // not built in a `Some`, taken apart and built again.
+                    *out += &if *sure {
+                        format!(
+                            "if event == {name:?} {{\nlet ayu_value = said\nreturn Some({{\n{body}\n}})\n}}\n"
+                        )
+                    } else {
+                        format!(
+                            "if event == {name:?} {{\nmatch {{\nlet ayu_value = said\n{body}\n}} {{\nSome(ayu_m) => return Some(ayu_m)\nNone => {{}}\n}}\n}}\n"
+                        )
+                    };
                 }
                 *out += "}\n";
             }
@@ -1093,7 +1122,7 @@ impl Gen {
                 t += &format!(" ayu-at=\"{}\"", el.site);
             }
             if !el.events.is_empty() {
-                let kinds: Vec<&str> = el.events.iter().map(|(e, _)| e.as_str()).collect();
+                let kinds: Vec<&str> = el.events.iter().map(|e| e.name.as_str()).collect();
                 t += &format!(" ayu-on=\"{}\"", kinds.join(" "));
             }
             for (n, v) in &el.statics {

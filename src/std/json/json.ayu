@@ -256,9 +256,9 @@
 /// `message`, and shows as `todos[0].tags[1]: expected a String, found an Int`: the
 /// kind of what was found, not the value. A value that is read is someone's data, and
 /// an error is logged, sent to a client and kept; a field that nobody marked `PII` may
-/// hold a name. The value is kept apart, in `found` (as JSON, and the start of a long
-/// text; nothing for an array, an object, or a field of a `Secret` or a `PII`), and
-/// `e.detailed()` writes the error with it, `...: expected a String, found an Int: 2`,
+/// hold a name. The value is kept apart, in `found` (a `Value`, with the start of a
+/// long text; nothing for an array, an object, or a field of a `Secret` or a `PII`),
+/// and `e.detailed()` writes the error with it as JSON, `...: expected a String, found an Int: 2`,
 /// where the program asks: at a developer's terminal, not in a log that is kept.
 /// `std/http`'s answers, `std/config` and `std/db` never say it. `json.Error` has
 /// `Detailed`, so a debug run (`ayu run`, `ayu test`; §12.12) writes the value for a
@@ -386,9 +386,12 @@ pub enum Value derives Eq {
 pub struct Error derives Eq {
   path: String
   message: String
-  // The value that did not fit, as JSON, where it is one value and not a
-  // field of a `Secret` or a `PII`. It is not in what the error shows.
-  found: Option[String]
+  // The value that did not fit, where it is one value and not a field of a
+  // `Secret` or a `PII`: not an array or an object, and a String cut to 40
+  // characters. It is not in what the error shows. It is kept as a value and
+  // written only by `detailed`, so a program that never asks for that has no
+  // writer of JSON for it.
+  found: Option[Value]
 }
 
 // The error with the value that was found: `age: expected an Int, found a
@@ -398,7 +401,7 @@ pub struct Error derives Eq {
 // log line (SPEC §12.12); a release run, and `Show`, do not.
 impl Detailed for Error {
   fn detailed(self) -> String = match self.found {
-    Some(value) => "${self}: ${value}"
+    Some(value) => "${self}: ${text(value)}"
     None => "${self}"
   }
 }
@@ -2125,7 +2128,7 @@ pub fn error[T](message: String) -> Result[T, Error] = Err(Error { path: "", mes
 /// `expected "Red", "Green" or "Blue", found another String`. The name is
 /// kept apart, as a value that does not fit is.
 pub fn other_name[T](names: String, *, name: String) -> Result[T, Error] =
-  Err(Error { path: "", message: "expected ${names}, found another String", found: Some(text(String(if name.len() > 40 { name.substring(0, 40) + "..." } else { name }))) })
+  Err(Error { path: "", message: "expected ${names}, found another String", found: Some(String(cut(name))) })
 
 /// What was read from the field `name` of a value, with the name added to
 /// where an error is: for a field that is read in steps, as
@@ -2210,11 +2213,14 @@ fn expected[T](what: String, found: Value) -> Result[T, Error] {
   let value = match found {
     Array(_) => None
     Object(_) => None
-    String(s) => Some(text(String(if s.len() > 40 { s.substring(0, 40) + "..." } else { s })))
-    other => Some(text(other))
+    String(s) => Some(String(cut(s)))
+    other => Some(other)
   }
   Err(Error { path: "", message: "expected ${what}, found ${kind}", found: value })
 }
+
+// A String found where it did not fit, as much of it as an error keeps.
+fn cut(s: String) -> String = if s.len() > 40 { s.substring(0, 40) + "..." } else { s }
 
 // A field's name as a part of a path: as it is, or in brackets and quotes if
 // it would read as more than one part (`["a.b"]`).
@@ -2227,7 +2233,7 @@ fn key(name: String) -> String {
     simple = is_digit(c) || c == 95 || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c >= 128
     i = i + 1
   }
-  if simple { name } else { "[" + text(String(name)) + "]" }
+  if simple { name } else { "[" + finish(put_quoted(Bytes.new(), name)) + "]" }
 }
 
 // The error `e` of a part of a value, as an error of the value: `part` is

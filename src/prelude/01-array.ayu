@@ -20,6 +20,34 @@ pub fn array_last[T](a: Array[T]) -> Option[T] = a.get(a.len() - 1)
 /// Whether it has no elements.
 pub fn array_is_empty[T](a: Array[T]) -> Bool = a.len() == 0
 
+/// These elements, then `other`'s.
+///
+/// ```ayu run
+/// pub fn main() with Stdio {
+///   print("${[1, 2].concat([3])} ${[1].concat([])}")
+/// }
+/// ```
+///
+/// ```output
+/// [1, 2, 3] [1]
+/// ```
+pub fn array_concat[T](a: Array[T], other: Array[T]) -> Array[T]
+  ensures result.len() == a.len() + other.len()
+{
+  var out: Array[T] = Array.with_capacity(a.len() + other.len())
+  var i = 0
+  while i < a.len() {
+    out = out.raw_push(a.raw_get(i))
+    i = i + 1
+  }
+  var j = 0
+  while j < other.len() {
+    out = out.raw_push(other.raw_get(j))
+    j = j + 1
+  }
+  out
+}
+
 /// `Array.filled(n, x)`: `n` copies of `x`.
 pub fn filled_array[T](n: Int, x: T) -> Array[T]
   ensures result.len() == if n > 0 { n } else { 0 }

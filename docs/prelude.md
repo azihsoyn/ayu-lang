@@ -292,6 +292,28 @@ fn rem(self, y: Float) -> Float
 The remainder of `x / y` that has the sign of `x`, as C's fmod and Go's
 math.Mod: `(-7.0).rem(2.0)` is -1.0, and `x.rem(0.0)` is NaN.
 
+#### to_fixed
+
+```ayu fragment
+fn to_fixed(self, decimals: Int) -> String
+```
+
+Text for a Float with `decimals` digits after the point (0 to 15,
+clamped), rounded from its exact value, ties to even: `6.4` with 2 is
+`6.40`, `2.5` with 0 is `2`. A value that rounds to zero has no sign. One
+whose digits would be more than 15 in all, and NaN and the infinities, are
+written as `to_string` writes them.
+
+```ayu run
+pub fn main() with Stdio {
+  print("${6.4.to_fixed(2)} ${(-1.25).to_fixed(1)} ${0.125.to_fixed(0)}")
+}
+```
+
+```output
+6.40 -1.2 0
+```
+
 #### to_string
 
 ```ayu fragment
@@ -495,6 +517,26 @@ fn repeat(self, n: Int) -> String
 None of it for `n` of 0 or less. The text is built by doubling, in
 as many steps as `n` has bits.
 
+#### drop_last
+
+```ayu fragment
+fn drop_last(self, n: Int) -> String
+```
+
+The text without its last `n` characters (code points): what a
+Backspace leaves of what was typed. None of it when it has `n` or fewer,
+all of it for `n` of 0 or less.
+
+```ayu run
+pub fn main() with Stdio {
+  print("${"鮎fish".drop_last(4)} [${"ab".drop_last(5)}] ${"ab".drop_last(0)}")
+}
+```
+
+```output
+鮎 [] ab
+```
+
 #### to_upper
 
 ```ayu fragment
@@ -610,6 +652,24 @@ fn is_empty[T](self) -> Bool
 ```
 
 Whether it has no elements.
+
+#### concat
+
+```ayu fragment
+fn concat[T](self, other: Array[T]) -> Array[T]
+```
+
+These elements, then `other`'s.
+
+```ayu run
+pub fn main() with Stdio {
+  print("${[1, 2].concat([3])} ${[1].concat([])}")
+}
+```
+
+```output
+[1, 2, 3] [1]
+```
 
 #### map
 
@@ -883,6 +943,14 @@ fn len[T](self) -> Int
 ```
 
 How many elements it has. It walks the list.
+
+#### is_empty
+
+```ayu fragment
+fn is_empty[T](self) -> Bool
+```
+
+Whether it has no elements.
 
 #### reverse
 

@@ -73,6 +73,35 @@ pub fn string_repeat(s: String, n: Int) -> String
   out
 }
 
+/// The text without its last `n` characters (code points): what a
+/// Backspace leaves of what was typed. None of it when it has `n` or fewer,
+/// all of it for `n` of 0 or less.
+///
+/// ```ayu run
+/// pub fn main() with Stdio {
+///   print("${"鮎fish".drop_last(4)} [${"ab".drop_last(5)}] ${"ab".drop_last(0)}")
+/// }
+/// ```
+///
+/// ```output
+/// 鮎 [] ab
+/// ```
+pub fn string_drop_last(s: String, n: Int) -> String
+  ensures result.len() <= s.len()
+{
+  var end = s.len()
+  var k = n
+  while k > 0 && end > 0 {
+    end = end - 1
+    // A UTF-8 continuation byte (10xxxxxx) is not where a character starts.
+    while end > 0 && s.byte_at(end) / 64 == 2 {
+      end = end - 1
+    }
+    k = k - 1
+  }
+  s.substring(0, end)
+}
+
 /// ASCII case mapping, as `Char`'s `to_upper()` and `to_lower()`: other
 /// characters stay as they are. Only bytes below 128 change, so the text
 /// stays UTF-8.

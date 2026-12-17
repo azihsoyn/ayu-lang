@@ -6263,7 +6263,8 @@ test "reads config" with Fs {          // tests declare their capabilities too
       the `Test` capability (`test_once` and `test_id` are shared between runs), and
       `assert_scales`, which measures.
     - A failure is never kept. The passes are kept in `$AYU_HOME/cache/passes`, the newest
-      50,000; `AYU_NO_CACHE` runs every test.
+      50,000; `AYU_NO_CACHE` runs every test, and so do `--trace` and an OTLP endpoint
+      (§12.7), which send what each test did.
   - `--affected [<rev>]` runs only the tests a change can affect, for a machine that has
     not run them before (CI): it compiles each package as it is at `<rev>` too, and runs a
     test whose fingerprint (above) differs from its own there, a test that was not there,
@@ -7170,9 +7171,9 @@ same trace.
   by the real clock, not the test's virtual one, and the trace's id is new for every
   `ayu test`, so CI's runs never share one. A `for` test sends its first run and, if it
   fails, the run with the smallest failing inputs, not the hundred in between; under the
-  deterministic scheduler, the first seed's and the failing seed's. A test that did not
-  run (§12.2, kept) sends nothing, and neither does a systematic run (`--systematic`,
-  `--schedule`).
+  deterministic scheduler, the first seed's and the failing seed's. Every test runs,
+  the ones kept as passed (§12.2) too, so that the trace has them all; a systematic run
+  (`--systematic`, `--schedule`) sends nothing.
   - **A failure is a status and a place.** The test's span, and the call the test
     stopped in, have the error status, with no message: what a failed `assert_eq` says
     holds the values it compared, and the inputs that made a `for` test fail are data,

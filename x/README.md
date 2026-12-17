@@ -171,15 +171,14 @@ text before text or a list is not noted.
 
 ```sh
 ayu run x/otelview                     # in one terminal: listens on 127.0.0.1:4318
-AYU_NO_CACHE=1 OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318 ayu test   # in another
+OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318 ayu test             # in another
 OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318 ayu bench examples/fib.ayu
 ```
 
 A viewer for what `ayu test` and `ayu bench` send over OTLP/HTTP (JSON, SPEC §12.7 and
 §12.11), with nothing else to run: no collector, no Grafana. It is built on `std/term`,
 and listens on this machine alone (`--port` for another port than OTLP's 4318); what it
-is sent is kept in memory, until it ends. A test whose result `ayu test` kept from before (`passed before`)
-does not run, and sends nothing: `AYU_NO_CACHE=1` runs them all.
+is sent is kept in memory, until it ends.
 
 | On the screen | What it is |
 | --- | --- |

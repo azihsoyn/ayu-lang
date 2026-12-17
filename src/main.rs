@@ -761,10 +761,11 @@ fn real_main() -> Result<()> {
                 "ayu test",
             );
             // A test kept as passed is not run, and so not traced: with
-            // --trace, every test runs.
-            let kept = match &trace_file {
-                Some(_) => None,
-                None => ayu::testcache::passes(&options).map(std::sync::Arc::new),
+            // --trace or an OTLP endpoint, every test runs.
+            let kept = if trace_file.is_some() || otlp.is_some() {
+                None
+            } else {
+                ayu::testcache::passes(&options).map(std::sync::Arc::new)
             };
             let options = ayu::runtime::TestOptions {
                 jobs: Some(shared.clone()),

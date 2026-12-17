@@ -580,14 +580,23 @@ fn keys(prog: &TProgram) -> HashMap<u32, (String, Key)> {
         .iter()
         .map(|f| (f.name.as_str(), f.package.as_str()))
         .collect();
-    // The site of an `at` or a `set` names the method; its check belongs to
+    // The site of an `at`, a `set`, a `raw_append` or a `raw_word` names
+    // the method; its check belongs to
     // the function the call is in. A site is made once, in one body; were a
     // body ever copied into two functions, the first in `prog.funcs` would
     // name it, which is the same in every build.
     let mut within: HashMap<u32, &str> = HashMap::new();
     for f in &prog.funcs {
         crate::verify::each_expr(&f.body, &mut |e| {
-            if let TExprKind::ArrayOp(ArrayOp::Get(site) | ArrayOp::Set(site), _, _) = &e.kind
+            if let TExprKind::ArrayOp(
+                ArrayOp::Get(site)
+                | ArrayOp::Set(site)
+                | ArrayOp::Append(site)
+                | ArrayOp::AppendStr(site)
+                | ArrayOp::Word(site),
+                _,
+                _,
+            ) = &e.kind
                 && *site != 0
             {
                 within.entry(*site).or_insert(f.name.as_str());

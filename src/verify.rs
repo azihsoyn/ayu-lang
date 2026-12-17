@@ -1389,6 +1389,16 @@ impl<'p> Cx<'p> {
             cx.assumptions.push(format!("(=> {pc} {cond})"));
             Ok(i)
         };
+        // The range check of `raw_append` and `raw_word`: a goal, as an
+        // index is, and past it, it held.
+        let bound = |cx: &mut Self, site: u32, cond: String| {
+            if site != 0 && !cx.in_contract {
+                let s = &cx.prog.sites[site as usize - 1];
+                let what = requires_goal(&s.func, &s.text);
+                cx.goal(Some(site), what, span, &pc, cond.clone());
+            }
+            cx.assumptions.push(format!("(=> {pc} {cond})"));
+        };
         let term = match op {
             ArrayOp::New => {
                 // A literal's elements follow the capacity: each stored at
@@ -1476,10 +1486,25 @@ impl<'p> Cx<'p> {
             }
             // As many bytes more as the range holds (of `other`, bytes or,
             // for `AppendStr`, a string); which bytes is not modelled.
-            ArrayOp::Append | ArrayOp::AppendStr => {
+            ArrayOp::Append(site) | ArrayOp::AppendStr(site) => {
+                let other = self.need(terms[1].clone(), &args[1])?;
+                let (from, to) = (
+                    self.need(terms[2].clone(), &args[2])?,
+                    self.need(terms[3].clone(), &args[3])?,
+                );
+                let other_len = if matches!(op, ArrayOp::AppendStr(_)) {
+                    byte_len(&other)
+                } else {
+                    format!("({sort}_0_0 {other})")
+                };
+                bound(
+                    self,
+                    site,
+                    format!("(and (<= 0 {from}) (<= {from} {to}) (<= {to} {other_len}))"),
+                );
                 self.approx = true;
                 let any = self.declare(&format!("(Array Int {elem_sort})"));
-                mk(format!("(+ {len} (- {} {}))", value(3), value(2)), any)
+                mk(format!("(+ {len} (- {to} {from}))"), any)
             }
             // As many elements as asked for; that each is the value is not
             // modelled.
@@ -1490,7 +1515,9 @@ impl<'p> Cx<'p> {
                 mk(format!("(ite (> {n} 0) {n} 0)"), any)
             }
             // Eight bytes; which is not modelled.
-            ArrayOp::Word => {
+            ArrayOp::Word(site) => {
+                let i = self.need(terms[1].clone(), &args[1])?;
+                bound(self, site, format!("(and (<= 0 {i}) (<= (+ {i} 8) {len}))"));
                 self.approx = true;
                 self.new_const(INT)
             }
@@ -1746,7 +1773,11 @@ impl<'p> Cx<'p> {
                 }
             }
             TExprKind::ArrayOp(
-                crate::typeck::ArrayOp::Get(site) | crate::typeck::ArrayOp::Set(site),
+                crate::typeck::ArrayOp::Get(site)
+                | crate::typeck::ArrayOp::Set(site)
+                | crate::typeck::ArrayOp::Append(site)
+                | crate::typeck::ArrayOp::AppendStr(site)
+                | crate::typeck::ArrayOp::Word(site),
                 ..,
             ) if *site != 0 => {
                 let s = &self.prog.sites[*site as usize - 1];
@@ -4372,12 +4403,20 @@ pub fn erase_sites(prog: &mut TProgram, erased: &dyn Fn(&u32) -> bool) -> (usize
     for f in &mut prog.funcs {
         erase_overflow(&mut f.body, &mut unchecked);
     }
-    // The index of an `at` or a `set`: code generation reads and writes
-    // the slot without its check.
+    // The index of an `at` or a `set`, and the range of a `raw_append` or
+    // a `raw_word`: code generation goes on without its check.
     let mut bounds = BTreeSet::new();
     for f in &prog.funcs {
         each(&f.body, &mut |e| {
-            if let TExprKind::ArrayOp(ArrayOp::Get(site) | ArrayOp::Set(site), _, _) = &e.kind
+            if let TExprKind::ArrayOp(
+                ArrayOp::Get(site)
+                | ArrayOp::Set(site)
+                | ArrayOp::Append(site)
+                | ArrayOp::AppendStr(site)
+                | ArrayOp::Word(site),
+                _,
+                _,
+            ) = &e.kind
                 && *site != 0
             {
                 all.insert(*site);

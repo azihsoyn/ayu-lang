@@ -6490,8 +6490,9 @@ impl Ctx<'_> {
             // array this owns alone and that has the room.
             // (From a string, its length and bytes are where a string
             // keeps them.)
-            ArrayOp::Append | ArrayOp::AppendStr => {
-                let (len_at, bytes_at) = if matches!(op, ArrayOp::AppendStr) {
+            ArrayOp::Append(site) | ArrayOp::AppendStr(site) => {
+                let proved = self.proved_bounds.contains(&site);
+                let (len_at, bytes_at) = if matches!(op, ArrayOp::AppendStr(_)) {
                     (STR_LEN, STR_BYTES)
                 } else {
                     (ARR_LEN, ARR_SLOTS)
@@ -6512,13 +6513,17 @@ impl Ctx<'_> {
                 s.local_set(to);
                 // 0 <= from <= to <= other.len(), as unsigned numbers: a
                 // negative one is larger than any length.
-                s.local_get(to)
-                    .local_get(tb)
-                    .i32_load(mem(len_at, 2))
-                    .i64_extend_i32_u()
-                    .i64_gt_u();
-                s.local_get(from).local_get(to).i64_gt_u().i32_or();
-                s.if_(BlockType::Empty).unreachable().end();
+                if !proved {
+                    s.local_get(to)
+                        .local_get(tb)
+                        .i32_load(mem(len_at, 2))
+                        .i64_extend_i32_u()
+                        .i64_gt_u();
+                    s.local_get(from).local_get(to).i64_gt_u().i32_or();
+                    s.if_(BlockType::Empty);
+                    self.fail_at(s, site);
+                    s.end();
+                }
                 s.local_get(ta)
                     .local_get(ta)
                     .i32_load(mem(ARR_LEN, 2))
@@ -6657,7 +6662,8 @@ impl Ctx<'_> {
             }
             // Eight bytes from `i`, after a check that they are all within
             // the bytes. A variable is read without a reference.
-            ArrayOp::Word => {
+            ArrayOp::Word(site) => {
+                let proved = self.proved_bounds.contains(&site);
                 let (tb, ti) = (self.local(tmps[0]), self.local(tmps[1]));
                 let owned = !self.lent(&args[0]);
                 if owned {
@@ -6668,22 +6674,26 @@ impl Ctx<'_> {
                 s.local_set(tb);
                 self.expr(s, &args[1]);
                 s.local_set(ti);
-                // i > len or i + 8 > len, unsigned: a negative i is past
-                // the end too.
-                s.local_get(ti)
-                    .local_get(tb)
-                    .i32_load(mem(ARR_LEN, 2))
-                    .i64_extend_i32_u()
-                    .i64_gt_u();
-                s.local_get(ti)
-                    .i64_const(8)
-                    .i64_add()
-                    .local_get(tb)
-                    .i32_load(mem(ARR_LEN, 2))
-                    .i64_extend_i32_u()
-                    .i64_gt_u()
-                    .i32_or();
-                s.if_(BlockType::Empty).unreachable().end();
+                if !proved {
+                    // i > len or i + 8 > len, unsigned: a negative i is past
+                    // the end too.
+                    s.local_get(ti)
+                        .local_get(tb)
+                        .i32_load(mem(ARR_LEN, 2))
+                        .i64_extend_i32_u()
+                        .i64_gt_u();
+                    s.local_get(ti)
+                        .i64_const(8)
+                        .i64_add()
+                        .local_get(tb)
+                        .i32_load(mem(ARR_LEN, 2))
+                        .i64_extend_i32_u()
+                        .i64_gt_u()
+                        .i32_or();
+                    s.if_(BlockType::Empty);
+                    self.fail_at(s, site);
+                    s.end();
+                }
                 s.local_get(tb)
                     .local_get(ti)
                     .i32_wrap_i64()
@@ -6959,6 +6969,16 @@ impl Ctx<'_> {
             || self.ranges.in_bounds(e)
             || matches!(&e.kind, TExprKind::ArrayOp(ArrayOp::Get(site) | ArrayOp::Set(site), _, _)
                 if self.proved_bounds.contains(site))
+    }
+
+    /// A failed check of `site`: its message, or a plain trap for code
+    /// the type checker wrote (site 0).
+    fn fail_at(&self, s: &mut InstructionSink<'_>, site: u32) {
+        if site == 0 {
+            s.unreachable();
+        } else {
+            self.fail(s, site);
+        }
     }
 
     fn array_bounds(

@@ -16,6 +16,7 @@ Tools that are built on Ayu and are not part of it, in the way of Go's `golang.o
 | [matrix](matrix) | Dense matrices of `Float`, and linear systems solved by Cholesky, LU and least squares by QR |
 | [ulid](ulid) | ULIDs: a package to make, read and order them, and a tool that does it from the command line |
 | [jsonschema](jsonschema) | JSON Schemas of Ayu types, for a model asked to write values of them |
+| [otelview](otelview) | The runs of `ayu test` and `ayu bench`, sent over OpenTelemetry, in the terminal |
 
 ## openapi
 
@@ -165,3 +166,29 @@ come. So `Note(body: String, tone: Tone)` shows nothing until its body is whole,
 first kind: a required field after a list, or after text when the field does not grow (a
 choice, a number, a part). Which of two texts is the long one, a type does not say, so
 text before text or a list is not noted.
+
+## otelview
+
+```sh
+ayu run x/otelview                     # in one terminal: listens on 127.0.0.1:4318
+AYU_NO_CACHE=1 OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318 ayu test   # in another
+OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318 ayu bench examples/fib.ayu
+```
+
+A viewer for what `ayu test` and `ayu bench` send over OTLP/HTTP (JSON, SPEC §12.7 and
+§12.11), with nothing else to run: no collector, no Grafana. It is built on `std/term`,
+and listens on this machine alone (`--port` for another port than OTLP's 4318); what it
+is sent is kept in memory, until it ends. A test whose result `ayu test` kept from before (`passed before`)
+does not run, and sends nothing: `AYU_NO_CACHE=1` runs them all.
+
+| On the screen | What it is |
+| --- | --- |
+| the runs, on the left | each `ayu test` of a package and each `ayu bench`, the newest first, with how many tests failed |
+| a run's tests | the failed first, then the rest as they ran, with how long each took |
+| a test's waterfall (Enter) | its spans, indented by depth, with a bar of when each ran: where the time went, and the call a failure stopped in |
+| a bench's table | time, instructions, objects and bytes per run of `measure`, the spread of the samples, and how the time changed since the last `ayu bench` of the same service it was sent; a change larger than the spread is colored |
+
+↑↓ move, Enter opens, Esc goes back, Tab moves between the runs and the run, `f` shows
+the failed tests alone, `/` finds tests by name, `q` quits. The package is
+[otelview/](otelview/otelview): reading OTLP's JSON, and what is drawn, as functions
+that the tests in [main.ayu](otelview/main.ayu) call without a terminal.

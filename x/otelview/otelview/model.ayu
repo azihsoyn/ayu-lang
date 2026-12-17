@@ -1,0 +1,338 @@
+// What otelview keeps: the runs of `ayu test` and `ayu bench` it was sent,
+// read from OTLP/HTTP's JSON.
+import "std/json"
+
+// ------------------------------------------------------------ OTLP's JSON
+
+// The parts of OTLP's JSON that otelview reads; the rest is left unread.
+@json(names: "camelCase")
+struct Traces derives Json {
+  resource_spans: Option[Array[ResourceSpans]]
+}
+
+@json(names: "camelCase")
+struct ResourceSpans derives Json {
+  resource: Option[Resource]
+  scope_spans: Option[Array[ScopeSpans]]
+}
+
+struct Resource derives Json {
+  attributes: Option[Array[KeyValue]]
+}
+
+struct ScopeSpans derives Json {
+  spans: Option[Array[SpanJson]]
+}
+
+@json(names: "camelCase")
+struct SpanJson derives Json {
+  span_id: String
+  parent_span_id: Option[String]
+  name: String
+  start_time_unix_nano: String
+  end_time_unix_nano: String
+  attributes: Option[Array[KeyValue]]
+  status: Option[Status]
+}
+
+struct Status derives Json {
+  code: Option[Int]
+}
+
+struct KeyValue derives Json {
+  key: String
+  value: AnyValue
+}
+
+@json(names: "camelCase")
+struct AnyValue derives Json {
+  string_value: Option[String]
+}
+
+@json(names: "camelCase")
+struct Metrics derives Json {
+  resource_metrics: Option[Array[ResourceMetrics]]
+}
+
+@json(names: "camelCase")
+struct ResourceMetrics derives Json {
+  resource: Option[Resource]
+  scope_metrics: Option[Array[ScopeMetrics]]
+}
+
+struct ScopeMetrics derives Json {
+  metrics: Option[Array[Metric]]
+}
+
+struct Metric derives Json {
+  name: String
+  gauge: Option[Gauge]
+}
+
+@json(names: "camelCase")
+struct Gauge derives Json {
+  data_points: Option[Array[Point]]
+}
+
+@json(names: "camelCase")
+struct Point derives Json {
+  attributes: Option[Array[KeyValue]]
+  time_unix_nano: Option[String]
+  as_double: Option[Float]
+}
+
+// ------------------------------------------------------------- the model
+
+// What a run was: `ayu test`'s or `ayu bench`'s.
+pub enum Kind derives Eq, Show {
+  Tests
+  Benches
+}
+
+// A span, with its times in nanoseconds since 1970.
+pub struct Span derives Eq, Show {
+  id: String
+  parent: String
+  name: String
+  start: Int
+  end: Int
+  failed: Bool
+}
+
+// A test, or a case of one: the span under the suite's.
+pub struct Case derives Eq, Show {
+  name: String
+  failed: Bool
+  ns: Int
+  span: String
+}
+
+// What `ayu bench` measured of one bench, per run of its `measure`.
+pub struct Bench derives Eq, Show {
+  name: String
+  ns: Float
+  instructions: Option[Float]
+  objects: Float
+  bytes: Float
+  spread: Float
+}
+
+// One `ayu test` of a package, or one `ayu bench`: its metrics and its
+// traced round come in two requests, and are put together.
+pub struct Run derives Eq, Show {
+  kind: Kind
+  service: String
+  title: String
+  at: Int
+  spans: Array[Span]
+  cases: Array[Case]
+  benches: Array[Bench]
+}
+
+// What a request said: the runs of its traces, or a bench's metrics.
+pub enum Got {
+  Spans(Array[Run])
+  Measured(Run)
+}
+
+// The runs of a request to `/v1/traces`: one for each root span.
+pub fn read_traces(body: String) -> Result[Array[Run], String] {
+  let t: Traces = json.read(body).map_err(fn(e: json.Error) -> String { "not OTLP traces: ${e}" })?
+  var runs: Array[Run] = []
+  for rs in t.resource_spans.unwrap_or([]) {
+    let service = service_of(rs.resource)
+    var spans: Array[Span] = []
+    for ss in rs.scope_spans.unwrap_or([]) {
+      for s in ss.spans.unwrap_or([]) {
+        spans = spans.push(span_of(s))
+      }
+    }
+    for root in spans {
+      if root.parent == "" {
+        runs = runs.push(run_of(service, root, spans))
+      }
+    }
+  }
+  Ok(runs)
+}
+
+// The bench run of a request to `/v1/metrics`.
+pub fn read_metrics(body: String) -> Result[Run, String] {
+  let m: Metrics = json.read(body).map_err(fn(e: json.Error) -> String { "not OTLP metrics: ${e}" })?
+  var service = ""
+  var at = 0
+  var benches: Array[Bench] = []
+  for rm in m.resource_metrics.unwrap_or([]) {
+    service = service_of(rm.resource)
+    for sm in rm.scope_metrics.unwrap_or([]) {
+      for metric in sm.metrics.unwrap_or([]) {
+        let points = match metric.gauge {
+          Some(g) => g.data_points.unwrap_or([])
+          None => []
+        }
+        for p in points {
+          let name = attribute(p.attributes, "ayu.bench.name")
+          let v = p.as_double.unwrap_or(0.0)
+          at = nanos(p.time_unix_nano.unwrap_or("0"))
+          benches = measured(benches, name, metric.name, v)
+        }
+      }
+    }
+  }
+  Ok(Run { kind: Benches, service: service, title: "ayu bench", at: at, spans: [], cases: [], benches: benches })
+}
+
+// `benches` with the value of `metric` for the bench `name`.
+fn measured(benches: Array[Bench], name: String, metric: String, v: Float) -> Array[Bench] {
+  var i = 0
+  while i < benches.len() && benches.at(i).name != name {
+    i = i + 1
+  }
+  let b = if i < benches.len() {
+    benches.at(i)
+  } else {
+    Bench { name: name, ns: 0.0, instructions: None, objects: 0.0, bytes: 0.0, spread: 0.0 }
+  }
+  let changed = match metric {
+    "ayu.bench.duration" => Bench { name: b.name, ns: v, instructions: b.instructions, objects: b.objects, bytes: b.bytes, spread: b.spread }
+    "ayu.bench.instructions" => Bench { name: b.name, ns: b.ns, instructions: Some(v), objects: b.objects, bytes: b.bytes, spread: b.spread }
+    "ayu.bench.objects" => Bench { name: b.name, ns: b.ns, instructions: b.instructions, objects: v, bytes: b.bytes, spread: b.spread }
+    "ayu.bench.bytes" => Bench { name: b.name, ns: b.ns, instructions: b.instructions, objects: b.objects, bytes: v, spread: b.spread }
+    "ayu.bench.spread" => Bench { name: b.name, ns: b.ns, instructions: b.instructions, objects: b.objects, bytes: b.bytes, spread: v }
+    _ => b
+  }
+  if i < benches.len() { benches.set(i, changed) } else { benches.push(changed) }
+}
+
+fn service_of(r: Option[Resource]) -> String = match r {
+  Some(res) => attribute(res.attributes, "service.name")
+  None => ""
+}
+
+// The text of the attribute `key`, or "".
+fn attribute(attrs: Option[Array[KeyValue]], key: String) -> String {
+  for kv in attrs.unwrap_or([]) {
+    if kv.key == key {
+      return kv.value.string_value.unwrap_or("")
+    }
+  }
+  ""
+}
+
+fn span_of(s: SpanJson) -> Span {
+  let code = match s.status {
+    Some(st) => st.code.unwrap_or(0)
+    None => 0
+  }
+  let failed = code == 2 || attribute(s.attributes, "test.case.result.status") == "fail"
+  Span { id: s.span_id, parent: s.parent_span_id.unwrap_or(""), name: s.name, start: nanos(s.start_time_unix_nano), end: nanos(s.end_time_unix_nano), failed: failed }
+}
+
+fn nanos(text: String) -> Int = text.to_int().unwrap_or(0)
+
+// The run whose root span is `root`: a bench's traced round when ayu bench
+// named it, the tests under a suite otherwise.
+fn run_of(service: String, root: Span, all: Array[Span]) -> Run {
+  let kind = if root.name.starts_with("ayu bench") { Benches } else { Tests }
+  let mine = all.filter(fn(s: Span) -> Bool { under(all, s, root.id) })
+  var cases: Array[Case] = []
+  for s in mine {
+    if s.parent == root.id {
+      cases = cases.push(Case { name: s.name, failed: s.failed, ns: s.end - s.start, span: s.id })
+    }
+  }
+  Run { kind: kind, service: service, title: root.name, at: root.start, spans: mine, cases: cases, benches: [] }
+}
+
+// Whether `s` is the span `top` or under it.
+fn under(all: Array[Span], s: Span, top: String) -> Bool {
+  var at = s
+  var steps = 0
+  // A parent that is missing, or spans in a loop, end the walk.
+  while steps <= all.len() {
+    if at.id == top {
+      return true
+    }
+    let parent = at.parent
+    match all.find(fn(p: Span) -> Bool { p.id == parent }) {
+      Some(p) => at = p
+      None => return false
+    }
+    steps = steps + 1
+  }
+  false
+}
+
+// ------------------------------------------------------------- the runs
+
+// The runs received, oldest first.
+pub struct Store derives Eq, Show {
+  runs: Array[Run]
+}
+
+pub fn store() -> Store = Store { runs: [] }
+
+// `st` with what a request said. A bench's traced round goes with the
+// metrics of the same service that came last and have no spans yet.
+pub fn add(st: Store, got: Got) -> Store = match got {
+  Measured(run) => Store { runs: st.runs.push(run) }
+  Spans(runs) => {
+    var all = st.runs
+    for run in runs {
+      all = with_spans(all, run)
+    }
+    Store { runs: all }
+  }
+}
+
+fn with_spans(runs: Array[Run], run: Run) -> Array[Run] {
+  if run.kind == Benches {
+    var i = runs.len() - 1
+    while i >= 0 {
+      let r = runs.at(i)
+      if r.kind == Benches && r.service == run.service && r.spans.is_empty() {
+        return runs.set(i, Run { kind: Benches, service: r.service, title: run.title, at: r.at, spans: run.spans, cases: run.cases, benches: r.benches })
+      }
+      i = i - 1
+    }
+  }
+  runs.push(run)
+}
+
+// The span `id` of `run` and those under it, each with its depth, in the
+// order they started: a waterfall.
+pub fn waterfall(run: Run, id: String) -> Array[(Int, Span)] {
+  match run.spans.find(fn(s: Span) -> Bool { s.id == id }) {
+    Some(top) => below(run.spans, top, 0)
+    None => []
+  }
+}
+
+fn below(all: Array[Span], s: Span, depth: Int) -> Array[(Int, Span)] {
+  var out = [(depth, s)]
+  let children = all.filter(fn(c: Span) -> Bool { c.parent == s.id }).sort_by(fn(a: Span, b: Span) -> Int { a.start - b.start })
+  for c in children {
+    for d in below(all, c, depth + 1) {
+      out = out.push(d)
+    }
+  }
+  out
+}
+
+// How `b` differs from the same bench in the run of the same service before
+// `index`, as a share of that one's time: `None` with none before.
+pub fn change(st: Store, index: Int, b: Bench) -> Option[Float] {
+  let service = st.runs.at(index).service
+  var i = index - 1
+  while i >= 0 {
+    let r = st.runs.at(i)
+    if r.kind == Benches && r.service == service {
+      match r.benches.find(fn(p: Bench) -> Bool { p.name == b.name }) {
+        Some(p) => return if p.ns > 0.0 { Some((b.ns - p.ns) / p.ns) } else { None }
+        None => {}
+      }
+    }
+    i = i - 1
+  }
+  None
+}

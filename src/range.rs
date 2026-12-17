@@ -871,7 +871,7 @@ impl<'p> Analysis<'p> {
                 *st = State::dead();
                 TOP
             }
-            TExprKind::Hole(_) => {
+            TExprKind::Hole(_) | TExprKind::Unreachable => {
                 *st = State::dead();
                 TOP
             }
@@ -1652,6 +1652,7 @@ fn untracked(f: &TFunc) -> HashSet<u32> {
             | TExprKind::Break
             | TExprKind::Continue
             | TExprKind::Hole(_)
+            | TExprKind::Unreachable
             | TExprKind::Str(_)
             | TExprKind::ToStr(_)
             | TExprKind::StrLen(_)

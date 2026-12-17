@@ -36,7 +36,7 @@ type Instance = (usize, Vec<Ty>);
 
 // ------------------------------------------------------------ definitions
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct AdtDef {
     pub name: String,
     pub params: Vec<String>,
@@ -44,7 +44,7 @@ pub struct AdtDef {
 }
 
 /// Field types may mention `Param(i)`, the ADT's own type parameters.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum AdtKind {
     Struct {
         fields: Vec<(String, Ty)>,
@@ -83,7 +83,7 @@ pub const BYTES: usize = 7;
 /// The largest channel capacity.
 pub const MAX_CHAN_CAPACITY: i64 = 1 << 24;
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct VariantDef {
     pub name: String,
     pub fields: Vec<Ty>,
@@ -1267,6 +1267,7 @@ pub enum Callee {
     Pending(usize),
 }
 
+#[derive(Clone)]
 pub struct TProgram {
     pub types: Types,
     pub adts: Vec<AdtDef>,
@@ -1457,7 +1458,7 @@ impl Sites {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct TFunc {
     /// Source name; instances of generic functions carry their type arguments, e.g. `id[Int]`.
     pub name: String,
@@ -1549,7 +1550,7 @@ pub struct TemplateInfo {
     pub span: Span,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct TExpr {
     pub kind: TExprKind,
     pub ty: Ty,
@@ -1667,7 +1668,7 @@ pub enum BenchOp {
     Stop,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum TExprKind {
     Int(i64),
     Float(f64),
@@ -1754,6 +1755,9 @@ pub enum TExprKind {
     Continue,
     /// An unfinished part of the program. Traps with the given site id if reached.
     Hole(u32),
+    /// What never runs: the arm of a `match` on a variant that the program
+    /// never builds (see [`crate::dead_arms`]). Traps if reached.
+    Unreachable,
     /// `run case(v)` in a test's `each case` (see `crate::lower_cases`): the
     /// host runs case `case`'s body with `value`, which the test keeps, and
     /// goes on whether the body fails or not.
@@ -1903,7 +1907,7 @@ pub enum TExprKind {
 
 /// What a call that waits needs to give `Err("cancelled")` instead of its
 /// value, wrapped in `Ok` (SPEC §8.2).
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Cancellable {
     /// `Err("cancelled")`, of the call's `Result` type.
     pub err: Box<TExpr>,
@@ -1915,7 +1919,7 @@ pub struct Cancellable {
 }
 
 /// The deadline of `school(deadline: d) { ... }` (SPEC §8.2).
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct SchoolDeadline {
     /// The deadline: a call of [`Builtin::ClockDeadline`], an `Int`.
     pub at: Box<TExpr>,
@@ -1924,7 +1928,7 @@ pub struct SchoolDeadline {
     pub tmps: [u32; 2],
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct TSelectArm {
     pub chan: TExpr,
     /// Locals: the channel, the received value (the arm's binding, if it has
@@ -1935,7 +1939,7 @@ pub struct TSelectArm {
     pub body: TExpr,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct TArm {
     pub pat: TPat,
     pub guard: Option<TExpr>,
@@ -1947,7 +1951,7 @@ pub struct TArm {
     pub restore: Option<u32>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum TPat {
     Wild,
     Bind(u32),
@@ -4220,6 +4224,7 @@ pub fn for_each_child(e: &mut TExpr, f: &mut dyn FnMut(&mut TExpr)) {
         | TExprKind::LogLevel
         | TExprKind::TzData
         | TExprKind::CaseValue
+        | TExprKind::Unreachable
         | TExprKind::Hole(_) => {}
         TExprKind::SetLocal(_, x)
         | TExprKind::Unary(_, x)
@@ -4348,6 +4353,7 @@ pub fn for_each_child_ref<'a>(e: &'a TExpr, f: &mut dyn FnMut(&'a TExpr)) {
         | TExprKind::LogLevel
         | TExprKind::TzData
         | TExprKind::CaseValue
+        | TExprKind::Unreachable
         | TExprKind::Hole(_) => {}
         TExprKind::SetLocal(_, x)
         | TExprKind::Unary(_, x)

@@ -72,6 +72,7 @@ module.exports = grammar({
         "trait",
         "impl",
         "newtype",
+        "const",
         "capability",
         "extern",
         "import",

@@ -299,7 +299,7 @@ fn expect_kw(c: Cx, i: Int, k: String, what: String) -> Result[Int, ParseError] 
 
 // The words that start an item but are not keywords to the lexer; like
 // keywords, none of them is a name (SPEC §3).
-fn reserved(name: String) -> Bool = ["bench", "capability", "extern", "impl", "import", "newtype", "test", "trait"].to_list().any(fn(w: String) -> Bool { w == name })
+fn reserved(name: String) -> Bool = ["bench", "capability", "const", "extern", "impl", "import", "newtype", "test", "trait"].to_list().any(fn(w: String) -> Bool { w == name })
 
 fn lower(c: Cx, i: Int, what: String) -> Result[(String, Int), ParseError] = match tok(c, i) {
   lexer.Lower(name) if reserved(name) => fail(span(c, i), "expected ${what}, found '${name}', a reserved word: it starts an item (SPEC §3)"),
@@ -772,7 +772,7 @@ fn item(c: Cx, at_attrs: Int) -> Result[(Item, Int), ParseError] {
   let (attrs, i) = attributes(c, at_attrs)?
   let typed = kw(c, i, "struct") || kw(c, i, "enum") || word(c, i, "newtype") || kw(c, i, "pub") && (kw(c, i + 1, "struct") || kw(c, i + 1, "enum") || word(c, i + 1, "newtype")) || type_at(c, i) >= 0
   let function = if kw(c, i, "pub") {
-    !word(c, i + 1, "trait") && !word(c, i + 1, "capability") && !word(c, i + 1, "newtype")
+    !word(c, i + 1, "trait") && !word(c, i + 1, "capability") && !word(c, i + 1, "newtype") && !word(c, i + 1, "const")
   } else {
     kw(c, i, "fn") || (word(c, i, "test") || word(c, i, "bench") || word(c, i, "extern")) && is_text(c, i + 1)
   }
@@ -865,6 +865,9 @@ fn declaration(c: Cx, i: Int, attrs: List[Attribute]) -> Result[(Item, Int), Par
   } else if word(c, k, "trait") {
     let (d, j) = trait_decl(c, k, at_pub)?
     Ok((TraitItem(d), j))
+  } else if word(c, k, "const") {
+    let (f, j) = const_decl(c, k, at_pub)?
+    Ok((FnItem(f), j))
   } else if at_pub || kw(c, i, "fn") {
     let (f, j) = fn_decl(c, i, None, false, None)?
     Ok((FnItem(f), j))
@@ -884,9 +887,44 @@ fn declaration(c: Cx, i: Int, attrs: List[Attribute]) -> Result[(Item, Int), Par
     let (f, j) = test_decl(c, i, if word(c, i, "test") { "test" } else { "bench" })?
     Ok((FnItem(f), j))
   } else {
-    unexpected(c, i, "'fn', 'struct', 'enum', 'newtype', 'trait', 'impl', 'test' or 'bench'")
+    unexpected(c, i, "'fn', 'const', 'struct', 'enum', 'newtype', 'trait', 'impl', 'test' or 'bench'")
   }
 }
+
+// `const name: Type = value`, at `const`: a function of no parameters
+// marked `const_attr()`.
+fn const_decl(c: Cx, k: Int, public: Bool) -> Result[(FnDecl, Int), ParseError] {
+  let s = span(c, k)
+  let (name, i) = lower(c, k + 1, "the constant's name")?
+  if !punct(c, i, ":") {
+    return fail(span(c, i), "a constant says its type: `const ${name}: Int = ...`")
+  }
+  let (ret, j) = ty(c, i + 1)?
+  let at = expect(c, j, "=", "'='")?
+  let (body, end) = expr(c, at, false)?
+  Ok((FnDecl {
+    name: name,
+    generics: Nil,
+    bounds: Nil,
+    owner: None,
+    effect_params: Nil,
+    public: public,
+    package: "",
+    params: Nil,
+    ret: Some(ret),
+    effects: Nil,
+    contracts: Nil,
+    test_name: None,
+    cases: Nil,
+    attrs: Cons(Attribute { name: const_attr(), args: Nil, span: s }, Nil),
+    body: body,
+    span: s,
+  }, end))
+}
+
+// `const name: T = value`, read as `fn name() -> T = value` with this
+// attribute, kept the same way.
+fn const_attr() -> String = " const"
 
 fn is_text(c: Cx, i: Int) -> Bool = match tok(c, i) {
   lexer.Text(_) => true,
@@ -910,7 +948,8 @@ fn with_attrs(f: FnDecl, attrs: List[Attribute]) -> FnDecl = FnDecl {
   contracts: f.contracts,
   test_name: f.test_name,
   cases: f.cases,
-  attrs: attrs,
+  // A constant's mark stays, after those written.
+  attrs: concat(attrs, f.attrs),
   body: f.body,
   span: f.span,
 }

@@ -277,8 +277,8 @@ pub fn borrow(prog: &mut TProgram) {
                         ArrayOp::Set(_)
                         | ArrayOp::Push(_)
                         | ArrayOp::Pop
-                        | ArrayOp::Append
-                        | ArrayOp::AppendStr,
+                        | ArrayOp::Append(_)
+                        | ArrayOp::AppendStr(_),
                         xs,
                         _,
                     ) => {
@@ -613,7 +613,7 @@ fn demote(e: &TExpr, mine: &mut [bool], cx: &Demote) {
             | ArrayOp::RawStringRange
             | ArrayOp::Scan
             | ArrayOp::SkipSpace
-            | ArrayOp::Word,
+            | ArrayOp::Word(_),
             xs,
             _,
         ) if var(&xs[0]).is_some() => {
@@ -663,8 +663,8 @@ fn demote(e: &TExpr, mine: &mut [bool], cx: &Demote) {
             ArrayOp::Set(_)
             | ArrayOp::Push(_)
             | ArrayOp::Pop
-            | ArrayOp::Append
-            | ArrayOp::AppendStr,
+            | ArrayOp::Append(_)
+            | ArrayOp::AppendStr(_),
             xs,
             _,
         ) => {
@@ -1163,7 +1163,7 @@ impl Pass<'_> {
                 | ArrayOp::RawStringRange
                 | ArrayOp::Scan
                 | ArrayOp::SkipSpace
-                | ArrayOp::Word,
+                | ArrayOp::Word(_),
                 xs,
                 _,
             ) if matches!(xs[0].kind, TExprKind::Local(_)) => {

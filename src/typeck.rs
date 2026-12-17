@@ -1550,17 +1550,18 @@ pub enum ArrayOp {
     SkipSpace,
     /// `(b: Bytes, i) -> Int`: the 8 bytes from `i`, the first lowest, read
     /// at once. It traps unless `0 <= i` and `i + 8 <= b.len()` (std/json
-    /// reads 8 digits at a time with it).
-    Word,
+    /// reads 8 digits at a time with it). Its check is the site's, a goal
+    /// of the verifier like `at`'s.
+    Word(u32),
     /// `(b: Bytes, other: Bytes, from, to) -> Bytes`: `b` with the bytes of
     /// `other` from `from` up to `to` after its own, copied at once. It
     /// traps unless `0 <= from <= to <= other.len()`: the prelude's
     /// `subbytes` and `concat`, which give it a range they have checked,
-    /// are built on it.
-    Append,
+    /// are built on it. Its check is the site's.
+    Append(u32),
     /// `(b: Bytes, s: String, from, to) -> Bytes`: as `Append`, with the
     /// bytes of a string (std/json writes a field's key with it).
-    AppendStr,
+    AppendStr(u32),
     /// `(a, n, x) -> array`: `a`, which must be held by nothing else and
     /// have room for `n`, with `n` copies of `x` as its elements (none for
     /// an `n` below 0). The prelude's `filled` gives it a new array; it
@@ -7771,9 +7772,13 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             "string_range" if bytes => ArrayOp::RawStringRange,
             "scan" if bytes => ArrayOp::Scan,
             "skip_space" if bytes => ArrayOp::SkipSpace,
-            "word" if bytes => ArrayOp::Word,
-            "append" if bytes => ArrayOp::Append,
-            "append_str" if bytes => ArrayOp::AppendStr,
+            "word" if bytes => ArrayOp::Word(site("raw_word", "0 <= index && index + 8 <= len()")),
+            "append" if bytes => {
+                ArrayOp::Append(site("raw_append", "0 <= from <= to <= other.len()"))
+            }
+            "append_str" if bytes => {
+                ArrayOp::AppendStr(site("raw_append_str", "0 <= from <= to <= text.len()"))
+            }
             "fill" => ArrayOp::Fill,
             _ => unreachable!("not an array primitive: {primitive}"),
         };
@@ -7787,9 +7792,9 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             ArrayOp::RawStringRange => (vec![Types::INT, Types::INT], Types::STRING),
             ArrayOp::Scan => (vec![Types::INT; 5], Types::INT),
             ArrayOp::SkipSpace => (vec![Types::INT], Types::INT),
-            ArrayOp::Word => (vec![Types::INT], Types::INT),
-            ArrayOp::Append => (vec![ty, Types::INT, Types::INT], ty),
-            ArrayOp::AppendStr => (vec![Types::STRING, Types::INT, Types::INT], ty),
+            ArrayOp::Word(_) => (vec![Types::INT], Types::INT),
+            ArrayOp::Append(_) => (vec![ty, Types::INT, Types::INT], ty),
+            ArrayOp::AppendStr(_) => (vec![Types::STRING, Types::INT, Types::INT], ty),
             ArrayOp::Fill => (vec![Types::INT, elem], ty),
             ArrayOp::New | ArrayOp::FromString => unreachable!("not a method"),
         };
@@ -7802,15 +7807,15 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             ArrayOp::Push(_) => vec![ty, elem],
             ArrayOp::RawString => vec![ty, Types::STRING],
             ArrayOp::RawStringRange => vec![ty, Types::INT, Types::INT, Types::STRING],
-            ArrayOp::Append => vec![ty, ty, Types::INT, Types::INT],
-            ArrayOp::AppendStr => vec![ty, Types::STRING, Types::INT, Types::INT],
+            ArrayOp::Append(_) => vec![ty, ty, Types::INT, Types::INT],
+            ArrayOp::AppendStr(_) => vec![ty, Types::STRING, Types::INT, Types::INT],
             ArrayOp::Fill => vec![ty, Types::INT, elem],
             ArrayOp::Pop
             | ArrayOp::New
             | ArrayOp::FromString
             | ArrayOp::Scan
             | ArrayOp::SkipSpace => vec![ty],
-            ArrayOp::Word => vec![ty, Types::INT],
+            ArrayOp::Word(_) => vec![ty, Types::INT],
         };
         let tmps = tmp_types
             .into_iter()

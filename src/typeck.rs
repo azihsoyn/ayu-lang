@@ -1550,6 +1550,12 @@ pub struct TemplateInfo {
     pub span: Span,
 }
 
+/// Whether `f` is a constant (`const name: T = value`), which the parser
+/// keeps as a function of no parameters (see [`crate::parser::CONST_ATTR`]).
+pub fn is_const(f: &FnDecl) -> bool {
+    f.attrs.iter().any(|a| a.name == crate::parser::CONST_ATTR)
+}
+
 /// The mutation sites one module of `ayu test --mutate` can hold: one
 /// exported `i64` global of reached bits per 64.
 pub const MAX_MUTANTS: u32 = 1 << 16;
@@ -4957,6 +4963,9 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             }
         }
 
+        if is_const(self.decl) {
+            self.constant_expr(&self.decl.body)?;
+        }
         let extern_module = match &self.decl.body.kind {
             ExprKind::Hole(h) => h.strip_prefix(crate::parser::EXTERN_BODY).map(String::from),
             _ => None,
@@ -8909,6 +8918,12 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     return self.call_closure(callee, name, args, span);
                 }
                 if let Some(fi) = self.find_fn(name) {
+                    if is_const(self.g.sigs[fi].decl) {
+                        return self.err(
+                            span,
+                            format!("'{name}' is a constant: write `{name}`, without parentheses"),
+                        );
+                    }
                     let targs = self.type_args(fi, span);
                     let sig = &self.g.sigs[fi];
                     let (sparams, sret) = (sig.params.clone(), sig.ret);
@@ -10115,6 +10130,79 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         self.lambda(&params, None, &[], &call, expected, span)
     }
 
+    /// That `e`, a constant's value, is a constant expression (SPEC §6,
+    /// "Constants"): literals, other constants, the operators on them,
+    /// and arrays, constructors and structs of them. The compiler works it
+    /// out: nothing in it is a call that runs.
+    fn constant_expr(&self, e: &Expr) -> Result<(), CompileError> {
+        let every = |es: &mut dyn Iterator<Item = &Expr>| -> Result<(), CompileError> {
+            for x in es {
+                self.constant_expr(x)?;
+            }
+            Ok(())
+        };
+        match &e.kind {
+            ExprKind::Int(_)
+            | ExprKind::Float(_)
+            | ExprKind::Char(_)
+            | ExprKind::Bool(_)
+            | ExprKind::Unit
+            | ExprKind::Str(_) => Ok(()),
+            ExprKind::Var(name)
+                if self
+                    .find_fn(name)
+                    .is_some_and(|fi| is_const(self.g.sigs[fi].decl)) =>
+            {
+                let mut seen = Vec::new();
+                if self.const_reaches(name, &mut seen) {
+                    return self.err(
+                        e.span,
+                        format!("'{}' is worked out from itself, through {}", self.decl.name, seen.join(", ")),
+                    );
+                }
+                Ok(())
+            }
+            ExprKind::Unary(_, x) => self.constant_expr(x),
+            ExprKind::Binary(_, a, b) => {
+                self.constant_expr(a)?;
+                self.constant_expr(b)
+            }
+            ExprKind::List(xs) | ExprKind::Ctor(_, xs) => every(&mut xs.iter()),
+            ExprKind::StructLit(_, fields) => every(&mut fields.iter().map(|(_, x, _)| x)),
+            _ => self.err(
+                e.span,
+                "a constant's value is worked out by the compiler: literals, other constants, operators, and arrays, constructors and structs of them; for anything else, write a function",
+            ),
+        }
+    }
+
+    /// Whether constant `name`'s value reads this constant, through the
+    /// constants in `seen` (which it fills, in order).
+    fn const_reaches(&self, name: &str, seen: &mut Vec<String>) -> bool {
+        if name == self.decl.name {
+            return true;
+        }
+        if seen.iter().any(|s| s == name) {
+            return false;
+        }
+        seen.push(name.to_string());
+        let Some(fi) = self.find_fn(name) else {
+            return false;
+        };
+        let decl = self.g.sigs[fi].decl;
+        if !is_const(decl) {
+            return false;
+        }
+        let mut names = Vec::new();
+        let mut body = decl.body.clone();
+        body.walk_mut(&mut |x: &mut Expr| {
+            if let ExprKind::Var(n) = &x.kind {
+                names.push(n.clone());
+            }
+        });
+        names.into_iter().any(|n| self.const_reaches(&n, seen))
+    }
+
     /// A variable, or a function used as a value: `fn(a, b) { name(a, b) }`.
     /// A function generic over capabilities is instantiated where it is used,
     /// as that lambda would be: from the function type `expected`, if known.
@@ -10134,6 +10222,10 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         let Some(fi) = self.find_fn(name) else {
             return self.err(span, format!("unknown variable '{name}'"));
         };
+        // A constant is its value: the call of the function it is kept as.
+        if is_const(self.g.sigs[fi].decl) {
+            return self.call_checked(fi, Vec::new(), span);
+        }
         // Its labels are its declaration's, not its type's: the value is
         // called by position, and the call inside writes them
         // (`fn(a, b) { name(a, scale: b) }`).

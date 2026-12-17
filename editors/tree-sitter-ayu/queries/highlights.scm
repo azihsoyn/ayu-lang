@@ -21,7 +21,7 @@
 [
   "fn" "pub" "let" "var" "if" "else" "match" "while" "for" "in" "return"
   "break" "continue" "with" "requires" "ensures" "invariant" "decreases"
-  "where" "spawn" "school" "select" "struct" "enum" "trait" "impl" "newtype"
+  "where" "spawn" "school" "select" "struct" "enum" "trait" "impl" "newtype" "const"
   "capability" "extern" "import" "test" "bench"
 ] @keyword
 

@@ -18,9 +18,10 @@ pub const EXTERN_BODY: &str = " extern ";
 pub const PARAM_PREFIX: &str = " param ";
 /// The words that start an item but are not keywords to the lexer; like
 /// keywords, none of them is a name (SPEC §3).
-pub const RESERVED: [&str; 8] = [
+pub const RESERVED: [&str; 9] = [
     "bench",
     "capability",
+    "const",
     "extern",
     "impl",
     "import",
@@ -64,6 +65,11 @@ pub const LINEAR_ATTR: &str = " linear";
 /// `opaque struct` and `opaque enum`, kept as an attribute no program can
 /// write: outside its package, the type's insides are hidden.
 pub const OPAQUE_ATTR: &str = " opaque";
+/// `const max_rows: Int = 100`, which the parser reads as `fn max_rows() ->
+/// Int = 100` with this attribute: the type checker holds its value to a
+/// constant expression, and a name that is a constant reads it without
+/// parentheses (SPEC §6, "Constants").
+pub const CONST_ATTR: &str = " const";
 /// `private name: T`, a field hidden outside its package, kept the same way.
 pub const PRIVATE_ATTR: &str = " private";
 /// `newtype UserId = Int`, which the parser reads as `enum UserId {
@@ -1375,7 +1381,7 @@ impl Parser<'_> {
         let function = match self.peek() {
             Tok::Pub => {
                 !matches!(self.peek_at(1), Tok::Struct | Tok::Enum)
-                    && !matches!(self.peek_at(1), Tok::Lower(w) if w == "trait" || w == "capability" || w == "newtype")
+                    && !matches!(self.peek_at(1), Tok::Lower(w) if w == "trait" || w == "capability" || w == "newtype" || w == "const")
             }
             Tok::Fn => true,
             Tok::Lower(w) => {
@@ -1395,7 +1401,9 @@ impl Parser<'_> {
         }
         let mut item = self.declaration(attrs.clone())?;
         if let Item::Fn(f) = &mut item {
-            f.attrs = attrs;
+            // A constant's mark stays, after those written.
+            let marks = std::mem::replace(&mut f.attrs, attrs);
+            f.attrs.extend(marks);
         }
         Ok(item)
     }
@@ -1502,6 +1510,11 @@ impl Parser<'_> {
                 t.public = true;
                 Ok(Item::Trait(t))
             }
+            Tok::Lower(w) if w == "const" => self.const_decl(false).map(Item::Fn),
+            Tok::Pub if matches!(self.peek_at(1), Tok::Lower(w) if w == "const") => {
+                self.bump();
+                self.const_decl(true).map(Item::Fn)
+            }
             Tok::Pub | Tok::Fn => self.fn_decl().map(Item::Fn),
             Tok::Lower(w) if w == "extern" && matches!(self.peek_at(1), Tok::Str(_)) => {
                 self.bump();
@@ -1524,9 +1537,50 @@ impl Parser<'_> {
                 self.test_decl(kind).map(Item::Fn)
             }
             _ => Err(self.unexpected(
-                "'fn', 'struct', 'enum', 'newtype', 'trait', 'impl', 'test' or 'bench'",
+                "'fn', 'const', 'struct', 'enum', 'newtype', 'trait', 'impl', 'test' or 'bench'",
             )),
         }
+    }
+
+    /// `const name: Type = value`, after any `pub`: a function of no
+    /// parameters marked [`CONST_ATTR`].
+    fn const_decl(&mut self, public: bool) -> PResult<FnDecl> {
+        let span = self.bump().span;
+        let (name, _) = self.lower("the constant's name")?;
+        if self.peek() != &Tok::Colon {
+            return Err(CompileError::new(
+                self.span(),
+                format!("a constant says its type: `const {name}: Int = ...`"),
+            ));
+        }
+        self.bump();
+        let ret = self.ty()?;
+        self.expect(Tok::Assign, "'='")?;
+        let body = self.expr()?;
+        Ok(FnDecl {
+            package: String::new(),
+            prelude: false,
+            attrs: vec![Attribute {
+                name: CONST_ATTR.to_string(),
+                args: Vec::new(),
+                span,
+            }],
+            name,
+            generics: Vec::new(),
+            bounds: Vec::new(),
+            owner: None,
+            effect_params: Vec::new(),
+            public,
+            params: Vec::new(),
+            ret: Some(ret),
+            effects: Vec::new(),
+            contracts: Vec::new(),
+            test: None,
+            cases: Vec::new(),
+            case_of: None,
+            body,
+            span,
+        })
     }
 
     /// `test "name" [for x: T, ...] [with Caps] { ... }`: a function that

@@ -277,6 +277,10 @@
         },
         {
           "type": "STRING",
+          "value": "const"
+        },
+        {
+          "type": "STRING",
           "value": "capability"
         },
         {

@@ -187,7 +187,7 @@ down even when it is convenient.
     `decreases`, `where`, `spawn`, `school`, `select`, `struct`, `enum`, `true`,
     `false` and `_`;
   - the other words that start an item: `trait`, `impl`, `newtype`, `capability`,
-    `extern`, `import`, `test` and `bench`.
+    `const`, `extern`, `import`, `test` and `bench`.
 
   The words the grammar reads in one place only (`as`, `derives`, `pick`, `omit`,
   `partial`, `cost`, `same`, `t` before a `"`, and `each case`, `run case` and
@@ -2230,6 +2230,35 @@ fn name[T: Bound](a: A, b: B) -> R {
 
 fn short(x: Int) -> Int = x * 2   // expression-bodied form
 ```
+
+**Constants (implemented).** `const name: Type = value` names a value the compiler works
+out. A constant reads without parentheses, `pub` exports it as it does a function, and
+another package reads it as `package.name`.
+
+```ayu run
+const max_rows: Int = 1000
+const page: Int = max_rows / 4
+const sizes: Array[Int] = [page, page * 2, max_rows]
+
+pub fn main() with Stdio {
+  print(page)
+  print("${sizes}")
+}
+```
+
+```output
+250
+[250, 500, 1000]
+```
+
+- Its type is written, as a function's is: a constant is part of a package's interface.
+- Its name is a value's, `snake_case`: a constant and a function of no parameters read the
+  same to a caller, so one can become the other without changing a caller's code.
+- Its value is a constant expression: literals, other constants, the operators on them,
+  and arrays, constructors and structs of those. Calls, closures, conditionals and blocks
+  are not; a value that needs them is a function. A constant worked out from itself is an
+  error.
+- `max_rows()` is an error that says to write `max_rows`.
 
 **Labelled parameters (implemented).** The declaration decides which parameters a call
 names. Those after a `*` are *labelled*: every call writes each with its label, `name:

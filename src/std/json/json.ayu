@@ -433,6 +433,10 @@ pub fn pretty[T: ToJson](x: T) -> String = finish(x.write_json(Bytes.new(), 0))
 /// as `emit` writes an `Object`. Public for it, not for programs.
 pub fn open_write(out: Bytes) -> Bytes = out.push(123)
 
+/// `text` after `out` as it is: what `derives` writes between the values of
+/// an object whose keys it knows. Public for it, not for programs.
+pub fn put_text(out: Bytes, text: String) -> Bytes = out.raw_append_str(text, 0, text.len())
+
 /// A field of the object `open_write` began, and its key.
 pub fn put_field[T: ToJson](out: Bytes, key: String, x: T, depth: Int) -> Bytes =
   x.write_json(put_key(out, key, depth), inner(depth))

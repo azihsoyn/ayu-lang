@@ -176,6 +176,7 @@ pub fn optimize(prog: &mut TProgram) {
             };
             keep_before_exits(&mut f.body, &mut new_local);
             defer_reads(&mut f.body, &mut new_local);
+            store_before(&mut f.body);
             if !f.borrowed.is_empty() {
                 f.borrowed.resize(f.params.len() + f.locals.len(), false);
             }
@@ -1177,6 +1178,40 @@ fn defer_reads(e: &mut TExpr, new_local: &mut dyn FnMut(crate::types::Ty) -> u32
         kind: TExprKind::Block(stmts, Some(Box::new(call))),
         span,
     };
+}
+
+/// Where a variable is given a call whose arguments were stored first
+/// (`x = { t = g(y); f(y, t) }`, as [`defer_reads`] and [`Hoist`] write it),
+/// stores them before the variable: `t = g(y); x = f(y, t)`. The order is the
+/// same, and the variable has the call itself, next to the `match` that takes
+/// it apart: so `f(y, g(y))?` takes what `f` returns without a cell.
+fn store_before(e: &mut TExpr) {
+    for_each_child(e, &mut |c| store_before(c));
+    let TExprKind::Block(stmts, _) = &mut e.kind else {
+        return;
+    };
+    let mut k = 0;
+    while k < stmts.len() {
+        if let TExprKind::SetLocal(_, value) = &mut stmts[k].kind
+            && let TExprKind::Block(before, Some(call)) = &mut value.kind
+            && matches!(call.kind, TExprKind::Call(..))
+            && before
+                .iter()
+                .all(|st| matches!(st.kind, TExprKind::SetLocal(..)))
+        {
+            let before = std::mem::take(before);
+            let unit = TExpr {
+                kind: TExprKind::Unit,
+                ty: Types::UNIT,
+                span: call.span,
+            };
+            **value = std::mem::replace(&mut **call, unit);
+            let n = before.len();
+            stmts.splice(k..k, before);
+            k += n;
+        }
+        k += 1;
+    }
 }
 
 /// Which parameters of `callee` are borrowed: for a function, as decided by

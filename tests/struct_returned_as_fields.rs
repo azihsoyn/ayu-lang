@@ -49,6 +49,19 @@ fn try_let(i: Int) -> Option[Int] {
   Some(name.len() + items.len())
 }
 
+// An argument that a call works out from what another argument is.
+fn place(xs: Array[String], i: Int) -> Int = if xs.len() > 0 { i % xs.len() } else { 0 }
+
+fn named(xs: Array[String], i: Int) -> Option[Pair] = match xs.get(i) {
+  Some(name) => Some(Pair { name: name, items: [i] })
+  None => None
+}
+
+fn try_let_of_call(xs: Array[String], i: Int) -> Option[Int] {
+  let Pair { name, items } = named(xs, place(xs, i))?
+  Some(name.len() + items.len())
+}
+
 fn try_err(i: Int) -> Result[Int, Bad] {
   let n = check(i)?
   Ok(n + 1)
@@ -75,6 +88,18 @@ pub fn by_let(n: Int) -> Int {
     i = i + 1
   }
   t
+}
+
+pub fn by_let_of_call(n: Int) -> Int {
+  let xs = ["abc", "de"]
+  var t = 0
+  var i = 0
+  while i < n {
+    t = t + try_let_of_call(xs, i).unwrap_or(-1000)
+    i = i + 1
+  }
+  // The array is still whole.
+  t + xs.len()
 }
 
 pub fn whole(n: Int) -> Int {
@@ -180,6 +205,7 @@ fn expected(name: &str, n: i64) -> i64 {
         .map(|i| match name {
             "by_pattern" | "passed" => digits("n", i) + 2,
             "by_let" => digits("k", i) + 1,
+            "by_let_of_call" => [4, 3][(i % 2) as usize],
             "whole" => digits("n", i) + 2,
             "ignored" => 1,
             "half" => digits("k", i),
@@ -190,12 +216,17 @@ fn expected(name: &str, n: i64) -> i64 {
             _ => unreachable!("{name}"),
         })
         .sum::<i64>()
-        + if name == "from_an_array" { 3 } else { 0 }
+        + match name {
+            "from_an_array" => 3,
+            "by_let_of_call" => 2,
+            _ => 0,
+        }
 }
 
-const NAMES: [&str; 9] = [
+const NAMES: [&str; 10] = [
     "by_pattern",
     "by_let",
+    "by_let_of_call",
     "whole",
     "ignored",
     "half",
@@ -272,12 +303,47 @@ fn next_of(i: Int) -> Option[Int] {
   Some(next)
 }
 
+// `step`, of numbers in an array; its argument is worked out from the array
+// too, so it is stored before the call.
+fn step_in(xs: Array[Int], i: Int) -> Option[Got] {
+  var sum = 0
+  for x in xs {
+    sum = sum + x
+  }
+  if i >= 0 { Some(Got { value: sum, next: i + 1 }) } else { None }
+}
+
+fn after(xs: Array[Int], i: Int) -> Int = if xs.len() > 100 { i + 1 } else { i }
+
+fn next_in(xs: Array[Int], i: Int) -> Option[Int] {
+  let Got { value, next } = step_in(xs, after(xs, i))?
+  Some(next + value)
+}
+
+fn by_let_of_call(xs: Array[Int], n: Int) -> Int {
+  var i = 0
+  var t = 0
+  while i < n {
+    match next_in(xs, i) {
+      Some(at) => t = t + at
+      None => t = t - 1
+    }
+    i = i + 1
+  }
+  t
+}
+
 bench "match" {
   measure { by_match(1000) }
 }
 
 bench "let" {
   measure { by_let(1000) }
+}
+
+bench "let, of a call with a call in its arguments" {
+  let xs = [1, 2, 3]
+  measure { by_let_of_call(xs, 1000) }
 }
 "#;
     let wasm = ayu::compile_benches(src).expect("compiles");

@@ -457,10 +457,15 @@ pub fn borrows_scrutinee(
 
 /// Whether a `match` on a variable the function owns may lend it: bind its
 /// parts without references of their own, as a borrowed scrutinee's are.
-/// The variable holds them for as long as an arm runs when no arm assigns
-/// it or binds it again, and some part it binds is counted. `demote` then
-/// keeps the lending only if every part bound is only looked at, and no arm
-/// keeps a borrowed value in a variable, which could outlive the arm.
+/// The variable holds them for as long as an arm runs when no arm names it,
+/// and some part it binds is counted. `demote` then keeps the lending only
+/// if every part bound is only looked at, and no arm keeps a borrowed value
+/// in a variable, which could outlive the arm.
+///
+/// Not only an assignment lets go of what the variable holds: so does a
+/// read, when it is the variable's last (`Some(xs) => eat(held) +
+/// xs.len()`). It is made a move, or takes a field out, and what it is given
+/// to may free `xs` or change it in place.
 ///
 /// Without it, a part bound only to be looked at (`Some(m) =>
 /// m.contains(k)`) holds a reference until it is bound again or the
@@ -476,15 +481,18 @@ fn may_lend(scrut: &TExpr, arms: &[crate::typeck::TArm], types: &Types) -> bool 
     }
     counted
         && arms.iter().all(|a| {
-            reuse_size(a).is_none() && a.guard.iter().chain([&a.body]).all(|e| !lets_go(e, w))
+            reuse_size(a).is_none() && a.guard.iter().chain([&a.body]).all(|e| !names(e, w))
         })
 }
 
-/// Whether `e` assigns variable `w` or binds it again.
-fn lets_go(e: &TExpr, w: u32) -> bool {
+/// Whether `e` reads variable `w`, assigns it or binds it again.
+fn names(e: &TExpr, w: u32) -> bool {
     let mut found = false;
     each(e, &mut |e| match &e.kind {
-        TExprKind::SetLocal(i, _) | TExprKind::ForChan { var: i, .. } => found |= *i == w,
+        TExprKind::Local(i)
+        | TExprKind::Move(i)
+        | TExprKind::SetLocal(i, _)
+        | TExprKind::ForChan { var: i, .. } => found |= *i == w,
         TExprKind::Match { arms, .. } => {
             for a in arms {
                 binds(&a.pat, &mut |l| found |= l == w);

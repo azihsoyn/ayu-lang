@@ -127,7 +127,7 @@ fn check_imports(wasm: &[u8], scheduled: bool) -> Result<(), String> {
 }
 
 /// Writes a web build of `wasm` to `dir`: `<name>.wasm`, `ayu.js` and an
-/// `index.html` that runs `main`, and `dom.js`, which a browser never loads
+/// `index.html` that runs `main` (with its `page.js` and `page.css`), and `dom.js`, which a browser never loads
 /// (see [`STAND_IN_DOM`]). With `lean` (an app whose page the
 /// compiler derived, that gives no commands and listens to nothing), the
 /// runtime is without what such an app never asks for (see [`lean`]). The
@@ -147,9 +147,11 @@ pub fn write(dir: &Path, name: &str, wasm: &[u8], lean_app: bool) -> std::io::Re
     };
     std::fs::write(dir.join("ayu.js"), runtime)?;
     std::fs::write(dir.join("dom.js"), STAND_IN_DOM)?;
+    std::fs::write(dir.join("index.html"), page(name))?;
+    std::fs::write(dir.join("page.css"), PAGE_STYLE)?;
     std::fs::write(
-        dir.join("index.html"),
-        page(name, is_app(&wasm), sites.is_some()),
+        dir.join("page.js"),
+        page_script(name, is_app(&wasm), sites.is_some()),
     )?;
     Ok(())
 }
@@ -260,13 +262,12 @@ pub fn is_app(wasm: &[u8]) -> bool {
         })
 }
 
-fn page(name: &str, app: bool, sites: bool) -> String {
-    let title = name.replace(['<', '>', '&', '"'], "");
-    let sites = if sites {
-        format!("\"./{title}.sites\"")
-    } else {
-        "undefined".to_string()
-    };
+/// A page's `index.html`. Its script and its style are files of their own
+/// ([`page_script`], [`PAGE_STYLE`]): a content security policy without
+/// 'unsafe-inline' refuses those written in the page. `ayu.js` is named too,
+/// so that it is fetched with `page.js` and not after it.
+fn page(name: &str) -> String {
+    let title = file_name(name);
     format!(
         r#"<!DOCTYPE html>
 <html lang="en">
@@ -274,46 +275,66 @@ fn page(name: &str, app: bool, sites: bool) -> String {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{title}</title>
-<style>
-  body {{ font-family: ui-monospace, monospace; margin: 2rem; }}
-  .failure {{ color: #b00020; }}
-  #out:empty {{ display: none; }}
-</style>
+<link rel="stylesheet" href="./page.css">
+<link rel="modulepreload" href="./ayu.js">
+<script type="module" src="./page.js"></script>
 </head>
 <body>
 <div id="app"></div>
 <pre id="out"></pre>
-<script type="module">
-  import {{ run, start }} from "./ayu.js";
-  const out = document.getElementById("out");
-  const show = (text, cls) => {{
-    const line = document.createElement("div");
-    line.textContent = text;
-    if (cls) line.className = cls;
-    out.append(line);
-  }};
-  const source = "./{title}.wasm";
-  // What explains a failure, fetched only when there is one.
-  const sites = {sites};
-  const print = (text) => show(text);
-  const fail = (e) => show(`error: ${{e.message}}`, "failure");
-  try {{
-    if ({app}) {{
-      // `ayuDev` is set by `ayu dev`'s entry alone: the state kept across
-      // a reload, and what to tell it once the app has started.
-      const dev = globalThis.ayuDev;
-      const app = await start(source, document.getElementById("app"), {{ print, sites, onFailure: fail, kept: dev?.kept }});
-      dev?.started(app);
-    }} else {{
-      const result = await run(source, {{ print, sites }});
-      if (result !== undefined) show(`=> ${{result}}`);
-    }}
-  }} catch (e) {{
-    fail(e);
-  }}
-</script>
 </body>
 </html>
+"#
+    )
+}
+
+/// `name` as the page's files are named after it.
+fn file_name(name: &str) -> String {
+    name.replace(['<', '>', '&', '"'], "")
+}
+
+/// A page's `page.css`.
+const PAGE_STYLE: &str = "body { font-family: ui-monospace, monospace; margin: 2rem; }
+.failure { color: #b00020; }
+#out:empty { display: none; }
+";
+
+/// A page's `page.js`: runs `main`, or starts the app.
+fn page_script(name: &str, app: bool, sites: bool) -> String {
+    let name = file_name(name);
+    let sites = if sites {
+        format!("\"./{name}.sites\"")
+    } else {
+        "undefined".to_string()
+    };
+    format!(
+        r#"import {{ run, start }} from "./ayu.js";
+const out = document.getElementById("out");
+const show = (text, cls) => {{
+  const line = document.createElement("div");
+  line.textContent = text;
+  if (cls) line.className = cls;
+  out.append(line);
+}};
+const source = "./{name}.wasm";
+// What explains a failure, fetched only when there is one.
+const sites = {sites};
+const print = (text) => show(text);
+const fail = (e) => show(`error: ${{e.message}}`, "failure");
+try {{
+  if ({app}) {{
+    // `ayuDev` is set by `ayu dev`'s entry alone: the state kept across
+    // a reload, and what to tell it once the app has started.
+    const dev = globalThis.ayuDev;
+    const app = await start(source, document.getElementById("app"), {{ print, sites, onFailure: fail, kept: dev?.kept }});
+    dev?.started(app);
+  }} else {{
+    const result = await run(source, {{ print, sites }});
+    if (result !== undefined) show(`=> ${{result}}`);
+  }}
+}} catch (e) {{
+  fail(e);
+}}
 "#
     )
 }

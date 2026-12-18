@@ -950,7 +950,7 @@ function shapeOf(html, doc, parent) {
         for (const k of value.split(" ")) events[k] = "@";
         slots.push({ kind: "on", path, events });
       } else if (name.startsWith("ayu-a")) slots.push({ kind: "attr", path });
-      else node.setAttribute(name, value);
+      else putAttr(node, name, value);
     }
     i++;
     let k = 0;
@@ -971,27 +971,46 @@ function shapeOf(html, doc, parent) {
     return node;
   };
   const root = element([], parent);
-  // The filler, written as one would by hand: each slot reached by
-  // firstChild and nextSibling, the values set in order.
-  const reach = (path) => "n" + path.map((i) => ".firstChild" + ".nextSibling".repeat(i)).join("");
-  let code = "let x, c;\n";
+  // The way through a copy to each value, from the one before it: to the
+  // first child, the next sibling or the parent, then a text or an attribute
+  // set. (Not a function made from text, which a content security policy
+  // without 'unsafe-eval' refuses.)
+  const way = [];
+  let from = [];
   let v = 0;
+  const go = (to) => {
+    let same = 0;
+    while (same < from.length && same < to.length && from[same] === to[same]) same++;
+    let next = to[same];
+    if (same < from.length) {
+      for (let i = from.length - 1; i > same; i--) way.push(PARENT);
+      next -= from[same];
+    } else if (same < to.length) way.push(FIRST);
+    for (let k = same; k < to.length; k++) {
+      if (k > same) {
+        way.push(FIRST);
+        next = to[k];
+      }
+      for (; next > 0; next--) way.push(NEXT);
+    }
+    from = to;
+  };
   const sites = new Map();
   const events = new Map();
-  for (const sl of slots) if (sl.kind === "at") sites.set(sl.site, sl.path);
-  const kinds = [];
   for (const sl of slots) {
-    const n = reach(sl.path);
-    if (sl.kind === "text") code += `${n}.data = vs[o + ${v++}];\n`;
-    else if (sl.kind === "attr")
-      code += `x = vs[o + ${v++}]; if (x !== "") { c = x.indexOf("\\x01"); ${n}.setAttribute(x.slice(0, c), x.slice(c + 1)); }\n`;
+    if (sl.kind === "at") sites.set(sl.site, sl.path);
     // An element's events are found from the shape when one happens.
     else if (sl.kind === "on") events.set(sl.path.join("."), sl.events);
+    else {
+      go(sl.path);
+      way.push(sl.kind === "text" ? TEXT : ATTR);
+      v++;
+    }
   }
   // A slot's site, by its path, for an event.
   const siteAt = new Map();
   for (const [site, path] of sites) siteAt.set(path.join("."), site);
-  return { tag: html.slice(1).split(/[ >]/)[0], root, slots, sites, events, siteAt, width: v, fill: new Function("n", "vs", "o", code) };
+  return { tag: html.slice(1).split(/[ >]/)[0], root, slots, sites, events, siteAt, width: v, way: Uint8Array.from(way) };
 }
 
 /**
@@ -1029,8 +1048,42 @@ function rowOf(tpl, vs, off, view) {
     tpl.listening = true;
     for (const events of tpl.events.values()) listenFor(events, view);
   }
-  tpl.fill(node, vs, off + 2);
+  fillRow(node, tpl.way, vs, off + 2);
   return node;
+}
+
+// The steps of a shape's `way`.
+const FIRST = 0;
+const NEXT = 1;
+const PARENT = 2;
+const TEXT = 3;
+const ATTR = 4;
+
+/** Sets the values of a shape's copy `n`: those of `vs` from `o`, along `way`. */
+function fillRow(n, way, vs, o) {
+  for (let i = 0; i < way.length; i++) {
+    const step = way[i];
+    if (step === NEXT) n = n.nextSibling;
+    else if (step === FIRST) n = n.firstChild;
+    else if (step === PARENT) n = n.parentNode;
+    else {
+      const x = vs[o++];
+      if (step === TEXT) n.data = x;
+      else if (x !== "") {
+        const c = x.indexOf("\x01");
+        putAttr(n, x.slice(0, c), x.slice(c + 1));
+      }
+    }
+  }
+}
+
+/**
+ * Sets an attribute. A `style` is set as the element's style: a content
+ * security policy without 'unsafe-inline' refuses the attribute.
+ */
+function putAttr(node, name, value) {
+  if (name === "style" && node.style) node.style.cssText = value;
+  else node.setAttribute(name, value);
 }
 
 /** Notes that `parent` has rows made from a shape (each noted by address as it is made). */
@@ -1300,7 +1353,7 @@ function setAttr(node, name, value, old) {
   } else if (name === "checked") {
     node.checked = value !== "false";
   } else if (value !== old) {
-    node.setAttribute(name, value);
+    putAttr(node, name, value);
   }
 }
 

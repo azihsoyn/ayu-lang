@@ -543,10 +543,10 @@ pub fn bad() -> Int = half(3)
         out.to_str().unwrap(),
     ]);
     assert!(ok, "{err}");
-    for file in ["index.html", "ayu.js", "app.wasm"] {
+    for file in ["index.html", "page.js", "page.css", "ayu.js", "app.wasm"] {
         assert!(out.join(file).is_file(), "{file} is missing");
     }
-    let page = std::fs::read_to_string(out.join("index.html")).unwrap();
+    let page = std::fs::read_to_string(out.join("page.js")).unwrap();
     assert!(
         page.contains(r#"const source = "./app.wasm";"#) && page.contains("if (false)"),
         "{page}"
@@ -699,7 +699,7 @@ fn web_apps_draw_pages_and_handle_events() {
         out.to_str().unwrap(),
     ]);
     assert!(ok, "{err}");
-    let page = std::fs::read_to_string(out.join("index.html")).unwrap();
+    let page = std::fs::read_to_string(out.join("page.js")).unwrap();
     assert!(page.contains("if (true)"), "an app page starts the app");
     if std::process::Command::new("node")
         .arg("--version")

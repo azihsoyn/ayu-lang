@@ -1450,7 +1450,10 @@ fn commutes(label: &str, app_src: &str) {
         assert!(ok, "{err}");
     }
     std::fs::write(dir.join("drive.mjs"), DRIVE).unwrap();
+    // As under a content security policy without 'unsafe-eval': no code is
+    // made from text.
     let node = std::process::Command::new("node")
+        .arg("--disallow-code-generation-from-strings")
         .arg(dir.join("drive.mjs"))
         .output()
         .unwrap();

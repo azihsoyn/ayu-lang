@@ -1,9 +1,9 @@
 //! An object that has one name twice is refused however many names it has
 //! (programs disagree on which of the two is meant: CVE-2017-12635, where
 //! CouchDB's two parsers each took another one). `std/json` looks among the
-//! names one by one, then in a table that grows, and in a map where the names
-//! were chosen to collide in the table, so the sizes here are those around
-//! each change.
+//! names one by one, then in a table of bytes, past 127 in one that grows, and
+//! in a map where the names were chosen to collide in the table, so the sizes
+//! here are those around each change.
 
 mod common;
 use common::*;
@@ -49,7 +49,7 @@ fn refused(n: Int, again: Int, name: fn(Int) -> String) -> Bool = match json.par
   Err(e) => "${e}".contains("the field \"${name(again)}\" is in this object twice")
 }
 
-fn sizes() -> Array[Int] = [1, 2, 7, 8, 9, 10, 15, 16, 17, 18, 31, 32, 33, 34, 63, 64, 65, 66, 255, 256, 257, 258]
+fn sizes() -> Array[Int] = [1, 2, 7, 8, 9, 10, 15, 16, 17, 18, 31, 32, 33, 34, 63, 64, 65, 66, 126, 127, 128, 129, 130, 255, 256, 257, 258]
 
 fn all_sizes(name: fn(Int) -> String) -> Bool {
   var ok = true

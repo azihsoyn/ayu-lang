@@ -76,3 +76,58 @@ fn a_name_twice_is_refused_at_every_size_of_the_table() {
         assert!(r.failure.is_none(), "{}: {:?}", r.name, r.failure);
     }
 }
+
+/// Objects whose names have one length, read 20 times over: names that differ
+/// in one byte near their end, as dates and country codes do, and others whose
+/// first byte tells them apart.
+const ALIKE: &str = r#"
+import "std/json"
+
+fn two(n: Int) -> String = if n < 10 { "0${n}" } else { "${n}" }
+
+fn letter(i: Int) -> String = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ".substring(i, i + 1)
+
+fn codes(i: Int) -> String = letter(i / 26) + letter(i % 26)
+
+fn codes_apart(i: Int) -> String = letter(i) + "x"
+
+fn dates(i: Int) -> String = "2026-01-${two(i + 1)}"
+
+fn dates_apart(i: Int) -> String = letter(i) + "026-01-01"
+
+fn read_all(n: Int, name: fn(Int) -> String) -> Int {
+  var text = "{"
+  for i in 0..n {
+    text = text + (if i > 0 { "," } else { "" }) + "\"${name(i)}\":0"
+  }
+  text = text + "}"
+  var ok = 0
+  for _ in 0..20 {
+    match json.parse(text) {
+      Ok(_) => ok = ok + 1
+      Err(_) => {}
+    }
+  }
+  assert(ok == 20)
+  ok
+}
+
+pub fn read_codes(n: Int) -> Int = read_all(n, codes)
+pub fn read_codes_apart(n: Int) -> Int = read_all(n, codes_apart)
+pub fn read_dates(n: Int) -> Int = read_all(n, dates)
+pub fn read_dates_apart(n: Int) -> Int = read_all(n, dates_apart)
+"#;
+
+/// Names alike but for a byte do not crowd the table: finding a place for one
+/// costs about what it does for names with nothing in common.
+#[test]
+fn names_that_differ_in_one_byte_spread_over_the_table() {
+    let wasm = ayu::compile(ALIKE).expect("compiles");
+    for (alike, apart, n) in [
+        ("read_codes", "read_codes_apart", 40),
+        ("read_dates", "read_dates_apart", 31),
+    ] {
+        let (a, b) = (work(&wasm, alike, n), work(&wasm, apart, n));
+        assert!(a * 100 < b * 115, "{alike}: {a} instructions, {apart}: {b}");
+    }
+}

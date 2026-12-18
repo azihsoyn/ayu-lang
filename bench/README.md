@@ -151,18 +151,32 @@ whose file is not there (unless it is named).
 | `instruments.json` | 215 KB | simdjson-data | a music tracker's module: objects of many small whole numbers |
 | `random.json` | 499 KB | simdjson-data | 1,000 made-up users: small objects, a fifth of the bytes not ASCII |
 
-On the arm64 laptop, `compare.py --runs 9`, with other work on the machine (load about 7,
-so take each number as within a tenth):
+On the arm64 laptop, every program in turn, 12 rounds of `--runs 7` each, the median of the
+rounds (2026-12-19; Go 1.26.1, Node 26.15.1, serde_json 1.0.157, simd-json 0.17.3). Ayu runs
+as Wasm, the others natively:
 
-| benchmark | ayu | rust (`serde_json`) | go (`encoding/json`) | node (`JSON.parse`) |
-| --- | ---: | ---: | ---: | ---: |
-| `json_twitter` | 71.5 ms | 30.8 ms | 112.7 ms | 33.4 ms |
-| `json_citm` | 56.6 ms | 28.0 ms | 105.7 ms | 23.4 ms |
-| `json_canada` | 198.0 ms | 37.2 ms | 137.4 ms | 47.0 ms |
-| `json_github` | 52.0 ms | 26.5 ms | 92.3 ms | 28.4 ms |
+| benchmark | ayu | rust (`serde_json`) | node (`JSON.parse`, `JSON.stringify`) | go (`encoding/json`) | rust (simd-json, owned) | rust (simd-json, borrowed) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `json_read` | 10.1 ms | 10.6 ms | 11.0 ms | 47.4 ms | 8.5 ms | 8.6 ms |
+| `json_write` | 5.5 ms | 5.9 ms | 7.6 ms | 8.2 ms | 5.7 ms | 5.7 ms |
+| `json_twitter` | 22.3 ms | 28.0 ms | 27.2 ms | 90.0 ms | 21.8 ms | 13.0 ms |
+| `json_citm` | 18.8 ms | 20.7 ms | 19.7 ms | 91.3 ms | 17.1 ms | 13.1 ms |
+| `json_canada` | 31.8 ms | 33.1 ms | 41.8 ms | 117.9 ms | 30.0 ms | 30.1 ms |
+| `json_github` | 18.4 ms | 22.9 ms | 23.6 ms | 78.0 ms | 17.4 ms | 9.8 ms |
+| `json_gsoc` | 12.1 ms | 11.8 ms | 18.9 ms | 70.1 ms | 11.5 ms | 7.6 ms |
+| `json_marine` | 38.4 ms | 37.0 ms | 41.6 ms | 144.8 ms | 29.9 ms | 26.7 ms |
+| `json_instruments` | 26.0 ms | 31.0 ms | 24.6 ms | 96.3 ms | 22.1 ms | 14.2 ms |
+| `json_random` | 38.9 ms | 47.2 ms | 49.8 ms | 114.4 ms | 36.4 ms | 18.5 ms |
 
-Ayu is about 2x Rust and V8 on the text-heavy files, and 5x on `canada.json`: reading a
-number with a fraction is the slow part of `std/json` today.
+- Ayu takes less time than `serde_json` on eight of the ten, and 2 to 4% more on `json_gsoc`
+  and `json_marine`. It is ahead of V8 on all but `json_instruments`, and of Go on all.
+- simd-json ([other/simdjson](other/simdjson)) is a port of
+  [simdjson](https://github.com/simdjson/simdjson), which finds the structure of the text
+  with SIMD before it reads it. `owned` copies each string out of the text, as Ayu does: it
+  takes 2 to 22% less time than Ayu, but for `json_write`. `borrowed` leaves the strings in
+  the text, which then has to be kept as long as they are.
+- The standard packages' proofs (`ayu.proofs`, SPEC §13.10) were up to date. While they are
+  stale, the checks they prove away stay in, and `std/json` is slower.
 
 Trace points cost even when they are off (`fib` takes 180 ms with them), so `ayu run`
 leaves them out unless it traces; `ayu build` keeps them, and `--trace` measures that.
@@ -216,7 +230,8 @@ the 2 ns its runs spread over.
 
 [other/](other) has the same programs in Go ([other/go](other/go)) and MoonBit
 ([other/moonbit](other/moonbit)), the json ones in JavaScript too ([other/node](other/node), run by
-Node: they are what V8's `JSON.parse` and `JSON.stringify` are measured by), and a script that runs them all and checks that every one returns Ayu's number:
+Node: they are what V8's `JSON.parse` and `JSON.stringify` are measured by) and in Rust with
+simd-json ([other/simdjson](other/simdjson)), and a script that runs them all and checks that every one returns Ayu's number:
 
 ```sh
 python3 bench/other/compare.py              # uses `go`, `moon`, `node` and `wasmtime`; one that is missing is left out

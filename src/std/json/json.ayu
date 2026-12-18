@@ -818,10 +818,7 @@ fn object(b: Bytes, start: Int, depth: Int) -> Result[Parsed, Error] {
     return Ok(Parsed { value: Object([]), next: i + 1 })
   }
   var fields: Array[(String, Value)] = []
-  // Past 8 fields, where each field is (see `table_of`); and where the
-  // table is crowded, a map of the names instead.
-  var table: Array[Int] = []
-  var seen: Option[Map[String, Bool]] = None
+  var names = Few
   while true {
     if byte(b, i) != 34 {
       return syntax(b, i, "expected a field name in quotes")
@@ -831,26 +828,13 @@ fn object(b: Bytes, start: Int, depth: Int) -> Result[Parsed, Error] {
     // neither is taken. Most objects have a few fields, which are compared
     // with the name; past 8, a table keeps the check from growing with the
     // square of their number.
-    // (No arm assigns `seen`, so that the match only looks at the map,
-    // which is then changed in place below; the table gives up after it.)
-    var twice = false
-    var slot = 0
-    match seen {
-      Some(m) => twice = m.contains(name)
-      None => if table.len() == 0 {
-        twice = named(fields, name)
-      } else {
-        slot = free_slot(table, fields, name)
-        twice = slot == -1
-      }
-    }
+    var slot = place(names, fields, name)
     if slot == -2 {
       let m = names_of(fields)
-      twice = m.contains(name)
-      seen = Some(m)
-      table = []
+      slot = if m.contains(name) { -1 } else { 0 }
+      names = Keyed(m)
     }
-    if twice {
+    if slot == -1 {
       return syntax(b, i, "the field \"${name}\" is in this object twice")
     }
     i = if byte(b, name_end) == 58 { name_end } else { skip_run(b, name_end) }
@@ -867,25 +851,7 @@ fn object(b: Bytes, start: Int, depth: Int) -> Result[Parsed, Error] {
     let Parsed { value: v, next: at } = element(b, i, depth)?
     fields = fields.push((name, v))
     if fields.len() > 8 {
-      match seen {
-        Some(m) => {
-          // (Let go here, so that the map is changed in place, not copied.)
-          seen = None
-          seen = Some(m.insert(name, true))
-        }
-        None => {
-          // The slot the search of the name ended at is the field's, while
-          // the table stays at most half full.
-          table = if 0 <= slot && slot < table.len() && 2 * fields.len() <= table.len() {
-            table.set(slot, fields.len())
-          } else {
-            table_of(fields)
-          }
-          if table.len() == 0 {
-            seen = Some(names_of(fields))
-          }
-        }
-      }
+      names = with_last(names, fields, slot)
     }
     i = if byte(b, at) == 44 { at } else { skip_run(b, at) }
     let c = byte(b, i)
@@ -898,6 +864,57 @@ fn object(b: Bytes, start: Int, depth: Int) -> Result[Parsed, Error] {
     i = skip_run(b, i + 1)
   }
   syntax(b, i, "expected '}'")
+}
+
+// What finds a name among an object's fields.
+enum Names {
+  // Up to 8 fields: they are compared with it.
+  Few
+  // 9 to 127: a table of `small_of`.
+  Small(Bytes)
+  // More: a table of `table_of`.
+  Large(Array[Int])
+  // Where a table is crowded: a map, whose hash is keyed.
+  Keyed(Map[String, Bool])
+}
+
+// Where a field with the name would go: a slot of the table (0 where there
+// is none), -1 if one of the fields has the name, and -2 if the search of a
+// table gave up.
+fn place(names: Names, fields: Array[(String, Value)], name: String) -> Int = match names {
+  Few => if named(fields, name) { -1 } else { 0 }
+  Small(t) => small_slot(t, fields, name)
+  Large(t) => free_slot(t, fields, name)
+  Keyed(m) => if m.contains(name) { -1 } else { 0 }
+}
+
+// `names` with the last of the fields, whose name belongs in `slot`.
+fn with_last(names: Names, fields: Array[(String, Value)], slot: Int) -> Names {
+  let n = fields.len()
+  match names {
+    Few => names_from(fields)
+    Small(t) => if n < 128 && 0 <= slot && slot < t.len() {
+      Small(t.set(slot, n))
+    } else {
+      names_from(fields)
+    }
+    // The table stays at most half full.
+    Large(t) => if 0 <= slot && slot < t.len() && 2 * n <= t.len() {
+      Large(t.set(slot, n))
+    } else {
+      names_from(fields)
+    }
+    Keyed(m) => if n > 0 { Keyed(m.insert(fields.at(n - 1).0, true)) } else { Few }
+  }
+}
+
+fn names_from(fields: Array[(String, Value)]) -> Names {
+  if fields.len() < 128 {
+    let t = small_of(fields)
+    return if t.len() > 0 { Small(t) } else { Keyed(names_of(fields)) }
+  }
+  let t = table_of(fields)
+  if t.len() > 0 { Large(t) } else { Keyed(names_of(fields)) }
 }
 
 // A table of an object's fields by name: each slot is 0, or 1 + the index
@@ -926,6 +943,48 @@ fn table_of(fields: Array[(String, Value)]) -> Array[Int] {
     j = j + 1
   }
   t
+}
+
+// The same for 9 to 127 fields, in 256 slots of a byte each: made once, and
+// a slot is found without a division. Empty if the names crowd it.
+fn small_of(fields: Array[(String, Value)]) -> Bytes {
+  var t = Bytes.filled(256, 0)
+  var j = 0
+  while j < fields.len() && j < 127
+    invariant 0 <= j
+  {
+    let k = small_slot(t, fields, fields.at(j).0)
+    // (A name that comes twice was found before.)
+    if k < 0 || k >= t.len() {
+      return Bytes.new()
+    }
+    t = t.set(k, j + 1)
+    j = j + 1
+  }
+  t
+}
+
+// As `free_slot`, in a table of `small_of`.
+fn small_slot(table: Bytes, fields: Array[(String, Value)], name: String) -> Int {
+  if table.len() != 256 {
+    return -2
+  }
+  var k = slot_of(name, 256)
+  var probes = 0
+  while probes <= max_probes()
+    invariant 0 <= k && k < 256 && 0 <= probes
+  {
+    let at = table.at(k)
+    if at <= 0 || at > fields.len() {
+      return k
+    }
+    if fields.at(at - 1).0 == name {
+      return -1
+    }
+    k = (k + 1) % 256
+    probes = probes + 1
+  }
+  -2
 }
 
 // How many slots a search looks at before it gives up.

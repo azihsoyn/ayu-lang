@@ -3,8 +3,8 @@
 // the functions they mean.
 //
 // So far: literals but floats, variables, operators on the built-in types,
-// blocks, `if`, `while`, `return`, fields, struct literals, constructors,
-// and calls of functions without type parameters. A body with anything else
+// blocks, `if`, `while`, `return`, `match` (`patterns.ayu`), fields, struct
+// literals, constructors, and calls of functions without type parameters. A body with anything else
 // stops at it with `Todo`, which says what; `tests/selfhost.rs` compares the
 // others with the Rust compiler's.
 
@@ -41,9 +41,17 @@ pub enum TKind {
   XBlock(List[TExpr], Option[TExpr])
   XIf(TExpr, TExpr, Option[TExpr])
   XWhile(TExpr, TExpr)
+  // The value, the local it is kept in, and the arms.
+  XMatch(TExpr, Int, List[TArm])
   XReturn(Option[TExpr])
   XBreak
   XContinue
+}
+
+pub struct TArm {
+  pat: TPat
+  guard: Option[TExpr]
+  body: TExpr
 }
 
 // Why a body has no typed tree: an error in it, or what this checker does
@@ -424,6 +432,7 @@ fn expr(fx: Fx, st: St, e: parser.Expr) -> Result[(St, TExpr), Stop] {
       },
     },
     parser.ECall(name, args) => call(fx, st, name, args, s),
+    parser.EMatch(x, arms) => match_expr(fx, st, x, arms, s),
     parser.ECtor(name, args) => construct(fx, st, name, args, s),
     parser.EStruct(name, inits) => struct_lit(fx, st, name, inits, s),
     parser.EField(obj, name) => field(fx, st, obj, name, s),
@@ -718,7 +727,6 @@ fn kind_name(k: parser.ExprKind) -> String = match k {
   parser.EList(_) => "a list",
   parser.ELambda(_, _, _, _) => "a closure",
   parser.EApply(_, _) => "a call of a function value",
-  parser.EMatch(_, _) => "`match`",
   parser.EFor(_, _, _) => "`for`",
   parser.ETry(_) => "`?`",
   parser.ETemplate(_) => "a string with values in it",
@@ -828,6 +836,7 @@ fn dump(g: Globals, vars: Array[Option[Ty]], e: TExpr) -> String {
     XBlock(xs, tail) => ("block", "${all(xs)} =>${opt(tail)}"),
     XIf(c, t, f) => ("if", " ${dump(g, vars, c)} ${dump(g, vars, t)}${opt(f)}"),
     XWhile(c, b) => ("while", " ${dump(g, vars, c)} ${dump(g, vars, b)}"),
+    XMatch(x, l, arms) => ("match", " ${l} ${dump(g, vars, x)}${arms.map(fn(a: TArm) -> String { " [${dump_pat(g, vars, a.pat)}${opt(a.guard)} ${dump(g, vars, a.body)}]" }).join("")}"),
     XReturn(x) => ("return", opt(x)),
     XBreak => ("break", ""),
     XContinue => ("continue", ""),

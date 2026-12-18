@@ -66,12 +66,7 @@ pub(super) fn prov(g: &Globals, types: &mut Types) -> Option<Prov> {
         .iter()
         .find(|v| prelude_name(&v.name) == "ErrorNote")?;
     let note_ty = *note.fields.first()?;
-    let prelude_fn = |name: &str| {
-        g.fn_names
-            .get(name)
-            .copied()
-            .filter(|&fi| g.sigs[fi].decl.prelude)
-    };
+    let prelude_fn = |name: &str| g.prelude_fn(name);
     let step_ty = types.intern(TyKind::Adt(step, Vec::new()));
     let steps = types.intern(TyKind::Adt(list, vec![step_ty]));
     Some(Prov {

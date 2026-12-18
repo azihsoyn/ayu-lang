@@ -792,7 +792,10 @@ stack. Other functions of the prelude include `Map`, `BigInt`, `Decimal` and
     work whatever types the program defines. It is shown as `prelude:Range`, a name a
     program cannot write. The prelude's methods are not the program's type's: with its
     own `List`, `xs.len()` is a method of its own or none.
-  - The prelude's function of that name is left out, along with every prelude item that
+  - The prelude's function of that name stays in the same way. Its methods and what the
+    language itself calls (a `Float` in a string) go on using it, so a program need not
+    know the names of the prelude's own functions to avoid them.
+  - The prelude's trait of that name is left out, along with every prelude item that
     refers to a name left out. (A method call `x.len()` counts as a reference to every
     `<type>_len`, and a comparison or `"${}"` to the trait behind it; `+`, `-` and `*`
     are not, as the prelude never uses them through `Add`, `Sub` and `Mul`.)

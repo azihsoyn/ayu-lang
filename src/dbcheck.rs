@@ -356,7 +356,10 @@ fn list<'a>(prog: &TProgram, e: &'a TExpr) -> Option<Vec<&'a TExpr>> {
                 && let [arg] = args.as_slice()
                 && matches!(&arg.kind, TExprKind::Local(l) | TExprKind::Move(l) if l == to)
                 && prog.funcs[*j].prelude
-                && prog.funcs[*j].name.split('[').next() == Some("array_to_list")
+                && crate::typeck::prelude_name(&prog.funcs[*j].name)
+                    .split('[')
+                    .next()
+                    == Some("array_to_list")
             {
                 return list(prog, array);
             }

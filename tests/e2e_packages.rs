@@ -7,13 +7,82 @@ fn programs_may_define_prelude_names() {
     // A program's own List (here not generic) replaces the prelude's.
     let src = "enum List { Nil, Cons(Int, List) }\nfn len(xs: List) -> Int = match xs { Nil => 0, Cons(_, t) => 1 + len(t) }\npub fn f() -> Int = len(Cons(1, Cons(2, Nil)))";
     assert_eq!(call(src, "f", &[]), Some(2));
-    // So does a function with a prelude function's name; then the prelude
-    // (and its methods) is left out.
+    // So does a function with a prelude function's name; the prelude keeps
+    // its own for its methods.
     let src = "fn list_len(n: Int) -> Int = n\npub fn f() -> Int = list_len(7)";
     assert_eq!(call(src, "f", &[]), Some(7));
+    let src =
+        "fn list_len(n: Int) -> Int = n\npub fn f() -> Int = [1, 2].to_list().len() + list_len(7)";
+    assert_eq!(call(src, "f", &[]), Some(9));
+}
+
+/// The prelude's trait of a name the program takes is left out, with what
+/// uses it. What needs that is an error that says so; the rest works.
+#[test]
+fn a_trait_of_the_preludes_name_leaves_out_what_uses_it() {
+    for name in ["Eq", "Ord", "Show", "Hash"] {
+        let src = format!(
+            "trait {name} {{ fn mine(self) -> Int }}\nimpl {name} for Int {{ fn mine(self) -> Int = self + 1 }}\npub fn f() -> Int = 3.mine()"
+        );
+        assert_eq!(call(&src, "f", &[]), Some(4), "{name}");
+    }
+    let err = compile_err("trait Ord { fn f(self) -> Int }\nfn g(x: Float) -> String = \"${x}\"");
+    assert!(
+        err.contains("2:31: a Float in a string needs the prelude's 'float_to_string', which is left out because this program defines a trait"),
+        "{err}"
+    );
     let err =
-        compile_err("fn list_len(n: Int) -> Int = n\npub fn f() -> Int = \"a\".split(\",\").len()");
-    assert!(err.contains("has no method 'split'"), "{err}");
+        compile_err("trait Eq { fn f(self) -> Int }\nfn g() -> Array[Int] = Array.filled(2, 1)");
+    assert!(
+        err.contains("`Array.filled` needs the prelude's 'filled_array'"),
+        "{err}"
+    );
+}
+
+/// A program that has a function of every name the prelude's functions have,
+/// which it cannot know, runs as any other: what it calls is its own, and
+/// what the language and the prelude's methods call is the prelude's.
+#[test]
+fn programs_may_define_every_name_of_the_preludes_functions() {
+    let tokens = ayu::lexer::lex(ayu::PRELUDE).unwrap();
+    let prelude = ayu::parser::parse(tokens, ayu::PRELUDE).unwrap();
+    let names: Vec<&str> = prelude
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            ayu::ast::Item::Fn(f) if f.owner.is_none() => Some(f.name.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(names.len() > 200, "{}", names.len());
+    let mut src = String::new();
+    for n in &names {
+        src += &format!("fn {n}(q: Int) -> Int = q + 1\n");
+    }
+    let sum: Vec<String> = names.iter().map(|n| format!("{n}(0)")).collect();
+    src += &format!(
+        "pub fn own() -> Int = [{}].fold(0, fn(a: Int, x: Int) -> Int {{ a + x }})\n",
+        sum.join(", ")
+    );
+    src += r#"
+fn half(x: Int) -> Result[Float, String] = if x < 0 { Err("below 0") } else { Ok(x.to_float() / 2.0) }
+fn twice(x: Int) -> Result[Float, String] = Ok(half(x)? * 2.0)
+pub fn text() -> Int {
+  let x: Float32 = 0.5
+  let m = Map.new().insert("b", 2).insert("a", 1)
+  let parts = "c,a,b".split(",").sort()
+  let shown = "${1.5} ${x} ${m.entries().len()} ${parts.join("")} ${Array.filled(3, 1).len()} ${[3, 1].to_list().reverse().len()} ${twice(3).unwrap_or(0.0)} ${twice(-1).is_err()}"
+  assert_eq(shown, "1.5 0.5 2 abc 3 2 3.0 true")
+  1
+}
+"#;
+    assert_eq!(call(&src, "own", &[]), Some(names.len() as i64));
+    assert_eq!(call(&src, "text", &[]), Some(1));
+    // What `ayu test` writes for a `cost` clause calls the prelude's too.
+    src += "fn sum(xs: List[Int]) -> Int\n  cost n where n = xs.len()\n= xs.fold(0, fn(a: Int, x: Int) -> Int { if x > a { x } else { a } })\n";
+    let results = tests(&src);
+    assert_eq!(results.len(), 1, "{results:?}");
+    assert!(results[0].failure.is_none(), "{:?}", results[0].failure);
 }
 
 #[test]

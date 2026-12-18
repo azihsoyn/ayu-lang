@@ -536,15 +536,17 @@ fn add_cost_tests(program: &mut ast::Program) {
         let span = c.span;
         let at = |kind| Expr { kind, span };
         let call = |name: &str, args: Vec<Expr>| at(ExprKind::Call(name.into(), args));
+        // The prelude's, whatever the program has of that name.
+        let prelude = |name: &str, args| call(&format!("{PRELUDE_PREFIX}{name}"), args);
         let text = |t: &str| at(ExprKind::Str(t.into()));
-        let mut stmts = vec![Stmt::Expr(call("gen_run_once", Vec::new()))];
+        let mut stmts = vec![Stmt::Expr(prelude("gen_run_once", Vec::new()))];
         for (i, p) in f.params.iter().enumerate() {
             if i != cost.param {
                 stmts.push(Stmt::Let {
                     name: p.name.clone(),
                     mutable: false,
                     ty: Some(types[i].clone()),
-                    value: call("gen_input", vec![text(&p.name)]),
+                    value: prelude("gen_input", vec![text(&p.name)]),
                     span,
                 });
             }
@@ -552,9 +554,9 @@ fn add_cost_tests(program: &mut ast::Program) {
         let sized = &types[cost.param];
         let size = at(ExprKind::Var("size".into()));
         let made = match sized {
-            TypeExpr::Named(n, _, _) if n == "Array" => call("gen_sized_array", vec![size]),
-            TypeExpr::Named(n, _, _) if n == "List" => call("gen_sized_list", vec![size]),
-            TypeExpr::Named(n, _, _) if n == "String" => call("gen_sized_string", vec![size]),
+            TypeExpr::Named(n, _, _) if n == "Array" => prelude("gen_sized_array", vec![size]),
+            TypeExpr::Named(n, _, _) if n == "List" => prelude("gen_sized_list", vec![size]),
+            TypeExpr::Named(n, _, _) if n == "String" => prelude("gen_sized_string", vec![size]),
             _ => size,
         };
         let lambda = |param: (&str, TypeExpr), ret: Option<TypeExpr>, body: Expr| {
@@ -582,7 +584,7 @@ fn add_cost_tests(program: &mut ast::Program) {
         );
         let from = at(ExprKind::Int(64));
         stmts.push(Stmt::Expr(at(ExprKind::Call(
-            "assert_scales".into(),
+            format!("{PRELUDE_PREFIX}assert_scales"),
             vec![
                 at(ExprKind::Ctor(cost.growth.into(), Vec::new())),
                 at(ExprKind::Labelled("from".into(), Box::new(from))),
@@ -930,8 +932,12 @@ fn item_names(item: &ast::Item) -> Vec<&str> {
 ///   to it so, and imported packages find it before the program's (see
 ///   `typeck::find`): their `0..n` and `[a, b]` mean the prelude's types,
 ///   whatever the program calls its own.
-/// - The prelude's function of that name is left out, and so is every
-///   prelude item that refers to a name left out.
+/// - The prelude's function of that name stays in the same way, as
+///   `prelude:float_to_string`. The prelude's bodies keep the plain name,
+///   which `typeck` looks up there first: a program need not know the names
+///   of the prelude's own functions to be free of them.
+/// - The prelude's trait of that name is left out, and so is every prelude
+///   item that refers to a name left out.
 fn add_prelude(program: &mut ast::Program) {
     use std::collections::HashSet;
     let tokens = lexer::lex(PRELUDE).expect("the prelude lexes");
@@ -971,6 +977,9 @@ fn add_prelude(program: &mut ast::Program) {
             }
         }
     }
+    // A function that is not a method.
+    let is_fn =
+        |u: &Vec<&ast::Item>| matches!(u.as_slice(), [ast::Item::Fn(f)] if f.owner.is_none());
     let mut out: Vec<bool> = defines
         .iter()
         .zip(&units)
@@ -982,7 +991,7 @@ fn add_prelude(program: &mut ast::Program) {
                         .split_once('.')
                         .is_some_and(|(owner, _)| renamed.contains_key(owner))
             };
-            !is_type(u) && d.iter().any(collides)
+            !is_type(u) && !is_fn(u) && d.iter().any(collides)
         })
         .collect();
     loop {
@@ -1002,6 +1011,7 @@ fn add_prelude(program: &mut ast::Program) {
             break;
         }
     }
+    let taken: HashSet<String> = ours.iter().map(|n| n.to_string()).collect();
     for (u, unit) in units.iter().enumerate() {
         if out[u] {
             continue;
@@ -1014,7 +1024,12 @@ fn add_prelude(program: &mut ast::Program) {
                 span: error::Span::default(),
             };
             match &mut item {
-                ast::Item::Fn(f) => f.prelude = true,
+                ast::Item::Fn(f) => {
+                    f.prelude = true;
+                    if f.owner.is_none() && taken.contains(&f.name) {
+                        f.name = format!("{PRELUDE_PREFIX}{}", f.name);
+                    }
+                }
                 ast::Item::Struct(s) => s.attrs.push(prelude_attr()),
                 ast::Item::Enum(e) => e.attrs.push(prelude_attr()),
                 _ => {}
@@ -1027,8 +1042,8 @@ fn add_prelude(program: &mut ast::Program) {
     }
 }
 
-/// How the prelude's type `Name` is called where the program has a type of
-/// its own by that name: `prelude:Name`.
+/// How the prelude's type or function `name` is called where the program has
+/// one of its own by that name: `prelude:name`.
 pub const PRELUDE_PREFIX: &str = "prelude:";
 
 /// Renames the types and constructors `to` names, wherever `item` defines
@@ -1201,8 +1216,16 @@ fn item_refs(item: &ast::Item, names: &mut std::collections::HashSet<String>) {
                 }
             }
             ExprKind::Method(_, m, _) => {
-                for prefix in ["list", "string", "float", "int", "char"] {
+                for prefix in [
+                    "int", "float", "float32", "char", "string", "array", "bytes", "list",
+                    "option", "result",
+                ] {
                     names.insert(format!("{prefix}_{m}"));
+                }
+                // `Array.filled(n, x)` and `Bytes.filled(n, x)`.
+                if m == "filled" {
+                    names.insert("filled_array".to_string());
+                    names.insert("filled_bytes".to_string());
                 }
             }
             ExprKind::Binary(op, _, _) => {

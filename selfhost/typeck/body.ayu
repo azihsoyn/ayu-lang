@@ -4,7 +4,8 @@
 //
 // So far: literals but floats, variables, operators on the built-in types,
 // blocks, `if`, `while`, `return`, `match` (`patterns.ayu`), fields, struct
-// literals, constructors, and calls of functions without type parameters. A body with anything else
+// literals, constructors, and calls of functions and methods written in
+// Ayu, without trait bounds and capability variables. A body with anything else
 // stops at it with `Todo`, which says what; `tests/selfhost.rs` compares the
 // others with the Rust compiler's.
 
@@ -432,6 +433,7 @@ fn expr(fx: Fx, st: St, e: parser.Expr) -> Result[(St, TExpr), Stop] {
       },
     },
     parser.ECall(name, args) => call(fx, st, name, args, s),
+    parser.EMethod(obj, name, args) => method(fx, st, obj, name, args, s),
     parser.EMatch(x, arms) => match_expr(fx, st, x, arms, s),
     parser.ECtor(name, args) => construct(fx, st, name, args, s),
     parser.EStruct(name, inits) => struct_lit(fx, st, name, inits, s),
@@ -682,15 +684,129 @@ fn call(fx: Fx, st: St, name: String, args: List[parser.Expr], s: parser.Span) -
   if is_const(d) {
     return wrong(s, "'${name}' is a constant: write `${name}`, without parentheses")
   }
-  if !d.generics.is_empty() || !d.effect_params.is_empty() {
-    return todo("a call of a generic function")
+  call_sig(fx, st, fi, name, None, args, s)
+}
+
+// A call of the function `fi`, which the source calls `name`; `on` is what a
+// method is called on.
+fn call_sig(fx: Fx, st: St, fi: Int, name: String, on: Option[TExpr], args: List[parser.Expr], s: parser.Span) -> Result[(St, TExpr), Stop] {
+  let sig = fx.g.sigs.at(fi)
+  let d = sig.decl
+  if !d.effect_params.is_empty() {
+    return todo("a call with a capability variable")
+  }
+  if sig.bounds.any(fn(b: List[TraitApp]) -> Bool { !b.is_empty() }) {
+    return todo("a call with a trait bound")
   }
   if d.params.any(fn(p: parser.Param) -> Bool { p.labelled }) || args.any(is_labelled) {
     return todo("labelled arguments")
   }
-  let (after, given) = arguments(fx, st, name, sig.params, args, s)?
+  let (began, targs) = fresh(st, d.generics.len())
+  let params = sig.params.map(fn(t: Ty) -> Ty { subst(t, targs) })
+  let (after, given) = match (on, params) {
+    (Some(obj), Cons(self_type, rest)) => {
+      let ready = expect(fx, began, self_type, obj, s)?
+      let (done, more) = arguments(fx, ready, name, rest, args, s)?
+      (done, Cons(obj, more))
+    },
+    _ => arguments(fx, began, name, params, args, s)?,
+  }
   require(fx, sig.effects, name, s)?
-  Ok((after, TExpr { kind: XCall(fi, given), ty: sig.ret, span: s }))
+  Ok((after, TExpr { kind: XCall(fi, given), ty: subst(sig.ret, targs), span: s }))
+}
+
+// The one function `name` of the types with that head, with or without
+// `self`; `Todo` where an impl of a generic trait has several.
+fn own_method(fx: Fx, head: String, name: String, with_self: Bool) -> Result[Option[Int], Stop] = match fx.g.methods.get("${head} ${name}") {
+  None => Ok(None),
+  Some(Cons(fi, Nil)) => {
+    let d = fx.g.sigs.at(fi).decl
+    // A trait's methods are as public as the trait.
+    let (has_self, open) = match d.owner {
+      Some(o) => (o.has_self, o.public || o.trait_name.is_some()),
+      None => (false, d.public),
+    }
+    if has_self != with_self {
+      Ok(None)
+    } else if !open && (d.package != "" || fi >= fx.prelude_from) {
+      todo("a method that its package hides")
+    } else {
+      Ok(Some(fi))
+    }
+  },
+  Some(_) => todo("a method of a generic trait"),
+}
+
+// `obj.name(args)`, and `Type.name(args)`.
+fn method(fx: Fx, st: St, obj: parser.Expr, name: String, args: List[parser.Expr], s: parser.Span) -> Result[(St, TExpr), Stop] {
+  match obj.kind {
+    parser.ECtor(t, Nil) => {
+      if t == "Array" || t == "Bytes" || fx.sig.decl.generics.any(fn(g: String) -> Bool { g == t }) {
+        return todo("a function of a type parameter, or of Array or Bytes")
+      }
+      let named = find(fx.g.type_names, fx.sig.decl.package, t)
+      let head = match named {
+        Some(i) => fx.g.adts.at(i).name,
+        None => t,
+      }
+      match own_method(fx, head, name, false)? {
+        Some(fi) => return call_sig(fx, st, fi, name, None, args, s),
+        None => {},
+      }
+      if named.is_some() {
+        return todo("a type that has no such function")
+      }
+    },
+    _ => {},
+  }
+  let (after, on) = expr(fx, st, obj)?
+  let have = settled(after.vars, on.ty)
+  let head = match head_of(fx.g.adts, have) {
+    Some(h) => h,
+    None => return todo("a method of a type not known yet, or of a function"),
+  }
+  match own_method(fx, head, name, true)? {
+    Some(fi) => return call_sig(fx, after, fi, name, Some(on), args, s),
+    None => {},
+  }
+  // The prelude's `string_split(s, sep)` is `s.split(sep)`; the methods the
+  // compiler implements have no function there.
+  match method_prefix(fx, head) {
+    Some(prefix) => match prelude_fn(fx, "${prefix}_${name}") {
+      Some(fi) => call_sig(fx, after, fi, name, Some(on), args, s),
+      None => todo("a method the compiler implements, or none"),
+    },
+    None => todo("a method the compiler implements, or none"),
+  }
+}
+
+// `Receiver::prefix` in `src/typeck/methods.rs`.
+fn method_prefix(fx: Fx, head: String) -> Option[String] = match head {
+  "Int" => Some("int"),
+  "Float" => Some("float"),
+  "Float32" => Some("float32"),
+  "Char" => Some("char"),
+  "String" => Some("string"),
+  "Array" => Some("array"),
+  "Bytes" => Some("bytes"),
+  "Option" => Some("option"),
+  "Result" => Some("result"),
+  // A program's own `List` takes the name from the prelude's.
+  "List" => if fx.g.type_names.contains("prelude:List") { None } else { Some("list") },
+  "prelude:List" => Some("list"),
+  _ => None,
+}
+
+// The prelude's `pub` function `name`, whatever the program calls its own.
+fn prelude_fn(fx: Fx, name: String) -> Option[Int] {
+  let found = match fx.g.fn_names.get("prelude:${name}") {
+    Some(fi) => Some(fi),
+    None => fx.g.fn_names.get(name),
+  }
+  match found {
+    Some(fi) if fi >= fx.prelude_from && fx.g.sigs.at(fi).decl.public => Some(fi),
+    _ => None,
+  }
 }
 
 // The arguments of `name`, whose parameters have the types `params`.
@@ -731,7 +847,6 @@ fn kind_name(k: parser.ExprKind) -> String = match k {
   parser.ETry(_) => "`?`",
   parser.ETemplate(_) => "a string with values in it",
   parser.ETemplateLit(_, _) => "a template literal",
-  parser.EMethod(_, _, _) => "a method",
   parser.EHole(_) => "a hole, or an `extern` function",
   _ => "a task, a channel or a test's part",
 }
@@ -780,11 +895,12 @@ fn check_fn(g: Globals, prelude_from: Int, sig: FnSig) -> Result[(Array[Ty], Arr
     return wrong(body.span, "a test block must not produce a value, but this one ends with a value of type ${ty_named(fx, ty)}; use `let _ = ...` or `assert(...)`")
   }
   let done = expect(fx, checked, sig.ret, body, d.body.span)?
-  // Every value with a type to decide is kept in a local.
-  let locals = done.locals.map(fn(t: Ty) -> Ty { settled(done.vars, t) })
-  if locals.any(has_vars) {
-    return todo("a type that nothing decides")
+  for v in 0..done.vars.len() {
+    if has_vars(settled(done.vars, TyVar(v))) {
+      return todo("a type that nothing decides")
+    }
   }
+  let locals = done.locals.map(fn(t: Ty) -> Ty { settled(done.vars, t) })
   Ok((locals, done.vars, body))
 }
 

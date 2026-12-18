@@ -6907,17 +6907,13 @@ impl Ctx<'_> {
                     s.end();
                 }
                 s.local_get(ta)
-                    .local_get(ta)
                     .i32_load(mem(ARR_LEN, 2))
                     .local_get(to)
                     .local_get(from)
                     .i64_sub()
                     .i32_wrap_i64()
-                    .i32_add()
-                    .i32_const(0)
-                    .i32_const(shift(Slot::One))
-                    .call(rc.array_own_index())
-                    .local_set(ta);
+                    .i32_add();
+                self.own_bytes(s, ta);
                 // memory.copy(a + 8 + a.len, other + 8 + from, to - from)
                 s.local_get(ta)
                     .local_get(ta)
@@ -7274,6 +7270,33 @@ impl Ctx<'_> {
         }
         s.i32_const(self.managed(elem) as i32)
             .i32_const(shift(bytes))
+            .call(rc.array_own_index())
+            .local_set(ta);
+        s.end();
+    }
+
+    /// Makes local `ta` bytes it owns alone, with room for as many as the
+    /// stack says. Checked here as in [`Self::array_own`], with a call only
+    /// to copy them or to grow.
+    fn own_bytes(&self, s: &mut InstructionSink<'_>, ta: u32) {
+        let rc = self.rc.expect("arrays are reference counted");
+        let room = self.rc_scratch + 1;
+        s.local_tee(room)
+            .local_get(ta)
+            .i32_load(mem(ARR_CAP, 2))
+            .i32_gt_u();
+        header_of(s, ta);
+        if self.threaded {
+            s.i32_atomic_load(mem(HDR_RC, 2));
+        } else {
+            s.i32_load(mem(HDR_RC, 2));
+        }
+        s.i32_const(1).i32_ne().i32_or();
+        s.if_(BlockType::Empty);
+        s.local_get(ta)
+            .local_get(room)
+            .i32_const(0)
+            .i32_const(shift(Slot::One))
             .call(rc.array_own_index())
             .local_set(ta);
         s.end();

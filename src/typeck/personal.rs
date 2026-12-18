@@ -101,6 +101,10 @@ impl FnChecker<'_, '_> {
                         return held(What::Hidden(name));
                     }
                 }
+                // `json.exposed(x)`: meant to be written as it is.
+                if self.g.adts[*a].name == "std/json.Exposed" {
+                    return None;
+                }
                 if let Some(h) = args
                     .iter()
                     .find_map(|x| self.personal_in(*x, at, outer, seen))
@@ -203,6 +207,35 @@ impl FnChecker<'_, '_> {
                 span,
                 format!(
                     "the text of a <textarea> or an <option> does not take a value of type {n}: a form writes it into the URL; for a <textarea> without a `name`, give it as `value`"
+                ),
+            );
+        }
+        // What makes text (or a `json.Value`) of it: `json.exposed` says
+        // that it is meant.
+        let writer = [
+            "std/json.",
+            "std/csv.",
+            "std/toml.",
+            "std/yaml.",
+            "std/auth.",
+        ]
+        .iter()
+        .any(|p| callee.name.starts_with(p));
+        if writer && let What::Hidden(what) = held.what {
+            let at = if held.at.is_empty() {
+                String::new()
+            } else {
+                format!(" at {}", held.at)
+            };
+            let wrap = if callee.name == "std/csv.write" {
+                "rows.map(json.exposed)"
+            } else {
+                "json.exposed(...)"
+            };
+            return self.err(
+                span,
+                format!(
+                    "{who} does not take a value of type {n}, which holds a {what}{at}: its real value would be in what is written, which may go to a log; give `{wrap}` if it is meant to be there, or a type without it"
                 ),
             );
         }

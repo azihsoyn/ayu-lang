@@ -645,10 +645,17 @@ impl Gen {
                             })
                         }
                         ExprKind::Ctor(c, _) if c == "std/html.Prop" => None,
+                        ExprKind::Call(c, _) if c == "std/html.attr" => None,
                         _ => return Err("an attribute of an unknown shape".into()),
                     }
                 }
-                ExprKind::Call(c, _) if c == "std/html.attr_of" || c == "std/html.value_of" => None,
+                ExprKind::Call(c, _)
+                    if ["attr_of", "address_of", "value_of"]
+                        .iter()
+                        .any(|f| c.strip_prefix("std/html.") == Some(f)) =>
+                {
+                    None
+                }
                 _ => return Err("an attribute of an unknown shape".into()),
             };
             if let Some(ev) = event {
@@ -710,7 +717,21 @@ impl Gen {
                         addressed = true;
                     }
                     let plain_text = self.always_text(&xs[0], loops);
-                    let x = self.hole(&xs[0]);
+                    let mut x = self.hole(&xs[0]);
+                    // A call that gives a page's part may leave its message
+                    // type to where it stands (`html.el("b", [], [])`, a
+                    // `fn badge[M](...) -> html.Html[M]`): it is said here.
+                    if let ExprKind::Call(f, _) = &plain(&xs[0]).kind
+                        && (self.html_fns.contains(f)
+                            || f.strip_prefix("std/html.").is_some_and(|f| {
+                                ["el", "link", "text"].contains(&f) || ELEMENT_FNS.contains(&f)
+                            }))
+                    {
+                        x = format!(
+                            "let ayu_part: Array[html.Html[{}]] = html.nodes({{\n{x}\n}})\nayu_part",
+                            self.msg_type
+                        );
+                    }
                     raw_children.push(Child::TextOf(reads, x, plain_text));
                 }
                 // A value, `$if` or `$match`: worked out again, and the
@@ -4495,6 +4516,17 @@ fn as_markup(e: &Expr) -> Option<Expr> {
         let ctor = |c: &str, xs: Vec<Expr>| some(at(ExprKind::Ctor(format!("std/html.{c}"), xs)));
         out_attrs.push(match (f.strip_prefix("std/html.")?, xs.as_slice()) {
             ("attr", [name, v]) => match &name.kind {
+                // An attribute `html.attr` checks and may refuse.
+                ExprKind::Str(name)
+                    if {
+                        let n = name.to_lowercase();
+                        crate::parser::URL_ATTRS.contains(&n.as_str())
+                            || n == "srcdoc"
+                            || n.starts_with("on")
+                    } =>
+                {
+                    some(a.clone())
+                }
                 ExprKind::Str(name) => prop(name, v),
                 _ => return None,
             },

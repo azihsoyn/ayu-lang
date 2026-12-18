@@ -36,6 +36,9 @@ pub struct Options {
 /// The path the page listens to for "reload".
 const RELOAD: &str = "/__ayu/reload";
 
+/// The path of the script that listens to it ([`RELOADER`]).
+const RELOAD_SCRIPT: &str = "/__ayu/reload.js";
+
 /// Runs until interrupted (SIGINT, SIGTERM), then stops the server.
 pub fn run(opts: Options) -> Result<(), String> {
     let ayu = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -238,8 +241,7 @@ fn reload(listeners: &Mutex<Vec<TcpStream>>) {
 /// state of an app given `.keep_on_reload()` (in the tab's session storage,
 /// read back once). It runs before the page's module, which reads
 /// `ayuDev` (see `crate::web`).
-const RELOADER: &str = r#"<script>
-(() => {
+const RELOADER: &str = r#"(() => {
   const KEY = "ayu-dev-kept";
   const kept = sessionStorage.getItem(KEY);
   sessionStorage.removeItem(KEY);
@@ -255,7 +257,12 @@ const RELOADER: &str = r#"<script>
     location.reload();
   };
 })();
-</script>"#;
+"#;
+
+/// What loads it: a script of the page's own origin, since the server may
+/// send a content security policy that refuses one written in the page. It
+/// is no module, so it runs before the page's.
+const LOAD_RELOADER: &str = r#"<script src="/__ayu/reload.js"></script>"#;
 
 /// One connection to the dev entry: one request (the entry answers with
 /// `Connection: close`).
@@ -278,8 +285,12 @@ fn entry(mut conn: TcpStream, dir: &Path, to: &str, listeners: &Mutex<Vec<TcpStr
         }
         return;
     }
-    if let Some(file) = page_file(dir, path) {
-        let (body, kind) = file;
+    let file = if path == RELOAD_SCRIPT {
+        Some((RELOADER.as_bytes().to_vec(), "text/javascript"))
+    } else {
+        page_file(dir, path)
+    };
+    if let Some((body, kind)) = file {
         let _ = write!(
             conn,
             "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
@@ -306,6 +317,7 @@ fn page_file(dir: &Path, path: &str) -> Option<(Vec<u8>, &'static str)> {
     let kind = match file.extension()?.to_str()? {
         "html" => "text/html; charset=utf-8",
         "js" => "text/javascript",
+        "css" => "text/css",
         "wasm" => "application/wasm",
         _ => return None,
     };
@@ -319,7 +331,7 @@ fn page_file(dir: &Path, path: &str) -> Option<(Vec<u8>, &'static str)> {
 /// A page's `index.html` with the reloader added.
 fn with_reloader(page: &[u8]) -> Vec<u8> {
     String::from_utf8_lossy(page)
-        .replace("</body>", &format!("{RELOADER}\n</body>"))
+        .replace("</body>", &format!("{LOAD_RELOADER}\n</body>"))
         .into_bytes()
 }
 

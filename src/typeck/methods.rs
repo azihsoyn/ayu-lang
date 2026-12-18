@@ -472,6 +472,12 @@ const METHODS: &[Method] = &[
         Op::Array("append_str"),
     ),
     private(R::Bytes, "raw_word", Access::Std, Op::Array("word")),
+    private(
+        R::Bytes,
+        "raw_append_word",
+        Access::Std,
+        Op::Array("append_word"),
+    ),
     private(R::Bytes, "raw_fill", Access::Prelude, Op::Array("fill")),
     private(R::Bytes, "?get", Access::Compiler, Op::Array("?get")),
     private(R::Bytes, "?set", Access::Compiler, Op::Array("?set")),

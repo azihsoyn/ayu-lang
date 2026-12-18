@@ -37,7 +37,7 @@ fn sections(dir: &Path, flags: &[&str]) -> (Vec<String>, String) {
         })
         .collect();
     let sites = std::fs::read_to_string(out.join("page.sites")).unwrap();
-    let page = std::fs::read_to_string(out.join("index.html")).unwrap();
+    let page = std::fs::read_to_string(out.join("page.js")).unwrap();
     assert!(page.contains(r#"const sites = "./page.sites";"#), "{page}");
     (names, sites)
 }
@@ -65,6 +65,30 @@ fn a_module_without_names_is_the_same_otherwise() {
     assert!(out.len() < wasm.len());
     // Twice changes nothing more.
     assert_eq!(ayu::web::without_names(&out), out);
+}
+
+/// A content security policy without 'unsafe-inline' refuses a script or a
+/// style written in the page, so a build writes none there.
+#[test]
+fn a_page_has_no_script_or_style_written_in_it() {
+    let wasm = ayu::compile("pub fn main() -> Int = 1 + 2\n").unwrap();
+    let dir = std::env::temp_dir().join(format!("ayu-web-csp-{}", std::process::id()));
+    ayu::web::write(&dir, "sum", &wasm, false).unwrap();
+    let page = std::fs::read_to_string(dir.join("index.html")).unwrap();
+    assert!(
+        !page.contains("<style") && !page.contains(" style=") && !page.contains(" on"),
+        "{page}"
+    );
+    assert_eq!(page.matches("<script").count(), 1, "{page}");
+    assert!(
+        page.contains(r#"<script type="module" src="./page.js"></script>"#),
+        "{page}"
+    );
+    for file in ["page.js", "page.css"] {
+        assert!(page.contains(&format!("\"./{file}\"")), "{page}");
+        assert!(dir.join(file).is_file(), "{file} is missing");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// An app that fails as it starts, run under Node with the page's runtime:

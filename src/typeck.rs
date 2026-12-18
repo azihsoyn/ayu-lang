@@ -1630,6 +1630,11 @@ pub enum ArrayOp {
     /// `(b: Bytes, s: String, from, to) -> Bytes`: as `Append`, with the
     /// bytes of a string (std/json writes a field's key with it).
     AppendStr(u32),
+    /// `(b: Bytes, word, count) -> Bytes`: `b` with the lowest `count` bytes
+    /// of `word` after its own, the lowest first, written at once. It traps
+    /// unless `0 <= count <= 8` (std/json writes a number's digits with it).
+    /// Its check is the site's.
+    AppendWord(u32),
     /// `(a, n, x) -> array`: `a`, which must be held by nothing else and
     /// have room for `n`, with `n` copies of `x` as its elements (none for
     /// an `n` below 0). The prelude's `filled` gives it a new array; it
@@ -3610,14 +3615,14 @@ fn markup_value_error(callee: &str, n: &str) -> Option<String> {
         "std/html.nodes" => Some(format!(
             "markup cannot show a value of type {n}: `${{...}}` in content is a String, an Int, an Html or an Array of Html"
         )),
-        "std/html.attr_of" if n.starts_with("PII[") => Some(
+        "std/html.attr_of" | "std/html.address_of" if n.starts_with("PII[") => Some(
             "an attribute does not take personal data: a PII is shown as text, or as the `value` of an element without a `name` (a form writes a named one into the URL); take the value out with `.expose()` if it is meant to be here"
                 .to_string(),
         ),
         "std/html.on_typed" => Some(format!(
             "oninput takes a function of the input's text, a String or a PII[String], not of a {n}"
         )),
-        "std/html.attr_of" | "std/html.value_of" => Some(format!(
+        "std/html.attr_of" | "std/html.address_of" | "std/html.value_of" => Some(format!(
             "an attribute cannot be a value of type {n}: its `${{...}}` is a String, an Int, a Bool (present when true) or an Option[String] (absent when None)"
         )),
         "std/html.keyed" => Some(format!(
@@ -7930,6 +7935,9 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             "append_str" if bytes => {
                 ArrayOp::AppendStr(site("raw_append_str", "0 <= from <= to <= text.len()"))
             }
+            "append_word" if bytes => {
+                ArrayOp::AppendWord(site("raw_append_word", "0 <= count <= 8"))
+            }
             "fill" => ArrayOp::Fill,
             _ => unreachable!("not an array primitive: {primitive}"),
         };
@@ -7947,6 +7955,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             ArrayOp::Word(_) => (vec![Types::INT], Types::INT),
             ArrayOp::Append(_) => (vec![ty, Types::INT, Types::INT], ty),
             ArrayOp::AppendStr(_) => (vec![Types::STRING, Types::INT, Types::INT], ty),
+            ArrayOp::AppendWord(_) => (vec![Types::INT, Types::INT], ty),
             ArrayOp::Fill => (vec![Types::INT, elem], ty),
             ArrayOp::New | ArrayOp::FromString => unreachable!("not a method"),
         };
@@ -7961,6 +7970,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             ArrayOp::RawStringRange => vec![ty, Types::INT, Types::INT, Types::STRING],
             ArrayOp::Append(_) => vec![ty, ty, Types::INT, Types::INT],
             ArrayOp::AppendStr(_) => vec![ty, Types::STRING, Types::INT, Types::INT],
+            ArrayOp::AppendWord(_) => vec![ty, Types::INT, Types::INT],
             ArrayOp::Fill => vec![ty, Types::INT, elem],
             ArrayOp::Pop
             | ArrayOp::New

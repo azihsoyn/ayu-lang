@@ -212,6 +212,16 @@ fn mistakes_are_errors() {
         ("void", "<p><input></p>", "write it <input ... />"),
         ("upper", "<Card></Card>", "a component is a function"),
         ("class", "<p className=\"x\">a</p>", "lowercase: class"),
+        (
+            "svg_tag",
+            "<svg><lineargradient/></svg>",
+            "SVG writes it <linearGradient>",
+        ),
+        (
+            "svg_attr",
+            "<svg viewbox=\"0 0 1 1\"/>",
+            "SVG writes it viewBox",
+        ),
         ("ref", "<p>&copy;</p>", "&copy; is not a reference"),
         ("lt", "<p>a < b</p>", "write &lt;"),
         ("event", "<p onclick=\"x\">a</p>", "onclick takes a message"),
@@ -724,4 +734,132 @@ fn what_a_person_cannot_do_is_an_error() {
         "pub fn main() with Stdio {\n  print(html.render(f(\"a cat\")))\n}",
     );
     assert!(printed("a11y_ok", &src).contains(r#"<img src="y.png" alt="a cat">"#));
+}
+
+/// Cross-site scripting through a link, which escaping does not stop: an
+/// address that runs (`javascript:`), also written as a browser still reads
+/// it, is left out wherever it is worked out; one the program wrote stays.
+#[test]
+fn an_address_that_runs_is_left_out() {
+    let out = printed(
+        "addresses",
+        r##"import "std/html"
+
+fn show(h: html.Html[()]) with Stdio { print(html.render(h)) }
+
+pub fn main() with Stdio {
+  let bad = [
+    "javascript:alert(1)", "JaVaScRiPt:alert(1)", " javascript:alert(1)", "java\nscript:alert(1)",
+    "java\tscript:alert(1)", "\u{1}javascript:alert(1)", "javascript\n:alert(1)", "vbscript:x",
+    "data:text/html,<script>alert(1)</script>", "view-source:javascript:x", ":x",
+  ]
+  for x in bad {
+    show(<a href=${x}>x</a>)
+    show(<a href="${x}">x</a>)
+    show(<form action=${x}><button formaction=${Some(x)}>x</button></form>)
+    show(<iframe title="t" src=${x}></iframe>)
+    show(<object data=${x}></object>)
+    show(html.el("a", [html.attr("HREF", x)], []))
+    show(html.link(x, []))
+  }
+  print("--")
+  for x in ["", "/a:b", "?q=a:b", "#a:b", "a/b:c", "a b", "https://x.example/?u=javascript:1", "HTTP://x.example", "mailto:a", "tel:1"] {
+    show(<a href=${x} title="javascript:x">x</a>)
+  }
+  show(<img alt="" src=${"data:image/png;base64,AA"} />)
+  show(<img alt="" src=${"blob:https://x.example/1"} />)
+  show(<a href=${"data:image/svg+xml,x"}>x</a>)
+  show(<a href="slack://open" title=${"a:b"}>x</a>)
+}
+"##,
+    );
+    let (bad, good) = out.split_once("--\n").unwrap();
+    let each = [
+        "<a>x</a>",
+        "<a>x</a>",
+        "<form><button>x</button></form>",
+        r#"<iframe title="t"></iframe>"#,
+        "<object></object>",
+        r#"<a data-ayu-refused="HREF:"></a>"#,
+        r#"<a data-ayu-refused="href:" data-ayu-go></a>"#,
+    ];
+    let lines: Vec<&str> = bad.lines().collect();
+    assert_eq!(lines.len(), 11 * each.len(), "{bad}");
+    for (i, line) in lines.iter().enumerate() {
+        assert_eq!(*line, each[i % each.len()], "line {i} of {bad}");
+    }
+    assert_eq!(
+        good,
+        r##"<a href title="javascript:x">x</a>
+<a href="/a:b" title="javascript:x">x</a>
+<a href="?q=a:b" title="javascript:x">x</a>
+<a href="#a:b" title="javascript:x">x</a>
+<a href="a/b:c" title="javascript:x">x</a>
+<a href="a b" title="javascript:x">x</a>
+<a href="https://x.example/?u=javascript:1" title="javascript:x">x</a>
+<a href="HTTP://x.example" title="javascript:x">x</a>
+<a href="mailto:a" title="javascript:x">x</a>
+<a href="tel:1" title="javascript:x">x</a>
+<img alt src="data:image/png;base64,AA">
+<img alt src="blob:https://x.example/1">
+<a>x</a>
+<a href="slack://open" title="a:b">x</a>
+"##
+    );
+}
+
+/// Cross-site scripting through an attribute that is itself a program:
+/// `onclick` as text, and a page in `srcdoc` that is not kept apart.
+#[test]
+fn an_attribute_that_holds_a_program_is_refused() {
+    let out = printed(
+        "programs",
+        r##"import "std/html"
+
+fn show(h: html.Html[()]) with Stdio { print(html.render(h)) }
+
+pub fn main() with Stdio {
+  let x = "alert(1)"
+  for name in ["onclick", "ONLOAD", "onanything", "srcdoc", "one", "title"] {
+    show(html.el("p", [html.attr(name, x)], []))
+  }
+  show(<iframe title="t" sandbox="" srcdoc=${x}></iframe>)
+  show(<iframe title="t" srcdoc="<b>${x}</b>" sandbox="allow-scripts"></iframe>)
+  show(<iframe title="t" srcdoc="written"></iframe>)
+}
+"##,
+    );
+    assert_eq!(
+        out,
+        r##"<p data-ayu-refused="onclick:"></p>
+<p data-ayu-refused="ONLOAD:"></p>
+<p data-ayu-refused="onanything:"></p>
+<p data-ayu-refused="srcdoc:"></p>
+<p data-ayu-refused="one:"></p>
+<p title="alert(1)"></p>
+<iframe title="t" sandbox srcdoc="alert(1)"></iframe>
+<iframe title="t" srcdoc="&lt;b&gt;alert(1)&lt;/b&gt;" sandbox="allow-scripts"></iframe>
+<iframe title="t" srcdoc="written"></iframe>
+"##
+    );
+    for (name, frame) in [
+        ("srcdoc_bare", "<iframe srcdoc=${x}></iframe>"),
+        ("srcdoc_text", "<iframe srcdoc=\"<p>${x}</p>\"></iframe>"),
+        (
+            "srcdoc_same",
+            "<iframe srcdoc=${x} sandbox=\"allow-scripts Allow-Same-Origin\"></iframe>",
+        ),
+        ("srcdoc_hole", "<iframe srcdoc=${x} sandbox=${x}></iframe>"),
+    ] {
+        let err = error(
+            name,
+            &format!(
+                "import \"std/html\"\n\nfn f(x: String) -> html.Html[()] = {frame}\n\npub fn main() {{}}\n"
+            ),
+        );
+        assert!(
+            err.contains("srcdoc is a page") && err.contains(":3:"),
+            "{name}: {err}"
+        );
+    }
 }

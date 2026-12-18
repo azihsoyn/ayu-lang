@@ -84,3 +84,59 @@ fn digits_read_several_at_a_time_are_those_read_one_by_one() {
         assert!(r.failure.is_none(), "{}: {:?}", r.name, r.failure);
     }
 }
+
+/// A number of up to 15 digits with up to 22 after its point is one division
+/// by a power of ten from a table. `to_float` looks up the same powers, so
+/// here each is compared with what Rust reads, as its 17 digits, on both
+/// sides of both limits.
+#[test]
+fn every_power_of_ten_divides_to_the_nearest_float() {
+    let mut texts = Vec::new();
+    for places in 1..=24usize {
+        for digits in [
+            "1",
+            "3",
+            "45714",
+            "99999999999999",
+            "123456789012345",
+            "999999999999999",
+            "1234567890123456",
+            "9007199254740993",
+        ] {
+            let padded = format!("{digits:0>width$}", width = places + 1);
+            let (whole, part) = padded.split_at(padded.len() - places);
+            texts.push(format!("{whole}.{part}"));
+            texts.push(format!("-{whole}.{part}"));
+        }
+    }
+    let rows: Vec<String> = texts
+        .iter()
+        .map(|t| format!("(\"{t}\", {:?})", t.parse::<f64>().unwrap()))
+        .collect();
+    let program = format!(
+        r#"
+import "std/json"
+
+test "as Rust reads them" {{
+  var wrong = ""
+  for row in [{}] {{
+    let read = match json.parse("[" + row.0 + ",        1]") {{
+      Ok(json.Array(xs)) => match xs.get(0) {{
+        Some(json.Float(x)) => Some(x)
+        _ => None
+      }}
+      _ => None
+    }}
+    if wrong == "" && read != Some(row.1) {{
+      wrong = row.0
+    }}
+  }}
+  assert_eq(wrong, "")
+}}
+"#,
+        rows.join(", ")
+    );
+    let results = tests(&program);
+    assert_eq!(results.len(), 1);
+    assert!(results[0].failure.is_none(), "{:?}", results[0].failure);
+}

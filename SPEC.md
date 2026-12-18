@@ -570,6 +570,9 @@ place in the same way, and the elements are `Int`s from 0 to 255.
   bytes (`std/json` writes text that needs no escape with it). `raw_word(i)` reads the
   8 bytes from `i` at once, the first lowest, and traps unless all 8 are within the
   bytes (`std/json` reads up to 8 digits of a number at a time with it).
+  `raw_append_word(word, count)` appends the lowest `count` bytes of an `Int` at once,
+  the lowest first, and traps unless `count` is 0 to 8 (`std/json` writes 8 digits of a
+  whole number at a time with it).
 - Layout: `[0] len | [4] capacity | [8..] bytes`, after the object header of §9.
 
 **`Char` implemented:** a Unicode scalar value (an `i32`). Literals `'a'`, `'鮎'`,
@@ -3101,8 +3104,8 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
     - the index checks of `at` and `set` that are proved: the slot
       is read or written without the comparison. They are counted with the contract
       checks, since an index is a `requires` of the method. The same holds for the
-      range checks of the standard packages' `raw_append`, `raw_append_str` and
-      `raw_word`
+      range checks of the standard packages' `raw_append`, `raw_append_str`,
+      `raw_append_word` and `raw_word`
     - the overflow checks of `+`, `-`, `*` and unary `-` that are proved: the operator becomes its `wrapping_` form, the same where nothing
       overflows. They are counted apart: `verify: 2 of 4 contract check(s) and 1 overflow
       check(s) proved and left out`
@@ -4567,8 +4570,9 @@ pub fn four(n: Int) -> Int with Ffi
 ### 10.4 The web
 
 `ayu build <program> --target web [-o dir]` writes a page: the module, the JavaScript
-runtime `ayu.js`, and an `index.html` that runs `main` and shows what it prints. The module
-is the same one the command line runs; `ayu.js` supplies its host imports.
+runtime `ayu.js`, and an `index.html` that runs `main` and shows what it prints (its script
+is `page.js` and its style `page.css`). The module is the same one the command line runs;
+`ayu.js` supplies its host imports.
 
 - `run(source, { entry, args, print, sites })` loads a module from a URL, a `Response` or
   its bytes and calls an exported function. Ints are BigInts.
@@ -4581,6 +4585,13 @@ is the same one the command line runs; `ayu.js` supplies its host imports.
   (each line printed as JSON, from `info` up) and `Dom`. A program that uses another
   capability is rejected, with the capability named (`ayu caps` shows which functions use
   it), and so is a program with threads, rather than failing when the page loads.
+- **A content security policy.** A built page runs under
+  `default-src 'self'; script-src 'self' 'wasm-unsafe-eval'`: no script or style is written
+  in `index.html`, `ayu.js` makes no code from text, and a `style` an app gives is set as the
+  element's style, not as an attribute. `'wasm-unsafe-eval'` lets a page compile a module,
+  and does not let it run text as JavaScript. A page that calls another origin, or shows
+  pictures from one, names it in `connect-src` or `img-src`. The server sends the policy; the
+  build does not write it in the page.
 - Pages are built without trace points for now.
 - A page leaves out its functions' names (the module's `name` section), which only a
   browser's stack traces show: a failure's message comes from `ayu:sites`. `--debug`
@@ -4984,7 +4995,9 @@ pub fn main() with Stdio {
 - **Strict going in.** Every element is closed, and an element without content is
   written `<input ... />`. A closing tag names the element it closes, and a wrong one is
   an error (`expected </li>, found </ul>`). Tag and attribute names are HTML's, in
-  lowercase: `<Card>` and `className` are errors that say what to write.
+  lowercase: `<Card>` and `className` are errors that say what to write. SVG's are as SVG
+  writes them (`viewBox`, `<linearGradient>`), and `viewbox`, which a browser would not
+  read, is an error too.
 - **Text** is text: `{`, `}` and a `$` before anything but `{`, `if`, `for` or `match`
   are written as they are. `&amp;`, `&lt;`, `&gt;`, `&quot;`, `&nbsp;` and `&#digits;`
   are the references; `<` in text is written `&lt;`. Whitespace with a line break at
@@ -4997,7 +5010,9 @@ pub fn main() with Stdio {
   attributes take a message, `oninput=${f}` a function from the input's text, `oncheck=${f}`
   one from whether a checkbox is checked, `onfile=${f}` one from each file picked (an
   `html.File`), and `onkeydown=${html.key(key, msg)}` a key and
-  its message (an element may have one for each key).
+  its message (an element may have one for each key). A key pressed while an input
+  method composes text (the Enter that accepts a Japanese conversion) sends nothing, here
+  and in `html.page_key`: it is the input method's.
 - **Personal data** (`PII[String]`, §4) is for the person at the page, so it needs no
   `expose()` where the page only shows it: as text, and as the `value` of an element
   without a `name`. `oninput=${f}` may take a function of a `PII[String]`, so what is
@@ -5006,6 +5021,20 @@ pub fn main() with Stdio {
   the URL of its GET, which is the `value` of an element with a `name` and the text of a
   `<textarea>` or an `<option>`. `html.render` gives a `String`, which is not known to be
   personal, and other scripts on the page can read what it shows.
+- **Addresses in markup.** An address worked out (`href`, `src`, `action`, `formaction`,
+  `data`, `xlink:href`, as `${x}` or `"${x}/y"`) is often somebody's input, and a browser
+  runs a `javascript:` one as the page's own code. So it is written only when it is a path
+  or its scheme is `http`, `https`, `mailto` or `tel`, and for `src` also `data:image/` or
+  `blob:`; otherwise the attribute is absent, and a link goes nowhere. `html.attr` and
+  `html.link` leave it out too, and say so on the element (`data-ayu-refused="href:"`). An
+  address written out in the program (`href="slack://open"`) is the program's own and
+  stays as it is. React 19 refuses `javascript:` alone; the list of what may pass is that of
+  Go's `html/template`, with `tel`. A path whose first part has a `:` is written `./a:b`.
+- **Attributes that hold a program.** `onclick="..."` is text a browser runs, so `on...`
+  takes a message in markup, and `html.attr` refuses one as it does an address. `srcdoc` is
+  a whole page in an attribute: one worked out is a compile error unless the `<iframe>`
+  says `sandbox="..."` without `allow-same-origin`, so that its scripts cannot act as the
+  page; `html.attr`, which does not see the other attributes, refuses it.
 - **`data-pii` marks personal data for what records the page.** The compiler puts this
   attribute on each element that holds a `${...}` of a `PII[String]` itself (as text, also
   in an `$if`, `$for` or `$match`; as its `value`; or typed into it), in each way a page is

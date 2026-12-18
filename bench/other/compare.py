@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Runs the benchmarks in Ayu, Rust, Go and MoonBit (and the json ones in
-JavaScript, on Node) and prints two tables.
+JavaScript, on Node, and in Rust with simd-json) and prints two tables.
 
     python3 bench/other/compare.py [--runs N] [name...]
 
@@ -136,6 +136,12 @@ def main():
             columns.append((f"moonbit {target}", lines(cmd, HERE / "moonbit")))
     if shutil.which("node"):
         columns.append(("node", lines(["node", "main.mjs", *args], HERE / "node")))
+    if shutil.which("cargo") and any(b["name"].startswith("json_") for b in ayu):
+        simdjson = HERE / "simdjson"
+        if build(["cargo", "build", "--release", "--quiet"], simdjson):
+            program = str(simdjson / "target/release/ayu-bench-simdjson")
+            for kind in ["owned", "borrowed"]:
+                columns.append((f"simd-json {kind}", lines([program, kind, *args], simdjson)))
     agree = table(ayu, columns)
     agree = by_hand(ayu, go) and agree
 

@@ -122,6 +122,15 @@ export async function run(source, options = {}) {
  * app started without an element (dom.js, see `start`).
  */
 const docOf = (view) => view?.doc ?? globalThis.document;
+const SVG = "http://www.w3.org/2000/svg";
+/**
+ * Whether what is made in `parent` is SVG: a browser draws an `<svg>`'s
+ * elements only when they are made as SVG's, as reading HTML does.
+ */
+const drawsSvg = (parent) => parent?.namespaceURI === SVG && parent.localName !== "foreignObject";
+/** The element `tag`, to go in `parent`. */
+const elementIn = (parent, tag, doc) =>
+  tag === "svg" || drawsSvg(parent) ? doc.createElementNS(SVG, tag) : doc.createElement(tag);
 
 export async function start(source, mount, options = {}) {
   const {
@@ -249,7 +258,7 @@ export async function start(source, mount, options = {}) {
       const doc = mount?.ownerDocument ?? globalThis.document;
       if (onKey === null && doc) {
         onKey = (e) => {
-          if (keys.has(e.key)) view.dispatch(-3, `key ${e.key}`);
+          if (keys.has(e.key) && !composing("keydown", e)) view.dispatch(-3, `key ${e.key}`);
         };
         doc.addEventListener("keydown", onKey);
       }
@@ -549,8 +558,12 @@ export function hostImports(print = console.log, view = null, eprint = console.e
     }
     return readString(host.memory, ptr);
   };
-  // The shapes of list elements, by where their text is.
+  // The shapes of list elements, by where their text is; those of elements
+  // in an `<svg>` apart, as the same text makes other elements there.
   const shapes = new Map();
+  const svgShapes = new Map();
+  // The element that what an operation draws goes in.
+  const into = (op) => (op.attrs?.do === "replace" ? op.target?.parentNode : op.target);
   // The page being described: a stack of open elements.
   let stack = [{ children: [] }];
   const top = () => stack[stack.length - 1];
@@ -583,7 +596,7 @@ export function hostImports(print = console.log, view = null, eprint = console.e
           (parent.real || (parent.tag === "ayu:op" && t !== "ayu:op")) &&
           (view?.mount || (view?.standIn && (view.mount = view.standIn.mount())))
         ) {
-          const node = docOf(view).createElement(t);
+          const node = elementIn(parent.real ?? into(parent), t, docOf(view));
           const el = { tag: t, real: node, events: {}, value: undefined, children: [] };
           if (parent.real) parent.real.appendChild(node);
           else parent.children.push(el);
@@ -610,8 +623,11 @@ export function hostImports(print = console.log, view = null, eprint = console.e
         if (top().row) {
           // A shape is the same string each time: read and made once.
           if (n === "tpl") {
-            let tpl = shapes.get(value);
-            if (tpl === undefined) shapes.set(value, (tpl = shapeOf(str(value), docOf(view))));
+            const op = stack[stack.length - 2];
+            const parent = op.real ?? into(op);
+            const made = drawsSvg(parent) ? svgShapes : shapes;
+            let tpl = made.get(value);
+            if (tpl === undefined) made.set(value, (tpl = shapeOf(str(value), docOf(view), parent)));
             top().tpl = tpl;
           } else top().values = str(value);
           return;
@@ -850,7 +866,7 @@ function patchChildren(parent, olds, news, view) {
     }
     if (j === undefined || used.has(j) || nodes[j] === undefined) {
       from.push(-1);
-      return create(now, view);
+      return create(now, view, parent);
     }
     used.add(j);
     from.push(j);
@@ -904,17 +920,17 @@ function inOrder(from) {
  * worked out, and a comment a text worked out. Returns the element to copy
  * and its slots, in the order of the values.
  */
-function shapeOf(html, doc) {
+function shapeOf(html, doc, parent) {
   // The shape is HTML that a derived page's `template` holds, so a few lines
   // read it: elements, attributes in double quotes, the markers, and text.
   const slots = [];
   const plain = (t) => t.replace(/&(lt|gt|quot|amp);/g, (_, e) => ({ lt: "<", gt: ">", quot: '"', amp: "&" })[e]);
   let i = 0;
-  const element = (path) => {
+  const element = (path, parent) => {
     i++;
     let j = i;
     while (html[i] !== " " && html[i] !== ">") i++;
-    const node = doc.createElement(html.slice(j, i));
+    const node = elementIn(parent, html.slice(j, i), doc);
     while (html[i] === " ") {
       i++;
       j = i;
@@ -934,7 +950,7 @@ function shapeOf(html, doc) {
         for (const k of value.split(" ")) events[k] = "@";
         slots.push({ kind: "on", path, events });
       } else if (name.startsWith("ayu-a")) slots.push({ kind: "attr", path });
-      else node.setAttribute(name, value);
+      else putAttr(node, name, value);
     }
     i++;
     let k = 0;
@@ -943,7 +959,7 @@ function shapeOf(html, doc) {
         node.appendChild(doc.createTextNode(""));
         slots.push({ kind: "text", path: path.concat([k]) });
         i += 8;
-      } else if (html[i] === "<") node.appendChild(element(path.concat([k])));
+      } else if (html[i] === "<") node.appendChild(element(path.concat([k]), node));
       else {
         j = i;
         i = html.indexOf("<", i);
@@ -954,28 +970,47 @@ function shapeOf(html, doc) {
     i = html.indexOf(">", i) + 1;
     return node;
   };
-  const root = element([]);
-  // The filler, written as one would by hand: each slot reached by
-  // firstChild and nextSibling, the values set in order.
-  const reach = (path) => "n" + path.map((i) => ".firstChild" + ".nextSibling".repeat(i)).join("");
-  let code = "let x, c;\n";
+  const root = element([], parent);
+  // The way through a copy to each value, from the one before it: to the
+  // first child, the next sibling or the parent, then a text or an attribute
+  // set. (Not a function made from text, which a content security policy
+  // without 'unsafe-eval' refuses.)
+  const way = [];
+  let from = [];
   let v = 0;
+  const go = (to) => {
+    let same = 0;
+    while (same < from.length && same < to.length && from[same] === to[same]) same++;
+    let next = to[same];
+    if (same < from.length) {
+      for (let i = from.length - 1; i > same; i--) way.push(PARENT);
+      next -= from[same];
+    } else if (same < to.length) way.push(FIRST);
+    for (let k = same; k < to.length; k++) {
+      if (k > same) {
+        way.push(FIRST);
+        next = to[k];
+      }
+      for (; next > 0; next--) way.push(NEXT);
+    }
+    from = to;
+  };
   const sites = new Map();
   const events = new Map();
-  for (const sl of slots) if (sl.kind === "at") sites.set(sl.site, sl.path);
-  const kinds = [];
   for (const sl of slots) {
-    const n = reach(sl.path);
-    if (sl.kind === "text") code += `${n}.data = vs[o + ${v++}];\n`;
-    else if (sl.kind === "attr")
-      code += `x = vs[o + ${v++}]; if (x !== "") { c = x.indexOf("\\x01"); ${n}.setAttribute(x.slice(0, c), x.slice(c + 1)); }\n`;
+    if (sl.kind === "at") sites.set(sl.site, sl.path);
     // An element's events are found from the shape when one happens.
     else if (sl.kind === "on") events.set(sl.path.join("."), sl.events);
+    else {
+      go(sl.path);
+      way.push(sl.kind === "text" ? TEXT : ATTR);
+      v++;
+    }
   }
   // A slot's site, by its path, for an event.
   const siteAt = new Map();
   for (const [site, path] of sites) siteAt.set(path.join("."), site);
-  return { tag: html.slice(1).split(/[ >]/)[0], root, slots, sites, events, siteAt, width: v, fill: new Function("n", "vs", "o", code) };
+  return { tag: html.slice(1).split(/[ >]/)[0], root, slots, sites, events, siteAt, width: v, way: Uint8Array.from(way) };
 }
 
 /**
@@ -1013,8 +1048,42 @@ function rowOf(tpl, vs, off, view) {
     tpl.listening = true;
     for (const events of tpl.events.values()) listenFor(events, view);
   }
-  tpl.fill(node, vs, off + 2);
+  fillRow(node, tpl.way, vs, off + 2);
   return node;
+}
+
+// The steps of a shape's `way`.
+const FIRST = 0;
+const NEXT = 1;
+const PARENT = 2;
+const TEXT = 3;
+const ATTR = 4;
+
+/** Sets the values of a shape's copy `n`: those of `vs` from `o`, along `way`. */
+function fillRow(n, way, vs, o) {
+  for (let i = 0; i < way.length; i++) {
+    const step = way[i];
+    if (step === NEXT) n = n.nextSibling;
+    else if (step === FIRST) n = n.firstChild;
+    else if (step === PARENT) n = n.parentNode;
+    else {
+      const x = vs[o++];
+      if (step === TEXT) n.data = x;
+      else if (x !== "") {
+        const c = x.indexOf("\x01");
+        putAttr(n, x.slice(0, c), x.slice(c + 1));
+      }
+    }
+  }
+}
+
+/**
+ * Sets an attribute. A `style` is set as the element's style: a content
+ * security policy without 'unsafe-inline' refuses the attribute.
+ */
+function putAttr(node, name, value) {
+  if (name === "style" && node.style) node.style.cssText = value;
+  else node.setAttribute(name, value);
 }
 
 /** Notes that `parent` has rows made from a shape (each noted by address as it is made). */
@@ -1071,7 +1140,7 @@ function applyOps(mount, ops, view) {
         // The new elements' addresses were noted as they were made; an old
         // one's is replaced by the new element's.
         mount.textContent = "";
-        for (const c of op.children) mount.appendChild(c.real ?? create(c, view));
+        for (const c of op.children) mount.appendChild(c.real ?? create(c, view, mount));
         if (op.children.some((c) => c.real?.__ayuRowAt !== undefined)) rowsIn(view, mount);
         view.tree = op.children;
         break;
@@ -1086,14 +1155,14 @@ function applyOps(mount, ops, view) {
         node.childNodes[Number(op.attrs.index)].data = op.attrs.value;
         break;
       case "replace": {
-        const real = op.children[0].real ?? create(op.children[0], view);
+        const real = op.children[0].real ?? create(op.children[0], view, node.parentNode);
         node.replaceWith(real);
         break;
       }
       case "append": {
         const made = [];
         for (const c of op.children) {
-          const real = c.real ?? create(c, view);
+          const real = c.real ?? create(c, view, node);
           node.appendChild(real);
           made.push(real);
         }
@@ -1102,7 +1171,7 @@ function applyOps(mount, ops, view) {
       }
       case "fill":
         node.textContent = "";
-        for (const c of op.children) node.appendChild(c.real ?? create(c, view));
+        for (const c of op.children) node.appendChild(c.real ?? create(c, view, node));
         if (op.children[0]?.real?.__ayuRowAt !== undefined) rowsIn(view, node);
         break;
       case "moves": {
@@ -1117,7 +1186,7 @@ function applyOps(mount, ops, view) {
             if (gone?.__ayuRowAt !== undefined && view.rows?.get(gone.__ayuRowAt) === gone) view.rows.delete(gone.__ayuRowAt);
           }
         }
-        const fresh = op.children.map((c) => c.real ?? create(c, view));
+        const fresh = op.children.map((c) => c.real ?? create(c, view, node));
         if (fresh[0]?.__ayuRowAt !== undefined) rowsIn(view, node);
         if (op.attrs.moves !== "") {
           const m = op.attrs.moves.split("\n");
@@ -1156,7 +1225,7 @@ function applyOps(mount, ops, view) {
           if (n.__ayuRowAt !== undefined && view.rows?.get(n.__ayuRowAt) === n) view.rows.delete(n.__ayuRowAt);
         }
         const added = op.attrs.added === "" ? [] : op.attrs.added.split(" ").map(Number);
-        const fresh = op.children.map((c) => c.real ?? create(c, view));
+        const fresh = op.children.map((c) => c.real ?? create(c, view, node));
         if (fresh[0]?.__ayuRowAt !== undefined) rowsIn(view, node);
         for (let i = 0; i < added.length; i++) node.insertBefore(fresh[i], kids[added[i]] ?? null);
         break;
@@ -1168,7 +1237,7 @@ function applyOps(mount, ops, view) {
         const keys = op.attrs.keys === "" ? [] : op.attrs.keys.split("\n");
         const fresh = new Map();
         for (const c of op.children) {
-          const r = c.real ?? create(c, view);
+          const r = c.real ?? create(c, view, node);
           fresh.set(r.__ayuKey, r);
         }
         if (fresh.size > 0 && fresh.values().next().value.__ayuRowAt !== undefined) rowsIn(view, node);
@@ -1228,7 +1297,7 @@ function patch(parent, node, old, now, view) {
       }
       return node;
     }
-    const fresh = create(now, view);
+    const fresh = create(now, view, parent);
     parent.replaceChild(fresh, node);
     return fresh;
   }
@@ -1249,11 +1318,12 @@ function patch(parent, node, old, now, view) {
 }
 // ayu:full }
 
-function create(n, view) {
+/** Makes what `n` describes, to go in `parent`. */
+function create(n, view, parent) {
   if (n.text !== undefined) {
     return docOf(view).createTextNode(n.text);
   }
-  const node = docOf(view).createElement(n.tag);
+  const node = elementIn(parent, n.tag, docOf(view));
   if (n.at !== undefined) {
     node.__ayuAt = n.at;
     (view.at ??= new Map()).set(n.at, node);
@@ -1265,7 +1335,7 @@ function create(n, view) {
   if (Object.values(n.events).some((h) => typeof h === "string")) delegate(node, n.events, view);
   else listen(node, n.events, view);
   for (const c of n.children) {
-    node.appendChild(create(c, view));
+    node.appendChild(create(c, view, node));
   }
   if ("value" in n.attrs) setAttr(node, "value", n.attrs.value, undefined);
   return node;
@@ -1283,7 +1353,7 @@ function setAttr(node, name, value, old) {
   } else if (name === "checked") {
     node.checked = value !== "false";
   } else if (value !== old) {
-    node.setAttribute(name, value);
+    putAttr(node, name, value);
   }
 }
 
@@ -1304,6 +1374,7 @@ function listenFor(events, view) {
     if (kinds.has(kind)) continue;
     kinds.add(kind);
     mount.addEventListener(kind, (e) => {
+      if (composing(kind, e)) return;
       for (let n = e.target; n && n !== mount; n = n.parentNode) {
         if (n.__ayuOn?.[kind] !== undefined) {
           if (owned(kind, n)) e.preventDefault();
@@ -1330,7 +1401,16 @@ function listenFor(events, view) {
  * (`<a href="#" onclick=...>` would otherwise jump to the top).
  */
 function owned(kind, node) {
-  return kind === "submit" || (kind === "click" && node.tagName === "A");
+  return kind === "submit" || (kind === "click" && /^a$/i.test(node.tagName));
+}
+
+/**
+ * Whether a key is for the input method (Japanese, Chinese, Korean), not the
+ * page: the Enter that accepts a conversion is not one that sends a form.
+ * Safari ends the composition before that Enter, and says so by `keyCode`.
+ */
+function composing(kind, e) {
+  return kind.startsWith("key") && (e.isComposing === true || e.keyCode === 229);
 }
 
 /**
@@ -1359,6 +1439,7 @@ function listen(node, events, view) {
     if (state.listening.has(kind)) continue;
     state.listening.add(kind);
     node.addEventListener(kind, (e) => {
+      if (composing(kind, e)) return;
       const now = node.__ayu.events;
       // A file input's files are read before its handler gets them.
       if (kind === "change" && now["change:files"] !== undefined) {

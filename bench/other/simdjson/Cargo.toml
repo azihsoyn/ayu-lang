@@ -1,0 +1,21 @@
+# The json benchmarks with simd-json (../compare.py runs it natively). It can
+# be built for Wasm too, with Wasm's SIMD, which simd-json needs to be fast:
+#
+#   RUSTFLAGS="-C target-feature=+simd128" cargo build --release --target wasm32-wasip1
+#   wasmtime run --dir ../../data::/data -- target/wasm32-wasip1/release/ayu-bench-simdjson.wasm owned --data /data
+[package]
+name = "ayu-bench-simdjson"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Not a member of the repository's workspace: building Ayu does not need it.
+[workspace]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+simd-json = "0.17"
+
+[profile.release]
+opt-level = 3

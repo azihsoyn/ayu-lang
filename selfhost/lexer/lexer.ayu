@@ -783,6 +783,39 @@ fn body_mark() -> Int = code('B')
 fn void_element(tag: String) -> Bool =
   ["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"].contains(tag)
 
+// The elements of SVG whose names have capitals (the HTML Standard's tables,
+// §13.2.6).
+fn svg_tags() -> Array[String] = [
+  "altGlyph", "altGlyphDef", "altGlyphItem", "animateColor", "animateMotion"
+  "animateTransform", "clipPath", "feBlend", "feColorMatrix", "feComponentTransfer"
+  "feComposite", "feConvolveMatrix", "feDiffuseLighting", "feDisplacementMap"
+  "feDistantLight", "feDropShadow", "feFlood", "feFuncA", "feFuncB", "feFuncG", "feFuncR"
+  "feGaussianBlur", "feImage", "feMerge", "feMergeNode", "feMorphology", "feOffset"
+  "fePointLight", "feSpecularLighting", "feSpotLight", "feTile", "feTurbulence"
+  "foreignObject", "glyphRef", "linearGradient", "radialGradient", "textPath"
+]
+
+// The attributes of SVG whose names have capitals, from the same place.
+fn svg_attrs() -> Array[String] = [
+  "attributeName", "attributeType", "baseFrequency", "baseProfile", "calcMode"
+  "clipPathUnits", "diffuseConstant", "edgeMode", "filterUnits", "glyphRef"
+  "gradientTransform", "gradientUnits", "kernelMatrix", "kernelUnitLength", "keyPoints"
+  "keySplines", "keyTimes", "lengthAdjust", "limitingConeAngle", "markerHeight"
+  "markerUnits", "markerWidth", "maskContentUnits", "maskUnits", "numOctaves", "pathLength"
+  "patternContentUnits", "patternTransform", "patternUnits", "pointsAtX", "pointsAtY"
+  "pointsAtZ", "preserveAlpha", "preserveAspectRatio", "primitiveUnits", "refX", "refY"
+  "repeatCount", "repeatDur", "requiredExtensions", "requiredFeatures", "specularConstant"
+  "specularExponent", "spreadMethod", "startOffset", "stdDeviation", "stitchTiles"
+  "surfaceScale", "systemLanguage", "tableValues", "targetX", "targetY", "textLength"
+  "viewBox", "viewTarget", "xChannelSelector", "yChannelSelector", "zoomAndPan"
+]
+
+// `name` as SVG writes it, when it is in `names` but for its capitals.
+fn svg_name(names: Array[String], name: String) -> Option[String] {
+  let low = lowercase(name)
+  names.find(fn(n: String) -> Bool { lowercase(n) == low })
+}
+
 // The lexer's state, for the markup functions.
 struct Mk {
   out: Array[Token]
@@ -935,7 +968,11 @@ fn open_element(src: String, b: Bytes, m0: Mk) -> Result[Mk, LexError] {
   let start = m0.i
   var m = advance(b, m0, 1)
   let name = src.substring(m.i, m.i + name_len(b, m.i))
-  if has_upper(name) {
+  let svg = svg_name(svg_tags(), name).unwrap_or("")
+  if svg != "" && svg != name {
+    return fail(m.line, m.col, "<${name}>: SVG writes it <${svg}>")
+  }
+  if svg == "" && has_upper(name) {
     return fail(m.line, m.col, "<${name}>: a tag is an HTML element's name, in lowercase; a component is a function, called in a hole: \${${lowercase(name)}(...)}")
   }
   m = emit(advance(b, m, name.len()), TagOpen(name), line, col, start)
@@ -974,7 +1011,11 @@ fn markup_tag(src: String, b: Bytes, m0: Mk) -> Result[Mk, LexError] {
     }
   }
   let name = src.substring(m.i, m.i + n)
-  if has_upper(name) {
+  let svg = svg_name(svg_attrs(), name).unwrap_or("")
+  if svg != "" && svg != name {
+    return fail(m.line, m.col, "${name}: SVG writes it ${svg}")
+  }
+  if svg == "" && has_upper(name) {
     let fix = if name == "className" {
       "class"
     } else if name == "htmlFor" {

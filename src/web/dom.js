@@ -9,15 +9,19 @@
 // they come, as `view` numbers them.
 
 class Node {
-  constructor(tag, text) {
+  constructor(tag, text, namespaceURI) {
     this.tag = tag;
     this.data = text;
+    this.namespaceURI = namespaceURI;
     this.childNodes = [];
     this.parentNode = null;
     this.attrs = new Map();
   }
   get tagName() {
     return this.tag?.toUpperCase();
+  }
+  get localName() {
+    return this.tag;
   }
   get firstChild() {
     return this.childNodes[0] ?? null;
@@ -56,7 +60,7 @@ class Node {
     if (t) this.appendChild(new Node(undefined, t));
   }
   cloneNode(deep) {
-    const c = new Node(this.tag, this.data);
+    const c = new Node(this.tag, this.data, this.namespaceURI);
     c.attrs = new Map(this.attrs);
     if (deep) for (const k of this.childNodes) c.appendChild(k.cloneNode(true));
     return c;
@@ -78,6 +82,7 @@ class Node {
 /** What ayu.js makes elements with. */
 export const document = {
   createElement: (tag) => new Node(tag),
+  createElementNS: (ns, tag) => new Node(tag, undefined, ns),
   createTextNode: (text) => new Node(undefined, text),
 };
 

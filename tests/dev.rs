@@ -185,10 +185,18 @@ fn a_page_is_served_with_its_api_and_reloads_after_a_save() {
         get(entry, "/").filter(|a| a.contains("200 OK"))
     });
     assert!(
-        index.contains("new EventSource(\"/__ayu/reload\")"),
+        index.contains("<script src=\"/__ayu/reload.js\"></script>"),
         "{index}"
     );
+    let reloader = get(entry, "/__ayu/reload.js").unwrap();
+    assert!(
+        reloader.contains("text/javascript")
+            && reloader.contains("new EventSource(\"/__ayu/reload\")"),
+        "{reloader}"
+    );
     assert!(get(entry, "/ayu.js").unwrap().contains("200 OK"));
+    assert!(get(entry, "/page.js").unwrap().contains("text/javascript"));
+    assert!(get(entry, "/page.css").unwrap().contains("text/css"));
     assert!(
         get(entry, "/main.wasm")
             .unwrap()
@@ -391,12 +399,9 @@ fn a_page_address_is_the_page_built_now_and_any_other_is_the_servers_404() {
     // The page this entry built, with what reloads it, its files read from
     // the root; not the one the server read when it started.
     assert!(!page.contains("old"), "{page}");
-    assert!(
-        page.contains("new EventSource(\"/__ayu/reload\")"),
-        "{page}"
-    );
+    assert!(page.contains("/__ayu/reload.js"), "{page}");
     assert!(page.contains("<base href=\"/\">"), "{page}");
-    assert!(page.contains("main.wasm"), "{page}");
+    assert!(page.contains("./page.js"), "{page}");
     let length = page
         .lines()
         .find_map(|l| l.strip_prefix("Content-Length: "))

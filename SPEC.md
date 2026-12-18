@@ -4570,8 +4570,9 @@ pub fn four(n: Int) -> Int with Ffi
 ### 10.4 The web
 
 `ayu build <program> --target web [-o dir]` writes a page: the module, the JavaScript
-runtime `ayu.js`, and an `index.html` that runs `main` and shows what it prints. The module
-is the same one the command line runs; `ayu.js` supplies its host imports.
+runtime `ayu.js`, and an `index.html` that runs `main` and shows what it prints (its script
+is `page.js` and its style `page.css`). The module is the same one the command line runs;
+`ayu.js` supplies its host imports.
 
 - `run(source, { entry, args, print, sites })` loads a module from a URL, a `Response` or
   its bytes and calls an exported function. Ints are BigInts.
@@ -4584,6 +4585,13 @@ is the same one the command line runs; `ayu.js` supplies its host imports.
   (each line printed as JSON, from `info` up) and `Dom`. A program that uses another
   capability is rejected, with the capability named (`ayu caps` shows which functions use
   it), and so is a program with threads, rather than failing when the page loads.
+- **A content security policy.** A built page runs under
+  `default-src 'self'; script-src 'self' 'wasm-unsafe-eval'`: no script or style is written
+  in `index.html`, `ayu.js` makes no code from text, and a `style` an app gives is set as the
+  element's style, not as an attribute. `'wasm-unsafe-eval'` lets a page compile a module,
+  and does not let it run text as JavaScript. A page that calls another origin, or shows
+  pictures from one, names it in `connect-src` or `img-src`. The server sends the policy; the
+  build does not write it in the page.
 - Pages are built without trace points for now.
 - A page leaves out its functions' names (the module's `name` section), which only a
   browser's stack traces show: a failure's message comes from `ayu:sites`. `--debug`

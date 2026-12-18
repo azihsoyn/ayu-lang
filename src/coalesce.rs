@@ -22,6 +22,12 @@
 //! certain, worked out over the same control flow: a function drops all it
 //! may own at each `return`, and on most ways there most of its locals have
 //! not been written yet, or were moved from and zeroed.
+//!
+//! Last, what does nothing is left out, and short sequences become shorter
+//! ones that do the same: what follows a `return` or a trap and cannot run,
+//! a constant or a local written where nothing reads it (the zero left by a
+//! move), a write read back at once (`local.tee`), and a test of a test
+//! (`i32.lt_s; i32.eqz` is `i32.ge_s`).
 
 use wasm_encoder::reencode::{Reencode, RoundtripReencoder};
 use wasmparser::{FunctionBody, Operator, Parser, Payload, ValType};
@@ -119,16 +125,17 @@ fn coalesce(body: &FunctionBody<'_>, params: usize) -> Option<wasm_encoder::Func
     if n < 2 {
         return None;
     }
-    let mut ops: Vec<Operator<'_>> = Vec::new();
+    let mut ops: Vec<Operator<'_>> = Vec::with_capacity(64);
     for op in body.get_operators_reader().ok()? {
         ops.push(op.ok()?);
     }
+    let mut ops = reachable(ops);
     let len = ops.len();
     if len.saturating_mul(n) > MAX_BITS || n > 1 << 14 {
         return None;
     }
     let local = |i: u32| (i as usize).checked_sub(params);
-    let steps = {
+    let mut steps = {
         let (steps, ends, elses) = flow(&ops, params)?;
         match known_empty_left_out(&ops, &steps, &ends, &elses, params, n) {
             Some(kept) => {
@@ -165,6 +172,46 @@ fn coalesce(body: &FunctionBody<'_>, params: usize) -> Option<wasm_encoder::Func
                 here.copy_from_slice(&out_buf);
                 changed = true;
             }
+        }
+    }
+    // Writes that nothing reads, with the constant or the local written; and
+    // a write read back at once and never again, which leaves the value where
+    // it is.
+    let mut skip = vec![false; len];
+    for i in 1..len {
+        let Some(x) = steps[i].defs else { continue };
+        let read_after = |at: usize| {
+            steps[at]
+                .next
+                .iter()
+                .any(|&s| live_in[s * words + x / 64] >> (x % 64) & 1 == 1)
+        };
+        if matches!(ops[i], Operator::LocalTee { .. }) {
+            if !read_after(i) {
+                steps[i].defs = None;
+                skip[i] = true;
+            }
+        } else if !read_after(i) {
+            if !skip[i - 1]
+                && matches!(
+                    ops[i - 1],
+                    Operator::LocalGet { .. }
+                        | Operator::I32Const { .. }
+                        | Operator::I64Const { .. }
+                        | Operator::F32Const { .. }
+                        | Operator::F64Const { .. }
+                )
+            {
+                steps[i - 1].uses = None;
+                steps[i].defs = None;
+                skip[i - 1] = true;
+                skip[i] = true;
+            }
+        } else if i + 1 < len && steps[i + 1].uses == Some(x) && !read_after(i + 1) {
+            steps[i].defs = None;
+            steps[i + 1].uses = None;
+            skip[i] = true;
+            skip[i + 1] = true;
         }
     }
     // A local written interferes with every other live after the write.
@@ -269,24 +316,7 @@ fn coalesce(body: &FunctionBody<'_>, params: usize) -> Option<wasm_encoder::Func
         }
     };
     let mut f = wasm_encoder::Function::new(decls);
-    // A copy of a local to itself is left out: `local.get a; local.set a`,
-    // and the `local.tee a` of `local.get a; local.tee a`.
-    let same = |a: &Operator<'_>, b: &Operator<'_>| match (a, b) {
-        (Operator::LocalGet { local_index: x }, Operator::LocalSet { local_index: y })
-        | (Operator::LocalGet { local_index: x }, Operator::LocalTee { local_index: y }) => {
-            map(*x) == map(*y)
-        }
-        _ => false,
-    };
-    let mut skip = vec![false; ops.len()];
-    for i in 0..ops.len().saturating_sub(1) {
-        if !skip[i] && same(&ops[i], &ops[i + 1]) {
-            skip[i + 1] = true;
-            if matches!(ops[i + 1], Operator::LocalSet { .. }) {
-                skip[i] = true;
-            }
-        }
-    }
+    let mut kept: Vec<Operator<'_>> = Vec::with_capacity(ops.len());
     for (op, skipped) in ops.into_iter().zip(skip) {
         if skipped {
             continue;
@@ -303,9 +333,142 @@ fn coalesce(body: &FunctionBody<'_>, params: usize) -> Option<wasm_encoder::Func
             },
             op => op,
         };
+        push(&mut kept, op);
+    }
+    for op in kept {
         f.instruction(&RoundtripReencoder.instruction(op).ok()?);
     }
     Some(f)
+}
+
+/// `ops` without what cannot run: after a branch that is always taken, a
+/// `return` or a trap, up to the end of the block it is in.
+fn reachable(ops: Vec<Operator<'_>>) -> Vec<Operator<'_>> {
+    // How many blocks are open within what cannot run, if in it.
+    let mut dead: Option<u32> = None;
+    let mut out = Vec::with_capacity(ops.len());
+    for op in ops {
+        if let Some(depth) = &mut dead {
+            match op {
+                Operator::Block { .. }
+                | Operator::Loop { .. }
+                | Operator::If { .. }
+                | Operator::Try { .. }
+                | Operator::TryTable { .. } => *depth += 1,
+                Operator::End if *depth > 0 => *depth -= 1,
+                Operator::End | Operator::Else if *depth == 0 => {
+                    dead = None;
+                    out.push(op);
+                }
+                _ => {}
+            }
+            continue;
+        }
+        if matches!(
+            op,
+            Operator::Br { .. }
+                | Operator::BrTable { .. }
+                | Operator::Return
+                | Operator::Unreachable
+                | Operator::ReturnCall { .. }
+                | Operator::ReturnCallIndirect { .. }
+        ) {
+            dead = Some(0);
+        }
+        out.push(op);
+    }
+    out
+}
+
+/// Adds `op` to `out`, or what does the same as the last of `out` and `op`
+/// in fewer instructions. (Those two run one after the other: where control
+/// may come in between there is an `end`, an `else` or a `loop`.)
+fn push<'a>(out: &mut Vec<Operator<'a>>, op: Operator<'a>) {
+    let op = match (out.last(), op) {
+        // A copy of a local to itself.
+        (Some(Operator::LocalGet { local_index: x }), Operator::LocalSet { local_index: y })
+            if *x == y =>
+        {
+            out.pop();
+            return;
+        }
+        (Some(Operator::LocalGet { local_index: x }), Operator::LocalTee { local_index: y })
+            if *x == y =>
+        {
+            return;
+        }
+        // A value written twice to one local.
+        (
+            Some(Operator::LocalTee { local_index: x }),
+            op @ (Operator::LocalSet { local_index: y } | Operator::LocalTee { local_index: y }),
+        ) if *x == y => {
+            out.pop();
+            op
+        }
+        // A write read back.
+        (Some(Operator::LocalSet { local_index: x }), Operator::LocalGet { local_index: y })
+            if *x == y =>
+        {
+            out.pop();
+            return push(out, Operator::LocalTee { local_index: y });
+        }
+        (Some(Operator::I32Const { value: 0 }), Operator::I32Eq) => {
+            out.pop();
+            return push(out, Operator::I32Eqz);
+        }
+        (Some(Operator::I64Const { value: 0 }), Operator::I64Eq) => {
+            out.pop();
+            Operator::I64Eqz
+        }
+        (Some(last), Operator::I32Eqz) => match opposite(last) {
+            Some(op) => {
+                out.pop();
+                op
+            }
+            None => Operator::I32Eqz,
+        },
+        // A test asks only whether it is zero.
+        (Some(Operator::I32Eqz), op @ (Operator::If { .. } | Operator::BrIf { .. }))
+            if matches!(out.iter().rev().nth(1), Some(Operator::I32Eqz)) =>
+        {
+            out.truncate(out.len() - 2);
+            op
+        }
+        (_, op) => op,
+    };
+    out.push(op);
+}
+
+/// The comparison that holds where `op` does not. (Not of floats: no
+/// comparison holds of a NaN but `ne`, so only `eq` and `ne` have one.)
+fn opposite(op: &Operator<'_>) -> Option<Operator<'static>> {
+    Some(match op {
+        Operator::I32Eq => Operator::I32Ne,
+        Operator::I32Ne => Operator::I32Eq,
+        Operator::I32LtS => Operator::I32GeS,
+        Operator::I32GeS => Operator::I32LtS,
+        Operator::I32GtS => Operator::I32LeS,
+        Operator::I32LeS => Operator::I32GtS,
+        Operator::I32LtU => Operator::I32GeU,
+        Operator::I32GeU => Operator::I32LtU,
+        Operator::I32GtU => Operator::I32LeU,
+        Operator::I32LeU => Operator::I32GtU,
+        Operator::I64Eq => Operator::I64Ne,
+        Operator::I64Ne => Operator::I64Eq,
+        Operator::I64LtS => Operator::I64GeS,
+        Operator::I64GeS => Operator::I64LtS,
+        Operator::I64GtS => Operator::I64LeS,
+        Operator::I64LeS => Operator::I64GtS,
+        Operator::I64LtU => Operator::I64GeU,
+        Operator::I64GeU => Operator::I64LtU,
+        Operator::I64GtU => Operator::I64LeU,
+        Operator::I64LeU => Operator::I64GtU,
+        Operator::F32Eq => Operator::F32Ne,
+        Operator::F32Ne => Operator::F32Eq,
+        Operator::F64Eq => Operator::F64Ne,
+        Operator::F64Ne => Operator::F64Eq,
+        _ => return None,
+    })
 }
 
 /// Where control goes after each instruction of `ops`, what it reads and

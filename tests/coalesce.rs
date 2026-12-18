@@ -45,7 +45,8 @@ fn locals_after(wasm: &[u8]) -> u32 {
 
 #[test]
 fn locals_live_one_after_another_share_one() {
-    // a = 1; drop(a); b = 2; drop(b); c = 3; c
+    // a = 1; a; a; b = 2; b; b; c = 3; c + c (each is read twice: a value
+    // read once, at once, needs no local).
     let wasm = module(
         3,
         &[
@@ -53,13 +54,19 @@ fn locals_live_one_after_another_share_one() {
             I::LocalSet(0),
             I::LocalGet(0),
             I::Drop,
+            I::LocalGet(0),
+            I::Drop,
             I::I32Const(2),
             I::LocalSet(1),
+            I::LocalGet(1),
+            I::Drop,
             I::LocalGet(1),
             I::Drop,
             I::I32Const(3),
             I::LocalSet(2),
             I::LocalGet(2),
+            I::LocalGet(2),
+            I::I32Add,
             I::End,
         ],
     );
@@ -87,7 +94,7 @@ fn locals_live_at_once_do_not() {
 
 #[test]
 fn a_local_read_around_a_loop_is_live_in_all_of_it() {
-    // a = 5; loop { drop(a); a = 1; b = 0; br_if (b) }
+    // a = 5; loop { drop(a); a = 1; b = 0; drop(b); br_if (b) }
     // `a` is written at the bottom of the loop and read at its top on the
     // next time round: it is live where `b` is written, though nothing
     // after `a = 1` reads it in the order of the code.
@@ -104,6 +111,8 @@ fn a_local_read_around_a_loop_is_live_in_all_of_it() {
             I::I32Const(0),
             I::LocalSet(1),
             I::LocalGet(1),
+            I::Drop,
+            I::LocalGet(1),
             I::BrIf(0),
             I::End,
             I::I32Const(0),
@@ -115,7 +124,7 @@ fn a_local_read_around_a_loop_is_live_in_all_of_it() {
 
 #[test]
 fn a_local_still_zero_is_not_given_to_one_written_before_it_is_read() {
-    // b = 7; if (b) { drop(a) } — `a` is read never written, so it holds
+    // b = 7; if (b) { drop(a); drop(b) } — `a` is read never written, so it holds
     // zero, live from the start to the read; `b` is written in that time.
     let wasm = module(
         2,
@@ -125,6 +134,8 @@ fn a_local_still_zero_is_not_given_to_one_written_before_it_is_read() {
             I::LocalGet(1),
             I::If(BlockType::Empty),
             I::LocalGet(0),
+            I::Drop,
+            I::LocalGet(1),
             I::Drop,
             I::End,
             I::I32Const(0),
@@ -160,7 +171,13 @@ fn a_copy_shares_the_local_it_copies_and_the_copy_is_gone() {
                 body.get_operators_reader()
                     .unwrap()
                     .into_iter()
-                    .filter(|o| matches!(o, Ok(wasmparser::Operator::LocalSet { .. })))
+                    .filter(|o| {
+                        matches!(
+                            o,
+                            Ok(wasmparser::Operator::LocalSet { .. }
+                                | wasmparser::Operator::LocalTee { .. })
+                        )
+                    })
                     .count(),
             ),
             _ => None,
@@ -285,4 +302,165 @@ fn a_test_in_a_loop_that_writes_the_local_later_stays() {
         I::End,
     ]);
     assert_eq!(ifs_after(&module(2, &body)), 1);
+}
+
+/// The instructions of the module's function after the pass, without the
+/// last `end`; the module is valid.
+fn code_after(wasm: &[u8]) -> Vec<String> {
+    let out = ayu::coalesce::coalesce_locals(wasm);
+    wasmparser::Validator::new()
+        .validate_all(&out)
+        .expect("a valid module");
+    for p in wasmparser::Parser::new(0).parse_all(&out) {
+        if let wasmparser::Payload::CodeSectionEntry(body) = p.unwrap() {
+            let mut ops: Vec<String> = body
+                .get_operators_reader()
+                .unwrap()
+                .into_iter()
+                .map(|op| format!("{:?}", op.unwrap()))
+                .collect();
+            ops.pop();
+            return ops;
+        }
+    }
+    panic!("no function")
+}
+
+#[test]
+fn a_write_nothing_reads_is_left_out_with_its_constant() {
+    let code = code_after(&module(
+        2,
+        &[
+            I::I32Const(7),
+            I::LocalSet(0),
+            I::LocalGet(0),
+            I::LocalGet(0),
+            I::I32Add,
+            // The zero a move leaves.
+            I::I32Const(0),
+            I::LocalSet(0),
+            I::End,
+        ],
+    ));
+    assert_eq!(
+        code,
+        [
+            "I32Const { value: 7 }",
+            "LocalTee { local_index: 0 }",
+            "LocalGet { local_index: 0 }",
+            "I32Add",
+        ]
+    );
+}
+
+/// The zero is read when the loop comes around, so it stays.
+#[test]
+fn a_write_read_around_a_loop_stays() {
+    let code = code_after(&module(
+        2,
+        &[
+            I::I32Const(5),
+            I::LocalSet(0),
+            I::Loop(BlockType::Empty),
+            I::LocalGet(0),
+            I::LocalSet(1),
+            I::I32Const(0),
+            I::LocalSet(0),
+            I::LocalGet(1),
+            I::BrIf(0),
+            I::End,
+            I::LocalGet(0),
+            I::End,
+        ],
+    ));
+    let zero = code.iter().position(|op| op == "I32Const { value: 0 }");
+    assert!(
+        zero.is_some_and(|i| code[i + 1].starts_with("LocalSet")),
+        "{code:?}"
+    );
+}
+
+/// What follows a `return` goes, with the blocks in it, but not what
+/// follows the end of the block the `return` is in.
+#[test]
+fn what_cannot_run_is_left_out() {
+    let code = code_after(&module(
+        2,
+        &[
+            I::I32Const(1),
+            I::LocalTee(0),
+            I::If(BlockType::Empty),
+            I::LocalGet(0),
+            I::Return,
+            I::Block(BlockType::Empty),
+            I::I32Const(9),
+            I::LocalSet(1),
+            I::End,
+            I::Else,
+            I::Unreachable,
+            I::Nop,
+            I::End,
+            I::I32Const(3),
+            I::End,
+        ],
+    ));
+    assert_eq!(
+        code[code.len() - 6..],
+        [
+            "LocalGet { local_index: 0 }",
+            "Return",
+            "Else",
+            "Unreachable",
+            "End",
+            "I32Const { value: 3 }"
+        ]
+    );
+}
+
+/// The opposite of `<` is `>=` for integers only: of a float that is not a
+/// number neither holds.
+#[test]
+fn a_comparison_is_turned_around_for_integers_and_not_for_floats() {
+    let ints = code_after(&module(
+        2,
+        &[I::I32Const(1), I::I32Const(2), I::I32LtS, I::I32Eqz, I::End],
+    ));
+    assert_eq!(ints.last().unwrap(), "I32GeS");
+    let floats = code_after(&module(
+        2,
+        &[
+            I::F64Const(f64::NAN.into()),
+            I::F64Const(1.0.into()),
+            I::F64Lt,
+            I::I32Eqz,
+            I::End,
+        ],
+    ));
+    assert_eq!(floats[2..], ["F64Lt", "I32Eqz"]);
+}
+
+/// `!!x` is `x` where it is tested, and not where it is a value: there it
+/// is 0 or 1.
+#[test]
+fn a_double_negation_goes_only_before_a_test() {
+    let value = code_after(&module(2, &[I::I32Const(6), I::I32Eqz, I::I32Eqz, I::End]));
+    assert_eq!(value.len(), 3, "{value:?}");
+    let test = code_after(&module(
+        2,
+        &[
+            I::I32Const(6),
+            I::I32Eqz,
+            I::I32Eqz,
+            I::If(BlockType::Result(ValType::I32)),
+            I::I32Const(1),
+            I::Else,
+            I::I32Const(2),
+            I::End,
+            I::End,
+        ],
+    ));
+    assert_eq!(
+        test[..2],
+        ["I32Const { value: 6 }", "If { blockty: Type(I32) }"]
+    );
 }

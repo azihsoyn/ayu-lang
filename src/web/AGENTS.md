@@ -82,7 +82,11 @@ quarter of the module each).
 - `ayu.js` comes whole, or lean for a derived page that gives no commands and listens to
   nothing (lines between `// ayu:full {` and `// ayu:full }`, `web::lean`). It still ships
   parts a page does not import (the program runner, test and trace hooks).
-- `wasm-opt -Oz` takes the pages module from 47 to 43 KB; it is not part of the build.
+- `wasm-opt -Oz` took the pages module from 42.9 to 39.0 KB on 2026-12-18 (38.1 without its
+  inlining); it is not part of the build. Leaving one of its passes out at a time showed what
+  counts: coalescing locals (`src/coalesce.rs` has that), then merging functions that are the
+  same, then short instruction sequences. `src/coalesce.rs` now leaves out dead writes and
+  code that cannot run, and shortens sequences: 42.9 to 41.5 KB, with no change in speed.
 - An arm of a `match` on a standard package's variant that the program never builds is
   left out with what only it called (`src/dead_arms.rs`): a page that does not listen to
   its address has no `std/url` parser. 2026-12-17, gzip: the pages module 49.2 KB to

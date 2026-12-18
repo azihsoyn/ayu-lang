@@ -14,6 +14,10 @@ var jsonFiles = []struct{ name, file string }{
 	{"json_citm", "citm_catalog.json"},
 	{"json_canada", "canada.json"},
 	{"json_github", "github_events.json"},
+	{"json_gsoc", "gsoc-2018.json"},
+	{"json_marine", "marine_ik.json"},
+	{"json_instruments", "instruments.json"},
+	{"json_random", "random.json"},
 }
 
 func countValue(v any) int64 {

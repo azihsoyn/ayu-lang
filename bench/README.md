@@ -129,7 +129,7 @@ slower.
 | `sha256` | `std/hash`'s SHA-256, written in Ayu, of a megabyte four times (the buffer is built first, a byte at a time) | bit operations on 32-bit words kept in the 64-bit `Int`, against the same rounds on `u32` in Rust with no instructions of the processor's own for SHA: each sum wraps and is masked back to 32 bits, a rotation is two shifts of the word doubled into both halves, and each word of the input is four reads of `Bytes` |
 | `json_read` | `std/json` reading 10,000 orders (about 730 KB, the shape of [frontend/](frontend)'s orders page) into a struct that derives `Json`, 10 times | against `serde_json` into a struct that derives `Deserialize`; `other/` has it in Go (`encoding/json`) and JavaScript (`JSON.parse` on Node), which makes plain objects of the text |
 | `json_write` | the same orders written with `json.write`, 10 times | against `serde_json::to_string`, `json.Marshal` and `JSON.stringify` |
-| `json_twitter`, `json_citm`, `json_canada`, `json_github` | [json_value.ayu](programs/json_value.ayu): one of the JSON files below read with `json.parse` into a `json.Value` (a tree of any JSON), 20 MB's worth of times over, each tree counted: one for each value, and the bytes of each string and key | against `serde_json::Value`, `encoding/json` into `any`, and `JSON.parse`. These are the files other JSON libraries are measured with, and unlike the orders, they nest, mix numbers with fractions, and hold text that is not ASCII |
+| `json_twitter`, `json_citm`, `json_canada`, `json_github`, `json_gsoc`, `json_marine`, `json_instruments`, `json_random` | [json_value.ayu](programs/json_value.ayu): one of the JSON files below read with `json.parse` into a `json.Value` (a tree of any JSON), 20 MB's worth of times over, each tree counted: one for each value, and the bytes of each string and key | against `serde_json::Value`, `encoding/json` into `any`, and `JSON.parse`. These are the files other JSON libraries are measured with, and unlike the orders, they nest, mix numbers with fractions, and hold text that is not ASCII |
 
 ### JSON files
 
@@ -146,6 +146,10 @@ whose file is not there (unless it is named).
 | `citm_catalog.json` | 1.7 MB | nativejson-benchmark, from [json-parsers-benchmark](https://github.com/RichardHightower/json-parsers-benchmark) | a catalogue of events and seats, indented: objects keyed by numbers, many integers |
 | `canada.json` | 2.2 MB | nativejson-benchmark, from [json_benchmark](https://github.com/mloskot/json_benchmark) | Canada's border in GeoJSON: almost all numbers with fractions |
 | `github_events.json` | 64 KB | [simdjson-data](https://github.com/simdjson/simdjson-data) | events of GitHub's public API: URLs, dates, `null`s and booleans |
+| `gsoc-2018.json` | 3.2 MB | simdjson-data | the projects of Google Summer of Code 2018: long texts, 85% of the file, with 15,000 escapes |
+| `marine_ik.json` | 2.8 MB | simdjson-data | a 3D model with its animation: 245,000 numbers, whole ones and fractions mixed, nested 12 deep |
+| `instruments.json` | 215 KB | simdjson-data | a music tracker's module: objects of many small whole numbers |
+| `random.json` | 499 KB | simdjson-data | 1,000 made-up users: small objects, a fifth of the bytes not ASCII |
 
 On the arm64 laptop, `compare.py --runs 9`, with other work on the machine (load about 7,
 so take each number as within a tenth):

@@ -84,6 +84,10 @@ const BENCHES: &[Bench] = &[
     json_file!("json_citm", "citm_catalog.json"),
     json_file!("json_canada", "canada.json"),
     json_file!("json_github", "github_events.json"),
+    json_file!("json_gsoc", "gsoc-2018.json"),
+    json_file!("json_marine", "marine_ik.json"),
+    json_file!("json_instruments", "instruments.json"),
+    json_file!("json_random", "random.json"),
 ];
 
 /// The line of a program that reads a file which the runner fills in.

@@ -364,6 +364,36 @@ pub fn f(i: Int) -> Int {
     }
 }
 
+/// Instances of a generic function share their overflow checks: what is
+/// proved for one type is left out only if it is for each, also for one
+/// whose instance has nothing else to prove.
+#[test]
+fn an_overflow_proved_for_one_type_is_checked_for_another() {
+    if !has_z3() {
+        return;
+    }
+    let src = "trait Size { fn size(self) -> Int }
+impl Size for Int {
+  fn size(self) -> Int
+    requires self >= self
+    ensures result == 1
+  = 1
+}
+impl Size for String { fn size(self) -> Int = 9223372036854775807 }
+fn after[T: Size](a: T) -> Int = a.size() + 1
+pub fn int() -> Int = after(1)
+pub fn string() -> Int = after(\"x\")
+";
+    let mut prog = ayu::check(src).unwrap();
+    let goals = verify(&prog).unwrap();
+    ayu::verify::erase_proved(&mut prog, &goals);
+    let wasm = ayu::generate(&prog);
+    let run = |name: &str| ayu::runtime::run(&wasm, name, &[], false);
+    assert_eq!(run("int").unwrap().0, Some(2));
+    let err = run("string").unwrap_err().to_string();
+    assert!(err.contains("integer overflow"), "{err}");
+}
+
 /// The same facts still prove what comes after the check, on its path.
 #[test]
 fn what_a_check_says_is_known_past_it() {

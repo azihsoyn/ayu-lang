@@ -986,7 +986,11 @@ fn slot_of(name: String, size: Int where size > 0) -> Int
 // to share it make a search give up (see `table_of`).
 fn name_hash(s: String) -> Int {
   let n = s.len()
-  (n % 4096) * 31 + s.byte_at(0) * 961 + s.byte_at(n / 2) * 29791 + s.byte_at(n - 1) * 923521
+  let h = (n % 4096) * 31 + s.byte_at(0) * 961 + s.byte_at(n / 2) * 29791 + s.byte_at(n - 1) * 923521
+  // A table's size is a power of two, so a slot is the hash's low bits: the
+  // high ones are mixed into them, or names that differ in a byte, as dates
+  // and country codes do, would share a few slots.
+  h + h / 32768
 }
 
 // Whether one of the fields has the name.

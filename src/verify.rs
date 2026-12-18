@@ -277,6 +277,58 @@ fn reached(prog: &TProgram) -> Vec<bool> {
     live
 }
 
+/// The overflow goals (what, where, site), by function, that a function has
+/// in common with others, where one of them has goals. Instances of a
+/// generic function share their checks, and a check is left out of all of
+/// them or of none: what one proves must be asked of each, also of one that
+/// has nothing else to prove (its type's method has no `requires`, say).
+fn shared_overflow(
+    prog: &TProgram,
+    types: &RefCell<Types>,
+) -> HashMap<usize, Vec<(String, Span, u32)>> {
+    let sites: HashMap<Span, u32> = prog
+        .sites
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.kind == SiteKind::Overflow)
+        .map(|(i, s)| (s.span, i as u32 + 1))
+        .collect();
+    let mut at: HashMap<Span, BTreeSet<usize>> = HashMap::new();
+    let mut ops: HashMap<usize, Vec<(String, Span, u32)>> = HashMap::new();
+    for (fi, f) in prog.funcs.iter().enumerate() {
+        if f.closure || f.prelude || f.test.is_some() || f.import.is_some() {
+            continue;
+        }
+        each(&f.body, &mut |e| {
+            let op = match &e.kind {
+                TExprKind::Binary(BinOp::Add, l, _) if l.ty == Types::INT => "+",
+                TExprKind::Binary(BinOp::Sub, l, _) if l.ty == Types::INT => "-",
+                TExprKind::Binary(BinOp::Mul, l, _) if l.ty == Types::INT => "*",
+                TExprKind::Unary(UnOp::Neg, x) if x.ty == Types::INT => "-",
+                _ => return,
+            };
+            if let Some(site) = sites.get(&e.span) {
+                at.entry(e.span).or_default().insert(fi);
+                let what = format!("`{op}` does not overflow");
+                ops.entry(fi).or_default().push((what, e.span, *site));
+            }
+        });
+    }
+    at.retain(|_, funcs| funcs.len() > 1);
+    let mut has_goals: HashMap<usize, bool> = HashMap::new();
+    for fi in at.values().flatten() {
+        has_goals
+            .entry(*fi)
+            .or_insert_with(|| !Cx::new(prog, *fi, types).goal_sites().is_empty());
+    }
+    at.retain(|_, funcs| funcs.iter().any(|fi| has_goals[fi]));
+    ops.retain(|_, found| {
+        found.retain(|(_, span, _)| at.contains_key(span));
+        !found.is_empty()
+    });
+    ops
+}
+
 /// The goals of the functions `keep` takes.
 fn verify_where(
     prog: &TProgram,
@@ -288,10 +340,12 @@ fn verify_where(
     // Field types of generic structs and enums are substituted, which may
     // need types the program did not.
     let types = RefCell::new(prog.types.clone());
+    let shared = shared_overflow(prog, &types);
     for (fi, f) in prog.funcs.iter().enumerate() {
         if f.closure || f.prelude || f.test.is_some() || !keep(fi) {
             continue;
         }
+        let all_overflow = all_overflow || shared.contains_key(&fi);
         let mut cx = Cx::new(prog, fi, &types);
         cx.all_overflow = all_overflow;
         if f.import.is_some() {
@@ -398,11 +452,14 @@ fn verify_where(
                 }
             }
             Err(why) => {
-                // The goals the function would have, all unchecked.
-                for (what, span, site) in cx.goal_sites() {
+                // The goals the function would have, all unchecked: of its
+                // overflows, those another instance may prove.
+                let sites = cx.goal_sites().into_iter().map(|g| (g, false));
+                let shared = shared.get(&fi).into_iter().flatten().cloned();
+                for ((what, span, site), overflow) in sites.chain(shared.map(|g| (g, true))) {
                     goals.push(Goal {
                         func: f.name.clone(),
-                        overflow: false,
+                        overflow,
                         site: Some(site),
                         what,
                         span,

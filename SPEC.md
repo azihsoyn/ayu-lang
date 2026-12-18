@@ -3072,7 +3072,9 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
   - `AYU_SMT_DUMP=1` prints each SMT-LIB script sent to the solver.
   - The proved overflow goals are counted, not listed. A function gets them only when it
     has another goal (an `ensures`, an `assert`, an `invariant`, a callee's `requires`, an
-    index of `at` or `set`), so plain arithmetic with nothing to prove adds no lines. The
+    index of `at` or `set`), so plain arithmetic with nothing to prove adds no lines.
+    Instances of a generic function share their checks, so where one gets them all do: a
+    check is left out only if it is proved for every type. The
     standard packages' proofs (§13.10) are the exception: there every function gets them,
     since each one proved is a check left out of every program, and one not proved only
     stays in.

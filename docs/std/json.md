@@ -627,6 +627,15 @@ What the `write_json` that `derives` writes for a struct is made of: an
 object is opened, each field is written with its key, and it is closed,
 as `emit` writes an `Object`. Public for it, not for programs.
 
+### put_text
+
+```ayu fragment
+fn json.put_text(out: Bytes, text: String) -> Bytes
+```
+
+`text` after `out` as it is: what `derives` writes between the values of
+an object whose keys it knows. Public for it, not for programs.
+
 ### put_field
 
 ```ayu fragment

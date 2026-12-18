@@ -1,4 +1,5 @@
 proved: 'push' requires 0 <= byte <= 255 (std/json.open_write)
+proved: 'raw_append_str' requires 0 <= from <= to <= text.len() (std/json.put_text)
 proved: 'push' requires 0 <= byte <= 255 (std/json.close_write)
 proved: 'push' requires 0 <= byte <= 255 (std/json.close_write)
 proved: 'push' requires 0 <= byte <= 255 (std/json:put_key)

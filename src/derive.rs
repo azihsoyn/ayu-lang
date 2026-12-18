@@ -579,8 +579,27 @@ fn struct_impls(s: &StructDecl, packages: &Packages) -> Result<Vec<Item>, Compil
                         }
                     })
                     .collect();
+                // Without spaces, where no field is left out and no key needs
+                // an escape, the text between the values is known here: `{"a":`,
+                // `,"b":`, `}`. It is written as it is, with no test for a comma.
+                let compact = if !fields.is_empty()
+                    && omitted.is_empty()
+                    && keys.iter().all(|k| !k.contains('\\'))
+                {
+                    let mut c = String::from("    if depth < 0 {\n      var c = out\n");
+                    for (n, (f, k)) in fields.iter().zip(&keys).enumerate() {
+                        let before = if n == 0 { "{" } else { "," };
+                        c += &format!(
+                            "      c = self.{f}.write_json(json.put_text(c, \"{before}\\\"{k}\\\":\"), -1)\n"
+                        );
+                    }
+                    c += "      return c.push(125)\n    }\n";
+                    c
+                } else {
+                    String::new()
+                };
                 let object = format!(
-                    "{object}\n  fn write_json(self, out: Bytes, depth: Int) -> Bytes {{\n    var o = json.open_write(out)\n{}    json.close_write(o, depth)\n  }}",
+                    "{object}\n  fn write_json(self, out: Bytes, depth: Int) -> Bytes {{\n{compact}    var o = json.open_write(out)\n{}    json.close_write(o, depth)\n  }}",
                     put.concat()
                 );
                 let fields_shape = format!(

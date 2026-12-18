@@ -541,7 +541,12 @@ place in the same way, and the elements are `Int`s from 0 to 255.
   `b.decode_utf8_range(from, to)` (`requires 0 <= from && from <= to && to <= b.len()`)
   is `b.subbytes(from, to).decode_utf8()` without copying the bytes twice: a reader
   takes a string out of a larger buffer with it, as `std/json` does.
-  A run of ASCII is passed 16 bytes at a time: `raw_scan(from, x, y, lo, hi)`, which
+  Both check 16 bytes at a time, whatever the text's language, by John Keiser and
+  Daniel Lemire's algorithm ([arXiv:2010.03090](https://arxiv.org/abs/2010.03090)):
+  each byte and the one before it index three tables of 16, and what all three agree on
+  is wrong. It is the prelude's `raw_utf8(from, to)`, which accepts what Rust's
+  `str::from_utf8` accepts (`tests/bytes_scan.rs`).
+  A run of plain bytes is passed the same way: `raw_scan(from, x, y, lo, hi)`, which
   only the prelude and the standard packages can call (it is safe with any arguments,
   and kept out of programs so that it is no part of the language; `std/json` finds the
   end of a string with it, a quote, a backslash or a control character, and `std/csv`
@@ -551,8 +556,7 @@ place in the same way, and the elements are `Int`s from 0 to 255.
   length where there is none), and the module compares 16 bytes with each in one
   instruction of Wasm's 128-bit vectors, which Wasmtime and the browsers have; the
   last bytes, fewer than 16, go one at a time. It never reads past the end, and gives
-  what a loop over single bytes gives (`tests/bytes_scan.rs`). A megabyte of ASCII is
-  checked in 0.07 ms where the loop in Ayu took 1.3 ms. `raw_skip_space(from)` is its
+  what a loop over single bytes gives (`tests/bytes_scan.rs`). `raw_skip_space(from)` is its
   like for the space between tokens: the index of the first byte at or after `from`
   that is not a space, a tab, a line feed or a carriage return, 16 bytes at a time
   (`std/json` passes indentation with it). Both read the bytes without a reference.
@@ -4250,8 +4254,9 @@ Ordinary builds do not include the shim and pay nothing for it.
     function makes no `Got` either, and a caller that takes it apart with a struct
     pattern (`Some(Got { value, next }) => ...`, or `let Got { value, next } = f(x)?`,
     which is `?`'s own `match`) never has one. A caller that binds it whole makes it
-    then. So `std/json` reads a value with no object but the value
-    (`tests/struct_returned_as_fields.rs`).
+    then. An argument that has to be worked out before the call is stored before the
+    `let`, so that `f(xs, g(xs))?` takes what `f` returns the same way. So `std/json`
+    reads a value with no object but the value (`tests/struct_returned_as_fields.rs`).
   - **A matched variable that only some arms read again** moves into the `match`. In the
     usual loop over a list, `match rest { Cons(x, tail) => { ...; rest = tail }, Nil =>
     going = false }`, the `Cons` arm assigns `rest` before anything reads it, but the
@@ -4989,6 +4994,19 @@ pub fn main() with Stdio {
   the URL of its GET, which is the `value` of an element with a `name` and the text of a
   `<textarea>` or an `<option>`. `html.render` gives a `String`, which is not known to be
   personal, and other scripts on the page can read what it shows.
+- **`data-pii` marks personal data for what records the page.** The compiler puts this
+  attribute on each element that holds a `${...}` of a `PII[String]` itself (as text, also
+  in an `$if`, `$for` or `$match`; as its `value`; or typed into it), in each way a page is
+  drawn. A session replay tool leaves out what a selector names, so one setting covers the
+  page, also as it grows: `mask: ["[data-pii]"]` (Sentry),
+  `maskTextSelector: "[data-pii]"` (PostHog, rrweb; text only, inputs have a setting of
+  their own), `redactSelectors: ["[data-pii]"]` (LogRocket), "Mask by element" in
+  Clarity's settings. Datadog's documentation names no such setting: it masks everything
+  unless told otherwise, and an element can say `data-dd-privacy="mask"`. Without the
+  tool's setting the attribute hides nothing, and text taken out with `expose()` is not
+  marked. No standard names such an attribute; should one come (a `sensitive` attribute is
+  [proposed](https://github.com/whatwg/html/issues/10519) for HTML), the compiler can
+  write that.
 - **Bodies.** An empty body `{}` draws nothing, so an `$if` without `else` and
   `None => {}` need no empty value. A `$match` arm is an element or a body.
 - **What it is.** The parser reads markup into calls of `std/html`: `<p class="x">${v}</p>`

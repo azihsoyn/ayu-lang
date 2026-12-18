@@ -1604,14 +1604,16 @@ pub enum ArrayOp {
     RawStringRange,
     /// `(b: Bytes, from, x, y, lo, hi) -> Int`: the index of the first byte
     /// at or after `from` that is `x` or `y`, or below `lo`, or `hi` or
-    /// above; the length where there is none. For the prelude, whose
-    /// `decode_utf8` looks for the end of a run of ASCII (a scanner for a
-    /// JSON string would look for a quote, a backslash or a control
-    /// character the same way): the module looks at 16 bytes at a time.
+    /// above; the length where there is none (std/json looks for a quote, a
+    /// backslash or a control character with it): the module looks at 16
+    /// bytes at a time.
     Scan,
     /// `raw_skip_space(from)`: the first byte at or after `from` that is not
     /// a space, a tab, a line feed or a carriage return.
     SkipSpace,
+    /// `raw_utf8(from, to)`: whether those bytes are UTF-8 by themselves;
+    /// false unless `0 <= from <= to <= len()`.
+    Utf8,
     /// `(b: Bytes, i) -> Int`: the 8 bytes from `i`, the first lowest, read
     /// at once. It traps unless `0 <= i` and `i + 8 <= b.len()` (std/json
     /// reads 8 digits at a time with it). Its check is the site's, a goal
@@ -7882,6 +7884,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             "string_range" if bytes => ArrayOp::RawStringRange,
             "scan" if bytes => ArrayOp::Scan,
             "skip_space" if bytes => ArrayOp::SkipSpace,
+            "utf8" if bytes => ArrayOp::Utf8,
             "word" if bytes => ArrayOp::Word(site("raw_word", "0 <= index && index + 8 <= len()")),
             "append" if bytes => {
                 ArrayOp::Append(site("raw_append", "0 <= from <= to <= other.len()"))
@@ -7902,6 +7905,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             ArrayOp::RawStringRange => (vec![Types::INT, Types::INT], Types::STRING),
             ArrayOp::Scan => (vec![Types::INT; 5], Types::INT),
             ArrayOp::SkipSpace => (vec![Types::INT], Types::INT),
+            ArrayOp::Utf8 => (vec![Types::INT, Types::INT], Types::BOOL),
             ArrayOp::Word(_) => (vec![Types::INT], Types::INT),
             ArrayOp::Append(_) => (vec![ty, Types::INT, Types::INT], ty),
             ArrayOp::AppendStr(_) => (vec![Types::STRING, Types::INT, Types::INT], ty),
@@ -7924,7 +7928,8 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             | ArrayOp::New
             | ArrayOp::FromString
             | ArrayOp::Scan
-            | ArrayOp::SkipSpace => vec![ty],
+            | ArrayOp::SkipSpace
+            | ArrayOp::Utf8 => vec![ty],
             ArrayOp::Word(_) => vec![ty, Types::INT],
         };
         let tmps = tmp_types

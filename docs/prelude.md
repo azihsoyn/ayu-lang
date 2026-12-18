@@ -3156,6 +3156,17 @@ fn read_file(path: String) -> Result[String, String] with Fs
 
 The contents of the file at `path`, which must be UTF-8 text.
 
+### read_secret_file
+
+```ayu fragment
+fn read_secret_file(path: String) -> Result[Secret[String], String] with Fs
+```
+
+The secret in the file at `path`, which must be UTF-8 text: a key, or a
+password a container is given as a file. Without the line end the file ends
+with, if it has one, and nothing else is taken off. A file with nothing in
+it, or only spaces, is an error: a key that is empty signs for anyone.
+
 ### write_file
 
 ```ayu fragment

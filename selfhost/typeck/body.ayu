@@ -3,8 +3,9 @@
 // the functions they mean.
 //
 // So far the part that needs no inference: literals but floats, variables,
-// operators on the built-in types, blocks, `if`, `while`, `return`, and
-// calls of functions without type parameters. A body with anything else
+// operators on the built-in types, blocks, `if`, `while`, `return`, fields,
+// literals of structs without type parameters, and calls of functions
+// without them. A body with anything else
 // stops at it with `Todo`, which says what; `tests/selfhost.rs` compares the
 // others with the Rust compiler's.
 
@@ -27,6 +28,11 @@ pub enum TKind {
   XSet(Int, TExpr)
   // A call of the function of that index in `Globals.sigs`.
   XCall(Int, List[TExpr])
+  // A new struct, kept in that local while its fields are put in, in the
+  // order they are declared.
+  XAlloc(Int, List[TExpr])
+  // The field of that number.
+  XLoad(TExpr, Int)
   // The operator as written.
   XUnary(String, TExpr)
   XBinary(String, TExpr, TExpr)
@@ -95,6 +101,10 @@ fn find_local(scopes: List[Map[String, Local]], name: String) -> Option[Local] =
     None => find_local(rest, name),
   },
 }
+
+// A local without a name.
+fn new_local(st: St, ty: Ty) -> (St, Int) =
+  (St { scopes: st.scopes, locals: st.locals.push(ty), loops: st.loops }, st.locals.len())
 
 // The function `name` means here. The prelude's functions without `pub` are
 // its own (SPEC §4).
@@ -330,6 +340,8 @@ fn expr(fx: Fx, st: St, e: parser.Expr) -> Result[(St, TExpr), Stop] {
       },
     },
     parser.ECall(name, args) => call(fx, st, name, args, s),
+    parser.EStruct(name, inits) => struct_lit(fx, st, name, inits, s),
+    parser.EField(obj, name) => field(fx, st, obj, name, s),
     other => todo(kind_name(other)),
   }
 }
@@ -399,6 +411,109 @@ fn if_expr(fx: Fx, st: St, c: parser.Expr, then: parser.Block, els: Option[parse
   }
 }
 
+// What the declaration of type `name` says of its inside.
+fn facts_of(fx: Fx, name: String) -> TypeFacts = match fx.g.facts.get(name) {
+  Some(f) => f,
+  None => TypeFacts { newtype_of: false, hides: false, checked: false },
+}
+
+// The number and the type of field `name`.
+fn find_field(fields: List[(String, Ty)], name: String, from: Int) -> Option[(Int, Ty)] = match fields {
+  Nil => None,
+  Cons(f, rest) => {
+    let (n, t) = f
+    if n == name { Some((from, t)) } else { find_field(rest, name, from + 1) }
+  },
+}
+
+// `Point { x: 1, y: 2 }`. The fields are worked out as they are written.
+fn struct_lit(fx: Fx, st: St, name: String, inits: List[parser.FieldInit], s: parser.Span) -> Result[(St, TExpr), Stop] {
+  let unknown = "unknown struct '${name}'${hidden(name, fn(n: String) -> Bool { fx.g.type_names.contains(n) })}"
+  let adt = match find(fx.g.type_names, fx.sig.decl.package, name) {
+    Some(i) => i,
+    None => return wrong(s, unknown),
+  }
+  let def = fx.g.adts.at(adt)
+  let fields = match def.kind {
+    KStruct(fs) => fs,
+    _ => return wrong(s, unknown),
+  }
+  let facts = facts_of(fx, def.name)
+  if facts.hides {
+    return todo("a struct that hides its inside")
+  }
+  if !def.params.is_empty() {
+    return todo("a literal of a generic struct")
+  }
+  var now = st
+  var values: Array[Option[TExpr]] = Array.filled(fields.len(), None)
+  for init in inits {
+    match find_field(fields, init.name, 0) {
+      None => return wrong(init.span, "struct '${name}' has no field '${init.name}'"),
+      Some(found) => {
+        let (i, want) = found
+        if values.at(i).is_some() {
+          return wrong(init.span, "field '${init.name}' is given twice")
+        }
+        let (after, v) = expr(fx, now, init.value)?
+        now = after
+        expect(fx, want, v, init.value.span)?
+        values = values.set(i, Some(v))
+      },
+    }
+  }
+  var given: Array[TExpr] = []
+  var i = 0
+  for f in fields {
+    let (missing, _) = f
+    match values.at(i) {
+      Some(v) => {
+        given = given.push(v)
+      },
+      None => return wrong(s, "missing field '${missing}' in '${name}'"),
+    }
+    i = i + 1
+  }
+  if facts.checked {
+    return todo("a struct with a condition")
+  }
+  let ty = TyAdt(adt, Nil)
+  let (done, tmp) = new_local(now, ty)
+  Ok((done, TExpr { kind: XAlloc(tmp, given.to_list()), ty: ty, span: s }))
+}
+
+// `obj.name`.
+fn field(fx: Fx, st: St, obj: parser.Expr, name: String, s: parser.Span) -> Result[(St, TExpr), Stop] {
+  let (after, t) = expr(fx, st, obj)?
+  let shown = ty_named(fx, t.ty)
+  let (adt, args) = match t.ty {
+    TyAdt(a, xs) => (a, xs),
+    _ => return wrong(s, "type ${shown} has no fields"),
+  }
+  let def = fx.g.adts.at(adt)
+  let facts = facts_of(fx, def.name)
+  if is_tuple(def.name) || facts.newtype_of {
+    return todo("a field of a tuple or a newtype")
+  }
+  match def.kind {
+    KStruct(fields) => match find_field(fields, name, 0) {
+      None => wrong(s, "struct '${shown}' has no field '${name}'"),
+      Some(found) => {
+        let (i, ty) = found
+        if facts.hides {
+          return todo("a struct that hides its inside")
+        }
+        if args.any(has_effects) {
+          return todo("a field of a struct with a capability variable")
+        }
+        Ok((after, TExpr { kind: XLoad(t, i), ty: subst(ty, args), span: s }))
+      },
+    },
+    KEnum(_) => wrong(s, "'${shown}' is an enum; use `match` to read its fields"),
+    _ => wrong(s, "'${shown}' has no fields; did you mean to call a method, as in `.${name}()`?"),
+  }
+}
+
 // A call by name, of a function the program or the prelude declares.
 fn call(fx: Fx, st: St, name: String, args: List[parser.Expr], s: parser.Span) -> Result[(St, TExpr), Stop] {
   if name == "assert" || name == "assert_eq" || name == "cancelled" || name == "chan" {
@@ -459,8 +574,6 @@ fn kind_name(k: parser.ExprKind) -> String = match k {
   parser.EFloat(_) => "a float literal",
   parser.ECtor(_, _) => "a constructor",
   parser.EList(_) => "a list",
-  parser.EStruct(_, _) => "a struct literal",
-  parser.EField(_, _) => "a field",
   parser.ELambda(_, _, _, _) => "a closure",
   parser.EApply(_, _) => "a call of a function value",
   parser.EMatch(_, _) => "`match`",
@@ -559,6 +672,8 @@ fn dump(g: Globals, e: TExpr) -> String {
     XLocal(i) => ("local", " ${i}"),
     XSet(i, x) => ("set", " ${i} ${dump(g, x)}"),
     XCall(f, xs) => ("call", " ${f}${all(xs)}"),
+    XAlloc(tmp, xs) => ("new", " ${tmp}${all(xs)}"),
+    XLoad(x, i) => ("field", " ${i} ${dump(g, x)}"),
     XUnary(op, x) => ("unary", " ${op} ${dump(g, x)}"),
     XBinary(op, l, r) => ("binary", " ${op} ${dump(g, l)} ${dump(g, r)}"),
     XBlock(xs, tail) => ("block", "${all(xs)} =>${opt(tail)}"),

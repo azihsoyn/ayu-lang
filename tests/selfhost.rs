@@ -1675,7 +1675,7 @@ fn bodies_agree_on_the_repository() {
     println!("{same} functions agree; waiting: {waiting:#?}");
     assert!(diffs.is_empty(), "{}", diffs.join("\n"));
     assert!(
-        same >= 291,
+        same >= 420,
         "only {same} functions are checked: {waiting:#?}"
     );
 }
@@ -1754,6 +1754,23 @@ fn bodies_agree_on_edge_cases() {
         "fn f() { g() }\nfn g() -> Option[Int] = g()",
         "struct P { x: Int }\nfn f(p: P) -> P = p\nfn g(p: P) -> Int = p\nfn h(p: P) -> P = if true { p } else { f(p) }",
         "struct P { x: Int }\nfn g(p: P) -> Int = if true { p } else { 1 }",
+        // fields and struct literals
+        "struct P { x: Int, y: Bool }\nfn f(p: P) -> Int = if p.y { p.x } else { f(P { y: true, x: p.x + 1 }) }",
+        "struct P { x: Int }\nstruct Q { p: P }\nfn f(q: Q) -> Int = q.p.x\nfn g() -> Q = Q { p: P { x: 1 } }",
+        "struct B[T] { v: T, n: Int }\nfn f(b: B[Bool]) -> Bool = b.v\nfn g(b: B[B[Int]]) -> Int = b.v.v",
+        "struct P { x: Int }\nfn f() -> P = P { x: true }",
+        "struct P { x: Int }\nfn f() -> P = P { z: 1 }",
+        "struct P { x: Int }\nfn f() -> P = P { x: 1, x: 2 }",
+        "struct P { x: Int, y: Int }\nfn f() -> P = P { y: 1 }",
+        "struct P { x: Int }\nfn f() -> P = P { x: return P { x: 1 } }",
+        "struct P { x: Int }\nfn f(p: P) -> Int = p.y",
+        "fn f() -> Int = Nope { x: 1 }",
+        "enum E { A }\nfn f() -> E = E { x: 1 }",
+        "enum E { A }\nfn f(e: E) -> Int = e.x",
+        "fn f(n: Int) -> Int = n.x",
+        "fn f(o: Option[Int]) -> Int = o.x",
+        "fn f(xs: Array[Int]) -> Int = xs.len",
+        "fn f(g: fn() -> Int) -> Int = g.x",
         // methods and tests
         "struct P { x: Int }\nimpl P { fn me(self) -> P = self\n fn one() -> Int = 1 }",
         "test \"a\" { let x = 1 }",

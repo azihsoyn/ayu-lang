@@ -251,6 +251,136 @@ pub fn careful(b: Bytes, i: Int) -> Int = if 0 <= i && i < b.len() { get(b, i) }
     assert!(prog.proved_bounds.is_empty(), "{:?}", prog.proved_bounds);
 }
 
+/// What a check proves is known only past it: not at a check before it, nor
+/// on a path that does not come to it. Each program here fails at a check;
+/// with the proved checks left out it still does. Nothing that a later
+/// check, another path or a clause never evaluated would say may prove it.
+#[test]
+fn a_check_is_not_proved_by_what_holds_only_past_it() {
+    if !has_z3() {
+        return;
+    }
+    // `half(i)` returns only for `i >= 0`.
+    let half = "fn half(i: Int) -> Int
+  ensures i >= 0
+= i / 2
+";
+    let cases = [
+        (
+            "a later call's `ensures`",
+            "pub fn f(i: Int) -> Int {
+  let b = Bytes.filled(4, 7)
+  if i < b.len() {
+    let x = b.at(i)
+    if half(i) >= 0 { x } else { 0 - x }
+  } else { 0 }
+}",
+        ),
+        (
+            "the `ensures` of a call on another path",
+            "pub fn f(i: Int) -> Int {
+  let b = Bytes.filled(4, 7)
+  if i > 100 { half(i) } else if i < b.len() { b.at(i) } else { 0 }
+}",
+        ),
+        (
+            "a struct's `where`, at the check that makes it hold",
+            "struct Pos { x: Int } where x >= 0
+pub fn f(i: Int) -> Int {
+  let p = Pos { x: i }
+  p.x
+}",
+        ),
+        (
+            "an index read in a `requires`",
+            "fn inner(b: Bytes, i: Int) -> Int
+  requires b.at(i) >= 0
+= b.at(i)
+pub fn f(i: Int) -> Int = inner(Bytes.filled(4, 7), i)",
+        ),
+        (
+            "a call's `ensures` in a `requires`",
+            "fn inner(b: Bytes, i: Int) -> Int
+  requires half(i) >= 0 - 100 && i < b.len()
+= b.at(i)
+pub fn f(i: Int) -> Int {
+  let b = Bytes.filled(4, 7)
+  if i < b.len() { inner(b, i) } else { 0 }
+}",
+        ),
+        (
+            "what is known of a byte, at the check that it is one",
+            "pub fn f(i: Int) -> Int {
+  let c = Bytes.filled(4, 7).push(i)
+  c.at(c.len() - 1)
+}",
+        ),
+        (
+            "a struct's `where`, read in the `requires` of a call on another path",
+            "struct Pos { x: Int } where x >= 0
+fn pos(p: Pos) -> Int
+  requires p.x >= 0 - 1
+= p.x
+pub fn f(i: Int) -> Int {
+  let b = Bytes.filled(4, 7)
+  if i > 100 { pos(Pos { x: i }) } else if i < b.len() { b.at(i) } else { 0 }
+}",
+        ),
+        (
+            "the invariants found for a later loop",
+            "pub fn f(i: Int) -> Int {
+  let b = Bytes.filled(4, 7)
+  if i < b.len() {
+    let x = b.at(i)
+    var j = i
+    while j > 0 {
+      j = j - 1
+    }
+    x + j
+  } else { 0 }
+}",
+        ),
+        (
+            "the range of an element, at the sum stored in it",
+            "pub fn f(i: Int) -> Int {
+  let ys = [1, 2].push(i - 9223372036854775807)
+  ys.at(ys.len() - 1)
+}",
+        ),
+    ];
+    for (what, body) in cases {
+        let src = format!("{half}{body}\n");
+        let mut prog = ayu::check(&src).unwrap_or_else(|e| panic!("{what}: {e}"));
+        let plain = ayu::runtime::run(&ayu::generate(&prog), "f", &[-3], false);
+        assert!(plain.is_err(), "{what}: does not fail as it is");
+        let goals = verify(&prog).unwrap();
+        ayu::verify::erase_proved(&mut prog, &goals);
+        let built = ayu::runtime::run(&ayu::generate(&prog), "f", &[-3], false);
+        assert!(
+            built.is_err(),
+            "{what}: its check was left out, and it returned {:?}",
+            built.unwrap().0
+        );
+    }
+}
+
+/// The same facts still prove what comes after the check, on its path.
+#[test]
+fn what_a_check_says_is_known_past_it() {
+    if !has_z3() {
+        return;
+    }
+    let src = "fn half(i: Int) -> Int
+  ensures i >= 0
+= i / 2
+pub fn f(b: Bytes, i: Int) -> Int = if i < b.len() && half(i) >= 0 { b.at(i) } else { 0 }
+";
+    let mut prog = ayu::check(src).unwrap();
+    let goals = verify(&prog).unwrap();
+    ayu::verify::erase_proved(&mut prog, &goals);
+    assert_eq!(prog.proved_bounds.len(), 1);
+}
+
 /// `ayu check --coverage`: which contracts decide their function's result.
 #[test]
 fn coverage_finds_contracts_that_leave_the_result_open() {

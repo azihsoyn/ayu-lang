@@ -461,10 +461,11 @@ pub fn unplaced(files: &[(&str, String)]) -> Vec<String> {
     out
 }
 
-/// Which checks a list can name. A change to that (a kind of check the
-/// list did not hold before) changes this, so that every file is stale and
-/// is written again with them.
-const LIST_FORMAT: &str = "2: the index of `at` and `set`";
+/// Which checks a list can name, and by which rules they were proved. A
+/// change to either (a kind of check the list did not hold before, a proof
+/// the verifier should not have made) changes this, so that every file is
+/// stale and is written again.
+const LIST_FORMAT: &str = "3: a check is proved only from what holds before it";
 
 /// What a package's proofs rest on, hashed: its files, those of the
 /// standard packages it imports (and theirs), the parts of the prelude in

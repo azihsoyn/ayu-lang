@@ -819,23 +819,22 @@ fn object(b: Bytes, start: Int, depth: Int) -> Result[Parsed, Error] {
     if byte(b, i) != 34 {
       return syntax(b, i, "expected a field name in quotes")
     }
-    let name = quoted(b, i + 1)?
+    let Text { text: name, next: name_end } = quoted(b, i + 1)?
     // Which of two fields with one name is meant? Programs disagree, so
     // neither is taken. Most objects have a few fields, which are compared
     // with the name; past 8, a table keeps the check from growing with the
     // square of their number.
     var twice = false
     match seen {
-      Some(m) => twice = m.contains(name.text)
+      Some(m) => twice = m.contains(name)
       None => {
         // (Each argument a variable: given one that is not, the call
         // would keep `table` in a variable of its own until the next field,
         // and `with_field` would copy it.)
-        let text = name.text
-        let found = in_table(table, fields, text)
+        let found = in_table(table, fields, name)
         if found < 0 {
           let m = names_of(fields)
-          twice = m.contains(name.text)
+          twice = m.contains(name)
           seen = Some(m)
           table = []
         } else {
@@ -844,20 +843,20 @@ fn object(b: Bytes, start: Int, depth: Int) -> Result[Parsed, Error] {
       }
     }
     if twice {
-      return syntax(b, i, "the field \"${name.text}\" is in this object twice")
+      return syntax(b, i, "the field \"${name}\" is in this object twice")
     }
-    i = skip_run(b, name.next)
+    i = skip_run(b, name_end)
     if byte(b, i) != 58 {
       return syntax(b, i, "expected ':' after the field name")
     }
     let Parsed { value: v, next: at } = element(b, skip_run(b, i + 1), depth)?
-    fields = fields.push((name.text, v))
+    fields = fields.push((name, v))
     if fields.len() > 8 {
       match seen {
         Some(m) => {
           // (Let go here, so that the map is changed in place, not copied.)
           seen = None
-          seen = Some(m.insert(name.text, true))
+          seen = Some(m.insert(name, true))
         }
         None => {
           table = with_field(table, fields)

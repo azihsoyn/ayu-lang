@@ -811,7 +811,7 @@ fn object(b: Bytes, start: Int, depth: Int) -> Result[Parsed, Error] {
     return Ok(Parsed { value: Object([]), next: i + 1 })
   }
   var fields: Array[(String, Value)] = []
-  // Past 8 fields, where each field is (see `with_field`); and where the
+  // Past 8 fields, where each field is (see `table_of`); and where the
   // table is crowded, a map of the names instead.
   var table: Array[Int] = []
   var seen: Option[Map[String, Bool]] = None
@@ -827,19 +827,17 @@ fn object(b: Bytes, start: Int, depth: Int) -> Result[Parsed, Error] {
     // (No arm assigns `seen`, so that the match only looks at the map,
     // which is then changed in place below; the table gives up after it.)
     var twice = false
-    var crowded = false
+    var slot = 0
     match seen {
       Some(m) => twice = m.contains(name)
-      None => {
-        let found = in_table(table, fields, name)
-        if found < 0 {
-          crowded = true
-        } else {
-          twice = found > 0
-        }
+      None => if table.len() == 0 {
+        twice = named(fields, name)
+      } else {
+        slot = free_slot(table, fields, name)
+        twice = slot == -1
       }
     }
-    if crowded {
+    if slot == -2 {
       let m = names_of(fields)
       twice = m.contains(name)
       seen = Some(m)
@@ -862,7 +860,13 @@ fn object(b: Bytes, start: Int, depth: Int) -> Result[Parsed, Error] {
           seen = Some(m.insert(name, true))
         }
         None => {
-          table = with_field(table, fields)
+          // The slot the search of the name ended at is the field's, while
+          // the table stays at most half full.
+          table = if 0 <= slot && slot < table.len() && 2 * fields.len() <= table.len() {
+            table.set(slot, fields.len())
+          } else {
+            table_of(fields)
+          }
           if table.len() == 0 {
             seen = Some(names_of(fields))
           }
@@ -889,12 +893,16 @@ fn object(b: Bytes, start: Int, depth: Int) -> Result[Parsed, Error] {
 // hashing and copying names.) The hash is not keyed, so names can be chosen
 // to collide: a search that goes past `max_probes` slots gives up, and the
 // object's names go into a map, whose hash is keyed by the run's seed.
-fn with_field(table: Array[Int], fields: Array[(String, Value)]) -> Array[Int] {
+fn table_of(fields: Array[(String, Value)]) -> Array[Int] {
   let n = fields.len()
-  if table.len() >= 2 * n && n > 0 {
-    return put_slot(table, fields, n - 1)
+  // Four times as large each time, so that few fields are put in again.
+  var size = 32
+  while size < 2 * n
+    invariant size >= 32
+  {
+    size = 4 * size
   }
-  var t = Array.filled(if table.len() == 0 { 32 } else { 2 * table.len() }, 0)
+  var t = Array.filled(size, 0)
   var j = 0
   while j < n {
     t = put_slot(t, fields, j)
@@ -929,13 +937,12 @@ fn put_slot(t: Array[Int], fields: Array[(String, Value)], j: Int) -> Array[Int]
   t.set(k, j + 1)
 }
 
-// 1 if one of the fields has the name, 0 if none has, and -1 if the
-// search of the table gave up. Without a table, the fields are looked
-// through in turn.
-fn in_table(table: Array[Int], fields: Array[(String, Value)], name: String) -> Int {
+// The empty slot of the table where a field with the name would go; -1 if
+// one of the fields has the name, and -2 if the search gave up.
+fn free_slot(table: Array[Int], fields: Array[(String, Value)], name: String) -> Int {
   let size = table.len()
   if size == 0 {
-    return if named(fields, name) { 1 } else { 0 }
+    return -2
   }
   var k = slot_of(name, size)
   var probes = 0
@@ -944,15 +951,15 @@ fn in_table(table: Array[Int], fields: Array[(String, Value)], name: String) -> 
   {
     let at = table.at(k)
     if at <= 0 || at > fields.len() {
-      return 0
+      return k
     }
     if fields.at(at - 1).0 == name {
-      return 1
+      return -1
     }
     k = (k + 1) % size
     probes = probes + 1
   }
-  -1
+  -2
 }
 
 // The names of the fields, in a map.
@@ -974,7 +981,7 @@ fn slot_of(name: String, size: Int where size > 0) -> Int
 
 // A hash of a name cheap to work out: its length and three of its bytes.
 // Names that share it are told apart by comparing them, and names chosen
-// to share it make a search give up (see `with_field`).
+// to share it make a search give up (see `table_of`).
 fn name_hash(s: String) -> Int {
   let n = s.len()
   (n % 4096) * 31 + s.byte_at(0) * 961 + s.byte_at(n / 2) * 29791 + s.byte_at(n - 1) * 923521

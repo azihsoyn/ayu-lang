@@ -72,7 +72,7 @@ fn typed(v: View, k: term.Key) -> View {
   let find = match k {
     term.Char(c) => v.find + c
     term.Paste(t) => v.find + t
-    term.Backspace => drop_last(v.find)
+    term.Backspace => v.find.drop_last(1)
     term.Esc => ""
     _ => v.find
   }
@@ -82,17 +82,6 @@ fn typed(v: View, k: term.Key) -> View {
     _ => true
   }
   v.with_row(0).with_open(None).with_find(find).with_finding(finding)
-}
-
-fn drop_last(s: String) -> String {
-  let cs = s.chars()
-  var out = ""
-  var i = 0
-  while i + 1 < cs.len() {
-    out = out + cs.at(i).to_string()
-    i = i + 1
-  }
-  out
 }
 
 fn moved(v: View, by: Int) -> View {
@@ -408,18 +397,13 @@ fn tenths(n: Int, unit: Int) -> String {
 // A share as a signed percentage: `+3.1%`, `-0.4%`, or `` with none.
 pub fn signed(x: Option[Float]) -> String = match x {
   Some(f) => {
-    let t = (f * 1000.0).round().to_int()
-    let sign = if t > 0 { "+" } else { if t < 0 { "-" } else { "" } }
-    let a = if t < 0 { -t } else { t }
-    "${sign}${a / 10}.${a % 10}%"
+    let text = (f * 100.0).to_fixed(1)
+    if f > 0.0 && text != "0.0" { "+${text}%" } else { "${text}%" }
   }
   None => ""
 }
 
-fn percent(x: Float) -> String {
-  let t = (x * 1000.0).round().to_int()
-  "${t / 10}.${t % 10}%"
-}
+fn percent(x: Float) -> String = "${(x * 100.0).to_fixed(1)}%"
 
 fn whole(x: Float) -> String = "${x.round().to_int()}"
 

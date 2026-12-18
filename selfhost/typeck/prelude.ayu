@@ -3,9 +3,9 @@
 //
 // Where the program defines a name the prelude defines too, the program's
 // definition is what the name means. The prelude's type of that name (and
-// its constructors) stays, renamed `prelude:Name`; the prelude's function
-// of that name is left out, and so is every prelude item that refers to a
-// name left out.
+// its constructors) stays, renamed `prelude:Name`, and so does its function,
+// though the prelude's bodies keep the plain name. Its trait of that name is
+// left out, and so is every prelude item that refers to a name left out.
 
 import "parser"
 
@@ -58,7 +58,7 @@ pub fn add_prelude(program: parser.Program, prelude: parser.Program) -> parser.P
   }
   var out = pairs.map(fn(p: (List[parser.Item], List[String])) -> Bool {
     let (u, ns) = p
-    !is_type(u) && ns.find(collides).is_some()
+    !is_type(u) && !is_fn(u) && ns.find(collides).is_some()
   }).to_array()
   // And so is what refers to something left out, until nothing more is.
   let defs = defines.to_array()
@@ -95,7 +95,7 @@ pub fn add_prelude(program: parser.Program, prelude: parser.Program) -> parser.P
   for unit in units {
     if !out.at(u) {
       for it in unit {
-        let marked = mark_prelude(it)
+        let marked = prelude_own(mark_prelude(it), ours)
         items = items.push(if renamed.is_empty() {
           marked
         } else {
@@ -140,10 +140,44 @@ fn mark_prelude(item: parser.Item) -> parser.Item {
   }
 }
 
+// A function of the prelude under the name it has where the program has one
+// of that name.
+fn prelude_own(item: parser.Item, ours: Map[String, Bool]) -> parser.Item = match item {
+  parser.FnItem(f) => if f.owner.is_none() && ours.contains(f.name) {
+    parser.FnItem(parser.FnDecl {
+      name: prefix() + f.name,
+      generics: f.generics,
+      bounds: f.bounds,
+      owner: f.owner,
+      effect_params: f.effect_params,
+      public: f.public,
+      package: f.package,
+      params: f.params,
+      ret: f.ret,
+      effects: f.effects,
+      contracts: f.contracts,
+      test_name: f.test_name,
+      cases: f.cases,
+      attrs: f.attrs,
+      body: f.body,
+      span: f.span,
+    })
+  } else {
+    item
+  },
+  _ => item,
+}
+
 // `Owner` of a method's name `Owner.method`.
 fn owner_of(n: String) -> Option[String] = match n.split(".") {
   [owner, _, ..] => Some(owner),
   _ => None,
+}
+
+// A function that is not a method.
+fn is_fn(u: List[parser.Item]) -> Bool = match u {
+  Cons(parser.FnItem(f), Nil) => f.owner.is_none(),
+  _ => false,
 }
 
 fn is_type(u: List[parser.Item]) -> Bool = match u {
@@ -281,7 +315,15 @@ fn expr_refs(e: parser.Expr, acc: Map[String, Bool]) -> Map[String, Bool] {
       add(add(acc, "Nil"), "Cons")
     },
     parser.EStruct(n, _) => add(acc, n),
-    parser.EMethod(_, m, _) => add_all(acc, ["list", "string", "float", "int", "char"].to_list().map(fn(p: String) -> String { "${p}_${m}" })),
+    parser.EMethod(_, m, _) => {
+      let on = add_all(acc, ["int", "float", "float32", "char", "string", "array", "bytes", "list", "option", "result"].to_list().map(fn(p: String) -> String { "${p}_${m}" }))
+      // `Array.filled(n, x)` and `Bytes.filled(n, x)`.
+      if m == "filled" {
+        add_all(on, ["filled_array", "filled_bytes"].to_list())
+      } else {
+        on
+      }
+    },
     parser.EBinary(op, _, _) => if op == "==" || op == "!=" {
       add(acc, "Eq")
     } else if op == "<" || op == "<=" || op == ">" || op == ">=" {

@@ -1320,12 +1320,14 @@ fn prelude_agrees_on_edge_cases() {
         "struct Map { x: Int }\nfn f(m: Map, r: Range) = match (m, r) { (Map { x }, Range { start, end: _ }) => x + start }",
         "enum Option2 { Cons }",
         "struct Tuple2 { a: Int }",
-        // a function of the prelude's name: the prelude's is left out, and
-        // so is what calls it, until nothing more is
+        // a function of the prelude's name: the prelude's is renamed
         "fn args() -> Int = 1",
         "fn list_len(x: Int) -> Int = x",
         "fn string_split() = 1",
         "fn map_insert() = 1",
+        "struct Range { x: Int }\nfn float_to_string(x: Range) = 1",
+        // a trait of the prelude's name: the prelude's is left out, and so
+        // is what refers to it, until nothing more is
         "trait Show { fn to_string(self) -> String }",
         "trait Eq { fn eq(self, other: Self) -> Bool }",
         "struct Cons { x: Int }",

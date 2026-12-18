@@ -3650,7 +3650,7 @@ impl<'p> Cx<'p> {
         let callee = &self.prog.funcs[g];
         let name = self.name_of(g);
         if callee.prelude
-            && name == "list_len"
+            && crate::typeck::prelude_name(&name) == "list_len"
             && let [Some(xs)] = &terms[..]
             && let Some(sort) = self.sort(callee.params[0])
         {
@@ -3682,7 +3682,7 @@ impl<'p> Cx<'p> {
         // `a.all(fn(x) { lo <= x && x <= hi })` on an array of `Int`s: that
         // its range is within those bounds.
         if callee.prelude
-            && name.split('[').next() == Some("array_all")
+            && crate::typeck::prelude_name(&name).split('[').next() == Some("array_all")
             && let [arr, f] = args
             && let Some(Some(a)) = terms.first()
             && let Some(term) = self.all_within(arr.ty, a, f, &pc)
@@ -3826,7 +3826,7 @@ impl<'p> Cx<'p> {
         }
         // `filled(n, x)`: every element is `x`.
         if callee.prelude
-            && name.split('[').next() == Some("filled_array")
+            && crate::typeck::prelude_name(&name).split('[').next() == Some("filled_array")
             && let (Ok(r), [Some(n), Some(x)]) = (&result, &terms[..])
             && let Some((lo, hi)) = self.range(callee.ret, r)
         {

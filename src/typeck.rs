@@ -2135,6 +2135,31 @@ impl Globals<'_> {
         format!("{}{}", self.sigs[fi].decl.name, self.impl_note(fi))
     }
 
+    /// The function `name` means in the body of `user`. In the prelude's own
+    /// it is the prelude's, whatever the program calls its functions; and so
+    /// is `prelude:name`, which the calls the compiler writes say.
+    fn find_fn(&self, user: &FnDecl, name: &str) -> Option<usize> {
+        if let Some(own) = name.strip_prefix(crate::PRELUDE_PREFIX) {
+            return self.prelude_fn(own);
+        }
+        if user.prelude
+            && let Some(fi) = self.prelude_fn(name)
+        {
+            return Some(fi);
+        }
+        find(&self.fn_names, &user.package, name).copied()
+    }
+
+    /// The prelude's function `name`: `prelude:name` where the program has a
+    /// function of its own by that name.
+    fn prelude_fn(&self, name: &str) -> Option<usize> {
+        self.fn_names
+            .get(&format!("{}{name}", crate::PRELUDE_PREFIX))
+            .or_else(|| self.fn_names.get(name))
+            .copied()
+            .filter(|&fi| self.sigs[fi].decl.prelude)
+    }
+
     /// What `fn_name` adds to a function's name: ` (Hole[Part])`.
     fn impl_note(&self, fi: usize) -> String {
         if self.sigs[fi].of_trait.is_some() {
@@ -2291,8 +2316,8 @@ fn find<'m, V>(map: &'m HashMap<String, V>, pkg: &str, name: &str) -> Option<&'m
                 return Some(v);
             }
         }
-        // The prelude's type, where the main package has one of the same
-        // name (see `add_prelude`): a package means the prelude's.
+        // The prelude's type or function, where the main package has one of
+        // the same name (see `add_prelude`): a package means the prelude's.
         if let Some(v) = map.get(&format!("{}{name}", crate::PRELUDE_PREFIX)) {
             return Some(v);
         }
@@ -4795,7 +4820,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         };
         let at = c.expr.span;
         let err = |m: String| Err(CompileError::new(at, m));
-        let Some(&g) = find(&self.g.fn_names, &self.decl.package, name) else {
+        let Some(g) = self.g.find_fn(self.decl, name) else {
             return err(format!("unknown function '{name}'"));
         };
         let other = &self.g.sigs[g];
@@ -5226,7 +5251,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             span: self.decl.span,
             closure: false,
             borrowed: Vec::new(),
-            import: extern_module.map(|m| (m, self.decl.name.clone())),
+            import: extern_module.map(|m| (m, prelude_name(&self.decl.name).to_string())),
             templates,
         };
         Ok((func, closures, pending))
@@ -5783,7 +5808,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             } else {
                 "float32_to_string"
             };
-            let fi = self.prelude_fn(name).expect("the prelude");
+            let fi = self.needs_prelude_fn(name, "a Float in a string", span)?;
             self.pending.push((fi, Vec::new(), span));
             return Ok(TExpr {
                 kind: TExprKind::Call(Callee::Pending(self.pending.len() - 1), vec![e]),
@@ -7809,8 +7834,8 @@ impl<'g, 'a> FnChecker<'g, 'a> {
 
     /// The function `name` refers to in the function being checked.
     fn find_fn(&self, name: &str) -> Option<usize> {
-        find(&self.g.fn_names, &self.decl.package, name)
-            .copied()
+        self.g
+            .find_fn(self.decl, name)
             .filter(|&fi| self.visible(fi))
     }
 
@@ -7821,13 +7846,24 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         !d.prelude || d.public || self.decl.prelude
     }
 
-    /// The prelude function `name`, unless the program replaced it.
+    /// The prelude function `name`.
     fn prelude_fn(&self, name: &str) -> Option<usize> {
-        self.g
-            .fn_names
-            .get(name)
-            .copied()
-            .filter(|&fi| self.g.sigs[fi].decl.prelude)
+        self.g.prelude_fn(name)
+    }
+
+    /// The prelude function `name`, which `what` calls. A program that has a
+    /// trait `Ord` or `Eq` of its own leaves out what compares with the
+    /// prelude's (see `add_prelude`).
+    fn needs_prelude_fn(&self, name: &str, what: &str, span: Span) -> Result<usize, CompileError> {
+        self.prelude_fn(name).map_or_else(
+            || {
+                self.err(
+                    span,
+                    format!("{what} needs the prelude's '{name}', which is left out because this program defines a trait that the prelude's uses (`Ord` or `Eq`); give that trait another name"),
+                )
+            },
+            Ok,
+        )
     }
 
     /// The type of an arithmetic operation or comparison: Float or Char if
@@ -7968,8 +8004,11 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 } else {
                     "filled_array"
                 };
+                let of = &self.g.adts[adt].name;
+                self.needs_prelude_fn(name, &format!("`{of}.filled`"), span)?;
+                let name = format!("{}{name}", crate::PRELUDE_PREFIX);
                 let call = Expr {
-                    kind: ExprKind::Call(name.into(), args.to_vec()),
+                    kind: ExprKind::Call(name, args.to_vec()),
                     span,
                 };
                 return self.expr(&call);
@@ -8948,6 +8987,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     return self.call_closure(callee, name, args, span);
                 }
                 if let Some(fi) = self.find_fn(name) {
+                    let name = prelude_name(name);
                     if is_const(self.g.sigs[fi].decl) {
                         return self.err(
                             span,

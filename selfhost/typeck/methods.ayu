@@ -1,0 +1,173 @@
+// The methods the compiler implements, as `METHODS` in
+// `src/typeck/methods.rs` lists them and `FnChecker` types them: what is
+// public, but for the network, tasks, channels and `note`.
+
+import "parser"
+
+// An operation, its parameters after the receiver, what it gives, and the
+// locals it works with.
+struct Operation {
+  name: String
+  params: List[Ty]
+  ret: Ty
+  tmps: List[Ty]
+}
+
+fn op(name: String, params: List[Ty], ret: Ty, tmps: List[Ty]) -> Option[Operation] =
+  Some(Operation { name: name, params: params, ret: ret, tmps: tmps })
+
+fn one(t: Ty) -> List[Ty] = Cons(t, Nil)
+
+fn two(a: Ty, b: Ty) -> List[Ty] = Cons(a, one(b))
+
+// The operation that method `name` of the type `t` is. `head` is its name.
+fn operation(head: String, name: String, t: Ty) -> Option[Operation] = match "${head} ${name}" {
+  "Int to_float" => op("NumIntToFloat", Nil, TyFloat, Nil),
+  "Int to_float32" => op("NumIntToFloat32", Nil, TyFloat32, Nil),
+  "Int wrapping_add" => op("NumWrappingAdd", one(TyInt), TyInt, Nil),
+  "Int wrapping_sub" => op("NumWrappingSub", one(TyInt), TyInt, Nil),
+  "Int wrapping_mul" => op("NumWrappingMul", one(TyInt), TyInt, Nil),
+  "Int wrapping_neg" => op("NumWrappingNeg", Nil, TyInt, Nil),
+  "Int bit_and" => op("NumBitAnd", one(TyInt), TyInt, Nil),
+  "Int bit_or" => op("NumBitOr", one(TyInt), TyInt, Nil),
+  "Int bit_xor" => op("NumBitXor", one(TyInt), TyInt, Nil),
+  "Int bit_not" => op("NumBitNot", Nil, TyInt, Nil),
+  "Int shift_left" => op("NumShiftLeft", one(TyInt), TyInt, Nil),
+  "Int shift_right" => op("NumShiftRight", one(TyInt), TyInt, Nil),
+  "Int shift_right_unsigned" => op("NumShiftRightUnsigned", one(TyInt), TyInt, Nil),
+  "Int rotate_right32" => op("NumRotateRight32", one(TyInt), TyInt, Nil),
+  "Int rotate_left32" => op("NumRotateLeft32", one(TyInt), TyInt, Nil),
+  "Int count_ones" => op("NumCountOnes", Nil, TyInt, Nil),
+  "Int leading_zeros" => op("NumLeadingZeros", Nil, TyInt, Nil),
+  "Int trailing_zeros" => op("NumTrailingZeros", Nil, TyInt, Nil),
+  "Float to_int" => op("NumFloatToInt", Nil, TyInt, Nil),
+  "Float floor" => op("NumFloor", Nil, TyFloat, Nil),
+  "Float ceil" => op("NumCeil", Nil, TyFloat, Nil),
+  "Float trunc" => op("NumTrunc", Nil, TyFloat, Nil),
+  "Float sqrt" => op("NumSqrt", Nil, TyFloat, Nil),
+  "Float abs" => op("NumAbs", Nil, TyFloat, Nil),
+  "Float to_float32" => op("NumFloatToFloat32", Nil, TyFloat32, Nil),
+  "Float32 to_float" => op("NumFloat32ToFloat", Nil, TyFloat, Nil),
+  "Float32 to_int" => op("NumFloatToInt", Nil, TyInt, Nil),
+  "Float32 floor" => op("NumFloor", Nil, TyFloat32, Nil),
+  "Float32 ceil" => op("NumCeil", Nil, TyFloat32, Nil),
+  "Float32 trunc" => op("NumTrunc", Nil, TyFloat32, Nil),
+  "Float32 sqrt" => op("NumSqrt", Nil, TyFloat32, Nil),
+  "Float32 abs" => op("NumAbs", Nil, TyFloat32, Nil),
+  "Char to_int" => op("NumCharToInt", Nil, TyInt, Nil),
+  "String len" => op("StrLen", Nil, TyInt, Nil),
+  "String starts_with" => op("StrStartsWith", one(TyStr), TyBool, Nil),
+  "String ends_with" => op("StrEndsWith", one(TyStr), TyBool, Nil),
+  "String substring" => op("StrSlice", two(TyInt, TyInt), TyStr, Nil),
+  "String trim" => op("StrTrim", Nil, TyStr, Nil),
+  "String to_bytes" => op("ArrayFromString", Nil, bytes_type(), two(TyStr, bytes_type())),
+  _ => if head == "Array" || head == "Bytes" { array_operation(name, t, element(t)) } else { None },
+}
+
+fn array_operation(name: String, t: Ty, elem: Ty) -> Option[Operation] = match name {
+  "len" => op("ArrayLen", Nil, TyInt, Nil),
+  "at" => op("ArrayGet", one(TyInt), elem, two(t, TyInt)),
+  "set" => op("ArraySet", two(TyInt, elem), t, Cons(t, two(TyInt, elem))),
+  "push" => op("ArrayPush", one(elem), t, two(t, elem)),
+  "pop" => op("ArrayPop", Nil, t, one(t)),
+  _ => None,
+}
+
+// What an array holds; a `Bytes` holds Ints.
+fn element(t: Ty) -> Ty = match t {
+  TyAdt(_, Cons(x, _)) => x,
+  _ => TyInt,
+}
+
+fn array_index() -> Int = 6
+
+fn bytes_type() -> Ty = TyAdt(7, Nil)
+
+fn new_locals(st: St, types: List[Ty]) -> (St, List[Int]) {
+  var now = st
+  var out: Array[Int] = []
+  for t in types {
+    let (after, i) = new_local(now, t)
+    now = after
+    out = out.push(i)
+  }
+  (now, out.to_list())
+}
+
+// `on.name(args)` where the compiler has that method; `t` is the type of
+// `on`, and `head` its name.
+fn compiler_method(fx: Fx, st: St, on: TExpr, t: Ty, head: String, name: String, args: List[parser.Expr], s: parser.Span) -> Result[Option[(St, TExpr)], Stop] {
+  if head == "String" && (name == "find" || name == "contains" || name == "to_int") {
+    return Ok(Some(string_method(fx, st, on, name, args, s)?))
+  }
+  let o = match operation(head, name, t) {
+    Some(o) => o,
+    None => return Ok(None),
+  }
+  let (after, given) = arguments(fx, st, name, o.params, args, s)?
+  // A shift by a number written in the code is checked here.
+  if o.name.starts_with("NumShift") {
+    match given {
+      Cons(by, _) => match by.kind {
+        XInt(n) if n < 0 || n > 63 => return wrong(by.span, "shift by ${n} is out of range in `${name}`: the amount must be 0 to 63"),
+        _ => {},
+      },
+      Nil => {},
+    }
+  }
+  let (done, tmps) = new_locals(after, o.tmps)
+  Ok(Some((done, TExpr { kind: XOp(o.name, tmps, Cons(on, given)), ty: o.ret, span: s })))
+}
+
+// `find`, `contains` and `to_int`, which are made of other operations.
+fn string_method(fx: Fx, st: St, on: TExpr, name: String, args: List[parser.Expr], s: parser.Span) -> Result[(St, TExpr), Stop] {
+  let e = fn(kind: TKind, ty: Ty) -> TExpr { TExpr { kind: kind, ty: ty, span: s } }
+  let zero = e(XInt(0), TyInt)
+  let (after, given) = arguments(fx, st, name, if name == "to_int" { Nil } else { one(TyStr) }, args, s)?
+  let maybe = TyAdt(option_index(), one(TyInt))
+  if name == "to_int" {
+    // { let t = s; if is_int(t) { Some(parse_int(t)) } else { None } }
+    let (a, t) = new_local(after, TyStr)
+    let (b, some) = new_local(a, maybe)
+    let (done, none) = new_local(b, maybe)
+    let text = Cons(e(XLocal(t), TyStr), Nil)
+    let made = e(XCtor(1, some, Cons(e(XOp("StrParseInt", Nil, text), TyInt), Nil)), maybe)
+    let pick = e(XIf(e(XOp("StrIsInt", Nil, text), TyBool), made, Some(e(XCtor(0, none, Nil), maybe))), maybe)
+    return Ok((done, e(XBlock(Cons(e(XSet(t, on), TyUnit), Nil), Some(pick)), maybe)))
+  }
+  let at = e(XOp("StrFind", Nil, Cons(on, given)), TyInt)
+  if name == "contains" {
+    return Ok((after, e(XBinary(">=", at, zero), TyBool)))
+  }
+  // { let i = find(s, p); if i < 0 { None } else { Some(i) } }
+  let (a, i) = new_local(after, TyInt)
+  let (b, none) = new_local(a, maybe)
+  let (done, some) = new_local(b, maybe)
+  let read = e(XLocal(i), TyInt)
+  let pick = e(XIf(e(XBinary("<", read, zero), TyBool), e(XCtor(0, none, Nil), maybe), Some(e(XCtor(1, some, Cons(read, Nil)), maybe))), maybe)
+  Ok((done, e(XBlock(Cons(e(XSet(i, at), TyUnit), Nil), Some(pick)), maybe)))
+}
+
+// `Array.new()`, `Array.with_capacity(n)` and `Array.filled(n, x)`, and the
+// same of `Bytes`.
+fn array_function(fx: Fx, st: St, of: String, name: String, args: List[parser.Expr], s: parser.Span) -> Result[(St, TExpr), Stop] {
+  if name == "filled" {
+    let own = if of == "Bytes" { "filled_bytes" } else { "filled_array" }
+    return match prelude_fn(fx, own) {
+      Some(fi) => call_sig(fx, st, fi, own, None, args, s),
+      None => todo("`filled` without the prelude's function"),
+    }
+  }
+  if name != "new" && name != "with_capacity" {
+    return wrong(s, "`${of}` has no function '${name}'; it has new(), with_capacity(n) and filled(n, x)")
+  }
+  let (after, given) = arguments(fx, st, name, if name == "new" { Nil } else { one(TyInt) }, args, s)?
+  let capacity = if name == "new" { Cons(TExpr { kind: XInt(0), ty: TyInt, span: s }, Nil) } else { given }
+  let (done, ty) = if of == "Bytes" {
+    (after, bytes_type())
+  } else {
+    let (made, elem) = fresh(after, 1)
+    (made, TyAdt(array_index(), elem))
+  }
+  Ok((done, TExpr { kind: XOp("ArrayNew", Nil, capacity), ty: ty, span: s }))
+}

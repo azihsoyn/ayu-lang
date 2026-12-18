@@ -4,8 +4,8 @@
 //
 // So far: literals but floats, variables, operators on the built-in types,
 // blocks, `if`, `while`, `return`, `match` (`patterns.ayu`), fields, struct
-// literals, constructors, and calls of functions and methods written in
-// Ayu, without trait bounds and capability variables. A body with anything else
+// literals, constructors, and calls of functions and methods (`methods.ayu`
+// has the compiler's own) without trait bounds and capability variables. A body with anything else
 // stops at it with `Todo`, which says what; `tests/selfhost.rs` compares the
 // others with the Rust compiler's.
 
@@ -36,6 +36,9 @@ pub enum TKind {
   XCtor(Int, Int, List[TExpr])
   // The field of that number.
   XLoad(TExpr, Int)
+  // An operation of the compiler's (`methods.ayu`), the locals it works
+  // with, and what it is done on.
+  XOp(String, List[Int], List[TExpr])
   // The operator as written.
   XUnary(String, TExpr)
   XBinary(String, TExpr, TExpr)
@@ -741,8 +744,11 @@ fn own_method(fx: Fx, head: String, name: String, with_self: Bool) -> Result[Opt
 fn method(fx: Fx, st: St, obj: parser.Expr, name: String, args: List[parser.Expr], s: parser.Span) -> Result[(St, TExpr), Stop] {
   match obj.kind {
     parser.ECtor(t, Nil) => {
-      if t == "Array" || t == "Bytes" || fx.sig.decl.generics.any(fn(g: String) -> Bool { g == t }) {
-        return todo("a function of a type parameter, or of Array or Bytes")
+      if t == "Array" || t == "Bytes" {
+        return array_function(fx, st, t, name, args, s)
+      }
+      if fx.sig.decl.generics.any(fn(g: String) -> Bool { g == t }) {
+        return todo("a function of a type parameter")
       }
       let named = find(fx.g.type_names, fx.sig.decl.package, t)
       let head = match named {
@@ -769,14 +775,17 @@ fn method(fx: Fx, st: St, obj: parser.Expr, name: String, args: List[parser.Expr
     Some(fi) => return call_sig(fx, after, fi, name, Some(on), args, s),
     None => {},
   }
-  // The prelude's `string_split(s, sep)` is `s.split(sep)`; the methods the
-  // compiler implements have no function there.
+  match compiler_method(fx, after, on, have, head, name, args, s)? {
+    Some(done) => return Ok(done),
+    None => {},
+  }
+  // The prelude's `string_split(s, sep)` is `s.split(sep)`.
   match method_prefix(fx, head) {
     Some(prefix) => match prelude_fn(fx, "${prefix}_${name}") {
       Some(fi) => call_sig(fx, after, fi, name, Some(on), args, s),
-      None => todo("a method the compiler implements, or none"),
+      None => todo("`to_string`, or a type without that method"),
     },
-    None => todo("a method the compiler implements, or none"),
+    None => todo("a type without that method, or one of the host's"),
   }
 }
 
@@ -947,6 +956,7 @@ fn dump(g: Globals, vars: Array[Option[Ty]], e: TExpr) -> String {
     XAlloc(tmp, xs) => ("new", " ${tmp}${all(xs)}"),
     XCtor(tag, tmp, xs) => ("ctor", " ${tag} ${tmp}${all(xs)}"),
     XLoad(x, i) => ("field", " ${i} ${dump(g, vars, x)}"),
+    XOp(name, tmps, xs) => ("op", " ${name}[${tmps.map(fn(i: Int) -> String { "${i}" }).join(" ")}]${all(xs)}"),
     XUnary(op, x) => ("unary", " ${op} ${dump(g, vars, x)}"),
     XBinary(op, l, r) => ("binary", " ${op} ${dump(g, vars, l)} ${dump(g, vars, r)}"),
     XBlock(xs, tail) => ("block", "${all(xs)} =>${opt(tail)}"),

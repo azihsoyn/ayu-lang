@@ -89,6 +89,26 @@ fn dump(types: &Types, adts: &[AdtDef], calls: &[Instance], e: &TExpr, out: &mut
             children.push(Some(obj));
             ("field", format!(" {}", offset / SLOT))
         }
+        TExprKind::Num(op, xs) => {
+            children.extend(xs.iter().map(Some));
+            ("op", format!(" Num{op:?}[]"))
+        }
+        TExprKind::StrLen(x) => {
+            children.push(Some(x));
+            ("op", " StrLen[]".to_string())
+        }
+        TExprKind::StrOp(op, xs) => {
+            children.extend(xs.iter().map(Some));
+            ("op", format!(" Str{op:?}[]"))
+        }
+        TExprKind::ArrayOp(op, xs, tmps) => {
+            children.extend(xs.iter().map(Some));
+            // Without the number of its check, `Get(3)`.
+            let name = format!("{op:?}");
+            let name = name.split('(').next().unwrap_or_default();
+            let tmps: Vec<String> = tmps.iter().map(u32::to_string).collect();
+            ("op", format!(" Array{name}[{}]", tmps.join(" ")))
+        }
         TExprKind::Unary(op, x) => {
             children.push(Some(x));
             let op = match op {

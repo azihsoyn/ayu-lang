@@ -154,9 +154,7 @@ fn a_constant_that_overflows_fails_when_it_is_read() {
         "const huge: Array[Int] = [9223372036854775807 + 1]\npub fn main() -> Int = huge.len()",
     )
     .expect("compiles");
-    let err = ayu::runtime::run(&out, "main", &[], false)
-        .err()
-        .expect("fails");
+    let err = ayu::runtime::run(&out, "main", &[], false).expect_err("fails");
     assert!(err.to_string().contains("overflow"), "{err}");
 }
 

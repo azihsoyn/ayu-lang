@@ -176,12 +176,16 @@ constructed `Tagged` value, or none).
 ### write
 
 ```ayu fragment
-fn der.write(value: der.Value) -> Bytes
+fn der.write(value: der.Value) -> Bytes requires has_der(value)
 ```
+
+Requires `has_der(value)`.
 
 `value` in DER. A SET's elements are written in DER's order. An
 `Integer` is written as it is given: `integer_unsigned` and `integer`
-make one in the fewest bytes.
+make one in the fewest bytes. A `BitString` has 0 to 7 unused bits, and a
+tag a class of 0 to 3 and a number that is not negative: of any other
+value there is no DER, and `write` stops the program. `read` gives none.
 
 ### integer_unsigned
 

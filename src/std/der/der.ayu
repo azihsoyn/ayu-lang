@@ -139,10 +139,14 @@ pub fn read(data: Bytes) -> Result[Value, Error] {
 /// constructed `Tagged` value, or none).
 pub fn read_all(data: Bytes) -> Result[Array[Value], Error] = values_in(data, 0, data.len(), 0)
 
-fn values_in(data: Bytes, from: Int, to: Int, depth: Int) -> Result[Array[Value], Error] {
+fn values_in(data: Bytes, from: Int, to: Int, depth: Int) -> Result[Array[Value], Error]
+  requires 0 <= from && from <= to && to <= data.len() && 0 <= depth && depth <= 32
+{
   var out: Array[Value] = []
   var at = from
-  while at < to {
+  while at < to
+    invariant from <= at && at <= to
+  {
     let (value, next) = value_at(data, at, to, depth)?
     out = out.push(value)
     at = next
@@ -150,12 +154,19 @@ fn values_in(data: Bytes, from: Int, to: Int, depth: Int) -> Result[Array[Value]
   Ok(out)
 }
 
-fn byte(data: Bytes, i: Int) -> Int = data.get(i).unwrap_or(0)
+fn byte(data: Bytes, i: Int) -> Int where 0 <= result && result <= 255
+  = if 0 <= i && i < data.len() { data.at(i) } else { 0 }
 
 fn fail[T](at: Int, message: String) -> Result[T, Error] = Err(Error { at: at, message: message })
 
 // The value at `at`, which ends by `to`, and where the next one starts.
-fn value_at(data: Bytes, at: Int, to: Int, depth: Int) -> Result[(Value, Int), Error] {
+fn value_at(data: Bytes, at: Int, to: Int, depth: Int) -> Result[(Value, Int), Error]
+  requires 0 <= at && at <= to && to <= data.len() && 0 <= depth && depth <= 32
+  ensures match result {
+    Ok((_, next)) => at < next && next <= to
+    Err(_) => true
+  }
+{
   if depth >= most_depth() {
     return fail(at, "values nest more than ${most_depth()} deep")
   }
@@ -171,7 +182,9 @@ fn value_at(data: Bytes, at: Int, to: Int, depth: Int) -> Result[(Value, Int), E
     // The number in base 128, high bits first, in as few bytes as it takes.
     number = 0
     var more = true
-    while more {
+    while more
+      invariant at < i && i <= to && 0 <= number && number <= 2147483647
+    {
       if i >= to {
         return fail(at, "a tag was cut off")
       }
@@ -214,8 +227,13 @@ fn value_at(data: Bytes, at: Int, to: Int, depth: Int) -> Result[(Value, Int), E
       return fail(i, "a length has a zero byte in front, which DER does not write")
     }
     len = 0
-    for k in 0..count {
+    var k = 0
+    while k < count
+      invariant 0 <= k && k <= count && 0 <= len && len <= 4294967295
+      invariant (k > 0 || len == 0) && (k > 1 || len <= 255) && (k > 2 || len <= 65535) && (k > 3 || len <= 16777215)
+    {
       len = len * 256 + byte(data, i + k)
+      k = k + 1
     }
     if len < 128 {
       return fail(i - 1, "a length below 128 is written in one byte in DER")
@@ -238,7 +256,9 @@ fn value_at(data: Bytes, at: Int, to: Int, depth: Int) -> Result[(Value, Int), E
 }
 
 // A value of the universal class, whose content is `data` from `from` to `to`.
-fn universal(data: Bytes, at: Int, from: Int, to: Int, tag: Tag, depth: Int) -> Result[Value, Error] {
+fn universal(data: Bytes, at: Int, from: Int, to: Int, tag: Tag, depth: Int) -> Result[Value, Error]
+  requires 0 <= from && from <= to && to <= data.len() && 0 <= depth && depth < 32
+{
   let n = tag.number
   let wants_constructed = n == 16 || n == 17
   let known = n == 1 || n == 2 || n == 3 || n == 4 || n == 5 || n == 6 || n == 12 || n == 19 || n == 22 || n == 23 || n == 24 || n == 26 || wants_constructed
@@ -348,14 +368,19 @@ fn universal(data: Bytes, at: Int, from: Int, to: Int, tag: Tag, depth: Int) -> 
 }
 
 // The dotted arcs of an OBJECT IDENTIFIER's content.
-fn oid(data: Bytes, from: Int, to: Int) -> Result[String, Error] {
+fn oid(data: Bytes, from: Int, to: Int) -> Result[String, Error]
+  requires 0 <= from && from <= to && to <= data.len()
+{
   if from == to {
     return fail(from, "an OBJECT IDENTIFIER of no bytes")
   }
   var arcs: Array[String] = []
   var arc = 0
   var start = true
-  for i in from..to {
+  var i = from
+  while i < to
+    invariant from <= i && i <= to && 0 <= arc
+  {
     let b = byte(data, i)
     if start && b == 128 {
       return fail(i, "an OBJECT IDENTIFIER arc with a zero in front, which DER does not write")
@@ -374,6 +399,7 @@ fn oid(data: Bytes, from: Int, to: Int) -> Result[String, Error] {
       }
       arc = 0
     }
+    i = i + 1
   }
   if !start {
     return fail(to - 1, "an OBJECT IDENTIFIER whose last arc was cut off")
@@ -386,8 +412,8 @@ fn oid(data: Bytes, from: Int, to: Int) -> Result[String, Error] {
 fn compare(a: Bytes, b: Bytes) -> Int {
   let n = if a.len() > b.len() { a.len() } else { b.len() }
   for i in 0..n {
-    let x = a.get(i).unwrap_or(0)
-    let y = b.get(i).unwrap_or(0)
+    let x = byte(a, i)
+    let y = byte(b, i)
     if x != y {
       return x - y
     }
@@ -399,8 +425,10 @@ fn compare(a: Bytes, b: Bytes) -> Int {
 
 /// `value` in DER. A SET's elements are written in DER's order. An
 /// `Integer` is written as it is given: `integer_unsigned` and `integer`
-/// make one in the fewest bytes.
-pub fn write(value: Value) -> Bytes = match value {
+/// make one in the fewest bytes. A `BitString` has 0 to 7 unused bits, and a
+/// tag a class of 0 to 3 and a number that is not negative: of any other
+/// value there is no DER, and `write` stops the program. `read` gives none.
+pub fn write(value: Value where has_der(value)) -> Bytes = match value {
   Boolean(b) => tlv(1, false, Bytes.new().push(if b { 255 } else { 0 }))
   Integer(bytes) => tlv(2, false, bytes)
   BitString(bytes, unused) => tlv(3, false, Bytes.new().push(unused).concat(bytes))
@@ -455,30 +483,44 @@ pub fn small(value: Value) -> Option[Int] = match value {
   _ => None
 }
 
-fn tagged(tag: Tag, content: Bytes) -> Bytes {
-  let bits = tag.class.shift_left(6).bit_or(if tag.constructed { 32 } else { 0 })
+// Whether `value` itself is one that DER can write; `write` asks it of the
+// values in a SEQUENCE or SET as it comes to them.
+fn has_der(value: Value) -> Bool = match value {
+  BitString(_, unused) => 0 <= unused && unused <= 7
+  Text(n, _) => 0 <= n
+  Time(n, _) => 0 <= n
+  Tagged(tag, _) => 0 <= tag.class && tag.class <= 3 && 0 <= tag.number
+  Other(tag, _) => 0 <= tag.class && tag.class <= 3 && 0 <= tag.number
+  _ => true
+}
+
+fn tagged(tag: Tag where 0 <= tag.class && tag.class <= 3 && 0 <= tag.number, content: Bytes) -> Bytes {
+  let bits = tag.class * 64 + (if tag.constructed { 32 } else { 0 })
   if tag.number < 31 {
-    return Bytes.new().push(bits.bit_or(tag.number)).concat(length(content.len())).concat(content)
+    return Bytes.new().push(bits + tag.number).concat(length(content.len())).concat(content)
   }
   var digits = Bytes.new().push(tag.number.bit_and(127))
   var rest = tag.number.shift_right(7)
   while rest > 0 {
-    digits = Bytes.new().push(rest.bit_and(127).bit_or(128)).concat(digits)
+    digits = Bytes.new().push(rest.bit_and(127) + 128).concat(digits)
     rest = rest.shift_right(7)
   }
-  Bytes.new().push(bits.bit_or(31)).concat(digits).concat(length(content.len())).concat(content)
+  Bytes.new().push(bits + 31).concat(digits).concat(length(content.len())).concat(content)
 }
 
-fn tlv(number: Int, constructed: Bool, content: Bytes) -> Bytes =
-  tagged(Tag { class: 0, number: number, constructed: constructed }, content)
+fn tlv(number: Int where 0 <= number, constructed: Bool, content: Bytes) -> Bytes
+  = tagged(Tag { class: 0, number: number, constructed: constructed }, content)
 
-fn length(n: Int) -> Bytes {
+fn length(n: Int where 0 <= n && n <= 4294967295) -> Bytes {
   if n < 128 {
     return Bytes.new().push(n)
   }
   var digits = Bytes.new()
   var rest = n
-  while rest > 0 {
+  while rest > 0
+    invariant 0 <= rest && rest <= 4294967295 && digits.len() <= 4
+    invariant (digits.len() < 1 || rest <= 16777215) && (digits.len() < 2 || rest <= 65535) && (digits.len() < 3 || rest <= 255) && (digits.len() < 4 || rest == 0)
+  {
     digits = Bytes.new().push(rest.bit_and(255)).concat(digits)
     rest = rest.shift_right(8)
   }

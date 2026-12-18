@@ -698,8 +698,38 @@ fn decimal_five(k: Int, high: Bool) -> Int {
   if high { hi } else { sum }
 }
 
+// The first 64 bits of 5^-22 to 5^-1, for k from 320: almost every decimal
+// has at most 22 digits after its point, and reads its power here instead of
+// working it out. (The next 64 are needed once in 500 numbers.)
+fn decimal_five_near_hi(n: Int) -> Int = match n {
+  0 => -1024286887357502287
+  1 => -7557708332239520786
+  2 => -4835449396872013078
+  3 => -1432625727662628443
+  4 => -7812920107430224633
+  5 => -5154464115860392887
+  6 => -1831394126398103205
+  7 => -8062150356639896359
+  8 => -5466001927372482545
+  9 => -2220816390788215277
+  10 => -8305539271883716405
+  11 => -5770238071427257602
+  12 => -2601111570856684098
+  13 => -8543223759426509417
+  14 => -6067343680855748868
+  15 => -2972493582642298180
+  16 => -8775337516792518219
+  17 => -6357485877563259869
+  18 => -3335171328526686933
+  19 => -9002011107970261189
+  20 => -6640827866535438582
+  21 => -3689348814741910324
+  _ => 0
+}
+
 // The first 64 bits of 5^q and the next 64, for k = q + 342.
-fn decimal_five_hi(k: Int) -> Int = decimal_five(k, true)
+fn decimal_five_hi(k: Int) -> Int =
+  if k >= 320 && k < 342 { decimal_five_near_hi(k - 320) } else { decimal_five(k, true) }
 
 fn decimal_five_lo(k: Int) -> Int = decimal_five(k, false)
 

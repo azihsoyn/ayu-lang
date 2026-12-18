@@ -541,44 +541,35 @@ fn put(out: Bytes, s: String) -> Bytes {
 }
 
 // `n` in decimal, its digits written straight into `out`, with no text made
-// for them. (Worked on as a negative number, which every Int has.)
+// for them: 8 at a time, those before the last 8 first.
 fn put_int(out: Bytes, n: Int) -> Bytes {
-  let m = if n < 0 { n } else { -n }
-  var o = if n < 0 { out.push(45) } else { out }
-  // Up to 8 digits, as most are: found from the last, by the constant 10,
-  // into the bytes of `w`, the first digit lowest; then written in order.
-  if m > -100000000 {
-    var q = m
-    var w = 0
-    var k = 0
-    while k < 8 && q < 0
-      invariant 0 <= k && k <= 8
-    {
-      // (At most 8 bytes, so it never wraps; written so, as the verifier
-      // does not count the passes.)
-      w = w.wrapping_mul(256).wrapping_add(48 - q % 10)
-      q = q / 10
-      k = k + 1
-    }
-    if k == 0 {
-      return o.push(48)
-    }
-    while k > 0 {
-      o = o.push(w.bit_and(255))
-      w = w.shift_right_unsigned(8)
-      k = k - 1
-    }
-    return o
+  if n > -100000000 && n < 100000000 {
+    return put_short(if n < 0 { out.push(45) } else { out }, if n < 0 { -n } else { n })
   }
-  var p = 1
-  while m / p <= -10 {
-    p = p * 10
-  }
-  while p > 0 {
-    o = o.push(48 - m / p % 10)
-    p = p / 10
-  }
-  o
+  let last = n % 100000000
+  put_int(out, n / 100000000).raw_append_word(eight_digits(if last < 0 { -last } else { last }).bit_or(3472328296227680304), 8)
+}
+
+// `n`, of up to 8 digits, without the zeros before it (the bit set in the
+// last byte keeps the one digit of 0).
+fn put_short(out: Bytes, n: Int where 0 <= n && n <= 99999999) -> Bytes {
+  let digits = eight_digits(n)
+  let zeros = digits.bit_or(72057594037927936).trailing_zeros().bit_and(56)
+  out.raw_append_word(digits.bit_or(3472328296227680304).shift_right_unsigned(zeros), 8 - zeros / 8)
+}
+
+// The 8 digits of `n`, zeros before it counted, a byte each from 0 to 9, the
+// first lowest: split into two numbers of 4 digits, then four of 2, then
+// eight of 1, each step's divisions done at once by a multiplication. (By
+// 10486 / 2^20 for 1/100, exact below 10000, and 103 / 2^10 for 1/10, exact
+// below 100.)
+fn eight_digits(n: Int where 0 <= n && n <= 99999999) -> Int {
+  let high = n / 10000
+  let fours = high.bit_or((n - high * 10000).shift_left(32))
+  let hundreds = fours.wrapping_mul(10486).shift_right_unsigned(20).bit_and(545460846719)
+  let twos = fours.shift_left(16).wrapping_sub(hundreds.wrapping_mul(6553599))
+  let tens = twos.wrapping_mul(103).shift_right_unsigned(10).bit_and(4222189076152335)
+  twos.shift_left(8).wrapping_sub(tens.wrapping_mul(2559))
 }
 
 // JSON has no NaN and no infinity: they are written as null, as JavaScript

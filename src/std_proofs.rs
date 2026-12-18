@@ -594,6 +594,7 @@ fn keys(prog: &TProgram) -> HashMap<u32, (String, Key)> {
                 | ArrayOp::Set(site)
                 | ArrayOp::Append(site)
                 | ArrayOp::AppendStr(site)
+                | ArrayOp::AppendWord(site)
                 | ArrayOp::Word(site),
                 _,
                 _,

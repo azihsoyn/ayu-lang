@@ -1675,6 +1675,14 @@ impl<'p> Cx<'p> {
                 let any = self.declare(&format!("(Array Int {elem_sort})"));
                 mk(format!("(+ {len} (- {to} {from}))"), any)
             }
+            // `count` bytes more; which is not modelled.
+            ArrayOp::AppendWord(site) => {
+                let count = self.need(terms[2].clone(), &args[2])?;
+                bound(self, site, format!("(and (<= 0 {count}) (<= {count} 8))"));
+                self.approx = true;
+                let any = self.declare(&format!("(Array Int {elem_sort})"));
+                mk(format!("(+ {len} {count})"), any)
+            }
             // As many elements as asked for; that each is the value is not
             // modelled.
             ArrayOp::Fill => {
@@ -1951,6 +1959,7 @@ impl<'p> Cx<'p> {
                 | crate::typeck::ArrayOp::Set(site)
                 | crate::typeck::ArrayOp::Append(site)
                 | crate::typeck::ArrayOp::AppendStr(site)
+                | crate::typeck::ArrayOp::AppendWord(site)
                 | crate::typeck::ArrayOp::Word(site),
                 ..,
             ) if *site != 0 => {
@@ -4707,6 +4716,7 @@ pub fn erase_sites(prog: &mut TProgram, erased: &dyn Fn(&u32) -> bool) -> (usize
                 | ArrayOp::Set(site)
                 | ArrayOp::Append(site)
                 | ArrayOp::AppendStr(site)
+                | ArrayOp::AppendWord(site)
                 | ArrayOp::Word(site),
                 _,
                 _,

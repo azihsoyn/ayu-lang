@@ -570,6 +570,9 @@ place in the same way, and the elements are `Int`s from 0 to 255.
   bytes (`std/json` writes text that needs no escape with it). `raw_word(i)` reads the
   8 bytes from `i` at once, the first lowest, and traps unless all 8 are within the
   bytes (`std/json` reads up to 8 digits of a number at a time with it).
+  `raw_append_word(word, count)` appends the lowest `count` bytes of an `Int` at once,
+  the lowest first, and traps unless `count` is 0 to 8 (`std/json` writes 8 digits of a
+  whole number at a time with it).
 - Layout: `[0] len | [4] capacity | [8..] bytes`, after the object header of §9.
 
 **`Char` implemented:** a Unicode scalar value (an `i32`). Literals `'a'`, `'鮎'`,
@@ -3101,8 +3104,8 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
     - the index checks of `at` and `set` that are proved: the slot
       is read or written without the comparison. They are counted with the contract
       checks, since an index is a `requires` of the method. The same holds for the
-      range checks of the standard packages' `raw_append`, `raw_append_str` and
-      `raw_word`
+      range checks of the standard packages' `raw_append`, `raw_append_str`,
+      `raw_append_word` and `raw_word`
     - the overflow checks of `+`, `-`, `*` and unary `-` that are proved: the operator becomes its `wrapping_` form, the same where nothing
       overflows. They are counted apart: `verify: 2 of 4 contract check(s) and 1 overflow
       check(s) proved and left out`

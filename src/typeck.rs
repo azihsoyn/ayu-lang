@@ -1630,6 +1630,11 @@ pub enum ArrayOp {
     /// `(b: Bytes, s: String, from, to) -> Bytes`: as `Append`, with the
     /// bytes of a string (std/json writes a field's key with it).
     AppendStr(u32),
+    /// `(b: Bytes, word, count) -> Bytes`: `b` with the lowest `count` bytes
+    /// of `word` after its own, the lowest first, written at once. It traps
+    /// unless `0 <= count <= 8` (std/json writes a number's digits with it).
+    /// Its check is the site's.
+    AppendWord(u32),
     /// `(a, n, x) -> array`: `a`, which must be held by nothing else and
     /// have room for `n`, with `n` copies of `x` as its elements (none for
     /// an `n` below 0). The prelude's `filled` gives it a new array; it
@@ -7930,6 +7935,9 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             "append_str" if bytes => {
                 ArrayOp::AppendStr(site("raw_append_str", "0 <= from <= to <= text.len()"))
             }
+            "append_word" if bytes => {
+                ArrayOp::AppendWord(site("raw_append_word", "0 <= count <= 8"))
+            }
             "fill" => ArrayOp::Fill,
             _ => unreachable!("not an array primitive: {primitive}"),
         };
@@ -7947,6 +7955,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             ArrayOp::Word(_) => (vec![Types::INT], Types::INT),
             ArrayOp::Append(_) => (vec![ty, Types::INT, Types::INT], ty),
             ArrayOp::AppendStr(_) => (vec![Types::STRING, Types::INT, Types::INT], ty),
+            ArrayOp::AppendWord(_) => (vec![Types::INT, Types::INT], ty),
             ArrayOp::Fill => (vec![Types::INT, elem], ty),
             ArrayOp::New | ArrayOp::FromString => unreachable!("not a method"),
         };
@@ -7961,6 +7970,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             ArrayOp::RawStringRange => vec![ty, Types::INT, Types::INT, Types::STRING],
             ArrayOp::Append(_) => vec![ty, ty, Types::INT, Types::INT],
             ArrayOp::AppendStr(_) => vec![ty, Types::STRING, Types::INT, Types::INT],
+            ArrayOp::AppendWord(_) => vec![ty, Types::INT, Types::INT],
             ArrayOp::Fill => vec![ty, Types::INT, elem],
             ArrayOp::Pop
             | ArrayOp::New

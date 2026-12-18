@@ -6970,6 +6970,49 @@ impl Ctx<'_> {
                 }
                 s.local_get(ta);
             }
+            // All eight bytes of the word are written, after the bytes of an
+            // array this owns alone and that has room for eight; the length
+            // grows by `count`, so those past it are not part of the array.
+            ArrayOp::AppendWord(site) => {
+                let proved = self.proved_bounds.contains(&site);
+                let (ta, word, count) = (
+                    self.local(tmps[0]),
+                    self.local(tmps[1]),
+                    self.local(tmps[2]),
+                );
+                self.expr(s, &args[0]);
+                s.local_set(ta);
+                self.expr(s, &args[1]);
+                s.local_set(word);
+                self.expr(s, &args[2]);
+                s.local_set(count);
+                if !proved {
+                    // Unsigned: a negative count is past 8 too.
+                    s.local_get(count).i64_const(8).i64_gt_u();
+                    s.if_(BlockType::Empty);
+                    self.fail_at(s, site);
+                    s.end();
+                }
+                s.local_get(ta)
+                    .i32_load(mem(ARR_LEN, 2))
+                    .i32_const(8)
+                    .i32_add();
+                self.own_bytes(s, ta);
+                s.local_get(ta)
+                    .local_get(ta)
+                    .i32_load(mem(ARR_LEN, 2))
+                    .i32_add()
+                    .local_get(word)
+                    .i64_store(mem(ARR_SLOTS, 0));
+                s.local_get(ta)
+                    .local_get(ta)
+                    .i32_load(mem(ARR_LEN, 2))
+                    .local_get(count)
+                    .i32_wrap_i64()
+                    .i32_add()
+                    .i32_store(mem(ARR_LEN, 2));
+                s.local_get(ta);
+            }
             // `n` copies of a value in an array that nothing else holds and
             // that has the room: bytes at once, slots in a loop, with a
             // reference more for each where the value is counted.

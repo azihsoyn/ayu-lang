@@ -1,7 +1,7 @@
 # The checks of std/base64 that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "a759a5f9c036640b"
+hash = "af16edf6fec7581b"
 prelude = [
   "bytes_decode_utf8",
   "error_made",

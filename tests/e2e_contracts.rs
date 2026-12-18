@@ -1240,6 +1240,76 @@ fn a_page_does_not_hand_personal_data_to_its_javascript() {
     ayu::compile(&program("c.email.expose()")).expect("what the program takes out");
 }
 
+/// What a page asks its server: a URL is kept in the logs of every server it
+/// passes, so a search by email does not go in one. The error is at the
+/// program's call, not in std/http.
+#[test]
+fn a_page_does_not_put_personal_data_into_a_url() {
+    let program = |method: &str, req: &str, value: &str| {
+        format!(
+            "import \"std/html\"\nimport \"std/http\"\nimport \"std/json\"\n\
+             struct Find derives Json {{ email: PII[String] }}\n\
+             struct At derives Json {{ id: Int }}\n\
+             enum Msg {{ Got(Result[Array[Int], http.Error]) }}\n\
+             fn find() -> http.Endpoint[{req}, Array[Int]] = http.{method}(\"/customers/:id\")\n\
+             fn search(e: PII[String]) -> html.Cmd[Msg] = html.call(find(), {value}, Got)\n\
+             pub fn main() {{ let _ = search(PII.new(\"a\")) }}\n"
+        )
+    };
+    for (req, value) in [
+        ("http.Query[Find]", "http.Query(Find { email: e })"),
+        ("http.Path[Find]", "http.Path(Find { email: e })"),
+        (
+            "(http.Path[At], http.Query[Find])",
+            "(http.Path(At { id: 1 }), http.Query(Find { email: e }))",
+        ),
+    ] {
+        let src = program("get", req, value);
+        let e = ayu::compile(&src).expect_err(req);
+        assert_eq!((e.span.file, e.span.line), (0, 8), "{req}: {}", e.message);
+        assert!(
+            e.message
+                .contains("holds a PII at Find.email: it is written into the URL")
+                && e.message.contains("http.Body"),
+            "{req}: {}",
+            e.message
+        );
+    }
+    for (method, req, value) in [
+        ("post", "http.Body[Find]", "http.Body(Find { email: e })"),
+        (
+            "put",
+            "(http.Path[At], http.Body[Find])",
+            "(http.Path(At { id: 1 }), http.Body(Find { email: e }))",
+        ),
+        ("get", "http.Query[At]", "http.Query(At { id: 1 })"),
+    ] {
+        ayu::compile(&program(method, req, value)).expect(req);
+    }
+}
+
+/// The same for an endpoint's own `call`, an event stream's address, and a
+/// generic function, which passes the bound on.
+#[test]
+fn no_way_to_an_endpoints_url_takes_personal_data() {
+    let head = "import \"std/http\"\nimport \"std/json\"\n\
+         struct Find derives Json { email: PII[String] }\n\
+         fn find() -> http.Endpoint[http.Query[Find], Int] = http.get(\"/customers\")\n\
+         fn heard() -> http.Events[http.Query[Find], Int] = http.events(\"/changes\")\n";
+    for body in [
+        "fn f(q: Find) -> http.Call = find().call(http.Query(q))\n",
+        "fn f(q: Find) -> String = heard().url(http.Query(q))\n",
+    ] {
+        let e = ayu::compile(&format!("{head}{body}")).expect_err(body);
+        assert_eq!(e.span.line, 6, "{body}: {}", e.message);
+        assert!(e.message.contains("written into the URL"), "{}", e.message);
+    }
+    let e = compile_err(&format!(
+        "{head}fn f[T: json.ToJson](to: http.Endpoint[http.Query[T], Int], q: T) -> http.Call = to.call(http.Query(q))\n"
+    ));
+    assert!(e.contains("`[T: PIIFree]`"), "{e}");
+}
+
 /// A program's own capability: declared with `capability`, listed after
 /// `with` like a built-in one, and required of every caller.
 #[test]

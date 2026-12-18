@@ -1722,7 +1722,8 @@ print("${password}")                  // error: a Secret is never shown, printed
   array, a type argument. The compiler finds it from the declarations, and no program
   implements it. A function that hands a value to somewhere else bounds its type parameter
   by it, and so does a generic function that calls one. `html.to_js` (§10.4) does: what a
-  page's JavaScript gets may go on to an analytics service. It follows types, not values: a
+  page's JavaScript gets may go on to an analytics service. So do the `http.Path` and
+  `http.Query` a page sends (§10.6): a URL is kept in logs. It follows types, not values: a
   `String` from `expose()`, `json.write(x)` or a `json.Value` made of `x` is no longer
   known to be personal.
 
@@ -5184,7 +5185,9 @@ lists is better than a capability's name: the endpoints themselves.
 - What `Req` holds is written into the request by the trait `http.Asked`, the
   counterpart of `Sent`: `http.Path[T]` fills the path's `:name` parts, `http.Query[T]`
   the query (a `None` left out), `http.Body[T]` the body as JSON, each part
-  percent-encoded. `endpoint.call(req)` is the request, an `http.Call`.
+  percent-encoded. `endpoint.call(req)` is the request, an `http.Call`. A `Path` or a
+  `Query` whose `T` holds a `PII` or a `Secret` is a type error (`PIIFree`, §4), as the
+  servers a URL passes keep it in their logs: a search by email is a `POST` with a `Body`.
 - A 2xx answer is read as `Res` (no body as `null`, so `()` for a 204). A failed call
   reaches the app as the `Err` of a `Result[Res, http.Error]`, in a message like any
   other: the status and the `detail` of the problem the server wrote (§13.6), a body

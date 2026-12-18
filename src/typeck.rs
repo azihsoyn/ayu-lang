@@ -5105,6 +5105,9 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                         }
                         continue;
                     }
+                    if let Some((by, held)) = self.personal_by_impl(args[i], ti) {
+                        return self.personal_error(fi, by, held, span);
+                    }
                     if !self.implements(args[i], ti) {
                         let n = self.name(args[i]);
                         let callee = &self.g.sigs[fi].decl;

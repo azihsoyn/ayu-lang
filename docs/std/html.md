@@ -394,11 +394,13 @@ A command that sends `msg` to `update` once `ms` milliseconds have passed.
 ### to_js
 
 ```ayu fragment
-fn html.to_js[M, Out: json.ToJson](value: Out) -> html.Cmd[M]
+fn html.to_js[M, Out: json.ToJson + PIIFree](value: Out) -> html.Cmd[M]
 ```
 
 A command that hands `value` to the page's JavaScript, as JSON: its
-`onEmit` gets it (SPEC §10.4, "An app and the page's JavaScript").
+`onEmit` gets it (SPEC §10.4, "An app and the page's JavaScript"). A type
+that holds a `PII` or a `Secret`, at any depth, is a type error: hand over
+the fields the JavaScript needs, or `expose()` what is meant to leave.
 
 ### download
 

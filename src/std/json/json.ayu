@@ -824,23 +824,26 @@ fn object(b: Bytes, start: Int, depth: Int) -> Result[Parsed, Error] {
     // neither is taken. Most objects have a few fields, which are compared
     // with the name; past 8, a table keeps the check from growing with the
     // square of their number.
+    // (No arm assigns `seen`, so that the match only looks at the map,
+    // which is then changed in place below; the table gives up after it.)
     var twice = false
+    var crowded = false
     match seen {
       Some(m) => twice = m.contains(name)
       None => {
-        // (Each argument a variable: given one that is not, the call
-        // would keep `table` in a variable of its own until the next field,
-        // and `with_field` would copy it.)
         let found = in_table(table, fields, name)
         if found < 0 {
-          let m = names_of(fields)
-          twice = m.contains(name)
-          seen = Some(m)
-          table = []
+          crowded = true
         } else {
           twice = found > 0
         }
       }
+    }
+    if crowded {
+      let m = names_of(fields)
+      twice = m.contains(name)
+      seen = Some(m)
+      table = []
     }
     if twice {
       return syntax(b, i, "the field \"${name}\" is in this object twice")

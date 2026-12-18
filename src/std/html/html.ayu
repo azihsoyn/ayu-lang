@@ -429,7 +429,7 @@ impl[S: json.ToJson + json.FromJson, M] App[S, M] {
   /// does nothing.
   pub fn keep_on_reload(self) -> App[S, M] {
     let keeper = Keeper {
-      write: fn(s: S) -> String { json.write(s) },
+      write: fn(s: S) -> String { json.write(json.exposed(s)) },
       read: fn(text: String) -> Option[S] {
         let read: Result[S, json.Error] = json.read(text)
         match read {

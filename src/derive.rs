@@ -537,7 +537,7 @@ fn struct_impls(s: &StructDecl, packages: &Packages) -> Result<Vec<Item>, Compil
                 let written: Vec<String> = fields
                     .iter()
                     .zip(&keys)
-                    .map(|(f, k)| format!("(\"{k}\", json.value(self.{f}))"))
+                    .map(|(f, k)| format!("(\"{k}\", json.held_value(self.{f}))"))
                     .collect();
                 let read: Vec<String> = s
                     .fields
@@ -578,7 +578,7 @@ fn struct_impls(s: &StructDecl, packages: &Packages) -> Result<Vec<Item>, Compil
                     .zip(&keys)
                     .map(|(f, k)| {
                         if omitted.contains(&format!("\"{k}\"")) {
-                            format!("    o = json.put_unless_null(o, \"{k}\", json.value(self.{f}), depth)\n")
+                            format!("    o = json.put_unless_null(o, \"{k}\", json.held_value(self.{f}), depth)\n")
                         } else if !k.contains('\\') {
                             // A key that needs no escape, written with its
                             // quotes and colon as one text.
@@ -878,7 +878,7 @@ fn enum_json(e: &EnumDecl, names: &[String], ty: &str, strict: bool) -> String {
             let pairs: Vec<String> = fields
                 .iter()
                 .zip(&vars)
-                .map(|(f, a)| format!("(\"{f}\", json.value({a}))"))
+                .map(|(f, a)| format!("(\"{f}\", json.held_value({a}))"))
                 .collect();
             let values = fields
                 .iter()
@@ -904,12 +904,15 @@ fn enum_json(e: &EnumDecl, names: &[String], ty: &str, strict: bool) -> String {
             )
         } else if n == 1 {
             (
-                "json.value(a0)".to_string(),
+                "json.held_value(a0)".to_string(),
                 String::new(),
                 vec![format!("{}?", read_field("v", "value", &v.fields[0].1))],
             )
         } else {
-            let items: Vec<String> = vars.iter().map(|a| format!("json.value({a})")).collect();
+            let items: Vec<String> = vars
+                .iter()
+                .map(|a| format!("json.held_value({a})"))
+                .collect();
             let values = (0..n)
                 .map(|i| format!("json.inside(\"value\", value.nth({i}))?"))
                 .collect();

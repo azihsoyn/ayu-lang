@@ -334,7 +334,7 @@ formula, and for one that is known to be a number.
 ### write
 
 ```ayu fragment
-fn csv.write[T: json.ToJson](rows: Array[T], *, bom: Bool) -> Result[String, csv.Error]
+fn csv.write[T: json.ToJson + PIIFree](rows: Array[T], *, bom: Bool) -> Result[String, csv.Error]
 ```
 
 A header and a row for each of `rows`, by the fields of `T` (`derives
@@ -347,6 +347,9 @@ mark, by which a spreadsheet (Excel) reads it as UTF-8 and not in the
 encoding of its country; a program that reads CSV may take the mark as
 part of the first name. `true` for a file people open, `false` for one a
 program reads.
+
+Rows that hold a `PII` are a type error: `rows.map(json.exposed)` says
+that their real values are meant to be in the file.
 
 ### first_row
 

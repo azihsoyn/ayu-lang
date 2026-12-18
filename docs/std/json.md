@@ -516,6 +516,15 @@ pub enum Shape {
 
 What the JSON of a type is made of, as far as its type says.
 
+### Exposed
+
+```ayu fragment
+pub opaque struct Exposed[T] { value: T }
+```
+
+A value whose personal data is meant to be written: what `exposed` gives.
+It writes as the value does, and does not show.
+
 ### UnixSeconds
 
 ```ayu fragment
@@ -545,6 +554,7 @@ rounded down to the millisecond.
 - `impl Show for Value`
 - `impl[T: FromJson] FromJson for Secret[T]`
 - `impl[T: ToJson] ToJson for PII[T]`
+- `impl[T: ToJson] ToJson for Exposed[T]`
 - `impl[T: FromJson] FromJson for PII[T]`
 - `impl ToJson for Value`
 - `impl FromJson for Value`
@@ -596,15 +606,17 @@ rounded down to the millisecond.
 ### write
 
 ```ayu fragment
-fn json.write[T: json.ToJson](x: T) -> String
+fn json.write[T: json.ToJson + PIIFree](x: T) -> String
 ```
 
-`x` as JSON text, without spaces.
+`x` as JSON text, without spaces. The text is a `String`, which may go
+anywhere, so a type that holds a `PII` is a type error: `json.exposed(x)`
+says that its real values are meant to be written (to a cache, a file).
 
 ### write_bytes
 
 ```ayu fragment
-fn json.write_bytes[T: json.ToJson](x: T) -> Bytes
+fn json.write_bytes[T: json.ToJson + PIIFree](x: T) -> Bytes
 ```
 
 As `write`, as bytes, to send or to store.
@@ -612,7 +624,7 @@ As `write`, as bytes, to send or to store.
 ### pretty
 
 ```ayu fragment
-fn json.pretty[T: json.ToJson](x: T) -> String
+fn json.pretty[T: json.ToJson + PIIFree](x: T) -> String
 ```
 
 `x` as JSON text for people: one item per line, indented by two spaces.
@@ -903,10 +915,21 @@ where an error is: for a field that is read in steps, as
 ### value
 
 ```ayu fragment
-fn json.value[T: json.ToJson](x: T) -> json.Value
+fn json.value[T: json.ToJson + PIIFree](x: T) -> json.Value
 ```
 
-`x` as a JSON value.
+`x` as a JSON value, which does not say what in it is personal: as with
+`write`, a type that holds a `PII` is a type error without `exposed`.
+
+### held_value
+
+```ayu fragment
+fn json.held_value[T: json.ToJson](x: T) -> json.Value
+```
+
+The value of a field, for the `to_json` that `derives` writes: a type
+that holds a `PII` has one, and what writes it is checked. Public for
+it, not for programs.
 
 ### omit_nulls
 
@@ -924,6 +947,17 @@ fn json.from[T: json.FromJson](v: json.Value) -> Result[T, json.Error]
 ```
 
 Reads a JSON value as a `T`.
+
+### exposed
+
+```ayu fragment
+fn json.exposed[T: json.ToJson](x: T) -> json.Exposed[T]
+```
+
+`x`, to be written with the personal data it holds, where that is meant:
+`json.write(json.exposed(customer))` for a cache or a file. `json.pretty`,
+`yaml.write` and the others that refuse a `PII` take it too, and a review
+finds it as it finds `expose()`. A response (`http.json`) needs none.
 
 ### Value.get
 

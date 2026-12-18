@@ -47,7 +47,7 @@ struct Omitting derives Json, Eq {
   kept: Int
 }
 
-fn same[T: json.ToJson + json.FromJson + Eq](x: T) -> Bool {
+fn same[T: json.ToJson + json.FromJson + Eq + PIIFree](x: T) -> Bool {
   let text = json.write(x)
   let back: Result[T, json.Error] = json.read(text)
   text == json.write(x.to_json()) && match back {

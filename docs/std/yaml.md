@@ -147,13 +147,14 @@ Reads YAML text as a `T`.
 ### write
 
 ```ayu fragment
-fn yaml.write[T: json.ToJson](x: T) -> String
+fn yaml.write[T: json.ToJson + PIIFree](x: T) -> String
 ```
 
 `x` as YAML: what `read` reads back as `x`, whatever reads it. A struct
 is a mapping with its fields in their order, a list is a sequence under
 its key, and a text that a reader could take for something else (`no`,
-`1.10`, `2026-12-06`, `a: b`, ``) is in quotes.
+`1.10`, `2026-12-06`, `a: b`, ``) is in quotes. A type that
+holds a `PII` is a type error without `json.exposed`.
 
 ### parse
 

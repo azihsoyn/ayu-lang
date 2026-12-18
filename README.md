@@ -167,6 +167,9 @@ much of it: SPEC §14, the roadmap, says what is done and what remains, and a se
 sentence marked *(later)* or *(planned)* is not built yet. [ROADMAP.md](ROADMAP.md) is the
 other roadmap: what stands between Ayu and other people using it.
 
+Bytes are checked to be UTF-8 by the algorithm of John Keiser and Daniel Lemire,
+[Validating UTF-8 In Less Than One Instruction Per Byte](https://arxiv.org/abs/2010.03090).
+
 ## License
 
 Ayu is licensed under either of the [Apache License, Version 2.0](LICENSE-APACHE) or the

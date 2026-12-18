@@ -541,7 +541,12 @@ place in the same way, and the elements are `Int`s from 0 to 255.
   `b.decode_utf8_range(from, to)` (`requires 0 <= from && from <= to && to <= b.len()`)
   is `b.subbytes(from, to).decode_utf8()` without copying the bytes twice: a reader
   takes a string out of a larger buffer with it, as `std/json` does.
-  A run of ASCII is passed 16 bytes at a time: `raw_scan(from, x, y, lo, hi)`, which
+  Both check 16 bytes at a time, whatever the text's language, by John Keiser and
+  Daniel Lemire's algorithm ([arXiv:2010.03090](https://arxiv.org/abs/2010.03090)):
+  each byte and the one before it index three tables of 16, and what all three agree on
+  is wrong. It is the prelude's `raw_utf8(from, to)`, which accepts what Rust's
+  `str::from_utf8` accepts (`tests/bytes_scan.rs`).
+  A run of plain bytes is passed the same way: `raw_scan(from, x, y, lo, hi)`, which
   only the prelude and the standard packages can call (it is safe with any arguments,
   and kept out of programs so that it is no part of the language; `std/json` finds the
   end of a string with it, a quote, a backslash or a control character, and `std/csv`
@@ -551,8 +556,7 @@ place in the same way, and the elements are `Int`s from 0 to 255.
   length where there is none), and the module compares 16 bytes with each in one
   instruction of Wasm's 128-bit vectors, which Wasmtime and the browsers have; the
   last bytes, fewer than 16, go one at a time. It never reads past the end, and gives
-  what a loop over single bytes gives (`tests/bytes_scan.rs`). A megabyte of ASCII is
-  checked in 0.07 ms where the loop in Ayu took 1.3 ms. `raw_skip_space(from)` is its
+  what a loop over single bytes gives (`tests/bytes_scan.rs`). `raw_skip_space(from)` is its
   like for the space between tokens: the index of the first byte at or after `from`
   that is not a space, a tab, a line feed or a carriage return, 16 bytes at a time
   (`std/json` passes indentation with it). Both read the bytes without a reference.

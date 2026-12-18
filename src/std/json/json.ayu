@@ -1334,7 +1334,7 @@ fn any_number(b: Bytes, start: Int) -> Result[Parsed, Error] {
       return syntax(b, i, "expected a digit in the exponent")
     }
     while is_digit(byte(b, i))
-      invariant digits_from <= i && i <= b.len()
+      invariant digits_from <= i && i <= b.len() && 0 <= exponent
     {
       // (Past this, the number is 0 or out of range whatever follows:
       // the digits before it would have to be as many to bring it back.)

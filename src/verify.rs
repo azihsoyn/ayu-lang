@@ -316,13 +316,6 @@ fn verify_where(
         cx.deadline = Some(deadline);
         match cx.function() {
             Ok(()) => {
-                let mut found = Vec::new();
-                let mut guessed = Vec::new();
-                for g in std::mem::take(&mut cx.goals) {
-                    let outcome = cx.solve(&solver, &g)?;
-                    guessed.push(cx.guessed.get());
-                    found.push((g, outcome));
-                }
                 // Loops whose invariants were not written may have some the
                 // verifier can find: a second pass looks for them, only
                 // where the first left something unproved.
@@ -333,6 +326,19 @@ fn verify_where(
                     });
                     any
                 };
+                // So the first is short there: without the invariants, a
+                // goal may have no proof to find, and the solver looking
+                // for one would use up the time the second needs.
+                if loops {
+                    cx.timeout_ms = FIRST_PASS_MS;
+                }
+                let mut found = Vec::new();
+                let mut guessed = Vec::new();
+                for g in std::mem::take(&mut cx.goals) {
+                    let outcome = cx.solve(&solver, &g)?;
+                    guessed.push(cx.guessed.get());
+                    found.push((g, outcome));
+                }
                 // A goal refuted without the invariants the second pass
                 // looks for may hold: when it cannot look, or does not find
                 // them in time, the goal is unchecked, not refuted, so that
@@ -617,20 +623,29 @@ pub fn relate(old: &TProgram, fo: usize, new: &TProgram, fnew: usize) -> Result<
     }
     // The first assumptions are the `requires`; the rest say that no
     // failure (a division by zero, a broken assertion or callee
-    // precondition) happened.
-    let (ka, kb) = (a.f.requires.len(), b.f.requires.len());
-    for r in a.assumptions[..ka].iter().chain(&b.assumptions[..kb]) {
-        script += &format!("(assert {r})\n");
+    // precondition) happened, but for those known of the values made.
+    for cx in [&a, &b] {
+        for (i, r) in cx.assumptions.iter().enumerate() {
+            if i < cx.entry || cx.given.contains(&i) {
+                script += &format!("(assert {r})\n");
+            }
+        }
     }
-    let ok = |xs: &[String]| match xs {
-        [] => "true".to_string(),
-        [x] => x.clone(),
-        xs => format!("(and {})", xs.join(" ")),
+    let ok = |cx: &Cx| {
+        let xs: Vec<&str> = (cx.entry..cx.assumptions.len())
+            .filter(|i| !cx.given.contains(i))
+            .map(|i| cx.assumptions[i].as_str())
+            .collect();
+        match &xs[..] {
+            [] => "true".to_string(),
+            [x] => x.to_string(),
+            xs => format!("(and {})", xs.join(" ")),
+        }
     };
     script += &format!(
         "(declare-const o_ok Bool)\n(declare-const n_ok Bool)\n(assert (= o_ok {}))\n(assert (= n_ok {}))\n",
-        ok(&a.assumptions[ka..]),
-        ok(&b.assumptions[kb..])
+        ok(&a),
+        ok(&b)
     );
     script += &format!(
         "(declare-const o_res {sort})\n(declare-const n_res {sort})\n(assert (= o_res {ra}))\n(assert (= n_res {rb}))\n"
@@ -835,6 +850,11 @@ pub fn contracts(
     Ok((pre, post))
 }
 
+/// How long the solver may take over a goal of a function with loops in the
+/// first pass, in milliseconds: the second, which looks for the loops'
+/// invariants, has the usual time.
+const FIRST_PASS_MS: u32 = 1000;
+
 /// How long one run of Z3 may take, all its queries together, in seconds,
 /// and how much memory it may use, in megabytes. Each query has its own
 /// timeout (`:timeout` in the script); these bound the process, so that a
@@ -937,12 +957,26 @@ struct Cx<'p> {
     /// The structs and enums used, as SMT datatypes: name to type.
     datatypes: RefCell<BTreeMap<String, Ty>>,
     f: &'p TFunc,
-    /// SMT-LIB declarations, and facts that always hold (definitions, what
-    /// the callees' contracts say).
+    /// SMT-LIB declarations, and facts that hold of every run, wherever it
+    /// goes and wherever it stops: definitions, and what the prelude's
+    /// contracts say. What holds only because the run came to some point
+    /// is an assumption, not a fact: as a fact it would prove the checks
+    /// before that point, and those on other paths.
     decls: Vec<String>,
     facts: Vec<String>,
-    /// Facts that hold past some point of the function.
+    /// What holds past some point of the function, in the order of those
+    /// points, each on its path: a goal may use those before it
+    /// ([`Pending::assumed`]).
     assumptions: Vec<String>,
+    /// The assumptions (by index) that are not what a check at run time
+    /// makes sure of, but what is known of a value the run made
+    /// ([`Cx::known_of`]): [`relate`] does not take them for failures.
+    given: BTreeSet<usize>,
+    /// How many assumptions there are once the `requires` are read.
+    entry: usize,
+    /// Reading a contract clause ([`Cx::claim`]): what must hold for it to
+    /// be evaluated without failing (an index within the array, say).
+    defined: Option<Vec<String>>,
     /// Uninterpreted functions declared, by function index.
     ufs: HashMap<usize, String>,
     /// Current value of each local.
@@ -1242,6 +1276,9 @@ impl<'p> Cx<'p> {
             decls: Vec::new(),
             facts: Vec::new(),
             assumptions: Vec::new(),
+            given: BTreeSet::new(),
+            entry: 0,
+            defined: None,
             ufs: HashMap::new(),
             env: HashMap::new(),
             fresh: 0,
@@ -1411,7 +1448,7 @@ impl<'p> Cx<'p> {
                 let what = requires_goal(&s.func, &s.text);
                 cx.goal(Some(site), what, span, &pc, cond.clone());
             }
-            cx.assumptions.push(format!("(=> {pc} {cond})"));
+            cx.past(&pc, &cond);
             Ok(i)
         };
         // The range check of `raw_append` and `raw_word`: a goal, as an
@@ -1422,7 +1459,7 @@ impl<'p> Cx<'p> {
                 let what = requires_goal(&s.func, &s.text);
                 cx.goal(Some(site), what, span, &pc, cond.clone());
             }
-            cx.assumptions.push(format!("(=> {pc} {cond})"));
+            cx.past(&pc, &cond);
         };
         let term = match op {
             ArrayOp::New => {
@@ -1468,7 +1505,7 @@ impl<'p> Cx<'p> {
                 // An element is a value the program made: 64-bit, valid.
                 let c = self.define(&es, got);
                 if let Some(b) = bounds(&es, &c) {
-                    self.facts.push(b);
+                    self.known_of_element(&a, &pc, b);
                 }
                 // And within the array's range.
                 if let Some((lo, hi)) = self.range(arr_ty, &a) {
@@ -1477,7 +1514,7 @@ impl<'p> Cx<'p> {
                     ));
                 }
                 if bytes {
-                    self.facts.push(byte(&c));
+                    self.known_of_element(&a, &pc, byte(&c));
                 }
                 c
             }
@@ -1743,27 +1780,25 @@ impl<'p> Cx<'p> {
         };
         let n = fields.len();
         let saved = std::mem::take(&mut self.env);
-        let saved_contract = std::mem::replace(&mut self.in_contract, true);
         let saved_overflow = std::mem::replace(&mut self.overflow, false);
         self.in_invariant = true;
         for i in 0..n {
             self.env.insert(i as u32, format!("({sort}_0_{i} {t})"));
         }
         let callee = &self.prog.funcs[g];
+        let from = self.assumptions.len();
         let mut holds = Vec::new();
         for (_, c) in &callee.requires {
-            if let Ok(v) = self.expr(c, "true")
-                && let Some(term) = v.term
-            {
+            if let Ok(Some(term)) = self.claim(c, "true") {
                 holds.push(term);
             }
         }
         self.in_invariant = false;
         self.env = saved;
-        self.in_contract = saved_contract;
         self.overflow = saved_overflow;
+        self.known_on(from, pc);
         for h in holds {
-            self.facts.push(format!("(=> {pc} {h})"));
+            self.known_of(pc, &h);
         }
     }
 
@@ -1823,6 +1858,69 @@ impl<'p> Cx<'p> {
         });
         out.extend(calls);
         out
+    }
+
+    /// Past a check that the run passed on `pc`, `cond` holds. In a
+    /// contract clause it is part of what the clause says instead: the
+    /// clause may never be evaluated (when every call proves it), so nothing
+    /// may lean on its having been.
+    fn past(&mut self, pc: &str, cond: &str) {
+        let held = format!("(=> {pc} {cond})");
+        match &mut self.defined {
+            Some(defined) => defined.push(held),
+            None => self.assumptions.push(held),
+        }
+    }
+
+    /// `fact` is known of a value that the run has made by now, on `pc`.
+    fn known_of(&mut self, pc: &str, fact: &str) {
+        self.given.insert(self.assumptions.len());
+        self.assumptions.push(format!("(=> {pc} {fact})"));
+    }
+
+    /// What became known since there were `from` assumptions was read on
+    /// `pc` (a callee's contract, which is read as if on every path).
+    fn known_on(&mut self, from: usize, pc: &str) {
+        for i in self.given.range(from..) {
+            let a = &mut self.assumptions[*i];
+            *a = format!("(=> {pc} {a})");
+        }
+    }
+
+    /// `fact` is known of an element of the array `a`, read on `pc`. An
+    /// array the function was given has only such elements on every path;
+    /// of one it made, a write that fails its check may be the latest.
+    fn known_of_element(&mut self, a: &str, pc: &str, fact: String) {
+        let given = a
+            .strip_prefix('p')
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()));
+        if given {
+            self.facts.push(fact);
+        } else {
+            self.known_of(pc, &fact);
+        }
+    }
+
+    /// What a contract clause says, evaluated on `pc`: that it can be
+    /// evaluated, and is true. `None` where the verifier cannot read it. (Of
+    /// a `decreases`, its value.)
+    fn claim(&mut self, c: &TExpr, pc: &str) -> Result<Option<String>, Unsupported> {
+        let saved = std::mem::replace(&mut self.in_contract, true);
+        let saved_defined = self.defined.replace(Vec::new());
+        let v = self.expr(c, pc);
+        let defined = std::mem::replace(&mut self.defined, saved_defined);
+        self.in_contract = saved;
+        Ok(v?.term.map(|t| {
+            if c.ty != Types::BOOL {
+                return t;
+            }
+            let mut parts = defined.unwrap_or_default();
+            if parts.is_empty() {
+                return t;
+            }
+            parts.push(t);
+            format!("(and {})", parts.join(" "))
+        }))
     }
 
     fn declare(&mut self, sort: &str) -> String {
@@ -1898,15 +1996,13 @@ impl<'p> Cx<'p> {
         // packages' proofs is the exception ([`verify_std`]).
         self.overflow = self.all_overflow || !self.goal_sites().is_empty();
         // The function's own `requires` hold on entry.
-        self.in_contract = true;
         for (_, c) in &f.requires {
-            let v = self.expr(c, "true")?;
-            let t = v
-                .term
+            let t = self
+                .claim(c, "true")?
                 .ok_or("a `requires` clause the verifier cannot read")?;
             self.assumptions.push(t);
         }
-        self.in_contract = false;
+        self.entry = self.assumptions.len();
         let body = self.expr(&f.body, "true")?;
         // The result: the first `return` taken, else the body's value.
         let mut result = body.term;
@@ -1942,12 +2038,10 @@ impl<'p> Cx<'p> {
             let c = self.define(&sort, result);
             self.env.insert(r, c);
         }
-        self.in_contract = true;
         for (site, c) in f.ensures.iter().chain(&f.same) {
             let (_, span) = self.site_text(*site);
-            let v = self.expr(c, "true")?;
-            let goal = v
-                .term
+            let goal = self
+                .claim(c, "true")?
                 .ok_or("an `ensures` clause the verifier cannot read")?;
             self.goals.push(Pending {
                 site: Some(*site),
@@ -1958,7 +2052,6 @@ impl<'p> Cx<'p> {
                 assumed: self.assumptions.len(),
             });
         }
-        self.in_contract = false;
         Ok(())
     }
 
@@ -2021,12 +2114,10 @@ impl<'p> Cx<'p> {
                 self.env.insert(i as u32, n);
             }
         }
-        self.in_contract = true;
         let mut requires = Vec::new();
         for (_, c) in &f.requires {
-            let v = self.expr(c, "true")?;
             requires.push(
-                v.term
+                self.claim(c, "true")?
                     .ok_or("a `requires` clause the verifier cannot read")?,
             );
         }
@@ -2042,14 +2133,15 @@ impl<'p> Cx<'p> {
             let r = f.result_local.expect("ensures has a result local");
             self.env.insert(r, "res".into());
             for (_, c) in &f.ensures {
-                let v = self.expr(c, "true")?;
                 ensures.push(
-                    v.term
+                    self.claim(c, "true")?
                         .ok_or("an `ensures` clause the verifier cannot read")?,
                 );
             }
         }
-        self.in_contract = false;
+        // Only what is known of the values the clauses read.
+        self.facts.append(&mut self.assumptions);
+        self.given.clear();
         Ok((requires, ensures))
     }
 
@@ -2300,7 +2392,7 @@ impl<'p> Cx<'p> {
                     });
                 }
                 // Past it, it held.
-                self.assumptions.push(format!("(=> {pc} {t})"));
+                self.past(pc, &t);
                 Ok(Val {
                     term: None,
                     returns: v.returns,
@@ -2492,11 +2584,7 @@ impl<'p> Cx<'p> {
 
     /// A contract clause's value, evaluated on `pc`.
     fn clause(&mut self, c: &TExpr, pc: &str) -> Result<String, Unsupported> {
-        let saved = std::mem::replace(&mut self.in_contract, true);
-        let v = self.expr(c, pc);
-        self.in_contract = saved;
-        let v = v?;
-        v.term
+        self.claim(c, pc)?
             .ok_or_else(|| "a loop clause the verifier cannot read".to_string())
     }
 
@@ -2909,8 +2997,10 @@ impl<'p> Cx<'p> {
     fn quiet(&mut self, e: &TExpr, pc: &str) -> Option<String> {
         let goals = self.goals.len();
         let saved_contract = std::mem::replace(&mut self.in_contract, true);
+        let saved_defined = self.defined.replace(Vec::new());
         let saved_overflow = std::mem::replace(&mut self.overflow, false);
         let v = self.expr(e, pc);
+        self.defined = saved_defined;
         self.in_contract = saved_contract;
         self.overflow = saved_overflow;
         self.goals.truncate(goals);
@@ -3292,9 +3382,7 @@ impl<'p> Cx<'p> {
                     in_range.clone(),
                 );
             }
-            if !self.in_contract {
-                self.assumptions.push(format!("(=> {pc} {in_range})"));
-            }
+            self.past(&pc, &in_range);
         }
         Ok(Val {
             term: Some(term),
@@ -3350,7 +3438,7 @@ impl<'p> Cx<'p> {
                         byte_len(&rt)
                     ));
                     if let Some(b) = bounds(STRING, &c) {
-                        self.facts.push(b);
+                        self.known_of(&pc_r, &b);
                     }
                     c
                 }
@@ -3380,8 +3468,7 @@ impl<'p> Cx<'p> {
             }
             BinOp::Div | BinOp::Rem => {
                 // Division by zero fails: past here it did not happen.
-                self.assumptions
-                    .push(format!("(=> {pc_r} (not (= {rt} 0)))"));
+                self.past(&pc_r, &format!("(not (= {rt} 0))"));
                 // Wasm rounds toward zero; SMT-LIB's `div` and `mod` do not.
                 let q = format!("(div (abs {lt}) (abs {rt}))");
                 let m = format!("(mod (abs {lt}) (abs {rt}))");
@@ -3495,24 +3582,27 @@ impl<'p> Cx<'p> {
         }
         // The callee's contract, over the arguments.
         let saved = std::mem::take(&mut self.env);
-        let saved_contract = std::mem::replace(&mut self.in_contract, true);
         let saved_overflow = std::mem::replace(&mut self.overflow, false);
         for (i, t) in terms.iter().enumerate() {
             if let Some(t) = t {
                 self.env.insert(i as u32, t.clone());
             }
         }
+        let from = self.assumptions.len();
         let mut requires = Vec::new();
         let mut result = Err("unsupported");
         for (site, c) in &callee.requires {
             let (text, _) = self.site_text(*site);
-            let goal = self.expr(c, "true").ok().and_then(|v| v.term);
+            let goal = self.claim(c, "true").ok().flatten();
             requires.push((*site, text, goal));
         }
+        // The `requires` are checked before the body runs: what is known
+        // past a point of the body ([`Cx::inline`]) does not prove them.
+        let before = self.assumptions.len();
         // The result: the callee's body over the arguments, an application
         // of the pure callee, or a fresh value.
         let sort = self.sort(callee.ret);
-        if let Some(t) = self.inline(g, &terms) {
+        if let Some(t) = self.inline(g, &terms, &pc) {
             result = Ok(t);
         } else if let Some(sort) = sort {
             let all: Option<Vec<String>> = terms.iter().cloned().collect();
@@ -3538,36 +3628,44 @@ impl<'p> Cx<'p> {
             self.env.insert(r, t.clone());
         }
         let mut ensures = Vec::new();
+        let mut trusted = Vec::new();
         // Not `same as`: a build does not check it, so a call may not
         // assume it unless it is proved.
         let sites = &self.prog.sites;
         let not_same = |(site, _): &&(u32, TExpr)| {
             *site == 0 || sites[*site as usize - 1].kind != SiteKind::Same
         };
-        for c in callee
-            .ensures
-            .iter()
-            .filter(not_same)
-            .map(|(_, c)| c)
-            .chain(&callee.trusted)
-        {
-            if let Ok(v) = self.expr(c, "true")
-                && let Some(t) = v.term
-            {
-                ensures.push(t);
+        // An `ensures` holds because the call returned (`i >= 0`, of a
+        // function that fails otherwise). A call in a contract clause may
+        // never be made, so its `ensures` says nothing there.
+        if self.defined.is_none() {
+            for (_, c) in callee.ensures.iter().filter(not_same) {
+                if let Ok(Some(t)) = self.claim(c, "true") {
+                    ensures.push(t);
+                }
+            }
+        }
+        // The prelude's say what any call would return, made or not.
+        for c in &callee.trusted {
+            if let Some(t) = self.quiet(c, "true") {
+                trusted.push(t);
             }
         }
         self.env = saved;
-        self.in_contract = saved_contract;
         self.overflow = saved_overflow;
+        self.known_on(from, &pc);
         let all_requires: Vec<String> = requires.iter().filter_map(|(_, _, g)| g.clone()).collect();
         let pre = all_requires
             .iter()
             .fold("true".to_string(), |acc, r| and(&acc, r));
-        for t in ensures {
+        for t in trusted {
             self.facts.push(format!("(=> {pre} {t})"));
         }
-        if !self.in_contract {
+        if self.defined.is_some() {
+            if pre != "true" {
+                self.past(&pc, &pre);
+            }
+        } else if !self.in_contract {
             for (site, text, goal) in requires {
                 let what = requires_goal(&name, &text);
                 match goal {
@@ -3577,12 +3675,16 @@ impl<'p> Cx<'p> {
                         span,
                         path: pc.clone(),
                         goal,
-                        assumed: self.assumptions.len(),
+                        assumed: before,
                     }),
                     // The clause reads what the verifier cannot follow.
                     None => return Err(format!("the arguments of '{name}'")),
                 }
             }
+        }
+        // After the goals above: the callee checks its `requires` first.
+        for t in ensures {
+            self.known_of(&and(&pc, &pre), &t);
         }
         // `filled(n, x)`: every element is `x`.
         if callee.prelude
@@ -3674,7 +3776,7 @@ impl<'p> Cx<'p> {
             }
             let saved = std::mem::replace(&mut self.env, captured.clone());
             let saved_f = std::mem::replace(&mut self.f, closure);
-            let b = self.quiet(bound, "true");
+            let b = self.quiet(bound, pc);
             self.f = saved_f;
             self.env = saved;
             let b = b?;
@@ -3701,7 +3803,7 @@ impl<'p> Cx<'p> {
     /// package's functions are seen only through their contracts, which are
     /// what it promises. `None` when the call is not read through: then the
     /// callee is an unknown function and its contract.
-    fn inline(&mut self, g: usize, terms: &[Option<String>]) -> Option<String> {
+    fn inline(&mut self, g: usize, terms: &[Option<String>], pc: &str) -> Option<String> {
         use TExprKind as K;
         let callee = &self.prog.funcs[g];
         let package = |name: &str| name.rsplit_once(':').map_or("", |(p, _)| p).to_string();
@@ -3749,6 +3851,7 @@ impl<'p> Cx<'p> {
         let saved_overflow = std::mem::replace(&mut self.overflow, false);
         let goals = self.goals.len();
         let assumed = self.assumptions.len();
+        let needed = self.defined.as_ref().map_or(0, Vec::len);
         self.f = callee;
         self.inlining.push(g);
         for (i, t) in terms.iter().enumerate() {
@@ -3760,11 +3863,19 @@ impl<'p> Cx<'p> {
         self.env = saved_env;
         self.in_contract = saved_contract;
         self.overflow = saved_overflow;
-        // The callee's own goals are its own; what it assumes past them
-        // holds only inside it.
+        // The callee's own goals are its own, and so is what it assumes past
+        // them. What is known of the values it made holds here too, where
+        // the call was made.
         self.goals.truncate(goals);
-        self.assumptions.truncate(assumed);
+        if let Some(defined) = &mut self.defined {
+            defined.truncate(needed);
+        }
+        let made = self.assumptions.split_off(assumed);
+        let given = self.given.split_off(&assumed);
         let body = body.ok()?;
+        for i in given {
+            self.known_of(pc, &made[i - assumed]);
+        }
         // The first `return` taken, else the body's value.
         let mut result = body.term;
         for (cond, value) in body.returns.into_iter().rev() {

@@ -1,7 +1,7 @@
 # The checks of std/ip that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "59b439561b764792"
+hash = "5e1401fc3f6f6b7f"
 prelude = [
   "Array.eq",
   "Bool.hash",
@@ -46,4 +46,21 @@ proved = [
   { fn = "std/ip:hex_digit", kind = "overflow", nth = 0, check = "-" },
   { fn = "std/ip:hex_digit", kind = "overflow", nth = 1, check = "-" },
   { fn = "std/ip:hex_digit", kind = "overflow", nth = 2, check = "-" },
+  { fn = "std/ip:masked", kind = "overflow", nth = 1, check = "-" },
+  { fn = "std/ip:masked", kind = "shift", nth = 1, check = "shift_left" },
+  { fn = "std/ip:v4_bits", kind = "overflow", nth = 1, check = "+" },
+  { fn = "std/ip:v4_bits", kind = "overflow", nth = 4, check = "+" },
+  { fn = "std/ip:v4_bits", kind = "overflow", nth = 5, check = "+" },
+  { fn = "std/ip:v4_bits", kind = "overflow", nth = 0, check = "-" },
+  { fn = "std/ip:v6", kind = "overflow", nth = 0, check = "+" },
+  { fn = "std/ip:v6", kind = "overflow", nth = 1, check = "+" },
+  { fn = "std/ip:v6", kind = "overflow", nth = 2, check = "+" },
+  { fn = "std/ip:v6", kind = "overflow", nth = 4, check = "+" },
+  { fn = "std/ip:v6", kind = "overflow", nth = 5, check = "+" },
+  { fn = "std/ip:v6", kind = "overflow", nth = 6, check = "+" },
+  { fn = "std/ip:v6", kind = "overflow", nth = 7, check = "+" },
+  { fn = "std/ip:v6", kind = "overflow", nth = 9, check = "+" },
+  { fn = "std/ip:v6", kind = "overflow", nth = 11, check = "+" },
+  { fn = "std/ip:v6", kind = "overflow", nth = 12, check = "+" },
+  { fn = "std/ip:v6", kind = "overflow", nth = 0, check = "-" },
 ]

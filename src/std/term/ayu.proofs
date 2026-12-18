@@ -1,7 +1,7 @@
 # The checks of std/term that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "a1c3fd1776709788"
+hash = "4575f9c170318fb8"
 prelude = [
   "Array.eq",
   "Char.to_string",
@@ -35,6 +35,9 @@ proved = [
   { fn = "std/term.changes", kind = "requires", nth = 2, check = "'at' 0 <= index < len()" },
   { fn = "std/term.screen", kind = "overflow", nth = 0, check = "*" },
   { fn = "std/term:Keys.read", kind = "invariant", nth = 0, check = "0 <= i" },
+  { fn = "std/term:Rect.inset", kind = "overflow", nth = 1, check = "*" },
+  { fn = "std/term:Rect.split_cols", kind = "overflow", nth = 0, check = "+" },
+  { fn = "std/term:Rect.split_rows", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/term:Screen.cell", kind = "overflow", nth = 0, check = "*" },
   { fn = "std/term:Screen.cell", kind = "overflow", nth = 1, check = "*" },
   { fn = "std/term:Screen.cell", kind = "overflow", nth = 0, check = "+" },
@@ -117,6 +120,11 @@ proved = [
   { fn = "std/term:same", kind = "requires", nth = 2, check = "'at' 0 <= index < len()" },
   { fn = "std/term:same", kind = "requires", nth = 3, check = "'at' 0 <= index < len()" },
   { fn = "std/term:same", kind = "requires", nth = 0, check = "0 <= at && at < now.cells.len()" },
+  { fn = "std/term:shares", kind = "overflow", nth = 0, check = "+" },
+  { fn = "std/term:shares", kind = "overflow", nth = 2, check = "+" },
+  { fn = "std/term:shares", kind = "overflow", nth = 3, check = "-" },
+  { fn = "std/term:shares", kind = "overflow", nth = 4, check = "-" },
+  { fn = "std/term:shares", kind = "overflow", nth = 0, check = "/" },
   { fn = "std/term:shown", kind = "ensures", nth = 0, check = "0 <= result && result <= most - within(at, most)" },
   { fn = "std/term:shown", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/term:shown", kind = "overflow", nth = 0, check = "-" },

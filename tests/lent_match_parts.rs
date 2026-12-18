@@ -96,6 +96,76 @@ fn expect(n: i64) -> i64 {
     looked + n + replaced + kept
 }
 
+/// An arm that reads what was matched on for the last time gives it away
+/// while the part it bound is still in use. Were the part lent, it would be
+/// read after it was freed, or as the callee changed it.
+#[test]
+fn a_part_outlives_the_last_read_of_what_it_is_a_part_of() {
+    let out: Vec<String> = printed(
+        r#"
+struct Both {
+  xs: Array[String]
+  n: Int
+}
+
+fn texts(n: Int) -> Array[String] {
+  var out: Array[String] = []
+  for i in 0..n {
+    out = out.push("item ${i}")
+  }
+  out
+}
+
+// These own what they are given, and change it in place.
+fn eat(h: Option[Array[String]]) -> Int = match h {
+  Some(a) => eat_all(a)
+  None => 0
+}
+
+fn eat_all(a: Array[String]) -> Int {
+  var b = a
+  b = b.push("more")
+  b = b.set(0, "changed")
+  b.len()
+}
+
+fn whole(k: Int) -> String {
+  var held: Option[Array[String]] = None
+  if k >= 0 { held = Some(texts(4)) }
+  match held {
+    Some(xs) => {
+      let n = eat(held)
+      let junk = texts(6)
+      "${n} ${xs.len()} ${xs.at(0)} ${junk.len()}"
+    }
+    None => "none"
+  }
+}
+
+fn field(k: Int) -> String {
+  var held = Both { xs: [], n: 0 }
+  if k >= 0 { held = Both { xs: texts(4), n: k } }
+  match held {
+    Both { xs, n } => {
+      let m = eat_all(held.xs)
+      let junk = texts(6)
+      "${m} ${xs.len()} ${xs.at(0)} ${junk.len()} ${n}"
+    }
+  }
+}
+
+pub fn main() with Stdio {
+  print(whole(1))
+  print(field(1))
+}
+"#,
+    )
+    .iter()
+    .map(|v| v.to_string())
+    .collect();
+    assert_eq!(out, ["5 4 item 0 6", "5 4 item 0 6 1"]);
+}
+
 #[test]
 fn lent_and_counted_parts_give_the_same_and_leak_nothing() {
     let plain = wasm_no_trace(SRC);

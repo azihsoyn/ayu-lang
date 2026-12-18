@@ -2973,6 +2973,15 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
     one bit is set) may time out. Paths that fail (division by zero, overflow, a shift
     out of range) or fail an `assert` stop there, and later goals assume they did not:
     `ensures result > x` is proved of `x + 1`, and the goal left is that `+` might trap.
+  - What a check says is known only past it, on the paths that come to it, and never at a
+    check before it. This goes for a callee's `ensures` (a function that says `ensures i
+    >= 0` of its parameter may fail for a negative `i`, so the call says `i >= 0` only
+    once it has returned), for a struct's `where` (known of a value once it is built), and
+    for the 64-bit range of what an array holds. The goal of a `requires` is also that the
+    clause can be evaluated: `requires b.at(i) > 0` asks every caller for an `i` in range.
+    A call in a clause says nothing by its `ensures`, as the clause may never be run, and
+    that its body may fail is not part of the goal. Only the prelude's trusted `ensures`
+    hold wherever the call is written.
   - A loop is checked once for any pass: the locals it sets may hold any values that
     satisfy its invariants and its condition. Past the loop, the invariants hold and the
     condition does not.
@@ -2985,6 +2994,8 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
     `var i = 0; while i < n { i = i + 1 }` is known to end with `i == n`, and an index
     that starts at 0 and goes up stays in range. Each answer is checked as an invariant
     would be, so what is found is true; a goal proved by the first pass stays proved.
+    The first pass over such a function gives each query one second, not five: without
+    the invariants there may be no proof to find, and the time is the second pass's.
     Other invariants (a sum, a property of an array's contents) are still written.
   - **Ranges of elements.** An array of `Int`s (not `Bytes`, whose elements are bytes
     already) has a range: two numbers that every element lies between, its least and its

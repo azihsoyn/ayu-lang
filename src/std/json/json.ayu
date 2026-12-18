@@ -783,7 +783,9 @@ fn element_word(b: Bytes, i: Int) -> Int {
 
 // The items of an array, after its `[`.
 fn array(b: Bytes, start: Int, depth: Int) -> Result[Parsed, Error] {
-  var i = skip_run(b, start)
+  // (One byte is looked at before `skip_run` is called: between the items of
+  // an array, most often numbers, there is seldom a space.)
+  var i = if byte(b, start) > 32 { start } else { skip_run(b, start) }
   if byte(b, i) == 93 {
     return Ok(Parsed { value: Array([]), next: i + 1 })
   }
@@ -793,7 +795,7 @@ fn array(b: Bytes, start: Int, depth: Int) -> Result[Parsed, Error] {
     // returning its two fields.)
     let Parsed { value: v, next: at } = element(b, i, depth)?
     items = items.push(v)
-    i = skip_run(b, at)
+    i = if byte(b, at) > 32 { at } else { skip_run(b, at) }
     let c = byte(b, i)
     if c == 93 {
       return Ok(Parsed { value: Array(items), next: i + 1 })
@@ -801,7 +803,10 @@ fn array(b: Bytes, start: Int, depth: Int) -> Result[Parsed, Error] {
     if c != 44 {
       return syntax(b, i, "expected ',' or ']'")
     }
-    i = skip_run(b, i + 1)
+    i = i + 1
+    if byte(b, i) <= 32 {
+      i = skip_run(b, i)
+    }
   }
   syntax(b, i, "expected ']'")
 }
@@ -848,11 +853,18 @@ fn object(b: Bytes, start: Int, depth: Int) -> Result[Parsed, Error] {
     if twice {
       return syntax(b, i, "the field \"${name}\" is in this object twice")
     }
-    i = skip_run(b, name_end)
+    i = if byte(b, name_end) == 58 { name_end } else { skip_run(b, name_end) }
     if byte(b, i) != 58 {
       return syntax(b, i, "expected ':' after the field name")
     }
-    let Parsed { value: v, next: at } = element(b, skip_run(b, i + 1), depth)?
+    // After the `:` there is most often one space, or none. (`skip_run` is
+    // called where there is more. After a `,` it always is: an object
+    // written over lines has an indent there.)
+    i = if byte(b, i + 1) == 32 { i + 2 } else { i + 1 }
+    if byte(b, i) <= 32 {
+      i = skip_run(b, i)
+    }
+    let Parsed { value: v, next: at } = element(b, i, depth)?
     fields = fields.push((name, v))
     if fields.len() > 8 {
       match seen {
@@ -875,7 +887,7 @@ fn object(b: Bytes, start: Int, depth: Int) -> Result[Parsed, Error] {
         }
       }
     }
-    i = skip_run(b, at)
+    i = if byte(b, at) == 44 { at } else { skip_run(b, at) }
     let c = byte(b, i)
     if c == 125 {
       return Ok(Parsed { value: Object(fields), next: i + 1 })

@@ -68,6 +68,9 @@ fn needs_mouse(event: &str, tag: &str, at: crate::error::Span) -> CompileError {
 /// attribute, or a call that makes one), if it has one.
 fn element(tag: &str, attrs: &[crate::ast::Expr], at: crate::error::Span) -> Option<CompileError> {
     let mut has_alt = false;
+    // A `srcdoc` worked out, and whether the frame may not act as the page.
+    let mut srcdoc = None;
+    let mut sandboxed = false;
     for a in attrs {
         // `Some(html.Prop(name, ...))` or `Some(html.On(event, ...))`, at the
         // attribute's name; `html.attr_of(name, v)` for a value in `${...}`;
@@ -96,8 +99,27 @@ fn element(tag: &str, attrs: &[crate::ast::Expr], at: crate::error::Span) -> Opt
             ("std/html.Prop" | "std/html.attr_of", Some(ExprKind::Str(name))) if name == "alt" => {
                 has_alt = true;
             }
+            ("std/html.Prop" | "std/html.attr_of", Some(ExprKind::Str(name)))
+                if name == "srcdoc"
+                    && !matches!(inner_args.get(1).map(|v| &v.kind), Some(ExprKind::Str(_))) =>
+            {
+                srcdoc = Some(a.span);
+            }
+            ("std/html.Prop", Some(ExprKind::Str(name))) if name == "sandbox" => {
+                sandboxed = matches!(inner_args.get(1).map(|v| &v.kind), Some(ExprKind::Str(v))
+                    if !v.split_ascii_whitespace().any(|w| w.eq_ignore_ascii_case("allow-same-origin")));
+            }
             _ => {}
         }
+    }
+    if let Some(at) = srcdoc
+        && !sandboxed
+    {
+        return Some(CompileError::new(
+            at,
+            "srcdoc is a page, whose scripts run as this page's own: write sandbox=\"\" (or sandbox=\"allow-scripts\") on the <iframe>, without allow-same-origin"
+                .to_string(),
+        ));
     }
     (tag == "img" && !has_alt).then(|| {
         CompileError::new(

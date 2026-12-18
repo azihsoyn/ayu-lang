@@ -4516,9 +4516,14 @@ fn as_markup(e: &Expr) -> Option<Expr> {
         let ctor = |c: &str, xs: Vec<Expr>| some(at(ExprKind::Ctor(format!("std/html.{c}"), xs)));
         out_attrs.push(match (f.strip_prefix("std/html.")?, xs.as_slice()) {
             ("attr", [name, v]) => match &name.kind {
-                // An address, which `html.attr` checks and may refuse.
+                // An attribute `html.attr` checks and may refuse.
                 ExprKind::Str(name)
-                    if crate::parser::URL_ATTRS.contains(&name.to_lowercase().as_str()) =>
+                    if {
+                        let n = name.to_lowercase();
+                        crate::parser::URL_ATTRS.contains(&n.as_str())
+                            || n == "srcdoc"
+                            || n.starts_with("on")
+                    } =>
                 {
                     some(a.clone())
                 }

@@ -324,6 +324,8 @@ fn view(m: Model) -> html.Html[Msg] = html.div([], [
   html.el("a", [html.attr("href", if m.on { "javascript:x" } else { "/${m.n}" })], [html.text("one")]),
   html.el("a", [html.attr("HREF", if m.on { "javascript:${m.n}" } else { "/a" })], [html.text("two")]),
   html.el("a", [html.attr("href", "javascript:x")], [html.text("three")]),
+  html.el("b", [html.attr("onclick", "x")], [html.text("four")]),
+  html.el("b", [html.attr("OnClick", "${m.n}")], [html.text("five")]),
 ])
 
 pub fn main() -> html.App[Model, Msg] with Dom = html.app(Model { on: false, n: 0 }, update, view)

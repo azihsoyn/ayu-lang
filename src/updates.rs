@@ -645,10 +645,17 @@ impl Gen {
                             })
                         }
                         ExprKind::Ctor(c, _) if c == "std/html.Prop" => None,
+                        ExprKind::Call(c, _) if c == "std/html.attr" => None,
                         _ => return Err("an attribute of an unknown shape".into()),
                     }
                 }
-                ExprKind::Call(c, _) if c == "std/html.attr_of" || c == "std/html.value_of" => None,
+                ExprKind::Call(c, _)
+                    if ["attr_of", "address_of", "value_of"]
+                        .iter()
+                        .any(|f| c.strip_prefix("std/html.") == Some(f)) =>
+                {
+                    None
+                }
                 _ => return Err("an attribute of an unknown shape".into()),
             };
             if let Some(ev) = event {
@@ -4495,6 +4502,12 @@ fn as_markup(e: &Expr) -> Option<Expr> {
         let ctor = |c: &str, xs: Vec<Expr>| some(at(ExprKind::Ctor(format!("std/html.{c}"), xs)));
         out_attrs.push(match (f.strip_prefix("std/html.")?, xs.as_slice()) {
             ("attr", [name, v]) => match &name.kind {
+                // An address, which `html.attr` checks and may refuse.
+                ExprKind::Str(name)
+                    if crate::parser::URL_ATTRS.contains(&name.to_lowercase().as_str()) =>
+                {
+                    some(a.clone())
+                }
                 ExprKind::Str(name) => prop(name, v),
                 _ => return None,
             },

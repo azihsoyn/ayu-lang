@@ -3292,6 +3292,9 @@ fn untyped_lambda(e: Expr) -> Bool = match e.kind {
   _ => false,
 }
 
+// The attributes that hold an address, which `std/html`'s `address_of` checks.
+fn is_address(name: String) -> Bool = ["href", "xlink:href", "src", "data", "action", "formaction"].contains(name)
+
 // An attribute, after its name (at `s`): an `Option[Attr[M]]`.
 fn markup_attr(c: Cx, i: Int, name: String, s: Span) -> Result[(Expr, Int), ParseError] {
   let some = fn(e: Expr) -> Expr { ex(ECtor("Some", [e].to_list()), s) }
@@ -3323,6 +3326,8 @@ fn markup_attr(c: Cx, i: Int, name: String, s: Span) -> Result[(Expr, Int), Pars
       some(ex(ECtor("std/html.On", [ex(EStr(ev), s), value].to_list()), value.span))
     } else if name == "value" {
       ex(ECall("std/html.value_of", [value].to_list()), value.span)
+    } else if is_address(name) {
+      ex(ECall("std/html.address_of", [ex(EStr(name), s), value].to_list()), value.span)
     } else {
       // At the value: a type error is about it.
       ex(ECall("std/html.attr_of", [ex(EStr(name), s), value].to_list()), value.span)
@@ -3333,6 +3338,15 @@ fn markup_attr(c: Cx, i: Int, name: String, s: Span) -> Result[(Expr, Int), Pars
     return fail(s, "${name} takes a message: ${name}=\${...}")
   }
   let (text, j) = primary(c, i + 1, false)?
+  let written = match text.kind {
+    EStr(_) => true,
+    _ => false,
+  }
+  // `href="${x}/y"`: what is put in may hold the scheme, so it is checked as
+  // `href=${x}` is. One written out is the program's own.
+  if !written && is_address(name) {
+    return Ok((ex(ECall("std/html.address_of", [ex(EStr(name), s), text].to_list()), text.span), j))
+  }
   Ok((some(ex(ECtor("std/html.Prop", [ex(EStr(name), s), text].to_list()), s)), j))
 }
 

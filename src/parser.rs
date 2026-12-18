@@ -8,6 +8,11 @@ use std::collections::HashMap;
 type PResult<T> = Result<T, CompileError>;
 type Bounds = Vec<Vec<TraitRef>>;
 
+/// The attributes of markup that hold an address, which `std/html`'s
+/// `address_of` checks when it is worked out (SPEC §10.4, "Addresses in
+/// markup"); `attr` in std/html names the same ones.
+pub const URL_ATTRS: [&str; 6] = ["href", "xlink:href", "src", "data", "action", "formaction"];
+
 /// The body of a trait method that has none: a hole no program can write.
 pub const TRAIT_NO_BODY: &str = " required";
 /// The body of `extern "module" fn ...`: a hole no program can write, named
@@ -3738,6 +3743,13 @@ impl Parser<'_> {
                     format!("{html}.On"),
                     vec![mk(ExprKind::Str(ev)), value],
                 ))),
+                None if URL_ATTRS.contains(&name.as_str()) => Expr {
+                    span: value.span,
+                    kind: ExprKind::Call(
+                        format!("{html}.address_of"),
+                        vec![mk(ExprKind::Str(name)), value],
+                    ),
+                },
                 // At the value: a type error is about it.
                 None if name == "value" => Expr {
                     span: value.span,
@@ -3759,6 +3771,17 @@ impl Parser<'_> {
             ));
         }
         let text = self.primary()?;
+        // `href="${x}/y"`: what is put in may hold the scheme, so it is
+        // checked as `href=${x}` is. One written out is the program's own.
+        if URL_ATTRS.contains(&name.as_str()) && !matches!(text.kind, ExprKind::Str(_)) {
+            return Ok(Expr {
+                span: text.span,
+                kind: ExprKind::Call(
+                    format!("{html}.address_of"),
+                    vec![mk(ExprKind::Str(name)), text],
+                ),
+            });
+        }
         Ok(some(mk(ExprKind::Ctor(
             format!("{html}.Prop"),
             vec![mk(ExprKind::Str(name)), text],

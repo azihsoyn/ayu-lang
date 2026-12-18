@@ -5006,6 +5006,15 @@ pub fn main() with Stdio {
   the URL of its GET, which is the `value` of an element with a `name` and the text of a
   `<textarea>` or an `<option>`. `html.render` gives a `String`, which is not known to be
   personal, and other scripts on the page can read what it shows.
+- **Addresses in markup.** An address worked out (`href`, `src`, `action`, `formaction`,
+  `data`, `xlink:href`, as `${x}` or `"${x}/y"`) is often somebody's input, and a browser
+  runs a `javascript:` one as the page's own code. So it is written only when it is a path
+  or its scheme is `http`, `https`, `mailto` or `tel`, and for `src` also `data:image/` or
+  `blob:`; otherwise the attribute is absent, and a link goes nowhere. `html.attr` and
+  `html.link` leave it out too, and say so on the element (`data-ayu-refused="href:"`). An
+  address written out in the program (`href="slack://open"`) is the program's own and
+  stays as it is. React 19 refuses `javascript:` alone; the list of what may pass is that of
+  Go's `html/template`, with `tel`. A path whose first part has a `:` is written `./a:b`.
 - **`data-pii` marks personal data for what records the page.** The compiler puts this
   attribute on each element that holds a `${...}` of a `PII[String]` itself (as text, also
   in an `$if`, `$for` or `$match`; as its `value`; or typed into it), in each way a page is

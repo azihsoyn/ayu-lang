@@ -170,13 +170,30 @@ pub opaque struct Screen derives Eq {
   rows: Int
   cells: Array[String]
   styles: Array[Style]
+} where 0 <= cols && cols <= 65535
+  && 0 <= rows && rows <= 65535
+  && cells.len() == cols * rows
+  && styles.len() == cols * rows
+
+/// A screen of `cols` by `rows` empty cells: each at least 0, and at most
+/// 65535, as a terminal's are.
+pub fn screen(cols: Int, rows: Int) -> Screen {
+  let w = within(cols, 65535)
+  let h = within(rows, 65535)
+  let n = w * h
+  Screen { cols: w, rows: h, cells: Array.filled(n, " "), styles: Array.filled(n, plain()) }
 }
 
-/// A screen of `cols` by `rows` empty cells.
-pub fn screen(cols: Int, rows: Int) -> Screen {
-  let n = max(0, cols) * max(0, rows)
-  Screen { cols: max(0, cols), rows: max(0, rows), cells: Array.filled(n, " "), styles: Array.filled(n, plain()) }
-}
+// `n`, or the nearest of 0 and `most` if it is not between them.
+fn within(n: Int, most: Int where 0 <= most) -> Int
+  ensures 0 <= result && result <= most
+  = if n < 0 { 0 } else if n > most { most } else { n }
+
+// How many of the `len` places from `at` are among the first `most`. (Not
+// `at + len`, which may be past the largest Int.)
+fn shown(at: Int, len: Int, most: Int where 0 <= most) -> Int
+  ensures 0 <= result && result <= most - within(at, most)
+  = if at >= most || len <= 0 { 0 } else if at < 0 { within(at + len, most) } else { min(len, most - at) }
 
 impl Screen {
   /// How many columns it has.
@@ -235,11 +252,21 @@ impl Screen {
     let r = self.clip(r)
     var cells = self.cells
     var styles = self.styles
-    for y in r.y..r.y + r.h {
-      for x in r.x..r.x + r.w {
+    var y = r.y
+    while y < r.y + r.h
+      invariant r.y <= y
+      invariant cells.len() == self.cells.len() && styles.len() == self.styles.len()
+    {
+      var x = r.x
+      while x < r.x + r.w
+        invariant r.x <= x
+        invariant cells.len() == self.cells.len() && styles.len() == self.styles.len()
+      {
         cells = cells.set(y * self.cols + x, c)
         styles = styles.set(y * self.cols + x, style)
+        x = x + 1
       }
+      y = y + 1
     }
     Screen { cols: self.cols, rows: self.rows, cells: cells, styles: styles }
   }
@@ -266,13 +293,10 @@ impl Screen {
     }
 
   // The part of `r` on the screen.
-  fn clip(self, r: Rect) -> Rect {
-    let x = max(0, r.x)
-    let y = max(0, r.y)
-    let right = min(self.cols, r.x + r.w)
-    let bottom = min(self.rows, r.y + r.h)
-    Rect { x: min(x, self.cols), y: min(y, self.rows), w: max(0, right - x), h: max(0, bottom - y) }
-  }
+  fn clip(self, r: Rect) -> Rect
+    ensures 0 <= result.x && 0 <= result.w && result.x + result.w <= self.cols
+    ensures 0 <= result.y && 0 <= result.h && result.y + result.h <= self.rows
+    = Rect { x: within(r.x, self.cols), y: within(r.y, self.rows), w: shown(r.x, r.w, self.cols), h: shown(r.y, r.h, self.rows) }
 }
 
 /// How many cells the character with code point `code` takes: 2 for the
@@ -360,10 +384,12 @@ pub fn changes(before: Option[Screen], now: Screen, depth: Depth) -> String {
 }
 
 // Whether the cell at `at` is as it was.
-fn same(before: Option[Screen], now: Screen, at: Int) -> Bool = match before {
-  Some(b) => b.cells.at(at) == now.cells.at(at) && b.styles.at(at) == now.styles.at(at)
-  None => false
-}
+fn same(before: Option[Screen], now: Screen, at: Int) -> Bool
+  requires 0 <= at && at < now.cells.len()
+  = match before {
+    Some(b) => at < b.cells.len() && b.cells.at(at) == now.cells.at(at) && b.styles.at(at) == now.styles.at(at)
+    None => false
+  }
 
 // The escape that sets `s`, from no style.
 fn sgr(s: Style, depth: Depth) -> String {
@@ -378,24 +404,25 @@ fn sgr(s: Style, depth: Depth) -> String {
 }
 
 // `codes` with those of `c`, for the text (`base` 30) or behind it (40).
-fn color(codes: Array[String], c: Color, base: Int, depth: Depth) -> Array[String] = match c {
-  Default => codes
-  Basic(n) => if n < 8 { codes.push("${base + n}") } else { codes.push("${base + 60 + n % 8}") }
-  Indexed(n) => match depth {
-    Basic16 => codes.push("${base + n % 8}")
-    _ => codes.push("${base + 8};5;${n}")
+fn color(codes: Array[String], c: Color, base: Int where 30 <= base && base <= 40, depth: Depth) -> Array[String]
+  = match c {
+    Default => codes
+    Basic(n) => if n < 8 { codes.push("${base + n}") } else { codes.push("${base + 60 + n % 8}") }
+    Indexed(n) => match depth {
+      Basic16 => codes.push("${base + n % 8}")
+      _ => codes.push("${base + 8};5;${n}")
+    }
+    Rgb(r, g, b) => match depth {
+      TrueColor => codes.push("${base + 8};2;${r};${g};${b}")
+      Palette => codes.push("${base + 8};5;${cube(r, g, b)}")
+      Basic16 => codes.push("${base + cube(r, g, b) % 8}")
+    }
   }
-  Rgb(r, g, b) => match depth {
-    TrueColor => codes.push("${base + 8};2;${r};${g};${b}")
-    Palette => codes.push("${base + 8};5;${cube(r, g, b)}")
-    Basic16 => codes.push("${base + cube(r, g, b) % 8}")
-  }
-}
 
 // The nearest of the 6 by 6 by 6 colors of the 256.
 fn cube(r: Int, g: Int, b: Int) -> Int = 16 + 36 * level(r) + 6 * level(g) + level(b)
 
-fn level(v: Int) -> Int = if v < 48 { 0 } else if v < 115 { 1 } else { (v - 35) / 40 }
+fn level(v: Int) -> Int = if v < 48 { 0 } else if v < 115 { 1 } else if v >= 235 { 5 } else { (v - 35) / 40 }
 
 /// A key, or a paste.
 pub enum Key derives Eq {
@@ -469,7 +496,9 @@ impl Keys {
     var out: Array[Key] = Array.new()
     var i = 0
     let n = s.len()
-    while i < n {
+    while i < n
+      invariant 0 <= i
+    {
       match one(s, i) {
         Some((key, next)) => {
           match key {
@@ -504,7 +533,13 @@ const paste_end: String = "\u{1b}[201~"
 
 // The key at byte `i` of `s` and where the next begins; `Some((None, next))`
 // for bytes that are no key, and None when `s` ends inside one.
-fn one(s: String, i: Int) -> Option[(Option[Key], Int)] {
+fn one(s: String, i: Int) -> Option[(Option[Key], Int)]
+  requires 0 <= i && i < s.len()
+  ensures match result {
+    Some((_, next)) => i < next
+    None => true
+  }
+{
   let n = s.len()
   let b = s.byte_at(i)
   if b != 27 {
@@ -522,7 +557,11 @@ fn one(s: String, i: Int) -> Option[(Option[Key], Int)] {
   if c == 91 {
     // CSI: parameters and intermediates, up to a final byte, @ to ~.
     var j = i + 2
-    while j < n && (s.byte_at(j) < 64 || s.byte_at(j) > 126) { j = j + 1 }
+    while j < n && (s.byte_at(j) < 64 || s.byte_at(j) > 126)
+      invariant i + 2 <= j
+    {
+      j = j + 1
+    }
     if j >= n { return None }
     return Some((csi(s.substring(i + 2, j), s.byte_at(j)), j + 1))
   }
@@ -556,7 +595,10 @@ fn one(s: String, i: Int) -> Option[(Option[Key], Int)] {
 
 // The key of a byte that does not begin an escape, and of a whole UTF-8
 // character.
-fn plain_key(s: String, i: Int) -> (Option[Key], Int) {
+fn plain_key(s: String, i: Int) -> (Option[Key], Int)
+  requires 0 <= i && i < s.len()
+  ensures i < result.1
+{
   let b = s.byte_at(i)
   if b == 13 || b == 10 { return (Some(Enter), i + 1) }
   if b == 9 { return (Some(Tab), i + 1) }
@@ -621,7 +663,7 @@ fn modifiers(params: String) -> Int {
   let parts = params.split(";")
   if parts.len() < 2 { return 0 }
   match parts.at(1).split(":").at(0).to_int() {
-    Some(m) => max(0, m - 1)
+    Some(m) => if m > 1 { m - 1 } else { 0 }
     None => 0
   }
 }

@@ -604,7 +604,7 @@ fn json_in_order(d: StructDecl, keys: List[String]) -> String {
 fn struct_json(d: StructDecl, keys: List[String], strict: Bool, omitted: List[String], t: String) -> String {
   let written = d.fields.zip(keys).map(fn(p: (Field, String)) -> String {
     let (f, k) = p
-    "(\"${k}\", json.value(self.${f.name}))"
+    "(\"${k}\", json.held_value(self.${f.name}))"
   })
   let read = d.fields.zip(keys).map(fn(p: (Field, String)) -> String {
     let (f, k) = p
@@ -626,7 +626,7 @@ fn struct_json(d: StructDecl, keys: List[String], strict: Bool, omitted: List[St
   let put = d.fields.zip(keys).map(fn(p: (Field, String)) -> String {
     let (f, k) = p
     if omitted.any(fn(o: String) -> Bool { o == "\"${k}\"" }) {
-      "    o = json.put_unless_null(o, \"${k}\", json.value(self.${f.name}), depth)\n"
+      "    o = json.put_unless_null(o, \"${k}\", json.held_value(self.${f.name}), depth)\n"
     } else if !k.contains("\\") {
       // A key that needs no escape, written with its quotes and colon as
       // one text.
@@ -711,7 +711,7 @@ fn enum_json(d: EnumDecl, names: List[String], t: String, strict: Bool) -> Strin
         let pairs = v.fields.zip(vars).map(fn(p: ((Option[String], TypeExpr), String)) -> String {
           let (f, a) = p
           let (label, _) = f
-          "(\"${label.unwrap_or("")}\", json.value(${a}))"
+          "(\"${label.unwrap_or("")}\", json.held_value(${a}))"
         })
         values = v.fields.map(fn(f: (Option[String], TypeExpr)) -> String {
           let (label, ty) = f
@@ -734,9 +734,9 @@ fn enum_json(d: EnumDecl, names: List[String], t: String, strict: Bool) -> Strin
           let (_, ty) = f
           "${read_field("v", "value", ty)}?"
         })
-        held = "json.value(a0)"
+        held = "json.held_value(a0)"
       } else {
-        let items = vars.map(fn(a: String) -> String { "json.value(${a})" })
+        let items = vars.map(fn(a: String) -> String { "json.held_value(${a})" })
         values = numbered("", n).map(fn(i: String) -> String { "json.inside(\"value\", value.nth(${i}))?" })
         held = "json.Array([${items.join(", ")}])"
         before = "let all: json.Value = v.field(\"value\")?\n      let value: json.Value = json.inside(\"value\", all.tuple(${n}))?"

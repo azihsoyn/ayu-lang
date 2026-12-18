@@ -133,8 +133,9 @@ pub fn read[T: json.FromJson](source: String) -> Result[T, json.Error] {
 /// `x` as YAML: what `read` reads back as `x`, whatever reads it. A struct
 /// is a mapping with its fields in their order, a list is a sequence under
 /// its key, and a text that a reader could take for something else (`no`,
-/// `1.10`, `2026-12-06`, `a: b`, ``) is in quotes.
-pub fn write[T: json.ToJson](x: T) -> String = written(x.to_json(), 0, "", Nil).reverse().join("")
+/// `1.10`, `2026-12-06`, `a: b`, ``) is in quotes. A type that
+/// holds a `PII` is a type error without `json.exposed`.
+pub fn write[T: json.ToJson + PIIFree](x: T) -> String = written(x.to_json(), 0, "", Nil).reverse().join("")
 
 // The pieces of `v` after `out` (the last first), in a block indented by
 // `indent`. Its first line starts with `lead`, when that is not "": the

@@ -1345,7 +1345,7 @@ pub fn html(status: Int, body: String) -> Response =
 
 /// A response whose body is `x` as JSON.
 pub fn json[T: json.ToJson](status: Int, x: T) -> Response =
-  Response { status: status, headers: [("Content-Type", "application/json")], body: json.write_bytes(x), as_is: false, sent: false }
+  Response { status: status, headers: [("Content-Type", "application/json")], body: x.write_json(Bytes.new(), -1), as_is: false, sent: false }
 
 /// A response whose body is those bytes, of that type: `http.bytes(200,
 /// "image/png", picture)`.
@@ -1460,7 +1460,7 @@ impl Request {
 
   /// The request with `x` as its body, as JSON and said to be: what a test
   /// sends an endpoint that takes a `Body`.
-  pub fn with_json[T: json.ToJson](self, x: T) -> Request = self.with_bytes(json.write_bytes(x)).with_header("Content-Type", "application/json")
+  pub fn with_json[T: json.ToJson](self, x: T) -> Request = self.with_bytes(json.write_bytes(json.exposed(x))).with_header("Content-Type", "application/json")
 
   /// The request with JSON that is written out as its body: what a test
   /// sends to see a body that does not fit refused.
@@ -2104,7 +2104,7 @@ impl[T: json.ToJson + PIIFree] Asked for Query[T] {
 impl[T: json.ToJson] Asked for Body[T] {
   fn ask(self, call: Call) -> Call {
     let Body(x) = self
-    Call { method: call.method, url: call.url, body: Some(json.write(x)) }
+    Call { method: call.method, url: call.url, body: Some(json.write(json.exposed(x))) }
   }
 }
 
@@ -4363,7 +4363,7 @@ impl[Req: Sent, Ev: json.ToJson] Events[Req, Ev] {
 // The bytes of what an event stream's function said: an event is a `data:`
 // line of JSON (which has no line break in it) and an empty line.
 fn event_piece[Ev: json.ToJson, S](said: Pushed[Ev, S]) -> Piece[S] = match said {
-  Push(ev, s) => More("data: ${json.write(ev)}\n\n".to_bytes(), s)
+  Push(ev, s) => More("data: ${json.write(json.exposed(ev))}\n\n".to_bytes(), s)
   Ping(s) => More(":\n\n".to_bytes(), s)
   Close => End
 }

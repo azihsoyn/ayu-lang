@@ -1722,7 +1722,7 @@ print("${password}")                  // error: a Secret is never shown, printed
   `Show` is `***`, so a struct holding one keeps `derives Show` and shows `email: ***`;
   it has `Eq` when `T` has. `PII.new(v)` and `expose()` work as for `Secret`. Card
   numbers and keys stay `Secret`. (An abbreviation that does not read as a word is
-  written in capitals: `PII`, not `Pii`.) `std/json` reads and writes it as `T`. A page
+  written in capitals: `PII`, not `Pii`.) In JSON it is its `T`. A page
   shows it to its reader without `expose()` (§10.4, "Personal data").
 - **`PIIFree` is the types that hold neither**, at any depth: in a field, an enum's value, an
   array, a type argument. The compiler finds it from the declarations, and no program
@@ -1730,8 +1730,7 @@ print("${password}")                  // error: a Secret is never shown, printed
   by it, and so does a generic function that calls one. `html.to_js` (§10.4) does: what a
   page's JavaScript gets may go on to an analytics service. So do the `http.Path` and
   `http.Query` a page sends (§10.6): a URL is kept in logs. It follows types, not values: a
-  `String` from `expose()`, `json.write(x)` or a `json.Value` made of `x` is no longer
-  known to be personal.
+  `String` from `expose()` is no longer known to be personal.
 
   ```ayu error holds a PII at Customer.email
   import "std/html"
@@ -1745,6 +1744,13 @@ print("${password}")                  // error: a Secret is never shown, printed
 
   pub fn main() {}
   ```
+- **JSON as text asks for `json.exposed`.** `json.write`, `write_bytes`, `pretty` and
+  `value`, and `write` of `std/csv`, `std/toml` and `std/yaml` and `auth.sign`, take a
+  `PIIFree` type: `log_info(json.write(customer))` would have the email in the log. Where
+  the real values are meant (a cache, a file), `json.write(json.exposed(customer))` says
+  so, and a review finds it as it finds `expose()`; `html.to_js` takes it too. What is for
+  its owner needs nothing: `http.json`, an endpoint's answer, an `http.Body`, an event, and
+  `std/db`. A `to_json` written by hand is not looked into, nor is a call of it.
 - An error of reading either does not quote what was found (`password: expected a
   String`), since an error is logged.
 - **Recordings hold what the host answered, untyped.** `ayu run --record` (§12.8) records

@@ -282,7 +282,8 @@ Its row `i`, from 0: a rectangle one high, of no height past its last.
 fn term.screen(cols: Int, rows: Int) -> term.Screen
 ```
 
-A screen of `cols` by `rows` empty cells.
+A screen of `cols` by `rows` empty cells: each at least 0, and at most
+65535, as a terminal's are.
 
 ### Screen.cols
 

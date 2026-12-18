@@ -3,7 +3,8 @@
 // the functions they mean.
 //
 // So far: literals but floats, variables, operators on the built-in types,
-// blocks, `if`, `while`, `return`, `match` (`patterns.ayu`), fields, struct
+// blocks, `if`, `while`, `return`, `?` (`errors.ayu`), `match`
+// (`patterns.ayu`), fields, struct
 // literals, constructors, and calls of functions and methods (`methods.ayu`
 // has the compiler's own) without trait bounds and capability variables. A body with anything else
 // stops at it with `Todo`, which says what; `tests/selfhost.rs` compares the
@@ -90,6 +91,9 @@ struct St {
   loops: Int
   // What each `TyVar` is, once something decides it.
   vars: Array[Option[Ty]]
+  // For a variable that holds an error: the local with its provenance, as
+  // in `src/typeck/provenance.rs`.
+  companions: Map[Int, Int]
 }
 
 fn todo[T](what: String) -> Result[T, Stop] = Err(Todo(what))
@@ -109,7 +113,7 @@ fn declare_local(st: St, name: String, ty: Ty, mutable: Bool) -> (St, Int) {
     Cons(s, rest) => Cons(s.insert(name, v), rest),
     Nil => Cons(Map.new().insert(name, v), Nil),
   }
-  (St { scopes: scopes, locals: st.locals.push(ty), loops: st.loops, vars: st.vars }, index)
+  (St { scopes: scopes, locals: st.locals.push(ty), loops: st.loops, vars: st.vars, companions: st.companions }, index)
 }
 
 fn find_local(scopes: List[Map[String, Local]], name: String) -> Option[Local] = match scopes {
@@ -122,7 +126,7 @@ fn find_local(scopes: List[Map[String, Local]], name: String) -> Option[Local] =
 
 // A local without a name.
 fn new_local(st: St, ty: Ty) -> (St, Int) =
-  (St { scopes: st.scopes, locals: st.locals.push(ty), loops: st.loops, vars: st.vars }, st.locals.len())
+  (St { scopes: st.scopes, locals: st.locals.push(ty), loops: st.loops, vars: st.vars, companions: st.companions }, st.locals.len())
 
 // The function `name` means here. The prelude's functions without `pub` are
 // its own (SPEC §4).
@@ -176,7 +180,7 @@ fn occurs(v: Int, t: Ty) -> Bool = match t {
 }
 
 fn with_vars(st: St, vars: Array[Option[Ty]]) -> St =
-  St { scopes: st.scopes, locals: st.locals, loops: st.loops, vars: vars }
+  St { scopes: st.scopes, locals: st.locals, loops: st.loops, vars: vars, companions: st.companions }
 
 // New variables for `n` type arguments.
 fn fresh(st: St, n: Int) -> (St, List[Ty]) {
@@ -295,7 +299,7 @@ fn require(fx: Fx, needed: List[Int], callee: String, s: parser.Span) -> Result[
 
 fn block(fx: Fx, st: St, b: parser.Block) -> Result[(St, TExpr), Stop] {
   let outer = st.scopes
-  var now = St { scopes: Cons(Map.new(), outer), locals: st.locals, loops: st.loops, vars: st.vars }
+  var now = St { scopes: Cons(Map.new(), outer), locals: st.locals, loops: st.loops, vars: st.vars, companions: st.companions }
   var stmts: Array[TExpr] = []
   var diverges = false
   for s in b.stmts {
@@ -316,7 +320,7 @@ fn block(fx: Fx, st: St, b: parser.Block) -> Result[(St, TExpr), Stop] {
     None => {},
   }
   let t = TExpr { kind: XBlock(stmts.to_list(), tail), ty: if diverges { TyNever } else { ty }, span: b.span }
-  Ok((St { scopes: outer, locals: now.locals, loops: now.loops, vars: now.vars }, t))
+  Ok((St { scopes: outer, locals: now.locals, loops: now.loops, vars: now.vars, companions: now.companions }, t))
 }
 
 fn stmt(fx: Fx, st: St, s: parser.Stmt) -> Result[(St, TExpr), Stop] = match s {
@@ -340,7 +344,8 @@ fn stmt(fx: Fx, st: St, s: parser.Stmt) -> Result[(St, TExpr), Stop] = match s {
     // Declared after the initializer, so that `let x = x + 1` reads the
     // outer `x`.
     let (with_it, index) = declare_local(after, l.name, ty, l.mutable)
-    Ok((with_it, TExpr { kind: XSet(index, value), ty: TyUnit, span: l.span }))
+    let (done, kept) = if l.mutable { (with_it, value) } else { alias_companion(fx, with_it, index, value) }
+    Ok((done, TExpr { kind: XSet(index, kept), ty: TyUnit, span: l.span }))
   },
   parser.SExpr(e) => {
     let (after, t) = expr(fx, st, e)?
@@ -419,9 +424,9 @@ fn expr(fx: Fx, st: St, e: parser.Expr) -> Result[(St, TExpr), Stop] {
       }
       let (tested, cond) = expr(fx, st, c)?
       let after = expect(fx, tested, TyBool, cond, s)?
-      let inside = St { scopes: after.scopes, locals: after.locals, loops: after.loops + 1, vars: after.vars }
+      let inside = St { scopes: after.scopes, locals: after.locals, loops: after.loops + 1, vars: after.vars, companions: after.companions }
       let (done, t) = block(fx, inside, body)?
-      Ok((St { scopes: done.scopes, locals: done.locals, loops: after.loops, vars: done.vars }, TExpr { kind: XWhile(cond, t), ty: TyUnit, span: s }))
+      Ok((St { scopes: done.scopes, locals: done.locals, loops: after.loops, vars: done.vars, companions: done.companions }, TExpr { kind: XWhile(cond, t), ty: TyUnit, span: s }))
     },
     parser.EBreak => if st.loops == 0 { wrong(s, "`break` outside a loop") } else { just(XBreak, TyNever) },
     parser.EContinue => if st.loops == 0 { wrong(s, "`continue` outside a loop") } else { just(XContinue, TyNever) },
@@ -439,6 +444,7 @@ fn expr(fx: Fx, st: St, e: parser.Expr) -> Result[(St, TExpr), Stop] {
     },
     parser.ECall(name, args) => call(fx, st, name, args, s),
     parser.EMethod(obj, name, args) => method(fx, st, obj, name, args, s),
+    parser.ETry(x) => try_expr(fx, st, x, s),
     parser.EList(items) => array_literal(fx, st, items, s),
     parser.ETemplate(parts) => template(fx, st, parts, s),
     parser.EMatch(x, arms) => match_expr(fx, st, x, arms, s),
@@ -624,13 +630,12 @@ fn construct(fx: Fx, st: St, name: String, args: List[parser.Expr], s: parser.Sp
   if variant.named || args.any(is_labelled) {
     return todo("a constructor's labelled fields")
   }
-  // Keeps where the error was made (SPEC §5).
-  if adt == result_index() && tag == 1 {
-    return todo("`Err`")
-  }
   let (began, targs) = fresh(st, def.params.len())
   let (after, given) = arguments(fx, began, name, variant.fields.map(fn(t: Ty) -> Ty { subst(t, targs) }), args, s)?
   let ty = TyAdt(adt, targs)
+  if adt == result_index() && tag == 1 {
+    return Ok(make_err(fx, after, ty, given, args, s))
+  }
   let (done, tmp) = new_local(after, ty)
   Ok((done, TExpr { kind: XCtor(tag, tmp, given), ty: ty, span: s }))
 }
@@ -810,16 +815,22 @@ fn method_prefix(fx: Fx, head: String) -> Option[String] = match head {
   _ => None,
 }
 
-// The prelude's `pub` function `name`, whatever the program calls its own.
-fn prelude_fn(fx: Fx, name: String) -> Option[Int] {
+// The prelude's function `name`, whatever the program calls its own.
+fn own_prelude_fn(fx: Fx, name: String) -> Option[Int] {
   let found = match fx.g.fn_names.get("prelude:${name}") {
     Some(fi) => Some(fi),
     None => fx.g.fn_names.get(name),
   }
   match found {
-    Some(fi) if fi >= fx.prelude_from && fx.g.sigs.at(fi).decl.public => Some(fi),
+    Some(fi) if fi >= fx.prelude_from => Some(fi),
     _ => None,
   }
+}
+
+// The same, if it is `pub`.
+fn prelude_fn(fx: Fx, name: String) -> Option[Int] = match own_prelude_fn(fx, name) {
+  Some(fi) if fx.g.sigs.at(fi).decl.public => Some(fi),
+  _ => None,
 }
 
 // The arguments of `name`, whose parameters have the types `params`.
@@ -952,7 +963,6 @@ fn kind_name(k: parser.ExprKind) -> String = match k {
   parser.ELambda(_, _, _, _) => "a closure",
   parser.EApply(_, _) => "a call of a function value",
   parser.EFor(_, _, _) => "`for`",
-  parser.ETry(_) => "`?`",
   parser.ETemplateLit(_, _) => "a template literal",
   parser.EHole(_) => "a hole, or an `extern` function",
   _ => "a task, a channel or a test's part",
@@ -965,7 +975,7 @@ fn kind_name(k: parser.ExprKind) -> String = match k {
 fn check_fn(g: Globals, prelude_from: Int, sig: FnSig) -> Result[(Array[Ty], Array[Option[Ty]], TExpr), Stop] {
   let d = sig.decl
   let fx = Fx { g: g, sig: sig, prelude_from: prelude_from }
-  var st = St { scopes: Cons(Map.new(), Nil), locals: [], loops: 0, vars: [] }
+  var st = St { scopes: Cons(Map.new(), Nil), locals: [], loops: 0, vars: [], companions: Map.new() }
   var types = sig.params
   for p in d.params {
     match find_local(st.scopes, p.name) {

@@ -9910,9 +9910,10 @@ shows what makes the language different. The features are then deepened afterwar
        declarations: types, constructors, signatures, traits and which types implement
        them, with the errors in them. It loads the packages a program imports, its own and
        the standard ones (not yet modules fetched with `ayu get`). Of the functions' bodies
-       it checks those made of literals but floats, strings with values in them, variables, operators on the built-in
-       types, `if`, `while`, `match` but on arrays, fields, struct literals, constructors, and
-       calls of functions and methods without trait bounds and capability variables;
+       it checks those made of literals but floats, strings with values in them, variables,
+       operators on the built-in types, `if`, `while`, `?`, `match` but on arrays, fields,
+       struct literals, constructors, and calls of functions and methods without
+       trait bounds and capability variables;
      - remaining: the rest of the type checker, the code generator, and then the compiler compiling
        itself.
 

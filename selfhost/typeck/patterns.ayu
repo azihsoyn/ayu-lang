@@ -25,7 +25,7 @@ enum Witness {
 }
 
 fn with_scopes(st: St, scopes: List[Map[String, Local]]) -> St =
-  St { scopes: scopes, locals: st.locals, loops: st.loops, vars: st.vars }
+  St { scopes: scopes, locals: st.locals, loops: st.loops, vars: st.vars, companions: st.companions }
 
 fn match_expr(fx: Fx, st: St, x: parser.Expr, arms: List[parser.Arm], s: parser.Span) -> Result[(St, TExpr), Stop] {
   match x.kind {
@@ -146,10 +146,6 @@ fn ctor_pattern(fx: Fx, st: St, name: String, subs: List[parser.Pattern], ty: Ty
   if variant.named || subs.any(fn(p: parser.Pattern) -> Bool { labels(p) }) {
     return todo("a constructor's labelled fields")
   }
-  // It has where the error was made too (SPEC §5).
-  if adt == result_index() && tag == 1 {
-    return todo("`Err` in a pattern")
-  }
   var now = with_vars(began, vars)
   var types = variant.fields
   var out: Array[(TPat, Ty)] = []
@@ -164,6 +160,9 @@ fn ctor_pattern(fx: Fx, st: St, name: String, subs: List[parser.Pattern], ty: Ty
       },
       Nil => {},
     }
+  }
+  if adt == result_index() && tag == 1 {
+    return Ok(err_pattern(fx, now, out.to_list()))
   }
   Ok((now, QCtor(Some(tag), out.to_list())))
 }
@@ -432,7 +431,8 @@ fn show_variant(g: Globals, def: AdtDef, v: VariantDef, fields: Option[List[Witn
   if is_tuple(def.name) {
     return "(${all(fields.unwrap_or(v.fields.map(fn(_: Ty) -> Witness { WAny })))})"
   }
-  let fs = fields.unwrap_or(Nil)
+  // Not the hidden field of an `Err` (its provenance).
+  let (fs, _) = split_at(fields.unwrap_or(Nil), v.fields.len())
   let matter = fs.any(fn(f: Witness) -> Bool {
     match f {
       WAny => false,

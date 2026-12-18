@@ -384,7 +384,8 @@ infinity past the largest; the reader `std/json` uses), `to_float32() -> Option[
 are; sixteen bytes an instruction, so a megabyte takes 0.1 ms and a header's name 13 ns),
 `replace(from, to)` (every occurrence, left to right and not overlapping; an empty
 `from` occurs nowhere, as with `split`), `repeat(n)` (`s` written `n` times; empty for
-`n <= 0`; built by doubling, in as many steps as `n` has bits) and
+`n <= 0`; built by doubling, in as many steps as `n` has bits), `drop_last(n)` (without
+the last `n` characters, as code points: what a Backspace leaves) and
 `lines() -> Array[String]` (without `\n` or `\r\n`; a last line break starts no empty
 line). The search under `find`, `contains`, `split`, `split_once`, `replace` and
 `lines` looks for the pattern's first byte in 16 bytes at a time (Wasm's 128-bit
@@ -450,7 +451,7 @@ grow doubles its capacity, so `push` is amortized constant time.
   `fold(init, f)`, `reverse()`, `zip(b)`, `enumerate()`, `find(f) -> Option[T]`,
   `all(f)`, `any(f)`, `contains(x)` (when `T` is `Eq`), `join(sep)` (on `Array[String]`) and `to_list()`:
   what a `List` has under the same names, with the same results. Arrays alone have
-  `take(n)`, the first `n` elements (all when there are fewer, none for `n <= 0`),
+  `concat(b)` (these elements, then `b`'s), `take(n)`, the first `n` elements (all when there are fewer, none for `n <= 0`),
   `window(from, n)`, the `n` elements from `from` on (the part a page shows,
   `hits.window(m.offset, 50)`; as many as there are, none from past the end, a negative
   `from` counting from 0), and
@@ -593,7 +594,9 @@ trailing zeros dropped, as Lua's `%.14g` does, so `0.1 + 0.2` shows as `0.3`. It
 has a point or an exponent (`2.0`, `1.0e-6`, `1.5e20`); scientific form is used below
 `1e-5` and from `1e15`. The formatter is written in Ayu in the prelude (scaling by powers
 of ten in double-double arithmetic, so no digit is off), not imported from the host, so
-imports stay exactly the program's capabilities. `s.to_float()` reads one from text (above).
+imports stay exactly the program's capabilities. `x.to_fixed(n)` writes `n` digits after the
+point (0 to 15), rounded from the exact value: `6.4.to_fixed(2)` is `6.40`. `s.to_float()`
+reads one from text (above).
 
 **`Float32` implemented:** IEEE 754 single precision, for numbers kept by the million
 (an embedding, a matrix of weights, samples of sound), where half the memory matters more
@@ -771,7 +774,7 @@ the type's methods from both sources. As in any package, only the prelude's func
 `pub` are a program's to call, as functions or as methods; the others are its own
 (`libm_high`, `mag_add`), and calling one is an error that says so. Some of the `pub`
 ones are there for the standard packages (`decimal_value`, `filled_array`), which are
-outside the prelude like any program. So far: `xs.len()`, `reverse()`, `get(i) ->
+outside the prelude like any program. So far: `xs.len()`, `is_empty()`, `reverse()`, `get(i) ->
 Option[T]`, `find(f) -> Option[T]`, `all(f)` and `any(f)` (`all` is true of an empty list, `any` false), `contains(x)` (when `T` is `Eq`), `append(x)`, `map(f)`, `filter(f)`, `fold(init, f)`, `join(sep)` (on `List[String]`), `zip(ys)` and
 `enumerate()`; and `s.split(sep)`, an `Array[String]`. The functions use loops, not recursion, so long lists do not overflow the
 stack. Other functions of the prelude include `Map`, `BigInt`, `Decimal` and

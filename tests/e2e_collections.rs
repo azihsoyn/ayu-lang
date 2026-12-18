@@ -524,7 +524,7 @@ pub fn churn(rounds: Int) -> Int {
 fn list_method_errors() {
     let err = compile_err("pub fn f() -> Int = Cons(1, Nil).size()");
     assert!(
-        err.contains("type List[Int] has no method 'size'; it has len(), reverse()"),
+        err.contains("type List[Int] has no method 'size'; it has len(), is_empty(), reverse()"),
         "{err}"
     );
     let err = compile_err("pub fn f() -> String = Cons(1, Nil).join(\",\")");
@@ -1639,7 +1639,7 @@ fn method_errors_list_every_method() {
     for (body, want) in [
         (
             "1.5.foo()",
-            "it has to_int(), floor(), ceil(), trunc(), sqrt(), abs(), to_float32(), to_radians(), to_degrees(), round(), sin(), cos(), tan(), asin(), acos(), atan(), atan2(x), exp(), ln(), log10(), log2(), pow(y), rem(y) and to_string()",
+            "it has to_int(), floor(), ceil(), trunc(), sqrt(), abs(), to_float32(), to_radians(), to_degrees(), round(), sin(), cos(), tan(), asin(), acos(), atan(), atan2(x), exp(), ln(), log10(), log2(), pow(y), rem(y), to_fixed(decimals) and to_string()",
         ),
         (
             "1.foo()",

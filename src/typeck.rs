@@ -5200,7 +5200,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             test: self.decl.test.clone(),
             case_of: self.decl.case_of.clone(),
             bench: self.decl.is_bench(),
-            constant: is_const(&self.decl),
+            constant: is_const(self.decl),
             span: self.decl.span,
             closure: false,
             borrowed: Vec::new(),

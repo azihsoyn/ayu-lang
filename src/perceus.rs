@@ -863,17 +863,22 @@ fn demote(e: &TExpr, mine: &mut [bool], cx: &Demote) {
         // So can an array that `set`, `push` or `pop` is given, or bytes
         // to add to.
         TExprKind::ArrayOp(
-            ArrayOp::Set(_)
+            op @ (ArrayOp::Set(_)
             | ArrayOp::Push(_)
             | ArrayOp::Pop
             | ArrayOp::Append(_)
-            | ArrayOp::AppendStr(_),
+            | ArrayOp::AppendStr(_)),
             xs,
             _,
         ) => {
             owns_field(&xs[0], mine);
             updates_var(&xs[0], mine);
-            xs.iter().for_each(|x| demote(x, mine, cx));
+            let lends = appends_from(op, xs).is_some();
+            for (k, x) in xs.iter().enumerate() {
+                if !(lends && k == 1) {
+                    demote(x, mine, cx);
+                }
+            }
         }
         TExprKind::Call(Callee::Builtin(b), args) if b.borrows() => {
             for a in args {
@@ -1215,6 +1220,14 @@ fn store_before(e: &mut TExpr) {
     }
 }
 
+/// The variable whose bytes `op` adds to an array, if it adds a variable's.
+fn appends_from(op: &ArrayOp, xs: &[TExpr]) -> Option<u32> {
+    match op {
+        ArrayOp::Append(_) | ArrayOp::AppendStr(_) => var(&xs[1]),
+        _ => None,
+    }
+}
+
 /// Which parameters of `callee` are borrowed: for a function, as decided by
 /// [`borrow`] (`params`); for a builtin that only reads its arguments, the
 /// reference-counted ones.
@@ -1424,6 +1437,19 @@ impl Pass<'_> {
                     }
                 }
                 live
+            }
+            // What is added to bytes is read without a reference. It is
+            // copied after the other arguments are evaluated, so it stays
+            // alive past them: in `b.concat(b)` the bytes added to are a
+            // copy, and `b` is still there to read.
+            TExprKind::ArrayOp(op, xs, _)
+                if matches!(xs.get(1).map(|x| &x.kind), Some(TExprKind::Local(_)))
+                    && appends_from(op, xs).is_some() =>
+            {
+                let from = var(&xs[1]).expect("a variable");
+                let rest = xs.iter_mut().enumerate().filter(|(k, _)| *k != 1);
+                let live = self.seq(rest.map(|(_, x)| x), &with(after, from), mark);
+                with(&live, from)
             }
             // Evaluated left to right. `set`, `push` and `pop` take the
             // array: moved there at its last use, they update it in place.

@@ -6880,7 +6880,14 @@ impl Ctx<'_> {
                 );
                 self.expr(s, &args[0]);
                 s.local_set(ta);
-                self.expr(s, &args[1]);
+                // A variable, or a field of one that the range leaves alone,
+                // is read without a reference.
+                let owned = !args[2..].iter().all(|x| self.lent_over(&args[1], x));
+                if owned {
+                    self.expr(s, &args[1]);
+                } else {
+                    self.lend(s, &args[1]);
+                }
                 s.local_set(tb);
                 self.expr(s, &args[2]);
                 s.local_set(from);
@@ -6935,8 +6942,10 @@ impl Ctx<'_> {
                     .i32_wrap_i64()
                     .i32_add()
                     .i32_store(mem(ARR_LEN, 2));
-                s.local_get(tb);
-                self.drop_value(s, args[1].ty);
+                if owned {
+                    s.local_get(tb);
+                    self.drop_value(s, args[1].ty);
+                }
                 s.local_get(ta);
             }
             // `n` copies of a value in an array that nothing else holds and
@@ -7017,7 +7026,7 @@ impl Ctx<'_> {
             // owned and dropped after.
             ArrayOp::Scan | ArrayOp::SkipSpace | ArrayOp::Utf8 => {
                 let tb = self.local(tmps[0]);
-                let owned = !self.lent(&args[0]);
+                let owned = !args[1..].iter().all(|x| self.lent_over(&args[0], x));
                 if owned {
                     self.expr(s, &args[0]);
                 } else {
@@ -7044,7 +7053,7 @@ impl Ctx<'_> {
             ArrayOp::Word(site) => {
                 let proved = self.proved_bounds.contains(&site);
                 let (tb, ti) = (self.local(tmps[0]), self.local(tmps[1]));
-                let owned = !self.lent(&args[0]);
+                let owned = !args[1..].iter().all(|x| self.lent_over(&args[0], x));
                 if owned {
                     self.expr(s, &args[0]);
                 } else {
@@ -7092,7 +7101,7 @@ impl Ctx<'_> {
                     self.local(tmps[2]),
                     self.local(tmps[3]),
                 );
-                let owned = !self.lent(&args[0]);
+                let owned = !args[1..].iter().all(|x| self.lent_over(&args[0], x));
                 if owned {
                     self.expr(s, &args[0]);
                 } else {
@@ -7420,27 +7429,11 @@ impl Ctx<'_> {
     }
 
     /// [`Ctx::lent`], for a read that runs `then` between taking `e` and
-    /// reading it (an element's index): a field is lent only if `then`
-    /// leaves the variable alone, since giving it away or assigning it
-    /// could free what the field is in.
+    /// reading it (an element's index): it is lent only if `then` leaves the
+    /// variable alone, since giving it away or assigning it (`a.at({ a = b;
+    /// 0 })`) could free what is about to be read.
     fn lent_over(&self, e: &TExpr, then: &TExpr) -> bool {
-        fn root(e: &TExpr) -> Option<u32> {
-            match &e.kind {
-                TExprKind::Local(i) => Some(*i),
-                TExprKind::Load { obj, .. } => root(obj),
-                _ => None,
-            }
-        }
-        fn lets_go(e: &TExpr, v: u32) -> bool {
-            let mut found = matches!(&e.kind,
-                TExprKind::Move(i) | TExprKind::SetLocal(i, _) if *i == v);
-            for_each_child_ref(e, &mut |c| found |= lets_go(c, v));
-            found
-        }
-        match &e.kind {
-            TExprKind::Local(_) => true,
-            _ => self.lent(e) && root(e).is_some_and(|v| !lets_go(then, v)),
-        }
+        self.lent(e) && self.kept_over(e, then)
     }
 
     /// Emits the string `e` for something that only reads it, after which
@@ -7503,15 +7496,16 @@ impl Ctx<'_> {
         root(e).is_some_and(|v| !lets_go(then, v))
     }
 
-    /// Whether `e` can be lent to a closure's body put in place of its call:
-    /// a variable, a field of one, or an element of an array one holds.
-    fn lendable(&self, e: &TExpr) -> bool {
-        match &e.kind {
-            TExprKind::ArrayOp(ArrayOp::Get(_), xs, _) => {
-                self.lent(&xs[0]) && self.kept_over(&xs[0], &xs[1])
-            }
-            _ => self.lent(e),
-        }
+    /// Whether the argument `k` of `args` can be lent to a closure's body put
+    /// in place of its call: a variable, a field of one, or an element of an
+    /// array one holds, where no argument after it lets go of the variable.
+    fn lendable(&self, args: &[TExpr], k: usize) -> bool {
+        let (held, index) = match &args[k].kind {
+            TExprKind::ArrayOp(ArrayOp::Get(_), xs, _) => (&xs[0], Some(&xs[1])),
+            _ => (&args[k], None),
+        };
+        let mut then = index.into_iter().chain(&args[k + 1..]);
+        self.lent(held) && then.all(|x| self.kept_over(held, x))
     }
 
     /// Emits `e`, which [`Ctx::lendable`] accepts, with no reference taken.
@@ -8292,7 +8286,8 @@ impl Ctx<'_> {
                 };
                 let in_place = match known {
                     Some((_, _, c))
-                        if args.iter().all(|a| !self.managed(a.ty) || self.lendable(a)) =>
+                        if (0..args.len())
+                            .all(|k| !self.managed(args[k].ty) || self.lendable(args, k)) =>
                     {
                         self.inline_slots
                             .get(&(e as *const TExpr))
@@ -8319,7 +8314,7 @@ impl Ctx<'_> {
                                 && !self.inline[h]
                                 && args.iter().enumerate().all(|(k, a)| {
                                     !self.managed(a.ty)
-                                        || borrowed.get(k) == Some(&true) && self.lendable(a)
+                                        || borrowed.get(k) == Some(&true) && self.lendable(args, k)
                                 })
                         })
                     }

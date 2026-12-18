@@ -465,7 +465,7 @@ pub fn unplaced(files: &[(&str, String)]) -> Vec<String> {
 /// change to either (a kind of check the list did not hold before, a proof
 /// the verifier should not have made) changes this, so that every file is
 /// stale and is written again.
-const LIST_FORMAT: &str = "3: a check is proved only from what holds before it";
+const LIST_FORMAT: &str = "4: each proved check, whatever else its function has";
 
 /// What a package's proofs rest on, hashed: its files, those of the
 /// standard packages it imports (and theirs), the parts of the prelude in
@@ -696,8 +696,13 @@ pub fn generate() -> Result<Vec<(&'static str, String)>, String> {
         found = crate::verify::verify_std(prog).map(|goals| {
             let proved = crate::verify::proved_sites(prog, &goals);
             let keys = keys(prog);
-            let mut out: Vec<(String, Key)> =
-                proved.iter().filter_map(|s| keys.get(s).cloned()).collect();
+            // Not a generic function's: its instances share their checks,
+            // and a program may make one of a type that is not proved here.
+            let mut out: Vec<(String, Key)> = proved
+                .iter()
+                .filter_map(|s| keys.get(s).cloned())
+                .filter(|(_, (func, ..))| !func.contains('['))
+                .collect();
             out.sort();
             out
         });
@@ -754,18 +759,19 @@ pub fn stale(files: &[(&str, String)]) -> Vec<String> {
 }
 
 /// The checks listed in the current files of `files` that the verifier now
-/// refutes: checks of a
-/// function with a goal that fails for some input. A goal the solver gives
-/// up on (out of time) is not one: what was proved once stays proved for
-/// the same sources, and how long the solver takes depends on the machine.
+/// refutes: those with a goal that fails for some input. A goal the solver
+/// gives up on (out of time) is not one: what was proved once stays proved
+/// for the same sources, and how long the solver takes depends on the
+/// machine.
 pub fn refuted(files: &[(&str, String)]) -> Result<Vec<String>, String> {
-    let mut found: Result<HashSet<String>, String> = Ok(HashSet::new());
+    let mut found: Result<HashSet<Key>, String> = Ok(HashSet::new());
     crate::check_with_before(&every_package(), crate::Mode::Build, |prog| {
+        let keys = keys(prog);
         found = crate::verify::verify_std(prog).map(|goals| {
             goals
                 .iter()
                 .filter(|g| matches!(g.outcome, crate::verify::Outcome::Refuted(_)))
-                .map(|g| g.func.clone())
+                .filter_map(|g| keys.get(&g.site?).map(|(_, k)| k.clone()))
                 .collect()
         });
     })
@@ -778,8 +784,9 @@ pub fn refuted(files: &[(&str, String)]) -> Result<Vec<String>, String> {
         if !proofs.current(path) {
             continue;
         }
-        for (func, kind, check, nth) in proofs.proved {
-            if failing.contains(&func) {
+        for key in proofs.proved {
+            if failing.contains(&key) {
+                let (func, kind, check, nth) = key;
                 out.push(format!("{func} {kind} {nth} {check}"));
             }
         }

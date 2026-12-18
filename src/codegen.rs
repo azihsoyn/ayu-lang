@@ -84,6 +84,13 @@ const HEAP_PTR: u32 = 0;
 /// count, or negative for static objects (string literals), which are never freed.
 pub const HEADER: u32 = 8;
 const HDR_SIZE: u32 = 0;
+/// The low bit of an object's size, which is a multiple of 8: set by
+/// `Secret.new` on what a `Secret` holds (SPEC §4), so that whatever lets go
+/// of the object last, through the `Secret` or a variable that held the value
+/// before, fills it with zeros ([`wipe_marked`]). Not a bit of the count,
+/// which many places compare with 1. Only a module that makes a `Secret` has
+/// objects with it, and only such a module tests it.
+const WIPE: i32 = 1;
 pub const HDR_RC: u32 = 4;
 /// Free lists, in modules without threads: the head of the list for objects
 /// of size `8 * k` is at `FREE_LISTS + 4 * k` (k = 1..=128). Slot 0 heads
@@ -1654,9 +1661,10 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             add_type(&mut types, &[Types::INT], Types::BOOL),
         ];
         let drop_str = rc.as_ref().map(|r| r.drop_index(Types::STRING));
+        let wipes = rc.as_ref().is_some_and(|r| r.wipes());
         let slice = str_base + str_op_index(StrOp::Slice);
         let bodies = [
-            str_concat_function(alloc_index, drop_str, threaded),
+            str_concat_function(alloc_index, drop_str, threaded, wipes),
             str_eq_function(),
             int_to_str_function(alloc_index),
             str_find_function(drop_str),
@@ -1670,10 +1678,10 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             char_to_str_function(alloc_index),
             str_compare_function(drop_str),
             str_compare_function(None),
-            str_append_int_function(alloc_index, drop_str, rc.is_some(), threaded),
+            str_append_int_function(alloc_index, drop_str, rc.is_some(), threaded, wipes),
             str_case_function(alloc_index, drop_str),
             str_split_function(alloc_index, drop_str),
-            str_append_short_function(str_base + STR_CONCAT, rc.is_some(), threaded),
+            str_append_short_function(str_base + STR_CONCAT, rc.is_some(), threaded, wipes),
             str_find_function(None),
             str_room_function(alloc_index),
             int_len_function(),
@@ -1688,9 +1696,9 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         let dup = add_type(&mut types, &[Types::BOOL], Types::BOOL);
         functions.function(ptr);
         codes.function(&if threaded {
-            free_fast_function(alloc_index + 1 + FREE_SLOW)
+            free_fast_function(alloc_index + 1 + FREE_SLOW, rc.wipes())
         } else {
-            free_function()
+            free_function(rc.wipes())
         });
         functions.function(dup);
         codes.function(&dup_function(threaded));
@@ -1738,6 +1746,10 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             codes.function(&bytes_scan_function());
             functions.function(add_type(&mut types, &[Types::BOOL, Types::INT], Types::INT));
             codes.function(&bytes_skip_space_function());
+        }
+        for ty in &rc.marks {
+            functions.function(ptr);
+            codes.function(&rc.mark_function(program, &mut rc_types, *ty));
         }
     }
     for (ty, body, _) in &inner_bodies {
@@ -1848,6 +1860,9 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             name("ayu.array_own");
             name("ayu.bytes_scan");
             name("ayu.bytes_skip_space");
+        }
+        for ty in &rc.marks {
+            name(&format!("ayu.mark[{}]", rc.type_name(program, *ty)));
         }
     }
     for (_, _, n) in &inner_bodies {
@@ -4251,13 +4266,17 @@ fn array_own_function(rc: &RcPlan, atomic: bool, copied: Option<u32>) -> Functio
         .local_set(new_cap);
     s.end();
     if !atomic {
-        grow_at_heap_end(&mut s, array, unique, capacity, new_cap, shift, copy);
+        let wipes = rc.wipes();
+        grow_at_heap_end(&mut s, array, unique, capacity, new_cap, shift, copy, wipes);
     }
     s.local_get(new_cap)
         .i64_extend_i32_u()
         .local_get(shift)
         .call(rc.array_alloc_index())
         .local_set(copy);
+    if rc.wipes() {
+        carry_mark(&mut s, array, copy);
+    }
     s.local_get(array).i32_load(mem(ARR_LEN, 2)).local_set(len);
     s.local_get(copy).local_get(len).i32_store(mem(ARR_LEN, 2));
     s.local_get(copy)
@@ -4341,7 +4360,9 @@ fn array_own_function(rc: &RcPlan, atomic: bool, copied: Option<u32>) -> Functio
 ///   and a capacity beyond [`ARR_MAX`] is left to `ayu.array_alloc`, which
 ///   traps.
 ///
-/// Returns from the function when it grew; `size` is a scratch local.
+/// Returns from the function when it grew; `size` is a scratch local. With
+/// `wipes`, the object may be marked [`WIPE`], and stays so.
+#[allow(clippy::too_many_arguments)]
 fn grow_at_heap_end(
     s: &mut InstructionSink<'_>,
     array: u32,
@@ -4350,14 +4371,16 @@ fn grow_at_heap_end(
     new_cap: u32,
     shift: u32,
     size: u32,
+    wipes: bool,
 ) {
     s.local_get(unique);
     s.if_(BlockType::Empty);
     s.local_get(array)
         .i32_const(HEADER as i32)
         .i32_sub()
-        .i32_load(mem(HDR_SIZE, 2))
-        .local_tee(size)
+        .i32_load(mem(HDR_SIZE, 2));
+    unmarked(s, wipes);
+    s.local_tee(size)
         .i32_const(ARR_SLOTS as i32)
         .i32_sub()
         .local_get(shift)
@@ -4437,8 +4460,15 @@ fn grow_at_heap_end(
     s.local_get(array)
         .i32_const(HEADER as i32)
         .i32_sub()
-        .local_get(size)
-        .i32_store(mem(HDR_SIZE, 2));
+        .local_get(size);
+    if wipes {
+        header_of(s, array);
+        s.i32_load(mem(HDR_SIZE, 2))
+            .i32_const(WIPE)
+            .i32_and()
+            .i32_or();
+    }
+    s.i32_store(mem(HDR_SIZE, 2));
     s.local_get(array)
         .local_get(new_cap)
         .i32_store(mem(ARR_CAP, 2));
@@ -4447,12 +4477,64 @@ fn grow_at_heap_end(
     s.end();
 }
 
-fn free_function() -> Function {
+/// Pushes the address of the header of the object in local `object`.
+fn header_of(s: &mut InstructionSink<'_>, object: u32) {
+    s.local_get(object).i32_const(HEADER as i32).i32_sub();
+}
+
+/// Takes the mark [`WIPE`] off the size on the stack, in a module that marks
+/// (`wipes`): for reading the size of an object that is in use.
+fn unmarked(s: &mut InstructionSink<'_>, wipes: bool) {
+    if wipes {
+        s.i32_const(!WIPE).i32_and();
+    }
+}
+
+/// If the object in local `object` is marked [`WIPE`], fills it with zeros and
+/// takes the mark off. The caller holds it alone and is about to free it, or
+/// to write another value over it. It comes before anything else a free does:
+/// the size is read as it is there, and an object taken from a free list keeps
+/// the size it has.
+fn wipe_marked(s: &mut InstructionSink<'_>, object: u32) {
+    let size = |s: &mut InstructionSink<'_>| {
+        header_of(s, object);
+        s.i32_load(mem(HDR_SIZE, 2));
+    };
+    size(s);
+    s.i32_const(WIPE).i32_and();
+    s.if_(BlockType::Empty);
+    s.local_get(object).i32_const(0);
+    size(s);
+    s.i32_const(!WIPE).i32_and().memory_fill(0);
+    header_of(s, object);
+    size(s);
+    s.i32_const(!WIPE).i32_and().i32_store(mem(HDR_SIZE, 2));
+    s.end();
+}
+
+/// Marks the object in local `to`, which the caller holds alone, if the one in
+/// `from` is marked: a copy of a marked object's bytes is wiped as it is.
+fn carry_mark(s: &mut InstructionSink<'_>, from: u32, to: u32) {
+    header_of(s, to);
+    header_of(s, to);
+    s.i32_load(mem(HDR_SIZE, 2));
+    header_of(s, from);
+    s.i32_load(mem(HDR_SIZE, 2))
+        .i32_const(WIPE)
+        .i32_and()
+        .i32_or()
+        .i32_store(mem(HDR_SIZE, 2));
+}
+
+fn free_function(wipes: bool) -> Function {
     let ([object], mut l) = Locals::params();
     let list = l.i32();
     let page = l.i32();
     let mut f = l.function();
     let mut s = f.instructions();
+    if wipes {
+        wipe_marked(&mut s, object);
+    }
     free_object(&mut s, false, object, list, page);
     s.end();
     f
@@ -4581,13 +4663,16 @@ fn free_listed(s: &mut InstructionSink<'_>, paged: bool, object: u32, list: u32,
 /// cache while its list is short of a batch, in a function of its own (see
 /// [`alloc_fast_function`]); anything else is `ayu.free_slow`
 /// ([`shared_free_function`]).
-fn free_fast_function(slow: u32) -> Function {
+fn free_fast_function(slow: u32, wipes: bool) -> Function {
     let ([object], mut l) = Locals::params();
     let size = l.i32();
     let cell = l.i32();
     let count = l.i32();
     let mut f = l.function();
     let mut s = f.instructions();
+    if wipes {
+        wipe_marked(&mut s, object);
+    }
     s.local_get(object)
         .i32_const(HEADER as i32)
         .i32_sub()
@@ -5914,6 +5999,7 @@ impl Ctx<'_> {
         fields: &[(TPat, Ty)],
     ) {
         let rc = self.rc.expect("reference counting");
+        let marked = rc.marks.contains(&self.local_ty(scrut));
         let (scrut, token) = (self.local(scrut), self.local(token));
         s.local_get(scrut).i32_const(HEADER as i32).i32_sub();
         if rc.atomic {
@@ -5929,6 +6015,11 @@ impl Ctx<'_> {
                 self.load(s, *ty, base + SLOT * i as u32);
                 self.drop_value(s, *ty);
             }
+        }
+        if marked {
+            // The new value may be of another type, whose drop does not look
+            // for a mark.
+            wipe_marked(s, scrut);
         }
         s.local_get(scrut)
             .local_set(token)
@@ -6053,6 +6144,10 @@ impl Ctx<'_> {
         }
         match token {
             Some(t) => {
+                // As in [`Self::take_for_reuse`].
+                if rc.marks.contains(&self.local_ty(scrut)) {
+                    wipe_marked(s, w);
+                }
                 s.local_get(w).local_set(self.local(t));
             }
             None => {
@@ -8308,6 +8403,11 @@ impl Ctx<'_> {
                     s.local_get(self.local(*tmp));
                     self.expr(s, f);
                     self.store(s, f.ty, header + SLOT * i as u32);
+                }
+                if let Some(rc) = self.rc
+                    && is_secret(self.types, self.adts, e.ty)
+                {
+                    s.local_get(self.local(*tmp)).call(rc.mark_index(e.ty));
                 }
                 s.local_get(self.local(*tmp));
             }
@@ -12221,7 +12321,9 @@ fn copy_bytes(s: &mut InstructionSink<'_>, tmp: [u32; 4]) {
 /// [`STR_GROWS`] bytes or more is given half as much room again as it
 /// needs, so `s = s + t` in a loop copies each byte a constant number of
 /// times, where it would copy all of `s` every time round.
-fn str_concat_function(alloc: u32, drop_str: Option<u32>, atomic: bool) -> Function {
+///
+/// With `wipes`, the result is marked [`WIPE`] if `a` or `b` is.
+fn str_concat_function(alloc: u32, drop_str: Option<u32>, atomic: bool, wipes: bool) -> Function {
     let ([a, b], mut l) = Locals::params();
     let len_a = l.i32();
     let len_b = l.i32();
@@ -12256,9 +12358,9 @@ fn str_concat_function(alloc: u32, drop_str: Option<u32>, atomic: bool) -> Funct
     s.local_get(a)
         .i32_const(HEADER as i32)
         .i32_sub()
-        .i32_load(mem(HDR_SIZE, 2))
-        .local_get(size)
-        .i32_ge_u();
+        .i32_load(mem(HDR_SIZE, 2));
+    unmarked(&mut s, wipes);
+    s.local_get(size).i32_ge_u();
     s.if_(BlockType::Empty);
     // memory.copy(a + 4 + len a, b + 4, len b)
     s.local_get(a)
@@ -12276,6 +12378,9 @@ fn str_concat_function(alloc: u32, drop_str: Option<u32>, atomic: bool) -> Funct
         .local_get(len_b)
         .i32_add()
         .i32_store(mem(STR_LEN, 2));
+    if wipes {
+        carry_mark(&mut s, b, a);
+    }
     if let Some(d) = drop_str {
         s.local_get(b).call(d);
     }
@@ -12318,6 +12423,10 @@ fn str_concat_function(alloc: u32, drop_str: Option<u32>, atomic: bool) -> Funct
         .i32_add()
         .local_get(len_b);
     copy_bytes(&mut s, copy);
+    if wipes {
+        carry_mark(&mut s, a, result);
+        carry_mark(&mut s, b, result);
+    }
     // The arguments are owned references (SPEC §9).
     if let Some(d) = drop_str {
         s.local_get(a).call(d).local_get(b).call(d);
@@ -13330,7 +13439,7 @@ fn int_to_str_function(alloc: u32) -> Function {
 /// length, where nothing reads them) and its length grows by `k`: no copy
 /// of the literal and no call to let it go, which a static string needs
 /// none of. Otherwise `ayu.str_concat` adds it.
-fn str_append_short_function(concat: u32, counted: bool, atomic: bool) -> Function {
+fn str_append_short_function(concat: u32, counted: bool, atomic: bool, wipes: bool) -> Function {
     let ([a, literal, bytes, k], mut l) = Locals::params();
     let len_a = l.i32();
     let mut f = l.function();
@@ -13348,8 +13457,9 @@ fn str_append_short_function(concat: u32, counted: bool, atomic: bool) -> Functi
         s.local_get(a)
             .i32_const(HEADER as i32)
             .i32_sub()
-            .i32_load(mem(HDR_SIZE, 2))
-            .local_get(len_a)
+            .i32_load(mem(HDR_SIZE, 2));
+        unmarked(&mut s, wipes);
+        s.local_get(len_a)
             .i32_const((STR_BYTES + 8) as i32)
             .i32_add()
             .i32_lt_u()
@@ -13386,6 +13496,7 @@ fn str_append_int_function(
     drop_str: Option<u32>,
     counted: bool,
     atomic: bool,
+    wipes: bool,
 ) -> Function {
     let ([a, n], mut l) = Locals::params();
     let magnitude = l.i64(); // unsigned
@@ -13429,8 +13540,9 @@ fn str_append_int_function(
         s.local_get(a)
             .i32_const(HEADER as i32)
             .i32_sub()
-            .i32_load(mem(HDR_SIZE, 2))
-            .local_get(len_a)
+            .i32_load(mem(HDR_SIZE, 2));
+        unmarked(&mut s, wipes);
+        s.local_get(len_a)
             .local_get(len)
             .i32_add()
             .i32_const(STR_BYTES as i32)
@@ -13520,6 +13632,9 @@ fn str_append_int_function(
         .i32_add()
         .local_get(len_a)
         .memory_copy(0, 0);
+    if wipes {
+        carry_mark(&mut s, a, result);
+    }
     if let Some(d) = drop_str {
         s.local_get(a).call(d);
     }
@@ -13561,6 +13676,18 @@ fn str_append_int_function(
     s.end();
     s.local_get(result).end();
     f
+}
+
+/// Whether `ty` is the prelude's `Secret`, whose memory is filled with zeros
+/// when it is freed (SPEC §4). In a program with a `Secret` of its own, the
+/// prelude's has another name.
+fn is_secret(types: &Types, adts: &[AdtDef], ty: Ty) -> bool {
+    let TyKind::Adt(a, _) = types.kind(ty) else {
+        return false;
+    };
+    let renamed = |name: &str| name.strip_prefix(crate::PRELUDE_PREFIX) == Some("Secret");
+    let name = &adts[*a].name;
+    renamed(name) || (name == "Secret" && !adts.iter().any(|d| renamed(&d.name)))
 }
 
 /// Whether values of `ty` are reference-counted heap objects: strings,
@@ -15105,6 +15232,10 @@ struct RcPlan {
     /// Whether the program uses arrays: then `ayu.array_alloc` and
     /// `ayu.array_own` follow the closures' drop functions.
     arrays: bool,
+    /// The types of what each `Secret` the program makes is and holds, whose
+    /// objects may be marked [`WIPE`]. Each has a function that marks an
+    /// object of it and what that holds, after the functions for arrays.
+    marks: Vec<Ty>,
 }
 
 impl RcPlan {
@@ -15121,14 +15252,20 @@ impl RcPlan {
         let mut captures = vec![Vec::new(); closures];
         let mut work: Vec<Ty> = Vec::new();
         let mut arrays = false;
+        // The types of the structs and constructors the program makes.
+        let mut made = std::collections::HashSet::new();
         fn walk(
             e: &TExpr,
             work: &mut Vec<Ty>,
             captures: &mut [Vec<Ty>],
             first: usize,
             arrays: &mut bool,
+            made: &mut std::collections::HashSet<Ty>,
         ) {
             work.push(e.ty);
+            if matches!(e.kind, TExprKind::Alloc { .. }) {
+                made.insert(e.ty);
+            }
             *arrays |= matches!(e.kind, TExprKind::ArrayOp(..));
             if let TExprKind::MakeClosure {
                 func, captures: c, ..
@@ -15136,7 +15273,7 @@ impl RcPlan {
             {
                 captures[func - first] = c.iter().map(|x| x.ty).collect();
             }
-            for_each_child_ref(e, &mut |c| walk(c, work, captures, first, arrays));
+            for_each_child_ref(e, &mut |c| walk(c, work, captures, first, arrays, made));
         }
         // The types of the functions compiled: a function nothing calls
         // makes no values.
@@ -15150,9 +15287,17 @@ impl RcPlan {
                 &mut captures,
                 first_closure,
                 &mut arrays,
+                &mut made,
             );
             for (_, c) in f.requires.iter().chain(&f.ensures) {
-                walk(c, &mut work, &mut captures, first_closure, &mut arrays);
+                walk(
+                    c,
+                    &mut work,
+                    &mut captures,
+                    first_closure,
+                    &mut arrays,
+                    &mut made,
+                );
             }
         }
         let mut task_types = Vec::new();
@@ -15194,6 +15339,38 @@ impl RcPlan {
                 drops.insert(*t, one);
             }
         }
+        // From each `Secret` the program makes (not one that a type it uses
+        // could hold: an HTTP server's has a TLS key) to what that holds. A closure, a channel and a task
+        // are left as they are: others use what is in them.
+        let mut work: Vec<Ty> = order
+            .iter()
+            .copied()
+            .filter(|t| made.contains(t) && is_secret(&types, &program.adts, *t))
+            .collect();
+        let mut marked = std::collections::HashSet::new();
+        while let Some(ty) = work.pop() {
+            let skip = match types.kind(ty) {
+                TyKind::Fn(..) => true,
+                TyKind::Adt(a, _) => *a == TASK || *a == CHAN,
+                _ => false,
+            };
+            if skip || !managed(&types, ty) || !marked.insert(ty) {
+                continue;
+            }
+            if let TyKind::Adt(a, args) = types.kind(ty).clone()
+                && a == ARRAY
+            {
+                work.extend(args);
+            }
+            for (_, fields) in fields_of(&mut types, program, ty) {
+                work.extend(fields);
+            }
+        }
+        let marks = order
+            .iter()
+            .copied()
+            .filter(|t| marked.contains(t))
+            .collect();
         let tasks = !task_types.is_empty();
         for t in task_types {
             drops.insert(t, base + 2 + order.len() as u32);
@@ -15208,7 +15385,22 @@ impl RcPlan {
             tasks,
             captures,
             arrays,
+            marks,
         }
+    }
+
+    /// Whether objects may be marked [`WIPE`]: the program makes a `Secret`.
+    fn wipes(&self) -> bool {
+        !self.marks.is_empty()
+    }
+
+    /// Index of the function that marks an object of type `ty` and what it
+    /// holds (see [`Self::mark_function`]).
+    fn mark_index(&self, ty: Ty) -> u32 {
+        let at = self.marks.iter().position(|t| *t == ty);
+        self.array_alloc_index()
+            + 4 * self.arrays as u32
+            + at.expect("a type a Secret holds") as u32
     }
 
     fn function_count(&self) -> u32 {
@@ -15216,6 +15408,7 @@ impl RcPlan {
             + self.tasks as u32
             + self.closures as u32
             + 4 * self.arrays as u32
+            + self.marks.len() as u32
     }
 
     /// Index of `ayu.array_alloc(capacity: i64, shift: i32) -> array`.
@@ -15450,9 +15643,116 @@ impl RcPlan {
             // The allocator's lists are behind a lock.
             s.local_get(object).call(self.free_index());
         } else {
+            if self.marks.contains(&ty) {
+                wipe_marked(&mut s, object);
+            }
             // `ayu.free`, without the call: `count` is free to hold the
             // list.
             free_object(&mut s, paged, object, count, page);
+        }
+        s.local_get(next).local_set(object);
+        s.br(0);
+        s.end();
+        s.end();
+        f
+    }
+
+    /// `ayu.mark[T](object)`: marks the object [`WIPE`], and those it holds,
+    /// but not a static one (a literal), which is never freed. It walks as
+    /// [`Self::drop_function`] does, with a loop for the tail of a list. An
+    /// object already marked is walked too: what it holds may have been
+    /// changed in place since.
+    ///
+    /// Another thread may hold the object. The mark is set with a plain read
+    /// and write all the same: only the holder of the one reference changes
+    /// the size otherwise, so every thread that writes the word here writes
+    /// the same one. A thread that then drops the last reference sees the
+    /// mark, since the count was changed, atomically, after it was set.
+    fn mark_function(&self, program: &TProgram, types: &mut Types, ty: Ty) -> Function {
+        let ([object], mut l) = Locals::params();
+        let next = l.i32(); // the next object
+        let kind = l.i32(); // the variant tag, or an array index
+        let mut f = l.function();
+        let mut s = f.instructions();
+        s.loop_(BlockType::Empty);
+        s.local_get(object)
+            .i32_eqz()
+            .if_(BlockType::Empty)
+            .return_()
+            .end();
+        header_of(&mut s, object);
+        if self.atomic {
+            s.i32_atomic_load(mem(HDR_RC, 2));
+        } else {
+            s.i32_load(mem(HDR_RC, 2));
+        }
+        s.i32_const(0)
+            .i32_lt_s()
+            .if_(BlockType::Empty)
+            .return_()
+            .end();
+        header_of(&mut s, object);
+        header_of(&mut s, object);
+        s.i32_load(mem(HDR_SIZE, 2))
+            .i32_const(WIPE)
+            .i32_or()
+            .i32_store(mem(HDR_SIZE, 2));
+        s.i32_const(0).local_set(next);
+        match types.kind(ty).clone() {
+            TyKind::Adt(a, args) if a == ARRAY => {
+                if self.marks.contains(&args[0]) {
+                    s.i32_const(0).local_set(kind);
+                    s.block(BlockType::Empty).loop_(BlockType::Empty);
+                    s.local_get(kind)
+                        .local_get(object)
+                        .i32_load(mem(ARR_LEN, 2))
+                        .i32_ge_u()
+                        .br_if(1);
+                    s.local_get(object)
+                        .local_get(kind)
+                        .i32_const(3)
+                        .i32_shl()
+                        .i32_add()
+                        .i32_load(mem(ARR_SLOTS, 2))
+                        .call(self.mark_index(args[0]));
+                    s.local_get(kind).i32_const(1).i32_add().local_set(kind);
+                    s.br(0).end().end();
+                }
+            }
+            TyKind::Adt(..) => {
+                for (tag, fields) in fields_of(types, program, ty) {
+                    let held: Vec<(usize, Ty)> = fields
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, t)| self.marks.contains(t))
+                        .map(|(i, t)| (i, *t))
+                        .collect();
+                    if held.is_empty() {
+                        continue;
+                    }
+                    if let Some(tag) = tag {
+                        s.local_get(object)
+                            .i32_load(mem(0, 2))
+                            .i32_const(tag)
+                            .i32_eq()
+                            .if_(BlockType::Empty);
+                    }
+                    let header = if tag.is_some() { ENUM_HEADER } else { 0 };
+                    for (n, (i, fty)) in held.iter().enumerate() {
+                        s.local_get(object)
+                            .i32_load(mem(header + SLOT * *i as u32, 2));
+                        if n + 1 == held.len() && *fty == ty {
+                            s.local_set(next);
+                        } else {
+                            s.call(self.mark_index(*fty));
+                        }
+                    }
+                    if tag.is_some() {
+                        s.end();
+                    }
+                }
+            }
+            _ => {}
         }
         s.local_get(next).local_set(object);
         s.br(0);

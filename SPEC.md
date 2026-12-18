@@ -1695,6 +1695,23 @@ print("${password}")                  // error: a Secret is never shown, printed
   leaving the wrapper, so a key read as text (`std/config`) is used as bytes (`std/hash`)
   with no `expose()` where nothing leaves. There is no general `map`: a function given
   the value could still put it in a failure's message.
+- **Its memory is filled with zeros when it is freed.** `Secret.new(v)` marks `v` and what
+  `v` holds (the fields of a struct, the elements of an array), and whatever lets go of it
+  last wipes it: the `Secret`, a variable that held the value before (`raw` in
+  `Secret.new(raw)`), or what `expose()` gave. A `String` or an array that outgrows its
+  memory wipes the old one and stays marked, and so does a text that a marked one is added
+  to (`"Bearer " + key.expose()`). A program that makes no `Secret` is compiled as before.
+  This shortens the time a secret is in memory; it does not promise that none is left:
+  - a value is wiped when it is freed, which may be as late as the end of the function that
+    holds it, and not at all if the program ends or fails first;
+  - what was freed before `Secret.new` is not wiped (the text a key was cut out of), nor is
+    what is worked out from the value after `expose()` (a `substring`, a `to_bytes()`, the
+    bytes of one copied into another `Bytes`);
+  - a literal or a constant is part of the program, and is not wiped;
+  - a closure, a channel or a task inside a `Secret` is not marked, nor what it holds;
+  - copies outside the program's objects stay: the host's (the environment, the buffers of
+    a connection), a recording's (below), and a number the engine keeps in a register or on
+    its stack.
 - `PII[T]`, next to it, is for personal data (a customer's name, email, address): data
   that must go back to its owner in a response and into a store, but not into a log. Its
   `Show` is `***`, so a struct holding one keeps `derives Show` and shows `email: ***`;
@@ -1712,9 +1729,9 @@ print("${password}")                  // error: a Secret is never shown, printed
   `AYU_RECORD_REDACT=DB_PASSWORD,API_KEY` keeps the values of the named variables out
   (§12.8); a replay that reads one stops and says to give it with `--override`.
 - *(later)* Marking secrets at the boundary by their type, so that a recording leaves out
-  or encrypts every answer that becomes a `Secret` or a `PII` (§16); zeroing a secret's
-  memory when it is freed; and following a value once exposed (information flow), so that
-  what is computed from a secret is not shown either.
+  or encrypts every answer that becomes a `Secret` or a `PII` (§16); and following a value
+  once exposed (information flow), so that what is computed from a secret is not shown
+  either, and is wiped too.
 
 *(later)* Refinement types built on the contract machinery, written with `where`
 (`type Nat = Int where self >= 0`, §7.1), not with braces, which read like a block or a
@@ -3975,7 +3992,9 @@ Ordinary builds do not include the shim and pay nothing for it.
     *(later)* A cycle detector or weak references.
 - **Implemented so far:**
   - Every heap object (struct, enum, `String`, closure) has a header `[-8] size | [-4]
-    count`. A negative count marks a static object.
+    count`. A negative count marks a static object. The size is a multiple of 8, and its
+    low bit marks an object to fill with zeros when it is freed: what a `Secret` holds
+    (§4).
   - Allocation pops a free list per size class (multiples of 8 up to 1 KiB; larger objects
     share one first-fit list) and bumps the heap otherwise. Freed objects go back on their
     list, except, in a module without threads, an object of more than 128 bytes that is

@@ -1357,7 +1357,9 @@ pub opaque struct Secret[T] { hidden: T }
 A value that must not be shown. It has no `Show` and no `Json`, so
 printing it, putting it in a string or a response, or deriving `Show` for
 a type that holds it is a type error. `expose()` takes the value out
-where it is needed, which a review can find.
+where it is needed, which a review can find. Its memory is filled with
+zeros when it is freed; what was worked out from it, and copies outside
+the program, are not.
 
 #### Secret.new
 
@@ -1365,7 +1367,8 @@ where it is needed, which a review can find.
 pub fn new(value: T) -> Secret[T]
 ```
 
-`value`, kept from being shown.
+`value`, kept from being shown. The memory of `value` is filled with
+zeros when it is freed, whoever lets go of it last.
 
 #### x.expose
 

@@ -3911,8 +3911,7 @@ fn bytes_scan_function() -> Function {
     let i = l.i32();
     let len = l.i32();
     let c = l.i32();
-    let bits = l.i32();
-    let [vx, vy, vlo, vhi] = [(); 4].map(|()| l.add(ValType::V128));
+    let [vx, vy, vlo, vhi, block, found, next] = [(); 7].map(|()| l.add(ValType::V128));
     let mut f = l.function();
     let mut s = f.instructions();
     let is_byte = |s: &mut InstructionSink<'_>, v: u32| {
@@ -3992,6 +3991,32 @@ fn bytes_scan_function() -> Function {
                 .i8x16_splat()
                 .local_set(v);
         }
+        // Which of the 16 bytes at `i + at` are looked for: against x and y,
+        // then against the bounds.
+        let looked_for = |s: &mut InstructionSink<'_>, at: u32| {
+            s.local_get(bytes)
+                .local_get(i)
+                .i32_add()
+                .v128_load(mem(ARR_SLOTS + at, 0))
+                .local_set(block);
+            s.local_get(block).local_get(vx).i8x16_eq();
+            s.local_get(block).local_get(vy).i8x16_eq().v128_or();
+            s.local_get(block).local_get(vlo).i8x16_lt_u().v128_or();
+            s.local_get(block).local_get(vhi).i8x16_gt_u().v128_or();
+        };
+        // Whether there is one is asked first: that takes fewer instructions
+        // than where it is, which only the last block has to say.
+        let return_first = |s: &mut InstructionSink<'_>, found: u32, at: i32| {
+            s.local_get(i)
+                .local_get(found)
+                .i8x16_bitmask()
+                .i32_ctz()
+                .i32_add();
+            if at > 0 {
+                s.i32_const(at).i32_add();
+            }
+            s.i64_extend_i32_u().return_();
+        };
         s.block(BlockType::Empty).loop_(BlockType::Empty);
         s.local_get(i)
             .i32_const(16)
@@ -3999,32 +4024,33 @@ fn bytes_scan_function() -> Function {
             .local_get(len)
             .i32_gt_u()
             .br_if(1);
-        // The 16 bytes, twice: against x and y, then against the bounds.
-        for (n, v) in [vx, vy, vlo, vhi].into_iter().enumerate() {
-            s.local_get(bytes)
-                .local_get(i)
-                .i32_add()
-                .v128_load(mem(ARR_SLOTS, 0))
-                .local_get(v);
-            match n {
-                0 | 1 => s.i8x16_eq(),
-                2 => s.i8x16_lt_u(),
-                _ => s.i8x16_gt_u(),
-            };
-            if n > 0 {
-                s.v128_or();
-            }
-        }
-        s.i8x16_bitmask().local_tee(bits);
+        looked_for(&mut s, 0);
+        s.local_tee(found).v128_any_true();
         s.if_(BlockType::Empty);
-        s.local_get(i)
-            .local_get(bits)
-            .i32_ctz()
-            .i32_add()
-            .i64_extend_i32_u()
-            .return_();
+        return_first(&mut s, found, 0);
         s.end();
         s.local_get(i).i32_const(16).i32_add().local_set(i);
+        // Two blocks at a time after the first: most strings end in it.
+        s.loop_(BlockType::Empty);
+        s.local_get(i)
+            .i32_const(32)
+            .i32_add()
+            .local_get(len)
+            .i32_le_u();
+        s.if_(BlockType::Empty);
+        looked_for(&mut s, 0);
+        s.local_set(found);
+        looked_for(&mut s, 16);
+        s.local_tee(next).local_get(found).v128_or().v128_any_true();
+        s.if_(BlockType::Empty);
+        s.local_get(found).v128_any_true();
+        s.if_(BlockType::Empty);
+        return_first(&mut s, found, 0);
+        s.end();
+        return_first(&mut s, next, 16);
+        s.end();
+        s.local_get(i).i32_const(32).i32_add().local_set(i);
+        s.br(1).end().end();
         s.br(0).end().end();
     }
     s.end();
@@ -6907,17 +6933,13 @@ impl Ctx<'_> {
                     s.end();
                 }
                 s.local_get(ta)
-                    .local_get(ta)
                     .i32_load(mem(ARR_LEN, 2))
                     .local_get(to)
                     .local_get(from)
                     .i64_sub()
                     .i32_wrap_i64()
-                    .i32_add()
-                    .i32_const(0)
-                    .i32_const(shift(Slot::One))
-                    .call(rc.array_own_index())
-                    .local_set(ta);
+                    .i32_add();
+                self.own_bytes(s, ta);
                 // memory.copy(a + 8 + a.len, other + 8 + from, to - from)
                 s.local_get(ta)
                     .local_get(ta)
@@ -7274,6 +7296,33 @@ impl Ctx<'_> {
         }
         s.i32_const(self.managed(elem) as i32)
             .i32_const(shift(bytes))
+            .call(rc.array_own_index())
+            .local_set(ta);
+        s.end();
+    }
+
+    /// Makes local `ta` bytes it owns alone, with room for as many as the
+    /// stack says. Checked here as in [`Self::array_own`], with a call only
+    /// to copy them or to grow.
+    fn own_bytes(&self, s: &mut InstructionSink<'_>, ta: u32) {
+        let rc = self.rc.expect("arrays are reference counted");
+        let room = self.rc_scratch + 1;
+        s.local_tee(room)
+            .local_get(ta)
+            .i32_load(mem(ARR_CAP, 2))
+            .i32_gt_u();
+        header_of(s, ta);
+        if self.threaded {
+            s.i32_atomic_load(mem(HDR_RC, 2));
+        } else {
+            s.i32_load(mem(HDR_RC, 2));
+        }
+        s.i32_const(1).i32_ne().i32_or();
+        s.if_(BlockType::Empty);
+        s.local_get(ta)
+            .local_get(room)
+            .i32_const(0)
+            .i32_const(shift(Slot::One))
             .call(rc.array_own_index())
             .local_set(ta);
         s.end();

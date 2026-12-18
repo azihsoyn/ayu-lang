@@ -168,6 +168,115 @@ const VOID_ELEMENTS: &[&str] = &[
     "wbr",
 ];
 
+/// The elements of SVG whose names have capitals. (The HTML Standard's tables, "any other
+/// start tag" in foreign content and "adjust SVG attributes", §13.2.6.)
+const SVG_TAGS: &[&str] = &[
+    "altGlyph",
+    "altGlyphDef",
+    "altGlyphItem",
+    "animateColor",
+    "animateMotion",
+    "animateTransform",
+    "clipPath",
+    "feBlend",
+    "feColorMatrix",
+    "feComponentTransfer",
+    "feComposite",
+    "feConvolveMatrix",
+    "feDiffuseLighting",
+    "feDisplacementMap",
+    "feDistantLight",
+    "feDropShadow",
+    "feFlood",
+    "feFuncA",
+    "feFuncB",
+    "feFuncG",
+    "feFuncR",
+    "feGaussianBlur",
+    "feImage",
+    "feMerge",
+    "feMergeNode",
+    "feMorphology",
+    "feOffset",
+    "fePointLight",
+    "feSpecularLighting",
+    "feSpotLight",
+    "feTile",
+    "feTurbulence",
+    "foreignObject",
+    "glyphRef",
+    "linearGradient",
+    "radialGradient",
+    "textPath",
+];
+
+/// The attributes of SVG whose names have capitals, from the same place.
+const SVG_ATTRS: &[&str] = &[
+    "attributeName",
+    "attributeType",
+    "baseFrequency",
+    "baseProfile",
+    "calcMode",
+    "clipPathUnits",
+    "diffuseConstant",
+    "edgeMode",
+    "filterUnits",
+    "glyphRef",
+    "gradientTransform",
+    "gradientUnits",
+    "kernelMatrix",
+    "kernelUnitLength",
+    "keyPoints",
+    "keySplines",
+    "keyTimes",
+    "lengthAdjust",
+    "limitingConeAngle",
+    "markerHeight",
+    "markerUnits",
+    "markerWidth",
+    "maskContentUnits",
+    "maskUnits",
+    "numOctaves",
+    "pathLength",
+    "patternContentUnits",
+    "patternTransform",
+    "patternUnits",
+    "pointsAtX",
+    "pointsAtY",
+    "pointsAtZ",
+    "preserveAlpha",
+    "preserveAspectRatio",
+    "primitiveUnits",
+    "refX",
+    "refY",
+    "repeatCount",
+    "repeatDur",
+    "requiredExtensions",
+    "requiredFeatures",
+    "specularConstant",
+    "specularExponent",
+    "spreadMethod",
+    "startOffset",
+    "stdDeviation",
+    "stitchTiles",
+    "surfaceScale",
+    "systemLanguage",
+    "tableValues",
+    "targetX",
+    "targetY",
+    "textLength",
+    "viewBox",
+    "viewTarget",
+    "xChannelSelector",
+    "yChannelSelector",
+    "zoomAndPan",
+];
+
+/// `name` as SVG writes it, when it is in `names` but for its capitals.
+fn svg_name(names: &[&'static str], name: &str) -> Option<&'static str> {
+    names.iter().find(|n| n.eq_ignore_ascii_case(name)).copied()
+}
+
 /// The markers of `lex_file`'s stack of open brackets for markup. Inside a
 /// tag or content the lexer reads markup; in the others, Ayu code.
 mod mark {
@@ -281,7 +390,11 @@ fn open_element(
     let (span, start) = (at.span(), at.i);
     at.advance(1);
     let name = at.name().unwrap_or_default().to_string();
-    if name.bytes().any(|b| b.is_ascii_uppercase()) {
+    if let Some(svg) = svg_name(SVG_TAGS, &name) {
+        if svg != name {
+            return Err(at.error(format!("<{name}>: SVG writes it <{svg}>")));
+        }
+    } else if name.bytes().any(|b| b.is_ascii_uppercase()) {
         return Err(at.error(format!(
             "<{name}>: a tag is an HTML element's name, in lowercase; a component is a function, called in a hole: ${{{}(...)}}",
             name.to_lowercase()
@@ -331,7 +444,11 @@ fn markup_tag(
             Some(_) => at.error(format!("expected an attribute, '>' or '/>' in <{tag}>")),
         });
     };
-    if name.bytes().any(|b| b.is_ascii_uppercase()) {
+    if let Some(svg) = svg_name(SVG_ATTRS, &name) {
+        if svg != name {
+            return Err(at.error(format!("{name}: SVG writes it {svg}")));
+        }
+    } else if name.bytes().any(|b| b.is_ascii_uppercase()) {
         let fix = match name.as_str() {
             "className" => "class".to_string(),
             "htmlFor" => "for".to_string(),

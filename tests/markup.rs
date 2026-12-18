@@ -212,6 +212,16 @@ fn mistakes_are_errors() {
         ("void", "<p><input></p>", "write it <input ... />"),
         ("upper", "<Card></Card>", "a component is a function"),
         ("class", "<p className=\"x\">a</p>", "lowercase: class"),
+        (
+            "svg_tag",
+            "<svg><lineargradient/></svg>",
+            "SVG writes it <linearGradient>",
+        ),
+        (
+            "svg_attr",
+            "<svg viewbox=\"0 0 1 1\"/>",
+            "SVG writes it viewBox",
+        ),
         ("ref", "<p>&copy;</p>", "&copy; is not a reference"),
         ("lt", "<p>a < b</p>", "write &lt;"),
         ("event", "<p onclick=\"x\">a</p>", "onclick takes a message"),

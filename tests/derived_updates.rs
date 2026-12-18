@@ -155,7 +155,7 @@ import { start as startDerived } from "./derived/ayu.js";
 import { readFileSync } from "node:fs";
 // A stand-in for the DOM that keeps listeners, so clicks can be fired.
 class Node_ {
-  constructor(tag, text) { this.tag = tag; this.data = text; this.childNodes = []; this.parentNode = null; this.listeners = {}; this.attrs = {}; }
+  constructor(tag, text, ns) { this.tag = tag; this.namespaceURI = ns; this.data = text; this.childNodes = []; this.parentNode = null; this.listeners = {}; this.attrs = {}; }
   appendChild(c) { return this.insertBefore(c, null); }
   insertBefore(c, ref) {
     if (c.parentNode) c.parentNode.removeChild(c);
@@ -168,11 +168,12 @@ class Node_ {
   replaceChild(c, old) { this.insertBefore(c, old); return this.removeChild(old); }
   replaceWith(c) { this.parentNode.replaceChild(c, this); }
   set textContent(t) { for (const c of [...this.childNodes]) this.removeChild(c); if (t) this.appendChild(new Node_(undefined, t)); }
+  get localName() { return this.tag; }
   get tagName() { return this.tag?.toUpperCase(); }
   get firstChild() { return this.childNodes[0] ?? null; }
   get nextSibling() { const s = this.parentNode?.childNodes; return s ? s[s.indexOf(this) + 1] ?? null : null; }
   cloneNode(deep) {
-    const c = new Node_(this.tag, this.data);
+    const c = new Node_(this.tag, this.data, this.namespaceURI);
     c.attrs = { ...this.attrs };
     if (deep) for (const k of this.childNodes) c.appendChild(k.cloneNode(true));
     return c;
@@ -188,11 +189,12 @@ class Node_ {
 }
 globalThis.document = {
   createElement: (tag) => new Node_(tag),
+  createElementNS: (ns, tag) => new Node_(tag, undefined, ns),
   createTextNode: (text) => new Node_(undefined, text),
 };
 const html = (n) => n.tag === undefined
   ? n.data
-  : `<${n.tag}${Object.keys(n.attrs).sort().map((k) => ` ${k}="${n.attrs[k]}"`).join("")}${n.value === undefined ? "" : ` .value="${n.value}"`}>${n.childNodes.map(html).join("")}</${n.tag}>`;
+  : `<${n.namespaceURI ? "svg:" : ""}${n.tag}${Object.keys(n.attrs).sort().map((k) => ` ${k}="${n.attrs[k]}"`).join("")}${n.value === undefined ? "" : ` .value="${n.value}"`}>${n.childNodes.map(html).join("")}</${n.tag}>`;
 // Each element's events, and the element: the page itself listens for a
 // derived page's.
 const events = (n, out = []) => {
@@ -338,6 +340,88 @@ fn links_whose_address_may_run_are_the_page_view_draws() {
     commutes("links", &src);
     commutes("link-fns", LINK_FNS);
     assert!(!report("link-fns-report", LINK_FNS).contains("not derived"));
+}
+
+/// An `<svg>`'s elements are SVG's however they come to the page: with it, in
+/// a list, drawn again by an `$if`, or from a function; those in a
+/// `<foreignObject>` are HTML's. A browser draws nothing of an HTML `<rect>`.
+fn charts() -> String {
+    APP.replace(
+        "fn view(m: Model) -> html.Html[Msg] =",
+        r##"fn dot(x: Int) -> html.Html[Msg] = <circle cx=${x} r="2"/>
+
+fn view(m: Model) -> html.Html[Msg] ="##,
+    )
+    .replace(
+        "    <ul>\n",
+        r##"    <svg viewBox="0 0 100 20" class=${if m.loud { "loud" } else { "quiet" }}>
+      <defs><linearGradient id="g"><stop offset="0"/></linearGradient></defs>
+      <g>
+        $for it in m.items key it.id {
+          <rect x=${it.id} height=${if it.done { 9 } else { 4 }} fill="url(#g)"><title>${it.label}</title></rect>
+        }
+      </g>
+      <g>$if m.loud { <path d="M0 0"/> } else { <text>${m.clicks}</text> }</g>
+      <g>${dot(m.next)}</g>
+      <foreignObject><p>${m.clicks}</p></foreignObject>
+    </svg>
+    <ul>
+"##,
+    )
+}
+
+#[test]
+fn an_svg_is_made_of_svgs_elements() {
+    let src = charts();
+    assert!(src.contains("<foreignObject>") && src.contains("dot(m.next)"));
+    commutes("charts", &src);
+    // And that they are SVG's at all, on the page without a browser.
+    let dir = std::env::temp_dir().join(format!("ayu-svg-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("app.ayu"), &src).unwrap();
+    for (name, flags) in [("compiled", &[][..]), ("vdom", &["--vdom"][..])] {
+        let out = dir.join(name);
+        let app = dir.join("app.ayu");
+        let mut args = vec!["build", app.to_str().unwrap(), "--target", "web"];
+        args.extend_from_slice(flags);
+        args.extend(["-o", out.to_str().unwrap()]);
+        let (ok, _, err) = ayu_cli(&args);
+        assert!(ok, "{name}: {err}");
+        std::fs::write(
+            out.join("drive.mjs"),
+            r##"
+import { start } from "./ayu.js";
+import { document, mount } from "./dom.js";
+import { readFileSync } from "node:fs";
+globalThis.document = document;
+const made = { html: new Set(), svg: new Set() };
+const root = mount();
+const app = await start(readFileSync(new URL("./app.wasm", import.meta.url)), root);
+const look = (n) => {
+  if (n.tag !== undefined) made[n.namespaceURI === "http://www.w3.org/2000/svg" ? "svg" : "html"].add(n.tag);
+  n.childNodes.forEach(look);
+};
+look(root);
+console.log(`${[...made.svg].sort()} | ${[...made.html].sort()}`);
+"##,
+        )
+        .unwrap();
+        let node = std::process::Command::new("node")
+            .arg(out.join("drive.mjs"))
+            .output();
+        let Ok(node) = node else {
+            eprintln!("node is not installed: not running the web app");
+            return;
+        };
+        assert_eq!(
+            String::from_utf8_lossy(&node.stdout).trim(),
+            "circle,defs,foreignObject,g,linearGradient,rect,stop,svg,text,title | button,div,li,p,ul",
+            "{name}: {}",
+            String::from_utf8_lossy(&node.stderr)
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A part made by a function whose message type only the page decides.

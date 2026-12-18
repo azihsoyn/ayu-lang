@@ -4987,7 +4987,9 @@ pub fn main() with Stdio {
 - **Strict going in.** Every element is closed, and an element without content is
   written `<input ... />`. A closing tag names the element it closes, and a wrong one is
   an error (`expected </li>, found </ul>`). Tag and attribute names are HTML's, in
-  lowercase: `<Card>` and `className` are errors that say what to write.
+  lowercase: `<Card>` and `className` are errors that say what to write. SVG's are as SVG
+  writes them (`viewBox`, `<linearGradient>`), and `viewbox`, which a browser would not
+  read, is an error too.
 - **Text** is text: `{`, `}` and a `$` before anything but `{`, `if`, `for` or `match`
   are written as they are. `&amp;`, `&lt;`, `&gt;`, `&quot;`, `&nbsp;` and `&#digits;`
   are the references; `<` in text is written `&lt;`. Whitespace with a line break at

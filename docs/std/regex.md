@@ -274,10 +274,10 @@ How many groups the pattern has, the whole match not counted.
 ### Captures.at
 
 ```ayu fragment
-fn regex.Captures.at(self: regex.Captures, i: Int) -> Option[String] requires 0 <= i && 2 * i < self.slots.len()
+fn regex.Captures.at(self: regex.Captures, i: Int) -> Option[String] requires 0 <= i && i < self.slots.len() / 2
 ```
 
-Requires `0 <= i && 2 * i < self.slots.len()`.
+Requires `0 <= i && i < self.slots.len() / 2`.
 
 What group `i` matched (0 is the whole match), or `None` if it took no
 part in the match (`(a)|b` matching "b").

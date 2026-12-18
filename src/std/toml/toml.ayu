@@ -138,16 +138,21 @@ fn table_text(fields: Array[(String, json.Value)], names: List[String], at: Stri
         all = table_text(inner, inside, path, if only_tables { all } else { all.push(if all.is_empty() { "[" } else { "\n[" }).push(header).push("]\n") })?
       }
       json.Array(items) => if is_tables(f.1) {
-        var i = 0
-        for item in items {
-          match item {
-            json.Object(inner) => {
-              all = table_text(inner, inside, json.path_item(path, i), all.push(if all.is_empty() { "[[" } else { "\n[[" }).push(header).push("]]\n"))?
-            }
-            _ => {}
-          }
-          i = i + 1
-        }
+        all = tables_text(items, inside, header, path, all)?
+      }
+      _ => {}
+    }
+  }
+  Ok(all)
+}
+
+// The pieces of the tables `items` after `out`, each under `header`.
+fn tables_text(items: Array[json.Value], names: List[String], header: String, at: String, out: Array[String]) -> Result[Array[String], json.Error] {
+  var all = out
+  for i in 0..items.len() {
+    match items.at(i) {
+      json.Object(inner) => {
+        all = table_text(inner, names, json.path_item(at, i), all.push(if all.is_empty() { "[[" } else { "\n[[" }).push(header).push("]]\n"))?
       }
       _ => {}
     }
@@ -222,43 +227,66 @@ fn quoted_text(s: String) -> String {
   out.push(34).decode_utf8().unwrap_or("\"\"")
 }
 
+// The table that a header names, and how many names that is.
+struct Header {
+  names: List[String]
+  depth: Int
+} where 0 <= depth && depth <= max_depth()
+
 /// Reads TOML text as a `json.Value`: the object its top table is.
 pub fn parse(source: String) -> Result[json.Value, json.Error] {
   let b = source.to_bytes()
   var doc = no_table()
   // The table that the keys are in: the last header's.
-  var table: List[String] = Nil
+  var table = Header { names: Nil, depth: 0 }
   // (A file may start with a byte order mark, as some editors write one.)
   let start = if byte(b, 0) == 239 && byte(b, 1) == 187 && byte(b, 2) == 191 { 3 } else { 0 }
   var i = blank(b, start)?
   while i < b.len() {
-    if byte(b, i) == 91 {
-      let many = byte(b, i + 1) == 91
-      let k = keys(b, spaces(b, if many { i + 2 } else { i + 1 }), 0)?
-      if byte(b, k.next) != 93 || (many && byte(b, k.next + 1) != 93) {
-        return syntax(b, k.next, if many { "expected ']]'" } else { "expected ']'" })
-      }
-      doc = match open_in(doc, Nil, k.names, many) {
-        Ok(d) => d
-        Err(what) => return syntax(b, i, what)
-      }
-      table = k.names
-      i = line_end(b, if many { k.next + 2 } else { k.next + 1 })?
-    } else {
-      let k = keys(b, i, table.len())?
-      if byte(b, k.next) != 61 {
-        return syntax(b, k.next, "expected '='")
-      }
-      let v = value(b, spaces(b, k.next + 1), table.len() + k.names.len() - 1)?
-      doc = match put(doc, table, k.names, v.value) {
-        Ok(d) => d
-        Err(what) => return syntax(b, i, what)
-      }
-      i = line_end(b, v.next)?
-    }
-    i = blank(b, i)?
+    let line = if byte(b, i) == 91 { header(b, i, doc)? } else { pair(b, i, doc, table)? }
+    doc = line.doc
+    table = line.table
+    i = blank(b, line.next)?
   }
   Ok(finished_table(doc))
+}
+
+// What is read after a line: its end, and the table that the next keys are in.
+struct Line {
+  doc: Table
+  table: Header
+  next: Int
+}
+
+// The header at the `[` at `i`.
+fn header(b: Bytes, i: Int, doc: Table) -> Result[Line, json.Error]
+  requires 0 <= i && i < b.len()
+{
+  let many = byte(b, i + 1) == 91
+  let k = keys(b, spaces(b, if many { i + 2 } else { i + 1 }), 0)?
+  if byte(b, k.next) != 93 || (many && byte(b, k.next + 1) != 93) {
+    return syntax(b, k.next, if many { "expected ']]'" } else { "expected ']'" })
+  }
+  let grown = match open_in(doc, Nil, k.names, many) {
+    Ok(d) => d
+    Err(what) => return syntax(b, i, what)
+  }
+  let next = line_end(b, if many { k.next + 2 } else { k.next + 1 })?
+  Ok(Line { doc: grown, table: Header { names: k.names, depth: k.depth }, next: next })
+}
+
+// The key at `i` and its value, in `table`.
+fn pair(b: Bytes, i: Int, doc: Table, table: Header) -> Result[Line, json.Error] {
+  let k = keys(b, i, table.depth)?
+  if byte(b, k.next) != 61 {
+    return syntax(b, k.next, "expected '='")
+  }
+  let v = value(b, spaces(b, k.next + 1), k.depth - 1)?
+  let grown = match put(doc, table.names, k.names, v.value) {
+    Ok(d) => d
+    Err(what) => return syntax(b, i, what)
+  }
+  Ok(Line { doc: grown, table: table, next: line_end(b, v.next)? })
 }
 
 // ------------------------------------------------------------ the tables
@@ -483,16 +511,20 @@ struct Keys {
   names: List[String]
   // After the key and the spaces that follow it.
   next: Int
-}
+  // How deep the last name is: one more than the tables it is in.
+  depth: Int
+} where 1 <= depth && depth <= max_depth()
 
 // A key at `start`: a name, or names with `.` between them. A name is bare
 // (`a-b_1`) or quoted. It is in tables `depth` deep, and each name but the
 // last is one more.
-fn keys(b: Bytes, start: Int, depth: Int) -> Result[Keys, json.Error] {
+fn keys(b: Bytes, start: Int, depth: Int where 0 <= depth && depth <= max_depth()) -> Result[Keys, json.Error] {
   var names: List[String] = Nil
   var count = depth
   var i = start
-  while true {
+  while true
+    invariant 0 <= count && count <= max_depth()
+  {
     count = count + 1
     if count > max_depth() {
       return syntax(b, i, "nested deeper than ${max_depth()} levels")
@@ -519,7 +551,7 @@ fn keys(b: Bytes, start: Int, depth: Int) -> Result[Keys, json.Error] {
     }
     i = spaces(b, i)
     if byte(b, i) != 46 {
-      return Ok(Keys { names: names.reverse(), next: i })
+      return Ok(Keys { names: names.reverse(), next: i, depth: count })
     }
     i = spaces(b, i + 1)
   }
@@ -540,7 +572,9 @@ fn finished(b: Bytes, start: Int, out: Bytes, next: Int) -> Result[Text, json.Er
 
 // A string at its quote: `"..."` with escapes, `'...'` without, and each on
 // several lines between three quotes.
-fn string(b: Bytes, i: Int) -> Result[Text, json.Error] {
+fn string(b: Bytes, i: Int) -> Result[Text, json.Error]
+  requires 0 <= i && i < b.len()
+{
   let q = byte(b, i)
   let multi = byte(b, i + 1) == q && byte(b, i + 2) == q
   let from = if multi { i + 3 } else { i + 1 }
@@ -559,9 +593,13 @@ fn first_line(b: Bytes, i: Int) -> Int =
   }
 
 // How many `quote`s are at `i`, up to six.
-fn quotes(b: Bytes, i: Int, quote: Int) -> Int {
+fn quotes(b: Bytes, i: Int, quote: Int) -> Int
+  requires 0 <= i && i < b.len()
+{
   var n = 0
-  while n < 6 && byte(b, i + n) == quote {
+  while n < 6 && byte(b, i + n) == quote
+    invariant 0 <= n && n <= 6
+  {
     n = n + 1
   }
   n
@@ -701,13 +739,18 @@ fn literal(b: Bytes, start: Int, multi: Bool) -> Result[Text, json.Error] {
   syntax(b, i, "the text ends inside a string")
 }
 
-// The number that `n` hex digits at `i` are, or -1.
-fn hex(b: Bytes, i: Int, n: Int) -> Int {
+// The character's number that `n` hex digits at `i` are, or -1: also for
+// one that is more than any character's.
+fn hex(b: Bytes, i: Int, n: Int) -> Int
+  requires 0 <= i && i <= b.len() + 2 && 0 <= n && n <= 8
+{
   var x = 0
   var k = 0
-  while k < n {
+  while k < n
+    invariant 0 <= k && k <= n && 0 <= x && x <= 17825791
+  {
     let d = digit(byte(b, i + k))
-    if d < 0 || d > 15 {
+    if d < 0 || d > 15 || x > 1114111 {
       return -1
     }
     x = x * 16 + d
@@ -748,7 +791,7 @@ struct Parsed {
   next: Int
 }
 
-fn value(b: Bytes, i: Int, depth: Int) -> Result[Parsed, json.Error] {
+fn value(b: Bytes, i: Int, depth: Int where 0 <= depth && depth <= max_depth()) -> Result[Parsed, json.Error] {
   let c = byte(b, i)
   if c == 34 || c == 39 {
     let s = string(b, i)?
@@ -765,7 +808,7 @@ fn value(b: Bytes, i: Int, depth: Int) -> Result[Parsed, json.Error] {
 
 // The items of an array, after its `[`. It may go over lines, and a comma
 // may follow its last item.
-fn array(b: Bytes, start: Int, depth: Int) -> Result[Parsed, json.Error] {
+fn array(b: Bytes, start: Int, depth: Int where 1 <= depth && depth <= max_depth()) -> Result[Parsed, json.Error] {
   var i = blank(b, start)?
   var items: Array[json.Value] = []
   while true {
@@ -787,7 +830,7 @@ fn array(b: Bytes, start: Int, depth: Int) -> Result[Parsed, json.Error] {
 // The keys of an inline table, after its `{`: on one line or several, with
 // comments between them, and a comma after the last or not (TOML 1.1). A
 // key and its value are on one line.
-fn inline(b: Bytes, start: Int, depth: Int) -> Result[Parsed, json.Error] {
+fn inline(b: Bytes, start: Int, depth: Int where 1 <= depth && depth <= max_depth()) -> Result[Parsed, json.Error] {
   var doc = no_table()
   var i = blank(b, start)?
   if byte(b, i) == 125 {
@@ -798,7 +841,7 @@ fn inline(b: Bytes, start: Int, depth: Int) -> Result[Parsed, json.Error] {
     if byte(b, k.next) != 61 {
       return syntax(b, k.next, "expected '='")
     }
-    let v = value(b, spaces(b, k.next + 1), depth + k.names.len() - 1)?
+    let v = value(b, spaces(b, k.next + 1), k.depth)?
     doc = match put(doc, Nil, k.names, v.value) {
       Ok(d) => d
       Err(what) => return syntax(b, i, what)
@@ -824,7 +867,9 @@ fn is_plain(c: Int) -> Bool = is_digit(c) || is_letter(c) || c == 43 || c == 45 
 // A value that is not quoted: `true`, a number, a date or a time.
 fn scalar(b: Bytes, i: Int) -> Result[Parsed, json.Error] {
   var j = i
-  while is_plain(byte(b, j)) {
+  while is_plain(byte(b, j))
+    invariant j == i || (0 <= i && i < j && j <= b.len())
+  {
     j = j + 1
   }
   if j == i {
@@ -861,11 +906,16 @@ fn scalar(b: Bytes, i: Int) -> Result[Parsed, json.Error] {
   Ok(Parsed { value: n, next: j })
 }
 
-// The number that `n` digits of `t` at `i` are, or -1.
-fn decimal(t: Bytes, i: Int, n: Int) -> Int {
+// The number that `n` digits of `t` at `i` are, or -1: at most four.
+fn decimal(t: Bytes, i: Int, n: Int) -> Int
+  requires 0 <= i && i <= t.len() + 16 && 0 <= n && n <= 4
+{
   var x = 0
   var k = 0
-  while k < n {
+  while k < n
+    invariant 0 <= k && k <= n && 0 <= x && x < 10000
+    invariant (k > 0 || x == 0) && (k > 1 || x < 10) && (k > 2 || x < 100) && (k > 3 || x < 1000)
+  {
     if !is_digit(byte(t, i + k)) {
       return -1
     }
@@ -877,7 +927,9 @@ fn decimal(t: Bytes, i: Int, n: Int) -> Int {
 
 // Whether a date is at `i`: `1979-05-27`, a day that there is (not
 // `2025-02-29`).
-fn date_at(t: Bytes, i: Int) -> Bool {
+fn date_at(t: Bytes, i: Int) -> Bool
+  requires 0 <= i && i <= t.len()
+{
   let year = decimal(t, i, 4)
   let month = decimal(t, i + 5, 2)
   let day = decimal(t, i + 8, 2)
@@ -896,7 +948,10 @@ fn days_in(year: Int, month: Int) -> Int =
 // Where the time at `i` ends (`07:32:00`, `07:32:00.5`, or `07:32` without
 // its seconds, TOML 1.1), or -1. A fraction is of seconds: `07:32.5` is not
 // a time.
-fn time_at(t: Bytes, i: Int) -> Int {
+fn time_at(t: Bytes, i: Int) -> Int
+  requires 0 <= i && i <= t.len()
+  ensures -1 <= result && result <= t.len() + 9
+{
   let hour = decimal(t, i, 2)
   let minute = decimal(t, i + 3, 2)
   if hour < 0 || hour > 23 || byte(t, i + 2) != 58 || minute < 0 || minute > 59 {
@@ -915,7 +970,9 @@ fn time_at(t: Bytes, i: Int) -> Int {
     if !is_digit(byte(t, end)) {
       return -1
     }
-    while is_digit(byte(t, end)) {
+    while is_digit(byte(t, end))
+      invariant 0 <= end && end <= t.len() + 9
+    {
       end = end + 1
     }
   }
@@ -993,11 +1050,13 @@ fn number(b: Bytes, at: Int, t: Bytes) -> Result[json.Value, json.Error] {
     var x = 0
     var i = 2
     while i < t.len() {
-      if byte(t, i) != 95 {
-        if x > (9223372036854775807 - digit(byte(t, i))) / base {
+      // (What is no digit is a `_`.)
+      let d = digit(byte(t, i))
+      if d >= 0 {
+        if x > (9223372036854775807 - d) / base {
           return syntax(b, at, "the number is too large for an Int")
         }
-        x = x * base + digit(byte(t, i))
+        x = x * base + d
       }
       i = i + 1
     }

@@ -1,7 +1,7 @@
 # The checks of std/config that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "c62b6012729b4c16"
+hash = "0dff92fa4d77d2cc"
 prelude = [
   "Int.eq",
   "List.eq",
@@ -35,6 +35,7 @@ prelude = [
   "decimal_five_base_lo",
   "decimal_five_hi",
   "decimal_five_lo",
+  "decimal_five_near_hi",
   "decimal_five_off",
   "decimal_five_small",
   "decimal_float_of",

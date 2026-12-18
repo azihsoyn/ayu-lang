@@ -1,7 +1,7 @@
 # The checks of std/html that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "70f7563e4ef1e83e"
+hash = "37534903fb076dfe"
 prelude = [
   "Bytes.eq",
   "Bytes.to_string",
@@ -43,6 +43,7 @@ prelude = [
   "decimal_five_base_lo",
   "decimal_five_hi",
   "decimal_five_lo",
+  "decimal_five_near_hi",
   "decimal_five_off",
   "decimal_five_small",
   "decimal_float_of",

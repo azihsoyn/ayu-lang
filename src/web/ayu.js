@@ -249,7 +249,7 @@ export async function start(source, mount, options = {}) {
       const doc = mount?.ownerDocument ?? globalThis.document;
       if (onKey === null && doc) {
         onKey = (e) => {
-          if (keys.has(e.key)) view.dispatch(-3, `key ${e.key}`);
+          if (keys.has(e.key) && !composing("keydown", e)) view.dispatch(-3, `key ${e.key}`);
         };
         doc.addEventListener("keydown", onKey);
       }
@@ -1304,6 +1304,7 @@ function listenFor(events, view) {
     if (kinds.has(kind)) continue;
     kinds.add(kind);
     mount.addEventListener(kind, (e) => {
+      if (composing(kind, e)) return;
       for (let n = e.target; n && n !== mount; n = n.parentNode) {
         if (n.__ayuOn?.[kind] !== undefined) {
           if (owned(kind, n)) e.preventDefault();
@@ -1334,6 +1335,15 @@ function owned(kind, node) {
 }
 
 /**
+ * Whether a key is for the input method (Japanese, Chinese, Korean), not the
+ * page: the Enter that accepts a conversion is not one that sends a form.
+ * Safari ends the composition before that Enter, and says so by `keyCode`.
+ */
+function composing(kind, e) {
+  return kind.startsWith("key") && (e.isComposing === true || e.keyCode === 229);
+}
+
+/**
  * What an event says: whether a checkbox is checked, the key, or the value
  * of what was edited.
  */
@@ -1359,6 +1369,7 @@ function listen(node, events, view) {
     if (state.listening.has(kind)) continue;
     state.listening.add(kind);
     node.addEventListener(kind, (e) => {
+      if (composing(kind, e)) return;
       const now = node.__ayu.events;
       // A file input's files are read before its handler gets them.
       if (kind === "change" && now["change:files"] !== undefined) {

@@ -717,7 +717,21 @@ impl Gen {
                         addressed = true;
                     }
                     let plain_text = self.always_text(&xs[0], loops);
-                    let x = self.hole(&xs[0]);
+                    let mut x = self.hole(&xs[0]);
+                    // A call that gives a page's part may leave its message
+                    // type to where it stands (`html.el("b", [], [])`, a
+                    // `fn badge[M](...) -> html.Html[M]`): it is said here.
+                    if let ExprKind::Call(f, _) = &plain(&xs[0]).kind
+                        && (self.html_fns.contains(f)
+                            || f.strip_prefix("std/html.").is_some_and(|f| {
+                                ["el", "link", "text"].contains(&f) || ELEMENT_FNS.contains(&f)
+                            }))
+                    {
+                        x = format!(
+                            "let ayu_part: Array[html.Html[{}]] = html.nodes({{\n{x}\n}})\nayu_part",
+                            self.msg_type
+                        );
+                    }
                     raw_children.push(Child::TextOf(reads, x, plain_text));
                 }
                 // A value, `$if` or `$match`: worked out again, and the

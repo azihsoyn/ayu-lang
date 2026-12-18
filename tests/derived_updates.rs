@@ -338,6 +338,34 @@ fn links_whose_address_may_run_are_the_page_view_draws() {
     assert!(!report("link-fns-report", LINK_FNS).contains("not derived"));
 }
 
+/// A part made by a function whose message type only the page decides.
+fn parts() -> String {
+    APP.replace(
+        "fn view(m: Model) -> html.Html[Msg] =",
+        r#"fn badge[M](n: Int) -> html.Html[M] = html.span([html.class("n${n}")], [html.text("${n}")])
+
+fn view(m: Model) -> html.Html[Msg] ="#,
+    )
+    .replace(
+        "    <ul>\n",
+        r#"    ${badge(m.clicks)}
+    <p>${html.el("b", [], [html.text("${m.next}")])} and ${badge(7)}</p>
+    <ul>
+"#,
+    )
+    .replace(
+        "${it.label}</button>",
+        "${it.label}</button>\n          ${badge(it.id)}",
+    )
+}
+
+#[test]
+fn a_part_takes_its_message_type_from_the_page() {
+    let src = parts();
+    assert_eq!(src.matches("${badge(").count(), 3);
+    commutes("parts", &src);
+}
+
 /// The compiler's `data-pii` is in a page with compiled updates and in one
 /// drawn by `view` (`commutes` holds them to the same elements), and not in
 /// a page that shows no personal data.

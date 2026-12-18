@@ -39,6 +39,8 @@ pub enum TKind {
   // An operation of the compiler's (`methods.ayu`), the locals it works
   // with, and what it is done on.
   XOp(String, List[Int], List[TExpr])
+  // An Int or a Bool as text.
+  XToStr(TExpr)
   // The operator as written.
   XUnary(String, TExpr)
   XBinary(String, TExpr, TExpr)
@@ -437,6 +439,8 @@ fn expr(fx: Fx, st: St, e: parser.Expr) -> Result[(St, TExpr), Stop] {
     },
     parser.ECall(name, args) => call(fx, st, name, args, s),
     parser.EMethod(obj, name, args) => method(fx, st, obj, name, args, s),
+    parser.EList(items) => array_literal(fx, st, items, s),
+    parser.ETemplate(parts) => template(fx, st, parts, s),
     parser.EMatch(x, arms) => match_expr(fx, st, x, arms, s),
     parser.ECtor(name, args) => construct(fx, st, name, args, s),
     parser.EStruct(name, inits) => struct_lit(fx, st, name, inits, s),
@@ -841,6 +845,102 @@ fn arguments(fx: Fx, st: St, name: String, params: List[Ty], args: List[parser.E
   Ok((now, given.to_list()))
 }
 
+// `[a, b, c]`: the operation that makes an array, with the capacity and the
+// elements.
+fn array_literal(fx: Fx, st: St, items: List[parser.Expr], s: parser.Span) -> Result[(St, TExpr), Stop] {
+  let (began, elem) = fresh(st, 1)
+  var now = began
+  var all: Array[TExpr] = [TExpr { kind: XInt(items.len()), ty: TyInt, span: s }]
+  for item in items {
+    let (after, given) = arguments(fx, now, "[", elem, Cons(item, Nil), item.span)?
+    now = after
+    for t in given {
+      all = all.push(t)
+    }
+  }
+  let ty = TyAdt(array_index(), elem)
+  // Where the array is while its elements are written.
+  let (done, tmps) = new_locals(now, if items.is_empty() { Nil } else { one(ty) })
+  Ok((done, TExpr { kind: XOp("ArrayNew", tmps, all.to_list()), ty: ty, span: s }))
+}
+
+// `TEMPLATE_CHAIN` in `src/typeck.rs`.
+fn template_chain() -> Int = 64
+
+// `"a ${x} b"`: its parts as text, in a chain of `+`. A long one is cut into
+// chains, each added to a local in turn.
+fn template(fx: Fx, st: St, parts: List[parser.Expr], s: parser.Span) -> Result[(St, TExpr), Stop] {
+  let e = fn(kind: TKind, ty: Ty) -> TExpr { TExpr { kind: kind, ty: ty, span: s } }
+  let long = parts.len() > template_chain()
+  let (began, acc) = if long { new_local(st, TyStr) } else { (st, 0) }
+  var now = began
+  var stmts: Array[TExpr] = []
+  var out: Option[TExpr] = None
+  var i = 0
+  for p in parts {
+    let (after, t) = expr(fx, now, p)?
+    let (done, part) = stringify(fx, after, t, p.span)?
+    now = done
+    match out {
+      None => out = Some(part),
+      Some(chain) => if long && i % template_chain() == 0 {
+        stmts = stmts.push(e(XSet(acc, chain), TyUnit))
+        out = Some(e(XBinary("+", e(XLocal(acc), TyStr), part), TyStr))
+      } else {
+        out = Some(e(XBinary("+", chain, part), TyStr))
+      },
+    }
+    i = i + 1
+  }
+  // One value alone is where the whole string is.
+  let text = match out {
+    Some(t) => e(t.kind, TyStr),
+    None => e(XStr(""), TyStr),
+  }
+  if stmts.is_empty() { Ok((now, text)) } else { Ok((now, e(XBlock(stmts.to_list(), Some(text)), TyStr))) }
+}
+
+// `t` as text, in a string.
+fn stringify(fx: Fx, st: St, t: TExpr, s: parser.Span) -> Result[(St, TExpr), Stop] {
+  let have = settled(st.vars, t.ty)
+  let text = fn(kind: TKind) -> Result[(St, TExpr), Stop] { Ok((st, TExpr { kind: kind, ty: TyStr, span: s })) }
+  let by_prelude = fn(name: String) -> Result[(St, TExpr), Stop] {
+    match prelude_fn(fx, name) {
+      Some(fi) => text(XCall(fi, Cons(t, Nil))),
+      None => todo("a Float as text without the prelude's function"),
+    }
+  }
+  match have {
+    TyStr => Ok((st, t)),
+    TyInt => text(XToStr(t)),
+    TyBool => text(XToStr(t)),
+    TyChar => text(XOp("StrFromChar", Nil, Cons(t, Nil))),
+    TyFloat => by_prelude("float_to_string"),
+    TyFloat32 => by_prelude("float32_to_string"),
+    TyFn(_, _, _) => wrong(s, "cannot turn a function (${ty_named(fx, have)}) into text"),
+    _ => match head_of(fx.g.adts, have) {
+      None => todo("a value of a type parameter, or not known yet, as text"),
+      Some(head) => match own_method(fx, head, "to_string", true)? {
+        Some(fi) => {
+          if fx.g.sigs.at(fi).params.len() != 1 {
+            return todo("a `to_string` with parameters")
+          }
+          let (after, made) = call_sig(fx, st, fi, "to_string", Some(t), Nil, s)?
+          let done = expect(fx, after, TyStr, made, s)?
+          Ok((done, made))
+        },
+        None => {
+          if head == "Secret" || head == "prelude:Secret" {
+            return todo("a Secret as text")
+          }
+          let n = ty_named(fx, have)
+          wrong(s, "cannot turn a ${n} into text: it does not implement trait 'Show'; add `impl Show for ${n} { fn to_string(self) -> String = ... }`")
+        },
+      },
+    },
+  }
+}
+
 fn is_labelled(e: parser.Expr) -> Bool = match e.kind {
   parser.ELabelled(_, _) => true,
   _ => false,
@@ -849,12 +949,10 @@ fn is_labelled(e: parser.Expr) -> Bool = match e.kind {
 // What `Todo` calls an expression that is not checked yet.
 fn kind_name(k: parser.ExprKind) -> String = match k {
   parser.EFloat(_) => "a float literal",
-  parser.EList(_) => "a list",
   parser.ELambda(_, _, _, _) => "a closure",
   parser.EApply(_, _) => "a call of a function value",
   parser.EFor(_, _, _) => "`for`",
   parser.ETry(_) => "`?`",
-  parser.ETemplate(_) => "a string with values in it",
   parser.ETemplateLit(_, _) => "a template literal",
   parser.EHole(_) => "a hole, or an `extern` function",
   _ => "a task, a channel or a test's part",
@@ -957,6 +1055,7 @@ fn dump(g: Globals, vars: Array[Option[Ty]], e: TExpr) -> String {
     XCtor(tag, tmp, xs) => ("ctor", " ${tag} ${tmp}${all(xs)}"),
     XLoad(x, i) => ("field", " ${i} ${dump(g, vars, x)}"),
     XOp(name, tmps, xs) => ("op", " ${name}[${tmps.map(fn(i: Int) -> String { "${i}" }).join(" ")}]${all(xs)}"),
+    XToStr(x) => ("text", " ${dump(g, vars, x)}"),
     XUnary(op, x) => ("unary", " ${op} ${dump(g, vars, x)}"),
     XBinary(op, l, r) => ("binary", " ${op} ${dump(g, vars, l)} ${dump(g, vars, r)}"),
     XBlock(xs, tail) => ("block", "${all(xs)} =>${opt(tail)}"),

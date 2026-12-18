@@ -109,6 +109,10 @@ fn dump(types: &Types, adts: &[AdtDef], calls: &[Instance], e: &TExpr, out: &mut
             let tmps: Vec<String> = tmps.iter().map(u32::to_string).collect();
             ("op", format!(" Array{name}[{}]", tmps.join(" ")))
         }
+        TExprKind::ToStr(x) => {
+            children.push(Some(x));
+            ("text", String::new())
+        }
         TExprKind::Unary(op, x) => {
             children.push(Some(x));
             let op = match op {

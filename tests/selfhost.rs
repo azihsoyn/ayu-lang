@@ -1675,7 +1675,7 @@ fn bodies_agree_on_the_repository() {
     println!("{same} functions agree; waiting: {waiting:#?}");
     assert!(diffs.is_empty(), "{}", diffs.join("\n"));
     assert!(
-        same >= 857,
+        same >= 1017,
         "only {same} functions are checked: {waiting:#?}"
     );
 }
@@ -1878,6 +1878,22 @@ fn bodies_agree_on_edge_cases() {
         "fn f() -> Array[Int] = Array.of(3)",
         "fn f() -> Array[Int] = Array.new(3)",
         "struct P { x: Int }\nimpl P { fn len(self) -> Int = self.x }\nfn f(p: P) -> Int = p.len()",
+        // arrays and strings with values in them
+        "fn f() -> Array[Int] = [1, 2, 3]",
+        "fn f() -> Array[Int] = []",
+        "fn f() -> Array[Array[Bool]] = [[], [true]]",
+        "fn f() -> Array[Int] = [1, true]",
+        "fn f() -> Array[Option[Int]] = [None, Some(1)]",
+        "fn f() { let xs = [] }",
+        "fn f(n: Int, b: Bool, c: Char, s: String) -> String = \"n ${n} ${b}${c} ${s}.\"",
+        "fn f(x: Float, y: Float32) -> String = \"${x} ${y}\"",
+        "fn f(n: Int) -> String = \"${n}\"",
+        "struct P { x: Int }\nfn f(p: P) -> String = \"p ${p}\"",
+        "struct P { x: Int }\nimpl Show for P { fn to_string(self) -> String = \"P${self.x}\" }\nfn f(p: P) -> String = \"p ${p}\"",
+        "struct P { x: Int }\nimpl P { fn to_string(self) -> Int = self.x }\nfn f(p: P) -> String = \"p ${p}\"",
+        "fn f(g: fn(Int) -> Int) -> String = \"g ${g}\"",
+        "fn f() -> String = \"u ${()}\"",
+        "fn f(n: Int) -> String = \"${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} \"",
         // methods and tests
         "struct P { x: Int }\nimpl P { fn me(self) -> P = self\n fn one() -> Int = 1 }",
         "test \"a\" { let x = 1 }",
@@ -1888,5 +1904,5 @@ fn bodies_agree_on_edge_cases() {
     ];
     let (diffs, same, waiting) = with_case_files("bodies", &cases, compare_bodies);
     assert!(diffs.is_empty(), "{}", diffs.join("\n"));
-    assert_eq!(waiting.values().sum::<usize>(), 8, "{same}: {waiting:#?}");
+    assert_eq!(waiting.values().sum::<usize>(), 9, "{same}: {waiting:#?}");
 }

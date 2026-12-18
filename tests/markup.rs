@@ -797,3 +797,59 @@ pub fn main() with Stdio {
 "##
     );
 }
+
+/// Cross-site scripting through an attribute that is itself a program:
+/// `onclick` as text, and a page in `srcdoc` that is not kept apart.
+#[test]
+fn an_attribute_that_holds_a_program_is_refused() {
+    let out = printed(
+        "programs",
+        r##"import "std/html"
+
+fn show(h: html.Html[()]) with Stdio { print(html.render(h)) }
+
+pub fn main() with Stdio {
+  let x = "alert(1)"
+  for name in ["onclick", "ONLOAD", "onanything", "srcdoc", "one", "title"] {
+    show(html.el("p", [html.attr(name, x)], []))
+  }
+  show(<iframe title="t" sandbox="" srcdoc=${x}></iframe>)
+  show(<iframe title="t" srcdoc="<b>${x}</b>" sandbox="allow-scripts"></iframe>)
+  show(<iframe title="t" srcdoc="written"></iframe>)
+}
+"##,
+    );
+    assert_eq!(
+        out,
+        r##"<p data-ayu-refused="onclick:"></p>
+<p data-ayu-refused="ONLOAD:"></p>
+<p data-ayu-refused="onanything:"></p>
+<p data-ayu-refused="srcdoc:"></p>
+<p data-ayu-refused="one:"></p>
+<p title="alert(1)"></p>
+<iframe title="t" sandbox srcdoc="alert(1)"></iframe>
+<iframe title="t" srcdoc="&lt;b&gt;alert(1)&lt;/b&gt;" sandbox="allow-scripts"></iframe>
+<iframe title="t" srcdoc="written"></iframe>
+"##
+    );
+    for (name, frame) in [
+        ("srcdoc_bare", "<iframe srcdoc=${x}></iframe>"),
+        ("srcdoc_text", "<iframe srcdoc=\"<p>${x}</p>\"></iframe>"),
+        (
+            "srcdoc_same",
+            "<iframe srcdoc=${x} sandbox=\"allow-scripts Allow-Same-Origin\"></iframe>",
+        ),
+        ("srcdoc_hole", "<iframe srcdoc=${x} sandbox=${x}></iframe>"),
+    ] {
+        let err = error(
+            name,
+            &format!(
+                "import \"std/html\"\n\nfn f(x: String) -> html.Html[()] = {frame}\n\npub fn main() {{}}\n"
+            ),
+        );
+        assert!(
+            err.contains("srcdoc is a page") && err.contains(":3:"),
+            "{name}: {err}"
+        );
+    }
+}

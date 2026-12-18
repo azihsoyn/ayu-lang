@@ -5020,6 +5020,11 @@ pub fn main() with Stdio {
   address written out in the program (`href="slack://open"`) is the program's own and
   stays as it is. React 19 refuses `javascript:` alone; the list of what may pass is that of
   Go's `html/template`, with `tel`. A path whose first part has a `:` is written `./a:b`.
+- **Attributes that hold a program.** `onclick="..."` is text a browser runs, so `on...`
+  takes a message in markup, and `html.attr` refuses one as it does an address. `srcdoc` is
+  a whole page in an attribute: one worked out is a compile error unless the `<iframe>`
+  says `sandbox="..."` without `allow-same-origin`, so that its scripts cannot act as the
+  page; `html.attr`, which does not see the other attributes, refuses it.
 - **`data-pii` marks personal data for what records the page.** The compiler puts this
   attribute on each element that holds a `${...}` of a `PII[String]` itself (as text, also
   in an `$if`, `$for` or `$match`; as its `value`; or typed into it), in each way a page is

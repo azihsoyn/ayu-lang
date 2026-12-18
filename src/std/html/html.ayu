@@ -1018,12 +1018,18 @@ pub fn input[M](attrs: Array[Attr[M]]) -> Html[M] = Element("input", attrs, [])
 /// The attribute `name` with `value` (`attr("type", "email")`). The value
 /// is escaped when written. An address that says to run something
 /// (`javascript:`) is refused, as `address_of` says: the attribute is then
-/// `data-ayu-refused`, with the name of the one left out (`"href:"`).
+/// `data-ayu-refused`, with the name of the one left out (`"href:"`). So are
+/// an `on...` (`onclick`), whose text a browser runs (`on` gives an event a
+/// message), and `srcdoc`, whose text is a page (markup takes it, sandboxed).
 pub fn attr[M](name: String, value: String) -> Attr[M] = match name.to_lower() {
   "href" | "xlink:href" | "src" | "data" | "action" | "formaction" =>
-    if goes_somewhere(name.to_lower(), value) { Prop(name, value) } else { Prop("data-ayu-refused", name + ":") }
-  _ => Prop(name, value)
+    if goes_somewhere(name.to_lower(), value) { Prop(name, value) } else { refused(name) }
+  "srcdoc" => refused(name)
+  n => if n.starts_with("on") { refused(name) } else { Prop(name, value) }
 }
+
+fn refused[M](name: String) -> Attr[M] = Prop("data-ayu-refused", name + ":")
+
 /// The `class` attribute: one class name, or several separated by spaces.
 pub fn class[M](name: String) -> Attr[M] = Prop("class", name)
 /// The `id` attribute.

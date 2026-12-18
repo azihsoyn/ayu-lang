@@ -808,7 +808,9 @@ fn html.attr[M](name: String, value: String) -> html.Attr[M]
 The attribute `name` with `value` (`attr("type", "email")`). The value
 is escaped when written. An address that says to run something
 (`javascript:`) is refused, as `address_of` says: the attribute is then
-`data-ayu-refused`, with the name of the one left out (`"href:"`).
+`data-ayu-refused`, with the name of the one left out (`"href:"`). So are
+an `on...` (`onclick`), whose text a browser runs (`on` gives an event a
+message), and `srcdoc`, whose text is a page (markup takes it, sandboxed).
 
 ### class
 

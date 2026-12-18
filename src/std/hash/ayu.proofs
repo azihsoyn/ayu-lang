@@ -1,7 +1,7 @@
 # The checks of std/hash that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "f370369f0dac3227"
+hash = "f8340324e63d9f64"
 prelude = [
   "Secret.expose",
   "bytes_concat",
@@ -44,13 +44,11 @@ proved = [
   { fn = "std/hash:absorb", kind = "requires", nth = 21, check = "'at' 0 <= index < len()" },
   { fn = "std/hash:absorb", kind = "requires", nth = 22, check = "'at' 0 <= index < len()" },
   { fn = "std/hash:absorb", kind = "requires", nth = 23, check = "'at' 0 <= index < len()" },
-  { fn = "std/hash:absorb", kind = "requires", nth = 24, check = "'at' 0 <= index < len()" },
   { fn = "std/hash:absorb", kind = "requires", nth = 2, check = "'set' 0 <= index < len()" },
   { fn = "std/hash:absorb", kind = "requires", nth = 3, check = "'set' 0 <= index < len()" },
   { fn = "std/hash:absorb", kind = "requires", nth = 4, check = "'set' 0 <= index < len()" },
   { fn = "std/hash:absorb", kind = "requires", nth = 5, check = "'set' 0 <= index < len()" },
   { fn = "std/hash:absorb", kind = "requires", nth = 6, check = "'set' 0 <= index < len()" },
-  { fn = "std/hash:absorb", kind = "requires", nth = 7, check = "'set' 0 <= index < len()" },
   { fn = "std/hash:hex_value", kind = "overflow", nth = 0, check = "-" },
   { fn = "std/hash:hex_value", kind = "overflow", nth = 1, check = "-" },
   { fn = "std/hash:hex_value", kind = "overflow", nth = 2, check = "-" },

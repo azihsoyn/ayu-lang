@@ -1,7 +1,7 @@
 # The checks of std/uuid that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "6cdf705fb9949d91"
+hash = "8360ce5744f57658"
 prelude = [
   "Int.eq",
   "Int.hash",
@@ -18,6 +18,9 @@ prelude = [
 proved = [
   { fn = "std/uuid.from_bytes", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/uuid.from_bytes", kind = "overflow", nth = 1, check = "+" },
+  { fn = "std/uuid.parse", kind = "overflow", nth = 0, check = "+" },
+  { fn = "std/uuid.parse", kind = "overflow", nth = 1, check = "+" },
+  { fn = "std/uuid.parse", kind = "overflow", nth = 2, check = "+" },
   { fn = "std/uuid:Uuid.to_bytes", kind = "overflow", nth = 0, check = "*" },
   { fn = "std/uuid:Uuid.to_bytes", kind = "overflow", nth = 1, check = "*" },
   { fn = "std/uuid:Uuid.to_bytes", kind = "overflow", nth = 0, check = "+" },

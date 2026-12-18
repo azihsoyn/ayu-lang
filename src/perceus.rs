@@ -84,9 +84,72 @@ impl Live {
     }
 }
 
+/// Makes a tuple's field (`f.0`, `fields.at(j).0`) a read of the field, as a
+/// struct's is. The type checker writes it as a `match` on the tuple, kept in
+/// a variable: `{ t = fields.at(j); match t { (x, _) => x } }`, which counted
+/// the tuple or the field even where it was only looked at.
+fn read_fields(e: &mut TExpr) {
+    for_each_child(e, &mut |c| read_fields(c));
+    let TExprKind::Block(stmts, Some(tail)) = &mut e.kind else {
+        return;
+    };
+    let [set] = stmts.as_mut_slice() else {
+        return;
+    };
+    let (TExprKind::SetLocal(t, obj), TExprKind::Match { scrut, arms, .. }) =
+        (&mut set.kind, &tail.kind)
+    else {
+        return;
+    };
+    let ([arm], TExprKind::Local(s)) = (arms.as_slice(), &scrut.kind) else {
+        return;
+    };
+    let (TPat::Ctor { tag, fields }, TExprKind::Local(x)) = (&arm.pat, &arm.body.kind) else {
+        return;
+    };
+    if s != t
+        || !matches!(
+            obj.kind,
+            TExprKind::ArrayOp(ArrayOp::Get(_), ..) | TExprKind::Local(_) | TExprKind::Load { .. }
+        )
+        || arm.guard.is_some()
+        || arm.restore.is_some()
+    {
+        return;
+    }
+    let only = |(i, (p, _)): (usize, &(TPat, crate::types::Ty))| match p {
+        TPat::Bind(l) if l == x => Some(i),
+        _ => None,
+    };
+    let rest = fields
+        .iter()
+        .all(|(p, _)| matches!(p, TPat::Wild) || matches!(p, TPat::Bind(l) if l == x));
+    let Some(i) = fields.iter().enumerate().find_map(only).filter(|_| rest) else {
+        return;
+    };
+    let offset = TPat::field_base(*tag) + crate::typeck::SLOT * i as u32;
+    let unit = TExpr {
+        kind: TExprKind::Unit,
+        ty: Types::UNIT,
+        span: e.span,
+    };
+    let obj = Box::new(std::mem::replace(&mut **obj, unit));
+    e.kind = TExprKind::Load {
+        obj,
+        offset,
+        take: false,
+    };
+}
+
 /// Borrows what can be borrowed, then turns last uses into moves, in every
 /// function of the program.
 pub fn optimize(prog: &mut TProgram) {
+    for f in &mut prog.funcs {
+        read_fields(&mut f.body);
+        for (_, c) in f.requires.iter_mut().chain(&mut f.ensures) {
+            read_fields(c);
+        }
+    }
     borrow(prog);
     let types = &prog.types;
     let params: Vec<Vec<bool>> = prog
@@ -196,6 +259,11 @@ pub fn optimize(prog: &mut TProgram) {
 /// (`spawn`) stay owned, as those callers pass references.
 pub fn borrow(prog: &mut TProgram) {
     let types = &prog.types;
+    let tuples: Vec<bool> = prog
+        .adts
+        .iter()
+        .map(|a| crate::typeck::is_tuple(crate::typeck::prelude_name(&a.name)))
+        .collect();
     let n = prog.funcs.len();
     let mut pinned = vec![false; n];
     for (i, f) in prog.funcs.iter().enumerate() {
@@ -339,6 +407,7 @@ pub fn borrow(prog: &mut TProgram) {
             let cx = Demote {
                 all: &borrowed,
                 types,
+                tuples: &tuples,
                 updated: &updated[fi],
                 part_of: &part_of[fi],
                 updates: &updates,
@@ -575,6 +644,8 @@ struct Demote<'a> {
     /// Which parameters of each function are borrowed, so far.
     all: &'a [Vec<bool>],
     types: &'a Types,
+    /// Which of the program's types are tuples.
+    tuples: &'a [bool],
     /// Which locals of this function are assigned more than once.
     updated: &'a [bool],
     /// For each local of this function a pattern binds, the variable that
@@ -587,6 +658,13 @@ struct Demote<'a> {
 }
 
 impl Demote<'_> {
+    /// Whether `e` is a field of a tuple that a variable holds (`f.0`).
+    fn of_tuple(&self, e: &TExpr) -> bool {
+        matches!(&e.kind, TExprKind::Load { obj, .. } if var(obj).is_some()
+            && matches!(self.types.kind(obj.ty), crate::types::TyKind::Adt(a, _)
+                if self.tuples.get(*a) == Some(&true)))
+    }
+
     /// Local `i`, if it is a parameter, is one this function changes in
     /// place.
     fn updates_param(&self, i: u32) {
@@ -764,12 +842,18 @@ fn demote(e: &TExpr, mine: &mut [bool], cx: &Demote) {
                 {
                     continue;
                 }
+                let updates = cx.updates[*g].get(k) == Some(&true);
                 // A field handed to a function that owns it (`map_insert(
-                // self.tree, ...)`) can reach it unshared.
-                owns_field(a, mine);
+                // self.tree, ...)`) can reach it unshared. But a tuple is
+                // mostly an element that a loop looks at (`for f in fields {
+                // m.insert(f.0, true) }`): its field gets a reference of its
+                // own, not the whole tuple, unless it is changed in place.
+                if updates || !cx.of_tuple(a) {
+                    owns_field(a, mine);
+                }
                 // And a part a pattern took out, handed to a function that
                 // changes it in place.
-                if cx.updates[*g].get(k) == Some(&true) {
+                if updates {
                     updates_var(a, mine);
                 }
                 demote(a, mine, cx);

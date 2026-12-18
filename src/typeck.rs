@@ -2259,7 +2259,7 @@ enum Witness {
 }
 
 /// Whether the type is a tuple: the prelude's `Tuple2` to `Tuple6`.
-fn is_tuple(name: &str) -> bool {
+pub(crate) fn is_tuple(name: &str) -> bool {
     name.strip_prefix("Tuple")
         .and_then(|n| n.parse::<usize>().ok())
         .is_some_and(|n| (2..=crate::parser::MAX_TUPLE).contains(&n))

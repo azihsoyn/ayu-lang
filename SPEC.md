@@ -4281,7 +4281,11 @@ Ordinary builds do not include the shim and pay nothing for it.
     10.6 ms, and `words` 4.2 for 4.4 (`tests/borrowed_elements.rs`). The way from a
     borrowed variable may take any number of fields and elements (`tree.at(at).ends`,
     `t.rows.at(i).cells.at(2)`): its handler reads the routes that end at a node so,
-    and `routes` took 7.3 ms for 7.6 (`tests/borrowed_paths.rs`). Whatever is borrowed is a
+    and `routes` took 7.3 ms for 7.6 (`tests/borrowed_paths.rs`). A
+    tuple's field is read the same way: `fields.at(j).0 == name`, and `f.0.len()` in a
+    `for f in fields`, count neither the tuple nor the name. One given to a function
+    that keeps it (`m.insert(f.0, true)`) takes a reference to the field alone
+    (`tests/borrowed_elements.rs`). Whatever is borrowed is a
     parameter's value or a part of one, which the caller keeps alive until the function
     returns. So the loops of `len`, `fold`, `get` and `find` on a list and of `SortedMap.get`
     count nothing. The largest consistent set is found by starting from every candidate and

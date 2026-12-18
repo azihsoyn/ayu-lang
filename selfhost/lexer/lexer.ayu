@@ -92,6 +92,18 @@ fn keyword(word: String) -> Bool = match word {
   _ => false,
 }
 
+// Whether `word`, at `line`, is a keyword that is a name here: `select` and
+// `where` right after a `.` or `fn` on the same line (SPEC §3).
+fn named_after(word: String, before: Array[Token], line: Int) -> Bool =
+  (word == "select" || word == "where") && match before.last() {
+    Some(t) => t.line == line && match t.tok {
+      Keyword(w) => w == "fn",
+      Punct(p) => p == ".",
+      _ => false,
+    },
+    None => false,
+  }
+
 // Whether a line that ends with `t` ends a statement, so a newline after it
 // is a `;`.
 fn ends_statement(t: Tok) -> Bool = match t {
@@ -633,7 +645,9 @@ pub fn lex(src: String) -> Result[Array[Token], LexError] {
         }
         // `t` right before `"` starts a template literal, `t"..."`; it is
         // shown as `kw t`. Elsewhere `t` is a name.
-        tok = if keyword(word) || (word == "t" && at(b, i) == code('"')) {
+        tok = if named_after(word, out, line) {
+          Lower(word)
+        } else if keyword(word) || (word == "t" && at(b, i) == code('"')) {
           Keyword(word)
         } else if is_upper(c) {
           Upper(word)

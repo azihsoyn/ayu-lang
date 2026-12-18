@@ -56,6 +56,81 @@ fn keywords_are_not_names() {
     }
 }
 
+/// `select` and `where` are names right after a `.` or `fn` (SPEC §3), and
+/// themselves everywhere else.
+#[test]
+fn select_and_where_are_names_after_a_dot_and_fn() {
+    let source = r#"
+struct Query { text: String }
+fn from(table: String) -> Query = Query { text: table }
+impl Query {
+  fn select(self, what: String) -> Query = Query { text: "select ${what} from ${self.text}" }
+  fn where(self, n: Int where n > 0) -> Query = Query { text: "${self.text} where ${n}" }
+  fn size(self) -> Int where result > 0 = self.text.len() + 1
+}
+fn received(c: Chan[Int]) -> Int with Spawn {
+  select {
+    let n = c.recv() => n
+  }
+}
+pub fn main() -> Int {
+  let q = from("orders")
+    .select("id")
+    .where(1)
+  q.where(2).size()
+}
+"#;
+    assert_eq!(
+        ayu::check(source).err().map(|e| e.to_string()),
+        None,
+        "declared, called, called on a line of its own, and as keywords"
+    );
+    let laid_out = ayu::fmt::format(source).unwrap();
+    assert!(
+        laid_out.contains("\n    .select(\"id\")\n    .where(1)\n"),
+        "{laid_out}"
+    );
+    assert_eq!(ayu::fmt::format(&laid_out).unwrap(), laid_out);
+}
+
+/// Only those two, and only there.
+#[test]
+fn the_other_keywords_are_not_names_after_a_dot() {
+    for w in ayu::lexer::KEYWORDS {
+        let names = ayu::lexer::NAMES_AFTER.contains(&w);
+        for source in [
+            format!("struct S {{ x: Int }}\nimpl S {{\n  fn {w}(self) -> Int = 1\n}}\n"),
+            format!(
+                "struct S {{ x: Int }}\nimpl S {{\n  fn y(self) -> Int = 1\n}}\nfn f(s: S) -> Int = s.{w}()\n"
+            ),
+        ] {
+            let error = ayu::check(&source)
+                .err()
+                .map(|e| e.to_string())
+                .unwrap_or_default();
+            assert_eq!(
+                error.contains("expected"),
+                !names,
+                "`{w}` in {source}: {error}"
+            );
+        }
+    }
+    // A line still being written does not take the next one's word.
+    let error = ayu::check(
+        "fn f(c: Chan[Int], x: Int) -> Int with Spawn {\n  x.\n  select {\n    let n = c.recv() => 1\n  }\n}\n",
+    )
+    .err()
+    .unwrap()
+    .to_string();
+    assert!(error.contains("found 'select'"), "{error}");
+    // Where nothing is before it, it is the one that waits for channels.
+    let error = ayu::check("fn f() -> Int = select(1)\n")
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(error.contains("found '('"), "{error}");
+}
+
 #[test]
 fn built_in_types_cannot_be_declared() {
     for t in ayu::typeck::BUILT_IN_TYPES {

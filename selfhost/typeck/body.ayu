@@ -1,0 +1,574 @@
+// The bodies of functions, as `FnChecker` in `src/typeck.rs` checks them:
+// each expression with its type, variables as numbered locals, and calls as
+// the functions they mean.
+//
+// So far the part that needs no inference: literals but floats, variables,
+// operators on the built-in types, blocks, `if`, `while`, `return`, and
+// calls of functions without type parameters. A body with anything else
+// stops at it with `Todo`, which says what; `tests/selfhost.rs` compares the
+// others with the Rust compiler's.
+
+import "parser"
+
+pub struct TExpr {
+  kind: TKind
+  ty: Ty
+  span: parser.Span
+}
+
+pub enum TKind {
+  XInt(Int)
+  XChar(Int)
+  XBool(Bool)
+  XUnit
+  XStr(String)
+  // A local, by its number: the parameters first.
+  XLocal(Int)
+  XSet(Int, TExpr)
+  // A call of the function of that index in `Globals.sigs`.
+  XCall(Int, List[TExpr])
+  // The operator as written.
+  XUnary(String, TExpr)
+  XBinary(String, TExpr, TExpr)
+  XBlock(List[TExpr], Option[TExpr])
+  XIf(TExpr, TExpr, Option[TExpr])
+  XWhile(TExpr, TExpr)
+  XReturn(Option[TExpr])
+  XBreak
+  XContinue
+}
+
+// Why a body has no typed tree: an error in it, or what this checker does
+// not do yet.
+enum Stop {
+  Wrong(TypeError)
+  Todo(String)
+}
+
+// What the body is checked against, which does not change on the way.
+struct Fx {
+  g: Globals
+  sig: FnSig
+  // The functions from this index on are the prelude's.
+  prelude_from: Int
+}
+
+struct Local {
+  index: Int
+  ty: Ty
+  mutable: Bool
+}
+
+struct St {
+  // The variables in scope, the innermost block's first.
+  scopes: List[Map[String, Local]]
+  // Every local's type.
+  locals: Array[Ty]
+  // How many loops are around.
+  loops: Int
+}
+
+fn todo[T](what: String) -> Result[T, Stop] = Err(Todo(what))
+
+fn wrong[T](s: parser.Span, message: String) -> Result[T, Stop] = Err(Wrong(TypeError { span: s, message: message }))
+
+fn ty_named(fx: Fx, t: Ty) -> String = show(fx.g.adts, fx.g.caps, fx.sig.decl.generics, t)
+
+fn effects_named(fx: Fx, e: List[Int]) -> String = show_effects(fx.g.caps, e)
+
+// ------------------------------------------------------------------ locals
+
+fn declare_local(st: St, name: String, ty: Ty, mutable: Bool) -> (St, Int) {
+  let index = st.locals.len()
+  let v = Local { index: index, ty: ty, mutable: mutable }
+  let scopes = match st.scopes {
+    Cons(s, rest) => Cons(s.insert(name, v), rest),
+    Nil => Cons(Map.new().insert(name, v), Nil),
+  }
+  (St { scopes: scopes, locals: st.locals.push(ty), loops: st.loops }, index)
+}
+
+fn find_local(scopes: List[Map[String, Local]], name: String) -> Option[Local] = match scopes {
+  Nil => None,
+  Cons(s, rest) => match s.get(name) {
+    Some(v) => Some(v),
+    None => find_local(rest, name),
+  },
+}
+
+// The function `name` means here. The prelude's functions without `pub` are
+// its own (SPEC §4).
+fn find_fn(fx: Fx, name: String) -> Option[Int] = match find(fx.g.fn_names, fx.sig.decl.package, name) {
+  Some(fi) => if fi < fx.prelude_from || fx.g.sigs.at(fi).decl.public { Some(fi) } else { None },
+  None => None,
+}
+
+fn is_const(d: parser.FnDecl) -> Bool = d.attrs.any(fn(a: parser.Attribute) -> Bool { a.name == " const" })
+
+// ------------------------------------------------------------------- types
+
+// Whether a function type is in `t`, or what a capability variable stands
+// for: those fit where more capabilities are allowed.
+fn has_effects(t: Ty) -> Bool = match t {
+  TyFn(_, _, _) => true,
+  TyEff(_) => true,
+  TyAdt(_, args) => args.any(has_effects),
+  _ => false,
+}
+
+fn is_named(t: Ty) -> Bool = match t {
+  TyAdt(_, _) => true,
+  TyParam(_) => true,
+  _ => false,
+}
+
+// Checks that `e` has type `want`. `Never` is every type.
+fn expect(fx: Fx, want: Ty, e: TExpr, s: parser.Span) -> Result[(), Stop] {
+  if e.ty == TyNever || e.ty == want {
+    return Ok(())
+  }
+  if has_effects(want) || has_effects(e.ty) {
+    return todo("a function type that may need fewer capabilities")
+  }
+  if is_named(want) && (e.ty == TyStr || ty_named(fx, want).starts_with("std/html.")) {
+    return todo("the hint of a type mismatch")
+  }
+  wrong(s, "type mismatch: expected ${ty_named(fx, want)}, found ${ty_named(fx, e.ty)}")
+}
+
+// The common type of two branches, where `Never` is the other's.
+fn join_types(fx: Fx, a: Ty, b: Ty, s: parser.Span) -> Result[Ty, Stop] =
+  if a == TyNever {
+    Ok(b)
+  } else if b == TyNever || a == b {
+    Ok(a)
+  } else if has_effects(a) || has_effects(b) {
+    todo("branches of function types")
+  } else {
+    wrong(s, "branches have different types: ${ty_named(fx, a)} and ${ty_named(fx, b)}")
+  }
+
+// What an arithmetic operation or a comparison works on: Float or Char if
+// either side is, else Int.
+fn numeric(l: Ty, r: Ty) -> Ty =
+  if l == TyFloat || r == TyFloat {
+    TyFloat
+  } else if l == TyFloat32 || r == TyFloat32 {
+    TyFloat32
+  } else if l == TyChar || r == TyChar {
+    TyChar
+  } else {
+    TyInt
+  }
+
+// Checks that the function declares every capability in `needed`.
+fn require(fx: Fx, needed: List[Int], callee: String, s: parser.Span) -> Result[(), Stop] {
+  let missing = minus(needed, fx.sig.effects)
+  if missing == Nil {
+    return Ok(())
+  }
+  let d = fx.sig.decl
+  let more = effects_named(fx, missing)
+  // `fn make() -> fn() -> Int with Stdio`: the clause is the returned
+  // function's.
+  let returned = d.effects.is_empty() && (match d.ret {
+    Some(parser.TFn(_, _, effects, _)) => !effects.is_empty(),
+    _ => false,
+  })
+  let fix = if returned {
+    "the `with` after `-> fn(...)` is the returned function's; for '${d.name}' itself, put the function type in parentheses: `-> (fn(...) -> T) with ${more}`"
+  } else if fx.sig.effects == Nil {
+    "add `with ${more}` to the signature of '${d.name}'"
+  } else {
+    "change its clause to `with ${effects_named(fx, union(fx.sig.effects, missing))}`"
+  }
+  wrong(s, "calling '${callee}' needs the capability ${more}, which '${d.name}' does not declare; ${fix}")
+}
+
+// ------------------------------------------------------------- expressions
+
+fn block(fx: Fx, st: St, b: parser.Block) -> Result[(St, TExpr), Stop] {
+  let outer = st.scopes
+  var now = St { scopes: Cons(Map.new(), outer), locals: st.locals, loops: st.loops }
+  var stmts: Array[TExpr] = []
+  var diverges = false
+  for s in b.stmts {
+    let (after, t) = stmt(fx, now, s)?
+    now = after
+    diverges = diverges || t.ty == TyNever
+    stmts = stmts.push(t)
+  }
+  var tail: Option[TExpr] = None
+  var ty = TyUnit
+  match b.tail {
+    Some(e) => {
+      let (after, t) = expr(fx, now, e)?
+      now = after
+      ty = t.ty
+      tail = Some(t)
+    },
+    None => {},
+  }
+  let t = TExpr { kind: XBlock(stmts.to_list(), tail), ty: if diverges { TyNever } else { ty }, span: b.span }
+  Ok((St { scopes: outer, locals: now.locals, loops: now.loops }, t))
+}
+
+fn stmt(fx: Fx, st: St, s: parser.Stmt) -> Result[(St, TExpr), Stop] = match s {
+  parser.SLet(l) => {
+    let d = fx.sig.decl
+    let written = match l.ty {
+      Some(t) => match resolve_type(fx.g.adts, fx.g.type_names, d.package, d.generics, d.effect_params, t) {
+        Ok(ty) => Some(ty),
+        Err(e) => return Err(Wrong(e)),
+      },
+      None => None,
+    }
+    let (after, value) = expr(fx, st, l.value)?
+    let ty = match written {
+      Some(t) => {
+        expect(fx, t, value, l.span)?
+        t
+      },
+      None => value.ty,
+    }
+    if ty == TyUnit || ty == TyNever {
+      return wrong(l.span, "cannot bind a value of type ${ty_named(fx, ty)}")
+    }
+    // Declared after the initializer, so that `let x = x + 1` reads the
+    // outer `x`.
+    let (with_it, index) = declare_local(after, l.name, ty, l.mutable)
+    Ok((with_it, TExpr { kind: XSet(index, value), ty: TyUnit, span: l.span }))
+  },
+  parser.SExpr(e) => {
+    let (after, t) = expr(fx, st, e)?
+    match t.ty {
+      // An error must not pass unnoticed.
+      TyAdt(a, _) if a == result_index() => wrong(e.span, "this ${ty_named(fx, t.ty)} is ignored, so an error would pass unnoticed; handle it (`?`, `match`), or discard it with `let _ = ...`"),
+      _ => Ok((after, t)),
+    }
+  },
+}
+
+fn expr(fx: Fx, st: St, e: parser.Expr) -> Result[(St, TExpr), Stop] {
+  let s = e.span
+  let just = fn(kind: TKind, ty: Ty) -> Result[(St, TExpr), Stop] { Ok((st, TExpr { kind: kind, ty: ty, span: s })) }
+  match e.kind {
+    parser.EInt(n) => just(XInt(n), TyInt),
+    parser.EChar(c) => just(XChar(c), TyChar),
+    parser.EBool(b) => just(XBool(b), TyBool),
+    parser.EStr(t) => just(XStr(t), TyStr),
+    parser.EUnit => just(XUnit, TyUnit),
+    parser.EVar(name) => match find_local(st.scopes, name) {
+      Some(v) => just(XLocal(v.index), v.ty),
+      None => match find_fn(fx, name) {
+        None => wrong(s, "unknown variable '${name}'"),
+        Some(fi) => if is_const(fx.g.sigs.at(fi).decl) {
+          just(XCall(fi, Nil), fx.g.sigs.at(fi).ret)
+        } else {
+          todo("a function as a value")
+        },
+      },
+    },
+    parser.EAssign(name, value) => {
+      let (after, v) = expr(fx, st, value)?
+      match find_local(after.scopes, name) {
+        None => wrong(s, "unknown variable '${name}'"),
+        Some(to) => {
+          if !to.mutable {
+            return wrong(s, "cannot assign to '${name}' because it was declared with `let`; use `var` to make it mutable")
+          }
+          expect(fx, to.ty, v, s)?
+          Ok((after, TExpr { kind: XSet(to.index, v), ty: TyUnit, span: s }))
+        },
+      }
+    },
+    parser.EUnary(op, x) => {
+      let (after, v) = expr(fx, st, x)?
+      if op == "-" && is_named(v.ty) {
+        return todo("an operator of a trait")
+      }
+      let ty = if op == "!" {
+        TyBool
+      } else if v.ty == TyFloat || v.ty == TyFloat32 {
+        v.ty
+      } else {
+        TyInt
+      }
+      expect(fx, ty, v, s)?
+      Ok((after, TExpr { kind: XUnary(op, v), ty: ty, span: s }))
+    },
+    parser.EBinary(op, l, r) => {
+      let (after_l, lhs) = expr(fx, st, l)?
+      let (after, rhs) = expr(fx, after_l, r)?
+      let ty = binary(fx, op, lhs, rhs, s)?
+      Ok((after, TExpr { kind: XBinary(op, lhs, rhs), ty: ty, span: s }))
+    },
+    parser.EBlock(b) => block(fx, st, b),
+    parser.EIf(c, then, els) => if_expr(fx, st, c, then, els, s),
+    parser.EWhile(c, contracts, body) => {
+      if !contracts.is_empty() {
+        return todo("a loop's contracts")
+      }
+      let (after, cond) = expr(fx, st, c)?
+      expect(fx, TyBool, cond, s)?
+      let inside = St { scopes: after.scopes, locals: after.locals, loops: after.loops + 1 }
+      let (done, t) = block(fx, inside, body)?
+      Ok((St { scopes: done.scopes, locals: done.locals, loops: after.loops }, TExpr { kind: XWhile(cond, t), ty: TyUnit, span: s }))
+    },
+    parser.EBreak => if st.loops == 0 { wrong(s, "`break` outside a loop") } else { just(XBreak, TyNever) },
+    parser.EContinue => if st.loops == 0 { wrong(s, "`continue` outside a loop") } else { just(XContinue, TyNever) },
+    parser.EReturn(value) => match value {
+      Some(v) => {
+        let (after, t) = expr(fx, st, v)?
+        expect(fx, fx.sig.ret, t, v.span)?
+        Ok((after, TExpr { kind: XReturn(Some(t)), ty: TyNever, span: s }))
+      },
+      None => if fx.sig.ret == TyUnit {
+        just(XReturn(None), TyNever)
+      } else {
+        wrong(s, "expected a return value of type ${ty_named(fx, fx.sig.ret)}")
+      },
+    },
+    parser.ECall(name, args) => call(fx, st, name, args, s),
+    other => todo(kind_name(other)),
+  }
+}
+
+// The type of `lhs op rhs`.
+fn binary(fx: Fx, op: String, lhs: TExpr, rhs: TExpr, s: parser.Span) -> Result[Ty, Stop] {
+  if op == "&&" || op == "||" {
+    expect(fx, TyBool, lhs, s)?
+    expect(fx, TyBool, rhs, s)?
+    return Ok(TyBool)
+  }
+  if op == "==" || op == "!=" {
+    expect(fx, lhs.ty, rhs, s)?
+    return match lhs.ty {
+      TyInt => Ok(TyBool),
+      TyFloat => Ok(TyBool),
+      TyFloat32 => Ok(TyBool),
+      TyChar => Ok(TyBool),
+      TyBool => Ok(TyBool),
+      TyStr => Ok(TyBool),
+      _ => todo("`==` of a trait"),
+    }
+  }
+  let t = numeric(lhs.ty, rhs.ty)
+  if op == "<" || op == "<=" || op == ">" || op == ">=" {
+    if is_named(lhs.ty) || lhs.ty == TyStr || lhs.ty == TyBool || lhs.ty == TyUnit {
+      return todo("an order of a trait")
+    }
+    expect(fx, t, lhs, s)?
+    expect(fx, t, rhs, s)?
+    return Ok(TyBool)
+  }
+  if op == "+" && lhs.ty == TyStr {
+    expect(fx, TyStr, rhs, s)?
+    return Ok(TyStr)
+  }
+  if is_named(lhs.ty) && op != "/" && op != "%" {
+    return todo("an operator of a trait")
+  }
+  if t == TyChar {
+    return wrong(s, "a Char has no arithmetic; use `c.to_int()` and `n.to_char()`")
+  }
+  if op == "%" && t != TyInt {
+    return wrong(s, "`%` works on Int only; for Float use `x - (x / y).trunc() * y`")
+  }
+  expect(fx, t, lhs, s)?
+  expect(fx, t, rhs, s)?
+  Ok(t)
+}
+
+fn if_expr(fx: Fx, st: St, c: parser.Expr, then: parser.Block, els: Option[parser.Expr], s: parser.Span) -> Result[(St, TExpr), Stop] {
+  let (after_c, cond) = expr(fx, st, c)?
+  expect(fx, TyBool, cond, s)?
+  let (after_t, t) = block(fx, after_c, then)?
+  match els {
+    Some(x) => {
+      let (after, f) = expr(fx, after_t, x)?
+      let ty = join_types(fx, t.ty, f.ty, s)?
+      Ok((after, TExpr { kind: XIf(cond, t, Some(f)), ty: ty, span: s }))
+    },
+    None => {
+      if t.ty != TyUnit && t.ty != TyNever {
+        return wrong(s, "`if` without `else` must have type (), but this one has type ${ty_named(fx, t.ty)}; add an `else` branch")
+      }
+      Ok((after_t, TExpr { kind: XIf(cond, t, None), ty: TyUnit, span: s }))
+    },
+  }
+}
+
+// A call by name, of a function the program or the prelude declares.
+fn call(fx: Fx, st: St, name: String, args: List[parser.Expr], s: parser.Span) -> Result[(St, TExpr), Stop] {
+  if name == "assert" || name == "assert_eq" || name == "cancelled" || name == "chan" {
+    return todo("`${name}`")
+  }
+  // Those may read an error's provenance (SPEC §5).
+  if name.starts_with("log_") || name.starts_with("error_") {
+    return todo("a log, or an error's provenance")
+  }
+  match find_local(st.scopes, name) {
+    Some(_) => return todo("a call of a function value"),
+    None => {},
+  }
+  let fi = match find_fn(fx, name) {
+    Some(fi) => fi,
+    None => return todo("a builtin function"),
+  }
+  let sig = fx.g.sigs.at(fi)
+  let d = sig.decl
+  if is_const(d) {
+    return wrong(s, "'${name}' is a constant: write `${name}`, without parentheses")
+  }
+  if !d.generics.is_empty() || !d.effect_params.is_empty() {
+    return todo("a call of a generic function")
+  }
+  if d.params.any(fn(p: parser.Param) -> Bool { p.labelled }) || args.any(is_labelled) {
+    return todo("labelled arguments")
+  }
+  if sig.params.len() != args.len() {
+    return wrong(s, "'${name}' takes ${sig.params.len()} argument(s), but ${args.len()} were given")
+  }
+  var now = st
+  var given: Array[TExpr] = []
+  var want = sig.params
+  for a in args {
+    let (after, t) = expr(fx, now, a)?
+    now = after
+    match want {
+      Cons(w, rest) => {
+        expect(fx, w, t, a.span)?
+        want = rest
+      },
+      Nil => {},
+    }
+    given = given.push(t)
+  }
+  require(fx, sig.effects, name, s)?
+  Ok((now, TExpr { kind: XCall(fi, given.to_list()), ty: sig.ret, span: s }))
+}
+
+fn is_labelled(e: parser.Expr) -> Bool = match e.kind {
+  parser.ELabelled(_, _) => true,
+  _ => false,
+}
+
+// What `Todo` calls an expression that is not checked yet.
+fn kind_name(k: parser.ExprKind) -> String = match k {
+  parser.EFloat(_) => "a float literal",
+  parser.ECtor(_, _) => "a constructor",
+  parser.EList(_) => "a list",
+  parser.EStruct(_, _) => "a struct literal",
+  parser.EField(_, _) => "a field",
+  parser.ELambda(_, _, _, _) => "a closure",
+  parser.EApply(_, _) => "a call of a function value",
+  parser.EMatch(_, _) => "`match`",
+  parser.EFor(_, _, _) => "`for`",
+  parser.ETry(_) => "`?`",
+  parser.ETemplate(_) => "a string with values in it",
+  parser.ETemplateLit(_, _) => "a template literal",
+  parser.EMethod(_, _, _) => "a method",
+  parser.EHole(_) => "a hole, or an `extern` function",
+  _ => "a task, a channel or a test's part",
+}
+
+// --------------------------------------------------------------- functions
+
+// The function of signature `sig`: the types of its locals, the parameters
+// first, and its body.
+fn check_fn(g: Globals, prelude_from: Int, sig: FnSig) -> Result[(Array[Ty], TExpr), Stop] {
+  let d = sig.decl
+  let fx = Fx { g: g, sig: sig, prelude_from: prelude_from }
+  var st = St { scopes: Cons(Map.new(), Nil), locals: [], loops: 0 }
+  var types = sig.params
+  for p in d.params {
+    match find_local(st.scopes, p.name) {
+      Some(_) => return wrong(p.span, "duplicate parameter '${p.name}'"),
+      None => {},
+    }
+    match types {
+      Cons(t, rest) => {
+        let (after, _) = declare_local(st, p.name, t, false)
+        st = after
+        types = rest
+      },
+      Nil => {},
+    }
+  }
+  if !d.contracts.is_empty() {
+    return todo("a contract")
+  }
+  if is_const(d) {
+    match d.body.kind {
+      parser.EInt(_) => {},
+      parser.EBool(_) => {},
+      parser.EChar(_) => {},
+      parser.EStr(_) => {},
+      _ => return todo("a constant that is worked out"),
+    }
+  }
+  if !d.cases.is_empty() || d.name.starts_with("bench ") {
+    return todo("a test's cases, or a bench")
+  }
+  let (done, body) = expr(fx, st, d.body)?
+  if d.test_name != None && body.ty != TyUnit && body.ty != TyNever {
+    return wrong(body.span, "a test block must not produce a value, but this one ends with a value of type ${ty_named(fx, body.ty)}; use `let _ = ...` or `assert(...)`")
+  }
+  expect(fx, sig.ret, body, d.body.span)?
+  Ok((done.locals, body))
+}
+
+// Each function of the main package without type parameters, one a line, in
+// the order of the signatures: its body, the error in it, or `todo` and what
+// this checker does not do yet. The prelude's functions start at
+// `prelude_from`.
+pub fn dump_bodies(g: Globals, prelude_from: Int) -> String {
+  var out: Array[String] = []
+  for i in 0..prelude_from {
+    match g.sigs.get(i) {
+      Some(sig) => if sig.decl.generics.is_empty() && sig.decl.package == "" {
+        let at = "fn ${i}@${sig.decl.span.line}:${sig.decl.span.col}"
+        out = out.push(match check_fn(g, prelude_from, sig) {
+          Ok((locals, body)) => "${at} [${locals.to_list().map(fn(t: Ty) -> String { show(g.adts, g.caps, Nil, t) }).join(", ")}] ${dump(g, body)}",
+          Err(Wrong(e)) => "${at} error ${e.span.line}:${e.span.col}: ${e.message}",
+          Err(Todo(what)) => "${at} todo ${what}",
+        })
+      },
+      None => {},
+    }
+  }
+  out.join("\n")
+}
+
+// `(kind@line:col:Type parts...)`.
+fn dump(g: Globals, e: TExpr) -> String {
+  let all = fn(xs: List[TExpr]) -> String { xs.map(fn(x: TExpr) -> String { " ${dump(g, x)}" }).join("") }
+  let opt = fn(x: Option[TExpr]) -> String {
+    match x {
+      Some(t) => " ${dump(g, t)}",
+      None => " -",
+    }
+  }
+  let (kind, parts) = match e.kind {
+    XInt(n) => ("int", " ${n}"),
+    XChar(c) => ("char", " ${c}"),
+    XBool(b) => ("bool", " ${b}"),
+    XUnit => ("unit", ""),
+    XStr(t) => ("str", " ${one_line(t)}"),
+    XLocal(i) => ("local", " ${i}"),
+    XSet(i, x) => ("set", " ${i} ${dump(g, x)}"),
+    XCall(f, xs) => ("call", " ${f}${all(xs)}"),
+    XUnary(op, x) => ("unary", " ${op} ${dump(g, x)}"),
+    XBinary(op, l, r) => ("binary", " ${op} ${dump(g, l)} ${dump(g, r)}"),
+    XBlock(xs, tail) => ("block", "${all(xs)} =>${opt(tail)}"),
+    XIf(c, t, f) => ("if", " ${dump(g, c)} ${dump(g, t)}${opt(f)}"),
+    XWhile(c, b) => ("while", " ${dump(g, c)} ${dump(g, b)}"),
+    XReturn(x) => ("return", opt(x)),
+    XBreak => ("break", ""),
+    XContinue => ("continue", ""),
+  }
+  "(${kind}@${e.span.line}:${e.span.col}:${show(g.adts, g.caps, Nil, e.ty)}${parts})"
+}
+
+fn one_line(s: String) -> String = s.split("\\").join("\\\\").split("\n").join("\\n").split("\r").join("\\r")

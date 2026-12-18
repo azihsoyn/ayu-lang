@@ -17,6 +17,8 @@ pub enum Ty derives Eq {
   TyBool
   TyStr
   TyUnit
+  // The type of what never gives a value, such as `return`: it fits every type.
+  TyNever
   TyParam(Int)
   TyAdt(Int, List[Ty])
   TyFn(List[Ty], Ty, List[Int])
@@ -245,6 +247,7 @@ fn show(adts: Array[AdtDef], caps: Array[String], params: List[String], t: Ty) -
     TyBool => "Bool",
     TyStr => "String",
     TyUnit => "()",
+    TyNever => "Never",
     TyParam(i) => params.get(i).unwrap_or("T${i}"),
     TyEff(e) => show_effects(caps, e),
     TyAdt(a, args) => {

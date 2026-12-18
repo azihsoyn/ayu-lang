@@ -1,7 +1,7 @@
 # The checks of std/gzip that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "e755623256acec95"
+hash = "e152e2918d80b647"
 prelude = [
   "Int.compare",
   "array_all",
@@ -367,7 +367,7 @@ proved = [
   { fn = "std/gzip:plain", kind = "requires", nth = 0, check = "'at' 0 <= index < len()" },
   { fn = "std/gzip:plain", kind = "requires", nth = 0, check = "out.len() - from <= r.limit - r.total && from - r.total <= s.member_start" },
   { fn = "std/gzip:plain", kind = "requires", nth = 0, check = "s.pos <= data.len() && 0 <= from && from <= out.len() && s.crc_at <= out.len() && s.member_start <= out.len()" },
-  { fn = "std/gzip:read", kind = "invariant", nth = 0, check = "0 <= pos && pos <= n && have == pos * 8" },
+  { fn = "std/gzip:read", kind = "invariant", nth = 0, check = "0 <= pos && pos <= n && have == pos * 8 && have <= 56" },
   { fn = "std/gzip:read", kind = "invariant", nth = 0, check = "out.len() - from <= r.limit - r.total && from - r.total <= s.member_start" },
   { fn = "std/gzip:read", kind = "invariant", nth = 0, check = "s.pos <= n && from <= out.len() && s.crc_at <= out.len() && s.member_start <= out.len()" },
   { fn = "std/gzip:read", kind = "overflow", nth = 0, check = "*" },

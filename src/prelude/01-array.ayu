@@ -15,10 +15,17 @@ pub fn array_get[T](a: Array[T], i: Int) -> Option[T]
   = if i >= 0 && i < a.len() { Some(a.raw_get(i)) } else { None }
 
 /// The last element, or `None` for an empty array.
-pub fn array_last[T](a: Array[T]) -> Option[T] = a.get(a.len() - 1)
+pub fn array_last[T](a: Array[T]) -> Option[T]
+  ensures match result {
+    Some(_) => a.len() > 0,
+    None => a.len() == 0,
+  }
+  = a.get(a.len() - 1)
 
 /// Whether it has no elements.
-pub fn array_is_empty[T](a: Array[T]) -> Bool = a.len() == 0
+pub fn array_is_empty[T](a: Array[T]) -> Bool
+  ensures result == (a.len() == 0)
+  = a.len() == 0
 
 /// These elements, then `other`'s.
 ///

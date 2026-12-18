@@ -4,4 +4,10 @@
 21:3: proved: ensures result == xs.len() (pairs)
 24:3: proved: ensures result >= 1 (words)
 27:3: might fail: ensures result == xs.len() (kept), e.g. when xs = Cons(0, Nil)
-proved: 1 operation(s) do not overflow
+29:65: proved: 'at' requires 0 <= index < len() (top)
+34:13: proved: 'at' requires 0 <= index < len() (drained)
+39:64: proved: 'at' requires 0 <= index < len() (first_byte)
+41:16: proved: 'at' requires 0 <= index < len() (with_a_last)
+45:3: proved: ensures result == 0 (none_after)
+49:3: proved: ensures result > 0 (not_empty)
+proved: 3 operation(s) do not overflow

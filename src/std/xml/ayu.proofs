@@ -1,7 +1,7 @@
 # The checks of std/xml that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "8881cb6b085e55bf"
+hash = "e373afa10392ffe5"
 prelude = [
   "Array.eq",
   "Array.slice",
@@ -115,6 +115,8 @@ proved = [
   { fn = "std/xml.choice", kind = "overflow", nth = 1, check = "+" },
   { fn = "std/xml.only_known", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/xml.only_known", kind = "overflow", nth = 1, check = "+" },
+  { fn = "std/xml.path", kind = "overflow", nth = 0, check = "+" },
+  { fn = "std/xml.path", kind = "overflow", nth = 1, check = "+" },
   { fn = "std/xml.path", kind = "overflow", nth = 2, check = "+" },
   { fn = "std/xml.text_choice", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/xml:Element.attr_in", kind = "overflow", nth = 0, check = "+" },

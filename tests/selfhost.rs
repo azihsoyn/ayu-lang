@@ -1675,7 +1675,7 @@ fn bodies_agree_on_the_repository() {
     println!("{same} functions agree; waiting: {waiting:#?}");
     assert!(diffs.is_empty(), "{}", diffs.join("\n"));
     assert!(
-        same >= 557,
+        same >= 694,
         "only {same} functions are checked: {waiting:#?}"
     );
 }
@@ -1838,6 +1838,24 @@ fn bodies_agree_on_edge_cases() {
         "fn f() -> Int { let x = None\n match x { Some(1) => 1, _ => 2 } }",
         "fn f(p: (Int, Bool)) -> Int { let (n, b) = p\n if b { n } else { 0 } }",
         "struct B[T] { v: T }\nfn f(b: B[Option[Int]]) -> Int = match b { B { v: Some(n) } => n, B { v: None } => 0 }",
+        // generic functions and methods
+        "fn id[T](x: T) -> T = x\nfn f() -> Int = id(1)\nfn g() -> Option[Bool] = id(Some(id(true)))",
+        "fn id[T](x: T) -> T = x\nfn f() -> Int = id(true)",
+        "fn pair[A, B](a: A, b: B) -> (A, B) = (a, b)\nfn f() -> (Int, Bool) = pair(1, true)\nfn g() -> (Int, Bool) = pair(true, 1)",
+        "fn same[T](a: T, b: T) -> T = a\nfn f() -> Int = same(1, true)",
+        "fn none[T]() -> Option[T] = None\nfn f() -> Option[Int] = none()\nfn g() { let x = none() }",
+        "fn none[T]() -> Option[T] = None\nfn f() { none() }",
+        "fn id[T](x: T) -> T = x\nfn f() -> Int = id(1, 2)",
+        "struct P { x: Int }\nimpl P {\n  fn get(self) -> Int = self.x\n  fn plus(self, n: Int) -> P = P { x: self.get() + n }\n  fn zero() -> P = P { x: 0 }\n}\nfn f() -> Int = P.zero().plus(2).get()",
+        "struct P { x: Int }\nimpl P { fn plus(self, n: Int) -> P = self }\nfn f(p: P) -> P = p.plus(true)",
+        "struct P { x: Int }\nimpl P { fn plus(self, n: Int) -> P = self }\nfn f(p: P) -> P = p.plus()",
+        "struct P { x: Int }\nimpl P { fn say(self) with Stdio = () }\nfn f(p: P) = p.say()",
+        "struct B[T] { v: T }\nimpl B[T] {\n  fn get(self) -> T = self.v\n  fn of(v: T) -> B[T] = B { v: v }\n}\nfn f() -> Int = B.of(1).get()\nfn g() -> Bool = B.of(1).get()",
+        "fn f(o: Option[Int]) -> Int = o.unwrap_or(1)\nfn g(o: Option[Int]) -> Int = o.unwrap_or(true)",
+        "fn f(xs: List[Int]) -> List[Int] = xs.reverse()",
+        "fn f(s: String) -> Bool = s.is_empty()",
+        "enum List { Mine(Int) }\nfn f(x: List) -> List = x.reverse()",
+        "fn string_is_empty(s: String) -> Int = 1\nfn f(s: String) -> Bool = s.is_empty()",
         // methods and tests
         "struct P { x: Int }\nimpl P { fn me(self) -> P = self\n fn one() -> Int = 1 }",
         "test \"a\" { let x = 1 }",
@@ -1848,5 +1866,5 @@ fn bodies_agree_on_edge_cases() {
     ];
     let (diffs, same, waiting) = with_case_files("bodies", &cases, compare_bodies);
     assert!(diffs.is_empty(), "{}", diffs.join("\n"));
-    assert_eq!(waiting.values().sum::<usize>(), 5, "{same}: {waiting:#?}");
+    assert_eq!(waiting.values().sum::<usize>(), 8, "{same}: {waiting:#?}");
 }

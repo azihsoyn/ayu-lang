@@ -758,10 +758,11 @@ const leaving: String = "\u{1b}[0m\u{1b}[<u\u{1b}[?2004l\u{1b}[?25h\u{1b}[?1049l
 fn read_events[M](inbox: Chan[M], on_event: fn(Event) -> M, size: Int) -> Result[(), String] with Stdio, Spawn {
   var ks = keys()
   var last = size
-  // A read is not a wait that cancelling ends: the loop asks each time.
-  while !cancelled() {
-    // An Esc alone waits 25 ms for what may follow it.
+  while true {
+    // An Esc alone waits 25 ms for what may follow it. A read is a wait
+    // that cancelling ends (-2).
     let n = term_read(if ks.holding() { 25 } else { 100 })
+    if n == -2 { return Err("cancelled") }
     if n < 0 { return Ok(()) }
     let (got, rest) = if n == 0 { ks.flush() } else { ks.read(text_of(term_take(n))) }
     ks = rest

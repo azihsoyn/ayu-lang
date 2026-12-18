@@ -226,7 +226,8 @@ pub enum Builtin {
     /// `term_read(timeout_ms)`: waits up to `timeout_ms` for standard
     /// input, and reads what there is of it (up to 4 KB), left for
     /// `term_take`: how many bytes, 0 if none came in time, `-1` at its end
-    /// or without a terminal. std/term's.
+    /// or without a terminal, `-2` when its task is cancelled (a wait that
+    /// cancelling ends, SPEC §8.2). std/term's.
     TermRead,
     /// `term_take(n)`: the `Bytes` `term_read` left. std/term's.
     TermTake,

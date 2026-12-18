@@ -3551,7 +3551,8 @@ fn start(ports: List[Int]) with Net, Spawn, Clock {
   (`Result[(), String]`), and the network calls, which return a `Result` already:
   `accept`, `read`, `write`, `read_bytes` and `write_bytes` (so the `std/http` server
   too), and the `Db` calls, whose error is of kind `cancelled` and which stop a
-  statement running on the server (§6.1). Computation that does not wait is not interrupted: a task in a long loop with no wait
+  statement running on the server (§6.1), and `std/term`'s reading of the terminal
+  (§13.6), so a cancelled app's reader ends within 10 ms. Computation that does not wait is not interrupted: a task in a long loop with no wait
   checks `cancelled()` (needs `Spawn`) itself.
 - **A call that need not wait completes**, even in a cancelled task: a `recv` on a
   channel that has a value gets it, a `send` with room sends, a `join` of a task that

@@ -8,6 +8,7 @@
 //! has no terminal: each is `-1`. A recording keeps what they answered.
 
 use super::Data;
+use super::cancel::Interrupt;
 use super::memory::{read_string, write_bytes};
 use super::record::{blocking_leaving_call, host_call, left, value};
 use crate::replay::{Arg, Asked};
@@ -43,18 +44,21 @@ pub(super) fn link<T: Data>(linker: &mut Linker<T>) -> Result<()> {
             "term_read",
             |mut caller: Caller<'_, T>, timeout_ms: i64| -> wasmtime::Result<i64> {
                 let none = virtual_run(&mut caller);
+                let interrupt = Interrupt::of(&mut caller);
                 blocking_leaving_call(
                     &mut caller,
                     "term.read",
-                    (timeout_ms, none),
-                    |(ms, _)| Asked::new(&[Arg::Int(*ms)]),
-                    |(ms, none)| {
+                    (timeout_ms, none, interrupt),
+                    |(ms, _, _)| Asked::new(&[Arg::Int(*ms)]),
+                    |(ms, none, interrupt)| {
                         if *none {
                             return value(-1);
                         }
-                        match read(*ms) {
-                            Some(bytes) => left(Ok(bytes)),
-                            None => value(-1),
+                        // A wait that cancelling ends (SPEC §8.2): -2.
+                        match read(*ms, interrupt) {
+                            Read::Got(bytes) => left(Ok(bytes)),
+                            Read::End => value(-1),
+                            Read::Cancelled => value(-2),
                         }
                     },
                 )
@@ -198,38 +202,60 @@ extern "C" fn restore() {
     }
 }
 
-/// What standard input has within `ms` milliseconds, up to [`READ_MAX`]
-/// bytes: empty if nothing came, `None` at its end.
+/// What a read of standard input gave.
+enum Read {
+    /// Up to [`READ_MAX`] bytes; none if nothing came in time.
+    Got(Vec<u8>),
+    /// Its end.
+    End,
+    /// Its task was cancelled, or the run is ending.
+    Cancelled,
+}
+
+/// What standard input has within `ms` milliseconds. The wait is cut into
+/// slices, so that cancelling the task ends it within one.
 #[cfg(unix)]
-fn read(ms: i64) -> Option<Vec<u8>> {
-    let mut fds = libc::pollfd {
-        fd: 0,
-        events: libc::POLLIN,
-        revents: 0,
-    };
-    let timeout = ms.clamp(0, i32::MAX as i64) as i32;
-    // SAFETY: one valid `pollfd`.
-    let n = unsafe { libc::poll(&mut fds, 1, timeout) };
-    if n < 0 {
-        // Interrupted, by a new size of the terminal for one: nothing yet.
-        return Some(Vec::new());
-    }
-    if n == 0 {
-        return Some(Vec::new());
+fn read(ms: i64, interrupt: &Interrupt) -> Read {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(ms.max(0) as u64);
+    loop {
+        if interrupt.why().is_some() {
+            return Read::Cancelled;
+        }
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        let wait = match interrupt.slice() {
+            Some(slice) => left.min(slice),
+            None => left,
+        };
+        let mut fds = libc::pollfd {
+            fd: 0,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let timeout = wait.as_millis().min(i32::MAX as u128) as i32;
+        // SAFETY: one valid `pollfd`.
+        let n = unsafe { libc::poll(&mut fds, 1, timeout) };
+        if n > 0 {
+            break;
+        }
+        // Nothing yet (n < 0: interrupted, by a new size of the terminal
+        // for one).
+        if std::time::Instant::now() >= deadline {
+            return Read::Got(Vec::new());
+        }
     }
     let mut buf = vec![0u8; READ_MAX];
     // SAFETY: `buf` has room for `READ_MAX` bytes.
     let got = unsafe { libc::read(0, buf.as_mut_ptr().cast(), READ_MAX) };
     if got <= 0 {
-        return None;
+        return Read::End;
     }
     buf.truncate(got as usize);
-    Some(buf)
+    Read::Got(buf)
 }
 
 #[cfg(not(unix))]
-fn read(_ms: i64) -> Option<Vec<u8>> {
-    None
+fn read(_ms: i64, _interrupt: &Interrupt) -> Read {
+    Read::End
 }
 
 /// The terminal's columns * 65536 + rows, or -1 without one.

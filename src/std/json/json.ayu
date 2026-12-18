@@ -710,17 +710,22 @@ fn byte(b: Bytes, i: Int) -> Int where -1 <= result && result <= 255
 // Past the spaces from `from`, for the readers that types derive: between
 // their tokens there is most often no space, so this looks at one byte
 // where it is called, and calls `skip_run` for more.
-fn skip(b: Bytes, from: Int) -> Int =
-  if 0 <= from && from < b.len() && is_space(b.at(from)) { skip_run(b, from) } else { from }
+fn skip(b: Bytes, from: Int) -> Int
+  ensures (from < 0 || result >= 0) && (from > b.len() || result <= b.len())
+  = if 0 <= from && from < b.len() && is_space(b.at(from)) { skip_run(b, from) } else { from }
 
 // Past the spaces from `from`. Most runs are none or one byte (`: `,
 // `,\n`), read here; a longer one (a line's indent) is passed 16 bytes at
 // a time. The reader of a `Value` calls this itself: there, `skip`'s
 // expansions would leave none for larger callees, and it was slower.
-fn skip_run(b: Bytes, from: Int) -> Int {
+fn skip_run(b: Bytes, from: Int) -> Int
+  ensures (from < 0 || result >= 0) && (from > b.len() || result <= b.len())
+{
   let n = b.len()
   var i = from
-  while 0 <= i && i < n && is_space(b.at(i)) {
+  while 0 <= i && i < n && is_space(b.at(i))
+    invariant (from < 0 || i >= 0) && (from > n || i <= n)
+  {
     if i + 1 < n && is_space(b.at(i + 1)) {
       return b.raw_skip_space(i + 2)
     }
@@ -1845,9 +1850,23 @@ fn read_text[T: FromJson](b: Bytes) -> Result[T, Error] {
 /// A field not read yet, of the type `get` gives.
 pub fn unread[S, T](get: fn(S) -> T) -> Option[T] = None
 
+// What `open_object` gives: an index within `b` or its end, and only where
+// an object may still be read.
+fn is_opened(b: Bytes, depth: Int, at: Option[Int]) -> Bool = match at {
+  Some(i) => depth < max_depth() && 0 <= i && i <= b.len()
+  None => true
+}
+
+// What `after_field` gives: such an index, or minus one and one more.
+fn is_next(b: Bytes, at: Option[Int]) -> Bool = match at {
+  Some(i) => -b.len() - 1 <= i && i <= b.len()
+  None => true
+}
+
 /// The index after the `{` of an object at `at`, and its spaces.
-pub fn open_object(b: Bytes, at: Int, depth: Int) -> Option[Int] =
-  if byte(b, at) == 123 && depth < max_depth() { Some(skip(b, at + 1)) } else { None }
+pub fn open_object(b: Bytes, at: Int, depth: Int) -> Option[Int]
+  ensures is_opened(b, depth, result)
+  = if byte(b, at) == 123 && depth < max_depth() { Some(skip(b, at + 1)) } else { None }
 
 /// Whether the object ends at `i`, at once after its `{`.
 pub fn empty_object(b: Bytes, i: Int) -> Bool = byte(b, i) == 125
@@ -1936,7 +1955,9 @@ pub fn other_field(others: Array[String], name: String, b: Bytes, i: Int, depth:
 
 /// After a field's value at `i`: the index of the next field's name, or, if
 /// the object ends, minus the index after its `}` and one.
-pub fn after_field(b: Bytes, i: Int) -> Option[Int] {
+pub fn after_field(b: Bytes, i: Int) -> Option[Int]
+  ensures is_next(b, result)
+{
   let j = skip(b, i)
   let c = byte(b, j)
   if c == 44 {

@@ -710,8 +710,10 @@ A field not read yet, of the type `get` gives.
 ### open_object
 
 ```ayu fragment
-fn json.open_object(b: Bytes, at: Int, depth: Int) -> Option[Int]
+fn json.open_object(b: Bytes, at: Int, depth: Int) -> Option[Int] ensures is_opened(b, depth, result)
 ```
+
+Ensures `is_opened(b, depth, result)`.
 
 The index after the `{` of an object at `at`, and its spaces.
 
@@ -771,8 +773,10 @@ index after it. `None` if the name was among `others` (twice).
 ### after_field
 
 ```ayu fragment
-fn json.after_field(b: Bytes, i: Int) -> Option[Int]
+fn json.after_field(b: Bytes, i: Int) -> Option[Int] ensures is_next(b, result)
 ```
+
+Ensures `is_next(b, result)`.
 
 After a field's value at `i`: the index of the next field's name, or, if
 the object ends, minus the index after its `}` and one.

@@ -1123,6 +1123,9 @@ struct Cx<'p> {
     inlining: Vec<usize>,
     /// Whether calls are read through at all ([`Cx::inline`]).
     reads: bool,
+    /// The package of the callee whose contract is being read: what the
+    /// contract names of that package is part of the contract, whoever calls.
+    contract_of: Option<&'p str>,
     /// The solver, for the questions asked while translating (which loop
     /// invariants hold, [`Cx::inferred`]), and how long it may take.
     solver: String,
@@ -1398,6 +1401,7 @@ impl<'p> Cx<'p> {
             bits: HashMap::new(),
             inlining: Vec::new(),
             reads: true,
+            contract_of: None,
             solver: std::env::var("AYU_SMT").unwrap_or_else(|_| "z3".to_string()),
             timeout_ms: 5000,
             sliced: false,
@@ -3721,11 +3725,13 @@ impl<'p> Cx<'p> {
         let from = self.assumptions.len();
         let mut requires = Vec::new();
         let mut result = Err("unsupported");
+        let caller = self.contract_of.replace(&callee.package);
         for (site, c) in &callee.requires {
             let (text, _) = self.site_text(*site);
             let goal = self.claim(c, "true").ok().flatten();
             requires.push((*site, text, goal));
         }
+        self.contract_of = caller;
         // The `requires` are checked before the body runs: what is known
         // past a point of the body ([`Cx::inline`]) does not prove them.
         let before = self.assumptions.len();
@@ -3769,11 +3775,13 @@ impl<'p> Cx<'p> {
         // function that fails otherwise). A call in a contract clause may
         // never be made, so its `ensures` says nothing there.
         if self.defined.is_none() {
+            let caller = self.contract_of.replace(&callee.package);
             for (_, c) in callee.ensures.iter().filter(not_same) {
                 if let Ok(Some(t)) = self.claim(c, "true") {
                     ensures.push(t);
                 }
             }
+            self.contract_of = caller;
         }
         // The prelude's say what any call would return, made or not.
         for c in &callee.trusted {
@@ -3931,12 +3939,18 @@ impl<'p> Cx<'p> {
     /// that do no effects, loops or recursion, so that `byte(b, i)` says
     /// what its body says without an `ensures` that repeats it. Another
     /// package's functions are seen only through their contracts, which are
-    /// what it promises. `None` when the call is not read through: then the
-    /// callee is an unknown function and its contract.
+    /// what it promises. A function that such a contract calls (`requires
+    /// has_der(value)`) is part of it, and is read wherever the contract is.
+    /// `None` when the call is not read through: then the callee is an
+    /// unknown function and its contract.
     fn inline(&mut self, g: usize, terms: &[Option<String>], pc: &str) -> Option<String> {
         use TExprKind as K;
         let callee = &self.prog.funcs[g];
-        if !self.reads
+        let reads = match self.contract_of {
+            Some(package) => callee.package == package,
+            None => self.reads && callee.package == self.f.package,
+        };
+        if !reads
             || !self.prefix.is_empty()
             || self.inlining.len() >= INLINE_DEPTH
             || self.inlining.contains(&g)
@@ -3949,7 +3963,6 @@ impl<'p> Cx<'p> {
             || callee.closure
             || callee.import.is_some()
             || callee.prelude
-            || callee.package != self.f.package
             || self.sort(callee.ret).is_none()
             || terms.iter().any(|t| t.is_none())
             || terms.len() != callee.params.len()

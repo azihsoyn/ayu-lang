@@ -2954,7 +2954,9 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
     -> Int = match b.get(i) { Some(c) => c, None => -1 }` needs no `ensures` restating
     it for a caller to know `-1 <= byte(b, i) <= 255`. Calls into another package are
     seen through its contracts only: they are what it promises, and its bodies may
-    change. `ayu diff` and contract compatibility keep to the contracts too.
+    change. A small helper that a contract calls is part of it, and is read wherever the
+    contract is: where `requires is_route(path)` belongs to another package, a caller's
+    goal is what `is_route` says of its path. `ayu diff` and contract compatibility keep to the contracts too.
     `compare`, `min` and `max` of two `Int`s are computed, not called.
   - A counterexample that uses a call read only by its contract may not break the goal
     when run: the solver may pick a result the callee never returns. It is shown so:

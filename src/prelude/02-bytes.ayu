@@ -14,7 +14,9 @@ pub fn bytes_get(b: Bytes, i: Int) -> Option[Int]
   = if i >= 0 && i < b.len() { Some(b.raw_get(i)) } else { None }
 
 /// Whether it has no bytes.
-pub fn bytes_is_empty(b: Bytes) -> Bool = b.len() == 0
+pub fn bytes_is_empty(b: Bytes) -> Bool
+  ensures result == (b.len() == 0)
+  = b.len() == 0
 
 /// `Bytes.filled(n, x)`: `n` copies of the byte `x` (which must be one).
 pub fn filled_bytes(n: Int, x: Int where 0 <= x && x <= 255) -> Bytes

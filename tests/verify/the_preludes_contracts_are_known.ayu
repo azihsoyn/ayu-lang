@@ -26,3 +26,25 @@ fn words(s: String) -> Int
 fn kept(xs: List[Int]) -> Int
   ensures result == xs.len()
 = xs.filter(fn(x: Int) -> Bool { x > 0 }).len()
+fn top(xs: Array[Int]) -> Int = if xs.is_empty() { 0 } else { xs.at(xs.len() - 1) }
+fn drained(xs: Array[Int]) -> Int {
+  var n = 0
+  var rest = xs
+  while !rest.is_empty() {
+    n = rest.at(rest.len() - 1)
+    rest = rest.pop()
+  }
+  n
+}
+fn first_byte(b: Bytes) -> Int = if b.is_empty() { 0 } else { b.at(0) }
+fn with_a_last(xs: Array[Int]) -> Int = match xs.last() {
+  Some(_) => xs.at(0)
+  None => xs.len()
+}
+fn none_after(xs: Array[Int]) -> Int
+  ensures result == 0
+= if xs.last().is_none() { xs.len() } else { 0 }
+fn not_empty(xs: List[Int]) -> Int
+  requires !xs.is_empty()
+  ensures result > 0
+= xs.len()

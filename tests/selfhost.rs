@@ -1737,7 +1737,7 @@ fn bodies_agree_on_the_repository() {
     println!("{same} functions agree; waiting: {waiting:#?}");
     assert!(diffs.is_empty(), "{}", diffs.join("\n"));
     assert!(
-        same >= 1694,
+        same >= 2043,
         "only {same} functions are checked: {waiting:#?}"
     );
 }
@@ -2015,6 +2015,38 @@ fn bodies_agree_on_edge_cases() {
         "fn f(a: String, b: String) -> Bool = a < b\nfn g(a: Bool) -> Bool = a <= a",
         "fn f(a: (), b: ()) -> Bool = a == b",
         "struct V { x: Int }\nimpl Add for V { fn add(self, other: V) -> V = V { x: self.x + other.x } }\nfn f(a: V) -> V = a + a\nfn g(a: V) -> V = a - a\nfn h(a: V) -> V = a + 1",
+        // closures and function values
+        "fn f(n: Int) -> Int { let g = fn(x: Int) -> Int { x + n }\n g(1) }",
+        "fn f(xs: List[Int], n: Int) -> List[Int] = xs.map(fn(x) { x + n })",
+        "fn f(xs: List[Int]) -> Int = xs.fold(0, fn(a, b) { a + b })",
+        "fn f(n: Int) -> fn(Int) -> fn(Int) -> Int = fn(a) { fn(b) { a + b + n } }",
+        "fn f() -> Int { var n = 1\n let g = fn() { n }\n g() }",
+        "fn f() -> Int { let n = 1\n let g = fn() { n = 2 }\n g()\n n }",
+        "fn f(xs: List[Int]) -> List[Int] = xs.map(fn(x: Bool) { 1 })",
+        "fn f(xs: List[Int]) -> List[Bool] = xs.map(fn(x) { x })",
+        "fn f(xs: List[Int]) -> List[Int] = xs.map(fn(x, y) { x })",
+        "fn twice(n: Int) -> Int = n * 2\nfn f(xs: List[Int]) -> List[Int] = xs.map(twice)\nfn g() -> fn(Int) -> Int = twice",
+        "fn f(xs: List[Int]) -> List[Option[Int]] = xs.map(Some)",
+        "fn f(g: fn(Int) -> Int) -> Int = g(true)\nfn h(g: fn(Int) -> Int) -> Int = g(1, 2)\nfn i(g: Int) -> Int = g(1)",
+        "fn f(g: fn() -> fn(Int) -> Int) -> Int = g()(1)",
+        "fn f() -> Int { let g = fn(x) { x }\n g(1) }\nfn h() { let g = fn(x) { x } }",
+        "fn f() -> Int { let g = fn(x) { x(1) }\n 1 }",
+        "fn say(n: Int) with Stdio = ()\nfn f(g: fn(Int)) = g(1)\nfn h() = f(fn(x) { say(x) })",
+        "fn say(n: Int) with Stdio = ()\nfn each[e](g: fn(Int) with e) with e = g(1)\nfn h() with Stdio = each(fn(x) { say(x) })\nfn i() = each(fn(x) { say(x) })\nfn j() = each(fn(x) { })\nfn k() with Stdio = each(say)",
+        "fn say(n: Int) with Stdio = ()\nfn f() with Stdio { let g = fn(x: Int) with Clock { say(x) } }",
+        "fn say(n: Int) with Stdio = ()\nfn f() with Stdio { let g = fn(x: Int) with Stdio, Clock { say(x) }\n g(1) }",
+        "fn say(n: Int) with Stdio = ()\nfn f(g: fn(Int) with Stdio) = g(1)",
+        "fn f(g: fn(Int) with Stdio) -> fn(Int) = g",
+        "fn f(g: fn(Int)) -> fn(Int) with Stdio = g",
+        "fn f(b: Bool, g: fn(Int) -> Int) -> fn(Int) -> Int = if b { g } else { fn(x) { x } }",
+        "fn f(o: Option[Int]) -> Option[Int] { let g = fn(x: Int) -> Option[Int] { let y = o?\n if y > x { return None }\n Some(y) }\n g(1) }",
+        "fn f(r: Result[Int, String]) -> Result[Int, String] = match r { Ok(n) => Ok(n), Err(e) => { let g = fn() -> Result[Int, String] { Err(e) }\n g() } }",
+        "fn f() -> Int { let g = fn(x: Int, x: Int) { x }\n 1 }",
+        "fn f() { while true { let g = fn() { break } } }",
+        "struct P { x: Int, y: Int }\nfn f(a: Int) -> P { let g = fn(x: Int) -> P { P { x: x, y: a } }\n let h = fn() -> P { g(a) }\n h() }",
+        "fn f() -> Option[Int] = Some",
+        "fn f(a: Int) -> Int { let g = fn(x: Int) -> Int { let y = { a + x }\n if y > 1 { a } else { a + y } }\n g(1) }",
+        "struct P { x: Int, y: Int }\nfn f(r: Option[P]) -> Option[Int] { let P { x, y } = r?\n Some(x + y) }",
         // methods and tests
         "struct P { x: Int }\nimpl P { fn me(self) -> P = self\n fn one() -> Int = 1 }",
         "test \"a\" { let x = 1 }",
@@ -2025,5 +2057,5 @@ fn bodies_agree_on_edge_cases() {
     ];
     let (diffs, same, waiting) = with_case_files("bodies", &cases, compare_bodies);
     assert!(diffs.is_empty(), "{}", diffs.join("\n"));
-    assert_eq!(waiting.values().sum::<usize>(), 12, "{same}: {waiting:#?}");
+    assert_eq!(waiting.values().sum::<usize>(), 11, "{same}: {waiting:#?}");
 }

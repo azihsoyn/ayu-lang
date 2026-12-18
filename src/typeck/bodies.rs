@@ -29,7 +29,7 @@ pub fn bodies(program: &Program) -> Result<String, CompileError> {
             true,
         );
         match checker.check() {
-            Ok((f, _, calls)) => {
+            Ok((f, closures, calls)) => {
                 let locals: Vec<String> = f
                     .params
                     .iter()
@@ -38,6 +38,18 @@ pub fn bodies(program: &Program) -> Result<String, CompileError> {
                     .collect();
                 out += &format!("[{}] ", locals.join(", "));
                 dump(&types, &g.adts, &calls, &f.body, &mut out);
+                for c in &closures {
+                    let locals: Vec<String> = c
+                        .params
+                        .iter()
+                        .chain(&c.locals)
+                        .map(|t| show(&types, &g.adts, &[], *t))
+                        .collect();
+                    let ty = types.intern(TyKind::Fn(c.params.clone(), c.ret, c.effects));
+                    let ty = show(&types, &g.adts, &[], ty);
+                    out += &format!(" | [{}] -> {ty} ", locals.join(", "));
+                    dump(&types, &g.adts, &calls, &c.body, &mut out);
+                }
             }
             Err(e) => {
                 out += &format!("error {}:{}: {}", e.span.line, e.span.col, e.message);
@@ -145,6 +157,19 @@ fn dump(types: &Types, adts: &[AdtDef], calls: &[Instance], e: &TExpr, out: &mut
             children.push(Some(cond));
             children.extend(values.iter().map(Some));
             ("assert", String::new())
+        }
+        TExprKind::MakeClosure {
+            func,
+            captures,
+            tmp,
+        } => {
+            children.extend(captures.iter().map(Some));
+            ("closure", format!(" {func} {tmp}"))
+        }
+        TExprKind::CallClosure { callee, args, tmp } => {
+            children.push(Some(callee));
+            children.extend(args.iter().map(Some));
+            ("apply", format!(" {tmp}"))
         }
         TExprKind::Return(x) => {
             children.push(x.as_deref());

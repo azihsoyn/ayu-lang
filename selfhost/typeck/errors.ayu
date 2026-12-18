@@ -65,7 +65,7 @@ fn make_err(fx: Fx, st: St, ty: Ty, value: List[TExpr], args: List[parser.Expr],
 }
 
 fn with_companion(st: St, variable: Int, companion: Int) -> St =
-  St { scopes: st.scopes, locals: st.locals, loops: st.loops, vars: st.vars, companions: st.companions.insert(variable, companion), bounded: st.bounded }
+  St { scopes: st.scopes, locals: st.locals, loops: st.loops, vars: st.vars, companions: st.companions.insert(variable, companion), bounded: st.bounded, cx: st.cx }
 
 // The pattern `Err(sub)`, whose fields are `fields`, with the hidden one: a
 // variable that `sub` binds gets a companion.
@@ -141,8 +141,21 @@ fn set_companion(st: St, e: TExpr, c: Int, steps: Ty) -> TExpr {
   }
 }
 
+// Whether a pattern only binds the fields of a struct.
+fn takes_fields(p: parser.Pattern) -> Bool = match p.kind {
+  parser.PStruct(_, fields) => fields.all(fn(f: parser.FieldPat) -> Bool {
+    match f.pat.kind {
+      parser.PBind(_) => true,
+      parser.PWild => true,
+      _ => false,
+    }
+  }),
+  _ => false,
+}
+
 // `x?`: a `match` on the value, kept in a local, whose other arm returns.
-fn try_expr(fx: Fx, st: St, x: parser.Expr, s: parser.Span) -> Result[(St, TExpr), Stop] {
+// The good arm goes on with `then`, if there is one.
+fn try_expr(fx: Fx, st: St, x: parser.Expr, then: Option[parser.Arm], s: parser.Span) -> Result[(St, TExpr), Stop] {
   let (after, value) = expr(fx, st, x)?
   let ty = settled(after.vars, value.ty)
   let (adt, given) = match ty {
@@ -151,7 +164,7 @@ fn try_expr(fx: Fx, st: St, x: parser.Expr, s: parser.Span) -> Result[(St, TExpr
     _ => return wrong(s, "`?` needs a Result or an Option, found ${ty_named(fx, ty)}"),
   }
   let result = adt == result_index()
-  let ret = fx.sig.ret
+  let ret = settled(after.vars, fx.ret)
   let wanted = match ret {
     TyAdt(a, args) if a == adt => args,
     _ => {
@@ -182,7 +195,11 @@ fn try_expr(fx: Fx, st: St, x: parser.Expr, s: parser.Span) -> Result[(St, TExpr
     ("Some", pat(parser.PCtor("None", Nil)), parser.ECtor("None", Nil))
   }
   let passes = arm(bad, ex(parser.EReturn(Some(ex(back)))))
-  let goes_on = arm(pat(parser.PCtor(good, Cons(pat(parser.PBind("?v")), Nil))), ex(parser.EVar("?v")))
+  let (got, body) = match then {
+    Some(a) => (a.pat, a.body),
+    None => (pat(parser.PBind("?v")), ex(parser.EVar("?v"))),
+  }
+  let goes_on = arm(pat(parser.PCtor(good, Cons(got, Nil))), body)
   let (done, m) = expr(fx, kept, ex(parser.EMatch(ex(parser.EVar("?tried")), Cons(goes_on, Cons(passes, Nil)))))?
   let set = TExpr { kind: XSet(tmp, value), ty: TyUnit, span: s }
   Ok((with_scopes(done, outer), TExpr { kind: XBlock(Cons(set, Nil), Some(m)), ty: m.ty, span: s }))

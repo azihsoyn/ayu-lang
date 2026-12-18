@@ -99,8 +99,10 @@ fn a_read_past_its_deadline_fails() {
 pub fn serve(port: Int) -> Result[Int, String] with Net, Clock {
   let l = listen(port)?
   let conn = l.accept()?
-  conn.set_deadline(Duration.ms(100))
+  // Before the deadline is set, which counts from then: a pause between
+  // the two would make the wait look shorter than it is.
   let start = Instant.now()
+  conn.set_deadline(Duration.ms(100))
   let first = match conn.read() { Ok(_) => 0, Err(why) => if why == "read: the connection's deadline passed" { 1 } else { 0 } }
   let waited = start.elapsed().as_ms()
   let second = match conn.read() { Ok(_) => 0, Err(_) => 10 }

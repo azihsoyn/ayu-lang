@@ -1358,8 +1358,9 @@ A value that must not be shown. It has no `Show` and no `Json`, so
 printing it, putting it in a string or a response, or deriving `Show` for
 a type that holds it is a type error. `expose()` takes the value out
 where it is needed, which a review can find. Its memory is filled with
-zeros when it is freed; what was worked out from it, and copies outside
-the program, are not.
+zeros when it is freed, and so are copies of its text and what the host
+handed the program; what was computed from it, and copies outside the
+program, are not.
 
 #### Secret.new
 
@@ -3155,6 +3156,17 @@ fn read_file(path: String) -> Result[String, String] with Fs
 ```
 
 The contents of the file at `path`, which must be UTF-8 text.
+
+### read_secret_file
+
+```ayu fragment
+fn read_secret_file(path: String) -> Result[Secret[String], String] with Fs
+```
+
+The secret in the file at `path`, which must be UTF-8 text: a key, or a
+password a container is given as a file. Without the line end the file ends
+with, if it has one, and nothing else is taken off. A file with nothing in
+it, or only spaces, is an error: a key that is empty signs for anyone.
 
 ### write_file
 

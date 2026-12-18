@@ -353,3 +353,178 @@ pub fn in_result(n: Int) -> Int {{
         assert!(!left(&memory), "{func} left the number in memory");
     }
 }
+
+/// Runs `func` with a host that gives `answer` for a variable, for all of
+/// them, for a file and for a line of input, and returns the memory after.
+fn given(wasm: &[u8], func: &str, answer: &str) -> (i64, Vec<u8>) {
+    use wasmtime::{Extern, ExternType, Val};
+    let engine = wasmtime::Engine::default();
+    let module = wasmtime::Module::new(&engine, wasm).unwrap();
+    let mut linker = wasmtime::Linker::<()>::new(&engine);
+    for import in module.imports() {
+        let ExternType::Func(ty) = import.ty() else {
+            continue;
+        };
+        let answer = answer.to_string();
+        let take = import.name() == "take";
+        let asks = ["lookup", "list", "read"].contains(&import.name());
+        if !take && !asks {
+            continue;
+        }
+        linker
+            .func_new(
+                import.module(),
+                import.name(),
+                ty,
+                move |mut caller, args, results| {
+                    if take {
+                        let Some(Extern::Memory(memory)) = caller.get_export("memory") else {
+                            panic!("the module exports its memory");
+                        };
+                        let at = args[0].unwrap_i32() as usize;
+                        memory.write(&mut caller, at, answer.as_bytes()).unwrap();
+                    } else {
+                        results[0] = Val::I64(answer.len() as i64);
+                    }
+                    Ok(())
+                },
+            )
+            .unwrap();
+    }
+    linker.define_unknown_imports_as_traps(&module).unwrap();
+    let mut store = wasmtime::Store::new(&engine, ());
+    let instance = linker.instantiate(&mut store, &module).unwrap();
+    let f = instance
+        .get_typed_func::<(), i64>(&mut store, func)
+        .unwrap();
+    let result = f.call(&mut store, ()).unwrap();
+    let memory = instance.get_memory(&mut store, "memory").unwrap();
+    (result, memory.data(&store).to_vec())
+}
+
+/// What the host hands the program is wiped too, with what is cut out of it or
+/// copied from it: a `Secret` is often a part of a longer text.
+#[test]
+fn what_the_host_gave_is_wiped() {
+    let key = "dummy-value-for-this-test";
+    let len = key.len() as i64;
+    // Past what the link of a free list is written over.
+    let left = |memory: &[u8]| holds(memory, &key[8..]);
+
+    let plain = wasm(
+        "pub fn variable() -> Int with Env = env_var(\"K\").unwrap_or(\"\").len()\n\
+         pub fn file() -> Int with Fs = read_file(\"k\").unwrap_or(\"\").len()\n",
+    );
+    for func in ["variable", "file"] {
+        let (got, memory) = given(&plain, func, key);
+        assert_eq!(got, len, "{func}");
+        assert!(
+            left(&memory),
+            "{func}: the key is looked for where it is not"
+        );
+    }
+
+    let ways = wasm(
+        r#"
+import "std/base64"
+
+fn size(key: Secret[String]) -> Int = key.expose().len()
+
+pub fn variable() -> Int with Env = size(Secret.new(env_var("K").unwrap_or("")))
+pub fn trimmed() -> Int with Fs = size(Secret.new(read_file("k").unwrap_or("").trim()))
+// A file of base64, read byte by byte.
+pub fn encoded() -> Int with Fs = match base64.decode(read_file("k").unwrap_or("").trim()) {
+  Ok(bytes) => size(Secret.new(bytes.decode_utf8().unwrap_or("")))
+  Err(_) => -1
+}
+// An `Array[Bool]` has a byte a slot, as a `Bytes` has, and is marked as one:
+// its drop has to look for the mark.
+pub fn flags() -> Int with Fs {
+  let key = read_file("k").unwrap_or("")
+  var seen: Array[Bool] = Array.new()
+  var i = 0
+  while i < 64 {
+    seen = seen.push(i * i % 7 < 3)
+    i = i + 1
+  }
+  size(Secret.new(key)) + seen.len()
+}
+pub fn secret_file() -> Int with Fs = match read_secret_file("k") {
+  Ok(key) => size(key)
+  Err(_) => -1
+}
+// Nothing here goes in a Secret.
+pub fn copied() -> Int with Fs {
+  let text = read_file("k").unwrap_or("")
+  let bytes = text.to_bytes()
+  let again = bytes.decode_utf8().unwrap_or("")
+  let parts = text.split("\n")
+  let joined = ["<", text.replace("\n", "")].join("")
+  var out = Bytes.new()
+  out = out.concat(bytes).concat(again.to_bytes().subbytes(0, bytes.len()))
+  let low = text.to_lower()
+  low.len() + again.len() + parts.at(0).len() + joined.len() + out.len()
+}
+"#,
+    );
+    let line = format!("{key}\n");
+    let whole = line.len() as i64;
+    // The key in base64.
+    let encoded = "ZHVtbXktdmFsdWUtZm9yLXRoaXMtdGVzdA==";
+    for (func, answer, want) in [
+        ("variable", key, len),
+        ("trimmed", &line, len),
+        ("encoded", encoded, len),
+        ("secret_file", key, len),
+        ("secret_file", &line, len),
+        ("secret_file", &format!("{key}\r\n"), len),
+        ("secret_file", &format!("{key} \n\n"), len + 2),
+        ("secret_file", "", -1),
+        ("secret_file", " \r\n", -1),
+        ("copied", &line, 2 * whole + len + (1 + len) + 2 * whole),
+    ] {
+        let (got, memory) = given(&ways, func, answer);
+        assert_eq!(got, want, "{func} of {answer:?}");
+        assert!(
+            !left(&memory),
+            "{func} of {answer:?} left the key in memory"
+        );
+    }
+
+    let pattern: Vec<u8> = (8..64).map(|i| u8::from(i * i % 7 < 3)).collect();
+    let (got, memory) = given(&ways, "flags", key);
+    assert_eq!(got, len + 64);
+    let kept = memory.windows(pattern.len()).any(|w| w == pattern);
+    assert!(!kept, "an Array[Bool] was marked and not wiped");
+
+    let settings = wasm(
+        r#"
+import "std/config"
+import "std/json"
+struct Settings derives FromJson { db_password: Secret[String], home: String }
+fn size(read: Result[Settings, json.Error]) -> Int = match read {
+  Ok(s) => s.db_password.expose().len() + s.home.len()
+  Err(_) => -1
+}
+pub fn variables() -> Int with Env = size(config.read())
+pub fn json_file() -> Int with Fs, Env = size(config.load("s.json"))
+pub fn toml_file() -> Int with Fs, Env = size(config.load("s.toml"))
+pub fn yaml_file() -> Int with Fs, Env = size(config.load("s.yaml"))
+"#,
+    );
+    let vars = format!("DB_PASSWORD\0{key}\0HOME\0/h");
+    // (A file's text is the environment too here, where it has no variable.)
+    let json = format!("{{\"db_password\": \"{key}\", \"home\": \"/h\"}}");
+    let toml = format!("db_password = \"{key}\"\nhome = \"/h\"\n");
+    let yaml = format!("db_password: {key}\nhome: /h\n");
+    for (func, answer) in [
+        ("variables", &vars),
+        ("json_file", &json),
+        ("toml_file", &toml),
+        ("yaml_file", &yaml),
+    ] {
+        let (got, memory) = given(&settings, func, answer);
+        assert_eq!(got, len + 2, "{func}");
+        assert!(!left(&memory), "{func} left the key in memory");
+    }
+}

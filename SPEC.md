@@ -1700,13 +1700,20 @@ print("${password}")                  // error: a Secret is never shown, printed
   last wipes it: the `Secret`, a variable that held the value before (`raw` in
   `Secret.new(raw)`), or what `expose()` gave. A `String` or an array that outgrows its
   memory wipes the old one and stays marked, and so does a text that a marked one is added
-  to (`"Bearer " + key.expose()`). A program that makes no `Secret` is compiled as before.
+  to (`"Bearer " + key.expose()`), and a copy of one or of a part of it (`substring`,
+  `trim()`, `split`, `to_bytes()`, `decode_utf8()`).
+  In a program that makes a `Secret`, each text and `Bytes` the host hands over is marked
+  from the start: the environment, a file, standard input, a request or a connection, a
+  row of a database. A secret is often a part of one, and the rest of it would keep a copy
+  (`Secret.new(read_file(path)?.trim())`; the variables `std/config` reads). So is every
+  `Bytes` the program makes, where one is put together byte by byte (out of base64, say).
+  A program that makes no `Secret` is compiled as before.
   This shortens the time a secret is in memory; it does not promise that none is left:
   - a value is wiped when it is freed, which may be as late as the end of the function that
     holds it, and not at all if the program ends or fails first;
-  - what was freed before `Secret.new` is not wiped (the text a key was cut out of), nor is
-    what is worked out from the value after `expose()` (a `substring`, a `to_bytes()`, the
-    bytes of one copied into another `Bytes`);
+  - what the program itself put together and freed before `Secret.new` is not wiped, nor is
+    what is worked out from a secret as anything but a text or a `Bytes` (the `Int` a text
+    says, an array of its characters, a hash's state);
   - a literal or a constant is part of the program, and is not wiped;
   - a closure, a channel or a task inside a `Secret` is not marked, nor what it holds;
   - copies outside the program's objects stay: the host's (the environment, the buffers of
@@ -2469,6 +2476,8 @@ Rules:
     the process about the program is the program's to decide, in the functions whose
     signatures say `Log`. Only `Log` takes an argument: `Stdio[Warn]` is an error.
   - `Fs`: `read_file(path) -> Result[String, String]` (UTF-8 text),
+    `read_secret_file(path) -> Result[Secret[String], String]` (a key or a password kept in
+    a file, without the line end the file ends with; one that is empty is an error),
     `write_file(path, text) -> Result[(), String]`, `file_exists(path)`, and
     `read_dir(path) -> Result[Array[String], String]`: the names in a directory, files and
     directories alike, sorted by their bytes (what a compiler written in Ayu needs to read

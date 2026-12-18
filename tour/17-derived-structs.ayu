@@ -54,7 +54,8 @@ fn apply(user: User, patch: UserPatch) -> User {
 
 pub fn main() with Stdio {
   let user = User { id: 1, email: PII.new("ayu@example.com"), plan: "free", created_at: "2026-12-06" }
-  print(json.write(NewUser.from(user)))
+  // It holds a `PII`, whose real value is meant to be printed here.
+  print(json.write(json.exposed(NewUser.from(user))))
   print(json.write(UserCard.from(user)))
   let order = Order { id: 10, total: 2500, user_id: 1 }
   print(json.write(OrderLine.from(order, user)))

@@ -591,7 +591,10 @@ pub fn record_as_is(fields: Array[String]) -> String = fields.map(fn(f: String) 
 /// encoding of its country; a program that reads CSV may take the mark as
 /// part of the first name. `true` for a file people open, `false` for one a
 /// program reads.
-pub fn write[T: json.ToJson](rows: Array[T], *, bom: Bool) -> Result[String, Error] {
+///
+/// Rows that hold a `PII` are a type error: `rows.map(json.exposed)` says
+/// that their real values are meant to be in the file.
+pub fn write[T: json.ToJson + PIIFree](rows: Array[T], *, bom: Bool) -> Result[String, Error] {
   var out: Array[String] = []
   var line = 2
   for row in rows {

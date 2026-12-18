@@ -98,6 +98,9 @@ quarter of the module each).
   unless it is built with `--debug`, whose stack traces need each name. On 2026-12-18, once
   locals were coalesced, 302 of the pages module's 723 functions were the same as another;
   merging them took it from 42.6 to 41.3 KB after gzip, and a counter from 7.0 to 6.6.
+- A page's code is also shortened by what is known before it runs (`page_code_shortened` in
+  `src/coalesce.rs`): the pages module 41.3 to 40.9 KB. It is for pages only: on every module
+  it made `json_write` about 1% slower in Wasmtime, at the edge of what can be measured.
 
 ## Lessons from changes that were made
 

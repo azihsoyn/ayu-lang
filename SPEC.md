@@ -189,6 +189,11 @@ down even when it is convenient.
   - the other words that start an item: `trait`, `impl`, `newtype`, `capability`,
     `const`, `extern`, `import`, `test` and `bench`.
 
+  Two of them are names in one place: `select` and `where` right after a `.` or `fn` on
+  the same line, where neither can stand as itself. So a package or a type may have a
+  function of that name (`db.select(...)`, `fn where(self, ...)`). It is always called
+  after a `.`: `select` at the start of an expression is the one of §8.4.
+
   The words the grammar reads in one place only (`as`, `derives`, `pick`, `omit`,
   `partial`, `cost`, `same`, `t` before a `"`, and `each case`, `run case` and
   `case` in a test) are names everywhere else.
@@ -564,7 +569,7 @@ place in the same way, and the elements are `Int`s from 0 to 255.
   bytes of a string's range with one copy, as the prelude's `raw_append` does from
   bytes (`std/json` writes text that needs no escape with it). `raw_word(i)` reads the
   8 bytes from `i` at once, the first lowest, and traps unless all 8 are within the
-  bytes (`std/json` reads 8 digits of a number at a time with it).
+  bytes (`std/json` reads up to 8 digits of a number at a time with it).
 - Layout: `[0] len | [4] capacity | [8..] bytes`, after the object header of §9.
 
 **`Char` implemented:** a Unicode scalar value (an `i32`). Literals `'a'`, `'鮎'`,

@@ -63,7 +63,16 @@ function json_value(text) {
 }
 
 const benches = { json_read, json_write };
-const files = { json_twitter: "twitter.json", json_citm: "citm_catalog.json", json_canada: "canada.json", json_github: "github_events.json" };
+const files = {
+  json_twitter: "twitter.json",
+  json_citm: "citm_catalog.json",
+  json_canada: "canada.json",
+  json_github: "github_events.json",
+  json_gsoc: "gsoc-2018.json",
+  json_marine: "marine_ik.json",
+  json_instruments: "instruments.json",
+  json_random: "random.json",
+};
 for (const [name, file] of Object.entries(files)) {
   let text;
   try {

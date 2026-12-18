@@ -710,17 +710,22 @@ fn byte(b: Bytes, i: Int) -> Int where -1 <= result && result <= 255
 // Past the spaces from `from`, for the readers that types derive: between
 // their tokens there is most often no space, so this looks at one byte
 // where it is called, and calls `skip_run` for more.
-fn skip(b: Bytes, from: Int) -> Int =
-  if 0 <= from && from < b.len() && is_space(b.at(from)) { skip_run(b, from) } else { from }
+fn skip(b: Bytes, from: Int) -> Int
+  ensures (from < 0 || result >= 0) && (from > b.len() || result <= b.len())
+  = if 0 <= from && from < b.len() && is_space(b.at(from)) { skip_run(b, from) } else { from }
 
 // Past the spaces from `from`. Most runs are none or one byte (`: `,
 // `,\n`), read here; a longer one (a line's indent) is passed 16 bytes at
 // a time. The reader of a `Value` calls this itself: there, `skip`'s
 // expansions would leave none for larger callees, and it was slower.
-fn skip_run(b: Bytes, from: Int) -> Int {
+fn skip_run(b: Bytes, from: Int) -> Int
+  ensures (from < 0 || result >= 0) && (from > b.len() || result <= b.len())
+{
   let n = b.len()
   var i = from
-  while 0 <= i && i < n && is_space(b.at(i)) {
+  while 0 <= i && i < n && is_space(b.at(i))
+    invariant (from < 0 || i >= 0) && (from > n || i <= n)
+  {
     if i + 1 < n && is_space(b.at(i + 1)) {
       return b.raw_skip_space(i + 2)
     }
@@ -818,10 +823,7 @@ fn object(b: Bytes, start: Int, depth: Int) -> Result[Parsed, Error] {
     return Ok(Parsed { value: Object([]), next: i + 1 })
   }
   var fields: Array[(String, Value)] = []
-  // Past 8 fields, where each field is (see `table_of`); and where the
-  // table is crowded, a map of the names instead.
-  var table: Array[Int] = []
-  var seen: Option[Map[String, Bool]] = None
+  var names = Few
   while true {
     if byte(b, i) != 34 {
       return syntax(b, i, "expected a field name in quotes")
@@ -831,26 +833,13 @@ fn object(b: Bytes, start: Int, depth: Int) -> Result[Parsed, Error] {
     // neither is taken. Most objects have a few fields, which are compared
     // with the name; past 8, a table keeps the check from growing with the
     // square of their number.
-    // (No arm assigns `seen`, so that the match only looks at the map,
-    // which is then changed in place below; the table gives up after it.)
-    var twice = false
-    var slot = 0
-    match seen {
-      Some(m) => twice = m.contains(name)
-      None => if table.len() == 0 {
-        twice = named(fields, name)
-      } else {
-        slot = free_slot(table, fields, name)
-        twice = slot == -1
-      }
-    }
+    var slot = place(names, fields, name)
     if slot == -2 {
       let m = names_of(fields)
-      twice = m.contains(name)
-      seen = Some(m)
-      table = []
+      slot = if m.contains(name) { -1 } else { 0 }
+      names = Keyed(m)
     }
-    if twice {
+    if slot == -1 {
       return syntax(b, i, "the field \"${name}\" is in this object twice")
     }
     i = if byte(b, name_end) == 58 { name_end } else { skip_run(b, name_end) }
@@ -867,25 +856,7 @@ fn object(b: Bytes, start: Int, depth: Int) -> Result[Parsed, Error] {
     let Parsed { value: v, next: at } = element(b, i, depth)?
     fields = fields.push((name, v))
     if fields.len() > 8 {
-      match seen {
-        Some(m) => {
-          // (Let go here, so that the map is changed in place, not copied.)
-          seen = None
-          seen = Some(m.insert(name, true))
-        }
-        None => {
-          // The slot the search of the name ended at is the field's, while
-          // the table stays at most half full.
-          table = if 0 <= slot && slot < table.len() && 2 * fields.len() <= table.len() {
-            table.set(slot, fields.len())
-          } else {
-            table_of(fields)
-          }
-          if table.len() == 0 {
-            seen = Some(names_of(fields))
-          }
-        }
-      }
+      names = with_last(names, fields, slot)
     }
     i = if byte(b, at) == 44 { at } else { skip_run(b, at) }
     let c = byte(b, i)
@@ -898,6 +869,57 @@ fn object(b: Bytes, start: Int, depth: Int) -> Result[Parsed, Error] {
     i = skip_run(b, i + 1)
   }
   syntax(b, i, "expected '}'")
+}
+
+// What finds a name among an object's fields.
+enum Names {
+  // Up to 8 fields: they are compared with it.
+  Few
+  // 9 to 127: a table of `small_of`.
+  Small(Bytes)
+  // More: a table of `table_of`.
+  Large(Array[Int])
+  // Where a table is crowded: a map, whose hash is keyed.
+  Keyed(Map[String, Bool])
+}
+
+// Where a field with the name would go: a slot of the table (0 where there
+// is none), -1 if one of the fields has the name, and -2 if the search of a
+// table gave up.
+fn place(names: Names, fields: Array[(String, Value)], name: String) -> Int = match names {
+  Few => if named(fields, name) { -1 } else { 0 }
+  Small(t) => small_slot(t, fields, name)
+  Large(t) => free_slot(t, fields, name)
+  Keyed(m) => if m.contains(name) { -1 } else { 0 }
+}
+
+// `names` with the last of the fields, whose name belongs in `slot`.
+fn with_last(names: Names, fields: Array[(String, Value)], slot: Int) -> Names {
+  let n = fields.len()
+  match names {
+    Few => names_from(fields)
+    Small(t) => if n < 128 && 0 <= slot && slot < t.len() {
+      Small(t.set(slot, n))
+    } else {
+      names_from(fields)
+    }
+    // The table stays at most half full.
+    Large(t) => if 0 <= slot && slot < t.len() && 2 * n <= t.len() {
+      Large(t.set(slot, n))
+    } else {
+      names_from(fields)
+    }
+    Keyed(m) => if n > 0 { Keyed(m.insert(fields.at(n - 1).0, true)) } else { Few }
+  }
+}
+
+fn names_from(fields: Array[(String, Value)]) -> Names {
+  if fields.len() < 128 {
+    let t = small_of(fields)
+    return if t.len() > 0 { Small(t) } else { Keyed(names_of(fields)) }
+  }
+  let t = table_of(fields)
+  if t.len() > 0 { Large(t) } else { Keyed(names_of(fields)) }
 }
 
 // A table of an object's fields by name: each slot is 0, or 1 + the index
@@ -926,6 +948,48 @@ fn table_of(fields: Array[(String, Value)]) -> Array[Int] {
     j = j + 1
   }
   t
+}
+
+// The same for 9 to 127 fields, in 256 slots of a byte each: made once, and
+// a slot is found without a division. Empty if the names crowd it.
+fn small_of(fields: Array[(String, Value)]) -> Bytes {
+  var t = Bytes.filled(256, 0)
+  var j = 0
+  while j < fields.len() && j < 127
+    invariant 0 <= j
+  {
+    let k = small_slot(t, fields, fields.at(j).0)
+    // (A name that comes twice was found before.)
+    if k < 0 || k >= t.len() {
+      return Bytes.new()
+    }
+    t = t.set(k, j + 1)
+    j = j + 1
+  }
+  t
+}
+
+// As `free_slot`, in a table of `small_of`.
+fn small_slot(table: Bytes, fields: Array[(String, Value)], name: String) -> Int {
+  if table.len() != 256 {
+    return -2
+  }
+  var k = slot_of(name, 256)
+  var probes = 0
+  while probes <= max_probes()
+    invariant 0 <= k && k < 256 && 0 <= probes
+  {
+    let at = table.at(k)
+    if at <= 0 || at > fields.len() {
+      return k
+    }
+    if fields.at(at - 1).0 == name {
+      return -1
+    }
+    k = (k + 1) % 256
+    probes = probes + 1
+  }
+  -2
 }
 
 // How many slots a search looks at before it gives up.
@@ -1219,6 +1283,37 @@ fn number(b: Bytes, start: Int) -> Result[Parsed, Error]
   Ok(Parsed { value: Int(if negative { -n } else { n }), next: i })
 }
 
+// How many of the 8 bytes of `w`, from the lowest, are digits before one that
+// is not: a byte below `0` or above `9` leaves a bit in its place (a carry
+// out of one only reaches the bytes after it).
+fn digit_run(w: Int) -> Int {
+  let high = -1085102592571150096
+  w.bit_and(high).bit_or(w.wrapping_add(434041037028460038).bit_and(high).shift_right_unsigned(4)).bit_xor(3689348814741910323).trailing_zeros().shift_right_unsigned(3)
+}
+
+// The number that the lowest `k` bytes of `w` write, all digits, `k` from 1
+// to 8: moved to the top, so that zeros stand before them, and added up in
+// pairs, as `fraction` does. (Below 10^8, so the last mask changes nothing:
+// it is there so that the bound is proved.)
+fn digits_of(w: Int, k: Int where 1 <= k && k <= 8) -> Int where 0 <= result && result <= 134217727 {
+  let d = w.shift_left(64 - 8 * k).bit_and(1085102592571150095)
+  let pairs = d.wrapping_mul(10).wrapping_add(d.shift_right_unsigned(8))
+  let mask = 1095216660735
+  pairs.bit_and(mask).wrapping_mul(4294967296000100).wrapping_add(pairs.shift_right_unsigned(16).bit_and(mask).wrapping_mul(42949672960001)).shift_right_unsigned(32).bit_and(134217727)
+}
+
+// 10^`k`, for `k` from 1 to 7.
+fn ten_to(k: Int) -> Int where 1 <= result && result <= 10000000 = match k {
+  1 => 10
+  2 => 100
+  3 => 1000
+  4 => 10000
+  5 => 100000
+  6 => 1000000
+  7 => 10000000
+  _ => 1
+}
+
 // A number with a point at `point`, after `digits` digits that make `n`:
 // read on from there while all its digits fit one Int, and without an
 // exponent (`-65.613616999999977`). Any other is `any_number`'s.
@@ -1226,19 +1321,21 @@ fn fraction(b: Bytes, start: Int, point: Int, n: Int, digits: Int, negative: Boo
   requires 0 <= start && start <= point && point < b.len() && 0 <= n && 0 <= digits && digits < 18
 {
   var m = n
-  // (A zero before the first digit that counts is not one of the 18.)
+  // (A zero before the first digit that counts is not one of the 18, where
+  // it is read by itself. One read with others is counted: a number with
+  // many of them is `any_number`'s a few digits sooner.)
   var kept = if n == 0 { 0 } else { digits }
   var i = point + 1
   if !is_digit(byte(b, i)) {
     return any_number(b, start)
   }
-  // Eight digits at once, where they all count and there is room for them
+  // Eight digits at once, where there is room for them
   // (`-65.613616999999977` reads `61361699` so), as fast_float (Lemire, MIT,
   // Apache 2.0 or Boost) and simdjson read them: a byte below `0` or above
   // `9` sets a bit of the test, and each pair of digits, then each pair of
   // those, is added up in the same word. (Written here, not called: a call
   // for it cost more than the digits it saves.)
-  if m > 0 && m < 1000000000 && i + 8 <= b.len() {
+  if m < 1000000000 && i + 8 <= b.len() {
     let w = b.raw_word(i)
     let high = -1085102592571150096
     if w.bit_and(high).bit_or(w.wrapping_add(434041037028460038).bit_and(high).shift_right_unsigned(4)) == 3689348814741910323 {
@@ -1249,6 +1346,16 @@ fn fraction(b: Bytes, start: Int, point: Int, n: Int, digits: Int, negative: Boo
       m = m * 100000000 + v
       kept = kept + 8
       i = i + 8
+    }
+  }
+  // The rest at once, if it is fewer than eight digits.
+  if m < 100000000000 && i + 8 <= b.len() {
+    let w = b.raw_word(i)
+    let k = digit_run(w)
+    if k > 0 && k < 8 {
+      m = m * ten_to(k) + digits_of(w, k)
+      kept = kept + k
+      i = i + k
     }
   }
   // (Fewer than 18 digits are below 10^17: said, so that it is proved.)
@@ -1743,9 +1850,23 @@ fn read_text[T: FromJson](b: Bytes) -> Result[T, Error] {
 /// A field not read yet, of the type `get` gives.
 pub fn unread[S, T](get: fn(S) -> T) -> Option[T] = None
 
+// What `open_object` gives: an index within `b` or its end, and only where
+// an object may still be read.
+fn is_opened(b: Bytes, depth: Int, at: Option[Int]) -> Bool = match at {
+  Some(i) => depth < max_depth() && 0 <= i && i <= b.len()
+  None => true
+}
+
+// What `after_field` gives: such an index, or minus one and one more.
+fn is_next(b: Bytes, at: Option[Int]) -> Bool = match at {
+  Some(i) => -b.len() - 1 <= i && i <= b.len()
+  None => true
+}
+
 /// The index after the `{` of an object at `at`, and its spaces.
-pub fn open_object(b: Bytes, at: Int, depth: Int) -> Option[Int] =
-  if byte(b, at) == 123 && depth < max_depth() { Some(skip(b, at + 1)) } else { None }
+pub fn open_object(b: Bytes, at: Int, depth: Int) -> Option[Int]
+  ensures is_opened(b, depth, result)
+  = if byte(b, at) == 123 && depth < max_depth() { Some(skip(b, at + 1)) } else { None }
 
 /// Whether the object ends at `i`, at once after its `{`.
 pub fn empty_object(b: Bytes, i: Int) -> Bool = byte(b, i) == 125
@@ -1834,7 +1955,9 @@ pub fn other_field(others: Array[String], name: String, b: Bytes, i: Int, depth:
 
 /// After a field's value at `i`: the index of the next field's name, or, if
 /// the object ends, minus the index after its `}` and one.
-pub fn after_field(b: Bytes, i: Int) -> Option[Int] {
+pub fn after_field(b: Bytes, i: Int) -> Option[Int]
+  ensures is_next(b, result)
+{
   let j = skip(b, i)
   let c = byte(b, j)
   if c == 44 {

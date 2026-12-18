@@ -25,8 +25,12 @@ module.exports = grammar({
     // A value in markup, outside a string: `<p class=${name}>`.
     splice: ($) => seq("${", repeat($._item), "}"),
 
+    // `select` and `where` are names right after a `.` or `fn` (SPEC §3).
+    _named: ($) => prec(1, seq(choice(".", "fn"), alias(choice("select", "where"), $.identifier))),
+
     _token: ($) =>
       choice(
+        $._named,
         $.string,
         $.char,
         $.float,

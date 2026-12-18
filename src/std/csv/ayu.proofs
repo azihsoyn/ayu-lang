@@ -1,7 +1,7 @@
 # The checks of std/csv that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "c35ce8d0063c7892"
+hash = "2ec604b10f43ef1d"
 prelude = [
   "Map.contains",
   "Map.insert",
@@ -57,6 +57,7 @@ prelude = [
   "error_made",
   "error_passed",
   "filled_array",
+  "filled_bytes",
   "map_find",
   "map_index",
   "map_place",

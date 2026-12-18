@@ -707,7 +707,7 @@ fn read(r: Reader, chunk: Bytes) -> Result[(Reader, Bytes), Error] {
   var have = 0
   if r.bit > 0 {
     while have <= 48 && pos < n
-      invariant 0 <= pos && pos <= n && have == pos * 8
+      invariant 0 <= pos && pos <= n && have == pos * 8 && have <= 56
     {
       buf = buf.bit_or(data.at(pos).shift_left(have))
       pos = pos + 1

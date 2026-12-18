@@ -113,6 +113,10 @@ fn dump(types: &Types, adts: &[AdtDef], calls: &[Instance], e: &TExpr, out: &mut
             children.extend([Some(&**c), Some(&**b)]);
             ("while", String::new())
         }
+        TExprKind::Match { scrut, local, .. } => {
+            children.push(Some(scrut));
+            ("match", format!(" {local}"))
+        }
         TExprKind::Return(x) => {
             children.push(x.as_deref());
             ("return", String::new())
@@ -137,9 +141,42 @@ fn dump(types: &Types, adts: &[AdtDef], calls: &[Instance], e: &TExpr, out: &mut
     for c in children {
         child(c, out);
     }
+    if let TExprKind::Match { arms, .. } = &e.kind {
+        for arm in arms {
+            *out += " [";
+            dump_pat(types, adts, &arm.pat, out);
+            child(arm.guard.as_ref(), out);
+            child(Some(&arm.body), out);
+            *out += "]";
+        }
+    }
     if let TExprKind::Block(_, tail) = &e.kind {
         *out += " =>";
         child(tail.as_deref(), out);
     }
     *out += ")";
+}
+
+fn dump_pat(types: &Types, adts: &[AdtDef], p: &TPat, out: &mut String) {
+    match p {
+        TPat::Wild => *out += "_",
+        TPat::Bind(i) => *out += &format!("bind {i}"),
+        TPat::Int(n) => *out += &format!("int {n}"),
+        TPat::Char(c) => *out += &format!("char {c}"),
+        TPat::Bool(b) => *out += &format!("bool {b}"),
+        TPat::Str(s) => {
+            let s = s.replace('\\', "\\\\").replace('\n', "\\n");
+            *out += &format!("str {}", s.replace('\r', "\\r"));
+        }
+        TPat::Ctor { tag, fields } => {
+            *out += "(ctor ";
+            *out += &tag.map_or("-".to_string(), |t| t.to_string());
+            for (sub, ty) in fields {
+                *out += " ";
+                dump_pat(types, adts, sub, out);
+                *out += &format!(":{}", show(types, adts, &[], *ty));
+            }
+            *out += ")";
+        }
+    }
 }

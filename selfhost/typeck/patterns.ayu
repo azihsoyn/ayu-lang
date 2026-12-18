@@ -1,0 +1,468 @@
+// `match`: patterns against a value's type, and whether the arms cover every
+// value, as `FnChecker` in `src/typeck.rs` checks them.
+
+import "parser"
+
+pub enum TPat {
+  QWild
+  // The local a name binds.
+  QBind(Int)
+  QInt(Int)
+  QChar(Int)
+  QBool(Bool)
+  QStr(String)
+  // A constructor by its number, or a struct (`None`), with a pattern for
+  // each field and the field's type.
+  QCtor(Option[Int], List[(TPat, Ty)])
+}
+
+// A value that no arm takes, as far as it matters.
+enum Witness {
+  WAny
+  WBool(Bool)
+  // A variant of an enum, or a struct, with its fields when they matter.
+  WCtor(Int, Int, Option[List[Witness]])
+}
+
+fn with_scopes(st: St, scopes: List[Map[String, Local]]) -> St =
+  St { scopes: scopes, locals: st.locals, loops: st.loops, vars: st.vars }
+
+fn match_expr(fx: Fx, st: St, x: parser.Expr, arms: List[parser.Arm], s: parser.Span) -> Result[(St, TExpr), Stop] {
+  match x.kind {
+    // See `match_params` in `selfhost/parser`.
+    parser.EVar(n) if n.starts_with(" param ") => return todo("a pattern as a parameter"),
+    _ => {},
+  }
+  if arms.any(fn(a: parser.Arm) -> Bool { is_seq(a.pat) }) {
+    return todo("an array pattern")
+  }
+  let (valued, v) = expr(fx, st, x)?
+  let have = settled(valued.vars, v.ty)
+  if have == TyUnit || have == TyNever {
+    return wrong(s, "cannot match on a value of type ${ty_named(fx, have)}")
+  }
+  let (began, kept) = new_local(valued, v.ty)
+  var now = began
+  var ty = TyNever
+  var out: Array[TArm] = []
+  for a in arms {
+    let (after, t) = arm(fx, with_scopes(now, Cons(Map.new(), began.scopes)), a, v.ty)?
+    let (joined, both) = join_types(fx, with_scopes(after, began.scopes), ty, t.body.ty, a.body.span)?
+    now = joined
+    ty = both
+    out = out.push(t)
+  }
+  let rows = out.to_list().filter(fn(a: TArm) -> Bool { a.guard.is_none() }).map(fn(a: TArm) -> List[TPat] { Cons(a.pat, Nil) })
+  let missing = uncovered(fx.g, now.vars, rows, Cons(v.ty, Nil))
+  if !missing.is_empty() {
+    let shown = missing.map(fn(w: List[Witness]) -> String { w.map(fn(x: Witness) -> String { show_witness(fx.g, x) }).join("") })
+    return wrong(s, "non-exhaustive match: not covered: ${shown.join(", ")}")
+  }
+  Ok((now, TExpr { kind: XMatch(v, kept, out.to_list()), ty: ty, span: s }))
+}
+
+fn is_seq(p: parser.Pattern) -> Bool = match p.kind {
+  parser.PSeq(_, _, _) => true,
+  _ => false,
+}
+
+fn arm(fx: Fx, st: St, a: parser.Arm, ty: Ty) -> Result[(St, TArm), Stop] {
+  let (bound, pat) = pattern(fx, st, a.pat, ty)?
+  let (ready, guard) = match a.guard {
+    Some(g) => {
+      let (after, t) = expr(fx, bound, g)?
+      (expect(fx, after, TyBool, t, g.span)?, Some(t))
+    },
+    None => (bound, None),
+  }
+  let (done, body) = expr(fx, ready, a.body)?
+  Ok((done, TArm { pat: pat, guard: guard, body: body }))
+}
+
+// ---------------------------------------------------------------- patterns
+
+fn pattern(fx: Fx, st: St, p: parser.Pattern, ty: Ty) -> Result[(St, TPat), Stop] {
+  let s = p.span
+  let literal = fn(pat: TPat, is: Ty, found: String) -> Result[(St, TPat), Stop] {
+    let (vars, same) = unify(st.vars, ty, is)
+    if same {
+      Ok((with_vars(st, vars), pat))
+    } else {
+      wrong(s, "expected a pattern of type ${ty_named(fx, settled(vars, ty))}, found ${found}")
+    }
+  }
+  match p.kind {
+    parser.PWild => Ok((st, QWild)),
+    parser.PBind(name) => {
+      let twice = match st.scopes {
+        Cons(inner, _) => inner.contains(name),
+        Nil => false,
+      }
+      if twice {
+        return wrong(s, "'${name}' is bound twice in this pattern")
+      }
+      let (after, i) = declare_local(st, name, ty, false)
+      Ok((after, QBind(i)))
+    },
+    parser.PInt(n) => literal(QInt(n), TyInt, "an integer"),
+    parser.PChar(c) => literal(QChar(c), TyChar, "a character"),
+    parser.PBool(b) => literal(QBool(b), TyBool, "a boolean"),
+    parser.PStr(t) => literal(QStr(t), TyStr, "a string"),
+    parser.PCtor(name, subs) => ctor_pattern(fx, st, name, subs, ty, s),
+    parser.PStruct(name, fields) => struct_pattern(fx, st, name, fields, ty, s),
+    parser.PLabelled(label, _) => wrong(s, "`${label}:` names a field of a variant, inside its pattern: `Work(${label}: x)`"),
+    parser.PSeq(_, _, _) => wrong(s, "an array pattern is an arm of a `match` on an array or a slice; inside another pattern, in `let` and in `for` it is not read (later)"),
+  }
+}
+
+fn ctor_pattern(fx: Fx, st: St, name: String, subs: List[parser.Pattern], ty: Ty, s: parser.Span) -> Result[(St, TPat), Stop] {
+  let (adt, tag) = match find(fx.g.ctors, fx.sig.decl.package, name) {
+    Some(at) => at,
+    None => return wrong(s, "unknown constructor '${name}'${hidden(name, fn(n: String) -> Bool { fx.g.ctors.contains(n) })}"),
+  }
+  let def = fx.g.adts.at(adt)
+  if facts_of(fx, def.name).hides {
+    return todo("a constructor that its package hides")
+  }
+  let (began, targs) = fresh(st, def.params.len())
+  let (vars, same) = unify(began.vars, ty, TyAdt(adt, targs))
+  if !same {
+    let have = ty_named(fx, settled(vars, ty))
+    if is_tuple(def.name) {
+      return wrong(s, "a pattern for a tuple of ${subs.len()} elements, but the value has type ${have}")
+    }
+    return wrong(s, "constructor '${name}' belongs to ${def.name}, but the value has type ${have}")
+  }
+  let variant = match def.kind {
+    KEnum(vs) => match vs.get(tag) {
+      Some(v) => v,
+      None => return todo("a constructor without its enum"),
+    },
+    _ => return todo("a constructor without its enum"),
+  }
+  if variant.fields.len() != subs.len() {
+    return wrong(s, "'${name}' has ${variant.fields.len()} field(s), but the pattern has ${subs.len()}")
+  }
+  if variant.named || subs.any(fn(p: parser.Pattern) -> Bool { labels(p) }) {
+    return todo("a constructor's labelled fields")
+  }
+  // It has where the error was made too (SPEC §5).
+  if adt == result_index() && tag == 1 {
+    return todo("`Err` in a pattern")
+  }
+  var now = with_vars(began, vars)
+  var types = variant.fields
+  var out: Array[(TPat, Ty)] = []
+  for sub in subs {
+    match types {
+      Cons(t, rest) => {
+        let is = settled(vars, subst(t, targs))
+        let (after, q) = pattern(fx, now, sub, is)?
+        now = after
+        out = out.push((q, is))
+        types = rest
+      },
+      Nil => {},
+    }
+  }
+  Ok((now, QCtor(Some(tag), out.to_list())))
+}
+
+fn labels(p: parser.Pattern) -> Bool = match p.kind {
+  parser.PLabelled(_, _) => true,
+  _ => false,
+}
+
+// `Point { x, y: 0 }`, which names every field.
+fn struct_pattern(fx: Fx, st: St, name: String, pats: List[parser.FieldPat], ty: Ty, s: parser.Span) -> Result[(St, TPat), Stop] {
+  let pkg = fx.sig.decl.package
+  let found = find(fx.g.type_names, pkg, name)
+  let as_struct = match found {
+    Some(i) => match fx.g.adts.at(i).kind {
+      KStruct(fs) => Some((i, fs)),
+      _ => None,
+    },
+    None => None,
+  }
+  let (adt, declared) = match as_struct {
+    Some(both) => both,
+    None => {
+      if find(fx.g.ctors, pkg, name).is_some() {
+        return wrong(s, "'${name}' is not a struct; a constructor's fields are matched in parentheses, as in `${name}(x)`")
+      }
+      if found.is_some() {
+        return wrong(s, "'${name}' is not a struct")
+      }
+      return wrong(s, "unknown struct '${name}'${hidden(name, fn(n: String) -> Bool { fx.g.type_names.contains(n) })}")
+    },
+  }
+  let def = fx.g.adts.at(adt)
+  if facts_of(fx, def.name).hides {
+    return todo("a struct that hides its inside")
+  }
+  if !def.params.is_empty() && declared.any(fn(f: (String, Ty)) -> Bool { has_effects(f.1) }) {
+    return todo("a generic struct with a function in it")
+  }
+  let (began, targs) = fresh(st, def.params.len())
+  let (vars, same) = unify(began.vars, ty, TyAdt(adt, targs))
+  if !same {
+    return wrong(s, "a pattern for the struct '${name}', but the value has type ${ty_named(fx, settled(vars, ty))}")
+  }
+  let names = declared.map(fn(f: (String, Ty)) -> String { f.0 })
+  var named: Map[String, Bool] = Map.new()
+  for f in pats {
+    if position(names, f.name) == None {
+      return wrong(f.span, "struct '${name}' has no field '${f.name}'; its fields are ${names.join(", ")}")
+    }
+    if named.contains(f.name) {
+      return wrong(f.span, "field '${f.name}' is named twice in this pattern")
+    }
+    named = named.insert(f.name, true)
+  }
+  let given = named
+  let missing = names.filter(fn(n: String) -> Bool { !given.contains(n) })
+  if !missing.is_empty() {
+    let what = if missing.len() == 1 { "field" } else { "fields" }
+    let fill = missing.map(fn(n: String) -> String { "${n}: _" }).join(", ")
+    return wrong(s, "this pattern for '${name}' does not name its ${what} '${missing.join("', '")}': a struct pattern names every field; write `${fill}` for one left out on purpose")
+  }
+  // In the order they are written, so variables are bound in that order.
+  var now = with_vars(began, vars)
+  var subs: Map[String, (TPat, Ty)] = Map.new()
+  for f in pats {
+    match find_field(declared, f.name, 0) {
+      Some(at) => {
+        let is = settled(vars, subst(at.1, targs))
+        let (after, q) = pattern(fx, now, f.pat, is)?
+        now = after
+        subs = subs.insert(f.name, (q, is))
+      },
+      None => {},
+    }
+  }
+  var out: Array[(TPat, Ty)] = []
+  for n in names {
+    match subs.get(n) {
+      Some(q) => {
+        out = out.push(q)
+      },
+      None => {},
+    }
+  }
+  Ok((now, QCtor(None, out.to_list())))
+}
+
+// ------------------------------------------------------------ exhaustiveness
+
+// Values of the types `tys` that no row takes, at most four: none when the
+// rows cover them all. A row has a pattern for each type.
+fn uncovered(g: Globals, vars: Array[Option[Ty]], rows: List[List[TPat]], tys: List[Ty]) -> List[List[Witness]] {
+  let (first, rest) = match tys {
+    Cons(t, more) => (settled(vars, t), more),
+    Nil => return if rows.is_empty() { Cons(Nil, Nil) } else { Nil },
+  }
+  // The constructors of the type, when there are finitely many.
+  let signature: Option[List[Witness]] = match first {
+    TyBool => Some([WBool(true), WBool(false)].to_list()),
+    TyAdt(a, _) => match g.adts.at(a).kind {
+      KEnum(vs) => Some(numbered(a, vs.len())),
+      // A struct has one constructor, which a struct pattern names.
+      KStruct(_) => if rows.any(takes_struct) { Some(numbered(a, 1)) } else { None },
+      _ => None,
+    },
+    _ => None,
+  }
+  let heads = signature.unwrap_or(Nil)
+  if signature.is_some() && heads.all(fn(w: Witness) -> Bool { rows.any(fn(r: List[TPat]) -> Bool { row_is(r, w) }) }) {
+    var out: Array[List[Witness]] = []
+    for w in heads {
+      for missed in uncovered_under(g, vars, rows, w, rest) {
+        out = out.push(missed)
+        if out.len() >= 4 {
+          return out.to_list()
+        }
+      }
+    }
+    return out.to_list()
+  }
+  // Some constructor (or value) is missing: the rows with a wildcard first
+  // must cover the rest.
+  var default: Array[List[TPat]] = []
+  for r in rows {
+    match r {
+      Cons(p, more) => if covers_any(p) {
+        default = default.push(more)
+      },
+      Nil => {},
+    }
+  }
+  match uncovered(g, vars, default.to_list(), rest) {
+    Nil => Nil,
+    Cons(tail, _) => {
+      let missing = if signature.is_some() {
+        heads.filter(fn(w: Witness) -> Bool { !rows.any(fn(r: List[TPat]) -> Bool { row_is(r, w) }) })
+      } else {
+        Cons(WAny, Nil)
+      }
+      let (some, _) = split_at(missing, 4)
+      some.map(fn(w: Witness) -> List[Witness] { Cons(w, tail) })
+    },
+  }
+}
+
+// The same for the values that `w` makes: each row that takes them, with its
+// patterns for the fields in front.
+fn uncovered_under(g: Globals, vars: Array[Option[Ty]], rows: List[List[TPat]], w: Witness, rest: List[Ty]) -> List[List[Witness]] {
+  // The field types, from a row that takes this constructor apart.
+  let fields = match rows.find(fn(r: List[TPat]) -> Bool { row_is(r, w) }) {
+    Some(r) => field_types(r),
+    None => Nil,
+  }
+  let n = fields.len()
+  let any = fields.map(fn(_: Ty) -> TPat { QWild })
+  var inner: Array[List[TPat]] = []
+  for r in rows {
+    match r {
+      Cons(p, more) => if covers_any(p) {
+        inner = inner.push(joined(any, more))
+      } else if is_head(p, w) {
+        inner = inner.push(joined(sub_patterns(p), more))
+      },
+      Nil => {},
+    }
+  }
+  uncovered(g, vars, inner.to_list(), joined(fields, rest)).map(fn(missed: List[Witness]) -> List[Witness] {
+    let (own, tail) = split_at(missed, n)
+    let whole = match w {
+      WCtor(a, v, _) => WCtor(a, v, Some(own)),
+      other => other,
+    }
+    Cons(whole, tail)
+  })
+}
+
+fn numbered(adt: Int, n: Int) -> List[Witness] {
+  var out: Array[Witness] = []
+  for v in 0..n {
+    out = out.push(WCtor(adt, v, None))
+  }
+  out.to_list()
+}
+
+fn joined[T](xs: List[T], ys: List[T]) -> List[T] = match xs {
+  Nil => ys,
+  Cons(x, rest) => Cons(x, joined(rest, ys)),
+}
+
+// The first `n` of `xs`, and the others.
+fn split_at[T](xs: List[T], n: Int) -> (List[T], List[T]) = match xs {
+  Cons(x, rest) if n > 0 => {
+    let (a, b) = split_at(rest, n - 1)
+    (Cons(x, a), b)
+  },
+  _ => (Nil, xs),
+}
+
+fn covers_any(p: TPat) -> Bool = match p {
+  QWild => true,
+  QBind(_) => true,
+  _ => false,
+}
+
+fn takes_struct(r: List[TPat]) -> Bool = match r {
+  Cons(QCtor(None, _), _) => true,
+  _ => false,
+}
+
+fn is_head(p: TPat, w: Witness) -> Bool = match (p, w) {
+  (QBool(b), WBool(x)) => b == x,
+  (QCtor(tag, _), WCtor(_, v, _)) => tag.unwrap_or(0) == v,
+  _ => false,
+}
+
+fn row_is(r: List[TPat], w: Witness) -> Bool = match r {
+  Cons(p, _) => is_head(p, w),
+  Nil => false,
+}
+
+fn sub_patterns(p: TPat) -> List[TPat] = match p {
+  QCtor(_, fs) => fs.map(fn(f: (TPat, Ty)) -> TPat { f.0 }),
+  _ => Nil,
+}
+
+fn field_types(r: List[TPat]) -> List[Ty] = match r {
+  Cons(QCtor(_, fs), _) => fs.map(fn(f: (TPat, Ty)) -> Ty { f.1 }),
+  _ => Nil,
+}
+
+fn show_witness(g: Globals, w: Witness) -> String = match w {
+  WAny => "_",
+  WBool(b) => "${b}",
+  WCtor(a, v, fields) => {
+    let def = g.adts.at(a)
+    match def.kind {
+      KStruct(names) => {
+        let own = if def.name.starts_with("prelude:") { last_part(def.name) } else { def.name }
+        // `Patch { plan: None, email: _ }`
+        var parts: Array[String] = []
+        var left = fields.unwrap_or(Nil)
+        for f in names {
+          let shown = match left {
+            Cons(x, rest) => {
+              left = rest
+              show_witness(g, x)
+            },
+            Nil => "_",
+          }
+          parts = parts.push("${f.0}: ${shown}")
+        }
+        if parts.is_empty() { "${own} {}" } else { "${own} { ${parts.join(", ")} }" }
+      },
+      KEnum(vs) => match vs.get(v) {
+        Some(variant) => show_variant(g, def, variant, fields),
+        None => "_",
+      },
+      _ => "_",
+    }
+  },
+}
+
+fn show_variant(g: Globals, def: AdtDef, v: VariantDef, fields: Option[List[Witness]]) -> String {
+  let all = fn(fs: List[Witness]) -> String { fs.map(fn(f: Witness) -> String { show_witness(g, f) }).join(", ") }
+  if is_tuple(def.name) {
+    return "(${all(fields.unwrap_or(v.fields.map(fn(_: Ty) -> Witness { WAny })))})"
+  }
+  let fs = fields.unwrap_or(Nil)
+  let matter = fs.any(fn(f: Witness) -> Bool {
+    match f {
+      WAny => false,
+      _ => true,
+    }
+  })
+  if v.fields.is_empty() {
+    v.name
+  } else if matter {
+    "${v.name}(${all(fs)})"
+  } else {
+    "${v.name}(..)"
+  }
+}
+
+// ---------------------------------------------------------------- printing
+
+fn dump_pat(g: Globals, vars: Array[Option[Ty]], p: TPat) -> String = match p {
+  QWild => "_",
+  QBind(i) => "bind ${i}",
+  QInt(n) => "int ${n}",
+  QChar(c) => "char ${c}",
+  QBool(b) => "bool ${b}",
+  QStr(t) => "str ${one_line(t)}",
+  QCtor(tag, fs) => {
+    let head = match tag {
+      Some(n) => "${n}",
+      None => "-",
+    }
+    let parts = fs.map(fn(f: (TPat, Ty)) -> String { " ${dump_pat(g, vars, f.0)}:${show(g.adts, g.caps, Nil, settled(vars, f.1))}" })
+    "(ctor ${head}${parts.join("")})"
+  },
+}

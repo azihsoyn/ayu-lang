@@ -9911,8 +9911,8 @@ shows what makes the language different. The features are then deepened afterwar
        them, with the errors in them. It loads the packages a program imports, its own and
        the standard ones (not yet modules fetched with `ayu get`). Of the functions' bodies
        it checks those made of literals but floats, variables, operators on the built-in
-       types, `if`, `while`, fields, struct literals, constructors, and calls of functions
-       without type parameters;
+       types, `if`, `while`, `match` but on arrays, fields, struct literals, constructors, and
+       calls of functions without type parameters;
      - remaining: the rest of the type checker, the code generator, and then the compiler compiling
        itself.
 

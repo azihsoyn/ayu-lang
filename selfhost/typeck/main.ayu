@@ -9,7 +9,7 @@
 //   (`package.ayu`), with its derived structs resolved (`derived.ayu`):
 //   types, constructors, signatures, traits and impls (`declare.ayu`);
 // - `bodies`: the bodies of the main package's functions, as far as they
-//   are checked yet (`body.ayu`).
+//   are checked yet (`body.ayu`, `patterns.ayu`).
 //
 // `ayu run selfhost/typeck -- prepare|declare|bodies file.ayu...`, from the
 // repository root (it reads `src/prelude/*.ayu`), prints for each file what

@@ -1,0 +1,170 @@
+// Pages of other sites with std/http: which of them may send to a server
+// that knows its user by a cookie (cross-site request forgery).
+//
+//   ayu run examples/cross_site.ayu     then, in another terminal:
+//   curl -i -X POST localhost:8080/notes                                   201
+//   curl -i -X POST localhost:8080/notes -H 'Sec-Fetch-Site: cross-site'   403
+//   ayu test examples/cross_site.ayu
+
+import "std/http"
+
+fn says(text: String) -> fn(http.Request) -> http.Response = fn(_req: http.Request) -> http.Response { http.text(200, text) }
+
+// The app's own routes, where nothing has to be written; an API that the
+// pages of `policy`'s origins call; and the address that a SAML identity
+// provider's page posts its form to.
+fn app(policy: http.Cors) -> http.Routes =
+  http.routes()
+    .get("/notes", says("notes"))
+    .post("/notes", fn(_req: http.Request) -> http.Response { http.text(201, "made") })
+    .delete("/notes/:id", says("gone"))
+    .under("/api", http.routes().cors(policy).get("/notes", says("notes")).post("/notes", says("made")))
+    .under("/saml", http.routes().from_any_site().post("/acs", says("signed in")))
+
+pub fn main() with Net, Spawn, Stdio {
+  match http.cors(["https://app.example.com"]) {
+    Ok(policy) => match app(policy.credentials()).handler() {
+      Ok(handle) => match http.serve(8080, handle) {
+        Ok(_) => {}
+        Err(why) => print(why)
+      }
+      Err(why) => print(why)
+    }
+    Err(why) => print(why)
+  }
+}
+
+fn policy() -> http.Cors = match http.cors(["https://app.example.com"]) {
+  Ok(c) => c
+  Err(_) => http.cors_any()
+}
+
+fn answer(routes: http.Routes, req: http.Request) -> http.Response = match routes.handler() {
+  Ok(handle) => handle(req)
+  Err(why) => http.text(500, why)
+}
+
+fn status(req: http.Request) -> Int = answer(app(policy().credentials()), req).status
+
+// A request as a browser sends it to `notes.example.com`, with the user's cookie.
+fn sent(method: String, path: String, site: String, origin: String) -> http.Request =
+  http.request(method, path)
+    .with_header("Host", "notes.example.com")
+    .with_header("Cookie", "session=1")
+    .with_header("Sec-Fetch-Site", site)
+    .with_header("Origin", origin)
+
+// The same from a browser that does not say `Sec-Fetch-Site`.
+fn sent_by_an_old_browser(origin: String) -> http.Request =
+  http.request("POST", "/notes").with_header("Host", "notes.example.com").with_header("Cookie", "session=1").with_header("Origin", origin)
+
+test "the server's own page sends" {
+  assert_eq(status(sent("POST", "/notes", "same-origin", "https://notes.example.com")), 201)
+  assert_eq(status(sent("DELETE", "/notes/1", "same-origin", "https://notes.example.com")), 200)
+  // A page with `Referrer-Policy: no-referrer` posts its own form with no origin.
+  assert_eq(status(sent("POST", "/notes", "same-origin", "null")), 201)
+  // What the user did, such as sending a form again after a reload.
+  assert_eq(status(sent("POST", "/notes", "none", "null")), 201)
+}
+
+// The classic: a page the user opened posts a form to a site they are
+// signed in to, and the browser sends the cookie with it.
+test "a form on another site's page is refused" {
+  let res = answer(app(policy()), sent("POST", "/notes", "cross-site", "https://evil.example"))
+  assert_eq(res.status, 403)
+  assert_eq(status(sent("DELETE", "/notes/1", "cross-site", "https://evil.example")), 403)
+  // A sandboxed frame hides which site it is of.
+  assert_eq(status(sent("POST", "/notes", "cross-site", "null")), 403)
+}
+
+// SameSite cookies are sent by every subdomain's pages, so one that was
+// taken over, or that a customer writes, acts as the user.
+test "another subdomain is another site" {
+  assert_eq(status(sent("POST", "/notes", "same-site", "https://blog.example.com")), 403)
+}
+
+test "an old browser is known by its Origin" {
+  assert_eq(status(sent_by_an_old_browser("https://notes.example.com")), 201)
+  assert_eq(status(sent_by_an_old_browser("http://notes.example.com")), 201)
+  for origin in ["https://evil.example", "https://notes.example.com.evil.example", "https://evilnotes.example.com", "https://notes.example.com:8443", "null", ""] {
+    assert_eq("${origin} ${status(sent_by_an_old_browser(origin))}", "${origin} 403")
+  }
+  // With no `Host` to compare it with, it is not this server's.
+  assert_eq(status(http.request("POST", "/notes").with_header("Origin", "https://notes.example.com")), 403)
+}
+
+test "a program that is no browser sends" {
+  assert_eq(status(http.request("POST", "/notes").with_header("Host", "notes.example.com")), 201)
+}
+
+// A link is a GET: refusing it would break every link to the site.
+test "reading is not refused" {
+  assert_eq(status(sent("GET", "/notes", "cross-site", "https://evil.example")), 200)
+  assert_eq(status(sent("HEAD", "/notes", "cross-site", "https://evil.example")), 200)
+}
+
+// Frameworks that list the methods to guard miss the ones they forgot.
+test "a method that is not known to read is guarded" {
+  let routes = http.routes().on("PURGE", "/notes", says("purged")).on("post", "/notes", says("made")).on("QUERY", "/notes", says("found"))
+  for method in ["PURGE", "post", "QUERY"] {
+    assert_eq(answer(routes, sent(method, "/notes", "cross-site", "https://evil.example")).status, 403)
+  }
+}
+
+test "the pages of a policy's origins read and send" {
+  let app_page = "https://app.example.com"
+  let res = answer(app(policy().credentials()), sent("POST", "/api/notes", "same-site", app_page))
+  assert_eq(res.status, 200)
+  assert_eq(res.headers.contains(("Access-Control-Allow-Origin", app_page)), true)
+  assert_eq(status(sent("POST", "/api/notes", "cross-site", "https://evil.example")), 403)
+  // Only where the policy is.
+  assert_eq(status(sent("POST", "/notes", "same-site", app_page)), 403)
+}
+
+// A form is sent with the cookies whatever CORS says, so a policy without
+// credentials is not enough for a request that has some.
+test "a policy without credentials lets in only what has no cookie" {
+  let form = sent("POST", "/api/notes", "cross-site", "https://other.example")
+  let plain = http.request("POST", "/api/notes").with_header("Sec-Fetch-Site", "cross-site").with_header("Origin", "https://other.example")
+  assert_eq(answer(app(http.cors_any()), form).status, 403)
+  assert_eq(answer(app(http.cors_any()), plain).status, 200)
+}
+
+// A preflight carries no credentials, so a guard outside CORS answers it
+// 401 and the browser reports a CORS failure.
+test "a preflight is answered before any middleware" {
+  let shut = fn(_req: http.Request, _next: fn(http.Request) -> http.Response) -> http.Response { http.text(401, "sign in") }
+  let asked = sent("OPTIONS", "/notes", "same-site", "https://app.example.com").with_header("Access-Control-Request-Method", "POST")
+  assert_eq(answer(http.routes().use(shut).cors(policy()).post("/notes", says("made")), asked).status, 204)
+}
+
+// The refusal is readable in the log and by the page that may read.
+test "a middleware sees what is refused" {
+  let marked = fn(req: http.Request, next: fn(http.Request) -> http.Response) -> http.Response { next(req).with_header("X-Seen", "yes") }
+  let res = answer(http.routes().use(marked).post("/notes", says("made")), sent("POST", "/notes", "cross-site", "https://evil.example"))
+  assert_eq(res.status, 403)
+  assert_eq(res.headers.contains(("X-Seen", "yes")), true)
+}
+
+test "a form of any site is taken only where it is said" {
+  assert_eq(status(sent("POST", "/saml/acs", "cross-site", "https://idp.example")), 200)
+  assert_eq(status(sent("POST", "/notes", "cross-site", "https://idp.example")), 403)
+  // Said of the outer routes, it is of those under them too.
+  let outer = http.routes().from_any_site().under("/in", http.routes().post("/x", says("x")))
+  assert_eq(answer(outer, sent("POST", "/in/x", "cross-site", "https://idp.example")).status, 200)
+}
+
+fn why_not(routes: http.Routes) -> String = match routes.handler() {
+  Ok(_) => "routes"
+  Err(why) => why
+}
+
+// Two would both write `Access-Control-Allow-Origin`, which a browser
+// takes for none.
+test "a path has one policy" {
+  let inner = http.routes().cors(policy()).post("/x", says("x"))
+  assert_eq(why_not(http.routes().cors(policy()).cors(policy())), "two `cors` policies answer for /: a path has one")
+  assert_eq(why_not(http.routes().cors(policy()).under("/in", inner)), "two `cors` policies answer for /in/x: a path has one")
+  assert_eq(why_not(http.routes().under("/out", http.routes().cors(policy()).under("/in", inner))), "two `cors` policies answer for /out/in/x: a path has one")
+  assert_eq(why_not(http.routes().under("/a", inner).under("/b", inner)), "routes")
+}

@@ -19,6 +19,7 @@ Run one with `ayu run examples/<name>` (or `cargo run -- run ...` from a checkou
 | [cookies.ayu](cookies.ayu) | Cookies with std/http: a session set at sign-in, read on the next request, and taken back at sign-out. |
 | [cors.ayu](cors.ayu) | CORS with std/http: which other sites' pages may read this API. |
 | [counter.ayu](counter.ayu) | A web app in the style of Elm: `ayu build examples/counter.ayu --target web`, then serve examples/counter-web/ and open it. |
+| [cross_site.ayu](cross_site.ayu) | Pages of other sites with std/http: which of them may send to a server that knows its user by a cookie (cross-site request forgery). |
 | [csv.ayu](csv.ayu) | std/csv: rows read as a type, a piece at a time, and written so that a spreadsheet does not run what a user typed. |
 | [db.ayu](db.ayu) | std/db: SQL written as a template, and rows read as types. |
 | [der.ayu](der.ayu) | std/der: ASN.1 values in DER, and the PEM text they travel in. |

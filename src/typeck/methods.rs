@@ -463,7 +463,7 @@ const METHODS: &[Method] = &[
         Access::Std,
         Op::Array("skip_space"),
     ),
-    private(R::Bytes, "raw_append", Access::Prelude, Op::Array("append")),
+    private(R::Bytes, "raw_append", Access::Std, Op::Array("append")),
     private(
         R::Bytes,
         "raw_append_str",

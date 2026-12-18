@@ -1054,8 +1054,11 @@ fn escaped(b: Bytes, start: Int, from: Int) -> Result[Text, Error]
       return syntax(b, i, "a control character in a string; write it as an escape (\\n, \\t, \\u0000)")
     }
     if c != 92 {
-      out = out.push(c)
-      i = i + 1
+      // What needs no escape goes as it is, up to the next byte that ends
+      // it, found 16 bytes at a time.
+      let end = b.raw_scan(i, 34, 92, 32, 256)
+      out = out.raw_append(b, i, end)
+      i = end
     } else {
       let e = byte(b, i + 1)
       if e == 117 {

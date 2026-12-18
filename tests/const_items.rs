@@ -101,3 +101,115 @@ fn another_package_reads_a_public_constant_as_package_dot_name() {
     assert!(e.message.contains("hidden"), "{}", e.message);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn constants_made_of_literals_are_static_and_still_values() {
+    let out = run(r#"
+struct Point derives Show {
+  x: Int
+  y: Int
+}
+
+enum Shape derives Show {
+  Dot(Point)
+  Line(Point, Point)
+}
+
+const big: Int = 2 * 8
+const names: Array[String] = ["a", "b", "c"]
+const grid: Array[Array[Int]] = [[1, 2], [3, -4 * 2]]
+const origin: Point = Point { x: 0, y: -1 }
+const shapes: Array[Shape] = [Dot(origin), Line(origin, Point { x: 10 / 3, y: 10 % 3 })]
+const flags: Array[Bool] = [true, !true]
+
+pub fn main() with Stdio {
+  // A changed copy leaves the constant as it was.
+  let more = names.push("d")
+  let set = names.set(0, "z")
+  print("${names} ${more} ${set}")
+  let corner = grid.at(1).at(1)
+  print("${grid} ${corner} ${origin.y}")
+  print("${shapes}")
+  print("${flags} ${big}")
+  var total = 0
+  for _ in 0..1000 {
+    total = total + grid.at(0).at(1) + names.len()
+  }
+  print(total)
+}
+"#);
+    assert_eq!(
+        out,
+        "[\"a\", \"b\", \"c\"] [\"a\", \"b\", \"c\", \"d\"] [\"z\", \"b\", \"c\"]\n\
+         [[1, 2], [3, -8]] -8 -1\n\
+         [Dot(Point { x: 0, y: -1 }), Line(Point { x: 0, y: -1 }, Point { x: 3, y: 1 })]\n\
+         [true, false] 16\n\
+         5000\n"
+    );
+}
+
+#[test]
+fn a_constant_that_overflows_fails_when_it_is_read() {
+    let out = ayu::compile(
+        "const huge: Array[Int] = [9223372036854775807 + 1]\npub fn main() -> Int = huge.len()",
+    )
+    .expect("compiles");
+    let err = ayu::runtime::run(&out, "main", &[], false)
+        .err()
+        .expect("fails");
+    assert!(err.to_string().contains("overflow"), "{err}");
+}
+
+/// The function of a constant made of literals reads its static object:
+/// it calls nothing (no allocation), where a function that builds an array
+/// does.
+#[test]
+fn a_static_constant_allocates_nothing() {
+    use wasmparser::{Name, NameSectionReader, Operator, Parser, Payload};
+    let w = common::wasm_no_trace(
+        "const table: Array[String] = [\"x\", \"y\"]\n\
+         fn two() -> Int = 2\n\
+         fn built() -> Array[Int] = [two()]\n\
+         pub fn main() -> Int = table.len() + built().len()",
+    );
+    let mut names = std::collections::HashMap::new();
+    let mut calls = Vec::new();
+    let mut imported = 0;
+    for payload in Parser::new(0).parse_all(&w) {
+        match payload.unwrap() {
+            Payload::ImportSection(r) => {
+                imported = r
+                    .into_imports()
+                    .filter(|i| matches!(i.as_ref().unwrap().ty, wasmparser::TypeRef::Func(_)))
+                    .count() as u32;
+            }
+            Payload::CodeSectionEntry(body) => {
+                let n = body
+                    .get_operators_reader()
+                    .unwrap()
+                    .into_iter()
+                    .filter(|op| matches!(op, Ok(Operator::Call { .. })))
+                    .count();
+                calls.push(n);
+            }
+            Payload::CustomSection(c) if c.name() == "name" => {
+                let r = NameSectionReader::new(wasmparser::BinaryReader::new(
+                    c.data(),
+                    c.data_offset(),
+                ));
+                for n in r {
+                    if let Name::Function(map) = n.unwrap() {
+                        for naming in map {
+                            let naming = naming.unwrap();
+                            names.insert(naming.name.to_string(), naming.index);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let calls_of = |f: &str| calls[(names[f] - imported) as usize];
+    assert_eq!(calls_of("table"), 0);
+    assert!(calls_of("built") > 0);
+}

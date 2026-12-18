@@ -89,7 +89,7 @@ proved: 'bytes_decode_utf8_range' requires 0 <= from && from <= to && to <= b.le
 proved: 'std/json:escaped' requires 1 <= start && start <= from && from <= b.len() (std/json:quoted)
 proved: invariant from <= i && i <= b.len(): on entry (std/json:escaped)
 proved: invariant from <= i && i <= b.len(): kept by each pass (std/json:escaped)
-proved: 'push' requires 0 <= byte <= 255 (std/json:escaped)
+proved: 'raw_append' requires 0 <= from <= to <= other.len() (std/json:escaped)
 proved: 'std/json:unicode' requires 0 <= i && i < b.len() - 1 (std/json:escaped)
 proved: 'std/json:push_utf8' requires 0 <= c && c <= 1114111 (std/json:escaped)
 proved: 'push' requires 0 <= byte <= 255 (std/json:escaped)
@@ -267,4 +267,4 @@ proved: 'push' requires 0 <= byte <= 255 (std/base64:decoded)
 proved: invariant 0 <= i: on entry (std/base64:check)
 proved: invariant 0 <= i: kept by each pass (std/base64:check)
 proved: 'at' requires 0 <= index < len() (std/base64:check)
-proved: 296 operation(s) do not overflow
+proved: 295 operation(s) do not overflow

@@ -532,8 +532,8 @@ fn parse_tokens(ts: Array[lexer.Token], src: String) -> Result[Program, ParseErr
 // Parses impls the parser wrote for a file (a derived impl), in which
 // `name.` stands for the package at `path` whatever the file's own imports
 // call it.
-fn parse_written(ts: Array[lexer.Token], src: String, name: String, path: String) -> Result[Program, ParseError] {
-  let c = Cx { ts: ts, src: src, packages: Map.new().insert(name, path), depth: 0, in_each: false, form_text: false }
+fn parse_written(ts: Array[lexer.Token], src: String, packages: Map[String, String]) -> Result[Program, ParseError] {
+  let c = Cx { ts: ts, src: src, packages: packages, depth: 0, in_each: false, form_text: false }
   var i = skip_semis(c, 0)
   var items: Array[Item] = Array.new()
   while !at_eof(c, i) {
@@ -621,8 +621,8 @@ fn attributes(c: Cx, i: Int) -> Result[(List[Attribute], Int), ParseError] {
     if name == "experimental" {
       return fail(s, "`@experimental(...)` goes at the top of a file, before its imports")
     }
-    if name != "allow" && name != "arg" && name != "health" && name != "json" && name != "route" && name != "xml" {
-      return fail(s, "unknown attribute '@${name}'; the attributes are @allow, @arg, @health, @json, @route and @xml")
+    if name != "allow" && name != "arg" && name != "database" && name != "health" && name != "json" && name != "route" && name != "table" && name != "xml" {
+      return fail(s, "unknown attribute '@${name}'; the attributes are @allow, @arg, @database, @health, @json, @route, @table and @xml")
     }
     j = expect(c, k0, "(", "'('")?
     // `@route("/todos/:id")`: the path, its one argument.
@@ -645,12 +645,44 @@ fn attributes(c: Cx, i: Int) -> Result[(List[Attribute], Int), ParseError] {
       None => {},
     }
     var args: Array[AttrArg] = Array.new()
+    // `@table("orders", ...)`: the table's name, then what is named;
+    // `@database("billing")`: the database's.
+    let table = if name == "table" || name == "database" {
+      match tok(c, j) {
+        lexer.Text(t) => Some(t),
+        _ => None,
+      }
+    } else {
+      None
+    }
+    match table {
+      Some(t) => {
+        args = args.push(AttrArg { name: "name", value: Some(AStr(t)), span: span(c, j) })
+        let (again, k_sep) = more(c, j + 1, ")")?
+        j = k_sep
+        if !again {
+          j = expect(c, j, ")", "')'")?
+          out = out.push(Attribute { name: name, args: args.to_list(), span: s })
+          j = skip_semis(c, j)
+          continue
+        }
+      }
+      None => {},
+    }
     while true {
       let arg_span = span(c, j)
-      let (arg, k1) = lower(c, j, "an argument name")?
+      // (`in` is a keyword everywhere else.)
+      let (arg, k1) = if name == "table" && kw(c, j, "in") { ("in", j + 1) } else { lower(c, j, "an argument name")? }
       j = k1
       var value: Option[AttrValue] = None
-      if punct(c, j, ":") {
+      if name == "table" && arg == "in" {
+        let (t, k2) = ty(c, expect(c, j, ":", "':' and the type that marks the database")?)?
+        value = match t {
+          TNamed(n, Nil, _) => Some(AType(n)),
+          _ => return fail(arg_span, "`in` takes the type that marks the database: `@table(\"orders\", in: Billing)`"),
+        }
+        j = k2
+      } else if punct(c, j, ":") {
         value = Some(match tok(c, j + 1) {
           lexer.Text(t) => AStr(t),
           lexer.Num(n) => AInt(n),
@@ -716,7 +748,7 @@ fn check_places(attrs: List[Attribute], place: Place) -> Result[(), ParseError] 
   for a in attrs {
     let ok = match place {
       PFunction => a.name == "allow" || a.name == "health",
-      PType(_, json, xml) => a.name == linear_attr() || a.name == opaque_attr() || a.name == "arg" || a.name == "route" || a.name == "json" && json || a.name == "xml" && xml,
+      PType(_, json, xml) => a.name == linear_attr() || a.name == opaque_attr() || a.name == "arg" || a.name == "route" || a.name == "table" || a.name == "database" || a.name == "json" && json || a.name == "xml" && xml,
       PElsewhere => false,
     }
     if !ok {
@@ -728,6 +760,10 @@ fn check_places(attrs: List[Attribute], place: Place) -> Result[(), ParseError] 
         fail(a.span, "`@arg` goes before a field of a type that derives Args")
       } else if a.name == "route" {
         fail(a.span, "`@route` goes before a constructor of an enum that derives Route")
+      } else if a.name == "database" {
+        fail(a.span, "`@database` goes before a struct that derives Database")
+      } else if a.name == "table" {
+        fail(a.span, "`@table` goes before a struct that derives Table")
       } else if a.name == "xml" {
         match place {
           PType(name, _, _) => fail(a.span, "`@xml` is read by `derives Xml`, which '${name}' does not have"),

@@ -74,14 +74,16 @@ usage:
                                                  that take MS together (1000); --save keeps
                                                  the module, and --compare measures it in
                                                  turn with the one built now)
-  ayu check <program> [--json] [--verify] [--coverage] [--db [<url>]]
+  ayu check <program> [--json] [--verify] [--coverage] [--db [[<name>=]<url>]]...
                                                 (type-check, and report typed holes;
                                                  --verify proves contracts with Z3;
                                                  --coverage finds contracts that leave
                                                  a function's result open;
-                                                 --db checks the SQL of std/db against the
-                                                 database at <url>, or at DATABASE_URL,
-                                                 without running it)
+                                                 --db checks the SQL and the tables of std/db
+                                                 against the database at <url>, or at
+                                                 DATABASE_URL, without running it; one that
+                                                 has a name is <name>=<url>, or at
+                                                 <NAME>_DATABASE_URL)
   ayu diff <old-rev> [<new-rev>] [<program>] [--json] [--all]
                                                 (how each function's behavior changed since a
                                                  git revision, proved with Z3; the new version

@@ -154,13 +154,13 @@ fn why[T](r: Result[T, db.Error]) -> String = match r {{
 
 fn ratio(a: Int, b: Int) -> Int = a / b
 
-fn slow(pool: db.Pool) -> String with Db = why(pool.transaction(fn(tx: db.Tx) -> Result[Int, db.Error] {{
+fn slow(pool: db.Pool[db.Main]) -> String with Db = why(pool.transaction(fn(tx: db.Tx[db.Main]) -> Result[Int, db.Error] {{
   let _ = tx.run(t"insert into ayu_cancel_std values (1)")?
   tx.run(t"select pg_sleep(60)")
 }}))
 
 // Fails half way through its transaction.
-fn failing(pool: db.Pool, zero: Int) -> String with Db = why(pool.transaction(fn(tx: db.Tx) -> Result[Int, db.Error] {{
+fn failing(pool: db.Pool[db.Main], zero: Int) -> String with Db = why(pool.transaction(fn(tx: db.Tx[db.Main]) -> Result[Int, db.Error] {{
   let _ = tx.run(t"insert into ayu_cancel_std values (2)")?
   Ok(ratio(1, zero))
 }}))
@@ -253,13 +253,13 @@ fn go() -> Result[(), db.Error] with Db, Stdio {{
   let ids = [id, 99].to_list()
   let page: Array[Customer] = pool.rows(t"select id, email, plan, tags, note from ayu_std_db where id = any(${{ids}})${{only}} order by ${{db.ident("id")}} limit ${{10}}")?
   print("${{page.len()}}")
-  let rolled: Result[Int, db.Error] = pool.transaction(fn(tx: db.Tx) -> Result[Int, db.Error] {{
+  let rolled: Result[Int, db.Error] = pool.transaction(fn(tx: db.Tx[db.Main]) -> Result[Int, db.Error] {{
     let _ = tx.run(t"update ayu_std_db set plan = 'pro'")?
     let n: Int = tx.one(t"select count(*) from ayu_std_db where plan = 'pro'")?
     Err(db.Other("", "pro: ${{n}}, and back"))
   }})
   print(why(rolled))
-  let kept: Int = pool.transaction(fn(tx: db.Tx) -> Result[Int, db.Error] {{
+  let kept: Int = pool.transaction(fn(tx: db.Tx[db.Main]) -> Result[Int, db.Error] {{
     tx.run(t"update ayu_std_db set note = 'kept'")
   }})?
   let after: Customer = pool.one(t"select id, email, plan, tags, note from ayu_std_db where id = ${{id}}")?
@@ -444,7 +444,7 @@ fn go() -> Result[(), db.Error] with Db, Stdio {{
   print("${{before.len()}} ${{after.len()}}")
   // A statement that fails in a transaction fails the transaction, and
   // the pool goes on.
-  let failed: Result[Int, db.Error] = pool.transaction(fn(tx: db.Tx) -> Result[Int, db.Error] {{
+  let failed: Result[Int, db.Error] = pool.transaction(fn(tx: db.Tx[db.Main]) -> Result[Int, db.Error] {{
     let _ = tx.run(t"insert into ayu_db_wrong (id) values (1)")
     tx.one(t"select 1")
   }})
@@ -607,12 +607,12 @@ fn go() -> Result[(), db.Error] with Db, Stdio {{
   let pool = db.pool(Secret.new("{named}")).max_connections(2).connect_timeout(Duration.s(3)).open()?
   // A task that holds every connection and asks for one more would wait
   // for itself (Go's database/sql with SetMaxOpenConns): the wait ends.
-  let held: Result[Int, db.Error] = pool.transaction(fn(_a: db.Tx) -> Result[Int, db.Error] {{
-    pool.transaction(fn(_b: db.Tx) -> Result[Int, db.Error] {{ pool.one(t"select 1") }})
+  let held: Result[Int, db.Error] = pool.transaction(fn(_a: db.Tx[db.Main]) -> Result[Int, db.Error] {{
+    pool.transaction(fn(_b: db.Tx[db.Main]) -> Result[Int, db.Error] {{ pool.one(t"select 1") }})
   }})
   print(why(held))
   // ...and the connections come back.
-  let again: Result[Int, db.Error] = pool.transaction(fn(a: db.Tx) -> Result[Int, db.Error] {{ a.one(t"select 2") }})
+  let again: Result[Int, db.Error] = pool.transaction(fn(a: db.Tx[db.Main]) -> Result[Int, db.Error] {{ a.one(t"select 2") }})
   print("${{again.ok()}}")
   // A statement that ends its own connection (the server shutting down):
   // the error is that statement's (what the server said, or that the
@@ -624,7 +624,7 @@ fn go() -> Result[(), db.Error] with Db, Stdio {{
   print("${{next.ok()}}")
   // Connections closed while they lie idle (a failover, a proxy's idle
   // timeout): no statement fails for it.
-  let both: Result[Int, db.Error] = pool.transaction(fn(a: db.Tx) -> Result[Int, db.Error] {{
+  let both: Result[Int, db.Error] = pool.transaction(fn(a: db.Tx[db.Main]) -> Result[Int, db.Error] {{
     let _one: Int = pool.one(t"select 1")?
     a.one(t"select 1")
   }})
@@ -674,7 +674,7 @@ pub fn main() with Db, Stdio {{
 fn sql_is_made_by_a_template_only() {
     let with = |body: &str| {
         format!(
-            "import \"std/db\"\n\nfn go(pool: db.Pool, input: String, key: Secret[String]) with Db {{\n  {body}\n}}\n\npub fn main() {{}}\n"
+            "import \"std/db\"\n\nfn go(pool: db.Pool[db.Main], input: String, key: Secret[String]) with Db {{\n  {body}\n}}\n\npub fn main() {{}}\n"
         )
     };
     // Text is not SQL.
@@ -733,7 +733,7 @@ fn check_db_compares_statements_with_the_database() {
         std::fs::write(
             &file,
             format!(
-                "{types}fn go(pool: db.Pool, id: Int, ids: List[Int], plan: String) -> Result[(), db.Error] with Db {{\n{body}  Ok(())\n}}\n\npub fn main() {{}}\n"
+                "{types}fn go(pool: db.Pool[db.Main], id: Int, ids: List[Int], plan: String) -> Result[(), db.Error] with Db {{\n{body}  Ok(())\n}}\n\npub fn main() {{}}\n"
             ),
         )
         .unwrap();
@@ -783,7 +783,7 @@ fn check_db_compares_statements_with_the_database() {
         ":28:20: parameter $2 is `text[]` in the database, and its hole gives a String",
         ":29:20: syntax error at or near \"selec\"",
         ":30:38: two columns are named `id`",
-        "11 problem(s) between the statements and the database",
+        "11 problem(s) between the program and the database",
     ] {
         assert!(err.contains(expected), "missing `{expected}` in:\n{err}");
     }
@@ -801,7 +801,7 @@ fn check_db_compares_statements_with_the_database() {
     std::fs::write(
         &file,
         format!(
-            "{types}{parts}fn go(pool: db.Pool, id: Int, ids: Array[Int], plan: String) -> Result[(), db.Error] with Db {{\n\
+            "{types}{parts}fn go(pool: db.Pool[db.Main], id: Int, ids: Array[Int], plan: String) -> Result[(), db.Error] with Db {{\n\
              \x20 let a: Customer = pool.one(by_id(id))?\n\
              \x20 let b: Array[Customer] = pool.rows(paged(by_id(id), 10))?\n\
              \x20 let c: Array[Customer] = pool.rows(search(Some(plan), true))?\n\
@@ -898,6 +898,97 @@ fn check_db_compares_statements_with_the_database() {
         "{err}"
     );
     table("drop table ayu_check_db");
+}
+
+/// `ayu check --db` with two databases and their tables: each statement and
+/// each table is checked against its own. (Two schemas of the one server, each
+/// connection seeing its own, hold tables of the same name.)
+#[test]
+fn check_db_asks_each_database_of_its_own() {
+    let Ok(url) = std::env::var("AYU_DB_TEST_URL") else {
+        eprintln!("skipped: AYU_DB_TEST_URL is not set");
+        return;
+    };
+    let sql = |sql: &str| {
+        let src = format!(
+            "fn go() -> Int with Db {{\n  let pool = db_open(\"{url}\", \"\")\n  let done = db_exec(pool, \"{sql}\", \"\")\n  let _ = db_close(pool)\n  done\n}}\npub fn main() with Db, Stdio {{ print(go()) }}\n"
+        );
+        assert_eq!(printed(&src)[0].to_string(), "0", "{sql}");
+    };
+    for schema in ["ayu_two_a", "ayu_two_b"] {
+        sql(&format!("drop schema if exists {schema} cascade"));
+        sql(&format!("create schema {schema}"));
+    }
+    sql(
+        "create table ayu_two_a.things (id bigint primary key, total bigint not null, note text, at timestamptz not null, extra int)",
+    );
+    sql("create table ayu_two_b.things (id bigint primary key, name text not null)");
+    let dir = std::env::temp_dir().join(format!("ayu-db-two-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let seeing = |schema: &str| {
+        let join = if url.contains('?') { '&' } else { '?' };
+        format!("{url}{join}options=-csearch_path%3D{schema}")
+    };
+    let check = |name: &str, body: &str, json: bool| {
+        let file = dir.join(name);
+        std::fs::write(
+            &file,
+            format!(
+                "import \"std/db\"\n\n@database(\"billing\")\nstruct Billing derives Database {{}}\n\n@database(\"analytics\")\nstruct Analytics derives Database {{}}\n\n{body}\npub fn main() {{}}\n"
+            ),
+        )
+        .unwrap();
+        let (a, b) = (
+            format!("billing={}", seeing("ayu_two_a")),
+            format!("analytics={}", seeing("ayu_two_b")),
+        );
+        let mut args = vec!["check", file.to_str().unwrap(), "--db", &a, "--db", &b];
+        if json {
+            args.push("--json");
+        }
+        ayu_cli(&args)
+    };
+    let fits = "@table(\"things\", in: Billing)\nstruct Bill derives Table, Row { id: Int, total: Int, note: Option[String], at: String }\n\n\
+        @table(\"ayu_two_b.things\", in: Analytics)\nstruct Event derives Table { id: Int, name: PII[String] }\n\n\
+        fn f(a: db.Pool[Billing], b: db.Pool[Analytics]) -> Result[Int, db.Error] with Db {\n\
+        \x20 let total: Int = a.one(t\"select total from things\")?\n\
+        \x20 let name: String = b.one(t\"select name from things\")?\n\
+        \x20 b.transaction(fn(tx: db.Tx[Analytics]) -> Result[Int, db.Error] { tx.run(t\"update things set name = ''\") })\n}\n\n\
+        fn any[D](pool: db.Pool[D]) -> Result[Int, db.Error] with Db = pool.one(t\"select id from things\")\n\n\
+        fn both(a: db.Pool[Billing], b: db.Pool[Analytics]) -> Result[Int, db.Error] with Db = Ok(any(a)? + any(b)?)\n";
+    let (ok, out, err) = check("fits.ayu", fits, false);
+    assert!(ok, "{out}{err}");
+    assert!(
+        out.contains("5 statement(s) and 2 table(s) checked against the database"),
+        "{out}{err}"
+    );
+    let refused = "@table(\"things\", in: Billing)\nstruct Bill derives Table {\n  id: String\n  total: Int\n  note: String\n  name: String\n}\n\n\
+        @table(\"nothing\", in: Analytics)\nstruct Event derives Table { id: Int }\n\n\
+        fn f(a: db.Pool[Billing], b: db.Pool[Analytics]) -> Result[Int, db.Error] with Db {\n\
+        \x20 let name: String = a.one(t\"select name from things\")?\n\
+        \x20 let total: Int = b.one(t\"select total from things\")?\n\
+        \x20 Ok(total)\n}\n";
+    let (ok, out, err) = check("refused.ayu", refused, false);
+    assert!(!ok, "{out}{err}");
+    for expected in [
+        ":11:3: billing: the column `id` of the table `things` is `int8`, which a row gives as an Int, and its field is read as a String",
+        ":13:3: billing: the column `note` of the table `things` may be null, and its field is not an `Option`",
+        ":14:3: billing: the table `things` has no column `name`",
+        ":17:1: analytics: relation \"nothing\" does not exist",
+        ":21:28: billing: column \"name\" does not exist",
+        ":22:26: analytics: column \"total\" does not exist",
+        "6 problem(s) between the program and the database",
+    ] {
+        assert!(err.contains(expected), "missing `{expected}` in:\n{err}");
+    }
+    let (_, out, _) = check("refused.ayu", refused, true);
+    assert!(
+        out.contains("\"db\":{\"checked\":2,\"skipped\":[],\"tables\":2,\"problems\":["),
+        "{out}"
+    );
+    for schema in ["ayu_two_a", "ayu_two_b"] {
+        sql(&format!("drop schema {schema} cascade"));
+    }
 }
 
 // ------------------------------------------------------- derived structs
@@ -1483,7 +1574,7 @@ fn std_db_reads_a_join_into_a_derived_struct_of_several_parts() {
         std::fs::write(
             &file,
             format!(
-                "{types}fn go(pool: db.Pool) -> Result[(), db.Error] with Db {{\n{body}  Ok(())\n}}\n\npub fn main() {{}}\n"
+                "{types}fn go(pool: db.Pool[db.Main]) -> Result[(), db.Error] with Db {{\n{body}  Ok(())\n}}\n\npub fn main() {{}}\n"
             ),
         )
         .unwrap();

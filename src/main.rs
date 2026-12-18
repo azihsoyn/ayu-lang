@@ -430,8 +430,9 @@ fn real_main() -> Result<()> {
             let mut json = false;
             let mut verify = false;
             let mut coverage = false;
-            // `--db`, and the URL after it if one is given.
-            let mut db: Option<Option<String>> = None;
+            // `--db`, and the URLs after it: `<url>`, or `name=<url>` for a
+            // database with a name.
+            let mut db: Option<ayu::dbcheck::Urls> = None;
             let mut inputs = Vec::new();
             let mut rest = args[1..].iter().peekable();
             while let Some(a) = rest.next() {
@@ -439,7 +440,24 @@ fn real_main() -> Result<()> {
                     "--json" => json = true,
                     "--verify" => verify = true,
                     "--coverage" => coverage = true,
-                    "--db" => db = Some(rest.next_if(|u| u.contains("://")).cloned()),
+                    "--db" => {
+                        let urls = db.get_or_insert_default();
+                        if let Some((name, url)) = rest.peek().and_then(|a| database_url(a)) {
+                            rest.next();
+                            // (What was given is not said: it may hold a password.)
+                            if !url.contains("://") {
+                                bail!("--db {name}= has no URL after it: `--db {name}=<url>`");
+                            }
+                            if urls.insert(name.to_string(), url.to_string()).is_some() {
+                                match name {
+                                    "" => bail!(
+                                        "--db gives a URL without a name twice: `--db <name>=<url>` says which database it is"
+                                    ),
+                                    _ => bail!("--db gives the database `{name}` twice"),
+                                }
+                            }
+                        }
+                    }
                     _ => inputs.push(a),
                 }
             }
@@ -463,7 +481,7 @@ fn real_main() -> Result<()> {
                 // What the database says of the statements (`--db`): a
                 // member of the same report.
                 let asked = match (&result, &db) {
-                    (Ok(program), Some(url)) => Some(db_report(program, input, url.as_deref())),
+                    (Ok(program), Some(urls)) => Some(db_report(program, input, urls)),
                     _ => None,
                 };
                 let mut more = asked
@@ -524,16 +542,20 @@ fn real_main() -> Result<()> {
                 let covered = ayu::verify::coverage(&program).map_err(|e| anyhow::anyhow!(e))?;
                 report_coverage(&files, &covered);
             }
-            if let Some(url) = db {
-                let report = db_report(&program, input, url.as_deref())
-                    .map_err(|e| anyhow::anyhow!("--db: {e}"))?;
+            if let Some(urls) = db {
+                let report =
+                    db_report(&program, input, &urls).map_err(|e| anyhow::anyhow!("--db: {e}"))?;
                 for f in &report.findings {
                     let e = ayu::error::CompileError::new(f.span, f.message.as_str());
                     eprintln!("error: {}", ayu::package::describe(&files, &e));
                 }
                 println!(
-                    "{input}: {} statement(s) checked against the database{}",
+                    "{input}: {} statement(s){} checked against the database{}",
                     report.checked,
+                    match report.tables {
+                        0 => String::new(),
+                        n => format!(" and {n} table(s)"),
+                    },
                     match report.skipped {
                         0 => String::new(),
                         n => format!(", {n} not checked ({})", ayu::dbcheck::SKIPPED),
@@ -541,7 +563,7 @@ fn real_main() -> Result<()> {
                 );
                 if !report.findings.is_empty() {
                     bail!(
-                        "{} problem(s) between the statements and the database",
+                        "{} problem(s) between the program and the database",
                         report.findings.len()
                     );
                 }
@@ -2081,29 +2103,33 @@ fn with_limits(path: &str, program: &ayu::typeck::TProgram, wasm: Vec<u8>) -> Re
     ayu::owners::embed_limits(Path::new(path), program, wasm).map_err(|e| anyhow::anyhow!(e))
 }
 
-/// The .ayu files at `path`: the file itself, or those in the directory and
-/// below it, leaving out hidden directories and `target`.
-/// Prints each contract goal and what became of it; returns how many might fail.
-/// What the database at `url` (or at `DATABASE_URL`) says of the statements
-/// of `program`, which is the file or the directory `input`
-/// (`ayu check --db`). An `Err` is why it was not asked.
+/// The database and the URL an argument after `--db` gives: `<url>`, whose
+/// database has no name, or `name=<url>`. `None` for another argument.
+fn database_url(arg: &str) -> Option<(&str, &str)> {
+    match arg.split_once('=') {
+        Some((name, url)) if ayu::derive::is_database_name(name) => Some((name, url)),
+        _ if arg.contains("://") => Some(("", arg)),
+        _ => None,
+    }
+}
+
+/// What its databases say of `program`, which is the file or the directory
+/// `input` (`ayu check --db`): those at `urls`, and the others at the URLs of
+/// their environment variables. An `Err` is why one was not asked.
 fn db_report(
     program: &ayu::typeck::TProgram,
     input: &str,
-    url: Option<&str>,
+    urls: &ayu::dbcheck::Urls,
 ) -> Result<ayu::dbcheck::Report, String> {
-    let url = match url {
-        Some(url) => url.to_string(),
-        None => std::env::var("DATABASE_URL").map_err(|_| {
-            "it needs a database: give its URL after --db, or set DATABASE_URL".to_string()
-        })?,
-    };
     let mut files = Vec::new();
     let ast = ayu::package::load(Path::new(input), &mut files)
         .map_err(|e| ayu::package::describe(&files, &e))?;
-    ayu::dbcheck::check(program, &ast, &url)
-        .map_err(|e| format!("the database was not reached: {e}"))
+    ayu::dbcheck::check(program, &ast, urls, &|name| std::env::var(name).ok())
 }
+
+/// The .ayu files at `path`: the file itself, or those in the directory and
+/// below it, leaving out hidden directories and `target`.
+/// Prints each contract goal and what became of it; returns how many might fail.
 fn report_goals(files: &[PathBuf], goals: &[ayu::verify::Goal]) -> usize {
     use ayu::verify::Outcome;
     let mut failed = 0;

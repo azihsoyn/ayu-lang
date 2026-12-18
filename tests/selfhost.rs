@@ -422,6 +422,7 @@ fn dump_attr(a: &Attribute) -> String {
             // As for a float expression: the Ayu parser keeps the text.
             AttrValue::Float(_) => "(float)".to_string(),
             AttrValue::Bool(b) => format!("(bool {b})"),
+            AttrValue::Type(t) => format!("(type {t})"),
         });
         format!("({}{} {value})", x.name, at(x.span))
     });
@@ -791,6 +792,55 @@ fn parser_agrees_on_the_repository() {
 #[test]
 fn parser_agrees_on_edge_cases() {
     let cases = [
+        // databases, tables and rows (std/db)
+        "import \"std/db\"\n@database(\"b\")\nstruct B derives Database {}",
+        "import \"std/db\"\n@database(\"b_2\")\npub struct B derives Database {}",
+        "import \"std/db\"\nstruct B derives Database {}",
+        "import \"std/db\"\n@database(\"b\")\nstruct B {}",
+        "import \"std/db\"\n@database(\"B\")\nstruct B derives Database {}",
+        "import \"std/db\"\n@database(\"2b\")\nstruct B derives Database {}",
+        "import \"std/db\"\n@database(\"b-c\")\nstruct B derives Database {}",
+        "import \"std/db\"\n@database(\"\")\nstruct B derives Database {}",
+        "import \"std/db\"\n@database(b)\nstruct B derives Database {}",
+        "import \"std/db\"\n@database(name: \"b\")\nstruct B derives Database {}",
+        "import \"std/db\"\n@database(\"b\", x: 1)\nstruct B derives Database {}",
+        "import \"std/db\"\n@database(\"b\")\n@database(\"c\")\nstruct B derives Database {}",
+        "import \"std/db\"\n@database(\"b\")\nstruct B derives Database { x: Int }",
+        "import \"std/db\"\n@database(\"b\")\nstruct B[T] derives Database {}",
+        "import \"std/db\"\nenum B derives Database { C }",
+        "import \"std/db\"\n@database(\"b\")\nenum B { C }",
+        "import \"std/db\"\nstruct B {\n  @database(\"b\")\n  x: Int\n}",
+        "import \"std/db\"\n@database(\"b\")\nfn f() {}",
+        "import \"std/db\"\n@database(\"b\")\nstruct B derives Database, Database {}",
+        "@database(\"b\")\nstruct B derives Database {}",
+        "import \"std/db\"\nstruct S derives Table { x: Int }",
+        "import \"std/db\"\n@table(\"a\")\nstruct S derives Table { x: Int }",
+        "import \"std/db\"\n@table(\"a\")\nstruct S { x: Int }",
+        "import \"std/db\"\nstruct S {\n  @table(\"a\")\n  x: Int\n}",
+        "import \"std/db\"\n@table(\"a\")\nfn f() {}",
+        "import \"std/db\"\n@table(\"a\")\nenum E { A }",
+        "import \"std/db\"\n@table(\"b.a\", in: X)\nstruct S derives Table, Row { x: Int, y: Option[Int] }",
+        "import \"std/db\"\n@table(\"a\\\"b$c\", in: X)\npub struct S derives Table { private x: Int }",
+        "import \"std/db\"\n@table(\"a\", in: \"x\")\nstruct S derives Table { x: Int }",
+        "import \"std/db\"\n@table(\"a\", in: Array[Int])\nstruct S derives Table { x: Int }",
+        "import \"std/db\"\n@table(\"a\", in)\nstruct S derives Table { x: Int }",
+        "import \"std/db\"\n@table(in: X)\nstruct S derives Table { x: Int }",
+        "import \"std/db\"\n@table(\"a.\")\nstruct S derives Table { x: Int }",
+        "import \"std/db\"\n@table(\"a.b.c\")\nstruct S derives Table { x: Int }",
+        "import \"std/db\"\n@table(\"\", in: X)\nstruct S derives Table { x: Int }",
+        "import \"std/db\"\n@table(\"a\", name: \"b\")\nstruct S derives Table { x: Int }",
+        "import \"std/db\"\n@table(\"a\", other: 1)\nstruct S derives Table { x: Int }",
+        "import \"std/db\"\n@table(\"a\")\n@table(\"b\")\nstruct S derives Table { x: Int }",
+        "import \"std/db\"\n@table(\"a\",)\nstruct S derives Table { x: Int }",
+        "import \"std/db\"\n@table(\"a\"\nstruct S derives Table { x: Int }",
+        "import \"std/db\"\n@table(\"a\")\nstruct S[T] derives Table { x: T }",
+        "import \"std/db\"\nstruct S[T] derives Row { x: T }",
+        "import \"std/db\"\nstruct S derives Row { x: Int, y: String }",
+        "import \"std/db\"\nstruct S derives Row {}",
+        "import \"std/db\"\nenum E derives Row { A }",
+        "import \"std/db\"\nenum E derives Table { A }",
+        "import \"std/db\"\nenum E {\n  @table(\"a\")\n  A\n}",
+        "import \"std/db\"\n@json(in: X)\nstruct S { x: Int }",
         // names: the case is the kind, and reserved words are none
         "fn myFunc() = 1",
         "struct My_Point { x: Int }",
@@ -1550,6 +1600,11 @@ fn declarations_agree_with_packages() {
         "acct/acct.ayu",
         "pub enum Plan { Free, Pro }\nstruct Token { t: Int }\npub struct Account derives Show { id: Int, plan: Plan, private hash: String, token: Token, f: fn() with Audit }\npub capability Audit\npub opaque struct Admin { id: Int }\nstruct Hidden { x: Int }\npub struct View = Account omit(hash) derives Show\npub struct Mine[T] = Account pick(id, hash) partial\n",
     );
+    // tables, one private, and a row picked from them
+    write(
+        "tables/tables.ayu",
+        "import \"std/db\"\npub struct Main {}\n@database(\"crm\")\npub struct Crm derives Database {}\n@table(\"orders\")\npub struct Order derives Table, Row { id: Int, total: Int }\n@table(\"hidden\")\nstruct Hidden derives Table { x: Int }\npub struct Line = Order + Hidden derives Row\npub struct Plain { x: Int }\n",
+    );
     write("deep/inner/inner.ayu", "pub fn here() -> Int = 1\n");
     write("cyc_a/a.ayu", "import \"cyc_b\"\npub fn fa() -> Int = 1\n");
     write("cyc_b/b.ayu", "import \"cyc_a\"\npub fn fb() -> Int = 1\n");
@@ -1593,6 +1648,13 @@ fn declarations_agree_with_packages() {
         "import \"acct\"\nstruct C = acct.View pick(id) + acct.Account pick(hash as h)",
         "import \"acct\"\nstruct C = acct.View pick(id) + acct.Account omit(id)",
         "import \"acct\"\nstruct C = acct.View pick(id as x) + acct.Admin",
+        // tables, and rows picked from them in this package and in another
+        "import \"std/db\"\nimport \"tables\"\nstruct B {}\n@table(\"s.a\", in: B)\nstruct A derives Table, Row { id: Int, n: Option[String] }\n@table(\"c\", in: tables.Main)\nstruct C derives Table { id: Int }\nstruct L = A pick(id) + tables.Order pick(total as t) derives Row\nstruct M = L pick(t) derives Row\nstruct P = tables.Order partial\nstruct Q = A + P pick(total) + C pick(id as c) derives Row\nstruct V = tables.Line pick(total) derives Row\nstruct W = tables.Plain pick(x) + A pick(id) derives Row",
+        "import \"tables\"\nstruct L = tables.Order pick(id) derives Row",
+        "import \"std/db\"\nimport \"tables\"\n@table(\"c\", in: tables.Nope)\nstruct C derives Table { id: Int }",
+        "import \"std/db\"\nimport \"tables\"\n@database(\"b\")\nstruct B derives Database {}\n@table(\"a\", in: B)\nstruct A derives Table { id: Int }\n@table(\"c\", in: tables.Crm)\nstruct C derives Table { id: Int }",
+        "import \"std/db\"\nimport \"tables\"\n@database(\"crm\")\nstruct B derives Database {}",
+        "import \"std/db\"\n@database(\"b\")\nstruct B derives Database {}\n@database(\"c\")\nstruct C derives Database {}\n@database(\"b\")\nstruct D derives Database {}",
     ];
     let mut files: Vec<PathBuf> = cases
         .iter()

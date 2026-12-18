@@ -1264,6 +1264,9 @@ fn total[T: Score](xs: List[T]) -> Int = xs.fold(0, fn(n: Int, x: T) -> Int { n 
     §13.6. `Xml`, `ToXml` and `FromXml` are `std/xml`'s in the same way.
   - `Route`, `std/url`'s, for an enum each of whose constructors is a page of a site at
     the path its `@route` gives: see §10.4, "Routes".
+  - `Database`, `Table` and `Row`, `std/db`'s, for a struct that marks a database, for one
+    that is a table and for one that a row is read as: see §13.6, "Databases" and "Tables
+    and rows".
   - `Eq`: equal when the variants are the same and every field is equal.
   - `Ord`: by the variants' order, then field by field, lexicographically.
   - `Hash` (for a `Map`'s keys, above): which variant, then every field, in order.
@@ -1413,7 +1416,8 @@ enum Status derives Json {
   `unused_variable`) or a word with a value (`name: "created_at"`). A value is a literal:
   a string, an integer, a float, `true` or `false`. Arguments are separated by commas, and
   there is at least one. `@route` takes a string alone, its path
-  (`@route("/todos/:id")`). The planned attributes below need more: a string alone
+  (`@route("/todos/:id")`), `@database` one too, the database's name, and `@table` starts with one, the table's name; its `in` takes
+  a type (`@table("orders", in: Billing)`). The planned attributes below need more: a string alone
   (`@export("add")`) and a type name (`@plugin(api.SearchEngine)`), so the grammar of
   arguments will grow with them.
 - The attributes are a fixed set, each with the places it may stand and the arguments it
@@ -1428,6 +1432,8 @@ enum Status derives Json {
   | `@xml(...)` | implemented | a type that derives `Xml`, and its fields and constructors | how it is read and written as XML (`std/xml`, §13.6): on the type `name`, `space` and `strict`, on a field `attr`, `text`, `name` and `space`, on a constructor `name` and `space` |
   | `@arg(...)` | implemented | a field of a type that derives `Args` | how it is read from the command line (§13.6) |
   | `@route("/path/:field")` | implemented | a constructor of an enum that derives `Route` | the path of that page (§10.4, "Routes") |
+  | `@database("name")` | implemented | a struct that derives `Database` | the name of the database it marks (§13.6, "Databases") |
+  | `@table("name", in: Type)` | implemented | a struct that derives `Table` | the table's name as SQL has it, and which database it is of (§13.6, "Tables and rows") |
   | `@experimental(feature, ...)` | implemented | the top of a file, before its imports | turns on, for that file alone, experimental features that are syntax (§13.9) |
   | `@export("name")` | *(planned)* | a function | export it from the Wasm module under that name (§10.1) |
   | `@export_c("name")` | *(stage 2)* | a function | make it callable from C or Rust (§10.2) |
@@ -6295,7 +6301,7 @@ command and flag there has a row, and a row that `ayu` does not have yet says *(
 | `ayu dev [<server>] [--page <page>] [--port N] [--to <host:port>]` | Run the server again on each save that checks; with a page, serve it and pass the rest on to the server, reloading the page after each rebuild (§10.6) |
 | `ayu replay <file.ayurec> [--trace] [--profile]` | Replay a recorded run, without the network (§12.8); `--list [--json]` lists the calls a counterfactual replay can change, and `--override` / `--inject` change them, with `--record` to keep the new run |
 | `ayu why <file.ayurec> <file.ayu>:<line> <variable> [--nth N] [--depth D] [--json] [--program P]` | Why a variable had its value in a recorded run, or with `--output N` a printed line (§12.8) |
-| `ayu check [--verify] [--coverage] [--json] [--db [<url>]]` | Type check and report typed holes (§7.3). `--verify` runs the contract verifier (§7.1); `--coverage` finds contracts that leave a result open; `--db` checks the statements of `std/db` against the database at the URL, or at `DATABASE_URL`, without running them (§13.6) |
+| `ayu check [--verify] [--coverage] [--json] [--db [[<name>=]<url>]]...` | Type check and report typed holes (§7.3). `--verify` runs the contract verifier (§7.1); `--coverage` finds contracts that leave a result open; `--db` checks the statements of `std/db` against the database at the URL, or at `DATABASE_URL`, without running them (§13.6) |
 | `ayu caps [--json]` | Capabilities of every function, which way the connections of each function with `Net` go, the module's host imports (§6.1), the peers `[net]` allows, the directories `[fs]` allows (§12.5), and the endpoints the program makes (§10.6) |
 | `ayu endpoints` | A program's typed endpoints and the shape of their types, as JSON (§13.6, `std/http`) |
 | `ayu screens <program> [--depth N] [--text S]... [-o <dir>]` | The pages a web app reaches from its start, with the steps to each (§10.4): `<dir>/index.html`, a catalog, and `<dir>/screens.txt`, to compare between versions |
@@ -6342,7 +6348,7 @@ Commands that report problems give them as JSON with `--json`. The shapes so far
 - `check --json`: one object, `{"file", "ok", "error"}` when the program does not compile
   (`error` has `line`, `col` and `message`), or `{"file", "ok": true, "holes"}` with each
   typed hole (§7.3), and `verified` and `goals` with `--verify` (§7.1).
-- `check --json --db` adds `db` to that object (§13.6): `{"checked", "skipped",
+- `check --json --db` adds `db` to that object (§13.6): `{"checked", "skipped", "tables",
   "problems"}`, where `checked` is how many statements were prepared, each of
   `problems` has `file`, `line`, `col` and `message`, and each of `skipped` (a call
   whose statement depends on the run) has `file`, `line`, `col` and `why`. When the
@@ -9419,7 +9425,8 @@ drivers: [docs/std/db.md](docs/std/db.md).
   wanted back: sqlx's `fetch_one` / `fetch_optional` / `fetch_all` / `execute` and
   Slonik's `one` / `maybeOne` / `any`.
 - **`ayu check <program> --db [<url>]` checks the statements against a database**
-  before the program runs (the URL, or `DATABASE_URL`). A statement is a literal, so
+  before the program runs (the URL, or `DATABASE_URL`; for more than one, "Databases"
+  below). A statement is a literal, so
   its text is in the program: each is *prepared*, which makes the database read it as
   it would when it runs and runs nothing, and what the database says of it is compared
   with the program's types.
@@ -9511,6 +9518,94 @@ drivers: [docs/std/db.md](docs/std/db.md).
   function that began it would be a linear value (§4), which a statement cannot yet
   borrow, so each would have to give it back); rows read one at a time; client
   certificates for TLS; other databases.
+
+**Databases** *(implemented)*. A program that connects to more than one database gives
+each a name, and a type that stands for it:
+
+```ayu
+import "std/db"
+
+@database("billing")
+struct Billing derives Database {}
+
+@database("analytics")
+struct Analytics derives Database {}
+
+fn copy(from: db.Pool[Billing], to: db.Pool[Analytics]) -> Result[Int, db.Error] with Db {
+  let total: Int = from.one(t"select count(*) from invoices")?
+  to.run(t"insert into counts (invoices) values (${total})")
+}
+
+fn connect(billing: Secret[String], analytics: Secret[String]) -> Result[Int, db.Error] with Db =
+  copy(Billing.pool(billing).open()?, Analytics.pool(analytics).open()?)
+```
+
+- `Billing.pool(url)` and `Billing.pool_with(driver, url)` are `db.pool` and
+  `db.pool_with` for that database, and the pool is a `db.Pool[Billing]`, its transaction a
+  `db.Tx[Billing]`. The type says which database the connection is to, and not where that
+  is: the URL is given when the program runs, so a replica, or the database of one tenant
+  of many, is another pool of the same type.
+- A program of one database says nothing: `db.pool(url)` gives a `db.Pool[db.Main]`.
+- The name is of small letters, digits and `_`, and two databases of a program may not
+  have one name. It is for what is outside the program: **`ayu check --db`** is given the
+  URL of each as `--db billing=<url> --db analytics=<url>`, and looks for one that is not
+  given in `BILLING_DATABASE_URL`. Each statement is prepared by the database of its pool,
+  and each table (below) is compared with that of its own. A database that a statement or
+  a table is of and that has no URL is an error that names it, not a check left out; and
+  so is a name the program does not have. What a database says starts with its name:
+
+  ```text
+  error: app.ayu:14:3: billing: the table `invoices` has no column `total`
+  app.ayu: 12 statement(s) and 3 table(s) checked against the database
+  ```
+
+- A URL on a command line is seen by the machine's other programs, and kept by a shell's
+  history; the variables are not.
+
+**Tables and rows** *(implemented)*. A struct can be a table of the database, and another
+can be what a row of a statement is:
+
+```ayu
+import "std/db"
+
+@table("orders")
+struct Order derives Table, Row { id: Int, customer_id: Int, total: Int }
+
+@table("crm.customers")
+struct Customer derives Table, Row { id: Int, email: PII[String], plan: String }
+
+struct Line = Order pick(id, total) + Customer pick(email) derives Row
+```
+
+- `derives Table` writes `struct OrderColumns`, whose fields are the table's columns as
+  expressions of a statement (`customer_id: db.Expr[Int]`), and `Order.table()`, a
+  `db.Table[db.Main, OrderColumns]`. A column is called what the field is.
+- **The name is written as SQL has it**: `orders`, `sales.orders`, `shop.dbo.orders`, each
+  part put in quotes. What a part before the table's is (a schema in Postgres, a database
+  in MySQL) is the database's to say. A name that has a `.` in it cannot be written.
+- **Which database a table is of** is the first argument of that type: `db.Main`, or what
+  `in` says (`@table("invoices", in: Billing)`), a type that derives `Database`. So a table
+  of one where another's is wanted is a type error.
+- **`ayu check --db` compares each table with the database's**: that it is there, that it
+  has a column for each field, of a type the field reads, and that a field is an `Option`
+  where the column may be null. A column the struct does not have is left. So what is built
+  from a table's columns is of columns that are there.
+- `derives Row` writes `db.Row`, which reads a row into the struct, each field from the
+  column of its name. It is not how the type is read from JSON: `@json(name: ...)` is not
+  a column's name, and an `Option` whose column the statement does not give is an error.
+- For a struct whose fields all come from tables, it writes `db.RowOf[S]` too: which
+  columns of the tables `S` a `select` takes for it. `S` is the columns of the table, or a
+  pair for a join, in the order of the struct's parts: `(OrderColumns, CustomerColumns)`
+  for `Line`, and `((A, B), C)` for three. So a statement that forgets a join has no
+  columns to give, and does not compile. A part that is `partial` is a table of a left
+  join, `db.Left[CustomerColumns]`, since a row may have none of it: `struct Email =
+  Customer pick(email) partial`, then `Order pick(id) + Email`.
+- `std/db` does not build statements of these: it has what is the same for every
+  database, and a library writes the SQL with it (`table.name()`, `table.columns("t0")`,
+  `expr.sql()`, `T.columns(...)`). *(later)* Such a library, in `x/`.
+- How: the parser writes the impls from the fields, as for `Json`. A picked struct's
+  `db.RowOf` is written once every package is loaded, when the tables its fields come from
+  are known, through other picked structs too.
 
 **`std/http`** is an HTTP/1.1 server, and a client. A server is one function from a
 request to a response; a call to another server sends a `Request` and gives a

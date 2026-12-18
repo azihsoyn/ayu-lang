@@ -165,6 +165,8 @@ pub enum AttrValue {
   // The literal's text, as for `EFloat`.
   AFloat(String)
   ABool(Bool)
+  // A type, named as the file means it: only `@table(in: Billing)` takes one.
+  AType(String)
 }
 
 // A trait as a bound or an impl names it, with its type arguments: `Show`,

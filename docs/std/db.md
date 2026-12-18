@@ -142,7 +142,7 @@ says (`json.shape_of`): a struct whose `FromJson` is written by hand reads one
 column.
 - Columns come as the driver gives them (§6.1): `uuid`, `numeric`, dates and times
 are text, `json` and `jsonb` nested JSON, arrays arrays.
-- **`pool.transaction(fn(tx: db.Tx) -> Result[T, db.Error] { ... })`** runs the
+- **`pool.transaction(fn(tx: db.Tx[db.Main]) -> Result[T, db.Error] { ... })`** runs the
 function in a transaction: what it does takes effect if it gives `Ok`, and none of
 it if it gives `Err`. `tx` has `one`, `maybe`, `rows` and `run`, as a pool does.
 None of it takes effect either if the task fails or is cancelled half way: the
@@ -269,7 +269,7 @@ fn go(url: Secret[String]) -> Result[(), db.Error] with Db, Stdio {
   let pool = db.pool_with(db.Driver { open: open }, url).max_connections(2).open()?
   let sent: Sent = pool.one(t"select ${db.ident("na`me")} from t where id = ${7} and plan = ${"pro"}")?
   print("${sent.text} / ${sent.params}")
-  let changed = pool.transaction(fn(tx: db.Tx) -> Result[Int, db.Error] { tx.run(t"update t set a = ${1}, b = ${2}") })?
+  let changed = pool.transaction(fn(tx: db.Tx[db.Main]) -> Result[Int, db.Error] { tx.run(t"update t set a = ${1}, b = ${2}") })?
   print("${changed}")
   pool.close()
 }
@@ -293,6 +293,71 @@ select `na``me` from t where id = ? and plan = ? / 2
 2
 ok
 the database could not be reached: this driver has 4 connections
+```
+
+- **More than one database**: each has a name, and a type that stands for it
+(SPEC §13.6, "Databases"). `Billing.pool(url)` is `db.pool(url)` for that one, and
+gives a `db.Pool[Billing]`, so a connection to another is not taken for it. With one
+database there is nothing to say, and a pool is a `db.Pool[db.Main]`.
+
+```ayu fragment
+@database("billing")
+struct Billing derives Database {}
+
+@table("invoices", in: Billing)
+struct Invoice derives Table, Row { id: Int, total: Int }
+
+let billing = Billing.pool(settings.billing_url).open()?      // a db.Pool[Billing]
+```
+
+`ayu check --db billing=<url>` checks its statements and its tables against it;
+without a URL there, it is the one in `BILLING_DATABASE_URL`.
+- **A table is a struct** that `derives Table`, and a row one that `derives Row`
+(SPEC §13.6, "Tables and rows"). They are for a library that builds statements:
+`Order.table()` has the table's name and its columns, each with its type, and a row
+picked from tables knows which of their columns it takes. `std/db` itself builds no
+statement of them.
+
+```ayu run
+import "std/db"
+
+@table("sales.orders")
+struct Order derives Table, Row { id: Int, customer_id: Int, total: Int }
+
+@table("customers")
+struct Customer derives Table, Row { id: Int, email: PII[String], plan: String }
+
+struct Line = Order pick(id, total) + Customer pick(email as who) derives Row
+
+// A `select` of what `T` takes from the tables `S`.
+fn select_from[T: db.RowOf[S], S](row: Option[T], columns: S, source: db.Sql) -> db.Sql =
+  t"select ${db.join(T.columns(row, columns), between: t", ")} from ${source}"
+
+pub fn main() with Stdio {
+  let (o, c) = (Order.table(), Customer.table())
+  let (orders, customers) = (o.columns("o"), c.columns("c"))
+  let line: Option[Line] = None
+  let on: db.Sql = t"${orders.customer_id.sql()} = ${customers.id.sql()}"
+  let q = select_from(line, (orders, customers), t"${o.name()} o join ${c.name()} c on ${on}")
+  print(q.text())
+
+  // What a driver would give for it.
+  let rows: Result[Array[Line], db.Error] = db.read("[{\"id\":1,\"total\":20,\"who\":\"ann@example.com\"}]")
+  for row in rows.unwrap_or([]) {
+    print("${row.id}: ${row.total}")
+  }
+  let bad: Result[Array[Line], db.Error] = db.read("[{\"id\":1,\"total\":\"20\",\"who\":\"ann@example.com\"}]")
+  match bad {
+    Ok(_) => print("read")
+    Err(e) => print("${e}")
+  }
+}
+```
+
+```output
+select "o"."id" as "id", "o"."total" as "total", "c"."email" as "who" from "sales"."orders" o join "customers" c on "o"."customer_id" = "c"."id"
+1: 20
+a row is not what is read: row[0].total: expected an Int, found a String
 ```
 
 - There is no context to pass, as Go has: cancelling and deadlines belong to the task
@@ -411,7 +476,7 @@ Why a statement failed.
 ### Options
 
 ```ayu fragment
-pub opaque struct Options
+pub opaque struct Options[D]
 ```
 
 How a pool is opened: `db.pool(url).max_connections(4).open()`.
@@ -477,18 +542,105 @@ A driver's transaction: what a `Tx` is made of.
 ### Pool
 
 ```ayu fragment
-pub opaque struct Pool
+pub opaque struct Pool[D]
 ```
 
-Connections to a database. A statement takes one and gives it back.
+Connections to the database `D` marks (`db.Main` when a program has one). A
+statement takes one and gives it back.
 
 ### Tx
 
 ```ayu fragment
-pub opaque struct Tx
+pub opaque struct Tx[D]
 ```
 
-A transaction: statements that take effect together or not at all.
+A transaction of the database `D`: statements that take effect together or not at all.
+
+### Expr
+
+```ayu fragment
+pub opaque struct Expr[V]
+```
+
+An expression of a statement whose value is a `V`: a column of a table, or
+what is made of some. It is SQL, and holds no value of its own.
+
+### Database
+
+```ayu fragment
+pub trait Database {
+  /// The database's name, for `ayu check --db billing=<url>`.
+  fn name(_of: Option[Self]) -> String
+}
+```
+
+A database a program connects to, marked by a type: `@database("billing")`
+before `struct Billing derives Database {}`. The derive writes this, and
+`Billing.pool(url)` and `Billing.pool_with(driver, url)`, which are
+`db.pool` and `db.pool_with` for that database.
+
+### Main
+
+```ayu fragment
+pub struct Main {}
+```
+
+The database that is not marked: the one database of most programs, which
+`db.pool(url)` connects to and a `@table` without an `in` is of.
+
+### Table
+
+```ayu fragment
+pub opaque struct Table[D, C]
+```
+
+A table of the database `D`, whose columns in a statement are the struct
+`C`. `derives Table` makes it: `Order.table()`.
+
+### Left
+
+```ayu fragment
+pub struct Left[C] {
+  of: C
+}
+```
+
+The columns of a table that is joined by a left join: a row may have none
+of them, so a struct that takes them has each in an `Option`.
+
+### Cells
+
+```ayu fragment
+pub opaque struct Cells
+```
+
+One row as the database gives it, its columns by name.
+
+### Row
+
+```ayu fragment
+pub trait Row {
+  /// The row as a value.
+  fn read_row(row: Cells) -> Result[Self, Error]
+}
+```
+
+What a row can be read as: `derives Row` writes it for a struct, whose
+fields are read from the columns of the same names.
+
+### RowOf
+
+```ayu fragment
+pub trait RowOf[S] {
+  /// The fields, in order, as the columns a `select` takes.
+  fn columns(_of: Option[Self], from: S) -> Array[Sql]
+}
+```
+
+A row whose fields are columns of the tables `S`: `derives Row` writes it
+for a struct that is a table, or is picked from some. `S` is the struct of
+the columns (`OrderColumns`); of a join, a pair, `(OrderColumns,
+CustomerColumns)`, and of one more, `((A, B), C)`.
 
 ## Traits implemented
 
@@ -508,6 +660,7 @@ A transaction: statements that take effect together or not at all.
 - `impl Hole[Part] for Sql`
 - `impl Hole[Part] for Ident`
 - `impl Show for Error`
+- `impl Database for Main`
 
 ## Functions
 
@@ -653,7 +806,7 @@ never in the text: it is in `params`.
 ### pool
 
 ```ayu fragment
-fn db.pool(url: Secret[String]) -> db.Options
+fn db.pool(url: Secret[String]) -> db.Options[db.Main]
 ```
 
 A pool to open, for the database at `url` (`postgres://user:password@host:5432/name`).
@@ -663,17 +816,35 @@ field of that type.
 ### pool_with
 
 ```ayu fragment
-fn db.pool_with(driver: db.Driver, url: Secret[String]) -> db.Options
+fn db.pool_with(driver: db.Driver, url: Secret[String]) -> db.Options[db.Main]
 ```
 
 A pool to open with a driver that is not the host's: a package's own, for
 another database (`db.pool_with(mysql.driver(), url)`). What `url` is, is
 the driver's to read.
 
+### pool_of
+
+```ayu fragment
+fn db.pool_of[D](url: Secret[String]) -> db.Options[D]
+```
+
+`db.pool`, for the database that the type `D` marks. (For `derives
+Database`, whose `Billing.pool(url)` it is.)
+
+### pool_of_with
+
+```ayu fragment
+fn db.pool_of_with[D](driver: db.Driver, url: Secret[String]) -> db.Options[D]
+```
+
+`db.pool_with`, for the database that the type `D` marks. (For `derives
+Database`.)
+
 ### open
 
 ```ayu fragment
-fn db.open(url: Secret[String]) -> Result[db.Pool, db.Error] with Db
+fn db.open(url: Secret[String]) -> Result[db.Pool[db.Main], db.Error] with Db
 ```
 
 Needs `Db`.
@@ -696,7 +867,7 @@ as `db.pool(url).connect_timeout(Duration.ms(500)).statement_timeout(Duration.ms
 ### Options.max_connections
 
 ```ayu fragment
-fn db.Options.max_connections(self: db.Options, n: Int) -> db.Options requires n > 0
+fn db.Options.max_connections[D](self: db.Options[D], n: Int) -> db.Options[D] requires n > 0
 ```
 
 Requires `n > 0`.
@@ -706,7 +877,7 @@ How many connections the pool may hold at once: 10.
 ### Options.connect_timeout
 
 ```ayu fragment
-fn db.Options.connect_timeout(self: db.Options, d: Duration) -> db.Options requires d.as_ms() > 0
+fn db.Options.connect_timeout[D](self: db.Options[D], d: Duration) -> db.Options[D] requires d.as_ms() > 0
 ```
 
 Requires `d.as_ms() > 0`.
@@ -716,7 +887,7 @@ How long connecting may take: 5 seconds. At least a millisecond.
 ### Options.statement_timeout
 
 ```ayu fragment
-fn db.Options.statement_timeout(self: db.Options, d: Duration) -> db.Options requires d.as_ms() > 0
+fn db.Options.statement_timeout[D](self: db.Options[D], d: Duration) -> db.Options[D] requires d.as_ms() > 0
 ```
 
 Requires `d.as_ms() > 0`.
@@ -727,7 +898,7 @@ without a limit. At least a millisecond.
 ### Options.max_rows
 
 ```ayu fragment
-fn db.Options.max_rows(self: db.Options, n: Int) -> db.Options requires n > 0
+fn db.Options.max_rows[D](self: db.Options[D], n: Int) -> db.Options[D] requires n > 0
 ```
 
 Requires `n > 0`.
@@ -738,7 +909,7 @@ program out of memory.
 ### Options.trust
 
 ```ayu fragment
-fn db.Options.trust(self: db.Options, pem: String) -> db.Options
+fn db.Options.trust[D](self: db.Options[D], pem: String) -> db.Options[D]
 ```
 
 For a connection inside TLS (SPEC §6.1, `sslmode`): trusts the
@@ -750,7 +921,7 @@ trusts those too.
 ### Options.ping
 
 ```ayu fragment
-fn db.Options.ping(self: db.Options) -> Result[(), db.Error] with Db
+fn db.Options.ping[D](self: db.Options[D]) -> Result[(), db.Error] with Db
 ```
 
 Needs `Db`.
@@ -761,7 +932,7 @@ and closed, within the options' timeouts.
 ### Options.open
 
 ```ayu fragment
-fn db.Options.open(self: db.Options) -> Result[db.Pool, db.Error] with Db
+fn db.Options.open[D](self: db.Options[D]) -> Result[db.Pool[D], db.Error] with Db
 ```
 
 Needs `Db`.
@@ -771,7 +942,7 @@ Opens the pool. It connects once, so a wrong URL or password fails here.
 ### Pool.one
 
 ```ayu fragment
-fn db.Pool.one[T: json.FromJson](self: db.Pool, q: db.Sql) -> Result[T, db.Error] with Db
+fn db.Pool.one[D, T: json.FromJson](self: db.Pool[D], q: db.Sql) -> Result[T, db.Error] with Db
 ```
 
 Needs `Db`.
@@ -781,7 +952,7 @@ The one row of `q`. No row and more than one are errors.
 ### Pool.maybe
 
 ```ayu fragment
-fn db.Pool.maybe[T: json.FromJson](self: db.Pool, q: db.Sql) -> Result[Option[T], db.Error] with Db
+fn db.Pool.maybe[D, T: json.FromJson](self: db.Pool[D], q: db.Sql) -> Result[Option[T], db.Error] with Db
 ```
 
 Needs `Db`.
@@ -791,7 +962,7 @@ The row of `q`, or `None` if there is none. More than one is an error.
 ### Pool.rows
 
 ```ayu fragment
-fn db.Pool.rows[T: json.FromJson](self: db.Pool, q: db.Sql) -> Result[Array[T], db.Error] with Db
+fn db.Pool.rows[D, T: json.FromJson](self: db.Pool[D], q: db.Sql) -> Result[Array[T], db.Error] with Db
 ```
 
 Needs `Db`.
@@ -801,7 +972,7 @@ The rows of `q`.
 ### Pool.run
 
 ```ayu fragment
-fn db.Pool.run(self: db.Pool, q: db.Sql) -> Result[Int, db.Error] with Db
+fn db.Pool.run[D](self: db.Pool[D], q: db.Sql) -> Result[Int, db.Error] with Db
 ```
 
 Needs `Db`.
@@ -811,7 +982,7 @@ Runs `q`, and says how many rows it changed.
 ### Pool.transaction
 
 ```ayu fragment
-fn db.Pool.transaction[T](self: db.Pool, body: fn(db.Tx) -> Result[T, db.Error] with e) -> Result[T, db.Error] with Db, e
+fn db.Pool.transaction[D, T](self: db.Pool[D], body: fn(db.Tx[D]) -> Result[T, db.Error] with e) -> Result[T, db.Error] with Db, e
 ```
 
 Needs `Db` and `e`.
@@ -822,7 +993,7 @@ Runs `body` in a transaction: what it does takes effect if it gives
 ### Pool.close
 
 ```ayu fragment
-fn db.Pool.close(self: db.Pool) -> Result[(), db.Error] with Db
+fn db.Pool.close[D](self: db.Pool[D]) -> Result[(), db.Error] with Db
 ```
 
 Needs `Db`.
@@ -832,7 +1003,7 @@ Closes the pool's connections. A statement on it afterwards is `Closed`.
 ### Tx.one
 
 ```ayu fragment
-fn db.Tx.one[T: json.FromJson](self: db.Tx, q: db.Sql) -> Result[T, db.Error] with Db
+fn db.Tx.one[D, T: json.FromJson](self: db.Tx[D], q: db.Sql) -> Result[T, db.Error] with Db
 ```
 
 Needs `Db`.
@@ -842,7 +1013,7 @@ As a pool's, in the transaction.
 ### Tx.maybe
 
 ```ayu fragment
-fn db.Tx.maybe[T: json.FromJson](self: db.Tx, q: db.Sql) -> Result[Option[T], db.Error] with Db
+fn db.Tx.maybe[D, T: json.FromJson](self: db.Tx[D], q: db.Sql) -> Result[Option[T], db.Error] with Db
 ```
 
 Needs `Db`.
@@ -852,7 +1023,7 @@ As a pool's, in the transaction.
 ### Tx.rows
 
 ```ayu fragment
-fn db.Tx.rows[T: json.FromJson](self: db.Tx, q: db.Sql) -> Result[Array[T], db.Error] with Db
+fn db.Tx.rows[D, T: json.FromJson](self: db.Tx[D], q: db.Sql) -> Result[Array[T], db.Error] with Db
 ```
 
 Needs `Db`.
@@ -862,12 +1033,87 @@ As a pool's, in the transaction.
 ### Tx.run
 
 ```ayu fragment
-fn db.Tx.run(self: db.Tx, q: db.Sql) -> Result[Int, db.Error] with Db
+fn db.Tx.run[D](self: db.Tx[D], q: db.Sql) -> Result[Int, db.Error] with Db
 ```
 
 Needs `Db`.
 
 As a pool's, in the transaction.
+
+### expr
+
+```ayu fragment
+fn db.expr[V](sql: db.Sql) -> db.Expr[V]
+```
+
+`sql` as an expression whose value is a `V`, which nothing checks: for a
+library that writes statements.
+
+### Expr.sql
+
+```ayu fragment
+fn db.Expr.sql[V](self: db.Expr[V]) -> db.Sql
+```
+
+The expression's SQL.
+
+### Expr.named
+
+```ayu fragment
+fn db.Expr.named[V](self: db.Expr[V], name: String) -> db.Sql
+```
+
+The expression as a column of the result called `name`: `... as "name"`.
+
+### Table.name
+
+```ayu fragment
+fn db.Table.name[D, C](self: db.Table[D, C]) -> db.Sql
+```
+
+The table's name as SQL: `"sales"."orders"`.
+
+### Table.columns
+
+```ayu fragment
+fn db.Table.columns[D, C](self: db.Table[D, C], alias: String) -> C
+```
+
+The table's columns, where a statement calls the table `alias`.
+
+### table_of
+
+```ayu fragment
+fn db.table_of[D: db.Database, C](path: Array[String], columns: fn(db.Sql) -> C) -> db.Table[D, C]
+```
+
+The table whose name is `path`, each part in quotes and a `.` between.
+(For `derives Table`.)
+
+### column
+
+```ayu fragment
+fn db.column[V](of: db.Sql, name: String) -> db.Expr[V]
+```
+
+The column `name` of the table a statement calls `of`. (For `derives Table`.)
+
+### Cells.get
+
+```ayu fragment
+fn db.Cells.get[T: json.FromJson](self: db.Cells, name: String) -> Result[T, db.Error]
+```
+
+The column `name` as a `T`; an error, which does not say what was found,
+if the row does not have it or it is not one.
+
+### read
+
+```ayu fragment
+fn db.read[T: db.Row](text: String) -> Result[Array[T], db.Error]
+```
+
+The driver's rows, as `read_rows` takes them, each read by `derives Row`.
 
 ### read_rows
 

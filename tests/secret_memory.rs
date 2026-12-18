@@ -297,3 +297,59 @@ pub fn f(n: Int) -> Int = Secret { x: "a" + n.to_string() }.x.len()
     );
     assert!(!holds(&both, "ayu.mark[Secret]"));
 }
+
+/// A number is in the `Secret`'s own cell, which a function that returns it in
+/// an `Option` or a `Result` must make and mark too.
+#[test]
+fn a_number_in_a_returned_secret_is_wiped() {
+    let src = |wrap: &str| {
+        format!(
+            r#"
+struct Plain {{ x: Int }}
+impl Plain {{
+  fn new(x: Int) -> Plain = Plain {{ x: x }}
+  fn expose(self) -> Int = self.x
+}}
+fn some(n: Int) -> Option[{wrap}] = if n > 0 {{ Some({wrap0}.new(n + 1)) }} else {{ None }}
+fn fine(n: Int) -> Result[{wrap}, String] = if n > 0 {{ Ok({wrap0}.new(n + 1)) }} else {{ Err("no") }}
+fn number_in(o: Option[{wrap}], again: Int) -> Int = if again > 0 {{ number_in(o, again - 1) }} else {{
+  match o {{
+    Some(k) => k.expose()
+    None => 0
+  }}
+}}
+fn read_fine(o: Result[{wrap}, String], again: Int) -> Int = if again > 0 {{ read_fine(o, again - 1) }} else {{
+  match o {{
+    Ok(k) => k.expose()
+    Err(_) => 0
+  }}
+}}
+pub fn in_option(n: Int) -> Int {{
+  let held = some(n)
+  number_in(held, 3)
+}}
+pub fn in_result(n: Int) -> Int {{
+  let held = fine(n)
+  read_fine(held, 3)
+}}
+"#,
+            wrap0 = wrap.split('[').next().unwrap()
+        )
+    };
+    let n: i64 = 0x5ec2_e7a1_7316_5028;
+    // The high half: a free list's link is written over the low one.
+    let half = &(n + 1).to_le_bytes()[4..];
+    let left = |memory: &[u8]| memory.windows(4).any(|w| w == half);
+    let (plain, secret) = (wasm(&src("Plain")), wasm(&src("Secret[Int]")));
+    for func in ["in_option", "in_result"] {
+        let (got, memory) = after(&plain, func, n);
+        assert_eq!(got, n + 1, "{func}");
+        assert!(
+            left(&memory),
+            "{func}: the number is looked for where it is not"
+        );
+        let (got, memory) = after(&secret, func, n);
+        assert_eq!(got, n + 1, "{func}");
+        assert!(!left(&memory), "{func} left the number in memory");
+    }
+}

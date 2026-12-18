@@ -1368,7 +1368,9 @@ pub fn new(value: T) -> Secret[T]
 ```
 
 `value`, kept from being shown. The memory of `value` is filled with
-zeros when it is freed, whoever lets go of it last.
+zeros when it is freed, whoever lets go of it last. Takes time in
+proportion to the parts `value` has: the elements of an array, not the
+bytes of a text.
 
 #### x.expose
 

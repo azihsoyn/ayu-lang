@@ -15340,8 +15340,9 @@ impl RcPlan {
             }
         }
         // From each `Secret` the program makes (not one that a type it uses
-        // could hold: an HTTP server's has a TLS key) to what that holds. A closure, a channel and a task
-        // are left as they are: others use what is in them.
+        // could hold: an HTTP server's has a TLS key) to what that holds. A
+        // closure, a channel and a task are left as they are: others use
+        // what is in them.
         let mut work: Vec<Ty> = order
             .iter()
             .copied()
@@ -15661,7 +15662,9 @@ impl RcPlan {
     /// but not a static one (a literal), which is never freed. It walks as
     /// [`Self::drop_function`] does, with a loop for the tail of a list. An
     /// object already marked is walked too: what it holds may have been
-    /// changed in place since.
+    /// changed in place since. So an object held in several places is walked
+    /// once for each, which for a value whose parts are shared over and over
+    /// (`Node(t, t)`, again and again) grows with the paths through it.
     ///
     /// Another thread may hold the object. The mark is set with a plain read
     /// and write all the same: only the holder of the one reference changes
@@ -15915,8 +15918,13 @@ fn unboxed_layout(
 }
 
 /// The field types of `ty`, if it is a struct of one to [`UB_SLOTS`]
-/// fields, each a Wasm value, that can be returned as its fields.
+/// fields, each a Wasm value, that can be returned as its fields. Not a
+/// `Secret`: what it holds is marked [`WIPE`] where its cell is made, and its
+/// fields alone would be put in a cell, or never be in one, without that.
 fn small_struct(types: &Types, adts: &[AdtDef], ty: Ty) -> Option<Vec<Ty>> {
+    if is_secret(types, adts, ty) {
+        return None;
+    }
     let TyKind::Adt(a, args) = types.kind(ty) else {
         return None;
     };

@@ -700,6 +700,7 @@ fn demote(e: &TExpr, mine: &mut [bool], cx: &Demote) {
             | ArrayOp::RawStringRange
             | ArrayOp::Scan
             | ArrayOp::SkipSpace
+            | ArrayOp::Utf8
             | ArrayOp::Word(_),
             xs,
             _,
@@ -1283,6 +1284,7 @@ impl Pass<'_> {
                 | ArrayOp::RawStringRange
                 | ArrayOp::Scan
                 | ArrayOp::SkipSpace
+                | ArrayOp::Utf8
                 | ArrayOp::Word(_),
                 xs,
                 _,

@@ -1,8 +1,8 @@
 //! `Bytes.raw_scan`, the prelude's way past a run of plain bytes, looks at 16
 //! bytes at a time (SPEC §9): it finds what a loop over single bytes finds,
 //! for every start, every length around 16 and its multiples, and every
-//! bound, a byte can tell apart or not. And `decode_utf8`, which uses it,
-//! accepts what Rust's `str::from_utf8` accepts. `Bytes.raw_skip_space`,
+//! bound, a byte can tell apart or not. `decode_utf8`, which checks 16 bytes
+//! at a time too, accepts what Rust's `str::from_utf8` accepts. `Bytes.raw_skip_space`,
 //! std/json's way past the space between tokens, does the same for spaces.
 
 /// The module of `src`, whose `scan` may call what only the prelude may.
@@ -611,5 +611,102 @@ fn a_word_is_eight_bytes_read_at_once_and_never_past_the_end() {
             ayu::runtime::run(&wasm, "at", &[n, i], false).is_err(),
             "{n} bytes from {i} should trap"
         );
+    }
+}
+
+/// `decode_utf8_range` looks at 16 bytes at a time: what is wrong is found
+/// wherever it stands in a block, across two blocks and at the end, and the
+/// bytes outside the range are not looked at.
+#[test]
+fn utf8_is_checked_across_blocks_as_rust_checks_it() {
+    const SRC: &str = r#"
+fn byte(word: Int, k: Int) -> Int = word / [1, 256, 65536, 16777216].at(k) % 256
+
+// `n` bytes of `fill`, then the low `more` bytes of `word`, then `after`
+// bytes of ASCII: whether those before the last `cut` are UTF-8, from byte
+// `from` on.
+pub fn valid(n: Int, fill: Int, word: Int, more: Int, after: Int, from: Int, cut: Int) -> Int {
+  var b = Bytes.new()
+  var i = 0
+  while i < n {
+    b = b.push(fill)
+    i = i + 1
+  }
+  i = 0
+  while i < more {
+    b = b.push(byte(word, i))
+    i = i + 1
+  }
+  i = 0
+  while i < after {
+    b = b.push(97)
+    i = i + 1
+  }
+  match b.decode_utf8_range(from, b.len() - cut) {
+    Some(s) => s.len(),
+    None => -1,
+  }
+}
+"#;
+    let wasm = compile(SRC);
+    // Each kind of mistake, and the characters at both ends of each length.
+    let parts: &[&[u8]] = &[
+        b"\x7f",
+        b"\x80",
+        b"\xbf",
+        b"\xc0\x80",
+        b"\xc1\xbf",
+        b"\xc2\x80",
+        b"\xdf\xbf",
+        b"\xc2",
+        b"\xc2\x41",
+        b"\xc2\x80\x80",
+        b"\xe0\x80\x80",
+        b"\xe0\x9f\xbf",
+        b"\xe0\xa0\x80",
+        b"\xe3\x81\x82",
+        b"\xe3\x81",
+        b"\xe3\x81\x41",
+        b"\xe3\x81\x82\x82",
+        b"\xed\x9f\xbf",
+        b"\xed\xa0\x80",
+        b"\xed\xbf\xbf",
+        b"\xee\x80\x80",
+        b"\xef\xbf\xbf",
+        b"\xf0\x80\x80\x80",
+        b"\xf0\x8f\xbf\xbf",
+        b"\xf0\x90\x80\x80",
+        b"\xf0\x9f\x90",
+        b"\xf4\x8f\xbf\xbf",
+        b"\xf4\x90\x80\x80",
+        b"\xf5\x80\x80\x80",
+        b"\xf8\x88\x80\x80",
+        b"\xff",
+    ];
+    for part in parts {
+        let word = part.iter().rev().fold(0i64, |w, b| w * 256 + i64::from(*b));
+        for n in [0, 1, 11, 12, 13, 14, 15, 16, 17, 29, 30, 31, 32, 33] {
+            for after in [0, 1, 15, 17] {
+                for cut in [0, 1] {
+                    let mut bytes = vec![b'a'; n];
+                    bytes.extend_from_slice(part);
+                    bytes.extend(std::iter::repeat_n(b'a', after));
+                    for from in [0, n] {
+                        let rust = std::str::from_utf8(&bytes[from..bytes.len() - cut])
+                            .map_or(-1, |t| t.len() as i64);
+                        let args = [
+                            n as i64,
+                            97,
+                            word,
+                            part.len() as i64,
+                            after as i64,
+                            from as i64,
+                            cut as i64,
+                        ];
+                        assert_eq!(call(&wasm, "valid", &args), rust, "{part:x?} {args:?}");
+                    }
+                }
+            }
+        }
     }
 }

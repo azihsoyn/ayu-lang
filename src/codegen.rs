@@ -1746,6 +1746,12 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             codes.function(&bytes_scan_function());
             functions.function(add_type(&mut types, &[Types::BOOL, Types::INT], Types::INT));
             codes.function(&bytes_skip_space_function());
+            functions.function(add_type(
+                &mut types,
+                &[Types::BOOL, Types::INT, Types::INT],
+                Types::BOOL,
+            ));
+            codes.function(&bytes_utf8_function());
         }
         for ty in &rc.marks {
             functions.function(ptr);
@@ -1860,6 +1866,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             name("ayu.array_own");
             name("ayu.bytes_scan");
             name("ayu.bytes_skip_space");
+            name("ayu.bytes_utf8");
         }
         for ty in &rc.marks {
             name(&format!("ayu.mark[{}]", rc.type_name(program, *ty)));
@@ -4139,6 +4146,208 @@ fn bytes_skip_space_function() -> Function {
     s.local_get(i).i32_const(1).i32_add().local_set(i);
     s.br(0).end().end();
     s.local_get(i).i64_extend_i32_u();
+    s.end();
+    f
+}
+
+/// What two bytes in a row can have wrong in UTF-8, a bit each: the tables
+/// of Keiser and Lemire's algorithm (see `bytes_utf8_function`).
+mod utf8_wrong {
+    /// A first byte, and no byte to follow it.
+    const SHORT: u8 = 1;
+    /// ASCII, and a byte that only follows one.
+    const LONG: u8 = 1 << 1;
+    /// Three bytes for what two hold.
+    const OVERLONG_3: u8 = 1 << 2;
+    /// Beyond U+10FFFF: F4 and 90 or above, or F5 and above.
+    const LARGE: u8 = 1 << 3;
+    const SURROGATE: u8 = 1 << 4;
+    /// Two bytes for what one holds.
+    const OVERLONG_2: u8 = 1 << 5;
+    /// Beyond U+10FFFF (F5 and above, with 80 to 8F), or four bytes for what
+    /// three hold.
+    const LARGE_OR_OVERLONG_4: u8 = 1 << 6;
+    /// Two bytes that only follow: wrong, unless they are the third or the
+    /// fourth of a character, which the bytes before tell.
+    const FOLLOW: u8 = 1 << 7;
+    /// What the low half of the first byte says nothing of.
+    const ANY: u8 = SHORT | LONG | FOLLOW;
+    const BIG: u8 = ANY | LARGE | LARGE_OR_OVERLONG_4;
+
+    /// By the high half of the first byte of the two.
+    pub const FIRST_HIGH: [u8; 16] = [
+        LONG,
+        LONG,
+        LONG,
+        LONG,
+        LONG,
+        LONG,
+        LONG,
+        LONG,
+        FOLLOW,
+        FOLLOW,
+        FOLLOW,
+        FOLLOW,
+        SHORT | OVERLONG_2,
+        SHORT,
+        SHORT | OVERLONG_3 | SURROGATE,
+        SHORT | LARGE | LARGE_OR_OVERLONG_4,
+    ];
+    /// By its low half.
+    pub const FIRST_LOW: [u8; 16] = [
+        ANY | OVERLONG_3 | OVERLONG_2 | LARGE_OR_OVERLONG_4,
+        ANY | OVERLONG_2,
+        ANY,
+        ANY,
+        ANY | LARGE,
+        BIG,
+        BIG,
+        BIG,
+        BIG,
+        BIG,
+        BIG,
+        BIG,
+        BIG,
+        BIG | SURROGATE,
+        BIG,
+        BIG,
+    ];
+    /// By the high half of the second.
+    pub const SECOND_HIGH: [u8; 16] = [
+        SHORT,
+        SHORT,
+        SHORT,
+        SHORT,
+        SHORT,
+        SHORT,
+        SHORT,
+        SHORT,
+        LONG | OVERLONG_2 | FOLLOW | OVERLONG_3 | LARGE_OR_OVERLONG_4,
+        LONG | OVERLONG_2 | FOLLOW | OVERLONG_3 | LARGE,
+        LONG | OVERLONG_2 | FOLLOW | SURROGATE | LARGE,
+        LONG | OVERLONG_2 | FOLLOW | SURROGATE | LARGE,
+        SHORT,
+        SHORT,
+        SHORT,
+        SHORT,
+    ];
+}
+
+/// `ayu.bytes_utf8(bytes, from, to) -> bool`: whether bytes `from` to `to`
+/// (not included) are UTF-8 by themselves; false unless
+/// `0 <= from <= to <= len`.
+///
+/// Sixteen bytes at a time, by the algorithm of John Keiser and Daniel
+/// Lemire, "Validating UTF-8 In Less Than One Instruction Per Byte" (2020,
+/// <https://arxiv.org/abs/2010.03090>). The algorithm and its tables are
+/// theirs, as in simdjson (github.com/simdjson/simdjson, Apache 2.0 or MIT);
+/// no code of it is copied. Each byte and the one before it index
+/// three tables ([`utf8_wrong`]), and what all three agree on is wrong; a
+/// byte that must be the third or the fourth of a character is known by the
+/// bytes two and three before it.
+fn bytes_utf8_function() -> Function {
+    let ([bytes, from, to], mut l) = Locals::params();
+    // Addresses: the next byte to look at, and the end.
+    let i = l.i32();
+    let end = l.i32();
+    let last = l.i32();
+    let [v, prev, before, wrong] = [(); 4].map(|()| l.add(ValType::V128));
+    let mut f = l.function();
+    let mut s = f.instructions();
+    let table = |s: &mut InstructionSink<'_>, t: [u8; 16]| {
+        s.v128_const(i128::from_le_bytes(t));
+    };
+    // The bytes `n` before each of `v`'s.
+    let back = |s: &mut InstructionSink<'_>, n: u8| {
+        s.local_get(prev)
+            .local_get(v)
+            .i8x16_shuffle(std::array::from_fn(|k| 16 - n + k as u8));
+    };
+    s.local_get(from).i64_const(0).i64_lt_s();
+    s.local_get(from).local_get(to).i64_gt_s().i32_or();
+    s.local_get(to)
+        .local_get(bytes)
+        .i64_load32_u(mem(ARR_LEN, 2))
+        .i64_gt_s()
+        .i32_or();
+    s.if_(BlockType::Empty);
+    s.i32_const(0).return_();
+    s.end();
+    for (at, index) in [(i, from), (end, to)] {
+        s.local_get(bytes)
+            .i32_const(ARR_SLOTS as i32)
+            .i32_add()
+            .local_get(index)
+            .i32_wrap_i64()
+            .i32_add()
+            .local_set(at);
+    }
+    s.loop_(BlockType::Empty);
+    s.local_get(end)
+        .local_get(i)
+        .i32_sub()
+        .i32_const(16)
+        .i32_lt_u()
+        .local_tee(last);
+    s.if_(BlockType::Result(ValType::V128));
+    // The bytes that are left, 0 to 15 of them, then zeros, which a
+    // character cut short does not go on with. They are taken from the 16
+    // that end with them, which are in memory whatever is left: an index
+    // past the 16 gives a zero.
+    s.local_get(end)
+        .i32_const(16)
+        .i32_sub()
+        .v128_load(mem(0, 0));
+    table(&mut s, std::array::from_fn(|k| k as u8));
+    s.i32_const(16)
+        .local_get(end)
+        .local_get(i)
+        .i32_sub()
+        .i32_sub()
+        .i8x16_splat()
+        .i8x16_add()
+        .i8x16_swizzle();
+    s.else_();
+    s.local_get(i).v128_load(mem(0, 0));
+    s.end();
+    s.local_set(v);
+    // Nothing is wrong in 16 bytes of ASCII after 16 of ASCII.
+    s.local_get(v).local_get(prev).v128_or().i8x16_bitmask();
+    s.if_(BlockType::Empty);
+    {
+        back(&mut s, 1);
+        s.local_set(before);
+        table(&mut s, utf8_wrong::FIRST_HIGH);
+        s.local_get(before)
+            .i32_const(4)
+            .i8x16_shr_u()
+            .i8x16_swizzle();
+        table(&mut s, utf8_wrong::FIRST_LOW);
+        s.local_get(before);
+        table(&mut s, [15; 16]);
+        s.v128_and().i8x16_swizzle().v128_and();
+        table(&mut s, utf8_wrong::SECOND_HIGH);
+        s.local_get(v).i32_const(4).i8x16_shr_u().i8x16_swizzle();
+        s.v128_and();
+        // The top bit where the byte two before is E0 or above, or the one
+        // three before F0 or above: there, and only there, two bytes in a
+        // row that only follow are right.
+        back(&mut s, 2);
+        table(&mut s, [0xe0 - 0x80; 16]);
+        s.i8x16_sub_sat_u();
+        back(&mut s, 3);
+        table(&mut s, [0xf0 - 0x80; 16]);
+        s.i8x16_sub_sat_u().v128_or();
+        table(&mut s, [0x80; 16]);
+        s.v128_and().v128_xor();
+        s.local_get(wrong).v128_or().local_set(wrong);
+    }
+    s.end();
+    s.local_get(v).local_set(prev);
+    s.local_get(i).i32_const(16).i32_add().local_set(i);
+    s.local_get(last).i32_eqz().br_if(0);
+    s.end();
+    s.local_get(wrong).v128_any_true().i32_eqz();
     s.end();
     f
 }
@@ -6815,7 +7024,7 @@ impl Ctx<'_> {
             }
             // The bytes scanned: a variable is lent, and anything else is
             // owned and dropped after.
-            ArrayOp::Scan | ArrayOp::SkipSpace => {
+            ArrayOp::Scan | ArrayOp::SkipSpace | ArrayOp::Utf8 => {
                 let tb = self.local(tmps[0]);
                 let owned = !self.lent(&args[0]);
                 if owned {
@@ -6828,7 +7037,11 @@ impl Ctx<'_> {
                 for a in &args[1..] {
                     self.expr(s, a);
                 }
-                let helper = if matches!(op, ArrayOp::Scan) { 1 } else { 2 };
+                let helper = match op {
+                    ArrayOp::Scan => 1,
+                    ArrayOp::SkipSpace => 2,
+                    _ => 3,
+                };
                 s.call(rc.array_own_index() + helper);
                 if owned {
                     s.local_get(tb);
@@ -15444,7 +15657,7 @@ impl RcPlan {
     fn mark_index(&self, ty: Ty) -> u32 {
         let at = self.marks.iter().position(|t| *t == ty);
         self.array_alloc_index()
-            + 4 * self.arrays as u32
+            + 5 * self.arrays as u32
             + at.expect("a type a Secret holds") as u32
     }
 
@@ -15452,7 +15665,7 @@ impl RcPlan {
         2 + self.order.len() as u32
             + self.tasks as u32
             + self.closures as u32
-            + 4 * self.arrays as u32
+            + 5 * self.arrays as u32
             + self.marks.len() as u32
     }
 

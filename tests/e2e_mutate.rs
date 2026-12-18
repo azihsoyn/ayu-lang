@@ -155,3 +155,40 @@ fn in_diff_tries_the_changed_lines() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// All mutants are built into one module, and a test reaches a mutant only
+/// if it runs that code: the right side of a `||` whose left side is true
+/// is not reached. A `!` at the start of `&&`'s left side is one mutant, not
+/// two.
+#[test]
+fn a_mutant_is_reached_where_its_code_runs() {
+    let dir = project(
+        "reach",
+        &[
+            ("ayu.toml", "[package]\nname = \"logic\"\nayu = \"0.1\"\n"),
+            (
+                "logic/logic.ayu",
+                "pub fn both(a: Bool, b: Bool) -> Bool = !a && b || false\n",
+            ),
+            (
+                "logic/logic_test.ayu",
+                "test \"both\" {\n  assert(both(false, true))\n}\n",
+            ),
+        ],
+    );
+    let (ok, out) = ayu(&dir, &["--mutate"]);
+    assert!(ok, "{out}");
+    assert!(
+        out.contains("logic.ayu:1:44: in both: `&&` as `||`: no test failed (ran both)"),
+        "{out}"
+    );
+    assert!(
+        out.contains("logic.ayu:1:52: in both: `false` as `true`: no test reaches it"),
+        "{out}"
+    );
+    assert!(
+        out.contains("4 mutants: 2 caught, 1 not caught, 1 reached by no test, 0 did not compile (66% caught)"),
+        "{out}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

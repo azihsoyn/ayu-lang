@@ -39,6 +39,9 @@ pub struct TestResult {
     /// inputs; under the deterministic scheduler, those of the first seed
     /// and of the one that failed.
     pub traces: Vec<crate::trace::TestRun>,
+    /// In a module with mutation sites (`ayu test --mutate`), those its runs
+    /// reached: site `k` is bit `k % 64` of element `k / 64`.
+    pub reached: Vec<u64>,
 }
 
 /// What a `for` test was given (see [`TestResult::generated`]).
@@ -146,6 +149,9 @@ pub struct TestOptions {
     /// see [`TestResult::traces`]. A systematic run (`--systematic`,
     /// `--schedule`) records none.
     pub trace: bool,
+    /// The mutation site to make active (`ayu test --mutate`); `None` runs
+    /// the code as written.
+    pub mutant: Option<u32>,
 }
 
 /// A count of what may run at once, shared by everything one `ayu test`
@@ -246,6 +252,7 @@ impl Default for TestOptions {
             only: None,
             kept: None,
             trace: false,
+            mutant: None,
         }
     }
 }
@@ -288,7 +295,18 @@ pub const SYSTEMATIC_LIMIT: u64 = 10_000;
 /// each test runs under the deterministic scheduler once per seed, and stops
 /// at the first seed that fails.
 pub fn run_tests_with(wasm: &[u8], filter: &str, options: TestOptions) -> Vec<TestResult> {
-    let runner = Runner::for_tests(wasm);
+    run_tests_on(&Runner::for_tests(wasm), wasm, filter, options)
+}
+
+/// [`run_tests_with`] on a runner made once for `wasm` (`Runner::for_tests`),
+/// for a caller that runs the same module many times: `ayu test --mutate`
+/// runs it once per mutant.
+pub(crate) fn run_tests_on(
+    runner: &anyhow::Result<Runner>,
+    wasm: &[u8],
+    filter: &str,
+    options: TestOptions,
+) -> Vec<TestResult> {
     let scheduled = runner.as_ref().is_ok_and(|r| r.core.sched);
     let seeds = if scheduled { options.explore } else { 1 };
     let tests: Vec<(String, String, Option<u32>)> = all_tests(wasm)
@@ -331,10 +349,11 @@ pub fn run_tests_with(wasm: &[u8], filter: &str, options: TestOptions) -> Vec<Te
                 }),
                 kept: true,
                 traces: Vec::new(),
+                reached: Vec::new(),
             };
         }
         let result = run_one(
-            &runner, scheduled, seeds, name, export, *case, &options, &sites,
+            runner, scheduled, seeds, name, export, *case, &options, &sites,
         );
         // A pass that printed nothing is kept; one that printed would not
         // show what it printed.
@@ -424,6 +443,8 @@ fn run_one(
         let mut failed_seed = None;
         let mut generated = None;
         let mut traces = Vec::new();
+        // Every run's, each input of a `for` test's too.
+        let reached = std::cell::RefCell::new(Vec::<u64>::new());
         for seed in options.seed..options.seed.saturating_add(seeds) {
             let run = RunOptions {
                 seed: Some(seed),
@@ -435,6 +456,7 @@ fn run_one(
                 // Fixed by the schedule seed, so the run reproduces.
                 hash_seed: Some(super::test_hash_seed(seed)),
                 case,
+                mutant: options.mutant,
                 ..RunOptions::default()
             };
             let once = |choices: Choices, traced: bool| {
@@ -452,6 +474,19 @@ fn run_one(
                     Ok(r) => call(r, export, run),
                     Err(e) => Err(anyhow!("{e}")),
                 };
+                let host = match &result {
+                    Ok((_, host)) => Some(host),
+                    Err(e) => e.downcast_ref::<Failure>().map(|f| &f.host),
+                };
+                if let Some(host) = host {
+                    let mut all = reached.borrow_mut();
+                    for (i, bits) in host.mutants_reached.iter().enumerate() {
+                        if all.len() <= i {
+                            all.resize(i + 1, 0);
+                        }
+                        all[i] |= bits;
+                    }
+                }
                 match result {
                     Ok((_, host)) => Run {
                         trace: trace(&host, false),
@@ -502,6 +537,7 @@ fn run_one(
             generated,
             kept: false,
             traces,
+            reached: reached.into_inner(),
         }
     }
 }
@@ -704,6 +740,7 @@ fn run_systematic(
             // A schedule has no seed: `--seed`'s (1 by default).
             hash_seed: Some(super::test_hash_seed(options.seed)),
             case,
+            mutant: options.mutant,
             ..RunOptions::default()
         };
         let (failure, output) = match call(runner, export, run) {
@@ -728,6 +765,7 @@ fn run_systematic(
         generated: None,
         kept: false,
         traces: Vec::new(),
+        reached: Vec::new(),
     };
     if let Some(prefix) = &options.schedule {
         let (path, failure, output) = run_one(prefix.clone(), true);

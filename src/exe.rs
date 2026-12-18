@@ -613,6 +613,7 @@ fn run_payload(kind: Kind, payload: &[u8], debug: bool) -> anyhow::Result<()> {
         // A module with threads runs on greent (SPEC §8.4), as under `ayu
         // run`, unless AYU_RUNTIME=threads, or the run traces.
         greent: crate::runtime::greent_selected()?,
+        mutant: None,
     };
     let (called, sites) = match kind {
         Kind::Precompiled => {

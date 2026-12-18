@@ -4252,8 +4252,9 @@ Ordinary builds do not include the shim and pay nothing for it.
     function makes no `Got` either, and a caller that takes it apart with a struct
     pattern (`Some(Got { value, next }) => ...`, or `let Got { value, next } = f(x)?`,
     which is `?`'s own `match`) never has one. A caller that binds it whole makes it
-    then. So `std/json` reads a value with no object but the value
-    (`tests/struct_returned_as_fields.rs`).
+    then. An argument that has to be worked out before the call is stored before the
+    `let`, so that `f(xs, g(xs))?` takes what `f` returns the same way. So `std/json`
+    reads a value with no object but the value (`tests/struct_returned_as_fields.rs`).
   - **A matched variable that only some arms read again** moves into the `match`. In the
     usual loop over a list, `match rest { Cons(x, tail) => { ...; rest = tail }, Nil =>
     going = false }`, the `Cons` arm assigns `rest` before anything reads it, but the

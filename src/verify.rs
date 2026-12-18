@@ -2413,8 +2413,11 @@ impl<'p> Cx<'p> {
                 let v = self.expr(obj, pc)?;
                 let t = self.need(v.term, obj)?;
                 self.invariant(obj.ty, &sort, &t, pc);
+                // A tuple's fields stand after a tag, a struct's do not.
+                let tag = self.variants(obj.ty).is_some_and(|v| !v.is_struct);
+                let field = (offset - TPat::field_base(tag.then_some(0))) / SLOT;
                 Ok(Val {
-                    term: Some(format!("({sort}_0_{} {t})", offset / SLOT)),
+                    term: Some(format!("({sort}_0_{field} {t})")),
                     returns: v.returns,
                 })
             }

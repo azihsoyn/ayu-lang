@@ -5000,7 +5000,9 @@ pub fn main() with Stdio {
   attributes take a message, `oninput=${f}` a function from the input's text, `oncheck=${f}`
   one from whether a checkbox is checked, `onfile=${f}` one from each file picked (an
   `html.File`), and `onkeydown=${html.key(key, msg)}` a key and
-  its message (an element may have one for each key).
+  its message (an element may have one for each key). A key pressed while an input
+  method composes text (the Enter that accepts a Japanese conversion) sends nothing, here
+  and in `html.page_key`: it is the input method's.
 - **Personal data** (`PII[String]`, §4) is for the person at the page, so it needs no
   `expose()` where the page only shows it: as text, and as the `value` of an element
   without a `name`. `oninput=${f}` may take a function of a `PII[String]`, so what is

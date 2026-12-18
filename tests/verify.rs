@@ -234,6 +234,34 @@ pub fn any(b: Bytes, i: Int) -> Int = b.at(i)
     assert_eq!(prog.proved_bounds.len(), 1);
 }
 
+/// A check that is not proved stays, and takes no other with it: those
+/// proved go, also one proved only because the check that stays held.
+#[test]
+fn a_check_not_proved_keeps_no_other() {
+    if !has_z3() {
+        return;
+    }
+    let src = "pub fn sum(i: Int, j: Int) -> Int {
+  let b = Bytes.filled(4, 7)
+  if 0 <= i && i < b.len() { b.at(i) + b.at(j) + b.at(j) } else { 0 }
+}
+";
+    let mut prog = ayu::check(src).unwrap();
+    let goals = verify(&prog).unwrap();
+    let (erased, all, overflow) = ayu::verify::erase_proved(&mut prog, &goals);
+    // Of the three indexes the first `b.at(j)` is not proved. The fourth
+    // contract check is `filled`'s.
+    assert_eq!((erased, all, overflow), (3, 4, 2));
+    assert_eq!(prog.proved_bounds.len(), 2);
+    let wasm = ayu::generate(&prog);
+    let run = |args: &[i64]| ayu::runtime::run(&wasm, "sum", args, false);
+    assert_eq!(run(&[1, 2]).unwrap().0, Some(21));
+    for j in [-1, 4] {
+        let err = run(&[1, j]).unwrap_err().to_string();
+        assert!(err.contains("index"), "{err}");
+    }
+}
+
 /// An `at` in a function that a caller's guard makes safe is still checked:
 /// the function is verified on its own, where `i` can be anything, and what
 /// one caller knows says nothing of the others.

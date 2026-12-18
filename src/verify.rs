@@ -1644,7 +1644,9 @@ impl<'p> Cx<'p> {
             // the end.
             ArrayOp::Scan | ArrayOp::SkipSpace => {
                 let (r, from) = (self.new_const(INT), value(1));
-                self.facts.push(format!("(and (<= 0 {r}) (<= {r} {len}))"));
+                // (Of an array the run has made: its length, and so this, is
+                // known only past the checks of what made it.)
+                self.known_of(&pc, &format!("(and (<= 0 {r}) (<= {r} {len}))"));
                 self.facts.push(format!(
                     "(=> (and (<= 0 {from}) (<= {from} {len})) (<= {from} {r}))"
                 ));
@@ -1652,14 +1654,14 @@ impl<'p> Cx<'p> {
             }
             ArrayOp::RawString => {
                 let s = self.new_const(STRING);
-                self.facts.push(format!("(= {} {len})", byte_len(&s)));
+                self.known_of(&pc, &format!("(= {} {len})", byte_len(&s)));
                 s
             }
             ArrayOp::RawStringRange => {
                 let s = self.new_const(STRING);
                 let (from, to) = (value(1), value(2));
-                self.facts
-                    .push(format!("(= {} (- {to} {from}))", byte_len(&s)));
+                // It fails unless `from <= to`: so much is known past it.
+                self.known_of(&pc, &format!("(= {} (- {to} {from}))", byte_len(&s)));
                 s
             }
             ArrayOp::Pop => {
@@ -4527,38 +4529,32 @@ fn each(e: &TExpr, f: &mut dyn FnMut(&TExpr)) {
     crate::typeck::for_each_child_ref(e, &mut |c| each(c, f));
 }
 
-/// Drops the run-time checks that the goals prove (`ayu build --verify`):
-/// those of the functions whose every goal is proved, and the `requires`
-/// clauses that every call proves, of functions that only such functions
-/// call. Returns how many checks were dropped, and how many there were.
+/// Drops the run-time checks that the goals prove (`ayu build --verify`),
+/// each by itself, and the `requires` clauses that every call proves.
+/// Returns how many checks were dropped, and how many there were.
 ///
-/// A proof leans on what came before it (the function's `requires`, the
-/// contracts of its callees, no overflow), so a function with any goal not
-/// proved keeps all of its checks.
+/// A proof leans on the checks before it alone ([`Pending::assumed`]: the
+/// function's `requires`, the contracts of the callees that returned, no
+/// overflow). One of them that is not proved stays, and a run it fails
+/// never comes to the check that was left out; so a goal not proved keeps
+/// its own check and no other.
 ///
-/// The overflow checks of `+`, `-` and `*` (and unary `-`) that are proved,
-/// in such functions, go too: the operator becomes its `wrapping_` form,
-/// which computes the same where nothing overflows. The third number is how
-/// many.
+/// The overflow checks of `+`, `-` and `*` (and unary `-`) that are proved
+/// go too: the operator becomes its `wrapping_` form, which computes the
+/// same where nothing overflows. The third number is how many.
 pub fn erase_proved(prog: &mut TProgram, goals: &[Goal]) -> (usize, usize, usize) {
     let proved = proved_sites(prog, goals);
     erase_sites(prog, &|site: &u32| proved.contains(site))
 }
 
-/// The sites [`erase_proved`] leaves out: those whose goals are all proved,
-/// in functions whose goals are all proved, a `requires` only where every
-/// caller is checked.
+/// The sites [`erase_proved`] leaves out: those whose goals are all proved
+/// (an `invariant`'s on entry and by each pass, a `requires`'s at each
+/// call), a `requires` only where every caller is checked.
 pub fn proved_sites(prog: &TProgram, goals: &[Goal]) -> std::collections::HashSet<u32> {
-    let failing: std::collections::HashSet<&str> = goals
-        .iter()
-        .filter(|g| g.outcome != Outcome::Proved)
-        .map(|g| g.func.as_str())
-        .collect();
     let mut proved: HashMap<u32, bool> = HashMap::new();
     for g in goals {
         if let Some(site) = g.site {
-            let ok = g.outcome == Outcome::Proved && !failing.contains(g.func.as_str());
-            *proved.entry(site).or_insert(true) &= ok;
+            *proved.entry(site).or_insert(true) &= g.outcome == Outcome::Proved;
         }
     }
     let mut unchecked_callers = std::collections::HashSet::new();

@@ -3075,21 +3075,19 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
     since each one proved is a check left out of every program, and one not proved only
     stays in.
   - `ayu build --verify` and `ayu run --verify` verify the program and leave out the
-    run-time checks that are proved, and say how many of how many:
-    - every `ensures`, `assert` / `assert_eq`, `invariant` and `decreases` of a function
-      whose goals are all proved (a proof leans on the function's `requires`, its
-      callees' contracts and the absence of overflow, so one goal not proved keeps all
-      of the function's checks)
-    - a `requires` that every call proves, in such functions, unless the function is
-      exported (the host may pass anything) or called from code the verifier does not
-      check (closures)
-    - the index checks of `at` and `set` that are proved, in such functions: the slot
+    run-time checks that are proved, each by itself, and say how many of how many. A
+    proof leans only on the checks before it. One of those that is not proved stays, and
+    a run that fails it stops there, so a check left out later on is never needed.
+    - an `ensures`, `assert` / `assert_eq`, `invariant` or `decreases` that is proved (an
+      `invariant` both on entry and by each pass)
+    - a `requires` that every call proves, unless the function is exported (the host may
+      pass anything) or called from code the verifier does not check (closures)
+    - the index checks of `at` and `set` that are proved: the slot
       is read or written without the comparison. They are counted with the contract
       checks, since an index is a `requires` of the method. The same holds for the
       range checks of the standard packages' `raw_append`, `raw_append_str` and
       `raw_word`
-    - the overflow checks of `+`, `-`, `*` and unary `-` that are proved, in such
-      functions: the operator becomes its `wrapping_` form, the same where nothing
+    - the overflow checks of `+`, `-`, `*` and unary `-` that are proved: the operator becomes its `wrapping_` form, the same where nothing
       overflows. They are counted apart: `verify: 2 of 4 contract check(s) and 1 overflow
       check(s) proved and left out`
 
@@ -9706,7 +9704,8 @@ proved = [
     `set` is a `requires` of the function it is in, named by the method:
     `check = "'at' 0 <= index < len()"`. Proved, it is read or written without a
     comparison. No line or column: the
-    file does not depend on the program it was worked out in.
+    file does not depend on the program it was worked out in. A generic function's checks
+    are not listed: a program may use it with a type that was not verified.
 - **What it does.** A build leaves out the checks listed for a package whose hash is that
   of its sources, as `ayu build --verify` would (a `requires` only where every caller is
   verified, §7.1). A file whose hash differs, one that cannot be read, or none, leaves

@@ -299,9 +299,10 @@ pub fn main() -> Int = "abc".to_bytes().raw_scan(0, 98, 98, 0, 256)
         ("raw_word(0)", "raw_word"),
         ("raw_skip_space(0)", "raw_skip_space"),
         ("raw_append_str(\"x\", 0, 1)", "raw_append_str"),
+        ("raw_append_word(0, 1)", "raw_append_word"),
     ] {
         let src = format!("pub fn main() -> Int = \"abc\".to_bytes().{call}.len()\n");
-        let src = if name == "raw_append_str" {
+        let src = if name.starts_with("raw_append") {
             src
         } else {
             src.replace(".len()", "")
@@ -610,6 +611,98 @@ fn a_word_is_eight_bytes_read_at_once_and_never_past_the_end() {
         assert!(
             ayu::runtime::run(&wasm, "at", &[n, i], false).is_err(),
             "{n} bytes from {i} should trap"
+        );
+    }
+}
+
+const APPEND_WORD: &str = r#"
+fn append(b: Bytes, word: Int, count: Int) -> Bytes = b.raw_append_word(word, count)
+
+fn slow(b: Bytes, word: Int, count: Int) -> Bytes {
+  var out = b
+  for k in 0..count {
+    out = out.push(word.shift_right_unsigned(8 * k).bit_and(255))
+  }
+  out
+}
+
+fn same(a: Bytes, b: Bytes) -> Bool {
+  if a.len() != b.len() {
+    return false
+  }
+  for i in 0..a.len() {
+    if a.at(i) != b.at(i) {
+      return false
+    }
+  }
+  true
+}
+
+// For bytes of each length up to 40 and each count: how many differ from the
+// bytes pushed one at a time, whether more is added after them, and whether
+// the bytes added to are still held by another, which must not change.
+pub fn compare() -> Int {
+  let word = -81985529216486896
+  var differ = 0
+  for n in 0..41 {
+    for count in 0..9 {
+      var held = Bytes.new()
+      for k in 0..n {
+        held = held.push(k)
+      }
+      let before = slow(held, 0, 0).push(1)
+      let one = append(held, word, count)
+      let two = append(append(held, word, count), word.bit_not(), 8 - count)
+      let expected = slow(held, word, count)
+      if !same(one, expected) || !same(two, slow(expected, word.bit_not(), 8 - count)) || !same(held.push(1), before) {
+        differ = differ + 1
+      }
+    }
+  }
+  differ
+}
+
+// `n` bytes by words alone, in one buffer that grows.
+pub fn grown(words: Int, count: Int) -> Int {
+  var b = Bytes.new()
+  for k in 0..words {
+    b = append(b, k, count)
+  }
+  var wrong = b.len() - words * count
+  for k in 0..words {
+    if b.at(k * count) != k % 256 {
+      wrong = wrong + 1
+    }
+  }
+  wrong
+}
+
+pub fn add(count: Int) -> Int = append("abc".to_bytes(), 0, count).len()
+"#;
+
+/// `raw_append_word` adds the bytes that pushing them one at a time adds, in
+/// place or to a copy where another holds the bytes; and it traps where the
+/// count is not one of 0 to 8, never making bytes of the memory after the
+/// word (a length a caller chose, the way of Heartbleed).
+#[test]
+fn a_word_is_added_at_once_and_never_more_than_its_eight_bytes() {
+    let typed = ayu::check_with_prelude_fns(APPEND_WORD, ayu::Mode::Build, &["append"])
+        .unwrap_or_else(|e| panic!("compile error: {e}"));
+    let wasm = ayu::generate_with(&typed, ayu::codegen::Options::default());
+    assert_eq!(call(&wasm, "compare", &[]), 0);
+    for count in 1..=8 {
+        assert_eq!(
+            call(&wasm, "grown", &[20_000, count]),
+            0,
+            "{count} at a time"
+        );
+    }
+    assert_eq!(call(&wasm, "add", &[0]), 3);
+    assert_eq!(call(&wasm, "add", &[8]), 11);
+    for count in [9, -1, i64::MIN, i64::MAX, 1 << 32, (1 << 32) + 1] {
+        assert!(
+            ayu::runtime::run(&wasm, "add", &[count], false).is_err(),
+            "{count} bytes of a word should trap"
         );
     }
 }

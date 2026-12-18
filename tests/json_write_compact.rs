@@ -6,7 +6,8 @@
 //! pasting strings is known for), an empty struct value, nesting, arrays of
 //! them, a key renamed or needing an escape, and a field left out when null,
 //! the last two written the general way. The text also reads back as the
-//! same value.
+//! same value. A whole number, whose digits are written 8 at a time, is
+//! written as its text.
 
 mod common;
 use common::*;
@@ -82,6 +83,50 @@ test "what it writes" {
 fn a_struct_written_without_spaces_is_its_value_written() {
     let results = tests(PROGRAM);
     assert_eq!(results.len(), 2);
+    for r in &results {
+        assert!(r.failure.is_none(), "{}: {:?}", r.name, r.failure);
+    }
+}
+
+const INTS: &str = r#"
+import "std/json"
+
+fn wrong(n: Int) -> Int = if json.write(n) == "${n}" && json.write([n, n]) == "[${n},${n}]" { 0 } else { 1 }
+
+test "around every power of ten, of both signs" {
+  var bad = 0
+  var p = 1
+  for _ in 0..19 {
+    for d in -12..13 {
+      for k in 1..10 {
+        let n = p.wrapping_mul(k).wrapping_add(d)
+        bad = bad + wrong(n) + wrong(n.wrapping_neg())
+      }
+    }
+    p = p.wrapping_mul(10)
+  }
+  assert_eq(bad, 0)
+}
+
+test "every number of up to four digits, and zeros inside" {
+  var bad = 0
+  for n in -10000..10001 {
+    bad = bad + wrong(n) + wrong(n.wrapping_mul(10000)) + wrong(n.wrapping_mul(100000000)) + wrong(n.wrapping_mul(100000000).wrapping_add(7))
+  }
+  assert_eq(bad, 0)
+}
+
+test "the least and the greatest" {
+  assert_eq(json.write(-9223372036854775807 - 1), "-9223372036854775808")
+  assert_eq(json.write(9223372036854775807), "9223372036854775807")
+  assert_eq(json.write([0, -0, 1, -1]), "[0,0,1,-1]")
+}
+"#;
+
+#[test]
+fn a_whole_number_is_written_as_its_text() {
+    let results = tests(INTS);
+    assert_eq!(results.len(), 3);
     for r in &results {
         assert!(r.failure.is_none(), "{}: {:?}", r.name, r.failure);
     }

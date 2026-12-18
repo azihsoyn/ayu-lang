@@ -358,7 +358,8 @@ pub fn borrow(prog: &mut TProgram) {
                         | ArrayOp::Push(_)
                         | ArrayOp::Pop
                         | ArrayOp::Append(_)
-                        | ArrayOp::AppendStr(_),
+                        | ArrayOp::AppendStr(_)
+                        | ArrayOp::AppendWord(_),
                         xs,
                         _,
                     ) => {
@@ -867,7 +868,8 @@ fn demote(e: &TExpr, mine: &mut [bool], cx: &Demote) {
             | ArrayOp::Push(_)
             | ArrayOp::Pop
             | ArrayOp::Append(_)
-            | ArrayOp::AppendStr(_)),
+            | ArrayOp::AppendStr(_)
+            | ArrayOp::AppendWord(_)),
             xs,
             _,
         ) => {

@@ -353,3 +353,140 @@ pub fn in_result(n: Int) -> Int {{
         assert!(!left(&memory), "{func} left the number in memory");
     }
 }
+
+/// Runs `func` with a host that gives `answer` for a variable, for all of
+/// them, for a file and for a line of input, and returns the memory after.
+fn given(wasm: &[u8], func: &str, answer: &str) -> (i64, Vec<u8>) {
+    use wasmtime::{Extern, ExternType, Val};
+    let engine = wasmtime::Engine::default();
+    let module = wasmtime::Module::new(&engine, wasm).unwrap();
+    let mut linker = wasmtime::Linker::<()>::new(&engine);
+    for import in module.imports() {
+        let ExternType::Func(ty) = import.ty() else {
+            continue;
+        };
+        let answer = answer.to_string();
+        let take = import.name() == "take";
+        let asks = ["lookup", "list", "read"].contains(&import.name());
+        if !take && !asks {
+            continue;
+        }
+        linker
+            .func_new(
+                import.module(),
+                import.name(),
+                ty,
+                move |mut caller, args, results| {
+                    if take {
+                        let Some(Extern::Memory(memory)) = caller.get_export("memory") else {
+                            panic!("the module exports its memory");
+                        };
+                        let at = args[0].unwrap_i32() as usize;
+                        memory.write(&mut caller, at, answer.as_bytes()).unwrap();
+                    } else {
+                        results[0] = Val::I64(answer.len() as i64);
+                    }
+                    Ok(())
+                },
+            )
+            .unwrap();
+    }
+    linker.define_unknown_imports_as_traps(&module).unwrap();
+    let mut store = wasmtime::Store::new(&engine, ());
+    let instance = linker.instantiate(&mut store, &module).unwrap();
+    let f = instance
+        .get_typed_func::<(), i64>(&mut store, func)
+        .unwrap();
+    let result = f.call(&mut store, ()).unwrap();
+    let memory = instance.get_memory(&mut store, "memory").unwrap();
+    (result, memory.data(&store).to_vec())
+}
+
+/// The ways in that give a `Secret` leave no copy of it: neither the file it
+/// was the text of, nor the text all of the variables come in.
+#[test]
+fn the_ways_in_leave_no_copy() {
+    let key = "dummy-value-for-this-test";
+    let len = key.len() as i64;
+    // Past what the link of a free list is written over.
+    let left = |memory: &[u8]| holds(memory, &key[8..]);
+
+    let plain = wasm(
+        "pub fn variable() -> Int with Env = env_var(\"K\").unwrap_or(\"\").len()\n\
+         pub fn file() -> Int with Fs = read_file(\"k\").unwrap_or(\"\").len()\n",
+    );
+    for func in ["variable", "file"] {
+        let (got, memory) = given(&plain, func, key);
+        assert_eq!(got, len, "{func}");
+        assert!(
+            left(&memory),
+            "{func}: the key is looked for where it is not"
+        );
+    }
+
+    let ways = wasm(
+        r#"
+import "std/config"
+import "std/json"
+struct Settings derives FromJson { db_password: Secret[String], home: String }
+
+pub fn variable() -> Int with Env = Secret.new(env_var("K").unwrap_or("")).expose().len()
+pub fn secret_file() -> Int with Fs = match read_secret_file("k") {
+  Ok(key) => key.expose().len()
+  Err(_) => -1
+}
+pub fn settings() -> Int with Env {
+  let read: Result[Settings, json.Error] = config.read()
+  match read {
+    Ok(s) => s.db_password.expose().len() + s.home.len()
+    Err(_) => -1
+  }
+}
+"#,
+    );
+    for (func, answer, want) in [
+        ("variable", key.to_string(), len),
+        ("secret_file", key.to_string(), len),
+        ("secret_file", format!("{key}\n"), len),
+        ("secret_file", format!("{key}\r\n"), len),
+        ("secret_file", format!("{key} \n\n"), len + 2),
+        ("secret_file", String::new(), -1),
+        ("secret_file", " \t\r\n".to_string(), -1),
+        ("settings", format!("DB_PASSWORD\0{key}\0HOME\0/h"), len + 2),
+    ] {
+        let (got, memory) = given(&ways, func, &answer);
+        assert_eq!(got, want, "{func} of {answer:?}");
+        assert!(
+            !left(&memory),
+            "{func} of {answer:?} left the key in memory"
+        );
+    }
+}
+
+/// What the standard library makes for everyone holds no `Secret` until it is
+/// given one: a program with an HTTP client, or a server, and no secret of its
+/// own has none of this.
+#[test]
+fn a_client_without_a_key_makes_no_secret() {
+    let client = |with: &str| {
+        wasm(&format!(
+            r#"
+import "std/http"
+pub fn main() with Net, Stdio {{
+  match http.client(){with}.get("http://127.0.0.1:1/") {{
+    Ok(r) => print("${{r.status}}")
+    Err(_) => print("no")
+  }}
+}}
+"#
+        ))
+    };
+    assert!(!holds(&client(""), "ayu.mark"));
+    assert!(holds(&client(".bearer(Secret.new(\"t\"))"), "ayu.mark"));
+    let server = wasm(
+        "import \"std/http\"\n\
+         fn app(req: http.Request) -> http.Response = http.text(200, \"hello\")\n\
+         pub fn main() -> Result[(), String] with Net, Spawn = http.serve(0, app)\n",
+    );
+    assert!(!holds(&server, "ayu.mark"));
+}

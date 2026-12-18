@@ -7,13 +7,15 @@
 //   items added and its tests checked for duplicate names (`prelude.ayu`);
 // - `declare`: the declarations of the program and the packages it imports
 //   (`package.ayu`), with its derived structs resolved (`derived.ayu`):
-//   types, constructors, signatures, traits and impls (`declare.ayu`).
+//   types, constructors, signatures, traits and impls (`declare.ayu`);
+// - `bodies`: the bodies of the main package's functions, as far as they
+//   are checked yet (`body.ayu`).
 //
-// `ayu run selfhost/typeck -- prepare|declare file.ayu...`, from the
+// `ayu run selfhost/typeck -- prepare|declare|bodies file.ayu...`, from the
 // repository root (it reads `src/prelude/*.ayu`), prints for each file what
 // that stage makes of it, or the error that stops it: the program one item
-// a line as `selfhost/parser` prints it, or the declarations as
-// `dump_globals` does. `tests/selfhost.rs` compares that with the Rust
+// a line as `selfhost/parser` prints it, the declarations as `dump_globals`
+// does, or the bodies as `dump_bodies` does. `tests/selfhost.rs` compares that with the Rust
 // compiler's.
 
 import "parser"
@@ -28,12 +30,17 @@ pub fn main() with Stdio, Fs, Env {
   }
   let (stage, paths) = match args() {
     [s, ..rest] => (s, rest),
-    [] => return print("usage: ayu run selfhost/typeck -- prepare|declare file.ayu..."),
+    [] => return print("usage: ayu run selfhost/typeck -- prepare|declare|bodies file.ayu..."),
   }
   for path in paths {
     print("== ${path}")
     if stage == "declare" {
       print(declarations_at(path, prelude))
+    } else if stage == "bodies" {
+      let t = bodies_at(path, prelude)
+      if t != "" {
+        print(t)
+      }
     } else {
       match read_file(path) {
         Ok(src) => {
@@ -68,6 +75,13 @@ fn declarations_at(path: String, prelude: parser.Program) -> String with Fs =
     Err(e) => "error ${e.span.line}:${e.span.col}: ${e.message}",
   }
 
+// The bodies of the program at `path`.
+fn bodies_at(path: String, prelude: parser.Program) -> String with Fs =
+  match load(path) {
+    Ok(p) => bodies_of(p, prelude),
+    Err(e) => "error ${e.span.line}:${e.span.col}: ${e.message}",
+  }
+
 // The declarations of a program given as text, which imports nothing.
 fn declarations(src: String, prelude: parser.Program) -> String =
   match parser.parse(src) {
@@ -78,15 +92,34 @@ fn declarations(src: String, prelude: parser.Program) -> String =
     Err(e) => "error ${e.line}:${e.col}: ${e.message}",
   }
 
-fn declared(p: parser.Program, prelude: parser.Program) -> String {
+fn declared(p: parser.Program, prelude: parser.Program) -> String = match declare_all(p, prelude) {
+  Ok(g) => dump_globals(g),
+  Err(e) => e,
+}
+
+// The bodies of `p`, whose functions come before the prelude's.
+fn bodies_of(p: parser.Program, prelude: parser.Program) -> String = match declare_all(p, prelude) {
+  Ok(g) => dump_bodies(g, p.items.fold(0, fn(n: Int, it: parser.Item) -> Int {
+    match it {
+      parser.FnItem(_) => n + 1,
+      parser.TraitItem(t) => n + t.methods.len(),
+      _ => n,
+    }
+  })),
+  Err(e) => e,
+}
+
+// The declarations of `p` with the prelude, or the error that stops them as
+// it is printed.
+fn declare_all(p: parser.Program, prelude: parser.Program) -> Result[Globals, String] {
   let all = add_prelude(p, prelude)
   match duplicate_test(all) {
-    Some(e) => return "error ${e.line}:${e.col}: ${e.message}",
+    Some(e) => return Err("error ${e.line}:${e.col}: ${e.message}"),
     None => {},
   }
   match declare(all) {
-    Ok(g) => dump_globals(g),
-    Err(e) => "error ${e.span.line}:${e.span.col}: ${e.message}",
+    Ok(g) => Ok(g),
+    Err(e) => Err("error ${e.span.line}:${e.span.col}: ${e.message}"),
   }
 }
 
@@ -190,4 +223,20 @@ test "declarations of derived structs" with Fs {
     declarations("struct A = B pick(x)\nstruct B = A pick(x)", the_prelude())
     "error 1:1: 'A' is derived from itself: A = B = A"
   )
+}
+
+// The bodies of a program given as text.
+fn bodies(src: String, prelude: parser.Program) -> String = match parser.parse(src) {
+  Ok(p) => bodies_of(p, prelude),
+  Err(e) => "error ${e.line}:${e.col}: ${e.message}",
+}
+
+test "bodies" with Fs {
+  let prelude = the_prelude()
+  assert_eq(
+    bodies("fn f(a: Int) -> Int {\n  var b = a\n  b = b + 1\n  b\n}", prelude)
+    "fn 0@1:1 [Int, Int] (block@1:21:Int (set@2:3:() 1 (local@2:11:Int 0)) (set@3:3:() 1 (binary@3:9:Int + (local@3:7:Int 1) (int@3:11:Int 1))) => (local@4:3:Int 1))"
+  )
+  assert_eq(bodies("fn f() -> Int = \"a\"", prelude), "fn 0@1:1 error 1:17: type mismatch: expected Int, found String")
+  assert_eq(bodies("fn f() -> Float = 1.5", prelude), "fn 0@1:1 todo a float literal")
 }

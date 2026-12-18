@@ -6,6 +6,7 @@ mod deep;
 use ayu::ast::*;
 use ayu::error::Span;
 use ayu::lexer::{Tok, lex};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -1613,4 +1614,155 @@ fn declarations_agree_with_packages() {
     let diffs = differences_at("typeck", &["declare"], rust_declared, &files);
     std::fs::remove_dir_all(&root).unwrap();
     assert!(diffs.is_empty(), "{}", diffs.join("\n"));
+}
+
+// ------------------------------------------------------------------ bodies
+
+/// The bodies of the main package's functions as the Rust type checker
+/// checks them (`typeck::bodies`), or the error that comes before them.
+fn rust_bodies(path: &Path) -> String {
+    let mut program = match ayu::package::load(path, &mut Vec::new()) {
+        Ok(program) => program,
+        Err(e) => return format!("error {}:{}: {}\n", e.span.line, e.span.col, e.message),
+    };
+    match ayu::prepare(&mut program).and_then(|()| ayu::typeck::bodies(&program)) {
+        Ok(text) => text,
+        Err(e) => format!("error {}:{}: {}\n", e.span.line, e.span.col, e.message),
+    }
+}
+
+/// Compares the bodies of every function that `selfhost/typeck` checks, and
+/// gives the differences, how many functions agree, and what the others
+/// (`todo`) wait for.
+fn compare_bodies(files: &[PathBuf]) -> (Vec<String>, usize, BTreeMap<String, usize>) {
+    let ours = run_selfhost("typeck", &["bodies"], files);
+    assert_eq!(ours.len(), files.len());
+    let (mut diffs, mut same, mut waiting) = (Vec::new(), 0, BTreeMap::new());
+    for (path, got) in files.iter().zip(&ours) {
+        let want = rust_bodies(path);
+        if want.lines().count() != got.lines().count() {
+            diffs.push(format!("{}: not as many functions", path.display()));
+            continue;
+        }
+        for (w, g) in want.lines().zip(got.lines()) {
+            let head = g.split(' ').take(2).collect::<Vec<_>>().join(" ");
+            if let Some(what) = g.strip_prefix(&format!("{head} todo ")) {
+                if !w.starts_with(&format!("{head} ")) {
+                    diffs.push(format!("{}:\n  rust: {w}\n  ayu:  {g}", path.display()));
+                }
+                *waiting.entry(what.to_string()).or_insert(0) += 1;
+            } else if w == g {
+                same += 1;
+            } else {
+                diffs.push(format!("{}:\n  rust: {w}\n  ayu:  {g}", path.display()));
+            }
+        }
+    }
+    (diffs, same, waiting)
+}
+
+/// Every function in the repository whose body the Ayu checker does all of
+/// has the Rust compiler's typed tree. The number only grows.
+#[test]
+fn bodies_agree_on_the_repository() {
+    // A debug build's checker takes more stack than a test's thread has.
+    let (diffs, same, waiting) = std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(|| compare_bodies(&repository_files()))
+        .unwrap()
+        .join()
+        .unwrap();
+    println!("{same} functions agree; waiting: {waiting:#?}");
+    assert!(diffs.is_empty(), "{}", diffs.join("\n"));
+    assert!(
+        same >= 291,
+        "only {same} functions are checked: {waiting:#?}"
+    );
+}
+
+#[test]
+fn bodies_agree_on_edge_cases() {
+    let cases = [
+        // locals, shadowing and scopes
+        "fn f(a: Int) -> Int {\n  let a = a + 1\n  { let a = a * 2\n a }\n  let b: Int = { let a = 3\n a }\n  a + b\n}",
+        "fn f(a: Int, a: Int) = ()",
+        "fn f() -> Int = x",
+        "fn f() { x = 1 }",
+        "fn f() { let x = 1\n x = 2 }",
+        "fn f(x: Int) { x = 2 }",
+        "fn f() { var x = 1\n x = true }",
+        "fn f() { let x: Bool = 1 }",
+        "fn f() { let x: Nope = 1 }",
+        "fn f() { let x = () }",
+        "fn f() -> Int { let x = return 1\n 2 }",
+        // operators
+        "fn f(a: Int, b: Int) -> Bool = -a < b && !(a >= b) || a % 2 == b / 3",
+        "fn f(a: Float, b: Float) -> Float = -a * b - a / b",
+        "fn f(a: Float32, b: Float32) -> Bool = a + b <= a",
+        "fn f(a: Float) -> Float = a % a",
+        "fn f(a: Float, b: Int) -> Float = a + b",
+        "fn f(a: Int, b: Float) -> Float = a + b",
+        "fn f(a: Char, b: Char) -> Bool = a < b || a == b",
+        "fn f(a: Char) -> Char = a + 1",
+        "fn f(a: Char) -> Char = 1 - a",
+        "fn f(a: String) -> String = a + \"b\\n\\\\c\\r\"",
+        "fn f(a: String) -> String = a + 1",
+        "fn f(a: String) -> String = 1 + a",
+        "fn f(a: String) -> Int = a * 2",
+        "fn f(a: Bool) -> Int = -a",
+        "fn f(a: Int) -> Bool = !a",
+        "fn f(a: Int) -> Bool = a && true",
+        "fn f(a: Int) -> Bool = true || a",
+        "fn f(a: Int) -> Bool = a == true",
+        "fn f(a: Int) -> Bool = a < 'c'",
+        "fn f() -> Bool = 'a' != '\\n'",
+        "fn f() -> Int = -9223372036854775807 - 1",
+        // control flow
+        "fn f(a: Int) -> Int = if a > 0 { 1 } else if a < 0 { -1 } else { 0 }",
+        "fn f(a: Int) -> Int = if a > 0 { return 1 } else { 2 }",
+        "fn f(a: Int) -> Int = if a > 0 { 1 } else { return 2 }",
+        "fn f(a: Int) -> Int { if a > 0 { return 1 }\n 2 }",
+        "fn f(a: Int) -> Int = if a > 0 { 1 } else { true }",
+        "fn f(a: Int) { if a > 0 { 1 } }",
+        "fn f(a: Int) { if a { } }",
+        "fn f(a: Int) -> Int {\n  var n = 0\n  while n < a {\n    n = n + 1\n    if n == 3 { continue }\n    if n == 5 { break }\n  }\n  n\n}",
+        "fn f() { while 1 { } }",
+        "fn f() { break }",
+        "fn f() { continue }",
+        "fn f() { while true { }\n break }",
+        "fn f() -> Int { while true { return 1 }\n 2 }",
+        "fn f() -> Int { return }",
+        "fn f() { return }",
+        "fn f() { return 1 }",
+        "fn f() -> Int { return 1 }",
+        "fn f() -> Int { }",
+        "fn f() -> Int { return 1\n true }",
+        // calls, constants and capabilities
+        "fn f(a: Int) -> Int = g(a, true)\nfn g(a: Int, b: Bool) -> Int = if b { f(a) } else { a }",
+        "fn f() -> Int = g(1)\nfn g(a: Int, b: Bool) -> Int = a",
+        "fn f() -> Int = g(true)\nfn g(a: Int) -> Int = a",
+        "fn f() -> Int = g(return 1)\nfn g(a: Int) -> Int = a",
+        "const limit: Int = 3\nfn f() -> Int = limit + 1",
+        "const limit: Int = true",
+        "const limit: Int = 3\nfn f() -> Int = limit()",
+        "fn f() = g()\nfn g() with Stdio = ()",
+        "fn f() with Clock = g()\nfn g() with Stdio, Net = ()",
+        "fn f() with Stdio, Clock = g()\nfn g() with Stdio = ()",
+        "fn f() -> fn() -> Int with Stdio { g()\n return f() }\nfn g() with Stdio = ()",
+        "capability Audit\nfn f() = g()\nfn g() with Audit = ()",
+        "fn f() { g() }\nfn g() -> Result[Int, String] = g()",
+        "fn f() { g() }\nfn g() -> Option[Int] = g()",
+        "struct P { x: Int }\nfn f(p: P) -> P = p\nfn g(p: P) -> Int = p\nfn h(p: P) -> P = if true { p } else { f(p) }",
+        "struct P { x: Int }\nfn g(p: P) -> Int = if true { p } else { 1 }",
+        // methods and tests
+        "struct P { x: Int }\nimpl P { fn me(self) -> P = self\n fn one() -> Int = 1 }",
+        "test \"a\" { let x = 1 }",
+        "test \"a\" { 1 }",
+        // not done yet
+        "fn f() -> Float = 1.5",
+        "fn f(xs: List[Int]) -> Int = xs.len()",
+    ];
+    let (diffs, same, waiting) = with_case_files("bodies", &cases, compare_bodies);
+    assert!(diffs.is_empty(), "{}", diffs.join("\n"));
+    assert_eq!(waiting.values().sum::<usize>(), 2, "{same}: {waiting:#?}");
 }

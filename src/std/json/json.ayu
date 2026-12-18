@@ -2484,13 +2484,18 @@ impl FromJson for Float {
     other => expected("a number", other)
   }
   fn shape(of: Option[Float]) -> Shape = Number
-  fn read_json(b: Bytes, at: Int, depth: Int) -> Option[Got[Float]] = match number(b, at) {
-    Ok(Parsed { value: v, next: end }) => match v {
-      Float(x) => Some(Got { value: x, next: end })
-      Int(n) => Some(Got { value: n.to_float(), next: end })
-      _ => None
+  fn read_json(b: Bytes, at: Int, depth: Int) -> Option[Got[Float]] {
+    if at < 0 || at >= b.len() {
+      return None
     }
-    Err(_) => None
+    match number(b, at) {
+      Ok(Parsed { value: v, next: end }) => match v {
+        Float(x) => Some(Got { value: x, next: end })
+        Int(n) => Some(Got { value: n.to_float(), next: end })
+        _ => None
+      }
+      Err(_) => None
+    }
   }
 }
 

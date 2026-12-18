@@ -145,3 +145,141 @@ fn a_page_keeps_few_of_the_functions_it_does_not_compile() {
     }
     assert!(stubs < 100, "{stubs} functions of `unreachable` alone");
 }
+
+/// A module of the functions `bodies`, each `(type, instructions)` with the
+/// types `() -> i32` (0) and `() -> i64` (1); the last is exported as
+/// `main`, and each of `tabled` is in the table.
+fn functions(bodies: &[(u32, &[wasm_encoder::Instruction<'_>])], tabled: &[u32]) -> Vec<u8> {
+    let mut m = Module::new();
+    let mut types = TypeSection::new();
+    types.ty().function([], [wasm_encoder::ValType::I32]);
+    types.ty().function([], [wasm_encoder::ValType::I64]);
+    m.section(&types);
+    let mut funcs = FunctionSection::new();
+    for (ty, _) in bodies {
+        funcs.function(*ty);
+    }
+    m.section(&funcs);
+    let mut tables = TableSection::new();
+    tables.table(TableType {
+        element_type: RefType::FUNCREF,
+        table64: false,
+        minimum: tabled.len() as u64,
+        maximum: None,
+        shared: false,
+    });
+    m.section(&tables);
+    let mut exports = ExportSection::new();
+    exports.export("main", ExportKind::Func, bodies.len() as u32 - 1);
+    m.section(&exports);
+    let mut elems = ElementSection::new();
+    elems.active(
+        Some(0),
+        &ConstExpr::i32_const(0),
+        Elements::Functions(tabled.into()),
+    );
+    m.section(&elems);
+    let mut code = CodeSection::new();
+    for (_, body) in bodies {
+        let mut f = Function::new([]);
+        for i in *body {
+            f.instruction(i);
+        }
+        f.instructions().end();
+        code.function(&f);
+    }
+    m.section(&code);
+    m.finish()
+}
+
+/// After merging: how many functions are left, what the last one (`main`)
+/// calls, and the functions in the table. The module is valid.
+fn merged(wasm: &[u8]) -> (usize, Vec<u32>, Vec<u32>) {
+    let out = ayu::prune::same_functions_merged(wasm);
+    wasmparser::Validator::new()
+        .validate_all(&out)
+        .expect("a valid module");
+    let (mut left, mut calls, mut table) = (0, Vec::new(), Vec::new());
+    for p in Parser::new(0).parse_all(&out) {
+        match p.unwrap() {
+            Payload::CodeSectionEntry(body) => {
+                left += 1;
+                calls = body
+                    .get_operators_reader()
+                    .unwrap()
+                    .into_iter()
+                    .filter_map(|op| match op.unwrap() {
+                        Operator::Call { function_index } => Some(function_index),
+                        _ => None,
+                    })
+                    .collect();
+            }
+            Payload::ElementSection(r) => {
+                for e in r {
+                    if let wasmparser::ElementItems::Functions(fs) = e.unwrap().items {
+                        table.extend(fs.into_iter().map(Result::unwrap));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    (left, calls, table)
+}
+
+#[test]
+fn functions_that_are_the_same_become_one_and_so_do_their_callers() {
+    use wasm_encoder::Instruction as I;
+    let wasm = functions(
+        &[
+            (0, &[I::I32Const(1)]),
+            (0, &[I::I32Const(1)]),
+            // The same once the two above are one.
+            (0, &[I::Call(0), I::I32Eqz]),
+            (0, &[I::Call(1), I::I32Eqz]),
+            (0, &[I::Call(2), I::Call(3), I::I32Add]),
+        ],
+        // Each place in the table stays, whichever function is there.
+        &[0, 1, 3],
+    );
+    assert_eq!(merged(&wasm), (3, vec![1, 1], vec![0, 0, 1]));
+}
+
+#[test]
+fn functions_that_call_themselves_the_same_way_become_one() {
+    use wasm_encoder::Instruction as I;
+    let wasm = functions(
+        &[
+            (0, &[I::Call(0), I::I32Eqz]),
+            (0, &[I::Call(1), I::I32Eqz]),
+            // It calls the first, not itself, but does what that does not.
+            (0, &[I::Call(0)]),
+            (
+                0,
+                &[I::Call(0), I::Call(1), I::I32Add, I::Call(2), I::I32Add],
+            ),
+        ],
+        &[],
+    );
+    assert_eq!(merged(&wasm), (3, vec![0, 0, 1], vec![]));
+}
+
+/// The same bytes with another type, another constant or another callee is
+/// another function: nothing is merged, and the module is kept as it is.
+#[test]
+fn functions_that_differ_stay() {
+    use wasm_encoder::Instruction as I;
+    let wasm = functions(
+        &[
+            (0, &[I::Unreachable]),
+            (1, &[I::Unreachable]),
+            (0, &[I::I32Const(1)]),
+            (0, &[I::I32Const(2)]),
+            (0, &[I::Call(2), I::I32Eqz]),
+            (0, &[I::Call(3), I::I32Eqz]),
+            (0, &[I::Call(4), I::Call(5), I::I32Add]),
+        ],
+        &[0, 1],
+    );
+    assert_eq!(ayu::prune::same_functions_merged(&wasm), wasm);
+}

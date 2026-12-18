@@ -93,8 +93,11 @@ quarter of the module each).
   45.7, a counter 7.5 to 7.3.
 - Where the bytes went then (pages module, 196 KB of code before gzip): the derived view
   and update 30 KB, drop functions 20 KB (109 of them), std/json 44 KB (`Order.read_json`
-  alone 9 KB, its fast path for fields in order), std/html 42 KB. Functions that are the
-  same byte for byte are 1.4% of it, and gzip finds most of that already.
+  alone 9 KB, its fast path for fields in order), std/html 42 KB.
+- A page's functions that are the same are one (`same_functions_merged` in `src/prune.rs`),
+  unless it is built with `--debug`, whose stack traces need each name. On 2026-12-18, once
+  locals were coalesced, 302 of the pages module's 723 functions were the same as another;
+  merging them took it from 42.6 to 41.3 KB after gzip, and a counter from 7.0 to 6.6.
 
 ## Lessons from changes that were made
 

@@ -354,7 +354,7 @@ fn real_main() -> Result<()> {
                 let wasm = if debug == Some(true) {
                     wasm
                 } else {
-                    ayu::web::without_names(&wasm)
+                    ayu::prune::same_functions_merged(&ayu::web::without_names(&wasm))
                 };
                 ayu::web::write(&output, &name, &wasm, ayu::updates::last_lean())
                     .with_context(|| format!("writing {}", output.display()))?;

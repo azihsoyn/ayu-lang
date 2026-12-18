@@ -7453,6 +7453,22 @@ impl Ctx<'_> {
         match &e.kind {
             TExprKind::Str(_) => self.expr(s, e),
             _ if kept(e) => self.lend(s, e),
+            // A field of such an element (`fields.at(j).0 == name`): the
+            // array keeps the element, which keeps the field.
+            TExprKind::Load {
+                obj,
+                offset,
+                take: false,
+            } if matches!(&obj.kind, TExprKind::ArrayOp(ArrayOp::Get(_), args, _)
+                if kept(&args[0]) && self.kept_over(&args[0], &args[1])) =>
+            {
+                let TExprKind::ArrayOp(ArrayOp::Get(site), args, tmps) = &obj.kind else {
+                    unreachable!("an element of an array")
+                };
+                let site = (!self.is_inside(obj)).then_some(*site);
+                self.array_get(s, site, args, tmps, obj.ty, false);
+                self.load(s, e.ty, *offset);
+            }
             TExprKind::ArrayOp(ArrayOp::Get(site), args, tmps)
                 if kept(&args[0]) && self.kept_over(&args[0], &args[1]) =>
             {

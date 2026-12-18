@@ -1675,7 +1675,7 @@ fn bodies_agree_on_the_repository() {
     println!("{same} functions agree; waiting: {waiting:#?}");
     assert!(diffs.is_empty(), "{}", diffs.join("\n"));
     assert!(
-        same >= 420,
+        same >= 457,
         "only {same} functions are checked: {waiting:#?}"
     );
 }
@@ -1771,6 +1771,34 @@ fn bodies_agree_on_edge_cases() {
         "fn f(o: Option[Int]) -> Int = o.x",
         "fn f(xs: Array[Int]) -> Int = xs.len",
         "fn f(g: fn() -> Int) -> Int = g.x",
+        // constructors, and types that the rest of the body decides
+        "enum E { A, B(Int, Bool) }\nfn f(b: Bool) -> E = if b { A } else { B(1, b) }",
+        "fn f(b: Bool) -> Option[Int] = if b { Some(1) } else { None }",
+        "fn f(b: Bool) -> Option[Int] { let x = None\n if b { x } else { Some(2) } }",
+        "fn f() -> Option[Option[Int]] = Some(None)",
+        "fn f() -> List[Int] = Cons(1, Cons(2, Nil))",
+        "fn f() -> List[Int] = Cons(1, Cons(true, Nil))",
+        "fn f() -> Result[Int, String] = Ok(1)",
+        "fn f() -> Result[Int, String] = Ok(\"a\")",
+        "fn f() -> Option[Int] = Some(return None)",
+        "fn f() -> Option[Int] = Some(true)",
+        "fn f() -> Int = Some(1)",
+        "fn f() -> Int = None",
+        "fn f() { let x = Ok(1) }",
+        "fn f() { Ok(1) }",
+        "fn f(b: Bool) { let x = if b { None } else { Some(1) }\n let y: Option[Bool] = x }",
+        "fn f(b: Bool) -> Option[Int] = if b { Some(1) } else { Some(true) }",
+        "fn f(b: Bool) { if b { None } }",
+        "fn f() -> Option[Int] = Some(1, 2)",
+        "fn f() -> Option[Int] = None(1)",
+        "fn f() -> Int = Nope(1)",
+        "struct P { x: Int }\nfn f() -> P = P(1)",
+        "enum E { A(Int) }\nfn f() -> E = A",
+        "enum E { A(n: Int) }\nfn f() -> E = A(n: 1)",
+        "struct B[T] { v: T, w: Option[T] }\nfn f() -> B[Int] = B { v: 1, w: None }\nfn g() -> Bool { let b = B { w: None, v: true }\n b.v }",
+        "struct B[T] { v: T, w: T }\nfn f() -> B[Int] = B { v: 1, w: true }",
+        "struct B[T] { v: T }\nfn f() -> B[Int] = B { v: true }",
+        "struct B[T] { v: Option[T] }\nfn f() { let b = B { v: None }\n let n: Option[Int] = b.v }",
         // methods and tests
         "struct P { x: Int }\nimpl P { fn me(self) -> P = self\n fn one() -> Int = 1 }",
         "test \"a\" { let x = 1 }",
@@ -1781,5 +1809,5 @@ fn bodies_agree_on_edge_cases() {
     ];
     let (diffs, same, waiting) = with_case_files("bodies", &cases, compare_bodies);
     assert!(diffs.is_empty(), "{}", diffs.join("\n"));
-    assert_eq!(waiting.values().sum::<usize>(), 2, "{same}: {waiting:#?}");
+    assert_eq!(waiting.values().sum::<usize>(), 5, "{same}: {waiting:#?}");
 }

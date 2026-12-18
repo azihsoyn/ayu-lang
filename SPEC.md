@@ -3030,8 +3030,10 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
     divides by something that is not zero) is proved.
   - Modeled: `Int` and `Bool` arithmetic and comparisons, `&&` / `||`, `if`, `match`
     (with guards; not on characters or strings), structs, enums, tuples, `return`,
-    `let` / `var`, blocks, calls, `assert` and `while` (without `break` / `continue`). A
-    function that uses `Float`, closures or tasks is reported as not checked.
+    `let` / `var`, blocks, calls, `assert` and `while` (without `break` / `continue`).
+    `Float` and `Char` are not followed: what is computed of them or compared is some
+    value of its type (`c.to_int()` is 0 to 1114111), and the rest of the function is
+    checked. A function that uses closures or tasks is reported as not checked.
   - **Lengths.** `xs.len()` on a `List` is a recursive function over the datatype, so it
     follows `Cons` and `Nil` exactly. Every list and string has at most 2^32 elements (a
     value in Wasm's 32-bit memory has fewer elements than the memory has bytes), so

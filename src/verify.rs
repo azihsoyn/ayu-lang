@@ -329,6 +329,16 @@ fn shared_overflow(
     ops
 }
 
+/// Whether a later pass over a function has the goals of the one before, in
+/// the same order.
+fn same_goals(later: &[Pending], found: &[(Pending, Outcome)]) -> bool {
+    later.len() == found.len()
+        && later
+            .iter()
+            .zip(found)
+            .all(|(a, (b, _))| a.site == b.site && a.what == b.what)
+}
+
 /// The goals of the functions `keep` takes.
 fn verify_where(
     prog: &TProgram,
@@ -368,6 +378,12 @@ fn verify_where(
         }
         let deadline = std::time::Instant::now() + budget();
         cx.deadline = Some(deadline);
+        // A package's public function is asked first by its callees'
+        // contracts alone, and only for what that leaves with their bodies
+        // read through: the bodies make larger formulas, which can cost a
+        // proof that the contracts give in time.
+        let contracts_first = !f.package.is_empty() && !f.name.contains(':');
+        cx.reads = !contracts_first;
         match cx.function() {
             Ok(()) => {
                 // Loops whose invariants were not written may have some the
@@ -405,17 +421,13 @@ fn verify_where(
                     let mut again = Cx::new(prog, fi, &types);
                     again.all_overflow = all_overflow;
                     again.infer = true;
+                    again.reads = !contracts_first;
                     again.deadline = Some(deadline);
                     if again.function().is_ok() {
                         let second = std::mem::take(&mut again.goals);
                         // The same goals, in the same order: each keeps the
                         // first pass's proof, else takes the second's answer.
-                        if second.len() == found.len()
-                            && second
-                                .iter()
-                                .zip(&found)
-                                .all(|(a, (b, _))| a.site == b.site && a.what == b.what)
-                        {
+                        if same_goals(&second, &found) {
                             for ((g, (_, outcome)), guessed) in
                                 second.iter().zip(found.iter_mut()).zip(guessed.iter_mut())
                             {
@@ -436,6 +448,37 @@ fn verify_where(
                             *outcome = Outcome::Unchecked(
                                 "a loop's invariants could not be worked out in time".into(),
                             );
+                        }
+                    }
+                }
+                if contracts_first
+                    && std::time::Instant::now() < deadline
+                    && found.iter().any(|(_, o)| *o != Outcome::Proved)
+                {
+                    let mut again = Cx::new(prog, fi, &types);
+                    again.all_overflow = all_overflow;
+                    again.infer = loops;
+                    again.deadline = Some(deadline);
+                    if again.function().is_ok() {
+                        let last = std::mem::take(&mut again.goals);
+                        if same_goals(&last, &found) {
+                            for ((g, (_, outcome)), guessed) in
+                                last.iter().zip(found.iter_mut()).zip(guessed.iter_mut())
+                            {
+                                if *outcome == Outcome::Proved {
+                                    continue;
+                                }
+                                let answer = again.solve(&solver, g)?;
+                                let better = match answer {
+                                    Outcome::Proved => true,
+                                    Outcome::Refuted(_) => !again.lost,
+                                    Outcome::Unchecked(_) => false,
+                                };
+                                if better {
+                                    *outcome = answer;
+                                    *guessed = again.guessed.get();
+                                }
+                            }
                         }
                     }
                 }
@@ -1078,6 +1121,8 @@ struct Cx<'p> {
     /// The callees whose bodies are being read in place of their calls
     /// ([`Cx::inline`]), innermost last.
     inlining: Vec<usize>,
+    /// Whether calls are read through at all ([`Cx::inline`]).
+    reads: bool,
     /// The solver, for the questions asked while translating (which loop
     /// invariants hold, [`Cx::inferred`]), and how long it may take.
     solver: String,
@@ -1352,6 +1397,7 @@ impl<'p> Cx<'p> {
             guessed: std::cell::Cell::new(false),
             bits: HashMap::new(),
             inlining: Vec::new(),
+            reads: true,
             solver: std::env::var("AYU_SMT").unwrap_or_else(|_| "z3".to_string()),
             timeout_ms: 5000,
             sliced: false,
@@ -2302,6 +2348,23 @@ impl<'p> Cx<'p> {
                     term: Some(term),
                     returns,
                 })
+            }
+            // What is left is of a Float or a Char, which are not followed
+            // ([`Cx::binary`]): some value of its type.
+            K::Num(op, args) => {
+                let mut pc = pc.to_string();
+                let mut returns = Vec::new();
+                for a in args {
+                    let v = self.expr(a, &pc)?;
+                    pc = after(&pc, &v.returns);
+                    returns.extend(v.returns);
+                }
+                let term = self.sort(e.ty).map(|s| self.new_const(&s));
+                if let (NumOp::CharToInt, Some(t)) = (op, &term) {
+                    self.facts
+                        .push(format!("(and (<= 0 {t}) (<= {t} 1114111))"));
+                }
+                Ok(Val { term, returns })
             }
             K::Block(stmts, tail) => {
                 let mut pc = pc.to_string();
@@ -3461,8 +3524,8 @@ impl<'p> Cx<'p> {
         pc: &str,
     ) -> Result<Val, Unsupported> {
         let lv = self.expr(l, pc)?;
-        if l.ty == Types::FLOAT || l.ty == Types::FLOAT32 {
-            // Floats are not followed: the result is some value of its
+        if matches!(l.ty, Types::FLOAT | Types::FLOAT32 | Types::CHAR) {
+            // Floats and characters are not followed: the result is some value of its
             // type, which proves nothing about it and holds back nothing
             // else in the function. Both sides still run.
             let pc_r = after(pc, &lv.returns);
@@ -3868,8 +3931,8 @@ impl<'p> Cx<'p> {
     fn inline(&mut self, g: usize, terms: &[Option<String>], pc: &str) -> Option<String> {
         use TExprKind as K;
         let callee = &self.prog.funcs[g];
-        let package = |name: &str| name.rsplit_once(':').map_or("", |(p, _)| p).to_string();
-        if !self.prefix.is_empty()
+        if !self.reads
+            || !self.prefix.is_empty()
             || self.inlining.len() >= INLINE_DEPTH
             || self.inlining.contains(&g)
             || g == self
@@ -3881,7 +3944,7 @@ impl<'p> Cx<'p> {
             || callee.closure
             || callee.import.is_some()
             || callee.prelude
-            || package(&callee.name) != package(&self.f.name)
+            || callee.package != self.f.package
             || self.sort(callee.ret).is_none()
             || terms.iter().any(|t| t.is_none())
             || terms.len() != callee.params.len()
@@ -4511,7 +4574,6 @@ fn describe(e: &TExprKind) -> String {
         K::Alloc { .. } | K::Load { .. } => "this kind of value".into(),
         K::StrOp(..) | K::StrLen(_) | K::ToStr(_) => "strings".into(),
         K::ArrayOp(..) => "arrays".into(),
-        K::Num(..) => "Float functions".into(),
         K::MakeClosure { .. } | K::CallClosure { .. } => "closures".into(),
         K::Call(Callee::Builtin(b), _) => format!("the builtin '{}'", b.name()),
         _ => "tasks or channels".into(),

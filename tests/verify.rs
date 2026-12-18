@@ -262,6 +262,42 @@ fn a_check_not_proved_keeps_no_other() {
     }
 }
 
+/// A character is some character: a function that compares one or takes its
+/// code point has the rest of its goals checked, and nothing is proved of
+/// which character it is.
+#[test]
+fn characters_hold_back_nothing_else() {
+    if !has_z3() {
+        return;
+    }
+    let src = "fn code(c: Char) -> Int
+  ensures 0 <= result && result <= 1114111
+= c.to_int()
+fn ascii(c: Char) -> Int
+  ensures result <= 127
+= c.to_int()
+fn dash(c: Char, n: Int) -> Int
+  requires n < 10
+  ensures result <= 10
+= if c == '-' { n + 1 } else { n }
+fn never(c: Char) -> Int
+  ensures result == 0
+= if c == '-' { 1 } else { 0 }
+";
+    let goals = verify(&ayu::check(src).unwrap()).unwrap();
+    for (f, all) in [
+        ("code", true),
+        ("ascii", false),
+        ("dash", true),
+        ("never", false),
+    ] {
+        let of: Vec<_> = goals.iter().filter(|g| g.func == f).collect();
+        assert!(!of.is_empty(), "{f}");
+        let proved = of.iter().all(|g| g.outcome == Outcome::Proved);
+        assert_eq!(proved, all, "{f}");
+    }
+}
+
 /// An `at` in a function that a caller's guard makes safe is still checked:
 /// the function is verified on its own, where `i` can be anything, and what
 /// one caller knows says nothing of the others.

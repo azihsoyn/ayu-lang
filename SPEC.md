@@ -10018,7 +10018,7 @@ shows what makes the language different. The features are then deepened afterwar
        it checks those made of literals but floats, strings with values in them, variables,
        operators on the built-in types, `if`, `while`, `?`, `match` but on arrays, fields,
        struct literals, constructors, and calls of functions and methods without
-       trait bounds and capability variables;
+       capability variables and bounds of generic traits;
      - remaining: the rest of the type checker, the code generator, and then the compiler compiling
        itself.
 

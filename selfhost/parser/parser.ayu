@@ -27,6 +27,8 @@ struct Cx {
   depth: Int
   // Inside a test's `each case`, where `run case` is written.
   in_each: Bool
+  // Inside a `<textarea>` or an `<option>`, whose text a form sends.
+  form_text: Bool
 }
 
 // The most elements a tuple may have.
@@ -57,7 +59,7 @@ fn deeper(c: Cx, i: Int) -> Result[Cx, ParseError] =
   if c.depth == max_nesting() {
     fail(span(c, i), too_deep())
   } else {
-    Ok(Cx { ts: c.ts, src: c.src, packages: c.packages, depth: c.depth + 1, in_each: c.in_each })
+    Ok(Cx { ts: c.ts, src: c.src, packages: c.packages, depth: c.depth + 1, in_each: c.in_each, form_text: c.form_text })
   }
 
 // How many expressions deep `e` is, 1 for one with none inside; blocks and
@@ -476,7 +478,7 @@ pub fn parse(src: String) -> Result[Program, ParseError] {
 
 // The tokens of `src`, which `derive.ayu` gives other spans.
 fn parse_tokens(ts: Array[lexer.Token], src: String) -> Result[Program, ParseError] {
-  var c = Cx { ts: ts, src: src, packages: Map.new(), depth: 0, in_each: false }
+  var c = Cx { ts: ts, src: src, packages: Map.new(), depth: 0, in_each: false, form_text: false }
   var i = skip_semis(c, 0)
   // `@experimental(markup, ...)`, before the imports.
   var experimental: Array[(String, Span)] = Array.new()
@@ -499,7 +501,7 @@ fn parse_tokens(ts: Array[lexer.Token], src: String) -> Result[Program, ParseErr
   var imports: Array[Import] = Array.new()
   while word(c, i, "import") {
     let (imp, j) = import_decl(c, i)?
-    c = Cx { ts: c.ts, src: c.src, packages: c.packages.insert(imp.alias, imp.path), depth: 0, in_each: false }
+    c = Cx { ts: c.ts, src: c.src, packages: c.packages.insert(imp.alias, imp.path), depth: 0, in_each: false, form_text: false }
     imports = imports.push(imp)
     i = skip_semis(c, j)
   }
@@ -531,7 +533,7 @@ fn parse_tokens(ts: Array[lexer.Token], src: String) -> Result[Program, ParseErr
 // `name.` stands for the package at `path` whatever the file's own imports
 // call it.
 fn parse_written(ts: Array[lexer.Token], src: String, name: String, path: String) -> Result[Program, ParseError] {
-  let c = Cx { ts: ts, src: src, packages: Map.new().insert(name, path), depth: 0, in_each: false }
+  let c = Cx { ts: ts, src: src, packages: Map.new().insert(name, path), depth: 0, in_each: false, form_text: false }
   var i = skip_semis(c, 0)
   var items: Array[Item] = Array.new()
   while !at_eof(c, i) {
@@ -1066,7 +1068,7 @@ fn test_cases(c: Cx, i: Int) -> Result[(Block, List[CaseDecl], Int), ParseError]
   var each: Option[Block] = None
   if word(c, j, "each") {
     let at = span(c, j)
-    let inside = Cx { ts: c.ts, src: c.src, packages: c.packages, depth: c.depth, in_each: true }
+    let inside = Cx { ts: c.ts, src: c.src, packages: c.packages, depth: c.depth, in_each: true, form_text: c.form_text }
     let (b, k) = block(inside, j + 2)?
     let runs = run_cases(c, j + 2, k)
     if runs != 1 {
@@ -3239,10 +3241,12 @@ fn markup_element(c0: Cx, i: Int) -> Result[(Expr, Int), ParseError] {
   }
   var attrs: Array[Expr] = Array.new()
   var parts: Array[Expr] = Array.new()
+  var named = false
   var j = i + 1
   while true {
     match tok(c, j) {
       lexer.AttrName(name) => {
+        named = named || name == "name"
         let (a, k) = markup_attr(c, j + 1, name, span(c, j))?
         attrs = attrs.push(a)
         j = k
@@ -3252,7 +3256,7 @@ fn markup_element(c0: Cx, i: Int) -> Result[(Expr, Int), ParseError] {
         break
       },
       lexer.Mark(m) if m == "tag_end" => {
-        let (ps, k) = markup_parts(c, j + 1)?
+        let (ps, k) = markup_parts(form_text(c, tag), j + 1)?
         parts = ps
         match tok(c, k) {
           lexer.TagClose(_) => (),
@@ -3264,8 +3268,28 @@ fn markup_element(c0: Cx, i: Int) -> Result[(Expr, Int), ParseError] {
       _ => return unexpected(c, j, "an attribute, '>' or '/>'"),
     }
   }
+  // A form writes a named field's value into the URL: there `value` is an
+  // attribute like the others, which takes no personal data.
+  if named {
+    attrs = attrs.map(fn(a: Expr) -> Expr {
+      match a.kind {
+        ECall(f, args) if f == "std/html.value_of" => ex(ECall("std/html.attr_of", Cons(ex(EStr("value"), a.span), args)), a.span),
+        _ => a,
+      }
+    })
+  }
   let call = ECall("std/html.element", [ex(EStr(tag), s), ex(EList(attrs.to_list()), s), ex(EList(parts.to_list()), s)].to_list())
   Ok((ex(call, s), j))
+}
+
+// `c` for what `<tag>` holds.
+fn form_text(c: Cx, tag: String) -> Cx =
+  Cx { ts: c.ts, src: c.src, packages: c.packages, depth: c.depth, in_each: c.in_each, form_text: c.form_text || tag == "textarea" || tag == "option" }
+
+// Whether `e` is `fn(s) { ... }`, with a parameter whose type is not written.
+fn untyped_lambda(e: Expr) -> Bool = match e.kind {
+  ELambda(params, _, _, _) => params.any(fn(p: LambdaParam) -> Bool { p.ty.is_none() }),
+  _ => false,
 }
 
 // An attribute, after its name (at `s`): an `Option[Attr[M]]`.
@@ -3283,8 +3307,11 @@ fn markup_attr(c: Cx, i: Int, name: String, s: Span) -> Result[(Expr, Int), Pars
     let (value, k) = expr(c, i + 2, false)?
     let j = expect_mark(c, k, "hole_close", "'}'")?
     // An event at its message: a type error is about it.
-    let attr = if event && ev == "input" {
+    let attr = if event && ev == "input" && untyped_lambda(value) {
+      // `fn(s) { ... }`, whose `s` nothing but the event types.
       some(ex(ECtor("std/html.OnInput", [value].to_list()), value.span))
+    } else if event && ev == "input" {
+      some(ex(ECall("std/html.on_typed", [value].to_list()), value.span))
     } else if event && ev == "check" {
       some(ex(ECtor("std/html.OnCheck", [value].to_list()), value.span))
     } else if event && ev == "file" {
@@ -3294,6 +3321,8 @@ fn markup_attr(c: Cx, i: Int, name: String, s: Span) -> Result[(Expr, Int), Pars
       some(ex(ECall("std/html.on_keydown", [value].to_list()), value.span))
     } else if event {
       some(ex(ECtor("std/html.On", [ex(EStr(ev), s), value].to_list()), value.span))
+    } else if name == "value" {
+      ex(ECall("std/html.value_of", [value].to_list()), value.span)
     } else {
       // At the value: a type error is about it.
       ex(ECall("std/html.attr_of", [ex(EStr(name), s), value].to_list()), value.span)
@@ -3327,7 +3356,8 @@ fn markup_parts(c: Cx, i: Int) -> Result[(Array[Expr], Int), ParseError] {
       lexer.Mark(m) if m == "hole_open" => {
         let (value, k) = expr(c, j + 1, false)?
         let after = expect_mark(c, k, "hole_close", "'}'")?
-        (ex(ECall("std/html.nodes", [value].to_list()), value.span), after)
+        let shown = if c.form_text { ex(ECall("std/html.form_text", [value].to_list()), value.span) } else { value }
+        (ex(ECall("std/html.nodes", [shown].to_list()), value.span), after)
       },
       lexer.Mark(m) if m == "markup if" => markup_if(deeper(c, j + 1)?, j + 1)?,
       lexer.Mark(m) if m == "markup for" => markup_for(deeper(c, j + 1)?, j + 1)?,

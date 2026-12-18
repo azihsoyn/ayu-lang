@@ -209,6 +209,29 @@ pub trait AttrValue {
 What an attribute's `${...}` may hold: text; a `Bool`, present when true;
 or an `Option[String]`, absent when `None`.
 
+### InputValue
+
+```ayu fragment
+pub trait InputValue {
+  fn input_text(self) -> Option[String]
+}
+```
+
+What the `value` of an element without a `name` may hold: what any
+attribute may, or personal data. A form writes the value of an element
+with a `name` into the URL, so there it is an `AttrValue`.
+
+### Typed
+
+```ayu fragment
+pub trait Typed {
+  fn of_text(text: String) -> Self
+}
+```
+
+What the function of an `oninput` may take: the input's text, or the
+text as personal data from the start.
+
 ### KeyValue
 
 ```ayu fragment
@@ -368,6 +391,8 @@ the filtered list in O(log n).
 - `impl[M] MaybeText for Array[Html[M]]`
 - `impl MaybeText for String`
 - `impl MaybeText for Int`
+- `impl MaybeText for PII[String]`
+- `impl[M] Nodes[M] for PII[String]`
 - `impl[M] Nodes[M] for Html[M]`
 - `impl[M] Nodes[M] for Array[Html[M]]`
 - `impl[M] Nodes[M] for String`
@@ -376,6 +401,13 @@ the filtered list in O(log n).
 - `impl AttrValue for Bool`
 - `impl AttrValue for Option[String]`
 - `impl AttrValue for Int`
+- `impl InputValue for String`
+- `impl InputValue for Bool`
+- `impl InputValue for Option[String]`
+- `impl InputValue for Int`
+- `impl InputValue for PII[String]`
+- `impl Typed for String`
+- `impl Typed for PII[String]`
 - `impl KeyValue for String`
 - `impl KeyValue for Int`
 
@@ -886,6 +918,31 @@ fn html.on_keydown[M](p: html.Pressed[M]) -> html.Attr[M]
 
 What markup's `onkeydown=${p}` is read into: `on_key` of what `p` says.
 
+### typed
+
+```ayu fragment
+fn html.typed[T: html.Typed](text: String) -> T
+```
+
+An input's text, as what its `oninput` takes.
+
+### on_typed
+
+```ayu fragment
+fn html.on_typed[M, T: html.Typed](make: fn(T) -> M) -> html.Attr[M]
+```
+
+What markup's `oninput=${make}` is read into.
+
+### form_text
+
+```ayu fragment
+fn html.form_text[T: PIIFree](x: T) -> T
+```
+
+A hole in a `<textarea>` or an `<option>`, whose text a form writes into
+the URL: it holds no personal data.
+
 ### nodes
 
 ```ayu fragment
@@ -909,6 +966,14 @@ fn html.attr_of[M, V: html.AttrValue](name: String, v: V) -> Option[html.Attr[M]
 ```
 
 An attribute whose value is a hole: absent for `false` and `None`.
+
+### value_of
+
+```ayu fragment
+fn html.value_of[M, V: html.InputValue](v: V) -> Option[html.Attr[M]]
+```
+
+The `value` of an element without a `name`, when it is a hole.
 
 ### element
 

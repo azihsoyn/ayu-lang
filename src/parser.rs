@@ -231,6 +231,7 @@ pub fn parse_written(tokens: Vec<Token>, src: &str, name: &str, path: &str) -> P
         tokens,
         pos: 0,
         no_struct: false,
+        form_text: false,
         depth: 0,
         in_each: false,
         packages: HashMap::from([(name.to_string(), path.to_string())]),
@@ -271,6 +272,7 @@ pub fn parse_versioned(
         tokens,
         pos: 0,
         no_struct: false,
+        form_text: false,
         depth: 0,
         in_each: false,
         packages: HashMap::new(),
@@ -479,6 +481,8 @@ struct Parser<'s> {
     /// Set while parsing `if`/`while` conditions and `match` scrutinees, where
     /// `Name {` must start the body, not a struct literal (same rule as Rust).
     no_struct: bool,
+    /// Inside a `<textarea>` or an `<option>`, whose text a form sends.
+    form_text: bool,
     /// How many productions that nest are open: at most [`MAX_NESTING`].
     depth: usize,
     /// Imported packages: the name the file uses -> the import path. Names
@@ -3623,11 +3627,13 @@ impl Parser<'_> {
         };
         let html = self.html_path(span)?;
         let mut attrs = Vec::new();
+        let mut named = false;
         let parts = loop {
             match self.peek().clone() {
                 Tok::AttrName(name) => {
                     let aspan = self.span();
                     self.bump();
+                    named |= name == "name";
                     attrs.push(self.markup_attr(&html, name, aspan)?);
                 }
                 Tok::SelfClose => {
@@ -3636,7 +3642,11 @@ impl Parser<'_> {
                 }
                 Tok::TagEnd => {
                     self.bump();
-                    let parts = self.markup_parts(&html)?;
+                    let form_text = self.form_text || tag == "textarea" || tag == "option";
+                    let saved = std::mem::replace(&mut self.form_text, form_text);
+                    let parts = self.markup_parts(&html);
+                    self.form_text = saved;
+                    let parts = parts?;
                     match self.bump().tok {
                         Tok::MarkupClose(_) => break parts,
                         _ => return Err(CompileError::new(span, format!("<{tag}> is not closed"))),
@@ -3645,6 +3655,24 @@ impl Parser<'_> {
                 _ => return Err(self.unexpected("an attribute, '>' or '/>'")),
             }
         };
+        // A form writes a named field's value into the URL: there `value` is
+        // an attribute like the others, which takes no personal data.
+        if named {
+            for a in &mut attrs {
+                if let ExprKind::Call(f, args) = &mut a.kind
+                    && *f == format!("{html}.value_of")
+                {
+                    *f = format!("{html}.attr_of");
+                    args.insert(
+                        0,
+                        Expr {
+                            kind: ExprKind::Str("value".to_string()),
+                            span: a.span,
+                        },
+                    );
+                }
+            }
+        }
         let mk = |kind| Expr { kind, span };
         Ok(mk(ExprKind::Call(
             format!("{html}.element"),
@@ -3684,8 +3712,16 @@ impl Parser<'_> {
             let vspan = value.span;
             let at = |kind| Expr { kind, span: vspan };
             return Ok(match event {
-                Some(ev) if ev == "input" => {
+                // `fn(s) { ... }`, whose `s` nothing but the event types.
+                Some(ev)
+                    if ev == "input"
+                        && matches!(&value.kind, ExprKind::Lambda { params, .. }
+                            if params.iter().any(|p| p.1.is_none())) =>
+                {
                     some(at(ExprKind::Ctor(format!("{html}.OnInput"), vec![value])))
+                }
+                Some(ev) if ev == "input" => {
+                    some(at(ExprKind::Call(format!("{html}.on_typed"), vec![value])))
                 }
                 Some(ev) if ev == "check" => {
                     some(at(ExprKind::Ctor(format!("{html}.OnCheck"), vec![value])))
@@ -3703,6 +3739,10 @@ impl Parser<'_> {
                     vec![mk(ExprKind::Str(ev)), value],
                 ))),
                 // At the value: a type error is about it.
+                None if name == "value" => Expr {
+                    span: value.span,
+                    kind: ExprKind::Call(format!("{html}.value_of"), vec![value]),
+                },
                 None => Expr {
                     span: value.span,
                     kind: ExprKind::Call(
@@ -3749,10 +3789,19 @@ impl Parser<'_> {
                     self.no_struct = saved;
                     let value = value?;
                     self.expect(Tok::HoleClose, "'}'")?;
-                    Expr {
+                    let at = |kind| Expr {
+                        kind,
                         span: value.span,
-                        kind: ExprKind::Call(format!("{html}.nodes"), vec![value]),
-                    }
+                    };
+                    let value = if self.form_text {
+                        at(ExprKind::Call(
+                            format!("{html}.form_text"),
+                            vec![value.clone()],
+                        ))
+                    } else {
+                        value.clone()
+                    };
+                    at(ExprKind::Call(format!("{html}.nodes"), vec![value]))
                 }
                 Tok::MarkupIf => {
                     self.bump();

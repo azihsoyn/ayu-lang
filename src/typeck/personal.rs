@@ -198,6 +198,14 @@ impl FnChecker<'_, '_> {
             Some(o) => format!("the method '{}'", o.method),
             None => format!("'{}'", callee.name),
         };
+        if callee.name == "std/html.form_text" && matches!(held.what, What::Hidden(_)) {
+            return self.err(
+                span,
+                format!(
+                    "the text of a <textarea> or an <option> does not take a value of type {n}: a form writes it into the URL; for a <textarea> without a `name`, give it as `value`"
+                ),
+            );
+        }
         let url = self.part_of_a_url(ty);
         let message = match held.what {
             What::Hidden(what) if url => {

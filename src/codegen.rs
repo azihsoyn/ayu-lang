@@ -6880,7 +6880,14 @@ impl Ctx<'_> {
                 );
                 self.expr(s, &args[0]);
                 s.local_set(ta);
-                self.expr(s, &args[1]);
+                // A variable, or a field of one that the range leaves alone,
+                // is read without a reference.
+                let owned = !args[2..].iter().all(|x| self.lent_over(&args[1], x));
+                if owned {
+                    self.expr(s, &args[1]);
+                } else {
+                    self.lend(s, &args[1]);
+                }
                 s.local_set(tb);
                 self.expr(s, &args[2]);
                 s.local_set(from);
@@ -6935,8 +6942,10 @@ impl Ctx<'_> {
                     .i32_wrap_i64()
                     .i32_add()
                     .i32_store(mem(ARR_LEN, 2));
-                s.local_get(tb);
-                self.drop_value(s, args[1].ty);
+                if owned {
+                    s.local_get(tb);
+                    self.drop_value(s, args[1].ty);
+                }
                 s.local_get(ta);
             }
             // `n` copies of a value in an array that nothing else holds and

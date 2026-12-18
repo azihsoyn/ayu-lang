@@ -9,6 +9,9 @@
 //! An element that leaves (returned, put in an array, captured by a
 //! closure) still takes a reference, and what the caller changes in its
 //! array afterwards does not reach it.
+//!
+//! Bytes added to others (`concat`, and `std/json`'s text between escapes)
+//! are only read, so they are lent too.
 mod common;
 use common::*;
 use wasmparser::{Name, NameSectionReader, Operator, Parser, Payload};
@@ -342,6 +345,85 @@ fn an_element_only_looked_at_is_not_counted() {
     assert_eq!(drops_in(&wasm, "walk"), Vec::<String>::new());
     assert_eq!(drops_in(&wasm, "count"), Vec::<String>::new());
     assert_eq!(drops_in(&wasm, "place"), Vec::<String>::new());
+}
+
+const APPENDS: &str = r#"
+struct Held {
+  bytes: Bytes,
+  n: Int,
+}
+
+fn joined(a: Bytes, b: Bytes) -> Bytes = a.concat(b)
+
+fn twice(b: Bytes) -> Bytes = b.concat(b)
+
+fn of_field(a: Bytes, held: Held) -> Bytes = a.concat(held.bytes)
+
+fn text(b: Bytes) -> String = b.decode_utf8().unwrap_or("not UTF-8")
+
+fn round(i: Int) -> String {
+  let a = "ab${i}".to_bytes()
+  let b = "cd".to_bytes()
+  var out = joined(a, b)
+  // Both are still what they were.
+  out = out.concat(a).concat(b)
+  // Added to itself, shared and alone.
+  let kept = out
+  out = out.concat(out)
+  out = twice(out.subbytes(0, 3))
+  var alone = "xy".to_bytes()
+  alone = alone.concat(alone)
+  // From a field, whose struct goes on.
+  let held = Held { bytes: alone, n: i }
+  out = of_field(out, held).concat(held.bytes)
+  // In a loop, from the same bytes and from what grows.
+  for _ in 0..3 {
+    out = out.concat(b)
+    out = out.concat(out.subbytes(0, 1))
+  }
+  text(kept) + "|" + text(out) + "|" + text(a) + text(b) + "${held.n}"
+}
+
+pub fn main() with Stdio {
+  print(round(7))
+}
+
+pub fn rounds(n: Int) -> Int {
+  var total = 0
+  for i in 0..n {
+    total = total + round(i % 10).len()
+  }
+  total
+}
+"#;
+
+/// Bytes added to themselves are copied first, so the ones read are still
+/// there: elsewhere an append whose source is its destination has read
+/// memory that growing it had freed (`std::vector::insert` of its own
+/// range).
+#[test]
+fn bytes_added_to_others_are_lent() {
+    assert_eq!(
+        lines(APPENDS),
+        ["ab7cdab7cd|ab7ab7xyxyxyxycdacdacda|ab7cd7"]
+    );
+    let wasm = wasm_no_trace(APPENDS);
+    let (one, _) = run_and_measure(&wasm, "rounds", 1);
+    let (small, pages_small) = run_and_measure(&wasm, "rounds", 10);
+    let (large, pages_large) = run_and_measure(&wasm, "rounds", 3_000);
+    assert_eq!((small, large), (10 * one, 3_000 * one));
+    assert_eq!(pages_small, pages_large, "memory grows with the rounds");
+    let of_bytes = |w: &[u8], f: &str| {
+        let drops = drops_in(w, f);
+        drops.iter().filter(|d| *d == "ayu.drop[Bytes]").count()
+    };
+    // The reader of JSON hands its text down to what reads the escapes.
+    let json = wasm_no_trace(
+        "import \"std/json\"\npub fn main() with Stdio {\n  match json.parse(\"[1, {}]\") {\n    Ok(v) => print(json.write(v))\n    Err(e) => print(e.message)\n  }\n}\n",
+    );
+    for f in ["element", "array", "object"] {
+        assert_eq!(of_bytes(&json, &format!("std/json:{f}")), 0, "{f}");
+    }
 }
 
 /// A tuple's field read in place keeps what was true of it before: one

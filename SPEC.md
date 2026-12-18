@@ -4273,7 +4273,9 @@ Ordinary builds do not include the shim and pay nothing for it.
     assigned again or given to one of those: then the object is owned, so that the
     field can move out of it),
     `len()`, a comparison of strings (`compare`, `<`, `==`, `!=`), a read of a byte of
-    one (as the prelude's hash of a string does: so hashing a key of a `Map` and looking for it count nothing), or
+    one (as the prelude's hash of a string does: so hashing a key of a `Map` and looking for it count nothing),
+    adding its bytes to others (`out.concat(b)` reads `b`; in `b.concat(b)` the bytes
+    added to are a copy: `tests/borrowed_elements.rs`), or
     passing it, or a field of it, on to another borrowed parameter (a field goes in a new
     variable that is borrowed too);
     the variables a pattern binds in a borrowed value are borrowed too, under the same

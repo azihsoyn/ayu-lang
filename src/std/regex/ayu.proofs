@@ -1,7 +1,7 @@
 # The checks of std/regex that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "4d36cfa5aa52143a"
+hash = "87a12ac3f480e1ac"
 prelude = [
   "Int.to_string",
   "Map.get",
@@ -60,6 +60,20 @@ proved = [
   { fn = "std/regex:prefix", kind = "requires", nth = 1, check = "'at' 0 <= index < len()" },
   { fn = "std/regex:prefix", kind = "requires", nth = 2, check = "'at' 0 <= index < len()" },
   { fn = "std/regex:sequence", kind = "requires", nth = 0, check = "'at' 0 <= index < len()" },
+  { fn = "std/regex:sorted_apart", kind = "overflow", nth = 0, check = "+" },
+  { fn = "std/regex:sorted_apart", kind = "overflow", nth = 1, check = "+" },
+  { fn = "std/regex:sorted_apart", kind = "overflow", nth = 0, check = "-" },
+  { fn = "std/regex:sorted_apart", kind = "overflow", nth = 1, check = "-" },
+  { fn = "std/regex:sorted_apart", kind = "overflow", nth = 2, check = "-" },
+  { fn = "std/regex:sorted_apart", kind = "overflow", nth = 3, check = "-" },
+  { fn = "std/regex:sorted_apart", kind = "overflow", nth = 4, check = "-" },
+  { fn = "std/regex:sorted_apart", kind = "requires", nth = 0, check = "'at' 0 <= index < len()" },
+  { fn = "std/regex:sorted_apart", kind = "requires", nth = 1, check = "'at' 0 <= index < len()" },
+  { fn = "std/regex:sorted_apart", kind = "requires", nth = 2, check = "'at' 0 <= index < len()" },
+  { fn = "std/regex:sorted_apart", kind = "requires", nth = 3, check = "'at' 0 <= index < len()" },
+  { fn = "std/regex:sorted_apart", kind = "requires", nth = 4, check = "'at' 0 <= index < len()" },
+  { fn = "std/regex:sorted_apart", kind = "requires", nth = 0, check = "'set' 0 <= index < len()" },
+  { fn = "std/regex:sorted_apart", kind = "requires", nth = 1, check = "'set' 0 <= index < len()" },
   { fn = "std/regex:utf8", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/regex:utf8", kind = "overflow", nth = 1, check = "+" },
   { fn = "std/regex:utf8", kind = "overflow", nth = 2, check = "+" },

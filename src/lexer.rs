@@ -792,6 +792,17 @@ pub const KEYWORDS: [&str; 26] = {
     out
 };
 
+/// The keywords that are names right after a `.` or `fn` on the same line
+/// (SPEC §3): `db.select(...)`, `fn where(self, ...)`. Neither stands there as
+/// itself. Only these two, and on that line alone: after the `x.` of a line
+/// still being written, the `select {` of the next is not taken for its name.
+pub const NAMES_AFTER: [&str; 2] = ["select", "where"];
+
+/// Whether a word at `span` is right after a `.` or `fn` of its own line.
+fn names_follow(before: Option<&Token>, span: Span) -> bool {
+    before.is_some_and(|t| matches!(t.tok, Tok::Dot | Tok::Fn) && t.span.line == span.line)
+}
+
 fn keyword_token(word: &str) -> Tok {
     KEYWORD_TOKENS
         .iter()
@@ -957,6 +968,9 @@ pub fn lex_file(src: &str, file: u32) -> Result<Vec<Token>, CompileError> {
             let tok = match word {
                 "t" if bytes.get(i) == Some(&b'"') => Tok::TemplateMark,
                 "_" => Tok::Underscore,
+                w if NAMES_AFTER.contains(&w) && names_follow(out.last(), span) => {
+                    Tok::Lower(w.to_string())
+                }
                 w if KEYWORDS.contains(&w) => keyword_token(w),
                 w if w.as_bytes()[0].is_ascii_uppercase() => Tok::Upper(w.to_string()),
                 w => Tok::Lower(w.to_string()),

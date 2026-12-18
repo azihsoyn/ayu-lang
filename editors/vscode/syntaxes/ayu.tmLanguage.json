@@ -168,11 +168,12 @@
         },
         {
           "name": "keyword.control.concurrency.ayu",
-          "match": "\\b(spawn|school|select)\\b"
+          "comment": "`select` and `where` are names after a `.` or `fn` (SPEC §3)",
+          "match": "(?<!\\.|\\bfn )\\b(spawn|school|select)\\b"
         },
         {
           "name": "keyword.other.contract.ayu",
-          "match": "\\b(requires|ensures|invariant|decreases|where)\\b"
+          "match": "(?<!\\.|\\bfn )\\b(requires|ensures|invariant|decreases|where)\\b"
         },
         {
           "name": "storage.modifier.ayu",

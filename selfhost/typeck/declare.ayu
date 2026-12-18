@@ -50,6 +50,17 @@ pub struct VariantDef {
   fields: List[Ty]
 }
 
+// What a type's declaration says of its inside, beyond its fields.
+pub struct TypeFacts {
+  // Declared with `newtype`.
+  newtype_of: Bool
+  // `opaque`, or with a `private` field, and not the main package's: what
+  // the main package may not see.
+  hides: Bool
+  // A struct with `where` after its fields.
+  checked: Bool
+}
+
 pub struct FnSig {
   decl: parser.FnDecl
   // May say `TyParam(i)` for the function's type parameters.
@@ -81,6 +92,8 @@ pub struct TraitDef {
 pub struct Globals {
   adts: Array[AdtDef]
   type_names: Map[String, Int]
+  // The types with something to say, by name.
+  facts: Map[String, TypeFacts]
   // A constructor's enum and variant.
   ctors: Map[String, (Int, Int)]
   fn_names: Map[String, Int]
@@ -692,6 +705,7 @@ pub fn declare(p: parser.Program) -> Result[Globals, TypeError] {
   let g = Globals {
     adts: adts,
     type_names: type_names,
+    facts: type_facts(p.items),
     ctors: ctors,
     fn_names: fn_names,
     sigs: sigs,
@@ -703,6 +717,32 @@ pub fn declare(p: parser.Program) -> Result[Globals, TypeError] {
   }
   link_impls(g, p)
 }
+
+fn type_facts(items: List[parser.Item]) -> Map[String, TypeFacts] {
+  var out: Map[String, TypeFacts] = Map.new()
+  for it in items {
+    match it {
+      parser.StructItem(d) => {
+        let hides = is_foreign(d.package, d.attrs) && (has_attr(d.attrs, " opaque") || d.fields.any(fn(f: parser.Field) -> Bool { has_attr(f.attrs, " private") }))
+        if hides || !d.invariants.is_empty() {
+          out = out.insert(d.name, TypeFacts { newtype_of: false, hides: hides, checked: !d.invariants.is_empty() })
+        }
+      },
+      parser.EnumItem(d) => {
+        let hides = is_foreign(d.package, d.attrs) && has_attr(d.attrs, " opaque")
+        let wraps = has_attr(d.attrs, " newtype")
+        if hides || wraps {
+          out = out.insert(d.name, TypeFacts { newtype_of: wraps, hides: hides, checked: false })
+        }
+      },
+      _ => {},
+    }
+  }
+  out
+}
+
+// Whether a type of package `pkg` is another's than the main package's.
+fn is_foreign(pkg: String, attrs: List[parser.Attribute]) -> Bool = pkg != "" || has_attr(attrs, " prelude")
 
 // A function's signature, added to `sigs`.
 fn add_sig(
@@ -1066,6 +1106,7 @@ fn link_impls(g: Globals, p: parser.Program) -> Result[Globals, TypeError] {
   Ok(Globals {
     adts: g.adts,
     type_names: g.type_names,
+    facts: g.facts,
     ctors: g.ctors,
     fn_names: g.fn_names,
     sigs: g.sigs,

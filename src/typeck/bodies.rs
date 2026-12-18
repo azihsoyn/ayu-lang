@@ -69,6 +69,18 @@ fn dump(types: &Types, adts: &[AdtDef], calls: &[Instance], e: &TExpr, out: &mut
             children.extend(xs.iter().map(Some));
             ("call", format!(" {}", calls[*slot].0))
         }
+        TExprKind::Alloc {
+            tmp,
+            tag: None,
+            fields,
+        } => {
+            children.extend(fields.iter().map(Some));
+            ("new", format!(" {tmp}"))
+        }
+        TExprKind::Load { obj, offset, .. } => {
+            children.push(Some(obj));
+            ("field", format!(" {}", offset / SLOT))
+        }
         TExprKind::Unary(op, x) => {
             children.push(Some(x));
             let op = match op {

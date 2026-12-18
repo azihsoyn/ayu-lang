@@ -2262,6 +2262,12 @@ pub fn main() with Stdio {
   are not; a value that needs them is a function. A constant worked out from itself is an
   error.
 - `max_rows()` is an error that says to write `max_rows`.
+- A constant whose value is an array, a struct or a constructor of literals, strings and
+  other such constants (with `Int` arithmetic and negation worked out) is static data, as
+  a string literal is: reading it allocates nothing, and nothing frees it. It is still a
+  value: `sizes.push(2000)` gives a new array and leaves `sizes` as it was. Arithmetic
+  that would fail (an overflow, a division by zero) is left to fail where the constant is
+  read, as it does at run time.
 
 **Labelled parameters (implemented).** The declaration decides which parameters a call
 names. Those after a `*` are *labelled*: every call writes each with its label, `name:

@@ -1516,6 +1516,9 @@ pub struct TFunc {
     pub case_of: Option<Box<crate::ast::CaseOf>>,
     /// A `bench` block: exported for `ayu bench`, which times its `measure`.
     pub bench: bool,
+    /// A `const` item: its value is worked out from literals and other
+    /// constants, so codegen may lay it out as static data.
+    pub constant: bool,
     /// Where the function is declared.
     pub span: Span,
     /// A closure body. Its first parameter is the closure object, and it is
@@ -5060,6 +5063,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 test: None,
                 case_of: None,
                 bench: false,
+                constant: false,
                 span: c.span,
                 closure: true,
                 borrowed: Vec::new(),
@@ -5197,6 +5201,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             test: self.decl.test.clone(),
             case_of: self.decl.case_of.clone(),
             bench: self.decl.is_bench(),
+            constant: is_const(self.decl),
             span: self.decl.span,
             closure: false,
             borrowed: Vec::new(),

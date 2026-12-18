@@ -8140,6 +8140,12 @@ impl Ctx<'_> {
                 }
                 s.call(self.str_base + str_op_index(*op));
             }
+            // A part of a constant laid out as a static object.
+            TExprKind::Alloc { .. } | TExprKind::ArrayOp(ArrayOp::New, ..)
+                if let Some(at) = self.strings.statics.get(&(e as *const TExpr as usize)) =>
+            {
+                s.i32_const(*at as i32);
+            }
             TExprKind::ArrayOp(ArrayOp::Get(site), args, tmps) => {
                 let site = (!self.is_inside(e)).then_some(*site);
                 self.array_get(s, site, args, tmps, e.ty, true);
@@ -11703,6 +11709,194 @@ struct Strings {
     failure_count: u32,
     /// The address of the time zones the program carries (`tz_data()`).
     zones: Option<u32>,
+    /// The arrays, structs and constructors that constants are made of,
+    /// laid out as static objects: by the address of the expression that
+    /// would build one, the object's.
+    statics: HashMap<usize, u32>,
+}
+
+/// A value of a constant worked out at compile time: what goes in a slot.
+#[derive(Clone, Copy)]
+enum StaticValue {
+    I32(u32),
+    I64(i64),
+    F32(f32),
+    F64(f64),
+    /// A value of type `()`, which takes no slot.
+    Unit,
+}
+
+impl StaticValue {
+    fn bytes(self, out: &mut Vec<u8>, width: usize) {
+        let mut b = match self {
+            StaticValue::I32(v) => v.to_le_bytes().to_vec(),
+            StaticValue::I64(v) => v.to_le_bytes().to_vec(),
+            StaticValue::F32(v) => v.to_le_bytes().to_vec(),
+            StaticValue::F64(v) => v.to_le_bytes().to_vec(),
+            StaticValue::Unit => Vec::new(),
+        };
+        b.resize(width, 0);
+        out.extend_from_slice(&b);
+    }
+}
+
+/// Lays out the values of constants as static objects: a string is its
+/// literal's, and an array, a struct or a constructor whose parts are
+/// literals or such values is written to the data segment with a negative
+/// count, as a string literal is, so reading it allocates nothing and
+/// nothing ever frees it. A value with any other part (an operator, a call
+/// of anything but a constant) is left to be built when it is read.
+struct StaticLayout<'a> {
+    program: &'a TProgram,
+    addrs: &'a HashMap<String, u32>,
+    nullary: &'a HashMap<Option<i32>, u32>,
+    data: &'a mut Vec<u8>,
+    /// The values of the constants laid out so far, by function (`None`
+    /// while one is being worked out, or when it cannot be).
+    funcs: HashMap<usize, Option<StaticValue>>,
+    exprs: &'a mut HashMap<usize, u32>,
+}
+
+impl StaticLayout<'_> {
+    /// The value of constant `i`, laid out if it is not yet.
+    fn func(&mut self, i: usize) -> Option<StaticValue> {
+        if let Some(v) = self.funcs.get(&i) {
+            return *v;
+        }
+        self.funcs.insert(i, None);
+        let f = &self.program.funcs[i];
+        let v = if f.constant && f.params.is_empty() {
+            self.value(&f.body)
+        } else {
+            None
+        };
+        self.funcs.insert(i, v);
+        v
+    }
+
+    fn value(&mut self, e: &TExpr) -> Option<StaticValue> {
+        let types = &self.program.types;
+        let vt = val_type(types, e.ty);
+        Some(match &e.kind {
+            TExprKind::Block(xs, Some(x)) if xs.is_empty() => self.value(x)?,
+            TExprKind::Unit => StaticValue::Unit,
+            TExprKind::Int(v) => match vt? {
+                ValType::I64 => StaticValue::I64(*v),
+                ValType::I32 => StaticValue::I32(*v as u32),
+                _ => return None,
+            },
+            TExprKind::Bool(b) if vt == Some(ValType::I32) => StaticValue::I32(*b as u32),
+            TExprKind::Char(c) if vt == Some(ValType::I32) => StaticValue::I32(*c),
+            TExprKind::Float(v) => match vt? {
+                ValType::F64 => StaticValue::F64(*v),
+                ValType::F32 => StaticValue::F32(*v as f32),
+                _ => return None,
+            },
+            TExprKind::Str(t) => StaticValue::I32(*self.addrs.get(t)?),
+            TExprKind::Call(Callee::Func(g), args) if args.is_empty() => self.func(*g)?,
+            // Arithmetic on `Int`s, worked out as it is when it runs; one
+            // that fails (an overflow, a division by zero) is left to fail
+            // there.
+            TExprKind::Unary(crate::ast::UnOp::Neg, x) if e.ty == Types::INT => {
+                let StaticValue::I64(v) = self.value(x)? else {
+                    return None;
+                };
+                StaticValue::I64(v.checked_neg()?)
+            }
+            TExprKind::Unary(crate::ast::UnOp::Neg, x) if e.ty == Types::FLOAT => {
+                let StaticValue::F64(v) = self.value(x)? else {
+                    return None;
+                };
+                StaticValue::F64(-v)
+            }
+            TExprKind::Unary(crate::ast::UnOp::Not, x) if e.ty == Types::BOOL => {
+                let StaticValue::I32(v) = self.value(x)? else {
+                    return None;
+                };
+                StaticValue::I32((v == 0) as u32)
+            }
+            TExprKind::Binary(op, l, r) if e.ty == Types::INT && l.ty == Types::INT => {
+                let (StaticValue::I64(a), StaticValue::I64(b)) = (self.value(l)?, self.value(r)?)
+                else {
+                    return None;
+                };
+                use crate::ast::BinOp;
+                StaticValue::I64(match op {
+                    BinOp::Add => a.checked_add(b)?,
+                    BinOp::Sub => a.checked_sub(b)?,
+                    BinOp::Mul => a.checked_mul(b)?,
+                    BinOp::Div => a.checked_div(b)?,
+                    BinOp::Rem => a.checked_rem(b)?,
+                    _ => return None,
+                })
+            }
+            TExprKind::Alloc { tag, fields, .. } if fields.is_empty() => {
+                StaticValue::I32(*self.nullary.get(tag)?)
+            }
+            TExprKind::Alloc { tag, fields, .. } => {
+                let mut parts = Vec::with_capacity(fields.len());
+                for x in fields {
+                    parts.push((self.value(x)?, x.ty));
+                }
+                let mut object = Vec::new();
+                if let Some(tag) = tag {
+                    StaticValue::I32(*tag as u32).bytes(&mut object, ENUM_HEADER as usize);
+                }
+                for (v, _) in parts {
+                    v.bytes(&mut object, SLOT as usize);
+                }
+                StaticValue::I32(self.object(e, object))
+            }
+            TExprKind::ArrayOp(ArrayOp::New, args, _) => {
+                let [count, items @ ..] = &args[..] else {
+                    return None;
+                };
+                if !matches!(count.kind, TExprKind::Int(n) if n == items.len() as i64) {
+                    return None;
+                }
+                let (elem, slot) = match types.kind(e.ty) {
+                    TyKind::Adt(a, _) if *a == BYTES => (Types::INT, Slot::One),
+                    TyKind::Adt(_, xs) if xs[0] == Types::BOOL => (xs[0], Slot::One),
+                    TyKind::Adt(_, xs) if xs[0] == Types::FLOAT32 => (xs[0], Slot::Four),
+                    TyKind::Adt(_, xs) => (xs[0], Slot::Eight),
+                    _ => return None,
+                };
+                let mut parts = Vec::with_capacity(items.len());
+                for x in items {
+                    parts.push(self.value(x)?);
+                }
+                let mut object = Vec::new();
+                object.extend_from_slice(&(items.len() as u32).to_le_bytes());
+                object.extend_from_slice(&(items.len() as u32).to_le_bytes());
+                for v in parts {
+                    match (slot, v) {
+                        (Slot::One, StaticValue::I64(b)) => object.push(b as u8),
+                        (Slot::One, StaticValue::I32(b)) => object.push(b as u8),
+                        (Slot::Four, v @ StaticValue::F32(_)) => v.bytes(&mut object, 4),
+                        (Slot::Eight, v) if val_type(types, elem).is_some() => {
+                            v.bytes(&mut object, SLOT as usize)
+                        }
+                        _ => return None,
+                    }
+                }
+                StaticValue::I32(self.object(e, object))
+            }
+            _ => return None,
+        })
+    }
+
+    /// Writes `object` as a static one, built by `e`: its size, a negative
+    /// count, then the object. Its address.
+    fn object(&mut self, e: &TExpr, object: Vec<u8>) -> u32 {
+        let size = object.len().max(8).next_multiple_of(8);
+        self.data.extend_from_slice(&(size as u32).to_le_bytes());
+        self.data.extend_from_slice(&(-1i32).to_le_bytes());
+        let at = STATIC_START + self.data.len() as u32;
+        self.data.extend_from_slice(&object);
+        self.data.resize(self.data.len() + size - object.len(), 0);
+        self.exprs.insert(e as *const TExpr as usize, at);
+        at
+    }
 }
 
 impl Strings {
@@ -11902,9 +12096,28 @@ impl Strings {
             }
             at
         });
+        // The values of constants made of literals, laid out as static
+        // objects (see [`StaticValue`]).
+        let mut statics = HashMap::new();
+        {
+            let mut lay = StaticLayout {
+                program,
+                addrs: &addrs,
+                nullary: &nullary,
+                data: &mut data,
+                funcs: HashMap::new(),
+                exprs: &mut statics,
+            };
+            for (i, f) in program.funcs.iter().enumerate() {
+                if f.constant && f.params.is_empty() && live[i] {
+                    lay.func(i);
+                }
+            }
+        }
         let heap_start = (STATIC_START as usize + data.len()) as i32;
         Strings {
             zones,
+            statics,
             tables,
             used,
             addrs,

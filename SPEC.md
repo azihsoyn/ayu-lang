@@ -1701,11 +1701,16 @@ print("${password}")                  // error: a Secret is never shown, printed
   `Secret.new(raw)`), or what `expose()` gave. A `String` or an array that outgrows its
   memory wipes the old one and stays marked, and so does a text that a marked one is added
   to (`"Bearer " + key.expose()`). A program that makes no `Secret` is compiled as before.
+  The ways in clean up after themselves: `read_secret_file(path)` wipes all it read, and
+  the text the environment comes in, which `std/config` cuts each variable out of, is
+  wiped in a program that makes a `Secret`. A request, a row or a file of settings that a
+  `Secret` was read out of is not: it is freed as any text is.
   This shortens the time a secret is in memory; it does not promise that none is left:
   - a value is wiped when it is freed, which may be as late as the end of the function that
     holds it, and not at all if the program ends or fails first;
-  - what was freed before `Secret.new` is not wiped (the text a key was cut out of), nor is
-    what is worked out from the value after `expose()` (a `substring`, a `to_bytes()`, the
+  - what was freed before `Secret.new` is not wiped, nor is the text a key was cut out of
+    (`Secret.new(read_file(path)?.trim())` leaves the file's: use `read_secret_file`), nor
+    is what is worked out from the value after `expose()` (a `substring`, a `to_bytes()`, the
     bytes of one copied into another `Bytes`);
   - a literal or a constant is part of the program, and is not wiped;
   - a closure, a channel or a task inside a `Secret` is not marked, nor what it holds;
@@ -2491,6 +2496,8 @@ Rules:
     the process about the program is the program's to decide, in the functions whose
     signatures say `Log`. Only `Log` takes an argument: `Stdio[Warn]` is an error.
   - `Fs`: `read_file(path) -> Result[String, String]` (UTF-8 text),
+    `read_secret_file(path) -> Result[Secret[String], String]` (a key or a password kept in
+    a file, without the line end the file ends with; one that is empty is an error),
     `write_file(path, text) -> Result[(), String]`, `file_exists(path)`, and
     `read_dir(path) -> Result[Array[String], String]`: the names in a directory, files and
     directories alike, sorted by their bytes (what a compiler written in Ayu needs to read

@@ -4512,6 +4512,16 @@ fn wipe_marked(s: &mut InstructionSink<'_>, object: u32) {
     s.end();
 }
 
+/// Marks the object in local `object` [`WIPE`], which is not a static one.
+fn mark_object(s: &mut InstructionSink<'_>, object: u32) {
+    header_of(s, object);
+    header_of(s, object);
+    s.i32_load(mem(HDR_SIZE, 2))
+        .i32_const(WIPE)
+        .i32_or()
+        .i32_store(mem(HDR_SIZE, 2));
+}
+
 /// Marks the object in local `to`, which the caller holds alone, if the one in
 /// `from` is marked: a copy of a marked object's bytes is wiped as it is.
 fn carry_mark(s: &mut InstructionSink<'_>, from: u32, to: u32) {
@@ -7632,6 +7642,15 @@ impl Ctx<'_> {
                     .i32_add()
                     .local_get(n)
                     .call(self.func_index(Callee::Builtin(*b)));
+                // All of the environment's variables come as one text, which
+                // `std/config` cuts a `Secret` out of: it is wiped too, in a
+                // module that has what wipes it. (So are one variable and
+                // an argument, which come the same way.)
+                if *b == Builtin::EnvTake
+                    && self.rc.is_some_and(|rc| rc.marks.contains(&Types::STRING))
+                {
+                    mark_object(s, text);
+                }
                 s.local_get(text);
             }
             TExprKind::Call(Callee::Builtin(b @ (Builtin::DomValue | Builtin::NetError)), _) => {
@@ -15694,12 +15713,7 @@ impl RcPlan {
             .if_(BlockType::Empty)
             .return_()
             .end();
-        header_of(&mut s, object);
-        header_of(&mut s, object);
-        s.i32_load(mem(HDR_SIZE, 2))
-            .i32_const(WIPE)
-            .i32_or()
-            .i32_store(mem(HDR_SIZE, 2));
+        mark_object(&mut s, object);
         s.i32_const(0).local_set(next);
         match types.kind(ty).clone() {
             TyKind::Adt(a, args) if a == ARRAY => {

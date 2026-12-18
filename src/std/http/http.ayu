@@ -4906,11 +4906,14 @@ struct TlsSettings {
   trust: String
   client: Bool
   cert: String
-  key: Secret[String]
+  // `None` without a certificate of its own, and not an empty `Secret`: a
+  // program that makes one looks, at each text it frees, for whether to wipe
+  // it (SPEC §4), and most clients hold no secret.
+  key: Option[Secret[String]]
 }
 
 /// A client with the careful settings.
-pub fn client() -> Client = Client { timeout_ms: 30000, max_body: 10485760, redirects: 0, public_only: false, secrets: [], tls: TlsSettings { trust: "", client: false, cert: "", key: Secret.new("") }, keep: true }
+pub fn client() -> Client = Client { timeout_ms: 30000, max_body: 10485760, redirects: 0, public_only: false, secrets: [], tls: TlsSettings { trust: "", client: false, cert: "", key: None }, keep: true }
 
 /// GET `url`, with the careful settings: `http.client().get(url)`.
 pub fn fetch(url: String) -> Result[Response, ClientError] with Net = client().get(url)
@@ -4984,7 +4987,7 @@ impl Client {
   /// empty or unreadable certificate or key makes each `https://` call
   /// `Invalid`; an `http://` call shows no certificate.
   pub fn client_cert(self, cert: String, key: Secret[String]) -> Client =
-    Client { timeout_ms: self.timeout_ms, max_body: self.max_body, redirects: self.redirects, public_only: self.public_only, secrets: self.secrets, tls: TlsSettings { trust: self.tls.trust, client: true, cert: cert, key: key }, keep: self.keep }
+    Client { timeout_ms: self.timeout_ms, max_body: self.max_body, redirects: self.redirects, public_only: self.public_only, secrets: self.secrets, tls: TlsSettings { trust: self.tls.trust, client: true, cert: cert, key: Some(key) }, keep: self.keep }
 
   /// GET `url`: `self.send(http.request("GET", url))`.
   pub fn get(self, url: String) -> Result[Response, ClientError] with Net = self.send(request("GET", url))
@@ -5169,7 +5172,10 @@ fn encoded(c: Client, req: Request) -> Bytes {
   for s in c.secrets {
     parts = parts.push(netstring("s") + netstring(s.0) + netstring(s.1.expose()))
   }
-  let settings = netstring(req.method) + netstring(url) + netstring("${c.timeout_ms}") + netstring("${c.max_body}") + netstring("${c.redirects}") + netstring(if c.public_only { "1" } else { "0" }) + netstring(c.tls.trust) + netstring(if c.tls.client { "1" } else { "0" }) + netstring(c.tls.cert) + netstring(c.tls.key.expose()) + netstring(if c.keep { "1" } else { "0" }) + netstring("${req.headers.len() + c.secrets.len()}")
+  let settings = netstring(req.method) + netstring(url) + netstring("${c.timeout_ms}") + netstring("${c.max_body}") + netstring("${c.redirects}") + netstring(if c.public_only { "1" } else { "0" }) + netstring(c.tls.trust) + netstring(if c.tls.client { "1" } else { "0" }) + netstring(c.tls.cert) + netstring(match c.tls.key {
+    Some(key) => key.expose()
+    None => ""
+  }) + netstring(if c.keep { "1" } else { "0" }) + netstring("${req.headers.len() + c.secrets.len()}")
   (settings + parts.join("")).to_bytes().concat(req.body)
 }
 

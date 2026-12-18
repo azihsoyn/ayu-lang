@@ -10,6 +10,31 @@ pub fn read_file(path: String) -> Result[String, String] with Fs {
   if n >= 0 { Ok(fs_take(n)) } else { Err(fs_take(-1 - n)) }
 }
 
+/// The secret in the file at `path`, which must be UTF-8 text: a key, or a
+/// password a container is given as a file. Without the line end the file ends
+/// with, if it has one, and nothing else is taken off. A file with nothing in
+/// it, or only spaces, is an error: a key that is empty signs for anyone.
+pub fn read_secret_file(path: String) -> Result[Secret[String], String] with Fs {
+  // A `Secret` too, so that the whole text is wiped with the line end's
+  // part gone. (`trim()` would make a copy that is not.)
+  let whole = Secret.new(read_file(path)?)
+  let text = whole.expose()
+  if only_spaces(text) { return Err("${path}: is empty") }
+  let end = if text.ends_with("\r\n") { 2 } else if text.ends_with("\n") { 1 } else { 0 }
+  Ok(Secret.new(text.substring(0, text.len() - end)))
+}
+
+// Whether `s` has nothing but what `trim()` takes off, without a copy of it.
+fn only_spaces(s: String) -> Bool {
+  var i = 0
+  while i < s.len() {
+    let c = s.byte_at(i)
+    if c != 32 && (c < 9 || c > 13) { return false }
+    i = i + 1
+  }
+  true
+}
+
 /// Writes `text` to the file at `path`, replacing what it held.
 pub fn write_file(path: String, text: String) -> Result[(), String] with Fs {
   let n = fs_write(path, text)

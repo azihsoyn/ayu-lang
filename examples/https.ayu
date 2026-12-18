@@ -34,8 +34,8 @@ fn serve(o: Options) -> Result[(), String] with Fs, Net, Spawn {
     Ok(text) => text
     Err(e) => return Err("the certificate could not be read: ${e}")
   }
-  let key = match read_file(o.key) {
-    Ok(text) => Secret.new(text)
+  let key = match read_secret_file(o.key) {
+    Ok(key) => key
     Err(e) => return Err("the key could not be read: ${e}")
   }
   let host = if o.public { "0.0.0.0" } else { "127.0.0.1" }

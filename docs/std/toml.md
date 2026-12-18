@@ -98,7 +98,7 @@ Reads TOML text as a `T`.
 ### write
 
 ```ayu fragment
-fn toml.write[T: json.ToJson](x: T) -> Result[String, json.Error]
+fn toml.write[T: json.ToJson + PIIFree](x: T) -> Result[String, json.Error]
 ```
 
 `x` as TOML, which `read` reads back as `x`. A struct is a table: its
@@ -107,7 +107,7 @@ struct under its header (`[database]`), and each list of structs as an
 array of tables (`[[authors]]`). TOML is a table at the top and has no
 null, so it is an error for a value that is not a struct, and for a
 `None` in a list; a field that is `None` is left out, which reads back as
-`None`.
+`None`. A type that holds a `PII` is a type error without `json.exposed`.
 
 ### parse
 

@@ -368,9 +368,10 @@ As `verify`, at the time `now`.
 ### sign
 
 ```ayu fragment
-fn auth.sign[C: json.ToJson](claims: C, key: rsa.PrivateKey, kid: Option[String]) -> Result[String, auth.Error]
+fn auth.sign[C: json.ToJson + PIIFree](claims: C, key: rsa.PrivateKey, kid: Option[String]) -> Result[String, auth.Error]
 ```
 
 A token of `claims`, signed with `key` (RS256), its header naming `kid`
 if there is one. The claims are the caller's: `exp`, `iat`, `iss` and
-`aud` are written as they are given.
+`aud` are written as they are given. Whoever holds the token can read
+them, so claims that hold a `PII` are a type error without `json.exposed`.

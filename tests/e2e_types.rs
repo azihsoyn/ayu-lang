@@ -1151,7 +1151,7 @@ enum Lax derives Eq, Show, Json {
   Memo(body: String)
 }
 
-fn out[T: json.ToJson](r: Result[T, json.Error]) -> String = match r {
+fn out[T: json.ToJson + PIIFree](r: Result[T, json.Error]) -> String = match r {
   Ok(x) => json.write(x),
   Err(e) => "error ${e}",
 }
@@ -2425,7 +2425,7 @@ struct Kept derives Json {
 
 struct Empty derives Json {}
 
-fn same[T: json.ToJson](x: T) -> String {
+fn same[T: json.ToJson + PIIFree](x: T) -> String {
   let a = json.write(x)
   let b = json.write(json.value(x))
   let c = json.pretty(x)

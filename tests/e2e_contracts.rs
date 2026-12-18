@@ -1310,6 +1310,86 @@ fn no_way_to_an_endpoints_url_takes_personal_data() {
     assert!(e.contains("`[T: PIIFree]`"), "{e}");
 }
 
+/// `log_info(json.write(customer))`: the text of a type that holds a `PII` has
+/// its real value in it, so each writer asks for `json.exposed`.
+#[test]
+fn personal_data_is_not_written_as_text_unless_it_is_exposed() {
+    let program = |call: &str| {
+        format!(
+            "import \"std/auth\"\nimport \"std/rsa\"\nimport \"std/csv\"\nimport \"std/json\"\nimport \"std/toml\"\nimport \"std/yaml\"\n\
+             struct Customer derives Json {{ id: Int, email: PII[String] }}\n\
+             fn f(x: Customer, key: rsa.PrivateKey) {{ let _ = {call} }}\npub fn main() {{}}\n"
+        )
+    };
+    for (call, exposed) in [
+        ("json.write(x)", "json.write(json.exposed(x))"),
+        (
+            "json.write([Some(x)])",
+            "json.write(json.exposed([Some(x)]))",
+        ),
+        ("json.write_bytes(x)", "json.write_bytes(json.exposed(x))"),
+        ("json.pretty(x)", "json.pretty(json.exposed(x))"),
+        ("json.value(x)", "json.value(json.exposed(x))"),
+        ("yaml.write(x)", "yaml.write(json.exposed(x))"),
+        ("toml.write(x)", "toml.write(json.exposed(x))"),
+        (
+            "csv.write([x], bom: false)",
+            "csv.write([x].map(json.exposed), bom: false)",
+        ),
+        (
+            "auth.sign(x, key, None)",
+            "auth.sign(json.exposed(x), key, None)",
+        ),
+    ] {
+        let e = ayu::compile(&program(call)).expect_err(call);
+        assert!(
+            e.span.file == 0
+                && e.message.contains("holds a PII at Customer.email")
+                && e.message.contains("json.exposed"),
+            "{call}: {}",
+            e.message
+        );
+        ayu::compile(&program(exposed)).expect(exposed);
+    }
+}
+
+/// What `src` prints, a line each.
+fn lines(src: &str) -> String {
+    let out = printed(src);
+    out.iter().map(|v| format!("{v}\n")).collect()
+}
+
+/// What is exposed writes as the value does, is not shown, and a response,
+/// a request's body and the JSON of a field need nothing.
+#[test]
+fn exposed_personal_data_writes_as_the_value_and_a_response_needs_none() {
+    let head = "import \"std/http\"\nimport \"std/json\"\n\
+         struct Customer derives Json { id: Int, email: PII[String] }\n\
+         enum Found derives Json { Nobody, One(Customer), Two(a: Customer, b: PII[String]) }\n";
+    assert_eq!(
+        lines(&format!(
+            "{head}pub fn main() with Stdio {{\n\
+             \x20 let c = Customer {{ id: 1, email: PII.new(\"a@b\") }}\n\
+             \x20 print(json.write(json.exposed(c)))\n\
+             \x20 print(json.write(json.exposed([One(c), Nobody])))\n\
+             \x20 print(json.write(json.value(json.exposed(Two(a: c, b: PII.new(\"d\"))))))\n\
+             \x20 print(http.json(200, c).body.decode_utf8().unwrap_or(\"\"))\n}}\n"
+        )),
+        "{\"id\":1,\"email\":\"a@b\"}\n\
+         [{\"type\":\"One\",\"value\":{\"id\":1,\"email\":\"a@b\"}},{\"type\":\"Nobody\"}]\n\
+         {\"type\":\"Two\",\"value\":{\"a\":{\"id\":1,\"email\":\"a@b\"},\"b\":\"d\"}}\n\
+         {\"id\":1,\"email\":\"a@b\"}\n"
+    );
+    compile_err(&format!(
+        "{head}pub fn main() with Stdio {{ print(\"${{json.exposed(PII.new(\"a\"))}}\") }}\n"
+    ));
+    // A type of the program's own by that name is nothing special.
+    let e = compile_err(
+        "import \"std/json\"\nstruct Exposed[T] derives Json { value: T }\npub fn main() { let _ = json.write(Exposed { value: PII.new(\"a\") }) }\n",
+    );
+    assert!(e.contains("holds a PII"), "{e}");
+}
+
 /// A program's own capability: declared with `capability`, listed after
 /// `with` like a built-in one, and required of every caller.
 #[test]

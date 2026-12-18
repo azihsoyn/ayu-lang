@@ -143,7 +143,7 @@ struct Later derives Json {
   nbf: Int
 }
 
-fn signed[C: json.ToJson](claims: C, kid: Option[String]) -> String = match private_key() {
+fn signed[C: json.ToJson + PIIFree](claims: C, kid: Option[String]) -> String = match private_key() {
   Some(key) => auth.sign(claims, key, kid).unwrap_or("")
   None => ""
 }

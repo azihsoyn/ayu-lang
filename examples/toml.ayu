@@ -86,7 +86,7 @@ test "TOML is the value that JSON would be" {
   assert_eq(as_json("when = 1979-05-27 07:32:00Z"), "{\"when\":\"1979-05-27 07:32:00Z\"}")
 }
 
-fn written[T: json.ToJson](x: T) -> String = match toml.write(x) {
+fn written[T: json.ToJson + PIIFree](x: T) -> String = match toml.write(x) {
   Ok(text) => text
   Err(why) => "${why}"
 }

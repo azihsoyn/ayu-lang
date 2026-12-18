@@ -931,7 +931,7 @@ struct Counts = Paged[Int] omit(cursor) partial derives Show
 
 pub fn main() with Stdio {
   let u = User { id: 1, email: PII.new("a@x.example"), plan: "pro", note: None, created_at: "today" }
-  print(json.write(NewUser.from(u)))
+  print(json.write(json.exposed(NewUser.from(u))))
   print(json.write(UserCard.from(u)))
   print("${UserCard.from(u)}")
   print("${UserCard.from(u) == UserCard { id: 1, plan: "pro" }}")
@@ -1217,8 +1217,8 @@ pub fn main() with Stdio {
   let s = Shop { id: 4, city: "Gifu" }
   print("${OrderLine.from(o, u)}")
   print("${Named.from(o, u)}")
-  print(json.write(Named.from(o, u)))
-  print(json.write(Named.from(o, User { id: 9, email: None, name: "x" })))
+  print(json.write(json.exposed(Named.from(o, u))))
+  print(json.write(json.exposed(Named.from(o, User { id: 9, email: None, name: "x" }))))
   print("${Row.from(o, u)} ${Row.from(o, u) == Row { id: 1, total: 30, user_id: 9, uid: 9, name: "ayu" }}")
   print("${Three.from(o, u, s)}")
   print("${Narrow.from(Three.from(o, u, s))}")
@@ -1226,7 +1226,7 @@ pub fn main() with Stdio {
   let p: Result[Patch, json.Error] = json.read("{\"n\": \"b\"}")
   print("${p}")
   print("${Twice.from(o, o)}")
-  print(json.write(Cased.from(o, u)))
+  print(json.write(json.exposed(Cased.from(o, u))))
   print("${Page.from(Paged { items: [1, 2].to_list(), total: 2 }, u)}")
 }
 "#;

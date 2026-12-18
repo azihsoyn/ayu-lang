@@ -417,14 +417,16 @@ impl Show for Value {
 
 // ---------------------------------------------------------------- writing
 
-/// `x` as JSON text, without spaces.
-pub fn write[T: ToJson](x: T) -> String = finish(x.write_json(Bytes.new(), -1))
+/// `x` as JSON text, without spaces. The text is a `String`, which may go
+/// anywhere, so a type that holds a `PII` is a type error: `json.exposed(x)`
+/// says that its real values are meant to be written (to a cache, a file).
+pub fn write[T: ToJson + PIIFree](x: T) -> String = finish(x.write_json(Bytes.new(), -1))
 
 /// As `write`, as bytes, to send or to store.
-pub fn write_bytes[T: ToJson](x: T) -> Bytes = x.write_json(Bytes.new(), -1)
+pub fn write_bytes[T: ToJson + PIIFree](x: T) -> Bytes = x.write_json(Bytes.new(), -1)
 
 /// `x` as JSON text for people: one item per line, indented by two spaces.
-pub fn pretty[T: ToJson](x: T) -> String = finish(x.write_json(Bytes.new(), 0))
+pub fn pretty[T: ToJson + PIIFree](x: T) -> String = finish(x.write_json(Bytes.new(), 0))
 
 // (Whether a field comes first is whether the object holds only its `{`:
 // what is written before a field never ends in one.)
@@ -2156,8 +2158,14 @@ pub fn inside[T](name: String, r: Result[T, Error]) -> Result[T, Error] = match 
   Err(e) => within(key(name), e)
 }
 
-/// `x` as a JSON value.
-pub fn value[T: ToJson](x: T) -> Value = x.to_json()
+/// `x` as a JSON value, which does not say what in it is personal: as with
+/// `write`, a type that holds a `PII` is a type error without `exposed`.
+pub fn value[T: ToJson + PIIFree](x: T) -> Value = x.to_json()
+
+/// The value of a field, for the `to_json` that `derives` writes: a type
+/// that holds a `PII` has one, and what writes it is checked. Public for
+/// it, not for programs.
+pub fn held_value[T: ToJson](x: T) -> Value = x.to_json()
 
 /// The fields of an object without those of `names` that are null: what a
 /// type that leaves a `None` out (`@json(omit_none)`) writes.
@@ -2191,6 +2199,24 @@ impl[T: FromJson] FromJson for Secret[T] {
 
 impl[T: ToJson] ToJson for PII[T] {
   fn to_json(self) -> Value = self.expose().to_json()
+}
+
+/// A value whose personal data is meant to be written: what `exposed` gives.
+/// It writes as the value does, and does not show.
+pub opaque struct Exposed[T] { value: T }
+
+/// `x`, to be written with the personal data it holds, where that is meant:
+/// `json.write(json.exposed(customer))` for a cache or a file. `json.pretty`,
+/// `yaml.write` and the others that refuse a `PII` take it too, and a review
+/// finds it as it finds `expose()`. A response (`http.json`) needs none.
+pub fn exposed[T: ToJson](x: T) -> Exposed[T] = Exposed { value: x }
+
+impl[T: ToJson] ToJson for Exposed[T] {
+  fn to_json(self) -> Value = self.value.to_json()
+
+  fn write_json(self, out: Bytes, depth: Int) -> Bytes = self.value.write_json(out, depth)
+
+  fn raw(self) -> Option[Bytes] = self.value.raw()
 }
 
 impl[T: FromJson] FromJson for PII[T] {

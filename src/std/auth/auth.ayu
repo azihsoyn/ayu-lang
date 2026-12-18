@@ -620,8 +620,9 @@ fn time(fields: Array[(String, json.Value)], name: String) -> Result[Option[Int]
 
 /// A token of `claims`, signed with `key` (RS256), its header naming `kid`
 /// if there is one. The claims are the caller's: `exp`, `iat`, `iss` and
-/// `aud` are written as they are given.
-pub fn sign[C: json.ToJson](claims: C, key: rsa.PrivateKey, kid: Option[String]) -> Result[String, Error] {
+/// `aud` are written as they are given. Whoever holds the token can read
+/// them, so claims that hold a `PII` are a type error without `json.exposed`.
+pub fn sign[C: json.ToJson + PIIFree](claims: C, key: rsa.PrivateKey, kid: Option[String]) -> Result[String, Error] {
   let header = match kid {
     Some(k) => json.Object([("alg", json.String("RS256")), ("typ", json.String("JWT")), ("kid", json.String(k))])
     None => json.Object([("alg", json.String("RS256")), ("typ", json.String("JWT"))])

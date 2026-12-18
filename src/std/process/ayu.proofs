@@ -1,7 +1,7 @@
 # The checks of std/process that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "74ce64f59eba4f6c"
+hash = "89ac47f7ac6e25bc"
 prelude = [
   "bytes_concat",
   "bytes_decode_utf8",
@@ -10,4 +10,8 @@ prelude = [
   "error_passed",
   "option_unwrap_or",
 ]
-proved = []
+proved = [
+  { fn = "std/process.run", kind = "overflow", nth = 1, check = "+" },
+  { fn = "std/process.run", kind = "overflow", nth = 4, check = "+" },
+  { fn = "std/process:zero_after", kind = "overflow", nth = 0, check = "+" },
+]

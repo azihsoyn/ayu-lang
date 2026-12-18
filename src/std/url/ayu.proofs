@@ -1,7 +1,7 @@
 # The checks of std/url that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "e449231f78f1454b"
+hash = "bfd77bfeeeda211b"
 prelude = [
   "Int.eq",
   "Option.eq",
@@ -33,6 +33,18 @@ proved = [
   { fn = "std/url.from", kind = "overflow", nth = 1, check = "+" },
   { fn = "std/url.parse", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/url.parse", kind = "overflow", nth = 1, check = "+" },
+  { fn = "std/url.route_int", kind = "overflow", nth = 0, check = "*" },
+  { fn = "std/url.route_int", kind = "overflow", nth = 0, check = "+" },
+  { fn = "std/url.route_int", kind = "overflow", nth = 2, check = "+" },
+  { fn = "std/url.route_int", kind = "overflow", nth = 0, check = "-" },
+  { fn = "std/url.route_int", kind = "overflow", nth = 1, check = "-" },
+  { fn = "std/url.route_int", kind = "overflow", nth = 2, check = "-" },
+  { fn = "std/url.route_int", kind = "overflow", nth = 3, check = "-" },
+  { fn = "std/url.route_int", kind = "overflow", nth = 4, check = "-" },
+  { fn = "std/url.route_int", kind = "overflow", nth = 5, check = "-" },
+  { fn = "std/url.route_int", kind = "requires", nth = 0, check = "'at' 0 <= index < len()" },
+  { fn = "std/url.route_int", kind = "requires", nth = 1, check = "'at' 0 <= index < len()" },
+  { fn = "std/url.route_int", kind = "requires", nth = 2, check = "'at' 0 <= index < len()" },
   { fn = "std/url.route_segments", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/url.route_segments", kind = "overflow", nth = 0, check = "-" },
   { fn = "std/url.route_segments", kind = "overflow", nth = 1, check = "-" },
@@ -43,6 +55,10 @@ proved = [
   { fn = "std/url:Url.query_value", kind = "overflow", nth = 1, check = "+" },
   { fn = "std/url:after_authority", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/url:cut", kind = "overflow", nth = 0, check = "+" },
+  { fn = "std/url:groups", kind = "overflow", nth = 0, check = "+" },
+  { fn = "std/url:groups", kind = "overflow", nth = 2, check = "+" },
+  { fn = "std/url:groups", kind = "overflow", nth = 4, check = "+" },
+  { fn = "std/url:groups", kind = "overflow", nth = 0, check = "-" },
   { fn = "std/url:hex", kind = "ensures", nth = 0, check = "-1 <= result && result <= 15" },
   { fn = "std/url:hex", kind = "overflow", nth = 0, check = "-" },
   { fn = "std/url:hex", kind = "overflow", nth = 1, check = "-" },
@@ -67,6 +83,7 @@ proved = [
   { fn = "std/url:ipv4", kind = "overflow", nth = 0, check = "-" },
   { fn = "std/url:ipv4", kind = "requires", nth = 0, check = "'at' 0 <= index < len()" },
   { fn = "std/url:ipv4", kind = "requires", nth = 1, check = "'at' 0 <= index < len()" },
+  { fn = "std/url:ipv6", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/url:is_scheme", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/url:is_scheme", kind = "requires", nth = 0, check = "'at' 0 <= index < len()" },
   { fn = "std/url:lower", kind = "overflow", nth = 0, check = "+" },

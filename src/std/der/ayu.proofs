@@ -1,7 +1,7 @@
 # The checks of std/der that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "1f204c9222f743a5"
+hash = "43e63bc9f9d3f1f5"
 prelude = [
   "Array.eq",
   "Bool.to_string",
@@ -29,8 +29,37 @@ prelude = [
 proved = [
   { fn = "std/der.integer_unsigned", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/der.integer_unsigned", kind = "overflow", nth = 0, check = "-" },
+  { fn = "std/der.pem", kind = "overflow", nth = 0, check = "+" },
+  { fn = "std/der.pem", kind = "overflow", nth = 0, check = "-" },
   { fn = "std/der.small", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/der.to_pem", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/der.to_pem", kind = "overflow", nth = 1, check = "+" },
+  { fn = "std/der:compare", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/der:joined", kind = "overflow", nth = 0, check = "+" },
+  { fn = "std/der:length", kind = "overflow", nth = 0, check = "+" },
+  { fn = "std/der:oid", kind = "overflow", nth = 0, check = "*" },
+  { fn = "std/der:oid", kind = "overflow", nth = 1, check = "*" },
+  { fn = "std/der:oid", kind = "overflow", nth = 0, check = "+" },
+  { fn = "std/der:oid", kind = "overflow", nth = 1, check = "+" },
+  { fn = "std/der:oid", kind = "overflow", nth = 0, check = "-" },
+  { fn = "std/der:oid_bytes", kind = "overflow", nth = 1, check = "+" },
+  { fn = "std/der:oid_bytes", kind = "requires", nth = 0, check = "'at' 0 <= index < len()" },
+  { fn = "std/der:oid_bytes", kind = "requires", nth = 1, check = "'at' 0 <= index < len()" },
+  { fn = "std/der:oid_bytes", kind = "requires", nth = 2, check = "'at' 0 <= index < len()" },
+  { fn = "std/der:value_at", kind = "overflow", nth = 0, check = "*" },
+  { fn = "std/der:value_at", kind = "overflow", nth = 0, check = "+" },
+  { fn = "std/der:value_at", kind = "overflow", nth = 1, check = "+" },
+  { fn = "std/der:value_at", kind = "overflow", nth = 2, check = "+" },
+  { fn = "std/der:value_at", kind = "overflow", nth = 3, check = "+" },
+  { fn = "std/der:value_at", kind = "overflow", nth = 5, check = "+" },
+  { fn = "std/der:value_at", kind = "overflow", nth = 6, check = "+" },
+  { fn = "std/der:value_at", kind = "overflow", nth = 8, check = "+" },
+  { fn = "std/der:value_at", kind = "overflow", nth = 10, check = "+" },
+  { fn = "std/der:value_at", kind = "overflow", nth = 0, check = "-" },
+  { fn = "std/der:value_at", kind = "overflow", nth = 1, check = "-" },
+  { fn = "std/der:value_at", kind = "overflow", nth = 2, check = "-" },
+  { fn = "std/der:value_at", kind = "overflow", nth = 3, check = "-" },
+  { fn = "std/der:value_at", kind = "overflow", nth = 4, check = "-" },
+  { fn = "std/der:value_at", kind = "overflow", nth = 5, check = "-" },
+  { fn = "std/der:value_at", kind = "overflow", nth = 7, check = "-" },
 ]

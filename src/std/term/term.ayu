@@ -302,7 +302,7 @@ pub enum Depth derives Eq {
   TrueColor
 }
 
-fn esc() -> String = "\u{1b}"
+const esc: String = "\u{1b}"
 
 /// The bytes that change a terminal showing `before` into `now`: all of it
 /// when there is nothing before or its size differs, and otherwise the
@@ -315,10 +315,10 @@ pub fn changes(before: Option[Screen], now: Screen, depth: Depth) -> String {
     Some(b) => b.cols != now.cols || b.rows != now.rows
     None => true
   }
-  var out = esc() + "[?2026h" + esc() + "[?25l"
-  if whole { out = out + esc() + "[0m" + esc() + "[2J" }
+  var out = esc + "[?2026h" + esc + "[?25l"
+  if whole { out = out + esc + "[0m" + esc + "[2J" }
   var current = plain()
-  out = out + esc() + "[0m"
+  out = out + esc + "[0m"
   for y in 0..now.rows {
     var x = 0
     while x < now.cols {
@@ -342,7 +342,7 @@ pub fn changes(before: Option[Screen], now: Screen, depth: Depth) -> String {
         // A run never starts on the second cell of a wide character.
         var start = x
         if start > 0 && now.cells.at(y * now.cols + start) == "" { start = start - 1 }
-        out = out + esc() + "[${y + 1};${start + 1}H"
+        out = out + esc + "[${y + 1};${start + 1}H"
         for i in start..end {
           let at = y * now.cols + i
           let st = now.styles.at(at)
@@ -356,7 +356,7 @@ pub fn changes(before: Option[Screen], now: Screen, depth: Depth) -> String {
       }
     }
   }
-  out + esc() + "[0m" + esc() + "[?2026l"
+  out + esc + "[0m" + esc + "[?2026l"
 }
 
 // Whether the cell at `at` is as it was.
@@ -374,7 +374,7 @@ fn sgr(s: Style, depth: Depth) -> String {
   if s.reverse { codes = codes.push("7") }
   codes = color(codes, s.fg, 30, depth)
   codes = color(codes, s.bg, 40, depth)
-  esc() + "[" + codes.join(";") + "m"
+  esc + "[" + codes.join(";") + "m"
 }
 
 // `codes` with those of `c`, for the text (`base` 30) or behind it (40).
@@ -488,7 +488,7 @@ impl Keys {
   pub fn flush(self) -> (Array[Key], Keys) =
     if self.held == "" {
       (Array.new(), self)
-    } else if self.held == esc() {
+    } else if self.held == esc {
       ([Esc], keys())
     } else {
       // An escape that never ended is dropped: its bytes are not text.
@@ -499,8 +499,8 @@ impl Keys {
   pub fn holding(self) -> Bool = self.held != ""
 }
 
-fn paste_start() -> String = "\u{1b}[200~"
-fn paste_end() -> String = "\u{1b}[201~"
+const paste_start: String = "\u{1b}[200~"
+const paste_end: String = "\u{1b}[201~"
 
 // The key at byte `i` of `s` and where the next begins; `Some((None, next))`
 // for bytes that are no key, and None when `s` ends inside one.
@@ -512,9 +512,9 @@ fn one(s: String, i: Int) -> Option[(Option[Key], Int)] {
   }
   if i + 1 >= n { return None }
   let rest = s.substring(i, n)
-  if rest.starts_with(paste_start()) {
-    return match rest.find(paste_end()) {
-      Some(e) => Some((Some(Paste(rest.substring(paste_start().len(), e))), i + e + paste_end().len()))
+  if rest.starts_with(paste_start) {
+    return match rest.find(paste_end) {
+      Some(e) => Some((Some(Paste(rest.substring(paste_start.len(), e))), i + e + paste_end.len()))
       None => None
     }
   }
@@ -713,7 +713,7 @@ impl[S, M] App[S, M] {
     if size < 0 || term_raw(1) < 0 {
       return Err("term: standard input is not a terminal")
     }
-    let _ = term_write(entering())
+    let _ = term_write(entering)
     let inbox: Chan[M] = chan(64)
     let reader = spawn read_events(inbox, self.on_event, size)
     var tasks = [reader]
@@ -743,7 +743,7 @@ impl[S, M] App[S, M] {
     // terminal is put back only then, so no key is read after it.
     for t in tasks { t.cancel() }
     for t in tasks { let _ = t.join() }
-    let _ = term_write(leaving())
+    let _ = term_write(leaving)
     let _ = term_raw(0)
     Ok(state)
   }
@@ -751,8 +751,8 @@ impl[S, M] App[S, M] {
 
 // The main screen kept, the cursor hidden, pasted text marked, and the
 // keys as the kitty keyboard protocol's first level sends them; and back.
-fn entering() -> String = "\u{1b}[?1049h\u{1b}[?25l\u{1b}[?2004h\u{1b}[>1u\u{1b}[H\u{1b}[2J"
-fn leaving() -> String = "\u{1b}[0m\u{1b}[<u\u{1b}[?2004l\u{1b}[?25h\u{1b}[?1049l"
+const entering: String = "\u{1b}[?1049h\u{1b}[?25l\u{1b}[?2004h\u{1b}[>1u\u{1b}[H\u{1b}[2J"
+const leaving: String = "\u{1b}[0m\u{1b}[<u\u{1b}[?2004l\u{1b}[?25h\u{1b}[?1049l"
 
 // Reads keys and the terminal's size into `inbox`, until it is closed.
 fn read_events[M](inbox: Chan[M], on_event: fn(Event) -> M, size: Int) -> Result[(), String] with Stdio, Spawn {

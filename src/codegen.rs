@@ -7644,7 +7644,8 @@ impl Ctx<'_> {
                     .call(self.func_index(Callee::Builtin(*b)));
                 // All of the environment's variables come as one text, which
                 // `std/config` cuts a `Secret` out of: it is wiped too, in a
-                // module that has what wipes it.
+                // module that has what wipes it. (So are one variable and
+                // an argument, which come the same way.)
                 if *b == Builtin::EnvTake
                     && self.rc.is_some_and(|rc| rc.marks.contains(&Types::STRING))
                 {

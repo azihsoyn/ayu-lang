@@ -4905,8 +4905,8 @@ struct TlsSettings {
   client: Bool
   cert: String
   // `None` without a certificate of its own, and not an empty `Secret`: a
-  // program that makes one has its texts wiped (SPEC §4), and most clients
-  // hold no secret.
+  // program that makes one looks, at each text it frees, for whether to wipe
+  // it (SPEC §4), and most clients hold no secret.
   key: Option[Secret[String]]
 }
 

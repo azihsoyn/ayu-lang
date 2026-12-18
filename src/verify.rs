@@ -1698,6 +1698,11 @@ impl<'p> Cx<'p> {
                 ));
                 r
             }
+            // Whether bytes are UTF-8 is not modelled.
+            ArrayOp::Utf8 => {
+                self.approx = true;
+                self.new_const("Bool")
+            }
             ArrayOp::RawString => {
                 let s = self.new_const(STRING);
                 self.known_of(&pc, &format!("(= {} {len})", byte_len(&s)));

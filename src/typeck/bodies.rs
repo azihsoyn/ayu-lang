@@ -77,6 +77,14 @@ fn dump(types: &Types, adts: &[AdtDef], calls: &[Instance], e: &TExpr, out: &mut
             children.extend(fields.iter().map(Some));
             ("new", format!(" {tmp}"))
         }
+        TExprKind::Alloc {
+            tmp,
+            tag: Some(tag),
+            fields,
+        } => {
+            children.extend(fields.iter().map(Some));
+            ("ctor", format!(" {tag} {tmp}"))
+        }
         TExprKind::Load { obj, offset, .. } => {
             children.push(Some(obj));
             ("field", format!(" {}", offset / SLOT))

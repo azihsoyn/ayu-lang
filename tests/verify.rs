@@ -298,6 +298,68 @@ fn never(c: Char) -> Int
     }
 }
 
+/// A contract says what the functions it calls say, also to another
+/// package, which sees no other body of them: `places.put` asks for a place
+/// on the board by a private function, and `places.next` promises one.
+#[test]
+fn a_contracts_own_functions_are_read_by_another_package() {
+    if !has_z3() {
+        return;
+    }
+    let root = std::env::temp_dir().join(format!("ayu-contract-helpers-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("places")).unwrap();
+    std::fs::write(root.join("ayu.toml"), "").unwrap();
+    std::fs::write(
+        root.join("places/places.ayu"),
+        "fn last() -> Int = 8
+fn on_board(n: Int) -> Bool = 0 <= n && n <= last()
+fn found(at: Option[Int]) -> Bool = match at {
+  Some(n) => on_board(n)
+  None => true
+}
+pub fn put(n: Int where on_board(n)) -> Int = n
+pub fn next(n: Int) -> Option[Int]
+  ensures found(result)
+  = if 0 <= n && n < 8 { Some(n + 1) } else { None }
+pub fn middle() -> Int = 4
+",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("main.ayu"),
+        "import \"places\"
+pub fn inside(n: Int) -> Int = if n >= 0 && n < 9 { places.put(n) } else { 0 }
+pub fn outside(n: Int) -> Int = if n >= 0 { places.put(n) } else { 0 }
+pub fn after(n: Int) -> Int = match places.next(n) {
+  Some(m) => places.put(m)
+  None => 0
+}
+// What no contract says stays unknown: the body may change.
+pub fn body() -> Int
+  ensures result == 4
+  = places.middle()
+pub fn main() {}
+",
+    )
+    .unwrap();
+    let prog = ayu::check_path(&root.join("main.ayu"), ayu::Mode::Build, &mut Vec::new())
+        .unwrap_or_else(|e| panic!("{}", e.message));
+    let goals = verify(&prog).unwrap();
+    for (f, all) in [
+        ("inside", true),
+        ("outside", false),
+        ("after", true),
+        ("body", false),
+    ] {
+        let of: Vec<_> = goals.iter().filter(|g| g.func == f).collect();
+        assert!(!of.is_empty(), "{f}");
+        let proved = of.iter().all(|g| g.outcome == Outcome::Proved);
+        assert_eq!(proved, all, "{f}: {of:?}");
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// An `at` in a function that a caller's guard makes safe is still checked:
 /// the function is verified on its own, where `i` can be anything, and what
 /// one caller knows says nothing of the others.

@@ -72,6 +72,22 @@ test "a wide character takes two cells, and text is cut at the edge" {
   assert_eq(cut.lines(), ["a鮎"])
 }
 
+test "a screen has a terminal's size, and what is outside it is not drawn" {
+  let most = 9223372036854775807
+  let wide = term.screen(most, 1)
+  assert_eq((wide.cols(), wide.rows()), (65535, 1))
+  assert_eq(term.screen(-1, 2).lines(), ["", ""])
+  let s = term.screen(4, 2)
+  let fill = fn(x: Int, y: Int, w: Int, h: Int) -> Array[String] {
+    s.fill(term.Rect { x: x, y: y, w: w, h: h }, "#", term.plain()).lines()
+  }
+  assert_eq(fill(1, 1, most, most), ["    ", " ###"])
+  assert_eq(fill(-2, -1, 4, 2), ["##  ", "    "])
+  assert_eq(fill(-most, 0, most, 2), ["    ", "    "])
+  assert_eq(fill(4, 0, 1, 1), ["    ", "    "])
+  assert_eq(fill(0, 0, -1, 2), ["    ", "    "])
+}
+
 test "the view draws the list, the selected one reversed" {
   let s = view(fish(), term.screen(20, 5))
   assert_eq(s.lines().at(1), "ayu 鮎              ")
@@ -121,6 +137,9 @@ test "keys are read from what the terminal sends" {
   // The kitty protocol's Ctrl+c.
   let (kitty, _) = term.keys().read("\u{1b}[99;5u")
   assert_eq(kitty, [term.Ctrl("c")])
+  // Modifiers no terminal sends are none.
+  let (odd, _) = term.keys().read("\u{1b}[97;-9223372036854775808u")
+  assert_eq(odd, [term.Char("a")])
 }
 
 test "an escape cut between two reads waits for the rest; Esc alone is Esc" {

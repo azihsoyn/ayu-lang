@@ -1358,9 +1358,8 @@ A value that must not be shown. It has no `Show` and no `Json`, so
 printing it, putting it in a string or a response, or deriving `Show` for
 a type that holds it is a type error. `expose()` takes the value out
 where it is needed, which a review can find. Its memory is filled with
-zeros when it is freed, and so are copies of its text and what the host
-handed the program; what was computed from it, and copies outside the
-program, are not.
+zeros when it is freed; what was worked out from it, and copies outside
+the program, are not.
 
 #### Secret.new
 

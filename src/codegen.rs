@@ -85,8 +85,7 @@ const HEAP_PTR: u32 = 0;
 pub const HEADER: u32 = 8;
 const HDR_SIZE: u32 = 0;
 /// The low bit of an object's size, which is a multiple of 8: set by
-/// `Secret.new` on what a `Secret` holds (SPEC §4), and where the host hands
-/// the program a text, which one may be cut out of, so that whatever lets go
+/// `Secret.new` on what a `Secret` holds (SPEC §4), so that whatever lets go
 /// of the object last, through the `Secret` or a variable that held the value
 /// before, fills it with zeros ([`wipe_marked`]). Not a bit of the count,
 /// which many places compare with 1. Only a module that makes a `Secret` has
@@ -1669,7 +1668,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             str_eq_function(),
             int_to_str_function(alloc_index),
             str_find_function(drop_str),
-            str_slice_function(alloc_index, drop_str, wipes),
+            str_slice_function(alloc_index, drop_str),
             str_affix_function(false, drop_str),
             str_affix_function(true, drop_str),
             str_trim_function(slice),
@@ -1680,8 +1679,8 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             str_compare_function(drop_str),
             str_compare_function(None),
             str_append_int_function(alloc_index, drop_str, rc.is_some(), threaded, wipes),
-            str_case_function(alloc_index, drop_str, wipes),
-            str_split_function(alloc_index, drop_str, wipes),
+            str_case_function(alloc_index, drop_str),
+            str_split_function(alloc_index, drop_str),
             str_append_short_function(str_base + STR_CONCAT, rc.is_some(), threaded, wipes),
             str_find_function(None),
             str_room_function(alloc_index),
@@ -1724,7 +1723,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
                 &[Types::INT, Types::BOOL],
                 Types::BOOL,
             ));
-            codes.function(&array_alloc_function(alloc_index, rc.wipes()));
+            codes.function(&array_alloc_function(alloc_index));
             let own = add_type(
                 &mut types,
                 &[Types::BOOL, Types::BOOL, Types::BOOL, Types::BOOL],
@@ -4147,12 +4146,7 @@ fn bytes_skip_space_function() -> Function {
 /// `ayu.array_alloc(capacity: i64, shift: i32) -> array`: an empty array
 /// with `1 << shift` bytes a slot. A negative
 /// capacity is 0; one beyond [`ARR_MAX`] traps.
-///
-/// With `wipes`, an array with one byte a slot is marked [`WIPE`] from the
-/// start: a `Secret` is often put together in a `Bytes` byte by byte (read
-/// from base64, or from a file of settings). An `Array[Bool]` is one too, so
-/// [`RcPlan::new`] has both among the types whose drops look for the mark.
-fn array_alloc_function(alloc_index: u32, wipes: bool) -> Function {
+fn array_alloc_function(alloc_index: u32) -> Function {
     let ([capacity, shift], mut l) = Locals::params();
     let array = l.i32();
     let mut f = l.function();
@@ -4184,11 +4178,6 @@ fn array_alloc_function(alloc_index: u32, wipes: bool) -> Function {
         .local_get(capacity)
         .i32_wrap_i64()
         .i32_store(mem(ARR_CAP, 2));
-    if wipes {
-        s.local_get(shift).i32_eqz().if_(BlockType::Empty);
-        mark_object(&mut s, array);
-        s.end();
-    }
     s.local_get(array).end();
     f
 }
@@ -6400,24 +6389,6 @@ impl Ctx<'_> {
         s.local_get(out);
     }
 
-    /// In a module that marks, marks the object of type `ty` in local `object`,
-    /// which the host has just filled: a variable of the environment, a file, a
-    /// request. A `Secret` may be cut out of it, and the whole text would stay
-    /// in memory after it.
-    fn mark_from_host(&self, s: &mut InstructionSink<'_>, ty: Ty, object: u32) {
-        if self.rc.is_some_and(|rc| rc.marks.contains(&ty)) {
-            mark_object(s, object);
-        }
-    }
-
-    /// In a module that marks, [`carry_mark`] from the `Bytes` in local `from`
-    /// to the text of its bytes in local `to`.
-    fn carry_text(&self, s: &mut InstructionSink<'_>, from: u32, to: u32) {
-        if self.rc.is_some_and(|rc| rc.marks.contains(&Types::STRING)) {
-            carry_mark(s, from, to);
-        }
-    }
-
     /// At a function's exit: drops what its locals own. A value being
     /// returned is on the stack and stays there.
     fn drop_owners(&self, s: &mut InstructionSink<'_>) {
@@ -6957,7 +6928,6 @@ impl Ctx<'_> {
                     .i64_sub()
                     .i32_wrap_i64()
                     .memory_copy(0, 0);
-                self.carry_text(s, tb, ts);
                 if owned {
                     s.local_get(tb);
                     self.drop_value(s, args[0].ty);
@@ -6986,7 +6956,6 @@ impl Ctx<'_> {
                     .local_get(tb)
                     .i32_load(mem(ARR_LEN, 2))
                     .memory_copy(0, 0);
-                self.carry_text(s, tb, ts);
                 s.local_get(tb);
                 self.drop_value(s, args[0].ty);
                 s.local_get(ts);
@@ -7609,7 +7578,6 @@ impl Ctx<'_> {
                 }
                 s.call(self.func_index(Callee::Builtin(Builtin::Read)))
                     .i32_store(mem(STR_LEN, 2));
-                self.mark_from_host(s, Types::STRING, text);
                 s.local_get(text);
             }
             TExprKind::Call(Callee::Builtin(Builtin::ReadBytes), args) => {
@@ -7636,7 +7604,6 @@ impl Ctx<'_> {
                 }
                 s.call(self.func_index(Callee::Builtin(Builtin::ReadBytes)))
                     .i32_store(mem(ARR_LEN, 2));
-                self.mark_from_host(s, Types::BYTES, bytes);
                 s.local_get(bytes);
             }
             TExprKind::Call(Callee::Builtin(b), args) if b.takes_bytes() => {
@@ -7656,7 +7623,6 @@ impl Ctx<'_> {
                     .i32_add()
                     .local_get(n)
                     .call(self.func_index(Callee::Builtin(*b)));
-                self.mark_from_host(s, Types::BYTES, bytes);
                 s.local_get(bytes);
             }
             TExprKind::Call(Callee::Builtin(b), args) if b.takes() => {
@@ -7676,7 +7642,14 @@ impl Ctx<'_> {
                     .i32_add()
                     .local_get(n)
                     .call(self.func_index(Callee::Builtin(*b)));
-                self.mark_from_host(s, Types::STRING, text);
+                // All of the environment's variables come as one text, which
+                // `std/config` cuts a `Secret` out of: it is wiped too, in a
+                // module that has what wipes it.
+                if *b == Builtin::EnvTake
+                    && self.rc.is_some_and(|rc| rc.marks.contains(&Types::STRING))
+                {
+                    mark_object(s, text);
+                }
                 s.local_get(text);
             }
             TExprKind::Call(Callee::Builtin(b @ (Builtin::DomValue | Builtin::NetError)), _) => {
@@ -7717,7 +7690,6 @@ impl Ctx<'_> {
                     .local_set(n);
                 s.end();
                 s.local_get(text).local_get(n).i32_store(mem(STR_LEN, 2));
-                self.mark_from_host(s, Types::STRING, text);
                 s.local_get(text);
             }
             TExprKind::Call(Callee::Builtin(Builtin::Write), args) if self.rc.is_some() => {
@@ -12886,7 +12858,7 @@ fn str_find_function(drop_str: Option<u32>) -> Function {
 
 /// `ayu.str_slice(s, from, to) -> string`: bytes `from..to`, both clamped to
 /// `0..=len`, and `to` to at least `from`.
-fn str_slice_function(alloc: u32, drop_str: Option<u32>, wipes: bool) -> Function {
+fn str_slice_function(alloc: u32, drop_str: Option<u32>) -> Function {
     let ([text, from, to], mut l) = Locals::params();
     let len = l.i64();
     let result = l.i32();
@@ -12944,9 +12916,6 @@ fn str_slice_function(alloc: u32, drop_str: Option<u32>, wipes: bool) -> Functio
         .i64_sub()
         .i32_wrap_i64();
     copy_bytes(&mut s, copy);
-    if wipes {
-        carry_mark(&mut s, text, result);
-    }
     drop_str_params(&mut s, 1, drop_str);
     s.local_get(result).end();
     f
@@ -12957,7 +12926,7 @@ fn str_slice_function(alloc: u32, drop_str: Option<u32>, wipes: bool) -> Functio
 /// the byte with bit 0x20 turned over. Sixteen bytes an instruction while
 /// sixteen are left; other bytes, those of longer characters among them,
 /// stay as they are.
-fn str_case_function(alloc: u32, drop_str: Option<u32>, wipes: bool) -> Function {
+fn str_case_function(alloc: u32, drop_str: Option<u32>) -> Function {
     let ([text, low], mut l) = Locals::params();
     let len = l.i32();
     let result = l.i32();
@@ -13024,9 +12993,6 @@ fn str_case_function(alloc: u32, drop_str: Option<u32>, wipes: bool) -> Function
         .i32_store8(mem(STR_BYTES, 0));
     s.local_get(i).i32_const(1).i32_add().local_set(i);
     s.br(0).end().end();
-    if wipes {
-        carry_mark(&mut s, text, result);
-    }
     drop_str_params(&mut s, 1, drop_str);
     s.local_get(result).end();
     f
@@ -13036,7 +13002,7 @@ fn str_case_function(alloc: u32, drop_str: Option<u32>, wipes: bool) -> Function
 /// bytes that are `byte`, each a new string. The bytes are counted first,
 /// sixteen an instruction, so the array is allocated once with room for
 /// every part; then they are found again, and each part copied out.
-fn str_split_function(alloc: u32, drop_str: Option<u32>, wipes: bool) -> Function {
+fn str_split_function(alloc: u32, drop_str: Option<u32>) -> Function {
     let ([text, byte], mut l) = Locals::params();
     let len = l.i32();
     let array = l.i32();
@@ -13144,9 +13110,6 @@ fn str_split_function(alloc: u32, drop_str: Option<u32>, wipes: bool) -> Functio
             .i32_add();
         s.local_get(to).local_get(from).i32_sub();
         copy_bytes(s, copy);
-        if wipes {
-            carry_mark(s, text, part);
-        }
         s.local_get(slot).local_get(part).i32_store(mem(0, 2));
         s.local_get(slot).i32_const(8).i32_add().local_set(slot);
         s.local_get(to).i32_const(1).i32_add().local_set(from);
@@ -15403,15 +15366,6 @@ impl RcPlan {
             .copied()
             .filter(|t| made.contains(t) && is_secret(&types, &program.adts, *t))
             .collect();
-        // With them, what the host hands the program, which a `Secret` may be
-        // cut out of (see [`Ctx::mark_from_host`]), and every array with one
-        // byte a slot (see [`array_alloc_function`]).
-        if !work.is_empty() {
-            work.extend([Types::STRING, Types::BYTES]);
-            work.extend(order.iter().copied().filter(|t| {
-                matches!(types.kind(*t), TyKind::Adt(a, xs) if *a == ARRAY && xs[0] == Types::BOOL)
-            }));
-        }
         let mut marked = std::collections::HashSet::new();
         while let Some(ty) = work.pop() {
             let skip = match types.kind(ty) {

@@ -402,10 +402,10 @@ fn given(wasm: &[u8], func: &str, answer: &str) -> (i64, Vec<u8>) {
     (result, memory.data(&store).to_vec())
 }
 
-/// What the host hands the program is wiped too, with what is cut out of it or
-/// copied from it: a `Secret` is often a part of a longer text.
+/// The ways in that give a `Secret` leave no copy of it: neither the file it
+/// was the text of, nor the text all of the variables come in.
 #[test]
-fn what_the_host_gave_is_wiped() {
+fn the_ways_in_leave_no_copy() {
     let key = "dummy-value-for-this-test";
     let len = key.len() as i64;
     // Past what the link of a free list is written over.
@@ -426,106 +426,40 @@ fn what_the_host_gave_is_wiped() {
 
     let ways = wasm(
         r#"
-import "std/base64"
+import "std/config"
+import "std/json"
+struct Settings derives FromJson { db_password: Secret[String], home: String }
 
-fn size(key: Secret[String]) -> Int = key.expose().len()
-
-pub fn variable() -> Int with Env = size(Secret.new(env_var("K").unwrap_or("")))
-pub fn trimmed() -> Int with Fs = size(Secret.new(read_file("k").unwrap_or("").trim()))
-// A file of base64, read byte by byte.
-pub fn encoded() -> Int with Fs = match base64.decode(read_file("k").unwrap_or("").trim()) {
-  Ok(bytes) => size(Secret.new(bytes.decode_utf8().unwrap_or("")))
-  Err(_) => -1
-}
-// An `Array[Bool]` has a byte a slot, as a `Bytes` has, and is marked as one:
-// its drop has to look for the mark.
-pub fn flags() -> Int with Fs {
-  let key = read_file("k").unwrap_or("")
-  var seen: Array[Bool] = Array.new()
-  var i = 0
-  while i < 64 {
-    seen = seen.push(i * i % 7 < 3)
-    i = i + 1
-  }
-  size(Secret.new(key)) + seen.len()
-}
+pub fn variable() -> Int with Env = Secret.new(env_var("K").unwrap_or("")).expose().len()
 pub fn secret_file() -> Int with Fs = match read_secret_file("k") {
-  Ok(key) => size(key)
+  Ok(key) => key.expose().len()
   Err(_) => -1
 }
-// Nothing here goes in a Secret.
-pub fn copied() -> Int with Fs {
-  let text = read_file("k").unwrap_or("")
-  let bytes = text.to_bytes()
-  let again = bytes.decode_utf8().unwrap_or("")
-  let parts = text.split("\n")
-  let joined = ["<", text.replace("\n", "")].join("")
-  var out = Bytes.new()
-  out = out.concat(bytes).concat(again.to_bytes().subbytes(0, bytes.len()))
-  let low = text.to_lower()
-  low.len() + again.len() + parts.at(0).len() + joined.len() + out.len()
+pub fn settings() -> Int with Env {
+  let read: Result[Settings, json.Error] = config.read()
+  match read {
+    Ok(s) => s.db_password.expose().len() + s.home.len()
+    Err(_) => -1
+  }
 }
 "#,
     );
-    let line = format!("{key}\n");
-    let whole = line.len() as i64;
-    // The key in base64.
-    let encoded = "ZHVtbXktdmFsdWUtZm9yLXRoaXMtdGVzdA==";
     for (func, answer, want) in [
-        ("variable", key, len),
-        ("trimmed", &line, len),
-        ("encoded", encoded, len),
-        ("secret_file", key, len),
-        ("secret_file", &line, len),
-        ("secret_file", &format!("{key}\r\n"), len),
-        ("secret_file", &format!("{key} \n\n"), len + 2),
-        ("secret_file", "", -1),
-        ("secret_file", " \r\n", -1),
-        ("copied", &line, 2 * whole + len + (1 + len) + 2 * whole),
+        ("variable", key.to_string(), len),
+        ("secret_file", key.to_string(), len),
+        ("secret_file", format!("{key}\n"), len),
+        ("secret_file", format!("{key}\r\n"), len),
+        ("secret_file", format!("{key} \n\n"), len + 2),
+        ("secret_file", String::new(), -1),
+        ("secret_file", " \t\r\n".to_string(), -1),
+        ("settings", format!("DB_PASSWORD\0{key}\0HOME\0/h"), len + 2),
     ] {
-        let (got, memory) = given(&ways, func, answer);
+        let (got, memory) = given(&ways, func, &answer);
         assert_eq!(got, want, "{func} of {answer:?}");
         assert!(
             !left(&memory),
             "{func} of {answer:?} left the key in memory"
         );
-    }
-
-    let pattern: Vec<u8> = (8..64).map(|i| u8::from(i * i % 7 < 3)).collect();
-    let (got, memory) = given(&ways, "flags", key);
-    assert_eq!(got, len + 64);
-    let kept = memory.windows(pattern.len()).any(|w| w == pattern);
-    assert!(!kept, "an Array[Bool] was marked and not wiped");
-
-    let settings = wasm(
-        r#"
-import "std/config"
-import "std/json"
-struct Settings derives FromJson { db_password: Secret[String], home: String }
-fn size(read: Result[Settings, json.Error]) -> Int = match read {
-  Ok(s) => s.db_password.expose().len() + s.home.len()
-  Err(_) => -1
-}
-pub fn variables() -> Int with Env = size(config.read())
-pub fn json_file() -> Int with Fs, Env = size(config.load("s.json"))
-pub fn toml_file() -> Int with Fs, Env = size(config.load("s.toml"))
-pub fn yaml_file() -> Int with Fs, Env = size(config.load("s.yaml"))
-"#,
-    );
-    let vars = format!("DB_PASSWORD\0{key}\0HOME\0/h");
-    // (A file's text is the environment too here, where it has no variable.)
-    let json = format!("{{\"db_password\": \"{key}\", \"home\": \"/h\"}}");
-    let toml = format!("db_password = \"{key}\"\nhome = \"/h\"\n");
-    let yaml = format!("db_password: {key}\nhome: /h\n");
-    for (func, answer) in [
-        ("variables", &vars),
-        ("json_file", &json),
-        ("toml_file", &toml),
-        ("yaml_file", &yaml),
-    ] {
-        let (got, memory) = given(&settings, func, answer);
-        assert_eq!(got, len + 2, "{func}");
-        assert!(!left(&memory), "{func} left the key in memory");
     }
 }
 

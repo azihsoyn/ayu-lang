@@ -1,7 +1,7 @@
 # The checks of std/json that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "660efe59c2c6759f"
+hash = "e48c99319b97d65e"
 prelude = [
   "Array.eq",
   "BigInt.abs",
@@ -292,6 +292,9 @@ proved = [
   { fn = "std/json:digits_of", kind = "overflow", nth = 0, check = "-" },
   { fn = "std/json:digits_of", kind = "requires", nth = 0, check = "1 <= k && k <= 8" },
   { fn = "std/json:digits_of", kind = "shift", nth = 0, check = "shift_left" },
+  { fn = "std/json:eight_digits", kind = "overflow", nth = 0, check = "*" },
+  { fn = "std/json:eight_digits", kind = "overflow", nth = 0, check = "-" },
+  { fn = "std/json:eight_digits", kind = "requires", nth = 0, check = "0 <= n && n <= 99999999" },
   { fn = "std/json:element", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/json:element", kind = "overflow", nth = 1, check = "+" },
   { fn = "std/json:element", kind = "overflow", nth = 2, check = "+" },
@@ -430,21 +433,19 @@ proved = [
   { fn = "std/json:put", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/json:put_digits", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/json:put_digits", kind = "overflow", nth = 1, check = "+" },
-  { fn = "std/json:put_int", kind = "invariant", nth = 0, check = "0 <= k && k <= 8" },
-  { fn = "std/json:put_int", kind = "overflow", nth = 0, check = "*" },
-  { fn = "std/json:put_int", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/json:put_int", kind = "overflow", nth = 0, check = "-" },
   { fn = "std/json:put_int", kind = "overflow", nth = 1, check = "-" },
-  { fn = "std/json:put_int", kind = "overflow", nth = 2, check = "-" },
-  { fn = "std/json:put_int", kind = "overflow", nth = 3, check = "-" },
-  { fn = "std/json:put_int", kind = "overflow", nth = 0, check = "/" },
-  { fn = "std/json:put_int", kind = "overflow", nth = 1, check = "/" },
+  { fn = "std/json:put_int", kind = "requires", nth = 0, check = "'raw_append_word' 0 <= count <= 8" },
   { fn = "std/json:put_quoted", kind = "invariant", nth = 0, check = "0 <= i" },
   { fn = "std/json:put_quoted", kind = "invariant", nth = 0, check = "0 <= k && k <= n" },
   { fn = "std/json:put_quoted", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/json:put_quoted", kind = "overflow", nth = 1, check = "+" },
   { fn = "std/json:put_quoted", kind = "requires", nth = 0, check = "'raw_append_str' 0 <= from <= to <= text.len()" },
   { fn = "std/json:put_quoted", kind = "requires", nth = 1, check = "'raw_append_str' 0 <= from <= to <= text.len()" },
+  { fn = "std/json:put_short", kind = "overflow", nth = 0, check = "-" },
+  { fn = "std/json:put_short", kind = "requires", nth = 0, check = "'raw_append_word' 0 <= count <= 8" },
+  { fn = "std/json:put_short", kind = "requires", nth = 0, check = "0 <= n && n <= 99999999" },
+  { fn = "std/json:put_short", kind = "shift", nth = 0, check = "shift_right_unsigned" },
   { fn = "std/json:put_slot", kind = "invariant", nth = 0, check = "0 <= k && k < size && 0 <= probes" },
   { fn = "std/json:put_slot", kind = "overflow", nth = 0, check = "%" },
   { fn = "std/json:put_slot", kind = "overflow", nth = 0, check = "+" },

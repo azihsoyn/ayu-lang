@@ -671,11 +671,7 @@ fn programs_made_at_random_do_the_same_after_it() {
     assert!(after.len() < before.len() && page.len() < after.len());
 
     use greent_wasmtime::wasmtime;
-    // Without Cranelift's optimizer, which fails on about one in 8,000 of
-    // these programs, before the pass as after it.
-    let mut config = wasmtime::Config::new();
-    config.cranelift_opt_level(wasmtime::OptLevel::None);
-    let engine = wasmtime::Engine::new(&config).unwrap();
+    let engine = wasmtime::Engine::default();
     let run = |wasm: &[u8]| -> Vec<i32> {
         let module = wasmtime::Module::new(&engine, wasm).expect("a valid module");
         let mut store = wasmtime::Store::new(&engine, ());

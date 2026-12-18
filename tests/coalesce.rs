@@ -464,3 +464,241 @@ fn a_double_negation_goes_only_before_a_test() {
         ["I32Const { value: 6 }", "If { blockty: Type(I32) }"]
     );
 }
+
+/// [`code_after`], for a page.
+fn page_code_after(wasm: &[u8]) -> Vec<String> {
+    code_after(&ayu::coalesce::page_code_shortened(wasm))
+}
+
+#[test]
+fn an_if_on_a_known_value_is_the_branch_taken() {
+    // x = 0 - 1; if (x < 0) { 5 } else { 6 }
+    let code = page_code_after(&module(
+        2,
+        &[
+            I::I32Const(0),
+            I::I32Const(1),
+            I::I32Sub,
+            I::LocalSet(0),
+            I::LocalGet(0),
+            I::I32Const(0),
+            I::I32LtS,
+            I::If(BlockType::Result(ValType::I32)),
+            I::I32Const(5),
+            I::Else,
+            I::I32Const(6),
+            I::End,
+            I::End,
+        ],
+    ));
+    assert_eq!(
+        code,
+        [
+            "Block { blockty: Type(I32) }",
+            "I32Const { value: 5 }",
+            "End"
+        ]
+    );
+}
+
+/// What traps when it runs still does.
+#[test]
+fn a_division_of_constants_is_left_to_trap() {
+    let code = page_code_after(&module(
+        2,
+        &[I::I32Const(1), I::I32Const(0), I::I32DivS, I::End],
+    ));
+    assert_eq!(code.len(), 3, "{code:?}");
+}
+
+/// Programs made at random give the same before the pass and after: blocks,
+/// loops and `if`s in each other, left early, writing the same few locals
+/// with constants, copies and sums.
+#[test]
+fn programs_made_at_random_do_the_same_after_it() {
+    const LOCALS: u32 = 4;
+    const FUNCTIONS: usize = 3000;
+    struct Made {
+        seed: u64,
+        code: Vec<I<'static>>,
+        /// Locals that count the rounds of the loops, one each.
+        rounds: u32,
+    }
+    impl Made {
+        fn below(&mut self, n: u64) -> u64 {
+            self.seed ^= self.seed << 13;
+            self.seed ^= self.seed >> 7;
+            self.seed ^= self.seed << 17;
+            (self.seed >> 11) % n
+        }
+        fn local(&mut self) -> u32 {
+            // The first is the parameter, whose value is not known.
+            self.below(u64::from(LOCALS) + 1) as u32
+        }
+        fn value(&mut self, depth: u32) {
+            match self.below(if depth == 0 { 2 } else { 5 }) {
+                0 => {
+                    let c = [0, 1, -1, 7, 100_000][self.below(5) as usize];
+                    self.code.push(I::I32Const(c));
+                }
+                1 => {
+                    let x = self.local();
+                    self.code.push(I::LocalGet(x));
+                }
+                2 => {
+                    self.value(depth - 1);
+                    self.code.push(I::I32Eqz);
+                }
+                _ => {
+                    self.value(depth - 1);
+                    self.value(depth - 1);
+                    let op = match self.below(8) {
+                        0 => I::I32Add,
+                        1 => I::I32Sub,
+                        2 => I::I32Mul,
+                        3 => I::I32Eq,
+                        4 => I::I32LtS,
+                        5 => I::I32GeU,
+                        6 => I::I32ShrU,
+                        _ => I::I32Xor,
+                    };
+                    self.code.push(op);
+                }
+            }
+        }
+        /// Some statements, inside `open` blocks that may be left early.
+        fn body(&mut self, depth: u32, open: &mut Vec<bool>) {
+            for _ in 0..1 + self.below(4) {
+                match self.below(if depth == 0 { 4 } else { 9 }) {
+                    0..=2 => {
+                        self.value(2);
+                        let x = self.local();
+                        self.code.push(I::LocalSet(x));
+                    }
+                    3 => {
+                        // Leaves a block or an `if`, never back to a loop.
+                        let out = self.below(open.len() as u64 + 1) as usize;
+                        if out < open.len() && open[open.len() - 1 - out] {
+                            self.value(1);
+                            self.code.push(I::BrIf(out as u32));
+                        }
+                    }
+                    4 | 5 => {
+                        self.value(1);
+                        self.code.push(I::If(BlockType::Empty));
+                        open.push(true);
+                        self.body(depth - 1, open);
+                        if self.below(2) == 0 {
+                            self.code.push(I::Else);
+                            self.body(depth - 1, open);
+                        }
+                        open.pop();
+                        self.code.push(I::End);
+                    }
+                    6 => {
+                        self.code.push(I::Block(BlockType::Empty));
+                        open.push(true);
+                        self.body(depth - 1, open);
+                        open.pop();
+                        self.code.push(I::End);
+                    }
+                    _ => {
+                        // Up to three rounds.
+                        let n = LOCALS + 1 + self.rounds;
+                        self.rounds += 1;
+                        self.code.extend([
+                            I::I32Const(0),
+                            I::LocalSet(n),
+                            I::Loop(BlockType::Empty),
+                        ]);
+                        open.push(false);
+                        self.body(depth - 1, open);
+                        self.code.extend([
+                            I::LocalGet(n),
+                            I::I32Const(1),
+                            I::I32Add,
+                            I::LocalTee(n),
+                            I::I32Const(3),
+                            I::I32LtS,
+                            I::BrIf(0),
+                            I::End,
+                        ]);
+                        open.pop();
+                    }
+                }
+            }
+        }
+    }
+
+    let mut types = TypeSection::new();
+    types.ty().function([ValType::I32], [ValType::I32]);
+    let (mut funcs, mut exports, mut code) = (
+        FunctionSection::new(),
+        wasm_encoder::ExportSection::new(),
+        CodeSection::new(),
+    );
+    for k in 0..FUNCTIONS {
+        let mut made = Made {
+            seed: 0x9e37_79b9_7f4a_7c15 ^ (k as u64 + 1).wrapping_mul(0x2545_f491_4f6c_dd1d),
+            code: Vec::new(),
+            rounds: 0,
+        };
+        made.body(3, &mut Vec::new());
+        // Every local counts in the result.
+        made.code.push(I::LocalGet(0));
+        for x in 1..=LOCALS {
+            made.code
+                .extend([I::I32Const(31), I::I32Mul, I::LocalGet(x), I::I32Add]);
+        }
+        made.code.push(I::End);
+        let mut f = Function::new([(LOCALS + made.rounds, ValType::I32)]);
+        for i in &made.code {
+            f.instruction(i);
+        }
+        funcs.function(0);
+        exports.export(&format!("f{k}"), wasm_encoder::ExportKind::Func, k as u32);
+        code.function(&f);
+    }
+    let mut m = Module::new();
+    m.section(&types)
+        .section(&funcs)
+        .section(&exports)
+        .section(&code);
+    let before = m.finish();
+    let after = ayu::coalesce::coalesce_locals(&before);
+    // A page's code goes through both, one after the other.
+    let page = ayu::coalesce::page_code_shortened(&after);
+    assert!(after.len() < before.len() && page.len() < after.len());
+
+    use greent_wasmtime::wasmtime;
+    // Without Cranelift's optimizer, which fails on about one in 8,000 of
+    // these programs, before the pass as after it.
+    let mut config = wasmtime::Config::new();
+    config.cranelift_opt_level(wasmtime::OptLevel::None);
+    let engine = wasmtime::Engine::new(&config).unwrap();
+    let run = |wasm: &[u8]| -> Vec<i32> {
+        let module = wasmtime::Module::new(&engine, wasm).expect("a valid module");
+        let mut store = wasmtime::Store::new(&engine, ());
+        let instance = wasmtime::Instance::new(&mut store, &module, &[]).unwrap();
+        (0..FUNCTIONS)
+            .flat_map(|k| {
+                let f = instance
+                    .get_typed_func::<i32, i32>(&mut store, &format!("f{k}"))
+                    .unwrap();
+                [0, 1, -5].map(|x| f.call(&mut store, x).unwrap())
+            })
+            .collect()
+    };
+    let want = run(&before);
+    for (pass, wasm) in [("every module", &after), ("a page", &page)] {
+        for (i, (want, got)) in want.iter().zip(run(wasm)).enumerate() {
+            let x = [0, 1, -5][i % 3];
+            assert_eq!(
+                *want,
+                got,
+                "f{} given {x}, after the pass for {pass}",
+                i / 3
+            );
+        }
+    }
+}

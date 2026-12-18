@@ -1,7 +1,7 @@
 # The checks of std/json that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "a87e0b320be46055"
+hash = "660efe59c2c6759f"
 prelude = [
   "Array.eq",
   "BigInt.abs",
@@ -169,6 +169,7 @@ prelude = [
   "zone_when",
 ]
 proved = [
+  { fn = "std/json.after_field", kind = "ensures", nth = 0, check = "is_next(b, result)" },
   { fn = "std/json.after_field", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/json.after_field", kind = "overflow", nth = 1, check = "+" },
   { fn = "std/json.after_field", kind = "overflow", nth = 0, check = "-" },
@@ -198,6 +199,7 @@ proved = [
   { fn = "std/json.next_key_at", kind = "requires", nth = 0, check = "'at' 0 <= index < len()" },
   { fn = "std/json.object_end", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/json.object_end", kind = "requires", nth = 0, check = "'at' 0 <= index < len()" },
+  { fn = "std/json.open_object", kind = "ensures", nth = 0, check = "is_opened(b, depth, result)" },
   { fn = "std/json.open_object", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/json.other_field", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/json.put_text", kind = "requires", nth = 0, check = "'raw_append_str' 0 <= from <= to <= text.len()" },
@@ -378,6 +380,8 @@ proved = [
   { fn = "std/json:is_iso_duration", kind = "requires", nth = 1, check = "'at' 0 <= index < len()" },
   { fn = "std/json:is_iso_duration", kind = "requires", nth = 2, check = "'at' 0 <= index < len()" },
   { fn = "std/json:is_iso_duration", kind = "requires", nth = 3, check = "'at' 0 <= index < len()" },
+  { fn = "std/json:is_next", kind = "overflow", nth = 0, check = "-" },
+  { fn = "std/json:is_next", kind = "overflow", nth = 1, check = "-" },
   { fn = "std/json:iso_duration", kind = "overflow", nth = 0, check = "-" },
   { fn = "std/json:key", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/json:line", kind = "overflow", nth = 0, check = "+" },
@@ -544,7 +548,10 @@ proved = [
   { fn = "std/json:shortest_settled", kind = "overflow", nth = 1, check = "/" },
   { fn = "std/json:simple_escape", kind = "ensures", nth = 0, check = "-1 <= result && result <= 127" },
   { fn = "std/json:simple_escape", kind = "ensures", nth = 0, check = "result < 0 || e >= 0" },
+  { fn = "std/json:skip", kind = "ensures", nth = 0, check = "(from < 0 || result >= 0) && (from > b.len() || result <= b.len())" },
   { fn = "std/json:skip", kind = "requires", nth = 0, check = "'at' 0 <= index < len()" },
+  { fn = "std/json:skip_run", kind = "ensures", nth = 0, check = "(from < 0 || result >= 0) && (from > b.len() || result <= b.len())" },
+  { fn = "std/json:skip_run", kind = "invariant", nth = 0, check = "(from < 0 || i >= 0) && (from > n || i <= n)" },
   { fn = "std/json:skip_run", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/json:skip_run", kind = "overflow", nth = 1, check = "+" },
   { fn = "std/json:skip_run", kind = "overflow", nth = 2, check = "+" },

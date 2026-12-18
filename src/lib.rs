@@ -61,6 +61,7 @@ pub mod package;
 pub mod parser;
 pub mod peers;
 pub mod perceus;
+pub mod pii_mark;
 pub mod procs;
 pub mod prune;
 pub mod range;
@@ -327,8 +328,13 @@ fn check_program_with(
         })
         .collect();
     let mut typed = phase("type check", || {
-        typeck::check_versioned(&program, &names, versions)
+        typeck::check_versioned(&program, &names, versions.clone())
     })?;
+    if pii_mark::mark(&mut program.items, &pii_mark::elements(&typed)) {
+        typed = phase("type check", || {
+            typeck::check_versioned(&program, &names, versions)
+        })?;
+    }
     // `same as` runs both functions only in a test (SPEC §7, `same as`).
     if mode == Mode::Test {
         for f in &mut typed.funcs {

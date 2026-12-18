@@ -392,8 +392,65 @@ pub fn main() with Stdio {
 "#;
     assert_eq!(
         printed("pii_shown", src),
-        "<main><p>To &lt;a@b&gt;</p><input value=\"&lt;a@b&gt;\"><input name=\"note\" value=\"x\"></main>\n"
+        "<main><p data-pii>To &lt;a@b&gt;</p><input value=\"&lt;a@b&gt;\" data-pii><input name=\"note\" value=\"x\"></main>\n"
     );
+}
+
+/// The compiler marks each element that shows a `PII` or takes one typed, for
+/// what records the page: that element, not the ones around it.
+#[test]
+fn an_element_that_shows_personal_data_is_marked() {
+    let src = r#"import "std/html"
+
+struct Customer { id: Int, email: PII[String] }
+struct S { name: PII[String], note: String, all: Array[Customer], other: Option[PII[String]] }
+enum Msg { Email(PII[String]) }
+
+trait Card {
+  fn name(self) -> PII[String]
+  fn card(self) -> html.Html[Msg] = <b>${self.name()}</b>
+}
+
+impl Card for S {
+  fn name(self) -> PII[String] = self.name
+}
+
+fn cell[T: html.Nodes[Msg]](x: T) -> html.Html[Msg] = <td>${x}</td>
+
+fn view(s: S) -> html.Html[Msg] = <main>
+  <p>${s.note}</p>
+  <input value=${s.note} oninput=${Email} />
+  <ul>$for c in s.all { <li>${c.id}<b>${c.email}</b></li> }</ul>
+  <ol>$for c in s.all {${c.email}}</ol>
+  <div>$match s.other {
+    Some(x) => {${x}}
+    None => {}
+  }</div>
+  <i data-pii>${s.name}</i>
+  <i>${s.name.expose()}</i>
+  ${cell(s.name)}
+  ${s.card()}
+</main>
+
+pub fn main() with Stdio {
+  let c = Customer { id: 1, email: PII.new("c") }
+  print(html.render(view(S { name: PII.new("n"), note: "x", all: [c], other: None })))
+}
+"#;
+    let page = printed("pii_marked", src);
+    let page: String = page.split_whitespace().collect::<Vec<_>>().join(" ");
+    for want in [
+        "<main><p>x</p>",
+        "<input value=\"x\" data-pii>",
+        "<li>1<b data-pii>c</b></li>",
+        "<ol data-pii>c</ol>",
+        // Nothing is shown now, and may be after the next message.
+        "<div data-pii></div>",
+        "<i data-pii>n</i><i>n</i>",
+        "<td data-pii>n</td><b data-pii>n</b></main>",
+    ] {
+        assert!(page.contains(want), "{want} in {page}");
+    }
 }
 
 /// Where the browser sends what markup holds on its own: an attribute (the

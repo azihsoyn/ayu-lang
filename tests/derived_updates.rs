@@ -263,8 +263,8 @@ fn a_derived_form_is_the_page_view_draws_after_every_event() {
 
 /// The form with its draft as personal data: the text, the input's `value`
 /// and what is typed, with no `expose()` in `view`.
-#[test]
-fn a_derived_form_of_personal_data_is_the_page_view_draws() {
+/// [`FORM`], whose draft is personal data.
+fn form_pii() -> String {
     let mut src = FORM.to_string();
     for (from, to) in [
         ("draft: String", "draft: PII[String]"),
@@ -280,7 +280,46 @@ fn a_derived_form_of_personal_data_is_the_page_view_draws() {
         assert!(src.contains(from), "{from}");
         src = src.replace(from, to);
     }
-    commutes("form-pii", &src);
+    src
+}
+
+#[test]
+fn a_derived_form_of_personal_data_is_the_page_view_draws() {
+    commutes("form-pii", &form_pii());
+}
+
+/// The compiler's `data-pii` is in a page with compiled updates and in one
+/// drawn by `view` (`commutes` holds them to the same elements), and not in
+/// a page that shows no personal data.
+#[test]
+fn a_page_that_shows_personal_data_is_marked() {
+    let dir = std::env::temp_dir().join(format!("ayu-derived-mark-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for (name, src, flags, marked) in [
+        ("derived", form_pii(), &[][..], true),
+        ("plain", form_pii(), &["--vdom"][..], true),
+        ("none", FORM.to_string(), &[][..], false),
+    ] {
+        let app = dir.join(format!("{name}.ayu"));
+        std::fs::write(&app, src).unwrap();
+        let out = dir.join(name);
+        let mut args = vec!["build", app.to_str().unwrap(), "--target", "web"];
+        args.extend_from_slice(flags);
+        args.extend(["-o", out.to_str().unwrap()]);
+        let (ok, _, err) = ayu_cli(&args);
+        assert!(ok, "{name}: {err}");
+        assert!(!err.contains("not derived"), "{name}: {err}");
+        let wasm = std::fs::read_dir(&out)
+            .unwrap()
+            .map(|f| f.unwrap().path())
+            .find(|p| p.extension().is_some_and(|x| x == "wasm"))
+            .unwrap();
+        let wasm = std::fs::read(wasm).unwrap();
+        let has = wasm.windows(8).any(|w| w == b"data-pii");
+        assert_eq!(has, marked, "{name}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A page whose `view` filters, groups and sorts in `let`s (the dashboard

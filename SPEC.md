@@ -4988,6 +4988,19 @@ pub fn main() with Stdio {
   the URL of its GET, which is the `value` of an element with a `name` and the text of a
   `<textarea>` or an `<option>`. `html.render` gives a `String`, which is not known to be
   personal, and other scripts on the page can read what it shows.
+- **`data-pii` marks personal data for what records the page.** The compiler puts this
+  attribute on each element that holds a `${...}` of a `PII[String]` itself (as text, also
+  in an `$if`, `$for` or `$match`; as its `value`; or typed into it), in each way a page is
+  drawn. A session replay tool leaves out what a selector names, so one setting covers the
+  page, also as it grows: `mask: ["[data-pii]"]` (Sentry),
+  `maskTextSelector: "[data-pii]"` (PostHog, rrweb; text only, inputs have a setting of
+  their own), `redactSelectors: ["[data-pii]"]` (LogRocket), "Mask by element" in
+  Clarity's settings. Datadog's documentation names no such setting: it masks everything
+  unless told otherwise, and an element can say `data-dd-privacy="mask"`. Without the
+  tool's setting the attribute hides nothing, and text taken out with `expose()` is not
+  marked. No standard names such an attribute; should one come (a `sensitive` attribute is
+  [proposed](https://github.com/whatwg/html/issues/10519) for HTML), the compiler can
+  write that.
 - **Bodies.** An empty body `{}` draws nothing, so an `$if` without `else` and
   `None => {}` need no empty value. A `$match` arm is an element or a body.
 - **What it is.** The parser reads markup into calls of `std/html`: `<p class="x">${v}</p>`

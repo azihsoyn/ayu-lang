@@ -56,6 +56,7 @@ pub fn load_versioned(
         text: false,
         done: HashSet::new(),
         stack: Vec::new(),
+        names_pii: false,
         items: Vec::new(),
     };
     let sources = read_all(&sources, Span::default())?;
@@ -132,6 +133,7 @@ pub fn load_text_into(src: &str, files: &mut Vec<PathBuf>) -> Result<Program, Co
         text: true,
         done: HashSet::new(),
         stack: Vec::new(),
+        names_pii: false,
         items: Vec::new(),
     };
     let source = [(PathBuf::from("<text>"), src.to_string())];
@@ -222,6 +224,9 @@ struct Loader<'a> {
     done: HashSet<String>,
     /// The packages being loaded, outermost first, to report import cycles.
     stack: Vec<String>,
+    /// A package other than the standard ones says `PII`: a page of this
+    /// program may show one (see `pii_mark`).
+    names_pii: bool,
     items: Vec<Item>,
 }
 
@@ -244,6 +249,7 @@ impl Loader<'_> {
         for (source, text) in sources {
             let file = self.files.len() as u32;
             self.files.push(source.clone());
+            self.names_pii |= !path.starts_with("std/") && text.contains("PII");
             let tokens = lexer::lex_file(text, file)?;
             let program = parser::parse_versioned(tokens, text, module, lang)?;
             if !module.is_empty()
@@ -262,6 +268,9 @@ impl Loader<'_> {
         }
         if path.is_empty() {
             if crate::updates::deriving_pages() {
+                if self.names_pii {
+                    crate::pii_mark::mark_page(&mut items, &self.items, &self.versions);
+                }
                 crate::updates::add(&mut items);
             }
             add_app_dispatch(&mut items);

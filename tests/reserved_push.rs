@@ -311,14 +311,16 @@ fn such_a_loop_is_written_twice() {
     assert_eq!(loops(&wasm_no_trace(&maybe)), base);
     // `<=` runs `end - at + 1` rounds, so it needs more room than
     // `end - at`: `>` where `<` has `>=`. (A `push` one past the room
-    // writes over the next object's header, which no result shows.)
+    // writes over the next object's header, which no result shows.) Each of
+    // the two loops also leaves on the opposite of its condition: `>=` for
+    // `<`, and `>` for `<=`.
     let (lt, le) = (
         wasm_no_trace(once),
         wasm_no_trace(&once.replace("i < n", "i <= n")),
     );
     let gt = |w: &[u8]| count(w, |op| matches!(op, Operator::I64GtS));
     let ge = |w: &[u8]| count(w, |op| matches!(op, Operator::I64GeS));
-    assert_eq!((gt(&le), ge(&le) + 1), (gt(&lt) + 1, ge(&lt)));
+    assert_eq!((gt(&le), ge(&le) + 3), (gt(&lt) + 3, ge(&lt)));
     // With trace points, only the loop as written.
     assert_eq!(loops(&wasm(once)), loops(&wasm(&twice)));
 }

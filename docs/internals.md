@@ -10,7 +10,7 @@ source ─▶ lexer ─▶ parser ─▶ typeck ─▶ codegen ─▶ .wasm
 - `src/typeck.rs` — type checking and name resolution into a typed IR with resolved local indices; `selfhost/typeck` is its rewrite in Ayu, begun with the steps before function bodies: loading the packages a program imports, adding the prelude, and collecting the declarations
 - `src/codegen.rs` — Wasm emission via [`wasm-encoder`](https://crates.io/crates/wasm-encoder)
 - `src/prune.rs` — after codegen, the functions nothing reaches (from an export, the start function, the table or a call) are left out, and the rest renumbered: most are the bodies of `unreachable` that keep the place of a function the program never calls
-- `src/coalesce.rs` — then, the locals of each function that are never live at once become one, so that a module compresses smaller (a page's, about a sixth), after the tests before drops of locals that hold zero there for certain are left out; `src/web.rs` ships the page runtime `web/ayu.js` without its comments and indentation
+- `src/coalesce.rs` — then, the locals of each function that are never live at once become one, so that a module compresses smaller (a page's, about a sixth), after the tests before drops of locals that hold zero there for certain are left out, and with them code that cannot run, writes nothing reads, and instructions that a shorter sequence does the work of; `src/web.rs` ships the page runtime `web/ayu.js` without its comments and indentation
 - `src/effects.rs` — capability sets; `src/caps.rs` — the `ayu caps` report
 - `src/endpoints.rs` — the `ayu endpoints` list: typed endpoints and the shape of their types, as JSON
 - `src/holes.rs` — typed hole reports for `ayu check`; `src/json.rs` — JSON output helpers

@@ -1,0 +1,149 @@
+// `for`: the loop it stands for, as `FnChecker::for_expr` in
+// `src/typeck.rs` writes it, with names that no program can write.
+
+import "parser"
+
+// Whether a pattern takes every element.
+fn irrefutable(p: parser.Pattern) -> Bool = match p.kind {
+  parser.PWild => true,
+  parser.PBind(_) => true,
+  parser.PCtor(name, subs) => is_tuple(name) && subs.all(irrefutable),
+  parser.PStruct(_, fields) => fields.all(fn(f: parser.FieldPat) -> Bool { irrefutable(f.pat) }),
+  _ => false,
+}
+
+fn without_prefix(name: String) -> String =
+  if name.starts_with("prelude:") { name.substring(8, name.len()) } else { name }
+
+// What `for` walks: how, and `None` for what it does not.
+fn walked(fx: Fx, t: Ty) -> Option[String] = match t {
+  TyAdt(a, _) => {
+    let name = fx.g.adts.at(a).name
+    match without_prefix(name) {
+      "List" => Some("list"),
+      "Array" if a == array_index() => Some("array"),
+      "Bytes" if TyAdt(a, Nil) == bytes_type() => Some("array"),
+      "Map" => Some("map"),
+      "SortedMap" => Some("map"),
+      "Slice" if prelude_type(fx, "Slice") == Some(a) => Some("slice"),
+      "Range" => Some("range"),
+      _ => None,
+    }
+  },
+  _ => None,
+}
+
+fn for_expr(fx: Fx, st: St, pat: parser.Pattern, over: parser.Expr, body: parser.Block, s: parser.Span) -> Result[(St, TExpr), Stop] {
+  if !irrefutable(pat) {
+    return wrong(pat.span, "a `for` pattern must match every element: a name, `_`, or a tuple or struct pattern of those; match on the element in the body instead")
+  }
+  let (after, value) = expr(fx, st, over)?
+  let ty = settled(after.vars, value.ty)
+  match ty {
+    TyVar(_) => return todo("`for` over a type not known yet"),
+    TyAdt(a, _) if fx.g.adts.at(a).name == "Chan" => return todo("`for` over a channel"),
+    _ => {},
+  }
+  let how = match walked(fx, ty) {
+    Some(h) => h,
+    None => return wrong(over.span, "`for` iterates over a list, an array, a slice, a map, a range (`0..n`) or a channel, found ${ty_named(fx, ty)}"),
+  }
+  let set = fn(i: Int, v: TExpr) -> TExpr { TExpr { kind: XSet(i, v), ty: TyUnit, span: s } }
+  let inside = with_scopes(after, Cons(Map.new(), after.scopes))
+  // For `a..b` the two ends go into variables, and no `Range` is made.
+  let ends = match value.kind {
+    XAlloc(_, Cons(from, Cons(to, Nil))) if how == "range" => Some((from, to)),
+    _ => None,
+  }
+  let (ready, sets) = match ends {
+    Some((from, to)) => {
+      let (one_in, a) = declare_local(inside, "?from", TyInt, false)
+      let (both_in, b) = declare_local(one_in, "?to", TyInt, false)
+      (both_in, Cons(set(a, from), Cons(set(b, to), Nil)))
+    },
+    None => {
+      let (it_in, i) = declare_local(inside, "?for", ty, false)
+      (it_in, Cons(set(i, value), Nil))
+    },
+  }
+  let loop_block = if how == "list" { list_loop(fx, ty, pat, body, s) } else { counted_loop(if ends.is_some() { "ends" } else { how }, pat, body, s) }
+  let (done, looped) = block(fx, ready, loop_block)?
+  Ok((with_scopes(done, after.scopes), TExpr { kind: XBlock(sets, Some(looped)), ty: TyUnit, span: s }))
+}
+
+fn written(kind: parser.ExprKind, s: parser.Span) -> parser.Expr = parser.Expr { kind: kind, span: s }
+
+fn var_of(name: String, s: parser.Span) -> parser.Expr = written(parser.EVar(name), s)
+
+fn let_of(name: String, mutable: Bool, value: parser.Expr, s: parser.Span) -> parser.Stmt =
+  parser.SLet(parser.LetStmt { name: name, mutable: mutable, ty: None, value: value, span: s })
+
+fn assign_to(name: String, value: parser.Expr, s: parser.Span) -> parser.Expr = written(parser.EAssign(name, value), s)
+
+fn block_of(stmts: List[parser.Stmt], tail: parser.Expr, s: parser.Span) -> parser.Block =
+  parser.Block { stmts: stmts, tail: Some(tail), span: s }
+
+// `{ { body }; () }`
+fn wrapped(body: parser.Block, s: parser.Span) -> parser.Expr =
+  written(parser.EBlock(block_of(Cons(parser.SExpr(written(parser.EBlock(body), s)), Nil), written(parser.EUnit, s), s)), s)
+
+// `Cons` and `Nil`, or the prelude's under their prefixed names.
+fn list_ctor(fx: Fx, t: Ty, short: String) -> String {
+  let variants = match t {
+    TyAdt(a, _) => match fx.g.adts.at(a).kind {
+      KEnum(vs) => vs,
+      _ => Nil,
+    },
+    _ => Nil,
+  }
+  match variants.find(fn(v: VariantDef) -> Bool { without_prefix(v.name) == short }) {
+    Some(v) => v.name,
+    None => short,
+  }
+}
+
+// A list is taken apart until it is `Nil`.
+fn list_loop(fx: Fx, t: Ty, pat: parser.Pattern, body: parser.Block, s: parser.Span) -> parser.Block {
+  let p = fn(kind: parser.PatternKind) -> parser.Pattern { parser.Pattern { kind: kind, span: s } }
+  let arm = fn(of: parser.Pattern, then: parser.Expr) -> parser.Arm { parser.Arm { pat: of, guard: None, body: then, span: s } }
+  let cons = arm(
+    p(parser.PCtor(list_ctor(fx, t, "Cons"), Cons(pat, Cons(p(parser.PBind("?tail")), Nil))))
+    written(parser.EBlock(block_of(Cons(parser.SExpr(assign_to("?rest", var_of("?tail", s), s)), Nil), wrapped(body, s), s)), s)
+  )
+  let nil = arm(p(parser.PCtor(list_ctor(fx, t, "Nil"), Nil)), assign_to("?going", written(parser.EBool(false), s), s))
+  let step = written(parser.EMatch(var_of("?rest", s), Cons(cons, Cons(nil, Nil))), s)
+  block_of(
+    Cons(let_of("?rest", true, var_of("?for", s), s), Cons(let_of("?going", true, written(parser.EBool(true), s), s), Nil))
+    written(parser.EWhile(var_of("?going", s), Nil, block_of(Nil, step, s)), s)
+    s
+  )
+}
+
+// Anything else is counted through. The end is read once: what is walked
+// does not change.
+fn counted_loop(how: String, pat: parser.Pattern, body: parser.Block, s: parser.Span) -> parser.Block {
+  // A map's entries are an array, in key order.
+  let over = if how == "map" { "?entries" } else { "?for" }
+  let field_of = fn(f: String) -> parser.Expr { written(parser.EField(var_of("?for", s), f), s) }
+  let method_of = fn(m: String, args: List[parser.Expr]) -> parser.Expr { written(parser.EMethod(var_of(over, s), m, args), s) }
+  let index = var_of("?i", s)
+  let zero = written(parser.EInt(0), s)
+  let (start, end, at) = match how {
+    "ends" => (var_of("?from", s), var_of("?to", s), index),
+    "range" => (field_of("start"), field_of("end"), index),
+    // A slice's own `len()` and `at(i)`: the index is in range.
+    "slice" => (zero, method_of("len", Nil), method_of("at", Cons(index, Nil))),
+    _ => (zero, method_of("len", Nil), method_of("?get", Cons(index, Nil))),
+  }
+  let step = written(parser.EBinary("+", index, written(parser.EInt(1), s)), s)
+  let arm = parser.Arm { pat: pat, guard: None, body: wrapped(body, s), span: s }
+  let each = block_of(
+    Cons(let_of("?at", false, at, s), Cons(parser.SExpr(assign_to("?i", step, s)), Nil))
+    written(parser.EMatch(var_of("?at", s), Cons(arm, Nil)), s)
+    s
+  )
+  let counted = Cons(let_of("?i", true, start, s), Cons(let_of("?end", false, end, s), Nil))
+  let stmts = if how == "map" { Cons(let_of("?entries", false, written(parser.EMethod(var_of("?for", s), "entries", Nil), s), s), counted) } else { counted }
+  let cond = written(parser.EBinary("<", index, var_of("?end", s)), s)
+  block_of(stmts, written(parser.EWhile(cond, Nil, each), s), s)
+}

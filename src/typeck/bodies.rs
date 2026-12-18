@@ -141,6 +141,11 @@ fn dump(types: &Types, adts: &[AdtDef], calls: &[Instance], e: &TExpr, out: &mut
             children.push(Some(scrut));
             ("match", format!(" {local}"))
         }
+        TExprKind::Assert { cond, values, .. } => {
+            children.push(Some(cond));
+            children.extend(values.iter().map(Some));
+            ("assert", String::new())
+        }
         TExprKind::Return(x) => {
             children.push(x.as_deref());
             ("return", String::new())

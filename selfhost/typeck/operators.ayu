@@ -1,0 +1,166 @@
+// Operators between two values, on the built-in types and by the traits
+// `Add`, `Sub`, `Mul`, `Ord` and `Eq`, and `assert_eq`, which compares too.
+
+import "parser"
+
+fn binary(fx: Fx, st: St, op: String, lhs: TExpr, rhs: TExpr, s: parser.Span) -> Result[(St, TExpr), Stop] {
+  let both = fn(want: Ty, gives: Ty) -> Result[(St, TExpr), Stop] {
+    let left = expect(fx, st, want, lhs, s)?
+    Ok((expect(fx, left, want, rhs, s)?, TExpr { kind: XBinary(op, lhs, rhs), ty: gives, span: s }))
+  }
+  let l = settled(st.vars, lhs.ty)
+  let t = numeric(l, settled(st.vars, rhs.ty))
+  match op {
+    "&&" => both(TyBool, TyBool),
+    "||" => both(TyBool, TyBool),
+    "==" => equality(fx, st, op, lhs, rhs, s),
+    "!=" => equality(fx, st, op, lhs, rhs, s),
+    "+" if l == TyStr => both(TyStr, TyStr),
+    "+" if is_named(l) => by_trait(fx, st, op, "Add", "add", l, lhs, rhs, s),
+    "-" if is_named(l) => by_trait(fx, st, op, "Sub", "sub", l, lhs, rhs, s),
+    "*" if is_named(l) => by_trait(fx, st, op, "Mul", "mul", l, lhs, rhs, s),
+    _ => if op == "<" || op == "<=" || op == ">" || op == ">=" {
+      if is_named(l) || l == TyStr || l == TyBool || l == TyUnit { order(fx, st, op, lhs, rhs, s) } else { both(t, TyBool) }
+    } else if t == TyChar {
+      wrong(s, "a Char has no arithmetic; use `c.to_int()` and `n.to_char()`")
+    } else if op == "%" && t != TyInt {
+      wrong(s, "`%` works on Int only; for Float use `x - (x / y).trunc() * y`")
+    } else {
+      both(t, t)
+    },
+  }
+}
+
+// The method `name` of `t`, if a trait or the type itself gives it one.
+fn operator_method(fx: Fx, t: Ty, name: String) -> Result[Option[Int], Stop] = match head_of(fx.g.adts, t) {
+  Some(head) => own_method(fx, head, name, true),
+  None => todo("an operator on a type parameter or a function"),
+}
+
+// `a + b` is `a.add(b)`, by `Add`.
+fn by_trait(fx: Fx, st: St, op: String, of_trait: String, name: String, t: Ty, lhs: TExpr, rhs: TExpr, s: parser.Span) -> Result[(St, TExpr), Stop] =
+  match operator_method(fx, t, name)? {
+    Some(fi) => {
+      let after = expect(fx, st, lhs.ty, rhs, s)?
+      call_with(fx, after, fi, two_of(lhs, rhs), s)
+    },
+    None => {
+      let n = ty_named(fx, t)
+      wrong(s, "`${op}` needs type ${n} to implement trait '${of_trait}'; add `impl ${of_trait} for ${n} { fn ${name}(self, other: ${n}) -> ${n} = ... }`")
+    },
+  }
+
+fn two_of(a: TExpr, b: TExpr) -> List[TExpr] = Cons(a, Cons(b, Nil))
+
+// `a < b` is `a.compare(b) < 0`, by `Ord`.
+fn order(fx: Fx, st: St, op: String, lhs: TExpr, rhs: TExpr, s: parser.Span) -> Result[(St, TExpr), Stop] {
+  let after = expect(fx, st, lhs.ty, rhs, s)?
+  let t = settled(after.vars, lhs.ty)
+  match operator_method(fx, t, "compare")? {
+    Some(fi) => {
+      let (called, cmp) = call_with(fx, after, fi, two_of(lhs, rhs), s)?
+      let done = expect(fx, called, TyInt, cmp, s)?
+      let zero = TExpr { kind: XInt(0), ty: TyInt, span: s }
+      Ok((done, TExpr { kind: XBinary(op, cmp, zero), ty: TyBool, span: s }))
+    },
+    None => {
+      let n = ty_named(fx, t)
+      wrong(s, "`${op}` needs type ${n} to implement trait 'Ord'; add `impl Ord for ${n} { fn compare(self, other: ${n}) -> Int = ... }` (negative, zero or positive)")
+    },
+  }
+}
+
+fn is_primitive(t: Ty) -> Bool = t == TyInt || t == TyFloat || t == TyChar || t == TyBool || t == TyStr
+
+// `a == b` is `a.eq(b)` but for the built-in types.
+fn equality(fx: Fx, st: St, op: String, lhs: TExpr, rhs: TExpr, s: parser.Span) -> Result[(St, TExpr), Stop] {
+  let after = expect(fx, st, lhs.ty, rhs, s)?
+  let t = settled(after.vars, lhs.ty)
+  if is_primitive(t) || t == TyFloat32 {
+    return Ok((after, TExpr { kind: XBinary(op, lhs, rhs), ty: TyBool, span: s }))
+  }
+  match t {
+    TyVar(_) => return todo("an operator on a type not known yet"),
+    TyFn(_, _, _) => return wrong(s, "functions cannot be compared (${ty_named(fx, t)})"),
+    _ => {},
+  }
+  match operator_method(fx, t, "eq")? {
+    Some(fi) => {
+      let (called, eq) = call_with(fx, after, fi, two_of(lhs, rhs), s)?
+      let done = expect(fx, called, TyBool, eq, s)?
+      Ok((done, if op == "==" { eq } else { TExpr { kind: XUnary("!", eq), ty: TyBool, span: s } }))
+    },
+    None => {
+      let n = ty_named(fx, t)
+      wrong(s, "`${op}` needs type ${n} to implement trait 'Eq'; add `impl Eq for ${n} { fn eq(self, other: ${n}) -> Bool = ... }`")
+    },
+  }
+}
+
+// `assert_eq(got, want)`: each side once, in a local, then the comparison
+// and the sides as a failure shows them.
+fn assert_eq_call(fx: Fx, st: St, args: List[parser.Expr], s: parser.Span) -> Result[(St, TExpr), Stop] {
+  let (began, t_var) = fresh(st, 1)
+  let (valued, given) = arguments(fx, began, "assert_eq", joined(t_var, t_var), args, s)?
+  let e = fn(kind: TKind, ty: Ty) -> TExpr { TExpr { kind: kind, ty: ty, span: s } }
+  let t = match t_var {
+    Cons(v, _) => settled(valued.vars, v),
+    Nil => TyUnit,
+  }
+  match t {
+    TyVar(_) => return todo("an operator on a type not known yet"),
+    _ => {},
+  }
+  let (eq, show) = if is_primitive(t) {
+    (None, None)
+  } else {
+    match operator_method(fx, t, "eq")? {
+      Some(fi) => (Some(fi), operator_method(fx, t, "to_string")?),
+      None => {
+        let n = ty_named(fx, t)
+        return wrong(s, "assert_eq needs type ${n} to implement trait 'Eq'; add `impl Eq for ${n} { fn eq(self, other: ${n}) -> Bool = ... }`")
+      },
+    }
+  }
+  if show.is_some() && shows_detail(fx, t) {
+    return todo("a `Detailed` value in `assert_eq`")
+  }
+  let (kept, locals) = new_locals(valued, Cons(t, Cons(t, Nil)))
+  let sets = given.zip(locals).map(fn(x: (TExpr, Int)) -> TExpr { e(XSet(x.1, x.0), TyUnit) })
+  let sides = locals.map(fn(i: Int) -> TExpr { e(XLocal(i), t) })
+  let (compared, cond) = match (eq, sides) {
+    (Some(fi), _) => call_with(fx, kept, fi, sides, s)?,
+    (None, Cons(a, Cons(b, _))) => (kept, e(XBinary("==", a, b), TyBool)),
+    _ => return todo("`assert_eq`"),
+  }
+  var now = compared
+  var shown: Array[TExpr] = []
+  for side in sides {
+    match (eq, show) {
+      (None, _) => {
+        shown = shown.push(side)
+      },
+      (Some(_), Some(fi)) => {
+        let (after, text) = call_with(fx, now, fi, Cons(side, Nil), s)?
+        now = after
+        shown = shown.push(text)
+      },
+      _ => {},
+    }
+  }
+  Ok((now, e(XBlock(sets, Some(e(XAssert(cond, shown.to_list()), TyUnit))), TyUnit)))
+}
+
+// Whether a debug run shows more of a `t` than its `to_string()`.
+fn shows_detail(fx: Fx, t: Ty) -> Bool {
+  let detailed = fn(x: Ty) -> Bool {
+    match head_of(fx.g.adts, x) {
+      Some(head) => fx.g.methods.contains("${head} detailed"),
+      None => false,
+    }
+  }
+  match t {
+    TyAdt(a, args) if a == option_index() || a == result_index() => detailed(t) || args.any(detailed),
+    _ => detailed(t),
+  }
+}

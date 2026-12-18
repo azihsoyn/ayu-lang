@@ -1737,7 +1737,7 @@ fn bodies_agree_on_the_repository() {
     println!("{same} functions agree; waiting: {waiting:#?}");
     assert!(diffs.is_empty(), "{}", diffs.join("\n"));
     assert!(
-        same >= 1337,
+        same >= 1694,
         "only {same} functions are checked: {waiting:#?}"
     );
 }
@@ -1987,6 +1987,34 @@ fn bodies_agree_on_edge_cases() {
         "trait Show2 { fn show2(self) -> Int }\nfn s[A: Show2](a: A) -> Int = a.show2()\nfn f() -> Int = s(None)",
         "fn free[T: PIIFree](x: T) -> Int = 1\nfn f() -> Int = free(1)",
         "trait Show { fn to_string(self) -> Int }\nfn s[T: Show](x: T) -> Int = x.to_string()\nfn f() -> Int = s(1)",
+        // `for`, assertions and operators by traits
+        "fn f() -> Int { var n = 0\n for i in 0..10 { n = n + i }\n n }",
+        "fn f(r: Range) -> Int { var n = 0\n for i in r { if i == 3 { continue }\n if i > 5 { break }\n n = n + i }\n n }",
+        "fn f(xs: List[Int]) -> Int { var n = 0\n for x in xs { n = n + x }\n n }",
+        "fn f(xs: Array[(Int, Bool)]) -> Int { var n = 0\n for (a, b) in xs { if b { n = n + a } }\n n }",
+        "fn f(b: Bytes) -> Int { var n = 0\n for _ in b { n = n + 1 }\n n }",
+        "fn f(m: Map[String, Int]) -> Int { var n = 0\n for (_, v) in m { n = n + v }\n n }",
+        "fn f(xs: Slice[Int]) -> Int { var n = 0\n for x in xs { n = n + x }\n n }",
+        "fn f(n: Int) { for x in n { } }",
+        "fn f(xs: List[Option[Int]]) { for Some(x) in xs { } }",
+        "fn f(xs: List[Int]) { for x in xs { x } }",
+        "fn f(xs: List[Int]) { for x in xs { x = 1 } }",
+        "fn f(xs: List[List[Int]]) -> Int { for x in xs { for y in x { return y } }\n 0 }",
+        "struct P { x: Int, y: Int }\nfn f(xs: List[P]) -> Int { var n = 0\n for P { x, y: _ } in xs { n = n + x }\n n }",
+        "enum List { Mine(Int) }\nfn f(x: List) { for y in x { } }",
+        "fn f(a: Int) { assert(a > 0)\n assert(a) }",
+        "fn f(a: Int) { assert(a > 0)\n assert_eq(a, 1) }",
+        "fn f(a: Int) { assert_eq(a, true) }",
+        "fn f(a: Option[Int]) { assert_eq(a, None)\n assert_eq([1], [2]) }",
+        "fn f(a: Float32) { assert_eq(a, a) }",
+        "struct P { x: Int }\nfn f(p: P) { assert_eq(p, p) }",
+        "struct P derives Eq { x: Int }\nfn f(p: P) { assert_eq(p, P { x: 1 }) }",
+        "struct P derives Eq { x: Int }\nfn f(p: P) -> Bool = p == p || p != p",
+        "struct P { x: Int }\nfn f(p: P) -> Bool = p != p",
+        "fn f(g: fn(Int) -> Int) -> Bool = g == g",
+        "fn f(a: String, b: String) -> Bool = a < b\nfn g(a: Bool) -> Bool = a <= a",
+        "fn f(a: (), b: ()) -> Bool = a == b",
+        "struct V { x: Int }\nimpl Add for V { fn add(self, other: V) -> V = V { x: self.x + other.x } }\nfn f(a: V) -> V = a + a\nfn g(a: V) -> V = a - a\nfn h(a: V) -> V = a + 1",
         // methods and tests
         "struct P { x: Int }\nimpl P { fn me(self) -> P = self\n fn one() -> Int = 1 }",
         "test \"a\" { let x = 1 }",

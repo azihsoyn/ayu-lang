@@ -2,8 +2,8 @@
 // each expression with its type, variables as numbered locals, and calls as
 // the functions they mean.
 //
-// So far: literals but floats, variables, operators on the built-in types,
-// blocks, `if`, `while`, `return`, `?` (`errors.ayu`), `match`
+// So far: literals but floats, variables, operators (`operators.ayu`),
+// blocks, `if`, `while`, `for` (`loops.ayu`), `return`, `?` (`errors.ayu`), `match`
 // (`patterns.ayu`), fields, struct literals, constructors, and calls of
 // functions and methods (`methods.ayu` has the compiler's own, `bounds.ayu`
 // the traits they ask for) without capability variables and bounds of
@@ -52,6 +52,8 @@ pub enum TKind {
   // The value, the local it is kept in, and the arms.
   XMatch(TExpr, Int, List[TArm])
   XReturn(Option[TExpr])
+  // The condition of an `assert`, and what a failure shows.
+  XAssert(TExpr, List[TExpr])
   XBreak
   XContinue
 }
@@ -417,8 +419,7 @@ fn expr(fx: Fx, st: St, e: parser.Expr) -> Result[(St, TExpr), Stop] {
     parser.EBinary(op, l, r) => {
       let (after_l, lhs) = expr(fx, st, l)?
       let (after_r, rhs) = expr(fx, after_l, r)?
-      let (after, ty) = binary(fx, after_r, op, lhs, rhs, s)?
-      Ok((after, TExpr { kind: XBinary(op, lhs, rhs), ty: ty, span: s }))
+      binary(fx, after_r, op, lhs, rhs, s)
     },
     parser.EBlock(b) => block(fx, st, b),
     parser.EIf(c, then, els) => if_expr(fx, st, c, then, els, s),
@@ -448,6 +449,7 @@ fn expr(fx: Fx, st: St, e: parser.Expr) -> Result[(St, TExpr), Stop] {
     },
     parser.ECall(name, args) => call(fx, st, name, args, s),
     parser.EMethod(obj, name, args) => method(fx, st, obj, name, args, s),
+    parser.EFor(pat, over, body) => for_expr(fx, st, pat, over, body, s),
     parser.ETry(x) => try_expr(fx, st, x, s),
     parser.EList(items) => array_literal(fx, st, items, s),
     parser.ETemplate(parts) => template(fx, st, parts, s),
@@ -457,55 +459,6 @@ fn expr(fx: Fx, st: St, e: parser.Expr) -> Result[(St, TExpr), Stop] {
     parser.EField(obj, name) => field(fx, st, obj, name, s),
     other => todo(kind_name(other)),
   }
-}
-
-// The type of `lhs op rhs`.
-fn binary(fx: Fx, st: St, op: String, lhs: TExpr, rhs: TExpr, s: parser.Span) -> Result[(St, Ty), Stop] {
-  let both = fn(want: Ty, gives: Ty) -> Result[(St, Ty), Stop] {
-    let one = expect(fx, st, want, lhs, s)?
-    Ok((expect(fx, one, want, rhs, s)?, gives))
-  }
-  if op == "&&" || op == "||" {
-    return both(TyBool, TyBool)
-  }
-  if op == "==" || op == "!=" {
-    let after = expect(fx, st, lhs.ty, rhs, s)?
-    return match settled(after.vars, lhs.ty) {
-      TyInt => Ok((after, TyBool)),
-      TyFloat => Ok((after, TyBool)),
-      TyFloat32 => Ok((after, TyBool)),
-      TyChar => Ok((after, TyBool)),
-      TyBool => Ok((after, TyBool)),
-      TyStr => Ok((after, TyBool)),
-      TyVar(_) => todo("an operator on a type not known yet"),
-      _ => todo("`==` of a trait"),
-    }
-  }
-  let l = settled(st.vars, lhs.ty)
-  let r = settled(st.vars, rhs.ty)
-  if has_vars(l) || has_vars(r) {
-    return todo("an operator on a type not known yet")
-  }
-  let t = numeric(l, r)
-  if op == "<" || op == "<=" || op == ">" || op == ">=" {
-    if is_named(l) || l == TyStr || l == TyBool || l == TyUnit {
-      return todo("an order of a trait")
-    }
-    return both(t, TyBool)
-  }
-  if op == "+" && l == TyStr {
-    return both(TyStr, TyStr)
-  }
-  if is_named(l) && op != "/" && op != "%" {
-    return todo("an operator of a trait")
-  }
-  if t == TyChar {
-    return wrong(s, "a Char has no arithmetic; use `c.to_int()` and `n.to_char()`")
-  }
-  if op == "%" && t != TyInt {
-    return wrong(s, "`%` works on Int only; for Float use `x - (x / y).trunc() * y`")
-  }
-  both(t, t)
 }
 
 fn if_expr(fx: Fx, st: St, c: parser.Expr, then: parser.Block, els: Option[parser.Expr], s: parser.Span) -> Result[(St, TExpr), Stop] {
@@ -680,7 +633,17 @@ fn field(fx: Fx, st: St, obj: parser.Expr, name: String, s: parser.Span) -> Resu
 
 // A call by name, of a function the program or the prelude declares.
 fn call(fx: Fx, st: St, name: String, args: List[parser.Expr], s: parser.Span) -> Result[(St, TExpr), Stop] {
-  if name == "assert" || name == "assert_eq" || name == "cancelled" || name == "chan" {
+  if name == "assert" {
+    let (after, given) = arguments(fx, st, name, one(TyBool), args, s)?
+    return match given {
+      Cons(cond, _) => Ok((after, TExpr { kind: XAssert(cond, Nil), ty: TyUnit, span: s })),
+      Nil => todo("`assert`"),
+    }
+  }
+  if name == "assert_eq" {
+    return assert_eq_call(fx, st, args, s)
+  }
+  if name == "cancelled" || name == "chan" {
     return todo("`${name}`")
   }
   // Those may read an error's provenance (SPEC §5).
@@ -703,18 +666,46 @@ fn call(fx: Fx, st: St, name: String, args: List[parser.Expr], s: parser.Span) -
   call_sig(fx, st, fi, name, None, args, s)
 }
 
-// A call of the function `fi`, which the source calls `name`; `on` is what a
-// method is called on.
-fn call_sig(fx: Fx, st: St, fi: Int, name: String, on: Option[TExpr], args: List[parser.Expr], s: parser.Span) -> Result[(St, TExpr), Stop] {
+// Stops where the function asks for more than this checker does.
+fn callable(fx: Fx, fi: Int) -> Result[(), Stop] {
   let sig = fx.g.sigs.at(fi)
-  let d = sig.decl
-  if !d.effect_params.is_empty() {
+  if !sig.decl.effect_params.is_empty() {
     return todo("a call with a capability variable")
   }
-  let bounded = sig.bounds.any(fn(b: List[TraitApp]) -> Bool { !b.is_empty() })
   if sig.bounds.any(fn(b: List[TraitApp]) -> Bool { b.any(fn(t: TraitApp) -> Bool { !t.args.is_empty() }) }) {
     return todo("a call with a bound of a generic trait")
   }
+  Ok(())
+}
+
+// A call of the function `fi` with arguments that are checked already.
+fn call_with(fx: Fx, st: St, fi: Int, given: List[TExpr], s: parser.Span) -> Result[(St, TExpr), Stop] {
+  callable(fx, fi)?
+  let sig = fx.g.sigs.at(fi)
+  let (began, targs) = fresh(st, sig.decl.generics.len())
+  var now = began
+  var want = sig.params
+  for x in given {
+    match want {
+      Cons(t, rest) => {
+        now = expect(fx, now, subst(t, targs), x, s)?
+        want = rest
+      },
+      Nil => {},
+    }
+  }
+  require(fx, sig.effects, sig.decl.name, s)?
+  let done = if sig.bounds.any(fn(b: List[TraitApp]) -> Bool { !b.is_empty() }) { with_bounded(now, Bounded { callee: fi, targs: targs, span: s }) } else { now }
+  Ok((done, TExpr { kind: XCall(fi, given), ty: subst(sig.ret, targs), span: s }))
+}
+
+// A call of the function `fi`, which the source calls `name`; `on` is what a
+// method is called on.
+fn call_sig(fx: Fx, st: St, fi: Int, name: String, on: Option[TExpr], args: List[parser.Expr], s: parser.Span) -> Result[(St, TExpr), Stop] {
+  callable(fx, fi)?
+  let sig = fx.g.sigs.at(fi)
+  let d = sig.decl
+  let bounded = sig.bounds.any(fn(b: List[TraitApp]) -> Bool { !b.is_empty() })
   if d.params.any(fn(p: parser.Param) -> Bool { p.labelled }) || args.any(is_labelled) {
     return todo("labelled arguments")
   }
@@ -968,7 +959,6 @@ fn kind_name(k: parser.ExprKind) -> String = match k {
   parser.EFloat(_) => "a float literal",
   parser.ELambda(_, _, _, _) => "a closure",
   parser.EApply(_, _) => "a call of a function value",
-  parser.EFor(_, _, _) => "`for`",
   parser.ETemplateLit(_, _) => "a template literal",
   parser.EHole(_) => "a hole, or an `extern` function",
   _ => "a task, a channel or a test's part",
@@ -1082,6 +1072,7 @@ fn dump(g: Globals, vars: Array[Option[Ty]], e: TExpr) -> String {
     XWhile(c, b) => ("while", " ${dump(g, vars, c)} ${dump(g, vars, b)}"),
     XMatch(x, l, arms) => ("match", " ${l} ${dump(g, vars, x)}${arms.map(fn(a: TArm) -> String { " [${dump_pat(g, vars, a.pat)}${opt(a.guard)} ${dump(g, vars, a.body)}]" }).join("")}"),
     XReturn(x) => ("return", opt(x)),
+    XAssert(c, shown) => ("assert", " ${dump(g, vars, c)}${all(shown)}"),
     XBreak => ("break", ""),
     XContinue => ("continue", ""),
   }

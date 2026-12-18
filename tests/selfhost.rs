@@ -1737,7 +1737,7 @@ fn bodies_agree_on_the_repository() {
     println!("{same} functions agree; waiting: {waiting:#?}");
     assert!(diffs.is_empty(), "{}", diffs.join("\n"));
     assert!(
-        same >= 2043,
+        same >= 2236,
         "only {same} functions are checked: {waiting:#?}"
     );
 }
@@ -2047,6 +2047,20 @@ fn bodies_agree_on_edge_cases() {
         "fn f() -> Option[Int] = Some",
         "fn f(a: Int) -> Int { let g = fn(x: Int) -> Int { let y = { a + x }\n if y > 1 { a } else { a + y } }\n g(1) }",
         "struct P { x: Int, y: Int }\nfn f(r: Option[P]) -> Option[Int] { let P { x, y } = r?\n Some(x + y) }",
+        // contracts
+        "fn f(n: Int) -> Int requires n > 0 ensures result > 0 = n",
+        "fn f(n: Int) -> Int ensures result >= 0 ensures result >= n { let m = n\n if m < 0 { 0 } else { m } }",
+        "fn f(n: Int) -> Int requires n = n",
+        "fn f(result: Int) -> Int ensures result > 0 = result",
+        "fn f(n: Int) -> Int requires result > 0 = n",
+        "fn f(a: Int where a > 0, b: Int where b > a) -> Int = a + b",
+        "fn f(a: Int where a > b, b: Int) -> Int = a + b",
+        "fn f(a: Int where a > c, b: Int) -> Int = a + b",
+        "fn say(n: Int) -> Bool with Stdio = true\nfn f(n: Int) -> Int with Stdio requires say(n) = n",
+        "fn f(n: Int) -> Int requires { return true } = n",
+        "fn f(n: Int) -> Int requires { assert(true)\n true } = n",
+        "fn f(xs: List[Int]) -> Int requires xs.all(fn(x) { x > 0 }) ensures xs.any(fn(x) { x <= result }) = xs.fold(0, fn(a, b) { a + b })",
+        "fn f(o: Option[Int]) -> Int ensures match o { Some(x) => result == x, None => result == 0 } = match o { Some(x) => x, None => 0 }",
         // methods and tests
         "struct P { x: Int }\nimpl P { fn me(self) -> P = self\n fn one() -> Int = 1 }",
         "test \"a\" { let x = 1 }",

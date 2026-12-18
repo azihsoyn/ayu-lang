@@ -1219,6 +1219,37 @@ fn number(b: Bytes, start: Int) -> Result[Parsed, Error]
   Ok(Parsed { value: Int(if negative { -n } else { n }), next: i })
 }
 
+// How many of the 8 bytes of `w`, from the lowest, are digits before one that
+// is not: a byte below `0` or above `9` leaves a bit in its place (a carry
+// out of one only reaches the bytes after it).
+fn digit_run(w: Int) -> Int {
+  let high = -1085102592571150096
+  w.bit_and(high).bit_or(w.wrapping_add(434041037028460038).bit_and(high).shift_right_unsigned(4)).bit_xor(3689348814741910323).trailing_zeros().shift_right_unsigned(3)
+}
+
+// The number that the lowest `k` bytes of `w` write, all digits, `k` from 1
+// to 8: moved to the top, so that zeros stand before them, and added up in
+// pairs, as `fraction` does. (Below 10^8, so the last mask changes nothing:
+// it is there so that the bound is proved.)
+fn digits_of(w: Int, k: Int where 1 <= k && k <= 8) -> Int where 0 <= result && result <= 134217727 {
+  let d = w.shift_left(64 - 8 * k).bit_and(1085102592571150095)
+  let pairs = d.wrapping_mul(10).wrapping_add(d.shift_right_unsigned(8))
+  let mask = 1095216660735
+  pairs.bit_and(mask).wrapping_mul(4294967296000100).wrapping_add(pairs.shift_right_unsigned(16).bit_and(mask).wrapping_mul(42949672960001)).shift_right_unsigned(32).bit_and(134217727)
+}
+
+// 10^`k`, for `k` from 1 to 7.
+fn ten_to(k: Int) -> Int where 1 <= result && result <= 10000000 = match k {
+  1 => 10
+  2 => 100
+  3 => 1000
+  4 => 10000
+  5 => 100000
+  6 => 1000000
+  7 => 10000000
+  _ => 1
+}
+
 // A number with a point at `point`, after `digits` digits that make `n`:
 // read on from there while all its digits fit one Int, and without an
 // exponent (`-65.613616999999977`). Any other is `any_number`'s.
@@ -1249,6 +1280,16 @@ fn fraction(b: Bytes, start: Int, point: Int, n: Int, digits: Int, negative: Boo
       m = m * 100000000 + v
       kept = kept + 8
       i = i + 8
+    }
+  }
+  // The rest at once, if it is fewer than eight digits.
+  if m > 0 && m < 100000000000 && i + 8 <= b.len() {
+    let w = b.raw_word(i)
+    let k = digit_run(w)
+    if k > 0 && k < 8 {
+      m = m * ten_to(k) + digits_of(w, k)
+      kept = kept + k
+      i = i + k
     }
   }
   // (Fewer than 18 digits are below 10^17: said, so that it is proved.)

@@ -261,6 +261,28 @@ fn a_derived_form_is_the_page_view_draws_after_every_event() {
     commutes("form", FORM);
 }
 
+/// The form with its draft as personal data: the text, the input's `value`
+/// and what is typed, with no `expose()` in `view`.
+#[test]
+fn a_derived_form_of_personal_data_is_the_page_view_draws() {
+    let mut src = FORM.to_string();
+    for (from, to) in [
+        ("draft: String", "draft: PII[String]"),
+        ("Typed(String)", "Typed(PII[String])"),
+        ("draft: \"\"", "draft: PII.new(\"\")"),
+        ("f.draft == \"\"", "f.draft.expose() == \"\""),
+        ("text: f.draft,", "text: f.draft.expose(),"),
+        (
+            "<h2>${title}</h2>",
+            "<h2>${title}</h2>\n    <p>${f.draft}</p>",
+        ),
+    ] {
+        assert!(src.contains(from), "{from}");
+        src = src.replace(from, to);
+    }
+    commutes("form-pii", &src);
+}
+
 /// A page whose `view` filters, groups and sorts in `let`s (the dashboard
 /// of bench/frontend, smaller).
 const DASH: &str = r##"// A heavier page: 100,000 rows, filtered as one types, with totals per

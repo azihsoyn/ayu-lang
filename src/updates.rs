@@ -247,6 +247,7 @@ fn pattern_text(p: &Pattern, names: &mut Vec<String>) -> Option<String> {
 const EVENTS: &[&str] = &[
     "std/html.On",
     "std/html.OnInput",
+    "std/html.on_typed",
     "std/html.OnCheck",
     "std/html.on_keydown",
 ];
@@ -615,6 +616,15 @@ impl Gen {
                                 ),
                             ))
                         }
+                        ExprKind::Call(c, args) if c == "std/html.on_typed" && args.len() == 1 => {
+                            let h = self.hole(&args[0]);
+                            Some(Event::sure(
+                                "input",
+                                format!(
+                                    "let ayu_env_make = {{\n {h}\n }}\n ayu_env_make(html.typed(ayu_value))"
+                                ),
+                            ))
+                        }
                         ExprKind::Ctor(c, args) if c == "std/html.OnCheck" && args.len() == 1 => {
                             let h = self.hole(&args[0]);
                             Some(Event::sure(
@@ -638,7 +648,7 @@ impl Gen {
                         _ => return Err("an attribute of an unknown shape".into()),
                     }
                 }
-                ExprKind::Call(c, _) if c == "std/html.attr_of" => None,
+                ExprKind::Call(c, _) if c == "std/html.attr_of" || c == "std/html.value_of" => None,
                 _ => return Err("an attribute of an unknown shape".into()),
             };
             if let Some(ev) = event {

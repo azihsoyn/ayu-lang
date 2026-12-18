@@ -1,7 +1,7 @@
 # The checks of std/json that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "ecd47f34d0fa8b40"
+hash = "07d75b28f75571d4"
 prelude = [
   "Array.eq",
   "BigInt.abs",
@@ -390,12 +390,15 @@ proved = [
   { fn = "std/json:number", kind = "overflow", nth = 1, check = "-" },
   { fn = "std/json:number", kind = "overflow", nth = 2, check = "-" },
   { fn = "std/json:number", kind = "overflow", nth = 3, check = "-" },
+  { fn = "std/json:number", kind = "requires", nth = 0, check = "0 <= start && start < b.len()" },
   { fn = "std/json:object", kind = "overflow", nth = 0, check = "*" },
   { fn = "std/json:object", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/json:object", kind = "overflow", nth = 1, check = "+" },
   { fn = "std/json:object", kind = "overflow", nth = 2, check = "+" },
   { fn = "std/json:object", kind = "overflow", nth = 3, check = "+" },
   { fn = "std/json:object", kind = "overflow", nth = 4, check = "+" },
+  { fn = "std/json:object", kind = "overflow", nth = 5, check = "+" },
+  { fn = "std/json:object", kind = "overflow", nth = 6, check = "+" },
   { fn = "std/json:object", kind = "requires", nth = 0, check = "'set' 0 <= index < len()" },
   { fn = "std/json:opened", kind = "overflow", nth = 0, check = "-" },
   { fn = "std/json:path_of", kind = "overflow", nth = 0, check = "+" },
@@ -516,6 +519,19 @@ proved = [
   { fn = "std/json:same_whole", kind = "requires", nth = 0, check = "0 <= from && from <= to && to <= b.len()" },
   { fn = "std/json:shortest_in_full", kind = "invariant", nth = 0, check = "1 <= n" },
   { fn = "std/json:shortest_in_full", kind = "overflow", nth = 0, check = "+" },
+  { fn = "std/json:shortest_settled", kind = "overflow", nth = 0, check = "*" },
+  { fn = "std/json:shortest_settled", kind = "overflow", nth = 1, check = "*" },
+  { fn = "std/json:shortest_settled", kind = "overflow", nth = 0, check = "+" },
+  { fn = "std/json:shortest_settled", kind = "overflow", nth = 1, check = "+" },
+  { fn = "std/json:shortest_settled", kind = "overflow", nth = 2, check = "+" },
+  { fn = "std/json:shortest_settled", kind = "overflow", nth = 4, check = "+" },
+  { fn = "std/json:shortest_settled", kind = "overflow", nth = 5, check = "+" },
+  { fn = "std/json:shortest_settled", kind = "overflow", nth = 6, check = "+" },
+  { fn = "std/json:shortest_settled", kind = "overflow", nth = 7, check = "+" },
+  { fn = "std/json:shortest_settled", kind = "overflow", nth = 9, check = "+" },
+  { fn = "std/json:shortest_settled", kind = "overflow", nth = 0, check = "-" },
+  { fn = "std/json:shortest_settled", kind = "overflow", nth = 0, check = "/" },
+  { fn = "std/json:shortest_settled", kind = "overflow", nth = 1, check = "/" },
   { fn = "std/json:simple_escape", kind = "ensures", nth = 0, check = "-1 <= result && result <= 127" },
   { fn = "std/json:simple_escape", kind = "ensures", nth = 0, check = "result < 0 || e >= 0" },
   { fn = "std/json:skip", kind = "requires", nth = 0, check = "'at' 0 <= index < len()" },

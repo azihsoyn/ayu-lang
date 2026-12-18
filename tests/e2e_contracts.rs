@@ -1135,6 +1135,111 @@ fn personal_data_shows_as_stars() {
     assert_eq!(call(src, "main", &[]), Some(5));
 }
 
+/// `PIIFree`: a type that holds a `PII` or a `Secret` anywhere does not have it,
+/// and the error says where.
+#[test]
+fn a_type_that_holds_personal_data_is_not_pii_free() {
+    let types = "struct Customer { id: Int, email: PII[String] }\n\
+         struct Order { at: Int, by: Array[Option[Customer]] }\n\
+         enum Event { Opened(Int), Signed(who: Customer), Key(Secret[String]) }\n\
+         struct Plain { id: Int, names: Array[String], next: Option[Plain] }\n\
+         struct Tree[T] { value: T, below: Array[Tree[T]] }\n\
+         struct Grows[T] { value: T, more: Option[Grows[Array[T]]] }\n\
+         struct Late { next: Option[Late], email: PII[String] }\n\
+         fn leave[T: PIIFree](x: T) {}\n";
+    for (param, at) in [
+        ("PII[String]", "which holds a PII;"),
+        ("Secret[Int]", "which holds a Secret;"),
+        ("Array[PII[String]]", "which holds a PII;"),
+        ("(Int, PII[String])", "which holds a PII;"),
+        ("Map[String, Customer]", "holds a PII at Customer.email"),
+        ("Customer", "holds a PII at Customer.email"),
+        ("Order", "holds a PII at Order.by.email"),
+        ("Event", "holds a PII at Event.Signed.who.email"),
+        ("Tree[Customer]", "holds a PII at Customer.email"),
+        ("Grows[Customer]", "holds a PII at Customer.email"),
+        ("Late", "holds a PII at Late.email"),
+    ] {
+        let e = compile_err(&format!("{types}fn f(x: {param}) {{ leave(x) }}\n"));
+        assert!(e.contains(at), "{param}: {e}");
+    }
+    let params = "a: Plain, b: Tree[Plain], c: Grows[Int], d: Map[String, (Int, Plain)], e: ()";
+    ayu::compile(&format!(
+        "{types}fn f({params}) {{\n  leave(a)\n  leave(b)\n  leave(c)\n  leave(d)\n  leave(e)\n}}\npub fn main() {{}}\n"
+    ))
+    .expect("these hold none");
+}
+
+/// A generic function passes the bound on, so personal data does not get
+/// through one, nor through a type parameter inside another type.
+#[test]
+fn pii_free_is_asked_of_a_generic_functions_callers() {
+    let leave = "fn leave[T: PIIFree](x: T) {}\n";
+    for body in ["leave(x)", "leave([x])", "leave(Some((1, x)))"] {
+        let e = compile_err(&format!("{leave}fn through[A](x: A) {{ {body} }}\n"));
+        assert!(
+            e.contains("may hold a PII or a Secret") && e.contains("`[A: PIIFree]`"),
+            "{body}: {e}"
+        );
+    }
+    let through = format!("{leave}fn through[A: PIIFree](x: A) {{ leave([x]) }}\n");
+    ayu::compile(&format!("{through}pub fn main() {{ through(1) }}\n")).expect("an Int is fine");
+    let e = compile_err(&format!(
+        "{through}pub fn main() {{ through(PII.new(\"a\")) }}\n"
+    ));
+    assert!(e.contains("'through' does not take"), "{e}");
+}
+
+/// A program cannot say that a type holds none, nor put a trait of its own in
+/// the place of the prelude's, which std/html's bound would then mean. A
+/// `PII` of its own is not the prelude's.
+#[test]
+fn pii_free_is_the_compilers_to_say() {
+    let e = compile_err("struct C { email: PII[String] }\nimpl PIIFree for C {}\n");
+    assert!(e.contains("PIIFree is not implemented by hand"), "{e}");
+    ayu::compile(
+        "struct PII { level: Int }\nfn leave[T: PIIFree](x: T) {}\npub fn main() { leave(PII { level: 1 }) }\n",
+    )
+    .expect("a PII of the program's own");
+    for own in [
+        "trait PIIFree {}\nimpl PIIFree for Int {}\n",
+        "struct PIIFree { x: Int }\n",
+        "fn f() {}\nenum PIIFree { A }\n",
+    ] {
+        let e = compile_err(&format!("{own}pub fn main() {{}}\n"));
+        assert!(e.contains("'PIIFree' is the prelude's trait"), "{own}: {e}");
+    }
+}
+
+/// What a page hands its JavaScript (`html.to_js`), which may send it on to
+/// an analytics service: a customer with an email does not get there unless
+/// the program takes the email out.
+#[test]
+fn a_page_does_not_hand_personal_data_to_its_javascript() {
+    let program = |out: &str| {
+        format!(
+            "import \"std/html\"\nimport \"std/json\"\n\
+             struct Customer derives Json {{ id: Int, email: PII[String] }}\n\
+             enum Msg {{ Sent }}\n\
+             fn track(c: Customer) -> html.Cmd[Msg] = html.to_js({out})\n\
+             pub fn main() {{ let _ = track(Customer {{ id: 1, email: PII.new(\"a\") }}) }}\n"
+        )
+    };
+    for (out, at) in [
+        ("c", "holds a PII at Customer.email"),
+        ("[c]", "holds a PII at Customer.email"),
+        ("c.email", "holds a PII"),
+    ] {
+        let e = compile_err(&program(out));
+        assert!(
+            e.contains("to_js' does not take") && e.contains(at),
+            "{out}: {e}"
+        );
+    }
+    ayu::compile(&program("c.id")).expect("an id");
+    ayu::compile(&program("c.email.expose()")).expect("what the program takes out");
+}
+
 /// A program's own capability: declared with `capability`, listed after
 /// `with` like a built-in one, and required of every caller.
 #[test]

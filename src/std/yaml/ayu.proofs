@@ -1,7 +1,7 @@
 # The checks of std/yaml that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "322bec66ecc31bd8"
+hash = "6c0934377094d5cc"
 prelude = [
   "Array.eq",
   "Int.to_string",
@@ -92,6 +92,8 @@ prelude = [
   "result_is_ok",
 ]
 proved = [
+  { fn = "std/yaml.document", kind = "overflow", nth = 0, check = "+" },
+  { fn = "std/yaml.document", kind = "overflow", nth = 1, check = "+" },
   { fn = "std/yaml:added", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/yaml:aliased", kind = "overflow", nth = 1, check = "+" },
   { fn = "std/yaml:aliased", kind = "overflow", nth = 5, check = "+" },

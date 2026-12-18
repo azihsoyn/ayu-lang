@@ -1104,6 +1104,16 @@ impl MaybeText for Int {
   fn to_text(self) -> Option[String] = Some("${self}")
 }
 
+// Personal data may be shown to the person at the page, so it is text here
+// without `expose()`.
+impl MaybeText for PII[String] {
+  fn to_text(self) -> Option[String] = Some(self.expose())
+}
+
+impl[M] Nodes[M] for PII[String] {
+  fn to_nodes(self) -> Array[Html[M]] = [Text(self.expose())]
+}
+
 impl[M] Nodes[M] for Html[M] {
   fn to_nodes(self) -> Array[Html[M]] = [self]
 }
@@ -1142,6 +1152,57 @@ impl AttrValue for Int {
   fn attr_text(self) -> Option[String] = Some("${self}")
 }
 
+/// What the `value` of an element without a `name` may hold: what any
+/// attribute may, or personal data. A form writes the value of an element
+/// with a `name` into the URL, so there it is an `AttrValue`.
+pub trait InputValue {
+  fn input_text(self) -> Option[String]
+}
+
+impl InputValue for String {
+  fn input_text(self) -> Option[String] = Some(self)
+}
+
+impl InputValue for Bool {
+  fn input_text(self) -> Option[String] = self.attr_text()
+}
+
+impl InputValue for Option[String] {
+  fn input_text(self) -> Option[String] = self
+}
+
+impl InputValue for Int {
+  fn input_text(self) -> Option[String] = self.attr_text()
+}
+
+impl InputValue for PII[String] {
+  fn input_text(self) -> Option[String] = Some(self.expose())
+}
+
+/// What the function of an `oninput` may take: the input's text, or the
+/// text as personal data from the start.
+pub trait Typed {
+  fn of_text(text: String) -> Self
+}
+
+impl Typed for String {
+  fn of_text(text: String) -> String = text
+}
+
+impl Typed for PII[String] {
+  fn of_text(text: String) -> PII[String] = PII.new(text)
+}
+
+/// An input's text, as what its `oninput` takes.
+pub fn typed[T: Typed](text: String) -> T = T.of_text(text)
+
+/// What markup's `oninput=${make}` is read into.
+pub fn on_typed[M, T: Typed](make: fn(T) -> M) -> Attr[M] = OnInput(fn(text: String) -> M { make(T.of_text(text)) })
+
+/// A hole in a `<textarea>` or an `<option>`, whose text a form writes into
+/// the URL: it holds no personal data.
+pub fn form_text[T: PIIFree](x: T) -> T = x
+
 /// A hole in content.
 pub fn nodes[M, H: Nodes[M]](x: H) -> Array[Html[M]] = x.to_nodes()
 
@@ -1151,6 +1212,12 @@ pub fn text_of[H: MaybeText](x: H) -> Option[String] = x.to_text()
 /// An attribute whose value is a hole: absent for `false` and `None`.
 pub fn attr_of[M, V: AttrValue](name: String, v: V) -> Option[Attr[M]] = match v.attr_text() {
   Some(t) => Some(Prop(name, t))
+  None => None
+}
+
+/// The `value` of an element without a `name`, when it is a hole.
+pub fn value_of[M, V: InputValue](v: V) -> Option[Attr[M]] = match v.input_text() {
+  Some(t) => Some(Prop("value", t))
   None => None
 }
 

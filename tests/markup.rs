@@ -370,6 +370,87 @@ fn type_errors_point_at_the_markup() {
     }
 }
 
+/// Personal data is for the person at the page to read and to correct: text,
+/// an input's `value` and what is typed need no `expose()`.
+#[test]
+fn personal_data_is_shown_and_typed_without_expose() {
+    let src = r#"import "std/html"
+
+struct S { email: PII[String], note: String }
+enum Msg { Email(PII[String]), Note(String) }
+
+fn view(s: S) -> html.Html[Msg] = <main>
+  <p>To ${s.email}</p>
+  <input value=${s.email} oninput=${Email} />
+  <input name="note" value=${s.note} oninput=${fn(t) { Note(t.trim()) }} />
+</main>
+
+pub fn main() with Stdio {
+  print(html.render(view(S { email: PII.new("<a@b>"), note: "x" })))
+  let _ = html.on_typed(Email)
+}
+"#;
+    assert_eq!(
+        printed("pii_shown", src),
+        "<main><p>To &lt;a@b&gt;</p><input value=\"&lt;a@b&gt;\"><input name=\"note\" value=\"x\"></main>\n"
+    );
+}
+
+/// Where the browser sends what markup holds on its own: an attribute (the
+/// address of an image, a link, a style), and what a `<form>` writes into
+/// the URL of its GET (a field with a `name`, the text of an `<option>`).
+#[test]
+fn markup_puts_personal_data_where_no_request_takes_it() {
+    let attribute = "an attribute does not take personal data";
+    let form = "the text of a <textarea> or an <option> does not take";
+    for (name, markup, want) in [
+        ("pii_src", r#"<img alt="" src=${s.email} />"#, attribute),
+        ("pii_href", "<a href=${s.email}>x</a>", attribute),
+        ("pii_style", "<p style=${s.email}>x</p>", attribute),
+        ("pii_title", "<p title=${s.email}>x</p>", attribute),
+        ("pii_action", "<form action=${s.email}></form>", attribute),
+        (
+            "pii_name",
+            r#"<input name="e" value=${s.email} />"#,
+            attribute,
+        ),
+        (
+            "pii_name_after",
+            r#"<input value=${s.email} name="e" />"#,
+            attribute,
+        ),
+        (
+            "pii_name_hole",
+            r#"<input value=${s.email} name=${"e"} />"#,
+            attribute,
+        ),
+        ("pii_textarea", "<textarea>${s.email}</textarea>", form),
+        (
+            "pii_option",
+            "<select>$if true { <option>${s.email}</option> }</select>",
+            form,
+        ),
+    ] {
+        let src = format!(
+            "import \"std/html\"\n\nstruct S {{ email: PII[String] }}\nfn f(s: S) -> html.Html[()] = {markup}\n\npub fn main() {{}}\n"
+        );
+        let err = error(name, &src);
+        assert!(err.contains(want) && err.contains(":4:"), "{name}: {err}");
+    }
+    // A Secret is shown nowhere.
+    for (name, markup) in [
+        ("secret_text", "<p>${s.key}</p>"),
+        ("secret_value", "<input value=${s.key} />"),
+    ] {
+        error(
+            name,
+            &format!(
+                "import \"std/html\"\n\nstruct S {{ key: Secret[String] }}\nfn f(s: S) -> html.Html[()] = {markup}\n\npub fn main() {{}}\n"
+            ),
+        );
+    }
+}
+
 #[test]
 fn markup_needs_nothing_turned_on() {
     // Markup is stable (SPEC §13.9): a file without an ayu.toml, and a

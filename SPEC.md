@@ -1717,7 +1717,8 @@ print("${password}")                  // error: a Secret is never shown, printed
   `Show` is `***`, so a struct holding one keeps `derives Show` and shows `email: ***`;
   it has `Eq` when `T` has. `PII.new(v)` and `expose()` work as for `Secret`. Card
   numbers and keys stay `Secret`. (An abbreviation that does not read as a word is
-  written in capitals: `PII`, not `Pii`.) `std/json` reads and writes it as `T`.
+  written in capitals: `PII`, not `Pii`.) `std/json` reads and writes it as `T`. A page
+  shows it to its reader without `expose()` (§10.4, "Personal data").
 - **`PIIFree` is the types that hold neither**, at any depth: in a field, an enum's value, an
   array, a type argument. The compiler finds it from the declarations, and no program
   implements it. A function that hands a value to somewhere else bounds its type parameter
@@ -4950,6 +4951,14 @@ pub fn main() with Stdio {
   one from whether a checkbox is checked, `onfile=${f}` one from each file picked (an
   `html.File`), and `onkeydown=${html.key(key, msg)}` a key and
   its message (an element may have one for each key).
+- **Personal data** (`PII[String]`, §4) is for the person at the page, so it needs no
+  `expose()` where the page only shows it: as text, and as the `value` of an element
+  without a `name`. `oninput=${f}` may take a function of a `PII[String]`, so what is
+  typed is personal from the start. Everywhere else it is a type error, as the browser may
+  send it on: any other attribute (`src`, `href`, `style`), and what a `<form>` writes into
+  the URL of its GET, which is the `value` of an element with a `name` and the text of a
+  `<textarea>` or an `<option>`. `html.render` gives a `String`, which is not known to be
+  personal, and other scripts on the page can read what it shows.
 - **Bodies.** An empty body `{}` draws nothing, so an `$if` without `else` and
   `None => {}` need no empty value. A `$match` arm is an element or a body.
 - **What it is.** The parser reads markup into calls of `std/html`: `<p class="x">${v}</p>`

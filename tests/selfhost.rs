@@ -876,6 +876,7 @@ fn parser_agrees_on_edge_cases() {
         // markup, read into calls of std/html
         "import \"std/html\"\nfn f(xs: Array[Item], d: String) = <main class=\"todo ${d}\" hidden>\n  <h1>To do (${xs.len()})</h1>\n  <input value=${d} oninput=${fn(s) { Typed(s) }} />\n  <button onclick=${Add} disabled=${d == \"\"}>Add &amp; go</button>\n  $for t in xs key t.id {\n    <li>${t.text}</li>\n  }\n  $for (a, b) in pairs { <i>${a}</i> }\n</main>",
         "import \"std/html\" as h\nfn f(m: Option[Int], n: Int) -> Int {\n  let x = <nav>\n    $match m {\n      Some(p) if p > 0 => <a href=\"${p}.html\">${p}</a>\n      Some(_) => { zero }\n      None => {}\n    }\n    $if n < 0 { a } else if n == 0 { <b>z</b> } else { ${n} }\n    $if P { a } { x }\n  </nav>\n  return <br />\n}",
+        "import \"std/html\"\nfn f(d: String) = <form>\n  <input value=${d} oninput=${Typed} />\n  <input value=${d} name=\"n\" oninput=${fn(s: String) -> Msg { Typed(s) }} />\n  <textarea>${d}</textarea>\n  <select>$for x in xs { <option value=${x}>${x}</option> }</select>${d}\n</form>",
         "fn f() = <p>a</p>",
         "import \"std/html\"\nfn f() = <p onclick>a</p>",
         "import \"std/html\"\nfn f() = <p onclick=\"x\">a</p>",

@@ -3581,7 +3581,14 @@ fn markup_value_error(callee: &str, n: &str) -> Option<String> {
         "std/html.nodes" => Some(format!(
             "markup cannot show a value of type {n}: `${{...}}` in content is a String, an Int, an Html or an Array of Html"
         )),
-        "std/html.attr_of" => Some(format!(
+        "std/html.attr_of" if n.starts_with("PII[") => Some(
+            "an attribute does not take personal data: a PII is shown as text, or as the `value` of an element without a `name` (a form writes a named one into the URL); take the value out with `.expose()` if it is meant to be here"
+                .to_string(),
+        ),
+        "std/html.on_typed" => Some(format!(
+            "oninput takes a function of the input's text, a String or a PII[String], not of a {n}"
+        )),
+        "std/html.attr_of" | "std/html.value_of" => Some(format!(
             "an attribute cannot be a value of type {n}: its `${{...}}` is a String, an Int, a Bool (present when true) or an Option[String] (absent when None)"
         )),
         "std/html.keyed" => Some(format!(

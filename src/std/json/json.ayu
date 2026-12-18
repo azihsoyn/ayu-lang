@@ -541,7 +541,9 @@ fn put(out: Bytes, s: String) -> Bytes {
 }
 
 // `n` in decimal, its digits written straight into `out`, with no text made
-// for them: 8 at a time, those before the last 8 first.
+// for them: 8 at a time, those before the last 8 first. What is before them
+// keeps the sign, so the last 8 are negated alone (the least Int has no
+// positive of its own).
 fn put_int(out: Bytes, n: Int) -> Bytes {
   if n > -100000000 && n < 100000000 {
     return put_short(if n < 0 { out.push(45) } else { out }, if n < 0 { -n } else { n })

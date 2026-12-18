@@ -1471,7 +1471,9 @@ pub trait Asked {
 ```
 
 What can be sent to an endpoint from a page: the counterpart of `Sent`,
-which puts into a request what `Sent` reads out of it.
+which puts into a request what `Sent` reads out of it. A `Path` or a
+`Query` that holds a `PII` or a `Secret` is a type error, as a URL is kept
+in logs: a search by email sends it in a `Body`.
 
 ### Error
 
@@ -1735,8 +1737,8 @@ URL (its query may hold a token), a header's value or a body.
 - `impl[A: Sent, B: Sent, C: Sent] Sent for (A, B, C)`
 - `impl Show for Call`
 - `impl Asked for ()`
-- `impl[T: json.ToJson] Asked for Path[T]`
-- `impl[T: json.ToJson] Asked for Query[T]`
+- `impl[T: json.ToJson + PIIFree] Asked for Path[T]`
+- `impl[T: json.ToJson + PIIFree] Asked for Query[T]`
 - `impl[T: json.ToJson] Asked for Body[T]`
 - `impl[A: Asked, B: Asked] Asked for (A, B)`
 - `impl[A: Asked, B: Asked, C: Asked] Asked for (A, B, C)`

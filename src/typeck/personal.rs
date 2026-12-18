@@ -139,6 +139,51 @@ impl FnChecker<'_, '_> {
         }
     }
 
+    /// Where the impl by which `ty` has the trait `ti` asks `PIIFree` of a
+    /// type that is not: the type that impl is for, and what it holds.
+    /// `Query[Customer]` has `Asked` by `impl[T: ToJson + PIIFree] Asked for
+    /// Query[T]`, so a pair of it and a `Body` has not. Found here, the
+    /// error is at the program's call and not in the package of the impl.
+    pub(super) fn personal_by_impl(&mut self, ty: Ty, ti: usize) -> Option<(Ty, Held)> {
+        // Most types hold nothing personal, whatever their impls ask.
+        self.personal(ty)?;
+        self.asked_by_impl(ty, ti, 0)
+    }
+
+    fn asked_by_impl(&mut self, ty: Ty, ti: usize, depth: usize) -> Option<(Ty, Held)> {
+        let ty = self.zonk(ty);
+        if depth > 8 || !self.g.traits[ti].generics.is_empty() {
+            return None;
+        }
+        let [k] = self.fitting_impls(ti, ty, &[])[..] else {
+            return None;
+        };
+        let method = self.g.impls[k].methods.first()?.1;
+        let targs = self.fit_impl(k, ty, &[])?;
+        let bounds = self.g.sigs[method].bounds.clone();
+        for (traits, t) in bounds.iter().zip(targs) {
+            for b in traits {
+                let found = if Some(b.trait_) == pii_free(self.g) {
+                    let t = self.zonk(t);
+                    self.personal(t).map(|held| (ty, held))
+                } else {
+                    self.asked_by_impl(t, b.trait_, depth + 1)
+                };
+                if found.is_some() {
+                    return found;
+                }
+            }
+        }
+        None
+    }
+
+    /// Why `ty` does not take personal data and what does, where the
+    /// compiler knows: `std/http`'s `Query` and `Path` are parts of a URL.
+    fn part_of_a_url(&self, ty: Ty) -> bool {
+        matches!(self.types.kind(ty), TyKind::Adt(a, _)
+            if matches!(self.g.adts[*a].name.as_str(), "std/http.Query" | "std/http.Path"))
+    }
+
     /// The error for a type argument of `fi` that is not `PIIFree`.
     pub(super) fn personal_error<T>(
         &mut self,
@@ -153,7 +198,18 @@ impl FnChecker<'_, '_> {
             Some(o) => format!("the method '{}'", o.method),
             None => format!("'{}'", callee.name),
         };
+        let url = self.part_of_a_url(ty);
         let message = match held.what {
+            What::Hidden(what) if url => {
+                let at = if held.at.is_empty() {
+                    String::new()
+                } else {
+                    format!(" at {}", held.at)
+                };
+                format!(
+                    "{who} does not take a value of type {n}, which holds a {what}{at}: it is written into the URL, which logs keep; send it in an http.Body, to an endpoint that is not a GET, or take the value out with `.expose()` if it is meant to be in the URL"
+                )
+            }
             What::Open(p) => {
                 let p = self.name(p);
                 format!(

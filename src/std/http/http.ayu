@@ -2054,7 +2054,9 @@ impl[Req: Asked, Res] Endpoint[Req, Res] {
 }
 
 /// What can be sent to an endpoint from a page: the counterpart of `Sent`,
-/// which puts into a request what `Sent` reads out of it.
+/// which puts into a request what `Sent` reads out of it. A `Path` or a
+/// `Query` that holds a `PII` or a `Secret` is a type error, as a URL is kept
+/// in logs: a search by email sends it in a `Body`.
 pub trait Asked {
   fn ask(self, call: Call) -> Call
 }
@@ -2063,7 +2065,7 @@ impl Asked for () {
   fn ask(self, call: Call) -> Call = call
 }
 
-impl[T: json.ToJson] Asked for Path[T] {
+impl[T: json.ToJson + PIIFree] Asked for Path[T] {
   /// Each `:name` part of the path is the field of that name.
   fn ask(self, call: Call) -> Call {
     let Path(x) = self
@@ -2086,7 +2088,7 @@ impl[T: json.ToJson] Asked for Path[T] {
   }
 }
 
-impl[T: json.ToJson] Asked for Query[T] {
+impl[T: json.ToJson + PIIFree] Asked for Query[T] {
   /// Each field is a name of the query, and a field that is `None` is left
   /// out.
   fn ask(self, call: Call) -> Call {

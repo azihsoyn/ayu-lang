@@ -58,7 +58,7 @@ pub opaque struct Addr derives Eq, Hash {
 pub opaque struct Prefix derives Eq, Hash {
   addr: Addr
   bits: Int
-}
+} where 0 <= bits && bits <= 128 && (!addr.v4 || bits <= 32)
 
 /// Ranges and addresses, as a list of those a program allows or refuses.
 pub opaque struct Set derives Eq {
@@ -100,14 +100,21 @@ fn v4(b: Bytes) -> Result[Addr, Error] {
 }
 
 // The 32 bits of the IPv4 address in `b` from `from` to `to`.
-fn v4_bits(b: Bytes, from: Int, to: Int) -> Result[Int, String] {
+fn v4_bits(b: Bytes, from: Int, to: Int) -> Result[Int, String]
+  requires 0 <= from && from <= to && to <= b.len()
+{
   var n = 0
   var parts = 0
   var i = from
-  while i <= to {
+  while i <= to
+    invariant from <= i && i <= to + 1
+    invariant 0 <= parts && parts <= 3
+  {
     let start = i
     var value = 0
-    while i < to && byte(b, i) >= 48 && byte(b, i) <= 57 {
+    while i < to && byte(b, i) >= 48 && byte(b, i) <= 57
+      invariant start <= i && i <= to && 0 <= value && value <= 255
+    {
       value = value * 10 + byte(b, i) - 48
       if i - start >= 3 || value > 255 {
         return Err("not an IP address: a part of an IPv4 address is more than 255")
@@ -138,8 +145,25 @@ fn v4_bits(b: Bytes, from: Int, to: Int) -> Result[Int, String] {
 
 fn hex_digit(c: Int) -> Int = if c >= 48 && c <= 57 { c - 48 } else if c >= 97 && c <= 102 { c - 87 } else if c >= 65 && c <= 70 { c - 55 } else { -1 }
 
+// The number that the hex digits from `from` to `to` write: 1 to 4 of them.
+fn group(b: Bytes, from: Int, to: Int) -> Int
+  requires 0 <= from && from <= to && to <= b.len() && to - from <= 4
+{
+  var g = 0
+  var k = from
+  // (A byte that is no digit counts as -1, so `g` may be below 0.)
+  while k < to
+    invariant from <= k && k <= to && -65536 < g && g < 65536 && (k > from || g == 0)
+    invariant (k > from + 1 || (-16 < g && g < 16)) && (k > from + 2 || (-256 < g && g < 256)) && (k > from + 3 || (-4096 < g && g < 4096))
+  {
+    g = g * 16 + hex_digit(byte(b, k))
+    k = k + 1
+  }
+  g
+}
+
 // IPv6, as RFC 4291 writes it.
-fn v6(b: Bytes) -> Result[Addr, Error] {
+fn v6(b: Bytes where b.len() > 0) -> Result[Addr, Error] {
   if b.to_list().contains(37) {
     return bad("not an IP address: a zone (`%`) is not taken")
   }
@@ -156,10 +180,14 @@ fn v6(b: Bytes) -> Result[Addr, Error] {
     gap = true
     i = 2
   }
-  while i < n {
+  while i < n
+    invariant 0 <= i && i <= n + 1
+  {
     // An IPv4 address at the end.
     var j = i
-    while j < n && hex_digit(byte(b, j)) >= 0 {
+    while j < n && hex_digit(byte(b, j)) >= 0
+      invariant i <= j && j <= n
+    {
       j = j + 1
     }
     if byte(b, j) == 46 {
@@ -175,10 +203,7 @@ fn v6(b: Bytes) -> Result[Addr, Error] {
     if j == i || j - i > 4 {
       return bad("not an IP address: a group of IPv6 is 1 to 4 hex digits, at character ${i + 1}")
     }
-    var g = 0
-    for k in i..j {
-      g = g * 16 + hex_digit(byte(b, k))
-    }
+    let g = group(b, i, j)
     if gap { after = after.push(g) } else { before = before.push(g) }
     i = j
     if i == n {
@@ -200,6 +225,11 @@ fn v6(b: Bytes) -> Result[Addr, Error] {
       }
     }
   }
+  of_groups(before, after, gap)
+}
+
+// The address of the groups before a `::` and after it, if there was one (`gap`).
+fn of_groups(before: Array[Int], after: Array[Int], gap: Bool) -> Result[Addr, Error] {
   let count = before.len() + after.len()
   if (gap && count > 7) || (!gap && count != 8) {
     return bad("not an IP address: IPv6 has eight groups")
@@ -255,7 +285,7 @@ pub fn prefix(text: String) -> Result[Prefix, Error] {
 }
 
 // `a` with its bits after the first `n` (of 128) set to 0.
-fn masked(a: Addr, n: Int) -> Addr {
+fn masked(a: Addr, n: Int where 0 <= n && n <= 128) -> Addr {
   let hi = if n >= 64 { a.hi } else if n == 0 { 0 } else { a.hi.bit_and((-1).shift_left(64 - n)) }
   let lo = if n >= 128 { a.lo } else if n <= 64 { 0 } else { a.lo.bit_and((-1).shift_left(128 - n)) }
   Addr { hi: hi, lo: lo, v4: a.v4 }
@@ -400,7 +430,8 @@ impl Prefix {
   pub fn bits(self) -> Int = self.bits
 
   /// Of the 128 bits that an IPv4 address is held in.
-  fn full_bits(self) -> Int = if self.addr.v4 { self.bits + 96 } else { self.bits }
+  fn full_bits(self) -> Int where 0 <= result && result <= 128
+    = if self.addr.v4 { self.bits + 96 } else { self.bits }
 
   /// Whether `a` is in it. An IPv4 range has no IPv6 address in it, and an
   /// IPv6 range no IPv4 one (`::ffff:0:0/96` written as IPv6 is IPv4).

@@ -144,6 +144,7 @@ fn powers_of_five_are_fast_floats() {
         "decimal_five_base_lo",
         "decimal_five_off",
         "decimal_five_small",
+        "decimal_five_near_hi",
     ] {
         let from = prelude
             .find(&format!("\nfn {name}("))
@@ -151,22 +152,30 @@ fn powers_of_five_are_fast_floats() {
         let to = from + prelude[from..].find("\n}\n").unwrap() + 3;
         src.push_str(&prelude[from..to]);
     }
+    // (One line, so not cut out as the others are.)
+    let from = prelude
+        .find("\nfn decimal_five_hi(")
+        .expect("decimal_five_hi");
+    let to = from + 1 + prelude[from + 1..].find("\n\n").unwrap() + 1;
+    src.push_str(&prelude[from..to]);
     let mut src = src.replace("decimal_", "copied_");
     src.push_str(
-        "pub fn main() with Stdio {\n  for k in 0..651 {\n    print(copied_five(k, true))\n    print(copied_five(k, false))\n  }\n}\n",
+        "pub fn main() with Stdio {\n  for k in 0..651 {\n    print(copied_five_hi(k))\n    print(copied_five(k, false))\n    print(copied_five(k, true))\n  }\n}\n",
     );
     let got = lines(&src);
-    assert_eq!(got.len(), 2 * 651);
+    assert_eq!(got.len(), 3 * 651);
     for k in 0..651usize {
         let want = fast_float_power(k as i64 - 342);
         let hi = (want >> 64) as u64 as i64;
         let lo = want as u64 as i64;
         assert_eq!(
-            (got[2 * k].as_str(), got[2 * k + 1].as_str()),
+            (got[3 * k].as_str(), got[3 * k + 1].as_str()),
             (hi.to_string().as_str(), lo.to_string().as_str()),
             "5^{}",
             k as i64 - 342
         );
+        // Worked out or read from the table of the near ones: the same.
+        assert_eq!(got[3 * k], got[3 * k + 2], "5^{}", k as i64 - 342);
     }
 }
 

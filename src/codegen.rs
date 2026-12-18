@@ -15403,9 +15403,9 @@ impl RcPlan {
             .copied()
             .filter(|t| made.contains(t) && is_secret(&types, &program.adts, *t))
             .collect();
-        // And what the host hands the program, which a `Secret` may be cut out
-        // of (see [`Ctx::mark_from_host`]).
-        // And every array with one byte a slot (see [`array_alloc_function`]).
+        // With them, what the host hands the program, which a `Secret` may be
+        // cut out of (see [`Ctx::mark_from_host`]), and every array with one
+        // byte a slot (see [`array_alloc_function`]).
         if !work.is_empty() {
             work.extend([Types::STRING, Types::BYTES]);
             work.extend(order.iter().copied().filter(|t| {

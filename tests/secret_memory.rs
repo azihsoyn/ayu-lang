@@ -528,3 +528,31 @@ pub fn yaml_file() -> Int with Fs, Env = size(config.load("s.yaml"))
         assert!(!left(&memory), "{func} left the key in memory");
     }
 }
+
+/// What the standard library makes for everyone holds no `Secret` until it is
+/// given one: a program with an HTTP client, or a server, and no secret of its
+/// own has none of this.
+#[test]
+fn a_client_without_a_key_makes_no_secret() {
+    let client = |with: &str| {
+        wasm(&format!(
+            r#"
+import "std/http"
+pub fn main() with Net, Stdio {{
+  match http.client(){with}.get("http://127.0.0.1:1/") {{
+    Ok(r) => print("${{r.status}}")
+    Err(_) => print("no")
+  }}
+}}
+"#
+        ))
+    };
+    assert!(!holds(&client(""), "ayu.mark"));
+    assert!(holds(&client(".bearer(Secret.new(\"t\"))"), "ayu.mark"));
+    let server = wasm(
+        "import \"std/http\"\n\
+         fn app(req: http.Request) -> http.Response = http.text(200, \"hello\")\n\
+         pub fn main() -> Result[(), String] with Net, Spawn = http.serve(0, app)\n",
+    );
+    assert!(!holds(&server, "ayu.mark"));
+}

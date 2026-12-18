@@ -175,7 +175,7 @@ pub fn replace[M](path: String) -> Cmd[M] = Go(path, true)
 /// taken over: an `<a href>` written in markup loads the page as it always
 /// does.
 pub fn link[M](path: String, children: Array[Html[M]]) -> Html[M] =
-  Element("a", [Prop("href", path), Prop("data-ayu-go", "")], children)
+  Element("a", [attr("href", path), Prop("data-ayu-go", "")], children)
 
 /// A command that calls `endpoint` of the page's own server with `req`
 /// (SPEC §10.6), and sends what `reply` makes of the answer: `Ok` with what
@@ -1016,8 +1016,14 @@ pub fn input[M](attrs: Array[Attr[M]]) -> Html[M] = Element("input", attrs, [])
 // ------------------------------------------------------------ attributes
 
 /// The attribute `name` with `value` (`attr("type", "email")`). The value
-/// is escaped when written.
-pub fn attr[M](name: String, value: String) -> Attr[M] = Prop(name, value)
+/// is escaped when written. An address that says to run something
+/// (`javascript:`) is refused, as `address_of` says: the attribute is then
+/// `data-ayu-refused`, with the name of the one left out (`"href:"`).
+pub fn attr[M](name: String, value: String) -> Attr[M] = match name.to_lower() {
+  "href" | "xlink:href" | "src" | "data" | "action" | "formaction" =>
+    if goes_somewhere(name.to_lower(), value) { Prop(name, value) } else { Prop("data-ayu-refused", name + ":") }
+  _ => Prop(name, value)
+}
 /// The `class` attribute: one class name, or several separated by spaces.
 pub fn class[M](name: String) -> Attr[M] = Prop("class", name)
 /// The `id` attribute.
@@ -1213,6 +1219,36 @@ pub fn text_of[H: MaybeText](x: H) -> Option[String] = x.to_text()
 pub fn attr_of[M, V: AttrValue](name: String, v: V) -> Option[Attr[M]] = match v.attr_text() {
   Some(t) => Some(Prop(name, t))
   None => None
+}
+
+/// An attribute that holds an address (`href`, `src`, `action`, ...), whose
+/// value is a hole or has one. It is written only when it goes
+/// where a page's address may: a path, or `http:`, `https:`, `mailto:` or
+/// `tel:` (and for `src`, a picture's `data:image/` or a `blob:`). With any
+/// other scheme the attribute is absent, as a `javascript:` address runs as
+/// the page's own code.
+pub fn address_of[M, V: AttrValue](name: String, v: V) -> Option[Attr[M]] = match v.attr_text() {
+  Some(t) => if goes_somewhere(name, t) { Some(Prop(name, t)) } else { None }
+  None => None
+}
+
+// Whether an address is a path or has a scheme that only says where to go.
+// A browser drops spaces before an address and line breaks and tabs inside
+// it (`java\nscript:`), so what is before the first `:` is a scheme here
+// unless a `/`, a `?` or a `#` comes first, and it is one of these or refused.
+fn goes_somewhere(name: String, address: String) -> Bool = match address.split_once(":") {
+  None => true
+  Some((before, after)) =>
+    if before.contains("/") || before.contains("?") || before.contains("#") {
+      true
+    } else {
+      match before.trim().to_lower() {
+        "http" | "https" | "mailto" | "tel" => true
+        "blob" => name == "src"
+        "data" => name == "src" && after.to_lower().starts_with("image/")
+        _ => false
+      }
+    }
 }
 
 /// The `value` of an element without a `name`, when it is a hole.
@@ -1541,25 +1577,30 @@ pub fn g_attr[M](v: Option[Attr[M]], addr: String) with Dom {
 /// Writes what changed of an attribute worked out.
 pub fn g_attr_patch[M](a: Option[Attr[M]], b: Option[Attr[M]], addr: String) with Dom {
   match (a, b) {
-    (Some(Prop(n, v0)), Some(Prop(_, v1))) => if v0 != v1 {
-      op_open("attr", addr)
-      dom_attr("name", n)
-      dom_attr("value", v1)
-      dom_close()
+    (Some(Prop(n0, v0)), Some(Prop(n, v1))) => if v0 != v1 {
+      // `attr` gives another attribute for an address it refuses.
+      if n0 != n {
+        unattr_op(addr, n0)
+      }
+      attr_op(addr, n, v1)
     }
-    (Some(Prop(n, _)), None) => {
-      op_open("unattr", addr)
-      dom_attr("name", n)
-      dom_close()
-    }
-    (None, Some(Prop(n, v1))) => {
-      op_open("attr", addr)
-      dom_attr("name", n)
-      dom_attr("value", v1)
-      dom_close()
-    }
+    (Some(Prop(n, _)), None) => unattr_op(addr, n)
+    (None, Some(Prop(n, v1))) => attr_op(addr, n, v1)
     _ => {}
   }
+}
+
+fn attr_op(addr: String, name: String, value: String) with Dom {
+  op_open("attr", addr)
+  dom_attr("name", name)
+  dom_attr("value", value)
+  dom_close()
+}
+
+fn unattr_op(addr: String, name: String) with Dom {
+  op_open("unattr", addr)
+  dom_attr("name", name)
+  dom_close()
 }
 
 /// Draws a hole's nodes.

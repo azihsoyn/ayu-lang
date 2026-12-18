@@ -725,3 +725,75 @@ fn what_a_person_cannot_do_is_an_error() {
     );
     assert!(printed("a11y_ok", &src).contains(r#"<img src="y.png" alt="a cat">"#));
 }
+
+/// Cross-site scripting through a link, which escaping does not stop: an
+/// address that runs (`javascript:`), also written as a browser still reads
+/// it, is left out wherever it is worked out; one the program wrote stays.
+#[test]
+fn an_address_that_runs_is_left_out() {
+    let out = printed(
+        "addresses",
+        r##"import "std/html"
+
+fn show(h: html.Html[()]) with Stdio { print(html.render(h)) }
+
+pub fn main() with Stdio {
+  let bad = [
+    "javascript:alert(1)", "JaVaScRiPt:alert(1)", " javascript:alert(1)", "java\nscript:alert(1)",
+    "java\tscript:alert(1)", "\u{1}javascript:alert(1)", "javascript\n:alert(1)", "vbscript:x",
+    "data:text/html,<script>alert(1)</script>", "view-source:javascript:x", ":x",
+  ]
+  for x in bad {
+    show(<a href=${x}>x</a>)
+    show(<a href="${x}">x</a>)
+    show(<form action=${x}><button formaction=${Some(x)}>x</button></form>)
+    show(<iframe title="t" src=${x}></iframe>)
+    show(<object data=${x}></object>)
+    show(html.el("a", [html.attr("HREF", x)], []))
+    show(html.link(x, []))
+  }
+  print("--")
+  for x in ["", "/a:b", "?q=a:b", "#a:b", "a/b:c", "a b", "https://x.example/?u=javascript:1", "HTTP://x.example", "mailto:a", "tel:1"] {
+    show(<a href=${x} title="javascript:x">x</a>)
+  }
+  show(<img alt="" src=${"data:image/png;base64,AA"} />)
+  show(<img alt="" src=${"blob:https://x.example/1"} />)
+  show(<a href=${"data:image/svg+xml,x"}>x</a>)
+  show(<a href="slack://open" title=${"a:b"}>x</a>)
+}
+"##,
+    );
+    let (bad, good) = out.split_once("--\n").unwrap();
+    let each = [
+        "<a>x</a>",
+        "<a>x</a>",
+        "<form><button>x</button></form>",
+        r#"<iframe title="t"></iframe>"#,
+        "<object></object>",
+        r#"<a data-ayu-refused="HREF:"></a>"#,
+        r#"<a data-ayu-refused="href:" data-ayu-go></a>"#,
+    ];
+    let lines: Vec<&str> = bad.lines().collect();
+    assert_eq!(lines.len(), 11 * each.len(), "{bad}");
+    for (i, line) in lines.iter().enumerate() {
+        assert_eq!(*line, each[i % each.len()], "line {i} of {bad}");
+    }
+    assert_eq!(
+        good,
+        r##"<a href title="javascript:x">x</a>
+<a href="/a:b" title="javascript:x">x</a>
+<a href="?q=a:b" title="javascript:x">x</a>
+<a href="#a:b" title="javascript:x">x</a>
+<a href="a/b:c" title="javascript:x">x</a>
+<a href="a b" title="javascript:x">x</a>
+<a href="https://x.example/?u=javascript:1" title="javascript:x">x</a>
+<a href="HTTP://x.example" title="javascript:x">x</a>
+<a href="mailto:a" title="javascript:x">x</a>
+<a href="tel:1" title="javascript:x">x</a>
+<img alt src="data:image/png;base64,AA">
+<img alt src="blob:https://x.example/1">
+<a>x</a>
+<a href="slack://open" title="a:b">x</a>
+"##
+    );
+}

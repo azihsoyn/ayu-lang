@@ -288,6 +288,56 @@ fn a_derived_form_of_personal_data_is_the_page_view_draws() {
     commutes("form-pii", &form_pii());
 }
 
+/// Links whose address turns from one that goes somewhere to one that runs
+/// (`javascript:`) and back, alone and in a list: compiled updates leave it
+/// out, and put it back, as `view` does.
+fn links() -> String {
+    APP.replace(
+        r#"<button onclick=${Loud}>loud</button>"#,
+        r#"<button onclick=${Loud}>loud</button>
+    <a href=${if m.loud { "javascript:x" } else { "/a" }}>one</a>
+    <a href="${if m.loud { "javascript" } else { "https" }}://x.example">two</a>"#,
+    )
+    .replace(
+        r#"<li class=${if it.id == m.selected { Some("on") } else { None }}>"#,
+        r#"<li class=${if it.id == m.selected { Some("on") } else { None }}>
+          <a href="${if it.done { "javascript:" } else { "/" }}${it.id}">go</a>"#,
+    )
+}
+
+/// The same in a page written with functions, whose `attr` says on the
+/// element that it refused an address.
+const LINK_FNS: &str = r#"import "std/html"
+
+enum Msg derives Eq, Show { Turn, Same }
+
+struct Model derives Eq, Show { on: Bool, n: Int }
+
+fn update(m: Model, msg: Msg) -> Model = match msg {
+  Turn => Model { on: !m.on, n: m.n + 1 }
+  Same => m
+}
+
+fn view(m: Model) -> html.Html[Msg] = html.div([], [
+  html.button([html.on_click(Turn)], [html.text("turn")]),
+  html.button([html.on_click(Same)], [html.text("same")]),
+  html.el("a", [html.attr("href", if m.on { "javascript:x" } else { "/${m.n}" })], [html.text("one")]),
+  html.el("a", [html.attr("HREF", if m.on { "javascript:${m.n}" } else { "/a" })], [html.text("two")]),
+  html.el("a", [html.attr("href", "javascript:x")], [html.text("three")]),
+])
+
+pub fn main() -> html.App[Model, Msg] with Dom = html.app(Model { on: false, n: 0 }, update, view)
+"#;
+
+#[test]
+fn links_whose_address_may_run_are_the_page_view_draws() {
+    let src = links();
+    assert_eq!(src.matches("href=").count(), 3);
+    commutes("links", &src);
+    commutes("link-fns", LINK_FNS);
+    assert!(!report("link-fns-report", LINK_FNS).contains("not derived"));
+}
+
 /// The compiler's `data-pii` is in a page with compiled updates and in one
 /// drawn by `view` (`commutes` holds them to the same elements), and not in
 /// a page that shows no personal data.

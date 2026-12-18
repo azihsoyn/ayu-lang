@@ -806,7 +806,9 @@ fn html.attr[M](name: String, value: String) -> html.Attr[M]
 ```
 
 The attribute `name` with `value` (`attr("type", "email")`). The value
-is escaped when written.
+is escaped when written. An address that says to run something
+(`javascript:`) is refused, as `address_of` says: the attribute is then
+`data-ayu-refused`, with the name of the one left out (`"href:"`).
 
 ### class
 
@@ -966,6 +968,19 @@ fn html.attr_of[M, V: html.AttrValue](name: String, v: V) -> Option[html.Attr[M]
 ```
 
 An attribute whose value is a hole: absent for `false` and `None`.
+
+### address_of
+
+```ayu fragment
+fn html.address_of[M, V: html.AttrValue](name: String, v: V) -> Option[html.Attr[M]]
+```
+
+An attribute that holds an address (`href`, `src`, `action`, ...), whose
+value is a hole or has one. It is written only when it goes
+where a page's address may: a path, or `http:`, `https:`, `mailto:` or
+`tel:` (and for `src`, a picture's `data:image/` or a `blob:`). With any
+other scheme the attribute is absent, as a `javascript:` address runs as
+the page's own code.
 
 ### value_of
 

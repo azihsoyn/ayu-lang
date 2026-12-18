@@ -1718,6 +1718,26 @@ print("${password}")                  // error: a Secret is never shown, printed
   it has `Eq` when `T` has. `PII.new(v)` and `expose()` work as for `Secret`. Card
   numbers and keys stay `Secret`. (An abbreviation that does not read as a word is
   written in capitals: `PII`, not `Pii`.) `std/json` reads and writes it as `T`.
+- **`PIIFree` is the types that hold neither**, at any depth: in a field, an enum's value, an
+  array, a type argument. The compiler finds it from the declarations, and no program
+  implements it. A function that hands a value to somewhere else bounds its type parameter
+  by it, and so does a generic function that calls one. `html.to_js` (§10.4) does: what a
+  page's JavaScript gets may go on to an analytics service. It follows types, not values: a
+  `String` from `expose()`, `json.write(x)` or a `json.Value` made of `x` is no longer
+  known to be personal.
+
+  ```ayu error holds a PII at Customer.email
+  import "std/html"
+  import "std/json"
+
+  struct Customer derives Json { id: Int, email: PII[String] }
+
+  enum Msg { Sent }
+
+  fn track(c: Customer) -> html.Cmd[Msg] = html.to_js(c)
+
+  pub fn main() {}
+  ```
 - An error of reading either does not quote what was found (`password: expected a
   String`), since an error is logged.
 - **Recordings hold what the host answered, untyped.** `ayu run --record` (§12.8) records
@@ -4800,7 +4820,8 @@ pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
   - What the JavaScript is to do: the command `html.to_js(value)`. `std/html` hands
     the value to the page as JSON after the page is drawn (the builtin `dom_emit`), and
     `start`'s `onEmit(message, app)` gets it parsed, once the event is handled or the app
-    has started, so it may answer at once.
+    has started, so it may answer at once. A value that holds a `PII` or a `Secret` is a
+    type error (§4).
   - What the JavaScript has to say, an `In`: `app.send(message)` sends it as JSON (read
     as an input's value is, handler `-1`, whatever its length), and `from_js: fn(In) ->
     M` makes the message. Nothing else reaches the app from outside, so `In` lists all

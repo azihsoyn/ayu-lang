@@ -18,6 +18,7 @@ use std::collections::{HashMap, HashSet};
 
 mod methods;
 pub use methods::{MethodInfo, Receiver, builtin_functions};
+mod personal;
 mod provenance;
 pub use provenance::is_helper as provenance_helper;
 
@@ -3604,11 +3605,13 @@ pub fn check_versioned(
     let mut types = Types::new();
     let mut sites = Sites::default();
     let mut holes = Vec::new();
+    personal::check_pii_free_name(program)?;
     let mut g = declare(program, &mut types)?;
     g.files = files.to_vec();
     g.versions = versions;
     check_health(&g, &mut types)?;
     check_newtypes(program, &g, &mut types)?;
+    personal::check_pii_free_impls(&g)?;
 
     // Check generic functions once with abstract type parameters, so errors are
     // reported even for functions that are never instantiated.
@@ -5094,6 +5097,12 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 for app in traits {
                     let ti = app.trait_;
                     if !self.g.traits[ti].generics.is_empty() {
+                        continue;
+                    }
+                    if personal::pii_free(self.g) == Some(ti) {
+                        if let Some(held) = self.personal(args[i]) {
+                            return self.personal_error(fi, args[i], held, span);
+                        }
                         continue;
                     }
                     if !self.implements(args[i], ti) {

@@ -145,8 +145,10 @@ pub fn after[M](ms: Int where ms >= 0, msg: M) -> Cmd[M]
   = After(ms, msg)
 
 /// A command that hands `value` to the page's JavaScript, as JSON: its
-/// `onEmit` gets it (SPEC §10.4, "An app and the page's JavaScript").
-pub fn to_js[M, Out: json.ToJson](value: Out) -> Cmd[M] = ToJs(json.write(value))
+/// `onEmit` gets it (SPEC §10.4, "An app and the page's JavaScript"). A type
+/// that holds a `PII` or a `Secret`, at any depth, is a type error: hand over
+/// the fields the JavaScript needs, or `expose()` what is meant to leave.
+pub fn to_js[M, Out: json.ToJson + PIIFree](value: Out) -> Cmd[M] = ToJs(json.write(value))
 
 /// A command that hands the browser `bytes` to save as a file named `name`,
 /// of type `mime` (`"text/csv"`): a file the page made, such as a report.

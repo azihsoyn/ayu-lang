@@ -1095,6 +1095,16 @@ fn db.Expr.named[V](self: db.Expr[V], name: String) -> db.Sql
 
 The expression as a column of the result called `name`: `... as "name"`.
 
+### Expr.column_name
+
+```ayu fragment
+fn db.Expr.column_name[V](self: db.Expr[V]) -> Option[db.Ident]
+```
+
+The column's name without its table's, as an `insert` and the `set` of an
+`update` write it: `"plan"` for `"t0"."plan"`. `None` for an expression
+that is not a column of a table.
+
 ### Table.name
 
 ```ayu fragment

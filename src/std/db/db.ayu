@@ -1117,17 +1117,23 @@ impl[D] Tx[D] {
 /// what is made of some. It is SQL, and holds no value of its own.
 pub opaque struct Expr[V] {
   sql: Sql
+  // The column's own name, if it is only a column.
+  column: Option[String]
 }
 
 /// `sql` as an expression whose value is a `V`, which nothing checks: for a
 /// library that writes statements.
-pub fn expr[V](sql: Sql) -> Expr[V] = Expr { sql: sql }
+pub fn expr[V](sql: Sql) -> Expr[V] = Expr { sql: sql, column: None }
 
 impl[V] Expr[V] {
   /// The expression's SQL.
   pub fn sql(self) -> Sql = self.sql
   /// The expression as a column of the result called `name`: `... as "name"`.
   pub fn named(self, name: String) -> Sql = t"${self.sql} as ${ident(name)}"
+  /// The column's name without its table's, as an `insert` and the `set` of an
+  /// `update` write it: `"plan"` for `"t0"."plan"`. `None` for an expression
+  /// that is not a column of a table.
+  pub fn column_name(self) -> Option[Ident] = self.column.map(ident)
 }
 
 /// A database a program connects to, marked by a type: `@database("billing")`
@@ -1169,7 +1175,7 @@ pub fn table_of[D: Database, C](path: Array[String], columns: fn(Sql) -> C) -> T
 }
 
 /// The column `name` of the table a statement calls `of`. (For `derives Table`.)
-pub fn column[V](of: Sql, name: String) -> Expr[V] = Expr { sql: t"${of}.${ident(name)}" }
+pub fn column[V](of: Sql, name: String) -> Expr[V] = Expr { sql: t"${of}.${ident(name)}", column: Some(name) }
 
 /// The columns of a table that is joined by a left join: a row may have none
 /// of them, so a struct that takes them has each in an `Option`.

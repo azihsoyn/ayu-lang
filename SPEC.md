@@ -4712,6 +4712,16 @@ pub fn main() -> browser.App[Int, Msg] with Dom = browser.app(0, update, view)
     named `name` (a CSV, a picture). The bytes go out as they are through `dom_give`, and
     `ayu.js` saves them by a link to a `Blob`, clicked; under Node, `start`'s
     `onDownload(name, type, bytes)` gets them instead.
+  - `browser.request(name)` is something an app waits for one at a time. Its methods
+    `.after(ms, msg)` and `.call(endpoint, request, reply)` are the two above, in place of
+    what it waits for, which is cancelled; `.cancel()` stops it with nothing in its place. A
+    search as one types is a timer and a call of one request, so the answer to what was
+    typed first does not come last and stand for what was typed last. The message of what is
+    cancelled is never sent, even where the answer was on its way: the app no longer waits
+    for its number. `ayu.js` also clears the timer, and gives up the call
+    (`AbortController`). The server may have done what was asked all the same, so a save is
+    not undone by it. The name is what tells one request from another, since two values
+    made the same way are equal; it is written once, in a function that gives the request.
 
   `Cmd` is opaque (§13.1): only these functions make one, so what an app can ask for is
   what they offer, whatever code computed it. Commands derive `Eq` and `Show`, so a test

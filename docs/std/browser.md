@@ -45,10 +45,9 @@ pub struct App[S, M] {
   view: fn(S) -> html.Html[M]
   // A message from what the JavaScript sent, as JSON text, or why not.
   from_js: fn(String) -> Result[M, String]
-  // What the app waits for, a timer or an answer, each with its number and
-  // what makes the message from what comes back. A number is never used
-  // again, and an entry goes once it is answered.
-  waiting: Array[(Int, fn(Int, Came) -> M)]
+  // What the app waits for, a timer or an answer. An entry goes once it is
+  // answered or cancelled.
+  waiting: Array[Awaited[M]]
   // The number of the next thing waited for.
   next_id: Int
   // What the app listens to in a state, and what it listens to now.
@@ -86,9 +85,27 @@ pub opaque enum Cmd[M]
 What `update` asks for besides the next state: a command (SPEC §10.4,
 "Commands"). `update` stays pure: it returns commands as values, and this
 package carries them out once the page is drawn. Only this package makes
-one, through `after`, `to_js`, `call` and `download`, so what an app can ask for is
+one, through `after`, `call`, `request` and the others, so what an app can ask for is
 what they offer. Commands compare and show, so a test of `update` checks
 them as values: `assert_eq(cmds, [browser.after(3000, Hide)])`.
+
+### Request
+
+```ayu fragment
+pub opaque struct Request
+```
+
+Something an app asks for and waits for one at a time, such as a search
+as one types: asked again, the one before is cancelled, so its answer
+does not come last and stand for what was typed last.
+
+```ayu fragment
+fn searching() -> browser.Request = browser.request("search")
+
+Typed(text) => (Model { text: text }, [searching().after(300, Search)])
+Search => (m, [searching().call(api.search(), http.Query(By { text: m.text }), Found)])
+Close => (m, [searching().cancel()])
+```
 
 ### Sub
 
@@ -334,6 +351,48 @@ Add => (m, [browser.call(api.add_todo(), http.Body(NewTodo { text: m.draft }), A
 
 An endpoint that answers `Bytes` (a file, a picture) sends them as they
 are, and they come as they are: no JSON, no base64.
+
+### request
+
+```ayu fragment
+fn browser.request(name: String) -> browser.Request requires name != ""
+```
+
+Requires `name != ""`.
+
+The request called `name`. Two of one name are the same request, wherever
+they are made, so a name is written once, in a function of its own.
+
+### Request.call
+
+```ayu fragment
+fn browser.Request.call[M, Req: http.Asked, Res: json.FromJson](self: browser.Request, endpoint: http.Endpoint[Req, Res], req: Req, reply: fn(Result[Res, http.Error]) -> M) -> browser.Cmd[M]
+```
+
+`browser.call`, in place of what this request waits for.
+
+### Request.after
+
+```ayu fragment
+fn browser.Request.after[M](self: browser.Request, ms: Int, msg: M) -> browser.Cmd[M] requires ms >= 0
+```
+
+Requires `ms >= 0`.
+
+`browser.after`, in place of what this request waits for: a call made once
+nothing more was typed for `ms` milliseconds.
+
+### Request.cancel
+
+```ayu fragment
+fn browser.Request.cancel[M](self: browser.Request) -> browser.Cmd[M]
+```
+
+A command that stops what this request waits for, whose message is then
+never sent. Nothing, if it waits for nothing.
+
+The browser gives up a call, and the server may have done what it asks
+all the same: what saves or removes something is not undone by it.
 
 ### every
 

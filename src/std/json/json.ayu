@@ -1477,8 +1477,21 @@ fn number(b: Bytes, start: Int) -> Result[Parsed, Error]
 {
   let negative = byte(b, start) == 45
   let first = if negative { start + 1 } else { start }
-  var i = first
-  var n = 0
+  // One digit and then a point, or no more digits, is told without the loop
+  // (`0.0069`, `-1`).
+  let one = byte(b, first) - 48
+  if one < 0 || one > 9 {
+    return any_number(b, start)
+  }
+  let after = byte(b, first + 1)
+  if after == 46 {
+    return fraction(b, start, first + 1, one, 1, negative)
+  }
+  if !is_digit(after) && after != 101 && after != 69 {
+    return Ok(Parsed { value: Int(if negative { -one } else { one }), next: first + 1 })
+  }
+  var i = first + 1
+  var n = one
   // (Fewer than 18 digits are below 10^17: said, so that it is proved.)
   while i - first < 18 && n < 100000000000000000
     invariant first <= i && i <= b.len() && 0 <= n
@@ -1492,7 +1505,7 @@ fn number(b: Bytes, start: Int) -> Result[Parsed, Error]
   }
   let c = byte(b, i)
   let digits = i - first
-  if digits == 0 || digits == 18 || c == 101 || c == 69 || (digits > 1 && byte(b, first) == 48) {
+  if digits == 18 || c == 101 || c == 69 || (digits > 1 && byte(b, first) == 48) {
     return any_number(b, start)
   }
   if c == 46 {

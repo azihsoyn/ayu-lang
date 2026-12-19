@@ -1365,6 +1365,12 @@ fn runtime_written(label: &str, src: &str) -> String {
     )
     .unwrap();
     std::fs::write(dir.join("app.ayu"), src).unwrap();
+    std::fs::create_dir(dir.join("cmds")).unwrap();
+    std::fs::write(
+        dir.join("cmds/cmds.ayu"),
+        "import \"std/browser\"\npub fn later[M](msg: M) -> browser.Cmd[M] = browser.after(10, msg)\n",
+    )
+    .unwrap();
     let out = dir.join("out");
     let run = std::process::Command::new(env!("CARGO_BIN_EXE_ayu"))
         .args([
@@ -1422,6 +1428,17 @@ fn an_app_that_gives_commands_or_listens_gets_the_whole_runtime() {
             "{label}: the app was given the lean runtime"
         );
     }
+    // What gives the command is in another package of the project.
+    let apart = counter_with("(m, [cmds.later(Tick)])", "", "").replacen(
+        "import \"std/html\"",
+        "import \"cmds\"\nimport \"std/html\"",
+        1,
+    );
+    assert!(apart.contains("import \"cmds\""));
+    assert!(
+        runtime_written("apart", &apart).contains("setInterval"),
+        "a command made in another package: the app was given the lean runtime"
+    );
 }
 
 /// Builds `app` with and without derived updates and drives both with the

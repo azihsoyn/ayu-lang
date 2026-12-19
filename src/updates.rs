@@ -81,15 +81,17 @@ fn counting() -> bool {
     COUNT.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// Adds the derived page to the app `main` returns, if it can.
-pub fn add(items: &mut Vec<Item>) {
-    let derived = match derive(items, true) {
+/// Adds the derived page to the app `main` returns, if it can. `loaded` is
+/// what the packages it imports hold.
+pub fn add(items: &mut Vec<Item>, loaded: &[Item]) {
+    let lean = lean_app(items, loaded);
+    let derived = match derive(items, lean, true) {
         Err(why) if why.starts_with("incremental") => {
             eprintln!(
                 "updates: view's lets are worked out whole for every message: {}",
                 why.trim_start_matches("incremental: ")
             );
-            derive(items, false)
+            derive(items, lean, false)
         }
         other => other,
     };
@@ -2061,19 +2063,22 @@ fn uses_any(e: &Expr, fns: &[&str], ctors: &[&str], methods: &[&str]) -> bool {
 /// included), hears nothing from JavaScript and keeps no state over a
 /// reload: then its events are
 /// only its page's (`browser.dispatch_lean`).
-fn lean_app(items: &[Item]) -> bool {
-    let fns = [
-        "std/browser.after",
-        "std/browser.to_js",
-        "std/browser.download",
-        "std/browser.call",
-        "std/browser.every",
-        "std/browser.page_key",
-        "std/browser.window_size",
-        "std/browser.events",
-        "std/browser.go",
-        "std/browser.replace",
-    ];
+fn lean_app(items: &[Item], loaded: &[Item]) -> bool {
+    // Every function of std/browser that gives a command or a subscription:
+    // read from the package, so that a new one is not forgotten here.
+    let fns: Vec<&str> = loaded
+        .iter()
+        .filter_map(|i| match i {
+            Item::Fn(f) if f.name.starts_with("std/browser.") => match &f.ret {
+                // (Its own types, as the package names them.)
+                Some(TypeExpr::Named(t, _, _)) if matches!(t.as_str(), "Cmd" | "Sub") => {
+                    Some(f.name.as_str())
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
     let ctors = [
         "After",
         "Call",
@@ -2087,7 +2092,8 @@ fn lean_app(items: &[Item]) -> bool {
         "Address",
     ];
     let methods = ["subs", "js", "keep_on_reload", "url"];
-    !items.iter().any(|i| match i {
+    // The app may keep those that use them in packages of its own.
+    !items.iter().chain(loaded).any(|i| match i {
         Item::Fn(f) => !f.name.starts_with("std/") && uses_any(&f.body, &fns, &ctors, &methods),
         _ => false,
     })
@@ -3809,6 +3815,7 @@ fn hinted_in(
 /// shape this knows.
 fn derive(
     items: &[Item],
+    lean_app: bool,
     allow_inc: bool,
 ) -> Result<(Vec<Item>, usize, Vec<String>, String), String> {
     let main_at = items
@@ -4396,7 +4403,6 @@ fn derive(
     } else {
         (state_type.clone(), "(ayu_init, [])".to_string())
     };
-    let lean_app = lean_app(items);
     let start = if lean_app {
         "program_derived_lean"
     } else {

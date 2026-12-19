@@ -107,7 +107,7 @@ fn take_for_reuse(cx: Cx, c: wasm.Code, i: Int, token: Int, base: Int, fields: L
 }
 
 fn match_expr(cx: Cx, c: wasm.Code, e: ir.Expr, scrut: ir.Expr, i: Int, arms: List[ir.Arm], reuse: Option[Int], ret: Bool) -> wasm.Code {
-  if pair_callee(cx, scrut) && takes_pair(cx, arms) {
+  if pair_callee(cx, scrut) && takes_pair(cx, scrut.ty, arms) {
     return match_pair(cx, c, e, scrut, arms, ret)
   }
   let start = if perceus.borrows_scrutinee(scrut, i, arms, cx.borrowed) {

@@ -517,7 +517,7 @@ fn parse_tokens(ts: Array[lexer.Token], src: String) -> Result[Program, ParseErr
     let derived = match it {
       // A derived struct's fields are not known yet (`selfhost/typeck/derived.ayu`).
       StructItem(d) => match d.derivation {
-        None => concat(derive_struct(d, c.packages)?, invariant_fn(d)),
+        None => concat(derive_struct(d, c.packages, None)?, invariant_fn(d)),
         Some(_) => Nil,
       },
       EnumItem(d) => derive_enum(d, c.packages)?,

@@ -310,7 +310,7 @@ pub fn parse_versioned(
                 // A derived struct's fields are not known yet (`crate::derived`).
                 Item::Struct(s) if s.derivation.is_some() => Vec::new(),
                 Item::Struct(s) => {
-                    let mut items = crate::derive::for_struct(s, &p.packages)?;
+                    let mut items = crate::derive::for_struct(s, &p.packages, None)?;
                     items.extend(invariant_fn(s));
                     items
                 }

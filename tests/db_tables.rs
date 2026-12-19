@@ -28,7 +28,6 @@ struct Deep = Line pick(who) derives Row
 struct Three = Order pick(id) + Customer pick(plan) + Order pick(total as other) derives Row
 struct Mixed = Order pick(id) + Plain derives Row
 
-fn of[T: db.RowOf[S], S](row: Option[T], from: S) -> Array[db.Sql] = T.columns(row, from)
 fn readable[T: db.Row](row: Option[T]) -> Int = 1
 fn joined[D, A, B](a: db.Table[D, A], b: db.Table[D, B]) -> Int = 1
 fn none[T]() -> Option[T] = None
@@ -47,43 +46,80 @@ fn refused(program: &str, what: &str) {
     assert!(got.contains(what), "expected {what:?} in:\n{got}");
 }
 
+/// What a `select` takes for each row, given the tables its fields come from.
 #[test]
 fn a_row_takes_the_columns_of_its_own_tables() {
-    for (row, scope) in [
-        ("Order", "OrderColumns"),
-        ("Line", "(OrderColumns, CustomerColumns)"),
-        // `partial` is what a left join gives.
-        ("Wide", "(OrderColumns, db.Left[CustomerColumns])"),
-        // Through another picked struct: the tables of that one.
-        ("Deep", "(OrderColumns, CustomerColumns)"),
-        ("Three", "((OrderColumns, CustomerColumns), OrderColumns)"),
+    for (row, columns) in [
+        ("Order", "o: OrderColumns"),
+        ("Line", "o: OrderColumns, c: CustomerColumns"),
+        // What a left join gives is said by the fields, which are `Option`s.
+        ("Wide", "o: OrderColumns, c: CustomerColumns"),
+        // Through another picked struct, and only of the table it keeps.
+        ("Deep", "c: CustomerColumns"),
+        (
+            "Three",
+            "o: OrderColumns, c: CustomerColumns, p: OrderColumns",
+        ),
+        // A field that is of no table: each is said.
+        ("Mixed", "id: db.Expr[Int], note: db.Expr[String]"),
     ] {
+        let given: Vec<&str> = columns
+            .split(", ")
+            .map(|p| p.split_once(':').unwrap().0)
+            .collect();
+        let given = match row {
+            "Mixed" => "id: id, note: note".to_string(),
+            _ => given.join(", "),
+        };
         compiles(&format!(
-            "fn f(s: {scope}) -> Array[db.Sql] {{\n  let row: Option[{row}] = none()\n  of(row, s)\n}}"
+            "fn f({columns}) -> db.Selected[{row}] = {row}.columns({given})"
         ));
     }
 }
 
 #[test]
 fn a_row_is_not_made_of_other_tables() {
-    for (row, scope) in [
-        // The join is missing, in the other order, or a left join whose
-        // fields are not `Option`s.
-        ("Line", "OrderColumns"),
-        ("Line", "(CustomerColumns, OrderColumns)"),
-        ("Line", "(OrderColumns, db.Left[CustomerColumns])"),
-        // A field that is of no table.
-        ("Mixed", "OrderColumns"),
-    ] {
+    let refused = |call: &str, row: &str, what: &str| {
         refused(
             &format!(
-                "{TABLES}fn f(s: {scope}) -> Array[db.Sql] {{\n  let row: Option[{row}] = none()\n  of(row, s)\n}}\n"
+                "{TABLES}fn f(o: OrderColumns, c: CustomerColumns) -> db.Selected[{row}] = {call}\n"
             ),
-            &format!("type {row} does not implement trait 'std/db.RowOf["),
+            what,
         );
-    }
+    };
+    refused("Line.columns(o)", "Line", "takes 2 argument(s)");
+    refused(
+        "Line.columns(c, o)",
+        "Line",
+        "expected OrderColumns, found CustomerColumns",
+    );
+    refused("Mixed.columns(id: o.id)", "Mixed", "`note:` is required");
+    refused(
+        "Mixed.columns(id: o.id, note: o.id)",
+        "Mixed",
+        "expected std/db.Expr[String], found std/db.Expr[Int]",
+    );
+    refused(
+        "Order.columns(o)",
+        "Line",
+        "expected std/db.Selected[Line], found std/db.Selected[Order]",
+    );
     // It can still be read, whatever statement gives it.
     compiles("fn f() -> Int {\n  let row: Option[Mixed] = none()\n  readable(row)\n}");
+}
+
+/// `Order.as("o")` is the columns, and says the table, of its database.
+#[test]
+fn a_table_in_a_statement_is_of_its_database() {
+    compiles(
+        "fn from[D, C: db.Source[D]](_pool: Option[db.Pool[D]], table: C) -> db.Sql = table.source()\nfn f(pool: Option[db.Pool[db.Main]], billing: Option[db.Pool[Billing]]) -> Array[db.Sql] = [from(pool, Order.as(\"o\")), from(billing, Event.as(\"e\"))]",
+    );
+    refused(
+        &format!(
+            "{TABLES}fn from[D, C: db.Source[D]](_pool: Option[db.Pool[D]], table: C) -> db.Sql = table.source()\nfn f(pool: Option[db.Pool[db.Main]]) -> db.Sql = from(pool, Event.as(\"e\"))\n"
+        ),
+        "type EventColumns does not implement trait 'std/db.Source[std/db.Main]'",
+    );
 }
 
 #[test]
@@ -479,16 +515,16 @@ fn shown[T: db.Row + Show](of: Option[T], text: String) -> String {
 
 fn none[T]() -> Option[T] = None
 
-fn columns[T: db.RowOf[CustomerColumns]](of: Option[T]) -> String =
-  db.join(T.columns(of, Customer.table().columns("c")), between: t", ").text()
+fn columns[T](of: db.Selected[T]) -> String = db.join(of.columns(), between: t", ").text()
 
 pub fn main() with Stdio {
   let customer: Option[Customer] = none()
   let card: Option[Card] = none()
   let other: Option[Other] = none()
-  print(columns(customer))
-  print(columns(card))
-  print(columns(other))
+  let c = Customer.as("c")
+  print(columns(Customer.columns(c)))
+  print(columns(Card.columns(c)))
+  print(columns(Other.columns(c)))
   let whole = "[{\"customer_id\": 1, \"the \\\"plan\\\" \${x}\": \"Pro\", \"note\": null, \"more\": 1}]"
   print(shown(customer, whole))
   print(shown(card, whole))

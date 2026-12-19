@@ -160,3 +160,110 @@ test "as Rust reads them" {{
     assert_eq!(results.len(), 1);
     assert!(results[0].failure.is_none(), "{:?}", results[0].failure);
 }
+
+/// A whole number read as an `Int` (`json.read`, a field of a type that
+/// derives `Json`) is read from one word, where `json.parse` goes digit by
+/// digit: both give the same, and refuse the same.
+#[test]
+fn an_int_is_read_as_parse_reads_it() {
+    let results = tests(
+        r#"
+import "std/json"
+
+struct Held derives Json { n: Int }
+
+fn parsed(t: String) -> Option[Int] = match json.parse(t) {
+  Ok(json.Int(n)) => Some(n)
+  _ => None
+}
+
+fn held(t: String) -> Option[Int] {
+  let r: Result[Held, json.Error] = json.read(t)
+  match r {
+    Ok(h) => Some(h.n)
+    Err(_) => None
+  }
+}
+
+fn first(t: String) -> Option[Int] {
+  let r: Result[Array[Int], json.Error] = json.read(t)
+  match r {
+    Ok(xs) => xs.get(0)
+    Err(_) => None
+  }
+}
+
+// Near the end of the text, where there is no room for a word, and with
+// enough after it.
+fn same(t: String) -> Bool {
+  let want = parsed(t)
+  first("[" + t + "]") == want && first("[" + t + ",        1]") == want && held("{\"n\":" + t + "}") == want && held("{\"n\":" + t + "          }") == want
+}
+
+test "every length" {
+  let nines = "9999999999999999999999"
+  let mixed = "1234567890123456789012"
+  let round = "1000000000000000000000"
+  var wrong = ""
+  for n in 1..23 {
+    for of in [nines, mixed, round] {
+      for t in [of.substring(0, n), "-" + of.substring(0, n)] {
+        if n < 19 && parsed(t) != t.to_int() {
+          wrong = wrong + " " + t
+        }
+        if !same(t) {
+          wrong = wrong + " " + t
+        }
+      }
+    }
+  }
+  assert_eq(wrong, "")
+}
+
+test "what is not a whole number, or not a number" {
+  var wrong = ""
+  for t in ["0", "-0", "00", "-00", "01", "-01", "0000001", "1e2", "1E2", "12e0", "123456e1", "1.0", "1.5", "0.0", "1234567.0", "-", "--1", "+1", "1-", "1_0", "1 2", "", "1e", "1.", ".5", "9223372036854775807", "9223372036854775808", "-9223372036854775808", "-9223372036854775809"] {
+    if !same(t) {
+      wrong = wrong + " " + t
+    }
+  }
+  assert_eq(wrong, "")
+  assert_eq(first("[01]"), None)
+  assert_eq(first("[01,        1]"), None)
+  assert_eq(first("[1.5,        1]"), None)
+}
+
+// The reader itself, not what `json.read` makes of it: a number with a point
+// or an exponent is not its first digits.
+test "an Int does not end at a point or an exponent" {
+  for t in ["1.5", "12.0", "1e2", "1E2", "1234567e1", "1234567.5"] {
+    for after in ["", ",", "          "] {
+      assert_eq(Int.read_json((t + after).to_bytes(), 0, 0).is_none(), true)
+    }
+  }
+  let read = Int.read_json("1234567          ".to_bytes(), 0, 0)
+  assert_eq(read.map(fn(g: json.Got[Int]) -> (Int, Int) { (g.value, g.next) }), Some((1234567, 7)))
+}
+
+// `/` and `:` are the bytes next to the digits.
+test "a byte that is no digit, at each place" {
+  var wrong = ""
+  for n in 1..10 {
+    for at in 0..n {
+      for c in ["/", ":", "x", " ", "\u{0}", "é"] {
+        let t = "123456789".substring(0, at) + c + "123456789".substring(at + 1, n)
+        if !same(t) {
+          wrong = wrong + " " + t
+        }
+      }
+    }
+  }
+  assert_eq(wrong, "")
+}
+"#,
+    );
+    assert_eq!(results.len(), 4);
+    for r in &results {
+        assert!(r.failure.is_none(), "{}: {:?}", r.name, r.failure);
+    }
+}

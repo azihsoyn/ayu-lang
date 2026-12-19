@@ -68,6 +68,9 @@ jobs:
           --health-retries 20
     env:
       AYU_DB_TEST_URL: postgres://ayu:ayu@localhost:5432/ayu
+      # Each file of tests/ is a program with the whole compiler in it, and their
+      # debug information filled the runner's disk. A panic says its line without it.
+      CARGO_PROFILE_DEV_DEBUG: 0
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -93,6 +96,9 @@ jobs:
         # and x/, and fails on any finding that tests/lint_kept.txt does not
         # keep, or one it keeps that is fixed.
         run: cargo nextest run --locked --partition hash:${{ matrix.part }}/4 --no-fail-fast
+      - name: Disk space left
+        if: always()
+        run: df -h / /tmp && du -sh target
 
   prelude:
     name: the prelude's trusted contracts, checked at run time

@@ -4801,6 +4801,16 @@ fn header_of(s: &mut InstructionSink<'_>, object: u32) {
     s.local_get(object).i32_const(HEADER as i32).i32_sub();
 }
 
+/// Writes the count of the object in local `object`, which is in `count`, less
+/// one.
+fn one_less(s: &mut InstructionSink<'_>, object: u32, count: u32) {
+    header_of(s, object);
+    s.local_get(count)
+        .i32_const(1)
+        .i32_sub()
+        .i32_store(mem(HDR_RC, 2));
+}
+
 /// Takes the mark [`WIPE`] off the size on the stack, in a module that marks
 /// (`wipes`): for reading the size of an object that is in use.
 fn unmarked(s: &mut InstructionSink<'_>, wipes: bool) {
@@ -16259,15 +16269,6 @@ impl RcPlan {
             s.i32_load(mem(HDR_RC, 2));
         }
         s.local_tee(count);
-        let one_less = |s: &mut InstructionSink<'_>| {
-            s.local_get(object)
-                .i32_const(HEADER as i32)
-                .i32_sub()
-                .local_get(count)
-                .i32_const(1)
-                .i32_sub()
-                .i32_store(mem(HDR_RC, 2));
-        };
         if !self.atomic && !ends {
             // Most objects have one reference: one test for those. Of the
             // others, a static one has a count below 0, which stays.
@@ -16276,7 +16277,7 @@ impl RcPlan {
                 .i32_const(1)
                 .i32_gt_s()
                 .if_(BlockType::Empty);
-            one_less(s);
+            one_less(s, object, count);
             s.end().return_().end();
             return;
         }
@@ -16303,7 +16304,7 @@ impl RcPlan {
                 .i32_const(1)
                 .i32_gt_s()
                 .if_(BlockType::Empty);
-            one_less(s);
+            one_less(s, object, count);
             s.return_().end();
         }
     }
@@ -16329,6 +16330,107 @@ impl RcPlan {
         }
     }
 
+    /// Drops a field of a struct or a tuple, as [`Self::drop_at`] does. A
+    /// text that others hold too (a field's name, which the objects of a JSON
+    /// text share) is counted down here, without a call; a static one, whose
+    /// count is below 0, stays as it is. `text`, `count` and `scratch` (an
+    /// i64) are scratch.
+    fn drop_field(
+        &self,
+        s: &mut InstructionSink<'_>,
+        types: &Types,
+        ty: Ty,
+        offset: u32,
+        [text, count, scratch]: [u32; 3],
+    ) {
+        if ty != Types::STRING || self.atomic {
+            self.drop_at(s, types, ty, offset, scratch);
+            return;
+        }
+        s.i32_load(mem(offset, 2))
+            .local_tee(text)
+            .if_(BlockType::Empty);
+        header_of(s, text);
+        s.i32_load(mem(HDR_RC, 2))
+            .local_tee(count)
+            .i32_const(1)
+            .i32_eq()
+            .if_(BlockType::Empty);
+        s.local_get(text).call(self.drops[&ty]);
+        s.else_();
+        s.local_get(count)
+            .i32_const(1)
+            .i32_gt_s()
+            .if_(BlockType::Empty);
+        one_less(s, text, count);
+        s.end().end().end();
+    }
+
+    /// The counted fields of `ty`, with where they are, if an array of it
+    /// drops its elements in its own loop, without a call for each (see
+    /// [`Self::drop_element_inside`]): if it is a struct or a tuple that is
+    /// always in a page and has no field of its own type.
+    fn dropped_inside(
+        &self,
+        program: &TProgram,
+        types: &mut Types,
+        ty: Ty,
+    ) -> Option<Vec<(u32, Ty)>> {
+        if self.atomic || self.marks.contains(&ty) || types.is_word(ty) {
+            return None;
+        }
+        let mut cases = fields_of(types, program, ty);
+        let (tag, fields) = cases.pop()?;
+        let header = if tag.is_some() { ENUM_HEADER } else { 0 };
+        if !cases.is_empty()
+            || header + SLOT * fields.len() as u32 > PAGED_MAX as u32
+            || fields.contains(&ty)
+        {
+            return None;
+        }
+        let held = fields.iter().enumerate();
+        Some(
+            held.filter(|(_, t)| managed(types, **t))
+                .map(|(i, t)| (header + SLOT * i as u32, *t))
+                .collect(),
+        )
+    }
+
+    /// Drops the struct or the tuple in the slot whose address is on the
+    /// stack, as its `ayu.drop[T]` does, for an array's loop. `fields` are
+    /// from [`Self::dropped_inside`]; the other locals are scratch.
+    fn drop_element_inside(
+        &self,
+        s: &mut InstructionSink<'_>,
+        types: &Types,
+        fields: &[(u32, Ty)],
+        [item, page]: [u32; 2],
+        scratch: [u32; 3],
+    ) {
+        let count = scratch[1];
+        s.i32_load(mem(ARR_SLOTS, 2)).local_set(item);
+        s.block(BlockType::Empty);
+        s.local_get(item).i32_eqz().br_if(0);
+        header_of(s, item);
+        s.i32_load(mem(HDR_RC, 2))
+            .local_tee(count)
+            .i32_const(1)
+            .i32_ne()
+            .if_(BlockType::Empty);
+        s.local_get(count)
+            .i32_const(1)
+            .i32_gt_s()
+            .if_(BlockType::Empty);
+        one_less(s, item, count);
+        s.end().br(1).end();
+        for (at, ty) in fields {
+            s.local_get(item);
+            self.drop_field(s, types, *ty, *at, scratch);
+        }
+        free_object(s, true, item, count, page);
+        s.end();
+    }
+
     fn drop_function(
         &self,
         program: &TProgram,
@@ -16344,6 +16446,8 @@ impl RcPlan {
         let object = if word { l.i32() } else { param };
         let page = l.i32(); // the page of an object that is freed
         let counter = l.i64(); // a channel counter
+        let text = l.i32(); // a text in a field
+        let item = l.i32(); // a struct or a tuple in an array
         let mut f = l.function();
         let mut s = f.instructions();
         // Whether an object's last field is one of the same type, which is
@@ -16397,7 +16501,12 @@ impl RcPlan {
                         .i32_const(3)
                         .i32_shl()
                         .i32_add();
-                    self.drop_at(&mut s, types, args[0], ARR_SLOTS, counter);
+                    if let Some(fields) = self.dropped_inside(program, types, args[0]) {
+                        let scratch = [text, count, counter];
+                        self.drop_element_inside(&mut s, types, &fields, [item, page], scratch);
+                    } else {
+                        self.drop_at(&mut s, types, args[0], ARR_SLOTS, counter);
+                    }
                     s.local_get(kind).i32_const(1).i32_add().local_set(kind);
                     s.br(0).end().end();
                 }
@@ -16437,7 +16546,9 @@ impl RcPlan {
                     types.kind(ty),
                     TyKind::Adt(a, _) if matches!(program.adts[*a].kind, AdtKind::Enum { .. })
                 );
-                if enumish {
+                // A struct, or an enum of one variant, as a tuple is.
+                let one = fields_of(types, program, ty).len() == 1;
+                if enumish && !one {
                     s.local_get(object).i32_load(mem(0, 2)).local_set(kind);
                 }
                 let header = if enumish { ENUM_HEADER } else { 0 };
@@ -16463,7 +16574,9 @@ impl RcPlan {
                     if held.is_empty() {
                         continue;
                     }
-                    if let Some(tag) = tag {
+                    if let Some(tag) = tag
+                        && !one
+                    {
                         if tested > 0 {
                             s.else_();
                         }
@@ -16479,7 +16592,12 @@ impl RcPlan {
                         if n + 1 == held.len() && *fty == ty {
                             next_held(&mut s, types, ty, at, next, counter);
                         } else {
-                            self.drop_at(&mut s, types, *fty, at, counter);
+                            if one {
+                                let scratch = [text, count, counter];
+                                self.drop_field(&mut s, types, *fty, at, scratch);
+                            } else {
+                                self.drop_at(&mut s, types, *fty, at, counter);
+                            }
                         }
                     }
                 }

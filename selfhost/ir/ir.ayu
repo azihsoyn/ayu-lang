@@ -83,6 +83,8 @@ pub struct Fn {
   closure: Bool
   // Called from outside the program: an export or a test.
   root: Bool
+  // The prelude's or a standard package's: code that runs for its caller.
+  shared: Bool
   // How many of the locals are parameters (a closure's first is itself).
   params: Int
   locals: Array[typeck.Ty]
@@ -325,7 +327,7 @@ fn number_fn(f: Fn) -> Fn {
   let (a, needs) = each_of(f.needs, 0, number)
   let (b, promises) = each_of(f.promises, a, number)
   let (size, body) = number(b, f.body)
-  Fn { name: f.name, closure: f.closure, root: f.root, params: f.params, locals: f.locals, named: f.named, ret: f.ret, needs: needs, promises: promises, result_at: f.result_at, body: body, size: size, borrowed: f.borrowed }
+  Fn { name: f.name, closure: f.closure, root: f.root, shared: f.shared, params: f.params, locals: f.locals, named: f.named, ret: f.ret, needs: needs, promises: promises, result_at: f.result_at, body: body, size: size, borrowed: f.borrowed }
 }
 
 fn number(next: Int, e: Expr) -> (Int, Expr) {

@@ -518,7 +518,7 @@ fn hoist_fn(params: Array[Array[Bool]], mine: Array[Bool], f: ir.Fn) -> ir.Fn {
   let (b, needs) = in_order(f.needs, a, go)
   let (c, promises) = in_order(f.promises, b, go)
   let all = c.lent.fold(padded(mine, c.locals.len()), fn(now: Array[Bool], t: Int) -> Array[Bool] { now.set(t, true) })
-  ir.Fn { name: f.name, closure: f.closure, root: f.root, params: f.params, locals: c.locals, named: f.named, ret: f.ret, needs: needs, promises: promises, result_at: f.result_at, body: body, size: f.size, borrowed: if all.contains(true) { all } else { [] } }
+  ir.Fn { name: f.name, closure: f.closure, root: f.root, shared: f.shared, params: f.params, locals: c.locals, named: f.named, ret: f.ret, needs: needs, promises: promises, result_at: f.result_at, body: body, size: f.size, borrowed: if all.contains(true) { all } else { [] } }
 }
 
 fn padded(flags: Array[Bool], n: Int) -> Array[Bool] {

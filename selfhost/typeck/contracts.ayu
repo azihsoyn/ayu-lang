@@ -5,13 +5,19 @@ import "parser"
 
 // A function that is checked: the types of its locals, the parameters
 // first, what its type variables are, its contracts (the word of each,
-// and its condition) and its body.
+// and its condition; "trusted" is what the prelude ensures) and its body.
 struct Checked {
   locals: Array[Ty]
   vars: Array[Option[Ty]]
   contracts: List[(String, TExpr)]
   body: TExpr
   closures: Array[Closure]
+  // The locals that the program names.
+  named: Map[Int, (String, parser.Span)]
+  // The locals that hold an error's provenance (`errors.ayu`).
+  companions: List[Int]
+  // The local of `result`, if a contract reads it.
+  result_at: Option[Int]
   // The functions called, with their type arguments.
   calls: Array[(Int, List[Ty])]
   // What an instance of a generic function takes from this check.
@@ -19,7 +25,7 @@ struct Checked {
 }
 
 // The contracts see only the parameters, and `result` in an `ensures`.
-fn check_contracts(fx: Fx, st: St) -> Result[(St, List[(String, TExpr)]), Stop] {
+fn check_contracts(fx: Fx, st: St) -> Result[(St, List[(String, TExpr)], Option[Int]), Stop] {
   let d = fx.sig.decl
   let inside = Fx { g: fx.g, sig: fx.sig, ret: fx.ret, within: None, in_contract: true, outside: fx.outside, origins: fx.origins, prelude_from: fx.prelude_from, in_prelude: fx.in_prelude, instance: fx.instance }
   var now = st
@@ -42,7 +48,7 @@ fn check_contracts(fx: Fx, st: St) -> Result[(St, List[(String, TExpr)]), Stop] 
         Some(i) => i,
         None => {
           let (after, i) = new_local(now, fx.sig.ret)
-          now = after
+          now = with_name(after, i, "result", c.span)
           result_at = Some(i)
           i
         },
@@ -62,7 +68,7 @@ fn check_contracts(fx: Fx, st: St) -> Result[(St, List[(String, TExpr)]), Stop] 
     now = with_scopes(expect(inside, after, TyBool, cond, c.expr.span)?, st.scopes)
     out = out.push((c.kind, cond))
   }
-  Ok((now, out.to_list()))
+  Ok((now, out.to_list(), result_at))
 }
 
 // The first `n` parameters, which are what the `where` clause of the last of

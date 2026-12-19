@@ -209,6 +209,9 @@ fn is_named(t: Ty) -> Bool = match t {
 }
 
 // `t` with what is decided of its variables put in.
+fn with_name(st: St, index: Int, name: String, s: parser.Span) -> St =
+  St { measured: st.measured, named: st.named.insert(index, (name, s)), origins: st.origins, scopes: st.scopes, locals: st.locals, loops: st.loops, vars: st.vars, companions: st.companions, bounded: st.bounded, templates: st.templates, least: st.least, cx: st.cx }
+
 fn settled(vars: Array[Option[Ty]], t: Ty) -> Ty = match t {
   TyVar(v) => match vars.at(v) {
     Some(is) => settled(vars, is),
@@ -1235,7 +1238,7 @@ fn check_fn(g: Globals, prelude_from: Int, in_prelude: Bool, declared: FnSig, in
       Nil => {},
     }
   }
-  let (after, contracts) = check_contracts(fx, st)?
+  let (after, contracts, result_at) = check_contracts(fx, st)?
   st = after
   if is_const(d) {
     constant_expr(fx, d.body)?
@@ -1289,8 +1292,8 @@ fn check_fn(g: Globals, prelude_from: Int, in_prelude: Bool, declared: FnSig, in
   // What the prelude ensures is trusted, and no part of the function.
   let trees = Cons(body, cat(contracts.map(fn(c: (String, TExpr)) -> TExpr { c.1 }), done.cx.closures.to_list().map(fn(c: Closure) -> TExpr { c.body })))
   let calls = trees.fold([], fn(all: Array[(Int, List[Ty])], e: TExpr) -> Array[(Int, List[Ty])] { calls_in(g, done.vars, e, all) })
-  let kept = if in_prelude { contracts.filter(fn(c: (String, TExpr)) -> Bool { c.0 != "ensures" }) } else { contracts }
-  Ok(Checked { locals: locals, vars: done.vars, contracts: kept, body: body, closures: done.cx.closures, calls: calls, known: decided_calls(g, done.vars, done.bounded) })
+  let kept = if in_prelude { contracts.map(fn(c: (String, TExpr)) -> (String, TExpr) { if c.0 == "ensures" { ("trusted", c.1) } else { c } }) } else { contracts }
+  Ok(Checked { locals: locals, vars: done.vars, contracts: kept, body: body, closures: done.cx.closures, named: done.named, companions: companions_of(done), result_at: result_at, calls: calls, known: decided_calls(g, done.vars, done.bounded) })
 }
 
 // Whether it is a trait's own method, which the impls have unless they say
@@ -1381,4 +1384,4 @@ fn dump(g: Globals, vars: Array[Option[Ty]], e: TExpr) -> String {
   "(${kind}@${e.span.line}:${e.span.col}:${show(g.adts, g.caps, Nil, with_effects(settled(vars, e.ty), shown_open))}${parts})"
 }
 
-fn one_line(s: String) -> String = s.split("\\").join("\\\\").split("\n").join("\\n").split("\r").join("\\r")
+pub fn one_line(s: String) -> String = s.split("\\").join("\\\\").split("\n").join("\\n").split("\r").join("\\r")

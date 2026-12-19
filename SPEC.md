@@ -10074,17 +10074,12 @@ shows what makes the language different. The features are then deepened afterwar
        Float literal's text;
      - done: the parser (`selfhost/parser`), tree for tree and error for error, with the
        impls a `derives` clause writes;
-     - in progress: the type checker (`selfhost/typeck`). So far it adds the prelude to a
-       program, as the Rust compiler does before type checking, and collects the
-       declarations: types, constructors, signatures, traits and which types implement
-       them, with the errors in them. It loads the packages a program imports, its own and
-       the standard ones (not yet modules fetched with `ayu get`). Of the functions' bodies
-       it checks those made of literals but floats, strings with values in them, variables,
-       operators, `if`, `while`, `for`, `?`, `match` but on arrays, fields, struct literals,
-       constructors, assertions, and calls of functions and methods without
-       capability variables and bounds of generic traits;
-     - remaining: the rest of the type checker, the code generator, and then the compiler compiling
-       itself.
+     - done for programs without errors: the type checker (`selfhost/typeck`), which loads
+       the packages a program imports, its own and the standard ones (not yet modules
+       fetched with `ayu get`), and gives every function it comes to run, with the types
+       it is called with. Some of the errors in a program are still missing;
+     - remaining: those errors, the code generator with what makes its programs fast, and
+       then the compiler compiling itself.
 
 ## 15. Open questions
 

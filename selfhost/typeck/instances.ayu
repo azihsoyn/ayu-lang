@@ -131,9 +131,9 @@ fn stop_text(s: Stop) -> String = match s {
   Todo(what) => "todo ${what}",
 }
 
-// Each function that the program comes to run, one a line: `12[Int]`, and
-// for a generic one its body after a tab. An error is the only line.
-pub fn dump_instances(g: Globals, prelude_from: Int) -> String {
+// Each function that the program comes to run, with its type arguments,
+// checked.
+fn instances_of(g: Globals, prelude_from: Int) -> Result[Array[((Int, List[Ty]), Checked)], Stop] {
   let own = fn(i: Int) -> Bool { i >= prelude_from && !of_a_trait(g.sigs.at(i)) }
   var known: Map[Int, Map[String, List[Ty]]] = Map.new()
   var queue: Array[(Int, List[Ty])] = []
@@ -142,13 +142,9 @@ pub fn dump_instances(g: Globals, prelude_from: Int) -> String {
     let sig = g.sigs.at(i)
     let required = sig.decl.owner.map(fn(o: parser.Owner) -> Bool { o.required }).unwrap_or(false)
     if !sig.decl.generics.is_empty() && !required {
-      match check_fn(g, prelude_from, own(i), sig, None) {
-        Ok(c) => {
-          if !c.known.is_empty() {
-            known = known.insert(i, c.known)
-          }
-        },
-        Err(s) => return stop_text(s),
+      let c = check_fn(g, prelude_from, own(i), sig, None)?
+      if !c.known.is_empty() {
+        known = known.insert(i, c.known)
       }
     }
     if sig.decl.generics.is_empty() && !own(i) {
@@ -157,18 +153,14 @@ pub fn dump_instances(g: Globals, prelude_from: Int) -> String {
     }
   }
   let roots = queue.len()
-  var out: Array[String] = []
+  var out: Array[((Int, List[Ty]), Checked)] = []
   var k = 0
   while k < queue.len() {
     let (i, targs) = queue.at(k)
     k = k + 1
     let instance = if targs.is_empty() { None } else { Some(Instance { targs: targs, known: known.get_or(i, Map.new()) }) }
-    let c = match check_fn(g, prelude_from, own(i), g.sigs.at(i), instance) {
-      Ok(c) => c,
-      Err(s) => return stop_text(s),
-    }
-    let name = callee(g, [], (i, targs))
-    out = out.push(if targs.is_empty() { name } else { "${name}\t${dump_checked(g, c)}" })
+    let c = check_fn(g, prelude_from, own(i), g.sigs.at(i), instance)?
+    out = out.push(((i, targs), c))
     for of in c.calls {
       let key = callee(g, [], of)
       if !seen.contains(key) {
@@ -177,8 +169,19 @@ pub fn dump_instances(g: Globals, prelude_from: Int) -> String {
       }
     }
     if queue.len() - roots > max_instances() {
-      return "todo more instances than there may be"
+      return todo("more instances than there may be")
     }
   }
-  out.join("\n")
+  Ok(out)
+}
+
+// The same, one a line: `12[Int]`, and for a generic one its body after a
+// tab. An error is the only line.
+pub fn dump_instances(g: Globals, prelude_from: Int) -> String = match instances_of(g, prelude_from) {
+  Ok(all) => all.map(fn(x: ((Int, List[Ty]), Checked)) -> String {
+    let (of, c) = x
+    let name = callee(g, [], of)
+    if of.1.is_empty() { name } else { "${name}\t${dump_checked(g, c)}" }
+  }).join("\n"),
+  Err(s) => stop_text(s),
 }

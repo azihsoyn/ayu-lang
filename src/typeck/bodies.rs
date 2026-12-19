@@ -55,6 +55,17 @@ fn dump_checked(
     (f, closures, calls): &(TFunc, Vec<TFunc>, Vec<Instance>),
     out: &mut String,
 ) {
+    // What a call is of, by its place in `calls`.
+    let calls =
+        |types: &Types| -> Vec<String> { calls.iter().map(|c| callee(types, adts, c)).collect() };
+    let calls = calls(types);
+    let calls = &Names {
+        function: &|callee| match callee {
+            Callee::Pending(slot) => calls[slot].clone(),
+            other => format!("{other:?}"),
+        },
+        closure: &|i| i,
+    };
     let locals: Vec<String> = f
         .params
         .iter()
@@ -140,6 +151,92 @@ pub fn instances(program: &Program) -> Result<String, CompileError> {
     Ok(out)
 }
 
+/// The whole program as the later stages take it, one function a line, each
+/// with its closures: what [`check_versioned`] makes, in which a function is
+/// named by its signature and type arguments (`12[Int]`, and `12[Int]#0` for
+/// its first closure), not by its place.
+pub fn linked(program: &Program) -> Result<String, CompileError> {
+    let typed = check_versioned(program, &[], Versions::default())?;
+    let instances = instances(program)?;
+    let mut names: Vec<String> = instances
+        .lines()
+        .map(|l| l.split('\t').next().unwrap_or_default().to_string())
+        .collect();
+    let owners = names.len();
+    // A function's closures follow those of the functions before it.
+    fn closures(e: &TExpr, funcs: &[TFunc], last: &mut usize) {
+        if let TExprKind::MakeClosure { func, .. } = &e.kind {
+            *last = (*last).max(func + 1);
+            closures(&funcs[*func].body, funcs, last);
+        }
+        for_each_child_ref(e, &mut |c| closures(c, funcs, last));
+    }
+    let mut number = vec![0; typed.funcs.len()];
+    for i in 0..owners {
+        let f = &typed.funcs[i];
+        let first = names.len();
+        let mut last = first;
+        closures(&f.body, &typed.funcs, &mut last);
+        for (_, c) in f.requires.iter().chain(&f.ensures).chain(&f.same) {
+            closures(c, &typed.funcs, &mut last);
+        }
+        for c in &f.trusted {
+            closures(c, &typed.funcs, &mut last);
+        }
+        for (k, n) in number[first..last].iter_mut().enumerate() {
+            *n = k;
+            names.push(format!("{}#{k}", names[i]));
+        }
+    }
+    let (types, adts) = (&typed.types, &typed.adts[..]);
+    let calls = Names {
+        function: &|callee| match callee {
+            Callee::Func(i) => names[i].clone(),
+            other => format!("{other:?}"),
+        },
+        closure: &|i| number[i],
+    };
+    let mut out = String::new();
+    for (f, name) in typed.funcs.iter().zip(&names) {
+        let name_of = |i: usize| match f.local_names.get(i) {
+            // The compiler's own variables start with `?`.
+            Some((Some(n), ..)) if !n.starts_with('?') => format!("{n}: "),
+            _ => String::new(),
+        };
+        let locals: Vec<String> = f
+            .params
+            .iter()
+            .chain(&f.locals)
+            .enumerate()
+            .map(|(i, t)| name_of(i) + &show(types, adts, &[], *t))
+            .collect();
+        let result = f.result_local.map_or("-".to_string(), |i| i.to_string());
+        out += &format!(
+            "{name}\t{} -> {} [{}] {result} ",
+            f.params.len(),
+            show(types, adts, &[], f.ret),
+            locals.join(", ")
+        );
+        let requires = f.requires.iter().map(|(_, c)| ("requires", c));
+        let ensures = f.ensures.iter().map(|(_, c)| ("ensures", c));
+        let same = f.same.iter().map(|(_, c)| ("same", c));
+        for (word, c) in requires.chain(ensures).chain(same) {
+            out += &format!("{word} ");
+            dump(types, adts, &calls, c, &mut out);
+            out += " ";
+        }
+        dump(types, adts, &calls, &f.body, &mut out);
+        out += "\n";
+    }
+    Ok(out)
+}
+
+/// What a dump calls the functions and closures it names.
+struct Names<'a> {
+    function: &'a dyn Fn(Callee) -> String,
+    closure: &'a dyn Fn(usize) -> usize,
+}
+
 /// The locals of a call that waits, for the value and the result.
 fn waits(c: Option<&Cancellable>) -> String {
     c.map_or(String::new(), |c| format!(" {} {}", c.value, c.result))
@@ -155,7 +252,7 @@ fn callee(types: &Types, adts: &[AdtDef], (fi, args): &Instance) -> String {
 }
 
 /// `(kind@line:col:Type parts...)`.
-fn dump(types: &Types, adts: &[AdtDef], calls: &[Instance], e: &TExpr, out: &mut String) {
+fn dump(types: &Types, adts: &[AdtDef], calls: &Names<'_>, e: &TExpr, out: &mut String) {
     let mut children: Vec<Option<&TExpr>> = Vec::new();
     let head = match &e.kind {
         TExprKind::Int(n) => ("int", format!(" {n}")),
@@ -186,9 +283,9 @@ fn dump(types: &Types, adts: &[AdtDef], calls: &[Instance], e: &TExpr, out: &mut
             children.push(Some(x));
             ("set", format!(" {i}"))
         }
-        TExprKind::Call(Callee::Pending(slot), xs) => {
+        TExprKind::Call(f @ (Callee::Pending(_) | Callee::Func(_)), xs) => {
             children.extend(xs.iter().map(Some));
-            ("call", format!(" {}", callee(types, adts, &calls[*slot])))
+            ("call", format!(" {}", (calls.function)(*f)))
         }
         TExprKind::Call(Callee::Builtin(b), xs) => {
             children.extend(xs.iter().map(Some));
@@ -277,7 +374,7 @@ fn dump(types: &Types, adts: &[AdtDef], calls: &[Instance], e: &TExpr, out: &mut
             tmp,
         } => {
             children.extend(captures.iter().map(Some));
-            ("closure", format!(" {func} {tmp}"))
+            ("closure", format!(" {} {tmp}", (calls.closure)(*func)))
         }
         TExprKind::CallClosure { callee, args, tmp } => {
             children.push(Some(callee));
@@ -291,15 +388,12 @@ fn dump(types: &Types, adts: &[AdtDef], calls: &[Instance], e: &TExpr, out: &mut
         TExprKind::Break => ("break", String::new()),
         TExprKind::Continue => ("continue", String::new()),
         TExprKind::Spawn {
-            callee: Callee::Pending(slot),
+            callee: f @ (Callee::Pending(_) | Callee::Func(_)),
             args,
             tmp,
         } => {
             children.extend(args.iter().map(Some));
-            (
-                "spawn",
-                format!(" {} {tmp}", callee(types, adts, &calls[*slot])),
-            )
+            ("spawn", format!(" {} {tmp}", (calls.function)(*f)))
         }
         TExprKind::Join { task, tmp, cancel } => {
             children.push(Some(task));

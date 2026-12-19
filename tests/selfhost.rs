@@ -1707,6 +1707,7 @@ fn rust_bodies(path: &Path, stage: &str) -> String {
         ayu::lower_for_tests(&mut program);
         match stage {
             "instances" => ayu::typeck::instances(&program),
+            "linked" => ayu::typeck::linked(&program),
             _ => ayu::typeck::bodies(&program, stage == "all_bodies"),
         }
     });
@@ -1761,10 +1762,14 @@ fn every_package() -> String {
     imports.concat()
 }
 
-/// What `instances` prints of `files`, compared: the functions each program
-/// comes to run, in whichever order, and the bodies of the generic ones.
-fn compare_instances(files: &[PathBuf]) -> (Vec<String>, usize, BTreeMap<String, usize>) {
-    let ours = run_selfhost("typeck", &["instances"], files);
+/// What `stage` (`instances` or `linked`) prints of `files`, compared: the
+/// functions each program comes to run, in whichever order, and their bodies
+/// (in `instances` those of the generic ones).
+fn compare_instances(
+    files: &[PathBuf],
+    stage: &str,
+) -> (Vec<String>, usize, BTreeMap<String, usize>) {
+    let ours = run_selfhost("typeck", &[stage], files);
     assert_eq!(ours.len(), files.len());
     let (mut diffs, mut same, mut waiting) = (Vec::new(), 0, BTreeMap::new());
     let by_name = |text: &str| -> BTreeMap<String, String> {
@@ -1781,7 +1786,14 @@ fn compare_instances(files: &[PathBuf]) -> (Vec<String>, usize, BTreeMap<String,
             *waiting.entry(what.trim().to_string()).or_insert(0) += 1;
             continue;
         }
-        let want = by_name(&rust_bodies(path, "instances"));
+        let want = rust_bodies(path, stage);
+        if want.starts_with("error ") && !got.starts_with("error ") {
+            // What the Rust compiler checks of a whole program beside its
+            // functions, the Ayu one does not yet.
+            *waiting.entry(want.trim().to_string()).or_insert(0) += 1;
+            continue;
+        }
+        let want = by_name(&want);
         let got = by_name(got);
         for (name, w) in &want {
             match got.get(name) {
@@ -1808,7 +1820,7 @@ fn bodies_agree_on_instances() {
     let check = || {
         with_case_files("instances", &[&every_package()], |files| {
             let all = [&repository_files()[..], files].concat();
-            compare_instances(&all)
+            compare_instances(&all, "instances")
         })
     };
     // A debug build's checker takes more stack than a test's thread has.
@@ -1821,6 +1833,29 @@ fn bodies_agree_on_instances() {
     println!("{same} instances agree; waiting: {waiting:#?}");
     assert!(diffs.is_empty(), "{}", diffs.join("\n"));
     assert!(same >= 15000, "only {same} instances agree");
+}
+
+/// Every function of the repository's programs and of one that imports all
+/// the standard packages, as the stages after the type checker take them. The
+/// number only grows.
+#[test]
+fn linked_programs_agree() {
+    let check = || {
+        with_case_files("linked", &[&every_package()], |files| {
+            let all = [&repository_files()[..], files].concat();
+            compare_instances(&all, "linked")
+        })
+    };
+    // A debug build's checker takes more stack than a test's thread has.
+    let (diffs, same, waiting) = std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(check)
+        .unwrap()
+        .join()
+        .unwrap();
+    println!("{same} linked functions agree; waiting: {waiting:#?}");
+    assert!(diffs.is_empty(), "{}", diffs.join("\n"));
+    assert!(same >= 62800, "only {same} functions agree");
 }
 
 /// The functions of the standard packages and the prelude, in a program that

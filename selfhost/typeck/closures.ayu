@@ -371,7 +371,7 @@ fn lambda(fx: Fx, st: St, params: List[parser.LambdaParam], ret: Option[parser.T
     let (after, _) = declare_local(inner, p.name, t, false)
     inner = after
   }
-  let inside = Fx { g: fx.g, sig: fx.sig, ret: rty, within: Some(Within { allowed: allowed, written: header.is_some() }), prelude_from: fx.prelude_from }
+  let inside = Fx { g: fx.g, sig: fx.sig, ret: rty, within: Some(Within { allowed: allowed, written: header.is_some() }), in_contract: false, prelude_from: fx.prelude_from }
   let (checked, b) = expr(inside, inner, body)?
   let done = expect(inside, checked, rty, b, body.span)?
   let needs = match allowed {

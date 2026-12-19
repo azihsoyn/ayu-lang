@@ -37,6 +37,13 @@ pub fn bodies(program: &Program) -> Result<String, CompileError> {
                     .map(|t| show(&types, &g.adts, &[], *t))
                     .collect();
                 out += &format!("[{}] ", locals.join(", "));
+                let requires = f.requires.iter().map(|(_, c)| ("requires", c));
+                let ensures = f.ensures.iter().map(|(_, c)| ("ensures", c));
+                for (word, c) in requires.chain(ensures) {
+                    out += &format!("{word} ");
+                    dump(&types, &g.adts, &calls, c, &mut out);
+                    out += " ";
+                }
                 dump(&types, &g.adts, &calls, &f.body, &mut out);
                 for c in &closures {
                     let locals: Vec<String> = c

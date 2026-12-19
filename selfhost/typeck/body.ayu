@@ -2,6 +2,8 @@
 // each expression with its type, variables as numbered locals, and calls as
 // the functions they mean.
 //
+// `contracts.ayu` checks what a function requires and ensures.
+//
 // So far: literals but floats, variables, operators (`operators.ayu`),
 // blocks, `if`, `while`, `for` (`loops.ayu`), `return`, `?` (`errors.ayu`), `match`
 // (`patterns.ayu`), fields, struct literals, constructors, closures and
@@ -84,6 +86,8 @@ struct Fx {
   ret: Ty
   // Set in a closure.
   within: Option[Within]
+  // In a contract, which may only call pure functions.
+  in_contract: Bool
   // The functions from this index on are the prelude's.
   prelude_from: Int
 }
@@ -305,6 +309,9 @@ fn numeric(l: Ty, r: Ty) -> Ty =
 
 // Checks that the function declares every capability in `needed`.
 fn require(fx: Fx, st: St, needed: List[Int], callee: String, s: parser.Span) -> Result[St, Stop] {
+  if fx.in_contract && needed != Nil {
+    return wrong(s, "contracts may only call pure functions, but '${callee}' needs ${effects_named(fx, needed)}")
+  }
   match fx.within {
     Some(w) => return closure_requires(fx, st, w, needed, callee, s),
     None => {},
@@ -461,6 +468,7 @@ fn expr(fx: Fx, st: St, e: parser.Expr) -> Result[(St, TExpr), Stop] {
     },
     parser.EBreak => if st.loops == 0 { wrong(s, "`break` outside a loop") } else { just(XBreak, TyNever) },
     parser.EContinue => if st.loops == 0 { wrong(s, "`continue` outside a loop") } else { just(XContinue, TyNever) },
+    parser.EReturn(_) if fx.in_contract => wrong(s, "`return` is not allowed in contracts"),
     parser.EReturn(value) => match value {
       Some(v) => {
         let (valued, t) = expr(fx, st, v)?
@@ -663,6 +671,9 @@ fn field(fx: Fx, st: St, obj: parser.Expr, name: String, s: parser.Span) -> Resu
 
 // A call by name, of a function the program or the prelude declares.
 fn call(fx: Fx, st: St, name: String, args: List[parser.Expr], s: parser.Span) -> Result[(St, TExpr), Stop] {
+  if fx.in_contract && (name == "assert" || name == "assert_eq") {
+    return wrong(s, "'${name}' is not allowed in contracts; a contract is already a condition")
+  }
   if name == "assert" {
     let (after, given) = arguments(fx, st, name, one(TyBool), args, s)?
     return match given {
@@ -1004,9 +1015,9 @@ fn kind_name(k: parser.ExprKind) -> String = match k {
 
 // The function of signature `sig`: the types of its locals, the parameters
 // first, what its type variables are, and its body.
-fn check_fn(g: Globals, prelude_from: Int, sig: FnSig) -> Result[(Array[Ty], Array[Option[Ty]], TExpr, Array[Closure]), Stop] {
+fn check_fn(g: Globals, prelude_from: Int, sig: FnSig) -> Result[Checked, Stop] {
   let d = sig.decl
-  let fx = Fx { g: g, sig: sig, ret: sig.ret, within: None, prelude_from: prelude_from }
+  let fx = Fx { g: g, sig: sig, ret: sig.ret, within: None, in_contract: false, prelude_from: prelude_from }
   var st = St { scopes: Cons(Map.new(), Nil), locals: [], loops: 0, vars: [], companions: Map.new(), bounded: [], cx: no_closure() }
   var types = sig.params
   for p in d.params {
@@ -1023,9 +1034,8 @@ fn check_fn(g: Globals, prelude_from: Int, sig: FnSig) -> Result[(Array[Ty], Arr
       Nil => {},
     }
   }
-  if !d.contracts.is_empty() {
-    return todo("a contract")
-  }
+  let (after, contracts) = check_contracts(fx, st)?
+  st = after
   if is_const(d) {
     match d.body.kind {
       parser.EInt(_) => {},
@@ -1053,7 +1063,7 @@ fn check_fn(g: Globals, prelude_from: Int, sig: FnSig) -> Result[(Array[Ty], Arr
     check_bounds(fx, c.callee, c.targs.map(fn(t: Ty) -> Ty { settled(done.vars, t) }), c.span)?
   }
   let locals = done.locals.map(fn(t: Ty) -> Ty { settled(done.vars, t) })
-  Ok((locals, done.vars, body, done.cx.closures))
+  Ok(Checked { locals: locals, vars: done.vars, contracts: contracts, body: body, closures: done.cx.closures })
 }
 
 // Each function of the main package without type parameters, one a line, in
@@ -1067,7 +1077,7 @@ pub fn dump_bodies(g: Globals, prelude_from: Int) -> String {
       Some(sig) => if sig.decl.generics.is_empty() && sig.decl.package == "" {
         let at = "fn ${i}@${sig.decl.span.line}:${sig.decl.span.col}"
         out = out.push(match check_fn(g, prelude_from, sig) {
-          Ok((locals, vars, body, closures)) => "${at} [${locals.to_list().map(fn(t: Ty) -> String { show(g.adts, g.caps, Nil, t) }).join(", ")}] ${dump(g, vars, body)}${closures.to_list().map(fn(c: Closure) -> String { dump_closure(g, vars, c) }).join("")}",
+          Ok(c) => "${at} ${dump_checked(g, c)}",
           Err(Wrong(e)) => "${at} error ${e.span.line}:${e.span.col}: ${e.message}",
           Err(Todo(what)) => "${at} todo ${what}",
         })

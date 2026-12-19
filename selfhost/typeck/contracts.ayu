@@ -1,0 +1,99 @@
+// A function's `requires` and `ensures`, as `FnChecker::check` in
+// `src/typeck.rs` checks them.
+
+import "parser"
+
+// A function that is checked: the types of its locals, the parameters
+// first, what its type variables are, its contracts (whether each is an
+// `ensures`, and its condition) and its body.
+struct Checked {
+  locals: Array[Ty]
+  vars: Array[Option[Ty]]
+  contracts: List[(Bool, TExpr)]
+  body: TExpr
+  closures: Array[Closure]
+}
+
+// The contracts see only the parameters, and `result` in an `ensures`.
+fn check_contracts(fx: Fx, st: St) -> Result[(St, List[(Bool, TExpr)]), Stop] {
+  let d = fx.sig.decl
+  let inside = Fx { g: fx.g, sig: fx.sig, ret: fx.ret, within: None, in_contract: true, prelude_from: fx.prelude_from }
+  var now = st
+  var out: Array[(Bool, TExpr)] = []
+  // The local of `result`, which every `ensures` shares.
+  var result_at: Option[Int] = None
+  for c in d.contracts {
+    let after_it = c.kind == "ensures"
+    if !after_it && c.kind != "requires" {
+      return todo("`same as`, or a cost")
+    }
+    let scopes = if after_it {
+      if d.params.any(fn(p: parser.Param) -> Bool { p.name == "result" }) {
+        return wrong(c.span, "a parameter named 'result' hides the return value in `ensures`; rename it")
+      }
+      let index = match result_at {
+        Some(i) => i,
+        None => {
+          let (after, i) = new_local(now, fx.sig.ret)
+          now = after
+          result_at = Some(i)
+          i
+        },
+      }
+      Cons(Map.new().insert("result", Local { index: index, ty: fx.sig.ret, mutable: false }), st.scopes)
+    } else {
+      match c.visible {
+        Some(n) => Cons(first_params(fx, n), Nil),
+        None => st.scopes,
+      }
+    }
+    let (after, cond) = match expr(inside, with_scopes(now, scopes), c.expr) {
+      Ok(done) => done,
+      Err(Wrong(e)) => return Err(Wrong(later_param(d, c, e))),
+      Err(other) => return Err(other),
+    }
+    now = with_scopes(expect(inside, after, TyBool, cond, c.expr.span)?, st.scopes)
+    out = out.push((after_it, cond))
+  }
+  Ok((now, out.to_list()))
+}
+
+// The first `n` parameters, which are what the `where` clause of the last of
+// them sees.
+fn first_params(fx: Fx, n: Int) -> Map[String, Local] {
+  var scope: Map[String, Local] = Map.new()
+  var i = 0
+  for (p, t) in fx.sig.decl.params.zip(fx.sig.params) {
+    if i < n {
+      scope = scope.insert(p.name, Local { index: i, ty: t, mutable: false })
+    }
+    i = i + 1
+  }
+  scope
+}
+
+// The error in a `where` clause that uses a parameter after its own.
+fn later_param(d: parser.FnDecl, c: parser.Contract, e: TypeError) -> TypeError {
+  let n = match c.visible {
+    Some(n) => n,
+    None => return e,
+  }
+  var i = 0
+  for p in d.params {
+    if i >= n && e.message == "unknown variable '${p.name}'" {
+      return TypeError { span: e.span, message: "'${p.name}' is declared after this parameter; a `where` clause may only use its own and earlier parameters (or state the condition with `requires`)" }
+    }
+    i = i + 1
+  }
+  e
+}
+
+// `[locals] requires condition ensures condition body | closure`
+fn dump_checked(g: Globals, c: Checked) -> String {
+  let conditions = fn(after_it: Bool, word: String) -> String {
+    c.contracts.filter(fn(x: (Bool, TExpr)) -> Bool { x.0 == after_it }).map(fn(x: (Bool, TExpr)) -> String { "${word} ${dump(g, c.vars, x.1)} " }).join("")
+  }
+  let locals = c.locals.to_list().map(fn(t: Ty) -> String { show(g.adts, g.caps, Nil, t) }).join(", ")
+  let closures = c.closures.to_list().map(fn(x: Closure) -> String { dump_closure(g, c.vars, x) }).join("")
+  "[${locals}] ${conditions(false, "requires")}${conditions(true, "ensures")}${dump(g, c.vars, c.body)}${closures}"
+}

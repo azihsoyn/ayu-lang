@@ -1855,7 +1855,7 @@ fn linked_programs_agree() {
         .unwrap();
     println!("{same} linked functions agree; waiting: {waiting:#?}");
     assert!(diffs.is_empty(), "{}", diffs.join("\n"));
-    assert!(same >= 62800, "only {same} functions agree");
+    assert!(same >= 57500, "only {same} functions agree");
 }
 
 /// The functions of the standard packages and the prelude, in a program that

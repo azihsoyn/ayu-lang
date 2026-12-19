@@ -1,0 +1,155 @@
+// Tests as they are checked and run: a test with cases is a test for each
+// case, and a `for` test makes its inputs first (SPEC §12.2).
+
+import "parser"
+
+// The functions of `items` with each test as it is run.
+fn lower_tests(items: List[parser.Item]) -> Result[List[parser.Item], TypeError] {
+  var out: Array[parser.Item] = []
+  var tests = 0
+  for it in items {
+    match it {
+      parser.FnItem(f) if !f.cases.is_empty() => {
+        check_run_places(f.body)?
+        for (j, c) in f.cases.enumerate() {
+          out = out.push(parser.FnItem(case_body(f, c)))
+          out = out.push(parser.FnItem(inputs_first(case_test(f, c, tests, j)?)))
+        }
+        tests = tests + 1
+      },
+      parser.FnItem(f) => {
+        out = out.push(parser.FnItem(inputs_first(f)))
+      },
+      _ => {
+        out = out.push(it)
+      },
+    }
+  }
+  Ok(out.to_list())
+}
+
+// `case c` of the test `f` as a function of its own: its value, its inputs,
+// then what it says.
+fn case_body(f: parser.FnDecl, c: parser.CaseDecl) -> parser.FnDecl {
+  let value = opt_list(c.param.map(fn(p: parser.Param) -> parser.Stmt { input(p, parser.ECaseValue(p.ty)) }))
+  let body = parser.Block { stmts: cat(value, cat(c.inputs.map(made_input), c.body.stmts)), tail: c.body.tail, span: c.body.span }
+  let name = "case ${parser.quote(c.name)} of test ${parser.quote(f.test_name.unwrap_or(""))}"
+  test_fn(f, name, None, Nil, parser.Expr { kind: parser.EBlock(body), span: c.body.span }, c.span)
+}
+
+// The test of that case: the test's `each case`, running it.
+fn case_test(f: parser.FnDecl, c: parser.CaseDecl, test_index: Int, case_index: Int) -> Result[parser.FnDecl, TypeError] {
+  match (c.param, run_without_value(f.body)) {
+    (Some(p), Some(at)) => return Err(TypeError { span: at, message: "case ${parser.quote(c.name)} takes a value (${p.name}), and `run case()` gives none" }),
+    _ => {},
+  }
+  let takes = c.param.map(fn(p: parser.Param) -> parser.TypeExpr { p.ty })
+  let name = "${f.test_name.unwrap_or("")} / ${c.name}"
+  Ok(test_fn(f, "test ${parser.quote(name)}", Some(name), f.params, running(f.body, test_index, case_index, takes), f.span))
+}
+
+// `e` with each `run case` as a run of that case.
+fn running(e: parser.Expr, test_index: Int, case_index: Int, takes: Option[parser.TypeExpr]) -> parser.Expr {
+  let inner = fn(x: parser.Expr) -> parser.Expr { running(x, test_index, case_index, takes) }
+  match e.kind {
+    parser.ERunCase(v) => parser.Expr { kind: parser.ECaseRun(test_index, case_index, v.map(inner), takes), span: e.span },
+    _ => with_parts(e, Map.new(), inner),
+  }
+}
+
+// The first `run case()` in `e`.
+fn run_without_value(e: parser.Expr) -> Option[parser.Span] = match e.kind {
+  parser.ERunCase(None) => Some(e.span),
+  _ => first_span(children(e), run_without_value),
+}
+
+fn first_run(e: parser.Expr) -> Option[parser.Span] = match e.kind {
+  parser.ERunCase(_) => Some(e.span),
+  _ => first_span(children(e), first_run),
+}
+
+fn first_span(es: List[parser.Expr], of: fn(parser.Expr) -> Option[parser.Span]) -> Option[parser.Span] {
+  for e in es {
+    match of(e) {
+      Some(at) => return Some(at),
+      None => {},
+    }
+  }
+  None
+}
+
+// `run case` runs one case, once: it is not in a loop or a function value.
+fn check_run_places(e: parser.Expr) -> Result[(), TypeError] {
+  let found = match e.kind {
+    parser.EWhile(_, _, _) => first_run(e),
+    parser.EFor(_, _, _) => first_run(e),
+    parser.ELambda(_, _, _, _) => first_run(e),
+    parser.ESpawn(_, _) => first_run(e),
+    _ => None,
+  }
+  match found {
+    Some(at) => return Err(TypeError { span: at, message: "`run case` runs the case once, so it is not in a loop or a function value" }),
+    None => {},
+  }
+  for x in children(e) {
+    check_run_places(x)?
+  }
+  Ok(())
+}
+
+// `test "t" for xs: T { ... }` as `test "t" { let xs: T = gen_input("xs"); ... }`.
+fn inputs_first(f: parser.FnDecl) -> parser.FnDecl {
+  if f.test_name.is_none() || f.params.is_empty() {
+    return f
+  }
+  let given = f.params.map(made_input)
+  let body = match f.body.kind {
+    parser.EBlock(b) => parser.Block { stmts: cat(given, b.stmts), tail: b.tail, span: f.body.span },
+    _ => parser.Block { stmts: given, tail: Some(f.body), span: f.body.span },
+  }
+  test_fn(f, f.name, f.test_name, Nil, parser.Expr { kind: parser.EBlock(body), span: f.body.span }, f.span)
+}
+
+fn made_input(p: parser.Param) -> parser.Stmt =
+  input(p, parser.ECall("gen_input", Cons(parser.Expr { kind: parser.EStr(p.name), span: p.span }, Nil)))
+
+fn input(p: parser.Param, kind: parser.ExprKind) -> parser.Stmt =
+  parser.SLet(parser.LetStmt { name: p.name, mutable: false, ty: Some(p.ty), value: parser.Expr { kind: kind, span: p.span }, span: p.span })
+
+// A function made of the test `f`.
+fn test_fn(f: parser.FnDecl, name: String, test_name: Option[String], params: List[parser.Param], body: parser.Expr, s: parser.Span) -> parser.FnDecl =
+  parser.FnDecl {
+    name: name,
+    generics: f.generics,
+    bounds: f.bounds,
+    owner: f.owner,
+    effect_params: f.effect_params,
+    public: f.public,
+    package: f.package,
+    params: params,
+    ret: f.ret,
+    effects: f.effects,
+    contracts: f.contracts,
+    test_name: test_name,
+    cases: Nil,
+    attrs: f.attrs,
+    body: body,
+    span: s,
+  }
+
+// `run case(v)` in the test made for that case, which takes a `takes`.
+fn case_run(fx: Fx, st: St, test_index: Int, case_index: Int, value: Option[parser.Expr], takes: Option[parser.TypeExpr], s: parser.Span) -> Result[(St, TExpr), Stop] {
+  let (done, given) = match (value, takes) {
+    (Some(v), Some(t)) => {
+      let want = written_type(fx, t)?
+      let (after, x) = expr_with(fx, st, v, Some(want))?
+      (expect(fx, after, want, x, v.span)?, Some(x))
+    },
+    (Some(v), None) => {
+      let (after, x) = expr(fx, st, v)?
+      (after, Some(x))
+    },
+    (None, _) => (st, None),
+  }
+  Ok((done, TExpr { kind: XCaseRun(test_index, case_index, given), ty: TyUnit, span: s }))
+}

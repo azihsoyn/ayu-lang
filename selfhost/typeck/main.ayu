@@ -98,7 +98,18 @@ fn declared(p: parser.Program, prelude: parser.Program) -> String = match declar
 }
 
 // The bodies of `p`, whose functions come before the prelude's.
-fn bodies_of(p: parser.Program, prelude: parser.Program) -> String = match declare_all(p, prelude) {
+fn bodies_of(p: parser.Program, prelude: parser.Program) -> String {
+  match duplicate_test(p) {
+    Some(e) => return "error ${e.line}:${e.col}: ${e.message}",
+    None => {},
+  }
+  match lower_tests(p.items) {
+    Ok(items) => checked_bodies(parser.Program { experimental: p.experimental, imports: p.imports, items: items }, prelude),
+    Err(e) => "error ${e.span.line}:${e.span.col}: ${e.message}",
+  }
+}
+
+fn checked_bodies(p: parser.Program, prelude: parser.Program) -> String = match declare_all(p, prelude) {
   Ok(g) => dump_bodies(g, p.items.fold(0, fn(n: Int, it: parser.Item) -> Int {
     match it {
       parser.FnItem(_) => n + 1,

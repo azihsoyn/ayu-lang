@@ -1702,7 +1702,12 @@ fn rust_bodies(path: &Path) -> String {
         Ok(program) => program,
         Err(e) => return format!("error {}:{}: {}\n", e.span.line, e.span.col, e.message),
     };
-    match ayu::prepare(&mut program).and_then(|()| ayu::typeck::bodies(&program)) {
+    let typed = ayu::prepare(&mut program).and_then(|()| {
+        ayu::lower_cases(&mut program)?;
+        ayu::lower_for_tests(&mut program);
+        ayu::typeck::bodies(&program)
+    });
+    match typed {
         Ok(text) => text,
         Err(e) => format!("error {}:{}: {}\n", e.span.line, e.span.col, e.message),
     }
@@ -1752,7 +1757,7 @@ fn bodies_agree_on_the_repository() {
     println!("{same} functions agree; waiting: {waiting:#?}");
     assert!(diffs.is_empty(), "{}", diffs.join("\n"));
     assert!(
-        same >= 3400,
+        same >= 3420,
         "only {same} functions are checked: {waiting:#?}"
     );
 }
@@ -2172,6 +2177,11 @@ fn bodies_agree_on_edge_cases() {
         "extern \"m\" fn a(x: Int, y: Float) -> Bool\nextern \"m\" fn b(x: Bool)\nextern \"m\" fn c(x: String) -> Int\nextern \"m\" fn d(x: Int) -> String\nextern \"m\" fn e(x: Int) -> Int with Stdio",
         "fn f(x: Int) -> Int = x + ?rest\nfn g() -> String { let y: Int = ?y\n ?out }\nfn h(x: Int) -> Int requires ?why = x",
         "bench \"a\" { let xs = [1, 2]\n measure { xs.len() } }\nbench \"b\" { let x = 1 }\nbench \"c\" { measure { 1 }\n measure { 2 } }\nbench \"d\" { for i in 0..2 { measure { i } } }\nfn f() { measure { 1 } }\nbench \"e\" { measure { 1 }\n 3 }\nbench \"g\" { let f = fn() { measure { 1 } }\n f() }\nbench \"h\" { measure { \"a\" + \"b\" } }",
+        // tests with cases and inputs
+        "test \"t\" {\n  each case {\n    let n = 3\n    if n > 2 { run case(n) } else { run case(1 + n) }\n  }\n  case \"one\" (n: Int) { assert(n == 1) }\n  case \"two\" (m: Int) for x: Int, b: Bool { assert(m + x == 2 || b) }\n}\ntest \"u\" {\n  case \"a\" { assert(true) }\n  case \"b \\\"q\\\"\" { assert(false) }\n}\ntest \"w\" for x: Int, xs: Array[Int] { assert(xs.len() != x) }\ntest \"v\" {\n  each case { run case(\"x\") }\n  case \"c\" { }\n  case \"d\" (s: String) { let t = s + s\n assert(t == s) }\n  case \"e\" (s: Int) { assert(s == 1) }\n}",
+        "test \"t\" {\n  each case { run case() }\n  case \"one\" (n: Int) { assert(n == 1) }\n}",
+        "test \"t\" {\n  each case { for i in 0..2 { run case(i) } }\n  case \"one\" (n: Int) { assert(n == 1) }\n}",
+        "test \"t\" {\n  each case { let f = fn() { run case(1) }\n f() }\n  case \"one\" (n: Int) { assert(n == 1) }\n}",
         // types that nothing decides
         "trait Make { fn size() -> Int = 1\n fn all() -> List[Self] = Nil\n fn make() -> Option[Self] = None }\nstruct P { x: Int }\nimpl Make for P {}\nimpl Make for Int {}\nfn a() -> Int = P.size() + Int.size()\nfn b() -> Int { let x = P.make()\n let y = Int.all()\n y.len() }\nfn c() { let f = P.make }\nfn d() -> Option[P] = P.make()",
         "fn none[T]() -> Option[T] = None\nfn two[A, B](a: A) -> Option[B] = None\nfn a() -> Int {\n  let x = none()\n  1\n}\nfn b() -> Int {\n  let x = None\n  1\n}\nfn c() -> Int {\n  let f = fn(n: Int) -> Int {\n    let y = []\n    n\n  }\n  f(1)\n}\nfn d() -> Int { match two(1) { Some(_) => 1, None => 2 } }\nfn e() -> Bool = none() == none()\nfn f() -> Int { let g = fn(x) { 1 }\n 2 }\nfn g() -> Int { let h = ?what\n 1 }\nfn h() { let _ = Ok(1) }\nfn i() -> Int = [].len()",

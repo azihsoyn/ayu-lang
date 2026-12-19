@@ -370,6 +370,7 @@ pub fn main() with Net, Spawn, Stdio {
 | `.use(middleware)` | a middleware around every route of these |
 | `.under(prefix, routes)` | the routes of another `Routes` under a path, inside its middlewares |
 | `.cors(policy)` | the pages of a policy's origins may read these and send to them ("CORS" below) |
+| `.page_policy(policy)` | what a browser lets these pages do ("A page's policy" below) |
 | `.from_any_site()` | the pages of any site may send to these, with the user's cookies |
 | `.handler()` | what answers a request, a `Result`: an `Err` if two routes are one |
 
@@ -530,6 +531,33 @@ an origin may read.
 (see "Middleware"); origins on an IPv6 address; Private Network Access.
 - `examples/cors.ayu` tests each of the above, and `examples/cross_site.ayu` who may
 send.
+- **A page's policy** is the headers that keep a script which got into a page from
+running, or from sending what it read to another site. They are sent only where a
+policy is given:
+
+```ayu
+import "std/http"
+
+fn app(page: String) -> http.Routes =
+  http.routes()
+    .page_policy(http.page_policy().connect(["https://api.example.com"]).images(["https://img.example.com", "data:"]))
+    .get("/", fn(_req: http.Request) -> http.Response { http.html(200, page) })
+```
+
+| A `PagePolicy` says | Unless said |
+| --- | --- |
+| `.connect([...])`, `.images([...])`, `.styles([...])`, `.fonts([...])`, `.scripts([...])`, `.frames([...])` | from this server only |
+| `.forms([...])`, where a form may be sent | to this server only |
+| `.framed_by([...])`, whose pages may show these in a frame | this server's only |
+| `.https_only(d)`, that a browser asks by https only | nothing |
+
+- A page that `ayu build --target web` writes runs under it as it is. A script or a
+style written in the HTML does not run, and no method lets it.
+- A source is an origin, written as for CORS, so it cannot hold a directive of its own.
+- A link to another site tells it this server's origin, not the page's path or query
+(`Referrer-Policy: strict-origin-when-cross-origin`).
+- A header the handler set stays. `policy.apply(res)` is for a server without
+`http.routes()`. `examples/page_policy.ayu` tests these.
 - **A `Response`** has `status`, `headers` and `body`, which is `Bytes` too.
 - `http.text(status, body)`, `http.html(status, body)` and `http.json(status, x)` (any
 `x` whose type has `Json`) set the `Content-Type`.
@@ -1536,6 +1564,15 @@ pub opaque struct Cors
 
 Which origins may read, and what they may send.
 
+### PagePolicy
+
+```ayu fragment
+pub opaque struct PagePolicy
+```
+
+What the pages of this server may load and call, and who may show them
+in a frame. Each method gives the policy with one thing more allowed.
+
 ### Routes
 
 ```ayu fragment
@@ -2468,6 +2505,121 @@ origin is allowed. It is a middleware's body:
 fn cors(req: Request, next: fn(Request) -> Response with Db) -> Response with Db = policy.apply(req, next)
 ```
 
+### page_policy
+
+```ayu fragment
+fn http.page_policy() -> http.PagePolicy
+```
+
+The policy a page that `ayu build --target web` writes runs under:
+everything is from this server, no script or style is written in the
+HTML, no other site shows the page in a frame, and a site it links to is
+told this server's origin and not the page's address.
+
+### PagePolicy.connect
+
+```ayu fragment
+fn http.PagePolicy.connect(self: http.PagePolicy, origins: Array[String]) -> http.PagePolicy requires origins.all(is_called)
+```
+
+Requires `origins.all(is_called)`.
+
+The origins a page may call, beside this server: by `fetch`, and by a
+WebSocket if written `wss://`.
+
+### PagePolicy.images
+
+```ayu fragment
+fn http.PagePolicy.images(self: http.PagePolicy, origins: Array[String]) -> http.PagePolicy requires origins.all(is_picture)
+```
+
+Requires `origins.all(is_picture)`.
+
+The origins a page may show pictures from; `data:` and `blob:` are those
+the page makes itself.
+
+### PagePolicy.styles
+
+```ayu fragment
+fn http.PagePolicy.styles(self: http.PagePolicy, origins: Array[String]) -> http.PagePolicy requires origins.all(is_origin)
+```
+
+Requires `origins.all(is_origin)`.
+
+The origins a page may load style sheets from.
+
+### PagePolicy.fonts
+
+```ayu fragment
+fn http.PagePolicy.fonts(self: http.PagePolicy, origins: Array[String]) -> http.PagePolicy requires origins.all(is_origin)
+```
+
+Requires `origins.all(is_origin)`.
+
+The origins a page may load fonts from.
+
+### PagePolicy.scripts
+
+```ayu fragment
+fn http.PagePolicy.scripts(self: http.PagePolicy, origins: Array[String]) -> http.PagePolicy requires origins.all(is_origin)
+```
+
+Requires `origins.all(is_origin)`.
+
+The origins a page may run scripts from: all that they serve runs as the
+page itself.
+
+### PagePolicy.frames
+
+```ayu fragment
+fn http.PagePolicy.frames(self: http.PagePolicy, origins: Array[String]) -> http.PagePolicy requires origins.all(is_origin)
+```
+
+Requires `origins.all(is_origin)`.
+
+The origins a page may show in a frame.
+
+### PagePolicy.forms
+
+```ayu fragment
+fn http.PagePolicy.forms(self: http.PagePolicy, origins: Array[String]) -> http.PagePolicy requires origins.all(is_origin)
+```
+
+Requires `origins.all(is_origin)`.
+
+The origins a page's form may be sent to, or be redirected to once sent.
+
+### PagePolicy.framed_by
+
+```ayu fragment
+fn http.PagePolicy.framed_by(self: http.PagePolicy, origins: Array[String]) -> http.PagePolicy requires origins.all(is_origin)
+```
+
+Requires `origins.all(is_origin)`.
+
+The origins whose pages may show this server's in a frame.
+
+### PagePolicy.https_only
+
+```ayu fragment
+fn http.PagePolicy.https_only(self: http.PagePolicy, d: Duration) -> http.PagePolicy requires d.as_s() > 0
+```
+
+Requires `d.as_s() > 0`.
+
+The browser asks for this host by https only, for `d` from each
+response on (`Strict-Transport-Security`). It cannot be taken back
+before that: a host that stops serving https is out of reach until then.
+
+### PagePolicy.apply
+
+```ayu fragment
+fn http.PagePolicy.apply(self: http.PagePolicy, res: http.Response) -> http.Response
+```
+
+The response with the policy's headers. One that it has already stays
+as it is.
+
 ### routes
 
 ```ayu fragment
@@ -2572,6 +2724,16 @@ origin send only what comes without a cookie.
 
 A path has one policy: a second, here or in routes under these, is an
 error from `handler()`.
+
+### Routes.page_policy
+
+```ayu fragment
+fn http.Routes.page_policy(self: http.Routes[e], policy: http.PagePolicy) -> http.Routes[e]
+```
+
+The headers of `policy` on every response of these routes, outside the
+middlewares of `use`. Routes under these with a policy of their own keep
+theirs.
 
 ### Routes.from_any_site
 

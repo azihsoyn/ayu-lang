@@ -4100,6 +4100,16 @@ Ordinary builds do not include the shim and pay nothing for it.
   - A value without fields (`Nil`, `None`, a struct with no fields) is a static object,
     one per constructor tag for the whole program, since such a value is only its tag.
     Building one allocates nothing, and counting ignores it.
+  - **An enum with an Int and a Float is one 64-bit word.** In an enum without type
+    parameters whose variants have at most one field, with one variant of an `Int` alone
+    and one of a `Float` alone, as `json.Value` is, a number has no object: the value is
+    the number. A word below 2^49 is the address of an object, for the other variants;
+    the Floats follow, as their bits plus 2^49; the highest words are the Ints of 51 bits.
+    A larger Int has an object as before, and nothing of this shows in a program. It is a
+    rule on the shape and not on a name. Reading and dropping the numbers of a JSON text
+    allocates nothing for them, which takes 11% off `json_marine` in `bench/`. `ayu why`
+    builds a program without it, since it reads values from memory
+    (`tests/number_word.rs`).
   - The compiler inserts the counting. Every expression yields an owned reference.
     Reading a variable adds a reference. Functions own their parameters and drop them on
     return, with the variables, pattern bindings and `match` scrutinees they own.

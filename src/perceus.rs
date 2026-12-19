@@ -144,6 +144,7 @@ fn read_fields(e: &mut TExpr) {
 /// Borrows what can be borrowed, then turns last uses into moves, in every
 /// function of the program.
 pub fn optimize(prog: &mut TProgram) {
+    prog.types.words = words(prog);
     for f in &mut prog.funcs {
         read_fields(&mut f.body);
         for (_, c) in f.requires.iter_mut().chain(&mut f.ensures) {
@@ -1241,6 +1242,32 @@ pub fn borrowed_params(callee: Callee, params: &[Vec<bool>], types: &Types) -> V
         }
         _ => Vec::new(),
     }
+}
+
+/// The enums held in one 64-bit word (see [`crate::types::Word`]): those
+/// without type parameters whose variants have at most one field, with one
+/// variant of an Int alone and one of a Float alone, as `json.Value` is.
+fn words(prog: &TProgram) -> Vec<crate::types::Word> {
+    use crate::types::{Ty, Types};
+    let word = |(adt, d): (usize, &crate::typeck::AdtDef)| {
+        let crate::typeck::AdtKind::Enum { variants } = &d.kind else {
+            return None;
+        };
+        if variants.iter().any(|v| v.fields.len() > 1) {
+            return None;
+        }
+        let only = |field: Ty| {
+            let mut tags = (0..).zip(variants).filter(|(_, v)| v.fields == [field]);
+            let (tag, _) = tags.next()?;
+            tags.next().is_none().then_some(tag)
+        };
+        Some(crate::types::Word {
+            adt,
+            int: only(Types::INT)?,
+            float: only(Types::FLOAT)?,
+        })
+    };
+    prog.adts.iter().enumerate().filter_map(word).collect()
 }
 
 /// Gives each `match` that can reuse its scrutinee a reuse local.

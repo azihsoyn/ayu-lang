@@ -26,7 +26,7 @@ pub fn main() with Stdio, Fs, Env {
   }
   for path in args() {
     let made = match typeck.built_at(path, prelude) {
-      Ok((g, linked)) => generate(ir.numbered(perceus.optimize(ir.lower(g, linked)))),
+      Ok((g, linked)) => generate(ir.numbered(perceus.optimize(without_tests(ir.lower(g, linked))))),
       Err(e) => Err(e),
     }
     match made {

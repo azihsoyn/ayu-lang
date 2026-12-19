@@ -1807,7 +1807,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
                 ],
                 Types::INT,
             ));
-            codes.function(&bytes_scan_function());
+            codes.function(&bytes_scan_function(false));
             functions.function(add_type(&mut types, &[Types::BOOL, Types::INT], Types::INT));
             codes.function(&bytes_skip_space_function());
             functions.function(add_type(
@@ -1816,6 +1816,12 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
                 Types::BOOL,
             ));
             codes.function(&bytes_utf8_function());
+            functions.function(add_type(
+                &mut types,
+                &[Types::BOOL, Types::INT, Types::INT],
+                Types::INT,
+            ));
+            codes.function(&bytes_scan_function(true));
         }
         for ty in &rc.marks {
             functions.function(held(&mut types, *ty));
@@ -1931,6 +1937,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             name("ayu.bytes_scan");
             name("ayu.bytes_skip_space");
             name("ayu.bytes_utf8");
+            name("ayu.bytes_scan_text");
         }
         for ty in &rc.marks {
             name(&format!("ayu.mark[{}]", rc.type_name(program, *ty)));
@@ -3965,13 +3972,31 @@ fn alloc_function(bench: Option<BenchGen>) -> Function {
     f
 }
 
-/// `ayu.free(object)`: puts it on the free list of its size.
+/// How many functions a module with arrays has for them, from
+/// `ayu.array_alloc` on (those it does not call are left out at the end).
+const ARRAY_FUNCTIONS: u32 = 6;
+
+/// What ends a run of plain bytes in a JSON text: a quote, a backslash, and
+/// a byte below a space.
+const TEXT_ENDS: [i64; 3] = [34, 92, 32];
+
 /// `ayu.bytes_scan(bytes, from, x, y, lo, hi) -> index`: the first byte at
 /// or after `from` that is `x` or `y`, or below `lo`, or `hi` or above; the
 /// length where there is none (and for a `from` past the end; a negative
 /// one starts at 0).
-fn bytes_scan_function() -> Function {
-    let ([bytes, from, x, y, lo, hi], mut l) = Locals::params();
+///
+/// With `text`, `ayu.bytes_scan_text(bytes, from, hi)`: the same for what ends
+/// a run of plain bytes in a JSON text, `TEXT_ENDS` as `x`, `y` and `lo`, and
+/// an `hi` from 1 to 256. It is called for each string, most of them short,
+/// and has nothing to ask of its bounds first.
+fn bytes_scan_function(text: bool) -> Function {
+    let (bytes, from, [x, y, lo], hi, mut l) = if text {
+        let ([bytes, from, hi], mut l) = Locals::params();
+        (bytes, from, [(); 3].map(|()| l.i64()), hi, l)
+    } else {
+        let ([bytes, from, x, y, lo, hi], l) = Locals::params();
+        (bytes, from, [x, y, lo], hi, l)
+    };
     let i = l.i32();
     let len = l.i32();
     let c = l.i32();
@@ -3981,6 +4006,11 @@ fn bytes_scan_function() -> Function {
     let is_byte = |s: &mut InstructionSink<'_>, v: u32| {
         s.local_get(v).i64_const(256).i64_lt_u();
     };
+    if text {
+        for (v, known) in [x, y, lo].into_iter().zip(TEXT_ENDS) {
+            s.i64_const(known).local_set(v);
+        }
+    }
     s.local_get(bytes).i32_load(mem(ARR_LEN, 2)).local_set(len);
     // i = from, kept within 0..=len
     s.local_get(from).i64_const(0).i64_lt_s();
@@ -3995,58 +4025,66 @@ fn bytes_scan_function() -> Function {
     s.local_get(len).i64_extend_i32_u().return_();
     s.end();
     s.local_get(from).i32_wrap_i64().local_set(i);
-    // The bounds as far as a byte can tell them apart: lo in 0..=256 and
-    // hi in 0..=256.
-    for (v, bound, below) in [
-        (lo, 0, true),
-        (lo, 256, false),
-        (hi, 0, true),
-        (hi, 256, false),
-    ] {
-        s.local_get(v).i64_const(bound);
-        if below {
-            s.i64_lt_s();
-        } else {
-            s.i64_gt_s();
+    if !text {
+        // The bounds as far as a byte can tell them apart: lo in 0..=256 and
+        // hi in 0..=256.
+        for (v, bound, below) in [
+            (lo, 0, true),
+            (lo, 256, false),
+            (hi, 0, true),
+            (hi, 256, false),
+        ] {
+            s.local_get(v).i64_const(bound);
+            if below {
+                s.i64_lt_s();
+            } else {
+                s.i64_gt_s();
+            }
+            s.if_(BlockType::Empty);
+            s.i64_const(bound).local_set(v);
+            s.end();
         }
-        s.if_(BlockType::Empty);
-        s.i64_const(bound).local_set(v);
-        s.end();
     }
     // 16 bytes at a time, where the bounds leave a byte that is neither
     // below `lo` nor `hi` or above (if none is, the first byte is found).
-    s.local_get(lo).i64_const(255).i64_le_s();
-    s.local_get(hi).i64_const(1).i64_ge_s().i32_and();
-    s.if_(BlockType::Empty);
+    if text {
+        s.block(BlockType::Empty);
+    } else {
+        s.local_get(lo).i64_const(255).i64_le_s();
+        s.local_get(hi).i64_const(1).i64_ge_s().i32_and();
+        s.if_(BlockType::Empty);
+    }
     {
-        // An `x` or a `y` that no byte is takes the other's place; if
-        // neither is a byte, a byte the bounds find anyway does, and if
-        // there is none of those either, nothing is found.
-        is_byte(&mut s, x);
-        s.i32_eqz();
-        s.if_(BlockType::Empty);
-        s.local_get(y).local_set(x);
-        is_byte(&mut s, x);
-        s.i32_eqz();
-        s.if_(BlockType::Empty);
-        s.local_get(hi).i64_const(255).i64_le_s();
-        s.if_(BlockType::Empty);
-        s.i64_const(255).local_set(x);
-        s.else_();
-        s.local_get(lo).i64_const(1).i64_ge_s();
-        s.if_(BlockType::Empty);
-        s.i64_const(0).local_set(x);
-        s.else_();
-        s.local_get(len).i64_extend_i32_u().return_();
-        s.end();
-        s.end();
-        s.end();
-        s.end();
-        is_byte(&mut s, y);
-        s.i32_eqz();
-        s.if_(BlockType::Empty);
-        s.local_get(x).local_set(y);
-        s.end();
+        if !text {
+            // An `x` or a `y` that no byte is takes the other's place; if
+            // neither is a byte, a byte the bounds find anyway does, and if
+            // there is none of those either, nothing is found.
+            is_byte(&mut s, x);
+            s.i32_eqz();
+            s.if_(BlockType::Empty);
+            s.local_get(y).local_set(x);
+            is_byte(&mut s, x);
+            s.i32_eqz();
+            s.if_(BlockType::Empty);
+            s.local_get(hi).i64_const(255).i64_le_s();
+            s.if_(BlockType::Empty);
+            s.i64_const(255).local_set(x);
+            s.else_();
+            s.local_get(lo).i64_const(1).i64_ge_s();
+            s.if_(BlockType::Empty);
+            s.i64_const(0).local_set(x);
+            s.else_();
+            s.local_get(len).i64_extend_i32_u().return_();
+            s.end();
+            s.end();
+            s.end();
+            s.end();
+            is_byte(&mut s, y);
+            s.i32_eqz();
+            s.if_(BlockType::Empty);
+            s.local_get(x).local_set(y);
+            s.end();
+        }
         for (v, from, less) in [(vx, x, 0), (vy, y, 0), (vlo, lo, 0), (vhi, hi, 1)] {
             s.local_get(from)
                 .i32_wrap_i64()
@@ -4865,6 +4903,7 @@ fn carry_mark(s: &mut InstructionSink<'_>, from: u32, to: u32) {
         .i32_store(mem(HDR_SIZE, 2));
 }
 
+/// `ayu.free(object)`: puts it on the free list of its size.
 fn free_function(wipes: bool) -> Function {
     let ([object], mut l) = Locals::params();
     let list = l.i32();
@@ -7362,10 +7401,14 @@ impl Ctx<'_> {
                 }
                 s.local_set(tb);
                 s.local_get(tb);
-                for a in &args[1..] {
-                    self.expr(s, a);
+                let text = matches!(op, ArrayOp::Scan) && scans_text(args);
+                for (k, a) in args.iter().enumerate().skip(1) {
+                    if !(text && (2..=4).contains(&k)) {
+                        self.expr(s, a);
+                    }
                 }
                 let helper = match op {
+                    ArrayOp::Scan if text => 4,
                     ArrayOp::Scan => 1,
                     ArrayOp::SkipSpace => 2,
                     _ => 3,
@@ -14602,6 +14645,21 @@ fn index_test<'a>(op: BinOp, l: &'a TExpr, r: &'a TExpr) -> Option<(u32, &'a TEx
     (x == y && is_len && index && const_int(zero) == Some(0)).then_some((x, len))
 }
 
+/// Whether the arguments of a `raw_scan` are those `ayu.bytes_scan_text` is
+/// for: [`TEXT_ENDS`], and an upper bound that is from 1 to 256 whichever
+/// way it is decided.
+fn scans_text(args: &[TExpr]) -> bool {
+    fn high(e: &TExpr) -> bool {
+        match &e.kind {
+            TExprKind::Block(head, Some(e)) if head.is_empty() => high(e),
+            TExprKind::If(_, a, Some(b)) => high(a) && high(b),
+            _ => const_int(e).is_some_and(|n| (1..=256).contains(&n)),
+        }
+    }
+    let known = [&args[2], &args[3], &args[4]].map(const_int);
+    known == TEXT_ENDS.map(Some) && high(&args[5])
+}
+
 fn const_int(e: &TExpr) -> Option<i64> {
     match &e.kind {
         TExprKind::Int(n) => Some(*n),
@@ -16210,7 +16268,7 @@ impl RcPlan {
     fn mark_index(&self, ty: Ty) -> u32 {
         let at = self.marks.iter().position(|t| *t == ty);
         self.array_alloc_index()
-            + 5 * self.arrays as u32
+            + ARRAY_FUNCTIONS * self.arrays as u32
             + at.expect("a type a Secret holds") as u32
     }
 
@@ -16218,7 +16276,7 @@ impl RcPlan {
         2 + self.order.len() as u32
             + self.tasks as u32
             + self.closures as u32
-            + 5 * self.arrays as u32
+            + ARRAY_FUNCTIONS * self.arrays as u32
             + self.marks.len() as u32
     }
 

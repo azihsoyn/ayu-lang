@@ -1,0 +1,119 @@
+// A page's policy with std/http: what a browser lets the pages of this
+// server load, call and be shown in (Content-Security-Policy and others).
+//
+//   ayu run examples/page_policy.ayu     then, in another terminal:
+//   curl -i localhost:8080/
+//   ayu test examples/page_policy.ayu
+
+import "std/http"
+
+fn page(_req: http.Request) -> http.Response = http.html(200, "<!doctype html><title>notes</title><p>notes</p>")
+
+// The app's pages call one API, and show pictures it keeps elsewhere.
+fn app() -> http.Routes =
+  http.routes()
+    .page_policy(http.page_policy().connect(["https://api.example.com"]).images(["https://img.example.com", "data:"]))
+    .get("/", page)
+
+pub fn main() with Net, Spawn, Stdio {
+  match app().handler() {
+    Ok(handle) => match http.serve(8080, handle) {
+      Ok(_) => {}
+      Err(why) => print(why)
+    }
+    Err(why) => print(why)
+  }
+}
+
+fn answer(routes: http.Routes, path: String) -> http.Response = match routes.handler() {
+  Ok(handle) => handle(http.request("GET", path))
+  Err(why) => http.text(500, why)
+}
+
+// What a response's policy says of `name`, or "".
+fn said(res: http.Response, name: String) -> String {
+  for directive in res.header("Content-Security-Policy").unwrap_or("").split("; ") {
+    if directive.starts_with(name + " ") {
+      return directive.substring(name.len() + 1, directive.len())
+    }
+  }
+  ""
+}
+
+fn under(policy: http.PagePolicy) -> http.Response = policy.apply(http.html(200, ""))
+
+test "unless said, everything is from this server" {
+  let res = under(http.page_policy())
+  assert_eq(said(res, "default-src"), "'self'")
+  assert_eq(said(res, "script-src"), "'self' 'wasm-unsafe-eval'")
+  assert_eq(said(res, "object-src"), "'none'")
+  assert_eq(res.header("Referrer-Policy"), Some("strict-origin-when-cross-origin"))
+}
+
+// `default-src` does not stand for these, so a policy that has only it
+// leaves the page open to a frame, a `<base>` and a form to elsewhere.
+test "what default-src does not cover is said" {
+  let res = under(http.page_policy())
+  assert_eq(said(res, "frame-ancestors"), "'self'")
+  assert_eq(said(res, "base-uri"), "'self'")
+  assert_eq(said(res, "form-action"), "'self'")
+}
+
+test "what is allowed is beside this server" {
+  let res = answer(app(), "/")
+  assert_eq(said(res, "connect-src"), "'self' https://api.example.com")
+  assert_eq(said(res, "img-src"), "'self' https://img.example.com data:")
+  let other = ["https://other.example"]
+  let more = under(http.page_policy().styles(other).fonts(other).scripts(other).frames(other).forms(other).framed_by(other).connect(["wss://live.example.com"]))
+  for name in ["style-src", "font-src", "frame-src", "form-action", "frame-ancestors"] {
+    assert_eq("${name} ${said(more, name)}", "${name} 'self' https://other.example")
+  }
+  assert_eq(said(more, "script-src"), "'self' 'wasm-unsafe-eval' https://other.example")
+  assert_eq(said(more, "connect-src"), "'self' wss://live.example.com")
+}
+
+test "a 404 has the policy too" {
+  let res = answer(app(), "/nothing")
+  assert_eq(res.status, 404)
+  assert_eq(said(res, "default-src"), "'self'")
+}
+
+// Two policies are both enforced by a browser, so a second one added to a
+// response only takes away.
+test "a header that is there stays, and is there once" {
+  let own = fn(_req: http.Request) -> http.Response { http.html(200, "").with_header("content-security-policy", "default-src 'none'") }
+  let res = answer(http.routes().page_policy(http.page_policy()).get("/", own), "/")
+  assert_eq(said(res, "default-src"), "'none'")
+  assert_eq(res.headers.filter(fn(h: (String, String)) -> Bool { h.0.to_lower() == "content-security-policy" }).len(), 1)
+  let inner = http.routes().page_policy(http.page_policy().framed_by(["https://partner.example"])).get("/", page)
+  let outer = http.routes().page_policy(http.page_policy()).get("/", page).under("/widget", inner)
+  assert_eq(said(answer(outer, "/widget"), "frame-ancestors"), "'self' https://partner.example")
+  assert_eq(said(answer(outer, "/"), "frame-ancestors"), "'self'")
+}
+
+// A browser that was told so cannot be told otherwise over plain http: a
+// host without https is out of reach.
+test "https only is sent only when said" {
+  assert_eq(under(http.page_policy()).header("Strict-Transport-Security"), None)
+  assert_eq(under(http.page_policy().https_only(Duration.h(24))).header("Strict-Transport-Security"), Some("max-age=86400"))
+}
+
+fn another_directive() -> http.Response = under(http.page_policy().connect(["https://a.example; script-src *"]))
+
+fn every_site() -> http.Response = under(http.page_policy().images(["*"]))
+
+fn scripts_in_the_page() -> http.Response = under(http.page_policy().scripts(["'unsafe-inline'"]))
+
+fn scripts_in_an_address() -> http.Response = under(http.page_policy().scripts(["data:"]))
+
+fn another_header() -> http.Response = under(http.page_policy().fonts(["https://a.example\r\nSet-Cookie: a=b"]))
+
+// Rails had this one (CVE-2024-54133): a source with a `;` adds a directive.
+test "what is not an origin is no source" with Spawn {
+  for t in [spawn another_directive(), spawn every_site(), spawn scripts_in_the_page(), spawn scripts_in_an_address(), spawn another_header()] {
+    match t.try_join() {
+      Ok(_) => assert(false)
+      Err(why) => assert(why.contains("requires"))
+    }
+  }
+}

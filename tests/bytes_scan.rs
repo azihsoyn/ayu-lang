@@ -10,7 +10,7 @@ fn compile(src: &str) -> Vec<u8> {
     let typed = ayu::check_with_prelude_fns(
         src,
         ayu::Mode::Build,
-        &["scan", "skip", "text", "ascii", "either"],
+        &["scan", "skip", "text", "ascii", "either", "least"],
     )
     .unwrap_or_else(|e| panic!("compile error: {e}"));
     ayu::generate_with(&typed, ayu::codegen::Options::default())
@@ -171,6 +171,7 @@ fn sixteen_at_a_time_finds_what_one_at_a_time_finds() {
 const TEXT: &str = r#"
 fn text(b: Bytes, from: Int) -> Int = b.raw_scan(from, 34, 92, 32, 256)
 fn ascii(b: Bytes, from: Int) -> Int = b.raw_scan(from, 34, 92, 32, 128)
+fn least(b: Bytes, from: Int) -> Int = b.raw_scan(from, 34, 92, 32, 33)
 fn either(b: Bytes, from: Int, low: Bool) -> Int = b.raw_scan(from, 34, 92, 32, if low { 128 } else { 256 })
 
 fn slow(b: Bytes, from: Int, hi: Int) -> Int {
@@ -183,6 +184,23 @@ fn slow(b: Bytes, from: Int, hi: Int) -> Int {
     i = i + 1
   }
   b.len()
+}
+
+// Only a space is plain to `least`: every byte, among spaces, is told from it.
+pub fn bytes() -> Int {
+  var wrong = 0
+  for byte in 0..256 {
+    for at in 0..50 {
+      var b = Bytes.new()
+      for k in 0..50 {
+        b = b.push(if k == at { byte } else { 32 })
+      }
+      if least(b, 0) != slow(b, 0, 33) { wrong = wrong + 1 }
+      if ascii(b, 0) != slow(b, 0, 128) { wrong = wrong + 1 }
+      if text(b, 0) != slow(b, 0, 256) { wrong = wrong + 1 }
+    }
+  }
+  wrong
 }
 
 // One byte among plain ones, at every place of every length to 80, from
@@ -200,6 +218,7 @@ pub fn places(byte: Int) -> Int {
         let from = start - 2
         let (high, low) = (slow(b, from, 256), slow(b, from, 128))
         if text(b, from) != high || either(b, from, false) != high { wrong = wrong + 1 }
+        if least(b, from) != slow(b, from, 33) { wrong = wrong + 1 }
         if ascii(b, from) != low || either(b, from, true) != low { wrong = wrong + 1 }
       }
     }
@@ -214,6 +233,7 @@ fn a_texts_end_is_found_as_one_at_a_time_finds_it() {
     for byte in [0, 31, 32, 33, 34, 35, 91, 92, 93, 127, 128, 255] {
         assert_eq!(call(&wasm, "places", &[byte]), 0, "byte {byte}");
     }
+    assert_eq!(call(&wasm, "bytes", &[]), 0);
 }
 
 /// A module has the function it calls, and not the other; bounds that are
@@ -234,10 +254,11 @@ fn only_the_scan_that_is_called_is_in_the_module() {
         (named("ayu.bytes_scan"), named("ayu.bytes_scan_text"))
     };
     assert_eq!(has("b.raw_scan(0, 34, 92, 32, 256)"), (false, true));
-    assert_eq!(has("b.raw_scan(n, 34, 92, 32, 1)"), (false, true));
+    assert_eq!(has("b.raw_scan(n, 34, 92, 32, 33)"), (false, true));
     for general in [
         "b.raw_scan(0, 34, 92, 32, n)",
         "b.raw_scan(0, 34, 92, 32, 0)",
+        "b.raw_scan(0, 34, 92, 32, 32)",
         "b.raw_scan(0, 34, 92, 32, 257)",
         "b.raw_scan(0, 34, 92, 32, if n > 3 { 128 } else { 300 })",
         "b.raw_scan(0, 44, 34, 14, 256)",

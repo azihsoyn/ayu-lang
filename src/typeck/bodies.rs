@@ -72,6 +72,7 @@ fn dump(types: &Types, adts: &[AdtDef], calls: &[Instance], e: &TExpr, out: &mut
     let mut children: Vec<Option<&TExpr>> = Vec::new();
     let head = match &e.kind {
         TExprKind::Int(n) => ("int", format!(" {n}")),
+        TExprKind::Float(_) => ("float", String::new()),
         TExprKind::Char(c) => ("char", format!(" {c}")),
         TExprKind::Bool(b) => ("bool", format!(" {b}")),
         TExprKind::Unit => ("unit", String::new()),

@@ -5,7 +5,7 @@
 // `contracts.ayu` checks what a function requires and ensures, and
 // `labels.ayu` the names of arguments and fields.
 //
-// So far: literals but floats, variables, operators (`operators.ayu`),
+// So far: literals, variables, operators (`operators.ayu`),
 // blocks, `if`, `while`, `for` (`loops.ayu`), `return`, `?` (`errors.ayu`), `match`
 // (`patterns.ayu`), fields, struct literals, constructors, closures and
 // function values (`closures.ayu`), and calls of functions and methods
@@ -24,6 +24,8 @@ pub struct TExpr {
 
 pub enum TKind {
   XInt(Int)
+  // (Not which: Ayu cannot read a Float from text yet.)
+  XFloat
   XChar(Int)
   XBool(Bool)
   XUnit
@@ -181,8 +183,17 @@ fn settled(vars: Array[Option[Ty]], t: Ty) -> Ty = match t {
     Some(is) => settled(vars, is),
     None => t,
   },
+  TyLiteral(v) => vars.at(v).map(fn(is: Ty) -> Ty { settled(vars, is) }).unwrap_or(t),
   TyAdt(a, args) => TyAdt(a, args.map(fn(x: Ty) -> Ty { settled(vars, x) })),
   TyFn(ps, r, e) => TyFn(ps.map(fn(x: Ty) -> Ty { settled(vars, x) }), settled(vars, r), e),
+  other => other,
+}
+
+// `t` with each float literal that nothing has decided as a `Float`.
+fn float_if_open(t: Ty) -> Ty = match t {
+  TyLiteral(_) => TyFloat,
+  TyAdt(a, args) => TyAdt(a, args.map(float_if_open)),
+  TyFn(ps, r, e) => TyFn(ps.map(float_if_open), float_if_open(r), e),
   other => other,
 }
 
@@ -195,6 +206,7 @@ fn has_vars(t: Ty) -> Bool = match t {
 
 fn occurs(v: Int, t: Ty) -> Bool = match t {
   TyVar(w) => w == v,
+  TyLiteral(w) => w == v,
   TyAdt(_, args) => args.any(fn(x: Ty) -> Bool { occurs(v, x) }),
   TyFn(ps, r, _) => ps.any(fn(x: Ty) -> Bool { occurs(v, x) }) || occurs(v, r),
   _ => false,
@@ -225,6 +237,8 @@ fn unify(vars: Array[Option[Ty]], a: Ty, b: Ty) -> (Array[Option[Ty]], Bool) {
   match (x, y) {
     (TyVar(v), _) => if occurs(v, y) { (vars, false) } else { (vars.set(v, Some(y)), true) },
     (_, TyVar(v)) => if occurs(v, x) { (vars, false) } else { (vars.set(v, Some(x)), true) },
+    (TyLiteral(v), _) if is_floating(y) => (vars.set(v, Some(y)), true),
+    (_, TyLiteral(v)) if is_floating(x) => (vars.set(v, Some(x)), true),
     (TyAdt(i, xs), TyAdt(j, ys)) => if i == j { unify_all(vars, xs, ys) } else { (vars, false) },
     (TyFn(ps, r, e), TyFn(qs, q, f)) => if ps.len() == qs.len() && e == f {
       let (now, same) = unify_all(vars, ps, qs)
@@ -295,6 +309,19 @@ fn join_types(fx: Fx, st: St, one: Ty, other: Ty, s: parser.Span) -> Result[(St,
   }
 }
 
+fn is_floating(t: Ty) -> Bool = match t {
+  TyFloat => true,
+  TyFloat32 => true,
+  TyLiteral(_) => true,
+  _ => false,
+}
+
+// Where a type must be known, a float literal's is `Float` from here on.
+fn decided(st: St, t: Ty) -> St = match settled(st.vars, t) {
+  TyLiteral(v) => with_vars(st, st.vars.set(v, Some(TyFloat))),
+  _ => st,
+}
+
 // What an arithmetic operation or a comparison works on: Float or Char if
 // either side is, else Int.
 fn numeric(l: Ty, r: Ty) -> Ty =
@@ -302,6 +329,11 @@ fn numeric(l: Ty, r: Ty) -> Ty =
     TyFloat
   } else if l == TyFloat32 || r == TyFloat32 {
     TyFloat32
+  } else if is_floating(l) {
+    // Literals alone: what they are is decided together, later.
+    l
+  } else if is_floating(r) {
+    r
   } else if l == TyChar || r == TyChar {
     TyChar
   } else {
@@ -407,6 +439,10 @@ fn expr(fx: Fx, st: St, e: parser.Expr) -> Result[(St, TExpr), Stop] {
   let just = fn(kind: TKind, ty: Ty) -> Result[(St, TExpr), Stop] { Ok((st, TExpr { kind: kind, ty: ty, span: s })) }
   match e.kind {
     parser.EInt(n) => just(XInt(n), TyInt),
+    parser.EFloat(_) => {
+      let v = st.vars.len()
+      Ok((with_vars(st, st.vars.push(None)), TExpr { kind: XFloat, ty: TyLiteral(v), span: s }))
+    },
     parser.EChar(c) => just(XChar(c), TyChar),
     parser.EBool(b) => just(XBool(b), TyBool),
     parser.EStr(t) => just(XStr(t), TyStr),
@@ -443,7 +479,7 @@ fn expr(fx: Fx, st: St, e: parser.Expr) -> Result[(St, TExpr), Stop] {
       }
       let ty = if op == "!" {
         TyBool
-      } else if have == TyFloat || have == TyFloat32 {
+      } else if is_floating(have) {
         have
       } else {
         TyInt
@@ -644,6 +680,22 @@ fn construct(fx: Fx, st: St, name: String, args: List[parser.Expr], s: parser.Sp
   Ok((done, TExpr { kind: XCtor(tag, tmp, given), ty: ty, span: s }))
 }
 
+// Field `at` of the `n` of a tuple or a newtype, whose constructor is `name`:
+// a `match` on the value, kept in a local.
+fn element_of(fx: Fx, st: St, obj: TExpr, name: String, at: Int, n: Int, s: parser.Span) -> Result[(St, TExpr), Stop] {
+  let outer = st.scopes
+  let (kept, tmp) = declare_local(with_scopes(st, Cons(Map.new(), outer)), "?whole", obj.ty, false)
+  let ex = fn(kind: parser.ExprKind) -> parser.Expr { parser.Expr { kind: kind, span: s } }
+  var subs: Array[parser.Pattern] = []
+  for i in 0..n {
+    subs = subs.push(parser.Pattern { kind: if i == at { parser.PBind("?element") } else { parser.PWild }, span: s })
+  }
+  let arm = parser.Arm { pat: parser.Pattern { kind: parser.PCtor(name, subs.to_list()), span: s }, guard: None, body: ex(parser.EVar("?element")), span: s }
+  let (done, m) = expr(fx, kept, ex(parser.EMatch(ex(parser.EVar("?whole")), Cons(arm, Nil))))?
+  let set = TExpr { kind: XSet(tmp, obj), ty: TyUnit, span: s }
+  Ok((with_scopes(done, outer), TExpr { kind: XBlock(Cons(set, Nil), Some(m)), ty: m.ty, span: s }))
+}
+
 // `obj.name`.
 fn field(fx: Fx, st: St, obj: parser.Expr, name: String, s: parser.Span) -> Result[(St, TExpr), Stop] {
   let (after, t) = expr(fx, st, obj)?
@@ -656,8 +708,25 @@ fn field(fx: Fx, st: St, obj: parser.Expr, name: String, s: parser.Span) -> Resu
   }
   let def = fx.g.adts.at(adt)
   let facts = facts_of(fx, def.name)
-  if is_tuple(def.name) || facts.newtype_of {
-    return todo("a field of a tuple or a newtype")
+  if is_tuple(def.name) {
+    let n = args.len()
+    var at = 0
+    while at < n && at.to_string() != name {
+      at = at + 1
+    }
+    if at == n {
+      return wrong(s, "a tuple of type ${shown} has the fields 0 to ${n - 1}, not '${name}'")
+    }
+    return element_of(fx, after, t, def.name, at, n, s)
+  }
+  if facts.newtype_of {
+    if name != "0" {
+      return wrong(s, "'${shown}' is a newtype; `.0` reads the value it wraps, and it has no field '${name}'")
+    }
+    if facts.hides {
+      return todo("a newtype that hides its inside")
+    }
+    return element_of(fx, after, t, def.name, 0, 1, s)
   }
   match def.kind {
     KStruct(fields) => match find_field(fields, name, 0) {
@@ -821,7 +890,8 @@ fn method(fx: Fx, st: St, obj: parser.Expr, name: String, args: List[parser.Expr
     },
     _ => {},
   }
-  let (after, on) = expr(fx, st, obj)?
+  let (valued, on) = expr(fx, st, obj)?
+  let after = decided(valued, on.ty)
   let have = settled(after.vars, on.ty)
   let head = match head_of(fx.g.adts, have) {
     Some(h) => h,
@@ -965,6 +1035,7 @@ fn template(fx: Fx, st: St, parts: List[parser.Expr], s: parser.Span) -> Result[
 
 // `t` as text, in a string.
 fn stringify(fx: Fx, st: St, t: TExpr, s: parser.Span) -> Result[(St, TExpr), Stop] {
+  let st = decided(st, t.ty)
   let have = settled(st.vars, t.ty)
   let text = fn(kind: TKind) -> Result[(St, TExpr), Stop] { Ok((st, TExpr { kind: kind, ty: TyStr, span: s })) }
   let by_prelude = fn(name: String) -> Result[(St, TExpr), Stop] {
@@ -1006,7 +1077,6 @@ fn stringify(fx: Fx, st: St, t: TExpr, s: parser.Span) -> Result[(St, TExpr), St
 
 // What `Todo` calls an expression that is not checked yet.
 fn kind_name(k: parser.ExprKind) -> String = match k {
-  parser.EFloat(_) => "a float literal",
   parser.ETemplateLit(_, _) => "a template literal",
   parser.EHole(_) => "a hole, or an `extern` function",
   _ => "a task, a channel or a test's part",
@@ -1040,6 +1110,7 @@ fn check_fn(g: Globals, prelude_from: Int, sig: FnSig) -> Result[Checked, Stop] 
   if is_const(d) {
     match d.body.kind {
       parser.EInt(_) => {},
+      parser.EFloat(_) => {},
       parser.EBool(_) => {},
       parser.EChar(_) => {},
       parser.EStr(_) => {},
@@ -1061,7 +1132,7 @@ fn check_fn(g: Globals, prelude_from: Int, sig: FnSig) -> Result[Checked, Stop] 
     }
   }
   for c in done.bounded {
-    check_bounds(fx, c.callee, c.targs.map(fn(t: Ty) -> Ty { settled(done.vars, t) }), c.span)?
+    check_bounds(fx, c.callee, c.targs.map(fn(t: Ty) -> Ty { float_if_open(settled(done.vars, t)) }), c.span)?
   }
   let locals = done.locals.map(fn(t: Ty) -> Ty { settled(done.vars, t) })
   Ok(Checked { locals: locals, vars: done.vars, contracts: contracts, body: body, closures: done.cx.closures })
@@ -1100,6 +1171,7 @@ fn dump(g: Globals, vars: Array[Option[Ty]], e: TExpr) -> String {
   }
   let (kind, parts) = match e.kind {
     XInt(n) => ("int", " ${n}"),
+    XFloat => ("float", ""),
     XChar(c) => ("char", " ${c}"),
     XBool(b) => ("bool", " ${b}"),
     XUnit => ("unit", ""),

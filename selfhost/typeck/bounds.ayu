@@ -24,12 +24,16 @@ fn check_bounds(fx: Fx, callee: Int, targs: List[Ty], s: parser.Span) -> Result[
       (Cons(t, types_left), Cons(param, params_left)) => {
         for app in traits {
           let tr = fx.g.traits.at(app.trait_index).name
-          if holds_personal(fx, t, Nil) {
-            return todo("a bound of a type with a PII or a Secret in it")
+          if holds_personal(fx, t, Nil) && (tr == "PIIFree" || asks_pii_free(fx, t, app, 0)) {
+            return todo("a PII or a Secret where none may be")
           }
           if tr != "PIIFree" && !implements(fx, t, app) {
             if d.name.starts_with("std/html.") || d.name == "gen_input" {
               return todo("a value that markup or a test's input cannot be")
+            }
+            match t {
+              TyAdt(a, _) if Some(a) == prelude_type(fx, "Secret") => return todo("a Secret shown"),
+              _ => {},
             }
             let n = ty_named(fx, t)
             let who = match d.owner {
@@ -51,6 +55,32 @@ fn check_bounds(fx: Fx, callee: Int, targs: List[Ty], s: parser.Span) -> Result[
 fn implements(fx: Fx, t: Ty, app: TraitApp) -> Bool = match head_of(fx.g.adts, t) {
   Some(head) => fx.g.impls.contains("${show_app(fx.g.adts, fx.g.caps, fx.g.traits, Nil, app)} ${head}"),
   None => false,
+}
+
+// Whether the impl by which `t` has that trait may ask `PIIFree` of what is
+// in `t`: `impl[T: ToJson + PIIFree] Asked for Query[T]` does.
+fn asks_pii_free(fx: Fx, t: Ty, app: TraitApp, depth: Int) -> Bool {
+  let (head, args) = match (head_of(fx.g.adts, t), t) {
+    (Some(h), TyAdt(_, xs)) => (h, xs),
+    _ => return false,
+  }
+  if args == Nil {
+    return false
+  }
+  if depth > 8 {
+    return true
+  }
+  match fx.g.traits.at(app.trait_index).methods.get(0) {
+    None => true,
+    Some(m) => match fx.g.methods.get("${head} ${m.0}") {
+      None => true,
+      Some(found) => found.any(fn(fi: Int) -> Bool {
+        fx.g.sigs.at(fi).bounds.any(fn(b: List[TraitApp]) -> Bool {
+          b.any(fn(asked: TraitApp) -> Bool { fx.g.traits.at(asked.trait_index).name == "PIIFree" || args.any(fn(x: Ty) -> Bool { asks_pii_free(fx, x, asked, depth + 1) }) })
+        })
+      }),
+    },
+  }
 }
 
 // Whether `t` holds a `PII` or a `Secret`, at any depth. `seen` are the

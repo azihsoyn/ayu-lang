@@ -127,9 +127,6 @@ fn assert_eq_call(fx: Fx, st: St, args: List[parser.Expr], s: parser.Span) -> Re
       },
     }
   }
-  if show.is_some() && shows_detail(fx, t) {
-    return todo("a `Detailed` value in `assert_eq`")
-  }
   let (kept, locals) = new_locals(valued, Cons(t, Cons(t, Nil)))
   let sets = given.zip(locals).map(fn(x: (TExpr, Int)) -> TExpr { e(XSet(x.1, x.0), TyUnit) })
   let sides = locals.map(fn(i: Int) -> TExpr { e(XLocal(i), t) })
@@ -148,7 +145,15 @@ fn assert_eq_call(fx: Fx, st: St, args: List[parser.Expr], s: parser.Span) -> Re
       (Some(_), Some(fi)) => {
         let (after, text) = call_with(fx, now, fi, Cons(side, Nil), s)?
         now = after
-        shown = shown.push(text)
+        // A debug run shows the sides' detailed text.
+        shown = shown.push(match detail_of(fx, t)? {
+          None => text,
+          Some(detail) => {
+            let (called, detailed) = call_with(fx, now, detail, Cons(side, Nil), s)?
+            now = called
+            e(XIf(e(XDebug, TyBool), detailed, Some(text)), TyStr)
+          },
+        })
       },
       _ => {},
     }
@@ -156,16 +161,22 @@ fn assert_eq_call(fx: Fx, st: St, args: List[parser.Expr], s: parser.Span) -> Re
   Ok((now, e(XBlock(sets, Some(e(XAssert(cond, shown.to_list()), TyUnit))), TyUnit)))
 }
 
-// Whether a debug run shows more of a `t` than its `to_string()`.
-fn shows_detail(fx: Fx, t: Ty) -> Bool {
-  let detailed = fn(x: Ty) -> Bool {
+// What a debug run shows a `t` by, if that is more than its `to_string()`.
+fn detail_of(fx: Fx, t: Ty) -> Result[Option[Int], Stop] {
+  let has = fn(x: Ty, method: String) -> Bool {
     match head_of(fx.g.adts, x) {
-      Some(head) => fx.g.methods.contains("${head} detailed"),
+      Some(head) => fx.g.methods.contains("${head} ${method}"),
       None => false,
     }
   }
-  match t {
-    TyAdt(a, args) if a == option_index() || a == result_index() => detailed(t) || args.any(detailed),
-    _ => detailed(t),
+  let helper = match t {
+    _ if has(t, "detailed") => return operator_method(fx, t, "detailed"),
+    TyAdt(a, Cons(some, _)) if a == option_index() && has(some, "detailed") => "detailed_some",
+    TyAdt(a, Cons(good, Cons(bad, _))) if a == result_index() && has(bad, "detailed") && has(good, "to_string") => "detailed_err",
+    _ => return Ok(None),
+  }
+  match own_prelude_fn(fx, helper) {
+    Some(fi) => Ok(Some(fi)),
+    None => todo("a `Detailed` value without the prelude's function"),
   }
 }

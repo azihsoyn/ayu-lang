@@ -26,6 +26,8 @@ pub enum TKind {
   XInt(Int)
   // (Not which: Ayu cannot read a Float from text yet.)
   XFloat
+  // Whether this run shows more for debugging.
+  XDebug
   XChar(Int)
   XBool(Bool)
   XUnit
@@ -1206,6 +1208,7 @@ fn dump(g: Globals, vars: Array[Option[Ty]], e: TExpr) -> String {
   let (kind, parts) = match e.kind {
     XInt(n) => ("int", " ${n}"),
     XFloat => ("float", ""),
+    XDebug => ("debug", ""),
     XChar(c) => ("char", " ${c}"),
     XBool(b) => ("bool", " ${b}"),
     XUnit => ("unit", ""),

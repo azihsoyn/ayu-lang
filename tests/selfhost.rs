@@ -1752,7 +1752,7 @@ fn bodies_agree_on_the_repository() {
     println!("{same} functions agree; waiting: {waiting:#?}");
     assert!(diffs.is_empty(), "{}", diffs.join("\n"));
     assert!(
-        same >= 2662,
+        same >= 2750,
         "only {same} functions are checked: {waiting:#?}"
     );
 }
@@ -2120,6 +2120,9 @@ fn bodies_agree_on_edge_cases() {
         "struct R { lo: Int, hi: Int } where lo <= hi\nfn f() -> R = R { lo: 1, hi: 2 }\nfn g(n: Int) -> R = R { hi: n, lo: n - 1 }\nfn h() -> R = R { lo: 1, hi: true }",
         "struct W[T] { x: T, n: Int } where n > 0\nfn f() -> W[Bool] = W { x: true, n: 1 }",
         "fn f() -> String = 1.to_string()\nfn g() -> String = true.to_string()\nfn h() -> String = 1.5.to_string()\nfn i() -> String = \"a\".to_string()\nfn j() -> String = 1.to_string(2)",
+        // what a debug run shows, and personal data
+        "struct E { n: Int } derives Eq, Show\nimpl Detailed for E { fn detailed(self) -> String = \"n\" }\ntest \"a\" { assert_eq(E { n: 1 }, E { n: 1 }) }\ntest \"b\" { assert_eq(Some(E { n: 1 }), None) }",
+        "struct C { email: PII[String] }\nfn f(a: C, b: C) -> List[C] = [a, b].to_list()",
         // methods and tests
         "struct P { x: Int }\nimpl P { fn me(self) -> P = self\n fn one() -> Int = 1 }",
         "test \"a\" { let x = 1 }",

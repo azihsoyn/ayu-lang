@@ -214,7 +214,7 @@ fn own_methods(head: String) -> List[String] = (match head {
 }).to_list()
 
 // Those, and the prelude's.
-fn methods_listed(fx: Fx, head: String, basic: Bool) -> String {
+fn method_calls(fx: Fx, head: String, basic: Bool) -> List[String] {
   var has = own_methods(head).to_array()
   match method_prefix(fx, head) {
     Some(p) => {
@@ -240,12 +240,15 @@ fn methods_listed(fx: Fx, head: String, basic: Bool) -> String {
   if basic {
     has = has.push("to_string()")
   }
-  match has.to_list().reverse() {
+  has.to_list()
+}
+
+fn methods_listed(fx: Fx, head: String, basic: Bool) -> String =
+  match method_calls(fx, head, basic).reverse() {
     Nil => "no methods",
     Cons(last, Nil) => last,
     Cons(last, rest) => "${rest.reverse().join(", ")} and ${last}",
   }
-}
 
 // The error for a method `name` that a `t` does not have.
 fn lacks_method(fx: Fx, t: Ty, head: String, name: String, s: parser.Span) -> Result[(St, TExpr), Stop] {

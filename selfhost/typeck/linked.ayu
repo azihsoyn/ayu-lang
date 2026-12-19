@@ -75,6 +75,22 @@ fn unwrapped(k: Link, t: Ty) -> Ty = match t {
   _ => t,
 }
 
+// `g` as code sees it: what a struct or an enum holds has what each newtype
+// wraps in its place, as the trees have.
+pub fn without_newtypes(g: Globals) -> Globals {
+  let k = Link { g: g, vars: [], wraps: wrapped_types(g), gone: Map.new(), proved: none_proved() }
+  let one = fn(t: Ty) -> Ty { unwrapped(k, t) }
+  let adts = g.adts.map(fn(a: AdtDef) -> AdtDef {
+    let kind = match a.kind {
+      KStruct(fields) => KStruct(fields.map(fn(f: (String, Ty)) -> (String, Ty) { (f.0, one(f.1)) })),
+      KEnum(variants) => KEnum(variants.map(fn(v: VariantDef) -> VariantDef { VariantDef { name: v.name, names: v.names, fields: v.fields.map(one) } })),
+      _ => a.kind,
+    }
+    AdtDef { name: a.name, params: a.params, kind: kind }
+  })
+  Globals { adts: adts, type_names: g.type_names, facts: g.facts, ctors: g.ctors, fn_names: g.fn_names, sigs: g.sigs, traits: g.traits, trait_names: g.trait_names, methods: g.methods, impls: g.impls, ways: g.ways, caps: g.caps }
+}
+
 fn linked_type(k: Link, t: Ty) -> Ty = unwrapped(k, decided_type(k, t))
 
 fn is_wrapper(k: Link, t: Ty) -> Bool = match settled(k.vars, t) {

@@ -1,0 +1,228 @@
+// Functions that return an `Option` or a `Result` without its object: the
+// tag, and what it holds, each as an i64 (0 where a case holds less). The caller
+// most often takes it apart at once (`f(x)?`, a `match`), so one that is made
+// and taken apart is never in memory. Where the caller needs it as any other
+// value, it makes the object.
+
+import "ir"
+import "typeck"
+import "wasm"
+
+const option_type: Int = 2
+
+fn pair_type(t: typeck.Ty) -> Bool = match t {
+  typeck.TyAdt(a, _) => a == option_type || a == result_type,
+  _ => false,
+}
+
+// What the case `tag` of `t` holds. (An `Err` holds the path it took too.)
+fn held_by(cx: Cx, t: typeck.Ty, tag: Int) -> List[typeck.Ty] = match cases_of(cx.w.p.globals, t).get(tag) {
+  Some((_, fields)) => fields,
+  None => Nil,
+}
+
+// How many values a pair of type `t` has beside the tag: two where an `Err`
+// has a path.
+fn pair_width(g: typeck.Globals, t: typeck.Ty) -> Int = cases_of(g, t).fold(0, fn(n: Int, c: (Option[Int], List[typeck.Ty])) -> Int { if c.1.len() > n { c.1.len() } else { n } })
+
+fn width(cx: Cx, t: typeck.Ty) -> Int = pair_width(cx.w.p.globals, t)
+
+fn places(from: Int, to: Int) -> Array[Int] = [0, 1].filter(fn(k: Int) -> Bool { from <= k && k < to })
+
+fn pair_block(cx: Cx, t: typeck.Ty) -> wasm.Block = wasm.OfType(cx.w.pair.at(width(cx, t)))
+
+// Not a function that something else calls, as the host does and as a
+// closure's caller does, nor one whose promises look at its result.
+fn returns_pair(f: ir.Fn) -> Bool = pair_type(f.ret) && !f.closure && !f.root && f.promises.is_empty()
+
+fn pair_callee(cx: Cx, e: ir.Expr) -> Bool = match e.kind {
+  ir.ECall(g, _) => cx.w.pairs.at(g),
+  _ => false,
+}
+
+// The value of type `t` on the stack, if it takes a place, as an i64.
+fn widen(c: wasm.Code, t: typeck.Ty) -> wasm.Code = match t {
+  typeck.TyInt => c,
+  typeck.TyFloat => c.i64_reinterpret_f64(),
+  typeck.TyFloat32 => c.i32_reinterpret_f32().i64_extend_i32_u(),
+  _ => if has_value(t) { c.i64_extend_i32_u() } else { c.i64_const(0) },
+}
+
+fn narrow(c: wasm.Code, t: typeck.Ty) -> wasm.Code = match t {
+  typeck.TyInt => c,
+  typeck.TyFloat => c.f64_reinterpret_i64(),
+  typeck.TyFloat32 => c.i32_wrap_i64().f32_reinterpret_i32(),
+  _ => if has_value(t) { c.i32_wrap_i64() } else { c.drop() },
+}
+
+// The locals of a pair that is being taken apart or made an object.
+fn pair_tag(cx: Cx) -> Int = cx.scratch + 6
+
+fn pair_object(cx: Cx) -> Int = cx.scratch + 7
+
+fn pair_value(cx: Cx, k: Int) -> Int = cx.scratch + 8 + k
+
+fn set_pair(cx: Cx, c: wasm.Code, t: typeck.Ty) -> wasm.Code {
+  let first = c
+  (if width(cx, t) > 1 { first.local_set(pair_value(cx, 1)) } else { first }).local_set(pair_value(cx, 0)).local_set(pair_tag(cx))
+}
+
+fn held_value(cx: Cx, c: wasm.Code, k: Int, t: typeck.Ty) -> wasm.Code = narrow(c.local_get(pair_value(cx, k)), t)
+
+// `f` on each counted value that the pair in the locals holds.
+fn with_counted(cx: Cx, c: wasm.Code, t: typeck.Ty, f: fn(wasm.Code, typeck.Ty) -> wasm.Code) -> wasm.Code = [0, 1].fold(c, fn(now: wasm.Code, tag: Int) -> wasm.Code {
+  let counted = held_by(cx, t, tag).enumerate().filter(fn(x: (Int, typeck.Ty)) -> Bool { ir.managed(x.1) })
+  if counted.is_empty() {
+    return now
+  }
+  counted.fold(now.local_get(pair_tag(cx)).i32_const(tag).i32_eq().if_(wasm.NoValue), fn(before: wasm.Code, x: (Int, typeck.Ty)) -> wasm.Code { f(held_value(cx, before, x.0, x.1), x.1) }).end()
+})
+
+fn drop_pair(cx: Cx, c: wasm.Code, t: typeck.Ty) -> wasm.Code = with_counted(cx, c, t, fn(now: wasm.Code, x: typeck.Ty) -> wasm.Code { drop_value(cx, now, x) })
+
+// The pair on the stack as an object.
+fn boxed(cx: Cx, c: wasm.Code, t: typeck.Ty) -> wasm.Code {
+  let object = pair_object(cx)
+  let case = fn(now: wasm.Code, tag: Int) -> wasm.Code {
+    let fields = held_by(cx, t, tag)
+    if fields.is_empty() {
+      return now.i32_const(cx.w.statics.empty.get_or(tag, 0))
+    }
+    let made = allocate(cx, now, ir.field_base(Some(tag)) + ir.slot() * fields.len(), object).local_tee(object).i32_const(tag).i32_store(0)
+    fields.enumerate().fold(made, fn(before: wasm.Code, x: (Int, typeck.Ty)) -> wasm.Code { before.local_get(object).local_get(pair_value(cx, x.0)).i64_store(ir.field_base(Some(tag)) + ir.slot() * x.0) }).local_get(object)
+  }
+  case(case(set_pair(cx, c, t).local_get(pair_tag(cx)).if_(wasm.OneValue(wasm.type_i32())), 1).else_(), 0).end()
+}
+
+// The object on the stack, which is owned, as a pair. Each case has a size of
+// its own, so only the values it has are read.
+fn unboxed(cx: Cx, c: wasm.Code, t: typeck.Ty) -> wasm.Code {
+  let object = pair_object(cx)
+  let case = fn(now: wasm.Code, tag: Int) -> wasm.Code {
+    let n = held_by(cx, t, tag).len()
+    places(0, width(cx, t)).fold(now, fn(before: wasm.Code, k: Int) -> wasm.Code {
+      (if k < n { before.local_get(object).i64_load(ir.field_base(Some(tag)) + ir.slot() * k) } else { before.i64_const(0) }).local_set(pair_value(cx, k))
+    })
+  }
+  let tagged = c.local_tee(object).i32_load(0).local_tee(pair_tag(cx)).if_(wasm.NoValue)
+  let read = case(case(tagged, 1).else_(), 0).end()
+  let moved = alone(read.local_get(object)).if_(wasm.NoValue).local_get(object).call(runtime(cx, "free")).else_()
+  let shared = with_counted(cx, moved, t, fn(now: wasm.Code, x: typeck.Ty) -> wasm.Code { dup(cx, now, x).drop() })
+  let tag = drop_value(cx, shared.local_get(object), t).end().local_get(pair_tag(cx))
+  places(0, width(cx, t)).fold(tag, fn(now: wasm.Code, k: Int) -> wasm.Code { now.local_get(pair_value(cx, k)) })
+}
+
+// The value of `e` as a pair: what a function that returns one ends in.
+fn tail(cx: Cx, c: wasm.Code, e: ir.Expr) -> wasm.Code = match e.kind {
+  _ if e.ty == typeck.TyNever => expr(cx, c, e),
+  ir.EAlloc(_, Some(tag), xs) => {
+    let held = xs.fold(c.i32_const(tag), fn(now: wasm.Code, x: ir.Expr) -> wasm.Code { widen(expr(cx, now, x), x.ty) })
+    places(xs.len(), width(cx, e.ty)).fold(held, fn(now: wasm.Code, _k: Int) -> wasm.Code { now.i64_const(0) })
+  },
+  ir.EIf(cond, yes, Some(no)) => {
+    let in_it = deeper(cx, 1)
+    tail(in_it, tail(in_it, expr(cx, c, cond).if_(pair_block(cx, e.ty)), yes).else_(), no).end()
+  },
+  ir.EBlock(xs, Some(last)) => block(cx, c, xs, Some(last), true),
+  ir.EMatch(x, tmp, arms, reuse) => match_expr(cx, c, e, x, tmp, arms, reuse, true),
+  ir.ECall(g, xs) if cx.w.pairs.at(g) => call(cx, c, e, cx.w.at.at(g), xs),
+  _ => unboxed(cx, expr(cx, c, e), e.ty),
+}
+
+// What an arm or a block gives: a pair where `ret` says so.
+fn outcome(cx: Cx, c: wasm.Code, e: ir.Expr, t: typeck.Ty, ret: Bool) -> wasm.Code = if ret { tail(cx, c, e) } else { branch(cx, c, e, t) }
+
+fn outcome_block(cx: Cx, t: typeck.Ty, ret: Bool) -> wasm.Block = if ret { pair_block(cx, cx.w.p.funcs.at(cx.f).ret) } else { block_of(t) }
+
+// The statements of a block and what it gives. `let v = f(x)` and then a
+// `match` that moves `v` (as `f(x)?` is) is a `match` on the call.
+fn block(cx: Cx, c: wasm.Code, xs: List[ir.Expr], last: Option[ir.Expr], ret: Bool) -> wasm.Code {
+  let before = xs.to_array()
+  let all = match last {
+    Some(x) => before.push(x),
+    None => before,
+  }
+  var now = c
+  var k = 0
+  while k < all.len() {
+    let call = if k + 1 < all.len() { fused(cx, all.at(k), all.at(k + 1)) } else { None }
+    match call {
+      Some((v, _)) => {
+        k = k + 1
+        now = if cx.owners.at(v) { put(cx, drop_local(cx, now, v).i32_const(0), v) } else { now }
+      },
+      None => {},
+    }
+    let x = all.at(k)
+    let ends = k >= before.len()
+    now = match (call, x.kind) {
+      (Some((_, from)), ir.EMatch(_, _, arms, _)) => {
+        let made = match_pair(cx, now, x, from, arms, ends && ret)
+        if x.ty == typeck.TyNever {
+          made.unreachable()
+        } else if ends || !has_value(x.ty) {
+          made
+        } else {
+          drop_value(cx, made, x.ty)
+        }
+      },
+      _ => if ends { if ret { tail(cx, now, x) } else { expr(cx, now, x) } } else { statement(cx, now, x) },
+    }
+    k = k + 1
+  }
+  now
+}
+
+// The variable and the call, where `set` keeps the pair that a call returns
+// only for `next` to take apart.
+fn fused(cx: Cx, set: ir.Expr, next: ir.Expr) -> Option[(Int, ir.Expr)] = match (set.kind, next.kind) {
+  (ir.ESet(v, from), ir.EMatch(x, _, arms, _)) if is_move(x, v) && !marked(cx.borrowed, v) && pair_callee(cx, from) && takes_pair(cx, arms) => Some((v, from)),
+  _ => None,
+}
+
+// Whether a `match` with these arms can take a pair apart: each is a case
+// whose value gets a name or none, or `_`.
+fn takes_pair(cx: Cx, arms: List[ir.Arm]) -> Bool = arms.all(fn(a: ir.Arm) -> Bool {
+  let plain = fn(f: (typeck.TPat, typeck.Ty)) -> Bool {
+    match f.0 {
+      typeck.QWild => true,
+      typeck.QBind(l) => !ir.managed(f.1) || cx.owners.at(l),
+      _ => false,
+    }
+  }
+  a.guard.is_none() && a.restore.is_none() && match a.pat {
+    typeck.QWild => true,
+    typeck.QCtor(Some(_), fields) => fields.all(plain),
+    _ => false,
+  }
+})
+
+// A `match` on what `from` returns: the tag chooses the arm, and the value
+// goes, with its reference, to the name the arm gives it.
+fn match_pair(cx: Cx, c: wasm.Code, e: ir.Expr, from: ir.Expr, arms: List[ir.Arm], ret: Bool) -> wasm.Code {
+  let called = match from.kind {
+    ir.ECall(g, xs) => call(deeper(cx, 1), c.block(outcome_block(cx, e.ty, ret)), from, cx.w.at.at(g), xs),
+    _ => c.unreachable(),
+  }
+  let in_arm = deeper(cx, 2)
+  let tried = arms.fold(set_pair(cx, called, from.ty), fn(before: wasm.Code, a: ir.Arm) -> wasm.Code {
+    let now = before.block(wasm.NoValue)
+    let bound = match a.pat {
+      typeck.QCtor(Some(tag), fields) => {
+        let chosen = now.local_get(pair_tag(cx)).i32_const(tag).i32_ne().br_if(0)
+        fields.enumerate().fold(chosen, fn(to: wasm.Code, x: (Int, (typeck.TPat, typeck.Ty))) -> wasm.Code {
+          let t = x.1.1
+          match x.1.0 {
+            typeck.QBind(l) => if has_value(t) { put(cx, release_local(cx, held_value(cx, to, x.0, t), l), l) } else { to },
+            _ if ir.managed(t) => drop_value(cx, held_value(cx, to, x.0, t), t),
+            _ => to,
+          }
+        })
+      },
+      _ => drop_pair(cx, now, from.ty),
+    }
+    outcome(in_arm, bound, a.body, e.ty, ret).br(1).end()
+  })
+  // The type checker proved that some arm fits.
+  tried.unreachable().end()
+}

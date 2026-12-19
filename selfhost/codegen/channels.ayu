@@ -1,0 +1,320 @@
+// Channels in a function's code: `chan`, `send`, `recv`, `close`, `select`
+// and `for` over one. They are those of `src/codegen.rs`.
+
+import "ir"
+import "typeck"
+import "wasm"
+
+// A channel's object: its lock (0 free, 1 held, 2 held and waited for), how
+// many slots it has, and an i64, its state, that every change of it bumps.
+// Two bytes of the state say whether it is unbuffered, and closed.
+const chan_lock: Int = 0
+
+const chan_slots: Int = 4
+
+const chan_state: Int = 8
+
+const chan_unbuffered: Int = 8
+
+const chan_closed: Int = 9
+
+const chan_changes: Int = 12
+
+// How many values were received, and how many were sent.
+const chan_head: Int = 16
+
+const chan_tail: Int = 24
+
+// How many threads sleep on the state, and how many senders of an unbuffered
+// channel sleep on `chan_head`. Who changes one of them wakes only where
+// somebody is counted, and who sleeps is counted before it looks.
+const chan_sleepers: Int = 32
+
+const chan_handoffs: Int = 36
+
+const chan_values: Int = 40
+
+const largest_capacity: Int = 16777216
+
+// How many sends there were while a `select` slept, which it sleeps on, and
+// how many sleep.
+const send_count: Int = free_lists + 4 * 129
+
+const select_sleepers: Int = free_lists + 4 * 136
+
+// What `select` has in the local for its arm until it has one: whether it is
+// counted as a sleeper.
+const uncounted: Int = -2
+
+const counted_in: Int = -3
+
+// ------------------------------------------------------------- the channel
+
+// Short, and no cancellation ends it.
+fn lock(c: wasm.Code, ch: Int) -> wasm.Code {
+  var s = c.block(wasm.NoValue).local_get(ch).i32_const(0).i32_const(1).i32_atomic_rmw_cmpxchg(chan_lock).i32_eqz().br_if(0)
+  // Held: it is marked as waited for, which `release_lock` reads.
+  s = s.loop_(wasm.NoValue).local_get(ch).i32_const(2).i32_atomic_rmw_xchg(chan_lock).i32_eqz().br_if(1)
+  s.local_get(ch).i32_const(2).i64_const(join_wait_ns).memory_atomic_wait32(chan_lock).drop().br(0).end().end()
+}
+
+fn release_lock(c: wasm.Code, ch: Int) -> wasm.Code {
+  let waited = c.local_get(ch).i32_const(0).i32_atomic_rmw_xchg(chan_lock).i32_const(2).i32_eq().if_(wasm.NoValue)
+  waited.local_get(ch).i32_const(1).memory_atomic_notify(chan_lock).drop().end()
+}
+
+// The address, less `chan_values`, of the slot that a counter is at.
+fn slot_at(c: wasm.Code, ch: Int, counter: Int) -> wasm.Code {
+  let place = c.local_get(ch).local_get(ch).i64_atomic_load(counter).local_get(ch).i64_load32_u(chan_slots).i64_rem_u()
+  place.i32_wrap_i64().i32_const(3).i32_shl().i32_add()
+}
+
+fn change_noted(c: wasm.Code, ch: Int) -> wasm.Code = c.local_get(ch).i32_const(1).i32_atomic_rmw_add(chan_changes).drop()
+
+// One more, which goes in local `out` too.
+fn bump_counter(c: wasm.Code, ch: Int, counter: Int, out: Int) -> wasm.Code = change_noted(c.local_get(ch).local_get(ch).i64_atomic_load(counter).i64_const(1).i64_add().local_tee(out).i64_atomic_store(counter), ch)
+
+// Wakes who sleeps on the channel, after `counter` went up.
+fn wake(c: wasm.Code, ch: Int, counter: Int) -> wasm.Code {
+  let senders = if counter == chan_head {
+    c.local_get(ch).i32_atomic_load(chan_handoffs).if_(wasm.NoValue).local_get(ch).i32_const(-1).memory_atomic_notify(chan_head).drop().end()
+  } else {
+    c
+  }
+  senders.local_get(ch).i32_atomic_load(chan_sleepers).if_(wasm.NoValue).local_get(ch).i32_const(-1).memory_atomic_notify(chan_state).drop().end()
+}
+
+fn wake_selects(c: wasm.Code) -> wasm.Code {
+  let asleep = c.i32_const(0).i32_atomic_load(select_sleepers).if_(wasm.NoValue)
+  let sent = asleep.i32_const(0).i32_const(1).i32_atomic_rmw_add(send_count).drop()
+  sent.i32_const(0).i32_const(-1).memory_atomic_notify(send_count).drop().end()
+}
+
+// With the address on the stack.
+fn one_more(c: wasm.Code, by: Int, offset: Int) -> wasm.Code = c.i32_const(by).i32_atomic_rmw_add(offset).drop()
+
+fn waits_of(cx: Cx) -> Waits = match cx.w.crew {
+  Some(crew) => crew.waits,
+  None => Waits { wake_all: 0, me: task_global, deadlines: false },
+}
+
+// Whether the running task is cancelled, before it sleeps at that address.
+fn stopped_at(cx: Cx, c: wasm.Code, at: fn(wasm.Code) -> wasm.Code) -> wasm.Code = cancel_check(c, task_global, runtime(cx, "cancelled"), at)
+
+fn empty_or_not(c: wasm.Code, ch: Int) -> wasm.Code = c.local_get(ch).i64_atomic_load(chan_tail).local_get(ch).i64_atomic_load(chan_head)
+
+// Sleeps until the channel is no longer in the state `seen`.
+fn sleep_on(cx: Cx, c: wasm.Code, ch: Int, seen: Int) -> wasm.Code {
+  let asked = timeout(one_more(c.local_get(ch), 1, chan_sleepers).local_get(ch).local_get(seen), waits_of(cx), true)
+  one_more(asked.memory_atomic_wait64(chan_state).drop().local_get(ch), -1, chan_sleepers)
+}
+
+// Takes a value from the channel: `keep` stores it from the stack. Where the
+// channel is closed and empty, `closed` leaves, and `stopped` does where the
+// task is. Both are three blocks deep.
+fn receive(cx: Cx, c: wasm.Code, ch: Int, n: Int, t: typeck.Ty, keep: fn(wasm.Code) -> wasm.Code, closed: fn(wasm.Code) -> wasm.Code, stopped: fn(wasm.Code) -> wasm.Code) -> wasm.Code {
+  var s = empty_or_not(lock(c.block(wasm.NoValue).loop_(wasm.NoValue), ch), ch).i64_ne().if_(wasm.NoValue)
+  s = next_value(s, ch, n, t, keep).br(2).end()
+  s = closed(release_lock(s.local_get(ch).i32_load8_u(chan_closed).if_(wasm.NoValue), ch)).end()
+  // Empty: sleeps until something is sent or the channel is closed.
+  s = release_lock(s.local_get(ch).i64_atomic_load(chan_state).local_set(n), ch)
+  s = stopped(stopped_at(cx, s, fn(x: wasm.Code) -> wasm.Code { x.local_get(ch).i32_const(chan_state).i32_add() }).if_(wasm.NoValue)).end()
+  sleep_on(cx, s, ch, n).br(0).end().end()
+}
+
+// The next value, of a channel that has one and is locked here.
+fn next_value(c: wasm.Code, ch: Int, n: Int, t: typeck.Ty, keep: fn(wasm.Code) -> wasm.Code) -> wasm.Code {
+  let value = if has_value(t) { keep(load(slot_at(c, ch, chan_head), t, chan_values)) } else { c }
+  wake(release_lock(bump_counter(value, ch, chan_head, n), ch), ch, chan_head)
+}
+
+// ------------------------------------------- what may be cancelled instead
+
+// What the block around such a wait gives: the `Result`, or its parts.
+fn result_block(cx: Cx, e: ir.Expr, pair: Bool) -> wasm.Block = if pair { pair_block(cx, e.ty) } else { wasm.OneValue(wasm.type_i32()) }
+
+// `Ok` of what the local `value` has, if its type takes a place. `object` is
+// for the object.
+fn waited_ok(cx: Cx, c: wasm.Code, e: ir.Expr, value: Int, object: Int, pair: Bool) -> wasm.Code {
+  let is = cx.tys.at(value)
+  let read = fn(now: wasm.Code) -> wasm.Code { if has_value(is) { fetch(cx, now, value) } else { now } }
+  if !pair {
+    let made = allocate(cx, c, ir.field_base(Some(0)) + ir.slot(), object).local_tee(object).i32_const(0).i32_store(0)
+    return (if has_value(is) { store(read(made.local_get(object)), is, ir.field_base(Some(0))) } else { made }).local_get(object)
+  }
+  let first = widen(read(c), is).local_set(pair_value(cx, 0))
+  let apart = match split_by(cx, e.ty, 0) {
+    Some((s, fields)) => parted(cx, first, s, fields),
+    None => first,
+  }
+  let used = spread_by(cx, e.ty, 0).len()
+  let all = places(0, used).fold(apart.i32_const(0), fn(now: wasm.Code, k: Int) -> wasm.Code { now.local_get(pair_value(cx, k)) })
+  places(used, width(cx, e.ty)).fold(all, fn(now: wasm.Code, _k: Int) -> wasm.Code { now.i64_const(0) })
+}
+
+fn waited_err(cx: Cx, c: wasm.Code, e: ir.Expr, err: ir.Expr, pair: Bool) -> wasm.Code {
+  let made = expr(deeper(cx, 1), c, err)
+  if pair { unboxed(cx, made, e.ty) } else { made }
+}
+
+// Whether the code for `e` can give the parts of a `Result`.
+fn waits_for_result(name: String, tmps: List[Int]) -> Bool = name == "send" || name == "recv" || name == "join" && tmps.len() > 1
+
+fn waited(cx: Cx, c: wasm.Code, e: ir.Expr, name: String, tmps: Array[Int], xs: Array[ir.Expr], pair: Bool) -> wasm.Code = match name {
+  "send" => send(cx, c, e, tmps, xs, pair),
+  "recv" => recv(cx, c, e, tmps, xs, pair),
+  _ => join(cx, c, e, tmps, xs, pair),
+}
+
+fn recv(cx: Cx, c: wasm.Code, e: ir.Expr, tmps: Array[Int], xs: Array[ir.Expr], pair: Bool) -> wasm.Code {
+  let (ch, value, n) = (cx.locals.at(tmps.at(0)), tmps.at(1), cx.locals.at(tmps.at(2)))
+  let chan = xs.at(0)
+  // Inside the result's block is the one that a cancelled receive leaves.
+  let start = expr(cx, c, chan).local_set(ch).block(result_block(cx, e, pair)).block(wasm.NoValue)
+  let got = receive(cx, start, ch, n, cx.tys.at(value), fn(x: wasm.Code) -> wasm.Code { put(cx, x, value) }, fn(x: wasm.Code) -> wasm.Code { fail(cx, x, e) }, fn(x: wasm.Code) -> wasm.Code { x.br(3) })
+  let ok = waited_ok(cx, drop_value(cx, got.local_get(ch), chan.ty), e, value, cx.locals.at(tmps.at(4)), pair)
+  waited_err(cx, drop_value(cx, ok.br(1).end().local_get(ch), chan.ty), e, xs.at(1), pair).end()
+}
+
+fn send(cx: Cx, c: wasm.Code, e: ir.Expr, tmps: Array[Int], xs: Array[ir.Expr], pair: Bool) -> wasm.Code {
+  let (ch, value, n) = (cx.locals.at(tmps.at(0)), cx.locals.at(tmps.at(1)), cx.locals.at(tmps.at(2)))
+  let (chan, x) = (xs.at(0), xs.at(1))
+  let sent = has_value(x.ty)
+  let dropped = fn(now: wasm.Code) -> wasm.Code { if ir.managed(x.ty) { drop_value(cx, now.local_get(value), x.ty) } else { now } }
+  let given = expr(cx, expr(cx, c, chan).local_set(ch), x)
+  var s = (if sent { given.local_set(value) } else { given }).block(result_block(cx, e, pair)).block(wasm.NoValue)
+  s = lock(s.block(wasm.NoValue).loop_(wasm.NoValue), ch).local_get(ch).i32_load8_u(chan_closed).if_(wasm.NoValue)
+  s = fail(cx, release_lock(s, ch), e).end()
+  // Fewer values than slots: there is room.
+  s = empty_or_not(s, ch).i64_sub().local_get(ch).i64_load32_u(chan_slots).i64_lt_u().if_(wasm.NoValue)
+  if sent {
+    s = store(slot_at(s, ch, chan_tail).local_get(value), x.ty, chan_values)
+  }
+  s = wake_selects(wake(release_lock(bump_counter(s, ch, chan_tail, n), ch), ch, chan_tail)).br(2).end()
+  // Full: sleeps until something is received or the channel is closed.
+  s = release_lock(s.local_get(ch).i64_atomic_load(chan_state).local_set(n), ch)
+  s = stopped_at(cx, s, fn(now: wasm.Code) -> wasm.Code { now.local_get(ch).i32_const(chan_state).i32_add() }).if_(wasm.NoValue)
+  s = dropped(s).br(3).end()
+  s = sleep_on(cx, s, ch, n).br(0).end().end()
+  // Unbuffered: waits until this value, the `n`th, has been received.
+  let head = cx.scratch + 3
+  let waiting = fn(now: wasm.Code, by: Int) -> wasm.Code { one_more(now.local_get(ch), by, chan_handoffs) }
+  s = waiting(s.local_get(ch).i32_load8_u(chan_unbuffered).if_(wasm.NoValue), 1).block(wasm.NoValue).loop_(wasm.NoValue)
+  s = s.local_get(ch).i64_atomic_load(chan_head).local_tee(head).local_get(n).i64_ge_u().br_if(1)
+  s = stopped_at(cx, s, fn(now: wasm.Code) -> wasm.Code { now.local_get(ch).i32_const(chan_head).i32_add() }).if_(wasm.NoValue)
+  // Cancelled: takes the value back if nobody has taken it, so that `Err`
+  // means that it was not sent.
+  s = lock(s, ch).local_get(ch).i64_atomic_load(chan_head).local_get(n).i64_lt_u().if_(wasm.NoValue)
+  s = change_noted(s.local_get(ch).local_get(n).i64_const(1).i64_sub().i64_atomic_store(chan_tail), ch)
+  s = waiting(dropped(wake(release_lock(s, ch), ch, chan_tail)), -1).br(5).end()
+  // Received meanwhile: sent.
+  s = waiting(release_lock(s, ch), -1).br(3).end()
+  s = timeout(s.local_get(ch).local_get(head), waits_of(cx), true).memory_atomic_wait64(chan_head).drop().br(0).end().end()
+  s = waiting(s, -1).end()
+  let ok = waited_ok(cx, drop_value(cx, s.local_get(ch), chan.ty), e, tmps.at(3), cx.locals.at(tmps.at(4)), pair)
+  waited_err(cx, drop_value(cx, ok.br(1).end().local_get(ch), chan.ty), e, xs.at(2), pair).end()
+}
+
+// -------------------------------------------------------- the other methods
+
+fn new_chan(cx: Cx, c: wasm.Code, e: ir.Expr, tmps: Array[Int], capacity: ir.Expr) -> wasm.Code {
+  let (cap, object) = (cx.locals.at(tmps.at(0)), cx.locals.at(tmps.at(1)))
+  let asked = expr(cx, c, capacity).local_tee(cap).i64_const(0).i64_lt_s().local_get(cap).i64_const(largest_capacity).i64_gt_s().i32_or()
+  // An unbuffered channel has one slot.
+  let slots = fn(x: wasm.Code) -> wasm.Code { x.local_get(cap).i64_eqz().if_(wasm.OneValue(wasm.type_i32())).i32_const(1).else_().local_get(cap).i32_wrap_i64().end() }
+  let size = fn(x: wasm.Code) -> wasm.Code { slots(x).i32_const(3).i32_shl().i32_const(chan_values).i32_add() }
+  // The lock, the state and the counters start at zero, and the memory may be
+  // a freed object's.
+  let made = size(fail_if(cx, asked, e)).call(runtime(cx, "alloc")).local_set(object)
+  let clear = size(made.local_get(object).i32_const(0)).memory_fill()
+  let counted = slots(clear.local_get(object)).i32_store(chan_slots)
+  counted.local_get(object).local_get(cap).i64_eqz().i32_store(chan_unbuffered).local_get(object)
+}
+
+fn close_chan(cx: Cx, c: wasm.Code, e: ir.Expr, tmps: Array[Int], chan: ir.Expr) -> wasm.Code {
+  let ch = cx.locals.at(tmps.at(0))
+  let held = lock(expr(cx, c, chan).local_set(ch), ch).local_get(ch).i32_load8_u(chan_closed).if_(wasm.NoValue)
+  let open = fail(cx, release_lock(held, ch), e).end()
+  let closed = release_lock(change_noted(open.local_get(ch).i32_const(1).i32_store8(chan_closed), ch), ch)
+  // Wakes receivers, senders that wait for room, and selects.
+  drop_value(cx, wake_selects(wake(closed, ch, chan_tail)).local_get(ch), chan.ty)
+}
+
+// `for x in ch { ... }`, until the channel is closed and empty, or the task is
+// cancelled.
+fn each_value(cx: Cx, c: wasm.Code, tmps: Array[Int], xs: Array[ir.Expr]) -> wasm.Code {
+  let (v, ch, n) = (tmps.at(0), cx.locals.at(tmps.at(1)), cx.locals.at(tmps.at(2)))
+  let (chan, body) = (xs.at(0), xs.at(1))
+  let start = expr(cx, c, chan).local_set(ch).block(wasm.NoValue).loop_(wasm.NoValue)
+  let keep = fn(x: wasm.Code) -> wasm.Code { put(cx, release_local(cx, x, v), v) }
+  // (Out of the `if`, of `receive`'s loop and its block, and of this loop.)
+  let out = fn(x: wasm.Code) -> wasm.Code { x.br(4) }
+  let in_it = with_places(cx, cx.reuse, cx.depth + 2, cx.depth + 1, cx.depth + 2)
+  let all = statement(in_it, receive(cx, start, ch, n, cx.tys.at(v), keep, out, out), body).br(0).end().end()
+  drop_value(cx, all.local_get(ch), chan.ty)
+}
+
+// An arm of a `select`: whether it waits for the close, its locals, the
+// channel and what it runs.
+struct SelectArm {
+  closed: Bool
+  ch: Int
+  value: Int
+  n: Int
+  chan: ir.Expr
+  body: ir.Expr
+}
+
+// Tries the arms in order. With none ready, runs `else`, or sleeps until the
+// next send anywhere and tries again. The number of the arm goes in `seen` on
+// the way out. `chosen` says until then whether this `select` is counted as a
+// sleeper: it counts itself after the first round, and goes round once more
+// before it sleeps, as a send bumps the count only for one that it finds
+// counted.
+fn select_arm(cx: Cx, c: wasm.Code, e: ir.Expr, numbers: Array[Int], xs: Array[ir.Expr]) -> wasm.Code {
+  let count = (numbers.len() - 4) / 4
+  var arms: Array[SelectArm] = []
+  for k in 0..count {
+    arms = arms.push(SelectArm { closed: numbers.at(4 * k) == 1, ch: cx.locals.at(numbers.at(4 * k + 1)), value: numbers.at(4 * k + 2), n: cx.locals.at(numbers.at(4 * k + 3)), chan: xs.at(2 * k), body: xs.at(2 * k + 1) })
+  }
+  let (may_stop, may_pass) = (numbers.at(4 * count) == 1, numbers.at(4 * count + 1) == 1)
+  let (chosen, seen) = (cx.locals.at(numbers.at(4 * count + 2)), cx.locals.at(numbers.at(4 * count + 3)))
+  var s = arms.fold(c, fn(now: wasm.Code, a: SelectArm) -> wasm.Code { expr(cx, now, a.chan).local_set(a.ch) })
+  s = s.i32_const(uncounted).local_set(chosen).block(wasm.NoValue).loop_(wasm.NoValue)
+  s = s.i32_const(0).i32_atomic_load(send_count).local_set(seen)
+  for (k, a) in arms.enumerate() {
+    s = empty_or_not(lock(s, a.ch), a.ch)
+    if a.closed {
+      s = release_lock(s.i64_eq().local_get(a.ch).i32_load8_u(chan_closed).i32_and().if_(wasm.NoValue), a.ch)
+    } else {
+      let keep = fn(x: wasm.Code) -> wasm.Code { put(cx, release_local(cx, x, a.value), a.value) }
+      s = next_value(s.i64_ne().if_(wasm.NoValue), a.ch, a.n, cx.tys.at(a.value), keep)
+    }
+    // Out of the `if`, the loop and its block.
+    s = release_lock(s.i32_const(k).local_set(seen).br(2).end(), a.ch)
+  }
+  if may_stop {
+    s = stopped_at(cx, s, fn(x: wasm.Code) -> wasm.Code { x.i32_const(send_count) }).if_(wasm.NoValue)
+    s = s.i32_const(count).local_set(seen).br(2).end()
+  }
+  if may_pass {
+    s = s.i32_const(-1).local_set(seen).br(1)
+  }
+  s = one_more(s.local_get(chosen).i32_const(uncounted).i32_eq().if_(wasm.NoValue).i32_const(0), 1, select_sleepers)
+  s = s.i32_const(counted_in).local_set(chosen).br(1).end()
+  s = timeout(s.i32_const(0).local_get(seen), waits_of(cx), true).memory_atomic_wait32(send_count).drop().br(0).end().end()
+  s = one_more(s.local_get(chosen).i32_const(counted_in).i32_eq().if_(wasm.NoValue).i32_const(0), -1, select_sleepers).end()
+  s = s.local_get(seen).local_set(chosen)
+  s = arms.fold(s, fn(now: wasm.Code, a: SelectArm) -> wasm.Code { drop_value(cx, now.local_get(a.ch), a.chan.ty) })
+  // What the arm runs: the arms, then `cancelled()` and `else`.
+  let bodies = arms.map(fn(a: SelectArm) -> ir.Expr { a.body }).concat(xs.window(2 * count, xs.len() - 2 * count))
+  let last = bodies.len() - 1
+  for (k, body) in bodies.enumerate() {
+    if k < last {
+      s = branch(deeper(cx, k + 1), s.local_get(chosen).i32_const(k).i32_eq().if_(block_of(e.ty)), body, e.ty).else_()
+    } else {
+      s = branch(deeper(cx, k), s, body, e.ty)
+    }
+  }
+  bodies.take(last).fold(s, fn(now: wasm.Code, _b: ir.Expr) -> wasm.Code { now.end() })
+}

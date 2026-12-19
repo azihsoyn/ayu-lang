@@ -198,3 +198,159 @@ fn tasks_that_share_objects_agree() {
     .replace("pub fn run", "fn run");
     agree("shared", &src, &[("main", &[])]);
 }
+
+#[test]
+fn cancelled_waits_on_channels_agree() {
+    agree(
+        "cancel",
+        CANCEL,
+        &[
+            ("woken", &[]),
+            ("woken_from_sleep", &[]),
+            ("cancelled_joiner", &[]),
+            ("grandchildren", &[]),
+            ("checks", &[]),
+            ("ended", &[]),
+            ("loops_and_tries", &[]),
+        ],
+    );
+    agree(
+        "stages",
+        CANCEL_STAGE3,
+        &[("select_arms", &[]), ("deadlines", &[])],
+    );
+}
+
+/// Values of every kind sent, taken apart, left in a channel, and refused.
+const CHANNELS: &str = r#"
+struct Two { a: Int, b: String }
+struct One { x: Float }
+enum Tree { Leaf, Node(Tree, Int, Tree) }
+
+fn produce(ch: Chan[String], n: Int) -> Int with Spawn {
+  for i in 0..n {
+    match ch.send("item ${i}") {
+      Ok(_) => {},
+      Err(_) => return i,
+    }
+  }
+  ch.close()
+  n
+}
+fn total(ch: Chan[String]) -> Int with Spawn {
+  var sum = 0
+  for s in ch {
+    if s.ends_with("3") { continue }
+    if s == "item 4999" { break }
+    sum = sum + s.len()
+  }
+  sum
+}
+fn pipeline(capacity: Int, n: Int) -> Int with Spawn {
+  let ch: Chan[String] = chan(capacity)
+  let p = spawn produce(ch, n)
+  let c = spawn total(ch)
+  let d = total(ch)
+  p.join().unwrap_or(0) * 1000000 + c.join().unwrap_or(0) + d
+}
+fn first(ch: Chan[Two]) -> Result[Int, String] with Spawn {
+  let Two { a, b } = ch.recv()?
+  Ok(a + b.len())
+}
+fn kinds(n: Int) -> String with Spawn {
+  let twos: Chan[Two] = chan(3)
+  let ones: Chan[One] = chan(2)
+  let units: Chan[()] = chan(1)
+  let trees: Chan[Tree] = chan(2)
+  let _ = twos.send(Two { a: n, b: "two" })
+  let _ = twos.send(Two { a: n + 1, b: "left here ${n}" })
+  let _ = twos.send(Two { a: n + 2, b: "and here ${n}" })
+  let _ = ones.send(One { x: 1.5 })
+  let _ = units.send(())
+  let _ = trees.send(Node(Leaf, n, Node(Leaf, 2, Leaf)))
+  let one = match ones.recv() { Ok(o) => "${o.x}", Err(why) => why }
+  let tree = match trees.recv() { Ok(Node(_, k, Node(_, j, _))) => k * 10 + j, _ => -1 }
+  let kept = twos.recv()
+  "${first(twos)} ${one} ${units.recv()} ${tree} ${kept.map(fn(t: Two) -> Int { t.a })}"
+}
+fn chosen(a: Chan[Int], b: Chan[String], done: Chan[()]) -> String with Spawn = select {
+  let x = a.recv() => "a ${x}"
+  let s = b.recv() => s
+  done.closed() => "closed"
+  _ => "nothing"
+}
+fn merged(a: Chan[Int], b: Chan[Int], done: Chan[()]) -> Int with Spawn {
+  var sum = 0
+  while true {
+    let more = select {
+      let x = a.recv() => x
+      let y = b.recv() => y * 1000
+      done.closed() => -1
+    }
+    if more < 0 { break }
+    sum = sum + more
+  }
+  sum
+}
+fn feed(ch: Chan[Int], n: Int) with Spawn {
+  for i in 1..n + 1 {
+    let _ = ch.send(i)
+  }
+}
+pub fn main() with Spawn, Stdio {
+  print("${pipeline(0, 300)} ${pipeline(1, 300)} ${pipeline(64, 5000) / 1000000}")
+  for n in 0..3 { print(kinds(n)) }
+  let (a, b, done) = (chan(1), chan(1), chan(0))
+  print(chosen(a, b, done))
+  let _ = b.send("b first")
+  print(chosen(a, b, done))
+  let _ = a.send(7)
+  print(chosen(a, b, done))
+  done.close()
+  print(chosen(a, b, done))
+  let (x, y, stop) = (chan(0), chan(2), chan(0))
+  let all = spawn merged(x, y, stop)
+  let f = spawn feed(x, 200)
+  let g = spawn feed(y, 200)
+  let _ = f.join()
+  let _ = g.join()
+  stop.close()
+  print("${all.join()}")
+}
+pub fn closed_twice() with Spawn {
+  let ch: Chan[Int] = chan(1)
+  ch.close()
+  ch.close()
+}
+pub fn sent_after() with Spawn {
+  let ch: Chan[String] = chan(1)
+  ch.close()
+  let _ = ch.send("x")
+}
+pub fn empty_and_closed() -> Int with Spawn {
+  let ch: Chan[Int] = chan(1)
+  ch.close()
+  ch.recv().unwrap_or(0)
+}
+pub fn too_many(n: Int) -> Int with Spawn {
+  let ch: Chan[Int] = chan(n)
+  1
+}
+"#;
+
+#[test]
+fn channels_agree() {
+    agree(
+        "channels",
+        CHANNELS,
+        &[
+            ("main", &[]),
+            ("closed_twice", &[]),
+            ("sent_after", &[]),
+            ("empty_and_closed", &[]),
+            ("too_many", &[5]),
+            ("too_many", &[-1]),
+            ("too_many", &[16777217]),
+        ],
+    );
+}

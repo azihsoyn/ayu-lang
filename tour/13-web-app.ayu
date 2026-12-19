@@ -7,7 +7,7 @@
 // An app is three things. The **state** is a value. `update` takes the
 // state and a message, and gives the next state. `view` turns the state into
 // the page, and says which message each button sends. `main` returns
-// `html.app(state, update, view)`, and the page does the rest.
+// `browser.app(state, update, view)`, and the page does the rest.
 //
 // `html.on_input(Typed)` makes the message from what was typed: a
 // constructor with a field is also a function, here `fn(String) -> Msg`.
@@ -18,6 +18,7 @@
 // Press **Run**, then use the page under the editor. Add a `Double` button:
 // the compiler will not let `update` forget the new message.
 
+import "std/browser"
 import "std/html"
 
 enum Msg {
@@ -56,8 +57,8 @@ fn view(m: Model) -> html.Html[Msg] =
     ])
   ])
 
-pub fn main() -> html.App[Model, Msg] with Dom =
-  html.app(Model { count: 0, name: "" }, update, view)
+pub fn main() -> browser.App[Model, Msg] with Dom =
+  browser.app(Model { count: 0, name: "" }, update, view)
 
 test "counting" {
   let m = update(update(Model { count: 0, name: "" }, Inc), Inc)

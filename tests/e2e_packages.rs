@@ -684,7 +684,7 @@ fn web_apps_draw_pages_and_handle_events() {
     let (ok, _, err) = ayu_cli(&["check", dir.join("std.ayu").to_str().unwrap()]);
     assert!(
         !ok && err.contains(
-            "there is no standard package \"std/nope\"; the standard packages are std/args, std/auth, std/base64, std/config, std/csv"
+            "there is no standard package \"std/nope\"; the standard packages are std/args, std/auth, std/base64, std/browser, std/config, std/csv"
         ),
         "{err}"
     );
@@ -873,12 +873,13 @@ console.log(`${before} ${JSON.stringify(s1.childNodes[0].value)} ${form.childNod
         String::from_utf8_lossy(&node.stderr)
     );
     // An app given `.js(from_js)` asks the page's JavaScript to do
-    // things (the command `html.to_js`), and hears back, each in a type of
+    // things (the command `browser.to_js`), and hears back, each in a type of
     // its own, as JSON.
     let js_app = dir.join("withjs.ayu");
     std::fs::write(
         &js_app,
         r#"
+import "std/browser"
 import "std/html"
 import "std/json"
 
@@ -890,8 +891,8 @@ enum FromPage derives Json { Done(text: String, ms: Int) }
 
 struct Bar { running: Bool, status: String }
 
-fn update(b: Bar, msg: Msg) -> (Bar, Array[html.Cmd[Msg]]) = match msg {
-  Run => (Bar { running: true, status: "running" }, [html.to_js(Work(how: "fast"))])
+fn update(b: Bar, msg: Msg) -> (Bar, Array[browser.Cmd[Msg]]) = match msg {
+  Run => (Bar { running: true, status: "running" }, [browser.to_js(Work(how: "fast"))])
   Finished(s, ms) => (Bar { running: false, status: "${s} in ${ms} ms" }, [])
 }
 
@@ -902,12 +903,12 @@ fn from_js(sent: FromPage) -> Msg = match sent {
   Done(text, ms) => Finished(text, ms)
 }
 
-pub fn main() -> html.App[Bar, Msg] with Dom =
-  html.program((Bar { running: false, status: "" }, [html.to_js(Hello)]), update, view).js(from_js)
+pub fn main() -> browser.App[Bar, Msg] with Dom =
+  browser.program((Bar { running: false, status: "" }, [browser.to_js(Hello)]), update, view).js(from_js)
 
 test "it runs, then hears back" with Dom {
-  let app = html.dispatch(main(), 0)
-  assert(html.state(app).running)
+  let app = browser.dispatch(main(), 0)
+  assert(browser.state(app).running)
   assert_eq(from_js(Done(text: "ok", ms: 3)), Finished("ok", 3))
 }
 "#,

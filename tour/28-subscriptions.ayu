@@ -4,14 +4,15 @@
 // state: a clock's tick, a key pressed anywhere on the page. `subs` says,
 // for each state, what the app listens to, as `view` says what it shows;
 // `.subs(subs)` gives it to the app.
-// `html.every(ms, msg)` sends `msg` every `ms` milliseconds, and
-// `html.page_key(key, msg)` when `key` is pressed.
+// `browser.every(ms, msg)` sends `msg` every `ms` milliseconds, and
+// `browser.page_key(key, msg)` when `key` is pressed.
 //
 // After each update, what the new state says starts and what it no longer
 // says stops. There is no call to stop a timer, so none is forgotten.
 //
 // Press **Run**, then **Start**, and **Escape** to stop.
 
+import "std/browser"
 import "std/html"
 
 struct Watch derives Eq, Show {
@@ -25,7 +26,7 @@ enum Msg derives Eq, Show {
   Reset
 }
 
-fn update(w: Watch, msg: Msg) -> (Watch, Array[html.Cmd[Msg]]) =
+fn update(w: Watch, msg: Msg) -> (Watch, Array[browser.Cmd[Msg]]) =
   match msg {
     Toggle => (Watch { running: !w.running, seconds: w.seconds }, [])
     Tick => (Watch { running: w.running, seconds: w.seconds + 1 }, [])
@@ -40,14 +41,14 @@ fn view(w: Watch) -> html.Html[Msg] =
   ])
 
 // Running: a tick each second, and Escape stops. Stopped: nothing.
-fn subs(w: Watch) -> Array[html.Sub[Msg]] =
-  if w.running { [html.every(1000, Tick), html.page_key("Escape", Toggle)] } else { [] }
+fn subs(w: Watch) -> Array[browser.Sub[Msg]] =
+  if w.running { [browser.every(1000, Tick), browser.page_key("Escape", Toggle)] } else { [] }
 
-pub fn main() -> html.App[Watch, Msg] with Dom = html.program((Watch { running: false, seconds: 0 }, []), update, view).subs(subs)
+pub fn main() -> browser.App[Watch, Msg] with Dom = browser.program((Watch { running: false, seconds: 0 }, []), update, view).subs(subs)
 
 test "it listens only while it runs" {
   let stopped = Watch { running: false, seconds: 3 }
   assert_eq(subs(stopped), [])
   let (running, _) = update(stopped, Toggle)
-  assert_eq(subs(running), [html.every(1000, Tick), html.page_key("Escape", Toggle)])
+  assert_eq(subs(running), [browser.every(1000, Tick), browser.page_key("Escape", Toggle)])
 }

@@ -2,6 +2,8 @@
 
 # std/csv
 
+**Not in a browser:** the functions that need `Fs`, which a page does not have.
+
 std/csv: rows of text with commas between, read and written (RFC 4180;
 SPEC §13.6). It is pure, but for its folds over a file, which are `with
 Fs`.

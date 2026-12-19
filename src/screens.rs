@@ -1,7 +1,7 @@
 //! `ayu screens`: the pages a web app reaches, written out (SPEC §10.4, §12).
 //!
-//! The app's `main` is `html.app(state, update, view)`. The program gets one
-//! more function, `ayu_screens`, which calls `html.screens` with those three,
+//! The app's `main` is `browser.app(state, update, view)`. The program gets one
+//! more function, `ayu_screens`, which calls `browser.screens` with those three,
 //! the sample texts and the depth, and prints each page found; the command
 //! runs it and writes what it printed as a catalog (`index.html`) and as text
 //! to compare between versions (`screens.txt`).
@@ -23,14 +23,14 @@ pub struct Screen {
     pub html: String,
 }
 
-/// Adds `ayu_screens` to `program`, whose `main` must be `html.app(state,
-/// update, view)` or `html.program(init, update, view)`, followed by any of
+/// Adds `ayu_screens` to `program`, whose `main` must be `browser.app(state,
+/// update, view)` or `browser.program(init, update, view)`, followed by any of
 /// the app's methods (`.subs(f)`, `.js(from_js)`).
 pub fn add_entry(program: &mut Program, texts: &[String], depth: i64) -> Result<(), CompileError> {
     let not_an_app = |at: Span| {
         CompileError::new(
             at,
-            "ayu screens needs a web app: `pub fn main() -> html.App[S, M] with Dom = html.app(state, update, view)`, or `html.program(init, update, view)` (SPEC §10.4)".to_string(),
+            "ayu screens needs a web app: `pub fn main() -> browser.App[S, M] with Dom = browser.app(state, update, view)`, or `browser.program(init, update, view)` (SPEC §10.4)".to_string(),
         )
     };
     let main = program
@@ -64,13 +64,13 @@ pub fn add_entry(program: &mut Program, texts: &[String], depth: i64) -> Result<
     let ExprKind::Call(name, args) = &body.kind else {
         return Err(not_an_app(main.span));
     };
-    // `html.app(state, update, view)` or `html.program(init, update, view)`,
+    // `browser.app(state, update, view)` or `browser.program(init, update, view)`,
     // whose `init` holds the state.
     let (explore, state, update, view) = match (name.as_str(), &args[..]) {
-        ("std/html.app", [state, update, view]) if subs.is_none() => {
+        ("std/browser.app", [state, update, view]) if subs.is_none() => {
             ("screens", state, update, view)
         }
-        ("std/html.program", [init, update, view]) => ("screens_cmds", init, update, view),
+        ("std/browser.program", [init, update, view]) => ("screens_cmds", init, update, view),
         _ => return Err(not_an_app(main.span)),
     };
     let subs_arg = match (explore, subs) {
@@ -79,9 +79,9 @@ pub fn add_entry(program: &mut Program, texts: &[String], depth: i64) -> Result<
         (_, None) => "None, ",
     };
     let src = format!(
-        "import \"std/html\"\n\
+        "import \"std/browser\"\n\
          pub fn {ENTRY}() with Stdio {{\n\
-         \x20 for s in html.{explore}(ayu_state(), ayu_update(), ayu_view(), {subs_arg}ayu_texts(), {depth}) {{\n\
+         \x20 for s in browser.{explore}(ayu_state(), ayu_update(), ayu_view(), {subs_arg}ayu_texts(), {depth}) {{\n\
          \x20   print({SCREEN:?})\n\
          \x20   for step in s.steps {{\n\
          \x20     print(step)\n\

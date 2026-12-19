@@ -72,7 +72,7 @@ Programs on the site run in the reader's browser, with the real compiler:
   (Chrome and Edge have it; elsewhere the page says that it cannot run the program).
 - Both happen in a worker (`playground/worker.js`), which the page ends if a program runs
   for more than 5 seconds.
-- A web app (`std/html`) stays running in the worker. The worker sends the page it
+- A web app (`std/browser`) stays running in the worker. The worker sends the page it
   describes, `theme/playground.js` draws it under the editor (with `draw` of `ayu.js`,
   after taking out what could run code of its own), and sends the page's events back.
 - The playground page's editor starts with the program its address links to (`#code=`,
@@ -83,7 +83,7 @@ Programs on the site run in the reader's browser, with the real compiler:
   an editor with a Run button, and a Test button when the program has `test` blocks. The generator marks the examples whose capabilities a page
   has (`Stdio`, `Random`, `Clock`, `Spawn`).
 - The bar under each editor (Run, Test, Reset, the examples, what the last run did) is an
-  Ayu app, [`controls/`](controls), made with `html.program(...).js(...)` (SPEC §10.4).
+  Ayu app, [`controls/`](controls), made with `browser.program(...).js(...)` (SPEC §10.4).
   - It decides what the bar offers and says. What it asks the page to do is a `ToPage`
     (`Run`, `Reset`, `Example`), and what `theme/playground.js` tells it is a `FromPage`
     (`Edited`, `Done`, ...): two enums of its own, sent as JSON.

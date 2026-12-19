@@ -65,7 +65,7 @@ A page has fewer capabilities than a terminal:
   Promise Integration): Chrome and Edge can.
 - `Fs`, `Env` and `Net` do not work. A program that uses one is rejected when it is
   compiled, and the error names the capability.
-- A web app (`import "std/html"`, and a `main` that returns an `html.App`) is drawn under
+- A web app (`import "std/browser"`, and a `main` that returns a `browser.App`) is drawn under
   the editor, and its buttons and inputs work.
 - A program is one file: it can `import` the standard packages, and no others.
 - Contracts are checked as the program runs. Proving them before it runs

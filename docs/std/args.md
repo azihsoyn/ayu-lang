@@ -2,6 +2,8 @@
 
 # std/args
 
+**Not in a browser:** the functions that need `Env`, which a page does not have.
+
 std/args: a program's command-line arguments, read as a type, as
 std/config reads its environment (SPEC §13.6).
 

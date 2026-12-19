@@ -91,7 +91,8 @@ fn project(name: &str, port: u16) -> std::path::PathBuf {
     write_server(&dir, port, "v1");
     std::fs::write(
         dir.join("page/main.ayu"),
-        r#"import "std/html"
+        r#"import "std/browser"
+import "std/html"
 import "std/http"
 import "api"
 
@@ -99,14 +100,14 @@ enum Msg derives Eq, Show {
   Got(Result[String, http.Error])
 }
 
-fn update(s: String, msg: Msg) -> (String, Array[html.Cmd[Msg]]) = match msg {
+fn update(s: String, msg: Msg) -> (String, Array[browser.Cmd[Msg]]) = match msg {
   Got(Ok(t)) => (t, [])
   Got(Err(e)) => (e.message, [])
 }
 
 fn view(s: String) -> html.Html[Msg] = html.p([], [html.text("said: ${s}")])
 
-pub fn main() -> html.App[String, Msg] with Dom = html.program(("", [html.call(api.hello(), (), Got)]), update, view)
+pub fn main() -> browser.App[String, Msg] with Dom = browser.program(("", [browser.call(api.hello(), (), Got)]), update, view)
 "#,
     )
     .unwrap();
@@ -247,7 +248,8 @@ fn an_app_that_keeps_its_state_goes_on_from_it_after_a_reload() {
     std::fs::create_dir_all(&dir).unwrap();
     let app = |name: &str, keeps: bool, field: &str| {
         let src = format!(
-            r#"import "std/html"
+            r#"import "std/browser"
+import "std/html"
 import "std/json"
 
 struct Form derives Eq, Show, Json {{
@@ -260,7 +262,7 @@ enum Msg derives Eq, Show {{
   More
 }}
 
-fn update(f: Form, msg: Msg) -> (Form, Array[html.Cmd[Msg]]) = match msg {{
+fn update(f: Form, msg: Msg) -> (Form, Array[browser.Cmd[Msg]]) = match msg {{
   Typed(s) => (Form {{ {field}: s, count: f.count }}, [])
   More => (Form {{ {field}: f.{field}, count: f.count + 1 }}, [])
 }}
@@ -268,7 +270,7 @@ fn update(f: Form, msg: Msg) -> (Form, Array[html.Cmd[Msg]]) = match msg {{
 fn view(f: Form) -> html.Html[Msg] =
   html.div([], [html.input([html.on_input(Typed)]), html.button([html.on_click(More)], [html.text("${{f.{field}}} ${{f.count}}")])])
 
-pub fn main() -> html.App[Form, Msg] with Dom = html.program((Form {{ {field}: "", count: 0 }}, []), update, view){}
+pub fn main() -> browser.App[Form, Msg] with Dom = browser.program((Form {{ {field}: "", count: 0 }}, []), update, view){}
 "#,
             if keeps { ".keep_on_reload()" } else { "" }
         );

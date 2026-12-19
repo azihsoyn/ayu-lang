@@ -1,10 +1,11 @@
 // Files in and out of a page (SPEC §10.4): a file input's `onfile` hands the
-// app each file picked, and `html.download` hands the browser a file the
+// app each file picked, and `browser.download` hands the browser a file the
 // app made to save. The bytes go both ways as they are.
 mod common;
 use common::*;
 
 const APP: &str = r#"
+import "std/browser"
 import "std/html"
 
 struct Model derives Eq, Show {
@@ -17,9 +18,9 @@ enum Msg derives Eq, Show {
   Save
 }
 
-fn update(m: Model, msg: Msg) -> (Model, Array[html.Cmd[Msg]]) = match msg {
+fn update(m: Model, msg: Msg) -> (Model, Array[browser.Cmd[Msg]]) = match msg {
   Picked(f) => (Model { said: "${m.said}[${f.name}|${f.mime}|${f.bytes.len()}|${f.bytes.get(f.bytes.len() - 1).unwrap_or(-1)}]", last: f.bytes }, [])
-  Save => (m, [html.download("echo.bin", "application/octet-stream", m.last)])
+  Save => (m, [browser.download("echo.bin", "application/octet-stream", m.last)])
 }
 
 fn view(m: Model) -> html.Html[Msg] =
@@ -29,13 +30,13 @@ fn view(m: Model) -> html.Html[Msg] =
     <span>${m.said}</span>
   </div>
 
-pub fn main() -> html.App[Model, Msg] with Dom = html.program((Model { said: "", last: Bytes.new() }, []), update, view)
+pub fn main() -> browser.App[Model, Msg] with Dom = browser.program((Model { said: "", last: Bytes.new() }, []), update, view)
 
 test "a download is a value: compared by what it saves, shown by its size" {
   let (_, cmds) = update(Model { said: "", last: Bytes.filled(3, 7) }, Save)
-  assert_eq(cmds, [html.download("echo.bin", "application/octet-stream", Bytes.filled(3, 7))])
-  assert(cmds != [html.download("echo.bin", "application/octet-stream", Bytes.filled(3, 8))])
-  assert(cmds != [html.download("other.bin", "application/octet-stream", Bytes.filled(3, 7))])
+  assert_eq(cmds, [browser.download("echo.bin", "application/octet-stream", Bytes.filled(3, 7))])
+  assert(cmds != [browser.download("echo.bin", "application/octet-stream", Bytes.filled(3, 8))])
+  assert(cmds != [browser.download("other.bin", "application/octet-stream", Bytes.filled(3, 7))])
   assert_eq("${cmds}", "[Download(\"echo.bin\", \"application/octet-stream\", 3 bytes)]")
 }
 

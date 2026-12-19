@@ -109,7 +109,8 @@ fn a_page_fetches_its_sites_to_explain_a_failure() {
     let src = dir.join("app.ayu");
     std::fs::write(
         &src,
-        r#"import "std/html"
+        r#"import "std/browser"
+import "std/html"
 
 fn half(n: Int) -> Int
   requires n % 2 == 0
@@ -119,7 +120,7 @@ fn update(m: Int, msg: Int) -> Int = m + msg
 
 fn view(m: Int) -> html.Html[Int] = html.text("${m}")
 
-pub fn main() -> html.App[Int, Int] with Dom = html.app(half("abc".len()), update, view)
+pub fn main() -> browser.App[Int, Int] with Dom = browser.app(half("abc".len()), update, view)
 "#,
     )
     .unwrap();
@@ -171,7 +172,7 @@ for (const sites of [undefined, "./app.sites"]) {
         "{stdout}"
     );
     assert!(
-        lines[1].starts_with("AyuFailure: precondition failed at 4:")
+        lines[1].starts_with("AyuFailure: precondition failed at 5:")
             && lines[1].contains("'half' requires n % 2 == 0"),
         "{stdout}"
     );

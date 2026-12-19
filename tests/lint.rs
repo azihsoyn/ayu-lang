@@ -209,10 +209,10 @@ pub fn main() with Stdio = print(\"hi\")
 
 #[test]
 fn capabilities_through_packages_count_as_used() {
-    // `html.app` needs `Dom`, so `main` uses it.
+    // `browser.app` needs `Dom`, so `main` uses it.
     let dir = project(
         "dom",
-        "import \"std/html\"\n\npub fn main() -> html.App[Int, Int] with Dom =\n  html.app(0, fn(s: Int, m: Int) -> Int { s + m }, fn(s: Int) -> html.Html[Int] { html.text(\"${s}\") })\n",
+        "import \"std/browser\"\nimport \"std/html\"\n\npub fn main() -> browser.App[Int, Int] with Dom =\n  browser.app(0, fn(s: Int, m: Int) -> Int { s + m }, fn(s: Int) -> html.Html[Int] { html.text(\"${s}\") })\n",
         None,
     );
     assert_eq!(found(&dir), []);

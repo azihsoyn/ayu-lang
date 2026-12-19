@@ -6,7 +6,7 @@
 //
 // It supplies the host imports the module may have: `ayu:stdio` (printing;
 // `eprint`'s lines go to the `eprint` option, `console.error` unless given),
-// `ayu:dom` (drawing a page, for `std/html`), `ayu:random`, `ayu:crypto`
+// `ayu:dom` (drawing a page, for `std/browser`), `ayu:random`, `ayu:crypto`
 // (whose RSA is not here: a signature does not verify), the reading
 // half of `ayu:clock`, `ayu:log` (a log line is printed, as JSON, from
 // `info` up), `ayu:trace` (tracing, left off) and `ayu:scale`, whose
@@ -26,7 +26,7 @@
 // `AYU_DEBUG_HASH_SEED` does on the command line. Nothing the program
 // computes depends on it.
 //
-// A web app (a `main` that returns a `std/html` App) is started with `start`:
+// A web app (a `main` that returns a `std/browser` App) is started with `start`:
 //
 //   const app = await start("app.wasm", document.getElementById("app"));
 //
@@ -34,12 +34,12 @@
 // program, which draws the next page; only what changed is updated.
 //
 // An app's commands are carried out once the event is handled (or once it
-// has started, for what `init` returns): `html.after` sets a timer, which
-// hands the app its message when it runs out; `html.call` calls the page's
+// has started, for what `init` returns): `browser.after` sets a timer, which
+// hands the app its message when it runs out; `browser.call` calls the page's
 // own server with `fetch` (the `fetch` option, for a test), and hands the
-// app the answer; and `html.to_js` hands a value, as JSON, to the
-// `onEmit(message, app)` option. What an app's state listens to (`html.every`,
-// `html.page_key`, `html.window_size`, and `html.events` with an
+// app the answer; and `browser.to_js` hands a value, as JSON, to the
+// `onEmit(message, app)` option. What an app's state listens to (`browser.every`,
+// `browser.page_key`, `browser.window_size`, and `browser.events` with an
 // `EventSource`, or the `EventSource` option for a test) runs while the state says so. An app given
 // `.js(from_js)` also hears from the page's JavaScript: `app.send(message)`
 // hands it a value that must read as its type, or `send` throws.
@@ -115,7 +115,7 @@ export async function run(source, options = {}) {
  * `app.pick(handler, files)` hands a file input's handler the files picked
  * (each with `name`, `type` and `arrayBuffer()`), as the page does; and
  * `onDownload(name, type, bytes)` gets a file the app hands the browser to
- * save (`html.download`), saved by default. `sites` is as for `run`.
+ * save (`browser.download`), saved by default. `sites` is as for `run`.
  */
 /**
  * What a page's elements are made with: the document, or the stand-in of an
@@ -158,7 +158,7 @@ export async function start(source, mount, options = {}) {
   const { module, instance } = await load(source, print, view, eprint);
   const { main, ayu_dispatch } = instance.exports;
   if (typeof ayu_dispatch !== "function") {
-    throw new Error("not a web app: `main` must return a std/html App");
+    throw new Error("not a web app: `main` must return a std/browser App");
   }
   const guard = (f) => {
     try {
@@ -221,8 +221,8 @@ export async function start(source, mount, options = {}) {
     if (refused !== null) throw new Error(`the app refused what was sent: ${refused}`);
   };
   // ayu:full {
-  // What the app listens to (`html.every`, `html.page_key`,
-  // `html.window_size`, `html.events`, and the page's address for
+  // What the app listens to (`browser.every`, `browser.page_key`,
+  // `browser.window_size`, `browser.events`, and the page's address for
   // `.url`), by what it is: "every <ms>", "key <key>", "size", "events
   // <url>" or "url". Each starts when the app first says it
   // and stops when it no longer does; it hands back what it is as handler -3
@@ -235,8 +235,8 @@ export async function start(source, mount, options = {}) {
   const address = () => {
     if (listening.has("url")) view.dispatch(-3, `url ${win().location.href}`);
   };
-  // A path of the page's own server, put in the page's address (`html.go`,
-  // `html.replace`, a click on an `html.link`) without loading a page.
+  // A path of the page's own server, put in the page's address (`browser.go`,
+  // `browser.replace`, a click on an `html.link`) without loading a page.
   const go = (path, instead) => {
     const w = win();
     if (!ownPath(path) || !w?.history) return;
@@ -313,7 +313,7 @@ export async function start(source, mount, options = {}) {
     listening.get(what)?.();
     listening.delete(what);
   };
-  // A call to the page's own server (`html.call`): "<number> <METHOD>
+  // A call to the page's own server (`browser.call`): "<number> <METHOD>
   // <url>", then a line with the body as JSON if there is one. The answer is
   // handed back as handler -2: the number, its status (0 if the network
   // failed) and its body, a line each, the body last and whole. A body sent
@@ -1121,7 +1121,7 @@ function applyOps(mount, ops, view) {
   for (const op of ops) {
     const { do: what, at: where } = op.attrs;
     // A page built with `--debug` says what each message cost its lets
-    // (`html.g_costs`): kept on the page, with how many of the message's
+    // (`browser.g_costs`): kept on the page, with how many of the message's
     // operations change it and how many elements it copied.
     if (what === "costs") {
       const copied = view.copied?.value ?? 0;
@@ -1457,7 +1457,7 @@ function listen(node, events, view) {
 }
 
 /**
- * Saves `bytes` as a file named `name` in a browser (`html.download`): a link
+ * Saves `bytes` as a file named `name` in a browser (`browser.download`): a link
  * to them, clicked. Outside a browser there is nowhere to save it.
  */
 // ayu:full {

@@ -2,6 +2,8 @@
 
 # std/http
 
+**Not in a browser:** the functions that need `Net` and `Spawn`, which a page does not have.
+
 std/http: an HTTP/1.1 server, and a client (SPEC §13.6). A server is
 one function from a request to a response.
 
@@ -1506,7 +1508,7 @@ pub struct Call derives Eq {
 }
 ```
 
-A request to an endpoint, as a page sends it (`html.call`, SPEC §10.6):
+A request to an endpoint, as a page sends it (`browser.call`, SPEC §10.6):
 the method, the path with its `:name` parts and its query filled in, and
 the body as JSON, if there is one. It shows as its method and path, and
 never its query or body, which may hold what is not for a log.
@@ -1658,7 +1660,7 @@ pub opaque struct Events[Req, Ev]
 
 An endpoint that sends events, one after another, for as long as the
 connection lasts: server-sent events (`text/event-stream`), as a page
-listens to them with `html.events` (SPEC §10.6, "Events from the
+listens to them with `browser.events` (SPEC §10.6, "Events from the
 server"). Like an `Endpoint`, a value the server and the page share:
 
 ```ayu fragment

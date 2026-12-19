@@ -1211,17 +1211,17 @@ fn pii_free_is_the_compilers_to_say() {
     }
 }
 
-/// What a page hands its JavaScript (`html.to_js`), which may send it on to
+/// What a page hands its JavaScript (`browser.to_js`), which may send it on to
 /// an analytics service: a customer with an email does not get there unless
 /// the program takes the email out.
 #[test]
 fn a_page_does_not_hand_personal_data_to_its_javascript() {
     let program = |out: &str| {
         format!(
-            "import \"std/html\"\nimport \"std/json\"\n\
+            "import \"std/browser\"\nimport \"std/json\"\n\
              struct Customer derives Json {{ id: Int, email: PII[String] }}\n\
              enum Msg {{ Sent }}\n\
-             fn track(c: Customer) -> html.Cmd[Msg] = html.to_js({out})\n\
+             fn track(c: Customer) -> browser.Cmd[Msg] = browser.to_js({out})\n\
              pub fn main() {{ let _ = track(Customer {{ id: 1, email: PII.new(\"a\") }}) }}\n"
         )
     };
@@ -1247,12 +1247,12 @@ fn a_page_does_not_hand_personal_data_to_its_javascript() {
 fn a_page_does_not_put_personal_data_into_a_url() {
     let program = |method: &str, req: &str, value: &str| {
         format!(
-            "import \"std/html\"\nimport \"std/http\"\nimport \"std/json\"\n\
+            "import \"std/browser\"\nimport \"std/http\"\nimport \"std/json\"\n\
              struct Find derives Json {{ email: PII[String] }}\n\
              struct At derives Json {{ id: Int }}\n\
              enum Msg {{ Got(Result[Array[Int], http.Error]) }}\n\
              fn find() -> http.Endpoint[{req}, Array[Int]] = http.{method}(\"/customers/:id\")\n\
-             fn search(e: PII[String]) -> html.Cmd[Msg] = html.call(find(), {value}, Got)\n\
+             fn search(e: PII[String]) -> browser.Cmd[Msg] = browser.call(find(), {value}, Got)\n\
              pub fn main() {{ let _ = search(PII.new(\"a\")) }}\n"
         )
     };

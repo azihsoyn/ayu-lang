@@ -1750,12 +1750,13 @@ print("${password}")                  // error: a Secret is never shown, printed
 - **`PIIFree` is the types that hold neither**, at any depth: in a field, an enum's value, an
   array, a type argument. The compiler finds it from the declarations, and no program
   implements it. A function that hands a value to somewhere else bounds its type parameter
-  by it, and so does a generic function that calls one. `html.to_js` (§10.4) does: what a
+  by it, and so does a generic function that calls one. `browser.to_js` (§10.4) does: what a
   page's JavaScript gets may go on to an analytics service. So do the `http.Path` and
   `http.Query` a page sends (§10.6): a URL is kept in logs. It follows types, not values: a
   `String` from `expose()` is no longer known to be personal.
 
   ```ayu error holds a PII at Customer.email
+  import "std/browser"
   import "std/html"
   import "std/json"
 
@@ -1763,7 +1764,7 @@ print("${password}")                  // error: a Secret is never shown, printed
 
   enum Msg { Sent }
 
-  fn track(c: Customer) -> html.Cmd[Msg] = html.to_js(c)
+  fn track(c: Customer) -> browser.Cmd[Msg] = browser.to_js(c)
 
   pub fn main() {}
   ```
@@ -1771,7 +1772,7 @@ print("${password}")                  // error: a Secret is never shown, printed
   `value`, and `write` of `std/csv`, `std/toml` and `std/yaml` and `auth.sign`, take a
   `PIIFree` type: `log_info(json.write(customer))` would have the email in the log. Where
   the real values are meant (a cache, a file), `json.write(json.exposed(customer))` says
-  so, and a review finds it as it finds `expose()`; `html.to_js` takes it too. What is for
+  so, and a review finds it as it finds `expose()`; `browser.to_js` takes it too. What is for
   its owner needs nothing: `http.json`, an endpoint's answer, an `http.Body`, an event, and
   `std/db`. A `to_json` written by hand is not looked into, nor is a call of it.
 - An error of reading either does not quote what was found (`password: expected a
@@ -4615,13 +4616,15 @@ is `page.js` and its style `page.css`). The module is the same one the command l
   browser's stack traces show: a failure's message comes from `ayu:sites`. `--debug`
   keeps them, and `ayu dev` builds its page that way.
 
-**Web apps (`std/html`).** Pages are written in the style of Elm. An app is three things:
+**Web apps (`std/browser`, `std/html`).** Apps are written in the style of Elm: `std/html` is what a
+page shows, as values, which need no browser, and `std/browser` is the app that runs in one. An app is three things:
 
 - a state;
 - `update(state, msg) -> state`, which makes the next state from a message;
 - `view(state) -> Html[Msg]`, which describes the page for a state.
 
 ```ayu
+import "std/browser"
 import "std/html"
 
 enum Msg { Inc, Dec }
@@ -4635,15 +4638,17 @@ fn view(n: Int) -> html.Html[Msg] =
     html.button([html.on_click(Inc)], [html.text("+")]),
   ])
 
-pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
+pub fn main() -> browser.App[Int, Msg] with Dom = browser.app(0, update, view)
 ```
 
-- **`update` and `view` are pure, and their types say so.** `html.app` takes `fn(S, M) -> S`
+- **`update` and `view` are pure, and their types say so.** `browser.app` takes `fn(S, M) -> S`
   and `fn(S) -> Html[M]`, which have no capabilities, so an `update` that prints or
-  fetches does not type-check. Only `std/html` has `Dom`, and `ayu caps` shows it. Pure
+  fetches does not type-check. Only `std/browser` has `Dom`, and `ayu caps` shows it. Only a page
+  has `Dom`, so a `main` that starts an app and does not return it, as a server's would, is an
+  error; `import "std/browser"` alone is not one, so `ayu test` runs `update` without a page. Pure
   functions are also what makes the logic easy to test: `ayu test` runs it without a
   browser (the command-line runner's `ayu:dom` draws nothing), and
-  `html.dispatch(app, handler)` sends a handler's message as a click would.
+  `browser.dispatch(app, handler)` sends a handler's message as a click would.
 - `Html[M]` is `Element(tag, attrs, children)` or `Text(s)`, with the attributes and the
   children each an `Array`. An `Attr[M]` is a property
   (`class`, `value`, ...), `On(event, msg)`, or an event whose message is made from what
@@ -4668,7 +4673,7 @@ pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
   (`<input type="file" onfile=${Picked}>`), and `onkeydown=${html.key("Enter", Add)}`
   is `on_key("Enter", Add)`, the event's name as HTML has it and the key in the value.
   (`onchange` is not the checkbox's word: on a `<select>` it means the value chosen.)
-- **Drawing.** `std/html` walks the page and calls `ayu:dom.open/attr/on/text/close`, then
+- **Drawing.** `std/browser` walks the page and calls `ayu:dom.open/attr/on/text/close`, then
   `commit`. `ayu.js` builds a description from those calls and updates the document to
   match it, changing only what differs. An element whose tag is the same is kept, so an
   input keeps its focus and caret; `value` and `checked` are set as properties.
@@ -4688,18 +4693,18 @@ pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
   sites.
 - **Commands.** `update` stays pure, yet an app has more to do than draw: wait, ask the
   page's JavaScript, call its server. So `update` may return, with the next state, what
-  is to happen, as values: `html.program(init, update, view)` takes an `update` that
-  returns `(S, Array[html.Cmd[M]])`, and an `init` that is the first state with what to
-  do once it is shown. `[]` is nothing to do, and `[a, b]` both, in that order. `std/html`
+  is to happen, as values: `browser.program(init, update, view)` takes an `update` that
+  returns `(S, Array[browser.Cmd[M]])`, and an `init` that is the first state with what to
+  do once it is shown. `[]` is nothing to do, and `[a, b]` both, in that order. `std/browser`
   carries them out after the page is drawn.
-  - `html.after(ms, msg)` sends `msg` once `ms` milliseconds have passed (`setTimeout` in
+  - `browser.after(ms, msg)` sends `msg` once `ms` milliseconds have passed (`setTimeout` in
     `ayu.js`, which hands the timer's number back as handler `-2`).
-  - `html.to_js(value)` hands a value to the page's JavaScript, as JSON (below).
-  - `html.call(endpoint, request, reply)` calls an endpoint of the page's own server, and
+  - `browser.to_js(value)` hands a value to the page's JavaScript, as JSON (below).
+  - `browser.call(endpoint, request, reply)` calls an endpoint of the page's own server, and
     sends `reply`'s message made of the answer (§10.6). An answer of `Bytes` comes as
     they are (`ayu.js` hands them back as handler `-7`, and the module copies them with
     `dom_take`).
-  - `html.download(name, mime, bytes)` hands the browser a file the page made to save,
+  - `browser.download(name, mime, bytes)` hands the browser a file the page made to save,
     named `name` (a CSV, a picture). The bytes go out as they are through `dom_give`, and
     `ayu.js` saves them by a link to a `Blob`, clicked; under Node, `start`'s
     `onDownload(name, type, bytes)` gets them instead.
@@ -4709,51 +4714,52 @@ pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
   of `update` checks them as values, with no page and no clock:
 
   ```ayu
+  import "std/browser"
   import "std/html"
 
   enum Msg derives Eq, Show { Save, Hide }
 
-  fn update(toast: String, msg: Msg) -> (String, Array[html.Cmd[Msg]]) = match msg {
-    Save => ("saved", [html.after(3000, Hide)])
+  fn update(toast: String, msg: Msg) -> (String, Array[browser.Cmd[Msg]]) = match msg {
+    Save => ("saved", [browser.after(3000, Hide)])
     Hide => ("", [])
   }
 
   fn view(toast: String) -> html.Html[Msg] =
     html.div([], [html.button([html.on_click(Save)], [html.text("Save")]), html.text(toast)])
 
-  pub fn main() -> html.App[String, Msg] with Dom = html.program(("", []), update, view)
+  pub fn main() -> browser.App[String, Msg] with Dom = browser.program(("", []), update, view)
 
   test "a save shows a note, and hides it later" {
     let (toast, cmds) = update("", Save)
     assert_eq(toast, "saved")
-    assert_eq(cmds, [html.after(3000, Hide)])
+    assert_eq(cmds, [browser.after(3000, Hide)])
   }
   ```
 
-  `html.app(state, update, view)` is a program whose `update` returns no commands.
+  `browser.app(state, update, view)` is a program whose `update` returns no commands.
   What else an app does is added by its methods, each returning the app with it:
   `.subs(f)` (below) and `.js(from_js)` (below), as in
-  `html.program(init, update, view).subs(subs)`. Ayu has no default arguments (§4), so a
+  `browser.program(init, update, view).subs(subs)`. Ayu has no default arguments (§4), so a
   feature an app does not use is not written, and a new one adds a method, not a
   parameter to every app. Commands are a list and not one value (Elm's `Cmd.none` and `Cmd.batch`), so that
   "nothing" and "both" read as any list does; F#'s Elmish is a list underneath too.
 - **Subscriptions.** A command happens once; some things an app hears for as long as it
   is in a state: a clock's tick, a key pressed wherever the focus is. The app's method
-  `.subs(subs)`, with `subs: fn(S) -> Array[html.Sub[M]]`, says for each state what the
-  app listens to, as `view` says what it shows. After each update `std/html` compares what the
+  `.subs(subs)`, with `subs: fn(S) -> Array[browser.Sub[M]]`, says for each state what the
+  app listens to, as `view` says what it shows. After each update `std/browser` compares what the
   new state says with what it listens to: what is new starts, and what is no longer said
   stops, so a timer never outlives the state that asked for it and is never started twice.
   An app without `.subs` listens to nothing; each `.subs` adds to what the ones before say.
   (`.url` is another, below, and `.keep_on_reload()` one more: §10.6, "`ayu dev`".)
-  - `html.every(ms, msg)` sends `msg` every `ms` milliseconds (`setInterval` in `ayu.js`).
-  - `html.page_key(key, msg)` sends `msg` when `key` is pressed anywhere on the page
+  - `browser.every(ms, msg)` sends `msg` every `ms` milliseconds (`setInterval` in `ayu.js`).
+  - `browser.page_key(key, msg)` sends `msg` when `key` is pressed anywhere on the page
     (one `keydown` listener on the document; `key` as the browser names it, `"Escape"`).
-  - `html.window_size(resized)` sends `resized(width, height)`, the window's size in CSS
+  - `browser.window_size(resized)` sends `resized(width, height)`, the window's size in CSS
     pixels: once when it starts, so a state can lay out for the window it is in, and after
     each change (`resize` on the window). `resized` is often a constructor,
-    `html.window_size(Resized)`. Having a function, it compares and shows by the message it
+    `browser.window_size(Resized)`. Having a function, it compares and shows by the message it
     makes of a size.
-  - `html.events(endpoint, req, got)` sends `got(ev)` for each event the page's own server
+  - `browser.events(endpoint, req, got)` sends `got(ev)` for each event the page's own server
     sends (server-sent events, an `EventSource` in `ayu.js`; §10.6, "Events from the
     server"). It compares and shows by its address.
 
@@ -4766,6 +4772,7 @@ pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
   which it does not know before the server sends them.
 
   ```ayu
+  import "std/browser"
   import "std/html"
 
   struct Watch derives Eq, Show {
@@ -4775,7 +4782,7 @@ pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
 
   enum Msg derives Eq, Show { Toggle, Tick }
 
-  fn update(w: Watch, msg: Msg) -> (Watch, Array[html.Cmd[Msg]]) = match msg {
+  fn update(w: Watch, msg: Msg) -> (Watch, Array[browser.Cmd[Msg]]) = match msg {
     Toggle => (Watch { running: !w.running, seconds: w.seconds }, [])
     Tick => (Watch { running: w.running, seconds: w.seconds + 1 }, [])
   }
@@ -4783,11 +4790,11 @@ pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
   fn view(w: Watch) -> html.Html[Msg] =
     html.button([html.on_click(Toggle)], [html.text("${w.seconds} s")])
 
-  fn subs(w: Watch) -> Array[html.Sub[Msg]] =
-    if w.running { [html.every(1000, Tick), html.page_key("Escape", Toggle)] } else { [] }
+  fn subs(w: Watch) -> Array[browser.Sub[Msg]] =
+    if w.running { [browser.every(1000, Tick), browser.page_key("Escape", Toggle)] } else { [] }
 
-  pub fn main() -> html.App[Watch, Msg] with Dom =
-    html.program((Watch { running: false, seconds: 0 }, []), update, view).subs(subs)
+  pub fn main() -> browser.App[Watch, Msg] with Dom =
+    browser.program((Watch { running: false, seconds: 0 }, []), update, view).subs(subs)
 
   test "a stopped watch listens to nothing" {
     assert_eq(subs(Watch { running: false, seconds: 5 }), [])
@@ -4802,8 +4809,8 @@ pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
   makes the address a message: once when the app starts, before the page is painted, and
   after each change. The state keeps where the page is, and `view` draws it, so the
   address is never read anywhere else.
-  - `html.go(path)` is a command that takes the page to `path`, a path of its own server
-    (`history.pushState`), and `html.replace(path)` one that puts `path` in place of where
+  - `browser.go(path)` is a command that takes the page to `path`, a path of its own server
+    (`history.pushState`), and `browser.replace(path)` one that puts `path` in place of where
     it is, so back does not come to it again. The app hears the new address as it hears
     back and forward (`popstate`).
   - `html.link(path, children)` is an `<a href>` that, in an app that hears its address,
@@ -4818,6 +4825,7 @@ pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
     the page elsewhere.
 
   ```ayu
+  import "std/browser"
   import "std/html"
   import "std/url"
 
@@ -4830,9 +4838,9 @@ pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
 
   enum Msg derives Eq, Show { Opened(Option[Place]), Back }
 
-  fn update(p: Option[Place], msg: Msg) -> (Option[Place], Array[html.Cmd[Msg]]) = match msg {
+  fn update(p: Option[Place], msg: Msg) -> (Option[Place], Array[browser.Cmd[Msg]]) = match msg {
     Opened(at) => (at, [])
-    Back => (p, [html.go(Orders.href())])
+    Back => (p, [browser.go(Orders.href())])
   }
 
   fn view(p: Option[Place]) -> html.Html[Msg] = match p {
@@ -4841,11 +4849,11 @@ pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
     None => html.text("Nothing here")
   }
 
-  pub fn main() -> html.App[Option[Place], Msg] with Dom =
-    html.program((Some(Orders), []), update, view).url(fn(u: url.Url) -> Msg { Opened(Place.parse(u)) })
+  pub fn main() -> browser.App[Option[Place], Msg] with Dom =
+    browser.program((Some(Orders), []), update, view).url(fn(u: url.Url) -> Msg { Opened(Place.parse(u)) })
 
   test "back goes to the list" {
-    assert_eq(update(Some(Order(id: 7)), Back), (Some(Order(id: 7)), [html.go("/orders")]))
+    assert_eq(update(Some(Order(id: 7)), Back), (Some(Order(id: 7)), [browser.go("/orders")]))
   }
   ```
 
@@ -4895,7 +4903,7 @@ pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
 - **An app and the page's JavaScript.** Some of a page is not the app's: an editor, a
   worker, a library. The app's method `.js(from_js)` makes it work with it, in both directions, each in a type of the program's own, which
   `derives Json` (§13.6):
-  - What the JavaScript is to do: the command `html.to_js(value)`. `std/html` hands
+  - What the JavaScript is to do: the command `browser.to_js(value)`. `std/browser` hands
     the value to the page as JSON after the page is drawn (the builtin `dom_emit`), and
     `start`'s `onEmit(message, app)` gets it parsed, once the event is handled or the app
     has started, so it may answer at once. A value that holds a `PII` or a `Secret` is a
@@ -4907,13 +4915,14 @@ pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
     misspelled, a field of the wrong type) is refused: the app goes on as it was, and
     `send` throws with what `std/json` found wrong.
 
-  `update` keeps no capabilities: it says what is to happen, and `std/html` does it after
+  `update` keeps no capabilities: it says what is to happen, and `std/browser` does it after
   drawing the page. An app without `.js` hears nothing (`send` throws). `ayu
   screens` takes either; for a program it starts from `init`'s state and leaves aside
   the commands and what might be sent. *(later)* `ayu build` writing the two types for
   the JavaScript (a `.d.ts`).
 
   ```ayu
+  import "std/browser"
   import "std/html"
   import "std/json"
 
@@ -4923,8 +4932,8 @@ pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
   enum ToPage derives Json { Work(how: String) }
   enum FromPage derives Json { Done(result: String) }
 
-  fn update(running: Bool, msg: Msg) -> (Bool, Array[html.Cmd[Msg]]) = match msg {
-    Run => (true, [html.to_js(Work(how: "fast"))])
+  fn update(running: Bool, msg: Msg) -> (Bool, Array[browser.Cmd[Msg]]) = match msg {
+    Run => (true, [browser.to_js(Work(how: "fast"))])
     Finished(_) => (false, [])
   }
 
@@ -4935,8 +4944,8 @@ pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
     Done(result) => Finished(result)
   }
 
-  pub fn main() -> html.App[Bool, Msg] with Dom =
-    html.program((false, []), update, view).js(from_js)
+  pub fn main() -> browser.App[Bool, Msg] with Dom =
+    browser.program((false, []), update, view).js(from_js)
   ```
 
   ```js
@@ -4946,15 +4955,15 @@ pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
       work(message.value.how).then((result) => app.send({ type: "Done", value: { result } })),
   });
   ```
-- **The pages an app reaches** (a prototype). `html.screens(init, update, view, texts,
+- **The pages an app reaches** (a prototype). `browser.screens(init, update, view, texts,
   depth)` uses every handler on each page, from the start, up to `depth` steps (an
   `oninput` once for each of `texts`), without a browser, and returns each page it
   reaches once, as HTML, with the shortest way to it: `type "milk" into input "What needs
   doing?", click button "add"`. An element is named as a person would name it: its
   `aria-label`, its text, or its `placeholder`. Pages are told apart by their HTML.
   `ayu screens examples/todo --text milk --depth 4` does it for an app whose `main` is
-  `html.app(state, update, view)` (or `html.program`, with its methods, above:
-  `html.screens_cmds`) and
+  `browser.app(state, update, view)` (or `browser.program`, with its methods, above:
+  `browser.screens_cmds`) and
   writes them out: `examples/todo-screens/index.html`
   draws every page with the steps to it, and `screens.txt` has a page in two lines (`screen
   3: type "milk" into input "What needs doing?", click button "add"`, then its HTML), so
@@ -5030,7 +5039,7 @@ pub fn main() with Stdio {
   `html.File`), and `onkeydown=${html.key(key, msg)}` a key and
   its message (an element may have one for each key). A key pressed while an input
   method composes text (the Enter that accepts a Japanese conversion) sends nothing, here
-  and in `html.page_key`: it is the input method's.
+  and in `browser.page_key`: it is the input method's.
 - **Personal data** (`PII[String]`, §4) is for the person at the page, so it needs no
   `expose()` where the page only shows it: as text, and as the `value` of an element
   without a `name`. `oninput=${f}` may take a function of a `PII[String]`, so what is
@@ -5099,7 +5108,7 @@ pub fn main() with Stdio {
   `ayu.js` matches a list's children by key when the page changes (above). A key of
   another type is an error at the key.
 - **Compiled updates.** A page (`ayu build --target web`, and `ayu dev`) of an app of
-  `html.program` or `html.app` whose `view` is markup does not run `view` for each
+  `browser.program` or `browser.app` whose `view` is markup does not run `view` for each
   message: the compiler works out, from `update` and `view`, each element's own code to
   make it and to patch it with only what a message changed. `ayu build --target web
   --vdom` builds the page as React and Elm draw one instead, by running `view` for each
@@ -5153,7 +5162,7 @@ components are the later step for plugins in other languages.
 An app's server is written in Ayu, and what calls it shares the types of what goes between
 them. Stage 1 below is implemented (`std/json`, `std/http`, `Endpoint` and
 `ayu endpoints`, §13.6; `examples/api`). Of stage 2, the page calls the server
-(`html.call`); building and running both from one project is planned, and this section
+(`browser.call`); building and running both from one project is planned, and this section
 fixes its direction.
 
 **The goal** is what makes this pleasant elsewhere (Hono's RPC client, tRPC): change the
@@ -5191,7 +5200,7 @@ what comes back. `Req` says where what is sent is read from (`http.Path[T]`,
 
 **An endpoint that answers `Bytes`** (a file, a picture, a format that is not JSON) sends
 them as they are, with `Content-Type: application/octet-stream`, and a page's
-`html.call` hands them to the app as they are: no JSON, no base64. The type decides it:
+`browser.call` hands them to the app as they are: no JSON, no base64. The type decides it:
 `ToJson` and `FromJson` have `raw` and `from_raw`, which are `None` for every type but
 `Bytes`. Inside JSON (a field of a struct), `Bytes` is a string of its base64, as
 OpenAPI's `format: byte` says, and a page reads that too when another server sends it so.
@@ -5278,7 +5287,7 @@ and sends the result back as a message. So the page's code never has `Net`: the 
 is:
 
 ```ayu later
-pub fn main() -> html.App[Model, Msg] with Dom = html.program(init, update, view)
+pub fn main() -> browser.App[Model, Msg] with Dom = browser.program(init, update, view)
 ```
 
 A capability (a `Fetch`, once planned here) would say little. `update` and the
@@ -5287,7 +5296,7 @@ would sit on `main` alone, say only that something is called, and constrain no
 dependency. What bounds a page is what a command can be (below), and what `ayu caps`
 lists is better than a capability's name: the endpoints themselves.
 
-- `std/html` performs the command with the builtin `dom_emit`, as it does a timer, so no
+- `std/browser` performs the command with the builtin `dom_emit`, as it does a timer, so no
   host import is added and only a page (`with Dom`) can reach it. `ayu.js` calls `fetch`
   (the `fetch` option of `start`, for a test) and hands the answer back as handler `-2`:
   the call's number, its status and its body. A number is never used again, and is
@@ -5317,8 +5326,8 @@ lists is better than a capability's name: the endpoints themselves.
 commands, so pure code (a dependency, or code a model wrote into a hole) decides what is
 called. What it can decide is kept small:
 
-- A command is made only by `html.call`, from an `Endpoint`. For that, code outside
-  `std/html` and `std/http` cannot build a `Cmd` or an `Endpoint` by hand. A public
+- A command is made only by `browser.call`, from an `Endpoint`. For that, code outside
+  `std/browser` and `std/http` cannot build a `Cmd` or an `Endpoint` by hand. A public
   type's constructors and fields are public with it unless the type is `opaque` (§13.1):
   `Endpoint` and `Cmd` are opaque. *(later)* `ayu.js` refusing a call that is not in the
   list of endpoints made when the page was built.
@@ -5336,6 +5345,7 @@ called. What it can decide is kept small:
   capability where the command is made, or lists the hosts in `ayu.toml`.
 
 ```ayu
+import "std/browser"
 import "std/html"
 import "std/http"
 import "std/json"
@@ -5364,8 +5374,8 @@ enum Msg {
   Added(Result[Todo, http.Error])
 }
 
-fn update(m: Model, msg: Msg) -> (Model, Array[html.Cmd[Msg]]) = match msg {
-  Add => (m, [html.call(add_todo(), http.Body(NewTodo { text: m.draft }), Added)])
+fn update(m: Model, msg: Msg) -> (Model, Array[browser.Cmd[Msg]]) = match msg {
+  Add => (m, [browser.call(add_todo(), http.Body(NewTodo { text: m.draft }), Added)])
   Added(Ok(todo)) => (Model { items: m.items.push(todo), draft: "", error: "" }, [])
   Added(Err(e)) => (Model { items: m.items, draft: m.draft, error: e.message }, [])
 }
@@ -5373,13 +5383,13 @@ fn update(m: Model, msg: Msg) -> (Model, Array[html.Cmd[Msg]]) = match msg {
 
 What it is built from, after stage 1:
 
-1. **Commands in `std/html`** *(done, §10.4)*: `html.program`, whose `update` returns
+1. **Commands in `std/browser`** *(done, §10.4)*: `browser.program`, whose `update` returns
    `(S, Array[Cmd[M]])`, with timers and `to_js`.
 2. **A constructor used as a function** *(done, §5)*: `Added` for `fn(r) { Added(r) }`.
 3. **A public type with private insides** (done: `opaque` and `private`, §13.1), so
-   that only `std/http` makes an `Endpoint` and only `std/html` and `std/http` a `Cmd`; `std/json` can use the same
+   that only `std/http` makes an `Endpoint` and only `std/browser` a `Cmd`; `std/json` can use the same
    (§13.6, the plan for speed).
-4. **`html.call`** *(done)*: a thin layer over 1 to 3, with `http.Asked` to write a
+4. **`browser.call`** *(done)*: a thin layer over 1 to 3, with `http.Asked` to write a
    request.
 5. **Building both.** One command builds the server for the command line and the page
    for the browser from one project.
@@ -5431,7 +5441,7 @@ A page that shows what changes on the server (a chat, a job's progress, a list a
 user edits) hears it as a subscription: server-sent events (`text/event-stream`), which the
 browser keeps connected and connects again when the connection drops. They go one way,
 from the server to the page, as a subscription does; the page tells the server something
-with `html.call`. A WebSocket, both ways at once, is not needed for that, and would need a
+with `browser.call`. A WebSocket, both ways at once, is not needed for that, and would need a
 protocol of its own beside HTTP.
 
 - **An endpoint both sides import**, as for a call: `http.events[Req, Ev](path)` is an
@@ -5447,13 +5457,14 @@ protocol of its own beside HTTP.
   it is given (`Outgoing.stream`, §13.6). A request of another path or method is 404 or
   405, and a `Req` that does not read 422, as `Router.handle` answers them. `within` is how
   long one connection may last; the browser then connects again.
-- **The page** listens with `html.events(endpoint, req, got)` (§10.4, "Subscriptions"):
+- **The page** listens with `browser.events(endpoint, req, got)` (§10.4, "Subscriptions"):
   while its state says so, `ayu.js` keeps an `EventSource` open on the address
   (`events.url(req)`, the path's parts and query filled in) and hands each event's data
   back as handler `-3`; `got` makes the message of it. An event that does not read as `Ev`
   is dropped. The address must be a path of the page's own server, as a call's is.
 
 ```ayu
+import "std/browser"
 import "std/html"
 import "std/http"
 import "std/json"
@@ -5477,15 +5488,15 @@ enum Msg derives Eq, Show {
   Moved(Progress)
 }
 
-fn update(done: Int, msg: Msg) -> (Int, Array[html.Cmd[Msg]]) = match msg {
+fn update(done: Int, msg: Msg) -> (Int, Array[browser.Cmd[Msg]]) = match msg {
   Moved(p) => (p.done, [])
 }
 
 fn view(done: Int) -> html.Html[Msg] = html.p([], [html.text("${done} of 10")])
 
-fn subs(done: Int) -> Array[html.Sub[Msg]] = if done < 10 { [html.events(progress(), (), Moved)] } else { [] }
+fn subs(done: Int) -> Array[browser.Sub[Msg]] = if done < 10 { [browser.events(progress(), (), Moved)] } else { [] }
 
-pub fn main() -> html.App[Int, Msg] with Dom = html.program((0, []), update, view).subs(subs)
+pub fn main() -> browser.App[Int, Msg] with Dom = browser.program((0, []), update, view).subs(subs)
 ```
 
 #### Not decided
@@ -6140,7 +6151,7 @@ messages, so the invariant is true but not inductive, or the bug is far.
 - **Every reachable screen, listed.** `update` is pure and messages are an enum, so the
   states an app reaches from `init` can be explored, as §8.5 explores interleavings: a
   catalog of the screens the app really reaches, including those nobody drew (an empty
-  list with a delete button, a form being saved twice). `html.screens` (§10.4) is a first
+  list with a delete button, a form being saved twice). `browser.screens` (§10.4) is a first
   version, in a test or as `ayu screens`: on `examples/todo` it finds 7 pages within 4
   steps. It found that a row was toggled by `click li "[ ] milk"`, an element a keyboard
   cannot press, which is now an error (§10.4, "Accessibility"); the row has a button.
@@ -8635,7 +8646,7 @@ Implemented (`src/package.rs`):
     every field is hidden already.
 - A plain name means the package's own item if it has one, and otherwise the prelude's.
 - **Standard packages** are built into the compiler and imported by `std/...` paths:
-  `std/args`, `std/auth`, `std/base64`, `std/config`, `std/csv`, `std/db`, `std/der`, `std/gzip`, `std/hash`, `std/html` (§10.4), `std/http`, `std/ip`, `std/json`, `std/process`, `std/regex`, `std/rsa`, `std/signal`, `std/sjis`, `std/tar`, `std/term`, `std/toml`, `std/url`, `std/uuid`, `std/xml`, `std/yaml` and
+  `std/args`, `std/auth`, `std/base64`, `std/browser` (§10.4), `std/config`, `std/csv`, `std/db`, `std/der`, `std/gzip`, `std/hash`, `std/html` (§10.4), `std/http`, `std/ip`, `std/json`, `std/process`, `std/regex`, `std/rsa`, `std/signal`, `std/sjis`, `std/tar`, `std/term`, `std/toml`, `std/url`, `std/uuid`, `std/xml`, `std/yaml` and
   `std/zip` (§13.6). So a project's own directory `std` cannot be imported. An unknown `std/` path is an error that lists the
   standard packages.
 - `ayu run|test|check|build|caps` take a file or a directory:
@@ -9046,7 +9057,7 @@ It is pure, and written in Ayu. How it is used, and what it reads, refuses and w
   someone's text.
 
 **`std/term`** is a program that takes the whole terminal: a dashboard, a viewer, a
-picker. It is written as `std/html`'s apps are (§10.4): a state, `update` changing it
+picker. It is written as `std/browser`'s apps are (§10.4): a state, `update` changing it
 with each message, and `view` drawing it, here on a `Screen` of cells. How it is used,
 and the keys it reads: [docs/std/term.md](docs/std/term.md).
 
@@ -10006,7 +10017,7 @@ shows what makes the language different. The features are then deepened afterwar
 13. **The browser**:
      - done: a JS host for the imports, `ayu build --target web` (§10.4); `ayu build --exe`,
        one executable for servers and containers (§12.9);
-     - done: the `Dom` capability and `std/html`, an Elm-style framework whose `update`
+     - done: the `Dom` capability, `std/html` and `std/browser`, an Elm-style framework whose `update`
        and `view` are pure by their types (§10.4);
      - done: commands (§10.4: timers, `to_js`), subscriptions (timers, keys) and keyed
        children;
@@ -10016,7 +10027,7 @@ shows what makes the language different. The features are then deepened afterwar
        calls it (§10.6). Stage 1, the server (done): `std/json` and `derives Json`,
        `std/http`, `Endpoint[Req, Res]`, and the list of endpoints for other languages'
        tools (`ayu endpoints`). Stage 2, the page in Ayu too: the command that calls an
-       endpoint (done, `html.call`); `ayu dev` (done); building both in one command (planned).
+       endpoint (done, `browser.call`); `ayu dev` (done); building both in one command (planned).
 14. **Proofs.** Theorems and tactics *(later)*.
 15. **Self-hosting.** The compiler, rewritten in Ayu one stage at a time, under `selfhost/`.
     Each stage is held to the Rust one it stands for: `tests/selfhost.rs` runs both over

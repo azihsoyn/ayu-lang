@@ -453,6 +453,7 @@ const STD: &[StdPackage] = &[
     std_package!("args"),
     std_package!("auth"),
     std_package!("base64"),
+    std_package!("browser"),
     std_package!("config"),
     std_package!("csv"),
     std_package!("db"),
@@ -494,13 +495,13 @@ pub fn std_files(path: &str) -> Option<&'static [(&'static str, &'static str)]> 
     STD.iter().find(|p| p.path == path).map(|p| p.files)
 }
 
-/// For a web app: `main` returns the `std/html.App` it starts, and the page
-/// calls `ayu_dispatch(app, handler)` for each event (see `std/html`). That
+/// For a web app: `main` returns the `std/browser.App` it starts, and the page
+/// calls `ayu_dispatch(app, handler)` for each event (see `std/browser`). That
 /// function is generated here, for `main`'s own types.
 fn add_app_dispatch(items: &mut Vec<Item>) {
     let Some(ret) = items.iter().find_map(|i| match i {
         Item::Fn(f) if f.name == "main" => match &f.ret {
-            Some(t @ crate::ast::TypeExpr::Named(n, _, _)) if n == "std/html.App" => {
+            Some(t @ crate::ast::TypeExpr::Named(n, _, _)) if n == "std/browser.App" => {
                 Some(t.clone())
             }
             _ => None,
@@ -525,11 +526,11 @@ fn add_app_dispatch(items: &mut Vec<Item>) {
         .iter()
         .any(|i| matches!(i, Item::Fn(g) if g.name == "ayu_derived_lean"));
     let to = if lean {
-        "std/html.dispatch_lean"
+        "std/browser.dispatch_lean"
     } else if derived {
-        "std/html.dispatch_derived"
+        "std/browser.dispatch_derived"
     } else {
-        "std/html.dispatch"
+        "std/browser.dispatch"
     };
     f.body = rename_call(f.body, "dispatch", to);
     f.params[0].ty = ret.clone();
@@ -680,11 +681,11 @@ mod tests {
 
     #[test]
     fn a_program_given_as_text_imports_standard_packages_only() {
-        let app = "import \"std/html\"\n\
+        let app = "import \"std/browser\"\nimport \"std/html\"\n\
                    fn view(n: Int) -> html.Html[Int] = html.text(\"${n}\")\n\
                    fn update(n: Int, by: Int) -> Int = n + by\n\
-                   pub fn main() -> html.App[Int, Int] with Dom = html.app(0, update, view)\n";
-        let typed = crate::check(app).expect("std/html is built in");
+                   pub fn main() -> browser.App[Int, Int] with Dom = browser.app(0, update, view)\n";
+        let typed = crate::check(app).expect("std/browser is built in");
         // A web app gets the entry the page calls for each event.
         let wasm = crate::codegen::generate(&typed, crate::codegen::Options::default());
         assert!(crate::web::is_app(&wasm));

@@ -2,6 +2,8 @@
 
 # std/auth
 
+**Not in a browser:** the functions that need `Net` and `Spawn`, which a page does not have.
+
 std/auth: JSON Web Tokens signed with RS256 or ES256 (RFC 7519, RFC 7515,
 RFC 7518), checked, made with RS256, and the keys that check them (JWKS,
 RFC 7517; SPEC §13.6). Checking is pure; fetching keys needs `Net` and

@@ -2,6 +2,8 @@
 
 # std/term
 
+**Not in a browser:** the functions that need `Spawn`, which a page does not have.
+
 std/term: a program that takes the whole terminal, as a viewer or an
 editor does (SPEC §13.6).
 

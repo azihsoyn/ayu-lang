@@ -175,10 +175,10 @@ fn body_of<'a>(w: &'a [u8], func: &str) -> Vec<wasmparser::Operator<'a>> {
     bodies.swap_remove((names[func] - imported) as usize)
 }
 
-/// A part shorter than 32 bytes (a part of a path, a field of CSV) is
-/// copied by the module's own code, as `+` and `substring` do: `memory.copy`
-/// is a call into the engine, which costs more than so few bytes. So every
-/// `memory.copy` of `split` is inside the `if` of a length of 32 or more.
+/// A part of up to 64 bytes (a part of a path, a field of CSV) is copied by
+/// the module's own code, as `+` and `substring` do: `memory.copy` is a call
+/// into the engine, which costs more than so few bytes. So every
+/// `memory.copy` of `split` is in the `else` of a length of 64 or less.
 #[test]
 fn a_short_part_is_copied_without_memory_copy() {
     use wasmparser::Operator;
@@ -197,11 +197,24 @@ fn a_short_part_is_copied_without_memory_copy() {
         assert!(
             matches!(
                 &ops[opened - 2..opened],
-                [Operator::I32Const { value: 32 }, Operator::I32GeU]
+                [Operator::I32Const { value: 64 }, Operator::I32LeU]
             ),
-            "a memory.copy not behind the length of 32: {:?}",
+            "a memory.copy not behind the length of 64: {:?}",
             &ops[opened.saturating_sub(4)..=opened]
         );
+        // Past the `else` of that `if`, and before its `end`.
+        let mut depth = 0;
+        let mut otherwise = false;
+        for op in &ops[opened + 1..at] {
+            match op {
+                Operator::Block { .. } | Operator::Loop { .. } => depth += 1,
+                Operator::End => depth -= 1,
+                Operator::Else if depth == 0 => otherwise = true,
+                _ => {}
+            }
+            assert!(depth >= 0, "the if ends before the memory.copy");
+        }
+        assert!(otherwise, "a memory.copy for a length of 64 or less");
     }
     assert!(copies > 0, "split copies its parts");
 }

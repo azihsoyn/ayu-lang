@@ -157,23 +157,24 @@ as Wasm, the others natively:
 
 | benchmark | ayu | rust (`serde_json`) | node (`JSON.parse`, `JSON.stringify`) | go (`encoding/json`) | rust (simd-json, owned) | rust (simd-json, borrowed) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `json_read` | 10.1 ms | 10.6 ms | 11.0 ms | 47.4 ms | 8.5 ms | 8.6 ms |
-| `json_write` | 5.5 ms | 5.9 ms | 7.6 ms | 8.2 ms | 5.7 ms | 5.7 ms |
-| `json_twitter` | 22.3 ms | 28.0 ms | 27.2 ms | 90.0 ms | 21.8 ms | 13.0 ms |
-| `json_citm` | 18.8 ms | 20.7 ms | 19.7 ms | 91.3 ms | 17.1 ms | 13.1 ms |
-| `json_canada` | 31.8 ms | 33.1 ms | 41.8 ms | 117.9 ms | 30.0 ms | 30.1 ms |
-| `json_github` | 18.4 ms | 22.9 ms | 23.6 ms | 78.0 ms | 17.4 ms | 9.8 ms |
-| `json_gsoc` | 12.1 ms | 11.8 ms | 18.9 ms | 70.1 ms | 11.5 ms | 7.6 ms |
-| `json_marine` | 38.4 ms | 37.0 ms | 41.6 ms | 144.8 ms | 29.9 ms | 26.7 ms |
-| `json_instruments` | 26.0 ms | 31.0 ms | 24.6 ms | 96.3 ms | 22.1 ms | 14.2 ms |
-| `json_random` | 38.9 ms | 47.2 ms | 49.8 ms | 114.4 ms | 36.4 ms | 18.5 ms |
+| `json_read` | 10.0 ms | 10.4 ms | 10.7 ms | 46.4 ms | 8.3 ms | 8.3 ms |
+| `json_write` | 5.3 ms | 5.9 ms | 7.3 ms | 7.9 ms | 5.6 ms | 5.6 ms |
+| `json_twitter` | 21.7 ms | 28.0 ms | 26.2 ms | 87.8 ms | 21.1 ms | 12.6 ms |
+| `json_citm` | 17.9 ms | 20.2 ms | 19.2 ms | 89.1 ms | 16.7 ms | 12.7 ms |
+| `json_canada` | 29.0 ms | 32.0 ms | 40.8 ms | 115.8 ms | 28.9 ms | 28.9 ms |
+| `json_github` | 17.6 ms | 22.0 ms | 22.9 ms | 76.4 ms | 17.0 ms | 9.5 ms |
+| `json_gsoc` | 12.0 ms | 11.6 ms | 18.7 ms | 67.9 ms | 11.3 ms | 7.4 ms |
+| `json_marine` | 33.2 ms | 36.7 ms | 40.5 ms | 142.1 ms | 29.1 ms | 25.9 ms |
+| `json_instruments` | 24.1 ms | 30.5 ms | 23.8 ms | 94.1 ms | 21.4 ms | 13.8 ms |
+| `json_random` | 37.5 ms | 46.5 ms | 48.3 ms | 112.5 ms | 35.2 ms | 17.9 ms |
 
-- Ayu takes less time than `serde_json` on eight of the ten, and 2 to 4% more on `json_gsoc`
-  and `json_marine`. It is ahead of V8 on all but `json_instruments`, and of Go on all.
+- Ayu takes less time than `serde_json` on nine of the ten, and 3% more on `json_gsoc`. It is
+  ahead of V8 on all but `json_instruments`, where the two are 1% apart, and of Go on all.
 - simd-json ([other/simdjson](other/simdjson)) is a port of
   [simdjson](https://github.com/simdjson/simdjson), which finds the structure of the text
   with SIMD before it reads it. `owned` copies each string out of the text, as Ayu does: it
-  takes 2 to 22% less time than Ayu, but for `json_write`. `borrowed` leaves the strings in
+  takes 3 to 17% less time than Ayu, but for `json_canada`, where they are level, and
+  `json_write`, where it takes 6% more. `borrowed` leaves the strings in
   the text, which then has to be kept as long as they are.
 - The standard packages' proofs (`ayu.proofs`, SPEC §13.10) were up to date. While they are
   stale, the checks they prove away stay in, and `std/json` is slower.

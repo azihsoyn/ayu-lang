@@ -978,7 +978,10 @@ impl Hoist<'_> {
             }
             let t = (self.new_local)(a.ty);
             self.made.push(t);
-            if borrowed.get(k) == Some(&true) && borrowed_source(a, self.mine) {
+            // (A string literal is never freed, so it is lent as it is.)
+            if borrowed.get(k) == Some(&true)
+                && (borrowed_source(a, self.mine) || matches!(a.kind, TExprKind::Str(_)))
+            {
                 self.lent.push(t);
             }
             let ty = a.ty;

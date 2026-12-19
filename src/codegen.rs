@@ -7646,6 +7646,8 @@ impl Ctx<'_> {
             TExprKind::Local(w) => {
                 s.local_get(self.local(*w));
             }
+            // An argument that is a literal, which is never freed.
+            TExprKind::Str(_) => self.expr(s, e),
             TExprKind::Load { obj, offset, .. } => {
                 self.borrowed_read(s, obj);
                 self.load(s, e.ty, *offset);

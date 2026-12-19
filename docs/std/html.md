@@ -50,6 +50,9 @@ pub enum Attr[M] {
   // A file input's `change`: each file picked sends the message made of it,
   // in order (`<input type="file" onfile=${Picked}>`).
   OnFile(fn(File) -> M)
+  // A form's `submit`, whose message is made from what its inputs hold, as
+  // the page writes it (see `form_of`).
+  OnForm(fn(String) -> M)
   // What tells this element apart from the others in its list, so that the
   // page keeps it when the list changes order: `$for t in xs key t.id`.
   Key(String)
@@ -57,7 +60,7 @@ pub enum Attr[M] {
 ```
 
 An element's attribute (`Prop`), or what one of its events sends
-(`On`, `OnInput`, `OnCheck`, `OnKey`, `OnFile`), or its `Key` in a list.
+(`On`, `OnInput`, `OnCheck`, `OnKey`, `OnFile`, `OnForm`), or its `Key` in a list.
 
 ### File
 
@@ -84,6 +87,49 @@ pub struct Pressed[M] {
 A key and the message it sends, for markup's `onkeydown`:
 `<input onkeydown=${html.key("Enter", Add)} />`. An element may have an
 `onkeydown` for each key.
+
+### Problem
+
+```ayu fragment
+pub enum Problem derives Eq {
+  // Nothing was given, and the type needs something.
+  Missing
+  // An `Int`, or a number, is asked for, and the text is not one.
+  NotWhole
+  NotNumber
+  // Not one of the names of an enum.
+  NotChoice
+  // Why the field's own type does not read the text.
+  Refused(String)
+  // The form has no input of the field's name: a mistake in the page.
+  NoInput
+  // The form has an input of this name, and the type no field: a mistake in
+  // the page.
+  NoField
+}
+```
+
+Why a field of a form does not hold what its type asks (`FormError`). It
+shows as a sentence for a developer; a page says it in its own words:
+
+```ayu fragment
+match e.at("age") {
+  Some(html.Missing) => "Please give your age"
+  Some(_) => "Your age is a number, such as 42"
+  None => ""
+}
+```
+
+### FormError
+
+```ayu fragment
+pub struct FormError derives Eq, Show {
+  fields: Array[(String, Problem)]
+}
+```
+
+The fields of a form that do not hold what its type asks, in the order of
+the type's fields, each with why. What was typed is not in it.
 
 ### Nodes
 
@@ -153,6 +199,7 @@ What a `$for`'s `key` may be: text or an `Int`.
 
 ## Traits implemented
 
+- `impl Show for Problem`
 - `impl[M] MaybeText for Html[M]`
 - `impl[M] MaybeText for Array[Html[M]]`
 - `impl MaybeText for String`
@@ -412,6 +459,62 @@ fn html.on_keydown[M](p: html.Pressed[M]) -> html.Attr[M]
 ```
 
 What markup's `onkeydown=${p}` is read into: `on_key` of what `p` says.
+
+### FormError.at
+
+```ayu fragment
+fn html.FormError.at(self: html.FormError, name: String) -> Option[html.Problem]
+```
+
+What is wrong with the field `name`, if anything.
+
+### FormError.first
+
+```ayu fragment
+fn html.FormError.first(self: html.FormError) -> String
+```
+
+The name of the first field with something wrong, to put the focus on
+(`browser.focus(e.first())`, where an input's `id` is its name).
+
+### on_form
+
+```ayu fragment
+fn html.on_form[M, T: json.FromJson](make: fn(Result[T, html.FormError]) -> M) -> html.Attr[M]
+```
+
+A form's `submit`: `make` gets what its inputs hold, read as the type it
+takes, or which fields do not hold what the type asks. Markup's
+`ayu:onform=${Sent}`:
+
+```ayu fragment
+struct NewUser derives Json { name: String, age: Int }
+enum Msg { Sent(Result[NewUser, html.FormError]) }
+
+<form ayu:onform=${Sent}>
+  <input name="name" aria-label="Name" />
+  <input name="age" aria-label="Age" />
+  <button>Add</button>
+</form>
+```
+
+An input is read as the field of its `name`: text as it is, a number
+without the spaces around it, a checkbox as whether it is checked (or, for
+an array, the `value`s of those checked), and an `Option` as `None` when it
+is empty. An empty text is a `String`, so whether one may be empty is for
+`update` to say. `address.city` is the field `city` of the field `address`.
+The browser does not send the form. Files are `on_file`'s.
+
+### form_of
+
+```ayu fragment
+fn html.form_of[T: json.FromJson](sent: String) -> Result[T, html.FormError]
+```
+
+What a form holds, read as a `T` (see `on_form`). `sent` is what the page
+says of it: a JSON array of each input's name with its value, or with
+`null` where it gives none (an unchecked box), as
+`[["name", "Ada"], ["news", null]]`.
 
 ### typed
 

@@ -3786,7 +3786,17 @@ impl Parser<'_> {
     fn markup_attr(&mut self, html: &str, name: String, span: Span) -> PResult<Expr> {
         let mk = |kind| Expr { kind, span };
         let some = |e: Expr| mk(ExprKind::Ctor("Some".to_string(), vec![e]));
-        let event = name.strip_prefix("on").map(str::to_string);
+        // `ayu:` marks a word of Ayu's own, which HTML does not have.
+        let own = name.strip_prefix("ayu:");
+        if name == "onform" || own.is_some_and(|n| n != "onform") {
+            return Err(CompileError::new(
+                span,
+                format!(
+                    "markup has no '{name}': Ayu's own attribute is `ayu:onform=${{...}}`, a form read as a type when it is sent"
+                ),
+            ));
+        }
+        let event = own.unwrap_or(&name).strip_prefix("on").map(str::to_string);
         if !self.eat(&Tok::Assign) {
             if event.is_some() {
                 return Err(CompileError::new(
@@ -3823,6 +3833,9 @@ impl Parser<'_> {
                 }
                 Some(ev) if ev == "check" => {
                     some(at(ExprKind::Ctor(format!("{html}.OnCheck"), vec![value])))
+                }
+                Some(ev) if ev == "form" => {
+                    some(at(ExprKind::Call(format!("{html}.on_form"), vec![value])))
                 }
                 Some(ev) if ev == "file" => {
                     some(at(ExprKind::Ctor(format!("{html}.OnFile"), vec![value])))

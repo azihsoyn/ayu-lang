@@ -366,6 +366,7 @@
 /// | `.use(middleware)` | a middleware around every route of these |
 /// | `.under(prefix, routes)` | the routes of another `Routes` under a path, inside its middlewares |
 /// | `.cors(policy)` | the pages of a policy's origins may read these and send to them ("CORS" below) |
+/// | `.page_policy(policy)` | what a browser lets these pages do ("A page's policy" below) |
 /// | `.from_any_site()` | the pages of any site may send to these, with the user's cookies |
 /// | `.handler()` | what answers a request, a `Result`: an `Err` if two routes are one |
 ///
@@ -526,6 +527,33 @@
 /// (see "Middleware"); origins on an IPv6 address; Private Network Access.
 /// - `examples/cors.ayu` tests each of the above, and `examples/cross_site.ayu` who may
 /// send.
+/// - **A page's policy** is the headers that keep a script which got into a page from
+/// running, or from sending what it read to another site. They are sent only where a
+/// policy is given:
+///
+/// ```ayu
+/// import "std/http"
+///
+/// fn app(page: String) -> http.Routes =
+///   http.routes()
+///     .page_policy(http.page_policy().connect(["https://api.example.com"]).images(["https://img.example.com", "data:"]))
+///     .get("/", fn(_req: http.Request) -> http.Response { http.html(200, page) })
+/// ```
+///
+/// | A `PagePolicy` says | Unless said |
+/// | --- | --- |
+/// | `.connect([...])`, `.images([...])`, `.styles([...])`, `.fonts([...])`, `.scripts([...])`, `.frames([...])` | from this server only |
+/// | `.forms([...])`, where a form may be sent | to this server only |
+/// | `.framed_by([...])`, whose pages may show these in a frame | this server's only |
+/// | `.https_only(d)`, that a browser asks by https only | nothing |
+///
+/// - A page that `ayu build --target web` writes runs under it as it is. A script or a
+/// style written in the HTML does not run, and no method lets it.
+/// - A source is an origin, written as for CORS, so it cannot hold a directive of its own.
+/// - A link to another site tells it this server's origin, not the page's path or query
+/// (`Referrer-Policy: strict-origin-when-cross-origin`).
+/// - A header the handler set stays. `policy.apply(res)` is for a server without
+/// `http.routes()`. `examples/page_policy.ayu` tests these.
 /// - **A `Response`** has `status`, `headers` and `body`, which is `Bytes` too.
 /// - `http.text(status, body)`, `http.html(status, body)` and `http.json(status, x)` (any
 /// `x` whose type has `Json`) set the `Content-Type`.
@@ -2790,6 +2818,128 @@ impl Cors {
   fn varied(self, res: Response) -> Response = if self.any { res } else { res.with_header("Vary", "Origin") }
 }
 
+// ------------------------------------------------------------- page policy
+//
+// What a browser lets a page of this server do: the headers that keep a
+// script that got into a page from running, or from sending what it read
+// somewhere else. What goes wrong elsewhere is refused here:
+//
+// - `'unsafe-inline'` and `'unsafe-eval'` for scripts, which undo the
+//   policy. There is no way to write them: a page Ayu builds needs neither.
+// - A source with a `;` or a space in it, which adds a directive of its
+//   own. A source is an origin, as `http.cors` takes it.
+// - `frame-ancestors`, `base-uri` and `form-action` left out: `default-src`
+//   does not stand for them. They are always said.
+
+/// What the pages of this server may load and call, and who may show them
+/// in a frame. Each method gives the policy with one thing more allowed.
+pub opaque struct PagePolicy {
+  connect: Array[String]
+  images: Array[String]
+  styles: Array[String]
+  fonts: Array[String]
+  scripts: Array[String]
+  frames: Array[String]
+  forms: Array[String]
+  framed_by: Array[String]
+  // Seconds a browser asks for this host by https only, or 0.
+  https_s: Int
+}
+
+/// The policy a page that `ayu build --target web` writes runs under:
+/// everything is from this server, no script or style is written in the
+/// HTML, no other site shows the page in a frame, and a site it links to is
+/// told this server's origin and not the page's address.
+pub fn page_policy() -> PagePolicy = PagePolicy { connect: [], images: [], styles: [], fonts: [], scripts: [], frames: [], forms: [], framed_by: [], https_s: 0 }
+
+// Whether `s` is an origin that `cors` takes.
+fn is_origin(s: String) -> Bool = cors([s]).is_ok()
+
+// The same, or one of a WebSocket.
+fn is_called(s: String) -> Bool =
+  is_origin(if s.starts_with("wss://") || s.starts_with("ws://") { "http" + s.substring(2, s.len()) } else { s })
+
+// The same, or what a page holds itself.
+fn is_picture(s: String) -> Bool = s == "data:" || s == "blob:" || is_origin(s)
+
+impl PagePolicy {
+  /// The origins a page may call, beside this server: by `fetch`, and by a
+  /// WebSocket if written `wss://`.
+  pub fn connect(self, origins: Array[String] where origins.all(is_called)) -> PagePolicy
+    = PagePolicy { connect: origins, images: self.images, styles: self.styles, fonts: self.fonts, scripts: self.scripts, frames: self.frames, forms: self.forms, framed_by: self.framed_by, https_s: self.https_s }
+
+  /// The origins a page may show pictures from; `data:` and `blob:` are those
+  /// the page makes itself.
+  pub fn images(self, origins: Array[String] where origins.all(is_picture)) -> PagePolicy
+    = PagePolicy { connect: self.connect, images: origins, styles: self.styles, fonts: self.fonts, scripts: self.scripts, frames: self.frames, forms: self.forms, framed_by: self.framed_by, https_s: self.https_s }
+
+  /// The origins a page may load style sheets from.
+  pub fn styles(self, origins: Array[String] where origins.all(is_origin)) -> PagePolicy
+    = PagePolicy { connect: self.connect, images: self.images, styles: origins, fonts: self.fonts, scripts: self.scripts, frames: self.frames, forms: self.forms, framed_by: self.framed_by, https_s: self.https_s }
+
+  /// The origins a page may load fonts from.
+  pub fn fonts(self, origins: Array[String] where origins.all(is_origin)) -> PagePolicy
+    = PagePolicy { connect: self.connect, images: self.images, styles: self.styles, fonts: origins, scripts: self.scripts, frames: self.frames, forms: self.forms, framed_by: self.framed_by, https_s: self.https_s }
+
+  /// The origins a page may run scripts from: all that they serve runs as the
+  /// page itself.
+  pub fn scripts(self, origins: Array[String] where origins.all(is_origin)) -> PagePolicy
+    = PagePolicy { connect: self.connect, images: self.images, styles: self.styles, fonts: self.fonts, scripts: origins, frames: self.frames, forms: self.forms, framed_by: self.framed_by, https_s: self.https_s }
+
+  /// The origins a page may show in a frame.
+  pub fn frames(self, origins: Array[String] where origins.all(is_origin)) -> PagePolicy
+    = PagePolicy { connect: self.connect, images: self.images, styles: self.styles, fonts: self.fonts, scripts: self.scripts, frames: origins, forms: self.forms, framed_by: self.framed_by, https_s: self.https_s }
+
+  /// The origins a page's form may be sent to, or be redirected to once sent.
+  pub fn forms(self, origins: Array[String] where origins.all(is_origin)) -> PagePolicy
+    = PagePolicy { connect: self.connect, images: self.images, styles: self.styles, fonts: self.fonts, scripts: self.scripts, frames: self.frames, forms: origins, framed_by: self.framed_by, https_s: self.https_s }
+
+  /// The origins whose pages may show this server's in a frame.
+  pub fn framed_by(self, origins: Array[String] where origins.all(is_origin)) -> PagePolicy
+    = PagePolicy { connect: self.connect, images: self.images, styles: self.styles, fonts: self.fonts, scripts: self.scripts, frames: self.frames, forms: self.forms, framed_by: origins, https_s: self.https_s }
+
+  /// The browser asks for this host by https only, for `d` from each
+  /// response on (`Strict-Transport-Security`). It cannot be taken back
+  /// before that: a host that stops serving https is out of reach until then.
+  pub fn https_only(self, d: Duration where d.as_s() > 0) -> PagePolicy
+    = PagePolicy { connect: self.connect, images: self.images, styles: self.styles, fonts: self.fonts, scripts: self.scripts, frames: self.frames, forms: self.forms, framed_by: self.framed_by, https_s: d.as_s() }
+
+  /// The response with the policy's headers. One that it has already stays
+  /// as it is.
+  pub fn apply(self, res: Response) -> Response = with_missing(res, self.lines())
+
+  // The headers that say the policy.
+  fn lines(self) -> Array[(String, String)] {
+    let more = [
+      sources("script-src", "'self' 'wasm-unsafe-eval'", self.scripts)
+      sources("connect-src", "'self'", self.connect)
+      sources("img-src", "'self'", self.images)
+      sources("style-src", "'self'", self.styles)
+      sources("font-src", "'self'", self.fonts)
+      sources("frame-src", "'self'", self.frames)
+      "object-src 'none'"
+      "base-uri 'self'"
+      sources("form-action", "'self'", self.forms)
+      sources("frame-ancestors", "'self'", self.framed_by)
+    ]
+    let said = [("Content-Security-Policy", "default-src 'self'; " + more.join("; ")), ("Referrer-Policy", "strict-origin-when-cross-origin")]
+    if self.https_s > 0 { said.push(("Strict-Transport-Security", "max-age=${self.https_s}")) } else { said }
+  }
+}
+
+fn sources(name: String, own: String, more: Array[String]) -> String =
+  if more.is_empty() { "${name} ${own}" } else { "${name} ${own} ${more.join(" ")}" }
+
+fn with_missing(res: Response, headers: Array[(String, String)]) -> Response {
+  var out = res
+  for (name, value) in headers {
+    if res.header(name).is_none() {
+      out = out.with_header(name, value)
+    }
+  }
+  out
+}
+
 // ----------------------------------------------------------------- routes
 //
 // The routes of a server, built once: which handler answers which method
@@ -2921,6 +3071,15 @@ impl[e] Routes[e] {
   pub fn cors(self, policy: Cors) -> Routes[e] {
     let twice = if self.cors.is_some() { "/" } else { self.cors_twice }
     Routes { entries: self.entries, around: self.around, scopes: self.scopes, pages: self.pages, pages_under: self.pages_under, any_site: self.any_site, cors: Some(policy), cors_twice: twice }
+  }
+
+  /// The headers of `policy` on every response of these routes, outside the
+  /// middlewares of `use`. Routes under these with a policy of their own keep
+  /// theirs.
+  pub fn page_policy(self, policy: PagePolicy) -> Routes[e] {
+    let said = policy.lines()
+    let first = fn(req: Request, next: fn(Request) -> Response with e) -> Response with e { with_missing(next(req), said) }
+    Routes { entries: self.entries, around: joined([first], self.around), scopes: self.scopes, pages: self.pages, pages_under: self.pages_under, any_site: self.any_site, cors: self.cors, cors_twice: self.cors_twice }
   }
 
   /// The pages of any site may send to these routes, with the user's

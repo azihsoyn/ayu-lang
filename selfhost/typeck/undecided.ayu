@@ -1,0 +1,175 @@
+// Types that nothing decides: where the body's types are known, each local
+// and each expression must have one.
+
+import "parser"
+
+// The type variable made for type parameter `param` of the function
+// `callee`, which is called at `span`.
+struct TypeArg {
+  var_type: Ty
+  callee: Int
+  param: String
+  span: parser.Span
+}
+
+// Fresh variables for the type arguments of a call of `fi`, remembered for
+// the error if one is never decided.
+fn type_args(fx: Fx, st: St, fi: Int, s: parser.Span) -> (St, List[Ty]) {
+  let params = fx.g.sigs.at(fi).decl.generics
+  let (began, targs) = fresh(st, params.len())
+  let made = params.zip(targs).map(fn(x: (String, Ty)) -> TypeArg { TypeArg { var_type: x.1, callee: fi, param: x.0, span: s } })
+  (with_origin(began, began.origins.concat(made.to_array())), targs)
+}
+
+// A call of the prelude's `fi`, whose type arguments are those of the
+// `Result` type `ty` that it makes.
+fn of_prelude(fx: Fx, st: St, fi: Int, ty: Ty, s: parser.Span) -> St {
+  let (began, made) = type_args(fx, st, fi, s)
+  let targs = match settled(st.vars, ty) {
+    TyAdt(_, xs) => xs,
+    _ => Nil,
+  }
+  with_vars(began, made.zip(targs).fold(began.vars, fn(vars: Array[Option[Ty]], x: (Ty, Ty)) -> Array[Option[Ty]] { unify(vars, x.0, x.1).0 }))
+}
+
+// The type that `t` names in `t.name(...)`, which is `Self` in a trait's own
+// function: with fresh type arguments where it is generic.
+fn self_named(fx: Fx, st: St, named: Option[Int], t: String, s: parser.Span) -> Result[(St, Ty), Stop] = match named {
+  Some(i) => {
+    let (began, args) = fresh_for(st, fx.g.adts.at(i))
+    Ok((began, TyAdt(i, args)))
+  },
+  None => Ok((st, written_type(fx, parser.TNamed(t, Nil, s))?)),
+}
+
+// Markup without an event, not where an `Html[M]` is expected, is an
+// `Html[()]` (SPEC §10.4): the open `M` of a call of `std/html.element`.
+fn default_messages(fx: Fx, st: St) -> St {
+  var vars = st.vars
+  for o in st.origins {
+    if fx.g.sigs.at(o.callee).decl.name == "std/html.element" && o.param == "M" && is_var(settled(vars, o.var_type)) {
+      vars = unify(vars, o.var_type, TyUnit).0
+    }
+  }
+  with_vars(st, vars)
+}
+
+fn is_var(t: Ty) -> Bool = match t {
+  TyVar(_) => true,
+  _ => false,
+}
+
+// The open variables in `t`, outermost first.
+fn open_vars(t: Ty) -> List[Int] = match t {
+  TyVar(v) => Cons(v, Nil),
+  TyAdt(_, args) => all_open(args),
+  TyFn(ps, r, _) => cat(all_open(ps), open_vars(r)),
+  _ => Nil,
+}
+
+fn all_open(ts: List[Ty]) -> List[Int] = ts.fold(Nil, fn(all: List[Int], t: Ty) -> List[Int] { cat(all, open_vars(t)) })
+
+// Why `t` is not known, where a call's type argument is what is missing.
+fn undecided(fx: Fx, st: St, t: Ty) -> String {
+  for v in open_vars(settled(st.vars, t)) {
+    match st.origins.find(fn(o: TypeArg) -> Bool { settled(st.vars, o.var_type) == TyVar(v) }) {
+      Some(o) => {
+        let d = fx.g.sigs.at(o.callee).decl
+        let name = match d.owner {
+          Some(w) => w.method,
+          None => d.name,
+        }
+        return ": the call of '${name}' at ${o.span.line}:${o.span.col} does not decide its type parameter ${o.param}"
+      },
+      None => {},
+    }
+  }
+  ""
+}
+
+// The locals of one function or closure, `named` by their numbers: those
+// with a name first. One without is where the expression in `bodies` that
+// keeps it is.
+fn decided_locals(fx: Fx, st: St, locals: Array[Ty], named: Map[Int, (String, parser.Span)], bodies: List[TExpr]) -> Result[(), Stop] {
+  var nameless: Option[(Int, Ty)] = None
+  for (i, t) in locals.to_list().enumerate() {
+    if has_vars(settled(st.vars, t)) {
+      match named.get(i) {
+        Some((name, at)) => return wrong(at, "cannot infer the type of '${name}'${undecided(fx, st, t)}; add a type annotation"),
+        None => {
+          nameless = Some(nameless.unwrap_or((i, t)))
+        },
+      }
+    }
+  }
+  match nameless {
+    None => Ok(()),
+    Some((i, t)) => match keeper(bodies, i) {
+      Some(at) => wrong(at, "cannot infer the type of this value${undecided(fx, st, t)}; add a type annotation"),
+      None => todo("a nameless local whose type nothing decides"),
+    },
+  }
+}
+
+// Where the local `i` is kept: the first expression in `es` that has it.
+fn keeper(es: List[TExpr], i: Int) -> Option[parser.Span] {
+  for e in es {
+    let here = match e.kind {
+      XAlloc(tmp, _) => tmp == i,
+      XCtor(_, tmp, _) => tmp == i,
+      XMatch(_, tmp, _) => tmp == i,
+      XClosure(_, tmp, _) => tmp == i,
+      XApply(_, tmp, _) => tmp == i,
+      XOp(_, tmps, _) => tmps.contains(i),
+      XTask(_, tmps, _) => tmps.contains(i),
+      _ => false,
+    }
+    if here {
+      return Some(e.span)
+    }
+    match keeper(inside_of(e), i) {
+      Some(at) => return Some(at),
+      None => {},
+    }
+  }
+  None
+}
+
+fn decided_expr(fx: Fx, st: St, e: TExpr) -> Result[(), Stop] {
+  if has_vars(settled(st.vars, e.ty)) {
+    return match e.kind {
+      XHole => wrong(e.span, "cannot infer the type this hole should have; add a type annotation"),
+      _ => wrong(e.span, "cannot infer the type of this expression${undecided(fx, st, e.ty)}; add a type annotation"),
+    }
+  }
+  for x in inside_of(e) {
+    decided_expr(fx, st, x)?
+  }
+  Ok(())
+}
+
+// The expressions directly inside `e`, as they are worked out.
+fn inside_of(e: TExpr) -> List[TExpr] = match e.kind {
+  XSet(_, x) => Cons(x, Nil),
+  XCall(_, xs) => xs,
+  XVia(_, _, _, xs) => xs,
+  XBuiltin(_, xs) => xs,
+  XAlloc(_, xs) => xs,
+  XCtor(_, _, xs) => xs,
+  XLoad(x, _) => Cons(x, Nil),
+  XOp(_, _, xs) => xs,
+  XTask(_, _, xs) => xs,
+  XToStr(x) => Cons(x, Nil),
+  XUnary(_, x) => Cons(x, Nil),
+  XBinary(_, l, r) => Cons(l, Cons(r, Nil)),
+  XBlock(xs, tail) => cat(xs, opt_list(tail)),
+  XIf(c, t, f) => Cons(c, Cons(t, opt_list(f))),
+  XWhile(c, b) => Cons(c, Cons(b, Nil)),
+  XBench(_, xs) => xs,
+  XMatch(x, _, arms) => Cons(x, arms.fold(Nil, fn(all: List[TExpr], a: TArm) -> List[TExpr] { cat(all, cat(opt_list(a.guard), Cons(a.body, Nil))) })),
+  XClosure(_, _, xs) => xs,
+  XApply(f, _, xs) => Cons(f, xs),
+  XReturn(x) => opt_list(x),
+  XAssert(c, shown) => Cons(c, shown),
+  _ => Nil,
+}

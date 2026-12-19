@@ -171,7 +171,7 @@ struct Literal {
 }
 
 fn with_templates(st: St, templates: Array[Literal]) -> St =
-  St { measured: st.measured, scopes: st.scopes, locals: st.locals, loops: st.loops, vars: st.vars, companions: st.companions, bounded: st.bounded, templates: templates, least: st.least, cx: st.cx }
+  St { measured: st.measured, named: st.named, origins: st.origins, scopes: st.scopes, locals: st.locals, loops: st.loops, vars: st.vars, companions: st.companions, bounded: st.bounded, templates: templates, least: st.least, cx: st.cx }
 
 // Whether a t"..." literal may make a `t`.
 fn makes_templates(fx: Fx, t: Ty) -> Bool = match (template_traits(fx), head_of(fx.g.adts, t)) {
@@ -293,7 +293,7 @@ fn template_literal(around: Fx, st: St, pieces: List[String], holes: List[parser
   // run (`log_call`).
   let origins = around.origins.unwrap_or(holes)
   let fx = with_origins(around, None)
-  let (began, targs) = fresh(st, fx.g.sigs.at(tt.from_template).decl.generics.len())
+  let (began, targs) = type_args(fx, st, tt.from_template, s)
   let ty = targs.get(0).unwrap_or(TyNever)
   let part = targs.get(1).unwrap_or(TyNever)
   let e = fn(kind: TKind, is: Ty) -> TExpr { TExpr { kind: kind, ty: is, span: s } }
@@ -510,7 +510,7 @@ fn note_method(fx: Fx, st: St, on: TExpr, args: List[parser.Expr], s: parser.Spa
   if provenance(fx).is_none() {
     return Ok((st, on))
   }
-  let (declared, tmp) = declare_local(with_scopes(st, Cons(Map.new(), st.scopes)), "?note", on.ty, false)
+  let (declared, tmp) = declare_local(with_scopes(st, Cons(Map.new(), st.scopes)), "?note", on.ty, false, s)
   let pat = fn(kind: parser.PatternKind) -> parser.Pattern { parser.Pattern { kind: kind, span: s } }
   let arm_of = fn(p: parser.Pattern, body: parser.Expr) -> parser.Arm { parser.Arm { pat: p, guard: None, body: body, span: s } }
   let failed = arm_of(pat(parser.PCtor("Err", Cons(pat(parser.PBind("?ce")), Nil))), written(parser.ECall("?error_note", Cons(var_of("?ce", s), Cons(text, Nil))), s))

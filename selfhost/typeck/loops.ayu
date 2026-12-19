@@ -57,12 +57,12 @@ fn for_expr(fx: Fx, st: St, pat: parser.Pattern, over: parser.Expr, body: parser
   }
   let (ready, sets) = match ends {
     Some((from, to)) => {
-      let (one_in, a) = declare_local(inside, "?from", TyInt, false)
-      let (both_in, b) = declare_local(one_in, "?to", TyInt, false)
+      let (one_in, a) = declare_local(inside, "?from", TyInt, false, s)
+      let (both_in, b) = declare_local(one_in, "?to", TyInt, false, s)
       (both_in, Cons(set(a, from), Cons(set(b, to), Nil)))
     },
     None => {
-      let (it_in, i) = declare_local(inside, "?for", ty, false)
+      let (it_in, i) = declare_local(inside, "?for", ty, false, s)
       (it_in, Cons(set(i, value), Nil))
     },
   }

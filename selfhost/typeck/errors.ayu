@@ -52,12 +52,12 @@ fn make_err(fx: Fx, st: St, ty: Ty, value: List[TExpr], args: List[parser.Expr],
     None => None,
   }
   match companion {
-    None => (st, e(XCall(p.made, joined(value, Cons(at, Nil))), ty)),
+    None => (of_prelude(fx, st, p.made, ty, s), e(XCall(p.made, joined(value, Cons(at, Nil))), ty)),
     Some(c) => {
       let kept = e(XLocal(c), p.steps)
       if name == "?e" || name == "?je" {
         let here = if name == "?je" { e(XStr("<text>:${s.line} ${fx.sig.decl.name} (join)"), TyStr) } else { at }
-        (st, e(XCall(p.passed, joined(value, Cons(kept, Cons(here, Nil)))), ty))
+        (of_prelude(fx, st, p.passed, ty, s), e(XCall(p.passed, joined(value, Cons(kept, Cons(here, Nil)))), ty))
       } else {
         alloc(Cons(kept, Nil))
       }
@@ -66,7 +66,7 @@ fn make_err(fx: Fx, st: St, ty: Ty, value: List[TExpr], args: List[parser.Expr],
 }
 
 fn with_companion(st: St, variable: Int, companion: Int) -> St =
-  St { measured: st.measured, scopes: st.scopes, locals: st.locals, loops: st.loops, vars: st.vars, companions: st.companions.insert(variable, companion), bounded: st.bounded, templates: st.templates, least: st.least, cx: st.cx }
+  St { measured: st.measured, named: st.named, origins: st.origins, scopes: st.scopes, locals: st.locals, loops: st.loops, vars: st.vars, companions: st.companions.insert(variable, companion), bounded: st.bounded, templates: st.templates, least: st.least, cx: st.cx }
 
 // The pattern `Err(sub)`, whose fields are `fields`, with the hidden one: a
 // variable that `sub` binds gets a companion.
@@ -186,7 +186,7 @@ fn try_expr(fx: Fx, st: St, x: parser.Expr, then: Option[parser.Arm], s: parser.
     _ => {},
   }
   let outer = now.scopes
-  let (kept, tmp) = declare_local(with_scopes(now, Cons(Map.new(), outer)), "?tried", ty, false)
+  let (kept, tmp) = declare_local(with_scopes(now, Cons(Map.new(), outer)), "?tried", ty, false, s)
   let ex = fn(kind: parser.ExprKind) -> parser.Expr { parser.Expr { kind: kind, span: s } }
   let pat = fn(kind: parser.PatternKind) -> parser.Pattern { parser.Pattern { kind: kind, span: s } }
   let arm = fn(p: parser.Pattern, body: parser.Expr) -> parser.Arm { parser.Arm { pat: p, guard: None, body: body, span: s } }

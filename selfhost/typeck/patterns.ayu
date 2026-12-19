@@ -25,7 +25,7 @@ enum Witness {
 }
 
 fn with_scopes(st: St, scopes: List[Map[String, Local]]) -> St =
-  St { measured: st.measured, scopes: scopes, locals: st.locals, loops: st.loops, vars: st.vars, companions: st.companions, bounded: st.bounded, templates: st.templates, least: st.least, cx: st.cx }
+  St { measured: st.measured, named: st.named, origins: st.origins, scopes: scopes, locals: st.locals, loops: st.loops, vars: st.vars, companions: st.companions, bounded: st.bounded, templates: st.templates, least: st.least, cx: st.cx }
 
 fn match_expr(fx: Fx, st: St, x: parser.Expr, arms: List[parser.Arm], s: parser.Span) -> Result[(St, TExpr), Stop] {
   // A parameter written as a pattern: see `match_params` in `selfhost/parser`.
@@ -110,7 +110,7 @@ fn pattern(fx: Fx, st: St, p: parser.Pattern, ty: Ty) -> Result[(St, TPat), Stop
       if twice {
         return wrong(s, "'${name}' is bound twice in this pattern")
       }
-      let (after, i) = declare_local(st, name, ty, false)
+      let (after, i) = declare_local(st, name, ty, false, s)
       Ok((after, QBind(i)))
     },
     parser.PInt(n) => literal(QInt(n), TyInt, "an integer"),

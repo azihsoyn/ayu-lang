@@ -2582,11 +2582,18 @@ fn shared_alloc_function(alloc: u32, heap_start: i32, bench: Option<BenchGen>) -
     f
 }
 
-/// The functions every module without threads may have, by name, as
-/// `selfhost/codegen` writes them: `tests/selfhost.rs` compares the two. The
+/// The functions every module may have, by name, as `selfhost/codegen`
+/// writes them: `tests/selfhost.rs` compares the two. Those of a module
+/// without threads, then those of one with threads (and secrets). The
 /// numbers of the functions they call are fixed.
 #[doc(hidden)]
 pub fn runtime_functions() -> Vec<(&'static str, Vec<u8>)> {
+    let mut all = runtime_functions_of(false);
+    all.extend(runtime_functions_of(true));
+    all
+}
+
+fn runtime_functions_of(threads: bool) -> Vec<(&'static str, Vec<u8>)> {
     const ALLOC: u32 = 300;
     let rc = RcPlan {
         types: Types::new(),
@@ -2594,16 +2601,20 @@ pub fn runtime_functions() -> Vec<(&'static str, Vec<u8>)> {
         drops: HashMap::new(),
         base: 302,
         closures: 0,
-        atomic: false,
+        atomic: threads,
         tasks: false,
         captures: Vec::new(),
         arrays: true,
-        marks: Vec::new(),
+        marks: if threads {
+            vec![Types::STRING]
+        } else {
+            Vec::new()
+        },
     };
     let string = Some(301);
     let (concat, slice) = (305, 306);
     let strings = [
-        str_concat_function(ALLOC, string, false, false),
+        str_concat_function(ALLOC, string, threads, threads),
         str_eq_function(),
         int_to_str_function(ALLOC),
         str_find_function(string),
@@ -2617,29 +2628,71 @@ pub fn runtime_functions() -> Vec<(&'static str, Vec<u8>)> {
         char_to_str_function(ALLOC),
         str_compare_function(string),
         str_compare_function(None),
-        str_append_int_function(ALLOC, string, true, false, false),
+        str_append_int_function(ALLOC, string, true, threads, threads),
         str_case_function(ALLOC, string),
         str_split_function(ALLOC, string),
-        str_append_short_function(concat, true, false, false),
+        str_append_short_function(concat, true, threads, threads),
         str_find_function(None),
         str_room_function(ALLOC),
         int_len_function(),
     ];
+    let free = if threads {
+        free_fast_function(ALLOC + 1 + FREE_SLOW, true)
+    } else {
+        free_function(false)
+    };
     let rest = [
-        ("ayu.free", free_function(false)),
-        ("ayu.dup", dup_function(false)),
+        ("ayu.free", free),
+        ("ayu.dup", dup_function(threads)),
         ("ayu.array_alloc", array_alloc_function(ALLOC)),
-        ("ayu.array_own", array_own_function(&rc, false, None)),
+        ("ayu.array_own", array_own_function(&rc, threads, None)),
         ("ayu.bytes_scan", bytes_scan_function(false)),
         ("ayu.bytes_skip_space", bytes_skip_space_function()),
         ("ayu.bytes_utf8", bytes_utf8_function()),
         ("ayu.bytes_scan_text", bytes_scan_function(true)),
     ];
-    std::iter::once(("ayu.alloc", alloc_function(None)))
+    let alloc = if threads {
+        alloc_fast_function(ALLOC + 1 + ALLOC_SLOW, None)
+    } else {
+        alloc_function(None)
+    };
+    let tasks = if threads {
+        task_functions(ALLOC, rc.free_index())
+    } else {
+        Vec::new()
+    };
+    std::iter::once(("ayu.alloc", alloc))
+        .chain(HELPERS.into_iter().zip(tasks))
         .chain(STR_HELPERS.into_iter().zip(strings))
         .chain(rest)
         .map(|(name, f)| (name, f.into_raw_body()))
         .collect()
+}
+
+/// The functions after `ayu.alloc` in a module with tasks, with the numbers
+/// that `selfhost/codegen` gives them in that comparison.
+fn task_functions(alloc: u32, free: u32) -> Vec<Function> {
+    let waits = Waits {
+        wake_all: Some(10),
+        me: 5,
+        deadlines: true,
+    };
+    let (drop, me) = (Some(12), waits.me);
+    let [wait, cancelled, fail] = [TASK_WAIT, CANCELLED, FAIL].map(|f| alloc + 1 + f);
+    vec![
+        task_wait_function(None, waits, fail),
+        school_end_function(wait, drop),
+        school_prune_function(wait, drop),
+        adopt_function(),
+        task_settle_function(None, waits, me, cancelled, None),
+        cancelled_function(me, Some(11)),
+        cancel_function(None, waits),
+        task_join_function(None, waits, me, cancelled, None, fail),
+        fail_function(),
+        shared_alloc_function(alloc, 4096, None),
+        shared_free_function(alloc, free),
+        give_back_function(),
+    ]
 }
 
 /// What the range analysis proves of a program, as [`emit`] asks it.

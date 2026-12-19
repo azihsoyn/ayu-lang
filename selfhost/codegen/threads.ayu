@@ -1,0 +1,520 @@
+// Allocation in a module with threads, whose memory is shared: the functions
+// of `src/codegen.rs`, instruction by instruction. Each thread has a cache
+// of freed objects and a chunk of new memory of its own, so most of the time
+// it neither takes a lock nor runs an atomic instruction.
+
+import "wasm"
+
+// The lock that guards the free lists, which are shared: slot `k` heads a
+// stack of batches of freed objects of size `8 * k`. A batch is a list
+// linked through the objects' first words, and the header of its first
+// object (the count's place) links to the next batch.
+const free_lock: Int = 4
+
+// Address 0 holds the number of heap bytes handed out.
+const heap_cell: Int = 0
+
+// The list of caches that no thread uses, linked through their first words.
+// An i64: the first cache in its low half, and in its high half a count of
+// the changes made to the list, so that a thread can take a cache or leave
+// one with a compare-and-exchange and no lock (a head that is the same cache
+// again after other changes does not compare equal).
+const idle_caches: Int = free_lists + 4 * 140
+
+// The global that holds the running thread's cache of freed objects, or 0 in
+// the thread that runs `main` until it first allocates or frees. A module
+// with threads keeps the end of its heap in memory, so the global `heap_ptr`
+// is free for this.
+//
+// A cache has 16 bytes for each size `8 * k`, at `16 * k`: `[0]` a list of
+// freed objects, `[4]` how many, `[8]` a spare batch, `[12]` how many
+// objects a batch has, or 0 for `first_batch`. Allocating pops the list and
+// freeing pushes. Only a full list (a batch) or an empty one goes to the
+// shared lists, a batch at a time.
+const thread_cache: Int = heap_ptr
+
+const cache_count: Int = 4
+
+const cache_spare: Int = 8
+
+const cache_limit: Int = 12
+
+// In a cache, after the sizes' 16 bytes: 1 once a size's batch has grown,
+// until the task gives back what it kept.
+const cache_grown: Int = 16 * 129
+
+const cache_size: Int = cache_grown + 4
+
+// In a cache, where no size's 16 bytes are: what is left of the thread's
+// chunk of new memory, from here to the end, and the size of its next chunk,
+// or 0 for `first_chunk`. Not at 0, where a cache that no thread uses links
+// to the next.
+const cache_chunk: Int = 4
+
+const cache_chunk_end: Int = 8
+
+const cache_chunk_size: Int = 12
+
+// The most memory a thread takes for its new small objects at a time. With
+// one end of the heap for all, the objects of different threads would lie in
+// the same lines of the CPU's cache, and every change of a count in one
+// thread would take the line from the others.
+const largest_chunk: Int = 64 * 1024
+
+// A thread's first chunk; each next one is twice the last. More than
+// `small_max`, so that a chunk is a large object.
+const first_chunk: Int = 2 * 1024
+
+// A batch's objects at first, and the most bytes of objects of one size that
+// a batch grows to.
+const first_batch: Int = 32
+
+const batch_bytes: Int = 64 * 1024
+
+// Pushes how many objects a batch of the size whose 16 bytes of the cache
+// are at local `cell` has: `first_batch` at first, more once the thread has
+// passed batches to and from the shared lists (see `grow_batch`).
+fn batch_of(before: wasm.Code, cell: Int) -> wasm.Code {
+  var s = before
+  s = s.local_get(cell).i32_load(cache_limit)
+  s = s.i32_const(first_batch)
+  s = s.local_get(cell).i32_load(cache_limit)
+  s = s.select_()
+  s
+}
+
+// Doubles the batch of the size in local `size`, whose 16 bytes of the
+// cache are at local `cell`, up to `batch_bytes` of objects: the thread
+// has just given the shared lists a batch, or taken one.
+fn grow_batch(before: wasm.Code, cell: Int, size: Int) -> wasm.Code {
+  var s = before
+  s = s.local_get(cell)
+  s = batch_of(s, cell)
+  s = s.i32_const(1).i32_shl()
+  s = s.i32_const(batch_bytes).local_get(size).i32_div_u()
+  s = batch_of(s, cell)
+  s = s.i32_const(1).i32_shl()
+  s = s.i32_const(batch_bytes).local_get(size).i32_div_u()
+  s = s.i32_lt_u()
+  s = s.select_()
+  s = s.i32_store(cache_limit)
+  s = s.global_get(thread_cache).i32_const(1).i32_store(cache_grown)
+  s
+}
+
+// Pushes the word in the header of the object in local `object`, where its
+// count is: for the first object of a batch, the next batch.
+fn get_count(before: wasm.Code, object: Int) -> wasm.Code = before.local_get(object).i32_const(header_bytes).i32_sub().i32_load(hdr_rc)
+
+// Takes the allocator lock at `free_lock`: 0 when free, 1 when held, 2
+// when held and a thread may be waiting for it. It is held only inside the
+// allocator, which never blocks or yields, so it is nearly always free (and
+// under the deterministic scheduler, always). A thread that finds it held
+// sleeps instead of spinning: the holder may have been stopped by the host
+// in the middle, and spinning would burn the time it needs to finish.
+fn spin_lock(before: wasm.Code) -> wasm.Code {
+  var s = before
+  s = s.block(wasm.NoValue)
+  s = s.i32_const(free_lock).i32_const(0).i32_const(1).i32_atomic_rmw_cmpxchg(0).i32_eqz().br_if(0)
+  s = s.loop_(wasm.NoValue)
+  s = s.i32_const(free_lock).i32_const(2).i32_atomic_rmw_xchg(0).i32_eqz().br_if(1)
+  s = s.i32_const(free_lock).i32_const(2).i64_const(-1).memory_atomic_wait32(0).drop().br(0)
+  s = s.end()
+  s = s.end()
+  s
+}
+
+fn unlock(before: wasm.Code) -> wasm.Code {
+  var s = before
+  s = s.i32_const(free_lock).i32_const(0).i32_atomic_rmw_xchg(0).i32_const(2).i32_eq()
+  s = s.if_(wasm.NoValue)
+  s = s.i32_const(free_lock).i32_const(1).memory_atomic_notify(0).drop()
+  s = s.end()
+  s
+}
+
+// Takes the first object of at least the size in local `size` from the list
+// of large objects and returns it from the enclosing function. `cell` is
+// the cell that links to `object`: the list head, or the previous object.
+fn first_fit_shared(before: wasm.Code, size: Int, object: Int, cell: Int) -> wasm.Code {
+  var s = before
+  s = spin_lock(s)
+  s = s.i32_const(free_lists).local_set(cell)
+  s = s.block(wasm.NoValue).loop_(wasm.NoValue)
+  s = s.local_get(cell).i32_load(0).local_tee(object).i32_eqz().br_if(1)
+  s = s.local_get(object).i32_const(header_bytes).i32_sub().i32_load(hdr_size).local_get(size).i32_ge_u()
+  s = s.if_(wasm.NoValue)
+  s = s.local_get(cell).local_get(object).i32_load(0).i32_store(0)
+  s = set_count(s, object, fn(before: wasm.Code) -> wasm.Code { before.i32_const(1) })
+  s = unlock(s)
+  s = s.local_get(object).return_()
+  s = s.end()
+  s = s.local_get(object).local_set(cell)
+  s = s.br(0).end().end()
+  s = unlock(s)
+  s
+}
+
+// Pushes the address of the shared list for the size in local `size`.
+fn shared_list(before: wasm.Code, size: Int) -> wasm.Code = before.local_get(size).i32_const(1).i32_shr_u().i32_const(free_lists).i32_add()
+
+// Pushes the high half of the i64 local `head` plus one, the low half 0.
+fn bump_changes(before: wasm.Code, head: Int) -> wasm.Code = before.local_get(head).i64_const(32).i64_shr_u().i64_const(1).i64_add().i64_const(32).i64_shl()
+
+// Gives the thread its cache of freed objects: one that an ended thread
+// left, or a new one. A task takes it as it starts, and the thread that is
+// not a task at its first allocation or free. It takes no lock (see
+// `idle_caches`): every task does this, and they start many at a time. Locals
+// `cache` (i32) and `head` (i64) are scratch.
+fn enter_cache(before: wasm.Code, alloc: Int, cache: Int, head: Int) -> wasm.Code {
+  var s = before
+  // Left with a cache in `cache`.
+  s = s.block(wasm.NoValue)
+  s = s.loop_(wasm.NoValue)
+  s = s.i32_const(idle_caches).i64_atomic_load(0).local_tee(head).i32_wrap_i64().local_tee(cache)
+  s = s.if_(wasm.NoValue)
+  // The list without its first cache. Another thread may have taken the
+  // cache since, so what is read from it may be anything: the exchange
+  // then fails, as the count has moved.
+  s = s.i32_const(idle_caches).local_get(head)
+  s = bump_changes(s, head)
+  s = s.local_get(cache).i32_load(0).i64_extend_i32_u().i64_or()
+  s = s.i64_atomic_rmw_cmpxchg(0).local_get(head).i64_eq().br_if(2)
+  s = s.br(1)
+  s = s.end()
+  s = s.end()
+  // The list is empty.
+  // Larger than the sizes a cache holds, so this does not come back here.
+  s = s.i32_const(cache_size).call(alloc).local_tee(cache).i32_const(0).i32_const(cache_size).memory_fill()
+  s = s.end()
+  s = s.local_get(cache).global_set(thread_cache)
+  s
+}
+
+// In a module with threads: pops a free object of the size in local `size`
+// (already rounded) and returns it from the enclosing function, or falls
+// through if there is none. A task takes it from its cache, which it fills
+// a batch at a time from the shared lists, and so does the thread that is
+// not a task, which gets its cache here the first time (`alloc` is this
+// function). Locals `object` and `cell` are scratch.
+fn pop_shared(before: wasm.Code, alloc: Int, size: Int, object: Int, cell: Int, head: Int) -> wasm.Code {
+  var s = before
+  // Run again once the thread has a cache.
+  s = s.loop_(wasm.NoValue)
+  s = s.local_get(size).i32_const(small_max).i32_le_u()
+  s = s.if_(wasm.NoValue)
+  s = s.global_get(thread_cache)
+  s = s.if_(wasm.NoValue)
+  // cell = the cache's 16 bytes for this size
+  s = s.global_get(thread_cache).local_get(size).i32_const(1).i32_shl().i32_add().local_set(cell)
+  // Left with nothing to pop.
+  s = s.block(wasm.NoValue)
+  // Left with the list's first object.
+  s = s.block(wasm.NoValue)
+  s = s.local_get(cell).i32_load(0).local_tee(object).br_if(0)
+  // The list is empty: the spare batch becomes the list.
+  s = s.local_get(cell).i32_load(cache_spare).local_tee(object)
+  s = s.if_(wasm.NoValue)
+  s = s.local_get(cell).i32_const(0).i32_store(cache_spare)
+  s = s.local_get(cell)
+  s = batch_of(s, cell)
+  s = s.i32_store(cache_count)
+  s = s.br(1)
+  s = s.end()
+  // No spare either: a batch from the shared list.
+  s = spin_lock(s)
+  s = shared_list(s, size)
+  s = s.i32_load(0).local_tee(object)
+  s = s.if_(wasm.NoValue)
+  s = shared_list(s, size)
+  s = get_count(s, object)
+  s = s.i32_store(0)
+  s = unlock(s)
+  // The batch was made by a thread whose batches may be longer or
+  // shorter than this one's. The count is then wrong, which only moves
+  // where this list next becomes a batch: its end is where its link is 0.
+  s = s.local_get(cell)
+  s = batch_of(s, cell)
+  s = s.i32_store(cache_count)
+  s = grow_batch(s, cell, size)
+  s = s.br(1)
+  s = s.end()
+  s = unlock(s)
+  s = s.br(1)
+  s = s.end()
+  // Pop `object`.
+  s = s.local_get(cell).local_get(object).i32_load(0).i32_store(0)
+  s = s.local_get(cell).local_get(cell).i32_load(cache_count).i32_const(1).i32_sub().i32_store(cache_count)
+  s = set_count(s, object, fn(before: wasm.Code) -> wasm.Code { before.i32_const(1) })
+  s = s.local_get(object).return_()
+  s = s.end()
+  // None freed anywhere: new memory, from the thread's own chunk (see
+  // `largest_chunk`), and a new chunk when it is used up.
+  s = s.loop_(wasm.NoValue)
+  s = s.global_get(thread_cache).i32_load(cache_chunk).local_tee(object)
+  s = s.if_(wasm.NoValue)
+  s = s.local_get(object).i32_const(header_bytes).i32_add().local_tee(object).local_get(size).i32_add().global_get(thread_cache).i32_load(cache_chunk_end).i32_le_u()
+  s = s.if_(wasm.NoValue)
+  s = s.global_get(thread_cache).local_get(object).local_get(size).i32_add().i32_store(cache_chunk)
+  s = s.local_get(object).i32_const(header_bytes).i32_sub().local_get(size).i32_store(hdr_size)
+  s = set_count(s, object, fn(before: wasm.Code) -> wasm.Code { before.i32_const(1) })
+  s = s.local_get(object).return_()
+  s = s.end()
+  s = s.end()
+  // The next chunk is twice the last, from `first_chunk` to
+  // `largest_chunk`: a task that allocates little holds little. Larger than
+  // the sizes a cache holds, so this does not come back here.
+  s = s.global_get(thread_cache).i32_load(cache_chunk_size).local_tee(cell).i32_const(first_chunk).local_get(cell).select_().local_tee(cell).call(alloc).local_set(object)
+  s = s.global_get(thread_cache).local_get(object).i32_store(cache_chunk)
+  // To the end of the object it got, which may be larger than asked:
+  // a large object comes whole from the first one on the list that is
+  // large enough.
+  s = s.global_get(thread_cache).local_get(object).local_get(object).i32_const(header_bytes).i32_sub().i32_load(hdr_size).i32_add().i32_store(cache_chunk_end)
+  s = s.global_get(thread_cache).local_get(cell).i32_const(1).i32_shl().i32_const(largest_chunk).local_get(cell).i32_const(largest_chunk).i32_lt_u().select_().i32_store(cache_chunk_size)
+  s = s.br(0)
+  s = s.end()
+  s = s.else_()
+  // The thread that is not a task, at its first allocation: with a
+  // cache like a task's, it takes the allocator's lock once in a
+  // batch too.
+  s = enter_cache(s, alloc, object, head)
+  // Again, from the loop's start.
+  s = s.br(2)
+  s = s.end()
+  s = s.else_()
+  s = first_fit_shared(s, size, object, cell)
+  s = s.end()
+  s = s.end()
+  s
+}
+
+// At the end of a task, before `leave_cache`: what the task kept because it
+// was busy goes to the shared lists, so that a cache no task uses holds
+// little. For each size whose batch has grown (see `grow_batch`), its list
+// and spare batch go to the shared list as two batches, and the size starts
+// again at `first_batch`. A task that took more than one chunk gives the rest of
+// its chunk to the list of large objects, and the next task starts again at
+// `first_chunk`. Tasks end a moment after they say they have, so a task
+// that starts then takes a new cache: without this, every such cache kept
+// up to 64 KB of each size and a chunk. With `chunk` false, the batches
+// only: before a task waits (see `give_back_function`), when it keeps its chunk to
+// go on with (the chunk's rest given away at each wait took more memory, in
+// `bench/server`, than it saved). Locals `cell`, `object` and `size` are
+// scratch.
+fn give_back(before: wasm.Code, cell: Int, object: Int, size: Int, chunk: Bool) -> wasm.Code {
+  var s = before
+  // The sizes, if one has grown: `cell` from the cache's 16 bytes for 8 to
+  // those for `small_max`.
+  s = s.global_get(thread_cache).i32_load(cache_grown)
+  s = s.if_(wasm.NoValue)
+  s = s.global_get(thread_cache).i32_const(0).i32_store(cache_grown)
+  s = s.global_get(thread_cache).i32_const(16).i32_add().local_set(cell)
+  s = s.loop_(wasm.NoValue)
+  s = s.local_get(cell).i32_load(cache_limit)
+  s = s.if_(wasm.NoValue)
+  s = s.local_get(cell).global_get(thread_cache).i32_sub().i32_const(1).i32_shr_u().local_set(size)
+  for at in [0, cache_spare] {
+    s = s.local_get(cell).i32_load(at).local_tee(object)
+    s = s.if_(wasm.NoValue)
+    s = spin_lock(s)
+    s = set_count(s, object, fn(before: wasm.Code) -> wasm.Code { shared_list(before, size).i32_load(0) })
+    s = shared_list(s, size)
+    s = s.local_get(object).i32_store(0)
+    s = unlock(s)
+    s = s.end()
+  }
+  s = s.local_get(cell).i64_const(0).i64_store(0)
+  s = s.local_get(cell).i64_const(0).i64_store(8)
+  s = s.end()
+  s = s.local_get(cell).i32_const(16).i32_add().local_tee(cell).global_get(thread_cache).i32_const(cache_grown).i32_add().i32_lt_u().br_if(0)
+  s = s.end()
+  s = s.end()
+  if !chunk {
+    return s
+  }
+  // The rest of the chunk, if the task took more than its first.
+  s = s.global_get(thread_cache).i32_load(cache_chunk_size).i32_const(2 * first_chunk).i32_gt_u()
+  s = s.if_(wasm.NoValue)
+  // What is left is `end - chunk`, which may be less than a header
+  // (or 0): compared before the header is taken off, so that it does
+  // not wrap around to a large size and give away the memory after
+  // the chunk, which another object holds.
+  s = s.global_get(thread_cache).i32_load(cache_chunk_end).global_get(thread_cache).i32_load(cache_chunk).local_tee(object).i32_sub().local_tee(size).i32_const(header_bytes + small_max).i32_gt_u()
+  s = s.if_(wasm.NoValue)
+  s = s.local_get(size).i32_const(header_bytes).i32_sub().local_set(size)
+  s = s.local_get(object).local_get(size).i32_store(hdr_size)
+  s = s.local_get(object).i32_const(header_bytes).i32_add().local_set(object)
+  s = spin_lock(s)
+  s = s.local_get(object).i32_const(free_lists).i32_load(0).i32_store(0)
+  s = s.i32_const(free_lists).local_get(object).i32_store(0)
+  s = unlock(s)
+  s = s.global_get(thread_cache).i32_const(0).i32_store(cache_chunk)
+  s = s.global_get(thread_cache).i32_const(0).i32_store(cache_chunk_end)
+  s = s.end()
+  s = s.global_get(thread_cache).i32_const(0).i32_store(cache_chunk_size)
+  s = s.end()
+  s
+}
+
+// `give_back` in a thread that has a cache.
+fn give_back_function() -> (wasm.Code, Array[Int]) {
+  let cell = 0
+  let object = 1
+  let size = 2
+  var s = wasm.no_code()
+  s = s.global_get(thread_cache)
+  s = s.if_(wasm.NoValue)
+  s = give_back(s, cell, object, size, false)
+  s = s.end()
+  s = s.end()
+  (s, [wasm.type_i32(), wasm.type_i32(), wasm.type_i32()])
+}
+
+// `ayu.alloc` in a module with threads: what is most often done, an
+// object popped off the task's cache, in a function of its own, which saves
+// few registers; anything else is `ayu.alloc_slow` (`shared_alloc_function`),
+// which does it all again. (One function for both saved and restored ten
+// registers at every call: allocating took 14% of a program that reads JSON.)
+fn alloc_fast_function(slow: Int) -> (wasm.Code, Array[Int]) {
+  let size = 0
+  let cell = 1
+  let object = 2
+  var s = wasm.no_code()
+  // size = max(8, (size + 7) & ~7)
+  s = s.local_get(size).i32_const(7).i32_add().i32_const(-8).i32_and().local_tee(size).i32_const(8).local_get(size).i32_const(8).i32_gt_u().select_().local_set(size)
+  s = s.local_get(size).i32_const(small_max).i32_le_u()
+  s = s.if_(wasm.NoValue)
+  s = s.global_get(thread_cache).local_tee(cell)
+  s = s.if_(wasm.NoValue)
+  s = s.local_get(cell).local_get(size).i32_const(1).i32_shl().i32_add().local_tee(cell).i32_load(0).local_tee(object)
+  s = s.if_(wasm.NoValue)
+  s = s.local_get(cell).local_get(object).i32_load(0).i32_store(0)
+  s = s.local_get(cell).local_get(cell).i32_load(cache_count).i32_const(1).i32_sub().i32_store(cache_count)
+  s = set_count(s, object, fn(before: wasm.Code) -> wasm.Code { before.i32_const(1) })
+  s = s.local_get(object).return_()
+  s = s.end()
+  s = s.end()
+  s = s.end()
+  s = s.local_get(size).call(slow)
+  s = s.end()
+  (s, [wasm.type_i32(), wasm.type_i32()])
+}
+
+// `ayu.alloc_slow`: an object from the thread's cache, or new memory. The
+// end of the heap is in shared memory and moves with an atomic addition.
+// Racing threads may both grow the memory, which only wastes a page.
+fn shared_alloc_function(alloc: Int, heap_start: Int) -> (wasm.Code, Array[Int]) {
+  let size = 0
+  let object = 1
+  let end = 2
+  let cell = 3
+  let head = 4
+  var s = wasm.no_code()
+  // size = max(8, (size + 7) & ~7)
+  s = s.local_get(size).i32_const(7).i32_add().i32_const(-8).i32_and().local_tee(size).i32_const(8).local_get(size).i32_const(8).i32_gt_u().select_().local_set(size)
+  s = pop_shared(s, alloc, size, object, cell, head)
+  s = s.local_get(size).i32_const(header_bytes).i32_add().local_set(end)
+  s = s.i32_const(0).local_get(end).i32_atomic_rmw_add(heap_cell).i32_const(heap_start).i32_add().local_set(object)
+  s = s.local_get(object).local_get(end).i32_add().local_set(end)
+  s = s.block(wasm.NoValue).loop_(wasm.NoValue)
+  // while end > memory.size * 64KiB
+  s = s.local_get(end).memory_size().i32_const(16).i32_shl().i32_le_u().br_if(1)
+  s = s.local_get(end).memory_size().i32_const(16).i32_shl().i32_sub().i32_const(16).i32_shr_u().i32_const(1).i32_add().memory_grow().i32_const(-1).i32_eq()
+  // Growing failed: out of memory, unless another thread grew it meanwhile.
+  s = s.if_(wasm.NoValue)
+  s = s.local_get(end).memory_size().i32_const(16).i32_shl().i32_gt_u()
+  s = s.if_(wasm.NoValue).unreachable().end()
+  s = s.end()
+  s = s.br(0).end().end()
+  // The header.
+  s = s.local_get(object).local_get(size).i32_store(hdr_size)
+  s = s.local_get(object).i32_const(1).i32_store(hdr_rc)
+  s = s.local_get(object).i32_const(header_bytes).i32_add()
+  s = s.end()
+  (s, [wasm.type_i32(), wasm.type_i32(), wasm.type_i32(), wasm.type_i64()])
+}
+
+// `ayu.free` in a module with threads: an object pushed on the task's
+// cache while its list is short of a batch, in a function of its own (see
+// `alloc_fast_function`); anything else is `ayu.free_slow`
+// (`shared_free_function`).
+fn free_fast_function(slow: Int, wipes: Bool) -> (wasm.Code, Array[Int]) {
+  let object = 0
+  let size = 1
+  let cell = 2
+  let count = 3
+  var s = wasm.no_code()
+  if wipes {
+    s = wipe_marked(s, object)
+  }
+  s = s.local_get(object).i32_const(header_bytes).i32_sub().i32_load(hdr_size).local_tee(size).i32_const(small_max).i32_le_u()
+  s = s.if_(wasm.NoValue)
+  s = s.global_get(thread_cache).local_tee(cell)
+  s = s.if_(wasm.NoValue)
+  s = s.local_get(cell).local_get(size).i32_const(1).i32_shl().i32_add().local_tee(cell).i32_load(cache_count).i32_const(1).i32_add().local_tee(count)
+  s = batch_of(s, cell)
+  s = s.i32_lt_u()
+  s = s.if_(wasm.NoValue)
+  s = s.local_get(object).local_get(cell).i32_load(0).i32_store(0)
+  s = s.local_get(cell).local_get(object).i32_store(0)
+  s = s.local_get(cell).local_get(count).i32_store(cache_count)
+  s = s.return_()
+  s = s.end()
+  s = s.end()
+  s = s.end()
+  s = s.local_get(object).call(slow)
+  s = s.end()
+  (s, [wasm.type_i32(), wasm.type_i32(), wasm.type_i32()])
+}
+
+// `ayu.free_slow(object)` in a module with threads. A task pushes the object on
+// its cache's list for the size, and when the list is a full batch makes it
+// the spare, giving the spare it had to the shared list. The thread that is
+// not a task does the same, with the cache it gets here if it has none yet
+// (`alloc` and `free` are the allocator and `ayu.free`).
+fn shared_free_function(alloc: Int, free: Int) -> (wasm.Code, Array[Int]) {
+  let object = 0
+  let size = 1
+  let cell = 2
+  let other = 3
+  let head = 4
+  var s = wasm.no_code()
+  s = s.local_get(object).i32_const(header_bytes).i32_sub().i32_load(hdr_size).local_tee(size).i32_const(small_max).i32_le_u()
+  s = s.if_(wasm.NoValue)
+  s = s.global_get(thread_cache)
+  s = s.if_(wasm.NoValue)
+  s = s.global_get(thread_cache).local_get(size).i32_const(1).i32_shl().i32_add().local_set(cell)
+  s = s.local_get(object).local_get(cell).i32_load(0).i32_store(0)
+  s = s.local_get(cell).local_get(object).i32_store(0)
+  s = s.local_get(cell).i32_load(cache_count).i32_const(1).i32_add().local_tee(other)
+  s = batch_of(s, cell)
+  s = s.i32_ge_u()
+  s = s.if_(wasm.NoValue)
+  s = s.local_get(cell).i32_load(cache_spare).local_tee(other)
+  s = s.if_(wasm.NoValue)
+  s = spin_lock(s)
+  s = set_count(s, other, fn(before: wasm.Code) -> wasm.Code { shared_list(before, size).i32_load(0) })
+  s = shared_list(s, size)
+  s = s.local_get(other).i32_store(0)
+  s = unlock(s)
+  s = grow_batch(s, cell, size)
+  s = s.end()
+  s = s.local_get(cell).local_get(object).i32_store(cache_spare)
+  s = s.local_get(cell).i32_const(0).i32_store(0)
+  s = s.i32_const(0).local_set(other)
+  s = s.end()
+  s = s.local_get(cell).local_get(other).i32_store(cache_count)
+  s = s.else_()
+  // The thread that is not a task, when it frees before it allocates.
+  s = enter_cache(s, alloc, other, head)
+  s = s.local_get(object).call(free)
+  s = s.end()
+  s = s.else_()
+  s = spin_lock(s)
+  s = s.local_get(object).i32_const(free_lists).i32_load(0).i32_store(0)
+  s = s.i32_const(free_lists).local_get(object).i32_store(0)
+  s = unlock(s)
+  s = s.end()
+  s = s.end()
+  (s, [wasm.type_i32(), wasm.type_i32(), wasm.type_i32(), wasm.type_i64()])
+}

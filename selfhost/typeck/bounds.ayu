@@ -1,0 +1,81 @@
+// Whether the type arguments of a call implement the traits that the
+// function asks of them, as the end of `FnChecker::check` in
+// `src/typeck.rs` decides. Traits with type parameters are not here yet.
+
+import "parser"
+
+// A call of a function with bounds.
+struct Bounded {
+  callee: Int
+  targs: List[Ty]
+  span: parser.Span
+}
+
+fn with_bounded(st: St, c: Bounded) -> St =
+  St { scopes: st.scopes, locals: st.locals, loops: st.loops, vars: st.vars, companions: st.companions, bounded: st.bounded.push(c) }
+
+fn check_bounds(fx: Fx, callee: Int, targs: List[Ty], s: parser.Span) -> Result[(), Stop] {
+  let sig = fx.g.sigs.at(callee)
+  let d = sig.decl
+  var types = targs
+  var params = d.generics
+  for traits in sig.bounds {
+    match (types, params) {
+      (Cons(t, types_left), Cons(param, params_left)) => {
+        for app in traits {
+          let tr = fx.g.traits.at(app.trait_index).name
+          if holds_personal(fx, t, Nil) {
+            return todo("a bound of a type with a PII or a Secret in it")
+          }
+          if tr != "PIIFree" && !implements(fx, t, app) {
+            if d.name.starts_with("std/html.") || d.name == "gen_input" {
+              return todo("a value that markup or a test's input cannot be")
+            }
+            let n = ty_named(fx, t)
+            let who = match d.owner {
+              Some(o) => "the method '${o.method}'",
+              None => "'${d.name}'",
+            }
+            return wrong(s, "type ${n} does not implement trait '${tr}', which ${who} needs for ${param}; add `impl ${tr} for ${n} { ... }`")
+          }
+        }
+        types = types_left
+        params = params_left
+      },
+      _ => {},
+    }
+  }
+  Ok(())
+}
+
+fn implements(fx: Fx, t: Ty, app: TraitApp) -> Bool = match head_of(fx.g.adts, t) {
+  Some(head) => fx.g.impls.contains("${show_app(fx.g.adts, fx.g.caps, fx.g.traits, Nil, app)} ${head}"),
+  None => false,
+}
+
+// Whether `t` holds a `PII` or a `Secret`, at any depth. `seen` are the
+// types whose declarations are being looked at.
+fn holds_personal(fx: Fx, t: Ty, seen: List[Int]) -> Bool = match t {
+  TyAdt(a, args) => {
+    let def = fx.g.adts.at(a)
+    let hidden_type = Some(a) == prelude_type(fx, "PII") || Some(a) == prelude_type(fx, "Secret")
+    if hidden_type {
+      true
+    } else if def.name == "std/json.Exposed" {
+      false
+    } else if args.any(fn(x: Ty) -> Bool { holds_personal(fx, x, seen) }) {
+      true
+    } else if has_int(seen, a) {
+      false
+    } else {
+      let inside = Cons(a, seen)
+      let held = fn(x: Ty) -> Bool { holds_personal(fx, x, inside) }
+      match def.kind {
+        KStruct(fields) => fields.any(fn(f: (String, Ty)) -> Bool { held(f.1) }),
+        KEnum(variants) => variants.any(fn(v: VariantDef) -> Bool { v.fields.any(held) }),
+        _ => false,
+      }
+    }
+  },
+  _ => false,
+}

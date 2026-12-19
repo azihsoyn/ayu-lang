@@ -4,11 +4,12 @@
 //
 // So far: literals but floats, variables, operators on the built-in types,
 // blocks, `if`, `while`, `return`, `?` (`errors.ayu`), `match`
-// (`patterns.ayu`), fields, struct
-// literals, constructors, and calls of functions and methods (`methods.ayu`
-// has the compiler's own) without trait bounds and capability variables. A body with anything else
-// stops at it with `Todo`, which says what; `tests/selfhost.rs` compares the
-// others with the Rust compiler's.
+// (`patterns.ayu`), fields, struct literals, constructors, and calls of
+// functions and methods (`methods.ayu` has the compiler's own, `bounds.ayu`
+// the traits they ask for) without capability variables and bounds of
+// generic traits. A body with anything else stops at it with `Todo`, which
+// says what; `tests/selfhost.rs` compares the others with the Rust
+// compiler's.
 
 import "parser"
 
@@ -94,6 +95,9 @@ struct St {
   // For a variable that holds an error: the local with its provenance, as
   // in `src/typeck/provenance.rs`.
   companions: Map[Int, Int]
+  // The calls of functions with bounds, which are checked when the body's
+  // types are known.
+  bounded: Array[Bounded]
 }
 
 fn todo[T](what: String) -> Result[T, Stop] = Err(Todo(what))
@@ -113,7 +117,7 @@ fn declare_local(st: St, name: String, ty: Ty, mutable: Bool) -> (St, Int) {
     Cons(s, rest) => Cons(s.insert(name, v), rest),
     Nil => Cons(Map.new().insert(name, v), Nil),
   }
-  (St { scopes: scopes, locals: st.locals.push(ty), loops: st.loops, vars: st.vars, companions: st.companions }, index)
+  (St { scopes: scopes, locals: st.locals.push(ty), loops: st.loops, vars: st.vars, companions: st.companions, bounded: st.bounded }, index)
 }
 
 fn find_local(scopes: List[Map[String, Local]], name: String) -> Option[Local] = match scopes {
@@ -126,7 +130,7 @@ fn find_local(scopes: List[Map[String, Local]], name: String) -> Option[Local] =
 
 // A local without a name.
 fn new_local(st: St, ty: Ty) -> (St, Int) =
-  (St { scopes: st.scopes, locals: st.locals.push(ty), loops: st.loops, vars: st.vars, companions: st.companions }, st.locals.len())
+  (St { scopes: st.scopes, locals: st.locals.push(ty), loops: st.loops, vars: st.vars, companions: st.companions, bounded: st.bounded }, st.locals.len())
 
 // The function `name` means here. The prelude's functions without `pub` are
 // its own (SPEC §4).
@@ -180,7 +184,7 @@ fn occurs(v: Int, t: Ty) -> Bool = match t {
 }
 
 fn with_vars(st: St, vars: Array[Option[Ty]]) -> St =
-  St { scopes: st.scopes, locals: st.locals, loops: st.loops, vars: vars, companions: st.companions }
+  St { scopes: st.scopes, locals: st.locals, loops: st.loops, vars: vars, companions: st.companions, bounded: st.bounded }
 
 // New variables for `n` type arguments.
 fn fresh(st: St, n: Int) -> (St, List[Ty]) {
@@ -299,7 +303,7 @@ fn require(fx: Fx, needed: List[Int], callee: String, s: parser.Span) -> Result[
 
 fn block(fx: Fx, st: St, b: parser.Block) -> Result[(St, TExpr), Stop] {
   let outer = st.scopes
-  var now = St { scopes: Cons(Map.new(), outer), locals: st.locals, loops: st.loops, vars: st.vars, companions: st.companions }
+  var now = St { scopes: Cons(Map.new(), outer), locals: st.locals, loops: st.loops, vars: st.vars, companions: st.companions, bounded: st.bounded }
   var stmts: Array[TExpr] = []
   var diverges = false
   for s in b.stmts {
@@ -320,7 +324,7 @@ fn block(fx: Fx, st: St, b: parser.Block) -> Result[(St, TExpr), Stop] {
     None => {},
   }
   let t = TExpr { kind: XBlock(stmts.to_list(), tail), ty: if diverges { TyNever } else { ty }, span: b.span }
-  Ok((St { scopes: outer, locals: now.locals, loops: now.loops, vars: now.vars, companions: now.companions }, t))
+  Ok((St { scopes: outer, locals: now.locals, loops: now.loops, vars: now.vars, companions: now.companions, bounded: now.bounded }, t))
 }
 
 fn stmt(fx: Fx, st: St, s: parser.Stmt) -> Result[(St, TExpr), Stop] = match s {
@@ -424,9 +428,9 @@ fn expr(fx: Fx, st: St, e: parser.Expr) -> Result[(St, TExpr), Stop] {
       }
       let (tested, cond) = expr(fx, st, c)?
       let after = expect(fx, tested, TyBool, cond, s)?
-      let inside = St { scopes: after.scopes, locals: after.locals, loops: after.loops + 1, vars: after.vars, companions: after.companions }
+      let inside = St { scopes: after.scopes, locals: after.locals, loops: after.loops + 1, vars: after.vars, companions: after.companions, bounded: after.bounded }
       let (done, t) = block(fx, inside, body)?
-      Ok((St { scopes: done.scopes, locals: done.locals, loops: after.loops, vars: done.vars, companions: done.companions }, TExpr { kind: XWhile(cond, t), ty: TyUnit, span: s }))
+      Ok((St { scopes: done.scopes, locals: done.locals, loops: after.loops, vars: done.vars, companions: done.companions, bounded: done.bounded }, TExpr { kind: XWhile(cond, t), ty: TyUnit, span: s }))
     },
     parser.EBreak => if st.loops == 0 { wrong(s, "`break` outside a loop") } else { just(XBreak, TyNever) },
     parser.EContinue => if st.loops == 0 { wrong(s, "`continue` outside a loop") } else { just(XContinue, TyNever) },
@@ -707,8 +711,9 @@ fn call_sig(fx: Fx, st: St, fi: Int, name: String, on: Option[TExpr], args: List
   if !d.effect_params.is_empty() {
     return todo("a call with a capability variable")
   }
-  if sig.bounds.any(fn(b: List[TraitApp]) -> Bool { !b.is_empty() }) {
-    return todo("a call with a trait bound")
+  let bounded = sig.bounds.any(fn(b: List[TraitApp]) -> Bool { !b.is_empty() })
+  if sig.bounds.any(fn(b: List[TraitApp]) -> Bool { b.any(fn(t: TraitApp) -> Bool { !t.args.is_empty() }) }) {
+    return todo("a call with a bound of a generic trait")
   }
   if d.params.any(fn(p: parser.Param) -> Bool { p.labelled }) || args.any(is_labelled) {
     return todo("labelled arguments")
@@ -724,7 +729,8 @@ fn call_sig(fx: Fx, st: St, fi: Int, name: String, on: Option[TExpr], args: List
     _ => arguments(fx, began, name, params, args, s)?,
   }
   require(fx, sig.effects, name, s)?
-  Ok((after, TExpr { kind: XCall(fi, given), ty: subst(sig.ret, targs), span: s }))
+  let done = if bounded { with_bounded(after, Bounded { callee: fi, targs: targs, span: s }) } else { after }
+  Ok((done, TExpr { kind: XCall(fi, given), ty: subst(sig.ret, targs), span: s }))
 }
 
 // The one function `name` of the types with that head, with or without
@@ -975,7 +981,7 @@ fn kind_name(k: parser.ExprKind) -> String = match k {
 fn check_fn(g: Globals, prelude_from: Int, sig: FnSig) -> Result[(Array[Ty], Array[Option[Ty]], TExpr), Stop] {
   let d = sig.decl
   let fx = Fx { g: g, sig: sig, prelude_from: prelude_from }
-  var st = St { scopes: Cons(Map.new(), Nil), locals: [], loops: 0, vars: [], companions: Map.new() }
+  var st = St { scopes: Cons(Map.new(), Nil), locals: [], loops: 0, vars: [], companions: Map.new(), bounded: [] }
   var types = sig.params
   for p in d.params {
     match find_local(st.scopes, p.name) {
@@ -1016,6 +1022,9 @@ fn check_fn(g: Globals, prelude_from: Int, sig: FnSig) -> Result[(Array[Ty], Arr
     if has_vars(settled(done.vars, TyVar(v))) {
       return todo("a type that nothing decides")
     }
+  }
+  for c in done.bounded {
+    check_bounds(fx, c.callee, c.targs.map(fn(t: Ty) -> Ty { settled(done.vars, t) }), c.span)?
   }
   let locals = done.locals.map(fn(t: Ty) -> Ty { settled(done.vars, t) })
   Ok((locals, done.vars, body))

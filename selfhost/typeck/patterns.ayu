@@ -25,7 +25,7 @@ enum Witness {
 }
 
 fn with_scopes(st: St, scopes: List[Map[String, Local]]) -> St =
-  St { scopes: scopes, locals: st.locals, loops: st.loops, vars: st.vars, companions: st.companions }
+  St { scopes: scopes, locals: st.locals, loops: st.loops, vars: st.vars, companions: st.companions, bounded: st.bounded }
 
 fn match_expr(fx: Fx, st: St, x: parser.Expr, arms: List[parser.Arm], s: parser.Span) -> Result[(St, TExpr), Stop] {
   match x.kind {

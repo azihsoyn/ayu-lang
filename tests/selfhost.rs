@@ -1737,7 +1737,7 @@ fn bodies_agree_on_the_repository() {
     println!("{same} functions agree; waiting: {waiting:#?}");
     assert!(diffs.is_empty(), "{}", diffs.join("\n"));
     assert!(
-        same >= 1115,
+        same >= 1337,
         "only {same} functions are checked: {waiting:#?}"
     );
 }
@@ -1974,6 +1974,19 @@ fn bodies_agree_on_edge_cases() {
         "fn f(r: Result[Int, Bool]) -> Int = match r { Ok(n) => n }",
         "fn f(r: Result[Result[Int, Bool], Bool]) -> Int = match r { Ok(Ok(n)) => n, Err(_) => 1, Ok(Err(false)) => 2 }",
         "fn f() -> Result[(), String] { Err(\"a\")?\n Ok(()) }",
+        // trait bounds
+        "fn show[T: Show](x: T) -> String = x.to_string()\nfn f(n: Int) -> String = show(n) + show(Some(n))",
+        "struct P { x: Int }\nfn show[T: Show](x: T) -> String = x.to_string()\nfn f(p: P) -> String = show(p)",
+        "struct P { x: Int }\nimpl Show for P { fn to_string(self) -> String = \"P\" }\nfn show[T: Show](x: T) -> String = x.to_string()\nfn f(p: P) -> String = show(p)",
+        "struct P { x: Int }\nfn f(p: P) -> Bool = [p].contains(p)",
+        "fn f(xs: List[Int]) -> Bool = xs.contains(2)",
+        "fn f(o: Option[Int]) -> String = \"${o} ${Some(true)}\"",
+        "trait Size { fn size(self) -> Int\n fn twice(self) -> Int = self.size() * 2 }\nimpl Size for Int { fn size(self) -> Int = self }\nfn f(n: Int) -> Int = n.twice() + n.size()",
+        "trait Size { fn size(self) -> Int }\nfn both[A: Size, B: Size + Show](a: A, b: B) -> Int = a.size() + b.size()\nimpl Size for Int { fn size(self) -> Int = self }\nstruct P { x: Int }\nimpl Size for P { fn size(self) -> Int = self.x }\nfn f(p: P) -> Int = both(1, p)",
+        "trait Size { fn size(self) -> Int }\nfn s[A: Size](a: A) -> Int = a.size()\nfn f() -> Int = s(())\nfn g(h: fn(Int) -> Int) -> Int = s(h)",
+        "trait Show2 { fn show2(self) -> Int }\nfn s[A: Show2](a: A) -> Int = a.show2()\nfn f() -> Int = s(None)",
+        "fn free[T: PIIFree](x: T) -> Int = 1\nfn f() -> Int = free(1)",
+        "trait Show { fn to_string(self) -> Int }\nfn s[T: Show](x: T) -> Int = x.to_string()\nfn f() -> Int = s(1)",
         // methods and tests
         "struct P { x: Int }\nimpl P { fn me(self) -> P = self\n fn one() -> Int = 1 }",
         "test \"a\" { let x = 1 }",
@@ -1984,5 +1997,5 @@ fn bodies_agree_on_edge_cases() {
     ];
     let (diffs, same, waiting) = with_case_files("bodies", &cases, compare_bodies);
     assert!(diffs.is_empty(), "{}", diffs.join("\n"));
-    assert_eq!(waiting.values().sum::<usize>(), 10, "{same}: {waiting:#?}");
+    assert_eq!(waiting.values().sum::<usize>(), 12, "{same}: {waiting:#?}");
 }

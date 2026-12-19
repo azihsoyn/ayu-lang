@@ -35,6 +35,8 @@ pub enum TKind {
   XSet(Int, TExpr)
   // A call of the function of that index in `Globals.sigs`.
   XCall(Int, List[TExpr])
+  // A call of a function of the host's, by its name in the Rust compiler.
+  XBuiltin(String, List[TExpr])
   // A new struct, kept in that local while its fields are put in, in the
   // order they are declared.
   XAlloc(Int, List[TExpr])
@@ -776,7 +778,7 @@ fn call(fx: Fx, st: St, name: String, args: List[parser.Expr], s: parser.Span) -
   }
   let fi = match find_fn(fx, name) {
     Some(fi) => fi,
-    None => return todo("a builtin function"),
+    None => return if name == "print" || name == "eprint" { print_call(fx, st, name, args, s) } else { todo("a builtin function") },
   }
   let sig = fx.g.sigs.at(fi)
   let d = sig.decl
@@ -784,6 +786,31 @@ fn call(fx: Fx, st: St, name: String, args: List[parser.Expr], s: parser.Span) -
     return wrong(s, "'${name}' is a constant: write `${name}`, without parentheses")
   }
   call_sig(fx, st, fi, name, None, args, s)
+}
+
+// `print` and `eprint`, which take an Int, a Float or a Char (as text) or a
+// String.
+fn print_call(fx: Fx, st: St, name: String, args: List[parser.Expr], s: parser.Span) -> Result[(St, TExpr), Stop] {
+  let error = name == "eprint"
+  let arg = match args {
+    Cons(a, Nil) => a,
+    _ => return wrong(s, "'${name}' takes 1 argument(s), but ${args.len()} were given"),
+  }
+  let (checked, value) = expr(fx, st, arg)?
+  let after = decided(checked, value.ty)
+  let t = settled(after.vars, value.ty)
+  let number = t == TyFloat || t == TyFloat32 || t == TyChar
+  let (shown, text) = if number || error && t == TyInt { stringify(fx, after, value, s)? } else { (after, value) }
+  let (builtin, takes) = if error {
+    ("Eprint", TyStr)
+  } else if number || t == TyStr {
+    ("PrintStr", TyStr)
+  } else {
+    ("Print", TyInt)
+  }
+  let passed = expect(fx, shown, takes, text, s)?
+  let done = require(fx, passed, Cons(0, Nil), name, s)?
+  Ok((done, TExpr { kind: XBuiltin(builtin, Cons(text, Nil)), ty: TyUnit, span: s }))
 }
 
 // Stops where the function asks for more than this checker does.
@@ -1179,6 +1206,7 @@ fn dump(g: Globals, vars: Array[Option[Ty]], e: TExpr) -> String {
     XLocal(i) => ("local", " ${i}"),
     XSet(i, x) => ("set", " ${i} ${dump(g, vars, x)}"),
     XCall(f, xs) => ("call", " ${f}${all(xs)}"),
+    XBuiltin(f, xs) => ("builtin", " ${f}${all(xs)}"),
     XAlloc(tmp, xs) => ("new", " ${tmp}${all(xs)}"),
     XCtor(tag, tmp, xs) => ("ctor", " ${tag} ${tmp}${all(xs)}"),
     XLoad(x, i) => ("field", " ${i} ${dump(g, vars, x)}"),

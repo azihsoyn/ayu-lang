@@ -1752,7 +1752,7 @@ fn bodies_agree_on_the_repository() {
     println!("{same} functions agree; waiting: {waiting:#?}");
     assert!(diffs.is_empty(), "{}", diffs.join("\n"));
     assert!(
-        same >= 2506,
+        same >= 2602,
         "only {same} functions are checked: {waiting:#?}"
     );
 }
@@ -2099,6 +2099,15 @@ fn bodies_agree_on_edge_cases() {
         "fn f(t: ((Int, Bool), Int)) -> Bool = t.0.1",
         "newtype M = Int\nfn f(m: M) -> Int = m.0\nfn g(m: M) -> Int = m.1\nfn h(m: M) -> Int = m.x",
         "newtype W[T] = Option[T]\nfn f(w: W[Int]) -> Option[Int] = w.0",
+        // print
+        "fn main() with Stdio { print(1)\n print(\"a\")\n print(1.5)\n print('a')\n eprint(1)\n eprint(\"a\")\n eprint(1.5) }",
+        "fn main() with Stdio = print(true)\nfn f() with Stdio = eprint(true)",
+        "fn main() with Stdio = print()\nfn f() with Stdio = print(1, 2)\nfn g() with Stdio = eprint()",
+        "fn main() = print(1)\nfn f() with Clock = eprint(\"a\")",
+        "fn main() with Stdio { let show = fn(x: Int) with Stdio { print(x) }\n show(1) }",
+        "fn f(n: Int) -> Int requires { print(n)\n true } = n",
+        "fn f() with Stdio { let g = print }",
+        "fn f(xs: List[Int]) with Stdio = xs.each(fn(x) { print(x) })",
         // methods and tests
         "struct P { x: Int }\nimpl P { fn me(self) -> P = self\n fn one() -> Int = 1 }",
         "test \"a\" { let x = 1 }",
@@ -2108,5 +2117,5 @@ fn bodies_agree_on_edge_cases() {
     ];
     let (diffs, same, waiting) = with_case_files("bodies", &cases, compare_bodies);
     assert!(diffs.is_empty(), "{}", diffs.join("\n"));
-    assert_eq!(waiting.values().sum::<usize>(), 10, "{same}: {waiting:#?}");
+    assert_eq!(waiting.values().sum::<usize>(), 11, "{same}: {waiting:#?}");
 }

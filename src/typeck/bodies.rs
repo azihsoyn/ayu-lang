@@ -89,6 +89,10 @@ fn dump(types: &Types, adts: &[AdtDef], calls: &[Instance], e: &TExpr, out: &mut
             children.extend(xs.iter().map(Some));
             ("call", format!(" {}", calls[*slot].0))
         }
+        TExprKind::Call(Callee::Builtin(b), xs) => {
+            children.extend(xs.iter().map(Some));
+            ("builtin", format!(" {b:?}"))
+        }
         TExprKind::Alloc {
             tmp,
             tag: None,

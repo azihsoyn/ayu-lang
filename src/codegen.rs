@@ -7807,33 +7807,14 @@ impl Ctx<'_> {
     /// `then` runs before the read. True if a reference was taken, which the
     /// caller drops after the read; false if `e` is read where it is: a
     /// literal, or a variable, a field of one or an element of such an array
-    /// that `then` leaves alone.
+    /// (see [`Ctx::lent_element`]) that `then` leaves alone.
     fn read_string(&self, s: &mut InstructionSink<'_>, e: &TExpr, then: Option<&TExpr>) -> bool {
         let kept = |x: &TExpr| self.lent(x) && then.is_none_or(|t| self.kept_over(x, t));
         match &e.kind {
             TExprKind::Str(_) => self.expr(s, e),
             _ if kept(e) => self.lend(s, e),
-            // A field of such an element (`fields.at(j).0 == name`): the
-            // array keeps the element, which keeps the field.
-            TExprKind::Load {
-                obj,
-                offset,
-                take: false,
-            } if matches!(&obj.kind, TExprKind::ArrayOp(ArrayOp::Get(_), args, _)
-                if kept(&args[0]) && self.kept_over(&args[0], &args[1])) =>
-            {
-                let TExprKind::ArrayOp(ArrayOp::Get(site), args, tmps) = &obj.kind else {
-                    unreachable!("an element of an array")
-                };
-                let site = (!self.is_inside(obj)).then_some(*site);
-                self.array_get(s, site, args, tmps, obj.ty, false);
-                self.load(s, e.ty, *offset);
-            }
-            TExprKind::ArrayOp(ArrayOp::Get(site), args, tmps)
-                if kept(&args[0]) && self.kept_over(&args[0], &args[1]) =>
-            {
-                let site = (!self.is_inside(e)).then_some(*site);
-                self.array_get(s, site, args, tmps, e.ty, false);
+            _ if self.lent_element(e) && then.is_none_or(|t| self.kept_over(e, t)) => {
+                self.lend_element(s, e)
             }
             _ => {
                 self.expr(s, e);
@@ -7843,14 +7824,47 @@ impl Ctx<'_> {
         false
     }
 
+    /// Whether `e` is an element of an array that a variable or a field of
+    /// one holds, or a field of such an element (`xs.at(i)`,
+    /// `xs.at(i).a.b`): what reads it at once takes no reference, since the
+    /// variable keeps the array, which keeps the element, which keeps the
+    /// field. The index leaves the variable alone.
+    fn lent_element(&self, e: &TExpr) -> bool {
+        self.managed(e.ty)
+            && match &e.kind {
+                TExprKind::ArrayOp(ArrayOp::Get(_), args, _) => self.lent_over(&args[0], &args[1]),
+                TExprKind::Load {
+                    obj, take: false, ..
+                } => self.lent_element(obj),
+                _ => false,
+            }
+    }
+
+    /// Emits `e`, which [`Ctx::lent_element`] accepts, with no reference
+    /// taken.
+    fn lend_element(&self, s: &mut InstructionSink<'_>, e: &TExpr) {
+        match &e.kind {
+            TExprKind::ArrayOp(ArrayOp::Get(site), args, tmps) => {
+                let site = (!self.is_inside(e)).then_some(*site);
+                self.array_get(s, site, args, tmps, e.ty, false);
+            }
+            TExprKind::Load { obj, offset, .. } => {
+                self.lend_element(s, obj);
+                self.load(s, e.ty, *offset);
+            }
+            _ => unreachable!("an element of an array or a field of one"),
+        }
+    }
+
     /// Whether `then` leaves alone the variable that `e`, which
-    /// [`Ctx::lent`] accepts, is or is a field of: it neither gives it away
-    /// nor assigns it.
+    /// [`Ctx::lent`] or [`Ctx::lent_element`] accepts, is read from: it
+    /// neither gives it away nor assigns it.
     fn kept_over(&self, e: &TExpr, then: &TExpr) -> bool {
         fn root(e: &TExpr) -> Option<u32> {
             match &e.kind {
                 TExprKind::Local(i) => Some(*i),
                 TExprKind::Load { obj, .. } => root(obj),
+                TExprKind::ArrayOp(ArrayOp::Get(_), args, _) => root(&args[0]),
                 _ => None,
             }
         }
@@ -9106,6 +9120,13 @@ impl Ctx<'_> {
                 offset,
                 take: true,
             } if self.managed(e.ty) => self.take_field(s, obj, *offset, e.ty),
+            // A field of an array's element (`xs.at(i).name`): only the field
+            // gets a reference. (`ayu why` follows the element's own read.)
+            TExprKind::Load { obj, offset, .. } if self.why.is_none() && self.lent_element(obj) => {
+                self.lend_element(s, obj);
+                self.load(s, e.ty, *offset);
+                self.dup(s, e.ty);
+            }
             TExprKind::Load { obj, offset, .. } => {
                 let release = self.borrow(s, obj);
                 self.load(s, e.ty, *offset);

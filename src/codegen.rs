@@ -13042,82 +13042,77 @@ impl Strings {
     }
 }
 
-/// The length from which [`copy_bytes`] leaves a copy to `memory.copy`.
-const COPY_SMALL: i32 = 32;
+/// The length up to which [`copy_bytes`] does not use `memory.copy`.
+const COPY_SMALL: i32 = 64;
 
 /// Copies the bytes on the stack (to, from, how many), as `memory.copy` does
 /// for two ranges that do not overlap, with `tmp` for those three and an
 /// index. `memory.copy` is a call into the engine, which costs more than
-/// the few bytes a part of a text is: below [`COPY_SMALL`] they are moved
-/// here, 8 at a time and then the last 8 (which may overlap those before),
-/// or the same with 4, or one by one below 4.
+/// the few bytes a part of a text is. So up to [`COPY_SMALL`] they are moved
+/// here: 16 at a time, or as two words of 8 or of 4, or as the first, the
+/// middle and the last byte. Parts may share bytes, which are then written
+/// twice; none reads or writes outside the ranges.
 fn copy_bytes(s: &mut InstructionSink<'_>, tmp: [u32; 4]) {
     let [to, from, len, i] = tmp;
-    let wide = |s: &mut InstructionSink<'_>, eight: bool| {
-        // The first whole words, then the last one.
-        let size = if eight { 8 } else { 4 };
-        let mov = |s: &mut InstructionSink<'_>| {
-            if eight {
+    s.local_set(len).local_set(from).local_set(to);
+    s.local_get(len).i32_const(16).i32_ge_u();
+    s.if_(BlockType::Empty);
+    {
+        s.local_get(len).i32_const(COPY_SMALL).i32_le_u();
+        s.if_(BlockType::Empty);
+        // From the last 16 bytes down, and then the first ones.
+        s.local_get(len).i32_const(16).i32_sub().local_set(i);
+        s.loop_(BlockType::Empty);
+        s.local_get(to).local_get(i).i32_add();
+        s.local_get(from).local_get(i).i32_add();
+        s.v128_load(mem(0, 0)).v128_store(mem(0, 0));
+        s.local_get(i).i32_const(16).i32_sub().local_tee(i);
+        s.i32_const(0).i32_gt_s().br_if(0).end();
+        s.local_get(to).local_get(from);
+        s.v128_load(mem(0, 0)).v128_store(mem(0, 0));
+        s.else_();
+        s.local_get(to).local_get(from).local_get(len);
+        s.memory_copy(0, 0);
+        s.end();
+    }
+    s.else_();
+    for size in [8, 4] {
+        s.local_get(len).i32_const(size).i32_ge_u();
+        s.if_(BlockType::Empty);
+        // The first word, and the last one.
+        for last in [false, true] {
+            for at in [to, from] {
+                s.local_get(at);
+                if last {
+                    s.local_get(len).i32_add().i32_const(size).i32_sub();
+                }
+            }
+            if size == 8 {
                 s.i64_load(mem(0, 0)).i64_store(mem(0, 0));
             } else {
                 s.i32_load(mem(0, 0)).i32_store(mem(0, 0));
             }
-        };
-        s.i32_const(0).local_set(i);
-        s.block(BlockType::Empty).loop_(BlockType::Empty);
-        s.local_get(i)
-            .i32_const(size)
-            .i32_add()
-            .local_get(len)
-            .i32_ge_u()
-            .br_if(1);
-        s.local_get(to).local_get(i).i32_add();
-        s.local_get(from).local_get(i).i32_add();
-        mov(s);
-        s.local_get(i).i32_const(size).i32_add().local_set(i);
-        s.br(0).end().end();
-        s.local_get(to)
-            .local_get(len)
-            .i32_add()
-            .i32_const(size)
-            .i32_sub();
-        s.local_get(from)
-            .local_get(len)
-            .i32_add()
-            .i32_const(size)
-            .i32_sub();
-        mov(s);
-    };
-    s.local_set(len).local_set(from).local_set(to);
-    s.local_get(len).i32_const(COPY_SMALL).i32_ge_u();
-    s.if_(BlockType::Empty);
-    s.local_get(to)
-        .local_get(from)
-        .local_get(len)
-        .memory_copy(0, 0);
-    s.else_();
-    s.local_get(len).i32_const(8).i32_ge_u();
-    s.if_(BlockType::Empty);
-    wide(s, true);
-    s.else_();
-    s.local_get(len).i32_const(4).i32_ge_u();
-    s.if_(BlockType::Empty);
-    wide(s, false);
-    s.else_();
-    s.i32_const(0).local_set(i);
-    s.block(BlockType::Empty).loop_(BlockType::Empty);
-    s.local_get(i).local_get(len).i32_ge_u().br_if(1);
-    s.local_get(to).local_get(i).i32_add();
-    s.local_get(from)
-        .local_get(i)
-        .i32_add()
-        .i32_load8_u(mem(0, 0));
+        }
+        s.else_();
+    }
+    // At most 3 bytes: those at 0, len / 2 and len - 1 are all of them.
+    s.local_get(len).if_(BlockType::Empty);
+    s.local_get(to);
+    s.local_get(from).i32_load8_u(mem(0, 0));
     s.i32_store8(mem(0, 0));
-    s.local_get(i).i32_const(1).i32_add().local_set(i);
-    s.br(0).end().end();
-    s.end();
-    s.end();
-    s.end();
+    for last in [false, true] {
+        for at in [to, from] {
+            s.local_get(at).local_get(len).i32_const(1);
+            if last {
+                s.i32_sub();
+            } else {
+                s.i32_shr_u();
+            }
+            s.i32_add();
+        }
+        s.i32_load8_u(mem(0, 0)).i32_store8(mem(0, 0));
+    }
+    s.end().end().end().end();
 }
 
 /// `ayu.str_concat(a, b) -> string`: `a` and then `b`. It owns both.
@@ -13217,8 +13212,8 @@ fn str_concat_function(alloc: u32, drop_str: Option<u32>, atomic: bool, wipes: b
         .local_get(a)
         .i32_const(STR_BYTES as i32)
         .i32_add()
-        .local_get(len_a)
-        .memory_copy(0, 0);
+        .local_get(len_a);
+    copy_bytes(&mut s, copy);
     // memory.copy(result + 4 + len a, b + 4, len b)
     s.local_get(result)
         .i32_const(STR_BYTES as i32)

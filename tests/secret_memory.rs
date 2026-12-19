@@ -490,3 +490,67 @@ pub fn main() with Net, Stdio {{
     );
     assert!(!holds(&server, "ayu.mark"));
 }
+
+/// An enum whose numbers are held in its word (`tests/number_word.rs`), in a
+/// `Secret`: what has a cell is marked, and the numbers, which are in the
+/// cell or the array around them, are wiped with it.
+#[test]
+fn a_secret_of_values_held_in_words_is_wiped() {
+    let src = r#"
+enum N { No, I(Int), F(Float), S(String), L(Array[N]) }
+fn made(n: Int) -> String = "<<" + n.to_string() + "-kept-from-view>>"
+fn size(v: N) -> Int = match v {
+  No => 0
+  I(n) => n % 10
+  F(_) => 3
+  S(s) => s.len()
+  L(xs) => xs.len()
+}
+pub fn plain(n: Int) -> Int = size(L([S(made(n)), I(n)]))
+pub fn text(n: Int) -> Int = size(Secret.new(S(made(n))).expose())
+pub fn number(n: Int) -> Int = size(Secret.new(I(n)).expose())
+pub fn large(n: Int) -> Int = size(Secret.new(I(n + 9000000000000000000)).expose())
+pub fn float(n: Int) -> Int = size(Secret.new(F(n.to_float())).expose())
+pub fn nothing(n: Int) -> Int = size(Secret.new(No).expose()) + n - n
+pub fn nested(n: Int) -> Int = size(Secret.new(L([I(n), S(made(n)), F(0.5), L([S(made(n)), I(n)])])).expose())
+// Taken apart for a value that takes its memory.
+pub fn taken(n: Int) -> Int {
+  let v = Secret.new(S(made(n))).expose()
+  size(match v {
+    S(s) => I(s.len())
+    other => other
+  })
+}
+"#;
+    let n = 7_316_502_948_i64;
+    let text = "<<7316502948-kept-from-view>>";
+    let len = text.len() as i64;
+    // As `src/types.rs` holds an Int in a word.
+    let word = n | (0xFFF8_u64 << 48) as i64;
+    let held = &word.to_le_bytes()[..];
+    for wasm in [wasm(src), wasm(&format!("{src}{THREADS}"))] {
+        let (got, memory) = after(&wasm, "plain", n);
+        assert_eq!(got, 2);
+        assert!(
+            holds(&memory, text) && memory.windows(8).any(|w| w == held),
+            "they are looked for where they are not"
+        );
+        for (func, want) in [
+            ("text", len),
+            ("number", 8),
+            ("large", 8),
+            ("float", 3),
+            ("nothing", 0),
+            ("nested", 4),
+            ("taken", len % 10),
+        ] {
+            let (got, memory) = after(&wasm, func, n);
+            assert_eq!(got, want, "{func}");
+            assert!(!holds(&memory, text), "{func} left the text in memory");
+            assert!(
+                !memory.windows(8).any(|w| w == held),
+                "{func} left the number in memory"
+            );
+        }
+    }
+}

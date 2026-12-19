@@ -68,7 +68,7 @@ use std::collections::{HashMap, HashSet};
 use crate::ast::{BinOp, UnOp};
 use crate::range::Ranges;
 use crate::typeck::*;
-use crate::types::{Ty, TyKind, Types};
+use crate::types::{Ty, TyKind, Types, WORD_FLOAT, WORD_INT, WORD_NAN};
 use wasm_encoder::{
     BlockType, Catch, CodeSection, ConstExpr, CustomSection, DataSection, ElementSection, Elements,
     EntityType, ExportKind, ExportSection, Function, FunctionSection, GlobalSection, GlobalType,
@@ -631,12 +631,58 @@ struct ReplayImports {
     cancelled: u32,
 }
 
+/// In a path (see [`Ctx::value`]), what the field is in: the cell of a value
+/// held in a word, or the word itself, which holds an Int or a Float.
+const STEP_CELL: u32 = 1 << 31;
+const STEP_INT: u32 = 1 << 30;
+const STEP_FLOAT: u32 = 1 << 29;
+
+/// Whether the word on the stack is the address of a cell (and not 0, what
+/// a variable that holds nothing is), as an i32.
+fn is_cell(s: &mut InstructionSink<'_>) {
+    s.i64_const(1)
+        .i64_sub()
+        .i64_const(WORD_FLOAT - 1)
+        .i64_lt_u();
+}
+
+/// Loads the counted value of type `ty` at `offset` of the address on the stack.
+fn load_held(s: &mut InstructionSink<'_>, types: &Types, ty: Ty, offset: u32) {
+    if types.is_word(ty) {
+        s.i64_load(mem(offset, 3));
+    } else {
+        s.i32_load(mem(offset, 2));
+    }
+}
+
+/// Sets local `next` to the object of the value of type `ty` at `offset` of
+/// the address on the stack, or to 0 for a number held in a word. `scratch` is
+/// an i64, which only a word uses.
+fn next_held(
+    s: &mut InstructionSink<'_>,
+    types: &Types,
+    ty: Ty,
+    offset: u32,
+    next: u32,
+    scratch: u32,
+) {
+    load_held(s, types, ty, offset);
+    if types.is_word(ty) {
+        s.local_tee(scratch).i32_wrap_i64().i32_const(0);
+        s.local_get(scratch);
+        is_cell(s);
+        s.select();
+    }
+    s.local_set(next);
+}
+
 fn val_type(types: &Types, ty: Ty) -> Option<ValType> {
     match types.kind(ty) {
         TyKind::Int => Some(ValType::I64),
         TyKind::Float => Some(ValType::F64),
         TyKind::Float32 => Some(ValType::F32),
         TyKind::Char => Some(ValType::I32),
+        TyKind::Adt(..) if types.is_word(ty) => Some(ValType::I64),
         TyKind::Bool | TyKind::Str | TyKind::Adt(..) | TyKind::Fn(..) => Some(ValType::I32),
         TyKind::Unit | TyKind::Never => None,
         TyKind::Param(_) | TyKind::Var(_) => panic!("codegen reached an uninstantiated type"),
@@ -679,6 +725,12 @@ pub fn generate_without_ranges(program: &TProgram, options: Options) -> Vec<u8> 
 }
 
 fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
+    if options.why && !program.types.words.is_empty() {
+        // `ayu why` reads what a value is from memory, at its address.
+        let mut cells = program.clone();
+        cells.types.words.clear();
+        return emit(&cells, options, ranges);
+    }
     let live = reachable(program);
     let live_funcs = || {
         program
@@ -1132,6 +1184,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         locals: &[],
         rc_scratch: 0,
         dup_scratch: None,
+        word: 0,
         arith: &arith,
         ranges: &ranges,
         proved_bounds: &program.proved_bounds,
@@ -1367,6 +1420,12 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         // The object a reference is added to, where that is written out.
         let dup_scratch = wasm_params as u32 + locals.iter().map(|(n, _)| n).sum::<u32>();
         locals.push((1, ValType::I32));
+        // A value held in a word: its cell, its tag, then the word.
+        let word = wasm_params as u32 + locals.iter().map(|(n, _)| n).sum::<u32>();
+        if rc.as_ref().is_some_and(|rc| !rc.types.words.is_empty()) {
+            locals.push((2, ValType::I32));
+            locals.push((1, ValType::I64));
+        }
         // A function that says `Log`: where its caller's log level waits.
         let log_scope = log_global.and(f.log_level).map(|level| {
             let saved = wasm_params as u32 + locals.iter().map(|(n, _)| n).sum::<u32>();
@@ -1407,6 +1466,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             reuse_locals: &reuse_locals,
             borrowed: &f.borrowed,
             dup_scratch: (!options.compact).then_some(dup_scratch),
+            word,
             rc_scratch: if threaded {
                 scratch + SCRATCH_I32 + 1
             } else {
@@ -1705,8 +1765,12 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         // One copy of the type table for all drop functions: they may intern
         // field types. (A copy per function made codegen quadratic.)
         let mut rc_types = rc.types.clone();
+        let held = |types: &mut FuncTypes, ty: Ty| match rc.types.is_word(ty) {
+            true => add_type(types, &[Types::INT], Types::UNIT),
+            false => ptr,
+        };
         for ty in &rc.order {
-            functions.function(ptr);
+            functions.function(held(&mut types, *ty));
             codes.function(&rc.drop_function(program, &mut rc_types, *ty, ptr));
         }
         if rc.tasks {
@@ -1754,7 +1818,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             codes.function(&bytes_utf8_function());
         }
         for ty in &rc.marks {
-            functions.function(ptr);
+            functions.function(held(&mut types, *ty));
             codes.function(&rc.mark_function(program, &mut rc_types, *ty));
         }
     }
@@ -4452,7 +4516,27 @@ fn array_own_function(rc: &RcPlan, atomic: bool, copied: Option<u32>) -> Functio
             .i32_add()
             .i32_load(mem(ARR_SLOTS, 2))
             .local_set(elem);
+        if rc.types.words.is_empty() {
+            body(s);
+            s.local_get(index).i32_const(1).i32_add().local_set(index);
+            s.br(0).end().end();
+            return;
+        }
+        // A word whose high half is not zero holds a number, not a cell.
+        s.block(BlockType::Empty);
+        s.local_get(managed).i32_const(1).i32_shr_u();
+        s.local_get(arr)
+            .local_get(index)
+            .i32_const(3)
+            .i32_shl()
+            .i32_add()
+            .i32_load(mem(ARR_SLOTS + 4, 2))
+            .i32_const(0)
+            .i32_ne()
+            .i32_and()
+            .br_if(0);
         body(s);
+        s.end();
         s.local_get(index).i32_const(1).i32_add().local_set(index);
         s.br(0).end().end();
     };
@@ -5057,6 +5141,9 @@ struct Ctx<'a> {
     /// A scratch i32 that only [`Ctx::dup`] uses, where it adds the
     /// reference itself.
     dup_scratch: Option<u32>,
+    /// The scratch locals of values held in a word (see [`crate::types::Word`]):
+    /// an i32 for a cell, an i32 for the tag of a `match`, an i64.
+    word: u32,
     /// The sites of the program's Int arithmetic (division by zero and
     /// overflow), by kind and the operator's position.
     arith: &'a HashMap<(SiteKind, u32, usize, usize), u32>,
@@ -6161,6 +6248,38 @@ impl Ctx<'_> {
         if let Some(rc) = self.rc
             && managed(self.types, ty)
         {
+            if self.types.is_word(ty) {
+                let w = self.word + 2;
+                s.local_tee(w);
+                is_cell(s);
+                s.if_(BlockType::Empty);
+                if self.threaded || self.dup_scratch.is_none() {
+                    s.local_get(w).i32_wrap_i64().call(rc.dup_index()).drop();
+                } else {
+                    let count = self.word;
+                    s.local_get(w)
+                        .i32_wrap_i64()
+                        .i32_const(HEADER as i32)
+                        .i32_sub()
+                        .i32_load(mem(HDR_RC, 2))
+                        .local_tee(count)
+                        .i32_const(0)
+                        .i32_ge_s()
+                        .if_(BlockType::Empty);
+                    s.local_get(w)
+                        .i32_wrap_i64()
+                        .i32_const(HEADER as i32)
+                        .i32_sub()
+                        .local_get(count)
+                        .i32_const(1)
+                        .i32_add()
+                        .i32_store(mem(HDR_RC, 2));
+                    s.end();
+                }
+                s.end();
+                s.local_get(w);
+                return;
+            }
             match self.dup_scratch.filter(|_| !self.threaded) {
                 Some(d) => {
                     s.local_tee(d).if_(BlockType::Empty);
@@ -6225,10 +6344,135 @@ impl Ctx<'_> {
     /// here, without the call.
     fn drop_local(&self, s: &mut InstructionSink<'_>, local: u32, ty: Ty) {
         s.local_get(local);
+        if self.types.is_word(ty) {
+            is_cell(s);
+        }
         s.if_(BlockType::Empty);
         s.local_get(local);
         self.drop_value(s, ty);
         s.end();
+    }
+
+    /// Pushes what a variable of type `ty` that holds nothing is.
+    fn empty(&self, s: &mut InstructionSink<'_>, ty: Ty) {
+        if self.types.is_word(ty) {
+            s.i64_const(0);
+        } else {
+            s.i32_const(0);
+        }
+    }
+
+    /// Pushes the address in Wasm local `local`, whose type is `ty`.
+    fn address(&self, s: &mut InstructionSink<'_>, local: u32, ty: Ty) {
+        s.local_get(local);
+        if self.types.is_word(ty) {
+            s.i32_wrap_i64();
+        }
+    }
+
+    /// The Wasm local that holds the address in local `local`, whose type is
+    /// `ty`: the scratch one, set here, for a word that is known to be a cell's.
+    fn in_i32(&self, s: &mut InstructionSink<'_>, local: u32, ty: Ty) -> u32 {
+        if !self.types.is_word(ty) {
+            return local;
+        }
+        s.local_get(local).i32_wrap_i64().local_set(self.word);
+        self.word
+    }
+
+    /// How the field at `offset` of a value of type `ty`, of variant `tag`,
+    /// is written in a path (see [`Self::value`]).
+    fn step(&self, ty: Ty, tag: Option<i32>, offset: u32) -> u32 {
+        match self.types.word(ty) {
+            Some(w) => {
+                offset
+                    | if tag == Some(w.int) {
+                        STEP_INT
+                    } else if tag == Some(w.float) {
+                        STEP_FLOAT
+                    } else {
+                        STEP_CELL
+                    }
+            }
+            None => offset,
+        }
+    }
+
+    /// Whether `tag` of `ty` is a variant a word holds without a cell.
+    fn in_word(&self, ty: Ty, tag: Option<i32>) -> bool {
+        self.step(ty, tag, 0) & (STEP_INT | STEP_FLOAT) != 0
+    }
+
+    /// The tag of the word in the scratch i64, of type `ty`.
+    fn word_tag(&self, s: &mut InstructionSink<'_>, ty: Ty) {
+        let w = self.word + 2;
+        let word = self.types.word(ty).expect("a type held in a word");
+        s.local_get(w).i64_const(WORD_FLOAT).i64_lt_u();
+        s.if_(BlockType::Result(ValType::I32));
+        s.local_get(w).i32_wrap_i64().i32_load(mem(0, 2));
+        s.else_();
+        s.i32_const(word.int)
+            .i32_const(word.float)
+            .local_get(w)
+            .i64_const(WORD_INT)
+            .i64_ge_u()
+            .select();
+        s.end();
+    }
+
+    /// Builds the variant `tag` of a type held in a word, of one field.
+    fn word_alloc(&self, s: &mut InstructionSink<'_>, ty: Ty, tag: i32, field: &TExpr, tmp: u32) {
+        let word = self.types.word(ty).expect("a type held in a word");
+        let cell = self.word;
+        let size = ENUM_HEADER + SLOT;
+        let make = |s: &mut InstructionSink<'_>| {
+            match self.reuse {
+                Some((token, n)) if size == n => {
+                    let token = self.local(token);
+                    s.local_get(token).i32_eqz();
+                    s.if_(BlockType::Result(ValType::I32));
+                    self.alloc(s, size, cell);
+                    s.else_();
+                    s.local_get(token).i32_const(0).local_set(token);
+                    s.end();
+                }
+                _ => self.alloc(s, size, cell),
+            }
+            s.local_set(cell);
+            s.local_get(cell).i32_const(tag).i32_store(mem(0, 2));
+            s.local_get(cell)
+                .local_get(tmp)
+                .i64_store(mem(ENUM_HEADER, 3));
+            s.local_get(cell).i64_extend_i32_u();
+        };
+        self.expr(s, field);
+        self.widen(s, field.ty);
+        s.local_set(tmp);
+        if tag == word.int {
+            s.local_get(tmp)
+                .i64_const(13)
+                .i64_shl()
+                .i64_const(13)
+                .i64_shr_s()
+                .local_get(tmp)
+                .i64_eq();
+            s.if_(BlockType::Result(ValType::I64));
+            s.local_get(tmp).i64_const(WORD_INT).i64_or();
+            s.else_();
+            make(s);
+            s.end();
+        } else if tag == word.float {
+            s.local_get(tmp).i64_const(WORD_NAN);
+            s.local_get(tmp)
+                .f64_reinterpret_i64()
+                .local_get(tmp)
+                .f64_reinterpret_i64()
+                .f64_eq()
+                .select();
+            s.i64_const(WORD_FLOAT).i64_add();
+        } else {
+            make(s);
+        }
     }
 
     /// In a `match` arm about to build a value the size of the scrutinee in
@@ -6244,9 +6488,11 @@ impl Ctx<'_> {
         fields: &[(TPat, Ty)],
     ) {
         let rc = self.rc.expect("reference counting");
-        let marked = rc.marks.contains(&self.local_ty(scrut));
+        let held = self.local_ty(scrut);
+        let marked = rc.marks.contains(&held);
         let (scrut, token) = (self.local(scrut), self.local(token));
-        s.local_get(scrut).i32_const(HEADER as i32).i32_sub();
+        self.address(s, scrut, held);
+        s.i32_const(HEADER as i32).i32_sub();
         if rc.atomic {
             s.i32_atomic_load(mem(HDR_RC, 2));
         } else {
@@ -6256,7 +6502,7 @@ impl Ctx<'_> {
         s.if_(BlockType::Empty);
         for (i, (_, ty)) in fields.iter().enumerate() {
             if self.managed(*ty) {
-                s.local_get(scrut);
+                self.address(s, scrut, held);
                 self.load(s, *ty, base + SLOT * i as u32);
                 self.drop_value(s, *ty);
             }
@@ -6264,12 +6510,13 @@ impl Ctx<'_> {
         if marked {
             // The new value may be of another type, whose drop does not look
             // for a mark.
-            wipe_marked(s, scrut);
+            let cell = self.in_i32(s, scrut, held);
+            wipe_marked(s, cell);
         }
-        s.local_get(scrut)
-            .local_set(token)
-            .i32_const(0)
-            .local_set(scrut);
+        self.address(s, scrut, held);
+        s.local_set(token);
+        self.empty(s, held);
+        s.local_set(scrut);
         s.end();
     }
 
@@ -6323,7 +6570,7 @@ impl Ctx<'_> {
         push(s, last);
         self.load(s, ty, offset);
         push(s, last);
-        s.i32_const(0);
+        self.empty(s, ty);
         self.store(s, ty, offset);
         s.else_();
         push(s, last);
@@ -6372,7 +6619,9 @@ impl Ctx<'_> {
     ) {
         let rc = self.rc.expect("reference counting");
         let w = self.local(scrut);
-        s.local_get(w).i32_const(HEADER as i32).i32_sub();
+        let held = self.local_ty(scrut);
+        self.address(s, w, held);
+        s.i32_const(HEADER as i32).i32_sub();
         if rc.atomic {
             s.i32_atomic_load(mem(HDR_RC, 2));
         } else {
@@ -6382,7 +6631,7 @@ impl Ctx<'_> {
         s.if_(BlockType::Empty);
         for (i, (sub, ty)) in fields.iter().enumerate() {
             if self.managed(*ty) && !matches!(sub, TPat::Bind(_)) {
-                s.local_get(w);
+                self.address(s, w, held);
                 self.load(s, *ty, base + SLOT * i as u32);
                 self.drop_value(s, *ty);
             }
@@ -6391,12 +6640,15 @@ impl Ctx<'_> {
             Some(t) => {
                 // As in [`Self::take_for_reuse`].
                 if rc.marks.contains(&self.local_ty(scrut)) {
-                    wipe_marked(s, w);
+                    let cell = self.in_i32(s, w, held);
+                    wipe_marked(s, cell);
                 }
-                s.local_get(w).local_set(self.local(t));
+                self.address(s, w, held);
+                s.local_set(self.local(t));
             }
             None => {
-                s.local_get(w).call(rc.free_index());
+                self.address(s, w, held);
+                s.call(rc.free_index());
             }
         }
         s.else_();
@@ -6414,7 +6666,8 @@ impl Ctx<'_> {
         s.local_get(w);
         self.drop_value(s, self.local_ty(scrut));
         s.end();
-        s.i32_const(0).local_set(w);
+        self.empty(s, held);
+        s.local_set(w);
     }
 
     /// The body of `map` for the closure `c` (see [`float_map`]): a new
@@ -6804,7 +7057,7 @@ impl Ctx<'_> {
                         .local_get(n)
                         .i32_const(1)
                         .i32_add()
-                        .i32_const(self.managed(t) as i32)
+                        .i32_const(self.elem_kind(t))
                         .i32_const(shift(bytes))
                         .call(rc.array_own_index())
                         .local_set(ta)
@@ -7263,6 +7516,16 @@ impl Ctx<'_> {
         }
     }
 
+    /// What [`array_own_function`] is told of the elements: 0 where they are
+    /// not counted, 1 where they are, 2 where they are words.
+    fn elem_kind(&self, ty: Ty) -> i32 {
+        match self.managed(ty) {
+            false => 0,
+            true if self.types.is_word(ty) => 2,
+            true => 1,
+        }
+    }
+
     /// Reads an element at the address on the stack (plus [`ARR_SLOTS`]).
     fn elem_load(&self, s: &mut InstructionSink<'_>, ty: Ty, slot: Slot) {
         match slot {
@@ -7337,7 +7600,7 @@ impl Ctx<'_> {
         if grow {
             s.i32_const(1).i32_add();
         }
-        s.i32_const(self.managed(elem) as i32)
+        s.i32_const(self.elem_kind(elem))
             .i32_const(shift(bytes))
             .call(rc.array_own_index())
             .local_set(ta);
@@ -7822,7 +8085,8 @@ impl Ctx<'_> {
                 if self.vt(e.ty).is_some() {
                     s.local_get(self.local(*i));
                     if self.managed(e.ty) {
-                        s.i32_const(0).local_set(self.local(*i));
+                        self.empty(s, e.ty);
+                        s.local_set(self.local(*i));
                     }
                 }
             }
@@ -8080,7 +8344,8 @@ impl Ctx<'_> {
                 for (i, ty) in after {
                     s.local_get(self.local(i));
                     self.drop_value(s, ty);
-                    s.i32_const(0).local_set(self.local(i));
+                    self.empty(s, ty);
+                    s.local_set(self.local(i));
                 }
             }
             TExprKind::Call(callee, args) => {
@@ -8575,6 +8840,9 @@ impl Ctx<'_> {
                 if let Some(at) = self.strings.statics.get(&(e as *const TExpr as usize)) =>
             {
                 s.i32_const(*at as i32);
+                if self.types.is_word(e.ty) {
+                    s.i64_extend_i32_u();
+                }
             }
             TExprKind::ArrayOp(ArrayOp::Get(site), args, tmps) => {
                 let site = (!self.is_inside(e)).then_some(*site);
@@ -8668,6 +8936,16 @@ impl Ctx<'_> {
             // A value without fields is a static object: nothing to allocate.
             TExprKind::Alloc { tag, fields, .. } if fields.is_empty() => {
                 s.i32_const(self.strings.nullary[tag] as i32);
+                if self.types.is_word(e.ty) {
+                    s.i64_extend_i32_u();
+                }
+            }
+            TExprKind::Alloc {
+                tmp,
+                tag: Some(tag),
+                fields,
+            } if self.types.is_word(e.ty) => {
+                self.word_alloc(s, e.ty, *tag, &fields[0], self.local(*tmp));
             }
             TExprKind::Alloc { tmp, tag, fields } => {
                 let header = if tag.is_some() { ENUM_HEADER } else { 0 };
@@ -8941,7 +9219,7 @@ impl Ctx<'_> {
                             .local_get(rounds)
                             .i32_wrap_i64()
                             .i32_add()
-                            .i32_const(self.managed(elem) as i32)
+                            .i32_const(self.elem_kind(elem))
                             .i32_const(shift(bytes))
                             .call(rc.array_own_index())
                             .local_set(a);
@@ -10235,7 +10513,8 @@ impl Ctx<'_> {
             // they held the time before was dropped on the way out.
             for (k, ty) in f.locals.iter().enumerate() {
                 if self.managed(*ty) {
-                    s.i32_const(0).local_set(base + (f.params.len() + k) as u32);
+                    self.empty(s, *ty);
+                    s.local_set(base + (f.params.len() + k) as u32);
                 }
             }
             let slots = self.variants(f.ret).iter().map(Vec::len).max().unwrap_or(0);
@@ -10301,7 +10580,8 @@ impl Ctx<'_> {
         for (i, ty) in after {
             s.local_get(self.local(i));
             self.drop_value(s, ty);
-            s.i32_const(0).local_set(self.local(i));
+            self.empty(s, ty);
+            s.local_set(self.local(i));
         }
         if self.is_task(e.ty) {
             self.adopt(s);
@@ -10892,10 +11172,14 @@ impl Ctx<'_> {
         if self.owners.get(var as usize) == Some(&true) && self.managed(ty) {
             let l = self.local(var);
             s.local_get(l);
+            if self.types.is_word(ty) {
+                is_cell(s);
+            }
             s.if_(BlockType::Empty);
             s.local_get(l);
             self.drop_value(s, ty);
-            s.i32_const(0).local_set(l);
+            self.empty(s, ty);
+            s.local_set(l);
             s.end();
         }
         Some(call)
@@ -11315,9 +11599,21 @@ impl Ctx<'_> {
             for _ in 0..=rest.len() {
                 s.block(BlockType::Empty);
             }
-            s.local_get(self.local(*local)).i32_load(mem(0, 2));
+            if self.types.is_word(scrut.ty) {
+                s.local_get(self.local(*local)).local_set(self.word + 2);
+                self.word_tag(s, scrut.ty);
+            } else {
+                s.local_get(self.local(*local)).i32_load(mem(0, 2));
+            }
             s.br_table(first.iter().copied(), *other);
             self.labels.open(rest.len() as u32 + 1);
+        }
+        // The tag of a word, worked out once for the arms that are tried.
+        let tagged = self.types.is_word(scrut.ty) && rest.iter().all(|a| a.guard.is_none());
+        if tagged && entered.is_none() && rest.iter().any(|a| !a.pat.is_irrefutable()) {
+            s.local_get(self.local(*local)).local_set(self.word + 2);
+            self.word_tag(s, scrut.ty);
+            s.local_set(self.word + 1);
         }
         for (i, arm) in rest.iter().enumerate() {
             if entered.is_some() {
@@ -11333,7 +11629,16 @@ impl Ctx<'_> {
                 Some(_) => (rest.len() - i) as u32,
                 None => 1,
             };
-            if !arm.pat.is_irrefutable() {
+            if let TPat::Ctor {
+                tag: Some(tag),
+                fields,
+            } = &arm.pat
+                && tagged
+                && entered.is_none()
+                && fields.iter().all(|(p, _)| p.is_irrefutable())
+            {
+                s.local_get(self.word + 1).i32_const(*tag).i32_ne().br_if(0);
+            } else if !arm.pat.is_irrefutable() {
                 self.test(s, &arm.pat, *local, &mut Vec::new(), scrut.ty);
                 s.i32_eqz().br_if(0);
             }
@@ -11352,13 +11657,21 @@ impl Ctx<'_> {
             // scrutinee apart (with no guard, which could still send
             // it to the next arm) releases it right away.
             let special = match &arm.pat {
-                TPat::Ctor { tag, fields } if owned && arm.guard.is_none() => {
+                TPat::Ctor { tag, fields }
+                    if owned && arm.guard.is_none() && !self.in_word(scrut.ty, *tag) =>
+                {
                     Some((TPat::field_base(*tag), fields))
                 }
                 _ => None,
             };
             match special {
-                Some((base, fields)) => self.bind_moving(s, base, fields, *local),
+                Some((base, fields)) => {
+                    let tag = match &arm.pat {
+                        TPat::Ctor { tag, .. } => *tag,
+                        _ => None,
+                    };
+                    self.bind_moving(s, self.step(scrut.ty, tag, base), fields, *local)
+                }
                 None => self.bind(s, &arm.pat, *local, &mut Vec::new(), scrut.ty),
             }
             if self.why.is_some() {
@@ -11381,7 +11694,7 @@ impl Ctx<'_> {
             }
             match (reuse, crate::perceus::reuse_size(arm), &arm.pat) {
                 (Some(token), Some(n), TPat::Ctor { tag, fields }) if self.rc.is_some() => {
-                    if special.is_none() {
+                    if special.is_none() && !self.in_word(scrut.ty, *tag) {
                         self.take_for_reuse(s, *local, *token, TPat::field_base(*tag), fields);
                     }
                     let inner = Ctx {
@@ -11422,11 +11735,39 @@ impl Ctx<'_> {
     /// the path except the last loads a pointer.
     fn value(&self, s: &mut InstructionSink<'_>, local: u32, path: &[u32], ty: Ty) {
         s.local_get(self.local(local));
-        if let Some((last, init)) = path.split_last() {
-            for off in init {
-                s.i32_load(mem(*off, 2));
+        for (k, step) in path.iter().enumerate() {
+            let offset = step & !(STEP_CELL | STEP_INT | STEP_FLOAT);
+            if step & STEP_FLOAT != 0 {
+                s.i64_const(WORD_FLOAT).i64_sub().f64_reinterpret_i64();
+                continue;
             }
-            self.load(s, ty, *last);
+            if step & STEP_INT != 0 {
+                let w = self.word + 2;
+                s.local_tee(w).i64_const(WORD_INT).i64_ge_u();
+                s.if_(BlockType::Result(ValType::I64));
+                s.local_get(w)
+                    .i64_const(13)
+                    .i64_shl()
+                    .i64_const(13)
+                    .i64_shr_s();
+                s.else_();
+                s.local_get(w).i32_wrap_i64().i64_load(mem(offset, 3));
+                s.end();
+                continue;
+            }
+            if step & STEP_CELL != 0 {
+                s.i32_wrap_i64();
+            }
+            match path.get(k + 1) {
+                // What holds the next field is a word.
+                Some(n) if n & (STEP_CELL | STEP_INT | STEP_FLOAT) != 0 => {
+                    s.i64_load(mem(offset, 3));
+                }
+                Some(_) => {
+                    s.i32_load(mem(offset, 2));
+                }
+                None => self.load(s, ty, offset),
+            }
         }
     }
 
@@ -11804,14 +12145,20 @@ impl Ctx<'_> {
                 match tag {
                     Some(tag) => {
                         self.value(s, local, path, ty);
-                        s.i32_load(mem(0, 2)).i32_const(*tag).i32_eq();
+                        if self.types.is_word(ty) {
+                            s.local_set(self.word + 2);
+                            self.word_tag(s, ty);
+                            s.i32_const(*tag).i32_eq();
+                        } else {
+                            s.i32_load(mem(0, 2)).i32_const(*tag).i32_eq();
+                        }
                     }
                     // A struct: only its fields can fail to match.
                     None => {
                         s.i32_const(1);
                     }
                 }
-                let base = TPat::field_base(*tag);
+                let base = self.step(ty, *tag, TPat::field_base(*tag));
                 for (i, (sub, fty)) in fields.iter().enumerate() {
                     if sub.is_irrefutable() {
                         continue;
@@ -11849,7 +12196,7 @@ impl Ctx<'_> {
                 }
             }
             TPat::Ctor { tag, fields } => {
-                let base = TPat::field_base(*tag);
+                let base = self.step(ty, *tag, TPat::field_base(*tag));
                 for (i, (sub, fty)) in fields.iter().enumerate() {
                     path.push(base + SLOT * i as u32);
                     self.bind(s, sub, local, path, *fty);
@@ -12266,7 +12613,33 @@ impl StaticLayout<'_> {
                 })
             }
             TExprKind::Alloc { tag, fields, .. } if fields.is_empty() => {
-                StaticValue::I32(*self.nullary.get(tag)?)
+                let at = *self.nullary.get(tag)?;
+                if types.is_word(e.ty) {
+                    StaticValue::I64(at as i64)
+                } else {
+                    StaticValue::I32(at)
+                }
+            }
+            // A number that a word holds is worked out where it is read.
+            TExprKind::Alloc {
+                tag: Some(tag),
+                fields,
+                ..
+            } if let Some(w) = types.word(e.ty)
+                && (*tag == w.int || *tag == w.float) =>
+            {
+                match self.value(&fields[0])? {
+                    StaticValue::I64(v) if (v << 13) >> 13 == v => StaticValue::I64(v | WORD_INT),
+                    StaticValue::F64(v) => {
+                        let bits = if v.is_nan() {
+                            WORD_NAN
+                        } else {
+                            v.to_bits() as i64
+                        };
+                        StaticValue::I64(bits.wrapping_add(WORD_FLOAT))
+                    }
+                    _ => return None,
+                }
             }
             TExprKind::Alloc { tag, fields, .. } => {
                 let mut parts = Vec::with_capacity(fields.len());
@@ -12280,7 +12653,12 @@ impl StaticLayout<'_> {
                 for (v, _) in parts {
                     v.bytes(&mut object, SLOT as usize);
                 }
-                StaticValue::I32(self.object(e, object))
+                let at = self.object(e, object);
+                if types.is_word(e.ty) {
+                    StaticValue::I64(at as i64)
+                } else {
+                    StaticValue::I32(at)
+                }
             }
             TExprKind::ArrayOp(ArrayOp::New, args, _) => {
                 let [count, items @ ..] = &args[..] else {
@@ -15707,6 +16085,13 @@ impl RcPlan {
             .copied()
             .filter(|t| marked.contains(t))
             .collect();
+        // Those the program uses: an imported package may declare others.
+        let used = |w: &crate::types::Word| {
+            let held = |t: &Ty| types.word(*t).is_some_and(|x| x.adt == w.adt);
+            order.iter().any(held)
+        };
+        let words = types.words.iter().copied().filter(used).collect();
+        types.words = words;
         let tasks = !task_types.is_empty();
         for t in task_types {
             drops.insert(t, base + 2 + order.len() as u32);
@@ -15846,6 +16231,27 @@ impl RcPlan {
         }
     }
 
+    /// Drops the value of type `ty` at `offset` of the address on the stack.
+    /// A word that holds a number costs no call; `scratch` is an i64.
+    fn drop_at(
+        &self,
+        s: &mut InstructionSink<'_>,
+        types: &Types,
+        ty: Ty,
+        offset: u32,
+        scratch: u32,
+    ) {
+        if types.is_word(ty) {
+            s.i64_load(mem(offset, 3)).local_tee(scratch);
+            is_cell(s);
+            s.if_(BlockType::Empty);
+            s.local_get(scratch).call(self.drops[&ty]);
+            s.end();
+        } else {
+            s.i32_load(mem(offset, 2)).call(self.drops[&ty]);
+        }
+    }
+
     fn drop_function(
         &self,
         program: &TProgram,
@@ -15853,14 +16259,21 @@ impl RcPlan {
         ty: Ty,
         ptr_type: u32,
     ) -> Function {
-        let ([object], mut l) = Locals::params();
+        let ([param], mut l) = Locals::params();
         let count = l.i32();
         let next = l.i32(); // the next object
         let kind = l.i32(); // the variant tag, or an array index
+        let word = types.is_word(ty);
+        let object = if word { l.i32() } else { param };
         let page = l.i32(); // the page of an object that is freed
         let counter = l.i64(); // a channel counter
         let mut f = l.function();
         let mut s = f.instructions();
+        if word {
+            s.local_get(param).i64_const(WORD_FLOAT).i64_ge_u();
+            s.if_(BlockType::Empty).return_().end();
+            s.local_get(param).i32_wrap_i64().local_set(object);
+        }
         s.loop_(BlockType::Empty);
         self.release(&mut s, object, count);
         s.i32_const(0).local_set(next);
@@ -15888,9 +16301,8 @@ impl RcPlan {
                         .local_get(kind)
                         .i32_const(3)
                         .i32_shl()
-                        .i32_add()
-                        .i32_load(mem(ARR_SLOTS, 2))
-                        .call(self.drops[&args[0]]);
+                        .i32_add();
+                    self.drop_at(&mut s, types, args[0], ARR_SLOTS, counter);
                     s.local_get(kind).i32_const(1).i32_add().local_set(kind);
                     s.br(0).end().end();
                 }
@@ -15915,9 +16327,9 @@ impl RcPlan {
                         .i32_wrap_i64()
                         .i32_const(3)
                         .i32_shl()
-                        .i32_add()
-                        .i32_load(mem(CHAN_BUF, 2))
-                        .call(self.drops[&args[0]]);
+                        .i32_add();
+                    load_held(&mut s, types, args[0], CHAN_BUF);
+                    s.call(self.drops[&args[0]]);
                     s.local_get(counter)
                         .i64_const(1)
                         .i64_add()
@@ -15960,12 +16372,12 @@ impl RcPlan {
                             .if_(BlockType::Empty);
                     }
                     for (n, (i, fty)) in held.iter().enumerate() {
-                        s.local_get(object)
-                            .i32_load(mem(header + SLOT * *i as u32, 2));
+                        s.local_get(object);
+                        let at = header + SLOT * *i as u32;
                         if n + 1 == held.len() && *fty == ty {
-                            s.local_set(next);
+                            next_held(&mut s, types, ty, at, next, counter);
                         } else {
-                            s.call(self.drops[fty]);
+                            self.drop_at(&mut s, types, *fty, at, counter);
                         }
                     }
                     if tag.is_some() {
@@ -16007,11 +16419,19 @@ impl RcPlan {
     /// the same one. A thread that then drops the last reference sees the
     /// mark, since the count was changed, atomically, after it was set.
     fn mark_function(&self, program: &TProgram, types: &mut Types, ty: Ty) -> Function {
-        let ([object], mut l) = Locals::params();
+        let ([param], mut l) = Locals::params();
         let next = l.i32(); // the next object
         let kind = l.i32(); // the variant tag, or an array index
+        let word = types.is_word(ty);
+        let (object, scratch) = if word { (l.i32(), l.i64()) } else { (param, 0) };
         let mut f = l.function();
         let mut s = f.instructions();
+        if word {
+            // A number held in the word is wiped with what holds the word.
+            s.local_get(param).i64_const(WORD_FLOAT).i64_ge_u();
+            s.if_(BlockType::Empty).return_().end();
+            s.local_get(param).i32_wrap_i64().local_set(object);
+        }
         s.loop_(BlockType::Empty);
         s.local_get(object)
             .i32_eqz()
@@ -16045,9 +16465,9 @@ impl RcPlan {
                         .local_get(kind)
                         .i32_const(3)
                         .i32_shl()
-                        .i32_add()
-                        .i32_load(mem(ARR_SLOTS, 2))
-                        .call(self.mark_index(args[0]));
+                        .i32_add();
+                    load_held(&mut s, types, args[0], ARR_SLOTS);
+                    s.call(self.mark_index(args[0]));
                     s.local_get(kind).i32_const(1).i32_add().local_set(kind);
                     s.br(0).end().end();
                 }
@@ -16072,11 +16492,12 @@ impl RcPlan {
                     }
                     let header = if tag.is_some() { ENUM_HEADER } else { 0 };
                     for (n, (i, fty)) in held.iter().enumerate() {
-                        s.local_get(object)
-                            .i32_load(mem(header + SLOT * *i as u32, 2));
+                        s.local_get(object);
+                        let at = header + SLOT * *i as u32;
                         if n + 1 == held.len() && *fty == ty {
-                            s.local_set(next);
+                            next_held(&mut s, types, ty, at, next, scratch);
                         } else {
+                            load_held(&mut s, types, *fty, at);
                             s.call(self.mark_index(*fty));
                         }
                     }
@@ -16116,9 +16537,9 @@ impl RcPlan {
                     .i32_const(case as i32)
                     .i32_eq()
                     .if_(BlockType::Empty);
-                s.local_get(task)
-                    .i32_load(mem(TASK_RESULT, 2))
-                    .call(self.drops[&ret]);
+                s.local_get(task);
+                load_held(&mut s, &self.types, ret, TASK_RESULT);
+                s.call(self.drops[&ret]);
                 s.end();
             }
         }
@@ -16142,9 +16563,10 @@ impl RcPlan {
         let mut s = f.instructions();
         for (i, ty) in self.captures[func - first].iter().enumerate() {
             if managed(&self.types, *ty) {
-                s.local_get(env)
-                    .i32_load(mem(crate::typeck::CLOSURE_ENV + SLOT * i as u32, 2))
-                    .call(self.drops[ty]);
+                s.local_get(env);
+                let at = crate::typeck::CLOSURE_ENV + SLOT * i as u32;
+                load_held(&mut s, &self.types, *ty, at);
+                s.call(self.drops[ty]);
             }
         }
         s.end();

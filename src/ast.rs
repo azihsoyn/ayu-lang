@@ -287,6 +287,9 @@ pub enum AttrValue {
     Int(i64),
     Float(f64),
     Bool(bool),
+    /// A type, named as the file means it (`path.Billing` for a package's):
+    /// only `@table(in: Billing)` takes one.
+    Type(String),
 }
 
 #[derive(Debug, Clone)]

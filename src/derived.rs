@@ -20,9 +20,11 @@ use crate::error::CompileError;
 use crate::error::Span;
 use std::collections::{HashMap, HashSet};
 
-/// Resolves every derived struct of a loaded program, whose items packages
+/// Resolves every derived struct of a loaded program (and checks the names of
+/// its databases, which takes the whole program too), whose items packages
 /// have qualified already (see `crate::package`).
 pub fn resolve(items: &mut Vec<Item>) -> Result<(), CompileError> {
+    crate::derive::check_databases(items)?;
     if !items
         .iter()
         .any(|i| matches!(i, Item::Struct(s) if s.derivation.is_some()))
@@ -50,6 +52,7 @@ pub fn resolve(items: &mut Vec<Item>) -> Result<(), CompileError> {
         types,
         capabilities,
         written: HashMap::new(),
+        tables: HashMap::new(),
     };
     for k in 0..r.items.len() {
         r.resolve(k, &mut Vec::new())?;
@@ -72,6 +75,19 @@ struct Resolver<'a> {
     /// What each derived struct's item is followed by: its `from` and its
     /// derived impls.
     written: HashMap<usize, Vec<Item>>,
+    /// The tables the fields of each derived struct resolved so far come from.
+    tables: HashMap<usize, Tables>,
+}
+
+/// The tables a struct's fields come from: those that derive `Table`, through
+/// the derived structs between.
+#[derive(Clone, Default)]
+struct Tables {
+    /// Each table's item, and whether `partial` made its fields `Option`s, as
+    /// those of a left join are.
+    parts: Vec<(usize, bool)>,
+    /// For each field of the struct, its part here and its name in the table.
+    from: Vec<(usize, String)>,
 }
 
 /// The derived struct being resolved, as its parts see it.
@@ -202,6 +218,10 @@ impl Resolver<'_> {
             }
         }
         let sources: Vec<TypeExpr> = d.parts.iter().map(|p| p.source.clone()).collect();
+        let tables = self.tables_of(&froms, &fields, &origins, d.partial);
+        let parts = tables
+            .as_ref()
+            .and_then(|t| self.row_parts(t, &target.package));
         let Item::Struct(s) = &mut self.items[k] else {
             unreachable!("a struct")
         };
@@ -210,15 +230,97 @@ impl Resolver<'_> {
         let mut local = s.clone();
         local.name = target.own;
         let mut written = narrowing(&local, &sources, &origins)?;
-        let json = HashMap::from([("json".to_string(), "std/json".to_string())]);
-        written.extend(crate::derive::for_struct(&local, &json)?);
+        let packages = HashMap::from([
+            ("json".to_string(), "std/json".to_string()),
+            ("db".to_string(), "std/db".to_string()),
+        ]);
+        written.extend(crate::derive::for_struct(&local, &packages)?);
+        // (A struct that is a table itself is read from that table.)
+        let table = local.derives.iter().any(|(n, _)| n == "Table");
+        if let (false, Some(parts), Some(t)) = (table, &parts, &tables) {
+            let from: Vec<(usize, &str)> = t.from.iter().map(|(p, f)| (*p, f.as_str())).collect();
+            written.extend(crate::derive::row_of(&local, parts, &from)?);
+        }
         if !s.package.is_empty() {
             for item in &mut written {
                 crate::package::qualify(item, &s.package);
             }
         }
         self.written.insert(k, written);
+        if let Some(t) = tables {
+            self.tables.insert(k, t);
+        }
         Ok(())
+    }
+
+    /// Whether item `k` is a struct that derives `Table`.
+    fn is_table(&self, k: usize) -> bool {
+        matches!(&self.items[k], Item::Struct(s) if s.derives.iter().any(|(n, _)| n == "Table"))
+    }
+
+    /// The tables the fields of a derived struct come from, its parts being
+    /// the items `froms`; `None` if a part is of no table.
+    fn tables_of(
+        &self,
+        froms: &[usize],
+        fields: &[Field],
+        origins: &[Origin],
+        partial: bool,
+    ) -> Option<Tables> {
+        let mut out = Tables::default();
+        // For each part, where its tables start, and its fields' names in them.
+        let mut starts = Vec::new();
+        for &from in froms {
+            starts.push(out.parts.len());
+            if self.is_table(from) {
+                out.parts.push((from, partial));
+            } else {
+                let of = self.tables.get(&from)?;
+                out.parts
+                    .extend(of.parts.iter().map(|(t, left)| (*t, *left || partial)));
+            }
+        }
+        for (_, origin) in fields.iter().zip(origins) {
+            let from = froms[origin.part];
+            let start = starts[origin.part];
+            if self.is_table(from) {
+                out.from.push((start, origin.field.clone()));
+            } else {
+                let Item::Struct(source) = &self.items[from] else {
+                    return None;
+                };
+                let at = source.fields.iter().position(|f| f.name == origin.field)?;
+                let (part, name) = &self.tables[&from].from[at];
+                out.from.push((start + part, name.clone()));
+            }
+        }
+        Some(out)
+    }
+
+    /// The structs of the columns of `of`, as package `pkg` names them; `None`
+    /// if one is private to another package.
+    fn row_parts(&self, of: &Tables, pkg: &str) -> Option<Vec<crate::derive::RowPart>> {
+        let alone = of.parts.len() == 1;
+        of.parts
+            .iter()
+            .map(|&(k, left)| {
+                let Item::Struct(s) = &self.items[k] else {
+                    return None;
+                };
+                let name = if s.package == pkg {
+                    own_name(&s.name, &s.package)
+                } else if s.public {
+                    &s.name
+                } else {
+                    return None;
+                };
+                Some(crate::derive::RowPart {
+                    columns: crate::derive::columns_name(name),
+                    // (One table is not joined to anything.)
+                    left: left && !alone,
+                })
+            })
+            .collect()
     }
 
     /// The struct a part names as its source, `source`: its item's index.

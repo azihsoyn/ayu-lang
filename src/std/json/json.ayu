@@ -1096,7 +1096,7 @@ fn quoted(b: Bytes, start: Int) -> Result[Text, Error]
     }
   }
   if c == 92 {
-    return escaped(b, start, i)
+    return escaped(b, start, i, i == a)
   }
   if c == -1 {
     return syntax(b, start - 1, "the text ends inside a string")
@@ -1109,17 +1109,24 @@ fn utf8(b: Bytes, start: Int, bytes: Bytes, next: Int) -> Result[Text, Error] = 
   None => syntax(b, start, "the string is not UTF-8")
 }
 
-// A string with escapes: `from` is its first escape.
-fn escaped(b: Bytes, start: Int, from: Int) -> Result[Text, Error]
+// A string with escapes: `from` is its first escape, and `plain` says whether
+// all before it is ASCII. While that is so of what follows too, there is
+// nothing to check at the end: what an escape stands for is UTF-8.
+fn escaped(b: Bytes, start: Int, from: Int, plain: Bool) -> Result[Text, Error]
   requires 1 <= start && start <= from && from <= b.len()
 {
-  var out = b.subbytes(start, from)
+  // With room for more: most strings with an escape go on for a while after it.
+  var out = Bytes.with_capacity(from - start + 512).raw_append(b, start, from)
   var i = from
+  var ascii = plain
   while true
     invariant from <= i && i <= b.len()
   {
     let c = byte(b, i)
     if c == 34 {
+      if ascii {
+        return Ok(Text { text: out.raw_string_range(0, out.len()), next: i + 1 })
+      }
       return utf8(b, start, out, i + 1)
     }
     if c == -1 {
@@ -1131,7 +1138,8 @@ fn escaped(b: Bytes, start: Int, from: Int) -> Result[Text, Error]
     if c != 92 {
       // What needs no escape goes as it is, up to the next byte that ends
       // it, found 16 bytes at a time.
-      let end = b.raw_scan(i, 34, 92, 32, 256)
+      ascii = ascii && c < 128
+      let end = b.raw_scan(i, 34, 92, 32, if ascii { 128 } else { 256 })
       out = out.raw_append(b, i, end)
       i = end
     } else {
@@ -1141,11 +1149,11 @@ fn escaped(b: Bytes, start: Int, from: Int) -> Result[Text, Error]
         out = push_utf8(out, u.value)
         i = u.next
       } else {
-        let plain = simple_escape(e)
-        if plain < 0 {
+        let one = simple_escape(e)
+        if one < 0 {
           return syntax(b, i, "unknown escape; JSON has \\\" \\\\ \\/ \\b \\f \\n \\r \\t and \\uXXXX")
         }
-        out = out.push(plain)
+        out = out.push(one)
         i = i + 2
       }
     }

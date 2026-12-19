@@ -91,6 +91,7 @@ fn dump_attr(a: Attribute) -> String {
         AInt(n) => "(int ${n})",
         AFloat(_) => "(float)",
         ABool(b) => "(bool ${b})",
+        AType(t) => "(type ${t})",
       }
     })
     "(${x.name}${at(x.span)} ${value})"

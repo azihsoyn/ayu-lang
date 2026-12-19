@@ -580,7 +580,7 @@ fn postgres_with_tls_against_a_real_server() {
                let _ = pool.close()\n      \
                match r {{\n        Ok(row) => \"ssl ${{row.ssl}}\"\n        Err(e) => \"${{e}}\"\n      }}\n    }}\n    \
              Err(e) => \"${{e}}\"\n  }}\n}}\n\
-         fn sleeper(pool: db.Pool) -> String with Db = match pool.run(t\"select pg_sleep(10)\") {{\n  \
+         fn sleeper(pool: db.Pool[db.Main]) -> String with Db = match pool.run(t\"select pg_sleep(10)\") {{\n  \
            Ok(_) => \"slept\"\n  Err(e) => \"${{e}}\"\n}}\n\
          pub fn main() with Db, Stdio, Spawn, Clock {{\n  \
            print(check(\"{full}\", {ca}))\n  \

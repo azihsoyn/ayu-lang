@@ -12,13 +12,17 @@
 //! - the columns with what the rows are read as: a struct's fields by name,
 //!   or one column for a type that is not a struct.
 //!
+//! Each table of the program (`derives Table`) is compared with the database's
+//! too. A program of several databases says which each statement and table is
+//! of by a type (`derives Database`), and each is asked its own.
+//!
 //! A statement made of parts is checked where the program says every
 //! statement it can be: SQL in a hole that is a literal, a variable set once,
 //! either side of an `if`, an arm of a `match`, what a function of the
 //! program returns. Each of them is prepared. One made in a loop, by
 //! `db.join` or with a name from `db.ident` is not checked, and is counted.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::ast::{Item, Program, StructDecl};
 use crate::db::{DbType, Describer, Shape};
@@ -43,6 +47,8 @@ pub struct Report {
     /// because the program does not say every statement they can be.
     pub checked: usize,
     pub skipped: usize,
+    /// How many tables (`derives Table`) were compared with the database's.
+    pub tables: usize,
     /// Where the calls that were not checked are.
     pub skipped_at: Vec<Span>,
 }
@@ -52,7 +58,7 @@ pub const SKIPPED: &str =
     "what the statement is depends on the run: it is made in a loop, by db.join or with db.ident";
 
 /// What `ayu check --db --json` adds to the report, with the comma before
-/// it: `,"db":{"checked":2,"skipped":[...],"problems":[...]}`, or
+/// it: `,"db":{"checked":2,"skipped":[...],"tables":1,"problems":[...]}`, or
 /// `,"db_error":"..."` when the database was not reached. A place is a
 /// file, a line and a column, as the report's other places are.
 pub fn json(report: &Result<Report, String>, files: &[std::path::PathBuf]) -> String {
@@ -84,24 +90,106 @@ pub fn json(report: &Result<Report, String>, files: &[std::path::PathBuf]) -> St
         .map(|s| format!("{{{},\"why\":{}}}", at(*s), quote(SKIPPED)))
         .collect();
     format!(
-        ",\"db\":{{\"checked\":{},\"skipped\":[{}],\"problems\":[{}]}}",
+        ",\"db\":{{\"checked\":{},\"skipped\":[{}],\"tables\":{},\"problems\":[{}]}}",
         report.checked,
         skipped.join(","),
+        report.tables,
         problems.join(",")
     )
 }
 
-/// Checks the statements of `prog` against the database at `url`. `ast` is
-/// the same program as it was parsed, for the names its structs have in
-/// rows. An `Err` is the database not being reached.
-pub fn check(prog: &TProgram, ast: &Program, url: &str) -> Result<Report, String> {
-    let mut db = Describer::connect(url)?;
+/// The databases `ayu check --db` is told of: each one's URL by its name, and
+/// by `""` for the one that has none (`db.Main`).
+pub type Urls = HashMap<String, String>;
+
+/// The environment variable a database's URL is in, where `--db` does not
+/// give it.
+pub fn variable(name: &str) -> String {
+    match name {
+        "" => "DATABASE_URL".to_string(),
+        _ => format!("{}_DATABASE_URL", name.to_uppercase()),
+    }
+}
+
+/// A table of the program: the struct that derives `Table`, its name as
+/// `@table` has it, where that is, and the name of its database.
+struct TableOf<'a> {
+    decl: &'a StructDecl,
+    name: &'a str,
+    at: Span,
+    db: String,
+}
+
+/// A call that runs a statement: the function it is in, its statement, the
+/// method, what it gives and the name of its database.
+struct Run<'a> {
+    inside: usize,
+    q: &'a TExpr,
+    method: &'a str,
+    ret: Ty,
+    db: String,
+}
+
+/// The program's own databases: the type that marks each, and its name.
+fn databases(ast: &Program) -> HashMap<&str, String> {
+    ast.items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Struct(s) => {
+                let name = derive::database_name(s).ok()??;
+                Some((s.name.as_str(), name))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The name of the database the type `marker` marks, as a struct of the
+/// package `pkg` writes it.
+fn marked(databases: &HashMap<&str, String>, pkg: &str, marker: &str) -> Option<String> {
+    if marker.is_empty() || marker == "std/db.Main" {
+        return Some(String::new());
+    }
+    [
+        format!("{pkg}.{marker}"),
+        format!("{pkg}:{marker}"),
+        marker.to_string(),
+    ]
+    .iter()
+    .find_map(|name| databases.get(name.as_str()).cloned())
+}
+
+/// Checks the statements of `prog` and its tables against their databases.
+/// `ast` is the same program as it was parsed, for the names its structs have
+/// in rows. `given` is the URLs `--db` gives; another is looked for with
+/// `env`, by its variable. An `Err` is why a database was not asked; it does
+/// not say a URL.
+pub fn check(
+    prog: &TProgram,
+    ast: &Program,
+    given: &Urls,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<Report, String> {
     let cx = Cx::new(prog, ast);
     let mut report = Report::default();
-    let mut seen = HashSet::new();
-    // Each problem, and the statement it is in where the statement is made
-    // of parts.
-    let mut found: Vec<(Span, String, String)> = Vec::new();
+    let databases = databases(ast);
+    let tables: Vec<TableOf> = ast
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Struct(s) if s.derives.iter().any(|(n, _)| n == "Table") => {
+                let (name, marker, at) = derive::table_name(s)?;
+                Some(TableOf {
+                    decl: s,
+                    name,
+                    at,
+                    db: marked(&databases, &s.package, marker)?,
+                })
+            }
+            _ => None,
+        })
+        .collect();
+    let mut runs: Vec<Run> = Vec::new();
     for (fi, f) in prog.funcs.iter().enumerate() {
         // The program's statements, not the standard library's own (the
         // `select 1` of `db.ping`).
@@ -123,99 +211,146 @@ pub fn check(prog: &TProgram, ast: &Program, url: &str) -> Result<Report, String
             if !matches!(method, "one" | "maybe" | "rows" | "run") {
                 return;
             }
-            let Some(q) = args.get(1) else { return };
-            // Every statement the argument can be: one for a literal, more
-            // where its parts are chosen as the program runs.
-            let Some(alts) = cx.sqls(fi, q, &HashMap::new(), 0) else {
+            let [on, q, ..] = args.as_slice() else { return };
+            // `Pool[Billing]`: the database is in the type.
+            let db = cx
+                .arg(on.ty, 0)
+                .and_then(|d| cx.adt(d))
+                .and_then(|(marker, _)| marked(&databases, "", marker));
+            let Some(db) = db else {
                 report.skipped += 1;
                 report.skipped_at.push(q.span);
                 return;
             };
-            // A generic function is checked once for each of its instances.
-            if !seen.insert((key(q.span), callee.ret)) {
-                return;
+            runs.push(Run {
+                inside: fi,
+                q,
+                method,
+                ret: callee.ret,
+                db,
+            });
+        });
+    }
+    let mut connected = connect(
+        databases.values(),
+        tables
+            .iter()
+            .map(|t| &t.db)
+            .chain(runs.iter().map(|r| &r.db)),
+        given,
+        env,
+    )?;
+    let mut seen = HashSet::new();
+    // Each problem, and the statement it is in where the statement is made
+    // of parts.
+    let mut found: Vec<(Span, String, String)> = Vec::new();
+    for t in &tables {
+        let db = connected.get_mut(&t.db).expect("connected above");
+        report.tables += 1;
+        cx.table(t, db, &mut |at, message| {
+            found.push((at, message, String::new()));
+        });
+    }
+    for Run {
+        inside: fi,
+        q,
+        method,
+        ret,
+        db: name,
+    } in runs
+    {
+        let db = connected.get_mut(&name).expect("connected above");
+        // Every statement the argument can be: one for a literal, more
+        // where its parts are chosen as the program runs.
+        let Some(alts) = cx.sqls(fi, q, &HashMap::new(), 0) else {
+            report.skipped += 1;
+            report.skipped_at.push(q.span);
+            continue;
+        };
+        // A generic function is checked once for each of its instances.
+        if !seen.insert((key(q.span), ret, name.clone())) {
+            continue;
+        }
+        report.checked += 1;
+        for alt in &alts {
+            let (text, holes) = alt.statement();
+            let at = alt.span;
+            let note = if alt.assembled {
+                format!(", in `{}`", text.trim())
+            } else {
+                String::new()
+            };
+            let mut say =
+                |message: String| found.push((at, of_database(&name, message), note.clone()));
+            if let Some(kind) = alt.of_every_row() {
+                say(format!(
+                    "this `{kind}` is of every row when none of the conditions of `db.all_of` is there (it is `where true` then): give the `where` a condition that is always there"
+                ));
             }
-            report.checked += 1;
-            for alt in &alts {
-                let (text, holes) = alt.statement();
-                let at = alt.span;
-                let note = if alt.assembled {
-                    format!(", in `{}`", text.trim())
-                } else {
-                    String::new()
-                };
-                let mut say = |message: String| found.push((at, message, note.clone()));
-                if let Some(kind) = alt.of_every_row() {
+            let described = match db.describe(&text) {
+                Ok(d) => d,
+                Err(why) => {
+                    say(why);
+                    continue;
+                }
+            };
+            for (i, (hole, param)) in holes.iter().zip(&described.params).enumerate() {
+                if !hole.fits(param) {
                     say(format!(
-                        "this `{kind}` is of every row when none of the conditions of `db.all_of` is there (it is `where true` then): give the `where` a condition that is always there"
+                        "parameter ${} is {} in the database, and its hole gives {}",
+                        i + 1,
+                        shown(param),
+                        hole.shown()
                     ));
                 }
-                let described = match db.describe(&text) {
-                    Ok(d) => d,
-                    Err(why) => {
-                        say(why);
-                        continue;
-                    }
-                };
-                for (i, (hole, param)) in holes.iter().zip(&described.params).enumerate() {
-                    if !hole.fits(param) {
-                        say(format!(
-                            "parameter ${} is {} in the database, and its hole gives {}",
-                            i + 1,
-                            shown(param),
-                            hole.shown()
-                        ));
-                    }
-                }
-                if method == "run" {
-                    continue;
-                }
-                let mut names = HashSet::new();
-                for c in &described.columns {
-                    if !names.insert(c.name.as_str()) {
-                        say(format!(
-                            "two columns are named `{}`: name one of them otherwise (`as`)",
-                            c.name
-                        ));
-                    }
-                }
-                // `Result[T, Error]`, `Result[Option[T], Error]` or `Result[List[T], Error]`.
-                let Some(row) = cx.arg(callee.ret, 0).and_then(|t| match method {
-                    "one" => Some(t),
-                    _ => cx.arg(t, 0),
-                }) else {
-                    continue;
-                };
-                match cx.reads(row) {
-                    Reads::Struct(fields) => {
-                        for field in fields {
-                            let Some(c) = described.columns.iter().find(|c| c.name == field.key)
-                            else {
-                                if !field.optional {
-                                    let have: Vec<&str> =
-                                        described.columns.iter().map(|c| c.name.as_str()).collect();
-                                    say(format!(
-                                        "no column is named `{}`, which the rows are read with: the statement gives {}",
-                                        field.key,
-                                        have.join(", ")
-                                    ));
-                                }
-                                continue;
-                            };
-                            column(&field.key, &field.reads, field.optional, c, &mut say);
-                        }
-                    }
-                    Reads::Unknown => {}
-                    one => match described.columns.as_slice() {
-                        [c] => column(&c.name, &one, cx.is_option(row), c, &mut say),
-                        cs => say(format!(
-                            "the statement gives {} columns, and the rows are read as one value: a type that is not a struct reads a row of one column",
-                            cs.len()
-                        )),
-                    },
+            }
+            if method == "run" {
+                continue;
+            }
+            let mut names = HashSet::new();
+            for c in &described.columns {
+                if !names.insert(c.name.as_str()) {
+                    say(format!(
+                        "two columns are named `{}`: name one of them otherwise (`as`)",
+                        c.name
+                    ));
                 }
             }
-        });
+            // `Result[T, Error]`, `Result[Option[T], Error]` or `Result[List[T], Error]`.
+            let Some(row) = cx.arg(ret, 0).and_then(|t| match method {
+                "one" => Some(t),
+                _ => cx.arg(t, 0),
+            }) else {
+                continue;
+            };
+            match cx.reads(row) {
+                Reads::Struct(fields) => {
+                    for field in fields {
+                        let Some(c) = described.columns.iter().find(|c| c.name == field.key) else {
+                            if !field.optional {
+                                let have: Vec<&str> =
+                                    described.columns.iter().map(|c| c.name.as_str()).collect();
+                                say(format!(
+                                    "no column is named `{}`, which the rows are read with: the statement gives {}",
+                                    field.key,
+                                    have.join(", ")
+                                ));
+                            }
+                            continue;
+                        };
+                        column(&field.key, &field.reads, field.optional, c, &mut say);
+                    }
+                }
+                Reads::Unknown => {}
+                one => match described.columns.as_slice() {
+                    [c] => column(&c.name, &one, cx.is_option(row), c, &mut say),
+                    cs => say(format!(
+                        "the statement gives {} columns, and the rows are read as one value: a type that is not a struct reads a row of one column",
+                        cs.len()
+                    )),
+                },
+            }
+        }
     }
     // A problem that several of a call's statements have is said once, with
     // the first of them.
@@ -239,6 +374,84 @@ pub fn check(prog: &TProgram, ast: &Program, url: &str) -> Result<Report, String
         i += same;
     }
     Ok(report)
+}
+
+/// A problem, with the database it is of where that has a name.
+fn of_database(name: &str, message: String) -> String {
+    match name {
+        "" => message,
+        _ => format!("{name}: {message}"),
+    }
+}
+
+/// Connects to each of the databases `used`, by its name. Every one that has
+/// no URL is said at once.
+fn connect<'a>(
+    names: impl Iterator<Item = &'a String>,
+    used: impl Iterator<Item = &'a String>,
+    given: &Urls,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<HashMap<String, Describer>, String> {
+    let used: BTreeSet<&String> = used.collect();
+    let names: BTreeSet<&String> = names.collect();
+    let known = || {
+        let all: Vec<&str> = names.iter().map(|n| n.as_str()).collect();
+        all.join(", ")
+    };
+    let mut unknown: Vec<&String> = given
+        .keys()
+        .filter(|n| !n.is_empty() && !names.contains(n))
+        .collect();
+    unknown.sort();
+    if let Some(name) = unknown.first() {
+        return Err(match names.is_empty() {
+            true => format!(
+                "`{name}` is not a database of the program, which names none (`@database(\"{name}\")`)"
+            ),
+            false => format!(
+                "`{name}` is not a database of the program, whose databases are {}",
+                known()
+            ),
+        });
+    }
+    if given.contains_key("") && !used.iter().any(|n| n.is_empty()) && !used.is_empty() {
+        return Err(format!(
+            "every statement and table of the program is of a database with a name ({0}), so say which the URL is of: `--db {1}=<url>`",
+            known(),
+            used.iter().next().expect("one is used")
+        ));
+    }
+    let mut urls = Vec::new();
+    let mut missing = Vec::new();
+    for name in used {
+        // (An empty variable is one that is not set.)
+        match given
+            .get(name)
+            .cloned()
+            .or_else(|| env(&variable(name)).filter(|url| !url.is_empty()))
+        {
+            Some(url) => urls.push((name, url)),
+            None if name.is_empty() => missing.push(
+                "it needs a database: give its URL after --db, or set DATABASE_URL".to_string(),
+            ),
+            None => missing.push(format!(
+                "it needs the database `{name}`: give its URL as `--db {name}=<url>`, or set {}",
+                variable(name)
+            )),
+        }
+    }
+    if !missing.is_empty() {
+        return Err(missing.join("; "));
+    }
+    let mut connected = HashMap::new();
+    for (name, url) in urls {
+        let db = Describer::connect(&url).map_err(|why| match name.as_str() {
+            "" => format!("the database was not reached: {why}"),
+            _ => format!("the database `{name}` was not reached: {why}"),
+        })?;
+        connected.insert(name.clone(), db);
+    }
+    Ok(connected)
 }
 
 fn each<'a>(e: &'a TExpr, f: &mut dyn FnMut(&'a TExpr)) {
@@ -986,6 +1199,66 @@ impl<'a> Cx<'a> {
                 if times == 1 { known } else { None }
             }
             _ => then(list(self.prog, e)?),
+        }
+    }
+
+    /// A table of the program against the database's: that it is there, a
+    /// column for each field, its type, and a field that is an `Option` where
+    /// the column may be null. Columns the struct does not have are left.
+    fn table(&self, t: &TableOf, db: &mut Describer, say: &mut dyn FnMut(Span, String)) {
+        let quoted: Vec<String> = t
+            .name
+            .split('.')
+            .map(|n| format!("\"{}\"", n.replace('"', "\"\"")))
+            .collect();
+        let mut say = |at: Span, message: String| say(at, of_database(&t.db, message));
+        let columns = match db.describe(&format!("select * from {}", quoted.join("."))) {
+            Ok(described) => described.columns,
+            Err(why) => return say(t.at, why),
+        };
+        let Some(AdtKind::Struct { fields }) = self
+            .prog
+            .adts
+            .iter()
+            .find(|a| a.name == t.decl.name)
+            .map(|a| &a.kind)
+        else {
+            return;
+        };
+        for (field, (name, ty)) in t.decl.fields.iter().zip(fields) {
+            let Some(c) = columns.iter().find(|c| c.name == *name) else {
+                say(
+                    field.span,
+                    format!("the table `{}` has no column `{name}`", t.name),
+                );
+                continue;
+            };
+            if c.nullable == Some(true) && !self.is_option(*ty) {
+                say(
+                    field.span,
+                    format!(
+                        "the column `{name}` of the table `{}` may be null, and its field is not an `Option`",
+                        t.name
+                    ),
+                );
+            }
+            let reads = match self.reads(*ty) {
+                // (A struct in a column is JSON: not looked into.)
+                Reads::Struct(_) => Reads::Unknown,
+                other => other,
+            };
+            if !reads.fits(&c.ty.shape) {
+                say(
+                    field.span,
+                    format!(
+                        "the column `{name}` of the table `{}` is {}, which a row gives as {}, and its field is read as {}",
+                        t.name,
+                        shown(&c.ty),
+                        given(&c.ty.shape),
+                        reads.shown()
+                    ),
+                );
+            }
         }
     }
 

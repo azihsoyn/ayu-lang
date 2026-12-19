@@ -89,10 +89,10 @@ fn update(id: Int, patch: Patch) -> Option[db.Sql] {
 // With a database. A row is read as the type asked for: `one` for exactly
 // one row, `maybe` for one or none, `rows` for a list, `run` for how many
 // rows changed. An error is a value to match on.
-fn find(pool: db.Pool, id: Int) -> Result[Option[Customer], db.Error] with Db =
+fn find(pool: db.Pool[db.Main], id: Int) -> Result[Option[Customer], db.Error] with Db =
   pool.maybe(t"select id, email, plan from customers where id = ${id}")
 
-fn signup_all(pool: db.Pool, customers: Array[New]) -> Result[Int, db.Error] with Db = match insert(customers) {
+fn signup_all(pool: db.Pool[db.Main], customers: Array[New]) -> Result[Int, db.Error] with Db = match insert(customers) {
   Some(statement) => match pool.run(statement) {
     // The address is taken: the constraint's name says which.
     Err(db.Unique(_)) => Ok(0)
@@ -102,8 +102,8 @@ fn signup_all(pool: db.Pool, customers: Array[New]) -> Result[Int, db.Error] wit
 }
 
 // Both statements take effect, or neither.
-fn change(pool: db.Pool, id: Int, patch: Patch) -> Result[Int, db.Error] with Db =
-  pool.transaction(fn(tx: db.Tx) -> Result[Int, db.Error] {
+fn change(pool: db.Pool[db.Main], id: Int, patch: Patch) -> Result[Int, db.Error] with Db =
+  pool.transaction(fn(tx: db.Tx[db.Main]) -> Result[Int, db.Error] {
     let changed = match update(id, patch) {
       Some(statement) => tx.run(statement)?
       None => 0

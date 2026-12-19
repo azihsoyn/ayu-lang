@@ -66,7 +66,7 @@ fn make_err(fx: Fx, st: St, ty: Ty, value: List[TExpr], args: List[parser.Expr],
 }
 
 fn with_companion(st: St, variable: Int, companion: Int) -> St =
-  St { scopes: st.scopes, locals: st.locals, loops: st.loops, vars: st.vars, companions: st.companions.insert(variable, companion), bounded: st.bounded, cx: st.cx }
+  St { scopes: st.scopes, locals: st.locals, loops: st.loops, vars: st.vars, companions: st.companions.insert(variable, companion), bounded: st.bounded, templates: st.templates, cx: st.cx }
 
 // The pattern `Err(sub)`, whose fields are `fields`, with the hidden one: a
 // variable that `sub` binds gets a companion.

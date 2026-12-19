@@ -1752,7 +1752,7 @@ fn bodies_agree_on_the_repository() {
     println!("{same} functions agree; waiting: {waiting:#?}");
     assert!(diffs.is_empty(), "{}", diffs.join("\n"));
     assert!(
-        same >= 3035,
+        same >= 3084,
         "only {same} functions are checked: {waiting:#?}"
     );
 }
@@ -2152,6 +2152,13 @@ fn bodies_agree_on_edge_cases() {
         "fn f() -> Int with Spawn { while true { school { break } }\n 1 }\nfn g() -> Int with Spawn { school { return 1 } }\nfn h() with Spawn { school { while true { break } } }\nfn i() with Spawn { school { while true { continue } } }",
         "fn f(a: Chan[Int], b: Chan[String]) -> Int with Spawn = select {\n x = a.recv() => x,\n y = b.recv() => y.len(),\n a.closed() => 0,\n cancelled() => 2,\n else => 3,\n}\nfn g(a: Chan[Int]) -> Int with Spawn = select {\n a.recv() => 1,\n}\nfn h(a: Int) -> Int with Spawn = select {\n a.recv() => 1,\n}\nfn i(a: Chan[Int]) -> Int = select {\n a.recv() => 1,\n}\nfn j(a: Chan[Int]) -> Int with Spawn = select {\n a.recv() => 1,\n else => \"a\",\n}",
         "fn f(n: Int) -> Int requires cancelled() = n\nfn g(n: Int) -> Int requires n > { let c: Chan[Int] = chan(1)\n 1 } = n\nfn h(t: Task[Int]) -> Int requires school { true } = 1",
+        // template literals, bounds of generic traits, logs and notes
+        "struct Q { text: String, n: Int }\nimpl Template[Int] for Q {\n fn from_template(pieces: Array[String], parts: Array[Int]) -> Q = Q { text: pieces.join(\"?\"), n: parts.len() }\n}\nimpl Hole[Int] for Int { fn hole(self) -> Int = self }\nimpl Hole[Int] for String { fn hole(self) -> Int = self.len() }\nfn f(a: Int, s: String) -> Q = t\"a ${a} b ${s}\"\nfn g() -> Q = t\"plain\"\nfn h() -> Int { let q: Q = t\"x ${1 + 2}\"\n q.n }\nfn i() -> Q = t\"${true}\"\nfn j() -> String = t\"a\"\nfn k() { let q = t\"a\" }\nfn l() -> Int = t\"a ${1}\"\nfn m(b: Bool) -> Q = if b { t\"a\" } else { t\"b ${2}\" }\nfn n() -> Q = Q.from_template([\"a\"], [])",
+        "struct P { x: Int, y: Int }\nfn f(p: P) with Log = log_info(t\"at ${p.x} and ${p.y}\")\nfn g(r: Result[Int, String]) with Log { match r { Ok(n) => log_debug(t\"got ${n}\"), Err(e) => log_error(t\"failed: ${e} ${1}\") } }\nfn h(r: Result[Int, String]) with Log = log_warn(t\"got ${r}\")\nfn i(p: P) with Log = log_info(t\"at ${p}\")\nfn j() = log_info(t\"no\")\nfn k(s: Secret[String]) with Log = log_info(t\"s ${s}\")\nfn l(o: Option[Int]) with Log = log_info(t\"o ${o} ${1.5}\")\nfn m() with Log = log_info(\"text\")\nfn n(o: Option[Secret[Int]]) with Log = log_info(t\"o ${o}\")",
+        "enum E { Bad(Int) }\nimpl Show for E { fn to_string(self) -> String = \"bad\" }\nimpl Detailed for E { fn detailed(self) -> String = \"bad, in detail\" }\nfn f(e: E) with Log = log_error(t\"failed: ${e}\")\nfn g(r: Result[Int, E]) with Log { match r { Err(e) => log_error(t\"failed: ${e} of ${1}\"), _ => {} } }\nfn h(n: Int) with Log = log_info(t\"n ${n}\")",
+        "fn f(r: Result[Int, String], p: String) -> Result[Int, String] = r.note(t\"reading ${p}\")\nfn g(r: Result[Int, String]) -> Result[Int, String] { let n = r.note(t\"first\").note(t\"second\")?\n Ok(n) }\nfn h(r: Result[Int, String]) -> Result[Int, String] = r.note()\nfn i(r: Result[Int, String]) -> Result[Int, String] = r.note(\"text\")\nfn j(o: Option[Int]) -> Option[Int] = o.note(t\"a\")",
+        "trait Make[P] { fn make(self) -> P }\nimpl Make[Int] for Bool { fn make(self) -> Int = 1 }\nimpl Make[String] for Bool { fn make(self) -> String = \"a\" }\nimpl Make[Int] for Char { fn make(self) -> Int = 2 }\nfn made[T: Make[P], P](x: T) -> P = x.make()\nfn f() -> Int = made(true)\nfn g() -> String = made(true)\nfn h() { let x = made(true) }\nfn i() { let x = made('a')\n print(x) }\nfn j() -> Int = made(1)\nfn k() -> String = made('a')",
+        "trait Template { fn from_template(self) -> Int }\nfn f() -> Int = t\"a\"",
         // methods and tests
         "struct P { x: Int }\nimpl P { fn me(self) -> P = self\n fn one() -> Int = 1 }",
         "test \"a\" { let x = 1 }",
@@ -2161,5 +2168,5 @@ fn bodies_agree_on_edge_cases() {
     ];
     let (diffs, same, waiting) = with_case_files("bodies", &cases, compare_bodies);
     assert!(diffs.is_empty(), "{}", diffs.join("\n"));
-    assert_eq!(waiting.values().sum::<usize>(), 7, "{same}: {waiting:#?}");
+    assert_eq!(waiting.values().sum::<usize>(), 10, "{same}: {waiting:#?}");
 }

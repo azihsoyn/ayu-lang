@@ -1,0 +1,542 @@
+// Template literals, what the bounds of generic traits decide, and an
+// error's notes: `template_lit`, `check_templates`, `fit` and `dispatch` of
+// `src/typeck.rs`, and `note` of `src/typeck/provenance.rs`.
+
+import "parser"
+
+// ------------------------------------------------ impls of generic traits
+
+// How a type implements a generic trait, with arguments that may be open.
+enum Fit {
+  FitOne
+  // The type is not known yet.
+  FitOpen
+  FitNo
+  // More than one impl fits: how each is shown, and its line.
+  FitMany(List[(String, Int)])
+}
+
+// Makes `t` and `args` what the impl `way` says, and gives its type
+// arguments; `None` if it does not fit.
+fn fit_impl(vars: Array[Option[Ty]], way: ImplDef, t: Ty, args: List[Ty]) -> Option[(Array[Option[Ty]], List[Ty])] {
+  var now = vars
+  var made: Array[Ty] = []
+  for _ in way.generics {
+    made = made.push(TyVar(now.len()))
+    now = now.push(None)
+  }
+  let by = made.to_list()
+  let (self_done, same) = unify(now, subst(way.self_ty, by), t)
+  if !same {
+    return None
+  }
+  let (done, fits) = unify_all(self_done, way.args.map(fn(a: Ty) -> Ty { subst(a, by) }), args)
+  if fits { Some((done, by)) } else { None }
+}
+
+// The impls of the trait `ti` for `t` that fit `args`.
+fn fitting(g: Globals, vars: Array[Option[Ty]], ti: Int, t: Ty, args: List[Ty]) -> List[ImplDef] = match head_of(g.adts, t) {
+  Some(head) => match g.ways.get("${ti} ${head}") {
+    Some(all) => all.filter(fn(w: ImplDef) -> Bool { fit_impl(vars, w, t, args).is_some() }).to_list(),
+    None => Nil,
+  },
+  None => Nil,
+}
+
+// Where exactly one impl fits, `args` are what it says.
+fn fit(g: Globals, vars: Array[Option[Ty]], ti: Int, on: Ty, args: List[Ty]) -> (Array[Option[Ty]], Fit) {
+  let t = settled(vars, on)
+  match t {
+    TyVar(_) => return (vars, FitOpen),
+    TyLiteral(_) => return (vars, FitOpen),
+    _ => {},
+  }
+  match fitting(g, vars, ti, t, args) {
+    Nil => (vars, FitNo),
+    Cons(way, Nil) => (match fit_impl(vars, way, t, args) {
+      Some((done, _)) => done,
+      None => vars,
+    }, FitOne),
+    many => (vars, FitMany(many.map(fn(w: ImplDef) -> (String, Int) { (w.shown, w.line) }))),
+  }
+}
+
+// A bound that a call's type argument does not meet, or meets more than one
+// way: the parameter's place, the trait, and how.
+struct Unmet {
+  place: Int
+  app: TraitApp
+  how: Fit
+}
+
+// What the bounds of `callee` on generic traits decide of its type
+// arguments, and the first that does not hold.
+fn bound_fits(g: Globals, before: Array[Option[Ty]], callee: Int, targs: List[Ty]) -> (Array[Option[Ty]], Option[Unmet]) {
+  var vars = before
+  for (i, (traits, on)) in g.sigs.at(callee).bounds.zip(targs).enumerate() {
+    for b in traits {
+      if b.args.is_empty() {
+        continue
+      }
+      let args = b.args.map(fn(a: Ty) -> Ty { subst(a, targs) })
+      let (now, how) = fit(g, vars, b.trait_index, on, args)
+      vars = now
+      match how {
+        FitOne => {},
+        FitOpen => {},
+        _ => return (vars, Some(Unmet { place: i, app: TraitApp { trait_index: b.trait_index, args: args }, how: how })),
+      }
+    }
+  }
+  (vars, None)
+}
+
+// A call whose bounds are checked once the body's types are known; what
+// those on generic traits decide already is used from here on.
+fn bounded_call(fx: Fx, st: St, c: Bounded) -> St {
+  let (vars, _) = bound_fits(fx.g, st.vars, c.callee, c.targs)
+  with_bounded(with_vars(st, vars), c)
+}
+
+fn unmet_error[T](fx: Fx, vars: Array[Option[Ty]], c: Bounded, u: Unmet) -> Result[T, Stop] {
+  let known = fn(t: Ty) -> Ty { float_if_open(settled(vars, t)) }
+  let n = ty_named(fx, known(c.targs.get(u.place).unwrap_or(TyNever)))
+  let d = fx.g.sigs.at(c.callee).decl
+  match u.how {
+    FitMany(ways) => {
+      let listed = ways.map(fn(w: (String, Int)) -> String { "'${w.0}' (line ${w.1})" }).join(", ")
+      let first = ways.get(0).map(fn(w: (String, Int)) -> String { w.0 }).unwrap_or("")
+      let what = match d.owner {
+        Some(o) => "the method '${o.method}'",
+        None => "the call of '${d.name}'",
+      }
+      wrong(c.span, "${what} is ambiguous: type ${n} implements trait '${fx.g.traits.at(u.app.trait_index).name}' more than one way (${listed}); say which with a type annotation, or call it from a function bounded by the one you mean, such as `[T: ${first}]`")
+    },
+    _ => {
+      if d.name.starts_with("std/html.") || d.name == "gen_input" {
+        return todo("a value that markup or a test's input cannot be")
+      }
+      let who = match d.owner {
+        Some(o) => "the method '${o.method}'",
+        None => "'${d.name}'",
+      }
+      let tr = show_app(fx.g.adts, fx.g.caps, fx.g.traits, fx.sig.decl.generics, TraitApp { trait_index: u.app.trait_index, args: u.app.args.map(known) })
+      wrong(c.span, "type ${n} does not implement trait '${tr}', which ${who} needs for ${d.generics.get(u.place).unwrap_or("")}; add `impl ${tr} for ${n} { ... }`")
+    },
+  }
+}
+
+// The function that a call of the trait's function `fi` means, once the
+// body's types are known: an impl's, or `fi` itself for a default.
+fn dispatch(g: Globals, vars: Array[Option[Ty]], ti: Int, fi: Int, targs: List[Ty]) -> Int {
+  let name = match g.sigs.at(fi).decl.owner {
+    Some(o) => o.method,
+    None => return fi,
+  }
+  let (on, args) = match targs.map(fn(t: Ty) -> Ty { float_if_open(settled(vars, t)) }) {
+    Cons(t, rest) => (t, rest),
+    Nil => return fi,
+  }
+  match fitting(g, vars, ti, on, args) {
+    Cons(way, Nil) => match way.methods.find(fn(m: (String, Int)) -> Bool { m.0 == name }) {
+      Some(m) if g.sigs.at(m.1).decl.generics.len() == way.generics.len() => m.1,
+      _ => fi,
+    },
+    _ => fi,
+  }
+}
+
+// ------------------------------------------------------- template literals
+
+// The traits `Template` and `Hole` and their functions, where they have the
+// prelude's shape.
+struct TemplateTraits {
+  template: Int
+  from_template: Int
+  named: Option[Int]
+  // Only the prelude's trait is given an error's provenance.
+  errors: Option[Int]
+  hole: Int
+  hole_fn: Int
+}
+
+// A template literal whose type the rest of the body decides.
+struct Literal {
+  holes: List[(Ty, parser.Span)]
+  ty: Ty
+  part: Ty
+  span: parser.Span
+}
+
+fn with_templates(st: St, templates: Array[Literal]) -> St =
+  St { scopes: st.scopes, locals: st.locals, loops: st.loops, vars: st.vars, companions: st.companions, bounded: st.bounded, templates: templates, cx: st.cx }
+
+fn template_traits(fx: Fx) -> Option[TemplateTraits] {
+  let g = fx.g
+  let of = fn(name: String, method: String, params: Int) -> Option[(Int, Int)] {
+    let ti = match g.trait_names.get(name) {
+      Some(i) => i,
+      None => return None,
+    }
+    let tr = g.traits.at(ti)
+    let fi = match tr.methods.find(fn(m: (String, Int)) -> Bool { m.0 == method }) {
+      Some(m) => m.1,
+      None => return None,
+    }
+    let takes = g.sigs.at(fi).params
+    let arrays = name != "Template" || takes.all(fn(t: Ty) -> Bool {
+      match t {
+        TyAdt(a, _) => a == array_index(),
+        _ => false,
+      }
+    })
+    if tr.generics.len() == 1 && takes.len() == params && arrays { Some((ti, fi)) } else { None }
+  }
+  match (of("Template", "from_template", 2), of("Hole", "hole", 1)) {
+    (Some(t), Some(h)) => Some(TemplateTraits {
+      template: t.0,
+      from_template: t.1,
+      named: of("Template", "from_template_named", 3).map(fn(x: (Int, Int)) -> Int { x.1 }),
+      errors: if gives_provenance(fx, t.0) { of("Template", "from_template_errors", 4).map(fn(x: (Int, Int)) -> Int { x.1 }) } else { None },
+      hole: h.0,
+      hole_fn: h.1,
+    }),
+    _ => None,
+  }
+}
+
+// Whether the trait is the prelude's `Template`: an impl of the prelude
+// (`LogMessage`'s) defines its `from_template_errors`.
+fn gives_provenance(fx: Fx, ti: Int) -> Bool = fx.g.ways.entries().any(fn(e: (String, Array[ImplDef])) -> Bool {
+  e.0.starts_with("${ti} ") && e.1.any(fn(w: ImplDef) -> Bool {
+    w.methods.any(fn(m: (String, Int)) -> Bool { m.0 == "from_template_errors" && m.1 >= fx.prelude_from })
+  })
+})
+
+// `x` in `${x}` and `x.y` in `${x.y}`, as an attribute's name.
+fn hole_name(e: parser.Expr) -> Option[String] = match e.kind {
+  parser.EVar(name) => Some(name),
+  parser.EField(base, field) => hole_name(base).map(fn(b: String) -> String { "${b}.${field}" }),
+  _ => None,
+}
+
+// `[a, b]` of items that are checked already.
+fn array_of(st: St, items: List[TExpr], elem: Ty, s: parser.Span) -> (St, TExpr) {
+  let ty = TyAdt(array_index(), one(elem))
+  let (done, tmps) = new_locals(st, if items.is_empty() { Nil } else { one(ty) })
+  let all = Cons(TExpr { kind: XInt(items.len()), ty: TyInt, span: s }, items)
+  (done, TExpr { kind: XOp("ArrayNew", tmps, all), ty: ty, span: s })
+}
+
+// The provenance of a variable that an `Err(e)` pattern bound.
+fn companion_of(st: St, e: parser.Expr) -> Option[Int] = match e.kind {
+  parser.EVar(name) => match find_local(st.scopes, name) {
+    Some(v) => st.companions.get(v.index),
+    None => None,
+  },
+  _ => None,
+}
+
+// The provenance that the hole `h`, checked as `x`, carries: a variable's,
+// or a `Result`'s, which is kept in a local; and the hole.
+fn hole_provenance(fx: Fx, st: St, h: parser.Expr, x: TExpr) -> (St, TExpr, Option[TExpr]) {
+  let p = match provenance(fx) {
+    Some(p) => p,
+    None => return (st, x, None),
+  }
+  let e = fn(kind: TKind, ty: Ty) -> TExpr { TExpr { kind: kind, ty: ty, span: h.span } }
+  match companion_of(st, h) {
+    Some(c) => return (st, x, Some(e(XLocal(c), p.steps))),
+    None => {},
+  }
+  let ty = settled(st.vars, x.ty)
+  match (ty, own_prelude_fn(fx, "error_provenance_of")) {
+    (TyAdt(a, _), Some(fi)) if a == result_index() => {
+      let (kept, tmp) = new_local(st, ty)
+      let read = e(XLocal(tmp), ty)
+      (kept, e(XBlock(Cons(e(XSet(tmp, x), TyUnit), Nil), Some(read)), ty), Some(e(XCall(fi, Cons(read, Nil)), p.steps)))
+    },
+    _ => (st, x, None),
+  }
+}
+
+// `Nil` of the provenance's type, for a hole that is not an error.
+fn no_steps(fx: Fx, st: St, steps: Ty, s: parser.Span) -> (St, TExpr) {
+  let nil = match steps {
+    TyAdt(a, _) => match fx.g.adts.at(a).kind {
+      KEnum(variants) => variants.enumerate().fold(0, fn(found: Int, v: (Int, VariantDef)) -> Int { if v.1.fields.is_empty() { v.0 } else { found } }),
+      _ => 0,
+    },
+    _ => 0,
+  }
+  let (done, tmp) = new_local(st, steps)
+  (done, TExpr { kind: XCtor(nil, tmp, Nil), ty: steps, span: s })
+}
+
+// `t"a ${x} b"`: `R.from_template_named(["a ", " b"], [x.hole()], ["x"])`,
+// where `R` is the type expected here, which the rest of the body may
+// decide: `check_templates` looks at it then.
+fn template_literal(around: Fx, st: St, pieces: List[String], holes: List[parser.Expr], s: parser.Span) -> Result[(St, TExpr), Stop] {
+  let tt = match template_traits(around) {
+    Some(t) => t,
+    None => return wrong(s, "a t\"...\" literal needs the prelude's traits Template and Hole, but this program defines a trait of one of those names in another shape; rename it"),
+  }
+  // The holes as the program wrote them, where this is the copy for a debug
+  // run (`log_call`).
+  let origins = around.origins.unwrap_or(holes)
+  let fx = with_origins(around, None)
+  let (began, targs) = fresh(st, fx.g.sigs.at(tt.from_template).decl.generics.len())
+  let ty = targs.get(0).unwrap_or(TyNever)
+  let part = targs.get(1).unwrap_or(TyNever)
+  let e = fn(kind: TKind, is: Ty) -> TExpr { TExpr { kind: kind, ty: is, span: s } }
+  var now = began
+  var parts: Array[TExpr] = []
+  var hole_types: Array[(Ty, parser.Span)] = []
+  var errors: Array[Option[TExpr]] = []
+  for (h, origin) in holes.zip(origins) {
+    let (checked, value) = expr(fx, now, h)?
+    let (after, x, error) = if tt.named.is_some() && tt.errors.is_some() { hole_provenance(fx, checked, origin, value) } else { (checked, value, None) }
+    errors = errors.push(error)
+    hole_types = hole_types.push((x.ty, h.span))
+    let call_types = two(x.ty, part)
+    now = deferred(fx, after, tt.hole_fn, call_types, h.span)
+    parts = parts.push(TExpr { kind: XVia(tt.hole, tt.hole_fn, call_types, Cons(x, Nil)), ty: part, span: h.span })
+  }
+  let (with_texts, texts) = array_of(now, pieces.map(fn(p: String) -> TExpr { e(XStr(p), TyStr) }), TyStr, s)
+  let (with_parts, values) = array_of(with_texts, parts.to_list(), part, s)
+  now = with_parts
+  var callee = tt.from_template
+  var args = Cons(texts, Cons(values, Nil))
+  match tt.named {
+    Some(named) => {
+      let (named_too, names) = array_of(now, origins.map(fn(h: parser.Expr) -> TExpr { e(XStr(hole_name(h).unwrap_or("")), TyStr) }), TyStr, s)
+      now = named_too
+      callee = named
+      args = args.append(names)
+      match (tt.errors, provenance(fx)) {
+        (Some(with_errors), Some(p)) if errors.any(fn(x: Option[TExpr]) -> Bool { x.is_some() }) => {
+          var items: Array[TExpr] = []
+          for x in errors {
+            match x {
+              Some(steps) => {
+                items = items.push(steps)
+              },
+              None => {
+                let (after, none) = no_steps(fx, now, p.steps, s)
+                now = after
+                items = items.push(none)
+              },
+            }
+          }
+          let (done, all) = array_of(now, items.to_list(), p.steps, s)
+          now = done
+          callee = with_errors
+          args = args.append(all)
+        },
+        _ => {},
+      }
+    },
+    None => {},
+  }
+  now = deferred(fx, now, callee, targs, s)
+  let literal = Literal { holes: hole_types.to_list(), ty: ty, part: part, span: s }
+  Ok((with_templates(now, now.templates.push(literal)), e(XVia(tt.template, callee, targs, args), ty)))
+}
+
+// A call whose bounds, if it has any, are only looked at in the end.
+fn deferred(fx: Fx, st: St, callee: Int, targs: List[Ty], s: parser.Span) -> St =
+  if has_bounds(fx.g.sigs.at(callee)) { with_bounded(st, Bounded { callee: callee, targs: targs, span: s }) } else { st }
+
+fn has_bounds(sig: FnSig) -> Bool = sig.bounds.any(fn(b: List[TraitApp]) -> Bool { !b.is_empty() })
+
+fn with_origins(fx: Fx, origins: Option[List[parser.Expr]]) -> Fx =
+  Fx { g: fx.g, sig: fx.sig, ret: fx.ret, within: fx.within, in_contract: fx.in_contract, outside: fx.outside, origins: origins, prelude_from: fx.prelude_from }
+
+// Which type each literal makes, and that its holes fit it.
+fn check_templates(fx: Fx, st: St) -> Result[St, Stop] {
+  let tt = match template_traits(fx) {
+    Some(t) => t,
+    None => return Ok(st),
+  }
+  var vars = st.vars
+  for t in st.templates {
+    let ty = settled(vars, t.ty)
+    let n = ty_named(fx, ty)
+    match ty {
+      TyVar(_) => return wrong(t.span, "cannot tell which type this t\"...\" literal makes; add a type annotation, such as `let q: Sql = t\"...\"`, or use it where a type is expected"),
+      TyStr => return wrong(t.span, "a t\"...\" literal makes a value of a type that implements Template, not a String; for text use \"...\""),
+      _ => {},
+    }
+    let (now, how) = fit(fx.g, vars, tt.template, ty, one(t.part))
+    vars = now
+    match how {
+      FitNo => return wrong(t.span, "type ${n} does not implement trait 'Template', which a t\"...\" literal makes a value of; add `impl Template[P] for ${n} { ... }`, or use \"...\" for text"),
+      FitMany(ways) => {
+        let listed = ways.map(fn(w: (String, Int)) -> String { "'${w.0}'" }).join(", ")
+        return wrong(t.span, "type ${n} implements trait 'Template' more than one way (${listed}); a t\"...\" literal needs exactly one, which decides what its holes become")
+      },
+      _ => {},
+    }
+    let part = settled(vars, t.part)
+    for (hole, at) in t.holes {
+      let (after, missing) = missing_hole(fx, vars, tt.hole, hole, part, 0)
+      vars = after
+      match missing {
+        None => {},
+        Some(lacks) => {
+          let h = ty_named(fx, lacks)
+          let p = ty_named(fx, part)
+          let why = "type ${h} does not implement trait 'Hole[${p}]', which a hole of a t\"...\" literal of type ${n} needs"
+          return match lacks {
+            TyAdt(a, _) if Some(a) == prelude_type(fx, "Secret") => wrong(at, "${why}: a Secret is never shown, printed or written as JSON; take the value out with `.expose()` where it is needed"),
+            _ => wrong(at, "${why}; add `impl Hole[${p}] for ${h} { ... }`"),
+          }
+        },
+      }
+    }
+  }
+  Ok(with_vars(st, vars))
+}
+
+// The type that lacks `Hole[part]` in a hole of type `on`: `on` itself, or
+// one that a bound of the impl that fits it needs.
+fn missing_hole(fx: Fx, before: Array[Option[Ty]], hole: Int, on: Ty, part: Ty, depth: Int) -> (Array[Option[Ty]], Option[Ty]) {
+  let t = settled(before, on)
+  let (now, how) = fit(fx.g, before, hole, t, one(part))
+  match how {
+    FitNo => return (now, Some(t)),
+    FitMany(_) => return (now, Some(t)),
+    FitOne if depth < 8 => {},
+    _ => return (now, None),
+  }
+  let way = match fitting(fx.g, now, hole, t, one(part)) {
+    Cons(w, Nil) => w,
+    _ => return (now, None),
+  }
+  let fi = match way.methods.get(0) {
+    Some(m) => m.1,
+    None => return (now, None),
+  }
+  let (fitted, targs) = match fit_impl(now, way, t, one(part)) {
+    Some(done) => done,
+    None => return (now, None),
+  }
+  var vars = fitted
+  for (traits, inner) in fx.g.sigs.at(fi).bounds.zip(targs) {
+    for b in traits {
+      match b.args {
+        Cons(p, Nil) if b.trait_index == hole => {
+          let (after, missing) = missing_hole(fx, vars, hole, inner, subst(p, targs), depth + 1)
+          vars = after
+          if missing.is_some() {
+            return (vars, missing)
+          }
+        },
+        _ => {},
+      }
+    }
+  }
+  (vars, None)
+}
+
+// Whether `fi` makes a template's value from text, which only a literal may
+// do outside an `impl Template[...]`.
+fn makes_template(fx: Fx, fi: Int) -> Bool {
+  let tt = match template_traits(fx) {
+    Some(t) => t,
+    None => return false,
+  }
+  let inside = match fx.sig.decl.owner {
+    Some(o) => o.trait_name.map(fn(n: parser.Name) -> Bool { n.text == "Template" }).unwrap_or(false),
+    None => false,
+  }
+  let of_trait = fi == tt.from_template || Some(fi) == tt.named || Some(fi) == tt.errors
+  !inside && (of_trait || fx.g.ways.entries().any(fn(e: (String, Array[ImplDef])) -> Bool {
+    e.0.starts_with("${tt.template} ") && e.1.any(fn(w: ImplDef) -> Bool { w.methods.any(fn(m: (String, Int)) -> Bool { m.1 == fi }) })
+  }))
+}
+
+// ---------------------------------------------------------- logs and notes
+
+// `log_info(t"... ${e} ...")` where a hole is `Detailed`: the call, and in a
+// debug run the same call with `e.detailed()` in that hole instead.
+fn log_call(fx: Fx, st: St, name: String, args: List[parser.Expr], s: parser.Span) -> Result[(St, TExpr), Stop] {
+  let (plain_done, plain) = named_call(fx, st, name, args, s)?
+  let (arg, pieces, holes) = match args {
+    Cons(a, Nil) => match a.kind {
+      parser.ETemplateLit(pieces, holes) => (a, pieces, holes),
+      _ => return Ok((plain_done, plain)),
+    },
+    _ => return Ok((plain_done, plain)),
+  }
+  let detailed_trait = match (own_prelude_fn(fx, "detailed_some"), fx.g.trait_names.get("Detailed")) {
+    (Some(_), Some(ti)) => ti,
+    _ => return Ok((plain_done, plain)),
+  }
+  let types = match plain_done.templates.last() {
+    Some(t) if t.span.line == arg.span.line && t.span.col == arg.span.col => t.holes.map(fn(h: (Ty, parser.Span)) -> Ty { settled(plain_done.vars, h.0) }),
+    _ => return Ok((plain_done, plain)),
+  }
+  let detailed = types.map(fn(t: Ty) -> Bool { implements(fx, t, TraitApp { trait_index: detailed_trait, args: Nil }) })
+  if !detailed.any(fn(d: Bool) -> Bool { d }) {
+    return Ok((plain_done, plain))
+  }
+  let shown = holes.zip(detailed).map(fn(h: (parser.Expr, Bool)) -> parser.Expr {
+    if h.1 { parser.Expr { kind: parser.EMethod(h.0, "detailed", Nil), span: h.0.span } } else { h.0 }
+  })
+  let copy = parser.Expr { kind: parser.ETemplateLit(pieces, shown), span: arg.span }
+  let (done, debug) = named_call(with_origins(fx, Some(holes)), plain_done, name, Cons(copy, Nil), s)?
+  let pick = XIf(TExpr { kind: XDebug, ty: TyBool, span: s }, debug, Some(plain))
+  Ok((done, TExpr { kind: pick, ty: plain.ty, span: s }))
+}
+
+// `r.note(t"...")`: `{ let c = r; match c { Err(e) => Err(e) with the note
+// added, _ => c } }`.
+fn note_method(fx: Fx, st: St, on: TExpr, args: List[parser.Expr], s: parser.Span) -> Result[(St, TExpr), Stop] {
+  let text = match args {
+    Cons(a, Nil) => a,
+    _ => return wrong(s, "'note' takes one argument, a note such as t\"reading {path}\", but ${args.len()} were given"),
+  }
+  if provenance(fx).is_none() {
+    return Ok((st, on))
+  }
+  let (declared, tmp) = declare_local(with_scopes(st, Cons(Map.new(), st.scopes)), "?note", on.ty, false)
+  let pat = fn(kind: parser.PatternKind) -> parser.Pattern { parser.Pattern { kind: kind, span: s } }
+  let arm_of = fn(p: parser.Pattern, body: parser.Expr) -> parser.Arm { parser.Arm { pat: p, guard: None, body: body, span: s } }
+  let failed = arm_of(pat(parser.PCtor("Err", Cons(pat(parser.PBind("?ce")), Nil))), written(parser.ECall("?error_note", Cons(var_of("?ce", s), Cons(text, Nil))), s))
+  let arms = Cons(failed, Cons(arm_of(pat(parser.PWild), var_of("?note", s)), Nil))
+  let (done, m) = expr(fx, declared, written(parser.EMatch(var_of("?note", s), arms), s))?
+  let set = TExpr { kind: XSet(tmp, on), ty: TyUnit, span: s }
+  Ok((with_scopes(done, st.scopes), TExpr { kind: XBlock(Cons(set, Nil), Some(m)), ty: m.ty, span: s }))
+}
+
+// `?error_note(e, note)`, which only `note_method` writes: `Err(e)` with the
+// note before the steps of `e`.
+fn add_note(fx: Fx, st: St, args: List[parser.Expr], s: parser.Span) -> Result[(St, TExpr), Stop] {
+  let (failed, text) = match args {
+    Cons(a, Cons(b, Nil)) => (a, b),
+    _ => return todo("a note"),
+  }
+  let (p, step_note, c) = match (provenance(fx), own_prelude_fn(fx, "error_step_note"), companion_of(st, failed)) {
+    (Some(p), Some(f), Some(c)) => (p, f, c),
+    _ => return todo("a note"),
+  }
+  let (valued, value) = expr(fx, st, failed)?
+  let (noted, note) = expr(fx, valued, text)?
+  let after = expect(fx, noted, fx.g.sigs.at(step_note).params.get(0).unwrap_or(TyNever), note, text.span)?
+  let e = fn(kind: TKind, ty: Ty) -> TExpr { TExpr { kind: kind, ty: ty, span: s } }
+  let steps = e(XCall(step_note, Cons(note, Cons(e(XLocal(c), p.steps), Nil))), p.steps)
+  let (opened_too, good) = fresh(after, 1)
+  let ty = TyAdt(result_index(), good.append(value.ty))
+  let (done, tmp) = new_local(opened_too, ty)
+  Ok((done, e(XCtor(1, tmp, Cons(value, Cons(steps, Nil))), ty)))
+}
+
+// Whether `name` is a variable here, or of a function around.
+fn visible(st: St, name: String) -> Bool =
+  find_local(st.scopes, name).is_some() || st.cx.captured.contains(name) || st.cx.outer.any(fn(o: St) -> Bool { find_local(o.scopes, name).is_some() })
+
+// The error for a way of reading a provenance that the language does not
+// have.
+fn only_in_logs(what: String, s: parser.Span) -> Result[(St, TExpr), Stop] =
+  wrong(s, "'${what}' does not exist: an error's provenance is visible only in logs, so equal errors stay equal in pure code; log the error, `log_error(t\"failed: \${e}\")` (with `Log`), to see where it went")

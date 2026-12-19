@@ -245,8 +245,11 @@ fn lacks_method(fx: Fx, t: Ty, head: String, name: String, s: parser.Span) -> Re
   let n = ty_named(fx, t)
   let basic = is_basic(t)
   if basic || method_prefix(fx, head).is_some() || !own_methods(head).is_empty() {
-    if head == "Result" && (name == "note" || name == "trace" || name == "notes" || name == "context") {
-      return todo("a log, or an error's provenance")
+    if head == "Result" && (name == "trace" || name == "notes") {
+      return only_in_logs("r.${name}()", s)
+    }
+    if head == "Result" && name == "context" {
+      return wrong(s, "type Result has no method 'context'; a note on an error is `r.note(t\"...\")`")
     }
     let now = match "${head} ${name}" {
       "String slice" => Some("substring"),

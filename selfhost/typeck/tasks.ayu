@@ -101,7 +101,7 @@ fn school_expr(fx: Fx, st: St, body: parser.Expr, deadline: Option[parser.Expr],
     },
     None => {},
   }
-  let inside = Fx { g: fx.g, sig: fx.sig, ret: fx.ret, within: fx.within, in_contract: false, outside: Some(now.loops), prelude_from: fx.prelude_from }
+  let inside = Fx { g: fx.g, sig: fx.sig, ret: fx.ret, within: fx.within, in_contract: false, outside: Some(now.loops), origins: fx.origins, prelude_from: fx.prelude_from }
   let (after, t) = expr(inside, now, body)?
   let (done, list) = new_local(after, TyBool)
   Ok((done, TExpr { kind: XTask("school", Cons(list, numbers), Cons(t, at)), ty: t.ty, span: s }))

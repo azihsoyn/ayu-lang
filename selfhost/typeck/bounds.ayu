@@ -1,6 +1,6 @@
 // Whether the type arguments of a call implement the traits that the
 // function asks of them, as the end of `FnChecker::check` in
-// `src/typeck.rs` decides. Traits with type parameters are not here yet.
+// `src/typeck.rs` decides. Those with type parameters are in `templates.ayu`.
 
 import "parser"
 
@@ -12,7 +12,7 @@ struct Bounded {
 }
 
 fn with_bounded(st: St, c: Bounded) -> St =
-  St { scopes: st.scopes, locals: st.locals, loops: st.loops, vars: st.vars, companions: st.companions, bounded: st.bounded.push(c), cx: st.cx }
+  St { scopes: st.scopes, locals: st.locals, loops: st.loops, vars: st.vars, companions: st.companions, bounded: st.bounded.push(c), templates: st.templates, cx: st.cx }
 
 fn check_bounds(fx: Fx, callee: Int, targs: List[Ty], s: parser.Span) -> Result[(), Stop] {
   let sig = fx.g.sigs.at(callee)
@@ -22,7 +22,7 @@ fn check_bounds(fx: Fx, callee: Int, targs: List[Ty], s: parser.Span) -> Result[
   for traits in sig.bounds {
     match (types, params) {
       (Cons(t, types_left), Cons(param, params_left)) => {
-        for app in traits {
+        for app in traits.filter(fn(b: TraitApp) -> Bool { b.args.is_empty() }) {
           let tr = fx.g.traits.at(app.trait_index).name
           if holds_personal(fx, t, Nil) && (tr == "PIIFree" || asks_pii_free(fx, t, app, 0)) {
             return todo("a PII or a Secret where none may be")

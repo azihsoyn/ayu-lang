@@ -36,7 +36,7 @@ struct ClosureState {
 fn no_closure() -> ClosureState = ClosureState { captures: [], captured: Map.new(), used: Nil, closures: [], outer: Nil }
 
 fn with_cx(st: St, cx: ClosureState) -> St =
-  St { scopes: st.scopes, locals: st.locals, loops: st.loops, vars: st.vars, companions: st.companions, bounded: st.bounded, cx: cx }
+  St { scopes: st.scopes, locals: st.locals, loops: st.loops, vars: st.vars, companions: st.companions, bounded: st.bounded, templates: st.templates, cx: cx }
 
 // ------------------------------------------------------------ capabilities
 
@@ -221,7 +221,7 @@ fn look_up(st: St, name: String, s: parser.Span) -> Result[(St, Option[Local]), 
       let index = st.locals.len()
       let here = Local { index: index, ty: v.ty, mutable: false }
       let cx = ClosureState { captures: st.cx.captures.push((v.index, index, v.ty)), captured: st.cx.captured.insert(name, here), used: st.cx.used, closures: st.cx.closures, outer: Cons(after, rest) }
-      let taken = St { scopes: st.scopes, locals: st.locals.push(v.ty), loops: st.loops, vars: st.vars, companions: st.companions, bounded: st.bounded, cx: cx }
+      let taken = St { scopes: st.scopes, locals: st.locals.push(v.ty), loops: st.loops, vars: st.vars, companions: st.companions, bounded: st.bounded, templates: st.templates, cx: cx }
       Ok((taken, Some(here)))
     },
   }
@@ -365,7 +365,7 @@ fn lambda(fx: Fx, st: St, params: List[parser.LambdaParam], ret: Option[parser.T
     _ => None,
   }
   let env = TyFn(Nil, TyUnit, Nil)
-  var inner = St { scopes: Cons(Map.new(), Nil), locals: [env], loops: 0, vars: now.vars, companions: Map.new(), bounded: now.bounded, cx: ClosureState { captures: [], captured: Map.new(), used: Nil, closures: now.cx.closures, outer: Cons(now, now.cx.outer) } }
+  var inner = St { scopes: Cons(Map.new(), Nil), locals: [env], loops: 0, vars: now.vars, companions: Map.new(), bounded: now.bounded, templates: now.templates, cx: ClosureState { captures: [], captured: Map.new(), used: Nil, closures: now.cx.closures, outer: Cons(now, now.cx.outer) } }
   for (p, t) in params.zip(types.to_list()) {
     if find_local(inner.scopes, p.name).is_some() {
       return wrong(p.span, "duplicate parameter '${p.name}'")
@@ -373,7 +373,7 @@ fn lambda(fx: Fx, st: St, params: List[parser.LambdaParam], ret: Option[parser.T
     let (after, _) = declare_local(inner, p.name, t, false)
     inner = after
   }
-  let inside = Fx { g: fx.g, sig: fx.sig, ret: rty, within: Some(Within { allowed: allowed, written: header.is_some() }), in_contract: false, outside: None, prelude_from: fx.prelude_from }
+  let inside = Fx { g: fx.g, sig: fx.sig, ret: rty, within: Some(Within { allowed: allowed, written: header.is_some() }), in_contract: false, outside: None, origins: None, prelude_from: fx.prelude_from }
   let (checked, b) = expr(inside, inner, body)?
   let done = expect(inside, checked, rty, b, body.span)?
   let needs = match allowed {
@@ -399,7 +399,7 @@ fn lambda(fx: Fx, st: St, params: List[parser.LambdaParam], ret: Option[parser.T
   let whole = if loads.is_empty() { b } else { e(XBlock(loads.to_list(), Some(b)), b.ty) }
   let index = done.cx.closures.len()
   let closures = done.cx.closures.push(Closure { params: Cons(env, types.to_list()), ret: rty, effects: needs, locals: done.locals, body: whole })
-  let back = St { scopes: around.scopes, locals: around.locals, loops: around.loops, vars: done.vars, companions: around.companions, bounded: done.bounded, cx: ClosureState { captures: around.cx.captures, captured: around.cx.captured, used: around.cx.used, closures: closures, outer: around.cx.outer } }
+  let back = St { scopes: around.scopes, locals: around.locals, loops: around.loops, vars: done.vars, companions: around.companions, bounded: done.bounded, templates: done.templates, cx: ClosureState { captures: around.cx.captures, captured: around.cx.captured, used: around.cx.used, closures: closures, outer: around.cx.outer } }
   let (kept, tmp) = new_local(back, ty)
   Ok((kept, e(XClosure(index, tmp, taken.to_list()), ty)))
 }

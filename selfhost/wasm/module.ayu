@@ -77,10 +77,15 @@ fn local_runs(ts: Array[Int]) -> List[(Int, Int)] = ts.reverse().fold(Nil, fn(ru
   }
 })
 
-fn function_body(b: Bytes, f: Function) -> Bytes {
+// A function's locals and its code.
+pub fn body_of(f: Function) -> Bytes {
   let runs = local_runs(f.locals)
-  let start = runs.fold(unsigned(Bytes.new(), runs.len()), fn(now: Bytes, r: (Int, Int)) -> Bytes { unsigned(now, r.0).push(r.1) })
-  unsigned(b, start.len() + f.code.code.len()).concat(start).concat(f.code.code)
+  runs.fold(unsigned(Bytes.new(), runs.len()), fn(now: Bytes, r: (Int, Int)) -> Bytes { unsigned(now, r.0).push(r.1) }).concat(f.code.code)
+}
+
+fn function_body(b: Bytes, f: Function) -> Bytes {
+  let body = body_of(f)
+  unsigned(b, body.len()).concat(body)
 }
 
 // An expression that a global or the data starts from.

@@ -49,8 +49,9 @@ pub enum AdtKind {
 
 pub struct VariantDef {
   name: String
-  // Whether the declaration names a field: those are given by name.
-  named: Bool
+  // The fields' names, where the declaration has them: those are given by
+  // name.
+  names: List[Option[String]]
   fields: List[Ty]
 }
 
@@ -516,14 +517,14 @@ fn builtin_adts() -> Array[AdtDef] {
     AdtDef {
       name: "Option",
       params: ["T"].to_list(),
-      kind: KEnum([VariantDef { name: "None", named: false, fields: Nil }, VariantDef { name: "Some", named: false, fields: [t].to_list() }].to_list()),
+      kind: KEnum([VariantDef { name: "None", names: Nil, fields: Nil }, VariantDef { name: "Some", names: Cons(None, Nil), fields: [t].to_list() }].to_list()),
     }
     AdtDef { name: "Listener", params: Nil, kind: KHandle }
     AdtDef { name: "Conn", params: Nil, kind: KHandle }
     AdtDef {
       name: "Result",
       params: ["T", "E"].to_list(),
-      kind: KEnum([VariantDef { name: "Ok", named: false, fields: [t].to_list() }, VariantDef { name: "Err", named: false, fields: [TyParam(1)].to_list() }].to_list()),
+      kind: KEnum([VariantDef { name: "Ok", names: Cons(None, Nil), fields: [t].to_list() }, VariantDef { name: "Err", names: Cons(None, Nil), fields: [TyParam(1)].to_list() }].to_list()),
     }
     AdtDef { name: "Array", params: ["T"].to_list(), kind: KArray }
     AdtDef { name: "Bytes", params: Nil, kind: KArray }
@@ -665,13 +666,11 @@ pub fn declare(p: parser.Program) -> Result[Globals, TypeError] {
           }
           ctors = ctors.insert(v.name, (idx, variants.len()))
           var fields: Array[Ty] = Array.new()
-          var named = false
           for f in v.fields {
-            let (label, t) = f
-            named = named || label.is_some()
+            let (_, t) = f
             fields = fields.push(resolve_type(adts, type_names, d.package, d.generics, Nil, t)?)
           }
-          variants = variants.push(VariantDef { name: v.name, named: named, fields: fields.to_list() })
+          variants = variants.push(VariantDef { name: v.name, names: v.fields.map(fn(f: (Option[String], parser.TypeExpr)) -> Option[String] { f.0 }), fields: fields.to_list() })
         }
         if variants.is_empty() {
           return err(d.span, "enum '${d.name}' has no variants")

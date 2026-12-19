@@ -1752,7 +1752,7 @@ fn bodies_agree_on_the_repository() {
     println!("{same} functions agree; waiting: {waiting:#?}");
     assert!(diffs.is_empty(), "{}", diffs.join("\n"));
     assert!(
-        same >= 2236,
+        same >= 2389,
         "only {same} functions are checked: {waiting:#?}"
     );
 }
@@ -2076,6 +2076,14 @@ fn bodies_agree_on_edge_cases() {
         "fn f(n: Int) -> Int requires { assert(true)\n true } = n",
         "fn f(xs: List[Int]) -> Int requires xs.all(fn(x) { x > 0 }) ensures xs.any(fn(x) { x <= result }) = xs.fold(0, fn(a, b) { a + b })",
         "fn f(o: Option[Int]) -> Int ensures match o { Some(x) => result == x, None => result == 0 } = match o { Some(x) => x, None => 0 }",
+        // labels
+        "fn f(a: Int, *, scale: Int, round: Bool) -> Int = a\nfn g() -> Int = f(1, scale: 2, round: true)\nfn h() -> Int = f(1, round: true, scale: 2)\nfn i() -> Int = f(1, 2, true)\nfn j() -> Int = f(1, scale: 2)\nfn k() -> Int = f(a: 1, scale: 2, round: true)\nfn l() -> Int = f(1, scal: 2, round: true)\nfn m() -> Int = f(scale: 2, round: true)\nfn n() -> Int = f(1, scale: 2, scale: 3)",
+        "fn f(a: Int) -> Int = a\nfn g() -> Int = f(a: 1)\nfn h() -> Int = f(b: 1)",
+        "struct P { x: Int }\nimpl P { fn at(self, *, by: Int) -> Int = self.x + by }\nfn f(p: P) -> Int = p.at(by: 1)\nfn g(p: P) -> Int = p.at(1)",
+        "fn f(a: Int, *, by: Int) -> Int = a\nfn g() -> fn(Int, Int) -> Int = f",
+        "enum S { Circle(center: Int, r: Int), Dot(Int) }\nfn f() -> S = Circle(center: 1, r: 2)\nfn g(r: Int) -> S = Circle(center: 1, r)\nfn h() -> S = Circle(1, 2)\nfn i() -> S = Circle(r: 2, center: 1)\nfn j() -> S = Circle(center: 1, q: 2)\nfn k() -> S = Dot(n: 1)\nfn l() -> fn(Int, Int) -> S = Circle\nfn m() -> S = Circle(center: 1)\nfn n() -> S = Dot(1, n: 2)",
+        "enum S { Circle(center: Int, r: Int), Dot(Int) }\nfn f(s: S) -> Int = match s { Circle(center: c, r) => c + r, Dot(n) => n }\nfn g(s: S) -> Int = match s { Circle(c, r) => c, Dot(n) => n }\nfn h(s: S) -> Int = match s { Circle(r: a, center: b) => a, Dot(n) => n }\nfn i(s: S) -> Int = match s { Circle(center: _, r: _) => 1, Dot(x: n) => n }",
+        "fn f(g: fn(Int) -> Int) -> Int = g(x: 1)",
         // methods and tests
         "struct P { x: Int }\nimpl P { fn me(self) -> P = self\n fn one() -> Int = 1 }",
         "test \"a\" { let x = 1 }",
@@ -2086,5 +2094,5 @@ fn bodies_agree_on_edge_cases() {
     ];
     let (diffs, same, waiting) = with_case_files("bodies", &cases, compare_bodies);
     assert!(diffs.is_empty(), "{}", diffs.join("\n"));
-    assert_eq!(waiting.values().sum::<usize>(), 11, "{same}: {waiting:#?}");
+    assert_eq!(waiting.values().sum::<usize>(), 10, "{same}: {waiting:#?}");
 }

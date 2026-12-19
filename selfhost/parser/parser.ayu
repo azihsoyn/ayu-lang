@@ -3047,7 +3047,7 @@ fn school_deadline(c: Cx, i: Int) -> Result[(Expr, Int), ParseError] {
 // ------------------------------------------------------------ labels
 
 // The label of an argument written `name: value`.
-fn label_of(arg: Expr) -> Option[String] = match arg.kind {
+pub fn label_of(arg: Expr) -> Option[String] = match arg.kind {
   ELabelled(name, _) => Some(name),
   _ => None,
 }
@@ -3158,7 +3158,7 @@ fn unknown_label_hint(params: List[(String, Bool)], label: String, shape: String
 // name and whether it is labelled: the positional ones come first and are
 // written without a label, then each labelled one with its label, in the
 // order of the declaration (`ast::check_labels`). `at` is the call's.
-fn check_labels(callee: String, params: List[(String, Bool)], args: List[Expr], at: Span) -> Result[(), ParseError] {
+pub fn check_labels(callee: String, params: List[(String, Bool)], args: List[Expr], at: Span) -> Result[(), ParseError] {
   let ps = params.to_array()
   let xs = args.to_array()
   let shape = call_shape(callee, params)

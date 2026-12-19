@@ -200,7 +200,16 @@ export async function start(source, mount, options = {}) {
         // A timer: its number, and its milliseconds. Handler -2 hands the
         // number back when it runs out.
         const [id, ms] = text.split(" ");
-        setTimeout(() => view.dispatch(-2, id), Number(ms));
+        const timer = setTimeout(() => {
+          waits.delete(id);
+          view.dispatch(-2, id);
+        }, Number(ms));
+        waits.set(id, () => clearTimeout(timer));
+        continue;
+      }
+      if (kind === "cancel") {
+        waits.get(text)?.();
+        waits.delete(text);
         continue;
       }
       if (kind === "call" || kind === "listen" || kind === "unlisten") {
@@ -221,6 +230,9 @@ export async function start(source, mount, options = {}) {
     if (refused !== null) throw new Error(`the app refused what was sent: ${refused}`);
   };
   // ayu:full {
+  // How to stop each timer and call the app waits for (`browser.Request`), by
+  // its number.
+  const waits = new Map();
   // What the app listens to (`browser.every`, `browser.page_key`,
   // `browser.window_size`, `browser.events`, and the page's address for
   // `.url`), by what it is: "every <ms>", "key <key>", "size", "events
@@ -322,7 +334,7 @@ export async function start(source, mount, options = {}) {
   // how many bytes there are, which the module takes (`dom_take`). A
   // success's body of JSON comes the same way, as handler -8: as its bytes,
   // which the module reads as they are, so that it is never made a string
-  // here and encoded again there.
+  // here and encoded again there. One that is cancelled hands back nothing.
   const call = (text) => {
     const line = text.indexOf("\n");
     const head = line < 0 ? text : text.slice(0, line);
@@ -334,7 +346,9 @@ export async function start(source, mount, options = {}) {
       setTimeout(() => answer(0, `not a path of this page's server: ${url}`));
       return;
     }
-    const init = { method, headers: { Accept: "application/json, application/octet-stream" } };
+    const stop = new AbortController();
+    const init = { method, headers: { Accept: "application/json, application/octet-stream" }, signal: stop.signal };
+    waits.set(id, () => stop.abort());
     if (body !== undefined) {
       init.body = body;
       init.headers["Content-Type"] = "application/json";
@@ -342,7 +356,7 @@ export async function start(source, mount, options = {}) {
     Promise.resolve()
       .then(() => fetchFn(url, init))
       .then(
-        (res) => {
+        async (res) => {
           const type = res.headers?.get?.("Content-Type") ?? "";
           const handler = !res.ok || !res.arrayBuffer
             ? 0
@@ -351,19 +365,26 @@ export async function start(source, mount, options = {}) {
               : /^application\/json\b/i.test(type)
                 ? -8
                 : 0;
-          return handler
-            ? res.arrayBuffer().then((b) => {
-                view.bytes = new Uint8Array(b);
-                try {
-                  view.dispatch(handler, `${id}\n${res.status}\n${view.bytes.length}`);
-                } finally {
-                  view.bytes = new Uint8Array(0);
-                }
-              })
-            : res.text().then((said) => answer(res.status, said));
+          if (!handler) {
+            const said = await res.text();
+            return () => answer(res.status, said);
+          }
+          const bytes = new Uint8Array(await res.arrayBuffer());
+          return () => {
+            view.bytes = bytes;
+            try {
+              view.dispatch(handler, `${id}\n${res.status}\n${bytes.length}`);
+            } finally {
+              view.bytes = new Uint8Array(0);
+            }
+          };
         },
-        (e) => answer(0, String(e?.message ?? e)),
-      );
+      )
+      // The connection may fail with the body half come, too.
+      .catch((e) => () => answer(0, String(e?.message ?? e)))
+      .then((hand) => {
+        if (waits.delete(id)) hand();
+      });
   };
   // ayu:full }
   let handle;
@@ -703,9 +724,9 @@ export function hostImports(print = console.log, view = null, eprint = console.e
         }
       },
       // `kind` is "out", JSON for `onEmit`; "after", a timer's number and
-      // milliseconds; "call", a call to the page's server; "listen" and
-      // "unlisten", what the app listens to; or "refused", why what was sent
-      // is not a message.
+      // milliseconds; "call", a call to the page's server; "cancel", the
+      // number of one of these, to stop it; "listen" and "unlisten", what the
+      // app listens to; or "refused", why what was sent is not a message.
       emit: (kind, text) => {
         if (view) view.emitted?.push([str(kind), str(text)]);
       },

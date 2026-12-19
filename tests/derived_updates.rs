@@ -1409,6 +1409,12 @@ fn an_app_that_gives_commands_or_listens_gets_the_whole_runtime() {
     for (label, update, main, extra) in [
         ("after", "(m, [browser.after(5, Tick)])", "", ""),
         ("helper", "(m, [later(Tick)])", "", later),
+        (
+            "request",
+            "(m, [browser.request(\"r\").after(5, Tick)])",
+            "",
+            "",
+        ),
         // A function that gives a command, though nothing calls it.
         ("unused", up, "", later),
         ("to_js", "(m, [browser.to_js(m.n)])", "", ""),

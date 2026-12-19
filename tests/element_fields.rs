@@ -1,7 +1,8 @@
 //! A field of an array's element (`xs.at(i).name`) is read where it is, with
 //! no reference to the element (`lent_element` in `src/codegen.rs`). What goes
 //! wrong with the like elsewhere is a use after free: the field is kept after
-//! the array is gone, or the index lets go of the array that is being read.
+//! the array is gone, or the index lets go of the array that is being read:
+//! it assigns the variable, or takes the array out of it.
 //! Each case makes other objects after, which would take the freed memory.
 
 mod common;
@@ -78,6 +79,48 @@ pub fn index_assigns(n: Int) -> Int {
   good
 }
 
+struct Two { items: Array[Item], names: Array[String], other: String }
+
+fn two(i: Int) -> Two =
+  Two { items: [item(i), item(i + 1)], names: [long("a", i), long("b", i)], other: long("other", i) }
+
+fn eat_items(xs: Array[Item]) -> Int = xs.push(item(0)).len()
+fn eat_names(xs: Array[String]) -> Int = xs.push("x").len()
+
+// The index takes the array out of the variable, which is not assigned and
+// not given away: another field of it is read after. An element, a field of
+// one, and one that is compared.
+pub fn index_takes(n: Int) -> Int {
+  var good = 0
+  for i in 0..n {
+    let a = two(i)
+    let name = a.names.at({
+      let taken = a.names
+      let k = eat_names(taken)
+      let _ = others(i)
+      k - 2
+    })
+    good = good + one(name == long("b", i) && a.other == long("other", i))
+    let b = two(i)
+    let text = b.items.at({
+      let taken = b.items
+      let k = eat_items(taken)
+      let _ = others(i)
+      k - 2
+    }).name
+    good = good + one(text == long("name", i + 1) && b.other == long("other", i))
+    let c = two(i)
+    let same = c.items.at({
+      let taken = c.items
+      let k = eat_items(taken)
+      let _ = others(i)
+      k - 2
+    }).name == long("name", i + 1)
+    good = good + one(same && c.other == long("other", i))
+  }
+  good
+}
+
 // The array is a field, or a value no variable holds.
 pub fn held_elsewhere(n: Int) -> Int {
   var good = 0
@@ -135,6 +178,7 @@ fn a_field_of_an_element_outlives_its_array() {
             ("kept", 3),
             ("assigned_after", 2),
             ("index_assigns", 2),
+            ("index_takes", 3),
             ("held_elsewhere", 2),
             ("set_after", 1),
             ("words", 3),

@@ -7858,7 +7858,7 @@ impl Ctx<'_> {
 
     /// Whether `then` leaves alone the variable that `e`, which
     /// [`Ctx::lent`] or [`Ctx::lent_element`] accepts, is read from: it
-    /// neither gives it away nor assigns it.
+    /// neither gives it away, nor assigns it, nor takes a field out of it.
     fn kept_over(&self, e: &TExpr, then: &TExpr) -> bool {
         fn root(e: &TExpr) -> Option<u32> {
             match &e.kind {
@@ -7869,8 +7869,13 @@ impl Ctx<'_> {
             }
         }
         fn lets_go(e: &TExpr, v: u32) -> bool {
-            let mut found = matches!(&e.kind,
-                TExprKind::Move(i) | TExprKind::SetLocal(i, _) if *i == v);
+            let mut found = match &e.kind {
+                TExprKind::Move(i) | TExprKind::SetLocal(i, _) => *i == v,
+                // A field moved out of the variable, which is read again for
+                // another (any field: which one is not asked).
+                TExprKind::Load { take: true, .. } => root(e) == Some(v),
+                _ => false,
+            };
             for_each_child_ref(e, &mut |c| found |= lets_go(c, v));
             found
         }

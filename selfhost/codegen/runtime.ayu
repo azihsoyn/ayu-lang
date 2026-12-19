@@ -478,7 +478,7 @@ fn grow_at_heap_end(before: wasm.Code, array: Int, unique: Int, capacity: Int, n
 // owned array is freed after its elements move to the copy; a shared one
 // keeps them, so each gets a reference more (when `managed`, the elements
 // are reference counted).
-fn array_own_function(array_alloc: Int, free: Int, dup: Int, atomic: Bool, wipes: Bool) -> (wasm.Code, Array[Int]) {
+fn array_own_function(array_alloc: Int, free: Int, dup: Int, atomic: Bool, wipes: Bool, copied: Option[Int]) -> (wasm.Code, Array[Int]) {
   let array = 0
   let capacity = 1
   let managed = 2
@@ -525,6 +525,10 @@ fn array_own_function(array_alloc: Int, free: Int, dup: Int, atomic: Bool, wipes
   // The elements moved: free the old array without dropping them.
   s = s.local_get(array).call(free)
   s = s.else_()
+  s = match copied {
+    Some(g) => s.global_get(g).local_get(len).i32_add().global_set(g),
+    None => s,
+  }
   s = s.local_get(managed).if_(wasm.NoValue)
   s = each(s, copy, fn(before: wasm.Code) -> wasm.Code { before.local_get(elem).call(dup).drop() })
   s = s.end()
@@ -1766,6 +1770,9 @@ pub struct Places {
   threads: Option[Threads]
   // The first of the globals that benchmarks count in, in a module with one.
   counts: Option[Int]
+  // The global that counts the elements copied because an array to change was
+  // shared, in a module built to say so.
+  copied: Option[Int]
 }
 
 // What a module with threads has besides.
@@ -1856,7 +1863,7 @@ pub fn helpers(at: Places) -> Array[Helper] {
     helper("free", [i], [], free)
     helper("dup", [i], [i], dup_function(atomic))
     helper("array_alloc", [l, i], [i], array_alloc_function(at.alloc))
-    helper("array_own", [i, i, i, i], [i], array_own_function(at.array_alloc, at.free, at.dup, atomic, at.wipes))
+    helper("array_own", [i, i, i, i], [i], array_own_function(at.array_alloc, at.free, at.dup, atomic, at.wipes, at.copied))
     helper("bytes_scan", [i, l, l, l, l, l], [l], bytes_scan_function(false))
     helper("bytes_skip_space", [i, l], [l], bytes_skip_space_function())
     helper("bytes_utf8", [i, l, l], [i], bytes_utf8_function())

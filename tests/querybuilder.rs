@@ -126,6 +126,29 @@ fn mistakes_do_not_compile() {
             "Option[Int]",
         ),
         (
+            "a column in a query of another type",
+            of(
+                "Array[Int]",
+                "qb.select(c.id).from(c).where(c.plan.in(qb.select(o.customer_id).from(o))).rows(pool)",
+            ),
+            "does not implement trait 'qb.In[",
+        ),
+        (
+            "a conflict of a delete",
+            changes("qb.delete(c).every_row().on_conflict(c.id).do_nothing()"),
+            "has no method 'on_conflict'",
+        ),
+        (
+            "a conflict that says nothing to do",
+            changes("qb.insert(c).values([[c.plan.to(\"a\")]]).on_conflict(c.id)"),
+            "has no method 'run'",
+        ),
+        (
+            "a column set to one of another type",
+            changes("qb.update(c).set([c.plan.to_expr(c.id)]).every_row()"),
+            "type mismatch: expected std/db.Expr[String], found std/db.Expr[Int]",
+        ),
+        (
             "a field no column is said for",
             plans("plan: c.plan"),
             "`orders:` is required",
@@ -221,8 +244,10 @@ fn statements_run_by_postgres() {
             "undone true, after it 4",
             "a table joined to itself 1<2 1<3 2<3",
             "tuples 1=1 2=1 3=1, gone (4, 5)",
+            "exists [1], not [3], in [1, 2], most 1=40 2=5 3=none",
             "deleted [4], left 3",
             "every row 3",
+            "there: nothing 0, updated 3=max, new 1",
             "missing a required column: true",
         ],
         "{err}"
@@ -237,6 +262,11 @@ fn ids(pool: db.Pool[db.Main], f: fn(OrderColumns) -> db.Expr[Bool]) -> Result[A
   let o = Order.as("o")
   let found = qb.select(Order.columns(o)).from(o).where(f(o)).order_by(o.id.asc()).rows(pool)?
   Ok(found.map(fn(o: Order) -> Int { o.id }))
+}
+
+fn customers(pool: db.Pool[db.Main], condition: db.Expr[Bool]) -> Result[Array[Int], db.Error] with Db {
+  let c = Customer.as("c")
+  qb.select(c.id).from(c).where(condition).order_by(c.id.asc()).rows(pool)
 }
 
 fn each(rows: Array[Line]) -> String = rows.map(fn(l: Line) -> String { "${l.id}:${l.total}" }).join(" ")
@@ -312,9 +342,24 @@ fn go() -> Result[(), db.Error] with Db, Stdio {
   let pairs: Array[(Int, Int)] = qb.select((o.id, c.id)).from(o).join(c, o.customer_id.same(c.id)).where(o.total.ge(10)).order_by(o.id.asc()).rows(pool)?
   let small: Option[(Int, Int)] = qb.select((o.id, o.total)).from(o).where(o.total.lt(10)).maybe(pool)?
   print("tuples ${pairs.map(fn((a, b)) -> String { "${a}=${b}" }).join(" ")}, gone ${match small { Some((a, b)) => "(${a}, ${b})", None => "none" }}")
+  let theirs = qb.select(o.id).from(o).where(o.customer_id.same(c.id))
+  let big = customers(pool, qb.exists(theirs.where(o.total.gt(30))))?
+  let without = customers(pool, qb.not(qb.exists(theirs)))?
+  let with_some = customers(pool, c.id.in(qb.select(o.customer_id).from(o)))?
+  let most = qb.select(qb.max(o.total)).from(o).where(o.customer_id.same(c.id))
+  let mosts: Array[(Int, Option[Int])] = qb.select((c.id, most.value())).from(c).order_by(c.id.asc()).rows(pool)?
+  let said = mosts.map(fn((id, m)) -> String { "${id}=${match m { Some(n) => "${n}", None => "none" }}" }).join(" ")
+  print("exists ${big}, not ${without}, in ${with_some}, most ${said}")
   let gone = qb.delete(o).where(o.total.lt(10)).returning(Order.columns(o)).rows(pool)?
   print("deleted ${gone.map(fn(o: Order) -> Int { o.id })}, left ${ids(pool, fn(o) { o.id.gt(0) })?.len()}")
   print("every row ${qb.delete(o).every_row().run(pool)?}")
+  let _ = pool.run(t"create unique index on ayu_qb_customers (email)")?
+  let new = Customer.as("excluded")
+  let row = [c.email.to(PII.new("cy@example.com")), c.plan.to("max")]
+  let kept = qb.insert(c).values([row]).on_conflict(c.email).do_nothing().run(pool)?
+  let updated: Array[(Int, String)] = qb.insert(c).values([row]).on_conflict(c.email).do_update([c.plan.to_expr(new.plan)]).returning((c.id, c.plan)).rows(pool)?
+  let added = qb.insert(c).values([[c.email.to(PII.new("di@example.com"))]]).on_conflict(c.email).do_nothing().run(pool)?
+  print("there: nothing ${kept}, updated ${updated.map(fn((id, plan)) -> String { "${id}=${plan}" }).join(" ")}, new ${added}")
   let missing = qb.insert(o).values([[o.total.to(1)]]).run(pool)
   print("missing a required column: ${missing.is_err()}")
   let _ = pool.run(t"drop table ayu_qb_orders")?

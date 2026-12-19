@@ -2774,6 +2774,40 @@ impl ToJson for Int {
   fn write_json(self, out: Bytes, depth: Int) -> Bytes = put_int(out, self)
 }
 
+// An Int of any length at `at`, digit by digit. (Apart from `read_json`, whose
+// word of digits would keep the solver from proving this loop.)
+fn int_by_digits(b: Bytes, at: Int) -> Option[Got[Int]]
+  requires 0 <= at && at < b.len()
+{
+  // Up to 17 digits without a fraction or an exponent, as `number` reads
+  // them first, but without a `Value`; anything else as `number` reads it.
+  // The digits read where they are, without a call for each.
+  let len = b.len()
+  let negative = b.at(at) == 45
+  let first = if negative { at + 1 } else { at }
+  var i = first
+  var n = 0
+  var c = if i < len { b.at(i) } else { -1 }
+  // (`n` below 10^17 holds while fewer than 18 digits are read: it says
+  // so to the verifier, that `n * 10 + 9` stays an Int.)
+  while c >= 48 && c <= 57 && i - first < 18 && n < 100000000000000000 {
+    n = n * 10 + (c - 48)
+    i = i + 1
+    c = if i < len { b.at(i) } else { -1 }
+  }
+  let digits = i - first
+  if digits > 0 && digits < 18 && c != 46 && c != 101 && c != 69 && (digits == 1 || byte(b, first) != 48) {
+    return Some(Got { value: if negative { -n } else { n }, next: i })
+  }
+  match number(b, at) {
+    Ok(Parsed { value: v, next: end }) => match v {
+      Int(n) => Some(Got { value: n, next: end })
+      _ => None
+    }
+    Err(_) => None
+  }
+}
+
 impl FromJson for Int {
   fn from_json(v: Value) -> Result[Int, Error] = match v {
     Int(n) => Ok(n)
@@ -2781,36 +2815,26 @@ impl FromJson for Int {
   }
   fn shape(of: Option[Int]) -> Shape = Whole
   fn read_json(b: Bytes, at: Int, depth: Int) -> Option[Got[Int]] {
-    // Up to 17 digits without a fraction or an exponent, as `number` reads
-    // them first, but without a `Value`; anything else as `number` reads it.
-    // The digits read where they are, without a call for each.
     let len = b.len()
     if at < 0 || at >= len {
       return None
     }
+    // Most have fewer than eight digits: those in one word, where there is
+    // room for it (see `digit_run` and `digits_of`).
     let negative = b.at(at) == 45
     let first = if negative { at + 1 } else { at }
-    var i = first
-    var n = 0
-    var c = if i < len { b.at(i) } else { -1 }
-    // (`n` below 10^17 holds while fewer than 18 digits are read: it says
-    // so to the verifier, that `n * 10 + 9` stays an Int.)
-    while c >= 48 && c <= 57 && i - first < 18 && n < 100000000000000000 {
-      n = n * 10 + (c - 48)
-      i = i + 1
-      c = if i < len { b.at(i) } else { -1 }
-    }
-    let digits = i - first
-    if digits > 0 && digits < 18 && c != 46 && c != 101 && c != 69 && (digits == 1 || byte(b, first) != 48) {
-      return Some(Got { value: if negative { -n } else { n }, next: i })
-    }
-    match number(b, at) {
-      Ok(Parsed { value: v, next: end }) => match v {
-        Int(n) => Some(Got { value: n, next: end })
-        _ => None
+    if first <= len - 8 {
+      let w = b.raw_word(first)
+      let k = digit_run(w)
+      if k > 0 && k < 8 {
+        let after = w.shift_right_unsigned(8 * k).bit_and(255)
+        if after != 46 && after != 101 && after != 69 && (k == 1 || w.bit_and(255) != 48) {
+          let n = digits_of(w, k)
+          return Some(Got { value: if negative { -n } else { n }, next: first + k })
+        }
       }
-      Err(_) => None
     }
+    int_by_digits(b, at)
   }
 }
 

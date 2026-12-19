@@ -323,24 +323,23 @@ pub fn check(
             }) else {
                 continue;
             };
-            match cx.reads(row) {
-                Reads::Struct(fields) => {
-                    for field in fields {
-                        let Some(c) = described.columns.iter().find(|c| c.name == field.key) else {
-                            if !field.optional {
-                                let have: Vec<&str> =
-                                    described.columns.iter().map(|c| c.name.as_str()).collect();
-                                say(format!(
-                                    "no column is named `{}`, which the rows are read with: the statement gives {}",
-                                    field.key,
-                                    have.join(", ")
-                                ));
-                            }
-                            continue;
-                        };
-                        column(&field.key, &field.reads, field.optional, c, &mut say);
-                    }
+            if let Some(fields) = cx.columns(row) {
+                for field in fields {
+                    let Some(c) = described.columns.iter().find(|c| c.name == field.key) else {
+                        let have: Vec<&str> =
+                            described.columns.iter().map(|c| c.name.as_str()).collect();
+                        say(format!(
+                            "no column is named `{}`, which the rows are read with: the statement gives {}",
+                            field.key,
+                            have.join(", ")
+                        ));
+                        continue;
+                    };
+                    column(&field.key, &field.reads, field.optional, c, &mut say);
                 }
+                continue;
+            }
+            match cx.reads(row) {
                 Reads::Unknown => {}
                 one => match described.columns.as_slice() {
                     [c] => column(&c.name, &one, cx.is_option(row), c, &mut say),
@@ -707,15 +706,14 @@ enum Reads {
     Bool,
     Text,
     List(Box<Reads>),
-    Struct(Vec<Field>),
-    /// A type whose reading is its own (an enum, a `json.Value`, a
-    /// `FromJson` written by hand): not checked.
+    /// A type whose reading is its own (a struct or an enum in a column of
+    /// JSON, a `json.Value`, a `FromJson` written by hand): not checked.
     Unknown,
 }
 
 #[derive(Debug, Clone)]
 struct Field {
-    /// The column's name: the field's, as JSON names it.
+    /// The column's name: the field's, or what its `@column` says.
     key: String,
     reads: Reads,
     optional: bool,
@@ -725,7 +723,7 @@ impl Reads {
     fn fits(&self, shape: &Shape) -> bool {
         match (self, shape) {
             // (What a `json` column holds is not known until it is read.)
-            (Reads::Unknown | Reads::Struct(_), _) | (_, Shape::Json) => true,
+            (Reads::Unknown, _) | (_, Shape::Json) => true,
             (Reads::Int, Shape::Int) => true,
             (Reads::Float, Shape::Float | Shape::Int) => true,
             (Reads::Bool, Shape::Bool) => true,
@@ -742,7 +740,6 @@ impl Reads {
             Reads::Bool => "a Bool".into(),
             Reads::Text => "a String".into(),
             Reads::List(of) => format!("a list of {}", of.shown()),
-            Reads::Struct(_) => "a struct".into(),
             Reads::Unknown => "a value".into(),
         }
     }
@@ -752,7 +749,7 @@ struct Cx<'a> {
     prog: &'a TProgram,
     /// Every template literal, by where it is.
     templates: HashMap<(u32, usize, usize), &'a TemplateInfo>,
-    /// The structs that derive their reading, by name.
+    /// The structs that derive `Row`, by name.
     structs: HashMap<String, &'a StructDecl>,
     /// The functions that leave early (`return`, `?`): what they give is
     /// not only their last expression.
@@ -770,9 +767,7 @@ impl<'a> Cx<'a> {
         let mut structs = HashMap::new();
         for item in &ast.items {
             if let Item::Struct(s) = item
-                && s.derives
-                    .iter()
-                    .any(|(d, _)| d == "Json" || d == "FromJson")
+                && s.derives.iter().any(|(d, _)| d == "Row")
             {
                 structs.insert(s.name.clone(), s);
             }
@@ -1225,7 +1220,8 @@ impl<'a> Cx<'a> {
         else {
             return;
         };
-        for (field, (name, ty)) in t.decl.fields.iter().zip(fields) {
+        let names = derive::column_names(t.decl).unwrap_or_default();
+        for ((field, (_, ty)), name) in t.decl.fields.iter().zip(fields).zip(&names) {
             let Some(c) = columns.iter().find(|c| c.name == *name) else {
                 say(
                     field.span,
@@ -1242,11 +1238,7 @@ impl<'a> Cx<'a> {
                     ),
                 );
             }
-            let reads = match self.reads(*ty) {
-                // (A struct in a column is JSON: not looked into.)
-                Reads::Struct(_) => Reads::Unknown,
-                other => other,
-            };
+            let reads = self.reads(*ty);
             if !reads.fits(&c.ty.shape) {
                 say(
                     field.span,
@@ -1312,44 +1304,34 @@ impl<'a> Cx<'a> {
                     ("List" | "Array", [of]) => Reads::List(Box::new(self.reads(*of))),
                     // (Bytes come as base64, which is text.)
                     ("Bytes", _) => Reads::Unknown,
-                    _ => self.of_struct(adt, args).unwrap_or(Reads::Unknown),
+                    _ => Reads::Unknown,
                 }
             }
             _ => Reads::Unknown,
         }
     }
 
-    /// A struct that derives its reading: its fields by their names in JSON.
-    fn of_struct(&self, adt: &crate::typeck::AdtDef, args: &[Ty]) -> Option<Reads> {
+    /// The columns a row of type `ty` is read from; `None` for a type that
+    /// does not derive `Row`, which reads one column.
+    fn columns(&self, ty: Ty) -> Option<Vec<Field>> {
+        let TyKind::Adt(i, _) = self.prog.types.kind(ty) else {
+            return None;
+        };
+        let adt = &self.prog.adts[*i];
         let AdtKind::Struct { fields } = &adt.kind else {
             return None;
         };
-        let decl = self.structs.get(&adt.name)?;
-        let keys = derive::json_keys(decl).ok()?;
-        if keys.len() != fields.len() {
-            return None;
-        }
-        Some(Reads::Struct(
+        let names = derive::column_names(self.structs.get(&adt.name)?).ok()?;
+        Some(
             fields
                 .iter()
-                .zip(keys)
-                .map(|((_, ty), key)| {
-                    // A field of the struct's own type parameter is the argument.
-                    let ty = match self.prog.types.kind(*ty) {
-                        TyKind::Param(n) => args.get(*n as usize).copied().unwrap_or(*ty),
-                        _ => *ty,
-                    };
-                    Field {
-                        key,
-                        reads: match self.reads(ty) {
-                            // (A struct in a column is JSON: not looked into.)
-                            Reads::Struct(_) => Reads::Unknown,
-                            other => other,
-                        },
-                        optional: self.is_option(ty),
-                    }
+                .zip(names)
+                .map(|((_, ty), key)| Field {
+                    key,
+                    reads: self.reads(*ty),
+                    optional: self.is_option(*ty),
                 })
                 .collect(),
-        ))
+        )
     }
 }

@@ -480,11 +480,14 @@ fn copy(r: Resolver, index: Int, part: parser.DerivedPart, from: Int, target: Ta
 }
 
 // A field's attributes, copied to a field `pick(f as g)` renames: without
-// the `name: "..."` of its `@json`, as the new name is the point. The
+// the `name: "..."` of its `@json` and its `@column`, as the new name is the point. The
 // derived struct's own `@json(names: ...)` applies to it as to any field.
 fn renamed(attrs: List[parser.Attribute]) -> List[parser.Attribute] {
   var out: Array[parser.Attribute] = Array.new()
   for a in attrs {
+    if a.name == "column" {
+      continue
+    }
     if a.name != "json" {
       out = out.push(a)
     } else {

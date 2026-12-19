@@ -583,12 +583,15 @@ fn substitute(t: &TypeExpr, params: &[String], args: &[TypeExpr]) -> TypeExpr {
 }
 
 /// A field's attributes, copied to a field `pick(f as g)` renames: without
-/// the `name: "..."` of its `@json`, as the new name is the point. The
+/// the `name: "..."` of its `@json` and its `@column`, as the new name is the point. The
 /// derived struct's own `@json(names: ...)` applies to it as to any field.
 fn renamed(attrs: &[Attribute]) -> Vec<Attribute> {
     attrs
         .iter()
         .filter_map(|a| {
+            if a.name == "column" {
+                return None;
+            }
             if a.name != "json" {
                 return Some(a.clone());
             }

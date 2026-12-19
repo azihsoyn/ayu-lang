@@ -1,0 +1,190 @@
+// What the capability variable of a struct stands for: `Routes[e]` is open
+// until something fixes it, and holds at least what is put in it. As
+// `eff_vars` in `src/typeck.rs`.
+
+import "parser"
+
+// The capabilities that an open variable must have at least, and the last
+// place that added some.
+struct Least {
+  set: List[Int]
+  span: parser.Span
+}
+
+fn with_least(st: St, least: Map[Int, Least]) -> St =
+  St { scopes: st.scopes, locals: st.locals, loops: st.loops, vars: st.vars, companions: st.companions, bounded: st.bounded, templates: st.templates, least: least, cx: st.cx }
+
+// New type arguments for the type `def`; the last of a struct with a
+// capability variable is open.
+fn fresh_for(st: St, def: AdtDef) -> (St, List[Ty]) {
+  let (made, targs) = fresh(st, def.params.len())
+  if has_effect_param(def) {
+    let v = made.vars.len() - 1
+    (with_least(made, made.least.insert(v, Least { set: Nil, span: parser.Span { line: 0, col: 0 } })), targs)
+  } else {
+    (made, targs)
+  }
+}
+
+fn open_effects(st: St, t: Ty) -> Option[Int] = match settled(st.vars, t) {
+  TyVar(v) if st.least.contains(v) => Some(v),
+  _ => None,
+}
+
+fn least_of(st: St, v: Int) -> List[Int] = st.least.get(v).map(fn(l: Least) -> List[Int] { l.set }).unwrap_or(Nil)
+
+fn add_least(st: St, v: Int, e: List[Int], s: parser.Span) -> St {
+  let now = least_of(st, v)
+  if minus(e, now) == Nil { st } else { with_least(st, st.least.insert(v, Least { set: union(now, e), span: s })) }
+}
+
+// Fixes the variable to the least it may be, if nothing has.
+fn freeze(st: St, t: Ty) -> St = match open_effects(st, t) {
+  Some(v) => with_vars(st, st.vars.set(v, Some(TyEff(least_of(st, v))))),
+  None => st,
+}
+
+// The type arguments of a struct whose fields are read.
+fn freeze_last(st: St, targs: List[Ty]) -> St = match last_type(targs) {
+  Some(t) => freeze(st, t),
+  None => st,
+}
+
+fn last_type(ts: List[Ty]) -> Option[Ty] = ts.fold(None, fn(_: Option[Ty], t: Ty) -> Option[Ty] { Some(t) })
+
+// At the end of a body: fixes every open variable, and checks that those
+// fixed by a type written down hold what was put in them.
+fn settle_effects(fx: Fx, st: St) -> Result[St, Stop] {
+  var now = st
+  for v in 0..st.vars.len() {
+    match st.least.get(v) {
+      None => {},
+      Some(l) => {
+        now = freeze(now, TyVar(v))
+        match settled(now.vars, TyVar(v)) {
+          TyEff(have) if minus(l.set, have) != Nil => {
+            let allows = if have == Nil { "no capability" } else { "only ${effects_named(fx, have)}" }
+            return wrong(l.span, "this needs the capability ${effects_named(fx, minus(l.set, have))}, which the type it is given allows ${allows}")
+          },
+          _ => {},
+        }
+      },
+    }
+  }
+  Ok(now)
+}
+
+// The capability variable that is all of `e`.
+fn lone_variable(e: List[Int]) -> Option[Int] = match e {
+  Cons(x, Nil) if is_effect_var(x) => Some(x),
+  _ => None,
+}
+
+// The capability variables of a callee that stand for a struct's that is
+// open (`Routes[e]` given a `Routes[_]`).
+fn effect_links(st: St, want: Ty, have: Ty, links: Map[Int, Int]) -> Map[Int, Int] = match (settled(st.vars, want), settled(st.vars, have)) {
+  (TyEff(e), TyVar(v)) => match lone_variable(e) {
+    Some(x) if st.least.contains(v) && !links.contains(x) => links.insert(x, v),
+    _ => links,
+  },
+  (TyAdt(a, ws), TyAdt(b, hs)) if a == b => all_links(st, ws, hs, links),
+  (TyFn(wp, wr, _), TyFn(hp, hr, _)) if wp.len() == hp.len() => effect_links(st, wr, hr, all_links(st, wp, hp, links)),
+  _ => links,
+}
+
+fn all_links(st: St, ws: List[Ty], hs: List[Ty], links: Map[Int, Int]) -> Map[Int, Int] =
+  ws.zip(hs).fold(links, fn(now: Map[Int, Int], x: (Ty, Ty)) -> Map[Int, Int] { effect_links(st, x.0, x.1, now) })
+
+// `t` with a capability variable that is all of a struct's as the open
+// variable it is linked to, and the others as `put_in` makes them.
+fn link_effects(t: Ty, links: Map[Int, Int], put_in: fn(List[Int]) -> List[Int]) -> Ty = match t {
+  TyEff(e) => match lone_variable(e) {
+    Some(x) => match links.get(x) {
+      Some(v) => TyVar(v),
+      None => TyEff(put_in(e)),
+    },
+    None => TyEff(put_in(e)),
+  },
+  TyAdt(a, args) => TyAdt(a, args.map(fn(x: Ty) -> Ty { link_effects(x, links, put_in) })),
+  TyFn(ps, r, e) => TyFn(ps.map(fn(x: Ty) -> Ty { link_effects(x, links, put_in) }), link_effects(r, links, put_in), put_in(e)),
+  _ => t,
+}
+
+// Whether the capability variable `x` is all that a struct's in `t` is.
+fn gives_variable(t: Ty, x: Int) -> Bool = match t {
+  TyEff(e) => lone_variable(e) == Some(x),
+  TyAdt(_, args) => args.any(fn(a: Ty) -> Bool { gives_variable(a, x) }),
+  TyFn(ps, r, _) => gives_variable(r, x) || ps.any(fn(a: Ty) -> Bool { gives_variable(a, x) }),
+  _ => false,
+}
+
+// The capabilities that a call of `fi` needs and the type it gives, its
+// capability variables being what the arguments bind them to, from `pre`.
+fn bind_effects(fx: Fx, st: St, fi: Int, params: List[Ty], given: List[TExpr], ret: Ty, pre: Map[Int, List[Int]]) -> Result[(St, List[Int], Ty), Stop] {
+  let sig = fx.g.sigs.at(fi)
+  if sig.decl.effect_params.is_empty() {
+    return Ok((st, sig.effects, ret))
+  }
+  let pairs = params.zip(given)
+  var bound = pairs.fold(pre, fn(now: Map[Int, List[Int]], x: (Ty, TExpr)) -> Map[Int, List[Int]] { collect_bounds(st.vars, x.0, x.1.ty, now) })
+  var links = pairs.fold(Map.new(), fn(now: Map[Int, Int], x: (Ty, TExpr)) -> Map[Int, Int] { effect_links(st, x.0, x.1.ty, now) })
+  let at = given.get(0).map(fn(a: TExpr) -> parser.Span { a.span }).unwrap_or(parser.Span { line: 0, col: 0 })
+  var now = st
+  for (i, _) in sig.decl.effect_params.enumerate() {
+    let x = variables_from() + i
+    let named = params.any(fn(p: Ty) -> Bool { mentions(settled(st.vars, p), fn(e: List[Int]) -> Bool { has_int(e, x) }) })
+    // One that only the result has (`fn routes[e]() -> Routes[e]`).
+    if !links.contains(x) && bound.get_or(x, Nil) == Nil && gives_variable(ret, x) && !named {
+      let v = now.vars.len()
+      now = with_least(with_vars(now, now.vars.push(None)), now.least.insert(v, Least { set: Nil, span: at }))
+      links = links.insert(x, v)
+    }
+  }
+  for (i, _) in sig.decl.effect_params.enumerate() {
+    let x = variables_from() + i
+    match links.get(x) {
+      None => {},
+      Some(v) => {
+        now = add_least(now, v, bound.get_or(x, Nil), at)
+        // A call that needs the variable fixes it.
+        if has_int(sig.effects, x) {
+          now = freeze(now, TyVar(v))
+          links = links.remove(x)
+        }
+        bound = bound.insert(x, match settled(now.vars, TyVar(v)) {
+          TyEff(e) => union(bound.get_or(x, Nil), e),
+          _ => least_of(now, v),
+        })
+      },
+    }
+  }
+  let known = bound
+  let put_in = fn(e: List[Int]) -> List[Int] {
+    e.fold(Nil, fn(all: List[Int], x: Int) -> List[Int] { union(all, if is_effect_var(x) { known.get_or(x, Nil) } else { Cons(x, Nil) }) })
+  }
+  for (p, a) in pairs {
+    if has_bound(settled(now.vars, p)) {
+      let want = link_effects(p, links, put_in)
+      let (vars, fits) = sub_type(now.vars, a.ty, want)
+      now = with_vars(now, vars)
+      if !fits {
+        return wrong(a.span, "type mismatch: expected ${ty_named(fx, settled(vars, want))}, found ${ty_named(fx, settled(vars, a.ty))}, with the capability variables of '${sig.decl.name}' bound to what this call gives them; a function type written without `with` is pure")
+      }
+    }
+  }
+  Ok((now, put_in(sig.effects), link_effects(ret, links, put_in)))
+}
+
+// What a field of a struct with a capability variable must be: the
+// capabilities that the functions in `have` need are added to it.
+fn field_wanted(st: St, declared: Ty, targs: List[Ty], have: Ty, s: parser.Span) -> (St, Ty) {
+  let to = subst(declared, targs.map(fn(t: Ty) -> Ty { settled(st.vars, t) }))
+  match last_type(targs).and_then(fn(t: Ty) -> Option[Int] { open_effects(st, t) }) {
+    Some(v) if has_bound(to) => {
+      let now = add_least(st, v, collect_bounds(st.vars, to, have, Map.new()).get_or(variables_from(), Nil), s)
+      let least = least_of(now, v)
+      (now, with_effects(to, fn(e: List[Int]) -> List[Int] { if has_int(e, variables_from()) { union(minus(e, Cons(variables_from(), Nil)), least) } else { e } }))
+    },
+    _ => (st, to),
+  }
+}

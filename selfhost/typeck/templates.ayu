@@ -169,7 +169,7 @@ struct Literal {
 }
 
 fn with_templates(st: St, templates: Array[Literal]) -> St =
-  St { scopes: st.scopes, locals: st.locals, loops: st.loops, vars: st.vars, companions: st.companions, bounded: st.bounded, templates: templates, cx: st.cx }
+  St { scopes: st.scopes, locals: st.locals, loops: st.loops, vars: st.vars, companions: st.companions, bounded: st.bounded, templates: templates, least: st.least, cx: st.cx }
 
 fn template_traits(fx: Fx) -> Option[TemplateTraits] {
   let g = fx.g
@@ -461,7 +461,7 @@ fn makes_template(fx: Fx, fi: Int) -> Bool {
 // `log_info(t"... ${e} ...")` where a hole is `Detailed`: the call, and in a
 // debug run the same call with `e.detailed()` in that hole instead.
 fn log_call(fx: Fx, st: St, name: String, args: List[parser.Expr], s: parser.Span) -> Result[(St, TExpr), Stop] {
-  let (plain_done, plain) = named_call(fx, st, name, args, s)?
+  let (plain_done, plain) = named_call(fx, st, name, args, None, s)?
   let (arg, pieces, holes) = match args {
     Cons(a, Nil) => match a.kind {
       parser.ETemplateLit(pieces, holes) => (a, pieces, holes),
@@ -485,7 +485,7 @@ fn log_call(fx: Fx, st: St, name: String, args: List[parser.Expr], s: parser.Spa
     if h.1 { parser.Expr { kind: parser.EMethod(h.0, "detailed", Nil), span: h.0.span } } else { h.0 }
   })
   let copy = parser.Expr { kind: parser.ETemplateLit(pieces, shown), span: arg.span }
-  let (done, debug) = named_call(with_origins(fx, Some(holes)), plain_done, name, Cons(copy, Nil), s)?
+  let (done, debug) = named_call(with_origins(fx, Some(holes)), plain_done, name, Cons(copy, Nil), None, s)?
   let pick = XIf(TExpr { kind: XDebug, ty: TyBool, span: s }, debug, Some(plain))
   Ok((done, TExpr { kind: pick, ty: plain.ty, span: s }))
 }

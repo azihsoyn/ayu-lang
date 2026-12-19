@@ -25,7 +25,7 @@ enum Witness {
 }
 
 fn with_scopes(st: St, scopes: List[Map[String, Local]]) -> St =
-  St { scopes: scopes, locals: st.locals, loops: st.loops, vars: st.vars, companions: st.companions, bounded: st.bounded, templates: st.templates, cx: st.cx }
+  St { scopes: scopes, locals: st.locals, loops: st.loops, vars: st.vars, companions: st.companions, bounded: st.bounded, templates: st.templates, least: st.least, cx: st.cx }
 
 fn match_expr(fx: Fx, st: St, x: parser.Expr, arms: List[parser.Arm], s: parser.Span) -> Result[(St, TExpr), Stop] {
   // A parameter written as a pattern: see `match_params` in `selfhost/parser`.
@@ -133,8 +133,10 @@ fn ctor_pattern(fx: Fx, st: St, name: String, subs: List[parser.Pattern], ty: Ty
   if facts_of(fx, def.name).hides {
     return todo("a constructor that its package hides")
   }
-  let (began, targs) = fresh(st, def.params.len())
-  let (vars, same) = unify(began.vars, ty, TyAdt(adt, targs))
+  let (began, targs) = fresh_for(st, def)
+  let (tried, same) = unify(began.vars, ty, TyAdt(adt, targs))
+  let fixed = freeze_last(with_vars(began, tried), targs)
+  let vars = fixed.vars
   if !same {
     let have = ty_named(fx, settled(vars, ty))
     if is_tuple(def.name) {
@@ -163,7 +165,7 @@ fn ctor_pattern(fx: Fx, st: St, name: String, subs: List[parser.Pattern], ty: Ty
     (label, p.span)
   })
   all_labelled(name, variant.names, labels, s)?
-  var now = with_vars(began, vars)
+  var now = fixed
   var types = variant.fields
   var out: Array[(TPat, Ty)] = []
   for (i, given) in subs.to_array().enumerate() {
@@ -218,11 +220,10 @@ fn struct_pattern(fx: Fx, st: St, name: String, pats: List[parser.FieldPat], ty:
   if facts_of(fx, def.name).hides {
     return todo("a struct that hides its inside")
   }
-  if !def.params.is_empty() && declared.any(fn(f: (String, Ty)) -> Bool { has_effects(f.1) }) {
-    return todo("a generic struct with a function in it")
-  }
-  let (began, targs) = fresh(st, def.params.len())
-  let (vars, same) = unify(began.vars, ty, TyAdt(adt, targs))
+  let (began, targs) = fresh_for(st, def)
+  let (tried, same) = unify(began.vars, ty, TyAdt(adt, targs))
+  let fixed = freeze_last(with_vars(began, tried), targs)
+  let vars = fixed.vars
   if !same {
     return wrong(s, "a pattern for the struct '${name}', but the value has type ${ty_named(fx, settled(vars, ty))}")
   }
@@ -245,12 +246,12 @@ fn struct_pattern(fx: Fx, st: St, name: String, pats: List[parser.FieldPat], ty:
     return wrong(s, "this pattern for '${name}' does not name its ${what} '${missing.join("', '")}': a struct pattern names every field; write `${fill}` for one left out on purpose")
   }
   // In the order they are written, so variables are bound in that order.
-  var now = with_vars(began, vars)
+  var now = fixed
   var subs: Map[String, (TPat, Ty)] = Map.new()
   for f in pats {
     match find_field(declared, f.name, 0) {
       Some(at) => {
-        let is = settled(vars, subst(at.1, targs))
+        let is = settled(vars, subst(at.1, targs.map(fn(t: Ty) -> Ty { settled(vars, t) })))
         let (after, q) = pattern(fx, now, f.pat, is)?
         now = after
         subs = subs.insert(f.name, (q, is))

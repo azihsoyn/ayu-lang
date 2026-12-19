@@ -43,9 +43,9 @@ fn renumbered(b: Bytes, calls: Array[(Int, Int)], numbers: Array[Int]) -> Bytes 
   out
 }
 
-fn with_functions(m: Module, functions: Array[Function], exports: Array[(String, Exported)], table: Array[Int]) -> Module = Module {
+fn with_functions(m: Module, imports: Array[Import], functions: Array[Function], exports: Array[(String, Exported)], table: Array[Int]) -> Module = Module {
   types: m.types,
-  imports: m.imports,
+  imports: imports,
   functions: functions,
   globals: m.globals,
   exports: exports,
@@ -55,7 +55,7 @@ fn with_functions(m: Module, functions: Array[Function], exports: Array[(String,
   custom: m.custom,
 }
 
-// `m` without the functions that nothing reaches. It is as it was if one of
+// `m` without the functions that nothing reaches, its own and imported. It is as it was if one of
 // them holds an instruction that is not read here.
 pub fn without_unused(m: Module) -> Module {
   let imported = m.imports.len()
@@ -74,6 +74,7 @@ pub fn without_unused(m: Module) -> Module {
     }
   }
   var reached = Array.filled(m.functions.len(), false)
+  var used = Array.filled(imported, false)
   while true {
     let f = match work {
       Cons(first, more) => {
@@ -82,7 +83,9 @@ pub fn without_unused(m: Module) -> Module {
       },
       Nil => break,
     }
-    if f >= 0 && !reached.at(f) {
+    if f < 0 {
+      used = used.set(f + imported, true)
+    } else if !reached.at(f) {
       reached = reached.set(f, true)
       for (_, g) in calls.at(f) {
         work = Cons(g, work)
@@ -90,10 +93,13 @@ pub fn without_unused(m: Module) -> Module {
     }
   }
   var numbers = Array.filled(imported + m.functions.len(), 0)
-  for i in 0..imported {
-    numbers = numbers.set(i, i)
+  var next = 0
+  for (i, u) in used.enumerate() {
+    if u {
+      numbers = numbers.set(i, next)
+      next = next + 1
+    }
   }
-  var next = imported
   for (i, r) in reached.enumerate() {
     if r {
       numbers = numbers.set(imported + i, next)
@@ -113,7 +119,9 @@ pub fn without_unused(m: Module) -> Module {
       _ => x,
     }
   })
-  with_functions(m, kept, exports, m.table.map(fn(f: Int) -> Int { now.at(f) }))
+  let wanted = used
+  let imports = m.imports.enumerate().filter(fn(x: (Int, Import)) -> Bool { wanted.at(x.0) }).map(fn(x: (Int, Import)) -> Import { x.1 })
+  with_functions(m, imports, kept, exports, m.table.map(fn(f: Int) -> Int { now.at(f) }))
 }
 
 // `m` with the locals of each function coalesced.
@@ -122,24 +130,25 @@ pub fn with_fewer_locals(m: Module) -> Module {
     let (code, locals) = coalesced(f.code, m.types.at(f.of).params.len(), f.locals)
     Function { of: f.of, locals: locals, code: code, name: f.name }
   })
-  with_functions(m, functions, m.exports, m.table)
+  with_functions(m, m.imports, functions, m.exports, m.table)
 }
 
 test "what nothing calls is left out" {
   let f = fn(name: String, code: Code) -> Function { Function { of: 0, locals: [], code: code.end(), name: name } }
   let m = Module {
     types: [FuncType { params: [], results: [] }],
-    imports: [Import { module: "host", name: "log", of: 0 }],
-    // 1 to 5: `c` and `d` call each other and nothing else calls them.
-    functions: [f("a", no_code().call(0).call(5)), f("b", no_code()), f("c", no_code().call(4)), f("d", no_code().call(3)), f("e", no_code().call(2))],
+    imports: [Import { module: "host", name: "unused", of: 0 }, Import { module: "host", name: "log", of: 0 }],
+    // 2 to 6: `c` and `d` call each other and nothing else calls them.
+    functions: [f("a", no_code().call(1).call(6)), f("b", no_code()), f("c", no_code().call(5)), f("d", no_code().call(4)), f("e", no_code().call(3))],
     globals: [],
-    exports: [("a", ExportFunc(1)), ("memory", ExportMemory(0))],
-    table: [2],
+    exports: [("a", ExportFunc(2)), ("memory", ExportMemory(0))],
+    table: [3],
     pages: 1,
     data: [],
     custom: [],
   }
   let kept = without_unused(m)
+  assert(kept.imports.map(fn(x: Import) -> String { x.name }) == ["log"])
   assert(kept.functions.map(fn(x: Function) -> String { x.name }) == ["a", "b", "e"])
   assert(kept.functions.at(0).code.code == no_code().call(0).call(3).end().code)
   assert(kept.functions.at(2).code.code == no_code().call(2).end().code)

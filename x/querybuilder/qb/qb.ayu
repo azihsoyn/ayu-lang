@@ -139,6 +139,9 @@ pub trait Column[V] {
   fn is_null(self) -> db.Expr[Bool]
   /// `is not null`
   fn is_not_null(self) -> db.Expr[Bool]
+  /// The same SQL, read as an `Option`: for a column of a table that is joined by
+  /// a left join, which is null where no row matches.
+  fn optional(self) -> db.Expr[Option[V]]
   /// The smallest first, for `order_by`.
   fn asc(self) -> Order
   /// The largest first, for `order_by`.
@@ -149,6 +152,7 @@ impl[V] Column[V] for db.Expr[V] {
   fn same(self, other: db.Expr[V]) -> db.Expr[Bool] = db.expr(t"${self.sql()} = ${other.sql()}")
   fn is_null(self) -> db.Expr[Bool] = db.expr(t"${self.sql()} is null")
   fn is_not_null(self) -> db.Expr[Bool] = db.expr(t"${self.sql()} is not null")
+  fn optional(self) -> db.Expr[Option[V]] = db.expr(self.sql())
   fn asc(self) -> Order = Order { sql: self.sql() }
   fn desc(self) -> Order = Order { sql: t"${self.sql()} desc" }
 }
@@ -242,8 +246,10 @@ struct Parts derives With {
 
 /// `select`: what is selected is said by the struct the rows are read as, with
 /// the tables it takes them from, `Line.columns(o, c)`, or with an expression for
-/// each field, `PerPlan.columns(plan: c.plan, orders: qb.count())`.
-pub fn select[T](of: db.Selected[T]) -> Select[T] = Select { columns: of.columns() }
+/// each field, `PerPlan.columns(plan: c.plan, orders: qb.count())`. For a few
+/// columns no struct is needed: `select((o.id, o.total))` reads each row as an
+/// `(Int, Int)`, and `select(o.id)` as an `Int`.
+pub fn select[T, C: db.Choice[T]](of: C) -> Select[T] = Select { columns: of.selected().columns() }
 
 impl[T] Select[T] {
   /// The first table: `let o = Order.as("o")`, and `from(o)`.
@@ -258,7 +264,8 @@ impl[D, T] Query[D, T] {
   /// The rows of another table that match: those without a match are left out.
   pub fn join[C: db.Source[D]](self, table: C, on: db.Expr[Bool]) -> Query[D, T] = self.joined(t" join ", table.source(), on)
   /// The rows of another table that match, or nulls where none does: a struct
-  /// takes its columns as `Option`s, from a part that is `partial`. A row
+  /// takes its columns as `Option`s, from a part that is `partial`, and a tuple
+  /// as `o.total.optional()`. A row
   /// without a match is one whose key there `is_null()`.
   pub fn left_join[C: db.Source[D]](self, table: C, on: db.Expr[Bool]) -> Query[D, T] = self.joined(t" left join ", table.source(), on)
   fn joined(self, how: db.Sql, table: db.Sql, on: db.Expr[Bool]) -> Query[D, T] = Query { columns: self.columns, source: t"${self.source}${how}${table} on ${on.sql()}", parts: self.parts }
@@ -395,9 +402,9 @@ impl[D] Change[D] {
   }
   /// `returning`: the rows as they are after an insert, with their defaults, or
   /// an update; as they were before a delete.
-  pub fn returning[T](self, of: db.Selected[T]) -> Returning[D, T] = Returning {
+  pub fn returning[T, C: db.Choice[T]](self, of: C) -> Returning[D, T] = Returning {
     sql: match self.sql() {
-      Some(q) => Some(t"${q} returning ${db.join(of.columns(), between: t", ")}")
+      Some(q) => Some(t"${q} returning ${db.join(of.selected().columns(), between: t", ")}")
       None => None
     },
   }

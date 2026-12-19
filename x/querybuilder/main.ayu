@@ -74,6 +74,12 @@ fn by_plan() -> qb.Query[db.Main, PerPlan] {
     .order_by(qb.count().desc())
 }
 
+// A few columns need no struct: a row is a tuple of them, in this order.
+fn totals() -> qb.Query[db.Main, (Int, Option[String], String)] {
+  let (o, c) = (Order.as("o"), Customer.as("c"))
+  qb.select((o.id, o.note, c.plan)).from(o).join(c, o.customer_id.same(c.id))
+}
+
 // How a program runs them: the rows are the structs.
 pub fn report(pool: db.Pool[db.Main], tenant: Int) -> Result[Array[String], db.Error] with Db {
   let newest = orders_of(tenant).order_by(Order.as("o").id.desc()).limit(10).rows(pool)?
@@ -142,6 +148,24 @@ test "a join, and the columns its struct takes" {
 
 test "a left join" {
   assert_eq(written(activities().sql()), "select c.id as id, o.total as total from crm.customers as c left join orders as o on o.customer_id = c.id")
+}
+
+test "a tuple of columns, and one column" {
+  assert_eq(written(totals().sql()), "select o.id as c0, o.note as c1, c.plan as c2 from orders as o join crm.customers as c on o.customer_id = c.id")
+  let (o, c) = (Order.as("o"), Customer.as("c"))
+  // Two columns of one name.
+  let both: qb.Query[db.Main, (Int, Int)] = qb.select((o.id, c.id)).from(o).join(c, o.customer_id.same(c.id))
+  assert_eq(written(both.sql()), "select o.id as c0, c.id as c1 from orders as o join crm.customers as c on o.customer_id = c.id")
+  let counted: qb.Query[db.Main, (String, Int)] = qb.select((c.plan, qb.count())).from(c).group_by(c.plan)
+  assert_eq(written(counted.sql()), "select c.plan as c0, count(*) as c1 from crm.customers as c group by c.plan")
+  let left: qb.Query[db.Main, (Int, Option[Int])] = qb.select((c.id, o.total.optional())).from(c).left_join(o, o.customer_id.same(c.id))
+  assert_eq(written(left.sql()), "select c.id as c0, o.total as c1 from crm.customers as c left join orders as o on o.customer_id = c.id")
+  // What is computed is SQL, of the type it is said to have.
+  let with_tax: db.Expr[Int] = db.expr(t"${o.total.sql()} * 110 / 100")
+  assert_eq(written(qb.select((o.id, with_tax)).from(o).where(with_tax.gt(1000)).sql()), "select o.id as c0, o.total * 110 / 100 as c1 from orders as o where ((o.total * 110 / 100 > $1)) [1000]")
+  let ids: qb.Query[db.Main, Int] = qb.select(o.id).from(o)
+  assert_eq(written(ids.sql()), "select o.id as c0 from orders as o")
+  assert_eq(maybe_written(qb.delete(o).where(o.id.eq(1)).returning((o.id, o.total)).sql()), "delete from orders as o where ((o.id = $1)) returning o.id as c0, o.total as c1 [1]")
 }
 
 test "groups" {

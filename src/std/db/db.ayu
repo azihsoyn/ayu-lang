@@ -140,6 +140,8 @@
 /// `String`, dates and times, `uuid.Uuid`, `json.Value`, and an `Option`, a list or a
 /// `PII` of what `FromJson` reads. For an enum of one's own,
 /// `impl db.Row for Plan { fn read_row(row: db.Cells) -> Result[Plan, db.Error] = row.value() }`.
+/// - A tuple of two to six values reads a row of as many columns, in their order:
+/// `let rows: Array[(Int, String)] = pool.rows(t"select id, plan from customers")?`.
 /// - A field is read from its column by its type's `FromJson`, so an enum or a struct
 /// that derives it can be one (a struct from a `jsonb`).
 /// - Columns come as the driver gives them (§6.1): `uuid`, `numeric`, dates and times
@@ -1210,6 +1212,44 @@ impl[T] Selected[T] {
 /// What a `select` takes for a `T`, which nothing checks. (For `derives Row`.)
 pub fn selected[T](columns: Array[Sql]) -> Selected[T] = Selected { columns: columns }
 
+/// What can be given to a `select`, and what a row of it is read as: a
+/// `Selected[T]` is a `T`, an expression is its value, and a tuple of two to six
+/// expressions is the tuple of theirs, in that order: `(o.id, o.total)` is an
+/// `(Int, Int)`.
+pub trait Choice[T] {
+  /// Its columns. Those of a tuple are called by their places, so two may be
+  /// columns of one name.
+  fn selected(self) -> Selected[T]
+}
+
+impl[T] Choice[T] for Selected[T] {
+  fn selected(self) -> Selected[T] = self
+}
+
+impl[V] Choice[V] for Expr[V] {
+  fn selected(self) -> Selected[V] = Selected { columns: [self.named("c0")] }
+}
+
+impl[A, B] Choice[(A, B)] for (Expr[A], Expr[B]) {
+  fn selected(self) -> Selected[(A, B)] = Selected { columns: [self.0.named("c0"), self.1.named("c1")] }
+}
+
+impl[A, B, C] Choice[(A, B, C)] for (Expr[A], Expr[B], Expr[C]) {
+  fn selected(self) -> Selected[(A, B, C)] = Selected { columns: [self.0.named("c0"), self.1.named("c1"), self.2.named("c2")] }
+}
+
+impl[A, B, C, D] Choice[(A, B, C, D)] for (Expr[A], Expr[B], Expr[C], Expr[D]) {
+  fn selected(self) -> Selected[(A, B, C, D)] = Selected { columns: [self.0.named("c0"), self.1.named("c1"), self.2.named("c2"), self.3.named("c3")] }
+}
+
+impl[A, B, C, D, E] Choice[(A, B, C, D, E)] for (Expr[A], Expr[B], Expr[C], Expr[D], Expr[E]) {
+  fn selected(self) -> Selected[(A, B, C, D, E)] = Selected { columns: [self.0.named("c0"), self.1.named("c1"), self.2.named("c2"), self.3.named("c3"), self.4.named("c4")] }
+}
+
+impl[A, B, C, D, E, F] Choice[(A, B, C, D, E, F)] for (Expr[A], Expr[B], Expr[C], Expr[D], Expr[E], Expr[F]) {
+  fn selected(self) -> Selected[(A, B, C, D, E, F)] = Selected { columns: [self.0.named("c0"), self.1.named("c1"), self.2.named("c2"), self.3.named("c3"), self.4.named("c4"), self.5.named("c5")] }
+}
+
 /// One row as the database gives it, its columns by name.
 pub opaque struct Cells {
   row: json.Value
@@ -1234,6 +1274,22 @@ impl Cells {
     }
     _ => Err(Row(json.Error { path: "", message: "expected a row of one column: a type that is not a struct reads one", found: None }))
   }
+
+  // The row's columns in their order, if there are `n`.
+  fn places(self, n: Int) -> Result[Array[(String, json.Value)], Error] = match self.row {
+    json.Object(columns) if columns.len() == n => Ok(columns)
+    _ => Err(Row(json.Error { path: "", message: "expected a row of ${n} columns: a tuple reads one for each of its values", found: None }))
+  }
+}
+
+// The column at a place. (An error names the column, as `get` does.)
+fn place[T: json.FromJson](of: Array[(String, json.Value)], at: Int) -> Result[T, Error] {
+  let (name, value) = match of.get(at) {
+    Some(column) => column
+    None => return Err(Row(json.Error { path: "", message: "the row has too few columns", found: None }))
+  }
+  let read: Result[T, json.Error] = json.from(value)
+  read.map_err(fn(why: json.Error) -> Error { unfound(json.Error { path: if why.path == "" { name } else { "${name}.${why.path}" }, message: why.message, found: None }) })
 }
 
 // (What was found is the row's, and is not said.)
@@ -1242,7 +1298,8 @@ fn unfound(why: json.Error) -> Error = Row(json.Error { path: why.path, message:
 /// What a row can be read as: `pool.rows`, `one` and `maybe` give it.
 /// `derives Row` writes it for a struct, whose fields are read from the columns
 /// of the same names, or of those that `@column("...")` gives. A value (an `Int`,
-/// a `String`, an `Option` of one) is read from a row of one column.
+/// a `String`, an `Option` of one) is read from a row of one column, and a tuple
+/// of two to six values from a row of as many, in their order.
 pub trait Row {
   /// The row as a value.
   fn read_row(row: Cells) -> Result[Self, Error]
@@ -1338,6 +1395,43 @@ impl[T: json.FromJson] Row for List[T] {
 
 impl[T: json.FromJson] Row for Map[String, T] {
   fn read_row(row: Cells) -> Result[Map[String, T], Error] = row.value()
+}
+
+// A tuple is a row's columns in their order, whatever they are called.
+
+impl[A: json.FromJson, B: json.FromJson] Row for (A, B) {
+  fn read_row(row: Cells) -> Result[(A, B), Error] {
+    let of = row.places(2)?
+    Ok((place(of, 0)?, place(of, 1)?))
+  }
+}
+
+impl[A: json.FromJson, B: json.FromJson, C: json.FromJson] Row for (A, B, C) {
+  fn read_row(row: Cells) -> Result[(A, B, C), Error] {
+    let of = row.places(3)?
+    Ok((place(of, 0)?, place(of, 1)?, place(of, 2)?))
+  }
+}
+
+impl[A: json.FromJson, B: json.FromJson, C: json.FromJson, D: json.FromJson] Row for (A, B, C, D) {
+  fn read_row(row: Cells) -> Result[(A, B, C, D), Error] {
+    let of = row.places(4)?
+    Ok((place(of, 0)?, place(of, 1)?, place(of, 2)?, place(of, 3)?))
+  }
+}
+
+impl[A: json.FromJson, B: json.FromJson, C: json.FromJson, D: json.FromJson, E: json.FromJson] Row for (A, B, C, D, E) {
+  fn read_row(row: Cells) -> Result[(A, B, C, D, E), Error] {
+    let of = row.places(5)?
+    Ok((place(of, 0)?, place(of, 1)?, place(of, 2)?, place(of, 3)?, place(of, 4)?))
+  }
+}
+
+impl[A: json.FromJson, B: json.FromJson, C: json.FromJson, D: json.FromJson, E: json.FromJson, F: json.FromJson] Row for (A, B, C, D, E, F) {
+  fn read_row(row: Cells) -> Result[(A, B, C, D, E, F), Error] {
+    let of = row.places(6)?
+    Ok((place(of, 0)?, place(of, 1)?, place(of, 2)?, place(of, 3)?, place(of, 4)?, place(of, 5)?))
+  }
 }
 
 // ------------------------------------------------------------ statements

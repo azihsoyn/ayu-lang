@@ -76,7 +76,8 @@ CI runs these three, with warnings as errors.
   `selfhost/typeck/declare.ayu`, and `declarations` if what it collects changes; one to
   `src/package.rs` changes `selfhost/typeck/package.ayu`. One to `FnChecker` in
   `src/typeck.rs` changes `selfhost/typeck/body.ayu`, where that checks the same thing
-  already: a body it does not do all of is a `todo`, which the test counts.
+  already: a body it does not do all of is a `todo`, which the test counts. One to
+  `src/perceus.rs` changes `selfhost/perceus`.
 - Methods of built-in types are listed in one place, `src/typeck/methods.rs`: the table of
   those the compiler implements, and the rule that finds the prelude's (`string_split` is
   `s.split(sep)`). A new one goes there or in the prelude, and the errors list it.

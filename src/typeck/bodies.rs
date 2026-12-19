@@ -157,6 +157,24 @@ pub fn instances(program: &Program) -> Result<String, CompileError> {
 /// its first closure), not by its place.
 pub fn linked(program: &Program) -> Result<String, CompileError> {
     let typed = check_versioned(program, &[], Versions::default())?;
+    let names = linked_names(program, &typed)?;
+    Ok(dump_linked(&typed, &names, false))
+}
+
+/// The same after [`crate::perceus::optimize`], with the locals that are
+/// borrowed, and without `same as`, which is no part of a build.
+pub fn counted(program: &Program) -> Result<String, CompileError> {
+    let mut typed = check_versioned(program, &[], Versions::default())?;
+    let names = linked_names(program, &typed)?;
+    crate::perceus::optimize(&mut typed);
+    Ok(dump_linked(&typed, &names, true))
+}
+
+/// The name of each function, and for a closure its number in its function.
+fn linked_names(
+    program: &Program,
+    typed: &TProgram,
+) -> Result<(Vec<String>, Vec<usize>), CompileError> {
     let instances = instances(program)?;
     let mut names: Vec<String> = instances
         .lines()
@@ -188,6 +206,14 @@ pub fn linked(program: &Program) -> Result<String, CompileError> {
             names.push(format!("{}#{k}", names[i]));
         }
     }
+    Ok((names, number))
+}
+
+fn dump_linked(
+    typed: &TProgram,
+    (names, number): &(Vec<String>, Vec<usize>),
+    counted: bool,
+) -> String {
     let (types, adts) = (&typed.types, &typed.adts[..]);
     let calls = Names {
         function: &|callee| match callee {
@@ -197,7 +223,7 @@ pub fn linked(program: &Program) -> Result<String, CompileError> {
         closure: &|i| number[i],
     };
     let mut out = String::new();
-    for (f, name) in typed.funcs.iter().zip(&names) {
+    for (f, name) in typed.funcs.iter().zip(names) {
         let name_of = |i: usize| match f.local_names.get(i) {
             // The compiler's own variables start with `?`.
             Some((Some(n), ..)) if !n.starts_with('?') => format!("{n}: "),
@@ -219,16 +245,23 @@ pub fn linked(program: &Program) -> Result<String, CompileError> {
         );
         let requires = f.requires.iter().map(|(_, c)| ("requires", c));
         let ensures = f.ensures.iter().map(|(_, c)| ("ensures", c));
-        let same = f.same.iter().map(|(_, c)| ("same", c));
+        let same = f.same.iter().filter(|_| !counted);
+        let same = same.map(|(_, c)| ("same", c));
         for (word, c) in requires.chain(ensures).chain(same) {
             out += &format!("{word} ");
             dump(types, adts, &calls, c, &mut out);
             out += " ";
         }
         dump(types, adts, &calls, &f.body, &mut out);
+        if counted {
+            out += " borrowed";
+            for (i, _) in f.borrowed.iter().enumerate().filter(|(_, b)| **b) {
+                out += &format!(" {i}");
+            }
+        }
         out += "\n";
     }
-    Ok(out)
+    out
 }
 
 /// What a dump calls the functions and closures it names.
@@ -279,6 +312,7 @@ fn dump(types: &Types, adts: &[AdtDef], calls: &Names<'_>, e: &TExpr, out: &mut 
             ("str", format!(" {}", s.replace('\r', "\\r")))
         }
         TExprKind::Local(i) => ("local", format!(" {i}")),
+        TExprKind::Move(i) => ("move", format!(" {i}")),
         TExprKind::SetLocal(i, x) => {
             children.push(Some(x));
             ("set", format!(" {i}"))
@@ -307,9 +341,10 @@ fn dump(types: &Types, adts: &[AdtDef], calls: &Names<'_>, e: &TExpr, out: &mut 
             children.extend(fields.iter().map(Some));
             ("ctor", format!(" {tag} {tmp}"))
         }
-        TExprKind::Load { obj, offset, .. } => {
+        TExprKind::Load { obj, offset, take } => {
             children.push(Some(obj));
-            ("field", format!(" {}", offset / SLOT))
+            let word = if *take { "take" } else { "field" };
+            (word, format!(" {}", offset / SLOT))
         }
         TExprKind::Num(op, xs) => {
             children.extend(xs.iter().map(Some));
@@ -359,9 +394,15 @@ fn dump(types: &Types, adts: &[AdtDef], calls: &Names<'_>, e: &TExpr, out: &mut 
             children.extend([Some(&**c), Some(&**b)]);
             ("while", String::new())
         }
-        TExprKind::Match { scrut, local, .. } => {
+        TExprKind::Match {
+            scrut,
+            local,
+            reuse,
+            ..
+        } => {
             children.push(Some(scrut));
-            ("match", format!(" {local}"))
+            let kept = reuse.map_or(String::new(), |i| format!(" reuse {i}"));
+            ("match", format!(" {local}{kept}"))
         }
         TExprKind::Assert { cond, values, .. } => {
             children.push(Some(cond));
@@ -506,6 +547,9 @@ fn dump(types: &Types, adts: &[AdtDef], calls: &Names<'_>, e: &TExpr, out: &mut 
             dump_pat(types, adts, &arm.pat, out);
             child(arm.guard.as_ref(), out);
             child(Some(&arm.body), out);
+            if let Some(i) = arm.restore {
+                *out += &format!(" restore {i}");
+            }
             *out += "]";
         }
     }

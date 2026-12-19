@@ -1,0 +1,81 @@
+// The program as text, which `tests/selfhost.rs` compares with the Rust
+// compiler's (`src/typeck/bodies.rs`).
+
+import "typeck"
+
+// Each function, one a line, as `dump_linked` of `selfhost/typeck` prints
+// it, then the locals that are borrowed.
+pub fn dump_program(p: Program) -> String = p.funcs.map(fn(f: Fn) -> String { dump_fn(p, f) }).join("\n")
+
+fn dump_fn(p: Program, f: Fn) -> String {
+  let locals = f.locals.enumerate().map(fn(x: (Int, typeck.Ty)) -> String {
+    let name = f.named.get(x.0).map(fn(n: String) -> String { "${n}: " }).unwrap_or("")
+    "${name}${typeck.shown(p.globals, x.1)}"
+  }).join(", ")
+  let result_at = f.result_at.map(fn(i: Int) -> String { "${i}" }).unwrap_or("-")
+  let word = fn(w: String, xs: List[Expr]) -> String { xs.map(fn(x: Expr) -> String { "${w} ${dump(p, x)} " }).join("") }
+  let borrowed = f.borrowed.enumerate().filter(fn(x: (Int, Bool)) -> Bool { x.1 }).map(fn(x: (Int, Bool)) -> String { " ${x.0}" }).join("")
+  "${f.name}\t${f.params} -> ${typeck.shown(p.globals, f.ret)} [${locals}] ${result_at} ${word("requires", f.needs)}${word("ensures", f.promises)}${dump(p, f.body)} borrowed${borrowed}"
+}
+
+// `(kind@line:col:Type parts...)`.
+fn dump(p: Program, e: Expr) -> String {
+  let one = fn(x: Expr) -> String { dump(p, x) }
+  let all = fn(xs: List[Expr]) -> String { xs.map(fn(x: Expr) -> String { " ${dump(p, x)}" }).join("") }
+  let opt = fn(x: Option[Expr]) -> String {
+    match x {
+      Some(t) => " ${dump(p, t)}",
+      None => " -",
+    }
+  }
+  let numbers = fn(tmps: List[Int]) -> String { tmps.map(fn(i: Int) -> String { " ${i}" }).join("") }
+  let named = fn(i: Int) -> String { p.funcs.at(i).name }
+  let (kind, parts) = match e.kind {
+    EInt(n) => ("int", " ${n}"),
+    EFloat => ("float", ""),
+    EDebug => ("debug", ""),
+    EChar(c) => ("char", " ${c}"),
+    EBool(b) => ("bool", " ${b}"),
+    EUnit => ("unit", ""),
+    EHole => ("hole", ""),
+    ECaseRun(i, j, x) => ("case_run", " ${i} ${j}${opt(x)}"),
+    ECaseValue => ("case_value", ""),
+    EBench(op, xs) => ("bench", " ${op}${all(xs)}"),
+    EStr(t) => ("str", " ${typeck.one_line(t)}"),
+    ELocal(i) => ("local", " ${i}"),
+    EMove(i) => ("move", " ${i}"),
+    ESet(i, x) => ("set", " ${i} ${one(x)}"),
+    ECall(f, xs) => ("call", " ${named(f)}${all(xs)}"),
+    ESpawn(f, tmp, xs) => ("spawn", " ${named(f)} ${tmp}${all(xs)}"),
+    EBuiltin(f, xs) => ("builtin", " ${f}${all(xs)}"),
+    EAlloc(tmp, None, xs) => ("new", " ${tmp}${all(xs)}"),
+    EAlloc(tmp, Some(tag), xs) => ("ctor", " ${tag} ${tmp}${all(xs)}"),
+    ELoad(x, at, take) => (if take { "take" } else { "field" }, " ${at / slot()} ${one(x)}"),
+    EOp(name, tmps, xs) => ("op", " ${name}[${tmps.map(fn(i: Int) -> String { "${i}" }).join(" ")}]${all(xs)}"),
+    ETask(name, tmps, xs) => (name, "${numbers(tmps)}${all(xs)}"),
+    EToStr(x) => ("text", " ${one(x)}"),
+    EUnary(op, x) => ("unary", " ${op} ${one(x)}"),
+    EBinary(op, l, r) => ("binary", " ${op} ${one(l)} ${one(r)}"),
+    EBlock(xs, tail) => ("block", "${all(xs)} =>${opt(tail)}"),
+    EIf(c, t, f) => ("if", " ${one(c)} ${one(t)}${opt(f)}"),
+    EWhile(c, b) => ("while", " ${one(c)} ${one(b)}"),
+    EMatch(x, tmp, arms, reuse) => {
+      let kept = reuse.map(fn(i: Int) -> String { " reuse ${i}" }).unwrap_or("")
+      let shown = arms.map(fn(a: Arm) -> String {
+        let back = a.restore.map(fn(i: Int) -> String { " restore ${i}" }).unwrap_or("")
+        " [${typeck.shown_pat(p.globals, a.pat)}${opt(a.guard)} ${one(a.body)}${back}]"
+      })
+      ("match", " ${tmp}${kept} ${one(x)}${shown.join("")}")
+    },
+    EClosure(i, tmp, xs) => {
+      let number = named(i).split("#").last().unwrap_or("")
+      ("closure", " ${number} ${tmp}${all(xs)}")
+    },
+    EApply(f, tmp, xs) => ("apply", " ${tmp} ${one(f)}${all(xs)}"),
+    EReturn(x) => ("return", opt(x)),
+    EAssert(c, shown) => ("assert", " ${one(c)}${all(shown)}"),
+    EBreak => ("break", ""),
+    EContinue => ("continue", ""),
+  }
+  "(${kind}@${e.span.line}:${e.span.col}:${typeck.shown(p.globals, e.ty)}${parts})"
+}

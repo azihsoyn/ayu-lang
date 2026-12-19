@@ -1,0 +1,215 @@
+// The steps of `src/perceus.rs` that only change the shape of a body, so
+// that more of its reads can be moves: `read_fields`, `keep_before_exits`,
+// `defer_reads` and `store_before`; and, last of all, `add_reuse`.
+
+import "ir"
+import "typeck"
+
+fn with_kind(e: ir.Expr, kind: ir.Node) -> ir.Expr = ir.Expr { kind: kind, ty: e.ty, span: e.span }
+
+// `e` with `f` done on everything inside it, from the inside out.
+fn inside_out(e: ir.Expr, f: fn(ir.Expr) -> ir.Expr) -> ir.Expr =
+  // (Nothing is carried from one to the next.)
+  f(ir.rewrite(e, false, fn(_: Bool, x: ir.Expr) -> (Bool, ir.Expr) { (false, inside_out(x, f)) }).1)
+
+// Makes a tuple's field (`f.0`, `fields.at(j).0`) a read of the field, as a
+// struct's is. The type checker writes it as a `match` on the tuple, kept in
+// a variable.
+fn read_fields(e: ir.Expr) -> ir.Expr = inside_out(e, fn(x: ir.Expr) -> ir.Expr {
+  match x.kind {
+    ir.EBlock(Cons(set, Nil), Some(tail)) => match (set.kind, tail.kind) {
+      (ir.ESet(t, from), ir.EMatch(scrut, _, Cons(arm, Nil), _)) => match (scrut.kind, arm.pat, arm.body.kind) {
+        (ir.ELocal(s), typeck.QCtor(tag, fields), ir.ELocal(y)) if s == t && reads_plainly(from) && arm.guard.is_none() && arm.restore.is_none() => match only_field(fields, y) {
+          Some(i) => with_kind(x, ir.ELoad(from, ir.field_base(tag) + ir.slot() * i, false)),
+          None => x,
+        },
+        _ => x,
+      },
+      _ => x,
+    },
+    _ => x,
+  }
+})
+
+fn reads_plainly(e: ir.Expr) -> Bool = match e.kind {
+  ir.EOp("ArrayGet", _, _) => true,
+  ir.ELocal(_) => true,
+  ir.ELoad(_, _, _) => true,
+  _ => false,
+}
+
+// The field that `y` names, where the pattern names no other.
+fn only_field(fields: List[(typeck.TPat, typeck.Ty)], y: Int) -> Option[Int] {
+  var found: Option[Int] = None
+  for (i, f) in fields.enumerate() {
+    match f.0 {
+      typeck.QBind(l) if l == y => {
+        found = Some(found.unwrap_or(i))
+      },
+      typeck.QWild => {},
+      _ => return None,
+    }
+  }
+  found
+}
+
+// ---------------------------------------------------------------- operands
+
+// The operands of `e`, in the order they run, where some of them may have to
+// be kept before others; and `e` with others in their place.
+fn operands(e: ir.Expr) -> Option[(List[ir.Expr], fn(List[ir.Expr]) -> ir.Node)] = match e.kind {
+  ir.ECall(g, xs) => Some((xs, fn(ys: List[ir.Expr]) -> ir.Node { ir.ECall(g, ys) })),
+  ir.EBuiltin(name, xs) => Some((xs, fn(ys: List[ir.Expr]) -> ir.Node { ir.EBuiltin(name, ys) })),
+  ir.EOp(name, tmps, xs) if name != "StrLen" => Some((xs, fn(ys: List[ir.Expr]) -> ir.Node { ir.EOp(name, tmps, ys) })),
+  ir.ESpawn(g, tmp, xs) => Some((xs, fn(ys: List[ir.Expr]) -> ir.Node { ir.ESpawn(g, tmp, ys) })),
+  ir.EAlloc(tmp, tag, xs) => Some((xs, fn(ys: List[ir.Expr]) -> ir.Node { ir.EAlloc(tmp, tag, ys) })),
+  // The right side of `&&` and `||` runs only sometimes.
+  ir.EBinary(op, l, r) if op != "&&" && op != "||" => Some((Cons(l, Cons(r, Nil)), fn(ys: List[ir.Expr]) -> ir.Node {
+    match ys {
+      Cons(a, Cons(b, _)) => ir.EBinary(op, a, b),
+      _ => e.kind,
+    }
+  })),
+  ir.EApply(f, tmp, xs) => Some((Cons(f, xs), fn(ys: List[ir.Expr]) -> ir.Node {
+    match ys {
+      Cons(a, rest) => ir.EApply(a, tmp, rest),
+      Nil => e.kind,
+    }
+  })),
+  ir.ETask("send", tmps, Cons(chan, Cons(value, rest))) => Some((Cons(chan, Cons(value, Nil)), fn(ys: List[ir.Expr]) -> ir.Node {
+    match ys {
+      Cons(a, Cons(b, _)) => ir.ETask("send", tmps, Cons(a, Cons(b, rest))),
+      _ => e.kind,
+    }
+  })),
+  _ => None,
+}
+
+// The operands of `e` that `moves` says are first stored in new variables,
+// in order, which `e` then reads.
+fn store_first(locals: Array[typeck.Ty], e: ir.Expr, xs: List[ir.Expr], put: fn(List[ir.Expr]) -> ir.Node, moves: fn(Int, ir.Expr) -> Bool) -> (Array[typeck.Ty], ir.Expr) {
+  var now = locals
+  var stmts: Array[ir.Expr] = []
+  var args: Array[ir.Expr] = []
+  for (k, a) in xs.enumerate() {
+    if moves(k, a) {
+      let t = now.len()
+      now = now.push(a.ty)
+      stmts = stmts.push(ir.Expr { kind: ir.ESet(t, a), ty: typeck.TyUnit, span: e.span })
+      args = args.push(ir.Expr { kind: ir.ELocal(t), ty: a.ty, span: e.span })
+    } else {
+      args = args.push(a)
+    }
+  }
+  (now, stored(stmts.to_list(), with_kind(e, put(args.to_list()))))
+}
+
+fn leaves(e: ir.Expr) -> Bool = ir.has(e, fn(x: ir.Expr) -> Bool {
+  match x.kind {
+    ir.EReturn(_) => true,
+    ir.EBreak => true,
+    ir.EContinue => true,
+    _ => false,
+  }
+})
+
+// Keeps what an expression has made in variables when a later part of it may
+// leave the function or the loop (`Pair(f()?, g()?)`): nothing would drop
+// what is on Wasm's stack, and the function drops its variables when it
+// returns.
+fn keep_before_exits(locals: Array[typeck.Ty], e: ir.Expr) -> (Array[typeck.Ty], ir.Expr) {
+  let (now, done) = ir.rewrite(e, locals, keep_before_exits)
+  let (xs, put) = match operands(done) {
+    Some(found) => found,
+    None => return (now, done),
+  }
+  let until = xs.enumerate().fold(0, fn(n: Int, x: (Int, ir.Expr)) -> Int { if leaves(x.1) { x.0 + 1 } else { n } })
+  // A constant stays where it is, and so does a variable that nothing after
+  // it assigns: reading either later gives the same value.
+  let stays = fn(k: Int, a: ir.Expr) -> Bool {
+    match a.kind {
+      ir.EInt(_) | ir.EFloat | ir.EChar(_) | ir.EBool(_) | ir.EUnit | ir.EStr(_) => true,
+      ir.ELocal(x) => !xs.enumerate().any(fn(b: (Int, ir.Expr)) -> Bool { b.0 > k && assigns(b.1, x) }),
+      _ => false,
+    }
+  }
+  store_first(now, done, xs, put, fn(k: Int, a: ir.Expr) -> Bool { k < until && !stays(k, a) })
+}
+
+// Lets a variable passed to a call move there when other arguments read it
+// too, as in `a.set(i, a.at(i) + 1)`: the arguments that are not variables
+// are stored first, and the variables read when the call is made. Where
+// another argument assigns one, nothing changes.
+fn defer_reads(locals: Array[typeck.Ty], e: ir.Expr) -> (Array[typeck.Ty], ir.Expr) {
+  let (now, done) = ir.rewrite(e, locals, defer_reads)
+  let counts = match done.kind {
+    ir.ECall(_, _) => true,
+    ir.EBuiltin(_, _) => true,
+    ir.EOp(name, _, _) => name == "ArraySet" || name == "ArrayPush",
+    _ => false,
+  }
+  let (xs, put) = match operands(done) {
+    Some(found) if counts => found,
+    _ => return (now, done),
+  }
+  let elsewhere = fn(f: fn(ir.Expr, Int) -> Bool) -> Bool {
+    xs.enumerate().any(fn(a: (Int, ir.Expr)) -> Bool {
+      match var_of(a.1) {
+        Some(x) => xs.enumerate().any(fn(b: (Int, ir.Expr)) -> Bool { b.0 != a.0 && f(b.1, x) }),
+        None => false,
+      }
+    })
+  }
+  if !elsewhere(reads_local) || elsewhere(assigns) {
+    return (now, done)
+  }
+  // (In a block even where there is nothing to store, as the Rust compiler
+  // leaves it.)
+  if xs.all(is_var) {
+    return (now, with_kind(done, ir.EBlock(Nil, Some(done))))
+  }
+  store_first(now, done, xs, put, fn(_: Int, a: ir.Expr) -> Bool { !is_var(a) })
+}
+
+fn reads_local(e: ir.Expr, x: Int) -> Bool = ir.has(e, fn(y: ir.Expr) -> Bool { var_of(y) == Some(x) })
+
+// Where a variable is given a call whose arguments were stored first
+// (`x = { t = g(y); f(y, t) }`), stores them before the variable, which then
+// has the call itself.
+fn store_before(e: ir.Expr) -> ir.Expr = inside_out(e, fn(x: ir.Expr) -> ir.Expr {
+  match x.kind {
+    ir.EBlock(stmts, tail) => {
+      var out: Array[ir.Expr] = []
+      for st in stmts {
+        match first_stored(st) {
+          Some((before, set)) => {
+            for b in before {
+              out = out.push(b)
+            }
+            out = out.push(set)
+          },
+          None => {
+            out = out.push(st)
+          },
+        }
+      }
+      with_kind(x, ir.EBlock(out.to_list(), tail))
+    },
+    _ => x,
+  }
+})
+
+fn first_stored(st: ir.Expr) -> Option[(List[ir.Expr], ir.Expr)] = match st.kind {
+  ir.ESet(i, value) => match value.kind {
+    ir.EBlock(before, Some(call)) if is_call(call) && before.all(fn(b: ir.Expr) -> Bool { sets_new(b, 0) }) => Some((before, with_kind(st, ir.ESet(i, call)))),
+    _ => None,
+  },
+  _ => None,
+}
+
+// Gives each `match` that can reuse what it takes apart a local that keeps
+// its memory, from `next` on.
+fn add_reuse(next: Int, e: ir.Expr) -> (Int, ir.Expr) = match e.kind {
+  ir.EMatch(scrut, local, arms, _) if arms.any(fn(a: ir.Arm) -> Bool { reuse_size(a).is_some() }) => ir.rewrite(with_kind(e, ir.EMatch(scrut, local, arms, Some(next))), next + 1, add_reuse),
+  _ => ir.rewrite(e, next, add_reuse),
+}

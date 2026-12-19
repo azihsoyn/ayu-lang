@@ -103,7 +103,7 @@ fn linked_with(path: String, prelude: parser.Program, leave_out: Bool) -> Result
     Ok(items) => items,
     Err(e) => return Err("error ${e.span.line}:${e.span.col}: ${e.message}"),
   }
-  let g = declare_all(parser.Program { experimental: p.experimental, imports: p.imports, items: items }, prelude)?
+  let g = declare_whole(parser.Program { experimental: p.experimental, imports: p.imports, items: items }, prelude)?
   let listed = if leave_out { listed_for(g) } else { none_listed() }
   match link(g, prelude_starts(items), listed) {
     Ok(all) => Ok((g, all)),
@@ -167,17 +167,21 @@ fn prelude_starts(items: List[parser.Item]) -> Int = items.fold(0, fn(n: Int, it
   }
 })
 
-fn checked_bodies(p: parser.Program, prelude: parser.Program, stage: String) -> String with Fs = match declare_all(p, prelude) {
-  Ok(g) => {
-    let prelude_from = prelude_starts(p.items)
-    match stage {
-      "instances" => dump_instances(g, prelude_from),
-      "linked" => dump_linked(g, prelude_from, none_listed()),
-      "built" => dump_linked(g, prelude_from, listed_for(g)),
-      _ => dump_bodies(g, prelude_from, stage == "all_bodies"),
-    }
-  },
-  Err(e) => e,
+fn checked_bodies(p: parser.Program, prelude: parser.Program, stage: String) -> String with Fs {
+  let is_whole = stage == "linked" || stage == "built"
+  let found = if is_whole { declare_whole(p, prelude) } else { declare_all(p, prelude) }
+  match found {
+    Ok(g) => {
+      let prelude_from = prelude_starts(p.items)
+      match stage {
+        "instances" => dump_instances(g, prelude_from),
+        "linked" => dump_linked(g, prelude_from, none_listed()),
+        "built" => dump_linked(g, prelude_from, listed_for(g)),
+        _ => dump_bodies(g, prelude_from, stage == "all_bodies"),
+      }
+    },
+    Err(e) => e,
+  }
 }
 
 // The declarations of `p` with the prelude, or the error that stops them as
@@ -192,6 +196,49 @@ fn declare_all(p: parser.Program, prelude: parser.Program) -> Result[Globals, St
     Ok(g) => Ok(g),
     Err(e) => Err("error ${e.span.line}:${e.span.col}: ${e.message}"),
   }
+}
+
+// The declarations of a program that is checked as a whole, not stage by
+// stage.
+fn declare_whole(p: parser.Program, prelude: parser.Program) -> Result[Globals, String] {
+  match own_pii_free(p.items) {
+    Some(s) => return Err("error ${s.line}:${s.col}: 'PIIFree' is the prelude's trait of the types that hold no PII and no Secret; give this another name"),
+    None => {},
+  }
+  let g = declare_all(p, prelude)?
+  match pii_free_by_hand(g, p.items) {
+    Some(s) => Err("error ${s.line}:${s.col}: PIIFree is not implemented by hand: a type that holds no PII and no Secret has it"),
+    None => Ok(g),
+  }
+}
+
+// An item of the program's own called `PIIFree`. It would take the place of
+// the prelude's, in the bounds of the standard packages too, and so turn the
+// check off without a word.
+fn own_pii_free(items: List[parser.Item]) -> Option[parser.Span] = items.to_array().map(fn(it: parser.Item) -> (String, parser.Span) {
+  match it {
+    parser.FnItem(f) => (f.name, f.span),
+    parser.StructItem(s) => (s.name, s.span),
+    parser.EnumItem(e) => (e.name, e.span),
+    parser.TraitItem(t) => (t.name, t.span),
+    parser.CapabilityItem(c) => (c.name, c.span),
+    parser.ImplItem(i) => ("", i.span),
+  }
+}).find(fn(of: (String, parser.Span)) -> Bool { of.0 == "PIIFree" }).map(fn(of: (String, parser.Span)) -> parser.Span { of.1 })
+
+// An `impl PIIFree for ...`, which would only say what is not so.
+fn pii_free_by_hand(g: Globals, items: List[parser.Item]) -> Option[parser.Span] {
+  let free = g.trait_names.get("PIIFree")
+  for it in items {
+    match it {
+      parser.ImplItem(i) => match i.trait_ref {
+        Some(t) if free.is_some() && find(g.trait_names, i.package, t.name) == free => return Some(i.span),
+        _ => {},
+      },
+      _ => {},
+    }
+  }
+  None
 }
 
 // A test with the name of one before it, or a bench with the name of a

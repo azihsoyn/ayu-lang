@@ -293,6 +293,10 @@ methods, not operators (below).
   round, `<` or `<=`), is one unsigned comparison of `x - lo` with `hi - lo`, where
   the two would be a comparison, a branch and another comparison: `d >= 0 && d <= 9`
   in `bench/`'s `results` takes it 13% less time (`tests/range_and.rs`).
+  `0 <= i && i < b.len()`, for an `Int` variable and an array that is a variable, is
+  one too, since a negative `i` read as unsigned is past every length, and
+  `i < 0 || i >= b.len()` is its opposite: `bench/`'s `json_marine` takes 5% less time
+  (`tests/conditions.rs`).
   A condition `x * x <= n` (or `<`, either way round) bounds `x` by the square root
   of the most `n` can be, either side of 0: the product was checked, or the
   comparison would not have been reached. `while i * i <= n` in a sieve with `n` at

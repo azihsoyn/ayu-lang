@@ -1,0 +1,189 @@
+// `Err` and `?`. An `Err` keeps where the error was made and passed on (its
+// provenance, SPEC §5) in a hidden field, as `src/typeck/provenance.rs`
+// makes it: a variable that holds an error has a local beside it, its
+// companion, with the error's.
+
+import "parser"
+
+// The type of a provenance, the prelude's `List[ErrorStep]`, and the
+// prelude's functions that make an `Err` with a place in it.
+struct Provenance {
+  steps: Ty
+  made: Int
+  passed: Int
+}
+
+// `None` where a program replaces what it needs of the prelude.
+fn provenance(fx: Fx) -> Option[Provenance] =
+  match (prelude_type(fx, "List"), prelude_type(fx, "ErrorStep"), own_prelude_fn(fx, "error_made"), own_prelude_fn(fx, "error_passed")) {
+    (Some(list), Some(step), Some(made), Some(passed)) => Some(Provenance { steps: TyAdt(list, one(TyAdt(step, Nil))), made: made, passed: passed }),
+    _ => None,
+  }
+
+// The type the prelude calls `name`, whatever the program calls its own.
+fn prelude_type(fx: Fx, name: String) -> Option[Int] = match fx.g.type_names.get("prelude:${name}") {
+  Some(i) => Some(i),
+  None => fx.g.type_names.get(name),
+}
+
+// `Err(value)` of the type `ty`, from the expressions `args`. Its provenance
+// is the argument's when that is a variable with a companion, with this
+// place added when `?` passes it on, and else one that starts here.
+fn make_err(fx: Fx, st: St, ty: Ty, value: List[TExpr], args: List[parser.Expr], s: parser.Span) -> (St, TExpr) {
+  let e = fn(kind: TKind, is: Ty) -> TExpr { TExpr { kind: kind, ty: is, span: s } }
+  let alloc = fn(extra: List[TExpr]) -> (St, TExpr) {
+    let (after, tmp) = new_local(st, ty)
+    (after, e(XCtor(1, tmp, joined(value, extra)), ty))
+  }
+  let p = match provenance(fx) {
+    Some(p) => p,
+    None => return alloc(Nil),
+  }
+  let at = e(XStr("<text>:${s.line} ${fx.sig.decl.name}"), TyStr)
+  let name = match args {
+    Cons(a, _) => match a.kind {
+      parser.EVar(n) => n,
+      _ => "",
+    },
+    Nil => "",
+  }
+  let companion = match find_local(st.scopes, name) {
+    Some(v) => st.companions.get(v.index),
+    None => None,
+  }
+  match companion {
+    None => (st, e(XCall(p.made, joined(value, Cons(at, Nil))), ty)),
+    Some(c) => {
+      let kept = e(XLocal(c), p.steps)
+      if name == "?e" {
+        (st, e(XCall(p.passed, joined(value, Cons(kept, Cons(at, Nil)))), ty))
+      } else {
+        alloc(Cons(kept, Nil))
+      }
+    },
+  }
+}
+
+fn with_companion(st: St, variable: Int, companion: Int) -> St =
+  St { scopes: st.scopes, locals: st.locals, loops: st.loops, vars: st.vars, companions: st.companions.insert(variable, companion) }
+
+// The pattern `Err(sub)`, whose fields are `fields`, with the hidden one: a
+// variable that `sub` binds gets a companion.
+fn err_pattern(fx: Fx, st: St, fields: List[(TPat, Ty)]) -> (St, TPat) {
+  let p = match provenance(fx) {
+    Some(p) => p,
+    None => return (st, QCtor(Some(1), fields)),
+  }
+  let bound = match fields {
+    Cons((QBind(i), _), _) => Some(i),
+    _ => None,
+  }
+  match bound {
+    Some(i) => {
+      let (after, c) = new_local(st, p.steps)
+      (with_companion(after, i, c), QCtor(Some(1), joined(fields, Cons((QBind(c), p.steps), Nil))))
+    },
+    None => (st, QCtor(Some(1), joined(fields, Cons((QWild, p.steps), Nil)))),
+  }
+}
+
+// For `let name = value`, the local `index`: where every arm of `value` that
+// yields a value yields a variable with a companion, `name` gets one too.
+fn alias_companion(fx: Fx, st: St, index: Int, value: TExpr) -> (St, TExpr) = match (provenance(fx), forwards(st, value)) {
+  (Some(p), Some(true)) => {
+    let (after, c) = new_local(st, p.steps)
+    (with_companion(after, index, c), set_companion(st, value, c, p.steps))
+  },
+  _ => (st, value),
+}
+
+// `None` where some arm of `e` yields a value that is no variable with a
+// companion; else whether any arm yields one at all.
+fn forwards(st: St, e: TExpr) -> Option[Bool] {
+  let known = match e.kind {
+    XLocal(i) => st.companions.contains(i),
+    _ => false,
+  }
+  if known {
+    return Some(true)
+  }
+  if settled(st.vars, e.ty) == TyNever {
+    return Some(false)
+  }
+  match e.kind {
+    XBlock(_, Some(tail)) => forwards(st, tail),
+    XIf(_, then, Some(els)) => either(forwards(st, then), forwards(st, els)),
+    XMatch(_, _, arms) => arms.fold(Some(false), fn(all: Option[Bool], a: TArm) -> Option[Bool] { either(all, forwards(st, a.body)) }),
+    _ => None,
+  }
+}
+
+fn either(a: Option[Bool], b: Option[Bool]) -> Option[Bool] = match (a, b) {
+  (Some(x), Some(y)) => Some(x || y),
+  _ => None,
+}
+
+// `e` with the companion `c` set where an arm yields a variable with one.
+fn set_companion(st: St, e: TExpr, c: Int, steps: Ty) -> TExpr {
+  let same = fn(kind: TKind) -> TExpr { TExpr { kind: kind, ty: e.ty, span: e.span } }
+  match e.kind {
+    XLocal(i) => match st.companions.get(i) {
+      Some(from) => {
+        let read = TExpr { kind: XLocal(from), ty: steps, span: e.span }
+        same(XBlock(Cons(TExpr { kind: XSet(c, read), ty: TyUnit, span: e.span }, Nil), Some(e)))
+      },
+      None => e,
+    },
+    XBlock(stmts, Some(tail)) => same(XBlock(stmts, Some(set_companion(st, tail, c, steps)))),
+    XIf(cond, then, Some(els)) => same(XIf(cond, set_companion(st, then, c, steps), Some(set_companion(st, els, c, steps)))),
+    XMatch(x, kept, arms) => same(XMatch(x, kept, arms.map(fn(a: TArm) -> TArm { TArm { pat: a.pat, guard: a.guard, body: set_companion(st, a.body, c, steps) } }))),
+    _ => e,
+  }
+}
+
+// `x?`: a `match` on the value, kept in a local, whose other arm returns.
+fn try_expr(fx: Fx, st: St, x: parser.Expr, s: parser.Span) -> Result[(St, TExpr), Stop] {
+  let (after, value) = expr(fx, st, x)?
+  let ty = settled(after.vars, value.ty)
+  let (adt, given) = match ty {
+    TyVar(_) => return todo("`?` on a type not known yet"),
+    TyAdt(a, args) if a == result_index() || a == option_index() => (a, args),
+    _ => return wrong(s, "`?` needs a Result or an Option, found ${ty_named(fx, ty)}"),
+  }
+  let result = adt == result_index()
+  let ret = fx.sig.ret
+  let wanted = match ret {
+    TyAdt(a, args) if a == adt => args,
+    _ => {
+      let error = given.get(1).unwrap_or(TyUnit)
+      let what = if result { "an Err, so the function must return a Result[_, ${ty_named(fx, settled(after.vars, error))}]" } else { "None, so the function must return an Option" }
+      return wrong(s, "`?` may return ${what}; it returns ${ty_named(fx, ret)}")
+    },
+  }
+  var now = after
+  match (result, given.get(1), wanted.get(1)) {
+    (true, Some(error), Some(passed)) => {
+      let (vars, same) = unify(after.vars, error, passed)
+      now = with_vars(after, vars)
+      if !same {
+        return wrong(s, "`?` passes on an error of type ${ty_named(fx, settled(vars, error))}, but the function returns ${ty_named(fx, settled(vars, ret))}")
+      }
+    },
+    _ => {},
+  }
+  let outer = now.scopes
+  let (kept, tmp) = declare_local(with_scopes(now, Cons(Map.new(), outer)), "?tried", ty, false)
+  let ex = fn(kind: parser.ExprKind) -> parser.Expr { parser.Expr { kind: kind, span: s } }
+  let pat = fn(kind: parser.PatternKind) -> parser.Pattern { parser.Pattern { kind: kind, span: s } }
+  let arm = fn(p: parser.Pattern, body: parser.Expr) -> parser.Arm { parser.Arm { pat: p, guard: None, body: body, span: s } }
+  let (good, bad, back) = if result {
+    ("Ok", pat(parser.PCtor("Err", Cons(pat(parser.PBind("?e")), Nil))), parser.ECtor("Err", Cons(ex(parser.EVar("?e")), Nil)))
+  } else {
+    ("Some", pat(parser.PCtor("None", Nil)), parser.ECtor("None", Nil))
+  }
+  let passes = arm(bad, ex(parser.EReturn(Some(ex(back)))))
+  let goes_on = arm(pat(parser.PCtor(good, Cons(pat(parser.PBind("?v")), Nil))), ex(parser.EVar("?v")))
+  let (done, m) = expr(fx, kept, ex(parser.EMatch(ex(parser.EVar("?tried")), Cons(goes_on, Cons(passes, Nil)))))?
+  let set = TExpr { kind: XSet(tmp, value), ty: TyUnit, span: s }
+  Ok((with_scopes(done, outer), TExpr { kind: XBlock(Cons(set, Nil), Some(m)), ty: m.ty, span: s }))
+}

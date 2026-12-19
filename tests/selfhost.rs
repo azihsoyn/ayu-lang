@@ -1737,7 +1737,7 @@ fn bodies_agree_on_the_repository() {
     println!("{same} functions agree; waiting: {waiting:#?}");
     assert!(diffs.is_empty(), "{}", diffs.join("\n"));
     assert!(
-        same >= 1017,
+        same >= 1115,
         "only {same} functions are checked: {waiting:#?}"
     );
 }
@@ -1956,6 +1956,24 @@ fn bodies_agree_on_edge_cases() {
         "fn f(g: fn(Int) -> Int) -> String = \"g ${g}\"",
         "fn f() -> String = \"u ${()}\"",
         "fn f(n: Int) -> String = \"${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} \"",
+        // errors and `?`
+        "fn f(n: Int) -> Result[Int, String] = if n > 0 { Ok(n) } else { Err(\"no\") }\nfn g(n: Int) -> Result[Int, String] { let x = f(n)?\n Ok(x + f(x)?) }",
+        "fn f(o: Option[Int]) -> Option[Int] = Some(o? + 1)",
+        "fn f(o: Option[Int]) -> Result[Int, String] = Ok(o?)",
+        "fn f(r: Result[Int, String]) -> Int = r?",
+        "fn f(r: Result[Int, String]) -> Option[Int] = Some(r?)",
+        "fn f(r: Result[Int, String]) -> Result[Int, Bool] = Ok(r?)",
+        "fn f(n: Int) -> Option[Int] = Some(n?)",
+        "fn f(r: Result[Int, String]) -> Result[Bool, String] = match r { Ok(_) => Ok(true), Err(e) => Err(e) }",
+        "fn f(r: Result[Int, String]) -> Result[Bool, Int] = match r { Ok(_) => Ok(true), Err(e) => Err(e.len()) }",
+        "fn f(r: Result[Int, String]) -> Result[Bool, String] = match r { Ok(_) => Ok(true), Err(_) => Err(\"x\") }",
+        "fn f(r: Result[Int, String]) -> Result[Bool, String] {\n  let e = match r { Ok(_) => return Ok(true), Err(e) => e }\n  let e2 = e\n  Err(e2)\n}",
+        "fn f(r: Result[Int, String], b: Bool) -> Result[Bool, String] {\n  match r {\n    Ok(_) => Ok(b),\n    Err(e) => { let x = if b { e } else { { e } }\n var y = e\n if b { Err(x) } else { Err(y) } },\n  }\n}",
+        "fn f(r: Result[Int, String], b: Bool) -> Result[Bool, String] {\n  match r {\n    Ok(_) => Ok(b),\n    Err(e) => { let x = if b { e } else { \"n\" }\n Err(x) },\n  }\n}",
+        "fn f(r: Result[Int, Bool]) -> Int = match r { Ok(n) => n, Err(true) => 1 }",
+        "fn f(r: Result[Int, Bool]) -> Int = match r { Ok(n) => n }",
+        "fn f(r: Result[Result[Int, Bool], Bool]) -> Int = match r { Ok(Ok(n)) => n, Err(_) => 1, Ok(Err(false)) => 2 }",
+        "fn f() -> Result[(), String] { Err(\"a\")?\n Ok(()) }",
         // methods and tests
         "struct P { x: Int }\nimpl P { fn me(self) -> P = self\n fn one() -> Int = 1 }",
         "test \"a\" { let x = 1 }",
@@ -1966,5 +1984,5 @@ fn bodies_agree_on_edge_cases() {
     ];
     let (diffs, same, waiting) = with_case_files("bodies", &cases, compare_bodies);
     assert!(diffs.is_empty(), "{}", diffs.join("\n"));
-    assert_eq!(waiting.values().sum::<usize>(), 9, "{same}: {waiting:#?}");
+    assert_eq!(waiting.values().sum::<usize>(), 10, "{same}: {waiting:#?}");
 }

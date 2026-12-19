@@ -716,7 +716,54 @@ fn index_of(e: ir.Expr) -> ir.Expr = from_left(e, is_length).map(fn(x: (String, 
 
 fn length_of(e: ir.Expr) -> ir.Expr = from_left(e, is_length).map(fn(x: (String, ir.Expr, ir.Expr)) -> ir.Expr { x.2 }).unwrap_or(e)
 
+// `l && r` as `lo <= x && x <= hi`, for an Int variable and numbers with
+// `lo <= hi`: the variable, `lo` and `hi`. One comparison says both, since
+// `x - lo` wraps below `lo` to past `hi - lo`.
+fn range_test(l: ir.Expr, r: ir.Expr) -> Option[(ir.Expr, Int, Int)] = match (bound_of(l), bound_of(r)) {
+  (Some((x, Some(lo), _)), Some((y, _, Some(hi)))) if lo <= hi && variable(x) == variable(y) => Some((x, lo, hi)),
+  (Some((x, _, Some(hi))), Some((y, Some(lo), _))) if lo <= hi && variable(x) == variable(y) => Some((x, lo, hi)),
+  _ => None,
+}
+
+// What a comparison of a variable with a number says: the variable, and the
+// least or the largest it can be.
+fn bound_of(e: ir.Expr) -> Option[(ir.Expr, Option[Int], Option[Int])] {
+  let (op, x, n) = from_left(e, fn(side: ir.Expr) -> Bool { number_of(side).is_some() })?
+  if !is_local(x) || x.ty != typeck.TyInt {
+    return None
+  }
+  let at = number_of(n)?
+  match op {
+    ">=" => Some((x, Some(at), None)),
+    "<=" => Some((x, None, Some(at))),
+    ">" if at < 9223372036854775807 => Some((x, Some(at + 1), None)),
+    "<" if at > -9223372036854775807 - 1 => Some((x, None, Some(at - 1))),
+    _ => None,
+  }
+}
+
+// A number as it is written, or the negation of one.
+fn number_of(e: ir.Expr) -> Option[Int] = match e.kind {
+  ir.EInt(n) => Some(n),
+  ir.EUnary("-", x) => match x.kind {
+    ir.EInt(n) => Some(-n),
+    _ => None,
+  },
+  _ => None,
+}
+
+fn within(cx: Cx, c: wasm.Code, test_of: (ir.Expr, Int, Int)) -> wasm.Code {
+  let (x, lo, hi) = test_of
+  let read = expr(cx, c, x)
+  let from = if lo == 0 { read } else { read.i64_const(lo).i64_sub() }
+  from.i64_const(hi.wrapping_sub(lo)).i64_le_u()
+}
+
 fn binary(cx: Cx, c: wasm.Code, e: ir.Expr, op: String, l: ir.Expr, r: ir.Expr) -> wasm.Code = match (op, l.ty) {
+  ("&&", _) if range_test(l, r).is_some() => match range_test(l, r) {
+    Some(found) => within(cx, c, found),
+    None => c,
+  },
   ("&&", _) if index_test(l, r, true) => expr(cx, expr(cx, c, index_of(r)), length_of(r)).i64_lt_u(),
   ("||", _) if index_test(l, r, false) => expr(cx, expr(cx, c, index_of(r)), length_of(r)).i64_ge_u(),
   ("&&", _) => expr(deeper(cx, 1), expr(cx, c, l).if_(wasm.OneValue(wasm.type_i32())), r).else_().i32_const(0).end(),

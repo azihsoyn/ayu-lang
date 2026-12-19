@@ -44,14 +44,15 @@ fn fitting(g: Globals, vars: Array[Option[Ty]], ti: Int, t: Ty, args: List[Ty]) 
 }
 
 // Where exactly one impl fits, `args` are what it says.
-fn fit(g: Globals, vars: Array[Option[Ty]], ti: Int, on: Ty, args: List[Ty]) -> (Array[Option[Ty]], Fit) {
+fn fit(fx: Fx, vars: Array[Option[Ty]], ti: Int, on: Ty, args: List[Ty]) -> (Array[Option[Ty]], Fit) {
   let t = settled(vars, on)
   match t {
     TyVar(_) => return (vars, FitOpen),
     TyLiteral(_) => return (vars, FitOpen),
+    TyParam(j) => return fit_param(fx, vars, ti, j, args),
     _ => {},
   }
-  match fitting(g, vars, ti, t, args) {
+  match fitting(fx.g, vars, ti, t, args) {
     Nil => (vars, FitNo),
     Cons(way, Nil) => (match fit_impl(vars, way, t, args) {
       Some((done, _)) => done,
@@ -71,15 +72,15 @@ struct Unmet {
 
 // What the bounds of `callee` on generic traits decide of its type
 // arguments, and the first that does not hold.
-fn bound_fits(g: Globals, before: Array[Option[Ty]], callee: Int, targs: List[Ty]) -> (Array[Option[Ty]], Option[Unmet]) {
+fn bound_fits(fx: Fx, before: Array[Option[Ty]], callee: Int, targs: List[Ty]) -> (Array[Option[Ty]], Option[Unmet]) {
   var vars = before
-  for (i, (traits, on)) in g.sigs.at(callee).bounds.zip(targs).enumerate() {
+  for (i, (traits, on)) in fx.g.sigs.at(callee).bounds.zip(targs).enumerate() {
     for b in traits {
       if b.args.is_empty() {
         continue
       }
       let args = b.args.map(fn(a: Ty) -> Ty { subst(a, targs) })
-      let (now, how) = fit(g, vars, b.trait_index, on, args)
+      let (now, how) = fit(fx, vars, b.trait_index, on, args)
       vars = now
       match how {
         FitOne => {},
@@ -94,7 +95,7 @@ fn bound_fits(g: Globals, before: Array[Option[Ty]], callee: Int, targs: List[Ty
 // A call whose bounds are checked once the body's types are known; what
 // those on generic traits decide already is used from here on.
 fn bounded_call(fx: Fx, st: St, c: Bounded) -> St {
-  let (vars, _) = bound_fits(fx.g, st.vars, c.callee, c.targs)
+  let (vars, _) = bound_fits(fx, st.vars, c.callee, c.targs)
   with_bounded(with_vars(st, vars), c)
 }
 
@@ -104,7 +105,7 @@ fn unmet_error[T](fx: Fx, vars: Array[Option[Ty]], c: Bounded, u: Unmet) -> Resu
   let d = fx.g.sigs.at(c.callee).decl
   match u.how {
     FitMany(ways) => {
-      let listed = ways.map(fn(w: (String, Int)) -> String { "'${w.0}' (line ${w.1})" }).join(", ")
+      let listed = ways.map(fn(w: (String, Int)) -> String { if w.1 > 0 { "'${w.0}' (line ${w.1})" } else { "'${w.0}'" } }).join(", ")
       let first = ways.get(0).map(fn(w: (String, Int)) -> String { w.0 }).unwrap_or("")
       let what = match d.owner {
         Some(o) => "the method '${o.method}'",
@@ -121,7 +122,8 @@ fn unmet_error[T](fx: Fx, vars: Array[Option[Ty]], c: Bounded, u: Unmet) -> Resu
         None => "'${d.name}'",
       }
       let tr = show_app(fx.g.adts, fx.g.caps, fx.g.traits, fx.sig.decl.generics, TraitApp { trait_index: u.app.trait_index, args: u.app.args.map(known) })
-      wrong(c.span, "type ${n} does not implement trait '${tr}', which ${who} needs for ${d.generics.get(u.place).unwrap_or("")}; add `impl ${tr} for ${n} { ... }`")
+      let hint = if is_param(known(c.targs.get(u.place).unwrap_or(TyNever))) { "add the bound to this function's type parameter: `[${n}: ${tr}]`" } else { "add `impl ${tr} for ${n} { ... }`" }
+      wrong(c.span, "type ${n} does not implement trait '${tr}', which ${who} needs for ${d.generics.get(u.place).unwrap_or("")}; ${hint}")
     },
   }
 }
@@ -367,9 +369,10 @@ fn check_templates(fx: Fx, st: St) -> Result[St, Stop] {
       TyStr => return wrong(t.span, "a t\"...\" literal makes a value of a type that implements Template, not a String; for text use \"...\""),
       _ => {},
     }
-    let (now, how) = fit(fx.g, vars, tt.template, ty, one(t.part))
+    let (now, how) = fit(fx, vars, tt.template, ty, one(t.part))
     vars = now
     match how {
+      FitNo if is_param(ty) => return wrong(t.span, "type ${n} does not implement trait 'Template', which a t\"...\" literal makes a value of; add the bound to this function's type parameter: `[${n}: Template[P], P]`"),
       FitNo => return wrong(t.span, "type ${n} does not implement trait 'Template', which a t\"...\" literal makes a value of; add `impl Template[P] for ${n} { ... }`, or use \"...\" for text"),
       FitMany(ways) => {
         let listed = ways.map(fn(w: (String, Int)) -> String { "'${w.0}'" }).join(", ")
@@ -389,6 +392,7 @@ fn check_templates(fx: Fx, st: St) -> Result[St, Stop] {
           let why = "type ${h} does not implement trait 'Hole[${p}]', which a hole of a t\"...\" literal of type ${n} needs"
           return match lacks {
             TyAdt(a, _) if Some(a) == prelude_type(fx, "Secret") => wrong(at, "${why}: a Secret is never shown, printed or written as JSON; take the value out with `.expose()` where it is needed"),
+            TyParam(_) => wrong(at, "${why}; add the bound to this function's type parameter: `[${h}: Hole[${p}]]`"),
             _ => wrong(at, "${why}; add `impl Hole[${p}] for ${h} { ... }`"),
           }
         },
@@ -402,7 +406,7 @@ fn check_templates(fx: Fx, st: St) -> Result[St, Stop] {
 // one that a bound of the impl that fits it needs.
 fn missing_hole(fx: Fx, before: Array[Option[Ty]], hole: Int, on: Ty, part: Ty, depth: Int) -> (Array[Option[Ty]], Option[Ty]) {
   let t = settled(before, on)
-  let (now, how) = fit(fx.g, before, hole, t, one(part))
+  let (now, how) = fit(fx, before, hole, t, one(part))
   match how {
     FitNo => return (now, Some(t)),
     FitMany(_) => return (now, Some(t)),

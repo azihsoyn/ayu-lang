@@ -492,10 +492,15 @@ fn expr(fx: Fx, st: St, e: parser.Expr) -> Result[(St, TExpr), Stop] {
       let (after, v) = expr(fx, st, x)?
       let have = settled(after.vars, v.ty)
       if op == "-" && is_named(have) {
-        return todo("an operator of a trait")
-      }
-      if has_vars(have) {
-        return todo("an operator on a type not known yet")
+        // `-a` is `a.neg()`, by `Neg`.
+        return match method_on(fx, have, "neg", true)? {
+          Some(fi) => call_with(fx, after, fi, Cons(v, Nil), s),
+          None => {
+            let n = ty_named(fx, have)
+            let fix = if is_param(have) { "bound the type parameter: `[${n}: Neg]`" } else { "add `impl Neg for ${n} { fn neg(self) -> ${n} = ... }`" }
+            wrong(s, "unary `-` needs type ${n} to implement trait 'Neg'; ${fix}")
+          },
+        }
       }
       let ty = if op == "!" {
         TyBool
@@ -872,11 +877,20 @@ fn call_with(fx: Fx, st: St, fi: Int, given: List[TExpr], s: parser.Span) -> Res
 
 // A call of the function `fi`, which the source calls `name`; `on` is what a
 // method is called on.
-fn call_sig(fx: Fx, st: St, fi: Int, name: String, on: Option[TExpr], args: List[parser.Expr], expected: Option[Ty], s: parser.Span) -> Result[(St, TExpr), Stop] {
+fn call_sig(fx: Fx, st: St, fi: Int, name: String, on: Option[TExpr], args: List[parser.Expr], expected: Option[Ty], s: parser.Span) -> Result[(St, TExpr), Stop] =
+  call_for(fx, st, fi, name, None, on, args, expected, s)
+
+// A call of a trait's function has the type it is called on, if it is known,
+// as `Self`.
+fn call_for(fx: Fx, st: St, fi: Int, name: String, self_type: Option[Ty], on: Option[TExpr], args: List[parser.Expr], expected: Option[Ty], s: parser.Span) -> Result[(St, TExpr), Stop] {
   let sig = fx.g.sigs.at(fi)
   let d = sig.decl
   let bounded = sig.bounds.any(fn(b: List[TraitApp]) -> Bool { !b.is_empty() })
-  let (began, targs) = fresh(st, d.generics.len())
+  let (began, made) = fresh(st, d.generics.len())
+  let targs = match (self_type, d.generics, made) {
+    (Some(t), Cons("Self", _), Cons(_, rest)) => Cons(t, rest),
+    _ => made,
+  }
   let params = sig.params.map(fn(t: Ty) -> Ty { subst(t, targs) })
   let ret = subst(sig.ret, targs)
   // What the expected type gives the variables in the result binds them
@@ -932,8 +946,9 @@ fn method(fx: Fx, st: St, obj: parser.Expr, name: String, args: List[parser.Expr
       if t == "Array" || t == "Bytes" {
         return array_function(fx, st, t, name, args, s)
       }
-      if fx.sig.decl.generics.any(fn(g: String) -> Bool { g == t }) {
-        return todo("a function of a type parameter")
+      match own_param(fx, t) {
+        Some(j) => return param_call(fx, st, t, j, name, args, s),
+        None => {},
       }
       let named = find(fx.g.type_names, fx.sig.decl.package, t)
       let head = match named {
@@ -958,9 +973,16 @@ fn method(fx: Fx, st: St, obj: parser.Expr, name: String, args: List[parser.Expr
   let (valued, on) = expr(fx, st, obj)?
   let after = decided(valued, on.ty)
   let have = settled(after.vars, on.ty)
-  let head = match head_of(fx.g.adts, have) {
-    Some(h) => h,
-    None => return todo("a method of a type not known yet, or of a function"),
+  let head = match (have, head_of(fx.g.adts, have)) {
+    (_, Some(h)) => h,
+    (TyParam(_), _) => return match method_on(fx, have, name, true)? {
+      Some(fi) => call_sig(fx, after, fi, name, Some(on), args, None, s),
+      None => {
+        let n = ty_named(fx, have)
+        wrong(s, "type ${n} has no method '${name}'${bound_hint(fx, n, name)}")
+      },
+    },
+    _ => return todo("a method of a type not known yet, or of a function"),
   }
   match own_method(fx, head, name, true)? {
     Some(fi) => return call_sig(fx, after, fi, name, Some(on), args, None, s),
@@ -1136,9 +1158,10 @@ fn stringify(fx: Fx, st: St, t: TExpr, s: parser.Span) -> Result[(St, TExpr), St
     TyFloat => by_prelude("float_to_string"),
     TyFloat32 => by_prelude("float32_to_string"),
     TyFn(_, _, _) => wrong(s, "cannot turn a function (${ty_named(fx, have)}) into text"),
-    _ => match head_of(fx.g.adts, have) {
-      None => todo("a value of a type parameter, or not known yet, as text"),
-      Some(head) => match own_method(fx, head, "to_string", true)? {
+    TyVar(_) => todo("a value not known yet, as text"),
+    _ => {
+      let head = head_of(fx.g.adts, have).unwrap_or("")
+      match method_on(fx, have, "to_string", true)? {
         Some(fi) => {
           if fx.g.sigs.at(fi).params.len() != 1 {
             return todo("a `to_string` with parameters")
@@ -1154,7 +1177,7 @@ fn stringify(fx: Fx, st: St, t: TExpr, s: parser.Span) -> Result[(St, TExpr), St
           let n = ty_named(fx, have)
           wrong(s, "cannot turn a ${n} into text: it does not implement trait 'Show'; add `impl Show for ${n} { fn to_string(self) -> String = ... }`")
         },
-      },
+      }
     },
   }
 }
@@ -1219,7 +1242,7 @@ fn check_fn(g: Globals, prelude_from: Int, sig: FnSig) -> Result[Checked, Stop] 
   let fitted = check_templates(fx, expect(fx, checked, sig.ret, body, d.body.span)?)?
   var vars = fitted.vars
   for c in fitted.bounded {
-    let (now, unmet) = bound_fits(fx.g, vars, c.callee, c.targs)
+    let (now, unmet) = bound_fits(fx, vars, c.callee, c.targs)
     vars = now
     match unmet {
       Some(u) => match u.how {
@@ -1237,7 +1260,7 @@ fn check_fn(g: Globals, prelude_from: Int, sig: FnSig) -> Result[Checked, Stop] 
   }
   for c in done.bounded {
     let targs = c.targs.map(fn(t: Ty) -> Ty { float_if_open(settled(done.vars, t)) })
-    match bound_fits(fx.g, done.vars, c.callee, targs).1 {
+    match bound_fits(fx, done.vars, c.callee, targs).1 {
       Some(u) => return unmet_error(fx, done.vars, c, u),
       None => {},
     }
@@ -1247,15 +1270,15 @@ fn check_fn(g: Globals, prelude_from: Int, sig: FnSig) -> Result[Checked, Stop] 
   Ok(Checked { locals: locals, vars: done.vars, contracts: contracts, body: body, closures: done.cx.closures })
 }
 
-// Each function of the main package without type parameters, one a line, in
-// the order of the signatures: its body, the error in it, or `todo` and what
+// Each function of the main package, one a line (a generic one with its type
+// parameters as they are), in the order of the signatures: its body, the error in it, or `todo` and what
 // this checker does not do yet. The prelude's functions start at
 // `prelude_from`.
 pub fn dump_bodies(g: Globals, prelude_from: Int) -> String {
   var out: Array[String] = []
   for i in 0..prelude_from {
     match g.sigs.get(i) {
-      Some(sig) => if sig.decl.generics.is_empty() && sig.decl.package == "" {
+      Some(sig) => if sig.decl.package == "" && !sig.decl.owner.map(fn(o: parser.Owner) -> Bool { o.required }).unwrap_or(false) {
         let at = "fn ${i}@${sig.decl.span.line}:${sig.decl.span.col}"
         out = out.push(match check_fn(g, prelude_from, sig) {
           Ok(c) => "${at} ${dump_checked(g, c)}",

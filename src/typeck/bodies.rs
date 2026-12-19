@@ -3,8 +3,7 @@
 
 use super::*;
 
-/// Each function of the main package without type parameters, one a line,
-/// in the order of the signatures: its locals' types and its body, or the
+/// Each function of the main package, one a line, in the order of the signatures: its locals' types and its body, or the
 /// error in it. What the Ayu checker does not do yet is `(other)`.
 pub fn bodies(program: &Program) -> Result<String, CompileError> {
     let mut types = Types::new();
@@ -12,11 +11,19 @@ pub fn bodies(program: &Program) -> Result<String, CompileError> {
     let (mut sites, mut holes) = (Sites::default(), Vec::new());
     let mut decided = Decided::new();
     let mut out = String::new();
-    for (i, sig) in g.sigs.iter().enumerate() {
+    // The prelude's functions come last, and first of them one that says it
+    // is the prelude's (a trait's own methods do not).
+    let program = g.sigs.iter().take_while(|s| !s.decl.prelude);
+    for (i, sig) in program.enumerate() {
         let d = sig.decl;
-        if !d.generics.is_empty() || d.prelude || !d.package.is_empty() {
+        let required = d.owner.as_ref().is_some_and(|o| o.required);
+        if required || !d.package.is_empty() {
             continue;
         }
+        // A generic function is checked once, with its type parameters as
+        // they are.
+        let args = param_tys(&mut types, d.generics.len());
+        let concrete = d.generics.is_empty();
         out += &format!("fn {i}@{}:{} ", d.span.line, d.span.col);
         let checker = FnChecker::new(
             &g,
@@ -25,8 +32,8 @@ pub fn bodies(program: &Program) -> Result<String, CompileError> {
             &mut holes,
             &mut decided,
             i,
-            Vec::new(),
-            true,
+            args,
+            concrete,
         );
         match checker.check() {
             Ok((f, closures, calls)) => {

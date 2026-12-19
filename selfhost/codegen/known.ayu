@@ -107,6 +107,9 @@ fn version(k: Known, i: Int, g: Int, xs: List[ir.Expr]) -> Option[Again] {
   if bodies.is_empty() { None } else { Some(Again { f: g, bodies: bodies }) }
 }
 
+// Where no function is compiled again.
+fn none_known(p: ir.Program) -> Known = Known { params: Array.filled(p.funcs.len(), Nil), closures: Array.filled(p.funcs.len(), Nil), order: [], at: Map.new() }
+
 fn find_known(p: ir.Program, live: Array[Int], inline: Array[Bool]) -> Known {
   let found = Known {
     params: p.funcs.enumerate().map(fn(x: (Int, ir.Fn)) -> List[Int] { known_params(x.1, inline.at(x.0)) }),

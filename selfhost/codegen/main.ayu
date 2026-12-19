@@ -11,16 +11,16 @@ import "wasm"
 
 fn numbers(b: Bytes) -> String = b.fold([], fn(all: Array[String], n: Int) -> Array[String] { all.push("${n}") }).join(" ")
 
-fn module_of(p: ir.Program) -> Result[Bytes, String] with Fs {
+fn module_of(p: ir.Program, traces: Bool) -> Result[Bytes, String] with Fs {
   if !needs_zones(p) {
-    return generate(p, None)
+    return generate(p, None, traces)
   }
   let path = "src/tzdata/zones.bin"
   let (size, version) = file_size(path)?
   if size < 0 {
     return Err("${path} has no size")
   }
-  generate(p, Some(read_range(path, 0, size, version: version)?))
+  generate(p, Some(read_range(path, 0, size, version: version)?), traces)
 }
 
 pub fn main() with Stdio, Fs, Env {
@@ -40,9 +40,11 @@ pub fn main() with Stdio, Fs, Env {
   }
   // (After `--tests`, with their tests, and after `--benches` with those.)
   let kept = if args().contains("--tests") { Tests } else if args().contains("--benches") { Benches } else { Neither }
+  // (And after `--trace`, with trace points.)
+  let traces = args().contains("--trace")
   for path in args().filter(fn(a: String) -> Bool { !a.starts_with("--") }) {
     let made = match typeck.built_at(path, prelude) {
-      Ok((g, linked)) => module_of(ir.numbered(perceus.optimize(built_for(ir.lower(g, linked), kept)))),
+      Ok((g, linked)) => module_of(ir.numbered(perceus.optimize(built_for(ir.lower(g, linked), kept))), traces),
       Err(e) => Err(e),
     }
     match made {

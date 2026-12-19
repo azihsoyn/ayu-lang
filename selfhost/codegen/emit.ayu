@@ -52,6 +52,8 @@ struct Whole {
   cells: Map[Int, Int]
   // The first global of what benchmarks count, in a module with one.
   counts: Option[Int]
+  // Its trace points, in a module built with them.
+  traced: Option[Traced]
 }
 
 // One function's, where the code being written is.
@@ -426,7 +428,7 @@ fn node(cx: Cx, c: wasm.Code, e: ir.Expr) -> wasm.Code = match e.kind {
     match cx.back {
       _ if cx.ret && cx.land.is_some() => now,
       Some(outside) => drop_owners(cx, now).br(cx.depth - outside),
-      None => log_leave(cx, drop_owners(cx, end_own_school(cx, now, cx.w.p.funcs.at(cx.f).ret))).return_(),
+      None => way_out(cx, drop_owners(cx, end_own_school(cx, now, cx.w.p.funcs.at(cx.f).ret))).return_(),
     }
   },
   ir.EMatch(x, tmp, arms, reuse) => match_expr(cx, c, e, x, tmp, arms, reuse, false),

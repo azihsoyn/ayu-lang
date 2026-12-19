@@ -1,0 +1,73 @@
+// Trace points (SPEC §12.7): in a module built with them, every function
+// tells the host where it is entered and left, while the host has set the
+// global `ayu_trace` and the program has not turned tracing off.
+import "ir"
+import "parser"
+import "wasm"
+
+// 1 while the program has turned tracing off. It is in memory, so that one
+// write is seen by every thread.
+const trace_off: Int = free_lists + 4 * 138
+
+// The trace points of a module: the global that the host sets, and the line
+// of each function in `ayu:sites`.
+struct Traced {
+  on: Int
+  lines: Array[Int]
+}
+
+fn trace_host(host: Map[String, wasm.FuncType]) -> Map[String, wasm.FuncType] {
+  let site = wasm.FuncType { params: [wasm.type_i32()], results: [] }
+  host.insert("TraceEnter", site).insert("TraceExit", site)
+}
+
+// Leaves the stack as it was, so it can follow what a function returns.
+fn trace_point(cx: Cx, c: wasm.Code, name: String) -> wasm.Code = match cx.w.traced {
+  Some(t) => {
+    let asked = c.global_get(t.on).if_(wasm.NoValue).i32_const(0).i32_load(trace_off).i32_eqz().if_(wasm.NoValue)
+    asked.i32_const(t.lines.at(cx.f)).call(runtime(cx, name)).end().end()
+  },
+  None => c,
+}
+
+// The way into a function, and the way out.
+fn way_in(cx: Cx, c: wasm.Code) -> wasm.Code = log_enter(cx, trace_point(cx, c, "TraceEnter"))
+
+fn way_out(cx: Cx, c: wasm.Code) -> wasm.Code = trace_point(cx, log_leave(cx, c), "TraceExit")
+
+// The line of `ayu:sites` for each function that is compiled, with its number.
+fn trace_lines(p: ir.Program, reached: Array[Bool]) -> List[(Int, String)] {
+  let live = reached.enumerate().filter(fn(x: (Int, Bool)) -> Bool { x.1 }).map(fn(x: (Int, Bool)) -> Int { x.0 })
+  // A closure is where its `fn` is.
+  let made = live.fold(Map.new(), fn(all: Map[Int, parser.Span], i: Int) -> Map[Int, parser.Span] {
+    ir.roots(p.funcs.at(i)).fold(all, fn(from: Map[Int, parser.Span], e: ir.Expr) -> Map[Int, parser.Span] {
+      ir.each(e, from, fn(now: Map[Int, parser.Span], x: ir.Expr) -> Map[Int, parser.Span] {
+        match x.kind {
+          ir.EClosure(g, _, _) => now.insert(g, x.span),
+          _ => now,
+        }
+      })
+    })
+  })
+  live.to_list().map(fn(i: Int) -> (Int, String) {
+    let f = p.funcs.at(i)
+    let name = span_name(p, f)
+    let own = declared(p, f).map(fn(d: parser.FnDecl) -> parser.Span { d.span }).unwrap_or(f.body.span)
+    let at = made.get(i).unwrap_or(own)
+    (i, "fn\t${name}\t${at.line}\t${at.col}\t${name}\n")
+  })
+}
+
+// `map[Int, Int]`, and `main.fn1` for the first closure of `main`.
+fn span_name(p: ir.Program, f: ir.Fn) -> String {
+  let name = name_of(p, f)
+  let (whole, closure) = match f.name.split_once("#") {
+    Some((whole, n)) => (whole, n.to_int().map(fn(k: Int) -> String { ".fn${k + 1}" }).unwrap_or("")),
+    None => (f.name, ""),
+  }
+  let types = match whole.find("[") {
+    Some(at) => whole.substring(at, whole.len()),
+    None => "",
+  }
+  "${name}${types}${closure}"
+}

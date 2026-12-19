@@ -195,16 +195,16 @@ fn compiled(w: Whole, i: Int, bodies: List[(Int, Int)], inner: Option[Int]) -> A
   let f = w.p.funcs.at(i)
   let (cx, more) = context(w, i, bodies)
   let held = fn(now: wasm.Code, e: ir.Expr) -> wasm.Code { fail_if(cx, expr(cx, now, e).i32_eqz(), e) }
-  let start = f.needs.fold(log_enter(cx, wasm.no_code()), held)
+  let start = f.needs.fold(way_in(cx, wasm.no_code()), held)
   let t = type_of(w.p.globals, f, w.pairs.at(i))
   let made = fn(name: String, code: wasm.Code) -> wasm.Function {
     wasm.Function { of: w.types.get_or(signature(t.params, t.results), 0), locals: local_types(f).concat(more), code: code, name: name }
   }
   match extern_key(w.p, f) {
-    Some(key) => return [made(name_of(w.p, f), extern_body(cx, start, key).end())],
+    Some(key) => return [made(name_of(w.p, f), extern_body(cx, wasm.no_code(), key).end())],
     None => {},
   }
-  let body = fn(now: wasm.Code) -> wasm.Code { log_leave(cx, drop_owners(cx, if cx.ret { tail(cx, now, f.body) } else { end_own_school(cx, expr(cx, now, f.body), f.ret) })).end() }
+  let whole = fn(now: wasm.Code) -> wasm.Code { drop_owners(cx, if cx.ret { tail(cx, now, f.body) } else { end_own_school(cx, expr(cx, now, f.body), f.ret) }) }
   match (inner, f.result_at) {
     (Some(target), Some(result)) => {
       let passed = f.locals.take(f.params).enumerate().filter(fn(x: (Int, typeck.Ty)) -> Bool { has_value(x.1) }).fold(start, fn(now: wasm.Code, x: (Int, typeck.Ty)) -> wasm.Code {
@@ -214,9 +214,9 @@ fn compiled(w: Whole, i: Int, bodies: List[(Int, Int)], inner: Option[Int]) -> A
       let called = passed.call(target)
       let checked = f.promises.fold(if has_value(f.ret) { put(cx, called, result) } else { called }, held)
       let given = if has_value(f.ret) { dup(cx, fetch(cx, checked, result), f.ret) } else { checked }
-      [made(name_of(w.p, f), log_leave(cx, drop_owners(cx, given)).end()), made("${name_of(w.p, f)}.body", body(log_enter(cx, wasm.no_code())))]
+      [made(name_of(w.p, f), way_out(cx, drop_owners(cx, given)).end()), made("${name_of(w.p, f)}.body", log_leave(cx, whole(log_enter(cx, wasm.no_code()))).end())]
     },
-    _ => [made(name_of(w.p, f), body(start))],
+    _ => [made(name_of(w.p, f), way_out(cx, whole(start)).end())],
   }
 }
 
@@ -265,7 +265,9 @@ fn reads_debug(f: ir.Fn) -> Bool = ir.roots(f).any(fn(e: ir.Expr) -> Bool {
 // The module of `p`, which `ir.numbered` has numbered, or what of it there is
 // no code for yet.
 // `zones` is zones.bin, if the program reads time zones.
-pub fn generate(p: ir.Program, zones: Option[Bytes]) -> Result[Bytes, String] {
+// With `traces`, every call is a span: none is written in place of itself,
+// and each function is compiled once.
+pub fn generate(p: ir.Program, zones: Option[Bytes], traces: Bool) -> Result[Bytes, String] {
   let ranges = range.analyze(p)
   let reached = ir.reachable(p)
   let live = reached.enumerate().filter(fn(x: (Int, Bool)) -> Bool { x.1 }).map(fn(x: (Int, Bool)) -> Int { x.0 })
@@ -287,6 +289,9 @@ pub fn generate(p: ir.Program, zones: Option[Bytes]) -> Result[Bytes, String] {
   let benches = fs.any(fn(f: ir.Fn) -> Bool { ir.roots(f).any(fn(e: ir.Expr) -> Bool { ir.has(e, measures) }) })
   if benches {
     host = bench_host(host)
+  }
+  if traces {
+    host = trace_host(host)
   }
   if fs.any(runs_cases) {
     let i = wasm.type_i32()
@@ -395,6 +400,10 @@ pub fn generate(p: ir.Program, zones: Option[Bytes]) -> Result[Bytes, String] {
     }
     sites = sites.push(mine)
   }
+  let lines_before = lines.len()
+  let traced = if traces { trace_lines(p, reached) } else { Nil }
+  lines = traced.fold(lines, fn(all: Array[String], x: (Int, String)) -> Array[String] { all.push(x.1) })
+  let traced_at = traced.enumerate().fold(Array.filled(p.funcs.len(), 0), fn(all: Array[Int], x: (Int, (Int, String))) -> Array[Int] { all.set(x.1.0, lines_before + x.0 + 1) })
   let literals = collect(fs, slots, bodies.len())
   let plain = match zones {
     Some(all) => zones_added(literals, zones_for(p, fs, all)?),
@@ -414,7 +423,8 @@ pub fn generate(p: ir.Program, zones: Option[Bytes]) -> Result[Bytes, String] {
   let debug_global = if crew { deadline_global + 1 } else if asks { log_global + 1 } else { seed_global + 1 }
   let first_count = debug_global + (if debugs { 1 } else { 0 })
   let counts = if benches { Some(first_count) } else { None }
-  let first_cell = first_count + (if benches { 3 } else { 0 })
+  let trace_global = first_count + (if benches { 3 } else { 0 })
+  let first_cell = trace_global + (if traces { 1 } else { 0 })
   let runtimes = helpers(Places { alloc: of("alloc"), drop_str: drop_number(drops, typeck.TyStr), free: of("free"), dup: of("dup"), array_alloc: of("array_alloc"), str_concat: of("str_concat"), str_slice: of("str_slice"), wipes: !marks.is_empty(), threads: rest, counts: counts })
   for h in runtimes {
     types = type_added(types, wasm.FuncType { params: h.params, results: h.results })
@@ -434,7 +444,7 @@ pub fn generate(p: ir.Program, zones: Option[Bytes]) -> Result[Bytes, String] {
   let kind = fn(f: wasm.FuncType) -> Int { numbered.get_or(signature(f.params, f.results), 0) }
   let logs = p.funcs.map(fn(f: ir.Fn) -> Option[Int] { if asks { declared_level(p, f) } else { None } })
   // (What says `Log` sets the level where it is called.)
-  let inline = p.funcs.enumerate().map(fn(x: (Int, ir.Fn)) -> Bool { logs.at(x.0).is_none() && extern_key(p, x.1).is_none() && inlinable(x.1, x.0, pairs.at(x.0)) })
+  let inline = p.funcs.enumerate().map(fn(x: (Int, ir.Fn)) -> Bool { !traces && logs.at(x.0).is_none() && extern_key(p, x.1).is_none() && inlinable(x.1, x.0, pairs.at(x.0)) })
   let first_captured = first_drop + order.len() + marks.len() + (if crew { 1 } else { 0 })
   let first_inside = first_captured + bodies.len()
   let w = Whole {
@@ -452,13 +462,14 @@ pub fn generate(p: ir.Program, zones: Option[Bytes]) -> Result[Bytes, String] {
     pairs: pairs,
     pair: pair.map(kind),
     inline: inline,
-    known: find_known(p, live, inline),
+    known: if traces { none_known(p) } else { find_known(p, live, inline) },
     known_at: first_inside + fs.filter(fn(f: ir.Fn) -> Bool { !f.promises.is_empty() }).len(),
-    small: p.funcs.map(fn(f: ir.Fn) -> Bool { closure_inlinable(f, inline) }),
+    small: p.funcs.map(fn(f: ir.Fn) -> Bool { !traces && closure_inlinable(f, inline) }),
     logs: logs,
     debug: debug_global,
     cells: cells.enumerate().fold(Map.new(), fn(m: Map[Int, Int], x: (Int, Int)) -> Map[Int, Int] { m.insert(x.1, first_cell + x.0) }),
     counts: counts,
+    traced: if traces { Some(Traced { on: trace_global, lines: traced_at }) } else { None },
     crew: if crew { Some(Crew { order: targets, waits: waits, start: host_number(hosts, "ThreadSpawn") }) } else { None },
   }
   var functions: Array[wasm.Function] = []
@@ -510,8 +521,8 @@ pub fn generate(p: ir.Program, zones: Option[Bytes]) -> Result[Bytes, String] {
     types: types.all,
     imports: imports.map(fn(f: (String, String, wasm.FuncType)) -> wasm.Import { wasm.Import { module: f.0, name: f.1, of: kind(f.2) } }),
     functions: functions.concat(inside).concat(again).concat(starts),
-    globals: [i32_global(if crew { 0 } else { heap }), i32_global(0), i64_global(0), i64_global(0), i64_global(0)].concat(if asks { [i32_global(log_none)] } else { [] }).concat(if crew { [i32_global(0), i64_global(0)] } else { [] }).concat(if debugs { [i32_global(0)] } else { [] }).concat(if benches { [i64_global(0), i64_global(0), i64_global(0)] } else { [] }).concat(cells.map(zero_global)),
-    exports: roots.concat(known).concat(threads_known).concat(if debugs { [("ayu_debug", wasm.ExportGlobal(debug_global))] } else { [] }),
+    globals: [i32_global(if crew { 0 } else { heap }), i32_global(0), i64_global(0), i64_global(0), i64_global(0)].concat(if asks { [i32_global(log_none)] } else { [] }).concat(if crew { [i32_global(0), i64_global(0)] } else { [] }).concat(if debugs { [i32_global(0)] } else { [] }).concat(if benches { [i64_global(0), i64_global(0), i64_global(0)] } else { [] }).concat(if traces { [i32_global(0)] } else { [] }).concat(cells.map(zero_global)),
+    exports: roots.concat(known).concat(threads_known).concat(if debugs { [("ayu_debug", wasm.ExportGlobal(debug_global))] } else { [] }).concat(if traces { [("ayu_trace", wasm.ExportGlobal(trace_global))] } else { [] }),
     table: bodies.map(fn(g: Int) -> Int { at.at(g) }).concat(bodies.enumerate().map(fn(x: (Int, Int)) -> Int { first_captured + x.0 })),
     pages: (heap + 65535) / 65536,
     shared: if crew { Some(most_shared_pages) } else { None },

@@ -1697,7 +1697,7 @@ fn declarations_agree_with_packages() {
 
 /// The bodies of the main package's functions as the Rust type checker
 /// checks them (`typeck::bodies`), or the error that comes before them.
-fn rust_bodies(path: &Path, all: bool) -> String {
+fn rust_bodies(path: &Path, stage: &str) -> String {
     let mut program = match ayu::package::load(path, &mut Vec::new()) {
         Ok(program) => program,
         Err(e) => return format!("error {}:{}: {}\n", e.span.line, e.span.col, e.message),
@@ -1705,7 +1705,10 @@ fn rust_bodies(path: &Path, all: bool) -> String {
     let typed = ayu::prepare(&mut program).and_then(|()| {
         ayu::lower_cases(&mut program)?;
         ayu::lower_for_tests(&mut program);
-        ayu::typeck::bodies(&program, all)
+        match stage {
+            "instances" => ayu::typeck::instances(&program),
+            _ => ayu::typeck::bodies(&program, stage == "all_bodies"),
+        }
     });
     match typed {
         Ok(text) => text,
@@ -1716,16 +1719,12 @@ fn rust_bodies(path: &Path, all: bool) -> String {
 /// Compares the bodies of every function that `selfhost/typeck` checks, and
 /// gives the differences, how many functions agree, and what the others
 /// (`todo`) wait for.
-fn compare_bodies(files: &[PathBuf], all: bool) -> (Vec<String>, usize, BTreeMap<String, usize>) {
-    let ours = run_selfhost(
-        "typeck",
-        &[if all { "all_bodies" } else { "bodies" }],
-        files,
-    );
+fn compare_bodies(files: &[PathBuf], stage: &str) -> (Vec<String>, usize, BTreeMap<String, usize>) {
+    let ours = run_selfhost("typeck", &[stage], files);
     assert_eq!(ours.len(), files.len());
     let (mut diffs, mut same, mut waiting) = (Vec::new(), 0, BTreeMap::new());
     for (path, got) in files.iter().zip(&ours) {
-        let want = rust_bodies(path, all);
+        let want = rust_bodies(path, stage);
         if want.lines().count() != got.lines().count() {
             diffs.push(format!("{}: not as many functions", path.display()));
             continue;
@@ -1747,23 +1746,92 @@ fn compare_bodies(files: &[PathBuf], all: bool) -> (Vec<String>, usize, BTreeMap
     (diffs, same, waiting)
 }
 
+/// A program that imports every standard package.
+fn every_package() -> String {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/std");
+    let mut packages: Vec<String> = std::fs::read_dir(root)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    packages.sort();
+    let imports: Vec<String> = packages
+        .iter()
+        .map(|p| format!("import \"std/{p}\"\n"))
+        .collect();
+    imports.concat()
+}
+
+/// What `instances` prints of `files`, compared: the functions each program
+/// comes to run, in whichever order, and the bodies of the generic ones.
+fn compare_instances(files: &[PathBuf]) -> (Vec<String>, usize, BTreeMap<String, usize>) {
+    let ours = run_selfhost("typeck", &["instances"], files);
+    assert_eq!(ours.len(), files.len());
+    let (mut diffs, mut same, mut waiting) = (Vec::new(), 0, BTreeMap::new());
+    let by_name = |text: &str| -> BTreeMap<String, String> {
+        let part = |l: &str| {
+            l.split_once('\t')
+                .map(|(n, b)| (n.to_string(), b.to_string()))
+        };
+        text.lines()
+            .map(|l| part(l).unwrap_or_else(|| (l.to_string(), String::new())))
+            .collect()
+    };
+    for (path, got) in files.iter().zip(&ours) {
+        if let Some(what) = got.strip_prefix("todo ") {
+            *waiting.entry(what.trim().to_string()).or_insert(0) += 1;
+            continue;
+        }
+        let want = by_name(&rust_bodies(path, "instances"));
+        let got = by_name(got);
+        for (name, w) in &want {
+            match got.get(name) {
+                Some(g) if g == w => same += usize::from(!w.is_empty()),
+                g => diffs.push(format!(
+                    "{}:\n  rust: {name} {w}\n  ayu:  {}",
+                    path.display(),
+                    g.map_or("none".to_string(), |g| format!("{name} {g}"))
+                )),
+            }
+        }
+        for name in got.keys().filter(|n| !want.contains_key(*n)) {
+            diffs.push(format!("{}:\n  rust: none\n  ayu:  {name}", path.display()));
+        }
+    }
+    (diffs, same, waiting)
+}
+
+/// The generic functions that the repository's programs and the standard
+/// packages call, with the types they are called with. The number only
+/// grows.
+#[test]
+fn bodies_agree_on_instances() {
+    let check = || {
+        with_case_files("instances", &[&every_package()], |files| {
+            let all = [&repository_files()[..], files].concat();
+            compare_instances(&all)
+        })
+    };
+    // A debug build's checker takes more stack than a test's thread has.
+    let (diffs, same, waiting) = std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(check)
+        .unwrap()
+        .join()
+        .unwrap();
+    println!("{same} instances agree; waiting: {waiting:#?}");
+    assert!(diffs.is_empty(), "{}", diffs.join("\n"));
+    assert!(same >= 15000, "only {same} instances agree");
+}
+
 /// The functions of the standard packages and the prelude, in a program that
 /// imports them all. The number only grows.
 #[test]
 fn bodies_agree_on_the_packages() {
     let check = || {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/std");
-        let mut packages: Vec<String> = std::fs::read_dir(root)
-            .unwrap()
-            .map(|e| e.unwrap().file_name().into_string().unwrap())
-            .collect();
-        packages.sort();
-        let imports: Vec<String> = packages
-            .iter()
-            .map(|p| format!("import \"std/{p}\"\n"))
-            .collect();
-        let program = imports.concat();
-        with_case_files("packages", &[&program], |files| compare_bodies(files, true))
+        let program = every_package();
+        with_case_files("packages", &[&program], |files| {
+            compare_bodies(files, "all_bodies")
+        })
     };
     // A debug build's checker takes more stack than a test's thread has.
     let (diffs, same, waiting) = std::thread::Builder::new()
@@ -1784,7 +1852,7 @@ fn bodies_agree_on_the_repository() {
     // A debug build's checker takes more stack than a test's thread has.
     let (diffs, same, waiting) = std::thread::Builder::new()
         .stack_size(256 << 20)
-        .spawn(|| compare_bodies(&repository_files(), false))
+        .spawn(|| compare_bodies(&repository_files(), "bodies"))
         .unwrap()
         .join()
         .unwrap();
@@ -2234,7 +2302,7 @@ fn bodies_agree_on_edge_cases() {
         "fn f(xs: List[Int]) -> Int = xs.len()",
     ];
     let (diffs, same, waiting) =
-        with_case_files("bodies", &cases, |files| compare_bodies(files, false));
+        with_case_files("bodies", &cases, |files| compare_bodies(files, "bodies"));
     assert!(diffs.is_empty(), "{}", diffs.join("\n"));
     assert_eq!(waiting.values().sum::<usize>(), 0, "{same}: {waiting:#?}");
 }

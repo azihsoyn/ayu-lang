@@ -44,14 +44,15 @@ fn fitting(g: Globals, vars: Array[Option[Ty]], ti: Int, t: Ty, args: List[Ty]) 
 }
 
 // Where exactly one impl fits, `args` are what it says.
-fn fit(fx: Fx, vars: Array[Option[Ty]], ti: Int, on: Ty, args: List[Ty]) -> (Array[Option[Ty]], Fit) {
-  let t = settled(vars, on)
+fn fit(fx: Fx, before: Array[Option[Ty]], ti: Int, on: Ty, args: List[Ty]) -> (Array[Option[Ty]], Fit) {
+  let t = settled(before, on)
   match t {
-    TyVar(_) => return (vars, FitOpen),
-    TyLiteral(_) => return (vars, FitOpen),
-    TyParam(j) => return fit_param(fx, vars, ti, j, args),
+    TyVar(_) => return (before, FitOpen),
+    TyLiteral(_) => return (before, FitOpen),
+    TyParam(j) => return fit_param(fx, before, ti, j, args),
     _ => {},
   }
+  let vars = by_bound(fx, before, ti, t, args)
   match fitting(fx.g, vars, ti, t, args) {
     Nil => (vars, FitNo),
     Cons(way, Nil) => (match fit_impl(vars, way, t, args) {
@@ -95,7 +96,7 @@ fn bound_fits(fx: Fx, before: Array[Option[Ty]], callee: Int, targs: List[Ty]) -
 // A call whose bounds are checked once the body's types are known; what
 // those on generic traits decide already is used from here on.
 fn bounded_call(fx: Fx, st: St, c: Bounded) -> St {
-  let (vars, _) = bound_fits(fx, st.vars, c.callee, c.targs)
+  let (vars, _) = bound_fits(fx, as_decided(fx, st.vars, c), c.callee, c.targs)
   with_bounded(with_vars(st, vars), c)
 }
 
@@ -361,7 +362,7 @@ fn deferred(fx: Fx, st: St, callee: Int, targs: List[Ty], s: parser.Span) -> St 
 fn has_bounds(sig: FnSig) -> Bool = sig.bounds.any(fn(b: List[TraitApp]) -> Bool { !b.is_empty() })
 
 fn with_origins(fx: Fx, origins: Option[List[parser.Expr]]) -> Fx =
-  Fx { g: fx.g, sig: fx.sig, ret: fx.ret, within: fx.within, in_contract: fx.in_contract, outside: fx.outside, origins: origins, prelude_from: fx.prelude_from, in_prelude: fx.in_prelude }
+  Fx { g: fx.g, sig: fx.sig, ret: fx.ret, within: fx.within, in_contract: fx.in_contract, outside: fx.outside, origins: origins, prelude_from: fx.prelude_from, in_prelude: fx.in_prelude, instance: fx.instance }
 
 // Which type each literal makes, and that its holes fit it.
 fn check_templates(fx: Fx, st: St) -> Result[St, Stop] {

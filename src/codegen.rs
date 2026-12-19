@@ -7494,33 +7494,7 @@ impl Ctx<'_> {
                     .if_(BlockType::Empty)
                     .unreachable()
                     .end();
-                s.local_get(tt)
-                    .local_get(tf)
-                    .i64_sub()
-                    .i32_wrap_i64()
-                    .i32_const(STR_BYTES as i32)
-                    .i32_add()
-                    .call(self.alloc_index)
-                    .local_tee(ts)
-                    .local_get(tt)
-                    .local_get(tf)
-                    .i64_sub()
-                    .i32_wrap_i64()
-                    .i32_store(mem(STR_LEN, 2));
-                s.local_get(ts)
-                    .i32_const(STR_BYTES as i32)
-                    .i32_add()
-                    .local_get(tb)
-                    .i32_const(ARR_SLOTS as i32)
-                    .i32_add()
-                    .local_get(tf)
-                    .i32_wrap_i64()
-                    .i32_add()
-                    .local_get(tt)
-                    .local_get(tf)
-                    .i64_sub()
-                    .i32_wrap_i64()
-                    .memory_copy(0, 0);
+                self.copy_text(s, tb, tf, tt, ts);
                 if owned {
                     s.local_get(tb);
                     self.drop_value(s, args[0].ty);
@@ -7554,6 +7528,91 @@ impl Ctx<'_> {
                 s.local_get(ts);
             }
         }
+    }
+
+    /// Sets `text` to a new string of the bytes `from` to `to` of `bytes`, a
+    /// range known to be inside it. `to` is not kept.
+    ///
+    /// Most strings are short, and `memory.copy` is a call out of the
+    /// module's code whatever the length. So up to 16 bytes are one read and
+    /// one write of 16, where the array has that many from `from` on: what is
+    /// past the end is made zero, so a string never holds bytes that are not
+    /// its own. And up to 64 bytes are copied 16 at a time.
+    fn copy_text(&self, s: &mut InstructionSink<'_>, bytes: u32, from: u32, to: u32, text: u32) {
+        let len = |s: &mut InstructionSink<'_>| {
+            s.local_get(to).local_get(from).i64_sub();
+        };
+        // The address of the first byte, less ARR_SLOTS.
+        let source = |s: &mut InstructionSink<'_>| {
+            s.local_get(bytes).local_get(from).i32_wrap_i64().i32_add();
+        };
+        // Sets `text` to the new object on the stack, and its length.
+        let new = |s: &mut InstructionSink<'_>| {
+            s.local_tee(text);
+            len(s);
+            s.i32_wrap_i64().i32_store(mem(STR_LEN, 2));
+        };
+        let exact = |s: &mut InstructionSink<'_>| {
+            len(s);
+            s.i32_wrap_i64()
+                .i32_const(STR_BYTES as i32)
+                .i32_add()
+                .call(self.alloc_index);
+            new(s);
+        };
+        len(s);
+        s.i64_const(16).i64_le_u();
+        s.local_get(from).i64_const(16).i64_add();
+        s.local_get(bytes)
+            .i32_load(mem(ARR_LEN, 2))
+            .i64_extend_i32_u();
+        s.i64_le_u().i32_and().if_(BlockType::Empty);
+        {
+            self.alloc(s, STR_BYTES + 16, text);
+            new(s);
+            s.local_get(text);
+            source(s);
+            s.v128_load(mem(ARR_SLOTS, 0));
+            // The places below the length keep their byte.
+            let places = std::array::from_fn(|i| i as u8);
+            s.v128_const(i128::from_le_bytes(places));
+            len(s);
+            s.i32_wrap_i64().i8x16_splat().i8x16_lt_u().v128_and();
+            s.v128_store(mem(STR_BYTES, 0));
+        }
+        s.else_();
+        len(s);
+        s.i64_const(17).i64_sub().i64_const(48).i64_lt_u();
+        s.if_(BlockType::Empty);
+        {
+            exact(s);
+            // From the last 16 bytes down to the first ones, which may share
+            // some with those before: `to` is where in the text they go.
+            let at = to;
+            len(s);
+            s.i64_const(16).i64_sub().local_set(at);
+            s.loop_(BlockType::Empty);
+            s.local_get(text).local_get(at).i32_wrap_i64().i32_add();
+            source(s);
+            s.local_get(at).i32_wrap_i64().i32_add();
+            s.v128_load(mem(ARR_SLOTS, 0)).v128_store(mem(STR_BYTES, 0));
+            s.local_get(at).i64_const(16).i64_sub().local_tee(at);
+            s.i64_const(0).i64_gt_s().br_if(0).end();
+            s.local_get(text);
+            source(s);
+            s.v128_load(mem(ARR_SLOTS, 0)).v128_store(mem(STR_BYTES, 0));
+        }
+        s.else_();
+        {
+            exact(s);
+            s.local_get(text).i32_const(STR_BYTES as i32).i32_add();
+            source(s);
+            s.i32_const(ARR_SLOTS as i32).i32_add();
+            len(s);
+            s.i32_wrap_i64().memory_copy(0, 0);
+        }
+        s.end();
+        s.end();
     }
 
     /// The element type of the array type `arr`, and whether an element

@@ -1,0 +1,272 @@
+// The host's functions, as `Builtin` in `src/typeck.rs` lists them, the
+// methods of listeners and connections, and what is said of a name that a
+// program cannot call.
+
+import "parser"
+
+// A function of the host: its name in the compiler, its parameters, what it
+// gives, and the capability it needs.
+struct HostFn {
+  name: String
+  params: List[Ty]
+  ret: Ty
+  needs: List[Int]
+}
+
+fn needing(wanted: String) -> List[Int] = match capabilities().enumerate().find(fn(c: (Int, String)) -> Bool { c.1 == wanted }) {
+  Some(c) => Cons(c.0, Nil),
+  None => Nil,
+}
+
+fn listener_type() -> Ty = TyAdt(3, Nil)
+
+fn conn_type() -> Ty = TyAdt(4, Nil)
+
+fn host_fn(name: String) -> Option[HostFn] {
+  let b = bytes_type()
+  let f = fn(variant: String, params: Array[Ty], ret: Ty, needs: String) -> Option[HostFn] {
+    Some(HostFn { name: variant, params: params.to_list(), ret: ret, needs: needing(needs) })
+  }
+  match name {
+    "listen" => f("Listen", [TyInt], listener_type(), "Net"),
+    "listen_on" => f("ListenOn", [TyStr, TyInt], listener_type(), "Net"),
+    "conn_mark" => f("ConnMark", [conn_type()], TyUnit, "Net"),
+    "conn_unmark" => f("ConnUnmark", [conn_type()], TyInt, "Net"),
+    "dom_open" => f("DomOpen", [TyStr], TyUnit, "Dom"),
+    "dom_attr" => f("DomAttr", [TyStr, TyStr], TyUnit, "Dom"),
+    "dom_on" => f("DomOn", [TyStr, TyInt], TyUnit, "Dom"),
+    "dom_text" => f("DomText", [TyStr], TyUnit, "Dom"),
+    "dom_close" => f("DomClose", [], TyUnit, "Dom"),
+    "dom_commit" => f("DomCommit", [], TyUnit, "Dom"),
+    "dom_value" => f("DomValue", [], TyStr, "Dom"),
+    "dom_take" => f("DomTake", [TyInt], b, "Dom"),
+    "dom_emit" => f("DomEmit", [TyStr, TyStr], TyUnit, "Dom"),
+    "dom_give" => f("DomGive", [TyStr, b], TyUnit, "Dom"),
+    "random_bits" => f("RandomBits", [], TyInt, "Random"),
+    "arg_count" => f("EnvArgCount", [], TyInt, "Env"),
+    "env_arg" => f("EnvArg", [TyInt], TyInt, "Env"),
+    "env_lookup" => f("EnvLookup", [TyStr], TyInt, "Env"),
+    "env_list" => f("EnvList", [], TyInt, "Env"),
+    "env_take" => f("EnvTake", [TyInt], TyStr, "Env"),
+    "fs_read" => f("FsRead", [TyStr], TyInt, "Fs"),
+    "fs_write" => f("FsWrite", [TyStr, TyStr], TyInt, "Fs"),
+    "file_exists" => f("FsExists", [TyStr], TyBool, "Fs"),
+    "fs_list" => f("FsList", [TyStr], TyInt, "Fs"),
+    "fs_local_zone" => f("FsLocalZone", [], TyInt, "Fs"),
+    "fs_take" => f("FsTake", [TyInt], TyStr, "Fs"),
+    "db_open" => f("DbOpen", [TyStr, TyStr], TyInt, "Db"),
+    "db_query" => f("DbQuery", [TyInt, TyStr, TyStr], TyInt, "Db"),
+    "db_exec" => f("DbExec", [TyInt, TyStr, TyStr], TyInt, "Db"),
+    "db_begin" => f("DbBegin", [TyInt], TyInt, "Db"),
+    "db_commit" => f("DbCommit", [TyInt], TyInt, "Db"),
+    "db_rollback" => f("DbRollback", [TyInt], TyInt, "Db"),
+    "db_close" => f("DbClose", [TyInt], TyInt, "Db"),
+    "db_take" => f("DbTake", [TyInt], TyStr, "Db"),
+    "http_send" => f("HttpSend", [b], TyInt, "Net"),
+    "http_take" => f("HttpTake", [TyInt], b, "Net"),
+    "http_range" => f("HttpRange", [b, TyInt, TyInt], TyInt, "Net"),
+    "rsa_verify_sha256" => f("RsaVerify", [b, b, b], TyBool, ""),
+    "ecdsa_p256_verify_sha256" => f("EcdsaVerify", [b, b, b], TyBool, ""),
+    _ => None,
+  }
+}
+
+// Why a program cannot call a function of the host that only the prelude or
+// a standard package calls.
+fn reserved_fn(name: String) -> Option[String] {
+  let named = fn(rest: String) -> Option[String] { Some("'${name}' ${rest}") }
+  match name {
+    "log_write" => named("is the prelude's; log with log_info(t\"...\") (or log_debug, log_warn, log_error)"),
+    "fs_stat" | "fs_chunk" | "fs_range" | "fs_take_bytes" | "fs_create" | "fs_append" | "fs_commit" => named("is the prelude's: the host opens and closes the file; call fold_chunks, fold_range, write_chunks, file_size or read_range"),
+    "http_open" | "http_chunk" | "http_close" | "http_begin" | "http_write" | "http_finish" => named("is the prelude's: the host holds the connection between calls; call a client's send_fold, get_fold or send_unfold (std/http)"),
+    "trace_enable" | "trace_sample" | "trace_flags" | "trace_ratio" => named("is the prelude's; call set_tracing, set_trace_sampling or tracing"),
+    "test_set_env" | "test_start_at" | "test_id_len" | "test_take" | "test_case_failed" | "test_once_begin" | "test_once_end" => named("is the prelude's; call set_env, start_at, test_id, case_failed or test_once"),
+    "stdin_read" | "stdin_take" | "stdio_is_terminal" => named("is the prelude's; call read_line(), read_input(), stdin_is_terminal(), stdout_is_terminal() or stderr_is_terminal()"),
+    "process_run" | "process_take" => named("is std/process's; import \"std/process\" and call process.run(cmd) or process.status(cmd)"),
+    "signal_listen" | "signal_next" | "signal_close" | "signal_cancel_on_stop" => named("is std/signal's; import \"std/signal\" and call signal.listen(list) or signal.cancel_on_stop()"),
+    "tls_accept" => named("is the prelude's; call listener.accept_tls(chain, key)"),
+    "conn_peer" => named("is the prelude's; call peer_address(conn)"),
+    "rsa_sign" | "crypto_take" => Some("'rsa_sign' is the prelude's; call rsa_sign_sha256(key, message), which takes the key as a Secret[Bytes]"),
+    "term_raw" | "term_read" | "term_take" | "term_size" | "term_write" => named("is the standard packages'; use std/term"),
+    "crc32_update" => named("is the standard packages'; call std/gzip's crc32(data)"),
+    "secure_bits" => named("is the prelude's; call secure_bytes(n), which gives a Secret[Bytes]"),
+    "unique_now_ns" => named("is the prelude's; call Time.now_unique()"),
+    "now_ns" => named("is the prelude's; call Time.now()"),
+    "monotonic_ns" => named("is the prelude's; call Instant.now()"),
+    "log_level" => named("is the prelude's: log_info and the others read it, to write a log only in a call of a function that says `Log`"),
+    "hash_seed" => named("is the prelude's: a Map reads it to place its keys, and nothing a program computes may depend on it"),
+    "tz_data" => named("is the prelude's: `Zone.named` and `Zone.find` read the time zones the program carries"),
+    "sleep_ms" => Some("unknown function 'sleep_ms'; it is `sleep(Duration.ms(n))` now"),
+    "now_ms" => Some("unknown function 'now_ms'; it is `Time.now()` now"),
+    _ => None,
+  }
+}
+
+// A call of a name that no function of the program or the prelude has.
+fn host_call(fx: Fx, st: St, name: String, args: List[parser.Expr], s: parser.Span) -> Result[(St, TExpr), Stop] {
+  if name == "print" || name == "eprint" {
+    return print_call(fx, st, name, args, s)
+  }
+  if name == "sleep" {
+    return todo("`sleep`")
+  }
+  match host_fn(name) {
+    Some(f) => {
+      let (after, given) = arguments(fx, st, name, f.params, args, s)?
+      let ready = require(fx, after, f.needs, name, s)?
+      return Ok(host_result(fx, ready, f, given, s))
+    },
+    None => {},
+  }
+  match reserved_fn(name) {
+    Some(why) => return wrong(s, why),
+    None => {},
+  }
+  if own_prelude_fn(fx, name).is_some() {
+    return wrong(s, "unknown function '${name}': the prelude has one, but only for its own code")
+  }
+  wrong(s, "unknown function '${name}'${hidden(name, fn(n: String) -> Bool { fx.g.fn_names.contains(n) })}")
+}
+
+// What a call of the host gives: a `Result` where it may fail.
+fn host_result(fx: Fx, st: St, f: HostFn, given: List[TExpr], s: parser.Span) -> (St, TExpr) {
+  let e = fn(kind: TKind, ty: Ty) -> TExpr { TExpr { kind: kind, ty: ty, span: s } }
+  let call = e(XBuiltin(f.name, given), f.ret)
+  let fails = match f.name {
+    "Listen" | "ListenOn" | "Accept" | "Read" | "Write" | "ReadBytes" | "WriteBytes" => true,
+    _ => false,
+  }
+  if !fails {
+    return (st, call)
+  }
+  let (began, set, value) = if f.ret == TyUnit {
+    (st, call, e(XUnit, TyUnit))
+  } else {
+    let (after, v) = new_local(st, f.ret)
+    (after, e(XSet(v, call), TyUnit), e(XLocal(v), f.ret))
+  }
+  let ty = TyAdt(result_index(), Cons(f.ret, Cons(TyStr, Nil)))
+  let (with_ok, tmp) = new_local(began, ty)
+  let good = e(XCtor(0, tmp, Cons(value, Nil)), ty)
+  let failed = e(XBuiltin("NetFailed", Nil), TyBool)
+  let (done, bad) = make_err(fx, with_ok, ty, Cons(e(XBuiltin("NetError", Nil), TyStr), Nil), Nil, s)
+  (done, e(XBlock(Cons(set, Nil), Some(e(XIf(failed, bad, Some(good)), ty))), ty))
+}
+
+// The methods of a `Listener` and a `Conn`; the receiver is not among the
+// parameters.
+fn net_method(fx: Fx, head: String, name: String) -> Option[HostFn] {
+  let f = fn(variant: String, params: List[Ty], ret: Ty) -> Option[HostFn] {
+    Some(HostFn { name: variant, params: params, ret: ret, needs: needing("Net") })
+  }
+  match "${head} ${name}" {
+    "Listener accept" => f("Accept", Nil, conn_type()),
+    "Listener port" => f("Port", Nil, TyInt),
+    "Listener is_open" => f("IsOpen", Nil, TyBool),
+    "Listener close" => f("CloseListener", Nil, TyUnit),
+    "Conn read" => f("Read", Nil, TyStr),
+    "Conn write" => f("Write", one(TyStr), TyUnit),
+    "Conn read_bytes" => f("ReadBytes", Nil, bytes_type()),
+    "Conn write_bytes" => f("WriteBytes", one(bytes_type()), TyUnit),
+    "Conn set_deadline" => {
+      let duration = match prelude_type(fx, "Duration") {
+        Some(a) if facts_of(fx, fx.g.adts.at(a).name).newtype_of => TyAdt(a, Nil),
+        _ => TyInt,
+      }
+      f("SetDeadline", one(duration), TyUnit)
+    },
+    "Conn close" => f("Close", Nil, TyUnit),
+    _ => None,
+  }
+}
+
+fn net_call(fx: Fx, st: St, f: HostFn, on: TExpr, name: String, args: List[parser.Expr], s: parser.Span) -> Result[(St, TExpr), Stop] {
+  if fx.in_contract {
+    return wrong(s, "network calls are not allowed in contracts")
+  }
+  let (after, given) = arguments(fx, st, name, f.params, args, s)?
+  let ready = require(fx, after, f.needs, name, s)?
+  Ok(host_result(fx, ready, f, Cons(on, given), s))
+}
+
+// The methods of a built-in type that the compiler has, as errors list them.
+fn own_methods(head: String) -> List[String] = (match head {
+  "Int" => ["to_float()", "to_float32()", "wrapping_add(b)", "wrapping_sub(b)", "wrapping_mul(b)", "wrapping_neg()", "bit_and(b)", "bit_or(b)", "bit_xor(b)", "bit_not()", "shift_left(n)", "shift_right(n)", "shift_right_unsigned(n)", "rotate_right32(n)", "rotate_left32(n)", "count_ones()", "leading_zeros()", "trailing_zeros()"],
+  "Float" => ["to_int()", "floor()", "ceil()", "trunc()", "sqrt()", "abs()", "to_float32()"],
+  "Float32" => ["to_float()", "to_int()", "floor()", "ceil()", "trunc()", "sqrt()", "abs()"],
+  "Char" => ["to_int()"],
+  "String" => ["len()", "find(s)", "contains(s)", "starts_with(s)", "ends_with(s)", "substring(from, to)", "trim()", "to_int()", "to_bytes()"],
+  "Array" => ["len()", "at(i)", "set(i, x)", "push(x)", "pop()"],
+  "Bytes" => ["len()", "at(i)", "set(i, b)", "push(b)", "pop()"],
+  "Listener" => ["accept()", "port()", "is_open()", "close()"],
+  "Conn" => ["read()", "write(text)", "read_bytes()", "write_bytes(bytes)", "set_deadline(d)", "close()"],
+  "Task" => ["join()", "try_join()", "cancel()"],
+  "Chan" => ["send(value)", "recv()", "close()"],
+  "Result" => ["note(t\"...\")"],
+  _ => [],
+}).to_list()
+
+// Those, and the prelude's.
+fn methods_listed(fx: Fx, head: String, basic: Bool) -> String {
+  var has = own_methods(head).to_array()
+  match method_prefix(fx, head) {
+    Some(p) => {
+      let prefix = "${p}_"
+      var fi = fx.prelude_from
+      while fi < fx.g.sigs.len() {
+        let d = fx.g.sigs.at(fi).decl
+        if d.public && d.name.starts_with(prefix) {
+          let name = d.name.substring(prefix.len(), d.name.len())
+          let params = match d.params {
+            Cons(_, rest) => rest.map(fn(x: parser.Param) -> String { if x.labelled { "${x.name}: ..." } else { x.name } }),
+            Nil => Nil,
+          }
+          if name != "to_string" {
+            has = has.push("${name}(${params.join(", ")})")
+          }
+        }
+        fi = fi + 1
+      }
+    },
+    None => {},
+  }
+  if basic {
+    has = has.push("to_string()")
+  }
+  match has.to_list().reverse() {
+    Nil => "no methods",
+    Cons(last, Nil) => last,
+    Cons(last, rest) => "${rest.reverse().join(", ")} and ${last}",
+  }
+}
+
+// The error for a method `name` that a `t` does not have.
+fn lacks_method(fx: Fx, t: Ty, head: String, name: String, s: parser.Span) -> Result[(St, TExpr), Stop] {
+  let n = ty_named(fx, t)
+  let basic = is_basic(t)
+  if basic || method_prefix(fx, head).is_some() || !own_methods(head).is_empty() {
+    if head == "Result" && (name == "note" || name == "trace" || name == "notes" || name == "context") {
+      return todo("a log, or an error's provenance")
+    }
+    let now = match "${head} ${name}" {
+      "String slice" => Some("substring"),
+      "Bytes slice" => Some("subbytes"),
+      _ => None,
+    }
+    return match now {
+      Some(m) => wrong(s, "type ${n} has no method 'slice'; it is `${m}(from, to)` now"),
+      None => wrong(s, "type ${n} has no method '${name}'; it has ${methods_listed(fx, head, basic)}"),
+    }
+  }
+  if name == "shown" || name == "to_string" {
+    return todo("a value that cannot be text")
+  }
+  let hint = match fx.g.traits.to_list().find(fn(d: TraitDef) -> Bool { d.methods.any(fn(m: (String, Int)) -> Bool { m.0 == name }) }) {
+    Some(d) => {
+      let shown = if d.generics.is_empty() { d.name } else { "${d.name}[${d.generics.join(", ")}]" }
+      "trait '${shown}' has it: add `impl ${shown} for ${n} { ... }`"
+    },
+    None => "methods are defined in `impl ${n} { ... }`",
+  }
+  wrong(s, "type ${n} has no method '${name}'; ${hint}")
+}

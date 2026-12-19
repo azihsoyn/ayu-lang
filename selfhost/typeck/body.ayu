@@ -780,7 +780,7 @@ fn call(fx: Fx, st: St, name: String, args: List[parser.Expr], s: parser.Span) -
   }
   let fi = match find_fn(fx, name) {
     Some(fi) => fi,
-    None => return if name == "print" || name == "eprint" { print_call(fx, st, name, args, s) } else { todo("a builtin function") },
+    None => return host_call(fx, st, name, args, s),
   }
   let sig = fx.g.sigs.at(fi)
   let d = sig.decl
@@ -944,10 +944,19 @@ fn method(fx: Fx, st: St, obj: parser.Expr, name: String, args: List[parser.Expr
         }
         stringify(fx, after, on, s)
       } else {
-        todo("a type without that method")
+        lacks_method(fx, have, head, name, s)
       },
     },
-    None => todo("a type without that method, or one of the host's"),
+    None => match net_method(fx, head, name) {
+      Some(f) => net_call(fx, after, f, on, name, args, s),
+      None => if (head == "Task" || head == "Chan") && own_methods(head).any(fn(m: String) -> Bool { m.starts_with("${name}(") }) {
+        todo("a task, a channel or a test's part")
+      } else if is_basic(have) && name == "to_string" {
+        stringify(fx, after, on, s)
+      } else {
+        lacks_method(fx, have, head, name, s)
+      },
+    },
   }
 }
 

@@ -1,0 +1,432 @@
+// Closures, functions as values and their calls, and the capabilities of
+// function types, as `FnChecker` in `src/typeck.rs` checks them.
+
+import "parser"
+
+// A closure's body, with the closure itself as local 0.
+struct Closure {
+  params: List[Ty]
+  ret: Ty
+  effects: List[Int]
+  locals: Array[Ty]
+  body: TExpr
+}
+
+// The capabilities a closure may use: those its header writes or its type
+// allows, or else whatever it uses.
+struct Within {
+  allowed: Option[List[Int]]
+  written: Bool
+}
+
+struct ClosureState {
+  // The variables taken from the function around: the local there, the
+  // local here and the type.
+  captures: Array[(Int, Int, Ty)]
+  // Those variables by name.
+  captured: Map[String, Local]
+  // The capabilities used so far.
+  used: List[Int]
+  // The closures of the whole function that are checked.
+  closures: Array[Closure]
+  // The functions around this one, the nearest first.
+  outer: List[St]
+}
+
+fn no_closure() -> ClosureState = ClosureState { captures: [], captured: Map.new(), used: Nil, closures: [], outer: Nil }
+
+fn with_cx(st: St, cx: ClosureState) -> St =
+  St { scopes: st.scopes, locals: st.locals, loops: st.loops, vars: st.vars, companions: st.companions, bounded: st.bounded, cx: cx }
+
+// ------------------------------------------------------------ capabilities
+
+// An open set, which accepts any capabilities: the expected type of an
+// argument whose capabilities the call infers. It keeps the variables it
+// stands for, which messages show.
+fn open_from() -> Int = 1000
+
+fn is_open_set(e: List[Int]) -> Bool = e.any(fn(x: Int) -> Bool { x >= open_from() })
+
+fn is_effect_var(x: Int) -> Bool = x >= variables_from() && x < open_from()
+
+fn closed(e: List[Int]) -> List[Int] = e.filter(fn(x: Int) -> Bool { x < open_from() })
+
+fn opened(e: List[Int]) -> List[Int] = e.map(fn(x: Int) -> Int { if is_effect_var(x) { x - variables_from() + open_from() } else { x } })
+
+fn shown_open(e: List[Int]) -> List[Int] = e.map(fn(x: Int) -> Int { if x >= open_from() { x - open_from() + variables_from() } else { x } })
+
+// `t` with `f` of each set of capabilities in it.
+fn with_effects(t: Ty, f: fn(List[Int]) -> List[Int]) -> Ty = match t {
+  TyFn(ps, r, e) => TyFn(ps.map(fn(x: Ty) -> Ty { with_effects(x, f) }), with_effects(r, f), f(e)),
+  TyAdt(a, args) => TyAdt(a, args.map(fn(x: Ty) -> Ty { with_effects(x, f) })),
+  TyEff(e) => TyEff(f(e)),
+  _ => t,
+}
+
+fn mentions(t: Ty, f: fn(List[Int]) -> Bool) -> Bool = match t {
+  TyFn(ps, r, e) => f(e) || mentions(r, f) || ps.any(fn(x: Ty) -> Bool { mentions(x, f) }),
+  TyAdt(_, args) => args.any(fn(x: Ty) -> Bool { mentions(x, f) }),
+  TyEff(e) => f(e),
+  _ => false,
+}
+
+// Whether a capability variable is in `t`.
+fn has_bound(t: Ty) -> Bool = mentions(t, fn(e: List[Int]) -> Bool { e.any(is_effect_var) })
+
+// Whether a struct in `t` has a set of capabilities as an argument.
+fn has_set(t: Ty) -> Bool = match t {
+  TyEff(_) => true,
+  TyAdt(_, args) => args.any(has_set),
+  TyFn(ps, r, _) => has_set(r) || ps.any(has_set),
+  _ => false,
+}
+
+// Whether a `have` can be used where a `want` is: a function that needs
+// fewer capabilities can.
+fn sub_type(vars: Array[Option[Ty]], have: Ty, want: Ty) -> (Array[Option[Ty]], Bool) {
+  let h = settled(vars, have)
+  let w = settled(vars, want)
+  if h == w {
+    return (vars, true)
+  }
+  match (h, w) {
+    (TyFn(hp, hr, he), TyFn(wp, wr, we)) if hp.len() == wp.len() => if is_open_set(we) || minus(closed(he), we) == Nil {
+      let (now, fits) = sub_types(vars, wp, hp)
+      if fits { sub_type(now, hr, wr) } else { (now, false) }
+    } else {
+      (vars, false)
+    },
+    (TyAdt(a, hs), TyAdt(b, ws)) if a == b => same_types(vars, hs, ws),
+    _ => unify(vars, h, w),
+  }
+}
+
+fn sub_types(vars: Array[Option[Ty]], hs: List[Ty], ws: List[Ty]) -> (Array[Option[Ty]], Bool) = match (hs, ws) {
+  (Cons(h, more_h), Cons(w, more_w)) => {
+    let (now, fits) = sub_type(vars, h, w)
+    if fits { sub_types(now, more_h, more_w) } else { (now, false) }
+  },
+  _ => (vars, true),
+}
+
+fn same_types(vars: Array[Option[Ty]], hs: List[Ty], ws: List[Ty]) -> (Array[Option[Ty]], Bool) = match (hs, ws) {
+  (Cons(h, more_h), Cons(w, more_w)) => {
+    let (there, fits) = sub_type(vars, h, w)
+    if fits {
+      let (back, same) = sub_type(there, w, h)
+      if same { same_types(back, more_h, more_w) } else { (back, false) }
+    } else {
+      (there, false)
+    }
+  },
+  _ => (vars, true),
+}
+
+// What the arguments bind the callee's capability variables to: `want` is a
+// parameter's type, and `have` the argument's.
+fn collect_bounds(vars: Array[Option[Ty]], want: Ty, have: Ty, bound: Map[Int, List[Int]]) -> Map[Int, List[Int]] = match (settled(vars, want), settled(vars, have)) {
+  (TyFn(wp, wr, we), TyFn(hp, hr, he)) if wp.len() == hp.len() => {
+    let extra = closed(minus(he, we.filter(fn(x: Int) -> Bool { !is_effect_var(x) })))
+    var now = bound
+    for v in we.filter(is_effect_var) {
+      now = now.insert(v, union(now.get_or(v, Nil), extra))
+    }
+    collect_bounds(vars, wr, hr, collect_all(vars, wp, hp, now))
+  },
+  (TyAdt(a, ws), TyAdt(b, hs)) if a == b => collect_all(vars, ws, hs, bound),
+  _ => bound,
+}
+
+fn collect_all(vars: Array[Option[Ty]], ws: List[Ty], hs: List[Ty], bound: Map[Int, List[Int]]) -> Map[Int, List[Int]] =
+  ws.zip(hs).fold(bound, fn(now: Map[Int, List[Int]], x: (Ty, Ty)) -> Map[Int, List[Int]] { collect_bounds(vars, x.0, x.1, now) })
+
+// The capabilities that a call of `fi` needs, its variables being what the
+// arguments bind them to.
+fn bind_effects(fx: Fx, st: St, fi: Int, params: List[Ty], given: List[TExpr]) -> Result[(St, List[Int]), Stop] {
+  let sig = fx.g.sigs.at(fi)
+  if sig.decl.effect_params.is_empty() {
+    return Ok((st, sig.effects))
+  }
+  let pairs = params.zip(given)
+  let bound = pairs.fold(Map.new(), fn(now: Map[Int, List[Int]], x: (Ty, TExpr)) -> Map[Int, List[Int]] { collect_bounds(st.vars, x.0, x.1.ty, now) })
+  let put_in = fn(e: List[Int]) -> List[Int] {
+    e.fold(Nil, fn(all: List[Int], x: Int) -> List[Int] { union(all, if is_effect_var(x) { bound.get_or(x, Nil) } else { Cons(x, Nil) }) })
+  }
+  var now = st
+  for (p, a) in pairs {
+    if has_bound(p) {
+      let want = with_effects(p, put_in)
+      let (vars, fits) = sub_type(now.vars, a.ty, want)
+      now = with_vars(now, vars)
+      if !fits {
+        return wrong(a.span, "type mismatch: expected ${ty_named(fx, settled(vars, want))}, found ${ty_named(fx, settled(vars, a.ty))}, with the capability variables of '${sig.decl.name}' bound to what this call gives them; a function type written without `with` is pure")
+      }
+    }
+  }
+  Ok((now, put_in(sig.effects)))
+}
+
+// An argument whose type is not known yet gets the parameter's, with no
+// capabilities where the call would infer them.
+fn as_pure(st: St, want: Ty, have: Ty) -> St = match settled(st.vars, have) {
+  TyVar(_) if mentions(settled(st.vars, want), is_open_set) => {
+    let (vars, _) = unify(st.vars, with_effects(settled(st.vars, want), fn(e: List[Int]) -> List[Int] { e.filter(fn(x: Int) -> Bool { x < variables_from() || !is_open_set(e) }) }), have)
+    with_vars(st, vars)
+  },
+  _ => st,
+}
+
+// `require` in a closure.
+fn closure_requires(fx: Fx, st: St, w: Within, needed: List[Int], callee: String, s: parser.Span) -> Result[St, Stop] = match w.allowed {
+  None => Ok(with_cx(st, ClosureState { captures: st.cx.captures, captured: st.cx.captured, used: union(st.cx.used, needed), closures: st.cx.closures, outer: st.cx.outer })),
+  Some(allowed) => {
+    let missing = minus(needed, allowed)
+    if missing == Nil {
+      return Ok(st)
+    }
+    let more = effects_named(fx, missing)
+    let all = effects_named(fx, union(allowed, missing))
+    if w.written {
+      wrong(s, "calling '${callee}' needs the capability ${more}, which this closure's header does not allow; change its clause to `with ${all}`")
+    } else {
+      wrong(s, "calling '${callee}' needs the capability ${more}, which this closure's type does not allow; add `with ${all}` to the function type it is passed as")
+    }
+  },
+}
+
+// --------------------------------------------------------------- variables
+
+// The variable `name`. One of a function around is copied into each closure
+// on the way.
+fn look_up(st: St, name: String, s: parser.Span) -> Result[(St, Option[Local]), Stop] {
+  match find_local(st.scopes, name) {
+    Some(v) => return Ok((st, Some(v))),
+    None => {},
+  }
+  match st.cx.captured.get(name) {
+    Some(v) => return Ok((st, Some(v))),
+    None => {},
+  }
+  let (around, rest) = match st.cx.outer {
+    Cons(o, more) => (o, more),
+    Nil => return Ok((st, None)),
+  }
+  let (after, found) = look_up(around, name, s)?
+  match found {
+    None => Ok((st, None)),
+    Some(v) => {
+      if v.mutable {
+        return wrong(s, "a closure cannot use the `var` '${name}': closures capture values, so changes would not be shared; copy it with `let` first, or pass it as an argument")
+      }
+      let index = st.locals.len()
+      let here = Local { index: index, ty: v.ty, mutable: false }
+      let cx = ClosureState { captures: st.cx.captures.push((v.index, index, v.ty)), captured: st.cx.captured.insert(name, here), used: st.cx.used, closures: st.cx.closures, outer: Cons(after, rest) }
+      let taken = St { scopes: st.scopes, locals: st.locals.push(v.ty), loops: st.loops, vars: st.vars, companions: st.companions, bounded: st.bounded, cx: cx }
+      Ok((taken, Some(here)))
+    },
+  }
+}
+
+// A variable, a constant, or a function as a value: a closure that calls it.
+fn variable(fx: Fx, st: St, name: String, expected: Option[Ty], s: parser.Span) -> Result[(St, TExpr), Stop] {
+  let (after, found) = look_up(st, name, s)?
+  match found {
+    Some(v) => return Ok((after, TExpr { kind: XLocal(v.index), ty: v.ty, span: s })),
+    None => {},
+  }
+  let fi = match find_fn(fx, name) {
+    Some(fi) => fi,
+    None => return wrong(s, "unknown variable '${name}'"),
+  }
+  let d = fx.g.sigs.at(fi).decl
+  if is_const(d) {
+    return call_with(fx, st, fi, Nil, s)
+  }
+  if d.params.any(fn(p: parser.Param) -> Bool { p.labelled }) {
+    return todo("labelled arguments")
+  }
+  let (params, args) = made_up(d.params.len(), s)
+  let body = parser.Expr { kind: parser.ECall(name, args), span: s }
+  lambda(fx, st, params, None, Nil, body, if d.effect_params.is_empty() { None } else { expected }, s)
+}
+
+// `$0`, `$1`, ...: parameters that no program can write, and their uses.
+fn made_up(n: Int, s: parser.Span) -> (List[parser.LambdaParam], List[parser.Expr]) {
+  var params: Array[parser.LambdaParam] = []
+  var args: Array[parser.Expr] = []
+  for i in 0..n {
+    let name = "$" + i.to_string()
+    params = params.push(parser.LambdaParam { name: name, ty: None, span: s })
+    args = args.push(parser.Expr { kind: parser.EVar(name), span: s })
+  }
+  (params.to_list(), args.to_list())
+}
+
+// How many fields the constructor `name` has.
+fn ctor_fields(fx: Fx, name: String) -> Int = match find(fx.g.ctors, fx.sig.decl.package, name) {
+  Some((adt, tag)) => match fx.g.adts.at(adt).kind {
+    KEnum(vs) => match vs.get(tag) {
+      Some(v) => v.fields.len(),
+      None => 0,
+    },
+    _ => 0,
+  },
+  None => 0,
+}
+
+// A constructor without its fields: a closure that makes one.
+fn constructor_value(fx: Fx, st: St, name: String, expected: Option[Ty], s: parser.Span) -> Result[(St, TExpr), Stop] {
+  let (params, args) = made_up(ctor_fields(fx, name), s)
+  lambda(fx, st, params, None, Nil, parser.Expr { kind: parser.ECtor(name, args), span: s }, expected, s)
+}
+
+// Checks `e`, knowing the type it should have, from which a closure learns
+// its parameters' types and the capabilities it may use.
+fn expr_with(fx: Fx, st: St, e: parser.Expr, expected: Option[Ty]) -> Result[(St, TExpr), Stop] = match e.kind {
+  parser.ELambda(params, ret, effects, body) => lambda(fx, st, params, ret, effects, body, expected, e.span),
+  parser.EVar(name) => variable(fx, st, name, expected, e.span),
+  parser.ECtor(name, Nil) if ctor_fields(fx, name) > 0 => constructor_value(fx, st, name, expected, e.span),
+  _ => expr(fx, st, e),
+}
+
+// ---------------------------------------------------------------- closures
+
+fn written_type(fx: Fx, t: parser.TypeExpr) -> Result[Ty, Stop] {
+  let d = fx.sig.decl
+  match resolve_type(fx.g.adts, fx.g.type_names, d.package, d.generics, d.effect_params, t) {
+    Ok(ty) => Ok(ty),
+    Err(e) => Err(Wrong(e)),
+  }
+}
+
+fn lambda(fx: Fx, st: St, params: List[parser.LambdaParam], ret: Option[parser.TypeExpr], effects: List[parser.Name], body: parser.Expr, expected: Option[Ty], s: parser.Span) -> Result[(St, TExpr), Stop] {
+  let wanted = match expected {
+    Some(t) => match settled(st.vars, t) {
+      TyFn(ps, r, e) if ps.len() == params.len() => Some((ps, r, e)),
+      _ => None,
+    },
+    None => None,
+  }
+  var now = st
+  var types: Array[Ty] = []
+  var left = match wanted {
+    Some(w) => w.0,
+    None => Nil,
+  }
+  for p in params {
+    let (after, t) = match p.ty {
+      Some(t) => (now, written_type(fx, t)?),
+      None => a_fresh(now),
+    }
+    now = after
+    match left {
+      Cons(want, rest) => {
+        let (tried, same) = unify(now.vars, want, t)
+        let (vars, fits) = if same { (tried, true) } else { sub_type(tried, want, t) }
+        now = with_vars(now, vars)
+        if !fits {
+          if mentions(settled(vars, want), fn(e: List[Int]) -> Bool { e != Nil }) || mentions(settled(vars, t), fn(e: List[Int]) -> Bool { e != Nil }) {
+            return todo("the hint of a parameter's capabilities")
+          }
+          return wrong(p.span, "type mismatch: this parameter should have type ${ty_named(fx, settled(vars, want))}, not ${ty_named(fx, settled(vars, t))}")
+        }
+        left = rest
+      },
+      Nil => {},
+    }
+    types = types.push(t)
+  }
+  let (with_ret, rty) = match ret {
+    Some(t) => (now, written_type(fx, t)?),
+    None => a_fresh(now),
+  }
+  now = with_ret
+  match wanted {
+    Some(w) => {
+      let (vars, _) = unify(now.vars, w.1, rty)
+      now = with_vars(now, vars)
+    },
+    None => {},
+  }
+  // Those its header writes after `with`, or else those of its type.
+  let header = if effects.is_empty() {
+    None
+  } else {
+    match written_type(fx, parser.TFn(Nil, None, effects, s))? {
+      TyFn(_, _, e) => Some(e),
+      _ => None,
+    }
+  }
+  let allowed = match (header, wanted) {
+    (Some(e), _) => Some(e),
+    (None, Some(w)) if !is_open_set(w.2) => Some(w.2),
+    _ => None,
+  }
+  let env = TyFn(Nil, TyUnit, Nil)
+  var inner = St { scopes: Cons(Map.new(), Nil), locals: [env], loops: 0, vars: now.vars, companions: Map.new(), bounded: now.bounded, cx: ClosureState { captures: [], captured: Map.new(), used: Nil, closures: now.cx.closures, outer: Cons(now, now.cx.outer) } }
+  for (p, t) in params.zip(types.to_list()) {
+    if find_local(inner.scopes, p.name).is_some() {
+      return wrong(p.span, "duplicate parameter '${p.name}'")
+    }
+    let (after, _) = declare_local(inner, p.name, t, false)
+    inner = after
+  }
+  let inside = Fx { g: fx.g, sig: fx.sig, ret: rty, within: Some(Within { allowed: allowed, written: header.is_some() }), prelude_from: fx.prelude_from }
+  let (checked, b) = expr(inside, inner, body)?
+  let done = expect(inside, checked, rty, b, body.span)?
+  let needs = match allowed {
+    Some(e) => e,
+    None => done.cx.used,
+  }
+  // Where the type it is used as leaves the result's capabilities to the
+  // call, the result's own say what it needs.
+  let gives = if mentions(settled(done.vars, rty), is_open_set) && settled(done.vars, b.ty) != TyNever { b.ty } else { rty }
+  let ty = TyFn(types.to_list(), gives, needs)
+  let around = match done.cx.outer {
+    Cons(o, _) => o,
+    Nil => now,
+  }
+  let e = fn(kind: TKind, is: Ty) -> TExpr { TExpr { kind: kind, ty: is, span: s } }
+  // The variables it takes with it are read out of the closure first.
+  var loads: Array[TExpr] = []
+  var taken: Array[TExpr] = []
+  for (there, here, t) in done.cx.captures {
+    loads = loads.push(e(XSet(here, e(XLoad(e(XLocal(0), env), loads.len() + 1), t)), TyUnit))
+    taken = taken.push(e(XLocal(there), t))
+  }
+  let whole = if loads.is_empty() { b } else { e(XBlock(loads.to_list(), Some(b)), b.ty) }
+  let index = done.cx.closures.len()
+  let closures = done.cx.closures.push(Closure { params: Cons(env, types.to_list()), ret: rty, effects: needs, locals: done.locals, body: whole })
+  let back = St { scopes: around.scopes, locals: around.locals, loops: around.loops, vars: done.vars, companions: around.companions, bounded: done.bounded, cx: ClosureState { captures: around.cx.captures, captured: around.cx.captured, used: around.cx.used, closures: closures, outer: around.cx.outer } }
+  let (kept, tmp) = new_local(back, ty)
+  Ok((kept, e(XClosure(index, tmp, taken.to_list()), ty)))
+}
+
+fn a_fresh(st: St) -> (St, Ty) = (with_vars(st, st.vars.push(None)), TyVar(st.vars.len()))
+
+// A call of a value, which the source calls `name`.
+fn call_value(fx: Fx, st: St, callee: TExpr, name: String, args: List[parser.Expr], s: parser.Span) -> Result[(St, TExpr), Stop] {
+  let t = settled(st.vars, callee.ty)
+  let (params, ret, effects) = match t {
+    TyFn(ps, r, e) => (ps, r, e),
+    TyVar(_) => return wrong(s, "cannot call '${name}' before its type is known; annotate it, as in `${name}: fn(Int) -> Int`"),
+    _ => {
+      let n = ty_named(fx, t)
+      return if name == "this function value" {
+        wrong(s, "cannot call a value of type ${n}; only functions can be called (or piped into with `|>`)")
+      } else {
+        wrong(s, "'${name}' is not a function; it has type ${n}")
+      }
+    },
+  }
+  let (checked, given) = arguments(fx, st, name, params, args, s)?
+  let after = require(fx, checked, effects, name, s)?
+  let (kept, tmp) = new_local(after, callee.ty)
+  Ok((kept, TExpr { kind: XApply(callee, tmp, given), ty: ret, span: s }))
+}
+
+// ` | [locals] -> result with effects body`
+fn dump_closure(g: Globals, vars: Array[Option[Ty]], c: Closure) -> String {
+  let named = fn(t: Ty) -> String { show(g.adts, g.caps, Nil, with_effects(settled(vars, t), shown_open)) }
+  " | [${c.locals.to_list().map(named).join(", ")}] -> ${named(TyFn(c.params, c.ret, c.effects))} ${dump(g, vars, c.body)}"
+}

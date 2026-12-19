@@ -81,6 +81,15 @@ fn waits(c: Option<&Cancellable>) -> String {
     c.map_or(String::new(), |c| format!(" {} {}", c.value, c.result))
 }
 
+/// A function and its type arguments: `12[Int, String]`.
+fn callee(types: &Types, adts: &[AdtDef], (fi, args): &Instance) -> String {
+    if args.is_empty() {
+        return fi.to_string();
+    }
+    let args: Vec<String> = args.iter().map(|t| show(types, adts, &[], *t)).collect();
+    format!("{fi}[{}]", args.join(", "))
+}
+
 /// `(kind@line:col:Type parts...)`.
 fn dump(types: &Types, adts: &[AdtDef], calls: &[Instance], e: &TExpr, out: &mut String) {
     let mut children: Vec<Option<&TExpr>> = Vec::new();
@@ -115,7 +124,7 @@ fn dump(types: &Types, adts: &[AdtDef], calls: &[Instance], e: &TExpr, out: &mut
         }
         TExprKind::Call(Callee::Pending(slot), xs) => {
             children.extend(xs.iter().map(Some));
-            ("call", format!(" {}", calls[*slot].0))
+            ("call", format!(" {}", callee(types, adts, &calls[*slot])))
         }
         TExprKind::Call(Callee::Builtin(b), xs) => {
             children.extend(xs.iter().map(Some));
@@ -223,7 +232,10 @@ fn dump(types: &Types, adts: &[AdtDef], calls: &[Instance], e: &TExpr, out: &mut
             tmp,
         } => {
             children.extend(args.iter().map(Some));
-            ("spawn", format!(" {} {tmp}", calls[*slot].0))
+            (
+                "spawn",
+                format!(" {} {tmp}", callee(types, adts, &calls[*slot])),
+            )
         }
         TExprKind::Join { task, tmp, cancel } => {
             children.push(Some(task));

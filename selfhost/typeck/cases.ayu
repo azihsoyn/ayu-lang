@@ -37,6 +37,9 @@ fn case_body(f: parser.FnDecl, c: parser.CaseDecl) -> parser.FnDecl {
   test_fn(f, name, None, Nil, parser.Expr { kind: parser.EBlock(body), span: c.body.span }, c.span)
 }
 
+// Whether a function of that name is a case's body, which the host runs.
+fn is_case(name: String) -> Bool = name.starts_with("case \"")
+
 // The test of that case: the test's `each case`, running it.
 fn case_test(f: parser.FnDecl, c: parser.CaseDecl, test_index: Int, case_index: Int) -> Result[parser.FnDecl, TypeError] {
   match (c.param, run_without_value(f.body)) {

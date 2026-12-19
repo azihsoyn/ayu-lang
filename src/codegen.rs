@@ -2539,7 +2539,20 @@ fn shared_alloc_function(alloc: u32, heap_start: i32, bench: Option<BenchGen>) -
     f
 }
 
-/// True if `e` needs the shared memory: it spawns, joins or uses a channel.
+/// What the range analysis proves of a program, as [`emit`] asks it.
+pub(crate) fn ranges_of(program: &TProgram) -> Ranges {
+    let checks: HashSet<(u32, usize, usize)> = program
+        .sites
+        .iter()
+        .filter(|s| s.kind == SiteKind::Overflow)
+        .map(|s| (s.span.file, s.span.line, s.span.col))
+        .collect();
+    let live = reachable(program);
+    Ranges::analyze(&program.types, &program.funcs, &live, &|e: &TExpr| {
+        checks.contains(&(e.span.file, e.span.line, e.span.col))
+    })
+}
+
 /// Which functions can run: those the module's exports and tests reach
 /// through calls, spawns and closures. A package's functions, and the
 /// main package's private ones, are compiled only if they can run, as the
@@ -2586,6 +2599,7 @@ pub fn reachable(program: &TProgram) -> Vec<bool> {
     live
 }
 
+/// True if `e` needs the shared memory: it spawns, joins or uses a channel.
 pub fn uses_threads(e: &TExpr) -> bool {
     let mut found = matches!(
         e.kind,

@@ -1,0 +1,26 @@
+// `ayu run selfhost/range -- file.ayu...`, from the repository root, prints
+// for each program what cannot fail in each of its functions, or the error
+// that stops it. `tests/selfhost.rs` compares that with the Rust compiler's.
+
+import "ir"
+import "perceus"
+import "typeck"
+
+pub fn main() with Stdio, Fs, Env {
+  let prelude = match typeck.read_prelude() {
+    Ok(p) => p,
+    Err(e) => return print(e),
+  }
+  for path in args() {
+    print("== ${path}")
+    match typeck.linked_at(path, prelude) {
+      // (A program may have no functions.)
+      Ok((_, linked)) if linked.is_empty() => {},
+      Ok((g, linked)) => {
+        let p = ir.numbered(perceus.optimize(ir.lower(g, linked)))
+        print(dump_ranges(p, analyze(p)))
+      },
+      Err(e) => print(e),
+    }
+  }
+}

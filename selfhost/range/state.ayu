@@ -1,0 +1,209 @@
+// What the analysis knows at a point of a body, and what a condition adds to
+// it.
+
+import "ir"
+import "typeck"
+
+// An interval for some of the locals (the others may hold anything), or that
+// the point is not reached.
+struct State {
+  live: Bool
+  vars: Map[Int, Iv]
+}
+
+fn knows_nothing() -> State = State { live: true, vars: Map.new() }
+
+fn not_reached() -> State = State { live: false, vars: Map.new() }
+
+fn known(st: State, l: Int) -> Iv = st.vars.get_or(l, top())
+
+fn with_known(st: State, l: Int, v: Iv) -> State = State { live: st.live, vars: if is_top(v) { st.vars.remove(l) } else { st.vars.insert(l, v) } }
+
+// `l` is in `v` too; no value left means that the point is not reached.
+fn narrowed(st: State, l: Int, v: Iv) -> State = match meet(known(st, l), v) {
+  Some(m) => with_known(st, l, m),
+  None => not_reached(),
+}
+
+// What holds after either.
+fn join(a: State, b: State) -> State {
+  if !a.live {
+    return b
+  }
+  if !b.live {
+    return a
+  }
+  let both = a.vars.fold(Map.new(), fn(all: Map[Int, Iv], l: Int, x: Iv) -> Map[Int, Iv] {
+    match b.vars.get(l) {
+      Some(y) => {
+        let h = hull(x, y)
+        if is_top(h) { all } else { all.insert(l, h) }
+      },
+      None => all,
+    }
+  })
+  State { live: true, vars: both }
+}
+
+// `next`, which holds `st`, with each bound that moved since `st` taken all
+// the way, so that a loop's intervals stop growing.
+fn widened(st: State, next: State) -> State = if st.live {
+  next.vars.fold(next, fn(now: State, l: Int, n: Iv) -> State {
+    let o = known(st, l)
+    with_known(now, l, iv(if n.lo < o.lo { lowest() } else { n.lo }, if n.hi > o.hi { highest() } else { n.hi }))
+  })
+} else {
+  next
+}
+
+fn forgotten(st: State, written: Map[Int, Bool]) -> State = State { live: st.live, vars: written.fold(st.vars, fn(vars: Map[Int, Iv], l: Int, _: Bool) -> Map[Int, Iv] { vars.remove(l) }) }
+
+fn same_state(a: State, b: State) -> Bool = a.live == b.live && a.vars.len() == b.vars.len() && a.vars.fold(true, fn(so_far: Bool, l: Int, x: Iv) -> Bool { so_far && b.vars.get(l) == Some(x) })
+
+// -------------------------------------------------------------- conditions
+
+// What is the same all through a function.
+struct Known {
+  // What each function of the program returns: for an `Int`, its interval;
+  // for an object (`Ok(n)`, a struct), one that holds every `Int` field it
+  // may have, `no_int` when it has none (`Err("...")`). The interval of an
+  // expression that is an object means the same.
+  returns: Array[Iv]
+  // Of each function that returns `Array.filled(n, x)` of a parameter `n`,
+  // that parameter.
+  fills: Array[Option[Int]]
+  // Locals the compiler writes by itself: never known.
+  hidden: Array[Bool]
+  // Whether the expression of each number writes a local.
+  writes: Array[Bool]
+}
+
+fn tracked(c: Known, l: Int) -> Bool = !c.hidden.at(l)
+
+// Whether a condition writes no local, so that each local it compares still
+// holds, once it ran, the value it compared.
+fn pure(e: ir.Expr) -> Bool {
+  let itself = match e.kind {
+    ir.EInt(_) | ir.EBool(_) | ir.EChar(_) | ir.EFloat | ir.EStr(_) | ir.EUnit | ir.ELocal(_) | ir.EUnary(_, _) | ir.EBinary(_, _, _) | ir.ECall(_, _) | ir.ELoad(_, _, _) | ir.EOp(_, _, _) | ir.EToStr(_) => true,
+    ir.EBuiltin(name, _) => !host_reads(name),
+    _ => false,
+  }
+  itself && ir.over(e, true, fn(all: Bool, x: ir.Expr) -> Bool { all && pure(x) })
+}
+
+// What the Rust compiler has kinds of expression of their own for.
+fn host_reads(name: String) -> Bool = name == "LogLevel" || name == "HashSeed" || name == "TzData"
+
+// `st`, which holds after `c` ran, narrowed by `c` having been `truth`.
+fn refined(k: Known, c: ir.Expr, truth: Bool, st: State) -> State = if st.live && pure(c) { narrow(k, c, truth, st) } else { st }
+
+fn narrow(k: Known, c: ir.Expr, truth: Bool, st: State) -> State = match c.kind {
+  ir.EBool(b) if b != truth => not_reached(),
+  ir.EUnary("!", x) => narrow(k, x, !truth, st),
+  ir.EBinary(op, l, r) if op == "&&" || op == "||" => {
+    // `l && r` is true when both are; `l || r` is false when both are.
+    let and = op == "&&"
+    let first = narrow(k, l, and, st)
+    if truth == and { narrow(k, r, and, first) } else { join(narrow(k, l, !and, st), narrow(k, r, !and, first)) }
+  },
+  ir.EBinary(op, l, r) if l.ty == typeck.TyInt => match if truth { Some(op) } else { negated(op) } {
+    Some(holds_now) => compared(k, holds_now, l, r, st),
+    None => st,
+  },
+  _ => st,
+}
+
+// `st` where `l op r` holds.
+fn compared(k: Known, op: String, l: ir.Expr, r: ir.Expr, st: State) -> State {
+  let (a, b) = (value(k, l, st), value(k, r, st))
+  let one = match l.kind {
+    ir.ELocal(x) if tracked(k, x) => narrowed_by(st, x, op, b),
+    _ => st,
+  }
+  let two = match r.kind {
+    ir.ELocal(y) if tracked(k, y) && one.live => narrowed_by(one, y, swapped(op), a),
+    _ => one,
+  }
+  rooted(k, rooted(k, two, l, op, b), r, swapped(op), a)
+}
+
+// `x * x <= b`: `x` is within the square root of `b` either side of 0
+// (`while i * i <= n`). The product did not overflow, or the comparison
+// would not have been reached.
+fn rooted(k: Known, st: State, square: ir.Expr, op: String, bound: Iv) -> State {
+  let x = match square.kind {
+    ir.EBinary("*", a, b) => match (a.kind, b.kind) {
+      (ir.ELocal(x), ir.ELocal(y)) if x == y && tracked(k, x) && st.live => x,
+      _ => return st,
+    },
+    _ => return st,
+  }
+  let most = match op {
+    "<=" => bound.hi,
+    "<" if bound.hi > lowest() => bound.hi - 1,
+    _ => -1,
+  }
+  if most < 0 {
+    return st
+  }
+  let root = square_root(most)
+  narrowed(st, x, iv(-root, root))
+}
+
+// `x` narrowed to the values `v` with `v op y` for some `y` in `b`.
+fn narrowed_by(st: State, x: Int, op: String, b: Iv) -> State = match op {
+  "<" if b.hi == lowest() => not_reached(),
+  "<" => narrowed(st, x, iv(lowest(), b.hi - 1)),
+  "<=" => narrowed(st, x, iv(lowest(), b.hi)),
+  ">" if b.lo == highest() => not_reached(),
+  ">" => narrowed(st, x, iv(b.lo + 1, highest())),
+  ">=" => narrowed(st, x, iv(b.lo, highest())),
+  "==" => narrowed(st, x, b),
+  "!=" if b.lo == b.hi => {
+    // Only an end of `x` can be taken off.
+    let a = known(st, x)
+    if a == b {
+      not_reached()
+    } else if a.lo == b.lo {
+      with_known(st, x, iv(a.lo + 1, a.hi))
+    } else if a.hi == b.lo {
+      with_known(st, x, iv(a.lo, a.hi - 1))
+    } else {
+      st
+    }
+  },
+  _ => st,
+}
+
+// The comparison that holds when `op` does not.
+fn negated(op: String) -> Option[String] = match op {
+  "<" => Some(">="),
+  "<=" => Some(">"),
+  ">" => Some("<="),
+  ">=" => Some("<"),
+  "==" => Some("!="),
+  "!=" => Some("=="),
+  _ => None,
+}
+
+// `op` with its operands swapped: `a < b` is `b > a`.
+fn swapped(op: String) -> String = match op {
+  "<" => ">",
+  "<=" => ">=",
+  ">" => "<",
+  ">=" => "<=",
+  _ => op,
+}
+
+// The interval of an `Int` operand of a condition that ran, so that its
+// operations did not fail: literals, locals and arithmetic on them.
+fn value(k: Known, e: ir.Expr, st: State) -> Iv {
+  let o = match e.kind {
+    ir.EInt(n) => return exact(n),
+    ir.ELocal(l) if tracked(k, l) => return known(st, l),
+    ir.EUnary("-", x) => Some(negation(value(k, x, st))),
+    ir.EBinary(op, l, r) if l.ty == typeck.TyInt => operation(op, value(k, l, st), value(k, r, st)),
+    _ => None,
+  }
+  o.and_then(fn(x: Operation) -> Option[Iv] { x.value }).unwrap_or(top())
+}

@@ -1,0 +1,122 @@
+// Which locals an expression writes, and which ones the compiler writes by
+// itself.
+
+import "ir"
+import "typeck"
+
+fn both(a: Map[Int, Bool], xs: List[Int]) -> Map[Int, Bool] = xs.fold(a, fn(all: Map[Int, Bool], l: Int) -> Map[Int, Bool] { all.insert(l, true) })
+
+// The locals that `e` itself writes: by assignment, or by a pattern.
+fn written_here(e: ir.Expr) -> List[Int] = match e.kind {
+  ir.ESet(l, _) => Cons(l, Nil),
+  ir.EMatch(_, _, arms, _) => arms.fold(Nil, fn(all: List[Int], a: ir.Arm) -> List[Int] { ir.binds(a.pat).fold(all, fn(xs: List[Int], l: Int) -> List[Int] { Cons(l, xs) }) }),
+  _ => Nil,
+}
+
+// The same of everything in `e`.
+fn written(e: ir.Expr) -> Map[Int, Bool] = ir.each(e, Map.new(), fn(all: Map[Int, Bool], x: ir.Expr) -> Map[Int, Bool] { both(all, written_here(x)) })
+
+// Says in `all`, by its number, of each expression in `e` whether it writes
+// a local; and whether `e` does.
+fn mark_writes(all: Array[Bool], e: ir.Expr) -> (Array[Bool], Bool) {
+  let (inside, any) = ir.over(e, (all, !written_here(e).is_empty()), fn(now: (Array[Bool], Bool), x: ir.Expr) -> (Array[Bool], Bool) {
+    let (marks, so_far) = now
+    let (after, writes) = mark_writes(marks, x)
+    (after, so_far || writes)
+  })
+  (if any { inside.set(e.id, true) } else { inside }, any)
+}
+
+// The locals that a loop writes only by adding 1 to them (`n = n + 1` or
+// `n = 1 + n`): each counts steps of the run.
+fn counters(cond: ir.Expr, body: ir.Expr) -> List[Int] {
+  let look = fn(now: (Map[Int, Bool], Map[Int, Bool]), e: ir.Expr) -> (Map[Int, Bool], Map[Int, Bool]) {
+    let (all, other) = now
+    match e.kind {
+      ir.ESet(l, v) => (all.insert(l, true), if counts_up(l, v) { other } else { other.insert(l, true) }),
+      _ => (all, both(other, written_here(e))),
+    }
+  }
+  let (all, other) = ir.each(body, ir.each(cond, (Map.new(), Map.new()), look), look)
+  all.keys().filter(fn(l: Int) -> Bool { !other.contains(l) }).to_list()
+}
+
+fn counts_up(l: Int, v: ir.Expr) -> Bool = match v.kind {
+  ir.EBinary("+", a, b) => match (a.kind, b.kind) {
+    (ir.ELocal(m), ir.EInt(1)) => m == l,
+    (ir.EInt(1), ir.ELocal(m)) => m == l,
+    _ => false,
+  },
+  _ => false,
+}
+
+// The locals of `f` that the compiler writes other than by an assignment or
+// a pattern that the analysis follows: its temporaries, what a constructor's
+// pattern binds in other fields than `Int`s, a received value.
+fn hidden(f: ir.Fn) -> Array[Bool] {
+  let hide = fn(all: Array[Bool], xs: List[Int]) -> Array[Bool] { xs.fold(all, fn(now: Array[Bool], l: Int) -> Array[Bool] { now.set(l, true) }) }
+  let look = fn(all: Array[Bool], e: ir.Expr) -> Array[Bool] {
+    match e.kind {
+      ir.EAlloc(tmp, _, _) => all.set(tmp, true),
+      ir.ESpawn(_, tmp, _) => all.set(tmp, true),
+      ir.EClosure(_, tmp, _) => all.set(tmp, true),
+      ir.EApply(_, tmp, _) => all.set(tmp, true),
+      ir.EOp(_, tmps, _) => hide(all, tmps),
+      ir.ETask("select", numbers, _) => hide(all, select_locals(numbers.to_array())),
+      ir.ETask(_, tmps, _) => hide(all, tmps),
+      ir.EMatch(_, local, arms, reuse) => {
+        let own = match reuse {
+          Some(r) => all.set(local, true).set(r, true),
+          None => all.set(local, true),
+        }
+        arms.fold(own, fn(now: Array[Bool], a: ir.Arm) -> Array[Bool] {
+          let back = match a.restore {
+            Some(l) => now.set(l, true),
+            None => now,
+          }
+          match a.pat {
+            typeck.QCtor(_, fields) => fields.fold(back, fn(so_far: Array[Bool], p: (typeck.TPat, typeck.Ty)) -> Array[Bool] {
+              match p.0 {
+                typeck.QBind(_) if p.1 == typeck.TyInt => so_far,
+                _ => hide(so_far, ir.binds(p.0)),
+              }
+            }),
+            _ => back,
+          }
+        })
+      },
+      _ => all,
+    }
+  }
+  let start = f.locals.map(fn(_: typeck.Ty) -> Bool { false })
+  let first = match f.result_at {
+    Some(l) => start.set(l, true),
+    None => start,
+  }
+  ir.roots(f).fold(first, fn(all: Array[Bool], e: ir.Expr) -> Array[Bool] { ir.each(e, all, look) })
+}
+
+// The locals among the numbers of a `select`: each arm has whether it waits
+// for the close, and three locals; after the arms come whether there are a
+// `cancelled` and a `default`, and two locals.
+fn select_locals(numbers: Array[Int]) -> List[Int] {
+  let arms = numbers.len() - 4
+  numbers.enumerate().filter(fn(x: (Int, Int)) -> Bool { if x.0 < arms { x.0 % 4 != 0 } else { x.0 >= arms + 2 } }).map(fn(x: (Int, Int)) -> Int { x.1 }).to_list()
+}
+
+// The parameter `n` of a function whose body ends in `raw_fill(n, x)` of a
+// parameter it does not assign (the prelude's `filled_array` and
+// `filled_bytes`): what it returns is `n` long, or empty, which its interval,
+// one for every call, cannot say.
+fn fill_param(f: ir.Fn) -> Option[Int] = match last_of(f.body).kind {
+  ir.EOp("ArrayFill", _, Cons(_, Cons(n, _))) => match n.kind {
+    ir.ELocal(l) if l < f.params && !written(f.body).contains(l) => Some(l),
+    _ => None,
+  },
+  _ => None,
+}
+
+fn last_of(e: ir.Expr) -> ir.Expr = match e.kind {
+  ir.EBlock(_, Some(tail)) => last_of(tail),
+  _ => e,
+}

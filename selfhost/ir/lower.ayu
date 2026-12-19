@@ -34,6 +34,7 @@ fn lower_fn(n: Names, f: typeck.Linked) -> Fn {
     promises: of("ensures"),
     result_at: f.result_at,
     body: lower_expr(n, f.body),
+    size: 0,
     borrowed: [],
   }
 }
@@ -81,5 +82,5 @@ fn lower_expr(n: Names, e: typeck.TExpr) -> Expr {
     typeck.XBreak => EBreak,
     typeck.XContinue => EContinue,
   }
-  Expr { kind: kind, ty: e.ty, span: e.span }
+  Expr { id: 0, kind: kind, ty: e.ty, span: e.span }
 }

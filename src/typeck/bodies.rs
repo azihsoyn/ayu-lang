@@ -170,6 +170,42 @@ pub fn counted(program: &Program) -> Result<String, CompileError> {
     Ok(dump_linked(&typed, &names, true))
 }
 
+/// What the range analysis ([`crate::range`]) proves of each function after
+/// [`crate::perceus::optimize`], one a line: the place of each operation and
+/// what cannot happen there, `o` for an overflow or an index or an amount
+/// out of range, `z` for a division by 0, `u` for a negative dividend.
+pub fn ranges(program: &Program) -> Result<String, CompileError> {
+    let mut typed = check_versioned(program, &[], Versions::default())?;
+    let (names, _) = linked_names(program, &typed)?;
+    crate::perceus::optimize(&mut typed);
+    let found = crate::codegen::ranges_of(&typed);
+    fn walk(e: &TExpr, found: &crate::range::Ranges, all: &mut Vec<String>) {
+        let mut marks = String::new();
+        for (yes, mark) in [
+            (found.no_overflow(e), 'o'),
+            (found.nonzero_divisor(e), 'z'),
+            (found.unsigned_division(e), 'u'),
+        ] {
+            marks.extend(yes.then_some(mark));
+        }
+        if !marks.is_empty() {
+            all.push(format!("{}:{}{marks}", e.span.line, e.span.col));
+        }
+        for_each_child_ref(e, &mut |c| walk(c, found, all));
+    }
+    let mut out = String::new();
+    for (f, name) in typed.funcs.iter().zip(&names) {
+        let mut all = Vec::new();
+        for (_, c) in f.requires.iter().chain(&f.ensures) {
+            walk(c, &found, &mut all);
+        }
+        walk(&f.body, &found, &mut all);
+        all.sort();
+        out += &format!("{name}\t{}\n", all.join(" "));
+    }
+    Ok(out)
+}
+
 /// The name of each function, and for a closure its number in its function.
 fn linked_names(
     program: &Program,

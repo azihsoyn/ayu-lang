@@ -381,8 +381,8 @@ fn invariant_fn(s: &StructDecl) -> Option<Item> {
 }
 
 /// The attributes there are (SPEC §4, attributes).
-const ATTRIBUTES: [&str; 8] = [
-    "allow", "arg", "database", "health", "json", "route", "table", "xml",
+const ATTRIBUTES: [&str; 9] = [
+    "allow", "arg", "column", "database", "health", "json", "route", "table", "xml",
 ];
 
 /// Where attributes stand, for checking that they may.
@@ -396,11 +396,12 @@ enum Place<'a> {
 
 /// Which derives of a type read attributes: `@json` is read by `derives
 /// Json` (or `ToJson`, `FromJson`), `@xml` by `derives Xml` (or `ToXml`,
-/// `FromXml`).
+/// `FromXml`), `@column` by `derives Table` and `derives Row`.
 #[derive(Clone, Copy)]
 struct Reads {
     json: bool,
     xml: bool,
+    columns: bool,
 }
 
 impl Reads {
@@ -409,6 +410,7 @@ impl Reads {
         Reads {
             json: any(&crate::derive::JSON_DERIVES),
             xml: any(&crate::derive::XML_DERIVES),
+            columns: any(&["Table", "Row"]),
         }
     }
 }
@@ -419,6 +421,7 @@ fn check_places(attrs: &[Attribute], place: Place) -> PResult<()> {
             ("allow" | "health", Place::Function) => {}
             ("json", Place::Type(_, r)) if r.json => {}
             ("xml", Place::Type(_, r)) if r.xml => {}
+            ("column", Place::Type(_, r)) if r.columns => {}
             // What it says, and whether the type derives `Args`, `derives
             // Args` checks (`src/derive.rs`).
             ("arg", Place::Type(..)) => {}
@@ -460,6 +463,20 @@ fn check_places(attrs: &[Attribute], place: Place) -> PResult<()> {
                 return Err(CompileError::new(
                     a.span,
                     "`@table` goes before a struct that derives Table",
+                ));
+            }
+            ("column", Place::Type(name, _)) => {
+                return Err(CompileError::new(
+                    a.span,
+                    format!(
+                        "`@column` is read by `derives Table` and `derives Row`, which '{name}' does not have"
+                    ),
+                ));
+            }
+            ("column", _) => {
+                return Err(CompileError::new(
+                    a.span,
+                    "`@column` goes before a field of a struct that derives Table or Row",
                 ));
             }
             ("json", Place::Type(name, _)) => {
@@ -1323,7 +1340,7 @@ impl Parser<'_> {
                 return Err(CompileError::new(
                     span,
                     format!(
-                        "unknown attribute '@{name}'; the attributes are @allow, @arg, @database, @health, @json, @route, @table and @xml"
+                        "unknown attribute '@{name}'; the attributes are @allow, @arg, @column, @database, @health, @json, @route, @table and @xml"
                     ),
                 ));
             }
@@ -1348,8 +1365,9 @@ impl Parser<'_> {
                 continue;
             }
             // `@table("orders", ...)`: the table's name, then what is named;
-            // `@database("billing")`: the database's.
-            if (name == "table" || name == "database")
+            // `@database("billing")`: the database's; `@column("total")`: the
+            // column's.
+            if matches!(name.as_str(), "table" | "database" | "column")
                 && let Tok::Str(table) = self.peek().clone()
             {
                 let at = self.bump().span;

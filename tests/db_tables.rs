@@ -172,6 +172,34 @@ fn what_is_written_wrong_says_so() {
             "type B does not implement trait 'std/db.Database'",
         ),
         (
+            "struct A {\n  @column(\"a\")\n  id: Int\n}",
+            "`@column` is read by `derives Table` and `derives Row`, which 'A' does not have",
+        ),
+        (
+            "@column(\"a\")\nfn f() {}",
+            "`@column` goes before a field of a struct that derives Table or Row",
+        ),
+        (
+            "@column(\"a\")\nstruct A derives Row { id: Int }",
+            "`@column` goes before a field",
+        ),
+        (
+            "struct A derives Row {\n  @column(\"\")\n  id: Int\n}",
+            "`@column` takes the column's name alone",
+        ),
+        (
+            "struct A derives Row {\n  @column(\"a\", of: 1)\n  id: Int\n}",
+            "`@column` takes the column's name alone",
+        ),
+        (
+            "struct A derives Row {\n  @column(\"a\")\n  @column(\"b\")\n  id: Int\n}",
+            "a field is one column",
+        ),
+        (
+            "struct A derives Row {\n  @column(\"b\")\n  a: Int\n  b: Int\n}",
+            "the fields 'a' and 'b' are both the column \"b\"",
+        ),
+        (
             "struct B derives Database {}",
             "'B' derives Database and has no name: add `@database(\"...\")` before it",
         ),
@@ -403,4 +431,110 @@ pub fn main() {}
             "{out}"
         );
     }
+}
+
+/// `pool.rows` reads what has `Row`, which is not how JSON is read.
+#[test]
+fn a_row_is_read_by_its_own_trait() {
+    refused(
+        "import \"std/db\"\nimport \"std/json\"\nstruct A derives FromJson { id: Int }\nfn f(pool: db.Pool[db.Main]) -> Result[Array[A], db.Error] with Db = pool.rows(t\"select 1 as id\")\npub fn main() {}\n",
+        "type A does not implement trait 'std/db.Row'",
+    );
+}
+
+/// What each type reads of a row, with `@column` in a table, in a struct picked
+/// from it, and left behind by a rename.
+#[test]
+fn rows_are_read_by_column() {
+    let out = common::printed(
+        r#"import "std/db"
+import "std/json"
+import "std/uuid"
+
+enum Plan derives Show, FromJson { Free, Pro }
+
+impl db.Row for Plan {
+  fn read_row(row: db.Cells) -> Result[Plan, db.Error] = row.value()
+}
+
+@table("customers")
+struct Customer derives Table, Row, Show {
+  @column("customer_id")
+  id: Int
+  @column("the \"plan\" \${x}")
+  plan: Plan
+  note: Option[String]
+}
+
+struct Card = Customer pick(id, plan) derives Row, Show
+struct Other = Customer pick(id as other) derives Row, Show
+
+fn shown[T: db.Row + Show](of: Option[T], text: String) -> String {
+  let rows: Result[Array[T], db.Error] = db.read_rows(text)
+  match rows {
+    Ok(all) => "${all}"
+    Err(e) => "${e}"
+  }
+}
+
+fn none[T]() -> Option[T] = None
+
+fn columns[T: db.RowOf[CustomerColumns]](of: Option[T]) -> String =
+  db.join(T.columns(of, Customer.table().columns("c")), between: t", ").text()
+
+pub fn main() with Stdio {
+  let customer: Option[Customer] = none()
+  let card: Option[Card] = none()
+  let other: Option[Other] = none()
+  print(columns(customer))
+  print(columns(card))
+  print(columns(other))
+  let whole = "[{\"customer_id\": 1, \"the \\\"plan\\\" \${x}\": \"Pro\", \"note\": null, \"more\": 1}]"
+  print(shown(customer, whole))
+  print(shown(card, whole))
+  print(shown(other, "[{\"other\": 3}]"))
+  // An `Option` is a column that may be null, not one that may be missing.
+  print(shown(customer, "[{\"customer_id\": 1, \"the \\\"plan\\\" \${x}\": \"Pro\"}]"))
+  print(shown(other, "[{\"other\": 3}, {\"other\": \"hunter2\"}]"))
+  let int: Option[Int] = none()
+  let maybe: Option[Option[String]] = none()
+  let many: Option[Array[Int]] = none()
+  let id: Option[uuid.Uuid] = none()
+  let price: Option[Decimal] = none()
+  let plan: Option[Plan] = none()
+  print(shown(int, "[{\"count\": 2}]"))
+  print(shown(maybe, "[{\"a\": null}, {\"a\": \"x\"}]"))
+  print(shown(many, "[{\"a\": [1, 2]}]"))
+  print(shown(id, "[{\"a\": \"67e55044-10b1-426f-9247-bb680e5fe0c8\"}]"))
+  print(shown(price, "[{\"a\": \"1.50\"}]"))
+  print(shown(plan, "[{\"a\": \"Free\"}]"))
+  print(shown(int, "[{\"a\": 1, \"b\": 2}]"))
+  print(shown(int, "[{}]"))
+  print(shown(int, "[{\"a\": 1}, {\"a\": \"hunter2\"}]"))
+}
+"#,
+    );
+    let out: Vec<String> = out.iter().map(|v| v.to_string()).collect();
+    assert_eq!(
+        out,
+        [
+            r#""c"."customer_id" as "customer_id", "c"."the ""plan"" ${x}" as "the ""plan"" ${x}", "c"."note" as "note""#,
+            r#""c"."customer_id" as "customer_id", "c"."the ""plan"" ${x}" as "the ""plan"" ${x}""#,
+            r#""c"."customer_id" as "other""#,
+            "[Customer { id: 1, plan: Pro, note: None }]",
+            "[Card { id: 1, plan: Pro }]",
+            "[Other { other: 3 }]",
+            "a row is not what is read: row[0].note: the field is missing",
+            "a row is not what is read: row[1].other: expected an Int, found a String",
+            "[2]",
+            r#"[None, Some("x")]"#,
+            "[[1, 2]]",
+            "[67e55044-10b1-426f-9247-bb680e5fe0c8]",
+            "[1.50]",
+            "[Free]",
+            "a row is not what is read: row[0]: expected a row of one column: a type that is not a struct reads one",
+            "a row is not what is read: row[0]: expected a row of one column: a type that is not a struct reads one",
+            "a row is not what is read: row[1]: expected an Int, found a String",
+        ]
+    );
 }

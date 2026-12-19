@@ -27,9 +27,8 @@
 // ```
 
 import "std/db"
-import "std/json"
 
-struct Customer derives Eq, Show, FromJson {
+struct Customer derives Eq, Show, Row {
   id: Int
   // Personal data: written to the database as it is, shown as `***`.
   email: PII[String]

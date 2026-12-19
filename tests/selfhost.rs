@@ -793,6 +793,19 @@ fn parser_agrees_on_the_repository() {
 fn parser_agrees_on_edge_cases() {
     let cases = [
         // databases, tables and rows (std/db)
+        "import \"std/db\"\n@table(\"t\")\nstruct S derives Table, Row {\n  @column(\"a \\\"b\\\" $c\")\n  x: Int\n  y: Int\n}",
+        "import \"std/db\"\nstruct S derives Row {\n  @column(\"a\", of: 1)\n  x: Int\n}",
+        "import \"std/db\"\nstruct S derives Row {\n  @column(a)\n  x: Int\n}",
+        "import \"std/db\"\nstruct S derives Row {\n  @column(name: \"a\")\n  x: Int\n}",
+        "import \"std/db\"\nstruct S derives Row {\n  @column(\"\")\n  x: Int\n}",
+        "import \"std/db\"\nstruct S derives Row {\n  @column(\"a\")\n  @column(\"b\")\n  x: Int\n}",
+        "import \"std/db\"\nstruct S derives Row {\n  @column(\"y\")\n  x: Int\n  y: Int\n}",
+        "import \"std/db\"\n@column(\"a\")\nstruct S derives Row { x: Int }",
+        "import \"std/db\"\n@column(\"a\")\nstruct S { x: Int }",
+        "import \"std/db\"\nstruct S derives Json {\n  @column(\"a\")\n  x: Int\n}",
+        "import \"std/db\"\n@column(\"a\")\nfn f() {}",
+        "import \"std/db\"\nenum E {\n  @column(\"a\")\n  A\n}",
+        "import \"std/db\"\nenum E derives Row {\n  @column(\"a\")\n  A\n}",
         "import \"std/db\"\n@database(\"b\")\nstruct B derives Database {}",
         "import \"std/db\"\n@database(\"b_2\")\npub struct B derives Database {}",
         "import \"std/db\"\nstruct B derives Database {}",
@@ -1655,6 +1668,8 @@ fn declarations_agree_with_packages() {
         "import \"std/db\"\nimport \"tables\"\n@database(\"b\")\nstruct B derives Database {}\n@table(\"a\", in: B)\nstruct A derives Table { id: Int }\n@table(\"c\", in: tables.Crm)\nstruct C derives Table { id: Int }",
         "import \"std/db\"\nimport \"tables\"\n@database(\"crm\")\nstruct B derives Database {}",
         "import \"std/db\"\n@database(\"b\")\nstruct B derives Database {}\n@database(\"c\")\nstruct C derives Database {}\n@database(\"b\")\nstruct D derives Database {}",
+        "import \"std/db\"\n@table(\"a\")\nstruct A derives Table {\n  @column(\"a_id\")\n  id: Int\n  @column(\"n\")\n  name: String\n}\nstruct B = A pick(id, name as other) derives Row\nstruct C = A omit(id)",
+        "import \"std/db\"\nstruct A derives Row {\n  @column(\"b\")\n  id: Int\n}\nstruct D { b: Int }\nstruct B = A + D derives Row",
     ];
     let mut files: Vec<PathBuf> = cases
         .iter()

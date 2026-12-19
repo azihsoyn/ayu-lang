@@ -10,6 +10,7 @@
 // (SPEC §10.4, "An app and the page's JavaScript"), the way the editors' bar
 // (site/controls) does.
 
+import "std/browser"
 import "std/html"
 import "std/json"
 
@@ -51,9 +52,9 @@ pub enum Msg derives Eq, Show {
 
 pub fn start() -> Tour = Tour { lessons: [], at: -1, done: [] }
 
-fn ask(t: ToPage) -> html.Cmd[Msg] = html.to_js(t)
+fn ask(t: ToPage) -> browser.Cmd[Msg] = browser.to_js(t)
 
-pub fn update(t: Tour, msg: Msg) -> (Tour, Array[html.Cmd[Msg]]) = match msg {
+pub fn update(t: Tour, msg: Msg) -> (Tour, Array[browser.Cmd[Msg]]) = match msg {
   Heard(Opened(lessons, page, runs, done)) => {
     // A page no longer in the tour is forgotten.
     let known = done.filter(fn(p: String) -> Bool { place(lessons, p) >= 0 })
@@ -69,7 +70,7 @@ pub fn update(t: Tour, msg: Msg) -> (Tour, Array[html.Cmd[Msg]]) = match msg {
 }
 
 // The lesson shown is done.
-fn finish(t: Tour) -> (Tour, Array[html.Cmd[Msg]]) = match t.lessons.get(t.at) {
+fn finish(t: Tour) -> (Tour, Array[browser.Cmd[Msg]]) = match t.lessons.get(t.at) {
   Some(l) if !t.done.contains(l.page) => {
     let done = t.done.push(l.page)
     (t.with_done(done), [ask(Remember(pages: done))])
@@ -116,7 +117,7 @@ pub fn view(t: Tour) -> html.Html[Msg] {
   </nav>
 }
 
-pub fn main() -> html.App[Tour, Msg] with Dom = html.program((start(), []), update, view).js(Heard)
+pub fn main() -> browser.App[Tour, Msg] with Dom = browser.program((start(), []), update, view).js(Heard)
 
 fn three() -> Array[Lesson] = [
   Lesson { title: "Hello, Ayu", page: "01-hello" }

@@ -150,7 +150,7 @@ pub enum Builtin {
     NetFailed,
     /// That call's error message, of any length.
     NetError,
-    // The `Dom` builtins, which `std/html` draws a page with (SPEC §10.4).
+    // The `Dom` builtins, which `std/browser` draws a page with (SPEC §10.4).
     // The host builds a description of the page from these calls and, at
     // `dom_commit()`, updates the document to match it.
     /// `dom_open(tag)`: starts an element, a child of the one open.
@@ -9760,10 +9760,21 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         }
         self.used_effects = self.used_effects.union(needed);
         let missing = needed.minus(self.effects);
+        let fname = &self.decl.name;
+        // Only a page has `Dom`, and a page runs the app that `main` returns
+        // (SPEC §10.4): another `main` would draw nothing, and say nothing.
+        if fname == "main"
+            && needed.contains(Effect::Dom)
+            && !matches!(&self.decl.ret, Some(TypeExpr::Named(n, _, _)) if n == "std/browser.App")
+        {
+            return self.err(
+                span,
+                format!("'{callee}' runs only in a browser (it needs the capability Dom), where `main` returns the app: `pub fn main() -> browser.App[State, Msg] with Dom`, built with `ayu build --target web`"),
+            );
+        }
         if missing.is_empty() {
             return Ok(());
         }
-        let fname = &self.decl.name;
         // `fn make() -> fn() -> Int with Stdio`: the clause is the returned
         // function's.
         let returned = self.decl.effects.is_empty()

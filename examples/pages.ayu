@@ -2,7 +2,7 @@
 // a page, at the path its `@route` gives. `Page.parse(u)` reads an address
 // into a page, and `p.href()` writes a page's address, so a link cannot go
 // to a page that is not there. A web app hears its address with
-// `.url(fn(u: url.Url) -> Msg { Opened(Page.parse(u)) })` (std/html).
+// `.url(fn(u: url.Url) -> Msg { Opened(Page.parse(u)) })` (std/browser).
 //
 // A field whose type is another table takes the rest of the path: the
 // pages under `/admin` are a table of their own, and so are a list's

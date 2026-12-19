@@ -7,6 +7,7 @@ mod common;
 use common::*;
 
 const APP: &str = r#"
+import "std/browser"
 import "std/html"
 
 struct Item derives Eq, Show {
@@ -38,7 +39,7 @@ enum Msg derives Eq, Show {
 
 fn item(id: Int) -> Item = Item { id: id, label: "item ${id}", done: false }
 
-fn update(m: Model, msg: Msg) -> (Model, Array[html.Cmd[Msg]]) = match msg {
+fn update(m: Model, msg: Msg) -> (Model, Array[browser.Cmd[Msg]]) = match msg {
   Add => (Model { items: m.items.push(item(m.next)), selected: m.selected, next: m.next + 1, loud: m.loud, clicks: m.clicks + 1 }, [])
   AddFront => {
     var items = [item(m.next)]
@@ -81,12 +82,13 @@ fn view(m: Model) -> html.Html[Msg] =
     </ul>
   </div>
 
-pub fn main() -> html.App[Model, Msg] with Dom = html.program((Model { items: [item(1), item(2), item(3)], selected: 0, next: 4, loud: false, clicks: 0 }, []), update, view)
+pub fn main() -> browser.App[Model, Msg] with Dom = browser.program((Model { items: [item(1), item(2), item(3)], selected: 0, next: 4, loud: false, clicks: 0 }, []), update, view)
 "#;
 
 // The shapes the first does not have: `let`s in `view`, typing, checkboxes,
 // keys, a loop without keys over `enumerate`, `$if`.
 const FORM: &str = r#"
+import "std/browser"
 import "std/html"
 
 struct Row derives Eq {
@@ -144,7 +146,7 @@ fn view(f: Form) -> html.Html[Msg] {
   </section>
 }
 
-pub fn main() -> html.App[Form, Msg] with Dom = html.app(Form { rows: [], draft: "", show_done: false, pressed: 0 }, update, view)
+pub fn main() -> browser.App[Form, Msg] with Dom = browser.app(Form { rows: [], draft: "", show_done: false, pressed: 0 }, update, view)
 "#;
 
 const DRIVE: &str = r#"
@@ -309,7 +311,8 @@ fn links() -> String {
 
 /// The same in a page written with functions, whose `attr` says on the
 /// element that it refused an address.
-const LINK_FNS: &str = r#"import "std/html"
+const LINK_FNS: &str = r#"import "std/browser"
+import "std/html"
 
 enum Msg derives Eq, Show { Turn, Same }
 
@@ -330,7 +333,7 @@ fn view(m: Model) -> html.Html[Msg] = html.div([], [
   html.el("b", [html.attr("OnClick", "${m.n}")], [html.text("five")]),
 ])
 
-pub fn main() -> html.App[Model, Msg] with Dom = html.app(Model { on: false, n: 0 }, update, view)
+pub fn main() -> browser.App[Model, Msg] with Dom = browser.app(Model { on: false, n: 0 }, update, view)
 "#;
 
 #[test]
@@ -491,6 +494,7 @@ fn a_page_that_shows_personal_data_is_marked() {
 const DASH: &str = r##"// A heavier page: 100,000 rows, filtered as one types, with totals per
 // category and the 100 largest of what matches. Written as one would,
 // with no regard for the cost: `view` filters, groups and sorts.
+import "std/browser"
 import "std/html"
 
 struct Row derives Eq, Show {
@@ -533,7 +537,7 @@ fn load(n: Int) -> Array[Row] {
   rows
 }
 
-fn update(m: Model, msg: Msg) -> (Model, Array[html.Cmd[Msg]]) = match msg {
+fn update(m: Model, msg: Msg) -> (Model, Array[browser.Cmd[Msg]]) = match msg {
   Load => (Model { rows: load(60), query: m.query }, [])
   Query(q) => (Model { rows: m.rows, query: q }, [])
 }
@@ -586,13 +590,14 @@ fn view(m: Model) -> html.Html[Msg] {
   </div>
 }
 
-pub fn main() -> html.App[Model, Msg] with Dom = html.program((Model { rows: [], query: "" }, []), update, view)
+pub fn main() -> browser.App[Model, Msg] with Dom = browser.program((Model { rows: [], query: "" }, []), update, view)
 "##;
 
 /// The dashboard written with the operators of arrays, whose lets follow
 /// the rows by their changes (`ayu_env_step`).
 const DASH_OPS: &str = r##"// The page of ../dash, with `view` written with the operators of arrays
 // (filter, sum_by, sort_by, take) where ../dash has loops of its own.
+import "std/browser"
 import "std/html"
 
 struct Row derives Eq, Show {
@@ -638,7 +643,7 @@ fn load(n: Int) -> Array[Row] {
   rows
 }
 
-fn update(m: Model, msg: Msg) -> (Model, Array[html.Cmd[Msg]]) = match msg {
+fn update(m: Model, msg: Msg) -> (Model, Array[browser.Cmd[Msg]]) = match msg {
   Load => (Model { rows: load(60), query: m.query, edits: 0 }, [])
   Query(q) => (Model { rows: m.rows, query: q, edits: m.edits }, [])
   // A row's value changes: the next row of a fixed stride.
@@ -691,7 +696,7 @@ fn view(m: Model) -> html.Html[Msg] {
   </div>
 }
 
-pub fn main() -> html.App[Model, Msg] with Dom = html.program((Model { rows: [], query: "", edits: 0 }, []), update, view)
+pub fn main() -> browser.App[Model, Msg] with Dom = browser.program((Model { rows: [], query: "", edits: 0 }, []), update, view)
 "##;
 
 #[test]
@@ -1317,10 +1322,11 @@ fn a_rows_change_costs_the_dashboard_only_the_change() {
 
 /// A counter of `std/html`'s `program`, whose update, `main` or a helper
 /// may give commands or listen: `update` is what `Up` does, `main` what
-/// follows `html.program(..)`, and `extra` more functions of the program.
+/// follows `browser.program(..)`, and `extra` more functions of the program.
 fn counter_with(update: &str, main: &str, extra: &str) -> String {
     format!(
-        r#"import "std/html"
+        r#"import "std/browser"
+import "std/html"
 import "std/json"
 
 struct M derives Eq, Show, Json {{
@@ -1335,7 +1341,7 @@ enum Msg derives Eq, Show {{
 
 {extra}
 
-fn update(m: M, msg: Msg) -> (M, Array[html.Cmd[Msg]]) = match msg {{
+fn update(m: M, msg: Msg) -> (M, Array[browser.Cmd[Msg]]) = match msg {{
   Up => {update}
   Tick => (M {{ n: m.n + 2 }}, [])
   Got(k) => (M {{ n: k }}, [])
@@ -1343,7 +1349,7 @@ fn update(m: M, msg: Msg) -> (M, Array[html.Cmd[Msg]]) = match msg {{
 
 fn view(m: M) -> html.Html[Msg] = <button onclick=${{Up}}>${{m.n}}</button>
 
-pub fn main() -> html.App[M, Msg] with Dom = html.program((M {{ n: 0 }}, []), update, view){main}
+pub fn main() -> browser.App[M, Msg] with Dom = browser.program((M {{ n: 0 }}, []), update, view){main}
 "#
     )
 }
@@ -1359,6 +1365,12 @@ fn runtime_written(label: &str, src: &str) -> String {
     )
     .unwrap();
     std::fs::write(dir.join("app.ayu"), src).unwrap();
+    std::fs::create_dir(dir.join("cmds")).unwrap();
+    std::fs::write(
+        dir.join("cmds/cmds.ayu"),
+        "import \"std/browser\"\npub fn later[M](msg: M) -> browser.Cmd[M] = browser.after(10, msg)\n",
+    )
+    .unwrap();
     let out = dir.join("out");
     let run = std::process::Command::new(env!("CARGO_BIN_EXE_ayu"))
         .args([
@@ -1384,7 +1396,7 @@ fn runtime_written(label: &str, src: &str) -> String {
 
 #[test]
 fn an_app_that_gives_commands_or_listens_gets_the_whole_runtime() {
-    // (`setInterval` is how the runtime listens to `html.every`, and only
+    // (`setInterval` is how the runtime listens to `browser.every`, and only
     // the whole runtime has it.)
     let up = "(M { n: m.n + 1 }, [])";
     let plain = runtime_written("plain", &counter_with(up, "", ""));
@@ -1392,17 +1404,17 @@ fn an_app_that_gives_commands_or_listens_gets_the_whole_runtime() {
         !plain.contains("setInterval"),
         "an app of no commands gets the lean runtime"
     );
-    let later = "fn later(msg: Msg) -> html.Cmd[Msg] = html.after(10, msg)";
-    let listens = "fn listens(m: M) -> Array[html.Sub[Msg]] = [html.every(1000, Tick)]";
+    let later = "fn later(msg: Msg) -> browser.Cmd[Msg] = browser.after(10, msg)";
+    let listens = "fn listens(m: M) -> Array[browser.Sub[Msg]] = [browser.every(1000, Tick)]";
     for (label, update, main, extra) in [
-        ("after", "(m, [html.after(5, Tick)])", "", ""),
+        ("after", "(m, [browser.after(5, Tick)])", "", ""),
         ("helper", "(m, [later(Tick)])", "", later),
         // A function that gives a command, though nothing calls it.
         ("unused", up, "", later),
-        ("to_js", "(m, [html.to_js(m.n)])", "", ""),
+        ("to_js", "(m, [browser.to_js(m.n)])", "", ""),
         (
             "download",
-            "(m, [html.download(\"n.txt\", \"text/plain\", \"1\".to_bytes())])",
+            "(m, [browser.download(\"n.txt\", \"text/plain\", \"1\".to_bytes())])",
             "",
             "",
         ),
@@ -1416,6 +1428,17 @@ fn an_app_that_gives_commands_or_listens_gets_the_whole_runtime() {
             "{label}: the app was given the lean runtime"
         );
     }
+    // What gives the command is in another package of the project.
+    let apart = counter_with("(m, [cmds.later(Tick)])", "", "").replacen(
+        "import \"std/html\"",
+        "import \"cmds\"\nimport \"std/html\"",
+        1,
+    );
+    assert!(apart.contains("import \"cmds\""));
+    assert!(
+        runtime_written("apart", &apart).contains("setInterval"),
+        "a command made in another package: the app was given the lean runtime"
+    );
 }
 
 /// Builds `app` with and without derived updates and drives both with the
@@ -1466,12 +1489,13 @@ fn commutes(label: &str, app_src: &str) {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A sorted list kept as runs (`html.Sorted`, what `sort_by(c).take(k)`
+/// A sorted list kept as runs (`browser.Sorted`, what `sort_by(c).take(k)`
 /// in view is followed as), changed 400 times by elements taken out, put
 /// in (enough for runs to split) and replaced, some equal by the order to
 /// others but not the same: always the list sort_by gives, or worked out
 /// whole where only the list knows the order; and `top_k` is `take` of it.
-const SORTED_RUNS: &str = r##"import "std/html"
+const SORTED_RUNS: &str = r##"import "std/browser"
+import "std/html"
 
 // Elements ordered by their first number only: ones with the same first
 // number and another second are equal by `cmp` but not `==`.
@@ -1484,7 +1508,7 @@ pub fn main() with Stdio {
     seed = (seed * 1103515245 + 12345) % 2147483648
     all = all.push((seed % 500, 0))
   }
-  var s = html.s_lazy(all)
+  var s = browser.s_lazy(all)
   var bad = 0
   var whole = 0
   for round in 0..400 {
@@ -1496,12 +1520,12 @@ pub fn main() with Stdio {
     // now and then one equal by `cmp` to others but not the same.
     let tag = if round % 7 == 0 { round } else { 0 }
     let kind = round % 3
-    let d: html.Delta[(Int, Int)] = if kind == 0 && all.len() > 10 {
-      html.Delta { gone: [all.at(i)], came: [], whole: false }
+    let d: browser.Delta[(Int, Int)] = if kind == 0 && all.len() > 10 {
+      browser.Delta { gone: [all.at(i)], came: [], whole: false }
     } else if kind == 1 || round < 200 {
-      html.Delta { gone: [], came: [(x, tag), (x, 0), (x / 2, 0)], whole: false }
+      browser.Delta { gone: [], came: [(x, tag), (x, 0), (x / 2, 0)], whole: false }
     } else {
-      html.Delta { gone: [all.at(i)], came: [(x, tag)], whole: false }
+      browser.Delta { gone: [all.at(i)], came: [(x, tag)], whole: false }
     }
     var next: Array[(Int, Int)] = []
     var taken = false
@@ -1516,23 +1540,23 @@ pub fn main() with Stdio {
       next = next.push(y)
     }
     all = next
-    s = match html.d_sorted(s, d, cmp) {
+    s = match browser.d_sorted(s, d, cmp) {
       Some(n) => n
       None => {
         whole = whole + 1
-        html.s_lazy(all)
+        browser.s_lazy(all)
       }
     }
     let shown = match s.pending {
       Some(_) => all.sort_by(cmp)
-      None => html.s_take(s, 100000)
+      None => browser.s_take(s, 100000)
     }
-    if shown != all.sort_by(cmp) || html.top_k(all, 50, cmp) != all.sort_by(cmp).take(50) {
+    if shown != all.sort_by(cmp) || browser.top_k(all, 50, cmp) != all.sort_by(cmp).take(50) {
       bad = bad + 1
     }
   }
   var runs = 0
-  match html.d_sorted(s, html.d_same(all), cmp) {
+  match browser.d_sorted(s, browser.d_same(all), cmp) {
     Some(n) => runs = n.runs.len()
     None => {}
   }
@@ -1663,7 +1687,8 @@ fn the_pages_bench_turns_pages_without_sorting_again() {
 /// Lets the build once lost or could not type: one whose type its value
 /// does not decide (`html.text` leaves the message type open), and a map
 /// whose function does not write what it returns.
-const LET_TYPES: &str = r#"import "std/html"
+const LET_TYPES: &str = r#"import "std/browser"
+import "std/html"
 
 struct Model derives Eq, Show {
   n: Int
@@ -1696,7 +1721,7 @@ fn view(m: Model) -> html.Html[Msg] {
   </div>
 }
 
-pub fn main() -> html.App[Model, Msg] with Dom = html.app(Model { n: 0, names: [] }, update, view)
+pub fn main() -> browser.App[Model, Msg] with Dom = browser.app(Model { n: 0, names: [] }, update, view)
 "#;
 
 /// A let keeps the type written on it, a list of strings follows its

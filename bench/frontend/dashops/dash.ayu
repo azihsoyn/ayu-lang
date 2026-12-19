@@ -1,5 +1,6 @@
 // The page of ../dash, with `view` written with the operators of arrays
 // (filter, sum_by, sort_by, take) where ../dash has loops of its own.
+import "std/browser"
 import "std/html"
 
 struct Row derives Eq, Show {
@@ -45,7 +46,7 @@ fn load(n: Int) -> Array[Row] {
   rows
 }
 
-fn update(m: Model, msg: Msg) -> (Model, Array[html.Cmd[Msg]]) = match msg {
+fn update(m: Model, msg: Msg) -> (Model, Array[browser.Cmd[Msg]]) = match msg {
   Load => (Model { rows: load(100000), query: m.query, edits: 0 }, [])
   Query(q) => (Model { rows: m.rows, query: q, edits: m.edits }, [])
   // A row's value changes: the next row of a fixed stride.
@@ -86,16 +87,16 @@ fn view(m: Model) -> html.Html[Msg] {
     <button id="add" onclick=${Add}>Add a row</button>
     <p id="count">${hits.len()} match</p>
     <table id="totals"><tbody>
-      $for t in sums key "${t.cat}" {
-        <tr><td>${t.cat}</td><td>${t.count}</td><td>${t.sum}</td></tr>
-      }
-    </tbody></table>
+        $for t in sums key "${t.cat}" {
+          <tr><td>${t.cat}</td><td>${t.count}</td><td>${t.sum}</td></tr>
+        }
+      </tbody></table>
     <table id="top"><tbody>
-      $for r in best key "${r.id}" {
-        <tr><td>${r.id}</td><td>${r.name}</td><td>${r.value}</td></tr>
-      }
-    </tbody></table>
+        $for r in best key "${r.id}" {
+          <tr><td>${r.id}</td><td>${r.name}</td><td>${r.value}</td></tr>
+        }
+      </tbody></table>
   </div>
 }
 
-pub fn main() -> html.App[Model, Msg] with Dom = html.program((Model { rows: [], query: "", edits: 0 }, []), update, view)
+pub fn main() -> browser.App[Model, Msg] with Dom = browser.program((Model { rows: [], query: "", edits: 0 }, []), update, view)

@@ -1,5 +1,5 @@
-// An app's address (SPEC §10.4, "Addresses"): `.url` hears it, `html.go`
-// and `html.replace` change it, and `html.link` is a link that changes it
+// An app's address (SPEC §10.4, "Addresses"): `.url` hears it, `browser.go`
+// and `browser.replace` change it, and `html.link` is a link that changes it
 // without loading a page. Run under Node with the page's runtime and a
 // window that keeps the address and its history. Each test is named for
 // what goes wrong with routers elsewhere.
@@ -8,6 +8,7 @@ use common::*;
 use std::sync::OnceLock;
 
 const APP: &str = r#"
+import "std/browser"
 import "std/html"
 import "std/url"
 
@@ -23,11 +24,11 @@ enum Msg derives Eq, Show {
   Quietly
 }
 
-fn update(m: Model, msg: Msg) -> (Model, Array[html.Cmd[Msg]]) = match msg {
+fn update(m: Model, msg: Msg) -> (Model, Array[browser.Cmd[Msg]]) = match msg {
   Opened(path) => (Model { at: path, heard: m.heard + 1 }, [])
-  Home => (m, [html.go("/")])
-  Elsewhere => (m, [html.go("//evil.example/x"), html.go("https://evil.example/"), html.go("javascript:alert(1)")])
-  Quietly => (m, [html.replace("/quiet")])
+  Home => (m, [browser.go("/")])
+  Elsewhere => (m, [browser.go("//evil.example/x"), browser.go("https://evil.example/"), browser.go("javascript:alert(1)")])
+  Quietly => (m, [browser.replace("/quiet")])
 }
 
 fn view(m: Model) -> html.Html[Msg] =
@@ -41,11 +42,11 @@ fn view(m: Model) -> html.Html[Msg] =
     html.p([], [html.text("${m.at} ${m.heard}")]),
   ])
 
-pub fn main() -> html.App[Model, Msg] with Dom =
-  html.program((Model { at: "", heard: 0 }, []), update, view).url(fn(u: url.Url) -> Msg { Opened(u.path()) })
+pub fn main() -> browser.App[Model, Msg] with Dom =
+  browser.program((Model { at: "", heard: 0 }, []), update, view).url(fn(u: url.Url) -> Msg { Opened(u.path()) })
 
 test "home goes to the first page" {
-  assert_eq(update(Model { at: "/x", heard: 1 }, Home), (Model { at: "/x", heard: 1 }, [html.go("/")]))
+  assert_eq(update(Model { at: "/x", heard: 1 }, Home), (Model { at: "/x", heard: 1 }, [browser.go("/")]))
 }
 "#;
 

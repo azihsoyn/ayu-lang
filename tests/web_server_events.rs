@@ -1,13 +1,14 @@
 // Server-sent events (SPEC §10.6, "Events from the server"): an endpoint the
 // server and the page share (`http.events`), which the server answers with
 // events (`Events.serve`) and the page listens to while its state says so
-// (`html.events`).
+// (`browser.events`).
 mod common;
 use common::*;
 
 // One file with both sides: the endpoint, the server's handler, and a page
 // that shows the last change while it is not paused.
 const APP: &str = r#"
+import "std/browser"
 import "std/html"
 import "std/http"
 import "std/json"
@@ -65,16 +66,16 @@ enum Msg derives Eq, Show {
   Pause
 }
 
-fn update(p: Page, msg: Msg) -> (Page, Array[html.Cmd[Msg]]) = match msg {
+fn update(p: Page, msg: Msg) -> (Page, Array[browser.Cmd[Msg]]) = match msg {
   Changed(c) => (Page { last: c.text, paused: p.paused }, [])
   Pause => (Page { last: p.last, paused: true }, [])
 }
 
 fn view(p: Page) -> html.Html[Msg] = html.p([html.on_click(Pause)], [html.text("last: ${p.last}")])
 
-fn subs(p: Page) -> Array[html.Sub[Msg]] = if p.paused { [] } else { [html.events(changes(), http.Path(Room { room: "a b" }), Changed)] }
+fn subs(p: Page) -> Array[browser.Sub[Msg]] = if p.paused { [] } else { [browser.events(changes(), http.Path(Room { room: "a b" }), Changed)] }
 
-pub fn main() -> html.App[Page, Msg] with Dom = html.program((Page { last: "", paused: false }, []), update, view).subs(subs)
+pub fn main() -> browser.App[Page, Msg] with Dom = browser.program((Page { last: "", paused: false }, []), update, view).subs(subs)
 
 test "what a page listens to from the server is a value" {
   assert_eq("${subs(Page { last: "", paused: false })}", "[FromServer(\"/rooms/a%20b/changes\")]")

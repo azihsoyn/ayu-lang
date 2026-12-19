@@ -5,6 +5,7 @@ mod common;
 use common::*;
 
 const APP: &str = r#"
+import "std/browser"
 import "std/html"
 
 struct Watch derives Eq, Show {
@@ -18,7 +19,7 @@ enum Msg derives Eq, Show {
   Tick
 }
 
-fn update(w: Watch, msg: Msg) -> (Watch, Array[html.Cmd[Msg]]) = match msg {
+fn update(w: Watch, msg: Msg) -> (Watch, Array[browser.Cmd[Msg]]) = match msg {
   Start => (Watch { running: true, ticks: w.ticks }, [])
   Stop => (Watch { running: false, ticks: w.ticks }, [])
   Tick => (Watch { running: w.running, ticks: w.ticks + 1 }, [])
@@ -29,13 +30,13 @@ fn view(w: Watch) -> html.Html[Msg] =
 
 // While it runs, a tick every 10 ms, and Escape stops it; stopped, Enter
 // starts it. A second `every(10, ...)` is the same as the first.
-fn subs(w: Watch) -> Array[html.Sub[Msg]] =
-  if w.running { [html.every(10, Tick), html.page_key("Escape", Stop), html.every(10, Tick)] } else { [html.page_key("Enter", Start)] }
+fn subs(w: Watch) -> Array[browser.Sub[Msg]] =
+  if w.running { [browser.every(10, Tick), browser.page_key("Escape", Stop), browser.every(10, Tick)] } else { [browser.page_key("Enter", Start)] }
 
-pub fn main() -> html.App[Watch, Msg] with Dom = html.program((Watch { running: false, ticks: 0 }, []), update, view).subs(subs)
+pub fn main() -> browser.App[Watch, Msg] with Dom = browser.program((Watch { running: false, ticks: 0 }, []), update, view).subs(subs)
 
 test "what it listens to follows the state" {
-  assert_eq(subs(Watch { running: false, ticks: 0 }), [html.page_key("Enter", Start)])
+  assert_eq(subs(Watch { running: false, ticks: 0 }), [browser.page_key("Enter", Start)])
   assert_eq("${subs(Watch { running: true, ticks: 3 })}", "[Every(10, Tick), PageKey(\"Escape\", Stop), Every(10, Tick)]")
 }
 "#;
@@ -67,7 +68,7 @@ fn subscriptions_are_values_and_screens_follows_them() {
     let forged = dir.join("forged.ayu");
     std::fs::write(
         &forged,
-        "import \"std/html\"\nenum Msg { A }\npub fn f() -> html.Sub[Msg] = html.Every(0, A)\n",
+        "import \"std/browser\"\nimport \"std/html\"\nenum Msg { A }\npub fn f() -> browser.Sub[Msg] = browser.Every(0, A)\n",
     )
     .unwrap();
     let (ok, _, err) = ayu_cli(&["check", forged.to_str().unwrap()]);
@@ -161,6 +162,7 @@ console.log(lines.join("\n"));
 // An app that lays out for the window's width, and listens to its size only
 // while it is not paused.
 const WINDOW: &str = r#"
+import "std/browser"
 import "std/html"
 
 struct Win derives Eq, Show {
@@ -173,7 +175,7 @@ enum Msg derives Eq, Show {
   Pause
 }
 
-fn update(w: Win, msg: Msg) -> (Win, Array[html.Cmd[Msg]]) = match msg {
+fn update(w: Win, msg: Msg) -> (Win, Array[browser.Cmd[Msg]]) = match msg {
   Resized(width, _) => (Win { width: width, paused: w.paused }, [])
   Pause => (Win { width: w.width, paused: true }, [])
 }
@@ -181,16 +183,16 @@ fn update(w: Win, msg: Msg) -> (Win, Array[html.Cmd[Msg]]) = match msg {
 fn view(w: Win) -> html.Html[Msg] =
   html.p([html.on_click(Pause)], [html.text(if w.width < 600 { "narrow ${w.width}" } else { "wide ${w.width}" })])
 
-fn subs(w: Win) -> Array[html.Sub[Msg]] = if w.paused { [] } else { [html.window_size(Resized)] }
+fn subs(w: Win) -> Array[browser.Sub[Msg]] = if w.paused { [] } else { [browser.window_size(Resized)] }
 
-pub fn main() -> html.App[Win, Msg] with Dom = html.program((Win { width: 0, paused: false }, []), update, view).subs(subs)
+pub fn main() -> browser.App[Win, Msg] with Dom = browser.program((Win { width: 0, paused: false }, []), update, view).subs(subs)
 
 test "a window's size is a value too" {
-  assert_eq(subs(Win { width: 0, paused: false }), [html.window_size(Resized)])
+  assert_eq(subs(Win { width: 0, paused: false }), [browser.window_size(Resized)])
   assert_eq(subs(Win { width: 0, paused: true }), [])
   assert_eq("${subs(Win { width: 0, paused: false })}", "[WindowSize(Resized(640, 480) at 640×480)]")
   // Compared by what each makes of a size.
-  assert(html.window_size(Resized) != html.window_size(fn(w: Int, h: Int) -> Msg { Resized(h, w) }))
+  assert(browser.window_size(Resized) != browser.window_size(fn(w: Int, h: Int) -> Msg { Resized(h, w) }))
 }
 "#;
 

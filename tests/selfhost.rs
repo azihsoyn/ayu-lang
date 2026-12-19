@@ -1645,7 +1645,7 @@ fn declarations_agree_with_packages() {
         "import \"github.com/x\"",
         "import \"github.com/someone/ayu-thing/sub\"",
         "import \"std/json\"\nstruct Todo derives Json { title: String, done: Bool }",
-        "import \"std/html\"\nfn view(n: Int) -> html.Html[Int] = html.text(\"${n}\")\nfn update(n: Int, by: Int) -> Int = n + by\npub fn main() -> html.App[Int, Int] with Dom = html.app(0, update, view)",
+        "import \"std/browser\"\nimport \"std/html\"\nfn view(n: Int) -> html.Html[Int] = html.text(\"${n}\")\nfn update(n: Int, by: Int) -> Int = n + by\npub fn main() -> browser.App[Int, Int] with Dom = browser.app(0, update, view)",
         "import \"util\"\nimport \"util\"\nfn twice() = 1",
         "import \"acct\"\nenum Plan { Mine }\nstruct Token { u: Int }\nstruct Card = acct.Account pick(id, plan, token, f) derives Show\nstruct Small = acct.View pick(plan) partial\nstruct Two = acct.Mine[Int] pick(id)",
         "import \"acct\"\nstruct C = acct.Account pick(id, hash)",
@@ -1752,7 +1752,7 @@ fn bodies_agree_on_the_repository() {
     println!("{same} functions agree; waiting: {waiting:#?}");
     assert!(diffs.is_empty(), "{}", diffs.join("\n"));
     assert!(
-        same >= 2602,
+        same >= 2662,
         "only {same} functions are checked: {waiting:#?}"
     );
 }
@@ -1971,6 +1971,8 @@ fn bodies_agree_on_edge_cases() {
         "fn f(g: fn(Int) -> Int) -> String = \"g ${g}\"",
         "fn f() -> String = \"u ${()}\"",
         "fn f(n: Int) -> String = \"${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} \"",
+        // an app is started only by a page's `main`
+        "import \"std/browser\"\nimport \"std/html\"\nfn view(n: Int) -> html.Html[Int] = html.text(\"a\")\nfn update(n: Int, by: Int) -> Int = n + by\nfn main() with Stdio, Dom { let _ = browser.app(0, update, view) }",
         // errors and `?`
         "fn f(n: Int) -> Result[Int, String] = if n > 0 { Ok(n) } else { Err(\"no\") }\nfn g(n: Int) -> Result[Int, String] { let x = f(n)?\n Ok(x + f(x)?) }",
         "fn f(o: Option[Int]) -> Option[Int] = Some(o? + 1)",
@@ -2108,6 +2110,16 @@ fn bodies_agree_on_edge_cases() {
         "fn f(n: Int) -> Int requires { print(n)\n true } = n",
         "fn f() with Stdio { let g = print }",
         "fn f(xs: List[Int]) with Stdio = xs.each(fn(x) { print(x) })",
+        // loops' contracts, structs with conditions and `to_string`
+        "fn f(n: Int) -> Int { var i = 0\n while i < n invariant i >= 0 decreases n - i { i = i + 1 }\n i }",
+        "fn f(n: Int) { var i = 0\n while i < n invariant i { i = i + 1 } }",
+        "fn f(n: Int) { var i = 0\n while i < n decreases i > 0 { i = i + 1 } }",
+        "fn f(n: Int) { var i = 0\n while i < n decreases n - i decreases n { i = i + 1 } }",
+        "fn f(n: Int) { var i = 0\n while i < n invariant i >= 0 invariant i <= n { if i == 3 { break }\n i = i + 1 } }",
+        "fn say() -> Bool with Stdio = true\nfn f() with Stdio { while true invariant say() { } }",
+        "struct R { lo: Int, hi: Int } where lo <= hi\nfn f() -> R = R { lo: 1, hi: 2 }\nfn g(n: Int) -> R = R { hi: n, lo: n - 1 }\nfn h() -> R = R { lo: 1, hi: true }",
+        "struct W[T] { x: T, n: Int } where n > 0\nfn f() -> W[Bool] = W { x: true, n: 1 }",
+        "fn f() -> String = 1.to_string()\nfn g() -> String = true.to_string()\nfn h() -> String = 1.5.to_string()\nfn i() -> String = \"a\".to_string()\nfn j() -> String = 1.to_string(2)",
         // methods and tests
         "struct P { x: Int }\nimpl P { fn me(self) -> P = self\n fn one() -> Int = 1 }",
         "test \"a\" { let x = 1 }",

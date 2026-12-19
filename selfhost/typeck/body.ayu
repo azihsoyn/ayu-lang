@@ -342,6 +342,11 @@ fn numeric(l: Ty, r: Ty) -> Ty =
     TyInt
   }
 
+fn returns_app(ret: Option[parser.TypeExpr]) -> Bool = match ret {
+  Some(parser.TNamed(n, _, _)) => n == "std/browser.App",
+  _ => false,
+}
+
 // Checks that the function declares every capability in `needed`.
 fn require(fx: Fx, st: St, needed: List[Int], callee: String, s: parser.Span) -> Result[St, Stop] {
   if fx.in_contract && needed != Nil {
@@ -352,10 +357,14 @@ fn require(fx: Fx, st: St, needed: List[Int], callee: String, s: parser.Span) ->
     None => {},
   }
   let missing = minus(needed, fx.sig.effects)
+  let d = fx.sig.decl
+  // Only a page has `Dom`, and a page runs the app that `main` returns.
+  if d.name == "main" && !returns_app(d.ret) && needed.any(fn(e: Int) -> Bool { effects_named(fx, Cons(e, Nil)) == "Dom" }) {
+    return wrong(s, "'${callee}' runs only in a browser (it needs the capability Dom), where `main` returns the app: `pub fn main() -> browser.App[State, Msg] with Dom`, built with `ayu build --target web`")
+  }
   if missing == Nil {
     return Ok(st)
   }
-  let d = fx.sig.decl
   let more = effects_named(fx, missing)
   // `fn make() -> fn() -> Int with Stdio`: the clause is the returned
   // function's.
@@ -496,16 +505,7 @@ fn expr(fx: Fx, st: St, e: parser.Expr) -> Result[(St, TExpr), Stop] {
     },
     parser.EBlock(b) => block(fx, st, b),
     parser.EIf(c, then, els) => if_expr(fx, st, c, then, els, s),
-    parser.EWhile(c, contracts, body) => {
-      if !contracts.is_empty() {
-        return todo("a loop's contracts")
-      }
-      let (tested, cond) = expr(fx, st, c)?
-      let after = expect(fx, tested, TyBool, cond, s)?
-      let inside = St { scopes: after.scopes, locals: after.locals, loops: after.loops + 1, vars: after.vars, companions: after.companions, bounded: after.bounded, cx: after.cx }
-      let (done, t) = block(fx, inside, body)?
-      Ok((St { scopes: done.scopes, locals: done.locals, loops: after.loops, vars: done.vars, companions: done.companions, bounded: done.bounded, cx: done.cx }, TExpr { kind: XWhile(cond, t), ty: TyUnit, span: s }))
-    },
+    parser.EWhile(c, contracts, body) => while_expr(fx, st, c, contracts, body, s),
     parser.EBreak => if st.loops == 0 { wrong(s, "`break` outside a loop") } else { just(XBreak, TyNever) },
     parser.EContinue => if st.loops == 0 { wrong(s, "`continue` outside a loop") } else { just(XContinue, TyNever) },
     parser.EReturn(_) if fx.in_contract => wrong(s, "`return` is not allowed in contracts"),
@@ -627,10 +627,10 @@ fn struct_lit(fx: Fx, st: St, name: String, inits: List[parser.FieldInit], s: pa
     }
     i = i + 1
   }
-  if facts.checked {
-    return todo("a struct with a condition")
-  }
   let ty = TyAdt(adt, targs)
+  if facts.checked {
+    return checked_struct(fx, now, def.name, ty, given.to_list(), s)
+  }
   let (done, tmp) = new_local(now, ty)
   Ok((done, TExpr { kind: XAlloc(tmp, given.to_list()), ty: ty, span: s }))
 }
@@ -936,7 +936,14 @@ fn method(fx: Fx, st: St, obj: parser.Expr, name: String, args: List[parser.Expr
   match method_prefix(fx, head) {
     Some(prefix) => match prelude_fn(fx, "${prefix}_${name}") {
       Some(fi) => call_sig(fx, after, fi, name, Some(on), args, s),
-      None => todo("`to_string`, or a type without that method"),
+      None => if name == "to_string" && is_basic(have) {
+        if !args.is_empty() {
+          return wrong(s, "'to_string' takes 0 argument(s), but ${args.len()} were given")
+        }
+        stringify(fx, after, on, s)
+      } else {
+        todo("a type without that method")
+      },
     },
     None => todo("a type without that method, or one of the host's"),
   }

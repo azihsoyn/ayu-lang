@@ -39,6 +39,7 @@ pub fn page(path: &str) -> Result<Page, String> {
         "<!-- Made by `ayu docs` from src/std/{name}; edit the `///` comments there. -->\n\n# {path}\n\n"
     );
     let mut undocumented = Vec::new();
+    out += &where_it_runs(list(&api, "functions"));
     if let Some(doc) = text(&api, "doc").filter(|d| !d.is_empty()) {
         out += &prose(doc);
         out += "\n";
@@ -91,6 +92,37 @@ pub fn page(path: &str) -> Result<Page, String> {
             .map(|i| format!("{path}.{i}"))
             .collect(),
     })
+}
+
+/// Where a package with `functions` does not run, as far as the capabilities
+/// they need tell: `Dom` is a page's, and a page has few others.
+fn where_it_runs(functions: &[Value]) -> String {
+    use crate::effects::Effect;
+    let mut needs: Vec<Effect> = Vec::new();
+    for cap in functions.iter().flat_map(|f| list(f, "capabilities")) {
+        let effect = Effect::ALL
+            .iter()
+            .find(|e| cap.as_str().is_some_and(|c| c.starts_with(e.name())));
+        if let Some(e) = effect.filter(|e| !needs.contains(e)) {
+            needs.push(*e);
+        }
+    }
+    if needs.contains(&Effect::Dom) {
+        return "**Runs only in a browser:** what starts an app needs `Dom`, which only a page has.\n\n"
+            .into();
+    }
+    let lacking: Vec<&str> = Effect::ALL
+        .iter()
+        .filter(|e| needs.contains(e) && !crate::web::page_has(**e))
+        .map(|e| e.name())
+        .collect();
+    if lacking.is_empty() {
+        return String::new();
+    }
+    format!(
+        "**Not in a browser:** the functions that need {}, which a page does not have.\n\n",
+        ticked(&lacking)
+    )
 }
 
 /// The command line's reference (`docs/cli.md`), from `ayu --help`

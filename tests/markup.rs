@@ -607,7 +607,8 @@ pub fn main() with Stdio {
 fn screens_lists_the_pages_an_app_reaches() {
     // From the start, every handler on each page is used (an input with each
     // sample text), and each page found once, with the shortest way to it.
-    let src = r#"import "std/html"
+    let src = r#"import "std/browser"
+import "std/html"
 
 enum Msg { Inc, Reset, Named(String) }
 
@@ -630,7 +631,7 @@ fn view(m: Model) -> html.Html[Msg] =
   </div>
 
 pub fn main() with Stdio {
-  for s in html.screens(Model { n: 0, name: "" }, update, view, ["Ann"], 5) {
+  for s in browser.screens(Model { n: 0, name: "" }, update, view, ["Ann"], 5) {
     print("${s.steps.join(", ")} | ${s.html}")
   }
 }
@@ -655,7 +656,8 @@ pub fn main() with Stdio {
 fn a_checkbox_and_a_key_have_markups_own_words() {
     // `oncheck=${f}` is `html.on_check(f)`, and `onkeydown=${html.key(k, m)}`
     // is `html.on_key(k, m)`: `ayu screens` checks the box and presses the key.
-    let src = r#"import "std/html"
+    let src = r#"import "std/browser"
+import "std/html"
 
 enum Msg { Toggled(Bool), Add, Typed(String) }
 
@@ -675,7 +677,7 @@ fn view(m: Model) -> html.Html[Msg] =
   </div>
 
 pub fn main() with Stdio {
-  for s in html.screens(Model { done: false, draft: "", added: 0 }, update, view, [], 1) {
+  for s in browser.screens(Model { done: false, draft: "", added: 0 }, update, view, [], 1) {
     print("${s.steps.join(", ")} | ${s.html}")
   }
 }

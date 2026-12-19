@@ -34,6 +34,7 @@ fn page(url: bool) -> String {
     };
     format!(
         r#"
+import "std/browser"
 import "std/html"
 import "std/url"
 
@@ -42,15 +43,15 @@ enum Msg {{
   Opened(String)
 }}
 
-fn update(n: Int, msg: Msg) -> (Int, Array[html.Cmd[Msg]]) = match msg {{
+fn update(n: Int, msg: Msg) -> (Int, Array[browser.Cmd[Msg]]) = match msg {{
   Tick => (n + 1, [])
   Opened(_) => (0, [])
 }}
 
 fn view(n: Int) -> html.Html[Msg] = html.p([], [html.text("${{n}}")])
 
-pub fn main() -> html.App[Int, Msg] with Dom =
-  html.program((0, []), update, view).subs(fn(n: Int) -> Array[html.Sub[Msg]] {{ [html.every(1000, Tick)] }}){listens}
+pub fn main() -> browser.App[Int, Msg] with Dom =
+  browser.program((0, []), update, view).subs(fn(n: Int) -> Array[browser.Sub[Msg]] {{ [browser.every(1000, Tick)] }}){listens}
 "#
     )
 }

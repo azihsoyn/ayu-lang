@@ -1,10 +1,10 @@
 //! Derived updates: compiled updates of a page (SPEC §10.4, "Compiled updates").
 //!
-//! For an app made by `html.program(init, update, view)` or `html.app(...)`
+//! For an app made by `browser.program(init, update, view)` or `browser.app(...)`
 //! whose `view` is markup, the compiler works out from the source which
 //! fields of the state each part of the page reads, and which fields each arm
 //! of `update` can change. It writes each element's own code to make and
-//! patch it (`std/html`'s `Part`, with `d_each` for a loop whose list a let
+//! patch it (`std/browser`'s `Part`, with `d_each` for a loop whose list a let
 //! hints), and a function from a message to what it changes; the app then
 //! updates only the parts that read what a
 //! message changed, without building or comparing the page. Where the source
@@ -81,15 +81,17 @@ fn counting() -> bool {
     COUNT.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// Adds the derived page to the app `main` returns, if it can.
-pub fn add(items: &mut Vec<Item>) {
-    let derived = match derive(items, true) {
+/// Adds the derived page to the app `main` returns, if it can. `loaded` is
+/// what the packages it imports hold.
+pub fn add(items: &mut Vec<Item>, loaded: &[Item]) {
+    let lean = lean_app(items, loaded);
+    let derived = match derive(items, lean, true) {
         Err(why) if why.starts_with("incremental") => {
             eprintln!(
                 "updates: view's lets are worked out whole for every message: {}",
                 why.trim_start_matches("incremental: ")
             );
-            derive(items, false)
+            derive(items, lean, false)
         }
         other => other,
     };
@@ -158,22 +160,22 @@ fn same_path(a: &Expr, b: &Expr) -> bool {
 
 fn is_program(e: &Expr) -> bool {
     matches!(&e.kind, ExprKind::Call(n, args)
-        if (n == "std/html.program" || n == "std/html.app") && args.len() == 3)
+        if (n == "std/browser.program" || n == "std/browser.app") && args.len() == 3)
 }
 
-/// The `html.program(init, update, view)` in `e`: `update`, `view`, and
+/// The `browser.program(init, update, view)` in `e`: `update`, `view`, and
 /// whether `update` returns commands too.
 fn find_program(e: &Expr) -> Option<(String, String, bool)> {
     if let ExprKind::Call(n, args) = &e.kind
         && is_program(e)
         && let (ExprKind::Var(u), ExprKind::Var(v)) = (&args[1].kind, &args[2].kind)
     {
-        return Some((u.clone(), v.clone(), n == "std/html.program"));
+        return Some((u.clone(), v.clone(), n == "std/browser.program"));
     }
     children(e).into_iter().find_map(find_program)
 }
 
-/// `html.program(init, update, view)` becomes `ayu_program(init)`, which
+/// `browser.program(init, update, view)` becomes `ayu_program(init)`, which
 /// starts the derived app without `view`.
 fn wrap_program(e: &mut Expr) {
     if let ExprKind::Call(_, args) = &e.kind
@@ -791,7 +793,7 @@ impl Gen {
             Some(t) => format!("{name}: {t}"),
             None => name.to_string(),
         };
-        let kept = "html.Memo";
+        let kept = "browser.Memo";
         let mut out = String::from("{\n");
         // The loops' parts, and the creates of elements drawn again.
         fn lets(el: &El, out: &mut String) {
@@ -904,7 +906,7 @@ impl Gen {
             }
             let a = format!("ayu_at{}", el.site);
             *out += &format!(
-                "let {a} = html.g_open({:?}, at, \"{}\", {}, {key})\n",
+                "let {a} = browser.g_open({:?}, at, \"{}\", {}, {key})\n",
                 el.tag, el.site, el.addressed
             );
             for (n, v) in &el.statics {
@@ -914,20 +916,20 @@ impl Gen {
                 *out += &format!("dom_attr(\"ayu:on:{name}\", \"\")\n");
             }
             for (_, x) in &el.attrs {
-                *out += &format!("html.g_attr({{\n{x}\n}}, {a})\n");
+                *out += &format!("browser.g_attr({{\n{x}\n}}, {a})\n");
             }
             for (j, c) in el.children.iter().enumerate() {
                 match c {
                     Child::Text(t) => *out += &format!("dom_text({t:?})\n"),
                     Child::TextOf(_, x, true) => {
-                        *out += &format!("dom_text(html.g_str({{\n{x}\n}}))\n")
+                        *out += &format!("dom_text(browser.g_str({{\n{x}\n}}))\n")
                     }
                     Child::TextOf(_, x, false) => {
                         *out += &format!(
-                            "match html.text_of({{\n{x}\n}}) {{\nSome(ayu_x) => dom_text(ayu_x)\nNone => {{\nlet ayu_n: Array[html.Html[{m}]] = html.nodes({{\n{x}\n}})\nhtml.g_nodes(ayu_n)\n}}\n}}\n"
+                            "match html.text_of({{\n{x}\n}}) {{\nSome(ayu_x) => dom_text(ayu_x)\nNone => {{\nlet ayu_n: Array[html.Html[{m}]] = html.nodes({{\n{x}\n}})\nbrowser.g_nodes(ayu_n)\n}}\n}}\n"
                         )
                     }
-                    Child::Hole(_, x) => *out += &format!("html.g_nodes({{\n{x}\n}})\n"),
+                    Child::Hole(_, x) => *out += &format!("browser.g_nodes({{\n{x}\n}})\n"),
                     Child::El(inner) => create(inner, "\"\"", out, redrawn, false, m),
                     Child::Loop(_) => {
                         *out += &format!(
@@ -998,7 +1000,7 @@ impl Gen {
             for (r, x) in &el.attrs {
                 if *r != 0 {
                     *out += &format!(
-                        "if changed.bit_and({r}) != 0 {{\nhtml.g_attr_patch({}, {}, {a})\n}}\n",
+                        "if changed.bit_and({r}) != 0 {{\nbrowser.g_attr_patch({}, {}, {a})\n}}\n",
                         with("e0", x),
                         with("e1", x)
                     );
@@ -1018,7 +1020,7 @@ impl Gen {
                 match c {
                     Child::Hole(r, x) if *r != 0 => {
                         *out += &format!(
-                            "if {guard}changed.bit_and({r}) != 0 {{\n{r_} = html.g_hole_patch({}, {}, {a}, {j})\n}}\n",
+                            "if {guard}changed.bit_and({r}) != 0 {{\n{r_} = browser.g_hole_patch({}, {}, {a}, {j})\n}}\n",
                             with("e0", x),
                             with("e1", x)
                         )
@@ -1028,7 +1030,7 @@ impl Gen {
                         // (its address made) only when it changed.
                         let test = format!("changed.bit_and({r}) != 0");
                         let set = format!(
-                            "html.g_set_text({}, {}, at, \"{}\", {j})\n",
+                            "browser.g_set_text({}, {}, at, \"{}\", {j})\n",
                             with("e0", &format!("{{\n{x}\n}}")),
                             with("e1", &format!("{{\n{x}\n}}")),
                             el.site
@@ -1042,7 +1044,7 @@ impl Gen {
                     Child::TextOf(r, x, false) if *r != 0 => {
                         let t = |e: &str| with(e, &format!("html.text_of({{\n{x}\n}})"));
                         *out += &format!(
-                            "if {guard}changed.bit_and({r}) != 0 {{\n{r_} = html.g_text_patch({}, {}, {a}, {j})\n}}\n",
+                            "if {guard}changed.bit_and({r}) != 0 {{\n{r_} = browser.g_text_patch({}, {}, {a}, {j})\n}}\n",
                             t("e0"),
                             t("e1")
                         )
@@ -1072,7 +1074,7 @@ impl Gen {
             }
             if holes {
                 *out += &format!(
-                    "if {r_} {{\nmemo = html.g_replace({a}, at, memo)\nmemo = ayu_c{}(e1, at, html.g_key(at), memo)\ndom_close()\n}}\n",
+                    "if {r_} {{\nmemo = browser.g_replace({a}, at, memo)\nmemo = ayu_c{}(e1, at, browser.g_key(at), memo)\ndom_close()\n}}\n",
                     el.site
                 );
             }
@@ -1111,7 +1113,7 @@ impl Gen {
         // message
         fn message(el: &El, out: &mut String) {
             if !el.events.is_empty() {
-                *out += &format!("if html.g_here(segs, \"{}\") {{\n", el.site);
+                *out += &format!("if browser.g_here(segs, \"{}\") {{\n", el.site);
                 for Event { name, body, sure } in &el.events {
                     // A message that is always made is returned as it is,
                     // not built in a `Some`, taken apart and built again.
@@ -1179,16 +1181,16 @@ impl Gen {
         }
         fn values(el: &El, out: &mut String) {
             for (_, x) in &el.attrs {
-                *out += &format!("acc = acc + html.g_value({{\n{x}\n}})\n");
+                *out += &format!("acc = acc + browser.g_value({{\n{x}\n}})\n");
             }
             for c in &el.children {
                 match c {
                     Child::TextOf(_, x, true) => {
-                        *out += &format!("acc = acc + \"\\u{{0}}\" + html.g_str({{\n{x}\n}})\n")
+                        *out += &format!("acc = acc + \"\\u{{0}}\" + browser.g_str({{\n{x}\n}})\n")
                     }
                     Child::TextOf(_, x, false) => {
                         *out += &format!(
-                            "match html.g_text_value(html.text_of({{\n{x}\n}})) {{\nSome(ayu_v) => {{\nacc = acc + ayu_v\n}}\nNone => return \"\\u{{2}}\"\n}}\n"
+                            "match browser.g_text_value(html.text_of({{\n{x}\n}})) {{\nSome(ayu_v) => {{\nacc = acc + ayu_v\n}}\nNone => return \"\\u{{2}}\"\n}}\n"
                         )
                     }
                     Child::El(inner) => values(inner, out),
@@ -1214,7 +1216,7 @@ impl Gen {
             }
         }
         out += &format!(
-            "html.Part {{ reads: ayu_all, site: \"{}\", create: ayu_create, patch: ayu_patch, message: ayu_message, template: {:?}, values: ayu_values }}\n}}",
+            "browser.Part {{ reads: ayu_all, site: \"{}\", create: ayu_create, patch: ayu_patch, message: ayu_message, template: {:?}, values: ayu_values }}\n}}",
             el.site,
             tpl.unwrap_or_default()
         );
@@ -1325,7 +1327,7 @@ impl Gen {
                 let h = self.hole(k);
                 format!(
                     "Some({})",
-                    self.closure(&inner, "", Some("String"), &format!("html.key_of({h})"))
+                    self.closure(&inner, "", Some("String"), &format!("browser.key_of({h})"))
                 )
             }
             None => "None".to_string(),
@@ -1348,7 +1350,9 @@ impl Gen {
                 // When `x` is the key, the elements are found by their keys.
                 let join_key = match key {
                     Some(k) if same_path(k, &x) => {
-                        format!("Some(fn(ayu_s: {s}) -> String {{ html.key_of(ayu_s.{field}) }})")
+                        format!(
+                            "Some(fn(ayu_s: {s}) -> String {{ browser.key_of(ayu_s.{field}) }})"
+                        )
                     }
                     _ => "None".to_string(),
                 };
@@ -1389,7 +1393,7 @@ impl Gen {
                 .clone()
                 .map(|t| format!(": {t}"))
                 .unwrap_or_default();
-            let kept = "html.Memo";
+            let kept = "browser.Memo";
             let keyed = key_fn != "None";
             let key_of = if keyed {
                 "ayu_kf((ayu_e, ayu_x))".to_string()
@@ -1422,9 +1426,9 @@ impl Gen {
                 String::new()
             } else {
                 format!(
-                    "let h = html.g_hint(memo, {hint_at})\nlet set = if h.get(0) == Some(1) && olds.len() == news.len() && changed.bit_and(body_reads.bit_and({items}.bit_or({list_reads}).bit_or({bit}).bit_not())) == 0 {{ html.g_sets(h, news.len()) }} else {{ [-1] }}\n\
+                    "let h = browser.g_hint(memo, {hint_at})\nlet set = if h.get(0) == Some(1) && olds.len() == news.len() && changed.bit_and(body_reads.bit_and({items}.bit_or({list_reads}).bit_or({bit}).bit_not())) == 0 {{ browser.g_sets(h, news.len()) }} else {{ [-1] }}\n\
 let in_place = set.get(0) != Some(-1) && (h.len() == 1 || set.len() > 0) && {{\nvar same_keys = true\nfor i in set {{\nif ayu_key1(e0, olds.at(i), i) != ayu_key1(e1, news.at(i), i) {{\nsame_keys = false\n}}\n}}\nsame_keys\n}}\n\
-if in_place {{\nlet inner = changed.bit_or({bit})\nfor i in set {{\nlet (old, x) = (olds.at(i), news.at(i))\nlet mask = {mask}\nif mask.bit_and(body_reads) != 0 {{\nmemo = fix((e0, old), (e1, x), mask, html.g_join(here, ayu_key1(e1, x, i)), parent, memo)\n}}\n}}\n}} else "
+if in_place {{\nlet inner = changed.bit_or({bit})\nfor i in set {{\nlet (old, x) = (olds.at(i), news.at(i))\nlet mask = {mask}\nif mask.bit_and(body_reads) != 0 {{\nmemo = fix((e0, old), (e1, x), mask, browser.g_join(here, ayu_key1(e1, x, i)), parent, memo)\n}}\n}}\n}} else "
                 )
             };
             // With a join, only the elements it touches.
@@ -1443,16 +1447,16 @@ if in_place {{\nlet inner = changed.bit_or({bit})\nfor i in set {{\nlet (old, x)
                 "{{\nlet ayu_body = {body}\nlet ayu_list = {list_fn}\n{key_let}{same_let}{touched_let}\
 let ayu_key1 = fn({}, ayu_x{item_t}, ayu_i: Int) -> String {{\nlet _ = ayu_e\nlet _ = ayu_x\nlet _ = ayu_i\n{key_of}\n}}\n\
 let ayu_keys = fn({}, ayu_xs{items_t}) -> Array[String] {{\nvar ayu_ks: Array[String] = Array.with_capacity(ayu_xs.len())\nfor ayu_x in ayu_xs {{\nayu_ks = ayu_ks.push(ayu_key1(ayu_e, ayu_x, ayu_ks.len()))\n}}\nayu_ks\n}}\n\
-let ayu_create = fn({}, at: String, unused: String, memo0: {kept}) -> {kept} with Dom {{\nvar memo = memo0\nlet here = html.g_join(at, \"{site}\")\nlet xs = ayu_list(e)\nlet ks = ayu_keys(e, xs)\nvar batch: Array[String] = []\nvar i = 0\nfor x in xs {{\nlet k = ks.at(i)\nlet (b, m) = html.g_row(batch, ayu_body, (e, x), html.g_join(here, k), k, memo)\nbatch = b\nmemo = m\ni = i + 1\n}}\nhtml.g_flush(batch, ayu_body.template)\nlet _ = unused\nmemo\n}}\n\
+let ayu_create = fn({}, at: String, unused: String, memo0: {kept}) -> {kept} with Dom {{\nvar memo = memo0\nlet here = browser.g_join(at, \"{site}\")\nlet xs = ayu_list(e)\nlet ks = ayu_keys(e, xs)\nvar batch: Array[String] = []\nvar i = 0\nfor x in xs {{\nlet k = ks.at(i)\nlet (b, m) = browser.g_row(batch, ayu_body, (e, x), browser.g_join(here, k), k, memo)\nbatch = b\nmemo = m\ni = i + 1\n}}\nbrowser.g_flush(batch, ayu_body.template)\nlet _ = unused\nmemo\n}}\n\
 let ayu_reads = {list_reads}.bit_or(ayu_body.reads.bit_and({bit}.bit_not()))\n\
-let ayu_patch = fn({}, {}, changed: Int, at: String, parent: String, memo0: {kept}) -> {kept} with Dom {{\nvar memo = memo0\nif changed.bit_and(ayu_reads) != 0 {{\nlet here = html.g_join(at, \"{site}\")\nlet olds = ayu_list(e0)\nlet news = ayu_list(e1)\nlet fix = ayu_body.patch\nlet body_reads = ayu_body.reads\n\
-{hint_part}if changed.bit_and({list_reads}) != 0 {{\nlet k0 = ayu_keys(e0, olds)\nlet k1 = ayu_keys(e1, news)\nlet from = html.g_from(k0, k1)\n\
-if html.g_moved(from, k0.len()) && html.g_order(parent, from, k0.len(), k1) {{\n\nvar batch: Array[String] = []\nvar q = 0\nfor x in news {{\nif from.at(q) < 0 {{\nlet k = k1.at(q)\nlet (b, m) = html.g_row(batch, ayu_body, (e1, x), html.g_join(here, k), k, memo)\nbatch = b\nmemo = m\n}}\nq = q + 1\n}}\nhtml.g_flush(batch, ayu_body.template)\ndom_close()\n}}\n\
-let inner = if {} || changed.bit_and({items}) != 0 {{ changed.bit_or({bit}) }} else {{ changed }}\nif inner.bit_and(body_reads) != 0 {{\nvar n = 0\nfor x in news {{\nlet o = from.at(n)\nif o >= 0 {{\nlet old = olds.at(o)\nlet mask = {mask}\nif mask.bit_and(body_reads) != 0 {{\nmemo = fix((e0, old), (e1, x), mask, html.g_join(here, k1.at(n)), parent, memo)\n}}\n}}\nn = n + 1\n}}\n}}\n\
-}} else if changed.bit_and(body_reads) != 0 {{\n{join_part}var n = 0\nfor x in news {{\n{go_open}match olds.get(n) {{\nSome(old) => {{\nmemo = fix((e0, old), (e1, x), changed, html.g_join(here, ayu_key1(e1, x, n)), parent, memo)\n}}\nNone => {{}}\n}}\n{go_close}n = n + 1\n}}\n}}\n}}\nmemo\n}}\n\
-let ayu_message = fn({}, at: String, segs: Array[String], event: String, said: String, memo: {kept}) -> Option[{m}] {{\nif segs.len() >= 2 && segs.get(0) == Some(\"{site}\") {{\nlet here = html.g_join(at, \"{site}\")\nlet k = segs.get(1).unwrap_or(\"\")\nlet ask = ayu_body.message\nlet xs = ayu_list(e)\nvar i = 0\nfor x in xs {{\nif ayu_key1(e, x, i) == k {{\nreturn ask((e, x), html.g_join(here, k), html.g_rest(segs, 2), event, said, memo)\n}}\ni = i + 1\n}}\n}}\nNone\n}}\n\
+let ayu_patch = fn({}, {}, changed: Int, at: String, parent: String, memo0: {kept}) -> {kept} with Dom {{\nvar memo = memo0\nif changed.bit_and(ayu_reads) != 0 {{\nlet here = browser.g_join(at, \"{site}\")\nlet olds = ayu_list(e0)\nlet news = ayu_list(e1)\nlet fix = ayu_body.patch\nlet body_reads = ayu_body.reads\n\
+{hint_part}if changed.bit_and({list_reads}) != 0 {{\nlet k0 = ayu_keys(e0, olds)\nlet k1 = ayu_keys(e1, news)\nlet from = browser.g_from(k0, k1)\n\
+if browser.g_moved(from, k0.len()) && browser.g_order(parent, from, k0.len(), k1) {{\n\nvar batch: Array[String] = []\nvar q = 0\nfor x in news {{\nif from.at(q) < 0 {{\nlet k = k1.at(q)\nlet (b, m) = browser.g_row(batch, ayu_body, (e1, x), browser.g_join(here, k), k, memo)\nbatch = b\nmemo = m\n}}\nq = q + 1\n}}\nbrowser.g_flush(batch, ayu_body.template)\ndom_close()\n}}\n\
+let inner = if {} || changed.bit_and({items}) != 0 {{ changed.bit_or({bit}) }} else {{ changed }}\nif inner.bit_and(body_reads) != 0 {{\nvar n = 0\nfor x in news {{\nlet o = from.at(n)\nif o >= 0 {{\nlet old = olds.at(o)\nlet mask = {mask}\nif mask.bit_and(body_reads) != 0 {{\nmemo = fix((e0, old), (e1, x), mask, browser.g_join(here, k1.at(n)), parent, memo)\n}}\n}}\nn = n + 1\n}}\n}}\n\
+}} else if changed.bit_and(body_reads) != 0 {{\n{join_part}var n = 0\nfor x in news {{\n{go_open}match olds.get(n) {{\nSome(old) => {{\nmemo = fix((e0, old), (e1, x), changed, browser.g_join(here, ayu_key1(e1, x, n)), parent, memo)\n}}\nNone => {{}}\n}}\n{go_close}n = n + 1\n}}\n}}\n}}\nmemo\n}}\n\
+let ayu_message = fn({}, at: String, segs: Array[String], event: String, said: String, memo: {kept}) -> Option[{m}] {{\nif segs.len() >= 2 && segs.get(0) == Some(\"{site}\") {{\nlet here = browser.g_join(at, \"{site}\")\nlet k = segs.get(1).unwrap_or(\"\")\nlet ask = ayu_body.message\nlet xs = ayu_list(e)\nvar i = 0\nfor x in xs {{\nif ayu_key1(e, x, i) == k {{\nreturn ask((e, x), browser.g_join(here, k), browser.g_rest(segs, 2), event, said, memo)\n}}\ni = i + 1\n}}\n}}\nNone\n}}\n\
 let ayu_values = fn({}) -> String {{\nlet _ = e\n\"\"\n}}\n\
-html.Part {{ reads: ayu_reads, site: \"\", create: ayu_create, patch: ayu_patch, message: ayu_message, template: \"\", values: ayu_values }}\n}}",
+browser.Part {{ reads: ayu_reads, site: \"\", create: ayu_create, patch: ayu_patch, message: ayu_message, template: \"\", values: ayu_values }}\n}}",
                 param("ayu_e"),
                 param("ayu_e"),
                 param("e"),
@@ -1465,7 +1469,7 @@ html.Part {{ reads: ayu_reads, site: \"\", create: ayu_create, patch: ayu_patch,
             ));
         }
         Ok(format!(
-            "html.d_each({site}, {hint_at}, {list_reads}, {items}, {bit}, {same}, {join_bits}, {touched}, {join_key}, {let_hint}, {list_fn}, {key_fn}, {body})"
+            "browser.d_each({site}, {hint_at}, {list_reads}, {items}, {bit}, {same}, {join_bits}, {touched}, {join_key}, {let_hint}, {list_fn}, {key_fn}, {body})"
         ))
     }
 
@@ -1758,7 +1762,7 @@ struct IncPlan {
     /// the field, the hint of the field).
     positional: Vec<(String, String, String, usize)>,
     /// The filters kept with their places that only windows read: kept as
-    /// runs (`html.Sorted`), which a change copies one run of.
+    /// runs (`browser.Sorted`), which a change copies one run of.
     pos_runs: Vec<String>,
 }
 
@@ -2058,20 +2062,23 @@ fn uses_any(e: &Expr, fns: &[&str], ctors: &[&str], methods: &[&str]) -> bool {
 /// Whether the app gives no commands, listens to nothing (its address
 /// included), hears nothing from JavaScript and keeps no state over a
 /// reload: then its events are
-/// only its page's (`html.dispatch_lean`).
-fn lean_app(items: &[Item]) -> bool {
-    let fns = [
-        "std/html.after",
-        "std/html.to_js",
-        "std/html.download",
-        "std/html.call",
-        "std/html.every",
-        "std/html.page_key",
-        "std/html.window_size",
-        "std/html.events",
-        "std/html.go",
-        "std/html.replace",
-    ];
+/// only its page's (`browser.dispatch_lean`).
+fn lean_app(items: &[Item], loaded: &[Item]) -> bool {
+    // Every function of std/browser that gives a command or a subscription:
+    // read from the package, so that a new one is not forgotten here.
+    let fns: Vec<&str> = loaded
+        .iter()
+        .filter_map(|i| match i {
+            Item::Fn(f) if f.name.starts_with("std/browser.") => match &f.ret {
+                // (Its own types, as the package names them.)
+                Some(TypeExpr::Named(t, _, _)) if matches!(t.as_str(), "Cmd" | "Sub") => {
+                    Some(f.name.as_str())
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
     let ctors = [
         "After",
         "Call",
@@ -2085,7 +2092,8 @@ fn lean_app(items: &[Item]) -> bool {
         "Address",
     ];
     let methods = ["subs", "js", "keep_on_reload", "url"];
-    !items.iter().any(|i| match i {
+    // The app may keep those that use them in packages of its own.
+    !items.iter().chain(loaded).any(|i| match i {
         Item::Fn(f) => !f.name.starts_with("std/") && uses_any(&f.body, &fns, &ctors, &methods),
         _ => false,
     })
@@ -2326,7 +2334,7 @@ impl Gen {
                             plan.params |= self.reads(&args[0], &[]) | self.reads(&args[1], &[]);
                             self.holes.push(args[0].clone());
                             plan.slots
-                                .push((format!("ayu_sorted_{name}"), "html.Sorted[Int]".into()));
+                                .push((format!("ayu_sorted_{name}"), "browser.Sorted[Int]".into()));
                             plan.slots
                                 .push((format!("ayu_t_{name}"), "Array[Int]".into()));
                             plan.slots.push((name.clone(), "Int".into()));
@@ -2391,7 +2399,7 @@ impl Gen {
                             self.holes.push(args[1].clone());
                             plan.slots.push((
                                 format!("ayu_sorted_{name}"),
-                                format!("html.Sorted[{item}]"),
+                                format!("browser.Sorted[{item}]"),
                             ));
                             plan.slots.push((name.clone(), t.clone()));
                             Some(LetKind::Window {
@@ -2458,7 +2466,7 @@ impl Gen {
                             self.holes.push(args[0].clone());
                             plan.slots.push((
                                 format!("ayu_sorted_{name}"),
-                                format!("html.Sorted[{item}]"),
+                                format!("browser.Sorted[{item}]"),
                             ));
                             plan.slots.push((name.clone(), t.clone()));
                             Some(LetKind::TopK {
@@ -2587,7 +2595,7 @@ impl Gen {
         for (n, item) in runs {
             let slot = format!("ayu_pl_{n}");
             if let Some(s) = plan.slots.iter_mut().find(|(k, _)| *k == slot) {
-                s.1 = format!("html.Sorted[{item}]");
+                s.1 = format!("browser.Sorted[{item}]");
             }
             for (_, k) in &plan.kinds {
                 if let LetKind::Places { list, hole } = k
@@ -2601,7 +2609,7 @@ impl Gen {
                     }];
                     call.extend(args.iter().cloned());
                     self.holes[*hole] = Expr {
-                        kind: ExprKind::Call("std/html.s_window".into(), call),
+                        kind: ExprKind::Call("std/browser.s_window".into(), call),
                         span,
                     };
                 }
@@ -2642,7 +2650,7 @@ impl Gen {
         plan.slots
             .push((format!("ayu_pl_{n}"), format!("Array[{item}]")));
         plan.slots
-            .push((format!("ayu_fw_{n}"), "html.Flags".into()));
+            .push((format!("ayu_fw_{n}"), "browser.Flags".into()));
         plan.slots.push((format!("ayu_h_{n}"), "Array[Int]".into()));
         plan.positional.push((n.to_string(), item, f, at));
         true
@@ -2968,7 +2976,7 @@ impl Gen {
                         list(src)
                     ));
                     step.push_str(&format!(
-                        "let ayu_f_{name} = html.d_filter({}, ayu_hole({pred}))\n let {name} = ayu_o_{name} + ayu_f_{name}.came.len() - ayu_f_{name}.gone.len()\n ",
+                        "let ayu_f_{name} = browser.d_filter({}, ayu_hole({pred}))\n let {name} = ayu_o_{name} + ayu_f_{name}.came.len() - ayu_f_{name}.gone.len()\n ",
                         src.delta()
                     ));
                     if let Some((_, _, f, at)) = plan.positional.iter().find(|(n, ..)| n == name) {
@@ -2984,10 +2992,10 @@ impl Gen {
                             ""
                         };
                         make.push_str(&format!(
-                            "let (ayu_pl_{name}, ayu_fw_{name}) = html.pos_make{runs}({st}.{f}, ayu_hole({pred}))\n let ayu_h_{name}: Array[Int] = [4]\n "
+                            "let (ayu_pl_{name}, ayu_fw_{name}) = browser.pos_make{runs}({st}.{f}, ayu_hole({pred}))\n let ayu_h_{name}: Array[Int] = [4]\n "
                         ));
                         step.push_str(&format!(
-                            "let (ayu_pl_{name}, ayu_fw_{name}, ayu_h_{name}) = match html.pos_step{runs}(ayu_o_ayu_pl_{name}, ayu_o_ayu_fw_{name}, {st}.{f}, ayu_changed.bit_and({bit}) != 0, ayu_hints, {at}, ayu_hole({pred})) {{\n Some(ayu_r) => ayu_r\n None => {again}\n }}\n ",
+                            "let (ayu_pl_{name}, ayu_fw_{name}, ayu_h_{name}) = match browser.pos_step{runs}(ayu_o_ayu_pl_{name}, ayu_o_ayu_fw_{name}, {st}.{f}, ayu_changed.bit_and({bit}) != 0, ayu_hints, {at}, ayu_hole({pred})) {{\n Some(ayu_r) => ayu_r\n None => {again}\n }}\n ",
                             again = again(4)
                         ));
                     }
@@ -2998,7 +3006,7 @@ impl Gen {
                         list(src)
                     ));
                     step.push_str(&format!(
-                        "let ayu_f_{name} = html.d_map({}, ayu_hole({f}))\n let {name} = ayu_o_{name} + ayu_f_{name}.came.len() - ayu_f_{name}.gone.len()\n ",
+                        "let ayu_f_{name} = browser.d_map({}, ayu_hole({f}))\n let {name} = ayu_o_{name} + ayu_f_{name}.came.len() - ayu_f_{name}.gone.len()\n ",
                         src.delta()
                     ));
                 }
@@ -3021,7 +3029,7 @@ impl Gen {
                         list(src)
                     ));
                     step.push_str(&format!(
-                        "let ayu_p_{name} = ayu_hole({pred})\n let ayu_g_{name} = html.d_filter({}, {counted})\n let ayu_c_{name} = ayu_o_ayu_c_{name} + ayu_g_{name}.came.len() - ayu_g_{name}.gone.len()\n let {name} = ayu_c_{name} {value}\n ",
+                        "let ayu_p_{name} = ayu_hole({pred})\n let ayu_g_{name} = browser.d_filter({}, {counted})\n let ayu_c_{name} = ayu_o_ayu_c_{name} + ayu_g_{name}.came.len() - ayu_g_{name}.gone.len()\n let {name} = ayu_c_{name} {value}\n ",
                         src.delta()
                     ));
                 }
@@ -3032,30 +3040,30 @@ impl Gen {
                         key - 1
                     ));
                     step.push_str(&format!(
-                        "let {name} = html.d_sum_by(ayu_o_{name}, {}, ayu_hole({key}), ayu_hole({value}))\n ",
+                        "let {name} = browser.d_sum_by(ayu_o_{name}, {}, ayu_hole({key}), ayu_hole({value}))\n ",
                         src.delta()
                     ));
                 }
                 LetKind::TopK { src, cmp, k } => {
                     make.push_str(&format!(
-                        "let ayu_sorted_{name} = html.s_lazy({l})\n let {name} = html.top_k({l}, ayu_hole({k}), ayu_hole({cmp}))\n ",
+                        "let ayu_sorted_{name} = browser.s_lazy({l})\n let {name} = browser.top_k({l}, ayu_hole({k}), ayu_hole({cmp}))\n ",
                         l = list(src)
                     ));
                     step.push_str(&format!(
-                        "let (ayu_sorted_{name}, {name}) = match html.d_top(ayu_o_ayu_sorted_{name}, ayu_o_{name}, {}, ayu_hole({cmp}), ayu_hole({k})) {{\n Some(ayu_s) => ayu_s\n None => {}\n }}\n ",
+                        "let (ayu_sorted_{name}, {name}) = match browser.d_top(ayu_o_ayu_sorted_{name}, ayu_o_{name}, {}, ayu_hole({cmp}), ayu_hole({k})) {{\n Some(ayu_s) => ayu_s\n None => {}\n }}\n ",
                         src.delta(),
                         again(3)
                     ));
                 }
                 LetKind::Window { src, cmp, from, n } => {
                     make.push_str(&format!(
-                        "let ayu_sorted_{name} = html.s_from({l}.sort_by(ayu_hole({cmp})))\n let {name} = html.s_window(ayu_sorted_{name}, ayu_hole({from}), ayu_hole({n}))\n ",
+                        "let ayu_sorted_{name} = browser.s_from({l}.sort_by(ayu_hole({cmp})))\n let {name} = browser.s_window(ayu_sorted_{name}, ayu_hole({from}), ayu_hole({n}))\n ",
                         l = list(src)
                     ));
                     // Taken again only where the list changed or a message
                     // changed what the window reads.
                     step.push_str(&format!(
-                        "let ayu_sorted_{name} = match html.d_sorted(ayu_o_ayu_sorted_{name}, {d}, ayu_hole({cmp})) {{\n Some(ayu_s) => ayu_s\n None => {}\n }}\n let {name} = if {d}.gone.len() + {d}.came.len() == 0 && ayu_changed.bit_and({bits}) == 0 {{ ayu_o_{name} }} else {{ html.s_window(ayu_sorted_{name}, ayu_hole({from}), ayu_hole({n})) }}\n ",
+                        "let ayu_sorted_{name} = match browser.d_sorted(ayu_o_ayu_sorted_{name}, {d}, ayu_hole({cmp})) {{\n Some(ayu_s) => ayu_s\n None => {}\n }}\n let {name} = if {d}.gone.len() + {d}.came.len() == 0 && ayu_changed.bit_and({bits}) == 0 {{ ayu_o_{name} }} else {{ browser.s_window(ayu_sorted_{name}, ayu_hole({from}), ayu_hole({n})) }}\n ",
                         again(3),
                         d = src.delta(),
                         bits = plan.windows
@@ -3069,11 +3077,11 @@ impl Gen {
                 } => {
                     let op = if *minus { "-" } else { "+" };
                     make.push_str(&format!(
-                        "let {name} = ayu_hole({init}) {op} html.sum_of({}, ayu_hole({h}))\n ",
+                        "let {name} = ayu_hole({init}) {op} browser.sum_of({}, ayu_hole({h}))\n ",
                         list(src)
                     ));
                     step.push_str(&format!(
-                        "let {name} = ayu_o_{name} {op} html.d_sum({}, ayu_hole({h}))\n ",
+                        "let {name} = ayu_o_{name} {op} browser.d_sum({}, ayu_hole({h}))\n ",
                         src.delta()
                     ));
                 }
@@ -3089,11 +3097,11 @@ impl Gen {
                         "let {name} = match ayu_t_{name}.get(0) {{\n Some(ayu_v) => if ayu_v {better} ayu_hole({init}) {{ ayu_v }} else {{ ayu_hole({init}) }}\n None => ayu_hole({init})\n }}\n "
                     );
                     make.push_str(&format!(
-                        "let ayu_sorted_{name} = html.s_lazy({l})\n let ayu_t_{name} = html.top_k({l}, 1, {cmp})\n {value}",
+                        "let ayu_sorted_{name} = browser.s_lazy({l})\n let ayu_t_{name} = browser.top_k({l}, 1, {cmp})\n {value}",
                         l = list(src)
                     ));
                     step.push_str(&format!(
-                        "let (ayu_sorted_{name}, ayu_t_{name}) = match html.d_top(ayu_o_ayu_sorted_{name}, ayu_o_ayu_t_{name}, {}, {cmp}, 1) {{\n Some(ayu_s) => ayu_s\n None => {}\n }}\n {value}",
+                        "let (ayu_sorted_{name}, ayu_t_{name}) = match browser.d_top(ayu_o_ayu_sorted_{name}, ayu_o_ayu_t_{name}, {}, {cmp}, 1) {{\n Some(ayu_s) => ayu_s\n None => {}\n }}\n {value}",
                         src.delta(),
                         again(3)
                     ));
@@ -3156,7 +3164,7 @@ impl Gen {
         for (k, f) in plan.sources.iter().enumerate() {
             let name = field(*f);
             diffs.push_str(&format!(
-                "let ayu_d_{name} = if ayu_changed.bit_and({bit}) == 0 {{ html.d_same({st}.{name}) }} else {{ html.d_hinted(ayu_given.{name}, {st}.{name}, ayu_hints, {k}) }}\n if ayu_d_{name}.whole {{\n {}\n }}\n ",
+                "let ayu_d_{name} = if ayu_changed.bit_and({bit}) == 0 {{ browser.d_same({st}.{name}) }} else {{ browser.d_hinted(ayu_given.{name}, {st}.{name}, ayu_hints, {k}) }}\n if ayu_d_{name}.whole {{\n {}\n }}\n ",
                 again(2),
                 bit = 1u64 << f
             ));
@@ -3456,7 +3464,7 @@ fn note_sets(e: &mut Expr, x: &str, n: &mut usize) {
                 Stmt::Expr(at(ExprKind::Assign(
                     tg.clone(),
                     Box::new(at(ExprKind::Call(
-                        "std/html.h_gone_at".into(),
+                        "std/browser.h_gone_at".into(),
                         vec![
                             at(ExprKind::Var(tg)),
                             at(ExprKind::Var(x.to_string())),
@@ -3576,14 +3584,17 @@ fn hinted_in(
                         name: format!("ayu_t_{name}"),
                         mutable: true,
                         ty: None,
-                        value: at(ExprKind::Call("std/html.h_none".into(), vec![])),
+                        value: at(ExprKind::Call("std/browser.h_none".into(), vec![])),
                         span,
                     });
                     stmts.push(Stmt::Let {
                         name: format!("ayu_tg_{name}"),
                         mutable: true,
                         ty: None,
-                        value: at(ExprKind::Call("std/html.h_gone".into(), vec![var(&name)])),
+                        value: at(ExprKind::Call(
+                            "std/browser.h_gone".into(),
+                            vec![var(&name)],
+                        )),
                         span,
                     });
                 }
@@ -3681,7 +3692,7 @@ fn hinted_in(
                             && let Some((x, _)) = tracked.iter().find(|(y, l)| y == x && l == f)
                         {
                             codes.push(at(ExprKind::Call(
-                                "std/html.h_sets".into(),
+                                "std/browser.h_sets".into(),
                                 vec![at(ExprKind::Var(format!("ayu_t_{x}")))],
                             )));
                             given.push((f.clone(), var(&format!("ayu_tg_{x}"))));
@@ -3716,10 +3727,10 @@ fn hinted_in(
                             // place held, before any is set.
                             let list = || at(ExprKind::Field(Box::new(var(state)), f.clone()));
                             let mut gone =
-                                at(ExprKind::Call("std/html.h_gone".into(), vec![list()]));
+                                at(ExprKind::Call("std/browser.h_gone".into(), vec![list()]));
                             for (name, value) in found.into_iter().rev() {
                                 gone = at(ExprKind::Call(
-                                    "std/html.h_gone_at".into(),
+                                    "std/browser.h_gone_at".into(),
                                     vec![gone, list(), var(&name)],
                                 ));
                                 stmts.push(let_(&name, value));
@@ -3804,6 +3815,7 @@ fn hinted_in(
 /// shape this knows.
 fn derive(
     items: &[Item],
+    lean_app: bool,
     allow_inc: bool,
 ) -> Result<(Vec<Item>, usize, Vec<String>, String), String> {
     let main_at = items
@@ -3814,7 +3826,7 @@ fn derive(
         unreachable!("main is a function")
     };
     let (update_name, view_name, commands) =
-        find_program(&main.body).ok_or("main makes no html.program(init, update, view)")?;
+        find_program(&main.body).ok_or("main makes no browser.program(init, update, view)")?;
     let view = find_fn(items, &view_name).ok_or("view is not a function")?;
     let update = find_fn(items, &update_name).ok_or("update is not a function")?;
     let [state] = view.params.as_slice() else {
@@ -4347,7 +4359,7 @@ fn derive(
         );
         g.holes.push(body);
         inc_fns.push_str(&format!(
-            "fn ayu_update_h({}: {state_type}, {}: {msg_type}) -> (({state_type}, Array[html.Cmd[{msg_type}]]), (Array[Array[Int]], {state_type})) = ayu_hole({})\n",
+            "fn ayu_update_h({}: {state_type}, {}: {msg_type}) -> (({state_type}, Array[browser.Cmd[{msg_type}]]), (Array[Array[Int]], {state_type})) = ayu_hole({})\n",
             ustate.name,
             umsg.name,
             g.holes.len() - 1
@@ -4357,7 +4369,7 @@ fn derive(
         // A page that counts costs hands them on with the message's
         // operations.
         Some(_) if inc.is_some() && counting() => format!(
-            "ayu_app.derived_inc(ayu_env_make, fn(ayu_o: {env_ty}, ayu_s: {state_type}, ayu_c: Int, ayu_h: Array[Array[Int]], ayu_g: {state_type}) -> {env_ty} with Dom {{\n let (ayu_e, ayu_k) = ayu_env_step(ayu_o, ayu_s, ayu_c, ayu_h, ayu_g)\n html.g_costs(ayu_k)\n ayu_e\n }}, Some(ayu_update_h), ayu_derived_view(), ayu_changes)"
+            "ayu_app.derived_inc(ayu_env_make, fn(ayu_o: {env_ty}, ayu_s: {state_type}, ayu_c: Int, ayu_h: Array[Array[Int]], ayu_g: {state_type}) -> {env_ty} with Dom {{\n let (ayu_e, ayu_k) = ayu_env_step(ayu_o, ayu_s, ayu_c, ayu_h, ayu_g)\n browser.g_costs(ayu_k)\n ayu_e\n }}, Some(ayu_update_h), ayu_derived_view(), ayu_changes)"
         ),
         Some(_) if inc.is_some() => {
             "ayu_app.derived_inc(ayu_env_make, ayu_env_step, Some(ayu_update_h), ayu_derived_view(), ayu_changes)".to_string()
@@ -4374,37 +4386,36 @@ fn derive(
     // did to the lists), without `update` either.
     let up = if !g.hint_lists.is_empty() {
         format!(
-            "fn(ayu_s: {state_type}, ayu_m: {msg_type}) -> ({state_type}, Array[html.Cmd[{msg_type}]]) {{ ayu_update_h(ayu_s, ayu_m).0 }}"
+            "fn(ayu_s: {state_type}, ayu_m: {msg_type}) -> ({state_type}, Array[browser.Cmd[{msg_type}]]) {{ ayu_update_h(ayu_s, ayu_m).0 }}"
         )
     } else if commands {
         update_name.clone()
     } else {
         format!(
-            "fn(ayu_s: {state_type}, ayu_m: {msg_type}) -> ({state_type}, Array[html.Cmd[{msg_type}]]) {{ ({update_name}(ayu_s, ayu_m), []) }}"
+            "fn(ayu_s: {state_type}, ayu_m: {msg_type}) -> ({state_type}, Array[browser.Cmd[{msg_type}]]) {{ ({update_name}(ayu_s, ayu_m), []) }}"
         )
     };
     let (init_ty, init) = if commands {
         (
-            format!("({state_type}, Array[html.Cmd[{msg_type}]])"),
+            format!("({state_type}, Array[browser.Cmd[{msg_type}]])"),
             "ayu_init".to_string(),
         )
     } else {
         (state_type.clone(), "(ayu_init, [])".to_string())
     };
-    let lean_app = lean_app(items);
     let start = if lean_app {
         "program_derived_lean"
     } else {
         "program_derived"
     };
     let program_fn = format!(
-        "fn ayu_program(ayu_init: {init_ty}) -> html.App[{state_type}, {msg_type}] with Dom = html.{start}({init}, {up}, ayu_derive)"
+        "fn ayu_program(ayu_init: {init_ty}) -> browser.App[{state_type}, {msg_type}] with Dom = browser.{start}({init}, {up}, ayu_derive)"
     );
     // With no loop left to `d_each`, nothing is kept to forget.
-    let root = if root.contains("html.d_each(") {
+    let root = if root.contains("browser.d_each(") {
         root
     } else {
-        root.replace("html.g_replace(", "html.g_reopen(")
+        root.replace("browser.g_replace(", "browser.g_reopen(")
     };
     // (Read by `package::add_app_dispatch`.)
     let lean = if lean_app {
@@ -4413,10 +4424,10 @@ fn derive(
         ""
     };
     let src = format!(
-        "import \"std/html\"\n\
-         fn ayu_derived_view() -> html.Part[{env_ty}, {msg_type}] = {root}\n\
+        "import \"std/browser\"\nimport \"std/html\"\n\
+         fn ayu_derived_view() -> browser.Part[{env_ty}, {msg_type}] = {root}\n\
          fn ayu_changes(ayu_msg: {msg_type}) -> Int = 0\n\
-         fn ayu_derive(ayu_app: html.App[{state_type}, {msg_type}]) -> html.App[{state_type}, {msg_type}] with Dom = {derive}\n\
+         fn ayu_derive(ayu_app: browser.App[{state_type}, {msg_type}]) -> browser.App[{state_type}, {msg_type}] with Dom = {derive}\n\
          {program_fn}\n\
          {lean}\
          {inc_fns}"

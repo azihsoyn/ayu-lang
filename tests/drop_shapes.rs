@@ -163,6 +163,26 @@ pub fn shared(n: Int) -> Int {
   }
   sum + name.len()
 }
+
+// Tuples and structs in arrays, which an array drops in its own loop: with a
+// name that others hold too, one of its own and a literal; with an element
+// that outlives the array, and one that is in it twice.
+pub fn pairs(n: Int) -> Int {
+  let name = long("name", 7)
+  let kept = (name, Text(long("kept", 7)))
+  var sum = 0
+  for i in 0..n {
+    let own = long("own", i % 10)
+    let twice = (own, Text(own))
+    let rows = [(name, Text(name)), ("a literal", Nothing), kept, twice, twice, (long("last", i % 10), Number(i))]
+    sum = sum + rows.fold(0, fn(n, r) { n + r.0.len() + size(r.1) })
+    let wide = [(i, name, 0.5, [name, own]), (i, own, 1.5, [])]
+    sum = sum + wide.fold(0, fn(n, r) { n + r.1.len() + r.3.len() })
+    let last = rows.at(3)
+    sum = sum + last.0.len() + own.len()
+  }
+  sum + kept.0.len() + size(kept.1) + name.len()
+}
 "#;
 
 #[test]
@@ -172,7 +192,7 @@ fn every_shape_is_freed_once_and_only_when_nothing_holds_it() {
         for n in [1, 300] {
             assert_eq!(run("variants", n).0, run("expected", n).0);
         }
-        for name in ["variants", "backs", "words", "shared"] {
+        for name in ["variants", "backs", "words", "shared", "pairs"] {
             let (_, few) = run(name, 200);
             let (_, many) = run(name, 4_000);
             assert_eq!(few, many, "{name}: memory grew with the iterations");
@@ -185,6 +205,10 @@ fn every_shape_is_freed_once_and_only_when_nothing_holds_it() {
         assert_eq!(run("words", 3).0, 3 * 4 * each);
         // "name-7-" and 40 digits, eight times, and once after.
         assert_eq!(run("shared", 3).0, 3 * 8 * 47 + 47);
+        // Names and texts have 47 ("name", "kept", "last") or 46 ("own").
+        let rows = (47 + 47) + (9 + 1) + (47 + 47) + 2 * (46 + 46) + (47 + 2);
+        let each = rows + (47 + 2 + 46) + (46 + 46);
+        assert_eq!(run("pairs", 3).0, 3 * each + 3 * 47);
     }
 }
 

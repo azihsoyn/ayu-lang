@@ -47,6 +47,15 @@ pub fn in_parts(n: Int) -> Int {
   l.expose().words.len() + more
 }
 
+// In the tuples of an array, which drops them in its own loop: what
+// `expose()` gave, held by two of them, and the secret itself.
+pub fn in_tuples(n: Int) -> Int {
+  let key = Secret.new(made(n))
+  let shown = [(1, key.expose()), (2, key.expose()), (3, "a literal")]
+  let hidden = [(key, 1), (Secret.new(made(n)), 2)]
+  shown.fold(0, fn(sum, t) { sum + t.1.len() }) + hidden.fold(0, fn(sum, t) { sum + t.0.expose().len() })
+}
+
 // In a list, whose tail the mark follows with a loop.
 pub fn in_list(n: Int) -> Int {
   var xs: List[String] = Nil
@@ -205,6 +214,7 @@ fn each_case(wasm: &[u8]) {
         ("raw_last", 2 * len),
         ("exposed_last", 2 * len),
         ("in_parts", 2 + len + 1),
+        ("in_tuples", 4 * len + 9),
         ("in_list", 1000),
         ("added", len + 400 * (1 + 13) + 10 + 90 * 2 + 300 * 3),
         ("put_after", 2 * (7 + len) + 1),
@@ -235,6 +245,45 @@ fn what_a_secret_held_is_zeros_once_freed() {
 #[test]
 fn what_a_secret_held_is_zeros_once_freed_with_threads() {
     each_case(&wasm(&format!("{PROGRAM}{THREADS}")));
+}
+
+/// The tuples and structs an array holds are wiped themselves, not only the
+/// texts in them: an array frees those no `Secret` can hold in its own loop,
+/// without looking for a mark.
+#[test]
+fn the_tuples_in_a_secret_array_are_wiped() {
+    let n: i64 = 7_316_502_948_113;
+    let program = |open: &str, close: &str, expose: &str| {
+        format!(
+            r#"
+// A free object's first bytes are the next one's address, so the number is
+// not first.
+struct Card {{ name: String, number: Int }}
+pub fn tuples(n: Int) -> Int {{
+  let rows = {open}[(n, "a"), (n, n.to_string())]{close}
+  rows{expose}.fold(0, fn(sum, t) {{ sum + t.1.len() }})
+}}
+pub fn structs(n: Int) -> Int {{
+  let rows = {open}[Card {{ name: "a", number: n }}, Card {{ name: n.to_string(), number: n }}]{close}
+  rows{expose}.fold(0, fn(sum, c) {{ sum + c.name.len() }})
+}}
+"#
+        )
+    };
+    let plain = wasm(&program("", "", ""));
+    let secret = wasm(&program("Secret.new(", ")", ".expose()"));
+    let there = |memory: &[u8]| memory.windows(8).any(|w| w == n.to_le_bytes());
+    for func in ["tuples", "structs"] {
+        let (got, memory) = after(&plain, func, n);
+        assert_eq!(got, 14, "{func}");
+        assert!(
+            there(&memory),
+            "{func}: the number is looked for where it is not"
+        );
+        let (got, memory) = after(&secret, func, n);
+        assert_eq!(got, 14, "{func}");
+        assert!(!there(&memory), "{func} left the number in memory");
+    }
 }
 
 /// Tasks that make, share and drop the same secrets at once.

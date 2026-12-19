@@ -92,10 +92,10 @@ fn keyword(word: String) -> Bool = match word {
   _ => false,
 }
 
-// Whether `word`, at `line`, is a keyword that is a name here: `select` and
-// `where` right after a `.` or `fn` on the same line (SPEC §3).
+// Whether `word`, at `line`, is a keyword that is a name here: `select`,
+// `where` and `in` right after a `.` or `fn` on the same line (SPEC §3).
 fn named_after(word: String, before: Array[Token], line: Int) -> Bool =
-  (word == "select" || word == "where") && match before.last() {
+  (word == "select" || word == "where" || word == "in") && match before.last() {
     Some(t) => t.line == line && match t.tok {
       Keyword(w) => w == "fn",
       Punct(p) => p == ".",

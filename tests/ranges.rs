@@ -8,7 +8,13 @@ use ayu::runtime::{RunOptions, Runner};
 
 /// Builds `src` without trace points, with or without the range analysis.
 fn build(src: &str, ranges: bool) -> Vec<u8> {
-    let program = ayu::check(src).unwrap_or_else(|e| panic!("compile error: {e}\n{src}"));
+    build_in(src, ayu::Mode::Build, ranges)
+}
+
+/// The same with the program's tests, in [`ayu::Mode::Test`].
+fn build_in(src: &str, mode: ayu::Mode, ranges: bool) -> Vec<u8> {
+    let program =
+        ayu::check_mode(src, mode).unwrap_or_else(|e| panic!("compile error: {e}\n{src}"));
     let options = ayu::codegen::Options {
         trace: false,
         ..Default::default()
@@ -510,6 +516,22 @@ pub fn turns(n: Int) -> Int {
     assert!(outcome(&on, "mapped", &[i64::MAX]).is_err());
     assert!(outcome(&on, "named", &[i64::MAX]).is_err());
     assert!(outcome(&on, "written", &[i64::MAX]).is_err());
+}
+
+/// What a test's `case` gives a function counts as well: the host runs the
+/// case, as it does a test.
+#[test]
+fn what_a_case_gives_counts() {
+    let src = "
+fn up(n: Int, depth: Int) -> Int = if depth == 0 { n + 1 } else { up(n, depth - 1) }
+test \"small\" { assert_eq(up(1, 3), 2) }
+test \"large\" {
+  each case { run case() }
+  case \"at the end\" { assert(up(9223372036854775807, 3) > 0) }
+}
+";
+    let kept = checked(&build_in(src, ayu::Mode::Test, true));
+    assert_eq!(kept, ["up 2:54 +"], "the checks kept");
 }
 
 /// Programs written to sit on the edge of what the analysis proves: each

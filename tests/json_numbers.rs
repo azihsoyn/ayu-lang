@@ -61,6 +61,26 @@ test "numbers of every length" {
   assert_eq(wrong, "")
 }
 
+test "an exponent after a short fraction, and the sign of zero" {
+  var wrong = ""
+  for part in 1..10 {
+    for e in ["e3", "E3", "e+2", "e-2", "e0"] {
+      for sign in ["", "-"] {
+        let t = sign + "12." + digits(part, part) + e
+        if wrong == "" && !same(t) {
+          wrong = t
+        }
+      }
+    }
+    // (1 divided by it tells -0.0 from 0.0, which are equal.)
+    let zero = "0." + "0".repeat(part)
+    assert_eq(number_of("[-${zero},        1]").map(fn(x: Float) -> Bool { 1.0 / x < 0.0 }), Some(true))
+    assert_eq(number_of("[${zero},        1]").map(fn(x: Float) -> Bool { 1.0 / x > 0.0 }), Some(true))
+    assert(json.parse("[0.${digits(part, part)}e,        1]").is_err())
+  }
+  assert_eq(wrong, "")
+}
+
 test "a byte that is no digit" {
   var taken = ""
   for at in 0..16 {
@@ -79,7 +99,7 @@ test "a byte that is no digit" {
 #[test]
 fn digits_read_several_at_a_time_are_those_read_one_by_one() {
     let results = tests(PROGRAM);
-    assert_eq!(results.len(), 2);
+    assert_eq!(results.len(), 3);
     for r in &results {
         assert!(r.failure.is_none(), "{}: {:?}", r.name, r.failure);
     }

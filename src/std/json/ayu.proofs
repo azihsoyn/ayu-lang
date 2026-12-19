@@ -1,7 +1,7 @@
 # The checks of std/json that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "740ae960bf960c95"
+hash = "c07536e1288228fa"
 prelude = [
   "Array.eq",
   "BigInt.abs",
@@ -453,10 +453,16 @@ proved = [
   { fn = "std/json:number", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/json:number", kind = "overflow", nth = 1, check = "+" },
   { fn = "std/json:number", kind = "overflow", nth = 2, check = "+" },
+  { fn = "std/json:number", kind = "overflow", nth = 3, check = "+" },
+  { fn = "std/json:number", kind = "overflow", nth = 4, check = "+" },
+  { fn = "std/json:number", kind = "overflow", nth = 5, check = "+" },
+  { fn = "std/json:number", kind = "overflow", nth = 6, check = "+" },
   { fn = "std/json:number", kind = "overflow", nth = 0, check = "-" },
   { fn = "std/json:number", kind = "overflow", nth = 1, check = "-" },
   { fn = "std/json:number", kind = "overflow", nth = 2, check = "-" },
   { fn = "std/json:number", kind = "overflow", nth = 3, check = "-" },
+  { fn = "std/json:number", kind = "overflow", nth = 4, check = "-" },
+  { fn = "std/json:number", kind = "overflow", nth = 5, check = "-" },
   { fn = "std/json:number", kind = "requires", nth = 0, check = "0 <= start && start < b.len()" },
   { fn = "std/json:object", kind = "invariant", nth = 0, check = "0 <= next && next <= like.len()" },
   { fn = "std/json:object", kind = "overflow", nth = 0, check = "+" },

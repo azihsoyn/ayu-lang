@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
 """Runs the benchmarks in Ayu, Rust, Go and MoonBit (and the json ones in
-JavaScript, on Node, and in Rust with simd-json) and prints two tables.
+JavaScript, on Node, and in Rust with simd-json) and prints the tables of
+bench/README.md.
 
     python3 bench/other/compare.py [--runs N] [name...]
 
-The first table is each language as it is usually run: Ayu and Rust from
-`ayu-bench`, Go from `go/`, MoonBit from `moonbit/` (built for wasm-gc and
-for native). The second is the same programs compiled to Wasm and run by
-the `wasmtime` command, the engine `ayu run` uses: Rust (`rust/`, for
-wasm32-wasip1), Go (GOOS=wasip1) and MoonBit (its `wasm` target, which
-always runs every benchmark 15 times). A column whose toolchain is not
-installed is left out. Fails if a program's result differs from Ayu's.
+The first tables, of the programs and of JSON, have each language as it is
+usually run: Ayu and Rust from `ayu-bench`, Go from `go/`, MoonBit from
+`moonbit/`, built for native. The last is the same programs compiled to Wasm
+and run by the `wasmtime` command: Rust (`rust/`, for wasm32-wasip1), Go
+(GOOS=wasip1) and MoonBit (its `wasm` target, which always runs every
+benchmark 15 times); and MoonBit's wasm-gc, which `moon` runs on V8. A column
+whose toolchain is not installed is left out. Fails if a program's result
+differs from Ayu's.
 """
 
 import json
@@ -23,6 +25,9 @@ import tempfile
 
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
+sys.path.insert(0, str(HERE.parent))
+
+from tables import header, row  # noqa: E402 (bench/tables.py)
 
 
 def lines(cmd, cwd):
@@ -38,22 +43,21 @@ def lines(cmd, cwd):
 
 def table(ayu, columns):
     """Prints the columns as a table. False if a result differs from Ayu's."""
-    print("| benchmark | " + " | ".join(name for name, _ in columns) + " |")
-    print("| --- |" + " ---: |" * len(columns))
+    print(header([name for name, _ in columns]))
     agree = True
     for b in ayu:
         name = b["name"]
-        cells = []
+        times = []
         for column, rows in columns:
             if name not in rows:
-                cells.append("")
+                times.append(None)
                 continue
             result, ms = rows[name]
             if result != b["result"]:
                 print(f"{name}: {column} gives {result}, Ayu {b['result']}", file=sys.stderr)
                 agree = False
-            cells.append(f"{ms:.1f} ms")
-        print(f"| `{name}` | " + " | ".join(cells) + " |")
+            times.append(ms)
+        print(row(name, times))
     return agree
 
 
@@ -61,23 +65,20 @@ def by_hand(ayu, go):
     """The batch benchmarks that Go also runs split by hand over the cores
     (`<name>_par`), beside the plain Ayu program: what an automatic
     parallelization (SPEC §9.1) has to reach. False if a result differs."""
-    rows = [(b, go[b["name"] + "_par"]) for b in ayu if b["name"] + "_par" in go]
-    if not rows:
+    batch = [b for b in ayu if b["name"] + "_par" in go]
+    if not batch:
         return True
     print()
     print("Split by hand over the cores (Go), against the plain programs:")
     print()
-    print("| benchmark | ayu | go | go by hand |")
-    print("| --- | ---: | ---: | ---: |")
-    agree = True
-    for b, (result, ms) in rows:
-        name = b["name"]
-        if result != b["result"]:
-            print(f"{name}_par: go gives {result}, Ayu {b['result']}", file=sys.stderr)
-            agree = False
-        plain = f"{go[name][1]:.1f} ms" if name in go else ""
-        print(f"| `{name}` | {b['run_ms']:.1f} ms | {plain} | {ms:.1f} ms |")
-    return agree
+    return table(
+        batch,
+        [
+            ("ayu", {b["name"]: (b["result"], b["run_ms"]) for b in batch}),
+            ("go by hand", {b["name"]: go[b["name"] + "_par"] for b in batch}),
+            ("go", go),
+        ],
+    )
 
 
 def build(cmd, cwd, env=None):
@@ -121,37 +122,55 @@ def main():
             text=True,
         ).stdout
     )["benchmarks"]
+    programs = [b for b in ayu if not b["name"].startswith("json_")]
+    documents = [b for b in ayu if b["name"].startswith("json_")]
     ayu_column = ("ayu", {b["name"]: (b["result"], b["run_ms"]) for b in ayu})
-    columns = [
-        ayu_column,
-        ("rust", {b["name"]: (b["result"], b["native_ms"]) for b in ayu}),
-    ]
-    go = {}
-    if shutil.which("go"):
-        go = lines(["go", "run", ".", *args], HERE / "go")
-        columns.append(("go", go))
-    if shutil.which("moon"):
-        for target in ["wasm-gc", "native"]:
+    rust = {b["name"]: (b["result"], b["native_ms"]) for b in ayu}
+    go = lines(["go", "run", ".", *args], HERE / "go") if shutil.which("go") else {}
+    moonbit = {}
+    if programs and shutil.which("moon"):
+        for target in ["native", "wasm-gc"]:
             cmd = ["moon", "run", "--release", "--target", target, ".", "--", *args]
-            columns.append((f"moonbit {target}", lines(cmd, HERE / "moonbit")))
-    if shutil.which("node"):
-        columns.append(("node", lines(["node", "main.mjs", *args], HERE / "node")))
-    if shutil.which("cargo") and any(b["name"].startswith("json_") for b in ayu):
+            moonbit[target] = lines(cmd, HERE / "moonbit")
+    agree = True
+
+    if programs:
+        columns = [ayu_column, ("rust", rust)]
+        if go:
+            columns.append(("go", go))
+        if "native" in moonbit:
+            columns.append(("moonbit", moonbit["native"]))
+        print("Programs:")
+        print()
+        agree = table(programs, columns) and agree
+        agree = by_hand(ayu, go) and agree
+
+    if documents:
+        columns = [ayu_column, ("serde_json", rust)]
         simdjson = HERE / "simdjson"
-        if build(["cargo", "build", "--release", "--quiet"], simdjson):
+        if shutil.which("cargo") and build(["cargo", "build", "--release", "--quiet"], simdjson):
             program = str(simdjson / "target/release/ayu-bench-simdjson")
             for kind in ["owned", "borrowed"]:
                 columns.append((f"simd-json {kind}", lines([program, kind, *args], simdjson)))
-    agree = table(ayu, columns)
-    agree = by_hand(ayu, go) and agree
+        if shutil.which("node"):
+            columns.append(("node", lines(["node", "main.mjs", *args], HERE / "node")))
+        if go:
+            columns.append(("go", go))
+        print()
+        print("JSON:")
+        print()
+        agree = table(documents, columns) and agree
 
-    if shutil.which("wasmtime"):
+    if programs and shutil.which("wasmtime"):
         with tempfile.TemporaryDirectory() as scratch:
             columns = [ayu_column, *on_wasmtime(args, scratch)]
-        print()
-        print("On Wasmtime:")
-        print()
-        agree = table(ayu, columns) and agree
+        if "wasm-gc" in moonbit:
+            columns.append(("moonbit wasm-gc, on V8", moonbit["wasm-gc"]))
+        if len(columns) > 1:
+            print()
+            print("On Wasmtime:")
+            print()
+            agree = table(programs, columns) and agree
     sys.exit(0 if agree else 1)
 
 

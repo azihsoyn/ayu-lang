@@ -122,34 +122,36 @@ source ─▶ lexer ─▶ parser ─▶ typeck ─▶ codegen ─▶ .wasm
 ## Performance
 
 `cargo run --release -p ayu-bench` runs the programs in `bench/` and the same algorithms
-in idiomatic Rust, and checks that they agree. On an arm64 laptop (21 runs, the median):
+in idiomatic Rust, and checks that they agree. Some of them, in milliseconds on an arm64
+laptop (less is faster):
 
-```text
-benchmark      ayu run       rust    next to rust
-trees          87.8 ms   242.0 ms    2.8x faster    allocation and reference counting
-lists          35.8 ms    37.2 ms    the same       a linked list mapped, filtered, reversed
-strings         3.5 ms     3.3 ms    1.1x slower    building and splitting text
-words           3.8 ms     2.9 ms    1.3x slower    text counted in a Map with String keys
-maps            4.2 ms     3.1 ms    1.4x slower    a hash table written in Ayu against HashMap
-arrays          4.6 ms     3.3 ms    1.4x slower    push, map and a loop
-fib            86.0 ms    56.9 ms    1.5x slower    calls and arithmetic
-sha256         15.5 ms     9.7 ms    1.6x slower    bit operations on 32-bit words
-routes          7.1 ms     4.2 ms    1.7x slower    an HTTP router: paths split and matched
-results         2.5 ms     1.2 ms    2.0x slower    `?` through small functions
-```
+| benchmark | what it does | ayu | rust | go | ayu next to rust |
+| --- | --- | ---: | ---: | ---: | --- |
+| `trees` | allocating and freeing | 79.5 | 233.0 | 116.8 | 2.9x faster |
+| `csvcheck` | 100,000 CSV rows checked | 11.9 | 15.1 | 18.8 | 1.3x faster |
+| `strings` | building and splitting text | 2.9 | 3.2 | 3.3 | 1.1x faster |
+| `lists` | a linked list mapped, filtered, reversed | 34.4 | 35.5 | 32.5 | the same |
+| `arrays` | arrays built, mapped, filtered | 3.9 | 3.6 | 7.4 | 1.1x slower |
+| `words` | words counted in a map | 3.3 | 2.8 | 2.7 | 1.2x slower |
+| `maps` | a map of numbers | 4.2 | 3.0 | 2.8 | 1.4x slower |
+| `fib` | function calls | 83.4 | 53.9 | 80.8 | 1.5x slower |
+| `sha256` | bit operations | 15.3 | 10.4 |  | 1.5x slower |
+| `routes` | an HTTP router, 203 routes | 8.0 | 4.1 |  | 2.0x slower |
+| `results` | errors passed up with `?` | 2.5 | 1.2 | 3.5 | 2.1x slower |
 
-Allocating is faster than Rust and linked lists are level. Text, maps, arrays and calls
-are within 1.5x; the rest are within 2x. The milestone is every program within about
-1.5x of Rust: [bench/ROADMAP.md](bench/ROADMAP.md) says where each stands and why.
+Allocating is nearly three times as fast as in Rust, and linked lists are level. Most of the
+others are within about 1.5x; the router and passing errors up are about 2x behind. The
+milestone is every program within about 1.5x of Rust: [bench/ROADMAP.md](bench/ROADMAP.md)
+says where each stands and why.
 
-Against Go ([bench/README.md](bench/README.md)'s table), channels are level: unbuffered `pingpong` takes 2.6 ms in both, and a
-`pipeline` of four workers 9.5 ms against 9.4 ms. Starting a task is about 3x behind
-(10,000 tasks, 8.1 ms against 2.7 ms). Tasks are green threads that `ayu run` schedules on
+Reading JSON takes less time than `serde_json` on every file measured, and starting a task
+takes 1.8 times as long as in Go. [bench/README.md](bench/README.md) has all the tables.
+Tasks are green threads that `ayu run` schedules on
 [greent](https://github.com/azihsoyn/greent-wasmtime), a runtime on Wasmtime that runs
 wasi-threads M:N, so a task that waits on a channel or on blocking I/O parks only itself, not
 a thread of the operating system.
-[bench/README.md](bench/README.md) has all the programs, Go next to them, what each
-column measures, and how to compare two versions of the compiler.
+[bench/NOTES.md](bench/NOTES.md) says how it is all measured, and how to compare two
+versions of the compiler.
 
 ## Development
 

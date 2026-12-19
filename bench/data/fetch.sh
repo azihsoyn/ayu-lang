@@ -1,5 +1,5 @@
 #!/bin/sh
-# Fetches the JSON files the json_* benchmarks read (bench/README.md, "JSON
+# Fetches the JSON files the json_* benchmarks read (bench/NOTES.md, "JSON
 # files"), each from a pinned commit and its SHA-256 checked, into this
 # directory. They are not in the repository: their text is other people's
 # (tweets, a ticket catalogue, a map, GitHub's events).

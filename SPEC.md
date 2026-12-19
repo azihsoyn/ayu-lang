@@ -7600,7 +7600,7 @@ fn admin(req: http.Request, token: Secret[String]) -> http.Response with Log {
 - **For the whole run.** One setting, kept by the host, for every thread and task: a task
   that turns tracing off turns it off for `main` too. Off, a trace point reads a word of
   the module's memory, which threads share, and branches past the call to the host
-  (0.05 ns a call more than a host that does not trace, `bench/README.md`); spans that
+  (0.05 ns a call more than a host that does not trace, `bench/NOTES.md`); spans that
   are kept cost what they did.
 - **Traces in flight.** Turning tracing off ends the spans open on every thread at that
   moment (normally, not as errors), and starts no more, so every exported span has its

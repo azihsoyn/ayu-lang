@@ -18,6 +18,9 @@ import sys
 
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
+sys.path.insert(0, str(HERE.parent))
+
+from tables import header, row  # noqa: E402 (bench/tables.py)
 
 
 def run(cmd, cwd, env=None):
@@ -37,25 +40,22 @@ def run(cmd, cwd, env=None):
 def main():
     ayu = ["cargo", "run", "--release", "--quiet", "--", "run", str(HERE / "tasks.ayu")]
     # On greent (the default), and with an OS thread for each task.
-    columns = [
-        ("ayu run", run(ayu, ROOT)),
-        ("ayu run, threads", run(ayu, ROOT, {"AYU_RUNTIME": "threads"})),
-    ]
+    columns = [("ayu", run(ayu, ROOT))]
     if shutil.which("go"):
         columns.append(("go", run(["go", "run", "."], HERE / "go")))
+    columns.append(("ayu on OS threads", run(ayu, ROOT, {"AYU_RUNTIME": "threads"})))
 
-    print("| workload | " + " | ".join(name for name, _ in columns) + " |")
-    print("| --- |" + " ---: |" * len(columns))
+    print(header([name for name, _ in columns]))
     failed = False
     for name, (expected, _) in columns[0][1].items():
-        cells = []
+        times = []
         for column, rows in columns:
             result, ms = rows[name]
             if result != expected:
                 print(f"{name}: {column} gives {result}, Ayu {expected}", file=sys.stderr)
                 failed = True
-            cells.append(f"{ms:.1f} ms")
-        print(f"| `{name}` | " + " | ".join(cells) + " |")
+            times.append(ms)
+        print(row(name, times))
     sys.exit(1 if failed else 0)
 
 

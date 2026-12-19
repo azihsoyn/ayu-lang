@@ -1675,7 +1675,7 @@ fn bodies_agree_on_the_repository() {
     println!("{same} functions agree; waiting: {waiting:#?}");
     assert!(diffs.is_empty(), "{}", diffs.join("\n"));
     assert!(
-        same >= 694,
+        same >= 857,
         "only {same} functions are checked: {waiting:#?}"
     );
 }
@@ -1856,6 +1856,28 @@ fn bodies_agree_on_edge_cases() {
         "fn f(s: String) -> Bool = s.is_empty()",
         "enum List { Mine(Int) }\nfn f(x: List) -> List = x.reverse()",
         "fn string_is_empty(s: String) -> Int = 1\nfn f(s: String) -> Bool = s.is_empty()",
+        // the compiler's own methods
+        "fn f(n: Int) -> Float = n.to_float().sqrt()",
+        "fn f(n: Int) -> Int = n.bit_and(255).shift_left(3).wrapping_add(n.count_ones())",
+        "fn f(n: Int) -> Int = n.shift_left(64)",
+        "fn f(n: Int) -> Int = n.shift_right(n)",
+        "fn f(n: Int) -> Int = n.bit_or(true)",
+        "fn f(n: Int) -> Int = n.bit_not(1)",
+        "fn f(x: Float32) -> Float = x.floor().to_float()",
+        "fn f(c: Char) -> Int = c.to_int()",
+        "fn f(s: String) -> Int = if s.starts_with(\"a\") { s.len() } else { s.trim().substring(0, 1).len() }",
+        "fn f(s: String) -> Option[Int] = s.find(\"a\")\nfn g(s: String) -> Option[Int] = s.to_int()\nfn h(s: String) -> Bool = s.contains(\"b\")",
+        "fn f(s: String) -> Bool = s.contains(1)",
+        "fn f(s: String) -> Bytes = s.to_bytes()\nfn g(b: Bytes) -> Int = b.push(1).set(0, 2).at(0) + b.len()",
+        "fn f(b: Bytes) -> Bytes = b.push('a')",
+        "fn f() -> Array[Int] = Array.new().push(1).pop()",
+        "fn f() -> Array[Bool] { var xs = Array.with_capacity(4)\n xs = xs.push(true)\n xs = xs.set(0, false)\n xs }",
+        "fn f() -> Array[Bool] = Array.new().push(1)",
+        "fn f(xs: Array[Int]) -> Int = xs.at(true)",
+        "fn f() -> Array[Int] = Array.filled(3, 1)\nfn g() -> Bytes = Bytes.filled(2, 0)\nfn h() -> Bytes = Bytes.new()",
+        "fn f() -> Array[Int] = Array.of(3)",
+        "fn f() -> Array[Int] = Array.new(3)",
+        "struct P { x: Int }\nimpl P { fn len(self) -> Int = self.x }\nfn f(p: P) -> Int = p.len()",
         // methods and tests
         "struct P { x: Int }\nimpl P { fn me(self) -> P = self\n fn one() -> Int = 1 }",
         "test \"a\" { let x = 1 }",

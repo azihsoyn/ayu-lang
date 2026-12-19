@@ -88,6 +88,11 @@ fn mistakes_do_not_compile() {
         changes("qb.update(o).set([o.total.to(1)]).where(o.id.eq(1))"),
         changes("qb.update(o).set([o.total.to(1)]).every_row()"),
         changes("qb.delete(o).every_row()"),
+        of(
+            "Array[(Int, Int)]",
+            "qb.select((o.id, o.total)).from(o).rows(pool)",
+        ),
+        of("Array[Int]", "qb.select(o.id).from(o).rows(pool)"),
     ];
     for (i, src) in fits.iter().enumerate() {
         let (ok, _, err) = Program::new(&format!("fits{i}"), src).ayu("check");
@@ -103,6 +108,22 @@ fn mistakes_do_not_compile() {
             "rows read as another struct",
             lines("qb.select(Order.columns(o)).from(o)"),
             "type mismatch",
+        ),
+        (
+            "a tuple read as one of other types",
+            of(
+                "Array[(Int, String)]",
+                "qb.select((o.id, o.total)).from(o).rows(pool)",
+            ),
+            "(Int, String)",
+        ),
+        (
+            "an optional column read as one that is not",
+            of(
+                "Array[(Int, Int)]",
+                "qb.select((c.id, o.total.optional())).from(c).rows(pool)",
+            ),
+            "Option[Int]",
         ),
         (
             "a field no column is said for",
@@ -188,6 +209,7 @@ fn statements_run_by_postgres() {
             "lines 3:40 2:20 1:10",
             "page 2:20, of 3",
             "idle [3]",
+            "left join as tuples [3], computed [11, 22]",
             "plans pro=3/70 free=1/5",
             "distinct 2",
             "null [1, 3, 4], not null [2]",
@@ -198,6 +220,7 @@ fn statements_run_by_postgres() {
             "in a transaction 0",
             "undone true, after it 4",
             "a table joined to itself 1<2 1<3 2<3",
+            "tuples 1=1 2=1 3=1, gone (4, 5)",
             "deleted [4], left 3",
             "every row 3",
             "missing a required column: true",
@@ -246,6 +269,10 @@ fn go() -> Result[(), db.Error] with Db, Stdio {
   print("page ${each(pro.limit(1).offset(1).rows(pool)?)}, of ${pro.limit(1).offset(1).total(pool)?}")
   let idle = qb.select(Activity.columns(c, o)).from(c).left_join(o, o.customer_id.same(c.id)).where(o.id.is_null()).rows(pool)?
   print("idle ${idle.filter(fn(a: Activity) -> Bool { a.total.is_none() }).map(fn(a: Activity) -> Int { a.id })}")
+  let lefts: Array[(Int, Option[Int])] = qb.select((c.id, o.total.optional())).from(c).left_join(o, o.customer_id.same(c.id)).rows(pool)?
+  let more: db.Expr[Int] = db.expr(t"${o.total.sql()} * 110 / 100")
+  let taxed: Array[(Int, Int)] = qb.select((o.id, more)).from(o).where(o.id.le(2)).order_by(o.id.asc()).rows(pool)?
+  print("left join as tuples ${lefts.filter(fn((_, t)) -> Bool { t.is_none() }).map(fn((id, _)) -> Int { id })}, computed ${taxed.map(fn((_, t)) -> Int { t })}")
   let plans = qb.select(Sums.columns(plan: c.plan, orders: qb.count(), total: qb.sum(o.total))).from(o).join(c, o.customer_id.same(c.id))
     .group_by(c.plan).having(qb.count().ge(1)).order_by(qb.count().desc()).rows(pool)?
   print("plans ${plans.map(fn(p: Sums) -> String { "${p.plan}=${p.orders}/${p.total.unwrap_or(0)}" }).join(" ")}")
@@ -282,6 +309,9 @@ fn go() -> Result[(), db.Error] with Db, Stdio {
   let (a, b) = (Order.as("a"), Order.as("b"))
   let twos = qb.select(Two.columns(a, b)).from(a).join(b, a.customer_id.same(b.customer_id)).where(db.expr(t"${a.id.sql()} < ${b.id.sql()}")).order_by(a.id.asc()).order_by(b.id.asc()).rows(pool)?
   print("a table joined to itself ${twos.map(fn(t: Two) -> String { "${t.id}<${t.other}" }).join(" ")}")
+  let pairs: Array[(Int, Int)] = qb.select((o.id, c.id)).from(o).join(c, o.customer_id.same(c.id)).where(o.total.ge(10)).order_by(o.id.asc()).rows(pool)?
+  let small: Option[(Int, Int)] = qb.select((o.id, o.total)).from(o).where(o.total.lt(10)).maybe(pool)?
+  print("tuples ${pairs.map(fn((a, b)) -> String { "${a}=${b}" }).join(" ")}, gone ${match small { Some((a, b)) => "(${a}, ${b})", None => "none" }}")
   let gone = qb.delete(o).where(o.total.lt(10)).returning(Order.columns(o)).rows(pool)?
   print("deleted ${gone.map(fn(o: Order) -> Int { o.id })}, left ${ids(pool, fn(o) { o.id.gt(0) })?.len()}")
   print("every row ${qb.delete(o).every_row().run(pool)?}")

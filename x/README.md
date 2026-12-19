@@ -208,6 +208,20 @@ qb.select(PerPlan.columns(plan: c.plan, orders: qb.count(), total: qb.sum(o.tota
   .rows(pool)
 ```
 
+A few columns need no struct: a tuple of two to six is read as a tuple of their values, in
+that order, and one column as its value.
+
+```ayu fragment
+fn totals(pool: db.Pool[db.Main]) -> Result[Array[(Int, Int)], db.Error] with Db {
+  let o = Order.as("o")
+  qb.select((o.id, o.total)).from(o).rows(pool)
+}
+```
+
+Nothing tells two columns of one type apart in a tuple; a struct's names do. A column of
+a left join may be null, and is said to be: `(c.id, o.total.optional())` is an
+`(Int, Option[Int])`, and a struct takes it from a part that is `partial`.
+
 A column that is not there, a field left out, a value of another type, and a table or a
 pool of another database do not compile.
 
@@ -219,7 +233,7 @@ pool of another database do not compile.
 | `same`, `is_null`, `is_not_null`, `and`, `or`, `negated` | a column and a column; conditions |
 | `contains`, `starts_with`, `lower` | text. A `%` in what is searched for is a `%` |
 | `count`, `sum`, `sum_decimal`, `min`, `max` | of a group |
-| `db.expr(t"...")` | anything else SQL has, in any of these places |
+| `db.expr(t"...")` | anything else SQL has, in any of these places, such as a computed column: `let with_tax: db.Expr[Int] = db.expr(t"${o.total.sql()} * 110 / 100")`. Its type is what you say, and is not checked |
 | `insert(c).values([c.plan.to("pro")])`, `.each(items, f)` | one row, or one for each item; a column that is not set has its default |
 | `update(c).set([c.plan.to("pro")])`, `delete(c)` | do not run until they say their rows: without `.where(...)` or `.every_row()` there is no `.run` |
 | `.run(pool)`, `.returning(Customer.columns(c)).rows(pool)` | how many rows; or the rows themselves |
@@ -242,7 +256,7 @@ A field that is not listed, an operator it does not have or a value of another t
 
 **What its types do not find**, and the database does: a table whose columns are used and
 which is not joined, a required column an `insert` does not set, and a column that is
-neither grouped nor aggregated. A null of a left join in a field that is not an `Option` is
+neither grouped nor aggregated. A null of a left join that is not read as an `Option` is
 an error when the row is read. `ayu check --db` compares the tables with the database's,
 but not the statements built here, which are not written out in the program.
 

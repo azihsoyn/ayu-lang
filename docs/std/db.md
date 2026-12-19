@@ -146,6 +146,8 @@ the field's. It is for rows and tables alone: `@json` says nothing of a column, 
 `String`, dates and times, `uuid.Uuid`, `json.Value`, and an `Option`, a list or a
 `PII` of what `FromJson` reads. For an enum of one's own,
 `impl db.Row for Plan { fn read_row(row: db.Cells) -> Result[Plan, db.Error] = row.value() }`.
+- A tuple of two to six values reads a row of as many columns, in their order:
+`let rows: Array[(Int, String)] = pool.rows(t"select id, plan from customers")?`.
 - A field is read from its column by its type's `FromJson`, so an enum or a struct
 that derives it can be one (a struct from a `jsonb`).
 - Columns come as the driver gives them (§6.1): `uuid`, `numeric`, dates and times
@@ -625,6 +627,21 @@ picked from tables, each given as `Order.as("o")`, and
 `PerPlan.columns(plan: c.plan, orders: ...)` for one with a field that is not
 a column, each field an expression of its type.
 
+### Choice
+
+```ayu fragment
+pub trait Choice[T] {
+  /// Its columns. Those of a tuple are called by their places, so two may be
+  /// columns of one name.
+  fn selected(self) -> Selected[T]
+}
+```
+
+What can be given to a `select`, and what a row of it is read as: a
+`Selected[T]` is a `T`, an expression is its value, and a tuple of two to six
+expressions is the tuple of theirs, in that order: `(o.id, o.total)` is an
+`(Int, Int)`.
+
 ### Cells
 
 ```ayu fragment
@@ -645,7 +662,8 @@ pub trait Row {
 What a row can be read as: `pool.rows`, `one` and `maybe` give it.
 `derives Row` writes it for a struct, whose fields are read from the columns
 of the same names, or of those that `@column("...")` gives. A value (an `Int`,
-a `String`, an `Option` of one) is read from a row of one column.
+a `String`, an `Option` of one) is read from a row of one column, and a tuple
+of two to six values from a row of as many, in their order.
 
 ## Traits implemented
 
@@ -666,6 +684,13 @@ a `String`, an `Option` of one) is read from a row of one column.
 - `impl Hole[Part] for Ident`
 - `impl Show for Error`
 - `impl Database for Main`
+- `impl[T] Choice[T] for Selected[T]`
+- `impl[V] Choice[V] for Expr[V]`
+- `impl[A, B] Choice[(A, B)] for (Expr[A], Expr[B])`
+- `impl[A, B, C] Choice[(A, B, C)] for (Expr[A], Expr[B], Expr[C])`
+- `impl[A, B, C, D] Choice[(A, B, C, D)] for (Expr[A], Expr[B], Expr[C], Expr[D])`
+- `impl[A, B, C, D, E] Choice[(A, B, C, D, E)] for (Expr[A], Expr[B], Expr[C], Expr[D], Expr[E])`
+- `impl[A, B, C, D, E, F] Choice[(A, B, C, D, E, F)] for (Expr[A], Expr[B], Expr[C], Expr[D], Expr[E], Expr[F])`
 - `impl Row for Int`
 - `impl Row for Float`
 - `impl Row for Float32`
@@ -688,6 +713,11 @@ a `String`, an `Option` of one) is read from a row of one column.
 - `impl[T: json.FromJson] Row for Array[T]`
 - `impl[T: json.FromJson] Row for List[T]`
 - `impl[T: json.FromJson] Row for Map[String, T]`
+- `impl[A: json.FromJson, B: json.FromJson] Row for (A, B)`
+- `impl[A: json.FromJson, B: json.FromJson, C: json.FromJson] Row for (A, B, C)`
+- `impl[A: json.FromJson, B: json.FromJson, C: json.FromJson, D: json.FromJson] Row for (A, B, C, D)`
+- `impl[A: json.FromJson, B: json.FromJson, C: json.FromJson, D: json.FromJson, E: json.FromJson] Row for (A, B, C, D, E)`
+- `impl[A: json.FromJson, B: json.FromJson, C: json.FromJson, D: json.FromJson, E: json.FromJson, F: json.FromJson] Row for (A, B, C, D, E, F)`
 
 ## Functions
 

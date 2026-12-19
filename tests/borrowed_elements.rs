@@ -440,3 +440,75 @@ fn a_tuples_field_is_read_in_place() {
     assert_eq!(of_tuples, Vec::<String>::new());
     assert_linear(&wasm, "grow", 500);
 }
+
+/// The place of an element may leave the function: the read is not borrowed
+/// then, and what was read before is dropped on the way out.
+const LEAVES: &str = r#"
+struct Part { name: String, sizes: Array[Int] }
+struct Box { parts: Array[Part], name: String }
+
+fn place(parts: Array[Part], name: String) -> Option[Int] {
+  for i in 0..parts.len() {
+    if parts.at(i).name == name {
+      return Some(i)
+    }
+  }
+  None
+}
+
+fn of(parts: Array[Part], name: String) -> Option[Int] {
+  let p = parts.at(place(parts, name)?)
+  Some(p.name.len() + p.sizes.len())
+}
+
+fn inside(b: Box, name: String, other: String) -> Option[Int] {
+  let sizes = b.parts.at(place(b.parts, name)?).sizes
+  let n = sizes.at(place(b.parts, other)?)
+  Some(n + sizes.len())
+}
+
+// As an argument of a function that borrows it, and in a loop.
+fn size(p: Part) -> Int = p.name.len() * 10 + p.sizes.len()
+
+fn all(parts: Array[Part], names: Array[String]) -> Int {
+  var sum = 0
+  for i in 0..names.len() {
+    let p = parts.at(match place(parts, names.at(i)) {
+      Some(k) => k
+      None => continue
+    })
+    sum = sum + size(p) + size(parts.at(match place(parts, names.at(0)) {
+      Some(k) => k
+      None => break
+    }))
+  }
+  sum
+}
+
+pub fn rounds(n: Int) -> Int {
+  var total = 0
+  for i in 0..n {
+    let parts = [Part { name: "a${i - i}", sizes: [5, 6] }, Part { name: "long", sizes: [7, 8, 9] }]
+    let b = Box { parts: parts, name: "box" }
+    total = total + of(parts, "long").unwrap_or(0) + of(parts, "none").unwrap_or(1000)
+    total = total + inside(b, "long", "a0").unwrap_or(0) + inside(b, "long", "none").unwrap_or(2000) + inside(b, "none", "a0").unwrap_or(4000)
+    total = total + all(parts, ["a0", "none", "long"])
+  }
+  total
+}
+"#;
+
+#[test]
+fn an_element_whose_place_may_leave_is_read_and_leaks_nothing() {
+    let wasm = wasm_no_trace(LEAVES);
+    let (one, pages_one) = run_and_measure(&wasm, "rounds", 1);
+    let (short, long) = (2 * 10 + 2, 4 * 10 + 3);
+    let of = (4 + 3) + 1000;
+    let inside = (7 + 3) + 2000 + 4000;
+    assert_eq!(one, of + inside + (short + short) + (long + short));
+    let (many, pages_many) = run_and_measure(&wasm, "rounds", 3_000);
+    assert_eq!((many, pages_many), (3_000 * one, pages_one));
+    // The same with trace points.
+    let (traced, _) = run_and_measure(&common::wasm(LEAVES), "rounds", 10);
+    assert_eq!(traced, 10 * one);
+}

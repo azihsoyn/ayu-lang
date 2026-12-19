@@ -590,6 +590,10 @@ fn keeps_borrowed(e: &TExpr, borrowed: &[bool]) -> bool {
 /// local, or goes from one through fields and elements of arrays (`let node
 /// = tree.at(at)`, `tree.at(at).ends`, `m.keys.raw_get(i)`), so its value
 /// is kept alive by what keeps that local's value alive.
+///
+/// Not where an index may leave the function (`xs.at(place(x)?)`):
+/// [`keep_before_exits`] puts such an index in a variable before the read,
+/// which is then no way from a variable any more.
 pub fn borrowed_source(e: &TExpr, borrowed: &[bool]) -> bool {
     match &e.kind {
         TExprKind::Local(w) => borrowed.get(*w as usize) == Some(&true),
@@ -597,6 +601,7 @@ pub fn borrowed_source(e: &TExpr, borrowed: &[bool]) -> bool {
         // (Of an array that is a variable or a field.)
         TExprKind::ArrayOp(ArrayOp::Get(_), xs, _) => {
             matches!(xs[0].kind, TExprKind::Local(_) | TExprKind::Load { .. })
+                && !leaves(&xs[1])
                 && borrowed_source(&xs[0], borrowed)
         }
         _ => false,
@@ -1015,6 +1020,18 @@ impl Hoist<'_> {
     }
 }
 
+/// Whether `e` holds a `return`, `break` or `continue`.
+fn leaves(e: &TExpr) -> bool {
+    let mut found = false;
+    each(e, &mut |x| {
+        found |= matches!(
+            x.kind,
+            TExprKind::Return(_) | TExprKind::Break | TExprKind::Continue
+        );
+    });
+    found
+}
+
 /// Keeps what an expression has made in variables when a later part of it
 /// may leave the function or the loop: in `Pair(f()?, g()?)` or `x + g()?`,
 /// `g()?` can return while the first operand is on Wasm's stack, where
@@ -1048,16 +1065,6 @@ fn keep_before_exits(e: &mut TExpr, new_local: &mut dyn FnMut(crate::types::Ty) 
             .collect(),
         TExprKind::Send { chan, value, .. } => vec![&mut **chan, &mut **value],
         _ => return,
-    };
-    let leaves = |x: &TExpr| {
-        let mut found = false;
-        each(x, &mut |e| {
-            found |= matches!(
-                e.kind,
-                TExprKind::Return(_) | TExprKind::Break | TExprKind::Continue
-            );
-        });
-        found
     };
     let Some(last) = operands.iter().rposition(|x| leaves(x)) else {
         return;

@@ -172,3 +172,61 @@ fn drops_in(w: &[u8], func: &str) -> Vec<String> {
 fn a_path_only_looked_at_is_not_counted() {
     assert_eq!(drops_in(&wasm_no_trace(SRC), "width"), Vec::<String>::new());
 }
+
+const LITERALS: &str = r#"
+// Only looks at `s` (and has a loop, so a call of it stays a call).
+fn count(s: String, n: Int) -> Int {
+  var total = 0
+  var i = 0
+  while i < n {
+    total = total + s.len()
+    i = i + 1
+  }
+  total
+}
+
+fn asks(n: Int) -> Int = count("ab", n) + count("cde", n)
+
+// Gives back what it was lent, or what it made.
+fn either(a: String, n: Int) -> String {
+  var i = 0
+  while i < n {
+    i = i + 2
+  }
+  if i == n { a } else { "made ${i}" }
+}
+
+pub fn rounds(n: Int) -> Int {
+  var total = 0
+  var kept: Array[String] = []
+  var r = 0
+  while r < n {
+    let x = either("lent", r % 4)
+    // Added to: the literal itself must stay as it is.
+    var y = either("lent", 0)
+    y = "${y}!"
+    kept = [x, y, either("lent", 1)]
+    let same = if either("lent", 0) == "lent" { 1000 } else { 0 }
+    total = total + asks(2) + kept.at(0).len() + kept.at(1).len() + kept.at(2).len() + same
+    r = r + 1
+  }
+  total
+}
+"#;
+
+/// A string literal given to a function that only reads it is not dropped
+/// after the call: nothing frees a literal.
+#[test]
+fn a_literal_argument_is_not_counted() {
+    let w = wasm_no_trace(LITERALS);
+    assert_eq!(drops_in(&w, "asks"), Vec::<String>::new());
+    // "lent" (4) for an even `r`, "made 2" or "made 4" (6) for an odd one;
+    // then "lent!" and "made 2".
+    let sum = |n: i64| (0..n).map(|r| 10 + 4 + r % 2 * 2 + 5 + 6 + 1000).sum();
+    let (small, pages_small) = run_and_measure(&w, "rounds", 10);
+    let (large, pages_large) = run_and_measure(&w, "rounds", 30_000);
+    assert_eq!((small, large), (sum(10), sum(30_000)));
+    assert_eq!(pages_small, pages_large, "memory grows with the rounds");
+    let (traced, _) = run_and_measure(&common::wasm(LITERALS), "rounds", 10);
+    assert_eq!(traced, small);
+}

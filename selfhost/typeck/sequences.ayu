@@ -1,0 +1,283 @@
+// Array patterns: `[]`, `[a, b]`, `[first, ..rest]` in a `match`, as tests of
+// the length. `seq_match` in `src/typeck.rs` writes the same program, and
+// says why.
+
+import "parser"
+
+// What an arm takes: the elements at the front and at the back, whether more
+// is taken between them, the name of that, and the name of the whole.
+struct Shape {
+  front: List[parser.Pattern]
+  more: Bool
+  rest: Option[String]
+  back: List[parser.Pattern]
+  whole: Option[String]
+  // It matches every array of its length.
+  sure: Bool
+  arm: parser.Arm
+}
+
+fn least(p: Shape) -> Int = p.front.len() + p.back.len()
+
+fn always(p: parser.Pattern) -> Bool = match p.kind {
+  parser.PWild => true,
+  parser.PBind(_) => true,
+  parser.PCtor(name, subs) => is_tuple(name) && subs.all(always),
+  parser.PStruct(_, fields) => fields.all(fn(f: parser.FieldPat) -> Bool { always(f.pat) }),
+  _ => false,
+}
+
+fn shape(a: parser.Arm) -> Result[Shape, Stop] {
+  let open = a.guard.is_none()
+  match a.pat.kind {
+    parser.PSeq(front, rest, back) => Ok(Shape {
+      front: front
+      more: rest.is_some()
+      rest: match rest {
+        Some(name) => name,
+        None => None,
+      }
+      back: back
+      whole: None
+      sure: open && front.all(always) && back.all(always)
+      arm: a
+    }),
+    parser.PWild => Ok(Shape { front: Nil, more: true, rest: None, back: Nil, whole: None, sure: open, arm: a }),
+    parser.PBind(name) => Ok(Shape { front: Nil, more: true, rest: None, back: Nil, whole: Some(name), sure: open, arm: a }),
+    _ => wrong(a.pat.span, "expected an array pattern, as the other arms are: `[]`, `[a, b]`, `[first, ..rest]`, a name or `_`"),
+  }
+}
+
+// The slice's name in this program, which may have a `Slice` of its own.
+fn slice_name(fx: Fx) -> String =
+  if fx.g.type_names.contains("prelude:Slice") { "prelude:Slice" } else { "Slice" }
+
+fn lengths_below(exact: List[Int], n: Int) -> Bool {
+  var k = 0
+  while k < n {
+    if !has_int(exact, k) {
+      return false
+    }
+    k = k + 1
+  }
+  true
+}
+
+// The arms up to the one after which every length is taken, the last first.
+fn needed_arms(shapes: List[Shape], on_param: Bool, s: parser.Span) -> Result[List[Shape], Stop] {
+  var exact: List[Int] = Nil
+  var open: Option[Int] = None
+  var taken: List[Shape] = Nil
+  var done = false
+  for p in shapes {
+    if done {
+      return wrong(p.arm.pat.span, "this arm is never reached: the arms before it match an array of every length")
+    }
+    taken = Cons(p, taken)
+    if p.sure {
+      let n = least(p)
+      if p.more {
+        open = Some(match open {
+          Some(m) => m.min(n),
+          None => n,
+        })
+      } else {
+        exact = Cons(n, exact)
+      }
+      done = match open {
+        Some(m) => lengths_below(exact, m),
+        None => false,
+      }
+    }
+  }
+  if done {
+    return Ok(taken)
+  }
+  let shown = fn(n: Int, more: Bool) -> String {
+    let places = Array.filled(n, "_")
+    let parts = if more { places.push("..") } else { places }
+    "[${parts.to_list().join(", ")}]"
+  }
+  let top = match open {
+    Some(m) => m,
+    None => exact.fold(0, fn(m: Int, n: Int) -> Int { m.max(n + 1) }),
+  }
+  var missing: Array[String] = []
+  var k = 0
+  while k < top && missing.len() < 4 {
+    if !has_int(exact, k) {
+      missing = missing.push(shown(k, false))
+    }
+    k = k + 1
+  }
+  if open.is_none() && missing.len() < 4 {
+    missing = missing.push(shown(top, true))
+  }
+  not_covered(missing.to_list().join(", "), on_param, s)
+}
+
+// The error of a `match`, or of a parameter's pattern, that leaves `missing`.
+fn not_covered[T](missing: String, on_param: Bool, s: parser.Span) -> Result[T, Stop] =
+  if on_param {
+    wrong(s, "a parameter's pattern must match every value, and this one does not match ${missing}; take the value and `match` it in the body")
+  } else {
+    wrong(s, "non-exhaustive match: not covered: ${missing}")
+  }
+
+fn seq_match(fx: Fx, st: St, x: parser.Expr, arms: List[parser.Arm], on_param: Bool, s: parser.Span) -> Result[(St, TExpr), Stop] {
+  let (valued, value) = expr(fx, st, x)?
+  let ty = settled(valued.vars, value.ty)
+  let slice = slice_name(fx)
+  let name = match ty {
+    TyAdt(a, _) => fx.g.adts.at(a).name,
+    TyVar(_) => return todo("a type that nothing decides"),
+    _ => "",
+  }
+  let is_array = name == "Array"
+  if !is_array && name != slice {
+    let at = match arms.find(fn(a: parser.Arm) -> Bool { is_seq(a.pat) }) {
+      Some(a) => a.pat.span,
+      None => s,
+    }
+    let hint = if name == "List" || name == "prelude:List" {
+      "; a List is taken apart with `Cons(first, rest)` and `Nil`"
+    } else if name == "Bytes" {
+      "; (later) for Bytes"
+    } else {
+      ""
+    }
+    return wrong(at, "an array pattern matches an Array or a Slice, found ${ty_named(fx, ty)}${hint}")
+  }
+  var shapes: Array[Shape] = []
+  for a in arms {
+    shapes = shapes.push(shape(a)?)
+  }
+  var chain: Option[parser.Expr] = None
+  for p in needed_arms(shapes.to_list(), on_param, s)? {
+    chain = Some(seq_arm(p, chain, is_array, slice, s)?)
+  }
+  let body = match chain {
+    Some(e) => e,
+    None => return todo("a match without an arm"),
+  }
+  let whole = if is_array {
+    parser.Block { stmts: Cons(let_of("?n", false, method_of("?seq", "len", Nil, s), s), Nil), tail: Some(body), span: s }
+  } else {
+    let bind = fn(field: String, to: String) -> parser.FieldPat {
+      parser.FieldPat { name: field, pat: parser.Pattern { kind: parser.PBind(to), span: s }, span: s }
+    }
+    let fields = [bind("of", "?of"), bind("from", "?from"), bind("count", "?n")].to_list()
+    let apart = parser.Arm { pat: parser.Pattern { kind: parser.PStruct(slice, fields), span: s }, guard: None, body: body, span: s }
+    parser.Block { stmts: Nil, tail: Some(written(parser.EMatch(var_of("?seq", s), Cons(apart, Nil)), s)), span: s }
+  }
+  let (declared, tmp) = declare_local(with_scopes(valued, Cons(Map.new(), valued.scopes)), "?seq", ty, false)
+  let set = TExpr { kind: XSet(tmp, value), ty: TyUnit, span: s }
+  let (done, t) = block(fx, declared, whole)?
+  Ok((with_scopes(done, valued.scopes), TExpr { kind: XBlock(Cons(set, Nil), Some(t)), ty: t.ty, span: s }))
+}
+
+fn method_of(on: String, name: String, args: List[parser.Expr], s: parser.Span) -> parser.Expr =
+  written(parser.EMethod(var_of(on, s), name, args), s)
+
+// The arm `p` as a program; `next` is what the arms after it are.
+fn seq_arm(p: Shape, next: Option[parser.Expr], is_array: Bool, slice: String, s: parser.Span) -> Result[parser.Expr, Stop] {
+  let ex = fn(kind: parser.ExprKind) -> parser.Expr { written(kind, s) }
+  let int = fn(n: Int) -> parser.Expr { ex(parser.EInt(n)) }
+  let binary = fn(sign: String, l: parser.Expr, r: parser.Expr) -> parser.Expr { ex(parser.EBinary(sign, l, r)) }
+  let from = fn(e: parser.Expr) -> parser.Expr { binary("+", var_of("?from", s), e) }
+  let at = fn(index: parser.Expr) -> parser.Expr {
+    if is_array {
+      method_of("?seq", "?get", Cons(index, Nil), s)
+    } else {
+      method_of("?of", "?get", Cons(from(index), Nil), s)
+    }
+  }
+  let part = fn(of: parser.Expr, start: parser.Expr, count: parser.Expr) -> parser.Expr {
+    let init = fn(name: String, value: parser.Expr) -> parser.FieldInit { parser.FieldInit { name: name, value: value, span: s } }
+    ex(parser.EStruct(slice, [init("of", of), init("from", start), init("count", count)].to_list()))
+  }
+  let n_back = p.back.len()
+  let front = p.front.enumerate().map(fn(x: (Int, parser.Pattern)) -> (parser.Expr, parser.Pattern) { (at(int(x.0)), x.1) })
+  let back = p.back.enumerate().map(fn(x: (Int, parser.Pattern)) -> (parser.Expr, parser.Pattern) { (at(binary("-", var_of("?n", s), int(n_back - x.0))), x.1) })
+  let elements = back.fold(front, fn(xs: List[(parser.Expr, parser.Pattern)], x: (parser.Expr, parser.Pattern)) -> List[(parser.Expr, parser.Pattern)] { xs.append(x) })
+  var lets: List[parser.Stmt] = Nil
+  match p.rest {
+    Some(name) => {
+      let count = binary("-", var_of("?n", s), int(least(p)))
+      let first = int(p.front.len())
+      let value = if is_array { part(var_of("?seq", s), first, count) } else { part(var_of("?of", s), from(first), count) }
+      lets = Cons(let_of(name, false, value, s), Nil)
+    },
+    None => {},
+  }
+  match p.whole {
+    Some(name) => {
+      let value = if is_array { var_of("?seq", s) } else { part(var_of("?of", s), var_of("?from", s), var_of("?n", s)) }
+      lets = Cons(let_of(name, false, value, s), Nil)
+    },
+    None => {},
+  }
+  let bound = lets
+  let within = fn(e: parser.Expr) -> parser.Block { parser.Block { stmts: bound, tail: Some(e), span: s } }
+  let n = least(p)
+  let long = if p.more && n == 0 {
+    None
+  } else {
+    let sign = if p.more {
+      ">="
+    } else if n == 0 {
+      "<="
+    } else {
+      "=="
+    }
+    Some(binary(sign, var_of("?n", s), int(n)))
+  }
+  if p.sure {
+    var body = p.arm.body
+    for x in elements.reverse() {
+      match x.1.kind {
+        parser.PWild => {},
+        _ => {
+          let one_arm = parser.Arm { pat: x.1, guard: None, body: body, span: p.arm.span }
+          body = ex(parser.EMatch(x.0, Cons(one_arm, Nil)))
+        },
+      }
+    }
+    return Ok(match (long, next) {
+      (Some(cond), Some(_)) => ex(parser.EIf(cond, within(body), next)),
+      _ => ex(parser.EBlock(within(body))),
+    })
+  }
+  let after = match next {
+    Some(e) => e,
+    None => return todo("an arm that may not match and is the last"),
+  }
+  let at_pat = fn(kind: parser.PatternKind) -> parser.Pattern { parser.Pattern { kind: kind, span: p.arm.pat.span } }
+  let (packed, pat) = match elements {
+    Nil => (ex(parser.EUnit), at_pat(parser.PWild)),
+    Cons(x, Nil) => x,
+    _ => {
+      if elements.len() > 6 {
+        return wrong(p.arm.pat.span, "a tuple has at most 6 elements; use a struct, whose fields have names")
+      }
+      let name = "Tuple${elements.len()}"
+      (
+        ex(parser.ECtor(name, elements.map(fn(x: (parser.Expr, parser.Pattern)) -> parser.Expr { x.0 })))
+        at_pat(parser.PCtor(name, elements.map(fn(x: (parser.Expr, parser.Pattern)) -> parser.Pattern { x.1 })))
+      )
+    },
+  }
+  let some = ex(parser.ECtor("Some", Cons(packed, Nil)))
+  let tried = match long {
+    Some(cond) => ex(parser.EIf(cond, parser.Block { stmts: Nil, tail: Some(some), span: s }, Some(ex(parser.ECtor("None", Nil))))),
+    None => some,
+  }
+  let matched = parser.Arm {
+    pat: at_pat(parser.PCtor("Some", Cons(pat, Nil)))
+    guard: p.arm.guard.map(fn(g: parser.Expr) -> parser.Expr { ex(parser.EBlock(within(g))) })
+    body: ex(parser.EBlock(within(p.arm.body)))
+    span: p.arm.span
+  }
+  let other = parser.Arm { pat: at_pat(parser.PWild), guard: None, body: after, span: p.arm.span }
+  Ok(ex(parser.EMatch(tried, Cons(matched, Cons(other, Nil)))))
+}

@@ -1429,6 +1429,10 @@ fn declarations_agree_on_the_repository() {
 #[test]
 fn declarations_agree_on_edge_cases() {
     let cases = [
+        // The levels of `Log`.
+        "fn a() with Log[Debug] {}\nfn b(f: fn() with Log[Error]) with Log[Warn], Log[Info] {}",
+        "fn a() with Log[Loud] {}",
+        "fn a() with Stdio[Warn] {}",
         // types
         "struct P[A, B] { a: A, b: List[B], f: fn(A, Int) -> B with Stdio, Net, g: fn() }",
         // a struct's capability variable
@@ -2781,6 +2785,65 @@ pub fn main() with Net, Stdio {
         let rust = with_net(&ayu::compile(net).unwrap());
         assert!(rust.contains("503"), "{rust}");
         assert_eq!(with_net(&bytes_of(made[1])), rust);
+    });
+}
+
+/// Logs are written from the level that the calls around say (`Log[Warn]`),
+/// which comes back when such a call returns.
+#[test]
+fn logs_agree() {
+    use ayu::runtime::{RunOptions, run_with};
+    let src = r#"fn quiet(n: Int) -> Int with Stdio, Log[Warn] {
+  log_info(t"not written ${n}")
+  if n > 2 {
+    log_warn(t"large ${n}")
+    return n
+  }
+  log_error(t"small ${n}")
+  nested(n)
+}
+
+fn nested(n: Int) -> Int with Log {
+  log_debug(t"not from quiet ${n}")
+  log_warn(t"from anywhere ${n}")
+  n + 1
+}
+
+fn checked(n: Int) -> Int with Log[Error]
+  requires n > 0
+  ensures result > n
+{
+  log_warn(t"never ${n}")
+  log_error(t"checked ${n}")
+  if n == 3 {
+    return n * 2
+  }
+  n + 1
+}
+
+pub fn main() with Stdio, Log {
+  print(7)
+  log_debug(t"start")
+  print(quiet(1) + quiet(5) + nested(8) + checked(3) + checked(4))
+  log_debug(t"the level is back")
+}
+"#;
+    with_case_files("codegen-logs", &[src], |files| {
+        let text = printed("selfhost/codegen", &[files[0].to_str().unwrap()]);
+        assert!(!text.starts_with("error"), "{text}");
+        let ran = |wasm: &[u8]| {
+            let (_, host) = run_with(wasm, "main", &[], RunOptions::default()).unwrap();
+            // Without the time, which each line starts with.
+            let line = |v| match format!("{v}").split_once(",\"level\"") {
+                Some((_, rest)) => rest.to_string(),
+                None => format!("{v}"),
+            };
+            host.output.iter().map(line).collect::<Vec<_>>().join("\n")
+        };
+        let rust = ran(&ayu::compile(src).unwrap());
+        assert!(rust.contains("from anywhere 8"), "{rust}");
+        assert!(!rust.contains("not written"), "{rust}");
+        assert_eq!(ran(&bytes_of(text.trim())), rust);
     });
 }
 

@@ -40,6 +40,9 @@ struct Whole {
   known: Known
   known_at: Int
   small: Array[Bool]
+  // The level that each function writes logs from, if it says so; none has
+  // one in a program that never asks.
+  logs: Array[Option[Int]]
 }
 
 // One function's, where the code being written is.
@@ -340,7 +343,7 @@ fn node(cx: Cx, c: wasm.Code, e: ir.Expr) -> wasm.Code = match e.kind {
     match cx.back {
       _ if cx.ret && cx.land.is_some() => now,
       Some(outside) => drop_owners(cx, now).br(cx.depth - outside),
-      None => drop_owners(cx, now).return_(),
+      None => log_leave(cx, drop_owners(cx, now)).return_(),
     }
   },
   ir.EMatch(x, tmp, arms, reuse) => match_expr(cx, c, e, x, tmp, arms, reuse, false),

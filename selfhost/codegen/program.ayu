@@ -16,7 +16,7 @@ fn missing_in(e: ir.Expr) -> Option[String] = match e.kind {
   ir.ETask(name, _, _) => Some("a task's ${name}"),
   ir.ECaseRun(_, _, _) | ir.ECaseValue => Some("a test's case"),
   ir.EBench(_, _) => Some("a benchmark"),
-  ir.EBuiltin(name, _) if name != "HashSeed" && host_name(name).is_none() => Some("the host's ${name}"),
+  ir.EBuiltin(name, _) if !own_value(name) && host_name(name).is_none() => Some("the host's ${name}"),
   ir.EOp(name, _, _) if !known_operations().contains(name) && string_helper(name).is_none() => Some("the operation ${name}"),
   _ => None,
 }
@@ -120,7 +120,7 @@ fn name_of(p: ir.Program, f: ir.Fn) -> String {
 
 // ------------------------------------------------------------------ module
 
-fn scratch_types() -> Array[Int] = [wasm.type_i32(), wasm.type_i32(), wasm.type_i32(), wasm.type_i64(), wasm.type_i64(), wasm.type_i64(), wasm.type_i32(), wasm.type_i32(), wasm.type_i64(), wasm.type_i64()].concat(Array.filled(lens_most, wasm.type_i32())).push(wasm.type_i64())
+fn scratch_types() -> Array[Int] = [wasm.type_i32(), wasm.type_i32(), wasm.type_i32(), wasm.type_i64(), wasm.type_i64(), wasm.type_i64(), wasm.type_i32(), wasm.type_i32(), wasm.type_i64(), wasm.type_i64()].concat(Array.filled(lens_most, wasm.type_i32())).push(wasm.type_i64()).push(wasm.type_i32())
 
 fn local_types(f: ir.Fn) -> Array[Int] = f.locals.window(f.params, f.locals.len() - f.params).map(fn(t: typeck.Ty) -> Int { value_type(t).unwrap_or(wasm.type_i32()) }).concat(scratch_types())
 
@@ -163,12 +163,12 @@ fn compiled(w: Whole, i: Int, bodies: List[(Int, Int)], inner: Option[Int]) -> A
   let f = w.p.funcs.at(i)
   let (cx, more) = context(w, i, bodies)
   let held = fn(now: wasm.Code, e: ir.Expr) -> wasm.Code { fail_if(cx, expr(cx, now, e).i32_eqz(), e) }
-  let start = f.needs.fold(wasm.no_code(), held)
+  let start = f.needs.fold(log_enter(cx, wasm.no_code()), held)
   let t = type_of(w.p.globals, f)
   let made = fn(name: String, code: wasm.Code) -> wasm.Function {
     wasm.Function { of: w.types.get_or(signature(t.params, t.results), 0), locals: local_types(f).concat(more), code: code, name: name }
   }
-  let body = fn(now: wasm.Code) -> wasm.Code { drop_owners(cx, if cx.ret { tail(cx, now, f.body) } else { expr(cx, now, f.body) }).end() }
+  let body = fn(now: wasm.Code) -> wasm.Code { log_leave(cx, drop_owners(cx, if cx.ret { tail(cx, now, f.body) } else { expr(cx, now, f.body) })).end() }
   match (inner, f.result_at) {
     (Some(target), Some(result)) => {
       let passed = f.locals.take(f.params).enumerate().filter(fn(x: (Int, typeck.Ty)) -> Bool { has_value(x.1) }).fold(start, fn(now: wasm.Code, x: (Int, typeck.Ty)) -> wasm.Code {
@@ -178,7 +178,7 @@ fn compiled(w: Whole, i: Int, bodies: List[(Int, Int)], inner: Option[Int]) -> A
       let called = passed.call(target)
       let checked = f.promises.fold(if has_value(f.ret) { put(cx, called, result) } else { called }, held)
       let given = if has_value(f.ret) { dup(cx, fetch(cx, checked, result), f.ret) } else { checked }
-      [made(name_of(w.p, f), drop_owners(cx, given).end()), made("${name_of(w.p, f)}.body", body(wasm.no_code()))]
+      [made(name_of(w.p, f), log_leave(cx, drop_owners(cx, given)).end()), made("${name_of(w.p, f)}.body", body(log_enter(cx, wasm.no_code())))]
     },
     _ => [made(name_of(w.p, f), body(start))],
   }
@@ -197,6 +197,11 @@ fn is_test(p: ir.Program, f: ir.Fn) -> Bool = match before(before(f.name, "["), 
     let decl = p.globals.sigs.at(n).decl
     decl.test_name.is_some() || typeck.is_case(decl.name)
   },
+  _ => false,
+}
+
+fn asks_level(e: ir.Expr) -> Bool = match e.kind {
+  ir.EBuiltin("LogLevel", _) => true,
   _ => false,
 }
 
@@ -227,7 +232,7 @@ pub fn generate(p: ir.Program) -> Result[Bytes, String] {
       for x in ir.each(e, Nil, fn(all: List[ir.Expr], x: ir.Expr) -> List[ir.Expr] { Cons(x, all) }) {
         held = Cons(x.ty, held)
         match x.kind {
-          ir.EBuiltin(name, xs) if name != "HashSeed" && !host.contains(name) => {
+          ir.EBuiltin(name, xs) if !own_value(name) && !host.contains(name) => {
             host = host.insert(name, host_type(name, x, xs))
           },
           ir.EClosure(g, _, xs) => {
@@ -302,7 +307,12 @@ pub fn generate(p: ir.Program) -> Result[Bytes, String] {
     }
     sites = sites.push(mine)
   }
-  let inline = p.funcs.enumerate().map(fn(x: (Int, ir.Fn)) -> Bool { inlinable(x.1, x.0) })
+  let asks = fs.any(fn(f: ir.Fn) -> Bool {
+    ir.roots(f).any(fn(e: ir.Expr) -> Bool { ir.each(e, false, fn(found: Bool, x: ir.Expr) -> Bool { found || asks_level(x) }) })
+  })
+  let logs = p.funcs.map(fn(f: ir.Fn) -> Option[Int] { if asks { declared_level(p, f) } else { None } })
+  // (What says `Log` sets the level where it is called.)
+  let inline = p.funcs.enumerate().map(fn(x: (Int, ir.Fn)) -> Bool { logs.at(x.0).is_none() && inlinable(x.1, x.0) })
   let first_captured = first_drop + order.len()
   let first_inside = first_captured + bodies.len()
   let w = Whole {
@@ -323,6 +333,7 @@ pub fn generate(p: ir.Program) -> Result[Bytes, String] {
     known: find_known(p, live, inline),
     known_at: first_inside + fs.filter(fn(f: ir.Fn) -> Bool { !f.promises.is_empty() }).len(),
     small: p.funcs.map(fn(f: ir.Fn) -> Bool { closure_inlinable(f, inline) }),
+    logs: logs,
   }
   var functions: Array[wasm.Function] = []
   var inside: Array[wasm.Function] = []
@@ -357,7 +368,7 @@ pub fn generate(p: ir.Program) -> Result[Bytes, String] {
     types: types.all,
     imports: imports.map(fn(f: (String, String, wasm.FuncType)) -> wasm.Import { wasm.Import { module: f.0, name: f.1, of: kind(f.2) } }),
     functions: functions.concat(inside).concat(again),
-    globals: [i32_global(heap), i32_global(0), i64_global(0), i64_global(0), i64_global(0)],
+    globals: [i32_global(heap), i32_global(0), i64_global(0), i64_global(0), i64_global(0)].concat(if asks { [i32_global(log_none)] } else { [] }),
     exports: roots.concat(known),
     table: bodies.map(fn(g: Int) -> Int { at.at(g) }).concat(bodies.enumerate().map(fn(x: (Int, Int)) -> Int { first_captured + x.0 })),
     pages: (heap + 65535) / 65536,

@@ -1,0 +1,40 @@
+// The level from which a call writes logs, in a global (`log_enter` in
+// src/codegen.rs): a function that says `Log` sets it for what it calls, and
+// puts its caller's back.
+import "ir"
+import "parser"
+import "typeck"
+import "wasm"
+
+const log_global: Int = 5
+
+// No log is written: outside every function that says `Log`.
+const log_none: Int = 4
+
+// The level that function `f` declares: 0 for `with Log`, which is all.
+fn declared_level(p: ir.Program, f: ir.Fn) -> Option[Int] = match before(before(f.name, "["), "#").to_int() {
+  Some(n) if !f.closure && n < p.globals.sigs.len() => p.globals.sigs.at(n).decl.effects.fold(None, fn(found: Option[Int], e: parser.Name) -> Option[Int] { if found.is_some() { found } else { level_of(e.text) } }),
+  _ => None,
+}
+
+fn level_of(word: String) -> Option[Int] = match word.split_once("[") {
+  Some(("Log", level)) => typeck.log_level_of(level.drop_last(1)),
+  Some(_) => None,
+  None => if word == "Log" { Some(0) } else { None },
+}
+
+// The local where the caller's level waits: the last of the scratch ones.
+fn caller_level(cx: Cx) -> Int = cx.scratch + scratch_types().len() - 1
+
+// The function's level where there was none, else the higher of both.
+fn log_enter(cx: Cx, c: wasm.Code) -> wasm.Code = match cx.w.logs.at(cx.f) {
+  Some(level) => {
+    let saved = caller_level(cx)
+    let higher = c.global_get(log_global).local_set(saved).i32_const(level).local_get(saved).i32_const(level).local_get(saved).i32_const(level).i32_gt_s().select_()
+    higher.local_get(saved).i32_const(log_none).i32_eq().select_().global_set(log_global)
+  },
+  None => c,
+}
+
+// Leaves the stack as it was.
+fn log_leave(cx: Cx, c: wasm.Code) -> wasm.Code = if cx.w.logs.at(cx.f).is_some() { c.local_get(caller_level(cx)).global_set(log_global) } else { c }

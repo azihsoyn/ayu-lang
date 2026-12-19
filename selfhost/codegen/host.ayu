@@ -14,6 +14,7 @@ const error_room: Int = 512
 // capability's name is the function's, with exceptions.
 fn host_name(name: String) -> Option[(String, String)] {
   let own = match name {
+    "Print" => ("ayu:stdio", "print"),
     "PrintStr" => ("ayu:stdio", "print_str"),
     "Eprint" => ("ayu:stdio", "eprint"),
     "StdinRead" => ("ayu:stdio", "stdin_read"),
@@ -41,6 +42,9 @@ fn host_name(name: String) -> Option[(String, String)] {
   }
   Some(own)
 }
+
+// What the module itself knows, though it is called as the host's are.
+fn own_value(name: String) -> Bool = name == "HashSeed" || name == "LogLevel"
 
 fn after_prefix(name: String, prefix: String, module: String) -> (String, String) = (module, snake(name.substring(prefix.len(), name.len())))
 
@@ -77,6 +81,7 @@ fn host_call(cx: Cx, c: wasm.Code, e: ir.Expr, name: String, xs: List[ir.Expr]) 
   let called = fn(now: wasm.Code) -> wasm.Code { now.call(f) }
   match xs {
     _ if name == "HashSeed" => c.global_get(seed_global),
+    _ if name == "LogLevel" => c.global_get(log_global).i64_extend_i32_s(),
     // The host only reads the string.
     Cons(x, Nil) if name == "PrintStr" || name == "Eprint" => looking(cx, c, x, called),
     Cons(conn, Cons(x, Nil)) if name == "Write" => looking(cx, expr(cx, c, conn), x, called),

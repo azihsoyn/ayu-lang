@@ -358,6 +358,11 @@ pub enum ExprKind {
   EReturn(Option[Expr])
   // `run case(v)`, once in a test's `each case`.
   ERunCase(Option[Expr])
+  // `run case(v)` in the test made for one case (`typeck/cases.ayu`): the
+  // test's number, the case's, `v`, and the type the case takes.
+  ECaseRun(Int, Int, Option[Expr], Option[TypeExpr])
+  // The value that `run case` gave this case.
+  ECaseValue(TypeExpr)
   EBreak
   EContinue
   EAssign(String, Expr)

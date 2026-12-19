@@ -91,6 +91,11 @@ fn dump(types: &Types, adts: &[AdtDef], calls: &[Instance], e: &TExpr, out: &mut
         TExprKind::Bool(b) => ("bool", format!(" {b}")),
         TExprKind::Unit => ("unit", String::new()),
         TExprKind::Hole(_) => ("hole", String::new()),
+        TExprKind::CaseValue => ("case_value", String::new()),
+        TExprKind::CaseRun { test, case, value } => {
+            children.push(value.as_deref());
+            ("case_run", format!(" {test} {case}"))
+        }
         TExprKind::Bench(op, xs) => {
             children.extend(xs.iter().map(Some));
             ("bench", format!(" {op:?}"))

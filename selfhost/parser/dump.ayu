@@ -213,6 +213,8 @@ fn dump_expr(e: Expr) -> String {
     EFor(p, iter, body) => "(for${a} ${dump_pattern(p)} ${dump_expr(iter)} ${dump_block(body)})",
     EReturn(x) => "(return${a} ${opt(x, dump_expr)})",
     ERunCase(x) => "(run_case${a} ${opt(x, dump_expr)})",
+    ECaseRun(i, j, x, t) => "(case_run${a} ${i} ${j} ${opt(x, dump_expr)} ${opt(t, dump_ty)})",
+    ECaseValue(t) => "(case_value${a} ${dump_ty(t)})",
     EBreak => "(break${a})",
     EContinue => "(continue${a})",
     EAssign(x, value) => "(assign${a} ${x} ${dump_expr(value)})",

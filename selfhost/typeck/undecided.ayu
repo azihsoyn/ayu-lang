@@ -170,6 +170,7 @@ fn inside_of(e: TExpr) -> List[TExpr] = match e.kind {
   XClosure(_, _, xs) => xs,
   XApply(f, _, xs) => Cons(f, xs),
   XReturn(x) => opt_list(x),
+  XCaseRun(_, _, x) => opt_list(x),
   XAssert(c, shown) => Cons(c, shown),
   _ => Nil,
 }

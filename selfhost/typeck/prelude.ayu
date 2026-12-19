@@ -373,6 +373,7 @@ fn children(e: parser.Expr) -> List[parser.Expr] = match e.kind {
   parser.EFor(_, c, b) => Cons(c, block_exprs(b)),
   parser.EReturn(x) => opt_list(x),
   parser.ERunCase(x) => opt_list(x),
+  parser.ECaseRun(_, _, x, _) => opt_list(x),
   parser.ESelect(arms, default, cancelled) => {
     let parts = arms.fold(Nil, fn(acc: List[parser.Expr], arm: parser.SelectArm) -> List[parser.Expr] {
       cat(acc, [arm.chan, arm.body].to_list())
@@ -531,26 +532,28 @@ fn rename_pattern(p: parser.Pattern, to: Map[String, String]) -> parser.Pattern 
   _ => p,
 }
 
-fn rename_block(b: parser.Block, to: Map[String, String]) -> parser.Block {
+// `b` with the names in `to`, and `x` for each expression directly inside it.
+fn block_with(b: parser.Block, to: Map[String, String], x: fn(parser.Expr) -> parser.Expr) -> parser.Block {
   let stmts = b.stmts.map(fn(s: parser.Stmt) -> parser.Stmt {
     match s {
       parser.SLet(l) => parser.SLet(parser.LetStmt {
         name: l.name,
         mutable: l.mutable,
         ty: l.ty.map(fn(t: parser.TypeExpr) -> parser.TypeExpr { rename_ty(t, to) }),
-        value: rename_expr(l.value, to),
+        value: x(l.value),
         span: l.span,
       }),
-      parser.SExpr(x) => parser.SExpr(rename_expr(x, to)),
+      parser.SExpr(e) => parser.SExpr(x(e)),
     }
   })
-  let tail = b.tail.map(fn(x: parser.Expr) -> parser.Expr { rename_expr(x, to) })
-  parser.Block { stmts: stmts, tail: tail, span: b.span }
+  parser.Block { stmts: stmts, tail: b.tail.map(x), span: b.span }
 }
 
-fn rename_expr(e: parser.Expr, to: Map[String, String]) -> parser.Expr {
-  let x = fn(c: parser.Expr) -> parser.Expr { rename_expr(c, to) }
-  let block = fn(b: parser.Block) -> parser.Block { rename_block(b, to) }
+fn rename_expr(e: parser.Expr, to: Map[String, String]) -> parser.Expr = with_parts(e, to, fn(c: parser.Expr) -> parser.Expr { rename_expr(c, to) })
+
+// `e` with the names in `to`, and `x` for each expression directly inside it.
+fn with_parts(e: parser.Expr, to: Map[String, String], x: fn(parser.Expr) -> parser.Expr) -> parser.Expr {
+  let block = fn(b: parser.Block) -> parser.Block { block_with(b, to, x) }
   let kind = match e.kind {
     parser.ECtor(n, args) => parser.ECtor(rename(n, to), args.map(x)),
     parser.EList(items) => parser.EList(items.map(x)),
@@ -598,6 +601,7 @@ fn rename_expr(e: parser.Expr, to: Map[String, String]) -> parser.Expr {
       cancelled.map(x)
     ),
     parser.ETemplate(parts) => parser.ETemplate(parts.map(x)),
+    parser.ETemplateLit(pieces, holes) => parser.ETemplateLit(pieces, holes.map(x)),
     parser.EMethod(o, m, args) => parser.EMethod(x(o), m, args.map(x)),
     parser.ESchool(b, deadline) => parser.ESchool(x(b), deadline.map(x)),
     parser.EMeasure(b) => parser.EMeasure(x(b)),

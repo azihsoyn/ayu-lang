@@ -70,10 +70,10 @@ fn spawn_call(fx: Fx, st: St, name: String, args: List[parser.Expr], s: parser.S
   let ready = require(fx, st, spawning(), "spawn", s)?
   let (after, t) = expr(fx, ready, parser.Expr { kind: parser.ECall(name, args), span: s })?
   match t.kind {
-    XCall(fi, given) => {
+    XCall(fi, targs, given) => {
       let task = TyAdt(0, one(t.ty))
       let (done, tmp) = new_local(after, task)
-      Ok((done, TExpr { kind: XTask("spawn", two_numbers(fi, tmp), given), ty: task, span: s }))
+      Ok((done, TExpr { kind: XSpawn(fi, targs, tmp, given), ty: task, span: s }))
     },
     _ => wrong(s, "`spawn` runs functions defined in this program, and '${name}' is a builtin; wrap it in a function"),
   }

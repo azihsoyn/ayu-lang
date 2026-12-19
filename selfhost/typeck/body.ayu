@@ -35,8 +35,9 @@ pub enum TKind {
   // A local, by its number: the parameters first.
   XLocal(Int)
   XSet(Int, TExpr)
-  // A call of the function of that index in `Globals.sigs`.
-  XCall(Int, List[TExpr])
+  // A call of the function of that index in `Globals.sigs`, with its type
+  // arguments.
+  XCall(Int, List[Ty], List[TExpr])
   // A call of a generic trait's function: the trait, the function and its
   // type arguments, which decide whose it is (`dispatch`).
   XVia(Int, Int, List[Ty], List[TExpr])
@@ -53,6 +54,8 @@ pub enum TKind {
   // An operation of the compiler's (`methods.ayu`), the locals it works
   // with, and what it is done on.
   XOp(String, List[Int], List[TExpr])
+  // A call as a task of its own, which is kept in that local.
+  XSpawn(Int, List[Ty], Int, List[TExpr])
   // What a task does (`tasks.ayu`), in the same way.
   XTask(String, List[Int], List[TExpr])
   // An Int or a Bool as text.
@@ -891,7 +894,7 @@ fn call_with(fx: Fx, st: St, fi: Int, given: List[TExpr], s: parser.Span) -> Res
   let (bound, needed, gives) = bind_effects(fx, now, fi, sig.params.map(fn(t: Ty) -> Ty { subst(t, targs) }), given, subst(sig.ret, targs), Map.new())?
   now = require(fx, bound, needed, sig.decl.name, s)?
   let done = if sig.bounds.any(fn(b: List[TraitApp]) -> Bool { !b.is_empty() }) { bounded_call(fx, now, Bounded { callee: fi, targs: targs, span: s }) } else { now }
-  Ok((done, TExpr { kind: XCall(fi, given), ty: gives, span: s }))
+  Ok((done, TExpr { kind: XCall(fi, targs, given), ty: gives, span: s }))
 }
 
 // A call of the function `fi`, which the source calls `name`; `on` is what a
@@ -933,7 +936,7 @@ fn call_for(fx: Fx, st: St, fi: Int, name: String, self_type: Option[Ty], on: Op
   let (bound, needed, gives) = bind_effects(fx, checked, fi, params, given, ret, pre)?
   let after = require(fx, bound, needed, name, s)?
   let done = if bounded { bounded_call(fx, after, Bounded { callee: fi, targs: targs, span: s }) } else { after }
-  Ok((done, TExpr { kind: XCall(fi, given), ty: gives, span: s }))
+  Ok((done, TExpr { kind: XCall(fi, targs, given), ty: gives, span: s }))
 }
 
 // The one function `name` of the types with that head, with or without
@@ -1166,7 +1169,7 @@ fn stringify(fx: Fx, st: St, t: TExpr, s: parser.Span) -> Result[(St, TExpr), St
   let text = fn(kind: TKind) -> Result[(St, TExpr), Stop] { Ok((st, TExpr { kind: kind, ty: TyStr, span: s })) }
   let by_prelude = fn(name: String) -> Result[(St, TExpr), Stop] {
     match own_prelude_fn(fx, name) {
-      Some(fi) => text(XCall(fi, Cons(t, Nil))),
+      Some(fi) => text(XCall(fi, Nil, Cons(t, Nil))),
       None => wrong(s, "a Float in a string needs the prelude's '${name}', which is left out because this program defines a trait that the prelude's uses (`Ord` or `Eq`); give that trait another name"),
     }
   }
@@ -1314,6 +1317,12 @@ pub fn dump_bodies(g: Globals, prelude_from: Int, all: Bool) -> String {
   out.join("\n")
 }
 
+// A function and its type arguments: `12[Int, String]`.
+fn callee(g: Globals, vars: Array[Option[Ty]], of: (Int, List[Ty])) -> String {
+  let shown = of.1.map(fn(t: Ty) -> String { show(g.adts, g.caps, Nil, with_effects(settled(vars, t), shown_open)) })
+  if shown.is_empty() { "${of.0}" } else { "${of.0}[${shown.join(", ")}]" }
+}
+
 // `(kind@line:col:Type parts...)`.
 fn dump(g: Globals, vars: Array[Option[Ty]], e: TExpr) -> String {
   let all = fn(xs: List[TExpr]) -> String { xs.map(fn(x: TExpr) -> String { " ${dump(g, vars, x)}" }).join("") }
@@ -1337,8 +1346,9 @@ fn dump(g: Globals, vars: Array[Option[Ty]], e: TExpr) -> String {
     XStr(t) => ("str", " ${one_line(t)}"),
     XLocal(i) => ("local", " ${i}"),
     XSet(i, x) => ("set", " ${i} ${dump(g, vars, x)}"),
-    XCall(f, xs) => ("call", " ${f}${all(xs)}"),
-    XVia(ti, f, targs, xs) => ("call", " ${dispatch(g, vars, ti, f, targs)}${all(xs)}"),
+    XCall(f, targs, xs) => ("call", " ${callee(g, vars, (f, targs))}${all(xs)}"),
+    XVia(ti, f, targs, xs) => ("call", " ${callee(g, vars, dispatch(g, vars, ti, f, targs))}${all(xs)}"),
+    XSpawn(f, targs, tmp, xs) => ("spawn", " ${callee(g, vars, (f, targs))} ${tmp}${all(xs)}"),
     XBuiltin(f, xs) => ("builtin", " ${f}${all(xs)}"),
     XAlloc(tmp, xs) => ("new", " ${tmp}${all(xs)}"),
     XCtor(tag, tmp, xs) => ("ctor", " ${tag} ${tmp}${all(xs)}"),

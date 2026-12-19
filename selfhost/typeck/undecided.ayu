@@ -21,15 +21,17 @@ fn type_args(fx: Fx, st: St, fi: Int, s: parser.Span) -> (St, List[Ty]) {
   (with_origin(began, began.origins.concat(made.to_array())), targs)
 }
 
+// What the type `t` is applied to.
+fn args_of(st: St, t: Ty) -> List[Ty] = match settled(st.vars, t) {
+  TyAdt(_, xs) => xs,
+  _ => Nil,
+}
+
 // A call of the prelude's `fi`, whose type arguments are those of the
 // `Result` type `ty` that it makes.
 fn of_prelude(fx: Fx, st: St, fi: Int, ty: Ty, s: parser.Span) -> St {
   let (began, made) = type_args(fx, st, fi, s)
-  let targs = match settled(st.vars, ty) {
-    TyAdt(_, xs) => xs,
-    _ => Nil,
-  }
-  with_vars(began, made.zip(targs).fold(began.vars, fn(vars: Array[Option[Ty]], x: (Ty, Ty)) -> Array[Option[Ty]] { unify(vars, x.0, x.1).0 }))
+  with_vars(began, made.zip(args_of(st, ty)).fold(began.vars, fn(vars: Array[Option[Ty]], x: (Ty, Ty)) -> Array[Option[Ty]] { unify(vars, x.0, x.1).0 }))
 }
 
 // The type that `t` names in `t.name(...)`, which is `Self` in a trait's own
@@ -121,6 +123,7 @@ fn keeper(es: List[TExpr], i: Int) -> Option[parser.Span] {
       XClosure(_, tmp, _) => tmp == i,
       XApply(_, tmp, _) => tmp == i,
       XOp(_, tmps, _) => tmps.contains(i),
+      XSpawn(_, _, tmp, _) => tmp == i,
       XTask(_, tmps, _) => tmps.contains(i),
       _ => false,
     }
@@ -151,7 +154,8 @@ fn decided_expr(fx: Fx, st: St, e: TExpr) -> Result[(), Stop] {
 // The expressions directly inside `e`, as they are worked out.
 fn inside_of(e: TExpr) -> List[TExpr] = match e.kind {
   XSet(_, x) => Cons(x, Nil),
-  XCall(_, xs) => xs,
+  XCall(_, _, xs) => xs,
+  XSpawn(_, _, _, xs) => xs,
   XVia(_, _, _, xs) => xs,
   XBuiltin(_, xs) => xs,
   XAlloc(_, xs) => xs,

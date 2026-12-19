@@ -129,22 +129,25 @@ fn unmet_error[T](fx: Fx, vars: Array[Option[Ty]], c: Bounded, u: Unmet) -> Resu
 }
 
 // The function that a call of the trait's function `fi` means, once the
-// body's types are known: an impl's, or `fi` itself for a default.
-fn dispatch(g: Globals, vars: Array[Option[Ty]], ti: Int, fi: Int, targs: List[Ty]) -> Int {
+// body's types are known, with its type arguments: an impl's, or `fi` itself
+// for a default.
+fn dispatch(g: Globals, vars: Array[Option[Ty]], ti: Int, fi: Int, targs: List[Ty]) -> (Int, List[Ty]) {
   let name = match g.sigs.at(fi).decl.owner {
     Some(o) => o.method,
-    None => return fi,
+    None => return (fi, targs),
   }
   let (on, args) = match targs.map(fn(t: Ty) -> Ty { float_if_open(settled(vars, t)) }) {
     Cons(t, rest) => (t, rest),
-    Nil => return fi,
+    Nil => return (fi, targs),
   }
-  match fitting(g, vars, ti, on, args) {
-    Cons(way, Nil) => match way.methods.find(fn(m: (String, Int)) -> Bool { m.0 == name }) {
-      Some(m) if g.sigs.at(m.1).decl.generics.len() == way.generics.len() => m.1,
-      _ => fi,
+  // Those of the trait itself: a method may have more of its own.
+  let of_trait = args.zip(g.traits.at(ti).generics).map(fn(x: (Ty, String)) -> Ty { x.0 })
+  match fitting(g, vars, ti, on, of_trait) {
+    Cons(way, Nil) => match (way.methods.find(fn(m: (String, Int)) -> Bool { m.0 == name }), fit_impl(vars, way, on, of_trait)) {
+      (Some(m), Some((done, made))) if m.1 != fi && g.sigs.at(m.1).decl.generics.len() == way.generics.len() => (m.1, made.map(fn(t: Ty) -> Ty { settled(done, t) })),
+      _ => (fi, targs),
     },
-    _ => fi,
+    _ => (fi, targs),
   }
 }
 
@@ -262,7 +265,7 @@ fn hole_provenance(fx: Fx, st: St, h: parser.Expr, x: TExpr) -> (St, TExpr, Opti
     (TyAdt(a, _), Some(fi)) if a == result_index() => {
       let (kept, tmp) = new_local(st, ty)
       let read = e(XLocal(tmp), ty)
-      (kept, e(XBlock(Cons(e(XSet(tmp, x), TyUnit), Nil), Some(read)), ty), Some(e(XCall(fi, Cons(read, Nil)), p.steps)))
+      (kept, e(XBlock(Cons(e(XSet(tmp, x), TyUnit), Nil), Some(read)), ty), Some(e(XCall(fi, args_of(st, ty), Cons(read, Nil)), p.steps)))
     },
     _ => (st, x, None),
   }
@@ -535,7 +538,7 @@ fn add_note(fx: Fx, st: St, args: List[parser.Expr], s: parser.Span) -> Result[(
   let (noted, note) = expr(fx, valued, text)?
   let after = expect(fx, noted, fx.g.sigs.at(step_note).params.get(0).unwrap_or(TyNever), note, text.span)?
   let e = fn(kind: TKind, ty: Ty) -> TExpr { TExpr { kind: kind, ty: ty, span: s } }
-  let steps = e(XCall(step_note, Cons(note, Cons(e(XLocal(c), p.steps), Nil))), p.steps)
+  let steps = e(XCall(step_note, Nil, Cons(note, Cons(e(XLocal(c), p.steps), Nil))), p.steps)
   let (opened_too, good) = fresh(after, 1)
   let ty = TyAdt(result_index(), good.append(value.ty))
   let (done, tmp) = new_local(opened_too, ty)

@@ -103,10 +103,15 @@ pub struct Drops {
   first: Int
   // The type of a closure's drop function, for a call through the table.
   pointer_type: Int
+  // The functions that mark what a `Secret` holds (`wipe.ayu`).
+  marks: Map[String, Int]
 }
 
 // The counted types among `from`, and those that their values hold.
-fn counted_types(g: typeck.Globals, from: List[typeck.Ty]) -> Array[typeck.Ty] {
+fn counted_types(g: typeck.Globals, from: List[typeck.Ty]) -> Array[typeck.Ty] = counted_under(g, from, ir.managed)
+
+// Those that are `wanted`, and what they hold of such.
+fn counted_under(g: typeck.Globals, from: List[typeck.Ty], wanted: fn(typeck.Ty) -> Bool) -> Array[typeck.Ty] {
   var work = from
   var seen: Map[String, Bool] = Map.new()
   var out: Array[(String, typeck.Ty)] = []
@@ -118,7 +123,7 @@ fn counted_types(g: typeck.Globals, from: List[typeck.Ty]) -> Array[typeck.Ty] {
       },
       Nil => break,
     }
-    if ir.managed(t) {
+    if wanted(t) {
       let key = key_of(t)
       if !seen.contains(key) {
         seen = seen.insert(key, true)
@@ -215,6 +220,9 @@ fn drop_function(g: typeck.Globals, d: Drops, t: typeck.Ty) -> (wasm.Code, Array
         c = c.end()
       }
     },
+  }
+  if d.marks.contains(key_of(t)) {
+    c = wipe_marked(c, object)
   }
   c = free_object(c, paged, object, count, page)
   if again {

@@ -264,6 +264,38 @@ fn what_a_secret_held_is_zeros_once_freed() {
     each_case(&wasm(PROGRAM));
 }
 
+/// The module that the code generator written in Ayu makes of `src`.
+fn by_selfhost(name: &str, src: &str) -> Vec<u8> {
+    let file = std::env::temp_dir().join(format!("ayu-secret-{name}-{}.ayu", std::process::id()));
+    std::fs::write(&file, src).unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_ayu"))
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["run", "selfhost/codegen", "--", file.to_str().unwrap()])
+        .output()
+        .unwrap();
+    std::fs::remove_file(&file).unwrap();
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(output.status.success(), "{text}");
+    assert!(!text.starts_with("error"), "{text}");
+    text.split_whitespace()
+        .map(|n| n.parse().unwrap())
+        .collect()
+}
+
+/// The same from the compiler written in Ayu, which has no names for a
+/// program without a `Secret` either.
+#[test]
+fn what_a_secret_held_is_zeros_once_freed_from_the_selfhost() {
+    let made = by_selfhost("held", PROGRAM);
+    each_case(&made);
+    assert!(holds(&made, "ayu.mark[") || !holds(&made, "ayu."));
+    let without = by_selfhost(
+        "without",
+        "pub fn f(n: Int) -> Int = (\"a\" + n.to_string()).len()",
+    );
+    assert!(!holds(&without, "ayu.mark"));
+}
+
 #[test]
 fn what_a_secret_held_is_zeros_once_freed_with_threads() {
     each_case(&wasm(&format!("{PROGRAM}{THREADS}")));
@@ -411,15 +443,24 @@ pub fn in_result(n: Int) -> Int {{
     // The high half: a free list's link is written over the low one.
     let half = &(n + 1).to_le_bytes()[4..];
     let left = |memory: &[u8]| memory.windows(4).any(|w| w == half);
-    let (plain, secret) = (wasm(&src("Plain")), wasm(&src("Secret[Int]")));
-    for func in ["in_option", "in_result"] {
-        let (got, memory) = after(&plain, func, n);
+    let both: [(Vec<u8>, Vec<u8>); 2] = [
+        (wasm(&src("Plain")), wasm(&src("Secret[Int]"))),
+        (
+            by_selfhost("plain", &src("Plain")),
+            by_selfhost("number", &src("Secret[Int]")),
+        ),
+    ];
+    for ((plain, secret), func) in both
+        .iter()
+        .flat_map(|b| [(b, "in_option"), (b, "in_result")])
+    {
+        let (got, memory) = after(plain, func, n);
         assert_eq!(got, n + 1, "{func}");
         assert!(
             left(&memory),
             "{func}: the number is looked for where it is not"
         );
-        let (got, memory) = after(&secret, func, n);
+        let (got, memory) = after(secret, func, n);
         assert_eq!(got, n + 1, "{func}");
         assert!(!left(&memory), "{func} left the number in memory");
     }

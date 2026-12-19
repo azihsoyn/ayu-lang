@@ -355,11 +355,14 @@ fn free_object(before: wasm.Code, paged: Bool, object: Int, list: Int, page: Int
   s
 }
 
-fn free_function() -> (wasm.Code, Array[Int]) {
+fn free_function(wipes: Bool) -> (wasm.Code, Array[Int]) {
   let object = 0
   let list = 1
   let page = 2
   var s = wasm.no_code()
+  if wipes {
+    s = wipe_marked(s, object)
+  }
   s = free_object(s, false, object, list, page)
   s = s.end()
   (s, [wasm.type_i32(), wasm.type_i32()])
@@ -414,11 +417,11 @@ fn array_alloc_function(alloc_index: Int) -> (wasm.Code, Array[Int]) {
 //   traps.
 //
 // Returns from the function when it grew; `size` is a scratch local.
-fn grow_at_heap_end(before: wasm.Code, array: Int, unique: Int, capacity: Int, new_cap: Int, shift: Int, size: Int) -> wasm.Code {
+fn grow_at_heap_end(before: wasm.Code, array: Int, unique: Int, capacity: Int, new_cap: Int, shift: Int, size: Int, wipes: Bool) -> wasm.Code {
   var s = before
   s = s.local_get(unique)
   s = s.if_(wasm.NoValue)
-  s = s.local_get(array).i32_const(header_bytes).i32_sub().i32_load(hdr_size)
+  s = unmarked(size_of(s, array), wipes)
   s = s.local_tee(size).i32_const(arr_slots).i32_sub().local_get(shift).i32_shr_u().local_get(capacity).i32_ge_u()
   s = s.if_(wasm.NoValue)
   s = s.local_get(array).local_get(size).i32_const(arr_slots).i32_sub().local_get(shift).i32_shr_u().i32_store(arr_cap)
@@ -440,7 +443,10 @@ fn grow_at_heap_end(before: wasm.Code, array: Int, unique: Int, capacity: Int, n
   s = s.if_(wasm.NoValue).unreachable().end()
   s = s.end()
   s = s.local_get(array).local_get(size).i32_add().global_set(heap_ptr)
-  s = s.local_get(array).i32_const(header_bytes).i32_sub().local_get(size)
+  s = header_of(s, array).local_get(size)
+  if wipes {
+    s = size_of(s, array).i32_const(wipe_mark).i32_and().i32_or()
+  }
   s = s.i32_store(hdr_size)
   s = s.local_get(array).local_get(new_cap).i32_store(arr_cap)
   s = s.local_get(array).return_()
@@ -457,7 +463,7 @@ fn grow_at_heap_end(before: wasm.Code, array: Int, unique: Int, capacity: Int, n
 // owned array is freed after its elements move to the copy; a shared one
 // keeps them, so each gets a reference more (when `managed`, the elements
 // are reference counted).
-fn array_own_function(array_alloc: Int, free: Int, dup: Int) -> (wasm.Code, Array[Int]) {
+fn array_own_function(array_alloc: Int, free: Int, dup: Int, wipes: Bool) -> (wasm.Code, Array[Int]) {
   let array = 0
   let capacity = 1
   let managed = 2
@@ -493,8 +499,9 @@ fn array_own_function(array_alloc: Int, free: Int, dup: Int) -> (wasm.Code, Arra
   s = s.local_get(capacity).local_get(new_cap).local_get(capacity).local_get(new_cap).i32_gt_u().select_().local_set(new_cap)
   s = s.local_get(new_cap).i32_const(4).local_get(new_cap).i32_const(4).i32_gt_u().select_().local_set(new_cap)
   s = s.end()
-  s = grow_at_heap_end(s, array, unique, capacity, new_cap, shift, copy)
+  s = grow_at_heap_end(s, array, unique, capacity, new_cap, shift, copy, wipes)
   s = s.local_get(new_cap).i64_extend_i32_u().local_get(shift).call(array_alloc).local_set(copy)
+  s = carry_mark(s, wipes, array, copy)
   s = s.local_get(array).i32_load(arr_len).local_set(len)
   s = s.local_get(copy).local_get(len).i32_store(arr_len)
   s = s.local_get(copy).i32_const(arr_slots).i32_add().local_get(array).i32_const(arr_slots).i32_add().local_get(len).local_get(shift).i32_shl().memory_copy()
@@ -569,7 +576,7 @@ fn copy_bytes(before: wasm.Code, tmp: Int) -> wasm.Code {
 // `str_grows` bytes or more is given half as much room again as it
 // needs, so `s = s + t` in a loop copies each byte a constant number of
 // times, where it would copy all of `s` every time round.
-fn str_concat_function(alloc: Int, drop_str: Option[Int]) -> (wasm.Code, Array[Int]) {
+fn str_concat_function(alloc: Int, drop_str: Option[Int], wipes: Bool) -> (wasm.Code, Array[Int]) {
   let a = 0
   let b = 1
   let len_a = 2
@@ -590,13 +597,14 @@ fn str_concat_function(alloc: Int, drop_str: Option[Int]) -> (wasm.Code, Array[I
   s = s.i32_const(1).i32_eq().local_set(own)
   s = s.local_get(own)
   s = s.if_(wasm.NoValue)
-  s = s.local_get(a).i32_const(header_bytes).i32_sub().i32_load(hdr_size)
+  s = unmarked(size_of(s, a), wipes)
   s = s.local_get(size).i32_ge_u()
   s = s.if_(wasm.NoValue)
   // memory.copy(a + 4 + len a, b + 4, len b)
   s = s.local_get(a).i32_const(str_bytes).i32_add().local_get(len_a).i32_add().local_get(b).i32_const(str_bytes).i32_add().local_get(len_b)
   s = copy_bytes(s, copy)
   s = s.local_get(a).local_get(len_a).local_get(len_b).i32_add().i32_store(str_len)
+  s = carry_mark(s, wipes, b, a)
   s = dropped(s, b, drop_str)
   s = s.local_get(a).return_()
   s = s.end()
@@ -614,6 +622,8 @@ fn str_concat_function(alloc: Int, drop_str: Option[Int]) -> (wasm.Code, Array[I
   // memory.copy(result + 4 + len a, b + 4, len b)
   s = s.local_get(result).i32_const(str_bytes).i32_add().local_get(len_a).i32_add().local_get(b).i32_const(str_bytes).i32_add().local_get(len_b)
   s = copy_bytes(s, copy)
+  s = carry_mark(s, wipes, a, result)
+  s = carry_mark(s, wipes, b, result)
   // The arguments are owned references (SPEC §9).
   s = dropped(s, a, drop_str)
   s = dropped(s, b, drop_str)
@@ -1254,7 +1264,7 @@ fn int_to_str_function(alloc: Int) -> (wasm.Code, Array[Int]) {
 // length, where nothing reads them) and its length grows by `k`: no copy
 // of the literal and no call to let it go, which a static string needs
 // none of. Otherwise `ayu.str_concat` adds it.
-fn str_append_short_function(concat: Int) -> (wasm.Code, Array[Int]) {
+fn str_append_short_function(concat: Int, wipes: Bool) -> (wasm.Code, Array[Int]) {
   let a = 0
   let literal = 1
   let bytes = 2
@@ -1267,7 +1277,7 @@ fn str_append_short_function(concat: Int) -> (wasm.Code, Array[Int]) {
   s = s.i32_load(hdr_rc)
   s = s.i32_const(1).i32_ne().br_if(0)
   s = s.local_get(a).i32_load(str_len).local_set(len_a)
-  s = s.local_get(a).i32_const(header_bytes).i32_sub().i32_load(hdr_size)
+  s = unmarked(size_of(s, a), wipes)
   s = s.local_get(len_a).i32_const((str_bytes + 8)).i32_add().i32_lt_u().br_if(0)
   s = s.local_get(a).local_get(len_a).i32_add().local_get(bytes).i64_store(str_bytes)
   s = s.local_get(a).local_get(len_a).local_get(k).i32_add().i32_store(str_len)
@@ -1287,7 +1297,7 @@ fn str_append_short_function(concat: Int) -> (wasm.Code, Array[Int]) {
 // more, as `str_concat` gives), and `a` is let go: `"w${n}"` from a literal
 // makes one string, where it made one for the digits, another for the
 // two, and freed the first.
-fn str_append_int_function(alloc: Int, drop_str: Option[Int]) -> (wasm.Code, Array[Int]) {
+fn str_append_int_function(alloc: Int, drop_str: Option[Int], wipes: Bool) -> (wasm.Code, Array[Int]) {
   let a = 0
   let n = 1
   let magnitude = 2
@@ -1316,7 +1326,7 @@ fn str_append_int_function(alloc: Int, drop_str: Option[Int]) -> (wasm.Code, Arr
   s = s.br(0).end().end()
   s = s.local_get(a).i32_load(str_len).local_set(len_a)
   // Room for them?
-  s = s.local_get(a).i32_const(header_bytes).i32_sub().i32_load(hdr_size)
+  s = unmarked(size_of(s, a), wipes)
   s = s.local_get(len_a).local_get(len).i32_add().i32_const(str_bytes).i32_add().i32_lt_u().br_if(0)
   s = s.local_get(negative).if_(wasm.NoValue)
   s = s.local_get(a).local_get(len_a).i32_add().i32_const(45).i32_store8(str_bytes)
@@ -1351,6 +1361,7 @@ fn str_append_int_function(alloc: Int, drop_str: Option[Int]) -> (wasm.Code, Arr
   s = s.end()
   s = s.local_get(size).call(alloc).local_set(result)
   s = s.local_get(result).i32_const(str_bytes).i32_add().local_get(a).i32_const(str_bytes).i32_add().local_get(len_a).memory_copy()
+  s = carry_mark(s, wipes, a, result)
   s = dropped(s, a, drop_str)
   s = s.local_get(negative).if_(wasm.NoValue)
   s = s.local_get(result).local_get(len_a).i32_add().i32_const(45).i32_store8(str_bytes)
@@ -1710,6 +1721,8 @@ pub struct Places {
   array_alloc: Int
   str_concat: Int
   str_slice: Int
+  // Whether the module makes a `Secret`.
+  wipes: Bool
 }
 
 // A function of this file: its name, its parameters and what it returns, as
@@ -1732,7 +1745,7 @@ pub fn helpers(at: Places) -> Array[Helper] {
   let string = Some(at.drop_str)
   [
     helper("alloc", [i], [i], alloc_function())
-    helper("str_concat", [i, i], [i], str_concat_function(at.alloc, string))
+    helper("str_concat", [i, i], [i], str_concat_function(at.alloc, string, at.wipes))
     helper("str_eq", [i, i], [i], str_eq_function())
     helper("int_to_str", [l], [i], int_to_str_function(at.alloc))
     helper("str_find", [i, i, l], [l], str_find_function(string))
@@ -1746,17 +1759,17 @@ pub fn helpers(at: Places) -> Array[Helper] {
     helper("char_to_str", [i], [i], char_to_str_function(at.alloc))
     helper("str_compare", [i, i], [l], str_compare_function(string))
     helper("str_compare_borrowed", [i, i], [l], str_compare_function(None))
-    helper("str_append_int", [i, l], [i], str_append_int_function(at.alloc, string))
+    helper("str_append_int", [i, l], [i], str_append_int_function(at.alloc, string, at.wipes))
     helper("str_case", [i, l], [i], str_case_function(at.alloc, string))
     helper("str_split", [i, l], [i], str_split_function(at.alloc, string))
-    helper("str_append_short", [i, i, l, i], [i], str_append_short_function(at.str_concat))
+    helper("str_append_short", [i, i, l, i], [i], str_append_short_function(at.str_concat, at.wipes))
     helper("str_find_borrowed", [i, i, l], [l], str_find_function(None))
     helper("str_room", [i], [i], str_room_function(at.alloc))
     helper("int_len", [l], [i], int_len_function())
-    helper("free", [i], [], free_function())
+    helper("free", [i], [], free_function(at.wipes))
     helper("dup", [i], [i], dup_function())
     helper("array_alloc", [l, i], [i], array_alloc_function(at.alloc))
-    helper("array_own", [i, i, i, i], [i], array_own_function(at.array_alloc, at.free, at.dup))
+    helper("array_own", [i, i, i, i], [i], array_own_function(at.array_alloc, at.free, at.dup, at.wipes))
     helper("bytes_scan", [i, l, l, l, l, l], [l], bytes_scan_function(false))
     helper("bytes_skip_space", [i, l], [l], bytes_skip_space_function())
     helper("bytes_utf8", [i, l, l], [i], bytes_utf8_function())

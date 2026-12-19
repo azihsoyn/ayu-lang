@@ -84,7 +84,7 @@ fn let_go(cx: Cx, c: wasm.Code, i: Int, base: Int, fields: List[(typeck.TPat, ty
     if ir.managed(f.1.1) && !is_name(f.1.0) { drop_value(cx, load(fetch(cx, now, i), f.1.1, base + ir.slot() * f.0), f.1.1) } else { now }
   })
   let memory = match token {
-    Some(t) => put(cx, fetch(cx, unnamed, i), t),
+    Some(t) => put(cx, fetch(cx, wiped(cx, unnamed, i), i), t),
     None => fetch(cx, unnamed, i).call(runtime(cx, "free")),
   }
   let named = all.fold(memory.else_(), fn(now: wasm.Code, f: (Int, (typeck.TPat, typeck.Ty))) -> wasm.Code {
@@ -103,8 +103,12 @@ fn take_for_reuse(cx: Cx, c: wasm.Code, i: Int, token: Int, base: Int, fields: L
   let dropped = fields.to_array().enumerate().fold(alone(fetch(cx, c, i)).if_(wasm.NoValue), fn(now: wasm.Code, f: (Int, (typeck.TPat, typeck.Ty))) -> wasm.Code {
     if ir.managed(f.1.1) { drop_value(cx, load(fetch(cx, now, i), f.1.1, base + ir.slot() * f.0), f.1.1) } else { now }
   })
-  put(cx, put(cx, fetch(cx, dropped, i), token).i32_const(0), i).end()
+  put(cx, put(cx, fetch(cx, wiped(cx, dropped, i), i), token).i32_const(0), i).end()
 }
+
+// The memory of what a `Secret` held, for a value of another type perhaps,
+// whose drop does not look for a mark.
+fn wiped(cx: Cx, c: wasm.Code, i: Int) -> wasm.Code = if cx.w.drops.marks.contains(key_of(cx.tys.at(i))) { wipe_marked(c, cx.locals.at(i)) } else { c }
 
 fn match_expr(cx: Cx, c: wasm.Code, e: ir.Expr, scrut: ir.Expr, i: Int, arms: List[ir.Arm], reuse: Option[Int], ret: Bool) -> wasm.Code {
   if pair_callee(cx, scrut) && takes_pair(cx, scrut.ty, arms) {

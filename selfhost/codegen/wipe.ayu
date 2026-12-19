@@ -1,0 +1,103 @@
+// The memory of what a `Secret` holds is filled with zeros when it is freed
+// (SPEC §4). The low bit of an object's size, which is a multiple of 8, marks
+// it. Only a module that makes a `Secret` has marks, and code that looks for
+// them.
+import "ir"
+import "typeck"
+import "wasm"
+
+const wipe_mark: Int = 1
+
+const not_wipe_mark: Int = -2
+
+// Whether `t` is the prelude's `Secret`. In a program with one of its own the
+// prelude's has another name.
+fn is_secret(g: typeck.Globals, t: typeck.Ty) -> Bool = match t {
+  typeck.TyAdt(a, _) => match g.adts.at(a).name {
+    "prelude:Secret" => true,
+    "Secret" => !g.adts.any(fn(d: typeck.AdtDef) -> Bool { d.name == "prelude:Secret" }),
+    _ => false,
+  },
+  _ => false,
+}
+
+// Of the types in `order`, those of each `Secret` in `made` and of what it
+// holds, whose objects may be marked. A closure is left as it is: others use
+// what is in it.
+fn marked_types(g: typeck.Globals, order: Array[typeck.Ty], made: List[typeck.Ty]) -> Array[typeck.Ty] {
+  let held = counted_under(g, made.filter(fn(t: typeck.Ty) -> Bool { is_secret(g, t) }), fn(t: typeck.Ty) -> Bool {
+    match t {
+      typeck.TyFn(_, _, _) => false,
+      _ => ir.managed(t),
+    }
+  })
+  let keys = held.fold(Map.new(), fn(m: Map[String, Bool], t: typeck.Ty) -> Map[String, Bool] { m.insert(key_of(t), true) })
+  order.filter(fn(t: typeck.Ty) -> Bool { keys.contains(key_of(t)) })
+}
+
+fn header_of(c: wasm.Code, object: Int) -> wasm.Code = c.local_get(object).i32_const(header_bytes).i32_sub()
+
+fn size_of(c: wasm.Code, object: Int) -> wasm.Code = header_of(c, object).i32_load(hdr_size)
+
+// The size on the stack without its mark, for an object that is in use.
+fn unmarked(c: wasm.Code, wipes: Bool) -> wasm.Code = if wipes { c.i32_const(not_wipe_mark).i32_and() } else { c }
+
+// Fills the object with zeros and takes the mark off, if it has one. It is
+// about to be freed, or another value written over it, and this comes first:
+// the size is read as it is there.
+fn wipe_marked(c: wasm.Code, object: Int) -> wasm.Code {
+  let found = size_of(c, object).i32_const(wipe_mark).i32_and().if_(wasm.NoValue)
+  let filled = unmarked(size_of(found.local_get(object).i32_const(0), object), true).memory_fill()
+  unmarked(size_of(header_of(filled, object), object), true).i32_store(hdr_size).end()
+}
+
+// Marks the object, which is not a static one.
+fn mark_object(c: wasm.Code, object: Int) -> wasm.Code = size_of(header_of(c, object), object).i32_const(wipe_mark).i32_or().i32_store(hdr_size)
+
+// Marks the object `to`, which nothing else holds, if `from` is marked: a copy
+// of its bytes is wiped as it is.
+fn carry_mark(c: wasm.Code, wipes: Bool, from: Int, to: Int) -> wasm.Code = if wipes {
+  size_of(size_of(header_of(c, to), to), from).i32_const(wipe_mark).i32_and().i32_or().i32_store(hdr_size)
+} else {
+  c
+}
+
+// `ayu.mark[T](object)`: marks an object and those it holds, but not a static
+// one, which is never freed. It walks as `drop_function` does, with a loop for
+// the tail of a list. One already marked is walked too: what it holds may have
+// been changed in place since.
+fn mark_function(g: typeck.Globals, d: Drops, t: typeck.Ty) -> (wasm.Code, Array[Int]) {
+  let (object, next, kind) = (0, 1, 2)
+  var c = wasm.no_code().loop_(wasm.NoValue)
+  c = c.local_get(object).i32_eqz().if_(wasm.NoValue).return_().end()
+  c = header_of(c, object).i32_load(hdr_rc).i32_const(0).i32_lt_s().if_(wasm.NoValue).return_().end()
+  c = mark_object(c, object).i32_const(0).local_set(next)
+  match t {
+    typeck.TyAdt(a, Cons(x, _)) if a == array_type => match d.marks.get(key_of(x)) {
+      Some(mark) => {
+        c = c.i32_const(0).local_set(kind).block(wasm.NoValue).loop_(wasm.NoValue)
+        c = c.local_get(kind).local_get(object).i32_load(arr_len).i32_ge_u().br_if(1)
+        c = c.local_get(object).local_get(kind).i32_const(3).i32_shl().i32_add().i32_load(arr_slots).call(mark)
+        c = c.local_get(kind).i32_const(1).i32_add().local_set(kind).br(0).end().end()
+      },
+      None => {},
+    },
+    _ => for (tag, fields) in cases_of(g, t) {
+      let held = fields.to_array().enumerate().filter(fn(x: (Int, typeck.Ty)) -> Bool { d.marks.contains(key_of(x.1)) })
+      if !held.is_empty() {
+        c = match tag {
+          Some(n) => c.local_get(object).i32_load(0).i32_const(n).i32_eq().if_(wasm.NoValue),
+          None => c,
+        }
+        for (n, (i, x)) in held.enumerate() {
+          c = c.local_get(object).i32_load(ir.field_base(tag) + ir.slot() * i)
+          c = if n + 1 == held.len() && key_of(x) == key_of(t) { c.local_set(next) } else { c.call(d.marks.get_or(key_of(x), 0)) }
+        }
+        if tag.is_some() {
+          c = c.end()
+        }
+      }
+    },
+  }
+  (c.local_get(next).local_tee(object).br_if(0).end().end(), [wasm.type_i32(), wasm.type_i32()])
+}

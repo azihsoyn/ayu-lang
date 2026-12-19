@@ -1752,7 +1752,7 @@ fn bodies_agree_on_the_repository() {
     println!("{same} functions agree; waiting: {waiting:#?}");
     assert!(diffs.is_empty(), "{}", diffs.join("\n"));
     assert!(
-        same >= 2750,
+        same >= 2772,
         "only {same} functions are checked: {waiting:#?}"
     );
 }
@@ -2123,6 +2123,18 @@ fn bodies_agree_on_edge_cases() {
         // what a debug run shows, and personal data
         "struct E { n: Int } derives Eq, Show\nimpl Detailed for E { fn detailed(self) -> String = \"n\" }\ntest \"a\" { assert_eq(E { n: 1 }, E { n: 1 }) }\ntest \"b\" { assert_eq(Some(E { n: 1 }), None) }",
         "struct C { email: PII[String] }\nfn f(a: C, b: C) -> List[C] = [a, b].to_list()",
+        // patterns as parameters, and of arrays
+        "fn f((a, b): (Int, Bool)) -> Int = if b { a } else { 0 }\nfn g(_: ()) -> Int = 1\nfn h(Some(x): Option[Int]) -> Int = x\nfn i(_: Int) -> Int = 2\nfn j((): ()) -> Int = 1",
+        "fn f(xs: Array[(Int, Int)]) -> Array[Int] = xs.map(fn((a, b): (Int, Int)) -> Int { a + b })",
+        "fn f(xs: Array[Int]) -> Int = match xs {\n [] => 0,\n [a] => a,\n [a, .., b] => a + b,\n}",
+        "fn f(xs: Array[Int]) -> Int = match xs {\n [0, ..] => 0,\n [a, b] if a > b => a,\n [_, ..rest] => rest.len(),\n _ => 4,\n}",
+        "fn f(xs: Array[Int]) -> Int = match xs {\n [..init, last] => init.len() + last,\n all => all.len(),\n}",
+        "fn f(xs: Slice[Int]) -> Int = match xs {\n [] => 0,\n [a, ..rest] => a + f(rest),\n}\nfn g(xs: Slice[Int]) -> Int = match xs {\n [1, 2] => 3,\n all => all.len(),\n}",
+        "fn f(xs: Array[Int]) -> Int = match xs {\n [] => 0,\n [a, b, ..] => a,\n}\nfn g(xs: Array[Int]) -> Int = match xs {\n [] => 0,\n [_, _] => 1,\n}",
+        "fn f(xs: Array[Int]) -> Int = match xs {\n [..] => 0,\n [] => 1,\n}\nfn g(xs: Array[Int]) -> Int = match xs {\n [] => 0,\n Some(1) => 1,\n _ => 2,\n}",
+        "fn f(xs: List[Int]) -> Int = match xs {\n [] => 0,\n _ => 1,\n}\nfn g(b: Bytes) -> Int = match b {\n [] => 0,\n _ => 1,\n}\nfn h(n: Int) -> Int = match n {\n [] => 0,\n _ => 1,\n}",
+        "fn f([a, b]: Array[Int]) -> Int = a",
+        "fn f(xs: Array[(Int, Option[Int])]) -> Int = match xs {\n [(a, Some(b)), (c, _)] => a + b + c,\n [(a, _), ..] => a,\n [] => 0,\n}",
         // methods and tests
         "struct P { x: Int }\nimpl P { fn me(self) -> P = self\n fn one() -> Int = 1 }",
         "test \"a\" { let x = 1 }",

@@ -28,16 +28,25 @@ fn with_scopes(st: St, scopes: List[Map[String, Local]]) -> St =
   St { scopes: scopes, locals: st.locals, loops: st.loops, vars: st.vars, companions: st.companions, bounded: st.bounded, cx: st.cx }
 
 fn match_expr(fx: Fx, st: St, x: parser.Expr, arms: List[parser.Arm], s: parser.Span) -> Result[(St, TExpr), Stop] {
-  match x.kind {
-    // See `match_params` in `selfhost/parser`.
-    parser.EVar(n) if n.starts_with(" param ") => return todo("a pattern as a parameter"),
-    _ => {},
+  // A parameter written as a pattern: see `match_params` in `selfhost/parser`.
+  let on_param = match x.kind {
+    parser.EVar(n) => n.starts_with(" param "),
+    _ => false,
   }
   if arms.any(fn(a: parser.Arm) -> Bool { is_seq(a.pat) }) {
-    return todo("an array pattern")
+    return seq_match(fx, st, x, arms, on_param, s)
   }
   let (valued, v) = expr(fx, st, x)?
   let have = settled(valued.vars, v.ty)
+  if on_param && have == TyUnit {
+    match arms {
+      Cons(a, Nil) => match a.pat.kind {
+        parser.PWild => return expr(fx, valued, a.body),
+        _ => {},
+      },
+      _ => {},
+    }
+  }
   if have == TyUnit || have == TyNever {
     return wrong(s, "cannot match on a value of type ${ty_named(fx, have)}")
   }
@@ -56,7 +65,7 @@ fn match_expr(fx: Fx, st: St, x: parser.Expr, arms: List[parser.Arm], s: parser.
   let missing = uncovered(fx.g, now.vars, rows, Cons(v.ty, Nil))
   if !missing.is_empty() {
     let shown = missing.map(fn(w: List[Witness]) -> String { w.map(fn(x: Witness) -> String { show_witness(fx.g, x) }).join("") })
-    return wrong(s, "non-exhaustive match: not covered: ${shown.join(", ")}")
+    return not_covered(shown.join(", "), on_param, s)
   }
   Ok((now, TExpr { kind: XMatch(v, kept, out.to_list()), ty: ty, span: s }))
 }

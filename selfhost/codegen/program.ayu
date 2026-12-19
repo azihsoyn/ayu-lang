@@ -157,7 +157,7 @@ fn context(w: Whole, i: Int, bodies: List[(Int, Int)]) -> (Cx, Array[Int]) {
   let inside = frames(w, f, i, bodies, next + scratch_types().len())
   let owners = perceus.owners(f)
   let cx = Cx { w: w, f: i, locals: locals, tys: f.locals, owners: owners, borrowed: borrowed, kept: kept, shells: shells_in(f, owners), scratch: next, reuse: None, depth: 0, out: 0, again: 0, within: Cons(i, Nil), frames: inside.at, back: None, ret: w.pairs.at(i), land: None, loops: no_loops(), school_list: own_school(w, f, next), bodies: bodies }
-  (cx, inside.types)
+  (with_owners(cx, holding(cx, f)), inside.types)
 }
 
 // A function's code, for the closures that `bodies` says some of its

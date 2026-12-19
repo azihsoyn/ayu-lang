@@ -2064,14 +2064,17 @@ fn uses_any(e: &Expr, fns: &[&str], ctors: &[&str], methods: &[&str]) -> bool {
 /// reload: then its events are
 /// only its page's (`browser.dispatch_lean`).
 fn lean_app(items: &[Item], loaded: &[Item]) -> bool {
-    // Every function of std/browser that gives a command or a subscription:
-    // read from the package, so that a new one is not forgotten here.
+    // Every function of std/browser that gives a command or a subscription,
+    // or a request, whose methods do: read from the package, so that a new
+    // one is not forgotten here.
     let fns: Vec<&str> = loaded
         .iter()
         .filter_map(|i| match i {
             Item::Fn(f) if f.name.starts_with("std/browser.") => match &f.ret {
                 // (Its own types, as the package names them.)
-                Some(TypeExpr::Named(t, _, _)) if matches!(t.as_str(), "Cmd" | "Sub") => {
+                Some(TypeExpr::Named(t, _, _))
+                    if matches!(t.as_str(), "Cmd" | "Sub" | "Request") =>
+                {
                     Some(f.name.as_str())
                 }
                 _ => None,

@@ -223,12 +223,15 @@ fn operation(cx: Cx, c: wasm.Code, e: ir.Expr, name: String, tmps: Array[Int], x
     let (tb, tf, tt, ts) = (tmps.at(0), tmps.at(1), tmps.at(2), tmps.at(3))
     let held = lent_over(b, Cons(from, Cons(to, Nil)))
     let given = put(cx, expr(cx, put(cx, expr(cx, put(cx, if held { lend(cx, c, b) } else { expr(cx, c, b) }, tb), from), tf), to), tt)
-    let count = fn(x: wasm.Code) -> wasm.Code { fetch(cx, fetch(cx, x, tt), tf).i64_sub().i32_wrap_i64() }
     let past = fetch(cx, fetch(cx, fetch(cx, fetch(cx, given, tf), tt).i64_gt_u(), tt), tb).i32_load(arr_len).i64_extend_i32_u().i64_gt_u()
-    let made = put(cx, count(past.i32_or().if_(wasm.NoValue).unreachable().end()).i32_const(str_bytes).i32_add().call(runtime(cx, "alloc")), ts)
-    let target = fetch(cx, count(fetch(cx, made, ts)).i32_store(str_len), ts).i32_const(str_bytes).i32_add()
-    let copied = count(fetch(cx, fetch(cx, target, tb).i32_const(arr_slots).i32_add(), tf).i32_wrap_i64().i32_add()).memory_copy()
+    let copied = copy_text(cx, past.i32_or().if_(wasm.NoValue).unreachable().end(), tb, tf, tt, ts)
     fetch(cx, if held { copied } else { drop_value(cx, fetch(cx, copied, tb), b.ty) }, ts)
+  },
+  ("ArrayScan", Cons(b, Cons(from, Cons(x, Cons(y, Cons(lo, Cons(hi, Nil))))))) if scans_text(x, y, lo, hi) => {
+    let tb = tmps.at(0)
+    let held = lent_over(b, [from, x, y, lo, hi].to_list())
+    let found = expr(cx, expr(cx, fetch(cx, put(cx, if held { lend(cx, c, b) } else { expr(cx, c, b) }, tb), tb), from), hi).call(runtime(cx, "bytes_scan_text"))
+    if held { found } else { drop_value(cx, fetch(cx, found, tb), b.ty) }
   },
   (_, Cons(b, rest)) if bytes_helper(name).is_some() => {
     let tb = tmps.at(0)
@@ -259,6 +262,51 @@ fn operation(cx: Cx, c: wasm.Code, e: ir.Expr, name: String, tmps: Array[Int], x
     Some(helper) => all(cx, c, xs).call(runtime(cx, helper)),
     None => number(cx, all(cx, c, xs), e, name),
   },
+}
+
+// Whether a scan for these is one that `ayu.bytes_scan_text` is for:
+// `text_ends`, and an upper bound that is above the lower one and at most 256
+// whichever way it is decided.
+fn scans_text(x: ir.Expr, y: ir.Expr, lo: ir.Expr, hi: ir.Expr) -> Bool =
+  [x, y, lo].map(number_of) == text_ends().map(fn(n: Int) -> Option[Int] { Some(n) }) && is_high(hi)
+
+fn is_high(e: ir.Expr) -> Bool = match e.kind {
+  ir.EBlock(Nil, Some(x)) => is_high(x),
+  ir.EIf(_, a, Some(b)) => is_high(a) && is_high(b),
+  _ => match number_of(e) {
+    Some(n) => n > text_ends().at(2) && n <= 256,
+    None => false,
+  },
+}
+
+// Sets `text` to a new string of the bytes `from` to `to` of `bytes`, a range
+// known to be inside it. `to` is not kept.
+//
+// Most strings are short, and `memory.copy` is a call out of the module's
+// code whatever the length. So up to 16 bytes are one read and one write of
+// 16, where the array has that many from `from` on: what is past the end is
+// made zero, so a string never holds bytes that are not its own. And up to 64
+// bytes are copied 16 at a time.
+fn copy_text(cx: Cx, c: wasm.Code, bytes: Int, from: Int, to: Int, text: Int) -> wasm.Code {
+  let len = fn(x: wasm.Code) -> wasm.Code { fetch(cx, fetch(cx, x, to), from).i64_sub() }
+  // The address of the first byte, less `arr_slots`.
+  let source = fn(x: wasm.Code) -> wasm.Code { fetch(cx, fetch(cx, x, bytes), from).i32_wrap_i64().i32_add() }
+  // Sets `text` to the new object on the stack, and its length.
+  let fresh = fn(x: wasm.Code) -> wasm.Code { len(fetch(cx, put(cx, x, text), text)).i32_wrap_i64().i32_store(str_len) }
+  let exact = fn(x: wasm.Code) -> wasm.Code { fresh(len(x).i32_wrap_i64().i32_const(str_bytes).i32_add().call(runtime(cx, "alloc"))) }
+  let is_short = fetch(cx, fetch(cx, len(c).i64_const(16).i64_le_u(), from).i64_const(16).i64_add(), bytes).i32_load(arr_len).i64_extend_i32_u().i64_le_u().i32_and()
+  let one = source(fetch(cx, fresh(is_short.if_(wasm.NoValue).i32_const(str_bytes + 16).call(runtime(cx, "alloc"))), text)).v128_load(arr_slots)
+  // The places below the length keep their byte.
+  let kept = len(one.v128_const(506097522914230528, 1084818905618843912)).i32_wrap_i64().i8x16_splat().i8x16_lt_u().v128_and().v128_store(str_bytes)
+  let blocks = exact(len(kept.else_()).i64_const(17).i64_sub().i64_const(48).i64_lt_u().if_(wasm.NoValue))
+  // From the last 16 bytes down to the first ones, which may share some with
+  // those before: `to` is where in the text they go.
+  let last = put(cx, len(blocks).i64_const(16).i64_sub(), to).loop_(wasm.NoValue)
+  let each = fetch(cx, source(fetch(cx, fetch(cx, last, text), to).i32_wrap_i64().i32_add()), to).i32_wrap_i64().i32_add().v128_load(arr_slots).v128_store(str_bytes)
+  let before = fetch(cx, put(cx, fetch(cx, each, to).i64_const(16).i64_sub(), to), to).i64_const(0).i64_gt_s().br_if(0).end()
+  let first = source(fetch(cx, before, text)).v128_load(arr_slots).v128_store(str_bytes)
+  let long = source(fetch(cx, exact(first.else_()), text).i32_const(str_bytes).i32_add()).i32_const(arr_slots).i32_add()
+  len(long).i32_wrap_i64().memory_copy().end().end()
 }
 
 // The runtime's function that looks through bytes.

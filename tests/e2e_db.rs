@@ -498,7 +498,7 @@ fn std_db_exact_numbers_keep_every_digit() {
 import "std/db"
 import "std/json"
 
-struct Line derives Eq, Show, Json {{
+struct Line derives Eq, Show, Json, Row {{
   id: Int
   price: Decimal
   count: BigInt

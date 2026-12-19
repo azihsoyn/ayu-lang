@@ -571,7 +571,7 @@ fn postgres_with_tls_against_a_real_server() {
     let with = |mode: &str| format!("{url}?sslmode={mode}");
     let src = format!(
         "import \"std/db\"\nimport \"std/json\"\n\
-         pub struct Row derives Json {{ ssl: Bool }}\n\
+         pub struct Row derives Row {{ ssl: Bool }}\n\
          fn check(url: String, trust: String) -> String with Db {{\n  \
            let options = if trust == \"\" {{ db.pool(Secret.new(url)) }} else {{ db.pool(Secret.new(url)).trust(trust) }}\n  \
            match options.max_connections(1).open() {{\n    \

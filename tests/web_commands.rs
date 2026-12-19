@@ -459,3 +459,221 @@ fn an_app_is_not_started_outside_a_page() {
         );
     }
 }
+
+const SEARCH: &str = r#"
+import "std/browser"
+import "std/html"
+import "std/http"
+import "std/json"
+
+struct By derives Json {
+  text: String
+}
+
+fn search() -> http.Endpoint[http.Query[By], String] = http.get("/search")
+
+struct Model derives Eq, Show {
+  text: String
+  found: String
+}
+
+fn searching() -> browser.Request = browser.request("search")
+
+enum Msg derives Eq, Show {
+  Typed(String)
+  Search
+  Found(Result[String, http.Error])
+  Close
+  Other
+}
+
+fn update(m: Model, msg: Msg) -> (Model, Array[browser.Cmd[Msg]]) = match msg {
+  Typed(text) => (Model { text: text, found: m.found }, [searching().after(20, Search)])
+  Search => (m, [searching().call(search(), http.Query(By { text: m.text }), Found)])
+  Found(Ok(t)) => (Model { text: m.text, found: m.found + "[" + t + "]" }, [])
+  Found(Err(e)) => (Model { text: m.text, found: m.found + "[${e.status}]" }, [])
+  Close => (m, [searching().cancel(), browser.request("nothing").cancel()])
+  Other => (m, [browser.request("other").call(search(), http.Query(By { text: "other" }), Found)])
+}
+
+fn view(m: Model) -> html.Html[Msg] =
+  html.div([], [
+    html.input([html.on_input(Typed)]),
+    html.button([html.on_click(Search)], [html.text("search")]),
+    html.button([html.on_click(Close)], [html.text("close")]),
+    html.button([html.on_click(Other)], [html.text("other")]),
+    html.span([], [html.text(m.found)]),
+  ])
+
+pub fn main() -> browser.App[Model, Msg] with Dom = browser.program((Model { text: "", found: "" }, []), update, view)
+
+test "what a request asks is a value" {
+  let (_, typed) = update(Model { text: "", found: "" }, Typed("a"))
+  assert_eq(typed, [searching().after(20, Search)])
+  assert(typed != [browser.after(20, Search)])
+  assert(typed != [browser.request("other").after(20, Search)])
+  assert_eq("${typed}", "[request(\"search\").After(20, Search)]")
+  let (_, closed) = update(Model { text: "", found: "" }, Close)
+  assert_eq("${closed}", "[request(\"search\").Cancel, request(\"nothing\").Cancel]")
+}
+
+fn no_name() -> browser.Request = browser.request("")
+
+test "a request has a name" with Spawn {
+  match (spawn no_name()).try_join() {
+    Ok(_) => assert(false)
+    Err(why) => assert(why.contains("requires"))
+  }
+}
+"#;
+
+/// The race of a search as one types: the answer to what was typed first
+/// comes last, and is shown for what was typed last.
+#[test]
+fn a_call_is_given_up_for_the_next_of_its_request() {
+    let dir = std::env::temp_dir().join(format!("ayu-cancel-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let app = dir.join("search.ayu");
+    std::fs::write(&app, SEARCH).unwrap();
+    let (ok, out, err) = ayu_cli(&["test", app.to_str().unwrap()]);
+    assert!(ok && out.contains("2 passed"), "{out}{err}");
+    // The page is built without the tests: they call `browser.after`, which
+    // alone would keep the runtime that has timers and calls.
+    let (page, _) = SEARCH.split_once("\ntest \"").unwrap();
+    std::fs::write(&app, page).unwrap();
+    if std::process::Command::new("node")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        eprintln!("node is not installed: not running the web app");
+        return;
+    }
+    for vdom in [false, true] {
+        let out = dir.join(if vdom { "vdom" } else { "web" });
+        let mut args = vec![
+            "build",
+            app.to_str().unwrap(),
+            "--target",
+            "web",
+            "-o",
+            out.to_str().unwrap(),
+        ];
+        if vdom {
+            args.push("--vdom");
+        }
+        let (ok, _, err) = ayu_cli(&args);
+        assert!(ok, "{err}");
+        // `fetch` answers when it is told to. It does not heed the signal
+        // where `deaf`, as an answer that was on its way already does not.
+        std::fs::write(
+            out.join("drive.mjs"),
+            r#"
+import { start } from "./ayu.js";
+import { readFileSync } from "node:fs";
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+let asked = [];
+let deaf = false;
+const fetch = (url, { signal }) => new Promise((yes, no) => {
+  const call = { url, signal, yes: (text) => yes({ status: 200, text: async () => JSON.stringify(text) }), raw: yes };
+  asked.push(call);
+  if (!deaf) signal.addEventListener("abort", () => no(signal.reason));
+});
+const lines = [];
+const open = async () => {
+  asked = [];
+  return start(readFileSync(new URL("./search.wasm", import.meta.url)), null, { fetch });
+};
+const say = (what, app) => lines.push(`${what}: ${app.html().match(/<span>(.*)<\/span>/s)[1]} (${asked.map((c) => `${c.url.split("=")[1]}${c.signal.aborted ? " given up" : ""}`).join(", ")})`);
+const [TYPE, SEARCH, CLOSE, OTHER] = [0, 1, 2, 3];
+
+let app = await open();
+for (const text of ["a", "ay", "ayu"]) app.dispatch(TYPE, text);
+await wait(60);
+asked[0].yes("ayu");
+await wait(5);
+say("typed at once", app);
+
+for (deaf of [false, true]) {
+  app = await open();
+  app.dispatch(TYPE, "a");
+  await wait(60);
+  app.dispatch(TYPE, "ay");
+  await wait(60);
+  asked[1].yes("ay");
+  await wait(5);
+  asked[0].yes("a");
+  await wait(5);
+  say(deaf ? "the first answer last, sent already" : "the first answer last", app);
+}
+deaf = false;
+
+app = await open();
+app.dispatch(SEARCH);
+app.dispatch(OTHER);
+await wait(5);
+app.dispatch(CLOSE);
+asked[1].yes("other");
+await wait(5);
+say("cancelled, and another request is not", app);
+
+app = await open();
+app.dispatch(TYPE, "a");
+app.dispatch(CLOSE);
+await wait(60);
+say("a timer cancelled", app);
+app.dispatch(CLOSE);
+app.dispatch(SEARCH);
+await wait(5);
+asked[0].yes("again");
+await wait(5);
+say("and asked again", app);
+
+// Given up with the answer half read.
+app = await open();
+app.dispatch(SEARCH);
+await wait(5);
+let fail;
+asked[0].raw({ status: 200, text: () => new Promise((_, no) => { fail = no; }) });
+await wait(5);
+app.dispatch(CLOSE);
+fail(asked[0].signal.reason);
+await wait(5);
+say("cancelled half read", app);
+
+// The network fails with the answer half read: the app hears of it.
+app = await open();
+app.dispatch(SEARCH);
+await wait(5);
+asked[0].raw({ status: 200, text: () => Promise.reject(new TypeError("terminated")) });
+await wait(5);
+say("failed half read", app);
+console.log(lines.join("\n"));
+"#,
+        )
+        .unwrap();
+        let node = std::process::Command::new("node")
+            .arg(out.join("drive.mjs"))
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&node.stdout);
+        assert_eq!(
+            stdout.lines().collect::<Vec<_>>(),
+            [
+                "typed at once: [ayu] (ayu)",
+                "the first answer last: [ay] (a given up, ay)",
+                "the first answer last, sent already: [ay] (a given up, ay)",
+                "cancelled, and another request is not: [other] ( given up, other)",
+                "a timer cancelled:  ()",
+                "and asked again: [again] (a)",
+                "cancelled half read:  ( given up)",
+                "failed half read: [0] ()",
+            ],
+            "vdom {vdom}: {}",
+            String::from_utf8_lossy(&node.stderr)
+        );
+        assert!(node.status.success(), "{:?}", node);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

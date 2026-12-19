@@ -21,7 +21,21 @@ fn element_store(c: wasm.Code, t: typeck.Ty, size: Int, at: Int) -> wasm.Code = 
 
 // Stops the program where the index in `ti` is not in the array in `ta`, as
 // unsigned numbers: a negative one is past any end.
-fn bounds(cx: Cx, c: wasm.Code, e: ir.Expr, ta: Int, ti: Int) -> wasm.Code = if proved(cx, e) { c } else { fail_if(cx, fetch(cx, fetch(cx, c, ti), ta).i32_load(arr_len).i64_extend_i32_u().i64_ge_u(), e) }
+fn bounds(cx: Cx, c: wasm.Code, e: ir.Expr, ta: Int, ti: Int) -> wasm.Code {
+  if proved(cx, e) || cx.loops.inside.contains(e.id) {
+    return c
+  }
+  let kept = match e.kind {
+    ir.EOp(_, _, Cons(a, _)) => kept_len(cx, a),
+    _ => None,
+  }
+  let index = fetch(cx, c, ti)
+  let len = match kept {
+    Some(n) => index.local_get(n),
+    None => fetch(cx, index, ta).i32_load(arr_len),
+  }
+  fail_if(cx, len.i64_extend_i32_u().i64_ge_u(), e)
+}
 
 // `a.at(i)`. With `own`, the element has a reference of its own; without, the
 // array, which a variable holds, keeps it.
@@ -63,6 +77,7 @@ fn byte_check(cx: Cx, c: wasm.Code, e: ir.Expr, tx: Int, t: typeck.Ty, size: Int
 
 fn operation(cx: Cx, c: wasm.Code, e: ir.Expr, name: String, tmps: Array[Int], xs: List[ir.Expr]) -> wasm.Code = match (name, xs) {
   ("ArrayGet", _) => element_at(cx, c, e, true),
+  ("ArrayLen", Cons(a, _)) if kept_len(cx, a).is_some() => c.local_get(kept_len(cx, a).unwrap_or(0)).i64_extend_i32_u(),
   ("ArrayLen", Cons(a, _)) => looking(cx, c, a, fn(now: wasm.Code) -> wasm.Code { now.i32_load(arr_len).i64_extend_i32_u() }),
   ("ArrayNew", Cons(n, items)) => {
     let (t, size) = elements(e.ty)
@@ -80,20 +95,31 @@ fn operation(cx: Cx, c: wasm.Code, e: ir.Expr, name: String, tmps: Array[Int], x
     let (t, size) = elements(a.ty)
     let (ta, ti, tx) = (tmps.at(0), tmps.at(1), tmps.at(2))
     let given = keep(cx, put(cx, expr(cx, put(cx, expr(cx, c, a), ta), i), ti), x, tx)
-    let own = array_own(cx, byte_check(cx, bounds(cx, given, e, ta, ti), e, tx, t, size), ta, t, size)
+    let checked = byte_check(cx, bounds(cx, given, e, ta, ti), e, tx, t, size)
+    let own = if owned_here(cx, a) { checked } else { array_own(cx, checked, ta, t, size) }
     let old = if ir.managed(t) { drop_value(cx, element_load(slot_of(cx, own, ta, ti, size), t, size), t) } else { own }
     let new = if has_value(t) { element_store(fetch(cx, slot_of(cx, old, ta, ti, size), tx), t, size, 0) } else { old }
     fetch(cx, new, ta)
   },
   ("ArrayPush", Cons(a, Cons(x, _))) => {
     let (t, size) = elements(a.ty)
-    let (ta, tx, n) = (tmps.at(0), tmps.at(1), cx.scratch + 1)
+    let (ta, tx) = (tmps.at(0), tmps.at(1))
+    let kept = kept_len(cx, a)
+    let n = kept.unwrap_or(cx.scratch + 1)
     let given = byte_check(cx, keep(cx, put(cx, expr(cx, c, a), ta), x, tx), e, tx, t, size)
-    let shared = alone(fetch(cx, fetch(cx, given, ta).i32_load(arr_len).local_set(n), ta)).i32_eqz()
-    let grows = fetch(cx, shared.local_get(n), ta).i32_load(arr_cap).i32_ge_u().i32_or().if_(wasm.NoValue)
-    let room = put(cx, fetch(cx, grows, ta).local_get(n).i32_const(1).i32_add().i32_const(counted(t)).i32_const(size).call(runtime(cx, "array_own")), ta).end()
+    let counted_in = if kept.is_some() { given } else { fetch(cx, given, ta).i32_load(arr_len).local_set(n) }
+    let room = if has_room(cx, a) {
+      counted_in
+    } else {
+      let shared = alone(fetch(cx, counted_in, ta)).i32_eqz()
+      let grows = fetch(cx, shared.local_get(n), ta).i32_load(arr_cap).i32_ge_u().i32_or().if_(wasm.NoValue)
+      // (The copy is of as many elements as the array says.)
+      let said = if kept.is_some() { fetch(cx, grows, ta).local_get(n).i32_store(arr_len) } else { grows }
+      put(cx, fetch(cx, said, ta).local_get(n).i32_const(1).i32_add().i32_const(counted(t)).i32_const(size).call(runtime(cx, "array_own")), ta).end()
+    }
     let put_in = if has_value(t) { element_store(fetch(cx, fetch(cx, room, ta).local_get(n).i32_const(size).i32_shl().i32_add(), tx), t, size, 0) } else { room }
-    fetch(cx, fetch(cx, put_in, ta).local_get(n).i32_const(1).i32_add().i32_store(arr_len), ta)
+    let longer = if kept.is_some() { put_in.local_get(n).i32_const(1).i32_add().local_set(n) } else { fetch(cx, put_in, ta).local_get(n).i32_const(1).i32_add().i32_store(arr_len) }
+    fetch(cx, longer, ta)
   },
   ("ArrayPop", Cons(a, _)) => {
     let (t, size) = elements(a.ty)

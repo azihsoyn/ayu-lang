@@ -69,6 +69,8 @@ struct Cx {
   // Where the body is in place of a call that a `match` takes apart: for
   // each tag, the block that its arm follows.
   land: Option[Array[Int]]
+  // What the loops around have made sure of (`loops.ayu`).
+  loops: Loops
 }
 
 const fail_site: Int = 1
@@ -97,6 +99,28 @@ fn with_places(cx: Cx, reuse: Option[(Int, Int)], depth: Int, out: Int, again: I
   back: cx.back,
   ret: cx.ret,
   land: cx.land,
+  loops: cx.loops,
+}
+
+fn with_loops(cx: Cx, loops: Loops) -> Cx = Cx {
+  w: cx.w,
+  f: cx.f,
+  locals: cx.locals,
+  tys: cx.tys,
+  owners: cx.owners,
+  borrowed: cx.borrowed,
+  kept: cx.kept,
+  scratch: cx.scratch,
+  reuse: cx.reuse,
+  depth: cx.depth,
+  out: cx.out,
+  again: cx.again,
+  within: cx.within,
+  frames: cx.frames,
+  back: cx.back,
+  ret: cx.ret,
+  land: cx.land,
+  loops: loops,
 }
 
 fn marked(xs: Array[Bool], i: Int) -> Bool = i < xs.len() && xs.at(i)
@@ -288,11 +312,7 @@ fn node(cx: Cx, c: wasm.Code, e: ir.Expr) -> wasm.Code = match e.kind {
       None => now.end(),
     }
   },
-  ir.EWhile(cond, body) => {
-    let in_it = with_places(cx, cx.reuse, cx.depth + 2, cx.depth + 1, cx.depth + 2)
-    let start = c.block(wasm.NoValue).loop_(wasm.NoValue)
-    statement(in_it, expr(in_it, start, cond).i32_eqz().br_if(1), body).br(0).end().end()
-  },
+  ir.EWhile(cond, body) => while_loop(cx, c, e, cond, body),
   ir.EBreak => unused_memory(cx, c).br(cx.depth - cx.out),
   ir.EContinue => unused_memory(cx, c).br(cx.depth - cx.again),
   ir.EReturn(x) => {
@@ -421,6 +441,7 @@ fn inside(cx: Cx, g: Int, first: Int, land: Option[Array[Int]]) -> Cx {
     back: Some(cx.depth),
     ret: cx.w.pairs.at(g),
     land: land,
+    loops: no_loops(),
   }
 }
 

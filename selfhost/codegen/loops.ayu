@@ -1,0 +1,408 @@
+// Loops over arrays: what is the same in every round is worked out once,
+// where the loop starts.
+//
+// - The length of an array that the loop only pushes to, sets elements of
+//   and reads is in a local. A `push` reads and writes the length, and the
+//   next one would wait for that.
+// - An array that it sets elements of is made its own before it, so that no
+//   `set` asks whether something else holds it.
+// - A loop that pushes once a round has the room for all before it starts.
+// - A loop over a range whose reads are all inside their arrays in the first
+//   and the last round does not check them.
+//
+// The last two are asked before the loop, which is then written twice: as it
+// is, and without those checks.
+
+import "ir"
+import "typeck"
+import "wasm"
+
+// What the loops around some code have made sure of. Arrays are by the
+// variable that holds them.
+struct Loops {
+  // The local that each length is in.
+  lens: List[(Int, Int)]
+  owned: List[Int]
+  // The array with the room for every `push`.
+  roomy: Option[Int]
+  // The reads that are inside their arrays, by number.
+  inside: List[Int]
+}
+
+fn no_loops() -> Loops = Loops { lens: Nil, owned: Nil, roomy: None, inside: Nil }
+
+// The most lengths that are in locals at once, and the most reads that one
+// loop takes the checks out of.
+const lens_most: Int = 4
+
+const inside_most: Int = 8
+
+// The most elements a loop makes room for before it starts: one that stops
+// early has asked for no more than this beyond what it used.
+const room_most: Int = 1048576
+
+fn len_local(cx: Cx, k: Int) -> Int = cx.scratch + 10 + k
+
+fn rounds_local(cx: Cx) -> Int = cx.scratch + 10 + lens_most
+
+fn variable(e: ir.Expr) -> Option[Int] = match e.kind {
+  ir.ELocal(i) => Some(i),
+  ir.EMove(i) => Some(i),
+  _ => None,
+}
+
+// The local that has the length of the array `e`, if a loop around keeps it.
+fn kept_len(cx: Cx, e: ir.Expr) -> Option[Int] = match variable(e) {
+  Some(a) => cx.loops.lens.find(fn(x: (Int, Int)) -> Bool { x.0 == a }).map(fn(x: (Int, Int)) -> Int { x.1 }),
+  None => None,
+}
+
+fn owned_here(cx: Cx, e: ir.Expr) -> Bool = match variable(e) {
+  Some(a) => cx.loops.owned.contains(a),
+  None => false,
+}
+
+// Whether there is room for this `push`.
+fn has_room(cx: Cx, e: ir.Expr) -> Bool = cx.loops.roomy.is_some() && variable(e) == cx.loops.roomy
+
+// ------------------------------------------------------- what a loop does
+
+// The variables of a loop, by what it says of them.
+struct Uses {
+  // `a = a.set(i, x)`, and `a = a.push(x)`.
+  set: List[Int]
+  pushed: List[Int]
+  // Anything else but `a.len()` and `a.at(i)`.
+  other: List[Int]
+  returns: Bool
+}
+
+fn both(xs: List[Int], ys: List[Int]) -> List[Int] = xs.fold(ys, fn(all: List[Int], x: Int) -> List[Int] { Cons(x, all) })
+
+fn also(xs: List[Int], x: Int) -> List[Int] = if xs.contains(x) { xs } else { Cons(x, xs) }
+
+// `v`, in `a = v`, as a change of `a` in place: what runs first, the change,
+// and its operands after `a`.
+fn change(a: Int, v: ir.Expr) -> Option[(List[ir.Expr], String, List[ir.Expr])] {
+  let (first, last) = match v.kind {
+    ir.EBlock(xs, Some(x)) => (xs, x),
+    _ => (Nil, v),
+  }
+  match last.kind {
+    ir.EOp(name, _, Cons(x, rest)) if (name == "ArraySet" || name == "ArrayPush") && is_move(x, a) => Some((first, name, rest)),
+    _ => None,
+  }
+}
+
+fn leaves(e: ir.Expr) -> Bool = match e.kind {
+  ir.EReturn(_) | ir.EBreak | ir.EContinue => true,
+  _ => ir.over(e, false, fn(found: Bool, x: ir.Expr) -> Bool { found || leaves(x) }),
+}
+
+fn uses(e: ir.Expr, u: Uses) -> Uses {
+  let inside = fn(x: ir.Expr, now: Uses) -> Uses { ir.over(x, now, fn(before: Uses, y: ir.Expr) -> Uses { uses(y, before) }) }
+  match e.kind {
+    ir.ESet(a, v) => match change(a, v) {
+      Some((first, name, rest)) => {
+        let Uses { set, pushed, other, returns } = u
+        // (Nothing is where it was in the middle of a `push`.)
+        let away = name == "ArrayPush" && rest.any(leaves)
+        let now = Uses {
+          set: if name == "ArraySet" { also(set, a) } else { set },
+          pushed: if name == "ArrayPush" { also(pushed, a) } else { pushed },
+          other: if away { also(other, a) } else { other },
+          returns: returns,
+        }
+        rest.fold(first.fold(now, fn(before: Uses, x: ir.Expr) -> Uses { uses(x, before) }), fn(before: Uses, x: ir.Expr) -> Uses { uses(x, before) })
+      },
+      None => uses(v, Uses { set: u.set, pushed: u.pushed, other: also(u.other, a), returns: u.returns }),
+    },
+    ir.EOp("ArrayLen", _, Cons(a, _)) if is_local(a) => u,
+    ir.EOp("ArrayGet", _, Cons(a, Cons(i, _))) if is_local(a) => uses(i, u),
+    ir.ELocal(a) => Uses { set: u.set, pushed: u.pushed, other: also(u.other, a), returns: u.returns },
+    ir.EMove(a) => Uses { set: u.set, pushed: u.pushed, other: also(u.other, a), returns: u.returns },
+    ir.EReturn(_) => inside(e, Uses { set: u.set, pushed: u.pushed, other: u.other, returns: true }),
+    _ => inside(e, u),
+  }
+}
+
+// What one round does.
+struct Round {
+  // The variables it assigns or gives away, once for each time.
+  writes: List[Int]
+  // The arrays it pushes to, the same way.
+  pushes: List[Int]
+  // Whether there is a loop in it, a `continue`, and another way out.
+  loops: Bool
+  continues: Bool
+  exits: Bool
+}
+
+fn round_of(e: ir.Expr, r: Round) -> Round {
+  let Round { writes, pushes, loops, continues, exits } = r
+  let now = Round {
+    writes: match e.kind {
+      ir.ESet(x, _) => Cons(x, writes),
+      ir.EMove(x) => Cons(x, writes),
+      _ => writes,
+    },
+    pushes: match e.kind {
+      ir.ESet(x, v) if pushes_to(x, v) => Cons(x, pushes),
+      _ => pushes,
+    },
+    loops: loops || is_loop(e),
+    continues: continues || is_continue(e),
+    exits: exits || !is_continue(e) && leaves_here(e),
+  }
+  ir.over(e, now, fn(before: Round, x: ir.Expr) -> Round { round_of(x, before) })
+}
+
+fn whole_round(e: ir.Expr) -> Round = round_of(e, Round { writes: Nil, pushes: Nil, loops: false, continues: false, exits: false })
+
+fn pushes_to(a: Int, v: ir.Expr) -> Bool = match change(a, v) {
+  Some((Nil, "ArrayPush", _)) => true,
+  _ => false,
+}
+
+fn is_loop(e: ir.Expr) -> Bool = match e.kind {
+  ir.EWhile(_, _) => true,
+  _ => false,
+}
+
+fn is_continue(e: ir.Expr) -> Bool = match e.kind {
+  ir.EContinue => true,
+  _ => false,
+}
+
+fn leaves_here(e: ir.Expr) -> Bool = match e.kind {
+  ir.EBreak | ir.EReturn(_) => true,
+  _ => false,
+}
+
+// `at = at + 1`.
+fn steps(e: ir.Expr, at: Int) -> Bool = match e.kind {
+  ir.ESet(x, v) if x == at => match v.kind {
+    ir.EBinary("+", l, r) => is_it(l, at) && match r.kind {
+      ir.EInt(1) => true,
+      _ => false,
+    },
+    _ => false,
+  },
+  _ => false,
+}
+
+fn is_it(e: ir.Expr, i: Int) -> Bool = match e.kind {
+  ir.ELocal(j) => i == j,
+  _ => false,
+}
+
+// ------------------------------------------------------------ counted reads
+
+// The reads of `for j in at..end { ... }`, as the type checker writes it,
+// that are at `j` or at `k + j`, where the loop leaves the array and `k` as
+// they are: each with its array and `k`.
+struct Counted {
+  at: Int
+  end: Int
+  reads: List[(Int, Int, Option[Int])]
+}
+
+fn counted_reads(cx: Cx, cond: ir.Expr, body: ir.Expr) -> Option[Counted] {
+  let (at, end) = match cond.kind {
+    ir.EBinary("<", l, r) => match (l.kind, r.kind) {
+      (ir.ELocal(a), ir.ELocal(b)) => (a, b),
+      _ => return None,
+    },
+    _ => return None,
+  }
+  // `now = at; at = at + 1; match now { j => ... }`.
+  let (now, whole) = match body.kind {
+    ir.EBlock(Cons(first, Cons(second, Nil)), Some(x)) if steps(second, at) => match first.kind {
+      ir.ESet(n, from) if is_it(from, at) => (n, x),
+      _ => return None,
+    },
+    _ => return None,
+  }
+  let (j, inner) = match whole.kind {
+    ir.EMatch(scrut, _, Cons(arm, Nil), _) if is_it(scrut, now) && arm.guard.is_none() && arm.restore.is_none() => match arm.pat {
+      typeck.QBind(x) => (x, arm.body),
+      _ => return None,
+    },
+    _ => return None,
+  }
+  let round = whole_round(inner)
+  let fixed = fn(x: Int) -> Bool { !round.writes.contains(x) }
+  if round.loops || !(fixed(at) && fixed(end) && fixed(now) && fixed(j)) {
+    return None
+  }
+  let reads = ir.each(inner, Nil, fn(all: List[(Int, Int, Option[Int])], e: ir.Expr) -> List[(Int, Int, Option[Int])] {
+    match e.kind {
+      ir.EOp("ArrayGet", _, Cons(a, Cons(i, _))) if is_local(a) && !proved(cx, e) => {
+        let array = variable(a).unwrap_or(0)
+        let from = match i.kind {
+          ir.ELocal(x) if x == j => Some(None),
+          ir.EBinary("+", l, r) if is_it(r, j) && is_local(l) => Some(variable(l)),
+          ir.EBinary("+", l, r) if is_it(l, j) && is_local(r) => Some(variable(r)),
+          _ => None,
+        }
+        match from {
+          Some(k) if fixed(array) && k != Some(j) && fixed(k.unwrap_or(j)) => Cons((e.id, array, k), all),
+          _ => all,
+        }
+      },
+      _ => all,
+    }
+  })
+  if reads.is_empty() || reads.len() > inside_most { None } else { Some(Counted { at: at, end: end, reads: reads }) }
+}
+
+// An i32 that says whether every round's reads are inside: `at >= 0`, and
+// for each array `k >= 0` and `end <= len - k`. (A length is below 2^32, so
+// that the difference is what it says.)
+fn all_inside(cx: Cx, c: wasm.Code, r: Counted) -> wasm.Code {
+  // (Each array and `k` once.)
+  let asked = r.reads.fold(Nil, fn(seen: List[(Int, Option[Int])], x: (Int, Int, Option[Int])) -> List[(Int, Option[Int])] { if seen.contains((x.1, x.2)) { seen } else { Cons((x.1, x.2), seen) } })
+  asked.fold(fetch(cx, c, r.at).i64_const(0).i64_ge_s(), fn(now: wasm.Code, x: (Int, Option[Int])) -> wasm.Code {
+    let end = array_length(cx, fetch(cx, now, r.end), x.0)
+    match x.1 {
+      Some(k) => fetch(cx, fetch(cx, end, k).i64_sub().i64_le_s().i32_and(), k).i64_const(0).i64_ge_s().i32_and(),
+      None => end.i64_le_s().i32_and(),
+    }
+  })
+}
+
+fn array_length(cx: Cx, c: wasm.Code, a: Int) -> wasm.Code = (match cx.loops.lens.find(fn(x: (Int, Int)) -> Bool { x.0 == a }) {
+  Some((_, len)) => c.local_get(len),
+  None => fetch(cx, c, a).i32_load(arr_len),
+}).i64_extend_i32_u()
+
+// ------------------------------------------------------------ room to push
+
+// `while at < end { ...; a = a.push(x); ...; at = at + 1 }` (or `at <= end`),
+// which pushes to `a` at most once a round, and so at most `end - at` times
+// (one more for `<=`).
+struct Reserve {
+  array: Int
+  at: Int
+  end: ir.Expr
+  through: Bool
+  // Whether every round pushes, and only the condition ends the loop.
+  every: Bool
+}
+
+fn reserve_in(lens: List[(Int, Int)], cond: ir.Expr, body: ir.Expr) -> Option[Reserve] {
+  let (through, at, end) = match cond.kind {
+    ir.EBinary(op, l, r) if (op == "<" || op == "<=") && is_local(l) => (op == "<=", variable(l).unwrap_or(0), r),
+    _ => return None,
+  }
+  let bound = match end.kind {
+    ir.ELocal(x) => Some(x),
+    ir.EInt(_) => None,
+    ir.EOp("ArrayLen", _, Cons(a, _)) if is_local(a) => variable(a),
+    _ => return None,
+  }
+  let top = match body.kind {
+    ir.EBlock(xs, Some(x)) => xs.append(x),
+    ir.EBlock(xs, None) => xs,
+    _ => return None,
+  }
+  let round = whole_round(body)
+  let stepped = top.any(fn(x: ir.Expr) -> Bool { steps(x, at) }) && round.writes.filter(fn(x: Int) -> Bool { x == at }).len() == 1
+  let moves = match bound {
+    Some(x) => round.writes.contains(x),
+    None => false,
+  }
+  if round.loops || round.continues || !stepped || moves {
+    return None
+  }
+  let once = lens.find(fn(x: (Int, Int)) -> Bool { x.0 != at && round.pushes.filter(fn(y: Int) -> Bool { y == x.0 }).len() == 1 })
+  once.map(fn(x: (Int, Int)) -> Reserve {
+    let in_all = top.any(fn(y: ir.Expr) -> Bool {
+      match y.kind {
+        ir.ESet(a, v) => a == x.0 && pushes_to(a, v),
+        _ => false,
+      }
+    })
+    Reserve { array: x.0, at: at, end: end, through: through, every: !round.exits && in_all }
+  })
+}
+
+// How many rounds there are at most, as an i64, where `at >= 0`.
+fn rounds_left(cx: Cx, c: wasm.Code, r: Reserve) -> wasm.Code = fetch(cx, expr(cx, c, r.end), r.at).i64_sub()
+
+// Makes the room where every round pushes: once here, and not as it fills.
+fn make_room(cx: Cx, c: wasm.Code, r: Reserve, len: Int) -> wasm.Code {
+  let (t, size) = elements(cx.tys.at(r.array))
+  let left = rounds_local(cx)
+  let asked = fetch(cx, fetch(cx, c, r.at).i64_const(0).i64_ge_s(), r.array).i32_const(0).i32_ne().i32_and().if_(wasm.NoValue)
+  let least = rounds_left(cx, asked, r)
+  let some = (if r.through { least.i64_const(1).i64_add() } else { least }).local_tee(left).i64_const(0).i64_gt_s().local_get(left).i64_const(room_most).i64_le_s().i32_and()
+  let short = fetch(cx, some, r.array).i32_load(arr_cap).local_get(len).i32_sub().i64_extend_i32_u().local_get(left).i64_lt_s().i32_and().if_(wasm.NoValue)
+  let grown = fetch(cx, short, r.array).local_get(len).local_get(left).i32_wrap_i64().i32_add().i32_const(counted(t)).i32_const(size).call(runtime(cx, "array_own"))
+  put(cx, grown, r.array).end().end()
+}
+
+// An i32 that says whether the array is the loop's own, with the room.
+fn enough_room(cx: Cx, c: wasm.Code, r: Reserve, len: Int) -> wasm.Code {
+  let there = fetch(cx, fetch(cx, c, r.at).i64_const(0).i64_ge_s(), r.array).i32_const(0).i32_ne().i32_and().if_(wasm.OneValue(wasm.type_i32()))
+  let free = fetch(cx, alone(fetch(cx, there, r.array)), r.array).i32_load(arr_cap).local_get(len).i32_sub().i64_extend_i32_u()
+  let least = rounds_left(cx, free, r)
+  (if r.through { least.i64_gt_s() } else { least.i64_ge_s() }).i32_and().else_().i32_const(0).end()
+}
+
+// ----------------------------------------------------------------- the loop
+
+fn rounds(cx: Cx, c: wasm.Code, cond: ir.Expr, body: ir.Expr) -> wasm.Code {
+  let in_it = with_places(cx, cx.reuse, cx.depth + 2, cx.depth + 1, cx.depth + 2)
+  statement(in_it, expr(in_it, c.block(wasm.NoValue).loop_(wasm.NoValue), cond).i32_eqz().br_if(1), body).br(0).end().end()
+}
+
+// The loop twice, after an i32 that says which: without the checks that
+// `fast` knows of, and as it is.
+fn either_way(cx: Cx, fast: Loops, c: wasm.Code, cond: ir.Expr, body: ir.Expr) -> wasm.Code {
+  let in_it = deeper(cx, 1)
+  rounds(in_it, rounds(with_loops(in_it, fast), c.if_(wasm.NoValue), cond, body).else_(), cond, body).end()
+}
+
+// `f` where the variable `a` holds an array.
+fn if_there(cx: Cx, c: wasm.Code, a: Int, f: fn(wasm.Code) -> wasm.Code) -> wasm.Code = f(fetch(cx, c, a).if_(wasm.NoValue)).end()
+
+fn while_loop(cx: Cx, c: wasm.Code, e: ir.Expr, cond: ir.Expr, body: ir.Expr) -> wasm.Code {
+  let u = uses(e, Uses { set: Nil, pushed: Nil, other: Nil, returns: false })
+  let around = cx.loops
+  // The lengths written back after the loop are those of arrays it pushes
+  // to, so it has to end there.
+  let grown = if u.returns { Nil } else { u.pushed.filter(fn(a: Int) -> Bool { !u.other.contains(a) }) }
+  let same = u.set.filter(fn(a: Int) -> Bool { !u.other.contains(a) && !u.pushed.contains(a) })
+  let before = around.lens.len()
+  let fresh = both(grown, same).filter(fn(a: Int) -> Bool { !around.lens.any(fn(x: (Int, Int)) -> Bool { x.0 == a }) })
+  let mine = fresh.enumerate().filter(fn(x: (Int, Int)) -> Bool { before + x.0 < lens_most }).map(fn(x: (Int, Int)) -> (Int, Int) { (x.1, len_local(cx, before + x.0)) })
+  let lens = mine.fold(around.lens, fn(all: List[(Int, Int)], x: (Int, Int)) -> List[(Int, Int)] { Cons(x, all) })
+  let own = u.set.filter(fn(a: Int) -> Bool { !u.other.contains(a) && !around.owned.contains(a) })
+  let read = mine.fold(c, fn(now: wasm.Code, x: (Int, Int)) -> wasm.Code {
+    if_there(cx, now, x.0, fn(y: wasm.Code) -> wasm.Code { fetch(cx, y, x.0).i32_load(arr_len).local_set(x.1) })
+  })
+  let start = own.fold(read, fn(now: wasm.Code, a: Int) -> wasm.Code {
+    let (t, size) = elements(cx.tys.at(a))
+    if_there(cx, now, a, fn(y: wasm.Code) -> wasm.Code { array_own(cx, y, a, t, size) })
+  })
+  let here = Loops { lens: lens, owned: both(own, around.owned), roomy: around.roomy, inside: around.inside }
+  let inner = with_loops(cx, here)
+  let room = if around.roomy.is_none() { reserve_in(mine.filter(fn(x: (Int, Int)) -> Bool { grown.contains(x.0) }), cond, body) } else { None }
+  let done = match (counted_reads(cx, cond, body), room) {
+    (Some(r), _) => {
+      let fast = Loops { lens: lens, owned: here.owned, roomy: here.roomy, inside: both(r.reads.map(fn(x: (Int, Int, Option[Int])) -> Int { x.0 }), here.inside) }
+      either_way(inner, fast, all_inside(inner, start, r), cond, body)
+    },
+    (None, Some(r)) => {
+      let len = lens.find(fn(x: (Int, Int)) -> Bool { x.0 == r.array }).map(fn(x: (Int, Int)) -> Int { x.1 }).unwrap_or(0)
+      let fast = Loops { lens: lens, owned: here.owned, roomy: Some(r.array), inside: here.inside }
+      let ready = if r.every { make_room(inner, start, r, len) } else { start }
+      either_way(inner, fast, enough_room(inner, ready, r, len), cond, body)
+    },
+    _ => rounds(inner, start, cond, body),
+  }
+  mine.filter(fn(x: (Int, Int)) -> Bool { grown.contains(x.0) }).fold(done, fn(now: wasm.Code, x: (Int, Int)) -> wasm.Code {
+    if_there(cx, now, x.0, fn(y: wasm.Code) -> wasm.Code { fetch(cx, y, x.0).local_get(x.1).i32_store(arr_len) })
+  })
+}

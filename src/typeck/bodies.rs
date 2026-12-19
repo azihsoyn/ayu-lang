@@ -39,7 +39,8 @@ pub fn bodies(program: &Program) -> Result<String, CompileError> {
                 out += &format!("[{}] ", locals.join(", "));
                 let requires = f.requires.iter().map(|(_, c)| ("requires", c));
                 let ensures = f.ensures.iter().map(|(_, c)| ("ensures", c));
-                for (word, c) in requires.chain(ensures) {
+                let same = f.same.iter().map(|(_, c)| ("same", c));
+                for (word, c) in requires.chain(ensures).chain(same) {
                     out += &format!("{word} ");
                     dump(&types, &g.adts, &calls, c, &mut out);
                     out += " ";
@@ -82,6 +83,11 @@ fn dump(types: &Types, adts: &[AdtDef], calls: &[Instance], e: &TExpr, out: &mut
         TExprKind::Char(c) => ("char", format!(" {c}")),
         TExprKind::Bool(b) => ("bool", format!(" {b}")),
         TExprKind::Unit => ("unit", String::new()),
+        TExprKind::Hole(_) => ("hole", String::new()),
+        TExprKind::Bench(op, xs) => {
+            children.extend(xs.iter().map(Some));
+            ("bench", format!(" {op:?}"))
+        }
         TExprKind::Str(s) => {
             let s = s.replace('\\', "\\\\").replace('\n', "\\n");
             ("str", format!(" {}", s.replace('\r', "\\r")))

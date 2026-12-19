@@ -36,8 +36,8 @@ pub fn main() with Stdio, Fs, Env {
     print("== ${path}")
     if stage == "declare" {
       print(declarations_at(path, prelude))
-    } else if stage == "bodies" || stage == "all_bodies" {
-      let t = bodies_at(path, prelude, stage == "all_bodies")
+    } else if stage == "bodies" || stage == "all_bodies" || stage == "instances" {
+      let t = bodies_at(path, prelude, stage)
       if t != "" {
         print(t)
       }
@@ -75,11 +75,12 @@ fn declarations_at(path: String, prelude: parser.Program) -> String with Fs =
     Err(e) => "error ${e.span.line}:${e.span.col}: ${e.message}",
   }
 
-// The bodies of the program at `path`; with `all`, those of the packages it
-// imports and the prelude's too.
-fn bodies_at(path: String, prelude: parser.Program, all: Bool) -> String with Fs =
+// The bodies of the program at `path`: in the stage `all_bodies` those of the
+// packages it imports and the prelude's too, and in `instances` the generic
+// functions' with the types they are called with.
+fn bodies_at(path: String, prelude: parser.Program, stage: String) -> String with Fs =
   match load(path) {
-    Ok(p) => bodies_of(p, prelude, all),
+    Ok(p) => bodies_of(p, prelude, stage),
     Err(e) => "error ${e.span.line}:${e.span.col}: ${e.message}",
   }
 
@@ -99,25 +100,28 @@ fn declared(p: parser.Program, prelude: parser.Program) -> String = match declar
 }
 
 // The bodies of `p`, whose functions come before the prelude's.
-fn bodies_of(p: parser.Program, prelude: parser.Program, all: Bool) -> String {
+fn bodies_of(p: parser.Program, prelude: parser.Program, stage: String) -> String {
   match duplicate_test(p) {
     Some(e) => return "error ${e.line}:${e.col}: ${e.message}",
     None => {},
   }
   match lower_tests(p.items) {
-    Ok(items) => checked_bodies(parser.Program { experimental: p.experimental, imports: p.imports, items: items }, prelude, all),
+    Ok(items) => checked_bodies(parser.Program { experimental: p.experimental, imports: p.imports, items: items }, prelude, stage),
     Err(e) => "error ${e.span.line}:${e.span.col}: ${e.message}",
   }
 }
 
-fn checked_bodies(p: parser.Program, prelude: parser.Program, all: Bool) -> String = match declare_all(p, prelude) {
-  Ok(g) => dump_bodies(g, p.items.fold(0, fn(n: Int, it: parser.Item) -> Int {
-    match it {
-      parser.FnItem(_) => n + 1,
-      parser.TraitItem(t) => n + t.methods.len(),
-      _ => n,
-    }
-  }), all),
+fn checked_bodies(p: parser.Program, prelude: parser.Program, stage: String) -> String = match declare_all(p, prelude) {
+  Ok(g) => {
+    let prelude_from = p.items.fold(0, fn(n: Int, it: parser.Item) -> Int {
+      match it {
+        parser.FnItem(_) => n + 1,
+        parser.TraitItem(t) => n + t.methods.len(),
+        _ => n,
+      }
+    })
+    if stage == "instances" { dump_instances(g, prelude_from) } else { dump_bodies(g, prelude_from, stage == "all_bodies") }
+  },
   Err(e) => e,
 }
 
@@ -239,7 +243,7 @@ test "declarations of derived structs" with Fs {
 
 // The bodies of a program given as text.
 fn bodies(src: String, prelude: parser.Program) -> String = match parser.parse(src) {
-  Ok(p) => bodies_of(p, prelude, false),
+  Ok(p) => bodies_of(p, prelude, "bodies"),
   Err(e) => "error ${e.line}:${e.col}: ${e.message}",
 }
 

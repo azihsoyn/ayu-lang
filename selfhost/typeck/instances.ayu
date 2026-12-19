@@ -1,0 +1,184 @@
+// Generic functions with the types they are called with: the program's own
+// functions first, then what they call, and what that calls
+// (`check_versioned` in `src/typeck.rs`).
+
+import "parser"
+
+// The types that a generic function is checked with, in place of its type
+// parameters.
+struct Instance {
+  targs: List[Ty]
+  known: Map[String, List[Ty]]
+}
+
+// `t` as the function's code writes it, in this instance.
+fn in_instance(fx: Fx, t: Ty) -> Ty = match fx.instance {
+  Some(i) => subst(t, i.targs),
+  None => t,
+}
+
+// What the function's type parameter `j` is.
+fn param_type(fx: Fx, j: Int) -> Ty = in_instance(fx, TyParam(j))
+
+fn sig_in(sig: FnSig, targs: List[Ty]) -> FnSig {
+  let put = fn(t: Ty) -> Ty { subst(t, targs) }
+  FnSig {
+    decl: sig.decl,
+    params: sig.params.map(put),
+    ret: put(sig.ret),
+    effects: sig.effects,
+    bounds: sig.bounds.map(fn(all: List[TraitApp]) -> List[TraitApp] { all.map(fn(b: TraitApp) -> TraitApp { TraitApp { trait_index: b.trait_index, args: b.args.map(put) } }) }),
+  }
+}
+
+fn call_key(c: Bounded) -> String = "${c.span.line}:${c.span.col} ${c.callee}"
+
+// What the check with type parameters decided of the calls that a generic
+// trait's bounds are about: an instance takes the same.
+fn decided_calls(g: Globals, vars: Array[Option[Ty]], calls: Array[Bounded]) -> Map[String, List[Ty]] {
+  var known: Map[String, List[Ty]] = Map.new()
+  for c in calls {
+    let targs = c.targs.map(fn(t: Ty) -> Ty { float_if_open(settled(vars, t)) })
+    let generic = g.sigs.at(c.callee).bounds.any(fn(all: List[TraitApp]) -> Bool { all.any(fn(b: TraitApp) -> Bool { !b.args.is_empty() }) })
+    if generic && !targs.any(has_vars) {
+      known = known.insert(call_key(c), targs)
+    }
+  }
+  known
+}
+
+fn as_decided(fx: Fx, vars: Array[Option[Ty]], c: Bounded) -> Array[Option[Ty]] = match fx.instance {
+  Some(i) => match i.known.get(call_key(c)) {
+    Some(before) => unify_all(vars, c.targs, before.map(fn(t: Ty) -> Ty { subst(t, i.targs) })).0,
+    None => vars,
+  },
+  None => vars,
+}
+
+// In an instance, a bound of the type parameter that `t` stands for decides
+// between the impls (`x.hole()`, with `x: H` and `H: Hole[Part]`).
+fn by_bound(fx: Fx, vars: Array[Option[Ty]], ti: Int, t: Ty, args: List[Ty]) -> Array[Option[Ty]] = match fx.instance {
+  Some(i) => {
+    var found: Array[List[Ty]] = []
+    for (j, is) in i.targs.enumerate() {
+      if is == t {
+        for a in fitting_bounds(fx, vars, ti, j, args) {
+          // As many as the bounds written on the function, which are few.
+          if !found.any(fn(b: List[Ty]) -> Bool { b == a }) {
+            found = found.push(a)
+          }
+        }
+      }
+    }
+    if found.len() == 1 { unify_all(vars, found.at(0), args).0 } else { vars }
+  },
+  None => vars,
+}
+
+// The generic trait whose own function `fi` is.
+fn generic_trait_of(g: Globals, fi: Int) -> Option[Int] {
+  if !of_a_trait(g.sigs.at(fi)) {
+    return None
+  }
+  for (ti, t) in g.traits.to_list().enumerate() {
+    if !t.generics.is_empty() && t.methods.any(fn(m: (String, Int)) -> Bool { m.1 == fi }) {
+      return Some(ti)
+    }
+  }
+  None
+}
+
+// A call of `fi`; one of a generic trait's function is whose it is once the
+// types are known.
+fn call_of(fx: Fx, fi: Int, targs: List[Ty], given: List[TExpr]) -> TKind = match generic_trait_of(fx.g, fi) {
+  Some(ti) => XVia(ti, fi, targs, given),
+  None => XCall(fi, targs, given),
+}
+
+// The generic trait's function that the impls' functions `fis` are for.
+fn through_trait(fx: Fx, fis: List[Int], name: String, with_self: Bool) -> Option[Int] {
+  let ti = fis.get(0).and_then(fn(fi: Int) -> Option[parser.Owner] { fx.g.sigs.at(fi).decl.owner }).and_then(fn(o: parser.Owner) -> Option[Int] {
+    match o.trait_name {
+      Some(t) => find(fx.g.trait_names, o_package(fx, fis), t.text),
+      None => None,
+    }
+  })
+  match ti {
+    Some(i) => fx.g.traits.at(i).methods.find(fn(m: (String, Int)) -> Bool { m.0 == name && fx.g.sigs.at(m.1).decl.owner.map(fn(o: parser.Owner) -> Bool { o.has_self }).unwrap_or(false) == with_self }).map(fn(m: (String, Int)) -> Int { m.1 }),
+    None => None,
+  }
+}
+
+fn o_package(fx: Fx, fis: List[Int]) -> String = fis.get(0).map(fn(fi: Int) -> String { fx.g.sigs.at(fi).decl.package }).unwrap_or("")
+
+// The calls in `e`, each with its type arguments as they are known at the
+// end.
+fn calls_in(g: Globals, vars: Array[Option[Ty]], e: TExpr, found: Array[(Int, List[Ty])]) -> Array[(Int, List[Ty])] {
+  let done = fn(of: (Int, List[Ty])) -> (Int, List[Ty]) { (of.0, of.1.map(fn(t: Ty) -> Ty { with_effects(float_if_open(settled(vars, t)), shown_open) })) }
+  let here = match e.kind {
+    XCall(f, targs, _) => found.push(done((f, targs))),
+    XSpawn(f, targs, _, _) => found.push(done((f, targs))),
+    XVia(ti, f, targs, _) => found.push(done(dispatch(g, vars, ti, f, targs))),
+    _ => found,
+  }
+  inside_of(e).fold(here, fn(all: Array[(Int, List[Ty])], x: TExpr) -> Array[(Int, List[Ty])] { calls_in(g, vars, x, all) })
+}
+
+fn max_instances() -> Int = 10000
+
+fn stop_text(s: Stop) -> String = match s {
+  Wrong(e) => "error ${e.span.line}:${e.span.col}: ${e.message}",
+  Todo(what) => "todo ${what}",
+}
+
+// Each function that the program comes to run, one a line: `12[Int]`, and
+// for a generic one its body after a tab. An error is the only line.
+pub fn dump_instances(g: Globals, prelude_from: Int) -> String {
+  let own = fn(i: Int) -> Bool { i >= prelude_from && !of_a_trait(g.sigs.at(i)) }
+  var known: Map[Int, Map[String, List[Ty]]] = Map.new()
+  var queue: Array[(Int, List[Ty])] = []
+  var seen: Map[String, Bool] = Map.new()
+  for i in 0..g.sigs.len() {
+    let sig = g.sigs.at(i)
+    let required = sig.decl.owner.map(fn(o: parser.Owner) -> Bool { o.required }).unwrap_or(false)
+    if !sig.decl.generics.is_empty() && !required {
+      match check_fn(g, prelude_from, own(i), sig, None) {
+        Ok(c) => {
+          if !c.known.is_empty() {
+            known = known.insert(i, c.known)
+          }
+        },
+        Err(s) => return stop_text(s),
+      }
+    }
+    if sig.decl.generics.is_empty() && !own(i) {
+      queue = queue.push((i, Nil))
+      seen = seen.insert("${i}", true)
+    }
+  }
+  let roots = queue.len()
+  var out: Array[String] = []
+  var k = 0
+  while k < queue.len() {
+    let (i, targs) = queue.at(k)
+    k = k + 1
+    let instance = if targs.is_empty() { None } else { Some(Instance { targs: targs, known: known.get_or(i, Map.new()) }) }
+    let c = match check_fn(g, prelude_from, own(i), g.sigs.at(i), instance) {
+      Ok(c) => c,
+      Err(s) => return stop_text(s),
+    }
+    let name = callee(g, [], (i, targs))
+    out = out.push(if targs.is_empty() { name } else { "${name}\t${dump_checked(g, c)}" })
+    for of in c.calls {
+      let key = callee(g, [], of)
+      if !seen.contains(key) {
+        seen = seen.insert(key, true)
+        queue = queue.push(of)
+      }
+    }
+    if queue.len() - roots > max_instances() {
+      return "todo more instances than there may be"
+    }
+  }
+  out.join("\n")
+}

@@ -271,7 +271,7 @@ fn is_scalar(t: String) -> Bool = t == "Int" || t == "Float" || t == "Float32" |
 // `t.name` as a value: a closure that calls the function, or the method with
 // its value the first argument.
 fn method_value(fx: Fx, st: St, t: String, name: String, expected: Option[Ty], s: parser.Span) -> Result[(St, TExpr), Stop] {
-  let of_param = own_param(fx, t).map(fn(j: Int) -> Ty { TyParam(j) })
+  let of_param = own_param(fx, t).map(fn(j: Int) -> Ty { param_type(fx, j) })
   let named = find(fx.g.type_names, fx.sig.decl.package, t)
   let (head, generic) = match named {
     Some(i) => (fx.g.adts.at(i).name, !fx.g.adts.at(i).params.is_empty()),
@@ -342,7 +342,7 @@ fn expr_with(fx: Fx, st: St, e: parser.Expr, expected: Option[Ty]) -> Result[(St
 fn written_type(fx: Fx, t: parser.TypeExpr) -> Result[Ty, Stop] {
   let d = fx.sig.decl
   match resolve_type(fx.g.adts, fx.g.type_names, d.package, d.generics, d.effect_params, t) {
-    Ok(ty) => Ok(ty),
+    Ok(ty) => Ok(in_instance(fx, ty)),
     Err(e) => Err(Wrong(e)),
   }
 }
@@ -419,7 +419,7 @@ fn lambda(fx: Fx, st: St, params: List[parser.LambdaParam], ret: Option[parser.T
     let (after, _) = declare_local(inner, p.name, t, false, p.span)
     inner = after
   }
-  let inside = Fx { g: fx.g, sig: fx.sig, ret: rty, within: Some(Within { allowed: allowed, written: header.is_some() }), in_contract: false, outside: None, origins: None, prelude_from: fx.prelude_from, in_prelude: fx.in_prelude }
+  let inside = Fx { g: fx.g, sig: fx.sig, ret: rty, within: Some(Within { allowed: allowed, written: header.is_some() }), in_contract: false, outside: None, origins: None, prelude_from: fx.prelude_from, in_prelude: fx.in_prelude, instance: fx.instance }
   let (checked, b) = expr(inside, inner, body)?
   let done = expect(inside, checked, rty, b, body.span)?
   let needs = match allowed {

@@ -628,8 +628,8 @@ fn keys(prog: &TProgram) -> HashMap<u32, (String, Key)> {
 
 /// Leaves out of `prog` the checks of the standard packages that their files
 /// says are proved. A `requires` goes only where every function that calls
-/// it is a standard package's, outside a closure or a test: the others are
-/// not verified. Returns how many checks went, contract and overflow.
+/// it is a standard package's, outside a closure or a test, and none calls it
+/// with `spawn`: those calls are not verified. Returns how many checks went, contract and overflow.
 pub fn apply(prog: &mut TProgram) -> usize {
     apply_from(prog, &LISTED)
 }
@@ -655,16 +655,9 @@ fn apply_from(prog: &mut TProgram, listed: &HashSet<Key>) -> usize {
     if erased.is_empty() {
         return 0;
     }
-    let mut unverified = HashSet::new();
-    for f in &prog.funcs {
-        if f.closure || f.prelude || f.test.is_some() || !f.package.starts_with("std/") {
-            crate::verify::each_expr(&f.body, &mut |e| {
-                if let TExprKind::Call(Callee::Func(g), _) = &e.kind {
-                    unverified.insert(*g);
-                }
-            });
-        }
-    }
+    let unverified = crate::verify::called_unchecked(prog, &|f| {
+        f.closure || f.prelude || f.test.is_some() || !f.package.starts_with("std/")
+    });
     for (fi, f) in prog.funcs.iter().enumerate() {
         if f.export || unverified.contains(&fi) {
             for (site, _) in &f.requires {

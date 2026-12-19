@@ -217,6 +217,28 @@ pub fn exported(x: Int) -> Int
     assert!(err.contains("precondition failed"), "{err}");
 }
 
+/// A `requires` stays if a `spawn` calls the function too, though every
+/// other call proves it: the verifier does not follow tasks.
+#[test]
+fn a_requires_stays_for_a_task() {
+    if !has_z3() {
+        return;
+    }
+    let src = "fn half(n: Int) -> Int
+  requires n > 0
+= n - 1
+fn direct() -> Int = half(3)
+pub fn main() -> Int with Spawn {
+  spawn half(-5)
+  direct()
+}
+";
+    let mut prog = ayu::check(src).unwrap();
+    let goals = verify(&prog).unwrap();
+    let (erased, all, _) = ayu::verify::erase_proved(&mut prog, &goals);
+    assert_eq!((erased, all), (0, 1));
+}
+
 /// The index of an `at` that the verifier proves in bounds is read without
 /// its check; one it cannot prove keeps it.
 #[test]

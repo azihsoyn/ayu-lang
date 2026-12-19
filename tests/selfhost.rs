@@ -1752,7 +1752,7 @@ fn bodies_agree_on_the_repository() {
     println!("{same} functions agree; waiting: {waiting:#?}");
     assert!(diffs.is_empty(), "{}", diffs.join("\n"));
     assert!(
-        same >= 2602,
+        same >= 2662,
         "only {same} functions are checked: {waiting:#?}"
     );
 }
@@ -2108,6 +2108,16 @@ fn bodies_agree_on_edge_cases() {
         "fn f(n: Int) -> Int requires { print(n)\n true } = n",
         "fn f() with Stdio { let g = print }",
         "fn f(xs: List[Int]) with Stdio = xs.each(fn(x) { print(x) })",
+        // loops' contracts, structs with conditions and `to_string`
+        "fn f(n: Int) -> Int { var i = 0\n while i < n invariant i >= 0 decreases n - i { i = i + 1 }\n i }",
+        "fn f(n: Int) { var i = 0\n while i < n invariant i { i = i + 1 } }",
+        "fn f(n: Int) { var i = 0\n while i < n decreases i > 0 { i = i + 1 } }",
+        "fn f(n: Int) { var i = 0\n while i < n decreases n - i decreases n { i = i + 1 } }",
+        "fn f(n: Int) { var i = 0\n while i < n invariant i >= 0 invariant i <= n { if i == 3 { break }\n i = i + 1 } }",
+        "fn say() -> Bool with Stdio = true\nfn f() with Stdio { while true invariant say() { } }",
+        "struct R { lo: Int, hi: Int } where lo <= hi\nfn f() -> R = R { lo: 1, hi: 2 }\nfn g(n: Int) -> R = R { hi: n, lo: n - 1 }\nfn h() -> R = R { lo: 1, hi: true }",
+        "struct W[T] { x: T, n: Int } where n > 0\nfn f() -> W[Bool] = W { x: true, n: 1 }",
+        "fn f() -> String = 1.to_string()\nfn g() -> String = true.to_string()\nfn h() -> String = 1.5.to_string()\nfn i() -> String = \"a\".to_string()\nfn j() -> String = 1.to_string(2)",
         // methods and tests
         "struct P { x: Int }\nimpl P { fn me(self) -> P = self\n fn one() -> Int = 1 }",
         "test \"a\" { let x = 1 }",

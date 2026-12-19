@@ -8513,6 +8513,19 @@ impl Ctx<'_> {
                 }
                 s.i64_const(hi.wrapping_sub(lo)).i64_le_u();
             }
+            TExprKind::Binary(op @ (BinOp::And | BinOp::Or), l, r)
+                if let Some((x, len)) = index_test(*op, l, r) =>
+            {
+                // `0 <= x && x < b.len()` is one unsigned comparison: a
+                // negative `x` is past every length. `x < 0 || x >= b.len()`
+                // is the opposite one.
+                s.local_get(self.local(x));
+                self.expr(s, len);
+                match op {
+                    BinOp::And => s.i64_lt_u(),
+                    _ => s.i64_ge_u(),
+                };
+            }
             TExprKind::Binary(BinOp::And, l, r) => {
                 self.expr(s, l);
                 s.if_(BlockType::Result(ValType::I32));
@@ -14512,6 +14525,45 @@ fn int_range(l: &TExpr, r: &TExpr) -> Option<(u32, i64, i64)> {
         _ => return None,
     };
     (v == w && lo <= hi).then_some((v, lo, hi))
+}
+
+/// `l && r` as `0 <= x && x < a.len()`, or `l || r` as `x < 0 || x >=
+/// a.len()` (either way round), for an `Int` variable `x` and the length of
+/// an array that is a variable: `x`, and the length. Reading it is harmless
+/// where `l` alone would have decided.
+fn index_test<'a>(op: BinOp, l: &'a TExpr, r: &'a TExpr) -> Option<(u32, &'a TExpr)> {
+    // `x op e`, whichever side `x` is on.
+    fn sides(e: &TExpr) -> Option<(u32, BinOp, &TExpr)> {
+        let TExprKind::Binary(op, a, b) = &e.kind else {
+            return None;
+        };
+        if a.ty != Types::INT {
+            return None;
+        }
+        match (&a.kind, &b.kind) {
+            (TExprKind::Local(x), _) => Some((*x, *op, b)),
+            (_, TExprKind::Local(x)) => {
+                let flipped = match op {
+                    BinOp::Lt => BinOp::Gt,
+                    BinOp::Le => BinOp::Ge,
+                    BinOp::Gt => BinOp::Lt,
+                    BinOp::Ge => BinOp::Le,
+                    _ => return None,
+                };
+                Some((*x, flipped, a))
+            }
+            _ => None,
+        }
+    }
+    let ((x, low, zero), (y, high, len)) = (sides(l)?, sides(r)?);
+    let is_len = matches!(&len.kind, TExprKind::ArrayOp(ArrayOp::Len, args, _)
+        if matches!(args[0].kind, TExprKind::Local(_)));
+    let index = match op {
+        BinOp::And => (low, high) == (BinOp::Ge, BinOp::Lt),
+        BinOp::Or => (low, high) == (BinOp::Lt, BinOp::Ge),
+        _ => false,
+    };
+    (x == y && is_len && index && const_int(zero) == Some(0)).then_some((x, len))
 }
 
 fn const_int(e: &TExpr) -> Option<i64> {

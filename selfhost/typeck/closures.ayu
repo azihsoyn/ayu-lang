@@ -36,7 +36,7 @@ struct ClosureState {
 fn no_closure() -> ClosureState = ClosureState { captures: [], captured: Map.new(), used: Nil, closures: [], outer: Nil }
 
 fn with_cx(st: St, cx: ClosureState) -> St =
-  St { scopes: st.scopes, locals: st.locals, loops: st.loops, vars: st.vars, companions: st.companions, bounded: st.bounded, templates: st.templates, cx: cx }
+  St { scopes: st.scopes, locals: st.locals, loops: st.loops, vars: st.vars, companions: st.companions, bounded: st.bounded, templates: st.templates, least: st.least, cx: cx }
 
 // ------------------------------------------------------------ capabilities
 
@@ -48,6 +48,8 @@ fn open_from() -> Int = 1000
 fn is_open_set(e: List[Int]) -> Bool = e.any(fn(x: Int) -> Bool { x >= open_from() })
 
 fn is_effect_var(x: Int) -> Bool = x >= variables_from() && x < open_from()
+
+fn is_pending(e: List[Int]) -> Bool = e.any(fn(x: Int) -> Bool { x >= variables_from() })
 
 fn closed(e: List[Int]) -> List[Int] = e.filter(fn(x: Int) -> Bool { x < open_from() })
 
@@ -72,14 +74,6 @@ fn mentions(t: Ty, f: fn(List[Int]) -> Bool) -> Bool = match t {
 
 // Whether a capability variable is in `t`.
 fn has_bound(t: Ty) -> Bool = mentions(t, fn(e: List[Int]) -> Bool { e.any(is_effect_var) })
-
-// Whether a struct in `t` has a set of capabilities as an argument.
-fn has_set(t: Ty) -> Bool = match t {
-  TyEff(_) => true,
-  TyAdt(_, args) => args.any(has_set),
-  TyFn(ps, r, _) => has_set(r) || ps.any(has_set),
-  _ => false,
-}
 
 // Whether a `have` can be used where a `want` is: a function that needs
 // fewer capabilities can.
@@ -134,37 +128,16 @@ fn collect_bounds(vars: Array[Option[Ty]], want: Ty, have: Ty, bound: Map[Int, L
     collect_bounds(vars, wr, hr, collect_all(vars, wp, hp, now))
   },
   (TyAdt(a, ws), TyAdt(b, hs)) if a == b => collect_all(vars, ws, hs, bound),
+  // What a struct's capability variable is: `Routes[e]` given `Routes[Net]`.
+  (TyEff(we), TyEff(he)) => {
+    let extra = closed(minus(he, we.filter(fn(x: Int) -> Bool { !is_effect_var(x) })))
+    we.filter(is_effect_var).fold(bound, fn(now: Map[Int, List[Int]], v: Int) -> Map[Int, List[Int]] { now.insert(v, union(now.get_or(v, Nil), extra)) })
+  },
   _ => bound,
 }
 
 fn collect_all(vars: Array[Option[Ty]], ws: List[Ty], hs: List[Ty], bound: Map[Int, List[Int]]) -> Map[Int, List[Int]] =
   ws.zip(hs).fold(bound, fn(now: Map[Int, List[Int]], x: (Ty, Ty)) -> Map[Int, List[Int]] { collect_bounds(vars, x.0, x.1, now) })
-
-// The capabilities that a call of `fi` needs, its variables being what the
-// arguments bind them to.
-fn bind_effects(fx: Fx, st: St, fi: Int, params: List[Ty], given: List[TExpr]) -> Result[(St, List[Int]), Stop] {
-  let sig = fx.g.sigs.at(fi)
-  if sig.decl.effect_params.is_empty() {
-    return Ok((st, sig.effects))
-  }
-  let pairs = params.zip(given)
-  let bound = pairs.fold(Map.new(), fn(now: Map[Int, List[Int]], x: (Ty, TExpr)) -> Map[Int, List[Int]] { collect_bounds(st.vars, x.0, x.1.ty, now) })
-  let put_in = fn(e: List[Int]) -> List[Int] {
-    e.fold(Nil, fn(all: List[Int], x: Int) -> List[Int] { union(all, if is_effect_var(x) { bound.get_or(x, Nil) } else { Cons(x, Nil) }) })
-  }
-  var now = st
-  for (p, a) in pairs {
-    if has_bound(p) {
-      let want = with_effects(p, put_in)
-      let (vars, fits) = sub_type(now.vars, a.ty, want)
-      now = with_vars(now, vars)
-      if !fits {
-        return wrong(a.span, "type mismatch: expected ${ty_named(fx, settled(vars, want))}, found ${ty_named(fx, settled(vars, a.ty))}, with the capability variables of '${sig.decl.name}' bound to what this call gives them; a function type written without `with` is pure")
-      }
-    }
-  }
-  Ok((now, put_in(sig.effects)))
-}
 
 // An argument whose type is not known yet gets the parameter's, with no
 // capabilities where the call would infer them.
@@ -221,7 +194,7 @@ fn look_up(st: St, name: String, s: parser.Span) -> Result[(St, Option[Local]), 
       let index = st.locals.len()
       let here = Local { index: index, ty: v.ty, mutable: false }
       let cx = ClosureState { captures: st.cx.captures.push((v.index, index, v.ty)), captured: st.cx.captured.insert(name, here), used: st.cx.used, closures: st.cx.closures, outer: Cons(after, rest) }
-      let taken = St { scopes: st.scopes, locals: st.locals.push(v.ty), loops: st.loops, vars: st.vars, companions: st.companions, bounded: st.bounded, templates: st.templates, cx: cx }
+      let taken = St { scopes: st.scopes, locals: st.locals.push(v.ty), loops: st.loops, vars: st.vars, companions: st.companions, bounded: st.bounded, templates: st.templates, least: st.least, cx: cx }
       Ok((taken, Some(here)))
     },
   }
@@ -282,12 +255,74 @@ fn constructor_value(fx: Fx, st: St, name: String, expected: Option[Ty], s: pars
   lambda(fx, st, params, None, Nil, parser.Expr { kind: parser.ECtor(name, args), span: s }, expected, s)
 }
 
+// The type that `e` names, as in `Type.name`.
+fn type_named(fx: Fx, e: parser.Expr) -> Option[String] = match e.kind {
+  parser.ECtor(t, Nil) => {
+    let pkg = fx.sig.decl.package
+    let value = find(fx.g.ctors, pkg, t).is_some() && ctor_fields(fx, t) == Nil
+    if !value && (is_scalar(t) || find(fx.g.type_names, pkg, t).is_some()) { Some(t) } else { None }
+  },
+  _ => None,
+}
+
+fn is_scalar(t: String) -> Bool = t == "Int" || t == "Float" || t == "Float32" || t == "Char" || t == "Bool" || t == "String"
+
+// `t.name` as a value: a closure that calls the function, or the method with
+// its value the first argument.
+fn method_value(fx: Fx, st: St, t: String, name: String, expected: Option[Ty], s: parser.Span) -> Result[(St, TExpr), Stop] {
+  let named = find(fx.g.type_names, fx.sig.decl.package, t)
+  let (head, generic) = match named {
+    Some(i) => (fx.g.adts.at(i).name, !fx.g.adts.at(i).params.is_empty()),
+    None => (t, false),
+  }
+  let labels = fn(fi: Int) -> List[Option[String]] {
+    fx.g.sigs.at(fi).decl.params.map(fn(p: parser.Param) -> Option[String] { if p.labelled { Some(p.name) } else { None } })
+  }
+  let ex = fn(kind: parser.ExprKind) -> parser.Expr { parser.Expr { kind: kind, span: s } }
+  match own_method(fx, head, name, false)? {
+    Some(fi) => {
+      let (params, args) = made_up(labels(fi), s)
+      let on = ex(parser.ECtor(t, Nil))
+      return lambda(fx, st, params, None, Nil, ex(parser.EMethod(on, name, args)), expected, s)
+    },
+    None => {},
+  }
+  let fi = match own_method(fx, head, name, true)? {
+    Some(fi) => fi,
+    None => {
+      if is_scalar(t) || t == "Array" || t == "Bytes" || t == "List" || t == "Option" || t == "Result" {
+        return todo("a method that the compiler has, as a value")
+      }
+      return wrong(s, "type ${t} has no method or function '${name}'; methods are defined in `impl ${t} { ... }`")
+    },
+  }
+  let given = match expected.map(fn(x: Ty) -> Ty { settled(st.vars, x) }) {
+    Some(TyFn(Cons(_, _), _, _)) => true,
+    _ => false,
+  }
+  if generic && !given {
+    return wrong(s, "'${t}.${name}' is a value here, and the type arguments of ${t} are not known: say the function type it is, as in `let f: fn(${t}[Int]) -> R = ${t}.${name}`")
+  }
+  match made_up(labels(fi), s) {
+    (Cons(p, params), Cons(on, args)) => {
+      let ty = if generic { None } else { Some(parser.TNamed(t, Nil, s)) }
+      lambda(fx, st, Cons(parser.LambdaParam { name: p.name, ty: ty, span: s }, params), None, Nil, ex(parser.EMethod(on, name, args)), expected, s)
+    },
+    _ => todo("a method without its value"),
+  }
+}
+
 // Checks `e`, knowing the type it should have, from which a closure learns
 // its parameters' types and the capabilities it may use.
 fn expr_with(fx: Fx, st: St, e: parser.Expr, expected: Option[Ty]) -> Result[(St, TExpr), Stop] = match e.kind {
   parser.ELambda(params, ret, effects, body) => lambda(fx, st, params, ret, effects, body, expected, e.span),
   parser.EVar(name) => variable(fx, st, name, expected, e.span),
+  parser.ECall(name, args) => call(fx, st, name, args, expected, e.span),
   parser.ECtor(name, Nil) if ctor_fields(fx, name) != Nil => constructor_value(fx, st, name, expected, e.span),
+  parser.EField(obj, name) => match type_named(fx, obj) {
+    Some(t) => method_value(fx, st, t, name, expected, e.span),
+    None => expr(fx, st, e),
+  },
   _ => expr(fx, st, e),
 }
 
@@ -365,7 +400,7 @@ fn lambda(fx: Fx, st: St, params: List[parser.LambdaParam], ret: Option[parser.T
     _ => None,
   }
   let env = TyFn(Nil, TyUnit, Nil)
-  var inner = St { scopes: Cons(Map.new(), Nil), locals: [env], loops: 0, vars: now.vars, companions: Map.new(), bounded: now.bounded, templates: now.templates, cx: ClosureState { captures: [], captured: Map.new(), used: Nil, closures: now.cx.closures, outer: Cons(now, now.cx.outer) } }
+  var inner = St { scopes: Cons(Map.new(), Nil), locals: [env], loops: 0, vars: now.vars, companions: Map.new(), bounded: now.bounded, templates: now.templates, least: now.least, cx: ClosureState { captures: [], captured: Map.new(), used: Nil, closures: now.cx.closures, outer: Cons(now, now.cx.outer) } }
   for (p, t) in params.zip(types.to_list()) {
     if find_local(inner.scopes, p.name).is_some() {
       return wrong(p.span, "duplicate parameter '${p.name}'")
@@ -399,7 +434,7 @@ fn lambda(fx: Fx, st: St, params: List[parser.LambdaParam], ret: Option[parser.T
   let whole = if loads.is_empty() { b } else { e(XBlock(loads.to_list(), Some(b)), b.ty) }
   let index = done.cx.closures.len()
   let closures = done.cx.closures.push(Closure { params: Cons(env, types.to_list()), ret: rty, effects: needs, locals: done.locals, body: whole })
-  let back = St { scopes: around.scopes, locals: around.locals, loops: around.loops, vars: done.vars, companions: around.companions, bounded: done.bounded, templates: done.templates, cx: ClosureState { captures: around.cx.captures, captured: around.cx.captured, used: around.cx.used, closures: closures, outer: around.cx.outer } }
+  let back = St { scopes: around.scopes, locals: around.locals, loops: around.loops, vars: done.vars, companions: around.companions, bounded: done.bounded, templates: done.templates, least: done.least, cx: ClosureState { captures: around.cx.captures, captured: around.cx.captured, used: around.cx.used, closures: closures, outer: around.cx.outer } }
   let (kept, tmp) = new_local(back, ty)
   Ok((kept, e(XClosure(index, tmp, taken.to_list()), ty)))
 }

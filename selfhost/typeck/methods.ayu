@@ -156,7 +156,7 @@ fn array_function(fx: Fx, st: St, of: String, name: String, args: List[parser.Ex
   if name == "filled" {
     let own = if of == "Bytes" { "filled_bytes" } else { "filled_array" }
     return match prelude_fn(fx, own) {
-      Some(fi) => call_sig(fx, st, fi, own, None, args, s),
+      Some(fi) => call_sig(fx, st, fi, own, None, args, None, s),
       None => todo("`filled` without the prelude's function"),
     }
   }

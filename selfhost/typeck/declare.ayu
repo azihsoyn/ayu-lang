@@ -326,11 +326,29 @@ fn head_of(adts: Array[AdtDef], t: Ty) -> Option[String] = match t {
   _ => None,
 }
 
-// `t` with type parameter `i` as `by[i]`.
-fn subst(t: Ty, by: List[Ty]) -> Ty = match t {
+// `t` with type parameter `i` as `by[i]`, and the capability variable of a
+// struct as the capabilities that are the last of `by`.
+fn subst(t: Ty, by: List[Ty]) -> Ty {
+  let last = by.fold(None, fn(found: Option[List[Int]], x: Ty) -> Option[List[Int]] {
+    match x {
+      TyEff(e) => Some(e),
+      _ => None,
+    }
+  })
+  match last {
+    Some(e) => subst_effects(t, by, fn(have: List[Int]) -> List[Int] {
+      let own = variables_from()
+      if have.contains(own) { union(have.filter(fn(x: Int) -> Bool { x != own }), e) } else { have }
+    }),
+    None => subst_effects(t, by, fn(have: List[Int]) -> List[Int] { have }),
+  }
+}
+
+fn subst_effects(t: Ty, by: List[Ty], effects: fn(List[Int]) -> List[Int]) -> Ty = match t {
   TyParam(i) => by.get(i).unwrap_or(t),
-  TyAdt(a, args) => TyAdt(a, args.map(fn(x: Ty) -> Ty { subst(x, by) })),
-  TyFn(ps, r, e) => TyFn(ps.map(fn(x: Ty) -> Ty { subst(x, by) }), subst(r, by), e),
+  TyAdt(a, args) => TyAdt(a, args.map(fn(x: Ty) -> Ty { subst_effects(x, by, effects) })),
+  TyFn(ps, r, e) => TyFn(ps.map(fn(x: Ty) -> Ty { subst_effects(x, by, effects) }), subst_effects(r, by, effects), effects(e)),
+  TyEff(e) => TyEff(effects(e)),
   other => other,
 }
 

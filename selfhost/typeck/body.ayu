@@ -130,6 +130,8 @@ struct St {
   // types are known.
   bounded: Array[Bounded]
   templates: Array[Literal]
+  // The open capability variables of structs (`effects.ayu`).
+  least: Map[Int, Least]
   cx: ClosureState
 }
 
@@ -150,7 +152,7 @@ fn declare_local(st: St, name: String, ty: Ty, mutable: Bool) -> (St, Int) {
     Cons(s, rest) => Cons(s.insert(name, v), rest),
     Nil => Cons(Map.new().insert(name, v), Nil),
   }
-  (St { scopes: scopes, locals: st.locals.push(ty), loops: st.loops, vars: st.vars, companions: st.companions, bounded: st.bounded, templates: st.templates, cx: st.cx }, index)
+  (St { scopes: scopes, locals: st.locals.push(ty), loops: st.loops, vars: st.vars, companions: st.companions, bounded: st.bounded, templates: st.templates, least: st.least, cx: st.cx }, index)
 }
 
 fn find_local(scopes: List[Map[String, Local]], name: String) -> Option[Local] = match scopes {
@@ -163,7 +165,7 @@ fn find_local(scopes: List[Map[String, Local]], name: String) -> Option[Local] =
 
 // A local without a name.
 fn new_local(st: St, ty: Ty) -> (St, Int) =
-  (St { scopes: st.scopes, locals: st.locals.push(ty), loops: st.loops, vars: st.vars, companions: st.companions, bounded: st.bounded, templates: st.templates, cx: st.cx }, st.locals.len())
+  (St { scopes: st.scopes, locals: st.locals.push(ty), loops: st.loops, vars: st.vars, companions: st.companions, bounded: st.bounded, templates: st.templates, least: st.least, cx: st.cx }, st.locals.len())
 
 // The function `name` means here. The prelude's functions without `pub` are
 // its own (SPEC §4).
@@ -175,15 +177,6 @@ fn find_fn(fx: Fx, name: String) -> Option[Int] = match find(fx.g.fn_names, fx.s
 fn is_const(d: parser.FnDecl) -> Bool = d.attrs.any(fn(a: parser.Attribute) -> Bool { a.name == " const" })
 
 // ------------------------------------------------------------------- types
-
-// Whether a function type is in `t`, or what a capability variable stands
-// for: those fit where more capabilities are allowed.
-fn has_effects(t: Ty) -> Bool = match t {
-  TyFn(_, _, _) => true,
-  TyEff(_) => true,
-  TyAdt(_, args) => args.any(has_effects),
-  _ => false,
-}
 
 fn is_named(t: Ty) -> Bool = match t {
   TyAdt(_, _) => true,
@@ -227,7 +220,7 @@ fn occurs(v: Int, t: Ty) -> Bool = match t {
 }
 
 fn with_vars(st: St, vars: Array[Option[Ty]]) -> St =
-  St { scopes: st.scopes, locals: st.locals, loops: st.loops, vars: vars, companions: st.companions, bounded: st.bounded, templates: st.templates, cx: st.cx }
+  St { scopes: st.scopes, locals: st.locals, loops: st.loops, vars: vars, companions: st.companions, bounded: st.bounded, templates: st.templates, least: st.least, cx: st.cx }
 
 // New variables for `n` type arguments.
 fn fresh(st: St, n: Int) -> (St, List[Ty]) {
@@ -249,6 +242,10 @@ fn unify(vars: Array[Option[Ty]], a: Ty, b: Ty) -> (Array[Option[Ty]], Bool) {
     return (vars, true)
   }
   match (x, y) {
+    // What a callee's capability variable is, met before the call binds it
+    // (`Routes[e]`): `bind_effects` checks it.
+    (TyEff(e), _) if is_pending(e) => (vars, true),
+    (_, TyEff(e)) if is_pending(e) => (vars, true),
     (TyVar(v), _) => if occurs(v, y) { (vars, false) } else { (vars.set(v, Some(y)), true) },
     (_, TyVar(v)) => if occurs(v, x) { (vars, false) } else { (vars.set(v, Some(x)), true) },
     (TyLiteral(v), _) if is_floating(y) => (vars.set(v, Some(y)), true),
@@ -277,9 +274,6 @@ fn expect(fx: Fx, st: St, expected: Ty, e: TExpr, s: parser.Span) -> Result[St, 
   let have = settled(st.vars, e.ty)
   if have == TyNever || have == settled(st.vars, expected) {
     return Ok(st)
-  }
-  if has_set(settled(st.vars, expected)) || has_set(have) {
-    return todo("a struct with capabilities in its type")
   }
   let (tried, same) = unify(st.vars, expected, have)
   if same {
@@ -311,9 +305,6 @@ fn join_types(fx: Fx, st: St, one: Ty, other: Ty, s: parser.Span) -> Result[(St,
   }
   if b == TyNever || a == b {
     return Ok((st, a))
-  }
-  if has_set(a) || has_set(b) {
-    return todo("a struct with capabilities in its type")
   }
   let (vars, same) = unify(st.vars, a, b)
   if same {
@@ -398,7 +389,7 @@ fn require(fx: Fx, st: St, needed: List[Int], callee: String, s: parser.Span) ->
 
 fn block(fx: Fx, st: St, b: parser.Block) -> Result[(St, TExpr), Stop] {
   let outer = st.scopes
-  var now = St { scopes: Cons(Map.new(), outer), locals: st.locals, loops: st.loops, vars: st.vars, companions: st.companions, bounded: st.bounded, templates: st.templates, cx: st.cx }
+  var now = St { scopes: Cons(Map.new(), outer), locals: st.locals, loops: st.loops, vars: st.vars, companions: st.companions, bounded: st.bounded, templates: st.templates, least: st.least, cx: st.cx }
   var stmts: Array[TExpr] = []
   var diverges = false
   for s in b.stmts {
@@ -419,7 +410,7 @@ fn block(fx: Fx, st: St, b: parser.Block) -> Result[(St, TExpr), Stop] {
     None => {},
   }
   let t = TExpr { kind: XBlock(stmts.to_list(), tail), ty: if diverges { TyNever } else { ty }, span: b.span }
-  Ok((St { scopes: outer, locals: now.locals, loops: now.loops, vars: now.vars, companions: now.companions, bounded: now.bounded, templates: now.templates, cx: now.cx }, t))
+  Ok((St { scopes: outer, locals: now.locals, loops: now.loops, vars: now.vars, companions: now.companions, bounded: now.bounded, templates: now.templates, least: now.least, cx: now.cx }, t))
 }
 
 fn stmt(fx: Fx, st: St, s: parser.Stmt) -> Result[(St, TExpr), Stop] = match s {
@@ -534,7 +525,7 @@ fn expr(fx: Fx, st: St, e: parser.Expr) -> Result[(St, TExpr), Stop] {
         ret => wrong(s, "expected a return value of type ${ty_named(fx, ret)}"),
       },
     },
-    parser.ECall(name, args) => call(fx, st, name, args, s),
+    parser.ECall(name, args) => call(fx, st, name, args, None, s),
     parser.EMethod(obj, name, args) => method(fx, st, obj, name, args, s),
     parser.EFor(pat, over, body) => for_expr(fx, st, pat, over, body, s),
     parser.ETry(x) => try_expr(fx, st, x, None, s),
@@ -548,7 +539,10 @@ fn expr(fx: Fx, st: St, e: parser.Expr) -> Result[(St, TExpr), Stop] {
     },
     parser.ECtor(name, args) => construct(fx, st, name, args, s),
     parser.EStruct(name, inits) => struct_lit(fx, st, name, inits, s),
-    parser.EField(obj, name) => field(fx, st, obj, name, s),
+    parser.EField(obj, name) => match type_named(fx, obj) {
+      Some(t) => method_value(fx, st, t, name, None, s),
+      None => field(fx, st, obj, name, s),
+    },
     parser.ESpawn(name, args) => spawn_call(fx, st, name, args, s),
     parser.ESchool(body, deadline) => school_expr(fx, st, body, deadline, s),
     parser.ESelect(arms, otherwise, stopped) => select_expr(fx, st, arms, otherwise, stopped, s),
@@ -607,11 +601,7 @@ fn struct_lit(fx: Fx, st: St, name: String, inits: List[parser.FieldInit], s: pa
   if facts.hides {
     return todo("a struct that hides its inside")
   }
-  // A function's capabilities may be what a capability variable is.
-  if !def.params.is_empty() && fields.any(fn(f: (String, Ty)) -> Bool { has_effects(f.1) }) {
-    return todo("a generic struct with a function in it")
-  }
-  let (began, targs) = fresh(st, def.params.len())
+  let (began, targs) = fresh_for(st, def)
   var now = began
   var values: Array[Option[TExpr]] = Array.filled(fields.len(), None)
   for init in inits {
@@ -623,11 +613,12 @@ fn struct_lit(fx: Fx, st: St, name: String, inits: List[parser.FieldInit], s: pa
           return wrong(init.span, "field '${init.name}' is given twice")
         }
         let (after, v) = expr(fx, now, init.value)?
-        let to = subst(want, targs)
+        let (ready, to) = field_wanted(after, want, targs, v.ty, init.value.span)
         if has_vars(to) && settled(after.vars, v.ty) == TyNever {
           return todo("a field whose value is never made")
         }
-        now = expect(fx, after, to, v, init.value.span)?
+        let (tried, fits) = sub_type(ready.vars, v.ty, to)
+        now = if fits { with_vars(ready, tried) } else { expect(fx, ready, to, v, init.value.span)? }
         values = values.set(i, Some(v))
       },
     }
@@ -755,10 +746,9 @@ fn field(fx: Fx, st: St, obj: parser.Expr, name: String, s: parser.Span) -> Resu
         if facts.hides {
           return todo("a struct that hides its inside")
         }
-        if args.any(has_effects) {
-          return todo("a field of a struct with a capability variable")
-        }
-        Ok((after, TExpr { kind: XLoad(t, i), ty: subst(ty, args), span: s }))
+        let fixed = freeze_last(after, args)
+        let known = args.map(fn(a: Ty) -> Ty { settled(fixed.vars, a) })
+        Ok((fixed, TExpr { kind: XLoad(t, i), ty: subst(ty, known), span: s }))
       },
     },
     KEnum(_) => wrong(s, "'${shown}' is an enum; use `match` to read its fields"),
@@ -767,7 +757,7 @@ fn field(fx: Fx, st: St, obj: parser.Expr, name: String, s: parser.Span) -> Resu
 }
 
 // A call by name, of a function the program or the prelude declares.
-fn call(fx: Fx, st: St, name: String, args: List[parser.Expr], s: parser.Span) -> Result[(St, TExpr), Stop] {
+fn call(fx: Fx, st: St, name: String, args: List[parser.Expr], expected: Option[Ty], s: parser.Span) -> Result[(St, TExpr), Stop] {
   if fx.in_contract && (name == "assert" || name == "assert_eq") {
     return wrong(s, "'${name}' is not allowed in contracts; a contract is already a condition")
   }
@@ -802,12 +792,12 @@ fn call(fx: Fx, st: St, name: String, args: List[parser.Expr], s: parser.Span) -
       return log_call(fx, st, name, args, s)
     }
   }
-  named_call(fx, st, name, args, s)
+  named_call(fx, st, name, args, expected, s)
 }
 
 // A call of a variable, or of a function of the program, the prelude or the
 // host.
-fn named_call(fx: Fx, st: St, name: String, args: List[parser.Expr], s: parser.Span) -> Result[(St, TExpr), Stop] {
+fn named_call(fx: Fx, st: St, name: String, args: List[parser.Expr], expected: Option[Ty], s: parser.Span) -> Result[(St, TExpr), Stop] {
   let (looked, found) = look_up(st, name, s)?
   match found {
     Some(v) => return call_value(fx, looked, TExpr { kind: XLocal(v.index), ty: v.ty, span: s }, name, args, s),
@@ -822,7 +812,7 @@ fn named_call(fx: Fx, st: St, name: String, args: List[parser.Expr], s: parser.S
   if is_const(d) {
     return wrong(s, "'${name}' is a constant: write `${name}`, without parentheses")
   }
-  call_sig(fx, st, fi, name, None, args, s)
+  call_sig(fx, st, fi, name, None, args, expected, s)
 }
 
 // `print` and `eprint`, which take an Int, a Float or a Char (as text) or a
@@ -850,18 +840,8 @@ fn print_call(fx: Fx, st: St, name: String, args: List[parser.Expr], s: parser.S
   Ok((done, TExpr { kind: XBuiltin(builtin, Cons(text, Nil)), ty: TyUnit, span: s }))
 }
 
-// Stops where the function asks for more than this checker does.
-fn callable(fx: Fx, fi: Int) -> Result[(), Stop] {
-  let sig = fx.g.sigs.at(fi)
-  if sig.params.any(has_set) || has_set(sig.ret) || has_bound(sig.ret) {
-    return todo("a result or a struct with a capability variable")
-  }
-  Ok(())
-}
-
 // A call of the function `fi` with arguments that are checked already.
 fn call_with(fx: Fx, st: St, fi: Int, given: List[TExpr], s: parser.Span) -> Result[(St, TExpr), Stop] {
-  callable(fx, fi)?
   let sig = fx.g.sigs.at(fi)
   let (began, targs) = fresh(st, sig.decl.generics.len())
   var now = began
@@ -875,21 +855,31 @@ fn call_with(fx: Fx, st: St, fi: Int, given: List[TExpr], s: parser.Span) -> Res
       Nil => {},
     }
   }
-  now = require(fx, now, sig.effects, sig.decl.name, s)?
+  let (bound, needed, gives) = bind_effects(fx, now, fi, sig.params.map(fn(t: Ty) -> Ty { subst(t, targs) }), given, subst(sig.ret, targs), Map.new())?
+  now = require(fx, bound, needed, sig.decl.name, s)?
   let done = if sig.bounds.any(fn(b: List[TraitApp]) -> Bool { !b.is_empty() }) { bounded_call(fx, now, Bounded { callee: fi, targs: targs, span: s }) } else { now }
-  Ok((done, TExpr { kind: XCall(fi, given), ty: subst(sig.ret, targs), span: s }))
+  Ok((done, TExpr { kind: XCall(fi, given), ty: gives, span: s }))
 }
 
 // A call of the function `fi`, which the source calls `name`; `on` is what a
 // method is called on.
-fn call_sig(fx: Fx, st: St, fi: Int, name: String, on: Option[TExpr], args: List[parser.Expr], s: parser.Span) -> Result[(St, TExpr), Stop] {
-  callable(fx, fi)?
+fn call_sig(fx: Fx, st: St, fi: Int, name: String, on: Option[TExpr], args: List[parser.Expr], expected: Option[Ty], s: parser.Span) -> Result[(St, TExpr), Stop] {
   let sig = fx.g.sigs.at(fi)
   let d = sig.decl
   let bounded = sig.bounds.any(fn(b: List[TraitApp]) -> Bool { !b.is_empty() })
   let (began, targs) = fresh(st, d.generics.len())
   let params = sig.params.map(fn(t: Ty) -> Ty { subst(t, targs) })
-  let open = params.map(fn(t: Ty) -> Ty { with_effects(t, opened) })
+  let ret = subst(sig.ret, targs)
+  // What the expected type gives the variables in the result binds them
+  // before the arguments are checked.
+  let pre = match expected {
+    Some(want) => collect_bounds(began.vars, ret, want, Map.new()),
+    None => Map.new(),
+  }
+  let put_in = fn(e: List[Int]) -> List[Int] {
+    e.fold(Nil, fn(all: List[Int], x: Int) -> List[Int] { union(all, if is_effect_var(x) && pre.get_or(x, Nil) != Nil { pre.get_or(x, Nil) } else { Cons(x, Nil) }) })
+  }
+  let open = params.map(fn(t: Ty) -> Ty { with_effects(with_effects(t, put_in), opened) })
   let (checked, given) = match (on, open) {
     (Some(obj), Cons(self_type, rest)) => {
       let ready = expect(fx, began, self_type, obj, s)?
@@ -898,10 +888,10 @@ fn call_sig(fx: Fx, st: St, fi: Int, name: String, on: Option[TExpr], args: List
     },
     _ => arguments(fx, began, name, open, by_position(d, 0, name, args, s)?, s)?,
   }
-  let (bound, needed) = bind_effects(fx, checked, fi, params, given)?
+  let (bound, needed, gives) = bind_effects(fx, checked, fi, params, given, ret, pre)?
   let after = require(fx, bound, needed, name, s)?
   let done = if bounded { bounded_call(fx, after, Bounded { callee: fi, targs: targs, span: s }) } else { after }
-  Ok((done, TExpr { kind: XCall(fi, given), ty: subst(sig.ret, targs), span: s }))
+  Ok((done, TExpr { kind: XCall(fi, given), ty: gives, span: s }))
 }
 
 // The one function `name` of the types with that head, with or without
@@ -946,7 +936,7 @@ fn method(fx: Fx, st: St, obj: parser.Expr, name: String, args: List[parser.Expr
           if makes_template(fx, fi) {
             return wrong(s, "a Template value is made only by a t\"...\" literal, so that its text is what the program wrote; to build one from a String, use the package's own escape hatch (such as `db.unsafe_sql`)")
           }
-          return call_sig(fx, st, fi, name, None, args, s)
+          return call_sig(fx, st, fi, name, None, args, None, s)
         },
         None => {},
       }
@@ -964,7 +954,7 @@ fn method(fx: Fx, st: St, obj: parser.Expr, name: String, args: List[parser.Expr
     None => return todo("a method of a type not known yet, or of a function"),
   }
   match own_method(fx, head, name, true)? {
-    Some(fi) => return call_sig(fx, after, fi, name, Some(on), args, s),
+    Some(fi) => return call_sig(fx, after, fi, name, Some(on), args, None, s),
     None => {},
   }
   match compiler_method(fx, after, on, have, head, name, args, s)? {
@@ -977,7 +967,7 @@ fn method(fx: Fx, st: St, obj: parser.Expr, name: String, args: List[parser.Expr
   // The prelude's `string_split(s, sep)` is `s.split(sep)`.
   match method_prefix(fx, head) {
     Some(prefix) => match prelude_fn(fx, "${prefix}_${name}") {
-      Some(fi) => call_sig(fx, after, fi, name, Some(on), args, s),
+      Some(fi) => call_sig(fx, after, fi, name, Some(on), args, None, s),
       None => if name == "to_string" && is_basic(have) {
         if !args.is_empty() {
           return wrong(s, "'to_string' takes 0 argument(s), but ${args.len()} were given")
@@ -1144,7 +1134,7 @@ fn stringify(fx: Fx, st: St, t: TExpr, s: parser.Span) -> Result[(St, TExpr), St
           if fx.g.sigs.at(fi).params.len() != 1 {
             return todo("a `to_string` with parameters")
           }
-          let (after, made) = call_sig(fx, st, fi, "to_string", Some(t), Nil, s)?
+          let (after, made) = call_sig(fx, st, fi, "to_string", Some(t), Nil, None, s)?
           let done = expect(fx, after, TyStr, made, s)?
           Ok((done, made))
         },
@@ -1173,7 +1163,7 @@ fn kind_name(k: parser.ExprKind) -> String = match k {
 fn check_fn(g: Globals, prelude_from: Int, sig: FnSig) -> Result[Checked, Stop] {
   let d = sig.decl
   let fx = Fx { g: g, sig: sig, ret: sig.ret, within: None, in_contract: false, outside: None, origins: None, prelude_from: prelude_from }
-  var st = St { scopes: Cons(Map.new(), Nil), locals: [], loops: 0, vars: [], companions: Map.new(), bounded: [], templates: [], cx: no_closure() }
+  var st = St { scopes: Cons(Map.new(), Nil), locals: [], loops: 0, vars: [], companions: Map.new(), bounded: [], templates: [], least: Map.new(), cx: no_closure() }
   var types = sig.params
   for p in d.params {
     match find_local(st.scopes, p.name) {
@@ -1222,7 +1212,7 @@ fn check_fn(g: Globals, prelude_from: Int, sig: FnSig) -> Result[Checked, Stop] 
       None => {},
     }
   }
-  let done = with_vars(fitted, vars)
+  let done = settle_effects(fx, with_vars(fitted, vars))?
   for v in 0..done.vars.len() {
     if has_vars(settled(done.vars, TyVar(v))) {
       return todo("a type that nothing decides")
@@ -1236,7 +1226,7 @@ fn check_fn(g: Globals, prelude_from: Int, sig: FnSig) -> Result[Checked, Stop] 
     }
     check_bounds(fx, c.callee, targs, c.span)?
   }
-  let locals = done.locals.map(fn(t: Ty) -> Ty { settled(done.vars, t) })
+  let locals = done.locals.map(fn(t: Ty) -> Ty { with_effects(settled(done.vars, t), shown_open) })
   Ok(Checked { locals: locals, vars: done.vars, contracts: contracts, body: body, closures: done.cx.closures })
 }
 
@@ -1303,7 +1293,7 @@ fn dump(g: Globals, vars: Array[Option[Ty]], e: TExpr) -> String {
     XBreak => ("break", ""),
     XContinue => ("continue", ""),
   }
-  "(${kind}@${e.span.line}:${e.span.col}:${show(g.adts, g.caps, Nil, settled(vars, e.ty))}${parts})"
+  "(${kind}@${e.span.line}:${e.span.col}:${show(g.adts, g.caps, Nil, with_effects(settled(vars, e.ty), shown_open))}${parts})"
 }
 
 fn one_line(s: String) -> String = s.split("\\").join("\\\\").split("\n").join("\\n").split("\r").join("\\r")

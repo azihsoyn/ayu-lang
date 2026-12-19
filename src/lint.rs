@@ -1259,6 +1259,9 @@ impl Cx<'_> {
             if decl.public
                 || !decl.package.is_empty()
                 || !self.sources.contains_key(&(decl.span.file as usize))
+                // Its fields say the table's columns, which statements use
+                // through the struct of columns the derive writes.
+                || decl.derives.iter().any(|(name, _)| name == "Table")
             {
                 continue;
             }

@@ -21,6 +21,9 @@ fn outside2(b: Bytes, i: Int) -> Bool = b.len() <= i || 0 > i
 // Near to it, and not it.
 fn at_end(b: Bytes, i: Int) -> Bool = 0 <= i && i <= b.len()
 fn past_one(b: Bytes, i: Int) -> Bool = 0 < i && i < b.len()
+fn from_one(b: Bytes, i: Int) -> Bool = 1 <= i && i < b.len()
+fn from_below(b: Bytes, i: Int) -> Bool = i >= -1 && i < b.len()
+fn not_from_one(b: Bytes, i: Int) -> Bool = i < 1 || i >= b.len()
 fn others(b: Bytes, i: Int, j: Int) -> Bool = 0 <= i && j < b.len()
 fn either(b: Bytes, i: Int) -> Bool = 0 <= i || i < b.len()
 
@@ -39,6 +42,9 @@ test "an index against both ends" {
       assert_eq(outside2(b, i), !both)
       assert_eq(at_end(b, i), if low { i <= len } else { false })
       assert_eq(past_one(b, i), if i > 0 { high } else { false })
+      assert_eq(from_one(b, i), if i > 0 { high } else { false })
+      assert_eq(from_below(b, i), if i > -2 { high } else { false })
+      assert_eq(not_from_one(b, i), if i > 0 { !high } else { true })
       assert_eq(others(b, i, 0), if low { len > 0 } else { false })
       assert_eq(either(b, i), if low { true } else { high })
     }

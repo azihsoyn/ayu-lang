@@ -1752,7 +1752,7 @@ fn bodies_agree_on_the_repository() {
     println!("{same} functions agree; waiting: {waiting:#?}");
     assert!(diffs.is_empty(), "{}", diffs.join("\n"));
     assert!(
-        same >= 2772,
+        same >= 2938,
         "only {same} functions are checked: {waiting:#?}"
     );
 }
@@ -2135,6 +2135,14 @@ fn bodies_agree_on_edge_cases() {
         "fn f(xs: List[Int]) -> Int = match xs {\n [] => 0,\n _ => 1,\n}\nfn g(b: Bytes) -> Int = match b {\n [] => 0,\n _ => 1,\n}\nfn h(n: Int) -> Int = match n {\n [] => 0,\n _ => 1,\n}",
         "fn f([a, b]: Array[Int]) -> Int = a",
         "fn f(xs: Array[(Int, Option[Int])]) -> Int = match xs {\n [(a, Some(b)), (c, _)] => a + b + c,\n [(a, _), ..] => a,\n [] => 0,\n}",
+        // the host's functions, and methods a type does not have
+        "fn f() -> Result[Listener, String] with Net = listen(80)\nfn g(l: Listener) -> Int with Net = match l.accept() {\n Ok(c) => match c.read() { Ok(t) => t.len(), Err(_) => 0 },\n Err(_) => l.port(),\n}\nfn h(c: Conn) with Net { let r = c.write(\"a\")\n c.set_deadline(Duration.ms(5))\n c.close() }\nfn i(c: Conn) -> Result[(), String] with Net = c.write_bytes(\"a\".to_bytes())",
+        "fn f() -> Int = listen(80)\nfn g() -> Int = random_bits()\nfn h() -> Int with Random = random_bits(1)\nfn i() -> Int with Random = random_bits()\nfn j(l: Listener) -> Int = l.port()",
+        "fn f() -> Int with Clock = now_ns()\nfn g() = sleep_ms(3)\nfn h() -> Int = hash_seed()\nfn i() = fs_stat(\"a\")\nfn j() = trace_enable(true)\nfn k() = test_take(1)\nfn l() = crypto_take(1)\nfn m() = nothing(1)\nfn n() = read(1)\nfn o() -> Int = time_floor_mod(1, 2)",
+        "fn f(n: Int) -> Int = n.nothing()\nfn g(s: String) -> Int = s.slice(1, 2)\nfn h(b: Bytes) -> Int = b.slice(1, 2)\nfn i(b: Bool) -> Int = b.nothing()\nfn j(xs: List[Int]) -> Int = xs.nothing()\nfn k(xs: Array[Int]) -> Int = xs.raw_get(1)\nfn l(c: Char, x: Float, y: Float32) -> Int = c.nothing()\nfn m(x: Float) -> Int = x.nothing()\nfn n(x: Float32) -> Int = x.raw_min(x)\nfn o(b: Bytes) -> Int = b.nothing()\nfn p(o: Option[Int]) -> Int = o.nothing()\nfn q(r: Result[Int, String]) -> Int = r.nothing()",
+        "struct P { x: Int }\nfn f(p: P) -> Int = p.nothing()\nfn g(p: P) -> Bool = p.eq(p)\nfn h(p: P) -> Int = p.compare(p)\nfn i(t: Task[Int]) -> Int = t.nothing()\nfn j(c: Chan[Int]) -> Int = c.nothing()\nfn k(l: Listener) -> Int = l.nothing()\nfn l(c: Conn) -> Int = c.nothing()\nfn m(b: Bool) -> String = b.to_string()",
+        "trait Named[T] { fn named(self) -> T }\nstruct P { x: Int }\nfn f(p: P) -> Int = p.named()",
+        "fn f(b: Bytes) -> Bool = rsa_verify_sha256(b, b, b)\nfn g(s: String) -> Bool with Fs = file_exists(s)\nfn h(n: Int) -> String with Env = env_take(n)\nfn i(b: Bytes) -> Int with Net = http_send(b)",
         // methods and tests
         "struct P { x: Int }\nimpl P { fn me(self) -> P = self\n fn one() -> Int = 1 }",
         "test \"a\" { let x = 1 }",
@@ -2144,5 +2152,5 @@ fn bodies_agree_on_edge_cases() {
     ];
     let (diffs, same, waiting) = with_case_files("bodies", &cases, compare_bodies);
     assert!(diffs.is_empty(), "{}", diffs.join("\n"));
-    assert_eq!(waiting.values().sum::<usize>(), 11, "{same}: {waiting:#?}");
+    assert_eq!(waiting.values().sum::<usize>(), 7, "{same}: {waiting:#?}");
 }

@@ -76,7 +76,11 @@ proved: 'std/json:number' requires 0 <= start && start < b.len() (std/json:eleme
 proved: 'at' requires 0 <= index < len() (std/json:hint)
 proved: 'at' requires 0 <= index < len() (std/json:hint)
 proved: 'at' requires 0 <= index < len() (std/json:first_of)
+proved: invariant first < 0 || (0 <= i && i < b.len()): on entry (std/json:array)
+proved: invariant first < 0 || (0 <= i && i < b.len()): kept by each pass (std/json:array)
 proved: 'std/json:number' requires 0 <= start && start < b.len() (std/json:array)
+proved: invariant first < 0 || (0 <= i && i < b.len()): on entry (std/json:objects)
+proved: invariant first < 0 || (0 <= i && i < b.len()): kept by each pass (std/json:objects)
 proved: 'at' requires 0 <= index < len() (std/json:objects)
 proved: invariant 0 <= next && next <= like.len(): on entry (std/json:object)
 proved: invariant 0 <= next && next <= like.len(): kept by each pass (std/json:object)
@@ -335,4 +339,4 @@ proved: 'push' requires 0 <= byte <= 255 (std/base64:decoded)
 proved: invariant 0 <= i: on entry (std/base64:check)
 proved: invariant 0 <= i: kept by each pass (std/base64:check)
 proved: 'at' requires 0 <= index < len() (std/base64:check)
-proved: 381 operation(s) do not overflow
+proved: 380 operation(s) do not overflow

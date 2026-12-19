@@ -833,11 +833,14 @@ fn array(b: Bytes, start: Int, depth: Int) -> Result[Parsed, Error] {
     }
   }
   var items: Array[Value] = []
-  while true {
+  // (The byte at `i`, so that it is read once.)
+  var first = c
+  while true
+    invariant first < 0 || (0 <= i && i < b.len())
+  {
     // (A number is read without asking what else it may be. Each is taken
     // apart and put in where it is read: a `Parsed` is never made.)
     var at = i
-    let first = byte(b, i)
     if first == 45 || is_digit(first) {
       let Parsed { value: x, next: end } = number(b, i)?
       items = items.push(x)
@@ -847,8 +850,12 @@ fn array(b: Bytes, start: Int, depth: Int) -> Result[Parsed, Error] {
       items = items.push(x)
       at = end
     }
-    i = if byte(b, at) > 32 { at } else { skip_run(b, at) }
-    let c = byte(b, i)
+    i = at
+    var c = byte(b, i)
+    if c <= 32 {
+      i = skip_run(b, i)
+      c = byte(b, i)
+    }
     if c == 93 {
       return Ok(Parsed { value: Array(items), next: i + 1 })
     }
@@ -856,8 +863,10 @@ fn array(b: Bytes, start: Int, depth: Int) -> Result[Parsed, Error] {
       return syntax(b, i, "expected ',' or ']'")
     }
     i = i + 1
-    if byte(b, i) <= 32 {
+    first = byte(b, i)
+    if first <= 32 {
       i = skip_run(b, i)
+      first = byte(b, i)
     }
   }
   syntax(b, i, "expected ']'")
@@ -869,12 +878,16 @@ fn array(b: Bytes, start: Int, depth: Int) -> Result[Parsed, Error] {
 fn objects(b: Bytes, from: Int, depth: Int, like: Value) -> Result[Parsed, Error] {
   var i = from
   var items: Array[Value] = []
-  while true {
+  // (The byte at `i`, so that it is read once.)
+  var first = byte(b, i)
+  while true
+    invariant first < 0 || (0 <= i && i < b.len())
+  {
     let n = items.len()
     // (Each is taken apart and put in where it is read: a `Parsed` is never
     // made, and no variable holds the value.)
     var at = i
-    if byte(b, i) == 123 {
+    if first == 123 {
       let Parsed { value: x, next: end } = nested(b, i, depth, if n > 0 { items.at(n - 1) } else { like })?
       items = items.push(x)
       at = end
@@ -883,8 +896,12 @@ fn objects(b: Bytes, from: Int, depth: Int, like: Value) -> Result[Parsed, Error
       items = items.push(x)
       at = end
     }
-    i = if byte(b, at) > 32 { at } else { skip_run(b, at) }
-    let c = byte(b, i)
+    i = at
+    var c = byte(b, i)
+    if c <= 32 {
+      i = skip_run(b, i)
+      c = byte(b, i)
+    }
     if c == 93 {
       return Ok(Parsed { value: Array(items), next: i + 1 })
     }
@@ -892,8 +909,10 @@ fn objects(b: Bytes, from: Int, depth: Int, like: Value) -> Result[Parsed, Error
       return syntax(b, i, "expected ',' or ']'")
     }
     i = i + 1
-    if byte(b, i) <= 32 {
+    first = byte(b, i)
+    if first <= 32 {
       i = skip_run(b, i)
+      first = byte(b, i)
     }
   }
   syntax(b, i, "expected ']'")
@@ -968,21 +987,30 @@ fn object(b: Bytes, start: Int, depth: Int, like: Array[(String, Value)]) -> Res
     if slot == -1 {
       return syntax(b, i, "the field \"${name}\" is in this object twice")
     }
-    i = if byte(b, name_end) == 58 { name_end } else { skip_run(b, name_end) }
+    i = name_end
     if byte(b, i) != 58 {
-      return syntax(b, i, "expected ':' after the field name")
+      i = skip_run(b, i)
+      if byte(b, i) != 58 {
+        return syntax(b, i, "expected ':' after the field name")
+      }
     }
     // After the `:` there is most often one space, or none. (`skip_run` is
     // called where there is more. After a `,` it always is: an object
     // written over lines has an indent there.)
-    i = if byte(b, i + 1) == 32 { i + 2 } else { i + 1 }
-    if byte(b, i) <= 32 {
+    i = i + 1
+    var first = byte(b, i)
+    if first == 32 {
+      i = i + 1
+      first = byte(b, i)
+    }
+    if first <= 32 {
       i = skip_run(b, i)
+      first = byte(b, i)
     }
     // (Each is taken apart and put in where it is read: a `Parsed` is never
     // made, and no variable holds the value.)
     var at = i
-    if opens(byte(b, i)) {
+    if opens(first) {
       let Parsed { value: x, next: end } = nested(b, i, depth, hint(like, if known >= 0 { next - 1 } else { -1 }, fields))?
       fields = fields.push((name, x))
       at = end
@@ -994,8 +1022,12 @@ fn object(b: Bytes, start: Int, depth: Int, like: Array[(String, Value)]) -> Res
     if !same && fields.len() > 8 {
       names = with_last(names, fields, slot)
     }
-    i = if byte(b, at) == 44 { at } else { skip_run(b, at) }
-    let c = byte(b, i)
+    i = at
+    var c = byte(b, i)
+    if c <= 32 {
+      i = skip_run(b, i)
+      c = byte(b, i)
+    }
     if c == 125 {
       return Ok(Parsed { value: Object(fields), next: i + 1 })
     }

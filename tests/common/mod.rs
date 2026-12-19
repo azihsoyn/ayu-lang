@@ -14,11 +14,22 @@ pub fn wasm(src: &str) -> Vec<u8> {
 
 /// The module that the code generator written in Ayu makes of `src`.
 pub fn by_selfhost(name: &str, src: &str) -> Vec<u8> {
+    selfhost_module(name, src, &[])
+}
+
+/// The same with its tests, for `ayu test`.
+pub fn tests_by_selfhost(name: &str, src: &str) -> Vec<u8> {
+    selfhost_module(name, src, &["--tests"])
+}
+
+fn selfhost_module(name: &str, src: &str, options: &[&str]) -> Vec<u8> {
     let file = std::env::temp_dir().join(format!("ayu-selfhost-{name}-{}.ayu", std::process::id()));
     std::fs::write(&file, src).unwrap();
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_ayu"))
         .current_dir(env!("CARGO_MANIFEST_DIR"))
-        .args(["run", "selfhost/codegen", "--", file.to_str().unwrap()])
+        .args(["run", "selfhost/codegen", "--"])
+        .args(options)
+        .arg(&file)
         .output()
         .unwrap();
     std::fs::remove_file(&file).unwrap();

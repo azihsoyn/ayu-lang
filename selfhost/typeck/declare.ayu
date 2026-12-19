@@ -168,7 +168,7 @@ fn result_index() -> Int = 5
 fn capabilities() -> List[String] = ["Stdio", "Fs", "Net", "Clock", "Random", "Env", "Spawn", "Ffi", "Dom", "Db", "Log", "Process", "Signal", "Test"].to_list()
 
 // What follows the last `.` or `:` of `name`: the item of `path.item`.
-fn last_part(name: String) -> String {
+pub fn last_part(name: String) -> String {
   let b = name.to_bytes()
   var k = b.len() - 1
   while k >= 0 {

@@ -12,8 +12,8 @@ fn lower_tests(items: List[parser.Item]) -> Result[List[parser.Item], TypeError]
       parser.FnItem(f) if !f.cases.is_empty() => {
         check_run_places(f.body)?
         for (j, c) in f.cases.enumerate() {
-          out = out.push(parser.FnItem(case_body(f, c)))
-          out = out.push(parser.FnItem(inputs_first(case_test(f, c, tests, j)?)))
+          out = out.push(parser.FnItem(with_mark(case_body(f, c), "body", tests, j, c)))
+          out = out.push(parser.FnItem(with_mark(inputs_first(case_test(f, c, tests, j)?), "case", tests, j, c)))
         }
         tests = tests + 1
       },
@@ -118,6 +118,63 @@ fn made_input(p: parser.Param) -> parser.Stmt =
 
 fn input(p: parser.Param, kind: parser.ExprKind) -> parser.Stmt =
   parser.SLet(parser.LetStmt { name: p.name, mutable: false, ty: Some(p.ty), value: parser.Expr { kind: kind, span: p.span }, span: p.span })
+
+// What a test's case is called by, when it runs: its test's and its own
+// place, and whether it takes a value or has inputs.
+pub struct CaseMark {
+  // `case`, which runs the `each case` around it, or `body`.
+  kind: String
+  test_index: Int
+  case_index: Int
+  name: String
+  takes_value: Bool
+  has_inputs: Bool
+}
+
+// `f` with that on it, as an attribute that no source can write.
+fn with_mark(f: parser.FnDecl, kind: String, test_index: Int, case_index: Int, c: parser.CaseDecl) -> parser.FnDecl {
+  let arg = fn(name: String, v: parser.AttrValue) -> parser.AttrArg { parser.AttrArg { name: name, value: Some(v), span: f.span } }
+  let flag = fn(b: Bool) -> parser.AttrValue { parser.AInt(if b { 1 } else { 0 }) }
+  let args = [
+    arg(kind, parser.AStr(c.name))
+    arg("test", parser.AInt(test_index))
+    arg("case", parser.AInt(case_index))
+    arg("takes", flag(c.param.is_some()))
+    arg("inputs", flag(!c.inputs.is_empty()))
+  ]
+  parser.FnDecl {
+    name: f.name,
+    generics: f.generics,
+    bounds: f.bounds,
+    owner: f.owner,
+    effect_params: f.effect_params,
+    public: f.public,
+    package: f.package,
+    params: f.params,
+    ret: f.ret,
+    effects: f.effects,
+    contracts: f.contracts,
+    test_name: f.test_name,
+    cases: f.cases,
+    attrs: f.attrs.append(parser.Attribute { name: " case", args: args.to_list(), span: f.span }),
+    body: f.body,
+    span: f.span,
+  }
+}
+
+pub fn case_mark(f: parser.FnDecl) -> Option[CaseMark] {
+  let a = f.attrs.find(fn(a: parser.Attribute) -> Bool { a.name == " case" })?
+  let number = fn(i: Int) -> Int {
+    match a.args.to_array().get(i) {
+      Some(parser.AttrArg { name: _, value: Some(parser.AInt(n)), span: _ }) => n,
+      _ => 0,
+    }
+  }
+  match a.args {
+    Cons(parser.AttrArg { name: kind, value: Some(parser.AStr(name)), span: _ }, _) => Some(CaseMark { kind: kind, test_index: number(1), case_index: number(2), name: name, takes_value: number(3) == 1, has_inputs: number(4) == 1 }),
+    _ => None,
+  }
+}
 
 // A function made of the test `f`.
 fn test_fn(f: parser.FnDecl, name: String, test_name: Option[String], params: List[parser.Param], body: parser.Expr, s: parser.Span) -> parser.FnDecl =

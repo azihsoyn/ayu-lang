@@ -1,0 +1,84 @@
+// A test's cases (SPEC §12.2): `run case(v)` keeps `v` in a global while the
+// host runs the case, which is a function of its own, and drops it after.
+import "ir"
+import "typeck"
+import "wasm"
+
+fn case_cell(w: Whole, t: typeck.Ty) -> Option[Int] = match value_type(t) {
+  Some(v) => w.cells.get(v),
+  None => None,
+}
+
+fn run_case(cx: Cx, c: wasm.Code, i: Int, value: Option[ir.Expr]) -> wasm.Code {
+  let ran = fn(now: wasm.Code) -> wasm.Code { now.i32_const(i).i32_const(0).i32_const(0).call(runtime(cx, "RunCase")) }
+  match value {
+    None => ran(c),
+    Some(v) => match case_cell(cx.w, v.ty) {
+      Some(cell) => {
+        let done = ran(expr(cx, c, v).global_set(cell))
+        if ir.managed(v.ty) { drop_value(cx, done.global_get(cell), v.ty) } else { done }
+      },
+      // (No case reads it.)
+      None => {
+        let made = expr(cx, c, v)
+        ran(if has_value(v.ty) { drop_value(cx, made, v.ty) } else { made })
+      },
+    },
+  }
+}
+
+// The types of the values that cases take, as Wasm has them.
+fn case_values(fs: Array[ir.Fn]) -> Array[Int] = fs.fold(Map.new(), fn(found: Map[Int, Bool], f: ir.Fn) -> Map[Int, Bool] {
+  ir.roots(f).fold(found, fn(from: Map[Int, Bool], e: ir.Expr) -> Map[Int, Bool] { ir.each(e, from, case_value) })
+}).keys()
+
+fn case_value(found: Map[Int, Bool], e: ir.Expr) -> Map[Int, Bool] = match (e.kind, value_type(e.ty)) {
+  (ir.ECaseValue, Some(v)) => found.insert(v, true),
+  _ => found,
+}
+
+fn runs_cases(f: ir.Fn) -> Bool = ir.roots(f).any(fn(e: ir.Expr) -> Bool {
+  ir.each(e, false, fn(found: Bool, x: ir.Expr) -> Bool {
+    found || match x.kind {
+      ir.ECaseRun(_, _, _) => true,
+      _ => false,
+    }
+  })
+})
+
+// A global of 0 of this type.
+fn zero_global(t: Int) -> wasm.Global {
+  let none = wasm.no_code()
+  let start = if t == wasm.type_i64() { none.i64_const(0) } else if t == wasm.type_f64() { none.f64_const(0) } else if t == wasm.type_f32() { none.f32_const(0) } else { none.i32_const(0) }
+  wasm.Global { ty: t, changes: true, start: start }
+}
+
+fn mark_of(p: ir.Program, f: ir.Fn) -> Option[typeck.CaseMark] = match declared(p, f) {
+  Some(decl) => typeck.case_mark(decl),
+  None => None,
+}
+
+// What a function called from outside is exported as.
+fn export_name(p: ir.Program, f: ir.Fn) -> String = match (mark_of(p, f), declared(p, f)) {
+  (Some(m), _) => "${m.kind}:${m.test_index}:${m.case_index}",
+  (None, Some(decl)) => match decl.test_name {
+    Some(t) => "test:${t}",
+    None => decl.name,
+  },
+  (None, None) => f.name,
+}
+
+// The lines of `ayu:cases`, one for each case.
+fn case_lines(p: ir.Program, fs: Array[ir.Fn]) -> String = fs.map(fn(f: ir.Fn) -> String { case_line(p, f).unwrap_or("") }).join("")
+
+fn case_line(p: ir.Program, f: ir.Fn) -> Option[String] {
+  let m = mark_of(p, f)?
+  if m.kind != "case" {
+    return None
+  }
+  // (The test of a case is `test / case`.)
+  let whole = declared(p, f)?.test_name.unwrap_or("")
+  let test_name = whole.drop_last(m.name.len() + 3)
+  let flag = fn(b: Bool) -> Int { if b { 1 } else { 0 } }
+  Some("${m.test_index}\t${m.case_index}\t${on_one_line(test_name)}\t${on_one_line(m.name)}\t${flag(m.takes_value)}\t${flag(m.has_inputs)}\n")
+}

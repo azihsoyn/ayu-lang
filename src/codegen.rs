@@ -16244,14 +16244,43 @@ impl RcPlan {
             .if_(BlockType::Empty)
             .return_()
             .end();
+        self.release_object(s, object, count, true);
+    }
+
+    /// [`Self::release`], for a local that is known to hold an object.
+    /// `ends` says that static objects are as common as others (the `Nil`
+    /// at the end of each list, the leaves of a tree): they are asked for
+    /// first.
+    fn release_object(&self, s: &mut InstructionSink<'_>, object: u32, count: u32, ends: bool) {
         s.local_get(object).i32_const(HEADER as i32).i32_sub();
         if self.atomic {
             s.i32_atomic_load(mem(HDR_RC, 2));
         } else {
             s.i32_load(mem(HDR_RC, 2));
         }
-        s.local_tee(count)
-            .i32_const(0)
+        s.local_tee(count);
+        let one_less = |s: &mut InstructionSink<'_>| {
+            s.local_get(object)
+                .i32_const(HEADER as i32)
+                .i32_sub()
+                .local_get(count)
+                .i32_const(1)
+                .i32_sub()
+                .i32_store(mem(HDR_RC, 2));
+        };
+        if !self.atomic && !ends {
+            // Most objects have one reference: one test for those. Of the
+            // others, a static one has a count below 0, which stays.
+            s.i32_const(1).i32_ne().if_(BlockType::Empty);
+            s.local_get(count)
+                .i32_const(1)
+                .i32_gt_s()
+                .if_(BlockType::Empty);
+            one_less(s);
+            s.end().return_().end();
+            return;
+        }
+        s.i32_const(0)
             .i32_lt_s()
             .if_(BlockType::Empty)
             .return_()
@@ -16274,13 +16303,7 @@ impl RcPlan {
                 .i32_const(1)
                 .i32_gt_s()
                 .if_(BlockType::Empty);
-            s.local_get(object)
-                .i32_const(HEADER as i32)
-                .i32_sub()
-                .local_get(count)
-                .i32_const(1)
-                .i32_sub()
-                .i32_store(mem(HDR_RC, 2));
+            one_less(s);
             s.return_().end();
         }
     }
@@ -16323,14 +16346,32 @@ impl RcPlan {
         let counter = l.i64(); // a channel counter
         let mut f = l.function();
         let mut s = f.instructions();
+        // Whether an object's last field is one of the same type, which is
+        // dropped by looping.
+        let again = !matches!(types.kind(ty), TyKind::Adt(a, _) if *a == ARRAY || *a == CHAN)
+            && fields_of(types, program, ty)
+                .iter()
+                .any(|(_, fields)| fields.iter().rfind(|t| managed(types, **t)) == Some(&ty));
         if word {
-            s.local_get(param).i64_const(WORD_FLOAT).i64_ge_u();
-            s.if_(BlockType::Empty).return_().end();
+            s.local_get(param);
+            is_cell(&mut s);
+            s.i32_eqz().if_(BlockType::Empty).return_().end();
             s.local_get(param).i32_wrap_i64().local_set(object);
         }
-        s.loop_(BlockType::Empty);
-        self.release(&mut s, object, count);
-        s.i32_const(0).local_set(next);
+        if again {
+            s.loop_(BlockType::Empty);
+        }
+        if !word || again {
+            s.local_get(object)
+                .i32_eqz()
+                .if_(BlockType::Empty)
+                .return_()
+                .end();
+        }
+        self.release_object(&mut s, object, count, again);
+        if again {
+            s.i32_const(0).local_set(next);
+        }
         // Whether every object of the type is in a page: a struct or an
         // enum whose largest case is small enough.
         let mut paged = false;
@@ -16409,6 +16450,9 @@ impl RcPlan {
                 ) && fields_of(types, program, ty)
                     .iter()
                     .all(|(_, fields)| header + SLOT * fields.len() as u32 <= PAGED_MAX as u32);
+                // The variants that hold something, each tested in the `else`
+                // of the one before.
+                let mut tested = 0;
                 for (tag, fields) in fields_of(types, program, ty) {
                     let held: Vec<(usize, Ty)> = fields
                         .iter()
@@ -16420,6 +16464,10 @@ impl RcPlan {
                         continue;
                     }
                     if let Some(tag) = tag {
+                        if tested > 0 {
+                            s.else_();
+                        }
+                        tested += 1;
                         s.local_get(kind)
                             .i32_const(tag)
                             .i32_eq()
@@ -16434,9 +16482,9 @@ impl RcPlan {
                             self.drop_at(&mut s, types, *fty, at, counter);
                         }
                     }
-                    if tag.is_some() {
-                        s.end();
-                    }
+                }
+                for _ in 0..tested {
+                    s.end();
                 }
             }
             _ => {}
@@ -16452,9 +16500,11 @@ impl RcPlan {
             // list.
             free_object(&mut s, paged, object, count, page);
         }
-        s.local_get(next).local_set(object);
-        s.br(0);
-        s.end();
+        if again {
+            s.local_get(next).local_set(object);
+            s.br(0);
+            s.end();
+        }
         s.end();
         f
     }

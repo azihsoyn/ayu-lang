@@ -332,6 +332,7 @@ pub fn generate(p: ir.Program) -> Result[Bytes, String] {
   for g in bodies {
     functions = functions.push(wasm.Function { of: drops.pointer_type, locals: [], code: captured_drop(drops, captured.get_or(g, Nil)), name: "${name_of(p, p.funcs.at(g))}.drop" })
   }
+  let signatures = types.all
   let data = w.statics.data
   let heap = statics_start + data.len()
   let i32_global = fn(n: Int) -> wasm.Global { wasm.Global { ty: wasm.type_i32(), changes: true, start: wasm.no_code().i32_const(n) } }
@@ -341,7 +342,10 @@ pub fn generate(p: ir.Program) -> Result[Bytes, String] {
   Ok(wasm.encode(wasm.Module {
     types: types.all,
     imports: imports.map(fn(f: (String, String, wasm.FuncType)) -> wasm.Import { wasm.Import { module: f.0, name: f.1, of: kind(f.2) } }),
-    functions: functions.concat(inside),
+    functions: functions.concat(inside).map(fn(f: wasm.Function) -> wasm.Function {
+      let (code, locals) = wasm.coalesced(f.code, signatures.at(f.of).params.len(), f.locals)
+      wasm.Function { of: f.of, locals: locals, code: code, name: f.name }
+    }),
     globals: [i32_global(heap), i32_global(0), i64_global(0), i64_global(0), i64_global(0)],
     exports: roots.concat(known),
     table: bodies.map(fn(g: Int) -> Int { at.at(g) }).concat(bodies.enumerate().map(fn(x: (Int, Int)) -> Int { first_captured + x.0 })),

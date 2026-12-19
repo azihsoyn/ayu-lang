@@ -1752,7 +1752,7 @@ fn bodies_agree_on_the_repository() {
     println!("{same} functions agree; waiting: {waiting:#?}");
     assert!(diffs.is_empty(), "{}", diffs.join("\n"));
     assert!(
-        same >= 3149,
+        same >= 3380,
         "only {same} functions are checked: {waiting:#?}"
     );
 }
@@ -2172,6 +2172,8 @@ fn bodies_agree_on_edge_cases() {
         "extern \"m\" fn a(x: Int, y: Float) -> Bool\nextern \"m\" fn b(x: Bool)\nextern \"m\" fn c(x: String) -> Int\nextern \"m\" fn d(x: Int) -> String\nextern \"m\" fn e(x: Int) -> Int with Stdio",
         "fn f(x: Int) -> Int = x + ?rest\nfn g() -> String { let y: Int = ?y\n ?out }\nfn h(x: Int) -> Int requires ?why = x",
         "bench \"a\" { let xs = [1, 2]\n measure { xs.len() } }\nbench \"b\" { let x = 1 }\nbench \"c\" { measure { 1 }\n measure { 2 } }\nbench \"d\" { for i in 0..2 { measure { i } } }\nfn f() { measure { 1 } }\nbench \"e\" { measure { 1 }\n 3 }\nbench \"g\" { let f = fn() { measure { 1 } }\n f() }\nbench \"h\" { measure { \"a\" + \"b\" } }",
+        // constants
+        "const A = 1\nconst B = A + 2 * -3\nconst C = [A, B]\nconst D = Some(A)\nstruct P { x: Int }\nconst E = P { x: B }\nconst F = G + 1\nconst G = H\nconst H = F\nconst I = I\nfn f() -> Int = 1\nconst J = f()\nconst K = \"a${A}\"\nconst L = (A, true)\nfn g() -> Int = A + C.len()",
         // type parameters
         "fn id[T](x: T) -> T = x\nfn pair[A, B](a: A, b: B) -> (A, B) = (a, b)\nfn swap[A, B](p: (A, B)) -> (B, A) = pair(p.1, p.0)\nfn first[T](xs: List[T]) -> Option[T] = match xs { Cons(x, _) => Some(x), Nil => None }\nfn each[T, U](xs: List[T], f: fn(T) -> U) -> List[U] = xs.map(f)\nstruct Box[T] { v: T }\nimpl[T] Box[T] { fn get(self) -> T = self.v\n fn put(self, v: T) -> Box[T] = Box { v: v } }\nfn bad[T](x: T) -> Int = x\nfn worse[T, U](x: T) -> U = x",
         "fn sum[T: Add](a: T, b: T) -> T = a + b\nfn neg[T: Neg](a: T) -> T = -a\nfn less[T: Ord](a: T, b: T) -> Bool = a < b\nfn same[T: Eq](a: T, b: T) -> Bool = a == b && !(a != b)\nfn text[T: Show](a: T) -> String = \"${a}\" + a.to_string()\nfn a[T](x: T, y: T) -> T = x + y\nfn b[T](x: T) -> T = -x\nfn c[T](x: T, y: T) -> Bool = x < y\nfn d[T](x: T, y: T) -> Bool = x == y\nfn e[T](x: T) -> String = \"${x}\"\nfn f[T](x: T) -> String = x.to_string()\nfn g[T](x: T) -> Int = x.nope()\nstruct P { x: Int }\nfn h(p: P) -> P = -p",
@@ -2186,5 +2188,5 @@ fn bodies_agree_on_edge_cases() {
     ];
     let (diffs, same, waiting) = with_case_files("bodies", &cases, compare_bodies);
     assert!(diffs.is_empty(), "{}", diffs.join("\n"));
-    assert_eq!(waiting.values().sum::<usize>(), 12, "{same}: {waiting:#?}");
+    assert_eq!(waiting.values().sum::<usize>(), 10, "{same}: {waiting:#?}");
 }

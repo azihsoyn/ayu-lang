@@ -1,0 +1,73 @@
+// Constants' values: what the compiler may be asked to work out (SPEC §6).
+
+import "parser"
+
+// That `e`, a constant's value or a part of one, is a constant expression.
+fn constant_expr(fx: Fx, e: parser.Expr) -> Result[(), Stop] {
+  let parts = match e.kind {
+    parser.EInt(_) => Nil,
+    parser.EFloat(_) => Nil,
+    parser.EChar(_) => Nil,
+    parser.EBool(_) => Nil,
+    parser.EUnit => Nil,
+    parser.EStr(_) => Nil,
+    parser.EVar(name) if constant(fx, name).is_some() => {
+      let (found, seen) = const_reaches(fx, name, [])
+      if found {
+        return wrong(e.span, "'${fx.sig.decl.name}' is worked out from itself, through ${seen.join(", ")}")
+      }
+      Nil
+    },
+    parser.EUnary(_, _) => children(e),
+    parser.EBinary(_, _, _) => children(e),
+    parser.EList(_) => children(e),
+    parser.ECtor(_, _) => children(e),
+    parser.EStruct(_, _) => children(e),
+    _ => return wrong(e.span, "a constant's value is worked out by the compiler: literals, other constants, operators, and arrays, constructors and structs of them; for anything else, write a function"),
+  }
+  for x in parts {
+    constant_expr(fx, x)?
+  }
+  Ok(())
+}
+
+// The constant that `name` is here.
+fn constant(fx: Fx, name: String) -> Option[parser.FnDecl] = match find_fn(fx, name) {
+  Some(fi) => {
+    let d = fx.g.sigs.at(fi).decl
+    if is_const(d) { Some(d) } else { None }
+  },
+  None => None,
+}
+
+// Whether the value of the constant `name` needs the one being checked, and
+// the constants met on the way, which are `seen` already.
+fn const_reaches(fx: Fx, name: String, seen: Array[String]) -> (Bool, Array[String]) {
+  if name == fx.sig.decl.name {
+    return (true, seen)
+  }
+  if seen.contains(name) {
+    return (false, seen)
+  }
+  let now = seen.push(name)
+  match constant(fx, name) {
+    Some(d) => names_reach(fx, d.body, now),
+    None => (false, now),
+  }
+}
+
+fn names_reach(fx: Fx, e: parser.Expr, seen: Array[String]) -> (Bool, Array[String]) {
+  var now = seen
+  match e.kind {
+    parser.EVar(name) => return const_reaches(fx, name, now),
+    _ => {},
+  }
+  for x in children(e) {
+    let (found, after) = names_reach(fx, x, now)
+    now = after
+    if found {
+      return (true, now)
+    }
+  }
+  (false, now)
+}

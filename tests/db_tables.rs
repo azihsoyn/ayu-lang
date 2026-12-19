@@ -574,3 +574,42 @@ pub fn main() with Stdio {
         ]
     );
 }
+
+/// A tuple is a row's columns in their order, whatever they are called. An
+/// error says the column and what was expected, and nothing of the row's value.
+#[test]
+fn a_tuple_is_read_by_place() {
+    let src = r#"import "std/db"
+
+fn shown[T: db.Row + Show](_of: Option[T], text: String) -> String {
+  let rows: Result[Array[T], db.Error] = db.read_rows(text)
+  match rows {
+    Ok(all) => "${all}"
+    Err(e) => "${e}"
+  }
+}
+
+pub fn main() with Stdio {
+  let two: Option[(Int, Int)] = None
+  let three: Option[(Int, Option[String], String)] = None
+  let six: Option[(Int, Int, Int, Int, Int, Int)] = None
+  print(shown(two, "[{\"b\": 1, \"a\": 2}, {\"b\": 3, \"a\": 4}]"))
+  print(shown(three, "[{\"z\": 1, \"y\": null, \"x\": \"t\"}]"))
+  print(shown(six, "[{\"a\": 1, \"b\": 2, \"c\": 3, \"d\": 4, \"e\": 5, \"f\": 6}]"))
+  print(shown(two, "[{\"b\": 1, \"a\": \"hidden\"}]"))
+  print(shown(two, "[{\"b\": 1}]"))
+  print(shown(two, "[{\"a\": 1, \"b\": 2, \"c\": 3}]"))
+}
+"#;
+    let out = common::printed(src);
+    let out: Vec<String> = out.iter().map(|v| v.to_string()).collect();
+    let expected = [
+        "[(1, 2), (3, 4)]",
+        r#"[(1, None, "t")]"#,
+        "[(1, 2, 3, 4, 5, 6)]",
+        "a row is not what is read: row[0].a: expected an Int, found a String",
+        "a row is not what is read: row[0]: expected a row of 2 columns: a tuple reads one for each of its values",
+        "a row is not what is read: row[0]: expected a row of 2 columns: a tuple reads one for each of its values",
+    ];
+    assert_eq!(out, expected);
+}

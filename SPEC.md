@@ -9653,7 +9653,9 @@ struct Line = Order pick(id, total) + Customer pick(email) derives Row
 - A value reads a row of one column: `std/db` has `Row` for the numbers, `Bool`, `String`,
   `Bytes`, dates and times, `uuid.Uuid`, `json.Value`, and an `Option`, a list, a `Map`, a
   `PII` or a `Secret` of what `FromJson` reads. A type of the program's own that is a value,
-  such as an enum, says so in one line, with `row.value()`. A field is read by its type's
+  such as an enum, says so in one line, with `row.value()`. A tuple of two to six values
+  reads a row of as many columns in their order, whatever they are called:
+  `let rows: Array[(Int, String)] = pool.rows(t"select id, plan from customers")?`. A field is read by its type's
   `FromJson`, so a struct in a `jsonb` column derives that.
 - `Order.as("o")` is the table in a statement that calls it `o`: its columns
   (`o.total`), which also say the table (`o.source()`, `"orders" as "o"`) and its
@@ -9664,6 +9666,8 @@ struct Line = Order pick(id, total) + Customer pick(email) derives Row
   Where a field is not a column of a table (a count, a sum), each field is given an
   expression of its type, by its name: `PerPlan.columns(plan: c.plan, orders: ...)`. So a
   field that is forgotten, or is of another type, does not compile.
+- A `select` takes a `db.Choice[T]`: a `db.Selected[T]`, one expression, or a tuple of two
+  to six, `(o.id, o.total)`, whose rows are `(Int, Int)`.
 - What does not show in a type is whether a statement joins the tables its columns are of,
   and whether a table is of a left join, whose columns may be null: a struct takes those
   from a part that is `partial`, whose fields are `Option`s (`struct Email = Customer

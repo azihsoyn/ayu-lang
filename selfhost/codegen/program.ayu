@@ -66,24 +66,58 @@ fn closure_signature(t: typeck.Ty) -> String {
 
 // ------------------------------------------------------------------- sites
 
-// The line of `ayu:sites` for an expression that can stop the program.
+// The lines of `ayu:sites` for an expression that can stop the program: one,
+// or two for a division that can do so in two ways.
 fn site_of(w: ir.Program, ranges: range.Ranges, i: Int, e: ir.Expr) -> Option[String] {
   let line = fn(kind: String, text: String) -> Option[String] { Some("${kind}\t${name_of(w, w.funcs.at(i))}\t${e.span.line}\t${e.span.col}\t${text}\n") }
   // (As if it were a function that requires it.)
   let asks = fn(name: String, text: String) -> Option[String] { Some("requires\t${name}\t${e.span.line}\t${e.span.col}\t${text}\n") }
   let may = !range.cannot_fail(ranges, i, e)
   match e.kind {
-    ir.EAssert(_, _) => line("assert", "assert"),
-    ir.EHole => line("hole", "hole"),
+    // (A clause is its kind and its text.)
+    ir.EAssert(_, _, clause) => match clause.split_once(" ") {
+      Some((kind, text)) => line(kind, on_one_line(text)),
+      None => line("assert", "assert"),
+    },
+    ir.EHole(name) => line("hole", "?${name}"),
     ir.ETask("chan", _, _) => asks("chan", "0 <= capacity <= ${largest_capacity}"),
     ir.ETask("recv", _, _) => asks("recv", "the channel is open or has values"),
     ir.ETask(name, _, _) if name == "send" || name == "close" => asks(name, "the channel is open"),
-    ir.EBinary(op, l, _) if l.ty == typeck.TyInt && (op == "/" || op == "%") => line("divide", op),
+    ir.EBinary(op, l, r) if l.ty == typeck.TyInt && (op == "/" || op == "%") => match r.kind {
+      ir.EInt(n) if n != 0 && n != -1 => None,
+      _ if range.nonzero_divisor(ranges, i, e) => if may { line("overflow", op) } else { None },
+      // The least Int divided by -1 does not fit.
+      _ => {
+        let zero = line("divide", op).unwrap_or("")
+        Some(if may { "${zero}${line("overflow", op).unwrap_or("")}" } else { zero })
+      },
+    },
     ir.EBinary(op, l, _) if l.ty == typeck.TyInt && may && ["+", "-", "*"].contains(op) => line("overflow", op),
-    ir.EUnary("-", _) if may => line("overflow", "-"),
-    ir.EOp(op, _, _) if op.starts_with("NumShift") && may => line("shift", "shift"),
+    ir.EUnary("-", _) if e.ty == typeck.TyInt && may => line("overflow", "-"),
+    ir.EOp(op, _, _) if op.starts_with("NumShift") && may => line("shift", shift_name(op)),
+    ir.EOp(op, _, Cons(on, _)) if !in_prelude(w, w.funcs.at(i)) => {
+      let bytes = on.ty == typeck.TyAdt(7, Nil)
+      // (A byte is checked where the index is proved too.)
+      match typeck.index_check(op, on.ty) {
+        Some(text) if may || bytes && op == "ArraySet" => {
+          let (name, rest) = text.replace("'", "").split_once(" ")?
+          asks(name, rest)
+        },
+        None if bytes && op == "ArrayPush" => asks("push", "0 <= byte <= 255"),
+        _ => None,
+      }
+    },
     _ => None,
   }
+}
+
+// Whether the prelude has it, which looks before it reads an element.
+fn in_prelude(p: ir.Program, f: ir.Fn) -> Bool = f.shared && declared(p, f).map(fn(d: parser.FnDecl) -> Bool { !d.package.starts_with("std/") }).unwrap_or(true)
+
+fn shift_name(op: String) -> String = match op {
+  "NumShiftLeft" => "shift_left",
+  "NumShiftRight" => "shift_right",
+  _ => "shift_right_unsigned",
 }
 
 // The lines for the conditions of a function: where each is, by the number of
@@ -304,10 +338,12 @@ pub fn generate(p: ir.Program) -> Result[Bytes, String] {
       for e in ir.roots(f) {
         for x in ir.each(e, Nil, fn(all: List[ir.Expr], x: ir.Expr) -> List[ir.Expr] { Cons(x, all) }) {
           match site_of(p, ranges, i, x) {
-            Some(line) => {
-              lines = lines.push(line)
-              texts = texts.push(failure_text(line))
-              mine = mine.set(x.id, lines.len())
+            Some(found) => {
+              mine = mine.set(x.id, lines.len() + 1)
+              for line in found.lines() {
+                lines = lines.push("${line}\n")
+                texts = texts.push(failure_text("${line}\n"))
+              }
             },
             None => {},
           }

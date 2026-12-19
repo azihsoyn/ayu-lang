@@ -114,7 +114,7 @@ fn follow(k: Known, before: Walk, st: State, e: ir.Expr) -> (Walk, State, Iv) {
     ir.ELocal(l) => (w, st, if follows(k, l, e.ty) { known(st, l) } else { top() }),
     ir.EMove(l) => (w, st, if follows(k, l, e.ty) { known(st, l) } else { top() }),
     ir.EFloat(_) | ir.EChar(_) | ir.EBool(_) | ir.EUnit | ir.EStr(_) | ir.EDebug | ir.ECaseValue => (w, st, top()),
-    ir.EHole => (w, not_reached(), top()),
+    ir.EHole(_) => (w, not_reached(), top()),
     ir.ESet(l, v) => {
       let (x, after, value) = follow(k, w, st, v)
       (x, if after.live { with_known(after, l, if follows(k, l, v.ty) { value } else { top() }) } else { after }, top())
@@ -181,7 +181,7 @@ fn follow(k: Known, before: Walk, st: State, e: ir.Expr) -> (Walk, State, Iv) {
     ir.EContinue => (at_loop(w, fn(l: (State, State)) -> (State, State) { (l.0, join(l.1, st)) }), not_reached(), top()),
     ir.ECaseRun(_, _, None) => (w, st, top()),
     ir.ECaseRun(_, _, Some(v)) => ignored(follow(k, w, st, v)),
-    ir.EAssert(cond, values) => {
+    ir.EAssert(cond, values, _) => {
       let (x, after, _) = follow(k, w, st, cond)
       // The values are read on the way to failing.
       let (y, _, _) = follow_all(k, x, refined(k, cond, false, after), values)

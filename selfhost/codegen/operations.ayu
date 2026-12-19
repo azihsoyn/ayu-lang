@@ -1,0 +1,313 @@
+// The code of the compiler's operations on arrays, bytes, strings and
+// numbers.
+
+import "ir"
+import "range"
+import "typeck"
+import "wasm"
+
+// The address of the element in `ti`, less where the first one is.
+fn slot_of(cx: Cx, c: wasm.Code, ta: Int, ti: Int, size: Int) -> wasm.Code = fetch(cx, fetch(cx, c, ta), ti).i32_wrap_i64().i32_const(size).i32_shl().i32_add()
+
+fn element_load(c: wasm.Code, t: typeck.Ty, size: Int) -> wasm.Code = match size {
+  0 => if t == typeck.TyBool { c.i32_load8_u(arr_slots) } else { c.i64_load8_u(arr_slots) },
+  _ => load(c, t, arr_slots),
+}
+
+fn element_store(c: wasm.Code, t: typeck.Ty, size: Int, at: Int) -> wasm.Code = match size {
+  0 => if t == typeck.TyBool { c.i32_store8(arr_slots + at) } else { c.i64_store8(arr_slots + at) },
+  _ => store(c, t, arr_slots + at),
+}
+
+// Stops the program where the index in `ti` is not in the array in `ta`, as
+// unsigned numbers: a negative one is past any end.
+fn bounds(cx: Cx, c: wasm.Code, e: ir.Expr, ta: Int, ti: Int) -> wasm.Code = if proved(cx, e) { c } else { fail_if(cx, fetch(cx, fetch(cx, c, ti), ta).i32_load(arr_len).i64_extend_i32_u().i64_ge_u(), e) }
+
+// `a.at(i)`. With `own`, the element has a reference of its own; without, the
+// array, which a variable holds, keeps it.
+fn element_at(cx: Cx, c: wasm.Code, e: ir.Expr, own: Bool) -> wasm.Code = match e.kind {
+  ir.EOp(_, tmps, Cons(a, Cons(i, _))) => {
+    let (ta, ti) = (tmps.to_array().at(0), tmps.to_array().at(1))
+    let held = lent_over(a, Cons(i, Nil))
+    let now = put(cx, expr(cx, put(cx, if held { lend(cx, c, a) } else { expr(cx, c, a) }, ta), i), ti)
+    let (t, size) = elements(a.ty)
+    let value = element_load(slot_of(cx, bounds(cx, now, e, ta, ti), ta, ti, size), t, size)
+    let owned = if own { dup(cx, value, e.ty) } else { value }
+    if held { owned } else { drop_value(cx, fetch(cx, owned, ta), a.ty) }
+  },
+  _ => c.unreachable(),
+}
+
+// How `ayu.array_own` copies the elements: a reference more for each, or not.
+fn counted(t: typeck.Ty) -> Int = if ir.managed(t) { 1 } else { 0 }
+
+// Makes the array in `ta` one that nothing else holds.
+fn array_own(cx: Cx, c: wasm.Code, ta: Int, t: typeck.Ty, size: Int) -> wasm.Code {
+  let shared = alone(fetch(cx, c, ta)).i32_eqz().if_(wasm.NoValue)
+  put(cx, fetch(cx, fetch(cx, shared, ta), ta).i32_load(arr_len).i32_const(counted(t)).i32_const(size).call(runtime(cx, "array_own")), ta).end()
+}
+
+// The same for bytes, with as much room as the number on the stack says.
+fn own_bytes(cx: Cx, c: wasm.Code, ta: Int) -> wasm.Code {
+  let room = cx.scratch + 1
+  let few = fetch(cx, c.local_tee(room), ta).i32_load(arr_cap).i32_gt_u()
+  let copied = alone(fetch(cx, few, ta)).i32_eqz().i32_or().if_(wasm.NoValue)
+  put(cx, fetch(cx, copied, ta).local_get(room).i32_const(0).i32_const(0).call(runtime(cx, "array_own")), ta).end()
+}
+
+// With a value for each place, or none: what `x` gives goes to the local.
+fn keep(cx: Cx, c: wasm.Code, x: ir.Expr, i: Int) -> wasm.Code = if has_value(x.ty) { put(cx, expr(cx, c, x), i) } else { expr(cx, c, x) }
+
+// A byte that is past 255 (or negative, which is larger still).
+fn byte_check(cx: Cx, c: wasm.Code, e: ir.Expr, tx: Int, t: typeck.Ty, size: Int) -> wasm.Code = if size == 0 && t == typeck.TyInt { fail_if(cx, fetch(cx, c, tx).i64_const(255).i64_gt_u(), e) } else { c }
+
+fn operation(cx: Cx, c: wasm.Code, e: ir.Expr, name: String, tmps: Array[Int], xs: List[ir.Expr]) -> wasm.Code = match (name, xs) {
+  ("ArrayGet", _) => element_at(cx, c, e, true),
+  ("ArrayLen", Cons(a, _)) => looking(cx, c, a, fn(now: wasm.Code) -> wasm.Code { now.i32_load(arr_len).i64_extend_i32_u() }),
+  ("ArrayNew", Cons(n, items)) => {
+    let (t, size) = elements(e.ty)
+    let made = expr(cx, c, n).i32_const(size).call(runtime(cx, "array_alloc"))
+    if items.is_empty() {
+      return made
+    }
+    let ta = tmps.at(0)
+    let full = items.to_array().enumerate().fold(put(cx, made, ta), fn(now: wasm.Code, x: (Int, ir.Expr)) -> wasm.Code {
+      if has_value(x.1.ty) { element_store(expr(cx, fetch(cx, now, ta), x.1), t, size, 1.shift_left(size) * x.0) } else { expr(cx, now, x.1) }
+    })
+    fetch(cx, fetch(cx, full, ta).i32_const(items.len()).i32_store(arr_len), ta)
+  },
+  ("ArraySet", Cons(a, Cons(i, Cons(x, _)))) => {
+    let (t, size) = elements(a.ty)
+    let (ta, ti, tx) = (tmps.at(0), tmps.at(1), tmps.at(2))
+    let given = keep(cx, put(cx, expr(cx, put(cx, expr(cx, c, a), ta), i), ti), x, tx)
+    let own = array_own(cx, byte_check(cx, bounds(cx, given, e, ta, ti), e, tx, t, size), ta, t, size)
+    let old = if ir.managed(t) { drop_value(cx, element_load(slot_of(cx, own, ta, ti, size), t, size), t) } else { own }
+    let new = if has_value(t) { element_store(fetch(cx, slot_of(cx, old, ta, ti, size), tx), t, size, 0) } else { old }
+    fetch(cx, new, ta)
+  },
+  ("ArrayPush", Cons(a, Cons(x, _))) => {
+    let (t, size) = elements(a.ty)
+    let (ta, tx, n) = (tmps.at(0), tmps.at(1), cx.scratch + 1)
+    let given = byte_check(cx, keep(cx, put(cx, expr(cx, c, a), ta), x, tx), e, tx, t, size)
+    let shared = alone(fetch(cx, fetch(cx, given, ta).i32_load(arr_len).local_set(n), ta)).i32_eqz()
+    let grows = fetch(cx, shared.local_get(n), ta).i32_load(arr_cap).i32_ge_u().i32_or().if_(wasm.NoValue)
+    let room = put(cx, fetch(cx, grows, ta).local_get(n).i32_const(1).i32_add().i32_const(counted(t)).i32_const(size).call(runtime(cx, "array_own")), ta).end()
+    let put_in = if has_value(t) { element_store(fetch(cx, fetch(cx, room, ta).local_get(n).i32_const(size).i32_shl().i32_add(), tx), t, size, 0) } else { room }
+    fetch(cx, fetch(cx, put_in, ta).local_get(n).i32_const(1).i32_add().i32_store(arr_len), ta)
+  },
+  ("ArrayPop", Cons(a, _)) => {
+    let (t, size) = elements(a.ty)
+    let ta = tmps.at(0)
+    let some = fetch(cx, put(cx, expr(cx, c, a), ta), ta).i32_load(arr_len).if_(wasm.NoValue)
+    let less = fetch(cx, fetch(cx, array_own(cx, some, ta, t, size), ta), ta).i32_load(arr_len).i32_const(1).i32_sub().i32_store(arr_len)
+    let gone = if ir.managed(t) {
+      drop_value(cx, load(fetch(cx, fetch(cx, less, ta), ta).i32_load(arr_len).i32_const(size).i32_shl().i32_add(), t, arr_slots), t)
+    } else {
+      less
+    }
+    fetch(cx, gone.end(), ta)
+  },
+  // `n` copies in an array that nothing else holds and that has the room.
+  ("ArrayFill", Cons(a, Cons(n, Cons(x, _)))) => {
+    let (t, size) = elements(a.ty)
+    let (ta, tn, tx, i) = (tmps.at(0), tmps.at(1), tmps.at(2), cx.scratch + 1)
+    let given = keep(cx, put(cx, expr(cx, put(cx, expr(cx, c, a), ta), n), tn), x, tx)
+    let some = put(cx, fetch(cx, given, tn).i64_const(0).i64_lt_s().if_(wasm.NoValue).i64_const(0), tn).end()
+    let room = alone(fetch(cx, fetch(cx, fetch(cx, some, tn), ta).i32_load(arr_cap).i64_extend_i32_u().i64_gt_u(), ta)).i32_eqz().i32_or().if_(wasm.NoValue).unreachable().end()
+    let full = if !has_value(t) {
+      room
+    } else if size == 0 {
+      let value = fetch(cx, fetch(cx, room, ta).i32_const(arr_slots).i32_add(), tx)
+      fetch(cx, if t == typeck.TyBool { value } else { value.i32_wrap_i64() }, tn).i32_wrap_i64().memory_fill()
+    } else {
+      let around = fetch(cx, room.i32_const(0).local_set(i).block(wasm.NoValue).loop_(wasm.NoValue).local_get(i), tn).i32_wrap_i64().i32_ge_u().br_if(1)
+      let one = dup(cx, fetch(cx, fetch(cx, around, ta).local_get(i).i32_const(size).i32_shl().i32_add(), tx), t)
+      let after = element_store(one, t, size, 0).local_get(i).i32_const(1).i32_add().local_set(i).br(0).end().end()
+      if ir.managed(t) { drop_value(cx, fetch(cx, after, tx), t) } else { after }
+    }
+    fetch(cx, fetch(cx, fetch(cx, full, ta), tn).i32_wrap_i64().i32_store(arr_len), ta)
+  },
+  // A string's bytes, in an array of their own.
+  ("ArrayFromString", Cons(s, _)) => {
+    let (ts, tb) = (tmps.at(0), tmps.at(1))
+    let made = put(cx, fetch(cx, put(cx, expr(cx, c, s), ts), ts).i32_load(str_len).i64_extend_i32_u().i32_const(0).call(runtime(cx, "array_alloc")), tb)
+    let sized = fetch(cx, fetch(cx, made, tb), ts).i32_load(str_len).i32_store(arr_len)
+    let copied = fetch(cx, fetch(cx, fetch(cx, sized, tb).i32_const(arr_slots).i32_add(), ts).i32_const(str_bytes).i32_add(), ts).i32_load(str_len).memory_copy()
+    fetch(cx, drop_value(cx, fetch(cx, copied, ts), s.ty), tb)
+  },
+  ("ArrayRawString", Cons(b, _)) => {
+    let (tb, ts) = (tmps.at(0), tmps.at(1))
+    let made = put(cx, fetch(cx, put(cx, expr(cx, c, b), tb), tb).i32_load(arr_len).i32_const(str_bytes).i32_add().call(runtime(cx, "alloc")), ts)
+    let sized = fetch(cx, fetch(cx, made, ts), tb).i32_load(arr_len).i32_store(str_len)
+    let copied = fetch(cx, fetch(cx, fetch(cx, sized, ts).i32_const(str_bytes).i32_add(), tb).i32_const(arr_slots).i32_add(), tb).i32_load(arr_len).memory_copy()
+    fetch(cx, drop_value(cx, fetch(cx, copied, tb), b.ty), ts)
+  },
+  // The bytes from `from` to `to` of another array, or of a string, after
+  // those of an array made this one's own, with the room.
+  (_, Cons(a, Cons(b, Cons(from, Cons(to, _))))) if name == "ArrayAppend" || name == "ArrayAppendStr" => {
+    let (ta, tb, tf, tt) = (tmps.at(0), tmps.at(1), tmps.at(2), tmps.at(3))
+    let (len_at, bytes_at) = if name == "ArrayAppend" { (arr_len, arr_slots) } else { (str_len, str_bytes) }
+    let held = lent_over(b, Cons(from, Cons(to, Nil)))
+    let second = put(cx, expr(cx, c, a), ta)
+    let both = put(cx, if held { lend(cx, second, b) } else { expr(cx, second, b) }, tb)
+    let given = put(cx, expr(cx, put(cx, expr(cx, both, from), tf), to), tt)
+    let count = fn(x: wasm.Code) -> wasm.Code { fetch(cx, fetch(cx, x, tt), tf).i64_sub().i32_wrap_i64() }
+    let past = fetch(cx, fetch(cx, given, tt), tb).i32_load(len_at).i64_extend_i32_u().i64_gt_u()
+    let within = fail_if(cx, fetch(cx, fetch(cx, past, tf), tt).i64_gt_u().i32_or(), e)
+    let room = own_bytes(cx, count(fetch(cx, within, ta).i32_load(arr_len)).i32_add(), ta)
+    let target = fetch(cx, fetch(cx, room, ta), ta).i32_load(arr_len).i32_add().i32_const(arr_slots).i32_add()
+    let copied = count(fetch(cx, fetch(cx, target, tb), tf).i32_wrap_i64().i32_add().i32_const(bytes_at).i32_add()).memory_copy()
+    let grown = count(fetch(cx, fetch(cx, copied, ta), ta).i32_load(arr_len)).i32_add().i32_store(arr_len)
+    fetch(cx, if held { grown } else { drop_value(cx, fetch(cx, grown, tb), b.ty) }, ta)
+  },
+  // All eight bytes of a word are written, and the array grows by `n`.
+  ("ArrayAppendWord", Cons(a, Cons(word, Cons(n, _)))) => {
+    let (ta, tw, tn) = (tmps.at(0), tmps.at(1), tmps.at(2))
+    let given = put(cx, expr(cx, put(cx, expr(cx, put(cx, expr(cx, c, a), ta), word), tw), n), tn)
+    let within = fail_if(cx, fetch(cx, given, tn).i64_const(8).i64_gt_u(), e)
+    let room = own_bytes(cx, fetch(cx, within, ta).i32_load(arr_len).i32_const(8).i32_add(), ta)
+    let written = fetch(cx, fetch(cx, fetch(cx, room, ta), ta).i32_load(arr_len).i32_add(), tw).i64_store(arr_slots)
+    fetch(cx, fetch(cx, fetch(cx, fetch(cx, written, ta), ta).i32_load(arr_len), tn).i32_wrap_i64().i32_add().i32_store(arr_len), ta)
+  },
+  // Eight bytes from `i`.
+  ("ArrayWord", Cons(b, Cons(i, _))) => {
+    let (tb, ti) = (tmps.at(0), tmps.at(1))
+    let held = lent_over(b, Cons(i, Nil))
+    let given = put(cx, expr(cx, put(cx, if held { lend(cx, c, b) } else { expr(cx, c, b) }, tb), i), ti)
+    let length = fn(x: wasm.Code) -> wasm.Code { fetch(cx, x, tb).i32_load(arr_len).i64_extend_i32_u().i64_gt_u() }
+    let within = fail_if(cx, length(fetch(cx, length(fetch(cx, given, ti)), ti).i64_const(8).i64_add()).i32_or(), e)
+    let word = fetch(cx, fetch(cx, within, tb), ti).i32_wrap_i64().i32_add().i64_load(arr_slots)
+    if held { word } else { drop_value(cx, fetch(cx, word, tb), b.ty) }
+  },
+  // Four or eight bytes of a string, which the prelude says are in it.
+  ("StrWord", Cons(s, Cons(i, Cons(n, _)))) => {
+    let (text, index) = (cx.scratch + 1, cx.scratch + 3)
+    let held = lent_over(s, Cons(i, Nil))
+    let given = expr(cx, if held { lend(cx, c, s) } else { expr(cx, c, s) }, i).local_set(index).local_set(text)
+    let at = given.local_get(text).local_get(index).i32_wrap_i64().i32_add()
+    let word = match n.kind {
+      ir.EInt(8) => at.i64_load(str_bytes),
+      _ => at.i64_load32_u(str_bytes),
+    }
+    if held { word } else { drop_value(cx, word.local_get(text), s.ty) }
+  },
+  // Some of the bytes, in a string of their own as they are.
+  ("ArrayRawStringRange", Cons(b, Cons(from, Cons(to, _)))) => {
+    let (tb, tf, tt, ts) = (tmps.at(0), tmps.at(1), tmps.at(2), tmps.at(3))
+    let held = lent_over(b, Cons(from, Cons(to, Nil)))
+    let given = put(cx, expr(cx, put(cx, expr(cx, put(cx, if held { lend(cx, c, b) } else { expr(cx, c, b) }, tb), from), tf), to), tt)
+    let count = fn(x: wasm.Code) -> wasm.Code { fetch(cx, fetch(cx, x, tt), tf).i64_sub().i32_wrap_i64() }
+    let past = fetch(cx, fetch(cx, fetch(cx, fetch(cx, given, tf), tt).i64_gt_u(), tt), tb).i32_load(arr_len).i64_extend_i32_u().i64_gt_u()
+    let made = put(cx, count(past.i32_or().if_(wasm.NoValue).unreachable().end()).i32_const(str_bytes).i32_add().call(runtime(cx, "alloc")), ts)
+    let target = fetch(cx, count(fetch(cx, made, ts)).i32_store(str_len), ts).i32_const(str_bytes).i32_add()
+    let copied = count(fetch(cx, fetch(cx, target, tb).i32_const(arr_slots).i32_add(), tf).i32_wrap_i64().i32_add()).memory_copy()
+    fetch(cx, if held { copied } else { drop_value(cx, fetch(cx, copied, tb), b.ty) }, ts)
+  },
+  (_, Cons(b, rest)) if bytes_helper(name).is_some() => {
+    let tb = tmps.at(0)
+    let held = lent_over(b, rest)
+    let found = all(cx, fetch(cx, put(cx, if held { lend(cx, c, b) } else { expr(cx, c, b) }, tb), tb), rest).call(runtime(cx, bytes_helper(name).unwrap_or("")))
+    if held { found } else { drop_value(cx, fetch(cx, found, tb), b.ty) }
+  },
+  ("StrLen", Cons(s, _)) => looking(cx, c, s, fn(now: wasm.Code) -> wasm.Code { now.i32_load(str_len).i64_extend_i32_u() }),
+  // The byte, or 0 outside the string.
+  ("StrByte", Cons(s, Cons(i, _))) => {
+    let (text, index) = (cx.scratch + 1, cx.scratch + 3)
+    let held = lent_over(s, Cons(i, Nil))
+    let given = expr(cx, if held { lend(cx, c, s) } else { expr(cx, c, s) }, i).local_set(index).local_set(text)
+    let within = given.local_get(index).local_get(text).i32_load(str_len).i64_extend_i32_u().i64_lt_u().if_(wasm.OneValue(wasm.type_i64()))
+    let byte = within.local_get(text).local_get(index).i32_wrap_i64().i32_add().i32_load8_u(str_bytes).i64_extend_i32_u().else_().i64_const(0).end()
+    if held { byte } else { drop_value(cx, byte.local_get(text), s.ty) }
+  },
+  ("StrFind", Cons(s, Cons(p, _))) => {
+    let (a, b) = (cx.scratch, cx.scratch + 1)
+    let (one, own_s) = look(cx, c, s, Cons(p, Nil))
+    let (two, own_p) = look(cx, one, p, Nil)
+    let found = two.local_set(b).local_tee(a).local_get(b).i64_const(0).call(runtime(cx, "str_find_borrowed"))
+    let left = if own_s { drop_value(cx, found.local_get(a), s.ty) } else { found }
+    if own_p { drop_value(cx, left.local_get(b), p.ty) } else { left }
+  },
+  ("StrCompare", Cons(a, Cons(b, _))) if is_local(a) && is_local(b) => lend(cx, lend(cx, c, a), b).call(runtime(cx, "str_compare_borrowed")),
+  _ => match string_helper(name) {
+    Some(helper) => all(cx, c, xs).call(runtime(cx, helper)),
+    None => number(cx, all(cx, c, xs), e, name),
+  },
+}
+
+// The runtime's function that looks through bytes.
+fn bytes_helper(name: String) -> Option[String] = match name {
+  "ArrayScan" => Some("bytes_scan"),
+  "ArraySkipSpace" => Some("bytes_skip_space"),
+  "ArrayUtf8" => Some("bytes_utf8"),
+  _ => None,
+}
+
+// The runtime's function for an operation on strings that own theirs.
+fn string_helper(name: String) -> Option[String] = match name {
+  "StrFindFrom" => Some("str_find"),
+  "StrSlice" => Some("str_slice"),
+  "StrStartsWith" => Some("str_starts_with"),
+  "StrEndsWith" => Some("str_ends_with"),
+  "StrTrim" => Some("str_trim"),
+  "StrIsInt" => Some("str_is_int"),
+  "StrParseInt" => Some("str_parse_int"),
+  "StrFromChar" => Some("char_to_str"),
+  "StrCompare" => Some("str_compare"),
+  "StrCase" => Some("str_case"),
+  "StrSplit" => Some("str_split"),
+  _ => None,
+}
+
+fn number(cx: Cx, c: wasm.Code, e: ir.Expr, name: String) -> wasm.Code {
+  // Wasm takes a shift's amount modulo 64; Ayu fails outside 0 to 63.
+  let shifts = ["NumShiftLeft", "NumShiftRight", "NumShiftRightUnsigned"].contains(name) && !proved(cx, e)
+  let n = cx.scratch + 4
+  let now = if shifts {
+    fail(cx, c.local_tee(n).i64_const(63).i64_gt_u().if_(wasm.NoValue).local_get(n).global_set(fail_left), e).end().local_get(n)
+  } else {
+    c
+  }
+  let single = match e.kind {
+    ir.EOp(_, _, Cons(a, _)) => a.ty == typeck.TyFloat32,
+    _ => false,
+  }
+  match name {
+    "NumIntToFloat" => now.f64_convert_i64_s(),
+    "NumIntToFloat32" => now.f32_convert_i64_s(),
+    "NumFloatToInt" => if single { now.i64_trunc_sat_f32_s() } else { now.i64_trunc_sat_f64_s() },
+    "NumFloatToFloat32" => now.f32_demote_f64(),
+    "NumFloat32ToFloat" => now.f64_promote_f32(),
+    "NumFloatToBits" => now.i64_reinterpret_f64(),
+    "NumFloatFromBits" => now.f64_reinterpret_i64(),
+    "NumFloor" => if single { now.f32_floor() } else { now.f64_floor() },
+    "NumCeil" => if single { now.f32_ceil() } else { now.f64_ceil() },
+    "NumTrunc" => if single { now.f32_trunc() } else { now.f64_trunc() },
+    "NumSqrt" => if single { now.f32_sqrt() } else { now.f64_sqrt() },
+    "NumAbs" => if single { now.f32_abs() } else { now.f64_abs() },
+    "NumMin" => if single { now.f32_min() } else { now.f64_min() },
+    "NumMax" => if single { now.f32_max() } else { now.f64_max() },
+    "NumCharToInt" => now.i64_extend_i32_u(),
+    "NumIntToChar" => now.i32_wrap_i64(),
+    "NumWrappingAdd" => now.i64_add(),
+    "NumWrappingSub" => now.i64_sub(),
+    "NumWrappingMul" => now.i64_mul(),
+    "NumWrappingNeg" => now.i64_const(-1).i64_mul(),
+    "NumBitAnd" => now.i64_and(),
+    "NumBitOr" => now.i64_or(),
+    "NumBitXor" => now.i64_xor(),
+    "NumBitNot" => now.i64_const(-1).i64_xor(),
+    "NumShiftLeft" => now.i64_shl(),
+    "NumShiftRight" => now.i64_shr_s(),
+    "NumShiftRightUnsigned" => now.i64_shr_u(),
+    "NumRotateRight32" => now.local_set(n).i32_wrap_i64().local_get(n).i32_wrap_i64().i32_rotr().i64_extend_i32_u(),
+    "NumRotateLeft32" => now.local_set(n).i32_wrap_i64().local_get(n).i32_wrap_i64().i32_rotl().i64_extend_i32_u(),
+    "NumCountOnes" => now.i64_popcnt(),
+    "NumLeadingZeros" => now.i64_clz(),
+    "NumTrailingZeros" => now.i64_ctz(),
+    // (`missing` has turned these down.)
+    _ => now.unreachable(),
+  }
+}
+
+// The operations that `operation` has code for, beside `string_helper`'s.
+fn known_operations() -> Array[String] = ["ArrayGet", "ArrayLen", "ArrayNew", "ArraySet", "ArrayPush", "ArrayPop", "ArrayFill", "ArrayFromString", "ArrayRawString", "ArrayUtf8", "ArrayScan", "ArraySkipSpace", "ArrayAppend", "ArrayAppendStr", "ArrayAppendWord", "ArrayWord", "ArrayRawStringRange", "StrLen", "StrByte", "StrWord", "StrFind", "NumIntToFloat", "NumIntToFloat32", "NumFloatToInt", "NumFloatToFloat32", "NumFloat32ToFloat", "NumFloatToBits", "NumFloatFromBits", "NumFloor", "NumCeil", "NumTrunc", "NumSqrt", "NumAbs", "NumMin", "NumMax", "NumCharToInt", "NumIntToChar", "NumWrappingAdd", "NumWrappingSub", "NumWrappingMul", "NumWrappingNeg", "NumBitAnd", "NumBitOr", "NumBitXor", "NumBitNot", "NumShiftLeft", "NumShiftRight", "NumShiftRightUnsigned", "NumRotateRight32", "NumRotateLeft32", "NumCountOnes", "NumLeadingZeros", "NumTrailingZeros"]

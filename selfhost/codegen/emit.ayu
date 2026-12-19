@@ -1,0 +1,675 @@
+// The code of the program's functions, from the trees that
+// `selfhost/perceus` leaves: what owns a reference drops it. It follows
+// `src/codegen.rs`, for programs without tasks, floats and secrets
+// (`missing` in `program.ayu` says which). What that does to make programs
+// fast beyond the counts and the ranges is not here yet.
+
+import "ir"
+import "perceus"
+import "range"
+import "typeck"
+import "wasm"
+
+// What the code of every function needs to know.
+struct Whole {
+  p: ir.Program
+  ranges: range.Ranges
+  // Which parameters of each function are borrowed.
+  lent: Array[Array[Bool]]
+  // The number of each function in the module.
+  at: Array[Int]
+  // Of each closure, its slot in the table; what drops its values is
+  // `closures` after it.
+  slots: Array[Int]
+  closures: Int
+  // The numbers of the runtime's functions and of the host's, by name.
+  named: Map[String, Int]
+  types: Map[String, Int]
+  drops: Drops
+  statics: Statics
+  // The site of each expression that can fail, by function and number.
+  sites: Array[Array[Int]]
+}
+
+// One function's, where the code being written is.
+struct Cx {
+  w: Whole
+  // The function's number in the program.
+  f: Int
+  // Where each of its locals is, and its type.
+  locals: Array[Int]
+  tys: Array[typeck.Ty]
+  owners: Array[Bool]
+  borrowed: Array[Bool]
+  // The locals that may hold the memory of a value taken apart.
+  kept: List[Int]
+  // The first of the locals that code here works with: three i32s, then
+  // three i64s.
+  scratch: Int
+  // The local that holds memory of this size for the next object.
+  reuse: Option[(Int, Int)]
+  // How many blocks are open, and how many were around the loop's: the one
+  // that `break` leaves and the one that `continue` starts again.
+  depth: Int
+  out: Int
+  again: Int
+}
+
+const fail_site: Int = 1
+
+const fail_left: Int = 2
+
+const seed_global: Int = 4
+
+fn deeper(cx: Cx, n: Int) -> Cx = with_places(cx, cx.reuse, cx.depth + n, cx.out, cx.again)
+
+fn with_places(cx: Cx, reuse: Option[(Int, Int)], depth: Int, out: Int, again: Int) -> Cx = Cx {
+  w: cx.w,
+  f: cx.f,
+  locals: cx.locals,
+  tys: cx.tys,
+  owners: cx.owners,
+  borrowed: cx.borrowed,
+  kept: cx.kept,
+  scratch: cx.scratch,
+  reuse: reuse,
+  depth: depth,
+  out: out,
+  again: again,
+}
+
+fn marked(xs: Array[Bool], i: Int) -> Bool = i < xs.len() && xs.at(i)
+
+fn runtime(cx: Cx, name: String) -> Int = cx.w.named.get_or(name, 0)
+
+fn fetch(cx: Cx, c: wasm.Code, i: Int) -> wasm.Code = c.local_get(cx.locals.at(i))
+
+fn put(cx: Cx, c: wasm.Code, i: Int) -> wasm.Code = c.local_set(cx.locals.at(i))
+
+// ------------------------------------------------------------------ counts
+
+// Adds a reference to the value on the stack, which stays there.
+fn dup(cx: Cx, c: wasm.Code, t: typeck.Ty) -> wasm.Code {
+  if !ir.managed(t) {
+    return c
+  }
+  let d = cx.scratch + 2
+  let count = fn(x: wasm.Code) -> wasm.Code { x.local_get(d).i32_const(header_bytes).i32_sub() }
+  let some = count(c.local_tee(d).if_(wasm.NoValue)).i32_load(hdr_rc).i32_const(0).i32_ge_s().if_(wasm.NoValue)
+  count(count(some)).i32_load(hdr_rc).i32_const(1).i32_add().i32_store(hdr_rc).end().end().local_get(d)
+}
+
+// Drops the value on the stack.
+fn drop_value(cx: Cx, c: wasm.Code, t: typeck.Ty) -> wasm.Code = if ir.managed(t) { c.call(drop_number(cx.w.drops, t)) } else { c.drop() }
+
+// Drops what the local `i` holds, if it holds something.
+fn drop_local(cx: Cx, c: wasm.Code, i: Int) -> wasm.Code = drop_value(cx, fetch(cx, fetch(cx, c, i).if_(wasm.NoValue), i), cx.tys.at(i)).end()
+
+// Drops what an owner holds, before it is given something else.
+fn release_local(cx: Cx, c: wasm.Code, i: Int) -> wasm.Code = if cx.owners.at(i) && ir.managed(cx.tys.at(i)) { drop_local(cx, c, i) } else { c }
+
+// Before a way out of the function: what its locals own.
+fn drop_owners(cx: Cx, c: wasm.Code) -> wasm.Code {
+  let free = runtime(cx, "free")
+  let unused = cx.kept.fold(c, fn(now: wasm.Code, t: Int) -> wasm.Code { fetch(cx, fetch(cx, now, t).if_(wasm.NoValue), t).call(free).end() })
+  cx.owners.enumerate().fold(unused, fn(now: wasm.Code, x: (Int, Bool)) -> wasm.Code { if x.1 && ir.managed(cx.tys.at(x.0)) { drop_local(cx, now, x.0) } else { now } })
+}
+
+// An i32 that says whether nothing else holds the object on the stack.
+fn alone(c: wasm.Code) -> wasm.Code = c.i32_const(header_bytes).i32_sub().i32_load(hdr_rc).i32_const(1).i32_eq()
+
+// ---------------------------------------------------------------- failures
+
+// Stops the program, saying where. Site 0 is none of the program's.
+fn fail(cx: Cx, c: wasm.Code, e: ir.Expr) -> wasm.Code = match cx.w.sites.at(cx.f).at(e.id) {
+  0 => c.unreachable(),
+  site => c.i32_const(site).global_set(fail_site).unreachable(),
+}
+
+fn fail_if(cx: Cx, c: wasm.Code, e: ir.Expr) -> wasm.Code = fail(cx, c.if_(wasm.NoValue), e).end()
+
+fn proved(cx: Cx, e: ir.Expr) -> Bool = range.cannot_fail(cx.w.ranges, cx.f, e)
+
+// ------------------------------------------------------- reading and lending
+
+// A variable, or a field of one, which can be read without a reference.
+fn lent(e: ir.Expr) -> Bool = match e.kind {
+  ir.ELocal(_) => true,
+  ir.ELoad(x, _, false) => ir.managed(e.ty) && lent(x),
+  _ => false,
+}
+
+fn root(e: ir.Expr) -> Option[Int] = match e.kind {
+  ir.ELocal(i) => Some(i),
+  ir.ELoad(x, _, _) => root(x),
+  _ => None,
+}
+
+// Whether the variable that `e` reads still holds it after `then` has run.
+fn kept_over(e: ir.Expr, then: ir.Expr) -> Bool = match root(e) {
+  Some(v) => !ir.has(then, fn(x: ir.Expr) -> Bool {
+    match x.kind {
+      ir.EMove(i) => i == v,
+      ir.ESet(i, _) => i == v,
+      _ => false,
+    }
+  }),
+  None => false,
+}
+
+fn lent_over(e: ir.Expr, then: List[ir.Expr]) -> Bool = lent(e) && then.all(fn(x: ir.Expr) -> Bool { kept_over(e, x) })
+
+fn lend(cx: Cx, c: wasm.Code, e: ir.Expr) -> wasm.Code = match e.kind {
+  ir.ELocal(i) => fetch(cx, c, i),
+  ir.ELoad(x, at, _) => load(lend(cx, c, x), e.ty, at),
+  _ => c.unreachable(),
+}
+
+// `e` for code that only looks at it, and whether that has a reference to
+// drop after.
+fn look(cx: Cx, c: wasm.Code, e: ir.Expr, then: List[ir.Expr]) -> (wasm.Code, Bool) = match e.kind {
+  ir.EStr(_) => (expr(cx, c, e), false),
+  _ if lent_over(e, then) => (lend(cx, c, e), false),
+  // An element that the array keeps, which a variable keeps, and a field of
+  // such an element.
+  ir.ELoad(x, at, false) if element(x, then) => (load(element_at(cx, c, x, false), e.ty, at), false),
+  _ if element(e, then) => (element_at(cx, c, e, false), false),
+  _ => (expr(cx, c, e), ir.managed(e.ty)),
+}
+
+fn element(e: ir.Expr, then: List[ir.Expr]) -> Bool = match e.kind {
+  ir.EOp("ArrayGet", _, Cons(a, i)) => lent_over(a, i) && lent_over(a, then),
+  _ => false,
+}
+
+// Looks at `x`, which `f` works with, and drops it after if that is due.
+fn looking(cx: Cx, c: wasm.Code, x: ir.Expr, f: fn(wasm.Code) -> wasm.Code) -> wasm.Code = match look(cx, c, x, Nil) {
+  (now, false) => f(now),
+  (now, true) => drop_value(cx, f(now.local_tee(cx.scratch)).local_get(cx.scratch), x.ty),
+}
+
+// ------------------------------------------------------------- expressions
+
+fn all(cx: Cx, c: wasm.Code, xs: List[ir.Expr]) -> wasm.Code = xs.fold(c, fn(now: wasm.Code, x: ir.Expr) -> wasm.Code { expr(cx, now, x) })
+
+// The value of `e`, on the stack, with a reference of its own.
+fn expr(cx: Cx, c: wasm.Code, e: ir.Expr) -> wasm.Code {
+  let out = node(cx, c, e)
+  // What does not come back leaves whatever the code after it expects.
+  if e.ty == typeck.TyNever { out.unreachable() } else { out }
+}
+
+// `e` for what it does.
+fn statement(cx: Cx, c: wasm.Code, e: ir.Expr) -> wasm.Code = if has_value(e.ty) { drop_value(cx, expr(cx, c, e), e.ty) } else { expr(cx, c, e) }
+
+// A branch of something of type `t`.
+fn branch(cx: Cx, c: wasm.Code, e: ir.Expr, t: typeck.Ty) -> wasm.Code = if has_value(t) { expr(cx, c, e) } else { statement(cx, c, e) }
+
+fn node(cx: Cx, c: wasm.Code, e: ir.Expr) -> wasm.Code = match e.kind {
+  ir.EInt(n) => c.i64_const(n),
+  ir.EChar(n) => c.i32_const(n),
+  ir.EBool(b) => c.i32_const(if b { 1 } else { 0 }),
+  ir.EUnit => c,
+  ir.EStr(t) => c.i32_const(cx.w.statics.texts.get_or(t, 0)),
+  ir.ELocal(i) => if has_value(e.ty) { dup(cx, fetch(cx, c, i), e.ty) } else { c },
+  ir.EMove(i) => {
+    if !has_value(e.ty) {
+      c
+    } else if ir.managed(e.ty) {
+      put(cx, fetch(cx, c, i).i32_const(0), i)
+    } else {
+      fetch(cx, c, i)
+    }
+  },
+  ir.ESet(i, x) => assign(cx, c, i, x),
+  ir.ECall(g, xs) => call(cx, c, e, cx.w.at.at(g), xs),
+  ir.EBuiltin(name, xs) => host_call(cx, c, e, name, xs),
+  ir.EAlloc(tmp, tag, xs) => make(cx, c, tmp, tag, xs),
+  ir.ELoad(x, at, true) if ir.managed(e.ty) => take_field(cx, c, x, at, e.ty),
+  ir.ELoad(x, at, _) => looking(cx, c, x, fn(now: wasm.Code) -> wasm.Code { dup(cx, load(now, e.ty, at), e.ty) }),
+  ir.EOp(name, tmps, xs) => operation(cx, c, e, name, tmps.to_array(), xs),
+  ir.EToStr(x) => match x.ty {
+    typeck.TyInt => expr(cx, c, x).call(runtime(cx, "int_to_str")),
+    typeck.TyBool => {
+      let text = fn(t: String) -> Int { cx.w.statics.texts.get_or(t, 0) }
+      expr(cx, c, x).if_(wasm.OneValue(wasm.type_i32())).i32_const(text("true")).else_().i32_const(text("false")).end()
+    },
+    _ => expr(cx, c, x),
+  },
+  ir.EUnary("!", x) => expr(cx, c, x).i32_eqz(),
+  ir.EUnary(_, x) if x.ty == typeck.TyFloat => expr(cx, c, x).f64_neg(),
+  ir.EUnary(_, x) if x.ty == typeck.TyFloat32 => expr(cx, c, x).f32_neg(),
+  ir.EUnary(_, x) => {
+    let now = expr(cx, c.i64_const(0), x)
+    if proved(cx, e) {
+      now.i64_sub()
+    } else {
+      let a = cx.scratch + 3
+      fail_if(cx, now.local_tee(a).local_get(a).i64_const(least_int()).i64_eq(), e).i64_sub()
+    }
+  },
+  ir.EBinary(op, l, r) => binary(cx, c, e, op, l, r),
+  ir.EBlock(xs, tail) => {
+    let now = xs.fold(c, fn(before: wasm.Code, x: ir.Expr) -> wasm.Code { statement(cx, before, x) })
+    match tail {
+      Some(t) => expr(cx, now, t),
+      None => now,
+    }
+  },
+  ir.EIf(cond, yes, no) => {
+    let in_it = deeper(cx, 1)
+    let now = branch(in_it, expr(cx, c, cond).if_(block_of(e.ty)), yes, e.ty)
+    match no {
+      Some(x) => branch(in_it, now.else_(), x, e.ty).end(),
+      None => now.end(),
+    }
+  },
+  ir.EWhile(cond, body) => {
+    let in_it = with_places(cx, cx.reuse, cx.depth + 2, cx.depth + 1, cx.depth + 2)
+    let start = c.block(wasm.NoValue).loop_(wasm.NoValue)
+    statement(in_it, expr(in_it, start, cond).i32_eqz().br_if(1), body).br(0).end().end()
+  },
+  ir.EBreak => unused_memory(cx, c).br(cx.depth - cx.out),
+  ir.EContinue => unused_memory(cx, c).br(cx.depth - cx.again),
+  ir.EReturn(x) => {
+    let now = match x {
+      Some(v) => expr(cx, c, v),
+      None => c,
+    }
+    drop_owners(cx, now).return_()
+  },
+  ir.EMatch(x, tmp, arms, reuse) => match_expr(cx, c, e, x, tmp, arms, reuse),
+  ir.EClosure(g, tmp, xs) => closure(cx, c, g, tmp, xs),
+  ir.EApply(f, tmp, xs) => apply(cx, c, f, tmp, xs),
+  ir.EAssert(cond, shown) => {
+    let now = shown.to_array().enumerate().fold(expr(cx, c, cond).i32_eqz().if_(wasm.NoValue), fn(before: wasm.Code, x: (Int, ir.Expr)) -> wasm.Code {
+      let value = expr(deeper(cx, 1), before, x.1)
+      (if x.1.ty == typeck.TyInt { value } else { value.i64_extend_i32_u() }).global_set(fail_left + x.0)
+    })
+    fail(cx, now, e).end()
+  },
+  ir.EHole => fail(cx, c, e),
+  // (`missing` has turned these down.)
+  _ => c.unreachable(),
+}
+
+// Memory taken for a value that a way out of the loop leaves unmade.
+fn unused_memory(cx: Cx, c: wasm.Code) -> wasm.Code = cx.kept.fold(c, fn(now: wasm.Code, t: Int) -> wasm.Code { free_kept(cx, now, t) })
+
+fn free_kept(cx: Cx, c: wasm.Code, t: Int) -> wasm.Code = put(cx, fetch(cx, fetch(cx, c, t).if_(wasm.NoValue), t).call(runtime(cx, "free")).i32_const(0), t).end()
+
+fn assign(cx: Cx, c: wasm.Code, i: Int, x: ir.Expr) -> wasm.Code {
+  if marked(cx.borrowed, i) {
+    return put(cx, borrowed_read(cx, c, x), i)
+  }
+  match x.kind {
+    // `text = text + a + b`: each part goes after `text` in turn.
+    ir.EBinary("+", l, r) if x.ty == typeck.TyStr && is_move(l, i) => put(cx, release_local(cx, append_parts(cx, expr(cx, c, l), r), i), i),
+    _ => {
+      let now = expr(cx, c, x)
+      if has_value(x.ty) { put(cx, release_local(cx, now, i), i) } else { now }
+    },
+  }
+}
+
+fn is_move(e: ir.Expr, i: Int) -> Bool = match e.kind {
+  ir.EMove(j) => i == j,
+  _ => false,
+}
+
+// What a borrowed variable is assigned: another, a field of one or an
+// element of an array one holds, read as it is.
+fn borrowed_read(cx: Cx, c: wasm.Code, e: ir.Expr) -> wasm.Code = match e.kind {
+  ir.ELocal(i) => fetch(cx, c, i),
+  // An argument that is a literal, which is never freed.
+  ir.EStr(_) => expr(cx, c, e),
+  ir.ELoad(x, at, _) => load(borrowed_read(cx, c, x), e.ty, at),
+  ir.EOp("ArrayGet", tmps, Cons(a, Cons(i, _))) => {
+    let (ta, ti) = (tmps.to_array().at(0), tmps.to_array().at(1))
+    let now = put(cx, expr(cx, put(cx, borrowed_read(cx, c, a), ta), i), ti)
+    let (t, size) = elements(a.ty)
+    element_load(slot_of(cx, bounds(cx, now, e, ta, ti), ta, ti, size), t, size)
+  },
+  _ => c.unreachable(),
+}
+
+// ------------------------------------------------------------------- calls
+
+fn call(cx: Cx, c: wasm.Code, e: ir.Expr, target: Int, xs: List[ir.Expr]) -> wasm.Code {
+  let given = given(cx, c, e, xs)
+  given.1.fold(given.0.call(target), fn(now: wasm.Code, x: ir.Expr) -> wasm.Code {
+    match x.kind {
+      ir.EMove(i) => put(cx, drop_value(cx, fetch(cx, now, i), x.ty).i32_const(0), i),
+      _ => now,
+    }
+  })
+}
+
+// The arguments, and those to drop after the call: a borrowed one is a
+// variable's value without a reference, and one read for the last time is
+// dropped where the function it is given to would have.
+fn given(cx: Cx, c: wasm.Code, e: ir.Expr, xs: List[ir.Expr]) -> (wasm.Code, List[ir.Expr]) {
+  let borrowed = perceus.borrowed_args(e, cx.w.lent)
+  var now = c
+  var after: Array[ir.Expr] = []
+  for (k, x) in xs.to_array().enumerate() {
+    if marked(borrowed, k) {
+      now = match x.kind {
+        ir.ELocal(i) => fetch(cx, now, i),
+        ir.EMove(i) => {
+          after = after.push(x)
+          fetch(cx, now, i)
+        },
+        _ => now.unreachable(),
+      }
+    } else {
+      now = expr(cx, now, x)
+    }
+  }
+  (now, after.to_list())
+}
+
+fn host_call(cx: Cx, c: wasm.Code, e: ir.Expr, name: String, xs: List[ir.Expr]) -> wasm.Code {
+  let f = runtime(cx, name)
+  match (name, xs) {
+    ("HashSeed", _) => c.global_get(seed_global),
+    // The host only reads the string.
+    (_, Cons(x, _)) if name == "PrintStr" || name == "Eprint" => looking(cx, c, x, fn(now: wasm.Code) -> wasm.Code { now.call(f) }),
+    // The host holds a text of that many bytes, and copies it into a string
+    // made for it.
+    (_, Cons(n, _)) if name == "EnvTake" || name == "FsTake" => {
+      let (text, size) = (cx.scratch, cx.scratch + 1)
+      let made = expr(cx, c, n).i32_wrap_i64().local_tee(size).i32_const(str_bytes).i32_add().call(runtime(cx, "alloc")).local_tee(text)
+      made.local_get(size).i32_store(str_len).local_get(text).i32_const(str_bytes).i32_add().local_get(size).call(f).local_get(text)
+    },
+    _ => call(cx, c, e, f, xs),
+  }
+}
+
+// The function that drops what a closure captured is called through the
+// table, as its body is.
+fn closure(cx: Cx, c: wasm.Code, g: Int, tmp: Int, xs: List[ir.Expr]) -> wasm.Code {
+  if xs.is_empty() {
+    return c.i32_const(cx.w.statics.closures.get_or(g, 0))
+  }
+  let slot = cx.w.slots.at(g)
+  let made = put(cx, c.i32_const(closure_env + ir.slot() * xs.len()).call(runtime(cx, "alloc")), tmp)
+  let head = fetch(cx, fetch(cx, made, tmp).i32_const(slot).i32_store(0), tmp).i32_const(cx.w.closures + slot).i32_store(4)
+  fetch(cx, fill(cx, head, tmp, closure_env, xs), tmp)
+}
+
+// Writes `xs` into the object in the local `tmp`, from the byte `from` on.
+fn fill(cx: Cx, c: wasm.Code, tmp: Int, from: Int, xs: List[ir.Expr]) -> wasm.Code = xs.to_array().enumerate().fold(c, fn(now: wasm.Code, x: (Int, ir.Expr)) -> wasm.Code {
+  store(expr(cx, fetch(cx, now, tmp), x.1), x.1.ty, from + ir.slot() * x.0)
+})
+
+// A call of a value. Its body borrows the closure: a variable holds it until
+// the call returns, and any other value is dropped after it.
+fn apply(cx: Cx, c: wasm.Code, f: ir.Expr, tmp: Int, xs: List[ir.Expr]) -> wasm.Code {
+  let held = lent_over(f, xs) && root(f).is_some() && is_local(f)
+  let callee = (if held { lend(cx, c, f) } else { expr(cx, c, f) }).local_tee(cx.locals.at(tmp))
+  let now = fetch(cx, all(cx, callee, xs), tmp).i32_load(0).call_indirect(0, cx.w.types.get_or(closure_signature(f.ty), 0))
+  if held { now } else { drop_value(cx, fetch(cx, now, tmp), f.ty) }
+}
+
+fn is_local(e: ir.Expr) -> Bool = match e.kind {
+  ir.ELocal(_) => true,
+  _ => false,
+}
+
+// ----------------------------------------------------------------- objects
+
+// An object of `size` bytes: one that was freed, or a new one.
+fn allocate(cx: Cx, c: wasm.Code, size: Int, tmp: Int) -> wasm.Code {
+  let alloc = runtime(cx, "alloc")
+  if size > small_max {
+    return c.i32_const(size).call(alloc)
+  }
+  let list = free_lists + (size + 7) / 8 * 4
+  let from = put_back(c.i32_const(list).i32_load(0).local_tee(tmp).if_(wasm.OneValue(wasm.type_i32())), list, tmp)
+  from.else_().i32_const(size).call(alloc).end()
+}
+
+// Takes the first object of the list at `list` off it, with one reference.
+fn put_back(c: wasm.Code, list: Int, tmp: Int) -> wasm.Code {
+  let rest = c.i32_const(list).local_get(tmp).i32_load(0).i32_store(0)
+  rest.local_get(tmp).i32_const(header_bytes).i32_sub().i32_const(1).i32_store(hdr_rc).local_get(tmp)
+}
+
+fn make(cx: Cx, c: wasm.Code, tmp: Int, tag: Option[Int], xs: List[ir.Expr]) -> wasm.Code {
+  if xs.is_empty() {
+    return c.i32_const(cx.w.statics.empty.get_or(tag.unwrap_or(-1), 0))
+  }
+  let size = ir.field_base(tag) + ir.slot() * xs.len()
+  let t = cx.locals.at(tmp)
+  let made = match cx.reuse {
+    // The memory of the value taken apart, if nothing else held it.
+    Some((token, n)) if n == size => {
+      let fresh = allocate(cx, fetch(cx, c, token).i32_eqz().if_(wasm.OneValue(wasm.type_i32())), size, t)
+      put(cx, fetch(cx, fresh.else_(), token).i32_const(0), token).end()
+    },
+    _ => allocate(cx, c, size, t),
+  }
+  let head = match tag {
+    Some(n) => made.local_tee(t).i32_const(n).i32_store(0),
+    None => made.local_set(t),
+  }
+  fill(cx, head, tmp, ir.field_base(tag), xs).local_get(t)
+}
+
+// A field that nothing reads again: it is moved out where nothing else holds
+// the objects from the variable to it, and read with a reference more where
+// something does.
+fn take_field(cx: Cx, c: wasm.Code, x: ir.Expr, at: Int, t: typeck.Ty) -> wasm.Code {
+  let holders = chain(x, Nil)
+  let only = holders.to_array().enumerate().fold(c, fn(now: wasm.Code, h: (Int, ir.Expr)) -> wasm.Code {
+    let one = alone(lend(cx, now, h.1))
+    if h.0 > 0 { one.i32_and() } else { one }
+  })
+  let out = lend(cx, load(lend(cx, only.if_(block_of(t)), x), t, at), x).i32_const(0).i32_store(at)
+  dup(cx, load(lend(cx, out.else_(), x), t, at), t).end()
+}
+
+// The objects from the variable to `x`, from the outside in.
+fn chain(x: ir.Expr, after: List[ir.Expr]) -> List[ir.Expr] = match x.kind {
+  ir.ELoad(y, _, _) => chain(y, Cons(x, after)),
+  _ => Cons(x, after),
+}
+
+// --------------------------------------------------------------- operators
+
+fn binary(cx: Cx, c: wasm.Code, e: ir.Expr, op: String, l: ir.Expr, r: ir.Expr) -> wasm.Code = match (op, l.ty) {
+  ("&&", _) => expr(deeper(cx, 1), expr(cx, c, l).if_(wasm.OneValue(wasm.type_i32())), r).else_().i32_const(0).end(),
+  ("||", _) => expr(deeper(cx, 1), expr(cx, c, l).if_(wasm.OneValue(wasm.type_i32())).i32_const(1).else_(), r).end(),
+  ("+", typeck.TyStr) => append(cx, expr(cx, c, l), r),
+  ("==", typeck.TyStr) => str_equal(cx, c, l, r),
+  ("!=", typeck.TyStr) => str_equal(cx, c, l, r).i32_eqz(),
+  ("/", typeck.TyInt) | ("%", typeck.TyInt) => divide(cx, c, e, op, l, r),
+  (_, typeck.TyInt) => {
+    if ["+", "-", "*"].contains(op) && !proved(cx, e) {
+      return checked(cx, c, e, op, l, r)
+    }
+    let now = expr(cx, expr(cx, c, l), r)
+    match op {
+      "+" => now.i64_add(),
+      "-" => now.i64_sub(),
+      "*" => now.i64_mul(),
+      "<" => now.i64_lt_s(),
+      "<=" => now.i64_le_s(),
+      ">" => now.i64_gt_s(),
+      ">=" => now.i64_ge_s(),
+      "==" => now.i64_eq(),
+      _ => now.i64_ne(),
+    }
+  },
+  (_, typeck.TyFloat) => {
+    let now = expr(cx, expr(cx, c, l), r)
+    match op {
+      "+" => now.f64_add(),
+      "-" => now.f64_sub(),
+      "*" => now.f64_mul(),
+      "/" => now.f64_div(),
+      "<" => now.f64_lt(),
+      "<=" => now.f64_le(),
+      ">" => now.f64_gt(),
+      ">=" => now.f64_ge(),
+      "==" => now.f64_eq(),
+      _ => now.f64_ne(),
+    }
+  },
+  (_, typeck.TyFloat32) => {
+    let now = expr(cx, expr(cx, c, l), r)
+    match op {
+      "+" => now.f32_add(),
+      "-" => now.f32_sub(),
+      "*" => now.f32_mul(),
+      "/" => now.f32_div(),
+      "<" => now.f32_lt(),
+      "<=" => now.f32_le(),
+      ">" => now.f32_gt(),
+      ">=" => now.f32_ge(),
+      "==" => now.f32_eq(),
+      _ => now.f32_ne(),
+    }
+  },
+  // A `Bool` and a `Char`.
+  _ => {
+    let now = expr(cx, expr(cx, c, l), r)
+    match op {
+      "<" => now.i32_lt_u(),
+      "<=" => now.i32_le_u(),
+      ">" => now.i32_gt_u(),
+      ">=" => now.i32_ge_u(),
+      "==" => now.i32_eq(),
+      _ => now.i32_ne(),
+    }
+  },
+}
+
+// `+`, `-` and `*` that may overflow.
+fn checked(cx: Cx, c: wasm.Code, e: ir.Expr, op: String, l: ir.Expr, r: ir.Expr) -> wasm.Code {
+  let (a, b, res) = (cx.scratch + 3, cx.scratch + 4, cx.scratch + 5)
+  match (op, r.kind) {
+    // With a number: a sum that is past the other end is on the wrong side.
+    ("+", ir.EInt(n)) if n != 0 => {
+      let sum = expr(cx, c, l).local_tee(a).i64_const(n).i64_add().local_tee(res).local_get(a)
+      return fail_if(cx, if n > 0 { sum.i64_lt_s() } else { sum.i64_gt_s() }, e).local_get(res)
+    },
+    ("-", ir.EInt(n)) if n != 0 => {
+      let rest = expr(cx, c, l).local_tee(a).i64_const(n).i64_sub().local_tee(res).local_get(a)
+      return fail_if(cx, if n > 0 { rest.i64_gt_s() } else { rest.i64_lt_s() }, e).local_get(res)
+    },
+    _ => {},
+  }
+  let now = expr(cx, expr(cx, c, l), r).local_set(b).local_tee(a).local_get(b)
+  match op {
+    "+" => fail_if(cx, now.i64_add().local_tee(res).local_get(a).local_get(res).i64_xor().local_get(b).local_get(res).i64_xor().i64_and().i64_const(0).i64_lt_s(), e),
+    "-" => fail_if(cx, now.i64_sub().local_tee(res).local_get(a).local_get(b).i64_xor().local_get(a).local_get(res).i64_xor().i64_and().i64_const(0).i64_lt_s(), e),
+    _ => {
+      // Two numbers of 32 bits have a product of 64: only past that is the
+      // product divided again to see whether it is the right one.
+      let half = 2147483648
+      let product = now.i64_mul().local_tee(res).local_get(a).i64_const(half).i64_add().local_get(b).i64_const(half).i64_add()
+      let large = product.i64_or().i64_const(4294967295).i64_gt_u().if_(wasm.NoValue)
+      let i32_value = wasm.OneValue(wasm.type_i32())
+      let back = large.local_get(a).i64_const(-1).i64_eq().if_(i32_value).local_get(b).i64_const(least_int()).i64_eq().else_()
+      let wrong = back.local_get(a).i64_eqz().if_(i32_value).i32_const(0).else_().local_get(res).local_get(a).i64_div_s().local_get(b).i64_ne().end().end()
+      fail_if(cx, wrong, e).end()
+    },
+  }
+}
+
+fn divide(cx: Cx, c: wasm.Code, e: ir.Expr, op: String, l: ir.Expr, r: ir.Expr) -> wasm.Code {
+  let unsigned = range.unsigned_division(cx.w.ranges, cx.f, e)
+  let divided = fn(x: wasm.Code) -> wasm.Code {
+    match (op == "/", unsigned) {
+      (true, false) => x.i64_div_s(),
+      (true, true) => x.i64_div_u(),
+      (false, false) => x.i64_rem_s(),
+      (false, true) => x.i64_rem_u(),
+    }
+  }
+  let both = expr(cx, expr(cx, c, l), r)
+  let literal = match r.kind {
+    ir.EInt(n) => n,
+    _ => 0,
+  }
+  if literal != 0 && literal != -1 {
+    return divided(both)
+  }
+  let (a, b) = (cx.scratch + 3, cx.scratch + 4)
+  let kept = both.local_set(b).local_set(a)
+  let nonzero = if range.nonzero_divisor(cx.w.ranges, cx.f, e) { kept } else { fail_if(cx, kept.local_get(b).i64_eqz(), e) }
+  let fits = if proved(cx, e) {
+    nonzero
+  } else {
+    fail_if(cx, nonzero.local_get(b).i64_const(-1).i64_eq().local_get(a).i64_const(least_int()).i64_eq().i32_and(), e)
+  }
+  divided(fits.local_get(a).local_get(b))
+}
+
+// ----------------------------------------------------------------- strings
+
+// `x` after the string on the stack.
+fn append(cx: Cx, c: wasm.Code, x: ir.Expr) -> wasm.Code = match x.kind {
+  ir.EStr(t) if t.len() >= 1 && t.len() <= 8 => expr(cx, c, x).i64_const(word_of(t, 0, t.len())).i32_const(t.len()).call(runtime(cx, "str_append_short")),
+  ir.EToStr(n) if n.ty == typeck.TyInt => expr(cx, c, n).call(runtime(cx, "str_append_int")),
+  _ => expr(cx, c, x).call(runtime(cx, "str_concat")),
+}
+
+fn append_parts(cx: Cx, c: wasm.Code, x: ir.Expr) -> wasm.Code = match x.kind {
+  ir.EBinary("+", l, r) => append_parts(cx, append_parts(cx, c, l), r),
+  _ => append(cx, c, x),
+}
+
+// `n` bytes of `t` from `at`, as a load of them reads them.
+fn word_of(t: String, at: Int, n: Int) -> Int = t.to_bytes().to_list().to_array().window(at, n).reverse().fold(0, fn(word: Int, b: Int) -> Int { word.shift_left(8).bit_or(b) })
+
+fn str_equal(cx: Cx, c: wasm.Code, l: ir.Expr, r: ir.Expr) -> wasm.Code {
+  let (a, b) = (cx.scratch, cx.scratch + 1)
+  match (l.kind, r.kind) {
+    (_, ir.EStr(t)) => return equal_to(cx, c, l, t),
+    (ir.EStr(t), _) => return equal_to(cx, c, r, t),
+    _ => {},
+  }
+  let (one, own_l) = look(cx, c, l, Cons(r, Nil))
+  let (two, own_r) = look(cx, one, r, Nil)
+  let kept = if own_l || own_r { two.local_set(b).local_tee(a).local_get(b) } else { two }
+  let same = kept.call(runtime(cx, "str_eq"))
+  let left = if own_l { drop_value(cx, same.local_get(a), l.ty) } else { same }
+  if own_r { drop_value(cx, left.local_get(b), r.ty) } else { left }
+}
+
+fn equal_to(cx: Cx, c: wasm.Code, x: ir.Expr, t: String) -> wasm.Code {
+  let a = cx.scratch
+  let (now, own) = look(cx, c, x, Nil)
+  let same = str_is(cx, now.local_set(a), t, fn(y: wasm.Code) -> wasm.Code { y.local_get(a) })
+  if own { drop_value(cx, same.local_get(a), x.ty) } else { same }
+}
+
+// An i32 that says whether the string that `push` pushes is `t`: the length
+// first, then up to eight bytes as one or two loads, and more by a call.
+fn str_is(cx: Cx, c: wasm.Code, t: String, push: fn(wasm.Code) -> wasm.Code) -> wasm.Code {
+  let n = t.len()
+  let length = push(c).i32_load(str_len).i32_const(n).i32_eq()
+  if n == 0 {
+    return length
+  }
+  let now = push(length.if_(wasm.OneValue(wasm.type_i32())))
+  let same = match n {
+    1 => now.i32_load8_u(str_bytes).i32_const(word_of(t, 0, 1)).i32_eq(),
+    2 => now.i32_load16_u(str_bytes).i32_const(word_of(t, 0, 2)).i32_eq(),
+    3 => push(now.i32_load16_u(str_bytes).i32_const(word_of(t, 0, 2)).i32_xor()).i32_load8_u(str_bytes + 2).i32_const(word_of(t, 2, 1)).i32_xor().i32_or().i32_eqz(),
+    4 => now.i32_load(str_bytes).i32_const(half_word(t, 0)).i32_eq(),
+    5 | 6 | 7 => push(now.i32_load(str_bytes).i32_const(half_word(t, 0)).i32_xor()).i32_load(str_bytes + n - 4).i32_const(half_word(t, n - 4)).i32_xor().i32_or().i32_eqz(),
+    8 => now.i64_load(str_bytes).i64_const(word_of(t, 0, 8)).i64_eq(),
+    _ => now.i32_const(cx.w.statics.texts.get_or(t, 0)).call(runtime(cx, "str_eq")),
+  }
+  same.else_().i32_const(0).end()
+}
+
+// Four bytes as a signed number, which is how an i32 is written.
+fn half_word(t: String, at: Int) -> Int {
+  let word = word_of(t, at, 4)
+  if word >= 2147483648 { word - 4294967296 } else { word }
+}

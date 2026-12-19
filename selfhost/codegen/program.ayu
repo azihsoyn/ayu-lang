@@ -1,0 +1,337 @@
+// The whole module of a program: its functions, those of the runtime that
+// every program has, the ones that drop its values, and its memory.
+
+import "ir"
+import "perceus"
+import "range"
+import "typeck"
+import "wasm"
+
+// A function of the host's: its module, its name there, and its type.
+fn host_function(name: String) -> Option[(String, String, wasm.FuncType)] {
+  let (i, l) = (wasm.type_i32(), wasm.type_i64())
+  let f = fn(module: String, own: String, params: Array[Int], results: Array[Int]) -> Option[(String, String, wasm.FuncType)] { Some((module, own, wasm.FuncType { params: params, results: results })) }
+  match name {
+    "PrintStr" => f("ayu:stdio", "print_str", [i], []),
+    "Eprint" => f("ayu:stdio", "eprint", [i], []),
+    "FsExists" => f("ayu:fs", "exists", [i], [i]),
+    "FsRead" => f("ayu:fs", "read", [i], [l]),
+    "FsList" => f("ayu:fs", "list", [i], [l]),
+    "FsTake" => f("ayu:fs", "take", [i, i], []),
+    "EnvArgCount" => f("ayu:env", "arg_count", [], [l]),
+    "EnvArg" => f("ayu:env", "arg", [l], [l]),
+    "EnvTake" => f("ayu:env", "take", [i, i], []),
+    _ => None,
+  }
+}
+
+// What of `e` this package has no code for yet.
+fn missing_in(e: ir.Expr) -> Option[String] = match e.kind {
+  ir.EFloat => Some("a Float's literal"),
+  ir.EDebug => Some("the debug switch"),
+  ir.ESpawn(_, _, _) => Some("a task"),
+  ir.ETask(name, _, _) => Some("a task's ${name}"),
+  ir.ECaseRun(_, _, _) | ir.ECaseValue => Some("a test's case"),
+  ir.EBench(_, _) => Some("a benchmark"),
+  ir.EBuiltin(name, _) if name != "HashSeed" && host_function(name).is_none() => Some("the host's ${name}"),
+  ir.EOp(name, _, _) if !known_operations().contains(name) && string_helper(name).is_none() => Some("the operation ${name}"),
+  _ => None,
+}
+
+fn missing_type(g: typeck.Globals, t: typeck.Ty) -> Option[String] = match t {
+  // (The memory of a `Secret` is to be wiped, which nothing here does.)
+  typeck.TyAdt(a, args) => match g.adts.at(a) {
+    d if d.name == "Secret" || d.name.ends_with(":Secret") => Some("a Secret"),
+    d => match d.kind {
+      typeck.KTask | typeck.KChan | typeck.KHandle => Some("a ${d.name}"),
+      _ => args.fold(None, fn(found: Option[String], x: typeck.Ty) -> Option[String] { if found.is_some() { found } else { missing_type(g, x) } }),
+    },
+  },
+  _ => None,
+}
+
+// What of the program this package has no code for yet, if anything.
+fn missing(g: typeck.Globals, fs: Array[ir.Fn]) -> Option[String] = fs.fold(None, fn(found: Option[String], f: ir.Fn) -> Option[String] {
+  if found.is_some() {
+    return found
+  }
+  let typed = f.locals.fold(missing_type(g, f.ret), fn(now: Option[String], t: typeck.Ty) -> Option[String] { if now.is_some() { now } else { missing_type(g, t) } })
+  ir.roots(f).fold(typed, fn(from: Option[String], e: ir.Expr) -> Option[String] {
+    ir.each(e, from, fn(now: Option[String], x: ir.Expr) -> Option[String] { if now.is_some() { now } else { missing_in(x) } })
+  })
+})
+
+// ------------------------------------------------------------------- types
+
+fn signature(params: Array[Int], results: Array[Int]) -> String = "${params.map(fn(t: Int) -> String { "${t}" }).join(" ")}>${results.map(fn(t: Int) -> String { "${t}" }).join(" ")}"
+
+struct Types {
+  all: Array[wasm.FuncType]
+  numbers: Map[String, Int]
+}
+
+fn type_added(t: Types, f: wasm.FuncType) -> Types {
+  let key = signature(f.params, f.results)
+  if t.numbers.contains(key) { t } else { Types { numbers: t.numbers.insert(key, t.all.len()), all: t.all.push(f) } }
+}
+
+fn placed(ts: List[typeck.Ty]) -> Array[Int] = ts.to_array().filter(has_value).map(fn(t: typeck.Ty) -> Int { value_type(t).unwrap_or(0) })
+
+fn results_of(t: typeck.Ty) -> Array[Int] = match value_type(t) {
+  Some(v) => [v],
+  None => [],
+}
+
+fn type_of(f: ir.Fn) -> wasm.FuncType = wasm.FuncType { params: placed(f.locals.take(f.params).to_list()), results: results_of(f.ret) }
+
+// The body of a closure takes the closure before its arguments.
+fn closure_type(t: typeck.Ty) -> wasm.FuncType = match t {
+  typeck.TyFn(params, ret, _) => wasm.FuncType { params: [wasm.type_i32()].concat(placed(params)), results: results_of(ret) },
+  _ => wasm.FuncType { params: [], results: [] },
+}
+
+fn closure_signature(t: typeck.Ty) -> String {
+  let f = closure_type(t)
+  signature(f.params, f.results)
+}
+
+// ------------------------------------------------------------------- sites
+
+// The line of `ayu:sites` for an expression that can stop the program.
+fn site_of(w: ir.Program, ranges: range.Ranges, i: Int, e: ir.Expr) -> Option[String] {
+  let line = fn(kind: String, text: String) -> Option[String] { Some("${kind}\t${name_of(w, w.funcs.at(i))}\t${e.span.line}\t${e.span.col}\t${text}\n") }
+  let may = !range.cannot_fail(ranges, i, e)
+  match e.kind {
+    ir.EAssert(_, _) => line("assert", "assert"),
+    ir.EHole => line("hole", "hole"),
+    ir.EBinary(op, l, _) if l.ty == typeck.TyInt && (op == "/" || op == "%") => line("divide", op),
+    ir.EBinary(op, l, _) if l.ty == typeck.TyInt && may && ["+", "-", "*"].contains(op) => line("overflow", op),
+    ir.EUnary("-", _) if may => line("overflow", "-"),
+    ir.EOp(op, _, _) if op.starts_with("NumShift") && may => line("shift", "shift"),
+    _ => None,
+  }
+}
+
+fn before(s: String, mark: String) -> String = match s.find(mark) {
+  Some(at) => s.substring(0, at),
+  None => s,
+}
+
+// The name that the program gives it: the linked one starts with the number
+// of its declaration.
+fn name_of(p: ir.Program, f: ir.Fn) -> String {
+  let digits = before(before(f.name, "["), "#")
+  match digits.to_int() {
+    Some(n) if n < p.globals.sigs.len() => {
+      let decl = p.globals.sigs.at(n).decl
+      match decl.test_name {
+        Some(t) => "test:${t}",
+        None => decl.name,
+      }
+    },
+    _ => f.name,
+  }
+}
+
+// ------------------------------------------------------------------ module
+
+fn scratch_types() -> Array[Int] = [wasm.type_i32(), wasm.type_i32(), wasm.type_i32(), wasm.type_i64(), wasm.type_i64(), wasm.type_i64()]
+
+fn local_types(f: ir.Fn) -> Array[Int] = f.locals.window(f.params, f.locals.len() - f.params).map(fn(t: typeck.Ty) -> Int { value_type(t).unwrap_or(wasm.type_i32()) }).concat(scratch_types())
+
+fn context(w: Whole, i: Int) -> Cx {
+  let f = w.p.funcs.at(i)
+  // A parameter that takes no place has no local.
+  var next = 0
+  var locals: Array[Int] = []
+  for (k, t) in f.locals.enumerate() {
+    locals = locals.push(next)
+    if k >= f.params || has_value(t) {
+      next = next + 1
+    }
+  }
+  let kept = ir.each(f.body, Nil, fn(all: List[Int], e: ir.Expr) -> List[Int] {
+    match e.kind {
+      ir.EMatch(_, _, _, Some(t)) => Cons(t, all),
+      _ => all,
+    }
+  })
+  let borrowed = if f.borrowed.is_empty() { f.locals.map(fn(_t: typeck.Ty) -> Bool { false }) } else { f.borrowed }
+  Cx { w: w, f: i, locals: locals, tys: f.locals, owners: perceus.owners(f), borrowed: borrowed, kept: kept, scratch: next, reuse: None, depth: 0, out: 0, again: 0 }
+}
+
+// A function's code. Where it has promises, its body is a function of its
+// own, at `inner`, whose result they look at.
+fn compiled(w: Whole, i: Int, inner: Option[Int]) -> Array[wasm.Function] {
+  let f = w.p.funcs.at(i)
+  let cx = context(w, i)
+  let held = fn(now: wasm.Code, e: ir.Expr) -> wasm.Code { fail_if(cx, expr(cx, now, e).i32_eqz(), e) }
+  let start = f.needs.fold(wasm.no_code(), held)
+  let t = type_of(f)
+  let made = fn(name: String, code: wasm.Code) -> wasm.Function {
+    wasm.Function { of: w.types.get_or(signature(t.params, t.results), 0), locals: local_types(f), code: code, name: name }
+  }
+  let body = fn(now: wasm.Code) -> wasm.Code { drop_owners(cx, expr(cx, now, f.body)).end() }
+  match (inner, f.result_at) {
+    (Some(target), Some(result)) => {
+      let passed = f.locals.take(f.params).enumerate().filter(fn(x: (Int, typeck.Ty)) -> Bool { has_value(x.1) }).fold(start, fn(now: wasm.Code, x: (Int, typeck.Ty)) -> wasm.Code {
+        let value = fetch(cx, now, x.0)
+        if cx.owners.at(x.0) { dup(cx, value, x.1) } else { value }
+      })
+      let called = passed.call(target)
+      let checked = f.promises.fold(if has_value(f.ret) { put(cx, called, result) } else { called }, held)
+      let given = if has_value(f.ret) { dup(cx, fetch(cx, checked, result), f.ret) } else { checked }
+      [made(name_of(w.p, f), drop_owners(cx, given).end()), made("${name_of(w.p, f)}.body", body(wasm.no_code()))]
+    },
+    _ => [made(name_of(w.p, f), body(start))],
+  }
+}
+
+// The module of `p`, which `ir.numbered` has numbered, or what of it there is
+// no code for yet.
+pub fn generate(p: ir.Program) -> Result[Bytes, String] {
+  let ranges = range.analyze(p)
+  let reached = ir.reachable(p)
+  let live = reached.enumerate().filter(fn(x: (Int, Bool)) -> Bool { x.1 }).map(fn(x: (Int, Bool)) -> Int { x.0 })
+  let fs = live.map(fn(i: Int) -> ir.Fn { p.funcs.at(i) })
+  match missing(p.globals, fs) {
+    Some(what) => return Err("no code for ${what} yet"),
+    None => {},
+  }
+  // The table: the bodies of the closures, then what drops their values.
+  let bodies = live.filter(fn(i: Int) -> Bool { p.funcs.at(i).closure })
+  let slots = bodies.enumerate().fold(Array.filled(p.funcs.len(), 0), fn(now: Array[Int], x: (Int, Int)) -> Array[Int] { now.set(x.1, x.0) })
+  var host: Map[String, Bool] = Map.new()
+  var captured: Map[Int, List[typeck.Ty]] = Map.new()
+  var held: List[typeck.Ty] = [typeck.TyStr].to_list()
+  var types = Types { all: [], numbers: Map.new() }
+  for f in fs {
+    types = type_added(types, type_of(f))
+    for t in f.locals.push(f.ret) {
+      held = Cons(t, held)
+    }
+    for e in ir.roots(f) {
+      for x in ir.each(e, Nil, fn(all: List[ir.Expr], x: ir.Expr) -> List[ir.Expr] { Cons(x, all) }) {
+        held = Cons(x.ty, held)
+        match x.kind {
+          ir.EBuiltin(name, _) if name != "HashSeed" && !host.contains(name) => {
+            host = host.insert(name, true)
+          },
+          ir.EClosure(g, _, xs) => {
+            captured = captured.insert(g, xs.map(fn(y: ir.Expr) -> typeck.Ty { y.ty }))
+          },
+          ir.EApply(callee, _, _) => {
+            types = type_added(types, closure_type(callee.ty))
+          },
+          _ => {},
+        }
+      }
+    }
+  }
+  let order = counted_types(p.globals, held)
+  // Where everything is: the host's, the program's functions, the runtime's,
+  // the drops, what drops captured values, and the bodies of functions with
+  // promises.
+  let hosts = host.keys()
+  let first = hosts.len()
+  let at = live.enumerate().fold(Array.filled(p.funcs.len(), 0), fn(now: Array[Int], x: (Int, Int)) -> Array[Int] { now.set(x.1, first + x.0) })
+  let own = first + live.len()
+  // (Their names do not depend on where they are.)
+  let nowhere = Places { alloc: 0, drop_str: 0, free: 0, dup: 0, array_alloc: 0, str_concat: 0, str_slice: 0 }
+  let names = helpers(nowhere).map(fn(h: Helper) -> String { h.name })
+  let numbers = names.enumerate().fold(Map.new(), fn(m: Map[String, Int], x: (Int, String)) -> Map[String, Int] { m.insert(x.1.substring(4, x.1.len()), own + x.0) })
+  let named = hosts.enumerate().fold(numbers, fn(m: Map[String, Int], x: (Int, String)) -> Map[String, Int] { m.insert(x.1, x.0) })
+  let first_drop = own + names.len()
+  let pointer = wasm.FuncType { params: [wasm.type_i32()], results: [] }
+  types = type_added(types, pointer)
+  let drops = Drops {
+    numbers: order.enumerate().fold(Map.new(), fn(m: Map[String, Int], x: (Int, typeck.Ty)) -> Map[String, Int] { m.insert(key_of(x.1), x.0) }),
+    order: order,
+    first: first_drop,
+    pointer_type: types.numbers.get_or(signature(pointer.params, pointer.results), 0),
+  }
+  let of = fn(name: String) -> Int { named.get_or(name, 0) }
+  let runtimes = helpers(Places { alloc: of("alloc"), drop_str: drop_number(drops, typeck.TyStr), free: of("free"), dup: of("dup"), array_alloc: of("array_alloc"), str_concat: of("str_concat"), str_slice: of("str_slice") })
+  for h in runtimes {
+    types = type_added(types, wasm.FuncType { params: h.params, results: h.results })
+  }
+  let imports = hosts.map(fn(name: String) -> (String, String, wasm.FuncType) { host_function(name).unwrap_or(("", name, pointer)) })
+  for f in imports {
+    types = type_added(types, f.2)
+  }
+  let numbered = types.numbers
+  let kind = fn(f: wasm.FuncType) -> Int { numbered.get_or(signature(f.params, f.results), 0) }
+  // One line for each way to stop, and its number where it is.
+  var lines: Array[String] = []
+  var sites: Array[Array[Int]] = []
+  for (i, f) in p.funcs.enumerate() {
+    var mine = if reached.at(i) { Array.filled(f.size, 0) } else { [] }
+    if reached.at(i) {
+      for e in ir.roots(f) {
+        for x in ir.each(e, Nil, fn(all: List[ir.Expr], x: ir.Expr) -> List[ir.Expr] { Cons(x, all) }) {
+          match site_of(p, ranges, i, x) {
+            Some(line) => {
+              lines = lines.push(line)
+              mine = mine.set(x.id, lines.len())
+            },
+            None => {},
+          }
+        }
+      }
+    }
+    sites = sites.push(mine)
+  }
+  let w = Whole {
+    p: p,
+    ranges: ranges,
+    lent: p.funcs.map(fn(f: ir.Fn) -> Array[Bool] { f.borrowed.take(f.params) }),
+    at: at,
+    slots: slots,
+    closures: bodies.len(),
+    named: named,
+    types: numbered,
+    drops: drops,
+    statics: collect(fs, slots, bodies.len()),
+    sites: sites,
+  }
+  var functions: Array[wasm.Function] = []
+  var inside: Array[wasm.Function] = []
+  let first_captured = first_drop + order.len()
+  for i in live {
+    let inner = if p.funcs.at(i).promises.is_empty() { None } else { Some(first_captured + bodies.len() + inside.len()) }
+    for (k, f) in compiled(w, i, inner).enumerate() {
+      if k == 0 {
+        functions = functions.push(f)
+      } else {
+        inside = inside.push(f)
+      }
+    }
+  }
+  for h in runtimes {
+    functions = functions.push(wasm.Function { of: kind(wasm.FuncType { params: h.params, results: h.results }), locals: h.locals, code: h.code, name: h.name })
+  }
+  for t in order {
+    let (code, locals) = drop_function(p.globals, drops, t)
+    functions = functions.push(wasm.Function { of: drops.pointer_type, locals: locals, code: code, name: "ayu.drop[${typeck.shown(p.globals, t)}]" })
+  }
+  for g in bodies {
+    functions = functions.push(wasm.Function { of: drops.pointer_type, locals: [], code: captured_drop(drops, captured.get_or(g, Nil)), name: "${name_of(p, p.funcs.at(g))}.drop" })
+  }
+  let data = w.statics.data
+  let heap = statics_start + data.len()
+  let i32_global = fn(n: Int) -> wasm.Global { wasm.Global { ty: wasm.type_i32(), changes: true, start: wasm.no_code().i32_const(n) } }
+  let i64_global = fn(n: Int) -> wasm.Global { wasm.Global { ty: wasm.type_i64(), changes: true, start: wasm.no_code().i64_const(n) } }
+  let roots = live.filter(fn(i: Int) -> Bool { p.funcs.at(i).root }).map(fn(i: Int) -> (String, wasm.Exported) { (name_of(p, p.funcs.at(i)), wasm.ExportFunc(at.at(i))) })
+  let known = [("memory", wasm.ExportMemory(0)), ("ayu_hash_seed", wasm.ExportGlobal(seed_global)), ("ayu_fail", wasm.ExportGlobal(fail_site)), ("ayu_fail_left", wasm.ExportGlobal(fail_left)), ("ayu_fail_right", wasm.ExportGlobal(fail_left + 1))]
+  Ok(wasm.encode(wasm.Module {
+    types: types.all,
+    imports: imports.map(fn(f: (String, String, wasm.FuncType)) -> wasm.Import { wasm.Import { module: f.0, name: f.1, of: kind(f.2) } }),
+    functions: functions.concat(inside),
+    globals: [i32_global(heap), i32_global(0), i64_global(0), i64_global(0), i64_global(0)],
+    exports: roots.concat(known),
+    table: bodies.map(fn(g: Int) -> Int { at.at(g) }).concat(bodies.enumerate().map(fn(x: (Int, Int)) -> Int { first_captured + x.0 })),
+    pages: (heap + 65535) / 65536,
+    data: if data.is_empty() { [] } else { [(statics_start, data)] },
+    custom: if lines.is_empty() { [] } else { [("ayu:sites", lines.join("").to_bytes())] },
+  }))
+}

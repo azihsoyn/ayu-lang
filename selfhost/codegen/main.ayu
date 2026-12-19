@@ -1,14 +1,37 @@
-// Code generation (SPEC §14, step 15): so far the functions that every
-// program's code calls. `ayu run selfhost/codegen` prints each one's name
-// and bytes, with the numbers of the functions they call as
-// `tests/selfhost.rs` gives them to the Rust compiler's.
+// Code generation (SPEC §14, step 15). `ayu run selfhost/codegen` prints the
+// name and the bytes of each function that every program's code calls, with
+// the numbers of the functions they call as `tests/selfhost.rs` gives them
+// to the Rust compiler's. `ayu run selfhost/codegen -- file.ayu...` prints
+// each program's module, as the numbers of its bytes, or why there is none.
 
+import "ir"
+import "perceus"
+import "typeck"
 import "wasm"
 
-pub fn main() with Stdio {
-  let at = Places { alloc: 300, drop_str: 301, free: 302, dup: 303, array_alloc: 304, str_concat: 305, str_slice: 306 }
-  for h in helpers(at) {
-    let f = wasm.Function { of: 0, locals: h.locals, code: h.code, name: h.name }
-    print("${h.name}\t${wasm.body_of(f).to_list().map(fn(b: Int) -> String { "${b}" }).join(" ")}")
+fn numbers(b: Bytes) -> String = b.to_list().map(fn(n: Int) -> String { "${n}" }).join(" ")
+
+pub fn main() with Stdio, Fs, Env {
+  if args().is_empty() {
+    let at = Places { alloc: 300, drop_str: 301, free: 302, dup: 303, array_alloc: 304, str_concat: 305, str_slice: 306 }
+    for h in helpers(at) {
+      let f = wasm.Function { of: 0, locals: h.locals, code: h.code, name: h.name }
+      print("${h.name}\t${numbers(wasm.body_of(f))}")
+    }
+    return
+  }
+  let prelude = match typeck.read_prelude() {
+    Ok(p) => p,
+    Err(e) => return print(e),
+  }
+  for path in args() {
+    let made = match typeck.linked_at(path, prelude) {
+      Ok((g, linked)) => generate(ir.numbered(perceus.optimize(ir.lower(g, linked)))),
+      Err(e) => Err(e),
+    }
+    match made {
+      Ok(bytes) => print(numbers(bytes)),
+      Err(e) => print("error: ${e}"),
+    }
   }
 }

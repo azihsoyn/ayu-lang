@@ -1744,3 +1744,97 @@ fn lets_keep_their_types_and_follow_without_written_ones() {
     }
     commutes("lettypes", LET_TYPES);
 }
+
+/// Lists a `$for` goes through besides the state's own: what a function
+/// gives, a list written out, an element's list, a list with something put
+/// to it. The code made for a loop names its element's type.
+const LISTS: &str = r#"
+import "std/browser"
+import "std/html"
+
+struct Card { id: Int, title: String }
+
+struct Col { id: Int, cards: Array[Card] }
+
+struct Model { n: Int, cols: Array[Col], pick: Option[Array[Int]] }
+
+enum Msg { More, Drop, Pick(Int), Swap }
+
+fn card(id: Int) -> Card = Card { id: id, title: "card ${id % 3}" }
+
+fn col(n: Int) -> Col = Col { id: n, cards: Array.filled(n % 3, 0).enumerate().map(fn(p: (Int, Int)) -> Card { card(p.0) }) }
+
+fn next(m: Model) -> Array[Col] = if m.cols.len() < 4 { m.cols.push(col(m.n)) } else { m.cols.map(fn(c: Col) -> Col { Col { id: c.id, cards: c.cards.push(card(m.n + 100)).take(3) } }) }
+
+fn update(m: Model, msg: Msg) -> (Model, Array[browser.Cmd[Msg]]) = match msg {
+  More => (Model { n: m.n + 1, cols: next(m), pick: m.pick }, [])
+  Drop => (Model { n: m.n + 1, cols: m.cols.take(2), pick: None }, [])
+  Pick(i) => (Model { n: m.n, cols: m.cols, pick: Some([i, m.n + 100]) }, [])
+  Swap => (Model { n: m.n, cols: m.cols.reverse(), pick: m.pick }, [])
+}
+
+fn sizes() -> Array[Int] = [5, 10, 15]
+
+fn pairs(m: Model) -> Array[(Int, String)] = [(1, "one"), (m.n + 2, "more")]
+
+fn big(m: Model) -> Array[Col] = m.cols.filter(fn(c: Col) -> Bool { c.cards.len() > 1 })
+
+fn view(m: Model) -> html.Html[Msg] {
+  let seen = big(m)
+  <div>
+    <button onclick=${More}>more</button>
+    <button onclick=${Drop}>drop</button>
+    <button onclick=${Swap}>swap</button>
+    <p>$for s in sizes() key s {<button onclick=${Pick(s)}>${s} of ${m.n}</button>}</p>
+    <p>$for s in ["a", "b"] key s {<i>${s}${m.n}</i>}</p>
+    <p>$for (k, name) in pairs(m) key k {<i id=${name}>${k + 1}</i>}</p>
+    <p>$for x in m.pick.unwrap_or([]) key x {<b>${x + 1}</b>}</p>
+    <p>$for s in sizes().concat([m.n + 100]) key s {<i>${s}</i>}</p>
+    <p>$for c in seen key c.id {<i>${c.cards.len()}</i>}</p>
+    <div>$for c in m.cols key c.id {<ul>$for k in c.cards key k.id {<li><button onclick=${Pick(k.id)}>${c.id} ${k.title} ${m.n}</button></li>}</ul>}</div>
+    <div>$for (i, c) in m.cols.enumerate() key c.id {<ol>$for k in c.cards key k.id {<li>${i} ${k.title}</li>}</ol>}</div>
+  </div>
+}
+
+pub fn main() -> browser.App[Model, Msg] with Dom =
+  browser.program((Model { n: 0, cols: [], pick: None }, []), update, view)
+"#;
+
+#[test]
+fn a_list_the_state_does_not_hold_is_gone_through_as_view_draws_it() {
+    commutes("lists", LISTS);
+}
+
+/// A list whose element type is not seen: the page is drawn by `view` as
+/// before, and the build says why, rather than failing on code the program
+/// does not hold.
+#[test]
+fn a_list_of_a_type_not_seen_is_drawn_by_view() {
+    let dir = std::env::temp_dir().join(format!("ayu-unseen-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let app = dir.join("app.ayu");
+    let src = LISTS
+        .replace(
+            "fn sizes()",
+            "fn same[T](xs: Array[T]) -> Array[T] = xs\n\nfn sizes()",
+        )
+        .replace("in sizes() key", "in same(sizes()) key");
+    assert!(src.contains("in same(sizes()) key"));
+    std::fs::write(&app, src).unwrap();
+    let out = dir.join("web");
+    let (ok, _, err) = ayu_cli(&[
+        "build",
+        app.to_str().unwrap(),
+        "--target",
+        "web",
+        "-o",
+        out.to_str().unwrap(),
+    ]);
+    assert!(
+        ok && err.contains("not derived")
+            && err.contains("a $for over a list whose element type is not seen here"),
+        "{err}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

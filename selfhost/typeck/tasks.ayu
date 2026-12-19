@@ -1,0 +1,287 @@
+// Tasks and channels: `school`, `spawn`, `select`, `chan`, `sleep` and the
+// methods of a `Task` and a `Chan`, as `FnChecker` checks them.
+
+import "parser"
+
+fn spawning() -> List[Int] = needing("Spawn")
+
+// What a call that waits needs to give `Err("cancelled")` instead of its
+// value, of type `plain`: that error, locals for the value and the result,
+// and the type `Result[plain, String]`.
+struct Cancel {
+  err: TExpr
+  value: Int
+  result: Int
+  ty: Ty
+}
+
+fn cancellable(fx: Fx, st: St, plain: Ty, s: parser.Span) -> (St, Cancel) {
+  let ty = TyAdt(result_index(), two(plain, TyStr))
+  let text = TExpr { kind: XStr("cancelled"), ty: TyStr, span: s }
+  let (made, err) = make_err(fx, st, ty, Cons(text, Nil), Nil, s)
+  let (valued, value) = new_local(made, plain)
+  let (done, result) = new_local(valued, ty)
+  (done, Cancel { err: err, value: value, result: result, ty: ty })
+}
+
+fn waiting(name: String, numbers: List[Int], parts: List[TExpr], c: Cancel, s: parser.Span) -> TExpr =
+  TExpr { kind: XTask(name, numbers.append(c.value).append(c.result), parts.append(c.err)), ty: c.ty, span: s }
+
+// `sleep(d)`: the host's sleep ends early when the task is cancelled.
+fn sleep_call(fx: Fx, st: St, args: List[parser.Expr], s: parser.Span) -> Result[(St, TExpr), Stop] {
+  let (after, given) = arguments(fx, st, "sleep", one(duration_type(fx)), args, s)?
+  let ready = require(fx, after, needing("Clock"), "sleep", s)?
+  let (done, c) = cancellable(fx, ready, TyUnit, s)
+  let e = fn(kind: TKind, ty: Ty) -> TExpr { TExpr { kind: kind, ty: ty, span: s } }
+  let good = e(XCtor(0, c.result, Cons(e(XUnit, TyUnit), Nil)), c.ty)
+  let pick = e(XIf(e(XTask("cancelled false", Nil, Nil), TyBool), c.err, Some(good)), c.ty)
+  Ok((done, e(XBlock(Cons(e(XBuiltin("ClockSleep", given), TyUnit), Nil), Some(pick)), c.ty)))
+}
+
+fn cancelled_call(fx: Fx, st: St, args: List[parser.Expr], s: parser.Span) -> Result[(St, TExpr), Stop] {
+  let (after, _) = arguments(fx, st, "cancelled", Nil, args, s)?
+  if fx.in_contract {
+    return wrong(s, "`cancelled()` is not allowed in contracts")
+  }
+  let done = require(fx, after, spawning(), "cancelled", s)?
+  Ok((done, TExpr { kind: XTask("cancelled true", Nil, Nil), ty: TyBool, span: s }))
+}
+
+fn chan_call(fx: Fx, st: St, args: List[parser.Expr], s: parser.Span) -> Result[(St, TExpr), Stop] {
+  if fx.in_contract {
+    return wrong(s, "channels are not allowed in contracts")
+  }
+  let ready = require(fx, st, spawning(), "chan", s)?
+  let (after, given) = arguments(fx, ready, "chan", one(TyInt), args, s)?
+  let (made, elem) = fresh(after, 1)
+  let ty = TyAdt(1, elem)
+  let (counted, cap) = new_local(made, TyInt)
+  let (done, tmp) = new_local(counted, ty)
+  Ok((done, TExpr { kind: XTask("chan", two_numbers(cap, tmp), given), ty: ty, span: s }))
+}
+
+fn two_numbers(a: Int, b: Int) -> List[Int] = Cons(a, Cons(b, Nil))
+
+// `spawn f(args)` is typed as the call it runs.
+fn spawn_call(fx: Fx, st: St, name: String, args: List[parser.Expr], s: parser.Span) -> Result[(St, TExpr), Stop] {
+  if fx.in_contract {
+    return wrong(s, "`spawn` is not allowed in contracts")
+  }
+  let ready = require(fx, st, spawning(), "spawn", s)?
+  let (after, t) = expr(fx, ready, parser.Expr { kind: parser.ECall(name, args), span: s })?
+  match t.kind {
+    XCall(fi, given) => {
+      let task = TyAdt(0, one(t.ty))
+      let (done, tmp) = new_local(after, task)
+      Ok((done, TExpr { kind: XTask("spawn", two_numbers(fi, tmp), given), ty: task, span: s }))
+    },
+    _ => wrong(s, "`spawn` runs functions defined in this program, and '${name}' is a builtin; wrap it in a function"),
+  }
+}
+
+// `school { ... }`, and `school(deadline: d) { ... }`.
+fn school_expr(fx: Fx, st: St, body: parser.Expr, deadline: Option[parser.Expr], s: parser.Span) -> Result[(St, TExpr), Stop] {
+  if fx.in_contract {
+    return wrong(s, "`school` is not allowed in contracts")
+  }
+  var now = st
+  var numbers: List[Int] = Nil
+  var at: List[TExpr] = Nil
+  match deadline {
+    Some(d) => {
+      let (valued, t) = expr(fx, now, d)?
+      let fitted = expect(fx, valued, duration_type(fx), t, d.span)?
+      // A deadline makes what runs depend on the time.
+      let ready = require(fx, fitted, needing("Clock"), "school(deadline:)", d.span)?
+      let (one_more, before) = new_local(ready, TyInt)
+      let (both, own) = new_local(one_more, TyInt)
+      now = both
+      numbers = two_numbers(before, own)
+      at = Cons(TExpr { kind: XBuiltin("ClockDeadline", Cons(t, Nil)), ty: TyInt, span: d.span }, Nil)
+    },
+    None => {},
+  }
+  let inside = Fx { g: fx.g, sig: fx.sig, ret: fx.ret, within: fx.within, in_contract: false, outside: Some(now.loops), prelude_from: fx.prelude_from }
+  let (after, t) = expr(inside, now, body)?
+  let (done, list) = new_local(after, TyBool)
+  Ok((done, TExpr { kind: XTask("school", Cons(list, numbers), Cons(t, at)), ty: t.ty, span: s }))
+}
+
+// `break` or `continue`, which a school does not let out of it.
+fn leave(fx: Fx, st: St, word: String, kind: TKind, s: parser.Span) -> Result[(St, TExpr), Stop] {
+  if st.loops == 0 {
+    return wrong(s, "`${word}` outside a loop")
+  }
+  match fx.outside {
+    Some(loops) if st.loops <= loops => wrong(s, "`${word}` cannot leave a `school` block, which must wait for its tasks"),
+    _ => Ok((st, TExpr { kind: kind, ty: TyNever, span: s })),
+  }
+}
+
+// A method of a `Task` or a `Chan`, whose type is `t`.
+fn task_method(fx: Fx, st: St, on: TExpr, t: Ty, name: String, args: List[parser.Expr], s: parser.Span) -> Result[(St, TExpr), Stop] {
+  let elem = element(t)
+  let just_task = Cons(on, Nil)
+  match name {
+    "join" => {
+      let (after, _) = arguments(fx, st, name, Nil, args, s)?
+      let (kept, tmp) = new_local(after, t)
+      let (done, c) = cancellable(fx, kept, elem, s)
+      mark_join(fx, done, waiting("join", one_number(tmp), just_task, c, s), elem, s)
+    },
+    "try_join" => {
+      let (after, _) = arguments(fx, st, name, Nil, args, s)?
+      try_join(fx, after, on, t, elem, s)
+    },
+    "cancel" => {
+      let (after, _) = arguments(fx, st, name, Nil, args, s)?
+      if fx.in_contract {
+        return wrong(s, "tasks cannot be cancelled in contracts")
+      }
+      let ready = require(fx, after, spawning(), name, s)?
+      let (done, tmp) = new_local(ready, t)
+      Ok((done, TExpr { kind: XTask("cancel", one_number(tmp), just_task), ty: TyUnit, span: s }))
+    },
+    _ => {
+      if fx.in_contract {
+        return wrong(s, "channels are not allowed in contracts")
+      }
+      let ready = require(fx, st, spawning(), name, s)?
+      if name == "close" {
+        let (after, _) = arguments(fx, ready, name, Nil, args, s)?
+        let (done, tmp) = new_local(after, t)
+        return Ok((done, TExpr { kind: XTask("close", one_number(tmp), just_task), ty: TyUnit, span: s }))
+      }
+      let (kept, tmps) = new_locals(ready, Cons(t, two(elem, TyInt)))
+      let (after, given) = arguments(fx, kept, name, if name == "send" { one(elem) } else { Nil }, args, s)?
+      let (done, c) = cancellable(fx, after, if name == "send" { TyUnit } else { elem }, s)
+      Ok((done, waiting(name, tmps, Cons(on, given), c, s)))
+    },
+  }
+}
+
+fn one_number(n: Int) -> List[Int] = Cons(n, Nil)
+
+// `{ let t = task; let s = settle(t); if s == 2 { Err("cancelled") }
+// else if s == 1 { Err(failure(t)) } else { Ok(t.join()) } }`
+fn try_join(fx: Fx, st: St, on: TExpr, t: Ty, elem: Ty, s: parser.Span) -> Result[(St, TExpr), Stop] {
+  let e = fn(kind: TKind, is: Ty) -> TExpr { TExpr { kind: kind, ty: is, span: s } }
+  let ty = TyAdt(result_index(), two(elem, TyStr))
+  let (a, task) = new_local(st, t)
+  let (b, settled_as) = new_local(a, TyInt)
+  let (c, tmp) = new_local(b, t)
+  let read = e(XLocal(task), t)
+  let (d, failure) = make_err(fx, c, ty, Cons(e(XTask("failure", Nil, Cons(read, Nil)), TyStr), Nil), Nil, s)
+  let (f, cancelled_err) = make_err(fx, d, ty, Cons(e(XStr("cancelled"), TyStr), Nil), Nil, s)
+  let (done, made) = new_local(f, ty)
+  let good = e(XCtor(0, made, Cons(e(XTask("join", one_number(tmp), Cons(read, Nil)), elem), Nil)), ty)
+  let is = fn(n: Int) -> TExpr { e(XBinary("==", e(XLocal(settled_as), TyInt), e(XInt(n), TyInt)), TyBool) }
+  let keep = e(XSet(task, on), TyUnit)
+  let settle = e(XSet(settled_as, e(XTask("settle", Nil, Cons(read, Nil)), TyInt)), TyUnit)
+  let rest = e(XIf(is(1), failure, Some(good)), ty)
+  let choose = e(XIf(is(2), cancelled_err, Some(rest)), ty)
+  mark_join(fx, done, e(XBlock(Cons(keep, Cons(settle, Nil)), Some(choose)), ty), elem, s)
+}
+
+// A task whose result is a `Result`: its `Err` gets the place of the join,
+// `{ let j = joined; match j { Ok(Err(e)) => Ok(Err(e)), _ => j } }`.
+fn mark_join(fx: Fx, st: St, joined_to: TExpr, result: Ty, s: parser.Span) -> Result[(St, TExpr), Stop] {
+  let is_result = match settled(st.vars, result) {
+    TyAdt(a, _) => a == result_index(),
+    _ => false,
+  }
+  if !is_result || provenance(fx).is_none() {
+    return Ok((st, joined_to))
+  }
+  let inside = with_scopes(st, Cons(Map.new(), st.scopes))
+  let (declared, tmp) = declare_local(inside, "?joined", joined_to.ty, false)
+  let set = TExpr { kind: XSet(tmp, joined_to), ty: TyUnit, span: s }
+  let pat = fn(kind: parser.PatternKind) -> parser.Pattern { parser.Pattern { kind: kind, span: s } }
+  let ctor = fn(name: String, x: parser.Expr) -> parser.Expr { written(parser.ECtor(name, Cons(x, Nil)), s) }
+  let failed = pat(parser.PCtor("Ok", Cons(pat(parser.PCtor("Err", Cons(pat(parser.PBind("?je")), Nil))), Nil)))
+  let arm_of = fn(p: parser.Pattern, body: parser.Expr) -> parser.Arm { parser.Arm { pat: p, guard: None, body: body, span: s } }
+  let arms = Cons(arm_of(failed, ctor("Ok", ctor("Err", var_of("?je", s)))), Cons(arm_of(pat(parser.PWild), var_of("?joined", s)), Nil))
+  let (done, m) = expr(fx, declared, written(parser.EMatch(var_of("?joined", s), arms), s))?
+  Ok((with_scopes(done, st.scopes), TExpr { kind: XBlock(Cons(set, Nil), Some(m)), ty: m.ty, span: s }))
+}
+
+// `for x in ch { body }`, until the channel is closed and empty.
+fn chan_loop(fx: Fx, st: St, value: TExpr, t: Ty, pat: parser.Pattern, body: parser.Block, s: parser.Span) -> Result[(St, TExpr), Stop] {
+  if fx.in_contract {
+    return wrong(s, "channels are not allowed in contracts")
+  }
+  let ready = require(fx, st, spawning(), "for", s)?
+  let (kept, tmps) = new_locals(ready, two(t, TyInt))
+  let (name, inner) = match pat.kind {
+    parser.PBind(n) => (n, body),
+    // `for (a, b) in ch { body }`: `match ?item { (a, b) => body }`.
+    _ => {
+      let only = parser.Arm { pat: pat, guard: None, body: wrapped(body, s), span: s }
+      ("?item", block_of(Nil, written(parser.EMatch(var_of("?item", s), Cons(only, Nil)), s), s))
+    },
+  }
+  let (declared, v) = declare_local(with_scopes(kept, Cons(Map.new(), kept.scopes)), name, element(t), false)
+  let (looped, pass) = block(fx, with_loops(declared, declared.loops + 1), inner)?
+  let done = with_loops(with_scopes(looped, kept.scopes), kept.loops)
+  Ok((done, TExpr { kind: XTask("each", Cons(v, tmps), two_of(value, pass)), ty: TyUnit, span: s }))
+}
+
+// `select { v = ch.recv() => ..., cancelled() => ..., else => ... }`. Its
+// numbers are the arms' (whether it waits for the close, and three locals),
+// then whether it has a `cancelled()` arm and an `else`, and two locals.
+fn select_expr(fx: Fx, st: St, arms: List[parser.SelectArm], otherwise: Option[parser.Expr], stopped: Option[parser.Expr], s: parser.Span) -> Result[(St, TExpr), Stop] {
+  if fx.in_contract {
+    return wrong(s, "channels are not allowed in contracts")
+  }
+  if arms.is_empty() {
+    return wrong(s, "a select needs at least one `ch.recv()` arm")
+  }
+  var now = require(fx, st, spawning(), "select", s)?
+  var ty = TyNever
+  var numbers: Array[Int] = []
+  var parts: Array[TExpr] = []
+  let yes = fn(b: Bool) -> Int { if b { 1 } else { 0 } }
+  for a in arms {
+    let (valued, chan) = expr(fx, now, a.chan)?
+    let t = settled(valued.vars, chan.ty)
+    let is_chan = match t {
+      TyAdt(i, _) => i == 1,
+      TyVar(_) => return todo("a type that nothing decides"),
+      _ => false,
+    }
+    if !is_chan {
+      return wrong(a.chan.span, "a select arm receives from a channel, found ${ty_named(fx, t)}")
+    }
+    let (with_ch, ch) = new_local(valued, t)
+    let (with_n, n) = new_local(with_ch, TyInt)
+    let inside = with_scopes(with_n, Cons(Map.new(), with_n.scopes))
+    let (bound, value) = match a.bind {
+      Some(name) => declare_local(inside, name, element(t), false),
+      None => new_local(inside, element(t)),
+    }
+    let (done, body) = expr(fx, bound, a.body)?
+    let (both, joined_ty) = join_types(fx, with_scopes(done, with_n.scopes), ty, body.ty, a.body.span)?
+    now = both
+    ty = joined_ty
+    numbers = numbers.push(yes(a.closed)).push(ch).push(value).push(n)
+    parts = parts.push(chan).push(body)
+  }
+  for x in [stopped, otherwise] {
+    match x {
+      Some(e) => {
+        let (after, t) = expr(fx, now, e)?
+        let (both, joined_ty) = join_types(fx, after, ty, t.ty, e.span)?
+        now = both
+        ty = joined_ty
+        numbers = numbers.push(1)
+        parts = parts.push(t)
+      },
+      None => {
+        numbers = numbers.push(0)
+      },
+    }
+  }
+  let (a, first) = new_local(now, TyBool)
+  let (done, second) = new_local(a, TyBool)
+  Ok((done, TExpr { kind: XTask("select", numbers.push(first).push(second).to_list(), parts.to_list()), ty: ty, span: s }))
+}

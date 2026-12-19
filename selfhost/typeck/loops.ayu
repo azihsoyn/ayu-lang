@@ -41,7 +41,7 @@ fn for_expr(fx: Fx, st: St, pat: parser.Pattern, over: parser.Expr, body: parser
   let ty = settled(after.vars, value.ty)
   match ty {
     TyVar(_) => return todo("`for` over a type not known yet"),
-    TyAdt(a, _) if fx.g.adts.at(a).name == "Chan" => return todo("`for` over a channel"),
+    TyAdt(a, _) if fx.g.adts.at(a).name == "Chan" => return chan_loop(fx, after, value, ty, pat, body, s),
     _ => {},
   }
   let how = match walked(fx, ty) {

@@ -50,6 +50,8 @@ pub enum TKind {
   // An operation of the compiler's (`methods.ayu`), the locals it works
   // with, and what it is done on.
   XOp(String, List[Int], List[TExpr])
+  // What a task does (`tasks.ayu`), in the same way.
+  XTask(String, List[Int], List[TExpr])
   // An Int or a Bool as text.
   XToStr(TExpr)
   // The operator as written.
@@ -95,6 +97,8 @@ struct Fx {
   within: Option[Within]
   // In a contract, which may only call pure functions.
   in_contract: Bool
+  // In a `school`: how many loops are around it.
+  outside: Option[Int]
   // The functions from this index on are the prelude's.
   prelude_from: Int
 }
@@ -508,9 +512,10 @@ fn expr(fx: Fx, st: St, e: parser.Expr) -> Result[(St, TExpr), Stop] {
     parser.EBlock(b) => block(fx, st, b),
     parser.EIf(c, then, els) => if_expr(fx, st, c, then, els, s),
     parser.EWhile(c, contracts, body) => while_expr(fx, st, c, contracts, body, s),
-    parser.EBreak => if st.loops == 0 { wrong(s, "`break` outside a loop") } else { just(XBreak, TyNever) },
-    parser.EContinue => if st.loops == 0 { wrong(s, "`continue` outside a loop") } else { just(XContinue, TyNever) },
+    parser.EBreak => leave(fx, st, "break", XBreak, s),
+    parser.EContinue => leave(fx, st, "continue", XContinue, s),
     parser.EReturn(_) if fx.in_contract => wrong(s, "`return` is not allowed in contracts"),
+    parser.EReturn(_) if fx.outside.is_some() => wrong(s, "`return` inside a `school` block is not supported yet; let the block end instead"),
     parser.EReturn(value) => match value {
       Some(v) => {
         let (valued, t) = expr(fx, st, v)?
@@ -537,6 +542,9 @@ fn expr(fx: Fx, st: St, e: parser.Expr) -> Result[(St, TExpr), Stop] {
     parser.ECtor(name, args) => construct(fx, st, name, args, s),
     parser.EStruct(name, inits) => struct_lit(fx, st, name, inits, s),
     parser.EField(obj, name) => field(fx, st, obj, name, s),
+    parser.ESpawn(name, args) => spawn_call(fx, st, name, args, s),
+    parser.ESchool(body, deadline) => school_expr(fx, st, body, deadline, s),
+    parser.ESelect(arms, otherwise, stopped) => select_expr(fx, st, arms, otherwise, stopped, s),
     other => todo(kind_name(other)),
   }
 }
@@ -766,8 +774,11 @@ fn call(fx: Fx, st: St, name: String, args: List[parser.Expr], s: parser.Span) -
   if name == "assert_eq" {
     return assert_eq_call(fx, st, args, s)
   }
-  if name == "cancelled" || name == "chan" {
-    return todo("`${name}`")
+  if name == "cancelled" {
+    return cancelled_call(fx, st, args, s)
+  }
+  if name == "chan" {
+    return chan_call(fx, st, args, s)
   }
   // Those may read an error's provenance (SPEC §5).
   if name.starts_with("log_") || name.starts_with("error_") {
@@ -950,7 +961,7 @@ fn method(fx: Fx, st: St, obj: parser.Expr, name: String, args: List[parser.Expr
     None => match net_method(fx, head, name) {
       Some(f) => net_call(fx, after, f, on, name, args, s),
       None => if (head == "Task" || head == "Chan") && own_methods(head).any(fn(m: String) -> Bool { m.starts_with("${name}(") }) {
-        todo("a task, a channel or a test's part")
+        task_method(fx, after, on, have, name, args, s)
       } else if is_basic(have) && name == "to_string" {
         stringify(fx, after, on, s)
       } else {
@@ -1124,7 +1135,7 @@ fn stringify(fx: Fx, st: St, t: TExpr, s: parser.Span) -> Result[(St, TExpr), St
 fn kind_name(k: parser.ExprKind) -> String = match k {
   parser.ETemplateLit(_, _) => "a template literal",
   parser.EHole(_) => "a hole, or an `extern` function",
-  _ => "a task, a channel or a test's part",
+  _ => "a test's part",
 }
 
 // --------------------------------------------------------------- functions
@@ -1133,7 +1144,7 @@ fn kind_name(k: parser.ExprKind) -> String = match k {
 // first, what its type variables are, and its body.
 fn check_fn(g: Globals, prelude_from: Int, sig: FnSig) -> Result[Checked, Stop] {
   let d = sig.decl
-  let fx = Fx { g: g, sig: sig, ret: sig.ret, within: None, in_contract: false, prelude_from: prelude_from }
+  let fx = Fx { g: g, sig: sig, ret: sig.ret, within: None, in_contract: false, outside: None, prelude_from: prelude_from }
   var st = St { scopes: Cons(Map.new(), Nil), locals: [], loops: 0, vars: [], companions: Map.new(), bounded: [], cx: no_closure() }
   var types = sig.params
   for p in d.params {
@@ -1230,6 +1241,7 @@ fn dump(g: Globals, vars: Array[Option[Ty]], e: TExpr) -> String {
     XCtor(tag, tmp, xs) => ("ctor", " ${tag} ${tmp}${all(xs)}"),
     XLoad(x, i) => ("field", " ${i} ${dump(g, vars, x)}"),
     XOp(name, tmps, xs) => ("op", " ${name}[${tmps.map(fn(i: Int) -> String { "${i}" }).join(" ")}]${all(xs)}"),
+    XTask(name, tmps, xs) => (name, "${tmps.map(fn(i: Int) -> String { " ${i}" }).join("")}${all(xs)}"),
     XToStr(x) => ("text", " ${dump(g, vars, x)}"),
     XUnary(op, x) => ("unary", " ${op} ${dump(g, vars, x)}"),
     XBinary(op, l, r) => ("binary", " ${op} ${dump(g, vars, l)} ${dump(g, vars, r)}"),

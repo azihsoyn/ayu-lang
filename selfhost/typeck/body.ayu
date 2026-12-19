@@ -342,6 +342,11 @@ fn numeric(l: Ty, r: Ty) -> Ty =
     TyInt
   }
 
+fn returns_app(ret: Option[parser.TypeExpr]) -> Bool = match ret {
+  Some(parser.TNamed(n, _, _)) => n == "std/browser.App",
+  _ => false,
+}
+
 // Checks that the function declares every capability in `needed`.
 fn require(fx: Fx, st: St, needed: List[Int], callee: String, s: parser.Span) -> Result[St, Stop] {
   if fx.in_contract && needed != Nil {
@@ -352,10 +357,14 @@ fn require(fx: Fx, st: St, needed: List[Int], callee: String, s: parser.Span) ->
     None => {},
   }
   let missing = minus(needed, fx.sig.effects)
+  let d = fx.sig.decl
+  // Only a page has `Dom`, and a page runs the app that `main` returns.
+  if d.name == "main" && !returns_app(d.ret) && needed.any(fn(e: Int) -> Bool { effects_named(fx, Cons(e, Nil)) == "Dom" }) {
+    return wrong(s, "'${callee}' runs only in a browser (it needs the capability Dom), where `main` returns the app: `pub fn main() -> browser.App[State, Msg] with Dom`, built with `ayu build --target web`")
+  }
   if missing == Nil {
     return Ok(st)
   }
-  let d = fx.sig.decl
   let more = effects_named(fx, missing)
   // `fn make() -> fn() -> Int with Stdio`: the clause is the returned
   // function's.

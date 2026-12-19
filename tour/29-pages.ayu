@@ -17,7 +17,7 @@
 //
 // An app hears its address with
 // `.url(fn(u: url.Url) -> Msg { Opened(Page.parse(u)) })`, and goes to a
-// page with `html.link(p.href(), ...)` or the command `html.go(p.href())`.
+// page with `html.link(p.href(), ...)` or the command `browser.go(p.href())`.
 //
 // Add a page `@route("/todos/:id/edit")` for editing a to-do, and print
 // its address.

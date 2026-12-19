@@ -4,6 +4,7 @@ mod common;
 use common::*;
 
 const APP: &str = r#"
+import "std/browser"
 import "std/html"
 
 struct Model derives Eq, Show {
@@ -30,7 +31,7 @@ fn view(m: Model) -> html.Html[Msg] =
     html.span([], [html.text("${m.done} ${m.said}")]),
   ])
 
-pub fn main() -> html.App[Model, Msg] with Dom = html.app(Model { done: false, said: "" }, update, view)
+pub fn main() -> browser.App[Model, Msg] with Dom = browser.app(Model { done: false, said: "" }, update, view)
 
 test "a checkbox and keys send their messages" {
   assert_eq(update(Model { done: false, said: "" }, Toggled(true)).done, true)
@@ -174,13 +175,14 @@ fn a_key_of_an_input_method_is_not_the_pages() {
     let app = dir.join("ime.ayu");
     std::fs::write(
         &app,
-        r#"import "std/html"
+        r#"import "std/browser"
+import "std/html"
 
 enum Msg derives Eq, Show { Send, Saved, Typed(String) }
 
 struct Model derives Eq, Show { sent: Int, saved: Int, draft: String }
 
-fn update(m: Model, msg: Msg) -> (Model, Array[html.Cmd[Msg]]) = match msg {
+fn update(m: Model, msg: Msg) -> (Model, Array[browser.Cmd[Msg]]) = match msg {
   Send => (Model { sent: m.sent + 1, saved: m.saved, draft: m.draft }, [])
   Saved => (Model { sent: m.sent, saved: m.saved + 1, draft: m.draft }, [])
   Typed(s) => (Model { sent: m.sent, saved: m.saved, draft: s }, [])
@@ -192,10 +194,10 @@ fn view(m: Model) -> html.Html[Msg] =
     <p>${m.sent} ${m.saved} ${m.draft}</p>
   </div>
 
-fn subs(_m: Model) -> Array[html.Sub[Msg]] = [html.page_key("Enter", Saved)]
+fn subs(_m: Model) -> Array[browser.Sub[Msg]] = [browser.page_key("Enter", Saved)]
 
-pub fn main() -> html.App[Model, Msg] with Dom =
-  html.program((Model { sent: 0, saved: 0, draft: "" }, []), update, view).subs(subs)
+pub fn main() -> browser.App[Model, Msg] with Dom =
+  browser.program((Model { sent: 0, saved: 0, draft: "" }, []), update, view).subs(subs)
 "#,
     )
     .unwrap();

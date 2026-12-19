@@ -15,6 +15,7 @@
 //   number only once it has ended. A string id is whole only when a
 //   required field comes after it, so it would go first.
 
+import "std/browser"
 import "std/html"
 import "std/json"
 
@@ -63,7 +64,7 @@ fn merged(now: Array[Part], before: Array[Part]) -> Array[Part] {
   before.fold(now, fn(acc, p) { if ids.contains(id_of(p)) { acc } else { acc.push(p) } })
 }
 
-fn update(m: Model, msg: Msg) -> (Model, Array[html.Cmd[Msg]]) = match msg {
+fn update(m: Model, msg: Msg) -> (Model, Array[browser.Cmd[Msg]]) = match msg {
   Began => (Model { text: "", parts: m.parts, typed: m.typed }, [])
   Streamed(chunk) => {
     let text = m.text + chunk
@@ -89,8 +90,8 @@ fn view(m: Model) -> html.Html[Msg] =
     html.keyed(id_of(p), [part(m, p)]).fold(acc, fn(a: Array[html.Html[Msg]], n: html.Html[Msg]) { a.push(n) })
   }))
 
-pub fn main() -> html.App[Model, Msg] with Dom =
-  html.program((Model { text: "", parts: [], typed: Map.new() }, []), update, view).js(from_js)
+pub fn main() -> browser.App[Model, Msg] with Dom =
+  browser.program((Model { text: "", parts: [], typed: Map.new() }, []), update, view).js(from_js)
 
 test "a new answer keeps the parts it has not sent again yet, after its own" {
   let before = [Note(id: 1, body: "Hi"), Ask(id: 7, label: "Name")]

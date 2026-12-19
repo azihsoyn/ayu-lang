@@ -63,6 +63,12 @@ const SUPPORTED: &[&str] = &[
 /// can be read, but a page cannot sleep.
 const SUPPORTED_FUNCS: &[(&str, &str)] = &[("ayu:clock", "now"), ("ayu:clock", "monotonic")];
 
+/// Whether a page supplies `effect`, or part of it (the clock's readings).
+pub fn page_has(effect: crate::effects::Effect) -> bool {
+    let module = effect.import_module();
+    SUPPORTED.contains(&module) || SUPPORTED_FUNCS.iter().any(|(m, _)| *m == module)
+}
+
 /// The imports of a module with threads whose threads run under the
 /// deterministic scheduler (a build with `codegen::Options::sched`).
 const SCHEDULED: &[(&str, &str)] = &[
@@ -248,7 +254,7 @@ pub fn shipped(src: &str) -> String {
     out
 }
 
-/// Whether `wasm` is a web app: it exports `ayu_dispatch` (see `std/html`).
+/// Whether `wasm` is a web app: it exports `ayu_dispatch` (see `std/browser`).
 pub fn is_app(wasm: &[u8]) -> bool {
     wasmparser::Parser::new(0)
         .parse_all(wasm)

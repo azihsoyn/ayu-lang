@@ -2,6 +2,8 @@
 
 # std/gzip
 
+**Not in a browser:** the functions that need `Fs`, which a page does not have.
+
 std/gzip: writing gzip, and reading what gzip wrote (RFC 1952, and
 DEFLATE, RFC 1951; SPEC §13.6). It is pure, and written in Ayu: the same
 bytes give the same answer on every machine and in a page.

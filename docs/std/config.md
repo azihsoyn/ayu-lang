@@ -2,6 +2,8 @@
 
 # std/config
 
+**Not in a browser:** the functions that need `Fs` and `Env`, which a page does not have.
+
 std/config: a program's settings, read from the environment as a type
 (SPEC §13.6).
 

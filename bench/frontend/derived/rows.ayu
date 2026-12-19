@@ -1,4 +1,5 @@
 // The operations of js-framework-benchmark (keyed), as an Ayu app.
+import "std/browser"
 import "std/html"
 
 struct Row derives Eq, Show {
@@ -52,7 +53,7 @@ fn build(t: Table, count: Int) -> (Array[Row], Int, Int) {
   (rows, id, seed)
 }
 
-fn update(t: Table, msg: Msg) -> (Table, Array[html.Cmd[Msg]]) = match msg {
+fn update(t: Table, msg: Msg) -> (Table, Array[browser.Cmd[Msg]]) = match msg {
   Run => {
     let (rows, next, seed) = build(t, 1000)
     (Table { rows: rows, selected: 0, next: next, seed: seed }, [])
@@ -126,4 +127,4 @@ fn view(t: Table) -> html.Html[Msg] =
     <span class="preloadicon glyphicon glyphicon-remove" aria-hidden="true"></span>
   </div>
 
-pub fn main() -> html.App[Table, Msg] with Dom = html.program((Table { rows: [], selected: 0, next: 1, seed: 42 }, []), update, view)
+pub fn main() -> browser.App[Table, Msg] with Dom = browser.program((Table { rows: [], selected: 0, next: 1, seed: 42 }, []), update, view)

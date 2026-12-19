@@ -2,6 +2,8 @@
 
 # std/signal
 
+**Not in a browser:** the functions that need `Signal`, which a page does not have.
+
 std/signal: signals a program takes itself (SPEC §8.2).
 
 ```ayu fragment

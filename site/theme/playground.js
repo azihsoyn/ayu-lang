@@ -6,11 +6,11 @@
 // in a worker (playground/worker.js), so a program that never ends can be
 // stopped. Nothing is sent to a server.
 //
-// A web app (`std/html`) keeps running in the worker. Its page is drawn
+// A web app (`std/browser`) keeps running in the worker. Its page is drawn
 // under the editor, and the page's events are sent back to it.
 //
 // The bar under an editor (Run, Test, Reset, the examples, what the last run
-// did) is itself an Ayu app, site/controls, made with `html.program(...).js(...)`:
+// did) is itself an Ayu app, site/controls, made with `browser.program(...).js(...)`:
 // it decides what the bar offers and says, and emits what this script is to
 // do; this script tells it what happened. The tour's navigation
 // (site/lessons) and the playground page (site/play) are two more.

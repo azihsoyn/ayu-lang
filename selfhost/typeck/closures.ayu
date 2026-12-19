@@ -242,36 +242,38 @@ fn variable(fx: Fx, st: St, name: String, expected: Option[Ty], s: parser.Span) 
   if is_const(d) {
     return call_with(fx, st, fi, Nil, s)
   }
-  if d.params.any(fn(p: parser.Param) -> Bool { p.labelled }) {
-    return todo("labelled arguments")
-  }
-  let (params, args) = made_up(d.params.len(), s)
+  let (params, args) = made_up(d.params.map(fn(p: parser.Param) -> Option[String] { if p.labelled { Some(p.name) } else { None } }), s)
   let body = parser.Expr { kind: parser.ECall(name, args), span: s }
   lambda(fx, st, params, None, Nil, body, if d.effect_params.is_empty() { None } else { expected }, s)
 }
 
-// `$0`, `$1`, ...: parameters that no program can write, and their uses.
-fn made_up(n: Int, s: parser.Span) -> (List[parser.LambdaParam], List[parser.Expr]) {
+// `$0`, `$1`, ...: parameters that no program can write, and their uses as
+// arguments with those labels.
+fn made_up(labels: List[Option[String]], s: parser.Span) -> (List[parser.LambdaParam], List[parser.Expr]) {
   var params: Array[parser.LambdaParam] = []
   var args: Array[parser.Expr] = []
-  for i in 0..n {
-    let name = "$" + i.to_string()
+  for label in labels {
+    let name = "$" + args.len().to_string()
     params = params.push(parser.LambdaParam { name: name, ty: None, span: s })
-    args = args.push(parser.Expr { kind: parser.EVar(name), span: s })
+    let use = parser.Expr { kind: parser.EVar(name), span: s }
+    args = args.push(match label {
+      Some(l) => parser.Expr { kind: parser.ELabelled(l, use), span: s },
+      None => use,
+    })
   }
   (params.to_list(), args.to_list())
 }
 
-// How many fields the constructor `name` has.
-fn ctor_fields(fx: Fx, name: String) -> Int = match find(fx.g.ctors, fx.sig.decl.package, name) {
+// The fields of the constructor `name`, each with its name if it has one.
+fn ctor_fields(fx: Fx, name: String) -> List[Option[String]] = match find(fx.g.ctors, fx.sig.decl.package, name) {
   Some((adt, tag)) => match fx.g.adts.at(adt).kind {
     KEnum(vs) => match vs.get(tag) {
-      Some(v) => v.fields.len(),
-      None => 0,
+      Some(v) => v.names,
+      None => Nil,
     },
-    _ => 0,
+    _ => Nil,
   },
-  None => 0,
+  None => Nil,
 }
 
 // A constructor without its fields: a closure that makes one.
@@ -285,7 +287,7 @@ fn constructor_value(fx: Fx, st: St, name: String, expected: Option[Ty], s: pars
 fn expr_with(fx: Fx, st: St, e: parser.Expr, expected: Option[Ty]) -> Result[(St, TExpr), Stop] = match e.kind {
   parser.ELambda(params, ret, effects, body) => lambda(fx, st, params, ret, effects, body, expected, e.span),
   parser.EVar(name) => variable(fx, st, name, expected, e.span),
-  parser.ECtor(name, Nil) if ctor_fields(fx, name) > 0 => constructor_value(fx, st, name, expected, e.span),
+  parser.ECtor(name, Nil) if ctor_fields(fx, name) != Nil => constructor_value(fx, st, name, expected, e.span),
   _ => expr(fx, st, e),
 }
 

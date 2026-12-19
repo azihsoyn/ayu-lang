@@ -2,7 +2,8 @@
 // each expression with its type, variables as numbered locals, and calls as
 // the functions they mean.
 //
-// `contracts.ayu` checks what a function requires and ensures.
+// `contracts.ayu` checks what a function requires and ensures, and
+// `labels.ayu` the names of arguments and fields.
 //
 // So far: literals but floats, variables, operators (`operators.ayu`),
 // blocks, `if`, `while`, `for` (`loops.ayu`), `return`, `?` (`errors.ayu`), `match`
@@ -411,6 +412,7 @@ fn expr(fx: Fx, st: St, e: parser.Expr) -> Result[(St, TExpr), Stop] {
     parser.EStr(t) => just(XStr(t), TyStr),
     parser.EUnit => just(XUnit, TyUnit),
     parser.EVar(name) => variable(fx, st, name, None, s),
+    parser.ELabelled(label, _) => wrong(s, "`${label}:` labels an argument, but this call takes its arguments by position: only a function declared with labelled parameters (after `*`) takes labels, a variant whose declaration names its fields takes them, and a function value or a builtin takes none"),
     parser.ELambda(params, ret, effects, body) => lambda(fx, st, params, ret, effects, body, None, s),
     parser.EApply(f, args) => {
       let (after, callee) = expr(fx, st, f)?
@@ -622,9 +624,16 @@ fn construct(fx: Fx, st: St, name: String, args: List[parser.Expr], s: parser.Sp
   if facts_of(fx, def.name).hides {
     return todo("a constructor that its package hides")
   }
-  if variant.named || args.any(is_labelled) {
-    return todo("a constructor's labelled fields")
-  }
+  check_field_labels(name, variant.names, args.zip(all_names(variant.names, args.len())).map(fn(x: (parser.Expr, Option[String])) -> (Option[String], parser.Span) {
+    let (a, field) = x
+    let label = match a.kind {
+      // A variable of the field's own name names it too.
+      parser.EVar(v) if field == Some(v) => field,
+      _ => parser.label_of(a),
+    }
+    (label, a.span)
+  }), s)?
+  let args = args.map(without_label)
   let (began, targs) = fresh(st, def.params.len())
   let (after, given) = arguments(fx, began, name, variant.fields.map(fn(t: Ty) -> Ty { subst(t, targs) }), args, s)?
   let ty = TyAdt(adt, targs)
@@ -748,19 +757,16 @@ fn call_sig(fx: Fx, st: St, fi: Int, name: String, on: Option[TExpr], args: List
   let sig = fx.g.sigs.at(fi)
   let d = sig.decl
   let bounded = sig.bounds.any(fn(b: List[TraitApp]) -> Bool { !b.is_empty() })
-  if d.params.any(fn(p: parser.Param) -> Bool { p.labelled }) || args.any(is_labelled) {
-    return todo("labelled arguments")
-  }
   let (began, targs) = fresh(st, d.generics.len())
   let params = sig.params.map(fn(t: Ty) -> Ty { subst(t, targs) })
   let open = params.map(fn(t: Ty) -> Ty { with_effects(t, opened) })
   let (checked, given) = match (on, open) {
     (Some(obj), Cons(self_type, rest)) => {
       let ready = expect(fx, began, self_type, obj, s)?
-      let (done, more) = arguments(fx, ready, name, rest, args, s)?
+      let (done, more) = arguments(fx, ready, name, rest, by_position(d, 1, name, args, s)?, s)?
       (done, Cons(obj, more))
     },
-    _ => arguments(fx, began, name, open, args, s)?,
+    _ => arguments(fx, began, name, open, by_position(d, 0, name, args, s)?, s)?,
   }
   let (bound, needed) = bind_effects(fx, checked, fi, params, given)?
   let after = require(fx, bound, needed, name, s)?
@@ -996,11 +1002,6 @@ fn stringify(fx: Fx, st: St, t: TExpr, s: parser.Span) -> Result[(St, TExpr), St
       },
     },
   }
-}
-
-fn is_labelled(e: parser.Expr) -> Bool = match e.kind {
-  parser.ELabelled(_, _) => true,
-  _ => false,
 }
 
 // What `Todo` calls an expression that is not checked yet.

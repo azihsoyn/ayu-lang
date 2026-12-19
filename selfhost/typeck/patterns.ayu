@@ -143,13 +143,28 @@ fn ctor_pattern(fx: Fx, st: St, name: String, subs: List[parser.Pattern], ty: Ty
   if variant.fields.len() != subs.len() {
     return wrong(s, "'${name}' has ${variant.fields.len()} field(s), but the pattern has ${subs.len()}")
   }
-  if variant.named || subs.any(fn(p: parser.Pattern) -> Bool { labels(p) }) {
-    return todo("a constructor's labelled fields")
-  }
+  let labels = subs.zip(variant.names).map(fn(x: (parser.Pattern, Option[String])) -> (Option[String], parser.Span) {
+    let (p, field) = x
+    let label = match p.kind {
+      parser.PLabelled(l, _) => Some(l),
+      // A name bound as the field's own name names it.
+      parser.PBind(v) if field == Some(v) => field,
+      _ => None,
+    }
+    (label, p.span)
+  })
+  all_labelled(name, variant.names, labels, s)?
   var now = with_vars(began, vars)
   var types = variant.fields
   var out: Array[(TPat, Ty)] = []
-  for sub in subs {
+  for (i, given) in subs.to_array().enumerate() {
+    let sub = match given.kind {
+      parser.PLabelled(label, inner) => {
+        field_label(name, variant.names, i, label, given.span)?
+        inner
+      },
+      _ => given,
+    }
     match types {
       Cons(t, rest) => {
         let is = settled(vars, subst(t, targs))
@@ -165,11 +180,6 @@ fn ctor_pattern(fx: Fx, st: St, name: String, subs: List[parser.Pattern], ty: Ty
     return Ok(err_pattern(fx, now, out.to_list()))
   }
   Ok((now, QCtor(Some(tag), out.to_list())))
-}
-
-fn labels(p: parser.Pattern) -> Bool = match p.kind {
-  parser.PLabelled(_, _) => true,
-  _ => false,
 }
 
 // `Point { x, y: 0 }`, which names every field.

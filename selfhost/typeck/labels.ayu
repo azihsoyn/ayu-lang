@@ -1,0 +1,84 @@
+// The labels of arguments, of a variant's fields and of their patterns, as
+// `check_labels` in `src/ast.rs` and `FnChecker` in `src/typeck.rs` check
+// them.
+
+import "parser"
+
+fn without_label(a: parser.Expr) -> parser.Expr = match a.kind {
+  parser.ELabelled(_, x) => x,
+  _ => a,
+}
+
+// The arguments of a call of `d` without their labels, which are checked.
+// The first `skip` parameters are not among them.
+fn by_position(d: parser.FnDecl, skip: Int, callee: String, args: List[parser.Expr], s: parser.Span) -> Result[List[parser.Expr], Stop] {
+  let labelled = fn(p: parser.Param) -> Bool { p.labelled }
+  if !d.params.any(labelled) && args.all(fn(a: parser.Expr) -> Bool { parser.label_of(a) == None }) {
+    return Ok(args)
+  }
+  let params = d.params.map(fn(p: parser.Param) -> (String, Bool) { (p.name, p.labelled) })
+  let taken = match params {
+    Cons(_, rest) if skip == 1 => rest,
+    _ => params,
+  }
+  match parser.check_labels(callee, taken, args, s) {
+    Ok(_) => Ok(args.map(without_label)),
+    Err(e) => wrong(parser.Span { line: e.line, col: e.col }, e.message),
+  }
+}
+
+// The names of `n` fields, `None` for those that the variant does not have.
+fn all_names(names: List[Option[String]], n: Int) -> List[Option[String]] {
+  var out = names.to_array()
+  while out.len() < n {
+    out = out.push(None)
+  }
+  out.to_list()
+}
+
+// A field that the variant's declaration names is given by that name, in
+// the order declared, and one it does not name by position.
+fn check_field_labels(ctor: String, names: List[Option[String]], labels: List[(Option[String], parser.Span)], s: parser.Span) -> Result[(), Stop] {
+  all_labelled(ctor, names, labels, s)?
+  var i = 0
+  for (label, at) in labels {
+    match label {
+      Some(l) => field_label(ctor, names, i, l, at)?,
+      None => {},
+    }
+    i = i + 1
+  }
+  Ok(())
+}
+
+fn all_labelled(ctor: String, names: List[Option[String]], labels: List[(Option[String], parser.Span)], s: parser.Span) -> Result[(), Stop] {
+  var i = 0
+  for (label, name) in labels.map(fn(x: (Option[String], parser.Span)) -> Option[String] { x.0 }).zip(names) {
+    i = i + 1
+    match (label, name) {
+      (None, Some(n)) => {
+        let shape = names.map(fn(x: Option[String]) -> String {
+          match x {
+            Some(f) => "${f}: ...",
+            None => "...",
+          }
+        }).join(", ")
+        return wrong(s, "'${ctor}' names its fields, so they are given by name: field ${i} is `${n}:`, as in '${ctor}(${shape})'")
+      },
+      _ => {},
+    }
+  }
+  Ok(())
+}
+
+fn field_label(ctor: String, names: List[Option[String]], i: Int, label: String, at: parser.Span) -> Result[(), Stop] = match names.get(i) {
+  Some(Some(n)) => if n == label {
+    Ok(())
+  } else {
+    let shown = names.map(fn(x: Option[String]) -> String { x.unwrap_or("_") }).join(", ")
+    let why = if names.any(fn(x: Option[String]) -> Bool { x == Some(label) }) { "; the fields are given in the order declared" } else { "" }
+    wrong(at, "`${label}:` is not the name of field ${i + 1} of '${ctor}', which is `${n}`${why}: '${ctor}(${shown})'")
+  },
+  Some(None) => wrong(at, "field ${i + 1} of '${ctor}' has no name, so it is given by position: name it in the declaration to label it"),
+  None => wrong(at, "'${ctor}' has ${names.len()} field(s)"),
+}

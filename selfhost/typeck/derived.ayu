@@ -30,9 +30,8 @@ struct Resolver {
 // The tables a struct's fields come from: those that derive `Table`, through
 // the derived structs between.
 struct Tables {
-  // Each table's item, and whether `partial` made its fields `Option`s, as
-  // those of a left join are.
-  parts: List[(Int, Bool)]
+  // Each table's item.
+  parts: List[Int]
   // For each field of the struct, its part here and its name in the table.
   from: List[(Int, String)]
 }
@@ -270,23 +269,16 @@ fn resolve_one(r: Resolver, k: Int, chain: List[Int]) -> Result[Resolver, LoadEr
     Ok(items) => items,
     Err(e) => return derive_fail(parser.Span { line: e.line, col: e.col }, e.message),
   }
-  let impls = match parser.derive_struct(local, Map.new().insert("json", "std/json").insert("db", "std/db")) {
+  let tables = tables_of(now, froms, origins.to_list())
+  let row = match tables {
+    Some(t) => row_tables(now, t, target.package),
+    None => None,
+  }
+  let impls = match parser.derive_struct(local, Map.new().insert("json", "std/json").insert("db", "std/db"), row) {
     Ok(items) => items,
     Err(e) => return derive_fail(parser.Span { line: e.line, col: e.col }, e.message),
   }
   var all = concat_items(narrow, impls)
-  let tables = tables_of(now, froms, origins.to_list(), d.partial)
-  // (A struct that is a table itself is read from that table.)
-  match tables {
-    Some(t) if !is_table(done) => match row_parts(now, t, target.package) {
-      Some(parts) => match parser.row_of(local, parts, t.from) {
-        Ok(items) => all = concat_items(all, items),
-        Err(e) => return derive_fail(parser.Span { line: e.line, col: e.col }, e.message),
-      },
-      None => {},
-    },
-    _ => {},
-  }
   if s.package != "" {
     all = all.map(fn(it: parser.Item) -> parser.Item { qualify(it, s.package) })
   }
@@ -307,19 +299,18 @@ fn is_table(s: parser.StructDecl) -> Bool = named_in(s.derives, "Table")
 
 // The tables the fields of a derived struct come from, its parts being the
 // items `froms`; `None` if a part is of no table.
-fn tables_of(r: Resolver, froms: Array[Int], origins: List[Origin], partial: Bool) -> Option[Tables] {
-  var parts: Array[(Int, Bool)] = Array.new()
+fn tables_of(r: Resolver, froms: Array[Int], origins: List[Origin]) -> Option[Tables] {
+  var parts: Array[Int] = Array.new()
   // For each part, where its tables start.
   var starts: Array[Int] = Array.new()
   for from in froms {
     starts = starts.push(parts.len())
     if is_table(struct_at(r, from)) {
-      parts = parts.push((from, partial))
+      parts = parts.push(from)
     } else {
       match r.tables.get(from) {
-        Some(of) => for p in of.parts {
-          let (t, left) = p
-          parts = parts.push((t, left || partial))
+        Some(of) => for t in of.parts {
+          parts = parts.push(t)
         },
         None => return None,
       }
@@ -342,22 +333,18 @@ fn tables_of(r: Resolver, froms: Array[Int], origins: List[Origin], partial: Boo
   Some(Tables { parts: parts.to_list(), from: out.to_list() })
 }
 
-// The structs of the columns of `of`, as package `pkg` names them; `None` if
-// one is private to another package.
-fn row_parts(r: Resolver, of: Tables, pkg: String) -> Option[List[parser.RowPart]] {
-  let alone = of.parts.len() == 1
-  var out: Array[parser.RowPart] = Array.new()
-  for p in of.parts {
-    let (k, left) = p
+// `of` with the structs of its tables' columns, as package `pkg` names them;
+// `None` if one is private to another package.
+fn row_tables(r: Resolver, of: Tables, pkg: String) -> Option[parser.RowTables] {
+  var parts: Array[String] = Array.new()
+  for k in of.parts {
     let s = struct_at(r, k)
     if s.package != pkg && !s.public {
       return None
     }
-    let name = if s.package == pkg { own_name(s.name, s.package) } else { s.name }
-    // (One table is not joined to anything.)
-    out = out.push(parser.RowPart { columns: parser.columns_name(name), left: left && !alone })
+    parts = parts.push(parser.columns_name(if s.package == pkg { own_name(s.name, s.package) } else { s.name }))
   }
-  Some(out.to_list())
+  Some(parser.RowTables { parts: parts.to_list(), from: of.from })
 }
 
 // The struct a part names as its source, `source`: its item's index.

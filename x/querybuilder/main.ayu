@@ -30,57 +30,55 @@ struct Line = Order pick(id, total) + Customer pick(email) derives Row
 struct Ordered = Order pick(total) partial
 struct Activity = Customer pick(id) + Ordered derives Row
 
-// What each plan's orders come to. Its columns are not fields of a table, so
-// they are said here.
+// What each plan's orders come to: none of its fields is a column, so a query
+// says what each is.
 struct PerPlan derives Row {
   plan: String
   orders: Int
   total: Option[Int]
 }
 
-impl db.RowOf[(OrderColumns, CustomerColumns)] for PerPlan {
-  fn columns(_of: Option[PerPlan], from: (OrderColumns, CustomerColumns)) -> Array[db.Sql] = [
-    from.1.plan.named("plan")
-    qb.count().named("orders")
-    qb.sum(from.0.total).named("total")
-  ]
+fn orders_of(tenant: Int) -> qb.Query[db.Main, Line] {
+  let (o, c) = (Order.as("o"), Customer.as("c"))
+  qb.select(Line.columns(o, c))
+    .from(o)
+    .join(c, o.customer_id.same(c.id))
+    .where(c.tenant_id.eq(tenant))
 }
-
-fn orders_of(tenant: Int) -> qb.Query[db.Main, Line, (OrderColumns, CustomerColumns)] =
-  qb.select()
-    .from(Order.table())
-    .join(Customer.table(), fn(o, c) { o.customer_id.same(c.id) })
-    .where(fn((_, c)) { c.tenant_id.eq(tenant) })
 
 // The list of a screen: what it asks for, among the orders of one tenant, a
 // page at a time. The last order is by id, so that no row is on two pages.
 fn page(tenant: Int, asked: qb.Search, n: Int where n >= 0 && n < 1000000) -> Result[db.Sql, qb.SearchError] {
-  let found = orders_of(tenant).search(asked, fn((o, c)) {
-    [
-      qb.field("total", o.total)
-      qb.text_field("note", o.note)
-      qb.text_field("email", c.email)
-      qb.text_field("plan", c.plan)
-    ]
-  })?
-  Ok(found.order_by(fn((o, _)) { o.id.asc() }).limit(20).offset(n * 20).sql())
+  let (o, c) = (Order.as("o"), Customer.as("c"))
+  let found = orders_of(tenant).search(asked, [
+    qb.field("total", o.total)
+    qb.text_field("note", o.note)
+    qb.text_field("email", c.email)
+    qb.text_field("plan", c.plan)
+  ])?
+  Ok(found.order_by(o.id.asc()).limit(20).offset(n * 20).sql())
 }
 
-fn activities() -> qb.Query[db.Main, Activity, (CustomerColumns, db.Left[OrderColumns])] = qb.select().from(Customer.table()).left_join(Order.table(), fn(c, o) { o.customer_id.same(c.id) })
+fn activities() -> qb.Query[db.Main, Activity] {
+  let (c, o) = (Customer.as("c"), Order.as("o"))
+  qb.select(Activity.columns(c, o)).from(c).left_join(o, o.customer_id.same(c.id))
+}
 
-fn by_plan() -> qb.Query[db.Main, PerPlan, (OrderColumns, CustomerColumns)] =
-  qb.select()
-    .from(Order.table())
-    .join(Customer.table(), fn(o, c) { o.customer_id.same(c.id) })
-    .group_by(fn((_, c)) { c.plan })
-    .having(fn(_) { qb.count().gt(1) })
-    .order_by(fn(_) { qb.count().desc() })
+fn by_plan() -> qb.Query[db.Main, PerPlan] {
+  let (o, c) = (Order.as("o"), Customer.as("c"))
+  qb.select(PerPlan.columns(plan: c.plan, orders: qb.count(), total: qb.sum(o.total)))
+    .from(o)
+    .join(c, o.customer_id.same(c.id))
+    .group_by(c.plan)
+    .having(qb.count().gt(1))
+    .order_by(qb.count().desc())
+}
 
 // How a program runs them: the rows are the structs.
 pub fn report(pool: db.Pool[db.Main], tenant: Int) -> Result[Array[String], db.Error] with Db {
-  let newest = orders_of(tenant).order_by(fn((o, _)) { o.id.desc() }).limit(10).rows(pool)?
+  let newest = orders_of(tenant).order_by(Order.as("o").id.desc()).limit(10).rows(pool)?
   let plans = by_plan().rows(pool)?
-  let idle = activities().where(fn((_, o)) { o.of.id.is_null() }).rows(pool)?
+  let idle = activities().where(Order.as("o").id.is_null()).rows(pool)?
   let lines = [
     newest.map(fn(l: Line) -> String { "order ${l.id} of ${l.email}: ${l.total}" })
     plans.map(fn(p: PerPlan) -> String { "${p.plan}: ${p.orders} orders, ${p.total.unwrap_or(0)}" })
@@ -129,7 +127,7 @@ fn shown(search: String) -> String {
 // What a search adds to the query: its `where` after the tenant's, and its order.
 fn added(search: String) -> String {
   let all = shown(search)
-  match all.split("(t1.tenant_id = $1)") {
+  match all.split("(c.tenant_id = $1)") {
     [_, rest] => rest
     _ => all
   }
@@ -138,66 +136,69 @@ fn added(search: String) -> String {
 test "a join, and the columns its struct takes" {
   assert_eq(
     written(orders_of(7).sql())
-    "select t0.id as id, t0.total as total, t1.email as email from orders t0 join crm.customers t1 on t0.customer_id = t1.id where ((t1.tenant_id = $1)) [7]"
+    "select o.id as id, o.total as total, c.email as email from orders as o join crm.customers as c on o.customer_id = c.id where ((c.tenant_id = $1)) [7]"
   )
 }
 
 test "a left join" {
-  assert_eq(written(activities().sql()), "select t0.id as id, t1.total as total from crm.customers t0 left join orders t1 on t1.customer_id = t0.id")
+  assert_eq(written(activities().sql()), "select c.id as id, o.total as total from crm.customers as c left join orders as o on o.customer_id = c.id")
 }
 
 test "groups" {
   assert_eq(
     written(by_plan().sql())
-    "select t1.plan as plan, count(*) as orders, cast(sum(t0.total) as bigint) as total from orders t0 join crm.customers t1 on t0.customer_id = t1.id group by t1.plan having ((count(*) > $1)) order by count(*) desc [1]"
+    "select c.plan as plan, count(*) as orders, cast(sum(o.total) as bigint) as total from orders as o join crm.customers as c on o.customer_id = c.id group by c.plan having ((count(*) > $1)) order by count(*) desc [1]"
   )
 }
 
 test "how many rows there are does not regard the page" {
   let all = orders_of(7)
-  assert_eq(written(all.order_by(fn((o, _)) { o.id.desc() }).limit(5).offset(10).total_sql()), written(all.total_sql()))
-  assert(written(all.total_sql()).starts_with("select count(*) from (select t0.id"))
+  assert_eq(written(all.order_by(Order.as("o").id.desc()).limit(5).offset(10).total_sql()), written(all.total_sql()))
+  assert(written(all.total_sql()).starts_with("select count(*) from (select o.id"))
 }
 
-fn one_table(f: fn(OrderColumns) -> db.Expr[Bool]) -> String {
-  let q: qb.Query[db.Main, Order, OrderColumns] = qb.select().from(Order.table()).where(f)
-  match written(q.sql()).split(" where ") {
+fn one_table(condition: db.Expr[Bool]) -> String {
+  let o = Order.as("o")
+  match written(qb.select(Order.columns(o)).from(o).where(condition).sql()).split(" where ") {
     [_, rest] => rest
     _ => "?"
   }
 }
 
 test "conditions" {
-  assert_eq(one_table(fn(o) { o.total.ge(1).and(o.total.lt(9)).or(o.id.ne(3)) }), "((((t0.total >= $1 and t0.total < $2) or t0.id <> $3))) [1, 9, 3]")
-  assert_eq(one_table(fn(o) { o.id.eq(1).negated() }), "((not (t0.id = $1))) [1]")
-  assert_eq(one_table(fn(o) { o.id.among([1, 2]) }), "((t0.id in ($1, $2))) [1, 2]")
+  let o = Order.as("o")
+  assert_eq(one_table(o.total.ge(1).and(o.total.lt(9)).or(o.id.ne(3))), "((((o.total >= $1 and o.total < $2) or o.id <> $3))) [1, 9, 3]")
+  assert_eq(one_table(o.id.eq(1).negated()), "((not (o.id = $1))) [1]")
+  assert_eq(one_table(o.id.among([1, 2])), "((o.id in ($1, $2))) [1, 2]")
   // `in ()` is not SQL, and no value is one of none.
-  assert_eq(one_table(fn(o) { o.id.among([]) }), "((1 = 0))")
+  assert_eq(one_table(o.id.among([])), "((1 = 0))")
 }
 
 test "a null is compared by `is null`, as `= null` is never true" {
-  assert_eq(one_table(fn(o) { o.note.eq(None) }), "((t0.note is null))")
-  assert_eq(one_table(fn(o) { o.note.ne(None) }), "((t0.note is not null))")
-  assert_eq(one_table(fn(o) { o.note.eq(Some("x")) }), "((t0.note = $1)) ['x']")
+  let o = Order.as("o")
+  assert_eq(one_table(o.note.eq(None)), "((o.note is null))")
+  assert_eq(one_table(o.note.ne(None)), "((o.note is not null))")
+  assert_eq(one_table(o.note.eq(Some("x"))), "((o.note = $1)) ['x']")
 }
 
 test "text that is searched for is not a pattern" {
-  assert_eq(one_table(fn(o) { o.note.contains("50%_") }), "((t0.note like $1)) ['%50\\%\\_%']")
-  assert_eq(one_table(fn(o) { o.note.lower().starts_with("a") }), "((lower(t0.note) like $1)) ['a%']")
+  let o = Order.as("o")
+  assert_eq(one_table(o.note.contains("50%_")), "((o.note like $1)) ['%50\\%\\_%']")
+  assert_eq(one_table(o.note.lower().starts_with("a")), "((lower(o.note) like $1)) ['a%']")
 }
 
 test "what a screen asks for is added to the query's own condition" {
   assert_eq(
     added("{\"filter\": {\"any\": [{\"field\": \"total\", \"op\": \"gt\", \"value\": 100}, {\"all\": [{\"field\": \"plan\", \"op\": \"in\", \"value\": [\"pro\", \"team\"]}, {\"field\": \"note\", \"op\": \"null\", \"value\": true}]}]}, \"sort\": [{\"field\": \"total\", \"desc\": true}]}")
-    " and (((t0.total > $2) or (((t1.plan in ($3, $4)) and (t0.note is null)))))) order by t0.total desc, t0.id limit $5 [7, 100, 'pro', 'team', 20]"
+    " and (((o.total > $2) or (((c.plan in ($3, $4)) and (o.note is null)))))) order by o.total desc, o.id limit $5 [7, 100, 'pro', 'team', 20]"
   )
-  assert_eq(added("{\"filter\": {\"field\": \"email\", \"op\": \"contains\", \"value\": \"Ann@\"}}"), " and (lower(t1.email) like $2)) order by t0.id limit $3 [7, '%ann@%', 20]")
-  assert_eq(added("{}"), ") order by t0.id limit $2 [7, 20]")
+  assert_eq(added("{\"filter\": {\"field\": \"email\", \"op\": \"contains\", \"value\": \"Ann@\"}}"), " and (lower(c.email) like $2)) order by o.id limit $3 [7, '%ann@%', 20]")
+  assert_eq(added("{}"), ") order by o.id limit $2 [7, 20]")
 }
 
 test "a filter that holds for no rows keeps the query's own condition" {
-  assert_eq(added("{\"filter\": {\"any\": []}}"), " and (false)) order by t0.id limit $2 [7, 20]")
-  assert_eq(added("{\"filter\": {\"all\": []}}"), " and (true)) order by t0.id limit $2 [7, 20]")
+  assert_eq(added("{\"filter\": {\"any\": []}}"), " and (false)) order by o.id limit $2 [7, 20]")
+  assert_eq(added("{\"filter\": {\"all\": []}}"), " and (true)) order by o.id limit $2 [7, 20]")
 }
 
 test "what a screen may not ask for" {
@@ -215,31 +216,36 @@ test "what a screen may not ask for" {
 }
 
 test "an insert names the columns that are set, without their table's name" {
-  let one = qb.insert(Customer.table()).values(fn(c) { [c.email.to(PII.new("a@example.com")), c.plan.to("free")] })
-  assert_eq(maybe_written(one.sql()), "insert into crm.customers as t0 (email, plan) values ($1, $2) ['a@example.com', 'free']")
-  let none = qb.insert(Customer.table()).values(fn(_) { [] })
-  assert_eq(maybe_written(none.sql()), "insert into crm.customers as t0 default values")
+  let c = Customer.as("c")
+  let one = qb.insert(c).values([c.email.to(PII.new("a@example.com")), c.plan.to("free")])
+  assert_eq(maybe_written(one.sql()), "insert into crm.customers as c (email, plan) values ($1, $2) ['a@example.com', 'free']")
+  assert_eq(maybe_written(qb.insert(c).values([]).sql()), "insert into crm.customers as c default values")
 }
 
 test "an insert of many rows" {
+  let o = Order.as("o")
   let totals = [(1, Some("a")), (2, None)]
-  let many = qb.insert(Order.table()).each(totals, fn(o, (total, note)) {
+  let many = qb.insert(o).each(totals, fn((total, note)) {
     match note {
       Some(text) => [o.total.to(total), o.note.to(Some(text))]
       None => [o.total.to(total)]
     }
   })
-  assert_eq(maybe_written(many.sql()), "insert into orders as t0 (total, note) values ($1, $2), ($3, default) [1, 'a', 2]")
+  assert_eq(maybe_written(many.sql()), "insert into orders as o (total, note) values ($1, $2), ($3, default) [1, 'a', 2]")
   let none: Array[Int] = []
-  assert_eq(maybe_written(qb.insert(Order.table()).each(none, fn(o, n) { [o.total.to(n)] }).sql()), "nothing")
+  assert_eq(maybe_written(qb.insert(o).each(none, fn(n) { [o.total.to(n)] }).sql()), "nothing")
 }
 
 test "an update and a delete" {
-  let changed = qb.update(Customer.table()).set(fn(c) { [c.plan.to("pro")] }).where(fn(c) { c.id.eq(1) })
-  assert_eq(maybe_written(changed.sql()), "update crm.customers as t0 set plan = $1 where ((t0.id = $2)) ['pro', 1]")
-  let all = qb.update(Order.table()).set(fn(o) { [o.note.to(None)] }).every_row()
-  assert_eq(maybe_written(all.sql()), "update orders as t0 set note = $1 [null]")
+  let (o, c) = (Order.as("o"), Customer.as("c"))
+  let changed = qb.update(c).set([c.plan.to("pro")]).where(c.id.eq(1))
+  assert_eq(maybe_written(changed.sql()), "update crm.customers as c set plan = $1 where ((c.id = $2)) ['pro', 1]")
+  assert_eq(
+    maybe_written(changed.returning(Customer.columns(c)).sql())
+    "update crm.customers as c set plan = $1 where ((c.id = $2)) returning c.id as id, c.tenant_id as tenant_id, c.email as email, c.plan as plan ['pro', 1]"
+  )
+  assert_eq(maybe_written(qb.update(o).set([o.note.to(None)]).every_row().sql()), "update orders as o set note = $1 [null]")
   // A change where no field was given is no statement.
-  assert_eq(maybe_written(qb.update(Order.table()).set(fn(_) { [] }).where(fn(o) { o.id.eq(1) }).sql()), "nothing")
-  assert_eq(maybe_written(qb.delete(Order.table()).where(fn(o) { o.id.eq(1) }).where(fn(o) { o.total.eq(0) }).sql()), "delete from orders as t0 where ((t0.id = $1) and (t0.total = $2)) [1, 0]")
+  assert_eq(maybe_written(qb.update(o).set([]).where(o.id.eq(1)).sql()), "nothing")
+  assert_eq(maybe_written(qb.delete(o).where(o.id.eq(1).and(o.total.eq(0))).sql()), "delete from orders as o where (((o.id = $1 and o.total = $2))) [1, 0]")
 }

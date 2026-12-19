@@ -478,8 +478,13 @@ fn one_of(names: &[String]) -> String {
     }
 }
 
-/// The impls a struct's `derives` clause asks for.
-pub fn for_struct(s: &StructDecl, packages: &Packages) -> Result<Vec<Item>, CompileError> {
+/// The impls a struct's `derives` clause asks for. `tables` is where its fields
+/// come from, if all are columns of tables.
+pub fn for_struct(
+    s: &StructDecl,
+    packages: &Packages,
+    tables: Option<&RowTables>,
+) -> Result<Vec<Item>, CompileError> {
     let mut items = struct_impls(s, packages)?;
     // `With`'s methods take the fields' types as the struct names them,
     // which a re-parsed text could not (it does not see the file's imports).
@@ -506,13 +511,15 @@ pub fn for_struct(s: &StructDecl, packages: &Packages) -> Result<Vec<Item>, Comp
     }
     if let Some((_, at)) = s.derives.iter().find(|(n, _)| n == "Table") {
         items.push(columns_struct(s, *at));
+        items.extend(source_impl(s, *at)?);
         // A table's own struct is read from the table itself.
-        let own = [RowPart {
-            columns: columns_name(&s.name),
-            left: false,
-        }];
-        let from: Vec<(usize, &str)> = s.fields.iter().map(|f| (0, f.name.as_str())).collect();
-        items.extend(row_of(s, &own, &from)?);
+        let own = RowTables {
+            parts: vec![columns_name(&s.name)],
+            from: s.fields.iter().map(|f| (0, f.name.clone())).collect(),
+        };
+        items.extend(row_columns(s, Some(&own))?);
+    } else {
+        items.extend(row_columns(s, tables)?);
     }
     Ok(items)
 }
@@ -2393,6 +2400,9 @@ fn table_of(s: &StructDecl) -> Result<Option<(String, String)>, CompileError> {
                 .collect::<Vec<_>>()
                 .join(", "),
             columns.join(", ")
+        ) + &format!(
+            "\n  {public}fn as(alias: String) -> {cols} = {}.table().columns(alias)",
+            s.name
         ),
         marker,
     )))
@@ -2432,77 +2442,105 @@ fn columns_struct(s: &StructDecl, at: Span) -> Item {
     })
 }
 
-/// One table the fields of a row come from: the struct of its columns, and
-/// whether its row may be missing (a left join).
-#[derive(Clone)]
-pub struct RowPart {
-    pub columns: String,
-    pub left: bool,
+/// The impl of `db.Source` for a table's columns: the table they are of, as a
+/// statement names it. A table of no columns has none to ask.
+fn source_impl(s: &StructDecl, at: Span) -> Result<Vec<Item>, CompileError> {
+    let Some(first) = s.fields.first() else {
+        return Ok(Vec::new());
+    };
+    let marker = table_name(s).map_or("", |(_, marker, _)| marker);
+    let (path, item) = split_name(marker);
+    let mut packages = vec![DB];
+    let of = match (path, item) {
+        ("", "") => "db.Main".to_string(),
+        ("", own) => own.to_string(),
+        (path, item) => {
+            packages.push(("marker", path));
+            format!("marker.{item}")
+        }
+    };
+    let src = format!(
+        "impl db.Source[{of}] for {} {{\n  fn source(self) -> db.Sql = db.source_of({}.table(), self.{})\n}}\n",
+        columns_name(&s.name),
+        s.name,
+        first.name
+    );
+    written(&src, at, &packages)
 }
 
-/// The impl of `db.RowOf` for a struct that derives `Row` and whose fields
-/// all come from tables: which columns of `parts` its fields are, `from`
-/// giving each field's part and its name there. Nothing for one that does not
-/// derive `Row`.
-pub fn row_of(
-    s: &StructDecl,
-    parts: &[RowPart],
-    from: &[(usize, &str)],
-) -> Result<Vec<Item>, CompileError> {
+/// Where the fields of a row come from: the struct of the columns of each
+/// table, and each field's table among them and its name there.
+pub struct RowTables {
+    pub parts: Vec<String>,
+    pub from: Vec<(usize, String)>,
+}
+
+/// `columns` of a struct that derives `Row`: what a `select` takes for it.
+/// It is given the tables its fields are columns of; or, where a field is not
+/// a table's column, an expression for each field, by its name. Nothing for a
+/// struct that does not derive `Row`.
+fn row_columns(s: &StructDecl, tables: Option<&RowTables>) -> Result<Vec<Item>, CompileError> {
     let Some((_, at)) = s.derives.iter().find(|(n, _)| n == "Row") else {
         return Ok(Vec::new());
     };
-    let mut packages: Vec<(String, &str)> = vec![(DB.0.to_string(), DB.1)];
-    let mut scope = String::new();
-    for (k, part) in parts.iter().enumerate() {
-        let (path, item) = split_name(&part.columns);
-        let name = if path.is_empty() {
-            item.to_string()
-        } else {
-            packages.push((format!("part{k}"), path));
-            format!("part{k}.{item}")
-        };
-        let name = if part.left {
-            format!("db.Left[{name}]")
-        } else {
-            name
-        };
-        scope = if k == 0 {
-            name
-        } else {
-            format!("({scope}, {name})")
-        };
+    if s.fields.is_empty() {
+        return Ok(Vec::new());
     }
-    // Joins nest to the left: the tables of `a`, `b` and `c` are `((a, b), c)`.
-    let place = |part: usize| {
-        let mut out = "from".to_string();
-        for _ in part.max(1)..parts.len().saturating_sub(1) {
-            out = format!("{out}.0");
+    let names = column_names(s)?;
+    let mut packages: Vec<(String, &str)> = vec![(DB.0.to_string(), DB.1)];
+    let mut params: Vec<String> = Vec::new();
+    let mut given: Vec<String> = Vec::new();
+    match tables {
+        Some(t) => {
+            for (k, part) in t.parts.iter().enumerate() {
+                // (A struct picked from another may leave a table of it.)
+                if !t.from.iter().any(|(p, _)| *p == k) {
+                    continue;
+                }
+                let (path, item) = split_name(part);
+                if path.is_empty() {
+                    params.push(format!("t{k}: {item}"));
+                } else {
+                    packages.push((format!("part{k}"), path));
+                    params.push(format!("t{k}: part{k}.{item}"));
+                }
+            }
+            given.extend(t.from.iter().map(|(p, field)| format!("t{p}.{field}")));
         }
-        if parts.len() > 1 {
-            out = format!("{out}.{}", usize::from(part > 0));
+        None => {
+            params.push("*".to_string());
+            for f in &s.fields {
+                // (Its type is put in below, as the struct names it.)
+                params.push(format!("{}: ()", f.name));
+                given.push(f.name.clone());
+            }
         }
-        if parts[part].left {
-            out += ".of";
-        }
-        out
-    };
-    let columns: Vec<String> = s
-        .fields
+    }
+    let columns: Vec<String> = given
         .iter()
-        .zip(from)
-        .zip(column_names(s)?)
-        .map(|((_, (part, field)), c)| {
-            format!("{}.{field}.named(\"{}\")", place(*part), literal(&c))
-        })
+        .zip(&names)
+        .map(|(g, c)| format!("{g}.named(\"{}\")", literal(c)))
         .collect();
     let src = format!(
-        "impl db.RowOf[{scope}] for {0} {{\n  fn columns(_of: Option[{0}], from: {scope}) -> Array[db.Sql] = [{1}]\n}}\n",
+        "impl {0} {{\n  {1}fn columns({2}) -> db.Selected[{0}] = db.selected([{3}])\n}}\n",
         s.name,
+        if s.public { "pub " } else { "" },
+        params.join(", "),
         columns.join(", ")
     );
     let packages: Vec<(&str, &str)> = packages.iter().map(|(n, p)| (n.as_str(), *p)).collect();
-    written(&src, *at, &packages)
+    let mut items = written(&src, *at, &packages)?;
+    if tables.is_none() {
+        for item in &mut items {
+            if let Item::Fn(f) = item {
+                for (p, field) in f.params.iter_mut().zip(&s.fields) {
+                    let expr = format!("{}.Expr", DB.1);
+                    p.ty = TypeExpr::Named(expr, vec![field.ty.clone()], *at);
+                }
+            }
+        }
+    }
+    Ok(items)
 }
 
 /// What a segment of a route's path is.

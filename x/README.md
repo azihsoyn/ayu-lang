@@ -182,40 +182,54 @@ statements with them, in SQL's words and SQL's order. It writes Postgres's SQL.
 ```ayu fragment
 struct Line = Order pick(id, total) + Customer pick(email) derives Row
 
-fn lines(pool: db.Pool[db.Main], plan: String) -> Result[Array[Line], db.Error] with Db =
-  qb.select()
-    .from(Order.table())
-    .join(Customer.table(), fn(o, c) { o.customer_id.same(c.id) })
-    .where(fn((o, c)) { c.plan.eq(plan).and(o.total.gt(100)) })
-    .order_by(fn((o, _)) { o.total.desc() })
+fn lines(pool: db.Pool[db.Main], plan: String) -> Result[Array[Line], db.Error] with Db {
+  let o = Order.as("o")
+  let c = Customer.as("c")
+  qb.select(Line.columns(o, c))
+    .from(o)
+    .join(c, o.customer_id.same(c.id))
+    .where(c.plan.eq(plan).and(o.total.gt(100)))
+    .order_by(o.total.desc())
     .limit(20)
     .rows(pool)
+}
 ```
 
-What is selected is the fields of `Line`. A join that is forgotten, a column that is not
-there, a value of another type, a null the struct has no place for, and a table or a pool
-of another database do not compile.
+What is selected is the fields of `Line`, from the tables given. Where a field is not a
+column, the query says what each is:
+
+```ayu fragment
+struct PerPlan derives Row { plan: String, orders: Int, total: Option[Int] }
+
+qb.select(PerPlan.columns(plan: c.plan, orders: qb.count(), total: qb.sum(o.total)))
+  .from(o)
+  .join(c, o.customer_id.same(c.id))
+  .group_by(c.plan)
+  .rows(pool)
+```
+
+A column that is not there, a field left out, a value of another type, and a table or a
+pool of another database do not compile.
 
 | | |
 | --- | --- |
 | `select`, `from`, `join`, `left_join`, `where`, `group_by`, `having`, `order_by`, `limit`, `offset`, `distinct` | as in SQL. `where` and `having` add a condition, `order_by` and `group_by` a column |
-| `.taking(fn((o, _)) { o })` | the tables the rows are made of, where one is joined only for a condition, or joined in another order than the struct's |
 | `.rows(pool)`, `.one(pool)`, `.maybe(pool)`, `.total(pool)` | run it, on a `db.Pool` or in a transaction on a `db.Tx`; `total` is how many rows there are without the page. `.sql()` is the statement, a `db.Sql` |
 | `eq`, `ne`, `lt`, `le`, `gt`, `ge`, `among` | a column and a value, always a parameter. `eq(None)` is `is null`; `among([])` is no row |
 | `same`, `is_null`, `is_not_null`, `and`, `or`, `negated` | a column and a column; conditions |
 | `contains`, `starts_with`, `lower` | text. A `%` in what is searched for is a `%` |
-| `count`, `sum`, `sum_decimal`, `min`, `max` | of a group. The struct they are read into says its columns with an `impl db.RowOf` ([main.ayu](querybuilder/main.ayu) has one) |
+| `count`, `sum`, `sum_decimal`, `min`, `max` | of a group |
 | `db.expr(t"...")` | anything else SQL has, in any of these places |
-| `insert(t).values(f)`, `.each(items, f)` | `fn(c) { [c.plan.to("pro")] }`: a column that is not set has its default |
-| `update(t).set(f)`, `delete(t)` | do not compile until they say their rows: `.where(f)`, or `.every_row()` |
-| `.run(pool)`, `.rows(pool)` of a change | how many rows; or the rows themselves, by `returning` |
+| `insert(c).values([c.plan.to("pro")])`, `.each(items, f)` | one row, or one for each item; a column that is not set has its default |
+| `update(c).set([c.plan.to("pro")])`, `delete(c)` | do not run until they say their rows: without `.where(...)` or `.every_row()` there is no `.run` |
+| `.run(pool)`, `.returning(Customer.columns(c)).rows(pool)` | how many rows; or the rows themselves |
 
 **What a screen asks for.** `.search(asked, fields)` adds the filters and the order a
 person chose, sent as JSON, to a query. `fields` lists what they may use, and the query's
 own conditions (a tenant's rows) hold whatever is asked:
 
 ```ayu fragment
-orders_of(tenant).search(asked, fn((o, c)) { [qb.field("total", o.total), qb.text_field("email", c.email)] })?
+orders_of(tenant).search(asked, [qb.field("total", o.total), qb.text_field("email", c.email)])?
 ```
 
 ```json
@@ -226,9 +240,10 @@ orders_of(tenant).search(asked, fn((o, c)) { [qb.field("total", o.total), qb.tex
 A field that is not listed, an operator it does not have or a value of another type is an
 `Err` that says where (`filter.any[1]: no such field`) and not what was sent.
 
-**What its types do not find**, and the database does: a required column an `insert` does
-not set, a column that is neither grouped nor aggregated, and the types of an
-`impl db.RowOf` written by hand. `ayu check --db` compares the tables with the database's,
+**What its types do not find**, and the database does: a table whose columns are used and
+which is not joined, a required column an `insert` does not set, and a column that is
+neither grouped nor aggregated. A null of a left join in a field that is not an `Option` is
+an error when the row is read. `ayu check --db` compares the tables with the database's,
 but not the statements built here, which are not written out in the program.
 
 Not there yet: `union`, subqueries, `on conflict`, locks (`for update`), and other databases'

@@ -899,13 +899,21 @@ fn objects(b: Bytes, from: Int, depth: Int, like: Value) -> Result[Parsed, Error
   syntax(b, i, "expected ']'")
 }
 
+// No fields yet, with room for as many as `like` has: an object most often has
+// as many as the one before it. (For 64 at most: a small one after a large one
+// leaves the rest unused.)
+fn room_like(like: Array[(String, Value)]) -> Array[(String, Value)] {
+  let n = like.len()
+  if n == 0 { [] } else { Array.with_capacity(if n < 64 { n } else { 64 }) }
+}
+
 // The fields of an object, after its `{`.
 fn object(b: Bytes, start: Int, depth: Int, like: Array[(String, Value)]) -> Result[Parsed, Error] {
   var i = skip_run(b, start)
   if byte(b, i) == 125 {
     return Ok(Parsed { value: Object([]), next: i + 1 })
   }
-  var fields: Array[(String, Value)] = []
+  var fields = room_like(like)
   var names = Few
   // Whether the names so far are all taken from `like`, in its order: then no
   // two are the same, as no two of `like`'s are. `next` is where the search
